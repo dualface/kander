@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,147 +11,119 @@ import (
 	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/menu"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
+
+func resetTestLocale(t *testing.T, envLang string, clearPOSIX bool) {
+	t.Helper()
+	config.ApplyLanguageArgument(nil)
+	t.Setenv(config.EnvLangCLI, "")
+	t.Setenv(config.EnvLang, envLang)
+	if clearPOSIX {
+		for _, k := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+			t.Setenv(k, "")
+		}
+	}
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+}
 
 func TestOpenOptionsReloadsScopeFromDisk(t *testing.T) {
 	app := newPanelApp(t)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.KanbanAgent = "codex"
-	stale := newTestSession(t, initial)
+	stale := newTestSession(t, welcomeConfig(func(c *config.Config) { c.KanbanAgent = "codex" }))
 	stale.Config.KanbanAgent = "claude"
 	useTestOptionsSession(t)
 	app.Session = stale
 	app.openOptions()
 	finishOptionsLoad(t, app)
 	testassert.NotEq(t, app.Session, stale, "open reused the in-memory session")
-	testassert.Eq(t, app.Session.Config.KanbanAgent, "codex", "session agent=%s", app.Session.Config.KanbanAgent)
+	testassert.Eq(t, app.Session.Config.KanbanAgent, "codex", "session agent")
 	app.Options.close()
-	loaded, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
+	loaded := mustLoadScope(t, true)
 	loaded.KanbanAgent = "grok"
 	testassert.NoErr(t, testassert.ErrOf(config.Save(loaded)))
 	app.openOptions()
 	finishOptionsLoad(t, app)
-	testassert.Eq(t, app.Session.Config.KanbanAgent, "grok", "reopen agent=%s", app.Session.Config.KanbanAgent)
+	testassert.Eq(t, app.Session.Config.KanbanAgent, "grok", "reopen agent")
 }
 
 func TestOpenOptionsReloadsOverlayNoticeAndLanguage(t *testing.T) {
-	config.ApplyLanguageArgument(nil)
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(config.EnvLang, "en_US.UTF-8")
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+	resetTestLocale(t, "en_US.UTF-8", false)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.Language = "en"
-	initial.KanbanAgent = "codex"
-	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
-	testassert.Eq(t, app.Options.overlayNotice, "", "notice without overlay: %q", app.Options.overlayNotice)
-	testassert.Eq(t, app.Session.Config.Language, "en", "scope language=%s", app.Session.Config.Language)
+	app := openLoadedOptions(t, welcomeConfig(func(c *config.Config) { c.Language, c.KanbanAgent = "en", "codex" }))
+	testassert.Eq(t, app.Options.overlayNotice, "", "notice without overlay")
+	testassert.Eq(t, app.Session.Config.Language, "en", "scope language")
 	app.Options.close()
 
 	writeTempOverlay(t, dir, map[string]any{"language": "ja", "kanban_agent": "claude"})
 	app.openOptions()
 	finishOptionsLoad(t, app)
 	testassert.False(t, app.Session.Config.KanbanAgent != "codex" || app.Session.Config.Language != "en", "overlay leaked into session: agent=%s lang=%s", app.Session.Config.KanbanAgent, app.Session.Config.Language)
-	testassert.Contains(t, app.Options.overlayNotice, ".kander-config", "missing overlay notice: %q", app.Options.overlayNotice)
-	testassert.Eq(t, app.Options.overlayNotice, config.Text("tui.overlay_file", filepath.Join(dir, config.OverlayFilename)), "notice language=%q", app.Options.overlayNotice)
-	if config.ResolveLanguage() != "ja" {
-		t.Fatalf("bound language=%s", config.ResolveLanguage())
-	}
+	testassert.Contains(t, app.Options.overlayNotice, ".kander-config", "missing overlay notice")
+	testassert.Eq(t, app.Options.overlayNotice, config.Text("tui.overlay_file", filepath.Join(dir, config.OverlayFilename)), "notice language")
+	testassert.Eq(t, config.ResolveLanguage(), "ja", "bound language")
 	app.Options.close()
 
 	writeTempOverlay(t, dir, map[string]any{"language": "cn"})
 	app.openOptions()
 	finishOptionsLoad(t, app)
-	if config.ResolveLanguage() != "cn" {
-		t.Fatalf("updated overlay language=%s", config.ResolveLanguage())
-	}
-	testassert.Eq(t, app.Options.overlayNotice, config.Text("tui.overlay_file", filepath.Join(dir, config.OverlayFilename)), "notice did not follow overlay language: %q", app.Options.overlayNotice)
+	testassert.Eq(t, config.ResolveLanguage(), "cn", "updated overlay language")
+	testassert.Eq(t, app.Options.overlayNotice, config.Text("tui.overlay_file", filepath.Join(dir, config.OverlayFilename)), "notice did not follow overlay language")
 	app.Options.close()
 	testassert.NoErr(t, os.Remove(filepath.Join(dir, config.OverlayFilename)))
 	app.openOptions()
 	finishOptionsLoad(t, app)
-	testassert.Eq(t, app.Options.overlayNotice, "", "notice after overlay delete: %q", app.Options.overlayNotice)
-	if config.ResolveLanguage() != "en" {
-		t.Fatalf("language after overlay delete=%s", config.ResolveLanguage())
-	}
+	testassert.Eq(t, app.Options.overlayNotice, "", "notice after overlay delete")
+	testassert.Eq(t, config.ResolveLanguage(), "en", "language after overlay delete")
 }
 
 func TestOpenOptionsDiscardsUnsavedEditsOnReopen(t *testing.T) {
-	app := newPanelApp(t)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.KanbanAgent = "codex"
-	_ = newTestSession(t, initial)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
+	app := openLoadedOptions(t, welcomeConfig(func(c *config.Config) { c.KanbanAgent = "codex" }))
 	app.Session.Config.KanbanAgent = "claude"
 	app.Options.markDirty()
 	app.Options.close()
 	testassert.Eq(t, app.Session.Config.KanbanAgent, "claude", "precondition: closed session still holds the edit")
 	app.openOptions()
 	finishOptionsLoad(t, app)
-	testassert.Eq(t, app.Session.Config.KanbanAgent, "codex", "reopen kept unsaved agent=%s", app.Session.Config.KanbanAgent)
+	testassert.Eq(t, app.Session.Config.KanbanAgent, "codex", "reopen kept unsaved agent")
 }
 
 func TestOpenOptionsKeepsOverlayOutOfScopeSave(t *testing.T) {
 	dir := t.TempDir()
-	_, original := writeTempOverlay(t, dir, map[string]any{
-		"kanban_agent": "claude",
-		"language":     "ja",
-	})
+	_, original := writeTempOverlay(t, dir, map[string]any{"kanban_agent": "claude", "language": "ja"})
 	t.Chdir(dir)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.KanbanAgent = "codex"
-	initial.Language = "en"
-	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
+	app := openLoadedOptions(t, welcomeConfig(func(c *config.Config) { c.KanbanAgent, c.Language = "codex", "en" }))
 	testassert.False(t, app.Session.Config.KanbanAgent != "codex" || app.Session.Config.Language != "en", "editable session used overlay: agent=%s lang=%s", app.Session.Config.KanbanAgent, app.Session.Config.Language)
 	testassert.NoErr(t, testassert.ErrOf(app.Session.Save()))
-	data, err := os.ReadFile(filepath.Join(dir, config.OverlayFilename))
-	testassert.False(t, err != nil || string(data) != string(original), "overlay bytes changed: %s", data)
-	scopeCfg, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(dir, config.OverlayFilename)), string(original), "overlay bytes changed")
+	scopeCfg := mustLoadScope(t, true)
 	testassert.False(t, scopeCfg.KanbanAgent == "claude" || scopeCfg.Language == "ja", "save wrote overlay keys into scope: agent=%s lang=%s", scopeCfg.KanbanAgent, scopeCfg.Language)
 }
 
 func TestOpenOptionsLoadErrorsClearSession(t *testing.T) {
-	t.Run("scope", func(t *testing.T) {
-		app := newPanelApp(t)
-		stale := newTestSession(t)
-		app.Session = stale
-		useTestOptionsSession(t)
-		testassert.NoErr(t, os.WriteFile(os.Getenv(config.EnvConfig), []byte("{"), 0o600))
-		app.openOptions()
-		runOptionsLoad(t, app)
-		testassert.NotEq(t, app.Options.loadErr, "", "expected scope loadErr")
-		testassert.False(t, app.Session != nil || app.Options.session != nil, "failed load kept the old session")
-	})
-	t.Run("overlay", func(t *testing.T) {
-		dir := t.TempDir()
-		t.Chdir(dir)
-		app := newPanelApp(t)
-		stale := newTestSession(t)
-		app.Session = stale
-		useTestOptionsSession(t)
-		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, config.OverlayFilename), []byte("{"), 0o600))
-		app.openOptions()
-		runOptionsLoad(t, app)
-		testassert.NotEq(t, app.Options.loadErr, "", "expected overlay loadErr")
-		testassert.False(t, app.Session != nil || app.Options.session != nil, "failed overlay load kept the old session")
-	})
+	for _, tc := range []struct {
+		name    string
+		corrupt func(*testing.T, string)
+	}{
+		{"scope", func(t *testing.T, _ string) { testkit.WriteConfig(t, os.Getenv(config.EnvConfig), "{") }},
+		{"overlay", func(t *testing.T, dir string) {
+			testkit.WriteConfig(t, filepath.Join(dir, config.OverlayFilename), "{")
+		}},
+		{"invalid-overlay-language", func(t *testing.T, dir string) { writeTempOverlay(t, dir, map[string]any{"language": "invalid"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			app := newPanelApp(t)
+			app.Session = newTestSession(t)
+			useTestOptionsSession(t)
+			tc.corrupt(t, dir)
+			app.openOptions()
+			runOptionsLoad(t, app)
+			testassert.NotEq(t, app.Options.loadErr, "", "expected loadErr")
+			testassert.False(t, app.Session != nil || app.Options.session != nil, "failed load kept the old session")
+		})
+	}
 }
 
 func TestOpenOptionsAtDoesNotReloadWhileOpen(t *testing.T) {
@@ -168,10 +139,7 @@ func TestOpenOptionsAtDoesNotReloadWhileOpen(t *testing.T) {
 
 func TestOpenOptionsIgnoresStaleReload(t *testing.T) {
 	app := newPanelApp(t)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.KanbanAgent = "codex"
-	_ = newTestSession(t, initial)
+	_ = newTestSession(t, welcomeConfig(func(c *config.Config) { c.KanbanAgent = "codex" }))
 	useTestOptionsSession(t)
 	app.openOptions()
 	staleLoad := app.pendingWork
@@ -179,16 +147,14 @@ func TestOpenOptionsIgnoresStaleReload(t *testing.T) {
 	app.pendingWork = nil
 	staleResult := staleLoad()
 	app.Options.close()
-	loaded, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
+	loaded := mustLoadScope(t, true)
 	loaded.KanbanAgent = "grok"
 	testassert.NoErr(t, testassert.ErrOf(config.Save(loaded)))
 	app.openOptions()
 	freshLoad := app.pendingWork
 	testassert.NotNil(t, freshLoad, "second load")
 	app.pendingWork = nil
-	cmd := app.applyWork(freshLoad())
-	if cmd != nil {
+	if cmd := app.applyWork(freshLoad()); cmd != nil {
 		pumpPanel(app.Options, cmd)
 	}
 	freshSession := app.Session
@@ -199,15 +165,11 @@ func TestOpenOptionsIgnoresStaleReload(t *testing.T) {
 
 func TestOpenOptionsFormUsesScopeTUINotApp(t *testing.T) {
 	app := newPanelApp(t)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.TUI.Theme = "light"
-	initial.TUI.Columns = 3
-	initial.TUI.Compact = true
-	_ = newTestSession(t, initial)
+	_ = newTestSession(t, welcomeConfig(func(c *config.Config) {
+		c.TUI.Theme, c.TUI.Columns, c.TUI.Compact = "light", 3, true
+	}))
 	useTestOptionsSession(t)
-	app.Theme = "dark"
-	app.Columns = 7
+	app.Theme, app.Columns = "dark", 7
 	app.openOptions()
 	finishOptionsLoad(t, app)
 	pumpPanel(app.Options, app.Options.dispatch(sectionInterface))
@@ -219,152 +181,72 @@ func TestOpenOptionsFormIgnoresOverlayTUI(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	writeTempOverlay(t, dir, map[string]any{"tui": map[string]any{"theme": "dark", "columns": 2}})
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.TUI.Theme = "light"
-	initial.TUI.Columns = 4
-	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
+	app := openLoadedOptions(t, welcomeConfig(func(c *config.Config) { c.TUI.Theme, c.TUI.Columns = "light", 4 }))
 	pumpPanel(app.Options, app.Options.dispatch(sectionInterface))
 	testassert.False(t, app.Options.bind == nil || app.Options.bind.theme != "light" || app.Options.bind.columns != 4, "overlay leaked into form: theme=%s columns=%d", app.Options.bind.theme, app.Options.bind.columns)
 }
 
 func TestOpenOptionsBindsExplicitLanguageNotSchemaDefault(t *testing.T) {
-	config.ApplyLanguageArgument(nil)
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(config.EnvLang, "ja_JP.UTF-8")
-	t.Setenv("LC_ALL", "")
-	t.Setenv("LC_MESSAGES", "")
-	t.Setenv("LANG", "")
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+	resetTestLocale(t, "ja_JP.UTF-8", true)
 	app := newPanelApp(t)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	session := newTestSession(t, cfg)
-	_ = session
-	path := os.Getenv(config.EnvConfig)
-	raw, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var obj map[string]any
-	testassert.NoErr(t, json.Unmarshal(raw, &obj))
-	delete(obj, "language")
-	encoded, err := json.MarshalIndent(obj, "", "  ")
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, append(encoded, '\n'), 0o600))
+	_ = newTestSession(t, welcomeConfig())
+	editJSONFile(t, os.Getenv(config.EnvConfig), func(obj map[string]any) { delete(obj, "language") })
 	useTestOptionsSession(t)
 	app.openOptions()
 	finishOptionsLoad(t, app)
-	if config.ResolveLanguage() != "ja" {
-		t.Fatalf("missing language bound %q, want ja locale fallback", config.ResolveLanguage())
-	}
-}
-
-func TestOpenOptionsInvalidOverlayLanguageIsLoadError(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	writeTempOverlay(t, dir, map[string]any{"language": "invalid"})
-	app := newPanelApp(t)
-	stale := newTestSession(t)
-	app.Session = stale
-	useTestOptionsSession(t)
-	app.openOptions()
-	runOptionsLoad(t, app)
-	testassert.NotEq(t, app.Options.loadErr, "", "invalid overlay language should set loadErr")
-	testassert.False(t, app.Session != nil || app.Options.session != nil, "invalid overlay language kept the old session")
+	testassert.Eq(t, config.ResolveLanguage(), "ja", "missing language should fall back to ja locale")
 }
 
 func TestOpenOptionsBindsCapturedOverlayLanguage(t *testing.T) {
-	config.ApplyLanguageArgument(nil)
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(config.EnvLang, "en_US.UTF-8")
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+	resetTestLocale(t, "en_US.UTF-8", false)
 	dir := t.TempDir()
 	t.Chdir(dir)
 	writeTempOverlay(t, dir, map[string]any{"language": "ja"})
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.Language = "en"
 	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
+	_ = newTestSession(t, englishConfig())
 	useTestOptionsSession(t)
 	app.openOptions()
 	load := app.pendingWork
 	testassert.NotNil(t, load, "load")
 	app.pendingWork = nil
 	result := load()
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, config.OverlayFilename), []byte("{"), 0o600))
-	cmd := app.applyWork(result)
-	if cmd != nil {
+	testkit.WriteConfig(t, filepath.Join(dir, config.OverlayFilename), "{")
+	if cmd := app.applyWork(result); cmd != nil {
 		pumpPanel(app.Options, cmd)
 	}
-	testassert.Eq(t, app.Options.loadErr, "", "captured load failed: %s", app.Options.loadErr)
-	if config.ResolveLanguage() != "ja" {
-		t.Fatalf("language=%s, want captured overlay ja", config.ResolveLanguage())
-	}
+	testassert.Eq(t, app.Options.loadErr, "", "captured load failed")
+	testassert.Eq(t, config.ResolveLanguage(), "ja", "want captured overlay ja")
 }
 
 func TestOpenOptionsBindsCapturedScopeLanguage(t *testing.T) {
-	config.ApplyLanguageArgument(nil)
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(config.EnvLang, "en_US.UTF-8")
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.Language = "ja"
+	resetTestLocale(t, "en_US.UTF-8", false)
 	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
+	_ = newTestSession(t, welcomeConfig(func(c *config.Config) { c.Language = "ja" }))
 	original := newOptionsSession
 	newOptionsSession = func(existing *config.Config, valid bool) (*menu.Session, error) {
-		testassert.NoErr(t, os.WriteFile(os.Getenv(config.EnvConfig), []byte("{"), 0o600))
+		testkit.WriteConfig(t, os.Getenv(config.EnvConfig), "{")
 		return menu.NewSessionForTest(existing)
 	}
 	t.Cleanup(func() { newOptionsSession = original })
 	app.openOptions()
 	finishOptionsLoad(t, app)
-	if config.ResolveLanguage() != "ja" {
-		t.Fatalf("language=%s, want captured scope ja", config.ResolveLanguage())
-	}
+	testassert.Eq(t, config.ResolveLanguage(), "ja", "want captured scope ja")
 }
 
 func TestOpenOptionsIgnoresOverlayLanguageBeforeWelcome(t *testing.T) {
-	config.ApplyLanguageArgument(nil)
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(config.EnvLang, "en_US.UTF-8")
-	t.Setenv("LC_ALL", "")
-	t.Setenv("LC_MESSAGES", "")
-	t.Setenv("LANG", "")
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+	resetTestLocale(t, "en_US.UTF-8", true)
 	dir := t.TempDir()
 	t.Chdir(dir)
 	writeTempOverlay(t, dir, map[string]any{"language": "ja"})
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = false
-	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
-	if config.ResolveLanguage() != "en" {
-		t.Fatalf("unwelcome overlay language bound %q", config.ResolveLanguage())
-	}
+	openLoadedOptions(t, welcomeConfig(func(c *config.Config) { c.WelcomeComplete = false }))
+	testassert.Eq(t, config.ResolveLanguage(), "en", "unwelcome overlay language bound")
 }
 
 func TestOpenOptionsAcceptsLegacyRulesOverlay(t *testing.T) {
 	app := newPanelApp(t)
 	_ = newTestSession(t)
 	useTestOptionsSession(t)
-	path := os.Getenv(config.EnvConfig)
-	raw, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var obj map[string]any
-	testassert.NoErr(t, json.Unmarshal(raw, &obj))
-	delete(obj, "rules")
-	encoded, err := json.MarshalIndent(obj, "", "  ")
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, append(encoded, '\n'), 0o600))
+	editJSONFile(t, os.Getenv(config.EnvConfig), func(obj map[string]any) { delete(obj, "rules") })
 	dir := t.TempDir()
 	t.Chdir(dir)
 	writeTempOverlay(t, dir, map[string]any{"rules": map[string]any{"git": false}})
@@ -373,42 +255,24 @@ func TestOpenOptionsAcceptsLegacyRulesOverlay(t *testing.T) {
 }
 
 func TestOpenOptionsRefreshesThemeLabelsAfterLanguageReload(t *testing.T) {
-	config.ApplyLanguageArgument(nil)
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(config.EnvLang, "en_US.UTF-8")
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+	resetTestLocale(t, "en_US.UTF-8", false)
 	dir := t.TempDir()
 	t.Chdir(dir)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.Language = "en"
-	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
-	useTestOptionsSession(t)
-	app.openOptions()
-	finishOptionsLoad(t, app)
-	if app.Context.themeLabel("auto") != "auto" {
-		t.Fatalf("english theme label=%q", app.Context.themeLabel("auto"))
-	}
+	app := openLoadedOptions(t, englishConfig())
+	testassert.Eq(t, app.Context.themeLabel("auto"), "auto", "english theme label")
 	app.Options.close()
 	writeTempOverlay(t, dir, map[string]any{"language": "ja"})
 	app.openOptions()
 	finishOptionsLoad(t, app)
-	if app.Context.themeLabel("auto") != "自動" {
-		t.Fatalf("reloaded theme label=%q", app.Context.themeLabel("auto"))
-	}
+	testassert.Eq(t, app.Context.themeLabel("auto"), "自動", "reloaded theme label")
 	pumpPanel(app.Options, app.Options.dispatch(sectionInterface))
-	if app.Options.bind == nil || app.Context.themeLabel("light") != "ライト" {
-		t.Fatalf("interface theme label=%q", app.Context.themeLabel("light"))
-	}
+	testassert.NotNil(t, app.Options.bind, "interface bind")
+	testassert.Eq(t, app.Context.themeLabel("light"), "ライト", "interface theme label")
 }
 
 func TestOpenOptionsPersistsSingleWhenAppAlreadyMatches(t *testing.T) {
 	app := newPanelApp(t)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.TUI.Single = true
-	_ = newTestSession(t, initial)
+	_ = newTestSession(t, welcomeConfig(func(c *config.Config) { c.TUI.Single = true }))
 	useTestOptionsSession(t)
 	app.Model.Single = false
 	app.openOptions()
@@ -417,9 +281,8 @@ func TestOpenOptionsPersistsSingleWhenAppAlreadyMatches(t *testing.T) {
 	testassert.False(t, app.Options.bind == nil || !app.Options.bind.single, "form should show scope single=true")
 	app.Options.bind.single = false
 	app.Options.bind.applyInterface(app.Options)
-	testassert.Eq(t, app.Options.rebuildFocus, interfaceFocusKey("single"), "rebuildFocus=%q", app.Options.rebuildFocus)
-	prefs := loadPrefs()
-	testassert.False(t, prefs.Single, "scope TUI single should be persisted as false")
+	testassert.Eq(t, app.Options.rebuildFocus, interfaceFocusKey("single"), "rebuildFocus")
+	testassert.False(t, loadPrefs().Single, "scope TUI single should be persisted as false")
 }
 
 // The panel opens on Project only when the overlay customizes the project; a
@@ -469,18 +332,12 @@ func TestOpenOptionsInitialTabFollowsOverlayContent(t *testing.T) {
 // useInterfaceLanguage pins the language inputs so only the bound config language decides the copy.
 func useInterfaceLanguage(t *testing.T, bound string) {
 	t.Helper()
-	config.ApplyLanguageArgument(nil)
-	t.Setenv(config.EnvLangCLI, "")
-	t.Setenv(config.EnvLang, "en_US.UTF-8")
+	resetTestLocale(t, "en_US.UTF-8", false)
 	config.BindConfigLanguage(&config.Config{Language: bound})
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 }
 
 func englishConfig() *config.Config {
-	stored := config.DefaultConfig()
-	stored.WelcomeComplete = true
-	stored.Language = "en"
-	return stored
+	return welcomeConfig(func(c *config.Config) { c.Language = "en" })
 }
 
 // openLanguageField opens the interface page with focus on the language selector and moves it one step right.
@@ -488,7 +345,7 @@ func openLanguageField(t *testing.T, panel *optionsPanel) {
 	t.Helper()
 	pumpPanel(panel, panel.dispatch(sectionInterface))
 	testassert.Eq(t, panel.bind.fieldIndex[interfaceFocusKey("language")], 0, "setup: language is not the first interface field")
-	drivePanel(panel, keyMsg("right"))
+	driveKeys(panel, "right")
 }
 
 func panelText(panel *optionsPanel) string {
@@ -499,9 +356,7 @@ func panelText(panel *optionsPanel) string {
 func assertLanguageCopy(t *testing.T, app *App, language string) {
 	t.Helper()
 	testassert.Eq(t, config.ResolveLanguage(), language, "resolved language")
-	if want := i18n.Text(language, "tui.task_board"); app.Context.Title != want {
-		t.Fatalf("page context title=%q want %q", app.Context.Title, want)
-	}
+	testassert.Eq(t, app.Context.Title, i18n.Text(language, "tui.task_board"), "page context title")
 }
 
 func TestLanguageChangeRedrawsFormAndPersistsOnSubmit(t *testing.T) {
@@ -509,25 +364,21 @@ func TestLanguageChangeRedrawsFormAndPersistsOnSubmit(t *testing.T) {
 	app, panel := openPanel(t, englishConfig())
 	attachTempOverlay(t, panel.session)
 	openLanguageField(t, panel)
-	testassert.Eq(t, panel.session.Config.Language, "ja", "session language=%s", panel.session.Config.Language)
+	testassert.Eq(t, panel.session.Config.Language, "ja", "session language")
 	assertLanguageCopy(t, app, "ja")
-	if form := ansi.Strip(panel.form.View()); !strings.Contains(form, i18n.Text("ja", "menu.default_language")) {
-		t.Fatalf("current form kept the old language:\n%s", form)
-	}
+	testassert.Contains(t, ansi.Strip(panel.form.View()), i18n.Text("ja", "menu.default_language"), "current form kept the old language")
 	testassert.Eq(t, panel.form.GetFocusedField(), focusableFieldAt(panel.bind, panel.bind.fieldIndex[interfaceFocusKey("language")]), "focus left the language selector after the redraw")
 
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	plain := panelText(panel)
 	for _, id := range []string{"tui.interface", "tui.tab_global", "tui.tab_project"} {
-		testassert.Contains(t, plain, i18n.Text("ja", id), "root menu or tabs missing %s in the new language:\n%s", id, plain)
+		testassert.Contains(t, plain, i18n.Text("ja", id), "root menu or tabs missing %s in the new language", id)
 	}
-	scope, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, scope.Language, "ja", "disk language=%s want ja", scope.Language)
+	testassert.Eq(t, mustLoadScope(t, true).Language, "ja", "disk language")
 
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	drivePanel(panel, keyMsg("esc"))
-	testassert.Eq(t, panel.session.Config.Language, "ja", "esc after submit restored language %s", panel.session.Config.Language)
+	driveKeys(panel, "esc")
+	testassert.Eq(t, panel.session.Config.Language, "ja", "esc after submit restored language")
 	assertLanguageCopy(t, app, "ja")
 }
 
@@ -554,13 +405,9 @@ func TestLanguageChangeRefreshesAgentChoiceCopy(t *testing.T) {
 		t.Fatalf("no execution choice for %q", current)
 		return ""
 	}
-	if !strings.HasSuffix(agentLabel(), i18n.Text("en", "menu.not_currently_installed")) {
-		t.Fatalf("setup: agent label=%q", agentLabel())
-	}
+	testassert.True(t, strings.HasSuffix(agentLabel(), i18n.Text("en", "menu.not_currently_installed")), "setup: agent label=%q", agentLabel())
 	openLanguageField(t, panel)
-	if !strings.HasSuffix(agentLabel(), i18n.Text("ja", "menu.not_currently_installed")) {
-		t.Fatalf("agent label kept the old language: %q", agentLabel())
-	}
+	testassert.True(t, strings.HasSuffix(agentLabel(), i18n.Text("ja", "menu.not_currently_installed")), "agent label kept the old language: %q", agentLabel())
 }
 
 func TestLanguageChangeTranslatesAgentLanguageValue(t *testing.T) {
@@ -569,9 +416,7 @@ func TestLanguageChangeTranslatesAgentLanguageValue(t *testing.T) {
 	stored.AgentLanguage = "zh-CN"
 	_, panel := openPanel(t, stored)
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	if form := ansi.Strip(panel.form.View()); !strings.Contains(form, "Simplified Chinese") {
-		t.Fatalf("setup: agent language value is not in English:\n%s", form)
-	}
+	testassert.Contains(t, ansi.Strip(panel.form.View()), "Simplified Chinese", "setup: agent language value is not in English")
 
 	openLanguageField(t, panel)
 	form := ansi.Strip(panel.form.View())
@@ -585,16 +430,12 @@ func TestLanguageEscapeRestoresGlobalLanguage(t *testing.T) {
 	openLanguageField(t, panel)
 	assertLanguageCopy(t, app, "ja")
 
-	drivePanel(panel, keyMsg("esc"))
-	testassert.Eq(t, panel.current, "", "esc should return to the root menu, got %q", panel.current)
-	testassert.Eq(t, panel.session.Config.Language, "en", "session language=%s want en", panel.session.Config.Language)
+	driveKeys(panel, "esc")
+	testassert.Eq(t, panel.current, "", "esc should return to the root menu")
+	testassert.Eq(t, panel.session.Config.Language, "en", "session language")
 	assertLanguageCopy(t, app, "en")
-	if plain := panelText(panel); !strings.Contains(plain, i18n.Text("en", "tui.interface")) {
-		t.Fatalf("root menu not redrawn in the restored language:\n%s", plain)
-	}
-	scope, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, scope.Language, "en", "cancel changed disk language to %s", scope.Language)
+	testassert.Contains(t, panelText(panel), i18n.Text("en", "tui.interface"), "root menu not redrawn in the restored language")
+	testassert.Eq(t, mustLoadScope(t, true).Language, "en", "cancel changed disk language")
 }
 
 func TestProjectLanguageCancelAndSubmit(t *testing.T) {
@@ -605,9 +446,9 @@ func TestProjectLanguageCancelAndSubmit(t *testing.T) {
 		pumpPanel(panel, panel.switchTab(config.TargetOverlay))
 		openLanguageField(t, panel)
 		testassert.True(t, panel.session.FieldOverridden("language"), "setup: language edit did not create the overlay key")
-		drivePanel(panel, keyMsg("esc"))
+		driveKeys(panel, "esc")
 		testassert.False(t, panel.session.FieldOverridden("language"), "cancel left a language key in the overlay")
-		testassert.Eq(t, panel.session.Config.Language, "en", "project language=%s want inherited en", panel.session.Config.Language)
+		testassert.Eq(t, panel.session.Config.Language, "en", "project language")
 		assertLanguageCopy(t, app, "en")
 	})
 
@@ -620,10 +461,9 @@ func TestProjectLanguageCancelAndSubmit(t *testing.T) {
 		pumpPanel(panel, panel.switchTab(config.TargetOverlay))
 		openLanguageField(t, panel)
 		testassert.NotEq(t, panel.session.Config.Language, "cn", "setup: language did not change")
-		drivePanel(panel, keyMsg("esc"))
-		if !panel.session.FieldOverridden("language") || panel.session.Config.Language != "cn" {
-			t.Fatalf("overlay language=%s overridden=%v want cn", panel.session.Config.Language, panel.session.FieldOverridden("language"))
-		}
+		driveKeys(panel, "esc")
+		testassert.True(t, panel.session.FieldOverridden("language"), "overlay language overridden")
+		testassert.Eq(t, panel.session.Config.Language, "cn", "overlay language")
 		assertLanguageCopy(t, app, "cn")
 	})
 
@@ -633,13 +473,9 @@ func TestProjectLanguageCancelAndSubmit(t *testing.T) {
 		_, path := attachTempOverlay(t, panel.session)
 		pumpPanel(panel, panel.switchTab(config.TargetOverlay))
 		openLanguageField(t, panel)
-		drivePanel(panel, keyMsg("enter"))
-		raw, err := config.ReadOverlayFile(path)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, raw["language"], "ja", "overlay %#v", raw)
-		scope, err := config.LoadScope(true)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, scope.Language, "en", "project submit wrote scope language %s", scope.Language)
+		driveKeys(panel, "enter")
+		testassert.Eq(t, mustReadOverlay(t, path)["language"], "ja", "overlay language")
+		testassert.Eq(t, mustLoadScope(t, true).Language, "en", "project submit wrote scope language")
 	})
 }
 
@@ -652,7 +488,7 @@ func TestCloseDiscardRestoresLanguage(t *testing.T) {
 	panel.closeChoice = closeDiscard
 	pumpPanel(panel, panel.finishCloseConfirm())
 	testassert.Nil(t, app.Options, "discard should close the panel")
-	testassert.Eq(t, panel.session.Config.Language, "en", "session language=%s want en", panel.session.Config.Language)
+	testassert.Eq(t, panel.session.Config.Language, "en", "session language")
 	assertLanguageCopy(t, app, "en")
 }
 
@@ -663,16 +499,14 @@ func TestLanguageCancelIgnoresBindingFromPartialSave(t *testing.T) {
 		attachTempOverlay(t, panel.session)
 		openLanguageField(t, panel)
 		pumpPanel(panel, panel.switchTab(config.TargetOverlay))
-		drivePanel(panel, keyMsg("enter"))
+		driveKeys(panel, "enter")
 		testassert.False(t, !panel.session.ScopeDirty || panel.session.OverlayDirty, "setup: scope dirty=%v overlay dirty=%v", panel.session.ScopeDirty, panel.session.OverlayDirty)
 		pumpPanel(panel, panel.requestClose())
 		panel.closeChoice = closeDiscard
 		pumpPanel(panel, panel.finishCloseConfirm())
 		testassert.Nil(t, app.Options, "discard should close the panel")
 		assertLanguageCopy(t, app, "en")
-		scope, err := config.LoadScope(true)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, scope.Language, "en", "disk language=%s want en", scope.Language)
+		testassert.Eq(t, mustLoadScope(t, true).Language, "en", "disk language")
 	})
 
 	t.Run("failed submit keeps the load baseline", func(t *testing.T) {
@@ -681,13 +515,12 @@ func TestLanguageCancelIgnoresBindingFromPartialSave(t *testing.T) {
 		openLanguageField(t, panel)
 		path, err := config.ConfigPath()
 		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.WriteFile(path, []byte("{"), 0o600))
-		drivePanel(panel, keyMsg("enter"))
+		testkit.WriteConfig(t, path, "{")
+		driveKeys(panel, "enter")
 		testassert.False(t, panel.report == nil || panel.current != sectionInterface, "setup: submit did not fail on the interface page")
-		drivePanel(panel, keyMsg("esc"))
-		drivePanel(panel, keyMsg("esc"))
-		testassert.Eq(t, panel.current, "", "esc should return to the root menu, got %q", panel.current)
-		testassert.Eq(t, panel.session.Config.Language, "en", "session language=%s want en", panel.session.Config.Language)
+		driveKeys(panel, "esc", "esc")
+		testassert.Eq(t, panel.current, "", "esc should return to the root menu")
+		testassert.Eq(t, panel.session.Config.Language, "en", "session language")
 		assertLanguageCopy(t, app, "en")
 	})
 }
@@ -699,13 +532,13 @@ func TestLanguageCancelAfterSubmitRestoresSubmittedBinding(t *testing.T) {
 	loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename)}
 	testassert.NoErr(t, panel.session.AttachOverlay(loc, map[string]any{"language": "cn"}))
 	openLanguageField(t, panel)
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	assertLanguageCopy(t, app, "ja")
 
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	drivePanel(panel, keyMsg("left"))
+	driveKeys(panel, "left")
 	testassert.NotEq(t, panel.session.Config.Language, "ja", "setup: second edit did not change the language")
-	drivePanel(panel, keyMsg("esc"))
-	testassert.Eq(t, panel.session.Config.Language, "ja", "session language=%s want submitted ja", panel.session.Config.Language)
+	driveKeys(panel, "esc")
+	testassert.Eq(t, panel.session.Config.Language, "ja", "session language")
 	assertLanguageCopy(t, app, "ja")
 }

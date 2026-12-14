@@ -2,17 +2,15 @@ package tui
 
 import (
 	"maps"
-	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // setModelValue stands for an edit of model field i: the bound value of a
@@ -25,15 +23,10 @@ func setModelValue(panel *optionsPanel, i int, value string) {
 	}
 }
 
-// freeTextConfig is a config whose execution agents, Chat Agent and reviewers
-// have no predefined models, so their model fields stay text inputs. Execution
-// and Chat use an external agent without models.choices; droid has no list.
-func freeTextConfig(t *testing.T) *config.Config {
+func registerCustomAgentDef(t *testing.T, name, defJSON string) {
 	t.Helper()
-	const agent = "my-devin"
 	dir := t.TempDir()
-	defJSON := `{"schema_version":2,"name":"my-devin","path":"devin","args":{"start":["--model","{model}","--session-id","{session}"],"resume":["--resume","{session}"]},"session":{"mode":"generated"}}`
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, agent+".json"), []byte(defJSON), 0o600))
+	testkit.WriteConfig(t, filepath.Join(dir, name+".json"), defJSON)
 	prev := config.AgentDefinitionDirs
 	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
 		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
@@ -43,24 +36,32 @@ func freeTextConfig(t *testing.T) *config.Config {
 		config.AgentDefinitionDirs = prev
 		config.ReloadAgentDefinitions()
 	})
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.KanbanAgent, cfg.ChatAgent = agent, agent
-	cfg.Models.Kanban[agent] = map[string]string{
-		"routine_model": "free-model", "standard_model": "free-model",
-		"hard_model": "free-model", "frontier_model": "free-model",
-	}
-	cfg.Models.Chat[agent] = map[string]string{"model": "free-model"}
-	cfg.Models.Review["droid"]["model"] = "free-model"
-	for _, tier := range config.ExecutionTiers {
-		cfg.KanbanAgents[tier] = agent
-	}
-	for _, scale := range config.TaskScales {
-		for _, role := range config.ReviewRoles {
-			cfg.Reviewers[scale][role] = "droid"
+}
+
+// freeTextConfig is a config whose execution agents, Chat Agent and reviewers
+// have no predefined models, so their model fields stay text inputs. Execution
+// and Chat use an external agent without models.choices; droid has no list.
+func freeTextConfig(t *testing.T) *config.Config {
+	t.Helper()
+	const agent = "my-devin"
+	registerCustomAgentDef(t, agent, `{"schema_version":2,"name":"my-devin","path":"devin","args":{"start":["--model","{model}","--session-id","{session}"],"resume":["--resume","{session}"]},"session":{"mode":"generated"}}`)
+	return welcomeConfig(func(cfg *config.Config) {
+		cfg.KanbanAgent, cfg.ChatAgent = agent, agent
+		cfg.Models.Kanban[agent] = map[string]string{
+			"routine_model": "free-model", "standard_model": "free-model",
+			"hard_model": "free-model", "frontier_model": "free-model",
 		}
-	}
-	return cfg
+		cfg.Models.Chat[agent] = map[string]string{"model": "free-model"}
+		cfg.Models.Review["droid"]["model"] = "free-model"
+		for _, tier := range config.ExecutionTiers {
+			cfg.KanbanAgents[tier] = agent
+		}
+		for _, scale := range config.TaskScales {
+			for _, role := range config.ReviewRoles {
+				cfg.Reviewers[scale][role] = "droid"
+			}
+		}
+	})
 }
 
 // modelAt finds the model field of the open page by kind and config key, and
@@ -80,9 +81,8 @@ func focusModel(t *testing.T, panel *optionsPanel, kind, name string) {
 	t.Helper()
 	i, _ := modelAt(t, panel, kind, name)
 	pumpPanel(panel, repeatCmd(panel.bind.fieldIndex[modelFocusKey(panel.bind.modelFields[i])], huh.NextField))
-	if _, field := modelAt(t, panel, kind, name); panel.form.GetFocusedField() != field {
-		t.Fatalf("focus did not reach %s %s", kind, name)
-	}
+	_, field := modelAt(t, panel, kind, name)
+	testassert.Eq(t, panel.form.GetFocusedField(), field, "focus did not reach %s %s", kind, name)
 }
 
 func isModelSelect(field huh.Field) bool {
@@ -90,127 +90,100 @@ func isModelSelect(field huh.Field) bool {
 	return ok
 }
 
-func pageView(panel *optionsPanel) string {
-	_, view := panel.view()
-	return ansi.Strip(view)
-}
-
 func TestModelFieldsWithListsAreSelects(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	for _, item := range [][2]string{{"kanban", "frontier_model"}, {"kanban", "frontier_effort"}, {"chat", "model"}, {"chat", "effort"}} {
-		if _, field := modelAt(t, panel, item[0], item[1]); !isModelSelect(field) {
-			t.Fatalf("%v is %T", item, field)
-		}
+		_, field := modelAt(t, panel, item[0], item[1])
+		testassert.True(t, isModelSelect(field), "%v is %T", item, field)
 	}
-	if !strings.Contains(pageView(panel), "← gpt-6.2-sol →") {
-		t.Fatalf("model select missing:\n%s", pageView(panel))
-	}
+	testassert.Contains(t, panelText(panel), "← gpt-6.2-sol →", "model select missing")
 	pumpPanel(panel, panel.openSection(sectionReview))
-	if _, field := modelAt(t, panel, "review", "large_model"); !isModelSelect(field) {
-		t.Fatalf("review model is %T", field)
-	}
+	_, field := modelAt(t, panel, "review", "large_model")
+	testassert.True(t, isModelSelect(field), "review model is %T", field)
 }
 
 func TestModelSelectChoosesListedModelAndEffortsFollow(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.KanbanAgents["frontier"] = "agy"
-	cfg.Models.Kanban["agy"]["frontier_effort"] = "medium"
+	cfg := welcomeConfig(func(c *config.Config) {
+		c.KanbanAgents["frontier"] = "agy"
+		c.Models.Kanban["agy"]["frontier_effort"] = "medium"
+	})
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	focusModel(t, panel, "kanban", "frontier_model")
 	// gemini-4-carbon is listed before gemini-4-neon.
-	drivePanel(panel, keyMsg("left"))
+	driveKeys(panel, "left")
 	entry := panel.session.Config.Models.Kanban["agy"]
 	testassert.False(t, entry["frontier_model"] != "gemini-4-carbon" || entry["frontier_effort"] != "medium", "entry=%v", entry)
-	if !strings.Contains(pageView(panel), "← gemini-4-carbon →") {
-		t.Fatalf("view:\n%s", pageView(panel))
-	}
+	testassert.Contains(t, panelText(panel), "← gemini-4-carbon →", "view")
 	// A listed effort applies directly. gemini-4-carbon stops at high, so the step
 	// after high is the custom option; the agent list would offer xhigh there.
 	// The rebuild kept focus on the model.
-	drivePanel(panel, keyMsg("down"))
-	if _, effort := modelAt(t, panel, "kanban", "frontier_effort"); panel.form.GetFocusedField() != effort {
-		t.Fatal("focus did not stay on the model across the rebuild")
-	}
-	drivePanel(panel, keyMsg("right"))
-	if entry["frontier_effort"] != "high" || panel.custom != nil {
-		t.Fatalf("effort=%q custom=%v", entry["frontier_effort"], panel.custom)
-	}
-	drivePanel(panel, keyMsg("right"))
-	if panel.custom == nil || entry["frontier_effort"] != "high" {
-		t.Fatalf("effort=%q custom=%v", entry["frontier_effort"], panel.custom)
-	}
+	driveKeys(panel, "down")
+	_, effort := modelAt(t, panel, "kanban", "frontier_effort")
+	testassert.Eq(t, panel.form.GetFocusedField(), effort, "focus did not stay on the model across the rebuild")
+	driveKeys(panel, "right")
+	testassert.False(t, entry["frontier_effort"] != "high" || panel.custom != nil, "effort=%q custom=%v", entry["frontier_effort"], panel.custom)
+	driveKeys(panel, "right")
+	testassert.False(t, panel.custom == nil || entry["frontier_effort"] != "high", "effort=%q custom=%v", entry["frontier_effort"], panel.custom)
 }
 
 func TestCustomModelInput(t *testing.T) {
 	enterCustom := func(t *testing.T) *optionsPanel {
 		t.Helper()
 		t.Chdir(t.TempDir())
-		cfg := config.DefaultConfig()
-		cfg.WelcomeComplete = true
-		cfg.Models.Kanban["codex"]["frontier_model"] = "gpt-6.1-sol"
+		cfg := welcomeConfig(func(c *config.Config) { c.Models.Kanban["codex"]["frontier_model"] = "gpt-6.1-sol" })
 		_, panel := openPanel(t, cfg)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
 		focusModel(t, panel, "kanban", "frontier_model")
 		// gpt-6.1-sol is the last listed model, so the custom option follows it.
-		drivePanel(panel, keyMsg("right"))
+		driveKeys(panel, "right")
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
-		if _, ok := field.(*huh.Input); !ok || panel.form.GetFocusedField() != field {
-			t.Fatalf("custom did not open a focused input: %T", field)
-		}
+		_, ok := field.(*huh.Input)
+		testassert.False(t, !ok || panel.form.GetFocusedField() != field, "custom did not open a focused input: %T", field)
 		typeRune(panel, 'X')
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.1-sol", "typed text applied before leaving")
 		return panel
 	}
 	t.Run("leave", func(t *testing.T) {
 		panel := enterCustom(t)
-		drivePanel(panel, keyMsg("down"))
+		driveKeys(panel, "down")
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.1-solX", "model")
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
 		testassert.False(t, !isModelSelect(field) || panel.custom != nil, "field did not return to its select: %T", field)
 		_, effort := modelAt(t, panel, "kanban", "frontier_effort")
 		testassert.Eq(t, panel.form.GetFocusedField(), effort, "focus did not stay on the field moved to")
-		if !strings.Contains(pageView(panel), "← gpt-6.1-solX →") {
-			t.Fatalf("view:\n%s", pageView(panel))
-		}
+		testassert.Contains(t, panelText(panel), "← gpt-6.1-solX →", "view")
 	})
 	t.Run("enter", func(t *testing.T) {
 		panel := enterCustom(t)
-		drivePanel(panel, keyMsg("enter"))
-		loaded, err := config.Load(true)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, loaded.Models.Kanban["codex"]["frontier_model"], "gpt-6.1-solX", "saved model")
+		driveKeys(panel, "enter")
+		testassert.Eq(t, mustLoadConfig(t, true).Models.Kanban["codex"]["frontier_model"], "gpt-6.1-solX", "saved model")
 	})
 	t.Run("esc", func(t *testing.T) {
 		panel := enterCustom(t)
-		drivePanel(panel, keyMsg("esc"))
+		driveKeys(panel, "esc")
 		testassert.False(t, panel.current != sectionExecution || panel.custom != nil, "esc left the page or kept the input: %q", panel.current)
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
 		testassert.False(t, !isModelSelect(field) || panel.form.GetFocusedField() != field, "field=%T", field)
-		if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.1-sol" || panel.dirty {
-			t.Fatalf("model=%q dirty=%v", got, panel.dirty)
-		}
+		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.1-sol", "model")
+		testassert.False(t, panel.dirty, "dirty")
 	})
 }
 
 func TestModelOutsideListIsShownAndKept(t *testing.T) {
 	t.Chdir(t.TempDir())
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Models.Kanban["codex"]["frontier_model"] = "gpt-6.2-astra"
-	cfg.Models.Kanban["codex"]["frontier_effort"] = "turbo"
+	cfg := welcomeConfig(func(c *config.Config) {
+		c.Models.Kanban["codex"]["frontier_model"] = "gpt-6.2-astra"
+		c.Models.Kanban["codex"]["frontier_effort"] = "turbo"
+	})
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	view := pageView(panel)
+	view := panelText(panel)
 	testassert.False(t, !strings.Contains(view, "← gpt-6.2-astra →") || !strings.Contains(view, "← turbo →"), "view:\n%s", view)
-	drivePanel(panel, keyMsg("enter"))
-	loaded, err := config.Load(true)
-	testassert.NoErr(t, err)
-	if entry := loaded.Models.Kanban["codex"]; entry["frontier_model"] != "gpt-6.2-astra" || entry["frontier_effort"] != "turbo" {
-		t.Fatalf("saved=%v", entry)
-	}
+	driveKeys(panel, "enter")
+	entry := mustLoadConfig(t, true).Models.Kanban["codex"]
+	testassert.False(t, entry["frontier_model"] != "gpt-6.2-astra" || entry["frontier_effort"] != "turbo", "saved=%v", entry)
 }
 
 func TestModelSelectOnProjectTab(t *testing.T) {
@@ -227,9 +200,7 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 	saved := func(t *testing.T, panel *optionsPanel) (any, bool) {
 		t.Helper()
 		testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
-		overlay, err := config.ReadOverlayFile(overlayPath)
-		testassert.NoErr(t, err)
-		return config.OverlayGet(overlay, path...)
+		return config.OverlayGet(mustReadOverlay(t, overlayPath), path...)
 	}
 	for _, test := range []struct {
 		key   string
@@ -242,14 +213,11 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 			panel, _ := open(t)
 			field := panel.bind.modelFields[0]
 			label := optionTitle(modelIndent+field.Short) + "  " + panel.session.FormatInherited("gpt-6.2-sol")
-			if !strings.Contains(pageView(panel), label) {
-				t.Fatalf("missing %q:\n%s", label, pageView(panel))
-			}
+			testassert.Contains(t, panelText(panel), label, "missing inherited label")
 			focusModel(t, panel, "kanban", "frontier_model")
-			drivePanel(panel, keyMsg(test.key))
-			if got, _ := saved(t, panel); got != test.model {
-				t.Fatalf("override=%v, want %s", got, test.model)
-			}
+			driveKeys(panel, test.key)
+			got, _ := saved(t, panel)
+			testassert.Eq(t, got, any(test.model), "override")
 		})
 	}
 	t.Run("inherited CLI default", func(t *testing.T) {
@@ -266,53 +234,37 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 		i, _ = modelAt(t, panel, "kanban", "frontier_model")
 		setModelValue(panel, i, "")
 		panel.bind.apply(panel)
-		if got, ok := saved(t, panel); !ok || got != "" {
-			t.Fatalf("override=%v %v", got, ok)
-		}
+		got, ok := saved(t, panel)
+		testassert.False(t, !ok || got != "", "override=%v %v", got, ok)
 	})
 }
 
 func TestModelSelectMouseClick(t *testing.T) {
 	app, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	for y, line := range strings.Split(ansi.Strip(app.View()), "\n") {
+	for y, line := range strings.Split(appView(app), "\n") {
 		if i := strings.Index(line, "← gpt-6.2-sol →"); i >= 0 {
 			clickOptions(t, app, displayWidth(line[:i]), y)
 			break
 		}
 	}
-	if got := panel.session.Config.Models.Kanban["codex"]["frontier_model"]; got != "gpt-6.3-astra" || panel.current != sectionExecution {
-		t.Fatalf("model=%q section=%q", got, panel.current)
-	}
+	testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.3-astra", "model")
+	testassert.Eq(t, panel.current, sectionExecution, "section")
 	_, field := modelAt(t, panel, "kanban", "frontier_model")
 	testassert.Eq(t, panel.form.GetFocusedField(), field, "click did not focus the model select")
 }
 
 func TestCustomAgentModelStaysInput(t *testing.T) {
-	dir := t.TempDir()
-	defJSON := `{"schema_version":2,"name":"my-claude","path":"claude","args":{"start":["--model","{model}","--session-id","{session}"],"resume":["--resume","{session}"]},"session":{"mode":"generated"}}`
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "my-claude.json"), []byte(defJSON), 0o600))
-	prev := config.AgentDefinitionDirs
-	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
-		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Path: dir}}
-	}
-	config.ReloadAgentDefinitions()
-	t.Cleanup(func() {
-		config.AgentDefinitionDirs = prev
-		config.ReloadAgentDefinitions()
-	})
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.KanbanAgents["frontier"] = "my-claude"
+	registerCustomAgentDef(t, "my-claude", `{"schema_version":2,"name":"my-claude","path":"claude","args":{"start":["--model","{model}","--session-id","{session}"],"resume":["--resume","{session}"]},"session":{"mode":"generated"}}`)
+	cfg := welcomeConfig(func(c *config.Config) { c.KanbanAgents["frontier"] = "my-claude" })
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	for i, field := range panel.bind.modelFields {
 		if field.Agent != "my-claude" {
 			continue
 		}
-		if shown := focusableFieldAt(panel.bind, panel.bind.fieldIndex[modelFocusKey(field)]); isModelSelect(shown) || panel.bind.modelSelects[i] {
-			t.Fatalf("%s is a select", field.FieldName())
-		}
+		shown := focusableFieldAt(panel.bind, panel.bind.fieldIndex[modelFocusKey(field)])
+		testassert.False(t, isModelSelect(shown) || panel.bind.modelSelects[i], "%s is a select", field.FieldName())
 		return
 	}
 	t.Fatal("no my-claude field")
@@ -325,23 +277,16 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		pumpPanel(panel, panel.dispatch(sectionExecution))
 		focusModel(t, panel, "kanban", "frontier_effort")
 		// high, medium, low, then the CLI default.
-		for range 3 {
-			drivePanel(panel, keyMsg("left"))
-		}
+		driveRepeatKey(panel, "left", 3)
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_effort"], "", "effort")
 		i, _ := modelAt(t, panel, "chat", "effort")
 		setModelValue(panel, i, "")
 		panel.bind.apply(panel)
-		drivePanel(panel, keyMsg("enter"))
+		driveKeys(panel, "enter")
 		testassert.Nil(t, panel.report, "save failed: %+v", panel.report)
-		loaded, err := config.Load(true)
-		testassert.NoErr(t, err)
-		if got, ok := loaded.Models.Kanban["codex"]["frontier_effort"]; !ok || got != "" {
-			t.Fatalf("saved effort=%q %v", got, ok)
-		}
-		if got, ok := loaded.Models.Chat["codex"]["effort"]; !ok || got != "" {
-			t.Fatalf("saved chat effort=%q %v", got, ok)
-		}
+		loaded := mustLoadConfig(t, true)
+		testassert.Eq(t, testassert.HasKey(t, loaded.Models.Kanban["codex"], "frontier_effort"), "", "saved effort")
+		testassert.Eq(t, testassert.HasKey(t, loaded.Models.Chat["codex"], "effort"), "", "saved chat effort")
 	})
 	t.Run("project override", func(t *testing.T) {
 		_, panel := openPanel(t)
@@ -354,11 +299,8 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 			pumpPanel(panel, panel.rebuildSection())
 		}
 		testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
-		overlay, err := config.ReadOverlayFile(path)
-		testassert.NoErr(t, err)
-		if got, ok := config.OverlayGet(overlay, "models", "kanban", "codex", "frontier_effort"); !ok || got != "" {
-			t.Fatalf("override=%v %v", got, ok)
-		}
+		got, ok := config.OverlayGet(mustReadOverlay(t, path), "models", "kanban", "codex", "frontier_effort")
+		testassert.False(t, !ok || got != "", "override=%v %v", got, ok)
 	})
 }
 
@@ -370,14 +312,13 @@ func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	focusModel(t, panel, "review", "large_model")
 	testassert.Eq(t, panel.bind.modelFields[0].Value(), "gpt-6.2-sol", "setup: model")
-	drivePanel(panel, keyMsg("right"))
 	// gpt-6.1-sol is the last listed Codex model, so the custom option follows it.
-	drivePanel(panel, keyMsg("right"))
+	driveKeys(panel, "right", "right")
 	testassert.NotNil(t, panel.custom, "custom input did not open")
 	typeRune(panel, 'X')
 	app.View()
 	clicked := false
-	for y, line := range strings.Split(ansi.Strip(app.View()), "\n") {
+	for y, line := range strings.Split(appView(app), "\n") {
 		if i := strings.Index(line, "← Codex →"); i >= 0 {
 			arrow := i + strings.Index(line[i:], "→")
 			clickOptions(t, app, displayWidth(line[:arrow]), y)
@@ -385,19 +326,15 @@ func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 			break
 		}
 	}
-	if !clicked {
-		t.Fatalf("no reviewer selector:\n%s", ansi.Strip(app.View()))
-	}
+	testassert.True(t, clicked, "no reviewer selector")
 	reviewer := config.ReviewerFor(panel.session.Config, "large", "PMQA")
 	testassert.False(t, reviewer == "codex" || panel.custom != nil, "reviewer=%q custom=%v", reviewer, panel.custom)
-	if model, _ := config.ReviewModelFor(panel.session.Config, reviewer, "PMQA", "large"); model == "gpt-6.1-solX" {
-		t.Fatalf("the text typed for codex went to %s", reviewer)
-	}
+	model, _ := config.ReviewModelFor(panel.session.Config, reviewer, "PMQA", "large")
+	testassert.NotEq(t, model, "gpt-6.1-solX", "the text typed for codex went to %s", reviewer)
 	// Switching back shows the text typed for codex.
 	panel.session.SetReviewer("large", "PMQA", "codex")
-	if model, _ := config.ReviewModelFor(panel.session.Config, "codex", "PMQA", "large"); model != "gpt-6.1-solX" {
-		t.Fatalf("codex model=%q", model)
-	}
+	model, _ = config.ReviewModelFor(panel.session.Config, "codex", "PMQA", "large")
+	testassert.Eq(t, model, "gpt-6.1-solX", "codex model")
 }
 
 func TestOptionsAgentSwitchDoesNotReplayOldModelDraft(t *testing.T) {
@@ -439,9 +376,7 @@ func TestOptionsAgentSwitchDoesNotReplayOldModelDraft(t *testing.T) {
 					model, effort := config.ReviewModelFor(loaded, "grok", "PMQA", "large")
 					testassert.False(t, config.ReviewerFor(loaded, "large", "PMQA") != "grok" || model != "" || effort != loaded.Models.Review["grok"]["effort"], "wrong reviewer selection: %q/%q", model, effort)
 				} else {
-					if loaded.KanbanAgents["hard"] != "grok" || loaded.Models.Kanban["grok"]["hard_model"] != "" {
-						t.Fatalf("wrong execution selection: %+v", loaded.Models.Kanban["grok"])
-					}
+					testassert.False(t, loaded.KanbanAgents["hard"] != "grok" || loaded.Models.Kanban["grok"]["hard_model"] != "", "wrong execution selection: %+v", loaded.Models.Kanban["grok"])
 				}
 			})
 		}
@@ -482,12 +417,9 @@ func TestOptionsSwitchingBackRestoresTheTypedModel(t *testing.T) {
 			pumpPanel(panel, panel.rebuildSection())
 			choose("grok")
 			choose(original)
-			if got := *panel.bind.modelValues[modelIndex()]; got != "typed-model" {
-				t.Fatalf("input shows %q", got)
-			}
-			if model, _ := config.ReviewModelFor(panel.session.Config, original, "PMQA", "large"); model != "typed-model" {
-				t.Fatalf("effective model=%q", model)
-			}
+			testassert.Eq(t, *panel.bind.modelValues[modelIndex()], "typed-model", "input")
+			model, _ := config.ReviewModelFor(panel.session.Config, original, "PMQA", "large")
+			testassert.Eq(t, model, "typed-model", "effective model")
 		})
 	}
 }
@@ -528,62 +460,50 @@ func TestReviewModelEditRefreshesCoupledInheritance(t *testing.T) {
 	}
 }
 
-func TestOptionsPassingOverAnAgentKeepsItsSavedModels(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"] = "codex", "codex"
-	cfg.Models.Kanban["claude"]["hard_model"] = ""
-	cfg.Models.Kanban["claude"]["hard_effort"] = ""
-	_, panel := openPanel(t, cfg)
-	attachTempOverlay(t, panel.session)
-	storedClaude := func() any {
-		t.Helper()
-		raw, err := config.LoadScopeDocument(false)
-		testassert.NoErr(t, err)
-		entry, _ := config.OverlayGet(raw, "models", "kanban", "claude")
-		return entry
-	}
-	before := storedClaude()
-	pumpPanel(panel, panel.openSection(sectionExecution))
-	*panel.bind.tiers["hard"] = "claude"
-	panel.bind.apply(panel)
-	pumpPanel(panel, panel.rebuildSection())
-	*panel.bind.tiers["hard"] = "grok"
-	panel.bind.apply(panel)
-	testassert.NoErr(t, panel.persistNow())
-	if after := storedClaude(); !reflect.DeepEqual(after, before) {
-		t.Fatalf("saved %#v, was %#v", after, before)
-	}
-}
-
-func TestOptionsPassingOverAnAgentKeepsItsProjectOverrides(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.KanbanAgent, cfg.KanbanAgents["hard"] = "codex", "codex"
-	_, panel := openPanel(t, cfg)
-	dir, path := attachTempOverlay(t, panel.session)
-	testassert.NoErr(t, os.WriteFile(path, []byte(`{"models":{"kanban":{"claude":{"hard_model":"hand-model"}}}}`), 0o600))
-	storedClaude := func() any {
-		t.Helper()
-		overlay, err := config.ReadOverlayFile(path)
-		testassert.NoErr(t, err)
-		entry, _ := config.OverlayGet(overlay, "models", "kanban", "claude")
-		return entry
-	}
-	overlay, err := config.ReadOverlayFile(path)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, panel.session.AttachOverlay(config.OverlayLocation{ProjectRoot: dir, Path: path, Exists: true}, overlay))
-	testassert.NoErr(t, panel.session.SetTarget(config.TargetOverlay))
-	before := storedClaude()
-	pumpPanel(panel, panel.openSection(sectionExecution))
-	*panel.bind.tiers["hard"] = "claude"
-	panel.bind.apply(panel)
-	pumpPanel(panel, panel.rebuildSection())
-	*panel.bind.tiers["hard"] = "grok"
-	panel.bind.apply(panel)
-	testassert.NoErr(t, panel.persistNow())
-	if after := storedClaude(); !reflect.DeepEqual(after, before) {
-		t.Fatalf("saved %#v, was %#v", after, before)
+func TestOptionsPassingOverAnAgentKeepsSavedModels(t *testing.T) {
+	for _, project := range []bool{false, true} {
+		name := "global"
+		if project {
+			name = "project"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := welcomeConfig(func(c *config.Config) {
+				c.KanbanAgent, c.KanbanAgents["hard"] = "codex", "codex"
+				if !project {
+					c.Models.Kanban["claude"]["hard_model"] = ""
+					c.Models.Kanban["claude"]["hard_effort"] = ""
+				}
+			})
+			_, panel := openPanel(t, cfg)
+			dir, path := attachTempOverlay(t, panel.session)
+			if project {
+				testkit.WriteConfig(t, path, `{"models":{"kanban":{"claude":{"hard_model":"hand-model"}}}}`)
+				testassert.NoErr(t, panel.session.AttachOverlay(config.OverlayLocation{ProjectRoot: dir, Path: path, Exists: true}, mustReadOverlay(t, path)))
+				testassert.NoErr(t, panel.session.SetTarget(config.TargetOverlay))
+			}
+			storedClaude := func() any {
+				t.Helper()
+				var doc map[string]any
+				if project {
+					doc = mustReadOverlay(t, path)
+				} else {
+					var err error
+					doc, err = config.LoadScopeDocument(false)
+					testassert.NoErr(t, err)
+				}
+				entry, _ := config.OverlayGet(doc, "models", "kanban", "claude")
+				return entry
+			}
+			before := storedClaude()
+			pumpPanel(panel, panel.openSection(sectionExecution))
+			*panel.bind.tiers["hard"] = "claude"
+			panel.bind.apply(panel)
+			pumpPanel(panel, panel.rebuildSection())
+			*panel.bind.tiers["hard"] = "grok"
+			panel.bind.apply(panel)
+			testassert.NoErr(t, panel.persistNow())
+			testassert.DeepEq(t, storedClaude(), before, "saved claude models")
+		})
 	}
 }
 
@@ -591,8 +511,7 @@ func TestExecutionSectionOrderPutsChatBeforeLauncher(t *testing.T) {
 	app, panel := openPanel(t)
 	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	_, view := panel.view()
-	plain := ansi.Strip(view)
+	plain := panelText(panel)
 	frontier := optionTitle(uiText("tiers.agent_frontier"))
 	hard := optionTitle(uiText("tiers.agent_hard"))
 	standard := optionTitle(uiText("tiers.agent_standard"))
@@ -601,46 +520,39 @@ func TestExecutionSectionOrderPutsChatBeforeLauncher(t *testing.T) {
 	launcher := optionTitle(uiText("menu.launcher"))
 	fi, hi, si, ri, ci, lai := strings.Index(plain, frontier), strings.Index(plain, hard), strings.Index(plain, standard), strings.Index(plain, routine), strings.Index(plain, chat), strings.Index(plain, launcher)
 	testassert.False(t, fi < 0 || hi < 0 || si < 0 || ri < 0 || ci < 0 || lai < 0, "missing titles:\n%s", plain)
-	testassert.True(t, (fi < hi && hi < si && si < ri && ri < ci && ci < lai), "order frontier=%d hard=%d standard=%d routine=%d chat=%d launcher=%d\n%s", fi, hi, si, ri, ci, lai, plain)
-	indentModel := optionTitle(modelIndent + uiText("menu.field_model"))
-	testassert.Contains(t, plain, indentModel, "chat/execution model title is not indented:\n%s", plain)
+	testassert.True(t, fi < hi && hi < si && si < ri && ri < ci && ci < lai, "order frontier=%d hard=%d standard=%d routine=%d chat=%d launcher=%d\n%s", fi, hi, si, ri, ci, lai, plain)
+	testassert.Contains(t, plain, optionTitle(modelIndent+uiText("menu.field_model")), "chat/execution model title is not indented")
 }
 
 func TestChatAgentSwitchRebuildsFieldsAndKeepsFocus(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	testassert.NotNil(t, panel.bind, "no bind")
-	before := panel.bind.chat
 	next := "claude"
-	if before == next {
+	if panel.bind.chat == next {
 		next = "grok"
 	}
 	panel.bind.chat = next
 	panel.bind.apply(panel)
-	testassert.Eq(t, panel.rebuildFocus, chatFocusKey(), "rebuildFocus=%q", panel.rebuildFocus)
-	testassert.Eq(t, panel.session.Config.ChatAgent, next, "chat_agent=%s", panel.session.Config.ChatAgent)
+	testassert.Eq(t, panel.rebuildFocus, chatFocusKey(), "rebuildFocus")
+	testassert.Eq(t, panel.session.Config.ChatAgent, next, "chat_agent")
 	pumpPanel(panel, panel.rebuildSection())
-	testassert.Eq(t, panel.bind.chat, next, "bind.chat=%s", panel.bind.chat)
+	testassert.Eq(t, panel.bind.chat, next, "bind.chat")
 	fields := panel.session.ChatModelFieldsFor()
 	testassert.False(t, len(fields) == 0 || fields[0].Agent != next, "fields=%+v", fields)
 }
 
 func TestCursorChatOmitsEffortInput(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.ChatAgent = "cursor"
-	_, panel := openPanel(t, cfg)
+	_, panel := openPanel(t, welcomeConfig(func(c *config.Config) { c.ChatAgent = "cursor" }))
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	for _, field := range panel.bind.modelFields {
-		testassert.False(t, field.Kind() == "chat" && field.FieldName() == "effort", "cursor chat created effort: %+v", field)
-	}
 	var chatFields int
 	for _, field := range panel.bind.modelFields {
+		testassert.False(t, field.Kind() == "chat" && field.FieldName() == "effort", "cursor chat created effort: %+v", field)
 		if field.Kind() == "chat" {
 			chatFields++
 		}
 	}
-	testassert.Eq(t, chatFields, 1, "chat fields=%d", chatFields)
+	testassert.Eq(t, chatFields, 1, "chat fields")
 }
 
 // A kanban_agent that names an agent this version does not know has no control of its
@@ -649,23 +561,14 @@ func TestExecutionSectionShowsAnUnknownKanbanAgent(t *testing.T) {
 	_, panel := openPanel(t)
 	panel.session.Config.KanbanAgent = "newagent"
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	_, view := panel.view()
-	if plain := ansi.Strip(view); !strings.Contains(plain, "kanban_agent: newagent") {
-		t.Fatalf("the unknown kanban_agent is not shown:\n%s", plain)
-	}
+	testassert.Contains(t, panelText(panel), "kanban_agent: newagent", "the unknown kanban_agent is not shown")
 	panel.session.Config.KanbanAgent = "codex"
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	_, view = panel.view()
-	if plain := ansi.Strip(view); strings.Contains(plain, "newagent") {
-		t.Fatalf("the note stayed for a known agent:\n%s", plain)
-	}
+	testassert.NotContains(t, panelText(panel), "newagent", "the note stayed for a known agent")
 }
 
 func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.ReviewMode["small"] = config.ReviewModeCombined
-	_, panel := openPanel(t, initial)
+	_, panel := openPanel(t, welcomeConfig(func(c *config.Config) { c.ReviewMode["small"] = config.ReviewModeCombined }))
 	pumpPanel(panel, panel.dispatch(sectionReview))
 
 	modeKey := reviewModeFocusKey("large")
@@ -679,9 +582,8 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 			testassert.Eq(t, shown, slices.Contains(roles, role), "large mode %s, %s shown = %t", want, role, shown)
 		}
 		smallMode := panel.bind.fieldIndex[reviewModeFocusKey("small")]
-		if combined, ok := panel.bind.fieldIndex[reviewerFocusKey(config.CombinedReviewRole, "small")]; !ok || combined != smallMode+1 {
-			t.Fatal("small combined reviewer must follow its mode selector")
-		}
+		combined, ok := panel.bind.fieldIndex[reviewerFocusKey(config.CombinedReviewRole, "small")]
+		testassert.False(t, !ok || combined != smallMode+1, "small combined reviewer must follow its mode selector")
 	}
 	editModel := func(scale, role, value string) {
 		t.Helper()
@@ -703,12 +605,12 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 	editModel("small", config.CombinedReviewRole, "small-combined")
 	panel.rebuildAt(modeKey)
 	pumpPanel(panel, panel.rebuildSection())
-	drivePanel(panel, keyMsg("right"))
+	driveKeys(panel, "right")
 	assertMode(config.ReviewModeCombined, config.CombinedReviewRole)
 	editModel("large", config.CombinedReviewRole, "large-combined")
 	panel.rebuildAt(modeKey)
 	pumpPanel(panel, panel.rebuildSection())
-	drivePanel(panel, keyMsg("left"))
+	driveKeys(panel, "left")
 	assertMode(config.ReviewModeSeparate, "PMQA", "Security")
 	testassert.Eq(t, panel.session.Config.CombinedReview["large"]["model"], "large-combined", "hidden combined draft")
 
@@ -720,8 +622,7 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 	editModel("small", "Security", "small-security")
 	panel.session.SetReviewMode("small", config.ReviewModeCombined)
 	testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
-	saved, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
+	saved := mustLoadScope(t, false)
 	want := map[string]string{
 		"large/PMQA": "large-pm", "large/Security": "large-security", "large/PMQA+Security": "large-combined",
 		"small/PMQA": "small-pm", "small/Security": "small-security", "small/PMQA+Security": "small-combined",
@@ -737,21 +638,17 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 }
 
 func TestFirstCombinedModeSaveKeepsDisplayedSelection(t *testing.T) {
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.Reviewers["large"]["PMQA"], initial.Reviewers["large"]["Security"] = "codex", "claude"
-	initial.Models.ReviewRoles["PMQA"]["large_model"] = "shown-model"
-	initial.Models.ReviewRoles["PMQA"]["large_effort"] = "medium"
+	initial := welcomeConfig(func(c *config.Config) {
+		c.Reviewers["large"]["PMQA"], c.Reviewers["large"]["Security"] = "codex", "claude"
+		c.Models.ReviewRoles["PMQA"]["large_model"] = "shown-model"
+		c.Models.ReviewRoles["PMQA"]["large_effort"] = "medium"
+	})
 	_, panel := openPanel(t, initial)
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	drivePanel(panel, keyMsg("right"))
-	drivePanel(panel, keyMsg("enter"))
-	saved, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
+	driveKeys(panel, "right", "enter")
+	saved := mustLoadScope(t, false)
 	want := map[string]string{"agent": "codex", "model": "shown-model", "effort": "medium"}
-	if got := saved.CombinedReview["large"]; !maps.Equal(got, want) {
-		t.Fatalf("saved combined settings = %v, want %v", got, want)
-	}
+	testassert.True(t, maps.Equal(saved.CombinedReview["large"], want), "saved combined settings = %v, want %v", saved.CombinedReview["large"], want)
 	testassert.False(t, config.ReviewModeFor(saved, "large") != config.ReviewModeCombined ||
 		saved.Reviewers["large"]["Security"] != "claude" || len(saved.CombinedReview["small"]) != 0, "mode change affected another reviewer or scale: %v", saved.CombinedReview)
 }

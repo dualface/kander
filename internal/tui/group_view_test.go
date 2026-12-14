@@ -1,9 +1,7 @@
 package tui
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/muesli/termenv"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func clusterTasks() []Task {
@@ -44,18 +42,16 @@ func collapseApp(tasks []Task) *App {
 	return app
 }
 
-func renderStateColumn(t *testing.T, model *BoardModel, state string) string {
-	t.Helper()
+func renderColumnPanelForTest(model *BoardModel, state string, focus bool) string {
 	app := newApp(true, 30, tuiPageContext(),
 		func() (BoardPayload, error) { return BoardPayload{}, nil },
 		func(string) (Task, error) { return Task{}, nil },
 		"light", 5, nil, nil)
 	app.Model = model
-	app.Model.FocusState(state)
-	body := len(columnRows(model, state))
-	if body < 1 {
-		body = 1
+	if focus {
+		app.Model.FocusState(state)
 	}
+	body := max(len(columnRows(model, state)), 1)
 	return app.renderColumnPanel(themePalette("light"), boardLayout{
 		State: state, Width: 44, Height: body + 2, BodyHeight: body,
 		FirstVisual: true, LastVisual: true,
@@ -64,44 +60,34 @@ func renderStateColumn(t *testing.T, model *BoardModel, state string) string {
 
 func columnPlain(t *testing.T, model *BoardModel, state string) string {
 	t.Helper()
-	return ansi.Strip(renderStateColumn(t, model, state))
+	return ansi.Strip(renderColumnPanelForTest(model, state, true))
 }
 
 func TestGroupHeaderStartsExpanded(t *testing.T) {
 	model := collapseModel(clusterTasks())
-	testassert.Eq(t, len(model.Collapsed), 0, "flag stored before a collapse: %v", model.Collapsed)
+	testassert.MapLen(t, model.Collapsed, 0, "flag stored before a collapse")
 	rows := columnRows(model, "todo")
 	testassert.False(t, len(rows) == 0 || rows[0].kind != "header" || rows[0].group != "20260930-g1", "first row %#v", rows)
 	want := []string{"header", "card", "card", "card", "gap", "card", "card", "card", "gap", "card", "card", "card", "gap"}
-	if len(rows) != len(want) {
-		t.Fatalf("rows %d want %d", len(rows), len(want))
-	}
+	testassert.Len(t, rows, len(want), "rows")
 	for i, kind := range want {
-		if rows[i].kind != kind {
-			t.Fatalf("row %d %s want %s", i, rows[i].kind, kind)
-		}
+		testassert.Eq(t, rows[i].kind, kind, "row %d", i)
 	}
 	testassert.False(t, !rows[4].rail || rows[8].rail, "rail gaps header-to-member %#v", rows)
 	plain := columnPlain(t, model, "todo")
 	testassert.False(t, !strings.Contains(plain, "▾") || strings.Contains(plain, "▸"), "twistie:\n%s", plain)
 	for _, id := range []string{"A", "C", "B"} {
-		testassert.Contains(t, plain, id, "missing %s\n%s", id, plain)
+		testassert.Contains(t, plain, id, "missing %s", id)
 	}
-	working := columnRows(model, "working")
-	for _, row := range working {
+	for _, row := range columnRows(model, "working") {
 		testassert.NotEq(t, row.kind, "header", "singleton column drew a header")
 	}
 	testassert.Contains(t, columnPlain(t, model, "working"), "solo", "singleton card missing")
-	if !strings.Contains(strings.Split(plain, "\n")[0], " 3 ") {
-		t.Fatalf("badge %q", strings.Split(plain, "\n")[0])
-	}
+	testassert.Contains(t, strings.Split(plain, "\n")[0], " 3 ", "badge")
 }
 
 func TestGroupHeaderTextWithoutRail(t *testing.T) {
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
-
+	useTrueColor(t)
 	text := groupHeaderText(compactGroup("20260930-g1"), 2, 40, false)
 	testassert.False(t, displayWidth(text) != 40 || !strings.HasPrefix(text, "▾ ") || !strings.HasSuffix(text, "2") || !strings.Contains(text, "g1"), "header text %q", text)
 	narrow := groupHeaderText("group-name", 12, 4, true)
@@ -114,8 +100,8 @@ func TestGroupHeaderTextWithoutRail(t *testing.T) {
 		"light", 5, nil, nil)
 	app.Model = model
 	app.Model.FocusState("todo")
-	plain := ansi.Strip(renderStateColumn(t, model, "todo"))
-	testassert.Contains(t, plain, text, "rendered header missing %q\n%s", text, plain)
+	plain := columnPlain(t, model, "todo")
+	testassert.Contains(t, plain, text, "rendered header missing %q", text)
 	testassert.NotContains(t, plain, "20260930-g1", "raw group id leaked")
 	model.HeaderFocus["todo"] = "20260930-g1"
 	p := themePalette("light")
@@ -132,12 +118,9 @@ func TestCollapseHidesOnlyClusteredColumn(t *testing.T) {
 	model.SelectTaskIndex("todo", 0)
 	model.ToggleCollapsed("20260930-g1")
 	testassert.True(t, model.Collapsed["20260930-g1"], "collapse flag was not stored")
-	if model.HeaderFocus["todo"] != "20260930-g1" {
-		t.Fatalf("focus %q", model.HeaderFocus["todo"])
-	}
-	if model.HeaderFocus["working"] != "" || model.SelectedIDs["working"] != "solo" {
-		t.Fatalf("working focus header %q card %q", model.HeaderFocus["working"], model.SelectedIDs["working"])
-	}
+	testassert.Eq(t, model.HeaderFocus["todo"], "20260930-g1", "focus")
+	testassert.Eq(t, model.HeaderFocus["working"], "", "working focus header")
+	testassert.Eq(t, model.SelectedIDs["working"], "solo", "working selected card")
 	todo := columnPlain(t, model, "todo")
 	testassert.False(t, strings.Contains(todo, "\nA") || strings.Contains(todo, " A") || strings.Contains(todo, "C"), "collapsed members still drawn:\n%s", todo)
 	testassert.False(t, !strings.Contains(todo, "▸") || strings.Contains(todo, "▾"), "collapsed twistie:\n%s", todo)
@@ -146,11 +129,9 @@ func TestCollapseHidesOnlyClusteredColumn(t *testing.T) {
 	testassert.False(t, !strings.Contains(working, "solo") || strings.Contains(working, "▸") || strings.Contains(working, "▾"), "singleton changed:\n%s", working)
 	model.ToggleCollapsed("20260930-g1")
 	model.FocusState("todo")
-	testassert.False(t, model.Collapsed["20260930-g1"], "expand removed the remembered flag value")
-	testassert.HasKey(t, model.Collapsed, "20260930-g1", "expand dropped the flag")
-	if model.HeaderFocus["todo"] != "20260930-g1" || model.SelectedTask() != nil {
-		t.Fatalf("header %q task %#v", model.HeaderFocus["todo"], model.SelectedTask())
-	}
+	testassert.False(t, testassert.HasKey(t, model.Collapsed, "20260930-g1", "expand dropped the flag"), "expand removed the remembered flag value")
+	testassert.Eq(t, model.HeaderFocus["todo"], "20260930-g1", "header focus")
+	testassert.Nil(t, model.SelectedTask(), "selected task")
 	testassert.Contains(t, columnPlain(t, model, "todo"), "A", "expand did not draw members")
 }
 
@@ -163,23 +144,17 @@ func TestGroupHeaderKeys(t *testing.T) {
 	app.handleBoardKey(" ")
 	testassert.False(t, app.Model.Collapsed["20260930-g1"] || app.Detail != nil, "space on a header should expand without opening detail")
 	app.handleBoardKey("j")
-	if app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "A" {
-		t.Fatalf("j from header = %#v", app.Model.SelectedTask())
-	}
+	testassert.False(t, app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "A", "j from header = %#v", app.Model.SelectedTask())
 	app.handleBoardKey(" ")
 	testassert.False(t, app.Model.Collapsed["20260930-g1"] || app.Detail != nil, "space on a card changed the group or opened detail")
 	app.handleBoardKey("z")
 	testassert.False(t, !app.Model.Collapsed["20260930-g1"] || app.Model.focusedHeaderGroup("todo") != "20260930-g1", "z on a member did not collapse to the header")
 	app.handleBoardKey("j")
-	if app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "B" {
-		t.Fatalf("j skipped to %#v", app.Model.SelectedTask())
-	}
+	testassert.False(t, app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "B", "j skipped to %#v", app.Model.SelectedTask())
 	app.handleBoardKey("k")
 	testassert.Eq(t, app.Model.focusedHeaderGroup("todo"), "20260930-g1", "k did not return to the collapsed header")
 	app.HandleMouse(8, 8, mouseBtn5Pressed)
-	if app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "B" {
-		t.Fatalf("wheel skipped to %#v", app.Model.SelectedTask())
-	}
+	testassert.False(t, app.Model.SelectedTask() == nil || app.Model.SelectedTask().TaskID != "B", "wheel skipped to %#v", app.Model.SelectedTask())
 	app.handleBoardKey("k")
 	app.Model.SelectTaskIndex("todo", 2)
 	before := app.Model.Collapsed["20260930-g1"]
@@ -187,19 +162,14 @@ func TestGroupHeaderKeys(t *testing.T) {
 	testassert.False(t, app.Model.Collapsed["20260930-g1"] != before || app.Model.SelectedIDs["todo"] != "B", "z on a plain card toggled the group")
 	app.Model.MoveFocusEdge(false)
 	copied := ""
-	app.CopyFn = func(text string) (bool, string) {
-		copied = text
-		return true, ""
-	}
+	app.CopyFn = func(text string) (bool, string) { copied = text; return true, "" }
 	app.handleBoardKey("y")
 	testassert.False(t, copied != "20260930-g1" || app.CopyNotice == "", "header y copied %q notice %q", copied, app.CopyNotice)
 	app.handleBoardKey("m")
 	testassert.Nil(t, app.TaskActions, "header m opened the task menu")
-	app.handleBoardKey("j")
-	app.handleBoardKey("y")
-	testassert.Eq(t, copied, "B", "card y copied %q", copied)
-	app.handleBoardKey("k")
-	app.handleBoardKey("enter")
+	sendBoardKeys(app, "j", "y")
+	testassert.Eq(t, copied, "B", "card y")
+	sendBoardKeys(app, "k", "enter")
 	testassert.Nil(t, app.Detail, "enter on a header opened detail")
 }
 
@@ -207,19 +177,15 @@ func TestGroupHeaderClickAndDoubleClick(t *testing.T) {
 	app := collapseApp(clusterTasks())
 	panel, body, ok := focusedBody(t, app, "todo")
 	testassert.True(t, ok, "todo panel missing")
-	x := panel.X + 4
-	headerY := body
+	x, headerY := panel.X+4, body
 	when := time.Unix(1_700_000_100, 0)
 	when = releaseClick(app, x, headerY, when)
 	testassert.False(t, !app.Model.Collapsed["20260930-g1"] || app.Detail != nil || app.Model.focusedHeaderGroup("todo") != "20260930-g1", "single click should focus and collapse once")
 	when = releaseClick(app, x, headerY, when)
 	testassert.False(t, !app.Model.Collapsed["20260930-g1"] || app.Detail != nil, "the double-click release toggled again or opened detail")
-	when = when.Add(600 * time.Millisecond)
+	when = releaseClick(app, x, headerY, when.Add(600*time.Millisecond))
 	when = releaseClick(app, x, headerY, when)
-	when = releaseClick(app, x, headerY, when)
-	if app.Model.Collapsed["20260930-g1"] || app.Detail != nil {
-		t.Fatalf("second double-click collapsed=%v detail=%v", app.Model.Collapsed["20260930-g1"], app.Detail != nil)
-	}
+	testassert.False(t, app.Model.Collapsed["20260930-g1"] || app.Detail != nil, "second double-click collapsed=%v detail=%v", app.Model.Collapsed["20260930-g1"], app.Detail != nil)
 
 	rows := columnRows(app.Model, "todo")
 	cardY := -1
@@ -230,9 +196,7 @@ func TestGroupHeaderClickAndDoubleClick(t *testing.T) {
 	}
 	testassert.False(t, cardY < 0, "member line missing")
 	releaseClick(app, x, cardY, when.Add(time.Second))
-	if app.Model.Collapsed["20260930-g1"] || app.Detail != nil || app.Model.SelectedIDs["todo"] != "A" {
-		t.Fatalf("member click collapsed=%v detail=%v id=%s", app.Model.Collapsed["20260930-g1"], app.Detail != nil, app.Model.SelectedIDs["todo"])
-	}
+	testassert.False(t, app.Model.Collapsed["20260930-g1"] || app.Detail != nil || app.Model.SelectedIDs["todo"] != "A", "member click collapsed=%v detail=%v id=%s", app.Model.Collapsed["20260930-g1"], app.Detail != nil, app.Model.SelectedIDs["todo"])
 	gapY := -1
 	for i, row := range rows {
 		if row.kind == "gap" && row.rail {
@@ -259,9 +223,7 @@ func TestSearchDrawsCollapsedGroupExpanded(t *testing.T) {
 	testassert.Eq(t, model.focusedHeaderGroup("todo"), "20260930-g1", "clearing search left focus on a hidden member")
 	hidden := columnPlain(t, model, "todo")
 	testassert.False(t, strings.Contains(hidden, "A") || strings.Contains(hidden, "C") || !strings.Contains(hidden, "▸"), "cleared search still draws members:\n%s", hidden)
-	if !strings.Contains(strings.Split(hidden, "\n")[0], " 3 ") {
-		t.Fatalf("badge lost a hidden card: %q", strings.Split(hidden, "\n")[0])
-	}
+	testassert.Contains(t, strings.Split(hidden, "\n")[0], " 3 ", "badge lost a hidden card")
 }
 
 func TestCollapseFlagSurvivesRefresh(t *testing.T) {
@@ -351,9 +313,7 @@ func TestCompactClusterUsesSameRows(t *testing.T) {
 	rows := columnRows(app.Model, "todo")
 	rows = rows[:columnBodyLines(app.Model, "todo")]
 	panel := layoutPanelForState(app.visibleColumnLayout(), "todo")
-	if panel == nil || panel.BodyHeight < len(rows) {
-		t.Fatalf("panel %#v rows %d", panel, len(rows))
-	}
+	testassert.False(t, panel == nil || panel.BodyHeight < len(rows), "panel %#v rows %d", panel, len(rows))
 	body := panel.Y
 	if !panel.SkipTop {
 		body++
@@ -380,19 +340,13 @@ func TestToggleTaskGroupHelp(t *testing.T) {
 		}
 	}
 	testassert.True(t, found, "help missing z")
-	wants := map[string]string{
+	for name, want := range map[string]string{
 		"en.json":    "collapse or expand task group",
 		"zh-CN.json": "折叠或展开任务组",
 		"ja.json":    "タスクグループを折りたたむ／展開",
-	}
-	for name, want := range wants {
-		data, err := os.ReadFile(filepath.Join("..", "i18n", "locales", name))
-		testassert.NoErr(t, err)
-		var msgs map[string]string
-		testassert.NoErr(t, json.Unmarshal(data, &msgs))
-		if msgs["tui.toggle_task_group"] != want {
-			t.Fatalf("%s %q", name, msgs["tui.toggle_task_group"])
-		}
+	} {
+		msgs := testkit.ReadJSON[map[string]string](t, filepath.Join("..", "i18n", "locales", name))
+		testassert.Eq(t, msgs["tui.toggle_task_group"], want, name)
 	}
 }
 
@@ -417,10 +371,7 @@ func releaseClick(app *App, x, y int, when time.Time) time.Time {
 }
 
 func TestGroupIndentAndColumnWidth(t *testing.T) {
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
-
+	useTrueColor(t)
 	title := strings.Repeat("任务abc", 12)
 	tasks := []Task{
 		{TaskID: "A", Title: title, State: "todo", TaskGroup: "20260930-g1"},
@@ -442,22 +393,14 @@ func TestGroupIndentAndColumnWidth(t *testing.T) {
 				expectFilled(t, "grouped column", frame)
 				lines := strings.Split(ansi.Strip(frame), "\n")
 				for i, line := range lines[1 : len(lines)-1] {
-					if displayWidth(line) != width {
-						t.Fatalf("row %d width %d want %d: %q", i, displayWidth(line), width, line)
-					}
+					testassert.Eq(t, displayWidth(line), width, "row %d: %q", i, line)
 				}
-				if !strings.HasPrefix(lines[1], "│ ▾ ") || !strings.HasSuffix(lines[1], "2 │") {
-					t.Fatalf("header indent or count: %q", lines[1])
-				}
+				testassert.True(t, strings.HasPrefix(lines[1], "│ ▾ ") && strings.HasSuffix(lines[1], "2 │"), "header indent or count: %q", lines[1])
 				wantTitle := "│ │ " + clipText(title, contentWidth-2)
-				if !strings.HasPrefix(lines[2], wantTitle) {
-					t.Fatalf("member title: %q want prefix %q", lines[2], wantTitle)
-				}
+				testassert.True(t, strings.HasPrefix(lines[2], wantTitle), "member title: %q want prefix %q", lines[2], wantTitle)
 				for i, row := range rows {
 					if row.kind == "card" || row.rail {
-						if !strings.HasPrefix(lines[i+1], "│ │ ") {
-							t.Fatalf("member row %d indent: %q", i, lines[i+1])
-						}
+						testassert.True(t, strings.HasPrefix(lines[i+1], "│ │ "), "member row %d indent: %q", i, lines[i+1])
 					}
 				}
 			})
@@ -491,13 +434,9 @@ func TestGroupIndentMouseSelection(t *testing.T) {
 			}
 			app.MouseAnchor = app.boardCardHit(startX, body)
 			app.MouseCursor = app.boardCardHit(startX+6, body)
-			if got := app.extractBoardMouseSelection(); got != "甲乙abc" {
-				t.Fatalf("copied text %q", got)
-			}
+			testassert.Eq(t, app.extractBoardMouseSelection(), "甲乙abc", "copied text")
 			app.MouseCursor = app.boardCardHit(panel.X+panel.Width-2, body)
-			if got, want := app.extractBoardMouseSelection(), clipText(task.Title, width); got != want {
-				t.Fatalf("copied clipped title %q want %q", got, want)
-			}
+			testassert.Eq(t, app.extractBoardMouseSelection(), clipText(task.Title, width), "copied clipped title")
 		})
 	}
 }
@@ -511,9 +450,7 @@ func TestColumnClustersOrderAndRail(t *testing.T) {
 		{TaskID: "D", Title: "delta", State: "todo", TaskGroup: "20260930-g2"},
 		{TaskID: "E", Title: "epsilon", State: "todo", TaskGroup: "20260930-g2"},
 	}})
-	got := taskIDs(model.TasksFor("todo"))
-	testassert.Eq(t, strings.Join(got, ","), "A,C,B,D,E", "order %v", got)
-	pads := columnRailMarks(t, model, "todo")
+	testassert.Eq(t, strings.Join(taskIDs(model.TasksFor("todo")), ","), "A,C,B,D,E", "order")
 	want := []rune{
 		' ',
 		'│', '│', '│', '│',
@@ -523,15 +460,11 @@ func TestColumnClustersOrderAndRail(t *testing.T) {
 		'│', '│', '│', '│',
 		'│', '│', '│', ' ',
 	}
-	if string(pads) != string(want) {
-		t.Fatalf("pads %q want %q", string(pads), string(want))
-	}
-	plain := ansi.Strip(renderTodoColumn(t, model))
+	testassert.Eq(t, string(columnRailMarks(t, model, "todo")), string(want), "pads")
+	plain := ansi.Strip(renderColumnPanelForTest(model, "todo", false))
 	testassert.False(t, strings.Contains(plain, "20260930-g1") || strings.Contains(plain, "20260930-g2"), "raw group id leaked:\n%s", plain)
 	testassert.False(t, !strings.Contains(plain, "g1") || !strings.Contains(plain, "g2"), "compact group missing:\n%s", plain)
-	if !strings.Contains(strings.Split(plain, "\n")[0], " 5 ") {
-		t.Fatalf("badge lost the card count:\n%s", strings.Split(plain, "\n")[0])
-	}
+	testassert.Contains(t, strings.Split(plain, "\n")[0], " 5 ", "badge lost the card count")
 }
 
 func TestPlainCardsKeepFilteredOrderWithoutRail(t *testing.T) {
@@ -541,9 +474,7 @@ func TestPlainCardsKeepFilteredOrderWithoutRail(t *testing.T) {
 		{TaskID: "S", Title: "single", State: "todo", TaskGroup: "only-one"},
 		{TaskID: "U2", Title: "two", State: "todo"},
 	}})
-	if strings.Join(taskIDs(model.TasksFor("todo")), ",") != "U1,S,U2" {
-		t.Fatalf("order %v", taskIDs(model.TasksFor("todo")))
-	}
+	testassert.Eq(t, strings.Join(taskIDs(model.TasksFor("todo")), ","), "U1,S,U2", "order")
 	for i, pad := range columnRailMarks(t, model, "todo") {
 		testassert.NotEq(t, pad, '│', "pad %d is a group rail", i)
 	}
@@ -560,9 +491,7 @@ func TestFilteredSingletonStaysPutWithoutRail(t *testing.T) {
 	}})
 	model.Query = "keep"
 	model.Normalize()
-	got := taskIDs(model.TasksFor("todo"))
-	testassert.Eq(t, strings.Join(got, ","), "S,U,M1,M2", "order %v", got)
-	pads := columnRailMarks(t, model, "todo")
+	testassert.Eq(t, strings.Join(taskIDs(model.TasksFor("todo")), ","), "S,U,M1,M2", "order")
 	// S and U are plain. M1 and M2 are a cluster, with a header and the gap under M1.
 	want := []rune{
 		' ', ' ', ' ', ' ',
@@ -571,9 +500,7 @@ func TestFilteredSingletonStaysPutWithoutRail(t *testing.T) {
 		'│', '│', '│', '│',
 		'│', '│', '│', ' ',
 	}
-	if string(pads) != string(want) {
-		t.Fatalf("pads %q want %q", string(pads), string(want))
-	}
+	testassert.Eq(t, string(columnRailMarks(t, model, "todo")), string(want), "pads")
 }
 
 func TestGroupRailSlotsBumpOnlyAgainstPreviousCluster(t *testing.T) {
@@ -586,9 +513,7 @@ func TestGroupRailSlotsBumpOnlyAgainstPreviousCluster(t *testing.T) {
 			Task{TaskID: group + "-b", State: "todo", TaskGroup: group},
 		)
 	}
-	if got := displayedRailSlots(tasks, false); strings.Join(ints(got), ",") != "0,1,0" {
-		t.Fatalf("slots %v", got)
-	}
+	testassert.DeepEq(t, displayedRailSlots(tasks, false), []int{0, 1, 0}, "slots")
 
 	// A singleton between two base-0 clusters does not take a slot.
 	between := []Task{
@@ -598,9 +523,7 @@ func TestGroupRailSlotsBumpOnlyAgainstPreviousCluster(t *testing.T) {
 		{TaskID: "b1", State: "todo", TaskGroup: zeros[1]},
 		{TaskID: "b2", State: "todo", TaskGroup: zeros[1]},
 	}
-	if got := displayedRailSlots(between, false); strings.Join(ints(got), ",") != "0,1" {
-		t.Fatalf("slots around a singleton %v", got)
-	}
+	testassert.DeepEq(t, displayedRailSlots(between, false), []int{0, 1}, "slots around a singleton")
 
 	todo := []Task{
 		{TaskID: "t1", State: "todo", TaskGroup: zeros[0]},
@@ -624,10 +547,7 @@ func TestGroupRailContrast(t *testing.T) {
 }
 
 func TestSelectedClusterKeepsIndentedSlotColor(t *testing.T) {
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
-
+	useTrueColor(t)
 	task := Task{TaskID: "A", Title: "alpha", State: "todo", TaskGroup: "20260930-g1"}
 	mate := Task{TaskID: "C", Title: "gamma", State: "todo", TaskGroup: "20260930-g1"}
 	app := railApp([]Task{task, mate})
@@ -649,10 +569,7 @@ func TestSelectedClusterKeepsIndentedSlotColor(t *testing.T) {
 }
 
 func TestUngroupedSelectedCardStaysOneBlock(t *testing.T) {
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
-
+	useTrueColor(t)
 	task := Task{TaskID: "U", Title: "plain", State: "todo"}
 	app := railApp([]Task{task})
 	app.Model.SelectedIDs["todo"] = task.TaskID
@@ -676,18 +593,14 @@ func assertRailFamily(t *testing.T, colors [groupRailSlots]lipgloss.Color, dark 
 		testassert.False(t, seen[value], "duplicate rail color %s", value)
 		seen[value] = true
 	}
-	if len(seen) != groupRailSlots {
-		t.Fatalf("palette size %d", len(seen))
-	}
+	testassert.MapLen(t, seen, groupRailSlots, "palette size")
 	for _, name := range namedThemeNames() {
 		if themeIsDark(name) != dark {
 			continue
 		}
 		bg := string(themePalette(name).Bg)
 		for _, color := range colors {
-			if ratio := contrastRatio(string(color), bg); ratio < 3 {
-				t.Fatalf("%s on %s = %.2f", color, name, ratio)
-			}
+			testassert.False(t, contrastRatio(string(color), bg) < 3, "%s on %s = %.2f", color, name, contrastRatio(string(color), bg))
 		}
 	}
 }
@@ -740,40 +653,19 @@ func railApp(tasks []Task) *App {
 	return app
 }
 
-func renderTodoColumn(t *testing.T, model *BoardModel) string {
-	t.Helper()
-	app := newApp(true, 30, tuiPageContext(),
-		func() (BoardPayload, error) { return BoardPayload{}, nil },
-		func(string) (Task, error) { return Task{}, nil },
-		"light", 5, nil, nil)
-	app.Model = model
-	body := len(columnRows(model, "todo"))
-	if body < 1 {
-		body = 1
-	}
-	return app.renderColumnPanel(themePalette("light"), boardLayout{
-		State: "todo", Width: 44, Height: body + 2, BodyHeight: body,
-		FirstVisual: true, LastVisual: true,
-	}, 1)
-}
-
 func columnRailMarks(t *testing.T, model *BoardModel, state string) []rune {
 	t.Helper()
 	testassert.Eq(t, state, "todo", "helper renders %s", state)
 	var pads []rune
-	for line := range strings.SplitSeq(renderTodoColumn(t, model), "\n") {
+	for line := range strings.SplitSeq(renderColumnPanelForTest(model, "todo", false), "\n") {
 		plain := []rune(ansi.Strip(line))
 		if len(plain) < 2 || plain[0] != '│' || plain[len(plain)-1] != '│' {
 			continue
 		}
-		if plain[1] != ' ' {
-			t.Fatalf("left pad is not blank: %q", string(plain))
-		}
+		testassert.Eq(t, plain[1], ' ', "left pad is not blank: %q", string(plain))
 		mark := ' '
 		if len(plain) > 3 && plain[2] == '│' {
-			if plain[3] != ' ' {
-				t.Fatalf("rail has no following space: %q", string(plain))
-			}
+			testassert.Eq(t, plain[3], ' ', "rail has no following space: %q", string(plain))
 			mark = '│'
 		}
 		pads = append(pads, mark)
@@ -785,14 +677,6 @@ func taskIDs(tasks []Task) []string {
 	out := make([]string, len(tasks))
 	for i, task := range tasks {
 		out[i] = task.TaskID
-	}
-	return out
-}
-
-func ints(values []int) []string {
-	out := make([]string, len(values))
-	for i, value := range values {
-		out[i] = fmt.Sprintf("%d", value)
 	}
 	return out
 }

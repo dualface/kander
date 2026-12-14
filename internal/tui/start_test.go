@@ -12,7 +12,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
@@ -21,8 +20,12 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/muesli/termenv"
 )
+
+func openStartDialog(app *App) {
+	app.confirmSelectedStart()
+	finishStartPreview(app)
+}
 
 func startTestApp(state string) *App {
 	app := focusTestApp()
@@ -43,23 +46,21 @@ func TestStartConfirmationStatesAndCancellation(t *testing.T) {
 	for _, state := range []string{"backlog", "todo", "working", "review", "done", "archived", "trash"} {
 		t.Run(state, func(t *testing.T) {
 			app := startTestApp(state)
-			app.confirmSelectedStart()
-			finishStartPreview(app)
+			openStartDialog(app)
 			if state != "backlog" && state != "todo" {
 				testassert.False(t, app.StartConfirmation != nil || app.pendingWork != nil || app.CopyNotice == "", "invalid state must only show notice")
 				return
 			}
 			testassert.NotNil(t, app.StartConfirmation, "missing confirmation")
-			text := ansi.Strip(app.View())
+			text := appView(app)
 			for _, want := range []string{"start-task", "claude", "herdr"} {
-				testassert.Contains(t, text, want, "missing %s: %s", want, text)
+				testassert.Contains(t, text, want, "missing %s", want)
 			}
 			testassert.False(t, state == "backlog" && !strings.Contains(text, "todo"), "missing backlog move warning")
 			for _, key := range []string{"esc", "n", "N"} {
 				app.HandleKey(key)
 				testassert.False(t, app.StartConfirmation != nil || app.pendingWork != nil || !app.Running, "cancel %q produced side effect", key)
-				app.confirmSelectedStart()
-				finishStartPreview(app)
+				openStartDialog(app)
 			}
 			for _, key := range []string{"q", "s", "enter", "ctrl-c"} {
 				app.HandleKey(key)
@@ -69,20 +70,16 @@ func TestStartConfirmationStatesAndCancellation(t *testing.T) {
 	}
 	app := startTestApp("todo")
 	app.Model.SetBoard(BoardPayload{})
-	app.confirmSelectedStart()
-	finishStartPreview(app)
+	openStartDialog(app)
 	testassert.False(t, app.StartConfirmation != nil || app.CopyNotice == "", "empty selection must show notice")
 }
 
 func TestStartKeyContexts(t *testing.T) {
 	app := startTestApp("todo")
-	app.HandleKey("/")
-	app.HandleKey("s")
+	pressKeys(app, "/", "s")
 	finishStartPreview(app)
 	testassert.False(t, app.Model.Query != "s" || app.StartConfirmation != nil, "s must remain search input")
-	app.HandleKey("esc")
-	app.HandleKey("enter")
-	app.HandleKey("s")
+	pressKeys(app, "esc", "enter", "s")
 	finishStartPreview(app)
 	testassert.False(t, app.Detail == nil || app.StartConfirmation != nil, "detail s must not start")
 }
@@ -92,8 +89,7 @@ func TestStartConfirmationErrors(t *testing.T) {
 		app := startTestApp("backlog")
 		prepare := app.PrepareStart
 		app.PrepareStart = func(id string) (startRequest, error) { r, e := prepare(id); r.Launcher = launcher; return r, e }
-		app.confirmSelectedStart()
-		finishStartPreview(app)
+		openStartDialog(app)
 		testassert.False(t, app.StartConfirmation != nil || app.pendingWork != nil || !strings.Contains(app.CopyNotice, "kander start"), "unsupported launcher must require CLI")
 		_, err := runTaskStart(startRequest{StartPreview: launch.StartPreview{State: "backlog", Launcher: launcher}})
 		testassert.ErrContains(t, err, "kander start", "launcher must reject before board access")
@@ -101,11 +97,10 @@ func TestStartConfirmationErrors(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(runTaskStart(startRequest{StartPreview: launch.StartPreview{State: "backlog", Launcher: "herdr"}})), "unbound service must be rejected")
 	app := startTestApp("todo")
 	app.PrepareStart = func(string) (startRequest, error) { return startRequest{}, errors.New("config unreadable") }
-	app.confirmSelectedStart()
-	finishStartPreview(app)
+	openStartDialog(app)
 	testassert.False(t, app.StartConfirmation == nil || !app.StartConfirmation.failed || !strings.Contains(app.StartConfirmation.message, "config unreadable"), "config error must stay in the start dialog")
 	testassert.Nil(t, app.pendingWork, "config error must not claim the task")
-	testassert.Contains(t, ansi.Strip(app.View()), "config unreadable", "start dialog must show the config error")
+	testassert.Contains(t, appView(app), "config unreadable", "start dialog must show the config error")
 	app.HandleKey("esc")
 	testassert.Nil(t, app.StartConfirmation, "closing the error dialog must not launch")
 }
@@ -130,8 +125,7 @@ func TestStartBackgroundCompletion(t *testing.T) {
 				return launch.StartResult{TaskID: r.TaskID, Agent: r.Agent, Plan: launch.LaunchPlan{Launcher: launcher, Target: terminal.Target{Session: "$4"}}, Outcome: launch.LaunchOutcome{Container: "@9", Pane: "%9"}, Warnings: []string{"identity warning"}}, nil
 			}
 			p := program{app: app}
-			app.confirmSelectedStart()
-			finishStartPreview(app)
+			openStartDialog(app)
 			_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 			testassert.False(t, cmd == nil || calls != 0 || refreshes != 0 || app.StartConfirmation == nil || app.StartConfirmation.phase != confirmRunning, "start must be asynchronous")
 			app.HandleKey("/")
@@ -168,8 +162,7 @@ func TestStartDialogShowsTheOtherResults(t *testing.T) {
 			app := startTestApp("todo")
 			app.StartTask = func(startRequest) (launch.StartResult, error) { return c.result, c.err }
 			p := program{app: app}
-			app.confirmSelectedStart()
-			finishStartPreview(app)
+			openStartDialog(app)
 			_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 			p.Update(cmd())
 			dialog := app.StartConfirmation
@@ -216,10 +209,7 @@ func TestBacklogStartMovesToTodoBeforeLaunchPreflight(t *testing.T) {
 	session := startRemoteTestSession(t)
 	before, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "start-ready", Title: "Ready", Language: "en"})
 	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(before.Text, "<FILL_IN>", "Ready")
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: Ready\n", 1)
+	text := readySpecText(before.Text, "SELF_REVIEW: Ready")
 	testassert.NoErr(t, testassert.ErrOf(session.Project.PutDocument(t.Context(), "", before.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: before.Revision}, nil)))
 	t.Chdir(t.TempDir())
 	t.Setenv("KANDER_CONFIG", filepath.Join(t.TempDir(), "config.json"))
@@ -228,18 +218,16 @@ func TestBacklogStartMovesToTodoBeforeLaunchPreflight(t *testing.T) {
 	_, err = runTaskStart(startRequest{service: session, StartPreview: launch.StartPreview{TaskID: before.TaskID, State: "backlog", Agent: "claude", Launcher: "herdr"}})
 	testassert.Err(t, err, "missing launcher preflight failure")
 	after, e := session.Project.Show(t.Context(), before.TaskID)
-	testassert.Nil(t, e, e)
+	testassert.NoErr(t, e)
 	testassert.False(t, after.State != "todo" || after.Text != text, "failed start must retain migrated todo: %s", after.State)
 }
 
 func TestStartConfirmationNarrowTerminalAndMouse(t *testing.T) {
 	app := startTestApp("todo")
-	app.confirmSelectedStart()
-	finishStartPreview(app)
+	openStartDialog(app)
 	for _, width := range []int{12, 40, 80} {
 		app.Width, app.Height = width, 24
-		view := app.View()
-		for _, line := range strings.Split(view, "\n") {
+		for line := range strings.SplitSeq(app.View(), "\n") {
 			testassert.False(t, ansi.StringWidth(line) > width, "overflow at width %d", width)
 		}
 	}
@@ -361,16 +349,14 @@ func TestStartPreviewChangedStateClosesWithReason(test *testing.T) {
 	app := startTestApp("todo")
 	prepare := app.PrepareStart
 	app.PrepareStart = func(id string) (startRequest, error) { r, e := prepare(id); r.State = "working"; return r, e }
-	app.confirmSelectedStart()
-	finishStartPreview(app)
+	openStartDialog(app)
 	testassert.False(test, app.StartConfirmation != nil || app.CopyNotice != t("tui.start_invalid_state", "working"), "changed state must reject before launch")
 }
 
 func TestStartDialogRetainsAsyncProgressAndResultUntilKey(test *testing.T) {
 	for _, failed := range []bool{false, true} {
 		app := startTestApp("todo")
-		app.confirmSelectedStart()
-		finishStartPreview(app)
+		openStartDialog(app)
 		calls := 0
 		entered, release := make(chan struct{}), make(chan struct{})
 		app.StartTask = func(r startRequest) (launch.StartResult, error) {
@@ -422,9 +408,7 @@ func TestStartDialogRetainsAsyncProgressAndResultUntilKey(test *testing.T) {
 }
 
 func TestStartDialogParagraphAndFooterLayout(test *testing.T) {
-	profile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(profile)
+	useTrueColor(test)
 	p := themePalette("dark")
 	for _, tc := range []struct {
 		height int
@@ -441,19 +425,18 @@ func TestStartDialogParagraphAndFooterLayout(test *testing.T) {
 		for i := range lines {
 			lines[i] = strings.TrimRight(lines[i], " ")
 		}
-		testassert.Eq(test, strings.Join(lines, "\n"), tc.want, "height %d: %q", tc.height, got)
+		testassert.Eq(test, strings.Join(lines, "\n"), tc.want, "height %d", tc.height)
 		testassert.True(test, strings.HasSuffix(got, styleFor("popup-dim", p).Render("keys")), "hint lost dim style")
 	}
 	app := startTestApp("backlog")
-	app.confirmSelectedStart()
-	finishStartPreview(app)
+	openStartDialog(app)
 	_, popup := app.renderStartConfirmation()
 	lines := strings.Split(ansi.Strip(popup), "\n")
 	testassert.False(test, !strings.Contains(lines[1], t("tui.start_confirm")) || !strings.Contains(lines[2], "─"), "missing options-style title and separator")
 	app.Width, app.Height = 22, 60
 	_, popup = app.renderStartConfirmation()
 	var content strings.Builder
-	for _, line := range strings.Split(ansi.Strip(popup), "\n") {
+	for line := range strings.SplitSeq(ansi.Strip(popup), "\n") {
 		testassert.False(test, ansi.StringWidth(line) > app.Width, "horizontal overflow")
 		content.WriteString(strings.Trim(line, " │"))
 	}
@@ -461,48 +444,43 @@ func TestStartDialogParagraphAndFooterLayout(test *testing.T) {
 }
 
 func TestStartDialogTitleFollowsPhase(test *testing.T) {
+	checkTitle := func(app *App, want, absent, label string) {
+		test.Helper()
+		title := startDialogTitleText(app)
+		testassert.Contains(test, title, want, label)
+		if absent != "" {
+			testassert.NotContains(test, title, absent, label)
+		}
+	}
 	app := startTestApp("todo")
 	app.confirmSelectedStart()
-	if title := startDialogTitleText(app); !strings.Contains(title, t("dialog.loading")) || strings.Contains(title, t("tui.start_confirm")) {
-		test.Fatalf("loading title: %q", title)
-	}
+	checkTitle(app, t("dialog.loading"), t("tui.start_confirm"), "loading title")
 	finishStartPreview(app)
-	testassert.Contains(test, startDialogTitleText(app), t("tui.start_confirm"), "ready title")
+	checkTitle(app, t("tui.start_confirm"), "", "ready title")
 	app.HandleKey("y")
-	if title := startDialogTitleText(app); !strings.Contains(title, t("dialog.title_starting")) || strings.Contains(title, "start-task") {
-		test.Fatalf("running title: %q", title)
-	}
+	checkTitle(app, t("dialog.title_starting"), "start-task", "running title")
 	app.applyStartResult(confirmWork{
 		sequence: app.StartConfirmation.sequence,
 		payload:  launch.StartResult{TaskID: "start-task", Agent: "claude", Plan: launch.LaunchPlan{Launcher: "herdr"}},
 	})
-	if title := startDialogTitleText(app); !strings.Contains(title, t("dialog.title_done")) || strings.Contains(title, t("tui.start_confirm")) {
-		test.Fatalf("success title: %q", title)
-	}
+	checkTitle(app, t("dialog.title_done"), t("tui.start_confirm"), "success title")
 
 	app = startTestApp("todo")
-	app.confirmSelectedStart()
-	finishStartPreview(app)
+	openStartDialog(app)
 	app.HandleKey("y")
 	app.applyStartResult(confirmWork{sequence: app.StartConfirmation.sequence, err: errors.New("boom")})
-	if title := startDialogTitleText(app); !strings.Contains(title, t("dialog.title_failed")) || strings.Contains(title, t("tui.start_confirm")) {
-		test.Fatalf("failure title: %q", title)
-	}
+	checkTitle(app, t("dialog.title_failed"), t("tui.start_confirm"), "failure title")
 	app.StartConfirmation.message = t("tui.start_success", "start-task", "claude", "herdr", ":")
-	if title := startDialogTitleText(app); !strings.Contains(title, t("dialog.title_failed")) || strings.Contains(title, t("dialog.title_done")) {
-		test.Fatalf("failed flag ignored: %q", title)
-	}
+	checkTitle(app, t("dialog.title_failed"), t("dialog.title_done"), "failed flag ignored")
 	app.StartConfirmation.failed = false
 	app.StartConfirmation.message = t("tui.start_failed", "boom")
-	if title := startDialogTitleText(app); !strings.Contains(title, t("dialog.title_done")) || strings.Contains(title, t("dialog.title_failed")) {
-		test.Fatalf("success flag ignored: %q", title)
-	}
+	checkTitle(app, t("dialog.title_done"), t("dialog.title_failed"), "success flag ignored")
 
 	app.Width, app.Height = 12, 24
 	for _, phase := range []confirmPhase{confirmLoading, confirmReady, confirmRunning, confirmFinished} {
 		app.StartConfirmation.phase = phase
 		_, popup := app.renderStartConfirmation()
-		for _, line := range strings.Split(ansi.Strip(popup), "\n") {
+		for line := range strings.SplitSeq(ansi.Strip(popup), "\n") {
 			testassert.False(test, ansi.StringWidth(line) > app.Width, "overflow phase %d: %q", phase, line)
 		}
 	}
@@ -558,14 +536,13 @@ func TestStartResultViewportRetainsNarrowContent(t *testing.T) {
 				}
 				return result, nil
 			}
-			app.confirmSelectedStart()
-			finishStartPreview(app)
+			openStartDialog(app)
 			app.HandleKey("y")
 			app.applyWork(app.takePending()().(workMsg).payload)
 			app.CopyNoticeUntil = app.Now()
 			dialog := app.StartConfirmation
 			rows := map[int]string{}
-			for i := 0; i < 100; i++ {
+			for range 100 {
 				app.View()
 				for row, text := range strings.Split(ansi.Strip(dialog.bodyView.View()), "\n") {
 					rows[dialog.bodyView.YOffset+row] = strings.TrimSpace(text)
@@ -577,17 +554,13 @@ func TestStartResultViewportRetainsNarrowContent(t *testing.T) {
 				}
 			}
 			var all strings.Builder
-			for i := 0; i < len(rows); i++ {
+			for i := range len(rows) {
 				all.WriteString(rows[i])
 			}
 			for _, want := range []string{address, warning} {
-				if !strings.Contains(all.String(), want) {
-					t.Fatalf("height=%d failed=%v missing %q: %s", height, failed, want, all.String())
-				}
+				testassert.Contains(t, all.String(), want, "height=%d failed=%v", height, failed)
 			}
-			if app.StartConfirmation != dialog || dialog.bodyView.YOffset == 0 {
-				t.Fatalf("result did not persist and scroll: height=%d failed=%v phase=%v offset=%d viewHeight=%d lines=%d", height, failed, dialog.phase, dialog.bodyView.YOffset, dialog.bodyView.Height, len(rows))
-			}
+			testassert.False(t, app.StartConfirmation != dialog || dialog.bodyView.YOffset == 0, "result did not persist and scroll: height=%d failed=%v phase=%v offset=%d viewHeight=%d lines=%d", height, failed, dialog.phase, dialog.bodyView.YOffset, dialog.bodyView.Height, len(rows))
 			app.Width, app.Height = 100, 30
 			app.View()
 			testassert.Eq(t, dialog.bodyView.YOffset, 0, "resize did not clamp result scroll")

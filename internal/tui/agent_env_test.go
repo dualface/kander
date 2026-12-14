@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +24,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 const (
@@ -98,9 +98,7 @@ func TestAgentStatusClassifiesReports(t *testing.T) {
 		{liveness.Report{Status: liveness.Stopped}, agentLost},
 		{liveness.Report{Status: liveness.Unknown}, agentUnknown},
 	} {
-		if got := agentClassOf(tc.report); got != tc.want {
-			t.Fatalf("%+v: class %d, want %d", tc.report, got, tc.want)
-		}
+		testassert.Eq(t, agentClassOf(tc.report), tc.want, "%+v", tc.report)
 	}
 	glyphs := map[string]bool{}
 	for _, glyph := range agentClassGlyphs {
@@ -134,33 +132,25 @@ func TestAgentStatusObservesOnIntervalAndShowsMarks(t *testing.T) {
 	app.agentStatusTick()
 	finishQueuedWork(t, app)
 	testassert.False(t, observer.callCount() != 1 || len(observer.calls[0]) != 2, "calls=%v", observer.calls)
-	if got := observer.calls[0][0]; got.Session != "claude s1" || got.Window != agentWindowOne {
-		t.Fatalf("input=%+v", got)
-	}
+	got := observer.calls[0][0]
+	testassert.False(t, got.Session != "claude s1" || got.Window != agentWindowOne, "input=%+v", got)
 	for _, step := range []time.Duration{time.Second, 3 * time.Second} {
 		*now = now.Add(step)
 		app.agentStatusTick()
 		finishQueuedWork(t, app)
 	}
-	if observer.callCount() != 1 {
-		t.Fatalf("observed before the interval: %d", observer.callCount())
-	}
+	testassert.Eq(t, observer.callCount(), 1, "observed before the interval")
 	*now = now.Add(time.Second)
 	app.agentStatusTick()
 	finishQueuedWork(t, app)
-	if observer.callCount() != 2 {
-		t.Fatalf("did not observe after the interval: %d", observer.callCount())
-	}
+	testassert.Eq(t, observer.callCount(), 2, "did not observe after the interval")
 
 	working, review := app.Model.Tasks[0], app.Model.Tasks[1]
-	if !strings.HasPrefix(app.boardCardLines(working, 40)[0], agentClassGlyphs[agentWorking]+" working") {
-		t.Fatalf("title=%q", app.boardCardLines(working, 40)[0])
-	}
+	title := app.boardCardLines(working, 40)[0]
+	testassert.True(t, strings.HasPrefix(title, agentClassGlyphs[agentWorking]+" working"), "title=%q", title)
 	testassert.Eq(t, app.blockedCount([]Task{working, review}), 1, "blocked card not counted")
 	app.Model.FocusState("review")
-	if view := ansi.Strip(app.View()); !strings.Contains(view, "1 "+agentClassGlyphs[agentBlocked]+"1") {
-		t.Fatalf("panel title lacks the blocked count:\n%s", view)
-	}
+	testassert.Contains(t, appView(app), "1 "+agentClassGlyphs[agentBlocked]+"1", "panel title lacks the blocked count")
 }
 
 func TestAgentStatusRefreshKeyAndInFlightLimit(t *testing.T) {
@@ -226,16 +216,12 @@ func TestAgentStatusMarkFollowsWindowAndKeepsGeometry(t *testing.T) {
 	unmarked := app.renderCard(p, plain.State, plain, 30, false, groupRail{})
 	testassert.NotContains(t, ansi.Strip(unmarked[0]), agentClassGlyphs[agentWorking], "a status observed at another WINDOW was shown")
 	for index := range marked {
-		if displayWidth(ansi.Strip(marked[index])) != displayWidth(ansi.Strip(unmarked[index])) {
-			t.Fatalf("line %d width %q vs %q", index, ansi.Strip(marked[index]), ansi.Strip(unmarked[index]))
-		}
+		testassert.Eq(t, displayWidth(ansi.Strip(marked[index])), displayWidth(ansi.Strip(unmarked[index])), "line %d width %q vs %q", index, ansi.Strip(marked[index]), ansi.Strip(unmarked[index]))
 	}
-	if line := ansi.Strip(marked[0]); !strings.HasPrefix(line, " "+agentClassGlyphs[agentWorking]+" ") {
-		t.Fatalf("mark line %q", line)
-	}
-	if narrow := app.boardCardLines(task, 1)[0]; displayWidth(narrow) > 1 {
-		t.Fatalf("narrow card overflowed: %q", narrow)
-	}
+	line := ansi.Strip(marked[0])
+	testassert.True(t, strings.HasPrefix(line, " "+agentClassGlyphs[agentWorking]+" "), "mark line %q", line)
+	narrow := app.boardCardLines(task, 1)[0]
+	testassert.False(t, displayWidth(narrow) > 1, "narrow card overflowed: %q", narrow)
 }
 
 // An agent that does not report OSC 7501 shows its own mark on the title and
@@ -247,9 +233,8 @@ func TestAgentStatusShowsUnreportedMark(t *testing.T) {
 	app.requestAgentStatus()
 	finishQueuedWork(t, app)
 	task := app.Model.Tasks[0]
-	if title := app.boardCardLines(task, 40)[0]; !strings.HasPrefix(title, "◌ working") {
-		t.Fatalf("title=%q", title)
-	}
+	title := app.boardCardLines(task, 40)[0]
+	testassert.True(t, strings.HasPrefix(title, "◌ working"), "title=%q", title)
 	testassert.Contains(t, app.agentStatusLine(task), "◌ "+config.Text("tui.agent_status_unreported"), "line")
 }
 
@@ -273,9 +258,7 @@ func TestAgentStatusHelpLegendListsEveryMark(t *testing.T) {
 	legend := groups[len(groups)-1].Entries
 	testassert.Eq(t, len(legend), len(agentClassGlyphs), "legend=%v", legend)
 	for index, class := range []agentClass{agentWorking, agentBlocked, agentWaiting, agentLost, agentUnreported, agentUnknown} {
-		if legend[index].Keys != agentClassGlyphs[class] || legend[index].Desc == "" {
-			t.Fatalf("entry %d=%+v", index, legend[index])
-		}
+		testassert.False(t, legend[index].Keys != agentClassGlyphs[class] || legend[index].Desc == "", "entry %d=%+v", index, legend[index])
 	}
 }
 
@@ -332,14 +315,9 @@ func TestExecutionLabel(t *testing.T) {
 
 func TestCardMetaLineShowsExecutionHost(t *testing.T) {
 	app := labelTestApp()
-	claimed := claimedTask("claude", api.ClaimActive, labelClientID)
-	if line := app.cardMetaLine(claimed, app.Width); !strings.Contains(line, " claude@lab5900 ") {
-		t.Fatalf("card meta line %q has no execution host", line)
-	}
-	plain := claimedTask("claude", "", "")
-	if line := app.cardMetaLine(plain, app.Width); !strings.Contains(line, " claude ") || strings.Contains(line, "@") {
-		t.Fatalf("card meta line without claim changed: %q", line)
-	}
+	testassert.Contains(t, app.cardMetaLine(claimedTask("claude", api.ClaimActive, labelClientID), app.Width), " claude@lab5900 ", "card meta line has no execution host")
+	plain := app.cardMetaLine(claimedTask("claude", "", ""), app.Width)
+	testassert.False(t, !strings.Contains(plain, " claude ") || strings.Contains(plain, "@"), "card meta line without claim changed: %q", plain)
 }
 
 // detailMetaLine renders the detail view of task and returns its metadata row.
@@ -347,17 +325,13 @@ func detailMetaLine(t *testing.T, app *App, task Task) string {
 	t.Helper()
 	app.Detail = &task
 	rows := strings.Split(ansi.Strip(app.renderDetailView()), "\n")
-	if len(rows) <= detailMetaRow {
-		t.Fatalf("detail view has %d rows, want more than %d", len(rows), detailMetaRow)
-	}
+	testassert.True(t, len(rows) > detailMetaRow, "detail view has %d rows, want more than %d", len(rows), detailMetaRow)
 	return rows[detailMetaRow]
 }
 
 func TestDetailMetaShowsExecutionHost(t *testing.T) {
 	app := labelTestApp()
-	if line := detailMetaLine(t, app, claimedTask("claude", api.ClaimActive, labelClientID)); !strings.Contains(line, " claude@lab5900") {
-		t.Fatalf("detail metadata row %q has no execution host", line)
-	}
+	testassert.Contains(t, detailMetaLine(t, app, claimedTask("claude", api.ClaimActive, labelClientID)), " claude@lab5900", "detail metadata row has no execution host")
 	line := detailMetaLine(t, app, claimedTask("claude", api.ClaimReleased, labelClientID))
 	testassert.False(t, !strings.Contains(line, " claude") || strings.Contains(line, "@"), "detail metadata row of a released claim changed: %q", line)
 }
@@ -380,10 +354,6 @@ func TestOptionsLauncherOffersHerdrCore(t *testing.T) {
 		terminal.ReloadDefinitions()
 	})
 	bin := t.TempDir()
-	name := "hc"
-	if runtime.GOOS == "windows" {
-		name += ".cmd"
-	}
 	t.Setenv("PATH", bin)
 	offered := func(panel *optionsPanel) (string, bool) {
 		for _, choice := range panel.session.LauncherChoices() {
@@ -393,29 +363,22 @@ func TestOptionsLauncherOffersHerdrCore(t *testing.T) {
 		}
 		return "", false
 	}
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
 	// Another launcher is configured, so only detection can offer herdr-core:
 	// a configured launcher stays listed whether it is installed or not.
-	cfg.Launcher = "foreground"
+	cfg := welcomeConfig(func(c *config.Config) { c.Launcher = "foreground" })
 	_, panel := openPanel(t, cfg)
-	if label, ok := offered(panel); ok {
-		t.Fatalf("herdr-core offered without hc: %q", label)
-	}
-	testassert.NoErr(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	if label, ok := offered(panel); !ok || label != uiText("herdr_core.menu_choice") {
-		t.Fatalf("installed hc is not offered: %q %t", label, ok)
-	}
+	label, ok := offered(panel)
+	testassert.False(t, ok, "herdr-core offered without hc: %q", label)
+	testkit.WriteExecutable(t, bin, "hc", "#!/bin/sh\nexit 0\n")
+	label, ok = offered(panel)
+	testassert.False(t, !ok || label != uiText("herdr_core.menu_choice"), "installed hc is not offered: %q %t", label, ok)
 
 	cfg.Launcher = "herdr-core"
 	app, panel := openPanel(t, cfg)
 	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	testassert.False(t, panel.bind == nil || panel.bind.launcher != "herdr-core", "launcher field: %+v", panel.bind)
-	_, view := panel.view()
-	if plain := ansi.Strip(view); !strings.Contains(plain, uiText("herdr_core.menu_choice")) {
-		t.Fatalf("launcher field does not show herdr-core:\n%s", plain)
-	}
+	testassert.Contains(t, panelText(panel), uiText("herdr_core.menu_choice"), "launcher field does not show herdr-core")
 }
 
 // snapshotTerminal makes the test process a terminal without the execution variables of an
@@ -453,9 +416,7 @@ func TestBareKanderSkipsTheSnapshot(t *testing.T) {
 		t.Setenv(install.EnvPostInstall, "1")
 		bindStartupService(t)
 		testassert.Eq(t, Run(), 0, "Run exit")
-		if _, err := os.Stat(remote.InteractiveEnvPath(home)); !os.IsNotExist(err) {
-			t.Fatalf("a snapshot after install: %v", err)
-		}
+		assertNotExist(t, remote.InteractiveEnvPath(home), "a snapshot after install")
 	})
 	t.Run("no terminal", func(t *testing.T) {
 		startupGateTestEnv(t)
@@ -464,9 +425,7 @@ func TestBareKanderSkipsTheSnapshot(t *testing.T) {
 		stampStartupVersion(t)
 		bindStartupService(t)
 		testassert.Eq(t, Run(), 0, "Run exit")
-		if _, err := os.Stat(remote.InteractiveEnvPath(home)); !os.IsNotExist(err) {
-			t.Fatalf("a snapshot without a terminal: %v", err)
-		}
+		assertNotExist(t, remote.InteractiveEnvPath(home), "a snapshot without a terminal")
 	})
 }
 
@@ -539,10 +498,8 @@ func TestOtherBinaryInSourceTreeDoesNotWait(t *testing.T) {
 	out := captureAck(t, enter)
 	bindStartupService(t)
 	testassert.Eq(t, Run(), 0, "Run exit")
-	if enter.read || *doctorRan || !strings.HasPrefix(out.String(), other.StartupWarning()) ||
-		strings.Contains(out.String(), config.Text("install.brew_press_enter")) {
-		t.Fatalf("waited=%v doctor=%v output:\n%s", enter.read, *doctorRan, out.String())
-	}
+	text := out.String()
+	testassert.False(t, enter.read || *doctorRan || !strings.HasPrefix(text, other.StartupWarning()) || strings.Contains(text, config.Text("install.brew_press_enter")), "waited=%v doctor=%v output:\n%s", enter.read, *doctorRan, text)
 }
 
 func withoutJournalOutput(t *testing.T, run func()) {
@@ -567,13 +524,9 @@ func TestJournalWarningsReachRefreshDetailAndBacklogStart(t *testing.T) {
 	id := filepath.Base(path)
 	before, err := board.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(before.Text, "<FILL_IN>", "Ready")
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: Ready\n", 1)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(path, "spec.md"), []byte(text), 0600))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(root, ".kander", "operations", "legacy.json"), []byte(`{"schema":1,"operation_id":"legacy","phase":"committed"}`), 0600))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(root, ".kander", "migrations", "cleanup-blocked"), []byte("preserve"), 0600))
+	testkit.WriteFile(t, filepath.Join(path, "spec.md"), readySpecText(before.Text, "SELF_REVIEW: Ready"))
+	testkit.WriteFile(t, filepath.Join(root, ".kander", "operations", "legacy.json"), `{"schema":1,"operation_id":"legacy","phase":"committed"}`)
+	testkit.WriteFile(t, filepath.Join(root, ".kander", "migrations", "cleanup-blocked"), "preserve")
 	t.Setenv("KANDER_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv("HERDR_ENV", "")
 	t.Setenv("HERDR_WORKSPACE_ID", "")
@@ -614,11 +567,8 @@ func TestTaskActionJournalWarningsUseNotice(t *testing.T) {
 				state = "todo"
 			}
 			source := actionTestSource(t, state, true)
-			for _, dir := range []string{"operations", "migrations"} {
-				testassert.NoErr(t, os.MkdirAll(filepath.Join(source.root, ".kander", dir), 0700))
-			}
-			testassert.NoErr(t, os.WriteFile(filepath.Join(source.root, ".kander", "operations", "legacy.json"), []byte(`{"schema":1,"operation_id":"legacy","phase":"committed"}`), 0600))
-			testassert.NoErr(t, os.WriteFile(filepath.Join(source.root, ".kander", "migrations", "cleanup-blocked"), []byte("preserve"), 0600))
+			testkit.WriteFile(t, filepath.Join(source.root, ".kander", "operations", "legacy.json"), `{"schema":1,"operation_id":"legacy","phase":"committed"}`)
+			testkit.WriteFile(t, filepath.Join(source.root, ".kander", "migrations", "cleanup-blocked"), "preserve")
 			t.Setenv(board.EnvBoardDir, source.root)
 			app := actionTestApp(t, source)
 			app.LoadTaskActions = loadTaskActionSource

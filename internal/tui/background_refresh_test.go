@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -18,13 +17,13 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 	"github.com/dualface/kander/v2/internal/worker"
 	"github.com/muesli/termenv"
@@ -169,20 +168,14 @@ func TestProbeTickIssuesQueryAtPeriod(t *testing.T) {
 	bp.enabled.Store(true)
 	now := time.Now()
 	bp.tick(now)
-	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
-		t.Fatalf("first tick must issue one query, wrote %q", got)
-	}
+	testassert.Eq(t, drainQueries(qr, backgroundOSCQuery), backgroundOSCQuery, "first tick must issue one query")
 	// While the round is outstanding, later ticks issue nothing.
 	bp.tick(now.Add(10 * time.Millisecond))
-	if got := drainQueries(qr, ""); got != "" {
-		t.Fatalf("outstanding round must not issue another query, wrote %q", got)
-	}
+	testassert.Eq(t, drainQueries(qr, ""), "", "outstanding round must not issue another query")
 	// After the timeout the round expires and the next due tick issues again.
 	bp.tick(now.Add(40 * time.Millisecond))
 	bp.tick(now.Add(60 * time.Millisecond))
-	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
-		t.Fatalf("expired round must allow a new query, wrote %q", got)
-	}
+	testassert.Eq(t, drainQueries(qr, backgroundOSCQuery), backgroundOSCQuery, "expired round must allow a new query")
 }
 
 func TestProbeTickAppliesCapturedResponse(t *testing.T) {
@@ -225,9 +218,7 @@ func TestProbeTickDropsStaleAndInvalidResults(t *testing.T) {
 func TestProbeDisabledIssuesNothing(t *testing.T) {
 	bp, qr, _ := testProbe(t, time.Millisecond, time.Second)
 	bp.tick(time.Now())
-	if got := drainQueries(qr, ""); got != "" {
-		t.Fatalf("disabled probe must not query, wrote %q", got)
-	}
+	testassert.Eq(t, drainQueries(qr, ""), "", "disabled probe must not query")
 }
 
 // pipeInput returns a probeInput reading one end of a pipe and the write end.
@@ -237,6 +228,22 @@ func pipeInput(t *testing.T, bp *backgroundProbe) (*probeInput, *os.File) {
 	testassert.NoErr(t, err)
 	t.Cleanup(func() { rd.Close(); wr.Close() })
 	return newProbeInput(rd, bp), wr
+}
+
+func armedProbeInput(t *testing.T) (*backgroundProbe, *probeInput, *os.File) {
+	t.Helper()
+	bp, _, _ := testProbe(t, time.Second, 5*time.Second)
+	bp.armOpenRound(5 * time.Second)
+	in, wr := pipeInput(t, bp)
+	return bp, in, wr
+}
+
+func writeProbeAndRead(t *testing.T, in *probeInput, wr *os.File, input string, wantLen int) string {
+	t.Helper()
+	testassert.NoErr(t, testassert.ErrOf(wr.WriteString(input)))
+	got, err := readAll(in, wantLen, 2*time.Second)
+	testassert.NoErr(t, err, "read %q", got)
+	return got
 }
 
 func readAll(r *probeInput, want int, timeout time.Duration) (string, error) {
@@ -266,20 +273,13 @@ func TestProbeInputPassesInputUnchanged(t *testing.T) {
 	bp := newBackgroundProbe(time.Second, time.Second, 40*time.Millisecond, 10*time.Second, true)
 	in, wr := pipeInput(t, bp)
 	want := "plain input \x1b[A more"
-	testassert.NoErr(t, testassert.ErrOf(wr.WriteString(want)))
-	got, err := readAll(in, len(want), 2*time.Second)
-	testassert.False(t, err != nil || got != want, "passthrough = %q err=%v, want %q", got, err, want)
+	testassert.Eq(t, writeProbeAndRead(t, in, wr, want, len(want)), want, "passthrough")
 }
 
 func TestProbeInputStripsResponseAndKeepsKeys(t *testing.T) {
 	t.Cleanup(resetAutoBackground)
-	bp, _, _ := testProbe(t, time.Second, 5*time.Second)
-	bp.armOpenRound(5 * time.Second)
-	in, wr := pipeInput(t, bp)
-	_, err := wr.WriteString("a\x1b]11;rgb:ffff/ffff/ffff\x1b\\b")
-	testassert.NoErr(t, err)
-	got, err := readAll(in, 2, 2*time.Second)
-	testassert.False(t, err != nil || got != "ab", "keys around a response = %q err=%v, want %q", got, err, "ab")
+	bp, in, wr := armedProbeInput(t)
+	testassert.Eq(t, writeProbeAndRead(t, in, wr, "a\x1b]11;rgb:ffff/ffff/ffff\x1b\\b", 2), "ab", "keys around a response")
 	bp.tick(time.Now())
 	dark, ok := runtimeBackground()
 	testassert.False(t, !ok || dark, "stripped light response must apply as light, got dark=%v ok=%v", dark, ok)
@@ -290,47 +290,30 @@ func TestProbeInputAssemblesSplitResponse(t *testing.T) {
 		t.Skip("the runtime background probe is disabled on this platform")
 	}
 	t.Cleanup(resetAutoBackground)
-	bp, _, _ := testProbe(t, time.Second, 5*time.Second)
-	bp.armOpenRound(5 * time.Second)
-	in, wr := pipeInput(t, bp)
-	first := "ab\x1b]11;rg"
-	testassert.NoErr(t, testassert.ErrOf(wr.WriteString(first)))
-	got, err := readAll(in, 2, 2*time.Second)
-	testassert.False(t, err != nil || got != "ab", "first chunk must emit only the keys, got %q err=%v", got, err)
-	testassert.NoErr(t, testassert.ErrOf(wr.WriteString("b:0000/0000/0000\x07c")))
-	got, err = readAll(in, 1, 2*time.Second)
-	testassert.False(t, err != nil || got != "c", "split response must be stripped, got %q err=%v", got, err)
+	bp, in, wr := armedProbeInput(t)
+	testassert.Eq(t, writeProbeAndRead(t, in, wr, "ab\x1b]11;rg", 2), "ab", "first chunk must emit only the keys")
+	testassert.Eq(t, writeProbeAndRead(t, in, wr, "b:0000/0000/0000\x07c", 1), "c", "split response must be stripped")
 	bp.tick(time.Now())
 	dark, ok := runtimeBackground()
 	testassert.False(t, !ok || !dark, "split dark response must apply as dark, got dark=%v ok=%v", dark, ok)
 }
 
 func TestProbeInputFlushesHeldFragment(t *testing.T) {
-	bp, _, _ := testProbe(t, time.Second, 5*time.Second)
+	bp, in, wr := armedProbeInput(t)
 	bp.holdFor = 30 * time.Millisecond
-	bp.armOpenRound(5 * time.Second)
-	in, wr := pipeInput(t, bp)
 	frag := "\x1b]11;rg"
-	testassert.NoErr(t, testassert.ErrOf(wr.WriteString(frag)))
-	got, err := readAll(in, len(frag), 2*time.Second)
-	testassert.False(t, err != nil || got != frag, "incomplete fragment must be flushed after holdFor, got %q err=%v", got, err)
+	testassert.Eq(t, writeProbeAndRead(t, in, wr, frag, len(frag)), frag, "incomplete fragment must be flushed after holdFor")
 }
 
 func TestProbeInputKeepsPasteBytes(t *testing.T) {
-	bp, _, _ := testProbe(t, time.Second, 5*time.Second)
-	bp.armOpenRound(5 * time.Second)
-	in, wr := pipeInput(t, bp)
+	bp, in, wr := armedProbeInput(t)
 	paste := "\x1b[200~text \x1b]11;rgb:0000/0000/0000\x07 content\x1b[201~"
-	testassert.NoErr(t, testassert.ErrOf(wr.WriteString(paste)))
-	got, err := readAll(in, len(paste), 2*time.Second)
-	testassert.False(t, err != nil || got != paste, "pasted bytes must pass through untouched, got %q err=%v", got, err)
+	testassert.Eq(t, writeProbeAndRead(t, in, wr, paste, len(paste)), paste, "pasted bytes must pass through untouched")
 	testassert.Eq(t, bp.pendingGen.Load(), 0, "a response inside bracketed paste must not reach the probe")
 }
 
 func TestProbeInputKeepsSplitPasteBytes(t *testing.T) {
-	bp, _, _ := testProbe(t, time.Second, 5*time.Second)
-	bp.armOpenRound(5 * time.Second)
-	in, wr := pipeInput(t, bp)
+	bp, in, wr := armedProbeInput(t)
 	// The paste start marker and a response-looking payload are both split;
 	// pasted bytes must pass through untouched and never reach the probe.
 	chunks := []string{"\x1b[20", "0~text ", "\x1b]11;rgb:0000/0000/0000\x07", " more\x1b[201", "~"}
@@ -345,12 +328,8 @@ func TestProbeInputKeepsSplitPasteBytes(t *testing.T) {
 }
 
 func TestProbeInputStripsInvalidResponse(t *testing.T) {
-	bp, _, _ := testProbe(t, time.Second, 5*time.Second)
-	bp.armOpenRound(5 * time.Second)
-	in, wr := pipeInput(t, bp)
-	testassert.NoErr(t, testassert.ErrOf(wr.WriteString("x\x1b]11;rgba:ffff\x07y")))
-	got, err := readAll(in, 2, 2*time.Second)
-	testassert.False(t, err != nil || got != "xy", "invalid response must be stripped, got %q err=%v", got, err)
+	bp, in, wr := armedProbeInput(t)
+	testassert.Eq(t, writeProbeAndRead(t, in, wr, "x\x1b]11;rgba:ffff\x07y", 2), "xy", "invalid response must be stripped")
 	testassert.False(t, bp.pendingGen.Load() == 0 || bp.pendingOk.Load(), "invalid response must close the round as invalid")
 }
 
@@ -363,9 +342,7 @@ func TestProbeTickSwitchesResolvedTheme(t *testing.T) {
 		app.resolvedTheme = resolveTheme(app.Theme)
 	}
 	app.probeTick()
-	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
-		t.Fatalf("auto theme must probe, wrote %q", got)
-	}
+	testassert.Eq(t, drainQueries(qr, backgroundOSCQuery), backgroundOSCQuery, "auto theme must probe")
 	bp.capture(true, true)
 	app.probeTick()
 	testassert.Eq(t, app.resolvedTheme, "dark", "resolved theme must switch to dark, got %q", app.resolvedTheme)
@@ -377,9 +354,7 @@ func TestProbeTickSkipsNamedTheme(t *testing.T) {
 	bp, qr, _ := testProbe(t, time.Millisecond, 5*time.Second)
 	app.probe = bp
 	app.probeTick()
-	if got := drainQueries(qr, ""); got != "" {
-		t.Fatalf("named theme must not probe, wrote %q", got)
-	}
+	testassert.Eq(t, drainQueries(qr, ""), "", "named theme must not probe")
 	testassert.Eq(t, app.resolvedTheme, "dark", "named theme must stay fixed, got %q", app.resolvedTheme)
 }
 
@@ -399,9 +374,7 @@ func TestResolveThemePrefersRuntimeBackground(t *testing.T) {
 
 func TestApplyThemeSwitchUpdatesHuhForms(t *testing.T) {
 	t.Cleanup(resetAutoBackground)
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
+	useTrueColor(t)
 	app := newApp(false, 30, tuiPageContext(), nil, nil, "auto", 3, nil, nil)
 	dialog := &taskActions{}
 	dialog.formTheme = huhTheme(themePalette("light"))
@@ -412,9 +385,7 @@ func TestApplyThemeSwitchUpdatesHuhForms(t *testing.T) {
 	autoBackground.Store(4<<1 | 1)
 	app.applyThemeSwitch()
 	want := termenv.TrueColor.Color(string(themePalette("dark").Bg)).Sequence(true)
-	if got := dialog.formTheme.Focused.Base.Render("x"); !strings.Contains(got, want) {
-		t.Fatalf("task action form theme must follow the resolved palette, want %q in %q", want, got)
-	}
+	testassert.Contains(t, dialog.formTheme.Focused.Base.Render("x"), want, "task action form theme must follow the resolved palette")
 	// The open form's viewport must repaint without waiting for a real input
 	// message, or one frame mixes the old form palette with the new popup one.
 	testassert.Contains(t, dialog.form.View(), "38;2;230;232;235", "form viewport kept the light palette after the switch")
@@ -526,10 +497,7 @@ func TestQuittingTheTUIDoesNotStopWorkerRenewals(t *testing.T) {
 	app, session := fixture.app, fixture.session
 	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "renew-after-ui", Title: "Keep worker ownership", Language: "en"})
 	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+	text := readySpecText(task.Text, "SELF_REVIEW: PASS\nCARD_REVIEW: PASS")
 	task, err = session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
 	testassert.NoErr(t, err)
 	task, err = session.Project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
@@ -650,9 +618,7 @@ func TestBoardRefreshDropsStaleResultsAndKeepsLastData(t *testing.T) {
 	app.applyWork(old().(workMsg).payload)
 	testassert.NotEq(t, app.Model.Tasks[0].Title, "stale", "stale in-flight result replaced the board")
 	finishQueuedWork(t, app)
-	if app.Model.Tasks[0].Title != "fresh" || app.Model.Tasks[0].State != "todo" {
-		t.Fatalf("want fresh todo, got %+v", app.Model.Tasks[0])
-	}
+	testassert.False(t, app.Model.Tasks[0].Title != "fresh" || app.Model.Tasks[0].State != "todo", "want fresh todo, got %+v", app.Model.Tasks[0])
 
 	app.GetBoard = func() (BoardPayload, error) { return BoardPayload{}, errors.New("read failed") }
 	previous := app.Model.Tasks[0]
@@ -755,9 +721,10 @@ func bindStartupService(t *testing.T) {
 	t.Helper()
 	// This fixture supplies the explicit service binding independently of the
 	// scope config, so first-launch doctor and language checks remain exercised.
-	payload, err := json.Marshal(map[string]any{"server": map[string]string{"url": newTUIService(t, "")}, "project": map[string]string{"name": "tui-fixture"}})
-	testassert.NoErr(t, err)
 	cwd, err := os.Getwd()
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(cwd, config.OverlayFilename), payload, 0600))
+	testkit.WriteConfig(t, filepath.Join(cwd, config.OverlayFilename), map[string]any{
+		"server":  map[string]string{"url": newTUIService(t, "")},
+		"project": map[string]string{"name": "tui-fixture"},
+	})
 }

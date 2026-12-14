@@ -13,15 +13,21 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/menu"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/muesli/termenv"
 )
+
+func wheelScroll(app *App, button tea.MouseButton, n int) {
+	for range n {
+		app.Update(tea.MouseMsg{Button: button, Action: tea.MouseActionPress})
+	}
+}
 
 func clickOptions(t *testing.T, app *App, x, y int) {
 	t.Helper()
@@ -87,17 +93,15 @@ func TestHelpWheelAndResize(t *testing.T) {
 	app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
 	testassert.False(t, !app.Help || app.helpView.YOffset == 0 || app.View() == first, "help did not scroll")
 	app.View()
-	for range 100 {
-		app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	}
+	wheelScroll(app, tea.MouseButtonWheelDown, 100)
 	testassert.True(t, app.helpView.AtBottom(), "help bottom unreachable")
 	app.Width, app.Height = 120, 70
 	app.View()
 	testassert.Eq(t, app.helpView.YOffset, 0, "resize did not clamp offset")
 	app.Width, app.Height = 48, 16
 	app.View()
-	app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	wheelScroll(app, tea.MouseButtonWheelDown, 1)
+	wheelScroll(app, tea.MouseButtonWheelUp, 1)
 	testassert.Eq(t, app.helpView.YOffset, 0, "help scroll up failed")
 	clickOptions(t, app, 0, 0)
 	testassert.False(t, app.Help, "single click failed to close")
@@ -113,9 +117,7 @@ func TestOptionsWheelPreservesValuesAndReachesLastField(t *testing.T) {
 	before, _ := json.Marshal(panel.session.Config)
 	focused := panel.form.GetFocusedField()
 	app.View()
-	for range 100 {
-		app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	}
+	wheelScroll(app, tea.MouseButtonWheelDown, 100)
 	app.View()
 	after, _ := json.Marshal(panel.session.Config)
 	testassert.False(t, string(before) != string(after) || focused != panel.form.GetFocusedField(), "wheel edited values or focus")
@@ -129,12 +131,10 @@ func TestOptionsWheelPreservesValuesAndReachesLastField(t *testing.T) {
 	clickOptionsText(t, app, label)
 	testassert.False(t, app.Model.ShowArchived == old || panel.current != sectionInterface, "scrolled click did not toggle last field in place")
 	app.View()
-	for range 100 {
-		app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
-	}
+	wheelScroll(app, tea.MouseButtonWheelUp, 100)
 	app.View()
 	testassert.Eq(t, panel.formView.YOffset, 0, "options top unreachable")
-	drivePanel(panel, keyMsg("up"))
+	driveKeys(panel, "up")
 	app.View()
 	lo, _, ok := focusRange(panel.currentBodyLines())
 	testassert.False(t, !ok || lo < panel.formView.YOffset || lo >= panel.formView.YOffset+panel.formView.Height, "keyboard did not reveal focus")
@@ -182,19 +182,17 @@ func TestOptionsMouseSelectAndInput(t *testing.T) {
 
 func TestOptionsMouseSectionOutsideReturnsWithoutSaving(t *testing.T) {
 	app, panel := openPanel(t)
-	before, err := os.ReadFile(os.Getenv(config.EnvConfig))
-	testassert.NoErr(t, err)
+	cfgPath := os.Getenv(config.EnvConfig)
+	before := testkit.ReadFile(t, cfgPath)
 	pumpPanel(panel, panel.openSection(sectionReviewStages))
 	clickOptionsText(t, app, "→")
 	edited, _ := config.ReviewStageFor(panel.session.Config, "large", "PMQA")
 	testassert.False(t, !panel.dirty || len(panel.actionHits) != 0, "setup: section edit not pending, or section renders action buttons")
 	clickOptions(t, app, 0, 0)
 	testassert.False(t, app.Options == nil || panel.current != "" || panel.confirming || !panel.dirty, "outside click did not return to root with the edit pending")
-	if got, _ := config.ReviewStageFor(panel.session.Config, "large", "PMQA"); got != edited {
-		t.Fatalf("pending stage %s, want %s", got, edited)
-	}
-	after, err := os.ReadFile(os.Getenv(config.EnvConfig))
-	testassert.False(t, err != nil || string(before) != string(after), "outside click saved the section")
+	got, _ := config.ReviewStageFor(panel.session.Config, "large", "PMQA")
+	testassert.Eq(t, got, edited, "pending stage")
+	testassert.Eq(t, testkit.ReadFile(t, cfgPath), before, "outside click saved the section")
 	app.View()
 	clickOptions(t, app, 0, 0)
 	testassert.False(t, app.Options == nil || !panel.confirming, "closing with pending edits skipped confirmation")
@@ -222,9 +220,7 @@ func TestOptionsMouseMenuWrappedAndScrolled(t *testing.T) {
 	app.Width, app.Height = 45, 14
 	pumpPanel(panel, panel.openRoot())
 	app.View()
-	for range 100 {
-		app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	}
+	wheelScroll(app, tea.MouseButtonWheelDown, 100)
 	clickOptionsText(t, app, config.Text("tui.close_2"))
 	testassert.Nil(t, app.Options, "scrolled menu close failed")
 }
@@ -238,20 +234,16 @@ func TestOptionsMouseRestoreOnTheWorkflowPage(t *testing.T) {
 	app.Width, app.Height = 48, 24
 	pumpPanel(panel, panel.resizeForm())
 	app.View()
-	for range 100 {
-		app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	}
+	wheelScroll(app, tea.MouseButtonWheelDown, 100)
 	clickOptionsText(t, app, "Yes")
 	testassert.NotNil(t, panel.confirm, "restore click did not request confirmation")
 	clickOptionsText(t, app, "["+tuiMouseLabel("no")+"]")
 	testassert.False(t, panel.confirm != nil || panel.session.Config.Git.BranchMode != config.GitBranchModeMainOnly, "cancel restored config")
 	app.View()
-	for range 100 {
-		app.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	}
+	wheelScroll(app, tea.MouseButtonWheelDown, 100)
 	clickOptionsText(t, app, "Yes")
 	clickOptionsText(t, app, "["+tuiMouseLabel("yes")+"]")
-	testassert.Eq(t, panel.session.Config.Git.BranchMode, config.GitBranchModeMainDevelop, "confirm did not restore config: %q", panel.session.Config.Git.BranchMode)
+	testassert.Eq(t, panel.session.Config.Git.BranchMode, config.GitBranchModeMainDevelop, "confirm did not restore config")
 }
 
 func TestOptionsFieldsFitMouseViewport(t *testing.T) {
@@ -262,9 +254,7 @@ func TestOptionsFieldsFitMouseViewport(t *testing.T) {
 		pumpPanel(panel, panel.openSection(section))
 		app.View()
 		for _, field := range panel.bind.formFields {
-			if got := blockWidth(field.View()); got > panel.formView.Width {
-				t.Fatalf("%s field width %d exceeds viewport %d: %s", section, got, panel.formView.Width, ansi.Strip(field.View()))
-			}
+			testassert.False(t, blockWidth(field.View()) > panel.formView.Width, "%s field width %d exceeds viewport %d: %s", section, blockWidth(field.View()), panel.formView.Width, ansi.Strip(field.View()))
 		}
 	}
 }
@@ -273,8 +263,7 @@ func TestOptionsMouseKeepEditingAfterCloseConfirmation(t *testing.T) {
 	useInterfaceLanguage(t, "en")
 	app, panel := openPanel(t)
 	pumpPanel(panel, panel.openSection(sectionReviewStages))
-	drivePanel(panel, keyMsg("right"))
-	drivePanel(panel, keyMsg("q"))
+	driveKeys(panel, "right", "q")
 	testassert.True(t, panel.confirming, "missing unsaved close confirmation")
 	before, _ := json.Marshal(panel.session.Config)
 	clickOptionsText(t, app, "["+config.Text("tui.keep_editing")+"]")
@@ -291,13 +280,11 @@ func TestStatusWheelStillMovesBoardSelection(t *testing.T) {
 	app.Model.FocusState("backlog")
 	app.View()
 	app.Update(tea.MouseMsg{X: app.Width - 3, Y: app.Height - 1, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
-	if task := app.Model.SelectedTask(); task == nil || task.TaskID != "two" {
-		t.Fatal("status wheel did not select next task")
-	}
+	task := app.Model.SelectedTask()
+	testassert.False(t, task == nil || task.TaskID != "two", "status wheel did not select next task")
 	app.Update(tea.MouseMsg{X: app.Width - 3, Y: app.Height - 1, Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
-	if task := app.Model.SelectedTask(); task == nil || task.TaskID != "one" {
-		t.Fatal("status wheel did not select previous task")
-	}
+	task = app.Model.SelectedTask()
+	testassert.False(t, task == nil || task.TaskID != "one", "status wheel did not select previous task")
 	testassert.False(t, app.Options != nil || app.Help, "wheel activated status action")
 }
 
@@ -319,9 +306,7 @@ func clickMenuOption(t *testing.T, app *App, label string) {
 // Real terminals style the selector; its escape bytes once counted as label width.
 func useTrueColor(t *testing.T) {
 	t.Helper()
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
+	useColorProfile(t, termenv.TrueColor)
 }
 
 func TestOptionsMouseMenuHitsRenderedOption(t *testing.T) {
@@ -367,9 +352,8 @@ func TestOptionsMouseTrueColorConfirmAndFields(t *testing.T) {
 			break
 		}
 	}
-	if got, _ := config.ReviewStageFor(panel.session.Config, "small", "Security"); got == before {
-		t.Fatal("last field arrow did not edit its own field")
-	}
+	gotStage, _ := config.ReviewStageFor(panel.session.Config, "small", "Security")
+	testassert.NotEq(t, gotStage, before, "last field arrow did not edit its own field")
 	clickOptions(t, app, 0, 0)
 	app.View()
 	clickOptions(t, app, 0, 0)
@@ -416,11 +400,8 @@ func TestOptionsRestoreAndTabSwitchResetPreviewBaseline(t *testing.T) {
 func TestProjectOptionsLoadKeepsOverlayLanguage(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	initial := config.DefaultConfig()
-	initial.WelcomeComplete = true
-	initial.Language = "en"
 	app := newPanelApp(t)
-	_ = newTestSession(t, initial)
+	_ = newTestSession(t, englishConfig())
 	raw := map[string]any{"language": "ja"}
 	writeTempOverlay(t, dir, raw)
 	original := newOptionsSession
@@ -440,27 +421,18 @@ func TestProjectOptionsLoadKeepsOverlayLanguage(t *testing.T) {
 	app.openOptions()
 	finishOptionsLoad(t, app)
 	testassert.False(t, !app.Session.EditingOverlay() || app.Session.Config.Language != "ja", "captured scope language overwrote the Project edit buffer")
-	base, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, base.Language, "en", "loading Project changed the scope")
+	testassert.Eq(t, mustLoadScope(t, true).Language, "en", "loading Project changed the scope")
 }
 
 func TestProjectLanguageEditDoesNotOverrideDerivedAgentLanguage(t *testing.T) {
 	_, panel := openPanel(t)
 	basePath, err := config.ConfigPath()
 	testassert.NoErr(t, err)
-	baseData, err := os.ReadFile(basePath)
-	testassert.NoErr(t, err)
-	var raw map[string]any
-	testassert.NoErr(t, json.Unmarshal(baseData, &raw))
-	delete(raw, "agent_language")
-	raw["language"] = "en"
-	data, err := json.Marshal(raw)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(basePath, data, 0600))
-	initial, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	panel.session, err = menu.NewSessionForTest(initial)
+	editJSONFile(t, basePath, func(raw map[string]any) {
+		delete(raw, "agent_language")
+		raw["language"] = "en"
+	})
+	panel.session, err = menu.NewSessionForTest(mustLoadScope(t, true))
 	testassert.NoErr(t, err)
 	_, path := attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.openSection(sectionInterface))
@@ -469,8 +441,7 @@ func TestProjectLanguageEditDoesNotOverrideDerivedAgentLanguage(t *testing.T) {
 	pumpPanel(panel, panel.rebuildSection())
 	testassert.False(t, panel.session.FieldOverridden("agent_language") || panel.bind.agentLanguage != "ja", "unedited derived language became an override: %q", panel.bind.agentLanguage)
 	testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
-	saved, err := config.ReadOverlayFile(path)
-	testassert.NoErr(t, err)
+	saved := mustReadOverlay(t, path)
 	testassert.False(t, len(saved) != 1 || saved["language"] != "ja", "unexpected overrides: %#v", saved)
 }
 
@@ -514,9 +485,7 @@ func tuiPolicyValues(t *testing.T, mode, result string) json.RawMessage {
 	t.Helper()
 	values := config.PolicyValuesOf(config.DefaultConfig())
 	values.Git.BranchMode, values.Issue.ResultOnDone = mode, result
-	raw, err := json.Marshal(values)
-	testassert.NoErr(t, err)
-	return raw
+	return testkit.MarshalJSON(t, values)
 }
 
 func writeTUIPolicy(t *testing.T, p *client.Project, mode string) api.ProjectPolicy {
@@ -545,9 +514,8 @@ func TestPolicyEventRefreshesThePolicyOfTheProcess(t *testing.T) {
 	written := writeTUIPolicy(t, session.Project.(*client.Project), "main-only")
 	app.applyWork(eventMessage(t, cmd).(workMsg).payload)
 	runPolicyRequest(t, app)
-	if app.policy.known.Revision != written.Revision || session.PolicyRevision() != written.Revision {
-		t.Fatalf("after the event the process knows revision %d, the session %d", app.policy.known.Revision, session.PolicyRevision())
-	}
+	testassert.Eq(t, app.policy.known.Revision, written.Revision, "process policy revision")
+	testassert.Eq(t, session.PolicyRevision(), written.Revision, "session policy revision")
 	cache := config.ReadPolicyCache(session.Home, session.ServerURL, session.Info.ID)
 	testassert.False(t, cache.Snapshot.Revision != written.Revision || cache.Values.Git.BranchMode != "main-only", "the policy cache holds %+v", cache)
 	testassert.Nil(t, app.takePolicy(), "a second read was scheduled without a new event")
@@ -620,26 +588,18 @@ func policyPanel(t *testing.T, page string) (*App, *optionsPanel, *[]sentPolicy)
 
 func TestOptionsShowTheServerPolicyWithItsRevision(t *testing.T) {
 	app, panel, _ := policyPanel(t, sectionWorkflow)
-	if *panel.bind.gitBranchMode != "main-only" || *panel.bind.issueResult != "ask" {
-		t.Fatalf("the workflow page shows %s / %s, not the server policy", *panel.bind.gitBranchMode, *panel.bind.issueResult)
-	}
-	if view := ansi.Strip(app.View()); !strings.Contains(view, catalogText("tui.policy_source", "2")) {
-		t.Fatalf("the workflow page does not name the policy revision:\n%s", view)
-	}
+	testassert.Eq(t, *panel.bind.gitBranchMode, "main-only", "workflow branch mode")
+	testassert.Eq(t, *panel.bind.issueResult, "ask", "workflow issue result")
+	testassert.Contains(t, appView(app), uiText("tui.policy_source", "2"), "the workflow page does not name the policy revision")
 }
 
 func TestOptionsRefreshShowsTheNewPolicy(t *testing.T) {
 	app, panel, _ := policyPanel(t, sectionWorkflow)
-	next := config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: tuiPolicyValues(t, "main-develop", "off")}
-	readsPolicy(app, next)
+	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: tuiPolicyValues(t, "main-develop", "off")})
 	app.policy.readQueued = true
 	runPolicyRequest(t, app)
-	if *panel.bind.gitBranchMode != "main-develop" || *panel.bind.issueResult != "off" || panel.session.PolicyRevision() != 3 {
-		t.Fatalf("after the refresh the page shows %s / %s at revision %d", *panel.bind.gitBranchMode, *panel.bind.issueResult, panel.session.PolicyRevision())
-	}
-	if view := ansi.Strip(app.View()); !strings.Contains(view, catalogText("tui.policy_source", "3")) {
-		t.Fatalf("the page does not name revision 3:\n%s", view)
-	}
+	testassert.False(t, *panel.bind.gitBranchMode != "main-develop" || *panel.bind.issueResult != "off" || panel.session.PolicyRevision() != 3, "after the refresh the page shows %s / %s at revision %d", *panel.bind.gitBranchMode, *panel.bind.issueResult, panel.session.PolicyRevision())
+	testassert.Contains(t, appView(app), uiText("tui.policy_source", "3"), "the page does not name revision 3")
 }
 
 func TestOptionsSavePolicyThroughTheServerWithTheLoadedRevision(t *testing.T) {
@@ -651,22 +611,13 @@ func TestOptionsSavePolicyThroughTheServerWithTheLoadedRevision(t *testing.T) {
 	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: tuiPolicyValues(t, "main-only", "auto")})
 	app.policy.readQueued = true
 	runPolicyRequest(t, app)
-	if *panel.bind.gitBranchMode != "main-develop" || !strings.Contains(panel.policyNotice, "3") {
-		t.Fatalf("a refresh during an edit: branch %s, notice %q", *panel.bind.gitBranchMode, panel.policyNotice)
-	}
-	drivePanel(panel, keyMsg("enter"))
+	testassert.False(t, *panel.bind.gitBranchMode != "main-develop" || !strings.Contains(panel.policyNotice, "3"), "a refresh during an edit: branch %s, notice %q", *panel.bind.gitBranchMode, panel.policyNotice)
+	driveKeys(panel, "enter")
 	runPolicyRequest(t, app)
-	if len(*writes) != 1 || (*writes)[0].expected != 2 || !strings.Contains(string((*writes)[0].values), `"branch_mode":"main-develop"`) {
-		t.Fatalf("policy writes %+v, want one with expected revision 2", *writes)
-	}
-	saved, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	if saved.Git.BranchMode != config.DefaultGit().BranchMode || saved.Issue.ResultOnDone != config.DefaultConfig().Issue.ResultOnDone {
-		t.Fatalf("the policy edit reached config.json: %+v", config.PolicyValuesOf(saved))
-	}
-	if panel.session.PolicyDirty() || panel.session.PolicyRevision() != 3 || panel.dirty {
-		t.Fatalf("after the write: dirty %v, revision %d", panel.session.PolicyDirty(), panel.session.PolicyRevision())
-	}
+	testassert.False(t, len(*writes) != 1 || (*writes)[0].expected != 2 || !strings.Contains(string((*writes)[0].values), `"branch_mode":"main-develop"`), "policy writes %+v, want one with expected revision 2", *writes)
+	saved := mustLoadScope(t, true)
+	testassert.False(t, saved.Git.BranchMode != config.DefaultGit().BranchMode || saved.Issue.ResultOnDone != config.DefaultConfig().Issue.ResultOnDone, "the policy edit reached config.json: %+v", config.PolicyValuesOf(saved))
+	testassert.False(t, panel.session.PolicyDirty() || panel.session.PolicyRevision() != 3 || panel.dirty, "after the write: dirty %v, revision %d", panel.session.PolicyDirty(), panel.session.PolicyRevision())
 }
 
 func TestOptionsPolicyConflictShowsTheServerValues(t *testing.T) {
@@ -676,15 +627,12 @@ func TestOptionsPolicyConflictShowsTheServerValues(t *testing.T) {
 	}
 	*panel.bind.gitBranchMode = "main-develop"
 	panel.bind.apply(panel)
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	runPolicyRequest(t, app)
-	testassert.Eq(t, panel.policyNotice, catalogText("tui.policy_conflict"), "conflict notice %q", panel.policyNotice)
-	server := config.PolicySnapshot{Epoch: "e1", Revision: 4, Values: tuiPolicyValues(t, "main-only", "off")}
-	readsPolicy(app, server)
+	testassert.Eq(t, panel.policyNotice, uiText("tui.policy_conflict"), "conflict notice")
+	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 4, Values: tuiPolicyValues(t, "main-only", "off")})
 	runPolicyRequest(t, app)
-	if panel.session.PolicyDirty() || panel.session.PolicyRevision() != 4 || panel.session.Config.Git.BranchMode != "main-only" || panel.session.Config.Issue.ResultOnDone != "off" {
-		t.Fatalf("after the conflict the panel shows %+v at revision %d", config.PolicyValuesOf(panel.session.Config), panel.session.PolicyRevision())
-	}
+	testassert.False(t, panel.session.PolicyDirty() || panel.session.PolicyRevision() != 4 || panel.session.Config.Git.BranchMode != "main-only" || panel.session.Config.Issue.ResultOnDone != "off", "after the conflict the panel shows %+v at revision %d", config.PolicyValuesOf(panel.session.Config), panel.session.PolicyRevision())
 }
 
 func TestOptionsWithoutAPolicyPointAtPolicyInit(t *testing.T) {
@@ -692,20 +640,13 @@ func TestOptionsWithoutAPolicyPointAtPolicyInit(t *testing.T) {
 	readsPolicy(app, config.PolicySnapshot{})
 	panel.session.AttachPolicy(config.PolicySnapshot{})
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
-	if view := ansi.Strip(app.View()); !strings.Contains(view, "kander policy init") {
-		t.Fatalf("the workflow page of a project without a policy does not point at kander policy init:\n%s", view)
-	}
+	testassert.Contains(t, appView(app), "kander policy init", "the workflow page of a project without a policy does not point at kander policy init")
 	*panel.bind.gitBranchMode = "main-only"
 	panel.bind.apply(panel)
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	testassert.Nil(t, app.policy.writeFor, "an edit without a policy was sent to the server")
-	if saved, _ := config.LoadScope(true); saved.Git.BranchMode != "main-only" {
-		t.Fatalf("config.json holds %q", saved.Git.BranchMode)
-	}
+	testassert.Eq(t, mustLoadScope(t, true).Git.BranchMode, "main-only", "config.json branch mode")
 }
-
-// catalogText renders a catalog message the way the panel does.
-func catalogText(key string, args ...any) string { return t(key, args...) }
 
 func TestOptionsLoadTakesThePolicyKnownWhenItIsInstalled(t *testing.T) {
 	app := newPanelApp(t)
@@ -719,16 +660,14 @@ func TestOptionsLoadTakesThePolicyKnownWhenItIsInstalled(t *testing.T) {
 	runPolicyRequest(t, app)
 	finishOptionsLoad(t, app)
 	session := app.Options.session
-	if session.PolicyRevision() != 3 || session.Config.Git.BranchMode != "main-develop" || session.Config.Issue.ResultOnDone != "off" {
-		t.Fatalf("the loaded panel shows %+v at revision %d, not the policy refreshed during the load", config.PolicyValuesOf(session.Config), session.PolicyRevision())
-	}
+	testassert.False(t, session.PolicyRevision() != 3 || session.Config.Git.BranchMode != "main-develop" || session.Config.Issue.ResultOnDone != "off", "the loaded panel shows %+v at revision %d, not the policy refreshed during the load", config.PolicyValuesOf(session.Config), session.PolicyRevision())
 }
 
 func TestOptionsEditsMadeWhileAWriteRunsStayPending(t *testing.T) {
 	app, panel, writes := policyPanel(t, sectionWorkflow)
 	*panel.bind.gitBranchMode = "main-develop"
 	panel.bind.apply(panel)
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	cmd := app.takePolicy()
 	testassert.NotNil(t, cmd, "the save did not start a policy write")
 	// The user edits again before the server answers the first write.
@@ -739,24 +678,18 @@ func TestOptionsEditsMadeWhileAWriteRunsStayPending(t *testing.T) {
 		pumpPanel(panel, next)
 	}
 	session := panel.session
-	if session.PolicyRevision() != 3 || !session.PolicyDirty() || session.Config.Issue.ResultOnDone != "off" || session.Config.Git.BranchMode != "main-develop" || !panel.dirty {
-		t.Fatalf("after the first write: revision %d, dirty %v, shown %+v", session.PolicyRevision(), session.PolicyDirty(), config.PolicyValuesOf(session.Config))
-	}
-	drivePanel(panel, keyMsg("enter"))
+	testassert.False(t, session.PolicyRevision() != 3 || !session.PolicyDirty() || session.Config.Issue.ResultOnDone != "off" || session.Config.Git.BranchMode != "main-develop" || !panel.dirty, "after the first write: revision %d, dirty %v, shown %+v", session.PolicyRevision(), session.PolicyDirty(), config.PolicyValuesOf(session.Config))
+	driveKeys(panel, "enter")
 	runPolicyRequest(t, app)
-	if len(*writes) != 2 || (*writes)[1].expected != 3 || !strings.Contains(string((*writes)[1].values), `"result_on_done":"off"`) {
-		t.Fatalf("the second write %+v does not carry the later edit against revision 3", *writes)
-	}
-	if session.PolicyDirty() || session.PolicyRevision() != 4 {
-		t.Fatalf("after the second write: dirty %v, revision %d", session.PolicyDirty(), session.PolicyRevision())
-	}
+	testassert.False(t, len(*writes) != 2 || (*writes)[1].expected != 3 || !strings.Contains(string((*writes)[1].values), `"result_on_done":"off"`), "the second write %+v does not carry the later edit against revision 3", *writes)
+	testassert.False(t, session.PolicyDirty() || session.PolicyRevision() != 4, "after the second write: dirty %v, revision %d", session.PolicyDirty(), session.PolicyRevision())
 }
 
 func TestOptionsWriteOfAClosedPanelDoesNotResetANewOne(t *testing.T) {
 	app, panel, _ := policyPanel(t, sectionWorkflow)
 	*panel.bind.gitBranchMode = "main-develop"
 	panel.bind.apply(panel)
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	cmd := app.takePolicy()
 	// The panel is closed and opened again with its own unsaved policy edit.
 	reopened := newTestSession(t)
@@ -764,9 +697,7 @@ func TestOptionsWriteOfAClosedPanelDoesNotResetANewOne(t *testing.T) {
 	testassert.NoErr(t, reopened.SetIssueResultOnDone("off"))
 	panel.session = reopened
 	app.applyWork(eventMessage(t, cmd).(workMsg).payload)
-	if !reopened.PolicyDirty() || reopened.PolicyRevision() != 2 || reopened.Config.Issue.ResultOnDone != "off" {
-		t.Fatalf("the write of the closed panel reset the new one: revision %d, dirty %v", reopened.PolicyRevision(), reopened.PolicyDirty())
-	}
+	testassert.False(t, !reopened.PolicyDirty() || reopened.PolicyRevision() != 2 || reopened.Config.Issue.ResultOnDone != "off", "the write of the closed panel reset the new one: revision %d, dirty %v", reopened.PolicyRevision(), reopened.PolicyDirty())
 	testassert.False(t, app.policy.known.Revision != 3 || !strings.Contains(panel.policyNotice, "3"), "the process did not learn the written policy: known %d, notice %q", app.policy.known.Revision, panel.policyNotice)
 }
 
@@ -778,7 +709,7 @@ func TestPolicyCacheFailureIsShownAndStoredAtTheNextEvent(t *testing.T) {
 	}
 	*panel.bind.gitBranchMode = "main-develop"
 	panel.bind.apply(panel)
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	runPolicyRequest(t, app)
 	testassert.False(t, !strings.Contains(panel.policyNotice, "cache lock busy") || !strings.Contains(app.CopyNotice, "cache lock busy") || !app.policy.cacheStale, "a failed cache write was not reported: notice %q", panel.policyNotice)
 	// An event page of the same version reads again, and never writes again.
@@ -789,9 +720,7 @@ func TestPolicyCacheFailureIsShownAndStoredAtTheNextEvent(t *testing.T) {
 	}
 	app.notePolicyPage(api.EventPage{PolicyEpoch: "e1", PolicyRevision: 3})
 	runPolicyRequest(t, app)
-	if reads != 1 || len(*writes) != 1 || app.policy.cacheStale {
-		t.Fatalf("after the event: %d reads, %d writes, stale %v", reads, len(*writes), app.policy.cacheStale)
-	}
+	testassert.False(t, reads != 1 || len(*writes) != 1 || app.policy.cacheStale, "after the event: %d reads, %d writes, stale %v", reads, len(*writes), app.policy.cacheStale)
 	app.notePolicyPage(api.EventPage{PolicyEpoch: "e1", PolicyRevision: 3})
 	testassert.Nil(t, app.takePolicy(), "a stored cache still asks for reads")
 }
@@ -800,22 +729,12 @@ func TestPolicyRefreshRedrawsTheWorkflowChart(t *testing.T) {
 	app, panel, _ := policyPanel(t, sectionWorkflow)
 	panel.current = ""
 	panel.openFlow()
-	chart := func() string {
-		var lines []string
-		for _, line := range panel.report.lines {
-			lines = append(lines, line.Text)
-		}
-		return strings.Join(lines, "\n")
-	}
-	before := chart()
+	before := flowReportText(panel)
 	values := config.PolicyValuesOf(config.DefaultConfig())
 	values.ReviewStages["large"] = map[string]string{"PMQA": "skip", "Security": "skip"}
-	raw, err := json.Marshal(values)
-	testassert.NoErr(t, err)
-	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: raw})
+	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: testkit.MarshalJSON(t, values)})
 	app.policy.readQueued = true
 	runPolicyRequest(t, app)
-	if after := chart(); after == before || panel.session.Config.ReviewStages["large"]["PMQA"] != "skip" {
-		t.Fatalf("the workflow chart did not follow the policy that skips both roles:\n%s", after)
-	}
+	after := flowReportText(panel)
+	testassert.False(t, after == before || panel.session.Config.ReviewStages["large"]["PMQA"] != "skip", "the workflow chart did not follow the policy that skips both roles:\n%s", after)
 }

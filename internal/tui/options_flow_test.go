@@ -19,35 +19,33 @@ import (
 	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/menu"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestFlowRootAndReadOnlySession(t *testing.T) {
 	app, panel := openPanel(t)
 	root := ansi.Strip(panel.form.View())
-	if a, b, c := strings.Index(root, config.Text("tui.workflow")), strings.Index(root, config.Text("flow.title")), strings.Index(root, config.Text("tui.environment_check")); a < 0 || b <= a || c <= b {
-		t.Fatalf("wrong root order: %s", root)
-	}
+	a, b, c := strings.Index(root, config.Text("tui.workflow")), strings.Index(root, config.Text("flow.title")), strings.Index(root, config.Text("tui.environment_check"))
+	testassert.False(t, a < 0 || b <= a || c <= b, "wrong root order: %s", root)
 	before := config.Clone(panel.session.Config)
 	path := os.Getenv(config.EnvConfig)
-	disk, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
+	disk := testkit.ReadFile(t, path)
 	moveRootTo(t, panel, sectionFlow)
-	drivePanel(panel, keyMsg("enter"))
+	driveKeys(panel, "enter")
 	testassert.False(t, panel.report == nil || panel.report.title != config.Text("flow.title") || panel.dirty || app.pendingWork != nil || app.pendingShell != nil, "flow must open a synchronous, clean, read-only report")
-	testassert.Eq(t, panel.flowScale, "large", "default scale=%q", panel.flowScale)
-	drivePanel(panel, keyMsg("esc"))
+	testassert.Eq(t, panel.flowScale, "large", "default scale")
+	driveKeys(panel, "esc")
 	testassert.False(t, panel.report != nil || panel.form == nil || panel.section != sectionFlow || panel.current != "" || panel.flowScale != "", "Escape must restore the root and selected flow entry")
 	testassert.DeepEq(t, before, panel.session.Config, "viewing changed configuration")
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
 	*panel.bind.gitBranchMode = config.GitBranchModeMainOnly
 	panel.bind.apply(panel)
-	drivePanel(panel, keyMsg("esc"))
+	driveKeys(panel, "esc")
 	panel.dispatch(sectionFlow)
 	testassert.False(t, !panel.dirty || !strings.Contains(panel.report.title, config.Text("tui.unsaved")), "unsaved state must be retained and visible")
 	text := flowReportText(panel)
 	testassert.False(t, !strings.Contains(text, config.Text("flow.stage_plan")) || !strings.Contains(text, config.Text("flow.stage_integrate")), "expected the plan and integration stages: %s", text)
-	after, err := os.ReadFile(path)
-	testassert.False(t, err != nil || string(disk) != string(after), "read-only flow wrote disk configuration")
+	testassert.Eq(t, testkit.ReadFile(t, path), disk, "read-only flow wrote disk configuration")
 }
 
 func TestFlowScaleTabsAndChart(t *testing.T) {
@@ -92,9 +90,7 @@ func TestFlowNarrowReportScrolling(t *testing.T) {
 			app.Width, app.Height = 72, 12
 			panel.session.Config.Models.Kanban["codex"]["large_model"] = strings.Repeat("model-", 8)
 			panel.dispatch(sectionFlow)
-			if panel.innerWidth() != 60 {
-				t.Fatalf("inner width %d", panel.innerWidth())
-			}
+			testassert.Eq(t, panel.innerWidth(), 60, "inner width")
 			panel.view()
 			for _, line := range strings.Split(panel.report.view.View(), "\n") {
 				testassert.False(t, !utf8.ValidString(line) || ansi.StringWidth(line) > 60 || strings.Contains(line, "�"), "broken narrow output: %q", line)
@@ -249,37 +245,31 @@ func TestFlowScopeTabsAndScaleKeys(t *testing.T) {
 
 	text := flowReportText(panel)
 	testassert.NotContains(t, text, "project-flow-model", "global chart leaked project model: %s", text)
-	plain := ansi.Strip(panelView(panel))
+	plain := panelText(panel)
 	testassert.False(t, !strings.Contains(plain, uiText("tui.tab_global")) || !strings.Contains(plain, uiText("tui.tab_project")), "flow missing Global/Project tabs:\n%s", plain)
 	testassert.False(t, !strings.Contains(plain, uiText("tui.flow_scale_scroll_esc")) || !strings.Contains(plain, uiText("tui.switch_scope_tabs")), "flow status bar missing keys:\n%s", plain)
 	testassert.True(t, flowHintHasBlankLine(panel, uiText("tui.flow_scale_scroll_esc")), "need a blank line between the chart and the status bar")
 
-	drivePanel(panel, keyMsg("tab"))
-	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "tab target=%s", panel.session.Target)
+	driveKeys(panel, "tab")
+	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "tab target")
 	testassert.False(t, panel.flowScale != "large" || panel.report == nil, "tab must keep the flowchart open, scale=%q report=%v", panel.flowScale, panel.report != nil)
-	text = flowReportText(panel)
-	testassert.Contains(t, text, "project-flow-model", "project chart missing overlay model: %s", text)
+	testassert.Contains(t, flowReportText(panel), "project-flow-model", "project chart missing overlay model")
 
-	drivePanel(panel, keyMsg("right"))
-	testassert.Eq(t, panel.flowScale, "small", "right scale=%q", panel.flowScale)
-	drivePanel(panel, keyMsg("left"))
-	testassert.Eq(t, panel.flowScale, "large", "left scale=%q", panel.flowScale)
+	driveKeys(panel, "right")
+	testassert.Eq(t, panel.flowScale, "small", "right scale")
+	driveKeys(panel, "left")
+	testassert.Eq(t, panel.flowScale, "large", "left scale")
 
-	drivePanel(panel, keyMsg("shift-tab"))
-	testassert.Eq(t, panel.session.Target, config.TargetScope, "shift-tab target=%s", panel.session.Target)
-	testassert.Eq(t, panel.flowScale, "large", "shift-tab changed scale to %s", panel.flowScale)
-	text = flowReportText(panel)
-	testassert.NotContains(t, text, "project-flow-model", "global chart kept project model: %s", text)
+	driveKeys(panel, "shift-tab")
+	testassert.Eq(t, panel.session.Target, config.TargetScope, "shift-tab target")
+	testassert.Eq(t, panel.flowScale, "large", "shift-tab changed scale")
+	testassert.NotContains(t, flowReportText(panel), "project-flow-model", "global chart kept project model")
 
 	panel.view()
-	if len(panel.tabHits) < 2 {
-		t.Fatalf("tabHits=%d", len(panel.tabHits))
-	}
+	testassert.True(t, len(panel.tabHits) >= 2, "tabHits=%d", len(panel.tabHits))
 	hit := panel.tabHits[1]
-	x := panel.headerX + (hit.x0+hit.x1)/2
-	y := panel.headerY + panel.tabLabelRow
-	pumpPanel(panel, panel.HandleMouse(x, y, mouseBtn1Clicked))
-	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "click target=%s", panel.session.Target)
+	pumpPanel(panel, panel.HandleMouse(panel.headerX+(hit.x0+hit.x1)/2, panel.headerY+panel.tabLabelRow, mouseBtn1Clicked))
+	testassert.Eq(t, panel.session.Target, config.TargetOverlay, "click target")
 	testassert.False(t, panel.report == nil || panel.flowScale != "large", "clicking a scope tab closed the flowchart")
 }
 
@@ -341,11 +331,9 @@ func TestDoctorInstallDecision(t *testing.T) {
 	for _, action := range []string{"default", "escape", "confirm", "available", "offpath"} {
 		t.Run(action, func(t *testing.T) {
 			// An empty PATH guarantees the confirmation flow only ever meets a missing installer and never performs a real download.
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("USERPROFILE", home)
+			home := testkit.IsolatedHome(t)
 			installtest.IsolateAgentConfigEnv(t)
-			t.Setenv("KANDER_CONFIG", filepath.Join(home, "config.json"))
+			t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
 			t.Setenv("PATH", t.TempDir())
 			app, panel := openPanel(t)
 			tools := menu.TerminalTools{}
@@ -482,9 +470,7 @@ func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
 	wait := app.pendingCmd
 	app.pendingCmd = nil
 	wait = nextBatch(t, app, wait)
-	if !slices.Contains(reportTexts(panel), "worker running") {
-		t.Fatalf("the first doctor line is missing while doctor runs: %v", reportTexts(panel))
-	}
+	testassert.True(t, slices.Contains(reportTexts(panel), "worker running"), "the first doctor line is missing while doctor runs: %v", reportTexts(panel))
 	select {
 	case <-fake.returned:
 		t.Fatal("doctor ended before the test released it")
@@ -497,9 +483,7 @@ func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
 	testassert.NotNil(t, panel.doctorFeed, "the check ended before its last lines arrived")
 	drainCheck(t, app, wait)
 	testassert.False(t, panel.doctorFeed != nil || panel.status != "", "the check still runs after its last batch")
-	if texts := reportTexts(panel); !slices.Equal(texts, []string{"worker running", "Claude  2.1"}) {
-		t.Fatalf("report lines %v", texts)
-	}
+	testassert.DeepEq(t, reportTexts(panel), []string{"worker running", "Claude  2.1"}, "report lines")
 	testassert.True(t, applied, "the repaired configuration was not applied")
 }
 
@@ -518,9 +502,7 @@ func TestEnvironmentCheckKeepsABatchTakenBeforeTheEnd(t *testing.T) {
 	// The batch taken before doctor ended arrives after the background work finished.
 	wait = app.applyWork(taken.(workMsg).payload)
 	drainCheck(t, app, wait)
-	if texts := reportTexts(panel); !slices.Equal(texts, []string{"first", "last"}) {
-		t.Fatalf("report lines %v", texts)
-	}
+	testassert.DeepEq(t, reportTexts(panel), []string{"first", "last"}, "report lines")
 	testassert.Nil(t, panel.doctorFeed, "the check did not end")
 }
 
@@ -552,9 +534,7 @@ func TestEnvironmentCheckKeepsTheHerdrOutputFirst(t *testing.T) {
 	close(fake.release)
 	app.applyWork(work())
 	drainCheck(t, app, wait)
-	if texts := reportTexts(panel); !slices.Equal(texts, []string{"herdr installed", "doctor line"}) {
-		t.Fatalf("report lines %v", texts)
-	}
+	testassert.DeepEq(t, reportTexts(panel), []string{"herdr installed", "doctor line"}, "report lines")
 }
 
 // renderReport lays the options panel out in a small window, as a frame does.
@@ -625,8 +605,7 @@ func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
 	app, panel := openPanel(t)
 	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	_, view := panel.view()
-	plain := ansi.Strip(view)
+	plain := panelText(panel)
 	launcher := strings.Index(plain, optionTitle(uiText("menu.launcher")))
 	timeouts := strings.Index(plain, optionTitle(uiText("tui.extended_launch_timeouts")))
 	testassert.False(t, launcher < 0 || timeouts < launcher, "launcher=%d timeouts=%d\n%s", launcher, timeouts, plain)
@@ -634,10 +613,9 @@ func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
 	panel.bind.apply(panel)
 	testassert.True(t, panel.session.Config.ExtendedLaunchTimeouts, "switch edit did not reach the session")
 	testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
-	data, err := os.ReadFile(os.Getenv(config.EnvConfig))
+	saved, err := config.ValidateJSON([]byte(testkit.ReadFile(t, os.Getenv(config.EnvConfig))))
 	testassert.NoErr(t, err)
-	saved, err := config.ValidateJSON(data)
-	testassert.False(t, err != nil || !saved.ExtendedLaunchTimeouts, "saved extended=%v err=%v", saved != nil && saved.ExtendedLaunchTimeouts, err)
+	testassert.True(t, saved.ExtendedLaunchTimeouts, "saved extended")
 }
 
 func TestExtendedLaunchTimeoutsChineseTitle(t *testing.T) {
@@ -653,8 +631,7 @@ func TestExtendedLaunchTimeoutsSeparatedByBlankLines(t *testing.T) {
 	app, panel := openPanel(t)
 	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	_, view := panel.view()
-	lines := strings.Split(ansi.Strip(view), "\n")
+	lines := strings.Split(panelText(panel), "\n")
 	title := optionTitle(uiText("tui.extended_launch_timeouts"))
 	blank := func(line string) bool {
 		return strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "│┃")) == ""
@@ -663,9 +640,7 @@ func TestExtendedLaunchTimeoutsSeparatedByBlankLines(t *testing.T) {
 		if !strings.Contains(line, title) {
 			continue
 		}
-		if i == 0 || i+1 >= len(lines) || !blank(lines[i-1]) || !blank(lines[i+1]) {
-			t.Fatalf("switch not separated by blank lines:\n%s", strings.Join(lines, "\n"))
-		}
+		testassert.False(t, i == 0 || i+1 >= len(lines) || !blank(lines[i-1]) || !blank(lines[i+1]), "switch not separated by blank lines:\n%s", strings.Join(lines, "\n"))
 		return
 	}
 	t.Fatalf("switch missing:\n%s", strings.Join(lines, "\n"))
@@ -683,9 +658,7 @@ func TestWorkflowPageHasOnlyBranchModeAndIssueResult(t *testing.T) {
 	joined := strings.Join(labels, "\n")
 	testassert.False(t, !strings.Contains(joined, "流程设置") || strings.Contains(joined, "规则模块"), "root menu entries:\n%s", joined)
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
-	if panel.current != sectionWorkflow || panel.bind.focusable != 2 || len(panel.bind.formFields) != 2 {
-		t.Fatalf("workflow page: section %q, %d focusable of %d fields", panel.current, panel.bind.focusable, len(panel.bind.formFields))
-	}
+	testassert.False(t, panel.current != sectionWorkflow || panel.bind.focusable != 2 || len(panel.bind.formFields) != 2, "workflow page: section %q, %d focusable of %d fields", panel.current, panel.bind.focusable, len(panel.bind.formFields))
 	testassert.False(t, len(panel.bind.fieldIndex) != 2 || panel.bind.fieldIndex[gitBranchModeFocusKey] != 0 || panel.bind.fieldIndex[issueResultFocusKey] != 1, "workflow page fields %v", panel.bind.fieldIndex)
 	testassert.False(t, panel.bind.gitBranchMode == nil || panel.bind.issueResult == nil, "workflow page lacks the branch mode or the issue result field")
 }
@@ -708,24 +681,23 @@ func TestWorkflowPageSavesIssueResultOnDone(t *testing.T) {
 		*panel.bind.issueResult = mode
 		panel.bind.apply(panel)
 		pumpPanel(panel, panel.finishSection())
-		saved, err := config.Load(false)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, saved.Issue.ResultOnDone, mode, "saved %q, want %q", saved.Issue.ResultOnDone, mode)
+		testassert.Eq(t, mustLoadConfig(t, false).Issue.ResultOnDone, mode, "saved issue.result_on_done")
 	}
 }
 
 func TestWorkflowPageHasNoInstallRulesFields(t *testing.T) {
 	_, panel := openPanel(t)
 	t.Setenv("CODEX_HOME", t.TempDir())
-	pumpPanel(panel, panel.dispatch(sectionWorkflow))
-	for key := range panel.bind.fieldIndex {
-		testassert.False(t, key == "install_rules" || key == "install_rules:codex" || key == "install_rules:claude", "scope workflow page still exposes install_rules field %q", key)
+	check := func(scope string) {
+		for key := range panel.bind.fieldIndex {
+			testassert.False(t, key == "install_rules" || key == "install_rules:codex" || key == "install_rules:claude", "%s workflow page exposes install_rules field %q", scope, key)
+		}
 	}
+	pumpPanel(panel, panel.dispatch(sectionWorkflow))
+	check("scope")
 	attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.openSection(sectionWorkflow))
-	for key := range panel.bind.fieldIndex {
-		testassert.False(t, key == "install_rules" || key == "install_rules:codex" || key == "install_rules:claude", "project workflow page exposes install_rules field %q", key)
-	}
+	check("project")
 }
 
 func TestWorkflowPageSavesGitBranchModeToScope(t *testing.T) {
@@ -737,26 +709,20 @@ func TestWorkflowPageSavesGitBranchModeToScope(t *testing.T) {
 		*panel.bind.gitBranchMode = mode
 		panel.bind.apply(panel)
 		pumpPanel(panel, panel.finishSection())
-		saved, err := config.LoadScope(false)
-		testassert.NoErr(t, err)
-		testassert.Eq(t, saved.Git.BranchMode, mode, "saved %q, want %q", saved.Git.BranchMode, mode)
+		testassert.Eq(t, mustLoadScope(t, false).Git.BranchMode, mode, "saved git.branch_mode")
 	}
 }
 
 func TestWorkflowPageSavesGitBranchModeToProjectOverlay(t *testing.T) {
 	_, panel := openPanel(t)
-	_, path := attachTempOverlay(t, panel.session)
-	testassert.NoErr(t, panel.session.SetTarget(config.TargetOverlay))
+	_, path := attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
 	testassert.NotNil(t, panel.bind.gitBranchMode, "project workflow page has no git.branch_mode field")
 	*panel.bind.gitBranchMode = config.GitBranchModeMainOnly
 	panel.bind.apply(panel)
 	testassert.NoErr(t, panel.persistNow())
-	raw, err := config.ReadOverlayFile(path)
-	testassert.NoErr(t, err)
+	raw := mustReadOverlay(t, path)
 	git, _ := raw["git"].(map[string]any)
 	testassert.False(t, git["branch_mode"] != config.GitBranchModeMainOnly || len(raw) != 1, "overlay %#v", raw)
-	scope, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, scope.Git.BranchMode, config.GitBranchModeMainDevelop, "project save wrote %q into the scope file", scope.Git.BranchMode)
+	testassert.Eq(t, mustLoadScope(t, true).Git.BranchMode, config.GitBranchModeMainDevelop, "project save wrote into the scope file")
 }

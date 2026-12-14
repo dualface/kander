@@ -5,7 +5,6 @@ package tui
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestStartupOptionalCopyOnPTY(t *testing.T) {
@@ -44,27 +43,20 @@ func TestStartupOptionalCopyOnPTY(t *testing.T) {
 			filtered = append(filtered, "PATH="+path)
 			session := startPTYAt(t, t.TempDir(), bin, filtered)
 			if choice != "matched" {
-				if !session.waitForPlain("Copy this executable for global use?", 10*time.Second) {
-					t.Fatalf("missing copy prompt: %s", session.text())
-				}
+				session.mustWaitForPlain("Copy this executable for global use?", 10*time.Second, "missing copy prompt")
 				if choice == "accept" {
 					session.send("y\n")
 				} else {
 					session.send("n\n")
 				}
 			}
-			if !session.waitFor("Task Board", 12*time.Second) {
-				t.Fatalf("board did not open: %s", session.text())
-			}
+			session.mustWaitFor("Task Board", 12*time.Second, "board did not open")
 			dest := filepath.Join(home, ".local", "bin", "kander")
-			_, err := os.Stat(dest)
 			if choice == "accept" {
-				testassert.NoErr(t, err)
-				if !strings.Contains(session.text(), "not the first kander on PATH") {
-					t.Fatalf("missing PATH warning: %s", session.text())
-				}
-			} else if !os.IsNotExist(err) {
-				t.Fatalf("unexpected copied binary: %v", err)
+				testassert.NoErr(t, testassert.ErrOf(os.Stat(dest)))
+				testassert.Contains(t, session.text(), "not the first kander on PATH", "missing PATH warning")
+			} else {
+				assertNotExist(t, dest, "unexpected copied binary")
 			}
 			testassert.False(t, choice == "matched" && strings.Contains(session.text(), "Copy this executable"), "prompted for matching symlink")
 		})
@@ -95,15 +87,7 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 			filepath.Join(home, ".local"),
 			filepath.Join(home, ".claude", "CLAUDE.md"),
 		} {
-			if _, err := os.Lstat(path); !os.IsNotExist(err) {
-				t.Fatalf("install cancelled at %s wrote %s: %v", stage, path, err)
-			}
-		}
-	}
-	step := func(run *ptySession, text string) {
-		t.Helper()
-		if !run.waitForPlain(text, 15*time.Second) {
-			t.Fatalf("missing %q: %s", text, run.text())
+			assertNotExist(t, path, "install cancelled at %s wrote %s", stage, path)
 		}
 	}
 	// Each run must have exited before the next one starts and before the test ends: the
@@ -118,42 +102,39 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 			t.Fatalf("install did not exit: %s", run.text())
 		}
 	}
+	walkToConfirm := func(run *ptySession) {
+		t.Helper()
+		for _, prompt := range []string{
+			"Language",
+			"does not change the global configuration files",
+			"Install a server on this host",
+			"Server listen scope",
+		} {
+			run.mustWaitForPlain(prompt, 15*time.Second, "missing "+prompt)
+			run.send("\r")
+		}
+		run.mustWaitForPlain("Confirm the installation", 15*time.Second, "missing Confirm the installation")
+	}
 	// Ctrl+C at the language step: nothing is written.
 	cancel := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	step(cancel, "Language")
+	cancel.mustWaitForPlain("Language", 15*time.Second, "missing Language")
 	cancel.send("\x03")
 	exited(cancel)
-	step(cancel, "Installation cancelled")
+	cancel.mustWaitForPlain("Installation cancelled", 15*time.Second, "missing Installation cancelled")
 	nothingWritten("the language step")
 	// Cancel on the confirmation page: still nothing is written.
 	declined := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	step(declined, "Language")
-	declined.send("\r")
-	step(declined, "does not change the global configuration files")
-	declined.send("\r")
-	step(declined, "Install a server on this host")
-	declined.send("\r")
-	step(declined, "Server listen scope")
-	declined.send("\r")
-	step(declined, "Confirm the installation")
+	walkToConfirm(declined)
 	declined.send("\x1b[B")
 	declined.send("\r")
-	step(declined, "Installation cancelled")
+	declined.mustWaitForPlain("Installation cancelled", 15*time.Second, "missing Installation cancelled")
 	exited(declined)
 	nothingWritten("the confirmation page")
 	// Confirming installs and prints the doctor report with the kander init example.
 	run := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
-	step(run, "Language")
+	walkToConfirm(run)
 	run.send("\r")
-	step(run, "does not change the global configuration files")
-	run.send("\r")
-	step(run, "Install a server on this host")
-	run.send("\r")
-	step(run, "Server listen scope")
-	run.send("\r")
-	step(run, "Confirm the installation")
-	run.send("\r")
-	step(run, "kander init")
+	run.mustWaitForPlain("kander init", 15*time.Second, "missing kander init")
 	exited(run)
 	out := run.text()
 	for _, forbidden := range []string{"Kander will write these agent files", "kander-leader/SKILL.md", "Choose the agents"} {
@@ -170,29 +151,20 @@ func TestStatusMouseOnPTY(t *testing.T) {
 	_, env := boardEnv(t)
 	writeCompleteConfig(t, env)
 	session := startPTY(t, bin, env)
-	testassert.True(t, session.waitFor("o options | ? help", 8*time.Second), "status actions missing")
+	session.mustWaitFor("o options | ? help", 8*time.Second, "status actions missing")
 	// Dismiss the empty-board welcome before clicking the underlying status.
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
 	session.send("\x1b[<0;116;32M\x1b[<0;116;32m")
-	if !session.waitFor("Key bindings", 8*time.Second) {
-		t.Fatalf("mouse did not open help: %s", ansi.Strip(session.text()))
-	}
+	session.mustWaitFor("Key bindings", 8*time.Second, "mouse did not open help")
 	before := session.size()
 	session.send(strings.Repeat("\x1b[<65;50;15M", 20))
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(ansi.Strip(session.textFrom(before)), "cards / document") {
-		time.Sleep(50 * time.Millisecond)
-	}
-	testassert.Contains(t, ansi.Strip(session.textFrom(before)), "cards / document", "help wheel did not reveal final group")
+	session.mustWaitFrom(before, "cards / document", true, 5*time.Second, "help wheel did not reveal final group")
 	session.send("\x1b[<0;5;5M\x1b[<0;5;5m")
 	time.Sleep(100 * time.Millisecond)
 	session.send("\x1b[<0;104;32M\x1b[<0;104;32m")
-	testassert.True(t, session.waitFor("Review and models", 10*time.Second), "mouse did not close help and open options")
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("q")
-	testassert.NoErr(t, session.waitExit(8*time.Second))
+	session.mustWaitFor("Review and models", 10*time.Second, "mouse did not close help and open options")
+	session.quit(1)
 }
 
 func TestIssueResultDialogOnPTY(t *testing.T) {
@@ -208,39 +180,22 @@ func TestIssueResultDialogOnPTY(t *testing.T) {
 	testassert.NoErr(t, err)
 	dir := filepath.Join(root, "done", "20260914-result-task")
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(dir, "source"), 0700))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, issue.SourceFileName), data, 0600))
+	testkit.WriteConfig(t, filepath.Join(dir, issue.SourceFileName), data)
 	spec := "# Completed\n\n- SIZE: small\n- LANGUAGE: en\n\n## SUMMARY\n\nResolved.\n"
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(spec), 0600))
+	testkit.WriteConfig(t, filepath.Join(dir, "spec.md"), spec)
 	env = append(env, "TMUX=/tmp/pty-tmux,1,0", "TMUX_PANE=%419")
 	session := startPTY(t, bin, env)
-	if !session.waitFor("Task Board", 8*time.Second) {
-		t.Fatal(session.text())
-	}
+	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
 	session.send("g")
-	if !session.waitForPlain("PTY issue title", 10*time.Second) {
-		t.Fatal(session.text())
-	}
-	if !session.waitForPlain("reconcile result", 10*time.Second) {
-		t.Fatal(session.text())
-	}
+	session.mustWaitForPlain("PTY issue title", 10*time.Second, "issue list missing")
+	session.mustWaitForPlain("reconcile result", 10*time.Second, "reconcile hint missing")
 	session.send("s")
-	if !session.waitForPlain("Reconcile result of issue #42", 10*time.Second) {
-		t.Fatal(session.text())
-	}
-	if !session.waitForPlain("Closing requires", 10*time.Second) || !session.waitForPlain("separate explicit confirmation", 10*time.Second) {
-		t.Fatal(session.text())
-	}
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("q")
-	testassert.NoErr(t, session.waitExit(8*time.Second))
-	after, _ := os.ReadFile(filepath.Join(dir, "spec.md"))
-	testassert.Eq(t, string(after), spec, "result confirmation changed card")
-	if strings.Contains(session.text(), "panic:") {
-		t.Fatal(session.text())
-	}
+	session.mustWaitForPlain("Reconcile result of issue #42", 10*time.Second, "result dialog missing")
+	session.mustWaitForPlain("Closing requires", 10*time.Second, "closing warning missing")
+	session.mustWaitForPlain("separate explicit confirmation", 10*time.Second, "confirmation warning missing")
+	session.quit(2)
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(dir, "spec.md")), spec, "result confirmation changed card")
+	testassert.NotContains(t, session.text(), "panic:", "unexpected panic in PTY output")
 }
 
 func TestLocalServerQuestionPrecedesTUIAndOutlives15Seconds(t *testing.T) {
@@ -252,15 +207,10 @@ func TestLocalServerQuestionPrecedesTUIAndOutlives15Seconds(t *testing.T) {
 	target := "http://" + listener.Addr().String()
 	listener.Close()
 	path := configPathFromEnv(t, env)
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var cfg config.Config
-	testassert.NoErr(t, json.Unmarshal(data, &cfg))
+	cfg := testkit.ReadJSON[config.Config](t, path)
 	cfg.Server.URL = target
 	cfg.Project.Name = "startup-question"
-	data, err = json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, data, 0600))
+	testkit.WriteConfig(t, path, cfg)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -269,13 +219,10 @@ func TestLocalServerQuestionPrecedesTUIAndOutlives15Seconds(t *testing.T) {
 	// Global arguments keep the harness from binding its own already-running
 	// service while still invoking the actual bare-command TUI entrance.
 	session := startPTYAt(t, t.TempDir(), bin, env, "--lang", "en")
-	if !session.waitForPlain("[Y/n]", 10*time.Second) {
-		t.Fatalf("no question: %s", session.text())
-	}
+	session.mustWaitForPlain("[Y/n]", 10*time.Second, "no question")
+	out := session.text()
 	for _, part := range []string{target, filepath.Join(home, ".local", "share", "kander-server"), "server.log", "startup-question-"} {
-		if !bytes.Contains([]byte(session.text()), []byte(part)) {
-			t.Fatalf("missing storage path %s: %s", part, session.text())
-		}
+		testassert.Contains(t, out, part, "missing storage path %s", part)
 	}
 	session.mu.Lock()
 	altStarted := bytes.Contains(session.out, []byte("\x1b[?1049h"))
@@ -299,37 +246,24 @@ func TestTaskActionsLifecycleOnPTY(t *testing.T) {
 	path, err := board.NewTask(root, "feature", "action-menu", "Action menu", "en", false)
 	testassert.NoErr(t, err)
 	session := startPTY(t, bin, env)
-	if !session.waitFor("Action menu", 8*time.Second) {
-		t.Fatalf("board: %s", session.text())
-	}
+	session.mustWaitFor("Action menu", 8*time.Second, "board")
 	session.send("m")
-	if !session.waitFor("Move task to trash", 8*time.Second) {
-		t.Fatalf("menu: %s", session.text())
-	}
-	for i := 0; i < 3; i++ {
+	session.mustWaitFor("Move task to trash", 8*time.Second, "menu")
+	for range 3 {
 		session.send("j")
 		time.Sleep(50 * time.Millisecond)
 	}
 	session.send("\r")
-	if !session.waitFor("Reason", 8*time.Second) {
-		t.Fatalf("form: %s", session.text())
-	}
+	session.mustWaitFor("Reason", 8*time.Second, "form")
 	session.send("\r")
-	if !session.waitFor("Required", 8*time.Second) {
-		t.Fatalf("validation: %s", session.text())
-	}
+	session.mustWaitFor("Required", 8*time.Second, "validation")
 	session.send("User requested removal\r")
-	if !session.waitFor("Decision reference", 8*time.Second) {
-		t.Fatalf("decision: %s", session.text())
-	}
+	session.mustWaitFor("Decision reference", 8*time.Second, "decision")
 	session.send("Interactive task action\r")
-	if !session.waitFor("moved to trash", 8*time.Second) {
-		t.Fatalf("completion: %s", session.text())
-	}
+	session.mustWaitFor("moved to trash", 8*time.Second, "completion")
 	snapshot, err := session.service.Show(t.Context(), filepath.Base(path))
 	testassert.False(t, err != nil || snapshot.State != "trash", "state=%s error=%v", snapshot.State, err)
 	original, err := board.ReadSnapshot(root, filepath.Base(path))
 	testassert.False(t, err != nil || original.Entry.State != "backlog", "REST action changed the retained migration source")
-	session.send("q")
-	testassert.NoErr(t, session.waitExit(8*time.Second))
+	session.quit(0)
 }

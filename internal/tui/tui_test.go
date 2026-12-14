@@ -1,41 +1,32 @@
 package tui
 
 import (
-	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/menu"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/muesli/termenv"
 )
 
 func TestDisplayHelpers(t *testing.T) {
-	if displayWidth("任务") != 4 {
-		t.Fatalf("width=%d", displayWidth("任务"))
-	}
+	testassert.Eq(t, displayWidth("任务"), 4, "width")
 	testassert.Eq(t, clipText("任务标题", 5), "任...", "clip")
-	if compactTime("2026-08-21 18:00") != "08-21 18:00" {
-		t.Fatal(compactTime("2026-08-21 18:00"))
-	}
-	if compactTime("-") != "-" {
-		t.Fatal(compactTime("-"))
-	}
-	if compactGroup("20260820-terminal-group") != "terminal-group" {
-		t.Fatal(compactGroup("20260820-terminal-group"))
-	}
-	if clipText("A\rB\x1bC", 10) != "A B C" {
-		t.Fatalf("%q", clipText("A\rB\x1bC", 10))
-	}
-	wrapped := wrapText("任务标题", 4)
-	testassert.False(t, len(wrapped) != 2 || wrapped[0] != "任务" || wrapped[1] != "标题", "%v", wrapped)
+	testassert.Eq(t, compactTime("2026-08-21 18:00"), "08-21 18:00")
+	testassert.Eq(t, compactTime("-"), "-")
+	testassert.Eq(t, compactGroup("20260820-terminal-group"), "terminal-group")
+	testassert.Eq(t, clipText("A\rB\x1bC", 10), "A B C")
+	testassert.DeepEq(t, wrapText("任务标题", 4), []string{"任务", "标题"})
 	task := Task{Title: "Alpha", TaskID: "id", TaskGroup: "group-one", Type: "Feature", Owner: "Codex", State: "todo"}
 	for _, kw := range []string{"alpha", "ID", "group-one", "feature", "codex", "todo"} {
 		testassert.True(t, taskMatches(task, kw), "expected match %q", kw)
@@ -100,40 +91,28 @@ func TestModelNavigationAndSearch(t *testing.T) {
 			{TaskID: "20260820-old-task", Title: "Old item", State: "archived", Type: "Chore", Owner: "QA"},
 		},
 	})
-	if strings.Join(model.States(), ",") != strings.Join(activeStates, ",") {
-		t.Fatalf("%v", model.States())
-	}
+	testassert.True(t, slices.Equal(model.States(), activeStates), "states=%v", model.States())
 	model.ColumnIndex = indexOf(model.States(), "todo")
-	if model.SelectedTask().TaskID != "20260820-first-task" {
-		t.Fatal(model.SelectedTask())
-	}
+	testassert.Eq(t, model.SelectedTask().TaskID, "20260820-first-task")
 	model.MoveTask(1)
-	if model.SelectedTask().TaskID != "20260820-second-task" {
-		t.Fatal(model.SelectedTask())
-	}
+	testassert.Eq(t, model.SelectedTask().TaskID, "20260820-second-task")
 	model.Query = "terminal-group"
 	model.Normalize()
 	todo := model.TasksFor("todo")
 	testassert.False(t, len(todo) != 1 || todo[0].TaskID != "20260820-first-task", "%v", todo)
 	model.Query = "qa"
 	model.Normalize()
-	testassert.Eq(t, len(model.TasksFor("todo")), 0, "todo should be empty")
+	testassert.Len(t, model.TasksFor("todo"), 0, "todo should be empty")
 	arch := model.TasksFor("archived")
 	testassert.False(t, len(arch) != 1 || arch[0].TaskID != "20260820-old-task", "%v", arch)
 	model.Query = ""
 	model.ToggleArchived()
-	if strings.Join(model.States(), ",") != strings.Join(allStates, ",") {
-		t.Fatalf("%v", model.States())
-	}
+	testassert.True(t, slices.Equal(model.States(), allStates), "states=%v", model.States())
 	model.ColumnIndex = 0
 	model.MoveColumn(-1)
-	if model.CurrentState() != "trash" {
-		t.Fatal(model.CurrentState())
-	}
+	testassert.Eq(t, model.CurrentState(), "trash")
 	model.ToggleArchived()
-	if model.CurrentState() != "done" {
-		t.Fatal(model.CurrentState())
-	}
+	testassert.Eq(t, model.CurrentState(), "done")
 }
 
 func TestKeepSelectionOnRefresh(t *testing.T) {
@@ -145,7 +124,7 @@ func TestKeepSelectionOnRefresh(t *testing.T) {
 		return out
 	}
 	ids := make([]string, 8)
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		ids[i] = "20260820-keep-" + pad2(i) + "-task"
 	}
 	model := newBoardModel(false)
@@ -155,9 +134,8 @@ func TestKeepSelectionOnRefresh(t *testing.T) {
 	model.SelectedIndexes["todo"] = 4
 	model.Scrolls["todo"] = 2
 	model.SetBoard(BoardPayload{GeneratedAt: "t2", Tasks: makeTasks(ids, "updated-")})
-	if model.SelectedIDs["todo"] != ids[4] || model.Scrolls["todo"] != 2 {
-		t.Fatalf("%s %d", model.SelectedIDs["todo"], model.Scrolls["todo"])
-	}
+	testassert.Eq(t, model.SelectedIDs["todo"], ids[4])
+	testassert.Eq(t, model.Scrolls["todo"], 2)
 	remaining := append(append([]string{}, ids[:4]...), ids[5:]...)
 	model.SetBoard(BoardPayload{GeneratedAt: "t3", Tasks: makeTasks(remaining, "")})
 	testassert.Eq(t, model.SelectedIDs["todo"], ids[5])
@@ -177,11 +155,9 @@ func TestThemeCycle(t *testing.T) {
 	for _, name := range seen {
 		seenSet[name]++
 	}
-	testassert.Eq(t, len(seenSet), len(themes), "cycle missed or repeated themes: %v", seen)
+	testassert.MapLen(t, seenSet, len(themes), "cycle missed or repeated themes: %v", seen)
 	for _, name := range themes {
-		if seenSet[name] != 1 {
-			t.Fatalf("theme %s count=%d in %v", name, seenSet[name], seen)
-		}
+		testassert.Eq(t, seenSet[name], 1, "theme %s count in %v", name, seen)
 	}
 }
 
@@ -192,32 +168,18 @@ func TestPrefsConfigUnknownThemeFallsBackToAuto(t *testing.T) {
 }
 
 func TestLoadPrefsInvalidThemeResetsAllPrefs(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
+	path := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, path)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.TUI.Columns = 2
-	cfg.TUI.MinColumnWidth = 32
-	cfg.TUI.Refresh = 15
-	cfg.TUI.Single = true
-	cfg.TUI.Theme = "dark"
+	cfg := welcomeConfig(func(c *config.Config) {
+		c.TUI.Columns, c.TUI.MinColumnWidth, c.TUI.Refresh, c.TUI.Single, c.TUI.Theme = 2, 32, 15, true, "dark"
+	})
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	raw, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var obj map[string]any
-	testassert.NoErr(t, json.Unmarshal(raw, &obj))
-	tui, ok := obj["tui"].(map[string]any)
-	if !ok {
-		t.Fatalf("tui type %T", obj["tui"])
-	}
-	tui["theme"] = "blue"
-	data, err := json.Marshal(obj)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, data, 0o600))
-	prefs := loadPrefs()
-	want := defaultPrefs()
-	testassert.Eq(t, prefs, want, "got %+v want %+v", prefs, want)
+	editJSONFile(t, path, func(obj map[string]any) {
+		tuiObj, ok := obj["tui"].(map[string]any)
+		testassert.True(t, ok, "tui type %T", obj["tui"])
+		tuiObj["theme"] = "blue"
+	})
+	testassert.Eq(t, loadPrefs(), defaultPrefs())
 }
 
 func TestThemeLabelsCoverAllThemes(t *testing.T) {
@@ -242,36 +204,24 @@ func TestResolveThemeUsesCachedDetection(t *testing.T) {
 	originalDetector := detectDarkBackground
 	t.Cleanup(func() { detectDarkBackground = originalDetector })
 	detections := 0
-	detectDarkBackground = func() bool {
-		detections++
-		return false
+	dark := false
+	detectDarkBackground = func() bool { detections++; return dark }
+	check := func(name, in, want string, wantDet int) {
+		t.Helper()
+		testassert.Eq(t, resolveTheme(in), want, "%s: theme", name)
+		testassert.Eq(t, detections, wantDet, "%s: detections", name)
 	}
-
-	if got := resolveTheme("dark"); got != "dark" || detections != 0 {
-		t.Fatalf("explicit dark: theme=%q detections=%d", got, detections)
-	}
-	if got := resolveTheme("light"); got != "light" || detections != 0 {
-		t.Fatalf("explicit light: theme=%q detections=%d", got, detections)
-	}
-
-	if got := resolveTheme("auto"); got != "light" || detections != 1 {
-		t.Fatalf("cached terminal result: theme=%q detections=%d", got, detections)
-	}
-	detectDarkBackground = func() bool {
-		detections++
-		return true
-	}
-	if got := resolveTheme("auto"); got != "dark" || detections != 2 {
-		t.Fatalf("cached dark result: theme=%q detections=%d", got, detections)
-	}
+	check("explicit dark", "dark", "dark", 0)
+	check("explicit light", "light", "light", 0)
+	check("cached terminal result", "auto", "light", 1)
+	dark = true
+	check("cached dark result", "auto", "dark", 2)
 }
 
 func TestSelectionHelpers(t *testing.T) {
 	testassert.Eq(t, extractCharSelection([]string{"alpha", "beta"}, [2]int{0, 1}, [2]int{1, 2}), "lpha\nbe")
 	testassert.Eq(t, extractLineSelection([]string{"alpha", "beta", "gamma"}, [2]int{1, 0}, [2]int{1, 3}), "beta")
-	if displayColumnToCharIndex("a中b", 2) != 1 {
-		t.Fatal(displayColumnToCharIndex("a中b", 2))
-	}
+	testassert.Eq(t, displayColumnToCharIndex("a中b", 2), 1)
 	testassert.Eq(t, extractMouseCharSelection([]string{"hello"}, [2]int{0, 4}, [2]int{0, 0}), "hello", "mouse sel")
 	testassert.Eq(t, extractMouseCharSelection([]string{"hello"}, [2]int{0, 2}, [2]int{0, 2}), "", "empty sel")
 	testassert.True(t, mouseLeftPressed(mouseBtn1Pressed), "pressed")
@@ -307,27 +257,16 @@ func TestCopyAndDetailKeys(t *testing.T) {
 func TestColumnCountPrefs(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	configPath := filepath.Join(dir, "config.json")
-	t.Setenv(config.EnvConfig, configPath)
-	if loadPrefs().Columns != defaultColumns {
-		t.Fatalf("default %d", loadPrefs().Columns)
-	}
+	t.Setenv(config.EnvConfig, filepath.Join(dir, "config.json"))
+	testassert.Eq(t, loadPrefs().Columns, defaultColumns, "default columns")
 	testassert.NoErr(t, testassert.ErrOf(saveColumns(2)))
-	if loadPrefs().Columns != 2 {
-		t.Fatalf("saved %d", loadPrefs().Columns)
-	}
-	cfg, err := config.Load(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, cfg.TUI.Columns, 2, "config columns %d", cfg.TUI.Columns)
-	if loadPrefs().MinColumnWidth != minColumnWidth {
-		t.Fatalf("min width default %d", loadPrefs().MinColumnWidth)
-	}
+	testassert.Eq(t, loadPrefs().Columns, 2, "saved columns")
+	testassert.Eq(t, mustLoadConfig(t, true).TUI.Columns, 2, "config columns")
+	testassert.Eq(t, loadPrefs().MinColumnWidth, minColumnWidth, "min width default")
 	ui := loadPrefs()
 	ui.MinColumnWidth = 32
 	testassert.NoErr(t, testassert.ErrOf(savePrefs(ui)))
-	if loadPrefs().MinColumnWidth != 32 {
-		t.Fatalf("saved min width %d", loadPrefs().MinColumnWidth)
-	}
+	testassert.Eq(t, loadPrefs().MinColumnWidth, 32, "saved min width")
 	testassert.Eq(t, loadPrefs().Columns, 2, "saving min width must keep columns")
 	saved := []int{}
 	app := newApp(false, 30, pageContext{}, func() (BoardPayload, error) { return BoardPayload{}, nil }, func(string) (Task, error) { return Task{}, nil }, "auto", 3, func(n int) (config.TUI, error) {
@@ -337,21 +276,21 @@ func TestColumnCountPrefs(t *testing.T) {
 	app.handleBoardKey("-")
 	testassert.False(t, app.Columns != 2 || len(saved) != 1 || saved[0] != 2, "%d %v", app.Columns, saved)
 	app.handleBoardKey("=")
-	testassert.Eq(t, app.Columns, 3, "%d", app.Columns)
+	testassert.Eq(t, app.Columns, 3)
 	// The column count is bounded: at least 1, at most all active columns.
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		app.handleBoardKey("-")
 	}
-	testassert.Eq(t, app.Columns, minColumns, "min %d", app.Columns)
-	for i := 0; i < 20; i++ {
+	testassert.Eq(t, app.Columns, minColumns, "min")
+	for range 20 {
 		app.handleBoardKey("=")
 	}
-	testassert.Eq(t, app.Columns, maxColumns(), "max %d", app.Columns)
+	testassert.Eq(t, app.Columns, maxColumns(), "max")
 }
 
 func TestPageKeys(t *testing.T) {
 	tasks := make([]Task, 10)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		tasks[i] = Task{TaskID: "20260821-page-0" + itoa(i) + "-task", Title: itoa(i), State: "todo"}
 	}
 	app := newApp(true, 30, pageContext{}, func() (BoardPayload, error) { return BoardPayload{Tasks: tasks}, nil }, func(string) (Task, error) { return Task{}, nil }, "auto", 40, nil, nil)
@@ -401,13 +340,8 @@ func TestDefaultRunRejectsNonTTY(t *testing.T) {
 func TestJSONContentKeyIgnoresGeneratedAt(t *testing.T) {
 	a := []Task{{TaskID: "t", Title: "x", State: "todo"}}
 	b := []Task{{TaskID: "t", Title: "x", State: "todo"}}
-	if boardContentKey(a) != boardContentKey(b) {
-		t.Fatal(boardContentKey(a))
-	}
-	raw, _ := json.Marshal(a)
-	if !strings.Contains(string(raw), "task_id") {
-		t.Fatal(string(raw))
-	}
+	testassert.Eq(t, boardContentKey(a), boardContentKey(b))
+	testassert.Contains(t, string(testkit.MarshalJSON(t, a)), "task_id")
 }
 
 func applyMouse(app *App, x, y int, buttons mouseButtons, when time.Time) {
@@ -420,45 +354,34 @@ func TestMouseSelectsTask(t *testing.T) {
 		{TaskID: "20260821-two-task", Title: "二号", State: "backlog", Type: "Feature", Kind: "small", Time: "-"},
 		{TaskID: "20260821-todo-task", Title: "待办", State: "todo", Type: "Feature", Kind: "small", Time: "-"},
 	}}
-	app := newApp(false, 30, pageContext{StateLabels: map[string]string{"backlog": "backlog", "todo": "todo"}}, func() (BoardPayload, error) { return board, nil }, func(id string) (Task, error) {
-		return Task{TaskID: id, Title: id, Document: strings.Repeat("line\n", 40)}, nil
-	}, "auto", 40, nil, nil)
-	app.Width, app.Height = 120, 24
-	app.Model.SetBoard(board)
+	makeApp := func(doc string) *App {
+		a := newApp(false, 30, pageContext{StateLabels: map[string]string{"backlog": "backlog", "todo": "todo"}}, func() (BoardPayload, error) { return board, nil }, func(id string) (Task, error) {
+			return Task{TaskID: id, Title: id, Document: doc}, nil
+		}, "auto", 40, nil, nil)
+		a.Width, a.Height = 120, 24
+		a.Model.SetBoard(board)
+		return a
+	}
+	app := makeApp(strings.Repeat("line\n", 40))
 	app.Model.FocusState("todo")
 	app.Model.SelectTaskIndex("backlog", 1)
 	now := time.Unix(1_700_000_000, 0)
-	if got := app.mouse.mapButtons(2, bodyTop, buttonLeft, now); got != mouseBtn1Pressed {
-		t.Fatalf("press %d", got)
-	}
+	testassert.Eq(t, app.mouse.mapButtons(2, bodyTop, buttonLeft, now), mouseBtn1Pressed, "press")
 	app.HandleMouse(2, bodyTop, mouseBtn1Pressed)
 	rel := app.mouse.mapButtons(2, bodyTop, buttonNone, now.Add(20*time.Millisecond))
 	testassert.False(t, rel&mouseBtn1Released == 0 || rel&mouseBtn1Clicked != 0, "release %d", rel)
 	app.HandleMouse(2, bodyTop, rel)
-	if app.Model.CurrentState() != "backlog" {
-		t.Fatal(app.Model.CurrentState())
-	}
-	if app.Model.SelectedIDs["backlog"] != "20260821-one-task" {
-		t.Fatal(app.Model.SelectedIDs["backlog"])
-	}
+	testassert.Eq(t, app.Model.CurrentState(), "backlog")
+	testassert.Eq(t, app.Model.SelectedIDs["backlog"], "20260821-one-task")
 
-	hoverApp := newApp(false, 30, pageContext{StateLabels: map[string]string{"backlog": "backlog", "todo": "todo"}}, func() (BoardPayload, error) { return board, nil }, func(id string) (Task, error) {
-		return Task{TaskID: id, Title: id, Document: "body"}, nil
-	}, "auto", 40, nil, nil)
-	hoverApp.Width, hoverApp.Height = 120, 24
-	hoverApp.Model.SetBoard(board)
+	hoverApp := makeApp("body")
 	hoverApp.Model.FocusState("todo")
 	before := hoverApp.Model.CurrentState()
 	applyMouse(hoverApp, 2, bodyTop, buttonNone, time.Time{})
 	testassert.Eq(t, hoverApp.Model.CurrentState(), before, "hover must not click")
-	ctrl := hoverApp.mouse.mapButtons(2, bodyTop, buttonLeft, now.Add(time.Second))
-	testassert.Eq(t, ctrl&mouseBtn1Double, 0, "ctrl/button1 is not double-click")
+	testassert.Eq(t, hoverApp.mouse.mapButtons(2, bodyTop, buttonLeft, now.Add(time.Second))&mouseBtn1Double, 0, "ctrl/button1 is not double-click")
 
-	dbl := newApp(false, 30, pageContext{StateLabels: map[string]string{"backlog": "backlog", "todo": "todo"}}, func() (BoardPayload, error) { return board, nil }, func(id string) (Task, error) {
-		return Task{TaskID: id, Title: id, Document: "body"}, nil
-	}, "auto", 40, nil, nil)
-	dbl.Width, dbl.Height = 120, 24
-	dbl.Model.SetBoard(board)
+	dbl := makeApp("body")
 	t1 := now.Add(2 * time.Second)
 	for _, step := range []struct {
 		btn  mouseButtons
@@ -469,8 +392,7 @@ func TestMouseSelectsTask(t *testing.T) {
 		{buttonLeft, t1.Add(20 * time.Millisecond)},
 		{buttonNone, t1.Add(30 * time.Millisecond)},
 	} {
-		st := dbl.mouse.mapButtons(2, bodyTop, step.btn, step.when)
-		dbl.HandleMouse(2, bodyTop, st)
+		applyMouse(dbl, 2, bodyTop, step.btn, step.when)
 	}
 	testassert.False(t, dbl.Detail == nil || dbl.Detail.TaskID != "20260821-one-task", "double-click should open detail")
 }
@@ -638,44 +560,46 @@ func forEachTinySize(t *testing.T, app *App, prepare func(*App), render func() s
 	}
 }
 
-func TestBoardViewSurvivesTinyTerminals(t *testing.T) {
-	app := fillProbeApp(t, "dark", 80, 24)
-	forEachTinySize(t, app, nil, app.View)
-}
-
-func TestDetailViewSurvivesTinyTerminals(t *testing.T) {
-	app := fillProbeApp(t, "dark", 80, 24)
-	app.openDetail()
-	finishQueuedWork(t, app)
-	testassert.NotNil(t, app.Detail, "the detail view did not open")
-	forEachTinySize(t, app, nil, app.View)
-}
-
-func TestHelpOverlaySurvivesTinyTerminals(t *testing.T) {
-	app := fillProbeApp(t, "dark", 80, 24)
-	app.Help = true
-	forEachTinySize(t, app, nil, app.View)
-}
-
-func TestOptionsPanelSurvivesTinyTerminals(t *testing.T) {
-	app, panel := openPanel(t)
-	testassert.Eq(t, app.Options, panel, "the options panel did not open")
-	forEachTinySize(t, app, nil, app.View)
+func TestViewsSurviveTinyTerminals(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T) *App
+	}{
+		{"board", func(t *testing.T) *App { return fillProbeApp(t, "dark", 80, 24) }},
+		{"detail", func(t *testing.T) *App {
+			app := fillProbeApp(t, "dark", 80, 24)
+			app.openDetail()
+			finishQueuedWork(t, app)
+			testassert.NotNil(t, app.Detail, "the detail view did not open")
+			return app
+		}},
+		{"help", func(t *testing.T) *App {
+			app := fillProbeApp(t, "dark", 80, 24)
+			app.Help = true
+			return app
+		}},
+		{"options", func(t *testing.T) *App {
+			app, panel := openPanel(t)
+			testassert.Eq(t, app.Options, panel, "the options panel did not open")
+			return app
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := tc.setup(t)
+			forEachTinySize(t, app, nil, app.View)
+		})
+	}
 }
 
 func TestPadBlockToleratesNonPositiveSizes(t *testing.T) {
 	p := themePalette("dark")
 	for _, height := range []int{-1, 0} {
-		if got := padBlock("a\nb", 4, height, p); got != "" {
-			t.Errorf("padBlock height %d = %q, want empty", height, got)
-		}
+		testassert.CheckEq(t, padBlock("a\nb", 4, height, p), "", "padBlock height %d", height)
 	}
 	for _, width := range []int{-1, 0, 1} {
 		testassert.CheckNil(t, renderSurvives(func() string { return padBlock("a\nb", width, 1, p) }), "padBlock width %d panicked", width)
 	}
-	if got := padBlock("a\nb", 4, 1, p); strings.Count(got, "\n") != 0 {
-		t.Errorf("padBlock height 1 = %q, want one line", got)
-	}
+	testassert.CheckEq(t, strings.Count(padBlock("a\nb", 4, 1, p), "\n"), 0, "padBlock height 1 want one line")
 }
 
 func TestAssessmentLabelsAndRefresh(t *testing.T) {
@@ -715,11 +639,12 @@ func TestAssessmentNarrowGroup(t *testing.T) {
 		for _, line := range lines {
 			testassert.False(t, displayWidth(line) > width, "width %d: %q", width, line)
 		}
-		if width >= len(label) && !strings.Contains(lines[2], label) {
-			t.Fatalf("width %d: %q", width, lines[2])
+		if width >= len(label) {
+			testassert.Contains(t, lines[2], label, "width %d", width)
 		}
-		if width == 44 && (!strings.Contains(lines[2], "group") || !strings.Contains(lines[2], "codex")) {
-			t.Fatal(lines[2])
+		if width == 44 {
+			testassert.Contains(t, lines[2], "group")
+			testassert.Contains(t, lines[2], "codex")
 		}
 	}
 	app.Width = 30
@@ -764,10 +689,7 @@ func isolateTestConfig(t *testing.T) {
 }
 
 func TestOptionsSessionIsolatesInheritedOverlay(t *testing.T) {
-	root := t.TempDir()
-	if output, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, output)
-	}
+	root := testkit.InitGitRepo(t)
 	path, original := writeTempOverlay(t, root, map[string]any{
 		"models": map[string]any{"kanban": map[string]any{
 			"codex": map[string]any{"large_model": "inherited-overlay-model"},
@@ -777,12 +699,94 @@ func TestOptionsSessionIsolatesInheritedOverlay(t *testing.T) {
 	testassert.NoErr(t, os.Mkdir(child, 0o700))
 	t.Chdir(child)
 	session := newTestSession(t)
-	loaded, err := config.Load(true)
+	loaded := mustLoadConfig(t, true)
+	testassert.Eq(t, loaded.Models.Kanban["codex"]["large_model"], session.Config.Models.Kanban["codex"]["large_model"], "inherited overlay changed model")
+	testassert.Eq(t, testkit.ReadFile(t, path), string(original), "inherited overlay changed")
+}
+
+func mustLoadConfig(t *testing.T, allowInvalid bool) *config.Config {
+	t.Helper()
+	cfg, err := config.Load(allowInvalid)
 	testassert.NoErr(t, err)
-	if got, want := loaded.Models.Kanban["codex"]["large_model"], session.Config.Models.Kanban["codex"]["large_model"]; got != want {
-		t.Fatalf("inherited overlay changed model: got %q want %q", got, want)
+	return cfg
+}
+
+func mustLoadScope(t *testing.T, allowInvalid bool) *config.Config {
+	t.Helper()
+	cfg, err := config.LoadScope(allowInvalid)
+	testassert.NoErr(t, err)
+	return cfg
+}
+
+// welcomeConfig returns a default config with WelcomeComplete enabled and optional mutations.
+func welcomeConfig(customize ...func(*config.Config)) *config.Config {
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	for _, fn := range customize {
+		fn(cfg)
 	}
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, string(data), string(original), "inherited overlay changed")
+	return cfg
+}
+
+// useColorProfile switches lipgloss to profile for the duration of t.
+func useColorProfile(t *testing.T, profile termenv.Profile) {
+	t.Helper()
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(profile)
+	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
+}
+
+// assertNotExist fails t unless path does not exist.
+func assertNotExist(t *testing.T, path string, msg ...any) {
+	t.Helper()
+	_, err := os.Lstat(path)
+	if len(msg) == 0 {
+		testassert.True(t, os.IsNotExist(err), "expected %s not to exist (err=%v)", path, err)
+		return
+	}
+	testassert.True(t, os.IsNotExist(err), msg...)
+}
+
+// editJSONFile reads a JSON object from path, mutates it, and writes it back with mode 0600.
+func editJSONFile(t *testing.T, path string, mutate func(map[string]any)) {
+	t.Helper()
+	obj := testkit.ReadJSON[map[string]any](t, path)
+	mutate(obj)
+	testkit.WriteConfig(t, path, obj)
+}
+
+func pressKeys(app *App, keys ...string) {
+	for _, k := range keys {
+		app.HandleKey(k)
+	}
+}
+
+func sendKeys(t *testing.T, app *App, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		app.HandleKey(k)
+		runPendingWork(t, app)
+	}
+}
+
+func sendDetailKeys(app *App, keys ...string) {
+	for _, k := range keys {
+		app.handleDetailKey(k)
+	}
+}
+
+func sendBoardKeys(app *App, keys ...string) {
+	for _, k := range keys {
+		app.handleBoardKey(k)
+	}
+}
+
+func appView(app *App) string { return ansi.Strip(app.View()) }
+
+// readySpecText fills placeholders and self-review markers in a task spec template.
+func readySpecText(text, discussion string) string {
+	text = strings.ReplaceAll(text, "<FILL_IN>", "Ready")
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
+	return strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\n"+discussion+"\n", 1)
 }

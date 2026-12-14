@@ -11,7 +11,6 @@ import (
 
 	glamstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/launch"
@@ -40,12 +39,9 @@ func TestThemePaletteAnchorsAndHex(t *testing.T) {
 		assertHexColor(t, name+".PopupEdge", p.PopupEdge)
 		assertHexColor(t, name+".Warn", p.Warn)
 		assertHexColor(t, name+".OK", p.OK)
-		if len(p.Headings) != len(allStates) {
-			t.Fatalf("%s headings=%d want %d", name, len(p.Headings), len(allStates))
-		}
+		testassert.MapLen(t, p.Headings, len(allStates), "%s headings", name)
 		for _, state := range allStates {
-			color, ok := p.Headings[state]
-			testassert.True(t, ok, "%s missing heading %s", name, state)
+			color := testassert.HasKey(t, p.Headings, state, "%s missing heading %s", name, state)
 			assertHexColor(t, name+".Headings."+state, color)
 		}
 	}
@@ -99,20 +95,8 @@ func TestThemePaletteGoldenLightAndDark(t *testing.T) {
 			"trash":    "#f07178",
 		},
 	}
-	assertPaletteEqual(t, "light", themePalette("light"), wantLight)
-	assertPaletteEqual(t, "dark", themePalette("dark"), wantDark)
-}
-
-func assertPaletteEqual(t *testing.T, name string, got, want palette) {
-	t.Helper()
-	testassert.False(t, got.Base != want.Base || got.Bg != want.Bg || got.Dim != want.Dim || got.Separator != want.Separator, "%s canvas got %+v want %+v", name, got, want)
-	testassert.False(t, got.Accent != want.Accent || got.Bar != want.Bar || got.ChromeFg != want.ChromeFg || got.ChromeBg != want.ChromeBg, "%s chrome got %+v want %+v", name, got, want)
-	testassert.False(t, got.PopupFg != want.PopupFg || got.PopupEdge != want.PopupEdge || got.Warn != want.Warn || got.OK != want.OK, "%s popup got %+v want %+v", name, got, want)
-	for _, state := range allStates {
-		if got.Headings[state] != want.Headings[state] {
-			t.Fatalf("%s heading %s = %q want %q", name, state, got.Headings[state], want.Headings[state])
-		}
-	}
+	testassert.DeepEq(t, themePalette("light"), wantLight, "light")
+	testassert.DeepEq(t, themePalette("dark"), wantDark, "dark")
 }
 
 func themeBodyContrastMin(name string) float64 {
@@ -160,51 +144,33 @@ func TestThemePaletteContrast(t *testing.T) {
 }
 
 func TestThemePaletteTrueColorSequences(t *testing.T) {
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(previous)
-
+	useTrueColor(t)
 	light := themePalette("light")
 	dark := themePalette("dark")
-	if !strings.Contains(light.fillLine(2), "48;2;250;250;250") {
-		t.Fatalf("light canvas should paint #fafafa, got %q", light.fillLine(2))
-	}
-	if !strings.Contains(dark.fillLine(2), "48;2;22;24;29") {
-		t.Fatalf("dark canvas should paint #16181d, got %q", dark.fillLine(2))
-	}
-	if !strings.Contains(light.ink(light.Base).Render("x"), "38;2;22;24;29") {
-		t.Fatalf("light ink should paint #16181d, got %q", light.ink(light.Base).Render("x"))
-	}
-	if !strings.Contains(dark.ink(dark.Base).Render("x"), "38;2;230;232;235") {
-		t.Fatalf("dark ink should paint #e6e8eb, got %q", dark.ink(dark.Base).Render("x"))
-	}
+	testassert.Contains(t, light.fillLine(2), "48;2;250;250;250", "light canvas should paint #fafafa")
+	testassert.Contains(t, dark.fillLine(2), "48;2;22;24;29", "dark canvas should paint #16181d")
+	testassert.Contains(t, light.ink(light.Base).Render("x"), "38;2;22;24;29", "light ink should paint #16181d")
+	testassert.Contains(t, dark.ink(dark.Base).Render("x"), "38;2;230;232;235", "dark ink should paint #e6e8eb")
 	seen := map[string]string{}
 	for _, name := range namedThemeNames() {
-		p := themePalette(name)
-		line := p.fillLine(2)
-		testassert.Contains(t, line, "48;2;", "%s canvas missing truecolor bg, got %q", name, line)
-		if prev, ok := seen[line]; ok {
-			t.Fatalf("%s and %s painted the same canvas %q", name, prev, line)
-		}
+		line := themePalette(name).fillLine(2)
+		testassert.Contains(t, line, "48;2;", "%s canvas missing truecolor bg", name)
+		testassert.NoKey(t, seen, line, "%s painted the same canvas as another theme", name)
 		seen[line] = name
 	}
 }
 
 func TestMarkdownRenderFollowsColorProfile(t *testing.T) {
 	doc := "body text for the theme canvas"
-	cases := []struct {
+	for _, tc := range []struct {
 		profile termenv.Profile
 		theme   string
 	}{
 		{termenv.TrueColor, "light"},
 		{termenv.ANSI256, "light"},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.profile.Name(), func(t *testing.T) {
-			previous := lipgloss.ColorProfile()
-			lipgloss.SetColorProfile(tc.profile)
-			defer lipgloss.SetColorProfile(previous)
-
+			useColorProfile(t, tc.profile)
 			joined := strings.Join(renderMarkdown(doc, 40, tc.theme), "\n")
 			wantBG := tc.profile.Color(string(themePalette(tc.theme).Bg)).Sequence(true)
 			testassert.False(t, wantBG == "" || !strings.Contains(joined, wantBG), "markdown missing profile bg %q: %q", wantBG, joined)
@@ -219,21 +185,16 @@ func TestThemePaletteProfileDowngrade(t *testing.T) {
 		p := themePalette(name)
 		for _, profile := range []termenv.Profile{termenv.ANSI256, termenv.ANSI} {
 			t.Run(name+"/"+profile.Name(), func(t *testing.T) {
-				previous := lipgloss.ColorProfile()
-				lipgloss.SetColorProfile(profile)
-				defer lipgloss.SetColorProfile(previous)
-
+				useColorProfile(t, profile)
 				for _, tag := range tags {
 					_ = styleFor(tag, p).Render("x")
 				}
 				_ = p.fillLine(4)
-
 				fg := profile.Color(string(p.Base))
 				bg := profile.Color(string(p.Bg))
-				testassert.False(t, fg == nil || bg == nil, "resolved color is nil")
-				if fg.Sequence(false) == bg.Sequence(false) {
-					t.Fatalf("foreground and background collapsed to %q", fg.Sequence(false))
-				}
+				testassert.NotNil(t, fg, "resolved fg color")
+				testassert.NotNil(t, bg, "resolved bg color")
+				testassert.NotEq(t, fg.Sequence(false), bg.Sequence(false), "foreground and background collapsed")
 			})
 		}
 	}
@@ -297,25 +258,17 @@ func trueColorSeq(hex string, foreground bool) string {
 func TestResolveThemeNamedAndAuto(t *testing.T) {
 	originalDetector := detectDarkBackground
 	t.Cleanup(func() { detectDarkBackground = originalDetector })
-	detections := 0
-	detectDarkBackground = func() bool {
-		detections++
-		return true
-	}
+	detections, dark := 0, true
+	detectDarkBackground = func() bool { detections++; return dark }
 	for _, name := range namedThemeNames() {
 		testassert.Eq(t, resolveTheme(name), name, "named %s", name)
 	}
-	testassert.Eq(t, detections, 0, "named themes should not probe, detections=%d", detections)
-	if got := resolveTheme("auto"); got != "dark" || detections != 1 {
-		t.Fatalf("auto dark: theme=%q detections=%d", got, detections)
-	}
-	detectDarkBackground = func() bool {
-		detections++
-		return false
-	}
-	if got := resolveTheme("auto"); got != "light" || detections != 2 {
-		t.Fatalf("auto light: theme=%q detections=%d", got, detections)
-	}
+	testassert.Eq(t, detections, 0, "named themes should not probe")
+	testassert.Eq(t, resolveTheme("auto"), "dark", "auto dark")
+	testassert.Eq(t, detections, 1, "auto dark detections")
+	dark = false
+	testassert.Eq(t, resolveTheme("auto"), "light", "auto light")
+	testassert.Eq(t, detections, 2, "auto light detections")
 }
 
 func TestThemeIsDarkClassifiesFamilies(t *testing.T) {
@@ -348,10 +301,7 @@ func TestMarkdownCanvasStyleOwnBackgroundAndFamily(t *testing.T) {
 // frames contain each theme's canvas sequence. It does not close the
 // live-terminal walkthrough; that record is testdata/theme-live-walkthrough.md.
 func TestThemeSurfacesPaintOwnBackground(t *testing.T) {
-	previous := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(previous)
-
+	useTrueColor(t)
 	for _, name := range namedThemeNames() {
 		app := newApp(true, 30, tuiPageContext(),
 			func() (BoardPayload, error) {
@@ -430,23 +380,13 @@ func stubStartupBackground(t *testing.T, dark bool) {
 func TestResolveThemeWithUsesConfiguredVariants(t *testing.T) {
 	stubStartupBackground(t, false)
 	variants := autoThemes{Light: "slate-light", Dark: "tide"}
-	if got := resolveThemeWith("auto", variants); got != "slate-light" {
-		t.Fatalf("light startup background resolved %q", got)
-	}
+	testassert.Eq(t, resolveThemeWith("auto", variants), "slate-light", "light startup background")
 	autoBackground.Store(2<<1 | 1)
-	if got := resolveThemeWith("auto", variants); got != "tide" {
-		t.Fatalf("runtime dark background resolved %q", got)
-	}
+	testassert.Eq(t, resolveThemeWith("auto", variants), "tide", "runtime dark background")
 	autoBackground.Store(3 << 1)
-	if got := resolveThemeWith("auto", variants); got != "slate-light" {
-		t.Fatalf("runtime light background resolved %q", got)
-	}
-	if got := resolveThemeWith("dusk", variants); got != "dusk" {
-		t.Fatalf("named theme resolved %q", got)
-	}
-	if got := resolveThemeWith("auto", autoThemes{Light: "auto", Dark: "tide"}); got != config.DefaultTUIThemeLight {
-		t.Fatalf("invalid light variant resolved %q", got)
-	}
+	testassert.Eq(t, resolveThemeWith("auto", variants), "slate-light", "runtime light background")
+	testassert.Eq(t, resolveThemeWith("dusk", variants), "dusk", "named theme")
+	testassert.Eq(t, resolveThemeWith("auto", autoThemes{Light: "auto", Dark: "tide"}), config.DefaultTUIThemeLight, "invalid light variant")
 }
 
 func TestProbeTickSwitchesToConfiguredDarkVariant(t *testing.T) {
@@ -454,16 +394,14 @@ func TestProbeTickSwitchesToConfiguredDarkVariant(t *testing.T) {
 	app := newApp(false, 30, tuiPageContext(), nil, nil, "auto", 3, nil, nil)
 	app.AutoThemes = autoThemes{Light: "light-warm", Dark: "dusk"}
 	app.resolvedTheme = app.themeName()
-	testassert.Eq(t, app.resolvedTheme, "light-warm", "startup resolved %q", app.resolvedTheme)
+	testassert.Eq(t, app.resolvedTheme, "light-warm", "startup resolved")
 	bp, qr, _ := testProbe(t, time.Millisecond, 5*time.Second)
 	app.probe = bp
 	app.probeTick()
-	if got := drainQueries(qr, backgroundOSCQuery); got != backgroundOSCQuery {
-		t.Fatalf("auto theme must probe, wrote %q", got)
-	}
+	testassert.Eq(t, drainQueries(qr, backgroundOSCQuery), backgroundOSCQuery, "auto theme must probe")
 	bp.capture(true, true)
 	app.probeTick()
-	testassert.Eq(t, app.resolvedTheme, "dusk", "resolved theme must switch to the dark variant, got %q", app.resolvedTheme)
+	testassert.Eq(t, app.resolvedTheme, "dusk", "resolved theme must switch to the dark variant")
 }
 
 func TestAutoThemeOptionsListOneFamilyAndKeepCrossFamilyValue(t *testing.T) {
@@ -480,11 +418,9 @@ func TestAutoThemeOptionsListOneFamilyAndKeepCrossFamilyValue(t *testing.T) {
 	for _, name := range light {
 		testassert.False(t, themeIsDark(name), "light options include dark theme %q", name)
 	}
-	dark := values("dark", true)
-	testassert.True(t, slices.Equal(dark, familyThemeNames(true)), "dark options=%v", dark)
-	if crossed := values("tide", false); crossed[len(crossed)-1] != "tide" || len(crossed) != len(light)+1 {
-		t.Fatalf("cross-family value not kept: %v", crossed)
-	}
+	testassert.True(t, slices.Equal(values("dark", true), familyThemeNames(true)), "dark options")
+	crossed := values("tide", false)
+	testassert.False(t, len(crossed) != len(light)+1 || crossed[len(crossed)-1] != "tide", "cross-family value not kept: %v", crossed)
 }
 
 func TestOptionsAutoThemeEditPreviewsOnlyEffectiveFamily(t *testing.T) {
@@ -495,20 +431,18 @@ func TestOptionsAutoThemeEditPreviewsOnlyEffectiveFamily(t *testing.T) {
 	panel.bind.theme = "auto"
 	panel.bind.themeDark = "tide"
 	panel.bind.applyInterface(panel)
-	if app.AutoThemes.Dark != "tide" || app.themeName() != "tide" {
-		t.Fatalf("dark variant edit did not preview: %+v -> %q", app.AutoThemes, app.themeName())
-	}
-	testassert.Eq(t, panel.rebuildFocus, interfaceFocusKey("theme_dark"), "rebuildFocus=%q", panel.rebuildFocus)
+	testassert.Eq(t, app.AutoThemes.Dark, "tide", "dark variant edit")
+	testassert.Eq(t, app.themeName(), "tide", "dark variant preview")
+	testassert.Eq(t, panel.rebuildFocus, interfaceFocusKey("theme_dark"), "rebuildFocus")
 	pumpPanel(panel, panel.rebuildSection())
 	panel.bind.themeLight = "slate-light"
 	panel.bind.applyInterface(panel)
-	if app.AutoThemes.Light != "slate-light" || app.themeName() != "tide" {
-		t.Fatalf("light variant edit on a dark background changed the display: %q", app.themeName())
-	}
+	testassert.Eq(t, app.AutoThemes.Light, "slate-light", "light variant edit")
+	testassert.Eq(t, app.themeName(), "tide", "light variant edit on a dark background changed display")
 	testassert.NoErr(t, panel.persistNow())
-	if prefs := loadPrefs(); prefs.ThemeLight != "slate-light" || prefs.ThemeDark != "tide" {
-		t.Fatalf("saved variants=%q/%q", prefs.ThemeLight, prefs.ThemeDark)
-	}
+	prefs := loadPrefs()
+	testassert.Eq(t, prefs.ThemeLight, "slate-light", "saved light variant")
+	testassert.Eq(t, prefs.ThemeDark, "tide", "saved dark variant")
 }
 
 func TestOptionsAutoThemeKeyboardEditsLightVariant(t *testing.T) {
@@ -524,18 +458,14 @@ func TestOptionsAutoThemeKeyboardEditsLightVariant(t *testing.T) {
 }
 
 func TestOptionsKeepUneditedCrossFamilyVariant(t *testing.T) {
-	stored := config.DefaultConfig()
-	stored.WelcomeComplete = true
-	stored.TUI.ThemeLight = "tide"
-	_, panel := openPanel(t, stored)
+	_, panel := openPanel(t, welcomeConfig(func(c *config.Config) { c.TUI.ThemeLight = "tide" }))
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.Eq(t, panel.bind.themeLight, "tide", "binding=%q", panel.bind.themeLight)
+	testassert.Eq(t, panel.bind.themeLight, "tide", "binding")
 	panel.bind.refresh = 60
 	panel.bind.applyInterface(panel)
 	testassert.NoErr(t, panel.persistNow())
-	if prefs := loadPrefs(); prefs.ThemeLight != "tide" || prefs.Refresh != 60 {
-		t.Fatalf("saved prefs=%+v", prefs)
-	}
+	prefs := loadPrefs()
+	testassert.False(t, prefs.ThemeLight != "tide" || prefs.Refresh != 60, "saved prefs=%+v", prefs)
 }
 
 func TestPrefsConfigResetsInvalidAutoVariants(t *testing.T) {
@@ -584,10 +514,7 @@ func fillProbeApp(t *testing.T, theme string, width, height int) *App {
 // viewport and Glamour all pad with bare spaces, which show the terminal background instead —
 // glaring when the theme and the terminal disagree, such as the light theme in a dark terminal.
 func TestScreensFillBackground(t *testing.T) {
-	profile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(profile)
-
+	useTrueColor(t)
 	// The narrowest size drops the board to its "too small" notice and the help overlay to one column.
 	sizes := [][2]int{{200, 50}, {120, 30}, {60, 20}, {40, 8}}
 	for _, theme := range []string{"light", "dark"} {
@@ -666,14 +593,10 @@ func emptyBoardApp(t *testing.T) *App {
 	return app
 }
 
-func welcomeView(app *App) string {
-	return ansi.Strip(app.View())
-}
-
 func TestEmptyBoardShowsWelcome(t *testing.T) {
 	app := emptyBoardApp(t)
 	testassert.True(t, app.shouldShowWelcome(), "empty board should show welcome")
-	view := welcomeView(app)
+	view := appView(app)
 	for _, want := range []string{
 		config.Text("tui.welcome_title"),
 		config.Text("tui.welcome_tip_title"),
@@ -685,7 +608,7 @@ func TestEmptyBoardShowsWelcome(t *testing.T) {
 		prefixRunes(config.Text("tui.welcome_item_options"), 16),
 		prefixRunes(config.Text("tui.welcome_tip"), 16),
 	} {
-		testassert.Contains(t, view, want, "welcome missing %q\n%s", want, view)
+		testassert.Contains(t, view, want, "welcome missing %q", want)
 	}
 }
 
@@ -697,23 +620,60 @@ func prefixRunes(text string, n int) string {
 	return string(runes[:n])
 }
 
-func TestWelcomeHiddenWhenBoardHasCards(t *testing.T) {
-	app := emptyBoardApp(t)
-	for _, state := range []string{"todo", "archived", "trash"} {
-		app.Model.SetBoard(BoardPayload{Tasks: []Task{{TaskID: "card-" + state, State: state}}})
-		testassert.False(t, app.shouldShowWelcome(), "welcome must stay closed when a %s card exists", state)
-		if strings.Contains(welcomeView(app), config.Text("tui.welcome_title")) {
-			t.Fatalf("welcome title shown with %s card:\n%s", state, welcomeView(app))
+func TestWelcomeVisibilityAndDismissal(t *testing.T) {
+	t.Run("hidden when board has cards", func(t *testing.T) {
+		app := emptyBoardApp(t)
+		for _, state := range []string{"todo", "archived", "trash"} {
+			app.Model.SetBoard(BoardPayload{Tasks: []Task{{TaskID: "card-" + state, State: state}}})
+			testassert.False(t, app.shouldShowWelcome(), "welcome must stay closed when a %s card exists", state)
+			testassert.NotContains(t, appView(app), config.Text("tui.welcome_title"), "welcome title shown with %s card", state)
 		}
-	}
-}
+	})
+	t.Run("waits until options close", func(t *testing.T) {
+		app := emptyBoardApp(t)
+		app.Options = &optionsPanel{app: app}
+		testassert.False(t, app.shouldShowWelcome(), "options must cover welcome")
+		app.Options.close()
+		testassert.True(t, app.shouldShowWelcome(), "welcome should open after options close on an empty board")
+	})
+	t.Run("dismiss stays closed until restart", func(t *testing.T) {
+		app := emptyBoardApp(t)
+		app.HandleKey("esc")
+		testassert.False(t, app.shouldShowWelcome() || !app.welcomeDismissed, "Esc should dismiss welcome for this process")
+		pressKeys(app, "?", "x")
+		testassert.False(t, app.shouldShowWelcome(), "dismissed welcome must not return after help")
 
-func TestWelcomeWaitsUntilOptionsClose(t *testing.T) {
-	app := emptyBoardApp(t)
-	app.Options = &optionsPanel{app: app}
-	testassert.False(t, app.shouldShowWelcome(), "options must cover welcome")
-	app.Options.close()
-	testassert.True(t, app.shouldShowWelcome(), "welcome should open after options close on an empty board")
+		clicked := emptyBoardApp(t)
+		clicked.HandleMouse(10, 10, mouseBtn1Clicked)
+		testassert.False(t, clicked.shouldShowWelcome(), "click should dismiss welcome")
+	})
+	t.Run("hides after refresh adds cards", func(t *testing.T) {
+		app := emptyBoardApp(t)
+		app.GetBoard = func() (BoardPayload, error) {
+			return BoardPayload{Tasks: []Task{{TaskID: "new-card", State: "todo"}}}, nil
+		}
+		testassert.True(t, app.refreshBoard(), "refresh should load the new card")
+		testassert.False(t, app.shouldShowWelcome(), "welcome must hide after cards appear")
+	})
+	t.Run("follows UI language not agent language", func(t *testing.T) {
+		t.Cleanup(func() { config.BindConfigLanguage(nil) })
+		app := emptyBoardApp(t)
+		config.BindConfigLanguage(&config.Config{Language: "en", AgentLanguage: "ja"})
+		view := appView(app)
+		testassert.Contains(t, view, "Welcome to Kander", "UI language en should win over agent language ja")
+		testassert.NotContains(t, view, "Kander へようこそ", "agent language ja leaked into welcome")
+		config.BindConfigLanguage(&config.Config{Language: "ja", AgentLanguage: "en"})
+		testassert.Contains(t, appView(app), "Kander へようこそ", "UI language ja missing")
+	})
+	t.Run("overlay fills background", func(t *testing.T) {
+		useTrueColor(t)
+		for _, theme := range []string{"light", "dark"} {
+			app := emptyBoardApp(t)
+			app.Theme = theme
+			app.Width, app.Height = 80, 24
+			expectFilled(t, theme+" welcome", app.View())
+		}
+	})
 }
 
 func TestWelcomeShortcutsStillWork(t *testing.T) {
@@ -740,41 +700,6 @@ func TestWelcomeShortcutsStillWork(t *testing.T) {
 
 	app.HandleKey("/")
 	testassert.False(t, app.Searching, "unlisted keys must not reach the board while welcome is open")
-}
-
-func TestWelcomeDismissStaysClosedUntilRestart(t *testing.T) {
-	app := emptyBoardApp(t)
-	app.HandleKey("esc")
-	testassert.False(t, app.shouldShowWelcome() || !app.welcomeDismissed, "Esc should dismiss welcome for this process")
-	app.HandleKey("?")
-	app.HandleKey("x")
-	testassert.False(t, app.shouldShowWelcome(), "dismissed welcome must not return after help")
-
-	clicked := emptyBoardApp(t)
-	clicked.HandleMouse(10, 10, mouseBtn1Clicked)
-	testassert.False(t, clicked.shouldShowWelcome(), "click should dismiss welcome")
-}
-
-func TestWelcomeHidesAfterRefreshAddsCards(t *testing.T) {
-	app := emptyBoardApp(t)
-	app.GetBoard = func() (BoardPayload, error) {
-		return BoardPayload{Tasks: []Task{{TaskID: "new-card", State: "todo"}}}, nil
-	}
-	testassert.True(t, app.refreshBoard(), "refresh should load the new card")
-	testassert.False(t, app.shouldShowWelcome(), "welcome must hide after cards appear")
-}
-
-func TestWelcomeFollowsUILanguageNotAgentLanguage(t *testing.T) {
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
-	app := emptyBoardApp(t)
-	config.BindConfigLanguage(&config.Config{Language: "en", AgentLanguage: "ja"})
-	if view := welcomeView(app); !strings.Contains(view, "Welcome to Kander") || strings.Contains(view, "Kander へようこそ") {
-		t.Fatalf("UI language en should win over agent language ja:\n%s", view)
-	}
-	config.BindConfigLanguage(&config.Config{Language: "ja", AgentLanguage: "en"})
-	if view := welcomeView(app); !strings.Contains(view, "Kander へようこそ") {
-		t.Fatalf("UI language ja missing:\n%s", view)
-	}
 }
 
 func TestWelcomeCopyMatchesLockedCopy(t *testing.T) {
@@ -814,17 +739,5 @@ func TestWelcomeCopyMatchesLockedCopy(t *testing.T) {
 		for id, text := range keys {
 			testassert.CheckEq(t, i18n.Text(lang, id), text, "%s %s", lang, id)
 		}
-	}
-}
-
-func TestWelcomeOverlayFillsBackground(t *testing.T) {
-	profile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(profile)
-	for _, theme := range []string{"light", "dark"} {
-		app := emptyBoardApp(t)
-		app.Theme = theme
-		app.Width, app.Height = 80, 24
-		expectFilled(t, theme+" welcome", app.View())
 	}
 }

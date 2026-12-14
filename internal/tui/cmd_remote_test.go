@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -24,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // stubStartupInstall makes the startup install check of Run decide check, so a test decides
@@ -54,51 +54,81 @@ func stubDoctorAck(t *testing.T) {
 	t.Cleanup(func() { confirmDoctorContinue = old })
 }
 
-func TestPostInstallOpensInterfaceWithoutBoard(t *testing.T) {
+type startupRunOpts struct {
+	writeConfig bool
+	language    string
+	skipInstall bool
+	postInstall bool
+	stampVer    bool
+	checkCopy   func() (bool, int)
+}
+
+func setupStartupRun(t *testing.T, opts startupRunOpts) (cfgPath, cwd string, captured **App) {
+	t.Helper()
 	preserveLanguageSelection(t)
-	previousCheck := checkStartupCopy
-	checkStartupCopy = func() (bool, int) { t.Fatal("post-install startup repeated PATH confirmation"); return true, 1 }
-	t.Cleanup(func() { checkStartupCopy = previousCheck })
+	if opts.checkCopy != nil {
+		prev := checkStartupCopy
+		checkStartupCopy = opts.checkCopy
+		t.Cleanup(func() { checkStartupCopy = prev })
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	installtest.IsolateAgentConfigEnv(t)
-	t.Setenv(config.EnvLang, "cn")
-	t.Setenv(install.EnvSkipInstall, "1")
+	if opts.language != "" {
+		t.Setenv(config.EnvLang, opts.language)
+	}
+	if opts.skipInstall {
+		t.Setenv(install.EnvSkipInstall, "1")
+	} else {
+		t.Setenv(install.EnvSkipInstall, "")
+		_ = os.Unsetenv(install.EnvSkipInstall)
+	}
+	if opts.postInstall {
+		t.Setenv(install.EnvPostInstall, "1")
+	} else {
+		t.Setenv(install.EnvPostInstall, "")
+		_ = os.Unsetenv(install.EnvPostInstall)
+	}
+	t.Setenv(board.EnvBoardDir, "")
 	_ = os.Unsetenv(board.EnvBoardDir)
-	stampStartupVersion(t)
-
-	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
-	t.Setenv(config.EnvConfig, cfgPath)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Language = "cn"
-	payload, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(cfgPath, payload, 0o600))
+	cfgPath = filepath.Join(home, ".config", "kander", "config.json")
+	if opts.writeConfig {
+		cfg := welcomeConfig(func(c *config.Config) {
+			if opts.language != "" {
+				c.Language = opts.language
+			}
+		})
+		testkit.WriteConfig(t, cfgPath, cfg, testkit.SetConfigEnv())
+	} else {
+		t.Setenv(config.EnvConfig, cfgPath)
+	}
 	config.ApplyLanguageArgument(nil)
 	config.BindConfigLanguage(nil)
-
-	cwd := t.TempDir()
+	if opts.stampVer {
+		stampStartupVersion(t)
+	}
+	cwd = t.TempDir()
 	t.Chdir(cwd)
-
-	t.Setenv(install.EnvPostInstall, "1")
 	origTTY := isInteractiveTerminal
 	isInteractiveTerminal = func() bool { return true }
 	t.Cleanup(func() { isInteractiveTerminal = origTTY })
-
-	var captured *App
+	captured = new(*App)
 	origRun := runBoardTUI
-	runBoardTUI = func(app *App) error {
-		captured = app
-		return nil
-	}
+	runBoardTUI = func(app *App) error { *captured = app; return nil }
 	t.Cleanup(func() { runBoardTUI = origRun })
+	return cfgPath, cwd, captured
+}
 
+func TestPostInstallOpensInterfaceWithoutBoard(t *testing.T) {
+	_, _, capturedPtr := setupStartupRun(t, startupRunOpts{
+		writeConfig: true, language: "cn", skipInstall: true, postInstall: true, stampVer: true,
+		checkCopy: func() (bool, int) { t.Fatal("post-install startup repeated PATH confirmation"); return true, 1 },
+	})
 	bindStartupService(t)
 	testassert.Eq(t, Run(), 0, "Run exit")
 	testassert.Eq(t, os.Getenv(install.EnvPostInstall), "", "KANDER_POST_INSTALL should be cleared before any child can inherit it")
+	captured := *capturedPtr
 	testassert.False(t, captured == nil || captured.Options == nil, "expected options panel")
 	testassert.False(t, captured.Options.initial != sectionInterface && captured.Options.current != sectionInterface, "want interface section, initial=%q current=%q", captured.Options.initial, captured.Options.current)
 	testassert.False(t, captured.shouldShowWelcome(), "welcome must wait until the first-launch options close")
@@ -132,46 +162,19 @@ func TestPostInstallSkipsStartupInstallAndDoctor(t *testing.T) {
 // scope config: skip the install wizard and PATH copy prompt, tolerate a missing
 // board, run doctor, and open the interface options section.
 func TestMissingConfigOpensInterfaceWithoutWizard(t *testing.T) {
-	previousCheck := checkStartupCopy
-	checkStartupCopy = func() (bool, int) {
-		t.Fatal("missing-config startup must not offer PATH confirmation")
-		return true, 1
-	}
-	t.Cleanup(func() { checkStartupCopy = previousCheck })
-
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
+	cfgPath, _, capturedPtr := setupStartupRun(t, startupRunOpts{
+		language: "cn",
+		checkCopy: func() (bool, int) {
+			t.Fatal("missing-config startup must not offer PATH confirmation")
+			return true, 1
+		},
+	})
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv(config.EnvLang, "cn")
-	_ = os.Unsetenv(install.EnvSkipInstall)
-	_ = os.Unsetenv(install.EnvPostInstall)
-	_ = os.Unsetenv(board.EnvBoardDir)
-
-	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-	t.Setenv(config.EnvConfig, cfgPath)
-	config.ApplyLanguageArgument(nil)
-	config.BindConfigLanguage(nil)
-	t.Cleanup(func() { config.BindConfigLanguage(nil) })
-	t.Chdir(t.TempDir())
 	stubDoctorAck(t)
-
-	origTTY := isInteractiveTerminal
-	isInteractiveTerminal = func() bool { return true }
-	t.Cleanup(func() { isInteractiveTerminal = origTTY })
-
-	var captured *App
-	origRun := runBoardTUI
-	runBoardTUI = func(app *App) error {
-		captured = app
-		return nil
-	}
-	t.Cleanup(func() { runBoardTUI = origRun })
-
 	bindStartupService(t)
 	testassert.Eq(t, Run(), 0, "Run exit")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(cfgPath)), "doctor should create config")
+	captured := *capturedPtr
 	testassert.False(t, captured == nil || captured.Options == nil, "expected options panel")
 	testassert.False(t, captured.Options.initial != sectionInterface && captured.Options.current != sectionInterface, "want interface section, initial=%q current=%q", captured.Options.initial, captured.Options.current)
 	testassert.False(t, captured.shouldShowWelcome(), "welcome must wait until the missing-config options close")
@@ -183,49 +186,13 @@ func TestMissingConfigOpensInterfaceWithoutWizard(t *testing.T) {
 // scope config already present but no kanban/ in the CWD: the TUI must still
 // start and show the empty-board welcome instead of exiting.
 func TestExistingConfigWithEmptyServiceShowsWelcome(t *testing.T) {
-	preserveLanguageSelection(t)
-	previousCheck := checkStartupCopy
-	checkStartupCopy = func() (bool, int) { return false, 0 }
-	t.Cleanup(func() { checkStartupCopy = previousCheck })
-
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
-	t.Setenv(config.EnvLang, "cn")
-	t.Setenv(install.EnvSkipInstall, "1")
-	_ = os.Unsetenv(install.EnvPostInstall)
-	_ = os.Unsetenv(board.EnvBoardDir)
-
-	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
-	t.Setenv(config.EnvConfig, cfgPath)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Language = "cn"
-	payload, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(cfgPath, payload, 0o600))
-	config.ApplyLanguageArgument(nil)
-	config.BindConfigLanguage(nil)
-	stampStartupVersion(t)
-
-	t.Chdir(t.TempDir())
-
-	origTTY := isInteractiveTerminal
-	isInteractiveTerminal = func() bool { return true }
-	t.Cleanup(func() { isInteractiveTerminal = origTTY })
-
-	var captured *App
-	origRun := runBoardTUI
-	runBoardTUI = func(app *App) error {
-		captured = app
-		return nil
-	}
-	t.Cleanup(func() { runBoardTUI = origRun })
-
+	_, _, capturedPtr := setupStartupRun(t, startupRunOpts{
+		writeConfig: true, language: "cn", skipInstall: true, stampVer: true,
+		checkCopy: func() (bool, int) { return false, 0 },
+	})
 	bindStartupService(t)
 	testassert.Eq(t, Run(), 0, "Run exit")
+	captured := *capturedPtr
 	testassert.NotNil(t, captured, "expected board app")
 	testassert.Nil(t, captured.Options, "existing config must not auto-open options")
 	testassert.True(t, captured.shouldShowWelcome(), "missing board with an existing config should show welcome")
@@ -238,53 +205,14 @@ func TestExistingConfigWithEmptyServiceShowsWelcome(t *testing.T) {
 // TestExistingConfigDoesNotOpenOptions keeps the normal board entry when a scope
 // config already exists and this is not a post-install handoff.
 func TestExistingConfigDoesNotOpenOptions(t *testing.T) {
-	preserveLanguageSelection(t)
-	previousCheck := checkStartupCopy
-	checkStartupCopy = func() (bool, int) { return false, 0 }
-	t.Cleanup(func() { checkStartupCopy = previousCheck })
-
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
-	t.Setenv(config.EnvLang, "cn")
-	t.Setenv(install.EnvSkipInstall, "1")
-	_ = os.Unsetenv(install.EnvPostInstall)
-	_ = os.Unsetenv(board.EnvBoardDir)
-
-	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
-	t.Setenv(config.EnvConfig, cfgPath)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Language = "cn"
-	payload, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(cfgPath, payload, 0o600))
-	config.ApplyLanguageArgument(nil)
-	config.BindConfigLanguage(nil)
-	stampStartupVersion(t)
-
-	cwd := t.TempDir()
-	t.Chdir(cwd)
-	if _, err := os.Lstat(filepath.Join(cwd, "kanban")); !os.IsNotExist(err) {
-		t.Fatal("fixture unexpectedly has a local board")
-	}
-
-	origTTY := isInteractiveTerminal
-	isInteractiveTerminal = func() bool { return true }
-	t.Cleanup(func() { isInteractiveTerminal = origTTY })
-
-	var captured *App
-	origRun := runBoardTUI
-	runBoardTUI = func(app *App) error {
-		captured = app
-		return nil
-	}
-	t.Cleanup(func() { runBoardTUI = origRun })
-
+	_, cwd, capturedPtr := setupStartupRun(t, startupRunOpts{
+		writeConfig: true, language: "cn", skipInstall: true, stampVer: true,
+		checkCopy: func() (bool, int) { return false, 0 },
+	})
+	assertNotExist(t, filepath.Join(cwd, "kanban"), "fixture unexpectedly has a local board")
 	bindStartupService(t)
 	testassert.Eq(t, Run(), 0, "Run exit")
+	captured := *capturedPtr
 	testassert.NotNil(t, captured, "expected board app")
 	testassert.Nil(t, captured.Options, "existing config must not auto-open options")
 	testassert.True(t, captured.shouldShowWelcome(), "empty board with an existing config should show welcome")
@@ -295,32 +223,7 @@ func TestExistingConfigDoesNotOpenOptions(t *testing.T) {
 // whether the startup doctor and the report acknowledgement ran.
 func startupGateTestEnv(t *testing.T) (doctorRan, ackRan *bool) {
 	t.Helper()
-	preserveLanguageSelection(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
-	t.Setenv(install.EnvSkipInstall, "1")
-	_ = os.Unsetenv(board.EnvBoardDir)
-	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
-	t.Setenv(config.EnvConfig, cfgPath)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	payload, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(cfgPath, payload, 0o600))
-	config.ApplyLanguageArgument(nil)
-	config.BindConfigLanguage(nil)
-	t.Chdir(t.TempDir())
-
-	origTTY := isInteractiveTerminal
-	isInteractiveTerminal = func() bool { return true }
-	t.Cleanup(func() { isInteractiveTerminal = origTTY })
-	origRun := runBoardTUI
-	runBoardTUI = func(*App) error { return nil }
-	t.Cleanup(func() { runBoardTUI = origRun })
-
+	setupStartupRun(t, startupRunOpts{writeConfig: true, skipInstall: true})
 	doctorRan, ackRan = new(bool), new(bool)
 	origDoctor := runStartupDoctor
 	runStartupDoctor = func() { *doctorRan = true }
@@ -358,9 +261,7 @@ func TestStartupInstallRunsTheFlowAndOpensTheBoard(t *testing.T) {
 			runBoardTUI = func(*App) error { opened = true; return nil }
 			bindStartupService(t)
 			testassert.Eq(t, Run(), 0, "Run exit")
-			if *runs != tc.runs || *ackRan != tc.ack || *doctorRan || !opened {
-				t.Fatalf("runs=%d ack=%v doctor=%v opened=%v", *runs, *ackRan, *doctorRan, opened)
-			}
+			testassert.False(t, *runs != tc.runs || *ackRan != tc.ack || *doctorRan || !opened, "runs=%d ack=%v doctor=%v opened=%v", *runs, *ackRan, *doctorRan, opened)
 			testassert.Eq(t, refreshed, tc.check.NotGlobalEntry, "version refresh reported=%v", refreshed)
 		})
 	}
@@ -375,12 +276,8 @@ func TestUnconfiguredTUIDoesNotOpenLocalBoard(t *testing.T) {
 	old := runBoardTUI
 	runBoardTUI = func(*App) error { called = true; return nil }
 	t.Cleanup(func() { runBoardTUI = old })
-	if code := Run(); code == 0 || called {
-		t.Fatal("unconfigured TUI opened a board")
-	}
-	if _, err := os.Lstat(root); !os.IsNotExist(err) {
-		t.Fatal("unconfigured TUI used KANBAN_DIR")
-	}
+	testassert.False(t, Run() == 0 || called, "unconfigured TUI opened a board")
+	assertNotExist(t, root, "unconfigured TUI used KANBAN_DIR")
 }
 
 func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {
@@ -397,10 +294,7 @@ func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {
 	session := &remote.Session{Client: cli, Project: cli.Project(project.ID), Info: project, Home: t.TempDir(), ServerURL: httpServer.URL}
 	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "remote-tui", Title: "Remote task", Language: "en"})
 	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "confirmed")
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
+	text := readySpecText(task.Text, "SELF_REVIEW: PASS")
 	testassert.NoErr(t, testassert.ErrOf(session.Project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)))
 	app := newPanelApp(t)
 	attachRemoteBoard(app, session)
@@ -410,13 +304,10 @@ func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {
 	testassert.False(t, err != nil || detail.Document != text, "server detail: %+v %v", detail, err)
 	source, err := app.LoadTaskActions(task.TaskID)
 	testassert.NoErr(t, err)
-	if _, _, err := runTaskAction(source, actionPick, board.MoveOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf3(runTaskAction(source, actionPick, board.MoveOptions{})))
 	// The dialog's captured revision must fence a later action.
-	if _, _, err := runTaskAction(source, actionBacklog, board.MoveOptions{}); !api.IsCode(err, api.CodeRevisionConflict) {
-		t.Fatalf("stale action was not rejected: %v", err)
-	}
+	err = testassert.ErrOf3(runTaskAction(source, actionBacklog, board.MoveOptions{}))
+	testassert.True(t, api.IsCode(err, api.CodeRevisionConflict), "stale action was not rejected: %v", err)
 	payload, err = app.GetBoardCtx(t.Context())
 	testassert.False(t, err != nil || payload.Tasks[0].State != "todo", "updated server state: %+v %v", payload, err)
 	httpServer.Close()
@@ -424,9 +315,7 @@ func TestRemoteBoardReadsAndActionsWithoutLocalBoard(t *testing.T) {
 	testassert.False(t, err != nil || !stale.Stale || len(stale.Warnings) == 0 || stale.Tasks[0].State != "todo", "offline snapshot must be visibly stale: %+v %v", stale, err)
 	app.Model.SetBoard(stale)
 	testassert.True(t, app.Model.Stale, "model discarded offline status")
-	if _, _, err := runTaskAction(source, actionBacklog, board.MoveOptions{}); err == nil {
-		t.Fatal("offline action succeeded")
-	}
+	testassert.Err(t, testassert.ErrOf3(runTaskAction(source, actionBacklog, board.MoveOptions{})), "offline action succeeded")
 }
 
 type resultViewService struct {
@@ -475,10 +364,8 @@ func TestRemoteResultUIUsesServiceEvidenceAndLaunchReceipt(t *testing.T) {
 	id := "20261112-remote-result-task"
 	spec := "# Completed\n\n- LANGUAGE: ja\n\n## SUMMARY\n\nCompleted result evidence.\n"
 	work := issue.ResultWork{Cards: []issue.ResultCard{{TaskID: id, State: "done", Spec: spec, Digest: "work-digest", EvidenceVersion: "work-evidence"}}, TaskKey: id, Digest: "work-digest", EvidenceVersion: "work-evidence", Excluded: []issue.WorkCard{}}
-	rawWork, err := json.Marshal(work)
-	testassert.NoErr(t, err)
-	rawStore, err := json.Marshal(issue.ResultStore{Schema: 1, SourceKey: key, TaskID: id, Records: map[string]*issue.ResultRecord{}})
-	testassert.NoErr(t, err)
+	rawWork := testkit.MarshalJSON(t, work)
+	rawStore := testkit.MarshalJSON(t, issue.ResultStore{Schema: 1, SourceKey: key, TaskID: id, Records: map[string]*issue.ResultRecord{}})
 	service := &resultViewService{state: api.IssueResultState{Work: rawWork, Store: rawStore}}
 	provider.value = issue.ResultRemote{SourceKey: key, IssueID: 42, ActorID: 7, Revision: "revision", State: "open", StateVersion: "state"}
 	session := &remote.Session{Project: service, Info: api.Project{ID: "p-remote-result"}, ServerURL: "http://127.0.0.1:1", Home: t.TempDir()}
@@ -500,9 +387,7 @@ func TestRemoteResultUIUsesServiceEvidenceAndLaunchReceipt(t *testing.T) {
 	}
 	testassert.False(t, calls != 1 || service.reads == 0 || service.saves == 0, "result adapter/receipt: launches=%d reads=%d saves=%d", calls, service.reads, service.saves)
 	for _, path := range []string{forbidden, filepath.Join(cwd, "kanban")} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("TUI result created local board: %v", err)
-		}
+		assertNotExist(t, path, "TUI result created local board")
 	}
 }
 
@@ -524,14 +409,12 @@ func TestIssueResultDoneDispatchAndConfirmation(t *testing.T) {
 		app.HandleKey(key)
 		testassert.Nil(t, app.pendingWork, "hidden import ran")
 	}
-	app.HandleKey("s")
-	runPendingWork(t, app)
+	sendKeys(t, app, "s")
 	testassert.False(t, app.Takeover == nil || app.Takeover.cardID != "completed", "missing result dialog")
 	_, body := app.renderTakeover()
 	testassert.False(t, !strings.Contains(body, "confirmation") && !strings.Contains(body, "确认"), "missing separate consent: %s", body)
-	app.HandleKey("y")
-	app.HandleKey("s")
-	runPendingWork(t, app)
+	pressKeys(app, "y")
+	sendKeys(t, app, "s")
 	testassert.False(t, calls != 1 || len(*triageCalls) != 0 || !app.Takeover.failed, "calls=%d dialog=%+v", calls, app.Takeover)
 }
 
@@ -548,8 +431,7 @@ func TestIssueResultChangedTargetNeverLaunches(t *testing.T) {
 				t.Fatal("stale result launched")
 				return issue.TriageOutcome{}, nil
 			}
-			app.HandleKey("s")
-			runPendingWork(t, app)
+			sendKeys(t, app, "s")
 			switch change {
 			case "state":
 				// A sibling added after the dialog opened makes the work set incomplete.
@@ -591,13 +473,12 @@ func TestIssueResultOpensForCompletedArchivedAnchor(t *testing.T) {
 	})
 	key, _ := app.issuesRepository().IssueSourceKey(42)
 	app.Issues.index = issue.Index{key: {TaskID: "completed", State: "archived", WorkDone: 2, WorkTotal: 2, WorkReady: true}}
-	app.HandleKey("s")
-	runPendingWork(t, app)
+	sendKeys(t, app, "s")
 	testassert.False(t, app.Takeover == nil || app.Takeover.cardID != "completed", "missing result dialog for a completed archived anchor")
 }
 
 func TestIssueWorkMarker(t *testing.T) {
-	cases := []struct {
+	for _, c := range []struct {
 		card issue.LocalCard
 		want string
 	}{
@@ -606,10 +487,7 @@ func TestIssueWorkMarker(t *testing.T) {
 		{issue.LocalCard{WorkDone: 1, WorkTotal: 1, WorkReady: true, ResultPending: true}, " · " + config.Text("tui.issues_result_pending")},
 		{issue.LocalCard{WorkDone: 2, WorkTotal: 2, WorkReady: true, ResultPending: true}, " · " + config.Text("tui.issues_work_progress", 2, 2) + " · " + config.Text("tui.issues_result_pending")},
 		{issue.LocalCard{WorkDone: 2, WorkTotal: 2, WorkReady: true}, " · " + config.Text("tui.issues_work_progress", 2, 2)},
-	}
-	for _, c := range cases {
-		if got := issuesWorkMarker(c.card); got != c.want {
-			t.Fatalf("%+v: got %q want %q", c.card, got, c.want)
-		}
+	} {
+		testassert.Eq(t, issuesWorkMarker(c.card), c.want, "%+v", c.card)
 	}
 }

@@ -16,7 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/focus"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/muesli/termenv"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func compactLayoutApp(width, height int, tasks []Task) *App {
@@ -68,9 +68,7 @@ func TestStackedPanelHeights(t *testing.T) {
 func TestCompactLayoutKeepsWideBoardUnstacked(t *testing.T) {
 	app := compactLayoutApp(minColumnWidth*5+4, 20, nil)
 	layout := app.visibleColumnLayout()
-	if len(layout) != len(activeStates) {
-		t.Fatalf("visible panels=%d", len(layout))
-	}
+	testassert.Len(t, layout, len(activeStates), "visible panels")
 	for index, panel := range layout {
 		testassert.False(t, panel.VisualColumn != index || panel.Y != panelTopRow || panel.Height != app.boardBodyHeight()+2, "panel %d stacked on a wide board: %+v", index, panel)
 	}
@@ -79,30 +77,20 @@ func TestCompactLayoutKeepsWideBoardUnstacked(t *testing.T) {
 func TestCompactLayoutStacksOnlyAfterWidthReduction(t *testing.T) {
 	app := compactLayoutApp(minColumnWidth*3+2, 20, nil)
 	layout := app.visibleColumnLayout()
-	if len(layout) != len(activeStates) {
-		t.Fatalf("visible panels=%d", len(layout))
+	testassert.Len(t, layout, len(activeStates), "visible panels")
+	for index, want := range []int{0, 0, 0, 1, 2} {
+		testassert.False(t, layout[index].State != activeStates[index] || layout[index].VisualColumn != want, "panel %d=%+v", index, layout[index])
 	}
-	wantColumns := []int{0, 0, 0, 1, 2}
-	wantHeights := []int{5, 6, 6}
-	for index, want := range wantColumns {
-		if layout[index].State != activeStates[index] || layout[index].VisualColumn != want {
-			t.Fatalf("panel %d=%+v", index, layout[index])
-		}
+	for index, want := range []int{5, 6, 6} {
+		testassert.Eq(t, layout[index].Height, want, "stack height %d", index)
 	}
-	for index, want := range wantHeights {
-		if layout[index].Height != want {
-			t.Fatalf("stack height %d=%d want %d", index, layout[index].Height, want)
-		}
-	}
-	if layout[0].Y != panelTopRow || layout[1].Y != panelTopRow+5 || layout[2].Y != panelTopRow+11 {
-		t.Fatalf("stack y positions=%d,%d,%d", layout[0].Y, layout[1].Y, layout[2].Y)
-	}
+	testassert.DeepEq(t, []int{layout[0].Y, layout[1].Y, layout[2].Y}, []int{panelTopRow, panelTopRow + 5, panelTopRow + 11}, "stack y positions")
 }
 
 func TestCompactLayoutLeavesOverflowingPanelAlone(t *testing.T) {
 	app := compactLayoutApp(minColumnWidth*3+2, 20, tasksPerActiveState(4))
 	layout := app.visibleColumnLayout()
-	testassert.Eq(t, len(layout), 3, "overflowing panels should not stack: %+v", layout)
+	testassert.Len(t, layout, 3, "overflowing panels should not stack: %+v", layout)
 	for index, panel := range layout {
 		testassert.False(t, panel.VisualColumn != index || panel.State != activeStates[index], "panel %d=%+v", index, panel)
 	}
@@ -114,9 +102,7 @@ func TestCompactLayoutKeepsFocusedStateVisible(t *testing.T) {
 	layout := app.visibleColumnLayout()
 	testassert.False(t, app.Model.ColumnOffset != 2 || len(layout) != 3, "offset=%d layout=%+v", app.Model.ColumnOffset, layout)
 	for index, want := range []string{"working", "review", "done"} {
-		if layout[index].State != want {
-			t.Fatalf("panel %d=%s want %s", index, layout[index].State, want)
-		}
+		testassert.Eq(t, layout[index].State, want, "panel %d", index)
 	}
 }
 
@@ -169,17 +155,13 @@ func TestCompactLayoutMouseTargetsStackedPanel(t *testing.T) {
 func TestCompactLayoutStacksBelowNarrowColumnStrip(t *testing.T) {
 	app := compactLayoutApp(columnStripMaxWidth, 20, nil)
 	layout := app.visibleColumnLayout()
-	if len(layout) != len(activeStates) {
-		t.Fatalf("visible panels=%d", len(layout))
-	}
-	if !layout[0].SkipTop || layout[0].Y != bodyTop {
-		t.Fatalf("first panel must reuse the tab-strip top: %+v", layout[0])
-	}
+	testassert.Len(t, layout, len(activeStates), "visible panels")
+	testassert.False(t, !layout[0].SkipTop || layout[0].Y != bodyTop, "first panel must reuse the tab-strip top: %+v", layout[0])
 	for _, panel := range layout[1:] {
 		testassert.False(t, panel.SkipTop || panel.VisualColumn != 0, "stacked panel geometry=%+v", panel)
 	}
 	last := layout[len(layout)-1]
-	testassert.Eq(t, last.Y+last.Height, app.Height-1, "stack ends at %d want status row %d", last.Y+last.Height, app.Height-1)
+	testassert.Eq(t, last.Y+last.Height, app.Height-1, "stack end row")
 	todo := tabCellByState(t, app.columnTabCells(app.Width), "todo")
 	testassert.Eq(t, app.hitColumnAt(todo.x, panelTopRow), "todo", "tab strip target")
 }
@@ -212,15 +194,12 @@ func TestCompactStackRelayoutsOnGroupToggle(t *testing.T) {
 	collapsed := columns()
 	testassert.Eq(t, collapsed["working"].VisualColumn, 0, "working did not join the stack after collapse: %+v", collapsed)
 	assertEvenSpareRows(t, app, collapsed, "backlog", "todo", "working")
-	if collapsed["backlog"].Height >= expanded["backlog"].Height {
-		t.Fatalf("collapsed backlog height=%d not below expanded %d", collapsed["backlog"].Height, expanded["backlog"].Height)
-	}
+	testassert.True(t, collapsed["backlog"].Height < expanded["backlog"].Height, "collapsed backlog height=%d not below expanded %d", collapsed["backlog"].Height, expanded["backlog"].Height)
 	testassert.Eq(t, collapsed["todo"].Y, collapsed["backlog"].Y+collapsed["backlog"].Height, "todo does not follow the shrunk backlog: %+v", collapsed)
 
 	app.Model.ToggleCollapsed("20261004-g")
-	if reopened := columns(); reopened["working"].VisualColumn != 1 || reopened["backlog"].Height != expanded["backlog"].Height {
-		t.Fatalf("expand did not restore the stack: %+v", reopened)
-	}
+	reopened := columns()
+	testassert.False(t, reopened["working"].VisualColumn != 1 || reopened["backlog"].Height != expanded["backlog"].Height, "expand did not restore the stack: %+v", reopened)
 }
 
 // assertEvenSpareRows checks that the stacked panels of one column each got
@@ -230,9 +209,7 @@ func assertEvenSpareRows(t *testing.T, app *App, panels map[string]boardLayout, 
 	low, high := -1, -1
 	for _, state := range states {
 		spare := panels[state].Height - panelMinimumHeight(app.Model, state, false)
-		if spare < 0 {
-			t.Fatalf("%s height=%d below its content", state, panels[state].Height)
-		}
+		testassert.False(t, spare < 0, "%s height=%d below its content", state, panels[state].Height)
 		if low < 0 || spare < low {
 			low = spare
 		}
@@ -249,8 +226,7 @@ func TestCompactExactHeightPanelPagesWithoutHidingFirstRow(t *testing.T) {
 	app := compactLayoutApp(minColumnWidth*3+2, 40, tasks)
 	// Shrink the board until the first column has no spare rows, so todo is
 	// exactly as tall as its content.
-	columnHeight := 0
-	contentHeight := 0
+	columnHeight, contentHeight := 0, 0
 	for _, panel := range app.visibleColumnLayout() {
 		if panel.VisualColumn == 0 {
 			columnHeight += panel.Height
@@ -263,9 +239,8 @@ func TestCompactExactHeightPanelPagesWithoutHidingFirstRow(t *testing.T) {
 	testassert.False(t, panel == nil || panel.VisualColumn != 0 || panel.LastVisual || panel.BodyHeight != columnBodyLines(app.Model, "todo"), "todo is not an exact-height stacked panel: %+v", panel)
 	app.pageFocus(1)
 	app.View()
-	if scroll := app.Model.Scrolls["todo"]; scroll != 0 || app.Model.SelectedIDs["todo"] != "T1" {
-		t.Fatalf("page down scrolled %d selected %q", scroll, app.Model.SelectedIDs["todo"])
-	}
+	testassert.Eq(t, app.Model.Scrolls["todo"], 0, "page down scrolled")
+	testassert.Eq(t, app.Model.SelectedIDs["todo"], "T1", "page down selected")
 }
 
 // stackedNavigationApp stacks backlog, an empty todo and working in the first
@@ -291,61 +266,57 @@ func stackedNavigationApp(t *testing.T) *App {
 func assertFocus(t *testing.T, app *App, state, taskID string) {
 	t.Helper()
 	testassert.Eq(t, app.Model.CurrentState(), state, "focused state")
-	if got := app.Model.SelectedIDs[state]; got != taskID {
-		t.Fatalf("selected %s in %s, want %s", got, state, taskID)
-	}
+	testassert.Eq(t, app.Model.SelectedIDs[state], taskID, "selected in %s", state)
 }
 
-func TestCompactStackUpDownCrossesPanelsInColumn(t *testing.T) {
-	app := stackedNavigationApp(t)
-	app.Model.SelectTaskIndex("working", 0)
-	app.handleBoardKey("up")
-	assertFocus(t, app, "backlog", "B1")
-	app.handleBoardKey("k")
-	assertFocus(t, app, "backlog", "B0")
-
-	app.handleBoardKey("down")
-	app.handleBoardKey("j")
-	assertFocus(t, app, "working", "W0")
-	app.handleBoardKey("down")
-	assertFocus(t, app, "working", "W1")
-}
-
-func TestCompactStackUpDownLeavesEmptyPanel(t *testing.T) {
-	app := stackedNavigationApp(t)
-	app.Model.FocusState("todo")
-	app.handleBoardKey("up")
-	assertFocus(t, app, "backlog", "B1")
-
-	app.Model.FocusState("todo")
-	app.handleBoardKey("down")
-	assertFocus(t, app, "working", "W0")
-}
-
-func TestCompactStackUpDownStopsAtColumnEnds(t *testing.T) {
-	app := stackedNavigationApp(t)
-	app.Model.SelectTaskIndex("backlog", 0)
-	app.handleBoardKey("up")
-	assertFocus(t, app, "backlog", "B0")
-
-	app.Model.SelectTaskIndex("working", 1)
-	app.handleBoardKey("down")
-	assertFocus(t, app, "working", "W1")
-
-	app.Model.SelectTaskIndex("review", 0)
-	app.handleBoardKey("up")
-	assertFocus(t, app, "review", "R0")
-}
-
-func TestWideBoardUpDownStaysInPanel(t *testing.T) {
-	tasks := []Task{
-		{TaskID: "B0", Title: "b", State: "backlog"},
-		{TaskID: "T0", Title: "t", State: "todo"},
-	}
-	app := compactLayoutApp(minColumnWidth*5+4, 40, tasks)
-	app.Model.SelectTaskIndex("todo", 0)
-	app.handleBoardKey("up")
-	assertFocus(t, app, "todo", "T0")
+func TestCompactStackUpDownNavigation(t *testing.T) {
+	t.Run("crosses panels in column", func(t *testing.T) {
+		app := stackedNavigationApp(t)
+		app.Model.SelectTaskIndex("working", 0)
+		app.handleBoardKey("up")
+		assertFocus(t, app, "backlog", "B1")
+		app.handleBoardKey("k")
+		assertFocus(t, app, "backlog", "B0")
+		sendBoardKeys(app, "down", "j")
+		assertFocus(t, app, "working", "W0")
+		app.handleBoardKey("down")
+		assertFocus(t, app, "working", "W1")
+	})
+	t.Run("leaves empty panel", func(t *testing.T) {
+		app := stackedNavigationApp(t)
+		app.Model.FocusState("todo")
+		app.handleBoardKey("up")
+		assertFocus(t, app, "backlog", "B1")
+		app.Model.FocusState("todo")
+		app.handleBoardKey("down")
+		assertFocus(t, app, "working", "W0")
+	})
+	t.Run("stops at column ends", func(t *testing.T) {
+		app := stackedNavigationApp(t)
+		for _, tc := range []struct {
+			state  string
+			idx    int
+			key    string
+			taskID string
+		}{
+			{"backlog", 0, "up", "B0"},
+			{"working", 1, "down", "W1"},
+			{"review", 0, "up", "R0"},
+		} {
+			app.Model.SelectTaskIndex(tc.state, tc.idx)
+			app.handleBoardKey(tc.key)
+			assertFocus(t, app, tc.state, tc.taskID)
+		}
+	})
+	t.Run("wide board stays in panel", func(t *testing.T) {
+		app := compactLayoutApp(minColumnWidth*5+4, 40, []Task{
+			{TaskID: "B0", Title: "b", State: "backlog"},
+			{TaskID: "T0", Title: "t", State: "todo"},
+		})
+		app.Model.SelectTaskIndex("todo", 0)
+		app.handleBoardKey("up")
+		assertFocus(t, app, "todo", "T0")
+	})
 }
 
 func stripBoardApp(t *testing.T, width, height int) *App {
@@ -411,45 +382,25 @@ func TestColumnStripShowsOnNarrowBoard(t *testing.T) {
 
 func TestColumnStripClickSwitchesColumn(t *testing.T) {
 	app := stripBoardApp(t, 64, 20)
-	if app.Model.CurrentState() != "backlog" {
-		t.Fatalf("start %s", app.Model.CurrentState())
-	}
-	cells := app.columnTabCells(64)
-	todo := tabCellByState(t, cells, "todo")
+	testassert.Eq(t, app.Model.CurrentState(), "backlog", "start")
+	todo := tabCellByState(t, app.columnTabCells(64), "todo")
 	app.HandleMouse(todo.x+todo.width/2, panelTopRow, mouseBtn1Clicked)
-	if app.Model.CurrentState() != "todo" {
-		t.Fatalf("tab click %s", app.Model.CurrentState())
-	}
+	testassert.Eq(t, app.Model.CurrentState(), "todo", "tab click")
 	working := tabCellByState(t, app.columnTabCells(64), "working")
 	app.HandleMouse(working.x+working.width/2, panelTopRow, mouseBtn1Clicked)
-	if app.Model.CurrentState() != "working" {
-		t.Fatalf("tab click %s", app.Model.CurrentState())
-	}
-	if app.visibleColumnLayout()[0].State != "working" {
-		t.Fatalf("visible %s", app.visibleColumnLayout()[0].State)
-	}
+	testassert.Eq(t, app.Model.CurrentState(), "working", "tab click")
+	testassert.Eq(t, app.visibleColumnLayout()[0].State, "working", "visible")
 }
 
 func TestColumnStripClickSecondPanelTab(t *testing.T) {
 	app := stripBoardApp(t, 64, 20)
 	app.MinColumnWidth = 28
 	app.Model.Single = false
-	layout := app.visibleColumnLayout()
-	if len(layout) < 2 {
-		t.Fatalf("want two columns, got %d", len(layout))
-	}
+	testassert.True(t, len(app.visibleColumnLayout()) >= 2, "want two columns")
 	done := tabCellByState(t, app.columnTabCells(64), "done")
 	app.HandleMouse(done.x+done.width/2, panelTopRow, mouseBtn1Clicked)
-	if app.Model.CurrentState() != "done" {
-		t.Fatalf("packed tab click %s", app.Model.CurrentState())
-	}
-	visible := false
-	for _, col := range app.visibleColumnLayout() {
-		if col.State == "done" {
-			visible = true
-		}
-	}
-	testassert.True(t, visible, "done not visible after tab click")
+	testassert.Eq(t, app.Model.CurrentState(), "done", "packed tab click")
+	testassert.True(t, layoutContainsState(app.visibleColumnLayout(), "done"), "done not visible after tab click")
 }
 
 func tabCellByState(t *testing.T, cells []columnTabCell, state string) columnTabCell {
@@ -466,18 +417,14 @@ func tabCellByState(t *testing.T, cells []columnTabCell, state string) columnTab
 func TestColumnStripKeepsBoardBodyHeight(t *testing.T) {
 	narrow := stripBoardApp(t, 64, 20)
 	wide := stripBoardApp(t, 80, 20)
-	if narrow.boardBodyHeight() != wide.boardBodyHeight() {
-		t.Fatalf("narrow body %d wide body %d", narrow.boardBodyHeight(), wide.boardBodyHeight())
-	}
+	testassert.Eq(t, narrow.boardBodyHeight(), wide.boardBodyHeight(), "narrow vs wide body")
 	testassert.NotEq(t, narrow.hitColumnStrip(1, panelTopRow), "", "tab hit missed")
 	testassert.Eq(t, wide.hitColumnStrip(1, panelTopRow), "", "wide board hit tabs")
 	testassert.Eq(t, narrow.hitColumnStrip(1, 20-2), "", "bottom still a strip")
 }
 
 func TestColumnStripStyleUsesColumnColor(t *testing.T) {
-	profile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(profile)
+	useTrueColor(t)
 	p := themePalette("dark")
 	idle := columnStripStyle(p, "todo", false)
 	testassert.NotEq[lipgloss.TerminalColor](t, idle.GetBackground(), p.Headings["todo"], "idle tab used the column fill")
@@ -489,36 +436,25 @@ func TestColumnStripClipsLongNames(t *testing.T) {
 	app := stripBoardApp(t, 12, 20)
 	nameLine := viewLine(app, panelTopRow)
 	testassert.NotContains(t, nameLine, "working", "unclipped name in %q", nameLine)
-	cells := app.columnTabCells(12)
-	testassert.NotEq(t, len(cells), 0, "no tab cells")
+	testassert.NotEq(t, len(app.columnTabCells(12)), 0, "no tab cells")
 }
 
 func TestColumnStripKeepsSelectedCountWhenNarrow(t *testing.T) {
 	app := stripBoardApp(t, 32, 20)
 	app.Model.FocusState("done")
-	names := viewLine(app, panelTopRow)
-	testassert.Contains(t, names, "done 0", "selected count clipped: %q", names)
-	testassert.Eq(t, len(app.columnTabCells(32)), 5, "shortened tabs")
+	testassert.Contains(t, viewLine(app, panelTopRow), "done 0", "selected count clipped")
+	testassert.Len(t, app.columnTabCells(32), 5, "shortened tabs")
 	app.Width = 26
-	names = viewLine(app, panelTopRow)
-	testassert.Contains(t, names, "done 0", "selected count dropped: %q", names)
+	testassert.Contains(t, viewLine(app, panelTopRow), "done 0", "selected count dropped")
 	done := tabCellByState(t, app.columnTabCells(26), "done")
 	app.HandleMouse(done.x+done.width/2, panelTopRow, mouseBtn1Clicked)
-	if app.Model.CurrentState() != "done" {
-		t.Fatalf("selected tab click %s", app.Model.CurrentState())
-	}
+	testassert.Eq(t, app.Model.CurrentState(), "done", "selected tab click")
 }
 
 func TestLongestIdleLabelSkipsUnshortenableCJK(t *testing.T) {
 	states := []string{"backlog", "todo", "working"}
-	labels := []string{"待办池", "待", "进"}
-	if got := longestIdleLabel(states, labels, "backlog"); got != -1 {
-		t.Fatalf("unshortenable idle picked %d label %q", got, labels[got])
-	}
-	labels = []string{"待办池", "待处理", "进"}
-	if got := longestIdleLabel(states, labels, "backlog"); got != 1 {
-		t.Fatalf("shortenable idle got %d, want 1", got)
-	}
+	testassert.Eq(t, longestIdleLabel(states, []string{"待办池", "待", "进"}, "backlog"), -1, "unshortenable idle")
+	testassert.Eq(t, longestIdleLabel(states, []string{"待办池", "待处理", "进"}, "backlog"), 1, "shortenable idle")
 }
 
 func TestColumnTabCellsCJKIdleShrinkTerminates(t *testing.T) {
@@ -618,17 +554,14 @@ func TestBoardFocusBackgroundResult(t *testing.T) {
 
 func TestFocusKeyContexts(t *testing.T) {
 	app := focusTestApp()
-	app.HandleKey("/")
-	app.HandleKey("g")
+	pressKeys(app, "/", "g")
 	testassert.False(t, app.Model.Query != "g" || app.pendingWork != nil, "search g must remain input")
-	app.HandleKey("esc")
-	app.HandleKey("g")
+	pressKeys(app, "esc", "g")
 	testassert.False(t, app.Issues == nil || app.DetailPendingG, "board g must open the issues overlay")
 	app.HandleKey("esc")
 	testassert.Nil(t, app.Issues, "esc must close the issues overlay")
 	app.pendingWork = nil
-	app.HandleKey("enter")
-	app.HandleKey("g")
+	pressKeys(app, "enter", "g")
 	testassert.False(t, !app.DetailPendingG || app.pendingWork != nil, "detail g must remain gg prefix")
 	app.HandleKey("g")
 	testassert.False(t, app.DetailPendingG || app.DetailScroll != 0, "detail gg changed")
@@ -752,13 +685,13 @@ func TestOptionsDismissalSaveAndDiscard(t *testing.T) {
 		t.Run(choice, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			app, panel := openPanel(t)
-			before, err := os.ReadFile(os.Getenv(config.EnvConfig))
-			testassert.NoErr(t, err)
+			cfgPath := os.Getenv(config.EnvConfig)
+			before := testkit.ReadFile(t, cfgPath)
 			panel.session.SetLauncher("foreground")
 			panel.markDirty()
 			if choice == "save-error" {
 				// An invalid file forces the normal save path to retain pending edits.
-				testassert.NoErr(t, os.WriteFile(os.Getenv(config.EnvConfig), []byte("{"), 0o600))
+				testkit.WriteConfig(t, cfgPath, "{")
 			}
 			app.View()
 			clickOptions(t, app, 0, 0)
@@ -769,8 +702,8 @@ func TestOptionsDismissalSaveAndDiscard(t *testing.T) {
 			clickOptionsText(t, app, label)
 			switch choice {
 			case "discard":
-				after, err := os.ReadFile(os.Getenv(config.EnvConfig))
-				testassert.False(t, err != nil || string(before) != string(after) || app.Options != nil, "discard changed disk config or kept options open")
+				testassert.Eq(t, testkit.ReadFile(t, cfgPath), before, "discard changed disk config")
+				testassert.Nil(t, app.Options, "discard kept options open")
 			case "save-error":
 				testassert.False(t, app.Options == nil || panel.report == nil || !panel.dirty || panel.session.Config.Launcher != "foreground", "failed save lost edits or error report")
 			case "save":

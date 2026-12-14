@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/focus"
 	"github.com/dualface/kander/v2/internal/issue"
@@ -51,192 +50,129 @@ func newDetailApp(lines []string, copied *[]string) *App {
 
 func TestDetailVimWordAndLineKeys(t *testing.T) {
 	app := newDetailApp([]string{"hello world", "  next"}, nil)
-	app.handleDetailKey("w")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 6}, "w: %v", app.DetailCursor)
-	app.handleDetailKey("e")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 10}, "e: %v", app.DetailCursor)
-	app.handleDetailKey("b")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 6}, "b: %v", app.DetailCursor)
-	app.handleDetailKey("0")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "0: %v", app.DetailCursor)
-	app.handleDetailKey("j")
-	app.handleDetailKey("^")
-	testassert.Eq(t, app.DetailCursor, [2]int{1, 2}, "^: %v", app.DetailCursor)
-	app.handleDetailKey("$")
-	testassert.Eq(t, app.DetailCursor, [2]int{1, 6}, "$: %v", app.DetailCursor)
+	for _, tc := range []struct {
+		keys []string
+		want [2]int
+	}{
+		{[]string{"w"}, [2]int{0, 6}},
+		{[]string{"e"}, [2]int{0, 10}},
+		{[]string{"b"}, [2]int{0, 6}},
+		{[]string{"0"}, [2]int{0, 0}},
+		{[]string{"j", "^"}, [2]int{1, 2}},
+		{[]string{"$"}, [2]int{1, 6}},
+	} {
+		sendDetailKeys(app, tc.keys...)
+		testassert.Eq(t, app.DetailCursor, tc.want, "%v", tc.keys)
+	}
 }
 
 func TestDetailCountAndZero(t *testing.T) {
 	app := newDetailApp([]string{"one two three four"}, nil)
-	app.handleDetailKey("3")
-	app.handleDetailKey("w")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 14}, "3w: %v", app.DetailCursor)
-	app.handleDetailKey("1")
-	app.handleDetailKey("0")
-	app.handleDetailKey("h")
-	testassert.Eq(t, app.DetailCursor[1], 4, "10h from 14: %v", app.DetailCursor)
-	app.handleDetailKey("0")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "lone 0: %v", app.DetailCursor)
+	sendDetailKeys(app, "3", "w")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 14}, "3w")
+	sendDetailKeys(app, "1", "0", "h")
+	testassert.Eq(t, app.DetailCursor[1], 4, "10h from 14")
+	sendDetailKeys(app, "0")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "lone 0")
 }
 
-func TestDetailVisualWordCopy(t *testing.T) {
-	var copied []string
-	app := newDetailApp([]string{"hello world"}, &copied)
-	app.handleDetailKey("v")
-	app.handleDetailKey("e")
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "hello", "ve y: %v", copied)
-	copied = copied[:0]
-	app.DetailCursor = [2]int{0, 0}
-	app.handleDetailKey("v")
-	app.handleDetailKey("w")
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "hello ", "vw y: %v", copied)
-	copied = copied[:0]
-	app.DetailCursor = [2]int{0, 0}
-	app.handleDetailKey("v")
-	app.handleDetailKey("$")
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "hello world", "v$ y: %v", copied)
-}
-
-func TestDetailVisualTextObjectAndFind(t *testing.T) {
-	var copied []string
-	app := newDetailApp([]string{`use "hi" and x`}, &copied)
-	app.DetailCursor = [2]int{0, 5}
-	app.handleDetailKey("v")
-	app.handleDetailKey("i")
-	app.handleDetailKey(`"`)
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "hi", "vi\": %v", copied)
-	copied = copied[:0]
-	app.DetailCursor = [2]int{0, 0}
-	app.handleDetailKey("v")
-	app.handleDetailKey("f")
-	app.handleDetailKey("x")
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != `use "hi" and x`, "vf x: %v", copied)
-	cursor := app.DetailCursor
-	app.handleDetailKey("f")
-	app.handleDetailKey("z")
-	testassert.Eq(t, app.DetailFindWait, "", "failed f left wait=%q", app.DetailFindWait)
-	testassert.Eq(t, app.DetailCursor, cursor, "failed f moved cursor: %v", app.DetailCursor)
-}
-
-func TestDetailYankOperator(t *testing.T) {
-	var copied []string
-	app := newDetailApp([]string{"hello world"}, &copied)
-	app.handleDetailKey("y")
-	app.handleDetailKey("i")
-	app.handleDetailKey("w")
-	testassert.False(t, len(copied) != 1 || copied[0] != "hello", "yiw: %v", copied)
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "yiw must keep cursor: %v", app.DetailCursor)
-	testassert.False(t, app.detailSelectionActive() || app.DetailOp != "", "yiw left pending state")
-	copied = copied[:0]
-	app.handleDetailKey("y")
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "hello world", "yy: %v", copied)
-	copied = copied[:0]
-	app.DetailCursor = [2]int{0, 6}
-	app.handleDetailKey("Y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "world", "Y: %v", copied)
+func TestDetailVimCopyAndVisualOperations(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		line   string
+		start  [2]int
+		keys   []string
+		want   string
+		verify func(*testing.T, *App)
+	}{
+		{"ve y", "hello world", [2]int{0, 0}, []string{"v", "e", "y"}, "hello", nil},
+		{"vw y", "hello world", [2]int{0, 0}, []string{"v", "w", "y"}, "hello ", nil},
+		{"v$ y", "hello world", [2]int{0, 0}, []string{"v", "$", "y"}, "hello world", nil},
+		{"vi-quote", `use "hi" and x`, [2]int{0, 5}, []string{"v", "i", `"`, "y"}, "hi", nil},
+		{"vf x and failed fz", `use "hi" and x`, [2]int{0, 0}, []string{"v", "f", "x", "y"}, `use "hi" and x`, func(t *testing.T, app *App) {
+			cursor := app.DetailCursor
+			sendDetailKeys(app, "f", "z")
+			testassert.Eq(t, app.DetailFindWait, "", "failed f left wait")
+			testassert.Eq(t, app.DetailCursor, cursor, "failed f moved cursor")
+		}},
+		{"yiw", "hello world", [2]int{0, 0}, []string{"y", "i", "w"}, "hello", func(t *testing.T, app *App) {
+			testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "yiw must keep cursor")
+			testassert.False(t, app.detailSelectionActive() || app.DetailOp != "", "yiw left pending state")
+		}},
+		{"yy", "hello world", [2]int{0, 0}, []string{"y", "y"}, "hello world", nil},
+		{"Y", "hello world", [2]int{0, 6}, []string{"Y"}, "world", nil},
+		{"y% from closer", "fn(a[0])", [2]int{0, 7}, []string{"y", "%"}, "(a[0])", nil},
+		{"v% y from closer", "fn(a[0])", [2]int{0, 7}, []string{"v", "%", "y"}, "(a[0])", nil},
+		{"yt,", "hello,world", [2]int{0, 0}, []string{"y", "t", ","}, "hello", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var copied []string
+			app := newDetailApp([]string{tc.line}, &copied)
+			app.DetailCursor = tc.start
+			sendDetailKeys(app, tc.keys...)
+			testassert.DeepEq(t, copied, []string{tc.want}, tc.name)
+			if tc.verify != nil {
+				tc.verify(t, app)
+			}
+		})
+	}
+	t.Run("V b iw y", func(t *testing.T) {
+		var copied []string
+		app := newDetailApp([]string{"hello world extra"}, &copied)
+		sendDetailKeys(app, "V", "b", "i", "w")
+		testassert.Eq(t, app.DetailSelectMode, "char", "V iw should switch to char")
+		sendDetailKeys(app, "y")
+		testassert.DeepEq(t, copied, []string{"extra"}, "V b iw y")
+	})
 }
 
 func TestDetailSearchIgnoresMotions(t *testing.T) {
 	app := newDetailApp([]string{"hello world"}, nil)
-	app.handleDetailKey("/")
-	app.handleDetailKey("w")
-	app.handleDetailKey("e")
+	sendDetailKeys(app, "/", "w", "e")
 	testassert.False(t, !app.DetailSearching || app.DetailQuery != "we", "search query=%q searching=%v cursor=%v", app.DetailQuery, app.DetailSearching, app.DetailCursor)
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "search moved cursor: %v", app.DetailCursor)
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "search moved cursor")
 }
 
 func TestDetailVisualSwapEnds(t *testing.T) {
 	app := newDetailApp([]string{"hello"}, nil)
-	app.handleDetailKey("v")
-	app.handleDetailKey("e")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 5}, "ve cursor: %v", app.DetailCursor)
-	app.handleDetailKey("o")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "o cursor: %v", app.DetailCursor)
+	sendDetailKeys(app, "v", "e")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 5}, "ve cursor")
+	sendDetailKeys(app, "o")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "o cursor")
 	testassert.False(t, app.DetailAnchor == nil || *app.DetailAnchor != [2]int{0, 5}, "o anchor: %v", app.DetailAnchor)
 }
 
 func TestDetailEscCancelsPending(t *testing.T) {
 	app := newDetailApp([]string{"hello"}, nil)
-	app.handleDetailKey("y")
-	app.handleDetailKey("esc")
+	sendDetailKeys(app, "y", "esc")
 	testassert.False(t, app.DetailOp != "" || app.Detail == nil, "esc cancelled op but closed detail")
-	app.handleDetailKey("2")
-	app.handleDetailKey("esc")
+	sendDetailKeys(app, "2", "esc")
 	testassert.False(t, app.DetailCountOn, "esc left count")
 }
 
 func TestDetailEscCancelsFindWait(t *testing.T) {
 	var copied []string
 	app := newDetailApp([]string{"one two three four"}, &copied)
-	app.handleDetailKey("y")
-	app.handleDetailKey("f")
-	app.handleDetailKey("esc")
+	sendDetailKeys(app, "y", "f", "esc")
 	testassert.False(t, app.DetailOp != "" || app.DetailFindWait != "" || app.DetailCountOn, "esc left pending: op=%q wait=%q countOn=%v", app.DetailOp, app.DetailFindWait, app.DetailCountOn)
-	app.handleDetailKey("y")
-	testassert.Eq(t, len(copied), 0, "yf esc y yanked: %v", copied)
-	testassert.Eq(t, app.DetailOp, "y", "second y should enter operator-pending, op=%q", app.DetailOp)
-	app.handleDetailKey("esc")
-	app.handleDetailKey("3")
-	app.handleDetailKey("f")
-	app.handleDetailKey("esc")
-	app.handleDetailKey("w")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 4}, "3f esc w should be 1w, cursor=%v", app.DetailCursor)
+	sendDetailKeys(app, "y")
+	testassert.Len(t, copied, 0, "yf esc y yanked")
+	testassert.Eq(t, app.DetailOp, "y", "second y should enter operator-pending")
+	sendDetailKeys(app, "esc", "3", "f", "esc", "w")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 4}, "3f esc w should be 1w")
 }
 
 func TestDetailRepeatFindKeepsLastCommand(t *testing.T) {
 	app := newDetailApp([]string{"x a x b x"}, nil)
-	app.handleDetailKey("f")
-	app.handleDetailKey("x")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 4}, "fx: %v", app.DetailCursor)
-	testassert.Eq(t, app.DetailLastFind, "f", "last find after fx: %q", app.DetailLastFind)
-	app.handleDetailKey(",")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "comma: %v", app.DetailCursor)
-	testassert.Eq(t, app.DetailLastFind, "f", "comma must keep last find: %q", app.DetailLastFind)
-	app.handleDetailKey(";")
-	testassert.Eq(t, app.DetailCursor, [2]int{0, 4}, "semicolon after comma: %v", app.DetailCursor)
-	testassert.Eq(t, app.DetailLastFind, "f", "semicolon must keep last find: %q", app.DetailLastFind)
-}
-
-func TestDetailYankPercentIncludesCloser(t *testing.T) {
-	var copied []string
-	app := newDetailApp([]string{"fn(a[0])"}, &copied)
-	app.DetailCursor = [2]int{0, 7}
-	app.handleDetailKey("y")
-	app.handleDetailKey("%")
-	testassert.False(t, len(copied) != 1 || copied[0] != "(a[0])", "y%% from closer: %v", copied)
-	copied = copied[:0]
-	app.DetailCursor = [2]int{0, 7}
-	app.handleDetailKey("v")
-	app.handleDetailKey("%")
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "(a[0])", "v%% y from closer: %v", copied)
-}
-
-func TestDetailLineVisualTextObjectYanksChar(t *testing.T) {
-	var copied []string
-	app := newDetailApp([]string{"hello world extra"}, &copied)
-	app.handleDetailKey("V")
-	app.handleDetailKey("b")
-	app.handleDetailKey("i")
-	app.handleDetailKey("w")
-	testassert.Eq(t, app.DetailSelectMode, "char", "V iw should switch to char, mode=%q", app.DetailSelectMode)
-	app.handleDetailKey("y")
-	testassert.False(t, len(copied) != 1 || copied[0] != "extra", "V b iw y: %v", copied)
-}
-
-func TestDetailTillYankExcludesTarget(t *testing.T) {
-	var copied []string
-	app := newDetailApp([]string{"hello,world"}, &copied)
-	app.handleDetailKey("y")
-	app.handleDetailKey("t")
-	app.handleDetailKey(",")
-	testassert.False(t, len(copied) != 1 || copied[0] != "hello", "yt,: %v", copied)
+	sendDetailKeys(app, "f", "x")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 4}, "fx")
+	testassert.Eq(t, app.DetailLastFind, "f", "last find after fx")
+	sendDetailKeys(app, ",")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 0}, "comma")
+	testassert.Eq(t, app.DetailLastFind, "f", "comma must keep last find")
+	sendDetailKeys(app, ";")
+	testassert.Eq(t, app.DetailCursor, [2]int{0, 4}, "semicolon after comma")
+	testassert.Eq(t, app.DetailLastFind, "f", "semicolon must keep last find")
 }
 
 func TestWordMotions(t *testing.T) {
@@ -481,8 +417,7 @@ func TestConfirmIgnoresCtrlCOnTakeoverAndOptions(t *testing.T) {
 	app, _, _ := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
 		return issue.TriageOutcome{Agent: "claude", Launcher: "tmux"}, nil
 	})
-	app.HandleKey("s")
-	runPendingWork(t, app)
+	sendKeys(t, app, "s")
 	app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	testassert.False(t, !app.Running || app.Takeover == nil, "ctrl-c must be ignored on the takeover dialog")
 
@@ -497,9 +432,7 @@ func TestOptionsConfirmHintUsesDialogKeys(t *testing.T) {
 	_, panel := openPanel(t)
 	panel.current = sectionInterface
 	panel.openRestoreConfirm()
-	if panel.pageHint() != config.Text("dialog.keys") {
-		t.Fatalf("hint=%q", panel.pageHint())
-	}
+	testassert.Eq(t, panel.pageHint(), config.Text("dialog.keys"), "hint")
 }
 
 // chatApp builds a board app with fake chat bindings. start answers every
@@ -545,9 +478,9 @@ func openReadyChat(t *testing.T, app *App) {
 func TestChatBoxSubmitsMultilineMessageFocusesAndCloses(t *testing.T) {
 	app, messages, focused := chatApp(t, chatStarted)
 	openReadyChat(t, app)
-	if view := ansi.Strip(app.View()); !strings.Contains(view, config.Text("tui.chat_title")) || !strings.Contains(view, "codex") {
-		t.Fatalf("chat box not rendered:\n%s", view)
-	}
+	view := appView(app)
+	testassert.Contains(t, view, config.Text("tui.chat_title"), "chat box not rendered")
+	testassert.Contains(t, view, "codex", "chat box missing agent")
 
 	typeText(app, "first")
 	pressKey(app, tea.KeyMsg{Type: tea.KeyEnter})
@@ -555,16 +488,11 @@ func TestChatBoxSubmitsMultilineMessageFocusesAndCloses(t *testing.T) {
 	testassert.Eq(t, app.Chat.input.Value(), "first\nsecond", "Enter must insert a newline")
 
 	pressKey(app, tea.KeyMsg{Type: tea.KeyCtrlS})
-	if app.Chat.phase != chatRunning || len(*messages) != 0 {
-		t.Fatalf("Ctrl+S must start in the background: phase=%v calls=%v", app.Chat.phase, *messages)
-	}
+	testassert.Eq(t, app.Chat.phase, chatRunning, "Ctrl+S must start in the background")
+	testassert.Len(t, *messages, 0, "Ctrl+S must not send synchronously")
 	runPendingWork(t, app)
-	if len(*messages) != 1 || (*messages)[0] != "first\nsecond" {
-		t.Fatalf("messages=%q", *messages)
-	}
-	if len(*focused) != 1 || (*focused)[0] != "tmux:$1:@2:%3" {
-		t.Fatalf("focus must use the full address: %q", *focused)
-	}
+	testassert.DeepEq(t, *messages, []string{"first\nsecond"}, "messages")
+	testassert.DeepEq(t, *focused, []string{"tmux:$1:@2:%3"}, "focus must use the full address")
 	testassert.False(t, app.Chat != nil || app.chatDraft != "" || app.CopyNotice != "", "a started chat must close the box without a board notice: chat=%+v draft=%q notice=%q", app.Chat, app.chatDraft, app.CopyNotice)
 }
 
@@ -583,9 +511,8 @@ func TestChatBoxCtrlJInsertsNewlineWithoutSending(t *testing.T) {
 	pressKey(app, tea.KeyMsg{Type: tea.KeyCtrlJ})
 	typeText(app, "second")
 	testassert.Eq(t, app.Chat.input.Value(), "first\nsecond", "Ctrl+J must insert a newline")
-	if app.Chat.phase != chatReady || len(*messages) != 0 {
-		t.Fatalf("Ctrl+J must not send: phase=%v calls=%v", app.Chat.phase, *messages)
-	}
+	testassert.Eq(t, app.Chat.phase, chatReady, "Ctrl+J must not send")
+	testassert.Len(t, *messages, 0, "Ctrl+J must not send")
 }
 
 func TestChatBoxEscKeepsTheDraftAndRejectsBlankMessages(t *testing.T) {
@@ -601,9 +528,7 @@ func TestChatBoxEscKeepsTheDraftAndRejectsBlankMessages(t *testing.T) {
 	testassert.Nil(t, app.Chat, "Esc must close the chat box")
 	openReadyChat(t, app)
 	testassert.Eq(t, app.Chat.input.Value(), "   draft", "draft not restored")
-	if len(*messages) != 0 {
-		t.Fatalf("nothing should have started: %q", *messages)
-	}
+	testassert.Len(t, *messages, 0, "nothing should have started")
 }
 
 func TestChatBoxFailureKeepsTheMessageForRetry(t *testing.T) {
@@ -625,16 +550,13 @@ func TestChatBoxFailureKeepsTheMessageForRetry(t *testing.T) {
 	testassert.False(t, !app.Running || app.Chat == nil || app.Chat.input.Value() != "hello", "running chat must ignore keys: %+v", app.Chat)
 	runPendingWork(t, app)
 	testassert.False(t, app.Chat.phase != chatReady || app.Chat.input.Value() != "hello" || !strings.Contains(app.Chat.status, "tmux exploded"), "failure must keep the input and show the error: %+v", app.Chat)
-	if len(*focused) != 0 {
-		t.Fatalf("a failed start must not focus: %q", *focused)
-	}
+	testassert.Len(t, *focused, 0, "a failed start must not focus")
 
 	fail = false
 	pressKey(app, tea.KeyMsg{Type: tea.KeyCtrlS})
 	runPendingWork(t, app)
-	if len(*messages) != 2 || (*messages)[1] != "hello" || app.Chat != nil || app.chatDraft != "" {
-		t.Fatalf("retry did not start the kept message and close: %q chat=%+v draft=%q", *messages, app.Chat, app.chatDraft)
-	}
+	testassert.DeepEq(t, *messages, []string{"hello", "hello"}, "retry messages")
+	testassert.False(t, app.Chat != nil || app.chatDraft != "", "retry did not close: chat=%+v draft=%q", app.Chat, app.chatDraft)
 }
 
 func TestChatBoxUnavailableLauncherNeverStarts(t *testing.T) {
@@ -644,10 +566,8 @@ func TestChatBoxUnavailableLauncherNeverStarts(t *testing.T) {
 	}
 	typeText(app, "c")
 	runPendingWork(t, app)
-	testassert.Eq(t, app.Chat.phase, chatUnavailable, "phase=%v", app.Chat.phase)
-	if view := ansi.Strip(app.View()); !strings.Contains(view, "foreground") {
-		t.Fatalf("reason missing:\n%s", view)
-	}
+	testassert.Eq(t, app.Chat.phase, chatUnavailable, "phase")
+	testassert.Contains(t, appView(app), "foreground", "reason missing")
 	typeText(app, "hello")
 	pressKey(app, tea.KeyMsg{Type: tea.KeyCtrlS})
 	testassert.False(t, app.pendingWork != nil || len(*messages) != 0, "an unavailable chat must not start")

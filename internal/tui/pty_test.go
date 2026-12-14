@@ -4,7 +4,6 @@ package tui
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // ptySession runs kander inside a pseudo-terminal and answers capability queries like a real terminal would,
@@ -118,17 +118,13 @@ func (s *ptySession) countOSC11() int {
 
 func (s *ptySession) send(keys string) {
 	s.t.Helper()
-	if _, err := s.master.Write([]byte(keys)); err != nil {
-		s.t.Fatal(err)
-	}
+	testassert.NoErr(s.t, testassert.ErrOf(s.master.Write([]byte(keys))))
 }
 
 func (s *ptySession) resize(rows, cols uint16) {
 	s.t.Helper()
 	ws := unix.Winsize{Row: rows, Col: cols}
-	if err := unix.IoctlSetWinsize(int(s.master.Fd()), unix.TIOCSWINSZ, &ws); err != nil {
-		s.t.Fatal(err)
-	}
+	testassert.NoErr(s.t, unix.IoctlSetWinsize(int(s.master.Fd()), unix.TIOCSWINSZ, &ws))
 }
 
 func (s *ptySession) text() string {
@@ -174,12 +170,54 @@ func (s *ptySession) waitFor(needle string, timeout time.Duration) bool {
 	s.t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if bytes.Contains([]byte(s.text()), []byte(needle)) {
+		if strings.Contains(s.text(), needle) {
 			return true
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	return false
+}
+
+func (s *ptySession) mustWaitFor(needle string, timeout time.Duration, msg string) {
+	s.t.Helper()
+	if !s.waitFor(needle, timeout) {
+		s.t.Fatalf("%s\npty:\n%s", msg, s.text())
+	}
+}
+
+func (s *ptySession) mustWaitForPlain(needle string, timeout time.Duration, msg string) {
+	s.t.Helper()
+	if !s.waitForPlain(needle, timeout) {
+		s.t.Fatalf("%s\npty:\n%s", msg, s.text())
+	}
+}
+
+func (s *ptySession) mustWaitFrom(offset int, needle string, plain bool, timeout time.Duration, msg string) {
+	s.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		text := s.textFrom(offset)
+		if plain {
+			text = ansi.Strip(text)
+		}
+		if strings.Contains(text, needle) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.t.Fatalf("%s\npty:\n%q", msg, s.textFrom(offset))
+}
+
+// quit sends escapes separated by a pause (so terminals do not parse Esc+key as Alt+key),
+// then sends q and waits for a clean exit.
+func (s *ptySession) quit(escapes int) {
+	s.t.Helper()
+	for range escapes {
+		s.send("\x1b")
+		time.Sleep(300 * time.Millisecond)
+	}
+	s.send("q")
+	testassert.NoErr(s.t, s.waitExit(8*time.Second), "exit")
 }
 
 func (s *ptySession) waitExit(timeout time.Duration) error {
@@ -211,14 +249,11 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	root := t.TempDir()
 	home = filepath.Join(root, "home")
 	fakeBin := filepath.Join(root, "bin")
-	for _, dir := range []string{home, fakeBin} {
-		testassert.NoErr(t, os.MkdirAll(dir, 0o755))
-	}
-	script := "#!/bin/sh\nprintf '%s\\n' 'codex test-version'\n"
-	testassert.NoErr(t, os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755))
-	testassert.NoErr(t, // No service manager answers for the child: the install steps never reach the real user
-		// systemd instance.
-		os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	testassert.NoErr(t, os.MkdirAll(home, 0o755))
+	testkit.WriteExecutable(t, fakeBin, "codex", "#!/bin/sh\nprintf '%s\\n' 'codex test-version'\n")
+	// No service manager answers for the child: the install steps never reach the real user
+	// systemd instance.
+	testkit.WriteExecutable(t, fakeBin, "systemctl", "#!/bin/sh\nexit 1\n")
 	env = []string{
 		"TERM=xterm-256color",
 		"PATH=" + fakeBin + ":" + os.Getenv("PATH"),
@@ -236,10 +271,7 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	// missing config still triggers doctor plus the Enter wait.
 	clientHome := filepath.Join(home, ".local", "share", "kander", "client")
 	testassert.NoErr(t, os.MkdirAll(clientHome, 0o700))
-	testassert.NoErr(t, os.WriteFile(
-		filepath.Join(clientHome, "host.json"),
-		[]byte(`{"schema":1,"version":"dev","installed_version":"dev","projects":[]}`), 0o600,
-	))
+	testkit.WriteConfig(t, filepath.Join(clientHome, "host.json"), `{"schema":1,"version":"dev","installed_version":"dev","projects":[]}`)
 	return home, env
 }
 
@@ -295,17 +327,13 @@ func writeCompleteConfig(t *testing.T, env []string) {
 
 func writeCompleteConfigTheme(t *testing.T, env []string, theme string) {
 	t.Helper()
-	path := configPathFromEnv(t, env)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Language = "en"
-	if theme != "" {
-		cfg.TUI.Theme = theme
-	}
-	payload, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	testassert.NoErr(t, os.WriteFile(path, payload, 0o600))
+	cfg := welcomeConfig(func(c *config.Config) {
+		c.Language = "en"
+		if theme != "" {
+			c.TUI.Theme = theme
+		}
+	})
+	testkit.WriteConfig(t, configPathFromEnv(t, env), cfg)
 }
 
 // A bare first launch runs doctor, then enters the board and opens the interface options automatically.
@@ -317,30 +345,19 @@ func TestBareKanderBootstrapsConfigAndOpensInterfaceOptionsOnPTY(t *testing.T) {
 	env = childEnvWithoutKander(t, env)
 	session := startPTY(t, bin, env)
 	// The first-launch doctor report holds until the user acknowledges it.
-	if !session.waitForPlain("Press Enter to open the board", 20*time.Second) {
-		t.Fatalf("doctor acknowledgement prompt missing\npty:\n%s", session.text())
-	}
+	session.mustWaitForPlain("Press Enter to open the board", 20*time.Second, "doctor acknowledgement prompt missing")
 	session.send("\n")
-	if !session.waitFor("Task Board", 8*time.Second) {
-		t.Fatalf("board did not render\npty:\n%s", session.text())
-	}
-	if !session.waitFor("Interface and prompt language", 10*time.Second) {
-		t.Fatalf("interface options did not open\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
+	session.mustWaitFor("Interface and prompt language", 10*time.Second, "interface options did not open")
 	configPath := configPathFromEnv(t, env)
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(configPath)), "doctor did not create config")
 	session.send("\r")
-	if !session.waitFor("Review and models", 4*time.Second) {
-		t.Fatalf("interface did not return to options root\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("Review and models", 4*time.Second, "interface did not return to options root")
 	session.send("q")
 	time.Sleep(300 * time.Millisecond)
 	session.send("q")
 	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
-	stored, err := os.ReadFile(configPath)
-	testassert.NoErr(t, err)
-	var cfg config.Config
-	testassert.NoErr(t, json.Unmarshal(stored, &cfg))
+	cfg := testkit.ReadJSON[config.Config](t, configPath)
 	testassert.Eq(t, cfg.TUI, config.DefaultTUI(), "opening interface changed defaults: %+v", cfg.TUI)
 }
 
@@ -350,18 +367,10 @@ func TestBoardOpensOptionsPanelOnPTY(t *testing.T) {
 	_, env := boardEnv(t)
 	writeCompleteConfig(t, env)
 	session := startPTY(t, bin, env)
-	if !session.waitFor("Task Board", 8*time.Second) {
-		t.Fatalf("board did not render\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
 	session.send("o")
-	if !session.waitFor("Review and models", 10*time.Second) {
-		t.Fatalf("options panel did not open\npty:\n%s", session.text())
-	}
-	// A gap is required between Esc and the following key, otherwise the terminal parses them as alt+<key>.
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("q")
-	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
+	session.mustWaitFor("Review and models", 10*time.Second, "options panel did not open")
+	session.quit(1)
 }
 
 func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
@@ -375,13 +384,9 @@ func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
 	configPath := configPathFromEnv(t, env)
 	overlay := filepath.Join(project, config.OverlayFilename)
 	session := startPTYAt(t, project, bin, env)
-	if !session.waitFor("Task Board", 8*time.Second) {
-		t.Fatalf("board did not render\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
 	session.send("o")
-	if !session.waitFor("Review and models", 10*time.Second) {
-		t.Fatalf("options panel did not open\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("Review and models", 10*time.Second, "options panel did not open")
 	plain := session.text()
 	testassert.False(t, !strings.Contains(plain, "Global") || !strings.Contains(plain, "Project"), "global install should show both tabs\npty:\n%s", plain)
 	testassert.False(t, !strings.Contains(plain, "· Tab") || strings.Contains(plain, "Tab [ ]"), "options hint must show only the Tab key\npty:\n%s", plain)
@@ -389,41 +394,20 @@ func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
 	testassert.False(t, !strings.Contains(plain, configPath) && !strings.Contains(plain, filepath.Base(configPath)), "missing base config path\npty:\n%s", plain)
 	testassert.False(t, strings.Contains(plain, overlay) || strings.Contains(plain, config.OverlayFilename), "global tab should hide overlay path\npty:\n%s", plain)
 	session.send("\t")
-	if !session.waitFor("not created yet", 6*time.Second) {
-		t.Fatalf("project tab did not show missing overlay placeholder\npty:\n%s", session.text())
-	}
-	if plain = session.text(); strings.Contains(plain, overlay) || strings.Contains(plain, config.OverlayFilename) {
-		t.Fatalf("missing overlay should not show a path\npty:\n%s", plain)
-	}
+	session.mustWaitFor("not created yet", 6*time.Second, "project tab did not show missing overlay placeholder")
+	plain = session.text()
+	testassert.False(t, strings.Contains(plain, overlay) || strings.Contains(plain, config.OverlayFilename), "missing overlay should not show a path\npty:\n%s", plain)
 	session.send("\r")
-	if !session.waitForPlain("(inherited ", 15*time.Second) {
-		t.Fatalf("project tab did not show inherited marker\npty:\n%s", session.text())
-	}
+	session.mustWaitForPlain("(inherited ", 15*time.Second, "project tab did not show inherited marker")
 	before := session.size()
 	session.resize(24, 48)
 	if session.cmd.Process != nil {
 		_ = session.cmd.Process.Signal(unix.SIGWINCH)
 	}
 	session.send("\x1b[B")
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if strings.Contains(session.textFrom(before), "not created yet") {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if !strings.Contains(session.textFrom(before), "not created yet") {
-		t.Fatalf("narrow resize dropped overlay placeholder\npty:\n%q", session.textFrom(before))
-	}
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("q")
-	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
-	if _, err := os.Stat(overlay); !os.IsNotExist(err) {
-		t.Fatal("browsing and switching tabs created an overlay")
-	}
+	session.mustWaitFrom(before, "not created yet", false, 4*time.Second, "narrow resize dropped overlay placeholder")
+	session.quit(2)
+	assertNotExist(t, overlay, "browsing and switching tabs created an overlay")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(configPath)), "isolated scope config missing")
 }
 
@@ -473,9 +457,7 @@ func TestBoardTrueColorIgnoresSolarizedPaletteOnPTY(t *testing.T) {
 			env = append(env, "COLORTERM=truecolor")
 			writeCompleteConfigTheme(t, env, tc.theme)
 			session := startPTYReply(t, bin, env, tc.osc11)
-			if !session.waitFor("Task Board", 8*time.Second) {
-				t.Fatalf("board did not render\npty:\n%s", session.text())
-			}
+			session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
 			out := session.text()
 			for _, seq := range tc.want {
 				testassert.Contains(t, out, seq, "missing %q\npty:\n%s", seq, out)
@@ -483,8 +465,7 @@ func TestBoardTrueColorIgnoresSolarizedPaletteOnPTY(t *testing.T) {
 			for _, seq := range tc.avoid {
 				testassert.NotContains(t, out, seq, "solarized canvas leaked %q\npty:\n%s", seq, out)
 			}
-			session.send("q")
-			testassert.Nil(t, session.waitExit(8*time.Second), "exit")
+			session.quit(0)
 		})
 	}
 }
@@ -566,7 +547,7 @@ esac
 		"fi\n" +
 		"exec " + strconv.Quote(realGit) + " \"$@\"\n"
 	for name, content := range map[string]string{"gh": gh, "git": git} {
-		testassert.NoErr(t, os.WriteFile(filepath.Join(fakeBin, name), []byte(content), 0o755))
+		testkit.WriteExecutable(t, fakeBin, name, content)
 	}
 }
 
@@ -580,28 +561,17 @@ func TestIssuesOverlayOnPTY(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "gh.log")
 	env = append(env, "KANDER_GH_LOG="+logPath)
 	session := startPTY(t, bin, env)
-	if !session.waitFor("Task Board", 8*time.Second) {
-		t.Fatalf("board did not render\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
 	session.send("g")
-	if !session.waitFor("GitHub Issue", 10*time.Second) {
-		t.Fatalf("issues overlay did not open\npty:\n%s", session.text())
-	}
-	if !session.waitForPlain("PTY issue title", 10*time.Second) {
-		t.Fatalf("issue list did not load\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("GitHub Issue", 10*time.Second, "issues overlay did not open")
+	session.mustWaitForPlain("PTY issue title", 10*time.Second, "issue list did not load")
 	session.send("\r")
 	if !session.waitForPlain("PTY body marker", 10*time.Second) {
 		logged, _ := os.ReadFile(logPath)
 		t.Fatalf("issue detail did not load\ngh:\n%s\npty:\n%s", logged, session.text())
 	}
-	if !session.waitForPlain("PTY comment body", 10*time.Second) {
-		t.Fatalf("issue comments did not load\npty:\n%s", session.text())
-	}
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("q")
-	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
+	session.mustWaitForPlain("PTY comment body", 10*time.Second, "issue comments did not load")
+	session.quit(1)
 }
 
 // Pressing s on an unbound issue opens the takeover confirmation dialog over
@@ -616,40 +586,23 @@ func TestIssueTakeoverDialogOnPTY(t *testing.T) {
 	// `auto` resolvable without starting anything.
 	env = append(env, "TMUX=/tmp/pty-tmux,1,0", "TMUX_PANE=%419")
 	session := startPTY(t, bin, env)
-	if !session.waitFor("Task Board", 8*time.Second) {
-		t.Fatalf("board did not render\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
 	session.send("g")
-	if !session.waitFor("GitHub Issue", 10*time.Second) {
-		t.Fatalf("issues overlay did not open\npty:\n%s", session.text())
-	}
-	if !session.waitForPlain("PTY issue title", 10*time.Second) {
-		t.Fatalf("issue list did not load\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("GitHub Issue", 10*time.Second, "issues overlay did not open")
+	session.mustWaitForPlain("PTY issue title", 10*time.Second, "issue list did not load")
 	session.send("s")
-	if !session.waitForPlain("Take over issue #42", 20*time.Second) {
-		t.Fatalf("takeover dialog did not open\npty:\n%s", session.text())
-	}
-	if !session.waitForPlain("Agent:", 10*time.Second) {
-		t.Fatalf("takeover dialog is missing the resolved settings\npty:\n%s", session.text())
-	}
+	session.mustWaitForPlain("Take over issue #42", 20*time.Second, "takeover dialog did not open")
+	session.mustWaitForPlain("Agent:", 10*time.Second, "takeover dialog is missing the resolved settings")
 	// Cancel the dialog, close the overlay and quit; a single Esc at a time keeps
 	// the terminal from reading two rapid escapes as one Alt+Esc sequence.
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
-	if !session.waitForPlain("GitHub Issues", 5*time.Second) {
-		t.Fatalf("cancelling the dialog must return to the overlay\npty:\n%s", session.text())
-	}
-	if cards, err := os.ReadDir(filepath.Join(root, "backlog")); err != nil || len(cards) != 0 {
-		t.Fatalf("cancelling the dialog touched the board: %v %v", cards, err)
-	}
-	session.send("\x1b")
-	time.Sleep(300 * time.Millisecond)
-	session.send("q")
-	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
-	if cards, err := os.ReadDir(filepath.Join(root, "backlog")); err != nil || len(cards) != 0 {
-		t.Fatalf("the takeover dialog created a backlog card: %v %v", cards, err)
-	}
+	session.mustWaitForPlain("GitHub Issues", 5*time.Second, "cancelling the dialog must return to the overlay")
+	cards, err := os.ReadDir(filepath.Join(root, "backlog"))
+	testassert.False(t, err != nil || len(cards) != 0, "cancelling the dialog touched the board: %v %v", cards, err)
+	session.quit(1)
+	cards, err = os.ReadDir(filepath.Join(root, "backlog"))
+	testassert.False(t, err != nil || len(cards) != 0, "the takeover dialog created a backlog card: %v %v", cards, err)
 	tasks, err := session.service.List(t.Context(), "backlog")
 	testassert.False(t, err != nil || len(tasks.Tasks) != 0, "cancelled takeover changed the service board: %+v %v", tasks, err)
 }
@@ -669,30 +622,14 @@ func TestAutoThemeFollowsRuntimeBackgroundOnPTY(t *testing.T) {
 	// The startup palette depends on the terminal's own fallback, so each
 	// phase is checked only in bytes written after that phase began.
 	session := startPTYReply(t, bin, env, "\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
-	waitAfter := func(offset int, needle, what string) {
-		t.Helper()
-		deadline := time.Now().Add(6 * time.Second)
-		for time.Now().Before(deadline) {
-			if strings.Contains(session.textFrom(offset), needle) {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Fatalf("%s missing\npty:\n%s", what, session.textFrom(offset))
-	}
-	if !session.waitFor("Task Board", 8*time.Second) {
-		t.Fatalf("board did not render\npty:\n%s", session.text())
-	}
-	waitAfter(session.size(), lightCanvas, "light canvas")
+	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
+	session.mustWaitFrom(session.size(), lightCanvas, false, 6*time.Second, "light canvas missing")
 	session.setOSC11("\x1b]11;rgb:0000/0000/0000\x1b\\")
-	waitAfter(session.size(), darkCanvas, "dark canvas")
+	session.mustWaitFrom(session.size(), darkCanvas, false, 6*time.Second, "dark canvas missing")
 	session.setOSC11("\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
-	waitAfter(session.size(), lightCanvas, "light canvas after the second flip")
-	if session.countOSC11() < 3 {
-		t.Fatalf("auto theme must keep probing, saw %d queries", session.countOSC11())
-	}
-	session.send("q")
-	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
+	session.mustWaitFrom(session.size(), lightCanvas, false, 6*time.Second, "light canvas after the second flip missing")
+	testassert.False(t, session.countOSC11() < 3, "auto theme must keep probing, saw %d queries", session.countOSC11())
+	session.quit(0)
 }
 
 // A named theme never probes: the only query on the wire is the one Lip Gloss
@@ -703,19 +640,12 @@ func TestNamedThemeSkipsBackgroundProbeOnPTY(t *testing.T) {
 	env = append(env, "COLORTERM=truecolor")
 	writeCompleteConfigTheme(t, env, "dark")
 	session := startPTYReply(t, bin, env, "\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
-	if !session.waitFor("38;2;230;232;235;48;2;22;24;29", 8*time.Second) {
-		t.Fatalf("dark canvas missing\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("38;2;230;232;235;48;2;22;24;29", 8*time.Second, "dark canvas missing")
 	queries := session.countOSC11()
 	time.Sleep(2500 * time.Millisecond)
-	if n := session.countOSC11(); n != queries {
-		t.Fatalf("named theme must not probe at runtime, queries %d -> %d", queries, n)
-	}
-	if strings.Contains(session.text(), "48;2;250;250;250") {
-		t.Fatalf("named theme followed the terminal background\npty:\n%s", session.text())
-	}
-	session.send("q")
-	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
+	testassert.Eq(t, session.countOSC11(), queries, "named theme must not probe at runtime")
+	testassert.NotContains(t, session.text(), "48;2;250;250;250", "named theme followed the terminal background")
+	session.quit(0)
 }
 
 // When the terminal stops answering, the board keeps the last valid theme and
@@ -726,25 +656,16 @@ func TestAutoThemeKeepsThemeWhenProbeUnansweredOnPTY(t *testing.T) {
 	env = append(env, "COLORTERM=truecolor")
 	writeCompleteConfigTheme(t, env, "auto")
 	session := startPTYReply(t, bin, env, "\x1b]11;rgb:0000/0000/0000\x1b\\")
-	if !session.waitFor("38;2;230;232;235;48;2;22;24;29", 8*time.Second) {
-		t.Fatalf("dark canvas missing\npty:\n%s", session.text())
-	}
+	session.mustWaitFor("38;2;230;232;235;48;2;22;24;29", 8*time.Second, "dark canvas missing")
 	session.setOSC11("")
 	session.send("?")
-	if !session.waitForPlain("quit", 5*time.Second) {
-		t.Fatalf("help overlay did not open while queries timed out\npty:\n%s", session.text())
-	}
+	session.mustWaitForPlain("quit", 5*time.Second, "help overlay did not open while queries timed out")
 	session.send("\x1b")
 	time.Sleep(1200 * time.Millisecond)
-	if strings.Contains(session.text(), "38;2;22;24;29;48;2;250;250;250") {
-		t.Fatalf("unanswered probes must keep the last theme\npty:\n%s", session.text())
-	}
+	testassert.NotContains(t, session.text(), "38;2;22;24;29;48;2;250;250;250", "unanswered probes must keep the last theme")
 	session.setOSC11("\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
-	if !session.waitFor("38;2;22;24;29;48;2;250;250;250", 5*time.Second) {
-		t.Fatalf("a terminal answering again must reapply its background\npty:\n%s", session.text())
-	}
-	session.send("q")
-	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
+	session.mustWaitFor("38;2;22;24;29;48;2;250;250;250", 5*time.Second, "a terminal answering again must reapply its background")
+	session.quit(0)
 }
 
 // PTY fixtures may prepare legacy storage as migration input. The subprocess
@@ -764,24 +685,22 @@ func bindPTYService(t *testing.T, dir string, env []string) *client.Project {
 	testassert.NoErr(t, err)
 	service := connection.Project(info.ID)
 	path := configPathFromEnv(t, env)
-	data, err := os.ReadFile(path)
-	if err == nil {
-		var raw map[string]any
-		testassert.NoErr(t, json.Unmarshal(data, &raw))
-		raw["server"] = map[string]string{"url": url}
-		raw["project"] = map[string]string{"name": "tui-fixture"}
-		encoded, err := json.Marshal(raw)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.WriteFile(path, encoded, 0600))
+	if _, err := os.Stat(path); err == nil {
+		editJSONFile(t, path, func(raw map[string]any) {
+			raw["server"] = map[string]string{"url": url}
+			raw["project"] = map[string]string{"name": "tui-fixture"}
+		})
 		return service
+	} else {
+		testassert.True(t, os.IsNotExist(err), err)
 	}
-	testassert.True(t, os.IsNotExist(err), err)
 	if dir == "" {
 		dir, err = os.Getwd()
 		testassert.NoErr(t, err)
 	}
-	encoded, err := json.Marshal(map[string]any{"server": map[string]string{"url": url}, "project": map[string]string{"name": "tui-fixture"}})
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, config.OverlayFilename), encoded, 0600))
+	testkit.WriteConfig(t, filepath.Join(dir, config.OverlayFilename), map[string]any{
+		"server":  map[string]string{"url": url},
+		"project": map[string]string{"name": "tui-fixture"},
+	})
 	return service
 }
