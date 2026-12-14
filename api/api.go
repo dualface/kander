@@ -76,6 +76,9 @@ const (
 	CodeClaimRequired            = "claim_required"
 	CodeRosterObservationExpired = "roster_observation_expired"
 	CodeRosterIncomplete         = "roster_incomplete"
+	// CodeQuotaExceeded means a staged roster upload exceeded the part count,
+	// project directory count, or project byte quota.
+	CodeQuotaExceeded            = "quota_exceeded"
 	CodeEvidenceIncomplete       = "evidence_incomplete"
 	CodeProtocolIncompatible     = "protocol_incompatible"
 	CodeIdempotencyMismatch      = "idempotency_mismatch"

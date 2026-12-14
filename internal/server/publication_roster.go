@@ -28,10 +28,6 @@ func (s *Server) publicationRosterRoute(mux *routeTable, base string) {
 		if peer < 8 {
 			return outcome{err: apiError(api.CodeProtocolIncompatible, "publication roster parts require protocol 8")}
 		}
-		if err := p.lockBoard(); err != nil {
-			return outcome{err: err}
-		}
-		defer p.unlockBoard()
 		err := p.storePublicationPart(r.PathValue("publication"), holderOf(r).clientID, part)
 		return result(http.StatusOK, struct{}{}, err)
 	})
@@ -42,10 +38,17 @@ func (p *project) storePublicationPart(id, client string, part api.PublicationRo
 	if err != nil {
 		return err
 	}
+	if err := checkRosterPartCount(part.Count); err != nil {
+		return err
+	}
 	sizeOK := rosterAllows(rosterassembly.PartSize{Members: uint64(min(len(part.Members), api.RosterPartLimit+1))})
 	if !rosterAllows(rosterassembly.PublicationPage{Size: sizeOK, InRange: part.Index < part.Count, Last: part.Index+1 == part.Count, Full: len(part.Members) == api.RosterPartLimit}) {
 		return apiError(api.CodeInvalidRequest, "invalid publication roster part")
 	}
+	if err := p.lockBoard(); err != nil {
+		return err
+	}
+	defer p.unlockBoard()
 	path := rosterPartName(dir, part.Index)
 	var old api.PublicationRosterPart
 	found, err := readJSON(p.root, servicePath(path), &old)
@@ -64,6 +67,13 @@ func (p *project) storePublicationPart(id, client string, part api.PublicationRo
 			return apiError(api.CodeInvalidRequest, "invalid publication member version")
 		}
 		ids = append(ids, m.TaskID)
+	}
+	partBytes, err := stagedJSONSize(part)
+	if err != nil {
+		return err
+	}
+	if err := p.checkRosterProjectQuota(dir, part.Count, partBytes, 0); err != nil {
+		return err
 	}
 	return p.boardTransaction(board.LockScope{Tasks: ids, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
 		for _, m := range part.Members {

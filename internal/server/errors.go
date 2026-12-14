@@ -44,6 +44,7 @@ var codeStatus = map[string]int{
 	api.CodeClaimRequired:            http.StatusConflict,
 	api.CodeRosterObservationExpired: http.StatusConflict,
 	api.CodeRosterIncomplete:         http.StatusConflict,
+	api.CodeQuotaExceeded:            http.StatusRequestEntityTooLarge,
 	api.CodeEvidenceIncomplete:       http.StatusUnprocessableEntity,
 	api.CodeProtocolIncompatible:     http.StatusPreconditionFailed,
 	api.CodeIdempotencyMismatch:      http.StatusUnprocessableEntity,

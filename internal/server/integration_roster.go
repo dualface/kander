@@ -20,7 +20,7 @@ type integrationRosterHead struct {
 }
 
 func rosterAllows(event rosterassembly.Event) bool {
-	_, ok := rosterassembly.Step(rosterassembly.State{}, event, rosterassembly.Params{MaxCount: api.RosterPartLimit + 1})
+	_, ok := rosterStepFunc(rosterassembly.State{}, event, rosterassembly.Params{MaxCount: api.RosterPartLimit + 1})
 	return ok
 }
 
@@ -50,6 +50,9 @@ func (p *project) storeIntegrationPart(target, digest string, part api.Integrati
 	if err != nil {
 		return err
 	}
+	if err := checkRosterPartCount(part.Count); err != nil {
+		return err
+	}
 	size := rosterassembly.PartSize{Members: uint64(min(len(part.Members), api.RosterPartLimit+1)),
 		Edges: uint64(min(len(part.Edges), api.RosterPartLimit+1))}
 	if !rosterAllows(size) || part.Index >= part.Count || !api.ValidIdentity(part.ExecutionID) || !api.ValidIdentity(part.ActorExecutionID) {
@@ -68,7 +71,7 @@ func (p *project) storeIntegrationPart(target, digest string, part api.Integrati
 	}
 	name := filepath.Join(dir, "head.json")
 	var head integrationRosterHead
-	found, err := readJSON(p.root, servicePath(name), &head)
+	found, oldHeadBytes, err := readJSONWithSize(p.root, servicePath(name), &head)
 	if err != nil {
 		return err
 	}
@@ -109,6 +112,17 @@ func (p *project) storeIntegrationPart(target, digest string, part api.Integrati
 	}
 	head.Next++
 	head.LastMember = last
+	partBytes, err := stagedJSONSize(part)
+	if err != nil {
+		return err
+	}
+	headBytes, err := stagedJSONSize(head)
+	if err != nil {
+		return err
+	}
+	if err := p.checkRosterProjectQuota(dir, part.Count, partBytes+headBytes, oldHeadBytes); err != nil {
+		return err
+	}
 	return p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
 		if err := stageJSON(tx, file, part); err != nil {
 			return err
