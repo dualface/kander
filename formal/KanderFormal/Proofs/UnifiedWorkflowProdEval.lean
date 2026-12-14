@@ -219,7 +219,10 @@ def specReplay (s : MultiState) (q : SpecEdit) : Option MemberSlot := do
 holder checks closing and the outcome of import failure settlement
 after queuing. A durable publication intent is not a lock state. -/
 def routeReady (p : ProdState) : Bool :=
-  p.controlFiles.control.startupLease.serving && p.controlFiles.projectOpen
+  let server := p.controlFiles.control.startupLease
+  -- ServerLoadStep preserves serving during shutdown. Close clears
+  -- the HTTP ready flag as it sets closing.
+  server.serving && !server.closing && p.controlFiles.projectOpen
 
 def boardLockReady (p : ProdState) : Bool :=
   !p.controlFiles.control.startupLease.closing && !p.controlFiles.importBroken
@@ -227,8 +230,12 @@ def boardLockReady (p : ProdState) : Bool :=
 /-- The online importer owns the mutex through publication AND lease
 settlement. markImportBroken models failure settlement and unlock.
 An already queued request observes shutdown only when the mutex is free. -/
-def boardWaiting (p : ProdState) : Bool :=
-  routeReady p && p.controlFiles.control.importLeasePause && !p.controlFiles.importBroken
+def boardHeld (p : ProdState) : Bool :=
+  p.controlFiles.control.importLeasePause && !p.controlFiles.importBroken
+
+/-- Only an admitted request can join the queue. A continuation has
+already passed the HTTP gate and observes boardHeld directly. -/
+def boardWaiting (p : ProdState) : Bool := routeReady p && boardHeld p
 
 def httpReady (p : ProdState) : Bool := routeReady p && !boardWaiting p && boardLockReady p
 

@@ -114,7 +114,7 @@ private theorem refuses (s : SpecHTTP.Service) (no : httpReady s.prod = false)
 
 theorem closing_and_import :
     Replies saved ∧ routeReady saved.prod = true ∧ boardLockReady saved.prod = true ∧
-    ProdStep cfg saved.prod stopping.prod ∧ routeReady stopping.prod = true ∧
+    ProdStep cfg saved.prod stopping.prod ∧ routeReady stopping.prod = false ∧
     boardLockReady stopping.prod = false ∧ Refuses stopping ∧
     ProdStep cfg saved.prod importing.prod ∧ routeReady importing.prod = true ∧
     boardWaiting importing.prod = true ∧ SpecHTTP.evalSpec cfg importing edit = (importing,.waiting edit) := by

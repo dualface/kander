@@ -7,17 +7,23 @@ open KanderFormal UnifiedWorkflow MultiTakeoverModel WorkflowProgress
 
 noncomputable def SpecHTTP.resume (cfg : UnifiedConfig) (s : SpecHTTP.Service) :
     SpecHTTP.Response → Option (SpecHTTP.Service × SpecHTTP.Response)
-  | .waiting q => some (SpecHTTP.evalSpec cfg s q)
+  | .waiting q =>
+    if boardHeld s.prod then some (s,.waiting q)
+    else some (SpecHTTP.evalSpec cfg s q)
   | _ => none
 
 noncomputable def resumeWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteOutcome → Option ProdWriteOutcome
-  | .waiting request _ => some (evalProdWrite cfg p request)
+  | .waiting request _ =>
+    if boardHeld p then some (.waiting request p)
+    else some (evalProdWrite cfg p request)
   | _ => none
 
 noncomputable def resumeNote (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteOutcome → Option (ProdWriteOutcome × Option NoteResponse)
-  | .waiting (.core (.note n)) _ => some (evalNote cfg p n)
+  | .waiting (.core (.note n)) _ =>
+    if boardHeld p then some (.waiting (.core (.note n)) p,none)
+    else some (evalNote cfg p n)
   | _ => none
 
 namespace HTTPAdmission
@@ -50,13 +56,16 @@ theorem waiting_preserves_request {c : UnifiedConfig} {p t : ProdState} {req pen
 
 theorem same_document (c : UnifiedConfig) (s t : SpecHTTP.Service) (q : SpecEdit)
     (held : boardWaiting s.prod = true) :
-    SpecHTTP.resume c t (SpecHTTP.evalSpec c s q).2 = some (SpecHTTP.evalSpec c t q) := by
+    SpecHTTP.resume c t (SpecHTTP.evalSpec c s q).2 =
+      if boardHeld t.prod then some (t,.waiting q) else some (SpecHTTP.evalSpec c t q) := by
   rw [(waiting_blocks_lookup c s q CoreExamples.firstInput held).1]
   rfl
 
 theorem same_notification (c : UnifiedConfig) (s t : SpecHTTP.Service) (n : NoteInput)
     (held : boardWaiting s.prod = true) :
-    resumeNote c t.prod (evalNote c s.prod n).1 = some (evalNote c t.prod n) := by
+    resumeNote c t.prod (evalNote c s.prod n).1 =
+      if boardHeld t.prod then some (.waiting (.core (.note n)) t.prod,none)
+      else some (evalNote c t.prod n) := by
   rw [(waiting_blocks_lookup c s edit n held).2.2]
   rfl
 
@@ -177,9 +186,63 @@ theorem shutdown_while_waiting :
       ⟨(fun h => by cases h),(fun _ h => by cases h)⟩ (.unchanged rfl rfl)
   exact ⟨close,rfl,unlock_step closing rfl rfl,rfl⟩
 
+theorem closing_stops_arrivals (c : UnifiedConfig) (s : SpecHTTP.Service) (q : SpecEdit) (n : NoteInput)
+    (stop : s.prod.controlFiles.control.startupLease.closing = true) :
+    SpecHTTP.evalSpec c s q = (s,.error .unavailable) ∧
+    SpecHTTP.Failure.unavailable.status = some 503 ∧
+    evalSpec c s.prod q = (.rejected .notReady s.prod,none) ∧
+    evalNote c s.prod n = (.rejected .notReady s.prod,none) :=
+  unavailable c s (lock_blocks _ (.inl stop)) (by simp [boardWaiting,routeReady,stop]) q n
+
+theorem dispatch_on_close (c : UnifiedConfig) (s t : ProdState)
+    (queued : boardWaiting s = true)
+    (stop : t.controlFiles.control.startupLease.closing = true)
+    (next : UnifiedState) (renew : Option Nat) (entry : ProdWriteEntry)
+    (handler : entry = .putTaskDocument ∨ entry = .postTaskRequests ∨ entry = .postTaskRequestAnswer) :
+    let r := ProdWriteRequest.routeDispatch entry renew next
+    evalProdWrite c t r = .rejected .notReady t ∧
+    resumeWrite c t (evalProdWrite c s r) =
+      some (if boardHeld t then .waiting r t else .rejected .notReady t) := by
+  intro r
+  have fresh : evalProdWrite c t r = .rejected .notReady t := by
+    have no := lock_blocks t (.inl stop)
+    have done : boardWaiting t = false := by simp [boardWaiting,routeReady,stop]
+    unfold r
+    rcases handler with rfl | rfl | rfl <;> simp [evalProdWrite,no,done]
+  refine ⟨fresh,?_⟩
+  have start : evalProdWrite c s r = .waiting r s := waiting_blocks_dispatch c s queued next renew entry handler
+  rw [start]
+  simp only [resumeWrite, fresh]
+  split <;> rfl
+
+/-- Compare a new arrival and a previously admitted request with exactly
+the same key and body while the importer still holds the mutex. -/
+theorem shutdown_distinguishes_arrivals :
+    Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) (project saved.prod) ∧
+    Path (ProdStep cfg) saved.prod closing.prod ∧
+    closing.prod.controlFiles.control.startupLease.serving = true ∧
+    routeReady closing.prod = false ∧ boardHeld closing.prod = true ∧
+    Refuses closing ∧
+    SpecHTTP.resume cfg closing queued.2 = some (closing,.waiting edit) ∧
+    SpecHTTP.resume cfg closing negative.2 = some (closing,.waiting stale) ∧
+    resumeNote cfg closing.prod posted.1 = some (.waiting (.core (.note CoreExamples.firstInput)) closing.prod,none) ∧
+    resumeWrite cfg closing.prod posted.1 = some (.waiting (.core (.note CoreExamples.firstInput)) closing.prod) ∧
+    resumeWrite cfg closing.prod (evalSpec cfg importing.prod edit).1 =
+      some (.waiting (.core (.editSpec edit)) closing.prod) ∧
+    ProdStep cfg closing.prod (unlock closing).prod ∧
+    SpecHTTP.resume cfg (unlock closing) queued.2 = some (unlock closing,.error .unavailable) ∧
+    SpecHTTP.resume cfg (unlock closing) negative.2 = some (unlock closing,.error .unavailable) ∧
+    resumeNote cfg (unlock closing).prod posted.1 = some (.rejected .notReady (unlock closing).prod,none) ∧
+    SpecHTTP.resume cfg (unlock closing) (SpecHTTP.evalSpec cfg closing edit).2 = none := by
+  obtain ⟨_,_,enter,_,_,_,run,_,_,_⟩ := requests_queued
+  obtain ⟨stop,held,release,refused⟩ := shutdown_while_waiting
+  exact ⟨written.1,.cons enter (run.append (.cons stop (.nil _))),rfl,rfl,rfl,
+    ⟨rfl,rfl,rfl,rfl⟩,held,rfl,rfl,rfl,rfl,release,refused,rfl,rfl,rfl⟩
+
 def waitAudited : List Lean.Name := [``waiting_blocks_lookup,``waiting_blocks_dispatch,
   ``waiting_preserves_request,``same_document,``same_notification,``requests_queued,
-  ``successful_import_resumes,``new_document_waits,``failed_import_resumes,``shutdown_while_waiting]
+  ``successful_import_resumes,``new_document_waits,``failed_import_resumes,``shutdown_while_waiting,
+  ``closing_stops_arrivals,``dispatch_on_close,``shutdown_distinguishes_arrivals]
 
 end HTTPAdmission
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

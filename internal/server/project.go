@@ -303,6 +303,9 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string,
 }
 
 func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h holder) outcome {
+	if observe := p.server.beforeDocumentLock; observe != nil {
+		observe(p)
+	}
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}

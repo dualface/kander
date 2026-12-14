@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -540,24 +539,32 @@ func TestImportSourceLocation(t *testing.T) {
 // outcome of settlement in that same HTTP exchange. Disable client retries
 // so a premature 503 cannot be hidden by a second request.
 func TestDocumentReplayDuringOnlineImport(t *testing.T) {
-	for _, broken := range []bool{false, true} {
-		t.Run("broken="+strconv.FormatBool(broken), func(t *testing.T) {
+	for _, mode := range []string{"success", "broken", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
-			authorized := make(chan struct{}, 1)
-			authorize := func(_ context.Context, r Request) error {
-				if r.Method == http.MethodPut {
-					authorized <- struct{}{}
-				}
-				return nil
-			}
-			s, err := Open(Options{
-				DataDir: t.TempDir(), Logger: quietIndexLogger(),
-				Hooks: Hooks{Authorize: authorize},
-			})
+			broken := mode == "broken"
+			closing := mode == "shutdown"
+			s, err := Open(Options{DataDir: t.TempDir(), Logger: quietIndexLogger()})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer s.Close()
+			// Probe the actual project mutex on the PUT path. The importer
+			// cannot release it until the test observes this failed acquisition.
+			contended := make(chan struct{}, 1)
+			probe := make(chan struct{})
+			s.beforeDocumentLock = func(p *project) {
+				select {
+				case <-probe:
+				default:
+					return
+				}
+				if p.mu.TryLock() {
+					p.mu.Unlock()
+					return
+				}
+				contended <- struct{}{}
+			}
 			h := httptest.NewServer(s.Handler())
 			defer h.Close()
 			c, err := client.New(h.URL, "host-a")
@@ -584,7 +591,6 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, authorized, "original PUT")
 
 			source := v1Board(t)
 			paused, release := pauseImport(t, s, "backup-renamed")
@@ -607,6 +613,7 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 				imported <- err
 			}()
 			waitFor(t, paused, "publication with durable intent")
+			close(probe)
 
 			type reply struct {
 				task api.Task
@@ -617,7 +624,15 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 				result, err := put()
 				done <- reply{result, err}
 			}()
-			waitFor(t, authorized, "retry during publication")
+			waitFor(t, contended, "PUT contending for the import lock")
+			if closing {
+				go func() { _ = s.Close() }()
+				waitFor(t, s.shutdown.Done(), "shutdown while import holds the lock")
+				// A later arrival is refused before reaching the same mutex.
+				late := make(chan error, 1)
+				go func() { _, err := put(); late <- err }()
+				requireImportUnavailable(t, waitFor(t, late, "new PUT during shutdown"))
+			}
 			if broken {
 				// Prevent in-process recovery from completing the failed publication.
 				if err := os.WriteFile(filepath.Join(project.root, "board.import", "tampered.md"), []byte("x\n"), 0o600); err != nil {
@@ -636,14 +651,19 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			}
 
 			got := waitFor(t, done, "queued PUT")
-			if broken {
-				var failure *api.Error
-				if !errors.As(got.err, &failure) || failure.Code != api.CodeNotReady || failure.Status != http.StatusServiceUnavailable {
-					t.Fatalf("want 503 not_ready, got %v", got.err)
-				}
+			if broken || closing {
+				requireImportUnavailable(t, got.err)
 			} else if got.err != nil || got.task.Revision != first.Revision || got.task.Text != first.Text {
 				t.Fatalf("want original revision %d, got %d, err=%v", first.Revision, got.task.Revision, got.err)
 			}
 		})
+	}
+}
+
+func requireImportUnavailable(t *testing.T, err error) {
+	t.Helper()
+	var failure *api.Error
+	if !errors.As(err, &failure) || failure.Code != api.CodeNotReady || failure.Status != http.StatusServiceUnavailable {
+		t.Fatalf("want 503 not_ready, got %v", err)
 	}
 }
