@@ -98,7 +98,7 @@ Fix
 Incremental re-review
 ```
 
-This matters because reviewers can also be wrong. Of 3,328 finding dispositions in production, 206 (6.2%) were rejections after verification. Kander treats review as an auditable engineering process rather than an oracle call.
+This matters because reviewers can also be wrong. Of 3,328 finding dispositions in the October 2026 study, 206 (6.2%) were rejections after verification. Kander treats review as an auditable engineering process rather than an oracle call.
 
 ## Controlled parallelism instead of agent count
 

@@ -32,7 +32,7 @@ Security 审核的目标与 PMQA 不同: 追踪不可信输入如何跨越信任
 
 真正要看的是最终合并的改动正确的概率. 一个单独实现能力稍弱的模型, 只要能抓到不同的错误, 当审核员仍然有价值. 反过来, 一个很快的实现模型不一定是好的最终审核员.
 
-## 配置示例: 当前生产配置 (2026 年 10 月)
+## 配置示例: 2026 年 10 月的生产配置
 
 这是 Kander 作者截至 2026-10-07 在 QuickTUI、Kander 自身和其他项目上使用的配置:
 
@@ -114,7 +114,7 @@ large 卡 -> Claude Code (Opus) -> Cursor Grok-4.7 PMQA  -> 触发时 Devin SWE-
 
 10 月的 249 张卡中, Claude Code 执行了 229 张. 2026-10-05 之前, PMQA 主要在 Grok CLI 上运行; 从 2026-10-06 起, 大部分 PMQA 改由 Cursor 运行, 与上面按规模拆分的路由一致.
 
-本页原来的 2026 年 9 月示例 (`large` 用 SWE-2, `small` 用 DeepSeek-V4.1-Flash, PMQA 用 Grok-4.6) 已被这份配置取代. 各 Agent 的总数见 [Kander 实战数据](production-stats-cn.md).
+本页原来的 2026 年 9 月示例 (`large` 用 SWE-2, `small` 用 DeepSeek-V4.1-Flash, PMQA 用 Grok-4.6) 已被这份配置取代. 各 Agent 的用量见 [10 月的分工统计](production-stats-cn.md#按-agent)，各项目完成量见 [12 月的 v2 看板快照](production-stats-cn.md)。
 
 ## 卡片审核与规划
 

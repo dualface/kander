@@ -1,13 +1,19 @@
 # 1 人 + 6 个 Agent, 90 天, 2,477 个任务
 
-作者: [dualface](https://github.com/dualface) · 2026-10-07 · 2026-10-29 更新数据
+作者: [dualface](https://github.com/dualface) · 2026-10-07 · 2026-12-14 补充 v2 看板数据
 
 2026 年 8 月 1 日到 10 月 29 日, 我一个人带着 6 个编码 Agent, 在 5 个项目里完成了 2,477 张任务卡.
 平均每天约 28 张, 一张卡从开工到完成中位 57 分钟.
 
 靠的不是某个最强的模型, 而是一套规则: 谁来写, 谁来审, 出了问题怎么拦下来. 这套规则就是 [Kander](https://github.com/dualface/kander).
 
-## 数字
+## 2026 年 12 月的 v2 看板
+
+12 月 14 日上午，一台 Kander v2 服务端登记了 9 个项目，7 个有任务卡。4,377 张卡中，已完成 **4,222 张（96.5%）**。近 30 天完成 1,387 张，其中近 7 天完成 262 张。QuickTUI 和 Kander 两个项目分别贡献了这 7 天里的 161 张和 51 张。
+
+这次统计覆盖的项目和下文的 5 个项目有重叠，两组完成量不能相加。下文的分工、耗时和审核数据都来自原来的 90 天记录。[查看 v2 项目明细](production-stats-cn.md)
+
+## 2026 年 8 月至 10 月的五项目数据
 
 | 项目 | 天数 | 完成任务卡 | 独立审核 | 发现问题的审核批次 |
 | --- | ---: | ---: | ---: | ---: |
@@ -86,9 +92,10 @@
 ## 试试看
 
 ```bash
-# 从 https://github.com/dualface/kander/releases 下载后
+# 从 https://github.com/dualface/kander/releases 下载 v2 后
 kander install
-cd your-project && kander init
+cd your-project
+kander init --project your-project
 ```
 
 入门: [如何高效推进任务](how-to-advance-tasks-efficiently-cn.md).

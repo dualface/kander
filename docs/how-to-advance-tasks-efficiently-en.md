@@ -12,9 +12,8 @@ Author: [dualface](https://github.com/dualface)
 
 ## How to Install
 
-1. Download a Kander 1.x release from <https://github.com/dualface/kander> for the local-board setup below. For Kander v2, see [Installation](install-and-permissions.md#installation) and the [distributed server guide](distributed-server.md).
-2. Run `kander install`.
-3. Run `kander init` in your project to create the `./kanban/` directory structure.
+1. Download [Kander v2](https://github.com/dualface/kander/releases) and run `kander install` to configure the server.
+2. In your Git checkout, replace `my-project` with your project name and run `kander init --project my-project`. Commit the rule references listed by the command. See [Installation](install-and-permissions.md#installation).
 
 ## Where Do Task Cards Come From?
 
@@ -25,7 +24,7 @@ Author: [dualface](https://github.com/dualface)
 ## What's in a Task Card?
 
 - Depending on task complexity, a task card consists of one or more Markdown files.
-- All task cards are stored under the project's `./kanban/` directory.
+- The Kander server stores the project’s task cards.
 - The Markdown contains everything needed to complete the task:
   - Task description
   - Task checklist

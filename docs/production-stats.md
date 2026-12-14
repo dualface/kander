@@ -164,4 +164,4 @@ A send-back is a review round that found at least one must-fix issue in the card
 - **Card counts measure throughput, not value or difficulty.** Task sizes differ by project; do not compare projects directly.
 - **The model tables are not a leaderboard.** Card size, project, role, and period differ between rows, and the model routing changed during the 90 days.
 
-For the earlier analysis, see [Kander in Production](KANDER_PRODUCTION_RETROSPECTIVE.md) (data through 2026-09-18).
+See [Kander in Production](KANDER_PRODUCTION_RETROSPECTIVE.md) for examples of review, integration, and recovery on QuickTUI.

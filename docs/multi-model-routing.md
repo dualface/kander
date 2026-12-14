@@ -32,7 +32,7 @@ A model's coding performance depends on its agent harness, tools, context manage
 
 The relevant outcome is the probability that the final merged change is correct. A model that is slightly weaker as a standalone implementer can still be valuable as a reviewer when it catches different errors. Conversely, a very fast implementer is not automatically a good final reviewer.
 
-## Example Profile: Current Production (October 2026)
+## Example Profile: Production in October 2026
 
 This is the configuration the Kander author runs as of 2026-10-07 across QuickTUI, Kander itself, and other projects:
 
@@ -114,7 +114,7 @@ Profiles change as models and harnesses change. Review runs recorded from 2026-1
 
 Claude Code executed 229 of the 249 October cards. Through 2026-10-05, PMQA ran mostly on the Grok CLI. From 2026-10-06, Cursor took over most PMQA runs, matching the size-split routing above.
 
-The September 2026 example on this page (SWE-2 for `large`, DeepSeek-V4.1-Flash for `small`, Grok-4.6 for PMQA) has been replaced by this profile. See [Production Stats](production-stats.md) for per-agent totals.
+The September 2026 example on this page (SWE-2 for `large`, DeepSeek-V4.1-Flash for `small`, Grok-4.6 for PMQA) has been replaced by this profile. See the [October agent totals](production-stats.md#by-agent) and the [December v2 project counts](production-stats.md#kander-v2-server-snapshot).
 
 ## Card Review and Planning
 

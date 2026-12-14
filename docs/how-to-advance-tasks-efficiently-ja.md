@@ -12,9 +12,8 @@
 
 ## インストール方法
 
-1. <https://github.com/dualface/kander> から最新版をダウンロード.
-2. `kander install` を実行.
-3. プロジェクト内で `kander init` を実行し, `./kanban/` ディレクトリ構造を作成.
+1. [Kander v2](https://github.com/dualface/kander/releases) をダウンロードし、`kander install` でサーバーを設定します。
+2. Git リポジトリで `my-project` をプロジェクト名に置き換えて `kander init --project my-project` を実行し、案内に従ってルールの参照をコミットします。[導入手順](install-and-permissions.md#installation)
 
 ## タスクカードはどこから来るのか?
 
@@ -25,7 +24,7 @@
 ## タスクカードには何があるのか?
 
 - タスクの複雑さに応じて, タスクカードは 1 つ以上の Markdown ファイルで構成される.
-- すべてのタスクカードはプロジェクトの `./kanban/` ディレクトリに保存される.
+- カードは Kander サーバーに保存されます。
 - Markdown にはタスク完了に必要な情報がすべて含まれる:
   - タスクの説明
   - タスクリスト
@@ -44,6 +43,16 @@
 ## TUI
 
 ![kander TUI ボード: Backlog / Todo / Working / Review / Done の 5 列](images/how-to-advance-tasks/board.png)
+
+## Kander v2 で進捗を確認する
+
+登録済みのリポジトリで `kander list working` を実行すると作業中のカード、`kander list review` でレビュー中のカードを確認できます。`jq` があれば、次のコマンドで列ごとの枚数を集計できます。
+
+```sh
+kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
+```
+
+完了数は `result` が `completed` のカードを数えます。期間を指定する場合は `finished_at` を現地時間に換算して絞り込みます。2026 年 12 月 14 日午前の QuickTUI ボードでは、全 2,990 枚のうち 2,877 枚が完了し、直近 7 日間の完了数は 161 枚でした。[集計方法とデータ](production-stats-ja.md)
 
 ## 実行 Agent の調整
 

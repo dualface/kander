@@ -12,9 +12,8 @@
 
 ## 如何安装
 
-1. 从 <https://github.com/dualface/kander> 下载最新版本.
-2. 执行 `kander install`.
-3. 在项目中执行 `kander init`, 创建 `./kanban/` 目录结构.
+1. 下载 [Kander v2](https://github.com/dualface/kander/releases)，运行 `kander install` 配置服务端。
+2. 在 Git 仓库里运行 `kander init --project my-project`，把 `my-project` 换成项目名。按提示提交规则入口文件。[入门指南](getting-started-cn.md)
 
 ## 任务卡从何而来?
 
@@ -25,7 +24,7 @@
 ## 任务卡里有什么?
 
 - 任务卡根据任务复杂度, 由一个或多个 Markdown 文件构成.
-- 所有任务卡保存在项目的 `./kanban/` 目录下.
+- 任务卡由 Kander 服务端统一保存。
 - Markdown 包含完成任务需要的所有信息:
   - 任务描述
   - 任务清单
@@ -44,6 +43,16 @@
 ## TUI
 
 ![kander TUI 看板: Backlog / Todo / Working / Review / Done 五列](images/how-to-advance-tasks/board.png)
+
+## 用 Kander v2 查看项目进度
+
+在已绑定的项目目录运行 `kander list working` 查看进行中的卡片，运行 `kander list review` 查看审核中的卡片。装有 `jq` 时，可用下面的命令统计每一列的卡数。
+
+```sh
+kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
+```
+
+统计累计完成量时，数一数 `result` 为 `completed` 的卡。统计近期完成量时，再按当地时间筛选 `finished_at`。2026 年 12 月 14 日上午，QuickTUI 的 2,990 张卡里已有 2,877 张完成，其中近 7 天完成 161 张。[数据与口径](production-stats-cn.md)
 
 ## 调整执行任务的 Agent
 
