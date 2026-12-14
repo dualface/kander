@@ -463,14 +463,13 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 	}
 
 	var (
-		head          integrationRosterHead
-		remnants      []rosterFileEntry
-		intPartsSeen  bool
-		intPartsCount uint64
-		intPartsActor string
-		intPartsExec  string
-		pubPartsSeen  bool
-		pubPartsCount uint64
+		head           integrationRosterHead
+		remnants       []rosterFileEntry
+		intPartIndices map[uint64]bool
+		intPartsSeen   bool
+		intPartsCount  uint64
+		intPartsActor  string
+		intPartsExec   string
 	)
 
 	for _, entry := range entries {
@@ -559,18 +558,15 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 							insp.reason = "inconsistent integration roster part " + part.Name
 							return insp
 						}
+						if intPartIndices == nil {
+							intPartIndices = map[uint64]bool{}
+						}
+						intPartIndices[idx] = true
 					} else {
 						var p api.PublicationRosterPart
 						if err := validateStagedPublicationPart(data, cand.segments, idx, &p); err != nil {
 							insp.damaged = true
 							insp.reason = err.Error()
-							return insp
-						}
-						if !pubPartsSeen {
-							pubPartsSeen, pubPartsCount = true, p.Count
-						} else if p.Count != pubPartsCount {
-							insp.damaged = true
-							insp.reason = "inconsistent publication roster part " + part.Name
 							return insp
 						}
 					}
@@ -585,6 +581,20 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 		}
 	}
 	insp.parts = append(insp.parts, remnants...)
+	if allowHead && insp.hasHead {
+		if uint64(len(intPartIndices)) != head.Next {
+			insp.damaged = true
+			insp.reason = "integration roster parts do not match head.json Next"
+			return insp
+		}
+		for i := range head.Next {
+			if !intPartIndices[i] {
+				insp.damaged = true
+				insp.reason = "integration roster missing committed part declared by head.json"
+				return insp
+			}
+		}
+	}
 	if !hasFile {
 		// A structurally valid empty leaf (for example, left after a transient
 		// directory-removal failure once all files were deleted) converges by

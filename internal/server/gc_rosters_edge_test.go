@@ -498,3 +498,107 @@ func TestServerGCRosterKernelAgeAndDamagedNegativeControls(t *testing.T) {
 		}
 	})
 }
+
+// PMQA-009: A publication leaf populated through successful HTTP uploads with
+// differing per-page Count values must still be reclaimed once expired so
+// shared project directory and byte quotas are released.
+func TestServerGCRostersReclaimsMixedCountPublicationUploadAndFreesQuota(t *testing.T) {
+	f := newGCFixture(t)
+	a := f.project("demo")
+	stubCompaction(t, noCompaction)
+	p := gcProject(t, f, "demo")
+	grant := claimQuotaTask(t, a, "mixed-count-pub", "")
+
+	prevDirs := maxRosterProjectDirs
+	maxRosterProjectDirs = 1
+	t.Cleanup(func() { maxRosterProjectDirs = prevDirs })
+
+	digest := rosterDigestHex('c')
+	member := []api.PublicationMember{{TaskID: grant.Task.TaskID, Revision: grant.Task.Revision, Generation: grant.Claim.Generation}}
+	// Both pages are valid per-page HTTP uploads under the same (pub, client, digest) leaf:
+	// index 0 claims Count=1 (last page) and index 1 claims Count=2 (last page).
+	page0 := api.PublicationRosterPart{
+		PublicationRosterBinding: api.PublicationRosterBinding{Digest: digest, Count: 1},
+		Index:                    0,
+		Members:                  member,
+	}
+	page1 := api.PublicationRosterPart{
+		PublicationRosterBinding: api.PublicationRosterBinding{Digest: digest, Count: 2},
+		Index:                    1,
+		Members:                  member,
+	}
+	if status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-mixed-count", "gc-host", page0); status != http.StatusOK {
+		t.Fatalf("upload page0: HTTP %d %+v", status, apiErr)
+	}
+	if status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-mixed-count", "gc-host", page1); status != http.StatusOK {
+		t.Fatalf("upload page1: HTTP %d %+v", status, apiErr)
+	}
+
+	// Project dir quota (1) is now full; a second distinct publication must receive HTTP 413.
+	other := page0
+	other.Digest = rosterDigestHex('d')
+	if status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-after-mixed", "gc-host", other); status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
+		t.Fatalf("expected 413 quota_exceeded while mixed-count leaf occupies quota: HTTP %d %+v", status, apiErr)
+	}
+
+	// Age both staged part files past --older-than and run GC.
+	dir, err := publicationRosterDir("pub-mixed-count", "gc-host", page0.PublicationRosterBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	abs := filepath.Join(p.root, servicePath(dir))
+	old := f.clock.now().UTC().Add(-48 * time.Hour)
+	for _, name := range []string{"0.json", "1.json"} {
+		if err := os.Chtimes(filepath.Join(abs, "parts", name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rep, err := f.gc(api.ServerGCRequest{Project: "demo", DryRun: false, OlderThan: "1h", LogKeep: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gp := rep.Projects[0]
+	if rep.Incomplete() || gp.Rosters.Rosters != 1 || gp.Rosters.Files != 2 || len(gp.Rosters.Kept) != 0 {
+		t.Fatalf("expired mixed-count publication leaf must be reclaimed, not Kept: %+v", gp)
+	}
+	if _, err := os.Stat(abs); !os.IsNotExist(err) {
+		t.Fatalf("mixed-count leaf %s should have been removed: %v", abs, err)
+	}
+
+	// Directory quota is freed: uploading a new publication roster now succeeds with HTTP 200.
+	if status, apiErr := postPublicationRosterHTTP(t, f.s, a.ID(), "pub-after-mixed", "gc-host", other); status != http.StatusOK {
+		t.Fatalf("upload after GC reclaimed mixed-count leaf: HTTP %d %+v", status, apiErr)
+	}
+}
+
+// PMQA-004 residual: When integration head.json declares Next=2 but a committed
+// part in [0, Next) is missing on disk, GC must classify the leaf as damaged
+// (Rosters.Kept, Incomplete=true) instead of deleting it as healthy.
+func TestServerGCRostersMissingCommittedIntegrationPartKept(t *testing.T) {
+	f := newGCFixture(t)
+	f.project("demo")
+	stubCompaction(t, noCompaction)
+	p := gcProject(t, f, "demo")
+	old := f.clock.now().UTC().Add(-48 * time.Hour)
+	const group = "20261214-gc-missingpart-group"
+	tid := api.IntegrationID("refs/heads/v2-missingpart")
+
+	rel, abs, _ := seedIntegrationRoster(t, p.root, tid, rosterDigestHex('e'), group, "host-a", 1, &old, []time.Time{old, old})
+	// Simulate disk corruption: head.json still declares Next=2, but parts/0.json vanished.
+	if err := os.Remove(filepath.Join(abs, "parts", "0.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := f.gc(api.ServerGCRequest{Project: "demo", DryRun: false, OlderThan: "1h", LogKeep: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gp := rep.Projects[0]
+	if !rep.Incomplete() || gp.Rosters.Rosters != 0 || gp.Rosters.Files != 0 || len(gp.Rosters.Kept) != 1 || gp.Rosters.Kept[0].ID != rel {
+		t.Fatalf("expected missing committed part under head.json to enter Kept with zero deletions: %+v", gp)
+	}
+	if !fileExists(filepath.Join(abs, "head.json")) || !fileExists(filepath.Join(abs, "parts", "1.json")) {
+		t.Fatal("damaged integration roster with missing committed part must stay intact on disk")
+	}
+}
