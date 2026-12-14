@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // staleReclaim writes what a reclaim of an old binary left: a new claim on the
@@ -18,10 +20,8 @@ func staleReclaim(t *testing.T, root, id string) {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
 	text, err := NewClaimMetadata(s.Text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = WithTransaction(root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(tx *Transaction) error {
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(tx *Transaction) error {
 		if e := tx.Put(id, "spec.md", text); e != nil {
 			return e
 		}
@@ -29,9 +29,7 @@ func staleReclaim(t *testing.T, root, id string) {
 			return nil
 		}
 		return tx.Relocate(id, "working")
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
 
 func recoverRequest(c CoordinatorCheckpoint, id string) CoordinatorRecover {
@@ -41,9 +39,7 @@ func recoverRequest(c CoordinatorCheckpoint, id string) CoordinatorRecover {
 func recoverMember(t *testing.T, root string, c CoordinatorCheckpoint, id string) CoordinatorCheckpoint {
 	t.Helper()
 	next, err := RecoverCoordinator(context.Background(), root, recoverRequest(c, id), transactionRevision(t, root, id))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return next
 }
 
@@ -64,19 +60,11 @@ func TestReconcileJudgesEachMemberAlone(t *testing.T) {
 	staleReclaim(t, root, ids[0])
 	moveMember(t, root, ids[1], "review")
 	c, err := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, before), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	a, b := c.Members[ids[0]], c.Members[ids[1]]
-	if a.Blocked == nil || !strings.Contains(a.Blocked.Reason, "execution cycle changed without lifecycle handoff") {
-		t.Fatalf("no reason: %+v", a)
-	}
-	if a.Revision != before.Members[ids[0]].Revision || a.Cycle != before.Members[ids[0]].Cycle {
-		t.Fatalf("a blocked mirror moved: %+v", a)
-	}
-	if b.Blocked != nil || b.State != "review" {
-		t.Fatalf("the failure stopped the other member: %+v", b)
-	}
+	testassert.False(t, a.Blocked == nil || !strings.Contains(a.Blocked.Reason, "execution cycle changed without lifecycle handoff"), "no reason: %+v", a)
+	testassert.False(t, a.Revision != before.Members[ids[0]].Revision || a.Cycle != before.Members[ids[0]].Cycle, "a blocked mirror moved: %+v", a)
+	testassert.False(t, b.Blocked != nil || b.State != "review", "the failure stopped the other member: %+v", b)
 	if got := c.BlockedMembers(); !slices.Equal(got, ids[:1]) {
 		t.Fatalf("blocked: %v", got)
 	}
@@ -124,9 +112,7 @@ func TestReconcileStaleRevisionFailsTheWholeRequest(t *testing.T) {
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	r := coordinatorRequest(t, root, c)
 	moveMember(t, root, ids[0], "review")
-	if _, err := ReconcileCoordinator(context.Background(), root, r, nil); err == nil || !strings.Contains(err.Error(), ids[0]) {
-		t.Fatalf("a stale observation read as a verdict: %v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf(ReconcileCoordinator(context.Background(), root, r, nil)), ids[0], "a stale observation read as a verdict")
 	if stored, e := ReadCoordinatorCheckpoint(root, c.GroupID); e != nil || stored.Revision != c.Revision {
 		t.Fatalf("%+v %v", stored, e)
 	}
@@ -139,9 +125,7 @@ func TestBlockedMemberRefusesWrapUp(t *testing.T) {
 	ids := []string{a, b}
 	c := coordinatorClaim(t, root, ids...)
 	gatePlan(t, root, ids, noReviewRequirements())
-	if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
 	prepared := prepareTestDispatch(t, root, coordinatorWrapInput(t, root, b, "wrap-prepared"))
 	r := coordinatorRequest(t, root, c)
 	o := r.Members[a]
@@ -153,9 +137,7 @@ func TestBlockedMemberRefusesWrapUp(t *testing.T) {
 	}
 	refused := func(err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), a) {
-			t.Fatalf("wrap-up passed a blocked member: %v", err)
-		}
+		testassert.ErrContains(t, err, a, "wrap-up passed a blocked member")
 	}
 	_, err := PrepareDispatch(root, coordinatorWrapInput(t, root, a, "wrap-new"))
 	refused(err)
@@ -167,9 +149,7 @@ func TestBlockedMemberRefusesWrapUp(t *testing.T) {
 	_, err = AuthorizeDispatchWrapUp(root, b, prepared.Input.ID, prepared.Revision, "coordinator", "reason", modelStopped(s))
 	refused(err)
 	// A sync round is no part of ending the group.
-	if _, err = PrepareDispatch(root, dispatchInput(transactionSnapshot(t, root, a), "sync-still-works")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(PrepareDispatch(root, dispatchInput(transactionSnapshot(t, root, a), "sync-still-works"))))
 }
 
 func TestRecoverRefusals(t *testing.T) {
@@ -190,17 +170,11 @@ func TestRecoverRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := recoverRequest(c, ids[0])
 			change(&r)
-			if _, err := RecoverCoordinator(context.Background(), root, r, revision); err == nil {
-				t.Fatal("refusal missing")
-			}
+			testassert.Err(t, testassert.ErrOf(RecoverCoordinator(context.Background(), root, r, revision)), "refusal missing")
 		})
 	}
-	if _, err := RecoverCoordinator(context.Background(), root, recoverRequest(c, ids[1]), transactionRevision(t, root, ids[1])); err == nil || !strings.Contains(err.Error(), ids[1]) {
-		t.Fatalf("recovered a member that is not blocked: %v", err)
-	}
-	if _, err := RecoverCoordinator(context.Background(), root, recoverRequest(c, ids[0]), revision-1); err == nil {
-		t.Fatal("recovered a card the probe did not see")
-	}
+	testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(context.Background(), root, recoverRequest(c, ids[1]), transactionRevision(t, root, ids[1]))), ids[1], "recovered a member that is not blocked")
+	testassert.Err(t, testassert.ErrOf(RecoverCoordinator(context.Background(), root, recoverRequest(c, ids[0]), revision-1)), "recovered a card the probe did not see")
 	if stored, err := ReadCoordinatorCheckpoint(root, c.GroupID); err != nil || stored.Revision != c.Revision || len(stored.Recoveries) != 0 {
 		t.Fatalf("%+v %v", stored, err)
 	}
@@ -224,9 +198,7 @@ func TestRecoverRefusesBacklogAndTodo(t *testing.T) {
 			if err != nil || c.Members[id].Blocked == nil {
 				t.Fatalf("%+v %v", c.Members[id], err)
 			}
-			if _, err = RecoverCoordinator(context.Background(), root, recoverRequest(c, id), transactionRevision(t, root, id)); err == nil || !strings.Contains(err.Error(), state) {
-				t.Fatalf("recovered a member with no execution: %v", err)
-			}
+			testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(context.Background(), root, recoverRequest(c, id), transactionRevision(t, root, id))), state, "recovered a member with no execution")
 		})
 	}
 }
@@ -236,9 +208,7 @@ func TestRecoverResetRefusesABoundMember(t *testing.T) {
 	ids, c := blockedGroup(t, root)
 	moveMember(t, root, ids[0], "review")
 	d := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, ids[0]), "bound-round"))
-	if _, err := RecoverCoordinator(context.Background(), root, recoverRequest(c, ids[0]), transactionRevision(t, root, ids[0])); err == nil || !strings.Contains(err.Error(), d.Input.ID) {
-		t.Fatalf("reset passed a binding: %v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(context.Background(), root, recoverRequest(c, ids[0]), transactionRevision(t, root, ids[0]))), d.Input.ID, "reset passed a binding")
 }
 
 // launch refuses a pending record first, for its error. This is the check that holds
@@ -256,16 +226,10 @@ func TestRecoverResetRefusesAPendingStart(t *testing.T) {
 		t.Fatalf("%+v %v", blocked.Members[id], err)
 	}
 	s := transactionSnapshot(t, root, id)
-	if _, err = BindExecutionCursor(root, s.Entry); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = BeginTakeover(root, s.Entry, TakeoverInput{Owner: "codex", Session: "codex next", Decision: "user-decision"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "codex", Session: "codex next", Decision: "user-decision"})))
 	_, err = RecoverCoordinator(context.Background(), root, recoverRequest(blocked, id), transactionRevision(t, root, id))
-	if err == nil || !strings.Contains(err.Error(), "--adopt") || !strings.Contains(err.Error(), "--agent") {
-		t.Fatal(err)
-	}
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "--adopt") || !strings.Contains(err.Error(), "--agent"), err)
 	if record, _, err := CurrentExecution(root, id); err != nil || record.Status != ExecutionPending {
 		t.Fatalf("%+v %v", record, err)
 	}
@@ -289,9 +253,7 @@ func TestRecoverConcurrentRequestsOneWins(t *testing.T) {
 			won++
 		}
 	}
-	if won != 1 {
-		t.Fatalf("%d recoveries won: %v", won, errs)
-	}
+	testassert.Eq(t, won, 1, "%d recoveries won: %v", won, errs)
 	if stored, err := ReadCoordinatorCheckpoint(root, c.GroupID); err != nil || len(stored.Recoveries) != 1 {
 		t.Fatalf("%+v %v", stored, err)
 	}
@@ -308,35 +270,23 @@ func TestRecoverResetStartsANewCycle(t *testing.T) {
 	}
 	next := recoverMember(t, root, c, id)
 	s := transactionSnapshot(t, root, id)
-	if s.Entry.State != "working" || planCycle(s) == planCycle(before) {
-		t.Fatalf("no new cycle: %s", s.Entry.State)
-	}
+	testassert.False(t, s.Entry.State != "working" || planCycle(s) == planCycle(before), "no new cycle: %s", s.Entry.State)
 	view, err := readExecutionView(context.Background(), root, id)
-	if err != nil || view.Record.Kind != ExecutionRecover || !view.Record.SelfClaimed() || view.Record.Status != ExecutionRunning {
-		t.Fatalf("%+v %v", view, err)
-	}
+	testassert.False(t, err != nil || view.Record.Kind != ExecutionRecover || !view.Record.SelfClaimed() || view.Record.Status != ExecutionRunning, "%+v %v", view, err)
 	m := next.Members[id]
 	record := next.Recoveries[0]
-	if m.Blocked != nil || m.Cycle != planCycle(s) || m.Revision != s.Revision || m.DeliveryCommit != "" || m.Dispatch != nil || m.Review != nil {
-		t.Fatalf("mirror not rebound: %+v", m)
-	}
-	if record.Mode != RecoverReset || record.Decision != "user-decision-1" || record.CheckpointRevision != c.Revision || record.CoordinatorEpoch != c.Authority.Epoch || record.ToCycle != m.Cycle || record.TransitionSeq != m.TransitionSeq || record.BlockedReason == "" {
-		t.Fatalf("%+v", record)
-	}
+	testassert.False(t, m.Blocked != nil || m.Cycle != planCycle(s) || m.Revision != s.Revision || m.DeliveryCommit != "" || m.Dispatch != nil || m.Review != nil, "mirror not rebound: %+v", m)
+	testassert.False(t, record.Mode != RecoverReset || record.Decision != "user-decision-1" || record.CheckpointRevision != c.Revision || record.CoordinatorEpoch != c.Authority.Epoch || record.ToCycle != m.Cycle || record.TransitionSeq != m.TransitionSeq || record.BlockedReason == "", "%+v", record)
 	var link ExecutionTransition
-	if err = WithTransaction(root, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 		l, e := readExecutionLedger(tx, s)
 		if e == nil {
 			link, _ = l.tail()
 			e = l.assertCard(s)
 		}
 		return e
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if link.Kind != TransitionRecover || link.Decision != "user-decision-1" {
-		t.Fatalf("%+v", link)
-	}
+	}))
+	testassert.False(t, link.Kind != TransitionRecover || link.Decision != "user-decision-1", "%+v", link)
 	if after := coordinatorReconcile(t, root, next); len(after.BlockedMembers()) != 0 {
 		t.Fatalf("the reset did not end the block: %+v", after.Members[id])
 	}
@@ -346,9 +296,7 @@ func TestRecoverResetStartsANewCycle(t *testing.T) {
 func coordinatorRequestAfter(t *testing.T, root string, c CoordinatorCheckpoint) CoordinatorCheckpoint {
 	t.Helper()
 	stored, err := ReadCoordinatorCheckpoint(root, c.GroupID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return coordinatorReconcile(t, root, stored)
 }
 
@@ -358,21 +306,13 @@ func TestRecoverRecordStaysOutOfUpdateAndCheckpointsMatchIt(t *testing.T) {
 	next := recoverMember(t, root, c, ids[0])
 	s := transactionSnapshot(t, root, ids[0])
 	for _, path := range []string{"../../.kander/groups/" + c.GroupID + "/recoveries/x.json", ".kander/groups/" + c.GroupID + "/recoveries/x.json"} {
-		if err := UpdateDocument(root, ids[0], UpdateOptions{Document: path, Text: "{}", ExpectedRevision: s.Revision}); err == nil {
-			t.Fatalf("update reached %s", path)
-		}
+		testassert.Err(t, UpdateDocument(root, ids[0], UpdateOptions{Document: path, Text: "{}", ExpectedRevision: s.Revision}), "update reached %s", path)
 	}
 	path := control(root, "groups", c.GroupID, recoveryName(next.Recoveries[0].RecoveryID))
 	saved, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(path, []byte(strings.Replace(string(saved), "user-decision-1", "forged-decision", 1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, next), nil); err == nil || !strings.Contains(err.Error(), "recovery record changed") {
-		t.Fatalf("a changed record was accepted: %v", err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(path, []byte(strings.Replace(string(saved), "user-decision-1", "forged-decision", 1)), 0o600))
+	testassert.ErrContains(t, testassert.ErrOf(ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, next), nil)), "recovery record changed", "a changed record was accepted")
 }
 
 func TestOldPlainReclaimCheckpointRecovers(t *testing.T) {
@@ -382,7 +322,7 @@ func TestOldPlainReclaimCheckpointRecovers(t *testing.T) {
 		t.Fatalf("%+v", c.Members[ids[0]])
 	}
 	// The old cursor had no chain position.
-	if err := WithTransaction(root, LockScope{Groups: []string{c.GroupID}}, func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{c.GroupID}}, func(tx *Transaction) error {
 		stored, _, e := readCheckpoint(tx, c.GroupID)
 		if e != nil {
 			return e
@@ -392,17 +332,11 @@ func TestOldPlainReclaimCheckpointRecovers(t *testing.T) {
 		stored.Members[ids[0]], stored.Schema = m, 1
 		stored.Revision++
 		return putCheckpoint(tx, &stored)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	stored, err := ReadCoordinatorCheckpoint(root, c.GroupID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	next := recoverMember(t, root, stored, ids[0])
-	if next.Schema != checkpointSchema {
-		t.Fatalf("schema %d", next.Schema)
-	}
+	testassert.Eq(t, next.Schema, checkpointSchema, "schema %d", next.Schema)
 	if after := coordinatorReconcile(t, root, next); len(after.BlockedMembers()) != 0 {
 		t.Fatalf("%+v", after.Members[ids[0]])
 	}
@@ -417,9 +351,7 @@ func recoveredPlan(t *testing.T, root string) (ids []string, p ReviewPlan) {
 	gatePlan(t, root, ids, archiveRequirements())
 	run := gateRun(t, root, archiveInput(ids, "plan-pmqa", "PMQA"), emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
-	if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
 	c = coordinatorReconcile(t, root, c)
 	staleReclaim(t, root, ids[0])
 	recoverMember(t, root, coordinatorRequestAfter(t, root, c), ids[0])
@@ -430,13 +362,9 @@ func appendBatch(t *testing.T, root string, p ReviewPlan, id, batch string, requ
 	t.Helper()
 	last := p.Batches[len(p.Batches)-1]
 	b := ReviewPlanBatch{BatchID: batch, PreviousBatchID: last.BatchID, TaskIDs: []string{id}, Base: last.TargetCommit, TargetCommit: strings.Repeat(string(rune('c'+len(p.Batches))), 40), Requirements: requirements}
-	if err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &b, Author: "coordinator", Basis: "new cycle"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &b, Author: "coordinator", Basis: "new cycle"}))
 	next, err := ReadReviewPlan(root, p.PlanID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return next
 }
 
@@ -447,35 +375,23 @@ func closeActualBatch(t *testing.T, root string, p ReviewPlan, id, batch string)
 	in.BatchID, in.Base, in.Commit = batch, b.Base, b.TargetCommit
 	run := gateRun(t, root, in, emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
-	if _, err := deadEndClose(t, root, batch, map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, batch, map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil)))
 }
 
 func TestRecoveredMemberNeedsAnActualReview(t *testing.T) {
 	root := tempBoard(t)
 	ids, p := recoveredPlan(t, root)
-	if err := deadEndDone(t, root, ids[0]); err == nil {
-		t.Fatal("the old cycle's evidence passed the gate")
-	}
+	testassert.Err(t, deadEndDone(t, root, ids[0]), "the old cycle's evidence passed the gate")
 	p = appendBatch(t, root, p, ids[0], "cycle-na", noReviewRequirements())
-	if _, err := deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil)))
 	err := deadEndDone(t, root, ids[0])
-	if err == nil || !strings.Contains(err.Error(), "recovery-review:"+ids[0]) {
-		t.Fatalf("an N/A batch laundered the recovery: %v", err)
-	}
+	testassert.ErrContains(t, err, "recovery-review:"+ids[0], "an N/A batch laundered the recovery")
 	progress, err := ReviewTaskProgress(root, ids[0])
-	if err != nil || !slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool { return a.Action == "append-cycle-batch" && a.TaskID == ids[0] }) {
-		t.Fatalf("%+v %v", progress, err)
-	}
+	testassert.False(t, err != nil || !slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool { return a.Action == "append-cycle-batch" && a.TaskID == ids[0] }), "%+v %v", progress, err)
 	// The sealed plan takes the batch the recovery owes: this is no dead end.
 	p = appendBatch(t, root, p, ids[0], "cycle-real", archiveRequirements())
 	closeActualBatch(t, root, p, ids[0], "cycle-real")
-	if err = deadEndDone(t, root, ids[0]); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
 }
 
 // droppedTailPlan resets a member whose plan has a closed batch and an unrun tail,
@@ -489,24 +405,16 @@ func droppedTailPlan(t *testing.T, root string) (string, ReviewPlan) {
 		{BatchID: "batch", TaskIDs: ids, Base: strings.Repeat("a", 40), TargetCommit: b, Requirements: archiveRequirements()},
 		{BatchID: "tail", PreviousBatchID: "batch", TaskIDs: ids, Base: b, TargetCommit: strings.Repeat("c", 40), Requirements: archiveRequirements()},
 	}}
-	if err := CreateReviewPlan(root, plan); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, CreateReviewPlan(root, plan))
 	run := gateRun(t, root, archiveInput(ids, "drop-pmqa", "PMQA"), emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
-	if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
 	staleReclaim(t, root, ids[0])
 	recoverMember(t, root, coordinatorRequestAfter(t, root, c), ids[0])
 	p := deadEndRebind(t, root, ids[0])
-	if err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, DropBatches: []string{"tail"}, Decision: "user-replaces-the-tail", Author: "coordinator", Basis: "replace the tail"}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, DropBatches: []string{"tail"}, Decision: "user-replaces-the-tail", Author: "coordinator", Basis: "replace the tail"}))
 	p, err := ReadReviewPlan(root, p.PlanID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return ids[0], p
 }
 
@@ -517,27 +425,17 @@ func TestABatchReplacingADroppedTailDischargesTheRecovery(t *testing.T) {
 	closeActualBatch(t, root, p, id, "cycle-real")
 	// A drop reopens a sealed plan.
 	p, err := ReadReviewPlan(root, p.PlanID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Seal: true, Author: "coordinator", Basis: "seal"}); err != nil {
-		t.Fatal(err)
-	}
-	if err = deadEndDone(t, root, id); err != nil {
-		t.Fatalf("the review that replaced the tail did not count: %v", err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Seal: true, Author: "coordinator", Basis: "seal"}))
+	testassert.NoErr(t, deadEndDone(t, root, id), "the review that replaced the tail did not count")
 }
 
 func TestAnNABatchReplacingADroppedTailStaysOwed(t *testing.T) {
 	root := tempBoard(t)
 	id, p := droppedTailPlan(t, root)
 	appendBatch(t, root, p, id, "cycle-na", noReviewRequirements())
-	if _, err := deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := deadEndDone(t, root, id); err == nil || !strings.Contains(err.Error(), "recovery-review:"+id) {
-		t.Fatalf("an N/A batch at the moved position passed: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil)))
+	testassert.ErrContains(t, deadEndDone(t, root, id), "recovery-review:"+id, "an N/A batch at the moved position passed")
 }
 
 func TestReclaimAfterRecoveryKeepsTheReviewOwed(t *testing.T) {
@@ -546,12 +444,8 @@ func TestReclaimAfterRecoveryKeepsTheReviewOwed(t *testing.T) {
 	deadEndReclaim(t, root, ids[0])
 	p = deadEndRebind(t, root, ids[0])
 	appendBatch(t, root, p, ids[0], "cycle-na", noReviewRequirements())
-	if _, err := deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := deadEndDone(t, root, ids[0]); err == nil || !strings.Contains(err.Error(), "recovery-review:"+ids[0]) {
-		t.Fatalf("recover, reclaim, N/A passed the gate: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil)))
+	testassert.ErrContains(t, deadEndDone(t, root, ids[0]), "recovery-review:"+ids[0], "recover, reclaim, N/A passed the gate")
 }
 
 func TestReviewOwedAfterRecoveryEndsWithTheActualBatch(t *testing.T) {
@@ -562,12 +456,8 @@ func TestReviewOwedAfterRecoveryEndsWithTheActualBatch(t *testing.T) {
 	deadEndReclaim(t, root, ids[0])
 	p = deadEndRebind(t, root, ids[0])
 	appendBatch(t, root, p, ids[0], "cycle-na", noReviewRequirements())
-	if _, err := deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := deadEndDone(t, root, ids[0]); err != nil {
-		t.Fatalf("a reclaim after the actual review owes only the Q8 batch: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "cycle-na", map[string]ReviewRoleConclusion{}, nil)))
+	testassert.NoErr(t, deadEndDone(t, root, ids[0]), "a reclaim after the actual review owes only the Q8 batch")
 }
 
 func TestRoleOutsideThePlanUnionMayStayNA(t *testing.T) {
@@ -583,41 +473,29 @@ func TestRecoverConfirmLeavesTheCardAlone(t *testing.T) {
 			ids := []string{recoveryMember(t, root, "confirm-a"), recoveryMember(t, root, "confirm-b")}
 			c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 			gatePlan(t, root, ids, noReviewRequirements())
-			if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{}); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
 			// A change no record carries makes the finished member unreadable for
 			// the mirror; the terminal states reach this after the same failure.
 			staleReclaim(t, root, ids[0])
-			if err := WithTransaction(root, LockScope{Tasks: []string{ids[0]}, Groups: []string{reviewControlGroup}, ExclusiveBoard: true}, func(tx *Transaction) error {
+			testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{ids[0]}, Groups: []string{reviewControlGroup}, ExclusiveBoard: true}, func(tx *Transaction) error {
 				return tx.Relocate(ids[0], "done")
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			if state != "done" {
 				deadEndExit(t, root, ids[0], state)
 			}
 			c = coordinatorRequestAfter(t, root, c)
-			if c.Members[ids[0]].Blocked == nil {
-				t.Fatalf("%s reads without a block", state)
-			}
+			testassert.NotNil(t, c.Members[ids[0]].Blocked, "%s reads without a block", state)
 			before := transactionSnapshot(t, root, ids[0])
 			view, err := readExecutionView(context.Background(), root, ids[0])
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			next := recoverMember(t, root, c, ids[0])
 			after := transactionSnapshot(t, root, ids[0])
-			if after.Text != before.Text || after.Revision != before.Revision || planCycle(after) != planCycle(before) {
-				t.Fatal("confirmation wrote the card")
-			}
+			testassert.False(t, after.Text != before.Text || after.Revision != before.Revision || planCycle(after) != planCycle(before), "confirmation wrote the card")
 			if view2, e := readExecutionView(context.Background(), root, ids[0]); e != nil || view2 != view {
 				t.Fatalf("confirmation wrote the ledger: %+v %v", view2, e)
 			}
 			r := next.Recoveries[0]
-			if r.Mode != RecoverConfirm || r.FromCycle != r.ToCycle || r.FromState != state || next.Members[ids[0]].Confirmed == nil {
-				t.Fatalf("%+v", r)
-			}
+			testassert.False(t, r.Mode != RecoverConfirm || r.FromCycle != r.ToCycle || r.FromState != state || next.Members[ids[0]].Confirmed == nil, "%+v", r)
 			if final := coordinatorReconcile(t, root, next); len(final.BlockedMembers()) != 0 {
 				t.Fatalf("%+v", final.Members[ids[0]])
 			}
@@ -630,15 +508,9 @@ func TestConfirmationSurvivesAnUnreadableLedger(t *testing.T) {
 	ids := []string{recoveryMember(t, root, "damage-a"), recoveryMember(t, root, "damage-b")}
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 	gatePlan(t, root, ids, noReviewRequirements())
-	if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := deadEndDone(t, root, ids[0]); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(control(root, "groups", taskStartGroup, ids[0], "current.json")); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
+	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
+	testassert.NoErr(t, os.Remove(control(root, "groups", taskStartGroup, ids[0], "current.json")))
 	c = coordinatorRequestAfter(t, root, c)
 	if c.Members[ids[0]].Blocked == nil {
 		t.Fatalf("%+v", c.Members[ids[0]])
@@ -656,9 +528,7 @@ func TestWrapUpEvidenceRecordsOnceAndStopsGit(t *testing.T) {
 	ids := []string{a, b}
 	c := coordinatorClaim(t, root, ids...)
 	gatePlan(t, root, ids, noReviewRequirements())
-	if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
 	d := prepareTestDispatch(t, root, coordinatorWrapInput(t, root, a, "wrap-once"))
 	calls := 0
 	verify := func(context.Context, CoordinatorGitFacts) error { calls++; return nil }
@@ -668,35 +538,25 @@ func TestWrapUpEvidenceRecordsOnceAndStopsGit(t *testing.T) {
 		if c, err = ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), verify); err != nil {
 			t.Fatal(err)
 		}
-		if len(c.BlockedMembers()) != 0 {
-			t.Fatalf("%+v", c.Members)
-		}
+		testassert.Eq(t, len(c.BlockedMembers()), 0, "%+v", c.Members)
 	}
 	reconcile()
 	for _, state := range []string{"working", "done"} {
-		if _, err := dispatchMove(t, root, d, state); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, state)))
 	}
 	calls = 0
 	reconcile()
-	if calls != 1 {
-		t.Fatalf("an old wrap-up verifies once, got %d", calls)
-	}
+	testassert.Eq(t, calls, 1, "an old wrap-up verifies once, got %d", calls)
 	path := control(root, "groups", coordinatorGroup, wrapUpEvidenceName(d.Input.ID))
 	stored, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	var e WrapUpGitEvidence
 	if err = json.Unmarshal(stored, &e); err != nil || e.VerifiedBy != wrapUpVerifiedByReconcile || e.DispatchID != d.Input.ID {
 		t.Fatalf("%+v %v", e, err)
 	}
 	verify = func(context.Context, CoordinatorGitFacts) error { t.Fatal("Git ran again"); return nil }
 	reconcile()
-	if err = os.WriteFile(path, []byte(strings.Replace(string(stored), d.Input.ID, "wrap-other", 1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(path, []byte(strings.Replace(string(stored), d.Input.ID, "wrap-other", 1)), 0o600))
 	broken, err := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), verify)
 	if err != nil || broken.Members[a].Blocked == nil {
 		t.Fatalf("evidence of another dispatch passed: %+v %v", broken.Members[a], err)
@@ -710,14 +570,10 @@ func TestRejectedWrapUpGitBlocksOnlyThatMemberUntilConfirmed(t *testing.T) {
 	ids := []string{a, b}
 	c := coordinatorClaim(t, root, ids...)
 	gatePlan(t, root, ids, noReviewRequirements())
-	if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
 	d := prepareTestDispatch(t, root, coordinatorWrapInput(t, root, a, "wrap-rejected"))
 	for _, state := range []string{"working", "done"} {
-		if _, err := dispatchMove(t, root, d, state); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, state)))
 	}
 	rejected := errors.New("integration left develop")
 	c, err := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), func(context.Context, CoordinatorGitFacts) error { return rejected })
@@ -734,18 +590,12 @@ func TestRejectedWrapUpGitBlocksOnlyThatMemberUntilConfirmed(t *testing.T) {
 func TestConfirmationCoversOneCycle(t *testing.T) {
 	s := Snapshot{Entry: Entry{TaskID: "x", State: "done"}, Text: "- STARTED_AT: now\n"}
 	m := CoordinatorMember{Confirmed: &CoordinatorConfirmation{RecoveryID: "r", Cycle: planCycle(s)}}
-	if !memberConfirmed(s, m) {
-		t.Fatal("confirmed cycle not accepted")
-	}
+	testassert.True(t, memberConfirmed(s, m), "confirmed cycle not accepted")
 	m.Confirmed.Cycle = "other"
-	if memberConfirmed(s, m) {
-		t.Fatal("another cycle was accepted")
-	}
+	testassert.False(t, memberConfirmed(s, m), "another cycle was accepted")
 	s.Entry.State = "working"
 	m.Confirmed.Cycle = planCycle(s)
-	if memberConfirmed(s, m) {
-		t.Fatal("a live member was accepted")
-	}
+	testassert.False(t, memberConfirmed(s, m), "a live member was accepted")
 }
 
 func TestRecoveredMemberReachesDone(t *testing.T) {
@@ -758,9 +608,7 @@ func TestRecoveredMemberReachesDone(t *testing.T) {
 			gatePlan(t, root, ids, archiveRequirements())
 			run := gateRun(t, root, archiveInput(ids, "finish-pmqa", "PMQA"), emptyFindings())
 			assignGate(t, root, run, map[string][]string{})
-			if _, err := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)}); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
 			staleReclaim(t, root, id)
 			if state == "review" {
 				moveMember(t, root, id, "review")
@@ -771,24 +619,14 @@ func TestRecoveredMemberReachesDone(t *testing.T) {
 			}
 			c = recoverMember(t, root, c, id)
 			s := transactionSnapshot(t, root, id)
-			if _, err := BindExecutionCursor(root, s.Entry); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude new-session"}); err != nil {
-				t.Fatal(err)
-			}
-			if err := ConfirmTaskStart(root, s.Entry); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
+			testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude new-session"})))
+			testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
 			p := deadEndRebind(t, root, id)
 			p = appendBatch(t, root, p, id, "cycle-real", archiveRequirements())
 			closeActualBatch(t, root, p, id, "cycle-real")
-			if err := deadEndDone(t, root, id); err != nil {
-				t.Fatal(err)
-			}
-			if err := deadEndDone(t, root, ids[1]); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, deadEndDone(t, root, id))
+			testassert.NoErr(t, deadEndDone(t, root, ids[1]))
 			if c = coordinatorRequestAfter(t, root, c); len(c.BlockedMembers()) != 0 {
 				t.Fatalf("%+v", c.Members)
 			}

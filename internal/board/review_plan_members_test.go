@@ -10,6 +10,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // membersWorld is a plan of one started group card whose only batch closed
@@ -48,12 +49,8 @@ func newMembersWorldWithPrePlan(t *testing.T, slug string, sealed bool, beforePl
 	} else {
 		err = CreateReviewPlan(root, p)
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil)))
 	if w.second == "" {
 		w.second = gateCard(t, root, slug+"-b")
 	}
@@ -91,9 +88,7 @@ func (w *membersWorld) edit(t *testing.T, id string, change func(text string) (s
 		}
 		return tx.Put(id, "spec.md", text)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 }
 
 func (w *membersWorld) setMetadata(t *testing.T, id, field, value string) {
@@ -104,9 +99,7 @@ func (w *membersWorld) setMetadata(t *testing.T, id, field, value string) {
 func (w *membersWorld) relocate(t *testing.T, id, state string) {
 	t.Helper()
 	err := WithTransaction(w.root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(tx *Transaction) error { return tx.Relocate(id, state) })
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 }
 
 func (w *membersWorld) writeGroup(t *testing.T, name string, value any) {
@@ -114,9 +107,7 @@ func (w *membersWorld) writeGroup(t *testing.T, name string, value any) {
 	err := WithTransaction(w.root, reviewScope(nil, false), func(tx *Transaction) error {
 		return tx.PutGroup(reviewControlGroup, name, reviewJSON(value))
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 }
 
 func (w *membersWorld) planOf(t *testing.T, id string) (planID string, exists bool) {
@@ -126,9 +117,7 @@ func (w *membersWorld) planOf(t *testing.T, id string) (planID string, exists bo
 		planID, exists = p.PlanID, ok
 		return e
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return planID, exists
 }
 
@@ -141,9 +130,7 @@ func (w *membersWorld) groupFile(t *testing.T, name string) (string, bool) {
 		text, ok = string(raw), exists
 		return e
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return text, ok
 }
 
@@ -203,13 +190,9 @@ func shownBytes(raw []byte, exists bool) string {
 // differences lists, by label, what changed since capture.
 func (w *membersWorld) differences(t *testing.T) []string {
 	t.Helper()
-	if w.before == nil {
-		t.Fatal("no capture before the request")
-	}
+	testassert.NotNil(t, w.before, "no capture before the request")
 	now, err := w.files()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	var changed []string
 	for label, was := range w.before {
 		if now[label] != was {
@@ -235,9 +218,7 @@ func (w *membersWorld) requireNoCopies(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 }
 
 // untouched checks that a refused request changed no plan, copy, pointer, cycle
@@ -254,30 +235,22 @@ func (w *membersWorld) untouched(t *testing.T, pointer string) {
 	if got := readOwedPlan(t, w.root, w.plan.PlanID); reviewJSON(got) != reviewJSON(w.plan) {
 		t.Fatalf("plan changed: %+v", got)
 	}
-	if reviewJSON(readPlanCopy(t, w.root, w.first)) != reviewJSON(w.plan) {
-		t.Fatal("the plan copy of the first member changed")
-	}
+	testassert.Eq(t, reviewJSON(readPlanCopy(t, w.root, w.first)), reviewJSON(w.plan), "the plan copy of the first member changed")
 	if id, ok := w.planOf(t, w.candidate); id != pointer || ok != (pointer != "") {
 		t.Fatalf("the plan pointer of the candidate is %q", id)
 	}
 	if _, ok := w.groupFile(t, "tracked-cycles/"+w.candidate+".json"); ok != (pointer != "") {
 		t.Fatal("the candidate got a cycle record")
 	}
-	if _, ok := w.groupFile(t, fmt.Sprintf("plan-history/%s/%d.json", w.plan.PlanID, w.plan.Revision+1)); ok {
-		t.Fatal("a history record was written")
-	}
+	testassert.False(t, testassert.OkOf(w.groupFile(t, fmt.Sprintf("plan-history/%s/%d.json", w.plan.PlanID, w.plan.Revision+1))), "a history record was written")
 }
 
 func TestAddMembersJoinsAStartedGroupCard(t *testing.T) {
 	w := newMembersWorld(t, "members-join", false)
 	cycle := planCycle(transactionSnapshot(t, w.root, w.second))
-	if err := w.extend(ReviewPlanExtension{AddMembers: []string{w.second, w.second}}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{AddMembers: []string{w.second, w.second}}))
 	got := readOwedPlan(t, w.root, w.plan.PlanID)
-	if got.Revision != w.plan.Revision+1 || got.Sealed || strings.Join(got.TaskIDs, ",") != w.first+","+w.second || got.Cycles[w.second] != cycle || got.Cycles[w.first] != w.plan.Cycles[w.first] {
-		t.Fatalf("plan: %+v", got)
-	}
+	testassert.False(t, got.Revision != w.plan.Revision+1 || got.Sealed || strings.Join(got.TaskIDs, ",") != w.first+","+w.second || got.Cycles[w.second] != cycle || got.Cycles[w.first] != w.plan.Cycles[w.first], "plan: %+v", got)
 	if id, ok := w.planOf(t, w.second); !ok || id != w.plan.PlanID {
 		t.Fatalf("pointer %q %v", id, ok)
 	}
@@ -285,9 +258,7 @@ func TestAddMembersJoinsAStartedGroupCard(t *testing.T) {
 		t.Fatalf("cycle record %q %v", text, ok)
 	}
 	for _, id := range []string{w.first, w.second} {
-		if reviewJSON(readPlanCopy(t, w.root, id)) != reviewJSON(got) {
-			t.Fatalf("the plan copy of %s differs from the plan", id)
-		}
+		testassert.Eq(t, reviewJSON(readPlanCopy(t, w.root, id)), reviewJSON(got), "the plan copy of %s differs from the plan", id)
 	}
 	text, ok := w.groupFile(t, fmt.Sprintf("plan-history/%s/%d.json", got.PlanID, got.Revision))
 	var history struct {
@@ -295,15 +266,9 @@ func TestAddMembersJoinsAStartedGroupCard(t *testing.T) {
 		Request    ReviewPlanExtension `json:"request"`
 		RecordedAt string              `json:"recorded_at"`
 	}
-	if !ok {
-		t.Fatal("no history record")
-	}
-	if err := DecodeReviewJSON([]byte(text), &history); err != nil {
-		t.Fatal(err)
-	}
-	if reviewJSON(history.Previous) != reviewJSON(w.plan) || strings.Join(history.Request.AddMembers, ",") != w.second {
-		t.Fatalf("history: %+v\nplan %+v", history, w.plan)
-	}
+	testassert.True(t, ok, "no history record")
+	testassert.NoErr(t, DecodeReviewJSON([]byte(text), &history))
+	testassert.False(t, reviewJSON(history.Previous) != reviewJSON(w.plan) || strings.Join(history.Request.AddMembers, ",") != w.second, "history: %+v\nplan %+v", history, w.plan)
 	if problems := CheckReviewGate(w.root, []string{w.first, w.second}); len(problems) != 0 {
 		t.Fatalf("%v", problems)
 	}
@@ -313,39 +278,23 @@ func TestAddMembersJoinsAStartedGroupCard(t *testing.T) {
 // closes under the existing rules, and the plan seals afterwards.
 func TestAddMembersTakesABatchBeforeTheSeal(t *testing.T) {
 	w := newMembersWorld(t, "members-batch", false)
-	if err := w.extend(ReviewPlanExtension{AddMembers: []string{w.second}}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{AddMembers: []string{w.second}}))
 	w.refresh(t)
 	doneReady := func() bool {
 		snap := snapshotKernels(t, w.root, 8, w.second)
 		ready, ok := reviewobligation.DoneReady(snap.members[w.second], reviewobligation.Params{MaxBatch: snap.bound})
-		if !ok {
-			t.Fatal("doneReady is undefined for the new member")
-		}
+		testassert.True(t, ok, "doneReady is undefined for the new member")
 		return ready
 	}
-	if doneReady() {
-		t.Fatal("a member with no batch is ready")
-	}
-	if err := w.extend(ReviewPlanExtension{Seal: true}); err == nil || !strings.Contains(err.Error(), "every member assigned") {
-		t.Fatalf("sealed with an unassigned member: %v", err)
-	}
+	testassert.False(t, doneReady(), "a member with no batch is ready")
+	testassert.ErrContains(t, w.extend(ReviewPlanExtension{Seal: true}), "every member assigned", "sealed with an unassigned member")
 	batch := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{w.second}, Base: sha("b"), TargetCommit: sha("c"), Requirements: archiveRequirements()}
-	if err := w.extend(ReviewPlanExtension{Batch: &batch}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{Batch: &batch}))
 	w.refresh(t)
-	if doneReady() {
-		t.Fatal("a member is ready before its batch closes")
-	}
+	testassert.False(t, doneReady(), "a member is ready before its batch closes")
 	closeOwedBatch(t, w.root, batch)
-	if !doneReady() {
-		t.Fatal("a member is not ready after its batch closed")
-	}
-	if err := w.extend(ReviewPlanExtension{Seal: true}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.True(t, doneReady(), "a member is not ready after its batch closed")
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{Seal: true}))
 	if problems := CheckReviewGate(w.root, []string{w.first, w.second}); len(problems) != 0 {
 		t.Fatalf("%v", problems)
 	}
@@ -356,9 +305,7 @@ func TestAddMembersRefusals(t *testing.T) {
 		in := archiveInput([]string{second}, "stray-run", "PMQA")
 		in.BatchID, in.Base, in.Commit = "stray", sha("b"), sha("c")
 		run, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
 			t.Fatal(err)
@@ -394,9 +341,7 @@ func TestAddMembersRefusals(t *testing.T) {
 			other := ReviewPlan{Schema: 1, PlanID: "plan-other", Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: []string{w.second}, Batches: []ReviewPlanBatch{
 				{BatchID: "other", TaskIDs: []string{w.second}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 			}}
-			if err := CreateHistoricalReviewPlan(w.root, other); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, CreateHistoricalReviewPlan(w.root, other))
 		}, want: func(w *membersWorld) []string { return []string{w.second, "already belongs to review plan plan-other"} }},
 		{name: "member exclusion", setup: func(t *testing.T, w *membersWorld) {
 			w.writeGroup(t, exclusionName(w.second), ReviewExclusion{Schema: 1, ExclusionID: "exclusion-1", TaskID: w.second})
@@ -423,13 +368,9 @@ func TestAddMembersRefusals(t *testing.T) {
 				ids = c.add(w)
 			}
 			err := w.extend(ReviewPlanExtension{AddMembers: ids})
-			if err == nil {
-				t.Fatal("accepted")
-			}
+			testassert.Err(t, err, "accepted")
 			for _, want := range c.want(w) {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("error %q does not name %q", err, want)
-				}
+				testassert.Contains(t, err.Error(), want, "error %q does not name %q", err, want)
 			}
 			w.untouched(t, c.pointer)
 		})
@@ -443,13 +384,9 @@ func TestAddMembersRefusesTheWholeRequest(t *testing.T) {
 	w.relocate(t, third, "todo")
 	w.also = []string{third}
 	err := w.extend(ReviewPlanExtension{AddMembers: []string{w.second, third}})
-	if err == nil || !strings.Contains(err.Error(), third+" is in todo") || strings.Contains(err.Error(), w.second+" is in") {
-		t.Fatalf("error: %v", err)
-	}
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), third+" is in todo") || strings.Contains(err.Error(), w.second+" is in"), "error: %v", err)
 	w.untouched(t, "")
-	if _, ok := w.planOf(t, third); ok {
-		t.Fatal("the refused member got a plan pointer")
-	}
+	testassert.False(t, testassert.OkOf(w.planOf(t, third)), "the refused member got a plan pointer")
 }
 
 func TestAddMembersIsExclusiveAndVersioned(t *testing.T) {
@@ -468,9 +405,7 @@ func TestAddMembersIsExclusiveAndVersioned(t *testing.T) {
 	for name, x := range others {
 		t.Run(name, func(t *testing.T) {
 			x.AddMembers = []string{w.second}
-			if err := w.extend(x); err == nil {
-				t.Fatal("accepted")
-			}
+			testassert.Err(t, w.extend(x), "accepted")
 			w.untouched(t, "")
 		})
 	}
@@ -479,18 +414,14 @@ func TestAddMembersIsExclusiveAndVersioned(t *testing.T) {
 			ResolveBatch: &ReviewBatchResolutionRequest{BatchID: "stray", CoveringBatchID: "first"}}
 		w.capture(t)
 		err := ResolveReviewBatch(w.root, x, ReviewResolutionGit{CWD: "/repo"})
-		if err == nil || !strings.Contains(err.Error(), "excludes every other extend-plan operation") {
-			t.Fatalf("error: %v", err)
-		}
+		testassert.ErrContains(t, err, "excludes every other extend-plan operation")
 		w.untouched(t, "")
 	})
 	t.Run("stale revision", func(t *testing.T) {
 		w.capture(t)
 		err := ExtendReviewPlan(w.root, ReviewPlanExtension{PlanID: w.plan.PlanID, ExpectedRevision: w.plan.Revision + 1, Author: "coordinator", Basis: "fixture", AddMembers: []string{w.second}})
 		want := fmt.Sprintf("expected_revision is %d, but plan %s is at revision %d", w.plan.Revision+1, w.plan.PlanID, w.plan.Revision)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("error: %v", err)
-		}
+		testassert.ErrContains(t, err, want)
 		w.untouched(t, "")
 	})
 }
@@ -500,18 +431,12 @@ func TestAddMembersIsExclusiveAndVersioned(t *testing.T) {
 func TestReviewPlanExtensionTasks(t *testing.T) {
 	p := ReviewPlan{TaskIDs: []string{"20260907-b-task"}}
 	got, err := ReviewPlanExtensionTasks(p, ReviewPlanExtension{AddMembers: []string{"20260907-c-task", "20260907-a-task", "20260907-c-task.md"}})
-	if err != nil || strings.Join(got, ",") != "20260907-a-task,20260907-b-task,20260907-c-task" {
-		t.Fatalf("%v %v", got, err)
-	}
+	testassert.False(t, err != nil || strings.Join(got, ",") != "20260907-a-task,20260907-b-task,20260907-c-task", "%v %v", got, err)
 	if got, err = ReviewPlanExtensionTasks(p, ReviewPlanExtension{Seal: true}); err != nil || strings.Join(got, ",") != "20260907-b-task" {
 		t.Fatalf("%v %v", got, err)
 	}
-	if _, err = ReviewPlanExtensionTasks(p, ReviewPlanExtension{AddMembers: []string{"not a task"}}); err == nil {
-		t.Fatal("an invalid task ID was accepted")
-	}
-	if _, err = ReviewPlanExtensionTasks(p, ReviewPlanExtension{AddMembers: []string{}}); err == nil {
-		t.Fatal("an empty list was accepted")
-	}
+	testassert.Err(t, testassert.ErrOf(ReviewPlanExtensionTasks(p, ReviewPlanExtension{AddMembers: []string{"not a task"}})), "an invalid task ID was accepted")
+	testassert.Err(t, testassert.ErrOf(ReviewPlanExtensionTasks(p, ReviewPlanExtension{AddMembers: []string{}})), "an empty list was accepted")
 }
 
 // add_members refines the kernels: the plan event, the members already in the
@@ -521,9 +446,7 @@ func TestReviewPlanExtensionTasks(t *testing.T) {
 func TestAddMembersRefinesKernels(t *testing.T) {
 	w := newMembersWorld(t, "members-refine", false)
 	tail := ReviewPlanBatch{BatchID: "tail", PreviousBatchID: "first", TaskIDs: []string{w.first}, Base: sha("b"), TargetCommit: sha("c"), Requirements: archiveRequirements()}
-	if err := w.extend(ReviewPlanExtension{Batch: &tail}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{Batch: &tail}))
 	w.refresh(t)
 	ids := []string{w.first}
 	project := func(planned bool, p ReviewPlan) reviewobligation.State {
@@ -532,9 +455,7 @@ func TestAddMembersRefinesKernels(t *testing.T) {
 			st, e = projectObligation(tx, p, planned, w.second, 16)
 			return e
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		return st
 	}
 	beforeMember := project(false, w.plan)
@@ -557,23 +478,15 @@ func TestAddMembersRefinesKernels(t *testing.T) {
 		reviewobligation.AddBatch{Member: false, Roles: pmqaRoles},
 	} {
 		next, ok := reviewobligation.Step(want, e, params)
-		if !ok {
-			t.Fatalf("kernel refused %T: %+v", e, want)
-		}
+		testassert.True(t, ok, "kernel refused %T: %+v", e, want)
 		want = next
 	}
 	got := project(true, after)
-	if !sameObligation(want, got) {
-		t.Fatalf("projection of the new member differs from the kernel step:\nkernel     %+v\nprojection %+v", want, got)
-	}
+	testassert.True(t, sameObligation(want, got), "projection of the new member differs from the kernel step:\nkernel     %+v\nprojection %+v", want, got)
 	for _, query := range []func(reviewobligation.State, reviewobligation.Params) (bool, bool){reviewobligation.Assigned, reviewobligation.DoneReady, reviewobligation.CycleMissing, reviewobligation.CycleBatchOwed, reviewobligation.RecoveryOwed} {
 		value, ok := query(got, params)
-		if !ok {
-			t.Fatalf("a query is undefined for the new member: %+v", got)
-		}
-		if value {
-			t.Fatalf("a query holds for a member in no batch: %+v", got)
-		}
+		testassert.True(t, ok, "a query is undefined for the new member: %+v", got)
+		testassert.False(t, value, "a query holds for a member in no batch: %+v", got)
 	}
 }
 
@@ -588,23 +501,15 @@ func TestAddMembersKeepsTheCheckpointReconcilable(t *testing.T) {
 	p := ReviewPlan{Schema: 1, PlanID: "plan-join", Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: ids[:1], Batches: []ReviewPlanBatch{
 		{BatchID: "join-1", TaskIDs: ids[:1], Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
-	if err := CreateReviewPlan(root, p); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := deadEndClose(t, root, "join-1", map[string]ReviewRoleConclusion{}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, CreateReviewPlan(root, p))
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "join-1", map[string]ReviewRoleConclusion{}, nil)))
 	c = coordinatorReconcile(t, root, c)
-	if c.Members[ids[0]].Review == nil || c.Members[ids[1]].Review != nil {
-		t.Fatalf("mirrors before the addition: %+v", c.Members)
-	}
+	testassert.False(t, c.Members[ids[0]].Review == nil || c.Members[ids[1]].Review != nil, "mirrors before the addition: %+v", c.Members)
 	extend := func(x ReviewPlanExtension) {
 		t.Helper()
 		stored := readOwedPlan(t, root, p.PlanID)
 		x.PlanID, x.ExpectedRevision, x.Author, x.Basis = p.PlanID, stored.Revision, "coordinator", "the second member started"
-		if err := ExtendReviewPlan(root, x); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, ExtendReviewPlan(root, x))
 		c = coordinatorReconcile(t, root, c)
 		if blocked := c.BlockedMembers(); len(blocked) != 0 {
 			t.Fatalf("blocked after %+v: %v", x, blocked)
@@ -618,9 +523,7 @@ func TestAddMembersKeepsTheCheckpointReconcilable(t *testing.T) {
 	}
 	second := ReviewPlanBatch{BatchID: "join-2", PreviousBatchID: "join-1", TaskIDs: ids[1:], Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()}
 	extend(ReviewPlanExtension{Batch: &second})
-	if _, err := deadEndClose(t, root, "join-2", map[string]ReviewRoleConclusion{}, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "join-2", map[string]ReviewRoleConclusion{}, nil)))
 	c = coordinatorReconcile(t, root, c)
 	extend(ReviewPlanExtension{Seal: true})
 	if review := c.Members[ids[1]].Review; !slices.Equal(review.Batches, []string{"join-2"}) {
@@ -641,15 +544,166 @@ func TestAddMembersRefusesARunInAResolvedBatch(t *testing.T) {
 	s.mustResolve(t)
 	x := s.request(t)
 	x.ResolveBatch.BatchID = run.BatchID
-	if err := s.resolve(x); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, s.resolve(x))
 	before := s.revision(t)
 	err := ExtendReviewPlan(s.root, ReviewPlanExtension{PlanID: s.plan, ExpectedRevision: before, AddMembers: []string{other}, Author: "coordinator", Basis: "fixture"})
-	if err == nil || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), run.BatchID) {
-		t.Fatalf("error: %v", err)
-	}
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), run.BatchID), "error: %v", err)
 	if got := s.revision(t); got != before {
 		t.Fatalf("revision moved to %d", got)
+	}
+}
+
+// evidenceGroup is the task group of the cards of gateCard.
+const evidenceGroup = "20260907-evidence-group"
+
+// beginStart is the first half of a real start: the start metadata and the
+// execution record, with the card in working and the launcher not yet confirmed.
+func beginStart(t *testing.T, root string, s Snapshot) Entry {
+	t.Helper()
+	moved, err := BeginTaskStart(s.Entry, root, TaskStartInput{Owner: "codex", Session: "codex"})
+	testassert.NoErr(t, err)
+	return moved
+}
+
+// startGroupCard starts a todo card through the real start path.
+func startGroupCard(t *testing.T, root string, s Snapshot) Entry {
+	t.Helper()
+	moved := beginStart(t, root, s)
+	testassert.NoErr(t, ConfirmTaskStart(root, moved))
+	l := ledgerOf(t, root, moved.TaskID)
+	if kinds := chainKinds(l); l.current == nil || l.current.Status != ExecutionRunning || kinds[len(kinds)-1] != TransitionConfirm {
+		t.Fatalf("the start is not confirmed: current %+v, chain %v", l.current, kinds)
+	}
+	return moved
+}
+
+// requireClosed fails the test unless the closure record of the batch is stored.
+func requireClosed(t *testing.T, root, batch string) {
+	t.Helper()
+	if c, err := readClosure(root, batch); err != nil || c.BatchID != batch {
+		t.Fatalf("closure of %s: %+v %v", batch, c, err)
+	}
+}
+
+func (w *membersWorld) putFile(t *testing.T, id, name, text string) {
+	t.Helper()
+	err := WithTransaction(w.root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(tx *Transaction) error { return tx.Put(id, name, text) })
+	testassert.NoErr(t, err)
+}
+
+// A member that starts after the plan exists and its first batch closed cannot
+// join while it is in todo. After a real start it joins with the cycle the start
+// wrote, takes its own batch, and the plan seals with no cycle rebind.
+func TestAddMembersAfterALateStart(t *testing.T) {
+	w := newMembersWorld(t, "members-late", false)
+	w.relocate(t, w.second, "archived")
+	late := modelTodoCard(t, w.root, "members-late-c", evidenceGroup)
+	id := late.Entry.TaskID
+	w.candidate = id
+
+	err := w.extend(ReviewPlanExtension{AddMembers: []string{id}})
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "is in todo"), "error: %v", err)
+	w.untouched(t, "")
+
+	startGroupCard(t, w.root, late)
+	cycle := planCycle(transactionSnapshot(t, w.root, id))
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{AddMembers: []string{id}}))
+	w.refresh(t)
+	testassert.False(t, w.plan.Cycles[id] != cycle || w.plan.Sealed || !slices.Contains(w.plan.TaskIDs, id), "plan after the addition: %+v", w.plan)
+	batch := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{id}, Base: sha("b"), TargetCommit: sha("c"), Requirements: archiveRequirements()}
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{Batch: &batch}))
+	w.refresh(t)
+	closeOwedBatch(t, w.root, batch)
+	requireClosed(t, w.root, batch.BatchID)
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{Seal: true}))
+	w.refresh(t)
+	testassert.False(t, !w.plan.Sealed || w.plan.Cycles[id] != cycle, "plan after the seal: %+v", w.plan)
+	if problems := CheckReviewGate(w.root, []string{w.first, id}); len(problems) != 0 {
+		t.Fatalf("%v", problems)
+	}
+}
+
+// The capture behind untouched covers each file it names: a change to any one of
+// them is a difference.
+func TestAddMembersCaptureSeesEachFile(t *testing.T) {
+	cases := []struct {
+		label  string
+		tamper func(t *testing.T, w *membersWorld)
+	}{
+		{"batch record first", func(t *testing.T, w *membersWorld) {
+			w.writeGroup(t, reviewBatchName("first"), map[string]string{"tampered": "yes"})
+		}},
+		{"plan copy of the first member", func(t *testing.T, w *membersWorld) { w.putFile(t, w.first, "reviews/plan.json", "{}") }},
+		{"card file of the candidate", func(t *testing.T, w *membersWorld) {
+			w.edit(t, w.candidate, func(text string) (string, error) { return text + "\ntampered\n", nil })
+		}},
+		{"plan copy of the candidate", func(t *testing.T, w *membersWorld) { w.putFile(t, w.candidate, "reviews/plan.json", "{}") }},
+	}
+	for _, c := range cases {
+		t.Run(c.label, func(t *testing.T) {
+			w := newMembersWorld(t, "members-capture", false)
+			w.capture(t)
+			if changed := w.differences(t); len(changed) != 0 {
+				t.Fatalf("differences before any change: %v", changed)
+			}
+			c.tamper(t, w)
+			if changed := w.differences(t); !slices.Equal(changed, []string{c.label}) {
+				t.Fatalf("differences: %v", changed)
+			}
+		})
+	}
+}
+
+// A member added while its start is unconfirmed cannot be rolled back: the
+// addition publishes a plan copy into the card, so the launcher's revision is
+// stale, and no other caller owns the rollback. The plan stays consistent with the
+// card in working, which cannot reach the state "member rolled back to todo". The
+// start finishes through unresolve and adopt, and the plan seals with no rebind.
+func TestAddMembersThenStartRollback(t *testing.T) {
+	w := newMembersWorld(t, "members-rollback", false)
+	w.relocate(t, w.second, "archived")
+	late := modelTodoCard(t, w.root, "members-rollback-c", evidenceGroup)
+	id := late.Entry.TaskID
+	w.candidate = id
+	moved := beginStart(t, w.root, late)
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{AddMembers: []string{id}}), "a member with an unconfirmed start was refused")
+	w.refresh(t)
+	if cycle := planCycle(transactionSnapshot(t, w.root, id)); w.plan.Cycles[id] != cycle {
+		t.Fatalf("cycle %q, want %q", w.plan.Cycles[id], cycle)
+	}
+
+	err := RollbackDocument(w.root, moved, late.Text, "todo")
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "expected revision") || !strings.Contains(err.Error(), "current revision"), "rollback with the launcher entry: %v", err)
+	err = RollbackDocument(w.root, bound(t, w.root, id).Entry, late.Text, "todo")
+	testassert.ErrContains(t, err, "start rollback binding", "rollback with a rebound entry")
+	s := transactionSnapshot(t, w.root, id)
+	if pointer, ok := w.planOf(t, id); s.Entry.State != "working" || !ok || pointer != w.plan.PlanID || planCycle(s) != w.plan.Cycles[id] {
+		t.Fatalf("after the refused rollback: state %s, pointer %q %v, cycle %q, plan %q", s.Entry.State, pointer, ok, planCycle(s), w.plan.Cycles[id])
+	}
+	err = w.extend(ReviewPlanExtension{Seal: true})
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "every member assigned") || strings.Contains(err.Error(), "terminal"), "seal before the member has a batch: %v", err)
+	if problems := CheckReviewGate(w.root, []string{w.first, id}); len(problems) != 0 {
+		t.Fatalf("%v", problems)
+	}
+	if code, out, errs, err := CheckBoard(w.root, []string{w.first, id}, false); err != nil || code != 0 {
+		t.Fatalf("check: %d %s %v %v", code, out, errs, err)
+	}
+	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(w.root, moved, "tmux:s:w:p", "late step failed")))
+	testassert.NoErr(t, testassert.ErrOf(AdoptExecution(w.root, bound(t, w.root, id), "user:adopt")))
+	if kinds := chainKinds(ledgerOf(t, w.root, id)); !slices.Equal(kinds, []string{TransitionStart, TransitionUnresolve, TransitionAdopt}) {
+		t.Fatalf("chain %v", kinds)
+	}
+	testassert.Eq(t, planCycle(transactionSnapshot(t, w.root, id)), w.plan.Cycles[id], "the adoption changed the execution cycle")
+	batch := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{id}, Base: sha("b"), TargetCommit: sha("c"), Requirements: archiveRequirements()}
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{Batch: &batch}))
+	w.refresh(t)
+	closeOwedBatch(t, w.root, batch)
+	requireClosed(t, w.root, batch.BatchID)
+	testassert.NoErr(t, w.extend(ReviewPlanExtension{Seal: true}))
+	if w.refresh(t); !w.plan.Sealed {
+		t.Fatalf("plan after the seal: %+v", w.plan)
+	}
+	if problems := CheckReviewGate(w.root, []string{w.first, id}); len(problems) != 0 {
+		t.Fatalf("%v", problems)
 	}
 }

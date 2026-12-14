@@ -7,6 +7,7 @@ import (
 	"time"
 
 	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // projectDispatchAt is the slot of card id with the record named record (none
@@ -30,9 +31,7 @@ func projectDispatchAt(t *testing.T, root, id, record string, base *uint64) *dis
 		v = projectDispatchBase(s, d, base)
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return v
 }
 
@@ -48,28 +47,16 @@ func dispatchRefines(t *testing.T, root, id, from, to string, origin uint64, eve
 	err := fn()
 	after := projectDispatchAt(t, root, id, to, &before.base)
 	if !accepted {
-		if err == nil {
-			t.Fatalf("refused %T succeeded", e)
-		}
-		if _, ok := before.next(e); ok {
-			t.Fatalf("kernel accepts %T on %+v", e, before.state)
-		}
-		if after.state != before.state {
-			t.Fatalf("refused %T changed the projection: %+v -> %+v", e, before.state, after.state)
-		}
+		testassert.Err(t, err, "refused %T succeeded", e)
+		testassert.False(t, testassert.OkOf(before.next(e)), "kernel accepts %T on %+v", e, before.state)
+		testassert.Eq(t, after.state, before.state, "refused %T changed the projection: %+v -> %+v", e, before.state, after.state)
 		return
 	}
-	if err != nil {
-		t.Fatalf("%T: %v", e, err)
-	}
+	testassert.NoErr(t, err, "%T", e)
 	want, ok := before.next(e)
-	if !ok {
-		t.Fatalf("kernel refuses %T on %+v", e, before.state)
-	}
+	testassert.True(t, ok, "kernel refuses %T on %+v", e, before.state)
 	after.state.Round += origin
-	if after.state != want {
-		t.Fatalf("%T: projection %+v, kernel %+v", e, after.state, want)
-	}
+	testassert.Eq(t, after.state, want, "%T: projection %+v, kernel %+v", e, after.state, want)
 }
 
 // rewriteDispatch replaces the stored record of d with mutate(d), the card's
@@ -105,13 +92,9 @@ func rewriteDispatch(t *testing.T, root string, d Dispatch, mutate func(*Dispatc
 		}
 		return tx.Put(d.Input.TaskID, "spec.md", text)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	read, err := ReadDispatch(root, d.Input.TaskID, d.Input.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return read
 }
 
@@ -152,13 +135,9 @@ func TestDispatchPrepareRefinesKernel(t *testing.T) {
 	// An open round blocks the next one.
 	dispatchRefines(t, root, id, "one", "one", 0, prepareEvent(true, true, dispatchkernel.ColReview), false, prepareFn(root, dispatchInput(s, "two")))
 	d, err := ReadDispatch(root, id, "one")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	for _, target := range []string{"working", "review"} {
-		if _, err := dispatchMove(t, root, d, target); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, target)))
 	}
 	// A completed binding is terminal: the next round raises the round and the epoch.
 	dispatchRefines(t, root, id, "one", "two", 1, prepareEvent(true, true, dispatchkernel.ColReview), true, prepareFn(root, dispatchInput(s, "two")))
@@ -183,14 +162,10 @@ func TestDispatchPrepareEpochRefinesKernel(t *testing.T) {
 		id := s.Entry.TaskID
 		d := prepareTestDispatch(t, root, dispatchInput(s, "one"))
 		for _, target := range []string{"working", "review"} {
-			if _, err := dispatchMove(t, root, d, target); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, target)))
 		}
 		d, err := ReadDispatch(root, id, "one")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		d = rewriteDispatch(t, root, d, func(d *Dispatch) { d.Authorization.Epoch = epoch })
 		room := epoch != ^uint64(0)
 		dispatchRefines(t, root, id, "one", map[bool]string{true: "two", false: "one"}[room], 1, prepareEvent(true, room, dispatchkernel.ColReview), room, prepareFn(root, dispatchInput(s, "two")))
@@ -221,9 +196,7 @@ func TestDispatchAttemptAndReauthorizeRefineKernel(t *testing.T) {
 	text, _ := setMetadata(s.Text, FieldSession, "codex original-session")
 	text, _ = setMetadata(text, FieldWindow, "herdr:t1:p1")
 	text, _ = setMetadata(text, FieldOwner, "codex")
-	if err := fixtureWrite(root, s.Entry, text); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, fixtureWrite(root, s.Entry, text))
 	d := prepareTestDispatch(t, root, dispatchInput(s, "one"))
 	attempt := func(expected uint64) func() error {
 		return func() error { _, err := BeginDispatchAttempt(root, id, "one", expected); return err }
@@ -243,12 +216,8 @@ func TestDispatchAttemptAndReauthorizeRefineKernel(t *testing.T) {
 	}
 	dispatchRefines(t, root, id, "one", "one", 0, reauthorizeEvent(d.Authorization, true, false, true), true, reauthorize())
 	d, _ = ReadDispatch(root, id, "one")
-	if d.Authorization.Epoch != 2 || d.State != DispatchPrepared {
-		t.Fatalf("reauthorized %+v", d)
-	}
-	if _, err := dispatchMove(t, root, d, "working"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, d.Authorization.Epoch != 2 || d.State != DispatchPrepared, "reauthorized %+v", d)
+	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
 	// An accepted round needs a fresh stopped exit.
 	dispatchRefines(t, root, id, "one", "one", 0, reauthorizeEvent(d.Authorization, true, false, true), false, reauthorize())
 	exit := stoppedDispatchFixture(transactionSnapshot(t, root, id))
@@ -267,9 +236,7 @@ func TestDispatchAttemptAndReauthorizeRefineKernel(t *testing.T) {
 	d, _ = ReadDispatch(root, id, "one")
 	// A terminal round is never reauthorized or attempted again.
 	for _, target := range []string{"working", "review"} {
-		if _, err := dispatchMove(t, root, d, target); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, target)))
 	}
 	d, _ = ReadDispatch(root, id, "one")
 	dispatchRefines(t, root, id, "one", "one", 0, reauthorizeEvent(d.Authorization, true, true, true), false, reauthorize())
@@ -385,9 +352,7 @@ func TestDispatchEndRefinesKernel(t *testing.T) {
 
 	// An accepted round is ended only with a decision.
 	two, _ := ReadDispatch(root, id, "two")
-	if _, err := dispatchMove(t, root, two, "working"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, two, "working")))
 	two, _ = ReadDispatch(root, id, "two")
 	dispatchRefines(t, root, id, "two", "two", 0, endEvent(two, true, false, false), false, end(two, two.Revision, DispatchCancelled))
 	dispatchRefines(t, root, id, "two", "two", 0, endEvent(two, true, true, false), true, end(two, two.Revision, DispatchCancelled, "user"))
@@ -408,9 +373,7 @@ func TestDispatchEndRefinesKernel(t *testing.T) {
 	did := done.Entry.TaskID
 	c := prepareTestDispatch(t, root, dispatchInput(done, "completed"))
 	for _, target := range []string{"working", "review"} {
-		if _, err := dispatchMove(t, root, c, target); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, c, target)))
 	}
 	c, _ = ReadDispatch(root, did, "completed")
 	dispatchRefines(t, root, did, "completed", "completed", 0, endEvent(c, true, true, true), false, func() error {
@@ -459,9 +422,7 @@ func TestDispatchCycleRefinesKernel(t *testing.T) {
 	other := coordinatorCard(t, root, "kernel-cycle-accepted")
 	oid := other.Entry.TaskID
 	a := prepareTestDispatch(t, root, dispatchInput(other, "accepted"))
-	if _, err := dispatchMove(t, root, a, "working"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, a, "working")))
 	a, _ = ReadDispatch(root, oid, "accepted")
 	a = rewriteDispatch(t, root, a, func(d *Dispatch) { d.Cycle = "stale-cycle" })
 	dispatchRefines(t, root, oid, "accepted", "accepted", 0, cycle(func(v *dispatchView) dispatchkernel.Event {
@@ -472,9 +433,7 @@ func TestDispatchCycleRefinesKernel(t *testing.T) {
 		return err
 	})
 	entry := transactionSnapshot(t, root, oid).Entry
-	if _, err := BindExecutionCursor(root, entry); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, entry)))
 	dispatchRefines(t, root, oid, "accepted", "accepted", 0, cycle(func(v *dispatchView) dispatchkernel.Event {
 		round, epoch := v.pair(a.Authorization)
 		return dispatchkernel.Retain{AuthRound: round, AuthEpoch: epoch, Decided: true, Rev: true, Rec: true}
@@ -535,9 +494,7 @@ func TestDispatchRetainRefinesKernel(t *testing.T) {
 	id := s.Entry.TaskID
 	d := prepareTestDispatch(t, root, dispatchInput(s, "one"))
 	current := transactionSnapshot(t, root, id)
-	if _, err := BindExecutionCursor(root, current.Entry); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, current.Entry)))
 	takeover := func(revision uint64, decision string) func() error {
 		return func() error {
 			_, err := BeginTakeover(root, current.Entry, TakeoverInput{Owner: "codex", Session: "next", Decision: decision,
@@ -553,15 +510,11 @@ func TestDispatchRetainRefinesKernel(t *testing.T) {
 	did := done.Entry.TaskID
 	c := prepareTestDispatch(t, root, dispatchInput(done, "completed"))
 	for _, target := range []string{"working", "review"} {
-		if _, err := dispatchMove(t, root, c, target); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, c, target)))
 	}
 	c, _ = ReadDispatch(root, did, "completed")
 	entry := transactionSnapshot(t, root, did).Entry
-	if _, err := BindExecutionCursor(root, entry); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, entry)))
 	dispatchRefines(t, root, did, "completed", "completed", 0, retainEvent(c.Authorization, true, true), false, func() error {
 		_, err := BeginTakeover(root, entry, TakeoverInput{Owner: "codex", Session: "next", Decision: "user",
 			Dispatch: &DispatchTakeover{Authorization: c.Authorization, Revision: c.Revision, Mode: "retain"}})
@@ -604,9 +557,7 @@ func TestDispatchExecutorWritesRefineKernel(t *testing.T) {
 		return func() error { _, err := ReadExecutionSnapshot(root, id, a); return err }
 	}
 	dispatchRefines(t, root, id, "one", "one", 0, execEvent(d.Authorization, true, false), true, read(d.Authorization))
-	if _, err := dispatchMove(t, root, d, "working"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
 	dispatchRefines(t, root, id, "one", "one", 0, execEvent(d.Authorization, true, true), true, write(d.Authorization, "six.md"))
 	// A pending round past its deadline backs no write.
 	late := dispatchCard(t, root, "kernel-exec-late")
@@ -618,9 +569,7 @@ func TestDispatchExecutorWritesRefineKernel(t *testing.T) {
 	})
 	// A terminal round backs none.
 	for _, target := range []string{"review"} {
-		if _, err := dispatchMove(t, root, d, target); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, target)))
 	}
 	dispatchRefines(t, root, id, "one", "one", 0, func(v *dispatchView) dispatchkernel.Event {
 		return execEvent(d.Authorization, true, false)(v)
