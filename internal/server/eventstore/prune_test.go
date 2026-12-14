@@ -1,10 +1,12 @@
 package eventstore
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -324,6 +326,7 @@ func TestPruneDryRunZeroWriteSideEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 	offlineWALDir := t.TempDir()
+	offlineWALWithSHMDir := t.TempDir()
 	for _, suffix := range []string{"", "-wal"} {
 		raw, err := os.ReadFile(filepath.Join(walSrcDir, filename+suffix))
 		if err != nil {
@@ -334,6 +337,23 @@ func TestPruneDryRunZeroWriteSideEffects(t *testing.T) {
 			walSrcStore.Close()
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(offlineWALWithSHMDir, filename+suffix), raw, 0o600); err != nil {
+			walSrcStore.Close()
+			t.Fatal(err)
+		}
+	}
+	shmRaw, err := os.ReadFile(filepath.Join(walSrcDir, filename+"-shm"))
+	if err != nil {
+		walSrcStore.Close()
+		t.Fatal(err)
+	}
+	if len(shmRaw) == 0 {
+		walSrcStore.Close()
+		t.Fatal("expected non-empty -shm in live WAL fixture")
+	}
+	if err := os.WriteFile(filepath.Join(offlineWALWithSHMDir, filename+"-shm"), shmRaw, 0o600); err != nil {
+		walSrcStore.Close()
+		t.Fatal(err)
 	}
 	if err := walSrcStore.Close(); err != nil {
 		t.Fatal(err)
@@ -342,6 +362,10 @@ func TestPruneDryRunZeroWriteSideEffects(t *testing.T) {
 	beforeOfflineWAL := snapshotDir(t, offlineWALDir)
 	if len(beforeOfflineWAL) != 2 {
 		t.Fatalf("offline WAL fixture should have exactly 2 files (main + -wal), got %+v", beforeOfflineWAL)
+	}
+	beforeOfflineWALWithSHM := snapshotDir(t, offlineWALWithSHMDir)
+	if len(beforeOfflineWALWithSHM) != 3 {
+		t.Fatalf("offline WAL+SHM fixture should have exactly 3 files (main + -wal + -shm), got %+v", beforeOfflineWALWithSHM)
 	}
 	// Make TMPDIR unwritable to prove offline WAL dry-run creates zero temp files.
 	unwritableTmp := filepath.Join(t.TempDir(), "not-a-directory")
@@ -363,29 +387,85 @@ func TestPruneDryRunZeroWriteSideEffects(t *testing.T) {
 		}
 	})
 
-	// 6. Active WAL database (with -wal and -shm present) reads uncheckpointed rows cleanly.
-	liveDir := t.TempDir()
-	liveStore, err := Open(liveDir, fixedClock(now))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer liveStore.Close()
-	if _, err := liveStore.AppendBatch(t.Context(), []Record{
-		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-48 * time.Hour)}},
-		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, At: now}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	livePlan, err := PruneDryRun(t.Context(), liveDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
-	if err != nil || livePlan.Pruned != 1 || livePlan.PrunedThrough != 1 {
-		t.Fatalf("PruneDryRun(live WAL) = %+v, err=%v; want (1, 1)", livePlan, err)
-	}
+	// 5b. Offline crash copy retaining main + -wal + -shm must remain byte-identical (zero -shm truncation or writes).
+	t.Run("offline_wal_with_shm_unwritable_tmpdir", func(t *testing.T) {
+		t.Setenv("TMPDIR", unwritableTmp)
+		t.Setenv("TMP", unwritableTmp)
+		t.Setenv("TEMP", unwritableTmp)
+
+		offlinePlan, err := PruneDryRun(t.Context(), offlineWALWithSHMDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+		if err != nil || offlinePlan.Pruned != 3 || offlinePlan.PrunedThrough != 3 {
+			t.Fatalf("PruneDryRun(offline WAL+SHM, unwritable TMPDIR) = %+v, err=%v; want (3, 3)", offlinePlan, err)
+		}
+		afterOfflineWALWithSHM := snapshotDir(t, offlineWALWithSHMDir)
+		if !slices.Equal(beforeOfflineWALWithSHM, afterOfflineWALWithSHM) {
+			t.Fatalf("PruneDryRun modified offline WAL+SHM source file set:\nbefore=%+v\nafter =%+v", beforeOfflineWALWithSHM, afterOfflineWALWithSHM)
+		}
+	})
+
+	// 6. Active WAL database (with -wal and -shm present) reads uncheckpointed rows cleanly
+	// without touching -shm or requiring a writable temp directory.
+	t.Run("active_wal_database", func(t *testing.T) {
+		liveDir := t.TempDir()
+		t.Setenv("TMPDIR", unwritableTmp)
+		t.Setenv("TMP", unwritableTmp)
+		t.Setenv("TEMP", unwritableTmp)
+		liveStore, err := Open(liveDir, fixedClock(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer liveStore.Close()
+		if _, err := liveStore.AppendBatch(t.Context(), []Record{
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-48 * time.Hour)}},
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, At: now}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Record stat metadata (without opening -shm) so we can confirm PruneDryRun does not mutate sidecars.
+		type fileMeta struct {
+			size  int64
+			modNS int64
+		}
+		statSet := func() map[string]fileMeta {
+			out := make(map[string]fileMeta)
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				info, err := os.Stat(filepath.Join(liveDir, filename+suffix))
+				if err != nil {
+					t.Fatalf("stat %s%s: %v", filename, suffix, err)
+				}
+				out[filename+suffix] = fileMeta{size: info.Size(), modNS: info.ModTime().UnixNano()}
+			}
+			return out
+		}
+		beforeMeta := statSet()
+
+		livePlan, err := PruneDryRun(t.Context(), liveDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+		if err != nil || livePlan.Pruned != 1 || livePlan.PrunedThrough != 1 {
+			t.Fatalf("PruneDryRun(live WAL) = %+v, err=%v; want (1, 1)", livePlan, err)
+		}
+		afterMeta := statSet()
+		for name, want := range beforeMeta {
+			if got := afterMeta[name]; got != want {
+				t.Fatalf("PruneDryRun mutated active file %s metadata: before=%+v after=%+v", name, want, got)
+			}
+		}
+		// Ensure the live store can still write and close cleanly afterward.
+		if _, err := liveStore.AppendBatch(t.Context(), []Record{
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskDocumentUpdated, At: now}},
+		}); err != nil {
+			t.Fatalf("liveStore.AppendBatch after PruneDryRun: %v", err)
+		}
+		if err := liveStore.Close(); err != nil {
+			t.Fatalf("liveStore.Close after PruneDryRun: %v", err)
+		}
+	})
 }
 
 func TestPruneDryRunCheckpointInterleavings(t *testing.T) {
 	now := time.Date(2026, 12, 14, 17, 30, 0, 0, time.UTC)
 
-	t.Run("active_db_pinned_snapshot_survives_concurrent_close_checkpoint", func(t *testing.T) {
+	t.Run("active_db_concurrent_close_checkpoint_returns_retryable_error", func(t *testing.T) {
 		dir := t.TempDir()
 		store, err := Open(dir, fixedClock(now))
 		if err != nil {
@@ -409,27 +489,30 @@ func TestPruneDryRunCheckpointInterleavings(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Trigger store.Close() (TRUNCATE checkpoint) concurrently once PruneDryRun pins its SQLite read tx.
-		closeDone := make(chan error, 1)
-		origHook := afterLiveSnapshotTxHook
-		t.Cleanup(func() { afterLiveSnapshotTxHook = origHook })
-		afterLiveSnapshotTxHook = func() {
-			go func() {
-				closeDone <- store.Close()
-			}()
-			// Give Close() time to enter PRAGMA wal_checkpoint(TRUNCATE) against our pinned read tx.
-			time.Sleep(50 * time.Millisecond)
+		// Deterministically run store.Close() (TRUNCATE checkpoint) synchronously
+		// between opening mainFile and opening -wal so no sleep is involved.
+		hookTriggered := false
+		origHook := beforeOverlayWALOpenHook
+		t.Cleanup(func() { beforeOverlayWALOpenHook = origHook })
+		beforeOverlayWALOpenHook = func() {
+			hookTriggered = true
+			if err := store.Close(); err != nil {
+				t.Errorf("concurrent store.Close(): %v", err)
+			}
 		}
 
-		plan, err := PruneDryRun(t.Context(), dir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
-		if err != nil {
-			t.Fatalf("PruneDryRun(live concurrent Close): %v", err)
+		if _, err := PruneDryRun(t.Context(), dir, PruneRequest{MaxAge: 24 * time.Hour, Now: now}); !errors.Is(err, ErrSnapshotChanged) {
+			t.Fatalf("PruneDryRun(active mid-read Close checkpoint) = %v; want ErrSnapshotChanged", err)
 		}
-		if plan.Pruned != 2 || plan.PrunedThrough != 2 {
-			t.Fatalf("PruneDryRun(live concurrent Close) = %+v; want (2, 2)", plan)
+		if !hookTriggered {
+			t.Fatal("expected deterministic checkpoint hook to execute during PruneDryRun")
 		}
-		if closeErr := <-closeDone; closeErr != nil {
-			t.Fatalf("concurrent store.Close(): %v", closeErr)
+
+		// Retrying after the checkpoint completes returns the exact count.
+		beforeOverlayWALOpenHook = nil
+		retryPlan, err := PruneDryRun(t.Context(), dir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+		if err != nil || retryPlan.Pruned != 2 || retryPlan.PrunedThrough != 2 {
+			t.Fatalf("PruneDryRun retry after active Close = %+v, err=%v; want (2, 2)", retryPlan, err)
 		}
 	})
 
@@ -501,6 +584,133 @@ func TestPruneDryRunCheckpointInterleavings(t *testing.T) {
 			t.Fatalf("PruneDryRun retry = %+v, err=%v; want (2, 2)", retryPlan, err)
 		}
 	})
+}
+
+func TestHotRollbackJournalReadOnlyRecovery(t *testing.T) {
+	now := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+	srcDir := t.TempDir()
+	store, err := Open(srcDir, fixedClock(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendBatch(t.Context(), []Record{
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-48 * time.Hour)}},
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-36 * time.Hour)}},
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, At: now}},
+	}); err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch to rollback journal mode with a tiny cache so an uncommitted
+	// transaction spills dirty pages into the main DB while writing original
+	// pages into events.sqlite-journal.
+	rawDB, err := sql.Open("sqlite", sqliteFileURI(filepath.Join(srcDir, filename), "mode=rw&_pragma=journal_mode(DELETE)&_pragma=synchronous(FULL)&_pragma=cache_size(1)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB.SetMaxOpenConns(1)
+	tx, err := rawDB.BeginTx(t.Context(), nil)
+	if err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(t.Context(), "DELETE FROM events"); err != nil {
+		tx.Rollback()
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	largeData := `{"pad":"` + strings.Repeat("x", 2048) + `"}`
+	for i := range 80 {
+		if _, err := tx.ExecContext(t.Context(),
+			`INSERT INTO events (outbox_id, at, at_ns, project_id, kind, type, task_id, data)
+			 VALUES (?, ?, ?, 'p-1', 'task_changed', 'task.document_updated', ?, ?)`,
+			fmt.Sprintf("uncommitted-%d", i), now.Format(time.RFC3339Nano), now.UnixNano(), fmt.Sprintf("uncommitted-%d", i), largeData,
+		); err != nil {
+			tx.Rollback()
+			rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+
+	mainBytes, err := os.ReadFile(filepath.Join(srcDir, filename))
+	if err != nil {
+		tx.Rollback()
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	journalBytes, err := os.ReadFile(filepath.Join(srcDir, filename+"-journal"))
+	if err != nil {
+		tx.Rollback()
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	_ = tx.Rollback()
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(journalBytes) < 512 || !bytes.Equal(journalBytes[:8], rollbackJournalMagic[:]) {
+		t.Fatalf("expected non-empty hot rollback journal with magic header, got len=%d", len(journalBytes))
+	}
+
+	// Prove non-vacuity: the main DB alone (without applying -journal) does not
+	// reflect the committed 2-prunable-events state because dirty pages spilled.
+	mainOnlyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mainOnlyDir, filename), mainBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if mainOnlyPlan, mainOnlyErr := PruneDryRun(t.Context(), mainOnlyDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now}); mainOnlyErr == nil && mainOnlyPlan.Pruned == 2 && mainOnlyPlan.PrunedThrough == 2 {
+		t.Fatalf("main-only fixture unexpectedly matched committed state (%+v); dirty pages did not spill to main DB", mainOnlyPlan)
+	}
+
+	// Stage two offline copies with both main DB and hot -journal.
+	dryRunDir := t.TempDir()
+	reopenDir := t.TempDir()
+	for _, dst := range []string{dryRunDir, reopenDir} {
+		if err := os.WriteFile(filepath.Join(dst, filename), mainBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, filename+"-journal"), journalBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	unwritableTmp := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(unwritableTmp, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", unwritableTmp)
+	t.Setenv("TMP", unwritableTmp)
+	t.Setenv("TEMP", unwritableTmp)
+
+	before := snapshotDir(t, dryRunDir)
+	plan, err := PruneDryRun(t.Context(), dryRunDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+	if err != nil || plan.Pruned != 2 || plan.PrunedThrough != 2 {
+		t.Fatalf("PruneDryRun(hot rollback journal) = %+v, err=%v; want (2, 2)", plan, err)
+	}
+	after := snapshotDir(t, dryRunDir)
+	if !slices.Equal(before, after) {
+		t.Fatalf("PruneDryRun modified hot rollback journal directory:\nbefore=%+v\nafter =%+v", before, after)
+	}
+
+	// Open startup probe must roll back the hot journal in memory (not report
+	// ErrCorrupt) and let SQLite recover the 3 committed events cleanly.
+	reopened, err := Open(reopenDir, fixedClock(now))
+	if err != nil {
+		t.Fatalf("Open(hot rollback journal): %v", err)
+	}
+	defer reopened.Close()
+	hist, err := reopened.QueryHistory(t.Context(), HistoryRequest{Order: "asc", Limit: 100})
+	if err != nil {
+		t.Fatalf("QueryHistory after hot rollback journal recovery: %v", err)
+	}
+	if len(hist.Events) != 3 || hist.Events[0].Seq != 1 || hist.Events[1].Seq != 2 || hist.Events[2].Seq != 3 {
+		t.Fatalf("recovered events = %+v; want 3 committed events (seqs 1..3)", hist.Events)
+	}
 }
 
 func TestResetCorruptExistingAndAbsentDB(t *testing.T) {

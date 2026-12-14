@@ -49,8 +49,8 @@ var (
 	ErrInvalidQuery = errors.New("invalid event query")
 	// ErrClosed reports that an operation was attempted on a closed Store.
 	ErrClosed = errors.New("event store is closed")
-	// ErrSnapshotChanged reports that the database or its WAL changed while an
-	// offline read-only inspection was in progress; callers may retry.
+	// ErrSnapshotChanged reports that the database or its sidecars changed while a
+	// read-only inspection was in progress; callers may retry.
 	ErrSnapshotChanged = errors.New("event store snapshot changed concurrently")
 )
 
@@ -457,7 +457,7 @@ func openReaderDB(path string, immutable bool) (*sql.DB, error) {
 // an uncheckpointed WAL exists.
 func probeExistingDB(ctx context.Context, absDir, path string, files dbFilePresence) (string, error) {
 	var epoch string
-	err := withReadOnlySnapshot(ctx, absDir, path, files, false, func(q queryRunner) error {
+	err := withReadOnlySnapshot(ctx, absDir, path, files, func(q queryRunner) error {
 		if err := checkQuickCheck(ctx, q, path); err != nil {
 			return err
 		}

@@ -209,7 +209,7 @@ func PruneDryRun(ctx context.Context, dataDir string, req PruneRequest) (PruneRe
 	}
 
 	var result PruneResult
-	err = withReadOnlySnapshot(ctx, absDir, path, files, true, func(q queryRunner) error {
+	err = withReadOnlySnapshot(ctx, absDir, path, files, func(q queryRunner) error {
 		if err := checkQuickCheck(ctx, q, path); err != nil {
 			return err
 		}

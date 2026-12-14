@@ -11,7 +11,6 @@ import (
 	iofs "io/fs"
 	"maps"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
@@ -19,100 +18,49 @@ import (
 )
 
 const (
-	sqliteHeaderMagic = "SQLite format 3\x00"
-	sqliteHeaderSize  = 100
-	walHeaderSize     = 32
-	walFrameHdrSize   = 24
-	walMagicLE        = 0x377f0682
-	walMagicBE        = 0x377f0683
-	walFormatVersion  = 3007000
+	sqliteHeaderMagic    = "SQLite format 3\x00"
+	sqliteHeaderSize     = 100
+	walHeaderSize        = 32
+	walFrameHdrSize      = 24
+	walMagicLE           = 0x377f0682
+	walMagicBE           = 0x377f0683
+	walFormatVersion     = 3007000
+	journalHeaderMinSize = 28
 )
 
-// Test hooks for deterministic checkpoint interleaving tests (nil in production).
-var (
-	beforeOverlayWALOpenHook func()
-	afterLiveSnapshotTxHook  func()
-)
+var rollbackJournalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
+
+// Test hook for deterministic checkpoint interleaving tests (nil in production).
+var beforeOverlayWALOpenHook func()
 
 // withReadOnlySnapshot runs fn against a read-only view of events.sqlite that
-// never creates temporary files and never writes to, checkpoints, or creates
-// sidecars in absDir.
+// never creates temporary files and never writes to, checkpoints, or opens/creates
+// -shm or other sidecars in absDir.
 //
-// When allowLiveReader is true and both -wal and -shm already exist (an active
-// WAL database), fn runs inside a single SQLite read-only snapshot transaction
-// pinned against the source database so concurrent checkpoints cannot hide
-// already-committed events.
-//
-// When -wal is absent, path is opened directly with mode=ro&immutable=1.
-// When -wal is present on an offline copy (or during Open probing where even
-// an existing -shm must remain byte-identical), a pure-Go read-only SQLite VFS
-// overlays committed WAL frames directly over the read-only file handles. Both
-// offline paths verify pre/post file stability and return ErrSnapshotChanged
-// if the underlying database or WAL mutated while being read.
-func withReadOnlySnapshot(ctx context.Context, absDir, path string, files dbFilePresence, allowLiveReader bool, fn func(q queryRunner) error) error {
-	if allowLiveReader && files.wal && files.shm {
-		err := withLiveSQLiteReadSnapshot(ctx, path, fn)
-		if err == nil || !isSQLiteReadOnlyError(err) {
-			return err
-		}
-		// Fall back to pure read-only WAL overlay if -shm sits on a read-only mount.
-		return withWALOverlayReadSnapshot(ctx, absDir, path, fn)
-	}
+// When neither -wal nor -journal exists, path is opened directly with
+// mode=ro&immutable=1. When -wal or -journal is present (whether an active WAL
+// database, an offline crash copy retaining -shm, or a database with a hot
+// rollback journal), a pure-Go read-only SQLite VFS overlays rollback-journal
+// pages and committed WAL frames directly over read-only file handles without
+// ever opening -shm. Both paths verify pre/post file stability and return
+// ErrSnapshotChanged if the underlying database or sidecars mutated while read.
+func withReadOnlySnapshot(ctx context.Context, absDir, path string, files dbFilePresence, fn func(q queryRunner) error) error {
 	if !files.wal && !files.journal {
 		return withImmutableReadSnapshot(ctx, absDir, path, fn)
 	}
-	return withWALOverlayReadSnapshot(ctx, absDir, path, fn)
-}
-
-func isSQLiteReadOnlyError(err error) bool {
-	if err == nil {
-		return false
-	}
-	type sqliteCoder interface{ Code() int }
-	var coded sqliteCoder
-	if errors.As(err, &coded) && coded.Code()&0xff == 8 { // SQLITE_READONLY
-		return true
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "readonly")
-}
-
-func withLiveSQLiteReadSnapshot(ctx context.Context, path string, fn func(q queryRunner) error) error {
-	db, err := openReaderDB(path, false)
-	if err != nil {
-		return err
-	}
-	db.SetMaxOpenConns(1)
-	defer db.Close()
-
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	// Issue an immediate read inside tx so SQLite acquires and pins its WAL
-	// read-mark before any subsequent checkpoint or closure can proceed.
-	var pinned int
-	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM sqlite_master LIMIT 1").Scan(&pinned); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		if isSQLiteCorruptError(err) {
-			return corruptError(path, err.Error())
-		}
-		return err
-	}
-	if afterLiveSnapshotTxHook != nil {
-		afterLiveSnapshotTxHook()
-	}
-
-	if err := fn(tx); err != nil {
-		return err
-	}
-	return nil
+	return withOverlayReadSnapshot(ctx, absDir, path, fn)
 }
 
 func withImmutableReadSnapshot(ctx context.Context, absDir, path string, fn func(q queryRunner) error) error {
 	pre, err := captureDBStamp(absDir, path)
 	if err != nil {
 		return err
+	}
+	if !pre.main.exists {
+		return fmt.Errorf("%w: %s disappeared before read-only inspection", ErrSnapshotChanged, path)
+	}
+	if pre.wal.exists || pre.journal.exists {
+		return fmt.Errorf("%w: %s sidecar appeared before immutable read", ErrSnapshotChanged, path)
 	}
 
 	db, err := openReaderDB(path, true)
@@ -148,7 +96,7 @@ func withImmutableReadSnapshot(ctx context.Context, absDir, path string, fn func
 	return closeErr
 }
 
-func withWALOverlayReadSnapshot(ctx context.Context, absDir, path string, fn func(q queryRunner) error) error {
+func withOverlayReadSnapshot(ctx context.Context, absDir, path string, fn func(q queryRunner) error) error {
 	pre, err := captureDBStamp(absDir, path)
 	if err != nil {
 		return err
@@ -175,17 +123,25 @@ func withWALOverlayReadSnapshot(ctx context.Context, absDir, path string, fn fun
 		defer walFile.Close()
 	}
 
-	// Verify stability immediately after opening both files so a checkpoint
-	// between opening mainFile and walFile is caught before querying.
+	journalFile, err := fs.OpenSharedRegularFileIfExists(absDir, path+"-journal")
+	if err != nil {
+		return err
+	}
+	if journalFile != nil {
+		defer journalFile.Close()
+	}
+
+	// Verify stability immediately after opening main and sidecar files so a
+	// checkpoint or rollback between opens is caught before querying.
 	mid, err := captureDBStamp(absDir, path)
 	if err != nil {
 		return err
 	}
 	if !pre.equal(mid) {
-		return fmt.Errorf("%w: %s changed between reading main database and WAL", ErrSnapshotChanged, path)
+		return fmt.Errorf("%w: %s changed between reading main database and sidecars", ErrSnapshotChanged, path)
 	}
 
-	overlay, err := buildWALOverlayFS(mainFile, walFile)
+	overlay, err := buildSnapshotOverlayFS(mainFile, walFile, journalFile)
 	if err != nil {
 		return err
 	}
@@ -222,7 +178,7 @@ func withWALOverlayReadSnapshot(ctx context.Context, absDir, path string, fn fun
 		return postErr
 	}
 	if !pre.equal(post) {
-		return fmt.Errorf("%w: %s changed while reading WAL snapshot", ErrSnapshotChanged, path)
+		return fmt.Errorf("%w: %s changed while reading snapshot", ErrSnapshotChanged, path)
 	}
 	if fnErr != nil {
 		return fnErr
@@ -310,32 +266,69 @@ func captureFileStamp(absDir, path string, prefixLimit int) (fileStamp, error) {
 	}, nil
 }
 
-type walOverlayFS struct {
+type overlayPage struct {
+	file   *os.File
+	offset int64
+}
+
+type snapshotOverlayFS struct {
 	mainFile       *os.File
-	walFile        *os.File
 	pageSize       int64
 	totalSize      int64
 	modTime        time.Time
-	pages          map[uint32]int64
+	pages          map[uint32]overlayPage
 	patchWALHeader bool
 }
 
-func buildWALOverlayFS(mainFile, walFile *os.File) (*walOverlayFS, error) {
+func buildSnapshotOverlayFS(mainFile, walFile, journalFile *os.File) (*snapshotOverlayFS, error) {
 	mainInfo, err := mainFile.Stat()
 	if err != nil {
 		return nil, err
 	}
 	mainSize := mainInfo.Size()
-	overlay := &walOverlayFS{
+	overlay := &snapshotOverlayFS{
 		mainFile:  mainFile,
-		walFile:   walFile,
 		totalSize: mainSize,
 		modTime:   mainInfo.ModTime(),
 	}
 
 	var mainHdr [sqliteHeaderSize]byte
-	var pageSize int64
-	if mainSize == 0 && walFile != nil {
+	var mainPageSize int64
+	if mainSize >= sqliteHeaderSize {
+		if _, err := mainFile.ReadAt(mainHdr[:], 0); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if string(mainHdr[:16]) == sqliteHeaderMagic {
+			mainPageSize = parseSQLitePageSize(mainHdr[16:18])
+		}
+	}
+
+	pageSize := mainPageSize
+	pages := make(map[uint32]overlayPage)
+
+	// Apply any hot rollback journal first to undo uncommitted pages that may
+	// have spilled into the main database file prior to an unclean exit.
+	if journalFile != nil {
+		journalInfo, err := journalFile.Stat()
+		if err != nil {
+			return nil, err
+		}
+		jPages, dbPages, hasHot, jPageSize, err := parseHotRollbackJournal(journalFile, journalInfo.Size(), mainPageSize)
+		if err != nil {
+			return nil, err
+		}
+		if hasHot {
+			pageSize = jPageSize
+			overlay.totalSize = int64(dbPages) * pageSize
+			for pgno, off := range jPages {
+				pages[pgno] = overlayPage{file: journalFile, offset: off}
+			}
+		}
+	}
+
+	// If the main database is still 0 bytes with an uncheckpointed WAL, learn
+	// the page size from the WAL header.
+	if pageSize == 0 && mainSize == 0 && walFile != nil {
 		var walHdr [walHeaderSize]byte
 		if _, err := walFile.ReadAt(walHdr[:], 0); err == nil {
 			ps := int64(binary.BigEndian.Uint32(walHdr[8:12]))
@@ -343,56 +336,171 @@ func buildWALOverlayFS(mainFile, walFile *os.File) (*walOverlayFS, error) {
 				pageSize = ps
 			}
 		}
-		if pageSize == 0 {
-			return overlay, nil
-		}
-	} else {
-		if mainSize < sqliteHeaderSize {
-			return overlay, nil
-		}
-		if _, err := mainFile.ReadAt(mainHdr[:], 0); err != nil {
-			if errors.Is(err, io.EOF) {
-				return overlay, nil
-			}
-			return nil, err
-		}
-		if string(mainHdr[:16]) != sqliteHeaderMagic {
-			return overlay, nil
-		}
-		pageSize = parseSQLitePageSize(mainHdr[16:18])
-		if pageSize == 0 {
-			return overlay, nil
-		}
+	}
+
+	if pageSize == 0 {
+		return overlay, nil
 	}
 	overlay.pageSize = pageSize
 
+	// Overlay committed WAL frames on top of the main/rolled-back pages.
 	if walFile != nil {
 		walInfo, err := walFile.Stat()
 		if err != nil {
 			return nil, err
 		}
-		pages, committedDBPages, err := parseCommittedWALFrames(walFile, walInfo.Size(), pageSize)
+		walPages, committedDBPages, err := parseCommittedWALFrames(walFile, walInfo.Size(), pageSize)
 		if err != nil {
 			return nil, err
 		}
-		overlay.pages = pages
 		if committedDBPages > 0 {
 			overlay.totalSize = int64(committedDBPages) * pageSize
+			maps.DeleteFunc(pages, func(k uint32, _ overlayPage) bool {
+				return k > committedDBPages
+			})
+		}
+		for pgno, off := range walPages {
+			pages[pgno] = overlayPage{file: walFile, offset: off}
 		}
 	}
+	overlay.pages = pages
 
-	// Determine the effective page-1 header after WAL overlay; only convert
-	// WAL format markers (2, 2) to rollback markers (1, 1) so the read-only
-	// iVersion=1 VFS reads the pre-overlaid view without requesting -shm.
-	var page1Hdr [20]byte
-	if walOff, ok := overlay.pages[1]; ok {
-		if _, err := walFile.ReadAt(page1Hdr[:], walOff); err == nil {
-			overlay.patchWALHeader = string(page1Hdr[:16]) == sqliteHeaderMagic && page1Hdr[18] == 2 && page1Hdr[19] == 2
+	// Determine the effective page-1 header after journal/WAL overlay; only
+	// convert WAL format markers (2, 2) to rollback markers (1, 1) in memory
+	// so the read-only iVersion=1 VFS reads the overlaid view without -shm.
+	if overlay.totalSize >= sqliteHeaderSize {
+		var page1Hdr [20]byte
+		if src, ok := overlay.pages[1]; ok {
+			if _, err := src.file.ReadAt(page1Hdr[:], src.offset); err == nil {
+				overlay.patchWALHeader = string(page1Hdr[:16]) == sqliteHeaderMagic && page1Hdr[18] == 2 && page1Hdr[19] == 2
+			}
+		} else if mainSize >= sqliteHeaderSize {
+			overlay.patchWALHeader = string(mainHdr[:16]) == sqliteHeaderMagic && mainHdr[18] == 2 && mainHdr[19] == 2
 		}
-	} else {
-		overlay.patchWALHeader = mainHdr[18] == 2 && mainHdr[19] == 2
 	}
 	return overlay, nil
+}
+
+// parseHotRollbackJournal parses a SQLite hot rollback journal in read-only
+// mode, following SQLite's hot-journal playback semantics (magic, header fields,
+// truncation size from the first header, checksum validation, and sector-aligned
+// segments). Cold/zeroed or incomplete headers are ignored.
+func parseHotRollbackJournal(journalFile *os.File, journalSize, mainPageSize int64) (map[uint32]int64, uint32, bool, int64, error) {
+	if journalSize < journalHeaderMinSize {
+		return nil, 0, false, mainPageSize, nil
+	}
+	var hdr [journalHeaderMinSize]byte
+	if _, err := journalFile.ReadAt(hdr[:], 0); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, 0, false, mainPageSize, nil
+		}
+		return nil, 0, false, mainPageSize, err
+	}
+	if !bytes.Equal(hdr[:8], rollbackJournalMagic[:]) {
+		return nil, 0, false, mainPageSize, nil
+	}
+
+	nRec := binary.BigEndian.Uint32(hdr[8:12])
+	cksumInit := binary.BigEndian.Uint32(hdr[12:16])
+	dbPages := binary.BigEndian.Uint32(hdr[16:20])
+	sectorSize := binary.BigEndian.Uint32(hdr[20:24])
+	jPageSize := binary.BigEndian.Uint32(hdr[24:28])
+	if jPageSize == 0 {
+		jPageSize = uint32(mainPageSize)
+	}
+	if jPageSize < 512 || jPageSize > 65536 || jPageSize&(jPageSize-1) != 0 {
+		return nil, 0, false, mainPageSize, nil
+	}
+	if sectorSize < 32 || sectorSize > 65536 || sectorSize&(sectorSize-1) != 0 {
+		return nil, 0, false, mainPageSize, nil
+	}
+	if mainPageSize > 0 && int64(jPageSize) != mainPageSize {
+		return nil, 0, false, mainPageSize, nil
+	}
+	if int64(sectorSize) > journalSize {
+		return nil, 0, false, mainPageSize, nil
+	}
+
+	effectivePageSize := int64(jPageSize)
+	recSize := int64(4) + effectivePageSize + int64(4)
+	pages := make(map[uint32]int64)
+	buf := make([]byte, recSize)
+
+	hdrOff := int64(0)
+	for {
+		if hdrOff > 0 {
+			if hdrOff+int64(sectorSize) > journalSize {
+				break
+			}
+			var segHdr [20]byte
+			if _, err := journalFile.ReadAt(segHdr[:], hdrOff); err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				return nil, 0, false, mainPageSize, err
+			}
+			if !bytes.Equal(segHdr[:8], rollbackJournalMagic[:]) {
+				break
+			}
+			nRec = binary.BigEndian.Uint32(segHdr[8:12])
+			cksumInit = binary.BigEndian.Uint32(segHdr[12:16])
+		}
+
+		off := hdrOff + int64(sectorSize)
+		noSync := nRec == 0xffffffff
+		count := int64(nRec)
+		if noSync {
+			count = (journalSize - off) / recSize
+		}
+
+		stopped := false
+		for range count {
+			if off+recSize > journalSize {
+				stopped = true
+				break
+			}
+			if _, err := journalFile.ReadAt(buf, off); err != nil {
+				if errors.Is(err, io.EOF) {
+					stopped = true
+					break
+				}
+				return nil, 0, false, mainPageSize, err
+			}
+			pgno := binary.BigEndian.Uint32(buf[0:4])
+			if pgno == 0 {
+				stopped = true
+				break
+			}
+			pageData := buf[4 : 4+effectivePageSize]
+			wantCksum := binary.BigEndian.Uint32(buf[4+effectivePageSize : recSize])
+			if rollbackJournalChecksum(cksumInit, pageData) != wantCksum {
+				stopped = true
+				break
+			}
+			if pgno <= dbPages {
+				if _, exists := pages[pgno]; !exists {
+					pages[pgno] = off + 4
+				}
+			}
+			off += recSize
+		}
+		if stopped || noSync {
+			break
+		}
+		if rem := off % int64(sectorSize); rem != 0 {
+			off += int64(sectorSize) - rem
+		}
+		hdrOff = off
+	}
+	return pages, dbPages, true, effectivePageSize, nil
+}
+
+func rollbackJournalChecksum(cksumInit uint32, page []byte) uint32 {
+	sum := cksumInit
+	for i := len(page) - 200; i > 0; i -= 200 {
+		sum += uint32(page[i])
+	}
+	return sum
 }
 
 func parseSQLitePageSize(raw []byte) int64 {
@@ -503,29 +611,29 @@ func walChecksum(data []byte, s0, s1 uint32, bigEndian bool) (uint32, uint32) {
 	return s0, s1
 }
 
-func (o *walOverlayFS) Open(name string) (iofs.File, error) {
+func (o *snapshotOverlayFS) Open(name string) (iofs.File, error) {
 	if name != filename {
 		return nil, &iofs.PathError{Op: "open", Path: name, Err: iofs.ErrNotExist}
 	}
-	return &walOverlayFile{overlay: o}, nil
+	return &snapshotOverlayFile{overlay: o}, nil
 }
 
-type walOverlayFile struct {
-	overlay *walOverlayFS
+type snapshotOverlayFile struct {
+	overlay *snapshotOverlayFS
 	offset  int64
 }
 
-func (f *walOverlayFile) Stat() (iofs.FileInfo, error) {
-	return walOverlayFileInfo{
+func (f *snapshotOverlayFile) Stat() (iofs.FileInfo, error) {
+	return snapshotOverlayFileInfo{
 		name:    filename,
 		size:    f.overlay.totalSize,
 		modTime: f.overlay.modTime,
 	}, nil
 }
 
-func (f *walOverlayFile) Close() error { return nil }
+func (f *snapshotOverlayFile) Close() error { return nil }
 
-func (f *walOverlayFile) Seek(offset int64, whence int) (int64, error) {
+func (f *snapshotOverlayFile) Seek(offset int64, whence int) (int64, error) {
 	var next int64
 	switch whence {
 	case io.SeekStart:
@@ -544,7 +652,7 @@ func (f *walOverlayFile) Seek(offset int64, whence int) (int64, error) {
 	return next, nil
 }
 
-func (f *walOverlayFile) Read(p []byte) (int, error) {
+func (f *snapshotOverlayFile) Read(p []byte) (int, error) {
 	o := f.overlay
 	if f.offset >= o.totalSize {
 		return 0, io.EOF
@@ -572,8 +680,8 @@ func (f *walOverlayFile) Read(p []byte) (int, error) {
 		chunk := int(min(int64(len(target)-totalRead), o.pageSize-pageOff))
 		dst := target[totalRead : totalRead+chunk]
 
-		if walOff, ok := o.pages[pgno]; ok {
-			if _, err := o.walFile.ReadAt(dst, walOff+pageOff); err != nil {
+		if src, ok := o.pages[pgno]; ok {
+			if _, err := src.file.ReadAt(dst, src.offset+pageOff); err != nil {
 				return totalRead, err
 			}
 		} else {
@@ -605,15 +713,15 @@ func (f *walOverlayFile) Read(p []byte) (int, error) {
 	return totalRead, nil
 }
 
-type walOverlayFileInfo struct {
+type snapshotOverlayFileInfo struct {
 	name    string
 	size    int64
 	modTime time.Time
 }
 
-func (fi walOverlayFileInfo) Name() string        { return fi.name }
-func (fi walOverlayFileInfo) Size() int64         { return fi.size }
-func (fi walOverlayFileInfo) Mode() iofs.FileMode { return 0o400 }
-func (fi walOverlayFileInfo) ModTime() time.Time  { return fi.modTime }
-func (fi walOverlayFileInfo) IsDir() bool         { return false }
-func (fi walOverlayFileInfo) Sys() any            { return nil }
+func (fi snapshotOverlayFileInfo) Name() string        { return fi.name }
+func (fi snapshotOverlayFileInfo) Size() int64         { return fi.size }
+func (fi snapshotOverlayFileInfo) Mode() iofs.FileMode { return 0o400 }
+func (fi snapshotOverlayFileInfo) ModTime() time.Time  { return fi.modTime }
+func (fi snapshotOverlayFileInfo) IsDir() bool         { return false }
+func (fi snapshotOverlayFileInfo) Sys() any            { return nil }
