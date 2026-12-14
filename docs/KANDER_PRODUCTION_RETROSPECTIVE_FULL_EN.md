@@ -1,11 +1,14 @@
 # Kander × QuickTUI: A Production Retrospective on Nearly 1,000 Real-World AI Coding Tasks
 
 **Analysis date:** 2026-09-18  
-**Note:** This report is a snapshot as of 2026-09-18. "Nearly 1,000 tasks" below is the user's estimate at that time; the QuickTUI kanban holds 881 cards dated 2026-08-01 to 2026-09-18 (`done/` and `archived/`, counted 2026-10-07). For current numbers, see [Production Stats](production-stats.md). Corrected 2026-10-07: "QT" in task names is the prefix of QuickTUI's own design system (for example `QTSelectSheet`), not the Qt framework; QuickTUI has no Qt/QML code, so the earlier Qt/QML mentions were removed. Updated 2026-10-29: [Appendix D](#appendix-d-model-level-execution-and-review-statistics-2026-10-29) adds model-level execution and review statistics from five projects through 2026-10-29; the rest of the report is unchanged.  
+**Note:** This report is a snapshot as of 2026-09-18. "Nearly 1,000 tasks" below is the user's estimate at that time; the QuickTUI kanban holds 881 cards dated 2026-08-01 to 2026-09-18 (`done/` and `archived/`, counted 2026-10-07). Corrected 2026-10-07: "QT" in task names is the prefix of QuickTUI's own design system (for example `QTSelectSheet`), not the Qt framework; QuickTUI has no Qt/QML code, so the earlier Qt/QML mentions were removed. Updated 2026-10-29: [Appendix D](#appendix-d-model-level-execution-and-review-statistics-2026-10-29) adds model-level execution and review statistics from five projects through 2026-10-29; the rest of the report is unchanged.
+
 **Primary time range:** 2026-08-01 to 2026-09-18  
 **Source repository:** `dualface/quicktui-mono`  
 **Task/work-record repository:** `dualface/quicktui-mono-kanban`  
 **Kander repository:** `dualface/kander`
+
+For December 2026 board counts, see the [Kander v2 server snapshot](production-stats.md#kander-v2-server-snapshot).
 
 ---
 

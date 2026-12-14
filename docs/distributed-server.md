@@ -153,6 +153,14 @@ The residual ledger keeps the unresolved items of every card and their triage (`
 - Reads: `GET /api/v1/projects/{project}/residuals` (query `state`, `task`, `group`, repeated `category`, `source`, `include_deferred`) and `GET /api/v1/projects/{project}/residuals/{item}`.
 - Triage: `POST /api/v1/projects/{project}/residuals/triage/{agent|human|leader}` takes `{records, decision, recorded_by}` and appends the whole batch or nothing; `POST /api/v1/projects/{project}/residuals/accept/{human|leader}` takes `{categories, task, decision, recorded_by}` and turns each pending proposal into a decision after checking it again under the triage rules; one proposal that no longer passes refuses the whole batch. The author kind comes from the route, so a host authorizes proposals, human decisions, and Leader decisions separately; the author is the caller attribution when a hook is configured. Every write uses the `Idempotency-Key` receipt.
 
+## Listing projects and task cards
+
+On the server host, run `kander server status --json` to find the running instance's `data_dir`. Run `kander server projects --data DIR --json` with that directory to list every registered project, including empty boards. The project registry can also be read when the service is stopped.
+
+Run `kander list --json` from a checkout already bound to the project to read its cards. For a report across the registry, use each project's `id` with `GET /api/v1/projects/{project}/tasks` and a supported `Kander-Protocol` header. An unfiltered request without `limit` returns cards in every state, including `archived` and `trash`. Use `state` for the current board column, `result` for the outcome, and `completed_at` for the recorded completion time (`finished_at` in CLI JSON).
+
+The [Kander v2 server snapshot](production-stats.md#kander-v2-server-snapshot) shows a report for nine registered projects, with both cumulative completions and completions in date windows.
+
 ## Task query index
 
 Each project has one private `index.sqlite` next to `board/`. It contains task

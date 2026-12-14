@@ -13,13 +13,15 @@ Strict rule-driven multi-agent parallel development with built-in independent re
 [![Kander - Kanban Orchestration for Multiple AI Agents](docs/star-please.png)](https://github.com/dualface/kander)
 
 > **Born from real engineering**  
-> Since August 2026, Kander has driven more than 2,400 real tasks across 5 projects, 1,980 of them in the [QuickTUI](https://quicktui.ai/) production environment. Refined through handling actual code conflicts, race conditions, and complex bugs, it establishes truly reliable agent orchestration, independent review, and crash recovery. Even with lower-cost models, it guarantees delivery quality.
+> Kander has been used in production on [QuickTUI](https://quicktui.ai/) since August 2026. Code conflicts, race conditions, and complex bugs have shaped its agent orchestration, independent review, and crash recovery.
 >
-> | One developer + 6 agents | 90 days | 5 projects |
+> On 2026-12-14, one Kander v2 server hosted **9 projects** and **4,377 task cards**. The QuickTUI board accounted for **2,877** completions. [Project counts and definitions](docs/production-stats.md#kander-v2-server-snapshot)
+>
+> | Completed cards | In the past 7 days | In the past 30 days |
 > | --- | --- | --- |
-> | **2,477** task cards done | **2,865** independent review runs | **51%** of review batches found must-fix issues |
+> | **4,222** (96.5%) | **262** | **1,387** |
 >
-> Numbers and definitions: [Production Stats](docs/production-stats.md) (as of 2026-10-29)
+> The v1 study through 2026-10-29 covered **2,477** completed cards and **2,865** independent review runs across five projects. **51%** of review batches found must-fix issues. [Historical review and model data](docs/production-stats.md#historical-v1-review-and-model-study)
 >
 > In-depth reading: [Kander in Production](docs/KANDER_PRODUCTION_RETROSPECTIVE.md) | [Full Production Retrospective](docs/KANDER_PRODUCTION_RETROSPECTIVE_FULL_EN.md) (Deep Dive)
 

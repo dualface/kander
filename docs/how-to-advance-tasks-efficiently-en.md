@@ -12,7 +12,7 @@ Author: [dualface](https://github.com/dualface)
 
 ## How to Install
 
-1. Download the latest release from <https://github.com/dualface/kander>.
+1. Download a Kander 1.x release from <https://github.com/dualface/kander> for the local-board setup below. For Kander v2, see [Installation](install-and-permissions.md#installation) and the [distributed server guide](distributed-server.md).
 2. Run `kander install`.
 3. Run `kander init` in your project to create the `./kanban/` directory structure.
 
@@ -44,6 +44,16 @@ Author: [dualface](https://github.com/dualface)
 ## TUI
 
 ![kander TUI board with Backlog / Todo / Working / Review / Done columns](images/how-to-advance-tasks/board.png)
+
+## Check Project Progress on Kander v2
+
+From a checkout already bound to the project, run `kander list working` to see cards in progress and `kander list review` to see cards in review. Run `kander list --json` to read all cards, or use this example with `jq` to count the cards in each state.
+
+```sh
+kander list --json | jq '.tasks | group_by(.state) | map({key: .[0].state, value: length}) | from_entries'
+```
+
+For a completion count, use the `completed` result. To count completions over a week or month, use the `finished_at` field and set the date window in your time zone. On one server observed on December 14, 2026, `quicktui` had 2,877 completed cards out of 2,990 and recorded 161 completions in the 7-day window. See the [production data and counting method](production-stats.md#kander-v2-server-snapshot).
 
 ## Tune the Executing Agent
 
