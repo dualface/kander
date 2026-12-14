@@ -558,6 +558,9 @@ func applyLegacySession(name string, raw any, target *AgentSessionDefinition) er
 	if rawAlloc, exists := obj["allocate"]; exists {
 		switch typed := rawAlloc.(type) {
 		case nil:
+			if jsonField != "" {
+				return fmt.Errorf("%s: session.json_field requires session.allocate", name)
+			}
 			target.Allocate = nil
 		case []any:
 			cmd, err := decodeStrictStringSlice(typed)

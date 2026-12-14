@@ -647,6 +647,15 @@ func TestLegacyAgentMigrationCrossDialectBuiltinAndNullableSessionFields(t *test
 		"invalid-null": map[string]any{
 			"path": nil,
 		},
+		// allocate: null combined with non-empty json_field is invalid in legacy schema
+		// and must fail closed instead of falling through to clean_only.
+		"codex": map[string]any{
+			"session": map[string]any{
+				"mode":       "hook:codex-rollout",
+				"allocate":   nil,
+				"json_field": "session_id",
+			},
+		},
 	}
 	cfgPath := writeScope(t, doc)
 
@@ -666,6 +675,9 @@ func TestLegacyAgentMigrationCrossDialectBuiltinAndNullableSessionFields(t *test
 	}
 	if byName["invalid-null"].Status != AgentMigrationStatusError {
 		t.Fatalf("invalid-null plan=%+v, want error", byName["invalid-null"])
+	}
+	if byName["codex"].Status != AgentMigrationStatusError {
+		t.Fatalf("codex allocate:null + json_field plan=%+v, want error", byName["codex"])
 	}
 
 	res, err := ApplyLegacyAgentMigration(plan, true)
@@ -694,5 +706,8 @@ func TestLegacyAgentMigrationCrossDialectBuiltinAndNullableSessionFields(t *test
 	}
 	if _, exists := agentsAfter["invalid-null"]; !exists {
 		t.Fatalf("agents.invalid-null must be preserved in config.json")
+	}
+	if _, exists := jsonPath(after, "agents", "codex", "session"); !exists {
+		t.Fatalf("agents.codex.session must be preserved in config.json")
 	}
 }
