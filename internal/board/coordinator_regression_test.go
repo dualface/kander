@@ -13,19 +13,15 @@ import (
 func TestAuditGuardCheckDoesNotCoverLaterMove(t *testing.T) {
 	root := tempBoard(t)
 	s := dispatchCard(t, root, "guard-race")
-	v, e := GuardWrite(root, s.Entry.Document)
-	if e != nil || !v.Allowed {
-		t.Fatal(v, e)
-	}
-	if _, e = MoveEntry(s.Entry, root, "working"); e != nil {
+	if _, e := MoveEntry(s.Entry, root, "working"); e != nil {
 		t.Fatal(e)
 	}
 	current := transactionSnapshot(t, root, s.Entry.TaskID)
 	text := current.Text + "\n新作者记录保留。\n"
-	if e = UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: current.Revision}); e != nil {
+	if e := UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: current.Revision}); e != nil {
 		t.Fatal(e)
 	}
-	if e = UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: s.Text, ExpectedRevision: s.Revision}); e == nil {
+	if e := UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: s.Text, ExpectedRevision: s.Revision}); e == nil {
 		t.Fatal("old guarded write accepted")
 	}
 	b, e := Scan(root)

@@ -663,7 +663,7 @@ func TestSessionSettingsRemovedOnFailedDirectProcessLaunch(t *testing.T) {
 		stdinIsTTY, stdoutIsTTY, stderrIsTTY = prevTTY, prevOutTTY, prevErrTTY
 	})
 
-	if _, err := Start(root, "agy", "foreground", id); err == nil {
+	if _, err := localStart(root, "agy", "foreground", id); err == nil {
 		t.Fatal("expected foreground launch failure")
 	}
 	settingsPath := extractSettingsFlag(t, captured)

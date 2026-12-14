@@ -8,6 +8,28 @@ import (
 	"testing"
 )
 
+func testTaskSummary(root, taskID string) (TaskSummary, error) {
+	id, err := NormalizeTaskID(taskID)
+	if err != nil {
+		return TaskSummary{}, err
+	}
+	scanned, err := ScanTargets(root, []string{id})
+	if err != nil {
+		return TaskSummary{}, err
+	}
+	entry, err := Locate(scanned, id)
+	if err != nil {
+		return TaskSummary{}, err
+	}
+	text, err := scanned.Document(entry.TaskID)
+	if err != nil {
+		return TaskSummary{}, err
+	}
+	summary := TaskSummaryOf(entry, text)
+	summary.Document = text
+	return summary, nil
+}
+
 func TestBoardPayloadMatchesScanFieldsAndIgnoresInvalidWithoutWarning(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
@@ -25,7 +47,7 @@ func TestBoardPayloadMatchesScanFieldsAndIgnoresInvalidWithoutWarning(t *testing
 		t.Fatal(err)
 	}
 	os.Stderr = w
-	payload, err := BoardPayload(root)
+	payload, err := BoardPayloadContext(t.Context(), root)
 	_ = w.Close()
 	os.Stderr = oldErr
 	var buf bytes.Buffer
@@ -35,7 +57,7 @@ func TestBoardPayloadMatchesScanFieldsAndIgnoresInvalidWithoutWarning(t *testing
 		t.Fatal(err)
 	}
 	if buf.Len() != 0 {
-		t.Fatalf("BoardPayload wrote stderr: %s", buf.String())
+		t.Fatalf("BoardPayloadContext wrote stderr: %s", buf.String())
 	}
 	if len(payload.Tasks) != 1 {
 		t.Fatalf("tasks=%d", len(payload.Tasks))
@@ -57,7 +79,7 @@ func TestBoardPayloadMatchesScanFieldsAndIgnoresInvalidWithoutWarning(t *testing
 	}
 }
 
-func TestTaskPayloadTaskGroupLegacyAndCurrent(t *testing.T) {
+func TestTaskSummaryTaskGroupLegacyAndCurrent(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
 	capture(t, func() int { return newCard("chore", "web-task-group", "分组", false) })
@@ -65,7 +87,7 @@ func TestTaskPayloadTaskGroupLegacyAndCurrent(t *testing.T) {
 	path := filepath.Join(root, "backlog", taskID, "spec.md")
 
 	setMeta(t, path, "- TASK_GROUP:\n", "")
-	payload, err := BoardPayload(root)
+	payload, err := BoardPayloadContext(t.Context(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +97,7 @@ func TestTaskPayloadTaskGroupLegacyAndCurrent(t *testing.T) {
 
 	legacy := "20260820-legacy-web-group"
 	setMeta(t, path, "## DISCUSSION\n\n", "## DISCUSSION\n\nTASK_GROUP: "+legacy+"\nPREREQUISITES: N/A\n\n")
-	detail, err := TaskPayload(root, taskID)
+	detail, err := testTaskSummary(root, taskID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +122,7 @@ func TestTaskPayloadTaskGroupLegacyAndCurrent(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	detail, err = TaskPayload(root, taskID)
+	detail, err = testTaskSummary(root, taskID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +131,7 @@ func TestTaskPayloadTaskGroupLegacyAndCurrent(t *testing.T) {
 	}
 }
 
-func TestTaskPayloadUsesTargetedScan(t *testing.T) {
+func TestTargetedScanAndBoardPayloadContextErrors(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
 	if code := newCard("feature", "target-card", "目标卡", false); code != 0 {
@@ -125,7 +147,7 @@ func TestTaskPayloadUsesTargetedScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	detail, err := TaskPayload(root, targetID)
+	detail, err := testTaskSummary(root, targetID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,20 +181,20 @@ func TestTaskPayloadUsesTargetedScan(t *testing.T) {
 		t.Fatalf("summary mismatch got %+v want %+v", detail, want)
 	}
 
-	board, err := BoardPayload(root)
+	board, err := BoardPayloadContext(t.Context(), root)
 	if err == nil {
 		t.Fatalf("full payload should fail on invalid sibling UTF-8: %+v", board)
 	}
 }
 
-func TestTaskPayloadKeepsDuplicateAndSizeChecks(t *testing.T) {
+func TestTargetedScanKeepsDuplicateAndSizeChecks(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
 	if code := newCard("feature", "dup-size", "大卡", true); code != 0 {
 		t.Fatalf("new code=%d", code)
 	}
 	id := todayID("dup-size")
-	detail, err := TaskPayload(root, id)
+	detail, err := testTaskSummary(root, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +214,7 @@ func TestTaskPayloadKeepsDuplicateAndSizeChecks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dup, "spec.md"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := TaskPayload(root, id); err == nil {
+	if _, err := testTaskSummary(root, id); err == nil {
 		t.Fatal("duplicate id must fail targeted locate")
 	}
 }

@@ -123,21 +123,3 @@ func askChoice(prompt string, choices []choice, defaultValue string) (string, er
 		hint(config.Text("menu.invalid_input_choose_again"))
 	}
 }
-
-func askText(prompt, defaultValue string) (string, error) {
-	shown := defaultValue
-	if shown == "" {
-		shown = config.Text("menu.empty_cli_default")
-	}
-	os.Stderr.WriteString("\n" + color("1;36", prompt) + " [" + shown + "]: ")
-	reader := bufio.NewReader(os.Stdin)
-	answer, err := reader.ReadString('\n')
-	if err != nil && answer == "" {
-		return "", errInputEnded
-	}
-	answer = strings.TrimSpace(answer)
-	if answer == "" {
-		return defaultValue, nil
-	}
-	return answer, nil
-}

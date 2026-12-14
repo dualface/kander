@@ -59,19 +59,6 @@ func TestChainHeadsIgnoreAbandonedRuns(t *testing.T) {
 	}
 }
 
-func TestUnlinkedRunsIgnoreAbandonedRuns(t *testing.T) {
-	b := newAbandonBoard(t)
-	good := b.published(t, "linked-run")
-	lost := b.unpublished(t, "lost-twin")
-	if err := AbandonReviewRunWithTransaction(b.root, abandonRequest(lost.RunID)); err != nil {
-		t.Fatal(err)
-	}
-	unlinked, err := UnlinkedReviewRuns(b.root, good)
-	if err != nil || len(unlinked) != 0 {
-		t.Fatalf("an abandoned run is unlinked: %v %v", unlinked, err)
-	}
-}
-
 func TestFixEvidenceIgnoresAnAbandonedSuccessor(t *testing.T) {
 	run := plainRun("fixed-run", "PMQA")
 	run.TaskIDs = []string{"task"}

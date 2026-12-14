@@ -44,27 +44,6 @@ func (l *ExclusiveLock) Unlock() error {
 	return nil
 }
 
-func tightenPath(path string, dir bool) error {
-	mode := uint32(privateFileMode)
-	if dir {
-		mode = uint32(privateDirMode)
-	}
-	if err := unix.Chmod(path, mode); err != nil {
-		return wrap("chmod", path, err)
-	}
-	return nil
-}
-
-// TightenPrivateFile tightens the file permissions to 0600.
-func TightenPrivateFile(path string) error {
-	return tightenPath(path, false)
-}
-
-// TightenPrivateDirectory tightens the directory permissions to 0700.
-func TightenPrivateDirectory(path string) error {
-	return tightenPath(path, true)
-}
-
 // OpenLockFile creates a stable private inode or opens the existing one without
 // replacing it. Opening and creation use the same pinned parent descriptor.
 func OpenLockFile(root, path string) (*os.File, error) {

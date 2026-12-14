@@ -110,7 +110,7 @@ func TestReviewDeliveryStatsPlanCreateAndReplay(t *testing.T) {
 	if bytes.Contains(planRaw, []byte("delivery_stats")) {
 		t.Fatalf("plan record must not contain delivery_stats: %s", planRaw)
 	}
-	_, cardPlanRaw, err := ReadDocumentSnapshot(root, id, "reviews/plan.json")
+	_, cardPlanRaw, err := readCardDocumentForTest(root, id, "reviews/plan.json")
 	if err != nil {
 		t.Fatal(err)
 	}

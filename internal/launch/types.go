@@ -239,12 +239,5 @@ var (
 	stderrIsTTY         = func() bool { return fileIsTTY(os.Stderr) }
 	sleepFn             = time.Sleep
 	nowFn               = time.Now
-	recordWindowFn      = board.RecordExecutionWindow
 	startProcessFn      = startProcess
-	loadBoardFn         = board.LoadBoard
-	locateFn            = board.Locate
-	readDocumentFn      = board.ReadDocument
-	beginStartFn        = board.BeginTaskStart
-	confirmStartFn      = board.ConfirmTaskStart
-	readStandingFn      = board.ReadExecutionStanding
 )

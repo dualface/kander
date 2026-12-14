@@ -99,7 +99,7 @@ func TestStartPlacesContainerWithLabel(t *testing.T) {
 	root, _, _ := setupBoard(t)
 	probe := useTitleBackend(t, "tab not named")
 	id, _ := makeTodo(t, root, "tab-title")
-	result, err := Start(root, "claude", "title-test", id)
+	result, err := localStart(root, "claude", "title-test", id)
 	if err != nil {
 		t.Fatal(err)
 	}

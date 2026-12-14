@@ -31,9 +31,6 @@ func (a *App) issuesImportSelected() {
 	if a.Issues == nil || a.issuesImporting {
 		return
 	}
-	if a.offerBoardInit(boardInitImport) {
-		return
-	}
 	if a.ImportIssue == nil {
 		a.issuesSetNotice(a.Context.IssuesImportFailed)
 		return
@@ -112,11 +109,6 @@ func (a *App) queueIssueRefinement(existing issue.ImportResult) {
 
 func (a *App) applyIssuesImport(result issuesImportResult) {
 	a.invalidateBoardReads()
-	if id := strings.TrimSpace(result.result.TaskID); id == "" {
-		a.invalidateSummaries()
-	} else {
-		a.invalidateSummaries(id)
-	}
 	a.requestBoardRefresh(true)
 	if result.seq != a.issuesImportSeq {
 		return

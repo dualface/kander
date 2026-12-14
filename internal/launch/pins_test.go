@@ -72,7 +72,7 @@ func TestStartPinnedCardUsesCardValuesAndRecordsSources(t *testing.T) {
 
 	fullID, fullPath := makeTodo(t, root, "pin-full")
 	pinCard(t, fullPath, "- EXEC_AGENT: claude\n- EXEC_MODEL: my_model-1\n- EXEC_EFFORT: max\n")
-	preview, err := PreviewStart(root, fullID)
+	preview, err := localPreviewStart(root, fullID)
 	if err != nil || preview.Agent != "claude" {
 		t.Fatalf("preview=%+v err=%v", preview, err)
 	}

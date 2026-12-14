@@ -229,7 +229,7 @@ func TestHerdrCorePreviewStartAcceptsAgentWithoutReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preview, err := PreviewStart(root, filepath.Base(path))
+	preview, err := localPreviewStart(root, filepath.Base(path))
 	if err != nil || preview.Agent != "plaincli" || preview.Launcher != "herdr-core" {
 		t.Fatalf("preview=%+v err=%v", preview, err)
 	}

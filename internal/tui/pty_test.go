@@ -284,7 +284,7 @@ func boardEnv(t *testing.T) (string, []string) {
 	root := filepath.Join(t.TempDir(), "kanban")
 	t.Chdir(filepath.Dir(root))
 	t.Setenv(board.EnvBoardDir, root)
-	if _, _, _, err := board.InitBoard(""); err != nil {
+	if err := board.InitStorage(root); err != nil {
 		t.Fatal(err)
 	}
 	_, env := isolatedHome(t)

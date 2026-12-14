@@ -53,8 +53,16 @@ func actionTestSource(t *testing.T, state string, ready bool) taskActionSource {
 func actionTestApp(t *testing.T, source taskActionSource) *App {
 	t.Helper()
 	app := startTestApp(source.snapshot.Entry.State)
-	app.GetBoard = func() (BoardPayload, error) { return board.BoardPayload(source.root) }
-	app.GetTask = func(id string) (Task, error) { return board.TaskPayload(source.root, id) }
+	app.GetBoard = func() (BoardPayload, error) { return board.BoardPayloadContext(t.Context(), source.root) }
+	app.GetTask = func(id string) (Task, error) {
+		snapshot, err := board.ReadSnapshot(source.root, id)
+		if err != nil {
+			return Task{}, err
+		}
+		summary := board.TaskSummaryOf(snapshot.Entry, snapshot.Text)
+		summary.Document = snapshot.Text
+		return summary, nil
+	}
 	app.LoadTaskActions = func(id string) (taskActionSource, error) {
 		snapshot, err := board.ReadSnapshot(source.root, id)
 		return taskActionSource{root: source.root, snapshot: snapshot}, err

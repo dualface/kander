@@ -123,12 +123,6 @@ func TestMigrationAllStatesAndIdempotence(t *testing.T) {
 			t.Fatal(err)
 		}
 		mtimes[s.Entry.Document] = info.ModTime()
-		if verdict, err := GuardWrite(root, s.Entry.Path+".md"); err != nil || verdict.Allowed || !strings.Contains(verdict.Reason, id) {
-			t.Fatalf("stale spelling: %+v %v", verdict, err)
-		}
-		if verdict, err := GuardWrite(root, filepath.Join(s.Entry.Path, "new-note.md")); err != nil || !verdict.Allowed {
-			t.Fatalf("attachment: %+v %v", verdict, err)
-		}
 	}
 	d := transactionSnapshot(t, root, dirID)
 	if d.Entry.Kind != "large" {
@@ -486,9 +480,13 @@ func TestDisplaySnapshotRemainsReadableAcrossMigration(t *testing.T) {
 	if _, err := ReadDocument(scanned.Entries[id]); err == nil {
 		t.Fatal("stale mutation cursor accepted")
 	}
-	payload, err := TaskPayload(root, id)
-	if err != nil || payload.Kind != "small" || !strings.Contains(payload.Document, "SIZE: small") {
-		t.Fatalf("fresh payload %+v %v", payload, err)
+	fresh, err := ReadSnapshot(root, id)
+	if err != nil {
+		t.Fatalf("fresh snapshot %v", err)
+	}
+	payload := TaskSummaryOf(fresh.Entry, fresh.Text)
+	if payload.Kind != "small" || !strings.Contains(fresh.Text, "SIZE: small") {
+		t.Fatalf("fresh payload %+v", payload)
 	}
 	if summary := TaskSummaryOf(Entry{Kind: "large"}, "- SIZE: small\n"); summary.Kind != "small" {
 		t.Fatal("summary inferred size from entry form")

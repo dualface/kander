@@ -335,12 +335,6 @@ func TestSelectionHelpers(t *testing.T) {
 	if displayColumnToCharIndex("a中b", 2) != 1 {
 		t.Fatal(displayColumnToCharIndex("a中b", 2))
 	}
-	if charIndexToDisplayColumn("a中b", 2) != 3 {
-		t.Fatal(charIndexToDisplayColumn("a中b", 2))
-	}
-	if displayColumnToCaretIndex("复制测试", 7) != 4 {
-		t.Fatal(displayColumnToCaretIndex("复制测试", 7))
-	}
 	if extractMouseCharSelection([]string{"hello"}, [2]int{0, 4}, [2]int{0, 0}) != "hello" {
 		t.Fatal("mouse sel")
 	}

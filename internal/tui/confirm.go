@@ -35,8 +35,6 @@ type confirmKind int
 const (
 	workStartPreview confirmKind = iota + 1
 	workStartResult
-	workBoardInitPreview
-	workBoardInitResult
 	workTakeoverPreview
 	workTakeoverResult
 )
@@ -228,10 +226,6 @@ func (a *App) applyConfirmWork(work confirmWork) {
 		a.applyStartPreview(work)
 	case workStartResult:
 		a.applyStartResult(work)
-	case workBoardInitPreview:
-		a.applyBoardInitPreview(work)
-	case workBoardInitResult:
-		a.applyBoardInitResult(work)
 	case workTakeoverPreview:
 		a.applyTakeoverPreview(work)
 	case workTakeoverResult:

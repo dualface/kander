@@ -354,34 +354,3 @@ func resumedAgentFailureOutput(plan LaunchPlan, outcome LaunchOutcome) string {
 	}
 	return output
 }
-
-func cleanupFailedResume(plan LaunchPlan, outcome LaunchOutcome) error {
-	var cleanup string
-	if plan.capabilities().Container {
-		if outcome.Container != "" {
-			if err := plan.backend().CloseContainer(context.Background(), boundedSpawnConn(plan), plan.address(outcome)); err != nil {
-				cleanup = err.Error()
-			}
-		}
-	} else if outcome.Process != nil && outcome.Poll != nil && outcome.Poll() == nil {
-		_ = terminateProcess(outcome.Process)
-		waited := make(chan struct{})
-		go func() {
-			if outcome.Wait != nil {
-				_, _ = outcome.Wait()
-			}
-			close(waited)
-		}()
-		select {
-		case <-waited:
-		case <-time.After(5 * time.Second):
-			_ = killProcess(outcome.Process)
-		}
-	}
-	if cleanup != "" {
-		return launchError(
-			"launch.cleanup_after_failed_resume_failed_the_new_agent_may", cleanup,
-		)
-	}
-	return nil
-}

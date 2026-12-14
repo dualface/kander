@@ -159,7 +159,7 @@ func runTaskFileChild(t *testing.T) {
 	root, _, _ := setupBoard(t)
 	id, _ := makeTodo(t, root, "testtemp-task-file")
 	_, _, err := capture(t, func() error {
-		_, err := Start(root, "claude", "tmux", id)
+		_, err := localStart(root, "claude", "tmux", id)
 		return err
 	})
 	if err != nil {

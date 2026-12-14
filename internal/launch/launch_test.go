@@ -400,19 +400,19 @@ func TestStartRemovesTaskFileWhenClaimFails(t *testing.T) {
 	}
 	root, _, _ := setupBoard(t)
 	taskID, _ := makeTodo(t, root, "task-file-cleanup")
-	oldCreate, oldStart := createTaskFile, beginStartFn
+	oldCreate, oldStart := createTaskFile, testBeginStartFn
 	var taskFile string
 	createTaskFile = func(body, prefix string, trailer process.TaskFileTrailer) (string, error) {
 		path, err := oldCreate(body, prefix, trailer)
 		taskFile = path
 		return path, err
 	}
-	beginStartFn = func(board.Entry, string, board.TaskStartInput) (board.Entry, error) {
+	testBeginStartFn = func(board.Entry, string, board.TaskStartInput) (board.Entry, error) {
 		return board.Entry{}, os.ErrPermission
 	}
 	t.Cleanup(func() {
 		createTaskFile = oldCreate
-		beginStartFn = oldStart
+		testBeginStartFn = oldStart
 	})
 	if err := commandStart(root, "", "", taskID); err == nil {
 		t.Fatal("expected claim failure")

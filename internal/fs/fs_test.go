@@ -6,8 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
-
 	"testing"
 	"time"
 )
@@ -75,43 +73,6 @@ func lockHelper() {
 	_ = os.WriteFile(marker, []byte("acquired"), 0o600)
 	_ = lock.Unlock()
 	os.Exit(0)
-}
-
-func TestPrivatePermissionHelpers(t *testing.T) {
-	dir := t.TempDir()
-	private := filepath.Join(dir, "private")
-	if err := os.Mkdir(private, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(private, "secret.json")
-	if err := os.WriteFile(file, []byte("secret"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := TightenPrivateDirectory(private); err != nil {
-		t.Fatal(err)
-	}
-	if err := TightenPrivateFile(file); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte("updated"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
-		st, err := os.Stat(private)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.Mode().Perm() != 0o700 {
-			t.Fatalf("dir mode=%o", st.Mode().Perm())
-		}
-		st, err = os.Stat(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.Mode().Perm() != 0o600 {
-			t.Fatalf("file mode=%o", st.Mode().Perm())
-		}
-	}
 }
 
 func TestPosixAtomicCreateIsPrivateAndRejectsSymlinkRoot(t *testing.T) {
@@ -438,62 +399,6 @@ func TestReadWriteRenameAndEscape(t *testing.T) {
 	}
 	if err := WriteTextAtomic(root, outside, "x", true); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("escape write: %v", err)
-	}
-}
-
-func TestCreateDirectoryWithTextFileRollbackKeepsSibling(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX rollback path")
-	}
-	root := t.TempDir()
-	working := filepath.Join(root, "working")
-	if err := os.Mkdir(working, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sibling := filepath.Join(working, "spec.md")
-	if err := os.WriteFile(sibling, []byte("keep\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(working, "20260823-rollback-task")
-	longName := strings.Repeat("a", 240)
-	if err := CreateDirectoryWithTextFile(root, dir, longName, "x\n"); err == nil {
-		t.Fatal("expected write failure from overlong temp name")
-	}
-	data, err := os.ReadFile(sibling)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "keep\n" {
-		t.Fatalf("sibling mutated: %q", data)
-	}
-	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed dir left behind: %v", err)
-	}
-}
-
-func TestCreateDirectoryWithTextFile(t *testing.T) {
-	root := t.TempDir()
-	working := filepath.Join(root, "working")
-	if err := os.Mkdir(working, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(working, "20260823-large-task")
-	if err := CreateDirectoryWithTextFile(root, dir, "spec.md", "# spec\n"); err != nil {
-		t.Fatal(err)
-	}
-	data, err := ReadRegularFile(root, filepath.Join(dir, "spec.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "# spec\n" {
-		t.Fatalf("spec=%q", data)
-	}
-	entries, err := ListDirectory(root, working)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name != "20260823-large-task" || entries[0].Kind != KindDirectory {
-		t.Fatalf("entries=%v", entries)
 	}
 }
 

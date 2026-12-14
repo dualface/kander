@@ -55,12 +55,6 @@ func walkEnsure(path string, mkdirMode uint32) (string, error) {
 	return candidate, nil
 }
 
-// EnsureDirectoryPath opens or creates component by component from the anchor, creating new directories as 0700.
-func EnsureDirectoryPath(path string) error {
-	_, err := walkEnsure(path, uint32(privateDirMode))
-	return err
-}
-
 // EnsureInheritedDirectoryPath creates directories component by component, keeping existing modes and letting new directories take the caller's umask.
 func EnsureInheritedDirectoryPath(path string) error {
 	_, err := walkEnsure(path, uint32(inheritedDirMode))
@@ -270,35 +264,6 @@ func EnsurePrivateDirectory(root, path string, create bool) error {
 		dirfd = next
 	}
 	unix.Close(dirfd)
-	return nil
-}
-
-// CreateDirectoryWithTextFile atomically claims the task directory through the parent directory fd, then safely writes its document.
-func CreateDirectoryWithTextFile(root, directory, filename, text string) error {
-	if filename == "" || filename == "." || filename == ".." || filepath.Base(filename) != filename {
-		return failClosed("create", filename, "invalid protected filename")
-	}
-	parent, err := openPosixParent(root, directory)
-	if err != nil {
-		return err
-	}
-	defer parent.close()
-	candidate := parent.path
-	if err := unix.Mkdirat(parent.parentFD, parent.name, uint32(privateDirMode)); err != nil {
-		if err == unix.EEXIST {
-			return existError("mkdir", candidate, "protected directory already exists")
-		}
-		return mapOpenErr("mkdir", candidate, err)
-	}
-	if err := WriteTextAtomic(root, filepath.Join(candidate, filename), text, false); err != nil {
-		dirfd, openErr := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
-		if openErr == nil {
-			_ = unix.Unlinkat(dirfd, filename, 0)
-			unix.Close(dirfd)
-		}
-		_ = unix.Unlinkat(parent.parentFD, parent.name, unix.AT_REMOVEDIR)
-		return err
-	}
 	return nil
 }
 

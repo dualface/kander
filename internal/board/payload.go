@@ -124,13 +124,9 @@ func sortTaskSummaries(tasks []TaskSummary) {
 	})
 }
 
-// BoardPayload returns journal advisories in the display payload; ordinary
-// invalid-entry check warnings stay suppressed, and nothing prints to the terminal.
-func BoardPayload(root string) (BoardView, error) {
-	return BoardPayloadContext(context.Background(), root)
-}
-
-// BoardPayloadContext is BoardPayload with a bound on lock waits.
+// BoardPayloadContext returns journal advisories in the display payload with a
+// bound on lock waits; ordinary invalid-entry check warnings stay suppressed,
+// and nothing prints to the terminal.
 func BoardPayloadContext(ctx context.Context, root string) (BoardView, error) {
 	var warnings WarningLog
 	scanned, err := scanContext(ctx, root, nil, false, &warnings)
@@ -152,35 +148,4 @@ func BoardPayloadContext(ctx context.Context, root string) (BoardView, error) {
 		Root:        root,
 		Tasks:       tasks,
 	}, nil
-}
-
-// TaskPayload returns one card digest plus its body through a coordinated
-// targeted read. Unrelated card bodies are not opened.
-func TaskPayload(root, taskID string) (TaskSummary, error) {
-	return TaskPayloadContext(context.Background(), root, taskID)
-}
-
-// TaskPayloadContext is TaskPayload with a bound on lock waits.
-func TaskPayloadContext(ctx context.Context, root, taskID string) (TaskSummary, error) {
-	id, err := NormalizeTaskID(taskID)
-	if err != nil {
-		return TaskSummary{}, err
-	}
-	var warnings WarningLog
-	scanned, err := scanContext(ctx, root, []string{id}, false, &warnings)
-	if err != nil {
-		return TaskSummary{}, err
-	}
-	entry, err := Locate(scanned, id)
-	if err != nil {
-		return TaskSummary{}, err
-	}
-	text, err := scanned.Document(entry.TaskID)
-	if err != nil {
-		return TaskSummary{}, err
-	}
-	summary := TaskSummaryOf(entry, text)
-	summary.Document = text
-	summary.Warnings = warnings.Messages()
-	return summary, nil
 }

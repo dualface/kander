@@ -83,15 +83,6 @@ func TestStructuralScanDoesNotMislabelSize(t *testing.T) {
 	}
 }
 
-func TestLegacyDirectoryGuard(t *testing.T) {
-	root := tempBoard(t)
-	legacyMigrationCard(t, root, "backlog", linkA, false, "# Original\n")
-	verdict, err := GuardWrite(root, filepath.Join(root, "backlog", linkA, "plan.md"))
-	if err != nil || verdict.Allowed || !strings.Contains(verdict.Reason, "kander server maintain --project NAME") {
-		t.Fatal(verdict, err)
-	}
-}
-
 func TestMigrationUnknownArtifactsStillBlockIdleInit(t *testing.T) {
 	root := tempBoard(t)
 	if err := ensureControl(root); err != nil {

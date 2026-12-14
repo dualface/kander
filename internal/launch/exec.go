@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"slices"
 	"sync"
-	"syscall"
 )
 
 func isWindowsGOOS() bool { return runtime.GOOS == "windows" }
@@ -98,18 +97,4 @@ func startProcess(argv []string, env map[string]string, cwd string, console bool
 		close(wait)
 	}()
 	return handle, nil
-}
-
-func terminateProcess(p *os.Process) error {
-	if p == nil {
-		return nil
-	}
-	return p.Signal(syscall.SIGTERM)
-}
-
-func killProcess(p *os.Process) error {
-	if p == nil {
-		return nil
-	}
-	return p.Kill()
 }

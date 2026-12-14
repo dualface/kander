@@ -1,7 +1,6 @@
 package launch
 
 import (
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/process"
@@ -10,16 +9,10 @@ import (
 // refinementAgentPrompt grants only contract editing. Read the live card so its
 // frozen language takes precedence over the current configuration.
 func refinementAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (string, error) {
-	var card board.TaskSummary
-	var err error
-	if request.CardSnapshot != nil {
-		card = *request.CardSnapshot
-	} else {
-		card, err = board.TaskPayload(request.Root, request.CardID)
-		if err != nil {
-			return "", err
-		}
+	if request.CardSnapshot == nil {
+		return "", issue.NewError(issue.ErrorInvalidQuery, "card", issue.Sanitize(request.CardID))
 	}
+	card := *request.CardSnapshot
 	if card.State != "backlog" {
 		return "", issue.NewError(issue.ErrorInvalidQuery, "card", issue.Sanitize(request.CardID))
 	}

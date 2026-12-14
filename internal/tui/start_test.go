@@ -2,15 +2,20 @@ package tui
 
 import (
 	"errors"
-	"os"
+	"io"
+	"log/slog"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
@@ -105,10 +110,13 @@ func TestStartConfirmationErrors(t *testing.T) {
 		if app.StartConfirmation != nil || app.pendingWork != nil || !strings.Contains(app.CopyNotice, "kander start") {
 			t.Fatal("unsupported launcher must require CLI")
 		}
-		_, err := runTaskStart(startRequest{StartPreview: launch.StartPreview{State: "backlog", Launcher: launcher}, root: "missing"})
+		_, err := runTaskStart(startRequest{StartPreview: launch.StartPreview{State: "backlog", Launcher: launcher}})
 		if err == nil || !strings.Contains(err.Error(), "kander start") {
 			t.Fatalf("launcher must reject before board access: %v", err)
 		}
+	}
+	if _, err := runTaskStart(startRequest{StartPreview: launch.StartPreview{State: "backlog", Launcher: "herdr"}}); err == nil {
+		t.Fatal("unbound service must be rejected")
 	}
 	app := startTestApp("todo")
 	app.PrepareStart = func(string) (startRequest, error) { return startRequest{}, errors.New("config unreadable") }
@@ -223,32 +231,43 @@ func TestStartDialogShowsTheOtherResults(t *testing.T) {
 	}
 }
 
+func startRemoteTestSession(t *testing.T) *remote.Session {
+	t.Helper()
+	store, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	httpServer := httptest.NewServer(store.Handler())
+	t.Cleanup(httpServer.Close)
+	cli, err := client.New(httpServer.URL, "test-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.Retries = 0
+	project, err := cli.Register(t.Context(), "test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &remote.Session{Client: cli, Project: cli.Project(project.ID), Info: project, Home: t.TempDir(), ServerURL: httpServer.URL}
+}
+
 func TestBacklogStartUsesControlledGate(t *testing.T) {
-	root := t.TempDir()
-	for _, state := range board.States {
-		if err := os.Mkdir(filepath.Join(root, state), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	path, err := board.NewTask(root, "feature", "start-gate", "Start gate", "en", false)
+	session := startRemoteTestSession(t)
+	before, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "start-gate", Title: "Start gate", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := filepath.Base(path)
-	before, err := board.ReadSnapshot(root, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := startRequest{root: root, StartPreview: launch.StartPreview{TaskID: id, State: "backlog", Agent: "claude", Launcher: "herdr"}}
+	request := startRequest{service: session, StartPreview: launch.StartPreview{TaskID: before.TaskID, State: "backlog", Agent: "claude", Launcher: "herdr"}}
 	_, err = runTaskStart(request)
 	if err == nil {
 		t.Fatal("incomplete backlog contract accepted")
 	}
-	after, e := board.ReadSnapshot(root, id)
+	after, e := session.Project.Show(t.Context(), before.TaskID)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if after.Entry.State != "backlog" || after.Revision != before.Revision || after.Text != before.Text {
+	if after.State != "backlog" || after.Revision != before.Revision || after.Text != before.Text {
 		t.Fatal("failed gate changed card")
 	}
 	app := startTestApp("backlog")
@@ -259,18 +278,8 @@ func TestBacklogStartUsesControlledGate(t *testing.T) {
 }
 
 func TestBacklogStartMovesToTodoBeforeLaunchPreflight(t *testing.T) {
-	root := t.TempDir()
-	for _, state := range board.States {
-		if err := os.Mkdir(filepath.Join(root, state), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	path, err := board.NewTask(root, "feature", "start-ready", "Ready", "en", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := filepath.Base(path)
-	before, err := board.ReadSnapshot(root, id)
+	session := startRemoteTestSession(t)
+	before, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "start-ready", Title: "Ready", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,22 +287,23 @@ func TestBacklogStartMovesToTodoBeforeLaunchPreflight(t *testing.T) {
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: Ready\n", 1)
-	if err := os.WriteFile(filepath.Join(path, "spec.md"), []byte(text), 0600); err != nil {
+	if _, err := session.Project.PutDocument(t.Context(), "", before.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: before.Revision}, nil); err != nil {
 		t.Fatal(err)
 	}
+	t.Chdir(t.TempDir())
 	t.Setenv("KANDER_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	t.Setenv("HERDR_ENV", "")
 	t.Setenv("HERDR_WORKSPACE_ID", "")
-	_, err = runTaskStart(startRequest{root: root, StartPreview: launch.StartPreview{TaskID: id, State: "backlog", Agent: "claude", Launcher: "herdr"}})
+	_, err = runTaskStart(startRequest{service: session, StartPreview: launch.StartPreview{TaskID: before.TaskID, State: "backlog", Agent: "claude", Launcher: "herdr"}})
 	if err == nil {
 		t.Fatal("missing launcher preflight failure")
 	}
-	after, e := board.ReadSnapshot(root, id)
+	after, e := session.Project.Show(t.Context(), before.TaskID)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if after.Entry.State != "todo" || after.Text != text {
-		t.Fatalf("failed start must retain migrated todo: %s", after.Entry.State)
+	if after.State != "todo" || after.Text != text {
+		t.Fatalf("failed start must retain migrated todo: %s", after.State)
 	}
 }
 

@@ -97,7 +97,7 @@ func TestRequestCreationRecoversRecordAndSpecTogether(t *testing.T) {
 			if err := RecoverTransactions(root); err != nil {
 				t.Fatal(err)
 			}
-			s, record, err := ReadDocumentSnapshot(root, id, requestDocument)
+			s, record, err := readCardDocumentForTest(root, id, requestDocument)
 			if err != nil || s.Entry.State != "backlog" || s.Revision != 1 || MetadataFrom(s.Text, FieldRequest) != requestDocument || record != "First line\nSecond line" {
 				t.Fatalf("recovered revision=%d state=%q record=%q err=%v\nspec=%s", s.Revision, s.Entry.State, record, err, s.Text)
 			}

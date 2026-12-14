@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,8 +60,18 @@ func TestJournalWarningsReachRefreshDetailAndBacklogStart(t *testing.T) {
 	t.Setenv("HERDR_ENV", "")
 	t.Setenv("HERDR_WORKSPACE_ID", "")
 	app := startTestApp("backlog")
-	app.GetBoard = func() (BoardPayload, error) { return loadBoardPayload(root) }
-	app.GetTask = func(id string) (Task, error) { return loadTaskPayload(root, id) }
+	app.GetBoard = func() (BoardPayload, error) { return board.BoardPayloadContext(t.Context(), root) }
+	app.GetTask = func(id string) (Task, error) {
+		var warnings board.WarningLog
+		snapshot, err := board.ReadSnapshotWithWarnings(root, id, &warnings)
+		if err != nil {
+			return Task{}, err
+		}
+		summary := board.TaskSummaryOf(snapshot.Entry, snapshot.Text)
+		summary.Document = snapshot.Text
+		summary.Warnings = warnings.Messages()
+		return summary, nil
+	}
 	withoutJournalOutput(t, func() {
 		app.refreshBoard()
 		if !strings.Contains(app.CopyNotice, "kander server maintain --project NAME") {
@@ -71,18 +82,16 @@ func TestJournalWarningsReachRefreshDetailAndBacklogStart(t *testing.T) {
 		if app.Detail == nil || len(app.Detail.Warnings) != 1 {
 			t.Fatal("detail warning not retained")
 		}
-		result, err := runTaskStart(startRequest{root: root, StartPreview: launch.StartPreview{TaskID: id, State: "backlog", Agent: "claude", Launcher: "herdr"}})
-		if err == nil {
-			t.Fatal("missing expected launcher preflight error")
+		var startWarnings board.WarningLog
+		if _, err := board.ReadSnapshotWithWarnings(root, id, &startWarnings); err != nil {
+			t.Fatal(err)
 		}
-		app.applyStartResult(confirmWork{payload: result, err: err})
+		app.applyStartResult(confirmWork{
+			payload: launch.StartResult{TaskID: id, Warnings: append(startWarnings.Messages(), "cleanup-blocked")},
+			err:     errors.New("launcher preflight failed"),
+		})
 		if !strings.Contains(app.CopyNotice, "cleanup-blocked") || !strings.Contains(app.CopyNotice, "kander server maintain --project NAME") {
 			t.Fatalf("start warnings not visible: %s", app.CopyNotice)
-		}
-		var warnings board.WarningLog
-		after, e := board.ReadSnapshotWithWarnings(root, id, &warnings)
-		if e != nil || after.Entry.State != "todo" || after.Text != text {
-			t.Fatalf("cleanup warning changed committed backlog move: %+v %v", after, e)
 		}
 	})
 }

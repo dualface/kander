@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/process"
 )
@@ -25,6 +26,26 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := mustRead(t, filepath.Join(imported.Path, "spec.md"))
+	snapshot, err := board.ReadSnapshot(root, imported.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := board.TaskSummaryOf(snapshot.Entry, snapshot.Text)
+	summary.Document = snapshot.Text
+
+	request := issue.TriageLaunch{
+		Root:         root,
+		Repository:   repo,
+		Number:       42,
+		JSONPath:     filepath.Join(imported.Path, "source", "github-issue.json"),
+		MarkdownPath: filepath.Join(imported.Path, "source", "github-issue.md"),
+		CardID:       imported.TaskID,
+		CardSnapshot: &summary,
+		RefineCard:   true,
+		Agent:        "claude",
+		Launcher:     "tmux",
+	}
+
 	old := createTaskFile
 	var prompt string
 	createTaskFile = func(body, prefix string, trailer process.TaskFileTrailer) (string, error) {
@@ -32,7 +53,8 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 		return old(body, prefix, trailer)
 	}
 	t.Cleanup(func() { createTaskFile = old })
-	out, err := issue.StartRefinement(t.Context(), root, repo, 42, issue.TriageOptions{CardID: imported.TaskID, Agent: "claude", Launcher: "tmux"})
+
+	out, err := StartTriage(request)
 	if err != nil || out.Address == "" {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
@@ -51,9 +73,16 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 	if after := mustRead(t, filepath.Join(imported.Path, "spec.md")); after != before {
 		t.Fatal("launch changed card")
 	}
+	// Missing CardSnapshot must be rejected without touching a local board.
+	missingSnapshot := request
+	missingSnapshot.CardSnapshot = nil
+	if _, err := StartTriage(missingSnapshot); err == nil {
+		t.Fatal("nil CardSnapshot accepted")
+	}
 	// The launch layer also refuses terminal handover, even outside the TUI.
-	_, err = issue.StartRefinement(t.Context(), root, repo, 42, issue.TriageOptions{CardID: imported.TaskID, Agent: "claude", Launcher: "foreground"})
-	if err == nil {
+	fgRequest := request
+	fgRequest.Launcher = "foreground"
+	if _, err := StartTriage(fgRequest); err == nil {
 		t.Fatal("foreground accepted")
 	}
 	if _, err := os.Stat(filepath.Join(imported.Path, "spec.md")); err != nil {

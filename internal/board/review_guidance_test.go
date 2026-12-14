@@ -298,62 +298,6 @@ func TestProgressReportsDuplicateChainHeads(t *testing.T) {
 	}
 }
 
-func TestUnlinkedReviewRunsWarnOnlyForOpenDuplicates(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "start-warning")
-	gatePlan(t, root, []string{id}, archiveRequirements())
-	failedInput := archiveInput([]string{id}, "failed", "PMQA")
-	failed, _, err := PrepareReviewRun(root, failedInput, nil, nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	failed.LaunchStatus, failed.ExecutionStatus, failed.ExitCode, failed.FailureReason = "started", "failed", 1, "fixture failure"
-	if _, err = FinalizeReviewRun(root, failed, nil); err != nil {
-		t.Fatal(err)
-	}
-	publishRun(t, root, failed.RunID)
-	retry, _, err := PrepareReviewRun(root, archiveInput([]string{id}, "retry", "PMQA"), nil, nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unlinked, err := UnlinkedReviewRuns(root, retry); err != nil || len(unlinked) != 0 {
-		t.Fatalf("failed run warned on retry: %v %v", unlinked, err)
-	}
-	retry.LaunchStatus, retry.ExecutionStatus = "started", "ok"
-	if _, err = FinalizeReviewRun(root, retry, structuredReport(emptyFindings())); err != nil {
-		t.Fatal(err)
-	}
-	publishRun(t, root, retry.RunID)
-
-	parallel, _, err := PrepareReviewRun(root, archiveInput([]string{id}, "parallel", "PMQA"), nil, nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	unlinked, err := UnlinkedReviewRuns(root, parallel)
-	if err != nil || len(unlinked) != 1 || unlinked[0].RunID != retry.RunID {
-		t.Fatalf("parallel duplicate not reported: %v %v", unlinked, err)
-	}
-	if warning := UnlinkedReviewRunsWarning(parallel, unlinked); !strings.Contains(warning, retry.RunID) {
-		t.Fatalf("warning lacks run ID: %q", warning)
-	}
-
-	input := archiveInput([]string{id}, "linked", "PMQA")
-	input.PreviousRunID, input.ReviewedCommit = retry.RunID, retry.Commit
-	linked, _, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	unlinked, err = UnlinkedReviewRuns(root, linked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range unlinked {
-		if r.RunID == retry.RunID {
-			t.Fatal("linked predecessor reported as unlinked")
-		}
-	}
-}
-
 // legacyCloseRequest and legacyClosure mirror the closure schema before
 // superseded_runs existed; encoding through them yields the old stored bytes.
 type legacyCloseRequest struct {

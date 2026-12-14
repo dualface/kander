@@ -265,11 +265,11 @@ func TestExistingConfigWithEmptyServiceShowsWelcome(t *testing.T) {
 	if !captured.shouldShowWelcome() {
 		t.Fatal("missing board with an existing config should show welcome")
 	}
-	if captured.missingBoard || captured.StartChat == nil || !strings.HasPrefix(captured.boardRoot, "kander-server:") {
+	if captured.StartChat == nil || !strings.HasPrefix(captured.boardRoot, "kander-server:") {
 		t.Fatal("an empty service project must remain bound without a local board")
 	}
 	captured.HandleKey("c")
-	if captured.BoardInit != nil || captured.Chat == nil {
+	if captured.Chat == nil {
 		t.Fatal("c must open chat without offering local board initialization")
 	}
 	if _, err := captured.GetTask("any"); err == nil {

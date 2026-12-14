@@ -166,7 +166,7 @@ func TestLegacyCardIsReadWithEnglishNamesAndDiskStaysUntouched(t *testing.T) {
 	}
 
 	// show --document spec.md prints what the snapshot holds.
-	_, text, err := ReadDocumentSnapshot(root, s.Entry.TaskID, "spec.md")
+	_, text, err := readCardDocumentForTest(root, s.Entry.TaskID, "spec.md")
 	if err != nil || text != s.Text {
 		t.Fatalf("document text differs from snapshot: %v", err)
 	}

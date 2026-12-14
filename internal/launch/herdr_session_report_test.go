@@ -38,7 +38,7 @@ func TestHerdrCodexDiscoversAndPersistsWithoutNativeHook(t *testing.T) {
 			t.Setenv("KANBAN_HERDR_AGENT", "codex")
 			id := "fake-codex-" + task
 			t.Setenv("KANBAN_HERDR_SESSION", id)
-			result, err := Start(root, "codex", "herdr", task)
+			result, err := localStart(root, "codex", "herdr", task)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -295,7 +295,7 @@ func TestHerdrCodexInvalidSnapshotFailsBeforeClaim(t *testing.T) {
 	if err := os.WriteFile(codexSessionsRoot(), []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Start(root, "codex", "herdr", task); err == nil {
+	if _, err := localStart(root, "codex", "herdr", task); err == nil {
 		t.Fatal("invalid pre-launch snapshot accepted")
 	}
 	snapshot, err := board.ReadSnapshot(root, task)

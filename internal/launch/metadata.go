@@ -50,12 +50,3 @@ func taskGroupFrom(text string) string {
 func locationOf(plan LaunchPlan, outcome LaunchOutcome) string {
 	return terminal.FormatAddress(plan.backend(), plan.address(outcome))
 }
-
-// recordWindowLocation writes WINDOW once the container exists, together with the
-// EXEC_RESOLVED record of a relaunch whose card pins anything.
-func recordWindowLocation(root string, plan LaunchPlan, entry board.Entry, choice execChoice) func(LaunchOutcome) error {
-	return func(outcome LaunchOutcome) error {
-		_, err := recordWindowFn(root, entry, locationOf(plan, outcome), choice.record)
-		return err
-	}
-}

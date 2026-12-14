@@ -200,7 +200,7 @@ func TestOtherLaunchesNeverInjectCodeMode(t *testing.T) {
 		}
 	}
 	id, _ := makeTodo(t, root, "code-mode-local")
-	if _, err := Start(root, "claude", "tmux", id); err != nil {
+	if _, err := localStart(root, "claude", "tmux", id); err != nil {
 		t.Fatal(err)
 	}
 	check("local start")

@@ -46,7 +46,7 @@ func TestConfirmKeyAction(t *testing.T) {
 	}
 }
 
-func TestConfirmReadyKeysOnStartBoardInitAndTakeover(t *testing.T) {
+func TestConfirmReadyKeysOnStartAndTakeover(t *testing.T) {
 	start := startTestApp("todo")
 	start.StartTask = func(startRequest) (launch.StartResult, error) {
 		return launch.StartResult{}, nil
@@ -56,13 +56,6 @@ func TestConfirmReadyKeysOnStartBoardInitAndTakeover(t *testing.T) {
 		finishStartPreview(start)
 	}
 	openStart()
-
-	board := missingBoardApp(t)
-	openBoard := func() {
-		board.HandleKey("c")
-		readyBoardInit(t, board)
-	}
-	openBoard()
 
 	app, _, _ := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
 		return issue.TriageOutcome{Agent: "claude", Launcher: "tmux"}, nil
@@ -88,15 +81,6 @@ func TestConfirmReadyKeysOnStartBoardInitAndTakeover(t *testing.T) {
 			reopen: openStart,
 			accept: func() bool {
 				return start.StartConfirmation != nil && start.StartConfirmation.phase == confirmRunning
-			},
-		},
-		{
-			name:   "board-init",
-			app:    board,
-			open:   func() bool { return board.BoardInit != nil },
-			reopen: openBoard,
-			accept: func() bool {
-				return board.BoardInit != nil && board.BoardInit.phase == confirmRunning
 			},
 		},
 		{
