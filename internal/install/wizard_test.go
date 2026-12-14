@@ -84,19 +84,13 @@ func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
 		ui := &recordingWizardUI{language: tc.chosen}
 		choice, err := RunWizard(ui, in)
 		testassert.NoErr(t, err, "start %s, chosen %s", tc.start, tc.chosen)
-		testassert.Eq(t, choice.Language, tc.chosen, "chosen %s: choice language %q", tc.chosen, choice.Language)
+		testassert.Eq(t, choice.Language, tc.chosen, "chosen %s", tc.chosen)
 		testassert.False(t, len(ui.pages) < 2 || ui.pages[0].kind != "select" || ui.pages[1].kind != "note", "chosen %s: want the language page, then the notice; got %+v", tc.chosen, ui.pages)
 		useLanguage(t, tc.chosen)
-		if want := config.Text("setup.wizard_title", in.Version); ui.pages[1].title != want {
-			t.Fatalf("chosen %s: notice title %q, want %q", tc.chosen, ui.pages[1].title, want)
-		}
-		if want := wizardNotice(in); ui.pages[1].body != want {
-			t.Fatalf("chosen %s: notice body %q, want %q", tc.chosen, ui.pages[1].body, want)
-		}
+		testassert.Eq(t, ui.pages[1].title, config.Text("setup.wizard_title", in.Version), "chosen %s notice title", tc.chosen)
+		testassert.Eq(t, ui.pages[1].body, wizardNotice(in), "chosen %s notice body", tc.chosen)
 		useLanguage(t, tc.start)
-		if want := config.Text("install.choose_language"); ui.pages[0].title != want {
-			t.Fatalf("start %s: language page title %q, want %q in the start language", tc.start, ui.pages[0].title, want)
-		}
+		testassert.Eq(t, ui.pages[0].title, config.Text("install.choose_language"), "start %s language page title", tc.start)
 	}
 }
 
@@ -106,18 +100,12 @@ func TestRunWizardCancelBeforeTheNotice(t *testing.T) {
 	isolateLanguage(t)
 	useLanguage(t, "en")
 	ui := &recordingWizardUI{language: "en", cancelAt: config.Text("install.choose_language")}
-	if _, err := RunWizard(ui, upgradeBothInput()); !errors.Is(err, ErrWizardCancelled) {
-		t.Fatalf("cancelled language page: err %v", err)
-	}
-	if len(ui.pages) != 1 {
-		t.Fatalf("cancelled language page: the wizard went on to %+v", ui.pages[1:])
-	}
+	testassert.ErrIs(t, testassert.ErrOf(RunWizard(ui, upgradeBothInput())), ErrWizardCancelled, "cancelled language page")
+	testassert.Len(t, ui.pages, 1, "cancelled language page")
 
 	in := upgradeBothInput()
 	ui = &recordingWizardUI{language: "en", cancelAt: config.Text("setup.wizard_title", in.Version)}
-	if _, err := RunWizard(ui, in); !errors.Is(err, ErrWizardCancelled) {
-		t.Fatalf("cancelled notice: err %v", err)
-	}
+	testassert.ErrIs(t, testassert.ErrOf(RunWizard(ui, in)), ErrWizardCancelled, "cancelled notice")
 	testassert.False(t, len(ui.pages) != 2 || ui.pages[1].kind != "note", "cancelled notice: pages %+v", ui.pages)
 }
 
@@ -138,29 +126,20 @@ func TestRunWizardSpeaksOfAnUpgrade(t *testing.T) {
 		in.Upgrade = upgrade
 		ui := &recordingWizardUI{language: "en"}
 		testassert.NoErr(t, testassert.ErrOf(RunWizard(ui, in)), "upgrade %v", upgrade)
-		if want := config.Text(key("setup.wizard_title", "setup.wizard_title_upgrade"), in.Version); ui.pages[1].title != want {
-			t.Fatalf("upgrade %v: title %q, want %q", upgrade, ui.pages[1].title, want)
-		}
+		testassert.Eq(t, ui.pages[1].title, config.Text(key("setup.wizard_title", "setup.wizard_title_upgrade"), in.Version), "upgrade %v title", upgrade)
 		confirm := ui.pages[len(ui.pages)-1]
-		if want := config.Text(key("setup.wizard_confirm", "setup.wizard_confirm_upgrade")); confirm.title != want {
-			t.Fatalf("upgrade %v: confirmation title %q, want %q", upgrade, confirm.title, want)
-		}
-		if want := config.Text(key("setup.wizard_install", "setup.wizard_upgrade")); len(confirm.labels) == 0 || confirm.labels[0] != want {
-			t.Fatalf("upgrade %v: confirmation options %q, want %q first", upgrade, confirm.labels, want)
-		}
+		testassert.Eq(t, confirm.title, config.Text(key("setup.wizard_confirm", "setup.wizard_confirm_upgrade")), "upgrade %v confirm title", upgrade)
+		testassert.False(t, len(confirm.labels) == 0 || confirm.labels[0] != config.Text(key("setup.wizard_install", "setup.wizard_upgrade")), "upgrade %v confirm options %q", upgrade, confirm.labels)
 
 		failing := WizardInput{Version: "2.0.0-test", Language: "en", WorkerService: true, RemoteDefault: true,
 			ServerURL: "http://192.0.2.10:7878", Upgrade: upgrade,
 			TestServer: func(string) (ServerProbe, error) { return ServerProbe{}, errors.New("connection refused") }}
 		failed := config.Text("setup.wizard_test_failed")
 		ui = &recordingWizardUI{language: "en", cancelAt: failed}
-		if _, err := RunWizard(ui, failing); !errors.Is(err, ErrWizardCancelled) {
-			t.Fatalf("upgrade %v: failed test: err %v", upgrade, err)
-		}
+		testassert.ErrIs(t, testassert.ErrOf(RunWizard(ui, failing)), ErrWizardCancelled, "upgrade %v failed test", upgrade)
 		page := ui.pages[len(ui.pages)-1]
-		if want := config.Text(key("setup.wizard_cancel_install", "setup.wizard_cancel_upgrade")); page.title != failed || len(page.labels) != 2 || page.labels[1] != want {
-			t.Fatalf("upgrade %v: failed test page %+v, want cancel option %q", upgrade, page, want)
-		}
+		wantCancel := config.Text(key("setup.wizard_cancel_install", "setup.wizard_cancel_upgrade"))
+		testassert.False(t, page.title != failed || len(page.labels) != 2 || page.labels[1] != wantCancel, "upgrade %v failed test page %+v, want cancel %q", upgrade, page, wantCancel)
 	}
 }
 
@@ -178,13 +157,11 @@ func TestConfirmSummaryAlignsContinuationLines(t *testing.T) {
 		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
 		for _, listen := range []string{"127.0.0.1:7878", "[::]:7878"} {
 			summary := confirmSummary(in, WizardChoice{Language: lang, Local: true, Listen: listen})
-			valueColumn := -1
-			continued := 0
-			for _, line := range strings.Split(summary, "\n") {
-				trimmed := strings.TrimLeft(line, " ")
-				indent := len(line) - len(trimmed)
+			valueColumn, continued := -1, 0
+			for line := range strings.SplitSeq(summary, "\n") {
+				indent := len(line) - len(strings.TrimLeft(line, " "))
 				if indent == 0 {
-					label := strings.SplitN(line, "  ", 2)[0]
+					label, _, _ := strings.Cut(line, "  ")
 					valueColumn = runewidth.StringWidth(PadLabel(label, summaryLabelWidth))
 					continue
 				}

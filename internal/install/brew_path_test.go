@@ -4,11 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -17,13 +19,9 @@ import (
 func brewFixture(t *testing.T, formula, version string) (prefix, link string) {
 	t.Helper()
 	prefix = t.TempDir()
-	cellarDir := filepath.Join(prefix, "Cellar", formula, version, "bin")
-	testassert.NoErr(t, os.MkdirAll(cellarDir, 0o755))
-	writeFakeKander(t, cellarDir)
-	bin := filepath.Join(prefix, "bin")
-	testassert.NoErr(t, os.MkdirAll(bin, 0o755))
-	link = filepath.Join(bin, binaryName())
-	testassert.NoErr(t, os.Symlink(filepath.Join("..", "Cellar", formula, version, "bin", binaryName()), link))
+	writeFakeKander(t, filepath.Join(prefix, "Cellar", formula, version, "bin"))
+	link = filepath.Join(prefix, "bin", binaryName())
+	mustSymlink(t, filepath.Join("..", "Cellar", formula, version, "bin", binaryName()), link)
 	return prefix, link
 }
 
@@ -53,9 +51,8 @@ func TestFindBrewKanderOffPath(t *testing.T) {
 
 	prefix, link = brewFixture(t, BrewFormulaStable, "2.0.0")
 	t.Setenv("HOMEBREW_PREFIX", prefix)
-	if found, ok := FindBrewKander(); !ok || found.Link != link || found.Formula != BrewFormulaStable || found.Version != "2.0.0" {
-		t.Fatalf("stable formula: %+v %v", found, ok)
-	}
+	found, ok = FindBrewKander()
+	testassert.False(t, !ok || found.Link != link || found.Formula != BrewFormulaStable || found.Version != "2.0.0", "stable formula: %+v %v", found, ok)
 }
 
 func TestFindBrewKanderRejectsOtherFiles(t *testing.T) {
@@ -63,18 +60,15 @@ func TestFindBrewKanderRejectsOtherFiles(t *testing.T) {
 	for name, layout := range map[string]func(prefix, bin string){
 		"regular file": func(prefix, bin string) { writeFakeKander(t, bin) },
 		"link outside the Cellar": func(prefix, bin string) {
-			testassert.NoErr(t, os.Symlink(writeFakeKander(t, t.TempDir()), filepath.Join(bin, binaryName())))
+			mustSymlink(t, writeFakeKander(t, t.TempDir()), filepath.Join(bin, binaryName()))
 		},
 		"another formula": func(prefix, bin string) {
 			dir := filepath.Join(prefix, "Cellar", "kander-dev", "1.0.0", "bin")
-			testassert.NoErr(t, os.MkdirAll(dir, 0o755))
-			testassert.NoErr(t, os.Symlink(writeFakeKander(t, dir), filepath.Join(bin, binaryName())))
+			mustSymlink(t, writeFakeKander(t, dir), filepath.Join(bin, binaryName()))
 		},
 		"the Cellar of another prefix": func(prefix, bin string) {
 			_, other := brewFixture(t, BrewFormulaStable, "2.0.0")
-			target, err := filepath.EvalSymlinks(other)
-			testassert.NoErr(t, err)
-			testassert.NoErr(t, os.Symlink(target, filepath.Join(bin, binaryName())))
+			mustSymlink(t, mustEvalSymlinks(t, other), filepath.Join(bin, binaryName()))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -83,9 +77,7 @@ func TestFindBrewKanderRejectsOtherFiles(t *testing.T) {
 			testassert.NoErr(t, os.MkdirAll(bin, 0o755))
 			layout(prefix, bin)
 			t.Setenv("HOMEBREW_PREFIX", prefix)
-			if found, ok := FindBrewKander(); ok {
-				t.Fatalf("found %+v", found)
-			}
+			testassert.False(t, testassert.OkOf(FindBrewKander()), "unexpected Homebrew match")
 		})
 	}
 }
@@ -113,13 +105,11 @@ func TestFindBrewKanderPrefixOrder(t *testing.T) {
 	first, firstLink := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
 	builtin, builtinLink := brewFixture(t, BrewFormulaStable, "2.0.0")
 	builtinBrewPrefixes = []string{builtin}
-	if found, ok := FindBrewKander(); !ok || found.Link != builtinLink {
-		t.Fatalf("built-in prefix: %+v %v", found, ok)
-	}
+	found, ok := FindBrewKander()
+	testassert.False(t, !ok || found.Link != builtinLink, "built-in prefix: %+v %v", found, ok)
 	t.Setenv("HOMEBREW_PREFIX", first)
-	if found, ok := FindBrewKander(); !ok || found.Link != firstLink {
-		t.Fatalf("HOMEBREW_PREFIX comes first: %+v %v", found, ok)
-	}
+	found, ok = FindBrewKander()
+	testassert.False(t, !ok || found.Link != firstLink, "HOMEBREW_PREFIX comes first: %+v %v", found, ok)
 }
 
 // A prefix reached through a link (macOS /var is /private/var) still matches its Cellar.
@@ -127,12 +117,11 @@ func TestFindBrewKanderPrefixThroughLink(t *testing.T) {
 	brewLookupHost(t)
 	prefix, _ := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
 	alias := filepath.Join(t.TempDir(), "prefix")
-	testassert.NoErr(t, os.Symlink(prefix, alias))
+	mustSymlink(t, prefix, alias)
 	t.Setenv("HOMEBREW_PREFIX", alias)
 	want := filepath.Join(alias, "bin", binaryName())
-	if found, ok := FindBrewKander(); !ok || found.Link != want {
-		t.Fatalf("found=%+v ok=%v, want %s", found, ok, want)
-	}
+	found, ok := FindBrewKander()
+	testassert.False(t, !ok || found.Link != want, "found=%+v ok=%v, want %s", found, ok, want)
 }
 
 func TestGlobalEntryPrefersHomebrew(t *testing.T) {
@@ -140,21 +129,14 @@ func TestGlobalEntryPrefersHomebrew(t *testing.T) {
 	home := setupInstallHome(t)
 	useBrewLookup(t)
 	direct := filepath.Join(home, ".local", "bin")
-	testassert.NoErr(t, os.MkdirAll(direct, 0o755))
 	copied := writeFakeKander(t, direct)
 	t.Setenv("PATH", direct)
-	if entry, err := GlobalEntry(); err != nil || entry != copied {
-		t.Fatalf("without Homebrew: %s %v", entry, err)
-	}
+	testassert.Eq(t, mustGlobalEntry(t), copied, "without Homebrew")
 	prefix, link := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
 	t.Setenv("HOMEBREW_PREFIX", prefix)
-	if entry, err := GlobalEntry(); err != nil || entry != link {
-		t.Fatalf("Homebrew behind the copied entry on PATH: %s %v, want %s", entry, err, link)
-	}
+	testassert.Eq(t, mustGlobalEntry(t), link, "Homebrew behind the copied entry on PATH")
 	setRunningExecutable(t, copied)
-	if global, err := RunningFromGlobalEntry(); err != nil || global {
-		t.Fatalf("the copied entry beside a Homebrew kander: %v %v", global, err)
-	}
+	testassert.False(t, mustRunningFromGlobalEntry(t), "copied entry beside a Homebrew kander")
 }
 
 // Uninstall finds a Homebrew kander off PATH and leaves it to brew.
@@ -162,20 +144,14 @@ func TestUninstallPlanSkipsHomebrewOffPath(t *testing.T) {
 	brewLookupHost(t)
 	home := setupInstallHome(t)
 	useBrewLookup(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
+	paths := mustGlobalPaths(t)
 	prefix, link := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
 	t.Setenv("HOMEBREW_PREFIX", prefix)
 	t.Setenv("PATH", filepath.Join(home, "empty"))
-	var skipped *UninstallItem
-	for _, item := range planBinaryRemoval(paths) {
-		if item.Path == link {
-			skipped = &item
-		}
-	}
-	if skipped == nil || skipped.Action != UninstallSkip || skipped.Reason != config.Text("install.uninstall_binary_brew", BrewFormulaBeta) {
-		t.Fatalf("plan: %+v", planBinaryRemoval(paths))
-	}
+	items := planBinaryRemoval(paths)
+	idx := slices.IndexFunc(items, func(item UninstallItem) bool { return item.Path == link })
+	testassert.NotEq(t, idx, -1, "plan: %+v", items)
+	testassert.False(t, items[idx].Action != UninstallSkip || items[idx].Reason != config.Text("install.uninstall_binary_brew", BrewFormulaBeta), "plan: %+v", items)
 }
 
 // A Homebrew kander is the global entry: the startup never offers a copy and install never
@@ -186,8 +162,7 @@ func TestHomebrewHostNeverCopies(t *testing.T) {
 	useBrewLookup(t)
 	prefix, link := brewFixture(t, BrewFormulaBeta, "2.0.0-beta.4")
 	t.Setenv("HOMEBREW_PREFIX", prefix)
-	cellar, err := filepath.EvalSymlinks(link)
-	testassert.NoErr(t, err)
+	cellar := mustEvalSymlinks(t, link)
 	oldConfirm, oldInteractive := confirmCopy, startupInteractive
 	t.Cleanup(func() { confirmCopy, startupInteractive = oldConfirm, oldInteractive })
 	confirmCopy = func(pathCheck, string) (bool, error) {
@@ -201,9 +176,8 @@ func TestHomebrewHostNeverCopies(t *testing.T) {
 		for name, path := range map[string]string{"another kander first": other, "no kander": t.TempDir()} {
 			setRunningExecutable(t, running)
 			t.Setenv("PATH", path)
-			if handled, code := CheckStartupCopy(); handled || code != 0 {
-				t.Fatalf("%s via %s: handled=%v code=%d", name, running, handled, code)
-			}
+			handled, code := CheckStartupCopy()
+			testassert.False(t, handled || code != 0, "%s via %s: handled=%v code=%d", name, running, handled, code)
 			testassert.False(t, InstallRequest().CopyBinary, "%s via %s: install copies", name, running)
 		}
 	}
@@ -218,19 +192,14 @@ func TestRunningOtherBinary(t *testing.T) {
 	t.Setenv("HOMEBREW_PREFIX", prefix)
 	other, ok := RunningOtherBinary()
 	testassert.False(t, !ok || other.Running != running || other.Brew.Link != link || other.Version != version.String() || other.BrewOnPath || other.InSourceTree, "other=%+v ok=%v", other, ok)
-	cellar, err := filepath.EvalSymlinks(link)
-	testassert.NoErr(t, err)
-	for _, path := range []string{link, cellar} {
+	for _, path := range []string{link, mustEvalSymlinks(t, link)} {
 		setRunningExecutable(t, path)
-		if other, ok := RunningOtherBinary(); ok {
-			t.Fatalf("running %s: %+v", path, other)
-		}
+		testassert.False(t, testassert.OkOf(RunningOtherBinary()), "running %s", path)
 	}
 	setRunningExecutable(t, running)
 	t.Setenv("PATH", filepath.Dir(link))
-	if other, ok := RunningOtherBinary(); !ok || !other.BrewOnPath {
-		t.Fatalf("Homebrew on PATH: %+v %v", other, ok)
-	}
+	other, ok = RunningOtherBinary()
+	testassert.False(t, !ok || !other.BrewOnPath, "Homebrew on PATH: %+v %v", other, ok)
 }
 
 func TestOtherBinaryWarningText(t *testing.T) {
@@ -246,21 +215,18 @@ func TestOtherBinaryWarningText(t *testing.T) {
 		testassert.Contains(t, facts, want, "facts lack %q:\n%s", want, facts)
 	}
 	shellenv := `eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"`
+	firstFact, _, _ := strings.Cut(facts, "\n")
 	texts := map[string]string{"startup": other.StartupWarning(), "install": other.InstallRefusal()}
 	for name, text := range texts {
-		for _, want := range []string{facts[:strings.Index(facts, "\n")], "brew update && brew upgrade kander-beta", shellenv} {
+		for _, want := range []string{firstFact, "brew update && brew upgrade kander-beta", shellenv} {
 			testassert.Contains(t, text, want, "%s lacks %q:\n%s", name, want, text)
 		}
-		for _, line := range strings.Split(text, "\n") {
+		for line := range strings.SplitSeq(text, "\n") {
 			testassert.False(t, len(line) > 80, "%s line over 80 columns: %q", name, line)
 		}
 	}
-	if !strings.Contains(texts["startup"], "\n         /home/u/.local/bin/kander\n") {
-		t.Fatalf("the startup warning does not offer to delete the other binary:\n%s", texts["startup"])
-	}
-	if !strings.Contains(texts["install"], "/home/linuxbrew/.linuxbrew/bin/kander install") {
-		t.Fatalf("the install refusal does not name the Homebrew install:\n%s", texts["install"])
-	}
+	testassert.Contains(t, texts["startup"], "\n         /home/u/.local/bin/kander\n", "startup warning must offer to delete the other binary")
+	testassert.Contains(t, texts["install"], "/home/linuxbrew/.linuxbrew/bin/kander install", "install refusal must name the Homebrew install")
 
 	other.BrewOnPath = true
 	other.Brew.Formula = BrewFormulaStable
@@ -312,18 +278,21 @@ func TestPathUsesFirstExecutableIdentity(t *testing.T) {
 	}
 }
 
-func TestMatchingPathDoesNotPrompt(t *testing.T) {
+func TestOfferCopyByPathMatch(t *testing.T) {
 	source := stubBinary(t)
 	mockCurrentBinary(t, source)
-	t.Setenv("PATH", filepath.Dir(source))
-	testassert.False(t, offerCopy(), "matching PATH still requested a copy")
-}
-
-func TestOfferCopyAutoWhenPathMismatches(t *testing.T) {
-	source := stubBinary(t)
-	mockCurrentBinary(t, source)
-	t.Setenv("PATH", t.TempDir())
-	testassert.True(t, offerCopy(), "mismatched PATH skipped the copy")
+	for _, tc := range []struct {
+		name, path string
+		want       bool
+	}{
+		{"matching PATH does not prompt", filepath.Dir(source), false},
+		{"mismatched PATH requests copy", t.TempDir(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			testassert.Eq(t, offerCopy(), tc.want)
+		})
+	}
 }
 
 func TestGlobalInstallDefaultsCopyAndDeleteWithoutPrompt(t *testing.T) {
@@ -367,126 +336,90 @@ func TestWindowsPathDoesNotSearchImplicitWorkingDirectory(t *testing.T) {
 	source := stubBinary(t)
 	t.Chdir(filepath.Dir(source))
 	t.Setenv("PATH", t.TempDir())
-	if check := inspectPath(source); check.Found != "" || check.Matches {
-		t.Fatalf("implicit current directory counted as PATH: %+v", check)
-	}
+	check := inspectPath(source)
+	testassert.False(t, check.Found != "" || check.Matches, "implicit current directory counted as PATH: %+v", check)
 	t.Setenv("PATHEXT", ".CMD;.EXE")
 	t.Setenv("PATH", filepath.Dir(source))
 	shim := filepath.Join(filepath.Dir(source), "kander.cmd")
-	testassert.NoErr(t, os.WriteFile(shim, []byte("@echo shim"), 0o644))
-	if check := inspectPath(source); check.Found != shim || check.Matches {
-		t.Fatalf("PATHEXT priority ignored: %+v", check)
-	}
+	testkit.WriteFile(t, shim, "@echo shim")
+	check = inspectPath(source)
+	testassert.False(t, check.Found != shim || check.Matches, "PATHEXT priority ignored: %+v", check)
 }
 
 func writeFakeKander(t *testing.T, dir string) string {
 	t.Helper()
-	path := filepath.Join(dir, binaryName())
-	testassert.NoErr(t, os.WriteFile(path, []byte("fake"), 0o755))
-	return path
+	return testkit.WriteExecutable(t, dir, binaryName(), "fake")
 }
 
-func TestPathKanderBinariesListsInPathOrder(t *testing.T) {
+func stubPathKanderVersion(t *testing.T, fn func(string) string) {
+	t.Helper()
 	old := pathKanderVersion
-	pathKanderVersion = func(path string) string { return "1.0.0" }
+	pathKanderVersion = fn
 	t.Cleanup(func() { pathKanderVersion = old })
+}
+
+func TestPathKanderBinaries(t *testing.T) {
+	stubPathKanderVersion(t, func(string) string { return "1.0.0" })
 	if runtime.GOOS == "windows" {
 		t.Setenv("PATHEXT", ".EXE")
 	}
-	first := t.TempDir()
-	second := t.TempDir()
-	firstBin := writeFakeKander(t, first)
-	secondBin := writeFakeKander(t, second)
-	t.Setenv("PATH", first+string(os.PathListSeparator)+second)
-
-	binaries := PathKanderBinaries()
-	if len(binaries) != 2 {
-		t.Fatalf("got %d binaries, want 2: %+v", len(binaries), binaries)
-	}
-	if binaries[0].Path != firstBin || binaries[1].Path != secondBin {
-		t.Fatalf("order = %q, %q; want %q, %q", binaries[0].Path, binaries[1].Path, firstBin, secondBin)
-	}
-	for _, bin := range binaries {
-		testassert.False(t, bin.Version != "1.0.0" || bin.Brew, "binary %+v want version 1.0.0 non-brew", bin)
-	}
-}
-
-func TestPathKanderBinariesDeduplicatesSameFile(t *testing.T) {
-	old := pathKanderVersion
-	pathKanderVersion = func(string) string { return "1.0.0" }
-	t.Cleanup(func() { pathKanderVersion = old })
-	if runtime.GOOS == "windows" {
-		t.Setenv("PATHEXT", ".EXE")
-	}
-	dir := t.TempDir()
-	writeFakeKander(t, dir)
-	// The same directory twice must not yield two entries.
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+dir)
-	if binaries := PathKanderBinaries(); len(binaries) != 1 {
-		t.Fatalf("got %d binaries, want 1", len(binaries))
-	}
-	// A symlinked alias to the same file counts once too.
-	alias := t.TempDir()
-	if err := os.Symlink(filepath.Join(dir, binaryName()), filepath.Join(alias, binaryName())); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+alias)
-	if binaries := PathKanderBinaries(); len(binaries) != 1 {
-		t.Fatalf("symlinked duplicate gave %d binaries, want 1", len(binaries))
-	}
-}
-
-func TestPathKanderBinariesFlagsHomebrew(t *testing.T) {
-	old := pathKanderVersion
-	pathKanderVersion = func(string) string { return "1.0.0" }
-	t.Cleanup(func() { pathKanderVersion = old })
-	if runtime.GOOS == "windows" {
-		t.Skip("Homebrew is not supported on Windows")
-	}
-	cellar := filepath.Join(t.TempDir(), "Cellar", "kander", "1.0.0", "bin")
-	testassert.NoErr(t, os.MkdirAll(cellar, 0o755))
-	writeFakeKander(t, cellar)
-	binDir := t.TempDir()
-	if err := os.Symlink(filepath.Join(cellar, "kander"), filepath.Join(binDir, "kander")); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	t.Setenv("PATH", binDir)
-	binaries := PathKanderBinaries()
-	testassert.False(t, len(binaries) != 1 || !binaries[0].Brew, "got %+v, want one brew-managed binary", binaries)
-}
-
-func TestPathKanderBinariesSkipsNonExecutable(t *testing.T) {
-	old := pathKanderVersion
-	pathKanderVersion = func(string) string { return "1.0.0" }
-	t.Cleanup(func() { pathKanderVersion = old })
-	if runtime.GOOS == "windows" {
-		t.Skip("exec-bit filtering does not apply on Windows")
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "kander")
-	testassert.NoErr(t, os.WriteFile(path, []byte("fake"), 0o644))
-	t.Setenv("PATH", dir)
-	if binaries := PathKanderBinaries(); len(binaries) != 0 {
-		t.Fatalf("non-executable file gave %+v, want none", binaries)
-	}
+	t.Run("lists in PATH order", func(t *testing.T) {
+		first, second := t.TempDir(), t.TempDir()
+		firstBin, secondBin := writeFakeKander(t, first), writeFakeKander(t, second)
+		t.Setenv("PATH", first+string(os.PathListSeparator)+second)
+		binaries := PathKanderBinaries()
+		testassert.Len(t, binaries, 2)
+		testassert.False(t, binaries[0].Path != firstBin || binaries[1].Path != secondBin, "order = %q, %q; want %q, %q", binaries[0].Path, binaries[1].Path, firstBin, secondBin)
+		for _, bin := range binaries {
+			testassert.False(t, bin.Version != "1.0.0" || bin.Brew, "binary %+v want version 1.0.0 non-brew", bin)
+		}
+	})
+	t.Run("deduplicates same file", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFakeKander(t, dir)
+		// The same directory twice must not yield two entries.
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+dir)
+		testassert.Len(t, PathKanderBinaries(), 1)
+		// A symlinked alias to the same file counts once too.
+		alias := t.TempDir()
+		symlinkOrSkip(t, filepath.Join(dir, binaryName()), filepath.Join(alias, binaryName()))
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+alias)
+		testassert.Len(t, PathKanderBinaries(), 1)
+	})
+	t.Run("flags Homebrew", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Homebrew is not supported on Windows")
+		}
+		cellar := filepath.Join(t.TempDir(), "Cellar", "kander", "1.0.0", "bin")
+		writeFakeKander(t, cellar)
+		binDir := t.TempDir()
+		symlinkOrSkip(t, filepath.Join(cellar, "kander"), filepath.Join(binDir, "kander"))
+		t.Setenv("PATH", binDir)
+		binaries := PathKanderBinaries()
+		testassert.False(t, len(binaries) != 1 || !binaries[0].Brew, "got %+v, want one brew-managed binary", binaries)
+	})
+	t.Run("skips non-executable", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("exec-bit filtering does not apply on Windows")
+		}
+		dir := t.TempDir()
+		testkit.WriteFile(t, filepath.Join(dir, "kander"), "fake")
+		t.Setenv("PATH", dir)
+		testassert.Len(t, PathKanderBinaries(), 0)
+	})
 }
 
 func TestRemoveKanderBinary(t *testing.T) {
-	dir := t.TempDir()
-	path := writeFakeKander(t, dir)
+	path := writeFakeKander(t, t.TempDir())
 	testassert.NoErr(t, RemoveKanderBinary(path), "RemoveKanderBinary")
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("file still exists after removal: %v", err)
-	}
+	assertNotExist(t, path, "file still exists after removal")
 	testassert.Err(t, RemoveKanderBinary(path), "removing a missing file must report an error")
 }
 
 // PathKanderExecutables searches the PATH it is given, not the process PATH, and executes no
 // candidate.
 func TestPathKanderExecutablesSearchesTheGivenPathWithoutProbing(t *testing.T) {
-	old := pathKanderVersion
-	pathKanderVersion = func(string) string { t.Fatal("a candidate was executed"); return "" }
-	t.Cleanup(func() { pathKanderVersion = old })
+	stubPathKanderVersion(t, func(string) string { t.Fatal("a candidate was executed"); return "" })
 	if runtime.GOOS == "windows" {
 		t.Setenv("PATHEXT", ".EXE")
 	}

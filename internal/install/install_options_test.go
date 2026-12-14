@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -32,17 +32,14 @@ func TestGlobalInitializationDoesNotCopy(t *testing.T) {
 			mockCurrentBinary(t, source)
 			dest := filepath.Join(home, ".local", "bin", binaryName())
 			if existing {
-				testassert.NoErr(t, os.MkdirAll(filepath.Dir(dest), 0o755))
-				testassert.NoErr(t, os.WriteFile(dest, []byte("old binary"), 0o755))
+				testkit.WriteExecutable(t, filepath.Dir(dest), binaryName(), "old binary")
 			}
-			result, err := performForTest(Request{})
-			testassert.NoErr(t, err)
+			result := mustPerform(t, Request{})
 			testassert.False(t, result.Copied || result.DestBinary != "" || !sameFile(result.RunBinary, source), "unexpected binary install: %+v", result)
 			if existing {
-				got, err := os.ReadFile(dest)
-				testassert.False(t, err != nil || string(got) != "old binary", "old binary changed: %q %v", got, err)
-			} else if _, err := os.Lstat(filepath.Dir(dest)); !os.IsNotExist(err) {
-				t.Fatalf("created binary directory: %v", err)
+				testassert.Eq(t, testkit.ReadFile(t, dest), "old binary", "old binary changed")
+			} else {
+				assertNotExist(t, filepath.Dir(dest), "created binary directory")
 			}
 			for _, name := range rules.Names() {
 				testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(result.Paths.RulesDir, filepath.FromSlash(name)))))
@@ -56,9 +53,8 @@ func TestGlobalInitializationDoesNotCopy(t *testing.T) {
 				return nil
 			}
 			t.Cleanup(func() { handoff = previous })
-			if err := Handoff(result.RunBinary, "en"); err != nil || calls != 1 {
-				t.Fatalf("handoff err=%v calls=%d", err, calls)
-			}
+			testassert.NoErr(t, Handoff(result.RunBinary, "en"))
+			testassert.Eq(t, calls, 1, "handoff calls")
 		})
 	}
 }
@@ -69,14 +65,10 @@ func TestStartupCopyIsOptionalAndBinaryOnly(t *testing.T) {
 			setupInstallHome(t)
 			source := stubBinary(t)
 			mockCurrentBinary(t, source)
-			paths, err := config.GlobalInstallPaths()
-			testassert.NoErr(t, err)
+			paths := mustGlobalPaths(t)
 			testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
-			before, err := os.ReadFile(paths.ConfigPath)
-			testassert.NoErr(t, err)
-			testassert.NoErr(t, os.MkdirAll(paths.BinDir, 0o755))
-			dest := filepath.Join(paths.BinDir, binaryName())
-			testassert.NoErr(t, os.WriteFile(dest, []byte("old copy"), 0o755))
+			before := testkit.ReadFile(t, paths.ConfigPath)
+			dest := testkit.WriteExecutable(t, paths.BinDir, binaryName(), "old copy")
 			t.Setenv("PATH", paths.BinDir)
 			previousConfirm, previousHandoff := confirmCopy, handoff
 			t.Cleanup(func() { confirmCopy, handoff = previousConfirm, previousHandoff })
@@ -92,24 +84,20 @@ func TestStartupCopyIsOptionalAndBinaryOnly(t *testing.T) {
 				assertHandoffInvocation(t, path, config.ResolveLanguage(), argv, env)
 				return nil
 			}
-			if handled, code := copyForStartup(paths); handled != accept || code != 0 {
-				t.Fatalf("handled=%v code=%d", handled, code)
-			}
-			got, err := os.ReadFile(dest)
-			testassert.NoErr(t, err)
+			handled, code := copyForStartup(paths)
+			testassert.False(t, handled != accept || code != 0, "handled=%v code=%d", handled, code)
+			got := testkit.ReadFile(t, dest)
 			if accept {
-				want, _ := os.ReadFile(source)
-				testassert.False(t, !bytes.Equal(got, want) || starts != 1, "copy=%q starts=%d", got, starts)
+				testassert.Eq(t, got, testkit.ReadFile(t, source), "copied binary mismatch")
+				testassert.Eq(t, starts, 1, "handoff starts")
 			} else {
-				testassert.False(t, string(got) != "old copy" || starts != 0, "declining changed the binary: %q", got)
+				testassert.Eq(t, got, "old copy", "declining changed the binary")
+				testassert.Eq(t, starts, 0, "declining started handoff")
 				copyForStartup(paths)
-				testassert.Eq(t, prompts, 2, "declining persisted a skip: prompts=%d", prompts)
+				testassert.Eq(t, prompts, 2, "declining persisted a skip")
 			}
-			after, err := os.ReadFile(paths.ConfigPath)
-			testassert.False(t, err != nil || !bytes.Equal(before, after), "binary-only install rewrote config")
-			if _, err := os.Lstat(paths.RulesDir); !os.IsNotExist(err) {
-				t.Fatalf("binary-only install wrote rules: %v", err)
-			}
+			testassert.Eq(t, testkit.ReadFile(t, paths.ConfigPath), before, "binary-only install rewrote config")
+			assertNotExist(t, paths.RulesDir, "binary-only install wrote rules")
 		})
 	}
 }
@@ -120,8 +108,7 @@ func TestStartupCopyFailureDoesNotHandoff(t *testing.T) {
 			setupInstallHome(t)
 			mockCurrentBinary(t, stubBinary(t))
 			t.Setenv("PATH", t.TempDir())
-			paths, err := config.GlobalInstallPaths()
-			testassert.NoErr(t, err)
+			paths := mustGlobalPaths(t)
 			dest := filepath.Join(paths.BinDir, binaryName())
 			testassert.NoErr(t, os.MkdirAll(dest, 0o755))
 			previousConfirm, previousHandoff := confirmCopy, handoff
@@ -133,11 +120,9 @@ func TestStartupCopyFailureDoesNotHandoff(t *testing.T) {
 				return true, nil
 			}
 			handoff = func(string, []string, []string) error { t.Fatal("handoff after failure"); return nil }
-			if handled, code := copyForStartup(paths); !handled || code != 1 {
-				t.Fatalf("handled=%v code=%d", handled, code)
-			}
-			info, err := os.Stat(dest)
-			testassert.False(t, err != nil || !info.IsDir(), "destination changed: %v", err)
+			handled, code := copyForStartup(paths)
+			testassert.False(t, !handled || code != 1, "handled=%v code=%d", handled, code)
+			assertDir(t, dest, "destination changed")
 		})
 	}
 }
@@ -147,9 +132,8 @@ func TestGlobalNoCopyIgnoresBinaryDestinationDirectory(t *testing.T) {
 	mockCurrentBinary(t, stubBinary(t))
 	dest := filepath.Join(home, ".local", "bin", binaryName())
 	testassert.NoErr(t, os.MkdirAll(dest, 0o755))
-	testassert.NoErr(t, testassert.ErrOf(performForTest(Request{})))
-	info, err := os.Stat(dest)
-	testassert.False(t, err != nil || !info.IsDir(), "destination changed: %v", err)
+	mustPerform(t, Request{})
+	assertDir(t, dest, "destination changed")
 }
 
 // codexOverrideSetup prepares a project and returns its AGENTS.md target together with the
@@ -157,132 +141,95 @@ func TestGlobalNoCopyIgnoresBinaryDestinationDirectory(t *testing.T) {
 func codexOverrideSetup(t *testing.T) (ProjectRules, string, string) {
 	t.Helper()
 	project, _ := projectFixture(t)
-	target := filepath.Join(project.Root, "AGENTS.md")
-	override := filepath.Join(project.Root, "AGENTS.override.md")
-	return project, target, override
+	return project, filepath.Join(project.Root, "AGENTS.md"), filepath.Join(project.Root, "AGENTS.override.md")
 }
 
-func TestEnsureProjectReferenceWritesExistingOverride(t *testing.T) {
-	project, target, override := codexOverrideSetup(t)
-	writeIntegrateFile(t, target, "# Personal rules\n")
-	writeIntegrateFile(t, override, "# Override rules\n")
-
-	outcome, err := EnsureProjectReference("codex", project)
-	testassert.NoErr(t, err)
-	testassert.False(t, outcome.Status != IntegrationUpdated || outcome.Target != target, "main outcome: %+v", outcome)
-	testassert.NotNil(t, outcome.Override, "override outcome missing")
-	testassert.False(t, outcome.Override.Target != override || outcome.Override.Status != IntegrationUpdated, "override outcome: %+v", outcome.Override)
-	spelling := ProjectEntrySpelling
-	for _, file := range []string{target, override} {
-		data, err := os.ReadFile(file)
-		testassert.False(t, err != nil || !strings.Contains(string(data), spelling), "%s lacks the entry reference: %q err=%v", file, data, err)
-	}
-
-	again, err := EnsureProjectReference("codex", project)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, again.Status, IntegrationPresent, "second run on main: %+v", again)
-	testassert.False(t, again.Override == nil || again.Override.Status != IntegrationPresent, "second run on override: %+v", again.Override)
-}
-
-func TestEnsureProjectReferenceNeverCreatesOverride(t *testing.T) {
-	project, target, override := codexOverrideSetup(t)
-	writeIntegrateFile(t, target, "# Personal rules\n")
-
-	outcome, err := EnsureProjectReference("codex", project)
-	testassert.NoErr(t, err)
-	testassert.Nil(t, outcome.Override, "absent override produced an outcome: %+v", outcome.Override)
-	if _, err := os.Lstat(override); !os.IsNotExist(err) {
-		t.Fatalf("override was created: %v", err)
-	}
-}
-
-func TestEnsureProjectReferenceOverrideWithoutMainFile(t *testing.T) {
-	project, _, override := codexOverrideSetup(t)
-	writeIntegrateFile(t, override, "# Override rules\n")
-
-	outcome, err := EnsureProjectReference("codex", project)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, outcome.Status, IntegrationCreated, "main outcome: %+v", outcome)
-	testassert.False(t, outcome.Override == nil || outcome.Override.Status != IntegrationUpdated, "override outcome: %+v", outcome.Override)
-	data, _ := os.ReadFile(override)
-	testassert.Contains(t, string(data), ProjectEntrySpelling, "override lacks the entry reference: %q", data)
-}
-
-func TestEnsureProjectReferenceCleansOverride(t *testing.T) {
-	project, target, override := codexOverrideSetup(t)
-	entry := RulesEntry(project.Paths)
-	writeIntegrateFile(t, target, referenceBlock("codex"))
-	writeIntegrateFile(t, override,
-		"# Override rules\n"+
-			"@/dead/KANDER-AGENTS.md\n"+
-			"@"+entry+"\n"+
-			"@"+entry+"\n")
-
-	outcome, err := EnsureProjectReference("codex", project)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, outcome.Status, IntegrationPresent, "main outcome: %+v", outcome)
-	testassert.NotNil(t, outcome.Override, "override outcome missing")
-	testassert.Eq(t, outcome.Override.Status, IntegrationCleaned, "override outcome: %+v", outcome.Override)
-	testassert.Eq(t, outcome.Override.Removed, 2, "override removed %d, want 2 (invalid + duplicate)", outcome.Override.Removed)
-	data, _ := os.ReadFile(override)
-	text := string(data)
-	testassert.False(t, strings.Contains(text, "/dead/") || strings.Count(text, entry) != 1, "stale or duplicate references survived: %q", text)
+func TestEnsureProjectReferenceOverride(t *testing.T) {
+	t.Run("writes existing override and is idempotent", func(t *testing.T) {
+		project, target, override := codexOverrideSetup(t)
+		testkit.WriteFile(t, target, "# Personal rules\n")
+		testkit.WriteFile(t, override, "# Override rules\n")
+		outcome := mustEnsureRef(t, "codex", project)
+		testassert.False(t, outcome.Status != IntegrationUpdated || outcome.Target != target, "main outcome: %+v", outcome)
+		testassert.NotNil(t, outcome.Override, "override outcome missing")
+		testassert.False(t, outcome.Override.Target != override || outcome.Override.Status != IntegrationUpdated, "override outcome: %+v", outcome.Override)
+		for _, file := range []string{target, override} {
+			testassert.Contains(t, testkit.ReadFile(t, file), ProjectEntrySpelling, "%s lacks entry reference", file)
+		}
+		again := mustEnsureRef(t, "codex", project)
+		testassert.Eq(t, again.Status, IntegrationPresent, "second run on main: %+v", again)
+		testassert.False(t, again.Override == nil || again.Override.Status != IntegrationPresent, "second run on override: %+v", again.Override)
+	})
+	t.Run("never creates override", func(t *testing.T) {
+		project, target, override := codexOverrideSetup(t)
+		testkit.WriteFile(t, target, "# Personal rules\n")
+		outcome := mustEnsureRef(t, "codex", project)
+		testassert.Nil(t, outcome.Override, "absent override produced an outcome: %+v", outcome.Override)
+		assertNotExist(t, override, "override was created")
+	})
+	t.Run("override without main file", func(t *testing.T) {
+		project, _, override := codexOverrideSetup(t)
+		testkit.WriteFile(t, override, "# Override rules\n")
+		outcome := mustEnsureRef(t, "codex", project)
+		testassert.Eq(t, outcome.Status, IntegrationCreated, "main outcome: %+v", outcome)
+		testassert.False(t, outcome.Override == nil || outcome.Override.Status != IntegrationUpdated, "override outcome: %+v", outcome.Override)
+		testassert.Contains(t, testkit.ReadFile(t, override), ProjectEntrySpelling, "override lacks entry reference")
+	})
+	t.Run("cleans override", func(t *testing.T) {
+		project, target, override := codexOverrideSetup(t)
+		entry := RulesEntry(project.Paths)
+		testkit.WriteFile(t, target, referenceBlock("codex"))
+		testkit.WriteFile(t, override, "# Override rules\n@/dead/KANDER-AGENTS.md\n@"+entry+"\n@"+entry+"\n")
+		outcome := mustEnsureRef(t, "codex", project)
+		testassert.Eq(t, outcome.Status, IntegrationPresent, "main outcome: %+v", outcome)
+		testassert.NotNil(t, outcome.Override, "override outcome missing")
+		testassert.False(t, outcome.Override.Status != IntegrationCleaned || outcome.Override.Removed != 2, "override outcome: %+v", outcome.Override)
+		text := testkit.ReadFile(t, override)
+		testassert.False(t, strings.Contains(text, "/dead/") || strings.Count(text, entry) != 1, "stale or duplicate references survived: %q", text)
+	})
+	t.Run("claude ignores override sibling", func(t *testing.T) {
+		project, _, override := codexOverrideSetup(t)
+		testkit.WriteFile(t, override, "# Override rules\n")
+		outcome := mustEnsureRef(t, "claude", project)
+		testassert.Nil(t, outcome.Override, "claude target produced an override outcome: %+v", outcome.Override)
+		testassert.Eq(t, testkit.ReadFile(t, override), "# Override rules\n", "claude run touched the override")
+		ok, _ := ProjectReferenceStatus("claude", project)
+		testassert.True(t, ok, "claude integration must ignore the override sibling")
+	})
+	t.Run("pi updates project override", func(t *testing.T) {
+		project, _, override := codexOverrideSetup(t)
+		testkit.WriteFile(t, override, "# Override rules\n")
+		outcome := mustEnsureRef(t, "pi", project)
+		testassert.Eq(t, outcome.Status, IntegrationCreated, "main outcome: %+v", outcome)
+		testassert.False(t, outcome.Override == nil || outcome.Override.Status != IntegrationUpdated, "override outcome: %+v", outcome.Override)
+		testassert.Contains(t, testkit.ReadFile(t, override), ProjectEntrySpelling, "override lacks project reference")
+	})
+	t.Run("pi rejects escaping override symlink", func(t *testing.T) {
+		if os.PathSeparator == '\\' {
+			t.Skip("symlink creation needs privileges on Windows")
+		}
+		project, _, override := codexOverrideSetup(t)
+		outside := filepath.Join(t.TempDir(), "outside.md")
+		testkit.WriteFile(t, outside, "# foreign\n")
+		mustSymlink(t, outside, override)
+		testassert.Err(t, testassert.ErrOf(EnsureProjectReference("pi", project)), "an override symlink escaping the project must fail")
+		testassert.Eq(t, testkit.ReadFile(t, outside), "# foreign\n", "the escaped file was rewritten")
+	})
 }
 
 func TestProjectReferenceStatusRequiresBothFiles(t *testing.T) {
 	project, target, override := codexOverrideSetup(t)
-	writeIntegrateFile(t, target, referenceBlock("codex"))
-	writeIntegrateFile(t, override, "# Override rules\n")
+	testkit.WriteFile(t, target, referenceBlock("codex"))
+	testkit.WriteFile(t, override, "# Override rules\n")
 
 	ok, detail := ProjectReferenceStatus("codex", project)
 	testassert.False(t, ok, "override without a reference must report not integrated")
-	testassert.Contains(t, detail, override, "detail must name the override file, got %q", detail)
+	testassert.Contains(t, detail, override, "detail must name the override file")
 
-	writeIntegrateFile(t, override, "# Override rules\n\n"+referenceBlock("codex"))
+	testkit.WriteFile(t, override, "# Override rules\n\n"+referenceBlock("codex"))
 	ok, detail = ProjectReferenceStatus("codex", project)
 	testassert.True(t, ok, "both files referencing must report integrated, got %q", detail)
-	testassert.Eq(t, detail, override, "integrated detail must name the file the agent reads, got %q", detail)
-}
-
-func TestClaudeTargetIgnoresOverrideSibling(t *testing.T) {
-	project, _ := projectFixture(t)
-	override := filepath.Join(project.Root, "AGENTS.override.md")
-	writeIntegrateFile(t, override, "# Override rules\n")
-
-	outcome, err := EnsureProjectReference("claude", project)
-	testassert.NoErr(t, err)
-	testassert.Nil(t, outcome.Override, "claude target produced an override outcome: %+v", outcome.Override)
-	data, _ := os.ReadFile(override)
-	testassert.Eq(t, string(data), "# Override rules\n", "claude run touched the override: %q", data)
-	ok, _ := ProjectReferenceStatus("claude", project)
-	testassert.True(t, ok, "claude integration must ignore the override sibling")
-}
-
-func TestEnsureProjectReferenceProjectOverride(t *testing.T) {
-	project, _ := projectFixture(t)
-	override := filepath.Join(project.Root, "AGENTS.override.md")
-	writeIntegrateFile(t, override, "# Override rules\n")
-
-	outcome, err := EnsureProjectReference("pi", project)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, outcome.Status, IntegrationCreated, "main outcome: %+v", outcome)
-	testassert.False(t, outcome.Override == nil || outcome.Override.Status != IntegrationUpdated, "override outcome: %+v", outcome.Override)
-	data, _ := os.ReadFile(override)
-	testassert.Contains(t, string(data), ProjectEntrySpelling, "override lacks the project reference: %q", data)
-}
-
-func TestEnsureProjectReferenceProjectOverrideSymlinkEscape(t *testing.T) {
-	if os.PathSeparator == '\\' {
-		t.Skip("symlink creation needs privileges on Windows")
-	}
-	project, _ := projectFixture(t)
-	override := filepath.Join(project.Root, "AGENTS.override.md")
-	outside := filepath.Join(t.TempDir(), "outside.md")
-	writeIntegrateFile(t, outside, "# foreign\n")
-	testassert.NoErr(t, os.Symlink(outside, override))
-	testassert.Err(t, testassert.ErrOf(EnsureProjectReference("pi", project)), "an override symlink escaping the project must fail")
-	data, _ := os.ReadFile(outside)
-	testassert.Eq(t, string(data), "# foreign\n", "the escaped file was rewritten: %q", data)
+	testassert.Eq(t, detail, override, "integrated detail must name the file the agent reads")
 }
 
 func TestPerformResolvesRunningBinaryLinks(t *testing.T) {
@@ -294,36 +241,28 @@ func TestPerformResolvesRunningBinaryLinks(t *testing.T) {
 			setupInstallHome(t)
 			prefix := t.TempDir()
 			keg := filepath.Join(prefix, "Cellar", "kander", "0.6.0")
-			for _, dir := range []string{filepath.Join(keg, "bin"), filepath.Join(prefix, "bin"), filepath.Join(prefix, "opt")} {
-				testassert.NoErr(t, os.MkdirAll(dir, 0o755))
-			}
-			original := []byte("running package binary\n")
-			source := filepath.Join(keg, "bin", binaryName())
-			testassert.NoErr(t, os.WriteFile(source, original, 0o755))
+			const original = "running package binary\n"
+			source := testkit.WriteExecutable(t, filepath.Join(keg, "bin"), binaryName(), original)
 			links := map[string]string{
 				filepath.Join(prefix, "bin", binaryName()): filepath.Join("..", "opt", "kander", "bin", binaryName()),
 				filepath.Join(prefix, "opt", "kander"):     filepath.Join("..", "Cellar", "kander", "0.6.0"),
 			}
 			for link, target := range links {
-				testassert.NoErr(t, os.Symlink(target, link))
+				mustSymlink(t, target, link)
 			}
 			executable := filepath.Join(prefix, "bin", binaryName())
 			if entry == "opt" {
 				executable = filepath.Join(prefix, "opt", "kander", "bin", binaryName())
 			}
-			previous := lookupExecutable
-			lookupExecutable = func() (string, error) { return executable, nil }
-			t.Cleanup(func() { lookupExecutable = previous })
-			result, err := performForTest(Request{CopyBinary: true})
-			testassert.NoErr(t, err)
+			setRunningExecutable(t, executable)
+			result := mustPerform(t, Request{CopyBinary: true})
 			testassert.True(t, result.Copied, "package binary was not copied")
 			for _, path := range []string{source, result.DestBinary} {
-				got, err := os.ReadFile(path)
-				testassert.False(t, err != nil || string(got) != string(original), "binary %s: %q, %v", path, got, err)
+				testassert.Eq(t, testkit.ReadFile(t, path), original, "binary %s", path)
 			}
 			for link, target := range links {
 				got, err := os.Readlink(link)
-				testassert.False(t, err != nil || got != target, "package link %s changed: %q, %v", link, got, err)
+				testassert.Eq(t, testassert.Must(t, got, err), target, "package link %s changed", link)
 			}
 		})
 	}
@@ -336,16 +275,10 @@ func TestPerformRejectsInvalidRunningBinaryLinks(t *testing.T) {
 			dir := t.TempDir()
 			link := filepath.Join(dir, "loop")
 			testassert.NoErr(t, os.Mkdir(filepath.Join(dir, "directory"), 0o755))
-			if err := os.Symlink(target, link); err != nil {
-				t.Skipf("symlink unavailable: %v", err)
-			}
-			previous := lookupExecutable
-			lookupExecutable = func() (string, error) { return link, nil }
-			t.Cleanup(func() { lookupExecutable = previous })
+			symlinkOrSkip(t, target, link)
+			setRunningExecutable(t, link)
 			testassert.Err(t, testassert.ErrOf(performForTest(Request{CopyBinary: true})), "invalid executable source was accepted")
-			if _, err := os.Lstat(filepath.Join(home, ".local")); !os.IsNotExist(err) {
-				t.Fatalf("installation wrote output for an invalid source: %v", err)
-			}
+			assertNotExist(t, filepath.Join(home, ".local"), "installation wrote output for an invalid source")
 		})
 	}
 }
@@ -384,85 +317,71 @@ func TestInspectPiExtensionClassifiesStates(t *testing.T) {
 	paths := globalExtensionPaths(t, home)
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(home, ".pi", "agent"), 0o755))
 	target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
-	report, err := inspectPiExtension(paths)
-	testassert.False(t, err != nil || report.Status != ExtensionMissing || report.Target != target, "missing: %+v %v", report, err)
+	report := mustInspectPiExtension(t, paths)
+	testassert.False(t, report.Status != ExtensionMissing || report.Target != target, "missing: %+v", report)
 
 	released := []byte("// kander-rules released fixture\n")
 	withReleasedExtensionHash(t, released)
-	writeIntegrateFile(t, target, string(released))
-	report, err = inspectPiExtension(paths)
-	testassert.False(t, err != nil || report.Status != ExtensionReleased, "released: %+v %v", report, err)
+	testkit.WriteFile(t, target, string(released))
+	testassert.Eq(t, mustInspectPiExtension(t, paths).Status, ExtensionReleased)
 
-	foreign := []byte("// user edit\n")
-	writeIntegrateFile(t, target, string(foreign))
-	report, err = inspectPiExtension(paths)
-	testassert.False(t, err != nil || report.Status != ExtensionModified, "modified: %+v %v", report, err)
+	testkit.WriteFile(t, target, "// user edit\n")
+	testassert.Eq(t, mustInspectPiExtension(t, paths).Status, ExtensionModified)
 }
 
-func TestCleanLegacyRemovesReleasedPiExtensionAndKeepsExtensionsDir(t *testing.T) {
-	home := setupInstallHome(t)
-	paths := globalExtensionPaths(t, home)
-	target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
-	released := []byte("// kander-rules released v2 fixture\n")
-	withReleasedExtensionHash(t, released)
-	writeIntegrateFile(t, target, string(released))
+func TestCleanLegacyPiExtension(t *testing.T) {
+	t.Run("removes released extension and keeps extensions dir", func(t *testing.T) {
+		home := setupInstallHome(t)
+		paths := globalExtensionPaths(t, home)
+		target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
+		released := []byte("// kander-rules released v2 fixture\n")
+		withReleasedExtensionHash(t, released)
+		testkit.WriteFile(t, target, string(released))
+		res := CleanLegacy(paths)
+		testassert.False(t, res.Err != nil || !slices.Contains(res.Removed, target), "cleanup=%+v", res)
+		assertNotExist(t, target, "released extension kept")
+		assertDir(t, filepath.Dir(target), "parent extensions/ directory must be kept")
+	})
+	t.Run("keeps modified extension", func(t *testing.T) {
+		home := setupInstallHome(t)
+		paths := globalExtensionPaths(t, home)
+		target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
+		testkit.WriteFile(t, target, "// my custom pi extension\n")
+		res := CleanLegacy(paths)
+		testassert.False(t, res.Err != nil || len(res.Removed) != 0, "cleanup=%+v", res)
+		testassert.False(t, len(res.Kept) != 1 || res.Kept[0].Path != target || res.Kept[0].Reason != config.Text("install.uninstall_extension_modified"), "kept=%+v", res.Kept)
+		testassert.Eq(t, testkit.ReadFile(t, target), "// my custom pi extension\n", "modified extension altered")
+	})
+	t.Run("rejects reparse points", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks need privileges on Windows")
+		}
+		home := setupInstallHome(t)
+		paths := globalExtensionPaths(t, home)
+		target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
+		extDir := filepath.Dir(target)
+		released := []byte("// kander-rules symlink fixture\n")
+		withReleasedExtensionHash(t, released)
 
-	res := CleanLegacy(paths)
-	testassert.False(t, res.Err != nil || !slices.Contains(res.Removed, target), "cleanup=%+v", res)
-	if _, err := os.Lstat(target); !os.IsNotExist(err) {
-		t.Fatalf("released extension kept: %v", err)
-	}
-	if info, err := os.Stat(filepath.Dir(target)); err != nil || !info.IsDir() {
-		t.Fatalf("parent extensions/ directory must be kept: %v", err)
-	}
-}
+		// A symlinked extensions/ directory refuses cleanup and never deletes the target.
+		realDir := filepath.Join(home, "elsewhere")
+		realFile := filepath.Join(realDir, "kander-rules.ts")
+		testkit.WriteFile(t, realFile, string(released))
+		symlinkOrSkip(t, realDir, extDir)
+		testassert.ErrContains(t, testassert.ErrOf(inspectPiExtension(paths)), extDir, "symlinked dir accepted")
+		res := CleanLegacy(paths)
+		testassert.False(t, len(res.Kept) == 0 || !strings.Contains(res.Kept[0].Reason, extDir), "symlinked dir not reported as kept: %+v", res)
+		testassert.Eq(t, testkit.ReadFile(t, realFile), string(released), "deleted through symlinked extensions dir")
 
-func TestCleanLegacyKeepsModifiedPiExtension(t *testing.T) {
-	home := setupInstallHome(t)
-	paths := globalExtensionPaths(t, home)
-	target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
-	writeIntegrateFile(t, target, "// my custom pi extension\n")
-
-	res := CleanLegacy(paths)
-	testassert.False(t, res.Err != nil || len(res.Removed) != 0, "cleanup=%+v", res)
-	testassert.False(t, len(res.Kept) != 1 || res.Kept[0].Path != target || res.Kept[0].Reason != config.Text("install.uninstall_extension_modified"), "kept=%+v", res.Kept)
-	testassert.Eq(t, readBytes(t, target), "// my custom pi extension\n", "modified extension altered")
-}
-
-func TestCleanLegacyRejectsPiExtensionReparsePoints(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need privileges on Windows")
-	}
-	home := setupInstallHome(t)
-	paths := globalExtensionPaths(t, home)
-	target := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
-	extDir := filepath.Dir(target)
-	released := []byte("// kander-rules symlink fixture\n")
-	withReleasedExtensionHash(t, released)
-
-	// A symlinked extensions/ directory refuses cleanup and never deletes the target.
-	realDir := filepath.Join(home, "elsewhere")
-	realFile := filepath.Join(realDir, "kander-rules.ts")
-	writeIntegrateFile(t, realFile, string(released))
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(extDir), 0o755))
-	if err := os.Symlink(realDir, extDir); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	testassert.ErrContains(t, testassert.ErrOf(inspectPiExtension(paths)), extDir, "symlinked dir accepted")
-	res := CleanLegacy(paths)
-	testassert.False(t, len(res.Kept) == 0 || !strings.Contains(res.Kept[0].Reason, extDir), "symlinked dir not reported as kept: %+v", res)
-	testassert.Eq(t, readBytes(t, realFile), string(released), "deleted through symlinked extensions dir")
-	testassert.NoErr(t, os.Remove(extDir))
-	testassert.NoErr(t, // A symlinked target file refuses cleanup as well.
-		os.MkdirAll(extDir, 0o755))
-	outside := filepath.Join(home, "outside.ts")
-	writeIntegrateFile(t, outside, string(released))
-	if err := os.Symlink(outside, target); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
-	testassert.Err(t, testassert.ErrOf(inspectPiExtension(paths)), "symlinked file accepted")
-	_ = CleanLegacy(paths)
-	testassert.Eq(t, readBytes(t, outside), string(released), "deleted through symlinked file")
+		// A symlinked target file refuses cleanup as well.
+		testassert.NoErr(t, os.Remove(extDir))
+		outside := filepath.Join(home, "outside.ts")
+		testkit.WriteFile(t, outside, string(released))
+		symlinkOrSkip(t, outside, target)
+		testassert.Err(t, testassert.ErrOf(inspectPiExtension(paths)), "symlinked file accepted")
+		_ = CleanLegacy(paths)
+		testassert.Eq(t, testkit.ReadFile(t, outside), string(released), "deleted through symlinked file")
+	})
 }
 
 func TestHostInstallPolicyMergesConcurrentOptions(t *testing.T) {
@@ -472,9 +391,8 @@ func TestHostInstallPolicyMergesConcurrentOptions(t *testing.T) {
 		wg.Go(func() { SetHostInstallPolicy(policy) })
 	}
 	wg.Wait()
-	if got := CurrentHostInstallPolicy(); !got.NoServer || !got.NoWorkerService || !got.IgnoreHomebrewKander {
-		t.Fatalf("lost policy fields: %+v", got)
-	}
+	got := CurrentHostInstallPolicy()
+	testassert.True(t, got.NoServer && got.NoWorkerService && got.IgnoreHomebrewKander, "lost policy fields: %+v", got)
 }
 
 func TestHostIgnoreHomebrewAllowsCopyAndUninstall(t *testing.T) {
@@ -498,9 +416,7 @@ func TestHostIgnoreHomebrewAllowsCopyAndUninstall(t *testing.T) {
 	testassert.False(t, homebrewInstalled() || !offerCopy() || brewEntry() != "", "host policy did not suppress all Homebrew entry selection")
 	CheckStartupCopy()
 	testassert.Eq(t, confirmed, 1, "copy prompt count=%d", confirmed)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.MkdirAll(paths.BinDir, 0o755))
+	paths := mustGlobalPaths(t)
 	entry := writeFakeKander(t, paths.BinDir)
 	items := planBinaryRemoval(paths)
 	testassert.False(t, len(items) != 1 || items[0].Path != filepath.Join(paths.BinDir, binaryName()) || items[0].Path != entry || items[0].Action != UninstallRemove, "uninstall plan=%+v", items)
@@ -574,9 +490,8 @@ func TestStoreInstallSkipsStartupCopy(t *testing.T) {
 
 	lookups = 0
 	stubPackaged(t, true)
-	if handled, code := CheckStartupCopy(); handled || code != 0 || lookups != 0 {
-		t.Fatalf("handled=%v code=%d lookups=%d", handled, code, lookups)
-	}
+	handled, code := CheckStartupCopy()
+	testassert.False(t, handled || code != 0 || lookups != 0, "handled=%v code=%d lookups=%d", handled, code, lookups)
 }
 
 func TestStoreInstallGlobalDefaultsDoNotCopy(t *testing.T) {

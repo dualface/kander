@@ -18,6 +18,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -78,13 +79,13 @@ func newUninstallFixture(t *testing.T) *uninstallFixture {
 	f := &uninstallFixture{home: home, paths: paths, version: "kander 2.0.0"}
 	f.bg = &fakeBackground{home: filepath.Join(paths.ShareDir, "client"), dataDir: filepath.Join(home, ".local", "share", "kander-server")}
 	f.entry = filepath.Join(paths.BinDir, binaryName())
-	writeIntegrateFile(t, f.entry, "binary")
+	testkit.WriteFile(t, f.entry, "binary")
 	// The preserved directories hold data uninstall must neither change nor delete.
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	writeIntegrateFile(t, filepath.Join(f.bg.home, "client-id"), "c-host\n")
-	writeIntegrateFile(t, filepath.Join(f.bg.dataDir, "kanban", "board.json"), "{}\n")
+	testkit.WriteFile(t, filepath.Join(f.bg.home, "client-id"), "c-host\n")
+	testkit.WriteFile(t, filepath.Join(f.bg.dataDir, "kanban", "board.json"), "{}\n")
 	saved := []any{inspectUninstallBackground, uninstallVersion, findBrewKander, uninstallPackaged, uninstallWriteObserver, uninstallTerminal}
 	inspectUninstallBackground = f.bg.inspect
 	uninstallVersion = func(path string) (string, error) {
@@ -117,7 +118,7 @@ func TestUninstallPlanListsEverything(t *testing.T) {
 		{ProjectID: "p-1", TaskID: "20261127-a-task", Kind: "task", Generation: 2, AgentPID: 909},
 		{ProjectID: "p-1", TaskID: "20261127-g-group", Kind: "group", Generation: 1},
 	}
-	text := planText(PlanUninstall(context.Background(), f.paths))
+	text := planText(PlanUninstall(t.Context(), f.paths))
 	for _, want := range []string{
 		config.Text("install.uninstall_plan_stop", config.Text("install.uninstall_process_server", "http://127.0.0.1:7878", "101")),
 		config.Text("install.uninstall_plan_stop", config.Text("install.uninstall_process_worker", f.bg.home, "202")),
@@ -138,17 +139,15 @@ func TestUninstallPlanListsEverything(t *testing.T) {
 func TestUninstallStopsDeletesAndKeepsTheData(t *testing.T) {
 	f := newUninstallFixture(t)
 	f.bg.leases = []UninstallLease{{ProjectID: "p-1", TaskID: "20261127-a-task", Kind: "task", Generation: 2}}
-	config0 := readBytes(t, f.paths.ConfigPath)
+	config0 := testkit.ReadFile(t, f.paths.ConfigPath)
 	code, stdout, _ := commandtest.Capture(func() int { return commandtest.Run(NewUninstallCommand(), "--yes") })
 	testassert.Eq(t, code, 0, "code=%d\n%s", code, stdout)
-	testassert.Eq(t, // Leases in use do not refuse the uninstall; both processes are stopped in plan order.
-		strings.Join(f.bg.stopped, ","), "server,worker", "stopped=%v", f.bg.stopped)
+	// Leases in use do not refuse the uninstall; both processes are stopped in plan order.
+	testassert.Eq(t, strings.Join(f.bg.stopped, ","), "server,worker", "stopped=%v", f.bg.stopped)
 	for _, gone := range []string{f.entry, f.paths.RulesDir} {
-		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-			t.Errorf("%s kept: %v", gone, err)
-		}
+		assertNotExist(t, gone, "%s kept", gone)
 	}
-	testassert.Eq(t, readBytes(t, f.paths.ConfigPath), config0, "config.json changed")
+	testassert.Eq(t, testkit.ReadFile(t, f.paths.ConfigPath), config0, "config.json changed")
 	for _, path := range f.writes {
 		for _, dir := range f.preserved() {
 			testassert.CheckFalse(t, within(path, dir), "uninstall changed %s inside the preserved %s", path, dir)
@@ -164,9 +163,7 @@ func TestUninstallGoesOnAfterAFailedStop(t *testing.T) {
 	code, stdout, stderr := commandtest.Capture(func() int { return commandtest.Run(NewUninstallCommand(), "--yes") })
 	testassert.Eq(t, code, 1, "code=%d", code)
 	testassert.Eq(t, strings.Join(f.bg.stopped, ","), "server,worker", "stopped=%v", f.bg.stopped)
-	if _, err := os.Lstat(f.entry); !os.IsNotExist(err) {
-		t.Fatalf("the binary stayed after a failed stop: %v", err)
-	}
+	assertNotExist(t, f.entry, "the binary stayed after a failed stop")
 	server := config.Text("install.uninstall_process_server", "http://127.0.0.1:7878", "101")
 	testassert.False(t, !strings.Contains(stdout, config.Text("install.uninstall_stop_failed", server, "server stuck")) || !strings.Contains(stderr, "server stuck"), "failure not reported:\n%s\n%s", stdout, stderr)
 }
@@ -191,9 +188,7 @@ func TestUninstallJSONResult(t *testing.T) {
 		Leases   []UninstallLease `json:"leases"`
 		Failures []string         `json:"failures"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatalf("%v\n%s", err, stdout)
-	}
+	testassert.NoErr(t, json.Unmarshal([]byte(stdout), &result), "%s", stdout)
 	actions := map[string]int{}
 	for _, item := range result.Items {
 		actions[item.Action]++
@@ -215,11 +210,14 @@ func TestUninstallBinaryOwnership(t *testing.T) {
 		}
 		return out
 	}
+	relinkEntry := func(target string) {
+		testassert.NoErr(t, os.Remove(f.entry))
+		mustSymlink(t, target, f.entry)
+	}
 
 	f.version = "something else 1.0"
-	if item := reasons()[f.entry]; item.Action != UninstallKeep || !strings.Contains(item.Reason, "something else 1.0") {
-		t.Fatalf("not a kander binary: %+v", item)
-	}
+	item := reasons()[f.entry]
+	testassert.False(t, item.Action != UninstallKeep || !strings.Contains(item.Reason, "something else 1.0"), "not a kander binary: %+v", item)
 
 	f.version = "kander 2.0.0"
 	uninstallPackaged = func() bool { return true }
@@ -233,58 +231,48 @@ func TestUninstallBinaryOwnership(t *testing.T) {
 	}
 	// A Homebrew entry is a link into a Cellar; it stays and the plan names brew uninstall with its formula.
 	cellar := filepath.Join(f.home, "homebrew", "Cellar", "kander", "2.0.0", "bin", "kander")
-	writeIntegrateFile(t, cellar, "binary")
-	testassert.NoErr(t, os.Remove(f.entry))
-	testassert.NoErr(t, os.Symlink(cellar, f.entry))
-	if item := reasons()[f.entry]; item.Action != UninstallSkip || item.Reason != config.Text("install.uninstall_binary_brew", BrewFormulaStable) {
-		t.Fatalf("Homebrew link: %+v", item)
-	}
+	testkit.WriteFile(t, cellar, "binary")
+	relinkEntry(cellar)
+	item = reasons()[f.entry]
+	testassert.False(t, item.Action != UninstallSkip || item.Reason != config.Text("install.uninstall_binary_brew", BrewFormulaStable), "Homebrew link: %+v", item)
+
 	// A kander-beta Cellar link names kander-beta.
 	betaCellar := filepath.Join(f.home, "homebrew", "Cellar", "kander-beta", "2.0.0-beta.5", "bin", "kander")
-	writeIntegrateFile(t, betaCellar, "binary")
-	testassert.NoErr(t, os.Remove(f.entry))
-	testassert.NoErr(t, os.Symlink(betaCellar, f.entry))
-	if item := reasons()[f.entry]; item.Action != UninstallSkip || item.Reason != config.Text("install.uninstall_binary_brew", BrewFormulaBeta) {
-		t.Fatalf("Homebrew beta link: %+v", item)
-	}
+	testkit.WriteFile(t, betaCellar, "binary")
+	relinkEntry(betaCellar)
+	item = reasons()[f.entry]
+	testassert.False(t, item.Action != UninstallSkip || item.Reason != config.Text("install.uninstall_binary_brew", BrewFormulaBeta), "Homebrew beta link: %+v", item)
+
 	// When a Homebrew 1.x kander on PATH coexists with a running direct v2 prerelease,
 	// the formula comes from the Cellar path (kander), not from the running version.
 	oldVersion, oldExe := version.Version, uninstallExecutable
 	t.Cleanup(func() { version.Version, uninstallExecutable = oldVersion, oldExe })
 	version.Version = "2.0.0-beta.5"
 	directBin := filepath.Join(f.home, "direct", "kander")
-	writeIntegrateFile(t, directBin, "binary")
+	testkit.WriteFile(t, directBin, "binary")
 	uninstallExecutable = func() (string, error) { return directBin, nil }
-	brewStableCellar := filepath.Join(f.home, "homebrew", "Cellar", "kander", "1.6.3", "bin", "kander")
-	writeIntegrateFile(t, brewStableCellar, "binary")
-	testassert.NoErr(t, os.Chmod(brewStableCellar, 0o755))
+	brewStableCellar := testkit.WriteExecutable(t, filepath.Join(f.home, "homebrew", "Cellar", "kander", "1.6.3", "bin"), "kander", "binary")
 	brewBinDir := filepath.Join(f.home, "homebrew", "bin")
-	testassert.NoErr(t, os.MkdirAll(brewBinDir, 0o755))
 	brewLink := filepath.Join(brewBinDir, "kander")
-	testassert.NoErr(t, os.Symlink(brewStableCellar, brewLink))
+	mustSymlink(t, brewStableCellar, brewLink)
 	t.Setenv("PATH", brewBinDir)
 	findBrewKander = searchBrewKander
 	testassert.NoErr(t, os.Remove(f.entry))
-	writeIntegrateFile(t, f.entry, "binary")
+	testkit.WriteFile(t, f.entry, "binary")
 	f.version = "kander 2.0.0-beta.5"
 	got := reasons()
-	if item := got[brewLink]; item.Action != UninstallSkip || item.Reason != config.Text("install.uninstall_binary_brew", BrewFormulaStable) {
-		t.Fatalf("coexisting brew 1.x kander with running v2 beta: %+v", item)
-	}
-	if item := got[f.entry]; item.Action != UninstallRemove {
-		t.Fatalf("direct global entry: %+v", item)
-	}
+	item = got[brewLink]
+	testassert.False(t, item.Action != UninstallSkip || item.Reason != config.Text("install.uninstall_binary_brew", BrewFormulaStable), "coexisting brew 1.x kander with running v2 beta: %+v", item)
+	testassert.Eq(t, got[f.entry].Action, UninstallRemove, "direct global entry: %+v", got[f.entry])
+
 	findBrewKander = func() (BrewKander, bool) { return BrewKander{}, false }
 	// Any other link is never followed.
 	other := filepath.Join(f.home, "elsewhere", "kander")
-	writeIntegrateFile(t, other, "binary")
-	testassert.NoErr(t, os.Remove(f.entry))
-	testassert.NoErr(t, os.Symlink(other, f.entry))
-	if item := reasons()[f.entry]; item.Action != UninstallKeep {
-		t.Fatalf("other link: %+v", item)
-	}
-	testassert.NoErr(t, ApplyUninstall(context.Background(), PlanUninstall(context.Background(), f.paths), &bytes.Buffer{}))
-	testassert.False(t, readBytes(t, other) != "binary" || readBytes(t, cellar) != "binary", "deleted through a link")
+	testkit.WriteFile(t, other, "binary")
+	relinkEntry(other)
+	testassert.Eq(t, reasons()[f.entry].Action, UninstallKeep, "other link")
+	testassert.NoErr(t, ApplyUninstall(t.Context(), PlanUninstall(t.Context(), f.paths), &bytes.Buffer{}))
+	testassert.False(t, testkit.ReadFile(t, other) != "binary" || testkit.ReadFile(t, cellar) != "binary", "deleted through a link")
 }
 
 func TestUninstallRenamesABusyBinaryAside(t *testing.T) {
@@ -313,45 +301,35 @@ func TestUninstallRenamesABusyBinaryAside(t *testing.T) {
 	outcome, err := removeBinary(item, &out)
 	testassert.NoErr(t, err)
 	aside := f.entry + ".old"
-	if _, err := os.Lstat(f.entry); !os.IsNotExist(err) {
-		t.Fatalf("the entry name stays: %v", err)
-	}
-	if readBytes(t, aside) != "binary" || len(started) != 1 || started[0] != aside {
-		t.Fatalf("aside=%q started=%v", readBytes(t, aside), started)
-	}
+	assertNotExist(t, f.entry, "the entry name stays")
+	testassert.Eq(t, testkit.ReadFile(t, aside), "binary", "aside")
+	testassert.DeepEq(t, started, []string{aside}, "started")
 	testassert.False(t, outcome == nil || outcome.Action != UninstallRemove || outcome.Path != aside, "outcome=%+v", outcome)
-	if !strings.Contains(out.String(), config.Text("install.uninstall_binary_deferred", f.entry, aside)) {
-		t.Fatalf("output=%s", out.String())
-	}
+	testassert.Contains(t, out.String(), config.Text("install.uninstall_binary_deferred", f.entry, aside))
 
 	// Without the helper the leftover path is reported.
-	writeIntegrateFile(t, f.entry, "binary")
+	testkit.WriteFile(t, f.entry, "binary")
 	startDeferredDelete = func(string, int) error { return errHelper }
 	out.Reset()
 	outcome, err = removeBinary(item, &out)
 	testassert.NoErr(t, err)
-	if !strings.Contains(out.String(), aside) || !strings.Contains(out.String(), errHelper.Error()) {
-		t.Fatalf("leftover not reported: %s", out.String())
-	}
+	testassert.Contains(t, out.String(), aside, "leftover path not reported")
+	testassert.Contains(t, out.String(), errHelper.Error(), "leftover error not reported")
 	testassert.False(t, outcome == nil || outcome.Action != UninstallKeep || outcome.Path != aside || !strings.Contains(outcome.Reason, errHelper.Error()), "outcome=%+v", outcome)
-	testassert.NoErr(t, // The --json result carries the leftover with its reason.
-		os.Remove(aside))
-	writeIntegrateFile(t, f.entry, "binary")
+
+	// The --json result carries the leftover with its reason.
+	testassert.NoErr(t, os.Remove(aside))
+	testkit.WriteFile(t, f.entry, "binary")
 	code, stdout, _ := commandtest.Capture(func() int { return commandtest.Run(NewUninstallCommand(), "--json", "--yes") })
 	testassert.Eq(t, code, 0, "code=%d\n%s", code, stdout)
 	var result struct {
 		Items []uninstallItem `json:"items"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatalf("%v\n%s", err, stdout)
-	}
-	var left *uninstallItem
-	for i, entry := range result.Items {
-		if entry.Path == aside {
-			left = &result.Items[i]
-		}
-	}
-	testassert.False(t, left == nil || left.Action != "keep" || !strings.Contains(left.Reason, errHelper.Error()), "leftover missing from the JSON result: %+v", result.Items)
+	testassert.NoErr(t, json.Unmarshal([]byte(stdout), &result), "%s", stdout)
+	idx := slices.IndexFunc(result.Items, func(entry uninstallItem) bool { return entry.Path == aside })
+	testassert.NotEq(t, idx, -1, "leftover missing from JSON result: %+v", result.Items)
+	left := result.Items[idx]
+	testassert.False(t, left.Action != "keep" || !strings.Contains(left.Reason, errHelper.Error()), "leftover in JSON result: %+v", left)
 }
 
 var errHelper = errors.New("powershell.exe not found")
@@ -359,14 +337,13 @@ var errHelper = errors.New("powershell.exe not found")
 func TestEncodePowerShell(t *testing.T) {
 	script := "Remove-Item -LiteralPath 'C:\\Users\\o''neil\\kander.exe.old'"
 	data, err := base64.StdEncoding.DecodeString(encodePowerShell(script))
-	testassert.False(t, err != nil || len(data)%2 != 0, "data=%v err=%v", data, err)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(data)%2, 0, "data=%v", data)
 	units := make([]uint16, len(data)/2)
 	for i := range units {
 		units[i] = uint16(data[2*i]) | uint16(data[2*i+1])<<8
 	}
-	if got := string(utf16.Decode(units)); got != script {
-		t.Fatalf("decoded %q", got)
-	}
+	testassert.Eq(t, string(utf16.Decode(units)), script)
 }
 
 // The managed services are listed and unregistered before the processes are stopped, so no
@@ -382,14 +359,12 @@ func TestUninstallUnregistersServicesFirst(t *testing.T) {
 			return nil
 		}}}, nil
 	}
-	plan := PlanUninstall(context.Background(), f.paths)
-	if text := planText(plan); !strings.Contains(text, config.Text("install.uninstall_plan_unregister", "worker", unit)) {
-		t.Fatalf("plan lacks the service:\n%s", text)
-	}
+	plan := PlanUninstall(t.Context(), f.paths)
+	testassert.Contains(t, planText(plan), config.Text("install.uninstall_plan_unregister", "worker", unit), "plan lacks the service")
 	code, stdout, _ := commandtest.Capture(func() int { return commandtest.Run(NewUninstallCommand(), "--yes", "--json") })
 	testassert.Eq(t, code, 0, "code=%d\n%s", code, stdout)
 	testassert.Eq(t, strings.Join(f.bg.stopped, ","), "service,server,worker", "order=%v", f.bg.stopped)
-	testassert.Contains(t, stdout, `{"action":"unregister","path":`+jsonText(t, unit)+`,"service":"worker"}`, "the JSON result lacks the service:\n%s", stdout)
+	testassert.Contains(t, stdout, `{"action":"unregister","path":`+jsonText(t, unit)+`,"service":"worker"}`, "the JSON result lacks the service")
 }
 
 func TestRemoveRulesReferences(t *testing.T) {
@@ -426,16 +401,16 @@ func installForUninstall(t *testing.T, home string) config.InstallPaths {
 	for _, dir := range []string{".claude", ".codex", ".cursor", ".pi/agent"} {
 		testassert.NoErr(t, os.MkdirAll(filepath.Join(home, filepath.FromSlash(dir)), 0o755))
 	}
-	testassert.NoErr(t, testassert.ErrOf(performForTest(Request{Source: stubBinary(t)})))
-	writeIntegrateFile(t, filepath.Join(home, ".claude", "CLAUDE.md"), globalBlock("claude"))
-	writeIntegrateFile(t, filepath.Join(home, ".cursor", "rules", "kander.mdc"), alwaysApplyFrontmatter+globalBlock("cursor"))
-	writeIntegrateFile(t, filepath.Join(home, ".pi", "agent", "AGENTS.md"), globalBlock("pi"))
-	writeIntegrateFile(t, filepath.Join(home, ".codex", "AGENTS.md"), "# Personal codex rules\n\n"+globalBlock("codex"))
-	writeIntegrateFile(t, filepath.Join(home, ".codex", "AGENTS.override.md"), "# Override\n\n"+globalBlock("codex"))
+	mustPerform(t, Request{Source: stubBinary(t)})
+	testkit.WriteFile(t, filepath.Join(home, ".claude", "CLAUDE.md"), globalBlock("claude"))
+	testkit.WriteFile(t, filepath.Join(home, ".cursor", "rules", "kander.mdc"), alwaysApplyFrontmatter+globalBlock("cursor"))
+	testkit.WriteFile(t, filepath.Join(home, ".pi", "agent", "AGENTS.md"), globalBlock("pi"))
+	testkit.WriteFile(t, filepath.Join(home, ".codex", "AGENTS.md"), "# Personal codex rules\n\n"+globalBlock("codex"))
+	testkit.WriteFile(t, filepath.Join(home, ".codex", "AGENTS.override.md"), "# Override\n\n"+globalBlock("codex"))
 	released := []byte("// kander-rules uninstall fixture\n")
 	withReleasedExtensionHash(t, released)
-	writeIntegrateFile(t, filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts"), string(released))
-	paths, _ := config.GlobalInstallPaths()
+	testkit.WriteFile(t, filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts"), string(released))
+	paths := mustGlobalPaths(t)
 	seedLegacyLeaderSkill(t, filepath.Join(home, ".agents", "skills", leaderName), paths)
 	return paths
 }
@@ -444,15 +419,13 @@ func TestUninstallRemovesKanderWritesOnly(t *testing.T) {
 	home := setupInstallHome(t)
 	paths := installForUninstall(t, home)
 	userFile := filepath.Join(paths.RulesDir, "notes.txt")
-	writeIntegrateFile(t, userFile, "mine\n")
+	testkit.WriteFile(t, userFile, "mine\n")
 	piRules := filepath.Join(home, ".pi", "agent", "AGENTS.md")
-	writeIntegrateFile(t, piRules, "# Pi\n\n"+readBytes(t, piRules))
+	testkit.WriteFile(t, piRules, "# Pi\n\n"+testkit.ReadFile(t, piRules))
 
-	plan := PlanUninstall(context.Background(), paths)
+	plan := PlanUninstall(t.Context(), paths)
 	var out bytes.Buffer
-	if err := ApplyUninstall(context.Background(), plan, &out); err != nil {
-		t.Fatalf("%v\n%s", err, out.String())
-	}
+	testassert.NoErr(t, ApplyUninstall(t.Context(), plan, &out), "%s", out.String())
 	for _, gone := range []string{
 		filepath.Join(home, ".claude", "CLAUDE.md"),
 		filepath.Join(home, ".cursor", "rules", "kander.mdc"),
@@ -461,9 +434,7 @@ func TestUninstallRemovesKanderWritesOnly(t *testing.T) {
 		filepath.Join(paths.RulesDir, stateFileName),
 		filepath.Join(paths.RulesDir, "snippets"),
 	} {
-		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-			t.Errorf("%s still exists: %v", gone, err)
-		}
+		assertNotExist(t, gone, "%s still exists", gone)
 	}
 	for path, want := range map[string]string{
 		filepath.Join(home, ".codex", "AGENTS.md"):          "# Personal codex rules\n",
@@ -471,18 +442,15 @@ func TestUninstallRemovesKanderWritesOnly(t *testing.T) {
 		piRules:  "# Pi\n",
 		userFile: "mine\n",
 	} {
-		testassert.CheckEq(t, readBytes(t, path), want, "%s", path)
+		testassert.CheckEq(t, testkit.ReadFile(t, path), want, "%s", path)
 	}
+	pt := planText(plan)
 	for _, kept := range []string{config.Text("install.uninstall_not_kander_file"), userFile} {
-		if !strings.Contains(planText(plan), kept) {
-			t.Errorf("plan does not report %q:\n%s", kept, planText(plan))
-		}
+		testassert.CheckContains(t, pt, kept, "plan does not report %q", kept)
 	}
 	// A later doctor repair restores the rules root but injects nothing.
 	testassert.NoErr(t, testassert.ErrOf(RepairRules(paths)))
-	if _, err := os.Lstat(filepath.Join(home, ".claude", "CLAUDE.md")); !os.IsNotExist(err) {
-		t.Fatalf("doctor rewrote the claude reference: %v", err)
-	}
+	assertNotExist(t, filepath.Join(home, ".claude", "CLAUDE.md"), "doctor rewrote the claude reference")
 }
 
 func planText(plan UninstallPlan) string {
@@ -498,20 +466,18 @@ func TestUninstallKeepsModifiedExtensionAndEditsSymlinkedRules(t *testing.T) {
 	home := setupInstallHome(t)
 	paths := installForUninstall(t, home)
 	ext := filepath.Join(home, ".pi", "agent", "extensions", "kander-rules.ts")
-	writeIntegrateFile(t, ext, "// my edit\n")
+	testkit.WriteFile(t, ext, "// my edit\n")
 	real := filepath.Join(home, "dotfiles", "CLAUDE.md")
-	writeIntegrateFile(t, real, "# Dotfiles\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, real, "# Dotfiles\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
 	link := filepath.Join(home, ".claude", "CLAUDE.md")
 	testassert.NoErr(t, os.Remove(link))
-	testassert.NoErr(t, os.Symlink(real, link))
-	plan := PlanUninstall(context.Background(), paths)
-	testassert.NoErr(t, ApplyUninstall(context.Background(), plan, &bytes.Buffer{}))
-	testassert.Eq(t, readBytes(t, ext), "// my edit\n", "modified extension changed")
+	mustSymlink(t, real, link)
+	plan := PlanUninstall(t.Context(), paths)
+	testassert.NoErr(t, ApplyUninstall(t.Context(), plan, &bytes.Buffer{}))
+	testassert.Eq(t, testkit.ReadFile(t, ext), "// my edit\n", "modified extension changed")
 	testassert.Contains(t, planText(plan), config.Text("install.uninstall_extension_modified"), "modified extension not reported")
-	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("symlinked rules file removed: %v", err)
-	}
-	testassert.Eq(t, readBytes(t, real), "# Dotfiles\n", "symlinked rules file")
+	assertSymlink(t, link, "symlinked rules file removed")
+	testassert.Eq(t, testkit.ReadFile(t, real), "# Dotfiles\n", "symlinked rules file")
 }
 
 func TestUninstallRefusesSymlinkedRulesDir(t *testing.T) {
@@ -519,14 +485,13 @@ func TestUninstallRefusesSymlinkedRulesDir(t *testing.T) {
 		t.Skip("symlinks need privileges on Windows")
 	}
 	home := setupInstallHome(t)
-	paths, _ := config.GlobalInstallPaths()
+	paths := mustGlobalPaths(t)
 	elsewhere := filepath.Join(home, "elsewhere")
-	writeIntegrateFile(t, filepath.Join(elsewhere, "KANDER-AGENTS.md"), "# victim\n")
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(paths.RulesDir), 0o755))
-	testassert.NoErr(t, os.Symlink(elsewhere, paths.RulesDir))
-	plan := PlanUninstall(context.Background(), paths)
-	testassert.NoErr(t, ApplyUninstall(context.Background(), plan, &bytes.Buffer{}))
-	testassert.Eq(t, readBytes(t, filepath.Join(elsewhere, "KANDER-AGENTS.md")), "# victim\n", "deleted through the link")
+	testkit.WriteFile(t, filepath.Join(elsewhere, "KANDER-AGENTS.md"), "# victim\n")
+	mustSymlink(t, elsewhere, paths.RulesDir)
+	plan := PlanUninstall(t.Context(), paths)
+	testassert.NoErr(t, ApplyUninstall(t.Context(), plan, &bytes.Buffer{}))
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(elsewhere, "KANDER-AGENTS.md")), "# victim\n", "deleted through the link")
 	testassert.Contains(t, planText(plan), paths.RulesDir, "symlinked rules dir not reported")
 }
 
@@ -554,9 +519,7 @@ func TestRunUninstallConfirmation(t *testing.T) {
 	in = "y\n"
 	testassert.Eq(t, run(), 0, "confirmed: code")
 	for _, gone := range []string{claude, paths.RulesDir} {
-		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-			t.Fatalf("%s kept: %v", gone, err)
-		}
+		assertNotExist(t, gone, "%s kept", gone)
 	}
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(paths.ShareDir)), "uninstall removed %s", paths.ShareDir)
 	testassert.Eq(t, run("--force"), 2, "unknown option: code")
@@ -569,43 +532,39 @@ func TestUninstallEmptiesFileBehindSymlinkedDirectory(t *testing.T) {
 	home := setupInstallHome(t)
 	dotfiles := filepath.Join(home, "dotfiles", "codex")
 	testassert.NoErr(t, os.MkdirAll(dotfiles, 0o755))
-	testassert.NoErr(t, os.Symlink(dotfiles, filepath.Join(home, ".codex")))
-	paths, _ := config.GlobalInstallPaths()
+	mustSymlink(t, dotfiles, filepath.Join(home, ".codex"))
+	paths := mustGlobalPaths(t)
 	real := filepath.Join(dotfiles, "AGENTS.md")
-	writeIntegrateFile(t, real, globalBlock("codex"))
-	plan := PlanUninstall(context.Background(), paths)
-	testassert.NoErr(t, ApplyUninstall(context.Background(), plan, &bytes.Buffer{}))
-	testassert.Eq(t, readBytes(t, real), "", "file behind the symlinked directory")
+	testkit.WriteFile(t, real, globalBlock("codex"))
+	plan := PlanUninstall(t.Context(), paths)
+	testassert.NoErr(t, ApplyUninstall(t.Context(), plan, &bytes.Buffer{}))
+	testassert.Eq(t, testkit.ReadFile(t, real), "", "file behind the symlinked directory")
 }
 
 func TestCleanLegacyRemovesReferencesOnEveryRunAndTheOldMarker(t *testing.T) {
 	home := setupInstallHome(t)
-	paths, _ := config.GlobalInstallPaths()
+	paths := mustGlobalPaths(t)
 	marker := filepath.Join(paths.RulesDir, globalCleanupFileName)
-	writeIntegrateFile(t, marker, `{"version":2,"config_dirs":[]}`+"\n")
+	testkit.WriteFile(t, marker, `{"version":2,"config_dirs":[]}`+"\n")
 	claude := filepath.Join(home, ".claude", "CLAUDE.md")
-	writeIntegrateFile(t, claude, "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, claude, "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
 
 	first := CleanLegacy(paths)
 	testassert.False(t, !first.Ran || first.Err != nil || !slices.Equal(first.Removed, []string{claude, marker}) || !first.GlobalRulesChanged, "first=%+v", first)
-	testassert.Eq(t, readBytes(t, claude), "# Mine\n", "CLAUDE.md")
-	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
-		t.Fatalf("old startup marker kept: %v", err)
-	}
+	testassert.Eq(t, testkit.ReadFile(t, claude), "# Mine\n", "CLAUDE.md")
+	assertNotExist(t, marker, "old startup marker kept")
 	// No marker skips the next run: a reference written afterwards is removed by the next doctor.
-	writeIntegrateFile(t, claude, "@~/.agents/kander/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, claude, "@~/.agents/kander/KANDER-AGENTS.md\n")
 	again := CleanLegacy(paths)
 	testassert.False(t, !again.Ran || again.Err != nil || !slices.Equal(again.Removed, []string{claude}), "again=%+v", again)
-	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
-		t.Fatalf("cleanup wrote a marker: %v", err)
-	}
+	assertNotExist(t, marker, "cleanup wrote a marker")
 }
 
 func TestCleanLegacySkipsWhileAnotherProcessHoldsTheLock(t *testing.T) {
 	home := setupInstallHome(t)
-	paths, _ := config.GlobalInstallPaths()
+	paths := mustGlobalPaths(t)
 	claude := filepath.Join(home, ".claude", "CLAUDE.md")
-	writeIntegrateFile(t, claude, "@~/.agents/kander/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, claude, "@~/.agents/kander/KANDER-AGENTS.md\n")
 	testassert.NoErr(t, fs.EnsureInheritedDirectoryPath(paths.RulesDir))
 	lockPath := filepath.Join(paths.RulesDir, globalCleanupLockName)
 	anchor, err := fileAnchor(lockPath)
@@ -615,36 +574,29 @@ func TestCleanLegacySkipsWhileAnotherProcessHoldsTheLock(t *testing.T) {
 	defer file.Close()
 	lock, taken, err := fs.TryLockExclusive(file)
 	testassert.False(t, err != nil || !taken, "lock taken=%v err=%v", taken, err)
-	if result := CleanLegacy(paths); result.Ran || result.Err != nil {
-		t.Fatalf("cleanup ran under another holder: %+v", result)
-	}
-	testassert.Contains(t, readBytes(t, claude), "KANDER-AGENTS.md", "file changed under another holder")
+	res := CleanLegacy(paths)
+	testassert.False(t, res.Ran || res.Err != nil, "cleanup ran under another holder: %+v", res)
+	testassert.Contains(t, testkit.ReadFile(t, claude), "KANDER-AGENTS.md", "file changed under another holder")
 	testassert.NoErr(t, lock.Unlock())
-	if result := CleanLegacy(paths); !result.Ran || len(result.Removed) != 1 {
-		t.Fatalf("cleanup after release=%+v", result)
-	}
+	res = CleanLegacy(paths)
+	testassert.False(t, !res.Ran || len(res.Removed) != 1, "cleanup after release=%+v", res)
 }
 
 func TestCleanLegacyFailureIsRetriedByTheNextRun(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permissions")
-	}
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs non-root POSIX directory permissions")
 	}
 	home := setupInstallHome(t)
-	paths, _ := config.GlobalInstallPaths()
+	paths := mustGlobalPaths(t)
 	dir := filepath.Join(home, ".codex")
-	writeIntegrateFile(t, filepath.Join(dir, "AGENTS.md"), "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, filepath.Join(dir, "AGENTS.md"), "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
 	testassert.NoErr(t, os.Chmod(dir, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	if result := CleanLegacy(paths); !result.Ran || result.Err == nil {
-		t.Fatalf("result=%+v", result)
-	}
+	res := CleanLegacy(paths)
+	testassert.False(t, !res.Ran || res.Err == nil, "result=%+v", res)
 	testassert.NoErr(t, os.Chmod(dir, 0o755))
-	if retry := CleanLegacy(paths); !retry.Ran || retry.Err != nil || len(retry.Removed) != 1 {
-		t.Fatalf("retry=%+v", retry)
-	}
+	retry := CleanLegacy(paths)
+	testassert.False(t, !retry.Ran || retry.Err != nil || len(retry.Removed) != 1, "retry=%+v", retry)
 }
 
 // A global rules file that links to another account's file is edited in the real file; the
@@ -654,53 +606,47 @@ func TestGlobalCleanupEditsTheRealFileOfALinkedRulesFile(t *testing.T) {
 		t.Skip("symlinks need privileges on Windows")
 	}
 	home := setupInstallHome(t)
-	paths, _ := config.GlobalInstallPaths()
+	paths := mustGlobalPaths(t)
 	real := filepath.Join(home, ".claude", "CLAUDE.md")
-	writeIntegrateFile(t, real, "@~/.agents/kander/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, real, "@~/.agents/kander/KANDER-AGENTS.md\n")
 	account := filepath.Join(home, ".claude-account2")
-	testassert.NoErr(t, os.MkdirAll(account, 0o755))
 	link := filepath.Join(account, "CLAUDE.md")
-	testassert.NoErr(t, os.Symlink(real, link))
+	mustSymlink(t, real, link)
 	t.Setenv("CLAUDE_CONFIG_DIR", account)
 	result := CleanLegacy(paths)
 	testassert.False(t, result.Err != nil || len(result.Removed) != 1, "result=%+v", result)
-	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("link removed: %v", err)
-	}
-	testassert.Eq(t, readBytes(t, real), "", "real file")
+	assertSymlink(t, link, "link removed")
+	testassert.Eq(t, testkit.ReadFile(t, real), "", "real file")
 }
 
 func TestGlobalCleanupKeepsUserContent(t *testing.T) {
 	home := setupInstallHome(t)
-	paths, _ := config.GlobalInstallPaths()
+	paths := mustGlobalPaths(t)
 	codex := filepath.Join(home, ".codex", "AGENTS.md")
 	body := "# Mine\n\nSee `~/.agents/kander/KANDER-AGENTS.md` for the workflow.\n\n<!-- @~/.agents/kander/KANDER-AGENTS.md -->\n"
-	writeIntegrateFile(t, codex, body)
-	if result := CleanLegacy(paths); result.Err != nil || result.Changed() {
-		t.Fatalf("result=%+v", result)
-	}
-	testassert.Eq(t, readBytes(t, codex), body, "user content changed")
+	testkit.WriteFile(t, codex, body)
+	result := CleanLegacy(paths)
+	testassert.False(t, result.Err != nil || result.Changed(), "result=%+v", result)
+	testassert.Eq(t, testkit.ReadFile(t, codex), body, "user content changed")
 }
 
 // A home with only the flat layout of earlier releases (~/.agents/KANDER-AGENTS.md, no
 // ~/.agents/kander/) still has its global injection removed.
 func TestCleanLegacyRunsForTheFlatLegacyLayout(t *testing.T) {
 	home := setupInstallHome(t)
-	paths, _ := config.GlobalInstallPaths()
-	writeIntegrateFile(t, legacyRulesEntry(paths), "# Kander entry\n")
+	paths := mustGlobalPaths(t)
+	testkit.WriteFile(t, legacyRulesEntry(paths), "# Kander entry\n")
 	claude := filepath.Join(home, ".claude", "CLAUDE.md")
-	writeIntegrateFile(t, claude, "# Mine\n\n@~/.agents/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, claude, "# Mine\n\n@~/.agents/KANDER-AGENTS.md\n")
 	codex := filepath.Join(home, ".codex", "AGENTS.md")
 	testassert.NoErr(t, os.MkdirAll(filepath.Dir(codex), 0o755))
 	if runtime.GOOS != "windows" {
-		testassert.NoErr(t, os.Symlink(legacyRulesEntry(paths), codex))
+		mustSymlink(t, legacyRulesEntry(paths), codex)
 	}
 	result := CleanLegacy(paths)
 	testassert.False(t, !result.Ran || result.Err != nil || !slices.Contains(result.Removed, claude), "result=%+v", result)
-	testassert.Eq(t, readBytes(t, claude), "# Mine\n", "CLAUDE.md")
+	testassert.Eq(t, testkit.ReadFile(t, claude), "# Mine\n", "CLAUDE.md")
 	if runtime.GOOS != "windows" {
-		if _, err := os.Lstat(codex); !os.IsNotExist(err) {
-			t.Fatalf("link to the flat entry kept: %v", err)
-		}
+		assertNotExist(t, codex, "link to the flat entry kept")
 	}
 }

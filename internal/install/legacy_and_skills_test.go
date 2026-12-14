@@ -1,8 +1,6 @@
 package install
 
 import (
-	"context"
-	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -33,130 +32,103 @@ func legacyRuleNames() []string {
 func writeLegacyRules(t *testing.T, home string) string {
 	t.Helper()
 	legacy := filepath.Join(home, ".agents")
-	testassert.NoErr(t, os.MkdirAll(legacy, 0o755))
 	for _, name := range legacyRuleNames() {
-		data, err := rules.File(name)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.WriteFile(filepath.Join(legacy, name), data, 0o644))
+		testkit.WriteFile(t, filepath.Join(legacy, name), mustRuleFile(t, name))
 	}
-	testassert.NoErr(t, os.WriteFile(filepath.Join(legacy, stateFileName), []byte("{\"files\":{}}\n"), 0o644))
+	testkit.WriteFile(t, filepath.Join(legacy, stateFileName), "{\"files\":{}}\n")
 	return legacy
 }
 
-func TestPerformMovesOfficialLegacyRules(t *testing.T) {
-	home := setupInstallHome(t)
-	legacy := writeLegacyRules(t, home)
-	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.Eq(t, len(result.LegacyCleanup.LegacyRules.Kept), 0, "kept=%v", result.LegacyCleanup.LegacyRules.Kept)
-	testassert.Eq(t, len(result.LegacyCleanup.LegacyRules.Removed), len(legacyRuleNames())+1, "removed=%v", result.LegacyCleanup.LegacyRules.Removed)
-	for _, name := range append(legacyRuleNames(), stateFileName) {
-		if _, err := os.Lstat(filepath.Join(legacy, name)); !os.IsNotExist(err) {
-			t.Fatalf("%s still at the previous location: %v", name, err)
+func TestPerformLegacyRulesMigration(t *testing.T) {
+	t.Run("moves official rules", func(t *testing.T) {
+		home := setupInstallHome(t)
+		legacy := writeLegacyRules(t, home)
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.Len(t, result.LegacyCleanup.LegacyRules.Kept, 0)
+		testassert.Len(t, result.LegacyCleanup.LegacyRules.Removed, len(legacyRuleNames())+1)
+		for _, name := range append(legacyRuleNames(), stateFileName) {
+			assertNotExist(t, filepath.Join(legacy, name), "%s still at the previous location", name)
+			testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(legacy, "kander", name))), "%s missing at the current location", name)
 		}
-		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(legacy, "kander", name))), "%s missing at the current location", name)
-	}
-}
-
-func TestPerformRemovesEditedLegacyRule(t *testing.T) {
-	home := setupInstallHome(t)
-	legacy := writeLegacyRules(t, home)
-	edited := filepath.Join(legacy, "KANDER-CODE-RULES.md")
-	testassert.NoErr(t, os.WriteFile(edited, []byte("# local policy\n"), 0o644))
-	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.Eq(t, len(result.LegacyCleanup.LegacyRules.Kept), 0, "kept=%v", result.LegacyCleanup.LegacyRules.Kept)
-	if _, err := os.Lstat(edited); !os.IsNotExist(err) {
-		t.Fatalf("edited legacy rule kept: %v", err)
-	}
-}
-
-func TestPerformRemovesLegacyRuleSymlinkOnly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation needs privileges on Windows")
-	}
-	home := setupInstallHome(t)
-	legacy := writeLegacyRules(t, home)
-	real := filepath.Join(t.TempDir(), "mine.md")
-	testassert.NoErr(t, os.WriteFile(real, []byte("# mine\n"), 0o644))
-	link := filepath.Join(legacy, "KANDER-GIT-RULES.md")
-	testassert.NoErr(t, os.Remove(link))
-	testassert.NoErr(t, os.Symlink(real, link))
-	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.Eq(t, len(result.LegacyCleanup.LegacyRules.Kept), 0, "kept=%v", result.LegacyCleanup.LegacyRules.Kept)
-	if _, err := os.Lstat(link); !os.IsNotExist(err) {
-		t.Fatalf("symlink kept: %v", err)
-	}
-	if got, err := os.ReadFile(real); err != nil || string(got) != "# mine\n" {
-		t.Fatalf("link target touched: %q %v", got, err)
-	}
+	})
+	t.Run("removes edited rule", func(t *testing.T) {
+		home := setupInstallHome(t)
+		legacy := writeLegacyRules(t, home)
+		edited := filepath.Join(legacy, "KANDER-CODE-RULES.md")
+		testkit.WriteFile(t, edited, "# local policy\n")
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.Len(t, result.LegacyCleanup.LegacyRules.Kept, 0)
+		assertNotExist(t, edited, "edited legacy rule kept")
+	})
+	t.Run("removes symlink only", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation needs privileges on Windows")
+		}
+		home := setupInstallHome(t)
+		legacy := writeLegacyRules(t, home)
+		real := filepath.Join(t.TempDir(), "mine.md")
+		testkit.WriteFile(t, real, "# mine\n")
+		link := filepath.Join(legacy, "KANDER-GIT-RULES.md")
+		testassert.NoErr(t, os.Remove(link))
+		mustSymlink(t, real, link)
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.Len(t, result.LegacyCleanup.LegacyRules.Kept, 0)
+		assertNotExist(t, link, "symlink kept")
+		testassert.Eq(t, testkit.ReadFile(t, real), "# mine\n", "link target touched")
+	})
+	t.Run("is idempotent", func(t *testing.T) {
+		home := setupInstallHome(t)
+		writeLegacyRules(t, home)
+		mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.False(t, len(result.LegacyCleanup.LegacyRules.Removed) != 0 || len(result.LegacyCleanup.LegacyRules.Kept) != 0 || result.LegacyCleanup.Changed(), "second install migrated again: %+v", result)
+	})
+	t.Run("keeps directory at rule name", func(t *testing.T) {
+		home := setupInstallHome(t)
+		legacy := writeLegacyRules(t, home)
+		dir := filepath.Join(legacy, "KANDER-GIT-RULES.md")
+		testassert.NoErr(t, os.Remove(dir))
+		testassert.NoErr(t, os.Mkdir(dir, 0o755))
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.DeepEq(t, result.LegacyCleanup.LegacyRules.Kept, []string{dir})
+		assertDir(t, dir, "directory removed")
+	})
 }
 
 // Install never rewrites a global rules file to the current entry any more: every Kander load
 // command goes, whichever entry it names, and a link to the previous entry goes as a link.
-func TestPerformRemovesLegacyGlobalReferences(t *testing.T) {
-	home := setupInstallHome(t)
-	writeLegacyRules(t, home)
-	claude := filepath.Join(home, ".claude", "CLAUDE.md")
-	writeIntegrateFile(t, claude, "# Personal\n\n@~/.agents/KANDER-AGENTS.md\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
-	agents := filepath.Join(home, ".codex", "AGENTS.md")
-	block := "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry.\n"
-	writeIntegrateFile(t, agents, "# Mine\n\n"+block)
-	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.False(t, result.LegacyCleanup.Err != nil || len(result.LegacyCleanup.Removed) < 2, "cleanup=%+v", result.LegacyCleanup)
-	if got, _ := os.ReadFile(claude); string(got) != "# Personal\n" {
-		t.Fatalf("CLAUDE.md=%q", got)
-	}
-	if got, _ := os.ReadFile(agents); string(got) != "# Mine\n" {
-		t.Fatalf("AGENTS.md=%q", got)
-	}
-}
-
-func TestPerformRemovesLegacyEntrySymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation needs privileges on Windows")
-	}
-	home := setupInstallHome(t)
-	legacy := writeLegacyRules(t, home)
-	relocated := t.TempDir()
-	for _, link := range []string{filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(relocated, "CLAUDE.md")} {
-		testassert.NoErr(t, os.MkdirAll(filepath.Dir(link), 0o755))
-		testassert.NoErr(t, os.Symlink(filepath.Join(legacy, "KANDER-AGENTS.md"), link))
-	}
-	t.Setenv("CLAUDE_CONFIG_DIR", relocated)
-	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.False(t, result.LegacyCleanup.Err != nil || len(result.LegacyCleanup.Removed) < 2, "cleanup=%+v", result.LegacyCleanup)
-	for _, link := range []string{filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(relocated, "CLAUDE.md")} {
-		if _, err := os.Lstat(link); !os.IsNotExist(err) {
-			t.Fatalf("%s kept: %v", link, err)
+func TestPerformLegacyGlobalReferences(t *testing.T) {
+	t.Run("removes reference blocks", func(t *testing.T) {
+		home := setupInstallHome(t)
+		writeLegacyRules(t, home)
+		claude := filepath.Join(home, ".claude", "CLAUDE.md")
+		testkit.WriteFile(t, claude, "# Personal\n\n@~/.agents/KANDER-AGENTS.md\n\n@~/.agents/kander/KANDER-AGENTS.md\n")
+		agents := filepath.Join(home, ".codex", "AGENTS.md")
+		block := "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry.\n"
+		testkit.WriteFile(t, agents, "# Mine\n\n"+block)
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.False(t, result.LegacyCleanup.Err != nil || len(result.LegacyCleanup.Removed) < 2, "cleanup=%+v", result.LegacyCleanup)
+		testassert.Eq(t, testkit.ReadFile(t, claude), "# Personal\n", "CLAUDE.md")
+		testassert.Eq(t, testkit.ReadFile(t, agents), "# Mine\n", "AGENTS.md")
+	})
+	t.Run("removes entry symlinks", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation needs privileges on Windows")
 		}
-	}
-}
-
-func TestPerformLegacyMigrationIsIdempotent(t *testing.T) {
-	home := setupInstallHome(t)
-	writeLegacyRules(t, home)
-	testassert.NoErr(t, testassert.ErrOf(performForTest(Request{CopyBinary: true, Source: stubBinary(t)})))
-	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.False(t, len(result.LegacyCleanup.LegacyRules.Removed) != 0 || len(result.LegacyCleanup.LegacyRules.Kept) != 0 || result.LegacyCleanup.Changed(), "second install migrated again: %+v", result)
-}
-
-func TestPerformKeepsDirectoryAtLegacyRuleName(t *testing.T) {
-	home := setupInstallHome(t)
-	legacy := writeLegacyRules(t, home)
-	dir := filepath.Join(legacy, "KANDER-GIT-RULES.md")
-	testassert.NoErr(t, os.Remove(dir))
-	testassert.NoErr(t, os.Mkdir(dir, 0o755))
-	result, err := performForTest(Request{CopyBinary: true, Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.False(t, len(result.LegacyCleanup.LegacyRules.Kept) != 1 || result.LegacyCleanup.LegacyRules.Kept[0] != dir, "kept=%+v", result.LegacyCleanup.LegacyRules.Kept)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		t.Fatalf("directory removed: %v", err)
-	}
+		home := setupInstallHome(t)
+		legacy := writeLegacyRules(t, home)
+		relocated := t.TempDir()
+		links := []string{filepath.Join(home, ".codex", "AGENTS.md"), filepath.Join(relocated, "CLAUDE.md")}
+		for _, link := range links {
+			mustSymlink(t, filepath.Join(legacy, "KANDER-AGENTS.md"), link)
+		}
+		t.Setenv("CLAUDE_CONFIG_DIR", relocated)
+		result := mustPerform(t, Request{CopyBinary: true, Source: stubBinary(t)})
+		testassert.False(t, result.LegacyCleanup.Err != nil || len(result.LegacyCleanup.Removed) < 2, "cleanup=%+v", result.LegacyCleanup)
+		for _, link := range links {
+			assertNotExist(t, link, "%s kept", link)
+		}
+	})
 }
 
 func TestLegacyMigrationWaitsForResolvableTargets(t *testing.T) {
@@ -167,25 +139,17 @@ func TestLegacyMigrationWaitsForResolvableTargets(t *testing.T) {
 	legacy := writeLegacyRules(t, home)
 	entry := filepath.Join(legacy, "KANDER-AGENTS.md")
 	claude := filepath.Join(home, ".claude", "CLAUDE.md")
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(claude), 0o755))
-	testassert.NoErr(t, os.Symlink(entry, claude))
+	mustSymlink(t, entry, claude)
 	paths := globalExtensionPaths(t, home)
 	paths.ConfigPath = filepath.Join(t.TempDir(), "config.json")
 	writeScopeConfig(t, paths.ConfigPath, "codex", "relative")
-	if out := migrateLegacyRules(paths); len(out.Removed) != 0 {
-		t.Fatalf("migrated with an unresolvable target: %+v", out)
-	}
+	testassert.Len(t, migrateLegacyRules(paths).Removed, 0, "migrated with an unresolvable target")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(claude)), "rules link dangling")
 	writeScopeConfig(t, paths.ConfigPath, "codex", t.TempDir())
-	if result := CleanLegacy(paths); result.Err != nil || len(result.Removed) == 0 {
-		t.Fatalf("cleanup=%+v", result)
-	}
-	if _, err := os.Lstat(claude); !os.IsNotExist(err) {
-		t.Fatalf("link kept: %v", err)
-	}
-	if _, err := os.Lstat(entry); !os.IsNotExist(err) {
-		t.Fatalf("flat legacy entry kept after cleanup: %v", err)
-	}
+	result := CleanLegacy(paths)
+	testassert.False(t, result.Err != nil || len(result.Removed) == 0, "cleanup=%+v", result)
+	assertNotExist(t, claude, "link kept")
+	assertNotExist(t, entry, "flat legacy entry kept after cleanup")
 }
 
 // legacyProjectFixture builds the main worktree a project install of an earlier release left:
@@ -197,30 +161,23 @@ func legacyProjectFixture(t *testing.T, binary string) string {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	root := initGitRepo(t, filepath.Join(t.TempDir(), "app"))
 	install := filepath.Join(root, ".kander")
-	writeIntegrateFile(t, filepath.Join(install, "bin", binaryName()), binary)
-	testassert.NoErr(t, os.Chmod(filepath.Join(install, "bin", binaryName()), 0o755))
+	testkit.WriteExecutable(t, filepath.Join(install, "bin"), binaryName(), binary)
 	for _, name := range rules.Names() {
-		data, err := rules.File(name)
-		testassert.NoErr(t, err)
-		writeIntegrateFile(t, filepath.Join(install, "rules", filepath.FromSlash(name)), string(data))
+		testkit.WriteFile(t, filepath.Join(install, "rules", filepath.FromSlash(name)), mustRuleFile(t, name))
 	}
-	writeIntegrateFile(t, filepath.Join(install, "rules", stateFileName), "{}\n")
-	writeIntegrateFile(t, filepath.Join(install, "rules", "notes.md"), "mine\n")
-	writeIntegrateFile(t, filepath.Join(install, "share", "terminals", "zellij.json"), "{}\n")
+	testkit.WriteFile(t, filepath.Join(install, "rules", stateFileName), "{}\n")
+	testkit.WriteFile(t, filepath.Join(install, "rules", "notes.md"), "mine\n")
+	testkit.WriteFile(t, filepath.Join(install, "share", "terminals", "zellij.json"), "{}\n")
 	cfg := config.DefaultConfig()
 	cfg.KanbanAgent = "codex"
 	cfg.TUI.Theme = "dark"
-	data, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	writeIntegrateFile(t, filepath.Join(install, "config.json"), string(data))
-	exclude := filepath.Join(root, ".git", "info", "exclude")
-	writeIntegrateFile(t, exclude, "# local\n/.kander/\n*.log\n")
+	testkit.WriteJSON(t, filepath.Join(install, "config.json"), cfg)
+	testkit.WriteFile(t, filepath.Join(root, ".git", "info", "exclude"), "# local\n/.kander/\n*.log\n")
 	extension := []byte("// kander-rules project legacy fixture\n")
 	withReleasedExtensionHash(t, extension)
-	writeIntegrateFile(t, filepath.Join(root, ".pi", "extensions", "kander-rules.ts"), string(extension))
+	testkit.WriteFile(t, filepath.Join(root, ".pi", "extensions", "kander-rules.ts"), string(extension))
 	skill := filepath.Join(root, ".agents", "skills", leaderName)
-	legacyScope := config.InstallPaths{RulesDir: filepath.Join(install, "rules")}
-	seedLegacyLeaderSkill(t, skill, legacyScope)
+	seedLegacyLeaderSkill(t, skill, config.InstallPaths{RulesDir: filepath.Join(install, "rules")})
 	return root
 }
 
@@ -234,7 +191,7 @@ func TestLegacyProjectInstallCleanup(t *testing.T) {
 	}
 	root := legacyProjectFixture(t, kanderScript())
 	overlay := filepath.Join(root, config.OverlayFilename)
-	writeIntegrateFile(t, overlay, `{"tui":{"theme":"light"}}`)
+	testkit.WriteFile(t, overlay, `{"tui":{"theme":"light"}}`)
 	plan := InspectLegacyProjectInstall(root)
 	testassert.False(t, !plan.Found() || plan.Config == nil, "plan=%+v", plan)
 	testassert.False(t, !slices.Contains(plan.Config.Migrate, "kanban_agent") || !slices.Equal(plan.Config.Conflicts, []string{"tui"}) || len(plan.Config.Retained) != 0, "config plan=%+v", plan.Config)
@@ -249,16 +206,14 @@ func TestLegacyProjectInstallCleanup(t *testing.T) {
 		filepath.Join(root, ".pi"),
 		filepath.Join(root, ".agents"),
 	} {
-		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-			t.Errorf("%s kept: %v", gone, err)
-		}
+		assertNotExist(t, gone, "%s kept", gone)
 	}
 	for path, want := range map[string]string{
 		filepath.Join(install, "rules", "notes.md"):                 "mine\n",
 		filepath.Join(install, "share", "terminals", "zellij.json"): "{}\n",
 		filepath.Join(root, ".git", "info", "exclude"):              "# local\n*.log\n",
 	} {
-		testassert.CheckEq(t, readBytes(t, path), want, "%s", path)
+		testassert.CheckEq(t, testkit.ReadFile(t, path), want, "%s", path)
 	}
 	migrated, err := config.ReadOverlayFile(overlay)
 	testassert.NoErr(t, err)
@@ -273,8 +228,7 @@ func TestLegacyProjectInstallCleanup(t *testing.T) {
 
 func TestLegacyProjectConfigRemovedWhenFullyMigrated(t *testing.T) {
 	root := legacyProjectFixture(t, "not a program\n")
-	plan := InspectLegacyProjectInstall(root)
-	result, err := RepairLegacyProjectInstall(plan)
+	result, err := RepairLegacyProjectInstall(InspectLegacyProjectInstall(root))
 	testassert.NoErr(t, err)
 	testassert.False(t, !result.ConfigRemoved || len(result.Migrated) == 0, "result=%+v", result)
 	// A binary that does not report itself as kander stays.
@@ -286,14 +240,12 @@ func TestLegacyProjectConfigRemovedWhenFullyMigrated(t *testing.T) {
 func TestLegacyProjectConfigRetainsScopeOnlySettings(t *testing.T) {
 	root := legacyProjectFixture(t, "x")
 	path := filepath.Join(root, ".kander", "config.json")
-	var raw map[string]any
-	testassert.NoErr(t, json.Unmarshal([]byte(readBytes(t, path)), &raw))
+	raw := testkit.ReadJSON[map[string]any](t, path)
 	raw["install_rules"] = false
 	raw["agents"] = map[string]any{"codex": map[string]any{"config_dir": "/elsewhere", "path": "codex-wrapper"}}
-	data, _ := json.Marshal(raw)
-	writeIntegrateFile(t, path, string(data))
+	testkit.WriteJSON(t, path, raw)
 	plan := InspectLegacyProjectInstall(root)
-	testassert.True(t, slices.Equal(plan.Config.Retained, []string{"agents.codex.config_dir"}), "retained=%v", plan.Config.Retained)
+	testassert.DeepEq(t, plan.Config.Retained, []string{"agents.codex.config_dir"})
 	testassert.NoErr(t, testassert.ErrOf(RepairLegacyProjectInstall(plan)))
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "config with retained settings removed")
 	overlay, err := config.ReadOverlayFile(filepath.Join(root, config.OverlayFilename))
@@ -307,13 +259,11 @@ func TestLegacyProjectConfigRetainsScopeOnlySettings(t *testing.T) {
 func TestLegacyProjectConfigSkipsTheRetiredRulesKey(t *testing.T) {
 	root := legacyProjectFixture(t, "not a program\n")
 	path := filepath.Join(root, ".kander", "config.json")
-	var raw map[string]any
-	testassert.NoErr(t, json.Unmarshal([]byte(readBytes(t, path)), &raw))
+	raw := testkit.ReadJSON[map[string]any](t, path)
 	raw["rules"] = map[string]any{"git": false, "task_groups": false}
-	data, _ := json.Marshal(raw)
-	writeIntegrateFile(t, path, string(data))
+	testkit.WriteJSON(t, path, raw)
 	overlay := filepath.Join(root, config.OverlayFilename)
-	writeIntegrateFile(t, overlay, `{"rules":{"review":false}}`)
+	testkit.WriteFile(t, overlay, `{"rules":{"review":false}}`)
 	plan := InspectLegacyProjectInstall(root)
 	testassert.False(t, slices.Contains(plan.Config.Migrate, "rules") || slices.Contains(plan.Config.Conflicts, "rules"), "migrate=%v conflicts=%v", plan.Config.Migrate, plan.Config.Conflicts)
 	result, err := RepairLegacyProjectInstall(plan)
@@ -327,13 +277,13 @@ func TestLegacyProjectConfigSkipsTheRetiredRulesKey(t *testing.T) {
 func TestLegacyProjectKeepsModifiedSkillAndExtension(t *testing.T) {
 	root := legacyProjectFixture(t, "x")
 	extension := filepath.Join(root, ".pi", "extensions", "kander-rules.ts")
-	writeIntegrateFile(t, extension, "// mine\n")
+	testkit.WriteFile(t, extension, "// mine\n")
 	skill := filepath.Join(root, ".agents", "skills", leaderName, "SKILL.md")
-	writeIntegrateFile(t, skill, "my leader\n")
+	testkit.WriteFile(t, skill, "my leader\n")
 	plan := InspectLegacyProjectInstall(root)
 	testassert.NoErr(t, testassert.ErrOf(RepairLegacyProjectInstall(plan)))
-	testassert.Eq(t, readBytes(t, extension), "// mine\n", "extension")
-	testassert.Eq(t, readBytes(t, skill), "my leader\n", "skill")
+	testassert.Eq(t, testkit.ReadFile(t, extension), "// mine\n", "extension")
+	testassert.Eq(t, testkit.ReadFile(t, skill), "my leader\n", "skill")
 	var reasons []string
 	for _, item := range plan.Items {
 		if item.Action == UninstallKeep {
@@ -350,8 +300,8 @@ func TestLegacyProjectNeverFollowsTheKanderLink(t *testing.T) {
 	setupInstallHome(t)
 	root := initGitRepo(t, filepath.Join(t.TempDir(), "app"))
 	outside := t.TempDir()
-	writeIntegrateFile(t, filepath.Join(outside, "rules", stateFileName), "{}\n")
-	testassert.NoErr(t, os.Symlink(outside, filepath.Join(root, ".kander")))
+	testkit.WriteFile(t, filepath.Join(outside, "rules", stateFileName), "{}\n")
+	mustSymlink(t, outside, filepath.Join(root, ".kander"))
 	plan := InspectLegacyProjectInstall(root)
 	testassert.NoErr(t, testassert.ErrOf(RepairLegacyProjectInstall(plan)))
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(outside, "rules", stateFileName))), "removed through the link")
@@ -361,9 +311,7 @@ func TestLegacyProjectNeverFollowsTheKanderLink(t *testing.T) {
 func TestLegacyProjectNothingToDo(t *testing.T) {
 	setupInstallHome(t)
 	root := initGitRepo(t, filepath.Join(t.TempDir(), "app"))
-	if plan := InspectLegacyProjectInstall(root); plan.Found() {
-		t.Fatalf("plan=%+v", plan)
-	}
+	testassert.False(t, InspectLegacyProjectInstall(root).Found(), "unexpected legacy plan")
 }
 
 func TestClassifyMDCFrontmatter(t *testing.T) {
@@ -405,18 +353,15 @@ func TestCursorRuleCleanup(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			home, target := cursorRuleSetup(t)
 			paths := globalIntegrationPaths(t, home)
-			writeIntegrateFile(t, target, tt.text)
+			testkit.WriteFile(t, target, tt.text)
 			result := CleanLegacy(paths)
 			testassert.False(t, result.Err != nil || len(result.Removed) != 1, "cleanup=%+v", result)
 			if tt.removed {
-				if _, err := os.Lstat(target); !os.IsNotExist(err) || len(result.Kept) != 0 {
-					t.Fatalf("unmodified rule kept: %v %+v", err, result.Kept)
-				}
+				assertNotExist(t, target, "unmodified rule kept")
+				testassert.Len(t, result.Kept, 0)
 				return
 			}
-			if got, _ := os.ReadFile(target); string(got) != tt.want {
-				t.Fatalf("rule=%q want %q", got, tt.want)
-			}
+			testassert.Eq(t, testkit.ReadFile(t, target), tt.want)
 			testassert.False(t, len(result.Kept) != 1 || result.Kept[0].Reason != config.Text("install.global_rules_file_modified_kept"), "kept=%+v", result.Kept)
 		})
 	}
@@ -425,18 +370,13 @@ func TestCursorRuleCleanup(t *testing.T) {
 func TestCursorRuleSymlinkIsNeverFollowed(t *testing.T) {
 	home, target := cursorRuleSetup(t)
 	paths := globalIntegrationPaths(t, home)
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(target), 0o755))
 	linked := filepath.Join(t.TempDir(), "rules.md")
 	entry := RulesEntry(paths)
-	writeIntegrateFile(t, linked, entry+"\n")
-	if err := os.Symlink(linked, target); err != nil {
-		t.Skipf("symlink unavailable: %v", err)
-	}
+	testkit.WriteFile(t, linked, entry+"\n")
+	symlinkOrSkip(t, linked, target)
 	result := CleanLegacy(paths)
 	testassert.False(t, result.Err != nil || len(result.Removed) != 0 || len(result.Kept) != 1 || !strings.Contains(result.Kept[0].Reason, target), "cleanup=%+v", result)
-	if data, _ := os.ReadFile(linked); string(data) != entry+"\n" {
-		t.Fatalf("link target changed: %q", data)
-	}
+	testassert.Eq(t, testkit.ReadFile(t, linked), entry+"\n", "link target changed")
 }
 
 // seedLegacyLeaderSkill writes a receipt-verified kander-leader skill directory matching what
@@ -451,35 +391,26 @@ func seedLegacyLeaderSkill(t *testing.T, dir string, paths config.InstallPaths) 
 	}
 	digests := make(map[string]string, len(files))
 	for name, content := range files {
-		writeIntegrateFile(t, filepath.Join(dir, filepath.FromSlash(name)), content)
+		testkit.WriteFile(t, filepath.Join(dir, filepath.FromSlash(name)), content)
 		digests[name] = fileHash([]byte(content))
 	}
 	dest := dir
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dest = resolved
 	}
-	receipt := skillReceipt{
-		Target: dest,
-		Scope:  paths.RulesDir,
-		Files:  digests,
-	}
-	data, err := json.Marshal(receipt)
-	testassert.NoErr(t, err)
-	writeIntegrateFile(t, filepath.Join(dir, leaderReceipt), string(data))
+	testkit.WriteJSON(t, filepath.Join(dir, leaderReceipt), skillReceipt{Target: dest, Scope: paths.RulesDir, Files: digests})
 }
 
 func TestPerformExtractsLeaderDocsAndCleansLegacySkills(t *testing.T) {
 	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
+	paths := mustGlobalPaths(t)
 	shared := filepath.Join(home, ".agents", "skills", leaderName)
 	claude := filepath.Join(home, ".claude", "skills", leaderName)
 	seedLegacyLeaderSkill(t, shared, paths)
 	seedLegacyLeaderSkill(t, claude, paths)
 
-	result, err := performForTest(Request{Source: stubBinary(t)})
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, result.LegacyCleanup.Err, "legacy cleanup err: %v", result.LegacyCleanup.Err)
+	result := mustPerform(t, Request{Source: stubBinary(t)})
+	testassert.NoErr(t, result.LegacyCleanup.Err, "legacy cleanup")
 	// Leader docs live inside ~/.agents/kander/leader/.
 	for _, rel := range []string{
 		"leader/leader.md",
@@ -491,138 +422,102 @@ func TestPerformExtractsLeaderDocsAndCleansLegacySkills(t *testing.T) {
 	}
 	// Managed legacy kander-leader directories and files were deleted, while parent skills/ dirs stay.
 	for _, gone := range []string{shared, claude} {
-		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-			t.Fatalf("legacy skill dir kept: %s (%v)", gone, err)
-		}
-		if info, err := os.Stat(filepath.Dir(gone)); err != nil || !info.IsDir() {
-			t.Fatalf("parent skills/ dir must stay: %s (%v)", filepath.Dir(gone), err)
-		}
+		assertNotExist(t, gone, "legacy skill dir kept: %s", gone)
+		assertDir(t, filepath.Dir(gone), "parent skills/ dir must stay: %s", filepath.Dir(gone))
 	}
 }
 
-func TestCleanLegacyKeepsModifiedAndUnmanagedLeaderSkills(t *testing.T) {
-	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
-	shared := filepath.Join(home, ".agents", "skills", leaderName)
-	claude := filepath.Join(home, ".claude", "skills", leaderName)
-	seedLegacyLeaderSkill(t, shared, paths)
-	writeIntegrateFile(t, filepath.Join(shared, "SKILL.md"), "my custom leader\n")
-	writeIntegrateFile(t, filepath.Join(claude, "SKILL.md"), "user owned without receipt\n")
+func TestCleanLegacyLeaderSkills(t *testing.T) {
+	t.Run("keeps modified and unmanaged", func(t *testing.T) {
+		home := setupInstallHome(t)
+		paths := mustGlobalPaths(t)
+		shared := filepath.Join(home, ".agents", "skills", leaderName)
+		claude := filepath.Join(home, ".claude", "skills", leaderName)
+		seedLegacyLeaderSkill(t, shared, paths)
+		testkit.WriteFile(t, filepath.Join(shared, "SKILL.md"), "my custom leader\n")
+		testkit.WriteFile(t, filepath.Join(claude, "SKILL.md"), "user owned without receipt\n")
 
-	res := CleanLegacy(paths)
-	testassert.False(t, res.Err != nil || len(res.Removed) != 0, "cleanup=%+v", res)
-	testassert.Eq(t, readBytes(t, filepath.Join(shared, "SKILL.md")), "my custom leader\n", "modified skill altered")
-	testassert.NotEq(t, readBytes(t, filepath.Join(shared, "references", "handover.md")), "", "modified skill references removed")
-	testassert.True(t, slices.ContainsFunc(res.Kept, func(k UninstallItem) bool {
-		return k.Path == shared && k.Reason == config.Text("install.leader_skill_modified")
-	}), "modified skill not reported as kept: %+v", res.Kept)
-	testassert.Eq(t, readBytes(t, filepath.Join(claude, "SKILL.md")), "user owned without receipt\n", "unmanaged skill altered")
-}
-
-func TestLeaderSkillPreservesManualDirectoryAndClaudeLink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("directory symlinks require privileges")
-	}
-	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
-	shared := filepath.Join(home, ".agents", "skills", leaderName)
-	entry := filepath.Join(shared, "SKILL.md")
-	writeIntegrateFile(t, entry, "my own")
-	link := filepath.Join(home, ".claude", "skills", leaderName)
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(link), 0o755))
-	testassert.NoErr(t, os.Symlink(filepath.Join("..", "..", ".agents", "skills", leaderName), link))
-	if res := CleanLegacy(paths); res.Err != nil {
-		t.Fatalf("cleanup=%+v", res)
-	}
-	testassert.NoErr(t, ApplyUninstall(context.Background(), PlanUninstall(context.Background(), paths), io.Discard))
-	if _, err := os.Readlink(link); err != nil || readBytes(t, entry) != "my own" {
-		t.Fatalf("unmanaged skill or link changed: %v", err)
-	}
+		res := CleanLegacy(paths)
+		testassert.False(t, res.Err != nil || len(res.Removed) != 0, "cleanup=%+v", res)
+		testassert.Eq(t, testkit.ReadFile(t, filepath.Join(shared, "SKILL.md")), "my custom leader\n", "modified skill altered")
+		testassert.NotEq(t, testkit.ReadFile(t, filepath.Join(shared, "references", "handover.md")), "", "modified skill references removed")
+		testassert.True(t, slices.ContainsFunc(res.Kept, func(k UninstallItem) bool {
+			return k.Path == shared && k.Reason == config.Text("install.leader_skill_modified")
+		}), "modified skill not reported as kept: %+v", res.Kept)
+		testassert.Eq(t, testkit.ReadFile(t, filepath.Join(claude, "SKILL.md")), "user owned without receipt\n", "unmanaged skill altered")
+	})
+	t.Run("preserves manual directory and claude link", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("directory symlinks require privileges")
+		}
+		home := setupInstallHome(t)
+		paths := mustGlobalPaths(t)
+		entry := filepath.Join(home, ".agents", "skills", leaderName, "SKILL.md")
+		testkit.WriteFile(t, entry, "my own")
+		link := filepath.Join(home, ".claude", "skills", leaderName)
+		mustSymlink(t, filepath.Join("..", "..", ".agents", "skills", leaderName), link)
+		testassert.NoErr(t, CleanLegacy(paths).Err)
+		testassert.NoErr(t, ApplyUninstall(t.Context(), PlanUninstall(t.Context(), paths), io.Discard))
+		testassert.NoErr(t, testassert.ErrOf(os.Readlink(link)), "unmanaged link changed")
+		testassert.Eq(t, testkit.ReadFile(t, entry), "my own", "unmanaged skill changed")
+	})
+	t.Run("keeps extra files", func(t *testing.T) {
+		home := setupInstallHome(t)
+		paths := mustGlobalPaths(t)
+		dir := filepath.Join(home, ".agents", "skills", leaderName)
+		seedLegacyLeaderSkill(t, dir, paths)
+		extra := filepath.Join(dir, "references", "personal.md")
+		testkit.WriteFile(t, extra, "personal notes")
+		testassert.NoErr(t, CleanLegacy(paths).Err)
+		testassert.Eq(t, testkit.ReadFile(t, extra), "personal notes", "cleanup changed extra file")
+		for _, name := range append([]string{leaderReceipt}, leaderFiles...) {
+			assertNotExist(t, filepath.Join(dir, filepath.FromSlash(name)), "managed file %s remains", name)
+		}
+	})
+	t.Run("shared agent config root", func(t *testing.T) {
+		home := setupInstallHome(t)
+		paths := mustGlobalPaths(t)
+		root := filepath.Join(home, ".agents")
+		t.Setenv("CLAUDE_CONFIG_DIR", root)
+		dir := filepath.Join(root, "skills", leaderName)
+		seedLegacyLeaderSkill(t, dir, paths)
+		testassert.NoErr(t, CleanLegacy(paths).Err)
+		assertNotExist(t, dir, "shared skill remains")
+		assertDir(t, filepath.Join(root, "skills"), "parent skills/ dir removed")
+	})
+	t.Run("preserves copied receipt", func(t *testing.T) {
+		home := setupInstallHome(t)
+		paths := mustGlobalPaths(t)
+		src := filepath.Join(home, ".agents", "skills", leaderName)
+		dst := filepath.Join(home, ".claude", "skills", leaderName)
+		seedLegacyLeaderSkill(t, src, paths)
+		testassert.NoErr(t, os.CopyFS(dst, os.DirFS(src)))
+		testassert.NoErr(t, CleanLegacy(paths).Err)
+		assertNotExist(t, src, "original managed skill remains")
+		testassert.NotEq(t, testkit.ReadFile(t, filepath.Join(dst, "SKILL.md")), "", "user's copied skill removed")
+		testassert.NotEq(t, testkit.ReadFile(t, filepath.Join(dst, leaderReceipt)), "", "user's copied receipt removed")
+	})
+	t.Run("skips linked parent", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("directory symlinks require privileges")
+		}
+		home := setupInstallHome(t)
+		paths := mustGlobalPaths(t)
+		dotfiles := t.TempDir()
+		seedLegacyLeaderSkill(t, filepath.Join(dotfiles, leaderName), paths)
+		mustSymlink(t, dotfiles, filepath.Join(home, ".claude", "skills"))
+		testassert.NoErr(t, CleanLegacy(paths).Err)
+		testassert.Eq(t, testkit.ReadFile(t, filepath.Join(dotfiles, leaderName, "SKILL.md")), "# kander-leader\n", "deleted through linked parent")
+	})
 }
 
 func TestLeaderUninstallRechecksPreview(t *testing.T) {
 	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
+	paths := mustGlobalPaths(t)
 	dir := filepath.Join(home, ".agents", "skills", leaderName)
 	seedLegacyLeaderSkill(t, dir, paths)
-	plan := PlanUninstall(context.Background(), paths)
-	writeIntegrateFile(t, filepath.Join(dir, "SKILL.md"), "changed at confirmation")
-	testassert.Err(t, ApplyUninstall(context.Background(), plan, io.Discard), "expected stale preview error")
-	testassert.NotEq(t, readBytes(t, filepath.Join(dir, "references", "deployment.md")), "", "removed reference before checking for edits")
-}
-
-func TestLeaderCleanupKeepsExtraFiles(t *testing.T) {
-	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
-	dir := filepath.Join(home, ".agents", "skills", leaderName)
-	seedLegacyLeaderSkill(t, dir, paths)
-	extra := filepath.Join(dir, "references", "personal.md")
-	writeIntegrateFile(t, extra, "personal notes")
-	if res := CleanLegacy(paths); res.Err != nil {
-		t.Fatalf("cleanup=%+v", res)
-	}
-	testassert.Eq(t, readBytes(t, extra), "personal notes", "cleanup changed extra file")
-	for _, name := range append([]string{leaderReceipt}, leaderFiles...) {
-		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name))); !os.IsNotExist(err) {
-			t.Fatalf("managed file %s remains: %v", name, err)
-		}
-	}
-}
-
-func TestLeaderCleanupSharedAgentConfigRoot(t *testing.T) {
-	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
-	root := filepath.Join(home, ".agents")
-	t.Setenv("CLAUDE_CONFIG_DIR", root)
-	dir := filepath.Join(root, "skills", leaderName)
-	seedLegacyLeaderSkill(t, dir, paths)
-	if res := CleanLegacy(paths); res.Err != nil {
-		t.Fatalf("cleanup=%+v", res)
-	}
-	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
-		t.Fatalf("shared skill remains: %v", err)
-	}
-	if info, err := os.Stat(filepath.Join(root, "skills")); err != nil || !info.IsDir() {
-		t.Fatalf("parent skills/ dir removed: %v", err)
-	}
-}
-
-func TestLeaderCleanupPreservesCopiedReceipt(t *testing.T) {
-	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
-	src := filepath.Join(home, ".agents", "skills", leaderName)
-	dst := filepath.Join(home, ".claude", "skills", leaderName)
-	seedLegacyLeaderSkill(t, src, paths)
-	testassert.NoErr(t, os.CopyFS(dst, os.DirFS(src)))
-	if res := CleanLegacy(paths); res.Err != nil {
-		t.Fatalf("cleanup=%+v", res)
-	}
-	if _, err := os.Lstat(src); !os.IsNotExist(err) {
-		t.Fatalf("original managed skill remains: %v", err)
-	}
-	testassert.False(t, readBytes(t, filepath.Join(dst, "SKILL.md")) == "" || readBytes(t, filepath.Join(dst, leaderReceipt)) == "", "user's copied skill or receipt removed")
-}
-
-func TestLeaderCleanupSkipsLinkedParent(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("directory symlinks require privileges")
-	}
-	home := setupInstallHome(t)
-	paths, err := config.GlobalInstallPaths()
-	testassert.NoErr(t, err)
-	dotfiles := t.TempDir()
-	seedLegacyLeaderSkill(t, filepath.Join(dotfiles, leaderName), paths)
-	root := filepath.Join(home, ".claude")
-	testassert.NoErr(t, os.Mkdir(root, 0o755))
-	testassert.NoErr(t, os.Symlink(dotfiles, filepath.Join(root, "skills")))
-	if res := CleanLegacy(paths); res.Err != nil {
-		t.Fatalf("cleanup=%+v", res)
-	}
-	testassert.Eq(t, readBytes(t, filepath.Join(dotfiles, leaderName, "SKILL.md")), "# kander-leader\n", "deleted through linked parent")
+	plan := PlanUninstall(t.Context(), paths)
+	testkit.WriteFile(t, filepath.Join(dir, "SKILL.md"), "changed at confirmation")
+	testassert.Err(t, ApplyUninstall(t.Context(), plan, io.Discard), "expected stale preview error")
+	testassert.NotEq(t, testkit.ReadFile(t, filepath.Join(dir, "references", "deployment.md")), "", "removed reference before checking for edits")
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestWriteBinaryOccupiedExecutableRenameAside(t *testing.T) {
@@ -20,8 +21,7 @@ func TestWriteBinaryOccupiedExecutableRenameAside(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Skipf("go build helper: %v\n%s", err, out)
 	}
-	old, err := os.ReadFile(dest)
-	testassert.NoErr(t, err)
+	old := testkit.ReadFile(t, dest)
 	proc := exec.Command(dest)
 	testassert.NoErr(t, proc.Start())
 	defer func() {
@@ -30,9 +30,6 @@ func TestWriteBinaryOccupiedExecutableRenameAside(t *testing.T) {
 	}()
 	time.Sleep(200 * time.Millisecond)
 	testassert.NoErr(t, writeBinary(dest, []byte("new-bytes")))
-	got, err := os.ReadFile(dest)
-	testassert.False(t, err != nil || string(got) != "new-bytes", "dest=%q err=%v", got, err)
-	aside, err := os.ReadFile(dest + ".old")
-	testassert.NoErr(t, err, "expected rename-aside file")
-	testassert.Eq(t, string(aside), string(old), "aside did not keep the occupied executable")
+	testassert.Eq(t, testkit.ReadFile(t, dest), "new-bytes")
+	testassert.Eq(t, testkit.ReadFile(t, dest+".old"), old, "aside did not keep the occupied executable")
 }
