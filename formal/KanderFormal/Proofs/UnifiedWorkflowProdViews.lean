@@ -70,6 +70,15 @@ structure EventPage where
   events : List EventHint
   deriving DecidableEq, Repr
 
+/-- History queries return persisted events with their epoch, retention floor,
+and head sequence, without a stream reset flag. -/
+structure EventHistoryPage where
+  epoch : Nat
+  prunedThrough : Nat
+  headSeq : Nat
+  events : List EventHint
+  deriving DecidableEq, Repr
+
 /-- HTTP returns the entire retained suffix, in sequence order. A cursor
 outside the current window returns only a reset at the current head. -/
 def EventsView.page (v : EventsView) (request : Option EventCursor) : EventPage :=
@@ -81,6 +90,13 @@ def EventsView.page (v : EventsView) (request : Option EventCursor) : EventPage 
     else
       ⟨v.cursor, false, (List.range' (c.seq + 1) (v.cursor.seq - c.seq)).map
         fun i => ⟨⟨v.cursor.epoch, i⟩, v.eventAt i⟩⟩
+
+/-- History queries return the retained persisted events directly without
+resetting on an omitted cursor. -/
+def EventsView.history (v : EventsView) : EventHistoryPage :=
+  ⟨v.cursor.epoch, v.retentionFloor, v.cursor.seq,
+    (List.range' (v.retentionFloor + 1) (v.cursor.seq - v.retentionFloor)).map
+      fun i => ⟨⟨v.cursor.epoch, i⟩, v.eventAt i⟩⟩
 
 inductive Notification where
   | reset (cursor : EventCursor)
@@ -594,8 +610,8 @@ inductive ProdReadOutput where
   | getIssuesIndex (value : State × List IssueProviderJoint.MemberEvidence)
   | getEvents (value : EventPage)
   | getAllEvents (value : EventPage)
-  | getProjectEventsHistory (value : EventPage)
-  | getAllEventsHistory (value : EventPage)
+  | getProjectEventsHistory (value : EventHistoryPage)
+  | getAllEventsHistory (value : EventHistoryPage)
   | getHosts (value : HostRegistry.HostTable)
   | getStartOrder (value : TaskResponse StoredOrder)
   | queryReviewsMembers (value : List Nat × (Nat → ReviewPublicationProgress.CardState))
@@ -680,8 +696,8 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
   | .getIssuesIndex => .getIssuesIndex (rv.issueImport, rv.documents.filter (·.boundToIssue))
   | .getEvents => .getEvents (rv.events.page req.cursor)
   | .getAllEvents => .getAllEvents (rv.events.page req.cursor)
-  | .getProjectEventsHistory => .getProjectEventsHistory (rv.events.page req.cursor)
-  | .getAllEventsHistory => .getAllEventsHistory (rv.events.page req.cursor)
+  | .getProjectEventsHistory => .getProjectEventsHistory rv.events.history
+  | .getAllEventsHistory => .getAllEventsHistory rv.events.history
   | .getHosts => .getHosts rv.hosts
   | .getStartOrder => .getStartOrder (match rv.metadata.orderDirectory.find? (·.orderID == req.orderID) with
       | some row => .found row
