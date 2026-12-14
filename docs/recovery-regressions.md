@@ -14,7 +14,7 @@ The 13 investigation tests of 2026-09-07 asserted, on the old baseline, that the
 | TestAuditProbeBlocksScanAndCancellation | The same-named case in liveness/subscribe_runtime_test.go requires a slow probe not to block the scan and cancellation to be reapable. |
 | TestAuditWatchedGroupSilentlyOmitsUnreadableMember | The same-named case in liveness/subscribe_facts_test.go requires incomplete member facts to fail explicitly. |
 | TestAuditDescendantOutputOutlivesProbeDeadline | The same-named case in probe/run_test.go requires handling pipe-inheriting descendants and bounded cancellation. |
-| TestAuditPromptEchoCountsAsAcknowledgement | Retired with the local notify delivery, which was the only path that waited for an acknowledgement. The service request delivery (`worker.Deliver`) pastes the request text and reads no acknowledgement, so an echo cannot become accepted. |
+| TestAuditPromptEchoCountsAsAcknowledgement | `TestMaximumRequestInPrivateFileDoesNotEnlargePrompt` in worker/request_file_test.go checks that the typed pointer contains neither the body nor the fresh marker. An echo cannot satisfy the asynchronous observer in `TestWorkerObservesAcknowledgementAcrossTheWindow` (worker/ack_test.go). |
 | TestAuditRollbackRecreatesMovedCard | Retired with the local window rollback (`internal/window`), which only the local resume path used. A stale write can no longer resurrect a moved card through a rollback; controlled updates fail at a stale revision, as the next row covers. |
 | TestAuditGuardCheckDoesNotCoverLaterMove | The same-named case in board/coordinator_regression_test.go: guard remains advisory only; after a subsequent move and a new author record written, a controlled update at the old revision must fail and cannot resurrect the old path. |
 
@@ -39,6 +39,13 @@ Current review roles are PMQA and Security. Test and fixture names below that st
 - `TestCoordinatorCompletedFixSurvivesClosedBatchRestart`: after the fix completes, PMQA's incremental re-review passes, and the batch-close producer is really invoked, recovery from an old checkpoint while there is no wrap-up yet; repeated reconciliation adds no transactions. Create/send still refuses batch close; a missing author, report, close publication, or assignment is refused without moving the cursor. This case verifies the board structural contract; the Git facts use the existing structural fixtures, and it does not claim to have run a real review Agent or Git integration.
 - `TestCoordinatorAdvancesOnlyFromPersistedRoundAndEpoch`: consuming persisted finalization facts after a skipped old round completes; an execution epoch change requires real isolated original artifacts and is refused when they are missing.
 - `TestDispositionCLIClosesOnlyCompleteRolesAtActualHead`: after the batch closes with PMQA original artifacts, a later HEAD can still verify the same historical batch close, and cancellation does not pass.
+
+## Distributed recovery boundaries
+
+- `launch.TestLaunchAbandonmentRecovery` covers lost responses and a failed final local save. Recovery reuses the operation key and checks the original generation. `launch.TestLaunchReleaseRecovery` verifies that refreshing a refused release preserves subsequent user edits.
+- `remote.TestTaskLaunchStopProofScopesReceiptsByTaskWithoutLockingOtherTask` distinguishes tasks sharing an execution ID. `remote.TestGCRolledBackProbeRequiresExactUndeliveredRecord` checks the narrow exception for a retained session after rollback.
+- `worker.TestHandoverWaitsForDetachedStart`, `worker.TestHandoverDrainsBackgroundWorkUnderLock` and `worker.TestHandoverKeepsCompletedAckAcrossPause` cover the start fence, lock ownership and completed observations during a failed handover.
+- `launch.TestRemoteGroupRecoveryHTTPFailures` separates retryable responses from definitive refusals. `launch.TestRemoteDispatchProposalRecoversAfterOutputFailure` recovers an implicit dispatch ID. `remote.TestRequestReceiptRejectsConflictingFactsAfterSend` prevents conflicting service records from settling the local receipt.
 
 ## Dedicated Reruns for Original Artifacts and Migration
 

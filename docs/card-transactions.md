@@ -2,6 +2,8 @@
 
 This document defines Kander's card storage model, file-level transaction protocol, lock ordering hierarchy, and crash-recovery guarantees.
 
+The server stores each board in `<data>/projects/<ProjectDirName(project.name)>/board/`. Clients send edits to the bound service project. Paths below are relative to that project directory or its board as indicated.
+
 Task identity is anchored on `task_id`; file paths are merely the runtime lookup result. The `internal/board` package relocates paths under lock and never uses cached paths for blind asynchronous writes.
 
 ---
@@ -26,11 +28,15 @@ kander move <task-id> trash --result trashed --reason <reason> --decision <decis
 ### Invariants
 
 1. **Card Identity**: Cards are stored as directory cards containing `spec.md` and optional attachments.
-2. **Optimistic Locking (CAS)**: Mutations require an `--expect-revision`. Every successful write increments the task revision by 1.
+2. **Optimistic locking (CAS)** — `kander update` requires `--expect-revision`. For `kander move` the flag is optional and incompatible with `--owner`. Replaying a saved result leaves the revision unchanged.
 3. **State Source of Truth**: State is solely determined by the card's residence directory (`backlog/`, `todo/`, `working/`, `review/`, `done/`, `archived/`, `trash/`).
-4. **Contract Freeze**: After moving past `todo`, task size, groups, and core contracts cannot be modified without an explicit `--contract-decision-file` revision record. The one exception: a `working` or `review` card may toggle line-start markers of top-level `ACCEPTANCE_CRITERIA` items between `- [ ]` and `- [x]` without a decision record. The transition table of `kander move`, this freeze, and the member exclusion of a move into `archived` or `trash` are decided by the generated `cardlifecycle` kernel, and the execution ledger's transitions by the `executionledger` kernel ([Formal verification](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)).
+4. **Contract Freeze**: Once the card first enters `todo`, task size, groups, and core contracts cannot be modified without an explicit `--contract-decision-file` revision record. The one exception: a `working` or `review` card may toggle line-start markers of top-level `ACCEPTANCE_CRITERIA` items between `- [ ]` and `- [x]` without a decision record. The transition table of `kander move`, this freeze, and the member exclusion of a move into `archived` or `trash` are decided by the generated `cardlifecycle` kernel, and the execution ledger's transitions by the `executionledger` kernel ([Formal verification](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)).
 5. **Line Endings of the Body**: `kander update --document spec.md` replaces every CRLF with LF in the stored body and in the submission before it compares managed fields, managed sections, and the frozen contract. A difference in line endings alone is therefore never a change, and a real change is still refused. The accepted body is stored with the line ending of the card: CRLF when the stored body contains a CRLF, LF otherwise, so it never mixes the two. An LF submission to an LF card is stored byte for byte. Other documents and attachments keep their bytes.
 6. **Archived Is Final**: `archived` has no outgoing transition. `Transaction.Put`, `PutBytes`, and `Relocate` reject a card whose committed state is `archived` (`board.archived_final`), so update, moves, review publication and interpretation, dispositions, dispatch records, and WINDOW/SESSION write-back all fail before staging anything. The move into `archived/` still sees the previous state. Server startup and in-process recovery replay unfinished records. Offline maintenance handles legacy card migration. An unreplayable record remains for the service operator to inspect. The archive cleanup of [Review evidence](review-evidence.md#pruning-on-archive) is the one exception: it deletes review copies under archived cards outside any card transaction, under the exclusive board lock, and never rewrites a card document.
+
+When a card declares `DIFFICULTY`, `RISK` and `SCALE`, all three belong to the frozen contract. Once present, those lines cannot be removed. From `todo` onward a document update cannot lower a known assessment, even with a contract decision. Where difficulty and scale determine `SIZE`, Kander derives it during the update. Task lists show only explicit assessments. A legacy card can still use `SIZE` for routing.
+
+A document PUT records its result under the request’s idempotency key. Retrying a successful PUT replays its original revision. Retrying a recorded revision conflict returns that conflict even if the expected revision now matches. Read the card again and use a fresh key for a revised edit.
 
 ---
 
@@ -51,7 +57,7 @@ To prevent deadlocks across concurrent multi-task operations, locks must be acqu
 4. journal.lock        (Brief Exclusive lock: atomic pending->committed moves & cleanup)
 ```
 
-### Control Files Layout (`kanban/.kander/`)
+### Control Files Layout (`board/.kander/`)
 
 | Path | Purpose |
 |---|---|

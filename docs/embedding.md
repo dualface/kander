@@ -10,7 +10,7 @@ Board remarks from opening and registering projects, serving requests, and onlin
 
 Authenticate requests in the host and store the authenticated identity in their contexts. Wrap `service.Handler()` with that middleware and mount it at the root of the service URL space. For a prefixed mount, strip the prefix before invoking the Kander handler.
 
-`service.Close()` waits for operations holding a project lock before releasing the data-directory lock. New project requests and those still waiting for a project lock receive `not_ready`. Stop accepting requests and drain in-flight handlers before calling `Close` if you want to avoid those failures.
+`service.Close()` waits for operations holding a project lock before releasing the data-directory lock. New domain requests receive HTTP 503 (`not_ready`) at the readiness check, before authorization. A request that already passed authorization and is waiting for a project lock checks for shutdown again after it acquires the lock. It can still receive `not_ready`, even for a document PUT with a stored receipt. Hosts should use the error code rather than the message when deciding whether to retry. Stop accepting requests and drain in-flight handlers before calling `Close` if you want to avoid those failures.
 
 The host owns authentication, accounts, permissions, and audit policy. A handler without hooks trusts its network, the same as the standalone service.
 
@@ -107,7 +107,11 @@ Use `Project.ListWithOptions(ctx, api.TaskListOptions{...})` for filters,
 title search, and page continuations. The host should pin its client and
 server revisions together before using the new query options.
 
+Both list methods return `api.TaskSummary` rows. `Difficulty`, `Risk` and `Scale` expose explicit card values. Missing values are empty strings in Go and omitted in JSON. A legacy `SIZE` alone does not populate these fields. Use named fields when constructing summaries in host code.
+
 Use `Project.Document(ctx, taskID, path)` to read `spec.md`, `plan.md`, `report.md`, or an attachment at a path relative to the card directory. A missing document returns an `*api.Error` with the code `not_found`.
+
+For `Project.PutDocument`, reuse the original key and payload after a transport failure. The service replays the recorded result, including a revision conflict. After a conflict, reread the card, reconcile the change and send the new expected revision with a fresh key.
 
 Set `api.NewTask.Description` in `Project.NewTask` to create a request card.
 Use `Project.Document(ctx, taskID, "request.md")` to read the protected

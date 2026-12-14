@@ -1,17 +1,17 @@
 # GitHub issue result reconciliation
 
-The Issues overlay uses `s` for investigation on an unbound issue and for result
-reconciliation on an issue whose work set is ready. Bound issues whose work set is
-not ready offer `g` only; their rows show `k/n` when the set has several members, and
-`s` on a `done` or `archived` anchor only shows the incomplete-progress notice. All
-bound cards retain `g` and disable `i`/`I`. The result confirmation explains that
+In the Issues overlay, `s` starts investigation for an unbound issue, refinement
+for a backlog anchor, or result reconciliation for a ready work set. On a done
+or archived anchor with unfinished work, it displays progress instead.
+Bound issues offer `g` to jump to the card and disable `i`/`I`. Their rows show
+`k/n` for work sets with several members. The result confirmation explains that
 missing result comments may be added but closing requires separate explicit
 confirmation. Selection, binding and state are checked before launching. The
 background work uses the existing `pendingWork` and terminal backend paths.
 
 `kander issue result NUMBER --card TASK_ID [--repo HOST/OWNER/REPO]` starts the
 same session from the CLI; `--agent` and `--launcher` override defaults. The session
-uses the small execution tier, inherits the anchor card language, and owns no card. Its
+uses the `standard` execution tier, inherits the anchor card language, and owns no card. Its
 launch prompt selects the result protocol in the released issue rules. Evidence
 files are unique per session under the private `result-sessions` cache; the agent
 must refresh with `--action inspect`, not use startup evidence as a write grant.
@@ -44,8 +44,7 @@ quotation may come from any member's documents.
 
 The Issues overlay shows `k/n` for a bound issue with several members, and marks a
 ready set "reply pending" while no published or equivalent record covers its current
-evidence version. The hint reads the records without the writer lock and treats
-unreadable evidence or records as pending.
+evidence version. For a ready work set, the service checks the published evidence against the current evidence version. An unreadable result record fails the index request.
 
 ## Completion handoff
 
@@ -108,18 +107,17 @@ new consent, never a silently refreshed token. An already closed issue needs no 
 
 ## Durability and failure boundaries
 
-`board.EnsurePrivateDataDir` exposes feature-owned private storage without exposing
-board implementation details. Result records live under
-`kanban/.kander/issue-results/v1/<sha256 canonical source key>/state.json`, alongside
-a per-issue cross-process lock. They are durable recovery evidence, never cache
-entries. No pruning or user-facing reset command is provided. Back them up with
-the board; deleting them destroys uncertain-write protection. Rollback must retain
-them. Corrupt/foreign records fail closed instead of being rebuilt.
+The [service](distributed-issue-results.md) stores the result under
+`board/.kander/groups/00000000-service-group/issue-results/<sha256 canonical source key>.json`
+in the server project directory. When no central record exists it reads and validates
+the imported v1 history. Include this durable evidence in backups. Deleting it
+destroys protection against repeating an uncertain write.
 
-A context-bound exclusive lock spans observation, intent persistence, remote write
-and receipt persistence. The board's card locks are not held across network calls.
-Card state, source binding and current documents are rechecked after the remote read.
-The file layer provides private modes/ACLs, no-follow access and atomic replacement.
+Each save rechecks the result revision and work digest under the project lock.
+Concurrent clients sharing the same project must record their intent through
+this check before they contact GitHub. The service releases the lock between
+requests. The client keeps a private receipt to reconcile a lost save response.
+
 An uncertain intent with exact body, a random marker and numeric author ID is saved
 before POST. Recovery requires all three to match a complete fetched comment. A
 marker alone, especially from another author, is insufficient. If no match is found,
@@ -145,11 +143,11 @@ cannot provide it cannot publish through this workflow.
 
 GitHub's [comment creation endpoint](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment)
 has no documented idempotency key. The [issue update endpoint](https://docs.github.com/en/rest/issues/issues#update-an-issue)
-has no atomic read/decision/write transaction for this workflow. Local coordination
-allows one pending or accepted comment attempt per result per shared board;
-explicit no-effect rejections can be retried after inspection, while uncertain
+has no atomic read/decision/write transaction for this workflow. The service
+allows one pending or accepted comment attempt per result per shared project.
+Explicit no-effect rejections can be retried after inspection, while uncertain
 attempts remain blocked even if they might have failed before reaching GitHub.
-Independent machines/boards can race and duplicate. Remote changes between the final
+Separate projects tracking the same issue can still publish duplicates. Remote changes between the final
 check and POST/PATCH remain an API race, including reopening at that boundary.
 This is not global exactly-once delivery or an atomic conditional close. Agents must
 report those uncertainties honestly and never bypass the controlled commands.

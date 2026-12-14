@@ -6,6 +6,8 @@ Kander routes execution agents by card `DIFFICULTY` across four tiers (`routine`
 
 This page describes routing principles and one concrete example profile. Model capabilities and provider names change quickly, so the example is guidance rather than a Kander default.
 
+For example, a `standard` card with `SCALE: L` uses the standard executor and the large review settings. `RISK` can require card review without changing the execution tier. When both roles apply, `review_mode.<size>` can select a combined first round. Set `combined_review.<size>.agent` and optionally `model` and `effort` for that reviewer. Each role keeps its own evidence and follow-up reviews.
+
 ## Routing Principles
 
 ### Separate implementation from judgment
@@ -140,7 +142,7 @@ Do not make the example model names permanent protocol rules. Provider models, e
 
 The stable Kander concepts are:
 
-- route by task risk (`small` / `large`);
+- route execution by `DIFFICULTY` and review by `SIZE`;
 - keep implementation and PMQA independent when practical;
 - select Security separately;
 - bind model/effort to the selected agent and scale;

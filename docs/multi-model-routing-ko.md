@@ -6,6 +6,8 @@ Kander는 카드의 `DIFFICULTY`(`routine`, `standard`, `hard`, `frontier`)로 �
 
 여기서는 배정 원칙과 실제 사용한 설정을 소개합니다. 모델의 성능과 공급자 명칭은 자주 바뀝니다. 예시는 참고용이며 기본 설정은 사용 환경에서 확인하세요.
 
+예를 들어 난이도가 `standard`이고 `SCALE: L`인 카드에는 standard 실행 에이전트와 large 리뷰 설정을 적용합니다. `RISK`에 따라 카드 검토가 필요할 수 있지만 실행 등급은 바뀌지 않습니다. 두 역할이 모두 필요한 경우 `review_mode.<size>`에서 첫 리뷰를 통합할 수 있습니다. `combined_review.<size>.agent`로 담당자를 지정하고 필요하면 `model`과 `effort`를 설정합니다. 증거는 역할별로 저장하며 재검토도 따로 진행합니다.
+
 ## 배정 원칙
 
 ### 구현과 판단 분리
@@ -134,7 +136,7 @@ large card -> Claude Code (Opus) -> Cursor Grok-4.7 PMQA  -> Devin SWE-2-max Sec
 
 모델 이름, 추론 수준, 실행 환경의 동작은 리뷰 절차보다 빨리 바뀝니다. 예시의 이름은 설정으로 관리하며 다음 원칙을 따릅니다.
 
-- 작업 위험과 규모(`small` / `large`)를 고려합니다.
+- 실행 에이전트는 `DIFFICULTY`, 리뷰 담당자는 `SIZE`에 따라 선택합니다.
 - 가능하면 구현과 PMQA를 독립적으로 운영합니다.
 - Security는 별도로 선택합니다.
 - 담당 에이전트와 규모에 모델과 추론 수준을 맞춥니다.

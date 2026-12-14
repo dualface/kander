@@ -2,7 +2,7 @@
 
 `internal/board/model_test.go` runs the real board commands over private board copies and walks the abstract states they reach. A state with no way to `done/` inside the search bounds is a dead end. Every dead end must be on the allow list, and every entry on the list must still exist. A new transition that strands a card fails the test.
 
-The search is bounded. It does not prove that no dead end exists.
+The [board search](../internal/board/model_test.go) checks concrete executions up to the depths below. Its allow list applies only to the chosen operations, seeds and state keys. The separate [workflow progress proof](formal-verification-unified-progress.md) constructs continuations under stated assumptions. The [production refinement model](formal-verification-unified-refinement.md) covers service and client transitions beyond the board search, including lease changes and recovery.
 
 `TestModelCompositeStates` re-executes the test binary to run the search in a
 child process, selecting only that test and omitting `-test.testlogfile`.
@@ -41,7 +41,7 @@ On v2, the release gate `release-gate.yml` runs the default mode on every run, i
 
 ### Skipping the search
 
-The search only exercises the board commands and what they import, so a change outside the test dependencies of `./internal/board` cannot change its result. `scripts/model-test-scope.sh` decides whether the search runs. It runs in the `model-full` job of `platform-checks.yml` (on `main` and `develop`), which checks out the full history for it. The v2 release gate does not use it: the gate always runs the search. It writes `run=true` or `run=false` to the step output and one line with the reason to the log and the job summary.
+The search only exercises the board commands and what they import, so a change outside the test dependencies of `./internal/board` cannot change its result. `scripts/model-test-scope.sh` decides whether the search runs. It runs in the `model-full` job of [platform checks](../.github/workflows/platform-checks.yml) (pushes to `main` and `develop`, plus pull requests), which checks out the full history for it. The v2 release gate does not use it: the gate always runs the search. It writes `run=true` or `run=false` to the step output and one line with the reason to the log and the job summary.
 
 - A ref listed in `FULL_REFS` always runs the search: `platform-checks.yml` lists `main`, `develop` and `v2`. A push prints the files changed since its previous commit for reference only.
 - Elsewhere the script takes the files changed between a base and `HEAD`. The base is the `model_base` input of a dispatch (a full 40-digit commit ID; any other value runs the search), the base of the pull request, or else the merge base of `origin/v2` and `HEAD`.
@@ -61,7 +61,7 @@ Without a memory directory the search is much slower. When the default mode stil
 | `test (windows-latest)` | default | 61.5 to 83.7 |
 | `model-full` (Linux) | full | 12.8 to 27.6 |
 
-Windows takes 10 to 16 times as long as Linux in the same run, and one commit can vary widely: on commit 66c6b4b, Windows took 61.5 minutes in run 41399684333 and reached the earlier 90-minute limit in run 41399815626. Run 41363725793 also reached that limit. These times are why the `test` jobs of `platform-checks.yml` no longer run the default mode. On v2, `distributed-checks.yml` still runs it on macOS, and not on Windows. The full mode comes close to its 30-minute limit.
+Windows takes 10 to 16 times as long as Linux in the same run, and one commit can vary widely: on commit 66c6b4b, Windows took 61.5 minutes in run 41399684333 and reached the earlier 90-minute limit in run 41399815626. Run 41363725793 also reached that limit. These times are why the `test` jobs of `platform-checks.yml` no longer run the default mode. The current [v2 release gate](../.github/workflows/release-gate.yml) runs the search on Linux. The [daily distributed checks](../.github/workflows/distributed-checks.yml) omit it. The historical full-mode runs approached the 30-minute timeout.
 
 `tempBoard` refuses the symlinked default temp path of macOS, so a local run there needs `TMPDIR` to name a real directory. On Linux the search runs in `/dev/shm` when that mount has at least 1 GiB free, because board writes sync every file. The full mode peaks near 310 MiB there. The search keeps few copies on disk: it drops a copy as soon as its state is known and expands at most 64 states between merges.
 

@@ -49,6 +49,8 @@ Model configuration spans two separate layers:
 - **Agent definition layer (`agents/<name>.json`)**: `models.defaults` keeps the compact two-value keys (`large_model`, `small_model`, `large_effort`, `small_effort`, plus `review_model` and `review_effort`). At load time Kander maps `large_*` to the default values of `frontier` and `hard`, and `small_*` to `standard` and `routine`.
 - **User and project configuration layer (`config.json` and `.kander-config.json`)**: execution routing uses the four difficulty tiers (`routine`, `standard`, `hard`, `frontier`) under `kanban_agents.<tier>` and `models.kanban.<agent>.<tier>_model` / `<tier>_effort`. Legacy `large`/`small` keys are folded per file on load, missing tiers fall back to their adjacent tier (`routine` <- `standard`, `frontier` <- `hard`) and shared `model`, and every config write persists four-tier keys only. See [Multi-Model Routing](multi-model-routing.md) for the full routing, folding, and fallback rules.
 
+The Options panel preserves the order of `models.choices`. The [built-in Codex definition](../internal/config/agents/codex.json) offers `gpt-6.3-astra`, `gpt-6.2-sol` and `gpt-6.1-sol`, in that order. Execution and review still default to `gpt-6.2-sol`. The choice list does not rewrite saved model IDs.
+
 ### Executable Name and Process Name
 
 - `path`, `review.path`, `session.allocate.command[0]`, and `session.discovery.command[0]` accept a bare command on `PATH`, an absolute path, or `{def_dir}/<relative-path>` (forward slashes only, staying strictly inside the definition's directory, verified as a regular non-symlink file via `internal/fs`). `{def_dir}` is disallowed in embedded definitions.

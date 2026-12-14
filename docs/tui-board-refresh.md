@@ -1,12 +1,12 @@
 # TUI Board Refresh and Targeted Reads
 
-Board snapshots and single-card detail are coordinated reads owned by `internal/board`. The TUI must not parse card files itself.
+The v2 TUI opens a server session before starting Bubble Tea. [The remote adapter](../internal/tui/remote.go) loads the board through `Session.ListView` and individual cards through `Session.TaskView`. A failed board read can fall back to a stale private snapshot. The client reads no server card files.
 
-## Board APIs
+## Storage APIs and display fields
 
 - `BoardPayload` / `BoardPayloadContext` capture every committed card under shared locks and build list summaries. Invalid-entry check warnings stay suppressed; journal advisories return in `warnings`.
 - `TaskPayload` / `TaskPayloadContext` use `ScanTargets`: they still enforce path safety, duplicate IDs of the requested card, LANGUAGE/SIZE (including historical form), and pending-transaction rejection, but they do not open unrelated card bodies.
-- TUI display calls these APIs. Callers that need lock-wait cancellation pass a context; the context bounds lock acquisition, not every OS read.
+- The local storage harness calls these APIs. Callers that need lock-wait cancellation pass a context; the context bounds lock acquisition, not every OS read.
 
 The remote board reads explicit difficulty, risk and scale from list summaries
 or their cached copies. Detail reads them from the card header. Both display
@@ -31,7 +31,9 @@ Keyboard, mouse, and resize continue to flow through `Update` while a read is in
 
 ## Agent status observation
 
-The board marks each `working/` or `review/` card whose `WINDOW` names an `AgentIdentity` terminal (herdr, luvus) with the state of its executing agent. Summaries carry the raw `SESSION` and `WINDOW` values, so the TUI still parses no card file.
+For a remote execution the board uses the worker observation carried by the claim. A stale cached board suppresses local routing and marks any stored observation unknown. See [Claim and agent](board-snapshot.md#claim-and-agent) for the local identity and lease checks.
+
+For local observations, the board marks each `working/` or `review/` card whose `WINDOW` names an `AgentIdentity` terminal (herdr, luvus) with the state of its executing agent. Summaries carry the raw `SESSION` and `WINDOW` values, so the TUI still parses no card file.
 
 - One observation calls `liveness.ObserveAgentStatus` for every such card. It lists each backend that declares `agent_list` once, probes `PaneFacts` only for a pane missing from that list or a backend without it, and never runs a reverse lookup. A failed list marks only that backend's cards unknown.
 - The classification follows `kander check`: a gone pane, another agent or a different session is lost; an undecidable session or an unclassifiable status is unknown; a pane without a reported session shows its status. `working` shows working, `blocked` blocked, and `idle` or `done` (the agent finished its turn) waiting for input. An agent that does not report OSC 7501 on herdr-core, proved by its session marker, has the runtime state `unreported` and shows its own mark `◌` (no status reports) instead of the unknown mark `?`; it never counts as blocked.
@@ -43,7 +45,7 @@ The board marks each `working/` or `review/` card whose `WINDOW` names an `Agent
 
 `SummaryIndex` is a display cache owned by `internal/board`, isolated by a canonical board root (`Abs` + `Clean`, no symlink follow). It is not an authorization source: start, pick, archive, trash, and other writers still use `ReadSnapshot` / `Expect` / CAS.
 
-- The retained storage harness binds `GetBoard` / `GetBoardCtx` to `SummaryIndex.View`; normal client TUI sessions use the REST service instead. Detail still uses `TaskPayload`. Switching board roots closes the previous index; quit closes the current one.
+- The retained storage harness binds `GetBoard` / `GetBoardCtx` to `SummaryIndex.View`; its detail view uses `TaskPayload`. Switching board roots closes the previous index; quit closes the current one.
 - First load and a full `Invalidate()` rebuild run a coordinated scan (shared board lock, per-card locks, pending-journal rejection) and parse every committed card. Summaries and sort order match uncached `BoardPayload`.
 - A later incremental `View` compares fingerprints (state, path, file vs directory form, revision, size, mtime, volume, file index) and rereads a body only for new, dirty, or fingerprint-changed cards. Unchanged incremental rounds reuse the last sorted `Tasks` slice and do not parse. Deleted IDs are dropped; the map holds only live cards.
 - Strong verification starts at most every `max(60s, TUI refresh interval)`. `SetStrongEvery` follows live TUI `RefreshSecs` changes. That pass rereads bodies and checks SHA-256 so same-size/same-mtime edits surface. It does not claim zero body reads. If hashes match, the sorted result may still be reused.

@@ -10,11 +10,11 @@ kander list [--agent-status] [--assignee NAME] [--submitter NAME] [--group ID]
 ```
 
 - With the global `--json` the command prints one JSON object on stdout and exits 0. Without it the table output is unchanged.
-- `--agent-status` (only with the global `--json`) fills the agent objects. Without it the command runs no terminal probe at all.
+- `--agent-status` (only with the global `--json`) requests worker observations and eligible local probes. Without it the command runs no terminal probe at all.
 - A state argument limits the snapshot to the cards of that state. `--assignee`, `--submitter`, `--group`, and `--search` filter the service list. See [Task query index](distributed-server.md#task-query-index).
 - To paginate, pass `--limit` and continue with `--cursor` using the previous page's `next_cursor`. Text output prints this token on stderr when another page exists. The event `cursor` (without the `next_` prefix) is not a page token.
 - `--agent-status` without `--json`, an unknown state, or an unknown option is a usage error (exit 2); with `--json` it is the error object with the code `usage`.
-- Board read failures exit 1 with the same messages as the table form, as the error object with `--json`. Journal and invalid-entry advisories go to stderr as before; with `--json` they are the `notices` field of the object, never another field.
+- Board read failures exit 1 with the same messages as the table form, as the error object with `--json`. Command notices appear in the optional `notices` array. An untrusted index returns `index_rebuilding` without a task list.
 
 ## Schema version 1
 
@@ -25,14 +25,15 @@ kander list [--agent-status] [--assignee NAME] [--submitter NAME] [--group ID]
 | `schema_version` | integer | `1`                                                |
 | `change_token`   | string  | 64 lowercase hex digits, see "Change token"        |
 | `generated_at`   | string  | RFC 3339 time in UTC, for example `2026-11-03T08:23:20Z` |
-| `root`           | string  | absolute path of the board directory               |
+| `root`           | string  | service location `kander-server:<project-name>/`               |
+| `project_id`     | string  | project identifier assigned by the service |
 | `cursor`         | string  | position of the server event stream                |
 | `next_cursor`    | string  | continuation token, omitted on the last page or without pagination |
 | `tasks`          | array   | one object per listed card                         |
 
 ### Task
 
-Every key is always present. A string field without a value is `""`.
+The optional `claim` field is omitted when there is no claim. The remaining keys are present even when the value is empty. The CLI keeps the schema-1 `size` field. The REST summary also carries explicit `difficulty`, `risk` and `scale` for the [TUI](tui-board-refresh.md).
 
 | Key           | Type           | Value                                                  |
 | ------------- | -------------- | ------------------------------------------------------ |
@@ -55,31 +56,35 @@ Every key is always present. A string field without a value is `""`.
 | `finished_at` | string         | the `FINISHED_AT` field                                |
 | `result`      | string         | the `RESULT` field                                     |
 | `revision`    | integer        | the committed revision, equal to `kander show --json`  |
-| `agent`       | object or null | see "Agent"                                            |
+| `claim`       | object         | optional service claim described below |
+| `agent`       | object or null | see [Claim and agent](#claim-and-agent)                                            |
 
-Tasks are ordered by state in board order, then by sort time descending, then by task ID descending. The sort time is `STARTED_AT` for `working` and `review`, `FINISHED_AT` (or the `spec.md` modification time when it is empty) for `done`, and `CREATED_AT` for every other state; a missing value is `-` and sorts after every time. This order is not the table order: the table sorts `backlog`, `todo`, `archived`, and `trash` cards by task ID only.
+Tasks are ordered by state in board order, then by sort time descending, then by task ID descending. The sort time is `STARTED_AT` for `working` and `review`, `FINISHED_AT` (or the `spec.md` modification time when it is empty) for `done`, and `CREATED_AT` for every other state; a missing value is `-` and sorts after every time. The JSON and text views preserve the same service order.
 
-### Agent
+### Claim and agent
 
-`agent` is `null` on every card unless `--agent-status` is given. With it, every card in `working` or `review` with a non-empty `window` gets an object; every other card keeps `null`.
+The [claim](../api/api.go) identifies the holder by `client_id`, `execution_id`, `owner` and `generation`. It carries `status` (`active`, `lapsed`, `lost` or `released`), `renewed_at`, `expires_at` and optionally `observation` and `branch_snapshot`. A lapsed holder can still renew until a takeover.
+
+The client exposes `session`, `window` and `launcher` only when both the window and session match its saved local execution for this generation. Otherwise all three are empty.
+
+- Without `--agent-status`, `agent` is normally `null`. A lost or lapsed claim still gets a status based on the service observation, or `unknown` if evidence is missing.
+- With the flag, the client also displays available worker observations. For an active or lapsed claim with matching local routing, a local terminal probe takes precedence. A foreign window is never probed.
+- An explicit worker observation of `stopped` survives lease expiry. An `alive` observation requires a standing claim and an age between zero and one lease lifetime, measured on the server clock. Lease loss alone leaves the process state unknown.
 
 | Key             | Type    | Value                                                      |
 | --------------- | ------- | ---------------------------------------------------------- |
 | `status`        | string  | `alive`, `stopped`, `drifted`, `unknown`, `alive-orphaned`, `identity-mismatch`, `unprobeable` |
-| `runtime_state` | string  | `idle`, `working`, `blocked`, `done`, `unreported`, `unknown` |
+| `runtime_state` | string  | `idle`, `working`, `blocked`, `done`, `unreported`, `stopped`, `unknown` |
 | `reason`        | string  | the localized classification detail                        |
-| `observed_at`   | string  | RFC 3339 time in UTC of the observation                    |
+| `observed_at`   | string  | RFC 3339 timestamp, adjusted to the client clock for worker reports                    |
 | `valid`         | boolean | `false` when `status` is `unknown`                         |
 
-The value sets are the status constants of `internal/liveness` and the agent states a terminal reports. The observation is `liveness.ObserveAgentStatus`, the batch observation behind the TUI agent status marks: one agent list per terminal backend, a pane facts probe as the fallback, and no session reverse lookup (unlike `kander check`). A card on a process-pane terminal (`dsh`, `tmux`, `tmux-session`: the pane reports its foreground command and session marker, not the agent) is probed with pane facts and classified by the `kander check` rules for such panes, with `runtime_state` `unknown`; the TUI marks still cover only terminals that report agent identity. A card whose launcher has no probeable pane, such as `foreground` or `console`, gets `status` `unknown`. A consumer that needs to act on a lost agent tests for `stopped`.
+For a local terminal the observer is `liveness.ObserveAgentStatus`, the batch observation behind the TUI agent status marks: one agent list per terminal backend, a pane facts probe as the fallback, and no session reverse lookup (unlike `kander check`). A card on a process-pane terminal (`dsh`, `tmux`, `tmux-session`: the pane reports its foreground command and session marker, not the agent) is probed with pane facts and classified by the `kander check` rules for such panes, with `runtime_state` `unknown`; the TUI marks still cover only terminals that report agent identity. A card whose launcher has no probeable pane, such as `foreground` or `console`, gets `status` `unknown`. A consumer that needs to act on a lost agent tests for `stopped`.
 
 ## Change token
 
-`change_token` is the SHA-256 of the snapshot content, excluding `generated_at` and every `observed_at`, together with the SHA-256 of the full `spec.md` of every listed card.
+[The client](../internal/remote/list_view.go) hashes the ordered task rows of this page with SHA-256. It clears the agent and claim observation timestamps and the lease renewal and expiry timestamps before hashing. A renewal that changes only these times leaves the token unchanged.
 
-- Adding, removing, or moving a card, a `kander update` or `kander assign`, and a body or header edit change it, also when an edit bypasses the revision.
-- A change of any agent field other than `observed_at` changes it.
-- Two snapshots of an unchanged board, with unchanged agent observations, have the same token.
-- With filters or pagination the token covers only the returned cards.
+A revision, claim status, observation reason or other included field can change the token. Card contents enter through the projected fields and revision. The client never reads or hashes the full card body for this token. Top-level fields, including both cursors, are outside the digest.
 
-A consumer polls the command and redraws only when the token differs from the last one it saw. The token is opaque: compare it for equality only.
+Compare tokens for equality within the same query and page. Use `next_cursor` for pagination and `cursor` for event subscriptions, even when the token stays the same.

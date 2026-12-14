@@ -2,6 +2,8 @@
 
 `kander subscribe <task-group> <task-id>... [--watch <task-id|task-group-id>]...` outputs versioned JSON Lines. Member IDs are fixed, `--watch`'s original group references are preserved, and each observation re-expands them. Cards outside any task group are monitored with `kander subscribe --watch <task-id|task-group-id> [--watch <task-id|task-group-id>]...` alone: such a subscription has no members and its events carry an empty `group_id`. Subscription only reports facts; it does not perform dependency release, business confirmation, automatic recovery, or kanban repair.
 
+The v2 client reads a [service snapshot](../internal/liveness/remote_subscription.go) of the selected tasks and groups, including claims, coordinators, blocked members and the event cursor. It polls the event stream from that cursor, then follows each page’s cursor. Using the cursor of a later snapshot could skip a start-order change, because snapshots omit start orders. A reset triggers a fresh read and a `snapshot-reset` event.
+
 ## Events and revision
 
 All lines keep `event`, `group_id`, and `tasks`; state changes keep `changed` with `task_id/from/to`. The new fields are as follows:
@@ -74,7 +76,9 @@ The deadline covers lock contention and the cancellation checks between the read
 
 ## Bounded Probing and Output Lifecycle
 
-Scanning, probing, and output each hold their own runtime resources. Scanning does not wait for the external Agent CLI; the first liveness collection batch starts after the initial snapshot is enqueued, and subsequent heartbeats or dispatch confirmation deadlines start the next batch once the previous one has ended. Each invocation reuses `ClassifyTasksContext`'s default total budget of 10 seconds and concurrency of 4. A subscription holds at most one in-flight collection batch, one completed-result slot, and one cache, and does not pile up more probe batches because of refresh or heartbeat backlog.
+For service snapshots the client reads worker observations from the claims, using the [server clock and lease lifetime](board-snapshot.md#claim-and-agent). These reports have `channel: "server"`. A lost lease alone leaves agent presence unknown. The subscriber never needs to open a remote terminal.
+
+The local storage harness uses a separate probe batch. Scanning does not wait for the external Agent CLI; the first liveness collection batch starts after the initial snapshot is enqueued, and subsequent heartbeats or dispatch confirmation deadlines start the next batch once the previous one has ended. Each invocation reuses `ClassifyTasksContext`'s default total budget of 10 seconds and concurrency of 4. A subscription holds at most one in-flight collection batch, one completed-result slot, and one cache, and does not pile up more probe batches because of refresh or heartbeat backlog.
 
 Heartbeats carry over `agent/status/channel/detail` and add the following fields:
 

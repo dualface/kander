@@ -18,7 +18,7 @@ The approach follows the QuickTUI server Store package: an MSIX bundle for x64 a
 - The execution alias `kander.exe` lives in `%LOCALAPPDATA%\Microsoft\WindowsApps\`, which Windows keeps on PATH. The package directory `C:\Program Files\WindowsApps\<full name>` is read-only and changes with every version.
 - A Start menu launch opens the terminal kanban, like a bare `kander`.
 - File and registry write virtualization is disabled (`desktop6:FileSystemWriteVirtualization` and `desktop6:RegistryWriteVirtualization` set to `disabled`, plus the `unvirtualizedResources` restricted capability). kander writes task files under `%TEMP%`, which is below `%LOCALAPPDATA%`, and hands them to agents that run outside the package (Claude, Codex, and others). With virtualization on, MSIX redirects AppData writes of a packaged process to a package-private location, so those agents might not find the files. Windows 10 2004 (19041) is the first release with these switches, which sets the minimum version. The Store asks for a justification of `unvirtualizedResources` at submission.
-- Configuration, rules, and the board live below the user profile (`~/.config/kander`, `~/.agents/kander`, the project's `kanban/`), not in AppData, so they are shared with any non-Store install.
+- Store and non-Store installs share the user's configuration and rules (`~/.config/kander` and `~/.agents/kander`). The [server](distributed-server.md) owns the project's `board/` directory, which may be on another host.
 
 ## Store Install Behavior
 

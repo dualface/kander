@@ -2,6 +2,8 @@
 
 本文書では、Kander のカードストレージモデル、ファイルレベルのトランザクションプロトコル、ロック順序階層、およびクラッシュリカバリの保証について定義します。
 
+サーバーは `<data>/projects/<ProjectDirName(project.name)>/board/` にボードを保存します。クライアントは変更を接続先のプロジェクトに送ります。以下のパスは、そのプロジェクトまたはボードのディレクトリを基準にしています。
+
 タスクの唯一の識別子は `task_id` です。ファイルパスは実行時の検索結果に過ぎません。`internal/board` はロックを保持した状態でパスを再解決し、非同期処理の完了後にキャッシュされた古いパスへ無条件に書き込むことは決してありません。
 
 ---
@@ -26,10 +28,15 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 ### 重要な不変条件
 
 1. **ディレクトリカード構造**：すべてのカードはディレクトリ形式で保存され、内部に `spec.md` と任意の添付ファイルを持ちます。
-2. **楽観的排他制御（CAS）**：変更には `--expect-revision` が必須です。書き込みが成功するごとに版数が 1 ずつインクリメントされます。
+2. **楽観的排他制御（CAS）**　`kander update` では `--expect-revision` が必須です。`kander move` では任意で、`--owner` と併用できません。保存済みの結果を再送しても版数は変わりません。
 3. **状態の唯一の事実源**：タスクの状態は、それが存在する物理ディレクトリ（`backlog/`, `todo/`, `working/`, `review/`, `done/`, `archived/`, `trash/`）のみによって決定されます。
-4. **契約の凍結**：`todo` を超えて移動した後は、タスクサイズ、グループ所属、コア契約の変更が禁止されます。変更には `--contract-decision-file` による決定記録が必須です。唯一の例外として、`working` または `review` のカードは `ACCEPTANCE_CRITERIA` のトップレベル項目の行頭マーカーを `- [ ]` と `- [x]` の間で切り替えられ、決定記録は不要です。`kander move` の遷移表、この凍結、`archived` または `trash` への移動時のメンバー除外は生成された `cardlifecycle` 決定カーネルが判定し、実行台帳の遷移は `executionledger` 決定カーネルが判定します（[形式検証](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
-5. **archived は最終状態**：`archived` からの遷移はありません。`Transaction.Put`、`PutBytes`、`Relocate` はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、ディスパッチ記録、WINDOW/SESSION の書き戻しはすべて何もステージングする前に失敗します。`archived/` への移動自体は移動前の状態を参照します。サーバーは起動時または稼働中の復旧で未完了のレコードを再適用します。旧形式カードの移行にはオフライン保守を使います。再適用できないレコードはサービス運用者が確認できるように残します。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップで、排他ボードロックの下、カードのトランザクションの外で archived カード配下のレビューコピーを削除し、カード文書は書き換えません。
+4. **契約の凍結**：カードが初めて `todo` に入った時点から、タスクサイズ、グループ所属、コア契約の変更が禁止されます。変更には `--contract-decision-file` による決定記録が必須です。唯一の例外として、`working` または `review` のカードは `ACCEPTANCE_CRITERIA` のトップレベル項目の行頭マーカーを `- [ ]` と `- [x]` の間で切り替えられ、決定記録は不要です。`kander move` の遷移表、この凍結、`archived` または `trash` への移動時のメンバー除外は生成された `cardlifecycle` 決定カーネルが判定し、実行台帳の遷移は `executionledger` 決定カーネルが判定します（[形式検証](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
+5. **本文の改行**：`kander update --document spec.md` は保存済み本文と入力の CRLF を LF に揃えてから、管理対象のフィールドとセクション、凍結された契約を比較します。改行だけの違いは変更とみなしません。元の本文に CRLF があれば CRLF で、それ以外は LF で保存します。他の文書と添付ファイルのバイト列は維持します。
+6. **archived は最終状態**：`archived` からの遷移はありません。`Transaction.Put`、`PutBytes`、`Relocate` はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、ディスパッチ記録、WINDOW/SESSION の書き戻しはすべて何もステージングする前に失敗します。`archived/` への移動自体は移動前の状態を参照します。サーバーは起動時または稼働中の復旧で未完了のレコードを再適用します。旧形式カードの移行にはオフライン保守を使います。再適用できないレコードはサービス運用者が確認できるように残します。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップで、排他ボードロックの下、カードのトランザクションの外で archived カード配下のレビューコピーを削除し、カード文書は書き換えません。
+
+カードに明記された `DIFFICULTY`、`RISK`、`SCALE` はすべて凍結対象です。これらの行は一度書くと削除できません。`todo` 以降は契約変更の決定があっても、文書の更新で確定済みの評価を下げることはできません。難易度と規模から `SIZE` が決まる場合、更新時に自動で算出します。タスク一覧には明記された評価だけを表示します。従来のカードは引き続き `SIZE` で振り分けられます。
+
+文書の PUT はリクエストの冪等キーごとに結果を記録します。成功したリクエストの再試行は元のリビジョンを返します。記録済みの競合は、後で期待リビジョンが一致しても再現されます。カードを読み直し、編集内容を新しいキーで送信してください。
 
 ---
 
@@ -50,7 +57,7 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 4. journal.lock        (ジャーナルロック：極短時間の排他、pending->committed の移動とクリーンアップ)
 ```
 
-### 制御ファイルレイアウト（`kanban/.kander/`）
+### 制御ファイルレイアウト（`board/.kander/`）
 
 | パス | 用途 |
 |---|---|

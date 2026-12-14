@@ -6,6 +6,8 @@ Kander 按卡片的 `DIFFICULTY` 将执行 Agent 分为四档（`routine`、`sta
 
 本页介绍路由原则和一份具体的配置示例. 模型能力和厂商名称变化很快, 示例只是参考, 不是 Kander 的默认值.
 
+例如，难度为 `standard`、`SCALE: L` 的卡片使用 standard 执行档和 large 审核配置。`RISK` 可以触发审卡，不影响执行档位。两个审核角色都适用时，可用 `review_mode.<size>` 选择首轮合并审核，用 `combined_review.<size>.agent` 指定审核员，还可配置 `model` 和 `effort`。两个角色分别保存证据，后续独立复审。
+
 ## 路由原则
 
 ### 实现与评判分开
@@ -140,7 +142,7 @@ Kander 目前没有仲裁环节: 标为 `unverifiable` 的必须处理项交给�
 
 Kander 中稳定的概念是:
 
-- 按任务风险路由 (`small` / `large`);
+- 按 `DIFFICULTY` 选择执行档位，按 `SIZE` 选择审核配置;
 - 条件允许时, 让实现与 PMQA 保持独立;
 - 单独选择 Security;
 - 把模型与推理档位绑定到所选的 Agent 和规模;

@@ -103,10 +103,10 @@ Earlier releases could install Kander into a Git main worktree (`.kander/bin/`, 
 
 How a reference to the Kander entry is written, detected, cleaned, and removed is decided by two provider kinds in `internal/install`, so `kander init`, the doctor check, the start check, the shared legacy cleanup, and uninstall share one implementation and none of them branches on a style name or a file extension:
 
-- A reference style provider (`markdown-reference`, `claude-import`) is selected by the `rules_integration` value of the agent's embedded definition. It produces the reference block, says whether a file references the entry, recognizes a whole-line load command (the cleaner and uninstall ask every style for every file), says whether `kander init` writes its files first, and says whether a project rules file that is a symlink not pointing at the entry may still be read as a file.
+- A reference style provider (`markdown-reference`, `claude-import`) is selected by the `rules.integration` field of the agent definition. It produces the reference block, says whether a file references the entry, recognizes a whole-line load command (the cleaner and uninstall ask every style for every file), says whether `kander init` writes its files first, and says whether a project rules file that is a symlink not pointing at the entry may still be read as a file.
 - A file format provider (`markdown`, `mdc-rule`) is selected by the extension of the target file, in one registry. It checks and completes the existing text before a write (the `alwaysApply` frontmatter of a `.mdc` rule), says whether the file refuses symlinks, and says whether what is left after the load commands is only what Kander wrote, so the cleanup deletes the file.
 
-Providers decide what is written, not whether or where. `kander init` goes through the shared-file check, the escape check, and the `internal/fs` atomic write anchored at the main worktree. The shared legacy cleanup and uninstall cover the global rules file of every built-in agent, keep a symlinked `.mdc` rule and report it, remove a symlink to the rules entry as a link, and use the `internal/fs` atomic write and no-follow removal. So the boundaries of this document do not depend on the provider. Output equivalence is pinned by golden transcripts in `internal/install/testdata/`, which also run the real uninstall. Adding a provider is described in [Custom execution agents](agent-definitions.md#rules-integration-providers).
+Providers decide what is written, not whether or where. `kander init` goes through the shared-file check, the escape check, and the `internal/fs` atomic write anchored at the main worktree. The shared legacy cleanup and uninstall cover the global rules file of every built-in agent, keep a symlinked `.mdc` rule and report it, remove a symlink to the rules entry as a link, and use the `internal/fs` atomic write and no-follow removal. So the boundaries of this document do not depend on the provider. Output equivalence is pinned by golden transcripts in `internal/install/testdata/`, which also run the real uninstall. See the [agent definition fields](agent-definitions.md#top-level-fields) for project rules targets and integration styles.
 
 ### Leader Documentation and Legacy Skill Cleanup
 
@@ -153,6 +153,8 @@ The client home (`~/.local/share/kander/client/`, or `KANDER_CLIENT_HOME`) holds
 
 Both are written atomically through `internal/fs` with symlinks and reparse points refused. On POSIX the replacement is 0600 before the rename, whatever mode the earlier file had; on Windows it gets the protected DACL of the current user at creation. Reads refuse symlinks and do not check the mode, which every write sets; doctor warns when the snapshot file is wider than 0600 on POSIX.
 
+Task credentials and retained execution records serve different purposes. Removing a task credential first checks the execution ID and generation under lock. It leaves a release marker before deleting the secret, so a late renewal cannot recreate it or clear a newer execution's pointer. The private `retained-executions` record keeps session and workspace facts without the token. Offline `kander host forget` preserves an existing retained record. See [worktree reclamation](distributed-integration.md#recovery-and-completion) for the checks before cleanup.
+
 ## Configuration, Board, and Git Exclude
 
 - The configuration does not check, migrate, or tighten permissions: POSIX keeps the existing mode, new objects follow the umask; on Windows, new config files and directories inherit the parent ACL.
@@ -163,6 +165,10 @@ Both are written atomically through `internal/fs` with symlinks and reparse poin
 ## Distributed executable
 
 v2 installs and updates only `kander`, which also provides `kander server`. No companion binary is probed or copied. Existing no-follow source/destination checks, atomic replacement and Windows busy-file handling apply to this one executable. `kander uninstall` deletes this one executable, or leaves it to Homebrew, WinGet, or the Store. Store installations use Store replacement.
+
+When the worker detects a replacement executable, it pauses new start orders. An already running detached start finishes under `worker.lock` while renewals continue. The worker retries handover on a later tick. It probes the replacement before stopping renewals, finishes outstanding lost-lease stops, then waits for host heartbeats, policy refresh, acknowledgement observers, reclamation, environment refresh and log maintenance to stop before releasing the lock.
+
+On Linux and macOS a managed worker exits so the service manager can restart it. A worker that launches its own replacement waits for another worker to hold the lock. If startup fails, the old worker resumes background work only after reacquiring the lock. If another worker already holds it, the old worker exits. See [acknowledgement probes](probe-deadlines.md#worker-acknowledgement-probes) for pending observations during this pause.
 
 `kander server start` detaches a resident process and appends logs to its private data directory.
 

@@ -2,6 +2,8 @@
 
 本文档定义 Kander 的任务卡存储模型、文件级事务协议、锁排序层级以及崩溃恢复保证。
 
+看板位于服务端的 `<data>/projects/<ProjectDirName(project.name)>/board/`。客户端将修改提交给已绑定的服务端项目。下文的路径以该项目目录或其看板目录为基准。
+
 任务的唯一身份标识为 `task_id`；文件路径仅为运行时寻址结果。`internal/board` 始终在持锁状态下重定位路径，绝不在异步操作后使用过期的缓存路径进行写入。
 
 ---
@@ -26,10 +28,15 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 ### 核心约束
 
 1. **目录卡片结构**：所有卡片均以目录形式存在，内含 `spec.md` 及可选附件。
-2. **乐观并发控制（CAS）**：修改卡片必须传入 `--expect-revision`。每次成功写入将版本号严格自增 1。
+2. **乐观并发控制（CAS）**　`kander update` 必须提供 `--expect-revision`。`kander move` 可选用该参数，但不能与 `--owner` 同用。重放已保存的结果不会再次增加版本号。
 3. **状态唯一事实源**：任务状态完全且仅由其所在的物理目录决定（`backlog/`、`todo/`、`working/`、`review/`、`done/`、`archived/`、`trash/`）。
-4. **合约冻结机制**：卡片移出 `todo` 之后，任务规模（SIZE）、任务组归属及核心契约被严格冻结，如需修改必须通过 `--contract-decision-file` 记录显式决策。唯一例外：`working` 或 `review` 中的卡片可以把 `ACCEPTANCE_CRITERIA` 顶层条目行首的 `- [ ]` 与 `- [x]` 互相切换，不需要决策记录。`kander move` 的迁移表、这一冻结规则以及迁入 `archived` 或 `trash` 时的成员排除由生成的 `cardlifecycle` 决策核判定，执行账本的转换由 `executionledger` 决策核判定（[形式化验证](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
-5. **archived 是最终态**：`archived` 没有任何出边。`Transaction.Put`、`PutBytes` 和 `Relocate` 会拒绝已提交状态为 `archived` 的卡片（`board.archived_final`），因此 update、迁移、审核发布与 interpret、disposition、派发记录以及 WINDOW/SESSION 回写都会在暂存任何内容之前失败。迁入 `archived/` 的那次 move 看到的仍是原状态。服务端在启动时或运行中恢复未完成的记录。旧版卡片迁移由离线维护处理。无法重放的记录保留给服务操作员检查。唯一的例外是 [审核证据](review-evidence.md#pruning-on-archive) 中的 archive 清理：它在排他看板锁下、在卡片事务之外删除 archived 卡片下的审核副本，从不改写卡片文档。
+4. **合约冻结机制**：卡片首次进入 `todo` 时，任务规模（SIZE）、任务组归属及核心契约被严格冻结，如需修改必须通过 `--contract-decision-file` 记录显式决策。唯一例外：`working` 或 `review` 中的卡片可以把 `ACCEPTANCE_CRITERIA` 顶层条目行首的 `- [ ]` 与 `- [x]` 互相切换，不需要决策记录。`kander move` 的迁移表、这一冻结规则以及迁入 `archived` 或 `trash` 时的成员排除由生成的 `cardlifecycle` 决策核判定，执行账本的转换由 `executionledger` 决策核判定（[形式化验证](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
+5. **正文换行符**：`kander update --document spec.md` 会先将已存正文与提交内容中的 CRLF 统一为 LF，再比较受管字段、受管章节和冻结的契约。单纯的换行符差异不算修改。原文含有 CRLF 时统一以 CRLF 写入，否则使用 LF。其他文档和附件保留原始字节。
+6. **archived 是最终态**：`archived` 没有任何出边。`Transaction.Put`、`PutBytes` 和 `Relocate` 会拒绝已提交状态为 `archived` 的卡片（`board.archived_final`），因此 update、迁移、审核发布与 interpret、disposition、派发记录以及 WINDOW/SESSION 回写都会在暂存任何内容之前失败。迁入 `archived/` 的那次 move 看到的仍是原状态。服务端在启动时或运行中恢复未完成的记录。旧版卡片迁移由离线维护处理。无法重放的记录保留给服务操作员检查。唯一的例外是 [审核证据](review-evidence.md#pruning-on-archive) 中的 archive 清理：它在排他看板锁下、在卡片事务之外删除 archived 卡片下的审核副本，从不改写卡片文档。
+
+卡片显式填写的 `DIFFICULTY`、`RISK` 和 `SCALE` 都属于冻结契约。一旦存在就不能删除这三行。从 `todo` 起，即使提供契约变更决策，文档更新也不能降低已有的明确评估。当难度和规模足以确定 `SIZE` 时，Kander 会在更新时自动推导。任务列表仅显示显式填写的评估。旧卡仍可按 `SIZE` 路由。
+
+文档 PUT 按请求的幂等键记录结果。重试成功的请求会返回原来的修订号。已记录的修订冲突即使在预期修订号与当前值相符后仍会重放。请重新读取卡片，修改后使用新键提交。
 
 ---
 
@@ -50,7 +57,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 4. journal.lock        (日志锁：极短时间独占，保护 pending->committed 重命名与清理)
 ```
 
-### 控制文件布局（`kanban/.kander/`）
+### 控制文件布局（`board/.kander/`）
 
 | 路径 | 用途 |
 |---|---|

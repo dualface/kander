@@ -1,45 +1,25 @@
 # タスク永続ディスパッチプロトコル
 
-永続ディスパッチ（Durable Dispatch）プロトコルは、非同期 Agent 協調において、最大 1 回の確実な配信保証、決定論的な受領追跡、および監査可能な完了レシートを提供します。
-
-ディスパッチのアイデンティティは `dispatch_id` によって一意に決定され、端末のエコーやカラムの変更から曖昧に推測されることはありません。
+提案、準備済みのディスパッチ、実行者の受諾はそれぞれ別に記録されます。提案はリクエスト ID、作業ラウンドはタスク ID とディスパッチ ID で追跡します。
 
 ---
 
 ## 1. ディスパッチライフサイクルとステートマシン
 
+v2 では、`notify` でディスパッチを送信するか、タスクを保持していないクライアントが `dispatch prepare` を実行すると、現在の世代とカードのリビジョンに紐づく協調リクエストが作成されます。`kander request show <task-id> <request-id>` で提案を確認します。ワーカーによる予約、端末のエコー、リクエストファイルの読み取り確認だけではカードを変更できません。
+
 ```text
-[kander notify / dispatch prepare]
-               |
-               v
-         +-----------+
-         |  prepared | (意図がディスクへ永続保存)
-         +-----------+
-               |
-               v
-     +------------------+
-     | delivery-unknown | (端末への送信を試行)
-     +------------------+
-               |
-      (kander move working --dispatch-id --execution-epoch)
-               |
-               v
-         +-----------+
-         |  accepted | (実行者が受領確認；120秒の受領期限内)
-         +-----------+
-               |
-      (kander move review / done --delivery-commit)
-               |
-               v
-         +-----------+
-         | completed | (完了レシートがカード状態・版数と共にコミット)
-         +-----------+
+notify --kind fix|sync|wrap-up   /   dispatch prepare (非保持者)
+    -> request (open)
+    -> dispatch prepare (保持者)
+    -> request (accepted) + dispatch (prepared)
+    -> move <task-id> working --dispatch-id <id> --execution-epoch <epoch>
+    -> dispatch (accepted)
+    -> move <task-id> review|done --delivery-commit <sha> ...
+    -> dispatch (completed)
 ```
 
-1. **`prepared`**：意図が `dispatches/<id>/intent.json` に永続化された状態。
-2. **`delivery-unknown`**：端末に送信された状態。クラッシュ等が発生しても指示ファイルは安全に維持されます。
-3. **`accepted`**：実行側 Agent が明示的に `kander move <id> working --dispatch-id <id> --execution-epoch <epoch>` を実行した**時にのみ**生成されます。
-4. **`completed`**：作業が完了し、`review` または `done` へ遷移した際に不可逆なレシートが確定します。
+保持者は直接ディスパッチを準備できます。提案が存在する場合、保持者は提案と同一の内容を提出し、サーバーが世代、カードのリビジョン、受付期間を確認します。準備が成功すると、意図が `dispatches/<id>/intent.json` に保存され、実行 epoch が割り当てられます。配信試行の記録後に状態が `delivery-unknown` となる場合があります。再試行の前に `kander dispatch show <task-id> <id>` で確認してください。リクエストが `accepted` でも、ディスパッチはまだ `prepared` の場合があります。ディスパッチ ID と実行 epoch を指定した `working` への移動で初めて作業の受諾が記録されます。`move done` でタスクの保持を解除すると、サーバーは同じトランザクションでその世代の対応する提案も `done` にします。
 
 ---
 
@@ -74,6 +54,10 @@ kander dispatch show <task-id> <id>
 | `fix` | `working` $\to$ `review` | バッチ ID、指摘 ID、既存の作成者処置記録。 |
 | `sync` | `working` $\to$ `review` | ブランチのリベースや同期用。レビュー指摘のバインドは不可。 |
 | `wrap-up` | `working` $\to$ `done` | レビュー完了コミット、Git 統合コミット、メインライン参照。 |
+
+タスクを保持していないクライアントは、`dispatch prepare` の提案を送信前にローカルに保存します。コマンドが中断した場合は、同じクライアントで元の意図ファイルを使って再試行します。サーバーが提案を受け取った後に出力が失敗しても、ディスパッチ ID を省略した場合はローカルの受領記録から生成済みの ID を復元できます。別のラウンドを始めるには新しい ID を指定します。サーバーが明確に拒否して提案が作成されなかった場合、同じクライアントで同一 ID のまま証拠を修正できます。修正したリクエストには別の操作キーを使います。
+
+結果が確定するまでは元のファイルを変更しないでください。明示した ID の提案が保留中の場合、同じ ID で異なる入力を指定すると拒否されます。受領記録の復元時には、送信者、タスク、世代、リビジョン、種別、メッセージ、受付期間、ディスパッチ内容を保存済みのリクエストと照合します。同じリクエストの情報に矛盾があれば、受領記録は保留のままです。復元した提案にも保持者の受諾が必要です。
 
 ---
 

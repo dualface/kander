@@ -57,7 +57,7 @@ kander review <plan|extend-plan|assign|disposition|interpret|advance|close> --sc
 
 `--schema` prints that command's fields, required flag, type, closed values, and a description in the interface language. It does not take a worktree or a JSON file and does not write the board. An extension file rejects unknown fields such as `cwd` and `report_language`; those belong on the plan file.
 
-The `cwd` of a plan and the CWD argument of every evidence command name one worktree, not one string. Each evidence command resolves its CWD argument once like the `kander review` worktree root (`EvalSymlinks`, `Abs`, `Clean`) and uses it for Git checks and stored Git evidence; `review plan` accepts a plan whose resolved `cwd` names the same directory and stores the resolved form. Plan, run, closure, gate, and `kander check` comparisons go through `board.SameReviewCWD`, which is lexical: it cleans both paths and, on Windows, treats `\` and `/` alike and ignores case. It never touches the filesystem, so historical plans and closures stored with another spelling stay valid without being rewritten, and POSIX comparison stays case-sensitive.
+Supply an absolute worktree path as the CWD argument. The client resolves symlinks and cleans the path for local Git checks. For `review plan` the JSON `cwd` must also be absolute and resolve to the same directory. The client compares the resolved paths with `board.SameReviewCWD`, which ignores case and slash direction on Windows and respects case on POSIX. The server stores `project:<id>` in the plan, run and closure evidence so clients can use different local paths for the same project.
 
 ### Single-Batch Plan Example
 
@@ -245,6 +245,7 @@ A group plan can be created once the members that are ready for review have star
 ```
 
 - Every new member must be in `working/` or `review/`, carry the same non-empty `TASK_GROUP` as the plan members (a plan whose members share no group, such as the plan of one independent card, takes none), belong to no plan, have no member exclusion, have no run in a batch outside the plan, and report in the plan's `report_language`.
+- The board checks the whole group in the same transaction. Another open plan with an active, non-excluded member blocks the addition. A candidate's run must belong to a batch of this plan. An earlier resolution of an outside batch for existing members does not cover the candidate. Any other non-terminal, non-excluded sibling still outside all plans must have no review runs at all. These checks include abandoned runs.
 - The plan must not be sealed, and `expected_revision` must equal the plan revision. The list must not be empty and must hold valid task IDs. The operation is exclusive with every other `extend-plan` operation, including `resolve_batch`.
 - One request is one decision: when a single card fails, nothing is written and the error names the card and the condition that does not hold.
 - One transaction records the cards in `task_ids`, the current execution cycle of each new member (in the plan and in `tracked-cycles/<id>.json`), and the plan pointer `task-plans/<id>.json`, and rewrites the plan copy of every member that still takes one (an excluded or archived member keeps its old copy). The plan revision rises by one, and `plan-history/<plan>/<revision>.json` keeps the previous plan and the request.
@@ -482,6 +483,8 @@ kander review run --task <task-id> --previous-run-id <run-id>
 The reviewer prompt automatically receives the predecessor report, author dispositions, and the aggregated batch view.
 
 ### 3. Mechanical Fix Closure
+
+Each mechanical assessment identifies one disposition by the three fields `finding.run_id`, `record_id` and `task_id`. Supply exactly one assessment for each latest mechanical must-fix repair in a role's conclusion run. Duplicate, missing and unused assessments block closure. The author must match the person closing the batch, and the finding ID, report hash, repair commit and categories must match the cited evidence.
 
 If **all** remaining fixes are mechanical (e.g. comment typo, dead code removal), the gate allows advancing `passed_at` without launching an extra reviewer agent.
 

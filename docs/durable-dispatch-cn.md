@@ -1,45 +1,25 @@
 # 任务持久化派发协议
 
-持久化派发（Durable Dispatch）协议为多 Agent 异步协作提供至多一次交付保证、确定性的接收追踪以及可溯源的完成收据。
-
-派发身份完全由 `dispatch_id` 唯一标识，绝不通过终端回显或列变化进行模糊推断。
+派发提案、正式准备的派发和执行者的接受回执各自有独立记录。用请求 ID 跟踪提案，用任务 ID 和派发 ID 跟踪业务轮次。
 
 ---
 
 ## 1. 派发生命周期与状态机
 
+在 v2 中，通过 `notify` 发出的派发或非持有者执行的 `dispatch prepare` 会创建绑定当前代次和卡片修订号的协作请求。用 `kander request show <task-id> <request-id>` 查看提案。worker 预留请求、终端回显或确认读取请求文件都不会授予修改卡片的权限。
+
 ```text
-[kander notify / dispatch prepare]
-               |
-               v
-         +-----------+
-         |  prepared | (意图已持久化落盘)
-         +-----------+
-               |
-               v
-     +------------------+
-     | delivery-unknown | (指令已尝试投递至终端)
-     +------------------+
-               |
-      (kander move working --dispatch-id --execution-epoch)
-               |
-               v
-         +-----------+
-         |  accepted | (执行者确认接收；120秒接收窗口有效)
-         +-----------+
-               |
-      (kander move review / done --delivery-commit)
-               |
-               v
-         +-----------+
-         | completed | (原子业务收据随卡片状态及版本号一起提交)
-         +-----------+
+notify --kind fix|sync|wrap-up   /   dispatch prepare (非持有者)
+    -> request (open)
+    -> dispatch prepare (持有者)
+    -> request (accepted) + dispatch (prepared)
+    -> move <task-id> working --dispatch-id <id> --execution-epoch <epoch>
+    -> dispatch (accepted)
+    -> move <task-id> review|done --delivery-commit <sha> ...
+    -> dispatch (completed)
 ```
 
-1. **`prepared`**：意图持久化写入 `dispatches/<id>/intent.json`。
-2. **`delivery-unknown`**：指令尝试送入终端。即使进程崩溃或网络中断，Kander 仍安全保留指令文件，避免盲目重置。
-3. **`accepted`**：**仅当**执行 Agent 主动运行 `kander move <id> working --dispatch-id <id> --execution-epoch <epoch>` 时生成。
-4. **`completed`**：执行 Agent 交付完成，移入 `review` 或 `done`，生成不可篡改的最终收据。
+持有者可以直接准备派发。若已有提案，持有者须提交与提案完全一致的内容，服务端会核对代次、卡片修订号和接受时限。准备成功后，系统将意图写入 `dispatches/<id>/intent.json` 并分配执行 epoch。记录投递尝试后，派发可能处于 `delivery-unknown`。重试前用 `kander dispatch show <task-id> <id>` 核对。请求已为 `accepted` 时，派发仍可处于 `prepared`。携带派发 ID 和执行 epoch 移入 `working` 才会记录业务接受回执。`move done` 释放领取权时，服务端会在同一事务中将该代次的对应提案也结为 `done`。
 
 ---
 
@@ -74,6 +54,10 @@ kander dispatch show <task-id> <id>
 | `fix` | `working` $\to$ `review` | 绑定对应批次 ID、缺陷 ID 以及此前已存在的作者处置记录。 |
 | `sync` | `working` $\to$ `review` | 用于分支变基与环境同步。不接受审查缺陷绑定。 |
 | `wrap-up` | `working` $\to$ `done` | 绑定已封存的审查终态 Commit、Git 集成 Commit 与主线分支引用。 |
+
+不持有任务的客户端在发送 `dispatch prepare` 提案前先将它保存在本地。命令中断时，在原客户端用原意图文件重试。即使服务端已接受提案、客户端输出失败，未指定派发 ID 的命令也能通过本地回执找回生成的 ID。要另开一轮，请提供新的派发 ID。服务端明确拒绝且未创建提案后，原客户端可以沿用派发 ID 修正证据，修正后的请求会使用单独的操作键。
+
+结果尚未确定时，请保持原文件不变。指定了派发 ID 的待确认提案会拒绝同一 ID 下的不同输入。恢复回执时，客户端会核对发送方、任务、代次、修订号、类别、消息、接受时限和派发内容。如果同一请求的事实有冲突，回执会保留待确认状态。找回的提案仍须由持有者接受。
 
 ---
 

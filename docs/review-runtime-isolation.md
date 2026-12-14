@@ -93,6 +93,12 @@ Do not rerun the review with the same input to clear a rejection. Rerunning does
 3. `observation.failed: true` means no conclusion exists about the members. Fix the snapshot failure named in `reason`.
 4. Run the role again with a new run ID only after a cause changed, per [Review evidence and recovery](review-evidence.md).
 
+## Recovery of a task-bound review
+
+The client takes the stable `review-runtime/<run>.lock` before `review-runtime/<run>/runtime.lock`. It keeps the writer binding through the response to each writer request. Releasing the locks drops that binding. A later invocation must reacquire both locks and prove ownership with the saved `writer-secret`. Garbage collection uses the same lock order and skips a busy run.
+
+Before sending the final result, the client saves the exact request in `pending-finalization.json` under the private run directory. Recovery checks the input against the prepared run and resends the saved request. A different report cannot replace it. If the server has no corresponding run, the pending file blocks a fresh launch under that ID. Keep the private directory intact and follow the [archive recovery procedure](review-evidence.md#persistence-and-recovery).
+
 ## Runtime Directory Contract
 
 - The runtime follows the permission, pinned handle, and bounded no-follow cleanup contract of the minimal tool protocol: POSIX `0700`; Windows `CREATE_NEW`, collision-safe retry with random names, and a protected DACL exclusive to the current user. Publishing first and tightening later is forbidden.

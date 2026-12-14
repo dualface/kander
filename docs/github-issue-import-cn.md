@@ -49,17 +49,17 @@ github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
 - **原子唯一性检查**：在 `board.lock` 独占事务内部校验。
-- **并发导入防护**：并发执行或重复导入相同 Issue 均安全返回同一张卡片（`existing: true`），绝不发起重复网络抓取。
+- **并发导入**　如果服务端已有绑定，客户端直接复用。多个客户端同时查到尚未绑定时，可能各自拉取一次 Issue。服务端只创建一张锚点卡，其他请求返回同一张卡并标记 `existing: true`。
 - **ID 冲突处理**：若可读任务 ID 发生重名碰撞，自动追加 source_key 哈希的前 8 位十六进制字符。
 
 ---
 
 ## 3. 卡片附件与安全清洗边界
 
-每个导入的任务卡目录在 `spec.md` 旁包含两个专用附件：
+服务端在项目目录中将两份附件与 `spec.md` 一起保存。客户端看到的逻辑路径形如 `kander-server:<project>/<task-id>`。
 
 ```text
-kanban/backlog/<task-id>/
+board/backlog/<task-id>/
   ├── spec.md
   └── source/
       ├── github-issue.json    (机器可读的带版本快照)
@@ -86,10 +86,10 @@ kanban/backlog/<task-id>/
 
 ## 4. Issue 快照本地缓存
 
-看板 Issues 浮层在本地维护一份快照缓存：
+Issues 浮层在客户端的私有项目目录中缓存快照。
 
 ```text
-<看板根目录>/.kander/caches/issues/v1/<sha256(source_key)>.json
+<client-home>/projects/<namespace>/.kander/caches/issues/v1/<sha256(source_key)>.json
 ```
 
 - **极速首屏绘制**：选中行时立即自缓存绘制正文与评论，网络请求在后台静默刷新。

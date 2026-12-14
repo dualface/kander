@@ -53,6 +53,8 @@ kander review extend-plan <绝对工作目录> <绝对路径-extension.json>
 kander review progress <绝对工作目录> <task-id>
 ```
 
+CWD 参数应为工作树的绝对路径。客户端解析符号链接并规范化路径后在本地检查 Git。`review plan` 的 JSON 字段 `cwd` 也必须是指向同一目录的绝对路径。`board.SameReviewCWD` 在 Windows 上忽略大小写和斜杠方向，在 POSIX 上区分大小写。服务端在计划、运行和关闭证据中记录 `project:<id>`，不同客户端可以使用不同的本地路径。
+
 ### 单批次计划示例
 
 ```json
@@ -234,6 +236,8 @@ kander review progress <绝对工作目录> <task-id>
 ```
 
 - 每个新成员都必须处于 `working/` 或 `review/`，`TASK_GROUP` 与计划成员相同且非空（成员没有共同组的计划，例如一张独立卡的计划，不接受新成员），不属于任何计划，没有成员排除记录，没有计划外批次的运行，并且报告语言与计划的 `report_language` 相同。
+- 看板在同一事务内检查全组。若另一个未封存的计划仍有未排除的非终态成员，加入会被拒绝。候选成员的运行必须属于本计划的批次。为已有成员处理过的计划外批次不覆盖候选成员。其他尚未加入任何计划、未排除的非终态组员不能有任何运行记录。检查也包括已放弃的运行。
+- 上述计划冲突也会阻止新建计划。创建即封存、单独 `seal` 和追加 `batch` 时封存都会检查组内是否还有未排除、未进入终态且无计划指针的卡。已启动的卡用 `add_members` 加入。尚未启动且不应阻塞封存的卡，在用户决定后用 `kander coordinator remove-member` 移出。
 - 计划不能已封存，`expected_revision` 必须等于计划修订号。列表不能为空，且必须是有效的任务 ID。该操作与其他所有 `extend-plan` 操作互斥，包括 `resolve_batch`。
 - 一个请求就是一个决定：有一张卡不满足条件，就什么都不写，错误写出该卡和不满足的条件。
 - 一个事务记录 `task_ids` 中的卡、每个新成员当前的执行周期（写在计划里，也写在 `tracked-cycles/<id>.json`）和计划指针 `task-plans/<id>.json`，并重写每个仍接收副本的成员的计划副本（已排除或已归档的成员保留旧副本）。计划修订号加 1，`plan-history/<plan>/<revision>.json` 保存加入前的计划和这次请求。
@@ -422,6 +426,8 @@ kander review run --task <task-id> --previous-run-id <run-id>
 系统会自动将上一轮报告、不可篡改的作者处置记录以及汇总视图载入审查 Agent 上下文。
 
 ### 3. 机械性修复关闭门禁（Mechanical Fix Closure）
+
+每份机械修复评估用 `finding.run_id`、`record_id` 和 `task_id` 唯一标识一条处置记录。角色结论运行中，每项必修问题的最新处置若为机械修复，必须恰有一份评估。重复、缺失和多余的评估都会阻止关闭。作者必须是关闭批次的人，问题 ID、报告哈希、修复提交和类别必须与引用的证据一致。
 
 如果**所有**待决修复均为机械性（如文档拼写修正、无用代码清理），门禁允许将 `passed_at` 前移，无需重新调用审查 Agent。
 

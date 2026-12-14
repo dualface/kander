@@ -1,45 +1,25 @@
 # Durable Dispatch Protocol
 
-The Durable Dispatch protocol guarantees at-most-once instruction delivery, deterministic acceptance tracking, and traceable completion receipts when orchestrating asynchronous coding agents.
-
-Dispatch identity is governed by `dispatch_id`. Status is never inferred from terminal screen echo or column movements.
+A dispatch proposal, a prepared dispatch and an executor's acceptance are separate records. Track the proposal by request ID and the business round by task and dispatch ID.
 
 ---
 
 ## 1. Dispatch Lifecycle & State Machine
 
+In v2 a dispatch sent by `notify` or a non-holder's `dispatch prepare` creates a collaboration request bound to the current generation and card revision. Inspect it with `kander request show <task-id> <request-id>`. A worker reservation, terminal echo or acknowledgement of the request file grants no authority to change the card.
+
 ```text
-[kander notify / dispatch prepare]
-               |
-               v
-         +-----------+
-         |  prepared | (Intent persisted durably to disk)
-         +-----------+
-               |
-               v
-     +------------------+
-     | delivery-unknown | (Delivery attempted over terminal)
-     +------------------+
-               |
-      (kander move working --dispatch-id --execution-epoch)
-               |
-               v
-         +-----------+
-         |  accepted | (Executor acknowledges; 120s acceptance deadline met)
-         +-----------+
-               |
-      (kander move review / done --delivery-commit)
-               |
-               v
-         +-----------+
-         | completed | (Atomic receipt committed with state & revision)
-         +-----------+
+notify --kind fix|sync|wrap-up   /   dispatch prepare (non-holder)
+    -> request (open)
+    -> dispatch prepare (holder)
+    -> request (accepted) + dispatch (prepared)
+    -> move <task-id> working --dispatch-id <id> --execution-epoch <epoch>
+    -> dispatch (accepted)
+    -> move <task-id> review|done --delivery-commit <sha> ...
+    -> dispatch (completed)
 ```
 
-1. **`prepared`**: Intent is persisted to `dispatches/<id>/intent.json`.
-2. **`delivery-unknown`**: Sent to the terminal. If network or IPC fails, Kander retains the message and avoids premature failovers.
-3. **`accepted`**: Generated **only** when the executor agent executes `kander move <id> working --dispatch-id <id> --execution-epoch <epoch>`.
-4. **`completed`**: Generated when the executor completes work and transitions the card to `review` or `done`.
+The holder can prepare a dispatch directly. If a proposal exists, the holder must supply its exact material and the service checks generation, card revision and the acceptance window. Preparation persists the intent in `dispatches/<id>/intent.json` and assigns an execution epoch. A recorded delivery attempt can leave the dispatch in `delivery-unknown`. Inspect it with `kander dispatch show <task-id> <id>` before retrying. The request can already be `accepted` while the dispatch is still `prepared`. Moving the card to `working` with the dispatch ID and execution epoch records business acceptance. When `move done` releases the claim, the service also settles the matching proposal for that generation as `done` in the same transaction.
 
 ---
 
@@ -86,6 +66,8 @@ kander dispatch show <task-id> <id>
 The evidence shape follows the kind: `fix` carries only a fix binding, `wrap-up` only a wrap-up binding, and `sync` carries no evidence. `kander notify` (also for a resume that only queues) and a non-holder `kander dispatch prepare` check the shape before they send a new proposal, and a `kander resume` that starts a new round checks it before the handoff; each of them refuses a mismatch with exit status 1 and `board.dispatch_evidence_invalid`. The holder's `prepare` checks it again.
 
 A non-holder's `dispatch prepare` saves the proposal before sending it. Retry an interrupted command with its original intent file. Even if output failed after the server accepted the proposal, an intent without a dispatch ID recovers the generated ID from its local receipt. Supply a new dispatch ID to start a separate round. After a definite refusal that created no proposal, the same client can correct the evidence under the same dispatch ID. It saves a separate operation key for the corrected request.
+
+If the outcome remains uncertain, keep the original file unchanged. A pending proposal with an explicit ID refuses different input under that ID. During receipt recovery the client checks the sender, task, generation, revision, kind, message, acceptance window and dispatch contents against the saved request. Conflicting facts for the same request leave the receipt pending. A recovered proposal still needs the holder's acceptance.
 
 ---
 

@@ -49,17 +49,17 @@ github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
 - **Atomic Uniqueness Check**: Checked inside an exclusive `board.lock` transaction.
-- **Concurrent Imports**: Repeated calls or concurrent processes importing the same issue resolve to the identical task card (`existing: true`) without duplicate fetches.
+- **Concurrent imports** — A known binding skips the provider fetch. Concurrent clients that both see a missing binding may each fetch the issue. The server creates one anchor and returns that card to the other caller with `existing: true`.
 - **Readable Collision Resolution**: If a slug collision occurs, `-<8-hex-digits>` of the source key hash is appended to the task ID.
 
 ---
 
 ## 3. Attachments & Security Sanitization
 
-Every imported task directory stores two machine-managed source artifacts alongside `spec.md`:
+The server stores both attachments alongside `spec.md` under its project directory. The client sees a logical path such as `kander-server:<project>/<task-id>`.
 
 ```text
-kanban/backlog/<task-id>/
+board/backlog/<task-id>/
   ├── spec.md
   └── source/
       ├── github-issue.json    (Schema-versioned machine snapshot)
@@ -86,10 +86,10 @@ To prevent prompt injection, privilege escalation, or corrupted board states:
 
 ## 4. Issue Snapshot Cache
 
-The issues overlay maintains a local disk cache under:
+The Issues overlay caches snapshots in the private client project directory.
 
 ```text
-<board>/.kander/caches/issues/v1/<sha256(source_key)>.json
+<client-home>/projects/<namespace>/.kander/caches/issues/v1/<sha256(source_key)>.json
 ```
 
 - **Instant Paint**: Displays cached body and comments immediately upon row selection while the network fetches updates in the background.

@@ -49,17 +49,17 @@ github://HOST/OWNER/REPO/issues/NUMBER
 ```
 
 - **アトミックな一意性確認**：排他的な `board.lock` トランザクション内で検証。
-- **並行取り込みの保護**：同一 Issue の多重取り込みは既存カード（`existing: true`）を安全に返却。
+- **並行取り込み**　既存の紐付けがあれば取得を省略します。複数のクライアントが同時に未登録と判断すると、それぞれが Issue を取得する場合があります。サーバーが作る起点カードは 1 枚で、後続の呼び出しには同じカードと `existing: true` を返します。
 - **ID 衝突回避**：可読 ID が重複した場合は、source_key ハッシュの先頭 8 文字を自動付加。
 
 ---
 
 ## 3. 添付ファイルとセキュリティサニタイズ境界
 
-取り込まれた各タスクディレクトリは、`spec.md` の隣に 2 つの専用ファイルを保持します：
+サーバーはプロジェクト内で `spec.md` と 2 つの添付ファイルを保存します。クライアントには `kander-server:<project>/<task-id>` の形式で論理パスを返します。
 
 ```text
-kanban/backlog/<task-id>/
+board/backlog/<task-id>/
   ├── spec.md
   └── source/
       ├── github-issue.json    (スキーマ版数付きの機械可読スナップショット)
@@ -86,10 +86,10 @@ kanban/backlog/<task-id>/
 
 ## 4. Issue スナップショットキャッシュ
 
-オーバーレイは以下のパスにローカルキャッシュを保持します：
+Issues パネルはクライアントの非公開プロジェクトディレクトリにスナップショットを保存します。
 
 ```text
-<board>/.kander/caches/issues/v1/<sha256(source_key)>.json
+<client-home>/projects/<namespace>/.kander/caches/issues/v1/<sha256(source_key)>.json
 ```
 
 - **高速描画**：選択された行はキャッシュから即座に描画され、ネットワーク更新はバックグラウンドで処理。
