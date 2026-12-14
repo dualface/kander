@@ -65,11 +65,20 @@ func TestJointReviewReceiptAcrossJournalCuts(t *testing.T) {
 				t.Fatalf("expected one joint operation, got %s %v", record.ID, record.Revisions)
 			}
 			written := 0
+			nonOutboxFiles := 0
 			var receiptFile board.FileChange
 			for _, f := range record.Files {
+				isOutbox := strings.Contains(filepath.ToSlash(f.Path), "/outbox/")
+				if !isOutbox {
+					nonOutboxFiles++
+				}
 				data, err := os.ReadFile(filepath.Join(root, f.Path))
 				if err == nil && string(data) == f.After {
-					written++
+					if !isOutbox || cut != "journal-committed-phase" {
+						written++
+					}
+				} else if isOutbox && cut == "journal-committed-phase" && errors.Is(err, os.ErrNotExist) {
+					// Committed outbox files are drained into events.sqlite and unlinked in unlockBoard.
 				} else if f.Before == nil && !errors.Is(err, os.ErrNotExist) || f.Before != nil && (err != nil || string(data) != *f.Before) {
 					t.Fatalf("torn file %s at %s: %v", f.Path, cut, err)
 				}
@@ -83,6 +92,8 @@ func TestJointReviewReceiptAcrossJournalCuts(t *testing.T) {
 				wantFiles = 0
 			case "file-written":
 				wantFiles = 1
+			case "journal-committed-phase":
+				wantFiles = nonOutboxFiles
 			}
 			if written != wantFiles || receiptFile.Before == nil {
 				t.Fatalf("%s: %d of %d files written, want %d and a staged receipt", cut, written, len(record.Files), wantFiles)
@@ -154,6 +165,12 @@ func TestJointReviewReceiptAcrossJournalCuts(t *testing.T) {
 					}
 				}
 				for _, f := range record.Files {
+					if strings.Contains(filepath.ToSlash(f.Path), "/outbox/") {
+						if _, err := os.Stat(filepath.Join(root, f.Path)); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("drained outbox file %s still exists: %v", f.Path, err)
+						}
+						continue
+					}
 					got, err := os.ReadFile(filepath.Join(root, f.Path))
 					if err != nil || string(got) != f.After {
 						t.Fatalf("final bytes of %s: %v", f.Path, err)
