@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 const launcherlessTakeoverDecision = "decision-20261205: the user authorized the launcherless takeover"
@@ -38,9 +39,7 @@ func (f *unresumableFixture) takeOverWithoutLauncher(t *testing.T, executionID s
 		executionID = remote.NewExecutionID()
 	}
 	current, err := f.session.Project.Show(t.Context(), f.card.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	var expectedGen uint64
 	if current.Claim != nil {
 		expectedGen = current.Claim.Generation
@@ -55,17 +54,13 @@ func (f *unresumableFixture) takeOverWithoutLauncher(t *testing.T, executionID s
 		ExpectedRevision:   current.Revision,
 		ExpectedGeneration: expectedGen,
 	})
-	if err != nil {
-		t.Fatalf("Project.Takeover without Start: %v", err)
-	}
+	testassert.NoErr(t, err, "Project.Takeover without Start")
 	credential := remote.Credential{
 		ServerURL: f.session.ServerURL, ClientID: f.session.Client.ClientID(), ProjectID: f.session.Info.ID,
 		TaskID: grant.Task.TaskID, ExecutionID: executionID, Generation: grant.Claim.Generation, Token: grant.Token,
 		RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: time.Now().UTC(),
 	}
-	if err := f.session.SaveCredential(credential); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, f.session.SaveCredential(credential))
 	return credential
 }
 
@@ -82,17 +77,11 @@ func newLauncherlessTakeoverFixture(t *testing.T, slug string, beforeLapse func(
 	offset.Store(int64(api.DefaultTTL + time.Minute))
 	credential := f.takeOverWithoutLauncher(t, "")
 	record := f.record(t)
-	if record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending || record.Session != "" || record.Window != "" {
-		t.Fatalf("record after launcherless takeover: %+v", record)
-	}
+	testassert.False(t, record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending || record.Session != "" || record.Window != "", "record after launcherless takeover: %+v", record)
 	claim := claimOf(t, f.session, f.card.TaskID)
-	if claim.Status != api.ClaimActive || claim.ClientID != f.session.Client.ClientID() {
-		t.Fatalf("claim after launcherless takeover: %+v", claim)
-	}
+	testassert.False(t, claim.Status != api.ClaimActive || claim.ClientID != f.session.Client.ClientID(), "claim after launcherless takeover: %+v", claim)
 	loaded, found, err := f.session.Credential(f.card.TaskID)
-	if err != nil || !found || loaded.Window != "" || loaded.Session != "" || loaded.AgentPID != 0 {
-		t.Fatalf("credential after launcherless takeover: found=%t err=%v %+v", found, err, loaded)
-	}
+	testassert.False(t, err != nil || !found || loaded.Window != "" || loaded.Session != "" || loaded.AgentPID != 0, "credential after launcherless takeover: found=%t err=%v %+v", found, err, loaded)
 	return f, credential
 }
 
@@ -103,9 +92,7 @@ func TestLauncherlessTakeoverReleaseDeclaresTheStop(t *testing.T) {
 
 func TestLauncherlessTakeoverReleaseOnReviewCard(t *testing.T) {
 	f, _ := newLauncherlessTakeoverFixture(t, "takeover-pending-release-review", func(f *unresumableFixture, otherProject *client.Project, otherProof client.Claim) {
-		if _, err := otherProject.Move(t.Context(), "", f.card.TaskID, api.Move{State: "review"}, &otherProof); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(otherProject.Move(t.Context(), "", f.card.TaskID, api.Move{State: "review"}, &otherProof)))
 	})
 	f.release(t)
 }
@@ -114,15 +101,12 @@ func TestLauncherlessTakeoverTakeoverAfterReleaseOnSameHost(t *testing.T) {
 	skipOnWindows(t)
 	f, credential := newLauncherlessTakeoverFixture(t, "takeover-pending-takeover-same", nil)
 	f.release(t)
-	if code, stdout, stderr := f.resume("--agent", "claude", "--decision", launcherlessTakeoverDecision, "--message", "Take over"); code != 0 {
-		t.Fatalf("takeover: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if claim := claimOf(t, f.session, f.card.TaskID); claim.Generation != credential.Generation+1 || claim.Status != api.ClaimActive {
-		t.Fatalf("claim after the takeover: %+v", claim)
-	}
-	if record := f.record(t); record.Kind != board.ExecutionTakeover {
-		t.Fatalf("record after the takeover: %+v", record)
-	}
+	code, stdout, stderr := f.resume("--agent", "claude", "--decision", launcherlessTakeoverDecision, "--message", "Take over")
+	testassert.False(t, code != 0, "takeover: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	claim := claimOf(t, f.session, f.card.TaskID)
+	testassert.False(t, claim.Generation != credential.Generation+1 || claim.Status != api.ClaimActive, "claim after the takeover: %+v", claim)
+	record := f.record(t)
+	testassert.False(t, record.Kind != board.ExecutionTakeover, "record after the takeover: %+v", record)
 }
 
 func TestLauncherlessTakeoverAfterReleaseRefusesPlainResumeAndNotify(t *testing.T) {
@@ -130,11 +114,7 @@ func TestLauncherlessTakeoverAfterReleaseRefusesPlainResumeAndNotify(t *testing.
 	f.release(t)
 	task := f.card.TaskID
 	want := config.Text("launch.launcherless_takeover_take_over", task)
-	if !strings.Contains(want, "kander resume "+task+" --agent <agent> --decision") ||
-		strings.Contains(want, "--release") ||
-		strings.Contains(want, "--adopt") {
-		t.Fatalf("unexpected non-active takeover text: %s", want)
-	}
+	testassert.False(t, !strings.Contains(want, "kander resume "+task+" --agent <agent> --decision") || strings.Contains(want, "--release") || strings.Contains(want, "--adopt"), "unexpected non-active takeover text: %s", want)
 	probe := stubProbe(t, observedAs("unknown", false))
 	err := f.refusedNotify(t, want)
 	startUnfinishedText(t, err, want)
@@ -143,13 +123,8 @@ func TestLauncherlessTakeoverAfterReleaseRefusesPlainResumeAndNotify(t *testing.
 	var refusal struct {
 		Error struct{ Code, Message string } `json:"error"`
 	}
-	if code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil ||
-		refusal.Error.Code != "board.dispatch_start_unfinished" || refusal.Error.Message != want {
-		t.Fatalf("plain resume --json: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if probe.calls.Load() != 0 {
-		t.Fatalf("probes: %d", probe.calls.Load())
-	}
+	testassert.False(t, code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil || refusal.Error.Code != "board.dispatch_start_unfinished" || refusal.Error.Message != want, "plain resume --json: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	testassert.Eq(t, probe.calls.Load(), 0, "probes")
 }
 
 func TestLauncherlessTakeoverOnHoldingHostRefusesRestartAndAdopt(t *testing.T) {
@@ -172,21 +147,14 @@ func TestLauncherlessTakeoverOnHoldingHostRefusesRestartAndAdopt(t *testing.T) {
 				"kander resume " + task + " --release --decision",
 				"kander resume " + task + " --agent <agent> --decision",
 			} {
-				if !strings.Contains(want, next) {
-					t.Fatalf("the refusal misses %q: %s", next, want)
-				}
+				testassert.Contains(t, want, next, "the refusal misses")
 			}
 			before := f.holderState(t)
 			code, stdout, stderr := f.resume(tc.args...)
-			if code != 1 || strings.TrimSpace(stderr) != "kander: "+want || strings.Contains(stderr, config.Text(tc.forbidden)) {
-				t.Fatalf("resume %q: exit %d\nstdout=%s\nstderr=%s", tc.args, code, stdout, stderr)
-			}
-			if after := f.holderState(t); !reflect.DeepEqual(before, after) {
-				t.Fatalf("the refused resume changed the execution:\nbefore %+v\nafter  %+v", before, after)
-			}
-			if probe.calls.Load() != 0 {
-				t.Fatalf("probes: %d", probe.calls.Load())
-			}
+			testassert.False(t, code != 1 || strings.TrimSpace(stderr) != "kander: "+want || strings.Contains(stderr, config.Text(tc.forbidden)), "resume %q: exit %d\nstdout=%s\nstderr=%s", tc.args, code, stdout, stderr)
+			after := f.holderState(t)
+			testassert.True(t, reflect.DeepEqual(before, after), "the refused resume changed the execution:\nbefore %+v\nafter  %+v", before, after)
+			testassert.Eq(t, probe.calls.Load(), 0, "probes")
 		})
 	}
 }
@@ -196,34 +164,19 @@ func TestLauncherlessTakeoverPlainResumeActiveJSON(t *testing.T) {
 	probe := stubProbe(t, observedAs("stopped", false))
 	task := f.card.TaskID
 	want := config.Text("launch.launcherless_takeover_active", task)
-	for _, next := range []string{
-		"kander decision record",
-		"--release --decision",
-		"--agent",
-		"failure-recovery.md",
-	} {
-		if !strings.Contains(want, next) {
-			t.Fatalf("the active refusal misses %q: %s", next, want)
-		}
+	for _, next := range []string{"kander decision record", "--release --decision", "--agent", "failure-recovery.md"} {
+		testassert.Contains(t, want, next, "the active refusal misses")
 	}
-	if strings.Contains(want, "--adopt") {
-		t.Fatalf("the active refusal names --adopt: %s", want)
-	}
+	testassert.NotContains(t, want, "--adopt", "the active refusal names --adopt")
 	before := f.holderState(t)
 	code, stdout, stderr := f.resume("--json", "--message", "Continue")
 	var refusal struct {
 		Error struct{ Code, Message string } `json:"error"`
 	}
-	if code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil ||
-		refusal.Error.Code != "board.dispatch_start_unfinished" || refusal.Error.Message != want {
-		t.Fatalf("plain resume --json: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if after := f.holderState(t); !reflect.DeepEqual(before, after) {
-		t.Fatalf("the refused resume changed the execution:\nbefore %+v\nafter  %+v", before, after)
-	}
-	if probe.calls.Load() != 0 {
-		t.Fatalf("probes: %d", probe.calls.Load())
-	}
+	testassert.False(t, code != 1 || stdout != "" || json.Unmarshal([]byte(stderr), &refusal) != nil || refusal.Error.Code != "board.dispatch_start_unfinished" || refusal.Error.Message != want, "plain resume --json: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	after := f.holderState(t)
+	testassert.True(t, reflect.DeepEqual(before, after), "the refused resume changed the execution:\nbefore %+v\nafter  %+v", before, after)
+	testassert.Eq(t, probe.calls.Load(), 0, "probes")
 }
 
 func TestLauncherlessTakeoverActiveTextHoldingHostPhrase(t *testing.T) {
@@ -237,20 +190,12 @@ func TestLauncherlessTakeoverActiveTextHoldingHostPhrase(t *testing.T) {
 		{"ja", "claim を持つホストで"},
 	} {
 		selfClaim := i18n.Text(tc.lang, "launch.self_claim_has_no_session", task, board.ExecutionClaim)
-		if !strings.Contains(selfClaim, tc.phrase) {
-			t.Fatalf("%s self_claim_has_no_session misses %q: %s", tc.lang, tc.phrase, selfClaim)
-		}
+		testassert.Contains(t, selfClaim, tc.phrase)
 		active := i18n.Text(tc.lang, "launch.launcherless_takeover_active", task)
-		if !strings.Contains(active, tc.phrase) {
-			t.Fatalf("%s launcherless_takeover_active misses %q: %s", tc.lang, tc.phrase, active)
-		}
-		if strings.Contains(active, "--adopt") {
-			t.Fatalf("%s launcherless_takeover_active mentions --adopt: %s", tc.lang, active)
-		}
+		testassert.Contains(t, active, tc.phrase)
+		testassert.NotContains(t, active, "--adopt", "%s launcherless_takeover_active mentions --adopt: %s", tc.lang, active)
 		nonActive := i18n.Text(tc.lang, "launch.launcherless_takeover_take_over", task)
-		if strings.Contains(nonActive, "--release") || strings.Contains(nonActive, "--adopt") {
-			t.Fatalf("%s launcherless_takeover_take_over mentions --release or --adopt: %s", tc.lang, nonActive)
-		}
+		testassert.False(t, strings.Contains(nonActive, "--release") || strings.Contains(nonActive, "--adopt"), "%s launcherless_takeover_take_over mentions --release or --adopt: %s", tc.lang, nonActive)
 	}
 }
 
@@ -277,9 +222,7 @@ func TestLauncherlessTakeoverReleaseCounterExamples(t *testing.T) {
 			breakCondition: func(t *testing.T, f *unresumableFixture, _ remote.Credential) {
 				f.editStateTask(func(task *api.Task) {
 					task.Text = strings.Replace(task.Text, "- SESSION:", "- SESSION: claude header", 1)
-					if board.MetadataFrom(task.Text, board.FieldSession) == "" {
-						t.Errorf("card-session edit did not populate SESSION")
-					}
+					testassert.CheckNotEq(t, board.MetadataFrom(task.Text, board.FieldSession), "", "card-session edit did not populate SESSION")
 				})
 			},
 		},
@@ -288,9 +231,7 @@ func TestLauncherlessTakeoverReleaseCounterExamples(t *testing.T) {
 			breakCondition: func(t *testing.T, f *unresumableFixture, _ remote.Credential) {
 				f.editStateTask(func(task *api.Task) {
 					task.Text = strings.Replace(task.Text, "- WINDOW:", "- WINDOW: tmux:$1:@1:%1", 1)
-					if board.MetadataFrom(task.Text, board.FieldWindow) == "" {
-						t.Errorf("card-window edit did not populate WINDOW")
-					}
+					testassert.CheckNotEq(t, board.MetadataFrom(task.Text, board.FieldWindow), "", "card-window edit did not populate WINDOW")
 				})
 			},
 		},
@@ -298,113 +239,75 @@ func TestLauncherlessTakeoverReleaseCounterExamples(t *testing.T) {
 			name: "credential-session",
 			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
 				c.Session = "claude local"
-				if err := f.session.SaveCredential(c); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, f.session.SaveCredential(c))
 			},
 		},
 		{
 			name: "credential-window",
 			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
 				c.Window = "tmux:$1:@1:%1"
-				if err := f.session.SaveCredential(c); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, f.session.SaveCredential(c))
 			},
 		},
 		{
 			name: "credential-pid",
 			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
 				c.AgentPID = os.Getpid()
-				if err := f.session.SaveCredential(c); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, f.session.SaveCredential(c))
 			},
 		},
 		{
 			name: "launch-receipt-sent",
 			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
 				journal, _, err := f.session.BeginActionGated("task-launch", "takeover-receipt "+f.card.TaskID, true, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				journal.Value.ExecutionID, journal.Value.TaskID = c.ExecutionID, f.card.TaskID
 				journal.Value.Phase, journal.Value.AgentCommand, journal.Value.Session = "launching", remote.AgentCommandSent, "claude"
-				if err := journal.Save(); err != nil {
-					t.Fatal(err)
-				}
-				if err := journal.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofCommandSent {
-					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
-				}
+				testassert.NoErr(t, journal.Save())
+				testassert.NoErr(t, journal.Close())
+				proof, err := f.session.TaskLaunchStopProof(t.Context(), c)
+				testassert.False(t, err != nil || proof.Reason != remote.LaunchProofCommandSent, "unexpected receipt proof: %+v %v", proof, err)
 			},
 		},
 		{
 			name: "launch-receipt-ambiguous",
 			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
 				journal, _, err := f.session.BeginActionGated("task-launch", "other-takeover-receipt", true, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				journal.Value.ExecutionID, journal.Value.TaskID = remote.NewExecutionID(), "other-task"
 				journal.Value.Phase = "launching"
-				if err := journal.Save(); err != nil {
-					t.Fatal(err)
-				}
-				if err := journal.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(filepath.Dir(journal.Path), "corrupt.json"), []byte("{invalid"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofAmbiguous {
-					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
-				}
+				testassert.NoErr(t, journal.Save())
+				testassert.NoErr(t, journal.Close())
+				testassert.NoErr(t, os.WriteFile(filepath.Join(filepath.Dir(journal.Path), "corrupt.json"), []byte("{invalid"), 0o600))
+				proof, err := f.session.TaskLaunchStopProof(t.Context(), c)
+				testassert.False(t, err != nil || proof.Reason != remote.LaunchProofAmbiguous, "unexpected receipt proof: %+v %v", proof, err)
 			},
 		},
 		{
 			name: "launch-receipt-empty-task-id",
 			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
 				journal, _, err := f.session.BeginActionGated("task-launch", "empty-task-id-receipt", true, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				journal.Value.ExecutionID, journal.Value.TaskID = c.ExecutionID, ""
 				journal.Value.Phase, journal.Value.AgentCommand = "launching", remote.AgentCommandPending
-				if err := journal.Save(); err != nil {
-					t.Fatal(err)
-				}
-				if err := journal.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofAmbiguous {
-					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
-				}
+				testassert.NoErr(t, journal.Save())
+				testassert.NoErr(t, journal.Close())
+				proof, err := f.session.TaskLaunchStopProof(t.Context(), c)
+				testassert.False(t, err != nil || proof.Reason != remote.LaunchProofAmbiguous, "unexpected receipt proof: %+v %v", proof, err)
 			},
 		},
 		{
 			name: "launch-receipt-other-task-plus-corrupt",
 			breakCondition: func(t *testing.T, f *unresumableFixture, c remote.Credential) {
 				journal, _, err := f.session.BeginActionGated("task-launch", "other-task-corrupt-sibling", true, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				journal.Value.ExecutionID, journal.Value.TaskID = c.ExecutionID, "20261205-other-card-task"
 				journal.Value.Phase, journal.Value.AgentCommand = "complete", remote.AgentCommandSent
-				if err := journal.Save(); err != nil {
-					t.Fatal(err)
-				}
-				if err := journal.Close(); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(filepath.Dir(journal.Path), "corrupt.json"), []byte("{invalid"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofAmbiguous {
-					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
-				}
+				testassert.NoErr(t, journal.Save())
+				testassert.NoErr(t, journal.Close())
+				testassert.NoErr(t, os.WriteFile(filepath.Join(filepath.Dir(journal.Path), "corrupt.json"), []byte("{invalid"), 0o600))
+				proof, err := f.session.TaskLaunchStopProof(t.Context(), c)
+				testassert.False(t, err != nil || proof.Reason != remote.LaunchProofAmbiguous, "unexpected receipt proof: %+v %v", proof, err)
 			},
 		},
 		{
@@ -417,21 +320,14 @@ func TestLauncherlessTakeoverReleaseCounterExamples(t *testing.T) {
 					{"this-task-shared-exec", f.card.TaskID},
 				} {
 					journal, _, err := f.session.BeginActionGated("task-launch", item.logical, true, nil)
-					if err != nil {
-						t.Fatal(err)
-					}
+					testassert.NoErr(t, err)
 					journal.Value.ExecutionID, journal.Value.TaskID = c.ExecutionID, item.taskID
 					journal.Value.Phase, journal.Value.AgentCommand = "launching", remote.AgentCommandSent
-					if err := journal.Save(); err != nil {
-						t.Fatal(err)
-					}
-					if err := journal.Close(); err != nil {
-						t.Fatal(err)
-					}
+					testassert.NoErr(t, journal.Save())
+					testassert.NoErr(t, journal.Close())
 				}
-				if proof, err := f.session.TaskLaunchStopProof(t.Context(), c); err != nil || proof.Reason != remote.LaunchProofCommandSent {
-					t.Fatalf("unexpected receipt proof: %+v %v", proof, err)
-				}
+				proof, err := f.session.TaskLaunchStopProof(t.Context(), c)
+				testassert.False(t, err != nil || proof.Reason != remote.LaunchProofCommandSent, "unexpected receipt proof: %+v %v", proof, err)
 			},
 		},
 	} {
@@ -440,9 +336,7 @@ func TestLauncherlessTakeoverReleaseCounterExamples(t *testing.T) {
 			tc.breakCondition(t, f, credential)
 			probe := stubProbe(t, observedAs("unknown", false))
 			f.refusedRelease(t, needsStopped)
-			if probe.calls.Load() != 1 {
-				t.Fatalf("probes: %d", probe.calls.Load())
-			}
+			testassert.Eq(t, probe.calls.Load(), 1, "probes")
 		})
 	}
 }
@@ -459,37 +353,25 @@ func TestLauncherlessTakeoverWithOtherTaskLaunchReceipt(t *testing.T) {
 			// shared KANDER_EXECUTION_ID with this legacy launcherless takeover.
 			t.Setenv(remote.EnvExecutionID, cred.ExecutionID)
 			journal, _, err := f.session.BeginActionGated("task-launch", "other-task-"+name, true, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			journal.Value.ExecutionID = cred.ExecutionID
 			journal.Value.TaskID = "20261205-other-card-task"
 			journal.Value.Phase = "launching"
 			journal.Value.AgentCommand = remote.AgentCommandSent
-			if err := journal.Save(); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, journal.Save())
 			receiptPath := journal.Path
-			if err := journal.Close(); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, journal.Close())
 			if locked {
 				lockFile, err := fs.OpenLockFile(f.session.Home, receiptPath+".lock")
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				defer lockFile.Close()
 				held, err := fs.LockExclusive(lockFile)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				defer held.Unlock()
 			}
 			// TaskLaunchStopProof itself always remains fail-closed (Stopped == false).
 			proof, err := f.session.TaskLaunchStopProof(t.Context(), cred)
-			if err != nil || proof.Stopped || proof.Reason != remote.LaunchProofOtherTask {
-				t.Fatalf("TaskLaunchStopProof: %+v %v", proof, err)
-			}
+			testassert.False(t, err != nil || proof.Stopped || proof.Reason != remote.LaunchProofOtherTask, "TaskLaunchStopProof: %+v %v", proof, err)
 
 			// --adopt, --agent, and native resume all recognize the legacy launcherless takeover
 			// and give the 4-step release-first refusal without probing.
@@ -501,12 +383,8 @@ func TestLauncherlessTakeoverWithOtherTaskLaunchReceipt(t *testing.T) {
 			} {
 				probe := stubProbe(t, observedAs("stopped", false))
 				code, stdout, stderr := f.resume(args...)
-				if code != 1 || strings.TrimSpace(stderr) != "kander: "+want {
-					t.Fatalf("resume %q: exit %d\nstdout=%s\nstderr=%s", args, code, stdout, stderr)
-				}
-				if probe.calls.Load() != 0 {
-					t.Fatalf("resume %q ran %d probes", args, probe.calls.Load())
-				}
+				testassert.False(t, code != 1 || strings.TrimSpace(stderr) != "kander: "+want, "resume %q: exit %d\nstdout=%s\nstderr=%s", args, code, stdout, stderr)
+				testassert.Eq(t, probe.calls.Load(), 0, "resume %q ran %d probes", args, probe.calls.Load())
 			}
 
 			// --release succeeds despite the other task's launch receipt (unlocked or locked).
@@ -522,24 +400,18 @@ func TestLauncherlessTakeoverGroupMemberKeepsTheProbe(t *testing.T) {
 	f.otherHostSelfClaim(t)
 	offset.Store(int64(api.DefaultTTL + time.Minute))
 	f.takeOverWithoutLauncher(t, "")
-	if record := f.record(t); record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending {
-		t.Fatalf("record: %+v", record)
-	}
+	record := f.record(t)
+	testassert.False(t, record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending, "record: %+v", record)
 	stubProbe(t, observedAs("unknown", false))
 	needsStopped := config.Text("remote.restart_needs_stopped")
 	f.refusedRelease(t, needsStopped)
 	before := f.holderState(t)
 	code, stdout, stderr := f.resume("--agent", "codex", "--decision", launcherlessTakeoverDecision, "--message", "Take over")
-	if code != 1 || !strings.Contains(stderr, needsStopped) {
-		t.Fatalf("takeover: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if after := f.holderState(t); !reflect.DeepEqual(before, after) {
-		t.Fatalf("the refused takeover changed the execution:\nbefore %+v\nafter  %+v", before, after)
-	}
+	testassert.False(t, code != 1 || !strings.Contains(stderr, needsStopped), "takeover: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	after := f.holderState(t)
+	testassert.True(t, reflect.DeepEqual(before, after), "the refused takeover changed the execution:\nbefore %+v\nafter  %+v", before, after)
 	want := config.Text("board.dispatch_start_unfinished", f.card.TaskID, board.ExecutionPending)
-	if strings.Contains(want, "--release") {
-		t.Fatalf("the original unfinished-start text names a release: %s", want)
-	}
+	testassert.NotContains(t, want, "--release", "the original unfinished-start text names a release")
 	f.refusedResume(t, want)
 }
 
@@ -549,35 +421,17 @@ func TestLauncherlessTakeoverReleaseNeedsTheHoldingHost(t *testing.T) {
 	otherProject, _ := f.otherHostSelfClaim(t)
 	offset.Store(int64(api.DefaultTTL + time.Minute))
 	current, err := otherProject.Show(t.Context(), f.card.TaskID)
-	if err != nil || current.Claim == nil {
-		t.Fatalf("show before other-host takeover: %+v %v", current, err)
-	}
-	if _, err := otherProject.Takeover(t.Context(), "", f.card.TaskID, api.ClaimRequest{
-		BranchMode:         "main-develop",
-		PolicyRevision:     f.session.PolicyRevision(),
-		ClientID:           "other-host",
-		ExecutionID:        "other-launcherless-takeover",
-		Owner:              "claude",
-		Decision:           launcherlessTakeoverDecision,
-		ExpectedRevision:   current.Revision,
-		ExpectedGeneration: current.Claim.Generation,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if record := f.record(t); record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending || record.Session != "" || record.Window != "" {
-		t.Fatalf("record on other host: %+v", record)
-	}
+	testassert.False(t, err != nil || current.Claim == nil, "show before other-host takeover: %+v %v", current, err)
+	testassert.NoErr(t, testassert.ErrOf(otherProject.Takeover(t.Context(), "", f.card.TaskID, api.ClaimRequest{BranchMode: "main-develop", PolicyRevision: f.session.PolicyRevision(), ClientID: "other-host", ExecutionID: "other-launcherless-takeover", Owner: "claude", Decision: launcherlessTakeoverDecision, ExpectedRevision: current.Revision, ExpectedGeneration: current.Claim.Generation})))
+	record := f.record(t)
+	testassert.False(t, record.Kind != board.ExecutionTakeover || record.Status != board.ExecutionPending || record.Session != "" || record.Window != "", "record on other host: %+v", record)
 	before := f.state(t)
 	code, stdout, stderr := f.resume("--release", "--decision", launcherlessTakeoverDecision)
-	if code != 1 || !strings.Contains(stderr, config.Text("remote.execution_holder_required")) {
-		t.Fatalf("release: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if after := f.state(t); !reflect.DeepEqual(before, after) {
-		t.Fatalf("the refused release changed the card:\nbefore %+v\nafter  %+v", before, after)
-	}
-	if claim := claimOf(t, f.session, f.card.TaskID); claim.Status != api.ClaimActive || claim.ClientID != "other-host" {
-		t.Fatalf("claim: %+v", claim)
-	}
+	testassert.False(t, code != 1 || !strings.Contains(stderr, config.Text("remote.execution_holder_required")), "release: exit %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	after := f.state(t)
+	testassert.True(t, reflect.DeepEqual(before, after), "the refused release changed the card:\nbefore %+v\nafter  %+v", before, after)
+	claim := claimOf(t, f.session, f.card.TaskID)
+	testassert.False(t, claim.Status != api.ClaimActive || claim.ClientID != "other-host", "claim: %+v", claim)
 }
 
 func TestRefuseUnresumableLauncherlessTakeoverText(t *testing.T) {
@@ -611,14 +465,10 @@ func TestRefuseUnresumableLauncherlessTakeoverText(t *testing.T) {
 						probes++
 						return observedAs("unknown", false)
 					})
-					if probes != 0 {
-						t.Fatalf("holder %t: probed %d times", holder, probes)
-					}
+					testassert.Eq(t, probes, 0, "holder %t: probed %d times", holder, probes)
 					startUnfinishedText(t, results[i], row.want)
 				}
-				if results[0].Error() != results[1].Error() {
-					t.Fatalf("holder=true and holder=false differed:\ntrue:  %s\nfalse: %s", results[0], results[1])
-				}
+				testassert.Eq(t, results[0].Error(), results[1].Error(), "holder=true and holder=false differed:\ntrue")
 			})
 		}
 	})
@@ -642,9 +492,7 @@ func TestRefuseUnresumableLauncherlessTakeoverText(t *testing.T) {
 					got := refuseUnresumable(card, row.record, holder, probe)
 					want := startUnfinishedError(card, row.record, holder, probe)
 					var gotErr, wantErr *board.Error
-					if !errors.As(got, &gotErr) || !errors.As(want, &wantErr) || gotErr.Code != wantErr.Code || gotErr.Message != wantErr.Message {
-						t.Fatalf("holder %t:\ngot  %#v\nwant %#v", holder, got, want)
-					}
+					testassert.False(t, !errors.As(got, &gotErr) || !errors.As(want, &wantErr) || gotErr.Code != wantErr.Code || gotErr.Message != wantErr.Message, "holder %t:\ngot  %#v\nwant %#v", holder, got, want)
 				}
 			})
 		}
