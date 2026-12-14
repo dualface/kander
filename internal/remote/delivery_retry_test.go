@@ -1,6 +1,7 @@
 package remote_test
 
 import (
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -298,6 +299,72 @@ func newIntegrationGitFixture(t *testing.T) *integrationFixture {
 	t.Helper()
 	return newIntegrationGitFixtureWithHooks(t, server.Hooks{})
 }
+type intFixtureTpl struct {
+	barePath, base, commit string
+	bare, first, second    testkit.DirSnapshot
+}
+
+var loadIntFixtureTpl = sync.OnceValues(func() (intFixtureTpl, error) {
+	tmp, err := os.MkdirTemp("", "kander-int-tpl-*")
+	if err != nil {
+		return intFixtureTpl{}, err
+	}
+	defer os.RemoveAll(tmp)
+	bare, first, second := filepath.Join(tmp, "common.git"), filepath.Join(tmp, "first"), filepath.Join(tmp, "second")
+	env := testkit.GitEnv(os.Environ())
+	run := func(dir string, args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git %v: %w: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	for _, step := range [][]string{{tmp, "init", "-q", "--bare", bare}, {tmp, "clone", "-q", bare, first}} {
+		if _, err := run(step[0], step[1:]...); err != nil {
+			return intFixtureTpl{}, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(first, "work.txt"), []byte("base\n"), 0o600); err != nil {
+		return intFixtureTpl{}, err
+	}
+	for _, step := range [][]string{{first, "add", "work.txt"}, {first, "commit", "-q", "-m", "Initial work"}} {
+		if _, err := run(step[0], step[1:]...); err != nil {
+			return intFixtureTpl{}, err
+		}
+	}
+	base, err := run(first, "rev-parse", "HEAD")
+	if err != nil {
+		return intFixtureTpl{}, err
+	}
+	for _, step := range [][]string{{first, "push", "-q", "origin", "HEAD:refs/heads/v2"}, {tmp, "clone", "-q", "--branch", "v2", bare, second}} {
+		if _, err := run(step[0], step[1:]...); err != nil {
+			return intFixtureTpl{}, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(first, "work.txt"), []byte("reviewed delivery\n"), 0o600); err != nil {
+		return intFixtureTpl{}, err
+	}
+	if _, err := run(first, "commit", "-q", "-am", "Deliver reviewed work"); err != nil {
+		return intFixtureTpl{}, err
+	}
+	commit, err := run(first, "rev-parse", "HEAD")
+	if err != nil {
+		return intFixtureTpl{}, err
+	}
+	bareSnap, err := testkit.SnapshotDir(bare)
+	if err != nil {
+		return intFixtureTpl{}, err
+	}
+	firstSnap, err := testkit.SnapshotDir(first)
+	if err != nil {
+		return intFixtureTpl{}, err
+	}
+	secondSnap, err := testkit.SnapshotDir(second)
+	return intFixtureTpl{barePath: bare, base: base, commit: commit, bare: bareSnap, first: firstSnap, second: secondSnap}, err
+})
+
 func newIntegrationGitFixtureWithHooks(t *testing.T, hooks server.Hooks) *integrationFixture {
 	t.Helper()
 	t.Setenv(remote.EnvExecutionID, "")
@@ -306,19 +373,14 @@ func newIntegrationGitFixtureWithHooks(t *testing.T, hooks server.Hooks) *integr
 	// configuration (commit signing, global hooks, default branch name), so
 	// this runs before the first Git command of the fixture.
 	f.isolateGit()
+	tpl, err := loadIntFixtureTpl()
+	testassert.NoErr(t, err)
 	f.bare, f.first, f.second = filepath.Join(f.root, "common.git"), filepath.Join(f.root, "first"), filepath.Join(f.root, "second")
-	testkit.InitGitRepo(t, testkit.WithBare(), testkit.WithDir(f.bare))
+	f.base, f.commit = tpl.base, tpl.commit
+	tpl.bare.Materialize(t, f.bare, "", "")
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(f.bare, "hooks"), 0o755))
-	deliveryGit(t, f.root, "clone", f.bare, f.first)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(f.first, "work.txt"), []byte("base\n"), 0600))
-	deliveryGit(t, f.first, "add", "work.txt")
-	deliveryGit(t, f.first, "commit", "-m", "Initial work")
-	f.base = deliveryGit(t, f.first, "rev-parse", "HEAD")
-	deliveryGit(t, f.first, "push", "origin", "HEAD:refs/heads/v2")
-	deliveryGit(t, f.root, "clone", "--branch", "v2", f.bare, f.second)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(f.first, "work.txt"), []byte("reviewed delivery\n"), 0600))
-	deliveryGit(t, f.first, "commit", "-am", "Deliver reviewed work")
-	f.commit = deliveryGit(t, f.first, "rev-parse", "HEAD")
+	tpl.first.Materialize(t, f.first, tpl.barePath, f.bare)
+	tpl.second.Materialize(t, f.second, tpl.barePath, f.bare)
 	var offset atomic.Int64
 	f.advanceClock = func(delta time.Duration) { offset.Add(int64(delta)) }
 	options := server.Options{Hooks: hooks, Now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }, DataDir: filepath.Join(f.root, "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}

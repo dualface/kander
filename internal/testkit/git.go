@@ -253,6 +253,40 @@ func buildGitTemplates() (gitTemplates, error) {
 	return gitTemplates{empty: emptySnap, committed: committedSnap, bare: bareSnap}, nil
 }
 
+// DirSnapshot holds an in-memory snapshot of a directory tree for fast
+// repeated materialization across tests.
+type DirSnapshot struct {
+	entries []gitEntry
+}
+
+// SnapshotDir captures root into an in-memory DirSnapshot.
+func SnapshotDir(root string) (DirSnapshot, error) {
+	entries, err := snapshotDir(root)
+	return DirSnapshot{entries: entries}, err
+}
+
+// Materialize writes the snapshot into dst, replacing any old/new path pairs in
+// .git/config files so cloned repositories point at the new bare path.
+func (s DirSnapshot) Materialize(tb testing.TB, dst string, oldPath, newPath string) {
+	tb.Helper()
+	testassert.NoErr(tb, os.MkdirAll(dst, 0o755), "mkdir %s", dst)
+	for _, e := range s.entries {
+		p := filepath.Join(dst, e.rel)
+		if e.dir {
+			testassert.NoErr(tb, os.MkdirAll(p, e.mode))
+			continue
+		}
+		data := e.data
+		if oldPath != "" && filepath.ToSlash(e.rel) == ".git/config" {
+			str := strings.ReplaceAll(string(data), oldPath, newPath)
+			str = strings.ReplaceAll(str, filepath.ToSlash(oldPath), filepath.ToSlash(newPath))
+			data = []byte(str)
+		}
+		testassert.NoErr(tb, os.MkdirAll(filepath.Dir(p), 0o755))
+		testassert.NoErr(tb, os.WriteFile(p, data, e.mode))
+	}
+}
+
 func snapshotDir(root string) ([]gitEntry, error) {
 	var entries []gitEntry
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

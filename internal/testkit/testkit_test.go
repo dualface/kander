@@ -243,3 +243,15 @@ func TestSkipOnWindows(t *testing.T) {
 		testassert.True(t, continued, "execution must continue past SkipOnWindows on non-Windows")
 	}
 }
+
+func TestDirSnapshotMaterialize(t *testing.T) {
+	src := t.TempDir()
+	testkit.WriteFile(t, filepath.Join(src, ".git", "config"), "url = /old/bare.git\n")
+	testkit.WriteFile(t, filepath.Join(src, "work.txt"), "hello\n")
+	snap, err := testkit.SnapshotDir(src)
+	testassert.NoErr(t, err)
+	dst := filepath.Join(t.TempDir(), "copy")
+	snap.Materialize(t, dst, "/old/bare.git", "/new/bare.git")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(dst, "work.txt")), "hello\n")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(dst, ".git", "config")), "url = /new/bare.git\n")
+}

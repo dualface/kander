@@ -27,6 +27,7 @@ import (
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/clientrebind"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -432,18 +433,66 @@ func gcGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(output))
 }
 
+type gcFixtureTpl struct {
+	barePath, base string
+	bare, repo     testkit.DirSnapshot
+}
+
+var loadGCFixtureTpl = sync.OnceValues(func() (gcFixtureTpl, error) {
+	tmp, err := os.MkdirTemp("", "kander-gc-tpl-*")
+	if err != nil {
+		return gcFixtureTpl{}, err
+	}
+	defer os.RemoveAll(tmp)
+	bare, repo := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo")
+	env := testkit.GitEnv(os.Environ())
+	run := func(dir string, args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git %v: %w: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	for _, step := range [][]string{{tmp, "init", "-q", "--bare", bare}, {tmp, "clone", "-q", bare, repo}} {
+		if _, err := run(step[0], step[1:]...); err != nil {
+			return gcFixtureTpl{}, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("base\n"), 0o600); err != nil {
+		return gcFixtureTpl{}, err
+	}
+	if _, err := run(repo, "add", "work.txt"); err != nil {
+		return gcFixtureTpl{}, err
+	}
+	if _, err := run(repo, "commit", "-q", "-m", "Base"); err != nil {
+		return gcFixtureTpl{}, err
+	}
+	base, err := run(repo, "rev-parse", "HEAD")
+	if err != nil {
+		return gcFixtureTpl{}, err
+	}
+	if _, err := run(repo, "push", "-q", "origin", "HEAD:refs/heads/v2"); err != nil {
+		return gcFixtureTpl{}, err
+	}
+	bareSnap, err := testkit.SnapshotDir(bare)
+	if err != nil {
+		return gcFixtureTpl{}, err
+	}
+	repoSnap, err := testkit.SnapshotDir(repo)
+	return gcFixtureTpl{barePath: bare, base: base, bare: bareSnap, repo: repoSnap}, err
+})
+
 func newGCFixture(t *testing.T) *gcFixture {
 	t.Helper()
 	isolateGitConfig(t)
+	tpl, err := loadGCFixtureTpl()
+	testassert.NoErr(t, err)
 	dir := t.TempDir()
-	f := &gcFixture{t: t, bare: filepath.Join(dir, "origin.git"), repo: filepath.Join(dir, "repo")}
-	gcGit(t, dir, "init", "--bare", f.bare)
-	gcGit(t, dir, "clone", f.bare, f.repo)
-	f.write(f.repo, "work.txt", "base\n")
-	gcGit(t, f.repo, "add", "work.txt")
-	gcGit(t, f.repo, "commit", "-m", "Base")
-	f.base = gcGit(t, f.repo, "rev-parse", "HEAD")
-	gcGit(t, f.repo, "push", "origin", "HEAD:refs/heads/v2")
+	f := &gcFixture{t: t, bare: filepath.Join(dir, "origin.git"), repo: filepath.Join(dir, "repo"), base: tpl.base}
+	tpl.bare.Materialize(t, f.bare, "", "")
+	tpl.repo.Materialize(t, f.repo, tpl.barePath, f.bare)
 	cl, err := client.New("http://127.0.0.1:1", "c-gc-host")
 	testassert.NoErr(t, err)
 	f.svc = &gcService{cards: map[string]*gcCard{}, runs: map[string]any{}, taskScopes: map[string]api.EvidenceCleanup{}, groupScopes: map[string]api.EvidenceCleanup{}}
