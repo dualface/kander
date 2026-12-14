@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/windows"
-
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"golang.org/x/sys/windows"
 )
 
 const sharingTask = "20261119-credential-sharing-task"
@@ -26,9 +26,7 @@ func sharingFixture(t *testing.T) (session *Session, credential Credential, reco
 	t.Setenv(EnvExecutionID, "")
 	session = &Session{Home: t.TempDir(), Info: api.Project{ID: "project"}}
 	credential = Credential{ProjectID: "project", TaskID: sharingTask, ExecutionID: "exec-a", Generation: 1, Token: "secret", RenewedAt: time.Now()}
-	if err := session.SaveCredential(credential); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, session.SaveCredential(credential))
 	dir := credentialDir(session.Home, session.ServerURL, session.Info.ID, sharingTask)
 	return session, credential, filepath.Join(dir, "exec-a.json")
 }
@@ -38,13 +36,9 @@ func sharingFixture(t *testing.T) (session *Session, credential Credential, reco
 func holdLikeAtomicWriter(t *testing.T, path string) (release func()) {
 	t.Helper()
 	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	var once sync.Once
 	release = func() { once.Do(func() { windows.CloseHandle(handle) }) }
 	t.Cleanup(release)
@@ -84,21 +78,16 @@ func releaseAfterFirstWait(t *testing.T, d time.Duration, release func()) (waits
 func TestWindowsCredentialSharingFixtureBlocksReaders(t *testing.T) {
 	session, _, record := sharingFixture(t)
 	holdLikeAtomicWriter(t, record)
-	if _, err := fs.ReadRegularFile(session.Home, record); !fs.IsSharingViolation(err) {
-		t.Fatalf("a held record must give a sharing violation, got %v", err)
-	}
+	_, err := fs.ReadRegularFile(session.Home, record)
+	testassert.True(t, fs.IsSharingViolation(err), "a held record must give a sharing violation, got %v", err)
 }
 
 func TestWindowsCredentialSharingCredentialsWaitsForTheHolder(t *testing.T) {
 	session, credential, record := sharingFixture(t)
 	waits := releaseAfterFirstWait(t, 100*time.Millisecond, holdLikeAtomicWriter(t, record))
 	got, err := Credentials(session.Home)
-	if err != nil || len(got) != 1 || got[0].ExecutionID != credential.ExecutionID {
-		t.Fatalf("got %d credentials, err %v", len(got), err)
-	}
-	if waits() == 0 {
-		t.Fatal("the read never met the sharing violation")
-	}
+	testassert.False(t, err != nil || len(got) != 1 || got[0].ExecutionID != credential.ExecutionID, "got %d credentials, err %v", len(got), err)
+	testassert.NotEq(t, waits(), 0, "the read never met the sharing violation")
 }
 
 func TestWindowsCredentialSharingCredentialsReportsBusyAfterTheBound(t *testing.T) {
@@ -107,24 +96,16 @@ func TestWindowsCredentialSharingCredentialsReportsBusyAfterTheBound(t *testing.
 	start := time.Now()
 	_, err := Credentials(session.Home)
 	elapsed := time.Since(start)
-	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !fs.IsBusyFile(err) || !strings.HasPrefix(err.Error(), config.Text("remote.credential_busy")) {
-		t.Fatalf("want the busy error around the sharing violation, got a different error (%T)", err)
-	}
-	if elapsed >= 5*time.Second {
-		t.Fatalf("the bounded retry took %v", elapsed)
-	}
+	testassert.False(t, !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !fs.IsBusyFile(err) || !strings.HasPrefix(err.Error(), config.Text("remote.credential_busy")), "want the busy error around the sharing violation, got a different error (%T)", err)
+	testassert.False(t, elapsed >= 5*time.Second, "the bounded retry took %v", elapsed)
 }
 
 func TestWindowsCredentialSharingSessionCredentialWaitsForTheHolder(t *testing.T) {
 	session, credential, record := sharingFixture(t)
 	waits := releaseAfterFirstWait(t, 100*time.Millisecond, holdLikeAtomicWriter(t, record))
 	got, found, err := session.Credential(sharingTask)
-	if err != nil || !found || got.ExecutionID != credential.ExecutionID {
-		t.Fatalf("got %+v found=%v err=%v", got, found, err)
-	}
-	if waits() == 0 {
-		t.Fatal("the read never met the sharing violation")
-	}
+	testassert.False(t, err != nil || !found || got.ExecutionID != credential.ExecutionID, "got %+v found=%v err=%v", got, found, err)
+	testassert.NotEq(t, waits(), 0, "the read never met the sharing violation")
 }
 
 func TestWindowsCredentialSharingSessionCredentialWaitsForThePointers(t *testing.T) {
@@ -132,19 +113,14 @@ func TestWindowsCredentialSharingSessionCredentialWaitsForThePointers(t *testing
 		t.Run(pointer, func(t *testing.T) {
 			session, credential, record := sharingFixture(t)
 			if pointer == "latest" {
-				// Only a pre-generation install has no head, so the legacy pointer is the one read.
-				if _, err := fs.RemoveNonDirectoryIfExists(session.Home, filepath.Join(filepath.Dir(record), "latest-generation")); err != nil {
-					t.Fatal(err)
-				}
+				testassert.
+					// Only a pre-generation install has no head, so the legacy pointer is the one read.
+					NoErr(t, testassert.ErrOf(fs.RemoveNonDirectoryIfExists(session.Home, filepath.Join(filepath.Dir(record), "latest-generation"))))
 			}
 			waits := releaseAfterFirstWait(t, 100*time.Millisecond, holdLikeAtomicWriter(t, filepath.Join(filepath.Dir(record), pointer)))
 			got, found, err := session.Credential(sharingTask)
-			if err != nil || !found || got.ExecutionID != credential.ExecutionID {
-				t.Fatalf("got %+v found=%v err=%v", got, found, err)
-			}
-			if waits() == 0 {
-				t.Fatal("the read never met the sharing violation")
-			}
+			testassert.False(t, err != nil || !found || got.ExecutionID != credential.ExecutionID, "got %+v found=%v err=%v", got, found, err)
+			testassert.NotEq(t, waits(), 0, "the read never met the sharing violation")
 		})
 	}
 }
@@ -189,10 +165,25 @@ func TestWindowsCredentialSharingReadersSurviveRealRenewals(t *testing.T) {
 		default:
 		}
 		got, err := Credentials(session.Home)
-		if err != nil || len(got) != 1 {
-			t.Fatalf("read %d: %d credentials, err %v", reads, len(got), err)
-		}
+		testassert.False(t, err != nil || len(got) != 1, "read %d: %d credentials, err %v", reads, len(got), err)
 	}
 	wg.Wait()
 	t.Logf("writer busy: %d times, errno %d", busy, busyErrno)
+}
+
+// The snapshot file and the digest key get the protected DACL of the current user only.
+func TestInteractiveEnvFilesHaveAPrivateDACL(t *testing.T) {
+	home := t.TempDir()
+	interactiveTerminalForTest(t, true)
+	testassert.NoErr(t, testassert.ErrOf(RecordInteractiveEnv(home, InteractiveEnvDoctor)))
+	testassert.NoErr(t, testassert.ErrOf(LoadEnvDigestKey(home, true)))
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	testassert.NoErr(t, err)
+	sid := user.User.Sid.String()
+	for _, path := range []string{InteractiveEnvPath(home), home + `\` + EnvDigestKeyName} {
+		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		testassert.NoErr(t, err)
+		sddl := sd.String()
+		testassert.False(t, !strings.HasPrefix(sddl, "D:P") || strings.Count(sddl, "(") != 1 || !strings.Contains(sddl, ";;;"+sid+")"), "%s: DACL %s", path, sddl)
+	}
 }

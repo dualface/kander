@@ -22,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 const guardProject = "guard-project"
@@ -49,9 +50,7 @@ type guardCheckout struct {
 func resolvedTempDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return dir
 }
 
@@ -71,9 +70,7 @@ func newGuardCheckout(t *testing.T, project string) *guardCheckout {
 	_ = os.Unsetenv(remote.EnvExecutionID)
 	t.Chdir(g.dir)
 	srv, err := server.Open(server.Options{DataDir: filepath.Join(resolvedTempDir(t), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	handler := srv.Handler()
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.requests.Add(1)
@@ -95,9 +92,7 @@ func (g *guardCheckout) writeConfig(project, url string) {
 	cfg := config.DefaultConfig()
 	cfg.Server.URL = url
 	cfg.Project.Name = project
-	if _, err := config.Save(cfg); err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, testassert.ErrOf(config.Save(cfg)))
 }
 
 // guardRun is the outcome of one kander guard-write.
@@ -116,10 +111,9 @@ func (g *guardCheckout) run(args ...string) guardRun {
 // allowed requires exit 0 and, with --json, the result object of path.
 func (r guardRun) allowed(t *testing.T, path string) {
 	t.Helper()
-	// Opening a session may add notices (a worker that did not start, no project policy).
-	if r.code != 0 {
-		t.Fatalf("guard-write refused: exit=%d stderr=%q", r.code, r.stderr)
-	}
+	testassert.
+		// Opening a session may add notices (a worker that did not start, no project policy).
+		Eq(t, r.code, 0, "guard-write refused: exit")
 	if r.stdout == "" {
 		return
 	}
@@ -127,9 +121,8 @@ func (r guardRun) allowed(t *testing.T, path string) {
 		Path    string `json:"path"`
 		Allowed bool   `json:"allowed"`
 	}
-	if err := json.Unmarshal([]byte(r.stdout), &body); err != nil || body.Path != path || !body.Allowed {
-		t.Fatalf("result object for %s: %q", path, r.stdout)
-	}
+	err := json.Unmarshal([]byte(r.stdout), &body)
+	testassert.False(t, err != nil || body.Path != path || !body.Allowed, "result object for %s: %q", path, r.stdout)
 }
 
 // refused requires exit 1 and the --json error object with code, and returns its message.
@@ -138,18 +131,14 @@ func (r guardRun) refused(t *testing.T, code string) string {
 	var body struct {
 		Error struct{ Code, Message string }
 	}
-	if r.code != 1 || json.Unmarshal([]byte(r.stderr), &body) != nil || body.Error.Code != code {
-		t.Fatalf("want refusal %s: exit=%d stdout=%q stderr=%q", code, r.code, r.stdout, r.stderr)
-	}
+	testassert.False(t, r.code != 1 || json.Unmarshal([]byte(r.stderr), &body) != nil || body.Error.Code != code, "want refusal %s: exit=%d stdout=%q stderr=%q", code, r.code, r.stdout, r.stderr)
 	return body.Error.Message
 }
 
 // silent requires that the run sent no request and started no server or worker.
 func (g *guardCheckout) silent() {
 	g.t.Helper()
-	if n := g.requests.Load(); n != 0 {
-		g.t.Fatalf("guard-write sent %d requests", n)
-	}
+	testassert.Eq(g.t, g.requests.Load(), 0, "guard-write sent")
 	if g.servers.Load() != 0 || g.workers.Load() != 0 {
 		g.t.Fatalf("guard-write started servers=%d workers=%d", g.servers.Load(), g.workers.Load())
 	}
@@ -159,9 +148,7 @@ func (g *guardCheckout) silent() {
 func absent(t *testing.T, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			t.Fatalf("%s exists: %v", path, err)
-		}
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(path))), "%s exists", path)
 	}
 }
 
@@ -176,35 +163,25 @@ type guardClaims struct {
 
 func (g *guardCheckout) claims() *guardClaims {
 	g.t.Helper()
-	if err := os.MkdirAll(g.home, 0o700); err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, os.MkdirAll(g.home, 0o700))
 	id, err := remote.ClientID(g.home)
-	if err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, err)
 	return &guardClaims{g: g, clientID: id, project: g.projectAs(id), info: g.registered()}
 }
 
 func (g *guardCheckout) registered() api.Project {
 	g.t.Helper()
 	c, err := client.New(g.url, "guard-setup")
-	if err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, err)
 	info, err := c.Register(g.t.Context(), guardProject, "")
-	if err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, err)
 	return info
 }
 
 func (g *guardCheckout) projectAs(clientID string) *client.Project {
 	g.t.Helper()
 	c, err := client.New(g.url, clientID)
-	if err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, err)
 	return c.Project(g.registered().ID)
 }
 
@@ -213,19 +190,15 @@ func (c *guardClaims) card(slug string) string {
 	t := c.g.t
 	t.Helper()
 	task, err := c.project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Guard a write", Language: "en"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
-	if task, err = c.project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if task, err = c.project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	task, err = c.project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
+	testassert.NoErr(t, err)
+	task, err = c.project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
+	testassert.NoErr(t, err)
 	return task.TaskID
 }
 
@@ -235,9 +208,7 @@ func (c *guardClaims) claim(slug, claimant, execution string) api.ClaimGrant {
 	t.Helper()
 	task := c.card(slug)
 	grant, err := c.g.projectAs(claimant).Claim(t.Context(), "", task, api.ClaimRequest{BranchMode: "main-develop", ClientID: claimant, ExecutionID: execution, Owner: "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return grant
 }
 
@@ -253,9 +224,7 @@ func (c *guardClaims) credential(grant api.ClaimGrant, execution string, edit fu
 	if edit != nil {
 		edit(&value)
 	}
-	if err := remote.WriteCredential(c.g.home, value); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.WriteCredential(c.g.home, value))
 	return value
 }
 
@@ -269,9 +238,7 @@ func (c *guardClaims) held(slug, execution string) remote.Credential {
 func closedURL(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	address := listener.Addr().String()
 	_ = listener.Close()
 	return "http://" + address
@@ -292,15 +259,11 @@ func TestGuardWriteAllowsAnUnboundCheckout(t *testing.T) {
 // B2: without a scope file or overlay the checkout is unbound; a damaged scope file fails.
 func TestGuardWriteReadsTheConfigurationLocally(t *testing.T) {
 	g := newGuardCheckout(t, "")
-	if err := os.Remove(g.config); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Remove(g.config))
 	g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
 	g.silent()
 	absent(t, g.home, g.config)
-	if err := os.WriteFile(g.config, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(g.config, []byte("{"), 0o600))
 	g.run("--json", "source.go").refused(t, "failed")
 	g.silent()
 }
@@ -318,16 +281,12 @@ func TestGuardWriteRefusesTheMainWorktreeBoardLocally(t *testing.T) {
 	refuse := func() {
 		t.Helper()
 		for _, target := range []string{filepath.Join(g.dir, "kanban"), filepath.Join(g.dir, "kanban", "backlog", "task", "spec.md")} {
-			if message := g.run("--json", target).refused(t, "failed"); message != want {
-				t.Fatalf("%s: %q", target, message)
-			}
+			testassert.Eq(t, g.run("--json", target).refused(t, "failed"), want, "%s", target)
 			g.silent()
 		}
 	}
 	refuse()
-	if message := g.run("--json", filepath.Join("kanban", "todo")).refused(t, "failed"); message != want {
-		t.Fatalf("relative path: %q", message)
-	}
+	testassert.Eq(t, g.run("--json", filepath.Join("kanban", "todo")).refused(t, "failed"), want, "relative path")
 	g.silent()
 	t.Chdir(linked)
 	refuse()
@@ -343,9 +302,8 @@ func TestGuardWriteRefusesTheMainWorktreeBoardLocally(t *testing.T) {
 func guardGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	testassert.False(t, err != nil, "git %v: %v\n%s", args, err, out)
 }
 
 // B4: a process that is not a task process is decided locally, so an unreachable service
@@ -374,9 +332,7 @@ func TestGuardWriteAllowsAnExecutionWithoutTaskCredential(t *testing.T) {
 	t.Run("no client identity", func(t *testing.T) {
 		g := newGuardCheckout(t, guardProject)
 		g.writeConfig(guardProject, closedURL(t))
-		if err := os.MkdirAll(g.home, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(g.home, 0o700))
 		t.Setenv(remote.EnvExecutionID, execution)
 		g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
 		g.silent()
@@ -414,9 +370,7 @@ func TestGuardWriteAllowsAnExecutionWithoutTaskCredential(t *testing.T) {
 					}
 					return nil
 				})
-				if !marked {
-					t.Fatal("no credential file to mark")
-				}
+				testassert.True(t, marked, "no credential file to mark")
 			}
 			g.writeConfig(guardProject, closed)
 			t.Setenv(remote.EnvExecutionID, execution)
@@ -442,12 +396,8 @@ func TestGuardWriteFailsOnUnreadableLocalData(t *testing.T) {
 	})
 	t.Run("damaged client identity", func(t *testing.T) {
 		g := newGuardCheckout(t, guardProject)
-		if err := os.MkdirAll(g.home, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(g.home, "client-id"), []byte("not an identity!\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(g.home, 0o700))
+		testassert.NoErr(t, os.WriteFile(filepath.Join(g.home, "client-id"), []byte("not an identity!\n"), 0o600))
 		t.Setenv(remote.EnvExecutionID, "execution")
 		g.run("--json", "source.go").refused(t, "failed")
 		g.silent()
@@ -464,9 +414,7 @@ func TestGuardWriteFailsOnUnreadableLocalData(t *testing.T) {
 			}
 			return nil
 		})
-		if !damaged {
-			t.Fatal("no credential file to damage")
-		}
+		testassert.True(t, damaged, "no credential file to damage")
 		t.Setenv(remote.EnvExecutionID, held.ExecutionID)
 		g.run("--json", "source.go").refused(t, "failed")
 		g.silent()
@@ -483,25 +431,15 @@ func TestGuardWriteRefusesALostCredentialLocally(t *testing.T) {
 	second := claims.credential(claims.claim("second", claims.clientID, execution), execution, nil)
 	t.Setenv(remote.EnvExecutionID, execution)
 	second.Lost = true
-	if err := remote.WriteCredential(g.home, second); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.WriteCredential(g.home, second))
 	message := g.run("--json", "source.go").refused(t, api.CodeLeaseInvalid)
-	if !strings.HasSuffix(message, config.Text("remote.guard_execution_lost", second.TaskID, execution)) || strings.Contains(message, first.TaskID) {
-		t.Fatalf("lost message: %q", message)
-	}
+	testassert.False(t, !strings.HasSuffix(message, config.Text("remote.guard_execution_lost", second.TaskID, execution)) || strings.Contains(message, first.TaskID), "lost message: %q", message)
 	g.silent()
 	second.LostReason = "taken over\nby host b"
-	if err := remote.WriteCredential(g.home, second); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.WriteCredential(g.home, second))
 	message = g.run("--json", "source.go").refused(t, api.CodeLeaseInvalid)
-	if !strings.HasSuffix(message, config.Text("remote.guard_execution_lost_reason", second.TaskID, execution, "taken over by host b")) {
-		t.Fatalf("lost message with reason: %q", message)
-	}
-	if strings.Contains(message, second.Token) {
-		t.Fatal("message carries the credential token")
-	}
+	testassert.True(t, strings.HasSuffix(message, config.Text("remote.guard_execution_lost_reason", second.TaskID, execution, "taken over by host b")), "lost message with reason: %q", message)
+	testassert.NotContains(t, message, second.Token, "message carries the credential token")
 	g.silent()
 }
 
@@ -512,9 +450,7 @@ func TestGuardWriteRefusesAnUnconfirmedTaskProcess(t *testing.T) {
 	expect := func(t *testing.T, r guardRun, task, url, token string) {
 		t.Helper()
 		message := r.refused(t, remote.CodeUnreachable)
-		if message != config.Text("remote.guard_execution_unconfirmed", task, execution, url) || strings.Contains(message, token) {
-			t.Fatalf("unconfirmed message: %q", message)
-		}
+		testassert.False(t, message != config.Text("remote.guard_execution_unconfirmed", task, execution, url) || strings.Contains(message, token), "unconfirmed message: %q", message)
 	}
 	t.Run("transport failure", func(t *testing.T) {
 		g := newGuardCheckout(t, guardProject)
@@ -531,9 +467,7 @@ func TestGuardWriteRefusesAnUnconfirmedTaskProcess(t *testing.T) {
 		g.writeConfig(guardProject, closed)
 		t.Setenv(remote.EnvExecutionID, execution)
 		expect(t, g.run("--json", "source.go"), held.TaskID, closed, held.Token)
-		if g.servers.Load() != 0 {
-			t.Fatal("guard-write started a server")
-		}
+		testassert.Eq(t, g.servers.Load(), 0, "guard-write started a server")
 	})
 	t.Run("overlay only", func(t *testing.T) {
 		g := newGuardCheckout(t, guardProject)
@@ -548,13 +482,9 @@ func TestGuardWriteRefusesAnUnconfirmedTaskProcess(t *testing.T) {
 // overlayOnly removes the scope file and binds the checkout through its project overlay.
 func (g *guardCheckout) overlayOnly(url string) {
 	g.t.Helper()
-	if err := os.Remove(g.config); err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, os.Remove(g.config))
 	overlay := `{"server":{"url":"` + url + `"},"project":{"name":"` + guardProject + `"}}`
-	if err := os.WriteFile(filepath.Join(g.dir, config.OverlayFilename), []byte(overlay), 0o600); err != nil {
-		g.t.Fatal(err)
-	}
+	testassert.NoErr(g.t, os.WriteFile(filepath.Join(g.dir, config.OverlayFilename), []byte(overlay), 0o600))
 }
 
 // B9: every card the execution holds is confirmed by the service, and then the write is
@@ -568,9 +498,7 @@ func TestGuardWriteAllowsAConfirmedTaskProcess(t *testing.T) {
 	g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
 	claims.held("two", execution)
 	g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
-	if g.requests.Load() == 0 {
-		t.Fatal("the claims were not confirmed with the service")
-	}
+	testassert.NotEq(t, g.requests.Load(), 0, "the claims were not confirmed with the service")
 	g.run("source.go").allowed(t, "")
 	g.overlayOnly(g.url)
 	g.run("--json", "source.go").allowed(t, filepath.Join(g.dir, "source.go"))
@@ -595,16 +523,10 @@ func TestGuardWriteRefusesAClaimThatMovedOn(t *testing.T) {
 			held := c.held("released", execution)
 			own := *held.Claim()
 			ctx := c.g.t.Context()
-			if _, err := c.project.ObserveAgent(ctx, "stopped", held.TaskID, api.AgentObservation{Status: "stopped", Reason: "guard fixture exit"}, own); err != nil {
-				c.g.t.Fatal(err)
-			}
+			testassert.NoErr(c.g.t, testassert.ErrOf(c.project.ObserveAgent(ctx, "stopped", held.TaskID, api.AgentObservation{Status: "stopped", Reason: "guard fixture exit"}, own)))
 			state, err := c.project.ExecutionState(ctx, held.TaskID, own)
-			if err != nil {
-				c.g.t.Fatal(err)
-			}
-			if _, err := c.project.Execution(ctx, "release", held.TaskID, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Decision: "guard fixture release", Presence: &api.AgentObservation{Status: "stopped"}}, own); err != nil {
-				c.g.t.Fatal(err)
-			}
+			testassert.NoErr(c.g.t, err)
+			testassert.NoErr(c.g.t, testassert.ErrOf(c.project.Execution(ctx, "release", held.TaskID, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Decision: "guard fixture release", Presence: &api.AgentObservation{Status: "stopped"}}, own)))
 			return held
 		},
 	}
@@ -635,9 +557,7 @@ func TestGuardWriteKeepsTheServiceRefusal(t *testing.T) {
 		c.TaskID = strings.Replace(held.TaskID, "missing", "absent", 1)
 	}
 	claims.credential(api.ClaimGrant{Task: api.Task{TaskID: held.TaskID}, Claim: api.ClaimView{Generation: held.Generation}, Token: held.Token}, execution, missing)
-	if err := remote.RemoveCredential(g.home, held); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.RemoveCredential(g.home, held))
 	g.run("--json", "source.go").refused(t, taskMissing)
 	// A smaller task ID that is missing wins over a later card whose claim moved on.
 	claims.credential(claims.claim("moved", claims.clientID, "execution-successor"), execution, nil)

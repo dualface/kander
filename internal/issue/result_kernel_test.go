@@ -2,7 +2,6 @@ package issue
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 	rk "github.com/dualface/kander/v2/internal/statemachine/issueresult"
 	dk "github.com/dualface/kander/v2/internal/statemachine/issueresultdecision"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // Refinement tests of the issue result kernels: for every entrance that runs a
@@ -27,21 +28,12 @@ import (
 func savedStore(t *testing.T, root string, repo Repository) ResultStore {
 	t.Helper()
 	key, err := repo.IssueSourceKey(42)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	dir, err := board.PrivateDataPath(root, "issue-results", "v1", resultHash(key))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	data, found, err := fs.ReadRegularFileIfExists(root, filepath.Join(dir, "state.json"))
-	if err != nil || !found {
-		t.Fatalf("stored state: found=%v err=%v", found, err)
-	}
-	var store ResultStore
-	if err := json.Unmarshal(data, &store); err != nil {
-		t.Fatal(err)
-	}
+	testassert.False(t, err != nil || !found, "stored state: found=%v err=%v", found, err)
+	store := testkit.UnmarshalJSON[ResultStore](t, data)
 	return store
 }
 
@@ -76,13 +68,9 @@ func projectOf(store ResultStore, version string) rk.State {
 func readStore(t *testing.T, root string, repo Repository, id string) ResultStore {
 	t.Helper()
 	store, err := ReadResultStore(context.Background(), root, repo, 42, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	work, err := ReadResultWork(root, repo, 42, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	testWorkSet = work
 	return store
 }
@@ -115,9 +103,7 @@ func kernelSteps(t *testing.T, state rk.State, events ...rk.Event) rk.State {
 	t.Helper()
 	for _, event := range events {
 		next, ok := resultStep(state, event)
-		if !ok {
-			t.Fatalf("kernel refused %#v at %+v", event, state)
-		}
+		testassert.True(t, ok, "kernel refused %#v at %+v", event, state)
 		state = next
 	}
 	return state
@@ -157,9 +143,8 @@ func assertRefines(t *testing.T, before, after ResultStore, focus string, events
 		} else {
 			want = kernelSteps(t, want, othersOf(events)...)
 		}
-		if got := projectOf(after, version); got != want {
-			t.Fatalf("record %.8s: projection after the write %+v, kernel step of the projection before %+v", version, got, want)
-		}
+		got := projectOf(after, version)
+		testassert.False(t, got != want, "record %.8s: projection after the write %+v, kernel step of the projection before %+v", version, got, want)
 	}
 }
 
@@ -189,24 +174,16 @@ func assertFactsAgree(t *testing.T, before, after ResultStore, version string, w
 	if old.Status == "rejected" && current.Status != "rejected" {
 		got.identSame, got.checksSame = want.identSame, want.checksSame
 	}
-	if got != want {
-		t.Fatalf("record %.8s: facts of the projections %+v, comparisons of the records %+v", version, got, want)
-	}
+	testassert.Eq(t, got, want, "record %.8s: facts of the projections %+v, comparisons of the records %+v", version, got, want)
 }
 
 // assertRelations checks that a save satisfies the update and work relations.
 func assertRelations(t *testing.T, root string, repo Repository, id string, before, after ResultStore) {
 	t.Helper()
 	work, err := ReadResultWork(root, repo, 42, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateResultStoreUpdate(before, after); err != nil {
-		t.Fatalf("update relation: %v", err)
-	}
-	if err := ValidateResultStoreWork(before, after, work); err != nil {
-		t.Fatalf("work relation: %v", err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, ValidateResultStoreUpdate(before, after), "update relation")
+	testassert.NoErr(t, ValidateResultStoreWork(before, after, work), "work relation")
 	for version := range after.Records {
 		assertFactsAgree(t, before, after, version, work)
 	}
@@ -214,9 +191,7 @@ func assertRelations(t *testing.T, root string, repo Repository, id string, befo
 
 func onlyVersion(t *testing.T, store ResultStore) string {
 	t.Helper()
-	if len(store.Records) != 1 {
-		t.Fatalf("want one record, have %d", len(store.Records))
-	}
+	testassert.Eq(t, len(store.Records), 1, "want one record, have")
 	for version := range store.Records {
 		return version
 	}
@@ -247,9 +222,7 @@ func TestResultPublicationRefinesTheKernels(t *testing.T) {
 	i := inspectFixture(t, root, repo, id, fake)
 	after := readStore(t, root, repo, id)
 	assertSave(before, after, "")
-	if after.IssueID != 42 {
-		t.Fatalf("issue identity not written: %d", after.IssueID)
-	}
+	testassert.Eq(t, after.IssueID, 42, "issue identity not written")
 
 	// ApplyResult with a definite provider rejection: an uncertain intent, then rejected.
 	fake.postErr = &ResultWriteRejection{Err: errors.New("provider refused")}
@@ -261,9 +234,8 @@ func TestResultPublicationRefinesTheKernels(t *testing.T) {
 		version := onlyVersion(t, after)
 		assertSave(before, intent, version, intentOf(intent, version))
 		assertSave(intent, after, version, rejectOf(after, version))
-		if got := projectOf(after, version); got.St != rk.RstatRejected || got.Nf != 1 || got.Unc != 0 {
-			t.Fatalf("rejected record: %+v", got)
-		}
+		got := projectOf(after, version)
+		testassert.False(t, got.St != rk.RstatRejected || got.Nf != 1 || got.Unc != 0, "rejected record: %+v", got)
 	}
 	version := onlyVersion(t, after)
 
@@ -272,9 +244,7 @@ func TestResultPublicationRefinesTheKernels(t *testing.T) {
 	before = after
 	i = inspectFixture(t, root, repo, id, fake)
 	_, intent, err := applyObserved(t, root, repo, id, fake, fixtureProposal(i))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after = readStore(t, root, repo, id)
 	assertSave(before, intent, version, intentOf(intent, version))
 	assertSave(intent, after, version, publishOf(after, version))
@@ -285,30 +255,20 @@ func TestResultPublicationRefinesTheKernels(t *testing.T) {
 	// A reassessment of a published record writes nothing the kernel tracks.
 	before = after
 	i = inspectFixture(t, root, repo, id, fake)
-	if _, err := ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i))))
 	after = readStore(t, root, repo, id)
 	assertSave(before, after, version, rk.Reassess{})
-	if fake.posts != 2 {
-		t.Fatalf("a reassessment posted a comment: %d posts", fake.posts)
-	}
+	testassert.Eq(t, fake.posts, 2, "a reassessment posted a comment")
 
 	// A new delivery is a new version: the first record sees another record become uncertain, then settle.
 	path := filepath.Join(root, "done", id, "spec.md")
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), strings.Repeat("a", 40), strings.Repeat("b", 40), 1)), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(path, []byte(strings.Replace(string(data), strings.Repeat("a", 40), strings.Repeat("b", 40), 1)), 0600))
 	before = readStore(t, root, repo, id)
 	i = inspectFixture(t, root, repo, id, fake)
 	_, intent, err = applyObserved(t, root, repo, id, fake, fixtureProposal(i))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after = readStore(t, root, repo, id)
 	var second string
 	for v := range after.Records {
@@ -316,9 +276,7 @@ func TestResultPublicationRefinesTheKernels(t *testing.T) {
 			second = v
 		}
 	}
-	if second == "" {
-		t.Fatal("the new delivery did not produce a new version")
-	}
+	testassert.NotEq(t, second, "", "the new delivery did not produce a new version")
 	assertSave(before, intent, second, intentOf(intent, second))
 	assertSave(intent, after, second, publishOf(after, second))
 }
@@ -337,18 +295,13 @@ func TestResultUncertainAndEquivalentRefineTheKernels(t *testing.T) {
 		version := onlyVersion(t, uncertain)
 		assertRefines(t, before, uncertain, version, intentOf(uncertain, version))
 		assertRelations(t, root, repo, id, before, uncertain)
-		if projectOf(uncertain, version).St != rk.RstatUncertain || len(intent.Records) != 1 {
-			t.Fatal("record not uncertain")
-		}
+		testassert.False(t, projectOf(uncertain, version).St != rk.RstatUncertain || len(intent.Records) != 1, "record not uncertain")
 		// While the record is uncertain, nothing is written; an absent comment never clears it.
 		i = inspectFixture(t, root, repo, id, fake)
 		fake.postErr = nil
-		if _, err := ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i)); err == nil || !strings.Contains(err.Error(), "publication uncertain") {
-			t.Fatalf("write while a record is uncertain: %v", err)
-		}
-		if got := readStore(t, root, repo, id); projectOf(got, version) != projectOf(uncertain, version) {
-			t.Fatal("a refused apply changed the record")
-		}
+		testassert.ErrContains(t, testassert.ErrOf(ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i))), "publication uncertain", "write while a record is uncertain")
+		got := readStore(t, root, repo, id)
+		testassert.False(t, projectOf(got, version) != projectOf(uncertain, version), "a refused apply changed the record")
 		// InspectResult finds the comment in the complete observation.
 		fake.remote.Comments = append(fake.remote.Comments, ResultComment{ID: 777, AuthorID: 7, Body: uncertain.Records[version].Body})
 		before = readStore(t, root, repo, id)
@@ -356,9 +309,7 @@ func TestResultUncertainAndEquivalentRefineTheKernels(t *testing.T) {
 		after := readStore(t, root, repo, id)
 		assertRefines(t, before, after, version, reconcileOf(after, version))
 		assertRelations(t, root, repo, id, before, after)
-		if after.Records[version].CommentID != 777 {
-			t.Fatal("comment ID not recorded")
-		}
+		testassert.Eq(t, after.Records[version].CommentID, 777, "comment ID not recorded")
 	})
 
 	t.Run("equivalent", func(t *testing.T) {
@@ -368,9 +319,7 @@ func TestResultUncertainAndEquivalentRefineTheKernels(t *testing.T) {
 		before := readStore(t, root, repo, id)
 		p := fixtureProposal(i)
 		p.EquivalentCommentID, p.Body = 99, ""
-		if _, err := ApplyResult(ctx, fake, root, repo, 42, id, p); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(ApplyResult(ctx, fake, root, repo, 42, id, p)))
 		after := readStore(t, root, repo, id)
 		assertRefines(t, before, after, onlyVersion(t, after), equivalentOf(after, onlyVersion(t, after)))
 		assertRelations(t, root, repo, id, before, after)
@@ -394,9 +343,7 @@ func decisionFixture(t *testing.T) (root string, repo Repository, id string, fak
 	root, repo, id, fake = resultFixture(t)
 	i := inspectFixture(t, root, repo, id, fake)
 	record, err := ApplyResult(context.Background(), fake, root, repo, 42, id, fixtureProposal(i))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	version = record.Version
 	// decide runs one DecideResult after a fresh inspection and returns the store
 	// before it, the store as the decision save left it (when the provider was
@@ -425,44 +372,31 @@ func TestResultDecisionsRefineTheKernels(t *testing.T) {
 	// A consent is recorded, and the provider definitely rejects the close request.
 	fake.closeErr = &ResultWriteRejection{Err: errors.New("close refused")}
 	before, mid, err := decide("yes", false)
-	if err == nil {
-		t.Fatal("close rejection not reported")
-	}
+	testassert.Err(t, err, "close rejection not reported")
 	after := readStore(t, root, repo, id)
 	assertSave(before, mid, appended)
 	assertSave(mid, after, failOf(after, version))
-	if got := decisionsOf(t, root, repo, id); len(got) != 1 || got[0] != "rejected" {
-		t.Fatalf("decisions: %v", got)
-	}
+	got := decisionsOf(t, root, repo, id)
+	testassert.False(t, len(got) != 1 || got[0] != "rejected", "decisions: %v", got)
 
 	// A rejected consent is the first decision of its state version: it blocks a refusal that
 	// does not reconsider, and the first blocker decides, so it blocks the same refusal again below.
 	before = after
-	if _, _, err := decide("no", false); err == nil || !strings.Contains(err.Error(), "old close consent cannot be reused") {
-		t.Fatalf("refusal after a rejected consent: %v", err)
-	}
-	if got := readStore(t, root, repo, id); projectOf(got, version) != projectOf(before, version) {
-		t.Fatal("a refused decision changed the record")
-	}
+	testassert.ErrContains(t, testassert.ErrOf3(decide("no", false)), "old close consent cannot be reused", "refusal after a rejected consent")
+	testassert.False(t, projectOf(readStore(t, root, repo, id), version) != projectOf(before, version), "a refused decision changed the record")
 	before, _, err = decide("no", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after = readStore(t, root, repo, id)
 	assertSave(before, after, appended)
 	if got := decisionsOf(t, root, repo, id); len(got) != 2 || got[1] != "declined" {
 		t.Fatalf("decisions: %v", got)
 	}
-	if _, _, err := decide("no", false); err == nil || !strings.Contains(err.Error(), "old close consent cannot be reused") {
-		t.Fatalf("the first blocker must decide: %v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf3(decide("no", false)), "old close consent cannot be reused", "the first blocker must decide")
 
 	// The consent closes the issue.
 	fake.closeErr = nil
 	before, mid, err = decide("yes", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after = readStore(t, root, repo, id)
 	assertSave(before, mid, appended)
 	assertSave(mid, after)
@@ -472,9 +406,7 @@ func TestResultDecisionsRefineTheKernels(t *testing.T) {
 
 	// A closed remote returns the record and writes nothing.
 	before, _, err = decide("no", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after = readStore(t, root, repo, id)
 	assertRefines(t, before, after, version, rk.Keep{DigestOk: true, Closed: true})
 }
@@ -482,32 +414,23 @@ func TestResultDecisionsRefineTheKernels(t *testing.T) {
 func TestResultRefusalFirstThenConsent(t *testing.T) {
 	root, repo, id, fake, version, decide := decisionFixture(t)
 	before, _, err := decide("no", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after := readStore(t, root, repo, id)
 	assertRefines(t, before, after, version, rk.Decide{DigestOk: true, Scan: rk.ScanOpen, FieldsOk: true})
 	assertRelations(t, root, repo, id, before, after)
 
 	// The same refusal returns the record and writes nothing (the scan returns).
 	before, _, err = decide("no", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	after = readStore(t, root, repo, id)
 	assertRefines(t, before, after, version, rk.Keep{DigestOk: true, Scan: rk.ScanReturned})
-	if len(decisionsOf(t, root, repo, id)) != 1 {
-		t.Fatal("a repeated refusal wrote a decision")
-	}
+	testassert.Eq(t, len(decisionsOf(t, root, repo, id)), 1, "a repeated refusal wrote a decision")
 
 	// A consent after a refusal needs reconsideration; without it the scan refuses and nothing changes.
 	before, _, err = decide("yes", false)
-	if err == nil || !strings.Contains(err.Error(), "refusal recorded") || fake.closes != 0 {
-		t.Fatalf("consent without reconsideration: %v", err)
-	}
-	if got := readStore(t, root, repo, id); projectOf(got, version) != projectOf(before, version) || len(decisionsOf(t, root, repo, id)) != 1 {
-		t.Fatal("a refused decision changed the record")
-	}
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "refusal recorded") || fake.closes != 0, "consent without reconsideration: %v", err)
+	got := readStore(t, root, repo, id)
+	testassert.False(t, projectOf(got, version) != projectOf(before, version) || len(decisionsOf(t, root, repo, id)) != 1, "a refused decision changed the record")
 }
 
 func TestResultInspectReconcilesUncertainDecisions(t *testing.T) {
@@ -524,21 +447,15 @@ func TestResultInspectReconcilesUncertainDecisions(t *testing.T) {
 			root, repo, id, fake, _, decide := decisionFixture(t)
 			// The close request is lost without an effect: the consent stays uncertain.
 			fake.closeErr = errors.New("timeout")
-			if _, _, err := decide("yes", false); err == nil {
-				t.Fatal("lost close reported success")
-			}
+			testassert.Err(t, testassert.ErrOf3(decide("yes", false)), "lost close reported success")
 			tc.mutate(fake)
 			inspectFixture(t, root, repo, id, fake)
 			got := decisionsOf(t, root, repo, id)
-			if len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("decisions: %v, want %s", got, tc.want)
-			}
+			testassert.False(t, len(got) != 1 || got[0] != tc.want, "decisions: %v, want %s", got, tc.want)
 			// The decision kernel agrees: the same event on an uncertain consent.
 			next, ok := decisionStep(dk.State{Ds: dk.DstatUncertain}, dk.Reconcile{Closed: fake.remote.State == "closed", Same: fake.remote.StateVersion == "42:initial"})
 			if tc.want == "uncertain" {
-				if ok {
-					t.Fatal("kernel reconciled an open remote with the same state version")
-				}
+				testassert.False(t, ok, "kernel reconciled an open remote with the same state version")
 			} else if !ok || decisionStatusOf(next.Ds) != tc.want {
 				t.Fatalf("kernel: %+v %v", next, ok)
 			}
@@ -554,22 +471,16 @@ func TestResultEntrancesRefuseThroughTheKernels(t *testing.T) {
 	root, repo, id, fake := resultFixture(t)
 	i := inspectFixture(t, root, repo, id, fake)
 	published, err := ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	before := readStore(t, root, repo, id)
 	state := projectOf(before, published.Version)
 	refused := func(name string, err error, want string, event rk.Event, on rk.State) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("%s: error %v, want %q", name, err, want)
-		}
-		if got := readStore(t, root, repo, id); !reflect.DeepEqual(got, before) {
-			t.Fatalf("%s: the store changed", name)
-		}
-		if next, ok := resultStep(on, event); ok || next != on {
-			t.Fatalf("%s: the kernel accepted %#v", name, event)
-		}
+		testassert.ErrContains(t, err, want, "%s: error %v, want %q", name, err, want)
+		got := readStore(t, root, repo, id)
+		testassert.True(t, reflect.DeepEqual(got, before), "%s: the store changed", name)
+		next, ok := resultStep(on, event)
+		testassert.False(t, ok || next != on, "%s: the kernel accepted %#v", name, event)
 	}
 	apply := func(mutate func(*ResultProposal)) error {
 		i := inspectFixture(t, root, repo, id, fake)
@@ -594,12 +505,8 @@ func TestResultEntrancesRefuseThroughTheKernels(t *testing.T) {
 	bad := fixtureProposal(i2)
 	bad.Body = "see /home/user/secret"
 	_, err = ApplyResult(ctx, fake2, fake2root, fake2repo, 42, fake2id, bad)
-	if err == nil || fake2.posts != 0 || len(readStore(t, fake2root, fake2repo, fake2id).Records) != 0 {
-		t.Fatalf("private text: %v", err)
-	}
-	if _, ok := resultStep(rk.State{Iid: true}, rk.Intent{BodyOk: false, Nbod: 1, Nchk: 1, Nsound: true}); ok {
-		t.Fatal("the kernel accepted an invalid body")
-	}
+	testassert.False(t, err == nil || fake2.posts != 0 || len(readStore(t, fake2root, fake2repo, fake2id).Records) != 0, "private text: %v", err)
+	testassert.False(t, testassert.OkOf(resultStep(rk.State{Iid: true}, rk.Intent{BodyOk: false, Nbod: 1, Nchk: 1, Nsound: true})), "the kernel accepted an invalid body")
 	// A comment that is not in the observation is not an equivalent result.
 	err = apply(func(p *ResultProposal) {
 		p.EquivalentCommentID, p.Outcomes[3], p.FullyResolved, p.ResolutionEvidence = 12345, "unmet", false, ""
@@ -616,15 +523,12 @@ func TestResultEntrancesRefuseThroughTheKernels(t *testing.T) {
 		err = decide(i.Token, d)
 		refused("decision fields", err, "explicit user decision and reference required", rk.Decide{DigestOk: true, FieldsOk: false}, state)
 	}
-	// The token binds the inspection.
-	if err := decide("stale", ResultDecision{Version: published.Version, Decision: "no", UserReference: "User: no."}); err == nil {
-		t.Fatal("stale token accepted")
-	}
+	testassert.
+		// The token binds the inspection.
+		Err(t, decide("stale", ResultDecision{Version: published.Version, Decision: "no", UserReference: "User: no."}), "stale token accepted")
 	// A consent whose close outcome is uncertain blocks every later decision of its state version.
 	fake.closeErr = errors.New("timeout")
-	if err := decide(i.Token, ResultDecision{Version: published.Version, Decision: "yes", UserReference: "User: close."}); err == nil {
-		t.Fatal("lost close reported success")
-	}
+	testassert.Err(t, decide(i.Token, ResultDecision{Version: published.Version, Decision: "yes", UserReference: "User: close."}), "lost close reported success")
 	fake.closeErr = nil
 	before = readStore(t, root, repo, id)
 	state = projectOf(before, published.Version)

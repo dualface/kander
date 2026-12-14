@@ -7,6 +7,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testtemp"
 )
 
@@ -40,9 +41,8 @@ func TestMainClearsInheritedExecutionEnv(t *testing.T) {
 	names := []string{process.EnvExecutionID, process.EnvCoordinatorExecutionID}
 	if os.Getenv(childMarker) == "1" {
 		for _, name := range names {
-			if value, ok := os.LookupEnv(name); ok {
-				t.Fatalf("%s survived TestMain: %q", name, value)
-			}
+			value, ok := os.LookupEnv(name)
+			testassert.False(t, ok, "%s survived TestMain: %q", name, value)
 		}
 		return
 	}
@@ -51,7 +51,6 @@ func TestMainClearsInheritedExecutionEnv(t *testing.T) {
 	for _, name := range names {
 		cmd.Env = append(cmd.Env, name+"=inherited-"+name)
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("child test failed: %v\n%s", err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	testassert.False(t, err != nil, "child test failed: %v\n%s", err, out)
 }

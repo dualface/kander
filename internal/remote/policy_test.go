@@ -16,10 +16,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -41,9 +42,7 @@ func newPolicyClient(t *testing.T, serverURL string, adjust func(*config.Config)
 	if adjust != nil {
 		adjust(cfg)
 	}
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 	return c
 }
 
@@ -83,12 +82,8 @@ func TestRefreshPolicyWritesOnlyNewerVersions(t *testing.T) {
 		{api.ProjectPolicy{Epoch: "e2", Revision: 1, Values: values}, "e2/1"},
 	} {
 		cacheErr, err := RefreshPolicy(t.Context(), home, "http://127.0.0.1:1", "p-1", func() (*api.ProjectPolicy, error) { return &step.policy, nil })
-		if err != nil || cacheErr != nil {
-			t.Fatalf("%+v: %v %v", step.policy, cacheErr, err)
-		}
-		if got := cachedVersion(home, "http://127.0.0.1:1", "p-1"); got != step.cached {
-			t.Fatalf("after %+v the cache holds %s, want %s", step.policy, got, step.cached)
-		}
+		testassert.False(t, err != nil || cacheErr != nil, "%+v: %v %v", step.policy, cacheErr, err)
+		testassert.Eq(t, cachedVersion(home, "http://127.0.0.1:1", "p-1"), step.cached, "after")
 	}
 }
 
@@ -171,34 +166,22 @@ func TestPolicySetChangesOneValueAndKeepsUnknownKeys(t *testing.T) {
 	fake := &fakePolicyServer{project: true, policy: api.ProjectPolicy{Epoch: "e1", Revision: 4, Values: json.RawMessage(newerPolicyValues)}}
 	newPolicyClient(t, fake.serve(t), nil)
 	code, out, errOut := runCommand(NewPolicyCommand, "set", "issue.result_on_done", "ask")
-	if code != 0 || !strings.Contains(out, "revision 5") {
-		t.Fatalf("set: code=%d out=%q err=%q", code, out, errOut)
-	}
+	testassert.False(t, code != 0 || !strings.Contains(out, "revision 5"), "set: code=%d out=%q err=%q", code, out, errOut)
 	writes := fake.writes()
-	if len(writes) != 1 || writes[0].ExpectedRevision != 4 {
-		t.Fatalf("writes %+v", writes)
-	}
+	testassert.False(t, len(writes) != 1 || writes[0].ExpectedRevision != 4, "writes %+v", writes)
 	var sent, original map[string]any
-	if err := json.Unmarshal(writes[0].Values, &sent); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal([]byte(newerPolicyValues), &original); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(writes[0].Values, &sent))
+	testassert.NoErr(t, json.Unmarshal([]byte(newerPolicyValues), &original))
 	// The retired rules key of the stored policy is not written back.
 	delete(original, "rules")
 	original["issue"].(map[string]any)["result_on_done"] = "ask"
-	if a, b := mustJSON(t, sent), mustJSON(t, original); a != b {
-		t.Fatalf("written values\n%s\nwant\n%s", a, b)
-	}
+	a, b := mustJSON(t, sent), mustJSON(t, original)
+	testassert.False(t, a != b, "written values\n%s\nwant\n%s", a, b)
 }
 
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := testkit.MarshalJSON(t, v)
 	return string(data)
 }
 
@@ -214,13 +197,10 @@ func TestPolicySetRefusesOtherKeysAndValues(t *testing.T) {
 		{"set", "rules.review", "false"},
 		{"set", "git.branch_mode"},
 	} {
-		if code, _, errOut := runCommand(NewPolicyCommand, args...); code != 2 || errOut == "" {
-			t.Errorf("%v: code=%d err=%q", args, code, errOut)
-		}
+		code, _, errOut := runCommand(NewPolicyCommand, args...)
+		testassert.CheckFalse(t, code != 2 || errOut == "", "%v: code=%d err=%q", args, code, errOut)
 	}
-	if len(fake.writes()) != 0 {
-		t.Fatal("a refused set wrote")
-	}
+	testassert.Eq(t, len(fake.writes()), 0, "a refused set wrote")
 }
 
 func TestPolicySetReportsAConflictWithoutRetrying(t *testing.T) {
@@ -229,12 +209,8 @@ func TestPolicySetReportsAConflictWithoutRetrying(t *testing.T) {
 	fake.race = func() { fake.policy.Revision = 2 }
 	newPolicyClient(t, fake.serve(t), nil)
 	code, _, errOut := runCommand(NewPolicyCommand, "set", "--json", "agent_language", "ja")
-	if code == 0 || !strings.Contains(errOut, api.CodePolicyRevisionConflict) {
-		t.Fatalf("code=%d err=%q", code, errOut)
-	}
-	if len(fake.writes()) != 1 {
-		t.Fatalf("the conflict was retried: %+v", fake.writes())
-	}
+	testassert.False(t, code == 0 || !strings.Contains(errOut, api.CodePolicyRevisionConflict), "code=%d err=%q", code, errOut)
+	testassert.Eq(t, len(fake.writes()), 1, "the conflict was retried")
 }
 
 func TestPolicyInitNeedsYesOrATerminal(t *testing.T) {
@@ -242,29 +218,22 @@ func TestPolicyInitNeedsYesOrATerminal(t *testing.T) {
 	fake := &fakePolicyServer{project: true}
 	newPolicyClient(t, fake.serve(t), nil)
 	for _, args := range [][]string{{"init"}, {"init", "--json"}} {
-		if code, _, errOut := runCommand(NewPolicyCommand, args...); code != 2 || !strings.Contains(errOut, "--yes") {
-			t.Fatalf("%v: code=%d err=%q", args, code, errOut)
-		}
+		code, _, errOut := runCommand(NewPolicyCommand, args...)
+		testassert.False(t, code != 2 || !strings.Contains(errOut, "--yes"), "%v: code=%d err=%q", args, code, errOut)
 	}
 	policyTerminal = func() bool { return true }
 	policyPromptIn = strings.NewReader("n\n")
 	if code, _, errOut := runCommand(NewPolicyCommand, "init"); code != 1 || !strings.Contains(errOut, "git.branch_mode = main-develop") || !strings.Contains(errOut, "[y/N]") {
 		t.Fatalf("declined: code=%d err=%q", code, errOut)
 	}
-	if len(fake.writes()) != 0 {
-		t.Fatal("a declined or refused init wrote")
-	}
+	testassert.Eq(t, len(fake.writes()), 0, "a declined or refused init wrote")
 	policyPromptIn = strings.NewReader("y\n")
 	if code, out, errOut := runCommand(NewPolicyCommand, "init"); code != 0 || !strings.Contains(out, "revision 1") {
 		t.Fatalf("confirmed: code=%d out=%q err=%q", code, out, errOut)
 	}
 	writes := fake.writes()
-	if len(writes) != 1 || writes[0].ExpectedRevision != 0 {
-		t.Fatalf("writes %+v", writes)
-	}
-	if _, err := config.ValidatePolicyValues(writes[0].Values); err != nil {
-		t.Fatalf("init uploaded values the server refuses: %v", err)
-	}
+	testassert.False(t, len(writes) != 1 || writes[0].ExpectedRevision != 0, "writes %+v", writes)
+	testassert.NoErr(t, testassert.ErrOf(config.ValidatePolicyValues(writes[0].Values)), "init uploaded values the server refuses")
 	if code, _, errOut := runCommand(NewPolicyCommand, "init", "--yes"); code != 1 || !strings.Contains(errOut, "kander policy set") {
 		t.Fatalf("init of a set policy: code=%d err=%q", code, errOut)
 	}
@@ -289,9 +258,7 @@ func TestPolicyCommandsReportAServerWithoutPolicies(t *testing.T) {
 	}
 	for _, args := range [][]string{{"show", "--json"}, {"init", "--yes", "--json"}, {"set", "--json", "agent_language", "en"}} {
 		code, _, errOut := runCommand(NewPolicyCommand, args...)
-		if code != 1 || !strings.Contains(errOut, CodePolicyUnsupported) {
-			t.Fatalf("%v: code=%d err=%q", args, code, errOut)
-		}
+		testassert.False(t, code != 1 || !strings.Contains(errOut, CodePolicyUnsupported), "%v: code=%d err=%q", args, code, errOut)
 	}
 }
 
@@ -330,9 +297,7 @@ func TestPolicyRemarkIsMadeOncePerCommand(t *testing.T) {
 		return nil
 	}}
 	code, _, errOut := runCommand(func() *cobra.Command { return twice })
-	if code != 0 || strings.Count(errOut, "kander policy init") != 1 {
-		t.Fatalf("code=%d err=%q", code, errOut)
-	}
+	testassert.False(t, code != 0 || strings.Count(errOut, "kander policy init") != 1, "code=%d err=%q", code, errOut)
 }
 
 // When the cache cannot be written, a later configuration read of the same process still uses
@@ -342,32 +307,19 @@ func TestConfigurationReadsAfterOpenUseTheServerAnswerWithoutACache(t *testing.T
 	values := strings.Replace(newerPolicyValues, `"agent_language":"en"`, `"agent_language":"ja"`, 1)
 	fake := &fakePolicyServer{project: true, policy: api.ProjectPolicy{Epoch: "e1", Revision: 3, Values: json.RawMessage(values)}}
 	client := newPolicyClient(t, fake.serve(t), nil)
-	if err := os.MkdirAll(client.home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// A file where the cache directory belongs keeps every cache write from succeeding.
-	if err := os.WriteFile(filepath.Join(client.home, "policies"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(client.home, 0o700))
+	testassert.NoErr(
+		// A file where the cache directory belongs keeps every cache write from succeeding.
+		t, os.WriteFile(filepath.Join(client.home, "policies"), nil, 0o600))
 	var remarks bytes.Buffer
 	stderr = &remarks
 	cfg, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(t.Context(), cfg, t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(remarks.String(), "could not be written") {
-		t.Fatalf("no cache failure remark: %q", remarks.String())
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(Open(t.Context(), cfg, t.TempDir())))
+	testassert.Contains(t, remarks.String(), "could not be written", "no cache failure remark")
 	again, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.AgentLanguage != "ja" || again.Policy.Source != config.PolicySourceServer || again.Policy.Revision != 3 {
-		t.Fatalf("a later read used %q %+v", again.AgentLanguage, again.Policy)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, again.AgentLanguage != "ja" || again.Policy.Source != config.PolicySourceServer || again.Policy.Revision != 3, "a later read used %q %+v", again.AgentLanguage, again.Policy)
 }
 
 // A server that answers without a policy (an older one) is an unset policy for the whole command:
@@ -379,31 +331,20 @@ func TestServerWithoutPoliciesIsUnsetForLaterReadsOfTheCommand(t *testing.T) {
 	client := newPolicyClient(t, url, func(cfg *config.Config) { cfg.AgentLanguage = "en" })
 	values := strings.Replace(newerPolicyValues, `"agent_language":"en"`, `"agent_language":"ja"`, 1)
 	id := api.ProjectID("golf")
-	if _, err := config.StorePolicy(client.home, url, id, config.PolicySnapshot{Epoch: "e1", Revision: 2, Values: json.RawMessage(values)}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.StorePolicy(client.home, url, id, config.PolicySnapshot{Epoch: "e1", Revision: 2, Values: json.RawMessage(values)})))
 	if cfg, err := config.Load(false); err != nil || cfg.AgentLanguage != "ja" {
 		t.Fatalf("the cached policy did not apply before the command: %v %+v", err, cfg)
 	}
 	var remarks bytes.Buffer
 	stderr = &remarks
 	cfg, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(t.Context(), cfg, t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(Open(t.Context(), cfg, t.TempDir())))
 	again, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AgentLanguage != "en" || again.AgentLanguage != "en" || again.Policy.Source != config.PolicySourceLocal {
-		t.Fatalf("after Open: %q, later read %q %+v", cfg.AgentLanguage, again.AgentLanguage, again.Policy)
-	}
-	if code, _, errOut := runCommand(NewPolicyCommand, "show", "--json"); code != 1 || !strings.Contains(errOut, CodePolicyUnsupported) {
-		t.Fatalf("policy show: code=%d err=%q", code, errOut)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, cfg.AgentLanguage != "en" || again.AgentLanguage != "en" || again.Policy.Source != config.PolicySourceLocal, "after Open: %q, later read %q %+v", cfg.AgentLanguage, again.AgentLanguage, again.Policy)
+	code, _, errOut := runCommand(NewPolicyCommand, "show", "--json")
+	testassert.False(t, code != 1 || !strings.Contains(errOut, CodePolicyUnsupported), "policy show: code=%d err=%q", code, errOut)
 }
 
 // policyStateServer stands in for the server: the policy it answers when a request reaches it.
@@ -465,13 +406,9 @@ func TestRefreshPolicyOrdersConcurrentRefreshesOfOneProject(t *testing.T) {
 			}
 			close(releaseFirst)
 			for _, done := range []<-chan error{first, second} {
-				if err := <-done; err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, <-done)
 			}
-			if got := cachedVersion(home, "http://127.0.0.1:1", "p-1"); got != "e1/1" {
-				t.Fatalf("the cache holds %s, want the initialized e1/1", got)
-			}
+			testassert.Eq(t, cachedVersion(home, "http://127.0.0.1:1", "p-1"), "e1/1", "the cache holds")
 		})
 	}
 }
@@ -489,12 +426,9 @@ func TestRefreshPolicyFollowsAReimport(t *testing.T) {
 		{api.ProjectPolicy{}, "/0"},
 		{api.ProjectPolicy{Epoch: "e2", Revision: 1, Values: values}, "e2/1"},
 	} {
-		if cacheErr, err := RefreshPolicy(t.Context(), home, "http://127.0.0.1:1", "p-1", func() (*api.ProjectPolicy, error) { return &step.policy, nil }); err != nil || cacheErr != nil {
-			t.Fatal(cacheErr, err)
-		}
-		if got := cachedVersion(home, "http://127.0.0.1:1", "p-1"); got != step.cached {
-			t.Fatalf("after %+v the cache holds %s, want %s", step.policy, got, step.cached)
-		}
+		cacheErr, err := RefreshPolicy(t.Context(), home, "http://127.0.0.1:1", "p-1", func() (*api.ProjectPolicy, error) { return &step.policy, nil })
+		testassert.False(t, err != nil || cacheErr != nil, cacheErr, err)
+		testassert.Eq(t, cachedVersion(home, "http://127.0.0.1:1", "p-1"), step.cached, "after")
 	}
 }
 
@@ -506,21 +440,15 @@ func TestRefreshPolicyWithoutTheLockStoresNothing(t *testing.T) {
 	policyLockWait = 100 * time.Millisecond
 	t.Cleanup(func() { policyLockWait = previous })
 	held, err := config.BeginPolicyRefresh(t.Context(), home, "http://127.0.0.1:1", "p-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer held.End()
 	fetched := false
 	cacheErr, err := RefreshPolicy(t.Context(), home, "http://127.0.0.1:1", "p-1", func() (*api.ProjectPolicy, error) {
 		fetched = true
 		return &api.ProjectPolicy{}, nil
 	})
-	if err != nil || cacheErr == nil || !fetched {
-		t.Fatalf("fetched=%v cacheErr=%v err=%v", fetched, cacheErr, err)
-	}
-	if got := cachedVersion(home, "http://127.0.0.1:1", "p-1"); got != "none" {
-		t.Fatalf("the cache holds %s without the lock", got)
-	}
+	testassert.False(t, err != nil || cacheErr == nil || !fetched, "fetched=%v cacheErr=%v err=%v", fetched, cacheErr, err)
+	testassert.Eq(t, cachedVersion(home, "http://127.0.0.1:1", "p-1"), "none", "the cache holds")
 }
 
 // A command with a short deadline whose project cache lock another process holds, waiting for a
@@ -534,43 +462,28 @@ func TestOpenWithAShortDeadlineDoesNotWaitOutAHeldPolicyLock(t *testing.T) {
 	url := fake.serve(t)
 	client := newPolicyClient(t, url, nil)
 	held, err := config.BeginPolicyRefresh(t.Context(), client.home, url, api.ProjectID("golf"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer held.End()
 	var remarks bytes.Buffer
 	stderr = &remarks
 	cfg, err := config.Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	started := time.Now()
-	if _, err := Open(ctx, cfg, t.TempDir()); err != nil {
-		t.Fatalf("Open failed after %s: %v", time.Since(started), err)
-	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("Open took %s; the lock wait used the deadline", elapsed)
-	}
-	if cfg.AgentLanguage != "ja" || cfg.Policy.Source != config.PolicySourceServer {
-		t.Fatalf("the server policy did not apply: %q %+v", cfg.AgentLanguage, cfg.Policy)
-	}
-	if !strings.Contains(remarks.String(), "could not be written") {
-		t.Fatalf("no cache remark: %q", remarks.String())
-	}
-	if got := cachedVersion(client.home, url, api.ProjectID("golf")); got != "none" {
-		t.Fatalf("the cache was written without the lock: %s", got)
-	}
+	testassert.NoErr(t, testassert.ErrOf(Open(ctx, cfg, t.TempDir())), "Open failed after %s", time.Since(started))
+	elapsed := time.Since(started)
+	testassert.False(t, elapsed > time.Second, "Open took %s; the lock wait used the deadline", elapsed)
+	testassert.False(t, cfg.AgentLanguage != "ja" || cfg.Policy.Source != config.PolicySourceServer, "the server policy did not apply: %q %+v", cfg.AgentLanguage, cfg.Policy)
+	testassert.Contains(t, remarks.String(), "could not be written", "no cache remark")
+	testassert.Eq(t, cachedVersion(client.home, url, api.ProjectID("golf")), "none", "the cache was written without the lock")
 }
 
 // An explicit cancellation before the lock ends the refresh without its request.
 func TestRefreshPolicyStopsOnCancellationBeforeTheLock(t *testing.T) {
 	home := t.TempDir()
 	held, err := config.BeginPolicyRefresh(t.Context(), home, "http://127.0.0.1:1", "p-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer held.End()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -579,9 +492,7 @@ func TestRefreshPolicyStopsOnCancellationBeforeTheLock(t *testing.T) {
 		fetched = true
 		return &api.ProjectPolicy{}, nil
 	})
-	if !errors.Is(err, context.Canceled) || fetched {
-		t.Fatalf("err=%v fetched=%v", err, fetched)
-	}
+	testassert.False(t, !errors.Is(err, context.Canceled) || fetched, "err=%v fetched=%v", err, fetched)
 }
 
 func TestSessionPolicyRefreshGuards(t *testing.T) {
@@ -589,12 +500,9 @@ func TestSessionPolicyRefreshGuards(t *testing.T) {
 	s.AdoptPolicy(api.ProjectPolicy{Epoch: "one", Revision: 9, UpdatedBy: "initial"})
 	s.AdoptPolicy(api.ProjectPolicy{Epoch: "one", Revision: 4})
 	s.AdoptPolicy(api.ProjectPolicy{Epoch: "one", Revision: 9})
-	if got := s.CurrentPolicy(); got.Revision != 9 || got.UpdatedBy != "initial" {
-		t.Fatalf("non-advancing update changed policy: %+v", got)
-	}
-	if s.PolicyAnnounced("one", 9) || s.PolicyAnnounced("two", 0) || !s.PolicyAnnounced("one", 10) || !s.PolicyAnnounced("two", 1) {
-		t.Fatal("announcement did not respect epoch, revision and legacy zero")
-	}
+	got := s.CurrentPolicy()
+	testassert.False(t, got.Revision != 9 || got.UpdatedBy != "initial", "non-advancing update changed policy: %+v", got)
+	testassert.False(t, s.PolicyAnnounced("one", 9) || s.PolicyAnnounced("two", 0) || !s.PolicyAnnounced("one", 10) || !s.PolicyAnnounced("two", 1), "announcement did not respect epoch, revision and legacy zero")
 	s.AdoptPolicy(api.ProjectPolicy{Epoch: "two", Revision: 1})
 	if got := s.CurrentPolicy(); got.Revision != 1 || got.Epoch != "two" {
 		t.Fatalf("new epoch was ignored: %+v", got)

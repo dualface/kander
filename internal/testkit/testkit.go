@@ -86,6 +86,14 @@ func MarshalJSON(tb testing.TB, v any) []byte {
 	return testassert.Must(tb, data, err, "marshal json")
 }
 
+// UnmarshalJSON unmarshals data into a value of type T and fails the test on error.
+func UnmarshalJSON[T any](tb testing.TB, data []byte) T {
+	tb.Helper()
+	var out T
+	testassert.NoErr(tb, json.Unmarshal(data, &out), "unmarshal json")
+	return out
+}
+
 // WriteJSON marshals v as indented JSON and writes it to path.
 func WriteJSON(tb testing.TB, path string, v any) {
 	tb.Helper()
@@ -148,6 +156,18 @@ func WriteExecutable(tb testing.TB, dir, name, script string) string {
 	path := filepath.Join(dir, name)
 	testassert.NoErr(tb, os.WriteFile(path, []byte(script), 0o755), "write executable %s", path)
 	return path
+}
+
+// SkipOnWindows skips the current test on Windows with an optional reason.
+func SkipOnWindows(tb testing.TB, reason ...string) {
+	tb.Helper()
+	if runtime.GOOS != "windows" {
+		return
+	}
+	if len(reason) > 0 && reason[0] != "" {
+		tb.Skip(reason[0])
+	}
+	tb.Skip("POSIX-only test")
 }
 
 // NewJSONServer starts an httptest.Server whose responses default to

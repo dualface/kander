@@ -25,6 +25,8 @@ import (
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -161,18 +163,16 @@ func newRigOn(t *testing.T, h *harness) *rig {
 	r := &rig{harness: h, sink: &logSink{}, timeout: 2 * time.Second}
 	r.exe = filepath.Join(t.TempDir(), "kander")
 	r.writeExecutable("v1")
-	// Renaming a new file over the old one frees the old inode, and a file
-	// system such as ext4 may hand the same number to the next new file, which
-	// os.SameFile would then take for the file the worker started with. A hard
-	// link keeps the inode of v1 taken until the temporary directory is removed.
-	// A running worker holds its own binary open, so this affects tests only.
-	if err := os.Link(r.exe, r.exe+".v1"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.
+		// Renaming a new file over the old one frees the old inode, and a file
+		// system such as ext4 may hand the same number to the next new file, which
+		// os.SameFile would then take for the file the worker started with. A hard
+		// link keeps the inode of v1 taken until the temporary directory is removed.
+		// A running worker holds its own binary open, so this affects tests only.
+		NoErr(t, os.Link(r.exe, r.exe+".v1"))
 	var err error
-	if r.v1, err = fileIdentity(r.exe); err != nil {
-		t.Fatal(err)
-	}
+	r.v1, err = fileIdentity(r.exe)
+	testassert.NoErr(t, err)
 	r.probe = func() error { return nil }
 	r.spawn = func(string, string) (Successor, error) { return nil, errors.New("no spawn expected") }
 	return r
@@ -184,9 +184,7 @@ func newRigOn(t *testing.T, h *harness) *rig {
 // DELETE, so a bare os.Rename of the same moment fails with access denied;
 // internal/fs retries that busy rename for a bounded time.
 func (r *rig) writeExecutable(content string) {
-	if err := kfs.WriteExecutableAtomicInherited(filepath.Dir(r.exe), r.exe, []byte(content), true); err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoErr(r.t, kfs.WriteExecutableAtomicInherited(filepath.Dir(r.exe), r.exe, []byte(content), true))
 }
 
 func (r *rig) options() Options {
@@ -242,9 +240,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
+		testassert.False(t, time.Now().After(deadline), "timed out waiting for %s", what)
 		time.Sleep(2 * time.Millisecond)
 	}
 }
@@ -269,9 +265,7 @@ func finish(t *testing.T, done <-chan error, cancel context.CancelFunc) {
 	cancel()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("Serve: %v", err)
-		}
+		testassert.NoErr(t, err, "Serve")
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return")
 	}
@@ -282,17 +276,14 @@ func finish(t *testing.T, done <-chan error, cancel context.CancelFunc) {
 func homeBytes(t *testing.T, home string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
-	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+	testassert.NoErr(t, filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Name() == remote.WorkerLockName || d.Name() == remote.WorkerRecordName || d.Name() == "worker.log" {
 			return err
 		}
 		data, err := os.ReadFile(path)
 		files[path] = string(data)
 		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return files
 }
 
@@ -302,9 +293,7 @@ func TestServeLogsTheWorkerStart(t *testing.T) {
 	done := r.serve(ctx)
 	finish(t, done, cancel)
 	got := r.sink.find("worker started")
-	if got["version"] != version.String() || got["pid"] != float64(os.Getpid()) || got["executable"] != r.exe {
-		t.Fatalf("start log lacks version, pid or executable: %v", got)
-	}
+	testassert.False(t, got["version"] != version.String() || got["pid"] != float64(os.Getpid()) || got["executable"] != r.exe, "start log lacks version, pid or executable: %v", got)
 }
 
 func TestNoHandoverWhileTheExecutableIsUnchanged(t *testing.T) {
@@ -323,9 +312,7 @@ func TestHandoverToTheReplacedBinary(t *testing.T) {
 	r := newRig(t)
 	p, c := r.claimed("handover", true)
 	b := r.project("host-b")
-	if _, err := b.CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix the test", TargetGeneration: 1}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(b.CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix the test", TargetGeneration: 1})))
 	successorCtx, stopSuccessor := context.WithCancel(t.Context())
 	successor := make(chan error, 1)
 	var spawnHome, spawnExe string
@@ -349,42 +336,28 @@ func TestHandoverToTheReplacedBinary(t *testing.T) {
 	line := r.delivered[0]
 	r.mu.Unlock()
 	oldDir := filepath.Dir(pathFromRequestPointer(t, line))
-	if _, err := os.Stat(oldDir); err != nil {
-		t.Fatalf("request file was not kept before handover: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(oldDir)), "request file was not kept before handover")
 
 	r.writeExecutable("v2")
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("a handover ends Serve with nil: %v", err)
-		}
+		testassert.NoErr(t, err, "a handover ends Serve with nil")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the worker did not hand over")
 	}
 	requireRequestDirRemoved(t, oldDir)
-	if got := r.spawns.Load(); got != 1 || spawnHome != r.home || spawnExe != r.exe {
-		t.Fatalf("one start with the recorded path and home expected: n=%d home=%q exe=%q", got, spawnHome, spawnExe)
-	}
-	if !lockFree {
-		t.Fatal("worker.lock must be released before the new worker starts")
-	}
-	if after := homeBytes(t, r.home); fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Fatalf("a handover must not write credentials:\nbefore %v\nafter  %v", before, after)
-	}
+	got := r.spawns.Load()
+	testassert.False(t, got != 1 || spawnHome != r.home || spawnExe != r.exe, "one start with the recorded path and home expected: n=%d home=%q exe=%q", got, spawnHome, spawnExe)
+	testassert.True(t, lockFree, "worker.lock must be released before the new worker starts")
+	after := homeBytes(t, r.home)
+	testassert.False(t, fmt.Sprint(after) != fmt.Sprint(before), "a handover must not write credentials:\nbefore %v\nafter  %v", before, after)
 	log := r.sink.find("worker handed over")
-	if log == nil || log["old_version"] != version.String() || log["executable"] != r.exe || log["new_pid"] != float64(4321) {
-		t.Fatalf("handover log lacks old version, path or new PID: %v", log)
-	}
+	testassert.False(t, log == nil || log["old_version"] != version.String() || log["executable"] != r.exe || log["new_pid"] != float64(4321), "handover log lacks old version, path or new PID: %v", log)
 
 	r.expectRenewal()
 	shown, err := p.Show(t.Context(), c.TaskID)
-	if err != nil || shown.Claim.Generation != c.Generation || r.credential().Generation != c.Generation {
-		t.Fatalf("the new worker renews the same claim: %+v %v", shown.Claim, err)
-	}
-	if got := r.deliveries(); got != 1 {
-		t.Fatalf("a request delivered before the handover is not delivered again: %d", got)
-	}
+	testassert.False(t, err != nil || shown.Claim.Generation != c.Generation || r.credential().Generation != c.Generation, "the new worker renews the same claim: %+v %v", shown.Claim, err)
+	testassert.Eq(t, r.deliveries(), 1, "a request delivered before the handover is not delivered again")
 	finish(t, successor, stopSuccessor)
 }
 
@@ -399,24 +372,16 @@ func TestProbeFailureKeepsServingAndBacksOff(t *testing.T) {
 	// The worker logs the failure and records the failed identity after the
 	// probe returns; wait for its next check so both have happened.
 	r.ticks(1)
-	if r.sink.find("replaced worker binary is not usable; handover skipped") == nil {
-		t.Fatal("a failed probe is logged")
-	}
+	testassert.NotNil(t, r.sink.find("replaced worker binary is not usable; handover skipped"), "a failed probe is logged")
 	for range 3 {
 		r.expectRenewal()
 		r.ticks(2)
 	}
-	if r.probes.Load() != 1 {
-		t.Fatalf("the failed file identity is not probed again within a minute: %d", r.probes.Load())
-	}
+	testassert.Eq(t, r.probes.Load(), 1, "the failed file identity is not probed again within a minute")
 	r.writeExecutable("v3")
 	v3, err := fileIdentity(r.exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if os.SameFile(r.v1, v3) {
-		t.Fatal("v3 reuses the inode of v1; the file identity check cannot see the replacement")
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, os.SameFile(r.v1, v3), "v3 reuses the inode of v1; the file identity check cannot see the replacement")
 	waitFor(t, "an immediate probe of the new identity", func() bool { return r.probes.Load() == 2 })
 	// The worker reads the clock for the failure time after the probe returns;
 	// wait for its next check before the fake clock moves.
@@ -425,12 +390,8 @@ func TestProbeFailureKeepsServingAndBacksOff(t *testing.T) {
 		r.expectRenewal()
 	}
 	r.ticks(2)
-	if r.probes.Load() != 3 {
-		t.Fatalf("a minute later the identity is probed again: %d", r.probes.Load())
-	}
-	if r.spawns.Load() != 0 {
-		t.Fatal("a failed probe never starts a worker")
-	}
+	testassert.Eq(t, r.probes.Load(), 3, "a minute later the identity is probed again")
+	testassert.Eq(t, r.spawns.Load(), 0, "a failed probe never starts a worker")
 	finish(t, done, cancel)
 }
 
@@ -440,9 +401,7 @@ func TestMissingExecutableIsNotProbed(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := r.serve(ctx)
 	r.ticks(2)
-	if err := os.Remove(r.exe); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Remove(r.exe))
 	r.expectRenewal()
 	r.ticks(5)
 	if r.probes.Load() != 0 || r.spawns.Load() != 0 {
@@ -482,9 +441,7 @@ func TestSuccessorThatExitsIsNotTrusted(t *testing.T) {
 	waitFor(t, "the start attempt", func() bool { return r.spawns.Load() == 1 })
 	waitFor(t, "the lock back", func() bool { held, _ := remote.WorkerHeld(r.home); return held })
 	r.expectRenewal()
-	if r.sink.find("worker handed over") != nil {
-		t.Fatal("an exited worker is not a handover")
-	}
+	testassert.Nil(t, r.sink.find("worker handed over"), "an exited worker is not a handover")
 	finish(t, done, cancel)
 }
 
@@ -499,17 +456,13 @@ func TestSuccessorThatNeverTakesTheLockIsNotTrusted(t *testing.T) {
 	waitFor(t, "the start attempt", func() bool { return r.spawns.Load() == 1 })
 	waitFor(t, "the lock back", func() bool { held, _ := remote.WorkerHeld(r.home); return held })
 	r.expectRenewal()
-	if r.sink.find("worker handed over") != nil {
-		t.Fatal("a worker that holds no lock is not a handover")
-	}
+	testassert.Nil(t, r.sink.find("worker handed over"), "a worker that holds no lock is not a handover")
 	finish(t, done, cancel)
 }
 
 func TestProbeExecutable(t *testing.T) {
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	for _, tc := range []struct {
 		mode string
 		ok   bool
@@ -517,32 +470,21 @@ func TestProbeExecutable(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Setenv(probeModeEnv, tc.mode)
 			err := probeExecutable(t.Context(), self, 5*time.Second)
-			if (err == nil) != tc.ok {
-				t.Fatalf("mode %s: err=%v", tc.mode, err)
-			}
+			testassert.Eq(t, (err == nil), tc.ok, "mode")
 		})
 	}
 }
 
 func TestProbeExecutableTimeoutReapsTheProcessTree(t *testing.T) {
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	t.Setenv(probeModeEnv, "hang")
 	t.Setenv(probePIDFileEnv, pidFile)
-	if err := probeExecutable(t.Context(), self, time.Second); err == nil {
-		t.Fatal("a probe past its timeout fails")
-	}
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("the probed process never started its child: %v", err)
-	}
+	testassert.Err(t, probeExecutable(t.Context(), self, time.Second), "a probe past its timeout fails")
+	data := []byte(testkit.ReadFile(t, pidFile))
 	pid, err := strconv.Atoi(string(data))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	waitFor(t, "the descendant to be gone", func() bool {
 		_, err := process.ObserveProcess(t.Context(), pid)
 		return errors.Is(err, process.ErrProcessGone)
@@ -578,9 +520,7 @@ func (p *handoverTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return res, nil
 	}
 	defer res.Body.Close()
-	if active.Add(1) != 1 {
-		p.t.Errorf("concurrent requests to %s", req.URL.Path)
-	}
+	testassert.CheckEq(p.t, active.Add(1), 1, "concurrent requests to %s", req.URL.Path)
 	defer active.Add(-1)
 	<-req.Context().Done()
 	p.checkLock()
@@ -592,9 +532,7 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()
 			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-			if _, err := config.Save(config.DefaultConfig()); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
 			r := newRig(t)
 			t.Setenv(remote.EnvClientHome, r.home)
 			p := &handoverTransport{t: t, home: r.home}
@@ -602,13 +540,9 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 			defer client.SetDefaultTransport(nil)
 			project := r.project("host-a")
 			cred := remote.Credential{ServerURL: r.http.URL, ClientID: "host-a", ProjectID: project.ID()}
-			if _, err := remote.RegisterProject(r.home, r.http.URL, "demo", t.TempDir(), r.now()); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(r.home, r.http.URL, "demo", t.TempDir(), r.now())))
 			lock := &workerLock{home: r.home}
-			if err := lock.acquire(ctx); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, lock.acquire(ctx))
 			defer lock.release()
 			next := &workerLock{home: r.home}
 			defer next.release()
@@ -619,16 +553,12 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 			o.ExitOnHandover = outcome == "managed exit"
 			o.waitForAckPoll = func(ctx context.Context, _ time.Time) bool { return ctx.Err() == nil }
 			self, err := newHandover(o)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			r.writeExecutable("v2")
 			var probes atomic.Int32
 			drained := func() {
 				t.Helper()
-				if p.heartbeats.Load() != 0 || p.policies.Load() != 0 || probes.Load() != 0 {
-					t.Fatal("background work survived lock release")
-				}
+				testassert.False(t, p.heartbeats.Load() != 0 || p.policies.Load() != 0 || probes.Load() != 0, "background work survived lock release")
 			}
 			r.spawn = func(string, string) (Successor, error) {
 				drained()
@@ -636,9 +566,7 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 				case "spawn failure":
 					return nil, errors.New("failed to spawn")
 				case "taken":
-					if err := next.acquire(ctx); err != nil {
-						t.Fatal(err)
-					}
+					testassert.NoErr(t, next.acquire(ctx))
 					return nil, errors.New("another worker took over")
 				}
 				return &fakeSuccessor{pid: 123}, nil
@@ -650,19 +578,13 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 				if outcome == "confirm failure" {
 					return false, errors.New("confirmation failed")
 				}
-				if err := next.acquire(ctx); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, next.acquire(ctx))
 				successor.startHost(ctx)
 				waitFor(t, "successor heartbeat", func() bool { return p.heartbeats.Load() == 1 })
 				c, err := client.New(r.http.URL, "host-a")
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				list, err := c.Hosts(ctx)
-				if err != nil || len(list.Hosts) != 1 || list.Hosts[0].Conflict != "" || list.Hosts[0].WorkerID != successor.instance {
-					t.Fatalf("unexpected hosts during confirmation: %+v, %v", list, err)
-				}
+				testassert.False(t, err != nil || len(list.Hosts) != 1 || list.Hosts[0].Conflict != "" || list.Hosts[0].WorkerID != successor.instance, "unexpected hosts during confirmation: %+v, %v", list, err)
 				return true, nil
 			}
 			w := newLoop(o)
@@ -676,9 +598,7 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 			hint := api.Renewal{PolicyEpoch: "epoch", PolicyRevision: 1}
 			w.notePolicy(cred, hint)
 			dir, path, err := o.CreateRequestFile("pending")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			scope := w.keepRequestFile(ctx, keyOf(cred), "request", dir, r.now().Add(requestFileRetention))
 			var calls atomic.Int32
 			w.startAckObserver(scope, "request", 1, scope.files["request"].srvState, r.now(), "window", "marker", func(ctx context.Context, _ string) (bool, error) {
@@ -694,14 +614,10 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 			})
 			waitFor(t, "in-flight background work", func() bool { return p.heartbeats.Load() == 1 && p.policies.Load() == 1 && probes.Load() == 1 })
 			got, err := w.tryHandover(ctx, self, lock)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			switch outcome {
 			case "spawn failure", "confirm failure":
-				if got != handoverNone || lock.file == nil || scope.ctx.Err() != nil {
-					t.Fatalf("failed to resume: %v", got)
-				}
+				testassert.False(t, got != handoverNone || lock.file == nil || scope.ctx.Err() != nil, "failed to resume: %v", got)
 				if data, err := os.ReadFile(path); err != nil || string(data) != "pending" {
 					t.Fatalf("request lost: %q, %v", data, err)
 				}
@@ -714,9 +630,7 @@ func TestHandoverDrainsBackgroundWorkUnderLock(t *testing.T) {
 				if outcome == "taken" {
 					want = handoverTaken
 				}
-				if got != want || w.hostStop != nil || w.policies != nil || calls.Load() != 1 {
-					t.Fatalf("old worker restarted: %v", got)
-				}
+				testassert.False(t, got != want || w.hostStop != nil || w.policies != nil || calls.Load() != 1, "old worker restarted: %v", got)
 				successor.stopHost()
 				drained()
 			}
@@ -729,9 +643,7 @@ func TestHandoverKeepsCompletedAckAcrossPause(t *testing.T) {
 	w := h.loop
 	w.o.waitForAckPoll = func(ctx context.Context, _ time.Time) bool { return ctx.Err() == nil }
 	dir, _, err := w.o.CreateRequestFile("pending")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	scope := w.keepRequestFile(t.Context(), credentialKey{}, "request", dir, h.now().Add(requestFileRetention))
 	seen := make(chan struct{})
 	w.startAckObserver(scope, "request", 1, scope.files["request"].srvState, h.now(), "window", "marker", func(ctx context.Context, _ string) (bool, error) {
@@ -744,9 +656,7 @@ func TestHandoverKeepsCompletedAckAcrossPause(t *testing.T) {
 	h.advance(ackWindow)
 	w.resumeAckObservers()
 	w.ackObservers.Wait()
-	if got := scope.snapshotResults()["request"].note; got != ackedNote {
-		t.Fatalf("ack lost across pause: %s", got)
-	}
+	testassert.Eq(t, scope.snapshotResults()["request"].note, ackedNote, "ack lost across pause")
 }
 
 func TestHandoverWaitsForDetachedStart(t *testing.T) {
@@ -755,9 +665,7 @@ func TestHandoverWaitsForDetachedStart(t *testing.T) {
 			ctx := t.Context()
 			const origin = "https://example.invalid/app.git"
 			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-			if _, err := config.Save(config.DefaultConfig()); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
 			var reports atomic.Int32
 			h := newHarnessWrapped(t, 0, func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -774,26 +682,17 @@ func TestHandoverWaitsForDetachedStart(t *testing.T) {
 			})
 			t.Setenv(remote.EnvClientHome, h.home)
 			cl, err := client.New(h.http.URL, "host-a")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			project, err := cl.Register(ctx, "app", origin)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			root := t.TempDir()
 			for _, args := range [][]string{{"init", "-q", root}, {"-C", root, "remote", "add", "origin", origin}} {
-				if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-					t.Fatalf("git: %v %s", err, out)
-				}
+				out, err := exec.Command("git", args...).CombinedOutput()
+				testassert.False(t, err != nil, "git: %v %s", err, out)
 			}
 			overlay := fmt.Sprintf(`{"server":{"url":%q},"project":{"name":"app"}}`, h.http.URL)
-			if err := os.WriteFile(filepath.Join(root, config.OverlayFilename), []byte(overlay), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := remote.RegisterProject(h.home, h.http.URL, "app", root, h.now()); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, os.WriteFile(filepath.Join(root, config.OverlayFilename), []byte(overlay), 0o600))
+			testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(h.home, h.http.URL, "app", root, h.now())))
 			marker := filepath.Join(t.TempDir(), "child")
 			t.Setenv(probeModeEnv, "pending-start")
 			t.Setenv(probePIDFileEnv, marker)
@@ -814,14 +713,10 @@ func TestHandoverWaitsForDetachedStart(t *testing.T) {
 			}
 			w := newLoop(o)
 			lock := &workerLock{home: r.home}
-			if err := lock.acquire(ctx); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, lock.acquire(ctx))
 			defer lock.release()
 			self, err := newHandover(o)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			r.writeExecutable("v2")
 			w.startRenewals(ctx)
 			defer w.stopRenewals()
@@ -838,9 +733,7 @@ func TestHandoverWaitsForDetachedStart(t *testing.T) {
 			}
 			// Even an already queued order cannot slip between this one and the retry.
 			host.queue <- order
-			if err := os.WriteFile(marker+".finish", nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, os.WriteFile(marker+".finish", nil, 0o600))
 			waitFor(t, "start settled", func() bool { host.mu.Lock(); defer host.mu.Unlock(); return !host.running && reports.Load() == 1 })
 			want := handoverDone
 			if outcome == "rollback" {

@@ -19,6 +19,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func remoteGitFixture(t *testing.T, slug string) (*remote.Session, api.Task, string) {
@@ -42,59 +44,38 @@ func TestRemoteNativeResumeRenamesExactlyOnce(t *testing.T) {
 	t.Setenv("KANBAN_TMUX_PANE_OUTPUT", "agent screen")
 	launcher := registerStatusLauncher(t, "status-native-resume", "claude")
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g1"))
-	if _, err := StartRemote("claude", launcher, card.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", launcher, card.TaskID)))
 	prior := markRemoteExecutorStopped(t, session, card.TaskID)
 	log := os.Getenv("KANBAN_TMUX_LOG") + ".send-keys"
 	want := strings.ReplaceAll(command, "{name}", sessionName(windowName(board.Entry{TaskID: card.TaskID}, card.Text)))
 	before := mustRead(t, log)
-	if strings.Count(before, want+"\n") != 1 {
-		t.Fatalf("start delivered %q, want one %q", before, want)
-	}
+	testassert.Eq(t, strings.Count(before, want+"\n"), 1, "start delivered")
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g2"))
-	if code := RunResumeRemote([]string{card.TaskID, "--message", "Continue this session", "--launcher", launcher}); code != 0 {
-		t.Fatalf("resume exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote([]string{card.TaskID, "--message", "Continue this session", "--launcher", launcher}), 0, "resume exit")
 	after := mustRead(t, log)
 	round, ok := strings.CutPrefix(after, before)
-	if !ok || strings.Count(round, want+"\n") != 1 {
-		t.Fatalf("resume delivered %q, want one %q", round, want)
-	}
+	testassert.False(t, !ok || strings.Count(round, want+"\n") != 1, "resume delivered %q, want one %q", round, want)
 	current, ok, err := session.Credential(card.TaskID)
-	if err != nil || !ok || current.Generation != prior.Generation+1 || current.Session != prior.Session {
-		t.Fatalf("native resume did not keep the agent session: found=%t error=%v", ok, err)
-	}
+	testassert.False(t, err != nil || !ok || current.Generation != prior.Generation+1 || current.Session != prior.Session, "native resume did not keep the agent session: found=%t error=%v", ok, err)
 }
 
 func markRemoteExecutorStopped(t *testing.T, session *remote.Session, task string) remote.Credential {
 	t.Helper()
 	credential, found, err := session.Credential(task)
-	if err != nil || !found {
-		t.Fatalf("credential: %v", err)
-	}
+	testassert.False(t, err != nil || !found, "credential: %v", err)
 	child := exec.CommandContext(t.Context(), "sleep", "60")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, child.Start())
 	t.Cleanup(func() { _ = child.Process.Kill() })
 	facts, err := process.ObserveProcess(t.Context(), child.Process.Pid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	boot, err := process.BootIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	_ = child.Process.Kill()
 	_ = child.Wait()
 	credential.AgentPID, credential.AgentStart, credential.BootID = facts.PID, facts.Start, boot
-	if err := remote.WriteCredential(session.Home, credential); err != nil {
-		t.Fatal(err)
-	}
-	if got := observeLocalExecution(t.Context(), session, credential); got.Status != "stopped" {
-		t.Fatalf("presence: %+v", got)
-	}
+	testassert.NoErr(t, remote.WriteCredential(session.Home, credential))
+	got := observeLocalExecution(t.Context(), session, credential)
+	testassert.False(t, got.Status != "stopped", "presence: %+v", got)
 	return credential
 }
 
@@ -103,90 +84,53 @@ func TestRemoteNativeResumePreservesIndexWorktreeAndUntrackedFiles(t *testing.T)
 	session, task, forbidden := remoteGitFixture(t, "native-local-continuation")
 	first := taskWorktreePath(t, task.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", first)
-	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	file := filepath.Join(first, "staged.txt")
-	if err := os.WriteFile(file, []byte("staged version\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(file, []byte("staged version\n"), 0o600))
 	lifecycleGit(t, first, "add", "staged.txt")
-	if err := os.WriteFile(file, []byte("unstaged version\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(file, []byte("unstaged version\n"), 0o600))
 	binary := []byte{0, 1, 2, 0, 255, '\n'}
-	if err := os.WriteFile(filepath.Join(first, "untracked.bin"), binary, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(filepath.Join(first, "untracked.bin"), binary, 0o600))
 	old := markRemoteExecutorStopped(t, session, task.TaskID)
 	second := taskWorktreePath(t, task.TaskID, "g2")
 	t.Setenv("KANBAN_LAUNCH_CWD", second)
-	if code := RunResumeRemote([]string{task.TaskID, "--message", "Continue the preserved local edits"}); code != 0 {
-		t.Fatalf("resume exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote([]string{task.TaskID, "--message", "Continue the preserved local edits"}), 0, "resume exit")
 	next, found, err := session.Credential(task.TaskID)
-	if err != nil || !found || next.Generation != old.Generation+1 || next.ExecutionID == old.ExecutionID || next.Session != old.Session || next.Worktree != second {
-		t.Fatalf("continuation credential: %+v %v", next, err)
-	}
+	testassert.False(t, err != nil || !found || next.Generation != old.Generation+1 || next.ExecutionID == old.ExecutionID || next.Session != old.Session || next.Worktree != second, "continuation credential: %+v %v", next, err)
 	for _, dir := range []string{first, second} {
-		if actual := lifecycleGit(t, dir, "show", ":staged.txt"); actual != "staged version" {
-			t.Fatalf("index changed in %s: %s", dir, actual)
-		}
-		if actual, err := os.ReadFile(filepath.Join(dir, "staged.txt")); err != nil || string(actual) != "unstaged version\n" {
-			t.Fatalf("working content: %q %v", actual, err)
-		}
+		testassert.Eq(t, lifecycleGit(t, dir, "show", ":staged.txt"), "staged version", "index changed in %s", dir)
+		actual, err := os.ReadFile(filepath.Join(dir, "staged.txt"))
+		testassert.False(t, err != nil || string(actual) != "unstaged version\n", "working content: %q %v", actual, err)
 		if actual, err := os.ReadFile(filepath.Join(dir, "untracked.bin")); err != nil || !bytes.Equal(actual, binary) {
 			t.Fatalf("untracked bytes: %q %v", actual, err)
 		}
 	}
-	if _, err := session.Project.Renew(t.Context(), task.TaskID, *old.Claim()); err == nil {
-		t.Fatal("predecessor retained write authority")
-	}
-	if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
-		t.Fatalf("local board was used: %v", err)
-	}
+	testassert.Err(t, testassert.ErrOf(session.Project.Renew(t.Context(), task.TaskID, *old.Claim())), "predecessor retained write authority")
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(forbidden))), "local board was used")
 }
 
 func TestRemoteResumeOfLiveAgentQueuesRequestWithoutLaunching(t *testing.T) {
 	skipOnWindows(t)
 	session, task, forbidden := remoteGitFixture(t, "resume-live-collaboration")
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
-	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	before, _, _ := session.Credential(task.TaskID)
 	facts, err := process.ObserveProcess(t.Context(), os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	boot, err := process.BootIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	before.AgentPID, before.AgentStart, before.BootID = facts.PID, facts.Start, boot
-	if err := remote.WriteCredential(session.Home, before); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.WriteCredential(session.Home, before))
 	log := os.Getenv("KANBAN_TMUX_LOG")
 	prior, _ := os.ReadFile(log)
-	if code := RunResumeRemote([]string{task.TaskID, "--message", "Read this collaborative update"}); code != 0 {
-		t.Fatalf("resume exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote([]string{task.TaskID, "--message", "Read this collaborative update"}), 0, "resume exit")
 	after, _, _ := session.Credential(task.TaskID)
-	if before.ExecutionID != after.ExecutionID {
-		t.Fatal("live resume replaced its executor")
-	}
+	testassert.Eq(t, before.ExecutionID, after.ExecutionID, "live resume replaced its executor")
 	actual, _ := os.ReadFile(log)
-	if !bytes.Equal(prior, actual) {
-		t.Fatal("requesting client invoked the terminal")
-	}
+	testassert.True(t, bytes.Equal(prior, actual), "requesting client invoked the terminal")
 	requests, err := session.Project.Requests(t.Context(), task.TaskID)
-	if err != nil || len(requests) != 1 || !strings.Contains(requests[0].Message, "collaborative update") {
-		t.Fatalf("requests: %+v %v", requests, err)
-	}
-	if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
-		t.Fatalf("local board was used: %v", err)
-	}
+	testassert.False(t, err != nil || len(requests) != 1 || !strings.Contains(requests[0].Message, "collaborative update"), "requests: %+v %v", requests, err)
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(forbidden))), "local board was used")
 }
 
 // A message to a live executor starts nothing, so a default launcher that takes the terminal does
@@ -195,43 +139,28 @@ func TestRemoteResumeOfLiveAgentWithJSONIgnoresATerminalDefaultLauncher(t *testi
 	skipOnWindows(t)
 	session, task, _ := remoteGitFixture(t, "resume-live-json")
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
-	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	before, _, _ := session.Credential(task.TaskID)
 	facts, err := process.ObserveProcess(t.Context(), os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	boot, err := process.BootIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	before.AgentPID, before.AgentStart, before.BootID = facts.PID, facts.Start, boot
-	if err := remote.WriteCredential(session.Home, before); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.WriteCredential(session.Home, before))
 	// The default launcher of the configuration takes the terminal.
 	t.Cleanup(withTerminalDefaultLauncher(t))
-	if effective, err := loadEffective(); err != nil || effective.Launcher != "foreground" {
-		t.Fatalf("the default launcher is %q (%v)", effective.Launcher, err)
-	}
+	effective, err := loadEffective()
+	testassert.False(t, err != nil || effective.Launcher != "foreground", "the default launcher is %q (%v)", effective.Launcher, err)
 	log := os.Getenv("KANBAN_TMUX_LOG")
 	prior, _ := os.ReadFile(log)
 	code, stdout, stderr := commandtest.Capture(func() int {
 		return RunResumeRemote([]string{"--json", task.TaskID, "--message", "Read this update with --json"})
 	})
-	if code != 0 || stderr != "" || !strings.Contains(stdout, "request") && !strings.Contains(stdout, "status") {
-		t.Fatalf("resume: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
+	testassert.False(t, code != 0 || stderr != "" || !strings.Contains(stdout, "request") && !strings.Contains(stdout, "status"), "resume: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
 	actual, _ := os.ReadFile(log)
-	if !bytes.Equal(prior, actual) {
-		t.Fatal("requesting client invoked the terminal")
-	}
+	testassert.True(t, bytes.Equal(prior, actual), "requesting client invoked the terminal")
 	requests, err := session.Project.Requests(t.Context(), task.TaskID)
-	if err != nil || len(requests) != 1 || !strings.Contains(requests[0].Message, "with --json") {
-		t.Fatalf("requests: %+v %v", requests, err)
-	}
+	testassert.False(t, err != nil || len(requests) != 1 || !strings.Contains(requests[0].Message, "with --json"), "requests: %+v %v", requests, err)
 }
 
 // withTerminalDefaultLauncher makes the default launcher of the configuration one that takes the
@@ -259,13 +188,9 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	skipOnWindows(t)
 	session, task, _ := remoteGitFixture(t, "implicit-native-json")
 	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
-	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	markRemoteExecutorStopped(t, session, task.TaskID)
 	args := []string{task.TaskID, "--message", "Continue after the stop"}
 	log := os.Getenv("KANBAN_TMUX_LOG")
@@ -283,21 +208,15 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	restore := withTerminalDefaultLauncher(t)
 	code, stdout, stderr := commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
 	restore()
-	if code != 2 || stdout != "" || !strings.Contains(stderr, "interactive_required") {
-		t.Fatalf("refusal: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if actual, _ := os.ReadFile(log); !bytes.Equal(prior, actual) {
-		t.Fatal("the refused command invoked the terminal")
-	}
-	if after := receipts(); !slices.Equal(receiptsBefore, after) {
-		t.Fatalf("the refusal wrote a receipt: before %v, after %v", receiptsBefore, after)
-	}
+	testassert.False(t, code != 2 || stdout != "" || !strings.Contains(stderr, "interactive_required"), "refusal: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	actual, _ := os.ReadFile(log)
+	testassert.True(t, bytes.Equal(prior, actual), "the refused command invoked the terminal")
+	after := receipts()
+	testassert.True(t, slices.Equal(receiptsBefore, after), "the refusal wrote a receipt: before %v, after %v", receiptsBefore, after)
 	// The refusal left no pending receipt: the same command without --json continues the executor,
 	// in the worktree of the next generation.
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
-	if code := RunResumeRemote(args); code != 0 {
-		t.Fatalf("retry without --json: exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote(args), 0, "retry without --json: exit")
 	if actual, _ := os.ReadFile(log); bytes.Equal(prior, actual) {
 		t.Fatal("the retry did not launch")
 	}
@@ -308,31 +227,23 @@ func TestImplicitNativeResumeWithJSONRefusesBeforeTheReceiptAndReplaysCompletedO
 	restore = withTerminalDefaultLauncher(t)
 	code, stdout, stderr = commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
 	restore()
-	if code != 2 || !strings.Contains(stderr, "interactive_required") {
-		t.Fatalf("new continuation: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
+	testassert.False(t, code != 2 || !strings.Contains(stderr, "interactive_required"), "new continuation: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
 	// Another command takes the card over. When that executor has stopped too, the completed receipt
 	// of the implicit command belongs to an older execution, so repeating it is a replay that starts
 	// nothing, and --json must not refuse it for the launcher.
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g3"))
-	if code := RunResumeRemote([]string{task.TaskID, "--agent", "claude", "--decision", "test-takeover", "--message", "Take over"}); code != 0 {
-		t.Fatalf("takeover: exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote([]string{task.TaskID, "--agent", "claude", "--decision", "test-takeover", "--message", "Take over"}), 0, "takeover: exit")
 	markRemoteExecutorStopped(t, session, task.TaskID)
 	afterTakeover, _ := os.ReadFile(log)
 	restore = withTerminalDefaultLauncher(t)
 	defer restore()
 	code, stdout, stderr = commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
-	if code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, `"replayed":true`) || !strings.Contains(stdout, `"size":"small"`) || !strings.Contains(stdout, `"tier":"standard"`) {
-		t.Fatalf("replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
+	testassert.False(t, code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, `"replayed":true`) || !strings.Contains(stdout, `"size":"small"`) || !strings.Contains(stdout, `"tier":"standard"`), "replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
 	if actual, _ := os.ReadFile(log); !bytes.Equal(afterTakeover, actual) {
 		t.Fatal("the replay invoked the terminal")
 	}
 	code, stdout, stderr = commandtest.Capture(func() int { return RunResumeRemote(args) })
-	if code != 0 || !strings.Contains(stdout, "tier=standard") {
-		t.Fatalf("text replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
+	testassert.False(t, code != 0 || !strings.Contains(stdout, "tier=standard"), "text replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
 	if actual, _ := os.ReadFile(log); !bytes.Equal(afterTakeover, actual) {
 		t.Fatal("the text replay invoked the terminal")
 	}
@@ -346,50 +257,32 @@ func pendingImplicitResume(t *testing.T, slug string) (api.Task, []string) {
 	skipOnWindows(t)
 	session, task, _ := remoteGitFixture(t, slug)
 	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
-	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	markRemoteExecutorStopped(t, session, task.TaskID)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	args := []string{task.TaskID, "--message", "Continue after the stop"}
-	if code := RunResumeRemote(args); code != 0 {
-		t.Fatalf("resume: exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote(args), 0, "resume: exit")
 	dir := filepath.Join(root, "launch-actions")
 	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	reopened := 0
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var receipt map[string]any
-		if err := json.Unmarshal(data, &receipt); err != nil {
-			t.Fatal(err)
-		}
+		data := []byte(testkit.ReadFile(t, path))
+		receipt := testkit.UnmarshalJSON[map[string]any](t, data)
 		if receipt["kind"] == "native-resume-command" {
 			receipt["phase"] = "pending"
 			data, _ = json.Marshal(receipt)
-			if err := os.WriteFile(path, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, os.WriteFile(path, data, 0o600))
 			reopened++
 		}
 	}
-	if reopened != 1 {
-		t.Fatalf("found %d command receipts", reopened)
-	}
+	testassert.Eq(t, reopened, 1, "found")
 	return task, args
 }
 
@@ -403,12 +296,9 @@ func TestImplicitNativeResumeWithJSONReplaysACompletedLaunchOfAPendingCommand(t 
 	restore := withTerminalDefaultLauncher(t)
 	defer restore()
 	code, stdout, stderr := commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
-	if code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, "replayed") {
-		t.Fatalf("replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if after, _ := os.ReadFile(log); !bytes.Equal(before, after) {
-		t.Fatal("the replay invoked the terminal")
-	}
+	testassert.False(t, code != 0 || strings.Contains(stderr, "interactive_required") || !strings.Contains(stdout, "replayed"), "replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	after, _ := os.ReadFile(log)
+	testassert.True(t, bytes.Equal(before, after), "the replay invoked the terminal")
 }
 
 // The session of an implicit resume is open when its launch runs, so the check that precedes the
@@ -427,12 +317,8 @@ func TestImplicitNativeResumeWithJSONDoesNotLookTheProjectUpAgain(t *testing.T) 
 	restore := withTerminalDefaultLauncher(t)
 	defer restore()
 	code, stdout, stderr := commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
-	if code != 0 || strings.Contains(stderr, "interactive_required") || strings.Contains(stderr, failing.Error()) || !strings.Contains(stdout, "replayed") {
-		t.Fatalf("replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if lookups != 0 {
-		t.Fatalf("the launch of an open session looked the project up %d times", lookups)
-	}
+	testassert.False(t, code != 0 || strings.Contains(stderr, "interactive_required") || strings.Contains(stderr, failing.Error()) || !strings.Contains(stdout, "replayed"), "replay: code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	testassert.Eq(t, lookups, 0, "the launch of an open session looked the project up")
 }
 
 func TestRemoteReleaseAndFreshTakeoverAcrossIndependentClones(t *testing.T) {
@@ -440,22 +326,14 @@ func TestRemoteReleaseAndFreshTakeoverAcrossIndependentClones(t *testing.T) {
 	session, task, forbidden := remoteGitFixture(t, "cross-clone-takeover")
 	first := taskWorktreePath(t, task.TaskID, "g1")
 	t.Setenv("KANBAN_LAUNCH_CWD", first)
-	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(first, "delivered.txt"), []byte("shared takeover source\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
+	testassert.NoErr(t, os.WriteFile(filepath.Join(first, "delivered.txt"), []byte("shared takeover source\n"), 0o600))
 	lifecycleGit(t, first, "add", "delivered.txt")
 	lifecycleGit(t, first, "commit", "-m", "Publish takeover source")
 	commit := lifecycleGit(t, first, "rev-parse", "HEAD")
 	old, _, _ := session.Credential(task.TaskID)
-	if _, err := session.PublishCommit(t.Context(), first, task.TaskID, commit, old); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(first, "private-dirty.txt"), []byte("preserve predecessor scene"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(session.PublishCommit(t.Context(), first, task.TaskID, commit, old)))
+	testassert.NoErr(t, os.WriteFile(filepath.Join(first, "private-dirty.txt"), []byte("preserve predecessor scene"), 0o600))
 	old = markRemoteExecutorStopped(t, session, task.TaskID)
 	// With --json the release is one object and nothing on stderr.
 	code, released, diagnostics := commandtest.Capture(func() int {
@@ -469,45 +347,29 @@ func TestRemoteReleaseAndFreshTakeoverAcrossIndependentClones(t *testing.T) {
 		t.Fatalf("release exit %d stdout=%q stderr=%q %v", code, released, diagnostics, err)
 	}
 	lost, err := session.Project.Show(t.Context(), task.TaskID)
-	if err != nil || lost.Claim.Status != api.ClaimLost {
-		t.Fatalf("release: %+v %v", lost, err)
-	}
+	testassert.False(t, err != nil || lost.Claim.Status != api.ClaimLost, "release: %+v %v", lost, err)
 	second := t.TempDir()
 	lifecycleGit(t, second, "clone", "--no-local", "--single-branch", "--branch", "v2", session.Info.Remote, second)
-	if lifecycleGit(t, second, "rev-parse", "--path-format=absolute", "--git-common-dir") == lifecycleGit(t, first, "rev-parse", "--path-format=absolute", "--git-common-dir") {
-		t.Fatal("clones share object storage")
-	}
-	if err := exec.CommandContext(t.Context(), "git", "-C", second, "cat-file", "-e", commit+"^{commit}").Run(); err == nil {
-		t.Fatal("fresh clone already had delivery object")
-	}
+	testassert.NotEq(t, lifecycleGit(t, second, "rev-parse", "--path-format=absolute", "--git-common-dir"), lifecycleGit(t, first, "rev-parse", "--path-format=absolute", "--git-common-dir"), "clones share object storage")
+	testassert.Err(t, exec.CommandContext(t.Context(), "git", "-C", second, "cat-file", "-e", commit+"^{commit}").Run(), "fresh clone already had delivery object")
 	t.Chdir(second)
 	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "second-client"))
 	cfg, err := loadEffective()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	successor, err := remote.Open(t.Context(), cfg, second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	nextWorktree := taskWorktreePath(t, task.TaskID, "g2")
 	t.Setenv("KANBAN_LAUNCH_CWD", nextWorktree)
-	if code := RunResumeRemote([]string{task.TaskID, "--agent", "claude", "--decision", "Explicit cross-host handoff", "--message", "Continue from the published source"}); code != 0 {
-		t.Fatalf("takeover exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote([]string{task.TaskID, "--agent", "claude", "--decision", "Explicit cross-host handoff", "--message", "Continue from the published source"}), 0, "takeover exit")
 	next, found, err := successor.Credential(task.TaskID)
-	if err != nil || !found || next.Generation != 2 || next.ClientID == old.ClientID || next.BaseCommit != commit {
-		t.Fatalf("new holder: %+v %v", next, err)
-	}
+	testassert.False(t, err != nil || !found || next.Generation != 2 || next.ClientID == old.ClientID || next.BaseCommit != commit, "new holder: %+v %v", next, err)
 	if actual, err := os.ReadFile(filepath.Join(nextWorktree, "delivered.txt")); err != nil || string(actual) != "shared takeover source\n" {
 		t.Fatalf("shared delivery: %q %v", actual, err)
 	}
 	if actual, err := os.ReadFile(filepath.Join(first, "private-dirty.txt")); err != nil || string(actual) != "preserve predecessor scene" {
 		t.Fatalf("predecessor scene: %q %v", actual, err)
 	}
-	if _, err := os.Stat(forbidden); !os.IsNotExist(err) {
-		t.Fatalf("local board was used: %v", err)
-	}
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(forbidden))), "local board was used")
 }
 
 // receiptFiles returns the contents of every receipt below root, by file name.
@@ -517,10 +379,7 @@ func receiptFiles(t *testing.T, root string) map[string]string {
 	entries, _ := os.ReadDir(dir)
 	files := map[string]string{}
 	for _, entry := range entries {
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
+		data := []byte(testkit.ReadFile(t, filepath.Join(dir, entry.Name())))
 		files[entry.Name()] = string(data)
 	}
 	return files
@@ -537,22 +396,14 @@ func setReceiptPhase(t *testing.T, root, kind, phase string) []string {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var receipt map[string]any
-		if err := json.Unmarshal(data, &receipt); err != nil {
-			t.Fatal(err)
-		}
+		data := []byte(testkit.ReadFile(t, path))
+		receipt := testkit.UnmarshalJSON[map[string]any](t, data)
 		if receipt["kind"] != kind {
 			continue
 		}
 		receipt["phase"] = phase
 		data, _ = json.Marshal(receipt)
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(path, data, 0o600))
 		changed = append(changed, entry.Name())
 	}
 	return changed
@@ -565,31 +416,22 @@ func TestFailedLaunchReceiptSurvivesARefusedJSONRetry(t *testing.T) {
 	skipOnWindows(t)
 	session, task, _ := remoteGitFixture(t, "failed-receipt-json")
 	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
-	if _, err := StartRemote("claude", "", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
-	if changed := setReceiptPhase(t, root, "task-launch", "failed"); len(changed) != 1 {
-		t.Fatalf("changed %v", changed)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "", task.TaskID)))
+	changed := setReceiptPhase(t, root, "task-launch", "failed")
+	testassert.False(t, len(changed) != 1, "changed %v", changed)
 	before := receiptFiles(t, root)
 	log := os.Getenv("KANBAN_TMUX_LOG")
 	prior, _ := os.ReadFile(log)
 	restore := withTerminalDefaultLauncher(t)
 	defer restore()
 	code, stdout, stderr := commandtest.Capture(func() int { return RunStartRemote([]string{"--json", "--agent", "claude", task.TaskID}) })
-	if code != 2 || stdout != "" || !strings.Contains(stderr, "interactive_required") {
-		t.Fatalf("code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if after := receiptFiles(t, root); !maps.Equal(before, after) {
-		t.Fatalf("the refused retry changed the receipts:\nbefore %v\nafter  %v", before, after)
-	}
-	if actual, _ := os.ReadFile(log); !bytes.Equal(prior, actual) {
-		t.Fatal("the refused retry invoked the terminal")
-	}
+	testassert.False(t, code != 2 || stdout != "" || !strings.Contains(stderr, "interactive_required"), "code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	after := receiptFiles(t, root)
+	testassert.True(t, maps.Equal(before, after), "the refused retry changed the receipts:\nbefore %v\nafter  %v", before, after)
+	actual, _ := os.ReadFile(log)
+	testassert.True(t, bytes.Equal(prior, actual), "the refused retry invoked the terminal")
 }
 
 // Two overlapping retries of an implicit resume whose launch completed but whose command receipt
@@ -600,23 +442,16 @@ func TestOverlappingImplicitResumeRetriesRefuseUnderTheLockWithoutRewriting(t *t
 	skipOnWindows(t)
 	session, task, _ := remoteGitFixture(t, "implicit-native-overlap")
 	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g1"))
-	if _, err := StartRemote("claude", "tmux", task.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	markRemoteExecutorStopped(t, session, task.TaskID)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, task.TaskID, "g2"))
 	args := []string{task.TaskID, "--message", "Continue after the stop"}
-	if code := RunResumeRemote(args); code != 0 {
-		t.Fatalf("resume: exit %d", code)
-	}
+	testassert.Eq(t, RunResumeRemote(args), 0, "resume: exit")
 	complete := receiptFiles(t, root)
-	if changed := setReceiptPhase(t, root, "native-resume-command", "pending"); len(changed) != 1 {
-		t.Fatalf("changed %v", changed)
-	}
+	changed := setReceiptPhase(t, root, "native-resume-command", "pending")
+	testassert.False(t, len(changed) != 1, "changed %v", changed)
 	pending := receiptFiles(t, root)
 	markRemoteExecutorStopped(t, session, task.TaskID)
 	// The other retry completes the command receipt after this one decided.
@@ -625,9 +460,7 @@ func TestOverlappingImplicitResumeRetriesRefuseUnderTheLockWithoutRewriting(t *t
 	afterEarlyNativeGate = func() {
 		for name, text := range complete {
 			if text != pending[name] {
-				if err := os.WriteFile(filepath.Join(root, "launch-actions", name), []byte(text), 0o600); err != nil {
-					t.Error(err)
-				}
+				testassert.CheckNoErr(t, os.WriteFile(filepath.Join(root, "launch-actions", name), []byte(text), 0o600))
 			}
 		}
 	}
@@ -636,15 +469,9 @@ func TestOverlappingImplicitResumeRetriesRefuseUnderTheLockWithoutRewriting(t *t
 	restore := withTerminalDefaultLauncher(t)
 	defer restore()
 	code, stdout, stderr := commandtest.Capture(func() int { return RunResumeRemote(append([]string{"--json"}, args...)) })
-	if code != 2 || stdout != "" || !strings.Contains(stderr, "interactive_required") {
-		t.Fatalf("code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
-	}
-	if after := receiptFiles(t, root); !maps.EqualFunc(after, complete, func(a, b string) bool {
-		return a == b || strings.TrimSpace(a) == strings.TrimSpace(b)
-	}) {
-		t.Fatalf("the refusal rewrote a receipt:\nwant %v\ngot  %v", complete, after)
-	}
-	if actual, _ := os.ReadFile(log); !bytes.Equal(prior, actual) {
-		t.Fatal("the refused retry invoked the terminal")
-	}
+	testassert.False(t, code != 2 || stdout != "" || !strings.Contains(stderr, "interactive_required"), "code=%d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	after := receiptFiles(t, root)
+	testassert.True(t, maps.EqualFunc(after, complete, func(a, b string) bool { return a == b || strings.TrimSpace(a) == strings.TrimSpace(b) }), "the refusal rewrote a receipt:\nwant %v\ngot  %v", complete, after)
+	actual, _ := os.ReadFile(log)
+	testassert.True(t, bytes.Equal(prior, actual), "the refused retry invoked the terminal")
 }
