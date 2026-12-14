@@ -226,7 +226,20 @@ func TestNewJSONServer(t *testing.T) {
 	testassert.Eq(t, string(body), `{"ok":true}`)
 	got := testkit.UnmarshalJSON[map[string]bool](t, body)
 	testassert.True(t, got["ok"])
-	if runtime.GOOS != "windows" {
+}
+
+func TestSkipOnWindows(t *testing.T) {
+	continued := false
+	t.Run("current_platform", func(t *testing.T) {
 		testkit.SkipOnWindows(t, "posix only")
+		if runtime.GOOS == "windows" {
+			t.Fatal("SkipOnWindows must stop execution on Windows")
+		}
+		continued = true
+	})
+	if runtime.GOOS == "windows" {
+		testassert.False(t, continued, "execution must stop at SkipOnWindows on Windows")
+	} else {
+		testassert.True(t, continued, "execution must continue past SkipOnWindows on non-Windows")
 	}
 }

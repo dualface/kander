@@ -161,7 +161,12 @@ func WriteExecutable(tb testing.TB, dir, name, script string) string {
 // SkipOnWindows skips the current test on Windows with an optional reason.
 func SkipOnWindows(tb testing.TB, reason ...string) {
 	tb.Helper()
-	if runtime.GOOS != "windows" {
+	skipOnOS(tb, runtime.GOOS, reason...)
+}
+
+func skipOnOS(tb testing.TB, goos string, reason ...string) {
+	tb.Helper()
+	if goos != "windows" {
 		return
 	}
 	if len(reason) > 0 && reason[0] != "" {
