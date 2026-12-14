@@ -134,6 +134,7 @@ func (f *logFixture) polls(t *testing.T, wait string) []string {
 	task := "/tasks/" + f.task
 	calls := []struct{ method, path, key string }{
 		{http.MethodGet, f.path("/events?wait=" + wait), ""},
+		{http.MethodGet, "/api/v1/events?wait=" + wait, ""},
 		{http.MethodPost, f.path("/snapshot"), ""},
 		{http.MethodGet, f.path("/tasks"), ""},
 		{http.MethodPost, f.path(task + "/renew"), ""},
@@ -190,8 +191,11 @@ func TestFailedSlowAndOtherRequestsKeepTheirLevel(t *testing.T) {
 	if code := f.call(t, http.MethodGet, f.path("/events?wait=x"), "", nil, nil); code != http.StatusBadRequest {
 		t.Fatalf("a malformed event poll = %d", code)
 	}
+	if code := f.call(t, http.MethodGet, "/api/v1/events?wait=x", "", nil, nil); code != http.StatusBadRequest {
+		t.Fatalf("a malformed global event poll = %d", code)
+	}
 	got := f.log.requests(t)
-	if got["POST "+renew] != "INFO" || got["GET "+f.path("/events")] != "INFO" {
+	if got["POST "+renew] != "INFO" || got["GET "+f.path("/events")] != "INFO" || got["GET /api/v1/events"] != "INFO" {
 		t.Fatalf("failed polls must keep INFO: %v", got)
 	}
 
