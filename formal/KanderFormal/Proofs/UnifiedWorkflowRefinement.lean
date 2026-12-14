@@ -453,6 +453,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | archivePrune => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
       | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
       | serverGC => exact ⟨.postServerGC, by decide, rfl⟩
+      | serverGCRoster => exact ⟨.postServerGC, by decide, rfl⟩
       | clientGC => exact ⟨.loopClientGC, by decide, Or.inl rfl⟩
       | startupLoad => exact ⟨.loopStartupOpenReopen, by decide, rfl⟩
       | importPub => exact ⟨.postProjectImport, by decide, rfl⟩

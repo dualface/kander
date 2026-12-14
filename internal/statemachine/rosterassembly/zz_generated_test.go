@@ -248,6 +248,14 @@ var vectorEvents = []Event{
 	PublicationPage{Size: true, InRange: true, Last: false, Full: true},
 	PublicationPage{Size: true, InRange: true, Last: true, Full: false},
 	PublicationPage{Size: true, InRange: true, Last: true, Full: true},
+	Quota{PartsInBound: false, DirsInBound: false, BytesInBound: false},
+	Quota{PartsInBound: false, DirsInBound: false, BytesInBound: true},
+	Quota{PartsInBound: false, DirsInBound: true, BytesInBound: false},
+	Quota{PartsInBound: false, DirsInBound: true, BytesInBound: true},
+	Quota{PartsInBound: true, DirsInBound: false, BytesInBound: false},
+	Quota{PartsInBound: true, DirsInBound: false, BytesInBound: true},
+	Quota{PartsInBound: true, DirsInBound: true, BytesInBound: false},
+	Quota{PartsInBound: true, DirsInBound: true, BytesInBound: true},
 }
 
 func encodeParams(p Params) string {
@@ -290,6 +298,8 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("receiptOriginal", "present", vectortest.Bool(ev.Present), "integrated", vectortest.Bool(ev.Integrated), "delivery", vectortest.Bool(ev.Delivery), "member", vectortest.Bool(ev.Member))
 	case PublicationPage:
 		return vectortest.Event("publicationPage", "size", vectortest.Bool(ev.Size), "inRange", vectortest.Bool(ev.InRange), "last", vectortest.Bool(ev.Last), "full", vectortest.Bool(ev.Full))
+	case Quota:
+		return vectortest.Event("quota", "partsInBound", vectortest.Bool(ev.PartsInBound), "dirsInBound", vectortest.Bool(ev.DirsInBound), "bytesInBound", vectortest.Bool(ev.BytesInBound))
 	}
 	return "null"
 }

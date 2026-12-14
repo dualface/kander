@@ -279,7 +279,9 @@ def OnlyHostReg (u u' : UnifiedState) : Prop :=
 def OnlyIssueImport (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with issueImport := u'.control.issueImport } }
 def OnlyServerGC (u u' : UnifiedState) : Prop :=
-  u' = { u with control := { u.control with serverGC := u'.control.serverGC } }
+  u' = { u with control := { u.control with
+    serverGC := u'.control.serverGC,
+    serverGCRoster := u'.control.serverGCRoster } }
 def OnlyStartupLease (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with startupLease := u'.control.startupLease } }
 def OnlyImportPub (u u' : UnifiedState) : Prop :=

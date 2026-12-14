@@ -53,6 +53,7 @@ private def witnessControlParams : ControlPlaneParams where
   archivePrune := defaultParams
   reviewCompaction := defaultParams
   serverGC := defaultParams
+  serverGCRoster := defaultParams
   clientGC := defaultParams
   startupTTL := 10
   importIntent := witnessImportIntent

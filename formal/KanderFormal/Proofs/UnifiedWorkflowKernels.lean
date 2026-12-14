@@ -150,6 +150,7 @@ def dedicatedMachines : List Machine := [
   Machines.ReviewCompaction.reviewCompactionMachine,
   Machines.CompactionGuards.compactionGuardsMachine,
   Machines.ServerGCReceipt.serverGCReceiptMachine,
+  Machines.ServerGCRoster.serverGCRosterMachine,
   Machines.ClientGCRemoval.clientGCRemovalMachine,
   Machines.ReviewCycle.machine,
   Machines.ReviewConclusion.machine,

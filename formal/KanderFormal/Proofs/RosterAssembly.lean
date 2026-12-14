@@ -222,7 +222,11 @@ theorem confirm_replay_binding (p o t m : Bool) :
     check "confirmReplay" [p,o,t,m] = (p && o && t && m) := by
   cases p <;> cases o <;> cases t <;> cases m <;> rfl
 
-def audited := [``fresh_claim, ``refresh_binding, ``confirm_replay_binding, ``wellTyped, ``part_size, ``boundaries, ``bounded_suffix,
+theorem quota_binding (parts dirs bytes : Bool) :
+    check "quota" [parts, dirs, bytes] = (parts && dirs && bytes) := by
+  cases parts <;> cases dirs <;> cases bytes <;> rfl
+
+def audited := [``fresh_claim, ``refresh_binding, ``confirm_replay_binding, ``quota_binding, ``wellTyped, ``part_size, ``boundaries, ``bounded_suffix,
   ``complete_members_and_edges, ``preserves_payload, ``ready_binding, ``part_binding, ``claim_binding, ``receipt_binding, ``publication_page,
   ``repeat_page_iff, ``append_page_iff, ``complete_claim, ``same_members_iff, ``stale_refused_fresh_available]
 

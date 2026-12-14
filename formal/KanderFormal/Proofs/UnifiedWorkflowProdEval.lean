@@ -33,6 +33,7 @@ inductive CoreWrite where
   | deliver (a : Attestation)
   | policy (e : Event)
   | serverGC (e : Event)
+  | serverGCRoster (e : Event)
   | importIssues (e : Event)
   | heartbeat (input : HostRegistry.HeartbeatInput)
   | removeMember (planID : Nat) (coordinator : Coordinator.Gp) (generation tokenGen index : Nat)
@@ -365,6 +366,10 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       match h : step Machines.ServerGCReceipt.serverGCReceiptMachine cp.serverGC c.serverGC e with
       | none => none
       | some _ => some ⟨.postServerGC, _, .stepControl (.serverGC ready h), rfl, by decide, by decide⟩
+    | .serverGCRoster e =>
+      match h : step Machines.ServerGCRoster.serverGCRosterMachine cp.serverGCRoster c.serverGCRoster e with
+      | none => none
+      | some _ => some ⟨.postServerGC, _, .stepControl (.serverGCRoster ready h), rfl, by decide, by decide⟩
     | .importIssues e =>
       match h : step IssueImport.M cp.issueImport c.issueImport e with
       | none => none

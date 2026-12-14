@@ -33,7 +33,8 @@ def rosterAssemblyMachine : Machine where
     flags "receiptVersion" ["target", "execution", "generation", "revision"],
     flags "receiptOriginal" ["present", "integrated", "delivery", "member"],
     ⟨"publicationPage", ["size", "inRange", "last", "full"].map (fun n => ⟨n, .scalar .bool⟩),
-      all [.arg "size", .arg "inRange", .or (.arg "last") (.arg "full")], []⟩]
+      all [.arg "size", .arg "inRange", .or (.arg "last") (.arg "full")], []⟩,
+    flags "quota" ["partsInBound", "dirsInBound", "bytesInBound"]]
   queries := []
 
 end KanderFormal.Machines.RosterAssembly

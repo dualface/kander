@@ -28,6 +28,7 @@ structure ControlPlaneParams where
   archivePrune : Params
   reviewCompaction : Params
   serverGC : Params
+  serverGCRoster : Params
   clientGC : Params
   startupTTL : Nat
   importIntent : ImportPublicationRecovery.IntentRecord
@@ -141,6 +142,7 @@ structure ControlPlaneState where
   archivePrune : State
   reviewCompaction : State
   serverGC : State
+  serverGCRoster : State
   clientGC : State
   startupLease : StartupLeaseRecovery.MultiProjectState
   importPub : ImportPublicationRecovery.PubFS
@@ -227,6 +229,7 @@ def initialControlPlane (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → 
   archivePrune := initial Machines.ArchivePrune.archivePruneMachine cp.archivePrune
   reviewCompaction := initial Machines.ReviewCompaction.reviewCompactionMachine cp.reviewCompaction
   serverGC := initial Machines.ServerGCReceipt.serverGCReceiptMachine cp.serverGC
+  serverGCRoster := initial Machines.ServerGCRoster.serverGCRosterMachine cp.serverGCRoster
   clientGC := initial Machines.ClientGCRemoval.clientGCRemovalMachine cp.clientGC
   startupLease := StartupLeaseRecovery.initialMultiProjectState t0 exp0
   importPub := ImportPublicationRecovery.finalFS cp.importSourceDigest
@@ -311,6 +314,7 @@ structure ControlPlaneInv (cp : ControlPlaneParams) (c : ControlPlaneState) : Pr
   archivePruneInv : ArchivePrune.Inv cp.archivePrune c.archivePrune
   reviewCompactionInv : ReviewCompaction.Inv cp.reviewCompaction c.reviewCompaction
   serverGCInv : ServerGCReceipt.Inv cp.serverGC c.serverGC
+  serverGCRosterInv : ServerGCRoster.Inv cp.serverGCRoster c.serverGCRoster
   clientGCInv : ClientGCRemoval.Inv cp.clientGC c.clientGC
   startupLeaseInv : StartupLeaseInv cp.startupTTL c.startupLease
   importPubCut : ImportPublicationRecovery.ReachableCut cp.importTargetDigest cp.importSourceDigest c.importPub
@@ -337,6 +341,7 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
   archivePruneInv := ArchivePrune.init cp.archivePrune
   reviewCompactionInv := ReviewCompaction.init cp.reviewCompaction
   serverGCInv := ServerGCReceipt.init cp.serverGC
+  serverGCRosterInv := ServerGCRoster.init cp.serverGCRoster
   clientGCInv := ClientGCRemoval.init cp.clientGC
   startupLeaseInv := initialStartupLeaseInv cp.startupTTL t0 exp0
   importPubCut := by
@@ -413,6 +418,10 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       (ready : BusinessReady c)
       (h : step Machines.ServerGCReceipt.serverGCReceiptMachine cp.serverGC c.serverGC e = some s') :
       ControlPlaneStep cp c { c with serverGC := s' }
+  | serverGCRoster {c : ControlPlaneState} {e : Event} {s' : State}
+      (ready : BusinessReady c)
+      (h : step Machines.ServerGCRoster.serverGCRosterMachine cp.serverGCRoster c.serverGCRoster e = some s') :
+      ControlPlaneStep cp c { c with serverGCRoster := s' }
   | clientGC {c : ControlPlaneState} {e : Event} {s' : State}
       (ready : BusinessReady c)
       (admit : e.name = "writeRecord" → lookup "phase" (c.shell .clientGCAdmission) = some (enumV 3))
@@ -473,6 +482,7 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
   | archivePrune _ _ _ _ _ hs => exact { hInv with archivePruneInv := ArchivePrune.step_inv _ _ _ _ hInv.archivePruneInv hs }
   | reviewCompaction _ _ _ _ hs => exact { hInv with reviewCompactionInv := ReviewCompaction.step_inv _ _ _ _ hInv.reviewCompactionInv hs }
   | serverGC _ hs => exact { hInv with serverGCInv := ServerGCReceipt.step_inv _ _ _ _ hInv.serverGCInv hs }
+  | serverGCRoster _ hs => exact { hInv with serverGCRosterInv := ServerGCRoster.step_inv _ _ _ _ hInv.serverGCRosterInv hs }
   | clientGC _ _ hs => exact { hInv with clientGCInv := ClientGCRemoval.step_inv _ _ _ _ hInv.clientGCInv hs }
   | startupLoad hs => exact { hInv with startupLeaseInv := startupLoadStep_preserves_inv hInv.startupLeaseInv hs }
   | beginImport =>
@@ -534,7 +544,7 @@ theorem controlPlaneInv_maint_converges {cp : ControlPlaneParams} {c : ControlPl
     | nil x =>
       intro c0 hJ hEq
       cases c0 with
-      | mk cm sr po bi hr ii ap rc sg cg sl ip mt pause shells pl bl =>
+      | mk cm sr po bi hr ii ap rc sg sgr cg sl ip mt pause shells pl bl =>
         cases mt with
         | mk j st =>
           dsimp only at hJ hEq; subst hJ; subst hEq; exact .nil _
