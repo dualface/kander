@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +10,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/clientgcremoval"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 type clientGCStepRecord struct {
@@ -44,17 +45,10 @@ func writeRemovalRecordFixture(t *testing.T, f *gcFixture, task string, w Execut
 		ExecutionID: w.ExecutionID,
 		Generation:  w.Generation,
 	}
-	data, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := testkit.MarshalJSON(t, rec)
 	path := filepath.Join(f.root, "gc-removals", task, "g1.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testassert.NoErr(t, os.WriteFile(path, append(data, '\n'), 0o600))
 	return path
 }
 
@@ -115,13 +109,9 @@ func TestClientGCRemovalKernelRefinementFiveStepNormalPath(t *testing.T) {
 	}
 	steps := recordClientGCSteps(t)
 	res := f.run(false)
-	if res.Incomplete() || exists(t, w.Path) || f.registered(w.Path) || f.branchExists(w.Branch) || exists(t, intent) || exists(t, record) {
-		t.Fatalf("normal 5-step removal did not converge: %+v", res)
-	}
+	testassert.False(t, res.Incomplete() || exists(t, w.Path) || f.registered(w.Path) || f.branchExists(w.Branch) || exists(t, intent) || exists(t, record), "normal 5-step removal did not converge: %+v", res)
 	endProj := projectClientGCRemovalDisk(t, f, gcTask, w, tip)
-	if !clientgcremoval.IsConverged(endProj, clientGCRemovalParams) {
-		t.Fatalf("end disk+Git projection did not converge: %+v", endProj)
-	}
+	testassert.True(t, clientgcremoval.IsConverged(endProj, clientGCRemovalParams), "end disk+Git projection did not converge: %+v", endProj)
 	var sawWrite, sawDir, sawBranch, sawIntent, sawRecord bool
 	var lastAfter clientgcremoval.State
 	for _, rec := range *steps {
@@ -141,12 +131,8 @@ func TestClientGCRemovalKernelRefinementFiveStepNormalPath(t *testing.T) {
 			lastAfter = rec.after
 		}
 	}
-	if !sawWrite || !sawDir || !sawBranch || !sawIntent || !sawRecord {
-		t.Fatalf("missing 5-step events: write=%v dir=%v branch=%v intent=%v record=%v", sawWrite, sawDir, sawBranch, sawIntent, sawRecord)
-	}
-	if lastAfter != endProj {
-		t.Fatalf("final kernel state %+v != real disk+Git projection %+v", lastAfter, endProj)
-	}
+	testassert.False(t, !sawWrite || !sawDir || !sawBranch || !sawIntent || !sawRecord, "missing 5-step events: write=%v dir=%v branch=%v intent=%v record=%v", sawWrite, sawDir, sawBranch, sawIntent, sawRecord)
+	testassert.Eq(t, lastAfter, endProj, "final kernel state")
 }
 
 func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
@@ -160,15 +146,11 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 
 		// DryRun preserves the stale record.
 		_ = f.run(true)
-		if !exists(t, record) {
-			t.Fatal("dry run dropped stale removal record")
-		}
+		testassert.True(t, exists(t, record), "dry run dropped stale removal record")
 
 		// Real run drops the stale record while preserving dir, branch, and intent.
 		_ = f.run(false)
-		if exists(t, record) || !exists(t, w.Path) || !f.branchExists(w.Branch) || !exists(t, intent) {
-			t.Fatal("stale record drop must remove only record and keep dir/branch/intent")
-		}
+		testassert.False(t, exists(t, record) || !exists(t, w.Path) || !f.branchExists(w.Branch) || !exists(t, intent), "stale record drop must remove only record and keep dir/branch/intent")
 	})
 
 	t.Run("cut 2 dir gone registered pinned refused by DryRun and real run", func(t *testing.T) {
@@ -178,9 +160,7 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		tip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
 		// Lock worktree in Git so it is pinned (not prunable!), then remove directory to simulate crash.
 		gcGit(t, f.repo, "worktree", "lock", "--reason", "pinned test", w.Path)
-		if err := os.RemoveAll(w.Path); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.RemoveAll(w.Path))
 		record := writeRemovalRecordFixture(t, f, gcTask, w, tip)
 		intent := filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")
 
@@ -188,26 +168,19 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusPinned,
 			Branch: clientgcremoval.BranchStatusMatchesTip, IntentPresent: true, RecordPresent: true,
 		}
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPinned {
-			t.Fatalf("pinned cut projection = %+v, want %+v", got, wantPinned)
-		}
+		testassert.Eq(t, projectClientGCRemovalDisk(t, f, gcTask, w, tip), wantPinned, "pinned cut projection")
 		steps := recordClientGCSteps(t)
 		for _, dryRun := range []bool{true, false} {
 			*steps = nil
 			res := f.run(dryRun)
-			if !res.Incomplete() || !f.branchExists(w.Branch) || !exists(t, intent) || !exists(t, record) {
-				t.Fatalf("dryRun=%v: pinned worktree must keep branch, intent, and record: %+v", dryRun, res)
-			}
-			if reason := keptReason(res.Worktrees, gcTask+"/g1"); !strings.HasPrefix(reason, config.Text("gc.client_still_registered", w.Path)) {
-				t.Fatalf("dryRun=%v: unexpected kept reason %q", dryRun, reason)
-			}
-			if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPinned {
-				t.Fatalf("dryRun=%v: pinned projection changed unexpectedly to %+v", dryRun, got)
-			}
+			testassert.False(t, !res.Incomplete() || !f.branchExists(w.Branch) || !exists(t, intent) || !exists(t, record), "dryRun=%v: pinned worktree must keep branch, intent, and record: %+v", dryRun, res)
+			reason := keptReason(res.Worktrees, gcTask+"/g1")
+			testassert.True(t, strings.HasPrefix(reason, config.Text("gc.client_still_registered", w.Path)), "dryRun=%v: unexpected kept reason %q", dryRun, reason)
+			got := projectClientGCRemovalDisk(t, f, gcTask, w, tip)
+			testassert.False(t, got != wantPinned, "dryRun=%v: pinned projection changed unexpectedly to %+v", dryRun, got)
 			for _, rec := range *steps {
-				if _, isPrune := rec.event.(clientgcremoval.PruneRegistration); isPrune && rec.ok {
-					t.Fatalf("dryRun=%v: PruneRegistration must refuse pinned state, got %+v", dryRun, rec)
-				}
+				_, isPrune := rec.event.(clientgcremoval.PruneRegistration)
+				testassert.False(t, isPrune && rec.ok, "dryRun=%v: PruneRegistration must refuse pinned state, got %+v", dryRun, rec)
 			}
 		}
 
@@ -215,26 +188,18 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		gcGit(t, f.repo, "worktree", "unlock", w.Path)
 		wantPrunable := wantPinned
 		wantPrunable.Reg = clientgcremoval.RegStatusPrunable
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPrunable {
-			t.Fatalf("post-unlock projection = %+v, want %+v", got, wantPrunable)
-		}
+		testassert.Eq(t, projectClientGCRemovalDisk(t, f, gcTask, w, tip), wantPrunable, "post-unlock projection")
 		dry := f.run(true)
-		if dry.Incomplete() || !f.registered(w.Path) || !exists(t, record) || dry.Branches.Count != 1 {
-			t.Fatalf("unlocked prunable dry run failed: %+v", dry)
-		}
+		testassert.False(t, dry.Incomplete() || !f.registered(w.Path) || !exists(t, record) || dry.Branches.Count != 1, "unlocked prunable dry run failed: %+v", dry)
 		real := f.run(false)
-		if real.Incomplete() || f.registered(w.Path) || f.branchExists(w.Branch) || exists(t, intent) || exists(t, record) {
-			t.Fatalf("unlocked prunable real run did not converge: %+v", real)
-		}
+		testassert.False(t, real.Incomplete() || f.registered(w.Path) || f.branchExists(w.Branch) || exists(t, intent) || exists(t, record), "unlocked prunable real run did not converge: %+v", real)
 		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
 			t.Fatalf("post-unlock converged projection = %+v", got)
 		}
 	})
 
 	t.Run("cut 2b transient git worktree prune failure keeps prunable state and retries without unlock", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("shell git wrapper test requires POSIX sh")
-		}
+		testkit.SkipOnWindows(t, "shell git wrapper test requires POSIX sh")
 		f := newGCFixture(t)
 		f.card(gcTask, "done")
 		w := f.worktree(gcTask, 1)
@@ -244,23 +209,17 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 
 		steps := recordClientGCSteps(t)
 		res := f.run(false)
-		if !res.Incomplete() || exists(t, w.Path) || !f.registered(w.Path) || !f.branchExists(w.Branch) {
-			t.Fatalf("transient prune failure must keep registration and branch: %+v", res)
-		}
+		testassert.False(t, !res.Incomplete() || exists(t, w.Path) || !f.registered(w.Path) || !f.branchExists(w.Branch), "transient prune failure must keep registration and branch: %+v", res)
 		// Both kernel post-step state AND real Git+disk restart projection must be RegStatusPrunable (NOT Pinned!).
 		wantPrunable := clientgcremoval.State{
 			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusPrunable,
 			Branch: clientgcremoval.BranchStatusMatchesTip, IntentPresent: true, RecordPresent: true,
 		}
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantPrunable {
-			t.Fatalf("post-failure disk+Git projection = %+v, want %+v", got, wantPrunable)
-		}
+		testassert.Eq(t, projectClientGCRemovalDisk(t, f, gcTask, w, tip), wantPrunable, "post-failure disk+Git projection")
 		var sawPruneStayedPrunable bool
 		for _, rec := range *steps {
 			if ev, ok := rec.event.(clientgcremoval.PruneRegistration); ok && ev.StillRegistered && ev.StillPrunable && rec.ok {
-				if rec.after.Reg != clientgcremoval.RegStatusPrunable {
-					t.Fatalf("transient prune failure must keep kernel Reg=Prunable, got %+v", rec.after)
-				}
+				testassert.Eq(t, rec.after.Reg, clientgcremoval.RegStatusPrunable, "transient prune failure must keep kernel Reg=Prunable,")
 				sawPruneStayedPrunable = true
 			}
 		}
@@ -271,16 +230,11 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		// Restore real Git: NO unlock needed — DryRun passes read-only and real run converges directly!
 		t.Setenv("PATH", origPath)
 		dry := f.run(true)
-		if dry.Incomplete() || dry.Branches.Count != 1 {
-			t.Fatalf("dry run on still-prunable entry failed: %+v", dry)
-		}
+		testassert.False(t, dry.Incomplete() || dry.Branches.Count != 1, "dry run on still-prunable entry failed: %+v", dry)
 		real := f.run(false)
-		if real.Incomplete() || f.registered(w.Path) || f.branchExists(w.Branch) {
-			t.Fatalf("direct retry without unlock did not converge: %+v", real)
-		}
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
-			t.Fatalf("converged projection after retry = %+v", got)
-		}
+		testassert.False(t, real.Incomplete() || f.registered(w.Path) || f.branchExists(w.Branch), "direct retry without unlock did not converge: %+v", real)
+		got := projectClientGCRemovalDisk(t, f, gcTask, w, tip)
+		testassert.True(t, clientgcremoval.IsConverged(got, clientGCRemovalParams), "converged projection after retry = %+v", got)
 	})
 
 	t.Run("cut 3 moved branch preserved while intent and record still settle in order", func(t *testing.T) {
@@ -289,20 +243,14 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		w := f.worktree(gcTask, 1)
 		oldTip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
 		newTip := f.commit(w, "moved commit\n")
-		if newTip == oldTip {
-			t.Fatal("commit did not advance branch")
-		}
+		testassert.NotEq(t, newTip, oldTip, "commit did not advance branch")
 		gcGit(t, f.repo, "worktree", "remove", "--force", w.Path)
 		record := writeRemovalRecordFixture(t, f, gcTask, w, oldTip)
 		intent := filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")
 
 		res := f.run(false)
-		if !f.branchExists(w.Branch) || exists(t, intent) || exists(t, record) {
-			t.Fatalf("moved branch must stay while intent and record settle: %+v", res)
-		}
-		if reason := keptReason(res.Branches, w.Branch); reason != config.Text("gc.client_branch_moved", oldTip, newTip) {
-			t.Fatalf("unexpected branch kept reason: %q", reason)
-		}
+		testassert.False(t, !f.branchExists(w.Branch) || exists(t, intent) || exists(t, record), "moved branch must stay while intent and record settle: %+v", res)
+		testassert.Eq(t, keptReason(res.Branches, w.Branch), config.Text("gc.client_branch_moved", oldTip, newTip), "unexpected branch kept reason")
 	})
 
 	t.Run("cut 4 branch already deleted settles intent then record via ObserveBranchGone", func(t *testing.T) {
@@ -319,14 +267,10 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusUnregistered,
 			Branch: clientgcremoval.BranchStatusGone, IntentPresent: true, RecordPresent: true,
 		}
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantCut4 {
-			t.Fatalf("cut 4 disk+Git projection = %+v, want %+v", got, wantCut4)
-		}
+		testassert.Eq(t, projectClientGCRemovalDisk(t, f, gcTask, w, tip), wantCut4, "cut 4 disk+Git projection")
 		steps := recordClientGCSteps(t)
 		res := f.run(false)
-		if res.Incomplete() || exists(t, intent) || exists(t, record) {
-			t.Fatalf("cut 4 did not converge: %+v", res)
-		}
+		testassert.False(t, res.Incomplete() || exists(t, intent) || exists(t, record), "cut 4 did not converge: %+v", res)
 		var sawObsBranch bool
 		for _, rec := range *steps {
 			if _, ok := rec.event.(clientgcremoval.ObserveBranchGone); ok && rec.ok {
@@ -336,9 +280,8 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		if !sawObsBranch {
 			t.Fatalf("cut 4 must project missing branch via ObserveBranchGone, steps=%+v", *steps)
 		}
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
-			t.Fatalf("cut 4 final projection did not converge: %+v", got)
-		}
+		got := projectClientGCRemovalDisk(t, f, gcTask, w, tip)
+		testassert.True(t, clientgcremoval.IsConverged(got, clientGCRemovalParams), "cut 4 final projection did not converge: %+v", got)
 	})
 
 	t.Run("cut 5 intent already removed settles record directly via ObserveIntentGone", func(t *testing.T) {
@@ -350,22 +293,16 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		gcGit(t, f.repo, "branch", "-D", w.Branch)
 		record := writeRemovalRecordFixture(t, f, gcTask, w, tip)
 		intent := filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")
-		if err := os.Remove(intent); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Remove(intent))
 
 		wantCut5 := clientgcremoval.State{
 			Dir: clientgcremoval.DirStatusGone, Reg: clientgcremoval.RegStatusUnregistered,
 			Branch: clientgcremoval.BranchStatusGone, IntentPresent: false, RecordPresent: true,
 		}
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); got != wantCut5 {
-			t.Fatalf("cut 5 disk+Git projection = %+v, want %+v", got, wantCut5)
-		}
+		testassert.Eq(t, projectClientGCRemovalDisk(t, f, gcTask, w, tip), wantCut5, "cut 5 disk+Git projection")
 		steps := recordClientGCSteps(t)
 		res := f.run(false)
-		if res.Incomplete() || exists(t, record) {
-			t.Fatalf("cut 5 did not settle remaining record: %+v", res)
-		}
+		testassert.False(t, res.Incomplete() || exists(t, record), "cut 5 did not settle remaining record: %+v", res)
 		var sawObsBranch, sawObsIntent bool
 		for _, rec := range *steps {
 			switch rec.event.(type) {
@@ -375,12 +312,9 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 				sawObsIntent = sawObsIntent || rec.ok
 			}
 		}
-		if !sawObsBranch || !sawObsIntent {
-			t.Fatalf("cut 5 must project via ObserveBranchGone and ObserveIntentGone: branch=%v intent=%v", sawObsBranch, sawObsIntent)
-		}
-		if got := projectClientGCRemovalDisk(t, f, gcTask, w, tip); !clientgcremoval.IsConverged(got, clientGCRemovalParams) {
-			t.Fatalf("cut 5 final projection did not converge: %+v", got)
-		}
+		testassert.False(t, !sawObsBranch || !sawObsIntent, "cut 5 must project via ObserveBranchGone and ObserveIntentGone: branch=%v intent=%v", sawObsBranch, sawObsIntent)
+		got := projectClientGCRemovalDisk(t, f, gcTask, w, tip)
+		testassert.True(t, clientgcremoval.IsConverged(got, clientGCRemovalParams), "cut 5 final projection did not converge: %+v", got)
 	})
 
 	t.Run("damaged record and held lock make zero writes", func(t *testing.T) {
@@ -390,16 +324,10 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		tip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
 		gcGit(t, f.repo, "worktree", "remove", "--force", w.Path)
 		record := filepath.Join(f.root, "gc-removals", gcTask, "g1.json")
-		if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(record, []byte("{corrupt"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(record), 0o700))
+		testassert.NoErr(t, os.WriteFile(record, []byte("{corrupt"), 0o600))
 		res := f.run(false)
-		if !res.Incomplete() || !exists(t, record) || !f.branchExists(w.Branch) {
-			t.Fatalf("damaged record must keep branch and record: %+v", res)
-		}
+		testassert.False(t, !res.Incomplete() || !exists(t, record) || !f.branchExists(w.Branch), "damaged record must keep branch and record: %+v", res)
 
 		// Valid record but generation lock held -> zero writes.
 		writeRemovalRecordFixture(t, f, gcTask, w, tip)
@@ -407,9 +335,7 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		unlock := holdClientLock(t, f.s.Home, lockPath)
 		defer unlock()
 		res = f.run(false)
-		if !res.Incomplete() || !exists(t, record) || !f.branchExists(w.Branch) {
-			t.Fatalf("held lock must keep branch and record: %+v", res)
-		}
+		testassert.False(t, !res.Incomplete() || !exists(t, record) || !f.branchExists(w.Branch), "held lock must keep branch and record: %+v", res)
 	})
 
 	t.Run("intent removal failure keeps gc-removals record", func(t *testing.T) {
@@ -424,35 +350,24 @@ func TestClientGCRemovalKernelPowerLossCuts(t *testing.T) {
 		record := writeRemovalRecordFixture(t, f, gcTask, w, tip)
 		intent := filepath.Join(f.root, "worktree-intents", gcTask, "g1.json")
 		intentDir := filepath.Dir(intent)
-		if err := os.Chmod(intentDir, 0o500); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Chmod(intentDir, 0o500))
 		t.Cleanup(func() { _ = os.Chmod(intentDir, 0o700) })
 
 		res := f.run(false)
-		if !res.Incomplete() || !exists(t, intent) || !exists(t, record) {
-			t.Fatalf("intent removal failure must keep gc-removals record: %+v", res)
-		}
-		// Restore permission and converge on next run.
-		if err := os.Chmod(intentDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.False(t, !res.Incomplete() || !exists(t, intent) || !exists(t, record), "intent removal failure must keep gc-removals record: %+v", res)
+		testassert.
+			// Restore permission and converge on next run.
+			NoErr(t, os.Chmod(intentDir, 0o700))
 		res = f.run(false)
-		if res.Incomplete() || exists(t, intent) || exists(t, record) {
-			t.Fatalf("retry after restoring intent dir failed: %+v", res)
-		}
+		testassert.False(t, res.Incomplete() || exists(t, intent) || exists(t, record), "retry after restoring intent dir failed: %+v", res)
 	})
 }
 
 func holdClientLock(t *testing.T, root, path string) func() {
 	t.Helper()
-	if err := kfs.EnsurePrivateDirectory(root, filepath.Dir(path), true); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, kfs.EnsurePrivateDirectory(root, filepath.Dir(path), true))
 	file, err := kfs.OpenLockFile(root, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	lock, err := kfs.LockExclusive(file)
 	if err != nil {
 		_ = file.Close()
@@ -471,15 +386,12 @@ func TestClientGCRemovalKernelGuardNegativeControls(t *testing.T) {
 		w := f.worktree(gcTask, 1)
 		tip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
 		gcGit(t, f.repo, "worktree", "lock", "--reason", "negctrl", w.Path)
-		if err := os.RemoveAll(w.Path); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.RemoveAll(w.Path))
 		writeRemovalRecordFixture(t, f, gcTask, w, tip)
 
 		// Verify pinned is rejected on baseline DryRun.
-		if res := f.run(true); !res.Incomplete() {
-			t.Fatalf("baseline must refuse pinned worktree in DryRun: %+v", res)
-		}
+		res := f.run(true)
+		testassert.True(t, res.Incomplete(), "baseline must refuse pinned worktree in DryRun: %+v", res)
 		// Mutate UnregisterDryRunCheck to refuse even when prunable -> flips prunable DryRun!
 		gcGit(t, f.repo, "worktree", "unlock", w.Path)
 		prev := clientGCRemovalStepFunc
@@ -516,9 +428,7 @@ func TestClientGCRemovalKernelGuardNegativeControls(t *testing.T) {
 		defer func() { clientGCRemovalStepFunc = prev }()
 
 		_ = f.run(false)
-		if exists(t, intent) || !exists(t, record) {
-			t.Fatal("negative control failed: mutating RemoveRecord did not stop record removal")
-		}
+		testassert.False(t, exists(t, intent) || !exists(t, record), "negative control failed: mutating RemoveRecord did not stop record removal")
 	})
 
 	t.Run("mutating PreflightResume to refuse blocks stale record drop", func(t *testing.T) {
@@ -538,23 +448,17 @@ func TestClientGCRemovalKernelGuardNegativeControls(t *testing.T) {
 		defer func() { clientGCRemovalStepFunc = prev }()
 
 		_ = f.run(false)
-		if !exists(t, record) {
-			t.Fatal("negative control failed: mutating PreflightResume did not block stale record drop")
-		}
+		testassert.True(t, exists(t, record), "negative control failed: mutating PreflightResume did not block stale record drop")
 	})
 
 	t.Run("mutating PruneRegistration to accept pinned invokes git worktree prune on locked entry", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("shell git wrapper test requires POSIX sh")
-		}
+		testkit.SkipOnWindows(t, "shell git wrapper test requires POSIX sh")
 		f := newGCFixture(t)
 		f.card(gcTask, "done")
 		w := f.worktree(gcTask, 1)
 		tip := gcGit(t, f.repo, "rev-parse", "refs/heads/"+w.Branch)
 		gcGit(t, f.repo, "worktree", "lock", "--reason", "neg-pinned", w.Path)
-		if err := os.RemoveAll(w.Path); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.RemoveAll(w.Path))
 		writeRemovalRecordFixture(t, f, gcTask, w, tip)
 
 		prunes := filepath.Join(t.TempDir(), "prunes.log")
@@ -563,9 +467,7 @@ exec "$real" "$@"
 `)
 		// Baseline refuses PruneRegistration on pinned without invoking git worktree prune.
 		_ = f.run(false)
-		if exists(t, prunes) {
-			t.Fatal("baseline must not invoke git worktree prune on a pinned worktree")
-		}
+		testassert.False(t, exists(t, prunes), "baseline must not invoke git worktree prune on a pinned worktree")
 		// Mutate PruneRegistration to allow pinned -> git worktree prune is actually called!
 		prev := clientGCRemovalStepFunc
 		clientGCRemovalStepFunc = func(s clientgcremoval.State, e clientgcremoval.Event, p clientgcremoval.Params) (clientgcremoval.State, bool) {
@@ -577,8 +479,6 @@ exec "$real" "$@"
 		defer func() { clientGCRemovalStepFunc = prev }()
 
 		_ = f.run(false)
-		if !exists(t, prunes) {
-			t.Fatal("negative control failed: mutating PruneRegistration on pinned did not invoke git worktree prune")
-		}
+		testassert.True(t, exists(t, prunes), "negative control failed: mutating PruneRegistration on pinned did not invoke git worktree prune")
 	})
 }
