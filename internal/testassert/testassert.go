@@ -275,6 +275,16 @@ func Nil(tb testing.TB, v any, msg ...any) {
 	}
 }
 
+// CheckNil records a non-fatal test failure when v is non-nil.
+func CheckNil(tb testing.TB, v any, msg ...any) bool {
+	tb.Helper()
+	if !isNil(v) {
+		failf(tb, tb.Errorf, msg, "got %#v, want nil", v)
+		return false
+	}
+	return true
+}
+
 // NotNil fails the test immediately when v is nil (handling typed nil values).
 func NotNil(tb testing.TB, v any, msg ...any) {
 	tb.Helper()
@@ -282,6 +292,62 @@ func NotNil(tb testing.TB, v any, msg ...any) {
 		failf(tb, tb.Fatalf, msg, "got nil, want non-nil value")
 	}
 }
+
+// CheckNotNil records a non-fatal test failure when v is nil.
+func CheckNotNil(tb testing.TB, v any, msg ...any) bool {
+	tb.Helper()
+	if isNil(v) {
+		failf(tb, tb.Errorf, msg, "got nil, want non-nil value")
+		return false
+	}
+	return true
+}
+
+// HasKey fails the test immediately when key is absent from m and returns m[key].
+func HasKey[M ~map[K]V, K comparable, V any](tb testing.TB, m M, key K, msg ...any) V {
+	tb.Helper()
+	v, ok := m[key]
+	if !ok {
+		failf(tb, tb.Fatalf, msg, "missing key %s in map", formatVal(key))
+	}
+	return v
+}
+
+// CheckHasKey records a non-fatal test failure when key is absent from m.
+func CheckHasKey[M ~map[K]V, K comparable, V any](tb testing.TB, m M, key K, msg ...any) bool {
+	tb.Helper()
+	if _, ok := m[key]; !ok {
+		failf(tb, tb.Errorf, msg, "missing key %s in map", formatVal(key))
+		return false
+	}
+	return true
+}
+
+// NoKey fails the test immediately when key is present in m.
+func NoKey[M ~map[K]V, K comparable, V any](tb testing.TB, m M, key K, msg ...any) {
+	tb.Helper()
+	if v, ok := m[key]; ok {
+		failf(tb, tb.Fatalf, msg, "unexpected key %s with value %s in map", formatVal(key), formatVal(v))
+	}
+}
+
+// CheckNoKey records a non-fatal test failure when key is present in m.
+func CheckNoKey[M ~map[K]V, K comparable, V any](tb testing.TB, m M, key K, msg ...any) bool {
+	tb.Helper()
+	if v, ok := m[key]; ok {
+		failf(tb, tb.Errorf, msg, "unexpected key %s with value %s in map", formatVal(key), formatVal(v))
+		return false
+	}
+	return true
+}
+
+// ErrOf discards a paired value and returns err so a (T, error) call can be
+// passed directly to NoErr, Err, ErrIs, or ErrContains.
+func ErrOf[T any](_ T, err error) error { return err }
+
+// OkOf discards a paired value and returns ok so a (T, bool) call can be
+// passed directly to True or False.
+func OkOf[T any](_ T, ok bool) bool { return ok }
 
 func failf(tb testing.TB, report func(string, ...any), msg []any, format string, args ...any) {
 	tb.Helper()

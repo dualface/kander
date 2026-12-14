@@ -92,7 +92,20 @@ func TestPassCasesDoNotFail(t *testing.T) {
 	var nilPtr *sampleErr
 	testassert.Nil(spy, nil)
 	testassert.Nil(spy, nilPtr)
+	testassert.True(t, testassert.CheckNil(spy, nil))
 	testassert.NotNil(spy, &sampleErr{code: 1})
+	testassert.True(t, testassert.CheckNotNil(spy, &sampleErr{code: 1}))
+
+	m := map[string]int{"k": 9}
+	testassert.Eq(t, testassert.HasKey(spy, m, "k"), 9)
+	testassert.True(t, testassert.CheckHasKey(spy, m, "k"))
+	testassert.NoKey(spy, m, "missing")
+	testassert.True(t, testassert.CheckNoKey(spy, m, "missing"))
+
+	testassert.NoErr(spy, testassert.ErrOf(123, nil))
+	testassert.ErrIs(spy, testassert.ErrOf(123, wrapped), sentinel)
+	testassert.True(spy, testassert.OkOf("x", true))
+	testassert.False(spy, testassert.OkOf("x", false))
 
 	if spy.fatal != "" || len(spy.errors) != 0 {
 		t.Fatalf("unexpected failures on pass cases: fatal=%q errors=%v", spy.fatal, spy.errors)
@@ -209,6 +222,16 @@ func TestFatalAssertionsMessages(t *testing.T) {
 			},
 			want: []string{"got nil, want non-nil value"},
 		},
+		{
+			name: "HasKey",
+			run:  func(tb testing.TB) { _ = testassert.HasKey(tb, map[string]int{"a": 1}, "b") },
+			want: []string{`missing key "b" in map`},
+		},
+		{
+			name: "NoKey",
+			run:  func(tb testing.TB) { testassert.NoKey(tb, map[string]int{"a": 1}, "a") },
+			want: []string{`unexpected key "a" with value 1 in map`},
+		},
 	}
 
 	for _, tc := range cases {
@@ -243,9 +266,13 @@ func TestCheckAssertionsRecordNonFatalErrors(t *testing.T) {
 	testassert.False(t, testassert.CheckContains(spy, "a", "b"))
 	testassert.False(t, testassert.CheckNotContains(spy, "ab", "b"))
 	testassert.False(t, testassert.CheckLen(spy, []int{1}, 2))
+	testassert.False(t, testassert.CheckNil(spy, &sampleErr{code: 1}))
+	testassert.False(t, testassert.CheckNotNil(spy, nil))
+	testassert.False(t, testassert.CheckHasKey(spy, map[string]int{}, "x"))
+	testassert.False(t, testassert.CheckNoKey(spy, map[string]int{"x": 1}, "x"))
 
 	testassert.Eq(t, spy.fatal, "")
-	testassert.Len(t, spy.errors, 13)
+	testassert.Len(t, spy.errors, 17)
 }
 
 func TestFailureReportsCallerLine(t *testing.T) {
