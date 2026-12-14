@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -113,6 +114,99 @@ func TestInitGitRepoAndRunGit(t *testing.T) {
 		testassert.Eq(t, testkit.RunGit(t, repo, "rev-parse", "--is-bare-repository"), "true")
 		testassert.Eq(t, testkit.RunGit(t, repo, "symbolic-ref", "--short", "HEAD"), "v2")
 	})
+}
+
+func TestGitEnvStripsHostConfigAndDates(t *testing.T) {
+	base := []string{
+		"KEEP_VAR=keep-val",
+		"GIT_DIR=/tmp/dir",
+		"GIT_WORK_TREE=/tmp/wt",
+		"GIT_COMMON_DIR=/tmp/common",
+		"GIT_INDEX_FILE=/tmp/index",
+		"GIT_OBJECT_DIRECTORY=/tmp/obj",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=/tmp/alt",
+		"GIT_NAMESPACE=ns",
+		"GIT_TEMPLATE_DIR=/tmp/tpl",
+		"GIT_CONFIG=/tmp/external.gitconfig",
+		"GIT_CONFIG_GLOBAL=/tmp/global.gitconfig",
+		"GIT_CONFIG_SYSTEM=/tmp/system.gitconfig",
+		"GIT_CONFIG_NOSYSTEM=0",
+		"GIT_CONFIG_PARAMETERS='user.name=Bad'",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=commit.gpgsign",
+		"GIT_CONFIG_VALUE_0=true",
+		"GIT_AUTHOR_NAME=Host Author",
+		"GIT_AUTHOR_EMAIL=host@example.invalid",
+		"GIT_AUTHOR_DATE=2001-02-03T04:05:06Z",
+		"GIT_AUTHOR_IDENT=Host Author <host@example.invalid>",
+		"GIT_COMMITTER_NAME=Host Committer",
+		"GIT_COMMITTER_EMAIL=host@example.invalid",
+		"GIT_COMMITTER_DATE=2002-03-04T05:06:07Z",
+		"GIT_COMMITTER_IDENT=Host Committer <host@example.invalid>",
+		"GIT_TERMINAL_PROMPT=1",
+	}
+
+	got := testkit.GitEnv(base)
+	envMap := make(map[string]string, len(got))
+	for _, kv := range got {
+		k, v, ok := strings.Cut(kv, "=")
+		testassert.True(t, ok, "malformed env entry %q", kv)
+		testassert.NoKey(t, envMap, k, "duplicate env key %q", k)
+		envMap[k] = v
+	}
+
+	testassert.Eq(t, envMap["KEEP_VAR"], "keep-val")
+	for _, stripped := range []string{
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_NAMESPACE", "GIT_TEMPLATE_DIR",
+		"GIT_CONFIG", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS",
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+		"GIT_AUTHOR_DATE", "GIT_AUTHOR_IDENT",
+		"GIT_COMMITTER_DATE", "GIT_COMMITTER_IDENT",
+	} {
+		testassert.NoKey(t, envMap, stripped)
+	}
+	testassert.Eq(t, envMap["GIT_CONFIG_GLOBAL"], os.DevNull)
+	testassert.Eq(t, envMap["GIT_CONFIG_NOSYSTEM"], "1")
+	testassert.Eq(t, envMap["GIT_TERMINAL_PROMPT"], "0")
+	testassert.Eq(t, envMap["GIT_AUTHOR_NAME"], "Kander Test")
+	testassert.Eq(t, envMap["GIT_AUTHOR_EMAIL"], "kander@example.com")
+	testassert.Eq(t, envMap["GIT_COMMITTER_NAME"], "Kander Test")
+	testassert.Eq(t, envMap["GIT_COMMITTER_EMAIL"], "kander@example.com")
+}
+
+func TestInitGitRepoAndRunGitIsolateExternalConfigAndDates(t *testing.T) {
+	extCfg := filepath.Join(t.TempDir(), "external.gitconfig")
+	testkit.WriteFile(t, extCfg, "[user]\n\tname = Host Original\n\temail = host@example.invalid\n[commit]\n\tgpgsign = true\n")
+	beforeBytes, err := os.ReadFile(extCfg)
+	testassert.NoErr(t, err)
+
+	t.Setenv("GIT_CONFIG", extCfg)
+	t.Setenv("GIT_AUTHOR_DATE", "2001-02-03T04:05:06Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2002-03-04T05:06:07Z")
+
+	repo := testkit.InitGitRepo(t,
+		testkit.WithFiles(map[string]string{"a.txt": "alpha\n"}),
+		testkit.WithInitialCommit("seeded"),
+	)
+	testkit.RunGit(t, repo, "config", "core.autocrlf", "false")
+	testkit.RunGit(t, repo, "commit", "--allow-empty", "-q", "-m", "follow-up")
+
+	afterBytes, err := os.ReadFile(extCfg)
+	testassert.NoErr(t, err)
+	testassert.DeepEq(t, afterBytes, beforeBytes, "external GIT_CONFIG bytes must remain unchanged")
+	testassert.Eq(t, testkit.RunGit(t, repo, "config", "--file", filepath.Join(repo, ".git", "config"), "--get", "core.autocrlf"), "false")
+
+	logOut := testkit.RunGit(t, repo, "log", "--format=%at|%ct|%aI|%cI")
+	lines := strings.Split(logOut, "\n")
+	testassert.Len(t, lines, 2)
+	for _, line := range lines {
+		testassert.NotContains(t, line, "981173106", "commit inherited GIT_AUTHOR_DATE")
+		testassert.NotContains(t, line, "1015218367", "commit inherited GIT_COMMITTER_DATE")
+		testassert.NotContains(t, line, "2001-02-03", "commit author ISO date leaked")
+		testassert.NotContains(t, line, "2002-03-04", "commit committer ISO date leaked")
+	}
 }
 
 func TestNewJSONServer(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -144,19 +145,14 @@ func RunGit(tb testing.TB, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// GitEnv returns a copy of baseEnv with host Git config and ambient repository
-// variables stripped and deterministic test author/committer identities set.
+// GitEnv returns a copy of baseEnv with host Git config, dates, and ambient
+// repository variables stripped and deterministic test author/committer
+// identities set.
 func GitEnv(baseEnv []string) []string {
 	env := make([]string, 0, len(baseEnv)+8)
 	for _, kv := range baseEnv {
 		name, _, _ := strings.Cut(kv, "=")
-		switch name {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
-			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-			"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
-			"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
-			"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
-			"GIT_TERMINAL_PROMPT":
+		if isIsolatedGitEnvVar(name) {
 			continue
 		}
 		env = append(env, kv)
@@ -170,6 +166,24 @@ func GitEnv(baseEnv []string) []string {
 		"GIT_COMMITTER_NAME=Kander Test",
 		"GIT_COMMITTER_EMAIL=kander@example.com",
 	)
+}
+
+func isIsolatedGitEnvVar(name string) bool {
+	if runtime.GOOS == "windows" {
+		name = strings.ToUpper(name)
+	}
+	switch name {
+	case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_NAMESPACE", "GIT_TEMPLATE_DIR",
+		"GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+		"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_AUTHOR_IDENT",
+		"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE", "GIT_COMMITTER_IDENT",
+		"GIT_TERMINAL_PROMPT":
+		return true
+	}
+	return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
 }
 
 func buildGitTemplates() (gitTemplates, error) {
@@ -202,12 +216,13 @@ func buildGitTemplates() (gitTemplates, error) {
 	if err := run(repo, "init", "-q", "--template="+emptyHookTpl, "-b", "main"); err != nil {
 		return gitTemplates{}, err
 	}
+	repoConfig := filepath.Join(repo, ".git", "config")
 	for _, kv := range [][2]string{
 		{"user.name", "Kander Test"},
 		{"user.email", "kander@example.com"},
 		{"commit.gpgsign", "false"},
 	} {
-		if err := run(repo, "config", kv[0], kv[1]); err != nil {
+		if err := run(repo, "config", "--file", repoConfig, kv[0], kv[1]); err != nil {
 			return gitTemplates{}, err
 		}
 	}
