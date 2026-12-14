@@ -4,25 +4,22 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestExpandDefDirPathValidation(t *testing.T) {
 	defDir := t.TempDir()
 	got, err := ExpandDefDirPath(defDir, "{def_dir}/scripts/wrap.sh")
-	if err != nil {
-		t.Fatalf("ExpandDefDirPath valid: %v", err)
-	}
+	testassert.NoErr(t, err, "ExpandDefDirPath valid")
 	want := filepath.Join(defDir, "scripts", "wrap.sh")
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
+	testassert.Eq(t, got, want)
 
 	bad := []struct {
 		name   string
@@ -41,9 +38,7 @@ func TestExpandDefDirPathValidation(t *testing.T) {
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ExpandDefDirPath(tc.defDir, tc.raw); err == nil {
-				t.Fatalf("expected error for %q (defDir=%q)", tc.raw, tc.defDir)
-			}
+			testassert.Err(t, testassert.ErrOf(ExpandDefDirPath(tc.defDir, tc.raw)), "expected error for %q (defDir=%q)", tc.raw, tc.defDir)
 		})
 	}
 }
@@ -95,18 +90,13 @@ func TestDefDirRejectedInBuiltinAndAllowedInGlobal(t *testing.T) {
 			doc["models"] = nil
 			tc.patch(doc)
 			data, _ := json.Marshal(doc)
-			// Built-in (defDir == "") must reject.
-			if _, err := parseAgentDefinitionFileWithDir("demo.json", "demo", "", data); err == nil {
-				t.Fatalf("built-in must reject {def_dir} in %s", tc.name)
-			}
+			testassert.
+				// Built-in (defDir == "") must reject.
+				Err(t, testassert.ErrOf(parseAgentDefinitionFileWithDir("demo.json", "demo", "", data)), "built-in must reject {def_dir} in %s", tc.name)
 			// Global (defDir != "") must accept and preserve raw {def_dir}.
 			def, err := parseAgentDefinitionFileWithDir("demo.json", "demo", defDir, data)
-			if err != nil {
-				t.Fatalf("global must accept {def_dir} in %s: %v", tc.name, err)
-			}
-			if def.DefinitionDir != defDir {
-				t.Fatalf("DefinitionDir = %q, want %q", def.DefinitionDir, defDir)
-			}
+			testassert.NoErr(t, err, "global must accept {def_dir} in %s", tc.name)
+			testassert.Eq(t, def.DefinitionDir, defDir, "DefinitionDir = %q, want %q", def.DefinitionDir, defDir)
 		})
 	}
 }
@@ -121,55 +111,37 @@ func TestResolveExecutableRejectsSymlinkAndDirectory(t *testing.T) {
 		scriptName = "wrap.cmd"
 	}
 	realScript := filepath.Join(defDir, scriptName)
-	if err := os.WriteFile(realScript, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(realScript, []byte("#!/bin/sh\necho ok\n"), 0o755))
 	def := AgentDefinition{
 		Name:          "demo",
 		Path:          "{def_dir}/" + scriptName,
 		DefinitionDir: defDir,
 	}
 	prog, err := ResolveAgentProgram(def)
-	if err != nil || prog == nil || prog.Path != realScript {
-		t.Fatalf("ResolveAgentProgram valid = %v, %v; want %q", prog, err, realScript)
-	}
-	// Original def.Path must remain unchanged.
-	if def.Path != "{def_dir}/"+scriptName {
-		t.Fatalf("def.Path mutated to %q", def.Path)
-	}
+	testassert.False(t, err != nil || prog == nil || prog.Path != realScript, "ResolveAgentProgram valid = %v, %v; want %q", prog, err, realScript)
+	testassert.Eq(t, // Original def.Path must remain unchanged.
+		def.Path, "{def_dir}/"+scriptName, "def.Path mutated to %q", def.Path)
 
 	// Directory at target must fail with error.
 	subDir := filepath.Join(defDir, "adir")
-	if err := os.Mkdir(subDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ResolveExecutablePath(def, "{def_dir}/adir", nil); err == nil {
-		t.Fatal("directory target must fail")
-	}
+	testassert.NoErr(t, os.Mkdir(subDir, 0o755))
+	testassert.Err(t, testassert.ErrOf(ResolveExecutablePath(def, "{def_dir}/adir", nil)), "directory target must fail")
 
 	// Symlink inside defDir pointing outside must fail with error.
 	outsideTarget := filepath.Join(outside, scriptName)
-	if err := os.WriteFile(outsideTarget, []byte("#!/bin/sh\necho bad\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(outsideTarget, []byte("#!/bin/sh\necho bad\n"), 0o755))
 	linkPath := filepath.Join(defDir, "link-"+scriptName)
 	if err := os.Symlink(outsideTarget, linkPath); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if _, err := ResolveExecutablePath(def, "{def_dir}/link-"+scriptName, nil); err == nil {
-		t.Fatal("symlink target must fail")
-	}
+	testassert.Err(t, testassert.ErrOf(ResolveExecutablePath(def, "{def_dir}/link-"+scriptName, nil)), "symlink target must fail")
 
 	// {path} resolves to agentBin when provided, or falls back to def.Path.
 	overrideBin := &process.AgentProgram{Path: "/override/bin"}
 	got, err := ResolveHelperProgram(def, "{path}", overrideBin)
-	if err != nil || got != overrideBin {
-		t.Fatalf("ResolveHelperProgram({path}, override) = %v, %v", got, err)
-	}
+	testassert.False(t, err != nil || got != overrideBin, "ResolveHelperProgram({path}, override) = %v, %v", got, err)
 	got, err = ResolveHelperProgram(def, "{path}", nil)
-	if err != nil || got == nil || got.Path != realScript {
-		t.Fatalf("ResolveHelperProgram({path}, nil) = %v, %v; want %q", got, err, realScript)
-	}
+	testassert.False(t, err != nil || got == nil || got.Path != realScript, "ResolveHelperProgram({path}, nil) = %v, %v; want %q", got, err, realScript)
 }
 
 func TestAgentEnvValidationAndExpansion(t *testing.T) {
@@ -179,9 +151,7 @@ func TestAgentEnvValidationAndExpansion(t *testing.T) {
 		doc["models"] = nil
 		doc["env"] = map[string]any{key: "val"}
 		data, _ := json.Marshal(doc)
-		if _, err := parseAgentDefinitionFileWithDir("demo.json", "demo", defDir, data); err == nil {
-			t.Fatalf("env key %q must be rejected", key)
-		}
+		testassert.Err(t, testassert.ErrOf(parseAgentDefinitionFileWithDir("demo.json", "demo", defDir, data)), "env key %q must be rejected", key)
 	}
 
 	got := ExpandAgentEnv(map[string]string{
@@ -208,9 +178,7 @@ func TestAgentEnvValidationAndExpansion(t *testing.T) {
 		"CWD_TASK":   "/repo:t-1",
 		"NO_RECURSE": "{effort}",
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ExpandAgentEnv = %#v, want %#v", got, want)
-	}
+	testassert.DeepEq(t, got, want, "ExpandAgentEnv = %#v, want %#v", got, want)
 }
 
 func TestPanePromptDeliveryRejectsPromptPlaceholders(t *testing.T) {
@@ -233,9 +201,7 @@ func TestPanePromptDeliveryRejectsPromptPlaceholders(t *testing.T) {
 				"ready": map[string]any{"match": ">", "timeout_ms": 5000},
 			}
 			data, _ := json.Marshal(doc)
-			if _, err := parseAgentDefinitionFile("demo.json", "demo", data); err == nil {
-				t.Fatalf("pane mode must reject %s", tc.name)
-			}
+			testassert.Err(t, testassert.ErrOf(parseAgentDefinitionFile("demo.json", "demo", data)), "pane mode must reject %s", tc.name)
 		})
 	}
 }
@@ -268,9 +234,7 @@ func TestAllocateTimeoutAndSourceValidation(t *testing.T) {
 			}
 			data, _ := json.Marshal(doc)
 			_, err := parseAgentDefinitionFile("demo.json", "demo", data)
-			if (err != nil) != tc.bad {
-				t.Fatalf("err = %v, bad = %v", err, tc.bad)
-			}
+			testassert.Eq(t, (err != nil), tc.bad, "err = %v, bad = %v", err, tc.bad)
 		})
 	}
 }
@@ -280,9 +244,7 @@ func TestExpandHelperArgsAndParseSessionList(t *testing.T) {
 		[]string{"--phase", "{phase}", "--prompt-file", "{prompt_file}", "--cwd", "{cwd}"},
 		map[string]string{"phase": "snapshot", "prompt_file": "", "cwd": "/work"},
 	)
-	if !slices.Equal(got, []string{"--phase", "snapshot", "--cwd", "/work"}) {
-		t.Fatalf("ExpandHelperArgs = %q", got)
-	}
+	testassert.True(t, slices.Equal(got, []string{"--phase", "snapshot", "--cwd", "/work"}), "ExpandHelperArgs = %q", got)
 
 	disc := &SessionDiscovery{
 		Format:  "jsonl",
@@ -290,14 +252,114 @@ func TestExpandHelperArgsAndParseSessionList(t *testing.T) {
 		Match:   []DiscoveryMatch{{Field: "task", Equals: "{task_id}"}},
 	}
 	ids, err := ParseSessionList(disc, "{\"id\":\"s1\",\"task\":\"t1\"}\n{\"id\":\"s2\",\"task\":\"t2\"}\n", "/work", "t1")
-	if err != nil || !slices.Equal(ids, []string{"s1"}) {
-		t.Fatalf("ParseSessionList = %q, %v", ids, err)
+	testassert.False(t, err != nil || !slices.Equal(ids, []string{"s1"}), "ParseSessionList = %q, %v", ids, err)
+	testassert.False(t, !ValidSessionReference("chat_01:ab-cd.ef") || ValidSessionReference("bad id"), "ValidSessionReference mismatch")
+	testassert.False(t, !strings.Contains(strings.Join(ReviewArgvPlaceholders(nil), ","), "def_dir") ||
+		!strings.Contains(strings.Join(ReviewEnvPlaceholders(), ","), "def_dir"), "review placeholders missing def_dir")
+}
+
+func TestAgentConfigDirValidation(t *testing.T) {
+	for _, tt := range []struct {
+		name, agent, value string
+		ok                 bool
+		want               string
+	}{
+		{"absolute", "codex", filepath.Join(t.TempDir(), "codex"), true, ""},
+		{"tilde", "claude", "~", true, ""},
+		{"tilde prefix", "pi", "~/.config/pi", true, ""},
+		{"relative", "codex", "codex", false, ""},
+		{"control", "codex", "/tmp/a\nb", false, ""},
+		{"fixed directory", "cursor", filepath.Join(t.TempDir(), "cursor"), true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := map[string]any{"config_dir": tt.value}
+			got, err := agentHostEntries(map[string]any{tt.agent: fields})
+			testassert.Eq(t, tt.ok, (err == nil), "err=%v want ok=%v", err, tt.ok)
+			testassert.False(t, err != nil && !strings.Contains(err.Error(), tt.agent), "error does not name the agent: %v", err)
+			if tt.agent == "cursor" && got["cursor"].ConfigDir != "" {
+				t.Fatalf("fixed cursor config_dir should be ignored, got %+v", got["cursor"])
+			}
+		})
 	}
-	if !ValidSessionReference("chat_01:ab-cd.ef") || ValidSessionReference("bad id") {
-		t.Fatal("ValidSessionReference mismatch")
+}
+
+func TestEmbeddedConfigHomeValidation(t *testing.T) {
+	load := func(home map[string]any) error {
+		def := map[string]any{
+			"schema_version":  2,
+			"name":            "demo",
+			"path":            "demo",
+			"process_name":    "demo",
+			"args":            map[string]any{"start": []string{}, "resume": []string{}, "review": []string{"-"}},
+			"review":          map[string]any{"cwd": "root", "output_name": "output.txt", "inspection": "read-only", "output": map[string]any{"source": "stdout", "parse": "raw"}},
+			"session":         map[string]any{"mode": "generated"},
+			"display_name":    "Demo",
+			"program_status":  map[string]any{"reports": false},
+			"prompt_delivery": map[string]any{"mode": "argv"},
+			"rules":           map[string]any{"project": "AGENTS.md", "integration": "markdown-reference"},
+			"config_home":     home,
+		}
+		data, _ := json.Marshal(def)
+		_, _, err := loadEmbeddedAgentsFrom(fstest.MapFS{
+			"index.json": &fstest.MapFile{Data: []byte(`["demo"]`)},
+			"demo.json":  &fstest.MapFile{Data: data},
+		})
+		return err
 	}
-	if !strings.Contains(strings.Join(ReviewArgvPlaceholders(nil), ","), "def_dir") ||
-		!strings.Contains(strings.Join(ReviewEnvPlaceholders(), ","), "def_dir") {
-		t.Fatal("review placeholders missing def_dir")
+	testassert.NoErr(t, load(map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "DEMO_HOME"}}}), "valid declaration rejected")
+	for _, tt := range []struct {
+		name string
+		home map[string]any
+		want string
+	}{
+		{"absolute default", map[string]any{"default": "/demo"}, "config_home.default"},
+		{"bad env name", map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "demo-home"}}}, "config_home.env.name"},
+		{"escaping join", map[string]any{"default": ".demo", "env": []any{map[string]any{"name": "XDG", "join": "../x"}}}, "config_home.env.join"},
+		{"fixed with env", map[string]any{"default": ".demo", "fixed": true, "env": []any{map[string]any{"name": "DEMO_HOME"}}}, "config_home.fixed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := load(tt.home); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err=%v want %s", err, tt.want)
+			}
+		})
 	}
+}
+
+func TestOverlayAgentFieldOwners(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	overlay := filepath.Join(work, OverlayFilename)
+	data := `{"agents":{"pi":{"config_dir":"/tmp/pi"},"codex":{"path":"codex"},"claude":{"config_dir":"~/c"}}}`
+	testassert.NoErr(t, os.WriteFile(overlay, []byte(data), 0o600))
+	file, names, err := OverlayAgentFieldOwners("config_dir")
+	testassert.NoErr(t, err)
+	testassert.False(t, !sameFile(t, file, overlay) || !slices.Equal(names, []string{"claude", "pi"}), "file=%q names=%v", file, names)
+}
+
+func sameFile(t *testing.T, a, b string) bool {
+	t.Helper()
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
+}
+
+func TestOverlayConfigDirNeverMerged(t *testing.T) {
+	scope := map[string]any{"agents": map[string]any{"codex": map[string]any{"config_dir": "/scope/codex"}}}
+	overlay := map[string]any{"agents": map[string]any{
+		"codex":  map[string]any{"config_dir": "relative"},
+		"claude": map[string]any{"config_dir": "/overlay/claude"},
+	}}
+	merged, err := mergeOverlayRaw(scope, overlay)
+	testassert.NoErr(t, err)
+	agents := merged["agents"].(map[string]any)
+	testassert.Eq(t, agents["codex"].(map[string]any)["config_dir"], "/scope/codex", "scope value lost")
+	testassert.NoKey(t, agents, "claude", "overlay agent with only config_dir merged")
+	testassert.HasKey(t, overlay["agents"].(map[string]any)["codex"].(map[string]any), "config_dir", "caller overlay modified")
+}
+
+func TestOverlayConfigDirOnlyAgentValidates(t *testing.T) {
+	overlay := map[string]any{"agents": map[string]any{"myagent": map[string]any{"config_dir": "~/agent"}}}
+	cfg, err := MergeScopeAndOverlay(DefaultConfig(), overlay)
+	testassert.NoErr(t, err, "config_dir-only overlay agent failed validation")
+	testassert.NoKey(t, cfg.Agents, "myagent", "empty overlay agent merged")
 }

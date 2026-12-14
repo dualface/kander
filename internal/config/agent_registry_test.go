@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // withTempAgentDir installs a temporary global agents directory for the test
@@ -17,9 +19,7 @@ func withTempAgentDir(t *testing.T) (shareDir, agentsDir string) {
 	t.Helper()
 	shareDir = t.TempDir()
 	agentsDir = filepath.Join(shareDir, AgentDefinitionsDirName)
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(agentsDir, 0o755))
 	prev := AgentDefinitionDirs
 	AgentDefinitionDirs = func() []AgentDefinitionDir {
 		return []AgentDefinitionDir{{Source: AgentSourceGlobal, Root: shareDir, Path: agentsDir}}
@@ -35,13 +35,9 @@ func withTempAgentDir(t *testing.T) (shareDir, agentsDir string) {
 func writeAgentJSON(t *testing.T, dir, name string, doc map[string]any) string {
 	t.Helper()
 	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	p := filepath.Join(dir, name+".json")
-	if err := os.WriteFile(p, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(p, data, 0o600))
 	return p
 }
 
@@ -83,19 +79,13 @@ func minimalExternalAgentDoc(name string) map[string]any {
 func TestBuiltinLegacyGlobalRulesUnderConfigHome(t *testing.T) {
 	for _, name := range EmbeddedAgentNames() {
 		target, ok := builtinLegacyTarget(name)
-		if !ok {
-			t.Fatalf("%s missing from builtinLegacyGlobalRules", name)
-		}
-		if !strings.HasPrefix(target.GlobalRulesPath, target.ConfigHomeDefault+"/") {
-			t.Fatalf("%s: global %q not under %q/", name, target.GlobalRulesPath, target.ConfigHomeDefault)
-		}
+		testassert.True(t, ok, "%s missing from builtinLegacyGlobalRules", name)
+		testassert.True(t, strings.HasPrefix(target.GlobalRulesPath, target.ConfigHomeDefault+"/"), "%s: global %q not under %q/", name, target.GlobalRulesPath, target.ConfigHomeDefault)
 	}
 	if groups := ReviewWindowsReadGroups("codex"); !slices.Equal(groups, []string{"CodexSandboxUsers"}) {
 		t.Fatalf("codex read groups=%v", groups)
 	}
-	if groups := ReviewWindowsReadGroups("claude"); groups != nil {
-		t.Fatalf("claude read groups=%v", groups)
-	}
+	testassert.Nil(t, ReviewWindowsReadGroups("claude"), "claude read groups")
 }
 
 func TestRegistryExternalAgentFullMetadataAndDefaults(t *testing.T) {
@@ -111,29 +101,16 @@ func TestRegistryExternalAgentFullMetadataAndDefaults(t *testing.T) {
 		"output":              map[string]any{"source": "stdout", "parse": "raw"},
 	}
 	writeAgentJSON(t, dir, "myagent", doc)
-
-	if !HasAgent("myagent") {
-		t.Fatal("myagent not found in registry")
-	}
+	testassert.True(t, HasAgent("myagent"), "myagent not found in registry")
 	if !slices.Contains(AgentNames(), "myagent") {
 		t.Fatalf("AgentNames=%v missing myagent", AgentNames())
 	}
-	if got := AgentDisplayName("myagent"); got != "Custom myagent" {
-		t.Fatalf("display_name=%q", got)
-	}
-	if !AgentSupportsEffort("myagent") {
-		t.Fatal("myagent should infer supports_effort=true from args.start {effort}")
-	}
-	if !ReviewLastMessageReport("myagent") {
-		t.Fatal("external review.last_message_report did not take effect")
-	}
-	if got := ReviewExecutable("myagent"); got != "myagent-review" {
-		t.Fatalf("ReviewExecutable=%q want myagent-review", got)
-	}
+	testassert.Eq(t, AgentDisplayName("myagent"), "Custom myagent", "display_name")
+	testassert.True(t, AgentSupportsEffort("myagent"), "myagent should infer supports_effort=true from args.start {effort}")
+	testassert.True(t, ReviewLastMessageReport("myagent"), "external review.last_message_report did not take effect")
+	testassert.Eq(t, ReviewExecutable("myagent"), "myagent-review", "ReviewExecutable")
 	choices := ModelChoices("myagent")
-	if len(choices) != 2 || choices[0].ID != "custom-large" {
-		t.Fatalf("ModelChoices=%+v", choices)
-	}
+	testassert.False(t, len(choices) != 2 || choices[0].ID != "custom-large", "ModelChoices=%+v", choices)
 	if got := EffortChoices("myagent", "custom-large"); !slices.Equal(got, []string{"medium", "high"}) {
 		t.Fatalf("EffortChoices(custom-large)=%v", got)
 	}
@@ -141,16 +118,10 @@ func TestRegistryExternalAgentFullMetadataAndDefaults(t *testing.T) {
 		t.Fatalf("EffortChoices(custom-small)=%v", got)
 	}
 	spec, ok := RulesSpec("myagent")
-	if !ok || spec.Project != "CUSTOM.md" || spec.Integration != "markdown-reference" || spec.ConfigHome != ".custom-agent" {
-		t.Fatalf("RulesSpec=%+v ok=%v", spec, ok)
-	}
-	if len(spec.ConfigEnv) != 1 || spec.ConfigEnv[0].Name != "CUSTOM_AGENT_HOME" {
-		t.Fatalf("ConfigEnv=%+v", spec.ConfigEnv)
-	}
+	testassert.False(t, !ok || spec.Project != "CUSTOM.md" || spec.Integration != "markdown-reference" || spec.ConfigHome != ".custom-agent", "RulesSpec=%+v ok=%v", spec, ok)
+	testassert.False(t, len(spec.ConfigEnv) != 1 || spec.ConfigEnv[0].Name != "CUSTOM_AGENT_HOME", "ConfigEnv=%+v", spec.ConfigEnv)
 	def, ok := LookupAgent("myagent")
-	if !ok || def.DefinitionDir != filepath.Clean(dir) || def.Env["MY_FLAG"] != "1" {
-		t.Fatalf("LookupAgent=%+v ok=%v", def, ok)
-	}
+	testassert.False(t, !ok || def.DefinitionDir != filepath.Clean(dir) || def.Env["MY_FLAG"] != "1", "LookupAgent=%+v ok=%v", def, ok)
 
 	// DefaultModels must include myagent in Kanban, Review (with default "high" effort), and Chat.
 	models := DefaultModels()
@@ -168,15 +139,9 @@ func TestRegistryExternalAgentFullMetadataAndDefaults(t *testing.T) {
 	// An external agent without review template must NOT appear in DefaultModels().Review.
 	writeAgentJSON(t, dir, "exec-only", minimalExternalAgentDoc("exec-only"))
 	models = DefaultModels()
-	if _, ok := models.Review["exec-only"]; ok {
-		t.Fatalf("exec-only without review template appeared in DefaultModels().Review")
-	}
-	if _, ok := models.Kanban["exec-only"]; !ok {
-		t.Fatalf("exec-only missing from DefaultModels().Kanban")
-	}
-	if _, ok := models.Chat["exec-only"]; !ok {
-		t.Fatalf("exec-only missing from DefaultModels().Chat")
-	}
+	testassert.NoKey(t, models.Review, "exec-only", "exec-only without review template appeared in DefaultModels().Review")
+	testassert.HasKey(t, models.Kanban, "exec-only", "exec-only missing from DefaultModels().Kanban")
+	testassert.HasKey(t, models.Chat, "exec-only", "exec-only missing from DefaultModels().Chat")
 }
 
 func TestRegistryOverrideAndCorruptFallback(t *testing.T) {
@@ -184,9 +149,7 @@ func TestRegistryOverrideAndCorruptFallback(t *testing.T) {
 
 	// Corrupt override of built-in "codex" must be recorded and ignored; built-in codex stays active.
 	corruptPath := filepath.Join(dir, "codex.json")
-	if err := os.WriteFile(corruptPath, []byte(`{"schema_version":2,"name":"codex","review_windows_read_groups":["Everyone"]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(corruptPath, []byte(`{"schema_version":2,"name":"codex","review_windows_read_groups":["Everyone"]}`), 0o600))
 	if AgentDisplayName("codex") != "Codex" {
 		t.Fatalf("corrupt override broke codex: %q", AgentDisplayName("codex"))
 	}
@@ -200,9 +163,7 @@ func TestRegistryOverrideAndCorruptFallback(t *testing.T) {
 			globalErr = true
 		}
 	}
-	if !embeddedActive || !globalErr {
-		t.Fatalf("inventory did not show active embedded fallback + global error: %+v", inv)
-	}
+	testassert.False(t, !embeddedActive || !globalErr, "inventory did not show active embedded fallback + global error: %+v", inv)
 
 	// Valid override of built-in "codex" replaces it as a whole while builtin_internal.go stays immutable.
 	override := minimalExternalAgentDoc("codex")
@@ -215,9 +176,7 @@ func TestRegistryOverrideAndCorruptFallback(t *testing.T) {
 	}
 	// Legacy global cleanup metadata remains immutable from builtin_internal.go.
 	spec, _ := RulesSpec("codex")
-	if spec.ConfigHome != ".my-codex" || spec.LegacyConfigHome != ".codex" || spec.Global != ".codex/AGENTS.md" {
-		t.Fatalf("RulesSpec after override=%+v", spec)
-	}
+	testassert.False(t, spec.ConfigHome != ".my-codex" || spec.LegacyConfigHome != ".codex" || spec.Global != ".codex/AGENTS.md", "RulesSpec after override=%+v", spec)
 	if groups := ReviewWindowsReadGroups("codex"); !slices.Equal(groups, []string{"CodexSandboxUsers"}) {
 		t.Fatalf("ReviewWindowsReadGroups changed: %v", groups)
 	}
@@ -235,31 +194,23 @@ func TestRegistryStrictRejections(t *testing.T) {
 		"withglobal":  `{"schema_version":2,"name":"withglobal","path":"x","args":{"start":[],"resume":[]},"session":{"mode":"generated"},"rules_target":{"global":".x/AGENTS.md"}}`,
 	}
 	for name, content := range cases {
-		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, name+".json"), []byte(content), 0o600))
 	}
 	for name := range cases {
-		if HasAgent(name) {
-			t.Fatalf("invalid agent %q was loaded", name)
-		}
+		testassert.False(t, HasAgent(name), "invalid agent %q was loaded", name)
 	}
 	reports := AgentDefinitionReports()
 	if len(reports) != len(cases) {
 		t.Fatalf("reports=%d want %d", len(reports), len(cases))
 	}
 	for _, r := range reports {
-		if r.Err == nil || r.Active {
-			t.Fatalf("expected error report, got %+v", r)
-		}
+		testassert.False(t, r.Err == nil || r.Active, "expected error report, got %+v", r)
 	}
 }
 
 func TestRegistryFingerprintAutoRefresh(t *testing.T) {
 	_, dir := withTempAgentDir(t)
-	if HasAgent("hot") {
-		t.Fatal("hot should not exist yet")
-	}
+	testassert.False(t, HasAgent("hot"), "hot should not exist yet")
 	p := writeAgentJSON(t, dir, "hot", minimalExternalAgentDoc("hot"))
 	if !HasAgent("hot") || AgentDisplayName("hot") != "Custom hot" {
 		t.Fatalf("auto-refresh did not detect added file: has=%v display=%q", HasAgent("hot"), AgentDisplayName("hot"))
@@ -274,41 +225,27 @@ func TestRegistryFingerprintAutoRefresh(t *testing.T) {
 	if AgentDisplayName("hot") != "Hot v2" {
 		t.Fatalf("auto-refresh did not detect modified file: %q", AgentDisplayName("hot"))
 	}
+	testassert.
 
-	// Delete file.
-	if err := os.Remove(p); err != nil {
-		t.Fatal(err)
-	}
-	if HasAgent("hot") {
-		t.Fatal("auto-refresh did not detect deleted file")
-	}
+		// Delete file.
+		NoErr(t, os.Remove(p))
+	testassert.False(t, HasAgent("hot"), "auto-refresh did not detect deleted file")
 }
 
 func TestRegistryRejectsSymlinkAndDirectory(t *testing.T) {
 	_, dir := withTempAgentDir(t)
-	// A directory named foo.json must be rejected.
-	if err := os.Mkdir(filepath.Join(dir, "diragent.json"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if HasAgent("diragent") {
-		t.Fatal("directory named .json was loaded")
-	}
+	testassert.
+		// A directory named foo.json must be rejected.
+		NoErr(t, os.Mkdir(filepath.Join(dir, "diragent.json"), 0o755))
+	testassert.False(t, HasAgent("diragent"), "directory named .json was loaded")
 	if runtime.GOOS != "windows" {
 		target := filepath.Join(t.TempDir(), "real.json")
 		data, _ := json.Marshal(minimalExternalAgentDoc("linkagent"))
-		if err := os.WriteFile(target, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(dir, "linkagent.json")); err != nil {
-			t.Fatal(err)
-		}
-		if HasAgent("linkagent") {
-			t.Fatal("symlink .json was loaded")
-		}
+		testassert.NoErr(t, os.WriteFile(target, data, 0o600))
+		testassert.NoErr(t, os.Symlink(target, filepath.Join(dir, "linkagent.json")))
+		testassert.False(t, HasAgent("linkagent"), "symlink .json was loaded")
 		reports := AgentDefinitionReports()
-		if len(reports) == 0 || reports[0].Err == nil {
-			t.Fatalf("expected symlink error report, got %+v", reports)
-		}
+		testassert.False(t, len(reports) == 0 || reports[0].Err == nil, "expected symlink error report, got %+v", reports)
 	}
 }
 
@@ -317,9 +254,7 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 	claudeDir := filepath.Join(dirs, "my-claude")
 	base, _ := json.Marshal(DefaultConfig())
 	var root map[string]any
-	if err := json.Unmarshal(base, &root); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(base, &root))
 	root["agents"] = map[string]any{
 		"opencode": map[string]any{
 			"path":        "/custom/opencode",
@@ -340,9 +275,7 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 	}
 	data, _ := json.Marshal(root)
 	cfg, err := ValidateJSON(data)
-	if err != nil {
-		t.Fatalf("legacy config.json should load without error: %v", err)
-	}
+	testassert.NoErr(t, err, "legacy config.json should load without")
 	if cfg.Agents["claude"].ConfigDir != claudeDir || !cfg.Agents["claude"].ExecutorCodeMode {
 		t.Fatalf("claude host settings lost: %+v", cfg.Agents["claude"])
 	}
@@ -389,23 +322,15 @@ func TestRegistryRejectsTrailingClosingDelimitersAndFallsBackToBuiltin(t *testin
 				"args":           map[string]any{"start": []string{}, "resume": []string{"resume", "{session}"}},
 				"session":        map[string]any{"mode": "none"},
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			corrupt := append(validCodex, []byte(tc.suffix)...)
-			if err := os.WriteFile(filepath.Join(dir, "codex.json"), corrupt, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "codex.json"), corrupt, 0o600))
 
 			// Built-in codex must stay active instead of adopting the corrupt override.
 			got, ok := LookupAgent("codex")
-			if !ok || got.Path != "codex" {
-				t.Fatalf("expected embedded codex fallback, got ok=%v path=%q", ok, got.Path)
-			}
+			testassert.False(t, !ok || got.Path != "codex", "expected embedded codex fallback, got ok=%v path=%q", ok, got.Path)
 			reports := AgentDefinitionReports()
-			if len(reports) != 1 || reports[0].Name != "codex" || reports[0].Err == nil || reports[0].Active {
-				t.Fatalf("expected error report for corrupt codex override, got %+v", reports)
-			}
+			testassert.False(t, len(reports) != 1 || reports[0].Name != "codex" || reports[0].Err == nil || reports[0].Active, "expected error report for corrupt codex override, got %+v", reports)
 			// Inventory must keep embedded codex active alongside the failed override.
 			inv := AgentDefinitionInventory()
 			embeddedActive := false
@@ -414,9 +339,7 @@ func TestRegistryRejectsTrailingClosingDelimitersAndFallsBackToBuiltin(t *testin
 					embeddedActive = true
 				}
 			}
-			if !embeddedActive {
-				t.Fatalf("embedded codex not marked active in inventory: %+v", inv)
-			}
+			testassert.True(t, embeddedActive, "embedded codex not marked active in inventory: %+v", inv)
 		})
 	}
 }
@@ -436,37 +359,21 @@ func TestAgentArgsMarshalPreservesNilVsEmptySliceRoundTrip(t *testing.T) {
 			}
 		}`
 		def, err := parseAgentDefinitionFile("empty-argv.json", "empty-argv", []byte(raw))
-		if err != nil {
-			t.Fatalf("initial parse failed: %v", err)
-		}
-		if def.Args.Resume == nil || len(def.Args.Resume) != 0 {
-			t.Fatalf("expected non-nil empty resume, got %#v", def.Args.Resume)
-		}
-		if def.Args.Review == nil || len(def.Args.Review) != 0 {
-			t.Fatalf("expected non-nil empty review, got %#v", def.Args.Review)
-		}
+		testassert.NoErr(t, err, "initial parse")
+		testassert.False(t, def.Args.Resume == nil || len(def.Args.Resume) != 0, "expected non-nil empty resume, got %#v", def.Args.Resume)
+		testassert.False(t, def.Args.Review == nil || len(def.Args.Review) != 0, "expected non-nil empty review, got %#v", def.Args.Review)
 		encoded, err := json.Marshal(def)
-		if err != nil {
-			t.Fatalf("marshal failed: %v", err)
-		}
+		testassert.NoErr(t, err, "marshal")
 		var obj map[string]any
-		if err := json.Unmarshal(encoded, &obj); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.Unmarshal(encoded, &obj))
 		argsObj := obj["args"].(map[string]any)
-		if _, ok := argsObj["resume"]; !ok {
-			t.Fatalf("marshaled JSON omitted explicit empty args.resume: %s", encoded)
-		}
-		if _, ok := argsObj["review"]; !ok {
-			t.Fatalf("marshaled JSON omitted explicit empty args.review: %s", encoded)
-		}
+		testassert.HasKey(t, argsObj, "resume", "marshaled JSON omitted explicit empty args.resume: %s", encoded)
+		testassert.HasKey(t, argsObj, "review", "marshaled JSON omitted explicit empty args.review: %s", encoded)
 		reparsed, err := parseAgentDefinitionFile("empty-argv.json", "empty-argv", encoded)
 		if err != nil {
 			t.Fatalf("strict re-parse of marshaled definition failed: %v\njson=%s", err, encoded)
 		}
-		if reparsed.Args.Resume == nil || reparsed.Args.Review == nil {
-			t.Fatalf("reparsed slices lost non-nil emptiness: %+v", reparsed.Args)
-		}
+		testassert.False(t, reparsed.Args.Resume == nil || reparsed.Args.Review == nil, "reparsed slices lost non-nil emptiness: %+v", reparsed.Args)
 	})
 
 	t.Run("nil resume and review remain omitted on marshal", func(t *testing.T) {
@@ -478,49 +385,29 @@ func TestAgentArgsMarshalPreservesNilVsEmptySliceRoundTrip(t *testing.T) {
 			"session": {"mode": "none"}
 		}`
 		def, err := parseAgentDefinitionFile("none-only.json", "none-only", []byte(raw))
-		if err != nil {
-			t.Fatalf("initial parse failed: %v", err)
-		}
-		if def.Args.Resume != nil || def.Args.Review != nil {
-			t.Fatalf("expected nil resume and review, got %#v", def.Args)
-		}
+		testassert.NoErr(t, err, "initial parse")
+		testassert.False(t, def.Args.Resume != nil || def.Args.Review != nil, "expected nil resume and review, got %#v", def.Args)
 		encoded, err := json.Marshal(def)
-		if err != nil {
-			t.Fatalf("marshal failed: %v", err)
-		}
+		testassert.NoErr(t, err, "marshal")
 		var obj map[string]any
-		if err := json.Unmarshal(encoded, &obj); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.Unmarshal(encoded, &obj))
 		argsObj := obj["args"].(map[string]any)
-		if _, ok := argsObj["resume"]; ok {
-			t.Fatalf("marshaled JSON included nil args.resume: %s", encoded)
-		}
-		if _, ok := argsObj["review"]; ok {
-			t.Fatalf("marshaled JSON included nil args.review: %s", encoded)
-		}
+		testassert.NoKey(t, argsObj, "resume", "marshaled JSON included nil args.resume: %s", encoded)
+		testassert.NoKey(t, argsObj, "review", "marshaled JSON included nil args.review: %s", encoded)
 		reparsed, err := parseAgentDefinitionFile("none-only.json", "none-only", encoded)
 		if err != nil {
 			t.Fatalf("strict re-parse failed: %v\njson=%s", err, encoded)
 		}
-		if reparsed.Args.Resume != nil || reparsed.Args.Review != nil {
-			t.Fatalf("expected nil slices after round-trip, got %#v", reparsed.Args)
-		}
+		testassert.False(t, reparsed.Args.Resume != nil || reparsed.Args.Review != nil, "expected nil slices after round-trip, got %#v", reparsed.Args)
 	})
 
 	t.Run("all embedded agents survive marshal and strict re-parse", func(t *testing.T) {
 		for _, name := range EmbeddedAgentNames() {
 			def, ok := LookupAgent(name)
-			if !ok {
-				t.Fatalf("missing embedded agent %q", name)
-			}
+			testassert.True(t, ok, "missing embedded agent %q", name)
 			encoded, err := json.Marshal(def)
-			if err != nil {
-				t.Fatalf("%s: marshal failed: %v", name, err)
-			}
-			if _, err := parseAgentDefinitionFile(name+".json", name, encoded); err != nil {
-				t.Fatalf("%s: strict re-parse failed: %v", name, err)
-			}
+			testassert.NoErr(t, err, "%s: marshal", name)
+			testassert.NoErr(t, testassert.ErrOf(parseAgentDefinitionFile(name+".json", name, encoded)), "%s: strict re-parse", name)
 		}
 	})
 }
