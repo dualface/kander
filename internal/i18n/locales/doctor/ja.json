@@ -19,5 +19,6 @@
   "menu.overlay_config_dir_ignored": "プロジェクト設定 {{.V1}} の agents.{{.V0}}.config_dir は無視されます。グローバルルールの場所を変えるには、スコープの config.json に設定してください。",
   "menu.background_worker_not_running": "バックグラウンド worker: 実行されていません",
   "menu.background_worker_running": "バックグラウンド worker: kander {{.V0}}, pid {{.V1}}",
-  "menu.background_worker_version_unrecorded": "バックグラウンド worker: 実行中ですが、使えるバージョン記録がありません (クライアントディレクトリ {{.V0}})。このバイナリへ引き継げない古い worker の可能性があります。そのディレクトリの kander worker プロセスを停止してください。その後に起動する worker はこのバイナリで動きます。{{.V1}}"
+  "menu.background_worker_version_unrecorded": "バックグラウンド worker: 実行中ですが、使えるバージョン記録がありません (クライアントディレクトリ {{.V0}})。このバイナリへ引き継げない古い worker の可能性があります。そのディレクトリの kander worker プロセスを停止してください。その後に起動する worker はこのバイナリで動きます。{{.V1}}",
+  "menu.doctor_legacy_agent_migrate_hint": "config.json に旧インライン Agent 定義が見つかりました（{{.V0}}）。'kander agent migrate --dry-run' で確認し、'kander agent migrate' で移行できます（--clean-config で移行済みキーを削除）。"
 }

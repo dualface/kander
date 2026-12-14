@@ -19,5 +19,6 @@
   "menu.overlay_config_dir_ignored": "项目配置 {{.V1}} 设置了 agents.{{.V0}}.config_dir，该值不生效。如需改变全局规则位置，请写在作用域 config.json 中。",
   "menu.background_worker_not_running": "后台 worker: 未运行",
   "menu.background_worker_running": "后台 worker: kander {{.V0}}, pid {{.V1}}",
-  "menu.background_worker_version_unrecorded": "后台 worker: 正在运行, 但没有可用的版本记录 (客户端目录 {{.V0}}). 它可能是不能接管到本二进制的旧 worker. 请停止该目录的 kander worker 进程; 之后启动的 worker 运行本二进制. {{.V1}}"
+  "menu.background_worker_version_unrecorded": "后台 worker: 正在运行, 但没有可用的版本记录 (客户端目录 {{.V0}}). 它可能是不能接管到本二进制的旧 worker. 请停止该目录的 kander worker 进程; 之后启动的 worker 运行本二进制. {{.V1}}",
+  "menu.doctor_legacy_agent_migrate_hint": "在 config.json 中发现旧版内联 Agent 定义（{{.V0}}）。可先运行 kander agent migrate --dry-run 预览，或运行 kander agent migrate 迁移至 ~/.local/share/kander/agents/（附带 --clean-config 可清理已迁移旧键）。"
 }
