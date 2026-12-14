@@ -61,6 +61,7 @@ func commandLeaves(root *cobra.Command) []leafCommand {
 var samplePositionals = map[string][]string{
 	"agent check":                  {"claude"},
 	"agent list":                   {},
+	"agent migrate":                {},
 	"agent show":                   {"claude"},
 	"assign":                       {sampleTask, "Example User"},
 	"check":                        {},

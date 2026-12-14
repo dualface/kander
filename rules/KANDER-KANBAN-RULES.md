@@ -44,6 +44,7 @@ kander terminal test <name> [--keep] [--skip-focus]
 kander agent list
 kander agent show [--builtin] <name>
 kander agent check [--probe-discovery] <name>
+kander agent migrate [--dry-run] [--yes] [--clean-config] [<name>]
 kander init [--server <URL>] [--project <name>] [--local] [--rebind [--yes]] [project-path]
 kander policy show
 kander policy init [--yes]

@@ -21,7 +21,35 @@ const (
 	// IgnoredMisplacedField is a key this version defines for other entries than
 	// the one it sits on. Reason says where it applies; the entry stays usable.
 	IgnoredMisplacedField = "misplaced_field"
+	// IgnoredLegacyAgentField is a retired Schema v1 inline agent definition key
+	// under agents.<name> that now belongs in ~/.local/share/kander/agents/<name>.json.
+	IgnoredLegacyAgentField = "legacy_agent_field"
 )
+
+// legacyAgentInlineFields is the exact set of 13 top-level keys that Schema v1
+// (up to v2.0.0-beta.16) accepted inline under config.json's agents.<name>.
+var legacyAgentInlineFields = map[string]struct{}{
+	"schema_version":   {},
+	"path":             {},
+	"process_name":     {},
+	"dialect":          {},
+	"args":             {},
+	"session":          {},
+	"prompt_delivery":  {},
+	"review":           {},
+	"exit_command":     {},
+	"rename_command":   {},
+	"rename_delivery":  {},
+	"program_status":   {},
+	"session_settings": {},
+}
+
+// IsLegacyAgentInlineField reports whether key is one of the retired Schema v1
+// inline agent definition keys under agents.<name>.
+func IsLegacyAgentInlineField(key string) bool {
+	_, ok := legacyAgentInlineFields[key]
+	return ok
+}
 
 // Ignored is one piece of configuration the current version does not use.
 type Ignored struct {
@@ -255,14 +283,29 @@ func scanAgentSection(raw any, agents []string, fields func(agent string) map[st
 }
 
 // scanAgents reports unknown keys inside agents.<name> entries against
-// AgentHostSettings.
+// AgentHostSettings, distinguishing retired Schema v1 inline agent definition
+// keys from future unknown keys.
 func scanAgents(raw any, add addFunc) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return
 	}
+	known := jsonKeys(reflect.TypeFor[AgentHostSettings]())
 	for name, value := range obj {
-		scanStruct(value, reflect.TypeFor[AgentHostSettings](), add, "agents", name)
+		entry, ok := asObject(value)
+		if !ok {
+			continue
+		}
+		for key, fieldVal := range entry {
+			if containsKey(known, key) {
+				continue
+			}
+			if IsLegacyAgentInlineField(key) {
+				add(IgnoredLegacyAgentField, fieldVal, "agents", name, key)
+				continue
+			}
+			add(IgnoredField, fieldVal, "agents", name, key)
+		}
 	}
 }
 
@@ -312,6 +355,16 @@ func IgnoredNotice(item Ignored) string {
 		line = Text("config.ignored_agent", item.PathString())
 	case IgnoredMisplacedField:
 		line = Text("config.ignored_misplaced_field", item.PathString(), item.Reason)
+	case IgnoredLegacyAgentField:
+		agentName := ""
+		if len(item.Path) >= 2 && item.Path[0] == "agents" {
+			agentName = item.Path[1]
+		}
+		if item.Source != "" {
+			line = Text("config.ignored_legacy_agent_field_overlay", item.PathString(), agentName)
+		} else {
+			line = Text("config.ignored_legacy_agent_field", item.PathString(), agentName)
+		}
 	default:
 		line = Text("config.ignored_field", item.PathString())
 	}

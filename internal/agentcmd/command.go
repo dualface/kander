@@ -1,5 +1,5 @@
-// Package agentcmd implements the kander agent command group (list, show, check)
-// without depending on internal/launch or internal/review.
+// Package agentcmd implements the kander agent command group (list, show, check,
+// migrate) without depending on internal/launch or internal/review.
 package agentcmd
 
 import (
@@ -15,8 +15,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// NewCommand builds kander agent, whose list, show, and check subcommands never
-// require or create a board.
+// NewCommand builds kander agent, whose list, show, check, and migrate
+// subcommands never require or create a board.
 func NewCommand() *cobra.Command { return newCommand(os.Stdout, os.Stderr) }
 
 func newCommand(out, diagnostics io.Writer) *cobra.Command {
@@ -51,7 +51,34 @@ func newCommand(out, diagnostics io.Writer) *cobra.Command {
 	}
 	checkCmd.Flags().BoolVar(&probeDiscovery, "probe-discovery", false, "")
 
-	return command.Group("agent", listCmd, showCmd, checkCmd)
+	var (
+		migrateDryRun      bool
+		migrateYes         bool
+		migrateCleanConfig bool
+	)
+	migrateCmd := &cobra.Command{
+		Use:  "migrate [<name>]",
+		Args: command.Args(0, 1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			name := ""
+			hasName := len(args) == 1
+			if hasName {
+				name = args[0]
+			}
+			return runMigrate(migrateOptions{
+				name:        name,
+				hasName:     hasName,
+				dryRun:      migrateDryRun,
+				yes:         migrateYes,
+				cleanConfig: migrateCleanConfig,
+			}, out, diagnostics)
+		},
+	}
+	migrateCmd.Flags().BoolVar(&migrateDryRun, "dry-run", false, "")
+	migrateCmd.Flags().BoolVar(&migrateYes, "yes", false, "")
+	migrateCmd.Flags().BoolVar(&migrateCleanConfig, "clean-config", false, "")
+
+	return command.Group("agent", listCmd, showCmd, checkCmd, migrateCmd)
 }
 
 func fail(diagnostics io.Writer, err error) error {

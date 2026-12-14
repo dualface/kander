@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strconv"
 )
 
@@ -187,6 +188,21 @@ func mayCreate(prefix, full []string) bool {
 		return true
 	}
 	return len(full) == 4 && len(prefix) == 3 && prefix[0] == "models" && prefix[1] == "review_roles"
+}
+
+// deleteKey removes every occurrence of key from an object node, preserving
+// the relative order of the remaining keys even when the input JSON held
+// duplicate keys.
+func (n *jsonTree) deleteKey(key string) bool {
+	if n == nil || n.kind != '{' {
+		return false
+	}
+	if _, exists := n.attrs[key]; !exists {
+		return false
+	}
+	delete(n.attrs, key)
+	n.keys = slices.DeleteFunc(n.keys, func(k string) bool { return k == key })
+	return true
 }
 
 // render writes compact JSON.

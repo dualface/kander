@@ -322,8 +322,9 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 	}
 	root["agents"] = map[string]any{
 		"opencode": map[string]any{
-			"path": "/custom/opencode",
-			"args": map[string]any{"start": []string{"--x"}},
+			"path":        "/custom/opencode",
+			"args":        map[string]any{"start": []string{"--x"}},
+			"future_flag": true,
 		},
 		"cursor": map[string]any{
 			"config_dir": filepath.Join(dirs, "custom-cursor"),
@@ -356,8 +357,9 @@ func TestLegacyConfigJSONProtocolFieldsIgnoredAndConfigDirMisplaced(t *testing.T
 		kinds[item.PathString()] = item.Kind
 	}
 	for path, wantKind := range map[string]string{
-		"agents.opencode.path":               IgnoredField,
-		"agents.opencode.args":               IgnoredField,
+		"agents.opencode.path":               IgnoredLegacyAgentField,
+		"agents.opencode.args":               IgnoredLegacyAgentField,
+		"agents.opencode.future_flag":        IgnoredField,
 		"agents.cursor.config_dir":           IgnoredMisplacedField,
 		"agents.external.config_dir":         IgnoredMisplacedField,
 		"agents.external.executor_code_mode": IgnoredMisplacedField,

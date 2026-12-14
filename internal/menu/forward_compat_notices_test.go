@@ -447,3 +447,42 @@ func TestDoctorTextListsIgnoredContent(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorAggregatesLegacyAgentMigrationHintAsInfo(t *testing.T) {
+	preserveBoundLanguage(t)
+	h := newHarness(t)
+
+	// Legacy inline agent keys trigger an aggregated LevelInfo migration hint without making doctor unhealthy.
+	doc := cleanTwin(t)
+	doc["launcher"] = "foreground"
+	config.OverlaySet(doc, map[string]any{"dialect": "agy", "path": "/custom/agy-1"}, "agents", "agy-1")
+	config.OverlaySet(doc, map[string]any{"future_flag": true}, "agents", "claude")
+	run := runDoctorWith(t, h, doc)
+	if !run.healthy || run.code != 0 {
+		t.Fatalf("legacy inline agent fields must keep doctor healthy: code=%d\n%s", run.code, doctorText(run))
+	}
+	foundHint := false
+	for _, line := range run.lines {
+		if strings.Contains(line.Message, "kander agent migrate --dry-run") && strings.Contains(line.Message, "agy-1") {
+			if line.Level != LevelInfo {
+				t.Fatalf("migration hint level=%q, want %q: %s", line.Level, LevelInfo, line.Message)
+			}
+			if strings.Contains(line.Message, "claude") {
+				t.Fatalf("future-only agent claude must not appear in legacy migration hint: %s", line.Message)
+			}
+			foundHint = true
+		}
+	}
+	if !foundHint {
+		t.Fatalf("doctor missed aggregated legacy agent migration hint:\n%s", doctorText(run))
+	}
+
+	// Future unknown keys alone must not trigger the legacy migration hint.
+	futureOnly := cleanTwin(t)
+	futureOnly["launcher"] = "foreground"
+	config.OverlaySet(futureOnly, map[string]any{"future_flag": true}, "agents", "claude")
+	futureRun := runDoctorWith(t, h, futureOnly)
+	if strings.Contains(doctorText(futureRun), "kander agent migrate --dry-run") {
+		t.Fatalf("future-only unknown key triggered legacy migration hint:\n%s", doctorText(futureRun))
+	}
+}

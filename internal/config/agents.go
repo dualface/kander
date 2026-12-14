@@ -531,10 +531,10 @@ func validateSessionAllocate(name, defDir string, s *AgentSessionDefinition) err
 }
 
 // agentHostEntries validates the agents section of config.json, which only
-// accepts AgentHostSettings (config_dir and executor_code_mode). Unknown keys
-// left from older configs are skipped here and reported as IgnoredField by
-// scanIgnored; well-formed config_dir or executor_code_mode placed on an
-// inapplicable agent are cleared here and reported as IgnoredMisplacedField.
+// accepts AgentHostSettings (config_dir and executor_code_mode). Retired inline
+// agent definition keys are reported as IgnoredLegacyAgentField and other unknown
+// keys as IgnoredField by scanIgnored; well-formed config_dir or executor_code_mode
+// placed on an inapplicable agent are cleared here and reported as IgnoredMisplacedField.
 func agentHostEntries(raw any) (map[string]AgentHostSettings, error) {
 	obj, ok := asObject(raw)
 	if !ok {

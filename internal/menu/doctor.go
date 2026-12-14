@@ -1,6 +1,7 @@
 package menu
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -328,12 +329,16 @@ func agentCapabilities(review bool) string {
 func reportIgnoredConfig(cfg *config.Config) {
 	var ignored []string
 	var unusable []string
+	legacyAgentsSeen := map[string]struct{}{}
 	for _, item := range cfg.Ignored {
 		// A misplaced key is a mistake in this version's own schema, not content of a
 		// newer version, so it is a warning.
 		if item.Kind == config.IgnoredMisplacedField {
 			unusable = append(unusable, config.IgnoredNotice(item))
 			continue
+		}
+		if item.Kind == config.IgnoredLegacyAgentField && item.Source == "" && len(item.Path) >= 2 && item.Path[0] == "agents" {
+			legacyAgentsSeen[item.Path[1]] = struct{}{}
 		}
 		ignored = append(ignored, config.IgnoredNotice(item))
 	}
@@ -342,6 +347,10 @@ func reportIgnoredConfig(cfg *config.Config) {
 		for _, notice := range ignored {
 			hint(notice)
 		}
+	}
+	if len(legacyAgentsSeen) > 0 {
+		names := slices.Sorted(maps.Keys(legacyAgentsSeen))
+		hint(config.Text("menu.doctor_legacy_agent_migrate_hint", strings.Join(names, ", ")))
 	}
 	for _, notice := range unusable {
 		warning(notice)

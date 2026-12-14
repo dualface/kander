@@ -134,9 +134,25 @@ Built-in Go hooks are reserved for agents whose session discovery depends on int
 
 ## Authoring and Diagnostics CLI (`kander agent` and `kander doctor`)
 
-Kander provides three board-free commands for inspecting and validating agent definitions (all support `--json` and `--lang`):
+Kander provides four board-free commands for inspecting, validating, and migrating agent definitions (all support `--json` and `--lang`):
 
 - `kander agent list`: lists every embedded and global agent definition in precedence order with source, status (`pass`/`skip`/`fail`), display name, capabilities, and path or validation error. Exits `1` if any definition file is invalid.
 - `kander agent show [--builtin] <name>`: prints canonical 2-space-indented Schema v2 JSON (preserving `{def_dir}`) suitable for saving to `~/.local/share/kander/agents/<name>.json`. Without `--builtin`, fails with exit `1` if a malformed global override exists for `<name>`. With `--builtin`, always outputs the embedded built-in original.
 - `kander agent check [--probe-discovery] <name>`: runs read-only preflight checks without launching an LLM—validating Schema v2 and `{def_dir}` boundaries, resolving `path` / `review.path` / `session.allocate` / `session.discovery` executables, and expanding `start` / `resume` / `env` / `session_settings` / `review` templates with sample values. Passing `--probe-discovery` additionally executes `session.discovery.command` once in `snapshot` mode and validates its output with `ParseSessionList`.
-- `kander doctor`: reports every external agent definition file (loaded, overriding built-in, or rejected) in the Environment section, and checks standalone external `allocate`/`discovery` helper executables for configured agents in the Agents section.
+- `kander agent migrate [--dry-run] [--yes] [--clean-config] [<name>]`: migrates retired Schema v1 inline `agents.<name>` definitions from the global `config.json` into standalone Schema v2 files under `<global share dir>/agents/<name>.json`.
+- `kander doctor`: reports every external agent definition file (loaded, overriding built-in, or rejected) in the Environment section, emits an info-level migration hint when retired inline `agents.<name>` keys remain in `config.json`, and checks standalone external `allocate`/`discovery` helper executables for configured agents in the Agents section.
+
+## Migrating Legacy `config.json` Agent Definitions
+
+Upgrading from Kander v1 or v2.0.0-beta.16 may leave retired Schema v1 inline agent protocol keys (`schema_version`, `dialect`, `path`, `process_name`, `args`, `session`, `prompt_delivery`, `review`, `exit_command`, `rename_command`, `rename_delivery`, `program_status`, `session_settings`) under `agents.<name>` in `~/.config/kander/config.json`. Kander ignores those keys while keeping them in `config.json` for rollback safety, and reports them via `kander config` and `kander doctor` (info-level hints only; `doctor` never rewrites or migrates them automatically).
+
+Use `kander agent migrate` to move them into standalone Schema v2 files:
+
+1. **Preview first**: run `kander agent migrate --dry-run` (optionally with `--clean-config` or `--json`) to inspect each detected entry, its status (`migrate`, `clean_only`, `conflict`, `error`), target path, base built-in definition, and Schema v2 validation result without modifying any file.
+2. **Convert and write**: run `kander agent migrate` (or `kander agent migrate --yes` in non-interactive shells / with `--json`).
+   - Entries declaring `dialect` inherit from the named built-in Schema v2 definition: when `path` is omitted on a cross-dialect entry, `path` defaults to legacy `AgentExecutableName(name)` (the built-in's own executable for built-in names or the entry name for aliases such as `agy-1`), while `process_name` stays inherited from the built-in dialect unless explicitly overridden so wrapper aliases still match foreground processes.
+   - `args` merges per sub-field (`start`, `resume`, `review`), `exit_command`/`rename_command` preserve explicit empty strings, `session.allocate` + `session.json_field` map to `session.allocate.{command,output}`, and `session.discovery.args` maps to `session.discovery.command` prefixed with `"{path}"`.
+   - Built-in entries whose migrated Schema v2 definition is semantically identical to the embedded built-in are classified as `clean_only` and do **not** write a redundant global file (avoiding whole-file shadowing of future built-in updates). Built-in entries with substantive overrides write the global file and warn about whole-file shadowing.
+   - Files are written atomically with `replace=false` through `internal/fs`, rejecting symlinks/reparse points and refusing to overwrite existing files.
+3. **Clean `config.json` (optional)**: pass `--clean-config` to remove the retired keys of successfully written and `clean_only` entries from `config.json`. Cleanup runs under the config write lock, verifies that the retired keys have not drifted since planning, writes a `config.json.bak.<timestamp>` backup first, removes empty `agents.<name>` / `agents` objects, and preserves `config_dir`, `executor_code_mode`, failed/conflicting entries, and all unknown future keys.
+4. **Verify**: run `kander agent list` and `kander agent check <name>` to confirm the migrated definitions load and resolve cleanly.
