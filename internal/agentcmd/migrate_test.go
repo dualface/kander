@@ -83,9 +83,10 @@ func TestAgentMigrateInteractiveGateAtEntry(t *testing.T) {
 	}
 }
 
-func TestAgentMigrateDryRunZeroWritesAndJSON(t *testing.T) {
+func TestAgentMigrateDryRunZeroWritesTextAndJSON(t *testing.T) {
 	shareDir := t.TempDir()
 	agentsDir := filepath.Join(shareDir, "agents")
+	binRoot := t.TempDir()
 	isolateAgentDirs(t, shareDir)
 	writeCustomAgentDef(t, agentsDir, "taken", `{"schema_version":2,"name":"taken","path":"sh","args":{"start":["-c"]},"session":{"mode":"none"}}`)
 	config.ReloadAgentDefinitions()
@@ -93,14 +94,14 @@ func TestAgentMigrateDryRunZeroWritesAndJSON(t *testing.T) {
 	cfgPath := writeMigrateConfig(t, map[string]any{
 		"agy-1": map[string]any{
 			"dialect": "agy",
-			"path":    "/custom/agy-1",
+			"path":    filepath.Join(binRoot, "agy-1"),
 		},
 		"opencode": map[string]any{
 			"schema_version": 1,
 		},
 		"taken": map[string]any{
 			"dialect": "agy",
-			"path":    "/custom/taken",
+			"path":    filepath.Join(binRoot, "taken"),
 		},
 		"broken": map[string]any{
 			"dialect": "no-such-builtin",
@@ -128,6 +129,25 @@ func TestAgentMigrateDryRunZeroWritesAndJSON(t *testing.T) {
 		t.Fatalf("unexpected summary: %+v", res.Summary)
 	}
 
+	// Text-mode --dry-run must also show target path, base built-in, and Schema v2
+	// validation state consistently across conflict/clean_only/error items.
+	code, textOut, _ := runAgentCmd(t, "migrate", "--dry-run", "--clean-config")
+	if code != 1 {
+		t.Fatalf("text dry-run exit=%d, want 1; out=%s", code, textOut)
+	}
+	takenTarget := filepath.Join(agentsDir, "taken.json")
+	for _, want := range []string{
+		"conflict taken:",
+		takenTarget,
+		"base=agy",
+		"schema v2: valid",
+		"schema v2: invalid",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Fatalf("text dry-run output missing %q:\n%s", want, textOut)
+		}
+	}
+
 	// Zero writes: agy-1.json must not exist and config.json must be byte-identical.
 	if _, err := os.Stat(filepath.Join(agentsDir, "agy-1.json")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run created agy-1.json: err=%v", err)
@@ -138,6 +158,43 @@ func TestAgentMigrateDryRunZeroWritesAndJSON(t *testing.T) {
 	}
 	if string(afterCfg) != string(beforeCfg) {
 		t.Fatal("dry-run modified config.json")
+	}
+}
+
+func TestAgentMigrateExplicitEmptyNameRefusesWithoutWrites(t *testing.T) {
+	shareDir := t.TempDir()
+	binRoot := t.TempDir()
+	isolateAgentDirs(t, shareDir)
+
+	cfgPath := writeMigrateConfig(t, map[string]any{
+		"agy-1": map[string]any{
+			"dialect": "agy",
+			"path":    filepath.Join(binRoot, "agy-1"),
+		},
+		"agy-2": map[string]any{
+			"dialect": "agy",
+			"path":    filepath.Join(binRoot, "agy-2"),
+		},
+	})
+	beforeCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubMigrateTTY(t, false, "")
+
+	code, _, stderr := runAgentCmd(t, "migrate", "--yes", "--clean-config", "")
+	if code != 1 {
+		t.Fatalf("migrate with explicit empty name exit=%d, want 1; stderr=%s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(shareDir, "agents")); !os.IsNotExist(err) {
+		t.Fatalf("empty name must not create agents dir: err=%v", err)
+	}
+	afterCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterCfg) != string(beforeCfg) {
+		t.Fatal("empty name modified config.json")
 	}
 }
 
@@ -203,6 +260,7 @@ func TestAgentMigrateSingleNameEndToEndAndCheck(t *testing.T) {
 
 func TestAgentMigrateInteractivePromptAndNoEntries(t *testing.T) {
 	shareDir := t.TempDir()
+	binRoot := t.TempDir()
 	isolateAgentDirs(t, shareDir)
 
 	// No legacy entries with --yes --json returns empty list and exits 0.
@@ -224,7 +282,7 @@ func TestAgentMigrateInteractivePromptAndNoEntries(t *testing.T) {
 	writeMigrateConfig(t, map[string]any{
 		"agy-1": map[string]any{
 			"dialect": "agy",
-			"path":    "/custom/agy-1",
+			"path":    filepath.Join(binRoot, "agy-1"),
 		},
 	})
 	stubMigrateTTY(t, true, "n\n")
@@ -236,7 +294,7 @@ func TestAgentMigrateInteractivePromptAndNoEntries(t *testing.T) {
 		t.Fatalf("cancelled migrate should not write agy-1.json: err=%v", err)
 	}
 
-	// Interactive confirm ("y") writes the file and exits 0.
+	// Interactive confirm ("y") writes the file, exits 0, and gives accurate manual-clean guidance.
 	stubMigrateTTY(t, true, "y\n")
 	code, out, errOut := runAgentCmd(t, "migrate")
 	if code != 0 {
@@ -244,5 +302,8 @@ func TestAgentMigrateInteractivePromptAndNoEntries(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(shareDir, "agents", "agy-1.json")); err != nil {
 		t.Fatalf("confirmed migrate did not write agy-1.json: %v", err)
+	}
+	if strings.Contains(out, "re-run with --clean-config") {
+		t.Fatalf("post-write hint must not instruct re-running --clean-config on already written files:\n%s", out)
 	}
 }

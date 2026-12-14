@@ -7,11 +7,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 func TestLegacyAgentInlineFieldClassificationAndPreservation(t *testing.T) {
 	setupHome(t)
 	withTempAgentDir(t)
+	customAgyPath := filepath.Join(t.TempDir(), "custom", "agy")
 	doc := scopeDocument(t)
 	doc["agents"] = map[string]any{
 		"claude": map[string]any{
@@ -21,7 +24,7 @@ func TestLegacyAgentInlineFieldClassificationAndPreservation(t *testing.T) {
 		"legacyall": map[string]any{
 			"schema_version":   1,
 			"dialect":          "agy",
-			"path":             "/custom/agy",
+			"path":             customAgyPath,
 			"process_name":     "agy",
 			"args":             map[string]any{"start": []string{"--x"}},
 			"session":          map[string]any{"mode": "none"},
@@ -71,6 +74,16 @@ func TestLegacyAgentInlineFieldClassificationAndPreservation(t *testing.T) {
 		}
 	}
 
+	// Overlay-sourced legacy keys must not suggest running global `kander agent migrate`.
+	overlayNotice := IgnoredNotice(Ignored{
+		Path:   []string{"agents", "legacyall", "path"},
+		Kind:   IgnoredLegacyAgentField,
+		Source: filepath.Join(t.TempDir(), OverlayFilename),
+	})
+	if strings.Contains(overlayNotice, "kander agent migrate") {
+		t.Fatalf("overlay legacy notice should not suggest global migrate: %q", overlayNotice)
+	}
+
 	// Save and Repair must preserve both retired legacy keys and future keys.
 	if _, err := Save(cfg); err != nil {
 		t.Fatalf("Save failed: %v", err)
@@ -92,7 +105,10 @@ func TestLegacyAgentInlineFieldClassificationAndPreservation(t *testing.T) {
 func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 	setupHome(t)
 	_, agentsDir := withTempAgentDir(t)
-	claudeDir := filepath.Join(t.TempDir(), "my-claude")
+	binRoot := t.TempDir()
+	claudeDir := filepath.Join(binRoot, "my-claude")
+	customAgy1 := filepath.Join(binRoot, "agy-1")
+	customPi := filepath.Join(binRoot, "pi")
 
 	opencodeDef, _, ok := LookupBuiltinAgent("opencode")
 	if !ok {
@@ -103,9 +119,14 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 	doc["agents"] = map[string]any{
 		"agy-1": map[string]any{
 			"dialect":      "agy",
-			"path":         "/custom/bin/agy-1",
+			"path":         customAgy1,
 			"args":         map[string]any{"start": []string{"--model", "{model}", "--custom"}},
 			"exit_command": "",
+		},
+		// Dialect alias omitting path keeps legacy PATH-wrapper resolution (path == name)
+		// while inheriting built-in process_name ("agy").
+		"agy-wrapper": map[string]any{
+			"dialect": "agy",
 		},
 		"alloc-agent": map[string]any{
 			"path": "my-alloc-cli",
@@ -116,7 +137,7 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 			"session": map[string]any{
 				"mode":       "allocated",
 				"allocate":   []string{"my-alloc-cli", "new-session", "--cwd", "{cwd}"},
-				"json_field": "session_id",
+				"json_field": "session.id",
 			},
 		},
 		"disc-agent": map[string]any{
@@ -151,7 +172,7 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 		},
 		// Built-in pi with substantive override + future unknown key.
 		"pi": map[string]any{
-			"path":           "/custom/bin/pi",
+			"path":           customPi,
 			"future_pi_flag": "keep-pi",
 		},
 		// Host settings + future key only: not touched by migration.
@@ -167,7 +188,7 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan, err := PlanLegacyAgentMigration("", true)
+	plan, err := PlanLegacyAgentMigration("", false, true)
 	if err != nil {
 		t.Fatalf("PlanLegacyAgentMigration failed: %v", err)
 	}
@@ -178,14 +199,17 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 	for _, item := range plan.Items {
 		byName[item.Name] = item
 	}
-	if len(byName) != 5 {
-		t.Fatalf("planned %d items, want 5: %+v", len(byName), plan.Items)
+	if len(byName) != 6 {
+		t.Fatalf("planned %d items, want 6: %+v", len(byName), plan.Items)
 	}
 	if _, hasClaude := byName["claude"]; hasClaude {
 		t.Fatal("claude has no legacy keys and must not be planned")
 	}
 	if byName["agy-1"].Status != AgentMigrationStatusMigrate || byName["agy-1"].BaseBuiltin != "agy" || !byName["agy-1"].Valid {
 		t.Fatalf("unexpected agy-1 plan: %+v", byName["agy-1"])
+	}
+	if byName["agy-wrapper"].Status != AgentMigrationStatusMigrate || byName["agy-wrapper"].BaseBuiltin != "agy" || !byName["agy-wrapper"].Valid {
+		t.Fatalf("unexpected agy-wrapper plan: %+v", byName["agy-wrapper"])
 	}
 	if byName["opencode"].Status != AgentMigrationStatusCleanOnly || byName["opencode"].TargetPath != "" || !byName["opencode"].Valid {
 		t.Fatalf("unexpected opencode plan: %+v", byName["opencode"])
@@ -224,7 +248,7 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 	if !ok || src != AgentSourceGlobal {
 		t.Fatalf("agy-1 not loaded as global agent (ok=%v src=%q)", ok, src)
 	}
-	if agy1.Path != "/custom/bin/agy-1" || agy1.ProcessName != "agy" {
+	if agy1.Path != customAgy1 || agy1.ProcessName != "agy" {
 		t.Fatalf("agy-1 path/process_name mismatch: path=%q process_name=%q", agy1.Path, agy1.ProcessName)
 	}
 	if agy1.ExitCommand != "" {
@@ -237,7 +261,16 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 		t.Fatalf("agy-1 lost inherited resume/review fields: %+v", agy1.Args)
 	}
 
-	// Verify alloc-agent mapping.
+	// Verify dialect alias omitting path resolves executable by entry name and inherits process_name.
+	wrapperDef, ok := LookupAgent("agy-wrapper")
+	if !ok {
+		t.Fatal("agy-wrapper not loaded")
+	}
+	if wrapperDef.Path != "agy-wrapper" || wrapperDef.ProcessName != "agy" {
+		t.Fatalf("agy-wrapper path=%q process_name=%q, want path=agy-wrapper process_name=agy", wrapperDef.Path, wrapperDef.ProcessName)
+	}
+
+	// Verify alloc-agent mapping and literal dotted json_field escaping against the real output parser.
 	allocDef, ok := LookupAgent("alloc-agent")
 	if !ok {
 		t.Fatal("alloc-agent not loaded")
@@ -245,8 +278,12 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 	if allocDef.Session.Allocate == nil || !slices.Equal(allocDef.Session.Allocate.Command, []string{"my-alloc-cli", "new-session", "--cwd", "{cwd}"}) {
 		t.Fatalf("alloc-agent allocate=%+v", allocDef.Session.Allocate)
 	}
-	if allocDef.Session.Allocate.Output == nil || allocDef.Session.Allocate.Output.Source != "stdout" || allocDef.Session.Allocate.Output.Parse != "json_field:session_id" {
+	if allocDef.Session.Allocate.Output == nil || allocDef.Session.Allocate.Output.Source != "stdout" || allocDef.Session.Allocate.Output.Parse != `json_field:session\.id` {
 		t.Fatalf("alloc-agent output=%+v", allocDef.Session.Allocate.Output)
+	}
+	parsedID, err := process.ParseAllocateOutput(*allocDef.Session.Allocate.Output, `{"session.id":"sess-literal-dot"}`)
+	if err != nil || parsedID != "sess-literal-dot" {
+		t.Fatalf("ParseAllocateOutput=%q err=%v, want sess-literal-dot", parsedID, err)
 	}
 
 	// Verify disc-agent discovery.args -> discovery.command prefixed with "{path}".
@@ -261,7 +298,7 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 	// Verify config.json cleanup preserved host settings and future keys and dropped cleaned entries.
 	cleaned := readScope(t, cfgPath)
 	agentsAfter, _ := cleaned["agents"].(map[string]any)
-	for _, gone := range []string{"agy-1", "alloc-agent", "disc-agent", "opencode"} {
+	for _, gone := range []string{"agy-1", "agy-wrapper", "alloc-agent", "disc-agent", "opencode"} {
 		if _, exists := agentsAfter[gone]; exists {
 			t.Fatalf("agents.%s should have been removed after cleanup: %+v", gone, agentsAfter[gone])
 		}
@@ -279,8 +316,9 @@ func TestPlanAndApplyLegacyAgentMigrationAndCleanConfig(t *testing.T) {
 func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	setupHome(t)
 	_, agentsDir := withTempAgentDir(t)
+	binRoot := t.TempDir()
 
-	// Pre-create an existing file to trigger conflict.
+	// Pre-create existing files to trigger conflict for both alias and built-in clean_only candidate.
 	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -288,23 +326,34 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	if err := os.WriteFile(existingPath, []byte("{\"keep\":true}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	existingBuiltinPath := filepath.Join(agentsDir, "opencode.json")
+	if err := os.WriteFile(existingBuiltinPath, []byte("{\"custom\":true}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	doc := scopeDocument(t)
 	doc["agents"] = map[string]any{
 		"../escape": map[string]any{
 			"dialect": "agy",
-			"path":    "/bin/escape",
+			"path":    filepath.Join(binRoot, "escape"),
 		},
 		"bad-dialect": map[string]any{
 			"dialect": "does-not-exist",
-			"path":    "/bin/foo",
+			"path":    filepath.Join(binRoot, "foo"),
 		},
 		"missing-req": map[string]any{
-			"path": "/bin/only-path",
+			"path": filepath.Join(binRoot, "only-path"),
 		},
 		"bad-types": map[string]any{
 			"dialect": "agy",
 			"args":    "not-an-object",
+		},
+		"claude": map[string]any{
+			"path": nil,
+		},
+		"null-args": map[string]any{
+			"dialect": "agy",
+			"args":    nil,
 		},
 		"both-disc": map[string]any{
 			"path": "cli",
@@ -318,22 +367,33 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 				},
 			},
 		},
+		"opencode": map[string]any{
+			"schema_version": 1,
+		},
+		"pi": map[string]any{
+			"schema_version": 1,
+		},
 		"existing-alias": map[string]any{
 			"dialect": "agy",
-			"path":    "/custom/existing",
+			"path":    filepath.Join(binRoot, "existing"),
 		},
 		"toctou-alias": map[string]any{
 			"dialect": "agy",
-			"path":    "/custom/toctou",
+			"path":    filepath.Join(binRoot, "toctou"),
 		},
 		"drift-alias": map[string]any{
 			"dialect": "agy",
-			"path":    "/custom/drift",
+			"path":    filepath.Join(binRoot, "drift"),
 		},
 	}
 	cfgPath := writeScope(t, doc)
 
-	plan, err := PlanLegacyAgentMigration("", true)
+	// Explicit empty name filter must fail immediately without planning any item.
+	if _, err := PlanLegacyAgentMigration("", true, true); err == nil {
+		t.Fatal("PlanLegacyAgentMigration with filterByName=true and empty name must fail")
+	}
+
+	plan, err := PlanLegacyAgentMigration("", false, true)
 	if err != nil {
 		t.Fatalf("PlanLegacyAgentMigration failed: %v", err)
 	}
@@ -342,7 +402,7 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 		byName[item.Name] = item
 	}
 
-	for _, errName := range []string{"../escape", "bad-dialect", "missing-req", "bad-types", "both-disc"} {
+	for _, errName := range []string{"../escape", "bad-dialect", "missing-req", "bad-types", "claude", "null-args", "both-disc"} {
 		if byName[errName].Status != AgentMigrationStatusError {
 			t.Fatalf("%s status=%q, want error (item=%+v)", errName, byName[errName].Status, byName[errName])
 		}
@@ -353,8 +413,20 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	if !strings.Contains(byName["missing-req"].Reason, "kander agent show --builtin") {
 		t.Fatalf("missing-req reason=%q should guide user to show --builtin", byName["missing-req"].Reason)
 	}
-	if byName["existing-alias"].Status != AgentMigrationStatusConflict {
-		t.Fatalf("existing-alias status=%q, want conflict", byName["existing-alias"].Status)
+	if byName["existing-alias"].Status != AgentMigrationStatusConflict || !byName["existing-alias"].Valid || byName["existing-alias"].BaseBuiltin != "agy" {
+		t.Fatalf("existing-alias plan=%+v, want conflict with valid=true base=agy", byName["existing-alias"])
+	}
+	// opencode already has a user global file, so it must be conflict (never clean_only).
+	if byName["opencode"].Status != AgentMigrationStatusConflict {
+		t.Fatalf("opencode with existing global file status=%q, want conflict", byName["opencode"].Status)
+	}
+	// pi starts as clean_only; simulate concurrent pi.json creation before Apply.
+	if byName["pi"].Status != AgentMigrationStatusCleanOnly {
+		t.Fatalf("pi status=%q, want clean_only", byName["pi"].Status)
+	}
+	piRacePath := filepath.Join(agentsDir, "pi.json")
+	if err := os.WriteFile(piRacePath, []byte("{\"raced\":true}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	// Simulate TOCTOU race: create toctou-alias.json after Plan and before Apply.
@@ -364,7 +436,7 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	}
 	// Simulate concurrent drift on drift-alias in config.json before Apply cleans it.
 	driftedDoc := readScope(t, cfgPath)
-	driftedDoc["agents"].(map[string]any)["drift-alias"].(map[string]any)["path"] = "/custom/drift-v2"
+	driftedDoc["agents"].(map[string]any)["drift-alias"].(map[string]any)["path"] = filepath.Join(binRoot, "drift-v2")
 	writeJSONFile(t, cfgPath, driftedDoc)
 
 	res, err := ApplyLegacyAgentMigration(plan, true)
@@ -377,6 +449,9 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	}
 	if resByName["toctou-alias"].Status != AgentMigrationStatusConflict || resByName["toctou-alias"].Written {
 		t.Fatalf("TOCTOU race should fail closed as conflict: %+v", resByName["toctou-alias"])
+	}
+	if resByName["pi"].Status != AgentMigrationStatusConflict || resByName["pi"].Cleaned {
+		t.Fatalf("concurrent file before clean_only must flip to conflict and skip cleanup: %+v", resByName["pi"])
 	}
 	gotToctou, _ := os.ReadFile(toctouPath)
 	if string(gotToctou) != "{\"raced\":true}\n" {
@@ -399,59 +474,150 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	// Failed/conflicting/drifted keys must still exist in config.json.
 	after := readScope(t, cfgPath)
 	agentsAfter := after["agents"].(map[string]any)
-	for _, kept := range []string{"../escape", "bad-dialect", "missing-req", "bad-types", "both-disc", "existing-alias", "toctou-alias", "drift-alias"} {
+	for _, kept := range []string{"../escape", "bad-dialect", "missing-req", "bad-types", "claude", "null-args", "both-disc", "opencode", "pi", "existing-alias", "toctou-alias", "drift-alias"} {
 		if _, ok := agentsAfter[kept]; !ok {
 			t.Fatalf("config.json lost uncleaned entry %q", kept)
 		}
 	}
 }
 
-func TestLegacyAgentMigrationRejectsSymlinkTarget(t *testing.T) {
+func TestLegacyAgentMigrationRejectsSymlinkTargetAndSiblingSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation requires elevated privileges on Windows")
 	}
-	setupHome(t)
-	shareDir := t.TempDir()
-	realOutside := t.TempDir()
-	agentsLink := filepath.Join(shareDir, AgentDefinitionsDirName)
-	if err := os.Symlink(realOutside, agentsLink); err != nil {
-		t.Fatal(err)
-	}
-	prev := AgentDefinitionDirs
-	AgentDefinitionDirs = func() []AgentDefinitionDir {
-		return []AgentDefinitionDir{{
-			Source: AgentSourceGlobal,
-			Root:   shareDir,
-			Path:   agentsLink,
-		}}
-	}
-	ReloadAgentDefinitions()
-	t.Cleanup(func() {
-		AgentDefinitionDirs = prev
+	t.Run("symlink-agents-dir", func(t *testing.T) {
+		setupHome(t)
+		shareDir := t.TempDir()
+		realOutside := t.TempDir()
+		agentsLink := filepath.Join(shareDir, AgentDefinitionsDirName)
+		if err := os.Symlink(realOutside, agentsLink); err != nil {
+			t.Fatal(err)
+		}
+		prev := AgentDefinitionDirs
+		AgentDefinitionDirs = func() []AgentDefinitionDir {
+			return []AgentDefinitionDir{{
+				Source: AgentSourceGlobal,
+				Root:   shareDir,
+				Path:   agentsLink,
+			}}
+		}
 		ReloadAgentDefinitions()
+		t.Cleanup(func() {
+			AgentDefinitionDirs = prev
+			ReloadAgentDefinitions()
+		})
+
+		doc := scopeDocument(t)
+		doc["agents"] = map[string]any{
+			"agy-1": map[string]any{
+				"dialect": "agy",
+				"path":    filepath.Join(t.TempDir(), "agy-1"),
+			},
+			"opencode": map[string]any{
+				"schema_version": 1,
+			},
+		}
+		writeScope(t, doc)
+
+		plan, err := PlanLegacyAgentMigration("", false, true)
+		if err != nil {
+			t.Fatalf("Plan failed: %v", err)
+		}
+		for _, item := range plan.Items {
+			if item.Status != AgentMigrationStatusError {
+				t.Fatalf("symlink agents dir must mark %s as error, got %+v", item.Name, item)
+			}
+		}
+		entries, err := os.ReadDir(realOutside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("symlink target directory was written to: %v", entries)
+		}
 	})
 
-	doc := scopeDocument(t)
-	doc["agents"] = map[string]any{
-		"agy-1": map[string]any{
-			"dialect": "agy",
-			"path":    "/custom/agy-1",
-		},
-	}
-	writeScope(t, doc)
+	t.Run("sibling-symlink-in-agents-dir", func(t *testing.T) {
+		setupHome(t)
+		_, agentsDir := withTempAgentDir(t)
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideFile := filepath.Join(t.TempDir(), "other.json")
+		if err := os.WriteFile(outsideFile, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideFile, filepath.Join(agentsDir, "other.json")); err != nil {
+			t.Fatal(err)
+		}
 
-	plan, err := PlanLegacyAgentMigration("", false)
+		doc := scopeDocument(t)
+		doc["agents"] = map[string]any{
+			"agy-1": map[string]any{
+				"dialect": "agy",
+				"path":    filepath.Join(t.TempDir(), "agy-1"),
+			},
+		}
+		cfgPath := writeScope(t, doc)
+
+		plan, err := PlanLegacyAgentMigration("", false, true)
+		if err != nil {
+			t.Fatalf("Plan failed: %v", err)
+		}
+		if len(plan.Items) != 1 || plan.Items[0].Status != AgentMigrationStatusError {
+			t.Fatalf("sibling symlink must block migration as error: %+v", plan.Items)
+		}
+		res, err := ApplyLegacyAgentMigration(plan, true)
+		if err != nil {
+			t.Fatalf("Apply failed: %v", err)
+		}
+		if res.ConfigCleaned {
+			t.Fatal("config.json must not be cleaned when agents dir has a sibling symlink")
+		}
+		after := readScope(t, cfgPath)
+		if _, ok := jsonPath(after, "agents", "agy-1", "dialect"); !ok {
+			t.Fatal("agents.agy-1 should remain in config.json")
+		}
+	})
+}
+
+func TestLegacyAgentMigrationCleanDuplicateKeysInRawJSON(t *testing.T) {
+	setupHome(t)
+	withTempAgentDir(t)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv(EnvConfig, cfgPath)
+	raw := `{
+  "schema_version": 1,
+  "welcome_complete": true,
+  "agents": {
+    "dup-alias": {
+      "dialect": "agy",
+      "path": "dup-one",
+      "path": "dup-two",
+      "future_keep": 1
+    }
+  }
+}
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanLegacyAgentMigration("", false, true)
 	if err != nil {
 		t.Fatalf("Plan failed: %v", err)
 	}
-	if len(plan.Items) != 1 || plan.Items[0].Status != AgentMigrationStatusError {
-		t.Fatalf("symlink agents dir must produce error item: %+v", plan.Items)
-	}
-	entries, err := os.ReadDir(realOutside)
+	res, err := ApplyLegacyAgentMigration(plan, true)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Apply with duplicate keys failed: %v", err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("symlink target directory was written to: %v", entries)
+	if !res.ConfigCleaned || res.HasFailures() {
+		t.Fatalf("unexpected result for duplicate keys: %+v", res)
+	}
+	after := readScope(t, cfgPath)
+	if _, hasPath := jsonPath(after, "agents", "dup-alias", "path"); hasPath {
+		t.Fatalf("duplicate path key remained after cleanup: %+v", after["agents"])
+	}
+	if _, hasKeep := jsonPath(after, "agents", "dup-alias", "future_keep"); !hasKeep {
+		t.Fatalf("future_keep was lost during duplicate-key cleanup: %+v", after["agents"])
 	}
 }

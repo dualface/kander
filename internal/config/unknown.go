@@ -360,7 +360,11 @@ func IgnoredNotice(item Ignored) string {
 		if len(item.Path) >= 2 && item.Path[0] == "agents" {
 			agentName = item.Path[1]
 		}
-		line = Text("config.ignored_legacy_agent_field", item.PathString(), agentName)
+		if item.Source != "" {
+			line = Text("config.ignored_legacy_agent_field_overlay", item.PathString(), agentName)
+		} else {
+			line = Text("config.ignored_legacy_agent_field", item.PathString(), agentName)
+		}
 	default:
 		line = Text("config.ignored_field", item.PathString())
 	}

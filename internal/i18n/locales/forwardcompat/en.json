@@ -3,6 +3,7 @@
   "config.ignored_agent": "ignored {{.V0}}: this version does not know that agent; the entry stays in the file",
   "config.ignored_field": "ignored {{.V0}}: this version does not define it; the value stays in the file",
   "config.ignored_legacy_agent_field": "ignored {{.V0}}: retired inline agent definition field; Schema v2 loads agent definitions from ~/.local/share/kander/agents/{{.V1}}.json (run 'kander agent migrate'); the value stays in the file",
+  "config.ignored_legacy_agent_field_overlay": "ignored {{.V0}}: retired inline agent definition field; Schema v2 loads agent definitions from ~/.local/share/kander/agents/{{.V1}}.json (project overlays are not migrated automatically); the value stays in the file",
   "config.ignored_from": "{{.V0}} (in {{.V1}})",
   "config.unknown_agent_reference_notice": "{{.V0}} names agent {{.V1}}, which this version does not know; using that role fails until it is changed or Kander is updated",
   "menu.doctor_ignored_heading": "This version ignores the following settings; they were probably written by a newer version, and saving keeps them as they are:",

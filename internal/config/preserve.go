@@ -190,8 +190,9 @@ func mayCreate(prefix, full []string) bool {
 	return len(full) == 4 && len(prefix) == 3 && prefix[0] == "models" && prefix[1] == "review_roles"
 }
 
-// deleteKey removes key from an object node, preserving the relative order of
-// the remaining keys.
+// deleteKey removes every occurrence of key from an object node, preserving
+// the relative order of the remaining keys even when the input JSON held
+// duplicate keys.
 func (n *jsonTree) deleteKey(key string) bool {
 	if n == nil || n.kind != '{' {
 		return false
@@ -200,9 +201,7 @@ func (n *jsonTree) deleteKey(key string) bool {
 		return false
 	}
 	delete(n.attrs, key)
-	if idx := slices.Index(n.keys, key); idx >= 0 {
-		n.keys = slices.Delete(n.keys, idx, idx+1)
-	}
+	n.keys = slices.DeleteFunc(n.keys, func(k string) bool { return k == key })
 	return true
 }
 

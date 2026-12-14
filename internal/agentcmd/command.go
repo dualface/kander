@@ -61,11 +61,13 @@ func newCommand(out, diagnostics io.Writer) *cobra.Command {
 		Args: command.Args(0, 1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			name := ""
-			if len(args) == 1 {
+			hasName := len(args) == 1
+			if hasName {
 				name = args[0]
 			}
 			return runMigrate(migrateOptions{
 				name:        name,
+				hasName:     hasName,
 				dryRun:      migrateDryRun,
 				yes:         migrateYes,
 				cleanConfig: migrateCleanConfig,

@@ -15,6 +15,7 @@ import (
 
 type migrateOptions struct {
 	name        string
+	hasName     bool
 	dryRun      bool
 	yes         bool
 	cleanConfig bool
@@ -86,13 +87,13 @@ func runMigrate(opts migrateOptions, out, diagnostics io.Writer) error {
 		}
 	}
 
-	plan, err := config.PlanLegacyAgentMigration(opts.name, opts.cleanConfig)
+	plan, err := config.PlanLegacyAgentMigration(opts.name, opts.hasName, opts.cleanConfig)
 	if err != nil {
 		return fail(diagnostics, err)
 	}
 
 	if len(plan.Items) == 0 {
-		if opts.name != "" {
+		if opts.hasName {
 			return fail(diagnostics, fmt.Errorf("%s", config.Text("agent.migrate_name_not_found", opts.name)))
 		}
 		if command.JSON() {
@@ -240,6 +241,21 @@ func printMigrateItemText(out io.Writer, item config.LegacyAgentMigrationItem, c
 		}
 	}
 	fmt.Fprintln(out, config.Text("agent.migrate_item_line", item.Status, item.Name, detail))
+	if !applied {
+		var meta []string
+		if item.TargetPath != "" && item.Status != config.AgentMigrationStatusMigrate {
+			meta = append(meta, config.Text("agent.migrate_meta_target", item.TargetPath))
+		}
+		if item.BaseBuiltin != "" {
+			meta = append(meta, config.Text("agent.migrate_meta_base", item.BaseBuiltin))
+		}
+		if item.Valid {
+			meta = append(meta, config.Text("agent.migrate_meta_valid_pass"))
+		} else {
+			meta = append(meta, config.Text("agent.migrate_meta_valid_fail"))
+		}
+		fmt.Fprintln(out, "  "+strings.Join(meta, "; "))
+	}
 	if item.Warning != "" {
 		fmt.Fprintln(out, "  "+item.Warning)
 	}
