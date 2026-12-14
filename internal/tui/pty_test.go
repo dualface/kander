@@ -5,7 +5,6 @@ package tui
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/dualface/kander/v2/internal/install/installtest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,12 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/install/installtest"
+
 	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/sys/unix"
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // ptySession runs kander inside a pseudo-terminal and answers capability queries like a real terminal would,
@@ -58,18 +60,14 @@ func startPTYAtReply(t *testing.T, dir, bin string, env []string, osc11 string, 
 		service = bindPTYService(t, dir, env)
 	}
 	master, slave, err := openPTY()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	ws := unix.Winsize{Row: 32, Col: 120}
 	_ = unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &ws)
 	cmd := exec.Command(bin, args...)
 	cmd.Env = env
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, cmd.Start())
 	_ = slave.Close()
 	session := &ptySession{service: service, t: t, cmd: cmd, master: master, done: make(chan error, 1), osc11: osc11}
 	go func() {
@@ -214,19 +212,13 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	home = filepath.Join(root, "home")
 	fakeBin := filepath.Join(root, "bin")
 	for _, dir := range []string{home, fakeBin} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(dir, 0o755))
 	}
 	script := "#!/bin/sh\nprintf '%s\\n' 'codex test-version'\n"
-	if err := os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// No service manager answers for the child: the install steps never reach the real user
-	// systemd instance.
-	if err := os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(filepath.Join(fakeBin, "codex"), []byte(script), 0o755))
+	testassert.NoErr(t, // No service manager answers for the child: the install steps never reach the real user
+		// systemd instance.
+		os.WriteFile(filepath.Join(fakeBin, "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o755))
 	env = []string{
 		"TERM=xterm-256color",
 		"PATH=" + fakeBin + ":" + os.Getenv("PATH"),
@@ -243,15 +235,11 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	// launches reach the board directly, without a version refresh or the install flow; a
 	// missing config still triggers doctor plus the Enter wait.
 	clientHome := filepath.Join(home, ".local", "share", "kander", "client")
-	if err := os.MkdirAll(clientHome, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
+	testassert.NoErr(t, os.MkdirAll(clientHome, 0o700))
+	testassert.NoErr(t, os.WriteFile(
 		filepath.Join(clientHome, "host.json"),
 		[]byte(`{"schema":1,"version":"dev","installed_version":"dev","projects":[]}`), 0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
+	))
 	return home, env
 }
 
@@ -284,9 +272,7 @@ func boardEnv(t *testing.T) (string, []string) {
 	root := filepath.Join(t.TempDir(), "kanban")
 	t.Chdir(filepath.Dir(root))
 	t.Setenv(board.EnvBoardDir, root)
-	if err := board.InitStorage(root); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, board.InitStorage(root))
 	_, env := isolatedHome(t)
 	return root, append(env, board.EnvBoardDir+"="+root)
 }
@@ -317,15 +303,9 @@ func writeCompleteConfigTheme(t *testing.T, env []string, theme string) {
 		cfg.TUI.Theme = theme
 	}
 	payload, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	testassert.NoErr(t, os.WriteFile(path, payload, 0o600))
 }
 
 // A bare first launch runs doctor, then enters the board and opens the interface options automatically.
@@ -348,9 +328,7 @@ func TestBareKanderBootstrapsConfigAndOpensInterfaceOptionsOnPTY(t *testing.T) {
 		t.Fatalf("interface options did not open\npty:\n%s", session.text())
 	}
 	configPath := configPathFromEnv(t, env)
-	if _, err := os.Stat(configPath); err != nil {
-		t.Fatalf("doctor did not create config: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(configPath)), "doctor did not create config")
 	session.send("\r")
 	if !session.waitFor("Review and models", 4*time.Second) {
 		t.Fatalf("interface did not return to options root\npty:\n%s", session.text())
@@ -358,20 +336,12 @@ func TestBareKanderBootstrapsConfigAndOpensInterfaceOptionsOnPTY(t *testing.T) {
 	session.send("q")
 	time.Sleep(300 * time.Millisecond)
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 	stored, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	var cfg config.Config
-	if err := json.Unmarshal(stored, &cfg); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.TUI != config.DefaultTUI() {
-		t.Fatalf("opening interface changed defaults: %+v", cfg.TUI)
-	}
+	testassert.NoErr(t, json.Unmarshal(stored, &cfg))
+	testassert.Eq(t, cfg.TUI, config.DefaultTUI(), "opening interface changed defaults: %+v", cfg.TUI)
 }
 
 // Press o to open options; detect a top item because Save can scroll below the viewport.
@@ -391,18 +361,14 @@ func TestBoardOpensOptionsPanelOnPTY(t *testing.T) {
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 }
 
 func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	// Keep the complete path visible at the fixed wide-terminal test geometry.
 	project, err := os.MkdirTemp("", "kp-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(project) })
 	_, env := boardEnv(t)
 	writeCompleteConfig(t, env)
@@ -417,21 +383,11 @@ func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
 		t.Fatalf("options panel did not open\npty:\n%s", session.text())
 	}
 	plain := session.text()
-	if !strings.Contains(plain, "Global") || !strings.Contains(plain, "Project") {
-		t.Fatalf("global install should show both tabs\npty:\n%s", plain)
-	}
-	if !strings.Contains(plain, "· Tab") || strings.Contains(plain, "Tab [ ]") {
-		t.Fatalf("options hint must show only the Tab key\npty:\n%s", plain)
-	}
-	if !strings.Contains(plain, project) {
-		t.Fatalf("missing project path\npty:\n%s", plain)
-	}
-	if !strings.Contains(plain, configPath) && !strings.Contains(plain, filepath.Base(configPath)) {
-		t.Fatalf("missing base config path\npty:\n%s", plain)
-	}
-	if strings.Contains(plain, overlay) || strings.Contains(plain, config.OverlayFilename) {
-		t.Fatalf("global tab should hide overlay path\npty:\n%s", plain)
-	}
+	testassert.False(t, !strings.Contains(plain, "Global") || !strings.Contains(plain, "Project"), "global install should show both tabs\npty:\n%s", plain)
+	testassert.False(t, !strings.Contains(plain, "· Tab") || strings.Contains(plain, "Tab [ ]"), "options hint must show only the Tab key\npty:\n%s", plain)
+	testassert.Contains(t, plain, project, "missing project path\npty:\n%s", plain)
+	testassert.False(t, !strings.Contains(plain, configPath) && !strings.Contains(plain, filepath.Base(configPath)), "missing base config path\npty:\n%s", plain)
+	testassert.False(t, strings.Contains(plain, overlay) || strings.Contains(plain, config.OverlayFilename), "global tab should hide overlay path\npty:\n%s", plain)
 	session.send("\t")
 	if !session.waitFor("not created yet", 6*time.Second) {
 		t.Fatalf("project tab did not show missing overlay placeholder\npty:\n%s", session.text())
@@ -464,15 +420,11 @@ func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 	if _, err := os.Stat(overlay); !os.IsNotExist(err) {
 		t.Fatal("browsing and switching tabs created an overlay")
 	}
-	if _, err := os.Stat(configPath); err != nil {
-		t.Fatalf("isolated scope config missing: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(configPath)), "isolated scope config missing")
 }
 
 // Solarized remaps ANSI 0/15. Truecolor hex canvases must stay on the designed
@@ -526,19 +478,13 @@ func TestBoardTrueColorIgnoresSolarizedPaletteOnPTY(t *testing.T) {
 			}
 			out := session.text()
 			for _, seq := range tc.want {
-				if !strings.Contains(out, seq) {
-					t.Fatalf("missing %q\npty:\n%s", seq, out)
-				}
+				testassert.Contains(t, out, seq, "missing %q\npty:\n%s", seq, out)
 			}
 			for _, seq := range tc.avoid {
-				if strings.Contains(out, seq) {
-					t.Fatalf("solarized canvas leaked %q\npty:\n%s", seq, out)
-				}
+				testassert.NotContains(t, out, seq, "solarized canvas leaked %q\npty:\n%s", seq, out)
 			}
 			session.send("q")
-			if err := session.waitExit(8 * time.Second); err != nil {
-				t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-			}
+			testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 		})
 	}
 }
@@ -546,17 +492,13 @@ func TestBoardTrueColorIgnoresSolarizedPaletteOnPTY(t *testing.T) {
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	for {
 		if _, err := os.Stat(filepath.Join(wd, "go.mod")); err == nil {
 			return wd
 		}
 		parent := filepath.Dir(wd)
-		if parent == wd {
-			t.Fatal("go.mod not found")
-		}
+		testassert.NotEq(t, parent, wd, "go.mod not found")
 		wd = parent
 	}
 }
@@ -594,13 +536,9 @@ func writeFakeIssueCommands(t *testing.T, env []string) {
 			fakeBin, _, _ = strings.Cut(value, string(os.PathListSeparator))
 		}
 	}
-	if fakeBin == "" {
-		t.Fatal("PATH missing from the child environment")
-	}
+	testassert.NotEq(t, fakeBin, "", "PATH missing from the child environment")
 	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	gh := `#!/bin/sh
 if [ -n "$KANDER_GH_LOG" ]; then printf '%s\n' "$*" >> "$KANDER_GH_LOG"; fi
 case "$*" in
@@ -628,9 +566,7 @@ esac
 		"fi\n" +
 		"exec " + strconv.Quote(realGit) + " \"$@\"\n"
 	for name, content := range map[string]string{"gh": gh, "git": git} {
-		if err := os.WriteFile(filepath.Join(fakeBin, name), []byte(content), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(fakeBin, name), []byte(content), 0o755))
 	}
 }
 
@@ -665,9 +601,7 @@ func TestIssuesOverlayOnPTY(t *testing.T) {
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 }
 
 // Pressing s on an unbound issue opens the takeover confirmation dialog over
@@ -712,16 +646,12 @@ func TestIssueTakeoverDialogOnPTY(t *testing.T) {
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 	if cards, err := os.ReadDir(filepath.Join(root, "backlog")); err != nil || len(cards) != 0 {
 		t.Fatalf("the takeover dialog created a backlog card: %v %v", cards, err)
 	}
 	tasks, err := session.service.List(t.Context(), "backlog")
-	if err != nil || len(tasks.Tasks) != 0 {
-		t.Fatalf("cancelled takeover changed the service board: %+v %v", tasks, err)
-	}
+	testassert.False(t, err != nil || len(tasks.Tasks) != 0, "cancelled takeover changed the service board: %+v %v", tasks, err)
 }
 
 // With tui.theme=auto the board follows the terminal background at runtime:
@@ -762,9 +692,7 @@ func TestAutoThemeFollowsRuntimeBackgroundOnPTY(t *testing.T) {
 		t.Fatalf("auto theme must keep probing, saw %d queries", session.countOSC11())
 	}
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 }
 
 // A named theme never probes: the only query on the wire is the one Lip Gloss
@@ -787,9 +715,7 @@ func TestNamedThemeSkipsBackgroundProbeOnPTY(t *testing.T) {
 		t.Fatalf("named theme followed the terminal background\npty:\n%s", session.text())
 	}
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 }
 
 // When the terminal stops answering, the board keeps the last valid theme and
@@ -818,9 +744,7 @@ func TestAutoThemeKeepsThemeWhenProbeUnansweredOnPTY(t *testing.T) {
 		t.Fatalf("a terminal answering again must reapply its background\npty:\n%s", session.text())
 	}
 	session.send("q")
-	if err := session.waitExit(8 * time.Second); err != nil {
-		t.Fatalf("exit: %v\npty:\n%s", err, session.text())
-	}
+	testassert.Nil(t, session.waitExit(8*time.Second), "exit")
 }
 
 // PTY fixtures may prepare legacy storage as migration input. The subprocess
@@ -835,47 +759,29 @@ func bindPTYService(t *testing.T, dir string, env []string) *client.Project {
 	}
 	url := newTUIService(t, source)
 	connection, err := client.New(url, "pty-inspection")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	info, err := connection.Register(t.Context(), "tui-fixture", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	service := connection.Project(info.ID)
 	path := configPathFromEnv(t, env)
 	data, err := os.ReadFile(path)
 	if err == nil {
 		var raw map[string]any
-		if err := json.Unmarshal(data, &raw); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, json.Unmarshal(data, &raw))
 		raw["server"] = map[string]string{"url": url}
 		raw["project"] = map[string]string{"name": "tui-fixture"}
 		encoded, err := json.Marshal(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, encoded, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, os.WriteFile(path, encoded, 0600))
 		return service
 	}
-	if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
+	testassert.True(t, os.IsNotExist(err), err)
 	if dir == "" {
 		dir, err = os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 	}
 	encoded, err := json.Marshal(map[string]any{"server": map[string]string{"url": url}, "project": map[string]string{"name": "tui-fixture"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, config.OverlayFilename), encoded, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, config.OverlayFilename), encoded, 0600))
 	return service
 }

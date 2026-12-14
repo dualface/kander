@@ -3,14 +3,16 @@ package tui
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/issue"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type fakeIssues struct {
@@ -112,12 +114,8 @@ func TestIssuesOpenLoadsListAndClosesCleanly(t *testing.T) {
 	selected, scroll := app.Model.SelectedIndexes["working"], app.Model.Scrolls["working"]
 
 	app.HandleKey("g")
-	if app.Issues == nil || !app.Issues.loading || app.Issues.state != issue.IssueStateOpen {
-		t.Fatalf("overlay did not open for loading: %+v", app.Issues)
-	}
-	if fake.listCalls != 0 {
-		t.Fatal("list request must run in the background")
-	}
+	testassert.False(t, app.Issues == nil || !app.Issues.loading || app.Issues.state != issue.IssueStateOpen, "overlay did not open for loading: %+v", app.Issues)
+	testassert.Eq(t, fake.listCalls, 0, "list request must run in the background")
 	runPendingWork(t, app)
 	if len(app.Issues.items) != 2 || app.Issues.loading {
 		t.Fatalf("items=%d loading=%v", len(app.Issues.items), app.Issues.loading)
@@ -127,24 +125,16 @@ func TestIssuesOpenLoadsListAndClosesCleanly(t *testing.T) {
 	}
 	view := ansi.Strip(app.View())
 	for _, want := range []string{"#42", "Fix the widget crash", "bug"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("view missing %q:\n%s", want, view)
-		}
+		testassert.Contains(t, view, want, "view missing %q:\n%s", want, view)
 	}
-	if !strings.Contains(view, app.Context.issueStateLabel(issue.IssueStateOpen)) {
-		t.Fatalf("view missing the state filter:\n%s", view)
-	}
+	testassert.Contains(t, view, app.Context.issueStateLabel(issue.IssueStateOpen), "view missing the state filter:\n%s", view)
 
 	app.HandleKey("esc")
-	if app.Issues != nil {
-		t.Fatal("esc must close the overlay")
-	}
+	testassert.Nil(t, app.Issues, "esc must close the overlay")
 	if app.Model.SelectedIndexes["working"] != selected || app.Model.Scrolls["working"] != scroll {
 		t.Fatalf("board state changed: selected=%d/%d scroll=%d/%d", app.Model.SelectedIndexes["working"], selected, app.Model.Scrolls["working"], scroll)
 	}
-	if strings.Contains(ansi.Strip(app.View()), "#42") {
-		t.Fatal("issues popup survived closing")
-	}
+	testassert.NotContains(t, ansi.Strip(app.View()), "#42", "issues popup survived closing")
 }
 
 func TestIssuesStateCycleAndFilters(t *testing.T) {
@@ -156,19 +146,13 @@ func TestIssuesStateCycleAndFilters(t *testing.T) {
 
 	app.HandleKey("tab")
 	runPendingWork(t, app)
-	if fake.queries[len(fake.queries)-1].State != issue.IssueStateClosed {
-		t.Fatalf("tab must move to closed: %+v", fake.queries)
-	}
+	testassert.Eq(t, fake.queries[len(fake.queries)-1].State, issue.IssueStateClosed, "tab must move to closed: %+v", fake.queries)
 	app.HandleKey("tab")
 	runPendingWork(t, app)
-	if fake.queries[len(fake.queries)-1].State != issue.IssueStateAll {
-		t.Fatalf("tab must move to all: %+v", fake.queries)
-	}
+	testassert.Eq(t, fake.queries[len(fake.queries)-1].State, issue.IssueStateAll, "tab must move to all: %+v", fake.queries)
 	app.HandleKey("tab")
 	runPendingWork(t, app)
-	if fake.queries[len(fake.queries)-1].State != issue.IssueStateOpen {
-		t.Fatalf("tab must wrap to open: %+v", fake.queries)
-	}
+	testassert.Eq(t, fake.queries[len(fake.queries)-1].State, issue.IssueStateOpen, "tab must wrap to open: %+v", fake.queries)
 
 	app.HandleKey("/")
 	for _, key := range []string{"c", "r", "a", "s", "h"} {
@@ -176,9 +160,7 @@ func TestIssuesStateCycleAndFilters(t *testing.T) {
 	}
 	app.HandleKey("enter")
 	runPendingWork(t, app)
-	if got := fake.queries[len(fake.queries)-1].Search; got != "crash" {
-		t.Fatalf("search=%q", got)
-	}
+	testassert.Eq(t, fake.queries[len(fake.queries)-1].Search, "crash", "search")
 
 	app.HandleKey("l")
 	app.HandleKey("b")
@@ -187,9 +169,7 @@ func TestIssuesStateCycleAndFilters(t *testing.T) {
 	app.HandleKey("enter")
 	runPendingWork(t, app)
 	last := fake.queries[len(fake.queries)-1]
-	if len(last.Labels) != 1 || last.Labels[0] != "bug" {
-		t.Fatalf("labels=%v", last.Labels)
-	}
+	testassert.False(t, len(last.Labels) != 1 || last.Labels[0] != "bug", "labels=%v", last.Labels)
 
 	// Clearing the label restores the unfiltered query.
 	app.HandleKey("l")
@@ -220,36 +200,26 @@ func TestIssuesRefreshKeepsFilters(t *testing.T) {
 	runPendingWork(t, app)
 	app.HandleKey("r")
 	runPendingWork(t, app)
-	if fake.listCalls != 2 {
-		t.Fatalf("refresh did not reload: %d", fake.listCalls)
-	}
+	testassert.Eq(t, fake.listCalls, 2, "refresh did not reload: %d", fake.listCalls)
 }
 
 func TestIssuesEnterLoadsDetailWithComments(t *testing.T) {
 	fake := newFakeIssues()
 	fake.listResult = defaultPage(issuesListLimit)
 	fake.getResult = func(_ int, number int, withComments bool) (issue.IssueSnapshot, error) {
-		if number != 42 || !withComments {
-			t.Fatalf("number=%d withComments=%v", number, withComments)
-		}
+		testassert.False(t, number != 42 || !withComments, "number=%d withComments=%v", number, withComments)
 		return defaultSnapshot(t), nil
 	}
 	app := issuesTestApp(t, fake, 120, 30)
 	app.HandleKey("g")
 	runPendingWork(t, app)
 	app.HandleKey("enter")
-	if fake.getCalls != 0 {
-		t.Fatal("detail request must run in the background")
-	}
+	testassert.Eq(t, fake.getCalls, 0, "detail request must run in the background")
 	runPendingWork(t, app)
-	if app.Issues.detail == nil || app.Issues.detail.Number != 42 {
-		t.Fatalf("detail=%+v", app.Issues.detail)
-	}
+	testassert.False(t, app.Issues.detail == nil || app.Issues.detail.Number != 42, "detail=%+v", app.Issues.detail)
 	view := ansi.Strip(app.View())
 	for _, want := range []string{"Fix the widget crash", "Steps to reproduce", "Confirmed on Linux.", "carol"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("view missing %q:\n%s", want, view)
-		}
+		testassert.Contains(t, view, want, "view missing %q:\n%s", want, view)
 	}
 }
 
@@ -269,24 +239,18 @@ func TestIssuesStaleResultsAreDropped(t *testing.T) {
 	stale := app.pendingWork
 	app.HandleKey("tab")
 	fresh := app.pendingWork
-	if stale == nil || fresh == nil {
-		t.Fatal("missing queued work")
-	}
+	testassert.False(t, stale == nil || fresh == nil, "missing queued work")
 	// Run the stale request first and then the fresh one; only the newest may land.
 	stalePayload := stale()
 	freshPayload := fresh()
 	app.applyWork(freshPayload)
 	app.applyWork(stalePayload)
-	if len(app.Issues.items) != 1 || app.Issues.items[0].Title != "second" {
-		t.Fatalf("items=%+v", app.Issues.items)
-	}
+	testassert.False(t, len(app.Issues.items) != 1 || app.Issues.items[0].Title != "second", "items=%+v", app.Issues.items)
 
 	// A result that lands after the overlay closed must not resurrect it.
 	app.HandleKey("esc")
 	app.applyWork(stalePayload)
-	if app.Issues != nil {
-		t.Fatal("closed overlay was resurrected by a stale result")
-	}
+	testassert.Nil(t, app.Issues, "closed overlay was resurrected by a stale result")
 }
 
 func TestIssuesStaleDetailDropped(t *testing.T) {
@@ -304,36 +268,24 @@ func TestIssuesStaleDetailDropped(t *testing.T) {
 	runPendingWork(t, app)
 	clock.tick()
 	stale := app.takePending()
-	if stale == nil {
-		t.Fatal("no content request was queued")
-	}
+	testassert.NotNil(t, stale, "no content request was queued")
 	// The selection moves while the request is still in flight. Only one
 	// content request may run at a time, so the new target waits for a tick
 	// after the in-flight result lands.
 	app.HandleKey("down")
 	clock.tick()
-	if app.pendingWork != nil {
-		t.Fatal("a second content request started in parallel")
-	}
+	testassert.Nil(t, app.pendingWork, "a second content request started in parallel")
 	// The stale detail belongs to issue 42; it is dropped and only clears the
 	// loading state.
 	applyWorkCmd(t, app, stale)
-	if app.Issues.detail != nil {
-		t.Fatalf("stale detail landed: %+v", app.Issues.detail)
-	}
-	if app.Issues.detailLoading {
-		t.Fatal("the stale result left the loading state behind")
-	}
+	testassert.Nil(t, app.Issues.detail, "stale detail landed: %+v", app.Issues.detail)
+	testassert.False(t, app.Issues.detailLoading, "the stale result left the loading state behind")
 	// The next tick starts the request of the current selection.
 	clock.tick()
 	fresh := app.takePending()
-	if fresh == nil {
-		t.Fatal("the current selection was never requested")
-	}
+	testassert.NotNil(t, fresh, "the current selection was never requested")
 	applyWorkCmd(t, app, fresh)
-	if app.Issues.detail == nil || app.Issues.detail.Number != 41 {
-		t.Fatalf("fresh detail missing: %+v", app.Issues.detail)
-	}
+	testassert.False(t, app.Issues.detail == nil || app.Issues.detail.Number != 41, "fresh detail missing: %+v", app.Issues.detail)
 }
 
 func TestIssuesDetailErrorThenRefresh(t *testing.T) {
@@ -351,19 +303,13 @@ func TestIssuesDetailErrorThenRefresh(t *testing.T) {
 	runPendingWork(t, app)
 	app.HandleKey("enter")
 	runPendingWork(t, app)
-	if app.Issues.detailErr == "" || app.Issues.detail != nil {
-		t.Fatalf("detailErr=%q detail=%v", app.Issues.detailErr, app.Issues.detail)
-	}
-	if !strings.Contains(app.Issues.detailErr, "超时") && !strings.Contains(app.Issues.detailErr, "timed out") {
-		t.Fatalf("detail error not localized: %q", app.Issues.detailErr)
-	}
+	testassert.False(t, app.Issues.detailErr == "" || app.Issues.detail != nil, "detailErr=%q detail=%v", app.Issues.detailErr, app.Issues.detail)
+	testassert.False(t, !strings.Contains(app.Issues.detailErr, "超时") && !strings.Contains(app.Issues.detailErr, "timed out"), "detail error not localized: %q", app.Issues.detailErr)
 	failing = false
 	app.HandleKey("r")
 	runPendingWork(t, app)
 	runPendingWork(t, app)
-	if app.Issues.detail == nil || app.Issues.detailErr != "" {
-		t.Fatalf("refresh did not recover: %+v", app.Issues)
-	}
+	testassert.False(t, app.Issues.detail == nil || app.Issues.detailErr != "", "refresh did not recover: %+v", app.Issues)
 }
 
 func TestIssuesLayoutWideAndNarrow(t *testing.T) {
@@ -374,45 +320,29 @@ func TestIssuesLayoutWideAndNarrow(t *testing.T) {
 	wide := issuesTestApp(t, fake, 160, 34)
 	wide.HandleKey("g")
 	runPendingWork(t, wide)
-	if !wide.issuesLayout().wide {
-		t.Fatal("wide terminal must use two columns")
-	}
+	testassert.True(t, wide.issuesLayout().wide, "wide terminal must use two columns")
 	wide.HandleKey("enter")
 	runPendingWork(t, wide)
-	if wide.Issues.showDetail && !wide.issuesLayout().wide {
-		t.Fatal("wide layout must keep the list visible next to the detail")
-	}
+	testassert.False(t, wide.Issues.showDetail && !wide.issuesLayout().wide, "wide layout must keep the list visible next to the detail")
 	view := ansi.Strip(wide.View())
 	for _, want := range []string{"#42", "Fix the widget crash", "Steps to reproduce"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("wide view missing %q:\n%s", want, view)
-		}
+		testassert.Contains(t, view, want, "wide view missing %q:\n%s", want, view)
 	}
 
 	narrow := issuesTestApp(t, fake, 80, 34)
 	narrow.HandleKey("g")
 	runPendingWork(t, narrow)
-	if narrow.issuesLayout().wide {
-		t.Fatal("narrow terminal must use pages")
-	}
+	testassert.False(t, narrow.issuesLayout().wide, "narrow terminal must use pages")
 	firstPage := ansi.Strip(narrow.View())
-	if !strings.Contains(firstPage, "#42") || strings.Contains(firstPage, "Steps to reproduce") {
-		t.Fatalf("narrow list page wrong:\n%s", firstPage)
-	}
+	testassert.False(t, !strings.Contains(firstPage, "#42") || strings.Contains(firstPage, "Steps to reproduce"), "narrow list page wrong:\n%s", firstPage)
 	narrow.HandleKey("enter")
 	runPendingWork(t, narrow)
 	detailPage := ansi.Strip(narrow.View())
-	if !strings.Contains(detailPage, "Steps to reproduce") {
-		t.Fatalf("narrow detail page missing body:\n%s", detailPage)
-	}
+	testassert.Contains(t, detailPage, "Steps to reproduce", "narrow detail page missing body:\n%s", detailPage)
 	narrow.HandleKey("esc")
-	if narrow.Issues == nil || narrow.Issues.showDetail {
-		t.Fatal("esc must return to the list page before closing")
-	}
+	testassert.False(t, narrow.Issues == nil || narrow.Issues.showDetail, "esc must return to the list page before closing")
 	narrow.HandleKey("esc")
-	if narrow.Issues != nil {
-		t.Fatal("second esc must close the overlay")
-	}
+	testassert.Nil(t, narrow.Issues, "second esc must close the overlay")
 }
 
 func TestIssuesMouseSelectsAndOpens(t *testing.T) {
@@ -425,22 +355,14 @@ func TestIssuesMouseSelectsAndOpens(t *testing.T) {
 	layout := app.issuesLayout()
 	secondRow := layout.body.Y + issuesListHeader + issuesItemLines
 	app.HandleMouse(layout.body.X+2, secondRow, mouseBtn1Clicked)
-	if app.Issues.selected != 1 {
-		t.Fatalf("selected=%d", app.Issues.selected)
-	}
+	testassert.Eq(t, app.Issues.selected, 1, "selected=%d", app.Issues.selected)
 	app.HandleMouse(layout.body.X+2, secondRow, mouseBtn1Clicked|mouseBtn1Double)
-	if fake.getCalls == 0 && app.pendingWork == nil {
-		t.Fatal("double click must request the detail")
-	}
+	testassert.False(t, fake.getCalls == 0 && app.pendingWork == nil, "double click must request the detail")
 	runPendingWork(t, app)
-	if app.Issues.detailNumber != 41 {
-		t.Fatalf("detail number=%d", app.Issues.detailNumber)
-	}
+	testassert.Eq(t, app.Issues.detailNumber, 41, "detail number=%d", app.Issues.detailNumber)
 	// The wheel scrolls the list when the pointer is over it.
 	app.HandleMouse(layout.body.X+2, layout.body.Y+2, mouseBtn4Pressed)
-	if app.Issues.selected != 0 {
-		t.Fatalf("wheel up must move the selection: %d", app.Issues.selected)
-	}
+	testassert.Eq(t, app.Issues.selected, 0, "wheel up must move the selection: %d", app.Issues.selected)
 }
 
 func TestIssuesBrowserUsesCanonicalURL(t *testing.T) {
@@ -455,15 +377,9 @@ func TestIssuesBrowserUsesCanonicalURL(t *testing.T) {
 	app.HandleKey("g")
 	runPendingWork(t, app)
 	app.HandleKey("o")
-	if opened != "https://github.com/dualface/kander/issues/42" {
-		t.Fatalf("opened=%q", opened)
-	}
-	if app.Issues.notice != app.Context.IssuesBrowserOpened {
-		t.Fatalf("notice=%q want %q", app.Issues.notice, app.Context.IssuesBrowserOpened)
-	}
-	if !strings.Contains(ansi.Strip(app.View()), app.Context.IssuesBrowserOpened) {
-		t.Fatal("browser notice missing from the view")
-	}
+	testassert.Eq(t, opened, "https://github.com/dualface/kander/issues/42", "opened=%q", opened)
+	testassert.Eq(t, app.Issues.notice, app.Context.IssuesBrowserOpened, "notice=%q want %q", app.Issues.notice, app.Context.IssuesBrowserOpened)
+	testassert.Contains(t, ansi.Strip(app.View()), app.Context.IssuesBrowserOpened, "browser notice missing from the view")
 
 	// A remote identity that does not match its URL is never opened.
 	fake.repository.URL = "https://evil.example/dualface/kander"
@@ -473,12 +389,8 @@ func TestIssuesBrowserUsesCanonicalURL(t *testing.T) {
 	app2.HandleKey("g")
 	runPendingWork(t, app2)
 	app2.HandleKey("o")
-	if opened != "" {
-		t.Fatalf("untrusted URL was opened: %q", opened)
-	}
-	if app2.Issues.notice == "" {
-		t.Fatal("rejected browser open must be reported")
-	}
+	testassert.Eq(t, opened, "", "untrusted URL was opened: %q", opened)
+	testassert.NotEq(t, app2.Issues.notice, "", "rejected browser open must be reported")
 }
 
 func TestIssuesBrowserFailureIsReported(t *testing.T) {
@@ -489,9 +401,7 @@ func TestIssuesBrowserFailureIsReported(t *testing.T) {
 	app.HandleKey("g")
 	runPendingWork(t, app)
 	app.HandleKey("o")
-	if !strings.Contains(app.Issues.notice, "no opener") {
-		t.Fatalf("notice=%q", app.Issues.notice)
-	}
+	testassert.Contains(t, app.Issues.notice, "no opener", "notice=%q", app.Issues.notice)
 }
 
 func TestIssuesHostileRemoteTextIsSanitized(t *testing.T) {
@@ -506,9 +416,7 @@ func TestIssuesHostileRemoteTextIsSanitized(t *testing.T) {
 	app.HandleKey("g")
 	runPendingWork(t, app)
 	view := ansi.Strip(app.View())
-	if strings.Contains(view, "evil.example") || strings.ContainsRune(view, '\u202e') {
-		t.Fatalf("hostile remote text reached the screen:\n%q", view)
-	}
+	testassert.False(t, strings.Contains(view, "evil.example") || strings.ContainsRune(view, '\u202e'), "hostile remote text reached the screen:\n%q", view)
 }
 
 func TestIssuesBoardKeysAndHelp(t *testing.T) {
@@ -516,16 +424,10 @@ func TestIssuesBoardKeysAndHelp(t *testing.T) {
 	for _, entry := range (&App{}).boardHelpGroups()[0].Entries {
 		entries[entry.Keys] = entry.Desc
 	}
-	if entries["g"] != config.Text("tui.browse_github_issues") {
-		t.Fatal("board help must document g for issues")
-	}
-	if entries["m"] != config.Text("actions.menu") {
-		t.Fatal("board help must document m for task actions")
-	}
+	testassert.Eq(t, entries["g"], config.Text("tui.browse_github_issues"), "board help must document g for issues")
+	testassert.Eq(t, entries["m"], config.Text("actions.menu"), "board help must document m for task actions")
 	for _, old := range []string{"s", "f", "F"} {
-		if _, ok := entries[old]; ok {
-			t.Fatalf("obsolete board help key %s", old)
-		}
+		testassert.NoKey(t, entries, old, "obsolete board help key %s", old)
 	}
 	groups := (&App{}).boardHelpGroups()
 	foundIssues := false
@@ -533,45 +435,29 @@ func TestIssuesBoardKeysAndHelp(t *testing.T) {
 		if group.Title == config.Text("tui.issues_overlay") {
 			foundIssues = true
 			for _, entry := range group.Entries {
-				if entry.Keys == "i" || entry.Keys == "I" || entry.Keys == "s" || entry.Keys == "g" {
-					t.Fatalf("board-only help must not advertise card actions without a selection: %s", entry.Keys)
-				}
+				testassert.False(t, entry.Keys == "i" || entry.Keys == "I" || entry.Keys == "s" || entry.Keys == "g", "board-only help must not advertise card actions without a selection: %s", entry.Keys)
 			}
 		}
 	}
-	if !foundIssues {
-		t.Fatal("help must document the issues overlay")
-	}
+	testassert.True(t, foundIssues, "help must document the issues overlay")
 
 	fake := newFakeIssues()
 	fake.listResult = defaultPage(issuesListLimit)
 	app := issuesTestApp(t, fake, 120, 30)
 	app.HandleKey("g")
-	if app.Issues == nil {
-		t.Fatal("g must open the issues overlay")
-	}
+	testassert.NotNil(t, app.Issues, "g must open the issues overlay")
 	runPendingWork(t, app)
 	keys := map[string]string{}
 	for _, entry := range app.issuesHelpEntries() {
 		keys[entry.Keys] = entry.Desc
 	}
-	if keys["i"] != config.Text("tui.import_issue") {
-		t.Fatalf("unbound selection help must document import: %+v", keys)
-	}
-	if _, ok := keys["g"]; ok {
-		t.Fatalf("unbound selection help must not document jump: %+v", keys)
-	}
+	testassert.Eq(t, keys["i"], config.Text("tui.import_issue"), "unbound selection help must document import: %+v", keys)
+	testassert.NoKey(t, keys, "g", "unbound selection help must not document jump: %+v", keys)
 	app.HandleKey("?")
-	if !app.Help || app.Issues == nil {
-		t.Fatal("? must open help above the issues overlay")
-	}
-	if !strings.Contains(ansi.Strip(app.View()), config.Text("tui.key_bindings")) {
-		t.Fatal("help overlay missing")
-	}
+	testassert.False(t, !app.Help || app.Issues == nil, "? must open help above the issues overlay")
+	testassert.Contains(t, ansi.Strip(app.View()), config.Text("tui.key_bindings"), "help overlay missing")
 	app.HandleKey("x")
-	if app.Help || app.Issues == nil {
-		t.Fatal("closing help must return to the issues overlay")
-	}
+	testassert.False(t, app.Help || app.Issues == nil, "closing help must return to the issues overlay")
 }
 
 func TestIssuesUsesNoProviderWhenUnbound(t *testing.T) {
@@ -579,9 +465,7 @@ func TestIssuesUsesNoProviderWhenUnbound(t *testing.T) {
 	app.IssueProvider = nil
 	app.HandleKey("g")
 	runPendingWork(t, app)
-	if app.Issues == nil || app.Issues.listErr == "" {
-		t.Fatalf("missing provider must be reported: %+v", app.Issues)
-	}
+	testassert.False(t, app.Issues == nil || app.Issues.listErr == "", "missing provider must be reported: %+v", app.Issues)
 }
 
 func TestIssuesRendersInLightAndDarkThemes(t *testing.T) {
@@ -601,14 +485,10 @@ func TestIssuesRendersInLightAndDarkThemes(t *testing.T) {
 			app.HandleKey("enter")
 			runPendingWork(t, app)
 			raw := app.View()
-			if strings.Contains(raw, "\x1b]") {
-				t.Fatal("an OSC sequence (including terminal hyperlinks) reached the screen")
-			}
+			testassert.NotContains(t, raw, "\x1b]", "an OSC sequence (including terminal hyperlinks) reached the screen")
 			plain := ansi.Strip(raw)
 			for _, want := range []string{"#42", "Fix the widget crash", "plain text", "Confirmed on Linux."} {
-				if !strings.Contains(plain, want) {
-					t.Fatalf("%s view missing %q:\n%s", theme, want, plain)
-				}
+				testassert.Contains(t, plain, want, "%s view missing %q:\n%s", theme, want, plain)
 			}
 		})
 	}
@@ -636,40 +516,271 @@ func TestIssuesDetailScrollsThroughViewport(t *testing.T) {
 	app.HandleKey("enter")
 	runPendingWork(t, app)
 	st := app.Issues
-	if st == nil || st.detail == nil {
-		t.Fatal("detail was not loaded")
-	}
+	testassert.False(t, st == nil || st.detail == nil, "detail was not loaded")
 	view := app.issuesDetailView()
 	visible, total := view.Height, view.TotalLineCount()
-	if total <= visible {
-		t.Fatalf("body needs scrolling: %d lines, %d visible", total, visible)
-	}
+	testassert.False(t, total <= visible, "body needs scrolling: %d lines, %d visible", total, visible)
 
 	app.HandleKey("pgdn")
 	app.View()
-	if st.detailScroll != visible {
-		t.Fatalf("one page moved to %d, want %d", st.detailScroll, visible)
-	}
+	testassert.Eq(t, st.detailScroll, visible, "one page moved to %d, want %d", st.detailScroll, visible)
 	if view = app.issuesDetailView(); view.YOffset != st.detailScroll {
 		t.Fatalf("viewport offset %d, state %d", view.YOffset, st.detailScroll)
 	}
 
 	app.HandleKey("end")
 	plain := ansi.Strip(app.View())
-	if st.detailScroll != total-visible {
-		t.Fatalf("end moved to %d, want %d", st.detailScroll, total-visible)
-	}
-	if !strings.Contains(plain, "TAIL-MARKER") {
-		t.Fatalf("tail not visible after end:\n%s", plain)
-	}
+	testassert.Eq(t, st.detailScroll, total-visible, "end moved to %d, want %d", st.detailScroll, total-visible)
+	testassert.Contains(t, plain, "TAIL-MARKER", "tail not visible after end:\n%s", plain)
 
 	app.HandleKey("home")
 	app.HandleKey("up")
 	app.View()
-	if st.detailScroll != 0 {
-		t.Fatalf("home and up left scroll at %d", st.detailScroll)
+	testassert.Eq(t, st.detailScroll, 0, "home and up left scroll at %d", st.detailScroll)
+	testassert.NotContains(t, ansi.Strip(app.View()), "TAIL-MARKER", "tail still visible after returning to the top")
+}
+
+// issuesClock controls the app clock so the debounce is deterministic: the
+// overlay tick runs against this clock instead of sleeping on the UI grid.
+type issuesClock struct {
+	app *App
+	now time.Time
+}
+
+func freezeIssuesClock(t *testing.T, app *App) *issuesClock {
+	t.Helper()
+	now := time.Now()
+	clock := &issuesClock{app: app, now: now}
+	app.Now = func() time.Time { return clock.now }
+	app.LastRefresh = now
+	return clock
+}
+
+// tick advances one full UI interval and runs the overlay tick handling. The
+// queued work is handed off by runPendingWork, exactly like program.Update does.
+func (c *issuesClock) tick() {
+	c.now = c.now.Add(uiTickInterval)
+	c.app.issuesTick()
+}
+
+// applyWorkCmd runs one queued command that carries a workMsg, so a test can
+// land a specific in-flight result out of order.
+func applyWorkCmd(t *testing.T, app *App, cmd tea.Cmd) {
+	t.Helper()
+	testassert.NotNil(t, cmd, "no pending work was queued")
+	applyWorkCmds(t, app, cmd)
+}
+
+func applyWorkCmds(t *testing.T, app *App, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		return
 	}
-	if strings.Contains(ansi.Strip(app.View()), "TAIL-MARKER") {
-		t.Fatal("tail still visible after returning to the top")
+	switch message := cmd().(type) {
+	case tea.BatchMsg:
+		for _, item := range message {
+			applyWorkCmds(t, app, item)
+		}
+	case workMsg:
+		next := app.applyWork(message.payload)
+		applyWorkCmds(t, app, next)
+	default:
+		t.Fatalf("unexpected message %T", message)
 	}
+}
+
+func finishQueuedWork(t *testing.T, app *App) {
+	t.Helper()
+	for i := 0; i < 16; i++ {
+		cmd := app.takePending()
+		if cmd == nil {
+			return
+		}
+		applyWorkCmds(t, app, cmd)
+	}
+	t.Fatal("background work did not drain")
+}
+
+// cacheTestApp wires the overlay to one cached snapshot and records every cache
+// write, so a test can tell a hit, an unchanged refresh and an update apart.
+func cacheTestApp(t *testing.T, fake *fakeIssues, cached issue.IssueSnapshot) (*App, *issuesClock, *[]issue.IssueSnapshot) {
+	t.Helper()
+	app := issuesTestApp(t, fake, 120, 30)
+	clock := freezeIssuesClock(t, app)
+	saved := &[]issue.IssueSnapshot{}
+	app.LoadIssueCache = func(_ issue.Repository, number int) (issue.IssueSnapshot, bool) {
+		if number != cached.Number {
+			return issue.IssueSnapshot{}, false
+		}
+		return cached, true
+	}
+	app.SaveIssueCache = func(snapshot issue.IssueSnapshot) error {
+		*saved = append(*saved, snapshot)
+		return nil
+	}
+	return app, clock, saved
+}
+
+// Moving the selection repeatedly inside one tick window must produce exactly
+// one network request, and the first selection waits for a stable tick too.
+func TestIssuesSelectionDebouncesContentRequests(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	fake.getResult = func(_ int, number int, _ bool) (issue.IssueSnapshot, error) {
+		snapshot := defaultSnapshot(t)
+		snapshot.Number = number
+		return snapshot, nil
+	}
+	app := issuesTestApp(t, fake, 120, 30)
+	clock := freezeIssuesClock(t, app)
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	testassert.False(t, fake.getCalls != 0 || app.pendingWork != nil, "content request started before a tick: calls=%d pending=%v", fake.getCalls, app.pendingWork != nil)
+	clock.tick()
+	runPendingWork(t, app)
+	testassert.False(t, fake.getCalls != 1 || fake.numbers[0] != 42, "first request: calls=%d numbers=%v", fake.getCalls, fake.numbers)
+
+	// A burst of movement resets the debounce; only the final target is sent.
+	app.HandleKey("down")
+	clock.now = clock.now.Add(uiTickInterval / 4)
+	app.issuesTick()
+	app.HandleKey("up")
+	clock.now = clock.now.Add(uiTickInterval / 4)
+	app.issuesTick()
+	app.HandleKey("down")
+	testassert.Nil(t, app.pendingWork, "a request started while the selection was still moving")
+	clock.tick()
+	runPendingWork(t, app)
+	testassert.False(t, fake.getCalls != 2 || fake.numbers[1] != 41, "burst requests: calls=%d numbers=%v", fake.getCalls, fake.numbers)
+}
+
+// A selection that does not survive one full tick is never fetched.
+func TestIssuesSelectionWaitsForAStableTick(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	app := issuesTestApp(t, fake, 120, 30)
+	clock := freezeIssuesClock(t, app)
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	app.HandleKey("down")
+
+	clock.now = clock.now.Add(uiTickInterval / 2)
+	app.issuesTick()
+	testassert.Nil(t, app.pendingWork, "the armed selection fired before a full stable tick")
+	clock.tick()
+	runPendingWork(t, app)
+	testassert.False(t, fake.getCalls != 1 || fake.numbers[0] != 41, "calls=%d numbers=%v", fake.getCalls, fake.numbers)
+}
+
+// A cache hit paints the content before the background refresh, and an
+// unchanged refresh keeps the scroll position and the cache file.
+func TestIssuesCacheHitPaintsBeforeTheRefresh(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	cached := defaultSnapshot(t)
+	fake.getResult = func(int, int, bool) (issue.IssueSnapshot, error) { return cached, nil }
+	app, clock, saved := cacheTestApp(t, fake, cached)
+
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	st := app.Issues
+	testassert.False(t, st.detail == nil || st.detail.Number != 42, "cached detail missing: %+v", st.detail)
+	testassert.Contains(t, ansi.Strip(app.View()), "Steps to reproduce", "the cached body is not on screen")
+	testassert.Eq(t, fake.getCalls, 0, "a cache hit still blocked on the network")
+
+	st.detailScroll = 3
+	clock.tick()
+	runPendingWork(t, app)
+	testassert.Eq(t, fake.getCalls, 1, "refresh calls=%d", fake.getCalls)
+	testassert.Eq(t, st.detailScroll, 3, "an unchanged refresh reset the scroll to %d", st.detailScroll)
+	if len(*saved) != 0 {
+		t.Fatalf("an unchanged refresh rewrote the cache: %+v", *saved)
+	}
+	testassert.Eq(t, st.notice, "", "an unchanged refresh produced a notice: %q", st.notice)
+}
+
+// A changed refresh writes the cache, repaints and reports the update.
+func TestIssuesChangedRefreshUpdatesCacheAndNotice(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	cached := defaultSnapshot(t)
+	cached.Body = "OLD-BODY"
+	refreshed := defaultSnapshot(t)
+	refreshed.Body = "NEW-BODY"
+	fake.getResult = func(int, int, bool) (issue.IssueSnapshot, error) { return refreshed, nil }
+	app, clock, saved := cacheTestApp(t, fake, cached)
+
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	testassert.False(t, app.Issues.detail == nil || !strings.Contains(app.Issues.detail.Body, "OLD-BODY"), "cached detail: %+v", app.Issues.detail)
+	clock.tick()
+	runPendingWork(t, app)
+	st := app.Issues
+	testassert.False(t, st.detail == nil || !strings.Contains(st.detail.Body, "NEW-BODY"), "the refresh did not replace the body: %+v", st.detail)
+	if len(*saved) != 1 || !strings.Contains((*saved)[0].Body, "NEW-BODY") {
+		t.Fatalf("a changed refresh did not rewrite the cache: %+v", *saved)
+	}
+	testassert.Eq(t, st.notice, app.Context.IssuesUpdated, "notice=%q want %q", st.notice, app.Context.IssuesUpdated)
+	testassert.Contains(t, ansi.Strip(app.View()), app.Context.IssuesUpdated, "the update notice is not visible")
+	testassert.Eq(t, st.detailScroll, 0, "changed content left the scroll at %d", st.detailScroll)
+}
+
+// Leaving the issue whose request is in flight and coming back must drop the
+// abandoned target: the in-flight result owns the detail pane, so the next tick
+// may not fetch the issue the user already moved away from.
+func TestIssuesMoveAwayAndBackDropsTheAbandonedTarget(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	fake.getResult = func(_ int, number int, _ bool) (issue.IssueSnapshot, error) {
+		snapshot := defaultSnapshot(t)
+		snapshot.Number = number
+		snapshot.Body = "BODY-" + strconv.Itoa(number)
+		return snapshot, nil
+	}
+	app := issuesTestApp(t, fake, 120, 30)
+	clock := freezeIssuesClock(t, app)
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	clock.tick()
+	inFlight := app.takePending()
+	testassert.NotNil(t, inFlight, "no content request was queued")
+
+	app.HandleKey("down")
+	app.HandleKey("up")
+	testassert.Eq(t, app.Issues.detailNumber, 42, "selection=%d want 42", app.Issues.detailNumber)
+	testassert.Eq(t, app.Issues.detailPending, 0, "the abandoned target survived: %d", app.Issues.detailPending)
+
+	applyWorkCmd(t, app, inFlight)
+	testassert.False(t, app.Issues.detail == nil || app.Issues.detail.Number != 42, "the in-flight result did not land: %+v", app.Issues.detail)
+	clock.tick()
+	testassert.Nil(t, app.pendingWork, "an abandoned target started a request")
+	testassert.False(t, fake.getCalls != 1 || fake.numbers[0] != 42, "calls=%d numbers=%v", fake.getCalls, fake.numbers)
+	displayed := ansi.Strip(app.View())
+	testassert.False(t, !strings.Contains(displayed, "BODY-42") || strings.Contains(displayed, "BODY-41"), "the detail pane does not show the selected issue:\n%s", displayed)
+}
+
+// A list reload invalidates an in-flight content request: its result is
+// dropped, the loading state clears, and the tick fetches the current
+// selection again.
+func TestIssuesListReloadInvalidatesTheContentRequest(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	fake.getResult = func(int, int, bool) (issue.IssueSnapshot, error) { return defaultSnapshot(t), nil }
+	app := issuesTestApp(t, fake, 120, 30)
+	clock := freezeIssuesClock(t, app)
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	clock.tick()
+	inFlight := app.takePending()
+	testassert.NotNil(t, inFlight, "no content request was queued")
+	app.HandleKey("r")
+	testassert.NotNil(t, app.pendingWork, "the refresh did not queue the list request")
+	runPendingWork(t, app)
+	testassert.True(t, app.Issues.detailLoading, "the invalidated content request must keep its flight state")
+	applyWorkCmd(t, app, inFlight)
+	testassert.Nil(t, app.Issues.detail, "an invalidated content request landed: %+v", app.Issues.detail)
+	testassert.False(t, app.Issues.detailLoading, "the loading state leaked")
+	clock.tick()
+	runPendingWork(t, app)
+	testassert.False(t, app.Issues.detail == nil || app.Issues.detail.Number != 42, "the refreshed detail is missing: %+v", app.Issues.detail)
 }

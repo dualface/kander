@@ -9,11 +9,16 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/focus"
+	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // translate reaches the catalog helper from tests that shadow t.
@@ -23,15 +28,11 @@ func actionTestSource(t *testing.T, state string, ready bool) taskActionSource {
 	t.Helper()
 	root := t.TempDir()
 	for _, state := range board.States {
-		if err := os.Mkdir(filepath.Join(root, state), 0700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0700))
 	}
 	const id = "20260914-action-task"
 	path := filepath.Join(root, state, id)
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Mkdir(path, 0700))
 	text := "# Task actions\n\n- TYPE: Feature\n- SIZE: small\n- LANGUAGE: en\n- WINDOW: herdr:w1:t2:w1:p3\n- RESULT: "
 	if state == "done" {
 		text += "completed"
@@ -40,13 +41,9 @@ func actionTestSource(t *testing.T, state string, ready bool) taskActionSource {
 	if !ready {
 		text = strings.Replace(text, "Goal", "<FILL_IN>", 1)
 	}
-	if err := os.WriteFile(filepath.Join(path, "spec.md"), []byte(text), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(filepath.Join(path, "spec.md"), []byte(text), 0600))
 	snapshot, err := board.ReadSnapshot(root, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return taskActionSource{root: root, snapshot: snapshot}
 }
 
@@ -74,13 +71,9 @@ func actionTestApp(t *testing.T, source taskActionSource) *App {
 func chooseTaskAction(t *testing.T, app *App, action taskAction) tea.Cmd {
 	t.Helper()
 	app.Update(keyMsg("m"))
-	if app.TaskActions == nil {
-		t.Fatal("menu did not open")
-	}
+	testassert.NotNil(t, app.TaskActions, "menu did not open")
 	runPendingWork(t, app)
-	if app.TaskActions == nil {
-		t.Fatal("menu did not load")
-	}
+	testassert.NotNil(t, app.TaskActions, "menu did not load")
 	for i, item := range app.TaskActions.items {
 		if item == action {
 			app.TaskActions.cursor = i
@@ -124,9 +117,7 @@ func TestTaskActionsAvailability(t *testing.T) {
 					if window != "" {
 						expected = append(expected, actionFocus)
 					}
-					if got := availableTaskActions(state, window, blocked); !reflect.DeepEqual(got, expected) {
-						t.Fatalf("got %v want %v", got, expected)
-					}
+					testassert.DeepEq(t, availableTaskActions(state, window, blocked), expected)
 				})
 			}
 		}
@@ -151,9 +142,7 @@ func TestTaskActionSourceStartProblem(t *testing.T) {
 	notReady := actionTestSource(t, "backlog", false)
 	t.Setenv("KANBAN_DIR", notReady.root)
 	source, err := loadTaskActionSource(notReady.snapshot.Entry.TaskID)
-	if err != nil || source.startProblem == nil || !strings.Contains(source.startProblem.Error(), "GOAL") {
-		t.Fatalf("todo gate problem missing: %v %v", source.startProblem, err)
-	}
+	testassert.False(t, err != nil || source.startProblem == nil || !strings.Contains(source.startProblem.Error(), "GOAL"), "todo gate problem missing: %v %v", source.startProblem, err)
 	for _, tc := range []struct {
 		name    string
 		state   string
@@ -204,18 +193,12 @@ func TestTaskActionTalkPrefillsChat(t *testing.T) {
 	chooseTaskAction(t, app, actionTalk)
 	entry := source.snapshot.Entry
 	prompt := translate("actions.talk_prompt", entry.TaskID, entry.Path, problem.Error())
-	if app.TaskActions != nil || app.Chat == nil || app.Chat.input.Value() != prompt {
-		t.Fatalf("chat not prefilled: %#v", app.Chat)
-	}
+	testassert.False(t, app.TaskActions != nil || app.Chat == nil || app.Chat.input.Value() != prompt, "chat not prefilled: %#v", app.Chat)
 	for _, part := range []string{entry.TaskID, entry.Path, problem.Error()} {
-		if !strings.Contains(prompt, part) {
-			t.Fatalf("prompt misses %q: %s", part, prompt)
-		}
+		testassert.Contains(t, prompt, part, "prompt misses %q: %s", part, prompt)
 	}
 	runPendingWork(t, app)
-	if app.Chat.phase != chatReady || app.Chat.agent != "claude" {
-		t.Fatal("chat preview not reused")
-	}
+	testassert.False(t, app.Chat.phase != chatReady || app.Chat.agent != "claude", "chat preview not reused")
 	app.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	runPendingWork(t, app)
 	if !reflect.DeepEqual(*sent, []string{prompt}) || app.Chat != nil {
@@ -229,31 +212,21 @@ func TestTaskActionTalkSelectionChanged(t *testing.T) {
 	runPendingWork(t, app)
 	app.Model.SetBoard(BoardPayload{Tasks: []Task{{TaskID: "20260914-other-task", Title: "Other", State: "backlog"}}})
 	app.TaskActions.cursor = 0
-	if app.TaskActions.items[0] != actionTalk {
-		t.Fatalf("menu %v", app.TaskActions.items)
-	}
+	testassert.Eq(t, app.TaskActions.items[0], actionTalk, "menu %v", app.TaskActions.items)
 	app.Update(keyMsg("enter"))
-	if app.TaskActions != nil || app.Chat != nil || len(*sent) != 0 || app.CopyNotice != tuiText("actions.selection_changed") {
-		t.Fatal("changed selection opened chat")
-	}
+	testassert.False(t, app.TaskActions != nil || app.Chat != nil || len(*sent) != 0 || app.CopyNotice != tuiText("actions.selection_changed"), "changed selection opened chat")
 }
 
 func TestTaskActionsShortcutContexts(t *testing.T) {
 	app := actionTestApp(t, actionTestSource(t, "backlog", false))
 	app.Update(keyMsg("m"))
 	runPendingWork(t, app)
-	if app.TaskActions == nil || app.TaskActions.loading {
-		t.Fatal("m must open the loaded task actions menu")
-	}
+	testassert.False(t, app.TaskActions == nil || app.TaskActions.loading, "m must open the loaded task actions menu")
 	app.Update(keyMsg("m"))
-	if app.TaskActions != nil || app.pendingWork != nil {
-		t.Fatal("m must close the task actions menu")
-	}
+	testassert.False(t, app.TaskActions != nil || app.pendingWork != nil, "m must close the task actions menu")
 	app.Update(keyMsg("/"))
 	app.Update(keyMsg("m"))
-	if app.Model.Query != "m" || app.TaskActions != nil || app.pendingWork != nil {
-		t.Fatal("search m must remain input")
-	}
+	testassert.False(t, app.Model.Query != "m" || app.TaskActions != nil || app.pendingWork != nil, "search m must remain input")
 }
 
 func TestTaskActionsEmptyAndStaleLoads(t *testing.T) {
@@ -261,35 +234,27 @@ func TestTaskActionsEmptyAndStaleLoads(t *testing.T) {
 	app.Model.SetBoard(BoardPayload{})
 	app.HandleKey("esc")
 	app.Update(keyMsg("m"))
-	if app.TaskActions != nil || app.pendingWork != nil || app.CopyNotice != tuiText("actions.no_selection") {
-		t.Fatal("empty selection opened menu")
-	}
+	testassert.False(t, app.TaskActions != nil || app.pendingWork != nil || app.CopyNotice != tuiText("actions.no_selection"), "empty selection opened menu")
 	app = startTestApp("archived")
 	app.LoadTaskActions = func(string) (taskActionSource, error) {
 		return taskActionSource{snapshot: board.Snapshot{Entry: board.Entry{State: "archived"}}}, nil
 	}
 	app.Update(keyMsg("m"))
 	runPendingWork(t, app)
-	if app.TaskActions != nil || app.CopyNotice != tuiText("actions.none") {
-		t.Fatal("empty menu remained open")
-	}
+	testassert.False(t, app.TaskActions != nil || app.CopyNotice != tuiText("actions.none"), "empty menu remained open")
 	app.Update(keyMsg("m"))
 	stale := app.takePending()
 	app.Update(keyMsg("esc"))
 	app.Update(keyMsg("m"))
 	current := app.TaskActions
 	app.applyWork(stale().(workMsg).payload)
-	if app.TaskActions != current || !current.loading {
-		t.Fatal("stale load replaced dialog")
-	}
+	testassert.False(t, app.TaskActions != current || !current.loading, "stale load replaced dialog")
 	app.LoadTaskActions = func(string) (taskActionSource, error) { return taskActionSource{}, errors.New("read failed") }
 	app.Update(keyMsg("esc"))
 	runPendingWork(t, app)
 	app.Update(keyMsg("m"))
 	runPendingWork(t, app)
-	if app.TaskActions != nil || app.CopyNotice != "read failed" {
-		t.Fatal("load failure hidden")
-	}
+	testassert.False(t, app.TaskActions != nil || app.CopyNotice != "read failed", "load failure hidden")
 }
 
 // tuiText avoids shadowing the package's t translation helper in tests.
@@ -300,32 +265,22 @@ func TestTaskActionsReuseStartAndFocus(t *testing.T) {
 	app := actionTestApp(t, source)
 	app.PrepareStart = func(id string) (startRequest, error) { return startRequest{}, errors.New("preview reached " + id) }
 	chooseTaskAction(t, app, actionStart)
-	if app.TaskActions != nil || app.StartConfirmation == nil || app.pendingWork == nil {
-		t.Fatal("start confirmation not reused")
-	}
+	testassert.False(t, app.TaskActions != nil || app.StartConfirmation == nil || app.pendingWork == nil, "start confirmation not reused")
 	app = actionTestApp(t, source)
 	called := false
 	app.FocusWindow = func(_ context.Context, address string) focus.Result {
 		called = true
-		if address != "herdr:w1:t2:w1:p3" {
-			t.Fatal(address)
-		}
+		testassert.Eq(t, address, "herdr:w1:t2:w1:p3", address)
 		return focus.Result{Success: true, Message: "focused"}
 	}
 	chooseTaskAction(t, app, actionFocus)
-	if called || !app.focusRunning {
-		t.Fatal("focus was not queued")
-	}
+	testassert.False(t, called || !app.focusRunning, "focus was not queued")
 	runPendingWork(t, app)
-	if !called || app.CopyNotice != "focused" {
-		t.Fatal("focus flow not reused")
-	}
+	testassert.False(t, !called || app.CopyNotice != "focused", "focus flow not reused")
 	for _, key := range []string{"s", "f", "F"} {
 		app = actionTestApp(t, source)
 		app.Update(keyMsg(key))
-		if app.TaskActions != nil || app.StartConfirmation != nil || app.pendingWork != nil {
-			t.Fatalf("old key %s still active", key)
-		}
+		testassert.False(t, app.TaskActions != nil || app.StartConfirmation != nil || app.pendingWork != nil, "old key %s still active", key)
 	}
 }
 
@@ -343,36 +298,24 @@ func TestTaskActionMoves(t *testing.T) {
 			app := actionTestApp(t, source)
 			chooseTaskAction(t, app, tc.action)
 			before, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
-			if before.Entry.State != tc.state || !app.TaskActions.running {
-				t.Fatal("move ran on UI goroutine")
-			}
+			testassert.False(t, before.Entry.State != tc.state || !app.TaskActions.running, "move ran on UI goroutine")
 			work := app.takePending()
 			result := work().(workMsg).payload.(taskActionResult)
 			app.applyWork(result)
 			after, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
-			if after.Entry.State != tc.target || app.TaskActions != nil {
-				t.Fatalf("move result: %s", after.Entry.State)
-			}
-			if !tc.ready && (result.err == nil || !strings.Contains(app.CopyNotice, result.err.Error())) {
-				t.Fatal("board error not passed through")
-			}
-			if tc.ready && (result.err != nil || app.Model.Tasks[0].State != tc.target || app.CopyNotice == "") {
-				t.Fatal("successful move not refreshed")
-			}
+			testassert.False(t, after.Entry.State != tc.target || app.TaskActions != nil, "move result: %s", after.Entry.State)
+			testassert.False(t, !tc.ready && (result.err == nil || !strings.Contains(app.CopyNotice, result.err.Error())), "board error not passed through")
+			testassert.False(t, tc.ready && (result.err != nil || app.Model.Tasks[0].State != tc.target || app.CopyNotice == ""), "successful move not refreshed")
 		})
 	}
 	// A changed card rejects the stale snapshot, including a reverse move.
 	source := actionTestSource(t, "todo", true)
 	app := actionTestApp(t, source)
 	chooseTaskAction(t, app, actionBacklog)
-	if err := board.UpdateDocument(source.root, source.snapshot.Entry.TaskID, board.UpdateOptions{Document: "spec.md", Text: source.snapshot.Text + "\nNew note\n", ExpectedRevision: source.snapshot.Revision}); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, board.UpdateDocument(source.root, source.snapshot.Entry.TaskID, board.UpdateOptions{Document: "spec.md", Text: source.snapshot.Text + "\nNew note\n", ExpectedRevision: source.snapshot.Revision}))
 	runPendingWork(t, app)
 	after, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
-	if after.Entry.State != "todo" || app.CopyNotice == "" {
-		t.Fatal("stale reverse move was accepted")
-	}
+	testassert.False(t, after.Entry.State != "todo" || app.CopyNotice == "", "stale reverse move was accepted")
 }
 
 func TestTaskActionLifecycleForms(t *testing.T) {
@@ -389,9 +332,7 @@ func TestTaskActionLifecycleForms(t *testing.T) {
 			app := actionTestApp(t, source)
 			pumpActionForm(app, chooseTaskAction(t, app, tc.action))
 			dialog := app.TaskActions
-			if dialog == nil || dialog.form == nil || app.pendingWork != nil {
-				t.Fatal("missing lifecycle form")
-			}
+			testassert.False(t, dialog == nil || dialog.form == nil || app.pendingWork != nil, "missing lifecycle form")
 			send := func(key string) { pumpActionForm(app, app.Update(keyMsg(key))) }
 			if tc.result == "cancelled" || tc.result == "duplicate" || tc.result == "wontfix" {
 				count := map[string]int{"cancelled": 0, "duplicate": 1, "wontfix": 2}[tc.result]
@@ -402,61 +343,41 @@ func TestTaskActionLifecycleForms(t *testing.T) {
 			}
 			if tc.result == "duplicate" {
 				send("enter")
-				if app.pendingWork != nil || dialog.options.DuplicateOf != "" {
-					t.Fatal("blank replacement accepted")
-				}
+				testassert.False(t, app.pendingWork != nil || dialog.options.DuplicateOf != "", "blank replacement accepted")
 				replacement, err := board.NewTask(source.root, "feature", "replacement", "Replacement", "en", false)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				send(filepath.Base(replacement))
 				send("enter")
 			}
 			send("enter")
-			if app.pendingWork != nil || dialog.running {
-				t.Fatal("blank reason submitted")
-			}
+			testassert.False(t, app.pendingWork != nil || dialog.running, "blank reason submitted")
 			warning := string([]rune(translate("actions.archive_final_warning"))[:6])
-			if shown := strings.Contains(dialog.form.View(), warning); shown != (tc.action == actionArchive) {
-				t.Fatalf("archive warning shown=%v: %s", shown, dialog.form.View())
-			}
+			testassert.Eq(t, strings.Contains(dialog.form.View(), warning), (tc.action == actionArchive), "archive warning shown")
 			send("User reason")
 			send("enter")
 			send("enter")
-			if app.pendingWork != nil || dialog.running {
-				t.Fatal("blank decision submitted")
-			}
+			testassert.False(t, app.pendingWork != nil || dialog.running, "blank decision submitted")
 			send("User decision reference")
 			send("enter")
 			if !dialog.running || app.pendingWork == nil {
 				t.Fatalf("form did not submit: %s", dialog.form.View())
 			}
-			if dialog.options.Result != tc.result {
-				t.Fatalf("result %s", dialog.options.Result)
-			}
+			testassert.Eq(t, dialog.options.Result, tc.result, "result %s", dialog.options.Result)
 			runPendingWork(t, app)
 			after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			target := "archived"
 			if tc.action == actionTrash {
 				target = "trash"
 			}
 			for _, want := range []string{"LIFECYCLE_DECISION", "User reason", "User decision reference", "RESULT: " + tc.result} {
-				if !strings.Contains(after.Text, want) {
-					t.Fatalf("missing %s: %s; notice: %s", want, after.Text, app.CopyNotice)
-				}
+				testassert.Contains(t, after.Text, want, "missing %s: %s; notice: %s", want, after.Text, app.CopyNotice)
 			}
-			if after.Entry.State != target {
-				t.Fatalf("state %s notice %s", after.Entry.State, app.CopyNotice)
-			}
+			testassert.Eq(t, after.Entry.State, target, "state %s notice %s", after.Entry.State, app.CopyNotice)
 			if cleanup := board.PruneSummary(board.PruneReport{})[0]; strings.Contains(app.CopyNotice, cleanup) != (tc.action == actionArchive) {
 				t.Fatalf("cleanup summary in notice: %s", app.CopyNotice)
 			}
-			if tc.result == "duplicate" && !strings.Contains(after.Text, "replacement-task") {
-				t.Fatal("replacement lost")
-			}
+			testassert.False(t, tc.result == "duplicate" && !strings.Contains(after.Text, "replacement-task"), "replacement lost")
 		})
 	}
 }
@@ -474,20 +395,14 @@ func TestTaskActionLifecycleRejectionAndCancel(t *testing.T) {
 				{Result: result, Reason: "reason", Decision: " "},
 			} {
 				_, _, err := runTaskAction(source, action, options)
-				if err == nil {
-					t.Fatal("board accepted missing authorization fields")
-				}
+				testassert.Err(t, err, "board accepted missing authorization fields")
 				after, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
-				if after.Revision != source.snapshot.Revision || after.Entry.State != "backlog" {
-					t.Fatal("failed lifecycle changed card")
-				}
+				testassert.False(t, after.Revision != source.snapshot.Revision || after.Entry.State != "backlog", "failed lifecycle changed card")
 			}
 			app := actionTestApp(t, source)
 			pumpActionForm(app, chooseTaskAction(t, app, action))
 			app.Update(keyMsg("esc"))
-			if app.TaskActions != nil || app.pendingWork != nil {
-				t.Fatal("cancel submitted form")
-			}
+			testassert.False(t, app.TaskActions != nil || app.pendingWork != nil, "cancel submitted form")
 		})
 	}
 }
@@ -498,25 +413,281 @@ func TestTaskActionRunningIgnoresInputAndRefresh(t *testing.T) {
 	chooseTaskAction(t, app, actionPick)
 	calls := 0
 	app.GetBoard = func() (BoardPayload, error) { calls++; return BoardPayload{}, nil }
-	if app.refreshBoard() || calls != 0 {
-		t.Fatal("UI refresh can block behind write transaction")
-	}
+	testassert.False(t, app.refreshBoard() || calls != 0, "UI refresh can block behind write transaction")
 	for _, key := range []string{"enter", "m", "q", "esc"} {
 		app.Update(keyMsg(key))
 	}
 	app.Update(tea.MouseMsg{X: 10, Y: 10, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	if !app.Running || !app.TaskActions.running || app.pendingWork == nil {
-		t.Fatal("input discarded active move")
-	}
+	testassert.False(t, !app.Running || !app.TaskActions.running || app.pendingWork == nil, "input discarded active move")
 	app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	if !app.Running {
-		t.Fatal("quit discarded active write")
-	}
+	testassert.True(t, app.Running, "quit discarded active write")
 	// A stale completion must not consume the active operation.
 	dialog := app.TaskActions
 	app.applyTaskActionResult(taskActionResult{id: dialog.id, sequence: dialog.sequence + 1})
-	if app.TaskActions != dialog {
-		t.Fatal("stale completion consumed move")
-	}
+	testassert.Eq(t, app.TaskActions, dialog, "stale completion consumed move")
 	runPendingWork(t, app)
+}
+
+type takeoverCall struct {
+	repository issue.Repository
+	number     int
+	options    issue.TriageOptions
+}
+
+// takeoverApp builds an overlay app with the takeover bindings of the TUI: the
+// preview comes from the injected launch layer and the start path is recorded.
+func takeoverApp(t *testing.T, fake *fakeIssues, tasks []Task, index issue.Index, runner func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error)) (*App, *[]takeoverCall) {
+	t.Helper()
+	app := newApp(true, 30, tuiPageContext(), func() (BoardPayload, error) {
+		return BoardPayload{Tasks: tasks}, nil
+	}, func(string) (Task, error) { return Task{}, errors.New("no detail") }, "dark", 1, nil, nil)
+	app.Width, app.Height = 120, 30
+	app.IssueProvider = func() issue.IssueProvider { return fake }
+	app.ImportIndex = func() (issue.Index, error) { return index, nil }
+	app.PrepareTriage = func() (launch.TriagePreview, error) {
+		return launch.TriagePreview{Agent: "claude", Launcher: "tmux"}, nil
+	}
+	calls := &[]takeoverCall{}
+	app.TriageIssue = func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error) {
+		*calls = append(*calls, takeoverCall{repository: repository, number: number, options: options})
+		return runner(ctx, repository, number, options)
+	}
+	app.refreshBoard()
+	return app, calls
+}
+
+func takeoverListApp(t *testing.T, runner func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error)) (*App, *fakeIssues, *[]takeoverCall) {
+	t.Helper()
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	app, calls := takeoverApp(t, fake, nil, nil, runner)
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	return app, fake, calls
+}
+
+func TestIssuesTakeoverUnboundStartsThroughTheSharedPath(t *testing.T) {
+	app, fake, calls := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		return issue.TriageOutcome{Agent: "claude", Launcher: "tmux", Address: "session:win:pane"}, nil
+	})
+
+	view := ansi.Strip(app.View())
+	testassert.Contains(t, view, "i import", "unbound hint missing:\n%s", view)
+	testassert.NotContains(t, view, "g jump to card", "bound hint shown for an unbound issue:\n%s", view)
+	app.HandleKey("g")
+	testassert.NotNil(t, app.Issues, "g must not jump when the issue is unbound")
+
+	app.HandleKey("s")
+	dialog := app.Takeover
+	testassert.False(t, dialog == nil || dialog.phase != confirmLoading, "dialog=%+v", dialog)
+	testassert.Eq(t, dialog.number, 42, "dialog=%+v", dialog)
+	if !strings.Contains(ansi.Strip(app.View()), config.Text("tui.issues_takeover_loading")) {
+		t.Fatalf("loading dialog missing\n%s", ansi.Strip(app.View()))
+	}
+	testassert.Eq(t, len(*calls), 0, "the session must not start before the confirmation")
+
+	runPendingWork(t, app)
+	testassert.False(t, dialog.phase != confirmReady || dialog.agent != "claude" || dialog.launcher != "tmux", "dialog=%+v", dialog)
+	view = ansi.Strip(app.View())
+	for _, want := range []string{
+		config.Text("tui.issues_takeover_title", "42"),
+		"dualface/kander#42",
+		config.Text("dialog.settings", "claude", "tmux"),
+		config.Text("dialog.keys"),
+	} {
+		testassert.Contains(t, view, want, "dialog missing %q:\n%s", want, view)
+	}
+
+	app.HandleKey("y")
+	testassert.Eq(t, dialog.phase, confirmRunning, "dialog=%+v", dialog)
+	runPendingWork(t, app)
+	testassert.False(t, dialog.phase != confirmFinished || dialog.failed, "dialog=%+v", dialog)
+	want := config.Text("tui.issues_takeover_started", "claude", "tmux", "session:win:pane")
+	testassert.Eq(t, dialog.message, want, "message=%q want=%q", dialog.message, want)
+	if !strings.Contains(ansi.Strip(app.View()), config.Text("dialog.title_done")) {
+		t.Fatalf("result dialog missing:\n%s", ansi.Strip(app.View()))
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("calls=%+v", *calls)
+	}
+	call := (*calls)[0]
+	testassert.
+		// The start uses exactly the agent and launcher the dialog showed.
+		False(t, call.number != 42 || call.options.CardID != "" || call.repository.Name != fake.repository.Name ||
+			call.options.Agent != "claude" || call.options.Launcher != "tmux", "call=%+v", call)
+	app.HandleKey("x")
+	testassert.False(t, app.Takeover != nil || app.Issues == nil, "any key must close the result and keep the overlay: %+v", app.Takeover)
+}
+
+func TestIssuesTakeoverCancelKeepsTheBoard(t *testing.T) {
+	app, _, calls := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		return issue.TriageOutcome{}, nil
+	})
+	app.HandleKey("s")
+	runPendingWork(t, app)
+	app.HandleKey("n")
+	testassert.False(t, app.Takeover != nil || app.Issues == nil, "cancel must only close the dialog: %+v", app.Takeover)
+	if len(*calls) != 0 {
+		t.Fatalf("cancel started a session: %+v", *calls)
+	}
+}
+
+func TestIssuesBacklogSelectionOffersRefinement(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	task := Task{TaskID: "task-1", Title: "Task", State: "backlog", Document: "- WINDOW: herdr:w1:t2:w1:p3\n"}
+	index := importTestIndex(fake.repository, 42, "task-1",
+		time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC), time.Date(2026, 9, 10, 1, 0, 0, 0, time.UTC))
+	app, _ := takeoverApp(t, fake, []Task{task}, index, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		t.Fatal("bound issues must not start takeover from the overlay")
+		return issue.TriageOutcome{}, nil
+	})
+	app.HandleKey("g")
+	runPendingWork(t, app)
+
+	keys := map[string]string{}
+	for _, entry := range app.issuesHelpEntries() {
+		keys[entry.Keys] = entry.Desc
+	}
+	testassert.Eq(t, keys["g"], config.Text("tui.jump_to_local_card"), "help missing jump key: %+v", keys)
+	testassert.Eq(t, keys["s"], config.Text("tui.issues_refine_help"), "help missing refinement: %+v", keys)
+	for _, unexpected := range []string{"i", "I"} {
+		testassert.NoKey(t, keys, unexpected, "help still shows %s: %+v", unexpected, keys)
+	}
+	if !strings.Contains(ansi.Strip(app.View()), "g jump to card") {
+		t.Fatalf("bound footer hint missing:\n%s", ansi.Strip(app.View()))
+	}
+}
+
+func TestIssuesHintFollowsSelection(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = func(_ int, query issue.IssueQuery) (issue.IssuePage, error) {
+		return issue.IssuePage{Limit: query.Limit, Issues: []issue.IssueSummary{
+			{Number: 41, Title: "Unbound", State: "open", UpdatedAt: time.Now()},
+			{Number: 42, Title: "Bound", State: "open", UpdatedAt: time.Now()},
+		}}, nil
+	}
+	task := Task{TaskID: "task-1", Title: "Task", State: "working"}
+	index := importTestIndex(fake.repository, 42, "task-1",
+		time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC), time.Date(2026, 9, 10, 1, 0, 0, 0, time.UTC))
+	app, _ := issuesImportApp(t, fake, []Task{task}, index, nil)
+	app.HandleKey("g")
+	runPendingWork(t, app)
+
+	view := ansi.Strip(app.View())
+	testassert.Contains(t, view, "i import", "first unbound row should show import keys:\n%s", view)
+	app.HandleKey("j")
+	view = ansi.Strip(app.View())
+	testassert.Contains(t, view, "g jump to card", "bound row should show jump key:\n%s", view)
+	app.HandleKey("k")
+	view = ansi.Strip(app.View())
+	testassert.Contains(t, view, "i import", "returning to unbound should restore import keys:\n%s", view)
+}
+
+func TestIssuesTakeoverRefusesForegroundLaunchers(t *testing.T) {
+	app, _, calls := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		return issue.TriageOutcome{}, nil
+	})
+	app.PrepareTriage = func() (launch.TriagePreview, error) {
+		return launch.TriagePreview{Agent: "claude", Launcher: "foreground"}, nil
+	}
+	app.HandleKey("s")
+	runPendingWork(t, app)
+	testassert.Nil(t, app.Takeover, "foreground must not open a startable dialog: %+v", app.Takeover)
+	testassert.False(t, app.Issues == nil || app.Issues.notice != config.Text("tui.start_use_cli", "foreground"), "notice=%q", app.Issues.notice)
+	if len(*calls) != 0 {
+		t.Fatalf("calls=%+v", *calls)
+	}
+}
+
+func TestIssuesTakeoverReportsPreviewAndStartFailures(t *testing.T) {
+	app, _, _ := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		return issue.TriageOutcome{}, errors.New("launch boom")
+	})
+	app.PrepareTriage = func() (launch.TriagePreview, error) {
+		return launch.TriagePreview{}, errors.New("no config")
+	}
+	app.HandleKey("s")
+	runPendingWork(t, app)
+	testassert.False(t, app.Takeover != nil || app.Issues.notice != config.Text("tui.issues_takeover_preview_failed", "no config"), "takeover=%+v notice=%q", app.Takeover, app.Issues.notice)
+
+	app.PrepareTriage = func() (launch.TriagePreview, error) {
+		return launch.TriagePreview{Agent: "claude", Launcher: "tmux"}, nil
+	}
+	app.HandleKey("s")
+	runPendingWork(t, app)
+	app.HandleKey("y")
+	runPendingWork(t, app)
+	dialog := app.Takeover
+	testassert.False(t, dialog == nil || dialog.phase != confirmFinished || !dialog.failed, "dialog=%+v", dialog)
+	if want := config.Text("tui.issues_takeover_failed", "launch boom"); dialog.message != want {
+		t.Fatalf("message=%q want=%q", dialog.message, want)
+	}
+}
+
+func TestIssuesTakeoverWithoutRunnerExplainsItself(t *testing.T) {
+	app, _, _ := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		return issue.TriageOutcome{}, nil
+	})
+	app.TriageIssue = nil
+	app.HandleKey("s")
+	runPendingWork(t, app)
+	app.HandleKey("y")
+	dialog := app.Takeover
+	testassert.False(t, dialog == nil || dialog.phase != confirmFinished || dialog.message != config.Text("tui.issues_takeover_unavailable"), "dialog=%+v", dialog)
+}
+
+func TestIssuesTakeoverDropsStaleResults(t *testing.T) {
+	app, _, _ := takeoverListApp(t, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		return issue.TriageOutcome{Agent: "claude", Launcher: "tmux", Address: "a:b:c"}, nil
+	})
+	app.HandleKey("s")
+	stalePreview := app.Takeover.sequence
+	app.Takeover = nil
+	app.HandleKey("s")
+	dialog := app.Takeover
+	testassert.NotEq(t, dialog.sequence, stalePreview, "the second dialog reused the sequence")
+	app.applyTakeoverPreview(confirmWork{sequence: stalePreview, payload: launch.TriagePreview{Agent: "old", Launcher: "old"}})
+	testassert.False(t, dialog.agent != "" || dialog.launcher != "", "stale preview landed: %+v", dialog)
+	runPendingWork(t, app)
+	app.applyTakeoverResult(confirmWork{sequence: stalePreview, payload: issue.TriageOutcome{Agent: "old"}})
+	testassert.False(t, dialog.failed || dialog.message != "", "stale result landed: %+v", dialog)
+}
+
+func TestIssuesIndexRefreshIsThrottled(t *testing.T) {
+	fake := newFakeIssues()
+	fake.listResult = defaultPage(issuesListLimit)
+	app, _ := takeoverApp(t, fake, nil, nil, func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error) {
+		return issue.TriageOutcome{}, nil
+	})
+	now := time.Date(2026, 9, 11, 4, 0, 0, 0, time.UTC)
+	app.Now = func() time.Time { return now }
+	scans := 0
+	app.ImportIndex = func() (issue.Index, error) {
+		scans++
+		return issue.Index{}, nil
+	}
+	app.HandleKey("g")
+	runPendingWork(t, app)
+	testassert.Eq(t, scans, 1, "the list load must read the index once: %d", scans)
+
+	app.issuesTick()
+	testassert.Nil(t, app.pendingWork, "no request is due on the very first tick")
+
+	// The armed content refresh is served by the debounce grid, and it must not
+	// turn into an index scan.
+	now = now.Add(uiTickInterval)
+	app.issuesTick()
+	testassert.NotNil(t, app.pendingWork, "the content refresh was not served")
+	runPendingWork(t, app)
+
+	now = now.Add(issuesIndexInterval - uiTickInterval - time.Millisecond)
+	app.issuesTick()
+	testassert.Nil(t, app.pendingWork, "a tick below the throttle window queued a scan")
+
+	now = now.Add(2 * time.Millisecond)
+	app.issuesTick()
+	testassert.NotNil(t, app.pendingWork, "the index scan was not queued after the throttle window")
+	runPendingWork(t, app)
+	testassert.Eq(t, scans, 2, "scans=%d", scans)
 }
