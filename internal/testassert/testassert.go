@@ -345,6 +345,10 @@ func CheckNoKey[M ~map[K]V, K comparable, V any](tb testing.TB, m M, key K, msg 
 // passed directly to NoErr, Err, ErrIs, or ErrContains.
 func ErrOf[T any](_ T, err error) error { return err }
 
+// ErrOf3 discards two paired values and returns err so a (A, B, error) call
+// can be passed directly to NoErr, Err, ErrIs, or ErrContains.
+func ErrOf3[A, B any](_ A, _ B, err error) error { return err }
+
 // OkOf discards a paired value and returns ok so a (T, bool) call can be
 // passed directly to True or False.
 func OkOf[T any](_ T, ok bool) bool { return ok }

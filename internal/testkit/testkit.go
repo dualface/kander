@@ -69,6 +69,23 @@ func ReadFile(tb testing.TB, path string) string {
 	return string(testassert.Must(tb, data, err, "read %s", path))
 }
 
+// ReadJSON reads path and unmarshals its JSON content into a value of type T.
+func ReadJSON[T any](tb testing.TB, path string) T {
+	tb.Helper()
+	data, err := os.ReadFile(path)
+	testassert.NoErr(tb, err, "read %s", path)
+	var out T
+	testassert.NoErr(tb, json.Unmarshal(data, &out), "unmarshal %s", path)
+	return out
+}
+
+// MarshalJSON marshals v to JSON bytes and fails the test on error.
+func MarshalJSON(tb testing.TB, v any) []byte {
+	tb.Helper()
+	data, err := json.Marshal(v)
+	return testassert.Must(tb, data, err, "marshal json")
+}
+
 // WriteJSON marshals v as indented JSON and writes it to path.
 func WriteJSON(tb testing.TB, path string, v any) {
 	tb.Helper()

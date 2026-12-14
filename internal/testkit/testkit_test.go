@@ -1,7 +1,6 @@
 package testkit_test
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -58,9 +57,9 @@ func TestFileAndConfigHelpers(t *testing.T) {
 
 	jsonPath := filepath.Join(root, "sub", "data.json")
 	testkit.WriteJSON(t, jsonPath, map[string]int{"count": 3})
-	var parsed map[string]int
-	testassert.NoErr(t, json.Unmarshal([]byte(testkit.ReadFile(t, jsonPath)), &parsed))
+	parsed := testkit.ReadJSON[map[string]int](t, jsonPath)
 	testassert.Eq(t, parsed["count"], 3)
+	testassert.Contains(t, string(testkit.MarshalJSON(t, parsed)), `"count":3`)
 
 	cfgPath := filepath.Join(root, "cfg", "config.json")
 	testkit.WriteConfig(t, cfgPath, map[string]any{"language": "en"}, testkit.SetConfigEnv())

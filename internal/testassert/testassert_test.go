@@ -104,6 +104,8 @@ func TestPassCasesDoNotFail(t *testing.T) {
 
 	testassert.NoErr(spy, testassert.ErrOf(123, nil))
 	testassert.ErrIs(spy, testassert.ErrOf(123, wrapped), sentinel)
+	testassert.NoErr(spy, testassert.ErrOf3(123, "a", nil))
+	testassert.ErrIs(spy, testassert.ErrOf3(123, "a", wrapped), sentinel)
 	testassert.True(spy, testassert.OkOf("x", true))
 	testassert.False(spy, testassert.OkOf("x", false))
 
