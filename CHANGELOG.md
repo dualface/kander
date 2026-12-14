@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.4 — 2026-12-14
+
+- Fixed conflicting instructions that could leave a single card unable to finish when all review roles were explicitly marked N/A. Create that plan sealed. When a reviewer runs, keep the plan open until the last batch closes.
+- `kander review extend-plan` now explains how to retry a batch on a sealed plan when `kander review progress` lists a member as `append-cycle-batch`. Omit `seal` or set it to `false`. The message also explains when further work needs a new card.
+- Agents now leave launcher selection to Kander unless the user explicitly names a launcher. If the launch fails, the agent reports the original error and waits for the user's choice before trying a different launcher.
+
 ## v1.6.3 — 2026-11-26
 
 - `kander review extend-plan` reports its refusals by cause. A request whose `expected_revision` is stale names the expected and the current plan revision. A new batch on a sealed plan, when no member the batch names owes a batch, says that the plan is sealed and takes no new batch, and points at the way out: complete the members at the closed final target and carry later commits or contract changes in a new card with its own plan (`KANDER-REVIEW-RULES.md` "Carrying Conclusions Forward"). A missing plan reports `missing plan`. A stale `resolve_batch` request reports the same revision conflict. Before, all of these returned `plan extension CAS/sealed conflict`. Which requests a sealed plan accepts is unchanged.
