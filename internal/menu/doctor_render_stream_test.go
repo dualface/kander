@@ -595,9 +595,8 @@ func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	text := reportText(lines)
-	testassert.
-		// Without CLAUDE.md, Claude reads AGENTS.md, so it is reported on the AGENTS.md line.
-		False(t, healthy || !strings.Contains(text, "AGENTS.md") || !strings.Contains(text, config.AgentDisplayName("claude")), "healthy=%v\n%s", healthy, text)
+	// Without CLAUDE.md, Claude reads AGENTS.md, so it is reported on the AGENTS.md line.
+	testassert.False(t, healthy || !strings.Contains(text, "AGENTS.md") || !strings.Contains(text, config.AgentDisplayName("claude")), "healthy=%v\n%s", healthy, text)
 	for _, file := range []string{"CLAUDE.md", "AGENTS.md"} {
 		if _, err := os.Lstat(filepath.Join(root, file)); !os.IsNotExist(err) {
 			t.Fatalf("doctor wrote %s: %v", file, err)

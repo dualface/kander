@@ -225,18 +225,15 @@ func TestRegistryFingerprintAutoRefresh(t *testing.T) {
 	if AgentDisplayName("hot") != "Hot v2" {
 		t.Fatalf("auto-refresh did not detect modified file: %q", AgentDisplayName("hot"))
 	}
-	testassert.
-
-		// Delete file.
-		NoErr(t, os.Remove(p))
+	// Delete file.
+	testassert.NoErr(t, os.Remove(p))
 	testassert.False(t, HasAgent("hot"), "auto-refresh did not detect deleted file")
 }
 
 func TestRegistryRejectsSymlinkAndDirectory(t *testing.T) {
 	_, dir := withTempAgentDir(t)
-	testassert.
-		// A directory named foo.json must be rejected.
-		NoErr(t, os.Mkdir(filepath.Join(dir, "diragent.json"), 0o755))
+	// A directory named foo.json must be rejected.
+	testassert.NoErr(t, os.Mkdir(filepath.Join(dir, "diragent.json"), 0o755))
 	testassert.False(t, HasAgent("diragent"), "directory named .json was loaded")
 	if runtime.GOOS != "windows" {
 		target := filepath.Join(t.TempDir(), "real.json")

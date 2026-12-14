@@ -415,10 +415,9 @@ func TestApplyThemeSwitchUpdatesHuhForms(t *testing.T) {
 	if got := dialog.formTheme.Focused.Base.Render("x"); !strings.Contains(got, want) {
 		t.Fatalf("task action form theme must follow the resolved palette, want %q in %q", want, got)
 	}
-	testassert.
-		// The open form's viewport must repaint without waiting for a real input
-		// message, or one frame mixes the old form palette with the new popup one.
-		Contains(t, dialog.form.View(), "38;2;230;232;235", "form viewport kept the light palette after the switch")
+	// The open form's viewport must repaint without waiting for a real input
+	// message, or one frame mixes the old form palette with the new popup one.
+	testassert.Contains(t, dialog.form.View(), "38;2;230;232;235", "form viewport kept the light palette after the switch")
 }
 
 type eventFixture struct {

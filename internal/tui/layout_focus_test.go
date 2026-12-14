@@ -757,9 +757,8 @@ func TestOptionsDismissalSaveAndDiscard(t *testing.T) {
 			panel.session.SetLauncher("foreground")
 			panel.markDirty()
 			if choice == "save-error" {
-				testassert.
-					// An invalid file forces the normal save path to retain pending edits.
-					NoErr(t, os.WriteFile(os.Getenv(config.EnvConfig), []byte("{"), 0o600))
+				// An invalid file forces the normal save path to retain pending edits.
+				testassert.NoErr(t, os.WriteFile(os.Getenv(config.EnvConfig), []byte("{"), 0o600))
 			}
 			app.View()
 			clickOptions(t, app, 0, 0)

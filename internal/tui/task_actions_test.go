@@ -511,10 +511,9 @@ func TestIssuesTakeoverUnboundStartsThroughTheSharedPath(t *testing.T) {
 		t.Fatalf("calls=%+v", *calls)
 	}
 	call := (*calls)[0]
-	testassert.
-		// The start uses exactly the agent and launcher the dialog showed.
-		False(t, call.number != 42 || call.options.CardID != "" || call.repository.Name != fake.repository.Name ||
-			call.options.Agent != "claude" || call.options.Launcher != "tmux", "call=%+v", call)
+	// The start uses exactly the agent and launcher the dialog showed.
+	testassert.False(t, call.number != 42 || call.options.CardID != "" || call.repository.Name != fake.repository.Name ||
+		call.options.Agent != "claude" || call.options.Launcher != "tmux", "call=%+v", call)
 	app.HandleKey("x")
 	testassert.False(t, app.Takeover != nil || app.Issues == nil, "any key must close the result and keep the overlay: %+v", app.Takeover)
 }

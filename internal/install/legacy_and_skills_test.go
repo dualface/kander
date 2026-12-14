@@ -266,9 +266,8 @@ func TestLegacyProjectInstallCleanup(t *testing.T) {
 	for _, key := range []string{"schema_version", "welcome_complete", "install_rules"} {
 		testassert.NoKey(t, migrated, key, "overlay took %s", key)
 	}
-	testassert.
-		// The conflict keeps the file for the user to decide.
-		False(t, result.ConfigRemoved, "config with a conflict removed")
+	// The conflict keeps the file for the user to decide.
+	testassert.False(t, result.ConfigRemoved, "config with a conflict removed")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(install, "config.json"))))
 }
 

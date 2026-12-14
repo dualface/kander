@@ -478,10 +478,8 @@ func TestUninstallRemovesKanderWritesOnly(t *testing.T) {
 			t.Errorf("plan does not report %q:\n%s", kept, planText(plan))
 		}
 	}
-	testassert.
-
-		// A later doctor repair restores the rules root but injects nothing.
-		NoErr(t, testassert.ErrOf(RepairRules(paths)))
+	// A later doctor repair restores the rules root but injects nothing.
+	testassert.NoErr(t, testassert.ErrOf(RepairRules(paths)))
 	if _, err := os.Lstat(filepath.Join(home, ".claude", "CLAUDE.md")); !os.IsNotExist(err) {
 		t.Fatalf("doctor rewrote the claude reference: %v", err)
 	}

@@ -109,9 +109,8 @@ func TestCollectToolReplacementsDecidesAndDefaults(t *testing.T) {
 			t.Fatalf("decisions[%s]=%s want %s", field, decisions[field], agent)
 		}
 	}
-	testassert.
-		// The scale default follows the kanban_agent decision; the reviewer default is the first candidate.
-		True(t, slices.Equal(defaults, []string{"claude", "pi", "claude"}), "defaults=%v", defaults)
+	// The scale default follows the kanban_agent decision; the reviewer default is the first candidate.
+	testassert.True(t, slices.Equal(defaults, []string{"claude", "pi", "claude"}), "defaults=%v", defaults)
 }
 
 func TestCollectToolReplacementsStopsOnInputError(t *testing.T) {

@@ -443,10 +443,8 @@ func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
 	for _, dir := range preCreated {
 		testassert.NoErr(t, os.MkdirAll(dir, 0o755))
 	}
-	testassert.
-
-		// 1. install.Perform
-		NoErr(t, testassert.ErrOf(install.Perform(install.Request{})), "install.Perform")
+	// 1. install.Perform
+	testassert.NoErr(t, testassert.ErrOf(install.Perform(install.Request{})), "install.Perform")
 
 	// 2. doctor (with repair)
 	collectDoctorReport(TerminalTools{})

@@ -80,10 +80,8 @@ func TestLegacyAgentInlineFieldClassificationAndPreservation(t *testing.T) {
 		Source: filepath.Join(t.TempDir(), OverlayFilename),
 	})
 	testassert.NotContains(t, overlayNotice, "kander agent migrate", "overlay legacy notice should not suggest global migrate: %q", overlayNotice)
-	testassert.NoErr(t, testassert.
-
-		// Save and Repair must preserve both retired legacy keys and future keys.
-		ErrOf(Save(cfg)), "Save")
+	// Save and Repair must preserve both retired legacy keys and future keys.
+	testassert.NoErr(t, testassert.ErrOf(Save(cfg)), "Save")
 	if _, _, err := Repair(nil); err != nil {
 		t.Fatalf("Repair failed: %v", err)
 	}
@@ -263,10 +261,8 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 	setupHome(t)
 	_, agentsDir := withTempAgentDir(t)
 	binRoot := t.TempDir()
-	testassert.
-
-		// Pre-create existing files to trigger conflict for both alias and built-in clean_only candidate.
-		NoErr(t, os.MkdirAll(agentsDir, 0o755))
+	// Pre-create existing files to trigger conflict for both alias and built-in clean_only candidate.
+	testassert.NoErr(t, os.MkdirAll(agentsDir, 0o755))
 	existingPath := filepath.Join(agentsDir, "existing-alias.json")
 	testassert.NoErr(t, os.WriteFile(existingPath, []byte("{\"keep\":true}\n"), 0o600))
 	existingBuiltinPath := filepath.Join(agentsDir, "opencode.json")
@@ -328,10 +324,8 @@ func TestLegacyAgentMigrationRejectionsConflictsAndDrift(t *testing.T) {
 		},
 	}
 	cfgPath := writeScope(t, doc)
-	testassert.
-
-		// Explicit empty name filter must fail immediately without planning any item.
-		Err(t, testassert.ErrOf(PlanLegacyAgentMigration("", true, true)), "PlanLegacyAgentMigration with filterByName=true and empty name must fail")
+	// Explicit empty name filter must fail immediately without planning any item.
+	testassert.Err(t, testassert.ErrOf(PlanLegacyAgentMigration("", true, true)), "PlanLegacyAgentMigration with filterByName=true and empty name must fail")
 
 	plan, err := PlanLegacyAgentMigration("", false, true)
 	testassert.NoErr(t, err, "PlanLegacyAgentMigration")

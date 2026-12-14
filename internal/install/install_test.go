@@ -498,9 +498,8 @@ func TestInstallIgnoresObsoleteServerSibling(t *testing.T) {
 	setupInstallHome(t)
 	source := stubBinary(t)
 	obsolete := filepath.Join(filepath.Dir(source), componentBinaryName("kander-server"))
-	testassert.
-		// A directory at the obsolete name used to fail companion preflight.
-		NoErr(t, os.Mkdir(obsolete, 0700))
+	// A directory at the obsolete name used to fail companion preflight.
+	testassert.NoErr(t, os.Mkdir(obsolete, 0700))
 	result, err := performForTest(Request{CopyBinary: true, Source: source})
 	testassert.NoErr(t, err)
 	if _, err := os.Lstat(filepath.Join(result.Paths.BinDir, componentBinaryName("kander-server"))); !os.IsNotExist(err) {

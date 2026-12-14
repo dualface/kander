@@ -90,9 +90,8 @@ func TestDefDirRejectedInBuiltinAndAllowedInGlobal(t *testing.T) {
 			doc["models"] = nil
 			tc.patch(doc)
 			data, _ := json.Marshal(doc)
-			testassert.
-				// Built-in (defDir == "") must reject.
-				Err(t, testassert.ErrOf(parseAgentDefinitionFileWithDir("demo.json", "demo", "", data)), "built-in must reject {def_dir} in %s", tc.name)
+			// Built-in (defDir == "") must reject.
+			testassert.Err(t, testassert.ErrOf(parseAgentDefinitionFileWithDir("demo.json", "demo", "", data)), "built-in must reject {def_dir} in %s", tc.name)
 			// Global (defDir != "") must accept and preserve raw {def_dir}.
 			def, err := parseAgentDefinitionFileWithDir("demo.json", "demo", defDir, data)
 			testassert.NoErr(t, err, "global must accept {def_dir} in %s", tc.name)

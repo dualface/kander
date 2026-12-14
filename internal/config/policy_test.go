@@ -386,10 +386,9 @@ func TestConfigWritesNeverStoreCachedPolicyValues(t *testing.T) {
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
 	loaded, err := Load(false)
 	testassert.False(t, err != nil || loaded.Git.BranchMode != "main-only", "policy not applied: %v %+v", err, loaded)
-	testassert.NoErr(t, testassert.
-		// Update, Save of a scope read, the sparse overlay write and the doctor repair start from
-		// the files themselves.
-		ErrOf(Update(func(cfg *Config) error { cfg.Launcher = "auto"; return nil })))
+	// Update, Save of a scope read, the sparse overlay write and the doctor repair start from
+	// the files themselves.
+	testassert.NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error { cfg.Launcher = "auto"; return nil })))
 	scope, err := LoadScope(false)
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(Save(scope)))
@@ -449,9 +448,8 @@ func TestSaveRefusesLoadedAndDisplayedConfigurations(t *testing.T) {
 	testassert.NoErr(t, err)
 	ApplyServerPolicy(scope, policySnapshot(t, "e1", 2, validPolicyDocument()))
 	refused("server policy", scope)
-	testassert.
-		// The scope read and Update still save.
-		NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error { cfg.TUI.Columns = 4; return nil })))
+	// The scope read and Update still save.
+	testassert.NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error { cfg.TUI.Columns = 4; return nil })))
 	plain, err := LoadScope(false)
 	testassert.NoErr(t, err)
 	testassert.False(t, plain.TUI.Columns != 4 || plain.Git.BranchMode != "main-develop" || plain.AgentLanguage == "ja", "scope after update: %+v", plain)

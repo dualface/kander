@@ -93,10 +93,9 @@ func TestConfigJSONReportsIgnoredContentAsNotices(t *testing.T) {
 	}
 	testassert.NoErr(t, json.Unmarshal([]byte(run.stdout), &result))
 	counts := noticeCounts(t, result.Notices)
-	testassert.
-		// Every item is one notice: an unknown agent reference is agent_unusable,
-		// every other ignored item is config_ignored.
-		False(t, counts["config_ignored"] != ignoredFieldCount+ignoredAgentCount || counts["agent_unusable"] != unknownRefCount, "notices=%+v", result.Notices)
+	// Every item is one notice: an unknown agent reference is agent_unusable,
+	// every other ignored item is config_ignored.
+	testassert.False(t, counts["config_ignored"] != ignoredFieldCount+ignoredAgentCount || counts["agent_unusable"] != unknownRefCount, "notices=%+v", result.Notices)
 	text := ""
 	for _, notice := range result.Notices {
 		text += notice.Code + " " + notice.Message + "\n"
@@ -282,9 +281,8 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			for name, run := range map[string]configRun{"dirty --json": dirtyJSON, "clean --json": cleanJSON, "clean": cleanText, "dirty": dirtyText} {
 				testassert.Eq(t, run.code, 0, "%s: code=%d stderr=%q", name, run.code, run.stderr)
 			}
-			testassert.
-				// With --json the notices are a field of the result and stderr stays empty.
-				False(t, dirtyJSON.stderr != "" || cleanJSON.stderr != "", "stderr with --json: %q %q", dirtyJSON.stderr, cleanJSON.stderr)
+			// With --json the notices are a field of the result and stderr stays empty.
+			testassert.False(t, dirtyJSON.stderr != "" || cleanJSON.stderr != "", "stderr with --json: %q %q", dirtyJSON.stderr, cleanJSON.stderr)
 			var dirtyObject, cleanObject map[string]any
 			testassert.NoErr(t, json.Unmarshal([]byte(dirtyJSON.stdout), &dirtyObject))
 			testassert.NoErr(t, json.Unmarshal([]byte(cleanJSON.stdout), &cleanObject))

@@ -197,9 +197,8 @@ func TestDeclarativeStepDelay(t *testing.T) {
 	if gap := calls[1].at.Sub(calls[0].at); gap < 80*time.Millisecond {
 		t.Fatalf("key ran %s after type, want at least 80ms", gap)
 	}
-	testassert.
-		// The delay is outside the step timeout, and a skipped step does not wait.
-		False(t, calls[1].ended, "step timeout counted the delay")
+	// The delay is outside the step timeout, and a skipped step does not wait.
+	testassert.False(t, calls[1].ended, "step timeout counted the delay")
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("skipped step waited: %s", elapsed)
 	}

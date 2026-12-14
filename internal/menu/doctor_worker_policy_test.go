@@ -89,9 +89,8 @@ func TestDoctorWorkerCheckNotRunning(t *testing.T) {
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Fatalf("doctor must create no file in the client directory: %v", entries)
 	}
-	testassert.
-		// A lock file that nobody holds, with the record of a worker that has gone.
-		NoErr(t, remote.WriteWorkerRecord(home, remote.WorkerRecord{Version: "v-gone", PID: 5}))
+	// A lock file that nobody holds, with the record of a worker that has gone.
+	testassert.NoErr(t, remote.WriteWorkerRecord(home, remote.WorkerRecord{Version: "v-gone", PID: 5}))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(home, remote.WorkerLockName), nil, 0o600))
 	if healthy, lines = workerDoctor(t, home); !healthy || len(lines) != 1 || !strings.Contains(lines[0].Text, "not running") {
 		t.Fatalf("a record without a lock holder is ignored: healthy=%v lines=%v", healthy, lines)

@@ -545,9 +545,8 @@ func stubPackaged(t *testing.T, value bool) {
 }
 
 func TestPackagedIsFalseForTestProcess(t *testing.T) {
-	testassert.
-		// go test binaries never carry MSIX package identity on any platform.
-		False(t, Packaged(), "Packaged() = true on %s test process", runtime.GOOS)
+	// go test binaries never carry MSIX package identity on any platform.
+	testassert.False(t, Packaged(), "Packaged() = true on %s test process", runtime.GOOS)
 }
 
 func TestStoreInstallSkipsStartupCopy(t *testing.T) {

@@ -757,10 +757,8 @@ func TestVersionRefreshKeepsTheEnvSnapshotWhileAnAgentIsUnavailable(t *testing.T
 		t.Fatalf("refresh with an unreadable configuration = %+v", got)
 	}
 	claudeOf()
-	testassert.
-
-		// Both recover: claude resolves again with its recorded value, not this process's.
-		NoErr(t, os.Remove(overlay))
+	// Both recover: claude resolves again with its recorded value, not this process's.
+	testassert.NoErr(t, os.Remove(overlay))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(recorded, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	version.Version = "2.2.0"
 	if got := RefreshForVersion(); got.Status != VersionRefreshDone || len(got.Pending) > 0 {

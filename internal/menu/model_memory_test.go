@@ -463,10 +463,8 @@ func TestProjectTabHardSwitchMirrorsKanbanAgentAndRestores(t *testing.T) {
 	if reloaded.KanbanAgent != "codex" || reloaded.KanbanAgents["hard"] != "codex" {
 		t.Fatalf("reloaded kanban_agent=%q hard=%q", reloaded.KanbanAgent, reloaded.KanbanAgents["hard"])
 	}
-	testassert.
-
-		// Restoring hard inheritance clears the mirrored kanban_agent too.
-		NoErr(t, s.RestoreInherit("kanban_agents", "hard"))
+	// Restoring hard inheritance clears the mirrored kanban_agent too.
+	testassert.NoErr(t, s.RestoreInherit("kanban_agents", "hard"))
 	testassert.False(t, config.OverlayHas(s.overlayRaw, "kanban_agent"), "RestoreInherit left kanban_agent in overlay: %#v", s.overlayRaw)
 	testassert.Eq(t, s.Config.KanbanAgent, "claude", "after RestoreInherit kanban_agent=%q want claude", s.Config.KanbanAgent)
 

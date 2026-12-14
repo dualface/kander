@@ -318,9 +318,8 @@ func TestRemoveNonDirectoryIfExists(t *testing.T) {
 	testassert.NoErr(t, WriteBytesAtomicInherited(root, target, []byte("# rules\n"), false))
 	link := filepath.Join(root, "AGENTS.md")
 	if err := os.Symlink("KANDER-AGENTS.md", link); err != nil {
-		testassert.
-			// Symlink creation needs privileges on Windows; a regular file removes the same way.
-			NoErr(t, os.WriteFile(link, []byte("# rules\n"), 0o644))
+		// Symlink creation needs privileges on Windows; a regular file removes the same way.
+		testassert.NoErr(t, os.WriteFile(link, []byte("# rules\n"), 0o644))
 	}
 	ok, err := RemoveNonDirectoryIfExists(root, link)
 	testassert.False(t, err != nil || !ok, "remove link: ok=%v err=%v", ok, err)

@@ -178,9 +178,8 @@ func TestOptionsProjectTabKeepsPolicyEditsOutOfTheOverlay(t *testing.T) {
 	for _, key := range config.PolicyKeys {
 		testassert.NotContains(t, string(data), `"`+key+`"`, "the overlay %s holds the policy key %s", data, key)
 	}
-	testassert.
-		// The Global tab shows the same server values.
-		NoErr(t, session.SetTarget(config.TargetScope))
+	// The Global tab shows the same server values.
+	testassert.NoErr(t, session.SetTarget(config.TargetScope))
 	if session.Config.Git.BranchMode != "main-develop" || session.Config.AgentLanguage != "zh-CN" {
 		t.Fatalf("the Global tab shows %+v", config.PolicyValuesOf(session.Config))
 	}
@@ -323,9 +322,8 @@ func TestOptionsSaveKeepsServerProjectHostGitAndIssue(t *testing.T) {
 				existing, err := config.LoadScope(true)
 				testassert.NoErr(t, err)
 				session := opener.open(t, existing)
-				testassert.
-					// Without a server policy the panel shows the file values of both workflow options.
-					False(t, session.PolicyBacked(), "the session is backed by a policy")
+				// Without a server policy the panel shows the file values of both workflow options.
+				testassert.False(t, session.PolicyBacked(), "the session is backed by a policy")
 				if got := session.Config; got.Git.BranchMode != config.GitBranchModeMainOnly || got.Issue.ResultOnDone != "off" ||
 					got.Server != existing.Server || got.Project != existing.Project || got.Host != existing.Host {
 					t.Fatalf("the edit buffer differs from the file: git %+v issue %+v server %+v project %+v host %+v",
@@ -563,9 +561,8 @@ func TestOptionsEditsDoNotClearUnknownOverlayContent(t *testing.T) {
 	if got, _ := config.OverlayGet(saved, "models", "kanban", "newagent", "large_model"); got != "m" {
 		t.Fatalf("switching the agent cleared the unknown agent's overrides: %v", saved)
 	}
-	testassert.
-		// Restoring the execution page clears known overrides and keeps the unknown ones.
-		NoErr(t, session.RestoreSection("execution"))
+	// Restoring the execution page clears known overrides and keeps the unknown ones.
+	testassert.NoErr(t, session.RestoreSection("execution"))
 	testassert.NoErr(t, testassert.ErrOf(session.Save()))
 	saved = readDoc(t, path)
 	if got, _ := config.OverlayGet(saved, "models", "kanban", "newagent", "large_effort"); got != "high" {
