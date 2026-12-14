@@ -56,9 +56,11 @@ func (s *Session) Retained(task api.Task) (RetainedExecution, error) {
 
 // RetainedForDismiss is Retained for kander dismiss alone. It also accepts a
 // coordinator process (KANDER_EXECUTION_ID equal to
-// KANDER_COORDINATOR_EXECUTION_ID) that holds the valid group credential of
-// the group the member card belongs to. Every other check is unchanged, and
-// SceneIsLocal keeps calling Retained.
+// KANDER_COORDINATOR_EXECUTION_ID) that either holds the valid group
+// credential of the group the member card belongs to, or (for a standalone
+// card with empty TASK_GROUP) has a valid host-local ExecutionContext listing
+// the card in Tasks. Every other check is unchanged, and SceneIsLocal keeps
+// calling Retained.
 func (s *Session) RetainedForDismiss(task api.Task) (RetainedExecution, error) {
 	return s.retained(task, true)
 }

@@ -29,6 +29,7 @@ structure Clg where
   claimCheck : Nat
   bindingCheck : Nat
   coordGroup : Nat
+  coordStandalone : Nat
   retainedSource : Nat
   dismissPre : Nat
   dismissPost : Nat
@@ -44,6 +45,7 @@ structure Clg where
 def enc (x : Clg) : State :=
   [("sessionMerge", enumV x.sessionMerge), ("claimCheck", enumV x.claimCheck),
     ("bindingCheck", enumV x.bindingCheck), ("coordGroup", enumV x.coordGroup),
+    ("coordStandalone", enumV x.coordStandalone),
     ("retainedSource", enumV x.retainedSource), ("dismissPre", enumV x.dismissPre),
     ("dismissPost", enumV x.dismissPost), ("dismissTarget", enumV x.dismissTarget),
     ("dismissSend", enumV x.dismissSend),
@@ -51,7 +53,7 @@ def enc (x : Clg) : State :=
     ("forgetPolicy", enumV x.forgetPolicy), ("forgetRecord", enumV x.forgetRecord),
     ("forgetExec", enumV x.forgetExec)]
 
-private def initClg : Clg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
+private def initClg : Clg := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
 
 theorem find_credentialHeadCheck : M.findEvent "credentialHeadCheck" = some credentialHeadCheckEvent := rfl
 theorem find_credentialSessionMerge : M.findEvent "credentialSessionMerge" = some credentialSessionMergeEvent := rfl
@@ -60,6 +62,7 @@ theorem find_requestFailureCheck : M.findEvent "requestFailureCheck" = some requ
 theorem find_retainedClaimCheck : M.findEvent "retainedClaimCheck" = some retainedClaimCheckEvent := rfl
 theorem find_retainedBindingCheck : M.findEvent "retainedBindingCheck" = some retainedBindingCheckEvent := rfl
 theorem find_coordinatorGroupCheck : M.findEvent "coordinatorGroupCheck" = some coordinatorGroupCheckEvent := rfl
+theorem find_coordinatorStandaloneCheck : M.findEvent "coordinatorStandaloneCheck" = some coordinatorStandaloneCheckEvent := rfl
 theorem find_retainedSourceCheck : M.findEvent "retainedSourceCheck" = some retainedSourceCheckEvent := rfl
 theorem find_dismissScenePreRPC : M.findEvent "dismissScenePreRPC" = some dismissScenePreRPCEvent := rfl
 theorem find_dismissRecordPostRPC : M.findEvent "dismissRecordPostRPC" = some dismissRecordPostRPCEvent := rfl
@@ -78,7 +81,8 @@ theorem sz_rfc : M.enumSize "reqFailCode" = some 14 := rfl
 theorem sz_ccv : M.enumSize "claimCheckVerdict" = some 5 := rfl
 theorem sz_bcv : M.enumSize "bindingCheckVerdict" = some 5 := rfl
 theorem sz_ccf : M.enumSize "coordCredFault" = some 4 := rfl
-theorem sz_cgv : M.enumSize "coordGroupVerdict" = some 8 := rfl
+theorem sz_cgv : M.enumSize "coordGroupVerdict" = some 7 := rfl
+theorem sz_csv : M.enumSize "coordStandaloneVerdict" = some 7 := rfl
 theorem sz_rsv : M.enumSize "retainedSourceVerdict" = some 3 := rfl
 theorem sz_dpv : M.enumSize "dismissPreVerdict" = some 4 := rfl
 theorem sz_dqv : M.enumSize "dismissPostVerdict" = some 3 := rfl
@@ -103,8 +107,10 @@ theorem ct_ccv : M.ctorsOf "claimCheckVerdict" = some ["ok", "noClaim", "invalid
 theorem ct_bcv : M.ctorsOf "bindingCheckVerdict" = some ["lookupOwn", "checkCoordinator",
     "refuseBoundConflict", "refuseBoundNonDismiss", "refuseBoundCoordMismatch"] := rfl
 theorem ct_ccf : M.ctorsOf "coordCredFault" = some ["none", "identityFault", "damagedFault", "otherErr"] := rfl
-theorem ct_cgv : M.ctorsOf "coordGroupVerdict" = some ["allow", "noGroup", "mismatch", "damaged",
+theorem ct_cgv : M.ctorsOf "coordGroupVerdict" = some ["allow", "mismatch", "damaged",
     "unreadable", "missing", "notGroup", "lost"] := rfl
+theorem ct_csv : M.ctorsOf "coordStandaloneVerdict" = some ["allow", "invalidExecId", "unreadable",
+    "missing", "damaged", "mismatch", "notInPlan"] := rfl
 theorem ct_rsv : M.ctorsOf "retainedSourceVerdict" = some ["useCredential", "useRetainedFile",
     "refuseRetainedMismatch"] := rfl
 theorem ct_dpv : M.ctorsOf "dismissPreVerdict" = some ["okExact", "okAgentOnly", "wrongState", "sceneMismatch"] := rfl
@@ -126,6 +132,7 @@ theorem ty_sm : M.fieldTy "sessionMerge" = some (.scalar (.enum "sessionMergeAct
 theorem ty_cc : M.fieldTy "claimCheck" = some (.scalar (.enum "claimCheckVerdict")) := rfl
 theorem ty_bc : M.fieldTy "bindingCheck" = some (.scalar (.enum "bindingCheckVerdict")) := rfl
 theorem ty_cg : M.fieldTy "coordGroup" = some (.scalar (.enum "coordGroupVerdict")) := rfl
+theorem ty_cs : M.fieldTy "coordStandalone" = some (.scalar (.enum "coordStandaloneVerdict")) := rfl
 theorem ty_rs : M.fieldTy "retainedSource" = some (.scalar (.enum "retainedSourceVerdict")) := rfl
 theorem ty_dp : M.fieldTy "dismissPre" = some (.scalar (.enum "dismissPreVerdict")) := rfl
 theorem ty_dq : M.fieldTy "dismissPost" = some (.scalar (.enum "dismissPostVerdict")) := rfl
@@ -229,29 +236,66 @@ theorem retainedBindingCheck_dismiss_bound_coord_conflict_first (pm : Params) (x
       some (enc { x with bindingCheck := 2 }) := by
   rw [retainedBindingCheck_spec]; rfl
 
-theorem coordinatorGroupCheck_spec (pm : Params) (x : Clg) (hg : Bool) (cf : Nat) (hcf : cf < 4)
+theorem coordinatorGroupCheck_spec (pm : Params) (x : Clg) (cf : Nat) (hcf : cf < 4)
     (fd ig lo : Bool) :
-    step M pm (enc x) ⟨"coordinatorGroupCheck", [boolV hg, enumV cf, boolV fd, boolV ig, boolV lo]⟩ =
+    step M pm (enc x) ⟨"coordinatorGroupCheck", [enumV cf, boolV fd, boolV ig, boolV lo]⟩ =
       some (enc { x with coordGroup :=
-        if !hg then 1
-        else if cf = 1 then 2
-        else if cf = 2 then 3
-        else if cf = 3 then 4
-        else if !fd then 5
-        else if !ig then 6
-        else if lo then 7
+        if cf = 1 then 1
+        else if cf = 2 then 2
+        else if cf = 3 then 3
+        else if !fd then 4
+        else if !ig then 5
+        else if lo then 6
         else 0 }) := by
-  cases hg
-  · clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit, hcf]
-  · match cf, hcf with
-    | 1, _ | 2, _ | 3, _ =>
-      clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit]
-    | 0, _ =>
-      cases fd
+  match cf, hcf with
+  | 1, _ | 2, _ | 3, _ =>
+    clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit]
+  | 0, _ =>
+    cases fd
+    · clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit]
+    · cases ig
       · clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit]
-      · cases ig
-        · clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit]
-        · cases lo <;> clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit]
+      · cases lo <;> clg_simp [find_coordinatorGroupCheck, coordinatorGroupCheckEvent, sz_ccf, sz_cgv, ct_ccf, ct_cgv, ty_cg, ccfLit, cgvLit]
+
+theorem coordinatorStandaloneCheck_spec (pm : Params) (x : Clg) (ev re fd dec im ip : Bool) :
+    step M pm (enc x) ⟨"coordinatorStandaloneCheck", [boolV ev, boolV re, boolV fd, boolV dec, boolV im, boolV ip]⟩ =
+      some (enc { x with coordStandalone :=
+        if !ev then 1
+        else if re then 2
+        else if !fd then 3
+        else if !dec then 4
+        else if !im then 5
+        else if !ip then 6
+        else 0 }) := by
+  cases ev
+  · clg_simp [find_coordinatorStandaloneCheck, coordinatorStandaloneCheckEvent, sz_csv, ct_csv, ty_cs, csvLit]
+  · cases re
+    · cases fd
+      · clg_simp [find_coordinatorStandaloneCheck, coordinatorStandaloneCheckEvent, sz_csv, ct_csv, ty_cs, csvLit]
+      · cases dec
+        · clg_simp [find_coordinatorStandaloneCheck, coordinatorStandaloneCheckEvent, sz_csv, ct_csv, ty_cs, csvLit]
+        · cases im
+          · clg_simp [find_coordinatorStandaloneCheck, coordinatorStandaloneCheckEvent, sz_csv, ct_csv, ty_cs, csvLit]
+          · cases ip <;> clg_simp [find_coordinatorStandaloneCheck, coordinatorStandaloneCheckEvent, sz_csv, ct_csv, ty_cs, csvLit]
+    · clg_simp [find_coordinatorStandaloneCheck, coordinatorStandaloneCheckEvent, sz_csv, ct_csv, ty_cs, csvLit]
+
+/-- Exact standalone allow condition: `coordinatorStandaloneCheck` permits
+dismissal (`allow`, 0) IFF the coordinator execution ID is valid, reading
+succeeded without error, the session file exists, JSON decoded cleanly,
+all 4 identity fields match, and the task ID is listed in the plan. -/
+theorem coordinatorStandaloneCheck_allow_iff (pm : Params) (x : Clg) (ev re fd dec im ip : Bool) :
+    step M pm (enc x) ⟨"coordinatorStandaloneCheck", [boolV ev, boolV re, boolV fd, boolV dec, boolV im, boolV ip]⟩ =
+      some (enc { x with coordStandalone := 0 }) ↔
+      (ev = true ∧ re = false ∧ fd = true ∧ dec = true ∧ im = true ∧ ip = true) := by
+  rw [coordinatorStandaloneCheck_spec pm x ev re fd dec im ip]
+  cases ev <;> cases re <;> cases fd <;> cases dec <;> cases im <;> cases ip <;> simp [enc, enumV]
+
+/-- Highest-priority fail-closed check: an invalid coordinator execution ID is
+always refused FIRST (`invalidExecId`, 1), regardless of any downstream flag. -/
+theorem coordinatorStandaloneCheck_invalid_exec_id_first (pm : Params) (x : Clg) (re fd dec im ip : Bool) :
+    step M pm (enc x) ⟨"coordinatorStandaloneCheck", [boolV false, boolV re, boolV fd, boolV dec, boolV im, boolV ip]⟩ =
+      some (enc { x with coordStandalone := 1 }) := by
+  rw [coordinatorStandaloneCheck_spec]; rfl
 
 theorem retainedSourceCheck_spec (pm : Params) (x : Clg) (cm dec fm : Bool) :
     step M pm (enc x) ⟨"retainedSourceCheck", [boolV cm, boolV dec, boolV fm]⟩ =
@@ -514,6 +558,9 @@ def audited : List Lean.Name := [
   ``retainedBindingCheck_spec,
   ``retainedBindingCheck_dismiss_bound_coord_conflict_first,
   ``coordinatorGroupCheck_spec,
+  ``coordinatorStandaloneCheck_spec,
+  ``coordinatorStandaloneCheck_allow_iff,
+  ``coordinatorStandaloneCheck_invalid_exec_id_first,
   ``retainedSourceCheck_spec,
   ``dismissScenePreRPC_spec,
   ``dismissScenePreRPC_lazy_mismatch,

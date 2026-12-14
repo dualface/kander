@@ -7,7 +7,7 @@ local_execution,request_receipt,host_forget,host_forget_probe,host_forget_plan}.
 and `internal/takeover/{dismiss_remote,dismiss}.go`).
 
 Evaluates every pure multi-boolean / enum guard at `depth := 1` (`events := []`,
-100% exhaustive, 888 vectors) while preserving lazy RPC and filesystem I/O
+100% exhaustive, 920 vectors) while preserving lazy RPC and filesystem I/O
 short-circuiting in the Go shells.
 -/
 namespace KanderFormal.Machines.ClientLocalGuards
@@ -32,6 +32,7 @@ def ccvLit (c : String) : Expr := .enumLit "claimCheckVerdict" c
 def bcvLit (c : String) : Expr := .enumLit "bindingCheckVerdict" c
 def ccfLit (c : String) : Expr := .enumLit "coordCredFault" c
 def cgvLit (c : String) : Expr := .enumLit "coordGroupVerdict" c
+def csvLit (c : String) : Expr := .enumLit "coordStandaloneVerdict" c
 def rsvLit (c : String) : Expr := .enumLit "retainedSourceVerdict" c
 def dpvLit (c : String) : Expr := .enumLit "dismissPreVerdict" c
 def dqvLit (c : String) : Expr := .enumLit "dismissPostVerdict" c
@@ -132,31 +133,55 @@ def retainedBindingCheckEvent : EventDecl where
         (bcvLit "lookupOwn"))
   )]
 
-/-- Coordinator group-holder validation (`local_execution.go:76-100`): covers
-`coordinator_no_group` and all 6 `coordinator_not_holder` sub-reasons
-(`mismatch`, `damaged`, `unreadable`, `missing`, `not_group`, `lost`). -/
+/-- Coordinator group-holder validation (`local_execution.go`): covers all 6
+`coordinator_not_holder` sub-reasons (`mismatch`, `damaged`, `unreadable`,
+`missing`, `not_group`, `lost`) for cards with a non-empty `TASK_GROUP`. -/
 def coordinatorGroupCheckEvent : EventDecl where
   name := "coordinatorGroupCheck"
-  args := [boolArg "hasGroup", enumArg "credFault" "coordCredFault",
+  args := [enumArg "credFault" "coordCredFault",
     boolArg "found", boolArg "isGroupKind", boolArg "lost"]
   guard := tt
   assigns := [(
     "coordGroup",
-    .ite (notE (a "hasGroup"))
-      (cgvLit "noGroup")
-      (.ite (eq (a "credFault") (ccfLit "identityFault"))
-        (cgvLit "mismatch")
-        (.ite (eq (a "credFault") (ccfLit "damagedFault"))
-          (cgvLit "damaged")
-          (.ite (eq (a "credFault") (ccfLit "otherErr"))
-            (cgvLit "unreadable")
-            (.ite (notE (a "found"))
-              (cgvLit "missing")
-              (.ite (notE (a "isGroupKind"))
-                (cgvLit "notGroup")
-                (.ite (a "lost")
-                  (cgvLit "lost")
-                  (cgvLit "allow")))))))
+    .ite (eq (a "credFault") (ccfLit "identityFault"))
+      (cgvLit "mismatch")
+      (.ite (eq (a "credFault") (ccfLit "damagedFault"))
+        (cgvLit "damaged")
+        (.ite (eq (a "credFault") (ccfLit "otherErr"))
+          (cgvLit "unreadable")
+          (.ite (notE (a "found"))
+            (cgvLit "missing")
+            (.ite (notE (a "isGroupKind"))
+              (cgvLit "notGroup")
+              (.ite (a "lost")
+                (cgvLit "lost")
+                (cgvLit "allow"))))))
+  )]
+
+/-- Coordinator standalone-card validation (`local_execution.go`): covers
+`coordinator_standalone` and all 6 sub-reasons (`invalidExecId`, `unreadable`,
+`missing`, `damaged`, `mismatch`, `notInPlan`) for cards with an empty
+`TASK_GROUP`. -/
+def coordinatorStandaloneCheckEvent : EventDecl where
+  name := "coordinatorStandaloneCheck"
+  args := [boolArg "execIdValid", boolArg "readErr", boolArg "found",
+    boolArg "decoded", boolArg "identityMatch", boolArg "inPlan"]
+  guard := tt
+  assigns := [(
+    "coordStandalone",
+    .ite (notE (a "execIdValid"))
+      (csvLit "invalidExecId")
+      (.ite (a "readErr")
+        (csvLit "unreadable")
+        (.ite (notE (a "found"))
+          (csvLit "missing")
+          (.ite (notE (a "decoded"))
+            (csvLit "damaged")
+            (.ite (notE (a "identityMatch"))
+              (csvLit "mismatch")
+              (.ite (notE (a "inPlan"))
+                (csvLit "notInPlan")
+                (csvLit "allow"))))))
   )]
 
 /-- Retained source selection (`retained_execution.go:101-112`): covers
@@ -398,8 +423,10 @@ def clientLocalGuardsMachine : Machine where
     { name := "bindingCheckVerdict", ctors := ["lookupOwn", "checkCoordinator",
         "refuseBoundConflict", "refuseBoundNonDismiss", "refuseBoundCoordMismatch"] },
     { name := "coordCredFault", ctors := ["none", "identityFault", "damagedFault", "otherErr"] },
-    { name := "coordGroupVerdict", ctors := ["allow", "noGroup", "mismatch", "damaged",
+    { name := "coordGroupVerdict", ctors := ["allow", "mismatch", "damaged",
         "unreadable", "missing", "notGroup", "lost"] },
+    { name := "coordStandaloneVerdict", ctors := ["allow", "invalidExecId", "unreadable",
+        "missing", "damaged", "mismatch", "notInPlan"] },
     { name := "retainedSourceVerdict", ctors := ["useCredential", "useRetainedFile",
         "refuseRetainedMismatch"] },
     { name := "dismissPreVerdict", ctors := ["okExact", "okAgentOnly", "wrongState", "sceneMismatch"] },
@@ -423,6 +450,7 @@ def clientLocalGuardsMachine : Machine where
     { name := "claimCheck", ty := .scalar (.enum "claimCheckVerdict"), init := enumV 0 },
     { name := "bindingCheck", ty := .scalar (.enum "bindingCheckVerdict"), init := enumV 0 },
     { name := "coordGroup", ty := .scalar (.enum "coordGroupVerdict"), init := enumV 0 },
+    { name := "coordStandalone", ty := .scalar (.enum "coordStandaloneVerdict"), init := enumV 0 },
     { name := "retainedSource", ty := .scalar (.enum "retainedSourceVerdict"), init := enumV 0 },
     { name := "dismissPre", ty := .scalar (.enum "dismissPreVerdict"), init := enumV 0 },
     { name := "dismissPost", ty := .scalar (.enum "dismissPostVerdict"), init := enumV 0 },
@@ -442,6 +470,7 @@ def clientLocalGuardsMachine : Machine where
     retainedClaimCheckEvent,
     retainedBindingCheckEvent,
     coordinatorGroupCheckEvent,
+    coordinatorStandaloneCheckEvent,
     retainedSourceCheckEvent,
     dismissScenePreRPCEvent,
     dismissRecordPostRPCEvent,

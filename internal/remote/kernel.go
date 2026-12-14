@@ -288,7 +288,7 @@ func evalRetainedBindingCheck(dismiss bool, bound, claimExec, coord string) clie
 	return st.BindingCheck
 }
 
-func evalCoordinatorGroupCheck(hasGroup bool, err error, found bool, resourceKind string, lost bool) clientlocalguards.CoordGroupVerdict {
+func evalCoordinatorGroupCheck(err error, found bool, resourceKind string, lost bool) clientlocalguards.CoordGroupVerdict {
 	faultKind := clientlocalguards.CoordCredFaultNone
 	var fault *credentialFault
 	switch {
@@ -300,13 +300,24 @@ func evalCoordinatorGroupCheck(hasGroup bool, err error, found bool, resourceKin
 		faultKind = clientlocalguards.CoordCredFaultOtherErr
 	}
 	st, _ := stepClientLocalGuards(clientlocalguards.CoordinatorGroupCheck{
-		HasGroup:    hasGroup,
 		CredFault:   faultKind,
 		Found:       found,
 		IsGroupKind: resourceKind == "group",
 		Lost:        lost,
 	})
 	return st.CoordGroup
+}
+
+func evalCoordinatorStandaloneCheck(execIDValid, readErr, found, decoded, identityMatch, inPlan bool) clientlocalguards.CoordStandaloneVerdict {
+	st, _ := stepClientLocalGuards(clientlocalguards.CoordinatorStandaloneCheck{
+		ExecIdValid:   execIDValid,
+		ReadErr:       readErr,
+		Found:         found,
+		Decoded:       decoded,
+		IdentityMatch: identityMatch,
+		InPlan:        inPlan,
+	})
+	return st.CoordStandalone
 }
 
 func evalRetainedSourceCheck(credFoundMatches, retainedFileDecoded, retainedFieldsMatch bool) clientlocalguards.RetainedSourceVerdict {

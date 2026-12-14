@@ -449,12 +449,67 @@ func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
 		t.Fatalf("non-dismiss bound refusal mismatch: %v", err)
 	}
 
-	// 5. coordinator_no_group
-	bindProcess(t, dismissCoordinator, dismissCoordinator)
+	// 5. All coordinator_standalone verdicts (allow + 6 sub-reasons) via CoordinatorStandaloneCheck kernel + live RetainedForDismiss.
 	noGroup := task
 	noGroup.Text = "TITLE: standalone\n"
-	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalCoordinatorNoGroup, dismissCoordinator, noGroup.TaskID)) {
-		t.Fatalf("coordinator_no_group refusal mismatch: %v", err)
+	// (a) invalidExecId
+	bindProcess(t, "../escape", "../escape")
+	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), RefusalText(RefusalCoordinatorStandalone, noGroup.TaskID, "../escape", reasonText(reasonSessionInvalidID))) {
+		t.Fatalf("coordinator_standalone invalidExecId refusal mismatch: %v", err)
+	}
+	bindProcess(t, dismissCoordinator, dismissCoordinator)
+	// (b) missing
+	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionMissing)) {
+		t.Fatalf("coordinator_standalone missing refusal mismatch: %v", err)
+	}
+	sessPath := executionContextPath(sess.Home, sess.ServerURL, sess.Info.ID, dismissCoordinator)
+	// (c) unreadable (directory at session path)
+	if err := os.MkdirAll(sessPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionUnreadable)) {
+		t.Fatalf("coordinator_standalone unreadable refusal mismatch: %v", err)
+	}
+	if err := os.Remove(sessPath); err != nil {
+		t.Fatal(err)
+	}
+	// (d) damaged (invalid JSON)
+	if err := fs.WriteTextAtomic(sess.Home, sessPath, "{not-json", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionDamaged)) {
+		t.Fatalf("coordinator_standalone damaged refusal mismatch: %v", err)
+	}
+	// (e) mismatch (wrong ProjectID inside file)
+	badSess, _ := json.Marshal(ExecutionContext{
+		ServerURL: sess.ServerURL, ClientID: sess.Client.ClientID(), ProjectID: "p-other",
+		ExecutionID: dismissCoordinator, Tasks: []string{noGroup.TaskID},
+	})
+	if err := fs.WriteTextAtomic(sess.Home, sessPath, string(badSess), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonSessionMismatch)) {
+		t.Fatalf("coordinator_standalone mismatch refusal mismatch: %v", err)
+	}
+	// (f) notInPlan
+	if err := SaveExecutionContext(sess.Home, ExecutionContext{
+		ServerURL: sess.ServerURL, ClientID: sess.Client.ClientID(), ProjectID: sess.Info.ID,
+		ExecutionID: dismissCoordinator, Tasks: []string{"20261118-other-task"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.RetainedForDismiss(noGroup); err == nil || !strings.Contains(err.Error(), reasonText(reasonNotInPlan)) {
+		t.Fatalf("coordinator_standalone notInPlan refusal mismatch: %v", err)
+	}
+	// (g) allow
+	if err := SaveExecutionContext(sess.Home, ExecutionContext{
+		ServerURL: sess.ServerURL, ClientID: sess.Client.ClientID(), ProjectID: sess.Info.ID,
+		ExecutionID: dismissCoordinator, Tasks: []string{noGroup.TaskID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sess.RetainedForDismiss(noGroup); err != nil || got.ExecutionID != dismissMemberExec {
+		t.Fatalf("coordinator_standalone allow failed: %+v %v", got, err)
 	}
 
 	// 6. All 6 coordinator_not_holder sub-reasons via CoordinatorGroupCheck kernel + live RetainedForDismiss.
@@ -507,7 +562,7 @@ func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
 		t.Fatalf("coordinator damaged refusal mismatch: %v", err)
 	}
 	// (f) unreadable (non-fault error via kernel + symlink on disk)
-	if got := evalCoordinatorGroupCheck(true, errors.New("io error"), false, "", false); got != clientlocalguards.CoordGroupVerdictUnreadable {
+	if got := evalCoordinatorGroupCheck(errors.New("io error"), false, "", false); got != clientlocalguards.CoordGroupVerdictUnreadable {
 		t.Fatalf("unreadable coordinator verdict=%v want Unreadable", got)
 	}
 
@@ -529,7 +584,7 @@ func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
 	}
 
 	mu.Lock()
-	sawClaim, sawBinding, sawCoord, sawSource := false, false, false, false
+	sawClaim, sawBinding, sawCoord, sawStandalone, sawSource := false, false, false, false, false
 	for _, ev := range events {
 		switch ev.(type) {
 		case clientlocalguards.RetainedClaimCheck:
@@ -538,13 +593,15 @@ func TestClientLocalGuardsRetainedAndCoordinatorRefusals(t *testing.T) {
 			sawBinding = true
 		case clientlocalguards.CoordinatorGroupCheck:
 			sawCoord = true
+		case clientlocalguards.CoordinatorStandaloneCheck:
+			sawStandalone = true
 		case clientlocalguards.RetainedSourceCheck:
 			sawSource = true
 		}
 	}
 	mu.Unlock()
-	if !sawClaim || !sawBinding || !sawCoord || !sawSource {
-		t.Fatalf("expected all retained/coordinator kernel guards observed: claim=%v binding=%v coord=%v source=%v", sawClaim, sawBinding, sawCoord, sawSource)
+	if !sawClaim || !sawBinding || !sawCoord || !sawStandalone || !sawSource {
+		t.Fatalf("expected all retained/coordinator kernel guards observed: claim=%v binding=%v coord=%v standalone=%v source=%v", sawClaim, sawBinding, sawCoord, sawStandalone, sawSource)
 	}
 }
 

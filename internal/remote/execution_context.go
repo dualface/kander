@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
@@ -24,6 +25,10 @@ type ExecutionContext struct {
 	// ProjectDir is the execution directory of the orchestrator launch, as
 	// Credential.ProjectDir.
 	ProjectDir string `json:"project_dir,omitempty"`
+	// Tasks lists the resolved plan task IDs for an orchestrator session in
+	// plan order. kander dismiss checks this list for planned standalone cards
+	// (empty TASK_GROUP); grouped cards always verify the group credential.
+	Tasks []string `json:"tasks,omitempty"`
 }
 
 func executionContextPath(home, serverURL, project, execution string) string {
@@ -33,6 +38,12 @@ func SaveExecutionContext(home string, value ExecutionContext) error {
 	if !api.ValidIdentity(value.ProjectID) || !api.ValidIdentity(value.ExecutionID) || !api.ValidIdentity(value.ClientID) {
 		return errors.New("invalid local execution context")
 	}
+	for _, taskID := range value.Tasks {
+		if !api.ValidIdentity(taskID) {
+			return errors.New("invalid local execution context")
+		}
+	}
+	value.Tasks = slices.Clone(value.Tasks)
 	path := executionContextPath(home, value.ServerURL, value.ProjectID, value.ExecutionID)
 	if err := fs.EnsurePrivateDirectory(home, filepath.Dir(path), true); err != nil {
 		return err
