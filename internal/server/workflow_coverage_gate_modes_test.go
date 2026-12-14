@@ -9,7 +9,7 @@ var workflowSites = []workflowSite{
 		"move/transition": {`call p.move`},
 	}},
 
-	{"project.go", `move`, 13, 0, map[string][]string{
+	{"project.go", `move`, 14, 0, map[string][]string{
 		"move/transition": {
 			`req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "")`,
 			`call board.MoveWithOptions`,
@@ -231,7 +231,7 @@ var workflowSites = []workflowSite{
 		"takeover/replace": {`call p.takeover`},
 	}},
 
-	{"project.go", `takeover`, 14, 0, map[string][]string{
+	{"project.go", `takeover`, 15, 0, map[string][]string{
 		"takeover/replace": {
 			`strings.TrimSpace(req.Decision) == ""`,
 			`req.StartOrderID != ""`,
@@ -270,7 +270,7 @@ var workflowSites = []workflowSite{
 		"claim/reserve": {`call p.claim`},
 	}},
 
-	{"project.go", `claim`, 11, 0, map[string][]string{
+	{"project.go", `claim`, 12, 0, map[string][]string{
 		"claim/reserve": {
 			`!k.step(serverclaim.Claim{Fresh: fresh})`,
 			`claimedState(entry.State)`,

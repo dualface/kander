@@ -111,15 +111,15 @@ func (p *project) cursor(task string, generation uint64) (board.Entry, error) {
 
 // execution applies one launcher fact of the live holder.
 func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate, h holder) outcome {
+	id, err := board.NormalizeTaskID(id)
+	if err != nil {
+		return outcome{err: err}
+	}
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		id, err := board.NormalizeTaskID(id)
-		if err != nil {
-			return outcome{err: err}
-		}
 		// A lease release and a launch rollback change the claim record; every
 		// other launcher fact only needs the live holder.
 		event := writeEvent(false)

@@ -59,6 +59,9 @@ func (p *project) readDelivery(task, commit string) (api.DeliveryEvidence, error
 }
 
 func (p *project) publishDelivery(scope receiptScope, task string, input api.DeliveryEvidence, h holder) outcome {
+	if _, err := canonicalTaskID(task); err != nil {
+		return outcome{err: err}
+	}
 	if !workflow.CompletionAllows(completionevidence.PublicationSubject{
 		Task:       input.TaskID == task,
 		Commit:     api.CommitSHA(input.Commit),
