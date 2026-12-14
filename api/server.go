@@ -116,11 +116,13 @@ type ServerGCRequest struct {
 }
 
 // ServerGCReport is the plan of a dry run or the outcome of a gc. Projects
-// lists every project the request covered, in name order. Log is nil when the
-// request covered one project only. Errors lists failures outside a project.
+// lists every project the request covered, in name order. Events and Log are
+// nil when the request covered one project only. Errors lists failures outside
+// a project.
 type ServerGCReport struct {
 	DryRun   bool              `json:"dry_run"`
 	Projects []ServerGCProject `json:"projects"`
+	Events   *ServerGCEvents   `json:"events,omitempty"`
 	Log      *ServerGCLog      `json:"log,omitempty"`
 	Errors   []string          `json:"errors,omitempty"`
 }
@@ -184,6 +186,15 @@ type ServerGCKept struct {
 	Reason string `json:"reason"`
 }
 
+// ServerGCEvents counts the events pruned (or, in a dry run, to prune) from
+// the server event store and the resulting pruned_through_seq floor. Kept
+// lists any candidate or error that prevented pruning from finishing cleanly.
+type ServerGCEvents struct {
+	Pruned        int64          `json:"pruned"`
+	PrunedThrough uint64         `json:"pruned_through_seq,omitzero"`
+	Kept          []ServerGCKept `json:"kept,omitempty"`
+}
+
 // ServerGCLog is the server.log trim. Size is the size before the trim, Bytes
 // the bytes moved out of server.log into server.log.1.gz (0 when the log is
 // not larger than the limit). Recovered is the tail an interrupted earlier
@@ -200,7 +211,7 @@ type ServerGCLog struct {
 // Incomplete reports whether a gc kept a candidate or met an error, which
 // makes the command exit 1.
 func (r ServerGCReport) Incomplete() bool {
-	if len(r.Errors) > 0 || r.Log != nil && r.Log.Kept != "" {
+	if len(r.Errors) > 0 || (r.Log != nil && r.Log.Kept != "") || (r.Events != nil && len(r.Events.Kept) > 0) {
 		return true
 	}
 	for _, p := range r.Projects {

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func TestEventSubscribersReplayAndResetWithLongPoll(t *testing.T) {
 	defer cancel()
 	replay := subscribeForTest(log, ctx, cursor)
 	page := log.read(t.Context(), cursor, 0)
-	if got := receiveNotification(t, replay); got.Reset || got.Cursor != page.Cursor || got.Event != page.Events[0] {
+	if got := receiveNotification(t, replay); got.Reset || got.Cursor != page.Cursor || !reflect.DeepEqual(got.Event, page.Events[0]) {
 		t.Fatalf("subscriber = %+v, long poll = %+v", got, page)
 	}
 	fresh := subscribeForTest(log, t.Context(), "")
@@ -112,7 +113,7 @@ func TestSlowEventSubscriberResetsWithoutBlockingOtherReaders(t *testing.T) {
 			t.Fatalf("fast reader event %d = %+v", i, got)
 		}
 	}
-	if got := receiveNotification(t, slow); !got.Reset || got.Event != (api.Event{}) || got.Cursor != log.cursor() {
+	if got := receiveNotification(t, slow); !got.Reset || !reflect.DeepEqual(got.Event, api.Event{}) || got.Cursor != log.cursor() {
 		t.Fatalf("slow reader = %+v, want reset at %s", got, log.cursor())
 	}
 	if err := log.append(api.Event{Kind: api.EventTaskChanged}); err != nil {

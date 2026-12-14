@@ -394,7 +394,7 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 	}
 	select {
 	case notif := <-tailSub:
-		if notif.Reset || notif.Event != tailPage.Events[0] || notif.Cursor != tailPage.Cursor {
+		if notif.Reset || !reflect.DeepEqual(notif.Event, tailPage.Events[0]) || notif.Cursor != tailPage.Cursor {
 			t.Fatalf("post-restart Subscribe = %+v, want event=%+v cursor=%q", notif, tailPage.Events[0], tailPage.Cursor)
 		}
 	case <-time.After(3 * time.Second):

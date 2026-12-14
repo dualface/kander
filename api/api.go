@@ -39,10 +39,14 @@ import (
 // Protocol 10 adds difficulty, risk, and scale to task creation and issue
 // import, and the server writes the assessment lines only for peers at
 // protocol 10 or later.
+// Protocol 11 adds persistent SQLite event storage, canonical <domain>.<verb>
+// event types, additive Event and EventPage fields, event history queries, and
+// event provenance/loop-guard headers (Kander-Event-Source, Kander-Event-Hop).
 const (
-	ProtocolVersion           = 10
+	ProtocolVersion           = 11
 	MinProtocolVersion        = 5
 	AssessmentProtocolVersion = 10
+	EventProtocolVersion      = 11
 )
 
 // Header names. The claim token is a bearer secret for one execution; it is
@@ -57,6 +61,8 @@ const (
 	HeaderPublication    = "Kander-Publication"
 	HeaderClientID       = "Kander-Client-Id"
 	HeaderOperationID    = "Kander-Operation-Id"
+	HeaderEventSource    = "Kander-Event-Source"
+	HeaderEventHop       = "Kander-Event-Hop"
 )
 
 // Stable error codes. Clients map them to localized text; the server message
@@ -99,7 +105,10 @@ const (
 	// the source lock wait expired, the caller went away, or the server is
 	// shutting down. Nothing was published, and the same import can run again.
 	CodeImportCanceled = "import_canceled"
-	CodeInternal       = "internal"
+	// CodeEventHopLimit means a mutating request carried a Kander-Event-Hop
+	// value above MaxEventHop.
+	CodeEventHopLimit = "event_hop_limit"
+	CodeInternal      = "internal"
 )
 
 // Error is the JSON error body of every non-2xx response. BoardCode carries
@@ -522,6 +531,18 @@ type CollabAnswer struct {
 	Note             string `json:"note,omitempty"`
 }
 
+// Event limits and paging defaults shared by the server and event clients.
+const (
+	MaxEventHop              = 16
+	MaxEventDataBytes        = 16 * 1024
+	MaxEventMemberIDs        = 64
+	DefaultEventLimit        = 256
+	DefaultEventHistoryLimit = 100
+	MaxEventLimit            = 1000
+	MaxEventTypeFilters      = 64
+	MaxEventProjectFilters   = 64
+)
+
 // Event kinds.
 const (
 	EventGroupChanged = "group_changed"
@@ -535,33 +556,51 @@ const (
 	// EventStartOrderChanged follows every state change of a start order;
 	// OrderID and State identify it.
 	EventStartOrderChanged = "start_order_changed"
+	// EventProjectChanged follows project registration, rebinding, or import.
+	EventProjectChanged = "project_changed"
+	// EventHostChanged follows host online/offline transitions.
+	EventHostChanged = "host_changed"
 )
 
-// Event is one change notification. Events carry identities, not bodies; a
-// subscriber reads the current resource.
+// Event is one change notification. Events carry identities and bounded
+// metadata, not document bodies; a subscriber reads the current resource when
+// it needs full content.
 type Event struct {
-	GroupID    string    `json:"group_id,omitempty"`
-	Seq        uint64    `json:"seq"`
-	Kind       string    `json:"kind"`
-	TaskID     string    `json:"task_id,omitempty"`
-	State      string    `json:"state,omitempty"`
-	Revision   uint64    `json:"revision,omitzero"`
-	Generation uint64    `json:"generation,omitzero"`
-	RequestID  string    `json:"request_id,omitempty"`
-	OrderID    string    `json:"order_id,omitempty"`
-	At         time.Time `json:"at"`
+	GroupID     string          `json:"group_id,omitempty"`
+	Seq         uint64          `json:"seq"`
+	Kind        string          `json:"kind"`
+	TaskID      string          `json:"task_id,omitempty"`
+	State       string          `json:"state,omitempty"`
+	Revision    uint64          `json:"revision,omitzero"`
+	Generation  uint64          `json:"generation,omitzero"`
+	RequestID   string          `json:"request_id,omitempty"`
+	OrderID     string          `json:"order_id,omitempty"`
+	At          time.Time       `json:"at"`
+	EventID     string          `json:"event_id,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	ProjectID   string          `json:"project_id,omitempty"`
+	ProjectName string          `json:"project_name,omitempty"`
+	SubjectKind string          `json:"subject_kind,omitempty"`
+	SubjectID   string          `json:"subject_id,omitempty"`
+	PrevState   string          `json:"prev_state,omitempty"`
+	Actor       string          `json:"actor,omitempty"`
+	Source      string          `json:"source,omitempty"`
+	Hop         int             `json:"hop,omitzero"`
+	Data        json.RawMessage `json:"data,omitempty"`
 }
 
 // EventPage is GET .../events?cursor=C&wait=S. Reset means the cursor is no
-// longer valid (unknown epoch or pruned); the client re-reads the full task
-// list and continues from its cursor. PolicyEpoch and PolicyRevision are the
-// project policy version when the page was answered (absent while the project
-// has none), read after its events: a client that continues from the cursor of
-// a later board snapshot may skip a policy change event, but never a later
-// page's version.
+// longer valid (unknown epoch, pruned, or project reset); the client re-reads
+// the full task list and continues from its cursor. HasMore reports that
+// additional matching events remain beyond the page limit. PolicyEpoch and
+// PolicyRevision are the project policy version when the page was answered
+// (absent while the project has none or on server-wide event streams), read
+// after its events: a client that continues from the cursor of a later board
+// snapshot may skip a policy change event, but never a later page's version.
 type EventPage struct {
 	Cursor         string  `json:"cursor"`
 	Reset          bool    `json:"reset,omitzero"`
+	HasMore        bool    `json:"has_more,omitzero"`
 	Events         []Event `json:"events"`
 	PolicyEpoch    string  `json:"policy_epoch,omitempty"`
 	PolicyRevision uint64  `json:"policy_revision,omitzero"`
