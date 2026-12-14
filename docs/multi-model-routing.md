@@ -1,6 +1,6 @@
 # Multi-Model Routing for Coding Workflows
 
-**English** | [简体中文](multi-model-routing-cn.md)
+**English** | [简体中文](multi-model-routing-cn.md) | [日本語](multi-model-routing-ja.md) | [한국어](multi-model-routing-ko.md)
 
 Kander routes execution agents by card `DIFFICULTY` across four tiers (`routine`, `standard`, `hard`, `frontier`) and routes reviewers by `SIZE` (`small` / `large`) for `PMQA` and `Security`. This makes it possible to optimize for complementary failure modes instead of choosing one model for the whole workflow.
 

@@ -6,7 +6,7 @@
 
 厳格なルール駆動型マルチ Agent 並行開発。独立レビューと品質ゲートを標準装備し、自動化された納品品質を徹底担保。
 
-[English](README.md) | [简体中文](README-CN.md) | **日本語**
+[English](README.md) | [简体中文](README-CN.md) | **日本語** | [한국어](README-KO.md)
 
 </div>
 
@@ -15,7 +15,7 @@
 > **実際のエンジニアリングから誕生**  
 > 2026 年 8 月から、[QuickTUI](https://quicktui.ai/) の開発に Kander を使っています。実際に起きたコードの競合、並行処理の競合、複雑な不具合への対応を通じて、Agent のスケジューリング、独立レビュー、クラッシュからの復旧を改善してきました。
 >
-> 2026 年 12 月 14 日時点で、1 台の Kander v2 サーバーが **9 プロジェクト、4,377 枚のタスクカード**を管理していました。QuickTUI のボードでは **2,877 枚**が完了しています。[プロジェクト別の数値と集計方法（英語）](docs/production-stats.md#kander-v2-server-snapshot)
+> 2026 年 12 月 14 日時点で、1 台の Kander v2 サーバーが **9 プロジェクト、4,377 枚のタスクカード**を管理していました。QuickTUI のボードでは **2,877 枚**が完了しています。[プロジェクト別の数値と集計方法](docs/production-stats-ja.md)
 >
 > | 完了カードの累計 | 直近 7 日間に完了 | 直近 30 日間に完了 |
 > | --- | --- | --- |
@@ -23,7 +23,7 @@
 >
 > 2026 年 10 月 29 日までの v1 の集計では、5 プロジェクトで完了カード **2,477 枚**と独立レビュー **2,865 回**を分析しました。レビューバッチの **51%** に要対応の指摘がありました。[過去のレビューとモデルの集計](docs/production-stats-ja.md)
 >
-> 詳細レポート：[Kander 本番運用の振り返り](docs/KANDER_PRODUCTION_RETROSPECTIVE.md) ｜ [本番運用詳細レポート（英語深度分析）](docs/KANDER_PRODUCTION_RETROSPECTIVE_FULL_EN.md)
+> 詳細レポート：[Kander 本番運用の振り返り](docs/KANDER_PRODUCTION_RETROSPECTIVE_JA.md) ｜ [本番運用の詳細レポート](docs/KANDER_PRODUCTION_RETROSPECTIVE_FULL_JA.md)
 
 ![Kander ワークフロー](docs/workflow-ja.svg)
 
@@ -116,6 +116,9 @@ kander
 
 ## 5. 応用ドキュメント
 
+- [Kander v2 入門](docs/getting-started-ja.md)
+- [開発者 1 人と 6 つのエージェント](docs/one-developer-six-agents-ja.md)
+- [モデルの振り分け](docs/multi-model-routing-ja.md)
 - [レビュー機構と完了ゲート](docs/review-disposition-ja.md)
 - [カードトランザクションと障害復旧](docs/card-transactions-ja.md)
 - [ターミナルバックエンドとコンテナ定義](docs/terminal-backend-ja.md)

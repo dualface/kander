@@ -1,5 +1,7 @@
 # Kander v2 入门指南：从零跑通一次多 Agent 并行开发
 
+**简体中文** | [日本語](getting-started-ja.md) | [한국어](getting-started-ko.md)
+
 很多人第一次用 AI 写代码，体验都很像：开一个对话框，让模型一口气把整个项目写出来。
 
 写一个小脚本还行。项目稍微大一点，问题就会接连冒出来：
@@ -33,10 +35,10 @@ Kander v2 采用了客户端-服务端架构。本机（或局域网内）运行
 
 开始之前，确认你的电脑上具备下面几样东西：
 
-1. Git 和一个远程仓库（`origin`，必需）
+1. Git 和一个远程仓库（本例使用 `origin`）
     - 配置好基本的 `git config user.name` 和 `git config user.email`。
     - 准备一个空的远程 Git 仓库，比如 GitHub、GitLab 或自建 Git 服务。
-    - **Kander v2 目前不支持纯本地仓库。** 项目注册绑定、任务分支交付与审核证据引用同步，都必须通过 `origin` 远程仓库完成。
+    - 本例通过 `origin` 同步任务提交和审核证据。只在本机开发时，v2 也支持用 `kander init --local --project todo-demo` 绑定本地仓库。
 2. 至少一个编码 Agent CLI
     - Kander 支持 Claude Code、Codex、Grok、Cursor、Pi 等主流 CLI Agent。确保你已经登录，并能在终端里正常跑通至少一个。
     - **强烈建议准备两个不同厂商的 Agent 或模型。** 写代码和审代码尽量不用同一家，这样盲区不重叠。规划阶段用顶级模型，简单的执行卡可以交给更快的模型。
@@ -82,7 +84,7 @@ git remote add origin git@github.com:<your-name>/todo-demo.git
 git push -u origin main
 ```
 
-> **注意：不要跳过 `git remote add origin` 和 `git push`。** Kander v2 目前还不支持纯本地仓库。`kander init` 需要绑定仓库的 `origin`。每张任务卡也会基于已推送的基线提交，拉出独立的 Git Worktree 与任务分支，并通过 `origin` 同步交付提交和审核证据引用。
+> 本例采用远程仓库模式，请先执行 `git remote add origin` 和 `git push`。任务卡会基于已推送的提交创建独立的 Git Worktree 和任务分支。
 
 ~
 
@@ -124,7 +126,7 @@ kander doctor
 
 ### 3. 在项目中初始化 Kander
 
-回到刚才创建的 `todo-demo` 目录，先启动一个 tmux 会话：
+回到刚才创建的 `todo-demo` 目录，启动一个 tmux 会话。如果已经在项目目录里，跳过第一行。
 
 ```bash
 cd todo-demo

@@ -6,7 +6,7 @@
 
 Strict rule-driven multi-agent parallel development with built-in independent review and delivery gates to ensure automated delivery quality.
 
-**English** | [简体中文](README-CN.md) | [日本語](README-JA.md)
+**English** | [简体中文](README-CN.md) | [日本語](README-JA.md) | [한국어](README-KO.md)
 
 </div>
 

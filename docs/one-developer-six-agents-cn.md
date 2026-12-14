@@ -1,5 +1,7 @@
 # 1 人 + 6 个 Agent, 90 天, 2,477 个任务
 
+**简体中文** | [日本語](one-developer-six-agents-ja.md) | [한국어](one-developer-six-agents-ko.md)
+
 作者: [dualface](https://github.com/dualface) · 2026-10-07 · 2026-12-14 补充 v2 看板数据
 
 2026 年 8 月 1 日到 10 月 29 日, 我一个人带着 6 个编码 Agent, 在 5 个项目里完成了 2,477 张任务卡.

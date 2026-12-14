@@ -2,7 +2,7 @@
 
 作者: [dualface](https://github.com/dualface)
 
-[English](how-to-advance-tasks-efficiently-en.md) | [日本語](how-to-advance-tasks-efficiently-ja.md)
+[English](how-to-advance-tasks-efficiently-en.md) | **简体中文** | [日本語](how-to-advance-tasks-efficiently-ja.md) | [한국어](how-to-advance-tasks-efficiently-ko.md)
 
 ## kander 是什么?
 

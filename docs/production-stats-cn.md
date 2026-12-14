@@ -1,6 +1,6 @@
 # Kander 实战数据
 
-[English](production-stats.md) | [日本語](production-stats-ja.md)
+[English](production-stats.md) | **简体中文** | [日本語](production-stats-ja.md) | [한국어](production-stats-ko.md)
 
 ## Kander v2 服务端快照
 

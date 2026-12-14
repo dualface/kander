@@ -1,6 +1,6 @@
 # Kander 実運用データ
 
-[English](production-stats.md) | [简体中文](production-stats-cn.md)
+[English](production-stats.md) | [简体中文](production-stats-cn.md) | **日本語** | [한국어](production-stats-ko.md)
 
 ## Kander v2 サーバーの集計
 
@@ -164,4 +164,4 @@ Kander を使う 5 つのプロジェクトの `kanban/done/` を読み取り専
 - **カード数はスループットであり, 価値や難易度ではない.** プロジェクトごとにタスクの大きさが異なるため, 横比較には向かない.
 - **モデル表はランキングではない.** 行ごとにカードの大きさ, プロジェクト, 役割, 期間が異なり, 90 日の間にモデルの割り当ても変わった.
 
-QuickTUI のレビュー、統合、障害復旧の事例は [Kander 本番運用の振り返り](KANDER_PRODUCTION_RETROSPECTIVE.md) を参照してください。
+QuickTUI のレビュー、統合、障害復旧の事例は [Kander 本番運用の振り返り](KANDER_PRODUCTION_RETROSPECTIVE_JA.md) を参照してください。

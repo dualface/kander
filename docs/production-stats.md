@@ -1,6 +1,6 @@
 # Kander Production Stats
 
-[简体中文](production-stats-cn.md) | [日本語](production-stats-ja.md)
+**English** | [简体中文](production-stats-cn.md) | [日本語](production-stats-ja.md) | [한국어](production-stats-ko.md)
 
 ## Kander v2 Server Snapshot
 

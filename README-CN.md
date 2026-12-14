@@ -6,7 +6,7 @@
 
 强规则驱动的多 Agent 并行开发，内置独立审查与交付门禁，充分保障自动化交付质量。
 
-[English](README.md) | **简体中文** | [日本語](README-JA.md)
+[English](README.md) | **简体中文** | [日本語](README-JA.md) | [한국어](README-KO.md)
 
 </div>
 
@@ -16,7 +16,7 @@
 >
 > 自 2026 年 8 月起，[QuickTUI](https://quicktui.ai/) 就在生产开发中使用 Kander。实际遇到的代码冲突、并发竞争和复杂缺陷推动了 Agent 调度、独立审查和崩溃恢复机制的改进。
 >
-> 截至 2026 年 12 月 14 日，一台 Kander v2 服务端托管了 **9 个项目、4,377 张任务卡**。其中 QuickTUI 看板累计完成 **2,877 张**。[各项目数据与统计口径（英文）](docs/production-stats.md#kander-v2-server-snapshot)
+> 截至 2026 年 12 月 14 日，一台 Kander v2 服务端托管了 **9 个项目、4,377 张任务卡**。其中 QuickTUI 看板累计完成 **2,877 张**。[各项目数据与统计口径](docs/production-stats-cn.md)
 >
 > | 累计完成 | 近 7 天完成 | 近 30 天完成 |
 > | --- | --- | --- |

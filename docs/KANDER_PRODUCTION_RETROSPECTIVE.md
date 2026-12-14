@@ -1,6 +1,6 @@
 # Kander in Production
 
-**English** | [简体中文](KANDER_PRODUCTION_RETROSPECTIVE_CN.md)
+**English** | [简体中文](KANDER_PRODUCTION_RETROSPECTIVE_CN.md) | [日本語](KANDER_PRODUCTION_RETROSPECTIVE_JA.md) | [한국어](KANDER_PRODUCTION_RETROSPECTIVE_KO.md)
 
 Kander is not a multi-agent demo. It is a workflow system that has been shaped by real software development.
 

@@ -1,5 +1,7 @@
 # Kander × QuickTUI: A Production Retrospective on Nearly 1,000 Real-World AI Coding Tasks
 
+**English** | [日本語](KANDER_PRODUCTION_RETROSPECTIVE_FULL_JA.md) | [한국어](KANDER_PRODUCTION_RETROSPECTIVE_FULL_KO.md)
+
 **Analysis date:** 2026-09-18  
 **Note:** This report is a snapshot as of 2026-09-18. "Nearly 1,000 tasks" below is the user's estimate at that time; the QuickTUI kanban holds 881 cards dated 2026-08-01 to 2026-09-18 (`done/` and `archived/`, counted 2026-10-07). Corrected 2026-10-07: "QT" in task names is the prefix of QuickTUI's own design system (for example `QTSelectSheet`), not the Qt framework; QuickTUI has no Qt/QML code, so the earlier Qt/QML mentions were removed. Updated 2026-10-29: [Appendix D](#appendix-d-model-level-execution-and-review-statistics-2026-10-29) adds model-level execution and review statistics from five projects through 2026-10-29; the rest of the report is unchanged.
 

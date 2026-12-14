@@ -1,6 +1,6 @@
 # 编码工作流的多模型路由
 
-[English](multi-model-routing.md) | **简体中文**
+[English](multi-model-routing.md) | **简体中文** | [日本語](multi-model-routing-ja.md) | [한국어](multi-model-routing-ko.md)
 
 Kander 按卡片的 `DIFFICULTY` 将执行 Agent 分为四档（`routine`、`standard`、`hard`、`frontier`），并按 `SIZE`（`small` / `large`）给 `PMQA` 和 `Security` 配不同的审核员. 这样不必为整个工作流只选一个模型, 而是让几个模型的失误类型互相补位.
 

@@ -1,6 +1,6 @@
 # Kander 生产实践回顾
 
-[English](KANDER_PRODUCTION_RETROSPECTIVE.md) | **简体中文**
+[English](KANDER_PRODUCTION_RETROSPECTIVE.md) | **简体中文** | [日本語](KANDER_PRODUCTION_RETROSPECTIVE_JA.md) | [한국어](KANDER_PRODUCTION_RETROSPECTIVE_KO.md)
 
 Kander 不是一个多 Agent 演示项目, 而是一套在真实软件开发中打磨出来的工作流系统.
 
