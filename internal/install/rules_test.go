@@ -3,14 +3,18 @@ package install
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/rules"
 )
 
 // The golden transcripts pin what kander init writes into the project rules files, what doctor
@@ -116,9 +120,7 @@ func goldenEnvironment(t *testing.T, c goldenCombo) (ProjectRules, string, strin
 	t.Helper()
 	home := setupInstallHome(t)
 	real, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	if real != home {
 		home = real
 		t.Setenv("HOME", home)
@@ -127,9 +129,7 @@ func goldenEnvironment(t *testing.T, c goldenCombo) (ProjectRules, string, strin
 	paths := config.InstallPaths{RulesDir: filepath.Join(home, ".agents", "kander"), ConfigPath: filepath.Join(home, ".config", "kander", "config.json")}
 	writeIntegrateFile(t, RulesEntry(paths), "# Kander entry\n")
 	root := filepath.Join(home, "project")
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(root, 0o755))
 	project := ProjectRules{Root: root, Paths: paths}
 	target := ProjectRulesTarget(c.agent, root)
 	if !c.project {
@@ -138,9 +138,7 @@ func goldenEnvironment(t *testing.T, c goldenCombo) (ProjectRules, string, strin
 			t.Fatal(err)
 		}
 	}
-	if target == "" {
-		t.Fatalf("no target for %s", c.name)
-	}
+	testassert.NotEq(t, target, "", "no target for %s", c.name)
 	return project, target, home
 }
 
@@ -421,18 +419,12 @@ func TestRulesProvidersGoldenIgnoresHostHomebrew(t *testing.T) {
 	}
 	prefix := t.TempDir()
 	cellarDir := filepath.Join(prefix, "Cellar", BrewFormulaBeta, "2.0.0-beta.4", "bin")
-	if err := os.MkdirAll(cellarDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(cellarDir, 0o755))
 	writeFakeKander(t, cellarDir)
 	brewBin := filepath.Join(prefix, "bin")
-	if err := os.MkdirAll(brewBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(brewBin, 0o755))
 	link := filepath.Join(brewBin, binaryName())
-	if err := os.Symlink(filepath.Join("..", "Cellar", BrewFormulaBeta, "2.0.0-beta.4", "bin", binaryName()), link); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Symlink(filepath.Join("..", "Cellar", BrewFormulaBeta, "2.0.0-beta.4", "bin", binaryName()), link))
 	// The host environment exists before the fixture runs, as it does on a developer machine: the
 	// Homebrew kander is on PATH, named by HOMEBREW_PREFIX, and under a built-in prefix.
 	oldBuiltin := builtinBrewPrefixes
@@ -444,9 +436,7 @@ func TestRulesProvidersGoldenIgnoresHostHomebrew(t *testing.T) {
 	}
 	t.Setenv("PATH", brewBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOMEBREW_PREFIX", prefix)
-	if found := brewEntry(); found != link {
-		t.Fatalf("the fake prefix is not a Homebrew kander to the real lookup: got %q, want %q", found, link)
-	}
+	testassert.Eq(t, brewEntry(), link, "the fake prefix is not a Homebrew kander to the real lookup")
 
 	var global goldenCombo
 	for _, c := range goldenCombos {
@@ -461,24 +451,18 @@ func TestRulesProvidersGoldenIgnoresHostHomebrew(t *testing.T) {
 	goldenApplyUninstall(g, project.Paths, target)
 	got := g.String()
 	for _, leak := range []string{filepath.ToSlash(prefix), config.Text("install.uninstall_binary_brew", BrewFormulaBeta)} {
-		if strings.Contains(got, leak) {
-			t.Fatalf("apply uninstall transcript leaks the host Homebrew kander %q:\n%s", leak, got)
-		}
+		testassert.NotContains(t, got, leak, "apply uninstall transcript leaks the host Homebrew kander %q:\n%s", leak, got)
 	}
 }
 
 func compareGolden(t *testing.T, name, got string) {
 	t.Helper()
 	if os.Getenv("KANDER_UPDATE_GOLDEN") != "" {
-		if err := os.WriteFile(name, []byte(got), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(name, []byte(got), 0o644))
 		return
 	}
 	want, err := os.ReadFile(name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	wantText := strings.ReplaceAll(string(want), "\r\n", "\n")
 	if got == wantText {
 		return
@@ -492,8 +476,328 @@ func compareGolden(t *testing.T, name, got string) {
 		if i < len(wantLines) {
 			b = wantLines[i]
 		}
-		if a != b {
-			t.Fatalf("%s differs at line %d:\n got: %s\nwant: %s", name, i+1, a, b)
+		testassert.Eq(t, a, b, "%s differs at line %d:\n got: %s\nwant: %s", name, i+1, a, b)
+	}
+}
+
+func TestReferenceStylesMatchTheConfigNames(t *testing.T) {
+	var names []string
+	for _, style := range referenceStyles {
+		names = append(names, style.Name())
+	}
+	want := slices.Clone(config.RulesIntegrations())
+	slices.Sort(names)
+	slices.Sort(want)
+	testassert.True(t, slices.Equal(names, want), "styles %v, config accepts %v", names, want)
+	testassert.Eq(t, len(slices.Compact(slices.Clone(names))), len(names), "duplicate style names: %v", names)
+}
+
+func TestEveryEmbeddedAgentGetsItsDeclaredStyle(t *testing.T) {
+	for _, agent := range config.ExecutionAgents {
+		spec, _ := config.RulesSpec(agent)
+		if got := referenceStyleFor(agent).Name(); got != spec.Integration {
+			t.Errorf("%s: style %q, definition declares %q", agent, got, spec.Integration)
 		}
 	}
+}
+
+func TestProvidersOfTheBuiltInCombinations(t *testing.T) {
+	for _, tt := range []struct {
+		agent, target, style, format string
+	}{
+		{"claude", "CLAUDE.md", "claude-import", "markdown"},
+		{"cursor", "kander.mdc", "markdown-reference", "mdc-rule"},
+		{"cursor", "AGENTS.md", "markdown-reference", "markdown"},
+		{"codex", "AGENTS.md", "markdown-reference", "markdown"},
+	} {
+		testassert.CheckEq(t, referenceStyleFor(tt.agent).Name(), tt.style, "%s style", tt.agent)
+		testassert.CheckEq(t, fileFormatFor(filepath.Join("dir", tt.target)).Name(), tt.format, "%s format", tt.target)
+	}
+	testassert.CheckEq(t, referenceStyleFor("no-such-agent").Name(), "markdown-reference", "unknown agent style")
+}
+
+func TestFileFormatIsSelectedByExtensionOnly(t *testing.T) {
+	for target, want := range map[string]string{
+		"kander.mdc":      "mdc-rule",
+		"KANDER.MDC":      "mdc-rule",
+		"AGENTS.md":       "markdown",
+		"rules.mdc.bak":   "markdown",
+		"mdc":             "markdown",
+		"AGENTS.override": "markdown",
+	} {
+		testassert.CheckEq(t, fileFormatFor(target).Name(), want, "fileFormatFor(%q)", target)
+	}
+}
+
+func TestReferenceStyleBehaviors(t *testing.T) {
+	claude, markdown := referenceStyleFor("claude"), referenceStyleFor("codex")
+	if claude.Block("~/e/KANDER-AGENTS.md") != "@~/e/KANDER-AGENTS.md\n" {
+		t.Errorf("claude block=%q", claude.Block("~/e/KANDER-AGENTS.md"))
+	}
+	testassert.CheckFalse(t, !claude.ProjectWriteFirst() || markdown.ProjectWriteFirst(), "only claude-import writes first in project scope")
+	testassert.CheckFalse(t, !claude.ProjectSymlinkMayDiffer() || markdown.ProjectSymlinkMayDiffer(), "only claude-import may read a project symlink that does not point at the entry")
+	for _, tt := range []struct {
+		line   string
+		claude bool
+		bare   bool
+	}{
+		{"@~/.agents/kander/KANDER-AGENTS.md", true, false},
+		{"~/.agents/kander/KANDER-AGENTS.md", false, true},
+		{"`~/.agents/kander/KANDER-AGENTS.md`", false, true},
+		{"@KANDER-AGENTS.md", false, false},
+		{"read ~/.agents/kander/KANDER-AGENTS.md", false, false},
+	} {
+		if _, ok := claude.LoadCommand(tt.line); ok != tt.claude {
+			t.Errorf("claude LoadCommand(%q)=%t", tt.line, ok)
+		}
+		if _, ok := markdown.LoadCommand(tt.line); ok != tt.bare {
+			t.Errorf("markdown LoadCommand(%q)=%t", tt.line, ok)
+		}
+		_, any := loadCommandToken(tt.line)
+		testassert.CheckEq(t, any, (tt.claude || tt.bare), "loadCommandToken(%q)=%t", tt.line, any)
+	}
+}
+
+func TestFileFormatBehaviors(t *testing.T) {
+	plain, mdc := fileFormatFor("AGENTS.md"), fileFormatFor("kander.mdc")
+	if state, _ := plain.Inspect("---\nglobs: x\n---\n"); state != formatReady || plain.Prefix() != "" || plain.SymlinkRefusal() != "" || plain.OnlyKander("x") {
+		t.Error("markdown accepts any text, adds nothing, allows symlinks and owns no content")
+	}
+	for _, tt := range []struct {
+		text  string
+		state formatState
+		key   string
+	}{
+		{"# rules\n", formatMissingPrefix, "menu.mdc_rule_missing_frontmatter"},
+		{"---\nalwaysApply: true\n---\n", formatReady, ""},
+		{"---\nglobs: x\n---\n", formatForeign, "menu.mdc_rule_not_always_applied"},
+	} {
+		if state, key := mdc.Inspect(tt.text); state != tt.state || key != tt.key {
+			t.Errorf("Inspect(%q)=%v,%q", tt.text, state, key)
+		}
+	}
+	testassert.CheckFalse(t, mdc.Prefix() != alwaysApplyFrontmatter || mdc.SymlinkRefusal() == "", "mdc adds alwaysApply frontmatter and refuses symlinks")
+	testassert.CheckFalse(t, !mdc.OnlyKander("---\nalwaysApply: true\n---") || mdc.OnlyKander("---\nalwaysApply: true\n---\n\nKeep me."), "mdc owns only the frontmatter Kander wrote")
+}
+
+// subdirRuleNames returns the embedded files below templates/ and snippets/.
+func subdirRuleNames() []string {
+	var names []string
+	for _, name := range rules.Names() {
+		if strings.Contains(name, "/") {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func readStateFiles(t *testing.T, rulesDir string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(rulesDir, stateFileName))
+	testassert.NoErr(t, err)
+	var state rulesState
+	testassert.NoErr(t, json.Unmarshal(data, &state))
+	return state.Files
+}
+
+func TestPerformInstallsTemplatesAndSnippets(t *testing.T) {
+	home := setupInstallHome(t)
+	testassert.NoErr(t, testassert.ErrOf(performForTest(Request{CopyBinary: true, Source: stubBinary(t)})))
+	rulesDir := filepath.Join(home, ".agents", "kander")
+	files := readStateFiles(t, rulesDir)
+	for _, name := range []string{"templates/README.md", "snippets/README.md"} {
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(rulesDir, filepath.FromSlash(name)))), "%s not installed", name)
+		want, err := rules.Hash(name)
+		testassert.NoErr(t, err)
+		if files[name] != want {
+			t.Fatalf("state key %s = %q, want %q", name, files[name], want)
+		}
+	}
+}
+
+// An installation made by a release that shipped only top-level rule files has no templates/
+// or snippets/ directory. Doctor reports those files missing and repair installs them; the old
+// files keep their classification.
+func TestInspectRulesReportsSubdirFilesMissingOnOldInstall(t *testing.T) {
+	paths := config.InstallPaths{RulesDir: t.TempDir()}
+	state := rulesState{Files: map[string]string{}}
+	for _, name := range rules.Names() {
+		if strings.Contains(name, "/") {
+			continue
+		}
+		data, err := rules.File(name)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, os.WriteFile(filepath.Join(paths.RulesDir, name), data, 0o600))
+		state.Files[name] = fileHash(data)
+	}
+	testassert.NoErr(t, saveRulesState(paths, state))
+	report, err := InspectRules(paths)
+	testassert.NoErr(t, err)
+	if strings.Join(report.Missing, ",") != strings.Join(subdirRuleNames(), ",") {
+		t.Fatalf("missing=%v want %v", report.Missing, subdirRuleNames())
+	}
+	testassert.False(t, len(report.Outdated) != 0 || len(report.Modified) != 0, "old files reclassified: %+v", report)
+	repair, err := RepairRules(paths)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, strings.Join(repair.Rewritten, ","), strings.Join(subdirRuleNames(), ","), "rewritten=%v", repair.Rewritten)
+	after, err := InspectRules(paths)
+	testassert.False(t, err != nil || len(after.Missing)+len(after.Outdated)+len(after.Modified) != 0, "after repair: %+v err=%v", after, err)
+	files := readStateFiles(t, paths.RulesDir)
+	for _, name := range subdirRuleNames() {
+		if want, _ := rules.Hash(name); files[name] != want {
+			t.Fatalf("state not stamped for %s", name)
+		}
+	}
+}
+
+func TestReplaceModifiedTemplateBacksUpAndConverges(t *testing.T) {
+	setupInstallHome(t)
+	testassert.NoErr(t, testassert.ErrOf(performForTest(Request{CopyBinary: true, Source: stubBinary(t)})))
+	paths, err := config.GlobalInstallPaths()
+	testassert.NoErr(t, err)
+	edited := filepath.Join(paths.RulesDir, "templates", "README.md")
+	testassert.NoErr(t, os.WriteFile(edited, []byte("local template\n"), 0o644))
+	report, err := InspectRules(paths)
+	testassert.NoErr(t, err)
+	testassert.False(t, len(report.Modified) != 1 || report.Modified[0] != "templates/README.md", "modified=%v", report.Modified)
+	// Repair never touches a locally modified file.
+	if repair, err := RepairRules(paths); err != nil || len(repair.Rewritten) != 0 {
+		t.Fatalf("repair touched the modified template: %+v err=%v", repair, err)
+	}
+	result, err := ReplaceModifiedRules(paths, report.Modified)
+	testassert.False(t, err != nil || len(result.Failed) != 0 || len(result.Replaced) != 1, "result=%+v err=%v", result, err)
+	backup, err := os.ReadFile(result.Replaced[0].Backup)
+	testassert.False(t, err != nil || string(backup) != "local template\n", "backup=%q err=%v", backup, err)
+	if filepath.Dir(result.Replaced[0].Backup) != filepath.Dir(edited) {
+		t.Fatalf("backup must sit next to the file: %s", result.Replaced[0].Backup)
+	}
+	got, err := os.ReadFile(edited)
+	want, _ := rules.File("templates/README.md")
+	testassert.False(t, err != nil || string(got) != string(want), "template not restored: %v", err)
+	after, err := InspectRules(paths)
+	testassert.False(t, err != nil || len(after.Modified) != 0, "after replace: %+v err=%v", after, err)
+}
+
+// installRules writes the embedded rule set into the temp-home rules directory and returns
+// the resolved install paths.
+func installRules(t *testing.T) (string, config.InstallPaths) {
+	t.Helper()
+	home := setupInstallHome(t)
+	testassert.NoErr(t, testassert.ErrOf(performForTest(Request{CopyBinary: true, Source: stubBinary(t)})))
+	paths, err := config.GlobalInstallPaths()
+	testassert.NoErr(t, err)
+	return home, paths
+}
+
+func modifiedRule(t *testing.T, paths config.InstallPaths, name, content string) string {
+	t.Helper()
+	path := filepath.Join(paths.RulesDir, name)
+	testassert.NoErr(t, os.WriteFile(path, []byte(content), 0o644))
+	report, err := InspectRules(paths)
+	testassert.NoErr(t, err)
+	found := false
+	for _, item := range report.Modified {
+		if item == name {
+			found = true
+		}
+	}
+	testassert.True(t, found, "%s not reported modified: %+v", name, report)
+	return path
+}
+
+func TestReplaceModifiedRulesBacksUpAndConverges(t *testing.T) {
+	_, paths := installRules(t)
+	edited := modifiedRule(t, paths, "KANDER-CODE-RULES.md", "edited locally\n")
+
+	result, err := ReplaceModifiedRules(paths, []string{"KANDER-CODE-RULES.md"})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(result.Failed), 0, "failed=%+v", result.Failed)
+	testassert.False(t, len(result.Replaced) != 1 || result.Replaced[0].Name != "KANDER-CODE-RULES.md", "replaced=%+v", result.Replaced)
+	backup := result.Replaced[0].Backup
+	testassert.True(t, strings.HasPrefix(filepath.Base(backup), "KANDER-CODE-RULES.md.backup-"), "unexpected backup name %q", backup)
+	data, err := os.ReadFile(backup)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(data), "edited locally\n", "backup content %q does not match the pre-replacement file", data)
+	want, err := rules.File("KANDER-CODE-RULES.md")
+	testassert.NoErr(t, err)
+	got, err := os.ReadFile(edited)
+	testassert.NoErr(t, err)
+	testassert.True(t, bytes.Equal(got, want), "modified file was not replaced with the embedded copy")
+	report, err := InspectRules(paths)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(report.Missing)+len(report.Outdated)+len(report.Modified), 0, "rules not converged after replace: %+v", report)
+}
+
+func TestReplaceModifiedRulesBacksUpWithoutOverwriting(t *testing.T) {
+	_, paths := installRules(t)
+	modifiedRule(t, paths, "KANDER-CODE-RULES.md", "first edit\n")
+	first, err := ReplaceModifiedRules(paths, []string{"KANDER-CODE-RULES.md"})
+	testassert.NoErr(t, err)
+	modifiedRule(t, paths, "KANDER-CODE-RULES.md", "second edit\n")
+	second, err := ReplaceModifiedRules(paths, []string{"KANDER-CODE-RULES.md"})
+	testassert.NoErr(t, err)
+	testassert.False(t, len(first.Replaced) != 1 || len(second.Replaced) != 1, "replaced=%+v %+v", first.Replaced, second.Replaced)
+	older, newer := first.Replaced[0].Backup, second.Replaced[0].Backup
+	testassert.NotEq(t, older, newer, "second backup reused %q", older)
+	data, err := os.ReadFile(older)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(data), "first edit\n", "earlier backup was overwritten: %q", data)
+	data, err = os.ReadFile(newer)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(data), "second edit\n", "new backup content %q", data)
+}
+
+func TestReplaceModifiedRulesKeepsFailingFileUnconverged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink requires privileges on Windows")
+	}
+	_, paths := installRules(t)
+	modifiedRule(t, paths, "KANDER-CODE-RULES.md", "edited locally\n")
+	// A global-mode symlinked rule file stays user-managed: the inspection classifies it
+	// modified, and the replace reports a per-file failure without touching it.
+	linkTarget := filepath.Join(t.TempDir(), "managed-rules.md")
+	testassert.NoErr(t, os.WriteFile(linkTarget, []byte("user managed\n"), 0o644))
+	link := filepath.Join(paths.RulesDir, "KANDER-BASE-RULES.md")
+	testassert.NoErr(t, os.Remove(link))
+	if err := os.Symlink(linkTarget, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	report, err := InspectRules(paths)
+	testassert.NoErr(t, err)
+	foundLink := false
+	for _, name := range report.Modified {
+		if name == "KANDER-BASE-RULES.md" {
+			foundLink = true
+		}
+	}
+	testassert.True(t, foundLink, "linked file not reported modified: %+v", report)
+
+	result, err := ReplaceModifiedRules(paths, []string{"KANDER-CODE-RULES.md", "KANDER-BASE-RULES.md"})
+	testassert.NoErr(t, err)
+	testassert.False(t, len(result.Replaced) != 1 || result.Replaced[0].Name != "KANDER-CODE-RULES.md", "replaced=%+v", result.Replaced)
+	testassert.False(t, len(result.Failed) != 1 || result.Failed[0].Name != "KANDER-BASE-RULES.md", "failed=%+v", result.Failed)
+	testassert.Err(t, result.Failed[0].Err, "failure carries no reason")
+	data, err := os.ReadFile(link)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, string(data), "user managed\n", "link target changed: %q", data)
+	report, err = InspectRules(paths)
+	testassert.NoErr(t, err)
+	stillModified := false
+	for _, name := range report.Modified {
+		if name == "KANDER-BASE-RULES.md" {
+			stillModified = true
+		}
+		testassert.NotEq(t, name, "KANDER-CODE-RULES.md", "replaced file still modified: %+v", report)
+	}
+	testassert.True(t, stillModified, "failed file wrongly converged: %+v", report)
+}
+
+func TestReplaceModifiedRulesReportsMissingFile(t *testing.T) {
+	_, paths := installRules(t)
+	modifiedRule(t, paths, "KANDER-CODE-RULES.md", "edited locally\n")
+	testassert.NoErr(t, os.Remove(filepath.Join(paths.RulesDir, "KANDER-CODE-RULES.md")))
+	result, err := ReplaceModifiedRules(paths, []string{"KANDER-CODE-RULES.md"})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, len(result.Replaced), 0, "replaced=%+v", result.Replaced)
+	testassert.False(t, len(result.Failed) != 1 || result.Failed[0].Name != "KANDER-CODE-RULES.md", "failed=%+v", result.Failed)
 }

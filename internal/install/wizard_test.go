@@ -3,9 +3,13 @@ package install
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/i18n/langtest"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/mattn/go-runewidth"
 )
 
 // recordingWizardUI answers the wizard from fixed values and records each page it was shown, with
@@ -79,15 +83,9 @@ func TestRunWizardShowsTheNoticeInTheChosenLanguage(t *testing.T) {
 		in := upgradeBothInput()
 		ui := &recordingWizardUI{language: tc.chosen}
 		choice, err := RunWizard(ui, in)
-		if err != nil {
-			t.Fatalf("start %s, chosen %s: %v", tc.start, tc.chosen, err)
-		}
-		if choice.Language != tc.chosen {
-			t.Fatalf("chosen %s: choice language %q", tc.chosen, choice.Language)
-		}
-		if len(ui.pages) < 2 || ui.pages[0].kind != "select" || ui.pages[1].kind != "note" {
-			t.Fatalf("chosen %s: want the language page, then the notice; got %+v", tc.chosen, ui.pages)
-		}
+		testassert.NoErr(t, err, "start %s, chosen %s", tc.start, tc.chosen)
+		testassert.Eq(t, choice.Language, tc.chosen, "chosen %s: choice language %q", tc.chosen, choice.Language)
+		testassert.False(t, len(ui.pages) < 2 || ui.pages[0].kind != "select" || ui.pages[1].kind != "note", "chosen %s: want the language page, then the notice; got %+v", tc.chosen, ui.pages)
 		useLanguage(t, tc.chosen)
 		if want := config.Text("setup.wizard_title", in.Version); ui.pages[1].title != want {
 			t.Fatalf("chosen %s: notice title %q, want %q", tc.chosen, ui.pages[1].title, want)
@@ -120,9 +118,7 @@ func TestRunWizardCancelBeforeTheNotice(t *testing.T) {
 	if _, err := RunWizard(ui, in); !errors.Is(err, ErrWizardCancelled) {
 		t.Fatalf("cancelled notice: err %v", err)
 	}
-	if len(ui.pages) != 2 || ui.pages[1].kind != "note" {
-		t.Fatalf("cancelled notice: pages %+v", ui.pages)
-	}
+	testassert.False(t, len(ui.pages) != 2 || ui.pages[1].kind != "note", "cancelled notice: pages %+v", ui.pages)
 }
 
 // An upgrade of an earlier install names the title, the confirmation page, its confirm option,
@@ -141,9 +137,7 @@ func TestRunWizardSpeaksOfAnUpgrade(t *testing.T) {
 		in := upgradeBothInput()
 		in.Upgrade = upgrade
 		ui := &recordingWizardUI{language: "en"}
-		if _, err := RunWizard(ui, in); err != nil {
-			t.Fatalf("upgrade %v: %v", upgrade, err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(RunWizard(ui, in)), "upgrade %v", upgrade)
 		if want := config.Text(key("setup.wizard_title", "setup.wizard_title_upgrade"), in.Version); ui.pages[1].title != want {
 			t.Fatalf("upgrade %v: title %q, want %q", upgrade, ui.pages[1].title, want)
 		}
@@ -166,6 +160,40 @@ func TestRunWizardSpeaksOfAnUpgrade(t *testing.T) {
 		page := ui.pages[len(ui.pages)-1]
 		if want := config.Text(key("setup.wizard_cancel_install", "setup.wizard_cancel_upgrade")); page.title != failed || len(page.labels) != 2 || page.labels[1] != want {
 			t.Fatalf("upgrade %v: failed test page %+v, want cancel option %q", upgrade, page, want)
+		}
+	}
+}
+
+// Every continuation line of the confirmation summary starts at the value column of the line it
+// continues, in every interface language, and the every-interface warning shows only for a
+// listen address that other hosts can reach.
+func TestConfirmSummaryAlignsContinuationLines(t *testing.T) {
+	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
+	config.ApplyLanguageArgument(nil)
+	in := WizardInput{Manager: "systemd", Upgrades: []ProcessUpgrade{
+		{Name: "server", Version: "2.0.0-beta.4", PID: 400923},
+		{Name: "worker", Version: "2.0.0-beta.4", PID: 398255},
+	}}
+	for _, lang := range []string{"en", "zh-CN", "ja"} {
+		config.ApplyLanguageArgument([]string{"kander", "--lang", lang})
+		for _, listen := range []string{"127.0.0.1:7878", "[::]:7878"} {
+			summary := confirmSummary(in, WizardChoice{Language: lang, Local: true, Listen: listen})
+			valueColumn := -1
+			continued := 0
+			for _, line := range strings.Split(summary, "\n") {
+				trimmed := strings.TrimLeft(line, " ")
+				indent := len(line) - len(trimmed)
+				if indent == 0 {
+					label := strings.SplitN(line, "  ", 2)[0]
+					valueColumn = runewidth.StringWidth(PadLabel(label, summaryLabelWidth))
+					continue
+				}
+				continued++
+				testassert.Eq(t, indent, valueColumn, "%s %s: continuation at column %d, value column %d:\n%s", lang, listen, indent, valueColumn, summary)
+			}
+			testassert.NotEq(t, continued, 0, "%s: no continuation line:\n%s", lang, summary)
+			warned := strings.Contains(summary, config.Text("setup.wizard_listen_lan_warning"))
+			testassert.Eq(t, warned, ListensOnEveryInterface(listen), "%s %s: warning shown=%v:\n%s", lang, listen, warned, summary)
 		}
 	}
 }
