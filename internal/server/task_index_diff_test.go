@@ -18,7 +18,10 @@ import (
 // scanList is the file-scan implementation used before SQLite. It is kept
 // independent of the index projection as the differential test's oracle.
 func (p *project) scanList(ctx context.Context) (api.TaskList, error) {
-	cursor := p.events.cursor()
+	cursor, _, err := p.server.events.headCursor(ctx)
+	if err != nil {
+		return api.TaskList{}, err
+	}
 	view, err := board.BoardPayloadContext(ctx, p.board)
 	if err != nil {
 		return api.TaskList{}, err
@@ -65,7 +68,11 @@ func (p *project) checkIndex(ctx context.Context) error {
 		return err
 	}
 	// Render both from the same clock reading to avoid lease boundary flakes.
-	got := makeTaskList(rows, warnings, p.events.cursor(), want.ObservedAt)
+	cursor, _, err := p.server.events.headCursor(ctx)
+	if err != nil {
+		return err
+	}
+	got := makeTaskList(rows, warnings, cursor, want.ObservedAt)
 	got.ObservedAt, want.ObservedAt = time.Time{}, time.Time{}
 	if !reflect.DeepEqual(got, want) {
 		gotJSON, _ := json.Marshal(got)

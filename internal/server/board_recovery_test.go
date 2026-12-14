@@ -208,7 +208,15 @@ func TestBoardPublicationRecoversInProcess(t *testing.T) {
 			if _, err := p.PutDocument(t.Context(), "", id, next, &holder); err != nil {
 				t.Fatalf("new write after recovery: %v", err)
 			}
-			recoveryEvents(t, p, cursor, true)
+			page, err := p.Events(t.Context(), cursor, 0)
+			if err != nil || page.Reset || len(page.Events) != 2 {
+				t.Fatalf("events after recovery on cursor %q: %+v %v; want reset=false and 2 document_updated events", cursor, page, err)
+			}
+			for i, ev := range page.Events {
+				if ev.Type != api.EventTypeTaskDocumentUpdated || ev.TaskID != id || ev.Revision != task.Revision+uint64(i+1) {
+					t.Fatalf("recovered event[%d] = %+v, want task.document_updated rev %d", i, ev, task.Revision+uint64(i+1))
+				}
+			}
 		})
 	}
 }

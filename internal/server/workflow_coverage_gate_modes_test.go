@@ -12,12 +12,12 @@ var workflowSites = []workflowSite{
 	{"project.go", `move`, 14, 0, map[string][]string{
 		"move/transition": {
 			`req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "")`,
+			`!replayed`,
 			`call board.MoveWithOptions`,
 		},
 		"move/release": {
 			`claimedState(from)`,
 			`!claimedState(req.State)`,
-			`claimed && !claimedState(req.State)`,
 			`claimed && !claimedState(req.State)`,
 			`call p.holderDecision`,
 			`call p.supersedeOrders`,
@@ -153,7 +153,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"integration.go", `claimIntegration`, 6, 1, map[string][]string{
+	{"integration.go", `claimIntegration`, 8, 1, map[string][]string{
 		"integrations/claim/lease": {
 			`id != api.IntegrationID(input.TargetRef) || !api.ValidIdentity(h.clientID)`,
 			`p.info.Remote == ""`,
@@ -299,7 +299,7 @@ var workflowSites = []workflowSite{
 		"groups/claim/new": {`call p.claimGroup`},
 	}},
 
-	{"group_leases.go", `claimGroup`, 11, 0, map[string][]string{
+	{"group_leases.go", `claimGroup`, 13, 0, map[string][]string{
 		"groups/claim/new": {
 			`!api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(client) || input.Request.GroupID != group`,
 			`!found`,
@@ -309,6 +309,7 @@ var workflowSites = []workflowSite{
 			`call board.ClaimCoordinatorWithTransaction`,
 		},
 		"groups/claim/reuse": {
+			`!reuse`,
 			`!reuse`,
 			`exists != found || current.Generation != previous.Generation`,
 		},
@@ -363,9 +364,10 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"group_observation.go", `updateGroupLease`, 4, 1, map[string][]string{
+	{"group_observation.go", `updateGroupLease`, 5, 0, map[string][]string{
 		"groups/observation/record": {
 			`!c.step(event)`,
+			`emit`,
 			`call p.stageReceiptAt`,
 		},
 	}},
@@ -391,7 +393,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"reviews.go", `reviewWriteChecked`, 18, 0, map[string][]string{
+	{"reviews.go", `reviewWriteChecked`, 20, 0, map[string][]string{
 		"reviews/authority": {
 			`range ids`,
 			`claimedState(snapshot.Entry.State)`,
@@ -415,7 +417,8 @@ var workflowSites = []workflowSite{
 			`body != nil`,
 			`else`,
 			`h.basis != nil`,
-			`range ids`,
+			`emit`,
+			`else`,
 			`call p.requireHolders`,
 			`call p.coordinatorAuthority`,
 		},
@@ -497,10 +500,13 @@ var workflowSites = []workflowSite{
 		"reviews/members": {`call board.ReviewRemainingMembers`},
 	}},
 
-	{"review_runtime.go", `"POST " + base + "/{run}/{action}"`, 8, 0, map[string][]string{
+	{"review_runtime.go", `"POST " + base + "/{run}/{action}"`, 10, 0, map[string][]string{
 		"reviews/runtime": {
 			`!board.ValidReviewID(id)`,
 			`action == "publish"`,
+			`action == "finalize"`,
+			`len(run.TaskIDs) > 0`,
+			`snapErr == nil`,
 			`switch action`,
 			`case "update"`,
 			`!reflect.DeepEqual(run.ReviewInput, incoming.ReviewInput) || !slices.Contains([]string{"prepared", "launching", "running", "collecting", "cleaning"}, incoming.Phase) || !slices.Contains([]string{"not_started", "unknown", "started"}, incoming.LaunchStatus)`,
@@ -691,9 +697,10 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"binding.go", `writeBinding`, 4, 0, map[string][]string{
+	{"binding.go", `writeBinding`, 5, 0, map[string][]string{
 		"binding/persist": {
 			`!ok`,
+			`else`,
 			`call p.appendBindingAudit`,
 			`call p.server.writeRegistry`,
 			`call p.voidBinding`,
@@ -836,7 +843,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"residuals.go", `recordResiduals`, 5, 0, map[string][]string{
+	{"residuals.go", `recordResiduals`, 7, 0, map[string][]string{
 		"residuals/record": {`call tx.RecordResiduals`},
 	}},
 
@@ -844,7 +851,7 @@ var workflowSites = []workflowSite{
 		"execution/confirm/order": {`call p.execution`},
 	}},
 
-	{"execution.go", `execution`, 11, 3, map[string][]string{
+	{"execution.go", `execution`, 12, 3, map[string][]string{
 		"execution/confirm/order": {
 			`switch u.Action`,
 			`case api.ExecutionRelease`,
@@ -900,10 +907,8 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"confirm.go", `confirm`, 1, 0, map[string][]string{
+	{"confirm.go", `confirm`, 2, 0, map[string][]string{
 		"execution/confirm/commit": {
-			`err != nil && task.OperationID != ""`,
-			`committed`,
 			`call board.ConfirmRequest`,
 		},
 	}},

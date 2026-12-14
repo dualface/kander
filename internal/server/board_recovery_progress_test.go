@@ -320,7 +320,7 @@ func TestBoardRecoveryAlignsPartialProgressAndSettlesOnce(t *testing.T) {
 	if cachedStart || cachedOpenOrders {
 		t.Fatalf("partial replay left stale caches: starts=%v, orders=%v", cachedStart, cachedOpenOrders)
 	}
-	e1 := recoveryEvents(t, p, e0, true)
+	e1 := recoveryEvents(t, p, e0, false)
 	requireHostChange(t, h0, true)
 	h1 := s.hosts.changed()
 	requireClaimUnchanged(t, proj, x, originalClaim)
@@ -339,7 +339,7 @@ func TestBoardRecoveryAlignsPartialProgressAndSettlesOnce(t *testing.T) {
 	}
 	requireRecoveryLease(t, proj, before, clock.now())
 	settled := clock.now()
-	e2 := recoveryEvents(t, p, e1, true)
+	e2 := recoveryEvents(t, p, e1, false)
 	h2 := s.hosts.changed()
 
 	proj.mu.Lock()

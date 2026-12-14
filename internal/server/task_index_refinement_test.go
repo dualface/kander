@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
 var independentStates = []string{"backlog", "todo", "working", "review", "done", "archived", "trash"}
@@ -691,10 +693,6 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 		t.Fatal(err)
 	}
 	pc := c.Project(info.ID)
-	proj, err := s.project(info.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	page0, err := pc.Events(ctx, "", 0)
 	if err != nil || !strings.Contains(page0.Cursor, ":") {
@@ -703,29 +701,37 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 	validBeforeOverflow := page0.Cursor
 	initialEpoch, _, _ := strings.Cut(validBeforeOverflow, ":")
 
-	// Append eventRetention + 20 same-epoch policy events to genuinely evict
-	// validBeforeOverflow out of the bounded in-memory window while keeping
-	// the exact same epoch!
-	total := eventRetention + 20
+	// Append same-epoch policy events and prune the store so validBeforeOverflow
+	// ages out of retained history while keeping the exact same epoch.
+	const total = 40
 	var nearTipCursor string
 	for i := 1; i <= total; i++ {
-		if err := proj.events.append(api.Event{
-			Kind:     api.EventProjectPolicyChanged,
-			Revision: uint64(i),
-			At:       clock.now(),
-		}); err != nil {
+		if _, err := s.events.appendBatch(ctx, []eventstore.Record{{
+			OutboxID: fmt.Sprintf("ring-policy-%d", i),
+			Event: api.Event{
+				Kind:      api.EventProjectPolicyChanged,
+				Type:      api.EventTypeProjectPolicyUpdated,
+				ProjectID: info.ID,
+				Revision:  uint64(i),
+				At:        clock.now(),
+			},
+		}}); err != nil {
 			t.Fatalf("append event %d: %v", i, err)
 		}
 		if i == total-5 {
-			nearTipCursor = proj.events.cursor()
+			nearTipCursor = mustHeadCursor(t, s.events)
 		}
 	}
+	if _, err := s.events.store.Prune(ctx, eventstore.PruneRequest{MaxRows: 10}); err != nil {
+		t.Fatalf("prune events: %v", err)
+	}
 
-	// Verify epoch did NOT change — Reset below is strictly caused by ring-window
-	// aging (`window[0].Seq > after+1`), NOT by malformed cursor or epoch change!
-	tipEpoch, _, _ := strings.Cut(proj.events.cursor(), ":")
+	// Verify epoch did NOT change — Reset below is strictly caused by pruning
+	// aging out validBeforeOverflow, NOT by malformed cursor or epoch change!
+	tipCursor := mustHeadCursor(t, s.events)
+	tipEpoch, _, _ := strings.Cut(tipCursor, ":")
 	if tipEpoch != initialEpoch {
-		t.Fatalf("eventLog epoch unexpectedly changed (%q -> %q)", initialEpoch, tipEpoch)
+		t.Fatalf("eventStore epoch unexpectedly changed (%q -> %q)", initialEpoch, tipEpoch)
 	}
 
 	type subItem struct {
@@ -745,9 +751,9 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 
 	// 1. Aged valid same-epoch cursor -> Reset=true & EQUAL Cursor on HTTP + Subscribe!
 	agedPage, err := pc.Events(ctx, validBeforeOverflow, 0)
-	if err != nil || !agedPage.Reset || agedPage.Cursor != proj.events.cursor() {
+	if err != nil || !agedPage.Reset || agedPage.Cursor != tipCursor {
 		t.Fatalf("aged same-epoch cursor %q HTTP GET /events = %+v (want Reset=true, cursor=%q) err=%v",
-			validBeforeOverflow, agedPage, proj.events.cursor(), err)
+			validBeforeOverflow, agedPage, tipCursor, err)
 	}
 	agedSub := mkSub(validBeforeOverflow)
 	select {

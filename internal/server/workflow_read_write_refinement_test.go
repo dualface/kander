@@ -329,8 +329,9 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		}
 	}
 
-	// (c) Restart server (changing eventLog epoch) and verify that the REAL valid
-	// pre-restart epoch:seq cursor triggers Reset=true with IDENTICAL tip Cursor
+	// (c) Restart server and verify that the REAL valid pre-restart epoch:seq
+	// cursor resumes seamlessly across restart (durable SQLite epoch preserved)
+	// while a stale-epoch cursor triggers Reset=true with IDENTICAL tip Cursor
 	// and non-lagging PolicyRevision on BOTH HTTP GET /events AND embedded Subscribe!
 	validBeforeRestart := page3.Cursor
 	httpSrv.Close()
@@ -353,28 +354,35 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 	}
 	p2 := cli2.Project(proj.ID)
 
-	agedPage, err := p2.Events(ctx, validBeforeRestart, 0)
-	if err != nil || !agedPage.Reset || agedPage.Cursor == "" || agedPage.Cursor == validBeforeRestart || agedPage.PolicyRevision != curRev {
-		t.Fatalf("stale-epoch valid cursor %q HTTP GET /events = %+v (want Reset=true, policyRev=%d) err=%v",
-			validBeforeRestart, agedPage, curRev, err)
+	resumedPage, err := p2.Events(ctx, validBeforeRestart, 0)
+	if err != nil || resumedPage.Reset || resumedPage.Cursor != validBeforeRestart || len(resumedPage.Events) != 0 || resumedPage.PolicyRevision != curRev {
+		t.Fatalf("pre-restart cursor %q HTTP GET /events = %+v (want Reset=false, cursor=%q, policyRev=%d) err=%v",
+			validBeforeRestart, resumedPage, validBeforeRestart, curRev, err)
 	}
-	agedSub, err := pub2.Subscribe(ctx, proj.ID, validBeforeRestart)
+
+	const staleEpochCursor = "00000000000000000000000000000000:1"
+	agedPage, err := p2.Events(ctx, staleEpochCursor, 0)
+	if err != nil || !agedPage.Reset || agedPage.Cursor != validBeforeRestart || agedPage.PolicyRevision != curRev {
+		t.Fatalf("stale-epoch cursor %q HTTP GET /events = %+v (want Reset=true, cursor=%q, policyRev=%d) err=%v",
+			staleEpochCursor, agedPage, validBeforeRestart, curRev, err)
+	}
+	agedSub, err := pub2.Subscribe(ctx, proj.ID, staleEpochCursor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case notif := <-agedSub:
 		if !notif.Reset || notif.Cursor != agedPage.Cursor {
-			t.Fatalf("stale-epoch valid cursor %q Subscribe = %+v, want Reset=true and Cursor=%q",
-				validBeforeRestart, notif, agedPage.Cursor)
+			t.Fatalf("stale-epoch cursor %q Subscribe = %+v, want Reset=true and Cursor=%q",
+				staleEpochCursor, notif, agedPage.Cursor)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("stale-epoch embedded Subscribe did not emit reset notification")
 	}
 
-	// (d) Contrast: resuming from the fresh post-restart epoch:seq cursor MUST NOT
+	// (d) Contrast: resuming from the pre-restart epoch:seq cursor MUST NOT
 	// reset and streams the next PutPolicy event identically on HTTP & Subscribe!
-	freshCursor := agedPage.Cursor
+	freshCursor := validBeforeRestart
 	nextPol, err := p2.PutPolicy(ctx, "rw-post-restart-pol", api.PolicyWrite{
 		ExpectedRevision: curRev,
 		Values:           pol1.Values,

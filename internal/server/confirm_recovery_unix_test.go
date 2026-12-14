@@ -29,7 +29,7 @@ func TestConfirmDoesNotReplayReceiptBeforeBoardCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursor := proj.events.cursor()
+	cursor := mustHeadCursor(t, s.events)
 	const key = "interrupted-confirmation"
 	post := func(s *Server) *httptest.ResponseRecorder {
 		return postRecoveryConfirmation(t, s, p.ID(), key, card)
@@ -57,7 +57,7 @@ func TestConfirmDoesNotReplayReceiptBeforeBoardCommit(t *testing.T) {
 			t.Errorf("%s returned HTTP %d: %.200s, want 503 not_ready", label, response.Code, response.Body.String())
 		}
 	}
-	if got := proj.events.read(t.Context(), cursor, 0); got.Reset || len(got.Events) != 0 {
+	if got := mustReadEvents(t, s.events, proj.info.ID, cursor, 0); got.Reset || len(got.Events) != 0 {
 		t.Fatalf("uncommitted confirmation emitted an event: %+v", got)
 	}
 	if err = os.Chmod(todo, 0o700); err != nil {
@@ -78,8 +78,8 @@ func TestConfirmDoesNotReplayReceiptBeforeBoardCommit(t *testing.T) {
 	}
 	p = c.Project(p.ID())
 	page, err := p.Events(t.Context(), cursor, 0)
-	if err != nil || !page.Reset {
-		t.Fatalf("restart did not reset the old event cursor: %+v, %v", page, err)
+	if err != nil || page.Reset || len(page.Events) != 1 || page.Events[0].Type != api.EventTypeTaskConfirmed || page.Events[0].TaskID != card.TaskID {
+		t.Fatalf("restart did not deliver recovered confirmation event seamlessly: %+v, %v", page, err)
 	}
 	list, err := p.List(t.Context(), "todo")
 	if err != nil || len(list.Tasks) != 1 || list.Tasks[0].TaskID != card.TaskID || list.Tasks[0].Revision != card.Revision+1 {
@@ -130,7 +130,7 @@ func TestConfirmPendingCrashRetryDoesNotReplayBeforeBoardCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cursor := proj.events.cursor()
+	cursor := mustHeadCursor(t, s.events)
 	post := func(srv *Server) *httptest.ResponseRecorder {
 		return postRecoveryConfirmation(t, srv, p.ID(), key, card)
 	}
@@ -159,7 +159,7 @@ func TestConfirmPendingCrashRetryDoesNotReplayBeforeBoardCommit(t *testing.T) {
 			t.Errorf("%s returned HTTP %d: %.200s, want 503 not_ready", label, response.Code, response.Body.String())
 		}
 	}
-	if got := proj.events.read(t.Context(), cursor, 0); got.Reset || len(got.Events) != 0 {
+	if got := mustReadEvents(t, s.events, proj.info.ID, cursor, 0); got.Reset || len(got.Events) != 0 {
 		t.Fatalf("uncommitted pending-retry confirmation emitted an event: %+v", got)
 	}
 

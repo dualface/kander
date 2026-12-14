@@ -11,7 +11,7 @@ var workflowEffectPaths = map[string][]string{
 		"call p.refuseBareMoveOfProposal @ after 2 / after 6 / if from == \"review\" && req.State == \"working\" && req.Authorization.DispatchID == \"\" / after 1 / return p.refuseBareMoveOfProposal(tx, entry.TaskID, claim)",
 		"call p.deliveryGuard @ after 2 / after 7 / if p.info.Remote != \"\" && from == \"working\" && req.State == \"review\" / after 1 / return p.deliveryGuard(entry.TaskID, req.DeliveryCommit, h)(tx)",
 		"call p.completionIntegration @ after 2 / after 8 / if p.info.Remote != \"\" && req.State == \"done\" && from != \"done\" / after 1 / _, err := p.completionIntegration(tx, entry.TaskID, h.generation)",
-		"call board.MoveWithOptions @ after 2 / after 10 / _, err = board.MoveWithOptions(entry, p.board, req.State, board.MoveOptions{Transaction: p.taskTransaction(scope, \"move:\"+id, req, id, validate, nextClaim, false, <callback>, orderDecorator(orders)), Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation, Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition})",
+		"call board.MoveWithOptions @ after 2 / after 10 / _, err = board.MoveWithOptions(entry, p.board, req.State, board.MoveOptions{Transaction: p.taskTransaction(scope, \"move:\"+id, req, id, validate, nextClaim, false, <callback>, p.moveOutboxDecorator(&outbox, orders, scope, moveActor)), Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation, Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition})",
 		"call p.stageCompletedProposal @ after 2 / after 10 / callback p.taskTransaction / if req.Authorization.DispatchID != \"\" / after 1 / if req.State == \"done\" / init err != nil / err := p.stageCompletedProposal(tx, id, d)",
 	},
 	"http.go \"POST \" + task + \"/requests\"": {
@@ -66,9 +66,9 @@ var workflowEffectPaths = map[string][]string{
 		"require ownedRestart := serverclaim.Valid(k.state, k.params) @ after 6 / after 5 / ownedRestart := serverclaim.Valid(k.state, k.params)",
 		"call p.validObservationTicket @ after 6 / after 5 / if ownedRestart / evidence := req.ClientID == previous.ClientID && req.ExpectedRevision == t.Revision && req.PreviousPresence != nil && req.PreviousPresence.Status == \"stopped\" && p.validObservationTicket(t.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)",
 		"call board.BindExecutionCursor @ after 6 / after 11 / init err != nil / _, err := board.BindExecutionCursor(p.board, snapshot.Entry)",
-		"call board.BeginTakeoverWithTransaction @ after 6 / after 15 / init err != nil / _, err := board.BeginTakeoverWithTransaction(p.board, snapshot.Entry, in, p.taskTransaction(scope, \"takeover:\"+id, req, r.TaskID, <callback>, &r, true, orderDecorator(orders)), board.TransactionExtension{Before: <callback>})",
+		"call board.BeginTakeoverWithTransaction @ after 6 / after 15 / init err != nil / _, err := board.BeginTakeoverWithTransaction(p.board, snapshot.Entry, in, p.taskTransaction(scope, \"takeover:\"+id, req, r.TaskID, <callback>, &r, true, p.orderDecorator(orders, &outbox, scope.origin, takeoverActor), <callback>), board.TransactionExtension{Before: <callback>})",
 		"call p.validObservationTicket @ after 6 / after 15 / init err != nil / callback p.taskTransaction / after 1 / if ownedRestart / after 1 / guard !p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket) / p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)",
-		"call p.stageSupersedeRequests @ after 6 / after 15 / init err != nil / return p.stageSupersedeRequests(tx, r.TaskID, r.Generation)",
+		"call p.stageSupersedeRequests @ after 6 / after 15 / init err != nil / return p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation))",
 	},
 	"http.go \"POST \" + task + \"/claim\"": {
 		"call p.claim @ after 1 / return p.claim(scopeOf(r), r.PathValue(\"task\"), req)",
@@ -93,9 +93,9 @@ var workflowEffectPaths = map[string][]string{
 		"call p.observeGroup @ return p.observeGroup(r)",
 	},
 	"group_observation.go observeGroup": {
-		"call p.updateGroupLease @ after 2 / return p.updateGroupLease(liveReceipt(operation, h.token), scopeOf(r), group, operation, observation, h, observeGroupEvent(observation.Status == \"stopped\"), <callback>)",
-		"call liveReceipt @ after 2 / return p.updateGroupLease(liveReceipt(operation, h.token), scopeOf(r), group, operation, observation, h, observeGroupEvent(observation.Status == \"stopped\"), <callback>)",
-		"require observeGroupEvent(observation.Status == \"stopped\") @ after 2 / return p.updateGroupLease(liveReceipt(operation, h.token), scopeOf(r), group, operation, observation, h, observeGroupEvent(observation.Status == \"stopped\"), <callback>)",
+		"call p.updateGroupLease @ after 2 / return p.updateGroupLease(liveReceipt(operation, h.token), scope, group, operation, observation, h, observeGroupEvent(observation.Status == \"stopped\"), <callback>)",
+		"call liveReceipt @ after 2 / return p.updateGroupLease(liveReceipt(operation, h.token), scope, group, operation, observation, h, observeGroupEvent(observation.Status == \"stopped\"), <callback>)",
+		"require observeGroupEvent(observation.Status == \"stopped\") @ after 2 / return p.updateGroupLease(liveReceipt(operation, h.token), scope, group, operation, observation, h, observeGroupEvent(observation.Status == \"stopped\"), <callback>)",
 		"require claim.Status = api.ClaimLost @ after 2 / callback p.updateGroupLease / if observation.Status == \"stopped\" / claim.Status = api.ClaimLost",
 	},
 	"receipt_kernel.go checkObservationInput": {
@@ -103,7 +103,7 @@ var workflowEffectPaths = map[string][]string{
 		"call serverreceipt.Step @ _, ok := serverreceipt.Step(serverreceipt.Initial(receiptKernelParams), ev, receiptKernelParams)",
 	},
 	"group_observation.go updateGroupLease": {
-		"call p.stageReceiptAt @ after 1 / callback p.idempotentAt / callback p.boardTransaction / after 4 / return p.stageReceiptAt(tx, at, scope, operation, input, http.StatusOK, api.Renewal{Claim: view})",
+		"call p.stageReceiptAt @ after 1 / callback p.idempotentAt / callback p.boardTransaction / after 5 / return p.stageReceiptAt(tx, at, scope, operation, input, http.StatusOK, api.Renewal{Claim: view})",
 	},
 	"reviews.go reviewRoutes": {
 		"call board.CreateReviewPlanWithTransaction @ callback s.projectRoute / after 2 / callback p.reviewWriteChecked / return map[string]string{\"plan_id\": plan.PlanID}, board.CreateReviewPlanWithTransaction(p.board, plan, attest, extension)",
@@ -162,7 +162,7 @@ var workflowEffectPaths = map[string][]string{
 		"call p.checkRosterProjectQuota @ after 13 / init err != nil / err := p.checkRosterProjectQuota(dir, part.Count, partBytes+headBytes, oldHeadBytes)",
 	},
 	"http.go \"POST /api/v1/projects\"": {
-		"call s.register @ callback s.domain / after 1 / info, created, err := s.register(req)",
+		"call s.register @ callback s.domain / after 1 / info, created, err := s.register(req, registerMeta{ctx: r.Context(), clientID: r.Header.Get(api.HeaderClientID)})",
 	},
 	"server.go register": {
 		"require modeValid := req.Mode == \"\" || req.Mode == \"local\" @ modeValid := req.Mode == \"\" || req.Mode == \"local\"",
@@ -171,7 +171,7 @@ var workflowEffectPaths = map[string][]string{
 		"call s.decideRegisterNew @ after 1 / if !localValid || !modeValid || (modeLocal && !hasLocal) / _, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, \"invalid local repository binding or mode\"))",
 		"call s.decideRegisterNew @ after 2 / if !nameValid / _, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, \"invalid project name: \"+api.ProjectNameRule))",
 		"call s.decideRegisterNew @ after 3 / if s.closing.Load() / _, err := s.decideRegisterNew(ev, req, closingError())",
-		"call s.bindRepository @ after 4 / if ok / return s.bindRepository(p, req)",
+		"call s.bindRepository @ after 4 / if ok / return s.bindRepository(p, req, meta...)",
 		"call s.decideRegisterNew @ after 5 / if u != nil && u.info.Name == req.Name / _, err := s.decideRegisterNew(ev, req, unopenedError(u.info.Name))",
 		"call s.decideRegisterNew @ after 6 / if ok / _, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, \"project \"+req.Name+\" derives ID \"+id+\", which project \"+other.info.Name+\" already uses\"))",
 		"call s.decideRegisterNew @ after 7 / if other != nil / _, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, \"project \"+req.Name+\" derives ID \"+id+\", which project \"+other.info.Name+\" already uses\"))",

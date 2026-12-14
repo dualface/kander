@@ -582,7 +582,7 @@ func TestCoordinatorReviewWriteReplaysItsReceipt(t *testing.T) {
 	}
 }
 
-func TestCoordinatorReviewWriteEmitsCardEventsWithoutAGeneration(t *testing.T) {
+func TestCoordinatorReviewWriteEmitsGroupAggregateEventWithoutAGeneration(t *testing.T) {
 	w := newCoordWorld(t)
 	page, err := w.coordinator.Events(t.Context(), "", 0)
 	if err != nil {
@@ -595,19 +595,25 @@ func TestCoordinatorReviewWriteEmitsCardEventsWithoutAGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
+	var matched []api.Event
 	for _, e := range next.Events {
-		if e.Kind == api.EventTaskChanged {
-			seen[e.TaskID] = true
-			if e.Generation != 0 {
-				t.Fatalf("a coordinator write published generation %d for %s", e.Generation, e.TaskID)
-			}
+		if e.Type == api.EventTypeReviewPlanUpdated {
+			matched = append(matched, e)
 		}
 	}
-	for _, id := range w.tasks {
-		if !seen[id] {
-			t.Fatalf("no task event for %s: %+v", id, next.Events)
-		}
+	if len(matched) != 1 {
+		t.Fatalf("expected 1 aggregate review.plan_updated event, got %d: %+v", len(matched), next.Events)
+	}
+	ev := matched[0]
+	if ev.Kind != api.EventTaskChanged || ev.GroupID != coordGroup || ev.TaskID != "" || ev.Generation != 0 {
+		t.Fatalf("aggregate review event = %+v, want task_changed for %s with no task/generation", ev, coordGroup)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(ev.Data, &data); err != nil {
+		t.Fatalf("unmarshal event data: %v", err)
+	}
+	if got := int(data["member_count"].(float64)); got != len(w.tasks) {
+		t.Fatalf("member_count = %d, want %d (data=%v)", got, len(w.tasks), data)
 	}
 }
 

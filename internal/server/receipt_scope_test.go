@@ -187,7 +187,7 @@ var claimRefusals = []string{api.CodeClaimRequired, api.CodeHeldByOther, api.Cod
 // answer byte for byte and applies it once; no receipt holds the token.
 func TestReceiptScopeReplaysTheSameCallersRetry(t *testing.T) {
 	f := newScopeFixture(t, Hooks{})
-	cursor := f.project.events.cursor()
+	cursor := mustHeadCursor(t, f.server.events)
 	answer := f.answer("fixed and verified")
 	status, first := f.post(t, f.answerPath(), contentKey, f.proof.Token, f.proof.Generation, answer)
 	if status != http.StatusOK {
@@ -200,7 +200,7 @@ func TestReceiptScopeReplaysTheSameCallersRetry(t *testing.T) {
 	if stored := f.stored(t); stored.Revision != f.request.Revision+1 || stored.Note != answer.Note {
 		t.Fatalf("request applied %d times: %+v", stored.Revision-f.request.Revision, stored)
 	}
-	page := f.project.events.read(t.Context(), cursor, 0)
+	page := mustReadEvents(t, f.server.events, f.project.info.ID, cursor, 0)
 	written := 0
 	for _, event := range page.Events {
 		if event.Kind == api.EventRequest && event.RequestID == f.request.ID {
@@ -288,7 +288,7 @@ func TestReceiptScopeKeepsAKeyDerivedRequestFromAnotherScope(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cursor := f.project.events.cursor()
+				cursor := mustHeadCursor(t, f.server.events)
 				other := body
 				if !same {
 					other.Message = "from B"
@@ -306,7 +306,7 @@ func TestReceiptScopeKeepsAKeyDerivedRequestFromAnotherScope(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(after, before) {
 					t.Fatalf("requests changed: %+v %v, want %+v", after, err, before)
 				}
-				if page := f.project.events.read(t.Context(), cursor, 0); len(page.Events) != 0 {
+				if page := mustReadEvents(t, f.server.events, f.project.info.ID, cursor, 0); len(page.Events) != 0 {
 					t.Fatalf("B's refusal added events: %+v", page.Events)
 				}
 			})

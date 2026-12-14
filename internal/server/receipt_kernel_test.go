@@ -658,7 +658,7 @@ func TestServerReceiptConfirmPendingCrashRevisionConflictReplay(t *testing.T) {
 	if err != nil || bumped.Revision != card.Revision+1 {
 		t.Fatalf("concurrent update = (rev=%d, err=%v), want rev=%d", bumped.Revision, err, card.Revision+1)
 	}
-	cursor := proj.events.cursor()
+	cursor := mustHeadCursor(t, s.events)
 
 	// Retry original confirm with original key and stale ExpectedRevision.
 	first := postRecoveryConfirmation(t, s, p.ID(), key, card)
@@ -687,7 +687,7 @@ func TestServerReceiptConfirmPendingCrashRevisionConflictReplay(t *testing.T) {
 	if err != nil || shown.State != "backlog" || shown.Revision != bumped.Revision {
 		t.Fatalf("card after conflict replay = (state=%q, rev=%d, err=%v), want backlog rev=%d", shown.State, shown.Revision, err, bumped.Revision)
 	}
-	if got := proj.events.read(t.Context(), cursor, 0); got.Reset || len(got.Events) != 0 {
+	if got := mustReadEvents(t, s.events, proj.info.ID, cursor, 0); got.Reset || len(got.Events) != 0 {
 		t.Fatalf("deterministic conflict replay emitted unexpected event: %+v", got)
 	}
 }

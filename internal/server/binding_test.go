@@ -233,7 +233,10 @@ func TestRebindPersistenceReplayAndPreservedRecords(t *testing.T) {
 		t.Fatalf("audit: %+v", r)
 	}
 	for path, data := range before {
-		if path == filepath.Join(f.data, "projects.json") {
+		if path == filepath.Join(f.data, "projects.json") ||
+			path == filepath.Join(f.data, "events.sqlite") ||
+			path == filepath.Join(f.data, "events.sqlite-wal") ||
+			path == filepath.Join(f.data, "events.sqlite-shm") {
 			continue
 		}
 		if after := rebindRecordSnapshot(t, f.data)[path]; after != data {

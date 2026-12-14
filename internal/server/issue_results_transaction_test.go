@@ -88,6 +88,9 @@ func TestIssueResultPartialRedoRecoversStateAndExactReceipt(t *testing.T) {
 			// effect already present and its paired state/receipt still at Before.
 			restored := false
 			for _, file := range record.Files {
+				if strings.HasPrefix(filepath.ToSlash(file.Path), outboxBoardPrefix()) {
+					continue
+				}
 				isReceipt := filepath.FromSlash(file.Path) == receiptRel
 				if (restore == "receipt") != isReceipt {
 					continue

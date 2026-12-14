@@ -93,7 +93,7 @@ func TestConfirmPublishesOnceWhenReceiptReadFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursor := proj.events.cursor()
+	cursor := mustHeadCursor(t, s.events)
 	const key = "confirm-with-uncertain-response"
 	rel := scopedReceiptPath(confirmOperation+card.TaskID, key, "")
 	var injected bool

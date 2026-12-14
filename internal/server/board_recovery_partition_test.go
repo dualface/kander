@@ -80,7 +80,10 @@ func TestBoardRecoveryPartitionsCommittedStartOrder(t *testing.T) {
 		t.Fatalf("operation was not moved to committed: %v", err)
 	}
 	requireHostChange(t, wake, true)
-	recoveryEvents(t, p, cursor, true)
+	page, err := p.Events(t.Context(), cursor, 0)
+	if err != nil || page.Reset || len(page.Events) != 1 || page.Events[0].Type != api.EventTypeStartOrderCreated || page.Events[0].OrderID != order.ID {
+		t.Fatalf("recovered start order events on cursor %q = %+v, %v", cursor, page, err)
+	}
 	if visible, err := host.Heartbeat(t.Context(), hb, 0); err != nil || len(visible.Orders) != 1 || visible.Orders[0].ID != order.ID {
 		t.Fatalf("heartbeat does not expose the recovered order: %+v %v", visible, err)
 	}
