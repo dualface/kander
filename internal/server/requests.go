@@ -128,7 +128,7 @@ func (p *project) createRequest(scope receiptScope, id string, input api.NewColl
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	return p.requestWriteScoped(scope, "request:"+id, normalized, input, p.proposalScope(input), func(tx *board.Transaction) (api.CollabRequest, error) {
+	return p.requestWriteScoped(scope, "request:"+normalized, normalized, input, p.proposalScope(input), func(tx *board.Transaction) (api.CollabRequest, error) {
 		var request api.CollabRequest
 		task, err := tx.Snapshot(normalized)
 		if err != nil {
@@ -264,7 +264,7 @@ func (p *project) answerRequest(scope receiptScope, id, requestID string, answer
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	return p.requestWrite(scope, "answer:"+id+":"+requestID, normalized, answer, func(tx *board.Transaction) (api.CollabRequest, error) {
+	return p.requestWrite(scope, "answer:"+normalized+":"+requestID, normalized, answer, func(tx *board.Transaction) (api.CollabRequest, error) {
 		var request api.CollabRequest
 		claim, err := p.requireHolder(normalized, h)
 		if err != nil {

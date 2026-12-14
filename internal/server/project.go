@@ -288,6 +288,10 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string,
 }
 
 func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h holder) outcome {
+	id, err := board.NormalizeTaskID(id)
+	if err != nil {
+		return outcome{err: err}
+	}
 	if err := p.lockBoardOnWait(p.server.documentLockWait); err != nil {
 		return outcome{err: err}
 	}
@@ -343,6 +347,10 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 }
 
 func (p *project) move(scope receiptScope, id string, req api.Move, h holder) outcome {
+	id, err := board.NormalizeTaskID(id)
+	if err != nil {
+		return outcome{err: err}
+	}
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
@@ -526,6 +534,10 @@ func validClaimRequest(req api.ClaimRequest) error {
 
 // claim atomically moves a todo task into working and grants a new lease.
 func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) outcome {
+	id, err := board.NormalizeTaskID(id)
+	if err != nil {
+		return outcome{err: err}
+	}
 	if err := validClaimRequest(req); err != nil {
 		return outcome{err: err}
 	}
@@ -688,6 +700,10 @@ func (p *project) renew(id string, h holder) (api.Renewal, error) {
 // migrated board), can be taken over. A live lease is never preempted: its
 // own holder may restart a freshly confirmed stopped executor on the same host.
 func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, h holder) outcome {
+	id, err := board.NormalizeTaskID(id)
+	if err != nil {
+		return outcome{err: err}
+	}
 	if err := validClaimRequest(req); err != nil {
 		return outcome{err: err}
 	}
