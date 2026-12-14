@@ -7,15 +7,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func resetLang(t *testing.T) {
@@ -29,13 +31,9 @@ func capture(t *testing.T, fn func() int) (int, string, string) {
 	t.Helper()
 	oldOut, oldErr := os.Stdout, os.Stderr
 	outR, outW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	errR, errW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	os.Stdout, os.Stderr = outW, errW
 	code := fn()
 	_ = outW.Close()
@@ -54,9 +52,7 @@ func writeCompleteConfig(t *testing.T) {
 	cfg.WelcomeComplete = true
 	cfg.Language = "cn"
 	cfg.AgentLanguage = "zh-CN"
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 }
 
 func tempBoard(t *testing.T) string {
@@ -64,9 +60,7 @@ func tempBoard(t *testing.T) string {
 	resetLang(t)
 	root := t.TempDir()
 	for _, state := range board.States {
-		if err := os.Mkdir(filepath.Join(root, state), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0o755))
 	}
 	t.Setenv(board.EnvBoardDir, root)
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -76,10 +70,7 @@ func tempBoard(t *testing.T) string {
 
 func makeReady(t *testing.T, path string) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := []byte(testkit.ReadFile(t, path))
 	// A Windows checkout gives the card template CRLF line ends; the edits of these
 	// tests match LF.
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -89,20 +80,13 @@ func makeReady(t *testing.T, path string) {
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过\n", 1)
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, path, text)
 }
 
 func setMeta(t *testing.T, path, old, neu string) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), old, neu, 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	data := []byte(testkit.ReadFile(t, path))
+	testkit.WriteFile(t, path, strings.Replace(string(data), old, neu, 1))
 }
 
 func todayID(slug string) string {
@@ -112,21 +96,15 @@ func todayID(slug string) string {
 func makeWorking(t *testing.T, slug, title string) (string, string) {
 	t.Helper()
 	id := todayID(slug)
-	if _, err := board.NewTask(os.Getenv(board.EnvBoardDir), "chore", slug, title, "en", false); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(board.NewTask(os.Getenv(board.EnvBoardDir), "chore", slug, title, "en", false)))
 	root := os.Getenv(board.EnvBoardDir)
 	path := filepath.Join(root, "backlog", id, "spec.md")
 	makeReady(t, path)
 	setMeta(t, path, "- TASK_BRANCH:\n", "- TASK_BRANCH: task/"+slug+"\n")
 	moved, err := board.MoveEntry(currentEntry(t, root, id), root, "todo")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	moved, err = board.MoveEntry(moved, root, "working")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return id, moved.Document
 }
 
@@ -166,9 +144,7 @@ fi
 printf '%s\n' "unexpected tmux args: $*" >&2
 exit 1
 `
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(path, []byte(script), 0o755))
 }
 
 func writeFakeHerdr(t *testing.T, path string) {
@@ -214,16 +190,12 @@ fi
 printf '%s\n' "unexpected herdr args: $*" >&2
 exit 1
 `
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(path, []byte(script), 0o755))
 }
 
 func installPOSIXFakes(t *testing.T, herdr bool) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("tmux/herdr fakes are POSIX")
-	}
+	testkit.SkipOnWindows(t, "tmux/herdr fakes are POSIX")
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	writeCompleteConfig(t)
 	bin := t.TempDir()
@@ -245,28 +217,16 @@ func TestTmuxReverseLookupUniqueMarker(t *testing.T) {
 	}, "\n"))
 	tmuxBackend := backendFor(t, "tmux")
 	loc, err := ReverseLookup(context.Background(), tmuxBackend, "tmux", TaskSession{Agent: "claude", Reference: "wanted"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loc != (terminal.Address{Session: "$4", Container: "@4", Pane: "%4"}) {
-		t.Fatalf("%+v", loc)
-	}
-	if terminal.FormatAddress(tmuxBackend, loc) != "tmux:$4:@4:%4" {
-		t.Fatal(terminal.FormatAddress(tmuxBackend, loc))
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, loc, (terminal.Address{Session: "$4", Container: "@4", Pane: "%4"}))
+	testassert.Eq(t, terminal.FormatAddress(tmuxBackend, loc), "tmux:$4:@4:%4", terminal.FormatAddress(tmuxBackend, loc))
 	sessionBackend := backendFor(t, "tmux-session")
 	sessionLoc, err := ReverseLookup(context.Background(), sessionBackend, "tmux", TaskSession{Agent: "claude", Reference: "wanted"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if terminal.FormatAddress(sessionBackend, sessionLoc) != "tmux-session:four:@4:%4" {
-		t.Fatal(terminal.FormatAddress(sessionBackend, sessionLoc))
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, terminal.FormatAddress(sessionBackend, sessionLoc), "tmux-session:four:@4:%4", terminal.FormatAddress(sessionBackend, sessionLoc))
 	t.Setenv("KANBAN_TMUX_LIST_PANES", os.Getenv("KANBAN_TMUX_LIST_PANES")+"\n%5\t$5\tfive\t@5\tclaude\t0\twanted")
 	_, err = ReverseLookup(context.Background(), tmuxBackend, "tmux", TaskSession{Agent: "claude", Reference: "wanted"})
-	if err == nil || !strings.Contains(err.Error(), "匹配不唯一") {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.ErrContains(t, err, "匹配不唯一")
 }
 
 func setTaskGroup(t *testing.T, path, group string) {
@@ -317,9 +277,7 @@ func startTestSubscription(t *testing.T, root string, opts subscribeOptions) (*s
 		once.Do(func() {
 			close(stop)
 			<-done
-			if runErr != nil {
-				t.Errorf("subscribe: %v", runErr)
-			}
+			testassert.CheckNoErr(t, runErr, "subscribe")
 		})
 	}
 	// Join before earlier cleanups restore environment variables or remove the board.
@@ -336,9 +294,7 @@ func TestSubscribeHeartbeatIncludesWorkingLiveness(t *testing.T) {
 	setLocation(t, path, "codex session-7", "tmux:$1:@1:%1")
 	t.Setenv("KANBAN_TMUX_PANE_SESSION", "session-7")
 
-	buf, _, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{
-		Group: groupID, Members: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12,
-	})
+	buf, _, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{Group: groupID, Members: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12})
 	deadline := time.Now().Add(3 * time.Second)
 	var snapshot, heartbeat map[string]any
 	for time.Now().Before(deadline) {
@@ -353,17 +309,11 @@ func TestSubscribeHeartbeatIncludesWorkingLiveness(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	finish()
-	if snapshot["event"] != "snapshot" {
-		t.Fatalf("snapshot=%v", snapshot)
-	}
-	if _, ok := snapshot["liveness"]; ok {
-		t.Fatalf("snapshot should omit liveness: %v", snapshot)
-	}
+	testassert.Eq(t, snapshot["event"], "snapshot", "snapshot")
+	testassert.NoKey(t, snapshot, "liveness", "snapshot should omit liveness: %v", snapshot)
 	live, _ := heartbeat["liveness"].(map[string]any)
 	item, _ := live[taskID].(map[string]any)
-	if item["status"] != "alive" || item["channel"] != "tmux" {
-		t.Fatalf("heartbeat=%v", heartbeat)
-	}
+	testassert.False(t, item["status"] != "alive" || item["channel"] != "tmux", "heartbeat=%v", heartbeat)
 }
 
 func TestSubscribeHeartbeatProbeFailureReportsUnknownWithoutExiting(t *testing.T) {
@@ -375,9 +325,7 @@ func TestSubscribeHeartbeatProbeFailureReportsUnknownWithoutExiting(t *testing.T
 	setLocation(t, path, "codex session-8", "herdr:w1:t1:w1:p1")
 	t.Setenv("KANBAN_HERDR_GET_FAIL", "1")
 
-	buf, done, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{
-		Group: groupID, Members: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12,
-	})
+	buf, done, finish := startTestSubscription(t, os.Getenv(board.EnvBoardDir), subscribeOptions{Group: groupID, Members: []string{taskID}, Refresh: 0.05, Heartbeat: 0.12})
 	deadline := time.Now().Add(3 * time.Second)
 	var heartbeat map[string]any
 	for time.Now().Before(deadline) {
@@ -390,14 +338,10 @@ func TestSubscribeHeartbeatProbeFailureReportsUnknownWithoutExiting(t *testing.T
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if heartbeat["event"] != "heartbeat" {
-		t.Fatalf("no heartbeat: %s", buf.String())
-	}
+	testassert.Eq(t, heartbeat["event"], "heartbeat", "no heartbeat: %s", buf.String())
 	live, _ := heartbeat["liveness"].(map[string]any)
 	item, _ := live[taskID].(map[string]any)
-	if item["status"] != "unknown" {
-		t.Fatalf("heartbeat=%v", heartbeat)
-	}
+	testassert.Eq(t, item["status"], "unknown", "heartbeat=%v", heartbeat)
 	select {
 	case <-done:
 		t.Fatal("subscribe exited early")
@@ -410,10 +354,7 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 	root := tempBoard(t)
 	groupID := time.Now().Format("20060102") + "-events-group"
 	firstID, first := makeWorking(t, "event-first", "成员一")
-	_, err := board.NewTask(root, "chore", "event-second", "成员二", "en", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", "event-second", "成员二", "en", false)))
 	secondID := todayID("event-second")
 	second := filepath.Join(root, "backlog", secondID, "spec.md")
 	makeReady(t, second)
@@ -421,21 +362,15 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 	setTaskGroup(t, first, groupID)
 	setTaskGroup(t, second, groupID)
 	todo, err := board.MoveEntry(currentEntry(t, root, secondID), root, "todo")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	externalID, _ := func() (string, string) {
 		id := todayID("watch-external")
-		if _, err := board.NewTask(root, "chore", "watch-external", "外部", "en", false); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", "watch-external", "外部", "en", false)))
 		path := filepath.Join(root, "backlog", id, "spec.md")
 		makeReady(t, path)
 		setMeta(t, path, "- TASK_BRANCH:\n", "- TASK_BRANCH: task/ext\n")
 		moved, err := board.MoveEntry(currentEntry(t, root, id), root, "todo")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		return id, moved.Document
 	}()
 	_ = todo
@@ -454,17 +389,11 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if snapshot["event"] != "snapshot" {
-		t.Fatalf("snapshot=%s", buf.String())
-	}
+	testassert.Eq(t, snapshot["event"], "snapshot", "snapshot=%s", buf.String())
 	watched, _ := snapshot["watched"].([]any)
-	if len(watched) != 1 || watched[0] != externalID {
-		t.Fatalf("watched=%v", snapshot["watched"])
-	}
+	testassert.False(t, len(watched) != 1 || watched[0] != externalID, "watched=%v", snapshot["watched"])
 	extPath := filepath.Join(root, "todo", externalID)
-	if err := os.Rename(extPath, filepath.Join(root, "working", externalID)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Rename(extPath, filepath.Join(root, "working", externalID)))
 	var changed map[string]any
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -483,13 +412,9 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	finish()
-	if changed == nil {
-		t.Fatalf("no state-change: %s", buf.String())
-	}
+	testassert.NotNil(t, changed, "no state-change: %s", buf.String())
 	items, _ := changed["changed"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("changed=%v", changed["changed"])
-	}
+	testassert.Eq(t, len(items), 1, "changed=%v", changed["changed"])
 }
 
 func firstJSONLine(s string) string {
@@ -532,17 +457,13 @@ func TestSubscribeExpandsWatchedTaskGroup(t *testing.T) {
 	for _, item := range watched {
 		got[item.(string)] = true
 	}
-	if !got[firstID] || !got[secondID] || len(watched) != 2 {
-		t.Fatalf("watched=%v", watched)
-	}
+	testassert.False(t, !got[firstID] || !got[secondID] || len(watched) != 2, "watched=%v", watched)
 }
 
 func currentEntry(t *testing.T, root, id string) board.Entry {
 	t.Helper()
 	s, err := board.ReadSnapshot(root, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return s.Entry
 }
 
@@ -552,20 +473,15 @@ func TestSubscribeLegacyCardSurvivesDirectoryMigration(t *testing.T) {
 	group := "20260907-subscribe-migration-group"
 	legacy := filepath.Join(root, "backlog", id+".md")
 	text := "# Legacy\n- TYPE: Chore\n- TASK_GROUP: " + group + "\n"
-	if err := os.WriteFile(legacy, []byte(text), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(legacy, []byte(text), 0600))
 	buf, done, finish := startTestSubscription(t, root, subscribeOptions{Group: group, Members: []string{id}, Refresh: 0.01, Heartbeat: 0.03})
 	deadline := time.Now().Add(2 * time.Second)
 	for firstJSONLine(buf.String()) == "" && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
-	if firstJSONLine(buf.String()) == "" {
-		t.Fatal("missing legacy snapshot")
-	}
-	if n, err := board.MigrateCards(root, board.InitOptions{}); err != nil || n != 1 {
-		t.Fatalf("migration %d %v", n, err)
-	}
+	testassert.NotEq(t, firstJSONLine(buf.String()), "", "missing legacy snapshot")
+	n, err := board.MigrateCards(root, board.InitOptions{})
+	testassert.False(t, err != nil || n != 1, "migration %d %v", n, err)
 	deadline = time.Now().Add(2 * time.Second)
 	for !strings.Contains(buf.String(), `"heartbeat"`) && time.Now().Before(deadline) {
 		select {
@@ -575,12 +491,23 @@ func TestSubscribeLegacyCardSurvivesDirectoryMigration(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if !strings.Contains(buf.String(), `"heartbeat"`) {
-		t.Fatal("subscription did not continue after migration")
-	}
+	testassert.Contains(t, buf.String(), `"heartbeat"`, "subscription did not continue after migration")
 	finish()
 	s, err := board.ReadSnapshot(root, id)
-	if err != nil || !s.Entry.IsDirectory() || s.Entry.Kind != "small" {
-		t.Fatalf("snapshot %+v %v", s, err)
+	testassert.False(t, err != nil || !s.Entry.IsDirectory() || s.Entry.Kind != "small", "snapshot %+v %v", s, err)
+}
+
+// parseSubscribeArgs runs the argument handling of kander subscribe on args and returns the
+// subscription it would start, or the report of the argument error.
+func parseSubscribeArgs(args []string) (subscribeOptions, string) {
+	var parsed subscribeOptions
+	run := func(opts subscribeOptions) int {
+		parsed = opts
+		return 0
 	}
+	code, _, reported := commandtest.Capture(func() int { return commandtest.Run(newSubscribeCommand(run), args...) })
+	if code != 0 {
+		return parsed, reported
+	}
+	return parsed, ""
 }
