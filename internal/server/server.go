@@ -122,6 +122,9 @@ type Server struct {
 	sweepWorkers sync.WaitGroup
 	// events is the server-level authoritative SQLite event hub.
 	events *eventHub
+	// controlStageHook is a test hook invoked after persisting a pending control
+	// event intent and before committing the business state.
+	controlStageHook func(kind string)
 
 	mu               sync.Mutex
 	bindingRevisions map[string]uint64
@@ -352,7 +355,7 @@ func (s *Server) load() error {
 	}
 	for _, info := range projects {
 		openState := boardrecovery.Initial(boardrecovery.Params{})
-		if err := s.attach(info); err != nil {
+		if err := s.attach(info, true); err != nil {
 			offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
 			next, ok := boardRecoveryStep(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
 			if !ok || next.Phase != boardrecovery.ProjectPhaseUnopened {
@@ -403,8 +406,8 @@ func projectBoardPath(data, name string) string {
 	return filepath.Join(projectRoot(data, name), "board")
 }
 
-func (s *Server) attach(info api.Project) error {
-	p, err := s.openProject(info, s.bindingRevisions[info.ID])
+func (s *Server) attach(info api.Project, persisted bool) error {
+	p, err := s.openProject(info, s.bindingRevisions[info.ID], persisted)
 	if err != nil {
 		return err
 	}
@@ -415,7 +418,9 @@ func (s *Server) attach(info api.Project) error {
 
 // openProject owns an unpublished project until it succeeds. The caller reads
 // bindingRevision under s.mu, or during the single-threaded initial load.
-func (s *Server) openProject(info api.Project, bindingRevision uint64) (*project, error) {
+// persisted is true when info was read from projects.json and false during a
+// brand-new registration before writeRegistry commits.
+func (s *Server) openProject(info api.Project, bindingRevision uint64, persisted bool) (*project, error) {
 	root := projectRoot(s.data, info.Name)
 	if err := ensureDir(s.data, filepath.Join("projects", api.ProjectDirName(info.Name))); err != nil {
 		return nil, err
@@ -423,7 +428,11 @@ func (s *Server) openProject(info api.Project, bindingRevision uint64) (*project
 	info.BoardPath = filepath.Join(root, "board")
 	p := &project{server: s, info: info, root: root, board: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
 	p.committedBindingRev.Store(bindingRevision)
-	p.committedBound.Store(info.Remote != "")
+	p.committedBound.Store(persisted && info.Remote != "")
+	if persisted {
+		p.registeredCreatedAt.Store(info.CreatedAt.UTC().UnixNano())
+		p.registeredCommitted.Store(true)
+	}
 	if err := p.open(); err != nil {
 		if closeErr := p.discardOpen(); closeErr != nil {
 			return nil, errors.Join(err, closeErr)
@@ -524,12 +533,19 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		return api.Project{}, false, err
 	}
 	info := api.Project{ID: id, Name: req.Name, Remote: binding, CreatedAt: s.now()}
-	if err := s.attach(info); err != nil {
+	if err := s.attach(info, false); err != nil {
 		return api.Project{}, false, err
 	}
 	p := s.projects[info.ID]
 	info = p.view()
-	pendingRel := p.stageRegisterEvent(meta, info)
+	pendingRel, err := p.stageRegisterEvent(meta, info)
+	if err != nil {
+		err = errors.Join(err, p.index.Close())
+		p.releaseRemarks()
+		delete(s.projects, info.ID)
+		delete(s.byName, info.Name)
+		return api.Project{}, false, err
+	}
 	if err := s.writeRegistry(); err != nil {
 		p.discardPendingControlEvent(pendingRel)
 		err = errors.Join(err, p.index.Close())
@@ -538,6 +554,9 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 		delete(s.byName, info.Name)
 		return api.Project{}, false, err
 	}
+	p.committedBound.Store(info.Remote != "")
+	p.registeredCreatedAt.Store(info.CreatedAt.UTC().UnixNano())
+	p.registeredCommitted.Store(true)
 	p.drainPendingControlEvents(false)
 	s.log.Info("project registered", "project", info.ID, "name", info.Name, "board", info.BoardPath)
 	return info, true, nil

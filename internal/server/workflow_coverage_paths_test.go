@@ -177,7 +177,7 @@ var workflowEffectPaths = map[string][]string{
 		"call s.decideRegisterNew @ after 7 / if other != nil / _, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, \"project \"+req.Name+\" derives ID \"+id+\", which project \"+other.info.Name+\" already uses\"))",
 		"call s.decideRegisterNew @ after 8 / if err != nil / _, err = s.decideRegisterNew(ev, req, err)",
 		"call s.decideRegisterNew @ after 9 / binding, err := s.decideRegisterNew(baseEv, req, nil)",
-		"call s.writeRegistry @ after 11 / init err != nil / err := s.writeRegistry()",
+		"call s.writeRegistry @ after 12 / init err != nil / err := s.writeRegistry()",
 	},
 	"repository_binding.go bindRepository": {
 		"call p.decideRegisterExisting @ after 2 / next, params, err := p.decideRegisterExisting(req, blockers, scanErr)",
@@ -195,8 +195,9 @@ var workflowEffectPaths = map[string][]string{
 	"binding.go writeBinding": {
 		"call p.appendBindingAudit @ after 2 / init err != nil / err := p.appendBindingAudit(record)",
 		"call p.voidBinding @ after 2 / if err != nil / p.voidBinding(st, params, record)",
-		"call p.server.writeRegistry @ after 3 / init err != nil / err := p.server.writeRegistry()",
 		"call p.voidBinding @ after 3 / if err != nil / p.voidBinding(st, params, record)",
+		"call p.server.writeRegistry @ after 4 / init err != nil / err := p.server.writeRegistry()",
+		"call p.voidBinding @ after 4 / if err != nil / p.voidBinding(st, params, record)",
 	},
 	"admin.go \"POST /api/v1/server/import\"": {
 		"require s.importRoute @ s.importRoute",

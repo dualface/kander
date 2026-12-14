@@ -74,7 +74,7 @@ func (s *Server) reopenProject(u *unopenedProject) {
 		}
 		revision := s.bindingRevisions[u.info.ID]
 		s.mu.Unlock()
-		p, err := s.openProject(u.info, revision)
+		p, err := s.openProject(u.info, revision, true)
 		s.mu.Lock()
 		u.attempts++
 		if err == nil && !p.startupLeaseHealthy(s.now()) {

@@ -33,9 +33,10 @@ type project struct {
 	info           api.Project
 	root           string
 	board          string
-	outboxPending                                    bool
-	outboxSeq, controlEventSeq, committedBindingRev  atomic.Uint64
-	committedBound                                   atomic.Bool
+	outboxPending                                   bool
+	outboxSeq, controlEventSeq, committedBindingRev atomic.Uint64
+	registeredCreatedAt                             atomic.Int64
+	committedBound, registeredCommitted             atomic.Bool
 	starts         map[string]startCursor
 	releaseRemarks func()
 	// residualActivation is the activation time of the residual ledger

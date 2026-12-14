@@ -139,7 +139,11 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	}
 	p.bindingFault("audit-appended")
 	old := p.info.Remote
-	pendingRel := p.stageBindingEvent(record, old, remote, scope, clientID)
+	pendingRel, err := p.stageBindingEvent(record, old, remote, scope, clientID)
+	if err != nil {
+		p.voidBinding(st, params, record)
+		return outcome{err: err}
+	}
 	p.info.Remote = remote
 	p.bindingRevision = record.Revision
 	p.server.bindingRevisions[p.info.ID] = record.Revision

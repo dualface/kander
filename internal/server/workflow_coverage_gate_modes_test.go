@@ -638,7 +638,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"server.go", `register`, 4, 0, map[string][]string{
+	{"server.go", `register`, 5, 0, map[string][]string{
 		"projects/create": {
 			`!remoteValid`,
 			`!localValid || !modeValid || (modeLocal && !hasLocal)`,
@@ -658,7 +658,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"repository_binding.go", `bindRepository`, 3, 0, map[string][]string{
+	{"repository_binding.go", `bindRepository`, 4, 0, map[string][]string{
 		"projects/existing": {
 			`switch next.LastAction`,
 			`default`,
@@ -697,7 +697,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"binding.go", `writeBinding`, 4, 0, map[string][]string{
+	{"binding.go", `writeBinding`, 5, 0, map[string][]string{
 		"binding/persist": {
 			`!ok`,
 			`call p.appendBindingAudit`,

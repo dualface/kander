@@ -44,7 +44,10 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject, meta ...reg
 	default:
 		return p.view(), false, nil
 	}
-	pendingRel := p.stageFirstBindEvent(meta, p.bindingRevision, binding)
+	pendingRel, err := p.stageFirstBindEvent(meta, p.bindingRevision, binding)
+	if err != nil {
+		return api.Project{}, false, err
+	}
 	_, err = s.publishBinding(p, next, params, binding)
 	if err != nil {
 		p.discardPendingControlEvent(pendingRel)

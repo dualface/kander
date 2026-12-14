@@ -351,7 +351,11 @@ func (p *project) writePolicy(scope receiptScope, expected uint64, values json.R
 	}
 	p.policyFault("audit-appended")
 	next := record.policy()
-	pendingRel := p.stagePolicyEvent(current.Values, next, record.Attempt, scope, updatedBy)
+	pendingRel, err := p.stagePolicyEvent(current.Values, next, record.Attempt, scope, updatedBy)
+	if err != nil {
+		p.voidPolicyAttempt(st, params, record)
+		return outcome{err: err}
+	}
 	if err := writeJSON(p.root, policyFile, next); err != nil {
 		p.discardPendingControlEvent(pendingRel)
 		p.voidPolicyAttempt(st, params, record)

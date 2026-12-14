@@ -294,17 +294,19 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		cursor := mustHeadCursor(t, f.srv.events)
 
-		// Crash at audit-appended (before policy.json is replaced): must emit 0 events.
+		// Crash AFTER pending policy intent is written and BEFORE policy.json is replaced.
 		p := f.policyProject()
-		p.policyFaultHook = func(stage string) {
-			if stage == "audit-appended" {
-				panic("simulated crash at audit-appended")
+		f.client.Retries = 0
+		f.srv.controlStageHook = func(kind string) {
+			if kind == "policy" {
+				panic("simulated crash after staging policy intent")
 			}
 		}
-		func() {
-			defer func() { _ = recover() }()
-			_, _ = f.put("pol-abort", 0, policyValues("main-only"))
-		}()
+		_, _ = f.put("pol-abort", 0, policyValues("main-only"))
+		f.http.Close()
+		if staged := pendingControlFiles(t, p); len(staged) != 1 {
+			t.Fatalf("expected 1 staged policy intent before restart, got %v", staged)
+		}
 		f.restart()
 		page := mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
 		for _, ev := range page.Events {
@@ -398,26 +400,31 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		f := newRebindFixture(t)
 		cursor := mustHeadCursor(t, f.srv.events)
 
-		// Crash at audit-appended: must emit 0 project.rebound events.
+		// Crash AFTER pending binding intent is written and BEFORE projects.json is replaced.
 		p := f.policyProject()
-		p.bindingFaultHook = func(stage string) {
-			if stage == "audit-appended" {
-				panic("simulated crash at binding audit-appended")
+		f.client.Retries = 0
+		f.srv.controlStageHook = func(kind string) {
+			if kind == "binding" {
+				panic("simulated crash after staging binding intent")
 			}
 		}
-		func() {
-			defer func() { _ = recover() }()
-			_, _ = f.project.Rebind(t.Context(), "bind-abort", api.ProjectBindingUpdate{
-				ExpectedRemote: f.info.Remote,
-				Remote:         "https://example.com/team/golf-aborted.git",
-			})
-		}()
+		_, _ = f.project.Rebind(t.Context(), "bind-abort", api.ProjectBindingUpdate{
+			ExpectedRemote: rebindOldRemote,
+			Remote:         "https://example.com/team/golf-aborted.git",
+		})
+		f.http.Close()
+		if staged := pendingControlFiles(t, p); len(staged) != 1 {
+			t.Fatalf("expected 1 staged binding intent before restart, got %v", staged)
+		}
 		f.restart()
 		page := mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
 		for _, ev := range page.Events {
 			if ev.Type == api.EventTypeProjectRebound {
 				t.Fatalf("aborted rebind leaked event: %+v", ev)
 			}
+		}
+		if left := pendingControlFiles(t, f.policyProject()); len(left) != 0 {
+			t.Fatalf("aborted binding intent not discarded on startup: %v", left)
 		}
 
 		// Crash at registry-replaced: must emit project.rebound rev=1 on restart.
@@ -430,7 +437,7 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		func() {
 			defer func() { _ = recover() }()
 			_, _ = f.project.Rebind(t.Context(), "bind-commit", api.ProjectBindingUpdate{
-				ExpectedRemote: f.info.Remote,
+				ExpectedRemote: rebindOldRemote,
 				Remote:         "https://example.com/team/golf-rebound.git",
 			})
 		}()

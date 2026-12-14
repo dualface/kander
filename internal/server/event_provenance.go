@@ -463,6 +463,7 @@ type pendingCommitCheck struct {
 	Attempt         string `json:"attempt,omitempty"`
 	BindingRevision uint64 `json:"binding_revision,omitzero"`
 	Remote          string `json:"remote,omitempty"`
+	CreatedAtNano   int64  `json:"created_at_nano,omitzero"`
 }
 
 type pendingControlEvent struct {
@@ -502,10 +503,11 @@ func (p *project) seedControlEventSeq() {
 // stagePendingControlEvent persists a per-operation write-ahead pending event
 // BEFORE committing the non-board business state (policy, binding, register).
 // Multiple pending operations keep distinct sequence-prefixed files and never
-// overwrite each other.
-func (p *project) stagePendingControlEvent(kind string, check pendingCommitCheck, rec eventstore.Record) string {
+// overwrite each other. Any staging error is returned so the caller aborts the
+// business commit cleanly.
+func (p *project) stagePendingControlEvent(kind string, check pendingCommitCheck, rec eventstore.Record) (string, error) {
 	if p.server.events == nil {
-		return ""
+		return "", nil
 	}
 	if rec.Event.ProjectID == "" {
 		rec.Event.ProjectID = p.info.ID
@@ -524,10 +526,12 @@ func (p *project) stagePendingControlEvent(kind string, check pendingCommitCheck
 		Check:    check,
 		Event:    rec.Event,
 	}); err != nil {
-		p.log().Error("write pending control event", "file", rel, "error", err)
-		return ""
+		return "", err
 	}
-	return rel
+	if p.server.controlStageHook != nil {
+		p.server.controlStageHook(kind)
+	}
+	return rel, nil
 }
 
 func (p *project) discardPendingControlEvent(rel string) {
@@ -538,27 +542,30 @@ func (p *project) discardPendingControlEvent(rel string) {
 	_ = os.Remove(filepath.Join(p.root, pendingControlDirRel()))
 }
 
-func (p *project) stageRegisterEvent(meta []registerMeta, info api.Project) string {
+func (p *project) stageRegisterEvent(meta []registerMeta, info api.Project) (string, error) {
 	ctx, clientID := extractRegisterMeta(meta)
 	ev, err := newProjectRegisteredEvent(info, eventOriginOf(ctx), resolveEventActor(ctx, clientID), info.CreatedAt)
 	if err != nil {
-		p.log().Error("build project registered event", "error", err)
-		return ""
+		return "", err
 	}
-	return p.stagePendingControlEvent("register", pendingCommitCheck{Kind: "register"}, eventstore.Record{
-		OutboxID: info.ID + ":register:1",
+	createdAtNano := info.CreatedAt.UTC().UnixNano()
+	return p.stagePendingControlEvent("register", pendingCommitCheck{
+		Kind:          "register",
+		Remote:        info.Remote,
+		CreatedAtNano: createdAtNano,
+	}, eventstore.Record{
+		OutboxID: fmt.Sprintf("%s:register:%d", info.ID, createdAtNano),
 		Event:    ev,
 	})
 }
 
-func (p *project) stageFirstBindEvent(meta []registerMeta, bindingRev uint64, binding string) string {
+func (p *project) stageFirstBindEvent(meta []registerMeta, bindingRev uint64, binding string) (string, error) {
 	ctx, clientID := extractRegisterMeta(meta)
 	info := p.info
 	info.Remote = binding
 	ev, err := newProjectReboundEvent(info, bindingRev, "", binding, eventOriginOf(ctx), resolveEventActor(ctx, clientID), p.server.now())
 	if err != nil {
-		p.log().Error("build project first-bound event", "error", err)
-		return ""
+		return "", err
 	}
 	return p.stagePendingControlEvent("first-bind", pendingCommitCheck{
 		Kind:            "first_bind",
@@ -570,11 +577,10 @@ func (p *project) stageFirstBindEvent(meta []registerMeta, bindingRev uint64, bi
 	})
 }
 
-func (p *project) stagePolicyEvent(oldValues json.RawMessage, next api.ProjectPolicy, attempt string, scope receiptScope, updatedBy string) string {
+func (p *project) stagePolicyEvent(oldValues json.RawMessage, next api.ProjectPolicy, attempt string, scope receiptScope, updatedBy string) (string, error) {
 	ev, err := newProjectPolicyUpdatedEvent(p.info, oldValues, next, scope.origin, scope.eventActor(updatedBy))
 	if err != nil {
-		p.log().Error("build project policy event", "error", err)
-		return ""
+		return "", err
 	}
 	return p.stagePendingControlEvent("policy", pendingCommitCheck{
 		Kind:     "policy",
@@ -587,13 +593,12 @@ func (p *project) stagePolicyEvent(oldValues json.RawMessage, next api.ProjectPo
 	})
 }
 
-func (p *project) stageBindingEvent(record bindingAudit, oldRemote, remote string, scope receiptScope, clientID string) string {
+func (p *project) stageBindingEvent(record bindingAudit, oldRemote, remote string, scope receiptScope, clientID string) (string, error) {
 	info := p.info
 	info.Remote = remote
 	ev, err := newProjectReboundEvent(info, record.Revision, oldRemote, remote, scope.origin, scope.eventActor(validClientID(clientID)), record.At)
 	if err != nil {
-		p.log().Error("build project rebound event", "error", err)
-		return ""
+		return "", err
 	}
 	return p.stagePendingControlEvent("binding", pendingCommitCheck{
 		Kind:            "binding",
@@ -614,6 +619,12 @@ func (p *project) stageBindingEvent(record bindingAudit, oldRemote, remote strin
 func (p *project) isPendingControlCommitted(check pendingCommitCheck) (committed, discard bool) {
 	switch check.Kind {
 	case "register":
+		if !p.registeredCommitted.Load() {
+			return false, true
+		}
+		if check.CreatedAtNano != 0 && p.registeredCreatedAt.Load() != check.CreatedAtNano {
+			return false, true
+		}
 		return true, false
 	case "first_bind":
 		if p.committedBound.Load() {
