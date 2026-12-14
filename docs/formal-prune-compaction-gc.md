@@ -1,6 +1,6 @@
 # Archive Pruning, Review Compaction, and GC Crash-Recovery Formal Verification
 
-This companion document details the six M14 state machines (`archiveprune`, `archivepruneguards`, `reviewcompaction`, `compactionguards`, `servergcreceipt`, and `clientgcremoval`) referenced from the [formal verification inventory](formal-verification.md#v2-state-machine-inventory) and registered through the single aggregate module `formal/KanderFormal/Alphabets/PruneCompactionGC.lean`.
+This companion document details the seven M14 state machines (`archiveprune`, `archivepruneguards`, `reviewcompaction`, `compactionguards`, `servergcreceipt`, `servergcroster`, and `clientgcremoval`) referenced from the [formal verification inventory](formal-verification.md#v2-state-machine-inventory) and registered through the single aggregate module `formal/KanderFormal/Alphabets/PruneCompactionGC.lean`.
 
 ## Overview and Differential Vector Bounds
 
@@ -11,6 +11,7 @@ This companion document details the six M14 state machines (`archiveprune`, `arc
 | `reviewcompaction` | `Machines/ReviewCompaction.lean`, `Proofs/ReviewCompaction.lean` | `Alphabets/ReviewCompaction.lean`: stateful, `depth = 6`, 12 curated events (`204` state-event rows, `153,303` bytes) | `internal/statemachine/reviewcompaction`; `internal/board/{compaction.go,compaction_kernel.go}` & `internal/server/gc.go` (`CompactionSkippedProtectiveOnly`) |
 | `compactionguards` | `Machines/CompactionGuards.lean`, `Proofs/ReviewCompaction.lean` | `Alphabets/ReviewCompaction.lean`: stateless (`params := []`), `depth = 1`, 100% exhaustive domain (`44` rows, `12,623` bytes: `8` `readReceiptFallback` + `32` `validateReceipt` + `4` `compactionPreflight`) | `internal/statemachine/compactionguards`; `internal/board/{compaction.go,compaction_receipt.go,compaction_kernel.go}` |
 | `servergcreceipt` | `Machines/ServerGCReceipt.lean`, `Proofs/ServerGCReceipt.lean` | `Alphabets/ServerGCReceipt.lean`: stateful, `depth = 4`, 35 curated events (`560` BFS rows, `285,588` bytes) + `2` targeted traces (`15` steps, `9,708` bytes) | `internal/statemachine/servergcreceipt`; `internal/server/{gc.go,gc_kernel.go}` |
+| `servergcroster` | `Machines/ServerGCRoster.lean`, `Proofs/ServerGCRoster.lean` | `Alphabets/ServerGCRoster.lean`: stateful, `depth = 4`, 21 curated events (`442` BFS rows, `209,904` bytes) + `5` targeted traces (`22` steps, `11,843` bytes) | `internal/statemachine/servergcroster`; `internal/server/{gc.go,gc_rosters.go}` |
 | `clientgcremoval` | `Machines/ClientGCRemoval.lean`, `Proofs/ClientGCRemoval.lean` | `Alphabets/ClientGCRemoval.lean`: stateful, `depth = 6`, 19 curated events (`285` BFS rows, `96,602` bytes) + `4` targeted traces (`33` steps, `14,204` bytes) | `internal/statemachine/clientgcremoval`; `internal/remote/{gc_removal.go,gc_removal_kernel.go}` |
 
 **Why `archivepruneguards` and `compactionguards` use `depth = 1`:** both machines are pure stateless decision tables (`params := []`) whose guards and outputs depend only on event arguments (`SettleBackupEntry`, `StuckReadGate`, `GroupControlGate`; `ReadReceiptFallback`, `ValidateReceipt`, `CompactionPreflight`). Every single input combination of their entire unpruned event domains (`76` rows and `44` rows respectively) is evaluated at `depth = 1`, achieving 100% domain coverage without event pruning.
@@ -42,6 +43,15 @@ In `internal/server/gc_kernel.go` and `internal/server/gc.go`, `evaluateReceiptD
 - **Audited theorems (`Proofs/ServerGCReceipt.lean`, 19 audited theorems):** `wellTyped`, `init`, `step_inv`, `reachable_inv`, `checkDue_complete_spec`, `checkDue_short_circuit_sound`, `stale_due_cleared_on_recovery`, `batch_and_shard_delete_require_checkDue_and_intent`, `hash_changed_and_not_due_both_hand_off_to_scan`, `settle_count_requires_intent_rewrite`, `pending_or_import_or_dryRun_never_mutates`, `never_deletes_inuse_pending_or_replaced_receipt`, `unreadable_blocked_until_recoverReadable`, `shard_lockBusy_preserves_suffix`, `shard_suffix_replay_converges`, `arbitrary_cut_restart_converges` (universally parameterized over all 960 current-round receipt facts across all reachable cuts including `file = unreadable` via `beginRecovery` + `recoverReadable` + fresh `checkDue`), `witness_hash_change_hands_off_to_scan`, `witness_not_due_handoff_and_rewrite_failure`, `witness_unreadable_recovers_and_converges`.
 - **Tests:** `internal/server/server_gc_receipt_kernel_test.go`, `gc_test.go`, `gc_intent_test.go`, `gc_fix_test.go`, `gc_group_release_test.go`, `gc_lock_test.go`.
 
+## Server GC Staged Roster Cleanup (`servergcroster`)
+
+`servergcroster` models staged roster expiration and crash-safe removal across `publication-rosters/` and `integration-rosters/`: `evaluate(kind, hasHead, importPend, txPending, lockBusy, damaged, activeRef, ageDue, dryRun)` classifies each candidate into `stopped` (`importPend || txPending || lockBusy`), `kept` (`damaged`), `skip` (`activeRef || !ageDue`, never entering `kept`), `planDelete` (`dryRun`, zero mutation), or `delete` (mutation authorized); `removeHead(ok)` deletes `head.json` on integration rosters before any part file; `removeParts(ok)` requires `!headPresent` (so integration `head.json` is strictly removed first, and crash-after-head restarts with `hasHead = false` converge directly through `removeParts`); `finishClean(ok)` requires `!headPresent && !partsPresent` before removing the leaf directory and transitioning to `removed`, while any removal failure transitions to `kept` as a terminal state. Queries: `canDeleteHead`, `canDeleteParts`, `canFinishClean`, `canMutate`, `isPlanned`, `isSkipped`, `isKept`, `isRemoved`, `isStopped`.
+
+In `internal/server/gc_rosters.go`, `expireRosters` runs after `compact` and `expireReceipts` in batches of at most 100 candidates per `NoWait` project-lock hold (`admitRosterPass` + `board.RequireNoPendingOperationsNoWait`), inspects every directory and regular file via `internal/fs` no-follow primitives, protects active `prepared` publications (failing closed on unreadable/corrupt `publications/*.json`) and `reserved`/`pushing` integrations, and delegates every verdict and deletion step to `servergcroster.Step` and its queries before unlinking any file or directory.
+
+- **Audited theorems (`Proofs/ServerGCRoster.lean`, 15 audited theorems):** `wellTyped`, `init`, `step_inv`, `reachable_inv`, `evaluate_complete_spec`, `blocked_never_deletes`, `protected_or_young_skips_never_kept`, `damaged_becomes_kept_never_mutates`, `dryRun_never_mutates`, `integration_parts_require_head_gone`, `finishClean_requires_files_gone`, `failure_transitions_to_kept_terminal`, `witness_publication_3step_removed`, `witness_integration_4step_removed`, `witness_integration_crash_after_head_converges`.
+- **Tests:** `internal/server/gc_rosters_test.go`, `internal/server/gc_command_test.go`, `internal/remote/gc_command_test.go`.
+
 ## Client GC Worktree Removal & Power-Loss Recovery (`clientgcremoval`)
 
 `clientgcremoval` models the persistent `gc-removals/<task>/g<gen>.json` recovery protocol across `writeRecord`, `removeWorktreeDir`, `dropStaleRecord`, `pruneRegistration(lockHeld, dryRun, stillRegistered, stillPrunable)`, `observePinned`, `unlockRegistration`, `unregisterDryRunCheck`, `branchMoved`, `observeBranchGone`, `observeIntentGone`, `deleteBranch`, `removeIntent`, `removeRecord`, and `preflightResume`. Queries: `dryRunUnregisterAllows`, `canFinishRemoval`, `isConverged`.
@@ -53,7 +63,7 @@ On `dir = present`, `resumeRemoval` projects the reachable `present` restart sta
 
 ## External TCB Assumptions
 
-All six machines rely on:
+All seven machines rely on:
 
 1. **Formal toolchain:** the Lean 4 kernel and its three standard axioms (`propext`, `Classical.choice`, `Quot.sound`); generator differential compensation at the registered bounds and targeted traces above, plus SHA-256 source-digest checks (`scripts/formal-check.sh`).
 2. **Locks and concurrency:** exclusive board and run-execution locks (`board.lock`, `review-run-<id>.lock`, `journal.lock`), server maintenance/project locks (`p.maintenance`, `p.mu`), and client per-generation worktree locks (`worktree-<exec>.lock`).

@@ -578,7 +578,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"publication_roster.go", `publicationRosterRoute`, 2, 0, map[string][]string{
+	{"publication_roster.go", `publicationRosterRoute`, 1, 0, map[string][]string{
 		"publications/roster": {
 			`route "POST " + base + "/{publication}/roster-parts"`,
 			`peer < 8`,
@@ -586,7 +586,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"publication_roster.go", `storePublicationPart`, 5, 0, map[string][]string{
+	{"publication_roster.go", `storePublicationPart`, 9, 0, map[string][]string{
 		"publications/roster": {
 			`!rosterAllows(rosterassembly.PublicationPage{Size: sizeOK, InRange: part.Index < part.Count, Last: part.Index+1 == part.Count, Full: len(part.Members) == api.RosterPartLimit})`,
 			`found`,
@@ -595,6 +595,24 @@ var workflowSites = []workflowSite{
 			`!api.ValidIdentity(m.TaskID) || m.Generation == 0 || m.Revision == 0`,
 			`range part.Members`,
 			`!standing`,
+			`call checkRosterPartCount`,
+			`call p.checkRosterProjectQuota`,
+		},
+	}},
+
+	{"integration_roster.go", `storeIntegrationPart`, 11, 0, map[string][]string{
+		"integrations/roster": {
+			`!rosterAllows(size) || part.Index >= part.Count || !api.ValidIdentity(part.ExecutionID) || !api.ValidIdentity(part.ActorExecutionID)`,
+			`actor.ExecutionID != part.ActorExecutionID`,
+			`!found`,
+			`!rosterAllows(rosterassembly.SameSubject{Group: head.Group == part.GroupID, Client: head.Client == h.clientID, Actor: head.Actor == actor.ExecutionID, Execution: head.Execution == part.ExecutionID, Generation: head.Generation == actor.Generation, Count: head.Count == part.Count})`,
+			`part.Index < head.Next`,
+			`!rosterAllows(rosterassembly.Repeat{Stored: found, Identical: slices.Equal(old.Members, part.Members) && slices.Equal(old.Edges, part.Edges)})`,
+			`range part.Members`,
+			`member.TaskID <= last`,
+			`!rosterAllows(rosterassembly.Append{NextIndex: part.Index == head.Next, InRange: part.Index < head.Count, Ordered: ordered})`,
+			`call checkRosterPartCount`,
+			`call p.checkRosterProjectQuota`,
 		},
 	}},
 
@@ -790,6 +808,7 @@ var workflowSites = []workflowSite{
 			`o.project == "" && ctx.Err() == nil`,
 			`call g.compact`,
 			`call g.expireReceipts`,
+			`call g.expireRosters`,
 			`call servicectl.TrimLog`,
 		},
 	}},

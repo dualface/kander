@@ -151,7 +151,15 @@ var workflowEffectPaths = map[string][]string{
 		"call p.decidePrepareNew @ after 4 / callback p.boardTransaction / after 2 / status, err := p.decidePrepareNew(ev, cause)",
 	},
 	"publication_roster.go publicationRosterRoute": {
-		"call p.storePublicationPart @ callback s.projectRoute / after 3 / err := p.storePublicationPart(r.PathValue(\"publication\"), holderOf(r).clientID, part)",
+		"call p.storePublicationPart @ callback s.projectRoute / after 2 / err := p.storePublicationPart(r.PathValue(\"publication\"), holderOf(r).clientID, part)",
+	},
+	"publication_roster.go storePublicationPart": {
+		"call checkRosterPartCount @ after 1 / init err != nil / err := checkRosterPartCount(part.Count)",
+		"call p.checkRosterProjectQuota @ after 7 / init err != nil / err := p.checkRosterProjectQuota(dir, part.Count, partBytes, 0)",
+	},
+	"integration_roster.go storeIntegrationPart": {
+		"call checkRosterPartCount @ after 1 / init err != nil / err := checkRosterPartCount(part.Count)",
+		"call p.checkRosterProjectQuota @ after 13 / init err != nil / err := p.checkRosterProjectQuota(dir, part.Count, partBytes+headBytes, oldHeadBytes)",
 	},
 	"http.go \"POST /api/v1/projects\"": {
 		"call s.register @ callback s.domain / after 1 / info, created, err := s.register(req)",
@@ -228,6 +236,7 @@ var workflowEffectPaths = map[string][]string{
 	"gc.go run": {
 		"call g.compact @ range g.targets / after 1 / else err != nil / else err != nil / g.compact(ctx, target, o, &project)",
 		"call g.expireReceipts @ range g.targets / after 1 / else err != nil / else err != nil / g.expireReceipts(ctx, target, o, &project)",
+		"call g.expireRosters @ range g.targets / after 1 / else err != nil / else err != nil / g.expireRosters(ctx, target, o, &project)",
 		"call servicectl.TrimLog @ if o.project == \"\" && ctx.Err() == nil / trim, err := servicectl.TrimLog(g.data, o.logKeep, o.dryRun)",
 	},
 	"residuals.go registerResidualRoutes": {
