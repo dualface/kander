@@ -6,27 +6,27 @@ namespace KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission
 open KanderFormal UnifiedWorkflow MultiTakeoverModel CoreExamples WorkflowProgress
 
 theorem unavailable (cfg : UnifiedConfig) (s : SpecHTTP.Service)
-    (blocked : httpReady s.prod = false) (q : SpecEdit) (n : NoteInput) :
+    (blocked : httpReady s.prod = false) (done : boardWaiting s.prod = false) (q : SpecEdit) (n : NoteInput) :
     SpecHTTP.evalSpec cfg s q = (s,.error .unavailable) ∧
     SpecHTTP.Failure.unavailable.status = some 503 ∧
     evalSpec cfg s.prod q = (.rejected .notReady s.prod,none) ∧
     evalNote cfg s.prod n = (.rejected .notReady s.prod,none) := by
   simp [SpecHTTP.evalSpec, SpecHTTP.Failure.status, evalNote, evalSpec, evalProdWrite,
-    receiptRouteReady, blocked]
+    receiptRouteReady, blocked, done]
 
 theorem dispatch_blocked (cfg : UnifiedConfig) (s : ProdState)
-    (blocked : httpReady s = false) (next : UnifiedState) :
+    (blocked : httpReady s = false) (done : boardWaiting s = false) (next : UnifiedState) :
     ProdRefused cfg s (.routeDispatch .putTaskDocument none next) .notReady s ∧
     ProdRefused cfg s (.routeDispatch .postTaskRequests none next) .notReady s ∧
     ProdRefused cfg s (.routeDispatch .postTaskRequestAnswer none next) .notReady s := by
-  simp [ProdRefused,evalProdWrite,blocked]
+  simp [ProdRefused,evalProdWrite,blocked,done]
 
 /-- In a queued request the route lookup may already have succeeded.
 Neither that result nor an old receipt authorizes bypassing lockBoard. -/
 theorem lock_blocks (s : ProdState)
     (stop : s.controlFiles.control.startupLease.closing = true ∨
-      s.controlFiles.importBroken = true ∨ s.controlFiles.control.importPub.intentPresent = true) : httpReady s = false := by
-  rcases stop with h | h | h <;> simp [httpReady, boardLockReady, h]
+      s.controlFiles.importBroken = true) : httpReady s = false := by
+  rcases stop with h | h <;> simp [httpReady, boardLockReady, h]
 
 theorem route_blocks (s : ProdState)
     (stop : s.controlFiles.control.startupLease.serving = false ∨ s.controlFiles.projectOpen = false) :
@@ -36,10 +36,10 @@ theorem route_blocks (s : ProdState)
 set_option maxRecDepth 16000
 set_option maxHeartbeats 6000000
 
-private def cfg := Prefix.config witnessUnifiedConfig
+def cfg := Prefix.config witnessUnifiedConfig
 private def submitted := fromUnified submittedProject 100 (fun _ => 130)
 private def noted := after submitted (.note firstInput)
-private def edit : SpecEdit where
+def edit : SpecEdit where
   key := 21
   scope := 11
   taskID := 1
@@ -50,11 +50,11 @@ private def edit : SpecEdit where
   digest := 110
   received := 110
   git := ⟨"task/repaired","v2"⟩
-private def row := edit.apply (MultiTakeoverProgress.reviewSlot 1 .deliver)
+def row := edit.apply (MultiTakeoverProgress.reviewSlot 1 .deliver)
 private def updated : SpecHTTP.Service := {prod := after noted (.editSpec edit)}
-private def stale := {edit with key := 22}
-private def conflict := SpecHTTP.Failure.revisionConflict 1 2 3
-private def saved := updated.save stale conflict
+def stale := {edit with key := 22}
+def conflict := SpecHTTP.Failure.revisionConflict 1 2 3
+def saved := updated.save stale conflict
 
 def Replies (s : SpecHTTP.Service) :=
   SpecHTTP.evalSpec cfg s edit = (s,.ok ⟨200,row⟩) ∧
@@ -79,7 +79,7 @@ theorem written :
   exact ⟨published_submission.1.append (.cons ea (.cons eb (.nil _))),wf,
     sa,sb,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
-private def startup (p : ProdState) (sl : StartupLeaseRecovery.MultiProjectState) :=
+def startup (p : ProdState) (sl : StartupLeaseRecovery.MultiProjectState) :=
   applyUnifiedToProd p none {project p with control := {p.controlFiles.control with
     startupLease := sl}} .loopStartupOpenReopen
 
@@ -92,7 +92,7 @@ private theorem startup_step (p : ProdState) (sl : StartupLeaseRecovery.MultiPro
 private def stopping := {saved with
   prod := startup saved.prod {saved.prod.controlFiles.control.startupLease with closing := true}}
 
-private def importing : SpecHTTP.Service :=
+def importing : SpecHTTP.Service :=
   let c := saved.prod.controlFiles.control
   let cp := cfg.control
   let u := {project saved.prod with control := {c with
@@ -106,25 +106,26 @@ def Refuses (s : SpecHTTP.Service) :=
   evalNote cfg s.prod firstInput = (.rejected .notReady s.prod,none) ∧
   SpecHTTP.evalSpec cfg s {edit with expected := 3} = (s,.error .unavailable)
 
-private theorem refuses (s : SpecHTTP.Service) (no : httpReady s.prod = false) : Refuses s :=
-  ⟨(unavailable cfg s no edit firstInput).1,(unavailable cfg s no stale firstInput).1,
-    (unavailable cfg s no edit firstInput).2.2.2,
-    (unavailable cfg s no {edit with expected := 3} firstInput).1⟩
+private theorem refuses (s : SpecHTTP.Service) (no : httpReady s.prod = false)
+    (done : boardWaiting s.prod = false := by rfl) : Refuses s :=
+  ⟨(unavailable cfg s no done edit firstInput).1,(unavailable cfg s no done stale firstInput).1,
+    (unavailable cfg s no done edit firstInput).2.2.2,
+    (unavailable cfg s no done {edit with expected := 3} firstInput).1⟩
 
 theorem closing_and_import :
     Replies saved ∧ routeReady saved.prod = true ∧ boardLockReady saved.prod = true ∧
     ProdStep cfg saved.prod stopping.prod ∧ routeReady stopping.prod = true ∧
     boardLockReady stopping.prod = false ∧ Refuses stopping ∧
     ProdStep cfg saved.prod importing.prod ∧ routeReady importing.prod = true ∧
-    boardLockReady importing.prod = false ∧ Refuses importing := by
+    boardWaiting importing.prod = true ∧ SpecHTTP.evalSpec cfg importing edit = (importing,.waiting edit) := by
   have begin : ProdStep cfg saved.prod importing.prod :=
     .execUnified (request := none) .postProjectImport none
       (.stepControl (.beginImport published_submission.2.1 false false rfl))
       rfl ⟨(fun h => by cases h),(fun _ h => by cases h)⟩ (.unchanged rfl rfl)
   exact ⟨written.2.2.2.2.2.2.2,rfl,rfl,startup_step _ _ .beginClosing,rfl,rfl,refuses _ rfl,
-    begin,rfl,rfl,refuses _ rfl⟩
+    begin,rfl,rfl,rfl⟩
 
-private def broken (s : SpecHTTP.Service) : SpecHTTP.Service :=
+def broken (s : SpecHTTP.Service) : SpecHTTP.Service :=
   {s with prod := {s.prod with controlFiles := {s.prod.controlFiles with importBroken := true}}}
 
 /-- An unreadable intent and an unsuccessful recovery both mark the

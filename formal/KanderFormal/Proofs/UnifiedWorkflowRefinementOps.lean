@@ -289,7 +289,7 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
   | core request =>
     dsimp only at hRef
     split at hRef
-    · cases hRef; exact ⟨rfl,rfl,rfl⟩
+    · split at hRef <;> cases hRef; exact ⟨rfl,rfl,rfl⟩
     split at hRef
     · cases hRef
     split at hRef
@@ -358,7 +358,7 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
     dsimp only at hRef
     letI := Classical.propDecidable
     split at hRef
-    · cases hRef; exact ⟨rfl,rfl,rfl⟩
+    · split at hRef <;> cases hRef; exact ⟨rfl,rfl,rfl⟩
     split at hRef
     · cases hRef
     · split at hRef
@@ -388,7 +388,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
   | core request =>
     dsimp only at hAcc
     split at hAcc
-    · cases hAcc
+    · split at hAcc <;> cases hAcc
     split at hAcc
     · rename_i hit
       cases hAcc
@@ -658,7 +658,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
     dsimp only at hAcc
     letI := Classical.propDecidable
     split at hAcc
-    · cases hAcc
+    · split at hAcc <;> cases hAcc
     split at hAcc
     · rename_i hAll
       cases hAcc

@@ -372,11 +372,15 @@ turn the lost response into a fresh server write. -/
 theorem refuse_late_replay {q v}
     (later : WorkflowProgress.Path (ProdStep config) next q)
     (answer : AnswerAt (project q) v follow.address) :
-    ProdRefused config q (.routeDispatch .postTaskRequestAnswer none v) (if httpReady q then .invalidTransition else .notReady) q := by
+    let req := ProdWriteRequest.routeDispatch .postTaskRequestAnswer none v
+    evalProdWrite config q req = if httpReady q then .rejected .invalidTransition q
+      else if boardWaiting q then .waiting req q else .rejected .notReady q := by
+  intro req
+  unfold req
   have saved : next.controlFiles.retiredRequests 2 (.journal follow.key) = some ⟨5,4,1,false,0⟩ := rfl
   cases ready : httpReady q with
   | true => exact (retired_refuses_answer (cfg := config) (retired_survives later saved) answer ready).2
-  | false => simp [ProdRefused,evalProdWrite,boardDispatchReady,ready]
+  | false => simp [evalProdWrite,boardDispatchReady,ready]
 
 
 def audited : List Lean.Name := [

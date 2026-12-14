@@ -46,7 +46,7 @@ theorem neg_dispatch_renewal (cfg : UnifiedConfig) (p : ProdState)
     cases eq
   simp only [ProdRefused, evalProdWrite]
   split
-  · exact ⟨_,rfl⟩
+  · rename_i blocked; cases blocked
   split
   · rename_i h; exact (noRequest h.2.2.1).elim
   · split <;> exact ⟨_, rfl⟩
@@ -84,14 +84,19 @@ theorem neg_duplicate_deferred (res : ResidualProgress.UnifiedState) :
 /-- No route name can be used as a back door to a credential-free refresh. -/
 theorem neg_dispatch_expiry_override (cfg : UnifiedConfig) (p : ProdState)
     (entry : ProdWriteEntry) (tid : Nat) (v : UnifiedState) :
-    ∃ err, ProdRefused cfg p (.routeDispatch entry (some tid) v) err p := by
+    (∃ err, ProdRefused cfg p (.routeDispatch entry (some tid) v) err p) ∨
+    evalProdWrite cfg p (.routeDispatch entry (some tid) v) =
+      .waiting (.routeDispatch entry (some tid) v) p := by
   have noRequest : ¬ RenewBinding entry (some tid) (project p) v := by
     intro h
     obtain ⟨_, _, _, eq, _⟩ := h.2 tid rfl
     cases eq
   simp only [ProdRefused, evalProdWrite]
   split
-  · exact ⟨_,rfl⟩
+  · split
+    · exact .inr rfl
+    · exact .inl ⟨_,rfl⟩
+  left
   split
   · rename_i h; exact (noRequest h.2.2.1).elim
   · split <;> exact ⟨_, rfl⟩

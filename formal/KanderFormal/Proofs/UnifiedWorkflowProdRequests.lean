@@ -19,7 +19,7 @@ theorem core_write_refines {cfg : UnifiedConfig} {p q : ProdState} {req : CoreWr
   unfold evalProdWrite at ok
   dsimp only at ok
   split at ok
-  · cases ok
+  · split at ok <;> cases ok
   rw [fresh] at ok
   simp only [Bool.false_eq_true, ↓reduceIte] at ok
   split at ok
@@ -130,8 +130,7 @@ private theorem refuse_wrong_handler {s : ProdState} {v : UnifiedState} {e : Pro
     ProdRefused cfg s (.routeDispatch e none v) .routeDisallowed s := by
   unfold ProdRefused evalProdWrite
   letI := Classical.propDecidable
-  simp [hs, bad]
-  exact ready
+  simp [-boardDispatchReady, ready, hs, bad]
 
 private theorem liveReady : WritesReady live.control :=
   ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩

@@ -12,10 +12,6 @@ inductive ProdWriteError where
   | notReady | admissionBlocked | routeDisallowed | invalidTransition | idempotencyMismatch
   deriving DecidableEq, Repr
 
-inductive ProdWriteOutcome where
-  | accepted (next : ProdState)
-  | rejected (err : ProdWriteError) (next : ProdState)
-
 /-! ## Executable write protocols
 
 The inputs describe requests, never a proposed successor. The production
@@ -221,15 +217,20 @@ def specReplay (s : MultiState) (q : SpecEdit) : Option MemberSlot := do
 
 /-- domainWithBodyLimit checks ready before project lookup. The lock
 holder checks closing and the outcome of import failure settlement
-after queuing. No board operation runs inside a pending import. -/
+after queuing. A durable publication intent is not a lock state. -/
 def routeReady (p : ProdState) : Bool :=
   p.controlFiles.control.startupLease.serving && p.controlFiles.projectOpen
 
 def boardLockReady (p : ProdState) : Bool :=
-  !p.controlFiles.control.startupLease.closing && !p.controlFiles.importBroken &&
-    !p.controlFiles.control.importPub.intentPresent
+  !p.controlFiles.control.startupLease.closing && !p.controlFiles.importBroken
 
-def httpReady (p : ProdState) : Bool := routeReady p && boardLockReady p
+/-- The online importer owns the mutex through publication AND lease
+settlement. markImportBroken models failure settlement and unlock.
+An already queued request observes shutdown only when the mutex is free. -/
+def boardWaiting (p : ProdState) : Bool :=
+  routeReady p && p.controlFiles.control.importLeasePause && !p.controlFiles.importBroken
+
+def httpReady (p : ProdState) : Bool := routeReady p && !boardWaiting p && boardLockReady p
 
 @[simp] def boardDispatchReady (p : ProdState) : ProdWriteEntry → Bool
   | .putTaskDocument | .postTaskRequests | .postTaskRequestAnswer => httpReady p
@@ -387,6 +388,11 @@ inductive ProdWriteRequest where
   | issueAdmit (gs : List WorkflowProgress.Goal) (ev : IssueProviderJoint.GroupWorkEvidence)
   | routeDispatch (entry : ProdWriteEntry) (renewTask : Option Nat) (uNext : UnifiedState)
 
+inductive ProdWriteOutcome where
+  | accepted (next : ProdState)
+  | rejected (err : ProdWriteError) (next : ProdState)
+  | waiting (request : ProdWriteRequest) (unchanged : ProdState)
+
 /-- Request evaluator (`PMQA-001(d)`): the concrete operational constructors
 (`core`, `forgetLost`, `memberRenew`, `targetConfirm`, `indexedListQuery`, `issueAdmit`) execute the
 production Lean kernels/evaluators directly, while the generic specification-level
@@ -396,7 +402,9 @@ rejected branch returns `.rejected err p` preserving `p` and `readView p`. -/
 noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteRequest → ProdWriteOutcome
   | .core request =>
-    if !receiptRouteReady p request then .rejected .notReady p else
+    if !receiptRouteReady p request then
+      if boardWaiting p then .waiting (.core request) p else .rejected .notReady p
+    else
     if (replayReceipt p request).isSome then .accepted p else
     match executeCore cfg (project p) request with
     | none => .rejected (coreFailure p request) p
@@ -468,7 +476,9 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     else .rejected .invalidTransition p
   | .routeDispatch entry renewTask uNext =>
     letI := Classical.propDecidable
-    if !boardDispatchReady p entry then .rejected .notReady p else
+    if !boardDispatchReady p entry then
+      if boardWaiting p then .waiting (.routeDispatch entry renewTask uNext) p else .rejected .notReady p
+    else
     if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext ∧
         RenewBinding entry renewTask (project p) uNext ∧ LeaseWriteReady p uNext ∧ AnswerGate p entry uNext then
       .accepted (applyUnifiedToProd p renewTask uNext entry)
@@ -488,7 +498,7 @@ noncomputable def evalSpec (cfg : UnifiedConfig) (p : ProdState) (q : SpecEdit) 
   let result := evalProdWrite cfg p (.core (.editSpec q))
   match result with
   | .accepted s => (result, (specReplay s.controlFiles.multiTakeover q).map (SpecResponse.mk 200))
-  | .rejected .. => (result, none)
+  | .rejected .. | .waiting .. => (result, none)
 
 structure NoteResponse where
   status : Nat
@@ -504,7 +514,7 @@ noncomputable def evalNote (cfg : UnifiedConfig) (p : ProdState) (n : NoteInput)
   let result := evalProdWrite cfg p (.core (.note n))
   match result with
   | .accepted s => (result, (noteReplay s.controlFiles.control n).map responseOf)
-  | .rejected .. => (result, none)
+  | .rejected .. | .waiting .. => (result, none)
 
 def StutteringRead (p : ProdState) : ProdWriteRequest → Prop
   | .indexedListQuery => True

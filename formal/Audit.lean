@@ -88,6 +88,7 @@ def transitionDependencies (env : Environment) : NameSet := Id.run do
     KanderFormal.Proofs.UnifiedWorkflowRefinement.EditReplayChecks.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecHTTP.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission.waitAudited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.CoreExamples.noteAudited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.RequestHandoffChecks.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.LostReplayChecks.audited ++
