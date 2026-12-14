@@ -171,12 +171,16 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 	}
 
 	if order == "asc" && (req.AfterSeq > math.MaxInt64 || req.AfterSeq >= headSeq) {
-		return api.EventHistoryPage{
-			Epoch:         epoch,
-			PrunedThrough: prunedThrough,
-			HeadSeq:       headSeq,
-			Events:        []api.Event{},
-		}, nil
+		return emptyHistoryPage(epoch, prunedThrough, headSeq), nil
+	}
+	if req.Since != nil && req.Until != nil && req.Since.After(*req.Until) {
+		return emptyHistoryPage(epoch, prunedThrough, headSeq), nil
+	}
+	if req.Since != nil && req.Since.After(maxTimestampNS) {
+		return emptyHistoryPage(epoch, prunedThrough, headSeq), nil
+	}
+	if req.Until != nil && req.Until.Before(minTimestampNS) {
+		return emptyHistoryPage(epoch, prunedThrough, headSeq), nil
 	}
 
 	conditions := []string{"seq <= ?"}
@@ -190,11 +194,11 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 		conditions = append(conditions, "group_id = ?")
 		args = append(args, req.GroupID)
 	}
-	if req.Since != nil {
+	if req.Since != nil && !req.Since.Before(minTimestampNS) {
 		conditions = append(conditions, "at_ns >= ?")
 		args = append(args, req.Since.UTC().UnixNano())
 	}
-	if req.Until != nil {
+	if req.Until != nil && !req.Until.After(maxTimestampNS) {
 		conditions = append(conditions, "at_ns <= ?")
 		args = append(args, req.Until.UTC().UnixNano())
 	}
@@ -240,6 +244,22 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 		NextBeforeSeq: nextBefore,
 		Events:        events,
 	}, nil
+}
+
+// minTimestampNS and maxTimestampNS bracket the exact UTC timestamps that fit
+// without overflow in SQLite's signed 64-bit integer nanosecond column at_ns.
+var (
+	minTimestampNS = time.Unix(0, math.MinInt64).UTC()
+	maxTimestampNS = time.Unix(0, math.MaxInt64).UTC()
+)
+
+func emptyHistoryPage(epoch string, prunedThrough, headSeq uint64) api.EventHistoryPage {
+	return api.EventHistoryPage{
+		Epoch:         epoch,
+		PrunedThrough: prunedThrough,
+		HeadSeq:       headSeq,
+		Events:        []api.Event{},
+	}
 }
 
 func normalizeLimit(limit, defaultLimit int) (int, error) {

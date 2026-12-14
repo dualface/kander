@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -83,10 +84,45 @@ func Maintain(options Options, project string, acknowledged bool) (result Mainte
 	return result, nil
 }
 
+const eventResetStateFile = "events-reset-in-progress.json"
+
+type eventResetProgress struct {
+	Schema     int    `json:"schema"`
+	BackupPath string `json:"backup_path,omitempty"`
+	Epoch      string `json:"epoch"`
+}
+
+func readEventResetProgress(dataDir string) (eventResetProgress, bool, error) {
+	data, found, err := fs.ReadRegularFileIfExists(dataDir, filepath.Join(dataDir, eventResetStateFile))
+	if err != nil || !found {
+		return eventResetProgress{}, found, err
+	}
+	var p eventResetProgress
+	if err := json.Unmarshal(data, &p); err != nil {
+		return eventResetProgress{}, true, err
+	}
+	if p.Schema != 1 || p.Epoch == "" {
+		return eventResetProgress{}, true, fmt.Errorf("invalid %s", eventResetStateFile)
+	}
+	return p, true, nil
+}
+
+func writeEventResetProgress(dataDir string, p eventResetProgress) error {
+	p.Schema = 1
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return fs.WriteTextAtomicPrivate(dataDir, filepath.Join(dataDir, eventResetStateFile), string(data), true)
+}
+
 // ResetEvents bypasses Server.Open, acquires the exclusive server.lock
 // directly, backs up a corrupt events.sqlite to events.sqlite.corrupt-<ts>,
 // initializes a fresh event database with a new epoch, and drains committed
-// serviceGroup/outbox/*.json files across all registered projects.
+// serviceGroup/outbox/*.json files across all registered projects. Progress is
+// persisted in events-reset-in-progress.json so an interrupted run resumes
+// filling the same epoch without re-archiving already drained batches.
 func ResetEvents(options Options) (result ResetEventsResult, err error) {
 	if !filepath.IsAbs(options.DataDir) {
 		return result, errors.New("server data directory must be an absolute path")
@@ -121,18 +157,42 @@ func ResetEvents(options Options) (result ResetEventsResult, err error) {
 	if now == nil {
 		now = time.Now
 	}
-	backupPath, freshEpoch, err := eventstore.ResetCorrupt(dir, now().UTC())
-	if err != nil {
-		return result, err
-	}
-	result = ResetEventsResult{BackupPath: backupPath, Epoch: freshEpoch}
 
-	store, err := eventstore.Open(dir, now)
-	if err != nil {
-		return result, err
+	var store *eventstore.Store
+	if progress, found, readErr := readEventResetProgress(dir); found && readErr == nil {
+		if opened, openErr := eventstore.Open(dir, now); openErr == nil {
+			if opened.Epoch() == progress.Epoch {
+				store = opened
+				result = ResetEventsResult{BackupPath: progress.BackupPath, Epoch: progress.Epoch}
+			} else {
+				_ = opened.Close()
+			}
+		}
 	}
+	if store == nil {
+		backupPath, freshEpoch, resetErr := eventstore.ResetCorrupt(dir, now().UTC())
+		if resetErr != nil {
+			return result, resetErr
+		}
+		if writeErr := writeEventResetProgress(dir, eventResetProgress{
+			BackupPath: backupPath,
+			Epoch:      freshEpoch,
+		}); writeErr != nil {
+			return result, writeErr
+		}
+		opened, openErr := eventstore.Open(dir, now)
+		if openErr != nil {
+			return result, openErr
+		}
+		store = opened
+		result = ResetEventsResult{BackupPath: backupPath, Epoch: freshEpoch}
+	}
+
+	storeClosed := false
 	defer func() {
-		err = errors.Join(err, store.Close())
+		if !storeClosed && store != nil {
+			err = errors.Join(err, store.Close())
+		}
 	}()
 
 	projects, err := readRegistry(dir)
@@ -141,19 +201,26 @@ func ResetEvents(options Options) (result ResetEventsResult, err error) {
 	}
 	slices.SortFunc(projects, func(a, b api.Project) int { return strings.Compare(a.ID, b.ID) })
 	for _, info := range projects {
-		drained, err := drainProjectOutboxOffline(dir, info, store)
-		if err != nil {
-			return result, fmt.Errorf("drain outbox for project %s: %w", info.Name, err)
+		drained, drainErr := drainProjectOutboxOffline(dir, info, store, options.resetEventsFault)
+		if drainErr != nil {
+			return result, fmt.Errorf("drain outbox for project %s: %w", info.Name, drainErr)
 		}
 		if drained > 0 {
 			result.DrainedProjects++
 			result.DrainedEvents += drained
 		}
 	}
+	storeClosed = true
+	if err := store.Close(); err != nil {
+		return result, err
+	}
+	if _, err := fs.RemoveRegularFileIfExists(dir, filepath.Join(dir, eventResetStateFile)); err != nil {
+		return result, err
+	}
 	return result, nil
 }
 
-func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventstore.Store) (int, error) {
+func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventstore.Store, fault func(stage, name string) error) (int, error) {
 	root := projectRoot(dataDir, info.Name)
 	outboxDir := filepath.Join(root, servicePath("outbox"))
 	exists, err := fs.DirectoryExists(root, outboxDir)
@@ -188,7 +255,16 @@ func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventsto
 		}
 		opID := cmp.Or(batch.OpID, strings.TrimSuffix(name, ".json"))
 		if err := board.RequirePublishedOperation(boardPath, opID); err != nil {
-			continue
+			var be *board.Error
+			if errors.As(err, &be) && be.Code == "board.transaction_pending" {
+				continue
+			}
+			return drained, fmt.Errorf("verify journal operation %s for outbox batch %s: %w", opID, name, err)
+		}
+		if fault != nil {
+			if err := fault("before-append", name); err != nil {
+				return drained, err
+			}
 		}
 		if len(batch.Events) > 0 {
 			records := make([]eventstore.Record, len(batch.Events))
@@ -216,6 +292,11 @@ func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventsto
 		}
 		if _, err := fs.RemoveRegularFileIfExists(root, filepath.Join(root, rel)); err != nil {
 			return drained, fmt.Errorf("remove drained outbox batch %s: %w", name, err)
+		}
+		if fault != nil {
+			if err := fault("after-unlink", name); err != nil {
+				return drained, err
+			}
 		}
 	}
 	return drained, nil

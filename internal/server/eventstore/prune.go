@@ -20,13 +20,17 @@ const DefaultPruneBatchSize = 1000
 // PruneRequest configures retention pruning of old events.
 // MaxAge == 0 disables age-based pruning; MaxRows == 0 disables row-count
 // pruning. When MinPinnedSeq > 0, events with seq >= MinPinnedSeq are kept.
+// ProtectedOutboxIDs names outbox_id values whose source files still reside on
+// disk and have not yet been durably unlinked; any matching row and all rows
+// with seq >= its seq are retained so replay deduplication remains intact.
 type PruneRequest struct {
-	MaxAge       time.Duration
-	MaxRows      int64
-	BatchSize    int
-	MinPinnedSeq uint64
-	DryRun       bool
-	Now          time.Time
+	MaxAge             time.Duration
+	MaxRows            int64
+	BatchSize          int
+	MinPinnedSeq       uint64
+	ProtectedOutboxIDs []string
+	DryRun             bool
+	Now                time.Time
 }
 
 // PruneResult summarizes rows pruned (or prunable in DryRun) and the resulting
@@ -328,6 +332,15 @@ func computePrunePlan(ctx context.Context, q queryRower, path string, req PruneR
 	if req.MinPinnedSeq > 0 && ceiling >= req.MinPinnedSeq {
 		ceiling = req.MinPinnedSeq - 1
 	}
+	if ceiling > 0 && len(req.ProtectedOutboxIDs) > 0 {
+		protectedMin, err := minSeqForOutboxIDs(ctx, q, req.ProtectedOutboxIDs)
+		if err != nil {
+			return prunePlan{}, err
+		}
+		if protectedMin > 0 && ceiling >= protectedMin {
+			ceiling = protectedMin - 1
+		}
+	}
 	if ceiling == 0 {
 		return prunePlan{currentThrough: currentThrough, projectedThrough: currentThrough}, nil
 	}
@@ -347,4 +360,50 @@ func computePrunePlan(ctx context.Context, q queryRower, path string, req PruneR
 		currentThrough:   currentThrough,
 		projectedThrough: max(currentThrough, highest),
 	}, nil
+}
+
+// minSeqForOutboxIDs returns the smallest seq in events matching any non-empty
+// outbox_id in ids (0 when none exist), querying in bounded chunks to stay well
+// under SQLite's bind parameter limit.
+func minSeqForOutboxIDs(ctx context.Context, q queryRower, ids []string) (uint64, error) {
+	const chunkSize = 500
+	var minSeq uint64
+	batch := make([]any, 0, chunkSize)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		placeholders := strings.Repeat("?,", len(batch)-1) + "?"
+		var raw int64
+		if err := q.QueryRowContext(
+			ctx,
+			"SELECT COALESCE(MIN(seq), 0) FROM events WHERE outbox_id IN ("+placeholders+")",
+			batch...,
+		).Scan(&raw); err != nil {
+			return err
+		}
+		if raw > 0 {
+			u := uint64(raw)
+			if minSeq == 0 || u < minSeq {
+				minSeq = u
+			}
+		}
+		batch = batch[:0]
+		return nil
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		batch = append(batch, id)
+		if len(batch) == chunkSize {
+			if err := flush(); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return 0, err
+	}
+	return minSeq, nil
 }

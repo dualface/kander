@@ -131,10 +131,11 @@ func (f *logFixture) path(rest string) string { return "/api/v1/projects/" + f.i
 // polls sends one successful request of each polling route of a card.
 func (f *logFixture) polls(t *testing.T, wait string) []string {
 	t.Helper()
+	cursor := mustHeadCursor(t, f.s.events)
 	task := "/tasks/" + f.task
 	calls := []struct{ method, path, key string }{
-		{http.MethodGet, f.path("/events?wait=" + wait), ""},
-		{http.MethodGet, "/api/v1/events?wait=" + wait, ""},
+		{http.MethodGet, f.path("/events?cursor=" + cursor + "&wait=" + wait), ""},
+		{http.MethodGet, "/api/v1/events?cursor=" + cursor + "&wait=" + wait, ""},
 		{http.MethodPost, f.path("/snapshot"), ""},
 		{http.MethodGet, f.path("/tasks"), ""},
 		{http.MethodPost, f.path(task + "/renew"), ""},
@@ -277,6 +278,11 @@ func TestEventWaitIsNotSlowness(t *testing.T) {
 		r.Pattern = projectEvents
 		return r
 	}
+	all := func(query string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/events"+query, nil)
+		r.Pattern = allEvents
+		return r
+	}
 	renew := httptest.NewRequest(http.MethodPost, "/api/v1/projects/p/tasks/t/renew", nil)
 	renew.Pattern = "POST /api/v1/projects/{project}/tasks/{task}/renew"
 	for _, c := range []struct {
@@ -297,6 +303,11 @@ func TestEventWaitIsNotSlowness(t *testing.T) {
 		{"wait=120 counts as 60s, took 61s", events("?wait=120"), http.StatusOK, 61 * time.Second, slog.LevelInfo},
 		{"wait=25 failed quickly", events("?wait=25"), http.StatusServiceUnavailable, 10 * time.Millisecond, slog.LevelInfo},
 		{"wait=25 refused at 25.5s", events("?wait=25"), http.StatusBadRequest, 25*time.Second + 500*time.Millisecond, slog.LevelInfo},
+		{"allEvents wait=25 took 25.5s", all("?cursor=e:1&wait=25"), http.StatusOK, 25*time.Second + 500*time.Millisecond, slog.LevelDebug},
+		{"allEvents wait=25 took 26s", all("?cursor=e:1&wait=25"), http.StatusOK, 26 * time.Second, slog.LevelInfo},
+		{"allEvents wait=120 counts as 60s, took 60.5s", all("?cursor=e:1&wait=120"), http.StatusOK, 60*time.Second + 500*time.Millisecond, slog.LevelDebug},
+		{"allEvents wait=120 counts as 60s, took 61s", all("?cursor=e:1&wait=120"), http.StatusOK, 61 * time.Second, slog.LevelInfo},
+		{"allEvents wait=25 refused at 25.5s", all("?cursor=e:1&wait=25"), http.StatusBadRequest, 25*time.Second + 500*time.Millisecond, slog.LevelInfo},
 		{"a renewal has no wait to take off", renew, http.StatusOK, time.Second, slog.LevelInfo},
 		{"a renewal took 999ms", renew, http.StatusOK, 999 * time.Millisecond, slog.LevelDebug},
 	} {

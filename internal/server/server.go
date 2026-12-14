@@ -76,6 +76,8 @@ type Options struct {
 	EventMaxRows int64
 	// MinPinnedEventSeq, when set, protects events with seq >= returned value from pruning.
 	MinPinnedEventSeq func() uint64
+	// resetEventsFault injects deterministic mid-drain failures in ResetEvents tests.
+	resetEventsFault func(stage, name string) error
 }
 
 // Server is one opened data directory. Open takes its exclusive lock; Close
@@ -245,12 +247,25 @@ func Open(o Options) (*Server, error) {
 		s.Close()
 		return nil, err
 	}
+	if resetPending, err := fs.RegularFileExists(s.data, filepath.Join(s.data, eventResetStateFile)); err != nil {
+		s.Close()
+		return nil, err
+	} else if resetPending {
+		s.Close()
+		return nil, fmt.Errorf("unfinished event store reset (%s); run kander server maintain --reset-events --maintenance to resume", eventResetStateFile)
+	}
 	store, err := eventstore.Open(s.data, s.now)
 	if err != nil {
 		s.Close()
 		return nil, err
 	}
 	s.events = newEventHub(store)
+	if s.maintenance == nil && s.offlineImportProject == "" {
+		if err := s.saveEventRetentionPolicy(false); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	if err := s.load(); err != nil {
 		s.Close()
 		return nil, err
@@ -326,6 +341,9 @@ func (s *Server) close() error {
 		p.releaseRemarks()
 	}
 	if s.events != nil {
+		if s.maintenance == nil && s.offlineImportProject == "" {
+			err = errors.Join(err, s.saveEventRetentionPolicy(true))
+		}
 		err = errors.Join(err, s.events.close())
 	}
 	if s.lock != nil {
@@ -337,6 +355,20 @@ func (s *Server) close() error {
 		s.lockFile = nil
 	}
 	return err
+}
+
+func (s *Server) saveEventRetentionPolicy(cleanShutdown bool) error {
+	var pinned uint64
+	if s.minPinnedEventSeq != nil {
+		pinned = s.minPinnedEventSeq()
+	}
+	return writeEventRetentionPolicy(s.data, eventRetentionPolicy{
+		Schema:            1,
+		MaxRows:           s.eventMaxRows,
+		HasPinnedCallback: s.minPinnedEventSeq != nil,
+		PinnedSeq:         pinned,
+		CleanShutdown:     cleanShutdown,
+	})
 }
 
 func closingError() *api.Error {

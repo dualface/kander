@@ -513,6 +513,46 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 		t.Fatalf("since+projects+types = %+v", sincePage.Events)
 	}
 
+	// Out-of-int64-nanosecond-range valid RFC3339 sentinels must not wrap around.
+	for _, route := range []string{
+		"/api/v1/events/history",
+		"/api/v1/projects/" + alphaInfo.ID + "/events/history",
+	} {
+		for _, q := range []string{
+			"?until=9999-12-31T00:00:00Z",
+			"?since=0001-01-01T00:00:00Z",
+			"?since=0001-01-01T00:00:00Z&until=9999-12-31T00:00:00Z",
+		} {
+			code, body := doEventHTTP(t, h.URL, route+q, api.ProtocolVersion)
+			if code != http.StatusOK {
+				t.Fatalf("GET %s%s = %d (%s), want 200", route, q, code, string(body))
+			}
+			var page api.EventHistoryPage
+			if err := json.Unmarshal(body, &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Events) == 0 {
+				t.Fatalf("GET %s%s returned empty history (nanosecond wrap-around): %s", route, q, string(body))
+			}
+		}
+		for _, q := range []string{
+			"?since=9999-12-31T00:00:00Z",
+			"?until=0001-01-01T00:00:00Z",
+		} {
+			code, body := doEventHTTP(t, h.URL, route+q, api.ProtocolVersion)
+			if code != http.StatusOK {
+				t.Fatalf("GET %s%s = %d (%s), want 200", route, q, code, string(body))
+			}
+			var page api.EventHistoryPage
+			if err := json.Unmarshal(body, &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Events) != 0 {
+				t.Fatalf("GET %s%s = %d events, want 0", route, q, len(page.Events))
+			}
+		}
+	}
+
 	// Invalid history query parameters return HTTP 400.
 	for _, bad := range []string{
 		"/api/v1/events/history?wait=1",
@@ -525,6 +565,7 @@ func TestEventsHistoryQueriesPaginationFiltersAndNoBoardLock(t *testing.T) {
 		"/api/v1/events/history?order=sideways",
 		"/api/v1/events/history?since=not-a-time",
 		"/api/v1/events/history?until=not-a-time",
+		"/api/v1/events/history?since=2027-01-01T00:00:00Z&until=2026-01-01T00:00:00Z",
 		"/api/v1/events/history?limit=0",
 		"/api/v1/events/history?limit=1001",
 	} {
