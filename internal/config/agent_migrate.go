@@ -353,11 +353,16 @@ func convertLegacyAgentEntry(name string, legacy map[string]any) (AgentDefinitio
 		if dialect != name {
 			def.DisplayName = ""
 		}
-		// Legacy AgentFor resolved an omitted path on a non-built-in alias to
-		// the entry's own name (e.g. a PATH wrapper named agy-1), while keeping
-		// process_name inherited from the built-in dialect.
-		if !IsBuiltinAgent(name) {
-			def.Path = name
+		// Legacy AgentFor resolved an omitted path via AgentExecutableName(name):
+		// a built-in name keeps its own built-in executable (e.g. agents.agy with
+		// dialect "claude" still runs "agy"), and a non-built-in alias uses its
+		// own name on PATH, while process_name stays inherited from the dialect.
+		if dialect != name {
+			if ownBuiltin, _, ok := LookupBuiltinAgent(name); ok {
+				def.Path = ownBuiltin.Path
+			} else {
+				def.Path = name
+			}
 		}
 	case IsBuiltinAgent(name):
 		baseDef, _, _ := LookupBuiltinAgent(name)
@@ -534,13 +539,14 @@ func applyLegacySession(name string, raw any, target *AgentSessionDefinition) er
 			if mode != "discovered" {
 				target.Discovery = nil
 			}
+			target.File = nil
 		}
 		target.Mode = mode
 	}
 
 	var jsonField string
 	hasJSONField := false
-	if rawJF, exists := obj["json_field"]; exists {
+	if rawJF, exists := obj["json_field"]; exists && rawJF != nil {
 		s, ok := rawJF.(string)
 		if !ok {
 			return fmt.Errorf("%s: session.json_field must be a string", name)
@@ -551,6 +557,8 @@ func applyLegacySession(name string, raw any, target *AgentSessionDefinition) er
 
 	if rawAlloc, exists := obj["allocate"]; exists {
 		switch typed := rawAlloc.(type) {
+		case nil:
+			target.Allocate = nil
 		case []any:
 			cmd, err := decodeStrictStringSlice(typed)
 			if err != nil {
@@ -589,14 +597,18 @@ func applyLegacySession(name string, raw any, target *AgentSessionDefinition) er
 	}
 
 	if rawDisc, exists := obj["discovery"]; exists {
-		disc, err := decodeLegacySessionDiscovery(name, rawDisc)
-		if err != nil {
-			return err
+		if rawDisc == nil {
+			target.Discovery = nil
+		} else {
+			disc, err := decodeLegacySessionDiscovery(name, rawDisc)
+			if err != nil {
+				return err
+			}
+			target.Discovery = disc
 		}
-		target.Discovery = disc
 	}
 
-	if rawFile, exists := obj["file"]; exists {
+	if rawFile, exists := obj["file"]; exists && rawFile != nil {
 		if _, ok := asObject(rawFile); !ok {
 			return fmt.Errorf("%s: session.file must be an object", name)
 		}

@@ -621,3 +621,78 @@ func TestLegacyAgentMigrationCleanDuplicateKeysInRawJSON(t *testing.T) {
 		t.Fatalf("future_keep was lost during duplicate-key cleanup: %+v", after["agents"])
 	}
 }
+
+func TestLegacyAgentMigrationCrossDialectBuiltinAndNullableSessionFields(t *testing.T) {
+	setupHome(t)
+	withTempAgentDir(t)
+
+	doc := scopeDocument(t)
+	doc["agents"] = map[string]any{
+		// Built-in name using another built-in dialect without explicit path:
+		// keeps legacy AgentExecutableName("agy") == "agy" while inheriting claude's process_name.
+		"agy": map[string]any{
+			"dialect": "claude",
+		},
+		// Legacy-valid explicit nulls on optional session subfields remain equivalent to built-in claude -> clean_only.
+		"claude": map[string]any{
+			"session": map[string]any{
+				"mode":       "generated",
+				"allocate":   nil,
+				"json_field": nil,
+				"discovery":  nil,
+				"file":       nil,
+			},
+		},
+		// Legacy-invalid top-level null must still fail closed and stay in config.json.
+		"invalid-null": map[string]any{
+			"path": nil,
+		},
+	}
+	cfgPath := writeScope(t, doc)
+
+	plan, err := PlanLegacyAgentMigration("", false, true)
+	if err != nil {
+		t.Fatalf("Plan failed: %v", err)
+	}
+	byName := map[string]LegacyAgentMigrationItem{}
+	for _, item := range plan.Items {
+		byName[item.Name] = item
+	}
+	if byName["agy"].Status != AgentMigrationStatusMigrate || !byName["agy"].OverridesBuiltin {
+		t.Fatalf("agy cross-dialect plan=%+v, want migrate with overrides_builtin=true", byName["agy"])
+	}
+	if byName["claude"].Status != AgentMigrationStatusCleanOnly || !byName["claude"].Valid {
+		t.Fatalf("claude nullable session plan=%+v, want clean_only", byName["claude"])
+	}
+	if byName["invalid-null"].Status != AgentMigrationStatusError {
+		t.Fatalf("invalid-null plan=%+v, want error", byName["invalid-null"])
+	}
+
+	res, err := ApplyLegacyAgentMigration(plan, true)
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if !res.ConfigCleaned {
+		t.Fatalf("expected config cleanup for agy and claude: %+v", res)
+	}
+
+	agyDef, src, _, ok := LookupAgentEntry("agy")
+	if !ok || src != AgentSourceGlobal {
+		t.Fatalf("migrated agy not loaded from global layer (ok=%v src=%q)", ok, src)
+	}
+	if agyDef.Path != "agy" || agyDef.ProcessName != "claude" {
+		t.Fatalf("migrated agy path=%q process_name=%q, want path=agy process_name=claude", agyDef.Path, agyDef.ProcessName)
+	}
+
+	after := readScope(t, cfgPath)
+	agentsAfter, _ := after["agents"].(map[string]any)
+	if _, exists := agentsAfter["agy"]; exists {
+		t.Fatalf("agents.agy should have been cleaned: %+v", agentsAfter["agy"])
+	}
+	if _, exists := agentsAfter["claude"]; exists {
+		t.Fatalf("agents.claude should have been cleaned: %+v", agentsAfter["claude"])
+	}
+	if _, exists := agentsAfter["invalid-null"]; !exists {
+		t.Fatalf("agents.invalid-null must be preserved in config.json")
+	}
+}
