@@ -15,33 +15,24 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Open{ToSchema: SchemaLegacy, Structured: false, Fenced: false, Consumable: true},
-	Open{ToSchema: SchemaLegacy, Structured: false, Fenced: true, Consumable: true},
-	Open{ToSchema: SchemaLegacy, Structured: true, Fenced: true, Consumable: true},
-	Open{ToSchema: SchemaReport, Structured: false, Fenced: false, Consumable: true},
+	Open{Consumable: true}, Open{Fenced: true, Consumable: true}, Open{Structured: true, Fenced: true, Consumable: true},
+	Open{ToSchema: SchemaReport, Consumable: true},
 	Open{ToSchema: SchemaReport, Structured: true, Fenced: true, Consumable: true},
-	Open{ToSchema: SchemaReceiver, Structured: false, Fenced: false, Consumable: true},
-	Open{ToSchema: SchemaReceiver, Structured: false, Fenced: true, Consumable: true},
-	Open{ToSchema: SchemaReceiver, Structured: true, Fenced: true, Consumable: true},
-	Open{ToSchema: SchemaReceiver, Structured: false, Fenced: false, Consumable: false},
-	Open{ToSchema: SchemaReceiver, Structured: true, Fenced: false, Consumable: true},
-	Close{},
-	Interpret{Valid: true, Same: true, Lineage: true},
-	Interpret{Valid: true, Same: false, Lineage: true},
-	Interpret{Valid: false, Same: true, Lineage: true},
-	Interpret{Valid: true, Same: true, Lineage: false},
-	MapLegacy{Valid: true, Same: true, Lineage: true},
-	MapLegacy{Valid: true, Same: false, Lineage: true},
-	MapLegacy{Valid: false, Same: true, Lineage: true},
-	MapLegacy{Valid: true, Same: true, Lineage: false},
+	Open{ToSchema: SchemaReceiver, Consumable: true}, Open{ToSchema: SchemaReceiver, Fenced: true, Consumable: true},
+	Open{ToSchema: SchemaReceiver, Structured: true, Fenced: true, Consumable: true}, Open{ToSchema: SchemaReceiver},
+	Open{ToSchema: SchemaReceiver, Structured: true, Consumable: true}, Close{},
+	Interpret{Valid: true, Same: true, Lineage: true}, Interpret{Valid: true, Lineage: true},
+	Interpret{Same: true, Lineage: true}, Interpret{Valid: true, Same: true},
+	MapLegacy{Valid: true, Same: true, Lineage: true}, MapLegacy{Valid: true, Lineage: true},
+	MapLegacy{Same: true, Lineage: true}, MapLegacy{Valid: true, Same: true},
 	Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: true, Owners: true, Same: true},
-	Assign{Provenance: false, Lineage: true, Covers: true, Members: true, Active: true, Owners: true, Same: true},
-	Assign{Provenance: true, Lineage: false, Covers: true, Members: true, Active: true, Owners: true, Same: true},
-	Assign{Provenance: true, Lineage: true, Covers: false, Members: true, Active: true, Owners: true, Same: true},
-	Assign{Provenance: true, Lineage: true, Covers: true, Members: false, Active: true, Owners: true, Same: true},
-	Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: false, Owners: true, Same: true},
-	Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: true, Owners: false, Same: true},
-	Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: true, Owners: true, Same: false},
+	Assign{Lineage: true, Covers: true, Members: true, Active: true, Owners: true, Same: true},
+	Assign{Provenance: true, Covers: true, Members: true, Active: true, Owners: true, Same: true},
+	Assign{Provenance: true, Lineage: true, Members: true, Active: true, Owners: true, Same: true},
+	Assign{Provenance: true, Lineage: true, Covers: true, Active: true, Owners: true, Same: true},
+	Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Owners: true, Same: true},
+	Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: true, Same: true},
+	Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: true, Owners: true},
 }
 
 func encodeParams(p Params) string {
@@ -77,46 +68,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryAvailable(s State, p Params) string {
-	return vectortest.Bool(Available(s, p))
-}
-
-func encodeQueryPending(s State, p Params) string {
-	return vectortest.Bool(Pending(s, p))
-}
-
-func encodeQueryWritable(s State, p Params) string {
-	return vectortest.Bool(Writable(s, p))
-}
-
-func encodeQueryInterpWritable(s State, p Params) string {
-	return vectortest.Bool(InterpWritable(s, p))
-}
-
-func encodeQueryLegacySchema(s State, p Params) string {
-	return vectortest.Bool(LegacySchema(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"available", encodeQueryAvailable(s, p),
-		"pending", encodeQueryPending(s, p),
-		"writable", encodeQueryWritable(s, p),
-		"interpWritable", encodeQueryInterpWritable(s, p),
-		"legacySchema", encodeQueryLegacySchema(s, p),
+		"available", vectortest.Bool(Available(s, p)),
+		"pending", vectortest.Bool(Pending(s, p)),
+		"writable", vectortest.Bool(Writable(s, p)),
+		"interpWritable", vectortest.Bool(InterpWritable(s, p)),
+		"legacySchema", vectortest.Bool(LegacySchema(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewfindings"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewfindings", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

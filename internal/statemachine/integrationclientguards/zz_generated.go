@@ -299,419 +299,170 @@ func (PendingReleaseRetire) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Retire = RetireReasonNone
-	s.MergeResult = MergeOutcomeClean
-	s.ObserveResult = ObserveOutcomeConfirmed
-	s.PushAction = PushPlanConfirmDirectly
-	s.PostPush = PushResultConfirmedOnRemote
-	s.Journal = JournalRouteStartFresh
-	s.Lease = LeaseRouteFinishIntegrated
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case PreGitRetire:
-		return stepPreGitRetire(s, ev, p)
+		next := s
+		if ev.KnownClaim && !ev.CredOk {
+			next.Retire = RetireReasonIdentityChanged
+		} else if !ev.ScopeOk {
+			next.Retire = RetireReasonScopeInvalid
+		} else if ev.IsReserved && ev.Moved {
+			next.Retire = RetireReasonTargetMoved
+		} else {
+			next.Retire = RetireReasonNone
+		}
+		return next, true
 	case PushingMovedRetire:
-		return stepPushingMovedRetire(s, ev, p)
+		next := s
+		if ev.IsPushing && ev.Moved && !ev.Contained {
+			next.Retire = RetireReasonTargetMoved
+		} else {
+			next.Retire = RetireReasonNone
+		}
+		return next, true
 	case AutoMergeRetire:
-		return stepAutoMergeRetire(s, ev, p)
+		next := s
+		if ev.AutoMerge && !ev.Kept {
+			next.Retire = RetireReasonAutoMergeLost
+		} else {
+			next.Retire = RetireReasonNone
+		}
+		return next, true
 	case CarryAutoMerge:
-		return stepCarryAutoMerge(s, ev, p)
+		if ev.Reason >= RetireReasonCount {
+			return s, false
+		}
+		if !(ev.HasAttempts && ev.ViaAutoMerge && (ev.Retired && (ev.Reason == RetireReasonClaimEnded || ev.Reason == RetireReasonIdentityChanged || ev.Reason == RetireReasonScopeInvalid) || ev.Failed && !ev.Retired)) {
+			return s, false
+		}
+		return s, true
 	case KeepMergeOnRetire:
-		return stepKeepMergeOnRetire(s, ev, p)
+		if ev.Reason >= RetireReasonCount {
+			return s, false
+		}
+		if !(ev.Reason == RetireReasonClaimEnded || ev.Reason == RetireReasonIdentityChanged || ev.Reason == RetireReasonScopeInvalid) {
+			return s, false
+		}
+		return s, true
 	case AdoptInputs:
-		return stepAdoptInputs(s, ev, p)
+		if !(ev.HasCarried && ev.SameTarget && ev.SameCommit && ev.SameViaSource) {
+			return s, false
+		}
+		return s, true
 	case AdoptRefMatch:
-		return stepAdoptRefMatch(s, ev, p)
+		if !(ev.CodeZero && ev.ShaMatches) {
+			return s, false
+		}
+		return s, true
 	case MergeTreeClassify:
-		return stepMergeTreeClassify(s, ev, p)
+		if ev.Exit >= ExitKindCount {
+			return s, false
+		}
+		next := s
+		if ev.Overflow {
+			next.MergeResult = MergeOutcomeUnverified
+		} else if ev.Exit == ExitKindZero && ev.ValidTree {
+			next.MergeResult = MergeOutcomeClean
+		} else if ev.Exit == ExitKindOne && ev.ValidTree && ev.HasConflicts {
+			next.MergeResult = MergeOutcomeConflict
+		} else if ev.Exit == ExitKindUsage {
+			next.MergeResult = MergeOutcomeGitTooOld
+		} else {
+			next.MergeResult = MergeOutcomeUnverified
+		}
+		return next, true
 	case ConfirmObserve:
-		return stepConfirmObserve(s, ev, p)
+		next := s
+		if !ev.Contains {
+			next.ObserveResult = ObserveOutcomeRecoveryRequired
+		} else if !ev.ExecMatch {
+			next.ObserveResult = ObserveOutcomeRecoveryRequired
+		} else if ev.TargetSame {
+			next.ObserveResult = ObserveOutcomeConfirmed
+		} else if ev.LastTry {
+			next.ObserveResult = ObserveOutcomeRecoveryRequired
+		} else {
+			next.ObserveResult = ObserveOutcomeRetry
+		}
+		return next, true
 	case ReplayRangeOk:
-		return stepReplayRangeOk(s, ev, p)
+		if !(ev.NoMerges && ev.RevNonempty && ev.RevWithinMax && ev.ChainWithinMax) {
+			return s, false
+		}
+		return s, true
 	case VerifyReplayOk:
-		return stepVerifyReplayOk(s, ev, p)
+		if !(ev.ReviewOk && ev.ReplayListOk && ev.RevWithinMax && ev.PatchesEqual) {
+			return s, false
+		}
+		return s, true
 	case PrePushCheck:
-		return stepPrePushCheck(s, ev, p)
+		next := s
+		if ev.Contains {
+			next.PushAction = PushPlanConfirmDirectly
+		} else if ev.HeadAtExpected {
+			next.PushAction = PushPlanProceedPush
+		} else {
+			next.PushAction = PushPlanRotateMoved
+		}
+		return next, true
 	case PostPushCheck:
-		return stepPostPushCheck(s, ev, p)
+		next := s
+		if ev.VerifyOk && !ev.Contains && !ev.HeadAtExpected {
+			next.PostPush = PushResultRotateMoved
+		} else if ev.VerifyOk && ev.Contains {
+			next.PostPush = PushResultConfirmedOnRemote
+		} else {
+			next.PostPush = PushResultRecoveryRequired
+		}
+		return next, true
 	case IntentRefusalMoved:
-		return stepIntentRefusalMoved(s, ev, p)
+		if !(ev.KnownFailure && ev.TargetMoved) {
+			return s, false
+		}
+		return s, true
 	case ResumeJournalGuard:
-		return stepResumeJournalGuard(s, ev, p)
+		next := s
+		if ev.Fresh {
+			next.Journal = JournalRouteStartFresh
+		} else if !(ev.DecodedOk && ev.SchemaOne && ev.SameOptions) {
+			next.Journal = JournalRouteRejectChanged
+		} else if ev.HasResult {
+			next.Journal = JournalRouteReturnResult
+		} else {
+			next.Journal = JournalRouteResumePending
+		}
+		return next, true
 	case ServerLeaseRoute:
-		return stepServerLeaseRoute(s, ev, p)
+		next := s
+		if ev.IsIntegrated {
+			next.Lease = LeaseRouteFinishIntegrated
+		} else if ev.StatusReleased {
+			if ev.HasReleaseCall && !ev.ReleaseCallFailed {
+				next.Lease = LeaseRouteReplayReleaseThenRetire
+			} else {
+				next.Lease = LeaseRouteRecoveryRequired
+			}
+		} else if ev.StatusLost {
+			next.Lease = LeaseRouteRetireClaimEnded
+		} else if ev.StatusStands {
+			next.Lease = LeaseRouteContinueActive
+		} else {
+			next.Lease = LeaseRouteRecoveryRequired
+		}
+		return next, true
 	case PendingReleaseRetire:
-		return stepPendingReleaseRetire(s, ev, p)
+		next := s
+		if ev.Releasing {
+			next.Retire = RetireReasonClaimEnded
+		} else {
+			next.Retire = RetireReasonNone
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepPreGitRetire(s State, ev PreGitRetire, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.CredOk
-	t1 := ev.KnownClaim && t0
-	var t2 RetireReason
-	if t1 {
-		t2 = RetireReasonIdentityChanged
-	} else {
-		t3 := !ev.ScopeOk
-		var t4 RetireReason
-		if t3 {
-			t4 = RetireReasonScopeInvalid
-		} else {
-			t5 := ev.IsReserved && ev.Moved
-			var t6 RetireReason
-			if t5 {
-				t6 = RetireReasonTargetMoved
-			} else {
-				t6 = RetireReasonNone
-			}
-			t4 = t6
-		}
-		t2 = t4
-	}
-	next := s
-	next.Retire = t2
-	return next, true
-}
-
-func stepPushingMovedRetire(s State, ev PushingMovedRetire, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Contained
-	t1 := ev.Moved && t0
-	t2 := ev.IsPushing && t1
-	var t3 RetireReason
-	if t2 {
-		t3 = RetireReasonTargetMoved
-	} else {
-		t3 = RetireReasonNone
-	}
-	next := s
-	next.Retire = t3
-	return next, true
-}
-
-func stepAutoMergeRetire(s State, ev AutoMergeRetire, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Kept
-	t1 := ev.AutoMerge && t0
-	var t2 RetireReason
-	if t1 {
-		t2 = RetireReasonAutoMergeLost
-	} else {
-		t2 = RetireReasonNone
-	}
-	next := s
-	next.Retire = t2
-	return next, true
-}
-
-func stepCarryAutoMerge(s State, ev CarryAutoMerge, p Params) (State, bool) {
-	if ev.Reason >= RetireReasonCount {
-		return s, false
-	}
-	t0 := ev.Reason == RetireReasonClaimEnded
-	t1 := ev.Reason == RetireReasonIdentityChanged
-	t2 := ev.Reason == RetireReasonScopeInvalid
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := ev.Retired && t4
-	t6 := !ev.Retired
-	t7 := ev.Failed && t6
-	t8 := t5 || t7
-	t9 := ev.ViaAutoMerge && t8
-	t10 := ev.HasAttempts && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepKeepMergeOnRetire(s State, ev KeepMergeOnRetire, p Params) (State, bool) {
-	if ev.Reason >= RetireReasonCount {
-		return s, false
-	}
-	t0 := ev.Reason == RetireReasonClaimEnded
-	t1 := ev.Reason == RetireReasonIdentityChanged
-	t2 := ev.Reason == RetireReasonScopeInvalid
-	t3 := t1 || t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdoptInputs(s State, ev AdoptInputs, p Params) (State, bool) {
-	t0 := ev.SameCommit && ev.SameViaSource
-	t1 := ev.SameTarget && t0
-	t2 := ev.HasCarried && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdoptRefMatch(s State, ev AdoptRefMatch, p Params) (State, bool) {
-	t0 := ev.CodeZero && ev.ShaMatches
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMergeTreeClassify(s State, ev MergeTreeClassify, p Params) (State, bool) {
-	if ev.Exit >= ExitKindCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	var t0 MergeOutcome
-	if ev.Overflow {
-		t0 = MergeOutcomeUnverified
-	} else {
-		t1 := ev.Exit == ExitKindZero
-		t2 := t1 && ev.ValidTree
-		var t3 MergeOutcome
-		if t2 {
-			t3 = MergeOutcomeClean
-		} else {
-			t4 := ev.Exit == ExitKindOne
-			t5 := ev.ValidTree && ev.HasConflicts
-			t6 := t4 && t5
-			var t7 MergeOutcome
-			if t6 {
-				t7 = MergeOutcomeConflict
-			} else {
-				t8 := ev.Exit == ExitKindUsage
-				var t9 MergeOutcome
-				if t8 {
-					t9 = MergeOutcomeGitTooOld
-				} else {
-					t9 = MergeOutcomeUnverified
-				}
-				t7 = t9
-			}
-			t3 = t7
-		}
-		t0 = t3
-	}
-	next := s
-	next.MergeResult = t0
-	return next, true
-}
-
-func stepConfirmObserve(s State, ev ConfirmObserve, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Contains
-	var t1 ObserveOutcome
-	if t0 {
-		t1 = ObserveOutcomeRecoveryRequired
-	} else {
-		t2 := !ev.ExecMatch
-		var t3 ObserveOutcome
-		if t2 {
-			t3 = ObserveOutcomeRecoveryRequired
-		} else {
-			var t4 ObserveOutcome
-			if ev.TargetSame {
-				t4 = ObserveOutcomeConfirmed
-			} else {
-				var t5 ObserveOutcome
-				if ev.LastTry {
-					t5 = ObserveOutcomeRecoveryRequired
-				} else {
-					t5 = ObserveOutcomeRetry
-				}
-				t4 = t5
-			}
-			t3 = t4
-		}
-		t1 = t3
-	}
-	next := s
-	next.ObserveResult = t1
-	return next, true
-}
-
-func stepReplayRangeOk(s State, ev ReplayRangeOk, p Params) (State, bool) {
-	t0 := ev.RevWithinMax && ev.ChainWithinMax
-	t1 := ev.RevNonempty && t0
-	t2 := ev.NoMerges && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepVerifyReplayOk(s State, ev VerifyReplayOk, p Params) (State, bool) {
-	t0 := ev.RevWithinMax && ev.PatchesEqual
-	t1 := ev.ReplayListOk && t0
-	t2 := ev.ReviewOk && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPrePushCheck(s State, ev PrePushCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 PushPlan
-	if ev.Contains {
-		t0 = PushPlanConfirmDirectly
-	} else {
-		var t1 PushPlan
-		if ev.HeadAtExpected {
-			t1 = PushPlanProceedPush
-		} else {
-			t1 = PushPlanRotateMoved
-		}
-		t0 = t1
-	}
-	next := s
-	next.PushAction = t0
-	return next, true
-}
-
-func stepPostPushCheck(s State, ev PostPushCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Contains
-	t1 := !ev.HeadAtExpected
-	t2 := t0 && t1
-	t3 := ev.VerifyOk && t2
-	var t4 PushResult
-	if t3 {
-		t4 = PushResultRotateMoved
-	} else {
-		t5 := ev.VerifyOk && ev.Contains
-		var t6 PushResult
-		if t5 {
-			t6 = PushResultConfirmedOnRemote
-		} else {
-			t6 = PushResultRecoveryRequired
-		}
-		t4 = t6
-	}
-	next := s
-	next.PostPush = t4
-	return next, true
-}
-
-func stepIntentRefusalMoved(s State, ev IntentRefusalMoved, p Params) (State, bool) {
-	t0 := ev.KnownFailure && ev.TargetMoved
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResumeJournalGuard(s State, ev ResumeJournalGuard, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 JournalRoute
-	if ev.Fresh {
-		t0 = JournalRouteStartFresh
-	} else {
-		t1 := ev.SchemaOne && ev.SameOptions
-		t2 := ev.DecodedOk && t1
-		t3 := !t2
-		var t4 JournalRoute
-		if t3 {
-			t4 = JournalRouteRejectChanged
-		} else {
-			var t5 JournalRoute
-			if ev.HasResult {
-				t5 = JournalRouteReturnResult
-			} else {
-				t5 = JournalRouteResumePending
-			}
-			t4 = t5
-		}
-		t0 = t4
-	}
-	next := s
-	next.Journal = t0
-	return next, true
-}
-
-func stepServerLeaseRoute(s State, ev ServerLeaseRoute, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 LeaseRoute
-	if ev.IsIntegrated {
-		t0 = LeaseRouteFinishIntegrated
-	} else {
-		var t1 LeaseRoute
-		if ev.StatusReleased {
-			t2 := !ev.ReleaseCallFailed
-			t3 := ev.HasReleaseCall && t2
-			var t4 LeaseRoute
-			if t3 {
-				t4 = LeaseRouteReplayReleaseThenRetire
-			} else {
-				t4 = LeaseRouteRecoveryRequired
-			}
-			t1 = t4
-		} else {
-			var t5 LeaseRoute
-			if ev.StatusLost {
-				t5 = LeaseRouteRetireClaimEnded
-			} else {
-				var t6 LeaseRoute
-				if ev.StatusStands {
-					t6 = LeaseRouteContinueActive
-				} else {
-					t6 = LeaseRouteRecoveryRequired
-				}
-				t5 = t6
-			}
-			t1 = t5
-		}
-		t0 = t1
-	}
-	next := s
-	next.Lease = t0
-	return next, true
-}
-
-func stepPendingReleaseRetire(s State, ev PendingReleaseRetire, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 RetireReason
-	if ev.Releasing {
-		t0 = RetireReasonClaimEnded
-	} else {
-		t0 = RetireReasonNone
-	}
-	next := s
-	next.Retire = t0
-	return next, true
 }

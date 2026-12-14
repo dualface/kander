@@ -88,236 +88,149 @@ func (RemoveMember) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Exists = false
-	s.Rev = 0
-	s.Epoch = 0
-	s.Last = false
-	s.Blocked = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Claim:
-		return stepClaim(s, ev, p)
+		if ev.ExpRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.ExpEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(s.Exists && ev.Same || ev.ExpRev == s.Rev && ev.ExpEpoch == s.Epoch && ev.Room && !(s.Exists && ev.TokenSame) && (!s.Exists || ev.MembersOk) && ev.Membership) {
+			return s, false
+		}
+		next := s
+		next.Exists = true
+		var t0 uint64
+		if s.Exists && ev.Same {
+			t0 = s.Rev
+		} else {
+			t0 = s.Rev + uint64(1)
+		}
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		var t1 uint64
+		if s.Exists && ev.Same {
+			t1 = s.Epoch
+		} else {
+			t1 = s.Epoch + uint64(1)
+		}
+		if t1 > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		next.Epoch = t1
+		if s.Exists && ev.Same {
+			next.Last = s.Last
+		} else {
+			next.Last = false
+		}
+		return next, true
 	case Reconcile:
-		return stepReconcile(s, ev, p)
+		if ev.ArgEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if ev.ExpRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.BlockedAfter > uint64(p.Members) {
+			return s, false
+		}
+		if !(s.Exists && ev.OwnerSame && ev.TokenSame && ev.ArgEpoch == s.Epoch && (ev.ExpRev == s.Rev || s.Last && ev.Same) && ev.MembersOk && ev.Membership && ev.Recoveries && !ev.ReqFail && (!ev.Changed || ev.Room)) {
+			return s, false
+		}
+		next := s
+		var t0 uint64
+		if ev.Changed {
+			t0 = s.Rev + uint64(1)
+		} else {
+			t0 = s.Rev
+		}
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		next.Last = s.Last || ev.Changed
+		var t1 uint64
+		if ev.Changed {
+			t1 = ev.BlockedAfter
+		} else {
+			t1 = s.Blocked
+		}
+		if t1 > uint64(p.Members) {
+			return s, false
+		}
+		next.Blocked = t1
+		return next, true
 	case Recover:
-		return stepRecover(s, ev, p)
+		if ev.ExpRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.ExpEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(s.Exists && ev.ExpRev == s.Rev && ev.ExpEpoch == s.Epoch && ev.Room && ev.Known && ev.MemberBlocked && ev.Expect && ev.MemberOk && s.Blocked >= uint64(1)) {
+			return s, false
+		}
+		next := s
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		next.Last = false
+		if s.Blocked < uint64(1) {
+			return s, false
+		}
+		t1 := s.Blocked - uint64(1)
+		if t1 > uint64(p.Members) {
+			return s, false
+		}
+		next.Blocked = t1
+		return next, true
 	case RemoveMember:
-		return stepRemoveMember(s, ev, p)
+		if ev.ExpRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.ExpEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if ev.BlockedAfter > uint64(p.Members) {
+			return s, false
+		}
+		if !(s.Exists && ev.ExpRev == s.Rev && ev.ExpEpoch == s.Epoch && ev.Room && ev.Known && ev.Unstarted && ev.Membership && ev.Remaining && ev.NoDependents && ev.BlockedAfter <= s.Blocked) {
+			return s, false
+		}
+		next := s
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		next.Last = false
+		if ev.BlockedAfter > uint64(p.Members) {
+			return s, false
+		}
+		next.Blocked = ev.BlockedAfter
+		return next, true
 	}
 	return s, false
 }
 
-func stepClaim(s State, ev Claim, p Params) (State, bool) {
-	if ev.ExpRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.ExpEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := s.Exists && ev.Same
-	t1 := ev.ExpRev == s.Rev
-	t2 := ev.ExpEpoch == s.Epoch
-	t3 := s.Exists && ev.TokenSame
-	t4 := !t3
-	t5 := !s.Exists
-	t6 := t5 || ev.MembersOk
-	t7 := t6 && ev.Membership
-	t8 := t4 && t7
-	t9 := ev.Room && t8
-	t10 := t2 && t9
-	t11 := t1 && t10
-	t12 := t0 || t11
-	if !t12 {
-		return s, false
-	}
-	t13 := s.Exists && ev.Same
-	var t14 uint64
-	if t13 {
-		t14 = s.Rev
-	} else {
-		t15 := s.Rev + uint64(1)
-		t14 = t15
-	}
-	if t14 > uint64(p.MaxRev) {
-		return s, false
-	}
-	t16 := s.Exists && ev.Same
-	var t17 uint64
-	if t16 {
-		t17 = s.Epoch
-	} else {
-		t18 := s.Epoch + uint64(1)
-		t17 = t18
-	}
-	if t17 > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t19 := s.Exists && ev.Same
-	var t20 bool
-	if t19 {
-		t20 = s.Last
-	} else {
-		t20 = false
-	}
-	next := s
-	next.Exists = true
-	next.Rev = t14
-	next.Epoch = t17
-	next.Last = t20
-	return next, true
-}
-
-func stepReconcile(s State, ev Reconcile, p Params) (State, bool) {
-	if ev.ArgEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	if ev.ExpRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.BlockedAfter > uint64(p.Members) {
-		return s, false
-	}
-	t0 := ev.ArgEpoch == s.Epoch
-	t1 := ev.ExpRev == s.Rev
-	t2 := s.Last && ev.Same
-	t3 := t1 || t2
-	t4 := !ev.ReqFail
-	t5 := !ev.Changed
-	t6 := t5 || ev.Room
-	t7 := t4 && t6
-	t8 := ev.Recoveries && t7
-	t9 := ev.Membership && t8
-	t10 := ev.MembersOk && t9
-	t11 := t3 && t10
-	t12 := t0 && t11
-	t13 := ev.TokenSame && t12
-	t14 := ev.OwnerSame && t13
-	t15 := s.Exists && t14
-	if !t15 {
-		return s, false
-	}
-	var t16 uint64
-	if ev.Changed {
-		t17 := s.Rev + uint64(1)
-		t16 = t17
-	} else {
-		t16 = s.Rev
-	}
-	if t16 > uint64(p.MaxRev) {
-		return s, false
-	}
-	t18 := s.Last || ev.Changed
-	var t19 uint64
-	if ev.Changed {
-		t19 = ev.BlockedAfter
-	} else {
-		t19 = s.Blocked
-	}
-	if t19 > uint64(p.Members) {
-		return s, false
-	}
-	next := s
-	next.Rev = t16
-	next.Last = t18
-	next.Blocked = t19
-	return next, true
-}
-
-func stepRecover(s State, ev Recover, p Params) (State, bool) {
-	if ev.ExpRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.ExpEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := ev.ExpRev == s.Rev
-	t1 := ev.ExpEpoch == s.Epoch
-	t2 := s.Blocked >= uint64(1)
-	t3 := ev.MemberOk && t2
-	t4 := ev.Expect && t3
-	t5 := ev.MemberBlocked && t4
-	t6 := ev.Known && t5
-	t7 := ev.Room && t6
-	t8 := t1 && t7
-	t9 := t0 && t8
-	t10 := s.Exists && t9
-	if !t10 {
-		return s, false
-	}
-	t11 := s.Rev + uint64(1)
-	if t11 > uint64(p.MaxRev) {
-		return s, false
-	}
-	if s.Blocked < uint64(1) {
-		return s, false
-	}
-	t12 := s.Blocked - uint64(1)
-	if t12 > uint64(p.Members) {
-		return s, false
-	}
-	next := s
-	next.Rev = t11
-	next.Last = false
-	next.Blocked = t12
-	return next, true
-}
-
-func stepRemoveMember(s State, ev RemoveMember, p Params) (State, bool) {
-	if ev.ExpRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.ExpEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	if ev.BlockedAfter > uint64(p.Members) {
-		return s, false
-	}
-	t0 := ev.ExpRev == s.Rev
-	t1 := ev.ExpEpoch == s.Epoch
-	t2 := ev.BlockedAfter <= s.Blocked
-	t3 := ev.NoDependents && t2
-	t4 := ev.Remaining && t3
-	t5 := ev.Membership && t4
-	t6 := ev.Unstarted && t5
-	t7 := ev.Known && t6
-	t8 := ev.Room && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	t11 := s.Exists && t10
-	if !t11 {
-		return s, false
-	}
-	t12 := s.Rev + uint64(1)
-	if t12 > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.BlockedAfter > uint64(p.Members) {
-		return s, false
-	}
-	next := s
-	next.Rev = t12
-	next.Last = false
-	next.Blocked = ev.BlockedAfter
-	return next, true
-}
-
 // WrapUpBlocked evaluates the wrapUpBlocked query.
 func WrapUpBlocked(s State, p Params) bool {
-	t0 := s.Blocked >= uint64(1)
-	t1 := s.Exists && t0
-	return t1
+	return s.Exists && s.Blocked >= uint64(1)
 }
 
 // AllBlocked evaluates the allBlocked query.
 func AllBlocked(s State, p Params) bool {
-	t0 := s.Blocked == uint64(p.Members)
-	t1 := s.Exists && t0
-	return t1
+	return s.Exists && s.Blocked == uint64(p.Members)
 }
 
 // Retryable evaluates the retryable query.

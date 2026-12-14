@@ -174,269 +174,110 @@ func (ResolveCovered) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Assigned = false
-	s.Chain = false
-	s.Closed = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Assign:
-		return stepAssign(s, ev, p)
+		if s.Assigned {
+			return s, false
+		}
+		next := s
+		next.Assigned = true
+		return next, true
 	case Close:
-		return stepClose(s, ev, p)
+		if s.Closed {
+			return s, false
+		}
+		next := s
+		next.Closed = true
+		return next, true
 	case Submit:
-		return stepSubmit(s, ev, p)
+		if ev.Status >= StatusCount {
+			return s, false
+		}
+		if ev.Dup >= DupCount {
+			return s, false
+		}
+		if ev.Ref >= RefCount {
+			return s, false
+		}
+		if !(!s.Closed && s.Assigned && ev.Expect && ev.Exec && ev.Full && ev.Current && ev.Ledger && ev.Available && ev.Shape && ev.AuthorOk && ev.FieldsOk && ev.Bound && ev.EvidenceOk && ev.WaiverOk && !(ev.Status == StatusWithdrawn) && !(ev.Status == StatusOther) && (ev.Gate && !(ev.Status == StatusDeferred) || !ev.Gate && (ev.Status == StatusFixed || ev.Status == StatusDeferred || ev.Status == StatusRejected)) && (!(ev.Status == StatusWaived) || ev.Security) && !(ev.Dup == DupConflict) && (!(ev.Dup == DupSame) || s.Chain) && (ev.Dup == DupSame || ev.Ref == RefEmpty && !s.Chain || ev.Ref == RefLast && s.Chain)) {
+			return s, false
+		}
+		next := s
+		next.Chain = true
+		return next, true
 	case Withdraw:
-		return stepWithdraw(s, ev, p)
+		if ev.Dup >= DupCount {
+			return s, false
+		}
+		if ev.Ref >= RefCount {
+			return s, false
+		}
+		if !(!s.Closed && s.Assigned && ev.Expect && ev.Declared && ev.Excluded && ev.Named && ev.Ledger && ev.Available && ev.Shape && ev.AuthorOk && ev.FieldsOk && ev.Bound && ev.EvidenceOk && ev.WaiverOk && !(ev.Dup == DupConflict) && (!(ev.Dup == DupSame) || s.Chain) && (ev.Dup == DupSame || ev.Ref == RefEmpty && !s.Chain || ev.Ref == RefLast && s.Chain)) {
+			return s, false
+		}
+		next := s
+		next.Chain = true
+		return next, true
 	case ResolveReference:
-		return stepResolveReference(s, ev, p)
+		if !(ev.Known && !ev.Seen) {
+			return s, false
+		}
+		return s, true
 	case ResolveDecision:
-		return stepResolveDecision(s, ev, p)
+		if ev.Status >= StatusCount {
+			return s, false
+		}
+		if !(!ev.Gate || ev.Decision || ev.Status == StatusFixed && ev.HasFix) {
+			return s, false
+		}
+		return s, true
 	case ResolveStatus:
-		return stepResolveStatus(s, ev, p)
+		if ev.Status >= StatusCount {
+			return s, false
+		}
+		if !(ev.Basis && (ev.Status == StatusFixed || ev.Status == StatusRejected || ev.Status == StatusDeferred && !ev.Gate)) {
+			return s, false
+		}
+		return s, true
 	case ResolveEvidence:
-		return stepResolveEvidence(s, ev, p)
+		if ev.Status >= StatusCount {
+			return s, false
+		}
+		var t0 bool
+		if ev.Status == StatusFixed {
+			t0 = ev.ValidFix && ev.Verified
+		} else {
+			t0 = !ev.HasFix && !ev.HasVerification
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	case ResolveOrder:
-		return stepResolveOrder(s, ev, p)
+		if ev.Status >= StatusCount {
+			return s, false
+		}
+		if !(!(ev.Status == StatusFixed) || !ev.SameCommit) {
+			return s, false
+		}
+		return s, true
 	case ResolveCovered:
-		return stepResolveCovered(s, ev, p)
+		if !ev.Seen {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepAssign(s State, ev Assign, p Params) (State, bool) {
-	t0 := !s.Assigned
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Assigned = true
-	return next, true
-}
-
-func stepClose(s State, ev Close, p Params) (State, bool) {
-	t0 := !s.Closed
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Closed = true
-	return next, true
-}
-
-func stepSubmit(s State, ev Submit, p Params) (State, bool) {
-	if ev.Status >= StatusCount {
-		return s, false
-	}
-	if ev.Dup >= DupCount {
-		return s, false
-	}
-	if ev.Ref >= RefCount {
-		return s, false
-	}
-	t0 := !s.Closed
-	t1 := ev.EvidenceOk && ev.WaiverOk
-	t2 := ev.Bound && t1
-	t3 := ev.FieldsOk && t2
-	t4 := ev.AuthorOk && t3
-	t5 := ev.Shape && t4
-	t6 := ev.Available && t5
-	t7 := ev.Ledger && t6
-	t8 := ev.Current && t7
-	t9 := ev.Full && t8
-	t10 := ev.Exec && t9
-	t11 := ev.Expect && t10
-	t12 := ev.Status == StatusWithdrawn
-	t13 := !t12
-	t14 := ev.Status == StatusOther
-	t15 := !t14
-	t16 := ev.Status == StatusDeferred
-	t17 := !t16
-	t18 := ev.Gate && t17
-	t19 := !ev.Gate
-	t20 := ev.Status == StatusFixed
-	t21 := ev.Status == StatusDeferred
-	t22 := ev.Status == StatusRejected
-	t23 := t21 || t22
-	t24 := t20 || t23
-	t25 := t19 && t24
-	t26 := t18 || t25
-	t27 := t15 && t26
-	t28 := t13 && t27
-	t29 := ev.Status == StatusWaived
-	t30 := !t29
-	t31 := t30 || ev.Security
-	t32 := ev.Dup == DupConflict
-	t33 := !t32
-	t34 := ev.Dup == DupSame
-	t35 := !t34
-	t36 := t35 || s.Chain
-	t37 := ev.Dup == DupSame
-	t38 := ev.Ref == RefEmpty
-	t39 := !s.Chain
-	t40 := t38 && t39
-	t41 := ev.Ref == RefLast
-	t42 := t41 && s.Chain
-	t43 := t40 || t42
-	t44 := t37 || t43
-	t45 := t36 && t44
-	t46 := t33 && t45
-	t47 := t31 && t46
-	t48 := t28 && t47
-	t49 := t11 && t48
-	t50 := s.Assigned && t49
-	t51 := t0 && t50
-	if !t51 {
-		return s, false
-	}
-	next := s
-	next.Chain = true
-	return next, true
-}
-
-func stepWithdraw(s State, ev Withdraw, p Params) (State, bool) {
-	if ev.Dup >= DupCount {
-		return s, false
-	}
-	if ev.Ref >= RefCount {
-		return s, false
-	}
-	t0 := !s.Closed
-	t1 := ev.EvidenceOk && ev.WaiverOk
-	t2 := ev.Bound && t1
-	t3 := ev.FieldsOk && t2
-	t4 := ev.AuthorOk && t3
-	t5 := ev.Shape && t4
-	t6 := ev.Available && t5
-	t7 := ev.Ledger && t6
-	t8 := ev.Named && t7
-	t9 := ev.Excluded && t8
-	t10 := ev.Declared && t9
-	t11 := ev.Expect && t10
-	t12 := ev.Dup == DupConflict
-	t13 := !t12
-	t14 := ev.Dup == DupSame
-	t15 := !t14
-	t16 := t15 || s.Chain
-	t17 := ev.Dup == DupSame
-	t18 := ev.Ref == RefEmpty
-	t19 := !s.Chain
-	t20 := t18 && t19
-	t21 := ev.Ref == RefLast
-	t22 := t21 && s.Chain
-	t23 := t20 || t22
-	t24 := t17 || t23
-	t25 := t16 && t24
-	t26 := t13 && t25
-	t27 := t11 && t26
-	t28 := s.Assigned && t27
-	t29 := t0 && t28
-	if !t29 {
-		return s, false
-	}
-	next := s
-	next.Chain = true
-	return next, true
-}
-
-func stepResolveReference(s State, ev ResolveReference, p Params) (State, bool) {
-	t0 := !ev.Seen
-	t1 := ev.Known && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResolveDecision(s State, ev ResolveDecision, p Params) (State, bool) {
-	if ev.Status >= StatusCount {
-		return s, false
-	}
-	t0 := !ev.Gate
-	t1 := ev.Status == StatusFixed
-	t2 := t1 && ev.HasFix
-	t3 := ev.Decision || t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResolveStatus(s State, ev ResolveStatus, p Params) (State, bool) {
-	if ev.Status >= StatusCount {
-		return s, false
-	}
-	t0 := ev.Status == StatusFixed
-	t1 := ev.Status == StatusRejected
-	t2 := ev.Status == StatusDeferred
-	t3 := !ev.Gate
-	t4 := t2 && t3
-	t5 := t1 || t4
-	t6 := t0 || t5
-	t7 := ev.Basis && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResolveEvidence(s State, ev ResolveEvidence, p Params) (State, bool) {
-	if ev.Status >= StatusCount {
-		return s, false
-	}
-	t0 := ev.Status == StatusFixed
-	var t1 bool
-	if t0 {
-		t2 := ev.ValidFix && ev.Verified
-		t1 = t2
-	} else {
-		t3 := !ev.HasFix
-		t4 := !ev.HasVerification
-		t5 := t3 && t4
-		t1 = t5
-	}
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResolveOrder(s State, ev ResolveOrder, p Params) (State, bool) {
-	if ev.Status >= StatusCount {
-		return s, false
-	}
-	t0 := ev.Status == StatusFixed
-	t1 := !t0
-	t2 := !ev.SameCommit
-	t3 := t1 || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResolveCovered(s State, ev ResolveCovered, p Params) (State, bool) {
-	if !ev.Seen {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // Writable evaluates the writable query.
 func Writable(s State, p Params) bool {
-	t0 := !s.Closed
-	return t0
+	return !s.Closed
 }
 
 // Recorded evaluates the recorded query.

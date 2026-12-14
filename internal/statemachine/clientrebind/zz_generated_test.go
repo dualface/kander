@@ -15,34 +15,15 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Identity{ReadOnly: false},
-	Identity{ReadOnly: true},
-	Inspect{Compatible: false, Repository: false, Bound: false},
-	Inspect{Compatible: false, Repository: false, Bound: true},
-	Inspect{Compatible: false, Repository: true, Bound: false},
-	Inspect{Compatible: false, Repository: true, Bound: true},
-	Inspect{Compatible: true, Repository: false, Bound: false},
-	Inspect{Compatible: true, Repository: false, Bound: true},
-	Inspect{Compatible: true, Repository: true, Bound: false},
-	Inspect{Compatible: true, Repository: true, Bound: true},
-	Unchanged{SameTarget: false},
-	Unchanged{SameTarget: true},
-	Prompt{Yes: false, Interactive: false},
-	Prompt{Yes: false, Interactive: true},
-	Prompt{Yes: true, Interactive: false},
-	Prompt{Yes: true, Interactive: true},
-	CompareSwap{Confirmed: false, TargetValid: false, NotCancelled: false},
-	CompareSwap{Confirmed: false, TargetValid: false, NotCancelled: true},
-	CompareSwap{Confirmed: false, TargetValid: true, NotCancelled: false},
-	CompareSwap{Confirmed: false, TargetValid: true, NotCancelled: true},
-	CompareSwap{Confirmed: true, TargetValid: false, NotCancelled: false},
-	CompareSwap{Confirmed: true, TargetValid: false, NotCancelled: true},
-	CompareSwap{Confirmed: true, TargetValid: true, NotCancelled: false},
-	CompareSwap{Confirmed: true, TargetValid: true, NotCancelled: true},
-	Committed{Accepted: false},
-	Committed{Accepted: true},
-	Register{Requested: false},
-	Register{Requested: true},
+	Identity{}, Identity{ReadOnly: true}, Inspect{}, Inspect{Bound: true}, Inspect{Repository: true},
+	Inspect{Repository: true, Bound: true}, Inspect{Compatible: true}, Inspect{Compatible: true, Bound: true},
+	Inspect{Compatible: true, Repository: true}, Inspect{Compatible: true, Repository: true, Bound: true}, Unchanged{},
+	Unchanged{SameTarget: true}, Prompt{}, Prompt{Interactive: true}, Prompt{Yes: true},
+	Prompt{Yes: true, Interactive: true}, CompareSwap{}, CompareSwap{NotCancelled: true}, CompareSwap{TargetValid: true},
+	CompareSwap{TargetValid: true, NotCancelled: true}, CompareSwap{Confirmed: true},
+	CompareSwap{Confirmed: true, NotCancelled: true}, CompareSwap{Confirmed: true, TargetValid: true},
+	CompareSwap{Confirmed: true, TargetValid: true, NotCancelled: true}, Committed{}, Committed{Accepted: true},
+	Register{}, Register{Requested: true},
 }
 
 func encodeParams(p Params) string {
@@ -80,15 +61,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientrebind"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientrebind", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

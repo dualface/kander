@@ -87,248 +87,116 @@ func (RestartRound) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.BaseEvaluated = false
-	s.LockChecked = false
-	s.CondRunFinal = false
-	s.CondPublished = false
-	s.CondBatchClosed = false
-	s.CondMembersFinal = false
-	s.CondGroupSettled = false
-	s.CondRetention = false
-	s.CondRunLock = false
-	s.CondSuccessor = false
-	s.CondRemoval = false
-	s.ReceiptWritten = false
-	s.CopiesRemoved = false
-	s.ControlRemoved = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case EvalBase:
-		return stepEvalBase(s, ev, p)
+		if s.BaseEvaluated {
+			return s, false
+		}
+		next := s
+		next.BaseEvaluated = true
+		next.LockChecked = false
+		next.CondRunFinal = ev.RunFinal
+		next.CondPublished = ev.Published
+		next.CondBatchClosed = ev.BatchClosed
+		next.CondMembersFinal = ev.MembersFinal
+		next.CondGroupSettled = ev.GroupSettled
+		next.CondRetention = ev.Retention
+		next.CondRunLock = false
+		next.CondSuccessor = true
+		next.CondRemoval = false
+		return next, true
 	case MarkSuccessorUnsettled:
-		return stepMarkSuccessorUnsettled(s, ev, p)
+		if !(s.BaseEvaluated && s.CondSuccessor && !s.LockChecked) {
+			return s, false
+		}
+		next := s
+		next.CondSuccessor = false
+		return next, true
 	case CheckLockAndTargets:
-		return stepCheckLockAndTargets(s, ev, p)
+		if !(s.BaseEvaluated && !s.LockChecked && s.CondRunFinal && s.CondPublished && s.CondBatchClosed && s.CondMembersFinal && s.CondGroupSettled && s.CondRetention && s.CondSuccessor) {
+			return s, false
+		}
+		next := s
+		next.LockChecked = true
+		next.CondRunLock = ev.LockFree
+		next.CondRemoval = ev.TargetsValid
+		return next, true
 	case WriteReceipt:
-		return stepWriteReceipt(s, ev, p)
+		if !(s.BaseEvaluated && s.LockChecked && s.CondRunFinal && s.CondPublished && s.CondBatchClosed && s.CondMembersFinal && s.CondGroupSettled && s.CondRetention && s.CondRunLock && s.CondSuccessor && s.CondRemoval && !ev.TxPending && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.ReceiptWritten = true
+		return next, true
 	case RemoveCopies:
-		return stepRemoveCopies(s, ev, p)
+		if !(s.BaseEvaluated && s.LockChecked && s.CondRunFinal && s.CondPublished && s.CondBatchClosed && s.CondMembersFinal && s.CondGroupSettled && s.CondRetention && s.CondRunLock && s.CondSuccessor && s.CondRemoval && s.ReceiptWritten && !s.CopiesRemoved) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.CopiesRemoved = true
+		} else {
+			next.CopiesRemoved = false
+		}
+		if ev.Ok {
+			next.CondRemoval = true
+		} else {
+			next.CondRemoval = false
+		}
+		return next, true
 	case RemoveControl:
-		return stepRemoveControl(s, ev, p)
+		if !(s.BaseEvaluated && s.LockChecked && s.CondRunFinal && s.CondPublished && s.CondBatchClosed && s.CondMembersFinal && s.CondGroupSettled && s.CondRetention && s.CondRunLock && s.CondSuccessor && s.CondRemoval && s.ReceiptWritten && s.CopiesRemoved && !s.ControlRemoved) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.ControlRemoved = true
+		} else {
+			next.ControlRemoved = false
+		}
+		if ev.Ok {
+			next.CondRemoval = true
+		} else {
+			next.CondRemoval = false
+		}
+		return next, true
 	case RestartRound:
-		return stepRestartRound(s, ev, p)
+		if !s.BaseEvaluated {
+			return s, false
+		}
+		next := s
+		next.BaseEvaluated = false
+		next.LockChecked = false
+		next.CondRunFinal = false
+		next.CondPublished = false
+		next.CondBatchClosed = false
+		next.CondMembersFinal = false
+		next.CondGroupSettled = false
+		next.CondRetention = false
+		next.CondRunLock = false
+		next.CondSuccessor = false
+		next.CondRemoval = false
+		return next, true
 	}
 	return s, false
 }
 
-func stepEvalBase(s State, ev EvalBase, p Params) (State, bool) {
-	t0 := !s.BaseEvaluated
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.BaseEvaluated = true
-	next.LockChecked = false
-	next.CondRunFinal = ev.RunFinal
-	next.CondPublished = ev.Published
-	next.CondBatchClosed = ev.BatchClosed
-	next.CondMembersFinal = ev.MembersFinal
-	next.CondGroupSettled = ev.GroupSettled
-	next.CondRetention = ev.Retention
-	next.CondRunLock = false
-	next.CondSuccessor = true
-	next.CondRemoval = false
-	return next, true
-}
-
-func stepMarkSuccessorUnsettled(s State, ev MarkSuccessorUnsettled, p Params) (State, bool) {
-	t0 := !s.LockChecked
-	t1 := s.CondSuccessor && t0
-	t2 := s.BaseEvaluated && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.CondSuccessor = false
-	return next, true
-}
-
-func stepCheckLockAndTargets(s State, ev CheckLockAndTargets, p Params) (State, bool) {
-	t0 := !s.LockChecked
-	t1 := s.CondGroupSettled && s.CondRetention
-	t2 := s.CondMembersFinal && t1
-	t3 := s.CondBatchClosed && t2
-	t4 := s.CondPublished && t3
-	t5 := s.CondRunFinal && t4
-	t6 := t5 && s.CondSuccessor
-	t7 := t0 && t6
-	t8 := s.BaseEvaluated && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	next.LockChecked = true
-	next.CondRunLock = ev.LockFree
-	next.CondRemoval = ev.TargetsValid
-	return next, true
-}
-
-func stepWriteReceipt(s State, ev WriteReceipt, p Params) (State, bool) {
-	t0 := s.CondGroupSettled && s.CondRetention
-	t1 := s.CondMembersFinal && t0
-	t2 := s.CondBatchClosed && t1
-	t3 := s.CondPublished && t2
-	t4 := s.CondRunFinal && t3
-	t5 := s.CondSuccessor && s.CondRemoval
-	t6 := s.CondRunLock && t5
-	t7 := t4 && t6
-	t8 := s.LockChecked && t7
-	t9 := s.BaseEvaluated && t8
-	t10 := !ev.TxPending
-	t11 := !ev.DryRun
-	t12 := t10 && t11
-	t13 := t9 && t12
-	if !t13 {
-		return s, false
-	}
-	next := s
-	next.ReceiptWritten = true
-	return next, true
-}
-
-func stepRemoveCopies(s State, ev RemoveCopies, p Params) (State, bool) {
-	t0 := s.CondGroupSettled && s.CondRetention
-	t1 := s.CondMembersFinal && t0
-	t2 := s.CondBatchClosed && t1
-	t3 := s.CondPublished && t2
-	t4 := s.CondRunFinal && t3
-	t5 := s.CondSuccessor && s.CondRemoval
-	t6 := s.CondRunLock && t5
-	t7 := t4 && t6
-	t8 := s.LockChecked && t7
-	t9 := s.BaseEvaluated && t8
-	t10 := !s.CopiesRemoved
-	t11 := s.ReceiptWritten && t10
-	t12 := t9 && t11
-	if !t12 {
-		return s, false
-	}
-	var t13 bool
-	if ev.Ok {
-		t13 = true
-	} else {
-		t13 = false
-	}
-	var t14 bool
-	if ev.Ok {
-		t14 = true
-	} else {
-		t14 = false
-	}
-	next := s
-	next.CopiesRemoved = t13
-	next.CondRemoval = t14
-	return next, true
-}
-
-func stepRemoveControl(s State, ev RemoveControl, p Params) (State, bool) {
-	t0 := s.CondGroupSettled && s.CondRetention
-	t1 := s.CondMembersFinal && t0
-	t2 := s.CondBatchClosed && t1
-	t3 := s.CondPublished && t2
-	t4 := s.CondRunFinal && t3
-	t5 := s.CondSuccessor && s.CondRemoval
-	t6 := s.CondRunLock && t5
-	t7 := t4 && t6
-	t8 := s.LockChecked && t7
-	t9 := s.BaseEvaluated && t8
-	t10 := !s.ControlRemoved
-	t11 := s.CopiesRemoved && t10
-	t12 := s.ReceiptWritten && t11
-	t13 := t9 && t12
-	if !t13 {
-		return s, false
-	}
-	var t14 bool
-	if ev.Ok {
-		t14 = true
-	} else {
-		t14 = false
-	}
-	var t15 bool
-	if ev.Ok {
-		t15 = true
-	} else {
-		t15 = false
-	}
-	next := s
-	next.ControlRemoved = t14
-	next.CondRemoval = t15
-	return next, true
-}
-
-func stepRestartRound(s State, ev RestartRound, p Params) (State, bool) {
-	if !s.BaseEvaluated {
-		return s, false
-	}
-	next := s
-	next.BaseEvaluated = false
-	next.LockChecked = false
-	next.CondRunFinal = false
-	next.CondPublished = false
-	next.CondBatchClosed = false
-	next.CondMembersFinal = false
-	next.CondGroupSettled = false
-	next.CondRetention = false
-	next.CondRunLock = false
-	next.CondSuccessor = false
-	next.CondRemoval = false
-	return next, true
-}
-
 // AllNineHold evaluates the allNineHold query.
 func AllNineHold(s State, p Params) bool {
-	t0 := s.CondGroupSettled && s.CondRetention
-	t1 := s.CondMembersFinal && t0
-	t2 := s.CondBatchClosed && t1
-	t3 := s.CondPublished && t2
-	t4 := s.CondRunFinal && t3
-	t5 := s.CondSuccessor && s.CondRemoval
-	t6 := s.CondRunLock && t5
-	t7 := t4 && t6
-	t8 := s.LockChecked && t7
-	t9 := s.BaseEvaluated && t8
-	return t9
+	return s.BaseEvaluated && s.LockChecked && s.CondRunFinal && s.CondPublished && s.CondBatchClosed && s.CondMembersFinal && s.CondGroupSettled && s.CondRetention && s.CondRunLock && s.CondSuccessor && s.CondRemoval
 }
 
 // IsProtectiveOnly evaluates the isProtectiveOnly query.
 func IsProtectiveOnly(s State, p Params) bool {
-	t0 := s.CondRetention && s.CondSuccessor
-	t1 := s.CondGroupSettled && t0
-	t2 := s.CondMembersFinal && t1
-	t3 := !s.CondRunFinal
-	t4 := !s.CondPublished
-	t5 := !s.CondBatchClosed
-	t6 := !s.CondRunLock
-	t7 := !s.CondRemoval
-	t8 := t6 || t7
-	t9 := s.LockChecked && t8
-	t10 := t5 || t9
-	t11 := t4 || t10
-	t12 := t3 || t11
-	t13 := t2 && t12
-	t14 := s.BaseEvaluated && t13
-	return t14
+	return s.BaseEvaluated && s.CondMembersFinal && s.CondGroupSettled && s.CondRetention && s.CondSuccessor && (!s.CondRunFinal || !s.CondPublished || !s.CondBatchClosed || s.LockChecked && (!s.CondRunLock || !s.CondRemoval))
 }
 
 // IsCompactedDone evaluates the isCompactedDone query.
 func IsCompactedDone(s State, p Params) bool {
-	t0 := s.CopiesRemoved && s.ControlRemoved
-	t1 := s.ReceiptWritten && t0
-	return t1
+	return s.ReceiptWritten && s.CopiesRemoved && s.ControlRemoved
 }

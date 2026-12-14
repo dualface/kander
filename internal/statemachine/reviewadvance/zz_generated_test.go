@@ -13,43 +13,20 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	RevisionWrite{High: 0, Low: 0},
-	RevisionWrite{High: 0, Low: 1},
-	RevisionWrite{High: 0, Low: 2},
-	RevisionWrite{High: 1, Low: 0},
-	RevisionWrite{High: 1, Low: 1},
-	RevisionWrite{High: 1, Low: 2},
-	RevisionWrite{High: 2, Low: 0},
-	RevisionWrite{High: 2, Low: 1},
-	RevisionWrite{High: 2, Low: 2},
-	AdvanceTarget{Previous: false, Unchanged: false, Valid: false, Reason: false},
-	AdvanceTarget{Previous: false, Unchanged: false, Valid: false, Reason: true},
-	AdvanceTarget{Previous: false, Unchanged: false, Valid: true, Reason: false},
-	AdvanceTarget{Previous: false, Unchanged: false, Valid: true, Reason: true},
-	AdvanceTarget{Previous: false, Unchanged: true, Valid: false, Reason: false},
-	AdvanceTarget{Previous: false, Unchanged: true, Valid: false, Reason: true},
-	AdvanceTarget{Previous: false, Unchanged: true, Valid: true, Reason: false},
-	AdvanceTarget{Previous: false, Unchanged: true, Valid: true, Reason: true},
-	AdvanceTarget{Previous: true, Unchanged: false, Valid: false, Reason: false},
-	AdvanceTarget{Previous: true, Unchanged: false, Valid: false, Reason: true},
-	AdvanceTarget{Previous: true, Unchanged: false, Valid: true, Reason: false},
-	AdvanceTarget{Previous: true, Unchanged: false, Valid: true, Reason: true},
-	AdvanceTarget{Previous: true, Unchanged: true, Valid: false, Reason: false},
-	AdvanceTarget{Previous: true, Unchanged: true, Valid: false, Reason: true},
-	AdvanceTarget{Previous: true, Unchanged: true, Valid: true, Reason: false},
-	AdvanceTarget{Previous: true, Unchanged: true, Valid: true, Reason: true},
-	MemberDelivery{ValidCommit: false, Member: false},
-	MemberDelivery{ValidCommit: false, Member: true},
-	MemberDelivery{ValidCommit: true, Member: false},
-	MemberDelivery{ValidCommit: true, Member: true},
-	ForeignAttribution{ValidCommit: false, Reason: false},
-	ForeignAttribution{ValidCommit: false, Reason: true},
-	ForeignAttribution{ValidCommit: true, Reason: false},
-	ForeignAttribution{ValidCommit: true, Reason: true},
-	AdvanceHistory{MatchesTarget: false, Reason: false},
-	AdvanceHistory{MatchesTarget: false, Reason: true},
-	AdvanceHistory{MatchesTarget: true, Reason: false},
-	AdvanceHistory{MatchesTarget: true, Reason: true},
+	RevisionWrite{}, RevisionWrite{Low: 1}, RevisionWrite{Low: 2}, RevisionWrite{High: 1}, RevisionWrite{High: 1, Low: 1},
+	RevisionWrite{High: 1, Low: 2}, RevisionWrite{High: 2}, RevisionWrite{High: 2, Low: 1}, RevisionWrite{High: 2, Low: 2},
+	AdvanceTarget{}, AdvanceTarget{Reason: true}, AdvanceTarget{Valid: true}, AdvanceTarget{Valid: true, Reason: true},
+	AdvanceTarget{Unchanged: true}, AdvanceTarget{Unchanged: true, Reason: true},
+	AdvanceTarget{Unchanged: true, Valid: true}, AdvanceTarget{Unchanged: true, Valid: true, Reason: true},
+	AdvanceTarget{Previous: true}, AdvanceTarget{Previous: true, Reason: true}, AdvanceTarget{Previous: true, Valid: true},
+	AdvanceTarget{Previous: true, Valid: true, Reason: true}, AdvanceTarget{Previous: true, Unchanged: true},
+	AdvanceTarget{Previous: true, Unchanged: true, Reason: true},
+	AdvanceTarget{Previous: true, Unchanged: true, Valid: true},
+	AdvanceTarget{Previous: true, Unchanged: true, Valid: true, Reason: true}, MemberDelivery{},
+	MemberDelivery{Member: true}, MemberDelivery{ValidCommit: true}, MemberDelivery{ValidCommit: true, Member: true},
+	ForeignAttribution{}, ForeignAttribution{Reason: true}, ForeignAttribution{ValidCommit: true},
+	ForeignAttribution{ValidCommit: true, Reason: true}, AdvanceHistory{}, AdvanceHistory{Reason: true},
+	AdvanceHistory{MatchesTarget: true}, AdvanceHistory{MatchesTarget: true, Reason: true},
 }
 
 func encodeParams(p Params) string {
@@ -83,15 +60,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewadvance"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewadvance", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

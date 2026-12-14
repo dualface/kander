@@ -45,9 +45,24 @@ def arrElems (m : Machine) : List ETy :=
 def goEventLit (m : Machine) (e : Event) : String :=
   match m.findEvent e.name with
   | some ev =>
-    capitalize ev.name ++ "{" ++ ", ".intercalate ((ev.args.zip e.args).map fun (d, v) =>
-      capitalize d.name ++ ": " ++ goValLit m d.ty.erase v) ++ "}"
+    let fields := (ev.args.zip e.args).filterMap fun (d, v) =>
+      if isZeroVal v then none
+      else some (capitalize d.name ++ ": " ++ goValLit m d.ty.erase v)
+    capitalize ev.name ++ "{" ++ ", ".intercalate fields ++ "}"
   | none => "nil"
+
+/-- Packs composite-literal items onto tabbed lines within `maxWidth` characters
+(soft budget: a single item longer than `maxWidth` stays on its own line). -/
+private def packLines (maxWidth : Nat) (items : List String) : List String :=
+  let (out, cur) := items.foldl (fun (acc : Array String × String) item =>
+    let (out, cur) := acc
+    if cur.isEmpty then
+      (out, "\t" ++ item)
+    else if cur.length + 2 + item.length + 1 <= maxWidth then
+      (out, cur ++ ", " ++ item)
+    else
+      (out.push (cur ++ ","), "\t" ++ item)) (#[], "")
+  (if cur.isEmpty then out else out.push (cur ++ ",")).toList
 
 def goParamsLit (m : Machine) (ps : List (String × Nat)) : String :=
   let p := paramsOf ps
@@ -79,7 +94,7 @@ def testFile (en : Entry) : String :=
         "\tfor i, x := range v {", "\t\txs[i] = " ++ goEncode m "x" t, "\t}",
         "\treturn vectortest.Array(xs...)", "}", ""]) ++
     ["var vectorParams = []Params{"] ++ en.vectors.paramSets.map (fun ps => "\t" ++ goParamsLit m ps ++ ",") ++
-    ["}", "", "var vectorEvents = []Event{"] ++ events.map (fun e => "\t" ++ goEventLit m e ++ ",") ++
+    ["}", "", "var vectorEvents = []Event{"] ++ packLines 120 (events.map (goEventLit m)) ++
     ["}", "", "func encodeParams(p Params) string {"] ++
     returnObject (m.params.map fun x => "\t\t" ++ jsonStr x ++ ", vectortest.Uint(uint64(p." ++ capitalize x ++ ")),") ++
     ["}", "", "func encodeState(s State) string {"] ++
@@ -96,24 +111,18 @@ def testFile (en : Entry) : String :=
       if mayFail q.body then
         ["func encodeQuery" ++ n ++ "(s State, p Params) string {", "\tv, ok := " ++ n ++ "(s, p)",
           "\tif !ok {", "\t\treturn \"null\"", "\t}", "\treturn " ++ goEncode m "v" q.ty, "}", ""]
-      else
-        ["func encodeQuery" ++ n ++ "(s State, p Params) string {",
-          "\treturn " ++ goEncode m (n ++ "(s, p)") q.ty, "}", ""]) ++
+      else []) ++
     ["func encodeQueries(s State, p Params) string {"] ++
-    returnObject (m.queries.map fun q => "\t\t" ++ jsonStr q.name ++ ", encodeQuery" ++ capitalize q.name ++ "(s, p),") ++
+    returnObject (m.queries.map fun q =>
+      let n := capitalize q.name
+      let expr := if mayFail q.body then "encodeQuery" ++ n ++ "(s, p)" else goEncode m (n ++ "(s, p)") q.ty
+      "\t\t" ++ jsonStr q.name ++ ", " ++ expr ++ ",") ++
     ["}", "",
       "func TestVectors(t *testing.T) {",
-      "\tvar m vectortest.Machine[Params, State, Event]",
-      "\tm.Name = " ++ jsonStr m.name,
-      "\tm.Params = vectorParams",
-      "\tm.Events = vectorEvents",
-      "\tm.Initial = Initial",
-      "\tm.Step = Step",
-      "\tm.EncodeParams = encodeParams",
-      "\tm.EncodeState = encodeState",
-      "\tm.EncodeEvent = encodeEvent",
-      "\tm.EncodeQueries = encodeQueries",
-      "\tvectortest.Replay(t, \"testdata/vectors.jsonl\", m)",
+      "\tvectortest.Replay(t, \"testdata/vectors.jsonl\", vectortest.Machine[Params, State, Event]{Name: " ++
+        jsonStr m.name ++
+        ", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, " ++
+        "EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})",
       "}"]
   "\n".intercalate lines ++ "\n"
 

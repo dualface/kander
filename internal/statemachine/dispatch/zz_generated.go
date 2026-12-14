@@ -268,638 +268,274 @@ func (TakeoverSettle) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Round = 0
-	s.Epoch = 0
-	s.Bound = false
-	s.Phase = PhaseNone
-	s.Kind = KindFix
-	s.Released = false
-	s.AcceptedReceipt = false
-	s.CompletedReceipt = false
-	s.Grant = false
-	s.Settled = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if ev.Kind >= KindCount {
+			return s, false
+		}
+		if ev.Col >= ColCount {
+			return s, false
+		}
+		if !(ev.Col != ColOther && ev.Free && (!s.Bound || s.Phase == PhaseCompleted || s.Phase == PhaseFailed || s.Phase == PhaseCancelled) && ev.Room) {
+			return s, false
+		}
+		next := s
+		t0 := s.Round + uint64(1)
+		if t0 > uint64(p.MaxRound) {
+			return s, false
+		}
+		next.Round = t0
+		var t1 uint64
+		if s.Bound {
+			t1 = s.Epoch + uint64(1)
+		} else {
+			t1 = uint64(1)
+		}
+		if t1 > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		next.Epoch = t1
+		next.Bound = true
+		next.Phase = PhasePrepared
+		next.Kind = ev.Kind
+		next.Released = false
+		next.AcceptedReceipt = false
+		next.CompletedReceipt = false
+		next.Grant = false
+		next.Settled = false
+		return next, true
 	case Retry:
-		return stepRetry(s, ev, p)
+		if !ev.Same {
+			return s, false
+		}
+		return s, true
 	case Attempt:
-		return stepAttempt(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(!s.Grant && ev.Cas && s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && ev.Cycle && ev.Evidence && (s.Phase == PhasePrepared || s.Phase == PhaseUnknown) && ev.Before) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseUnknown
+		return next, true
 	case Reauthorize:
-		return stepReauthorize(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		var t0 bool
+		if s.Phase == PhaseAccepted {
+			t0 = ev.Fresh
+		} else {
+			t0 = ev.Before
+		}
+		if !(!s.Grant && ev.Cas && s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && (s.Phase == PhasePrepared || s.Phase == PhaseUnknown || s.Phase == PhaseAccepted) && ev.Room && ev.Cycle && t0) {
+			return s, false
+		}
+		next := s
+		t1 := s.Epoch + uint64(1)
+		if t1 > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		next.Epoch = t1
+		next.Phase = PhasePrepared
+		next.AcceptedReceipt = false
+		next.CompletedReceipt = false
+		return next, true
 	case Accept:
-		return stepAccept(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && ev.Rec && ev.Cycle && (s.Phase == PhaseAccepted || s.Phase == PhaseCompleted || (s.Phase == PhasePrepared || s.Phase == PhaseUnknown) && ev.Before)) {
+			return s, false
+		}
+		next := s
+		if s.Phase == PhasePrepared || s.Phase == PhaseUnknown {
+			next.Phase = PhaseAccepted
+		} else {
+			next.Phase = s.Phase
+		}
+		if s.Phase == PhasePrepared || s.Phase == PhaseUnknown {
+			next.AcceptedReceipt = true
+		} else {
+			next.AcceptedReceipt = s.AcceptedReceipt
+		}
+		return next, true
 	case Complete:
-		return stepComplete(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if ev.Col >= ColCount {
+			return s, false
+		}
+		if !(s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && ev.Rec && ev.Cycle && (s.Kind == KindWrapUp) == ev.ToDone && ev.Commit && ev.Evidence && ev.Disp && (s.Phase == PhaseCompleted && ev.Same || s.Phase == PhaseAccepted && ev.Col == ColWorking)) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseCompleted
+		next.CompletedReceipt = true
+		return next, true
 	case End:
-		return stepEnd(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(ev.Cas && s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && !(s.Phase == PhaseCompleted) && !s.Released && ev.Room && ev.Cycle && (!(s.Phase == PhaseAccepted) || ev.Decided) && (!(s.Phase == PhaseFailed || s.Phase == PhaseCancelled) || ev.Decided && (s.Phase == PhaseFailed) == ev.ToFailed)) {
+			return s, false
+		}
+		next := s
+		if ev.ToFailed {
+			next.Phase = PhaseFailed
+		} else {
+			next.Phase = PhaseCancelled
+		}
+		next.Bound = false
+		next.Released = true
+		return next, true
 	case Cancel:
-		return stepCancel(s, ev, p)
+		if !(s.Bound && ev.Reasoned && ev.AuthOk && ev.Cycle && (s.Phase == PhasePrepared || s.Phase == PhaseUnknown || s.Phase == PhaseAccepted || s.Phase == PhaseFailed || s.Phase == PhaseCancelled)) {
+			return s, false
+		}
+		next := s
+		if s.Phase == PhasePrepared || s.Phase == PhaseUnknown || s.Phase == PhaseAccepted {
+			next.Phase = PhaseCancelled
+		} else {
+			next.Phase = s.Phase
+		}
+		return next, true
 	case Retain:
-		return stepRetain(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && ev.Decided && ev.Rev && ev.Rec && ev.Cycle && (s.Phase == PhasePrepared || s.Phase == PhaseUnknown || s.Phase == PhaseAccepted)) {
+			return s, false
+		}
+		return s, true
 	case Exec:
-		return stepExec(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(!s.Bound && ev.AuthRound == uint64(0) && ev.AuthEpoch == uint64(0) || s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && ev.Rec && (s.Phase == PhaseAccepted || ev.Before) && (s.Phase == PhasePrepared || s.Phase == PhaseUnknown || s.Phase == PhaseAccepted) && (!ev.Author || s.Phase == PhaseAccepted)) {
+			return s, false
+		}
+		return s, true
 	case AuthorizeWrapUp:
-		return stepAuthorizeWrapUp(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if ev.Col >= ColCount {
+			return s, false
+		}
+		if ev.Outcome >= ExitCount {
+			return s, false
+		}
+		if !(ev.Cas && s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && s.Kind == KindWrapUp && (s.Phase == PhasePrepared || s.Phase == PhaseUnknown || s.Phase == PhaseAccepted) && !s.Grant && ev.Room && ev.Col != ColOther && ev.Named && ev.Cycle && (ev.Outcome == ExitStopped || ev.Outcome == ExitReclaimed && ev.Decided) && ev.Fresh && ev.Evidence) {
+			return s, false
+		}
+		next := s
+		t0 := s.Epoch + uint64(1)
+		if t0 > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		next.Epoch = t0
+		next.Phase = PhasePrepared
+		next.AcceptedReceipt = false
+		next.CompletedReceipt = false
+		next.Grant = true
+		return next, true
 	case Full:
-		return stepFull(s, ev, p)
+		if !(!s.Bound || !s.Grant) {
+			return s, false
+		}
+		return s, true
 	case WrapUpWrite:
-		return stepWrapUpWrite(s, ev, p)
+		var t0 bool
+		if ev.Spec {
+			t0 = ev.Appends
+		} else {
+			t0 = ev.Path && ev.Same
+		}
+		if !(!(s.Bound && s.Grant) || !ev.Contract && t0) {
+			return s, false
+		}
+		return s, true
 	case Settle:
-		return stepSettle(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if ev.Col >= ColCount {
+			return s, false
+		}
+		if !(ev.Cas && s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && s.Phase == PhaseCompleted && !s.Settled && ev.Col != ColOther && ev.Cycle) {
+			return s, false
+		}
+		next := s
+		next.Bound = false
+		next.Settled = true
+		return next, true
 	case TerminateSettle:
-		return stepTerminateSettle(s, ev, p)
+		if !(s.Bound && ev.Reasoned && ev.AuthOk && ev.Cycle && s.Phase == PhaseCompleted) {
+			return s, false
+		}
+		next := s
+		next.Bound = false
+		next.Settled = true
+		return next, true
 	case TakeoverSettle:
-		return stepTakeoverSettle(s, ev, p)
+		if ev.AuthRound > uint64(p.MaxRound) {
+			return s, false
+		}
+		if ev.AuthEpoch > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(s.Bound && ev.AuthRound != uint64(0) && ev.AuthEpoch != uint64(0) && ev.AuthRound == s.Round && ev.AuthEpoch == s.Epoch && ev.Decided && ev.Rev && ev.Rec && ev.Cycle && s.Phase == PhaseCompleted && !s.Settled) {
+			return s, false
+		}
+		next := s
+		next.Bound = false
+		next.Settled = true
+		return next, true
 	}
 	return s, false
 }
 
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	if ev.Kind >= KindCount {
-		return s, false
-	}
-	if ev.Col >= ColCount {
-		return s, false
-	}
-	t0 := ev.Col != ColOther
-	t1 := !s.Bound
-	t2 := s.Phase == PhaseCompleted
-	t3 := s.Phase == PhaseFailed
-	t4 := s.Phase == PhaseCancelled
-	t5 := t3 || t4
-	t6 := t2 || t5
-	t7 := t1 || t6
-	t8 := t7 && ev.Room
-	t9 := ev.Free && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	t11 := s.Round + uint64(1)
-	if t11 > uint64(p.MaxRound) {
-		return s, false
-	}
-	var t12 uint64
-	if s.Bound {
-		t13 := s.Epoch + uint64(1)
-		t12 = t13
-	} else {
-		t12 = uint64(1)
-	}
-	if t12 > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	next := s
-	next.Round = t11
-	next.Epoch = t12
-	next.Bound = true
-	next.Phase = PhasePrepared
-	next.Kind = ev.Kind
-	next.Released = false
-	next.AcceptedReceipt = false
-	next.CompletedReceipt = false
-	next.Grant = false
-	next.Settled = false
-	return next, true
-}
-
-func stepRetry(s State, ev Retry, p Params) (State, bool) {
-	if !ev.Same {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAttempt(s State, ev Attempt, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := !s.Grant
-	t1 := ev.AuthRound != uint64(0)
-	t2 := ev.AuthEpoch != uint64(0)
-	t3 := ev.AuthRound == s.Round
-	t4 := ev.AuthEpoch == s.Epoch
-	t5 := t3 && t4
-	t6 := t2 && t5
-	t7 := t1 && t6
-	t8 := s.Bound && t7
-	t9 := s.Phase == PhasePrepared
-	t10 := s.Phase == PhaseUnknown
-	t11 := t9 || t10
-	t12 := t11 && ev.Before
-	t13 := ev.Evidence && t12
-	t14 := ev.Cycle && t13
-	t15 := t8 && t14
-	t16 := ev.Cas && t15
-	t17 := t0 && t16
-	if !t17 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseUnknown
-	return next, true
-}
-
-func stepReauthorize(s State, ev Reauthorize, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := !s.Grant
-	t1 := ev.AuthRound != uint64(0)
-	t2 := ev.AuthEpoch != uint64(0)
-	t3 := ev.AuthRound == s.Round
-	t4 := ev.AuthEpoch == s.Epoch
-	t5 := t3 && t4
-	t6 := t2 && t5
-	t7 := t1 && t6
-	t8 := s.Bound && t7
-	t9 := s.Phase == PhasePrepared
-	t10 := s.Phase == PhaseUnknown
-	t11 := s.Phase == PhaseAccepted
-	t12 := t10 || t11
-	t13 := t9 || t12
-	t14 := s.Phase == PhaseAccepted
-	var t15 bool
-	if t14 {
-		t15 = ev.Fresh
-	} else {
-		t15 = ev.Before
-	}
-	t16 := ev.Cycle && t15
-	t17 := ev.Room && t16
-	t18 := t13 && t17
-	t19 := t8 && t18
-	t20 := ev.Cas && t19
-	t21 := t0 && t20
-	if !t21 {
-		return s, false
-	}
-	t22 := s.Epoch + uint64(1)
-	if t22 > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	next := s
-	next.Epoch = t22
-	next.Phase = PhasePrepared
-	next.AcceptedReceipt = false
-	next.CompletedReceipt = false
-	return next, true
-}
-
-func stepAccept(s State, ev Accept, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := ev.AuthRound != uint64(0)
-	t1 := ev.AuthEpoch != uint64(0)
-	t2 := ev.AuthRound == s.Round
-	t3 := ev.AuthEpoch == s.Epoch
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Bound && t6
-	t8 := s.Phase == PhaseAccepted
-	t9 := s.Phase == PhaseCompleted
-	t10 := s.Phase == PhasePrepared
-	t11 := s.Phase == PhaseUnknown
-	t12 := t10 || t11
-	t13 := t12 && ev.Before
-	t14 := t9 || t13
-	t15 := t8 || t14
-	t16 := ev.Cycle && t15
-	t17 := ev.Rec && t16
-	t18 := t7 && t17
-	if !t18 {
-		return s, false
-	}
-	t19 := s.Phase == PhasePrepared
-	t20 := s.Phase == PhaseUnknown
-	t21 := t19 || t20
-	var t22 Phase
-	if t21 {
-		t22 = PhaseAccepted
-	} else {
-		t22 = s.Phase
-	}
-	t23 := s.Phase == PhasePrepared
-	t24 := s.Phase == PhaseUnknown
-	t25 := t23 || t24
-	var t26 bool
-	if t25 {
-		t26 = true
-	} else {
-		t26 = s.AcceptedReceipt
-	}
-	next := s
-	next.Phase = t22
-	next.AcceptedReceipt = t26
-	return next, true
-}
-
-func stepComplete(s State, ev Complete, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	if ev.Col >= ColCount {
-		return s, false
-	}
-	t0 := ev.AuthRound != uint64(0)
-	t1 := ev.AuthEpoch != uint64(0)
-	t2 := ev.AuthRound == s.Round
-	t3 := ev.AuthEpoch == s.Epoch
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Bound && t6
-	t8 := s.Kind == KindWrapUp
-	t9 := t8 == ev.ToDone
-	t10 := s.Phase == PhaseCompleted
-	t11 := t10 && ev.Same
-	t12 := s.Phase == PhaseAccepted
-	t13 := ev.Col == ColWorking
-	t14 := t12 && t13
-	t15 := t11 || t14
-	t16 := ev.Disp && t15
-	t17 := ev.Evidence && t16
-	t18 := ev.Commit && t17
-	t19 := t9 && t18
-	t20 := ev.Cycle && t19
-	t21 := ev.Rec && t20
-	t22 := t7 && t21
-	if !t22 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseCompleted
-	next.CompletedReceipt = true
-	return next, true
-}
-
-func stepEnd(s State, ev End, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := ev.AuthRound != uint64(0)
-	t1 := ev.AuthEpoch != uint64(0)
-	t2 := ev.AuthRound == s.Round
-	t3 := ev.AuthEpoch == s.Epoch
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Bound && t6
-	t8 := s.Phase == PhaseCompleted
-	t9 := !t8
-	t10 := !s.Released
-	t11 := s.Phase == PhaseAccepted
-	t12 := !t11
-	t13 := t12 || ev.Decided
-	t14 := s.Phase == PhaseFailed
-	t15 := s.Phase == PhaseCancelled
-	t16 := t14 || t15
-	t17 := !t16
-	t18 := s.Phase == PhaseFailed
-	t19 := t18 == ev.ToFailed
-	t20 := ev.Decided && t19
-	t21 := t17 || t20
-	t22 := t13 && t21
-	t23 := ev.Cycle && t22
-	t24 := ev.Room && t23
-	t25 := t10 && t24
-	t26 := t9 && t25
-	t27 := t7 && t26
-	t28 := ev.Cas && t27
-	if !t28 {
-		return s, false
-	}
-	var t29 Phase
-	if ev.ToFailed {
-		t29 = PhaseFailed
-	} else {
-		t29 = PhaseCancelled
-	}
-	next := s
-	next.Phase = t29
-	next.Bound = false
-	next.Released = true
-	return next, true
-}
-
-func stepCancel(s State, ev Cancel, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhaseUnknown
-	t2 := s.Phase == PhaseAccepted
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := s.Phase == PhaseFailed
-	t6 := s.Phase == PhaseCancelled
-	t7 := t5 || t6
-	t8 := t4 || t7
-	t9 := ev.Cycle && t8
-	t10 := ev.AuthOk && t9
-	t11 := ev.Reasoned && t10
-	t12 := s.Bound && t11
-	if !t12 {
-		return s, false
-	}
-	t13 := s.Phase == PhasePrepared
-	t14 := s.Phase == PhaseUnknown
-	t15 := s.Phase == PhaseAccepted
-	t16 := t14 || t15
-	t17 := t13 || t16
-	var t18 Phase
-	if t17 {
-		t18 = PhaseCancelled
-	} else {
-		t18 = s.Phase
-	}
-	next := s
-	next.Phase = t18
-	return next, true
-}
-
-func stepRetain(s State, ev Retain, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := ev.AuthRound != uint64(0)
-	t1 := ev.AuthEpoch != uint64(0)
-	t2 := ev.AuthRound == s.Round
-	t3 := ev.AuthEpoch == s.Epoch
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Bound && t6
-	t8 := s.Phase == PhasePrepared
-	t9 := s.Phase == PhaseUnknown
-	t10 := s.Phase == PhaseAccepted
-	t11 := t9 || t10
-	t12 := t8 || t11
-	t13 := ev.Cycle && t12
-	t14 := ev.Rec && t13
-	t15 := ev.Rev && t14
-	t16 := ev.Decided && t15
-	t17 := t7 && t16
-	if !t17 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepExec(s State, ev Exec, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := !s.Bound
-	t1 := ev.AuthRound == uint64(0)
-	t2 := ev.AuthEpoch == uint64(0)
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := ev.AuthRound != uint64(0)
-	t6 := ev.AuthEpoch != uint64(0)
-	t7 := ev.AuthRound == s.Round
-	t8 := ev.AuthEpoch == s.Epoch
-	t9 := t7 && t8
-	t10 := t6 && t9
-	t11 := t5 && t10
-	t12 := s.Bound && t11
-	t13 := s.Phase == PhaseAccepted
-	t14 := t13 || ev.Before
-	t15 := s.Phase == PhasePrepared
-	t16 := s.Phase == PhaseUnknown
-	t17 := s.Phase == PhaseAccepted
-	t18 := t16 || t17
-	t19 := t15 || t18
-	t20 := !ev.Author
-	t21 := s.Phase == PhaseAccepted
-	t22 := t20 || t21
-	t23 := t19 && t22
-	t24 := t14 && t23
-	t25 := ev.Rec && t24
-	t26 := t12 && t25
-	t27 := t4 || t26
-	if !t27 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAuthorizeWrapUp(s State, ev AuthorizeWrapUp, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	if ev.Col >= ColCount {
-		return s, false
-	}
-	if ev.Outcome >= ExitCount {
-		return s, false
-	}
-	t0 := ev.AuthRound != uint64(0)
-	t1 := ev.AuthEpoch != uint64(0)
-	t2 := ev.AuthRound == s.Round
-	t3 := ev.AuthEpoch == s.Epoch
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Bound && t6
-	t8 := s.Kind == KindWrapUp
-	t9 := s.Phase == PhasePrepared
-	t10 := s.Phase == PhaseUnknown
-	t11 := s.Phase == PhaseAccepted
-	t12 := t10 || t11
-	t13 := t9 || t12
-	t14 := !s.Grant
-	t15 := ev.Col != ColOther
-	t16 := ev.Outcome == ExitStopped
-	t17 := ev.Outcome == ExitReclaimed
-	t18 := t17 && ev.Decided
-	t19 := t16 || t18
-	t20 := ev.Fresh && ev.Evidence
-	t21 := t19 && t20
-	t22 := ev.Cycle && t21
-	t23 := ev.Named && t22
-	t24 := t15 && t23
-	t25 := ev.Room && t24
-	t26 := t14 && t25
-	t27 := t13 && t26
-	t28 := t8 && t27
-	t29 := t7 && t28
-	t30 := ev.Cas && t29
-	if !t30 {
-		return s, false
-	}
-	t31 := s.Epoch + uint64(1)
-	if t31 > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	next := s
-	next.Epoch = t31
-	next.Phase = PhasePrepared
-	next.AcceptedReceipt = false
-	next.CompletedReceipt = false
-	next.Grant = true
-	return next, true
-}
-
-func stepFull(s State, ev Full, p Params) (State, bool) {
-	t0 := !s.Bound
-	t1 := !s.Grant
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWrapUpWrite(s State, ev WrapUpWrite, p Params) (State, bool) {
-	t0 := s.Bound && s.Grant
-	t1 := !t0
-	t2 := !ev.Contract
-	var t3 bool
-	if ev.Spec {
-		t3 = ev.Appends
-	} else {
-		t4 := ev.Path && ev.Same
-		t3 = t4
-	}
-	t5 := t2 && t3
-	t6 := t1 || t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSettle(s State, ev Settle, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	if ev.Col >= ColCount {
-		return s, false
-	}
-	t0 := ev.AuthRound != uint64(0)
-	t1 := ev.AuthEpoch != uint64(0)
-	t2 := ev.AuthRound == s.Round
-	t3 := ev.AuthEpoch == s.Epoch
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Bound && t6
-	t8 := s.Phase == PhaseCompleted
-	t9 := !s.Settled
-	t10 := ev.Col != ColOther
-	t11 := t10 && ev.Cycle
-	t12 := t9 && t11
-	t13 := t8 && t12
-	t14 := t7 && t13
-	t15 := ev.Cas && t14
-	if !t15 {
-		return s, false
-	}
-	next := s
-	next.Bound = false
-	next.Settled = true
-	return next, true
-}
-
-func stepTerminateSettle(s State, ev TerminateSettle, p Params) (State, bool) {
-	t0 := s.Phase == PhaseCompleted
-	t1 := ev.Cycle && t0
-	t2 := ev.AuthOk && t1
-	t3 := ev.Reasoned && t2
-	t4 := s.Bound && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Bound = false
-	next.Settled = true
-	return next, true
-}
-
-func stepTakeoverSettle(s State, ev TakeoverSettle, p Params) (State, bool) {
-	if ev.AuthRound > uint64(p.MaxRound) {
-		return s, false
-	}
-	if ev.AuthEpoch > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := ev.AuthRound != uint64(0)
-	t1 := ev.AuthEpoch != uint64(0)
-	t2 := ev.AuthRound == s.Round
-	t3 := ev.AuthEpoch == s.Epoch
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Bound && t6
-	t8 := s.Phase == PhaseCompleted
-	t9 := !s.Settled
-	t10 := t8 && t9
-	t11 := ev.Cycle && t10
-	t12 := ev.Rec && t11
-	t13 := ev.Rev && t12
-	t14 := ev.Decided && t13
-	t15 := t7 && t14
-	if !t15 {
-		return s, false
-	}
-	next := s
-	next.Bound = false
-	next.Settled = true
-	return next, true
-}
-
 // Holds evaluates the holds query.
 func Holds(s State, p Params) bool {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhaseUnknown
-	t2 := s.Phase == PhaseAccepted
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := s.Bound && t4
-	return t5
+	return s.Bound && (s.Phase == PhasePrepared || s.Phase == PhaseUnknown || s.Phase == PhaseAccepted)
 }
 
 // Granted evaluates the granted query.
 func Granted(s State, p Params) bool {
-	t0 := s.Bound && s.Grant
-	return t0
+	return s.Bound && s.Grant
 }

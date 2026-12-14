@@ -354,494 +354,210 @@ func (Base) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = CommandPhasePrepared
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Freeze:
-		return stepFreeze(s, ev, p)
+		if !(s.Phase == CommandPhasePrepared && ev.SameTask && ev.SameDecision && ev.Native && ev.Confirmed) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhasePending
+		return next, true
 	case Replay:
-		return stepReplay(s, ev, p)
+		if !(s.Phase == CommandPhasePending && ev.SameTask && ev.SameDecision && ev.Handed && ev.ChildMatches) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhasePending
+		return next, true
 	case Redecide:
-		return stepRedecide(s, ev, p)
+		if !(s.Phase == CommandPhasePending && !ev.Handed) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhasePrepared
+		return next, true
 	case Finish:
-		return stepFinish(s, ev, p)
+		if !(s.Phase == CommandPhasePending && ev.SameInput && ev.ChildMatches && ev.ExecutionKnown && ev.RoundReady) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhaseComplete
+		return next, true
 	case Rotate:
-		return stepRotate(s, ev, p)
+		if !(s.Phase == CommandPhaseComplete && ev.SameExecution && ev.Stopped) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhasePrepared
+		return next, true
 	case Notify:
-		return stepNotify(s, ev, p)
+		if !(s.Phase == CommandPhasePrepared && !ev.Continuing && !ev.Launcher) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhasePrepared
+		return next, true
 	case BeginLaunch:
-		return stepBeginLaunch(s, ev, p)
+		if !(ev.Absent || ev.Prepared || ev.Ready || ev.Failed && ev.Retry) {
+			return s, false
+		}
+		return s, true
 	case PendingLaunch:
-		return stepPendingLaunch(s, ev, p)
+		if !(s.Phase == CommandPhasePending && (!ev.Handed && ev.Continuing || ev.Handed && ev.RetryChild)) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhasePending
+		return next, true
 	case CompletedLaunch:
-		return stepCompletedLaunch(s, ev, p)
+		if !(s.Phase == CommandPhaseComplete && ev.Continuing && ev.SameExecution) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhaseComplete
+		return next, true
 	case PreparedLaunch:
-		return stepPreparedLaunch(s, ev, p)
+		if !(s.Phase == CommandPhasePrepared && ev.Continuing) {
+			return s, false
+		}
+		next := s
+		next.Phase = CommandPhasePrepared
+		return next, true
 	case Implicit:
-		return stepImplicit(s, ev, p)
+		if !(!ev.Agent && !ev.Decision) {
+			return s, false
+		}
+		return s, true
 	case Decision:
-		return stepDecision(s, ev, p)
+		if !ev.Specified {
+			return s, false
+		}
+		return s, true
 	case ResumableState:
-		return stepResumableState(s, ev, p)
+		if !(ev.Working || ev.Review) {
+			return s, false
+		}
+		return s, true
 	case SameHolder:
-		return stepSameHolder(s, ev, p)
+		if !(ev.Found && !ev.Lost && ev.Standing && ev.SameClient && ev.SameExecution) {
+			return s, false
+		}
+		return s, true
 	case SelfClaim:
-		return stepSelfClaim(s, ev, p)
+		if !(!ev.Terminal && ev.ClaimKind && ev.BlankRecord && ev.Ungrouped) {
+			return s, false
+		}
+		return s, true
 	case Legacy:
-		return stepLegacy(s, ev, p)
+		if !(ev.Takeover && ev.Pending && ev.BlankRecord && ev.BlankCard && ev.Ungrouped) {
+			return s, false
+		}
+		return s, true
 	case Declare:
-		return stepDeclare(s, ev, p)
+		if !(ev.Eligible && ev.NoProcess && ev.NoLocation) {
+			return s, false
+		}
+		return s, true
 	case NoLaunch:
-		return stepNoLaunch(s, ev, p)
+		if !(ev.Readable && (ev.Missing || ev.OtherTask)) {
+			return s, false
+		}
+		return s, true
 	case Release:
-		return stepRelease(s, ev, p)
+		if !(ev.Found && !ev.Lost && ev.Stopped) {
+			return s, false
+		}
+		return s, true
 	case ContinueNative:
-		return stepContinueNative(s, ev, p)
+		if !(ev.OwnedStopped && ev.Readable && !ev.Unfinished && !ev.Claimed) {
+			return s, false
+		}
+		return s, true
 	case PlainResume:
-		return stepPlainResume(s, ev, p)
+		if !(ev.Terminal || !ev.Claimed && !ev.Unfinished) {
+			return s, false
+		}
+		return s, true
 	case RestartLocal:
-		return stepRestartLocal(s, ev, p)
+		if !(!ev.Native || ev.LocalHolder) {
+			return s, false
+		}
+		return s, true
 	case ActiveHolder:
-		return stepActiveHolder(s, ev, p)
+		if !(ev.LocalHolder && !ev.Lost) {
+			return s, false
+		}
+		return s, true
 	case StopProof:
-		return stepStopProof(s, ev, p)
+		if !(ev.Stopped && (!ev.Native || !ev.ReceiptOnly)) {
+			return s, false
+		}
+		return s, true
 	case Identity:
-		return stepIdentity(s, ev, p)
+		if !(ev.SameSession && ev.SameWindow) {
+			return s, false
+		}
+		return s, true
 	case RetryClaim:
-		return stepRetryClaim(s, ev, p)
+		if !(ev.Found && !ev.Failed && ev.Identified) {
+			return s, false
+		}
+		return s, true
 	case ReplayRound:
-		return stepReplayRound(s, ev, p)
+		if !(ev.SameExecution && ev.SameGeneration) {
+			return s, false
+		}
+		return s, true
 	case RequestCurrent:
-		return stepRequestCurrent(s, ev, p)
+		if !(ev.SameGeneration && !ev.Superseded && !ev.Rejected) {
+			return s, false
+		}
+		return s, true
 	case Proposal:
-		return stepProposal(s, ev, p)
+		if !(ev.SameMessage && ev.SameKind && ev.SameBase) {
+			return s, false
+		}
+		return s, true
 	case RoundAllowed:
-		return stepRoundAllowed(s, ev, p)
+		if !(!ev.Named || ev.SameDispatch || ev.Replaying || !ev.ExistsRequest) {
+			return s, false
+		}
+		return s, true
 	case DispatchAllowed:
-		return stepDispatchAllowed(s, ev, p)
+		if !(ev.SameDispatch || ev.Completed) {
+			return s, false
+		}
+		return s, true
 	case ReviewRound:
-		return stepReviewRound(s, ev, p)
+		if !(ev.Review && ev.Grouped && !ev.NewRound && !ev.Bound) {
+			return s, false
+		}
+		return s, true
 	case NativeChild:
-		return stepNativeChild(s, ev, p)
+		if !(ev.MatchingTask && ev.MatchingDecision && ev.Native && ev.Takeover) {
+			return s, false
+		}
+		return s, true
 	case ValidReceipt:
-		return stepValidReceipt(s, ev, p)
+		if !(ev.MatchingTask && ev.MatchingExecution) {
+			return s, false
+		}
+		return s, true
 	case Epoch:
-		return stepEpoch(s, ev, p)
+		if !(ev.Parsed && ev.SameEpoch) {
+			return s, false
+		}
+		return s, true
 	case Base:
-		return stepBase(s, ev, p)
+		if !(!ev.Specified || ev.SameHead) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepFreeze(s State, ev Freeze, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhasePrepared
-	t1 := ev.Native && ev.Confirmed
-	t2 := ev.SameDecision && t1
-	t3 := ev.SameTask && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhasePending
-	return next, true
-}
-
-func stepReplay(s State, ev Replay, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhasePending
-	t1 := ev.Handed && ev.ChildMatches
-	t2 := ev.SameDecision && t1
-	t3 := ev.SameTask && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhasePending
-	return next, true
-}
-
-func stepRedecide(s State, ev Redecide, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhasePending
-	t1 := !ev.Handed
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhasePrepared
-	return next, true
-}
-
-func stepFinish(s State, ev Finish, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhasePending
-	t1 := ev.ExecutionKnown && ev.RoundReady
-	t2 := ev.ChildMatches && t1
-	t3 := ev.SameInput && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhaseComplete
-	return next, true
-}
-
-func stepRotate(s State, ev Rotate, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhaseComplete
-	t1 := ev.SameExecution && ev.Stopped
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhasePrepared
-	return next, true
-}
-
-func stepNotify(s State, ev Notify, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhasePrepared
-	t1 := !ev.Continuing
-	t2 := !ev.Launcher
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhasePrepared
-	return next, true
-}
-
-func stepBeginLaunch(s State, ev BeginLaunch, p Params) (State, bool) {
-	t0 := ev.Failed && ev.Retry
-	t1 := ev.Ready || t0
-	t2 := ev.Prepared || t1
-	t3 := ev.Absent || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPendingLaunch(s State, ev PendingLaunch, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhasePending
-	t1 := !ev.Handed
-	t2 := t1 && ev.Continuing
-	t3 := ev.Handed && ev.RetryChild
-	t4 := t2 || t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhasePending
-	return next, true
-}
-
-func stepCompletedLaunch(s State, ev CompletedLaunch, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhaseComplete
-	t1 := ev.Continuing && ev.SameExecution
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhaseComplete
-	return next, true
-}
-
-func stepPreparedLaunch(s State, ev PreparedLaunch, p Params) (State, bool) {
-	t0 := s.Phase == CommandPhasePrepared
-	t1 := t0 && ev.Continuing
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = CommandPhasePrepared
-	return next, true
-}
-
-func stepImplicit(s State, ev Implicit, p Params) (State, bool) {
-	t0 := !ev.Agent
-	t1 := !ev.Decision
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDecision(s State, ev Decision, p Params) (State, bool) {
-	if !ev.Specified {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResumableState(s State, ev ResumableState, p Params) (State, bool) {
-	t0 := ev.Working || ev.Review
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSameHolder(s State, ev SameHolder, p Params) (State, bool) {
-	t0 := !ev.Lost
-	t1 := ev.SameClient && ev.SameExecution
-	t2 := ev.Standing && t1
-	t3 := t0 && t2
-	t4 := ev.Found && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSelfClaim(s State, ev SelfClaim, p Params) (State, bool) {
-	t0 := !ev.Terminal
-	t1 := ev.BlankRecord && ev.Ungrouped
-	t2 := ev.ClaimKind && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLegacy(s State, ev Legacy, p Params) (State, bool) {
-	t0 := ev.BlankCard && ev.Ungrouped
-	t1 := ev.BlankRecord && t0
-	t2 := ev.Pending && t1
-	t3 := ev.Takeover && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDeclare(s State, ev Declare, p Params) (State, bool) {
-	t0 := ev.NoProcess && ev.NoLocation
-	t1 := ev.Eligible && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepNoLaunch(s State, ev NoLaunch, p Params) (State, bool) {
-	t0 := ev.Missing || ev.OtherTask
-	t1 := ev.Readable && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRelease(s State, ev Release, p Params) (State, bool) {
-	t0 := !ev.Lost
-	t1 := t0 && ev.Stopped
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepContinueNative(s State, ev ContinueNative, p Params) (State, bool) {
-	t0 := !ev.Unfinished
-	t1 := !ev.Claimed
-	t2 := t0 && t1
-	t3 := ev.Readable && t2
-	t4 := ev.OwnedStopped && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPlainResume(s State, ev PlainResume, p Params) (State, bool) {
-	t0 := !ev.Claimed
-	t1 := !ev.Unfinished
-	t2 := t0 && t1
-	t3 := ev.Terminal || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRestartLocal(s State, ev RestartLocal, p Params) (State, bool) {
-	t0 := !ev.Native
-	t1 := t0 || ev.LocalHolder
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepActiveHolder(s State, ev ActiveHolder, p Params) (State, bool) {
-	t0 := !ev.Lost
-	t1 := ev.LocalHolder && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStopProof(s State, ev StopProof, p Params) (State, bool) {
-	t0 := !ev.Native
-	t1 := !ev.ReceiptOnly
-	t2 := t0 || t1
-	t3 := ev.Stopped && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepIdentity(s State, ev Identity, p Params) (State, bool) {
-	t0 := ev.SameSession && ev.SameWindow
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetryClaim(s State, ev RetryClaim, p Params) (State, bool) {
-	t0 := !ev.Failed
-	t1 := t0 && ev.Identified
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReplayRound(s State, ev ReplayRound, p Params) (State, bool) {
-	t0 := ev.SameExecution && ev.SameGeneration
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRequestCurrent(s State, ev RequestCurrent, p Params) (State, bool) {
-	t0 := !ev.Superseded
-	t1 := !ev.Rejected
-	t2 := t0 && t1
-	t3 := ev.SameGeneration && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepProposal(s State, ev Proposal, p Params) (State, bool) {
-	t0 := ev.SameKind && ev.SameBase
-	t1 := ev.SameMessage && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRoundAllowed(s State, ev RoundAllowed, p Params) (State, bool) {
-	t0 := !ev.Named
-	t1 := !ev.ExistsRequest
-	t2 := ev.Replaying || t1
-	t3 := ev.SameDispatch || t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDispatchAllowed(s State, ev DispatchAllowed, p Params) (State, bool) {
-	t0 := ev.SameDispatch || ev.Completed
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReviewRound(s State, ev ReviewRound, p Params) (State, bool) {
-	t0 := !ev.NewRound
-	t1 := !ev.Bound
-	t2 := t0 && t1
-	t3 := ev.Grouped && t2
-	t4 := ev.Review && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepNativeChild(s State, ev NativeChild, p Params) (State, bool) {
-	t0 := ev.Native && ev.Takeover
-	t1 := ev.MatchingDecision && t0
-	t2 := ev.MatchingTask && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepValidReceipt(s State, ev ValidReceipt, p Params) (State, bool) {
-	t0 := ev.MatchingTask && ev.MatchingExecution
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepEpoch(s State, ev Epoch, p Params) (State, bool) {
-	t0 := ev.Parsed && ev.SameEpoch
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBase(s State, ev Base, p Params) (State, bool) {
-	t0 := !ev.Specified
-	t1 := t0 || ev.SameHead
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

@@ -17,24 +17,18 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Publish{Holder: true, Exec: true, Baseline: false, Gen: 1, Cgen: 1, Rev: 1, Card: 1},
+	Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1},
 	Publish{Holder: true, Exec: true, Baseline: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1},
-	Publish{Holder: true, Exec: true, Baseline: false, Gen: 2, Cgen: 2, Rev: 1, Card: 1},
-	Publish{Holder: true, Exec: true, Baseline: false, Gen: 1, Cgen: 1, Rev: 2, Card: 2},
-	Publish{Holder: false, Exec: true, Baseline: false, Gen: 1, Cgen: 1, Rev: 1, Card: 1},
-	Publish{Holder: true, Exec: false, Baseline: false, Gen: 1, Cgen: 1, Rev: 1, Card: 1},
-	Publish{Holder: true, Exec: true, Baseline: false, Gen: 1, Cgen: 2, Rev: 1, Card: 1},
-	Publish{Holder: true, Exec: true, Baseline: false, Gen: 1, Cgen: 1, Rev: 1, Card: 2},
-	Publish{Holder: true, Exec: true, Baseline: false, Gen: 0, Cgen: 0, Rev: 1, Card: 1},
-	Publish{Holder: true, Exec: true, Baseline: false, Gen: 1, Cgen: 1, Rev: 0, Card: 0},
-	Other{Baseline: false},
-	Other{Baseline: true},
-	Guard{Holder: true, Exec: true, Cgen: 1, Card: 1},
-	Guard{Holder: true, Exec: true, Cgen: 2, Card: 1},
-	Guard{Holder: true, Exec: true, Cgen: 1, Card: 2},
-	Guard{Holder: true, Exec: true, Cgen: 2, Card: 2},
-	Guard{Holder: false, Exec: true, Cgen: 1, Card: 1},
-	Guard{Holder: true, Exec: false, Cgen: 1, Card: 1},
+	Publish{Holder: true, Exec: true, Gen: 2, Cgen: 2, Rev: 1, Card: 1},
+	Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1, Rev: 2, Card: 2},
+	Publish{Exec: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1}, Publish{Holder: true, Gen: 1, Cgen: 1, Rev: 1, Card: 1},
+	Publish{Holder: true, Exec: true, Gen: 1, Cgen: 2, Rev: 1, Card: 1},
+	Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1, Rev: 1, Card: 2},
+	Publish{Holder: true, Exec: true, Rev: 1, Card: 1}, Publish{Holder: true, Exec: true, Gen: 1, Cgen: 1}, Other{},
+	Other{Baseline: true}, Guard{Holder: true, Exec: true, Cgen: 1, Card: 1},
+	Guard{Holder: true, Exec: true, Cgen: 2, Card: 1}, Guard{Holder: true, Exec: true, Cgen: 1, Card: 2},
+	Guard{Holder: true, Exec: true, Cgen: 2, Card: 2}, Guard{Exec: true, Cgen: 1, Card: 1},
+	Guard{Holder: true, Cgen: 1, Card: 1},
 }
 
 func encodeParams(p Params) string {
@@ -66,41 +60,15 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryKeeps(s State, p Params) string {
-	return vectortest.Bool(Keeps(s, p))
-}
-
-func encodeQueryIsLatest(s State, p Params) string {
-	return vectortest.Bool(IsLatest(s, p))
-}
-
-func encodeQueryDelivered(s State, p Params) string {
-	return vectortest.Bool(Delivered(s, p))
-}
-
-func encodeQueryHasDelivery(s State, p Params) string {
-	return vectortest.Bool(HasDelivery(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"keeps", encodeQueryKeeps(s, p),
-		"isLatest", encodeQueryIsLatest(s, p),
-		"delivered", encodeQueryDelivered(s, p),
-		"hasDelivery", encodeQueryHasDelivery(s, p),
+		"keeps", vectortest.Bool(Keeps(s, p)),
+		"isLatest", vectortest.Bool(IsLatest(s, p)),
+		"delivered", vectortest.Bool(Delivered(s, p)),
+		"hasDelivery", vectortest.Bool(HasDelivery(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "serverdelivery"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "serverdelivery", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

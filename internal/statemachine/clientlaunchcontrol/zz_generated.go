@@ -121,236 +121,102 @@ func (RefreshRelease) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Result = ResultAmbiguous
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case EvalStopProof:
-		return stepEvalStopProof(s, ev, p)
+		next := s
+		if !ev.LockHeld {
+			next.Result = ResultRunning
+		} else if ev.WindowRecorded {
+			next.Result = ResultWindow
+		} else if ev.Sent {
+			next.Result = ResultSent
+		} else if !ev.Pending {
+			next.Result = ResultUnrecorded
+		} else if ev.PreCommand {
+			next.Result = ResultStopped
+		} else {
+			next.Result = ResultAmbiguous
+		}
+		return next, true
 	case RecoverOnRestart:
-		return stepRecoverOnRestart(s, ev, p)
+		next := s
+		if !ev.LockHeld {
+			next.Result = ResultRunning
+		} else if ev.WindowRecorded {
+			next.Result = ResultWindow
+		} else if ev.Sent {
+			next.Result = ResultSent
+		} else if !ev.Pending {
+			next.Result = ResultUnrecorded
+		} else if ev.PreCommand {
+			next.Result = ResultStopped
+		} else {
+			next.Result = ResultAmbiguous
+		}
+		return next, true
 	case JudgePlan:
-		return stepJudgePlan(s, ev, p)
+		next := s
+		if ev.Superseded {
+			next.Result = ResultSuperseded
+		} else if !ev.Known || ev.Evidence || ev.Attempted {
+			next.Result = ResultKeep
+		} else {
+			next.Result = ResultCleanup
+		}
+		return next, true
 	case SettleLive:
-		return stepSettleLive(s, ev, p)
+		next := s
+		if ev.Cleanup && ev.KnownDelivery && ev.Closed {
+			next.Result = ResultCleanup
+		} else {
+			next.Result = ResultKeep
+		}
+		return next, true
 	case SelectReceipt:
-		return stepSelectReceipt(s, ev, p)
+		next := s
+		if ev.Ambiguous {
+			next.Result = ResultAmbiguous
+		} else if ev.Found {
+			next.Result = ResultInspect
+		} else if ev.OtherTask {
+			next.Result = ResultOtherTask
+		} else {
+			next.Result = ResultMissing
+		}
+		return next, true
 	case SettleIntent:
-		return stepSettleIntent(s, ev, p)
+		next := s
+		if ev.LockHeld && ev.Identity && ev.Settled {
+			next.Result = ResultCleanup
+		} else {
+			next.Result = ResultKeep
+		}
+		return next, true
 	case SendIntent:
-		return stepSendIntent(s, ev, p)
+		next := s
+		if ev.LockHeld && ev.Flushed {
+			next.Result = ResultCleanup
+		} else {
+			next.Result = ResultKeep
+		}
+		return next, true
 	case RefreshRelease:
-		return stepRefreshRelease(s, ev, p)
+		next := s
+		if ev.Refused && ev.Holder {
+			if ev.Stopped && ev.Pending {
+				next.Result = ResultCleanup
+			} else {
+				next.Result = ResultKeep
+			}
+		} else {
+			next.Result = ResultAmbiguous
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepEvalStopProof(s State, ev EvalStopProof, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.LockHeld
-	var t1 Result
-	if t0 {
-		t1 = ResultRunning
-	} else {
-		var t2 Result
-		if ev.WindowRecorded {
-			t2 = ResultWindow
-		} else {
-			var t3 Result
-			if ev.Sent {
-				t3 = ResultSent
-			} else {
-				t4 := !ev.Pending
-				var t5 Result
-				if t4 {
-					t5 = ResultUnrecorded
-				} else {
-					var t6 Result
-					if ev.PreCommand {
-						t6 = ResultStopped
-					} else {
-						t6 = ResultAmbiguous
-					}
-					t5 = t6
-				}
-				t3 = t5
-			}
-			t2 = t3
-		}
-		t1 = t2
-	}
-	next := s
-	next.Result = t1
-	return next, true
-}
-
-func stepRecoverOnRestart(s State, ev RecoverOnRestart, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.LockHeld
-	var t1 Result
-	if t0 {
-		t1 = ResultRunning
-	} else {
-		var t2 Result
-		if ev.WindowRecorded {
-			t2 = ResultWindow
-		} else {
-			var t3 Result
-			if ev.Sent {
-				t3 = ResultSent
-			} else {
-				t4 := !ev.Pending
-				var t5 Result
-				if t4 {
-					t5 = ResultUnrecorded
-				} else {
-					var t6 Result
-					if ev.PreCommand {
-						t6 = ResultStopped
-					} else {
-						t6 = ResultAmbiguous
-					}
-					t5 = t6
-				}
-				t3 = t5
-			}
-			t2 = t3
-		}
-		t1 = t2
-	}
-	next := s
-	next.Result = t1
-	return next, true
-}
-
-func stepJudgePlan(s State, ev JudgePlan, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Result
-	if ev.Superseded {
-		t0 = ResultSuperseded
-	} else {
-		t1 := !ev.Known
-		t2 := ev.Evidence || ev.Attempted
-		t3 := t1 || t2
-		var t4 Result
-		if t3 {
-			t4 = ResultKeep
-		} else {
-			t4 = ResultCleanup
-		}
-		t0 = t4
-	}
-	next := s
-	next.Result = t0
-	return next, true
-}
-
-func stepSettleLive(s State, ev SettleLive, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.KnownDelivery && ev.Closed
-	t1 := ev.Cleanup && t0
-	var t2 Result
-	if t1 {
-		t2 = ResultCleanup
-	} else {
-		t2 = ResultKeep
-	}
-	next := s
-	next.Result = t2
-	return next, true
-}
-
-func stepSelectReceipt(s State, ev SelectReceipt, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Result
-	if ev.Ambiguous {
-		t0 = ResultAmbiguous
-	} else {
-		var t1 Result
-		if ev.Found {
-			t1 = ResultInspect
-		} else {
-			var t2 Result
-			if ev.OtherTask {
-				t2 = ResultOtherTask
-			} else {
-				t2 = ResultMissing
-			}
-			t1 = t2
-		}
-		t0 = t1
-	}
-	next := s
-	next.Result = t0
-	return next, true
-}
-
-func stepSettleIntent(s State, ev SettleIntent, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.Identity && ev.Settled
-	t1 := ev.LockHeld && t0
-	var t2 Result
-	if t1 {
-		t2 = ResultCleanup
-	} else {
-		t2 = ResultKeep
-	}
-	next := s
-	next.Result = t2
-	return next, true
-}
-
-func stepSendIntent(s State, ev SendIntent, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.LockHeld && ev.Flushed
-	var t1 Result
-	if t0 {
-		t1 = ResultCleanup
-	} else {
-		t1 = ResultKeep
-	}
-	next := s
-	next.Result = t1
-	return next, true
-}
-
-func stepRefreshRelease(s State, ev RefreshRelease, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.Refused && ev.Holder
-	var t1 Result
-	if t0 {
-		t2 := ev.Stopped && ev.Pending
-		var t3 Result
-		if t2 {
-			t3 = ResultCleanup
-		} else {
-			t3 = ResultKeep
-		}
-		t1 = t3
-	} else {
-		t1 = ResultAmbiguous
-	}
-	next := s
-	next.Result = t1
-	return next, true
 }

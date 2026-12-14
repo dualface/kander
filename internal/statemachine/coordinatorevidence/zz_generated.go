@@ -655,941 +655,382 @@ func (EvidenceShape) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Chain = ChainValid
-	s.Predecessor = false
-	s.Member = false
-	s.Removal = RemovalAllow
-	s.Recovery = RecoveryRefuse
-	s.Shape = ShapeValid
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case RemovalHistory:
-		return stepRemovalHistory(s, ev, p)
+		next := s
+		if !(s.Removal == RemovalAllow) {
+			next.Removal = s.Removal
+		} else if ev.Current || ev.Transition {
+			next.Removal = RemovalExecution
+		} else if ev.Rounds {
+			next.Removal = RemovalRounds
+		} else if ev.Reviews {
+			next.Removal = RemovalReviews
+		} else if ev.Plan {
+			next.Removal = RemovalPlan
+		} else if ev.Excluded {
+			next.Removal = RemovalExcluded
+		} else {
+			next.Removal = RemovalAllow
+		}
+		return next, true
 	case FixBatchMember:
-		return stepFixBatchMember(s, ev, p)
+		if !ev.Member {
+			return s, false
+		}
+		return s, true
 	case FixReferences:
-		return stepFixReferences(s, ev, p)
+		if !ev.Nonempty {
+			return s, false
+		}
+		return s, true
 	case LookupFixRun:
-		return stepLookupFixRun(s, ev, p)
+		if !(!ev.Found || ev.SameBatch) {
+			return s, false
+		}
+		return s, true
 	case FixRunBinding:
-		return stepFixRunBinding(s, ev, p)
+		if ev.RunHigh > uint64(p.MaxWord) {
+			return s, false
+		}
+		if ev.RunLow > uint64(p.MaxWord) {
+			return s, false
+		}
+		if ev.BaseHigh > uint64(p.MaxWord) {
+			return s, false
+		}
+		if ev.BaseLow > uint64(p.MaxWord) {
+			return s, false
+		}
+		next := s
+		if !ev.ChainKnown {
+			next.Chain = ChainValid
+		} else if ev.RunHigh == uint64(0) && ev.RunLow == uint64(0) {
+			next.Chain = ChainOffChain
+		} else if ev.RunHigh < ev.BaseHigh || ev.RunHigh == ev.BaseHigh && ev.RunLow <= ev.BaseLow {
+			next.Chain = ChainValid
+		} else {
+			next.Chain = ChainAfterBase
+		}
+		next.Predecessor = ev.Predecessor
+		next.Member = ev.Member
+		return next, true
 	case RemovalRequest:
-		return stepRemovalRequest(s, ev, p)
+		if !(ev.Group && ev.Revision && ev.Epoch && ev.Decision && ev.Reason) {
+			return s, false
+		}
+		return s, true
 	case SameRevision:
-		return stepSameRevision(s, ev, p)
+		if !ev.Same {
+			return s, false
+		}
+		return s, true
 	case CoordinatorScope:
-		return stepCoordinatorScope(s, ev, p)
+		if !(ev.Nonempty && ev.Write) {
+			return s, false
+		}
+		return s, true
 	case BasisMember:
-		return stepBasisMember(s, ev, p)
+		if !(ev.Identity && ev.Revision && ev.Generation && !ev.Duplicate) {
+			return s, false
+		}
+		return s, true
 	case ExclusiveProof:
-		return stepExclusiveProof(s, ev, p)
+		if !(!ev.Publication && !ev.Claims && !ev.Invalid) {
+			return s, false
+		}
+		return s, true
 	case Operation:
-		return stepOperation(s, ev, p)
+		if ev.Disposition {
+			return s, false
+		}
+		return s, true
 	case ExactMembers:
-		return stepExactMembers(s, ev, p)
+		if !(ev.Nonempty && ev.SameCount && ev.Present && ev.Unique) {
+			return s, false
+		}
+		return s, true
 	case ReviewMember:
-		return stepReviewMember(s, ev, p)
+		if !(ev.Review && ev.Grouped && (ev.First || ev.SameGroup)) {
+			return s, false
+		}
+		return s, true
 	case LocalHolder:
-		return stepLocalHolder(s, ev, p)
+		if !(ev.Found && !ev.Lost && ev.SameGeneration) {
+			return s, false
+		}
+		return s, true
 	case GroupHolder:
-		return stepGroupHolder(s, ev, p)
+		if !(ev.Found && !ev.Lost && ev.Group) {
+			return s, false
+		}
+		return s, true
 	case Unclaimed:
-		return stepUnclaimed(s, ev, p)
+		if ev.Found {
+			return s, false
+		}
+		return s, true
 	case EarlyColumn:
-		return stepEarlyColumn(s, ev, p)
+		if !(ev.Backlog || ev.Todo) {
+			return s, false
+		}
+		return s, true
 	case UnusedMirror:
-		return stepUnusedMirror(s, ev, p)
+		if !(ev.Awaiting && !ev.Dispatch && !ev.Review) {
+			return s, false
+		}
+		return s, true
 	case MemberReviewed:
-		return stepMemberReviewed(s, ev, p)
+		if !(ev.Found && ev.Member) {
+			return s, false
+		}
+		return s, true
 	case CanReset:
-		return stepCanReset(s, ev, p)
+		if !(ev.Working || ev.Review) {
+			return s, false
+		}
+		return s, true
 	case CanConfirm:
-		return stepCanConfirm(s, ev, p)
+		if !(ev.Done || ev.Archive || ev.Trash) {
+			return s, false
+		}
+		return s, true
 	case AuditOriginal:
-		return stepAuditOriginal(s, ev, p)
+		if !(ev.Same && ev.Schema && ev.Group) {
+			return s, false
+		}
+		return s, true
 	case LookupAttempt:
-		return stepLookupAttempt(s, ev, p)
+		if !(ev.Awaiting || ev.EmptyCycle) {
+			return s, false
+		}
+		return s, true
 	case RollbackConflict:
-		return stepRollbackConflict(s, ev, p)
+		if !(ev.Rollback && ev.FromOld && !ev.ToOld && !ev.Awaiting && (ev.Review || ev.Dispatch || ev.Delivered)) {
+			return s, false
+		}
+		return s, true
 	case RetainCycle:
-		return stepRetainCycle(s, ev, p)
+		if !(ev.Same && !ev.Awaiting) {
+			return s, false
+		}
+		return s, true
 	case TerminalRecord:
-		return stepTerminalRecord(s, ev, p)
+		if !(ev.State && ev.Result && ev.Cycle) {
+			return s, false
+		}
+		return s, true
 	case CompletedArchive:
-		return stepCompletedArchive(s, ev, p)
+		if !(ev.Archive && ev.Completed) {
+			return s, false
+		}
+		return s, true
 	case TerminalOriginal:
-		return stepTerminalOriginal(s, ev, p)
+		if !(ev.Excluded || !ev.Durable) {
+			return s, false
+		}
+		return s, true
 	case LastReceipt:
-		return stepLastReceipt(s, ev, p)
+		if !(ev.Completed && (ev.Legacy || ev.SameCycle)) {
+			return s, false
+		}
+		return s, true
 	case RoundOriginal:
-		return stepRoundOriginal(s, ev, p)
+		if !(ev.Base && ev.Kind) {
+			return s, false
+		}
+		return s, true
 	case MaySkipRound:
-		return stepMaySkipRound(s, ev, p)
+		if !(ev.Successor && ev.Terminal) {
+			return s, false
+		}
+		return s, true
 	case CurrentReceipt:
-		return stepCurrentReceipt(s, ev, p)
+		if !(ev.Completed && ev.SameCycle) {
+			return s, false
+		}
+		return s, true
 	case TerminalExit:
-		return stepTerminalExit(s, ev, p)
+		if !(ev.Archive || ev.Trash) {
+			return s, false
+		}
+		return s, true
 	case ForgetDelivery:
-		return stepForgetDelivery(s, ev, p)
+		if !(ev.Changed && !ev.Awaiting && !ev.OldAwaiting && !ev.OldEmpty) {
+			return s, false
+		}
+		return s, true
 	case ObserveDelivery:
-		return stepObserveDelivery(s, ev, p)
+		if !(!ev.Unconfirmed || !ev.Delivered) {
+			return s, false
+		}
+		return s, true
 	case PublishedReview:
-		return stepPublishedReview(s, ev, p)
+		if !(ev.Complete && !ev.Abandoned) {
+			return s, false
+		}
+		return s, true
 	case UnboundObservation:
-		return stepUnboundObservation(s, ev, p)
+		if !(!ev.Dispatch && !ev.Epoch && !ev.Base) {
+			return s, false
+		}
+		return s, true
 	case FirstDelivery:
-		return stepFirstDelivery(s, ev, p)
+		if !(ev.Review && ev.Branch && ev.Commit && ev.Verifier) {
+			return s, false
+		}
+		return s, true
 	case DispatchBinding:
-		return stepDispatchBinding(s, ev, p)
+		if !(ev.Authorization && ev.Base) {
+			return s, false
+		}
+		return s, true
 	case CompletionRecord:
-		return stepCompletionRecord(s, ev, p)
+		if !(ev.Commit && ev.Valid && (ev.Review || ev.Done)) {
+			return s, false
+		}
+		return s, true
 	case PreviousRound:
-		return stepPreviousRound(s, ev, p)
+		if !(ev.Epoch && ev.Terminal) {
+			return s, false
+		}
+		return s, true
 	case SameRound:
-		return stepSameRound(s, ev, p)
+		if !(ev.Monotone && (!ev.Terminal || ev.SameState)) {
+			return s, false
+		}
+		return s, true
 	case WrapUpResult:
-		return stepWrapUpResult(s, ev, p)
+		if !(!ev.Completed || (ev.Done || ev.Archive) && ev.Result) {
+			return s, false
+		}
+		return s, true
 	case RoundTerminal:
-		return stepRoundTerminal(s, ev, p)
+		if !(ev.Completed || ev.Failed || ev.Cancelled) {
+			return s, false
+		}
+		return s, true
 	case InProgress:
-		return stepInProgress(s, ev, p)
+		if !(ev.Prepared || ev.Uncertain || ev.Accepted) {
+			return s, false
+		}
+		return s, true
 	case FindingLineage:
-		return stepFindingLineage(s, ev, p)
+		if !(ev.Batch && ev.Role && ev.Members) {
+			return s, false
+		}
+		return s, true
 	case AuthorSubject:
-		return stepAuthorSubject(s, ev, p)
+		if !(ev.Task && ev.Finding) {
+			return s, false
+		}
+		return s, true
 	case CurrentFixTarget:
-		return stepCurrentFixTarget(s, ev, p)
+		if !(ev.Completed || ev.Matches) {
+			return s, false
+		}
+		return s, true
 	case SupersededFix:
-		return stepSupersededFix(s, ev, p)
+		if !(!ev.Completed && ev.Successor && !ev.Abandoned) {
+			return s, false
+		}
+		return s, true
 	case SectionBinding:
-		return stepSectionBinding(s, ev, p)
+		if !(!ev.Given || ev.Matches) {
+			return s, false
+		}
+		return s, true
 	case DispatchSchema:
-		return stepDispatchSchema(s, ev, p)
+		if !((ev.Legacy || ev.Current) && (!ev.Current || ev.Cycle)) {
+			return s, false
+		}
+		return s, true
 	case DispatchSubject:
-		return stepDispatchSubject(s, ev, p)
+		if !(ev.SameCycle && ev.Previous && ev.Member && ev.Round && ev.Input) {
+			return s, false
+		}
+		return s, true
 	case ImmutableIntent:
-		return stepImmutableIntent(s, ev, p)
+		if !(ev.Hash && ev.Input && ev.OriginalHash) {
+			return s, false
+		}
+		return s, true
 	case RoundGrant:
-		return stepRoundGrant(s, ev, p)
+		if !(ev.Round && ev.Epoch && ev.Revision && ev.Created && ev.Deadline) {
+			return s, false
+		}
+		return s, true
 	case StateReceipts:
-		return stepStateReceipts(s, ev, p)
+		if !((!ev.Accepted && !ev.Completed || ev.AcceptedReceipt) && (!ev.Completed || ev.CompletedReceipt)) {
+			return s, false
+		}
+		return s, true
 	case DispatchCycle:
-		return stepDispatchCycle(s, ev, p)
+		if !(ev.Legacy || ev.Matches) {
+			return s, false
+		}
+		return s, true
 	case IntentKind:
-		return stepIntentKind(s, ev, p)
+		if !(ev.Fix || ev.Sync || ev.Wrap) {
+			return s, false
+		}
+		return s, true
 	case IntentInput:
-		return stepIntentInput(s, ev, p)
+		if !(ev.Round && ev.Task && ev.Message && ev.Utf && ev.Base) {
+			return s, false
+		}
+		return s, true
 	case ExecutionDeadline:
-		return stepExecutionDeadline(s, ev, p)
+		if !(!ev.WrapGrant && ev.SameEpoch && ev.Issued && ev.Deadline) {
+			return s, false
+		}
+		return s, true
 	case ExecutionOriginal:
-		return stepExecutionOriginal(s, ev, p)
+		if !(ev.Decoded && ev.Authorization && ev.Input && ev.Execution) {
+			return s, false
+		}
+		return s, true
 	case RemovalHeader:
-		return stepRemovalHeader(s, ev, p)
+		next := s
+		if !ev.Early {
+			next.Removal = RemovalState
+		} else if ev.Started {
+			next.Removal = RemovalStarted
+		} else if !ev.MirrorClear {
+			next.Removal = RemovalMirror
+		} else if ev.Authorized {
+			next.Removal = RemovalDispatch
+		} else {
+			next.Removal = RemovalAllow
+		}
+		return next, true
 	case RecoverMode:
-		return stepRecoverMode(s, ev, p)
+		next := s
+		if ev.Active {
+			next.Recovery = RecoveryReset
+		} else if ev.Finished {
+			next.Recovery = RecoveryConfirm
+		} else {
+			next.Recovery = RecoveryRefuse
+		}
+		return next, true
 	case EvidenceShape:
-		return stepEvidenceShape(s, ev, p)
+		next := s
+		if ev.Fix && (!ev.HasFix || ev.HasWrap) {
+			next.Shape = ShapeMissingFix
+		} else if ev.Wrap && (!ev.HasWrap || ev.HasFix) {
+			next.Shape = ShapeMissingWrap
+		} else if ev.Sync && (ev.HasFix || ev.HasWrap) {
+			next.Shape = ShapeUnexpected
+		} else {
+			next.Shape = ShapeValid
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepRemovalHistory(s State, ev RemovalHistory, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := s.Removal == RemovalAllow
-	t1 := !t0
-	var t2 Removal
-	if t1 {
-		t2 = s.Removal
-	} else {
-		t3 := ev.Current || ev.Transition
-		var t4 Removal
-		if t3 {
-			t4 = RemovalExecution
-		} else {
-			var t5 Removal
-			if ev.Rounds {
-				t5 = RemovalRounds
-			} else {
-				var t6 Removal
-				if ev.Reviews {
-					t6 = RemovalReviews
-				} else {
-					var t7 Removal
-					if ev.Plan {
-						t7 = RemovalPlan
-					} else {
-						var t8 Removal
-						if ev.Excluded {
-							t8 = RemovalExcluded
-						} else {
-							t8 = RemovalAllow
-						}
-						t7 = t8
-					}
-					t6 = t7
-				}
-				t5 = t6
-			}
-			t4 = t5
-		}
-		t2 = t4
-	}
-	next := s
-	next.Removal = t2
-	return next, true
-}
-
-func stepFixBatchMember(s State, ev FixBatchMember, p Params) (State, bool) {
-	if !ev.Member {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFixReferences(s State, ev FixReferences, p Params) (State, bool) {
-	if !ev.Nonempty {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLookupFixRun(s State, ev LookupFixRun, p Params) (State, bool) {
-	t0 := !ev.Found
-	t1 := t0 || ev.SameBatch
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFixRunBinding(s State, ev FixRunBinding, p Params) (State, bool) {
-	if ev.RunHigh > uint64(p.MaxWord) {
-		return s, false
-	}
-	if ev.RunLow > uint64(p.MaxWord) {
-		return s, false
-	}
-	if ev.BaseHigh > uint64(p.MaxWord) {
-		return s, false
-	}
-	if ev.BaseLow > uint64(p.MaxWord) {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.ChainKnown
-	var t1 Chain
-	if t0 {
-		t1 = ChainValid
-	} else {
-		t2 := ev.RunHigh == uint64(0)
-		t3 := ev.RunLow == uint64(0)
-		t4 := t2 && t3
-		var t5 Chain
-		if t4 {
-			t5 = ChainOffChain
-		} else {
-			t6 := ev.RunHigh < ev.BaseHigh
-			t7 := ev.RunHigh == ev.BaseHigh
-			t8 := ev.RunLow <= ev.BaseLow
-			t9 := t7 && t8
-			t10 := t6 || t9
-			var t11 Chain
-			if t10 {
-				t11 = ChainValid
-			} else {
-				t11 = ChainAfterBase
-			}
-			t5 = t11
-		}
-		t1 = t5
-	}
-	next := s
-	next.Chain = t1
-	next.Predecessor = ev.Predecessor
-	next.Member = ev.Member
-	return next, true
-}
-
-func stepRemovalRequest(s State, ev RemovalRequest, p Params) (State, bool) {
-	t0 := ev.Decision && ev.Reason
-	t1 := ev.Epoch && t0
-	t2 := ev.Revision && t1
-	t3 := ev.Group && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSameRevision(s State, ev SameRevision, p Params) (State, bool) {
-	if !ev.Same {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCoordinatorScope(s State, ev CoordinatorScope, p Params) (State, bool) {
-	t0 := ev.Nonempty && ev.Write
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBasisMember(s State, ev BasisMember, p Params) (State, bool) {
-	t0 := !ev.Duplicate
-	t1 := ev.Generation && t0
-	t2 := ev.Revision && t1
-	t3 := ev.Identity && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepExclusiveProof(s State, ev ExclusiveProof, p Params) (State, bool) {
-	t0 := !ev.Publication
-	t1 := !ev.Claims
-	t2 := !ev.Invalid
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepOperation(s State, ev Operation, p Params) (State, bool) {
-	t0 := !ev.Disposition
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepExactMembers(s State, ev ExactMembers, p Params) (State, bool) {
-	t0 := ev.Present && ev.Unique
-	t1 := ev.SameCount && t0
-	t2 := ev.Nonempty && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReviewMember(s State, ev ReviewMember, p Params) (State, bool) {
-	t0 := ev.First || ev.SameGroup
-	t1 := ev.Grouped && t0
-	t2 := ev.Review && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLocalHolder(s State, ev LocalHolder, p Params) (State, bool) {
-	t0 := !ev.Lost
-	t1 := t0 && ev.SameGeneration
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepGroupHolder(s State, ev GroupHolder, p Params) (State, bool) {
-	t0 := !ev.Lost
-	t1 := t0 && ev.Group
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUnclaimed(s State, ev Unclaimed, p Params) (State, bool) {
-	t0 := !ev.Found
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepEarlyColumn(s State, ev EarlyColumn, p Params) (State, bool) {
-	t0 := ev.Backlog || ev.Todo
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUnusedMirror(s State, ev UnusedMirror, p Params) (State, bool) {
-	t0 := !ev.Dispatch
-	t1 := !ev.Review
-	t2 := t0 && t1
-	t3 := ev.Awaiting && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMemberReviewed(s State, ev MemberReviewed, p Params) (State, bool) {
-	t0 := ev.Found && ev.Member
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCanReset(s State, ev CanReset, p Params) (State, bool) {
-	t0 := ev.Working || ev.Review
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCanConfirm(s State, ev CanConfirm, p Params) (State, bool) {
-	t0 := ev.Archive || ev.Trash
-	t1 := ev.Done || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAuditOriginal(s State, ev AuditOriginal, p Params) (State, bool) {
-	t0 := ev.Schema && ev.Group
-	t1 := ev.Same && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLookupAttempt(s State, ev LookupAttempt, p Params) (State, bool) {
-	t0 := ev.Awaiting || ev.EmptyCycle
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRollbackConflict(s State, ev RollbackConflict, p Params) (State, bool) {
-	t0 := !ev.ToOld
-	t1 := !ev.Awaiting
-	t2 := ev.Dispatch || ev.Delivered
-	t3 := ev.Review || t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	t6 := ev.FromOld && t5
-	t7 := ev.Rollback && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetainCycle(s State, ev RetainCycle, p Params) (State, bool) {
-	t0 := !ev.Awaiting
-	t1 := ev.Same && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTerminalRecord(s State, ev TerminalRecord, p Params) (State, bool) {
-	t0 := ev.Result && ev.Cycle
-	t1 := ev.State && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCompletedArchive(s State, ev CompletedArchive, p Params) (State, bool) {
-	t0 := ev.Archive && ev.Completed
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTerminalOriginal(s State, ev TerminalOriginal, p Params) (State, bool) {
-	t0 := !ev.Durable
-	t1 := ev.Excluded || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLastReceipt(s State, ev LastReceipt, p Params) (State, bool) {
-	t0 := ev.Legacy || ev.SameCycle
-	t1 := ev.Completed && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRoundOriginal(s State, ev RoundOriginal, p Params) (State, bool) {
-	t0 := ev.Base && ev.Kind
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMaySkipRound(s State, ev MaySkipRound, p Params) (State, bool) {
-	t0 := ev.Successor && ev.Terminal
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCurrentReceipt(s State, ev CurrentReceipt, p Params) (State, bool) {
-	t0 := ev.Completed && ev.SameCycle
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTerminalExit(s State, ev TerminalExit, p Params) (State, bool) {
-	t0 := ev.Archive || ev.Trash
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepForgetDelivery(s State, ev ForgetDelivery, p Params) (State, bool) {
-	t0 := !ev.Awaiting
-	t1 := !ev.OldAwaiting
-	t2 := !ev.OldEmpty
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := ev.Changed && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepObserveDelivery(s State, ev ObserveDelivery, p Params) (State, bool) {
-	t0 := !ev.Unconfirmed
-	t1 := !ev.Delivered
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPublishedReview(s State, ev PublishedReview, p Params) (State, bool) {
-	t0 := !ev.Abandoned
-	t1 := ev.Complete && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUnboundObservation(s State, ev UnboundObservation, p Params) (State, bool) {
-	t0 := !ev.Dispatch
-	t1 := !ev.Epoch
-	t2 := !ev.Base
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFirstDelivery(s State, ev FirstDelivery, p Params) (State, bool) {
-	t0 := ev.Commit && ev.Verifier
-	t1 := ev.Branch && t0
-	t2 := ev.Review && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDispatchBinding(s State, ev DispatchBinding, p Params) (State, bool) {
-	t0 := ev.Authorization && ev.Base
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCompletionRecord(s State, ev CompletionRecord, p Params) (State, bool) {
-	t0 := ev.Review || ev.Done
-	t1 := ev.Valid && t0
-	t2 := ev.Commit && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPreviousRound(s State, ev PreviousRound, p Params) (State, bool) {
-	t0 := ev.Epoch && ev.Terminal
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSameRound(s State, ev SameRound, p Params) (State, bool) {
-	t0 := !ev.Terminal
-	t1 := t0 || ev.SameState
-	t2 := ev.Monotone && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWrapUpResult(s State, ev WrapUpResult, p Params) (State, bool) {
-	t0 := !ev.Completed
-	t1 := ev.Done || ev.Archive
-	t2 := t1 && ev.Result
-	t3 := t0 || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRoundTerminal(s State, ev RoundTerminal, p Params) (State, bool) {
-	t0 := ev.Failed || ev.Cancelled
-	t1 := ev.Completed || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepInProgress(s State, ev InProgress, p Params) (State, bool) {
-	t0 := ev.Uncertain || ev.Accepted
-	t1 := ev.Prepared || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFindingLineage(s State, ev FindingLineage, p Params) (State, bool) {
-	t0 := ev.Role && ev.Members
-	t1 := ev.Batch && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAuthorSubject(s State, ev AuthorSubject, p Params) (State, bool) {
-	t0 := ev.Task && ev.Finding
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCurrentFixTarget(s State, ev CurrentFixTarget, p Params) (State, bool) {
-	t0 := ev.Completed || ev.Matches
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSupersededFix(s State, ev SupersededFix, p Params) (State, bool) {
-	t0 := !ev.Completed
-	t1 := !ev.Abandoned
-	t2 := ev.Successor && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSectionBinding(s State, ev SectionBinding, p Params) (State, bool) {
-	t0 := !ev.Given
-	t1 := t0 || ev.Matches
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDispatchSchema(s State, ev DispatchSchema, p Params) (State, bool) {
-	t0 := ev.Legacy || ev.Current
-	t1 := !ev.Current
-	t2 := t1 || ev.Cycle
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDispatchSubject(s State, ev DispatchSubject, p Params) (State, bool) {
-	t0 := ev.Round && ev.Input
-	t1 := ev.Member && t0
-	t2 := ev.Previous && t1
-	t3 := ev.SameCycle && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepImmutableIntent(s State, ev ImmutableIntent, p Params) (State, bool) {
-	t0 := ev.Input && ev.OriginalHash
-	t1 := ev.Hash && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRoundGrant(s State, ev RoundGrant, p Params) (State, bool) {
-	t0 := ev.Created && ev.Deadline
-	t1 := ev.Revision && t0
-	t2 := ev.Epoch && t1
-	t3 := ev.Round && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStateReceipts(s State, ev StateReceipts, p Params) (State, bool) {
-	t0 := !ev.Accepted
-	t1 := !ev.Completed
-	t2 := t0 && t1
-	t3 := t2 || ev.AcceptedReceipt
-	t4 := !ev.Completed
-	t5 := t4 || ev.CompletedReceipt
-	t6 := t3 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDispatchCycle(s State, ev DispatchCycle, p Params) (State, bool) {
-	t0 := ev.Legacy || ev.Matches
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepIntentKind(s State, ev IntentKind, p Params) (State, bool) {
-	t0 := ev.Sync || ev.Wrap
-	t1 := ev.Fix || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepIntentInput(s State, ev IntentInput, p Params) (State, bool) {
-	t0 := ev.Utf && ev.Base
-	t1 := ev.Message && t0
-	t2 := ev.Task && t1
-	t3 := ev.Round && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepExecutionDeadline(s State, ev ExecutionDeadline, p Params) (State, bool) {
-	t0 := !ev.WrapGrant
-	t1 := ev.Issued && ev.Deadline
-	t2 := ev.SameEpoch && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepExecutionOriginal(s State, ev ExecutionOriginal, p Params) (State, bool) {
-	t0 := ev.Input && ev.Execution
-	t1 := ev.Authorization && t0
-	t2 := ev.Decoded && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRemovalHeader(s State, ev RemovalHeader, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Early
-	var t1 Removal
-	if t0 {
-		t1 = RemovalState
-	} else {
-		var t2 Removal
-		if ev.Started {
-			t2 = RemovalStarted
-		} else {
-			t3 := !ev.MirrorClear
-			var t4 Removal
-			if t3 {
-				t4 = RemovalMirror
-			} else {
-				var t5 Removal
-				if ev.Authorized {
-					t5 = RemovalDispatch
-				} else {
-					t5 = RemovalAllow
-				}
-				t4 = t5
-			}
-			t2 = t4
-		}
-		t1 = t2
-	}
-	next := s
-	next.Removal = t1
-	return next, true
-}
-
-func stepRecoverMode(s State, ev RecoverMode, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Recovery
-	if ev.Active {
-		t0 = RecoveryReset
-	} else {
-		var t1 Recovery
-		if ev.Finished {
-			t1 = RecoveryConfirm
-		} else {
-			t1 = RecoveryRefuse
-		}
-		t0 = t1
-	}
-	next := s
-	next.Recovery = t0
-	return next, true
-}
-
-func stepEvidenceShape(s State, ev EvidenceShape, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.HasFix
-	t1 := t0 || ev.HasWrap
-	t2 := ev.Fix && t1
-	var t3 Shape
-	if t2 {
-		t3 = ShapeMissingFix
-	} else {
-		t4 := !ev.HasWrap
-		t5 := t4 || ev.HasFix
-		t6 := ev.Wrap && t5
-		var t7 Shape
-		if t6 {
-			t7 = ShapeMissingWrap
-		} else {
-			t8 := ev.HasFix || ev.HasWrap
-			t9 := ev.Sync && t8
-			var t10 Shape
-			if t9 {
-				t10 = ShapeUnexpected
-			} else {
-				t10 = ShapeValid
-			}
-			t7 = t10
-		}
-		t3 = t7
-	}
-	next := s
-	next.Shape = t3
-	return next, true
 }

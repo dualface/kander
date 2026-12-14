@@ -460,682 +460,278 @@ func (FinalEdge) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Gate = GatePlanned
-	s.Action = ActionSkip
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case ReviewEntry:
-		return stepReviewEntry(s, ev, p)
+		next := s
+		if !ev.Plan && ev.Tracked {
+			next.Gate = GateMissingTracked
+		} else if ev.Excluded {
+			next.Gate = GateWithdrawn
+		} else if ev.Plan {
+			next.Gate = GatePlanned
+		} else if ev.Completion {
+			next.Gate = GateMissingRequired
+		} else if ev.Done || ev.Archived {
+			next.Gate = GateLegacy
+		} else {
+			next.Gate = GateNeedsPlan
+		}
+		return next, true
 	case Historical:
-		return stepHistorical(s, ev, p)
+		if !(ev.Done || ev.Archived && ev.Completed && ev.Finished && true) {
+			return s, false
+		}
+		return s, true
 	case MemberAction:
-		return stepMemberAction(s, ev, p)
+		if ev.Purpose >= PurposeCount {
+			return s, false
+		}
+		next := s
+		if ev.Purpose == PurposeInit {
+			if ev.Named {
+				next.Action = ActionUnexpectedInit
+			} else {
+				next.Action = ActionSkip
+			}
+		} else if ev.Purpose == PurposeDeliver && ev.Excluded {
+			if ev.Named {
+				next.Action = ActionUnexpectedExcluded
+			} else {
+				next.Action = ActionSkip
+			}
+		} else if ev.Purpose == PurposeDeliver && !(ev.Closed && ev.SameTarget) {
+			next.Action = ActionWrongTarget
+		} else if ev.Named {
+			next.Action = ActionCheckPublication
+		} else if false || ev.Purpose == PurposeDeliver && !ev.Excluded && !(ev.Grouped && ev.Historical) && true {
+			next.Action = ActionMissingDelivery
+		} else {
+			next.Action = ActionSkip
+		}
+		return next, true
 	case OptionSubject:
-		return stepOptionSubject(s, ev, p)
+		var t0 bool
+		if ev.Grouped {
+			t0 = ev.ValidGroup && !ev.HasTask
+		} else {
+			t0 = ev.CanonicalTask && ev.Deliver
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	case OptionContributors:
-		return stepOptionContributors(s, ev, p)
+		if !(ev.Assemble == ev.HasContributors) {
+			return s, false
+		}
+		return s, true
 	case OptionVia:
-		return stepOptionVia(s, ev, p)
+		if !(!ev.Via || ev.ValidVia && ev.Deliver) {
+			return s, false
+		}
+		return s, true
 	case Credential:
-		return stepCredential(s, ev, p)
+		var t0 bool
+		if ev.Grouped {
+			t0 = ev.GroupCredential
+		} else {
+			t0 = ev.CardCredential
+		}
+		if !(ev.Found && !ev.Lost && t0 && true) {
+			return s, false
+		}
+		return s, true
 	case Selection:
-		return stepSelection(s, ev, p)
+		if !(ev.Member && !ev.Duplicate) {
+			return s, false
+		}
+		return s, true
 	case Topology:
-		return stepTopology(s, ev, p)
+		if !(ev.Grouped || ev.Single) {
+			return s, false
+		}
+		return s, true
 	case ClientDeliveries:
-		return stepClientDeliveries(s, ev, p)
+		if !(!(ev.Deliver && ev.Grouped) || ev.HasContributor) {
+			return s, false
+		}
+		return s, true
 	case ArchiveDecision:
-		return stepArchiveDecision(s, ev, p)
+		if !(ev.Reason && ev.SameReason && ev.Reference && ev.SameReference && true) {
+			return s, false
+		}
+		return s, true
 	case StoredWithdrawal:
-		return stepStoredWithdrawal(s, ev, p)
+		var t0 bool
+		if ev.Named {
+			t0 = ev.NamedPlan
+		} else {
+			t0 = ev.NoPlan
+		}
+		if !(ev.Operation && t0) {
+			return s, false
+		}
+		return s, true
 	case RetiredMarker:
-		return stepRetiredMarker(s, ev, p)
+		if !(ev.Retired && ev.MatchingCycle && ev.Archived && ev.PlanAbsent && true) {
+			return s, false
+		}
+		return s, true
 	case ArchiveJournal:
-		return stepArchiveJournal(s, ev, p)
+		if !(ev.Committed && ev.Schema && ev.Identity && ev.OwnsReview && true) {
+			return s, false
+		}
+		return s, true
 	case ArchivePlanHistory:
-		return stepArchivePlanHistory(s, ev, p)
+		var t0 bool
+		if ev.HasReceipt {
+			t0 = ev.UniqueValidPlan
+		} else {
+			t0 = ev.Created && ev.Complete
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	case RetiredInstance:
-		return stepRetiredInstance(s, ev, p)
+		if !(!ev.Found || ev.Valid && !ev.Member && !ev.CycleEntry && true) {
+			return s, false
+		}
+		return s, true
 	case LegacyWithdrawal:
-		return stepLegacyWithdrawal(s, ev, p)
+		if !(!ev.Present || ev.Receipt && ev.SameOriginal) {
+			return s, false
+		}
+		return s, true
 	case RetiredPointer:
-		return stepRetiredPointer(s, ev, p)
+		if !(ev.Retired && ev.Matches && ev.Missing && true) {
+			return s, false
+		}
+		return s, true
 	case ArchiveVersion:
-		return stepArchiveVersion(s, ev, p)
+		if !(ev.Operation && ev.Revision) {
+			return s, false
+		}
+		return s, true
 	case ArchiveOriginal:
-		return stepArchiveOriginal(s, ev, p)
+		if !(ev.Image && ev.Schema && ev.Task && ev.Write && ev.Source && true) {
+			return s, false
+		}
+		return s, true
 	case RetainWithdrawal:
-		return stepRetainWithdrawal(s, ev, p)
+		if !(ev.Grouped && ev.Archived) {
+			return s, false
+		}
+		return s, true
 	case WithdrawalPlan:
-		return stepWithdrawalPlan(s, ev, p)
+		if !(ev.Same || ev.Absent && ev.Retired) {
+			return s, false
+		}
+		return s, true
 	case ExclusionBinding:
-		return stepExclusionBinding(s, ev, p)
+		if !(ev.ProducerMove && ev.SameState && ev.SameResult && ev.SameCycle && ev.SameGroup && ev.SamePlan && (ev.Planned || ev.Grouped) && true) {
+			return s, false
+		}
+		return s, true
 	case Contributes:
-		return stepContributes(s, ev, p)
+		if !(ev.Selected || ev.Deliver && ev.Remaining && !(ev.Grouped && ev.Historical) && true) {
+			return s, false
+		}
+		return s, true
 	case ContributorStanding:
-		return stepContributorStanding(s, ev, p)
+		if !(ev.InReview && ev.Standing) {
+			return s, false
+		}
+		return s, true
 	case Publication:
-		return stepPublication(s, ev, p)
+		if !(ev.Found && !ev.Baseline && ev.SameCommit && ev.SameGeneration && ev.SameExecution && true) {
+			return s, false
+		}
+		return s, true
 	case VersionBound:
-		return stepVersionBound(s, ev, p)
+		if !(ev.Exact || ev.Deliver || ev.Named) {
+			return s, false
+		}
+		return s, true
 	case SufficientDeliveries:
-		return stepSufficientDeliveries(s, ev, p)
+		if !(ev.Initialize || ev.HasContributor) {
+			return s, false
+		}
+		return s, true
 	case ContainmentFields:
-		return stepContainmentFields(s, ev, p)
+		if !((ev.Deliver || !(ev.ExplicitKind || ev.HasVia || ev.AutoMerge || ev.HasSource || ev.Replay || false)) && (ev.Via || !(ev.AutoMerge || ev.HasSource))) {
+			return s, false
+		}
+		return s, true
 	case DirectFields:
-		return stepDirectFields(s, ev, p)
+		if !(ev.ContainedKind == ev.Contained && !ev.HasVia && !ev.Replay && true) {
+			return s, false
+		}
+		return s, true
 	case ViaFields:
-		return stepViaFields(s, ev, p)
+		if !(ev.ValidCommit && ev.Contained == ev.AtTarget && !ev.Replay && !(ev.AutoMerge && ev.Contained) && true) {
+			return s, false
+		}
+		return s, true
 	case ViaSource:
-		return stepViaSource(s, ev, p)
+		if !(!ev.Present || ev.ValidCommit && !ev.SameVia && (ev.AutoMerge || ev.Contained) && true) {
+			return s, false
+		}
+		return s, true
 	case ReplayFields:
-		return stepReplayFields(s, ev, p)
+		if !(ev.Present && ev.Contained && !ev.HasVia && ev.SameTarget && ev.ReviewBase && ev.ReviewTarget && ev.ReplayBase && ev.ReplayTarget && true) {
+			return s, false
+		}
+		return s, true
 	case TargetScope:
-		return stepTargetScope(s, ev, p)
+		var t0 bool
+		if ev.Deliver {
+			t0 = !ev.GroupTarget
+		} else {
+			t0 = ev.Grouped && ev.OwnBranch
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	case BaseBinding:
-		return stepBaseBinding(s, ev, p)
+		var t0 bool
+		if ev.Initialize {
+			t0 = ev.Anchor && (!ev.Expected || ev.ExpectedMatchesAnchor)
+		} else {
+			t0 = ev.Expected && ev.BaseMatchesExpected
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	case SameVersion:
-		return stepSameVersion(s, ev, p)
+		if !(!ev.Bound || ev.Revision && ev.Generation) {
+			return s, false
+		}
+		return s, true
 	case ReceiptMember:
-		return stepReceiptMember(s, ev, p)
+		if !(ev.Integrated && ev.Deliver && ev.Named && true) {
+			return s, false
+		}
+		return s, true
 	case ReviewEdge:
-		return stepReviewEdge(s, ev, p)
+		if !(!ev.ExplicitKind || ev.Reviewed && !(ev.DifferentFinal && ev.Final)) {
+			return s, false
+		}
+		return s, true
 	case FinalEdge:
-		return stepFinalEdge(s, ev, p)
+		if !(ev.ExplicitKind && !ev.Reviewed && ev.DifferentFinal && ev.Final && true) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepReviewEntry(s State, ev ReviewEntry, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Plan
-	t1 := t0 && ev.Tracked
-	var t2 Gate
-	if t1 {
-		t2 = GateMissingTracked
-	} else {
-		var t3 Gate
-		if ev.Excluded {
-			t3 = GateWithdrawn
-		} else {
-			var t4 Gate
-			if ev.Plan {
-				t4 = GatePlanned
-			} else {
-				var t5 Gate
-				if ev.Completion {
-					t5 = GateMissingRequired
-				} else {
-					t6 := ev.Done || ev.Archived
-					var t7 Gate
-					if t6 {
-						t7 = GateLegacy
-					} else {
-						t7 = GateNeedsPlan
-					}
-					t5 = t7
-				}
-				t4 = t5
-			}
-			t3 = t4
-		}
-		t2 = t3
-	}
-	next := s
-	next.Gate = t2
-	return next, true
-}
-
-func stepHistorical(s State, ev Historical, p Params) (State, bool) {
-	t0 := ev.Finished && true
-	t1 := ev.Completed && t0
-	t2 := ev.Archived && t1
-	t3 := ev.Done || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMemberAction(s State, ev MemberAction, p Params) (State, bool) {
-	if ev.Purpose >= PurposeCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.Purpose == PurposeInit
-	var t1 Action
-	if t0 {
-		var t2 Action
-		if ev.Named {
-			t2 = ActionUnexpectedInit
-		} else {
-			t2 = ActionSkip
-		}
-		t1 = t2
-	} else {
-		t3 := ev.Purpose == PurposeDeliver
-		t4 := t3 && ev.Excluded
-		var t5 Action
-		if t4 {
-			var t6 Action
-			if ev.Named {
-				t6 = ActionUnexpectedExcluded
-			} else {
-				t6 = ActionSkip
-			}
-			t5 = t6
-		} else {
-			t7 := ev.Purpose == PurposeDeliver
-			t8 := ev.Closed && ev.SameTarget
-			t9 := !t8
-			t10 := t7 && t9
-			var t11 Action
-			if t10 {
-				t11 = ActionWrongTarget
-			} else {
-				var t12 Action
-				if ev.Named {
-					t12 = ActionCheckPublication
-				} else {
-					t13 := ev.Purpose == PurposeDeliver
-					t14 := !ev.Excluded
-					t15 := ev.Grouped && ev.Historical
-					t16 := !t15
-					t17 := t16 && true
-					t18 := t14 && t17
-					t19 := t13 && t18
-					t20 := false || t19
-					var t21 Action
-					if t20 {
-						t21 = ActionMissingDelivery
-					} else {
-						t21 = ActionSkip
-					}
-					t12 = t21
-				}
-				t11 = t12
-			}
-			t5 = t11
-		}
-		t1 = t5
-	}
-	next := s
-	next.Action = t1
-	return next, true
-}
-
-func stepOptionSubject(s State, ev OptionSubject, p Params) (State, bool) {
-	var t0 bool
-	if ev.Grouped {
-		t1 := !ev.HasTask
-		t2 := ev.ValidGroup && t1
-		t0 = t2
-	} else {
-		t3 := ev.CanonicalTask && ev.Deliver
-		t0 = t3
-	}
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepOptionContributors(s State, ev OptionContributors, p Params) (State, bool) {
-	t0 := ev.Assemble == ev.HasContributors
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepOptionVia(s State, ev OptionVia, p Params) (State, bool) {
-	t0 := !ev.Via
-	t1 := ev.ValidVia && ev.Deliver
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCredential(s State, ev Credential, p Params) (State, bool) {
-	t0 := !ev.Lost
-	var t1 bool
-	if ev.Grouped {
-		t1 = ev.GroupCredential
-	} else {
-		t1 = ev.CardCredential
-	}
-	t2 := t1 && true
-	t3 := t0 && t2
-	t4 := ev.Found && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSelection(s State, ev Selection, p Params) (State, bool) {
-	t0 := !ev.Duplicate
-	t1 := ev.Member && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTopology(s State, ev Topology, p Params) (State, bool) {
-	t0 := ev.Grouped || ev.Single
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepClientDeliveries(s State, ev ClientDeliveries, p Params) (State, bool) {
-	t0 := ev.Deliver && ev.Grouped
-	t1 := !t0
-	t2 := t1 || ev.HasContributor
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepArchiveDecision(s State, ev ArchiveDecision, p Params) (State, bool) {
-	t0 := ev.SameReference && true
-	t1 := ev.Reference && t0
-	t2 := ev.SameReason && t1
-	t3 := ev.Reason && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStoredWithdrawal(s State, ev StoredWithdrawal, p Params) (State, bool) {
-	var t0 bool
-	if ev.Named {
-		t0 = ev.NamedPlan
-	} else {
-		t0 = ev.NoPlan
-	}
-	t1 := ev.Operation && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetiredMarker(s State, ev RetiredMarker, p Params) (State, bool) {
-	t0 := ev.PlanAbsent && true
-	t1 := ev.Archived && t0
-	t2 := ev.MatchingCycle && t1
-	t3 := ev.Retired && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepArchiveJournal(s State, ev ArchiveJournal, p Params) (State, bool) {
-	t0 := ev.OwnsReview && true
-	t1 := ev.Identity && t0
-	t2 := ev.Schema && t1
-	t3 := ev.Committed && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepArchivePlanHistory(s State, ev ArchivePlanHistory, p Params) (State, bool) {
-	var t0 bool
-	if ev.HasReceipt {
-		t0 = ev.UniqueValidPlan
-	} else {
-		t1 := ev.Created && ev.Complete
-		t0 = t1
-	}
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetiredInstance(s State, ev RetiredInstance, p Params) (State, bool) {
-	t0 := !ev.Found
-	t1 := !ev.Member
-	t2 := !ev.CycleEntry
-	t3 := t2 && true
-	t4 := t1 && t3
-	t5 := ev.Valid && t4
-	t6 := t0 || t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLegacyWithdrawal(s State, ev LegacyWithdrawal, p Params) (State, bool) {
-	t0 := !ev.Present
-	t1 := ev.Receipt && ev.SameOriginal
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetiredPointer(s State, ev RetiredPointer, p Params) (State, bool) {
-	t0 := ev.Missing && true
-	t1 := ev.Matches && t0
-	t2 := ev.Retired && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepArchiveVersion(s State, ev ArchiveVersion, p Params) (State, bool) {
-	t0 := ev.Operation && ev.Revision
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepArchiveOriginal(s State, ev ArchiveOriginal, p Params) (State, bool) {
-	t0 := ev.Source && true
-	t1 := ev.Write && t0
-	t2 := ev.Task && t1
-	t3 := ev.Schema && t2
-	t4 := ev.Image && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetainWithdrawal(s State, ev RetainWithdrawal, p Params) (State, bool) {
-	t0 := ev.Grouped && ev.Archived
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWithdrawalPlan(s State, ev WithdrawalPlan, p Params) (State, bool) {
-	t0 := ev.Absent && ev.Retired
-	t1 := ev.Same || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepExclusionBinding(s State, ev ExclusionBinding, p Params) (State, bool) {
-	t0 := ev.Planned || ev.Grouped
-	t1 := t0 && true
-	t2 := ev.SamePlan && t1
-	t3 := ev.SameGroup && t2
-	t4 := ev.SameCycle && t3
-	t5 := ev.SameResult && t4
-	t6 := ev.SameState && t5
-	t7 := ev.ProducerMove && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepContributes(s State, ev Contributes, p Params) (State, bool) {
-	t0 := ev.Grouped && ev.Historical
-	t1 := !t0
-	t2 := t1 && true
-	t3 := ev.Remaining && t2
-	t4 := ev.Deliver && t3
-	t5 := ev.Selected || t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepContributorStanding(s State, ev ContributorStanding, p Params) (State, bool) {
-	t0 := ev.InReview && ev.Standing
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPublication(s State, ev Publication, p Params) (State, bool) {
-	t0 := !ev.Baseline
-	t1 := ev.SameExecution && true
-	t2 := ev.SameGeneration && t1
-	t3 := ev.SameCommit && t2
-	t4 := t0 && t3
-	t5 := ev.Found && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepVersionBound(s State, ev VersionBound, p Params) (State, bool) {
-	t0 := ev.Deliver || ev.Named
-	t1 := ev.Exact || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSufficientDeliveries(s State, ev SufficientDeliveries, p Params) (State, bool) {
-	t0 := ev.Initialize || ev.HasContributor
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepContainmentFields(s State, ev ContainmentFields, p Params) (State, bool) {
-	t0 := ev.Replay || false
-	t1 := ev.HasSource || t0
-	t2 := ev.AutoMerge || t1
-	t3 := ev.HasVia || t2
-	t4 := ev.ExplicitKind || t3
-	t5 := !t4
-	t6 := ev.Deliver || t5
-	t7 := ev.AutoMerge || ev.HasSource
-	t8 := !t7
-	t9 := ev.Via || t8
-	t10 := t6 && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDirectFields(s State, ev DirectFields, p Params) (State, bool) {
-	t0 := ev.ContainedKind == ev.Contained
-	t1 := !ev.HasVia
-	t2 := !ev.Replay
-	t3 := t2 && true
-	t4 := t1 && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepViaFields(s State, ev ViaFields, p Params) (State, bool) {
-	t0 := ev.Contained == ev.AtTarget
-	t1 := !ev.Replay
-	t2 := ev.AutoMerge && ev.Contained
-	t3 := !t2
-	t4 := t3 && true
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := ev.ValidCommit && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepViaSource(s State, ev ViaSource, p Params) (State, bool) {
-	t0 := !ev.Present
-	t1 := !ev.SameVia
-	t2 := ev.AutoMerge || ev.Contained
-	t3 := t2 && true
-	t4 := t1 && t3
-	t5 := ev.ValidCommit && t4
-	t6 := t0 || t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReplayFields(s State, ev ReplayFields, p Params) (State, bool) {
-	t0 := !ev.HasVia
-	t1 := ev.ReplayTarget && true
-	t2 := ev.ReplayBase && t1
-	t3 := ev.ReviewTarget && t2
-	t4 := ev.ReviewBase && t3
-	t5 := ev.SameTarget && t4
-	t6 := t0 && t5
-	t7 := ev.Contained && t6
-	t8 := ev.Present && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTargetScope(s State, ev TargetScope, p Params) (State, bool) {
-	var t0 bool
-	if ev.Deliver {
-		t1 := !ev.GroupTarget
-		t0 = t1
-	} else {
-		t2 := ev.Grouped && ev.OwnBranch
-		t0 = t2
-	}
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBaseBinding(s State, ev BaseBinding, p Params) (State, bool) {
-	var t0 bool
-	if ev.Initialize {
-		t1 := !ev.Expected
-		t2 := t1 || ev.ExpectedMatchesAnchor
-		t3 := ev.Anchor && t2
-		t0 = t3
-	} else {
-		t4 := ev.Expected && ev.BaseMatchesExpected
-		t0 = t4
-	}
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSameVersion(s State, ev SameVersion, p Params) (State, bool) {
-	t0 := !ev.Bound
-	t1 := ev.Revision && ev.Generation
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReceiptMember(s State, ev ReceiptMember, p Params) (State, bool) {
-	t0 := ev.Named && true
-	t1 := ev.Deliver && t0
-	t2 := ev.Integrated && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReviewEdge(s State, ev ReviewEdge, p Params) (State, bool) {
-	t0 := !ev.ExplicitKind
-	t1 := ev.DifferentFinal && ev.Final
-	t2 := !t1
-	t3 := ev.Reviewed && t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFinalEdge(s State, ev FinalEdge, p Params) (State, bool) {
-	t0 := !ev.Reviewed
-	t1 := ev.Final && true
-	t2 := ev.DifferentFinal && t1
-	t3 := t0 && t2
-	t4 := ev.ExplicitKind && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
 }
 
 // EntryGate evaluates the entryGate query.

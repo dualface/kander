@@ -19,27 +19,17 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Evaluate{Kind: RosterKindPublication, HasHead: false, ImportPend: true, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindPublication, HasHead: false, ImportPend: false, TxPending: true, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindIntegration, HasHead: true, ImportPend: false, TxPending: false, LockBusy: true, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindPublication, HasHead: false, ImportPend: false, TxPending: false, LockBusy: false, Damaged: true, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindIntegration, HasHead: true, ImportPend: false, TxPending: false, LockBusy: false, Damaged: true, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindPublication, HasHead: false, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: true, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindIntegration, HasHead: true, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: true, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindPublication, HasHead: false, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: false, DryRun: false},
-	Evaluate{Kind: RosterKindIntegration, HasHead: true, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: false, DryRun: false},
-	Evaluate{Kind: RosterKindPublication, HasHead: false, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: true},
-	Evaluate{Kind: RosterKindIntegration, HasHead: true, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: true},
-	Evaluate{Kind: RosterKindPublication, HasHead: false, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindPublication, HasHead: true, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindIntegration, HasHead: true, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: false},
-	Evaluate{Kind: RosterKindIntegration, HasHead: false, ImportPend: false, TxPending: false, LockBusy: false, Damaged: false, ActiveRef: false, AgeDue: true, DryRun: false},
-	RemoveHead{Ok: true},
-	RemoveHead{Ok: false},
-	RemoveParts{Ok: true},
-	RemoveParts{Ok: false},
-	FinishClean{Ok: true},
-	FinishClean{Ok: false},
+	Evaluate{ImportPend: true, AgeDue: true}, Evaluate{TxPending: true, AgeDue: true},
+	Evaluate{Kind: RosterKindIntegration, HasHead: true, LockBusy: true, AgeDue: true},
+	Evaluate{Damaged: true, AgeDue: true},
+	Evaluate{Kind: RosterKindIntegration, HasHead: true, Damaged: true, AgeDue: true},
+	Evaluate{ActiveRef: true, AgeDue: true},
+	Evaluate{Kind: RosterKindIntegration, HasHead: true, ActiveRef: true, AgeDue: true}, Evaluate{},
+	Evaluate{Kind: RosterKindIntegration, HasHead: true}, Evaluate{AgeDue: true, DryRun: true},
+	Evaluate{Kind: RosterKindIntegration, HasHead: true, AgeDue: true, DryRun: true}, Evaluate{AgeDue: true},
+	Evaluate{HasHead: true, AgeDue: true}, Evaluate{Kind: RosterKindIntegration, HasHead: true, AgeDue: true},
+	Evaluate{Kind: RosterKindIntegration, AgeDue: true}, RemoveHead{Ok: true}, RemoveHead{}, RemoveParts{Ok: true},
+	RemoveParts{}, FinishClean{Ok: true}, FinishClean{},
 }
 
 func encodeParams(p Params) string {
@@ -71,66 +61,20 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryCanDeleteHead(s State, p Params) string {
-	return vectortest.Bool(CanDeleteHead(s, p))
-}
-
-func encodeQueryCanDeleteParts(s State, p Params) string {
-	return vectortest.Bool(CanDeleteParts(s, p))
-}
-
-func encodeQueryCanFinishClean(s State, p Params) string {
-	return vectortest.Bool(CanFinishClean(s, p))
-}
-
-func encodeQueryCanMutate(s State, p Params) string {
-	return vectortest.Bool(CanMutate(s, p))
-}
-
-func encodeQueryIsPlanned(s State, p Params) string {
-	return vectortest.Bool(IsPlanned(s, p))
-}
-
-func encodeQueryIsSkipped(s State, p Params) string {
-	return vectortest.Bool(IsSkipped(s, p))
-}
-
-func encodeQueryIsKept(s State, p Params) string {
-	return vectortest.Bool(IsKept(s, p))
-}
-
-func encodeQueryIsRemoved(s State, p Params) string {
-	return vectortest.Bool(IsRemoved(s, p))
-}
-
-func encodeQueryIsStopped(s State, p Params) string {
-	return vectortest.Bool(IsStopped(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"canDeleteHead", encodeQueryCanDeleteHead(s, p),
-		"canDeleteParts", encodeQueryCanDeleteParts(s, p),
-		"canFinishClean", encodeQueryCanFinishClean(s, p),
-		"canMutate", encodeQueryCanMutate(s, p),
-		"isPlanned", encodeQueryIsPlanned(s, p),
-		"isSkipped", encodeQueryIsSkipped(s, p),
-		"isKept", encodeQueryIsKept(s, p),
-		"isRemoved", encodeQueryIsRemoved(s, p),
-		"isStopped", encodeQueryIsStopped(s, p),
+		"canDeleteHead", vectortest.Bool(CanDeleteHead(s, p)),
+		"canDeleteParts", vectortest.Bool(CanDeleteParts(s, p)),
+		"canFinishClean", vectortest.Bool(CanFinishClean(s, p)),
+		"canMutate", vectortest.Bool(CanMutate(s, p)),
+		"isPlanned", vectortest.Bool(IsPlanned(s, p)),
+		"isSkipped", vectortest.Bool(IsSkipped(s, p)),
+		"isKept", vectortest.Bool(IsKept(s, p)),
+		"isRemoved", vectortest.Bool(IsRemoved(s, p)),
+		"isStopped", vectortest.Bool(IsStopped(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "servergcroster"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "servergcroster", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

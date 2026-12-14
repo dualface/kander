@@ -242,531 +242,194 @@ func (AllowStartHost) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Registered = false
-	s.Kind = BindingKindUnbound
-	s.BindingRev = 0
-	s.Broken = false
-	s.Phase = OpPhaseIdle
-	s.PendingKind = BindingKindUnbound
-	s.Attempt = AttemptStatusNone
-	s.AttemptRev = 0
-	s.LastAction = RegActionNone
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case RegisterNew:
-		return stepRegisterNew(s, ev, p)
+		if !(!s.Registered && s.Phase == OpPhaseIdle && !s.Broken && ev.NameValid && ev.RemoteValid && ev.LocalValid && ev.ModeValid && (!ev.ModeLocal || ev.HasLocal) && !ev.Closing && !ev.Unopened && !ev.IdCollision && !ev.DirOccupied) {
+			return s, false
+		}
+		next := s
+		next.Registered = true
+		if ev.ModeLocal || !ev.HasRemote {
+			if ev.HasLocal {
+				next.Kind = BindingKindLocal
+			} else {
+				next.Kind = BindingKindUnbound
+			}
+		} else {
+			next.Kind = BindingKindOrigin
+		}
+		if uint64(0) > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.BindingRev = uint64(0)
+		next.LastAction = RegActionCreated
+		return next, true
 	case RegisterExisting:
-		return stepRegisterExisting(s, ev, p)
+		if ev.ReqRemote >= ReqMatchCount {
+			return s, false
+		}
+		if ev.ReqLocal >= ReqMatchCount {
+			return s, false
+		}
+		if ev.ScanStatus >= ScanStatusCount {
+			return s, false
+		}
+		if !(s.Registered && s.Phase == OpPhaseIdle && (!ev.ModeLocal || ev.ReqLocal != ReqMatchAbsent) && (!(s.Kind == BindingKindLocal) || ev.ReqLocal != ReqMatchDifferent) && (!(s.Kind == BindingKindOrigin) || !ev.ModeLocal && ev.ReqRemote != ReqMatchDifferent) && (!(s.Kind == BindingKindUnbound && (ev.ModeLocal || ev.ReqRemote == ReqMatchAbsent) && ev.ReqLocal != ReqMatchAbsent) || ev.ScanStatus != ScanStatusFatalError && (!ev.ModeLocal || ev.ScanStatus == ScanStatusClean && !(ev.HasCards || ev.HasIntegrations || ev.HasGroupLeases || ev.HasStartOrders || ev.HasGroups)))) {
+			return s, false
+		}
+		next := s
+		if s.Kind == BindingKindUnbound && !ev.ModeLocal && ev.ReqRemote != ReqMatchAbsent || s.Kind == BindingKindUnbound && (ev.ModeLocal || ev.ReqRemote == ReqMatchAbsent) && ev.ReqLocal != ReqMatchAbsent && ev.ScanStatus == ScanStatusClean && !(ev.HasCards || ev.HasIntegrations || ev.HasGroupLeases || ev.HasStartOrders || ev.HasGroups) {
+			next.Phase = OpPhaseFirstBindPending
+		} else {
+			next.Phase = OpPhaseIdle
+		}
+		if s.Kind == BindingKindUnbound && !ev.ModeLocal && ev.ReqRemote != ReqMatchAbsent {
+			next.PendingKind = BindingKindOrigin
+		} else if s.Kind == BindingKindUnbound && (ev.ModeLocal || ev.ReqRemote == ReqMatchAbsent) && ev.ReqLocal != ReqMatchAbsent && ev.ScanStatus == ScanStatusClean && !(ev.HasCards || ev.HasIntegrations || ev.HasGroupLeases || ev.HasStartOrders || ev.HasGroups) {
+			next.PendingKind = BindingKindLocal
+		} else {
+			next.PendingKind = BindingKindUnbound
+		}
+		if !(s.Kind == BindingKindUnbound) {
+			next.LastAction = RegActionKeep
+		} else if s.Kind == BindingKindUnbound && !ev.ModeLocal && ev.ReqRemote != ReqMatchAbsent {
+			next.LastAction = RegActionBindOrigin
+		} else if ev.ReqLocal == ReqMatchAbsent {
+			next.LastAction = RegActionKeep
+		} else if s.Kind == BindingKindUnbound && (ev.ModeLocal || ev.ReqRemote == ReqMatchAbsent) && ev.ReqLocal != ReqMatchAbsent && ev.ScanStatus == ScanStatusClean && !(ev.HasCards || ev.HasIntegrations || ev.HasGroupLeases || ev.HasStartOrders || ev.HasGroups) {
+			next.LastAction = RegActionBindLocal
+		} else {
+			next.LastAction = RegActionDeferUnbound
+		}
+		return next, true
 	case CommitFirstBind:
-		return stepCommitFirstBind(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseFirstBindPending && s.Kind == BindingKindUnbound && s.PendingKind != BindingKindUnbound && !ev.Closing) {
+			return s, false
+		}
+		next := s
+		next.Kind = s.PendingKind
+		next.PendingKind = BindingKindUnbound
+		next.Phase = OpPhaseIdle
+		return next, true
 	case RollbackFirstBind:
-		return stepRollbackFirstBind(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseFirstBindPending && s.Kind == BindingKindUnbound) {
+			return s, false
+		}
+		next := s
+		next.PendingKind = BindingKindUnbound
+		next.Phase = OpPhaseIdle
+		next.LastAction = RegActionNone
+		return next, true
 	case RebindCheck:
-		return stepRebindCheck(s, ev, p)
+		if ev.ScanStatus >= ScanStatusCount {
+			return s, false
+		}
+		if !(s.Registered && s.Phase == OpPhaseIdle && !s.Broken && ev.ClientValid && ev.TargetValid && ev.ExpectedMatch && !(s.Kind == BindingKindUnbound) && (ev.SameTarget || ev.ScanStatus == ScanStatusClean && !(ev.HasCards || ev.HasIntegrations || ev.HasGroupLeases || ev.HasStartOrders || ev.HasGroups) && ev.Room && s.BindingRev < uint64(p.MaxRev))) {
+			return s, false
+		}
+		return s, true
 	case RebindNoop:
-		return stepRebindNoop(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseIdle && !s.Broken && ev.ClientValid && ev.TargetValid && ev.ExpectedMatch && !(s.Kind == BindingKindUnbound)) {
+			return s, false
+		}
+		next := s
+		next.LastAction = RegActionRebindNoop
+		return next, true
 	case RebindBegin:
-		return stepRebindBegin(s, ev, p)
+		if ev.TargetKind >= BindingKindCount {
+			return s, false
+		}
+		if ev.ScanStatus >= ScanStatusCount {
+			return s, false
+		}
+		if !(s.Registered && s.Phase == OpPhaseIdle && !s.Broken && ev.ClientValid && ev.TargetValid && ev.ExpectedMatch && !(s.Kind == BindingKindUnbound) && ev.TargetKind != BindingKindUnbound && ev.ScanStatus == ScanStatusClean && !(ev.HasCards || ev.HasIntegrations || ev.HasGroupLeases || ev.HasStartOrders || ev.HasGroups) && ev.Room && s.BindingRev < uint64(p.MaxRev)) {
+			return s, false
+		}
+		next := s
+		next.Phase = OpPhaseRebindAuditAppended
+		next.PendingKind = ev.TargetKind
+		next.Attempt = AttemptStatusUnapplied
+		t0 := s.BindingRev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.AttemptRev = t0
+		return next, true
 	case RebindCommit:
-		return stepRebindCommit(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseRebindAuditAppended && !s.Broken && !(s.Kind == BindingKindUnbound) && s.PendingKind != BindingKindUnbound && s.Attempt == AttemptStatusUnapplied && s.AttemptRev == s.BindingRev+uint64(1)) {
+			return s, false
+		}
+		next := s
+		next.Kind = s.PendingKind
+		next.PendingKind = BindingKindUnbound
+		if s.AttemptRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.BindingRev = s.AttemptRev
+		next.Phase = OpPhaseRebindRegistryReplaced
+		next.Attempt = AttemptStatusApplied
+		next.LastAction = RegActionRebindCommitted
+		return next, true
 	case RebindFinish:
-		return stepRebindFinish(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseRebindRegistryReplaced && !s.Broken) {
+			return s, false
+		}
+		next := s
+		next.Phase = OpPhaseIdle
+		return next, true
 	case RebindVoid:
-		return stepRebindVoid(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseRebindAuditAppended && !s.Broken && s.Attempt == AttemptStatusUnapplied) {
+			return s, false
+		}
+		next := s
+		next.Phase = OpPhaseIdle
+		next.PendingKind = BindingKindUnbound
+		next.Attempt = AttemptStatusVoided
+		return next, true
 	case RebindVoidFailed:
-		return stepRebindVoidFailed(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseRebindAuditAppended && !s.Broken && s.Attempt == AttemptStatusUnapplied) {
+			return s, false
+		}
+		next := s
+		next.Phase = OpPhaseIdle
+		next.PendingKind = BindingKindUnbound
+		next.Broken = true
+		return next, true
 	case RecoverOpen:
-		return stepRecoverOpen(s, ev, p)
+		if !s.Registered {
+			return s, false
+		}
+		next := s
+		next.Broken = false
+		next.Phase = OpPhaseIdle
+		next.PendingKind = BindingKindUnbound
+		if s.Attempt == AttemptStatusUnapplied {
+			if s.AttemptRev > uint64(0) && s.AttemptRev <= s.BindingRev {
+				next.Attempt = AttemptStatusApplied
+			} else {
+				next.Attempt = AttemptStatusVoided
+			}
+		} else {
+			next.Attempt = s.Attempt
+		}
+		return next, true
 	case CheckApplied:
-		return stepCheckApplied(s, ev, p)
+		if !(s.Registered && s.Phase == OpPhaseIdle && !s.Broken && ev.ReceiptMatch && s.Attempt == AttemptStatusApplied && s.AttemptRev > uint64(0) && s.AttemptRev <= s.BindingRev) {
+			return s, false
+		}
+		return s, true
 	case AllowStartHost:
-		return stepAllowStartHost(s, ev, p)
+		if !(s.Registered && (s.Kind == BindingKindOrigin || s.Kind == BindingKindLocal && ev.SameHost)) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepRegisterNew(s State, ev RegisterNew, p Params) (State, bool) {
-	t0 := !s.Registered
-	t1 := s.Phase == OpPhaseIdle
-	t2 := !s.Broken
-	t3 := !ev.ModeLocal
-	t4 := t3 || ev.HasLocal
-	t5 := !ev.Closing
-	t6 := !ev.Unopened
-	t7 := !ev.IdCollision
-	t8 := !ev.DirOccupied
-	t9 := t7 && t8
-	t10 := t6 && t9
-	t11 := t5 && t10
-	t12 := t4 && t11
-	t13 := ev.ModeValid && t12
-	t14 := ev.LocalValid && t13
-	t15 := ev.RemoteValid && t14
-	t16 := ev.NameValid && t15
-	t17 := t2 && t16
-	t18 := t1 && t17
-	t19 := t0 && t18
-	if !t19 {
-		return s, false
-	}
-	t20 := !ev.HasRemote
-	t21 := ev.ModeLocal || t20
-	var t22 BindingKind
-	if t21 {
-		var t23 BindingKind
-		if ev.HasLocal {
-			t23 = BindingKindLocal
-		} else {
-			t23 = BindingKindUnbound
-		}
-		t22 = t23
-	} else {
-		t22 = BindingKindOrigin
-	}
-	if uint64(0) > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Registered = true
-	next.Kind = t22
-	next.BindingRev = uint64(0)
-	next.LastAction = RegActionCreated
-	return next, true
-}
-
-func stepRegisterExisting(s State, ev RegisterExisting, p Params) (State, bool) {
-	if ev.ReqRemote >= ReqMatchCount {
-		return s, false
-	}
-	if ev.ReqLocal >= ReqMatchCount {
-		return s, false
-	}
-	if ev.ScanStatus >= ScanStatusCount {
-		return s, false
-	}
-	t0 := s.Phase == OpPhaseIdle
-	t1 := !ev.ModeLocal
-	t2 := ev.ReqLocal != ReqMatchAbsent
-	t3 := t1 || t2
-	t4 := s.Kind == BindingKindLocal
-	t5 := !t4
-	t6 := ev.ReqLocal != ReqMatchDifferent
-	t7 := t5 || t6
-	t8 := s.Kind == BindingKindOrigin
-	t9 := !t8
-	t10 := !ev.ModeLocal
-	t11 := ev.ReqRemote != ReqMatchDifferent
-	t12 := t10 && t11
-	t13 := t9 || t12
-	t14 := s.Kind == BindingKindUnbound
-	t15 := ev.ReqRemote == ReqMatchAbsent
-	t16 := ev.ModeLocal || t15
-	t17 := ev.ReqLocal != ReqMatchAbsent
-	t18 := t16 && t17
-	t19 := t14 && t18
-	t20 := !t19
-	t21 := ev.ScanStatus != ScanStatusFatalError
-	t22 := !ev.ModeLocal
-	t23 := ev.ScanStatus == ScanStatusClean
-	t24 := ev.HasStartOrders || ev.HasGroups
-	t25 := ev.HasGroupLeases || t24
-	t26 := ev.HasIntegrations || t25
-	t27 := ev.HasCards || t26
-	t28 := !t27
-	t29 := t23 && t28
-	t30 := t22 || t29
-	t31 := t21 && t30
-	t32 := t20 || t31
-	t33 := t13 && t32
-	t34 := t7 && t33
-	t35 := t3 && t34
-	t36 := t0 && t35
-	t37 := s.Registered && t36
-	if !t37 {
-		return s, false
-	}
-	t38 := s.Kind == BindingKindUnbound
-	t39 := !ev.ModeLocal
-	t40 := ev.ReqRemote != ReqMatchAbsent
-	t41 := t39 && t40
-	t42 := t38 && t41
-	t43 := s.Kind == BindingKindUnbound
-	t44 := ev.ReqRemote == ReqMatchAbsent
-	t45 := ev.ModeLocal || t44
-	t46 := ev.ReqLocal != ReqMatchAbsent
-	t47 := t45 && t46
-	t48 := t43 && t47
-	t49 := ev.ScanStatus == ScanStatusClean
-	t50 := ev.HasStartOrders || ev.HasGroups
-	t51 := ev.HasGroupLeases || t50
-	t52 := ev.HasIntegrations || t51
-	t53 := ev.HasCards || t52
-	t54 := !t53
-	t55 := t49 && t54
-	t56 := t48 && t55
-	t57 := t42 || t56
-	var t58 OpPhase
-	if t57 {
-		t58 = OpPhaseFirstBindPending
-	} else {
-		t58 = OpPhaseIdle
-	}
-	t59 := s.Kind == BindingKindUnbound
-	t60 := !ev.ModeLocal
-	t61 := ev.ReqRemote != ReqMatchAbsent
-	t62 := t60 && t61
-	t63 := t59 && t62
-	var t64 BindingKind
-	if t63 {
-		t64 = BindingKindOrigin
-	} else {
-		t65 := s.Kind == BindingKindUnbound
-		t66 := ev.ReqRemote == ReqMatchAbsent
-		t67 := ev.ModeLocal || t66
-		t68 := ev.ReqLocal != ReqMatchAbsent
-		t69 := t67 && t68
-		t70 := t65 && t69
-		t71 := ev.ScanStatus == ScanStatusClean
-		t72 := ev.HasStartOrders || ev.HasGroups
-		t73 := ev.HasGroupLeases || t72
-		t74 := ev.HasIntegrations || t73
-		t75 := ev.HasCards || t74
-		t76 := !t75
-		t77 := t71 && t76
-		t78 := t70 && t77
-		var t79 BindingKind
-		if t78 {
-			t79 = BindingKindLocal
-		} else {
-			t79 = BindingKindUnbound
-		}
-		t64 = t79
-	}
-	t80 := s.Kind == BindingKindUnbound
-	t81 := !t80
-	var t82 RegAction
-	if t81 {
-		t82 = RegActionKeep
-	} else {
-		t83 := s.Kind == BindingKindUnbound
-		t84 := !ev.ModeLocal
-		t85 := ev.ReqRemote != ReqMatchAbsent
-		t86 := t84 && t85
-		t87 := t83 && t86
-		var t88 RegAction
-		if t87 {
-			t88 = RegActionBindOrigin
-		} else {
-			t89 := ev.ReqLocal == ReqMatchAbsent
-			var t90 RegAction
-			if t89 {
-				t90 = RegActionKeep
-			} else {
-				t91 := s.Kind == BindingKindUnbound
-				t92 := ev.ReqRemote == ReqMatchAbsent
-				t93 := ev.ModeLocal || t92
-				t94 := ev.ReqLocal != ReqMatchAbsent
-				t95 := t93 && t94
-				t96 := t91 && t95
-				t97 := ev.ScanStatus == ScanStatusClean
-				t98 := ev.HasStartOrders || ev.HasGroups
-				t99 := ev.HasGroupLeases || t98
-				t100 := ev.HasIntegrations || t99
-				t101 := ev.HasCards || t100
-				t102 := !t101
-				t103 := t97 && t102
-				t104 := t96 && t103
-				var t105 RegAction
-				if t104 {
-					t105 = RegActionBindLocal
-				} else {
-					t105 = RegActionDeferUnbound
-				}
-				t90 = t105
-			}
-			t88 = t90
-		}
-		t82 = t88
-	}
-	next := s
-	next.Phase = t58
-	next.PendingKind = t64
-	next.LastAction = t82
-	return next, true
-}
-
-func stepCommitFirstBind(s State, ev CommitFirstBind, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseFirstBindPending
-	t1 := s.Kind == BindingKindUnbound
-	t2 := s.PendingKind != BindingKindUnbound
-	t3 := !ev.Closing
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := s.Registered && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	next.Kind = s.PendingKind
-	next.PendingKind = BindingKindUnbound
-	next.Phase = OpPhaseIdle
-	return next, true
-}
-
-func stepRollbackFirstBind(s State, ev RollbackFirstBind, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseFirstBindPending
-	t1 := s.Kind == BindingKindUnbound
-	t2 := t0 && t1
-	t3 := s.Registered && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.PendingKind = BindingKindUnbound
-	next.Phase = OpPhaseIdle
-	next.LastAction = RegActionNone
-	return next, true
-}
-
-func stepRebindCheck(s State, ev RebindCheck, p Params) (State, bool) {
-	if ev.ScanStatus >= ScanStatusCount {
-		return s, false
-	}
-	t0 := s.Phase == OpPhaseIdle
-	t1 := !s.Broken
-	t2 := s.Kind == BindingKindUnbound
-	t3 := !t2
-	t4 := ev.ScanStatus == ScanStatusClean
-	t5 := ev.HasStartOrders || ev.HasGroups
-	t6 := ev.HasGroupLeases || t5
-	t7 := ev.HasIntegrations || t6
-	t8 := ev.HasCards || t7
-	t9 := !t8
-	t10 := s.BindingRev < uint64(p.MaxRev)
-	t11 := ev.Room && t10
-	t12 := t9 && t11
-	t13 := t4 && t12
-	t14 := ev.SameTarget || t13
-	t15 := t3 && t14
-	t16 := ev.ExpectedMatch && t15
-	t17 := ev.TargetValid && t16
-	t18 := ev.ClientValid && t17
-	t19 := t1 && t18
-	t20 := t0 && t19
-	t21 := s.Registered && t20
-	if !t21 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRebindNoop(s State, ev RebindNoop, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseIdle
-	t1 := !s.Broken
-	t2 := s.Kind == BindingKindUnbound
-	t3 := !t2
-	t4 := ev.ExpectedMatch && t3
-	t5 := ev.TargetValid && t4
-	t6 := ev.ClientValid && t5
-	t7 := t1 && t6
-	t8 := t0 && t7
-	t9 := s.Registered && t8
-	if !t9 {
-		return s, false
-	}
-	next := s
-	next.LastAction = RegActionRebindNoop
-	return next, true
-}
-
-func stepRebindBegin(s State, ev RebindBegin, p Params) (State, bool) {
-	if ev.TargetKind >= BindingKindCount {
-		return s, false
-	}
-	if ev.ScanStatus >= ScanStatusCount {
-		return s, false
-	}
-	t0 := s.Phase == OpPhaseIdle
-	t1 := !s.Broken
-	t2 := s.Kind == BindingKindUnbound
-	t3 := !t2
-	t4 := ev.TargetKind != BindingKindUnbound
-	t5 := ev.ScanStatus == ScanStatusClean
-	t6 := ev.HasStartOrders || ev.HasGroups
-	t7 := ev.HasGroupLeases || t6
-	t8 := ev.HasIntegrations || t7
-	t9 := ev.HasCards || t8
-	t10 := !t9
-	t11 := s.BindingRev < uint64(p.MaxRev)
-	t12 := ev.Room && t11
-	t13 := t10 && t12
-	t14 := t5 && t13
-	t15 := t4 && t14
-	t16 := t3 && t15
-	t17 := ev.ExpectedMatch && t16
-	t18 := ev.TargetValid && t17
-	t19 := ev.ClientValid && t18
-	t20 := t1 && t19
-	t21 := t0 && t20
-	t22 := s.Registered && t21
-	if !t22 {
-		return s, false
-	}
-	t23 := s.BindingRev + uint64(1)
-	if t23 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Phase = OpPhaseRebindAuditAppended
-	next.PendingKind = ev.TargetKind
-	next.Attempt = AttemptStatusUnapplied
-	next.AttemptRev = t23
-	return next, true
-}
-
-func stepRebindCommit(s State, ev RebindCommit, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseRebindAuditAppended
-	t1 := !s.Broken
-	t2 := s.Kind == BindingKindUnbound
-	t3 := !t2
-	t4 := s.PendingKind != BindingKindUnbound
-	t5 := s.Attempt == AttemptStatusUnapplied
-	t6 := s.BindingRev + uint64(1)
-	t7 := s.AttemptRev == t6
-	t8 := t5 && t7
-	t9 := t4 && t8
-	t10 := t3 && t9
-	t11 := t1 && t10
-	t12 := t0 && t11
-	t13 := s.Registered && t12
-	if !t13 {
-		return s, false
-	}
-	if s.AttemptRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Kind = s.PendingKind
-	next.PendingKind = BindingKindUnbound
-	next.BindingRev = s.AttemptRev
-	next.Phase = OpPhaseRebindRegistryReplaced
-	next.Attempt = AttemptStatusApplied
-	next.LastAction = RegActionRebindCommitted
-	return next, true
-}
-
-func stepRebindFinish(s State, ev RebindFinish, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseRebindRegistryReplaced
-	t1 := !s.Broken
-	t2 := t0 && t1
-	t3 := s.Registered && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = OpPhaseIdle
-	return next, true
-}
-
-func stepRebindVoid(s State, ev RebindVoid, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseRebindAuditAppended
-	t1 := !s.Broken
-	t2 := s.Attempt == AttemptStatusUnapplied
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.Registered && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = OpPhaseIdle
-	next.PendingKind = BindingKindUnbound
-	next.Attempt = AttemptStatusVoided
-	return next, true
-}
-
-func stepRebindVoidFailed(s State, ev RebindVoidFailed, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseRebindAuditAppended
-	t1 := !s.Broken
-	t2 := s.Attempt == AttemptStatusUnapplied
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.Registered && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = OpPhaseIdle
-	next.PendingKind = BindingKindUnbound
-	next.Broken = true
-	return next, true
-}
-
-func stepRecoverOpen(s State, ev RecoverOpen, p Params) (State, bool) {
-	if !s.Registered {
-		return s, false
-	}
-	t0 := s.Attempt == AttemptStatusUnapplied
-	var t1 AttemptStatus
-	if t0 {
-		t2 := s.AttemptRev > uint64(0)
-		t3 := s.AttemptRev <= s.BindingRev
-		t4 := t2 && t3
-		var t5 AttemptStatus
-		if t4 {
-			t5 = AttemptStatusApplied
-		} else {
-			t5 = AttemptStatusVoided
-		}
-		t1 = t5
-	} else {
-		t1 = s.Attempt
-	}
-	next := s
-	next.Broken = false
-	next.Phase = OpPhaseIdle
-	next.PendingKind = BindingKindUnbound
-	next.Attempt = t1
-	return next, true
-}
-
-func stepCheckApplied(s State, ev CheckApplied, p Params) (State, bool) {
-	t0 := s.Phase == OpPhaseIdle
-	t1 := !s.Broken
-	t2 := s.Attempt == AttemptStatusApplied
-	t3 := s.AttemptRev > uint64(0)
-	t4 := s.AttemptRev <= s.BindingRev
-	t5 := t3 && t4
-	t6 := t2 && t5
-	t7 := ev.ReceiptMatch && t6
-	t8 := t1 && t7
-	t9 := t0 && t8
-	t10 := s.Registered && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAllowStartHost(s State, ev AllowStartHost, p Params) (State, bool) {
-	t0 := s.Kind == BindingKindOrigin
-	t1 := s.Kind == BindingKindLocal
-	t2 := t1 && ev.SameHost
-	t3 := t0 || t2
-	t4 := s.Registered && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
 }
 
 // IsRegistered evaluates the isRegistered query.
@@ -776,21 +439,17 @@ func IsRegistered(s State, p Params) bool {
 
 // IsBound evaluates the isBound query.
 func IsBound(s State, p Params) bool {
-	t0 := s.Kind == BindingKindUnbound
-	t1 := !t0
-	return t1
+	return !(s.Kind == BindingKindUnbound)
 }
 
 // IsLocal evaluates the isLocal query.
 func IsLocal(s State, p Params) bool {
-	t0 := s.Kind == BindingKindLocal
-	return t0
+	return s.Kind == BindingKindLocal
 }
 
 // IsOrigin evaluates the isOrigin query.
 func IsOrigin(s State, p Params) bool {
-	t0 := s.Kind == BindingKindOrigin
-	return t0
+	return s.Kind == BindingKindOrigin
 }
 
 // IsBroken evaluates the isBroken query.
@@ -800,12 +459,5 @@ func IsBroken(s State, p Params) bool {
 
 // CanRebind evaluates the canRebind query.
 func CanRebind(s State, p Params) bool {
-	t0 := s.Phase == OpPhaseIdle
-	t1 := !s.Broken
-	t2 := s.Kind == BindingKindUnbound
-	t3 := !t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	t6 := s.Registered && t5
-	return t6
+	return s.Registered && s.Phase == OpPhaseIdle && !s.Broken && !(s.Kind == BindingKindUnbound)
 }

@@ -70,110 +70,54 @@ func (GroupControlGate) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.BackupDecision = BackupActionIgnoreEntry
-	s.MarksFailure = false
-	s.MarksStuck = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case SettleBackupEntry:
-		return stepSettleBackupEntry(s, ev, p)
+		next := s
+		if !ev.ValidRunID {
+			if ev.IsLink {
+				next.BackupDecision = BackupActionFailInvalidLink
+			} else {
+				next.BackupDecision = BackupActionIgnoreEntry
+			}
+		} else if !ev.IsRegularFile || ev.IsLink {
+			if ev.RunFileExists || ev.RunDirExists {
+				next.BackupDecision = BackupActionFailNonRegularStuck
+			} else {
+				next.BackupDecision = BackupActionFailNonRegularGone
+			}
+		} else if ev.RunFileExists {
+			if ev.ReceiptPresent {
+				next.BackupDecision = BackupActionRemoveRedundantBackup
+			} else {
+				next.BackupDecision = BackupActionRestoreAndRemoveBackup
+			}
+		} else {
+			next.BackupDecision = BackupActionRemoveOrphanBackup
+		}
+		if !ev.ValidRunID {
+			next.MarksFailure = ev.IsLink
+		} else {
+			next.MarksFailure = !ev.IsRegularFile || ev.IsLink
+		}
+		next.MarksStuck = ev.ValidRunID && (!ev.IsRegularFile || ev.IsLink) && (ev.RunFileExists || ev.RunDirExists)
+		return next, true
 	case StuckReadGate:
-		return stepStuckReadGate(s, ev, p)
+		if !(!ev.IsStuck || ev.RunRead) {
+			return s, false
+		}
+		return s, true
 	case GroupControlGate:
-		return stepGroupControlGate(s, ev, p)
+		if !(ev.ValidGroupName && !ev.ReservedPrefix && ev.CheckpointEligible) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepSettleBackupEntry(s State, ev SettleBackupEntry, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.ValidRunID
-	var t1 BackupAction
-	if t0 {
-		var t2 BackupAction
-		if ev.IsLink {
-			t2 = BackupActionFailInvalidLink
-		} else {
-			t2 = BackupActionIgnoreEntry
-		}
-		t1 = t2
-	} else {
-		t3 := !ev.IsRegularFile
-		t4 := t3 || ev.IsLink
-		var t5 BackupAction
-		if t4 {
-			t6 := ev.RunFileExists || ev.RunDirExists
-			var t7 BackupAction
-			if t6 {
-				t7 = BackupActionFailNonRegularStuck
-			} else {
-				t7 = BackupActionFailNonRegularGone
-			}
-			t5 = t7
-		} else {
-			var t8 BackupAction
-			if ev.RunFileExists {
-				var t9 BackupAction
-				if ev.ReceiptPresent {
-					t9 = BackupActionRemoveRedundantBackup
-				} else {
-					t9 = BackupActionRestoreAndRemoveBackup
-				}
-				t8 = t9
-			} else {
-				t8 = BackupActionRemoveOrphanBackup
-			}
-			t5 = t8
-		}
-		t1 = t5
-	}
-	t10 := !ev.ValidRunID
-	var t11 bool
-	if t10 {
-		t11 = ev.IsLink
-	} else {
-		t12 := !ev.IsRegularFile
-		t13 := t12 || ev.IsLink
-		t11 = t13
-	}
-	t14 := !ev.IsRegularFile
-	t15 := t14 || ev.IsLink
-	t16 := ev.RunFileExists || ev.RunDirExists
-	t17 := t15 && t16
-	t18 := ev.ValidRunID && t17
-	next := s
-	next.BackupDecision = t1
-	next.MarksFailure = t11
-	next.MarksStuck = t18
-	return next, true
-}
-
-func stepStuckReadGate(s State, ev StuckReadGate, p Params) (State, bool) {
-	t0 := !ev.IsStuck
-	t1 := t0 || ev.RunRead
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepGroupControlGate(s State, ev GroupControlGate, p Params) (State, bool) {
-	t0 := !ev.ReservedPrefix
-	t1 := t0 && ev.CheckpointEligible
-	t2 := ev.ValidGroupName && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
 }
 
 // BlocksClearIntent evaluates the blocksClearIntent query.

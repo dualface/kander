@@ -13,26 +13,13 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Observe{Empty: false, Matches: false},
-	Observe{Empty: false, Matches: true},
-	Observe{Empty: true, Matches: false},
-	Observe{Empty: true, Matches: true},
-	Coverage{Bound: false, Listed: false, Matches: false, Legacy: false},
-	Coverage{Bound: false, Listed: false, Matches: false, Legacy: true},
-	Coverage{Bound: false, Listed: false, Matches: true, Legacy: false},
-	Coverage{Bound: false, Listed: false, Matches: true, Legacy: true},
-	Coverage{Bound: false, Listed: true, Matches: false, Legacy: false},
-	Coverage{Bound: false, Listed: true, Matches: false, Legacy: true},
-	Coverage{Bound: false, Listed: true, Matches: true, Legacy: false},
-	Coverage{Bound: false, Listed: true, Matches: true, Legacy: true},
-	Coverage{Bound: true, Listed: false, Matches: false, Legacy: false},
-	Coverage{Bound: true, Listed: false, Matches: false, Legacy: true},
-	Coverage{Bound: true, Listed: false, Matches: true, Legacy: false},
-	Coverage{Bound: true, Listed: false, Matches: true, Legacy: true},
-	Coverage{Bound: true, Listed: true, Matches: false, Legacy: false},
-	Coverage{Bound: true, Listed: true, Matches: false, Legacy: true},
-	Coverage{Bound: true, Listed: true, Matches: true, Legacy: false},
-	Coverage{Bound: true, Listed: true, Matches: true, Legacy: true},
+	Observe{}, Observe{Matches: true}, Observe{Empty: true}, Observe{Empty: true, Matches: true}, Coverage{},
+	Coverage{Legacy: true}, Coverage{Matches: true}, Coverage{Matches: true, Legacy: true}, Coverage{Listed: true},
+	Coverage{Listed: true, Legacy: true}, Coverage{Listed: true, Matches: true},
+	Coverage{Listed: true, Matches: true, Legacy: true}, Coverage{Bound: true}, Coverage{Bound: true, Legacy: true},
+	Coverage{Bound: true, Matches: true}, Coverage{Bound: true, Matches: true, Legacy: true},
+	Coverage{Bound: true, Listed: true}, Coverage{Bound: true, Listed: true, Legacy: true},
+	Coverage{Bound: true, Listed: true, Matches: true}, Coverage{Bound: true, Listed: true, Matches: true, Legacy: true},
 }
 
 func encodeParams(p Params) string {
@@ -61,15 +48,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewcycle"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewcycle", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

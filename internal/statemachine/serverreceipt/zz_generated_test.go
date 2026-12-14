@@ -25,43 +25,29 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Lookup{Mode: SlotModeScoped, KeyValid: true, SlotKeyMatch: true, LegacyStatus: LegacyStatusLegacyNone, LegacyMatch: false, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: false, ConfirmPublished: true},
-	Lookup{Mode: SlotModeScoped, KeyValid: false, SlotKeyMatch: false, LegacyStatus: LegacyStatusLegacyNone, LegacyMatch: false, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: false, ConfirmPublished: true},
-	Lookup{Mode: SlotModeScoped, KeyValid: true, SlotKeyMatch: true, LegacyStatus: LegacyStatusLegacyNone, LegacyMatch: false, OpDigestMatch: false, IsNew: false, SchemaCurrent: true, IsConfirm200: false, ConfirmPublished: true},
-	Lookup{Mode: SlotModeScoped, KeyValid: true, SlotKeyMatch: false, LegacyStatus: LegacyStatusLegacyDone, LegacyMatch: true, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: false, ConfirmPublished: true},
-	Lookup{Mode: SlotModeScoped, KeyValid: true, SlotKeyMatch: false, LegacyStatus: LegacyStatusLegacyDone, LegacyMatch: true, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: true, ConfirmPublished: false},
-	Lookup{Mode: SlotModeScoped, KeyValid: true, SlotKeyMatch: false, LegacyStatus: LegacyStatusLegacyPending, LegacyMatch: true, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: false, ConfirmPublished: true},
-	Lookup{Mode: SlotModeScoped, KeyValid: true, SlotKeyMatch: false, LegacyStatus: LegacyStatusLegacyPending, LegacyMatch: true, OpDigestMatch: true, IsNew: true, SchemaCurrent: false, IsConfirm200: false, ConfirmPublished: true},
-	Lookup{Mode: SlotModeScoped, KeyValid: true, SlotKeyMatch: true, LegacyStatus: LegacyStatusLegacyNone, LegacyMatch: false, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: true, ConfirmPublished: false},
-	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, LegacyStatus: LegacyStatusLegacyNone, LegacyMatch: false, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: false, ConfirmPublished: true},
-	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: false, LegacyStatus: LegacyStatusLegacyNone, LegacyMatch: false, OpDigestMatch: true, IsNew: false, SchemaCurrent: true, IsConfirm200: false, ConfirmPublished: true},
-	PendingTxCheck{HasPreparedServiceTx: false},
-	PendingTxCheck{HasPreparedServiceTx: true},
-	InspectApplied{AppliedOk: false},
-	InspectApplied{AppliedOk: true},
-	GateCheckPending{CheckOk: true},
-	GateCheckPending{CheckOk: false},
-	GateCheckNew{CheckOk: true},
-	GateCheckNew{CheckOk: false},
-	SlotPendingTxCheck{HasPreparedServiceTx: false},
-	SlotPendingTxCheck{HasPreparedServiceTx: true},
-	OtherScopeWrite{},
-	StageTxCommit{CommittedMatch: true, IsConfirm200: false, Published: true},
-	StageTxCommit{CommittedMatch: true, IsConfirm200: true, Published: false},
-	StageTxCommit{CommittedMatch: false, IsConfirm200: false, Published: true},
-	CrashInRunning{DomainApplied: false, StagedPrepared: false, IsConfirm200: false},
-	CrashInRunning{DomainApplied: true, StagedPrepared: false, IsConfirm200: false},
-	CrashInRunning{DomainApplied: false, StagedPrepared: true, IsConfirm200: false},
-	RecoverBoardTx{},
-	Finish{CommittedDone: false, CommittedMatch: true, OutKind: OutKindOk, IsConfirm200: false, ConfirmPublished: true},
-	Finish{CommittedDone: false, CommittedMatch: true, OutKind: OutKindApiErr, IsConfirm200: false, ConfirmPublished: true},
-	Finish{CommittedDone: false, CommittedMatch: true, OutKind: OutKindTransient, IsConfirm200: false, ConfirmPublished: true},
-	Finish{CommittedDone: true, CommittedMatch: false, OutKind: OutKindOk, IsConfirm200: false, ConfirmPublished: true},
-	Finish{CommittedDone: true, CommittedMatch: true, OutKind: OutKindTransient, IsConfirm200: true, ConfirmPublished: false},
-	Replay{IsConfirm200: false, ConfirmPublished: true},
-	Replay{IsConfirm200: true, ConfirmPublished: false},
+	Lookup{KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	Lookup{OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	Lookup{KeyValid: true, SlotKeyMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyDone, LegacyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyDone, LegacyMatch: true, OpDigestMatch: true, SchemaCurrent: true, IsConfirm200: true},
+	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyPending, LegacyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	Lookup{KeyValid: true, LegacyStatus: LegacyStatusLegacyPending, LegacyMatch: true, OpDigestMatch: true, IsNew: true, ConfirmPublished: true},
+	Lookup{KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, IsConfirm200: true},
+	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, SlotKeyMatch: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	Lookup{Mode: SlotModeLiveSlot, KeyValid: true, OpDigestMatch: true, SchemaCurrent: true, ConfirmPublished: true},
+	PendingTxCheck{}, PendingTxCheck{HasPreparedServiceTx: true}, InspectApplied{}, InspectApplied{AppliedOk: true},
+	GateCheckPending{CheckOk: true}, GateCheckPending{}, GateCheckNew{CheckOk: true}, GateCheckNew{}, SlotPendingTxCheck{},
+	SlotPendingTxCheck{HasPreparedServiceTx: true}, OtherScopeWrite{},
+	StageTxCommit{CommittedMatch: true, Published: true}, StageTxCommit{CommittedMatch: true, IsConfirm200: true},
+	StageTxCommit{Published: true}, CrashInRunning{}, CrashInRunning{DomainApplied: true},
+	CrashInRunning{StagedPrepared: true}, RecoverBoardTx{}, Finish{CommittedMatch: true, ConfirmPublished: true},
+	Finish{CommittedMatch: true, OutKind: OutKindApiErr, ConfirmPublished: true},
+	Finish{CommittedMatch: true, OutKind: OutKindTransient, ConfirmPublished: true},
+	Finish{CommittedDone: true, ConfirmPublished: true},
+	Finish{CommittedDone: true, CommittedMatch: true, OutKind: OutKindTransient, IsConfirm200: true},
+	Replay{ConfirmPublished: true}, Replay{IsConfirm200: true},
 	CheckObservation{StatusValid: true, ReasonOk: true, RuntimeOk: true, StateClaimed: true},
-	CheckObservation{StatusValid: true, ReasonOk: false, RuntimeOk: true, StateClaimed: true},
+	CheckObservation{StatusValid: true, RuntimeOk: true, StateClaimed: true},
 }
 
 func encodeParams(p Params) string {
@@ -126,41 +112,15 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsDone(s State, p Params) string {
-	return vectortest.Bool(IsDone(s, p))
-}
-
-func encodeQueryIsPending(s State, p Params) string {
-	return vectortest.Bool(IsPending(s, p))
-}
-
-func encodeQueryInFlight(s State, p Params) string {
-	return vectortest.Bool(InFlight(s, p))
-}
-
-func encodeQueryIsLiveSlot(s State, p Params) string {
-	return vectortest.Bool(IsLiveSlot(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isDone", encodeQueryIsDone(s, p),
-		"isPending", encodeQueryIsPending(s, p),
-		"inFlight", encodeQueryInFlight(s, p),
-		"isLiveSlot", encodeQueryIsLiveSlot(s, p),
+		"isDone", vectortest.Bool(IsDone(s, p)),
+		"isPending", vectortest.Bool(IsPending(s, p)),
+		"inFlight", vectortest.Bool(InFlight(s, p)),
+		"isLiveSlot", vectortest.Bool(IsLiveSlot(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "serverreceipt"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "serverreceipt", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

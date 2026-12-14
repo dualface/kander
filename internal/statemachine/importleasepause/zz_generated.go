@@ -55,61 +55,28 @@ func (LeaseExtendGate) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Decision = PauseDecisionSkip
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case ProjectPauseGate:
-		return stepProjectPauseGate(s, ev, p)
+		next := s
+		if !ev.ImportBroken && !ev.Crashed && ev.HeldPositive && !ev.ImportPending && !ev.PendingErr && !ev.ServiceGroupPending && !ev.ServiceGroupErr {
+			next.Decision = PauseDecisionAllow
+		} else {
+			next.Decision = PauseDecisionSkip
+		}
+		return next, true
 	case LeaseExtendGate:
-		return stepLeaseExtendGate(s, ev, p)
+		next := s
+		if ev.StartupActive && ev.ExpiresAfterLock {
+			next.Decision = PauseDecisionAllow
+		} else {
+			next.Decision = PauseDecisionSkip
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepProjectPauseGate(s State, ev ProjectPauseGate, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.ImportBroken
-	t1 := !ev.Crashed
-	t2 := !ev.ImportPending
-	t3 := !ev.PendingErr
-	t4 := !ev.ServiceGroupPending
-	t5 := !ev.ServiceGroupErr
-	t6 := t4 && t5
-	t7 := t3 && t6
-	t8 := t2 && t7
-	t9 := ev.HeldPositive && t8
-	t10 := t1 && t9
-	t11 := t0 && t10
-	var t12 PauseDecision
-	if t11 {
-		t12 = PauseDecisionAllow
-	} else {
-		t12 = PauseDecisionSkip
-	}
-	next := s
-	next.Decision = t12
-	return next, true
-}
-
-func stepLeaseExtendGate(s State, ev LeaseExtendGate, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.StartupActive && ev.ExpiresAfterLock
-	var t1 PauseDecision
-	if t0 {
-		t1 = PauseDecisionAllow
-	} else {
-		t1 = PauseDecisionSkip
-	}
-	next := s
-	next.Decision = t1
-	return next, true
 }

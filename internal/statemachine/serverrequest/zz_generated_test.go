@@ -15,69 +15,58 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Bind{TaskOk: true, InRev: 1, Card: 1},
-	Bind{TaskOk: false, InRev: 1, Card: 1},
-	Bind{TaskOk: true, InRev: 0, Card: 1},
-	Bind{TaskOk: true, InRev: 1, Card: 2},
-	Create{Held: true, Standing: true, Target: 1, Prop: false, InRev: 0},
+	Bind{TaskOk: true, InRev: 1, Card: 1}, Bind{InRev: 1, Card: 1}, Bind{TaskOk: true, Card: 1},
+	Bind{TaskOk: true, InRev: 1, Card: 2}, Create{Held: true, Standing: true, Target: 1},
 	Create{Held: true, Standing: true, Target: 1, Prop: true, InRev: 1},
 	Create{Held: true, Standing: true, Target: 2, Prop: true, InRev: 2},
-	Create{Held: true, Standing: true, Target: 1, Prop: true, InRev: 0},
-	Create{Held: true, Standing: true, Target: 1, Prop: false, InRev: 1},
-	Create{Held: false, Standing: true, Target: 1, Prop: false, InRev: 0},
-	Create{Held: true, Standing: false, Target: 1, Prop: false, InRev: 0},
-	Create{Held: true, Standing: false, Target: 2, Prop: false, InRev: 0},
+	Create{Held: true, Standing: true, Target: 1, Prop: true}, Create{Held: true, Standing: true, Target: 1, InRev: 1},
+	Create{Standing: true, Target: 1}, Create{Held: true, Target: 1}, Create{Held: true, Target: 2},
 	Recreate{Held: true, Standing: true, Target: 1, Card: 1, Same: true},
 	Recreate{Held: true, Standing: true, Target: 1, Card: 2, Same: true},
-	Recreate{Held: true, Standing: true, Target: 1, Card: 1, Same: false},
+	Recreate{Held: true, Standing: true, Target: 1, Card: 1},
 	Recreate{Held: true, Standing: true, Target: 2, Card: 1, Same: true},
 	Recreate{Held: true, Standing: true, Target: 2, Card: 2, Same: true},
-	Recreate{Held: false, Standing: true, Target: 1, Card: 1, Same: true},
-	Recreate{Held: true, Standing: false, Target: 1, Card: 1, Same: true},
-	Recreate{Held: true, Standing: false, Target: 2, Card: 1, Same: true},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: false, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusDone, Expected: 0, SameNote: true, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusDone, Expected: 0, SameNote: false, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusRejected, Expected: 0, SameNote: true, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusRejected, Expected: 0, SameNote: false, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: false, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 2},
-	AnswerSame{Holder: false, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 2, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 1},
+	Recreate{Standing: true, Target: 1, Card: 1, Same: true}, Recreate{Held: true, Target: 1, Card: 1, Same: true},
+	Recreate{Held: true, Target: 2, Card: 1, Same: true},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, SameNote: true, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusDone, SameNote: true, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusDone, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusRejected, SameNote: true, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusRejected, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, SameNote: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, SameNote: true, Window: true, Card: 2},
+	AnswerSame{Cgen: 1, Ans: StatusAccepted, SameNote: true, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 2, Ans: StatusAccepted, SameNote: true, Window: true, Card: 1},
 	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 1, SameNote: true, Window: true, Card: 1},
 	AnswerSame{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 2, SameNote: true, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusOpen, Expected: 0, SameNote: true, Window: true, Card: 1},
-	AnswerSame{Holder: true, Cgen: 1, Ans: StatusSuperseded, Expected: 0, SameNote: true, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: false, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusDone, Expected: 0, SameNote: true, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusDone, Expected: 0, SameNote: false, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusRejected, Expected: 0, SameNote: true, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusRejected, Expected: 0, SameNote: false, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: false, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 2},
-	Answer{Holder: false, Cgen: 1, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 2, Ans: StatusAccepted, Expected: 0, SameNote: true, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusOpen, SameNote: true, Window: true, Card: 1},
+	AnswerSame{Holder: true, Cgen: 1, Ans: StatusSuperseded, SameNote: true, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, SameNote: true, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusDone, SameNote: true, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusDone, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusRejected, SameNote: true, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusRejected, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, SameNote: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, SameNote: true, Window: true, Card: 2},
+	Answer{Cgen: 1, Ans: StatusAccepted, SameNote: true, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 2, Ans: StatusAccepted, SameNote: true, Window: true, Card: 1},
 	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 1, SameNote: true, Window: true, Card: 1},
 	Answer{Holder: true, Cgen: 1, Ans: StatusAccepted, Expected: 2, SameNote: true, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusOpen, Expected: 0, SameNote: true, Window: true, Card: 1},
-	Answer{Holder: true, Cgen: 1, Ans: StatusSuperseded, Expected: 0, SameNote: true, Window: true, Card: 1},
-	Supersede{Ngen: 1},
-	Supersede{Ngen: 2},
-	Supersede{Ngen: 3},
+	Answer{Holder: true, Cgen: 1, Ans: StatusOpen, SameNote: true, Window: true, Card: 1},
+	Answer{Holder: true, Cgen: 1, Ans: StatusSuperseded, SameNote: true, Window: true, Card: 1}, Supersede{Ngen: 1},
+	Supersede{Ngen: 2}, Supersede{Ngen: 3},
 	Prepare{Unique: true, Holder: true, Cgen: 1, Window: true, Card: 1, Material: true},
-	Prepare{Unique: false, Holder: true, Cgen: 1, Window: true, Card: 1, Material: true},
-	Prepare{Unique: true, Holder: false, Cgen: 1, Window: true, Card: 1, Material: true},
+	Prepare{Holder: true, Cgen: 1, Window: true, Card: 1, Material: true},
+	Prepare{Unique: true, Cgen: 1, Window: true, Card: 1, Material: true},
 	Prepare{Unique: true, Holder: true, Cgen: 2, Window: true, Card: 1, Material: true},
-	Prepare{Unique: true, Holder: true, Cgen: 1, Window: false, Card: 1, Material: true},
+	Prepare{Unique: true, Holder: true, Cgen: 1, Card: 1, Material: true},
 	Prepare{Unique: true, Holder: true, Cgen: 1, Window: true, Card: 2, Material: true},
-	Prepare{Unique: true, Holder: true, Cgen: 1, Window: true, Card: 1, Material: false},
+	Prepare{Unique: true, Holder: true, Cgen: 1, Window: true, Card: 1},
 	Prepare{Unique: true, Holder: true, Cgen: 2, Window: true, Card: 2, Material: true},
-	Complete{Completed: true, Found: true, Match: true, Cgen: 1},
-	Complete{Completed: false, Found: true, Match: true, Cgen: 1},
-	Complete{Completed: true, Found: false, Match: true, Cgen: 1},
-	Complete{Completed: true, Found: true, Match: false, Cgen: 1},
+	Complete{Completed: true, Found: true, Match: true, Cgen: 1}, Complete{Found: true, Match: true, Cgen: 1},
+	Complete{Completed: true, Match: true, Cgen: 1}, Complete{Completed: true, Found: true, Cgen: 1},
 	Complete{Completed: true, Found: true, Match: true, Cgen: 2},
 }
 
@@ -120,31 +109,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryActionable(s State, p Params) string {
-	return vectortest.Bool(Actionable(s, p))
-}
-
-func encodeQuerySettled(s State, p Params) string {
-	return vectortest.Bool(Settled(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"actionable", encodeQueryActionable(s, p),
-		"settled", encodeQuerySettled(s, p),
+		"actionable", vectortest.Bool(Actionable(s, p)),
+		"settled", vectortest.Bool(Settled(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "serverrequest"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "serverrequest", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

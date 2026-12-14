@@ -17,15 +17,14 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Observe{SameItem: false, Kind: AuthorKindHuman, State: TriageStateCovered, SeqHi: 2, SeqLo: 2},
-	Observe{SameItem: false, Kind: AuthorKindAgent, State: TriageStateBatched, SeqHi: 2, SeqLo: 2},
-	Observe{SameItem: true, Kind: AuthorKindAgent, State: TriageStateCovered, SeqHi: 0, SeqLo: 1},
-	Observe{SameItem: true, Kind: AuthorKindAgent, State: TriageStateBatched, SeqHi: 0, SeqLo: 1},
-	Observe{SameItem: true, Kind: AuthorKindAgent, State: TriageStateDuplicate, SeqHi: 1, SeqLo: 0},
-	Observe{SameItem: true, Kind: AuthorKindAgent, State: TriageStateCarded, SeqHi: 2, SeqLo: 2},
-	Observe{SameItem: true, Kind: AuthorKindHuman, State: TriageStateNoAction, SeqHi: 0, SeqLo: 1},
-	Observe{SameItem: true, Kind: AuthorKindHuman, State: TriageStateOpen, SeqHi: 0, SeqLo: 2},
-	Observe{SameItem: true, Kind: AuthorKindLeader, State: TriageStateCovered, SeqHi: 1, SeqLo: 0},
+	Observe{Kind: AuthorKindHuman, State: TriageStateCovered, SeqHi: 2, SeqLo: 2},
+	Observe{State: TriageStateBatched, SeqHi: 2, SeqLo: 2}, Observe{SameItem: true, State: TriageStateCovered, SeqLo: 1},
+	Observe{SameItem: true, State: TriageStateBatched, SeqLo: 1},
+	Observe{SameItem: true, State: TriageStateDuplicate, SeqHi: 1},
+	Observe{SameItem: true, State: TriageStateCarded, SeqHi: 2, SeqLo: 2},
+	Observe{SameItem: true, Kind: AuthorKindHuman, State: TriageStateNoAction, SeqLo: 1},
+	Observe{SameItem: true, Kind: AuthorKindHuman, SeqLo: 2},
+	Observe{SameItem: true, Kind: AuthorKindLeader, State: TriageStateCovered, SeqHi: 1},
 	Observe{SameItem: true, Kind: AuthorKindLeader, State: TriageStateDuplicate, SeqHi: 2, SeqLo: 2},
 }
 
@@ -58,31 +57,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryEffectiveState(s State, p Params) string {
-	return vectortest.Str(triageStateNames[EffectiveState(s, p)])
-}
-
-func encodeQueryProposalPending(s State, p Params) string {
-	return vectortest.Bool(ProposalPending(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"effectiveState", encodeQueryEffectiveState(s, p),
-		"proposalPending", encodeQueryProposalPending(s, p),
+		"effectiveState", vectortest.Str(triageStateNames[EffectiveState(s, p)]),
+		"proposalPending", vectortest.Bool(ProposalPending(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "residualeffective"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "residualeffective", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

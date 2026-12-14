@@ -162,225 +162,93 @@ func (Quota) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case PartSize:
-		return stepPartSize(s, ev, p)
+		if ev.Members > uint64(p.MaxCount) {
+			return s, false
+		}
+		if ev.Edges > uint64(p.MaxCount) {
+			return s, false
+		}
+		if !(ev.Members <= uint64(256) && ev.Edges <= uint64(256) && (ev.Members > uint64(0) || ev.Edges > uint64(0)) && true) {
+			return s, false
+		}
+		return s, true
 	case SameSubject:
-		return stepSameSubject(s, ev, p)
+		if !(ev.Group && ev.Client && ev.Execution && ev.Actor && ev.Generation && ev.Count && true) {
+			return s, false
+		}
+		return s, true
 	case Append:
-		return stepAppend(s, ev, p)
+		if !(ev.NextIndex && ev.InRange && ev.Ordered && true) {
+			return s, false
+		}
+		return s, true
 	case Repeat:
-		return stepRepeat(s, ev, p)
+		if !(ev.Stored && ev.Identical && true) {
+			return s, false
+		}
+		return s, true
 	case Ready:
-		return stepReady(s, ev, p)
+		if !(ev.Stored && ev.Nonempty && ev.Complete && true) {
+			return s, false
+		}
+		return s, true
 	case PartBinding:
-		return stepPartBinding(s, ev, p)
+		if !(ev.Index && ev.Count && ev.Subject && true) {
+			return s, false
+		}
+		return s, true
 	case Material:
-		return stepMaterial(s, ev, p)
+		if !(ev.Digest && true) {
+			return s, false
+		}
+		return s, true
 	case Refresh:
-		return stepRefresh(s, ev, p)
+		if !(ev.Unclaimed && ev.Target && ev.Revision && ev.Generation && ev.Members && true) {
+			return s, false
+		}
+		return s, true
 	case ConfirmReplay:
-		return stepConfirmReplay(s, ev, p)
+		if !(ev.Published && ev.Observed && ev.Ticket && ev.Material && true) {
+			return s, false
+		}
+		return s, true
 	case Claim:
-		return stepClaim(s, ev, p)
+		if !(ev.Digest && ev.Subject && true) {
+			return s, false
+		}
+		return s, true
 	case ReceiptRef:
-		return stepReceiptRef(s, ev, p)
+		if !(ev.Target && ev.Execution && ev.Generation && ev.Revision && true) {
+			return s, false
+		}
+		return s, true
 	case ReceiptVersion:
-		return stepReceiptVersion(s, ev, p)
+		if !(ev.Target && ev.Execution && ev.Generation && ev.Revision && true) {
+			return s, false
+		}
+		return s, true
 	case ReceiptOriginal:
-		return stepReceiptOriginal(s, ev, p)
+		if !(ev.Present && ev.Integrated && ev.Delivery && ev.Member && true) {
+			return s, false
+		}
+		return s, true
 	case PublicationPage:
-		return stepPublicationPage(s, ev, p)
+		if !(ev.Size && ev.InRange && (ev.Last || ev.Full) && true) {
+			return s, false
+		}
+		return s, true
 	case Quota:
-		return stepQuota(s, ev, p)
+		if !(ev.PartsInBound && ev.DirsInBound && ev.BytesInBound && true) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepPartSize(s State, ev PartSize, p Params) (State, bool) {
-	if ev.Members > uint64(p.MaxCount) {
-		return s, false
-	}
-	if ev.Edges > uint64(p.MaxCount) {
-		return s, false
-	}
-	t0 := ev.Members <= uint64(256)
-	t1 := ev.Edges <= uint64(256)
-	t2 := ev.Members > uint64(0)
-	t3 := ev.Edges > uint64(0)
-	t4 := t2 || t3
-	t5 := t4 && true
-	t6 := t1 && t5
-	t7 := t0 && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSameSubject(s State, ev SameSubject, p Params) (State, bool) {
-	t0 := ev.Count && true
-	t1 := ev.Generation && t0
-	t2 := ev.Actor && t1
-	t3 := ev.Execution && t2
-	t4 := ev.Client && t3
-	t5 := ev.Group && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAppend(s State, ev Append, p Params) (State, bool) {
-	t0 := ev.Ordered && true
-	t1 := ev.InRange && t0
-	t2 := ev.NextIndex && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRepeat(s State, ev Repeat, p Params) (State, bool) {
-	t0 := ev.Identical && true
-	t1 := ev.Stored && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReady(s State, ev Ready, p Params) (State, bool) {
-	t0 := ev.Complete && true
-	t1 := ev.Nonempty && t0
-	t2 := ev.Stored && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPartBinding(s State, ev PartBinding, p Params) (State, bool) {
-	t0 := ev.Subject && true
-	t1 := ev.Count && t0
-	t2 := ev.Index && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMaterial(s State, ev Material, p Params) (State, bool) {
-	t0 := ev.Digest && true
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRefresh(s State, ev Refresh, p Params) (State, bool) {
-	t0 := ev.Members && true
-	t1 := ev.Generation && t0
-	t2 := ev.Revision && t1
-	t3 := ev.Target && t2
-	t4 := ev.Unclaimed && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepConfirmReplay(s State, ev ConfirmReplay, p Params) (State, bool) {
-	t0 := ev.Material && true
-	t1 := ev.Ticket && t0
-	t2 := ev.Observed && t1
-	t3 := ev.Published && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepClaim(s State, ev Claim, p Params) (State, bool) {
-	t0 := ev.Subject && true
-	t1 := ev.Digest && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReceiptRef(s State, ev ReceiptRef, p Params) (State, bool) {
-	t0 := ev.Revision && true
-	t1 := ev.Generation && t0
-	t2 := ev.Execution && t1
-	t3 := ev.Target && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReceiptVersion(s State, ev ReceiptVersion, p Params) (State, bool) {
-	t0 := ev.Revision && true
-	t1 := ev.Generation && t0
-	t2 := ev.Execution && t1
-	t3 := ev.Target && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReceiptOriginal(s State, ev ReceiptOriginal, p Params) (State, bool) {
-	t0 := ev.Member && true
-	t1 := ev.Delivery && t0
-	t2 := ev.Integrated && t1
-	t3 := ev.Present && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPublicationPage(s State, ev PublicationPage, p Params) (State, bool) {
-	t0 := ev.Last || ev.Full
-	t1 := t0 && true
-	t2 := ev.InRange && t1
-	t3 := ev.Size && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepQuota(s State, ev Quota, p Params) (State, bool) {
-	t0 := ev.BytesInBound && true
-	t1 := ev.DirsInBound && t0
-	t2 := ev.PartsInBound && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

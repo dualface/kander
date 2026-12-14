@@ -15,34 +15,14 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Capture{BaseMatches: false, EqualSnapshots: false},
-	Capture{BaseMatches: false, EqualSnapshots: true},
-	Capture{BaseMatches: true, EqualSnapshots: false},
-	Capture{BaseMatches: true, EqualSnapshots: true},
-	Lock{Owner: false, BaseMatches: false, IntentMatches: false},
-	Lock{Owner: false, BaseMatches: false, IntentMatches: true},
-	Lock{Owner: false, BaseMatches: true, IntentMatches: false},
-	Lock{Owner: false, BaseMatches: true, IntentMatches: true},
-	Lock{Owner: true, BaseMatches: false, IntentMatches: false},
-	Lock{Owner: true, BaseMatches: false, IntentMatches: true},
-	Lock{Owner: true, BaseMatches: true, IntentMatches: false},
-	Lock{Owner: true, BaseMatches: true, IntentMatches: true},
-	Recover{Exact: false},
-	Recover{Exact: true},
-	Record{NoIntent: false, BaseMatches: false, Clean: false},
-	Record{NoIntent: false, BaseMatches: false, Clean: true},
-	Record{NoIntent: false, BaseMatches: true, Clean: false},
-	Record{NoIntent: false, BaseMatches: true, Clean: true},
-	Record{NoIntent: true, BaseMatches: false, Clean: false},
-	Record{NoIntent: true, BaseMatches: false, Clean: true},
-	Record{NoIntent: true, BaseMatches: true, Clean: false},
-	Record{NoIntent: true, BaseMatches: true, Clean: true},
-	Apply{IntentSaved: false},
-	Apply{IntentSaved: true},
-	Finish{Exact: false, Owner: false},
-	Finish{Exact: false, Owner: true},
-	Finish{Exact: true, Owner: false},
-	Finish{Exact: true, Owner: true},
+	Capture{}, Capture{EqualSnapshots: true}, Capture{BaseMatches: true}, Capture{BaseMatches: true, EqualSnapshots: true},
+	Lock{}, Lock{IntentMatches: true}, Lock{BaseMatches: true}, Lock{BaseMatches: true, IntentMatches: true},
+	Lock{Owner: true}, Lock{Owner: true, IntentMatches: true}, Lock{Owner: true, BaseMatches: true},
+	Lock{Owner: true, BaseMatches: true, IntentMatches: true}, Recover{}, Recover{Exact: true}, Record{},
+	Record{Clean: true}, Record{BaseMatches: true}, Record{BaseMatches: true, Clean: true}, Record{NoIntent: true},
+	Record{NoIntent: true, Clean: true}, Record{NoIntent: true, BaseMatches: true},
+	Record{NoIntent: true, BaseMatches: true, Clean: true}, Apply{}, Apply{IntentSaved: true}, Finish{},
+	Finish{Owner: true}, Finish{Exact: true}, Finish{Exact: true, Owner: true},
 }
 
 func encodeParams(p Params) string {
@@ -78,15 +58,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientcontinuation"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientcontinuation", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

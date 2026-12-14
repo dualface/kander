@@ -13,21 +13,14 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Read{Found: true},
-	Read{Found: false},
-	Save{Work: true, Expected: 0, Room: true, Upd: true, Tx: true},
+	Read{Found: true}, Read{}, Save{Work: true, Room: true, Upd: true, Tx: true},
 	Save{Work: true, Expected: 1, Room: true, Upd: true, Tx: true},
 	Save{Work: true, Expected: 2, Room: true, Upd: true, Tx: true},
-	Save{Work: true, Expected: 3, Room: true, Upd: true, Tx: true},
-	Save{Work: false, Expected: 0, Room: true, Upd: true, Tx: true},
-	Save{Work: false, Expected: 1, Room: true, Upd: true, Tx: true},
-	Save{Work: true, Expected: 0, Room: false, Upd: true, Tx: true},
-	Save{Work: true, Expected: 1, Room: false, Upd: true, Tx: true},
-	Save{Work: true, Expected: 0, Room: true, Upd: false, Tx: true},
-	Save{Work: true, Expected: 1, Room: true, Upd: false, Tx: true},
-	Save{Work: true, Expected: 0, Room: true, Upd: true, Tx: false},
-	Save{Work: true, Expected: 1, Room: true, Upd: true, Tx: false},
-	Replay{},
+	Save{Work: true, Expected: 3, Room: true, Upd: true, Tx: true}, Save{Room: true, Upd: true, Tx: true},
+	Save{Expected: 1, Room: true, Upd: true, Tx: true}, Save{Work: true, Upd: true, Tx: true},
+	Save{Work: true, Expected: 1, Upd: true, Tx: true}, Save{Work: true, Room: true, Tx: true},
+	Save{Work: true, Expected: 1, Room: true, Tx: true}, Save{Work: true, Room: true, Upd: true},
+	Save{Work: true, Expected: 1, Room: true, Upd: true}, Replay{},
 }
 
 func encodeParams(p Params) string {
@@ -54,26 +47,12 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryStored(s State, p Params) string {
-	return vectortest.Bool(Stored(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"stored", encodeQueryStored(s, p),
+		"stored", vectortest.Bool(Stored(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "issueresultsave"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "issueresultsave", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

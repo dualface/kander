@@ -86,104 +86,54 @@ func (Finish) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseEmpty
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Capture:
-		return stepCapture(s, ev, p)
+		if !(s.Phase == PhaseEmpty && ev.BaseMatches && ev.EqualSnapshots && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseCaptured
+		return next, true
 	case Lock:
-		return stepLock(s, ev, p)
+		if !(s.Phase == PhaseEmpty && ev.Owner && ev.BaseMatches && ev.IntentMatches && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseLocked
+		return next, true
 	case Recover:
-		return stepRecover(s, ev, p)
+		if !(s.Phase == PhaseLocked && ev.Exact && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseRestored
+		return next, true
 	case Record:
-		return stepRecord(s, ev, p)
+		if !(s.Phase == PhaseLocked && ev.NoIntent && ev.BaseMatches && ev.Clean && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseRecorded
+		return next, true
 	case Apply:
-		return stepApply(s, ev, p)
+		if !(s.Phase == PhaseRecorded && ev.IntentSaved && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseApplying
+		return next, true
 	case Finish:
-		return stepFinish(s, ev, p)
+		if !(s.Phase == PhaseApplying && ev.Exact && ev.Owner && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseRestored
+		return next, true
 	}
 	return s, false
-}
-
-func stepCapture(s State, ev Capture, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.EqualSnapshots && true
-	t2 := ev.BaseMatches && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseCaptured
-	return next, true
-}
-
-func stepLock(s State, ev Lock, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.IntentMatches && true
-	t2 := ev.BaseMatches && t1
-	t3 := ev.Owner && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseLocked
-	return next, true
-}
-
-func stepRecover(s State, ev Recover, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLocked
-	t1 := ev.Exact && true
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseRestored
-	return next, true
-}
-
-func stepRecord(s State, ev Record, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLocked
-	t1 := ev.Clean && true
-	t2 := ev.BaseMatches && t1
-	t3 := ev.NoIntent && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseRecorded
-	return next, true
-}
-
-func stepApply(s State, ev Apply, p Params) (State, bool) {
-	t0 := s.Phase == PhaseRecorded
-	t1 := ev.IntentSaved && true
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseApplying
-	return next, true
-}
-
-func stepFinish(s State, ev Finish, p Params) (State, bool) {
-	t0 := s.Phase == PhaseApplying
-	t1 := ev.Owner && true
-	t2 := ev.Exact && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseRestored
-	return next, true
 }

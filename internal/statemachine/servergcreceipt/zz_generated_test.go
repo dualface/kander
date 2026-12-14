@@ -21,41 +21,28 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	CheckDue{StatusDone: false, HasCreatedAt: true, OpKind: ReceiptOpKindLiveness, AgeLivenessDue: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
-	CheckDue{StatusDone: true, HasCreatedAt: false, OpKind: ReceiptOpKindLiveness, AgeLivenessDue: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindLiveness, AgeLivenessDue: true, AgeRetentionDue: false, HttpOK: false, TargetState: TargetStatusUnknown},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindLiveness, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindGroupRelease, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusGroupEnded},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindGroupRelease, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: false, TargetState: TargetStatusGroupEnded},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindGroupRelease, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusActive},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskRefusedTerminal, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusDone},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskRefusedTerminal, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusTrash},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskRefusedTerminal, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusActive},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskOther, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskOther, AgeLivenessDue: false, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusDone},
-	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskOther, AgeLivenessDue: false, AgeRetentionDue: false, HttpOK: true, TargetState: TargetStatusArchived},
+	CheckDue{HasCreatedAt: true, AgeLivenessDue: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
+	CheckDue{StatusDone: true, AgeLivenessDue: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
+	CheckDue{StatusDone: true, HasCreatedAt: true, AgeLivenessDue: true},
+	CheckDue{StatusDone: true, HasCreatedAt: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindGroupRelease, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusGroupEnded},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindGroupRelease, AgeRetentionDue: true, TargetState: TargetStatusGroupEnded},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindGroupRelease, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusActive},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskRefusedTerminal, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusDone},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskRefusedTerminal, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusTrash},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskRefusedTerminal, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusActive},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskOther, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskOther, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusDone},
+	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindTaskOther, HttpOK: true, TargetState: TargetStatusArchived},
 	CheckDue{StatusDone: true, HasCreatedAt: true, OpKind: ReceiptOpKindUnbound, AgeLivenessDue: true, AgeRetentionDue: true, HttpOK: true, TargetState: TargetStatusArchived},
-	StageIntent{ImportPend: false, TxPending: false, DryRun: false},
-	StageIntent{ImportPend: true, TxPending: false, DryRun: false},
-	StageIntent{ImportPend: false, TxPending: true, DryRun: false},
-	StageIntent{ImportPend: false, TxPending: false, DryRun: true},
-	RemoveInBatch{Ok: true},
-	RemoveInBatch{Ok: false},
-	SettleBatch{RewriteOk: true},
-	SettleBatch{RewriteOk: false},
-	BeginRecovery{},
-	ExternalReplace{},
-	ExternalUnreadable{},
-	RecoverReadable{},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: false, RemoveOk: true, RewriteOk: true},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: false, RemoveOk: true, RewriteOk: false},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: false, RemoveOk: false, RewriteOk: true},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: false, LockBusy: true, RemoveOk: false, RewriteOk: false},
-	ResumeShardMember{ImportPend: false, TxPending: false, DryRun: true, LockBusy: false, RemoveOk: true, RewriteOk: true},
-	ResumeShardMember{ImportPend: false, TxPending: true, DryRun: false, LockBusy: false, RemoveOk: true, RewriteOk: true},
-	DropInvalidIntentMember{ImportPend: false, TxPending: false, DryRun: false, RewriteOk: true},
-	DropInvalidIntentMember{ImportPend: false, TxPending: false, DryRun: true, RewriteOk: true},
-	ResumeShardMember{ImportPend: true, TxPending: false, DryRun: false, LockBusy: false, RemoveOk: true, RewriteOk: true},
+	StageIntent{}, StageIntent{ImportPend: true}, StageIntent{TxPending: true}, StageIntent{DryRun: true},
+	RemoveInBatch{Ok: true}, RemoveInBatch{}, SettleBatch{RewriteOk: true}, SettleBatch{}, BeginRecovery{},
+	ExternalReplace{}, ExternalUnreadable{}, RecoverReadable{}, ResumeShardMember{RemoveOk: true, RewriteOk: true},
+	ResumeShardMember{RemoveOk: true}, ResumeShardMember{RewriteOk: true}, ResumeShardMember{LockBusy: true},
+	ResumeShardMember{DryRun: true, RemoveOk: true, RewriteOk: true},
+	ResumeShardMember{TxPending: true, RemoveOk: true, RewriteOk: true}, DropInvalidIntentMember{RewriteOk: true},
+	DropInvalidIntentMember{DryRun: true, RewriteOk: true},
+	ResumeShardMember{ImportPend: true, RemoveOk: true, RewriteOk: true},
 }
 
 func encodeParams(p Params) string {
@@ -101,51 +88,17 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsDue(s State, p Params) string {
-	return vectortest.Bool(IsDue(s, p))
-}
-
-func encodeQueryCanDeleteReceipt(s State, p Params) string {
-	return vectortest.Bool(CanDeleteReceipt(s, p))
-}
-
-func encodeQueryHandsOffToScan(s State, p Params) string {
-	return vectortest.Bool(HandsOffToScan(s, p))
-}
-
-func encodeQueryCanCountSettled(s State, p Params) string {
-	return vectortest.Bool(CanCountSettled(s, p))
-}
-
-func encodeQueryIntentPreserved(s State, p Params) string {
-	return vectortest.Bool(IntentPreserved(s, p))
-}
-
-func encodeQueryIsConverged(s State, p Params) string {
-	return vectortest.Bool(IsConverged(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isDue", encodeQueryIsDue(s, p),
-		"canDeleteReceipt", encodeQueryCanDeleteReceipt(s, p),
-		"handsOffToScan", encodeQueryHandsOffToScan(s, p),
-		"canCountSettled", encodeQueryCanCountSettled(s, p),
-		"intentPreserved", encodeQueryIntentPreserved(s, p),
-		"isConverged", encodeQueryIsConverged(s, p),
+		"isDue", vectortest.Bool(IsDue(s, p)),
+		"canDeleteReceipt", vectortest.Bool(CanDeleteReceipt(s, p)),
+		"handsOffToScan", vectortest.Bool(HandsOffToScan(s, p)),
+		"canCountSettled", vectortest.Bool(CanCountSettled(s, p)),
+		"intentPreserved", vectortest.Bool(IntentPreserved(s, p)),
+		"isConverged", vectortest.Bool(IsConverged(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "servergcreceipt"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "servergcreceipt", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

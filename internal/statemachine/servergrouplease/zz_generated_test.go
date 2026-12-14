@@ -15,39 +15,24 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Claim{Hdr: true, G: 0, Tg: 0, SameExec: false, SameClient: false, Expected: 0, Room: true, Decision: false},
-	Claim{Hdr: true, G: 0, Tg: 0, SameExec: false, SameClient: false, Expected: 1, Room: true, Decision: true},
-	Claim{Hdr: true, G: 0, Tg: 0, SameExec: false, SameClient: false, Expected: 1, Room: true, Decision: false},
-	Claim{Hdr: true, G: 0, Tg: 0, SameExec: false, SameClient: false, Expected: 2, Room: true, Decision: true},
-	Claim{Hdr: true, G: 0, Tg: 0, SameExec: false, SameClient: false, Expected: 1, Room: false, Decision: true},
-	Claim{Hdr: true, G: 1, Tg: 1, SameExec: true, SameClient: true, Expected: 0, Room: true, Decision: false},
-	Claim{Hdr: true, G: 2, Tg: 2, SameExec: true, SameClient: true, Expected: 0, Room: true, Decision: false},
-	Claim{Hdr: true, G: 1, Tg: 1, SameExec: true, SameClient: false, Expected: 0, Room: true, Decision: false},
-	Claim{Hdr: false, G: 1, Tg: 1, SameExec: true, SameClient: true, Expected: 0, Room: true, Decision: false},
-	Renew{Hdr: true, G: 1, Tg: 1},
-	Renew{Hdr: true, G: 2, Tg: 2},
-	Renew{Hdr: true, G: 1, Tg: 2},
-	Observe{Hdr: true, G: 1, Tg: 1, Stopped: true},
-	Observe{Hdr: true, G: 2, Tg: 2, Stopped: true},
-	Observe{Hdr: true, G: 1, Tg: 1, Stopped: false},
-	Release{Hdr: true, G: 1, Tg: 1},
-	Release{Hdr: true, G: 2, Tg: 2},
-	Require{Hdr: true, G: 1, Tg: 1},
-	Require{Hdr: true, G: 2, Tg: 2},
-	Require{Hdr: false, G: 1, Tg: 1},
-	WriteAfter{Hdr: true, G: 1, Tg: 1, Members: true},
-	WriteAfter{Hdr: true, G: 1, Tg: 1, Members: false},
-	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Claimed: false, Member: true, Ticket: true, Pending: false},
-	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: false, Claimed: false, Member: true, Ticket: true, Pending: false},
-	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Claimed: true, Member: true, Ticket: false, Pending: false},
-	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Claimed: false, Member: true, Ticket: true, Pending: true},
-	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Claimed: true, Member: false, Ticket: true, Pending: false},
+	Claim{Hdr: true, Room: true}, Claim{Hdr: true, Expected: 1, Room: true, Decision: true},
+	Claim{Hdr: true, Expected: 1, Room: true}, Claim{Hdr: true, Expected: 2, Room: true, Decision: true},
+	Claim{Hdr: true, Expected: 1, Decision: true},
+	Claim{Hdr: true, G: 1, Tg: 1, SameExec: true, SameClient: true, Room: true},
+	Claim{Hdr: true, G: 2, Tg: 2, SameExec: true, SameClient: true, Room: true},
+	Claim{Hdr: true, G: 1, Tg: 1, SameExec: true, Room: true},
+	Claim{G: 1, Tg: 1, SameExec: true, SameClient: true, Room: true}, Renew{Hdr: true, G: 1, Tg: 1},
+	Renew{Hdr: true, G: 2, Tg: 2}, Renew{Hdr: true, G: 1, Tg: 2}, Observe{Hdr: true, G: 1, Tg: 1, Stopped: true},
+	Observe{Hdr: true, G: 2, Tg: 2, Stopped: true}, Observe{Hdr: true, G: 1, Tg: 1}, Release{Hdr: true, G: 1, Tg: 1},
+	Release{Hdr: true, G: 2, Tg: 2}, Require{Hdr: true, G: 1, Tg: 1}, Require{Hdr: true, G: 2, Tg: 2},
+	Require{G: 1, Tg: 1}, WriteAfter{Hdr: true, G: 1, Tg: 1, Members: true}, WriteAfter{Hdr: true, G: 1, Tg: 1},
+	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Member: true, Ticket: true},
+	RecoverOwned{Hdr: true, G: 1, Tg: 1, Member: true, Ticket: true},
+	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Claimed: true, Member: true},
+	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Member: true, Ticket: true, Pending: true},
+	RecoverOwned{Hdr: true, G: 1, Tg: 1, Stopped: true, Claimed: true, Ticket: true},
 	RecoverLost{Hdr: true, G: 1, Tg: 1, Decision: true, Unknown: true, ExecOk: true},
-	RecoverLost{Hdr: true, G: 1, Tg: 1, Decision: false, Unknown: true, ExecOk: true},
-	Expire{},
-	Startup{},
-	Standing{G: 1},
-	Standing{G: 2},
+	RecoverLost{Hdr: true, G: 1, Tg: 1, Unknown: true, ExecOk: true}, Expire{}, Startup{}, Standing{G: 1}, Standing{G: 2},
 }
 
 func encodeParams(p Params) string {
@@ -92,36 +77,14 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryValid(s State, p Params) string {
-	return vectortest.Bool(Valid(s, p))
-}
-
-func encodeQueryHasStanding(s State, p Params) string {
-	return vectortest.Bool(HasStanding(s, p))
-}
-
-func encodeQueryShown(s State, p Params) string {
-	return vectortest.Str(statusNames[Shown(s, p)])
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"valid", encodeQueryValid(s, p),
-		"hasStanding", encodeQueryHasStanding(s, p),
-		"shown", encodeQueryShown(s, p),
+		"valid", vectortest.Bool(Valid(s, p)),
+		"hasStanding", vectortest.Bool(HasStanding(s, p)),
+		"shown", vectortest.Str(statusNames[Shown(s, p)]),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "servergrouplease"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "servergrouplease", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

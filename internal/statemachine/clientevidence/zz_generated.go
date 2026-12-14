@@ -79,103 +79,57 @@ func (Reconcile) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseEmpty
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Task:
-		return stepTask(s, ev, p)
+		if !(s.Phase == PhaseEmpty && (ev.Done || ev.Gc && ev.Confirmed)) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseEligible
+		return next, true
 	case TaskRef:
-		return stepTaskRef(s, ev, p)
+		if !(s.Phase == PhaseEligible && ev.Canonical && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseOwned
+		return next, true
 	case SourceRef:
-		return stepSourceRef(s, ev, p)
+		if !(s.Phase == PhaseEmpty && ev.ExactSource && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseOwned
+		return next, true
 	case Remove:
-		return stepRemove(s, ev, p)
+		if !(s.Phase == PhaseOwned && ev.Listed && ev.BindingVerified && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseDeleting
+		return next, true
 	case Reconcile:
-		return stepReconcile(s, ev, p)
+		if !(s.Phase == PhaseDeleting && true) {
+			return s, false
+		}
+		next := s
+		if ev.Success {
+			next.Phase = PhaseDeleted
+		} else if ev.Relisted {
+			if ev.Present {
+				next.Phase = PhaseKept
+			} else {
+				next.Phase = PhaseDeleted
+			}
+		} else {
+			next.Phase = PhaseUnknown
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepTask(s State, ev Task, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.Gc && ev.Confirmed
-	t2 := ev.Done || t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseEligible
-	return next, true
-}
-
-func stepTaskRef(s State, ev TaskRef, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEligible
-	t1 := ev.Canonical && true
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseOwned
-	return next, true
-}
-
-func stepSourceRef(s State, ev SourceRef, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.ExactSource && true
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseOwned
-	return next, true
-}
-
-func stepRemove(s State, ev Remove, p Params) (State, bool) {
-	t0 := s.Phase == PhaseOwned
-	t1 := ev.BindingVerified && true
-	t2 := ev.Listed && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseDeleting
-	return next, true
-}
-
-func stepReconcile(s State, ev Reconcile, p Params) (State, bool) {
-	t0 := s.Phase == PhaseDeleting
-	t1 := t0 && true
-	if !t1 {
-		return s, false
-	}
-	var t2 Phase
-	if ev.Success {
-		t2 = PhaseDeleted
-	} else {
-		var t3 Phase
-		if ev.Relisted {
-			var t4 Phase
-			if ev.Present {
-				t4 = PhaseKept
-			} else {
-				t4 = PhaseDeleted
-			}
-			t3 = t4
-		} else {
-			t3 = PhaseUnknown
-		}
-		t2 = t3
-	}
-	next := s
-	next.Phase = t2
-	return next, true
 }

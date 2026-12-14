@@ -13,50 +13,50 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Claim{ExpRev: 0, ExpEpoch: 0, Same: false, TokenSame: false, Room: true, MembersOk: true, Membership: true},
-	Claim{ExpRev: 1, ExpEpoch: 1, Same: false, TokenSame: false, Room: true, MembersOk: true, Membership: true},
-	Claim{ExpRev: 2, ExpEpoch: 1, Same: false, TokenSame: false, Room: true, MembersOk: true, Membership: true},
-	Claim{ExpRev: 2, ExpEpoch: 2, Same: false, TokenSame: false, Room: true, MembersOk: true, Membership: true},
-	Claim{ExpRev: 1, ExpEpoch: 1, Same: false, TokenSame: true, Room: true, MembersOk: true, Membership: true},
-	Claim{ExpRev: 1, ExpEpoch: 1, Same: false, TokenSame: false, Room: false, MembersOk: true, Membership: true},
-	Claim{ExpRev: 1, ExpEpoch: 1, Same: false, TokenSame: false, Room: true, MembersOk: false, Membership: true},
-	Claim{ExpRev: 1, ExpEpoch: 1, Same: false, TokenSame: false, Room: true, MembersOk: true, Membership: false},
-	Claim{ExpRev: 0, ExpEpoch: 0, Same: true, TokenSame: false, Room: true, MembersOk: true, Membership: true},
-	Claim{ExpRev: 1, ExpEpoch: 1, Same: true, TokenSame: false, Room: true, MembersOk: true, Membership: true},
-	Claim{ExpRev: 0, ExpEpoch: 1, Same: false, TokenSame: false, Room: true, MembersOk: true, Membership: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: false, BlockedAfter: 0, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 2, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 2, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 2, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 0, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 0, Same: true, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 0, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: false, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: false, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 2, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: false, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: false, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: false, ReqFail: false, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: true, Changed: true, BlockedAfter: 1, Room: true},
-	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Same: false, MembersOk: true, Membership: true, Recoveries: true, ReqFail: false, Changed: true, BlockedAfter: 1, Room: false},
+	Claim{Room: true, MembersOk: true, Membership: true},
+	Claim{ExpRev: 1, ExpEpoch: 1, Room: true, MembersOk: true, Membership: true},
+	Claim{ExpRev: 2, ExpEpoch: 1, Room: true, MembersOk: true, Membership: true},
+	Claim{ExpRev: 2, ExpEpoch: 2, Room: true, MembersOk: true, Membership: true},
+	Claim{ExpRev: 1, ExpEpoch: 1, TokenSame: true, Room: true, MembersOk: true, Membership: true},
+	Claim{ExpRev: 1, ExpEpoch: 1, MembersOk: true, Membership: true},
+	Claim{ExpRev: 1, ExpEpoch: 1, Room: true, Membership: true},
+	Claim{ExpRev: 1, ExpEpoch: 1, Room: true, MembersOk: true},
+	Claim{Same: true, Room: true, MembersOk: true, Membership: true},
+	Claim{ExpRev: 1, ExpEpoch: 1, Same: true, Room: true, MembersOk: true, Membership: true},
+	Claim{ExpEpoch: 1, Room: true, MembersOk: true, Membership: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Membership: true, Recoveries: true, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 2, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 2, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 2, MembersOk: true, Membership: true, Recoveries: true, Changed: true, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, Same: true, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{TokenSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 2, ExpRev: 1, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Recoveries: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Membership: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Membership: true, Recoveries: true, ReqFail: true, Changed: true, BlockedAfter: 1, Room: true},
+	Reconcile{OwnerSame: true, TokenSame: true, ArgEpoch: 1, ExpRev: 1, MembersOk: true, Membership: true, Recoveries: true, Changed: true, BlockedAfter: 1},
 	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, MemberBlocked: true, Expect: true, MemberOk: true},
 	Recover{ExpRev: 2, ExpEpoch: 1, Room: true, Known: true, MemberBlocked: true, Expect: true, MemberOk: true},
 	Recover{ExpRev: 2, ExpEpoch: 2, Room: true, Known: true, MemberBlocked: true, Expect: true, MemberOk: true},
-	Recover{ExpRev: 0, ExpEpoch: 0, Room: true, Known: true, MemberBlocked: true, Expect: true, MemberOk: true},
-	Recover{ExpRev: 1, ExpEpoch: 1, Room: false, Known: true, MemberBlocked: true, Expect: true, MemberOk: true},
-	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: false, MemberBlocked: true, Expect: true, MemberOk: true},
-	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, MemberBlocked: false, Expect: true, MemberOk: true},
-	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, MemberBlocked: true, Expect: false, MemberOk: true},
-	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, MemberBlocked: true, Expect: true, MemberOk: false},
-	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 2, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 2, ExpEpoch: 2, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 0, ExpEpoch: 0, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: false, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: false, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: false, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: false, Remaining: true, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: false, NoDependents: true, BlockedAfter: 0},
-	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: false, BlockedAfter: 0},
+	Recover{Room: true, Known: true, MemberBlocked: true, Expect: true, MemberOk: true},
+	Recover{ExpRev: 1, ExpEpoch: 1, Known: true, MemberBlocked: true, Expect: true, MemberOk: true},
+	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, MemberBlocked: true, Expect: true, MemberOk: true},
+	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Expect: true, MemberOk: true},
+	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, MemberBlocked: true, MemberOk: true},
+	Recover{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, MemberBlocked: true, Expect: true},
+	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true},
+	RemoveMember{ExpRev: 2, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true},
+	RemoveMember{ExpRev: 2, ExpEpoch: 2, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true},
+	RemoveMember{Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true},
+	RemoveMember{ExpRev: 1, ExpEpoch: 1, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true},
+	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true},
+	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Membership: true, Remaining: true, NoDependents: true},
+	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Remaining: true, NoDependents: true},
+	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, NoDependents: true},
+	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true},
 	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 1},
 	RemoveMember{ExpRev: 1, ExpEpoch: 1, Room: true, Known: true, Unstarted: true, Membership: true, Remaining: true, NoDependents: true, BlockedAfter: 2},
 }
@@ -93,36 +93,14 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryWrapUpBlocked(s State, p Params) string {
-	return vectortest.Bool(WrapUpBlocked(s, p))
-}
-
-func encodeQueryAllBlocked(s State, p Params) string {
-	return vectortest.Bool(AllBlocked(s, p))
-}
-
-func encodeQueryRetryable(s State, p Params) string {
-	return vectortest.Bool(Retryable(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"wrapUpBlocked", encodeQueryWrapUpBlocked(s, p),
-		"allBlocked", encodeQueryAllBlocked(s, p),
-		"retryable", encodeQueryRetryable(s, p),
+		"wrapUpBlocked", vectortest.Bool(WrapUpBlocked(s, p)),
+		"allBlocked", vectortest.Bool(AllBlocked(s, p)),
+		"retryable", vectortest.Bool(Retryable(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "coordinator"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "coordinator", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

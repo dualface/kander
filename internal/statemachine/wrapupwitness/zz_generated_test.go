@@ -13,17 +13,9 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Complete{EpochSame: false, Verified: false},
-	Complete{EpochSame: false, Verified: true},
-	Complete{EpochSame: true, Verified: false},
-	Complete{EpochSame: true, Verified: true},
-	Reconcile{Completed: false, Valid: false, Verified: false},
-	Reconcile{Completed: false, Valid: false, Verified: true},
-	Reconcile{Completed: false, Valid: true, Verified: false},
-	Reconcile{Completed: false, Valid: true, Verified: true},
-	Reconcile{Completed: true, Valid: false, Verified: false},
-	Reconcile{Completed: true, Valid: false, Verified: true},
-	Reconcile{Completed: true, Valid: true, Verified: false},
+	Complete{}, Complete{Verified: true}, Complete{EpochSame: true}, Complete{EpochSame: true, Verified: true},
+	Reconcile{}, Reconcile{Verified: true}, Reconcile{Valid: true}, Reconcile{Valid: true, Verified: true},
+	Reconcile{Completed: true}, Reconcile{Completed: true, Verified: true}, Reconcile{Completed: true, Valid: true},
 	Reconcile{Completed: true, Valid: true, Verified: true},
 }
 
@@ -47,26 +39,12 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryRecorded(s State, p Params) string {
-	return vectortest.Bool(Recorded(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"recorded", encodeQueryRecorded(s, p),
+		"recorded", vectortest.Bool(Recorded(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "wrapupwitness"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "wrapupwitness", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

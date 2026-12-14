@@ -140,222 +140,131 @@ func (Retire) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = HandoverPhaseServing
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case DrainRenewals:
-		return stepDrainRenewals(s, ev, p)
+		if !(ev.Idle && ev.ProbePassed && ev.MarksClear && s.Phase == HandoverPhaseServing) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseRenewalsOff
+		return next, true
 	case StopHost:
-		return stepStopHost(s, ev, p)
+		if !(s.Phase == HandoverPhaseRenewalsOff) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseHostOff
+		return next, true
 	case StopPolicy:
-		return stepStopPolicy(s, ev, p)
+		if !(s.Phase == HandoverPhaseHostOff) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhasePolicyOff
+		return next, true
 	case StopObservers:
-		return stepStopObservers(s, ev, p)
+		if !(s.Phase == HandoverPhasePolicyOff) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseObserversOff
+		return next, true
 	case StopReclaim:
-		return stepStopReclaim(s, ev, p)
+		if !(s.Phase == HandoverPhaseObserversOff) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseReclaimOff
+		return next, true
 	case StopEnvironment:
-		return stepStopEnvironment(s, ev, p)
+		if !(s.Phase == HandoverPhaseReclaimOff) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseEnvironmentOff
+		return next, true
 	case StopLog:
-		return stepStopLog(s, ev, p)
+		if !(s.Phase == HandoverPhaseEnvironmentOff) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseDrained
+		return next, true
 	case ReleaseLock:
-		return stepReleaseLock(s, ev, p)
+		if !(s.Phase == HandoverPhaseDrained) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseReleased
+		return next, true
 	case RetakeLock:
-		return stepRetakeLock(s, ev, p)
+		if !(ev.Acquired && s.Phase == HandoverPhaseReleased) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseReacquired
+		return next, true
 	case StartLog:
-		return stepStartLog(s, ev, p)
+		if !(s.Phase == HandoverPhaseReacquired) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseLogOn
+		return next, true
 	case StartRenewals:
-		return stepStartRenewals(s, ev, p)
+		if !(s.Phase == HandoverPhaseLogOn) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseRenewalsOn
+		return next, true
 	case StartPolicy:
-		return stepStartPolicy(s, ev, p)
+		if !(s.Phase == HandoverPhaseRenewalsOn) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhasePolicyOn
+		return next, true
 	case StartEnvironment:
-		return stepStartEnvironment(s, ev, p)
+		if !(s.Phase == HandoverPhasePolicyOn) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseEnvironmentOn
+		return next, true
 	case StartReclaim:
-		return stepStartReclaim(s, ev, p)
+		if !(s.Phase == HandoverPhaseEnvironmentOn) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseReclaimOn
+		return next, true
 	case StartHost:
-		return stepStartHost(s, ev, p)
+		if !(s.Phase == HandoverPhaseReclaimOn) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseHostOn
+		return next, true
 	case ResumeObservers:
-		return stepResumeObservers(s, ev, p)
+		if !(s.Phase == HandoverPhaseHostOn) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseServing
+		return next, true
 	case Retire:
-		return stepRetire(s, ev, p)
+		if !(s.Phase == HandoverPhaseReleased) {
+			return s, false
+		}
+		next := s
+		next.Phase = HandoverPhaseRetired
+		return next, true
 	}
 	return s, false
-}
-
-func stepDrainRenewals(s State, ev DrainRenewals, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseServing
-	t1 := ev.MarksClear && t0
-	t2 := ev.ProbePassed && t1
-	t3 := ev.Idle && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseRenewalsOff
-	return next, true
-}
-
-func stepStopHost(s State, ev StopHost, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseRenewalsOff
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseHostOff
-	return next, true
-}
-
-func stepStopPolicy(s State, ev StopPolicy, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseHostOff
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhasePolicyOff
-	return next, true
-}
-
-func stepStopObservers(s State, ev StopObservers, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhasePolicyOff
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseObserversOff
-	return next, true
-}
-
-func stepStopReclaim(s State, ev StopReclaim, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseObserversOff
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseReclaimOff
-	return next, true
-}
-
-func stepStopEnvironment(s State, ev StopEnvironment, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseReclaimOff
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseEnvironmentOff
-	return next, true
-}
-
-func stepStopLog(s State, ev StopLog, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseEnvironmentOff
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseDrained
-	return next, true
-}
-
-func stepReleaseLock(s State, ev ReleaseLock, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseDrained
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseReleased
-	return next, true
-}
-
-func stepRetakeLock(s State, ev RetakeLock, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseReleased
-	t1 := ev.Acquired && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseReacquired
-	return next, true
-}
-
-func stepStartLog(s State, ev StartLog, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseReacquired
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseLogOn
-	return next, true
-}
-
-func stepStartRenewals(s State, ev StartRenewals, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseLogOn
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseRenewalsOn
-	return next, true
-}
-
-func stepStartPolicy(s State, ev StartPolicy, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseRenewalsOn
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhasePolicyOn
-	return next, true
-}
-
-func stepStartEnvironment(s State, ev StartEnvironment, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhasePolicyOn
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseEnvironmentOn
-	return next, true
-}
-
-func stepStartReclaim(s State, ev StartReclaim, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseEnvironmentOn
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseReclaimOn
-	return next, true
-}
-
-func stepStartHost(s State, ev StartHost, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseReclaimOn
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseHostOn
-	return next, true
-}
-
-func stepResumeObservers(s State, ev ResumeObservers, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseHostOn
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseServing
-	return next, true
-}
-
-func stepRetire(s State, ev Retire, p Params) (State, bool) {
-	t0 := s.Phase == HandoverPhaseReleased
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = HandoverPhaseRetired
-	return next, true
 }

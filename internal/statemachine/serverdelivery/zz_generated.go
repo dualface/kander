@@ -84,126 +84,78 @@ func (Guard) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Rec = RecNone
-	s.Rgen = 0
-	s.Rrev = 0
-	s.Latest = LatestNone
-	s.EverDelivered = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Publish:
-		return stepPublish(s, ev, p)
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Cgen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Rev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.Card > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.Holder && ev.Exec && ev.Gen != uint64(0) && ev.Gen == ev.Cgen && ev.Rev != uint64(0) && ev.Rev == ev.Card) {
+			return s, false
+		}
+		next := s
+		if ev.Baseline {
+			next.Rec = RecBaseline
+		} else {
+			next.Rec = RecDelivery
+		}
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.Rgen = ev.Gen
+		if ev.Rev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rrev = ev.Rev
+		next.Latest = LatestHere
+		next.EverDelivered = s.EverDelivered || !ev.Baseline
+		return next, true
 	case Other:
-		return stepOther(s, ev, p)
+		next := s
+		next.Latest = LatestOther
+		next.EverDelivered = s.EverDelivered || !ev.Baseline
+		return next, true
 	case Guard:
-		return stepGuard(s, ev, p)
+		if ev.Cgen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Card > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.Holder && s.Rec == RecDelivery && s.Rgen == ev.Cgen && ev.Exec && s.Rrev == ev.Card) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepPublish(s State, ev Publish, p Params) (State, bool) {
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Cgen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Rev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.Card > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.Gen != uint64(0)
-	t1 := ev.Gen == ev.Cgen
-	t2 := ev.Rev != uint64(0)
-	t3 := ev.Rev == ev.Card
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	t7 := ev.Exec && t6
-	t8 := ev.Holder && t7
-	if !t8 {
-		return s, false
-	}
-	var t9 Rec
-	if ev.Baseline {
-		t9 = RecBaseline
-	} else {
-		t9 = RecDelivery
-	}
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Rev > uint64(p.MaxRev) {
-		return s, false
-	}
-	t10 := !ev.Baseline
-	t11 := s.EverDelivered || t10
-	next := s
-	next.Rec = t9
-	next.Rgen = ev.Gen
-	next.Rrev = ev.Rev
-	next.Latest = LatestHere
-	next.EverDelivered = t11
-	return next, true
-}
-
-func stepOther(s State, ev Other, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Baseline
-	t1 := s.EverDelivered || t0
-	next := s
-	next.Latest = LatestOther
-	next.EverDelivered = t1
-	return next, true
-}
-
-func stepGuard(s State, ev Guard, p Params) (State, bool) {
-	if ev.Cgen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Card > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Rec == RecDelivery
-	t1 := s.Rgen == ev.Cgen
-	t2 := s.Rrev == ev.Card
-	t3 := ev.Exec && t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	t6 := ev.Holder && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // Keeps evaluates the keeps query.
 func Keeps(s State, p Params) bool {
-	t0 := s.Rec == RecNone
-	t1 := !t0
-	return t1
+	return !(s.Rec == RecNone)
 }
 
 // IsLatest evaluates the isLatest query.
 func IsLatest(s State, p Params) bool {
-	t0 := s.Latest == LatestHere
-	return t0
+	return s.Latest == LatestHere
 }
 
 // Delivered evaluates the delivered query.
 func Delivered(s State, p Params) bool {
-	t0 := s.Rec == RecDelivery
-	return t0
+	return s.Rec == RecDelivery
 }
 
 // HasDelivery evaluates the hasDelivery query.

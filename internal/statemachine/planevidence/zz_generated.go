@@ -385,537 +385,223 @@ func (CoveredAtCreation) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case NeedsCurrentCycle:
-		return stepNeedsCurrentCycle(s, ev, p)
+		if !(ev.Completion && !ev.Historical) {
+			return s, false
+		}
+		return s, true
 	case NeedsSeal:
-		return stepNeedsSeal(s, ev, p)
+		if !(!ev.Sealed && !ev.Historical) {
+			return s, false
+		}
+		return s, true
 	case MemberOpen:
-		return stepMemberOpen(s, ev, p)
+		if !(!ev.Done && !ev.Archived) {
+			return s, false
+		}
+		return s, true
 	case IgnorePeerBatch:
-		return stepIgnorePeerBatch(s, ev, p)
+		if !(ev.Historical && !ev.Listed) {
+			return s, false
+		}
+		return s, true
 	case RejectPending:
-		return stepRejectPending(s, ev, p)
+		if !(ev.Completion || ev.Historical) {
+			return s, false
+		}
+		return s, true
 	case BrokenChain:
-		return stepBrokenChain(s, ev, p)
+		if !(!ev.First && (!ev.SamePrevious || ev.HasTarget && !ev.SameBase)) {
+			return s, false
+		}
+		return s, true
 	case ClosedPredecessor:
-		return stepClosedPredecessor(s, ev, p)
+		if !(ev.First || ev.HasTarget) {
+			return s, false
+		}
+		return s, true
 	case ClosureBinding:
-		return stepClosureBinding(s, ev, p)
+		if !(ev.Schema && ev.Plan && ev.Batch && ev.Target && ev.Head && ev.Cwd) {
+			return s, false
+		}
+		return s, true
 	case UnplannedRun:
-		return stepUnplannedRun(s, ev, p)
+		if !(ev.Enforce && ev.Member && !ev.Planned && !ev.Resolved) {
+			return s, false
+		}
+		return s, true
 	case Terminal:
-		return stepTerminal(s, ev, p)
+		if !(ev.Done || ev.Archived || ev.Trash) {
+			return s, false
+		}
+		return s, true
 	case Uncovered:
-		return stepUncovered(s, ev, p)
+		if !(!ev.Listed && !ev.Terminal && !ev.Excluded) {
+			return s, false
+		}
+		return s, true
 	case InspectForeignPlan:
-		return stepInspectForeignPlan(s, ev, p)
+		if !(!ev.Own && !ev.Seen) {
+			return s, false
+		}
+		return s, true
 	case ActiveCandidate:
-		return stepActiveCandidate(s, ev, p)
+		if !(ev.Found && !ev.Terminal) {
+			return s, false
+		}
+		return s, true
 	case TakesBatches:
-		return stepTakesBatches(s, ev, p)
+		if !(ev.Working || ev.Review) {
+			return s, false
+		}
+		return s, true
 	case FreeMember:
-		return stepFreeMember(s, ev, p)
+		if !(!ev.Listed && !ev.Pointed && !ev.Excluded) {
+			return s, false
+		}
+		return s, true
 	case SameGroup:
-		return stepSameGroup(s, ev, p)
+		if !(ev.Grouped && ev.Matches) {
+			return s, false
+		}
+		return s, true
 	case TakesObligations:
-		return stepTakesObligations(s, ev, p)
+		if !(!ev.Excluded && (ev.Working || ev.Review)) {
+			return s, false
+		}
+		return s, true
 	case RecoveryRecord:
-		return stepRecoveryRecord(s, ev, p)
+		if !(ev.Schema && ev.Task && (!ev.Planned || ev.Roles)) {
+			return s, false
+		}
+		return s, true
 	case CycleConclusion:
-		return stepCycleConclusion(s, ev, p)
+		if !(ev.Named && ev.Found && ev.Bound && ev.Matches) {
+			return s, false
+		}
+		return s, true
 	case VoidBatch:
-		return stepVoidBatch(s, ev, p)
+		if !(ev.Nonempty && ev.AllExcluded) {
+			return s, false
+		}
+		return s, true
 	case Withdrawal:
-		return stepWithdrawal(s, ev, p)
+		if !(ev.Excluded && (!ev.Recorded || ev.Confirmed || ev.Unverifiable)) {
+			return s, false
+		}
+		return s, true
 	case Amendment:
-		return stepAmendment(s, ev, p)
+		if !(ev.Rebind || ev.Sync || ev.Retarget || ev.Drop || ev.Release) {
+			return s, false
+		}
+		return s, true
 	case BatchOnly:
-		return stepBatchOnly(s, ev, p)
+		if !(ev.Batch && !ev.Seal) {
+			return s, false
+		}
+		return s, true
 	case BatchRecord:
-		return stepBatchRecord(s, ev, p)
+		if !(ev.Found && ev.SamePlan && ev.SameBatch) {
+			return s, false
+		}
+		return s, true
 	case AppendBinding:
-		return stepAppendBinding(s, ev, p)
+		if !(ev.ValidID && ev.Targets && ev.Predecessor) {
+			return s, false
+		}
+		return s, true
 	case RetargetCAS:
-		return stepRetargetCAS(s, ev, p)
+		if !(ev.PreviousBase && ev.PreviousTarget && ev.PlanBase && ev.PlanTarget) {
+			return s, false
+		}
+		return s, true
 	case PlanPredecessor:
-		return stepPlanPredecessor(s, ev, p)
+		var t0 bool
+		if ev.First {
+			t0 = ev.Empty
+		} else {
+			t0 = ev.SamePrevious
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	case DispositionAuthor:
-		return stepDispositionAuthor(s, ev, p)
+		if !(ev.Submitted || ev.SameOwner) {
+			return s, false
+		}
+		return s, true
 	case PreviousPair:
-		return stepPreviousPair(s, ev, p)
+		if !(ev.Previous == ev.Reviewed) {
+			return s, false
+		}
+		return s, true
 	case PreviousRun:
-		return stepPreviousRun(s, ev, p)
+		if !(ev.Found && ev.Batch && ev.Role && ev.Reviewer && ev.Base && ev.Commit) {
+			return s, false
+		}
+		return s, true
 	case NewFinding:
-		return stepNewFinding(s, ev, p)
+		if ev.PreviouslyReported {
+			return s, false
+		}
+		return s, true
 	case LineageIdentity:
-		return stepLineageIdentity(s, ev, p)
+		if !(ev.SameRun && !ev.AlreadyUsed) {
+			return s, false
+		}
+		return s, true
 	case NewBatch:
-		return stepNewBatch(s, ev, p)
+		if !(ev.ValidID && !ev.Duplicate && ev.Targets) {
+			return s, false
+		}
+		return s, true
 	case ClosedBinding:
-		return stepClosedBinding(s, ev, p)
+		if !(ev.Found && ev.SameBatch && ev.SamePlan && ev.SameBase) {
+			return s, false
+		}
+		return s, true
 	case PlanRecord:
-		return stepPlanRecord(s, ev, p)
+		if !(ev.Schema && ev.Identity && ev.Batches) {
+			return s, false
+		}
+		return s, true
 	case ActiveBatch:
-		return stepActiveBatch(s, ev, p)
+		if !(ev.Members && !ev.Voided) {
+			return s, false
+		}
+		return s, true
 	case CopyMember:
-		return stepCopyMember(s, ev, p)
+		if !(!ev.Excluded && !ev.Archived) {
+			return s, false
+		}
+		return s, true
 	case RetargetChange:
-		return stepRetargetChange(s, ev, p)
+		if !(!ev.SameBase || !ev.SameTarget) {
+			return s, false
+		}
+		return s, true
 	case BatchCopy:
-		return stepBatchCopy(s, ev, p)
+		if !(ev.Base && ev.Members && ev.Requirements && ev.Predecessor && ev.Language) {
+			return s, false
+		}
+		return s, true
 	case TrackedCycle:
-		return stepTrackedCycle(s, ev, p)
+		if !(ev.Found && ev.Matches) {
+			return s, false
+		}
+		return s, true
 	case CoveredAtCreation:
-		return stepCoveredAtCreation(s, ev, p)
+		if !(!ev.Sealed || ev.Covered) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepNeedsCurrentCycle(s State, ev NeedsCurrentCycle, p Params) (State, bool) {
-	t0 := !ev.Historical
-	t1 := ev.Completion && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepNeedsSeal(s State, ev NeedsSeal, p Params) (State, bool) {
-	t0 := !ev.Sealed
-	t1 := !ev.Historical
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMemberOpen(s State, ev MemberOpen, p Params) (State, bool) {
-	t0 := !ev.Done
-	t1 := !ev.Archived
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepIgnorePeerBatch(s State, ev IgnorePeerBatch, p Params) (State, bool) {
-	t0 := !ev.Listed
-	t1 := ev.Historical && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRejectPending(s State, ev RejectPending, p Params) (State, bool) {
-	t0 := ev.Completion || ev.Historical
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBrokenChain(s State, ev BrokenChain, p Params) (State, bool) {
-	t0 := !ev.First
-	t1 := !ev.SamePrevious
-	t2 := !ev.SameBase
-	t3 := ev.HasTarget && t2
-	t4 := t1 || t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepClosedPredecessor(s State, ev ClosedPredecessor, p Params) (State, bool) {
-	t0 := ev.First || ev.HasTarget
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepClosureBinding(s State, ev ClosureBinding, p Params) (State, bool) {
-	t0 := ev.Head && ev.Cwd
-	t1 := ev.Target && t0
-	t2 := ev.Batch && t1
-	t3 := ev.Plan && t2
-	t4 := ev.Schema && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUnplannedRun(s State, ev UnplannedRun, p Params) (State, bool) {
-	t0 := !ev.Planned
-	t1 := !ev.Resolved
-	t2 := t0 && t1
-	t3 := ev.Member && t2
-	t4 := ev.Enforce && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTerminal(s State, ev Terminal, p Params) (State, bool) {
-	t0 := ev.Archived || ev.Trash
-	t1 := ev.Done || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUncovered(s State, ev Uncovered, p Params) (State, bool) {
-	t0 := !ev.Listed
-	t1 := !ev.Terminal
-	t2 := !ev.Excluded
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepInspectForeignPlan(s State, ev InspectForeignPlan, p Params) (State, bool) {
-	t0 := !ev.Own
-	t1 := !ev.Seen
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepActiveCandidate(s State, ev ActiveCandidate, p Params) (State, bool) {
-	t0 := !ev.Terminal
-	t1 := ev.Found && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTakesBatches(s State, ev TakesBatches, p Params) (State, bool) {
-	t0 := ev.Working || ev.Review
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFreeMember(s State, ev FreeMember, p Params) (State, bool) {
-	t0 := !ev.Listed
-	t1 := !ev.Pointed
-	t2 := !ev.Excluded
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSameGroup(s State, ev SameGroup, p Params) (State, bool) {
-	t0 := ev.Grouped && ev.Matches
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTakesObligations(s State, ev TakesObligations, p Params) (State, bool) {
-	t0 := !ev.Excluded
-	t1 := ev.Working || ev.Review
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRecoveryRecord(s State, ev RecoveryRecord, p Params) (State, bool) {
-	t0 := !ev.Planned
-	t1 := t0 || ev.Roles
-	t2 := ev.Task && t1
-	t3 := ev.Schema && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCycleConclusion(s State, ev CycleConclusion, p Params) (State, bool) {
-	t0 := ev.Bound && ev.Matches
-	t1 := ev.Found && t0
-	t2 := ev.Named && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepVoidBatch(s State, ev VoidBatch, p Params) (State, bool) {
-	t0 := ev.Nonempty && ev.AllExcluded
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWithdrawal(s State, ev Withdrawal, p Params) (State, bool) {
-	t0 := !ev.Recorded
-	t1 := ev.Confirmed || ev.Unverifiable
-	t2 := t0 || t1
-	t3 := ev.Excluded && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAmendment(s State, ev Amendment, p Params) (State, bool) {
-	t0 := ev.Drop || ev.Release
-	t1 := ev.Retarget || t0
-	t2 := ev.Sync || t1
-	t3 := ev.Rebind || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBatchOnly(s State, ev BatchOnly, p Params) (State, bool) {
-	t0 := !ev.Seal
-	t1 := ev.Batch && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBatchRecord(s State, ev BatchRecord, p Params) (State, bool) {
-	t0 := ev.SamePlan && ev.SameBatch
-	t1 := ev.Found && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAppendBinding(s State, ev AppendBinding, p Params) (State, bool) {
-	t0 := ev.Targets && ev.Predecessor
-	t1 := ev.ValidID && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetargetCAS(s State, ev RetargetCAS, p Params) (State, bool) {
-	t0 := ev.PlanBase && ev.PlanTarget
-	t1 := ev.PreviousTarget && t0
-	t2 := ev.PreviousBase && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPlanPredecessor(s State, ev PlanPredecessor, p Params) (State, bool) {
-	var t0 bool
-	if ev.First {
-		t0 = ev.Empty
-	} else {
-		t0 = ev.SamePrevious
-	}
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDispositionAuthor(s State, ev DispositionAuthor, p Params) (State, bool) {
-	t0 := ev.Submitted || ev.SameOwner
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPreviousPair(s State, ev PreviousPair, p Params) (State, bool) {
-	t0 := ev.Previous == ev.Reviewed
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPreviousRun(s State, ev PreviousRun, p Params) (State, bool) {
-	t0 := ev.Base && ev.Commit
-	t1 := ev.Reviewer && t0
-	t2 := ev.Role && t1
-	t3 := ev.Batch && t2
-	t4 := ev.Found && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepNewFinding(s State, ev NewFinding, p Params) (State, bool) {
-	t0 := !ev.PreviouslyReported
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLineageIdentity(s State, ev LineageIdentity, p Params) (State, bool) {
-	t0 := !ev.AlreadyUsed
-	t1 := ev.SameRun && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepNewBatch(s State, ev NewBatch, p Params) (State, bool) {
-	t0 := !ev.Duplicate
-	t1 := t0 && ev.Targets
-	t2 := ev.ValidID && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepClosedBinding(s State, ev ClosedBinding, p Params) (State, bool) {
-	t0 := ev.SamePlan && ev.SameBase
-	t1 := ev.SameBatch && t0
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPlanRecord(s State, ev PlanRecord, p Params) (State, bool) {
-	t0 := ev.Identity && ev.Batches
-	t1 := ev.Schema && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepActiveBatch(s State, ev ActiveBatch, p Params) (State, bool) {
-	t0 := !ev.Voided
-	t1 := ev.Members && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCopyMember(s State, ev CopyMember, p Params) (State, bool) {
-	t0 := !ev.Excluded
-	t1 := !ev.Archived
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetargetChange(s State, ev RetargetChange, p Params) (State, bool) {
-	t0 := !ev.SameBase
-	t1 := !ev.SameTarget
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBatchCopy(s State, ev BatchCopy, p Params) (State, bool) {
-	t0 := ev.Predecessor && ev.Language
-	t1 := ev.Requirements && t0
-	t2 := ev.Members && t1
-	t3 := ev.Base && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTrackedCycle(s State, ev TrackedCycle, p Params) (State, bool) {
-	t0 := ev.Found && ev.Matches
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCoveredAtCreation(s State, ev CoveredAtCreation, p Params) (State, bool) {
-	t0 := !ev.Sealed
-	t1 := t0 || ev.Covered
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

@@ -86,106 +86,47 @@ func (BindEvidence) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case InsertKey:
-		return stepInsertKey(s, ev, p)
+		if !(ev.Unused && true) {
+			return s, false
+		}
+		return s, true
 	case Attribute:
-		return stepAttribute(s, ev, p)
+		if !(ev.Present && ev.SameAuthor && ev.NamedAuthor && ev.SameFinding && ev.SameCategory && true) {
+			return s, false
+		}
+		return s, true
 	case Justify:
-		return stepJustify(s, ev, p)
+		if !(ev.ReportedCategory && ev.ReportHash && ev.FixCommit && ev.Basis && ev.Facts && true) {
+			return s, false
+		}
+		return s, true
 	case Scope:
-		return stepScope(s, ev, p)
+		if !(ev.DigestLength && ev.Hex && ev.Nonempty && ev.Sorted && ev.Unique && true) {
+			return s, false
+		}
+		return s, true
 	case Path:
-		return stepPath(s, ev, p)
+		if !(ev.Named && ev.Relative && ev.Clean && ev.SafeBytes && true) {
+			return s, false
+		}
+		return s, true
 	case Finish:
-		return stepFinish(s, ev, p)
+		if !(ev.Exhausted && true) {
+			return s, false
+		}
+		return s, true
 	case BindEvidence:
-		return stepBindEvidence(s, ev, p)
+		if !(ev.SameCount && ev.SameClaims && true) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepInsertKey(s State, ev InsertKey, p Params) (State, bool) {
-	t0 := ev.Unused && true
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAttribute(s State, ev Attribute, p Params) (State, bool) {
-	t0 := ev.SameCategory && true
-	t1 := ev.SameFinding && t0
-	t2 := ev.NamedAuthor && t1
-	t3 := ev.SameAuthor && t2
-	t4 := ev.Present && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepJustify(s State, ev Justify, p Params) (State, bool) {
-	t0 := ev.Facts && true
-	t1 := ev.Basis && t0
-	t2 := ev.FixCommit && t1
-	t3 := ev.ReportHash && t2
-	t4 := ev.ReportedCategory && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepScope(s State, ev Scope, p Params) (State, bool) {
-	t0 := ev.Unique && true
-	t1 := ev.Sorted && t0
-	t2 := ev.Nonempty && t1
-	t3 := ev.Hex && t2
-	t4 := ev.DigestLength && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPath(s State, ev Path, p Params) (State, bool) {
-	t0 := ev.SafeBytes && true
-	t1 := ev.Clean && t0
-	t2 := ev.Relative && t1
-	t3 := ev.Named && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFinish(s State, ev Finish, p Params) (State, bool) {
-	t0 := ev.Exhausted && true
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBindEvidence(s State, ev BindEvidence, p Params) (State, bool) {
-	t0 := ev.SameClaims && true
-	t1 := ev.SameCount && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

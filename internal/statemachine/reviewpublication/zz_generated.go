@@ -104,154 +104,74 @@ func (Commit) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Status = StatusNone
-	s.Approved = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if !(s.Status == StatusNone && ev.Valid && ev.RosterOk && ev.MembersValid && ev.MembersRevMatch && ev.MembersStanding) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusPrepared
+		next.Approved = false
+		return next, true
 	case PrepareRetry:
-		return stepPrepareRetry(s, ev, p)
+		if !((s.Status == StatusPrepared || s.Status == StatusPublished) && ev.SameMaterial) {
+			return s, false
+		}
+		return s, true
 	case Confirm:
-		return stepConfirm(s, ev, p)
+		if !(s.Status == StatusPrepared && ev.DigestMatch && ev.MemberMatch && ev.RevMatch && ev.HolderOk && ev.GenMatch && ev.RosterRevMatch && ev.RosterStanding && (!s.Approved || ev.SameApproval)) {
+			return s, false
+		}
+		next := s
+		next.Approved = true
+		return next, true
 	case BindPrepared:
-		return stepBindPrepared(s, ev, p)
+		if !(s.Status == StatusPrepared && ev.OpMatch && ev.DigestMatch && ev.MembersMatch) {
+			return s, false
+		}
+		return s, true
 	case ReplayPublished:
-		return stepReplayPublished(s, ev, p)
+		if !(s.Status == StatusPublished && ev.OpMatch && ev.DigestMatch) {
+			return s, false
+		}
+		return s, true
 	case ValidateMember:
-		return stepValidateMember(s, ev, p)
+		if !(s.Status == StatusPrepared && s.Approved && ev.RevMatch && ev.Standing && ev.ApprovalMatch) {
+			return s, false
+		}
+		return s, true
 	case Commit:
-		return stepCommit(s, ev, p)
+		if !(s.Status == StatusPrepared && s.Approved && ev.AllValidated && ev.ScopeOk && ev.HasResult) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusPublished
+		return next, true
 	}
 	return s, false
 }
 
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	t0 := s.Status == StatusNone
-	t1 := ev.MembersRevMatch && ev.MembersStanding
-	t2 := ev.MembersValid && t1
-	t3 := ev.RosterOk && t2
-	t4 := ev.Valid && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Status = StatusPrepared
-	next.Approved = false
-	return next, true
-}
-
-func stepPrepareRetry(s State, ev PrepareRetry, p Params) (State, bool) {
-	t0 := s.Status == StatusPrepared
-	t1 := s.Status == StatusPublished
-	t2 := t0 || t1
-	t3 := t2 && ev.SameMaterial
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepConfirm(s State, ev Confirm, p Params) (State, bool) {
-	t0 := s.Status == StatusPrepared
-	t1 := ev.RosterRevMatch && ev.RosterStanding
-	t2 := ev.GenMatch && t1
-	t3 := ev.HolderOk && t2
-	t4 := ev.RevMatch && t3
-	t5 := ev.MemberMatch && t4
-	t6 := ev.DigestMatch && t5
-	t7 := !s.Approved
-	t8 := t7 || ev.SameApproval
-	t9 := t6 && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	next.Approved = true
-	return next, true
-}
-
-func stepBindPrepared(s State, ev BindPrepared, p Params) (State, bool) {
-	t0 := s.Status == StatusPrepared
-	t1 := ev.DigestMatch && ev.MembersMatch
-	t2 := ev.OpMatch && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReplayPublished(s State, ev ReplayPublished, p Params) (State, bool) {
-	t0 := s.Status == StatusPublished
-	t1 := ev.OpMatch && ev.DigestMatch
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepValidateMember(s State, ev ValidateMember, p Params) (State, bool) {
-	t0 := s.Status == StatusPrepared
-	t1 := ev.Standing && ev.ApprovalMatch
-	t2 := ev.RevMatch && t1
-	t3 := s.Approved && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCommit(s State, ev Commit, p Params) (State, bool) {
-	t0 := s.Status == StatusPrepared
-	t1 := ev.ScopeOk && ev.HasResult
-	t2 := ev.AllValidated && t1
-	t3 := s.Approved && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Status = StatusPublished
-	return next, true
-}
-
 // Exists evaluates the exists query.
 func Exists(s State, p Params) bool {
-	t0 := s.Status == StatusPrepared
-	t1 := s.Status == StatusPublished
-	t2 := t0 || t1
-	return t2
+	return s.Status == StatusPrepared || s.Status == StatusPublished
 }
 
 // Prepared evaluates the prepared query.
 func Prepared(s State, p Params) bool {
-	t0 := s.Status == StatusPrepared
-	return t0
+	return s.Status == StatusPrepared
 }
 
 // Published evaluates the published query.
 func Published(s State, p Params) bool {
-	t0 := s.Status == StatusPublished
-	return t0
+	return s.Status == StatusPublished
 }
 
 // MemberApproved evaluates the memberApproved query.
 func MemberApproved(s State, p Params) bool {
-	t0 := s.Status == StatusPrepared
-	t1 := t0 && s.Approved
-	return t1
+	return s.Status == StatusPrepared && s.Approved
 }

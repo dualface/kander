@@ -93,120 +93,61 @@ func (Register) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseEmpty
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Identity:
-		return stepIdentity(s, ev, p)
+		if !(s.Phase == PhaseEmpty && !ev.ReadOnly) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseIdentity
+		return next, true
 	case Inspect:
-		return stepInspect(s, ev, p)
+		if !(s.Phase == PhaseEmpty && ev.Compatible && ev.Repository && ev.Bound && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseInspected
+		return next, true
 	case Unchanged:
-		return stepUnchanged(s, ev, p)
+		if !(s.Phase == PhaseInspected && ev.SameTarget && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseBound
+		return next, true
 	case Prompt:
-		return stepPrompt(s, ev, p)
+		if !(s.Phase == PhaseInspected && (ev.Yes || ev.Interactive)) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePermitted
+		return next, true
 	case CompareSwap:
-		return stepCompareSwap(s, ev, p)
+		if !(s.Phase == PhasePermitted && ev.Confirmed && ev.TargetValid && ev.NotCancelled && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseWriting
+		return next, true
 	case Committed:
-		return stepCommitted(s, ev, p)
+		if !(s.Phase == PhaseWriting && ev.Accepted && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseBound
+		return next, true
 	case Register:
-		return stepRegister(s, ev, p)
+		if !((s.Phase == PhaseBound || s.Phase == PhaseEmpty) && (s.Phase == PhaseBound || !ev.Requested)) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseRegistered
+		return next, true
 	}
 	return s, false
-}
-
-func stepIdentity(s State, ev Identity, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := !ev.ReadOnly
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseIdentity
-	return next, true
-}
-
-func stepInspect(s State, ev Inspect, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.Bound && true
-	t2 := ev.Repository && t1
-	t3 := ev.Compatible && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseInspected
-	return next, true
-}
-
-func stepUnchanged(s State, ev Unchanged, p Params) (State, bool) {
-	t0 := s.Phase == PhaseInspected
-	t1 := ev.SameTarget && true
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseBound
-	return next, true
-}
-
-func stepPrompt(s State, ev Prompt, p Params) (State, bool) {
-	t0 := s.Phase == PhaseInspected
-	t1 := ev.Yes || ev.Interactive
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePermitted
-	return next, true
-}
-
-func stepCompareSwap(s State, ev CompareSwap, p Params) (State, bool) {
-	t0 := s.Phase == PhasePermitted
-	t1 := ev.NotCancelled && true
-	t2 := ev.TargetValid && t1
-	t3 := ev.Confirmed && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseWriting
-	return next, true
-}
-
-func stepCommitted(s State, ev Committed, p Params) (State, bool) {
-	t0 := s.Phase == PhaseWriting
-	t1 := ev.Accepted && true
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseBound
-	return next, true
-}
-
-func stepRegister(s State, ev Register, p Params) (State, bool) {
-	t0 := s.Phase == PhaseBound
-	t1 := s.Phase == PhaseEmpty
-	t2 := t0 || t1
-	t3 := s.Phase == PhaseBound
-	t4 := !ev.Requested
-	t5 := t3 || t4
-	t6 := t2 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseRegistered
-	return next, true
 }

@@ -177,18 +177,6 @@ func (SelectRecord) isEvent() {}
 // Initial returns the initial state.
 func Initial(p Params) State {
 	var s State
-	s.Layout = LayoutDecisionAllow
-	s.Mode = ImportModeDirectCopy
-	s.CardIdentical = false
-	s.CardBlocked = false
-	s.RecordSame = false
-	s.RecordDifferent = false
-	s.ConflictRecorded = false
-	s.PropagateOwners = false
-	s.Changed = false
-	s.CardIsConflict = false
-	s.CardAction = CardActionExisting
-	s.KeepDefaulted = false
 	s.RecordAction = RecordActionSkip
 	return s
 }
@@ -197,232 +185,88 @@ func Initial(p Params) State {
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case CheckRecordLayout:
-		return stepCheckRecordLayout(s, ev, p)
+		next := s
+		if ev.IsAtomicRemnant {
+			next.Layout = LayoutDecisionAllow
+		} else if ev.UnderKander && !ev.KnownRecord {
+			next.Layout = LayoutDecisionRejectUnknownRecord
+		} else {
+			next.Layout = LayoutDecisionAllow
+		}
+		return next, true
 	case ChooseImportMode:
-		return stepChooseImportMode(s, ev, p)
+		next := s
+		if !ev.TargetHasEntries && !ev.TargetHasProblems && !ev.TargetHasPersistentRecord {
+			next.Mode = ImportModeDirectCopy
+		} else {
+			next.Mode = ImportModeMerge
+		}
+		return next, true
 	case ClassifyCard:
-		return stepClassifyCard(s, ev, p)
+		next := s
+		next.CardIdentical = ev.InTarget && ev.FilesSame
+		if ev.InTarget {
+			next.CardBlocked = !ev.FilesSame
+		} else {
+			next.CardBlocked = ev.TargetClaim || ev.TargetBlocked
+		}
+		next.Changed = false
+		return next, true
 	case ClassifyRecord:
-		return stepClassifyRecord(s, ev, p)
+		next := s
+		next.RecordSame = ev.InTarget && ev.FilesSame
+		next.RecordDifferent = ev.InTarget && !ev.FilesSame
+		next.ConflictRecorded = ev.InTarget && !ev.FilesSame
+		next.PropagateOwners = ev.InTarget && !ev.FilesSame
+		return next, true
 	case PropagateDirectConflict:
-		return stepPropagateDirectConflict(s, ev, p)
+		next := s
+		next.CardIdentical = ev.OwnerIdentical
+		if ev.OwnerInSource {
+			next.CardBlocked = true
+		} else {
+			next.CardBlocked = ev.OwnerBlocked
+		}
+		next.Changed = false
+		return next, true
 	case PropagateShared:
-		return stepPropagateShared(s, ev, p)
+		next := s
+		next.CardIdentical = ev.TargetIdentical
+		next.CardBlocked = ev.TargetBlocked || !ev.RecordSame && !ev.IsOperation && ev.AnyOwnerBlocked && ev.TargetInSource && !ev.TargetIdentical && !ev.TargetBlocked
+		next.Changed = !ev.RecordSame && !ev.IsOperation && ev.AnyOwnerBlocked && ev.TargetInSource && !ev.TargetIdentical && !ev.TargetBlocked
+		return next, true
 	case CardConflict:
-		return stepCardConflict(s, ev, p)
+		next := s
+		next.CardIsConflict = ev.Blocked && !ev.Identical
+		return next, true
 	case AdmitMerge:
-		return stepAdmitMerge(s, ev, p)
+		if !(!ev.HasConflicts || ev.SkipConflicts) {
+			return s, false
+		}
+		return s, true
 	case SelectCard:
-		return stepSelectCard(s, ev, p)
+		next := s
+		if ev.Identical {
+			next.CardAction = CardActionExisting
+		} else if ev.Blocked {
+			next.CardAction = CardActionSkipped
+		} else {
+			next.CardAction = CardActionAdd
+		}
+		next.KeepDefaulted = !ev.Identical && !ev.Blocked
+		return next, true
 	case SelectRecord:
-		return stepSelectRecord(s, ev, p)
+		next := s
+		if ev.Same || ev.Different {
+			next.RecordAction = RecordActionSkip
+		} else if !ev.IsOperation && ev.AnyOwnerBlocked {
+			next.RecordAction = RecordActionSkip
+		} else if !ev.HasOwners || ev.AnyOwnerAddedOrAbsentBoth {
+			next.RecordAction = RecordActionCopy
+		} else {
+			next.RecordAction = RecordActionSkip
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepCheckRecordLayout(s State, ev CheckRecordLayout, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 LayoutDecision
-	if ev.IsAtomicRemnant {
-		t0 = LayoutDecisionAllow
-	} else {
-		t1 := !ev.KnownRecord
-		t2 := ev.UnderKander && t1
-		var t3 LayoutDecision
-		if t2 {
-			t3 = LayoutDecisionRejectUnknownRecord
-		} else {
-			t3 = LayoutDecisionAllow
-		}
-		t0 = t3
-	}
-	next := s
-	next.Layout = t0
-	return next, true
-}
-
-func stepChooseImportMode(s State, ev ChooseImportMode, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.TargetHasEntries
-	t1 := !ev.TargetHasProblems
-	t2 := !ev.TargetHasPersistentRecord
-	t3 := t1 && t2
-	t4 := t0 && t3
-	var t5 ImportMode
-	if t4 {
-		t5 = ImportModeDirectCopy
-	} else {
-		t5 = ImportModeMerge
-	}
-	next := s
-	next.Mode = t5
-	return next, true
-}
-
-func stepClassifyCard(s State, ev ClassifyCard, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.InTarget && ev.FilesSame
-	var t1 bool
-	if ev.InTarget {
-		t2 := !ev.FilesSame
-		t1 = t2
-	} else {
-		t3 := ev.TargetClaim || ev.TargetBlocked
-		t1 = t3
-	}
-	next := s
-	next.CardIdentical = t0
-	next.CardBlocked = t1
-	next.Changed = false
-	return next, true
-}
-
-func stepClassifyRecord(s State, ev ClassifyRecord, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.InTarget && ev.FilesSame
-	t1 := !ev.FilesSame
-	t2 := ev.InTarget && t1
-	t3 := !ev.FilesSame
-	t4 := ev.InTarget && t3
-	t5 := !ev.FilesSame
-	t6 := ev.InTarget && t5
-	next := s
-	next.RecordSame = t0
-	next.RecordDifferent = t2
-	next.ConflictRecorded = t4
-	next.PropagateOwners = t6
-	return next, true
-}
-
-func stepPropagateDirectConflict(s State, ev PropagateDirectConflict, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 bool
-	if ev.OwnerInSource {
-		t0 = true
-	} else {
-		t0 = ev.OwnerBlocked
-	}
-	next := s
-	next.CardIdentical = ev.OwnerIdentical
-	next.CardBlocked = t0
-	next.Changed = false
-	return next, true
-}
-
-func stepPropagateShared(s State, ev PropagateShared, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.RecordSame
-	t1 := !ev.IsOperation
-	t2 := !ev.TargetIdentical
-	t3 := !ev.TargetBlocked
-	t4 := t2 && t3
-	t5 := ev.TargetInSource && t4
-	t6 := ev.AnyOwnerBlocked && t5
-	t7 := t1 && t6
-	t8 := t0 && t7
-	t9 := ev.TargetBlocked || t8
-	t10 := !ev.RecordSame
-	t11 := !ev.IsOperation
-	t12 := !ev.TargetIdentical
-	t13 := !ev.TargetBlocked
-	t14 := t12 && t13
-	t15 := ev.TargetInSource && t14
-	t16 := ev.AnyOwnerBlocked && t15
-	t17 := t11 && t16
-	t18 := t10 && t17
-	next := s
-	next.CardIdentical = ev.TargetIdentical
-	next.CardBlocked = t9
-	next.Changed = t18
-	return next, true
-}
-
-func stepCardConflict(s State, ev CardConflict, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Identical
-	t1 := ev.Blocked && t0
-	next := s
-	next.CardIsConflict = t1
-	return next, true
-}
-
-func stepAdmitMerge(s State, ev AdmitMerge, p Params) (State, bool) {
-	t0 := !ev.HasConflicts
-	t1 := t0 || ev.SkipConflicts
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSelectCard(s State, ev SelectCard, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 CardAction
-	if ev.Identical {
-		t0 = CardActionExisting
-	} else {
-		var t1 CardAction
-		if ev.Blocked {
-			t1 = CardActionSkipped
-		} else {
-			t1 = CardActionAdd
-		}
-		t0 = t1
-	}
-	t2 := !ev.Identical
-	t3 := !ev.Blocked
-	t4 := t2 && t3
-	next := s
-	next.CardAction = t0
-	next.KeepDefaulted = t4
-	return next, true
-}
-
-func stepSelectRecord(s State, ev SelectRecord, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.Same || ev.Different
-	var t1 RecordAction
-	if t0 {
-		t1 = RecordActionSkip
-	} else {
-		t2 := !ev.IsOperation
-		t3 := t2 && ev.AnyOwnerBlocked
-		var t4 RecordAction
-		if t3 {
-			t4 = RecordActionSkip
-		} else {
-			t5 := !ev.HasOwners
-			t6 := t5 || ev.AnyOwnerAddedOrAbsentBoth
-			var t7 RecordAction
-			if t6 {
-				t7 = RecordActionCopy
-			} else {
-				t7 = RecordActionSkip
-			}
-			t4 = t7
-		}
-		t1 = t4
-	}
-	next := s
-	next.RecordAction = t1
-	return next, true
 }

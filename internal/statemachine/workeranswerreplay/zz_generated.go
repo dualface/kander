@@ -110,245 +110,132 @@ func (Rebuild) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Attempt = AttemptSlotNone
-	s.OpenKind = AnsKindTyped
-	s.Rebuilt = false
-	s.FbUsed = false
-	s.ClosedRej = false
-	s.TableRebuilt = false
-	s.Srv = SrvViewActiveNote
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Submit:
-		return stepSubmit(s, ev, p)
+		if ev.Kind >= AnsKindCount {
+			return s, false
+		}
+		if !(s.Attempt == AttemptSlotNone && (ev.Kind != AnsKindRejection || !s.ClosedRej)) {
+			return s, false
+		}
+		next := s
+		next.Attempt = AttemptSlotOpen
+		next.OpenKind = ev.Kind
+		next.Rebuilt = false
+		next.FbUsed = false
+		return next, true
 	case SendOk:
-		return stepSendOk(s, ev, p)
+		if !(s.Attempt == AttemptSlotOpen && (s.Rebuilt || s.Srv == SrvViewActiveNote)) {
+			return s, false
+		}
+		next := s
+		next.Attempt = AttemptSlotNone
+		next.Rebuilt = false
+		next.FbUsed = false
+		next.ClosedRej = s.ClosedRej || s.OpenKind == AnsKindRejection
+		if s.Rebuilt {
+			next.Srv = s.Srv
+		} else if s.OpenKind == AnsKindResult {
+			next.Srv = SrvViewAcked
+		} else if s.OpenKind == AnsKindRejection {
+			next.Srv = SrvViewRejected
+		} else {
+			next.Srv = s.Srv
+		}
+		return next, true
 	case SendRevConflict:
-		return stepSendRevConflict(s, ev, p)
+		if !(s.Attempt == AttemptSlotOpen && s.OpenKind == AnsKindResult && !s.Rebuilt && !s.FbUsed) {
+			return s, false
+		}
+		next := s
+		next.Attempt = AttemptSlotFallbackWait
+		return next, true
 	case FallbackResolve:
-		return stepFallbackResolve(s, ev, p)
+		if !(s.Attempt == AttemptSlotFallbackWait) {
+			return s, false
+		}
+		next := s
+		if s.Srv == SrvViewActiveNote {
+			next.Attempt = AttemptSlotOpen
+		} else {
+			next.Attempt = AttemptSlotNone
+		}
+		if s.Srv == SrvViewActiveNote {
+			next.FbUsed = true
+		} else {
+			next.FbUsed = false
+		}
+		return next, true
 	case SettleDrop:
-		return stepSettleDrop(s, ev, p)
+		if !(s.Attempt == AttemptSlotOpen) {
+			return s, false
+		}
+		next := s
+		next.Attempt = AttemptSlotNone
+		next.Rebuilt = false
+		next.FbUsed = false
+		next.ClosedRej = s.ClosedRej || s.OpenKind == AnsKindRejection
+		return next, true
 	case HolderDone:
-		return stepHolderDone(s, ev, p)
+		if !(s.Srv != SrvViewHolderFinal) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvViewHolderFinal
+		return next, true
 	case WorkerRestart:
-		return stepWorkerRestart(s, ev, p)
+		next := s
+		next.Attempt = AttemptSlotNone
+		next.Rebuilt = false
+		next.FbUsed = false
+		next.ClosedRej = false
+		next.TableRebuilt = false
+		return next, true
 	case Rebuild:
-		return stepRebuild(s, ev, p)
+		if !(!s.TableRebuilt && s.Attempt == AttemptSlotNone) {
+			return s, false
+		}
+		next := s
+		next.TableRebuilt = true
+		if s.Srv == SrvViewHolderFinal {
+			next.Attempt = AttemptSlotNone
+		} else {
+			next.Attempt = AttemptSlotOpen
+		}
+		if s.Srv == SrvViewAcked {
+			next.OpenKind = AnsKindResult
+		} else if s.Srv == SrvViewRejected {
+			next.OpenKind = AnsKindRejection
+		} else {
+			next.OpenKind = AnsKindTyped
+		}
+		if s.Srv == SrvViewHolderFinal {
+			next.Rebuilt = false
+		} else {
+			next.Rebuilt = true
+		}
+		next.FbUsed = false
+		return next, true
 	}
 	return s, false
 }
 
-func stepSubmit(s State, ev Submit, p Params) (State, bool) {
-	if ev.Kind >= AnsKindCount {
-		return s, false
-	}
-	t0 := s.Attempt == AttemptSlotNone
-	t1 := ev.Kind != AnsKindRejection
-	t2 := !s.ClosedRej
-	t3 := t1 || t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Attempt = AttemptSlotOpen
-	next.OpenKind = ev.Kind
-	next.Rebuilt = false
-	next.FbUsed = false
-	return next, true
-}
-
-func stepSendOk(s State, ev SendOk, p Params) (State, bool) {
-	t0 := s.Attempt == AttemptSlotOpen
-	t1 := s.Srv == SrvViewActiveNote
-	t2 := s.Rebuilt || t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	t4 := s.OpenKind == AnsKindRejection
-	t5 := s.ClosedRej || t4
-	var t6 SrvView
-	if s.Rebuilt {
-		t6 = s.Srv
-	} else {
-		t7 := s.OpenKind == AnsKindResult
-		var t8 SrvView
-		if t7 {
-			t8 = SrvViewAcked
-		} else {
-			t9 := s.OpenKind == AnsKindRejection
-			var t10 SrvView
-			if t9 {
-				t10 = SrvViewRejected
-			} else {
-				t10 = s.Srv
-			}
-			t8 = t10
-		}
-		t6 = t8
-	}
-	next := s
-	next.Attempt = AttemptSlotNone
-	next.Rebuilt = false
-	next.FbUsed = false
-	next.ClosedRej = t5
-	next.Srv = t6
-	return next, true
-}
-
-func stepSendRevConflict(s State, ev SendRevConflict, p Params) (State, bool) {
-	t0 := s.Attempt == AttemptSlotOpen
-	t1 := s.OpenKind == AnsKindResult
-	t2 := !s.Rebuilt
-	t3 := !s.FbUsed
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Attempt = AttemptSlotFallbackWait
-	return next, true
-}
-
-func stepFallbackResolve(s State, ev FallbackResolve, p Params) (State, bool) {
-	t0 := s.Attempt == AttemptSlotFallbackWait
-	if !t0 {
-		return s, false
-	}
-	t1 := s.Srv == SrvViewActiveNote
-	var t2 AttemptSlot
-	if t1 {
-		t2 = AttemptSlotOpen
-	} else {
-		t2 = AttemptSlotNone
-	}
-	t3 := s.Srv == SrvViewActiveNote
-	var t4 bool
-	if t3 {
-		t4 = true
-	} else {
-		t4 = false
-	}
-	next := s
-	next.Attempt = t2
-	next.FbUsed = t4
-	return next, true
-}
-
-func stepSettleDrop(s State, ev SettleDrop, p Params) (State, bool) {
-	t0 := s.Attempt == AttemptSlotOpen
-	if !t0 {
-		return s, false
-	}
-	t1 := s.OpenKind == AnsKindRejection
-	t2 := s.ClosedRej || t1
-	next := s
-	next.Attempt = AttemptSlotNone
-	next.Rebuilt = false
-	next.FbUsed = false
-	next.ClosedRej = t2
-	return next, true
-}
-
-func stepHolderDone(s State, ev HolderDone, p Params) (State, bool) {
-	t0 := s.Srv != SrvViewHolderFinal
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvViewHolderFinal
-	return next, true
-}
-
-func stepWorkerRestart(s State, ev WorkerRestart, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Attempt = AttemptSlotNone
-	next.Rebuilt = false
-	next.FbUsed = false
-	next.ClosedRej = false
-	next.TableRebuilt = false
-	return next, true
-}
-
-func stepRebuild(s State, ev Rebuild, p Params) (State, bool) {
-	t0 := !s.TableRebuilt
-	t1 := s.Attempt == AttemptSlotNone
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	t3 := s.Srv == SrvViewHolderFinal
-	var t4 AttemptSlot
-	if t3 {
-		t4 = AttemptSlotNone
-	} else {
-		t4 = AttemptSlotOpen
-	}
-	t5 := s.Srv == SrvViewAcked
-	var t6 AnsKind
-	if t5 {
-		t6 = AnsKindResult
-	} else {
-		t7 := s.Srv == SrvViewRejected
-		var t8 AnsKind
-		if t7 {
-			t8 = AnsKindRejection
-		} else {
-			t8 = AnsKindTyped
-		}
-		t6 = t8
-	}
-	t9 := s.Srv == SrvViewHolderFinal
-	var t10 bool
-	if t9 {
-		t10 = false
-	} else {
-		t10 = true
-	}
-	next := s
-	next.TableRebuilt = true
-	next.Attempt = t4
-	next.OpenKind = t6
-	next.Rebuilt = t10
-	next.FbUsed = false
-	return next, true
-}
-
 // HasOpen evaluates the hasOpen query.
 func HasOpen(s State, p Params) bool {
-	t0 := s.Attempt != AttemptSlotNone
-	return t0
+	return s.Attempt != AttemptSlotNone
 }
 
 // Rejecting evaluates the rejecting query.
 func Rejecting(s State, p Params) bool {
-	t0 := s.Attempt != AttemptSlotNone
-	t1 := s.OpenKind == AnsKindRejection
-	t2 := t0 && t1
-	t3 := s.ClosedRej || t2
-	return t3
+	return s.ClosedRej || s.Attempt != AttemptSlotNone && s.OpenKind == AnsKindRejection
 }
 
 // CanFallback evaluates the canFallback query.
 func CanFallback(s State, p Params) bool {
-	t0 := s.Attempt == AttemptSlotOpen
-	t1 := s.OpenKind == AnsKindResult
-	t2 := !s.Rebuilt
-	t3 := !s.FbUsed
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	return t6
+	return s.Attempt == AttemptSlotOpen && s.OpenKind == AnsKindResult && !s.Rebuilt && !s.FbUsed
 }

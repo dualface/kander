@@ -195,708 +195,447 @@ func (Restore) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Col = ColTodo
-	s.Kind = KindNone
-	s.Status = StatusNone
-	s.Record = 0
-	s.Seq = 0
-	s.Rev = 0
-	s.Cycle = 0
-	s.RecRev = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Claim:
-		return stepClaim(s, ev, p)
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.Col == ColTodo && ev.At == s.Rev && !ev.Decision && !(ev.Owner && ev.Released) && (s.Status == StatusNone || s.Status == StatusRolledBack || s.Status == StatusHandedOff) && ev.Chain) {
+			return s, false
+		}
+		next := s
+		next.Col = ColWorking
+		next.Kind = KindClaim
+		next.Status = StatusRunning
+		t0 := s.Record + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Record = t0
+		t1 := s.Seq + uint64(1)
+		if t1 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t1
+		t2 := s.Rev + uint64(1)
+		if t2 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t2
+		var t3 uint64
+		if ev.Owner {
+			t3 = uint64(1)
+		} else {
+			t3 = uint64(0)
+		}
+		t4 := s.Cycle + t3
+		if t4 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Cycle = t4
+		t5 := s.Rev + uint64(1)
+		if t5 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.RecRev = t5
+		return next, true
 	case Start:
-		return stepStart(s, ev, p)
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.Col == ColTodo && ev.At == s.Rev && (s.Status == StatusNone || s.Status == StatusRolledBack || s.Status == StatusHandedOff) && ev.Chain) {
+			return s, false
+		}
+		next := s
+		next.Col = ColWorking
+		next.Kind = KindStart
+		next.Status = StatusPending
+		t0 := s.Record + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Record = t0
+		t1 := s.Seq + uint64(1)
+		if t1 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t1
+		t2 := s.Rev + uint64(1)
+		if t2 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t2
+		t3 := s.Cycle + uint64(1)
+		if t3 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Cycle = t3
+		t4 := s.Rev + uint64(1)
+		if t4 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.RecRev = t4
+		return next, true
 	case Reclaim:
-		return stepReclaim(s, ev, p)
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.Col == ColReview && ev.At == s.Rev && ev.Decision && ev.Proof) {
+			return s, false
+		}
+		next := s
+		next.Col = ColWorking
+		next.Kind = KindReclaim
+		next.Status = StatusRunning
+		t0 := s.Record + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Record = t0
+		t1 := s.Seq + uint64(1)
+		if t1 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t1
+		t2 := s.Rev + uint64(1)
+		if t2 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t2
+		t3 := s.Cycle + uint64(1)
+		if t3 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Cycle = t3
+		t4 := s.Rev + uint64(1)
+		if t4 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.RecRev = t4
+		return next, true
 	case Recover:
-		return stepRecover(s, ev, p)
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !((s.Col == ColWorking || s.Col == ColReview) && ev.At == s.Rev && !(s.Status == StatusPending) && ev.Unbound && ev.Cas) {
+			return s, false
+		}
+		next := s
+		next.Col = ColWorking
+		next.Kind = KindRecover
+		next.Status = StatusRunning
+		t0 := s.Record + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Record = t0
+		t1 := s.Seq + uint64(1)
+		if t1 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t1
+		t2 := s.Rev + uint64(1)
+		if t2 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t2
+		t3 := s.Cycle + uint64(1)
+		if t3 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Cycle = t3
+		t4 := s.Rev + uint64(1)
+		if t4 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.RecRev = t4
+		return next, true
 	case Relocate:
-		return stepRelocate(s, ev, p)
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.To >= ColCount {
+			return s, false
+		}
+		if !(ev.At == s.Rev && (s.Col == ColWorking && ev.To == ColReview || s.Col == ColReview && ev.To == ColWorking || !(s.Col == ColClosed) && ev.To == ColClosed || s.Col == ColTodo && ev.To == ColTodo || s.Col == ColClosed && ev.To == ColClosed)) {
+			return s, false
+		}
+		next := s
+		next.Col = ev.To
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		return next, true
 	case Write:
-		return stepWrite(s, ev, p)
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.At == s.Rev) {
+			return s, false
+		}
+		next := s
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		return next, true
 	case Confirm:
-		return stepConfirm(s, ev, p)
+		if ev.Fence > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(ev.Fence == s.Record && s.Record >= uint64(1) && ev.Match && (s.Status == StatusRunning || s.Status == StatusPending && (!ev.Session || s.Col == ColWorking || s.Col == ColReview))) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusRunning
+		var t0 uint64
+		if s.Status == StatusPending {
+			t0 = s.Seq + uint64(1)
+		} else {
+			t0 = s.Seq
+		}
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t0
+		var t1 uint64
+		if s.Status == StatusPending && ev.Session {
+			t1 = s.Rev + uint64(1)
+		} else {
+			t1 = s.Rev
+		}
+		if t1 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t1
+		return next, true
 	case Unresolve:
-		return stepUnresolve(s, ev, p)
+		if ev.Fence > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.Fence == s.Record && s.Record >= uint64(1) && ev.Launcher && s.Status == StatusPending && s.RecRev <= ev.At) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusUnresolved
+		t0 := s.Seq + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t0
+		var t1 uint64
+		if ev.Window && (s.Col == ColWorking || s.Col == ColReview) {
+			t1 = s.Rev + uint64(1)
+		} else {
+			t1 = s.Rev
+		}
+		if t1 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t1
+		return next, true
 	case Adopt:
-		return stepAdopt(s, ev, p)
+		if ev.Fence > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(ev.Fence == s.Record && s.Record >= uint64(1) && ev.Decision && (s.Status == StatusPending || s.Status == StatusUnresolved) && (s.Col == ColWorking || s.Col == ColReview) && ev.Identity) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusRunning
+		t0 := s.Seq + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t0
+		return next, true
 	case Takeover:
-		return stepTakeover(s, ev, p)
+		if ev.Fence > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(ev.Fence == s.Record && s.Record >= uint64(1) && !(s.Status == StatusNone || s.Status == StatusRolledBack || s.Status == StatusHandedOff) && (!(s.Status == StatusPending || s.Status == StatusUnresolved) || ev.Decision) && (!ev.Changes || s.Col == ColWorking || s.Col == ColReview)) {
+			return s, false
+		}
+		next := s
+		next.Kind = KindTakeover
+		next.Status = StatusPending
+		t0 := s.Record + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Record = t0
+		t1 := s.Seq + uint64(1)
+		if t1 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t1
+		var t2 uint64
+		if ev.Changes {
+			t2 = s.Rev + uint64(1)
+		} else {
+			t2 = s.Rev
+		}
+		if t2 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t2
+		var t3 uint64
+		if ev.Changes {
+			t3 = s.Rev + uint64(1)
+		} else {
+			t3 = s.Rev
+		}
+		if t3 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.RecRev = t3
+		return next, true
 	case Rollback:
-		return stepRollback(s, ev, p)
+		if ev.Fence > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.RestoredKind >= KindCount {
+			return s, false
+		}
+		if ev.RestoredStatus >= StatusCount {
+			return s, false
+		}
+		if !(ev.Fence == s.Record && s.Record >= uint64(1) && ev.At == s.Rev && ev.Launcher && s.Status == StatusPending && s.RecRev <= ev.At && (s.Kind == KindStart && ev.ToTodo && s.Col == ColWorking || s.Kind == KindTakeover && !ev.ToTodo && (s.Col == ColWorking || s.Col == ColReview) && !(ev.RestoredKind == KindNone) && (ev.RestoredStatus == StatusPending || ev.RestoredStatus == StatusRunning || ev.RestoredStatus == StatusUnresolved) && (!(ev.RestoredStatus == StatusPending) || ev.RestoredKind == KindStart || ev.RestoredKind == KindTakeover))) {
+			return s, false
+		}
+		next := s
+		if ev.ToTodo {
+			next.Col = ColTodo
+		} else {
+			next.Col = s.Col
+		}
+		if ev.ToTodo {
+			next.Kind = s.Kind
+		} else {
+			next.Kind = ev.RestoredKind
+		}
+		if ev.ToTodo {
+			next.Status = StatusRolledBack
+		} else {
+			next.Status = ev.RestoredStatus
+		}
+		var t0 uint64
+		if ev.ToTodo {
+			t0 = s.Record
+		} else {
+			t0 = s.Record + uint64(1)
+		}
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Record = t0
+		t1 := s.Seq + uint64(1)
+		if t1 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t1
+		t2 := s.Rev + uint64(1)
+		if t2 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t2
+		var t3 uint64
+		if ev.ToTodo {
+			if s.Cycle < uint64(1) {
+				return s, false
+			}
+			t4 := s.Cycle - uint64(1)
+			t3 = t4
+		} else {
+			t3 = s.Cycle
+		}
+		if t3 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Cycle = t3
+		var t5 uint64
+		if ev.ToTodo {
+			t5 = s.RecRev
+		} else {
+			t5 = s.Rev + uint64(1)
+		}
+		if t5 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.RecRev = t5
+		return next, true
 	case Field:
-		return stepField(s, ev, p)
+		if ev.Fence > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(ev.Fence == s.Record && s.Record >= uint64(1) && (!ev.Text || s.Col == ColWorking || s.Col == ColReview)) {
+			return s, false
+		}
+		next := s
+		t0 := s.Seq + uint64(1)
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t0
+		var t1 uint64
+		if ev.Text {
+			t1 = s.Rev + uint64(1)
+		} else {
+			t1 = s.Rev
+		}
+		if t1 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t1
+		return next, true
 	case Restore:
-		return stepRestore(s, ev, p)
+		if ev.At > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.At == s.Rev && ev.Same) {
+			return s, false
+		}
+		next := s
+		var t0 uint64
+		if ev.Changed {
+			t0 = s.Seq + uint64(1)
+		} else {
+			t0 = s.Seq
+		}
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Seq = t0
+		t1 := s.Rev + uint64(1)
+		if t1 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t1
+		return next, true
 	}
 	return s, false
 }
 
-func stepClaim(s State, ev Claim, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Col == ColTodo
-	t1 := ev.At == s.Rev
-	t2 := !ev.Decision
-	t3 := ev.Owner && ev.Released
-	t4 := !t3
-	t5 := s.Status == StatusNone
-	t6 := s.Status == StatusRolledBack
-	t7 := s.Status == StatusHandedOff
-	t8 := t6 || t7
-	t9 := t5 || t8
-	t10 := t9 && ev.Chain
-	t11 := t4 && t10
-	t12 := t2 && t11
-	t13 := t1 && t12
-	t14 := t0 && t13
-	if !t14 {
-		return s, false
-	}
-	t15 := s.Record + uint64(1)
-	if t15 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t16 := s.Seq + uint64(1)
-	if t16 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t17 := s.Rev + uint64(1)
-	if t17 > uint64(p.MaxRev) {
-		return s, false
-	}
-	var t18 uint64
-	if ev.Owner {
-		t18 = uint64(1)
-	} else {
-		t18 = uint64(0)
-	}
-	t19 := s.Cycle + t18
-	if t19 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t20 := s.Rev + uint64(1)
-	if t20 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Col = ColWorking
-	next.Kind = KindClaim
-	next.Status = StatusRunning
-	next.Record = t15
-	next.Seq = t16
-	next.Rev = t17
-	next.Cycle = t19
-	next.RecRev = t20
-	return next, true
-}
-
-func stepStart(s State, ev Start, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Col == ColTodo
-	t1 := ev.At == s.Rev
-	t2 := s.Status == StatusNone
-	t3 := s.Status == StatusRolledBack
-	t4 := s.Status == StatusHandedOff
-	t5 := t3 || t4
-	t6 := t2 || t5
-	t7 := t6 && ev.Chain
-	t8 := t1 && t7
-	t9 := t0 && t8
-	if !t9 {
-		return s, false
-	}
-	t10 := s.Record + uint64(1)
-	if t10 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t11 := s.Seq + uint64(1)
-	if t11 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t12 := s.Rev + uint64(1)
-	if t12 > uint64(p.MaxRev) {
-		return s, false
-	}
-	t13 := s.Cycle + uint64(1)
-	if t13 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t14 := s.Rev + uint64(1)
-	if t14 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Col = ColWorking
-	next.Kind = KindStart
-	next.Status = StatusPending
-	next.Record = t10
-	next.Seq = t11
-	next.Rev = t12
-	next.Cycle = t13
-	next.RecRev = t14
-	return next, true
-}
-
-func stepReclaim(s State, ev Reclaim, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Col == ColReview
-	t1 := ev.At == s.Rev
-	t2 := ev.Decision && ev.Proof
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	t5 := s.Record + uint64(1)
-	if t5 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t6 := s.Seq + uint64(1)
-	if t6 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t7 := s.Rev + uint64(1)
-	if t7 > uint64(p.MaxRev) {
-		return s, false
-	}
-	t8 := s.Cycle + uint64(1)
-	if t8 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t9 := s.Rev + uint64(1)
-	if t9 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Col = ColWorking
-	next.Kind = KindReclaim
-	next.Status = StatusRunning
-	next.Record = t5
-	next.Seq = t6
-	next.Rev = t7
-	next.Cycle = t8
-	next.RecRev = t9
-	return next, true
-}
-
-func stepRecover(s State, ev Recover, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Col == ColWorking
-	t1 := s.Col == ColReview
-	t2 := t0 || t1
-	t3 := ev.At == s.Rev
-	t4 := s.Status == StatusPending
-	t5 := !t4
-	t6 := ev.Unbound && ev.Cas
-	t7 := t5 && t6
-	t8 := t3 && t7
-	t9 := t2 && t8
-	if !t9 {
-		return s, false
-	}
-	t10 := s.Record + uint64(1)
-	if t10 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t11 := s.Seq + uint64(1)
-	if t11 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t12 := s.Rev + uint64(1)
-	if t12 > uint64(p.MaxRev) {
-		return s, false
-	}
-	t13 := s.Cycle + uint64(1)
-	if t13 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t14 := s.Rev + uint64(1)
-	if t14 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Col = ColWorking
-	next.Kind = KindRecover
-	next.Status = StatusRunning
-	next.Record = t10
-	next.Seq = t11
-	next.Rev = t12
-	next.Cycle = t13
-	next.RecRev = t14
-	return next, true
-}
-
-func stepRelocate(s State, ev Relocate, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.To >= ColCount {
-		return s, false
-	}
-	t0 := ev.At == s.Rev
-	t1 := s.Col == ColWorking
-	t2 := ev.To == ColReview
-	t3 := t1 && t2
-	t4 := s.Col == ColReview
-	t5 := ev.To == ColWorking
-	t6 := t4 && t5
-	t7 := s.Col == ColClosed
-	t8 := !t7
-	t9 := ev.To == ColClosed
-	t10 := t8 && t9
-	t11 := s.Col == ColTodo
-	t12 := ev.To == ColTodo
-	t13 := t11 && t12
-	t14 := s.Col == ColClosed
-	t15 := ev.To == ColClosed
-	t16 := t14 && t15
-	t17 := t13 || t16
-	t18 := t10 || t17
-	t19 := t6 || t18
-	t20 := t3 || t19
-	t21 := t0 && t20
-	if !t21 {
-		return s, false
-	}
-	t22 := s.Rev + uint64(1)
-	if t22 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Col = ev.To
-	next.Rev = t22
-	return next, true
-}
-
-func stepWrite(s State, ev Write, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.At == s.Rev
-	if !t0 {
-		return s, false
-	}
-	t1 := s.Rev + uint64(1)
-	if t1 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Rev = t1
-	return next, true
-}
-
-func stepConfirm(s State, ev Confirm, p Params) (State, bool) {
-	if ev.Fence > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := ev.Fence == s.Record
-	t1 := s.Record >= uint64(1)
-	t2 := t0 && t1
-	t3 := s.Status == StatusRunning
-	t4 := s.Status == StatusPending
-	t5 := !ev.Session
-	t6 := s.Col == ColWorking
-	t7 := s.Col == ColReview
-	t8 := t6 || t7
-	t9 := t5 || t8
-	t10 := t4 && t9
-	t11 := t3 || t10
-	t12 := ev.Match && t11
-	t13 := t2 && t12
-	if !t13 {
-		return s, false
-	}
-	t14 := s.Status == StatusPending
-	var t15 uint64
-	if t14 {
-		t16 := s.Seq + uint64(1)
-		t15 = t16
-	} else {
-		t15 = s.Seq
-	}
-	if t15 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t17 := s.Status == StatusPending
-	t18 := t17 && ev.Session
-	var t19 uint64
-	if t18 {
-		t20 := s.Rev + uint64(1)
-		t19 = t20
-	} else {
-		t19 = s.Rev
-	}
-	if t19 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusRunning
-	next.Seq = t15
-	next.Rev = t19
-	return next, true
-}
-
-func stepUnresolve(s State, ev Unresolve, p Params) (State, bool) {
-	if ev.Fence > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.Fence == s.Record
-	t1 := s.Record >= uint64(1)
-	t2 := t0 && t1
-	t3 := s.Status == StatusPending
-	t4 := s.RecRev <= ev.At
-	t5 := t3 && t4
-	t6 := ev.Launcher && t5
-	t7 := t2 && t6
-	if !t7 {
-		return s, false
-	}
-	t8 := s.Seq + uint64(1)
-	if t8 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t9 := s.Col == ColWorking
-	t10 := s.Col == ColReview
-	t11 := t9 || t10
-	t12 := ev.Window && t11
-	var t13 uint64
-	if t12 {
-		t14 := s.Rev + uint64(1)
-		t13 = t14
-	} else {
-		t13 = s.Rev
-	}
-	if t13 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusUnresolved
-	next.Seq = t8
-	next.Rev = t13
-	return next, true
-}
-
-func stepAdopt(s State, ev Adopt, p Params) (State, bool) {
-	if ev.Fence > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := ev.Fence == s.Record
-	t1 := s.Record >= uint64(1)
-	t2 := t0 && t1
-	t3 := s.Status == StatusPending
-	t4 := s.Status == StatusUnresolved
-	t5 := t3 || t4
-	t6 := s.Col == ColWorking
-	t7 := s.Col == ColReview
-	t8 := t6 || t7
-	t9 := t8 && ev.Identity
-	t10 := t5 && t9
-	t11 := ev.Decision && t10
-	t12 := t2 && t11
-	if !t12 {
-		return s, false
-	}
-	t13 := s.Seq + uint64(1)
-	if t13 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusRunning
-	next.Seq = t13
-	return next, true
-}
-
-func stepTakeover(s State, ev Takeover, p Params) (State, bool) {
-	if ev.Fence > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := ev.Fence == s.Record
-	t1 := s.Record >= uint64(1)
-	t2 := t0 && t1
-	t3 := s.Status == StatusNone
-	t4 := s.Status == StatusRolledBack
-	t5 := s.Status == StatusHandedOff
-	t6 := t4 || t5
-	t7 := t3 || t6
-	t8 := !t7
-	t9 := s.Status == StatusPending
-	t10 := s.Status == StatusUnresolved
-	t11 := t9 || t10
-	t12 := !t11
-	t13 := t12 || ev.Decision
-	t14 := !ev.Changes
-	t15 := s.Col == ColWorking
-	t16 := s.Col == ColReview
-	t17 := t15 || t16
-	t18 := t14 || t17
-	t19 := t13 && t18
-	t20 := t8 && t19
-	t21 := t2 && t20
-	if !t21 {
-		return s, false
-	}
-	t22 := s.Record + uint64(1)
-	if t22 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t23 := s.Seq + uint64(1)
-	if t23 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	var t24 uint64
-	if ev.Changes {
-		t25 := s.Rev + uint64(1)
-		t24 = t25
-	} else {
-		t24 = s.Rev
-	}
-	if t24 > uint64(p.MaxRev) {
-		return s, false
-	}
-	var t26 uint64
-	if ev.Changes {
-		t27 := s.Rev + uint64(1)
-		t26 = t27
-	} else {
-		t26 = s.Rev
-	}
-	if t26 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Kind = KindTakeover
-	next.Status = StatusPending
-	next.Record = t22
-	next.Seq = t23
-	next.Rev = t24
-	next.RecRev = t26
-	return next, true
-}
-
-func stepRollback(s State, ev Rollback, p Params) (State, bool) {
-	if ev.Fence > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.RestoredKind >= KindCount {
-		return s, false
-	}
-	if ev.RestoredStatus >= StatusCount {
-		return s, false
-	}
-	t0 := ev.Fence == s.Record
-	t1 := s.Record >= uint64(1)
-	t2 := t0 && t1
-	t3 := ev.At == s.Rev
-	t4 := s.Status == StatusPending
-	t5 := s.RecRev <= ev.At
-	t6 := s.Kind == KindStart
-	t7 := s.Col == ColWorking
-	t8 := ev.ToTodo && t7
-	t9 := t6 && t8
-	t10 := s.Kind == KindTakeover
-	t11 := !ev.ToTodo
-	t12 := s.Col == ColWorking
-	t13 := s.Col == ColReview
-	t14 := t12 || t13
-	t15 := ev.RestoredKind == KindNone
-	t16 := !t15
-	t17 := ev.RestoredStatus == StatusPending
-	t18 := ev.RestoredStatus == StatusRunning
-	t19 := ev.RestoredStatus == StatusUnresolved
-	t20 := t18 || t19
-	t21 := t17 || t20
-	t22 := ev.RestoredStatus == StatusPending
-	t23 := !t22
-	t24 := ev.RestoredKind == KindStart
-	t25 := ev.RestoredKind == KindTakeover
-	t26 := t24 || t25
-	t27 := t23 || t26
-	t28 := t21 && t27
-	t29 := t16 && t28
-	t30 := t14 && t29
-	t31 := t11 && t30
-	t32 := t10 && t31
-	t33 := t9 || t32
-	t34 := t5 && t33
-	t35 := t4 && t34
-	t36 := ev.Launcher && t35
-	t37 := t3 && t36
-	t38 := t2 && t37
-	if !t38 {
-		return s, false
-	}
-	var t39 Col
-	if ev.ToTodo {
-		t39 = ColTodo
-	} else {
-		t39 = s.Col
-	}
-	var t40 Kind
-	if ev.ToTodo {
-		t40 = s.Kind
-	} else {
-		t40 = ev.RestoredKind
-	}
-	var t41 Status
-	if ev.ToTodo {
-		t41 = StatusRolledBack
-	} else {
-		t41 = ev.RestoredStatus
-	}
-	var t42 uint64
-	if ev.ToTodo {
-		t42 = s.Record
-	} else {
-		t43 := s.Record + uint64(1)
-		t42 = t43
-	}
-	if t42 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t44 := s.Seq + uint64(1)
-	if t44 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t45 := s.Rev + uint64(1)
-	if t45 > uint64(p.MaxRev) {
-		return s, false
-	}
-	var t46 uint64
-	if ev.ToTodo {
-		if s.Cycle < uint64(1) {
-			return s, false
-		}
-		t47 := s.Cycle - uint64(1)
-		t46 = t47
-	} else {
-		t46 = s.Cycle
-	}
-	if t46 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	var t48 uint64
-	if ev.ToTodo {
-		t48 = s.RecRev
-	} else {
-		t49 := s.Rev + uint64(1)
-		t48 = t49
-	}
-	if t48 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Col = t39
-	next.Kind = t40
-	next.Status = t41
-	next.Record = t42
-	next.Seq = t44
-	next.Rev = t45
-	next.Cycle = t46
-	next.RecRev = t48
-	return next, true
-}
-
-func stepField(s State, ev Field, p Params) (State, bool) {
-	if ev.Fence > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := ev.Fence == s.Record
-	t1 := s.Record >= uint64(1)
-	t2 := t0 && t1
-	t3 := !ev.Text
-	t4 := s.Col == ColWorking
-	t5 := s.Col == ColReview
-	t6 := t4 || t5
-	t7 := t3 || t6
-	t8 := t2 && t7
-	if !t8 {
-		return s, false
-	}
-	t9 := s.Seq + uint64(1)
-	if t9 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	var t10 uint64
-	if ev.Text {
-		t11 := s.Rev + uint64(1)
-		t10 = t11
-	} else {
-		t10 = s.Rev
-	}
-	if t10 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Seq = t9
-	next.Rev = t10
-	return next, true
-}
-
-func stepRestore(s State, ev Restore, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.At == s.Rev
-	t1 := t0 && ev.Same
-	if !t1 {
-		return s, false
-	}
-	var t2 uint64
-	if ev.Changed {
-		t3 := s.Seq + uint64(1)
-		t2 = t3
-	} else {
-		t2 = s.Seq
-	}
-	if t2 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t4 := s.Rev + uint64(1)
-	if t4 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Seq = t2
-	next.Rev = t4
-	return next, true
-}
-
 // Ended evaluates the ended query.
 func Ended(s State, p Params) bool {
-	t0 := s.Status == StatusNone
-	t1 := s.Status == StatusRolledBack
-	t2 := s.Status == StatusHandedOff
-	t3 := t1 || t2
-	t4 := t0 || t3
-	return t4
+	return s.Status == StatusNone || s.Status == StatusRolledBack || s.Status == StatusHandedOff
 }
 
 // StartUnfinished evaluates the startUnfinished query.
 func StartUnfinished(s State, p Params) bool {
-	t0 := s.Status == StatusPending
-	t1 := s.Status == StatusUnresolved
-	t2 := t0 || t1
-	return t2
+	return s.Status == StatusPending || s.Status == StatusUnresolved
 }

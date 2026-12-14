@@ -94,162 +94,94 @@ func (Remove) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.File = CredFileAbsent
-	s.ExecGen = 0
-	s.HeadGen = 0
-	s.LatestPointsHere = false
-	s.Lost = false
-	s.Delivered = false
-	s.StopAttempted = false
-	s.SessionStage = SessStageEmpty
-	s.Retained = false
-	s.ReplaceRetained = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case SaveNew:
-		return stepSaveNew(s, ev, p)
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(ev.Gen != uint64(0) && !(s.File == CredFileReleased) && (s.File == CredFileAbsent || s.ExecGen == ev.Gen) && (s.HeadGen < ev.Gen || s.HeadGen == ev.Gen && ev.SameExecAsHead)) {
+			return s, false
+		}
+		next := s
+		next.ReplaceRetained = false
+		next.File = CredFileActive
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.ExecGen = ev.Gen
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.HeadGen = ev.Gen
+		next.LatestPointsHere = true
+		return next, true
 	case SaveSuccessor:
-		return stepSaveSuccessor(s, ev, p)
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(ev.Gen != uint64(0) && s.HeadGen < ev.Gen) {
+			return s, false
+		}
+		next := s
+		next.ReplaceRetained = false
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.HeadGen = ev.Gen
+		next.LatestPointsHere = false
+		return next, true
 	case MergeWrite:
-		return stepMergeWrite(s, ev, p)
+		if ev.Sess >= SessStageCount {
+			return s, false
+		}
+		if !(s.File == CredFileActive && ev.IdMatch && ev.SessCompatible) {
+			return s, false
+		}
+		next := s
+		next.ReplaceRetained = false
+		next.Lost = s.Lost || ev.NewLost
+		next.Delivered = s.Delivered || ev.NewDelivered
+		next.StopAttempted = s.StopAttempted || ev.NewStop
+		if ev.Sess == SessStageWithRef {
+			next.SessionStage = SessStageWithRef
+		} else if ev.Sess == SessStageAgentOnly && s.SessionStage == SessStageEmpty {
+			next.SessionStage = SessStageAgentOnly
+		} else {
+			next.SessionStage = s.SessionStage
+		}
+		return next, true
 	case Remove:
-		return stepRemove(s, ev, p)
+		if !((!(s.File == CredFileActive) || ev.IdMatch) && ev.CheckOk) {
+			return s, false
+		}
+		next := s
+		next.File = CredFileReleased
+		next.Retained = true
+		next.ReplaceRetained = !ev.PreserveRetained
+		next.LatestPointsHere = false
+		return next, true
 	}
 	return s, false
 }
 
-func stepSaveNew(s State, ev SaveNew, p Params) (State, bool) {
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := ev.Gen != uint64(0)
-	t1 := s.File == CredFileReleased
-	t2 := !t1
-	t3 := s.File == CredFileAbsent
-	t4 := s.ExecGen == ev.Gen
-	t5 := t3 || t4
-	t6 := s.HeadGen < ev.Gen
-	t7 := s.HeadGen == ev.Gen
-	t8 := t7 && ev.SameExecAsHead
-	t9 := t6 || t8
-	t10 := t5 && t9
-	t11 := t2 && t10
-	t12 := t0 && t11
-	if !t12 {
-		return s, false
-	}
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	next := s
-	next.ReplaceRetained = false
-	next.File = CredFileActive
-	next.ExecGen = ev.Gen
-	next.HeadGen = ev.Gen
-	next.LatestPointsHere = true
-	return next, true
-}
-
-func stepSaveSuccessor(s State, ev SaveSuccessor, p Params) (State, bool) {
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := ev.Gen != uint64(0)
-	t1 := s.HeadGen < ev.Gen
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	next := s
-	next.ReplaceRetained = false
-	next.HeadGen = ev.Gen
-	next.LatestPointsHere = false
-	return next, true
-}
-
-func stepMergeWrite(s State, ev MergeWrite, p Params) (State, bool) {
-	if ev.Sess >= SessStageCount {
-		return s, false
-	}
-	t0 := s.File == CredFileActive
-	t1 := ev.IdMatch && ev.SessCompatible
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	t3 := s.Lost || ev.NewLost
-	t4 := s.Delivered || ev.NewDelivered
-	t5 := s.StopAttempted || ev.NewStop
-	t6 := ev.Sess == SessStageWithRef
-	var t7 SessStage
-	if t6 {
-		t7 = SessStageWithRef
-	} else {
-		t8 := ev.Sess == SessStageAgentOnly
-		t9 := s.SessionStage == SessStageEmpty
-		t10 := t8 && t9
-		var t11 SessStage
-		if t10 {
-			t11 = SessStageAgentOnly
-		} else {
-			t11 = s.SessionStage
-		}
-		t7 = t11
-	}
-	next := s
-	next.ReplaceRetained = false
-	next.Lost = t3
-	next.Delivered = t4
-	next.StopAttempted = t5
-	next.SessionStage = t7
-	return next, true
-}
-
-func stepRemove(s State, ev Remove, p Params) (State, bool) {
-	t0 := s.File == CredFileActive
-	t1 := !t0
-	t2 := t1 || ev.IdMatch
-	t3 := t2 && ev.CheckOk
-	if !t3 {
-		return s, false
-	}
-	t4 := !ev.PreserveRetained
-	next := s
-	next.File = CredFileReleased
-	next.Retained = true
-	next.ReplaceRetained = t4
-	next.LatestPointsHere = false
-	return next, true
-}
-
 // IsActive evaluates the isActive query.
 func IsActive(s State, p Params) bool {
-	t0 := s.File == CredFileActive
-	return t0
+	return s.File == CredFileActive
 }
 
 // IsReleased evaluates the isReleased query.
 func IsReleased(s State, p Params) bool {
-	t0 := s.File == CredFileReleased
-	return t0
+	return s.File == CredFileReleased
 }
 
 // IsLatest evaluates the isLatest query.
 func IsLatest(s State, p Params) bool {
-	t0 := s.File == CredFileActive
-	t1 := t0 && s.LatestPointsHere
-	return t1
+	return s.File == CredFileActive && s.LatestPointsHere
 }
 
 // HasRetained evaluates the hasRetained query.

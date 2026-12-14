@@ -3,8 +3,10 @@ import KanderFormal.Typing
 /-
 The Go emitter for the decision kernel (`zz_generated.go`).
 
-Every compound expression is bound to a fresh temporary `tN`, so each emitted
-statement has one operator and gofmt has nothing to rewrite. Natural numbers are
+Pure (`!mayFail`) subexpressions are inlined directly according to Go operator
+precedence so emitted code stays compact and `gofmt`-clean, while operations
+that can fail or require loops/clones emit statements and preserve Lean's
+strict evaluation of `and`/`or` and lazy branches of `ite`. Natural numbers are
 `uint64` inside the kernel and `uint32` in `Params`; since literals stay below
 2^32 and there is no multiplication, no expression can overflow `uint64`.
 -/
@@ -98,92 +100,157 @@ def bind (rhs : String) : EmitM String := do
 def cmpOp : CmpOp → String
   | .eq => "==" | .ne => "!=" | .lt => "<" | .le => "<=" | .gt => ">" | .ge => ">="
 
+/-- A query whose body can be undefined returns `(value, ok)`. -/
+partial def mayFail : Expr → Bool
+  | .sub _ _ | .aget _ _ | .aput _ _ _ => true
+  | .cmp _ a b | .add a b | .and a b | .or a b | .get a b | .mem a b | .insert a b | .erase a b =>
+    mayFail a || mayFail b
+  | .not a | .setOf _ a | .mapOf _ a => mayFail a
+  | .ite a b c | .put a b c | .afill a b c | .any a b c | .first a b c => mayFail a || mayFail b || mayFail c
+  | _ => false
+
 def typeOf (e : Expr) : EmitM ETy := do
   let c ← read
   match infer c.m c.args (c.bvars.map Prod.snd) e with
   | some t => return t
   | none => throw s!"ill-typed expression {repr e}"
 
-/-- Emits the statements that compute `e` and returns a Go atom holding it. -/
-partial def emitExpr (e : Expr) : EmitM String := do
+/-- A rendered Go expression paired with its Go operator precedence:
+1 = `||`, 2 = `&&`, 3 = comparison, 4 = `+`/`-`, 6 = unary `!`, 7 = atom/call/index.
+`tight` matches `gofmt`'s no-space formatting for additive subexpressions inside
+lower-precedence binary operators (e.g., `a+b < c`). -/
+structure GoExpr where
+  code : String
+  tight : String := code
+  prec : Nat
+  deriving Repr, Inhabited
+
+def atomExpr (s : String) : GoExpr := ⟨s, s, 7⟩
+
+def wrapPrec (minPrec : Nat) (e : GoExpr) : String :=
+  if e.prec < minPrec then "(" ++ e.code ++ ")" else e.code
+
+def wrapPrecTight (minPrec : Nat) (e : GoExpr) : String :=
+  if e.prec < minPrec then "(" ++ e.code ++ ")" else e.tight
+
+partial def collectPureAnd : Expr → List Expr
+  | .and a b => if !mayFail a && !mayFail b then collectPureAnd a ++ collectPureAnd b else [.and a b]
+  | e => [e]
+
+partial def collectPureOr : Expr → List Expr
+  | .or a b => if !mayFail a && !mayFail b then collectPureOr a ++ collectPureOr b else [.or a b]
+  | e => [e]
+
+/-- Runs `k` at `indent + 1`, returning its result and emitted lines while
+keeping the fresh-variable counter monotonic. -/
+def captureNested (k : EmitM α) : EmitM (α × Array String) := do
+  let c ← read
+  let st ← get
+  let (r, sub) ← (k.run c).run { lines := #[], indent := st.indent + 1, next := st.next }
+  set { st with next := sub.next }
+  return (r, sub.lines)
+
+mutual
+/-- Emits any required statements for `e` and returns a Go expression with its precedence. -/
+partial def emitExprPrec (e : Expr) : EmitM GoExpr := do
   let c ← read
   match e with
-  | .boolLit b => return if b then "true" else "false"
-  | .enumLit en ct => return goCtor en ct
-  | .natLit n => return "uint64(" ++ toString n ++ ")"
-  | .field f => return "s." ++ capitalize f
-  | .param x => return "uint64(p." ++ capitalize x ++ ")"
-  | .arg a => return c.argRef a
+  | .boolLit b => return atomExpr (if b then "true" else "false")
+  | .enumLit en ct => return atomExpr (goCtor en ct)
+  | .natLit n => return atomExpr ("uint64(" ++ toString n ++ ")")
+  | .field f => return atomExpr ("s." ++ capitalize f)
+  | .param x => return atomExpr ("uint64(p." ++ capitalize x ++ ")")
+  | .arg a => return atomExpr (c.argRef a)
   | .cmp op a b => do
     let ty ← typeOf a
-    let x ← emitExpr a; let y ← emitExpr b
+    let x ← emitExprPrec a; let y ← emitExprPrec b
     -- Go slices are not comparable: arrays compare by content.
     match ty, op with
-    | .arr _, .eq => bind ("slices.Equal(" ++ x ++ ", " ++ y ++ ")")
-    | .arr _, .ne => bind ("!slices.Equal(" ++ x ++ ", " ++ y ++ ")")
-    | _, _ => bind (x ++ " " ++ cmpOp op ++ " " ++ y)
+    | .arr _, .eq => return atomExpr ("slices.Equal(" ++ x.code ++ ", " ++ y.code ++ ")")
+    | .arr _, .ne =>
+      let s := "!slices.Equal(" ++ x.code ++ ", " ++ y.code ++ ")"
+      return ⟨s, s, 6⟩
+    | _, _ =>
+      let s := wrapPrecTight 4 x ++ " " ++ cmpOp op ++ " " ++ wrapPrecTight 4 y
+      return ⟨s, s, 3⟩
   | .add a b => do
-    let x ← emitExpr a; let y ← emitExpr b
-    bind (x ++ " + " ++ y)
+    let x ← emitExprPrec a; let y ← emitExprPrec b
+    return ⟨wrapPrec 4 x ++ " + " ++ wrapPrec 4 y, wrapPrecTight 4 x ++ "+" ++ wrapPrecTight 4 y, 4⟩
   | .sub a b => do
-    let x ← emitExpr a; let y ← emitExpr b
+    let x ← emitBound a; let y ← emitBound b
     emitLine ("if " ++ x ++ " < " ++ y ++ " {"); emitFail; emitLine "}"
-    bind (x ++ " - " ++ y)
+    let t ← bind (x ++ " - " ++ y)
+    return atomExpr t
   | .and a b => do
-    let x ← emitExpr a; let y ← emitExpr b
-    bind (x ++ " && " ++ y)
+    -- Preserve Lean's non-short-circuiting semantics whenever either operand may fail.
+    if mayFail a || mayFail b then
+      let x ← emitBound a; let y ← emitBound b
+      let s := x ++ " && " ++ y
+      return ⟨s, s, 2⟩
+    else
+      let parts ← (collectPureAnd (.and a b)).mapM emitExprPrec
+      let dedup := parts.foldl (fun acc p => if acc.any (·.code == p.code) then acc else acc ++ [p]) []
+      match dedup with
+      | [one] => return one
+      | ps =>
+        let s := " && ".intercalate (ps.map (wrapPrec 2))
+        return ⟨s, s, 2⟩
   | .or a b => do
-    let x ← emitExpr a; let y ← emitExpr b
-    bind (x ++ " || " ++ y)
-  | .not a => do bind ("!" ++ (← emitExpr a))
-  | .ite cnd th el => do
+    if mayFail a || mayFail b then
+      let x ← emitBound a; let y ← emitBound b
+      let s := x ++ " || " ++ y
+      return ⟨s, s, 1⟩
+    else
+      let parts ← (collectPureOr (.or a b)).mapM emitExprPrec
+      let dedup := parts.foldl (fun acc p => if acc.any (·.code == p.code) then acc else acc ++ [p]) []
+      match dedup with
+      | [one] => return one
+      | ps =>
+        let s := " || ".intercalate (ps.map (wrapPrec 1))
+        return ⟨s, s, 1⟩
+  | .not a => do
+    let x ← emitExprPrec a
+    let s := "!" ++ wrapPrec 6 x
+    return ⟨s, s, 6⟩
+  | .ite _ _ _ => do
     let ty ← typeOf e
-    let x ← emitExpr cnd
     let t ← fresh
     emitLine ("var " ++ t ++ " " ++ goType ty)
-    emitLine ("if " ++ x ++ " {")
-    withIndent do
-      let y ← emitExpr th
-      emitLine (t ++ " = " ++ y)
-    emitLine "} else {"
-    withIndent do
-      let z ← emitExpr el
-      emitLine (t ++ " = " ++ z)
-    emitLine "}"
-    return t
+    emitAssign t e
+    return atomExpr t
   | .get a k => do
-    let x ← emitExpr a; let y ← emitExpr k
-    bind (x ++ "[" ++ y ++ "]")
+    let x ← emitBound a; let y ← emitExprPrec k
+    return atomExpr (x ++ "[" ++ y.code ++ "]")
   | .put a k v => do
-    let x ← emitExpr a; let y ← emitExpr k; let z ← emitExpr v
-    let t ← bind x
-    emitLine (t ++ "[" ++ y ++ "] = " ++ z)
-    return t
+    let x ← emitExprPrec a; let y ← emitExprPrec k; let z ← emitExprPrec v
+    let t ← bind x.code
+    emitLine (t ++ "[" ++ y.code ++ "] = " ++ z.code)
+    return atomExpr t
   | .mem s x => do
-    let a ← emitExpr s; let b ← emitExpr x
-    bind (a ++ ".Has(" ++ b ++ ")")
+    let a ← emitBound s; let b ← emitExprPrec x
+    return atomExpr (a ++ ".Has(" ++ b.code ++ ")")
   | .insert s x => do
-    let a ← emitExpr s; let b ← emitExpr x
-    bind (a ++ ".With(" ++ b ++ ")")
+    let a ← emitBound s; let b ← emitExprPrec x
+    return atomExpr (a ++ ".With(" ++ b.code ++ ")")
   | .erase s x => do
-    let a ← emitExpr s; let b ← emitExpr x
-    bind (a ++ ".Without(" ++ b ++ ")")
+    let a ← emitBound s; let b ← emitExprPrec x
+    return atomExpr (a ++ ".Without(" ++ b.code ++ ")")
   | .aget a i => do
-    let x ← emitExpr a; let y ← emitExpr i
+    let x ← emitBound a; let y ← emitBound i
     emitLine ("if " ++ y ++ " >= uint64(len(" ++ x ++ ")) {"); emitFail; emitLine "}"
-    bind (x ++ "[" ++ y ++ "]")
+    return atomExpr (x ++ "[" ++ y ++ "]")
   | .aput a i v => do
-    let x ← emitExpr a; let y ← emitExpr i; let z ← emitExpr v
+    let x ← emitBound a; let y ← emitBound i; let z ← emitExprPrec v
     emitLine ("if " ++ y ++ " >= uint64(len(" ++ x ++ ")) {"); emitFail; emitLine "}"
     let t ← bind ("slices.Clone(" ++ x ++ ")")
-    emitLine (t ++ "[" ++ y ++ "] = " ++ z)
-    return t
+    emitLine (t ++ "[" ++ y ++ "] = " ++ z.code)
+    return atomExpr t
   | .afill a lo v => do
     let ty ← typeOf a
-    let x ← emitExpr a; let y ← emitExpr lo; let z ← emitExpr v
+    let x ← emitExprPrec a; let y ← emitBound lo; let z ← emitBound v
     let t ← match ty with
-      | .arr _ => bind ("slices.Clone(" ++ x ++ ")")
-      | _ => bind x
+      | .arr _ => bind ("slices.Clone(" ++ x.code ++ ")")
+      | _ => bind x.code
     let i ← fresh
     emitLine ("for " ++ i ++ " := range " ++ t ++ " {")
     withIndent do
@@ -191,41 +258,41 @@ partial def emitExpr (e : Expr) : EmitM String := do
       withIndent (emitLine (t ++ "[" ++ i ++ "] = " ++ z))
       emitLine "}"
     emitLine "}"
-    return t
+    return atomExpr t
   | .any lo hi body => do
-    let l ← emitExpr lo; let h ← emitExpr hi
+    let l ← emitExprPrec lo; let h ← emitBound hi
     let t ← bind "false"
     let i ← fresh
-    emitLine ("for " ++ i ++ " := " ++ l ++ "; " ++ i ++ " < " ++ h ++ "; " ++ i ++ "++ {")
+    emitLine ("for " ++ i ++ " := " ++ l.code ++ "; " ++ i ++ " < " ++ h ++ "; " ++ i ++ "++ {")
     withIndent do
-      let b ← withReader (fun c => { c with bvars := (i, .nat) :: c.bvars }) (emitExpr body)
-      emitLine (t ++ " = " ++ t ++ " || " ++ b)
+      let b ← withReader (fun c => { c with bvars := (i, .nat) :: c.bvars }) (emitExprPrec body)
+      emitLine (t ++ " = " ++ t ++ " || " ++ b.code)
     emitLine "}"
-    return t
+    return atomExpr t
   | .first lo hi body => do
-    let l ← emitExpr lo; let h ← emitExpr hi
+    let l ← emitExprPrec lo; let h ← emitBound hi
     let t ← bind h
     let i ← fresh
-    emitLine ("for " ++ i ++ " := " ++ l ++ "; " ++ i ++ " < " ++ h ++ "; " ++ i ++ "++ {")
+    emitLine ("for " ++ i ++ " := " ++ l.code ++ "; " ++ i ++ " < " ++ h ++ "; " ++ i ++ "++ {")
     withIndent do
-      let b ← withReader (fun c => { c with bvars := (i, .nat) :: c.bvars }) (emitExpr body)
-      emitLine ("if " ++ b ++ " && " ++ t ++ " == " ++ h ++ " {")
+      let b ← withReader (fun c => { c with bvars := (i, .nat) :: c.bvars }) (emitExprPrec body)
+      emitLine ("if " ++ wrapPrec 2 b ++ " && " ++ t ++ " == " ++ h ++ " {")
       withIndent (emitLine (t ++ " = " ++ i))
       emitLine "}"
     emitLine "}"
-    return t
+    return atomExpr t
   | .setOf en body => do
     let t ← fresh
     emitLine ("var " ++ t ++ " " ++ goSet en)
     let i ← fresh
     emitLine ("for " ++ i ++ " := " ++ goEnum en ++ "(0); " ++ i ++ " < " ++ goCount en ++ "; " ++ i ++ "++ {")
     withIndent do
-      let b ← withReader (fun c => { c with bvars := (i, .enum en) :: c.bvars }) (emitExpr body)
-      emitLine ("if " ++ b ++ " {")
+      let b ← withReader (fun c => { c with bvars := (i, .enum en) :: c.bvars }) (emitExprPrec body)
+      emitLine ("if " ++ b.code ++ " {")
       withIndent (emitLine (t ++ " = " ++ t ++ ".With(" ++ i ++ ")"))
       emitLine "}"
     emitLine "}"
-    return t
+    return atomExpr t
   | .mapOf k body => do
     let ty ← typeOf e
     let t ← fresh
@@ -233,14 +300,85 @@ partial def emitExpr (e : Expr) : EmitM String := do
     let i ← fresh
     emitLine ("for " ++ i ++ " := " ++ goEnum k ++ "(0); " ++ i ++ " < " ++ goCount k ++ "; " ++ i ++ "++ {")
     withIndent do
-      let b ← withReader (fun c => { c with bvars := (i, .enum k) :: c.bvars }) (emitExpr body)
-      emitLine (t ++ "[" ++ i ++ "] = " ++ b)
+      withReader (fun c => { c with bvars := (i, .enum k) :: c.bvars }) (emitAssign (t ++ "[" ++ i ++ "]") body)
     emitLine "}"
-    return t
+    return atomExpr t
   | .bvar k => do
     match c.bvars[k]? with
-    | some (n, _) => return n
+    | some (n, _) => return atomExpr n
     | none => throw s!"unbound variable {k}"
+
+/-- Evaluates `e` to a Go atom, binding compound expressions once to a temporary. -/
+partial def emitBound (e : Expr) : EmitM String := do
+  let r ← emitExprPrec e
+  if r.prec == 7 then return r.code else bind r.code
+
+/-- Emits `target = e`, pushing top-level `ite` directly into branch assignments. -/
+partial def emitAssign (target : String) (e : Expr) : EmitM Unit := do
+  match e with
+  | .ite cnd th el => do
+    let x ← emitExprPrec cnd
+    emitLine ("if " ++ x.code ++ " {")
+    withIndent (emitAssign target th)
+    emitElseAssign target el
+  | _ => do
+    let r ← emitExprPrec e
+    emitLine (target ++ " = " ++ r.code)
+
+partial def emitElseAssign (target : String) (e : Expr) : EmitM Unit := do
+  match e with
+  | .ite cnd th el => do
+    let (x, pre) ← captureNested (emitExprPrec cnd)
+    if pre.isEmpty then
+      emitLine ("} else if " ++ x.code ++ " {")
+      withIndent (emitAssign target th)
+      emitElseAssign target el
+    else
+      emitLine "} else {"
+      modify fun st => { st with lines := st.lines ++ pre }
+      withIndent do
+        emitLine ("if " ++ x.code ++ " {")
+        withIndent (emitAssign target th)
+        emitElseAssign target el
+      emitLine "}"
+  | _ => do
+    emitLine "} else {"
+    withIndent (emitAssign target e)
+    emitLine "}"
+
+/-- Emits `return e` (or `return e, true`), pushing top-level `ite` into branch returns. -/
+partial def emitReturn (fails : Bool) (e : Expr) : EmitM Unit := do
+  match e with
+  | .ite cnd th el => do
+    let x ← emitExprPrec cnd
+    emitLine ("if " ++ x.code ++ " {")
+    withIndent (emitReturn fails th)
+    emitElseReturn fails el
+  | _ => do
+    let r ← emitExprPrec e
+    emitLine ("return " ++ r.code ++ (if fails then ", true" else ""))
+
+partial def emitElseReturn (fails : Bool) (e : Expr) : EmitM Unit := do
+  match e with
+  | .ite cnd th el => do
+    let (x, pre) ← captureNested (emitExprPrec cnd)
+    if pre.isEmpty then
+      emitLine ("} else if " ++ x.code ++ " {")
+      withIndent (emitReturn fails th)
+      emitElseReturn fails el
+    else
+      emitLine "} else {"
+      modify fun st => { st with lines := st.lines ++ pre }
+      withIndent do
+        emitLine ("if " ++ x.code ++ " {")
+        withIndent (emitReturn fails th)
+        emitElseReturn fails el
+      emitLine "}"
+  | _ => do
+    emitLine "} else {"
+    withIndent (emitReturn fails e)
+    emitLine "}"
+end
 
 /-- Refuses a value outside the declared bound (`Ty.conforms`). -/
 def emitBoundCheck (atom : String) : Ty → EmitM Unit
@@ -259,9 +397,12 @@ def emitLengthCheck (atom : String) : Ty → EmitM Unit
     emitLine ("if uint64(len(" ++ atom ++ ")) != uint64(p." ++ capitalize b ++ ") {"); emitFail; emitLine "}"
   | _ => pure ()
 
-def runEmit (c : EmitCtx) (k : EmitM α) : Except String (α × Array String) := do
-  let (r, st) ← (k.run c).run {}
+def runEmitAt (indent : Nat) (c : EmitCtx) (k : EmitM α) : Except String (α × Array String) := do
+  let (r, st) ← (k.run c).run { indent }
   return (r, st.lines)
+
+def runEmit (c : EmitCtx) (k : EmitM α) : Except String (α × Array String) :=
+  runEmitAt 1 c k
 
 /-! ## Declarations -/
 
@@ -333,46 +474,54 @@ def argCheck (a : ArgDecl) : EmitM Unit := do
   | .set e => do emitLine ("if " ++ r ++ ">>" ++ goCount e ++ " != 0 {"); emitFail; emitLine "}"
   | _ => pure ()
 
-def stepFunc (m : Machine) (ev : EventDecl) : Except String (List String) := do
+def emitGuard (g : Expr) : EmitM Unit := do
+  match g with
+  | .boolLit true => pure ()
+  | .not inner => do
+    let x ← emitExprPrec inner
+    emitLine ("if " ++ x.code ++ " {"); emitFail; emitLine "}"
+  | _ => do
+    let x ← emitExprPrec g
+    emitLine ("if !" ++ wrapPrec 6 x ++ " {"); emitFail; emitLine "}"
+
+def needsAssignCheck : Ty → Bool
+  | .scalar (.nat _) | .map _ (.nat _) | .arr _ _ => true
+  | _ => false
+
+def stepCase (m : Machine) (ev : EventDecl) : Except String (String × List String) := do
   let n := capitalize ev.name
   let c : EmitCtx := { m, args := ev.args, argRef := fun a => "ev." ++ capitalize a, fail := "return s, false" }
-  let ((), body) ← runEmit c do
+  let ((), body) ← runEmitAt 2 c do
     for a in ev.args do argCheck a
-    let g ← emitExpr ev.guard
-    emitLine ("if !" ++ g ++ " {"); emitFail; emitLine "}"
-    let mut results : Array (String × String) := #[]
-    for (f, x) in ev.assigns do
-      let a ← emitExpr x
-      match m.fieldTy f with
-      | some t => do emitLengthCheck a t; emitBoundCheck a t
-      | none => throw s!"unknown field {f}"
-      results := results.push (f, a)
-    emitLine "next := s"
-    for (f, a) in results do
-      emitLine ("next." ++ capitalize f ++ " = " ++ a)
-    emitLine "return next, true"
-  return ["func step" ++ n ++ "(s State, ev " ++ n ++ ", p Params) (State, bool) {"] ++ body.toList ++ ["}", ""]
-
-/-- A query whose body can be undefined returns `(value, ok)`. -/
-partial def mayFail : Expr → Bool
-  | .sub _ _ | .aget _ _ | .aput _ _ _ => true
-  | .cmp _ a b | .add a b | .and a b | .or a b | .get a b | .mem a b | .insert a b | .erase a b =>
-    mayFail a || mayFail b
-  | .not a | .setOf _ a | .mapOf _ a => mayFail a
-  | .ite a b c | .put a b c | .afill a b c | .any a b c | .first a b c => mayFail a || mayFail b || mayFail c
-  | _ => false
+    emitGuard ev.guard
+    if ev.assigns.isEmpty then
+      emitLine "return s, true"
+    else
+      emitLine "next := s"
+      for (f, x) in ev.assigns do
+        match m.fieldTy f with
+        | some t =>
+          if needsAssignCheck t then
+            let a ← emitBound x
+            emitLengthCheck a t
+            emitBoundCheck a t
+            emitLine ("next." ++ capitalize f ++ " = " ++ a)
+          else
+            emitAssign ("next." ++ capitalize f) x
+        | none => throw s!"unknown field {f}"
+      emitLine "return next, true"
+  return (n, body.toList)
 
 def queryFunc (m : Machine) (q : QueryDecl) : Except String (List String) := do
   let n := capitalize q.name
   let fails := mayFail q.body
   let c : EmitCtx := { m, args := [], argRef := id, fail := "return result, false" }
-  let (r, body) ← runEmit c (emitExpr q.body)
+  let ((), body) ← runEmit c (emitReturn fails q.body)
   let sig := if fails then "(result " ++ goType q.ty ++ ", ok bool)" else goType q.ty
   let doc := if fails then
       ["// " ++ n ++ " evaluates the " ++ q.name ++ " query; ok is false when it is undefined."]
     else ["// " ++ n ++ " evaluates the " ++ q.name ++ " query."]
-  return doc ++ ["func " ++ n ++ "(s State, p Params) " ++ sig ++ " {"] ++ body.toList ++
-    [tab 1 ++ "return " ++ r ++ (if fails then ", true" else ""), "}", ""]
+  return doc ++ ["func " ++ n ++ "(s State, p Params) " ++ sig ++ " {"] ++ body.toList ++ ["}", ""]
 
 /-- Every exported identifier must be distinct. -/
 def checkNames (m : Machine) : Except String Unit := do
@@ -382,9 +531,13 @@ def checkNames (m : Machine) : Except String Unit := do
   if !nodupB names then throw s!"generated Go identifiers collide in {m.name}: {names}"
   if m.events.isEmpty then throw s!"machine {m.name} declares no event"
 
+def isZeroScalar : Scalar → Bool
+  | .bool b => !b
+  | .enum i | .nat i => i == 0
+
 def isZeroVal : Val → Bool
-  | .scalar (.bool b) => !b
-  | .scalar (.enum i) | .scalar (.nat i) => i == 0
+  | .scalar s => isZeroScalar s
+  | .map vs => vs.all isZeroScalar
   | .set bs => bs.all (!·)
   | _ => false
 
@@ -396,7 +549,9 @@ def initLines (m : Machine) (d : FieldDecl) : List String :=
     ["\t" ++ f ++ " = make(" ++ goType (.arr t.erase) ++ ", p." ++ capitalize b ++ ")"] ++
     (if isZeroVal d.init then [] else
       ["\tfor i := range " ++ f ++ " {", "\t\t" ++ f ++ "[i] = " ++ goValLit m t.erase d.init, "\t}"])
-  | t => ["\t" ++ f ++ " = " ++ goValLit m t.erase d.init]
+  | t =>
+    if isZeroVal d.init then []
+    else ["\t" ++ f ++ " = " ++ goValLit m t.erase d.init]
 
 def header (sourcePath digest : String) : List String :=
   ["// Code generated by kander-formal; DO NOT EDIT.",
@@ -406,13 +561,17 @@ def header (sourcePath digest : String) : List String :=
 def kernelFile (m : Machine) (sourcePath digest : String) : Except String String := do
   if !m.wellTyped then throw s!"machine {m.name} is not well typed"
   checkNames m
-  let steps ← m.events.mapM (stepFunc m)
+  let cases ← m.events.mapM (stepCase m)
+  let caseLines := cases.flatMap fun (n, ls) => ("\tcase " ++ n ++ ":") :: ls
+  let usesEv := cases.any fun (_, ls) => ls.any fun l => (l.splitOn "ev.").length > 1
   let queries ← m.queries.mapM (queryFunc m)
+  let inits := m.fields.flatMap (initLines m)
+  let initBody := if inits.isEmpty then ["\treturn State{}"] else ["\tvar s State"] ++ inits ++ ["\treturn s"]
   let lines := header sourcePath digest ++
     ["// Package " ++ m.name ++ " is the decision kernel of the " ++ m.name ++ " state machine,",
       "// generated from its Lean definition.",
       "package " ++ m.name, ""] ++
-    (if (steps.flatten ++ queries.flatten).any (fun l => (l.splitOn "slices.").length > 1)
+    (if (caseLines ++ queries.flatten).any (fun l => (l.splitOn "slices.").length > 1)
       then ["import \"slices\"", ""] else []) ++
     m.enums.flatMap enumDecl ++ (setEnums m).flatMap setDecl ++
     ["// Params holds the machine parameters.", "type Params struct {"] ++
@@ -421,15 +580,15 @@ def kernelFile (m : Machine) (sourcePath digest : String) : Except String String
     structLines (m.fields.map fun d => (capitalize d.name, goType d.ty.erase)) ++ ["}", "",
     "// Event is one of the event types of this package.", "type Event interface {", "\tisEvent()", "}", ""] ++
     m.events.flatMap eventStruct ++
-    ["// Initial returns the initial state.", "func Initial(p Params) State {", "\tvar s State"] ++
-    m.fields.flatMap (initLines m) ++
-    ["\treturn s", "}", "",
+    ["// Initial returns the initial state.", "func Initial(p Params) State {"] ++
+    initBody ++
+    ["}", "",
       "// Step applies e to s. A refused event returns s unchanged and false.",
-      "func Step(s State, e Event, p Params) (State, bool) {", "\tswitch ev := e.(type) {"] ++
-    m.events.flatMap (fun ev => let n := capitalize ev.name
-      ["\tcase " ++ n ++ ":", "\t\treturn step" ++ n ++ "(s, ev, p)"]) ++
+      "func Step(s State, e Event, p Params) (State, bool) {",
+      if usesEv then "\tswitch ev := e.(type) {" else "\tswitch e.(type) {"] ++
+    caseLines ++
     ["\t}", "\treturn s, false", "}", ""] ++
-    steps.flatten ++ queries.flatten
+    queries.flatten
   -- Drop the trailing blank line so the file ends with exactly one newline.
   return "\n".intercalate (lines.dropLast) ++ "\n"
 

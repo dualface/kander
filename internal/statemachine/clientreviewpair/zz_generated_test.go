@@ -15,60 +15,23 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Start{First: false, Second: false},
-	Start{First: false, Second: true},
-	Start{First: true, Second: false},
-	Start{First: true, Second: true},
-	Both{First: false, Second: false},
-	Both{First: false, Second: true},
-	Both{First: true, Second: false},
-	Both{First: true, Second: true},
-	LoneFirst{First: false, Second: false},
-	LoneFirst{First: false, Second: true},
-	LoneFirst{First: true, Second: false},
-	LoneFirst{First: true, Second: true},
-	LoneSecond{First: false, Second: false},
-	LoneSecond{First: false, Second: true},
-	LoneSecond{First: true, Second: false},
-	LoneSecond{First: true, Second: true},
-	AuthorizeFirst{Authorized: false},
-	AuthorizeFirst{Authorized: true},
-	AuthorizeSecond{Authorized: false},
-	AuthorizeSecond{Authorized: true},
-	PrepareFirst{Fresh: false, Matching: false},
-	PrepareFirst{Fresh: false, Matching: true},
-	PrepareFirst{Fresh: true, Matching: false},
-	PrepareFirst{Fresh: true, Matching: true},
-	PrepareSecond{Fresh: false, Matching: false},
-	PrepareSecond{Fresh: false, Matching: true},
-	PrepareSecond{Fresh: true, Matching: false},
-	PrepareSecond{Fresh: true, Matching: true},
-	Launch{BothReady: false},
-	Launch{BothReady: true},
-	Replay{FreshFirst: false, FreshSecond: false},
-	Replay{FreshFirst: false, FreshSecond: true},
-	Replay{FreshFirst: true, FreshSecond: false},
-	Replay{FreshFirst: true, FreshSecond: true},
-	Recover{Matching: false, Unfinished: false, Unpublished: false, Independent: false},
-	Recover{Matching: false, Unfinished: false, Unpublished: false, Independent: true},
-	Recover{Matching: false, Unfinished: false, Unpublished: true, Independent: false},
-	Recover{Matching: false, Unfinished: false, Unpublished: true, Independent: true},
-	Recover{Matching: false, Unfinished: true, Unpublished: false, Independent: false},
-	Recover{Matching: false, Unfinished: true, Unpublished: false, Independent: true},
-	Recover{Matching: false, Unfinished: true, Unpublished: true, Independent: false},
-	Recover{Matching: false, Unfinished: true, Unpublished: true, Independent: true},
-	Recover{Matching: true, Unfinished: false, Unpublished: false, Independent: false},
-	Recover{Matching: true, Unfinished: false, Unpublished: false, Independent: true},
-	Recover{Matching: true, Unfinished: false, Unpublished: true, Independent: false},
-	Recover{Matching: true, Unfinished: false, Unpublished: true, Independent: true},
-	Recover{Matching: true, Unfinished: true, Unpublished: false, Independent: false},
-	Recover{Matching: true, Unfinished: true, Unpublished: false, Independent: true},
-	Recover{Matching: true, Unfinished: true, Unpublished: true, Independent: false},
-	Recover{Matching: true, Unfinished: true, Unpublished: true, Independent: true},
-	Retire{Fresh: false, Matching: false},
-	Retire{Fresh: false, Matching: true},
-	Retire{Fresh: true, Matching: false},
-	Retire{Fresh: true, Matching: true},
+	Start{}, Start{Second: true}, Start{First: true}, Start{First: true, Second: true}, Both{}, Both{Second: true},
+	Both{First: true}, Both{First: true, Second: true}, LoneFirst{}, LoneFirst{Second: true}, LoneFirst{First: true},
+	LoneFirst{First: true, Second: true}, LoneSecond{}, LoneSecond{Second: true}, LoneSecond{First: true},
+	LoneSecond{First: true, Second: true}, AuthorizeFirst{}, AuthorizeFirst{Authorized: true}, AuthorizeSecond{},
+	AuthorizeSecond{Authorized: true}, PrepareFirst{}, PrepareFirst{Matching: true}, PrepareFirst{Fresh: true},
+	PrepareFirst{Fresh: true, Matching: true}, PrepareSecond{}, PrepareSecond{Matching: true}, PrepareSecond{Fresh: true},
+	PrepareSecond{Fresh: true, Matching: true}, Launch{}, Launch{BothReady: true}, Replay{}, Replay{FreshSecond: true},
+	Replay{FreshFirst: true}, Replay{FreshFirst: true, FreshSecond: true}, Recover{}, Recover{Independent: true},
+	Recover{Unpublished: true}, Recover{Unpublished: true, Independent: true}, Recover{Unfinished: true},
+	Recover{Unfinished: true, Independent: true}, Recover{Unfinished: true, Unpublished: true},
+	Recover{Unfinished: true, Unpublished: true, Independent: true}, Recover{Matching: true},
+	Recover{Matching: true, Independent: true}, Recover{Matching: true, Unpublished: true},
+	Recover{Matching: true, Unpublished: true, Independent: true}, Recover{Matching: true, Unfinished: true},
+	Recover{Matching: true, Unfinished: true, Independent: true},
+	Recover{Matching: true, Unfinished: true, Unpublished: true},
+	Recover{Matching: true, Unfinished: true, Unpublished: true, Independent: true}, Retire{}, Retire{Matching: true},
+	Retire{Fresh: true}, Retire{Fresh: true, Matching: true},
 }
 
 func encodeParams(p Params) string {
@@ -116,15 +79,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientreviewpair"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientreviewpair", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

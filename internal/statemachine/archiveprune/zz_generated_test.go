@@ -15,18 +15,9 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	WritePruneReceipt{TxPending: false, HasReceipt: true, HasLiveReferrer: false},
-	WritePruneReceipt{TxPending: false, HasReceipt: false, HasLiveReferrer: true},
-	BackupReceipt{Ok: true},
-	RemovePrimaryReceipt{Ok: true},
-	MarkStuckReplan{},
-	RestorePrimary{Ok: true},
-	RemoveBackupForKept{Ok: true},
-	RemoveCopies{Ok: true},
-	ClearReferrer{},
-	RemoveRun{HasLiveReferrer: false, Ok: true},
-	RemoveBackupAfterRun{Ok: true},
-	ClearIntent{},
+	WritePruneReceipt{HasReceipt: true}, WritePruneReceipt{HasLiveReferrer: true}, BackupReceipt{Ok: true},
+	RemovePrimaryReceipt{Ok: true}, MarkStuckReplan{}, RestorePrimary{Ok: true}, RemoveBackupForKept{Ok: true},
+	RemoveCopies{Ok: true}, ClearReferrer{}, RemoveRun{Ok: true}, RemoveBackupAfterRun{Ok: true}, ClearIntent{},
 }
 
 func encodeParams(p Params) string {
@@ -75,46 +66,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryReceiptReadable(s State, p Params) string {
-	return vectortest.Bool(ReceiptReadable(s, p))
-}
-
-func encodeQueryIsOrphanBackup(s State, p Params) string {
-	return vectortest.Bool(IsOrphanBackup(s, p))
-}
-
-func encodeQueryBlockedByReferrer(s State, p Params) string {
-	return vectortest.Bool(BlockedByReferrer(s, p))
-}
-
-func encodeQueryCanClearIntent(s State, p Params) string {
-	return vectortest.Bool(CanClearIntent(s, p))
-}
-
-func encodeQueryIsConverged(s State, p Params) string {
-	return vectortest.Bool(IsConverged(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"receiptReadable", encodeQueryReceiptReadable(s, p),
-		"isOrphanBackup", encodeQueryIsOrphanBackup(s, p),
-		"blockedByReferrer", encodeQueryBlockedByReferrer(s, p),
-		"canClearIntent", encodeQueryCanClearIntent(s, p),
-		"isConverged", encodeQueryIsConverged(s, p),
+		"receiptReadable", vectortest.Bool(ReceiptReadable(s, p)),
+		"isOrphanBackup", vectortest.Bool(IsOrphanBackup(s, p)),
+		"blockedByReferrer", vectortest.Bool(BlockedByReferrer(s, p)),
+		"canClearIntent", vectortest.Bool(CanClearIntent(s, p)),
+		"isConverged", vectortest.Bool(IsConverged(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "archiveprune"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "archiveprune", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

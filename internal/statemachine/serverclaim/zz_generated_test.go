@@ -15,34 +15,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Claim{Fresh: true},
-	Claim{Fresh: false},
-	Renew{G: 1, Tg: 1},
-	Renew{G: 0, Tg: 0},
-	Write{G: 1, Tg: 1, Terminate: false},
-	Write{G: 2, Tg: 2, Terminate: false},
-	Write{G: 0, Tg: 0, Terminate: true},
-	Write{G: 0, Tg: 1, Terminate: true},
-	Leave{G: 1, Tg: 1, Terminate: false},
-	Leave{G: 0, Tg: 0, Terminate: true},
-	Leave{G: 1, Tg: 1, Terminate: true},
-	Release{G: 1, Tg: 1},
-	Rollback{G: 1, Tg: 1},
-	Takeover{Expected: 1, Fresh: true, Restart: false, G: 0, Tg: 0},
-	Takeover{Expected: 1, Fresh: true, Restart: true, G: 1, Tg: 1},
-	Takeover{Expected: 0, Fresh: true, Restart: false, G: 0, Tg: 0},
-	Takeover{Expected: 2, Fresh: true, Restart: false, G: 0, Tg: 0},
-	Expire{},
-	Pending{Moved: true},
-	Pending{Moved: false},
-	Reconcile{Owner: true},
-	Reconcile{Owner: false},
-	Audit{Expected: 1, Fresh: true},
-	Audit{Expected: 0, Fresh: true},
-	Audit{Expected: 1, Fresh: false},
-	Startup{},
-	Standing{G: 1},
-	Standing{G: 2},
+	Claim{Fresh: true}, Claim{}, Renew{G: 1, Tg: 1}, Renew{}, Write{G: 1, Tg: 1}, Write{G: 2, Tg: 2},
+	Write{Terminate: true}, Write{Tg: 1, Terminate: true}, Leave{G: 1, Tg: 1}, Leave{Terminate: true},
+	Leave{G: 1, Tg: 1, Terminate: true}, Release{G: 1, Tg: 1}, Rollback{G: 1, Tg: 1}, Takeover{Expected: 1, Fresh: true},
+	Takeover{Expected: 1, Fresh: true, Restart: true, G: 1, Tg: 1}, Takeover{Fresh: true},
+	Takeover{Expected: 2, Fresh: true}, Expire{}, Pending{Moved: true}, Pending{}, Reconcile{Owner: true}, Reconcile{},
+	Audit{Expected: 1, Fresh: true}, Audit{Fresh: true}, Audit{Expected: 1}, Startup{}, Standing{G: 1}, Standing{G: 2},
 }
 
 func encodeParams(p Params) string {
@@ -92,36 +70,14 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryValid(s State, p Params) string {
-	return vectortest.Bool(Valid(s, p))
-}
-
-func encodeQueryHasStanding(s State, p Params) string {
-	return vectortest.Bool(HasStanding(s, p))
-}
-
-func encodeQueryShown(s State, p Params) string {
-	return vectortest.Str(statusNames[Shown(s, p)])
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"valid", encodeQueryValid(s, p),
-		"hasStanding", encodeQueryHasStanding(s, p),
-		"shown", encodeQueryShown(s, p),
+		"valid", vectortest.Bool(Valid(s, p)),
+		"hasStanding", vectortest.Bool(HasStanding(s, p)),
+		"shown", vectortest.Str(statusNames[Shown(s, p)]),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "serverclaim"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "serverclaim", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

@@ -17,43 +17,17 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	AppendNo{Ndid: 1},
-	AppendNo{Ndid: 0},
-	AppendYes{Ndid: 1},
-	AppendYes{Ndid: 2},
-	CloseDone{},
-	CloseRejected{},
-	Reconcile{Closed: true, Same: true},
-	Reconcile{Closed: true, Same: false},
-	Reconcile{Closed: false, Same: false},
-	Reconcile{Closed: false, Same: true},
-	Visit{Dec: DstatDeclined, Reconsider: false, NewNo: false},
-	Visit{Dec: DstatDeclined, Reconsider: false, NewNo: true},
-	Visit{Dec: DstatDeclined, Reconsider: true, NewNo: false},
-	Visit{Dec: DstatUncertain, Reconsider: false, NewNo: false},
-	Visit{Dec: DstatUncertain, Reconsider: true, NewNo: false},
-	Visit{Dec: DstatClosed, Reconsider: false, NewNo: false},
-	Visit{Dec: DstatClosed, Reconsider: true, NewNo: false},
-	Visit{Dec: DstatObserved, Reconsider: false, NewNo: false},
-	Visit{Dec: DstatSuperseded, Reconsider: false, NewNo: false},
-	Visit{Dec: DstatRejected, Reconsider: false, NewNo: false},
-	Visit{Dec: DstatRejected, Reconsider: true, NewNo: false},
-	Visit{Dec: DstatNone, Reconsider: false, NewNo: false},
-	Visit{Dec: DstatOther, Reconsider: false, NewNo: false},
-	Settle{NewDs: DstatUncertain, IdSame: true},
-	Settle{NewDs: DstatClosed, IdSame: true},
-	Settle{NewDs: DstatDeclined, IdSame: true},
-	Settle{NewDs: DstatUncertain, IdSame: false},
-	Settle{NewDs: DstatRejected, IdSame: true},
-	Settle{NewDs: DstatNone, IdSame: true},
-	Valid{Yes: true, Vstat: DstatUncertain},
-	Valid{Yes: true, Vstat: DstatClosed},
-	Valid{Yes: true, Vstat: DstatRejected},
-	Valid{Yes: true, Vstat: DstatDeclined},
-	Valid{Yes: false, Vstat: DstatDeclined},
-	Valid{Yes: false, Vstat: DstatUncertain},
-	Valid{Yes: true, Vstat: DstatNone},
-	Valid{Yes: false, Vstat: DstatOther},
+	AppendNo{Ndid: 1}, AppendNo{}, AppendYes{Ndid: 1}, AppendYes{Ndid: 2}, CloseDone{}, CloseRejected{},
+	Reconcile{Closed: true, Same: true}, Reconcile{Closed: true}, Reconcile{}, Reconcile{Same: true},
+	Visit{Dec: DstatDeclined}, Visit{Dec: DstatDeclined, NewNo: true}, Visit{Dec: DstatDeclined, Reconsider: true},
+	Visit{Dec: DstatUncertain}, Visit{Dec: DstatUncertain, Reconsider: true}, Visit{Dec: DstatClosed},
+	Visit{Dec: DstatClosed, Reconsider: true}, Visit{Dec: DstatObserved}, Visit{Dec: DstatSuperseded},
+	Visit{Dec: DstatRejected}, Visit{Dec: DstatRejected, Reconsider: true}, Visit{}, Visit{Dec: DstatOther},
+	Settle{NewDs: DstatUncertain, IdSame: true}, Settle{NewDs: DstatClosed, IdSame: true},
+	Settle{NewDs: DstatDeclined, IdSame: true}, Settle{NewDs: DstatUncertain}, Settle{NewDs: DstatRejected, IdSame: true},
+	Settle{IdSame: true}, Valid{Yes: true, Vstat: DstatUncertain}, Valid{Yes: true, Vstat: DstatClosed},
+	Valid{Yes: true, Vstat: DstatRejected}, Valid{Yes: true, Vstat: DstatDeclined}, Valid{Vstat: DstatDeclined},
+	Valid{Vstat: DstatUncertain}, Valid{Yes: true}, Valid{Vstat: DstatOther},
 }
 
 func encodeParams(p Params) string {
@@ -92,31 +66,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryBlocked(s State, p Params) string {
-	return vectortest.Bool(Blocked(s, p))
-}
-
-func encodeQuerySettled(s State, p Params) string {
-	return vectortest.Bool(Settled(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"blocked", encodeQueryBlocked(s, p),
-		"settled", encodeQuerySettled(s, p),
+		"blocked", vectortest.Bool(Blocked(s, p)),
+		"settled", vectortest.Bool(Settled(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "issueresultdecision"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "issueresultdecision", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

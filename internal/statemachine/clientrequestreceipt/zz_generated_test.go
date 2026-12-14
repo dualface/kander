@@ -17,20 +17,9 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	BeginSend{NewKey: 0, NewInput: 1},
-	BeginSend{NewKey: 1, NewInput: 0},
-	BeginSend{NewKey: 1, NewInput: 1},
-	BeginSend{NewKey: 2, NewInput: 2},
-	BeginSend{NewKey: 2, NewInput: 1},
-	BeginRecover{},
-	InspectHit{FactsMatch: true},
-	InspectHit{FactsMatch: false},
-	InspectMiss{},
-	SendOk{FactsMatch: true},
-	SendOk{FactsMatch: false},
-	SendLostAfterCommit{},
-	SendKnownFail{},
-	SendTransient{},
+	BeginSend{NewInput: 1}, BeginSend{NewKey: 1}, BeginSend{NewKey: 1, NewInput: 1}, BeginSend{NewKey: 2, NewInput: 2},
+	BeginSend{NewKey: 2, NewInput: 1}, BeginRecover{}, InspectHit{FactsMatch: true}, InspectHit{}, InspectMiss{},
+	SendOk{FactsMatch: true}, SendOk{}, SendLostAfterCommit{}, SendKnownFail{}, SendTransient{},
 }
 
 func encodeParams(p Params) string {
@@ -71,36 +60,14 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsPending(s State, p Params) string {
-	return vectortest.Bool(IsPending(s, p))
-}
-
-func encodeQueryCanRecover(s State, p Params) string {
-	return vectortest.Bool(CanRecover(s, p))
-}
-
-func encodeQueryCanStartFresh(s State, p Params) string {
-	return vectortest.Bool(CanStartFresh(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isPending", encodeQueryIsPending(s, p),
-		"canRecover", encodeQueryCanRecover(s, p),
-		"canStartFresh", encodeQueryCanStartFresh(s, p),
+		"isPending", vectortest.Bool(IsPending(s, p)),
+		"canRecover", vectortest.Bool(CanRecover(s, p)),
+		"canStartFresh", vectortest.Bool(CanStartFresh(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientrequestreceipt"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientrequestreceipt", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

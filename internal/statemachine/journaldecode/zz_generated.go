@@ -84,82 +84,38 @@ func (EntryClassify) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Action = EntryActionAllow
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case DecodeRecord:
-		return stepDecodeRecord(s, ev, p)
+		if ev.Phase >= RecordPhaseCount {
+			return s, false
+		}
+		if ev.Partition >= PartitionKindCount {
+			return s, false
+		}
+		next := s
+		if ev.SchemaOk && ev.NameMatches && ev.Phase != RecordPhaseOther && !(ev.Partition == PartitionKindCommitted && ev.Phase != RecordPhaseCommitted) {
+			next.Action = EntryActionAllow
+		} else {
+			next.Action = EntryActionRejectInvalid
+		}
+		return next, true
 	case EntryClassify:
-		return stepEntryClassify(s, ev, p)
+		next := s
+		if ev.InRoot && ev.IsPartitionDir && !ev.IsRegularFile {
+			next.Action = EntryActionSkipPartitionDir
+		} else if ev.IsRegularFile && ev.IsTempFile {
+			next.Action = EntryActionSkipTemp
+		} else if !ev.IsRegularFile || !ev.NameValid || ev.Duplicate {
+			next.Action = EntryActionRejectInvalid
+		} else {
+			next.Action = EntryActionAllow
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepDecodeRecord(s State, ev DecodeRecord, p Params) (State, bool) {
-	if ev.Phase >= RecordPhaseCount {
-		return s, false
-	}
-	if ev.Partition >= PartitionKindCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.Phase != RecordPhaseOther
-	t1 := ev.Partition == PartitionKindCommitted
-	t2 := ev.Phase != RecordPhaseCommitted
-	t3 := t1 && t2
-	t4 := !t3
-	t5 := t0 && t4
-	t6 := ev.NameMatches && t5
-	t7 := ev.SchemaOk && t6
-	var t8 EntryAction
-	if t7 {
-		t8 = EntryActionAllow
-	} else {
-		t8 = EntryActionRejectInvalid
-	}
-	next := s
-	next.Action = t8
-	return next, true
-}
-
-func stepEntryClassify(s State, ev EntryClassify, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.IsRegularFile
-	t1 := ev.IsPartitionDir && t0
-	t2 := ev.InRoot && t1
-	var t3 EntryAction
-	if t2 {
-		t3 = EntryActionSkipPartitionDir
-	} else {
-		t4 := ev.IsRegularFile && ev.IsTempFile
-		var t5 EntryAction
-		if t4 {
-			t5 = EntryActionSkipTemp
-		} else {
-			t6 := !ev.IsRegularFile
-			t7 := !ev.NameValid
-			t8 := t7 || ev.Duplicate
-			t9 := t6 || t8
-			var t10 EntryAction
-			if t9 {
-				t10 = EntryActionRejectInvalid
-			} else {
-				t10 = EntryActionAllow
-			}
-			t5 = t10
-		}
-		t3 = t5
-	}
-	next := s
-	next.Action = t3
-	return next, true
 }

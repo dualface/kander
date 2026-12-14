@@ -20,44 +20,30 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	AdmitPut{ClientValid: true, ValuesValid: true, ReceiptExists: false, SubmitterValid: true},
-	AdmitPut{ClientValid: false, ValuesValid: true, ReceiptExists: false, SubmitterValid: true},
-	AdmitPut{ClientValid: true, ValuesValid: true, ReceiptExists: false, SubmitterValid: false},
-	AdmitPut{ClientValid: true, ValuesValid: true, ReceiptExists: true, SubmitterValid: false},
-	WriteBegin{Expected: 0, Room: true, ClientValid: true, ValuesValid: true, SubmitterValid: true},
+	AdmitPut{ClientValid: true, ValuesValid: true, SubmitterValid: true},
+	AdmitPut{ValuesValid: true, SubmitterValid: true}, AdmitPut{ClientValid: true, ValuesValid: true},
+	AdmitPut{ClientValid: true, ValuesValid: true, ReceiptExists: true},
+	WriteBegin{Room: true, ClientValid: true, ValuesValid: true, SubmitterValid: true},
 	WriteBegin{Expected: 1, Room: true, ClientValid: true, ValuesValid: true, SubmitterValid: true},
-	WriteBegin{Expected: 0, Room: false, ClientValid: true, ValuesValid: true, SubmitterValid: true},
-	WriteBegin{Expected: 0, Room: true, ClientValid: true, ValuesValid: false, SubmitterValid: true},
-	WriteCommit{},
-	WriteFinish{},
-	WriteVoid{},
-	WriteVoidFailed{},
-	RecoverOpen{DiskFound: false, DiskRevPositive: false, DiskHasEpoch: false, DiskHasValues: false},
+	WriteBegin{ClientValid: true, ValuesValid: true, SubmitterValid: true},
+	WriteBegin{Room: true, ClientValid: true, SubmitterValid: true}, WriteCommit{}, WriteFinish{}, WriteVoid{},
+	WriteVoidFailed{}, RecoverOpen{},
 	RecoverOpen{DiskFound: true, DiskRevPositive: true, DiskHasEpoch: true, DiskHasValues: true},
-	RecoverOpen{DiskFound: true, DiskRevPositive: false, DiskHasEpoch: true, DiskHasValues: true},
-	CheckApplied{KeyMatch: true},
-	CheckApplied{KeyMatch: false},
-	RequireCurrent{ReqRev: 0},
-	RequireCurrent{ReqRev: 1},
-	CheckSnapshotClaim{Creates: true, ReqRev: 0, BranchModeValid: true, BranchModeEmpty: false},
-	CheckSnapshotClaim{Creates: true, ReqRev: 1, BranchModeValid: true, BranchModeEmpty: false},
-	CheckSnapshotClaim{Creates: true, ReqRev: 0, BranchModeValid: false, BranchModeEmpty: true},
-	CheckSnapshotClaim{Creates: false, ReqRev: 0, BranchModeValid: false, BranchModeEmpty: true},
-	SelectSnapshotSource{BranchModeValid: true},
-	SelectSnapshotSource{BranchModeValid: false},
-	CheckBatchRole{AnyMemberLarge: false, SmallRequired: true, LargeRequired: true, RoleListed: true, MarkedNA: true, HasDecision: true, DecisionOnMember: true},
-	CheckBatchRole{AnyMemberLarge: false, SmallRequired: true, LargeRequired: true, RoleListed: true, MarkedNA: true, HasDecision: true, DecisionOnMember: false},
-	CheckBatchRole{AnyMemberLarge: true, SmallRequired: false, LargeRequired: true, RoleListed: true, MarkedNA: true, HasDecision: false, DecisionOnMember: false},
-	CheckBatchRole{AnyMemberLarge: false, SmallRequired: true, LargeRequired: true, RoleListed: true, MarkedNA: false, HasDecision: false, DecisionOnMember: false},
-	CacheBehind{Status: CacheStatusMissing, SameEpoch: true, NextRevGtBase: false, NextRevPositive: false},
-	CacheBehind{Status: CacheStatusMissing, SameEpoch: true, NextRevGtBase: false, NextRevPositive: true},
-	CacheBehind{Status: CacheStatusUnset, SameEpoch: false, NextRevGtBase: true, NextRevPositive: true},
-	CacheBehind{Status: CacheStatusSet, SameEpoch: true, NextRevGtBase: false, NextRevPositive: true},
+	RecoverOpen{DiskFound: true, DiskHasEpoch: true, DiskHasValues: true}, CheckApplied{KeyMatch: true}, CheckApplied{},
+	RequireCurrent{}, RequireCurrent{ReqRev: 1}, CheckSnapshotClaim{Creates: true, BranchModeValid: true},
+	CheckSnapshotClaim{Creates: true, ReqRev: 1, BranchModeValid: true},
+	CheckSnapshotClaim{Creates: true, BranchModeEmpty: true}, CheckSnapshotClaim{BranchModeEmpty: true},
+	SelectSnapshotSource{BranchModeValid: true}, SelectSnapshotSource{},
+	CheckBatchRole{SmallRequired: true, LargeRequired: true, RoleListed: true, MarkedNA: true, HasDecision: true, DecisionOnMember: true},
+	CheckBatchRole{SmallRequired: true, LargeRequired: true, RoleListed: true, MarkedNA: true, HasDecision: true},
+	CheckBatchRole{AnyMemberLarge: true, LargeRequired: true, RoleListed: true, MarkedNA: true},
+	CheckBatchRole{SmallRequired: true, LargeRequired: true, RoleListed: true}, CacheBehind{SameEpoch: true},
+	CacheBehind{SameEpoch: true, NextRevPositive: true},
+	CacheBehind{Status: CacheStatusUnset, NextRevGtBase: true, NextRevPositive: true},
+	CacheBehind{Status: CacheStatusSet, SameEpoch: true, NextRevPositive: true},
 	CacheBehind{Status: CacheStatusSet, SameEpoch: true, NextRevGtBase: true, NextRevPositive: true},
-	CacheStore{Status: CacheStatusMissing, SameEpoch: true, NextRevGtBase: false},
-	CacheStore{Status: CacheStatusInvalid, SameEpoch: true, NextRevGtBase: false},
-	CacheStore{Status: CacheStatusSet, SameEpoch: true, NextRevGtBase: false},
-	CacheStore{Status: CacheStatusSet, SameEpoch: false, NextRevGtBase: false},
+	CacheStore{SameEpoch: true}, CacheStore{Status: CacheStatusInvalid, SameEpoch: true},
+	CacheStore{Status: CacheStatusSet, SameEpoch: true}, CacheStore{Status: CacheStatusSet},
 }
 
 func encodeParams(p Params) string {
@@ -114,46 +100,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsSet(s State, p Params) string {
-	return vectortest.Bool(IsSet(s, p))
-}
-
-func encodeQueryIsBroken(s State, p Params) string {
-	return vectortest.Bool(IsBroken(s, p))
-}
-
-func encodeQueryAttemptApplied(s State, p Params) string {
-	return vectortest.Bool(AttemptApplied(s, p))
-}
-
-func encodeQuerySnapshotFromPolicy(s State, p Params) string {
-	return vectortest.Bool(SnapshotFromPolicy(s, p))
-}
-
-func encodeQueryRecordDecision(s State, p Params) string {
-	return vectortest.Bool(RecordDecision(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isSet", encodeQueryIsSet(s, p),
-		"isBroken", encodeQueryIsBroken(s, p),
-		"attemptApplied", encodeQueryAttemptApplied(s, p),
-		"snapshotFromPolicy", encodeQuerySnapshotFromPolicy(s, p),
-		"recordDecision", encodeQueryRecordDecision(s, p),
+		"isSet", vectortest.Bool(IsSet(s, p)),
+		"isBroken", vectortest.Bool(IsBroken(s, p)),
+		"attemptApplied", vectortest.Bool(AttemptApplied(s, p)),
+		"snapshotFromPolicy", vectortest.Bool(SnapshotFromPolicy(s, p)),
+		"recordDecision", vectortest.Bool(RecordDecision(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "projectpolicy"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "projectpolicy", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

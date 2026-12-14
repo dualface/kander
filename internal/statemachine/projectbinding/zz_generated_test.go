@@ -26,46 +26,35 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, ModeLocal: false, HasRemote: false, HasLocal: false, Closing: false, Unopened: false, IdCollision: false, DirOccupied: false},
-	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, ModeLocal: false, HasRemote: true, HasLocal: false, Closing: false, Unopened: false, IdCollision: false, DirOccupied: false},
-	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, ModeLocal: true, HasRemote: true, HasLocal: true, Closing: false, Unopened: false, IdCollision: false, DirOccupied: false},
-	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, ModeLocal: true, HasRemote: true, HasLocal: false, Closing: false, Unopened: false, IdCollision: false, DirOccupied: false},
-	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, ModeLocal: false, HasRemote: true, HasLocal: false, Closing: true, Unopened: false, IdCollision: false, DirOccupied: false},
-	RegisterExisting{ModeLocal: false, ReqRemote: ReqMatchSame, ReqLocal: ReqMatchAbsent, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: false, ReqRemote: ReqMatchDifferent, ReqLocal: ReqMatchAbsent, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: false, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: false, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchDifferent, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: true, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: false, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusIncompleteInventory, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: true, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusIncompleteInventory, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: false, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusFatalError, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: false, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusClean, HasCards: true, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: true, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: true, HasGroupLeases: false, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: true, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: true, HasStartOrders: false, HasGroups: false},
-	RegisterExisting{ModeLocal: true, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: true, HasGroups: false},
-	RegisterExisting{ModeLocal: true, ReqRemote: ReqMatchAbsent, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: true},
-	CommitFirstBind{Closing: false},
-	CommitFirstBind{Closing: true},
-	RollbackFirstBind{},
-	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, SameTarget: false, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: true},
-	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, SameTarget: true, ScanStatus: ScanStatusIncompleteInventory, HasCards: true, HasIntegrations: true, HasGroupLeases: true, HasStartOrders: true, HasGroups: true, Room: false},
-	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: false, SameTarget: false, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: true},
-	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, SameTarget: false, ScanStatus: ScanStatusIncompleteInventory, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: true},
-	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, SameTarget: false, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: false},
+	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true},
+	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, HasRemote: true},
+	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, ModeLocal: true, HasRemote: true, HasLocal: true},
+	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, ModeLocal: true, HasRemote: true},
+	RegisterNew{NameValid: true, RemoteValid: true, LocalValid: true, ModeValid: true, HasRemote: true, Closing: true},
+	RegisterExisting{ReqRemote: ReqMatchSame}, RegisterExisting{ReqRemote: ReqMatchDifferent},
+	RegisterExisting{ReqLocal: ReqMatchSame}, RegisterExisting{ReqLocal: ReqMatchDifferent},
+	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame},
+	RegisterExisting{ReqLocal: ReqMatchSame, ScanStatus: ScanStatusIncompleteInventory},
+	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, ScanStatus: ScanStatusIncompleteInventory},
+	RegisterExisting{ReqLocal: ReqMatchSame, ScanStatus: ScanStatusFatalError},
+	RegisterExisting{ReqLocal: ReqMatchSame, HasCards: true},
+	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasIntegrations: true},
+	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasGroupLeases: true},
+	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasStartOrders: true},
+	RegisterExisting{ModeLocal: true, ReqLocal: ReqMatchSame, HasGroups: true}, CommitFirstBind{},
+	CommitFirstBind{Closing: true}, RollbackFirstBind{},
+	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, Room: true},
+	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, SameTarget: true, ScanStatus: ScanStatusIncompleteInventory, HasCards: true, HasIntegrations: true, HasGroupLeases: true, HasStartOrders: true, HasGroups: true},
+	RebindCheck{ClientValid: true, TargetValid: true, Room: true},
+	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true, ScanStatus: ScanStatusIncompleteInventory, Room: true},
+	RebindCheck{ClientValid: true, TargetValid: true, ExpectedMatch: true},
 	RebindNoop{ClientValid: true, TargetValid: true, ExpectedMatch: true},
-	RebindBegin{TargetKind: BindingKindOrigin, ClientValid: true, TargetValid: true, ExpectedMatch: true, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: true},
-	RebindBegin{TargetKind: BindingKindLocal, ClientValid: true, TargetValid: true, ExpectedMatch: true, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: true},
-	RebindBegin{TargetKind: BindingKindLocal, ClientValid: true, TargetValid: true, ExpectedMatch: true, ScanStatus: ScanStatusClean, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: false},
-	RebindBegin{TargetKind: BindingKindLocal, ClientValid: true, TargetValid: true, ExpectedMatch: true, ScanStatus: ScanStatusIncompleteInventory, HasCards: false, HasIntegrations: false, HasGroupLeases: false, HasStartOrders: false, HasGroups: false, Room: true},
-	RebindCommit{},
-	RebindFinish{},
-	RebindVoid{},
-	RebindVoidFailed{},
-	RecoverOpen{},
-	CheckApplied{ReceiptMatch: true},
-	CheckApplied{ReceiptMatch: false},
-	AllowStartHost{SameHost: true},
-	AllowStartHost{SameHost: false},
+	RebindBegin{TargetKind: BindingKindOrigin, ClientValid: true, TargetValid: true, ExpectedMatch: true, Room: true},
+	RebindBegin{TargetKind: BindingKindLocal, ClientValid: true, TargetValid: true, ExpectedMatch: true, Room: true},
+	RebindBegin{TargetKind: BindingKindLocal, ClientValid: true, TargetValid: true, ExpectedMatch: true},
+	RebindBegin{TargetKind: BindingKindLocal, ClientValid: true, TargetValid: true, ExpectedMatch: true, ScanStatus: ScanStatusIncompleteInventory, Room: true},
+	RebindCommit{}, RebindFinish{}, RebindVoid{}, RebindVoidFailed{}, RecoverOpen{}, CheckApplied{ReceiptMatch: true},
+	CheckApplied{}, AllowStartHost{SameHost: true}, AllowStartHost{},
 }
 
 func encodeParams(p Params) string {
@@ -122,51 +111,17 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsRegistered(s State, p Params) string {
-	return vectortest.Bool(IsRegistered(s, p))
-}
-
-func encodeQueryIsBound(s State, p Params) string {
-	return vectortest.Bool(IsBound(s, p))
-}
-
-func encodeQueryIsLocal(s State, p Params) string {
-	return vectortest.Bool(IsLocal(s, p))
-}
-
-func encodeQueryIsOrigin(s State, p Params) string {
-	return vectortest.Bool(IsOrigin(s, p))
-}
-
-func encodeQueryIsBroken(s State, p Params) string {
-	return vectortest.Bool(IsBroken(s, p))
-}
-
-func encodeQueryCanRebind(s State, p Params) string {
-	return vectortest.Bool(CanRebind(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isRegistered", encodeQueryIsRegistered(s, p),
-		"isBound", encodeQueryIsBound(s, p),
-		"isLocal", encodeQueryIsLocal(s, p),
-		"isOrigin", encodeQueryIsOrigin(s, p),
-		"isBroken", encodeQueryIsBroken(s, p),
-		"canRebind", encodeQueryCanRebind(s, p),
+		"isRegistered", vectortest.Bool(IsRegistered(s, p)),
+		"isBound", vectortest.Bool(IsBound(s, p)),
+		"isLocal", vectortest.Bool(IsLocal(s, p)),
+		"isOrigin", vectortest.Bool(IsOrigin(s, p)),
+		"isBroken", vectortest.Bool(IsBroken(s, p)),
+		"canRebind", vectortest.Bool(CanRebind(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "projectbinding"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "projectbinding", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

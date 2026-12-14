@@ -368,583 +368,253 @@ func (PruneGroupEligible) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Rejection = RejectionNone
-	s.ActivationAction = ActivationActionNone
-	s.ActorOutcome = ActorOutcomeNone
-	s.Supersede = false
-	s.Selected = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case OpenActivation:
-		return stepOpenActivation(s, ev, p)
+		next := s
+		if !ev.Found {
+			next.ActivationAction = ActivationActionWriteOnce
+		} else if ev.SchemaOK && ev.StampValid {
+			next.ActivationAction = ActivationActionKeepExisting
+		} else {
+			next.ActivationAction = ActivationActionRejectDamaged
+		}
+		if ev.Found && !(ev.SchemaOK && ev.StampValid) {
+			next.Rejection = RejectionActivationDamaged
+		} else {
+			next.Rejection = RejectionNone
+		}
+		return next, true
 	case ResolveActor:
-		return stepResolveActor(s, ev, p)
+		next := s
+		if !ev.Hooked {
+			next.ActorOutcome = ActorOutcomeUseClient
+		} else if !ev.CallerFound {
+			next.ActorOutcome = ActorOutcomeRejectMissing
+		} else if ev.CallerNonblank {
+			next.ActorOutcome = ActorOutcomeUseHost
+		} else {
+			next.ActorOutcome = ActorOutcomeRejectBlank
+		}
+		if ev.Hooked && !(ev.CallerFound && ev.CallerNonblank) {
+			next.Rejection = RejectionAttributionRequired
+		} else {
+			next.Rejection = RejectionNone
+		}
+		return next, true
 	case CheckCounter:
-		return stepCheckCounter(s, ev, p)
+		if ev.High > uint64(p.MaxWord) {
+			return s, false
+		}
+		if ev.Low > uint64(p.MaxWord) {
+			return s, false
+		}
+		if !(ev.High < uint64(p.MaxWord) || ev.Low < uint64(p.MaxWord)) {
+			return s, false
+		}
+		return s, true
 	case CheckCardRecord:
-		return stepCheckCardRecord(s, ev, p)
+		if ev.NextHigh > uint64(p.MaxWord) {
+			return s, false
+		}
+		if ev.NextLow > uint64(p.MaxWord) {
+			return s, false
+		}
+		if !(ev.SchemaOK && ev.TaskMatches && (ev.NextHigh > uint64(0) || ev.NextLow > uint64(0))) {
+			return s, false
+		}
+		return s, true
 	case CheckLedgerSchema:
-		return stepCheckLedgerSchema(s, ev, p)
+		if !(!ev.Found || ev.SchemaOK) {
+			return s, false
+		}
+		return s, true
 	case AdmitRecordState:
-		return stepAdmitRecordState(s, ev, p)
+		if ev.State >= CardStateCount {
+			return s, false
+		}
+		next := s
+		if ev.State == CardStateWorking || ev.State == CardStateReview {
+			next.Rejection = RejectionNone
+		} else {
+			next.Rejection = RejectionCardState
+		}
+		return next, true
 	case AdmitRecordShape:
-		return stepAdmitRecordShape(s, ev, p)
+		next := s
+		if ev.NoneFlag && ev.HasItems {
+			next.Rejection = RejectionNoneWithItems
+		} else if !ev.NoneFlag && !ev.HasItems {
+			next.Rejection = RejectionItemsRequired
+		} else if ev.OverLimit {
+			next.Rejection = RejectionTooManyItems
+		} else {
+			next.Rejection = RejectionNone
+		}
+		return next, true
 	case AdmitRecordCategory:
-		return stepAdmitRecordCategory(s, ev, p)
+		if ev.Cat >= CategoryCount {
+			return s, false
+		}
+		if !(ev.Cat == CategoryVerificationGap || ev.Cat == CategoryEnvironment || ev.Cat == CategoryKnownDefect || ev.Cat == CategoryTradeoff || ev.Cat == CategoryScope || ev.Cat == CategoryFollowUp) {
+			return s, false
+		}
+		return s, true
 	case AdmitAnyCategory:
-		return stepAdmitAnyCategory(s, ev, p)
+		if ev.Cat >= CategoryCount {
+			return s, false
+		}
+		if !(ev.Cat != CategoryUnknown) {
+			return s, false
+		}
+		return s, true
 	case SupersedeOnRecord:
-		return stepSupersedeOnRecord(s, ev, p)
+		if ev.Source >= SourceKindCount {
+			return s, false
+		}
+		next := s
+		next.Supersede = !ev.Grant && ev.Source == SourceKindRecord
+		return next, true
 	case AdmitTriageAuthor:
-		return stepAdmitTriageAuthor(s, ev, p)
+		if ev.Kind >= AuthorKindCount {
+			return s, false
+		}
+		next := s
+		if ev.Kind == AuthorKindUnknown || ev.AcceptMode && ev.Kind == AuthorKindAgent {
+			next.Rejection = RejectionAuthorKindInvalid
+		} else if !ev.AuthorPresent {
+			next.Rejection = RejectionAuthorRequired
+		} else if ev.Kind == AuthorKindLeader {
+			if ev.DecisionValid {
+				next.Rejection = RejectionNone
+			} else {
+				next.Rejection = RejectionDecisionRequired
+			}
+		} else if ev.DecisionNonblank {
+			next.Rejection = RejectionDecisionUnexpected
+		} else {
+			next.Rejection = RejectionNone
+		}
+		return next, true
 	case AdmitTriageBatch:
-		return stepAdmitTriageBatch(s, ev, p)
+		next := s
+		if ev.Empty {
+			next.Rejection = RejectionTriageEmpty
+		} else if ev.OverLimit {
+			next.Rejection = RejectionTriageTooMany
+		} else {
+			next.Rejection = RejectionNone
+		}
+		return next, true
 	case AdmitLiveItem:
-		return stepAdmitLiveItem(s, ev, p)
+		next := s
+		if !ev.SyntaxOK || !ev.CardFound || !ev.ItemFound {
+			next.Rejection = RejectionItemUnknown
+		} else if ev.Superseded {
+			next.Rejection = RejectionItemSuperseded
+		} else {
+			next.Rejection = RejectionNone
+		}
+		return next, true
 	case AdmitTriageRecord:
-		return stepAdmitTriageRecord(s, ev, p)
+		if ev.State >= TriageStateCount {
+			return s, false
+		}
+		next := s
+		if ev.State == TriageStateUnknown {
+			next.Rejection = RejectionStateInvalid
+		} else if ev.State == TriageStateCovered || ev.State == TriageStateCarded {
+			if ev.RefCardExists {
+				next.Rejection = RejectionNone
+			} else {
+				next.Rejection = RejectionRefInvalid
+			}
+		} else if ev.State == TriageStateDuplicate {
+			if !ev.RefSelf && ev.RefDupLive {
+				next.Rejection = RejectionNone
+			} else {
+				next.Rejection = RejectionRefInvalid
+			}
+		} else if ev.State == TriageStateBatched {
+			if ev.RefLabelValid {
+				next.Rejection = RejectionNone
+			} else {
+				next.Rejection = RejectionRefInvalid
+			}
+		} else if ev.State == TriageStateOpen {
+			if ev.RefEmpty {
+				next.Rejection = RejectionNone
+			} else {
+				next.Rejection = RejectionRefInvalid
+			}
+		} else if !ev.RefEmpty {
+			next.Rejection = RejectionRefInvalid
+		} else if ev.ReasonNonblank {
+			next.Rejection = RejectionNone
+		} else {
+			next.Rejection = RejectionReasonRequired
+		}
+		return next, true
 	case AdmitListFilter:
-		return stepAdmitListFilter(s, ev, p)
+		if ev.FState >= FilterStateCount {
+			return s, false
+		}
+		if ev.FSource >= FilterSourceCount {
+			return s, false
+		}
+		next := s
+		if ev.FState == FilterStateUnknown {
+			next.Rejection = RejectionFilterStateInvalid
+		} else if ev.FSource == FilterSourceUnknown {
+			next.Rejection = RejectionFilterSourceInvalid
+		} else if !ev.TaskValid {
+			next.Rejection = RejectionFilterTaskInvalid
+		} else if !ev.GroupValid {
+			next.Rejection = RejectionFilterGroupInvalid
+		} else if !ev.CategoriesValid {
+			next.Rejection = RejectionCategoryInvalid
+		} else {
+			next.Rejection = RejectionNone
+		}
+		return next, true
 	case SelectListItem:
-		return stepSelectListItem(s, ev, p)
+		if ev.FState >= FilterStateCount {
+			return s, false
+		}
+		if ev.EffState >= TriageStateCount {
+			return s, false
+		}
+		next := s
+		var t0 bool
+		if ev.FState == FilterStateOpen {
+			t0 = ev.EffState == TriageStateOpen
+		} else if ev.FState == FilterStateDecided {
+			t0 = !(ev.EffState == TriageStateOpen)
+		} else {
+			t0 = ev.FState == FilterStateAll
+		}
+		next.Selected = !ev.Superseded && ev.TaskMatch && ev.GroupMatch && ev.SourceMatch && (!ev.HasCategoryFilter || ev.CategoryMatch) && (!ev.IsReviewDeferred || ev.IncludeDeferred || ev.DeferredRequested) && t0
+		return next, true
 	case SelectAcceptItem:
-		return stepSelectAcceptItem(s, ev, p)
+		next := s
+		next.Selected = !ev.Superseded && (!ev.HasCategoryFilter || ev.CategoryMatch) && ev.ProposalPending
+		return next, true
 	case PruneGroupEligible:
-		return stepPruneGroupEligible(s, ev, p)
+		if !(ev.ValidTaskGroup && !ev.ReservedPrefix) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepOpenActivation(s State, ev OpenActivation, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Found
-	var t1 ActivationAction
-	if t0 {
-		t1 = ActivationActionWriteOnce
-	} else {
-		t2 := ev.SchemaOK && ev.StampValid
-		var t3 ActivationAction
-		if t2 {
-			t3 = ActivationActionKeepExisting
-		} else {
-			t3 = ActivationActionRejectDamaged
-		}
-		t1 = t3
-	}
-	t4 := ev.SchemaOK && ev.StampValid
-	t5 := !t4
-	t6 := ev.Found && t5
-	var t7 Rejection
-	if t6 {
-		t7 = RejectionActivationDamaged
-	} else {
-		t7 = RejectionNone
-	}
-	next := s
-	next.ActivationAction = t1
-	next.Rejection = t7
-	return next, true
-}
-
-func stepResolveActor(s State, ev ResolveActor, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Hooked
-	var t1 ActorOutcome
-	if t0 {
-		t1 = ActorOutcomeUseClient
-	} else {
-		t2 := !ev.CallerFound
-		var t3 ActorOutcome
-		if t2 {
-			t3 = ActorOutcomeRejectMissing
-		} else {
-			var t4 ActorOutcome
-			if ev.CallerNonblank {
-				t4 = ActorOutcomeUseHost
-			} else {
-				t4 = ActorOutcomeRejectBlank
-			}
-			t3 = t4
-		}
-		t1 = t3
-	}
-	t5 := ev.CallerFound && ev.CallerNonblank
-	t6 := !t5
-	t7 := ev.Hooked && t6
-	var t8 Rejection
-	if t7 {
-		t8 = RejectionAttributionRequired
-	} else {
-		t8 = RejectionNone
-	}
-	next := s
-	next.ActorOutcome = t1
-	next.Rejection = t8
-	return next, true
-}
-
-func stepCheckCounter(s State, ev CheckCounter, p Params) (State, bool) {
-	if ev.High > uint64(p.MaxWord) {
-		return s, false
-	}
-	if ev.Low > uint64(p.MaxWord) {
-		return s, false
-	}
-	t0 := ev.High < uint64(p.MaxWord)
-	t1 := ev.Low < uint64(p.MaxWord)
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCheckCardRecord(s State, ev CheckCardRecord, p Params) (State, bool) {
-	if ev.NextHigh > uint64(p.MaxWord) {
-		return s, false
-	}
-	if ev.NextLow > uint64(p.MaxWord) {
-		return s, false
-	}
-	t0 := ev.NextHigh > uint64(0)
-	t1 := ev.NextLow > uint64(0)
-	t2 := t0 || t1
-	t3 := ev.TaskMatches && t2
-	t4 := ev.SchemaOK && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCheckLedgerSchema(s State, ev CheckLedgerSchema, p Params) (State, bool) {
-	t0 := !ev.Found
-	t1 := t0 || ev.SchemaOK
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdmitRecordState(s State, ev AdmitRecordState, p Params) (State, bool) {
-	if ev.State >= CardStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.State == CardStateWorking
-	t1 := ev.State == CardStateReview
-	t2 := t0 || t1
-	var t3 Rejection
-	if t2 {
-		t3 = RejectionNone
-	} else {
-		t3 = RejectionCardState
-	}
-	next := s
-	next.Rejection = t3
-	return next, true
-}
-
-func stepAdmitRecordShape(s State, ev AdmitRecordShape, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.NoneFlag && ev.HasItems
-	var t1 Rejection
-	if t0 {
-		t1 = RejectionNoneWithItems
-	} else {
-		t2 := !ev.NoneFlag
-		t3 := !ev.HasItems
-		t4 := t2 && t3
-		var t5 Rejection
-		if t4 {
-			t5 = RejectionItemsRequired
-		} else {
-			var t6 Rejection
-			if ev.OverLimit {
-				t6 = RejectionTooManyItems
-			} else {
-				t6 = RejectionNone
-			}
-			t5 = t6
-		}
-		t1 = t5
-	}
-	next := s
-	next.Rejection = t1
-	return next, true
-}
-
-func stepAdmitRecordCategory(s State, ev AdmitRecordCategory, p Params) (State, bool) {
-	if ev.Cat >= CategoryCount {
-		return s, false
-	}
-	t0 := ev.Cat == CategoryVerificationGap
-	t1 := ev.Cat == CategoryEnvironment
-	t2 := ev.Cat == CategoryKnownDefect
-	t3 := ev.Cat == CategoryTradeoff
-	t4 := ev.Cat == CategoryScope
-	t5 := ev.Cat == CategoryFollowUp
-	t6 := t4 || t5
-	t7 := t3 || t6
-	t8 := t2 || t7
-	t9 := t1 || t8
-	t10 := t0 || t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdmitAnyCategory(s State, ev AdmitAnyCategory, p Params) (State, bool) {
-	if ev.Cat >= CategoryCount {
-		return s, false
-	}
-	t0 := ev.Cat != CategoryUnknown
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSupersedeOnRecord(s State, ev SupersedeOnRecord, p Params) (State, bool) {
-	if ev.Source >= SourceKindCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Grant
-	t1 := ev.Source == SourceKindRecord
-	t2 := t0 && t1
-	next := s
-	next.Supersede = t2
-	return next, true
-}
-
-func stepAdmitTriageAuthor(s State, ev AdmitTriageAuthor, p Params) (State, bool) {
-	if ev.Kind >= AuthorKindCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.Kind == AuthorKindUnknown
-	t1 := ev.Kind == AuthorKindAgent
-	t2 := ev.AcceptMode && t1
-	t3 := t0 || t2
-	var t4 Rejection
-	if t3 {
-		t4 = RejectionAuthorKindInvalid
-	} else {
-		t5 := !ev.AuthorPresent
-		var t6 Rejection
-		if t5 {
-			t6 = RejectionAuthorRequired
-		} else {
-			t7 := ev.Kind == AuthorKindLeader
-			var t8 Rejection
-			if t7 {
-				var t9 Rejection
-				if ev.DecisionValid {
-					t9 = RejectionNone
-				} else {
-					t9 = RejectionDecisionRequired
-				}
-				t8 = t9
-			} else {
-				var t10 Rejection
-				if ev.DecisionNonblank {
-					t10 = RejectionDecisionUnexpected
-				} else {
-					t10 = RejectionNone
-				}
-				t8 = t10
-			}
-			t6 = t8
-		}
-		t4 = t6
-	}
-	next := s
-	next.Rejection = t4
-	return next, true
-}
-
-func stepAdmitTriageBatch(s State, ev AdmitTriageBatch, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Rejection
-	if ev.Empty {
-		t0 = RejectionTriageEmpty
-	} else {
-		var t1 Rejection
-		if ev.OverLimit {
-			t1 = RejectionTriageTooMany
-		} else {
-			t1 = RejectionNone
-		}
-		t0 = t1
-	}
-	next := s
-	next.Rejection = t0
-	return next, true
-}
-
-func stepAdmitLiveItem(s State, ev AdmitLiveItem, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.SyntaxOK
-	t1 := !ev.CardFound
-	t2 := !ev.ItemFound
-	t3 := t1 || t2
-	t4 := t0 || t3
-	var t5 Rejection
-	if t4 {
-		t5 = RejectionItemUnknown
-	} else {
-		var t6 Rejection
-		if ev.Superseded {
-			t6 = RejectionItemSuperseded
-		} else {
-			t6 = RejectionNone
-		}
-		t5 = t6
-	}
-	next := s
-	next.Rejection = t5
-	return next, true
-}
-
-func stepAdmitTriageRecord(s State, ev AdmitTriageRecord, p Params) (State, bool) {
-	if ev.State >= TriageStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.State == TriageStateUnknown
-	var t1 Rejection
-	if t0 {
-		t1 = RejectionStateInvalid
-	} else {
-		t2 := ev.State == TriageStateCovered
-		t3 := ev.State == TriageStateCarded
-		t4 := t2 || t3
-		var t5 Rejection
-		if t4 {
-			var t6 Rejection
-			if ev.RefCardExists {
-				t6 = RejectionNone
-			} else {
-				t6 = RejectionRefInvalid
-			}
-			t5 = t6
-		} else {
-			t7 := ev.State == TriageStateDuplicate
-			var t8 Rejection
-			if t7 {
-				t9 := !ev.RefSelf
-				t10 := t9 && ev.RefDupLive
-				var t11 Rejection
-				if t10 {
-					t11 = RejectionNone
-				} else {
-					t11 = RejectionRefInvalid
-				}
-				t8 = t11
-			} else {
-				t12 := ev.State == TriageStateBatched
-				var t13 Rejection
-				if t12 {
-					var t14 Rejection
-					if ev.RefLabelValid {
-						t14 = RejectionNone
-					} else {
-						t14 = RejectionRefInvalid
-					}
-					t13 = t14
-				} else {
-					t15 := ev.State == TriageStateOpen
-					var t16 Rejection
-					if t15 {
-						var t17 Rejection
-						if ev.RefEmpty {
-							t17 = RejectionNone
-						} else {
-							t17 = RejectionRefInvalid
-						}
-						t16 = t17
-					} else {
-						t18 := !ev.RefEmpty
-						var t19 Rejection
-						if t18 {
-							t19 = RejectionRefInvalid
-						} else {
-							var t20 Rejection
-							if ev.ReasonNonblank {
-								t20 = RejectionNone
-							} else {
-								t20 = RejectionReasonRequired
-							}
-							t19 = t20
-						}
-						t16 = t19
-					}
-					t13 = t16
-				}
-				t8 = t13
-			}
-			t5 = t8
-		}
-		t1 = t5
-	}
-	next := s
-	next.Rejection = t1
-	return next, true
-}
-
-func stepAdmitListFilter(s State, ev AdmitListFilter, p Params) (State, bool) {
-	if ev.FState >= FilterStateCount {
-		return s, false
-	}
-	if ev.FSource >= FilterSourceCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.FState == FilterStateUnknown
-	var t1 Rejection
-	if t0 {
-		t1 = RejectionFilterStateInvalid
-	} else {
-		t2 := ev.FSource == FilterSourceUnknown
-		var t3 Rejection
-		if t2 {
-			t3 = RejectionFilterSourceInvalid
-		} else {
-			t4 := !ev.TaskValid
-			var t5 Rejection
-			if t4 {
-				t5 = RejectionFilterTaskInvalid
-			} else {
-				t6 := !ev.GroupValid
-				var t7 Rejection
-				if t6 {
-					t7 = RejectionFilterGroupInvalid
-				} else {
-					t8 := !ev.CategoriesValid
-					var t9 Rejection
-					if t8 {
-						t9 = RejectionCategoryInvalid
-					} else {
-						t9 = RejectionNone
-					}
-					t7 = t9
-				}
-				t5 = t7
-			}
-			t3 = t5
-		}
-		t1 = t3
-	}
-	next := s
-	next.Rejection = t1
-	return next, true
-}
-
-func stepSelectListItem(s State, ev SelectListItem, p Params) (State, bool) {
-	if ev.FState >= FilterStateCount {
-		return s, false
-	}
-	if ev.EffState >= TriageStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Superseded
-	t1 := !ev.HasCategoryFilter
-	t2 := t1 || ev.CategoryMatch
-	t3 := !ev.IsReviewDeferred
-	t4 := ev.IncludeDeferred || ev.DeferredRequested
-	t5 := t3 || t4
-	t6 := ev.FState == FilterStateOpen
-	var t7 bool
-	if t6 {
-		t8 := ev.EffState == TriageStateOpen
-		t7 = t8
-	} else {
-		t9 := ev.FState == FilterStateDecided
-		var t10 bool
-		if t9 {
-			t11 := ev.EffState == TriageStateOpen
-			t12 := !t11
-			t10 = t12
-		} else {
-			t13 := ev.FState == FilterStateAll
-			t10 = t13
-		}
-		t7 = t10
-	}
-	t14 := t5 && t7
-	t15 := t2 && t14
-	t16 := ev.SourceMatch && t15
-	t17 := ev.GroupMatch && t16
-	t18 := ev.TaskMatch && t17
-	t19 := t0 && t18
-	next := s
-	next.Selected = t19
-	return next, true
-}
-
-func stepSelectAcceptItem(s State, ev SelectAcceptItem, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Superseded
-	t1 := !ev.HasCategoryFilter
-	t2 := t1 || ev.CategoryMatch
-	t3 := t2 && ev.ProposalPending
-	t4 := t0 && t3
-	next := s
-	next.Selected = t4
-	return next, true
-}
-
-func stepPruneGroupEligible(s State, ev PruneGroupEligible, p Params) (State, bool) {
-	t0 := !ev.ReservedPrefix
-	t1 := ev.ValidTaskGroup && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // IsAccepted evaluates the isAccepted query.
 func IsAccepted(s State, p Params) bool {
-	t0 := s.Rejection == RejectionNone
-	return t0
+	return s.Rejection == RejectionNone
 }
 
 // ShouldSupersede evaluates the shouldSupersede query.

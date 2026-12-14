@@ -13,9 +13,7 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Admit{},
-	Repeat{},
-	Lookup{},
+	Admit{}, Repeat{}, Lookup{},
 }
 
 func encodeParams(p Params) string {
@@ -42,31 +40,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryTaken(s State, p Params) string {
-	return vectortest.Bool(Taken(s, p))
-}
-
-func encodeQuerySingle(s State, p Params) string {
-	return vectortest.Bool(Single(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"taken", encodeQueryTaken(s, p),
-		"single", encodeQuerySingle(s, p),
+		"taken", vectortest.Bool(Taken(s, p)),
+		"single", vectortest.Bool(Single(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "serverproposal"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "serverproposal", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

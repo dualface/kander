@@ -186,351 +186,171 @@ func (CacheStore) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Rev = 0
-	s.HasEpoch = false
-	s.Broken = false
-	s.WritePhase = WritePhaseIdle
-	s.Attempt = AttemptStatusNone
-	s.AttemptRev = 0
-	s.AttemptSameEpoch = false
-	s.LastSnapshotFromPolicy = false
-	s.LastRecordDecision = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case AdmitPut:
-		return stepAdmitPut(s, ev, p)
+		if !(!s.Broken && ev.ClientValid && ev.ValuesValid && (ev.ReceiptExists || ev.SubmitterValid)) {
+			return s, false
+		}
+		return s, true
 	case WriteBegin:
-		return stepWriteBegin(s, ev, p)
+		if ev.Expected > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.WritePhase == WritePhaseIdle && !s.Broken && ev.ClientValid && ev.ValuesValid && ev.SubmitterValid && ev.Expected == s.Rev && ev.Room && s.Rev < uint64(p.MaxRev)) {
+			return s, false
+		}
+		next := s
+		next.WritePhase = WritePhaseAuditAppended
+		next.Attempt = AttemptStatusUnapplied
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.AttemptRev = t0
+		next.AttemptSameEpoch = true
+		return next, true
 	case WriteCommit:
-		return stepWriteCommit(s, ev, p)
+		if !(s.WritePhase == WritePhaseAuditAppended && !s.Broken && s.Attempt == AttemptStatusUnapplied && s.AttemptRev == s.Rev+uint64(1)) {
+			return s, false
+		}
+		next := s
+		if s.AttemptRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = s.AttemptRev
+		next.HasEpoch = true
+		next.WritePhase = WritePhasePolicyReplaced
+		next.Attempt = AttemptStatusApplied
+		return next, true
 	case WriteFinish:
-		return stepWriteFinish(s, ev, p)
+		if !(s.WritePhase == WritePhasePolicyReplaced && !s.Broken) {
+			return s, false
+		}
+		next := s
+		next.WritePhase = WritePhaseIdle
+		return next, true
 	case WriteVoid:
-		return stepWriteVoid(s, ev, p)
+		if !(s.WritePhase == WritePhaseAuditAppended && !s.Broken && s.Attempt == AttemptStatusUnapplied) {
+			return s, false
+		}
+		next := s
+		next.WritePhase = WritePhaseIdle
+		next.Attempt = AttemptStatusVoided
+		return next, true
 	case WriteVoidFailed:
-		return stepWriteVoidFailed(s, ev, p)
+		if !(s.WritePhase == WritePhaseAuditAppended && !s.Broken && s.Attempt == AttemptStatusUnapplied) {
+			return s, false
+		}
+		next := s
+		next.WritePhase = WritePhaseIdle
+		next.Broken = true
+		return next, true
 	case RecoverOpen:
-		return stepRecoverOpen(s, ev, p)
+		if !(!ev.DiskFound && s.Rev == uint64(0) && !s.HasEpoch || ev.DiskFound && ev.DiskRevPositive && ev.DiskHasEpoch && ev.DiskHasValues && s.Rev > uint64(0) && s.HasEpoch) {
+			return s, false
+		}
+		next := s
+		next.Broken = false
+		next.WritePhase = WritePhaseIdle
+		if s.Attempt == AttemptStatusUnapplied {
+			if s.Rev > uint64(0) && s.AttemptSameEpoch && s.AttemptRev <= s.Rev {
+				next.Attempt = AttemptStatusApplied
+			} else {
+				next.Attempt = AttemptStatusVoided
+			}
+		} else {
+			next.Attempt = s.Attempt
+		}
+		return next, true
 	case CheckApplied:
-		return stepCheckApplied(s, ev, p)
+		if !(s.WritePhase == WritePhaseIdle && !s.Broken && ev.KeyMatch && s.Attempt == AttemptStatusApplied && s.Rev > uint64(0) && s.AttemptSameEpoch && s.AttemptRev <= s.Rev) {
+			return s, false
+		}
+		return s, true
 	case RequireCurrent:
-		return stepRequireCurrent(s, ev, p)
+		if ev.ReqRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.Rev == uint64(0) || ev.ReqRev == s.Rev) {
+			return s, false
+		}
+		return s, true
 	case CheckSnapshotClaim:
-		return stepCheckSnapshotClaim(s, ev, p)
+		if ev.ReqRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(!ev.Creates && (ev.BranchModeEmpty || ev.BranchModeValid) || ev.Creates && !ev.BranchModeEmpty && ev.BranchModeValid && (s.Rev == uint64(0) || ev.ReqRev == s.Rev)) {
+			return s, false
+		}
+		next := s
+		next.LastSnapshotFromPolicy = s.Rev > uint64(0)
+		return next, true
 	case SelectSnapshotSource:
-		return stepSelectSnapshotSource(s, ev, p)
+		if !(s.Rev > uint64(0) || ev.BranchModeValid) {
+			return s, false
+		}
+		next := s
+		next.LastSnapshotFromPolicy = s.Rev > uint64(0)
+		return next, true
 	case CheckBatchRole:
-		return stepCheckBatchRole(s, ev, p)
+		var t0 bool
+		if ev.AnyMemberLarge {
+			t0 = ev.LargeRequired
+		} else {
+			t0 = ev.SmallRequired
+		}
+		if !(!(s.Rev > uint64(0) && ev.RoleListed && t0 && ev.MarkedNA) || ev.HasDecision && ev.DecisionOnMember) {
+			return s, false
+		}
+		next := s
+		var t1 bool
+		if ev.AnyMemberLarge {
+			t1 = ev.LargeRequired
+		} else {
+			t1 = ev.SmallRequired
+		}
+		next.LastRecordDecision = s.Rev > uint64(0) && ev.RoleListed && t1 && ev.MarkedNA
+		return next, true
 	case CacheBehind:
-		return stepCacheBehind(s, ev, p)
+		if ev.Status >= CacheStatusCount {
+			return s, false
+		}
+		var t0 bool
+		if ev.Status == CacheStatusUnset || ev.Status == CacheStatusSet {
+			t0 = !ev.SameEpoch || ev.NextRevGtBase
+		} else {
+			t0 = ev.NextRevPositive
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	case CacheStore:
-		return stepCacheStore(s, ev, p)
+		if ev.Status >= CacheStatusCount {
+			return s, false
+		}
+		var t0 bool
+		if ev.Status == CacheStatusUnset || ev.Status == CacheStatusSet {
+			t0 = !ev.SameEpoch || ev.NextRevGtBase
+		} else {
+			t0 = true
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepAdmitPut(s State, ev AdmitPut, p Params) (State, bool) {
-	t0 := !s.Broken
-	t1 := ev.ReceiptExists || ev.SubmitterValid
-	t2 := ev.ValuesValid && t1
-	t3 := ev.ClientValid && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWriteBegin(s State, ev WriteBegin, p Params) (State, bool) {
-	if ev.Expected > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.WritePhase == WritePhaseIdle
-	t1 := !s.Broken
-	t2 := ev.Expected == s.Rev
-	t3 := s.Rev < uint64(p.MaxRev)
-	t4 := ev.Room && t3
-	t5 := t2 && t4
-	t6 := ev.SubmitterValid && t5
-	t7 := ev.ValuesValid && t6
-	t8 := ev.ClientValid && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	t11 := s.Rev + uint64(1)
-	if t11 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.WritePhase = WritePhaseAuditAppended
-	next.Attempt = AttemptStatusUnapplied
-	next.AttemptRev = t11
-	next.AttemptSameEpoch = true
-	return next, true
-}
-
-func stepWriteCommit(s State, ev WriteCommit, p Params) (State, bool) {
-	t0 := s.WritePhase == WritePhaseAuditAppended
-	t1 := !s.Broken
-	t2 := s.Attempt == AttemptStatusUnapplied
-	t3 := s.Rev + uint64(1)
-	t4 := s.AttemptRev == t3
-	t5 := t2 && t4
-	t6 := t1 && t5
-	t7 := t0 && t6
-	if !t7 {
-		return s, false
-	}
-	if s.AttemptRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Rev = s.AttemptRev
-	next.HasEpoch = true
-	next.WritePhase = WritePhasePolicyReplaced
-	next.Attempt = AttemptStatusApplied
-	return next, true
-}
-
-func stepWriteFinish(s State, ev WriteFinish, p Params) (State, bool) {
-	t0 := s.WritePhase == WritePhasePolicyReplaced
-	t1 := !s.Broken
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.WritePhase = WritePhaseIdle
-	return next, true
-}
-
-func stepWriteVoid(s State, ev WriteVoid, p Params) (State, bool) {
-	t0 := s.WritePhase == WritePhaseAuditAppended
-	t1 := !s.Broken
-	t2 := s.Attempt == AttemptStatusUnapplied
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.WritePhase = WritePhaseIdle
-	next.Attempt = AttemptStatusVoided
-	return next, true
-}
-
-func stepWriteVoidFailed(s State, ev WriteVoidFailed, p Params) (State, bool) {
-	t0 := s.WritePhase == WritePhaseAuditAppended
-	t1 := !s.Broken
-	t2 := s.Attempt == AttemptStatusUnapplied
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.WritePhase = WritePhaseIdle
-	next.Broken = true
-	return next, true
-}
-
-func stepRecoverOpen(s State, ev RecoverOpen, p Params) (State, bool) {
-	t0 := !ev.DiskFound
-	t1 := s.Rev == uint64(0)
-	t2 := !s.HasEpoch
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.Rev > uint64(0)
-	t6 := t5 && s.HasEpoch
-	t7 := ev.DiskHasValues && t6
-	t8 := ev.DiskHasEpoch && t7
-	t9 := ev.DiskRevPositive && t8
-	t10 := ev.DiskFound && t9
-	t11 := t4 || t10
-	if !t11 {
-		return s, false
-	}
-	t12 := s.Attempt == AttemptStatusUnapplied
-	var t13 AttemptStatus
-	if t12 {
-		t14 := s.Rev > uint64(0)
-		t15 := s.AttemptRev <= s.Rev
-		t16 := s.AttemptSameEpoch && t15
-		t17 := t14 && t16
-		var t18 AttemptStatus
-		if t17 {
-			t18 = AttemptStatusApplied
-		} else {
-			t18 = AttemptStatusVoided
-		}
-		t13 = t18
-	} else {
-		t13 = s.Attempt
-	}
-	next := s
-	next.Broken = false
-	next.WritePhase = WritePhaseIdle
-	next.Attempt = t13
-	return next, true
-}
-
-func stepCheckApplied(s State, ev CheckApplied, p Params) (State, bool) {
-	t0 := s.WritePhase == WritePhaseIdle
-	t1 := !s.Broken
-	t2 := s.Attempt == AttemptStatusApplied
-	t3 := s.Rev > uint64(0)
-	t4 := s.AttemptRev <= s.Rev
-	t5 := s.AttemptSameEpoch && t4
-	t6 := t3 && t5
-	t7 := t2 && t6
-	t8 := ev.KeyMatch && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRequireCurrent(s State, ev RequireCurrent, p Params) (State, bool) {
-	if ev.ReqRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Rev == uint64(0)
-	t1 := ev.ReqRev == s.Rev
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCheckSnapshotClaim(s State, ev CheckSnapshotClaim, p Params) (State, bool) {
-	if ev.ReqRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := !ev.Creates
-	t1 := ev.BranchModeEmpty || ev.BranchModeValid
-	t2 := t0 && t1
-	t3 := !ev.BranchModeEmpty
-	t4 := s.Rev == uint64(0)
-	t5 := ev.ReqRev == s.Rev
-	t6 := t4 || t5
-	t7 := ev.BranchModeValid && t6
-	t8 := t3 && t7
-	t9 := ev.Creates && t8
-	t10 := t2 || t9
-	if !t10 {
-		return s, false
-	}
-	t11 := s.Rev > uint64(0)
-	next := s
-	next.LastSnapshotFromPolicy = t11
-	return next, true
-}
-
-func stepSelectSnapshotSource(s State, ev SelectSnapshotSource, p Params) (State, bool) {
-	t0 := s.Rev > uint64(0)
-	t1 := t0 || ev.BranchModeValid
-	if !t1 {
-		return s, false
-	}
-	t2 := s.Rev > uint64(0)
-	next := s
-	next.LastSnapshotFromPolicy = t2
-	return next, true
-}
-
-func stepCheckBatchRole(s State, ev CheckBatchRole, p Params) (State, bool) {
-	t0 := s.Rev > uint64(0)
-	var t1 bool
-	if ev.AnyMemberLarge {
-		t1 = ev.LargeRequired
-	} else {
-		t1 = ev.SmallRequired
-	}
-	t2 := t1 && ev.MarkedNA
-	t3 := ev.RoleListed && t2
-	t4 := t0 && t3
-	t5 := !t4
-	t6 := ev.HasDecision && ev.DecisionOnMember
-	t7 := t5 || t6
-	if !t7 {
-		return s, false
-	}
-	t8 := s.Rev > uint64(0)
-	var t9 bool
-	if ev.AnyMemberLarge {
-		t9 = ev.LargeRequired
-	} else {
-		t9 = ev.SmallRequired
-	}
-	t10 := t9 && ev.MarkedNA
-	t11 := ev.RoleListed && t10
-	t12 := t8 && t11
-	next := s
-	next.LastRecordDecision = t12
-	return next, true
-}
-
-func stepCacheBehind(s State, ev CacheBehind, p Params) (State, bool) {
-	if ev.Status >= CacheStatusCount {
-		return s, false
-	}
-	t0 := ev.Status == CacheStatusUnset
-	t1 := ev.Status == CacheStatusSet
-	t2 := t0 || t1
-	var t3 bool
-	if t2 {
-		t4 := !ev.SameEpoch
-		t5 := t4 || ev.NextRevGtBase
-		t3 = t5
-	} else {
-		t3 = ev.NextRevPositive
-	}
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCacheStore(s State, ev CacheStore, p Params) (State, bool) {
-	if ev.Status >= CacheStatusCount {
-		return s, false
-	}
-	t0 := ev.Status == CacheStatusUnset
-	t1 := ev.Status == CacheStatusSet
-	t2 := t0 || t1
-	var t3 bool
-	if t2 {
-		t4 := !ev.SameEpoch
-		t5 := t4 || ev.NextRevGtBase
-		t3 = t5
-	} else {
-		t3 = true
-	}
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // IsSet evaluates the isSet query.
 func IsSet(s State, p Params) bool {
-	t0 := s.Rev > uint64(0)
-	return t0
+	return s.Rev > uint64(0)
 }
 
 // IsBroken evaluates the isBroken query.
@@ -540,13 +360,7 @@ func IsBroken(s State, p Params) bool {
 
 // AttemptApplied evaluates the attemptApplied query.
 func AttemptApplied(s State, p Params) bool {
-	t0 := s.Attempt == AttemptStatusApplied
-	t1 := s.Rev > uint64(0)
-	t2 := s.AttemptRev <= s.Rev
-	t3 := s.AttemptSameEpoch && t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	return t5
+	return s.Attempt == AttemptStatusApplied && s.Rev > uint64(0) && s.AttemptSameEpoch && s.AttemptRev <= s.Rev
 }
 
 // SnapshotFromPolicy evaluates the snapshotFromPolicy query.

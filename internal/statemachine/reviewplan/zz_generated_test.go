@@ -21,50 +21,41 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Create{Batches: 1, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
+	Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
 	Create{Batches: 2, Seal: true, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
-	Create{Batches: 1, Seal: true, CoversAll: false, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
-	Create{Batches: 1, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: false, GroupCovered: true},
-	Create{Batches: 1, Seal: true, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: false},
-	Create{Batches: 1, Seal: false, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: false},
-	Extend{Rebind: true, Sync: false, Batch: false, Drop: false, Release: false, Resolve: false, Retarget: false, AddMembers: false, Decision: false},
-	Extend{Rebind: true, Sync: true, Batch: false, Drop: false, Release: false, Resolve: false, Retarget: false, AddMembers: false, Decision: false},
-	Extend{Rebind: false, Sync: false, Batch: false, Drop: false, Release: true, Resolve: false, Retarget: false, AddMembers: false, Decision: true},
-	Extend{Rebind: false, Sync: false, Batch: false, Drop: false, Release: false, Resolve: false, Retarget: true, AddMembers: false, Decision: false},
-	Extend{Rebind: false, Sync: false, Batch: false, Drop: false, Release: false, Resolve: false, Retarget: true, AddMembers: false, Decision: true},
-	Extend{Rebind: false, Sync: false, Batch: false, Drop: false, Release: false, Resolve: false, Retarget: false, AddMembers: true, Decision: false},
-	Extend{Rebind: false, Sync: false, Batch: true, Drop: false, Release: false, Resolve: false, Retarget: false, AddMembers: true, Decision: false},
-	Admit{Cas: true, OtherOp: false, BatchOnly: true, Owed: true},
-	Admit{Cas: true, OtherOp: false, BatchOnly: true, Owed: false},
-	Append{Seal: false, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
-	Append{Seal: false, Owed: true, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
-	Append{Seal: true, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
-	Append{Seal: true, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: false},
-	Append{Seal: false, Owed: false, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: false},
+	Create{Batches: 1, Seal: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true, GroupCovered: true},
+	Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupCovered: true},
+	Create{Batches: 1, Seal: true, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true},
+	Create{Batches: 1, CoversAll: true, Chain: true, NoUnplannedRuns: true, MembersFree: true, GroupFree: true},
+	Extend{Rebind: true}, Extend{Rebind: true, Sync: true}, Extend{Release: true, Decision: true}, Extend{Retarget: true},
+	Extend{Retarget: true, Decision: true}, Extend{AddMembers: true}, Extend{Batch: true, AddMembers: true},
+	Admit{Cas: true, BatchOnly: true, Owed: true}, Admit{Cas: true, BatchOnly: true},
+	Append{Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
+	Append{Owed: true, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
+	Append{Seal: true, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
+	Append{Seal: true, Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true},
+	Append{Cas: true, Binding: true, MembersActive: true, PreviousClosed: true, Requirements: true, AllAssigned: true, NoDropOwed: true},
 	Seal{Cas: true, AllAssigned: true, NoDropOwed: true, GroupCovered: true},
-	Seal{Cas: true, AllAssigned: true, NoDropOwed: true, GroupCovered: false},
-	Rebind{Cas: true, Exact: true, MembersActive: true},
-	Sync{Cas: true, CyclesCurrent: true, Targets: true},
-	Retarget{At: 0, Cas: true, Binding: true, Chain: true, TargetKept: true},
-	Retarget{At: 0, Cas: true, Binding: true, Chain: true, TargetKept: false},
+	Seal{Cas: true, AllAssigned: true, NoDropOwed: true}, Rebind{Cas: true, Exact: true, MembersActive: true},
+	Sync{Cas: true, CyclesCurrent: true, Targets: true}, Retarget{Cas: true, Binding: true, Chain: true, TargetKept: true},
+	Retarget{Cas: true, Binding: true, Chain: true},
 	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: true, NoUnplannedRuns: true},
-	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: false, GroupFree: true, NoUnplannedRuns: true},
-	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: false, NoUnplannedRuns: true},
-	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: true, NoUnplannedRuns: false},
-	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: false, RetainRoles: false, GroupFree: true, NoUnplannedRuns: true},
+	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, GroupFree: true, NoUnplannedRuns: true},
+	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, NoUnplannedRuns: true},
+	AddMembers{Cas: true, Active: true, Free: true, Group: true, Language: true, CandidateClear: true, GroupFree: true},
+	Drop{N: 1, Cas: true, Trailing: true, GroupFree: true, NoUnplannedRuns: true},
 	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true, GroupFree: true, NoUnplannedRuns: true},
-	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true, GroupFree: false, NoUnplannedRuns: true},
-	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true, GroupFree: true, NoUnplannedRuns: false},
+	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true, NoUnplannedRuns: true},
+	Drop{N: 1, Cas: true, Trailing: true, WithoutRuns: true, RetainRoles: true, GroupFree: true},
 	Release{Cas: true, Decision: true, Members: true, Accepted: true},
 	Resolve{Cas: true, Fresh: true, Covered: true, Published: true, Git: true},
-	Resolve{Cas: true, Fresh: true, Covered: true, Published: true, Git: false},
-	Run{At: 1},
-	Advance{At: 0, Revision: true, Target: true, NoSuccessor: true, Attribution: true, Settled: true, Dispositions: true},
-	Advance{At: 0, Revision: true, Target: false, NoSuccessor: true, Attribution: true, Settled: true, Dispositions: true},
-	Aggregate{At: 0, Published: true, Lineage: true, Ledger: true},
-	Close{At: 0, Revision: true, ViewHash: true, Conclusions: true, Git: true, Current: true, PreviousClosed: true, Bound: true},
+	Resolve{Cas: true, Fresh: true, Covered: true, Published: true}, Run{At: 1},
+	Advance{Revision: true, Target: true, NoSuccessor: true, Attribution: true, Settled: true, Dispositions: true},
+	Advance{Revision: true, NoSuccessor: true, Attribution: true, Settled: true, Dispositions: true},
+	Aggregate{Published: true, Lineage: true, Ledger: true},
+	Close{Revision: true, ViewHash: true, Conclusions: true, Git: true, Current: true, PreviousClosed: true, Bound: true},
 	Close{At: 1, Revision: true, ViewHash: true, Conclusions: true, Git: true, Current: true, PreviousClosed: true, Bound: true},
-	Close{At: 0, Revision: true, ViewHash: false, Conclusions: true, Git: true, Current: true, PreviousClosed: true, Bound: true},
+	Close{Revision: true, Conclusions: true, Git: true, Current: true, PreviousClosed: true, Bound: true},
 }
 
 func encodeParams(p Params) string {
@@ -129,32 +120,14 @@ func encodeQueryAllClosed(s State, p Params) string {
 	return vectortest.Bool(v)
 }
 
-func encodeQueryUntouched(s State, p Params) string {
-	return vectortest.Bool(Untouched(s, p))
-}
-
-func encodeQueryAnyClosed(s State, p Params) string {
-	return vectortest.Bool(AnyClosed(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
 		"allClosed", encodeQueryAllClosed(s, p),
-		"untouched", encodeQueryUntouched(s, p),
-		"anyClosed", encodeQueryAnyClosed(s, p),
+		"untouched", vectortest.Bool(Untouched(s, p)),
+		"anyClosed", vectortest.Bool(AnyClosed(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewplan"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewplan", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

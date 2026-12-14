@@ -128,362 +128,177 @@ func (WorkerExit) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = ProjectPhaseUnopened
-	s.Prepared = false
-	s.Unpartitioned = false
-	s.RecoverySettle = false
-	s.LeasesSettled = false
-	s.IndexValid = false
-	s.WorkerActive = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case OpenSucceed:
-		return stepOpenSucceed(s, ev, p)
+		if !(s.Phase == ProjectPhaseUnopened) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProjectPhaseReady
+		next.LeasesSettled = true
+		next.IndexValid = true
+		return next, true
 	case OpenFail:
-		return stepOpenFail(s, ev, p)
+		if !(s.Phase == ProjectPhaseUnopened) {
+			return s, false
+		}
+		next := s
+		if ev.OfflineTarget {
+			next.Phase = ProjectPhaseOpenFailed
+		} else {
+			next.Phase = ProjectPhaseUnopened
+		}
+		return next, true
 	case ReopenPublish:
-		return stepReopenPublish(s, ev, p)
+		if !(s.Phase == ProjectPhaseUnopened) {
+			return s, false
+		}
+		next := s
+		if ev.Closing {
+			next.Phase = ProjectPhaseUnopened
+		} else {
+			next.Phase = ProjectPhaseReady
+		}
+		if ev.Closing {
+			next.LeasesSettled = s.LeasesSettled
+		} else {
+			next.LeasesSettled = true
+		}
+		if ev.Closing {
+			next.IndexValid = s.IndexValid
+		} else {
+			next.IndexValid = true
+		}
+		return next, true
 	case FaultPrepared:
-		return stepFaultPrepared(s, ev, p)
+		if !(s.Phase == ProjectPhaseReady) {
+			return s, false
+		}
+		next := s
+		next.Prepared = true
+		next.IndexValid = false
+		if ev.WithWorker {
+			next.Phase = ProjectPhaseRebuilding
+		} else {
+			next.Phase = ProjectPhaseReady
+		}
+		next.WorkerActive = ev.WithWorker
+		return next, true
 	case FaultUnpartitioned:
-		return stepFaultUnpartitioned(s, ev, p)
+		if !(s.Phase == ProjectPhaseReady) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProjectPhaseRebuilding
+		next.Unpartitioned = true
+		next.IndexValid = false
+		next.WorkerActive = true
+		return next, true
 	case HandOff:
-		return stepHandOff(s, ev, p)
+		if !((s.Phase == ProjectPhaseReady || s.Phase == ProjectPhaseRebuilding) && !s.WorkerActive && s.Prepared) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProjectPhaseRebuilding
+		next.IndexValid = false
+		return next, true
 	case StartWorker:
-		return stepStartWorker(s, ev, p)
+		if !(!ev.Closing && s.Phase == ProjectPhaseRebuilding && !s.WorkerActive) {
+			return s, false
+		}
+		next := s
+		next.WorkerActive = true
+		return next, true
 	case ReplayStep:
-		return stepReplayStep(s, ev, p)
+		if !((s.Phase == ProjectPhaseRebuilding || s.Phase == ProjectPhaseReady && (s.RecoverySettle || !s.LeasesSettled)) && s.WorkerActive && (s.Prepared || s.Unpartitioned) && (!ev.PreparedDeparted || s.Prepared) && (!ev.PreparedRemain || s.Prepared) && (!ev.UnpartitionedDeparted || s.Unpartitioned) && (!ev.UnpartitionedRemain || s.Unpartitioned || ev.PreparedDeparted) && (!s.Prepared || ev.PreparedDeparted || ev.PreparedRemain) && (!s.Unpartitioned || ev.UnpartitionedDeparted || ev.UnpartitionedRemain)) {
+			return s, false
+		}
+		next := s
+		next.Prepared = ev.PreparedRemain
+		next.Unpartitioned = ev.UnpartitionedRemain
+		next.RecoverySettle = s.RecoverySettle || ev.PreparedDeparted
+		if ev.PreparedDeparted {
+			next.LeasesSettled = false
+		} else {
+			next.LeasesSettled = s.LeasesSettled
+		}
+		return next, true
 	case FullImportReconciled:
-		return stepFullImportReconciled(s, ev, p)
+		if !(s.Phase == ProjectPhaseRebuilding && !s.Prepared && s.WorkerActive) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProjectPhaseReady
+		next.IndexValid = true
+		return next, true
 	case SettleClaims:
-		return stepSettleClaims(s, ev, p)
+		if !((s.Phase == ProjectPhaseRebuilding || s.Phase == ProjectPhaseReady) && s.WorkerActive && !s.Prepared && s.RecoverySettle) {
+			return s, false
+		}
+		next := s
+		next.RecoverySettle = false
+		return next, true
 	case ConfirmRecoveryLeases:
-		return stepConfirmRecoveryLeases(s, ev, p)
+		if !((s.Phase == ProjectPhaseRebuilding || s.Phase == ProjectPhaseReady) && s.WorkerActive && !s.Prepared && !s.Unpartitioned && !s.RecoverySettle && !s.LeasesSettled) {
+			return s, false
+		}
+		next := s
+		next.LeasesSettled = true
+		return next, true
 	case FinishIndexRebuild:
-		return stepFinishIndexRebuild(s, ev, p)
+		if !((s.Phase == ProjectPhaseRebuilding || s.Phase == ProjectPhaseReady) && s.WorkerActive && !s.Prepared && !s.Unpartitioned && !s.RecoverySettle && s.LeasesSettled) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProjectPhaseReady
+		next.IndexValid = true
+		next.WorkerActive = false
+		return next, true
 	case MarkImportBroken:
-		return stepMarkImportBroken(s, ev, p)
+		if !(s.Phase == ProjectPhaseReady || s.Phase == ProjectPhaseRebuilding) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProjectPhaseBroken
+		next.IndexValid = false
+		return next, true
 	case WorkerExit:
-		return stepWorkerExit(s, ev, p)
+		if !(s.WorkerActive && (ev.Closing || s.Phase == ProjectPhaseBroken || s.Phase != ProjectPhaseRebuilding && !s.RecoverySettle && s.LeasesSettled)) {
+			return s, false
+		}
+		next := s
+		next.WorkerActive = false
+		return next, true
 	}
 	return s, false
 }
 
-func stepOpenSucceed(s State, ev OpenSucceed, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseUnopened
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProjectPhaseReady
-	next.LeasesSettled = true
-	next.IndexValid = true
-	return next, true
-}
-
-func stepOpenFail(s State, ev OpenFail, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseUnopened
-	if !t0 {
-		return s, false
-	}
-	var t1 ProjectPhase
-	if ev.OfflineTarget {
-		t1 = ProjectPhaseOpenFailed
-	} else {
-		t1 = ProjectPhaseUnopened
-	}
-	next := s
-	next.Phase = t1
-	return next, true
-}
-
-func stepReopenPublish(s State, ev ReopenPublish, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseUnopened
-	if !t0 {
-		return s, false
-	}
-	var t1 ProjectPhase
-	if ev.Closing {
-		t1 = ProjectPhaseUnopened
-	} else {
-		t1 = ProjectPhaseReady
-	}
-	var t2 bool
-	if ev.Closing {
-		t2 = s.LeasesSettled
-	} else {
-		t2 = true
-	}
-	var t3 bool
-	if ev.Closing {
-		t3 = s.IndexValid
-	} else {
-		t3 = true
-	}
-	next := s
-	next.Phase = t1
-	next.LeasesSettled = t2
-	next.IndexValid = t3
-	return next, true
-}
-
-func stepFaultPrepared(s State, ev FaultPrepared, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseReady
-	if !t0 {
-		return s, false
-	}
-	var t1 ProjectPhase
-	if ev.WithWorker {
-		t1 = ProjectPhaseRebuilding
-	} else {
-		t1 = ProjectPhaseReady
-	}
-	next := s
-	next.Prepared = true
-	next.IndexValid = false
-	next.Phase = t1
-	next.WorkerActive = ev.WithWorker
-	return next, true
-}
-
-func stepFaultUnpartitioned(s State, ev FaultUnpartitioned, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseReady
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProjectPhaseRebuilding
-	next.Unpartitioned = true
-	next.IndexValid = false
-	next.WorkerActive = true
-	return next, true
-}
-
-func stepHandOff(s State, ev HandOff, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseReady
-	t1 := s.Phase == ProjectPhaseRebuilding
-	t2 := t0 || t1
-	t3 := !s.WorkerActive
-	t4 := t3 && s.Prepared
-	t5 := t2 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProjectPhaseRebuilding
-	next.IndexValid = false
-	return next, true
-}
-
-func stepStartWorker(s State, ev StartWorker, p Params) (State, bool) {
-	t0 := !ev.Closing
-	t1 := s.Phase == ProjectPhaseRebuilding
-	t2 := !s.WorkerActive
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.WorkerActive = true
-	return next, true
-}
-
-func stepReplayStep(s State, ev ReplayStep, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseRebuilding
-	t1 := s.Phase == ProjectPhaseReady
-	t2 := !s.LeasesSettled
-	t3 := s.RecoverySettle || t2
-	t4 := t1 && t3
-	t5 := t0 || t4
-	t6 := s.Prepared || s.Unpartitioned
-	t7 := !ev.PreparedDeparted
-	t8 := t7 || s.Prepared
-	t9 := !ev.PreparedRemain
-	t10 := t9 || s.Prepared
-	t11 := !ev.UnpartitionedDeparted
-	t12 := t11 || s.Unpartitioned
-	t13 := !ev.UnpartitionedRemain
-	t14 := s.Unpartitioned || ev.PreparedDeparted
-	t15 := t13 || t14
-	t16 := !s.Prepared
-	t17 := ev.PreparedDeparted || ev.PreparedRemain
-	t18 := t16 || t17
-	t19 := !s.Unpartitioned
-	t20 := ev.UnpartitionedDeparted || ev.UnpartitionedRemain
-	t21 := t19 || t20
-	t22 := t18 && t21
-	t23 := t15 && t22
-	t24 := t12 && t23
-	t25 := t10 && t24
-	t26 := t8 && t25
-	t27 := t6 && t26
-	t28 := s.WorkerActive && t27
-	t29 := t5 && t28
-	if !t29 {
-		return s, false
-	}
-	t30 := s.RecoverySettle || ev.PreparedDeparted
-	var t31 bool
-	if ev.PreparedDeparted {
-		t31 = false
-	} else {
-		t31 = s.LeasesSettled
-	}
-	next := s
-	next.Prepared = ev.PreparedRemain
-	next.Unpartitioned = ev.UnpartitionedRemain
-	next.RecoverySettle = t30
-	next.LeasesSettled = t31
-	return next, true
-}
-
-func stepFullImportReconciled(s State, ev FullImportReconciled, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseRebuilding
-	t1 := !s.Prepared
-	t2 := t1 && s.WorkerActive
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProjectPhaseReady
-	next.IndexValid = true
-	return next, true
-}
-
-func stepSettleClaims(s State, ev SettleClaims, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseRebuilding
-	t1 := s.Phase == ProjectPhaseReady
-	t2 := t0 || t1
-	t3 := !s.Prepared
-	t4 := t3 && s.RecoverySettle
-	t5 := s.WorkerActive && t4
-	t6 := t2 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.RecoverySettle = false
-	return next, true
-}
-
-func stepConfirmRecoveryLeases(s State, ev ConfirmRecoveryLeases, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseRebuilding
-	t1 := s.Phase == ProjectPhaseReady
-	t2 := t0 || t1
-	t3 := !s.Prepared
-	t4 := !s.Unpartitioned
-	t5 := !s.RecoverySettle
-	t6 := !s.LeasesSettled
-	t7 := t5 && t6
-	t8 := t4 && t7
-	t9 := t3 && t8
-	t10 := s.WorkerActive && t9
-	t11 := t2 && t10
-	if !t11 {
-		return s, false
-	}
-	next := s
-	next.LeasesSettled = true
-	return next, true
-}
-
-func stepFinishIndexRebuild(s State, ev FinishIndexRebuild, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseRebuilding
-	t1 := s.Phase == ProjectPhaseReady
-	t2 := t0 || t1
-	t3 := !s.Prepared
-	t4 := !s.Unpartitioned
-	t5 := !s.RecoverySettle
-	t6 := t5 && s.LeasesSettled
-	t7 := t4 && t6
-	t8 := t3 && t7
-	t9 := s.WorkerActive && t8
-	t10 := t2 && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProjectPhaseReady
-	next.IndexValid = true
-	next.WorkerActive = false
-	return next, true
-}
-
-func stepMarkImportBroken(s State, ev MarkImportBroken, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseReady
-	t1 := s.Phase == ProjectPhaseRebuilding
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProjectPhaseBroken
-	next.IndexValid = false
-	return next, true
-}
-
-func stepWorkerExit(s State, ev WorkerExit, p Params) (State, bool) {
-	t0 := s.Phase == ProjectPhaseBroken
-	t1 := s.Phase != ProjectPhaseRebuilding
-	t2 := !s.RecoverySettle
-	t3 := t2 && s.LeasesSettled
-	t4 := t1 && t3
-	t5 := t0 || t4
-	t6 := ev.Closing || t5
-	t7 := s.WorkerActive && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	next.WorkerActive = false
-	return next, true
-}
-
 // CanSettleClaims evaluates the canSettleClaims query.
 func CanSettleClaims(s State, p Params) bool {
-	t0 := !s.Prepared
-	t1 := t0 && s.RecoverySettle
-	return t1
+	return !s.Prepared && s.RecoverySettle
 }
 
 // CanReconcileIndex evaluates the canReconcileIndex query.
 func CanReconcileIndex(s State, p Params) bool {
-	t0 := s.Phase == ProjectPhaseRebuilding
-	t1 := s.Phase == ProjectPhaseReady
-	t2 := t0 || t1
-	t3 := !s.Prepared
-	t4 := !s.Unpartitioned
-	t5 := !s.RecoverySettle
-	t6 := t4 && t5
-	t7 := t3 && t6
-	t8 := t2 && t7
-	return t8
+	return (s.Phase == ProjectPhaseRebuilding || s.Phase == ProjectPhaseReady) && !s.Prepared && !s.Unpartitioned && !s.RecoverySettle
 }
 
 // CanStartWorker evaluates the canStartWorker query.
 func CanStartWorker(s State, p Params) bool {
-	t0 := s.Phase == ProjectPhaseRebuilding
-	t1 := !s.WorkerActive
-	t2 := t0 && t1
-	return t2
+	return s.Phase == ProjectPhaseRebuilding && !s.WorkerActive
 }
 
 // ServesRequests evaluates the servesRequests query.
 func ServesRequests(s State, p Params) bool {
-	t0 := s.Phase == ProjectPhaseReady
-	return t0
+	return s.Phase == ProjectPhaseReady
 }
 
 // LeasesReady evaluates the leasesReady query.
 func LeasesReady(s State, p Params) bool {
-	t0 := !s.RecoverySettle
-	t1 := t0 && s.LeasesSettled
-	return t1
+	return !s.RecoverySettle && s.LeasesSettled
 }

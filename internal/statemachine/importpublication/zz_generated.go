@@ -168,260 +168,106 @@ func (SettleFailure) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Action = PubActionDone
-	s.Settle = SettleActionLeaveForStartup
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case ValidateIntent:
-		return stepValidateIntent(s, ev, p)
+		if ev.Schema >= IntentSchemaCount {
+			return s, false
+		}
+		if !(ev.SnapshotValid && ev.SourceNonEmpty && ev.CountsValid && (ev.Schema == IntentSchemaSchema1 && ev.EmptyDigestValid && (!ev.StagedDigestPresent || ev.StagedDigestValid) || ev.Schema == IntentSchemaSchema2 && ev.TargetDigestValid && ev.StagedDigestPresent && ev.StagedDigestValid)) {
+			return s, false
+		}
+		return s, true
 	case DecideStep:
-		return stepDecideStep(s, ev, p)
+		if ev.Board >= BoardStateCount {
+			return s, false
+		}
+		if ev.Staging >= StagingStateCount {
+			return s, false
+		}
+		if ev.Backup >= BackupStateCount {
+			return s, false
+		}
+		if ev.Receipt >= ReceiptStateCount {
+			return s, false
+		}
+		next := s
+		if !ev.IntentPresent {
+			if ev.Staging != StagingStateAbsent {
+				next.Action = PubActionDiscardStaging
+			} else {
+				next.Action = PubActionDone
+			}
+		} else if !ev.IntentValid {
+			next.Action = PubActionRejectInvalidIntent
+		} else if ev.Board == BoardStateOther {
+			next.Action = PubActionRejectBoardDigest
+		} else if ev.Receipt == ReceiptStateConflicts {
+			next.Action = PubActionRejectRecordConflict
+		} else if ev.Receipt == ReceiptStateMatches && ev.Board != BoardStateStaged {
+			next.Action = PubActionRejectRecordedWithoutPublished
+		} else if ev.Receipt == ReceiptStateAbsent && ev.Backup != BackupStateAbsent && (ev.Backup != BackupStateTarget || ev.Board == BoardStateTarget || ev.SameDigest) {
+			next.Action = PubActionRejectBackupConflict
+		} else if ev.Board != BoardStateStaged && ev.Staging == StagingStateAbsent {
+			next.Action = PubActionRejectMissingStaging
+		} else if ev.Receipt == ReceiptStateAbsent && ev.Staging != StagingStateAbsent && ev.Staging != StagingStateStaged {
+			next.Action = PubActionRejectStagingDigest
+		} else if ev.Board != BoardStateStaged {
+			if ev.SameDigest {
+				if ev.Board == BoardStateAbsent {
+					next.Action = PubActionRejectMissingBoard
+				} else {
+					next.Action = PubActionRejectBoardDigest
+				}
+			} else if ev.Backup == BackupStateAbsent {
+				if ev.Board == BoardStateAbsent {
+					next.Action = PubActionRejectMissingBoard
+				} else {
+					next.Action = PubActionRenameBoardToBackup
+				}
+			} else {
+				next.Action = PubActionRenameStagingToBoard
+			}
+		} else if ev.Receipt == ReceiptStateAbsent {
+			if ev.SameDigest {
+				if ev.Staging == StagingStateAbsent {
+					next.Action = PubActionRejectMissingStaging
+				} else {
+					next.Action = PubActionWriteRecord
+				}
+			} else if ev.Staging != StagingStateAbsent {
+				next.Action = PubActionRejectBoardDigest
+			} else if ev.Backup != BackupStateTarget {
+				next.Action = PubActionRejectBackupConflict
+			} else {
+				next.Action = PubActionWriteRecord
+			}
+		} else if ev.Staging != StagingStateAbsent {
+			next.Action = PubActionRemoveStaging
+		} else if ev.Backup != BackupStateAbsent {
+			next.Action = PubActionRemoveBackup
+		} else {
+			next.Action = PubActionRemoveIntent
+		}
+		return next, true
 	case SettleFailure:
-		return stepSettleFailure(s, ev, p)
+		next := s
+		if ev.SimulatedCrash {
+			next.Settle = SettleActionLeaveForStartup
+		} else if ev.IntentReadErr {
+			next.Settle = SettleActionMarkBroken
+		} else if !ev.IntentPresent {
+			next.Settle = SettleActionDiscardStaging
+		} else if ev.RecoverErr {
+			next.Settle = SettleActionMarkBroken
+		} else {
+			next.Settle = SettleActionMarkRecovered
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepValidateIntent(s State, ev ValidateIntent, p Params) (State, bool) {
-	if ev.Schema >= IntentSchemaCount {
-		return s, false
-	}
-	t0 := ev.Schema == IntentSchemaSchema1
-	t1 := !ev.StagedDigestPresent
-	t2 := t1 || ev.StagedDigestValid
-	t3 := ev.EmptyDigestValid && t2
-	t4 := t0 && t3
-	t5 := ev.Schema == IntentSchemaSchema2
-	t6 := ev.StagedDigestPresent && ev.StagedDigestValid
-	t7 := ev.TargetDigestValid && t6
-	t8 := t5 && t7
-	t9 := t4 || t8
-	t10 := ev.CountsValid && t9
-	t11 := ev.SourceNonEmpty && t10
-	t12 := ev.SnapshotValid && t11
-	if !t12 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDecideStep(s State, ev DecideStep, p Params) (State, bool) {
-	if ev.Board >= BoardStateCount {
-		return s, false
-	}
-	if ev.Staging >= StagingStateCount {
-		return s, false
-	}
-	if ev.Backup >= BackupStateCount {
-		return s, false
-	}
-	if ev.Receipt >= ReceiptStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.IntentPresent
-	var t1 PubAction
-	if t0 {
-		t2 := ev.Staging != StagingStateAbsent
-		var t3 PubAction
-		if t2 {
-			t3 = PubActionDiscardStaging
-		} else {
-			t3 = PubActionDone
-		}
-		t1 = t3
-	} else {
-		t4 := !ev.IntentValid
-		var t5 PubAction
-		if t4 {
-			t5 = PubActionRejectInvalidIntent
-		} else {
-			t6 := ev.Board == BoardStateOther
-			var t7 PubAction
-			if t6 {
-				t7 = PubActionRejectBoardDigest
-			} else {
-				t8 := ev.Receipt == ReceiptStateConflicts
-				var t9 PubAction
-				if t8 {
-					t9 = PubActionRejectRecordConflict
-				} else {
-					t10 := ev.Receipt == ReceiptStateMatches
-					t11 := ev.Board != BoardStateStaged
-					t12 := t10 && t11
-					var t13 PubAction
-					if t12 {
-						t13 = PubActionRejectRecordedWithoutPublished
-					} else {
-						t14 := ev.Receipt == ReceiptStateAbsent
-						t15 := ev.Backup != BackupStateAbsent
-						t16 := ev.Backup != BackupStateTarget
-						t17 := ev.Board == BoardStateTarget
-						t18 := t17 || ev.SameDigest
-						t19 := t16 || t18
-						t20 := t15 && t19
-						t21 := t14 && t20
-						var t22 PubAction
-						if t21 {
-							t22 = PubActionRejectBackupConflict
-						} else {
-							t23 := ev.Board != BoardStateStaged
-							t24 := ev.Staging == StagingStateAbsent
-							t25 := t23 && t24
-							var t26 PubAction
-							if t25 {
-								t26 = PubActionRejectMissingStaging
-							} else {
-								t27 := ev.Receipt == ReceiptStateAbsent
-								t28 := ev.Staging != StagingStateAbsent
-								t29 := ev.Staging != StagingStateStaged
-								t30 := t28 && t29
-								t31 := t27 && t30
-								var t32 PubAction
-								if t31 {
-									t32 = PubActionRejectStagingDigest
-								} else {
-									t33 := ev.Board != BoardStateStaged
-									var t34 PubAction
-									if t33 {
-										var t35 PubAction
-										if ev.SameDigest {
-											t36 := ev.Board == BoardStateAbsent
-											var t37 PubAction
-											if t36 {
-												t37 = PubActionRejectMissingBoard
-											} else {
-												t37 = PubActionRejectBoardDigest
-											}
-											t35 = t37
-										} else {
-											t38 := ev.Backup == BackupStateAbsent
-											var t39 PubAction
-											if t38 {
-												t40 := ev.Board == BoardStateAbsent
-												var t41 PubAction
-												if t40 {
-													t41 = PubActionRejectMissingBoard
-												} else {
-													t41 = PubActionRenameBoardToBackup
-												}
-												t39 = t41
-											} else {
-												t39 = PubActionRenameStagingToBoard
-											}
-											t35 = t39
-										}
-										t34 = t35
-									} else {
-										t42 := ev.Receipt == ReceiptStateAbsent
-										var t43 PubAction
-										if t42 {
-											var t44 PubAction
-											if ev.SameDigest {
-												t45 := ev.Staging == StagingStateAbsent
-												var t46 PubAction
-												if t45 {
-													t46 = PubActionRejectMissingStaging
-												} else {
-													t46 = PubActionWriteRecord
-												}
-												t44 = t46
-											} else {
-												t47 := ev.Staging != StagingStateAbsent
-												var t48 PubAction
-												if t47 {
-													t48 = PubActionRejectBoardDigest
-												} else {
-													t49 := ev.Backup != BackupStateTarget
-													var t50 PubAction
-													if t49 {
-														t50 = PubActionRejectBackupConflict
-													} else {
-														t50 = PubActionWriteRecord
-													}
-													t48 = t50
-												}
-												t44 = t48
-											}
-											t43 = t44
-										} else {
-											t51 := ev.Staging != StagingStateAbsent
-											var t52 PubAction
-											if t51 {
-												t52 = PubActionRemoveStaging
-											} else {
-												t53 := ev.Backup != BackupStateAbsent
-												var t54 PubAction
-												if t53 {
-													t54 = PubActionRemoveBackup
-												} else {
-													t54 = PubActionRemoveIntent
-												}
-												t52 = t54
-											}
-											t43 = t52
-										}
-										t34 = t43
-									}
-									t32 = t34
-								}
-								t26 = t32
-							}
-							t22 = t26
-						}
-						t13 = t22
-					}
-					t9 = t13
-				}
-				t7 = t9
-			}
-			t5 = t7
-		}
-		t1 = t5
-	}
-	next := s
-	next.Action = t1
-	return next, true
-}
-
-func stepSettleFailure(s State, ev SettleFailure, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 SettleAction
-	if ev.SimulatedCrash {
-		t0 = SettleActionLeaveForStartup
-	} else {
-		var t1 SettleAction
-		if ev.IntentReadErr {
-			t1 = SettleActionMarkBroken
-		} else {
-			t2 := !ev.IntentPresent
-			var t3 SettleAction
-			if t2 {
-				t3 = SettleActionDiscardStaging
-			} else {
-				var t4 SettleAction
-				if ev.RecoverErr {
-					t4 = SettleActionMarkBroken
-				} else {
-					t4 = SettleActionMarkRecovered
-				}
-				t3 = t4
-			}
-			t1 = t3
-		}
-		t0 = t1
-	}
-	next := s
-	next.Settle = t0
-	return next, true
 }

@@ -15,36 +15,16 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	FileOrigin{Present: false, AfterMatches: false, BeforeMatches: false},
-	FileOrigin{Present: false, AfterMatches: false, BeforeMatches: true},
-	FileOrigin{Present: false, AfterMatches: true, BeforeMatches: false},
-	FileOrigin{Present: false, AfterMatches: true, BeforeMatches: true},
-	FileOrigin{Present: true, AfterMatches: false, BeforeMatches: false},
-	FileOrigin{Present: true, AfterMatches: false, BeforeMatches: true},
-	FileOrigin{Present: true, AfterMatches: true, BeforeMatches: false},
-	FileOrigin{Present: true, AfterMatches: true, BeforeMatches: true},
-	FileMissing{Relocated: false, Expected: false},
-	FileMissing{Relocated: false, Expected: true},
-	FileMissing{Relocated: true, Expected: false},
-	FileMissing{Relocated: true, Expected: true},
-	CreateEntry{Present: false, AfterMatches: false},
-	CreateEntry{Present: false, AfterMatches: true},
-	CreateEntry{Present: true, AfterMatches: false},
-	CreateEntry{Present: true, AfterMatches: true},
-	RenameEntry{Source: false, Target: false},
-	RenameEntry{Source: false, Target: true},
-	RenameEntry{Source: true, Target: false},
-	RenameEntry{Source: true, Target: true},
-	RelocatedEntry{AfterMatches: false},
-	RelocatedEntry{AfterMatches: true},
-	Version{Previous: false, Current: false, SameOperation: false},
-	Version{Previous: false, Current: false, SameOperation: true},
-	Version{Previous: false, Current: true, SameOperation: false},
-	Version{Previous: false, Current: true, SameOperation: true},
-	Version{Previous: true, Current: false, SameOperation: false},
-	Version{Previous: true, Current: false, SameOperation: true},
-	Version{Previous: true, Current: true, SameOperation: false},
-	Version{Previous: true, Current: true, SameOperation: true},
+	FileOrigin{}, FileOrigin{BeforeMatches: true}, FileOrigin{AfterMatches: true},
+	FileOrigin{AfterMatches: true, BeforeMatches: true}, FileOrigin{Present: true},
+	FileOrigin{Present: true, BeforeMatches: true}, FileOrigin{Present: true, AfterMatches: true},
+	FileOrigin{Present: true, AfterMatches: true, BeforeMatches: true}, FileMissing{}, FileMissing{Expected: true},
+	FileMissing{Relocated: true}, FileMissing{Relocated: true, Expected: true}, CreateEntry{},
+	CreateEntry{AfterMatches: true}, CreateEntry{Present: true}, CreateEntry{Present: true, AfterMatches: true},
+	RenameEntry{}, RenameEntry{Target: true}, RenameEntry{Source: true}, RenameEntry{Source: true, Target: true},
+	RelocatedEntry{}, RelocatedEntry{AfterMatches: true}, Version{}, Version{SameOperation: true}, Version{Current: true},
+	Version{Current: true, SameOperation: true}, Version{Previous: true}, Version{Previous: true, SameOperation: true},
+	Version{Previous: true, Current: true}, Version{Previous: true, Current: true, SameOperation: true},
 }
 
 func encodeParams(p Params) string {
@@ -80,15 +60,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "journalreplay"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "journalreplay", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

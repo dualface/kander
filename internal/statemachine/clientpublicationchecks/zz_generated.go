@@ -159,304 +159,148 @@ func (ConfirmTarget) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Result = ResultDeny
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case History:
-		return stepHistory(s, ev, p)
+		if ev.Count > uint64(p.Limit) {
+			return s, false
+		}
+		if !(ev.Locked && ev.Valid) {
+			return s, false
+		}
+		next := s
+		if ev.Add && !ev.Present {
+			if ev.Count < uint64(p.Limit) {
+				next.Result = ResultAppend
+			} else {
+				next.Result = ResultDeny
+			}
+		} else {
+			next.Result = ResultReuse
+		}
+		return next, true
 	case Material:
-		return stepMaterial(s, ev, p)
+		next := s
+		if ev.Locked {
+			if ev.Found {
+				if ev.Same {
+					next.Result = ResultReuse
+				} else {
+					next.Result = ResultDeny
+				}
+			} else {
+				next.Result = ResultFreeze
+			}
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Legacy:
-		return stepLegacy(s, ev, p)
+		next := s
+		if !ev.Hit && ev.Prepare && ev.Recorded {
+			next.Result = ResultAllow
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Candidate:
-		return stepCandidate(s, ev, p)
+		next := s
+		if ev.SameOperation && ev.SameMaterial {
+			if ev.Published {
+				next.Result = ResultReplay
+			} else {
+				next.Result = ResultSkip
+			}
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Duplicate:
-		return stepDuplicate(s, ev, p)
+		next := s
+		if ev.Review && ev.SameGeneration && !ev.Superseded && ev.NamesPublication {
+			next.Result = ResultAllow
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Approval:
-		return stepApproval(s, ev, p)
+		next := s
+		if ev.Found && ev.SameDigest && ev.SameRevision && ev.SameGeneration {
+			next.Result = ResultAllow
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Confirmation:
-		return stepConfirmation(s, ev, p)
+		next := s
+		if ev.Current {
+			next.Result = ResultConfirm
+		} else if ev.Approved {
+			next.Result = ResultSkip
+		} else {
+			next.Result = ResultAsk
+		}
+		return next, true
 	case Holder:
-		return stepHolder(s, ev, p)
+		next := s
+		if ev.Found && !ev.Lost && ev.SameGeneration {
+			next.Result = ResultAllow
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Live:
-		return stepLive(s, ev, p)
+		next := s
+		if ev.Active {
+			if ev.Standing {
+				next.Result = ResultAllow
+			} else {
+				next.Result = ResultDeny
+			}
+		} else {
+			next.Result = ResultSkip
+		}
+		return next, true
 	case Current:
-		return stepCurrent(s, ev, p)
+		next := s
+		if ev.Standing && ev.SameRevision && ev.SameGeneration {
+			next.Result = ResultAllow
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Abandon:
-		return stepAbandon(s, ev, p)
+		next := s
+		if ev.Holder || ev.Coordinator {
+			next.Result = ResultAllow
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case Recheck:
-		return stepRecheck(s, ev, p)
+		next := s
+		if !ev.Released && ev.Single && ev.SameMember {
+			next.Result = ResultAllow
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	case ConfirmTarget:
-		return stepConfirmTarget(s, ev, p)
+		next := s
+		if ev.Available {
+			if ev.Member {
+				next.Result = ResultConfirm
+			} else {
+				next.Result = ResultSkip
+			}
+		} else {
+			next.Result = ResultDeny
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepHistory(s State, ev History, p Params) (State, bool) {
-	if ev.Count > uint64(p.Limit) {
-		return s, false
-	}
-	t0 := ev.Locked && ev.Valid
-	if !t0 {
-		return s, false
-	}
-	t1 := !ev.Present
-	t2 := ev.Add && t1
-	var t3 Result
-	if t2 {
-		t4 := ev.Count < uint64(p.Limit)
-		var t5 Result
-		if t4 {
-			t5 = ResultAppend
-		} else {
-			t5 = ResultDeny
-		}
-		t3 = t5
-	} else {
-		t3 = ResultReuse
-	}
-	next := s
-	next.Result = t3
-	return next, true
-}
-
-func stepMaterial(s State, ev Material, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Result
-	if ev.Locked {
-		var t1 Result
-		if ev.Found {
-			var t2 Result
-			if ev.Same {
-				t2 = ResultReuse
-			} else {
-				t2 = ResultDeny
-			}
-			t1 = t2
-		} else {
-			t1 = ResultFreeze
-		}
-		t0 = t1
-	} else {
-		t0 = ResultDeny
-	}
-	next := s
-	next.Result = t0
-	return next, true
-}
-
-func stepLegacy(s State, ev Legacy, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Hit
-	t1 := ev.Prepare && ev.Recorded
-	t2 := t0 && t1
-	var t3 Result
-	if t2 {
-		t3 = ResultAllow
-	} else {
-		t3 = ResultDeny
-	}
-	next := s
-	next.Result = t3
-	return next, true
-}
-
-func stepCandidate(s State, ev Candidate, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.SameOperation && ev.SameMaterial
-	var t1 Result
-	if t0 {
-		var t2 Result
-		if ev.Published {
-			t2 = ResultReplay
-		} else {
-			t2 = ResultSkip
-		}
-		t1 = t2
-	} else {
-		t1 = ResultDeny
-	}
-	next := s
-	next.Result = t1
-	return next, true
-}
-
-func stepDuplicate(s State, ev Duplicate, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Superseded
-	t1 := t0 && ev.NamesPublication
-	t2 := ev.SameGeneration && t1
-	t3 := ev.Review && t2
-	var t4 Result
-	if t3 {
-		t4 = ResultAllow
-	} else {
-		t4 = ResultDeny
-	}
-	next := s
-	next.Result = t4
-	return next, true
-}
-
-func stepApproval(s State, ev Approval, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.SameRevision && ev.SameGeneration
-	t1 := ev.SameDigest && t0
-	t2 := ev.Found && t1
-	var t3 Result
-	if t2 {
-		t3 = ResultAllow
-	} else {
-		t3 = ResultDeny
-	}
-	next := s
-	next.Result = t3
-	return next, true
-}
-
-func stepConfirmation(s State, ev Confirmation, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Result
-	if ev.Current {
-		t0 = ResultConfirm
-	} else {
-		var t1 Result
-		if ev.Approved {
-			t1 = ResultSkip
-		} else {
-			t1 = ResultAsk
-		}
-		t0 = t1
-	}
-	next := s
-	next.Result = t0
-	return next, true
-}
-
-func stepHolder(s State, ev Holder, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Lost
-	t1 := t0 && ev.SameGeneration
-	t2 := ev.Found && t1
-	var t3 Result
-	if t2 {
-		t3 = ResultAllow
-	} else {
-		t3 = ResultDeny
-	}
-	next := s
-	next.Result = t3
-	return next, true
-}
-
-func stepLive(s State, ev Live, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Result
-	if ev.Active {
-		var t1 Result
-		if ev.Standing {
-			t1 = ResultAllow
-		} else {
-			t1 = ResultDeny
-		}
-		t0 = t1
-	} else {
-		t0 = ResultSkip
-	}
-	next := s
-	next.Result = t0
-	return next, true
-}
-
-func stepCurrent(s State, ev Current, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.SameRevision && ev.SameGeneration
-	t1 := ev.Standing && t0
-	var t2 Result
-	if t1 {
-		t2 = ResultAllow
-	} else {
-		t2 = ResultDeny
-	}
-	next := s
-	next.Result = t2
-	return next, true
-}
-
-func stepAbandon(s State, ev Abandon, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.Holder || ev.Coordinator
-	var t1 Result
-	if t0 {
-		t1 = ResultAllow
-	} else {
-		t1 = ResultDeny
-	}
-	next := s
-	next.Result = t1
-	return next, true
-}
-
-func stepRecheck(s State, ev Recheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Released
-	t1 := ev.Single && ev.SameMember
-	t2 := t0 && t1
-	var t3 Result
-	if t2 {
-		t3 = ResultAllow
-	} else {
-		t3 = ResultDeny
-	}
-	next := s
-	next.Result = t3
-	return next, true
-}
-
-func stepConfirmTarget(s State, ev ConfirmTarget, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Result
-	if ev.Available {
-		var t1 Result
-		if ev.Member {
-			t1 = ResultConfirm
-		} else {
-			t1 = ResultSkip
-		}
-		t0 = t1
-	} else {
-		t0 = ResultDeny
-	}
-	next := s
-	next.Result = t0
-	return next, true
 }

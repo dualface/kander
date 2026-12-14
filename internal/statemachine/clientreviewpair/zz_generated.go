@@ -139,204 +139,96 @@ func (Retire) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseLocked
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Start:
-		return stepStart(s, ev, p)
+		if !((s.Phase == PhaseLocked || false) && !ev.First && !ev.Second) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseAbsent
+		return next, true
 	case Both:
-		return stepBoth(s, ev, p)
+		if !((s.Phase == PhaseLocked || false) && ev.First && ev.Second) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseReplaying
+		return next, true
 	case LoneFirst:
-		return stepLoneFirst(s, ev, p)
+		if !((s.Phase == PhaseLocked || false) && ev.First && !ev.Second) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFirstOnly
+		return next, true
 	case LoneSecond:
-		return stepLoneSecond(s, ev, p)
+		if !((s.Phase == PhaseLocked || false) && !ev.First && ev.Second) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseSecondOnly
+		return next, true
 	case AuthorizeFirst:
-		return stepAuthorizeFirst(s, ev, p)
+		if !((s.Phase == PhaseAbsent || false) && ev.Authorized) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFirstAuthorized
+		return next, true
 	case AuthorizeSecond:
-		return stepAuthorizeSecond(s, ev, p)
+		if !((s.Phase == PhaseFirstAuthorized || false) && ev.Authorized) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseBothAuthorized
+		return next, true
 	case PrepareFirst:
-		return stepPrepareFirst(s, ev, p)
+		if !((s.Phase == PhaseBothAuthorized || false) && ev.Fresh && ev.Matching) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFirstPrepared
+		return next, true
 	case PrepareSecond:
-		return stepPrepareSecond(s, ev, p)
+		if !((s.Phase == PhaseFirstPrepared || false) && ev.Fresh && ev.Matching) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseBothPrepared
+		return next, true
 	case Launch:
-		return stepLaunch(s, ev, p)
+		if !((s.Phase == PhaseBothPrepared || false) && ev.BothReady) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseLaunching
+		return next, true
 	case Replay:
-		return stepReplay(s, ev, p)
+		if !((s.Phase == PhaseReplaying || false) && !ev.FreshFirst && !ev.FreshSecond) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseSettled
+		return next, true
 	case Recover:
-		return stepRecover(s, ev, p)
+		if !((s.Phase == PhaseFirstPrepared || s.Phase == PhaseFirstOnly || s.Phase == PhaseSecondOnly || false) && ev.Matching && (ev.Unfinished || ev.Unpublished || ev.Independent)) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseRecovering
+		return next, true
 	case Retire:
-		return stepRetire(s, ev, p)
+		if !((s.Phase == PhaseRecovering || false) && !ev.Fresh && ev.Matching) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseSettled
+		return next, true
 	}
 	return s, false
-}
-
-func stepStart(s State, ev Start, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLocked
-	t1 := t0 || false
-	t2 := !ev.First
-	t3 := !ev.Second
-	t4 := t2 && t3
-	t5 := t1 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseAbsent
-	return next, true
-}
-
-func stepBoth(s State, ev Both, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLocked
-	t1 := t0 || false
-	t2 := ev.First && ev.Second
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseReplaying
-	return next, true
-}
-
-func stepLoneFirst(s State, ev LoneFirst, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLocked
-	t1 := t0 || false
-	t2 := !ev.Second
-	t3 := ev.First && t2
-	t4 := t1 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFirstOnly
-	return next, true
-}
-
-func stepLoneSecond(s State, ev LoneSecond, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLocked
-	t1 := t0 || false
-	t2 := !ev.First
-	t3 := t2 && ev.Second
-	t4 := t1 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseSecondOnly
-	return next, true
-}
-
-func stepAuthorizeFirst(s State, ev AuthorizeFirst, p Params) (State, bool) {
-	t0 := s.Phase == PhaseAbsent
-	t1 := t0 || false
-	t2 := t1 && ev.Authorized
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFirstAuthorized
-	return next, true
-}
-
-func stepAuthorizeSecond(s State, ev AuthorizeSecond, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFirstAuthorized
-	t1 := t0 || false
-	t2 := t1 && ev.Authorized
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseBothAuthorized
-	return next, true
-}
-
-func stepPrepareFirst(s State, ev PrepareFirst, p Params) (State, bool) {
-	t0 := s.Phase == PhaseBothAuthorized
-	t1 := t0 || false
-	t2 := ev.Fresh && ev.Matching
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFirstPrepared
-	return next, true
-}
-
-func stepPrepareSecond(s State, ev PrepareSecond, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFirstPrepared
-	t1 := t0 || false
-	t2 := ev.Fresh && ev.Matching
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseBothPrepared
-	return next, true
-}
-
-func stepLaunch(s State, ev Launch, p Params) (State, bool) {
-	t0 := s.Phase == PhaseBothPrepared
-	t1 := t0 || false
-	t2 := t1 && ev.BothReady
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseLaunching
-	return next, true
-}
-
-func stepReplay(s State, ev Replay, p Params) (State, bool) {
-	t0 := s.Phase == PhaseReplaying
-	t1 := t0 || false
-	t2 := !ev.FreshFirst
-	t3 := !ev.FreshSecond
-	t4 := t2 && t3
-	t5 := t1 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseSettled
-	return next, true
-}
-
-func stepRecover(s State, ev Recover, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFirstPrepared
-	t1 := s.Phase == PhaseFirstOnly
-	t2 := s.Phase == PhaseSecondOnly
-	t3 := t2 || false
-	t4 := t1 || t3
-	t5 := t0 || t4
-	t6 := ev.Unpublished || ev.Independent
-	t7 := ev.Unfinished || t6
-	t8 := ev.Matching && t7
-	t9 := t5 && t8
-	if !t9 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseRecovering
-	return next, true
-}
-
-func stepRetire(s State, ev Retire, p Params) (State, bool) {
-	t0 := s.Phase == PhaseRecovering
-	t1 := t0 || false
-	t2 := !ev.Fresh
-	t3 := t2 && ev.Matching
-	t4 := t1 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseSettled
-	return next, true
 }

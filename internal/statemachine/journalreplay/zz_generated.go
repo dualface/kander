@@ -85,164 +85,84 @@ func (Version) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Action = ActionConflict
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case FileOrigin:
-		return stepFileOrigin(s, ev, p)
+		next := s
+		if ev.Present {
+			if ev.AfterMatches {
+				next.Action = ActionKeep
+			} else if ev.BeforeMatches {
+				next.Action = ActionWrite
+			} else {
+				next.Action = ActionConflict
+			}
+		} else {
+			next.Action = ActionInspect
+		}
+		return next, true
 	case FileMissing:
-		return stepFileMissing(s, ev, p)
+		next := s
+		if ev.Relocated {
+			next.Action = ActionKeep
+		} else if ev.Expected {
+			next.Action = ActionConflict
+		} else {
+			next.Action = ActionWrite
+		}
+		return next, true
 	case CreateEntry:
-		return stepCreateEntry(s, ev, p)
+		next := s
+		if ev.Present {
+			if ev.AfterMatches {
+				next.Action = ActionKeep
+			} else {
+				next.Action = ActionConflict
+			}
+		} else {
+			next.Action = ActionWrite
+		}
+		return next, true
 	case RenameEntry:
-		return stepRenameEntry(s, ev, p)
+		next := s
+		if ev.Source {
+			if ev.Target {
+				next.Action = ActionConflict
+			} else {
+				next.Action = ActionWrite
+			}
+		} else if ev.Target {
+			next.Action = ActionInspect
+		} else {
+			next.Action = ActionConflict
+		}
+		return next, true
 	case RelocatedEntry:
-		return stepRelocatedEntry(s, ev, p)
+		next := s
+		if ev.AfterMatches {
+			next.Action = ActionKeep
+		} else {
+			next.Action = ActionConflict
+		}
+		return next, true
 	case Version:
-		return stepVersion(s, ev, p)
+		next := s
+		if ev.Previous {
+			next.Action = ActionWrite
+		} else if ev.Current {
+			if ev.SameOperation {
+				next.Action = ActionKeep
+			} else {
+				next.Action = ActionConflict
+			}
+		} else {
+			next.Action = ActionConflict
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepFileOrigin(s State, ev FileOrigin, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Action
-	if ev.Present {
-		var t1 Action
-		if ev.AfterMatches {
-			t1 = ActionKeep
-		} else {
-			var t2 Action
-			if ev.BeforeMatches {
-				t2 = ActionWrite
-			} else {
-				t2 = ActionConflict
-			}
-			t1 = t2
-		}
-		t0 = t1
-	} else {
-		t0 = ActionInspect
-	}
-	next := s
-	next.Action = t0
-	return next, true
-}
-
-func stepFileMissing(s State, ev FileMissing, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Action
-	if ev.Relocated {
-		t0 = ActionKeep
-	} else {
-		var t1 Action
-		if ev.Expected {
-			t1 = ActionConflict
-		} else {
-			t1 = ActionWrite
-		}
-		t0 = t1
-	}
-	next := s
-	next.Action = t0
-	return next, true
-}
-
-func stepCreateEntry(s State, ev CreateEntry, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Action
-	if ev.Present {
-		var t1 Action
-		if ev.AfterMatches {
-			t1 = ActionKeep
-		} else {
-			t1 = ActionConflict
-		}
-		t0 = t1
-	} else {
-		t0 = ActionWrite
-	}
-	next := s
-	next.Action = t0
-	return next, true
-}
-
-func stepRenameEntry(s State, ev RenameEntry, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Action
-	if ev.Source {
-		var t1 Action
-		if ev.Target {
-			t1 = ActionConflict
-		} else {
-			t1 = ActionWrite
-		}
-		t0 = t1
-	} else {
-		var t2 Action
-		if ev.Target {
-			t2 = ActionInspect
-		} else {
-			t2 = ActionConflict
-		}
-		t0 = t2
-	}
-	next := s
-	next.Action = t0
-	return next, true
-}
-
-func stepRelocatedEntry(s State, ev RelocatedEntry, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Action
-	if ev.AfterMatches {
-		t0 = ActionKeep
-	} else {
-		t0 = ActionConflict
-	}
-	next := s
-	next.Action = t0
-	return next, true
-}
-
-func stepVersion(s State, ev Version, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 Action
-	if ev.Previous {
-		t0 = ActionWrite
-	} else {
-		var t1 Action
-		if ev.Current {
-			var t2 Action
-			if ev.SameOperation {
-				t2 = ActionKeep
-			} else {
-				t2 = ActionConflict
-			}
-			t1 = t2
-		} else {
-			t1 = ActionConflict
-		}
-		t0 = t1
-	}
-	next := s
-	next.Action = t0
-	return next, true
 }

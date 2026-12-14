@@ -234,308 +234,127 @@ func (ConfirmedTerminated) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = GcPhaseFresh
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case StoppedSafely:
-		return stepStoppedSafely(s, ev, p)
+		if !(ev.Lost && ev.Task && ev.ZeroPid && ev.Window && ev.Session && ev.StoppedTarget && !ev.Unfinished) {
+			return s, false
+		}
+		return s, true
 	case StoppedExecution:
-		return stepStoppedExecution(s, ev, p)
+		if !(ev.Safe && ev.Project && ev.Server && ev.Client && ev.Generation && ev.Task && ev.Execution) {
+			return s, false
+		}
+		return s, true
 	case ValidReceipt:
-		return stepValidReceipt(s, ev, p)
+		if !(ev.Decoded && (!ev.Matches || ev.Schema && ev.HasTask)) {
+			return s, false
+		}
+		return s, true
 	case RollbackClear:
-		return stepRollbackClear(s, ev, p)
+		if !(ev.Settled && ev.TaskLaunch && ev.SameTask && ev.ClaimKey && ev.SameExecution && ev.SameClient && !ev.Pending && !ev.Held) {
+			return s, false
+		}
+		return s, true
 	case LaunchClear:
-		return stepLaunchClear(s, ev, p)
+		if !(!ev.Matches || ev.Complete || ev.RolledBack) {
+			return s, false
+		}
+		return s, true
 	case Undelivered:
-		return stepUndelivered(s, ev, p)
+		if !(ev.Rollback && ev.Unique && ev.PendingCommand && ev.Unaddressed && !ev.Window && !ev.Process) {
+			return s, false
+		}
+		return s, true
 	case RetainedIdentity:
-		return stepRetainedIdentity(s, ev, p)
+		if !(ev.Server && ev.Project && ev.Client && ev.Task && ev.Execution && ev.Generation) {
+			return s, false
+		}
+		return s, true
 	case SkipProbe:
-		return stepSkipProbe(s, ev, p)
+		if !(ev.Undelivered && ev.Identity && ev.Session && !ev.Window && ev.Workspace) {
+			return s, false
+		}
+		return s, true
 	case BeginWorktree:
-		return stepBeginWorktree(s, ev, p)
+		if !(s.Phase == GcPhaseFresh && ev.Terminal && !(ev.Standing && ev.SameClient && ev.SameGeneration)) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseChecking
+		return next, true
 	case LocalClear:
-		return stepLocalClear(s, ev, p)
+		if !(s.Phase == GcPhaseChecking && (!ev.HasCredential || ev.Stopped) && !ev.Unfinished && ev.AllStopped) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseIdle
+		return next, true
 	case JudgeTip:
-		return stepJudgeTip(s, ev, p)
+		if !(s.Phase == GcPhaseIdle && ev.Clean && (ev.Base || ev.Integrated || ev.Delivered && ev.Evidence)) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseRemovable
+		return next, true
 	case WaitUnconfirmed:
-		return stepWaitUnconfirmed(s, ev, p)
+		if !(!ev.Observed || ev.Unknown) {
+			return s, false
+		}
+		return s, true
 	case ReleasedClaim:
-		return stepReleasedClaim(s, ev, p)
+		if !(s.Phase == GcPhaseFresh && ev.Released && ev.Own) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseReleased
+		return next, true
 	case ForgetCredential:
-		return stepForgetCredential(s, ev, p)
+		if !(s.Phase == GcPhaseReleased && ev.Found && ev.Generation && ev.Task) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseForget
+		return next, true
 	case StableLock:
-		return stepStableLock(s, ev, p)
+		if !(s.Phase == GcPhaseFresh && ev.Held) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseStable
+		return next, true
 	case RuntimeLock:
-		return stepRuntimeLock(s, ev, p)
+		if !(s.Phase == GcPhaseStable && ev.Held) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseLocked
+		return next, true
 	case RetireRuntime:
-		return stepRetireRuntime(s, ev, p)
+		if !(s.Phase == GcPhaseLocked && (!ev.Found && !ev.Pending || ev.Found && (ev.Abandoned || ev.Finalized && ev.Published))) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseRetired
+		return next, true
 	case LocalScan:
-		return stepLocalScan(s, ev, p)
+		if !(s.Phase == GcPhaseFresh && ev.Known) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseScanned
+		return next, true
 	case ConfirmedTerminated:
-		return stepConfirmedTerminated(s, ev, p)
+		if !(s.Phase == GcPhaseScanned && !ev.Unsure && (ev.Archived || ev.Trash)) {
+			return s, false
+		}
+		next := s
+		next.Phase = GcPhaseConfirmed
+		return next, true
 	}
 	return s, false
-}
-
-func stepStoppedSafely(s State, ev StoppedSafely, p Params) (State, bool) {
-	t0 := !ev.Unfinished
-	t1 := ev.StoppedTarget && t0
-	t2 := ev.Session && t1
-	t3 := ev.Window && t2
-	t4 := ev.ZeroPid && t3
-	t5 := ev.Task && t4
-	t6 := ev.Lost && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStoppedExecution(s State, ev StoppedExecution, p Params) (State, bool) {
-	t0 := ev.Task && ev.Execution
-	t1 := ev.Generation && t0
-	t2 := ev.Client && t1
-	t3 := ev.Server && t2
-	t4 := ev.Project && t3
-	t5 := ev.Safe && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepValidReceipt(s State, ev ValidReceipt, p Params) (State, bool) {
-	t0 := !ev.Matches
-	t1 := ev.Schema && ev.HasTask
-	t2 := t0 || t1
-	t3 := ev.Decoded && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRollbackClear(s State, ev RollbackClear, p Params) (State, bool) {
-	t0 := !ev.Pending
-	t1 := !ev.Held
-	t2 := t0 && t1
-	t3 := ev.SameClient && t2
-	t4 := ev.SameExecution && t3
-	t5 := ev.ClaimKey && t4
-	t6 := ev.SameTask && t5
-	t7 := ev.TaskLaunch && t6
-	t8 := ev.Settled && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLaunchClear(s State, ev LaunchClear, p Params) (State, bool) {
-	t0 := !ev.Matches
-	t1 := ev.Complete || ev.RolledBack
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUndelivered(s State, ev Undelivered, p Params) (State, bool) {
-	t0 := !ev.Window
-	t1 := !ev.Process
-	t2 := t0 && t1
-	t3 := ev.Unaddressed && t2
-	t4 := ev.PendingCommand && t3
-	t5 := ev.Unique && t4
-	t6 := ev.Rollback && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetainedIdentity(s State, ev RetainedIdentity, p Params) (State, bool) {
-	t0 := ev.Execution && ev.Generation
-	t1 := ev.Task && t0
-	t2 := ev.Client && t1
-	t3 := ev.Project && t2
-	t4 := ev.Server && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSkipProbe(s State, ev SkipProbe, p Params) (State, bool) {
-	t0 := !ev.Window
-	t1 := t0 && ev.Workspace
-	t2 := ev.Session && t1
-	t3 := ev.Identity && t2
-	t4 := ev.Undelivered && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBeginWorktree(s State, ev BeginWorktree, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseFresh
-	t1 := ev.SameClient && ev.SameGeneration
-	t2 := ev.Standing && t1
-	t3 := !t2
-	t4 := ev.Terminal && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseChecking
-	return next, true
-}
-
-func stepLocalClear(s State, ev LocalClear, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseChecking
-	t1 := !ev.HasCredential
-	t2 := t1 || ev.Stopped
-	t3 := !ev.Unfinished
-	t4 := t3 && ev.AllStopped
-	t5 := t2 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseIdle
-	return next, true
-}
-
-func stepJudgeTip(s State, ev JudgeTip, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseIdle
-	t1 := ev.Delivered && ev.Evidence
-	t2 := ev.Integrated || t1
-	t3 := ev.Base || t2
-	t4 := ev.Clean && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseRemovable
-	return next, true
-}
-
-func stepWaitUnconfirmed(s State, ev WaitUnconfirmed, p Params) (State, bool) {
-	t0 := !ev.Observed
-	t1 := t0 || ev.Unknown
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReleasedClaim(s State, ev ReleasedClaim, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseFresh
-	t1 := ev.Released && ev.Own
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseReleased
-	return next, true
-}
-
-func stepForgetCredential(s State, ev ForgetCredential, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseReleased
-	t1 := ev.Generation && ev.Task
-	t2 := ev.Found && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseForget
-	return next, true
-}
-
-func stepStableLock(s State, ev StableLock, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseFresh
-	t1 := t0 && ev.Held
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseStable
-	return next, true
-}
-
-func stepRuntimeLock(s State, ev RuntimeLock, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseStable
-	t1 := t0 && ev.Held
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseLocked
-	return next, true
-}
-
-func stepRetireRuntime(s State, ev RetireRuntime, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseLocked
-	t1 := !ev.Found
-	t2 := !ev.Pending
-	t3 := t1 && t2
-	t4 := ev.Finalized && ev.Published
-	t5 := ev.Abandoned || t4
-	t6 := ev.Found && t5
-	t7 := t3 || t6
-	t8 := t0 && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseRetired
-	return next, true
-}
-
-func stepLocalScan(s State, ev LocalScan, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseFresh
-	t1 := t0 && ev.Known
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseScanned
-	return next, true
-}
-
-func stepConfirmedTerminated(s State, ev ConfirmedTerminated, p Params) (State, bool) {
-	t0 := s.Phase == GcPhaseScanned
-	t1 := !ev.Unsure
-	t2 := ev.Archived || ev.Trash
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = GcPhaseConfirmed
-	return next, true
 }

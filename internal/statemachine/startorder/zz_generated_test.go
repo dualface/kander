@@ -15,28 +15,11 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Create{},
-	Accept{Target: true},
-	Accept{Target: false},
-	Claim{Target: true, Task: true, Gen: 1},
-	Claim{Target: true, Task: true, Gen: 2},
-	Claim{Target: false, Task: true, Gen: 1},
-	Claim{Target: true, Task: false, Gen: 1},
-	Claim{Target: true, Task: true, Gen: 0},
-	Confirm{Gen: 1},
-	Confirm{Gen: 2},
-	Rollback{Gen: 1},
-	Rollback{Gen: 2},
-	Supersede{Gen: 1},
-	Supersede{Gen: 2},
-	Fail{Target: true},
-	Fail{Target: false},
-	Cancel{},
-	Expire{Due: true},
-	Expire{Due: false},
-	HostLost{Lost: true},
-	HostLost{Lost: false},
-	Preempt{},
+	Create{}, Accept{Target: true}, Accept{}, Claim{Target: true, Task: true, Gen: 1},
+	Claim{Target: true, Task: true, Gen: 2}, Claim{Task: true, Gen: 1}, Claim{Target: true, Gen: 1},
+	Claim{Target: true, Task: true}, Confirm{Gen: 1}, Confirm{Gen: 2}, Rollback{Gen: 1}, Rollback{Gen: 2},
+	Supersede{Gen: 1}, Supersede{Gen: 2}, Fail{Target: true}, Fail{}, Cancel{}, Expire{Due: true}, Expire{},
+	HostLost{Lost: true}, HostLost{}, Preempt{},
 }
 
 func encodeParams(p Params) string {
@@ -80,41 +63,15 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryOpen(s State, p Params) string {
-	return vectortest.Bool(Open(s, p))
-}
-
-func encodeQueryCancellable(s State, p Params) string {
-	return vectortest.Bool(Cancellable(s, p))
-}
-
-func encodeQueryRetryAccept(s State, p Params) string {
-	return vectortest.Bool(RetryAccept(s, p))
-}
-
-func encodeQueryRetryCancel(s State, p Params) string {
-	return vectortest.Bool(RetryCancel(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"open", encodeQueryOpen(s, p),
-		"cancellable", encodeQueryCancellable(s, p),
-		"retryAccept", encodeQueryRetryAccept(s, p),
-		"retryCancel", encodeQueryRetryCancel(s, p),
+		"open", vectortest.Bool(Open(s, p)),
+		"cancellable", vectortest.Bool(Cancellable(s, p)),
+		"retryAccept", vectortest.Bool(RetryAccept(s, p)),
+		"retryCancel", vectortest.Bool(RetryCancel(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "startorder"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "startorder", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

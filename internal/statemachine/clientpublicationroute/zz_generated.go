@@ -89,150 +89,86 @@ func (Member) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseInitial
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Single:
-		return stepSingle(s, ev, p)
+		if !(s.Phase == PhaseInitial || s.Phase == PhaseEligible) {
+			return s, false
+		}
+		next := s
+		if ev.Direct {
+			next.Phase = PhaseDirect
+		} else if ev.Coordinator && !ev.Disposition {
+			next.Phase = PhaseEligible
+		} else if ev.Stale {
+			next.Phase = PhaseDirect
+		} else {
+			next.Phase = PhaseDenied
+		}
+		return next, true
 	case Replay:
-		return stepReplay(s, ev, p)
+		if !(s.Phase == PhaseInitial || s.Phase == PhaseEligible) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseReplayed
+		return next, true
 	case Choose:
-		return stepChoose(s, ev, p)
+		if !(s.Phase == PhaseInitial || s.Phase == PhaseEligible) {
+			return s, false
+		}
+		next := s
+		if ev.Coordinator {
+			next.Phase = PhaseCoordinator
+		} else {
+			next.Phase = PhaseJoint
+		}
+		return next, true
 	case Freeze:
-		return stepFreeze(s, ev, p)
+		if !(s.Phase == PhaseJoint) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFrozen
+		return next, true
 	case Record:
-		return stepRecord(s, ev, p)
+		if !(s.Phase == PhaseFrozen) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseRecorded
+		return next, true
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if !(s.Phase == PhaseRecorded) {
+			return s, false
+		}
+		next := s
+		if ev.Published {
+			next.Phase = PhaseReplayed
+		} else {
+			next.Phase = PhasePrepared
+		}
+		return next, true
 	case Member:
-		return stepMember(s, ev, p)
+		if !(s.Phase == PhasePrepared || s.Phase == PhaseWaiting) {
+			return s, false
+		}
+		next := s
+		if ev.Pending {
+			next.Phase = PhaseWaiting
+		} else {
+			next.Phase = s.Phase
+		}
+		return next, true
 	}
 	return s, false
 }
 
-func stepSingle(s State, ev Single, p Params) (State, bool) {
-	t0 := s.Phase == PhaseInitial
-	t1 := s.Phase == PhaseEligible
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	var t3 Phase
-	if ev.Direct {
-		t3 = PhaseDirect
-	} else {
-		t4 := !ev.Disposition
-		t5 := ev.Coordinator && t4
-		var t6 Phase
-		if t5 {
-			t6 = PhaseEligible
-		} else {
-			var t7 Phase
-			if ev.Stale {
-				t7 = PhaseDirect
-			} else {
-				t7 = PhaseDenied
-			}
-			t6 = t7
-		}
-		t3 = t6
-	}
-	next := s
-	next.Phase = t3
-	return next, true
-}
-
-func stepReplay(s State, ev Replay, p Params) (State, bool) {
-	t0 := s.Phase == PhaseInitial
-	t1 := s.Phase == PhaseEligible
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseReplayed
-	return next, true
-}
-
-func stepChoose(s State, ev Choose, p Params) (State, bool) {
-	t0 := s.Phase == PhaseInitial
-	t1 := s.Phase == PhaseEligible
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	var t3 Phase
-	if ev.Coordinator {
-		t3 = PhaseCoordinator
-	} else {
-		t3 = PhaseJoint
-	}
-	next := s
-	next.Phase = t3
-	return next, true
-}
-
-func stepFreeze(s State, ev Freeze, p Params) (State, bool) {
-	t0 := s.Phase == PhaseJoint
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFrozen
-	return next, true
-}
-
-func stepRecord(s State, ev Record, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFrozen
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseRecorded
-	return next, true
-}
-
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	t0 := s.Phase == PhaseRecorded
-	if !t0 {
-		return s, false
-	}
-	var t1 Phase
-	if ev.Published {
-		t1 = PhaseReplayed
-	} else {
-		t1 = PhasePrepared
-	}
-	next := s
-	next.Phase = t1
-	return next, true
-}
-
-func stepMember(s State, ev Member, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhaseWaiting
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	var t3 Phase
-	if ev.Pending {
-		t3 = PhaseWaiting
-	} else {
-		t3 = s.Phase
-	}
-	next := s
-	next.Phase = t3
-	return next, true
-}
-
 // CanSubmit evaluates the canSubmit query.
 func CanSubmit(s State, p Params) bool {
-	t0 := s.Phase == PhasePrepared
-	return t0
+	return s.Phase == PhasePrepared
 }

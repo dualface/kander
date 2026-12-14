@@ -14,17 +14,11 @@ var vectorParams = []Params{
 
 var vectorEvents = []Event{
 	EvalBase{RunFinal: true, Published: true, BatchClosed: true, MembersFinal: true, GroupSettled: true, Retention: true},
-	EvalBase{RunFinal: false, Published: true, BatchClosed: true, MembersFinal: true, GroupSettled: true, Retention: true},
-	EvalBase{RunFinal: true, Published: true, BatchClosed: true, MembersFinal: false, GroupSettled: true, Retention: true},
-	MarkSuccessorUnsettled{},
-	CheckLockAndTargets{LockFree: true, TargetsValid: true},
-	CheckLockAndTargets{LockFree: false, TargetsValid: true},
-	WriteReceipt{TxPending: false, DryRun: false},
-	WriteReceipt{TxPending: false, DryRun: true},
-	WriteReceipt{TxPending: true, DryRun: false},
-	RemoveCopies{Ok: true},
-	RemoveControl{Ok: true},
-	RestartRound{},
+	EvalBase{Published: true, BatchClosed: true, MembersFinal: true, GroupSettled: true, Retention: true},
+	EvalBase{RunFinal: true, Published: true, BatchClosed: true, GroupSettled: true, Retention: true},
+	MarkSuccessorUnsettled{}, CheckLockAndTargets{LockFree: true, TargetsValid: true},
+	CheckLockAndTargets{TargetsValid: true}, WriteReceipt{}, WriteReceipt{DryRun: true}, WriteReceipt{TxPending: true},
+	RemoveCopies{Ok: true}, RemoveControl{Ok: true}, RestartRound{},
 }
 
 func encodeParams(p Params) string {
@@ -70,36 +64,14 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryAllNineHold(s State, p Params) string {
-	return vectortest.Bool(AllNineHold(s, p))
-}
-
-func encodeQueryIsProtectiveOnly(s State, p Params) string {
-	return vectortest.Bool(IsProtectiveOnly(s, p))
-}
-
-func encodeQueryIsCompactedDone(s State, p Params) string {
-	return vectortest.Bool(IsCompactedDone(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"allNineHold", encodeQueryAllNineHold(s, p),
-		"isProtectiveOnly", encodeQueryIsProtectiveOnly(s, p),
-		"isCompactedDone", encodeQueryIsCompactedDone(s, p),
+		"allNineHold", vectortest.Bool(AllNineHold(s, p)),
+		"isProtectiveOnly", vectortest.Bool(IsProtectiveOnly(s, p)),
+		"isCompactedDone", vectortest.Bool(IsCompactedDone(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewcompaction"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewcompaction", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

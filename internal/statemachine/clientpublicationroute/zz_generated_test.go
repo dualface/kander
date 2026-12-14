@@ -15,19 +15,9 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Single{Direct: true, Coordinator: true, Stale: false, Disposition: false},
-	Single{Direct: false, Coordinator: true, Stale: true, Disposition: false},
-	Single{Direct: false, Coordinator: true, Stale: false, Disposition: true},
-	Single{Direct: false, Coordinator: false, Stale: true, Disposition: false},
-	Replay{},
-	Choose{Coordinator: true},
-	Choose{Coordinator: false},
-	Freeze{},
-	Record{},
-	Prepare{Published: false},
-	Prepare{Published: true},
-	Member{Pending: true},
-	Member{Pending: false},
+	Single{Direct: true, Coordinator: true}, Single{Coordinator: true, Stale: true},
+	Single{Coordinator: true, Disposition: true}, Single{Stale: true}, Replay{}, Choose{Coordinator: true}, Choose{},
+	Freeze{}, Record{}, Prepare{}, Prepare{Published: true}, Member{Pending: true}, Member{},
 }
 
 func encodeParams(p Params) string {
@@ -60,26 +50,12 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryCanSubmit(s State, p Params) string {
-	return vectortest.Bool(CanSubmit(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"canSubmit", encodeQueryCanSubmit(s, p),
+		"canSubmit", vectortest.Bool(CanSubmit(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientpublicationroute"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientpublicationroute", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

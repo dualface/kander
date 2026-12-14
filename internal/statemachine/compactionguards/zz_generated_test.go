@@ -15,49 +15,36 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	ReadReceiptFallback{PrimaryErr: false, PrimaryExists: false, BackupExists: false},
-	ReadReceiptFallback{PrimaryErr: false, PrimaryExists: false, BackupExists: true},
-	ReadReceiptFallback{PrimaryErr: false, PrimaryExists: true, BackupExists: false},
-	ReadReceiptFallback{PrimaryErr: false, PrimaryExists: true, BackupExists: true},
-	ReadReceiptFallback{PrimaryErr: true, PrimaryExists: false, BackupExists: false},
-	ReadReceiptFallback{PrimaryErr: true, PrimaryExists: false, BackupExists: true},
-	ReadReceiptFallback{PrimaryErr: true, PrimaryExists: true, BackupExists: false},
-	ReadReceiptFallback{PrimaryErr: true, PrimaryExists: true, BackupExists: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: false},
-	ValidateReceipt{SchemaOk: false, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: false},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: false},
-	ValidateReceipt{SchemaOk: true, RunMatch: false, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: false},
-	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: false, TasksEqualRun: true, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: false},
-	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: false, FilesValid: true},
-	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: false},
+	ReadReceiptFallback{}, ReadReceiptFallback{BackupExists: true}, ReadReceiptFallback{PrimaryExists: true},
+	ReadReceiptFallback{PrimaryExists: true, BackupExists: true}, ReadReceiptFallback{PrimaryErr: true},
+	ReadReceiptFallback{PrimaryErr: true, BackupExists: true}, ReadReceiptFallback{PrimaryErr: true, PrimaryExists: true},
+	ReadReceiptFallback{PrimaryErr: true, PrimaryExists: true, BackupExists: true}, ValidateReceipt{},
+	ValidateReceipt{FilesValid: true}, ValidateReceipt{TasksEqualRun: true},
+	ValidateReceipt{TasksEqualRun: true, FilesValid: true}, ValidateReceipt{TasksSortedNonEmpty: true},
+	ValidateReceipt{TasksSortedNonEmpty: true, FilesValid: true},
+	ValidateReceipt{TasksSortedNonEmpty: true, TasksEqualRun: true},
+	ValidateReceipt{TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: true}, ValidateReceipt{RunMatch: true},
+	ValidateReceipt{RunMatch: true, FilesValid: true}, ValidateReceipt{RunMatch: true, TasksEqualRun: true},
+	ValidateReceipt{RunMatch: true, TasksEqualRun: true, FilesValid: true},
+	ValidateReceipt{RunMatch: true, TasksSortedNonEmpty: true},
+	ValidateReceipt{RunMatch: true, TasksSortedNonEmpty: true, FilesValid: true},
+	ValidateReceipt{RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: true},
+	ValidateReceipt{RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true}, ValidateReceipt{SchemaOk: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true, TasksEqualRun: true},
+	ValidateReceipt{SchemaOk: true, TasksEqualRun: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true, TasksSortedNonEmpty: true},
+	ValidateReceipt{SchemaOk: true, TasksSortedNonEmpty: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true, TasksSortedNonEmpty: true, TasksEqualRun: true},
+	ValidateReceipt{SchemaOk: true, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true, RunMatch: true}, ValidateReceipt{SchemaOk: true, RunMatch: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksEqualRun: true},
+	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksEqualRun: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: true},
+	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: true, FilesValid: true},
+	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: true},
 	ValidateReceipt{SchemaOk: true, RunMatch: true, TasksSortedNonEmpty: true, TasksEqualRun: true, FilesValid: true},
-	CompactionPreflight{OlderThanPositive: false, TxPending: false},
-	CompactionPreflight{OlderThanPositive: false, TxPending: true},
-	CompactionPreflight{OlderThanPositive: true, TxPending: false},
+	CompactionPreflight{}, CompactionPreflight{TxPending: true}, CompactionPreflight{OlderThanPositive: true},
 	CompactionPreflight{OlderThanPositive: true, TxPending: true},
 }
 
@@ -83,31 +70,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryUsedBackup(s State, p Params) string {
-	return vectortest.Bool(UsedBackup(s, p))
-}
-
-func encodeQueryFallbackBlocked(s State, p Params) string {
-	return vectortest.Bool(FallbackBlocked(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"usedBackup", encodeQueryUsedBackup(s, p),
-		"fallbackBlocked", encodeQueryFallbackBlocked(s, p),
+		"usedBackup", vectortest.Bool(UsedBackup(s, p)),
+		"fallbackBlocked", vectortest.Bool(FallbackBlocked(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "compactionguards"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "compactionguards", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

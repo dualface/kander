@@ -219,545 +219,314 @@ func (IssueNeeded) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.St = RstatNone
-	s.Unc = 0
-	s.Iid = false
-	s.Full = false
-	s.Met = false
-	s.Cpos = false
-	s.Nf = 0
-	s.Nd = 0
-	s.Bod = 0
-	s.Cid = 0
-	s.Chk = 0
-	s.Wk = 0
-	s.Cw = 0
-	s.Fh = 0
-	s.Fp = 0
-	s.Sound = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Read:
-		return stepRead(s, ev, p)
+		if ev.Nw > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(ev.RemoteOk && (!s.Iid || ev.Same) && ev.Nw != uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.Iid = true
+		if ev.Nw > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Cw = ev.Nw
+		return next, true
 	case Reconcile:
-		return stepReconcile(s, ev, p)
+		if ev.Ncid > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(s.St == RstatUncertain && ev.Found && ev.Ncid != uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.St = RstatPublished
+		next.Cpos = true
+		if s.Unc < uint64(1) {
+			return s, false
+		}
+		t0 := s.Unc - uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Unc = t0
+		if ev.Ncid > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Cid = ev.Ncid
+		return next, true
 	case Reassess:
-		return stepReassess(s, ev, p)
+		if !(s.Unc == uint64(0) && (s.St == RstatPublished || s.St == RstatEquivalent)) {
+			return s, false
+		}
+		next := s
+		if s.Cw > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Wk = s.Cw
+		return next, true
 	case Intent:
-		return stepIntent(s, ev, p)
+		if ev.Nbod > uint64(p.MaxId) {
+			return s, false
+		}
+		if ev.Nchk > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(s.Iid && s.Unc == uint64(0) && (s.St == RstatNone || s.St == RstatRejected) && !ev.Dup && ev.BodyOk && (!ev.Nfull || ev.Nmet) && ev.Nbod != uint64(0) && ev.Nsound) {
+			return s, false
+		}
+		next := s
+		next.St = RstatUncertain
+		t0 := s.Unc + uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Unc = t0
+		next.Full = ev.Nfull
+		next.Met = ev.Nmet
+		next.Cpos = false
+		if uint64(0) > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Nd = uint64(0)
+		if ev.Nbod > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Bod = ev.Nbod
+		if uint64(0) > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Cid = uint64(0)
+		if ev.Nchk > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Chk = ev.Nchk
+		if s.Cw > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Wk = s.Cw
+		next.Sound = true
+		return next, true
 	case Equivalent:
-		return stepEquivalent(s, ev, p)
+		if ev.Nbod > uint64(p.MaxId) {
+			return s, false
+		}
+		if ev.Ncid > uint64(p.MaxId) {
+			return s, false
+		}
+		if ev.Nchk > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(s.Iid && s.Unc == uint64(0) && (s.St == RstatNone || s.St == RstatRejected) && ev.Found && (!ev.Nfull || ev.Nmet) && ev.Nbod != uint64(0) && ev.Ncid != uint64(0) && ev.Nsound) {
+			return s, false
+		}
+		next := s
+		next.St = RstatEquivalent
+		next.Cpos = true
+		next.Full = ev.Nfull
+		next.Met = ev.Nmet
+		if uint64(0) > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Nd = uint64(0)
+		if ev.Nbod > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Bod = ev.Nbod
+		if ev.Ncid > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Cid = ev.Ncid
+		if ev.Nchk > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Chk = ev.Nchk
+		if s.Cw > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Wk = s.Cw
+		next.Sound = true
+		return next, true
 	case Publish:
-		return stepPublish(s, ev, p)
+		if ev.Ncid > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(s.St == RstatUncertain && ev.Ok && ev.Ncid != uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.St = RstatPublished
+		next.Cpos = true
+		if s.Unc < uint64(1) {
+			return s, false
+		}
+		t0 := s.Unc - uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Unc = t0
+		if ev.Ncid > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Cid = ev.Ncid
+		return next, true
 	case Reject:
-		return stepReject(s, ev, p)
+		if ev.Nfh > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(s.St == RstatUncertain && ev.Nfh != uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.St = RstatRejected
+		if s.Unc < uint64(1) {
+			return s, false
+		}
+		t0 := s.Unc - uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Unc = t0
+		t1 := s.Nf + uint64(1)
+		if t1 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Nf = t1
+		if s.Fh > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Fp = s.Fh
+		if ev.Nfh > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Fh = ev.Nfh
+		return next, true
 	case Decide:
-		return stepDecide(s, ev, p)
+		if ev.Scan >= ScanCount {
+			return s, false
+		}
+		if !((s.St == RstatPublished || s.St == RstatEquivalent) && ev.DigestOk && s.Full && !ev.Closed && ev.Scan == ScanOpen && ev.FieldsOk) {
+			return s, false
+		}
+		next := s
+		t0 := s.Nd + uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Nd = t0
+		return next, true
 	case Keep:
-		return stepKeep(s, ev, p)
+		if ev.Scan >= ScanCount {
+			return s, false
+		}
+		if !((s.St == RstatPublished || s.St == RstatEquivalent) && ev.DigestOk && s.Full && (ev.Closed || ev.Scan == ScanReturned)) {
+			return s, false
+		}
+		return s, true
 	case FailClose:
-		return stepFailClose(s, ev, p)
+		if ev.Nfh > uint64(p.MaxId) {
+			return s, false
+		}
+		if !((s.St == RstatPublished || s.St == RstatEquivalent) && ev.Nfh != uint64(0)) {
+			return s, false
+		}
+		next := s
+		t0 := s.Nf + uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Nf = t0
+		if s.Fh > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Fp = s.Fh
+		if ev.Nfh > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Fh = ev.Nfh
+		return next, true
 	case OtherIntent:
-		return stepOtherIntent(s, ev, p)
+		if !(s.Unc == uint64(0)) {
+			return s, false
+		}
+		next := s
+		t0 := s.Unc + uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Unc = t0
+		return next, true
 	case OtherSettle:
-		return stepOtherSettle(s, ev, p)
+		if !(s.Unc == uint64(1) && !(s.St == RstatUncertain)) {
+			return s, false
+		}
+		next := s
+		if s.Unc < uint64(1) {
+			return s, false
+		}
+		t0 := s.Unc - uint64(1)
+		if t0 > uint64(p.MaxN) {
+			return s, false
+		}
+		next.Unc = t0
+		return next, true
 	case Update:
-		return stepUpdate(s, ev, p)
+		if ev.NewSt >= RstatCount {
+			return s, false
+		}
+		if ev.NfNew > uint64(p.MaxN) {
+			return s, false
+		}
+		if ev.NdNew > uint64(p.MaxN) {
+			return s, false
+		}
+		if !(ev.Present && (s.St == RstatRejected || (s.St == RstatUncertain || ev.NewSt == s.St) && ev.IdentSame) && s.Nf <= ev.NfNew && ev.PrefixF && s.Nd <= ev.NdNew) {
+			return s, false
+		}
+		return s, true
 	case Work:
-		return stepWork(s, ev, p)
+		if ev.NewSt >= RstatCount {
+			return s, false
+		}
+		if !(s.St == RstatRejected && ev.Identical || (s.St == RstatUncertain || s.St == RstatPublished || s.St == RstatEquivalent) && ev.ChecksSame || (s.St == RstatNone || s.St == RstatRejected) && (ev.NewSt == RstatUncertain || ev.NewSt == RstatEquivalent) && s.Unc == uint64(0) && ev.WorkSame && ev.VersionOk) {
+			return s, false
+		}
+		return s, true
 	case IdKeep:
-		return stepIdKeep(s, ev, p)
+		if !(!s.Iid || ev.Same) {
+			return s, false
+		}
+		return s, true
 	case Valid:
-		return stepValid(s, ev, p)
+		if ev.Vst >= RstatCount {
+			return s, false
+		}
+		if !((ev.Vst == RstatUncertain || ev.Vst == RstatPublished || ev.Vst == RstatEquivalent || ev.Vst == RstatRejected) && ev.ActorPos && (!(ev.Vst == RstatPublished) && !(ev.Vst == RstatEquivalent) || ev.CommentPos) && ev.OutOk && (!ev.Nfull || ev.Nmet)) {
+			return s, false
+		}
+		return s, true
 	case IssueNeeded:
-		return stepIssueNeeded(s, ev, p)
+		if !(!ev.HasRecords || ev.IdPos) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepRead(s State, ev Read, p Params) (State, bool) {
-	if ev.Nw > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := !s.Iid
-	t1 := t0 || ev.Same
-	t2 := ev.Nw != uint64(0)
-	t3 := t1 && t2
-	t4 := ev.RemoteOk && t3
-	if !t4 {
-		return s, false
-	}
-	if ev.Nw > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.Iid = true
-	next.Cw = ev.Nw
-	return next, true
-}
-
-func stepReconcile(s State, ev Reconcile, p Params) (State, bool) {
-	if ev.Ncid > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.St == RstatUncertain
-	t1 := ev.Ncid != uint64(0)
-	t2 := ev.Found && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	if s.Unc < uint64(1) {
-		return s, false
-	}
-	t4 := s.Unc - uint64(1)
-	if t4 > uint64(p.MaxN) {
-		return s, false
-	}
-	if ev.Ncid > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.St = RstatPublished
-	next.Cpos = true
-	next.Unc = t4
-	next.Cid = ev.Ncid
-	return next, true
-}
-
-func stepReassess(s State, ev Reassess, p Params) (State, bool) {
-	t0 := s.Unc == uint64(0)
-	t1 := s.St == RstatPublished
-	t2 := s.St == RstatEquivalent
-	t3 := t1 || t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	if s.Cw > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.Wk = s.Cw
-	return next, true
-}
-
-func stepIntent(s State, ev Intent, p Params) (State, bool) {
-	if ev.Nbod > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Nchk > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.Unc == uint64(0)
-	t1 := s.St == RstatNone
-	t2 := s.St == RstatRejected
-	t3 := t1 || t2
-	t4 := !ev.Dup
-	t5 := !ev.Nfull
-	t6 := t5 || ev.Nmet
-	t7 := ev.Nbod != uint64(0)
-	t8 := t7 && ev.Nsound
-	t9 := t6 && t8
-	t10 := ev.BodyOk && t9
-	t11 := t4 && t10
-	t12 := t3 && t11
-	t13 := t0 && t12
-	t14 := s.Iid && t13
-	if !t14 {
-		return s, false
-	}
-	t15 := s.Unc + uint64(1)
-	if t15 > uint64(p.MaxN) {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxN) {
-		return s, false
-	}
-	if ev.Nbod > uint64(p.MaxId) {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Nchk > uint64(p.MaxId) {
-		return s, false
-	}
-	if s.Cw > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.St = RstatUncertain
-	next.Unc = t15
-	next.Full = ev.Nfull
-	next.Met = ev.Nmet
-	next.Cpos = false
-	next.Nd = uint64(0)
-	next.Bod = ev.Nbod
-	next.Cid = uint64(0)
-	next.Chk = ev.Nchk
-	next.Wk = s.Cw
-	next.Sound = true
-	return next, true
-}
-
-func stepEquivalent(s State, ev Equivalent, p Params) (State, bool) {
-	if ev.Nbod > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Ncid > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Nchk > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.Unc == uint64(0)
-	t1 := s.St == RstatNone
-	t2 := s.St == RstatRejected
-	t3 := t1 || t2
-	t4 := !ev.Nfull
-	t5 := t4 || ev.Nmet
-	t6 := ev.Nbod != uint64(0)
-	t7 := ev.Ncid != uint64(0)
-	t8 := t7 && ev.Nsound
-	t9 := t6 && t8
-	t10 := t5 && t9
-	t11 := ev.Found && t10
-	t12 := t3 && t11
-	t13 := t0 && t12
-	t14 := s.Iid && t13
-	if !t14 {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxN) {
-		return s, false
-	}
-	if ev.Nbod > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Ncid > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Nchk > uint64(p.MaxId) {
-		return s, false
-	}
-	if s.Cw > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.St = RstatEquivalent
-	next.Cpos = true
-	next.Full = ev.Nfull
-	next.Met = ev.Nmet
-	next.Nd = uint64(0)
-	next.Bod = ev.Nbod
-	next.Cid = ev.Ncid
-	next.Chk = ev.Nchk
-	next.Wk = s.Cw
-	next.Sound = true
-	return next, true
-}
-
-func stepPublish(s State, ev Publish, p Params) (State, bool) {
-	if ev.Ncid > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.St == RstatUncertain
-	t1 := ev.Ncid != uint64(0)
-	t2 := ev.Ok && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	if s.Unc < uint64(1) {
-		return s, false
-	}
-	t4 := s.Unc - uint64(1)
-	if t4 > uint64(p.MaxN) {
-		return s, false
-	}
-	if ev.Ncid > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.St = RstatPublished
-	next.Cpos = true
-	next.Unc = t4
-	next.Cid = ev.Ncid
-	return next, true
-}
-
-func stepReject(s State, ev Reject, p Params) (State, bool) {
-	if ev.Nfh > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.St == RstatUncertain
-	t1 := ev.Nfh != uint64(0)
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	if s.Unc < uint64(1) {
-		return s, false
-	}
-	t3 := s.Unc - uint64(1)
-	if t3 > uint64(p.MaxN) {
-		return s, false
-	}
-	t4 := s.Nf + uint64(1)
-	if t4 > uint64(p.MaxN) {
-		return s, false
-	}
-	if s.Fh > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Nfh > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.St = RstatRejected
-	next.Unc = t3
-	next.Nf = t4
-	next.Fp = s.Fh
-	next.Fh = ev.Nfh
-	return next, true
-}
-
-func stepDecide(s State, ev Decide, p Params) (State, bool) {
-	if ev.Scan >= ScanCount {
-		return s, false
-	}
-	t0 := s.St == RstatPublished
-	t1 := s.St == RstatEquivalent
-	t2 := t0 || t1
-	t3 := ev.DigestOk && s.Full
-	t4 := t2 && t3
-	t5 := !ev.Closed
-	t6 := ev.Scan == ScanOpen
-	t7 := t6 && ev.FieldsOk
-	t8 := t5 && t7
-	t9 := t4 && t8
-	if !t9 {
-		return s, false
-	}
-	t10 := s.Nd + uint64(1)
-	if t10 > uint64(p.MaxN) {
-		return s, false
-	}
-	next := s
-	next.Nd = t10
-	return next, true
-}
-
-func stepKeep(s State, ev Keep, p Params) (State, bool) {
-	if ev.Scan >= ScanCount {
-		return s, false
-	}
-	t0 := s.St == RstatPublished
-	t1 := s.St == RstatEquivalent
-	t2 := t0 || t1
-	t3 := ev.DigestOk && s.Full
-	t4 := t2 && t3
-	t5 := ev.Scan == ScanReturned
-	t6 := ev.Closed || t5
-	t7 := t4 && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFailClose(s State, ev FailClose, p Params) (State, bool) {
-	if ev.Nfh > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.St == RstatPublished
-	t1 := s.St == RstatEquivalent
-	t2 := t0 || t1
-	t3 := ev.Nfh != uint64(0)
-	t4 := t2 && t3
-	if !t4 {
-		return s, false
-	}
-	t5 := s.Nf + uint64(1)
-	if t5 > uint64(p.MaxN) {
-		return s, false
-	}
-	if s.Fh > uint64(p.MaxId) {
-		return s, false
-	}
-	if ev.Nfh > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.Nf = t5
-	next.Fp = s.Fh
-	next.Fh = ev.Nfh
-	return next, true
-}
-
-func stepOtherIntent(s State, ev OtherIntent, p Params) (State, bool) {
-	t0 := s.Unc == uint64(0)
-	if !t0 {
-		return s, false
-	}
-	t1 := s.Unc + uint64(1)
-	if t1 > uint64(p.MaxN) {
-		return s, false
-	}
-	next := s
-	next.Unc = t1
-	return next, true
-}
-
-func stepOtherSettle(s State, ev OtherSettle, p Params) (State, bool) {
-	t0 := s.Unc == uint64(1)
-	t1 := s.St == RstatUncertain
-	t2 := !t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	if s.Unc < uint64(1) {
-		return s, false
-	}
-	t4 := s.Unc - uint64(1)
-	if t4 > uint64(p.MaxN) {
-		return s, false
-	}
-	next := s
-	next.Unc = t4
-	return next, true
-}
-
-func stepUpdate(s State, ev Update, p Params) (State, bool) {
-	if ev.NewSt >= RstatCount {
-		return s, false
-	}
-	if ev.NfNew > uint64(p.MaxN) {
-		return s, false
-	}
-	if ev.NdNew > uint64(p.MaxN) {
-		return s, false
-	}
-	t0 := s.St == RstatRejected
-	t1 := s.St == RstatUncertain
-	t2 := ev.NewSt == s.St
-	t3 := t1 || t2
-	t4 := t3 && ev.IdentSame
-	t5 := t0 || t4
-	t6 := s.Nf <= ev.NfNew
-	t7 := s.Nd <= ev.NdNew
-	t8 := ev.PrefixF && t7
-	t9 := t6 && t8
-	t10 := t5 && t9
-	t11 := ev.Present && t10
-	if !t11 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWork(s State, ev Work, p Params) (State, bool) {
-	if ev.NewSt >= RstatCount {
-		return s, false
-	}
-	t0 := s.St == RstatRejected
-	t1 := t0 && ev.Identical
-	t2 := s.St == RstatUncertain
-	t3 := s.St == RstatPublished
-	t4 := s.St == RstatEquivalent
-	t5 := t3 || t4
-	t6 := t2 || t5
-	t7 := t6 && ev.ChecksSame
-	t8 := s.St == RstatNone
-	t9 := s.St == RstatRejected
-	t10 := t8 || t9
-	t11 := ev.NewSt == RstatUncertain
-	t12 := ev.NewSt == RstatEquivalent
-	t13 := t11 || t12
-	t14 := s.Unc == uint64(0)
-	t15 := ev.WorkSame && ev.VersionOk
-	t16 := t14 && t15
-	t17 := t13 && t16
-	t18 := t10 && t17
-	t19 := t7 || t18
-	t20 := t1 || t19
-	if !t20 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepIdKeep(s State, ev IdKeep, p Params) (State, bool) {
-	t0 := !s.Iid
-	t1 := t0 || ev.Same
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepValid(s State, ev Valid, p Params) (State, bool) {
-	if ev.Vst >= RstatCount {
-		return s, false
-	}
-	t0 := ev.Vst == RstatUncertain
-	t1 := ev.Vst == RstatPublished
-	t2 := ev.Vst == RstatEquivalent
-	t3 := ev.Vst == RstatRejected
-	t4 := t2 || t3
-	t5 := t1 || t4
-	t6 := t0 || t5
-	t7 := ev.Vst == RstatPublished
-	t8 := !t7
-	t9 := ev.Vst == RstatEquivalent
-	t10 := !t9
-	t11 := t8 && t10
-	t12 := t11 || ev.CommentPos
-	t13 := !ev.Nfull
-	t14 := t13 || ev.Nmet
-	t15 := ev.OutOk && t14
-	t16 := t12 && t15
-	t17 := ev.ActorPos && t16
-	t18 := t6 && t17
-	if !t18 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepIssueNeeded(s State, ev IssueNeeded, p Params) (State, bool) {
-	t0 := !ev.HasRecords
-	t1 := t0 || ev.IdPos
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // Resolved evaluates the resolved query.
 func Resolved(s State, p Params) bool {
-	t0 := s.St == RstatPublished
-	t1 := s.St == RstatEquivalent
-	t2 := t0 || t1
-	t3 := t2 && s.Full
-	return t3
+	return (s.St == RstatPublished || s.St == RstatEquivalent) && s.Full
 }
 
 // Pending evaluates the pending query.
 func Pending(s State, p Params) bool {
-	t0 := s.St == RstatUncertain
-	return t0
+	return s.St == RstatUncertain
 }

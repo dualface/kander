@@ -101,223 +101,132 @@ func (SendTransient) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = ReceiptPhaseAbsent
-	s.Call = CallStepIdle
-	s.KeySlot = 0
-	s.InputSlot = 0
-	s.ServerCommitted = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case BeginSend:
-		return stepBeginSend(s, ev, p)
+		if ev.NewKey > uint64(p.MaxKey) {
+			return s, false
+		}
+		if ev.NewInput > uint64(p.MaxKey) {
+			return s, false
+		}
+		if !(s.Call == CallStepIdle && ev.NewKey != uint64(0) && ev.NewInput != uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.Phase = ReceiptPhasePending
+		if s.Phase == ReceiptPhasePending {
+			next.Call = CallStepInspecting
+		} else {
+			next.Call = CallStepSending
+		}
+		var t0 uint64
+		if s.Phase == ReceiptPhasePending {
+			t0 = s.KeySlot
+		} else {
+			t0 = ev.NewKey
+		}
+		if t0 > uint64(p.MaxKey) {
+			return s, false
+		}
+		next.KeySlot = t0
+		var t1 uint64
+		if s.Phase == ReceiptPhasePending {
+			t1 = s.InputSlot
+		} else {
+			t1 = ev.NewInput
+		}
+		if t1 > uint64(p.MaxKey) {
+			return s, false
+		}
+		next.InputSlot = t1
+		if s.Phase == ReceiptPhasePending {
+			next.ServerCommitted = s.ServerCommitted
+		} else {
+			next.ServerCommitted = false
+		}
+		return next, true
 	case BeginRecover:
-		return stepBeginRecover(s, ev, p)
+		if !(s.Call == CallStepIdle && s.Phase == ReceiptPhasePending) {
+			return s, false
+		}
+		next := s
+		next.Call = CallStepInspecting
+		return next, true
 	case InspectHit:
-		return stepInspectHit(s, ev, p)
+		if !(s.Call == CallStepInspecting && s.Phase == ReceiptPhasePending && s.ServerCommitted) {
+			return s, false
+		}
+		next := s
+		if ev.FactsMatch {
+			next.Phase = ReceiptPhaseComplete
+		} else {
+			next.Phase = ReceiptPhasePending
+		}
+		next.Call = CallStepIdle
+		return next, true
 	case InspectMiss:
-		return stepInspectMiss(s, ev, p)
+		if !(s.Call == CallStepInspecting && s.Phase == ReceiptPhasePending && !s.ServerCommitted) {
+			return s, false
+		}
+		next := s
+		next.Call = CallStepSending
+		return next, true
 	case SendOk:
-		return stepSendOk(s, ev, p)
+		if !(s.Call == CallStepSending && s.Phase == ReceiptPhasePending) {
+			return s, false
+		}
+		next := s
+		next.ServerCommitted = true
+		if ev.FactsMatch {
+			next.Phase = ReceiptPhaseComplete
+		} else {
+			next.Phase = ReceiptPhasePending
+		}
+		next.Call = CallStepIdle
+		return next, true
 	case SendLostAfterCommit:
-		return stepSendLostAfterCommit(s, ev, p)
+		if !(s.Call == CallStepSending && s.Phase == ReceiptPhasePending) {
+			return s, false
+		}
+		next := s
+		next.ServerCommitted = true
+		next.Call = CallStepIdle
+		return next, true
 	case SendKnownFail:
-		return stepSendKnownFail(s, ev, p)
+		if !(s.Call == CallStepSending && s.Phase == ReceiptPhasePending && !s.ServerCommitted) {
+			return s, false
+		}
+		next := s
+		next.Phase = ReceiptPhaseFailed
+		next.Call = CallStepIdle
+		return next, true
 	case SendTransient:
-		return stepSendTransient(s, ev, p)
+		if !(s.Phase == ReceiptPhasePending && (s.Call == CallStepInspecting || s.Call == CallStepSending)) {
+			return s, false
+		}
+		next := s
+		next.Call = CallStepIdle
+		return next, true
 	}
 	return s, false
 }
 
-func stepBeginSend(s State, ev BeginSend, p Params) (State, bool) {
-	if ev.NewKey > uint64(p.MaxKey) {
-		return s, false
-	}
-	if ev.NewInput > uint64(p.MaxKey) {
-		return s, false
-	}
-	t0 := s.Call == CallStepIdle
-	t1 := ev.NewKey != uint64(0)
-	t2 := ev.NewInput != uint64(0)
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	t5 := s.Phase == ReceiptPhasePending
-	var t6 CallStep
-	if t5 {
-		t6 = CallStepInspecting
-	} else {
-		t6 = CallStepSending
-	}
-	t7 := s.Phase == ReceiptPhasePending
-	var t8 uint64
-	if t7 {
-		t8 = s.KeySlot
-	} else {
-		t8 = ev.NewKey
-	}
-	if t8 > uint64(p.MaxKey) {
-		return s, false
-	}
-	t9 := s.Phase == ReceiptPhasePending
-	var t10 uint64
-	if t9 {
-		t10 = s.InputSlot
-	} else {
-		t10 = ev.NewInput
-	}
-	if t10 > uint64(p.MaxKey) {
-		return s, false
-	}
-	t11 := s.Phase == ReceiptPhasePending
-	var t12 bool
-	if t11 {
-		t12 = s.ServerCommitted
-	} else {
-		t12 = false
-	}
-	next := s
-	next.Phase = ReceiptPhasePending
-	next.Call = t6
-	next.KeySlot = t8
-	next.InputSlot = t10
-	next.ServerCommitted = t12
-	return next, true
-}
-
-func stepBeginRecover(s State, ev BeginRecover, p Params) (State, bool) {
-	t0 := s.Call == CallStepIdle
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Call = CallStepInspecting
-	return next, true
-}
-
-func stepInspectHit(s State, ev InspectHit, p Params) (State, bool) {
-	t0 := s.Call == CallStepInspecting
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := t1 && s.ServerCommitted
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	var t4 ReceiptPhase
-	if ev.FactsMatch {
-		t4 = ReceiptPhaseComplete
-	} else {
-		t4 = ReceiptPhasePending
-	}
-	next := s
-	next.Phase = t4
-	next.Call = CallStepIdle
-	return next, true
-}
-
-func stepInspectMiss(s State, ev InspectMiss, p Params) (State, bool) {
-	t0 := s.Call == CallStepInspecting
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := !s.ServerCommitted
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Call = CallStepSending
-	return next, true
-}
-
-func stepSendOk(s State, ev SendOk, p Params) (State, bool) {
-	t0 := s.Call == CallStepSending
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	var t3 ReceiptPhase
-	if ev.FactsMatch {
-		t3 = ReceiptPhaseComplete
-	} else {
-		t3 = ReceiptPhasePending
-	}
-	next := s
-	next.ServerCommitted = true
-	next.Phase = t3
-	next.Call = CallStepIdle
-	return next, true
-}
-
-func stepSendLostAfterCommit(s State, ev SendLostAfterCommit, p Params) (State, bool) {
-	t0 := s.Call == CallStepSending
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.ServerCommitted = true
-	next.Call = CallStepIdle
-	return next, true
-}
-
-func stepSendKnownFail(s State, ev SendKnownFail, p Params) (State, bool) {
-	t0 := s.Call == CallStepSending
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := !s.ServerCommitted
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = ReceiptPhaseFailed
-	next.Call = CallStepIdle
-	return next, true
-}
-
-func stepSendTransient(s State, ev SendTransient, p Params) (State, bool) {
-	t0 := s.Phase == ReceiptPhasePending
-	t1 := s.Call == CallStepInspecting
-	t2 := s.Call == CallStepSending
-	t3 := t1 || t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Call = CallStepIdle
-	return next, true
-}
-
 // IsPending evaluates the isPending query.
 func IsPending(s State, p Params) bool {
-	t0 := s.Phase == ReceiptPhasePending
-	return t0
+	return s.Phase == ReceiptPhasePending
 }
 
 // CanRecover evaluates the canRecover query.
 func CanRecover(s State, p Params) bool {
-	t0 := s.Call == CallStepIdle
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := t0 && t1
-	return t2
+	return s.Call == CallStepIdle && s.Phase == ReceiptPhasePending
 }
 
 // CanStartFresh evaluates the canStartFresh query.
 func CanStartFresh(s State, p Params) bool {
-	t0 := s.Call == CallStepIdle
-	t1 := s.Phase == ReceiptPhasePending
-	t2 := !t1
-	t3 := t0 && t2
-	return t3
+	return s.Call == CallStepIdle && !(s.Phase == ReceiptPhasePending)
 }

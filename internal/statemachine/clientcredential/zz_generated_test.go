@@ -17,19 +17,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	SaveNew{Gen: 0, SameExecAsHead: false},
-	SaveNew{Gen: 1, SameExecAsHead: false},
-	SaveNew{Gen: 1, SameExecAsHead: true},
-	SaveNew{Gen: 2, SameExecAsHead: false},
-	SaveSuccessor{Gen: 2},
-	MergeWrite{IdMatch: false, NewLost: true, NewDelivered: false, NewStop: false, Sess: SessStageEmpty, SessCompatible: true},
-	MergeWrite{IdMatch: true, NewLost: false, NewDelivered: false, NewStop: false, Sess: SessStageAgentOnly, SessCompatible: false},
-	MergeWrite{IdMatch: true, NewLost: true, NewDelivered: false, NewStop: false, Sess: SessStageAgentOnly, SessCompatible: true},
-	MergeWrite{IdMatch: true, NewLost: false, NewDelivered: true, NewStop: true, Sess: SessStageWithRef, SessCompatible: true},
-	Remove{IdMatch: false, CheckOk: true, PreserveRetained: true},
-	Remove{IdMatch: true, CheckOk: false, PreserveRetained: true},
-	Remove{IdMatch: true, CheckOk: true, PreserveRetained: true},
-	Remove{IdMatch: true, CheckOk: true, PreserveRetained: false},
+	SaveNew{}, SaveNew{Gen: 1}, SaveNew{Gen: 1, SameExecAsHead: true}, SaveNew{Gen: 2}, SaveSuccessor{Gen: 2},
+	MergeWrite{NewLost: true, SessCompatible: true}, MergeWrite{IdMatch: true, Sess: SessStageAgentOnly},
+	MergeWrite{IdMatch: true, NewLost: true, Sess: SessStageAgentOnly, SessCompatible: true},
+	MergeWrite{IdMatch: true, NewDelivered: true, NewStop: true, Sess: SessStageWithRef, SessCompatible: true},
+	Remove{CheckOk: true, PreserveRetained: true}, Remove{IdMatch: true, PreserveRetained: true},
+	Remove{IdMatch: true, CheckOk: true, PreserveRetained: true}, Remove{IdMatch: true, CheckOk: true},
 }
 
 func encodeParams(p Params) string {
@@ -67,46 +60,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsActive(s State, p Params) string {
-	return vectortest.Bool(IsActive(s, p))
-}
-
-func encodeQueryIsReleased(s State, p Params) string {
-	return vectortest.Bool(IsReleased(s, p))
-}
-
-func encodeQueryIsLatest(s State, p Params) string {
-	return vectortest.Bool(IsLatest(s, p))
-}
-
-func encodeQueryHasRetained(s State, p Params) string {
-	return vectortest.Bool(HasRetained(s, p))
-}
-
-func encodeQueryShouldReplaceRetained(s State, p Params) string {
-	return vectortest.Bool(ShouldReplaceRetained(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isActive", encodeQueryIsActive(s, p),
-		"isReleased", encodeQueryIsReleased(s, p),
-		"isLatest", encodeQueryIsLatest(s, p),
-		"hasRetained", encodeQueryHasRetained(s, p),
-		"shouldReplaceRetained", encodeQueryShouldReplaceRetained(s, p),
+		"isActive", vectortest.Bool(IsActive(s, p)),
+		"isReleased", vectortest.Bool(IsReleased(s, p)),
+		"isLatest", vectortest.Bool(IsLatest(s, p)),
+		"hasRetained", vectortest.Bool(HasRetained(s, p)),
+		"shouldReplaceRetained", vectortest.Bool(ShouldReplaceRetained(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientcredential"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientcredential", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

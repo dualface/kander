@@ -547,757 +547,299 @@ func (DismissRecheck) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.SessionMerge = SessionMergeActionUseOld
-	s.ClaimCheck = ClaimCheckVerdictOk
-	s.BindingCheck = BindingCheckVerdictLookupOwn
-	s.CoordGroup = CoordGroupVerdictAllow
-	s.CoordStandalone = CoordStandaloneVerdictAllow
-	s.RetainedSource = RetainedSourceVerdictUseCredential
-	s.DismissPre = DismissPreVerdictOkExact
-	s.DismissPost = DismissPostVerdictOk
-	s.DismissTarget = DismissTargetVerdictOk
-	s.DismissSend = DismissSendVerdictProceed
-	s.ForgetGate = ForgetGateVerdictRefuseInteractive
-	s.ForgetProbe = ForgetProbeVerdictReachable
-	s.ForgetPolicy = ForgetPolicyVerdictSkip
-	s.ForgetRecord = ForgetRecordVerdictSkip
-	s.ForgetExec = ForgetExecVerdictAllowRemove
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case CredentialHeadCheck:
-		return stepCredentialHeadCheck(s, ev, p)
+		if ev.HeadRel >= HeadGenRelCount {
+			return s, false
+		}
+		if !(!ev.GenZero && (!ev.HasHead || ev.HeadRel == HeadGenRelLt || ev.HeadRel == HeadGenRelEq && ev.SameExec)) {
+			return s, false
+		}
+		return s, true
 	case CredentialSessionMerge:
-		return stepCredentialSessionMerge(s, ev, p)
+		next := s
+		if ev.CurEmpty || ev.OldAdvancesCur {
+			next.SessionMerge = SessionMergeActionUseOld
+		} else if ev.OldEmpty || ev.Equal || ev.CurAdvancesOld {
+			next.SessionMerge = SessionMergeActionKeepCurrent
+		} else {
+			next.SessionMerge = SessionMergeActionConflict
+		}
+		return next, true
 	case StopUnfinishedCheck:
-		return stepStopUnfinishedCheck(s, ev, p)
+		if !(ev.Lost && (ev.HasPid || ev.HasWindowAndSession) && !ev.TargetAttempted) {
+			return s, false
+		}
+		return s, true
 	case RequestFailureCheck:
-		return stepRequestFailureCheck(s, ev, p)
+		if ev.Code >= ReqFailCodeCount {
+			return s, false
+		}
+		if !(ev.IsApiErr && ev.Code != ReqFailCodeOther) {
+			return s, false
+		}
+		return s, true
 	case RetainedClaimCheck:
-		return stepRetainedClaimCheck(s, ev, p)
+		next := s
+		if !ev.HasClaim {
+			next.ClaimCheck = ClaimCheckVerdictNoClaim
+		} else if !ev.TaskIdValid {
+			next.ClaimCheck = ClaimCheckVerdictInvalidTaskId
+		} else if !ev.ClaimExecValid {
+			next.ClaimCheck = ClaimCheckVerdictInvalidClaimExecId
+		} else if !ev.SameClient {
+			next.ClaimCheck = ClaimCheckVerdictForeignClient
+		} else {
+			next.ClaimCheck = ClaimCheckVerdictOk
+		}
+		return next, true
 	case RetainedBindingCheck:
-		return stepRetainedBindingCheck(s, ev, p)
+		next := s
+		if ev.Dismiss && ev.HasBound && ev.HasCoord && !ev.CoordMatchesBound {
+			next.BindingCheck = BindingCheckVerdictRefuseBoundConflict
+		} else if ev.HasBound && !ev.BoundMatchesClaim {
+			if !ev.Dismiss {
+				next.BindingCheck = BindingCheckVerdictRefuseBoundNonDismiss
+			} else if !ev.HasCoord || !ev.CoordMatchesBound {
+				next.BindingCheck = BindingCheckVerdictRefuseBoundCoordMismatch
+			} else {
+				next.BindingCheck = BindingCheckVerdictCheckCoordinator
+			}
+		} else {
+			next.BindingCheck = BindingCheckVerdictLookupOwn
+		}
+		return next, true
 	case CoordinatorGroupCheck:
-		return stepCoordinatorGroupCheck(s, ev, p)
+		if ev.CredFault >= CoordCredFaultCount {
+			return s, false
+		}
+		next := s
+		if ev.CredFault == CoordCredFaultIdentityFault {
+			next.CoordGroup = CoordGroupVerdictMismatch
+		} else if ev.CredFault == CoordCredFaultDamagedFault {
+			next.CoordGroup = CoordGroupVerdictDamaged
+		} else if ev.CredFault == CoordCredFaultOtherErr {
+			next.CoordGroup = CoordGroupVerdictUnreadable
+		} else if !ev.Found {
+			next.CoordGroup = CoordGroupVerdictMissing
+		} else if !ev.IsGroupKind {
+			next.CoordGroup = CoordGroupVerdictNotGroup
+		} else if ev.Lost {
+			next.CoordGroup = CoordGroupVerdictLost
+		} else {
+			next.CoordGroup = CoordGroupVerdictAllow
+		}
+		return next, true
 	case CoordinatorStandaloneCheck:
-		return stepCoordinatorStandaloneCheck(s, ev, p)
+		next := s
+		if !ev.ExecIdValid {
+			next.CoordStandalone = CoordStandaloneVerdictInvalidExecId
+		} else if ev.ReadErr {
+			next.CoordStandalone = CoordStandaloneVerdictUnreadable
+		} else if !ev.Found {
+			next.CoordStandalone = CoordStandaloneVerdictMissing
+		} else if !ev.Decoded {
+			next.CoordStandalone = CoordStandaloneVerdictDamaged
+		} else if !ev.IdentityMatch {
+			next.CoordStandalone = CoordStandaloneVerdictMismatch
+		} else if !ev.InPlan {
+			next.CoordStandalone = CoordStandaloneVerdictNotInPlan
+		} else {
+			next.CoordStandalone = CoordStandaloneVerdictAllow
+		}
+		return next, true
 	case RetainedSourceCheck:
-		return stepRetainedSourceCheck(s, ev, p)
+		next := s
+		if ev.CredFoundMatches {
+			next.RetainedSource = RetainedSourceVerdictUseCredential
+		} else if ev.RetainedFileDecoded && ev.RetainedFieldsMatch {
+			next.RetainedSource = RetainedSourceVerdictUseRetainedFile
+		} else {
+			next.RetainedSource = RetainedSourceVerdictRefuseRetainedMismatch
+		}
+		return next, true
 	case DismissScenePreRPC:
-		return stepDismissScenePreRPC(s, ev, p)
+		next := s
+		if !ev.StateDoneOrArchived {
+			next.DismissPre = DismissPreVerdictWrongState
+		} else if ev.WindowMatch && ev.SessionExact {
+			next.DismissPre = DismissPreVerdictOkExact
+		} else if ev.WindowMatch && ev.AgentOnlyValid {
+			next.DismissPre = DismissPreVerdictOkAgentOnly
+		} else {
+			next.DismissPre = DismissPreVerdictSceneMismatch
+		}
+		return next, true
 	case DismissRecordPostRPC:
-		return stepDismissRecordPostRPC(s, ev, p)
+		next := s
+		if ev.SelfClaimed {
+			next.DismissPost = DismissPostVerdictSelfClaimed
+		} else if !ev.RecordMatch {
+			next.DismissPost = DismissPostVerdictRecordMismatch
+		} else {
+			next.DismissPost = DismissPostVerdictOk
+		}
+		return next, true
 	case DismissTargetPostRPC:
-		return stepDismissTargetPostRPC(s, ev, p)
+		next := s
+		if !ev.ContainerSupported {
+			next.DismissTarget = DismissTargetVerdictNoContainer
+		} else if !ev.SessionValid {
+			next.DismissTarget = DismissTargetVerdictSessionInvalid
+		} else {
+			next.DismissTarget = DismissTargetVerdictOk
+		}
+		return next, true
 	case DismissPreSend:
-		return stepDismissPreSend(s, ev, p)
+		next := s
+		if ev.TaskChanged {
+			next.DismissSend = DismissSendVerdictTaskChanged
+		} else if ev.PaneStale && !ev.AllowReverse {
+			next.DismissSend = DismissSendVerdictPaneStale
+		} else if ev.PaneStale {
+			next.DismissSend = DismissSendVerdictReverseLookup
+		} else {
+			next.DismissSend = DismissSendVerdictProceed
+		}
+		return next, true
 	case ForgetRunGate:
-		return stepForgetRunGate(s, ev, p)
+		next := s
+		if !ev.Yes && !ev.DryRun && (ev.JsonMode || !ev.IsTerminal) {
+			next.ForgetGate = ForgetGateVerdictRefuseInteractive
+		} else if ev.TargetIsConfigured {
+			next.ForgetGate = ForgetGateVerdictRefuseConfigured
+		} else if ev.PlanEmpty {
+			next.ForgetGate = ForgetGateVerdictOutputEmpty
+		} else if ev.DryRun {
+			next.ForgetGate = ForgetGateVerdictProbeThenOutput
+		} else if ev.Yes {
+			next.ForgetGate = ForgetGateVerdictProbeThenExecute
+		} else {
+			next.ForgetGate = ForgetGateVerdictProbeConfirmProbeExecute
+		}
+		return next, true
 	case ForgetDialFailureCheck:
-		return stepForgetDialFailureCheck(s, ev, p)
+		if !(ev.IsDialRefusal || ev.Resolved && ev.IsTimeout) {
+			return s, false
+		}
+		return s, true
 	case ForgetProbeClassify:
-		return stepForgetProbeClassify(s, ev, p)
+		if ev.DnsState >= ProbeDnsStateCount {
+			return s, false
+		}
+		next := s
+		if ev.ProxyConfigured {
+			next.ForgetProbe = ForgetProbeVerdictRefused
+		} else if ev.Answered {
+			next.ForgetProbe = ForgetProbeVerdictReachable
+		} else if ev.Connected {
+			next.ForgetProbe = ForgetProbeVerdictConnected
+		} else if ev.ErrNil {
+			next.ForgetProbe = ForgetProbeVerdictRefused
+		} else if ev.DnsState == ProbeDnsStateNotFound {
+			next.ForgetProbe = ForgetProbeVerdictNotConnected
+		} else if ev.DnsState == ProbeDnsStateOther {
+			next.ForgetProbe = ForgetProbeVerdictRefused
+		} else if ev.DialStarted && ev.AllDialConfirmed {
+			next.ForgetProbe = ForgetProbeVerdictNotConnected
+		} else {
+			next.ForgetProbe = ForgetProbeVerdictRefused
+		}
+		return next, true
 	case ForgetPolicyFile:
-		return stepForgetPolicyFile(s, ev, p)
+		next := s
+		if !ev.Identified {
+			if ev.MatchesKnownPath {
+				next.ForgetPolicy = ForgetPolicyVerdictKeepDamaged
+			} else {
+				next.ForgetPolicy = ForgetPolicyVerdictSkip
+			}
+		} else if !ev.PathCanonical {
+			next.ForgetPolicy = ForgetPolicyVerdictKeepDamaged
+		} else if ev.HasDecodeError {
+			next.ForgetPolicy = ForgetPolicyVerdictKeepDecodeError
+		} else {
+			next.ForgetPolicy = ForgetPolicyVerdictRemovePolicy
+		}
+		return next, true
 	case ForgetRecordFile:
-		return stepForgetRecordFile(s, ev, p)
+		if ev.Tree >= ForgetTreeCount {
+			return s, false
+		}
+		next := s
+		if !ev.HeaderValid {
+			if ev.KnownNamespace {
+				next.ForgetRecord = ForgetRecordVerdictKeepDamaged
+			} else {
+				next.ForgetRecord = ForgetRecordVerdictSkip
+			}
+		} else if !ev.OwnedServer {
+			next.ForgetRecord = ForgetRecordVerdictSkip
+		} else if !ev.NamespaceMatches {
+			next.ForgetRecord = ForgetRecordVerdictKeepIdentityMismatch
+		} else if ev.Tree == ForgetTreeExecutions {
+			if !ev.BodyValid {
+				next.ForgetRecord = ForgetRecordVerdictKeepDamaged
+			} else if ev.StopUnfinished {
+				next.ForgetRecord = ForgetRecordVerdictKeepStopUnfinished
+			} else {
+				next.ForgetRecord = ForgetRecordVerdictRemoveCredential
+			}
+		} else if ev.Tree == ForgetTreeSessions {
+			if !ev.BodyValid {
+				next.ForgetRecord = ForgetRecordVerdictKeepDamaged
+			} else {
+				next.ForgetRecord = ForgetRecordVerdictRemoveSession
+			}
+		} else if ev.Tree == ForgetTreeCache {
+			if !ev.BodyValid {
+				next.ForgetRecord = ForgetRecordVerdictKeepDamaged
+			} else {
+				next.ForgetRecord = ForgetRecordVerdictRemoveViewCache
+			}
+		} else if ev.Tree == ForgetTreeRetainedExecutions {
+			if !ev.BodyValid {
+				next.ForgetRecord = ForgetRecordVerdictKeepDamaged
+			} else {
+				next.ForgetRecord = ForgetRecordVerdictCountRetained
+			}
+		} else if !ev.BodyValid {
+			next.ForgetRecord = ForgetRecordVerdictKeepDamagedAndProjectDir
+		} else {
+			next.ForgetRecord = ForgetRecordVerdictKeepProjectDirOnly
+		}
+		return next, true
 	case ForgetExecuteCheck:
-		return stepForgetExecuteCheck(s, ev, p)
+		next := s
+		if !ev.OwnsServer || !ev.SameTask || !ev.SameProject {
+			next.ForgetExec = ForgetExecVerdictRefuseIdentity
+		} else if ev.StopUnfinished {
+			next.ForgetExec = ForgetExecVerdictRefuseStopUnfinished
+		} else {
+			next.ForgetExec = ForgetExecVerdictAllowRemove
+		}
+		return next, true
 	case DismissWrite:
-		return stepDismissWrite(s, ev, p)
+		var t0 bool
+		if ev.Send {
+			t0 = ev.Prepared && !ev.Gone
+		} else {
+			t0 = ev.Exiting || ev.Gone
+		}
+		if !(ev.Prepared != ev.Exiting && t0) {
+			return s, false
+		}
+		return s, true
 	case DismissRecheck:
-		return stepDismissRecheck(s, ev, p)
+		if !(!ev.Gone && ev.SameContainer) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepCredentialHeadCheck(s State, ev CredentialHeadCheck, p Params) (State, bool) {
-	if ev.HeadRel >= HeadGenRelCount {
-		return s, false
-	}
-	t0 := !ev.GenZero
-	t1 := !ev.HasHead
-	t2 := ev.HeadRel == HeadGenRelLt
-	t3 := ev.HeadRel == HeadGenRelEq
-	t4 := t3 && ev.SameExec
-	t5 := t2 || t4
-	t6 := t1 || t5
-	t7 := t0 && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCredentialSessionMerge(s State, ev CredentialSessionMerge, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.CurEmpty || ev.OldAdvancesCur
-	var t1 SessionMergeAction
-	if t0 {
-		t1 = SessionMergeActionUseOld
-	} else {
-		t2 := ev.Equal || ev.CurAdvancesOld
-		t3 := ev.OldEmpty || t2
-		var t4 SessionMergeAction
-		if t3 {
-			t4 = SessionMergeActionKeepCurrent
-		} else {
-			t4 = SessionMergeActionConflict
-		}
-		t1 = t4
-	}
-	next := s
-	next.SessionMerge = t1
-	return next, true
-}
-
-func stepStopUnfinishedCheck(s State, ev StopUnfinishedCheck, p Params) (State, bool) {
-	t0 := ev.HasPid || ev.HasWindowAndSession
-	t1 := !ev.TargetAttempted
-	t2 := t0 && t1
-	t3 := ev.Lost && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRequestFailureCheck(s State, ev RequestFailureCheck, p Params) (State, bool) {
-	if ev.Code >= ReqFailCodeCount {
-		return s, false
-	}
-	t0 := ev.Code != ReqFailCodeOther
-	t1 := ev.IsApiErr && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetainedClaimCheck(s State, ev RetainedClaimCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.HasClaim
-	var t1 ClaimCheckVerdict
-	if t0 {
-		t1 = ClaimCheckVerdictNoClaim
-	} else {
-		t2 := !ev.TaskIdValid
-		var t3 ClaimCheckVerdict
-		if t2 {
-			t3 = ClaimCheckVerdictInvalidTaskId
-		} else {
-			t4 := !ev.ClaimExecValid
-			var t5 ClaimCheckVerdict
-			if t4 {
-				t5 = ClaimCheckVerdictInvalidClaimExecId
-			} else {
-				t6 := !ev.SameClient
-				var t7 ClaimCheckVerdict
-				if t6 {
-					t7 = ClaimCheckVerdictForeignClient
-				} else {
-					t7 = ClaimCheckVerdictOk
-				}
-				t5 = t7
-			}
-			t3 = t5
-		}
-		t1 = t3
-	}
-	next := s
-	next.ClaimCheck = t1
-	return next, true
-}
-
-func stepRetainedBindingCheck(s State, ev RetainedBindingCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.CoordMatchesBound
-	t1 := ev.HasCoord && t0
-	t2 := ev.HasBound && t1
-	t3 := ev.Dismiss && t2
-	var t4 BindingCheckVerdict
-	if t3 {
-		t4 = BindingCheckVerdictRefuseBoundConflict
-	} else {
-		t5 := !ev.BoundMatchesClaim
-		t6 := ev.HasBound && t5
-		var t7 BindingCheckVerdict
-		if t6 {
-			t8 := !ev.Dismiss
-			var t9 BindingCheckVerdict
-			if t8 {
-				t9 = BindingCheckVerdictRefuseBoundNonDismiss
-			} else {
-				t10 := !ev.HasCoord
-				t11 := !ev.CoordMatchesBound
-				t12 := t10 || t11
-				var t13 BindingCheckVerdict
-				if t12 {
-					t13 = BindingCheckVerdictRefuseBoundCoordMismatch
-				} else {
-					t13 = BindingCheckVerdictCheckCoordinator
-				}
-				t9 = t13
-			}
-			t7 = t9
-		} else {
-			t7 = BindingCheckVerdictLookupOwn
-		}
-		t4 = t7
-	}
-	next := s
-	next.BindingCheck = t4
-	return next, true
-}
-
-func stepCoordinatorGroupCheck(s State, ev CoordinatorGroupCheck, p Params) (State, bool) {
-	if ev.CredFault >= CoordCredFaultCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.CredFault == CoordCredFaultIdentityFault
-	var t1 CoordGroupVerdict
-	if t0 {
-		t1 = CoordGroupVerdictMismatch
-	} else {
-		t2 := ev.CredFault == CoordCredFaultDamagedFault
-		var t3 CoordGroupVerdict
-		if t2 {
-			t3 = CoordGroupVerdictDamaged
-		} else {
-			t4 := ev.CredFault == CoordCredFaultOtherErr
-			var t5 CoordGroupVerdict
-			if t4 {
-				t5 = CoordGroupVerdictUnreadable
-			} else {
-				t6 := !ev.Found
-				var t7 CoordGroupVerdict
-				if t6 {
-					t7 = CoordGroupVerdictMissing
-				} else {
-					t8 := !ev.IsGroupKind
-					var t9 CoordGroupVerdict
-					if t8 {
-						t9 = CoordGroupVerdictNotGroup
-					} else {
-						var t10 CoordGroupVerdict
-						if ev.Lost {
-							t10 = CoordGroupVerdictLost
-						} else {
-							t10 = CoordGroupVerdictAllow
-						}
-						t9 = t10
-					}
-					t7 = t9
-				}
-				t5 = t7
-			}
-			t3 = t5
-		}
-		t1 = t3
-	}
-	next := s
-	next.CoordGroup = t1
-	return next, true
-}
-
-func stepCoordinatorStandaloneCheck(s State, ev CoordinatorStandaloneCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.ExecIdValid
-	var t1 CoordStandaloneVerdict
-	if t0 {
-		t1 = CoordStandaloneVerdictInvalidExecId
-	} else {
-		var t2 CoordStandaloneVerdict
-		if ev.ReadErr {
-			t2 = CoordStandaloneVerdictUnreadable
-		} else {
-			t3 := !ev.Found
-			var t4 CoordStandaloneVerdict
-			if t3 {
-				t4 = CoordStandaloneVerdictMissing
-			} else {
-				t5 := !ev.Decoded
-				var t6 CoordStandaloneVerdict
-				if t5 {
-					t6 = CoordStandaloneVerdictDamaged
-				} else {
-					t7 := !ev.IdentityMatch
-					var t8 CoordStandaloneVerdict
-					if t7 {
-						t8 = CoordStandaloneVerdictMismatch
-					} else {
-						t9 := !ev.InPlan
-						var t10 CoordStandaloneVerdict
-						if t9 {
-							t10 = CoordStandaloneVerdictNotInPlan
-						} else {
-							t10 = CoordStandaloneVerdictAllow
-						}
-						t8 = t10
-					}
-					t6 = t8
-				}
-				t4 = t6
-			}
-			t2 = t4
-		}
-		t1 = t2
-	}
-	next := s
-	next.CoordStandalone = t1
-	return next, true
-}
-
-func stepRetainedSourceCheck(s State, ev RetainedSourceCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 RetainedSourceVerdict
-	if ev.CredFoundMatches {
-		t0 = RetainedSourceVerdictUseCredential
-	} else {
-		t1 := ev.RetainedFileDecoded && ev.RetainedFieldsMatch
-		var t2 RetainedSourceVerdict
-		if t1 {
-			t2 = RetainedSourceVerdictUseRetainedFile
-		} else {
-			t2 = RetainedSourceVerdictRefuseRetainedMismatch
-		}
-		t0 = t2
-	}
-	next := s
-	next.RetainedSource = t0
-	return next, true
-}
-
-func stepDismissScenePreRPC(s State, ev DismissScenePreRPC, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.StateDoneOrArchived
-	var t1 DismissPreVerdict
-	if t0 {
-		t1 = DismissPreVerdictWrongState
-	} else {
-		t2 := ev.WindowMatch && ev.SessionExact
-		var t3 DismissPreVerdict
-		if t2 {
-			t3 = DismissPreVerdictOkExact
-		} else {
-			t4 := ev.WindowMatch && ev.AgentOnlyValid
-			var t5 DismissPreVerdict
-			if t4 {
-				t5 = DismissPreVerdictOkAgentOnly
-			} else {
-				t5 = DismissPreVerdictSceneMismatch
-			}
-			t3 = t5
-		}
-		t1 = t3
-	}
-	next := s
-	next.DismissPre = t1
-	return next, true
-}
-
-func stepDismissRecordPostRPC(s State, ev DismissRecordPostRPC, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 DismissPostVerdict
-	if ev.SelfClaimed {
-		t0 = DismissPostVerdictSelfClaimed
-	} else {
-		t1 := !ev.RecordMatch
-		var t2 DismissPostVerdict
-		if t1 {
-			t2 = DismissPostVerdictRecordMismatch
-		} else {
-			t2 = DismissPostVerdictOk
-		}
-		t0 = t2
-	}
-	next := s
-	next.DismissPost = t0
-	return next, true
-}
-
-func stepDismissTargetPostRPC(s State, ev DismissTargetPostRPC, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.ContainerSupported
-	var t1 DismissTargetVerdict
-	if t0 {
-		t1 = DismissTargetVerdictNoContainer
-	} else {
-		t2 := !ev.SessionValid
-		var t3 DismissTargetVerdict
-		if t2 {
-			t3 = DismissTargetVerdictSessionInvalid
-		} else {
-			t3 = DismissTargetVerdictOk
-		}
-		t1 = t3
-	}
-	next := s
-	next.DismissTarget = t1
-	return next, true
-}
-
-func stepDismissPreSend(s State, ev DismissPreSend, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 DismissSendVerdict
-	if ev.TaskChanged {
-		t0 = DismissSendVerdictTaskChanged
-	} else {
-		t1 := !ev.AllowReverse
-		t2 := ev.PaneStale && t1
-		var t3 DismissSendVerdict
-		if t2 {
-			t3 = DismissSendVerdictPaneStale
-		} else {
-			var t4 DismissSendVerdict
-			if ev.PaneStale {
-				t4 = DismissSendVerdictReverseLookup
-			} else {
-				t4 = DismissSendVerdictProceed
-			}
-			t3 = t4
-		}
-		t0 = t3
-	}
-	next := s
-	next.DismissSend = t0
-	return next, true
-}
-
-func stepForgetRunGate(s State, ev ForgetRunGate, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Yes
-	t1 := !ev.DryRun
-	t2 := !ev.IsTerminal
-	t3 := ev.JsonMode || t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	var t6 ForgetGateVerdict
-	if t5 {
-		t6 = ForgetGateVerdictRefuseInteractive
-	} else {
-		var t7 ForgetGateVerdict
-		if ev.TargetIsConfigured {
-			t7 = ForgetGateVerdictRefuseConfigured
-		} else {
-			var t8 ForgetGateVerdict
-			if ev.PlanEmpty {
-				t8 = ForgetGateVerdictOutputEmpty
-			} else {
-				var t9 ForgetGateVerdict
-				if ev.DryRun {
-					t9 = ForgetGateVerdictProbeThenOutput
-				} else {
-					var t10 ForgetGateVerdict
-					if ev.Yes {
-						t10 = ForgetGateVerdictProbeThenExecute
-					} else {
-						t10 = ForgetGateVerdictProbeConfirmProbeExecute
-					}
-					t9 = t10
-				}
-				t8 = t9
-			}
-			t7 = t8
-		}
-		t6 = t7
-	}
-	next := s
-	next.ForgetGate = t6
-	return next, true
-}
-
-func stepForgetDialFailureCheck(s State, ev ForgetDialFailureCheck, p Params) (State, bool) {
-	t0 := ev.Resolved && ev.IsTimeout
-	t1 := ev.IsDialRefusal || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepForgetProbeClassify(s State, ev ForgetProbeClassify, p Params) (State, bool) {
-	if ev.DnsState >= ProbeDnsStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	var t0 ForgetProbeVerdict
-	if ev.ProxyConfigured {
-		t0 = ForgetProbeVerdictRefused
-	} else {
-		var t1 ForgetProbeVerdict
-		if ev.Answered {
-			t1 = ForgetProbeVerdictReachable
-		} else {
-			var t2 ForgetProbeVerdict
-			if ev.Connected {
-				t2 = ForgetProbeVerdictConnected
-			} else {
-				var t3 ForgetProbeVerdict
-				if ev.ErrNil {
-					t3 = ForgetProbeVerdictRefused
-				} else {
-					t4 := ev.DnsState == ProbeDnsStateNotFound
-					var t5 ForgetProbeVerdict
-					if t4 {
-						t5 = ForgetProbeVerdictNotConnected
-					} else {
-						t6 := ev.DnsState == ProbeDnsStateOther
-						var t7 ForgetProbeVerdict
-						if t6 {
-							t7 = ForgetProbeVerdictRefused
-						} else {
-							t8 := ev.DialStarted && ev.AllDialConfirmed
-							var t9 ForgetProbeVerdict
-							if t8 {
-								t9 = ForgetProbeVerdictNotConnected
-							} else {
-								t9 = ForgetProbeVerdictRefused
-							}
-							t7 = t9
-						}
-						t5 = t7
-					}
-					t3 = t5
-				}
-				t2 = t3
-			}
-			t1 = t2
-		}
-		t0 = t1
-	}
-	next := s
-	next.ForgetProbe = t0
-	return next, true
-}
-
-func stepForgetPolicyFile(s State, ev ForgetPolicyFile, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.Identified
-	var t1 ForgetPolicyVerdict
-	if t0 {
-		var t2 ForgetPolicyVerdict
-		if ev.MatchesKnownPath {
-			t2 = ForgetPolicyVerdictKeepDamaged
-		} else {
-			t2 = ForgetPolicyVerdictSkip
-		}
-		t1 = t2
-	} else {
-		t3 := !ev.PathCanonical
-		var t4 ForgetPolicyVerdict
-		if t3 {
-			t4 = ForgetPolicyVerdictKeepDamaged
-		} else {
-			var t5 ForgetPolicyVerdict
-			if ev.HasDecodeError {
-				t5 = ForgetPolicyVerdictKeepDecodeError
-			} else {
-				t5 = ForgetPolicyVerdictRemovePolicy
-			}
-			t4 = t5
-		}
-		t1 = t4
-	}
-	next := s
-	next.ForgetPolicy = t1
-	return next, true
-}
-
-func stepForgetRecordFile(s State, ev ForgetRecordFile, p Params) (State, bool) {
-	if ev.Tree >= ForgetTreeCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.HeaderValid
-	var t1 ForgetRecordVerdict
-	if t0 {
-		var t2 ForgetRecordVerdict
-		if ev.KnownNamespace {
-			t2 = ForgetRecordVerdictKeepDamaged
-		} else {
-			t2 = ForgetRecordVerdictSkip
-		}
-		t1 = t2
-	} else {
-		t3 := !ev.OwnedServer
-		var t4 ForgetRecordVerdict
-		if t3 {
-			t4 = ForgetRecordVerdictSkip
-		} else {
-			t5 := !ev.NamespaceMatches
-			var t6 ForgetRecordVerdict
-			if t5 {
-				t6 = ForgetRecordVerdictKeepIdentityMismatch
-			} else {
-				t7 := ev.Tree == ForgetTreeExecutions
-				var t8 ForgetRecordVerdict
-				if t7 {
-					t9 := !ev.BodyValid
-					var t10 ForgetRecordVerdict
-					if t9 {
-						t10 = ForgetRecordVerdictKeepDamaged
-					} else {
-						var t11 ForgetRecordVerdict
-						if ev.StopUnfinished {
-							t11 = ForgetRecordVerdictKeepStopUnfinished
-						} else {
-							t11 = ForgetRecordVerdictRemoveCredential
-						}
-						t10 = t11
-					}
-					t8 = t10
-				} else {
-					t12 := ev.Tree == ForgetTreeSessions
-					var t13 ForgetRecordVerdict
-					if t12 {
-						t14 := !ev.BodyValid
-						var t15 ForgetRecordVerdict
-						if t14 {
-							t15 = ForgetRecordVerdictKeepDamaged
-						} else {
-							t15 = ForgetRecordVerdictRemoveSession
-						}
-						t13 = t15
-					} else {
-						t16 := ev.Tree == ForgetTreeCache
-						var t17 ForgetRecordVerdict
-						if t16 {
-							t18 := !ev.BodyValid
-							var t19 ForgetRecordVerdict
-							if t18 {
-								t19 = ForgetRecordVerdictKeepDamaged
-							} else {
-								t19 = ForgetRecordVerdictRemoveViewCache
-							}
-							t17 = t19
-						} else {
-							t20 := ev.Tree == ForgetTreeRetainedExecutions
-							var t21 ForgetRecordVerdict
-							if t20 {
-								t22 := !ev.BodyValid
-								var t23 ForgetRecordVerdict
-								if t22 {
-									t23 = ForgetRecordVerdictKeepDamaged
-								} else {
-									t23 = ForgetRecordVerdictCountRetained
-								}
-								t21 = t23
-							} else {
-								t24 := !ev.BodyValid
-								var t25 ForgetRecordVerdict
-								if t24 {
-									t25 = ForgetRecordVerdictKeepDamagedAndProjectDir
-								} else {
-									t25 = ForgetRecordVerdictKeepProjectDirOnly
-								}
-								t21 = t25
-							}
-							t17 = t21
-						}
-						t13 = t17
-					}
-					t8 = t13
-				}
-				t6 = t8
-			}
-			t4 = t6
-		}
-		t1 = t4
-	}
-	next := s
-	next.ForgetRecord = t1
-	return next, true
-}
-
-func stepForgetExecuteCheck(s State, ev ForgetExecuteCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.OwnsServer
-	t1 := !ev.SameTask
-	t2 := !ev.SameProject
-	t3 := t1 || t2
-	t4 := t0 || t3
-	var t5 ForgetExecVerdict
-	if t4 {
-		t5 = ForgetExecVerdictRefuseIdentity
-	} else {
-		var t6 ForgetExecVerdict
-		if ev.StopUnfinished {
-			t6 = ForgetExecVerdictRefuseStopUnfinished
-		} else {
-			t6 = ForgetExecVerdictAllowRemove
-		}
-		t5 = t6
-	}
-	next := s
-	next.ForgetExec = t5
-	return next, true
-}
-
-func stepDismissWrite(s State, ev DismissWrite, p Params) (State, bool) {
-	t0 := ev.Prepared != ev.Exiting
-	var t1 bool
-	if ev.Send {
-		t2 := !ev.Gone
-		t3 := ev.Prepared && t2
-		t1 = t3
-	} else {
-		t4 := ev.Exiting || ev.Gone
-		t1 = t4
-	}
-	t5 := t0 && t1
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDismissRecheck(s State, ev DismissRecheck, p Params) (State, bool) {
-	t0 := !ev.Gone
-	t1 := t0 && ev.SameContainer
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

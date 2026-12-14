@@ -113,140 +113,84 @@ func (Bump) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseIdle
-	s.Epoch = 0
-	s.Reviews = [RoleCount]Verdict{VerdictNone, VerdictNone}
-	s.Reviewed = 0
-	s.Sealed = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Claim:
-		return stepClaim(s, ev, p)
+		if !(s.Phase == PhaseIdle) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseClaimed
+		t0 := s.Epoch + uint64(1)
+		if t0 > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		next.Epoch = t0
+		t1 := s.Reviews
+		t1[RolePmqa] = VerdictNone
+		t2 := t1
+		t2[RoleSecurity] = VerdictNone
+		next.Reviews = t2
+		next.Reviewed = s.Reviewed.Without(RolePmqa).Without(RoleSecurity)
+		return next, true
 	case Review:
-		return stepReview(s, ev, p)
+		if ev.Role >= RoleCount {
+			return s, false
+		}
+		if !(s.Phase == PhaseClaimed) {
+			return s, false
+		}
+		next := s
+		var t0 Verdict
+		if ev.Pass {
+			t0 = VerdictPass
+		} else {
+			t0 = VerdictFail
+		}
+		t1 := s.Reviews
+		t1[ev.Role] = t0
+		next.Reviews = t1
+		next.Reviewed = s.Reviewed.With(ev.Role)
+		return next, true
 	case Release:
-		return stepRelease(s, ev, p)
+		if !(s.Phase == PhaseClaimed) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseIdle
+		return next, true
 	case Finish:
-		return stepFinish(s, ev, p)
+		if !(s.Phase == PhaseClaimed && s.Reviews[RolePmqa] == VerdictPass && s.Reviews[RoleSecurity] == VerdictPass) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseDone
+		next.Sealed = true
+		return next, true
 	case Bump:
-		return stepBump(s, ev, p)
+		if ev.To > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		if !(s.Phase == PhaseIdle && ev.To > s.Epoch && ev.To >= uint64(1)) {
+			return s, false
+		}
+		next := s
+		if ev.To > uint64(p.MaxEpoch) {
+			return s, false
+		}
+		next.Epoch = ev.To
+		return next, true
 	}
 	return s, false
 }
 
-func stepClaim(s State, ev Claim, p Params) (State, bool) {
-	t0 := s.Phase == PhaseIdle
-	if !t0 {
-		return s, false
-	}
-	t1 := s.Epoch + uint64(1)
-	if t1 > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t2 := s.Reviews
-	t2[RolePmqa] = VerdictNone
-	t3 := t2
-	t3[RoleSecurity] = VerdictNone
-	t4 := s.Reviewed.Without(RolePmqa)
-	t5 := t4.Without(RoleSecurity)
-	next := s
-	next.Phase = PhaseClaimed
-	next.Epoch = t1
-	next.Reviews = t3
-	next.Reviewed = t5
-	return next, true
-}
-
-func stepReview(s State, ev Review, p Params) (State, bool) {
-	if ev.Role >= RoleCount {
-		return s, false
-	}
-	t0 := s.Phase == PhaseClaimed
-	if !t0 {
-		return s, false
-	}
-	var t1 Verdict
-	if ev.Pass {
-		t1 = VerdictPass
-	} else {
-		t1 = VerdictFail
-	}
-	t2 := s.Reviews
-	t2[ev.Role] = t1
-	t3 := s.Reviewed.With(ev.Role)
-	next := s
-	next.Reviews = t2
-	next.Reviewed = t3
-	return next, true
-}
-
-func stepRelease(s State, ev Release, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimed
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseIdle
-	return next, true
-}
-
-func stepFinish(s State, ev Finish, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimed
-	t1 := s.Reviews[RolePmqa]
-	t2 := t1 == VerdictPass
-	t3 := s.Reviews[RoleSecurity]
-	t4 := t3 == VerdictPass
-	t5 := t2 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseDone
-	next.Sealed = true
-	return next, true
-}
-
-func stepBump(s State, ev Bump, p Params) (State, bool) {
-	if ev.To > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	t0 := s.Phase == PhaseIdle
-	t1 := ev.To > s.Epoch
-	t2 := ev.To >= uint64(1)
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	if ev.To > uint64(p.MaxEpoch) {
-		return s, false
-	}
-	next := s
-	next.Epoch = ev.To
-	return next, true
-}
-
 // CanFinish evaluates the canFinish query.
 func CanFinish(s State, p Params) bool {
-	t0 := s.Phase == PhaseClaimed
-	t1 := s.Reviewed.Has(RolePmqa)
-	t2 := s.Reviewed.Has(RoleSecurity)
-	t3 := t1 && t2
-	t4 := s.Reviews[RolePmqa]
-	t5 := t4 != VerdictPass
-	t6 := s.Reviews[RoleSecurity]
-	t7 := t6 != VerdictPass
-	t8 := t5 || t7
-	t9 := !t8
-	t10 := t3 && t9
-	t11 := t0 && t10
-	return t11
+	return s.Phase == PhaseClaimed && s.Reviewed.Has(RolePmqa) && s.Reviewed.Has(RoleSecurity) && !(s.Reviews[RolePmqa] != VerdictPass || s.Reviews[RoleSecurity] != VerdictPass)
 }
 
 // Headroom evaluates the headroom query; ok is false when it is undefined.
@@ -260,10 +204,7 @@ func Headroom(s State, p Params) (result uint64, ok bool) {
 
 // Fresh evaluates the fresh query.
 func Fresh(s State, p Params) bool {
-	t0 := s.Epoch <= uint64(0)
-	t1 := s.Epoch < uint64(1)
-	t2 := t0 || t1
-	return t2
+	return s.Epoch <= uint64(0) || s.Epoch < uint64(1)
 }
 
 // Overdrawn evaluates the overdrawn query; ok is false when it is undefined.

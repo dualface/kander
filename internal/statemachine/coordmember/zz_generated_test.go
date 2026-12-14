@@ -15,40 +15,35 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Accept{NewCol: ColWorking, NewRev: 1, NewTseq: 1, NewDseq: 0, CycSame: false, Ok: true, Missing: false},
-	Accept{NewCol: ColReview, NewRev: 2, NewTseq: 1, NewDseq: 1, CycSame: false, Ok: true, Missing: false},
-	Accept{NewCol: ColDone, NewRev: 2, NewTseq: 2, NewDseq: 1, CycSame: false, Ok: true, Missing: false},
-	Accept{NewCol: ColDone, NewRev: 3, NewTseq: 2, NewDseq: 1, CycSame: true, Ok: true, Missing: false},
-	Accept{NewCol: ColWorking, NewRev: 1, NewTseq: 0, NewDseq: 0, CycSame: false, Ok: true, Missing: false},
-	Accept{NewCol: ColWorking, NewRev: 0, NewTseq: 1, NewDseq: 0, CycSame: false, Ok: true, Missing: false},
-	Accept{NewCol: ColWorking, NewRev: 1, NewTseq: 1, NewDseq: 0, CycSame: false, Ok: false, Missing: false},
-	Accept{NewCol: ColWorking, NewRev: 1, NewTseq: 1, NewDseq: 0, CycSame: false, Ok: true, Missing: true},
-	Accept{NewCol: ColArchived, NewRev: 2, NewTseq: 1, NewDseq: 1, CycSame: false, Ok: true, Missing: false},
-	Accept{NewCol: ColEarly, NewRev: 1, NewTseq: 1, NewDseq: 0, CycSame: false, Ok: true, Missing: false},
+	Accept{NewCol: ColWorking, NewRev: 1, NewTseq: 1, Ok: true},
+	Accept{NewCol: ColReview, NewRev: 2, NewTseq: 1, NewDseq: 1, Ok: true},
+	Accept{NewCol: ColDone, NewRev: 2, NewTseq: 2, NewDseq: 1, Ok: true},
+	Accept{NewCol: ColDone, NewRev: 3, NewTseq: 2, NewDseq: 1, CycSame: true, Ok: true},
+	Accept{NewCol: ColWorking, NewRev: 1, Ok: true}, Accept{NewCol: ColWorking, NewTseq: 1, Ok: true},
+	Accept{NewCol: ColWorking, NewRev: 1, NewTseq: 1},
+	Accept{NewCol: ColWorking, NewRev: 1, NewTseq: 1, Ok: true, Missing: true},
+	Accept{NewCol: ColArchived, NewRev: 2, NewTseq: 1, NewDseq: 1, Ok: true}, Accept{NewRev: 1, NewTseq: 1, Ok: true},
 	AcceptConfirmed{NewCol: ColDone, NewRev: 2, CycSame: true},
-	AcceptConfirmed{NewCol: ColArchived, NewRev: 3, CycSame: true},
-	AcceptConfirmed{NewCol: ColDone, NewRev: 2, CycSame: false},
-	AcceptConfirmed{NewCol: ColWorking, NewRev: 2, CycSame: true},
-	AcceptConfirmed{NewCol: ColDone, NewRev: 0, CycSame: true},
-	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, CycSame: false, Ok: true, Missing: false},
-	AcceptTerminal{NewCol: ColTrash, NewRev: 3, NewTseq: 2, NewDseq: 1, HasRounds: false, CycSame: false, Ok: true, Missing: false},
-	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, CycSame: true, Ok: true, Missing: false},
-	AcceptTerminal{NewCol: ColDone, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, CycSame: false, Ok: true, Missing: false},
-	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, CycSame: false, Ok: true, Missing: true},
-	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, CycSame: false, Ok: false, Missing: false},
-	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 0, NewDseq: 1, HasRounds: true, CycSame: false, Ok: true, Missing: false},
-	AcceptTerminal{NewCol: ColArchived, NewRev: 0, NewTseq: 2, NewDseq: 1, HasRounds: true, CycSame: false, Ok: true, Missing: false},
-	Block{},
+	AcceptConfirmed{NewCol: ColArchived, NewRev: 3, CycSame: true}, AcceptConfirmed{NewCol: ColDone, NewRev: 2},
+	AcceptConfirmed{NewCol: ColWorking, NewRev: 2, CycSame: true}, AcceptConfirmed{NewCol: ColDone, CycSame: true},
+	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, Ok: true},
+	AcceptTerminal{NewCol: ColTrash, NewRev: 3, NewTseq: 2, NewDseq: 1, Ok: true},
+	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, CycSame: true, Ok: true},
+	AcceptTerminal{NewCol: ColDone, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, Ok: true},
+	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true, Ok: true, Missing: true},
+	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewTseq: 2, NewDseq: 1, HasRounds: true},
+	AcceptTerminal{NewCol: ColArchived, NewRev: 2, NewDseq: 1, HasRounds: true, Ok: true},
+	AcceptTerminal{NewCol: ColArchived, NewTseq: 2, NewDseq: 1, HasRounds: true, Ok: true}, Block{},
 	RecoverReset{CardCol: ColWorking, NewRev: 2, NewTseq: 2, NewDseq: 1, Ok: true},
 	RecoverReset{CardCol: ColReview, NewRev: 3, NewTseq: 2, NewDseq: 1, Ok: true},
 	RecoverReset{CardCol: ColDone, NewRev: 2, NewTseq: 2, NewDseq: 1, Ok: true},
-	RecoverReset{CardCol: ColEarly, NewRev: 2, NewTseq: 2, NewDseq: 1, Ok: true},
-	RecoverReset{CardCol: ColWorking, NewRev: 2, NewTseq: 2, NewDseq: 1, Ok: false},
+	RecoverReset{NewRev: 2, NewTseq: 2, NewDseq: 1, Ok: true},
+	RecoverReset{CardCol: ColWorking, NewRev: 2, NewTseq: 2, NewDseq: 1},
 	RecoverConfirm{CardCol: ColDone, NewRev: 2, TseqRead: true, NewTseq: 2, DseqRead: true, NewDseq: 1},
-	RecoverConfirm{CardCol: ColArchived, NewRev: 3, TseqRead: false, NewTseq: 0, DseqRead: false, NewDseq: 0},
-	RecoverConfirm{CardCol: ColTrash, NewRev: 3, TseqRead: true, NewTseq: 2, DseqRead: false, NewDseq: 1},
+	RecoverConfirm{CardCol: ColArchived, NewRev: 3},
+	RecoverConfirm{CardCol: ColTrash, NewRev: 3, TseqRead: true, NewTseq: 2, NewDseq: 1},
 	RecoverConfirm{CardCol: ColWorking, NewRev: 2, TseqRead: true, NewTseq: 2, DseqRead: true, NewDseq: 1},
-	RecoverConfirm{CardCol: ColEarly, NewRev: 2, TseqRead: true, NewTseq: 2, DseqRead: true, NewDseq: 1},
+	RecoverConfirm{NewRev: 2, TseqRead: true, NewTseq: 2, DseqRead: true, NewDseq: 1},
 }
 
 func encodeParams(p Params) string {
@@ -87,31 +82,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsBlocked(s State, p Params) string {
-	return vectortest.Bool(IsBlocked(s, p))
-}
-
-func encodeQueryIsConfirmed(s State, p Params) string {
-	return vectortest.Bool(IsConfirmed(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isBlocked", encodeQueryIsBlocked(s, p),
-		"isConfirmed", encodeQueryIsConfirmed(s, p),
+		"isBlocked", vectortest.Bool(IsBlocked(s, p)),
+		"isConfirmed", vectortest.Bool(IsConfirmed(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "coordmember"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "coordmember", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

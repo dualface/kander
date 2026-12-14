@@ -97,194 +97,75 @@ func (Update) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Column = ColumnBacklog
-	s.Frozen = false
-	s.Decisions = 0
-	s.Excluded = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Move:
-		return stepMove(s, ev, p)
+		if ev.To >= ColumnCount {
+			return s, false
+		}
+		if !(s.Column == ColumnBacklog && (ev.To == ColumnTodo || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnTodo && (ev.To == ColumnBacklog || ev.To == ColumnWorking || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnWorking && (ev.To == ColumnReview || ev.To == ColumnDone || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnReview && (ev.To == ColumnWorking || ev.To == ColumnDone || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnDone && (ev.To == ColumnArchived || ev.To == ColumnTrash) || false) {
+			return s, false
+		}
+		next := s
+		next.Column = ev.To
+		next.Frozen = true
+		next.Excluded = s.Excluded || ev.Member && (ev.To == ColumnArchived || ev.To == ColumnTrash) && !(ev.To == ColumnArchived && s.Column == ColumnDone)
+		return next, true
 	case Rollback:
-		return stepRollback(s, ev, p)
+		if !(ev.Owns && (s.Column == ColumnWorking || s.Column == ColumnReview) && (!ev.ToTodo || s.Column == ColumnWorking)) {
+			return s, false
+		}
+		next := s
+		if ev.ToTodo {
+			next.Column = ColumnTodo
+		} else {
+			next.Column = s.Column
+		}
+		return next, true
 	case DispatchMove:
-		return stepDispatchMove(s, ev, p)
+		if !(ev.Authorized && s.Column == ColumnWorking) {
+			return s, false
+		}
+		next := s
+		next.Column = ColumnWorking
+		return next, true
 	case Recover:
-		return stepRecover(s, ev, p)
+		if !(ev.Cas && ev.Blocked && ev.Unbound && ev.Settled && (s.Column == ColumnWorking || s.Column == ColumnReview)) {
+			return s, false
+		}
+		next := s
+		next.Column = ColumnWorking
+		return next, true
 	case Update:
-		return stepUpdate(s, ev, p)
+		if ev.Change >= ChangeCount {
+			return s, false
+		}
+		if !(!(s.Column == ColumnArchived) && (ev.Change == ChangeNone || !s.Frozen || ev.Decision || ev.Change == ChangeTicks && (s.Column == ColumnWorking || s.Column == ColumnReview))) {
+			return s, false
+		}
+		next := s
+		var t0 uint64
+		if s.Frozen && ev.Decision && !(ev.Change == ChangeNone) {
+			t0 = s.Decisions + uint64(1)
+		} else {
+			t0 = s.Decisions
+		}
+		if t0 > uint64(p.MaxDecision) {
+			return s, false
+		}
+		next.Decisions = t0
+		return next, true
 	}
 	return s, false
 }
 
-func stepMove(s State, ev Move, p Params) (State, bool) {
-	if ev.To >= ColumnCount {
-		return s, false
-	}
-	t0 := s.Column == ColumnBacklog
-	t1 := ev.To == ColumnTodo
-	t2 := ev.To == ColumnArchived
-	t3 := ev.To == ColumnTrash
-	t4 := t2 || t3
-	t5 := t1 || t4
-	t6 := t0 && t5
-	t7 := s.Column == ColumnTodo
-	t8 := ev.To == ColumnBacklog
-	t9 := ev.To == ColumnWorking
-	t10 := ev.To == ColumnArchived
-	t11 := ev.To == ColumnTrash
-	t12 := t10 || t11
-	t13 := t9 || t12
-	t14 := t8 || t13
-	t15 := t7 && t14
-	t16 := s.Column == ColumnWorking
-	t17 := ev.To == ColumnReview
-	t18 := ev.To == ColumnDone
-	t19 := ev.To == ColumnArchived
-	t20 := ev.To == ColumnTrash
-	t21 := t19 || t20
-	t22 := t18 || t21
-	t23 := t17 || t22
-	t24 := t16 && t23
-	t25 := s.Column == ColumnReview
-	t26 := ev.To == ColumnWorking
-	t27 := ev.To == ColumnDone
-	t28 := ev.To == ColumnArchived
-	t29 := ev.To == ColumnTrash
-	t30 := t28 || t29
-	t31 := t27 || t30
-	t32 := t26 || t31
-	t33 := t25 && t32
-	t34 := s.Column == ColumnDone
-	t35 := ev.To == ColumnArchived
-	t36 := ev.To == ColumnTrash
-	t37 := t35 || t36
-	t38 := t34 && t37
-	t39 := t38 || false
-	t40 := t33 || t39
-	t41 := t24 || t40
-	t42 := t15 || t41
-	t43 := t6 || t42
-	if !t43 {
-		return s, false
-	}
-	t44 := ev.To == ColumnArchived
-	t45 := ev.To == ColumnTrash
-	t46 := t44 || t45
-	t47 := ev.To == ColumnArchived
-	t48 := s.Column == ColumnDone
-	t49 := t47 && t48
-	t50 := !t49
-	t51 := t46 && t50
-	t52 := ev.Member && t51
-	t53 := s.Excluded || t52
-	next := s
-	next.Column = ev.To
-	next.Frozen = true
-	next.Excluded = t53
-	return next, true
-}
-
-func stepRollback(s State, ev Rollback, p Params) (State, bool) {
-	t0 := s.Column == ColumnWorking
-	t1 := s.Column == ColumnReview
-	t2 := t0 || t1
-	t3 := !ev.ToTodo
-	t4 := s.Column == ColumnWorking
-	t5 := t3 || t4
-	t6 := t2 && t5
-	t7 := ev.Owns && t6
-	if !t7 {
-		return s, false
-	}
-	var t8 Column
-	if ev.ToTodo {
-		t8 = ColumnTodo
-	} else {
-		t8 = s.Column
-	}
-	next := s
-	next.Column = t8
-	return next, true
-}
-
-func stepDispatchMove(s State, ev DispatchMove, p Params) (State, bool) {
-	t0 := s.Column == ColumnWorking
-	t1 := ev.Authorized && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Column = ColumnWorking
-	return next, true
-}
-
-func stepRecover(s State, ev Recover, p Params) (State, bool) {
-	t0 := ev.Unbound && ev.Settled
-	t1 := ev.Blocked && t0
-	t2 := ev.Cas && t1
-	t3 := s.Column == ColumnWorking
-	t4 := s.Column == ColumnReview
-	t5 := t3 || t4
-	t6 := t2 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Column = ColumnWorking
-	return next, true
-}
-
-func stepUpdate(s State, ev Update, p Params) (State, bool) {
-	if ev.Change >= ChangeCount {
-		return s, false
-	}
-	t0 := s.Column == ColumnArchived
-	t1 := !t0
-	t2 := ev.Change == ChangeNone
-	t3 := !s.Frozen
-	t4 := ev.Change == ChangeTicks
-	t5 := s.Column == ColumnWorking
-	t6 := s.Column == ColumnReview
-	t7 := t5 || t6
-	t8 := t4 && t7
-	t9 := ev.Decision || t8
-	t10 := t3 || t9
-	t11 := t2 || t10
-	t12 := t1 && t11
-	if !t12 {
-		return s, false
-	}
-	t13 := ev.Change == ChangeNone
-	t14 := !t13
-	t15 := ev.Decision && t14
-	t16 := s.Frozen && t15
-	var t17 uint64
-	if t16 {
-		t18 := s.Decisions + uint64(1)
-		t17 = t18
-	} else {
-		t17 = s.Decisions
-	}
-	if t17 > uint64(p.MaxDecision) {
-		return s, false
-	}
-	next := s
-	next.Decisions = t17
-	return next, true
-}
-
 // Held evaluates the held query.
 func Held(s State, p Params) bool {
-	t0 := s.Column == ColumnWorking
-	t1 := s.Column == ColumnReview
-	t2 := t0 || t1
-	return t2
+	return s.Column == ColumnWorking || s.Column == ColumnReview
 }
 
 // FrozenContract evaluates the frozenContract query.

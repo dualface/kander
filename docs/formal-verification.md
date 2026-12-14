@@ -119,7 +119,7 @@ For each registered machine `m`, `kander-formal gen` writes three files below `i
 - `zz_generated_test.go`: the vector alphabet as Go values, canonical JSON encoders, and `TestVectors`.
 - `testdata/vectors.jsonl`: the differential vectors.
 
-Generated code uses no reflection. `Step` allocates only for array updates: `aput` and `afill` copy the array (`slices.Clone`) and never write the caller's state. `any`, `first`, `setOf`, and `mapOf` become loops. Every compound expression is bound to its own temporary, so gofmt has nothing to rewrite. Naturals are `uint64` inside the kernel; literals stay below 2^32, parameters are `uint32`, and there is no multiplication, so no expression overflows.
+Generated code uses no reflection. `Step` allocates only for array updates: `aput` and `afill` copy the array (`slices.Clone`) and never write the caller's state. `any`, `first`, `setOf`, and `mapOf` become loops. Pure (`!mayFail`) subexpressions are inlined directly according to Go operator precedence so the output stays compact and `gofmt`-clean, while potentially undefined `and`/`or` operands are evaluated strictly before combining and `ite` evaluates only the taken branch. Naturals are `uint64` inside the kernel; literals stay below 2^32, parameters are `uint32`, and there is no multiplication, so no expression overflows.
 
 The hand-written shell around a kernel only projects persisted records into a kernel `State`, persists, and runs transactions, processes, and network calls. Every decision the kernel covers goes through the generated `Step` or a generated query.
 
