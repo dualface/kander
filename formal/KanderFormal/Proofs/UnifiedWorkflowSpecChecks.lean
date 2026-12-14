@@ -10,7 +10,7 @@ set_option maxRecDepth 12000
 set_option maxHeartbeats 5000000
 
 private def cfg := Prefix.config witnessUnifiedConfig
-private def before := fromUnified afterSubmit 100 (fun _ => 130)
+private def before := fromUnified submittedProject 100 (fun _ => 130)
 private def old := MultiTakeoverProgress.reviewSlot 1 .deliver
 private def edit : SpecEdit where
   key := 71
@@ -25,7 +25,7 @@ private def edit : SpecEdit where
   received := 201
 
 private def changed (q : SpecEdit) :=
-  {afterSubmit with multiTakeover := {afterSubmit.multiTakeover with
+  {submittedProject with multiTakeover := {submittedProject.multiTakeover with
     members := [q.apply old]
     specReceipts := [(q,q.apply old)]}}
 
@@ -62,9 +62,9 @@ theorem review_spec_written :
     (readView updated).taskList = some [⟨1,3,1,false,3⟩] ∧
     updated.taskIndex.rows = [⟨1,3,true,1,2,130,3⟩] := by
   have wf : ProdWellFormed cfg before :=
-    fromUnified_wf (unified_safety_invariants submitted_snapshot.1 (Prefix.seed_inv _ _)).1 _ _
+    fromUnified_wf (unified_safety_invariants published_submission.1 (Prefix.seed_inv _ _)).1 _ _
   have step := (core_write_refines written).1
-  exact ⟨submitted_snapshot.1,wf,rfl,written,step,(prod_step_refines_unified wf step).1,
+  exact ⟨published_submission.1,wf,rfl,written,step,(prod_step_refines_unified wf step).1,
     rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private def refuses (p : ProdState) (q : SpecEdit) :=
@@ -82,8 +82,8 @@ theorem spec_guards :
     let decided := {retarget with decision := "approve target"}
     evalProdWrite cfg before (.core (.editSpec decided)) = .accepted (persisted decided) ∧
     (readView (persisted decided)).tasks.decisions = [(1,1)] ∧
-    deliveryAllowed afterSubmit.control (decided.apply old) (observation edit.git) = false ∧
-    deliveryAllowed afterSubmit.control (decided.apply old) (observation decided.git) = true :=
+    deliveryAllowed submittedProject.control (decided.apply old) (observation edit.git) = false ∧
+    deliveryAllowed submittedProject.control (decided.apply old) (observation decided.git) = true :=
   ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private def Checked (q : GroupObservation) (next : Mirrors) :=
@@ -113,17 +113,17 @@ private theorem fresh : Checked (observation edit.git) accepted := by
 private theorem commit {q : GroupObservation} {next : Mirrors} (h : Checked q next) :
     ProdStep cfg updated (reconcile q next) :=
   .execUnified (request := none) .postGroupReconcile none
-    (.reconcile q next h submitted_snapshot.2) (.inl (.inr ⟨_,q,next,h,rfl⟩))
+    (.reconcile q next h published_submission.2) (.inl (.inr ⟨_,q,next,h,rfl⟩))
     ⟨(by intro e; cases e),(by intro i e; cases e)⟩ (.unchanged rfl rfl)
 
 theorem edited_branch_reconciled :
     ProdStep cfg before updated ∧
     (observation old.git).rows = (observation edit.git).rows ∧
-    deliveryAllowed afterSubmit.control row (observation old.git) = false ∧
+    deliveryAllowed submittedProject.control row (observation old.git) = false ∧
     (∀ next, Checked (observation old.git) next → next 1 = blocked 1) ∧
     ProdStep cfg updated (reconcile (observation old.git) blocked) ∧
     (project (reconcile (observation old.git) blocked)).multiTakeover.mirror.deliveries 1 = none ∧
-    deliveryAllowed afterSubmit.control row (observation edit.git) = true ∧
+    deliveryAllowed submittedProject.control row (observation edit.git) = true ∧
     ProdStep cfg updated (reconcile (observation edit.git) accepted) ∧
     (project (reconcile (observation edit.git) accepted)).multiTakeover.mirror.deliveries 1 =
       some (1, oid) := by
@@ -200,10 +200,10 @@ theorem approved_target_snapshot :
     (readView targetState).taskList = some [⟨1,3,1,false,3⟩] ∧
     execRead .getTask targetState {taskID := 1} = .getTask (.found ⟨1,3,true,1,2,3,none,130⟩) ∧
     execRead .querySnapshot targetState = .querySnapshot ([⟨1,3,true,1,2,3,none,130⟩],docs,[1]) ∧
-    execRead .getIssuesIndex targetState = .getIssuesIndex (afterSubmit.control.issueImport,docs) := by
+    execRead .getIssuesIndex targetState = .getIssuesIndex (submittedProject.control.issueImport,docs) := by
   have step := (core_write_refines saved).1
   have wf := review_spec_written.2.1
-  refine ⟨submitted_snapshot.1,wf,saved,step,(prod_step_refines_unified wf step).1,
+  refine ⟨published_submission.1,wf,saved,step,(prod_step_refines_unified wf step).1,
     rfl,rfl,rfl,rfl,?_,rfl,rfl,rfl,rfl,rfl⟩
   intro eq
   change doc stored.digest = doc approvedEdit.received at eq
@@ -234,7 +234,7 @@ private def checkpoint (git : TaskGit) (next : Mirrors) :=
 private theorem checkpointStep {git : TaskGit} {next : Mirrors} (h : TargetCheck git next) :
     ProdStep cfg targetState (checkpoint git next) :=
   .execUnified (request := none) .postGroupReconcile none
-    (.reconcile (observation git) next h submitted_snapshot.2)
+    (.reconcile (observation git) next h published_submission.2)
     (.inl (.inr ⟨_,observation git,next,h,rfl⟩))
     ⟨(by intro e; cases e),(by intro i e; cases e)⟩ (.unchanged rfl rfl)
 
@@ -261,9 +261,10 @@ theorem approved_target_reconciled :
 
 /-- A committed request can be replayed even if the card and lease moved on. -/
 theorem replay_spec (cfg : UnifiedConfig) (p : ProdState) (q : SpecEdit) (task : MemberSlot)
+    (ready : httpReady p = true)
     (hit : specReplay p.controlFiles.multiTakeover q = some task) :
     evalSpec cfg p q = (.accepted p,some ⟨200,task⟩) := by
-  simp [evalSpec, evalProdWrite, replayReceipt, hit]
+  simp [evalSpec, evalProdWrite, replayReceipt, hit, receiptRouteReady, ready]
 
 theorem spec_commit_stores (s : MultiState) (i : Nat) (q : SpecEdit) (m : MemberSlot)
     (valid : q.authorized s.bounds m) (fresh : freeReceipt s q.scopedKey = true) :
@@ -379,6 +380,6 @@ def audited : List Lean.Name :=
   [``appended_digest_ne_normalized, ``committed_digest, ``approved_target_snapshot,
    ``decision_body_guards, ``approved_target_reconciled, ``replay_spec, ``spec_commit_stores, ``service_preserves_spec_receipt, ``unified_preserves_spec_receipt,
    ``scoped_retries, ``same_operation_distinct_scopes, ``replay_after_revision, ``same_key_distinct_operations,
-   ``submitted_snapshot, ``spec_edit_is_not_move, ``review_spec_written, ``spec_guards, ``edited_branch_reconciled]
+   ``submitted_snapshot, ``publish_project_step, ``published_submission, ``spec_edit_is_not_move, ``review_spec_written, ``spec_guards, ``edited_branch_reconciled]
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecChecks

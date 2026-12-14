@@ -78,8 +78,10 @@ import KanderFormal.Proofs.UnifiedWorkflowProdRequests
 import KanderFormal.Proofs.UnifiedWorkflowSpecChecks
 import KanderFormal.Proofs.UnifiedWorkflowEditReplayChecks
 import KanderFormal.Proofs.UnifiedWorkflowSpecReceipts
+import KanderFormal.Proofs.UnifiedWorkflowHTTPAdmission
 import KanderFormal.Proofs.UnifiedWorkflowRequestChecks
 import KanderFormal.Proofs.UnifiedWorkflowRequestHandoffChecks
+import KanderFormal.Proofs.UnifiedWorkflowLostReplayChecks
 import KanderFormal.Proofs.UnifiedWorkflowDetachedChecks
 import KanderFormal.Proofs.UnifiedWorkflowGap
 import KanderFormal.Proofs.UnifiedWorkflowOrderProgressChecks

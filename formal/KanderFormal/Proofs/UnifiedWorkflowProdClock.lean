@@ -11,7 +11,7 @@ def fromUnified (u : UnifiedState) (now : Nat) (exp : Nat → Nat) : ProdState w
     if u.multiTakeover.coord.live then now + 90 else 0,
     if u.multiTakeover.target.live then now + 90 else 0,
     "project", (u.control.startupLease.br "project").phase == 2, {},
-    syncOrders [] u.multiTakeover u.control u.startOrder, initialRetired⟩
+    syncOrders [] u.multiTakeover u.control u.startOrder, initialRetired, false⟩
   taskIndex := ⟨authoritativeTaskRows exp (projectTasks u.multiTakeover u.roster), false, 0⟩
   localJournals := ⟨u.startOrder, u.workerReq, 0, 0, 0, fun _ => .postProjects⟩
   env := ⟨now, true, 90⟩

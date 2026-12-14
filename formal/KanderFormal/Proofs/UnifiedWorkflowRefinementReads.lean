@@ -46,6 +46,8 @@ theorem neg_dispatch_renewal (cfg : UnifiedConfig) (p : ProdState)
     cases eq
   simp only [ProdRefused, evalProdWrite]
   split
+  · exact ⟨_,rfl⟩
+  split
   · rename_i h; exact (noRequest h.2.2.1).elim
   · split <;> exact ⟨_, rfl⟩
 
@@ -88,6 +90,8 @@ theorem neg_dispatch_expiry_override (cfg : UnifiedConfig) (p : ProdState)
     obtain ⟨_, _, _, eq, _⟩ := h.2 tid rfl
     cases eq
   simp only [ProdRefused, evalProdWrite]
+  split
+  · exact ⟨_,rfl⟩
   split
   · rename_i h; exact (noRequest h.2.2.1).elim
   · split <;> exact ⟨_, rfl⟩

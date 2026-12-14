@@ -517,7 +517,9 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
       CheckedNote cl rq wd wr u.multiTakeover u.roster u.control n t ∧
       u' = {u with control := postRequest u.control n t}
   | .postTaskRequestAnswer => OnlyWorkerReq RequestAnswer u u'
-  | .loopWorkerServe => (OnlyWorkerReq RequestWorker u u') ∨ OnlyShell entry u u' ∨ OnlyWorkerReq RequestAnswer u u'
+  | .loopWorkerServe => (OnlyWorkerReq RequestWorker u u') ∨ OnlyShell entry u u' ∨ OnlyWorkerReq RequestAnswer u u' ∨
+      ∃ key gen, lostScope u.multiTakeover u.control key gen = true ∧
+        u' = {u with control := forgetReplays u.control key.1 gen}
   | .postStartOrders => OnlyStartOrder OrderCreate u u' ∨
       ∃ pm id, CanReorder pm u.multiTakeover id (taskOrder u.control u.startOrder id) ∧ u' = restartOrder u id
   | .postStartOrderAccept => OnlyStartOrder OrderAccept u u'

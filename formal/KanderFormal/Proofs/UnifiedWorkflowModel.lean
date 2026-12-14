@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.UnifiedWorkflowLostReplay
 import KanderFormal.Proofs.UnifiedWorkflowOrderTxn
 import KanderFormal.Proofs.UnifiedWorkflowReconcile
 import KanderFormal.Proofs.UnifiedWorkflowDetach
@@ -498,6 +499,9 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
   | notePosted {u : UnifiedState} (n : NoteInput) (t : WorkerRequestProgress.JointState)
       (ok : CheckedNote cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP u.multiTakeover u.roster u.control n t)
       (ready : WritesReady u.control) : UnifiedStep cfg u {u with control := postRequest u.control n t}
+  | forgetLost {u : UnifiedState} (key : RequestKey) (gen : Nat)
+      (lost : lostScope u.multiTakeover u.control key gen = true) :
+      UnifiedStep cfg u {u with control := forgetReplays u.control key.1 gen}
   | stepOtherRequest {u : UnifiedState} (id : RequestKey) (other : id ≠ u.control.requestTask)
       {t : WorkerRequestProgress.JointState}
       (h : WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP (u.control.otherRequests id) t)
@@ -740,6 +744,15 @@ theorem unified_step_preserves_inv {cfg : UnifiedConfig} {u v : UnifiedState}
     split
     · exact WorkerRequestProgress.Path.trans (hInv.requestsValid n.address) (.cons ok.edge (.nil _))
     · exact hInv.requestsValid _
+  | forgetLost key gen _ =>
+    refine ⟨{ hInv with
+      controlInv := { hInv.controlInv with },
+      finiteRequests := forget_finite _ _ hInv.finiteRequests, requestsValid := ?_ }, .refl _, .refl _⟩
+    intro k
+    dsimp only [forgetReplays]
+    split
+    · exact WorkerRequestProgress.Path.trans (hInv.requestsValid k) (.cons (closeReplay_step ..) (.nil _))
+    · exact hInv.requestsValid k
   | stepOtherRequest id _ hs _ _ =>
     refine ⟨{ hInv with
       controlInv := { hInv.controlInv with },
@@ -938,7 +951,7 @@ theorem unifiedStep_startup_publish_protects_leases {cfg : UnifiedConfig} {u v :
         p cfg.control.startupTTL hsl hBefore hAfter id hPh).1
     | _ => simp [putShell, hBefore] at hAfter
   | stepDetach => simp [withoutPeer, hBefore] at hAfter
-  | _ => simp [postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
+  | _ => simp [forgetReplays, postRequest, putRequest, applyTxn, OrderTxn.store, restartOrder, ExecutionCommit.apply, ExecutionCommit.store, putOrder, publishRun, hBefore] at hAfter
 
 /-- Path-level unified safety invariants across ANY finite `UnifiedStep` path.
 Per-base Git CAS maintains `remote.advances = remote.ref` and

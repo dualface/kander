@@ -58,9 +58,10 @@ theorem post_both_notes :
     rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 theorem replay_original (cfg : UnifiedConfig) (s : ProdState) (n : NoteInput) (r : NoteReceipt)
+    (ready : httpReady s = true)
     (hit : noteReplay s.controlFiles.control n = some r) :
     evalNote cfg s n = (.accepted s,some (responseOf r)) := by
-  simp [evalNote, evalProdWrite, replayReceipt, hit]
+  simp [evalNote, evalProdWrite, replayReceipt, hit, receiptRouteReady, ready]
 
 theorem post_stores_receipt (c : ControlPlaneState) (n : NoteInput) (t : JointState)
     (fresh : receiptFor c n.key = none) :

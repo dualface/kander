@@ -23,7 +23,7 @@ theorem retired_survives {cfg p q key id r}
 theorem retired_refuses_answer {cfg : UnifiedConfig} {p : ProdState} {v : UnifiedState}
     {key : RequestKey} {r : ServerRequest.Rq}
     (stored : p.controlFiles.retiredRequests key.1 (.journal key.2) = some r)
-    (a : AnswerAt (project p) v key) :
+    (a : AnswerAt (project p) v key) (ready : httpReady p = true) :
     ¬AnswerGate p .postTaskRequestAnswer v ∧
     ProdRefused cfg p (.routeDispatch .postTaskRequestAnswer none v) .invalidTransition p := by
   have no : ¬AnswerGate p .postTaskRequestAnswer v := by
@@ -33,16 +33,16 @@ theorem retired_refuses_answer {cfg : UnifiedConfig} {p : ProdState} {v : Unifie
     rw [stored] at absent
     cases absent
   have allow : entryAllows .postTaskRequestAnswer (project p) v := ⟨key,a⟩
-  exact ⟨no,by simp [ProdRefused,evalProdWrite,no,allow]⟩
+  exact ⟨no,by simp [ProdRefused,evalProdWrite,no,allow,ready]⟩
 
-private def other : NoteInput := {second with key := 104, message := "handled"}
+def other : NoteInput := {second with key := 104, message := "handled"}
 private def created := after many (.note other)
-private def accepted : JointState :=
+def accepted : JointState :=
   {openNote with
     req := ⟨2,2,1,false,0⟩, deliv := ⟨1,false,1,0⟩
     lastDeliveredRev := 2, noteKind := .reserved}
 
-private theorem reserve :
+theorem reserve :
     JointStep config.wrClP config.wrRqP config.wrWdP config.wrWrP openNote accepted ∧
     RequestAnswer openNote accepted := by
   have rq : step SR config.wrRqP (ServerRequest.enc openNote.req)
@@ -56,17 +56,14 @@ private theorem reserve :
 private def reply (s : ProdState) (n : NoteInput) (t : JointState) :=
   applyUnifiedToProd s none (writeRequest (project s) n.address t) .postTaskRequestAnswer
 private def reserved := reply created follow accepted
-private def staged := reply reserved other (closedNote 3)
+def staged := reply reserved other (closedNote 3)
 private def gone := LostHost.expire staged
 private def taken := LostHost.replaceHost config gone false
 private def rows := [view second ⟨5,2,1,false,0⟩,view follow ⟨5,3,1,false,0⟩,view other (closedNote 3).req]
 
-theorem mixed_takeover :
-    WorkflowProgress.Path (UnifiedStep config) groupSeed (project taken) ∧ ProdWellFormed config taken ∧
-    WorkflowProgress.Path (ProdStep config) many gone ∧
-    listAt gone 2 [view second,view follow accepted.req,view other (closedNote 3).req] ∧
-    evalProdWrite config gone (.core (.takeover 1 (LostHost.req false))) = .accepted taken ∧
-    ProdStep config gone taken ∧ listAt taken 1 [view firstInput] ∧ listAt taken 2 rows := by
+theorem staged_reached :
+    WorkflowProgress.Path (UnifiedStep config) groupSeed (project staged) ∧
+    ProdWellFormed config staged ∧ WorkflowProgress.Path (ProdStep config) many staged := by
   have ok : evalProdWrite config many (.core (.note other)) = .accepted created := rfl
   obtain ⟨s,e⟩ := core_write_refines ok
   have ea : UnifiedStep config (project created) (project reserved) :=
@@ -87,14 +84,23 @@ theorem mixed_takeover :
       ⟨other.address,closedNote 3,(finish 3 (.inl rfl)).2,rfl⟩
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
       ⟨other.address,⟨closedNote 3,(finish 3 (.inl rfl)).2,rfl⟩,rfl⟩
+  have wf := (prod_step_refines_unified (prod_step_refines_unified post_more_notes.2.1 s).1 sa).1
+  exact ⟨post_more_notes.1.append (.cons e (.cons ea (.cons eb (.nil _)))),
+    (prod_step_refines_unified wf sb).1,.cons s (.cons sa (.cons sb (.nil _)))⟩
+
+theorem mixed_takeover :
+    WorkflowProgress.Path (UnifiedStep config) groupSeed (project taken) ∧ ProdWellFormed config taken ∧
+    WorkflowProgress.Path (ProdStep config) many gone ∧
+    listAt gone 2 [view second,view follow accepted.req,view other (closedNote 3).req] ∧
+    evalProdWrite config gone (.core (.takeover 1 (LostHost.req false))) = .accepted taken ∧
+    ProdStep config gone taken ∧ listAt taken 1 [view firstInput] ∧ listAt taken 2 rows := by
   have clock := LostHost.deadline (c:=config) (p:=staged) rfl rfl (Nat.le_refl 130) rfl rfl OrderProgressChecks.live
   have claim : evalProdWrite config gone (.core (.takeover 1 (LostHost.req false))) = .accepted taken := rfl
   obtain ⟨sc,ec⟩ := core_write_refines claim
-  have wf := (prod_step_refines_unified (prod_step_refines_unified post_more_notes.2.1 s).1 sa).1
-  have wf' := (prod_step_refines_unified (prod_step_refines_unified wf sb).1 clock.1).1
-  exact ⟨post_more_notes.1.append (.cons e (.cons ea (.cons eb (.cons clock.2 (.cons ec (.nil _)))))),
-    (prod_step_refines_unified wf' sc).1,.cons s (.cons sa (.cons sb (.cons clock.1 (.nil _)))),
-    rfl,claim,sc,rfl,rfl⟩
+  obtain ⟨path,wf,steps⟩ := staged_reached
+  exact ⟨path.append (.cons clock.2 (.cons ec (.nil _))),
+    (prod_step_refines_unified (prod_step_refines_unified wf clock.1).1 sc).1,
+    steps.append (.cons clock.1 (.nil _)),rfl,claim,sc,rfl,rfl⟩
 
 private def fresh := {second with generation := 2, key := 105}
 private def more := after taken (.note fresh)
@@ -110,7 +116,7 @@ theorem handoff_replay :
     listAt more 2 (rows ++ [view fresh ⟨1,1,2,false,0⟩]) := by
   have late : AnswerAt (project taken) (writeRequest (project taken) second.address (closedNote 3))
       second.address := ⟨closedNote 3,(finish 3 (.inl rfl)).2,rfl⟩
-  exact ⟨rfl,rfl,rfl,rfl,(retired_refuses_answer (r := ⟨5,2,1,false,0⟩) rfl late).2,rfl,rfl⟩
+  exact ⟨rfl,rfl,rfl,rfl,(retired_refuses_answer (r := ⟨5,2,1,false,0⟩) rfl late rfl).2,rfl,rfl⟩
 
 theorem worker_cannot_supersede {u id s t} (h : RequestBinding u id s t)
     (active : s.req.st = 1 ∨ s.req.st = 2) : t.req.st ≠ 5 := by
@@ -130,7 +136,7 @@ theorem local_cleanup_quiet (p : ProdState) (v : UnifiedState) :
   simp [q,applyUnifiedToProd,retryPrepare,recoveryCut]
   split <;> first | rfl | split <;> rfl
 
-private def lone := fromUnified (Prefix.plain witnessUnifiedConfig true) 100 (fun _ => 130)
+private def lone := fromUnified (publishProject config (Prefix.plain witnessUnifiedConfig true)) 100 (fun _ => 130)
 private def waiting := after lone (.note firstInput)
 private def expired := {Prefix.claimed with claim := ⟨true,2,1,false⟩}
 private def successor := {expired with claim := ⟨true,2,2,true⟩}
@@ -145,7 +151,8 @@ theorem unbound_takeover :
     evalProdWrite config lone (.core (.note firstInput)) = .accepted waiting ∧
     ProdStep config waiting lapse ∧ listAt lapse 1 [⟨none,⟨1,1,1,true,2⟩⟩,view firstInput] ∧
     ProdStep config lapse unbound ∧ listAt unbound 1 [⟨none,⟨5,2,1,true,2⟩⟩,view firstInput ⟨5,2,1,false,0⟩] := by
-  have path := Prefix.plain_path witnessUnifiedConfig true
+  have path := (Prefix.plain_path witnessUnifiedConfig true).append
+    (.cons (publish_project_step config _ rfl rfl rfl (by decide)) (.nil _))
   have wf : ProdWellFormed config lone :=
     fromUnified_wf (unified_safety_invariants path (Prefix.seed_inv _ _)).1 _ _
   have ok : evalProdWrite config lone (.core (.note firstInput)) = .accepted waiting := rfl
@@ -179,7 +186,7 @@ theorem unbound_takeover :
   exact ⟨path.append (.cons e (.cons x (.cons take (.nil _)))),
     (prod_step_refines_unified w commit).1,ok,clock,rfl,commit,rfl⟩
 
-private def solo := fromUnified OrderProgressChecks.cut 100 (fun _ => 130)
+private def solo := fromUnified (publishProject witnessUnifiedConfig OrderProgressChecks.cut) 100 (fun _ => 130)
 private def notified := after solo (.note second)
 private def replacement := LostHost.replaceHost witnessUnifiedConfig (LostHost.expire notified) true
 private def confirm := CoreWrite.execute ⟨1,2,2,2,.confirm 2 true false⟩
@@ -209,7 +216,7 @@ theorem superseded_then_publish :
   obtain ⟨sc,ec⟩ := core_write_refines c
   obtain ⟨sd,ed⟩ := core_write_refines d
   have reached : WorkflowProgress.Path (UnifiedStep cfg) witnessInitialUnified u :=
-    bound.append (.cons ea (.cons b.2 (.cons ec (.cons ed (.nil _)))))
+    (bound.append (.cons (publish_project_step cfg cut rfl rfl rfl (by decide)) (.nil _))).append (.cons ea (.cons b.2 (.cons ec (.cons ed (.nil _)))))
   have inv := (unified_safety_invariants reached witnessInitialUnified_inv).1
   have pref : UnifiedProgressPrefix cfg u [.deliver,.cancel,.deliver] :=
     ⟨⟨_,fun _ => rfl,reached⟩, rfl, orders_aligned_follow reached ((NoBindings.init (fun _ => rfl)).aligned)⟩

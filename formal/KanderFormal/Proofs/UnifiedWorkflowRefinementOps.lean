@@ -258,6 +258,7 @@ theorem prod_step_refines_unified {cfg : UnifiedConfig} {p q : ProdState}
       | true => simp [hOld] at hReb
       | false => simp
     · simp only [applyUnifiedToProd]; have := hWF.eventBounds; split <;> first | omega | split <;> omega
+  | markImportBroken => exact ⟨⟨hWF.unifiedInv, hWF.indexSynced, hWF.eventBounds⟩, .inl rfl⟩
   | invalidateIndex =>
     exact ⟨⟨hWF.unifiedInv, fun h => Bool.noConfusion h, hWF.eventBounds⟩, .inl rfl⟩
   | recovery _ action =>
@@ -287,6 +288,8 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
   cases req with
   | core request =>
     dsimp only at hRef
+    split at hRef
+    · cases hRef; exact ⟨rfl,rfl,rfl⟩
     split at hRef
     · cases hRef
     split at hRef
@@ -347,9 +350,15 @@ theorem evalProdWrite_rejected_preserves_readView {cfg : UnifiedConfig} {p q : P
       cases hAdm : admitFromUnified gs (project p) ev with
       | none => simp [hAdm] at hRef; obtain ⟨_, rfl⟩ := hRef; exact ⟨rfl, rfl, rfl⟩
       | some _ => simp [hAdm] at hRef
+  | forgetLost key gen =>
+    dsimp only at hRef
+    split at hRef <;> cases hRef
+    exact ⟨rfl,rfl,rfl⟩
   | routeDispatch entry renewTask uNext =>
     dsimp only at hRef
     letI := Classical.propDecidable
+    split at hRef
+    · cases hRef; exact ⟨rfl,rfl,rfl⟩
     split at hRef
     · cases hRef
     · split at hRef
@@ -378,6 +387,8 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
   cases req with
   | core request =>
     dsimp only at hAcc
+    split at hAcc
+    · cases hAcc
     split at hAcc
     · rename_i hit
       cases hAcc
@@ -636,9 +647,18 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
             .admitIssueResult gs ev sys0 (by simp [project, hIss]) hAdm ready
           exact hFromStep (.execUnified (request := none) .postIssuesResultsSave none hU rfl
             ⟨(fun h => by cases h), (fun _ h => by cases h)⟩ (.unchanged rfl rfl))
+  | forgetLost key gen =>
+    dsimp only at hAcc
+    split at hAcc
+    · rename_i ok
+      cases hAcc
+      exact hFromStep (flush_step ok)
+    cases hAcc
   | routeDispatch entry renewTask uNext =>
     dsimp only at hAcc
     letI := Classical.propDecidable
+    split at hAcc
+    · cases hAcc
     split at hAcc
     · rename_i hAll
       cases hAcc

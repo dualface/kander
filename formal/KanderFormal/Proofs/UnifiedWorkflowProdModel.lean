@@ -1,3 +1,4 @@
+import KanderFormal.Proofs.ImportPublication
 import KanderFormal.Proofs.UnifiedWorkflowRequestHandoff
 import KanderFormal.Proofs.UnifiedWorkflowRecoveryPlan
 
@@ -95,6 +96,7 @@ structure ControlFileSurface where
   recovery : RecoveryPlan := {}
   orderDirectory : List StoredOrder := []
   retiredRequests : RetiredRequests := initialRetired
+  importBroken : Bool := false
 
 def ControlFileSurface.recoveryLeasePending (c : ControlFileSurface) := c.recovery.pending
 
@@ -242,7 +244,7 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
   let prev := p.localJournals.eventLogCursor
   let deadline := leaseDeadline p.env.now p.env.leaseTTL
   let tasks := projectTasks b u'.roster
-  let nextExp := fun id => updateClaimExpiry p.env.now renewTask p.controlFiles.claimExpiresAt
+  let nextExp := if entry == .loopWorkerServe then p.controlFiles.claimExpiresAt else fun id => updateClaimExpiry p.env.now renewTask p.controlFiles.claimExpiresAt
     (projectTasks a p.boardFiles.roster).members tasks.members id p.env.leaseTTL refresh
   { boardFiles :=
       { p.boardFiles with
@@ -263,13 +265,13 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
     controlFiles :=
       { p.controlFiles with
         retiredRequests := stageSupersedeRequests p.controlFiles.retiredRequests (project p) u'
-        orderDirectory := syncOrders p.controlFiles.orderDirectory u'.multiTakeover u'.control u'.startOrder
+        orderDirectory := if entry == .loopWorkerServe then p.controlFiles.orderDirectory else syncOrders p.controlFiles.orderDirectory u'.multiTakeover u'.control u'.startOrder
         multiTakeover := u'.multiTakeover
-        recovery := journalAfterWrite p u' entry
+        recovery := if entry == .loopWorkerServe then p.controlFiles.recovery else journalAfterWrite p u' entry
         claimExpiresAt := nextExp
-        coordExpiresAt := deadline p.controlFiles.coordExpiresAt a.coord.gen b.coord.gen
+        coordExpiresAt := if entry == .loopWorkerServe then p.controlFiles.coordExpiresAt else deadline p.controlFiles.coordExpiresAt a.coord.gen b.coord.gen
           a.coord.st b.coord.st (entry == .postGroupRenew) refresh
-        targetExpiresAt := deadline p.controlFiles.targetExpiresAt a.target.gen b.target.gen
+        targetExpiresAt := if entry == .loopWorkerServe then p.controlFiles.targetExpiresAt else deadline p.controlFiles.targetExpiresAt a.target.gen b.target.gen
           a.target.st b.target.st (entry == .postIntegrationRenew) refresh
         projectOpen := if entry == .postProjects then true
           else if entry == .loopStartupOpenReopen &&
@@ -590,6 +592,15 @@ inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop wher
       (hRenew : RenewBinding entry renewTask (project p) u' request)
       (due : LeaseWriteReady p u') (answers : AnswerGate p entry u' := by trivial) :
       ProdStep cfg p (applyUnifiedToProd p renewTask u' entry)
+  /-- settleFailedImport holds the project mutex. Even when the intent
+  itself is unreadable, markBroken prevents subsequent board access. -/
+  | markImportBroken {p : ProdState} (unreadable recoverErr : Bool)
+      (projectReady : p.controlFiles.projectOpen = true)
+      (server : p.controlFiles.control.startupLease.serving = true)
+      (running : p.controlFiles.control.startupLease.closing = false)
+      (failure : ImportPublication.runSettleFailure false unreadable
+        p.controlFiles.control.importPub.intentPresent recoverErr = 2) :
+      ProdStep cfg p {p with controlFiles := {p.controlFiles with importBroken := true}}
   | invalidateIndex {p : ProdState} : ProdStep cfg p (invalidate p)
   | recovery {p q : ProdState} (worker : p.taskIndex.rebuilding = true)
       (action : RecoveryStep p q) : ProdStep cfg p q
@@ -599,6 +610,40 @@ inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop wher
       ProdStep cfg p { p with localJournals := { p.localJournals with eventRetentionFloor := newFloor } }
   | tickClock {p : ProdState} {u : UnifiedState} (delta : Nat)
       (cut : ClockObservation cfg p delta u) : ProdStep cfg p (clockCut p u delta)
+
+def flushState (u : UnifiedState) (key : RequestKey) (gen : Nat) :=
+  {u with control := forgetReplays u.control key.1 gen}
+
+def flushLost (p : ProdState) (key : RequestKey) (gen : Nat) :=
+  applyUnifiedToProd p none (flushState (project p) key gen) .loopWorkerServe
+
+theorem flush_not_answer (u : UnifiedState) (key k : RequestKey) (gen : Nat) :
+    ¬AnswerAt u (flushState u key gen) k := by
+  rintro ⟨t,⟨_,_,_,_,h⟩,eq⟩
+  have read := read_written_request u k k t
+  dsimp only at read
+  rw [ite_eq_left rfl, ← eq] at read
+  have same : (requestAt (flushState u key gen).control (flushState u key gen).workerReq k).req =
+      (requestAt u.control u.workerReq k).req := by
+    unfold requestAt
+    rw [show (flushState u key gen).control.requestTask = u.control.requestTask from rfl]
+    by_cases e : k = u.control.requestTask
+    · rw [ite_eq_left e,ite_eq_left e]; rfl
+    rw [ite_eq_right e,ite_eq_right e]
+    exact (forget_row _ _ _ _).1
+  rw [← read,same,ServerRequest.step_answer] at h
+  split at h
+  · have bad := congrArg ServerRequest.Rq.rev (ServerRequest.enc_inj (Option.some.inj h))
+    dsimp at bad; omega
+  cases h
+
+theorem flush_step {cfg : UnifiedConfig} {p : ProdState} {key : RequestKey} {gen : Nat}
+    (ok : lostScope (project p).multiTakeover (project p).control key gen = true) :
+    ProdStep cfg p (flushLost p key gen) :=
+  .execUnified (request := none) .loopWorkerServe none (.forgetLost key gen ok)
+    (.inr (.inr (.inr ⟨key,gen,ok,rfl⟩)))
+    ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+    (fun k a => (flush_not_answer _ key k gen a).elim)
 
 /-- Resolve an attempted answer against the durable server file at commit
 time. A lost-generation worker can only finish local cleanup. -/
@@ -618,7 +663,7 @@ theorem lift_checked_commit {cfg : UnifiedConfig} {p : ProdState} {v : UnifiedSt
         ⟨(by intro x; cases x),(by intro _ x; cases x)⟩ due openReq⟩
     have localOnly : entryAllows .loopWorkerServe (project p) v := by
       rcases target with rfl | rfl
-      · exact .inr (.inr allow)
+      · exact .inr (.inr (.inl allow))
       exact allow
     exact ⟨_,none,localOnly,.execUnified (request := none) .loopWorkerServe none h localOnly
       ⟨(by intro x; cases x),(by intro _ x; cases x)⟩ due (fun k a eq => openReq ⟨k,a,eq⟩)⟩

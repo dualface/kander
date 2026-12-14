@@ -9,7 +9,7 @@ open KanderFormal UnifiedWorkflow
 
 inductive ProdWriteError where
   | staleMemberClaim | staleTargetIntegration | indexRebuilding
-  | admissionBlocked | routeDisallowed | invalidTransition | idempotencyMismatch
+  | notReady | admissionBlocked | routeDisallowed | invalidTransition | idempotencyMismatch
   deriving DecidableEq, Repr
 
 inductive ProdWriteOutcome where
@@ -219,6 +219,26 @@ def specReplay (s : MultiState) (q : SpecEdit) : Option MemberSlot := do
   guard (q.key ≠ 0 ∧ q.digest = q.received ∧ sameSpecRequest q stored = true)
   return result
 
+/-- domainWithBodyLimit checks ready before project lookup. The lock
+holder checks closing and the outcome of import failure settlement
+after queuing. No board operation runs inside a pending import. -/
+def routeReady (p : ProdState) : Bool :=
+  p.controlFiles.control.startupLease.serving && p.controlFiles.projectOpen
+
+def boardLockReady (p : ProdState) : Bool :=
+  !p.controlFiles.control.startupLease.closing && !p.controlFiles.importBroken &&
+    !p.controlFiles.control.importPub.intentPresent
+
+def httpReady (p : ProdState) : Bool := routeReady p && boardLockReady p
+
+@[simp] def boardDispatchReady (p : ProdState) : ProdWriteEntry → Bool
+  | .putTaskDocument | .postTaskRequests | .postTaskRequestAnswer => httpReady p
+  | _ => true
+
+def receiptRouteReady (p : ProdState) : CoreWrite → Bool
+  | .note _ | .editSpec _ => httpReady p
+  | _ => true
+
 def replayReceipt (p : ProdState) : CoreWrite → Option (NoteReceipt ⊕ MemberSlot)
   | .note n => (noteReplay p.controlFiles.control n).map Sum.inl
   | .editSpec q => (specReplay p.controlFiles.multiTakeover q).map Sum.inr
@@ -360,6 +380,7 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
 
 inductive ProdWriteRequest where
   | core (request : CoreWrite)
+  | forgetLost (key : RequestKey) (gen : Nat)
   | memberRenew (idx : Nat) (presGen presTokGen : Nat)
   | targetConfirm (reqGen reqCoordGen reqRev : Nat)
   | indexedListQuery
@@ -367,7 +388,7 @@ inductive ProdWriteRequest where
   | routeDispatch (entry : ProdWriteEntry) (renewTask : Option Nat) (uNext : UnifiedState)
 
 /-- Request evaluator (`PMQA-001(d)`): the concrete operational constructors
-(`core`, `memberRenew`, `targetConfirm`, `indexedListQuery`, `issueAdmit`) execute the
+(`core`, `forgetLost`, `memberRenew`, `targetConfirm`, `indexedListQuery`, `issueAdmit`) execute the
 production Lean kernels/evaluators directly, while the generic specification-level
 `routeDispatch` constructor decides `UnifiedStep ∧ entryAllows ∧ RenewBinding` via
 `Classical.propDecidable`. Every accepted branch refines to `ProdStep`, and every
@@ -375,6 +396,7 @@ rejected branch returns `.rejected err p` preserving `p` and `readView p`. -/
 noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
     ProdWriteRequest → ProdWriteOutcome
   | .core request =>
+    if !receiptRouteReady p request then .rejected .notReady p else
     if (replayReceipt p request).isSome then .accepted p else
     match executeCore cfg (project p) request with
     | none => .rejected (coreFailure p request) p
@@ -440,8 +462,13 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
       match admitFromUnified gs (project p) ev with
       | none => .rejected .admissionBlocked p
       | some sys0 => .accepted (applyUnifiedToProd p none { project p with issueSys := some sys0 } .postIssuesResultsSave)
+  | .forgetLost key gen =>
+    if lostScope (project p).multiTakeover (project p).control key gen then
+      .accepted (flushLost p key gen)
+    else .rejected .invalidTransition p
   | .routeDispatch entry renewTask uNext =>
     letI := Classical.propDecidable
+    if !boardDispatchReady p entry then .rejected .notReady p else
     if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext ∧
         RenewBinding entry renewTask (project p) uNext ∧ LeaseWriteReady p uNext ∧ AnswerGate p entry uNext then
       .accepted (applyUnifiedToProd p renewTask uNext entry)

@@ -15,7 +15,7 @@ theorem offline_preserves_business_state (h : UnifiedStep cfg u v)
     rintro ⟨⟨on, _, _, resume⟩, _⟩
     rcases down with off | paused <;> simp_all
   cases h with
-  | stepControl => rfl
+  | stepControl | forgetLost => rfl
   | _ => exact False.elim (blocked (by assumption))
 
 /-- The pause is reached through the production merge decision. -/

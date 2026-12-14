@@ -10,7 +10,7 @@ set_option maxRecDepth 16000
 set_option maxHeartbeats 6000000
 
 private def cfg := Prefix.config witnessUnifiedConfig
-private def submitted := fromUnified afterSubmit 100 (fun _ => 130)
+private def submitted := fromUnified submittedProject 100 (fun _ => 130)
 private def notified := after submitted (.note firstInput)
 private def retarget : SpecEdit where
   taskID := 1
@@ -42,7 +42,7 @@ theorem consecutive_edits :
     (project latest).multiTakeover.members = [branchRow] ∧
     (readView latest).tasks.decisions = [(1,1)] := by
   have initial : ProdWellFormed cfg submitted :=
-    fromUnified_wf (unified_safety_invariants submitted_snapshot.1 (Prefix.seed_inv _ _)).1 _ _
+    fromUnified_wf (unified_safety_invariants published_submission.1 (Prefix.seed_inv _ _)).1 _ _
   have a : evalProdWrite cfg submitted (.core (.note firstInput)) = .accepted notified := rfl
   have b : evalProdWrite cfg notified (.core (.editSpec retarget)) = .accepted changed := rfl
   have c : evalProdWrite cfg changed (.core (.editSpec branch)) = .accepted latest := rfl
@@ -50,7 +50,7 @@ theorem consecutive_edits :
   obtain ⟨sb,eb⟩ := core_write_refines b
   obtain ⟨sc,ec⟩ := core_write_refines c
   have wf := (prod_step_refines_unified (prod_step_refines_unified initial sa).1 sb).1
-  exact ⟨submitted_snapshot.1.append (.cons ea (.cons eb (.cons ec (.nil _)))),
+  exact ⟨published_submission.1.append (.cons ea (.cons eb (.cons ec (.nil _)))),
     (prod_step_refines_unified wf sc).1,sa,sb,sc,rfl,rfl⟩
 
 theorem late_retry_preserves_latest :

@@ -53,7 +53,8 @@ overwrites an existing success or refusal. Transient unavailability does
 not create a done slot. The service models successful receipt I/O. -/
 noncomputable def evalSpec (cfg : UnifiedConfig) (s : Service) (q : SpecEdit) :
     Service × Except Failure SpecResponse :=
-  if q.digest ≠ q.received then (s,.error .invalidDigest)
+  if !httpReady s.prod then (s,.error .unavailable)
+  else if q.digest ≠ q.received then (s,.error .invalidDigest)
   else if q.key = 0 then (s,.error .invalidKey)
   else match refusalAt s q.scopedKey with
     | some (stored,body) =>
@@ -78,10 +79,13 @@ theorem refusal_preserves_production (cfg : UnifiedConfig) (s t : Service) (q : 
   all_goals exact ⟨rfl,rfl⟩
 
 theorem replay_saved (cfg : UnifiedConfig) (s : Service) (q : SpecEdit) (body : Failure)
+    (ready : httpReady s.prod = true)
     (digest : q.digest = q.received) (key : q.key ≠ 0)
     (stored : refusalAt s q.scopedKey = some (q,body)) :
     evalSpec cfg s q = (s,.error body) := by
   unfold evalSpec
+  rw [ready]
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rw [ite_eq_right (fun h => h digest),ite_eq_right key,stored]
   simp [sameSpecRequest]
 
@@ -89,6 +93,8 @@ theorem preserves_prior_refusals (cfg : UnifiedConfig) (s : Service) (q : SpecEd
     (k : ScopedKey) (r : SpecEdit × Failure) (hit : refusalAt s k = some r) :
     refusalAt (evalSpec cfg s q).1 k = some r := by
   unfold evalSpec
+  split
+  · exact hit
   split
   · exact hit
   split
@@ -117,7 +123,7 @@ set_option maxHeartbeats 5000000
 set_option maxRecDepth 14000
 
 private def cfg := Prefix.config witnessUnifiedConfig
-private def start : Service := {prod := fromUnified afterSubmit 100 (fun _ => 130)}
+private def start : Service := {prod := fromUnified submittedProject 100 (fun _ => 130)}
 private def future : SpecEdit where
   key := 81
   scope := 11
@@ -155,8 +161,8 @@ theorem conflict_saved :
     evalSpec cfg saved separate = (callerResult,.ok ⟨200,separate.apply original⟩) ∧
     evalSpec cfg callerResult future = (callerResult,.error conflict) := by
   have wf : ProdWellFormed cfg start.prod :=
-    fromUnified_wf (unified_safety_invariants submitted_snapshot.1 (Prefix.seed_inv _ _)).1 _ _
-  exact ⟨submitted_snapshot.1,wf,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+    fromUnified_wf (unified_safety_invariants published_submission.1 (Prefix.seed_inv _ _)).1 _ _
+  exact ⟨published_submission.1,wf,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 /-- Once revision 3 exists, re-executing the original request would
 succeed. The HTTP entry point must still return its original conflict. -/

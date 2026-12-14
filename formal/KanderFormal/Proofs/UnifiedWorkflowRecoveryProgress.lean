@@ -19,7 +19,7 @@ theorem mark_enters_recovery {p : ProdState} {u : UnifiedState} {e : ProdWriteEn
   intro r q
   have eq : q.controlFiles.recovery = r.marked p.controlFiles.control.maint.journal.operation := by
     simp only [q,applyUnifiedToProd,journalAfterWrite,mark,↓reduceIte]
-    rfl
+    rw [ite_eq_right (by intro h; have e1 := eq_of_beq h; subst e; cases mark)]
   rw [eq]
   exact ⟨by simp [q,applyUnifiedToProd,mark],rfl,RecoveryPlan.primary_mark _ _⟩
 

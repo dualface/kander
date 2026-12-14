@@ -190,6 +190,9 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       ⟨_,_,_,_,n,t,ok,rfl⟩
     exact ⟨_,none,allow,.execUnified .postTaskRequests none (.notePosted n t ok ready)
       allow (renewBinding_of_ne (by decide) _ _) due⟩
+  | @forgetLost key gen lost =>
+    exact lift_checked_commit (e := .loopWorkerServe) (.forgetLost key gen lost)
+      (.inr (.inr (.inr ⟨key,gen,lost,rfl⟩))) (renewBinding_of_ne (by decide) _ _) due
   | @stepOtherRequest id other t hs bound ready =>
     obtain ⟨e, ne, ha⟩ := named_request_route_lift (cl := cfg.wrClP) (rq := cfg.wrRqP)
       (wd := cfg.wrWdP) (wr := cfg.wrWrP) (project a) id (t := t)

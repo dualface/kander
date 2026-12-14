@@ -18,6 +18,8 @@ theorem core_write_refines {cfg : UnifiedConfig} {p q : ProdState} {req : CoreWr
     ProdStep cfg p q ∧ UnifiedStep cfg (project p) (project q) := by
   unfold evalProdWrite at ok
   dsimp only at ok
+  split at ok
+  · cases ok
   rw [fresh] at ok
   simp only [Bool.false_eq_true, ↓reduceIte] at ok
   split at ok
@@ -123,11 +125,13 @@ private def receipt : UnifiedState :=
     serverReceipt := ServerReceipt.enc { ServerReceipt.initRS with otherScopeWrites := 1 } } }
 
 private theorem refuse_wrong_handler {s : ProdState} {v : UnifiedState} {e : ProdWriteEntry}
-    (hs : UnifiedStep cfg (project s) v) (bad : ¬entryAllows e (project s) v) :
+    (hs : UnifiedStep cfg (project s) v) (bad : ¬entryAllows e (project s) v)
+    (ready : boardDispatchReady s e = true := by rfl) :
     ProdRefused cfg s (.routeDispatch e none v) .routeDisallowed s := by
   unfold ProdRefused evalProdWrite
   letI := Classical.propDecidable
   simp [hs, bad]
+  exact ready
 
 private theorem liveReady : WritesReady live.control :=
   ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩
@@ -416,8 +420,36 @@ private def twoTodo : UnifiedState :=
       members := [Prefix.todoAt 1, Prefix.todoAt 2, initSlot 3 .cancel, initSlot 4 .deliver] }
     workerReq := { WorkerRequestProgress.initJoint with claim := Prefix.claimed.claim } }
 
+/-- A server can serve other projects while this one is still closed.
+Publish this project with the startup kernel before the first HTTP write. -/
+def publishProject (cfg : UnifiedConfig) (u : UnifiedState) : UnifiedState :=
+  let c := u.control
+  let sl := c.startupLease
+  let id := "project"
+  {u with control := {c with startupLease := {sl with
+    br := StartupLeaseRecovery.updateFn sl.br id
+      {sl.br id with phase := 2, leases := true, idxValid := true}
+    leaseExp := StartupLeaseRecovery.updateFn sl.leaseExp id
+      (StartupLeaseOpen.extendStartupLease sl.now cfg.control.startupTTL (sl.leaseExp id)) }}}
+
+theorem publish_project_step (c : UnifiedConfig) (u : UnifiedState)
+    (serving : u.control.startupLease.serving = true)
+    (waiting : (u.control.startupLease.br "project").phase = 0)
+    (openNow : u.control.startupLease.closing = false)
+    (reserve : StartupLeaseRecovery.healthyAt u.control.startupLease.now c.control.startupTTL
+      (StartupLeaseOpen.extendStartupLease u.control.startupLease.now c.control.startupTTL
+        (u.control.startupLease.leaseExp "project")) = true) :
+    UnifiedStep c u (publishProject c u) := by
+  have h := StartupLeaseRecovery.ServerLoadStep.reopenRetryPublish (ttl := c.control.startupTTL)
+    (s := u.control.startupLease) "project" 0 0 serving (fun _ => reserve)
+    (by rw [BoardRecovery.step_reopenPublish]; simp [waiting,openNow])
+  have edge : StartupLeaseRecovery.ServerLoadStep c.control.startupTTL u.control.startupLease
+      (publishProject c u).control.startupLease := by
+    simpa only [publishProject,openNow, Bool.false_eq_true, ↓reduceIte, Nat.add_zero] using h
+  exact .stepControl (.startupLoad edge)
+
 def activePair := Prefix.boundAt (Prefix.boundAt twoTodo 0 1) 1 2
-def pair := fromUnified activePair 100 (fun _ => 130)
+def pair := fromUnified (publishProject cfg activePair) 100 (fun _ => 130)
 def both := pair
 
 set_option maxRecDepth 8000 in
@@ -466,7 +498,8 @@ theorem pair_reached :
     (by decide) rfl rfl (by decide) rfl rfl rfl ready
   have path : WorkflowProgress.Path (UnifiedStep cfg) groupSeed activePair :=
     (boot.append (.cons worker (.cons a (.cons b (.nil _))))).append (firstPath.append secondPath)
-  exact ⟨path, fromUnified_wf (unified_safety_invariants path initial).1 _ _⟩
+  have published := path.append (.cons (publish_project_step cfg activePair rfl rfl rfl (by decide)) (.nil _))
+  exact ⟨published, fromUnified_wf (unified_safety_invariants published initial).1 _ _⟩
 
 private def snapshot (s : ProdState) :=
   [1,2].filterMap fun id =>
@@ -691,6 +724,14 @@ theorem submitted_snapshot :
       (.claimCoord 0 true true (by rw [ServerGroupLease.step_claim]; rfl))
       (.inl fun m mem hd => ⟨m, mem, rfl, hd⟩) liveReady (.same_members rfl)
   exact ⟨reached.1.append (.cons submit (.cons lease (.nil _))), liveReady⟩
+
+def submittedProject := publishProject cfg afterSubmit
+
+theorem published_submission :
+    WorkflowProgress.Path (UnifiedStep cfg) (Prefix.seed witnessUnifiedConfig true) submittedProject ∧
+    WritesReady submittedProject.control :=
+  ⟨submitted_snapshot.1.append (.cons (publish_project_step cfg afterSubmit rfl rfl rfl (by decide))
+    (.nil _)), liveReady⟩
 
 set_option maxRecDepth 12000 in
 set_option maxHeartbeats 5000000 in
