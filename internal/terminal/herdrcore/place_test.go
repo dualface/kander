@@ -14,6 +14,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 const layoutBefore = `{
@@ -194,9 +195,7 @@ func decode(t *testing.T, text string) map[string]any {
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()
 	var doc map[string]any
-	if err := decoder.Decode(&doc); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, decoder.Decode(&doc))
 	return doc
 }
 
@@ -205,9 +204,7 @@ func encode(t *testing.T, doc any) string {
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(doc); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, encoder.Encode(doc))
 	return strings.TrimSpace(out.String())
 }
 
@@ -250,9 +247,7 @@ func newFake(t *testing.T, callerLabels string) *fakeHC {
 	})
 	totalBudget, callBudget, tabWait, tabPoll = 5*time.Second, time.Second, 300*time.Millisecond, time.Millisecond
 	var compact bytes.Buffer
-	if err := json.Compact(&compact, []byte(layoutBefore)); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Compact(&compact, []byte(layoutBefore)))
 	return &fakeHC{t: t, layout: compact.String(), version: 52, callerGet: `{"address":"t3","labels":` + callerLabels + `}`}
 }
 
@@ -268,13 +263,9 @@ var callerEnv = map[string]string{"HC_TERMINAL_ID": "t3"}
 
 func placedLabels(t *testing.T, f *fakeHC) (space, tab string) {
 	t.Helper()
-	if len(f.labels) != 1 {
-		t.Fatalf("labels=%q", f.labels)
-	}
+	testassert.Eq(t, len(f.labels), 1, "labels=%q", f.labels)
 	args := f.labels[0]
-	if len(args) != 5 || args[0] != "label" || args[1] != "--json" || args[2] != "t9" {
-		t.Fatalf("label argv=%q", args)
-	}
+	testassert.False(t, len(args) != 5 || args[0] != "label" || args[1] != "--json" || args[2] != "t9", "label argv=%q", args)
 	return strings.TrimPrefix(args[3], "herdr.space="), strings.TrimPrefix(args[4], "herdr.tab=")
 }
 
@@ -292,13 +283,9 @@ func TestPlaceTabNamesNewTab(t *testing.T) {
 			if result := place(f, callerEnv, "Open each agent", "kb-x"); result.Status != terminal.HookOK {
 				t.Fatalf("labels %s insertAfter %q: %+v", labels, insertAfter, result)
 			}
-			if f.sets != 1 {
-				t.Fatalf("insertAfter %q: sets=%d, want the rename and the move in one write", insertAfter, f.sets)
-			}
+			testassert.Eq(t, f.sets, 1, "insertAfter %q: sets=%d, want the rename and the move in one write", insertAfter, f.sets)
 			space, tab := placedLabels(t, f)
-			if space != "sp1" || !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(tab) || tab == "tbCaller" {
-				t.Fatalf("space=%q tab=%q", space, tab)
-			}
+			testassert.False(t, space != "sp1" || !regexp.MustCompile(`^[A-Za-z0-9_-]+$`).MatchString(tab) || tab == "tbCaller", "space=%q tab=%q", space, tab)
 			for _, arg := range f.labels[0] {
 				if strings.HasPrefix(arg, "where=") {
 					t.Fatalf("where copied: %q", f.labels[0])
@@ -311,9 +298,7 @@ func TestPlaceTabNamesNewTab(t *testing.T) {
 				t.Fatalf("insertAfter %q: layout changed beyond the tab name and place\n got=%s\nwant=%s", insertAfter, encode(t, got), encode(t, want))
 			}
 			for _, text := range []string{"9007199254740993", "18446744073709551615", "0.520574152469635", "a<b>&c"} {
-				if !strings.Contains(f.layout, text) {
-					t.Fatalf("layout lost %q: %s", text, f.layout)
-				}
+				testassert.Contains(t, f.layout, text, "layout lost %q: %s", text, f.layout)
 			}
 		}
 	}
@@ -339,12 +324,8 @@ func TestPlaceTabWithoutCallerSpace(t *testing.T) {
 		if result := place(f, tc.env, "t", "l"); result.Status != terminal.HookOK {
 			t.Fatalf("%s: %+v", name, result)
 		}
-		if len(f.labels) != 0 || f.reads != 0 || f.sets != 0 {
-			t.Fatalf("%s: labels=%q reads=%d sets=%d", name, f.labels, f.reads, f.sets)
-		}
-		if tc.env == nil && f.gets != 0 {
-			t.Fatalf("%s: read the caller without an ID", name)
-		}
+		testassert.False(t, len(f.labels) != 0 || f.reads != 0 || f.sets != 0, "%s: labels=%q reads=%d sets=%d", name, f.labels, f.reads, f.sets)
+		testassert.False(t, tc.env == nil && f.gets != 0, "%s: read the caller without an ID", name)
 	}
 }
 
@@ -362,12 +343,8 @@ func TestPlaceTabDegrades(t *testing.T) {
 		f := newFake(t, placed)
 		setup(f)
 		result := place(f, callerEnv, "t", "l")
-		if result.Status != terminal.HookDegraded || result.Note == "" {
-			t.Fatalf("%s: %+v", name, result)
-		}
-		if f.sets != 0 {
-			t.Fatalf("%s: wrote the layout", name)
-		}
+		testassert.False(t, result.Status != terminal.HookDegraded || result.Note == "", "%s: %+v", name, result)
+		testassert.Eq(t, f.sets, 0, "%s: wrote the layout", name)
 	}
 }
 
@@ -382,21 +359,15 @@ func TestPlaceTabRetriesConflicts(t *testing.T) {
 		t.Fatalf("%+v", result)
 	}
 	_, tab0 := placedLabels(t, f0)
-	if got := tabOrder(t, f0.layout, "sp1"); !reflect.DeepEqual(got, []string{"tbCaller", "tbRight", "tbLate", tab0}) {
-		t.Fatalf("a tab Herdr App appended during the conflict: sp1 tabs=%q", got)
-	}
-	if tabName(t, f0.layout, tab0) != "name" || tabName(t, f0.layout, "tbLate") != "late" {
-		t.Fatalf("names wrong: %s", f0.layout)
-	}
+	testassert.DeepEq(t, tabOrder(t, f0.layout, "sp1"), []string{"tbCaller", "tbRight", "tbLate", tab0}, "a tab Herdr App appended during the conflict: sp1 tabs")
+	testassert.False(t, tabName(t, f0.layout, tab0) != "name" || tabName(t, f0.layout, "tbLate") != "late", "names wrong: %s", f0.layout)
 
 	f := newFake(t, `{"herdr.space":"sp1"}`)
 	f.conflicts = 1
 	if result := place(f, callerEnv, "name", "l"); result.Status != terminal.HookOK {
 		t.Fatalf("%+v", result)
 	}
-	if f.sets != 2 {
-		t.Fatalf("sets=%d, want a conflict then a success", f.sets)
-	}
+	testassert.Eq(t, f.sets, 2, "sets=%d, want a conflict then a success", f.sets)
 	if _, tab := placedLabels(t, f); tabName(t, f.layout, tab) != "name" {
 		t.Fatalf("tab not named: %s", f.layout)
 	}
@@ -404,12 +375,8 @@ func TestPlaceTabRetriesConflicts(t *testing.T) {
 	f = newFake(t, `{"herdr.space":"sp1"}`)
 	f.conflicts = 100
 	result := place(f, callerEnv, "name", "l")
-	if result.Status != terminal.HookDegraded {
-		t.Fatalf("%+v", result)
-	}
-	if f.sets != maxConflicts {
-		t.Fatalf("sets=%d, want the cap %d", f.sets, maxConflicts)
-	}
+	testassert.Eq(t, result.Status, terminal.HookDegraded, "%+v", result)
+	testassert.Eq(t, f.sets, maxConflicts, "sets=%d, want the cap %d", f.sets, maxConflicts)
 }
 
 // The hook stops when its own budget ends, even when hc never answers.
@@ -419,9 +386,7 @@ func TestPlaceTabTotalBudget(t *testing.T) {
 	totalBudget = 60 * time.Millisecond
 	start := time.Now()
 	result := place(f, callerEnv, "t", "l")
-	if result.Status != terminal.HookDegraded {
-		t.Fatalf("%+v", result)
-	}
+	testassert.Eq(t, result.Status, terminal.HookDegraded, "%+v", result)
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("hook ran %v past its budget", elapsed)
 	}
@@ -441,12 +406,8 @@ func TestPlaceTabTitleIsData(t *testing.T) {
 			t.Fatalf("%q: %+v", tc.title, result)
 		}
 		_, tab := placedLabels(t, f)
-		if name := tabName(t, f.layout, tab); name != tc.want {
-			t.Fatalf("title %q: name=%q, want %q", tc.title, name, tc.want)
-		}
-		if _, extra := decode(t, f.layout)["x"]; extra {
-			t.Fatalf("title %q injected a field", tc.title)
-		}
+		testassert.Eq[any](t, tabName(t, f.layout, tab), tc.want, "title %q: name", tc.title)
+		testassert.NoKey(t, decode(t, f.layout), "x", "title %q injected a field", tc.title)
 	}
 }
 
@@ -455,16 +416,12 @@ func TestPlaceTabWithoutAnyTitle(t *testing.T) {
 	if result := place(f, callerEnv, "\x01", "\x02"); result.Status != terminal.HookOK {
 		t.Fatalf("%+v", result)
 	}
-	if len(f.labels) != 1 || f.reads != 0 {
-		t.Fatalf("labels=%q reads=%d", f.labels, f.reads)
-	}
+	testassert.False(t, len(f.labels) != 1 || f.reads != 0, "labels=%q reads=%d", f.labels, f.reads)
 }
 
 func TestPlaceTabLastIgnoresMalformedDocuments(t *testing.T) {
 	for _, doc := range []any{nil, "x", []any{}, map[string]any{"spaces": "x"}, map[string]any{"spaces": []any{1, map[string]any{"id": "sp", "tabs": []any{nil}}}}} {
-		if placeTabLast(doc, "sp", "tb", "n") {
-			t.Fatalf("named a tab in %v", doc)
-		}
+		testassert.False(t, placeTabLast(doc, "sp", "tb", "n"), "named a tab in %v", doc)
 	}
 }
 
@@ -474,19 +431,13 @@ func TestRPCErrors(t *testing.T) {
 	conn.RunInput = func(context.Context, string, []string, string) (probe.Result, error) {
 		return probe.Result{Stdout: `{"id":7,"result":{}}` + "\n"}, nil
 	}
-	if _, err := (hc{conn: conn}).rpc(context.Background(), "doc.get", nil); err == nil || !strings.Contains(err.Error(), "no response") {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf((hc{conn: conn}).rpc(context.Background(), "doc.get", nil)), "no response")
 	conn.RunInput = func(context.Context, string, []string, string) (probe.Result, error) {
 		return probe.Result{Code: 2, Stderr: "boom"}, nil
 	}
-	if _, err := (hc{conn: conn}).rpc(context.Background(), "doc.get", nil); err == nil || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.ErrContains(t, testassert.ErrOf((hc{conn: conn}).rpc(context.Background(), "doc.get", nil)), "boom")
 	conn.RunInput = func(context.Context, string, []string, string) (probe.Result, error) {
 		return probe.Result{}, errors.New("spawn failed")
 	}
-	if _, err := (hc{conn: conn}).rpc(context.Background(), "doc.get", nil); err == nil {
-		t.Fatal("spawn failure not reported")
-	}
+	testassert.Err(t, testassert.ErrOf((hc{conn: conn}).rpc(context.Background(), "doc.get", nil)), "spawn failure not reported")
 }

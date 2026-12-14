@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func TestMain(m *testing.M) {
@@ -36,9 +38,7 @@ func TestReplyEnvSetMatchesOnlyWhileVariableIsSet(t *testing.T) {
 		} else if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if got != tc.want {
-			t.Fatalf("%s: exit=%d want %d", tc.name, got, tc.want)
-		}
+		testassert.Eq(t, got, tc.want, "%s: exit=%d want %d", tc.name, got, tc.want)
 	}
 }
 
