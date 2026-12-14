@@ -205,6 +205,18 @@ func (s *Store) Close() error {
 	return errors.Join(readerErr, checkpointErr, writerErr)
 }
 
+// Checkpoint flushes WAL frames back into the main database file and truncates
+// the WAL when no concurrent reader holds an older snapshot.
+func (s *Store) Checkpoint(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return ErrClosed
+	}
+	_, err := s.writer.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	return err
+}
+
 // Epoch returns the immutable random epoch identifier of this event database.
 func (s *Store) Epoch() string {
 	return s.epoch

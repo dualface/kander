@@ -327,6 +327,100 @@ func (c *Client) ProjectByName(ctx context.Context, name string) (api.Project, e
 // Project returns a Project handle for an already resolved project ID.
 func (c *Client) Project(id string) *Project { return &Project{c: c, id: id} }
 
+func (c *Client) requireEventProtocol(ctx context.Context) error {
+	if c.protocol.Load() == 0 {
+		if _, err := c.CheckCompatible(ctx); err != nil {
+			return err
+		}
+	}
+	if c.protocol.Load() < api.EventProtocolVersion {
+		return &api.Error{
+			Code:    api.CodeProtocolIncompatible,
+			Message: fmt.Sprintf("event query APIs require server protocol %d", api.EventProtocolVersion),
+		}
+	}
+	return nil
+}
+
+func encodeEventStreamQuery(opts api.EventStreamOptions, includeProjects bool) url.Values {
+	q := url.Values{}
+	if opts.Cursor != "" {
+		q.Set("cursor", opts.Cursor)
+	}
+	if opts.Wait != 0 {
+		secs := int(opts.Wait / time.Second)
+		if opts.Wait < 0 && secs == 0 {
+			secs = -1
+		}
+		q.Set("wait", strconv.Itoa(secs))
+	}
+	if opts.Limit != 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if includeProjects && len(opts.Projects) > 0 {
+		q.Set("projects", strings.Join(opts.Projects, ","))
+	}
+	if len(opts.Types) > 0 {
+		q.Set("types", strings.Join(opts.Types, ","))
+	}
+	return q
+}
+
+func encodeEventHistoryQuery(opts api.EventHistoryOptions, includeProjects bool) url.Values {
+	q := url.Values{}
+	if includeProjects && len(opts.Projects) > 0 {
+		q.Set("projects", strings.Join(opts.Projects, ","))
+	}
+	if opts.TaskID != "" {
+		q.Set("task_id", opts.TaskID)
+	}
+	if opts.GroupID != "" {
+		q.Set("group_id", opts.GroupID)
+	}
+	if len(opts.Types) > 0 {
+		q.Set("types", strings.Join(opts.Types, ","))
+	}
+	if opts.Since != nil {
+		q.Set("since", opts.Since.UTC().Format(time.RFC3339Nano))
+	}
+	if opts.Until != nil {
+		q.Set("until", opts.Until.UTC().Format(time.RFC3339Nano))
+	}
+	if opts.AfterSeq != 0 {
+		q.Set("after_seq", strconv.FormatUint(opts.AfterSeq, 10))
+	}
+	if opts.BeforeSeq != 0 {
+		q.Set("before_seq", strconv.FormatUint(opts.BeforeSeq, 10))
+	}
+	if opts.Order != "" {
+		q.Set("order", opts.Order)
+	}
+	if opts.Limit != 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	return q
+}
+
+// Events reads the server-wide incremental event stream, requiring Protocol 11.
+func (c *Client) Events(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
+	if err := c.requireEventProtocol(ctx); err != nil {
+		return api.EventPage{}, err
+	}
+	var page api.EventPage
+	err := c.do(ctx, call{method: http.MethodGet, path: "/api/v1/events", query: encodeEventStreamQuery(opts, true)}, &page)
+	return page, err
+}
+
+// EventsHistory queries historical events across the server, requiring Protocol 11.
+func (c *Client) EventsHistory(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
+	if err := c.requireEventProtocol(ctx); err != nil {
+		return api.EventHistoryPage{}, err
+	}
+	var page api.EventHistoryPage
+	err := c.do(ctx, call{method: http.MethodGet, path: "/api/v1/events/history", query: encodeEventHistoryQuery(opts, true)}, &page)
+	return page, err
+}
+
 // Project scopes calls to one project.
 type Project struct {
 	c  *Client
@@ -511,6 +605,28 @@ func (p *Project) Events(ctx context.Context, cursor string, wait time.Duration)
 	var page api.EventPage
 	q := url.Values{"cursor": {cursor}, "wait": {strconv.Itoa(int(wait / time.Second))}}
 	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("events"), query: q}, &page)
+	return page, err
+}
+
+// EventsWithOptions reads the project's incremental event stream with Protocol 11
+// limit and type filter options.
+func (p *Project) EventsWithOptions(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
+	if err := p.c.requireEventProtocol(ctx); err != nil {
+		return api.EventPage{}, err
+	}
+	var page api.EventPage
+	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("events"), query: encodeEventStreamQuery(opts, false)}, &page)
+	return page, err
+}
+
+// EventsHistory queries keyset-paginated historical events for this project,
+// requiring Protocol 11.
+func (p *Project) EventsHistory(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
+	if err := p.c.requireEventProtocol(ctx); err != nil {
+		return api.EventHistoryPage{}, err
+	}
+	var page api.EventHistoryPage
+	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("events", "history"), query: encodeEventHistoryQuery(opts, false)}, &page)
 	return page, err
 }
 

@@ -33,6 +33,12 @@ type Options struct {
 	// api.DefaultImportUploadLimits. Every field must be positive and
 	// Manifest must fit in 32 bits, or Open fails.
 	ImportUploadLimits *api.ImportUploadLimits
+	// EventMaxAge caps event retention age; zero uses the default (30d).
+	EventMaxAge time.Duration
+	// EventMaxRows caps retained rows in events.sqlite; zero uses the default (200,000).
+	EventMaxRows int64
+	// MinPinnedEventSeq, when set, protects events with seq >= returned value from pruning.
+	MinPinnedEventSeq func() uint64
 }
 
 // Hooks provide the host's request policy and caller identity.
@@ -102,6 +108,14 @@ func Routes() []Route {
 	return routes
 }
 
+// SubscribeFilter narrows a server-wide SubscribeAll stream.
+// Projects accepts project IDs or registered project names; empty matches all projects.
+// Types accepts exact canonical event types or <domain>.* wildcards; empty matches all types.
+type SubscribeFilter struct {
+	Projects []string
+	Types    []string
+}
+
 // Notification contains a project event or a reset of the subscriber's view.
 // Cursor is the position of Event or, on Reset, the current position of the log.
 type Notification struct {
@@ -141,6 +155,7 @@ func Open(options Options) (*Server, error) {
 	s, err := core.Open(core.Options{
 		DataDir: options.DataDir, TTL: options.TTL, RenewInterval: options.RenewInterval,
 		Logger: logger, Version: options.Version, Hooks: hooks, ImportUploadLimits: options.ImportUploadLimits,
+		EventMaxAge: options.EventMaxAge, EventMaxRows: options.EventMaxRows, MinPinnedEventSeq: options.MinPinnedEventSeq,
 		Remarks: func(code, text string) {
 			level := slog.LevelWarn
 			if code == "board_journal_partitioned" {
@@ -175,6 +190,20 @@ func (s *Server) TaskAccess(ctx context.Context, projectID, taskID string) (api.
 // project that failed to open returns api.CodeNotReady.
 func (s *Server) Subscribe(ctx context.Context, projectID, cursor string) (<-chan Notification, error) {
 	return core.Subscribe(ctx, s.impl, projectID, cursor, func(event api.Event, cursor string, reset bool) Notification {
+		return Notification{Event: event, Cursor: cursor, Reset: reset}
+	})
+}
+
+// SubscribeAll streams server-wide events after cursor, optionally filtered by
+// project IDs/names and canonical event types or <domain>.* wildcards. A stale
+// or empty cursor starts with a reset, and a slow reader receives a reset
+// without blocking writers. The channel closes on context cancellation or
+// service shutdown.
+func (s *Server) SubscribeAll(ctx context.Context, cursor string, filter SubscribeFilter) (<-chan Notification, error) {
+	return core.SubscribeAll(ctx, s.impl, cursor, core.SubscribeFilter{
+		Projects: filter.Projects,
+		Types:    filter.Types,
+	}, func(event api.Event, cursor string, reset bool) Notification {
 		return Notification{Event: event, Cursor: cursor, Reset: reset}
 	})
 }

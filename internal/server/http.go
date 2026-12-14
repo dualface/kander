@@ -15,7 +15,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/i18n"
-	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
 // maxBody bounds one request body; card documents and reports stay far below.
@@ -246,32 +245,10 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		}
 		return p.answerRequest(scopeOf(r), r.PathValue("task"), r.PathValue("request"), req, holderOf(r))
 	})
-	s.projectRoute(mux, projectEvents, func(p *project, r *http.Request) outcome {
-		wait, err := eventWait(r)
-		if err != nil {
-			return outcome{err: err}
-		}
-		// Long polls have no writes to drain and should not delay shutdown.
-		ctx, cancel := context.WithCancel(r.Context())
-		stop := context.AfterFunc(s.shutdown, cancel)
-		defer stop()
-		defer cancel()
-		page, err := s.events.read(ctx, eventstore.ReadPageRequest{
-			Cursor:    r.URL.Query().Get("cursor"),
-			ProjectID: p.info.ID,
-		}, wait)
-		if err != nil {
-			if errors.Is(err, eventstore.ErrClosed) {
-				return outcome{err: closingError()}
-			}
-			return outcome{err: err}
-		}
-		// Read after the events: a policy write publishes the policy before its
-		// event, so the version is never older than an event of the page.
-		policy := p.policyView()
-		page.PolicyEpoch, page.PolicyRevision = policy.Epoch, policy.Revision
-		return outcome{status: http.StatusOK, body: page}
-	})
+	s.projectRoute(mux, projectEvents, s.projectEventsRoute)
+	s.projectRoute(mux, projectEventsHistory, s.projectEventsHistoryRoute)
+	mux.HandleFunc(allEvents, s.domain(s.allEventsRoute))
+	mux.HandleFunc(allEventsHistory, s.domain(s.allEventsHistoryRoute))
 	s.reviewRoutes(mux)
 	s.reviewActionRoutes(mux)
 	s.reviewRuntimeRoutes(mux)
@@ -313,13 +290,19 @@ func holderOf(r *http.Request) holder {
 	return h
 }
 
-// projectEvents is the one read route that never touches the board.
-const projectEvents = "GET /api/v1/projects/{project}/events"
+// projectEvents and projectEventsHistory read from events.sqlite and never
+// touch the project board lock.
+const (
+	projectEvents        = "GET /api/v1/projects/{project}/events"
+	projectEventsHistory = "GET /api/v1/projects/{project}/events/history"
+	allEvents            = "GET /api/v1/events"
+	allEventsHistory     = "GET /api/v1/events/history"
+)
 
 func (s *Server) projectRoute(mux *routeTable, pattern string, fn func(*project, *http.Request) outcome) {
 	// The registered pattern decides the lock: a GET pattern also serves
 	// HEAD, and a request path ending in /events may still name a document.
-	read := strings.HasPrefix(pattern, http.MethodGet+" ") && pattern != projectEvents && pattern != taskListRoute
+	read := strings.HasPrefix(pattern, http.MethodGet+" ") && pattern != projectEvents && pattern != projectEventsHistory && pattern != taskListRoute
 	mux.HandleFunc(pattern, s.domain(func(r *http.Request) outcome {
 		p, err := s.project(r.PathValue("project"))
 		if err != nil {
@@ -407,6 +390,7 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 // not one: a client takes it when it prepares or submits an integration step.
 var pollingRoutes = map[string]bool{
 	projectEvents: true,
+	allEvents:     true,
 	taskListRoute: true,
 	"POST /api/v1/projects/{project}/snapshot":                         true,
 	"POST /api/v1/projects/{project}/tasks/{task}/renew":               true,
@@ -429,7 +413,7 @@ func requestLevel(r *http.Request, status int, elapsed time.Duration) slog.Level
 	if !pollingRoutes[r.Pattern] || status >= http.StatusBadRequest {
 		return slog.LevelInfo
 	}
-	if r.Pattern == projectEvents || r.Pattern == "POST "+api.HostHeartbeatRoute {
+	if r.Pattern == projectEvents || r.Pattern == allEvents || r.Pattern == "POST "+api.HostHeartbeatRoute {
 		// The route refused a malformed wait, so the status is already 400.
 		wait, _ := eventWait(r)
 		elapsed -= wait

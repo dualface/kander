@@ -47,6 +47,16 @@ func (c *Client) ProjectByName(ctx context.Context, name string) (api.Project, e
 // Project returns a handle for a registered project ID, without making a request.
 func (c *Client) Project(id string) *Project { return &Project{impl: c.impl.Project(id)} }
 
+// Events reads the server-wide incremental event stream, requiring Protocol 11.
+func (c *Client) Events(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
+	return c.impl.Events(ctx, opts)
+}
+
+// EventsHistory queries historical events across the server, requiring Protocol 11.
+func (c *Client) EventsHistory(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
+	return c.impl.EventsHistory(ctx, opts)
+}
+
 // Project is a handle for project-scoped requests.
 type Project struct {
 	impl *core.Project
@@ -94,4 +104,15 @@ func (p *Project) Confirm(ctx context.Context, key, id string, req api.Confirm) 
 // Events reads project events after cursor, waiting up to wait on the server.
 func (p *Project) Events(ctx context.Context, cursor string, wait time.Duration) (api.EventPage, error) {
 	return p.impl.Events(ctx, cursor, wait)
+}
+
+// EventsWithOptions reads project events with Protocol 11 limit and type filters.
+func (p *Project) EventsWithOptions(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
+	return p.impl.EventsWithOptions(ctx, opts)
+}
+
+// EventsHistory queries keyset-paginated historical events for this project,
+// requiring Protocol 11.
+func (p *Project) EventsHistory(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
+	return p.impl.EventsHistory(ctx, opts)
 }

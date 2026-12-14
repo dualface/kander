@@ -2,12 +2,22 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
 const subscriptionBuffer = 64
+
+// SubscribeFilter narrows a server-wide SubscribeAll stream.
+// Projects accepts project IDs or registered project names; empty matches all projects.
+// Types accepts exact canonical event types or <domain>.* wildcards; empty matches all types.
+type SubscribeFilter struct {
+	Projects []string
+	Types    []string
+}
 
 // eventSink keeps the fan-out independent of the Go envelope chosen by the
 // subscriber. The hub leaf mutex serializes queue writes, resets, and closure.
@@ -21,6 +31,8 @@ type eventSink interface {
 
 type eventSubscriber[T any] struct {
 	projectID    string
+	projects     map[string]struct{}
+	types        []string
 	ch           chan T
 	notification func(api.Event, string, bool) T
 }
@@ -41,9 +53,47 @@ func Subscribe[T any](ctx context.Context, s *Server, projectID, cursor string, 
 	return subscribeEvents(s.events, projectID, ctx, s.shutdown, cursor, notification)
 }
 
+// SubscribeAll watches the server-wide event stream after cursor, optionally
+// filtered by project IDs/names and canonical event types or <domain>.*
+// wildcards. It spawns no extra goroutine and cleans up via context.AfterFunc.
+func SubscribeAll[T any](ctx context.Context, s *Server, cursor string, filter SubscribeFilter, notification func(api.Event, string, bool) T) (<-chan T, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.shutdown.Err(); err != nil {
+		return nil, err
+	}
+	if len(filter.Types) > api.MaxEventTypeFilters {
+		return nil, apiError(api.CodeInvalidRequest, fmt.Sprintf("types filter count exceeds maximum %d", api.MaxEventTypeFilters))
+	}
+	for _, t := range filter.Types {
+		if !api.ValidEventTypeFilter(t) {
+			return nil, apiError(api.CodeInvalidRequest, fmt.Sprintf("invalid event type filter %q", t))
+		}
+	}
+	projects, apiErr := s.resolveEventProjects(filter.Projects)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	return subscribeEventsFiltered(s.events, "", projects, slices.Clone(filter.Types), ctx, s.shutdown, cursor, notification)
+}
+
 func subscribeEvents[T any](h *eventHub, projectID string, ctx, shutdown context.Context, cursor string, notification func(api.Event, string, bool) T) (<-chan T, error) {
+	return subscribeEventsFiltered(h, projectID, nil, nil, ctx, shutdown, cursor, notification)
+}
+
+func subscribeEventsFiltered[T any](h *eventHub, projectID string, projects, types []string, ctx, shutdown context.Context, cursor string, notification func(api.Event, string, bool) T) (<-chan T, error) {
+	var projSet map[string]struct{}
+	if len(projects) > 0 {
+		projSet = make(map[string]struct{}, len(projects))
+		for _, id := range projects {
+			projSet[id] = struct{}{}
+		}
+	}
 	sub := &eventSubscriber[T]{
 		projectID:    projectID,
+		projects:     projSet,
+		types:        types,
 		ch:           make(chan T, subscriptionBuffer),
 		notification: notification,
 	}
@@ -55,6 +105,8 @@ func subscribeEvents[T any](h *eventHub, projectID string, ctx, shutdown context
 	page, err := h.store.ReadPage(context.Background(), eventstore.ReadPageRequest{
 		Cursor:    cursor,
 		ProjectID: projectID,
+		Projects:  projects,
+		Types:     types,
 		Limit:     subscriptionBuffer,
 	})
 	if err != nil {
@@ -92,13 +144,29 @@ func (s *eventSubscriber[T]) isServerWide() bool {
 	return s.projectID == ""
 }
 
+func (s *eventSubscriber[T]) matchesEvent(ev api.Event) bool {
+	if s.projectID != "" {
+		if ev.ProjectID != s.projectID {
+			return false
+		}
+	} else if len(s.projects) > 0 {
+		if _, ok := s.projects[ev.ProjectID]; !ok {
+			return false
+		}
+	}
+	if len(s.types) > 0 && !api.MatchEventType(ev.Type, s.types) {
+		return false
+	}
+	return true
+}
+
 func (s *eventSubscriber[T]) publish(events []api.Event, tipCursor string) {
 	var matched []api.Event
-	if s.projectID == "" {
+	if s.projectID == "" && len(s.projects) == 0 && len(s.types) == 0 {
 		matched = events
 	} else {
 		for _, ev := range events {
-			if ev.ProjectID == s.projectID {
+			if s.matchesEvent(ev) {
 				matched = append(matched, ev)
 			}
 		}
