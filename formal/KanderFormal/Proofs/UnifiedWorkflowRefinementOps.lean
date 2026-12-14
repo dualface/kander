@@ -391,7 +391,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
       cases hAcc
       have rb : RenewBinding m.entry none (project p) m.next :=
         ⟨fun e => (m.notRenew e).elim, fun _ h => by cases h⟩
-      exact hFromStep (.execUnified m.entry none m.transition m.allowed rb due)
+      exact hFromStep (.execUnified m.entry none m.transition m.allowed rb due (.other m.notAnswer))
   | memberRenew idx presGen presTokGen =>
     dsimp only at hAcc
     split at hAcc
@@ -642,7 +642,7 @@ theorem evalProdWrite_accepted_refines_prodStep {cfg : UnifiedConfig} {p q : Pro
     split at hAcc
     · rename_i hAll
       cases hAcc
-      exact hFromStep (.execUnified entry renewTask hAll.1 hAll.2.1 hAll.2.2.1 hAll.2.2.2)
+      exact hFromStep (.execUnified entry renewTask hAll.1 hAll.2.1 hAll.2.2.1 hAll.2.2.2.1 hAll.2.2.2.2)
     · split at hAcc <;> cases hAcc
 
 /-! ## 5. Clock-driven lease lapse & live `postTaskRenew` expiry-refresh theorems -/

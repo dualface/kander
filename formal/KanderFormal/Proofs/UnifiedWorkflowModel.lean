@@ -216,8 +216,10 @@ of the named card even if its journal was empty. -/
 inductive RequestBinding (u : UnifiedState) (id : Nat) (s t : WorkerRequestProgress.JointState) : Prop where
   | localStep (bound : ShellClaim u.multiTakeover s.claim id)
       (existing : s.req.st ≠ 0 ∨ t.req.st = 0)
+      (noHandoff : t.req.st = 5 → s.req.st = 5 := by intro h; cases h)
   | independent (existing : s.req.st ≠ 0)
       (bound : ∃ m ∈ (u.roster.map (·.detached)).getD [], m.taskID = id ∧ m.claim = s.claim)
+      (noHandoff : t.req.st = 5 → s.req.st = 5)
 
 def RequestPrefix (cfg : UnifiedConfig) (s : WorkerRequestProgress.JointState) :=
   WorkerRequestProgress.Path (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)

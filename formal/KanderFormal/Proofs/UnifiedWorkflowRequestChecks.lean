@@ -5,16 +5,16 @@ its own request revision, delivery state and three replay slots. -/
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement.CoreExamples
 open KanderFormal UnifiedWorkflow WorkerRequestProgress
 
-private def config := Prefix.config witnessUnifiedConfig
-private def second : NoteInput := ⟨2,1,102,12,4,"notify",0⟩
-private def follow : NoteInput := {second with key := 103, message := "follow-up"}
+def config := Prefix.config witnessUnifiedConfig
+def second : NoteInput := ⟨2,1,102,12,4,"notify",0,0,0,0⟩
+def follow : NoteInput := {second with key := 103, message := "follow-up"}
 private def twoOnly := after pair (.note second)
-private def posted := after twoOnly (.note firstInput)
-private def many := after posted (.note follow)
-private def openNote : JointState :=
+def posted := after twoOnly (.note firstInput)
+def many := after posted (.note follow)
+def openNote : JointState :=
   { initJoint with claim := ⟨true,2,1,true⟩, req := ⟨1,1,1,false,0⟩ }
 
-private def closedNote (ans : Nat) : JointState :=
+def closedNote (ans : Nat) : JointState :=
   { openNote with
     req := ⟨ans,2,1,false,0⟩
     deliv := { openNote.deliv with srv := 6 }
@@ -30,10 +30,10 @@ private def firstClosed := answer many firstInput 3
 private def bothClosed := answer firstClosed second 4
 private def allClosed := answer bothClosed follow 3
 
-private def view (n : NoteInput) (r : ServerRequest.Rq := openNote.req) : RequestView :=
+def view (n : NoteInput) (r : ServerRequest.Rq := openNote.req) : RequestView :=
   ⟨some n.visible,r⟩
 
-private def listAt (s : ProdState) (id : Nat) (rows : List RequestView) :=
+def listAt (s : ProdState) (id : Nat) (rows : List RequestView) :=
   execRead .getTaskRequests s {taskID := id} = .getTaskRequests (.found rows)
 
 set_option maxRecDepth 12000
@@ -109,7 +109,7 @@ theorem post_more_notes :
   exact ⟨post_both_notes.1.append (.cons e (.nil _)),
     (prod_step_refines_unified post_both_notes.2.1 s).1,s,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
-private theorem finish (ans : Nat) (valid : ans = 3 ∨ ans = 4) :
+theorem finish (ans : Nat) (valid : ans = 3 ∨ ans = 4) :
     JointStep config.wrClP config.wrRqP config.wrWdP config.wrWrP openNote (closedNote ans) ∧
     RequestAnswer openNote (closedNote ans) := by
   have rq : step SR config.wrRqP (ServerRequest.enc openNote.req)
@@ -150,6 +150,7 @@ theorem answer_both_notes :
     .execUnified (request := none) .postTaskRequestAnswer none ea
       ⟨firstInput.address,closedNote 3,(finish 3 (.inl rfl)).2,rfl⟩
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+      ⟨firstInput.address,⟨closedNote 3, (finish 3 (.inl rfl)).2,rfl⟩,rfl⟩
   have eb : UnifiedStep config (project firstClosed) (project bothClosed) :=
     .stepOtherRequest second.address (by decide) (t := closedNote 4) (finish 4 (.inr rfl)).1
       (.localStep (.current ⟨{Prefix.boundMember with taskID := 2}, List.mem_cons_of_mem _ List.mem_cons_self,
@@ -158,6 +159,7 @@ theorem answer_both_notes :
     .execUnified (request := none) .postTaskRequestAnswer none eb
       ⟨second.address,closedNote 4,(finish 4 (.inr rfl)).2,rfl⟩
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+      ⟨second.address,⟨closedNote 4, (finish 4 (.inr rfl)).2,rfl⟩,rfl⟩
   have ec : UnifiedStep config (project bothClosed) (project allClosed) :=
     .stepOtherRequest follow.address (by decide) (t := closedNote 3) (finish 3 (.inl rfl)).1
       (.localStep (.current ⟨{Prefix.boundMember with taskID := 2}, List.mem_cons_of_mem _ List.mem_cons_self,
@@ -166,6 +168,7 @@ theorem answer_both_notes :
     .execUnified (request := none) .postTaskRequestAnswer none ec
       ⟨follow.address,closedNote 3,(finish 3 (.inl rfl)).2,rfl⟩
       ⟨(by intro h; cases h), (by intro i h; cases h)⟩ (.unchanged rfl rfl)
+      ⟨follow.address,⟨closedNote 3, (finish 3 (.inl rfl)).2,rfl⟩,rfl⟩
   have wf := (prod_step_refines_unified (prod_step_refines_unified post_more_notes.2.1 sa).1 sb).1
   exact ⟨post_more_notes.1.append (.cons ea (.cons eb (.cons ec (.nil _)))),
     (prod_step_refines_unified wf sc).1,sa,sb,sc,rfl,rfl,rfl,rfl,rfl,rfl,

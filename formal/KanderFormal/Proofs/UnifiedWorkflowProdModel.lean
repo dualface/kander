@@ -1,4 +1,4 @@
-import KanderFormal.Proofs.UnifiedWorkflowProdRoutes
+import KanderFormal.Proofs.UnifiedWorkflowRequestHandoff
 import KanderFormal.Proofs.UnifiedWorkflowRecoveryPlan
 
 namespace KanderFormal.Proofs.UnifiedWorkflowRefinement
@@ -94,6 +94,7 @@ structure ControlFileSurface where
   projectOpen : Bool
   recovery : RecoveryPlan := {}
   orderDirectory : List StoredOrder := []
+  retiredRequests : RetiredRequests := initialRetired
 
 def ControlFileSurface.recoveryLeasePending (c : ControlFileSurface) := c.recovery.pending
 
@@ -233,7 +234,7 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
   let b := u'.multiTakeover
   let rotate := recoveryCut p u' entry
   let refresh := leaseRefresh p u' entry
-  let retry := retryPrepare entry p.controlFiles.control u'.control
+  let retry := retryPrepare entry p.controlFiles.control u'.control || entry == .loopWorkerServe
   -- Lease heartbeats persist control data without emitting a board notification.
   let quiet := retry || entry == .postTaskRenew || entry == .postGroupRenew ||
     entry == .postIntegrationRenew || entry == .postServerImport || entry == .postProjectImport ||
@@ -261,6 +262,7 @@ def applyUnifiedToProd (p : ProdState) (renewTask : Option Nat) (u' : UnifiedSta
         issueSys := u'.issueSys }
     controlFiles :=
       { p.controlFiles with
+        retiredRequests := stageSupersedeRequests p.controlFiles.retiredRequests (project p) u'
         orderDirectory := syncOrders p.controlFiles.orderDirectory u'.multiTakeover u'.control u'.startOrder
         multiTakeover := u'.multiTakeover
         recovery := journalAfterWrite p u' entry
@@ -548,13 +550,45 @@ inductive RecoveryStep (p : ProdState) : ProdState → Prop where
   | publish (guarded : PublishReady p) :
       RecoveryStep p (publishIndex p)
 
+/-- Local replay can finish after the lease is gone. A stale worker
+transition then drains a local journal without committing an HTTP answer.
+The POST endpoint must instead consult the persisted supersession. -/
+def AnswerAt (u v : UnifiedState) (key : RequestKey) : Prop :=
+  ∃ t, RequestAnswer (requestAt u.control u.workerReq key) t ∧ v = writeRequest u key t
+
+def AnswerGate (p : ProdState) (e : ProdWriteEntry) (v : UnifiedState) : Prop :=
+  match e with
+  | .postTaskRequestAnswer => ∃ key, AnswerAt (project p) v key ∧
+      p.controlFiles.retiredRequests key.1 (.journal key.2) = none
+  | .loopWorkerServe => ∀ key, AnswerAt (project p) v key →
+      p.controlFiles.retiredRequests key.1 (.journal key.2) ≠ none
+  | _ => True
+
+theorem AnswerGate.other {p e v} (ne : e ≠ .postTaskRequestAnswer ∧ e ≠ .loopWorkerServe) :
+    AnswerGate p e v := by
+  cases e <;> first | trivial | exact (ne.1 rfl).elim | exact (ne.2 rfl).elim
+
+theorem answer_key_unique {u v a b} (first : AnswerAt u v a) (other : AnswerAt u v b) : a = b := by
+  obtain ⟨t,⟨_,_,_,_,h⟩,rfl⟩ := first
+  obtain ⟨z,_,same⟩ := other
+  apply Classical.byContradiction; intro ne
+  have read := read_written_request u a a t
+  dsimp only at read
+  rw [ite_eq_left rfl, same, read_written_request, ite_eq_right ne] at read
+  rw [← read,ServerRequest.step_answer] at h
+  split at h
+  · have eq := congrArg ServerRequest.Rq.rev (ServerRequest.enc_inj (Option.some.inj h))
+    dsimp at eq
+    omega
+  cases h
+
 inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop where
   | execUnified (entry : ProdWriteEntry) (renewTask : Option Nat) {p : ProdState} {u' : UnifiedState}
       (hStep : UnifiedStep cfg (project p) u')
       (hAllows : entryAllows entry (project p) u')
       {request : Option RenewRequest}
       (hRenew : RenewBinding entry renewTask (project p) u' request)
-      (due : LeaseWriteReady p u') :
+      (due : LeaseWriteReady p u') (answers : AnswerGate p entry u' := by trivial) :
       ProdStep cfg p (applyUnifiedToProd p renewTask u' entry)
   | invalidateIndex {p : ProdState} : ProdStep cfg p (invalidate p)
   | recovery {p q : ProdState} (worker : p.taskIndex.rebuilding = true)
@@ -565,5 +599,30 @@ inductive ProdStep (cfg : UnifiedConfig) : ProdState → ProdState → Prop wher
       ProdStep cfg p { p with localJournals := { p.localJournals with eventRetentionFloor := newFloor } }
   | tickClock {p : ProdState} {u : UnifiedState} (delta : Nat)
       (cut : ClockObservation cfg p delta u) : ProdStep cfg p (clockCut p u delta)
+
+/-- Resolve an attempted answer against the durable server file at commit
+time. A lost-generation worker can only finish local cleanup. -/
+theorem lift_checked_commit {cfg : UnifiedConfig} {p : ProdState} {v : UnifiedState}
+    {e : ProdWriteEntry} {tid : Option Nat} {r : Option RenewRequest}
+    (h : UnifiedStep cfg (project p) v) (allow : entryAllows e (project p) v)
+    (rb : RenewBinding e tid (project p) v r) (due : LeaseWriteReady p v) :
+    ∃ entry task, entryAllows entry (project p) v ∧
+      ProdStep cfg p (applyUnifiedToProd p task v entry) := by
+  by_cases target : e = .postTaskRequestAnswer ∨ e = .loopWorkerServe
+  · by_cases openReq : ∃ key, AnswerAt (project p) v key ∧
+        p.controlFiles.retiredRequests key.1 (.journal key.2) = none
+    · have post : entryAllows .postTaskRequestAnswer (project p) v := by
+        obtain ⟨key,edge,_⟩ := openReq
+        exact ⟨key,edge⟩
+      exact ⟨_,none,post,.execUnified (request := none) .postTaskRequestAnswer none h post
+        ⟨(by intro x; cases x),(by intro _ x; cases x)⟩ due openReq⟩
+    have localOnly : entryAllows .loopWorkerServe (project p) v := by
+      rcases target with rfl | rfl
+      · exact .inr (.inr allow)
+      exact allow
+    exact ⟨_,none,localOnly,.execUnified (request := none) .loopWorkerServe none h localOnly
+      ⟨(by intro x; cases x),(by intro _ x; cases x)⟩ due (fun k a eq => openReq ⟨k,a,eq⟩)⟩
+  exact ⟨e,tid,allow,.execUnified e tid h allow rb due
+    (.other ⟨fun h => target (.inl h),fun h => target (.inr h)⟩)⟩
 
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

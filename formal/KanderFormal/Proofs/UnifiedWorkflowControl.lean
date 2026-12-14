@@ -106,6 +106,9 @@ structure NoteInput where
   sender : Nat
   message : String
   cardRevision : Nat := 0
+  holderTask : Nat := 0
+  tokenGen : Nat := 0
+  proofs : Nat := 0
   deriving DecidableEq, BEq, Repr
 
 def NoteInput.address (n : NoteInput) : RequestKey := (n.taskID, n.key)

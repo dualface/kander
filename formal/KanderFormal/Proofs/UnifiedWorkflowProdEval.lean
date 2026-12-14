@@ -48,6 +48,7 @@ structure CoreMutation (cfg : UnifiedConfig) (u : UnifiedState) where
   transition : UnifiedStep cfg u next
   allowed : entryAllows entry u next
   notRenew : entry ≠ .postTaskRenew
+  notAnswer : entry ≠ .postTaskRequestAnswer ∧ entry ≠ .loopWorkerServe
 
 private instance (c : ControlPlaneState) : Decidable (BusinessReady c) := by
   unfold BusinessReady
@@ -79,7 +80,7 @@ def checkDelivery (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady 
             (a.publish m) = some (ServerDelivery.enc (a.result m)) then
         let valid : a.Valid mt m := ⟨hm, h.1, h.2.1, h.2.2.1, h.2.2.2⟩
         some ⟨.postTaskDeliveries, _, .attestDelivery a m hi valid ready,
-          ⟨a, m, valid, rfl⟩, by decide⟩
+          ⟨a, m, valid, rfl⟩, by decide, by decide⟩
       else none
 
 /-- Materialize an as-yet unattached plan from the active review. The
@@ -144,7 +145,7 @@ private def detach (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
             (.remove z z' c c' r.window h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2)
           if idle : DispatchClear u.preDispatch then
             some ⟨.postGroupRemoveMember, _, .stepDetach index current hr.1 move hm rfl free idle ready,
-              ⟨_, _, m, c', current, hr.1, move, member, free.1, free.2, rfl, index, hm, rfl⟩, by decide⟩
+              ⟨_, _, m, c', current, hr.1, move, member, free.1, free.2, rfl, index, hm, rfl⟩, by decide, by decide⟩
           else none
         else none
       else none
@@ -203,17 +204,32 @@ private def postNote (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesRea
             let proof : CheckedNote cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP
                 u.multiTakeover u.roster u.control n t :=
               ⟨ok.1,unique,ok.2,checked.1,⟨m,List.mem_of_find?_eq_some found,key,current.1,rfl,current.2.1⟩,rfl,edge⟩
-            some ⟨.postTaskRequests, _, .notePosted n t proof ready, ⟨_,_,_,_,n,t,proof,rfl⟩, by decide⟩
+            some ⟨.postTaskRequests, _, .notePosted n t proof ready, ⟨_,_,_,_,n,t,proof,rfl⟩, by decide, by decide⟩
           else none
       else none
     else none
 
-def replayReceipt (p : ProdState) : CoreWrite → Option NoteReceipt
-  | .note n => noteReplay p.controlFiles.control n
+/-- Board normalization is recomputed from the current card. Only the
+received bytes participate in the HTTP request digest. -/
+def sameSpecRequest (q stored : SpecEdit) : Bool :=
+  decide ({q with generation := stored.generation, body := stored.body} = stored)
+
+def specReplay (s : MultiState) (q : SpecEdit) : Option MemberSlot := do
+  let (stored, result) ← specAt s q.scopedKey
+  guard (q.key ≠ 0 ∧ q.digest = q.received ∧ sameSpecRequest q stored = true)
+  return result
+
+def replayReceipt (p : ProdState) : CoreWrite → Option (NoteReceipt ⊕ MemberSlot)
+  | .note n => (noteReplay p.controlFiles.control n).map Sum.inl
+  | .editSpec q => (specReplay p.controlFiles.multiTakeover q).map Sum.inr
   | _ => none
 
 def coreFailure (p : ProdState) : CoreWrite → ProdWriteError
   | .note n => if (receiptFor p.controlFiles.control n.key).isSome then .idempotencyMismatch else .invalidTransition
+  | .editSpec q =>
+    if q.key != 0 && q.digest == q.received && !freeReceipt p.controlFiles.multiTakeover q.scopedKey then
+      .idempotencyMismatch
+    else .invalidTransition
   | _ => .invalidTransition
 
 /-- Resolve the row by task ID before checking the submitted revision,
@@ -228,9 +244,11 @@ def editReviewSpec (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
     match clear : u.issueSys with
     | some _ => none
     | none =>
-      if ok : m.card.col = 3 ∧ q.authorized mt.bounds m ∧
+      if ok : m.card.col = 3 ∧ (q.authorized mt.bounds m ∧ freeReceipt mt q.scopedKey = true) ∧
           (mt.review = .reviewed → u.reviewGateCleared = true) then
-        let next := {mt with members := setSlot mt.members i (q.apply m)}
+        let next := {mt with
+          members := setSlot mt.members i (q.apply m)
+          specReceipts := (q,q.apply m) :: mt.specReceipts}
         have orders : OrdersStable u.control u.startOrder mt next := by
           intro aligned id active
           obtain ⟨⟨a, mem, key, own⟩, recd⟩ := aligned id active
@@ -249,7 +267,7 @@ def editReviewSpec (cfg : UnifiedConfig) (u : UnifiedState) (ready : WritesReady
           exact ⟨a,old,rfl,done⟩
         some ⟨.putTaskDocument, _,
           .stepMultiTakeover (mt' := next) clear (fun h => ok.2.2 h) (.editSpec q slot ok.1 ok.2.1) history ready orders,
-          .inr (.inr ⟨i,m,q,slot,ok.1,ok.2.1,rfl⟩), by decide⟩
+          .inr (.inr ⟨i,m,q,slot,ok.1,ok.2.1,rfl⟩), by decide, by decide⟩
       else none
 
 def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
@@ -267,7 +285,7 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
         | some ⟨x, kind⟩ =>
           have evidence : StopVerified cfg x := by intro h; rw [kind] at h; cases h
           some ⟨.postTaskTakeover, _, .orderTxn q.taskID x allow.2 ⟨ready,allow.1⟩ evidence,
-            .inr ⟨q.changes,cfg,q.taskID,x,evidence,kind,rfl⟩, by decide⟩
+            .inr ⟨q.changes,cfg,q.taskID,x,evidence,kind,rfl⟩, by decide, by decide⟩
       else none
     | .note n =>
       if idle : PolicyBindingReady c then postNote cfg u ⟨ready, idle⟩ n else none
@@ -277,19 +295,19 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
         match h : step ProjectBinding.M cp.binding c.binding e with
         | none => none
         | some s => some ⟨.postProjects, _,
-            .stepControl (.binding ready reg.2.1 reg.2.2 h), ⟨_, e, s, reg.1, h, rfl⟩, by decide⟩
+            .stepControl (.binding ready reg.2.1 reg.2.2 h), ⟨_, e, s, reg.1, h, rfl⟩, by decide, by decide⟩
       else none
     | .create a b d f g i r =>
       match h : step CardManagement.M cp.cardMgmt c.cardMgmt
           ⟨"createCard", [a,b,d,f,g,i,r].map boolV⟩ with
       | none => none
-      | some _ => some ⟨.postTasks, _, .stepControl (.cardMgmt ready h), rfl, by decide⟩
+      | some _ => some ⟨.postTasks, _, .stepControl (.cardMgmt ready h), rfl, by decide, by decide⟩
     | .confirm a b d f g i =>
       match h : step CardManagement.M cp.cardMgmt c.cardMgmt
           ⟨"confirmRequest", [a,b,d,f,g,i].map boolV⟩ with
       | none => none
       | some s => some ⟨.postTaskConfirm, _, .stepControl (.cardMgmt ready h),
-          ⟨_, _, s, h, rfl⟩, by decide⟩
+          ⟨_, _, s, h, rfl⟩, by decide, by decide⟩
     | .execute r =>
       if idle : PolicyBindingReady c then
         match hi : u.issueSys with
@@ -300,33 +318,33 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
           | none => none
           | some x => some ⟨ledgerOwner r.action.event, _,
               .executeTaskWrite r x h hi ⟨ready, idle⟩,
-              ledgerAllows cfg r x h, ledgerNotRenew r.action.event⟩
+              ledgerAllows cfg r x h, ledgerNotRenew r.action.event, by unfold ledgerOwner; split <;> decide⟩
       else none
     | .prepare q =>
       if idle : PolicyBindingReady c then
         match h : prepareFor u q with
         | none => none
         | some run => some ⟨.postReviewsRuntimePrepare, _,
-            .prepareRun q run h ⟨ready, idle⟩, ⟨q, run, h, rfl⟩, by decide⟩
+            .prepareRun q run h ⟨ready, idle⟩, ⟨q, run, h, rfl⟩, by decide, by decide⟩
       else none
     | .deliver a =>
       if idle : PolicyBindingReady c then checkDelivery cfg u ⟨ready, idle⟩ a else none
     | .policy e =>
       match h : step ProjectPolicy.M cp.policy c.policy e with
       | none => none
-      | some _ => some ⟨.putProjectPolicy, _, .stepControl (.policy ready h), rfl, by decide⟩
+      | some _ => some ⟨.putProjectPolicy, _, .stepControl (.policy ready h), rfl, by decide, by decide⟩
     | .serverGC e =>
       match h : step Machines.ServerGCReceipt.serverGCReceiptMachine cp.serverGC c.serverGC e with
       | none => none
-      | some _ => some ⟨.postServerGC, _, .stepControl (.serverGC ready h), rfl, by decide⟩
+      | some _ => some ⟨.postServerGC, _, .stepControl (.serverGC ready h), rfl, by decide, by decide⟩
     | .importIssues e =>
       match h : step IssueImport.M cp.issueImport c.issueImport e with
       | none => none
-      | some _ => some ⟨.postIssuesImport, _, .stepControl (.issueImport ready h), rfl, by decide⟩
+      | some _ => some ⟨.postIssuesImport, _, .stepControl (.issueImport ready h), rfl, by decide, by decide⟩
     | .heartbeat input =>
       match h : HostRegistry.registryStep cp.hostMaxR c.hostReg input with
       | (_, false) => none
-      | (_, true) => some ⟨.postHostHeartbeat, _, .stepControl (.hostHeartbeat input ready h), rfl, by decide⟩
+      | (_, true) => some ⟨.postHostHeartbeat, _, .stepControl (.hostHeartbeat input ready h), rfl, by decide, by decide⟩
     | .removeMember id z generation tokenGen index request =>
       let lease := u.multiTakeover.coord
       if generation == lease.gen && tokenGen == lease.gen &&
@@ -425,12 +443,25 @@ noncomputable def evalProdWrite (cfg : UnifiedConfig) (p : ProdState) :
   | .routeDispatch entry renewTask uNext =>
     letI := Classical.propDecidable
     if UnifiedStep cfg (project p) uNext ∧ entryAllows entry (project p) uNext ∧
-        RenewBinding entry renewTask (project p) uNext ∧ LeaseWriteReady p uNext then
+        RenewBinding entry renewTask (project p) uNext ∧ LeaseWriteReady p uNext ∧ AnswerGate p entry uNext then
       .accepted (applyUnifiedToProd p renewTask uNext entry)
     else if UnifiedStep cfg (project p) uNext ∧ ¬ entryAllows entry (project p) uNext then
       .rejected .routeDisallowed p
     else
       .rejected .invalidTransition p
+
+/-- A completed document transaction freezes the resulting task with
+its HTTP status. A later retry never rebuilds it from the current card. -/
+structure SpecResponse where
+  status : Nat
+  task : MemberSlot
+
+noncomputable def evalSpec (cfg : UnifiedConfig) (p : ProdState) (q : SpecEdit) :
+    ProdWriteOutcome × Option SpecResponse :=
+  let result := evalProdWrite cfg p (.core (.editSpec q))
+  match result with
+  | .accepted s => (result, (specReplay s.controlFiles.multiTakeover q).map (SpecResponse.mk 200))
+  | .rejected .. => (result, none)
 
 structure NoteResponse where
   status : Nat

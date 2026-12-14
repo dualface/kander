@@ -197,12 +197,12 @@ private theorem workflow_progress_clear
   obtain ⟨soEnd, pSo, hSo⟩ := drain_unbound (cfg := cfg) hInv.startOrderInv
     (by simpa [taskOrder] using idle u.control.orderTask)
   obtain ⟨wrEnd, pWr, hWr⟩ : ∃ t, WorkerRequestProgress.Path
-      (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
+      (WorkerRequestProgress.DrainStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP)
       u.workerReq t ∧ RequestDrained u.workerReq t := by
     by_cases empty : u.workerReq.req.st = 0
     · exact ⟨_, .nil _, by simp [RequestDrained, empty]⟩
     · simpa only [RequestDrained, ite_eq_right empty] using
-        WorkerRequestProgress.every_reachable_request_converges (wrTCB empty) hWrPref empty
+        WorkerRequestProgress.request_converges_without_handoff (wrTCB empty) hWrPref empty
   have main : ∃ v sys, WorkflowProgress.Path (UnifiedStep cfg) u v ∧
       unifiedOutcomes v = some (.deliver :: gs) ∧ v.issueSys = some sys ∧
       v.startOrder = u.startOrder ∧ v.workerReq = u.workerReq ∧ v.control = u.control ∧

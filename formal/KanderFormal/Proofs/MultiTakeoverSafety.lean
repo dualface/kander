@@ -473,9 +473,10 @@ theorem step_preserves_inv {s t : MultiState} (h : MultiTakeoverStep s t) (hInv 
 
   | @editSpec idx m q hGet hCol _ =>
     have inv := hInv.membersValid _ (List.mem_of_getElem? hGet)
-    exact setSlot_preserve_inv hInv hGet rfl
+    have kept := setSlot_preserve_inv (m' := q.apply m) hInv hGet rfl
       { inv with revPos := Nat.succ_pos _, deliverProps := fun _ =>
           ⟨by change m.card.col ≠ 5; omega, fun h => by change m.card.col = 4 at h; omega⟩ }
+    exact { kept with membersValid := fun a ha => slotInv_change_state (kept.membersValid a ha) rfl (fun _ _ h => h) }
   | @republishMember idx m dl' _ _ hGet _ hCol _ _ _ _ _ =>
     have hM := hInv.membersValid _ (List.mem_of_getElem? hGet)
     exact setSlot_preserve_inv hInv hGet rfl

@@ -12,16 +12,16 @@ private def pairCfg := Prefix.config cfg
 private def solo := fromUnified cut 100 (fun _ => 130)
 private def pair := CoreExamples.pair
 
-private def expire (p : ProdState) := clockCut p (lapseMember p 1 second) 30
-private def req (changes : Bool) : TakeoverInput :=
+def expire (p : ProdState) := clockCut p (lapseMember p 1 second) 30
+def req (changes : Bool) : TakeoverInput :=
   ⟨2,second.cardRev,1,true,"Reassign lost host",changes⟩
 
-private def replaceHost (c : UnifiedConfig) (p : ProdState) (changes : Bool) :=
+def replaceHost (c : UnifiedConfig) (p : ProdState) (changes : Bool) :=
   match executeCore c (project p) (.takeover 1 (req changes)) with
   | none => p
   | some m => applyUnifiedToProd p none m.next m.entry
 
-private theorem deadline {c : UnifiedConfig} {p : ProdState}
+theorem deadline {c : UnifiedConfig} {p : ProdState}
     (slot : p.controlFiles.multiTakeover.members[1]? = some second)
     (review : p.controlFiles.multiTakeover.review = .intake)
     (due : p.controlFiles.claimExpiresAt second.taskID ≤ p.env.now + 30)
@@ -142,14 +142,14 @@ theorem takeover_confirm :
   have ok : evalProdWrite cfg successor (.core confirm) = .accepted confirmed := rfl
   exact ⟨ok,(core_write_refines ok).1,rfl,rfl⟩
 
-private theorem reached :
+theorem reached :
     WorkflowProgress.Path (UnifiedStep cfg) witnessInitialUnified (project confirmed) := by
   have clock := deadline (c := cfg) (p := solo) rfl rfl (Nat.le_refl 130) rfl rfl live
   have ok : evalProdWrite cfg (expire solo) (.core (.takeover 1 (req true))) = .accepted successor := rfl
   exact bound.append (.cons clock.2 (.cons (core_write_refines ok).2
     (.cons (core_write_refines takeover_confirm.1).2 (.nil _))))
 
-private theorem after_pre :
+theorem after_pre :
     UnifiedProgressPreconditions cfg (project confirmed) [.deliver,.cancel,.deliver] none .publishedOnly := by
   refine {pre with stops := ?_, multiTCB := ?_}
   · intro id active

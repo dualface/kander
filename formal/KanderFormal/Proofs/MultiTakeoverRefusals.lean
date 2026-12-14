@@ -630,7 +630,7 @@ theorem refuse_ceiling_exhausted_takeover :
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet; simp [m, readySlot, reviewSlot] at h2
   | editSpec _ hGet _ auth =>
     obtain ⟨rfl, rfl⟩ := single_getElem? hGet
-    have hWr := auth.2.2.2.2.2.2.2.1
+    have hWr := auth.1.2.2.2.2.2.2.2.1
     rw [ServerClaim.step_write] at hWr
     simp [s, b, initialState, MultiBounds.claimParams, m, ServerClaim.Holder] at hWr
   | republishMember _ _ hGet _ _ _ hWr _ _ _ =>

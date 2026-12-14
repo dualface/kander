@@ -46,10 +46,10 @@ def updateOrders (rows : List StoredOrder) (id : Nat) (o : StartOrder.Ord) :=
 def syncOrders (rows : List StoredOrder) (mt : MultiState) (c : ControlPlaneState) (focus : JointState) :=
   mt.members.foldl (fun db m => updateOrders db m.taskID (taskOrder c focus m.taskID).ord) rows
 
-def proposals (pre : Option PreExistingDispatchProgress.PreExistingJointState)
-    (id : Nat) : List ServerRequest.Rq :=
+def proposalSlots (pre : Option PreExistingDispatchProgress.PreExistingJointState)
+    (id : Nat) : List PreExistingDispatchProgress.ProposalSlot :=
   match pre with
-  | some (.preRework _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ props) => (props id).map (·.req)
+  | some (.preRework _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ props) => props id
   | _ => []
 
 /-- Each task owns its worker protocol, including replay slots. The local
@@ -118,12 +118,5 @@ def NoteInput.visible (n : NoteInput) : NoteView :=
 structure RequestView where
   note : Option NoteView
   state : ServerRequest.Rq
-
-def taskRequests (c : ControlPlaneState) (focus : WorkerRequestProgress.JointState)
-    (pre : Option PreExistingDispatchProgress.PreExistingJointState) (id : Nat) : List RequestView :=
-  let prior := (proposals pre id).map fun r => RequestView.mk none r
-  let history := if c.requestTask.1 == id && focus.req.st != 0 then ⟨none,focus.req⟩ :: prior else prior
-  history ++ c.notes.filterMap fun r =>
-    if r.input.taskID == id then some ⟨some r.input.visible, (c.otherRequests r.input.address).req⟩ else none
 
 end KanderFormal.Proofs.UnifiedWorkflow

@@ -43,7 +43,8 @@ private theorem write {p : ProdState} {l l' : ProjectLedger} {k : ResidualProgre
     (label : ResidualProgress.LabeledStep k (board l) (board l'))
     (route : ∀ u : UnifiedState, u.residual = board l →
       entryAllows e u { u with residual := board l' })
-    (inc : l.seq < l'.seq) (a : AtLedger p l) :
+    (inc : l.seq < l'.seq) (a : AtLedger p l)
+    (other : e ≠ .postTaskRequestAnswer ∧ e ≠ .loopWorkerServe := by decide) :
     ∃ q, Write e p q ∧ AtLedger q l' := by
   obtain ⟨wf, noneYet, eq, confirmed, ready⟩ := a
   let next := { project p with residual := board l' }
@@ -51,7 +52,7 @@ private theorem write {p : ProdState} {l l' : ProjectLedger} {k : ResidualProgre
     .stepResidual noneYet (fun _ => trivial) (fun _ => confirmed) ⟨k, by rw [eq]; exact label⟩ ready
   have ha := route (project p) eq
   have hs : ProdStep witnessUnifiedConfig p (applyUnifiedToProd p none next e) :=
-    .execUnified (request := none) e none h ha ⟨fun h => absurd h ne, fun _ h => by cases h⟩ (.unchanged rfl rfl)
+    .execUnified (request := none) e none h ha ⟨fun h => absurd h ne, fun _ h => by cases h⟩ (.unchanged rfl rfl) (.other other)
   have wf' := (prod_step_refines_unified wf hs).1
   refine ⟨_, ⟨ha, hs, ?_, wf'⟩, wf', noneYet, rfl, confirmed, ready⟩
   rw [eq]

@@ -139,6 +139,16 @@ private theorem mk_replayDelivRel (wdP : Params) (k : SlotKind) (wd : WorkerDeli
         · refine ⟨wd, ?_⟩
           unfold replayDelivRel; simp [h1, h2, h3, h4]
 
+/-- A drain never fabricates a server-side holder change. -/
+def DrainStep (cl rq wd wr : Params) (s t : JointState) :=
+  JointStep cl rq wd wr s t ∧ (t.req.st = 5 → s.req.st = 5)
+
+theorem drain_steps {cl rq wd wr s t} (p : Path (DrainStep cl rq wd wr) s t) :
+    Path (JointStep cl rq wd wr) s t := by
+  induction p with
+  | nil => exact .nil _
+  | cons h _ ih => exact .cons h.1 ih
+
 /-- Helper: drain a single replay slot `k` to `attempt = 0` once the server
 request is terminal (`s.req.st ∈ {3, 4, 5}`) using ONLY real production cleanup
 paths (receipt hit -> `sendOk`/`replayReceiptSlotRel`, or receipt miss -> direct
@@ -146,7 +156,7 @@ paths (receipt hit -> `sendOk`/`replayReceiptSlotRel`, or receipt miss -> direct
 private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
     (k : SlotKind) (hi : JointInv clP rqP wdP wrP s)
     (hTerm : s.req.st = 3 ∨ s.req.st = 4 ∨ s.req.st = 5) :
-    ∃ t, Path (JointStep clP rqP wdP wrP) s t ∧
+    ∃ t, Path (DrainStep clP rqP wdP wrP) s t ∧
       t.req = s.req ∧
       (t.slot k).war.attempt = 0 ∧
       (∀ j, j ≠ k → (t.slot j).war = (s.slot j).war) := by
@@ -173,7 +183,7 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
             some (WorkerGuards.enc { wgZero with send := 0 }) := by
           cases k <;> rw [WorkerGuards.answerSendClassify_spec wrP wgZero true 0 (by decide) true _ (by decide) true] <;> rfl
         refine ⟨s.setSlot k ⟨w', 0, .none, false⟩,
-          .cons (JointStep.workerSendRebuiltReceiptHit k hEx ⟨hRb, hA⟩ hHit hCls rfl hOk) (.nil _),
+          .cons ⟨JointStep.workerSendRebuiltReceiptHit k hEx ⟨hRb, hA⟩ hHit hCls rfl hOk, by cases k <;> exact id⟩ (.nil _),
           ?_, ?_, ?_⟩
         · cases k <;> rfl
         · cases k <;> rfl
@@ -193,7 +203,7 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
             unfold replayReceiptSlotRel; simp only [hs0, ↓reduceIte]
             rw [WorkerAnswerReplay.step_sendOk wrP _ hSrv]; simp [hA, hRb, hs0, w']
           refine ⟨{ s with deliv := wd' }.setSlot k ⟨w', 0, .none, false⟩,
-            .cons (JointStep.workerReplayReceiptHit k hEx ⟨hRb, hA⟩ hHit hCls rfl hWdRel hRel) (.nil _),
+            .cons ⟨JointStep.workerReplayReceiptHit k hEx ⟨hRb, hA⟩ hHit hCls rfl hWdRel hRel, by cases k <;> exact id⟩ (.nil _),
             ?_, ?_, ?_⟩
           · cases k <;> rfl
           · cases k <;> rfl
@@ -205,7 +215,7 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
             unfold replayReceiptSlotRel; simp only [hs0, ↓reduceIte]
             rw [WorkerAnswerReplay.step_settleDrop]; simp [hA, w']
           refine ⟨{ s with deliv := wd' }.setSlot k ⟨w', 0, .none, false⟩,
-            .cons (JointStep.workerReplayReceiptHit k hEx ⟨hRb, hA⟩ hHit hCls rfl hWdRel hRel) (.nil _),
+            .cons ⟨JointStep.workerReplayReceiptHit k hEx ⟨hRb, hA⟩ hHit hCls rfl hWdRel hRel, by cases k <;> exact id⟩ (.nil _),
             ?_, ?_, ?_⟩
           · cases k <;> rfl
           · cases k <;> rfl
@@ -244,7 +254,7 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
             some (WorkerGuards.enc { wgZero with refusal := 1, send := 3 }) := by
           cases k <;> rw [WorkerGuards.answerSendClassify_spec wrP _ false 1 (by decide) true _ (by decide) true] <;> rfl
         refine ⟨s.setSlot k ⟨wDrop, 0, .none, false⟩,
-          .cons (JointStep.workerSendRebuiltServerRefused k 2 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2 hRef rfl hCls rfl hDrop) (.nil _),
+          .cons ⟨JointStep.workerSendRebuiltServerRefused k 2 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2 hRef rfl hCls rfl hDrop, by cases k <;> exact id⟩ (.nil _),
           ?_, ?_, ?_⟩
         · cases k <;> rfl
         · cases k <;> rfl
@@ -262,8 +272,8 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
             cases k <;> cases (s.slot _).war.fbUsed <;>
               rw [WorkerGuards.answerSendClassify_spec wrP _ false 3 (by decide) _ _ (by decide) false] <;> rfl
           refine ⟨s.setSlot k ⟨wDrop, 0, .none, false⟩,
-            .cons (JointStep.workerDropOnTerminalServerRefusal k 2 3 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
-              (.inl ⟨rfl, .inl h5⟩) hRef rfl hCls rfl hDrop) (.nil _),
+            .cons ⟨JointStep.workerDropOnTerminalServerRefusal k 2 3 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
+              (.inl ⟨rfl, .inl h5⟩) hRef rfl hCls rfl hDrop,by cases k <;> exact id⟩ (.nil _),
             ?_, ?_, ?_⟩
           · cases k <;> rfl
           · cases k <;> rfl
@@ -281,8 +291,8 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
                 some (WorkerGuards.enc { wgZero with refusal := 1, send := 3 }) := by
               cases s.typedSlot.war.fbUsed <;> rw [WorkerGuards.answerSendClassify_spec wrP _ false 1 (by decide) _ 0 (by decide) false] <;> rfl
             exact ⟨s.setSlot .typed ⟨wDrop, 0, .none, false⟩,
-              .cons (JointStep.workerDropOnTerminalServerRefusal .typed 2 1 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
-                (.inr ⟨rfl, h34⟩) hRef rfl hCls rfl hDrop) (.nil _),
+              .cons ⟨JointStep.workerDropOnTerminalServerRefusal .typed 2 1 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
+                (.inr ⟨rfl, h34⟩) hRef rfl hCls rfl hDrop,id⟩ (.nil _),
               rfl, rfl, fun j hne => by cases j <;> simp_all [JointState.setSlot, JointState.slot]⟩
           | rejection =>
             have hCls : step WG wrP (WorkerGuards.enc { wgZero with refusal := 1 })
@@ -290,8 +300,8 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
                 some (WorkerGuards.enc { wgZero with refusal := 1, send := 3 }) := by
               cases s.rejSlot.war.fbUsed <;> rw [WorkerGuards.answerSendClassify_spec wrP _ false 1 (by decide) _ 2 (by decide) false] <;> rfl
             exact ⟨s.setSlot .rejection ⟨wDrop, 0, .none, false⟩,
-              .cons (JointStep.workerDropOnTerminalServerRefusal .rejection 2 1 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
-                (.inr ⟨rfl, h34⟩) hRef rfl hCls rfl hDrop) (.nil _),
+              .cons ⟨JointStep.workerDropOnTerminalServerRefusal .rejection 2 1 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
+                (.inr ⟨rfl, h34⟩) hRef rfl hCls rfl hDrop,id⟩ (.nil _),
               rfl, rfl, fun j hne => by cases j <;> simp_all [JointState.setSlot, JointState.slot]⟩
           | result =>
             cases hFb : s.resultSlot.war.fbUsed with
@@ -302,8 +312,8 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
                 simp only [hFb, Bool.not_true]
                 rw [WorkerGuards.answerSendClassify_spec wrP _ false 1 (by decide) false 1 (by decide) false]; rfl
               exact ⟨s.setSlot .result ⟨wDrop, 0, .none, false⟩,
-                .cons (JointStep.workerDropOnTerminalServerRefusal .result 2 1 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
-                  (.inr ⟨rfl, h34⟩) hRef rfl hCls rfl hDrop) (.nil _),
+                .cons ⟨JointStep.workerDropOnTerminalServerRefusal .result 2 1 hEx ⟨hRb, hA⟩ hHit hSrNone.1 hSrNone.2
+                  (.inr ⟨rfl, h34⟩) hRef rfl hCls rfl hDrop,id⟩ (.nil _),
                 rfl, rfl, fun j hne => by cases j <;> simp_all [JointState.setSlot, JointState.slot]⟩
             | false =>
               have hSrv3 : s.resultSlot.war.srv = 3 := hi.terminalResultFinal (by rcases h34 with h | h <;> omega)
@@ -329,13 +339,13 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
                 let s2 := { s1 with resultSlot := ⟨w2, 0, .none, false⟩ }
                 have step2 : JointStep clP rqP wdP wrP s1 s2 :=
                   JointStep.workerFallbackResolve (wr' := w2) hEx hResFb hWdFb
-                exact ⟨s2, .cons step1 (.cons step2 (.nil _)), rfl, rfl,
+                exact ⟨s2, .cons ⟨step1,id⟩ (.cons ⟨step2,id⟩ (.nil _)), rfl, rfl,
                   fun j hne => by cases j <;> simp_all [JointState.slot, s2, s1]⟩
               · let s1 := s.setSlot .result { s.resultSlot with retentionDue := true }
                 have step1 : JointStep clP rqP wdP wrP s s1 := JointStep.workerClockAdvanceRetention .result hA
                 have step2 : JointStep clP rqP wdP wrP s1 (s1.setSlot .result ⟨wDrop, 0, .none, false⟩) :=
                   JointStep.workerAbandonExpired .result hEx ⟨hA, rfl⟩ hDrop
-                exact ⟨s1.setSlot .result ⟨wDrop, 0, .none, false⟩, .cons step1 (.cons step2 (.nil _)),
+                exact ⟨s1.setSlot .result ⟨wDrop, 0, .none, false⟩, .cons ⟨step1,id⟩ (.cons ⟨step2,id⟩ (.nil _)),
                   rfl, rfl, fun j hne => by cases j <;> simp_all [JointState.setSlot, JointState.slot, s1]⟩
   | 2, _ =>
     have hRes : k = .result := by
@@ -355,22 +365,22 @@ private theorem drain_slot {clP rqP wdP wrP : Params} {s : JointState}
     let s1 := { s with resultSlot := ⟨w1, 0, .none, false⟩ }
     have step1 : JointStep clP rqP wdP wrP s s1 :=
       JointStep.workerFallbackResolve (wr' := w1) hEx hFb hWdFb
-    exact ⟨s1, .cons step1 (.nil _), rfl, rfl, fun j hne => by cases j <;> simp_all [JointState.slot, s1]⟩
+    exact ⟨s1, .cons ⟨step1,id⟩ (.nil _), rfl, rfl, fun j hne => by cases j <;> simp_all [JointState.slot, s1]⟩
 
 /-- Helper: drain all three per-kind replay slots to empty (`attempt = 0`). -/
 private theorem drain_all_slots {clP rqP wdP wrP : Params} {s : JointState}
     (hp : Path (JointStep clP rqP wdP wrP) initJoint s)
     (hTerm : s.req.st = 3 ∨ s.req.st = 4 ∨ s.req.st = 5) :
-    ∃ t, Path (JointStep clP rqP wdP wrP) s t ∧
+    ∃ t, Path (DrainStep clP rqP wdP wrP) s t ∧
       (t.req.st = 3 ∨ t.req.st = 4 ∨ t.req.st = 5) ∧
       t.typedSlot.war.attempt = 0 ∧ t.resultSlot.war.attempt = 0 ∧ t.rejSlot.war.attempt = 0 := by
   have hi0 := reachable_joint_inv hp
   obtain ⟨s1, p1, hEq1, hT0, hRest1⟩ := drain_slot .typed hi0 hTerm
-  have hp1 := hp.trans p1
+  have hp1 := hp.trans (drain_steps p1)
   have hi1 := reachable_joint_inv hp1
   have hTerm1 : s1.req.st = 3 ∨ s1.req.st = 4 ∨ s1.req.st = 5 := by rw [hEq1]; exact hTerm
   obtain ⟨s2, p2, hEq2, hR0, hRest2⟩ := drain_slot .result hi1 hTerm1
-  have hp2 := hp1.trans p2
+  have hp2 := hp1.trans (drain_steps p2)
   have hi2 := reachable_joint_inv hp2
   have hTerm2 : s2.req.st = 3 ∨ s2.req.st = 4 ∨ s2.req.st = 5 := by rw [hEq2]; exact hTerm1
   obtain ⟨s3, p3, hEq3, hJ0, hRest3⟩ := drain_slot .rejection hi2 hTerm2
@@ -391,11 +401,11 @@ reachable created collaboration request (`req.st ≠ 0`) admits a finite
 authorized continuation to a server terminal state (`done`/`rejected`/`superseded`)
 with ALL THREE per-kind replay slots empty (`attempt = 0`) using ONLY real
 production cleanup transitions (no unguarded drop). -/
-theorem every_reachable_request_converges {clP rqP wdP wrP : Params} {s : JointState}
+theorem request_converges_without_handoff {clP rqP wdP wrP : Params} {s : JointState}
     (tcb : ExternalTCB rqP s.req.rev)
     (hp : Path (JointStep clP rqP wdP wrP) initJoint s)
     (hCreated : s.req.st ≠ 0) :
-    ∃ t, Path (JointStep clP rqP wdP wrP) s t ∧
+    ∃ t, Path (DrainStep clP rqP wdP wrP) s t ∧
       (t.req.st = 3 ∨ t.req.st = 4 ∨ t.req.st = 5) ∧
       t.typedSlot.war.attempt = 0 ∧ t.resultSlot.war.attempt = 0 ∧ t.rejSlot.war.attempt = 0 := by
   have hi := reachable_joint_inv hp
@@ -448,7 +458,17 @@ theorem every_reachable_request_converges {clP rqP wdP wrP : Params} {s : JointS
       JointStep.holderAnswerTerminal 3 (.inl rfl) hW hRq hWd
         (mkHD _ hT3) (mkHD _ hR3) (mkHD _ hJ3)
     obtain ⟨t, pt, hTerm, hT0, hR0, hJ0⟩ := drain_all_slots (hp.trans (.cons step1 (.nil _))) (.inl rfl)
-    exact ⟨t, .cons step1 pt, hTerm, hT0, hR0, hJ0⟩
+    exact ⟨t, .cons ⟨step1,by intro h; cases h⟩ pt, hTerm, hT0, hR0, hJ0⟩
+
+theorem every_reachable_request_converges {clP rqP wdP wrP : Params} {s : JointState}
+    (tcb : ExternalTCB rqP s.req.rev)
+    (hp : Path (JointStep clP rqP wdP wrP) initJoint s)
+    (hCreated : s.req.st ≠ 0) :
+    ∃ t, Path (JointStep clP rqP wdP wrP) s t ∧
+      (t.req.st = 3 ∨ t.req.st = 4 ∨ t.req.st = 5) ∧
+      t.typedSlot.war.attempt = 0 ∧ t.resultSlot.war.attempt = 0 ∧ t.rejSlot.war.attempt = 0 := by
+  obtain ⟨t,p,ok⟩ := request_converges_without_handoff tcb hp hCreated
+  exact ⟨t,drain_steps p,ok⟩
 
 /-- With room for three delivery answers and a terminal holder answer, the
 continuation actually delivers before settling and draining all three slots. -/

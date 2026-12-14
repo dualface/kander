@@ -104,12 +104,13 @@ structure ReadMetadata where
   targetDeadline : Nat
   standaloneDocs : List IssueProviderJoint.MemberEvidence
   orderDirectory : List StoredOrder
+  retiredRequests : RetiredRequests
   attachments : Nat → String → Option String
 
 def readMetadata (p : ProdState) : ReadMetadata :=
   ⟨p.controlFiles.projectName, p.controlFiles.projectOpen, p.localJournals.eventEpoch,
     p.localJournals.eventAt, p.controlFiles.coordExpiresAt, p.controlFiles.targetExpiresAt, p.boardFiles.standaloneDocs,
-    p.controlFiles.orderDirectory, p.boardFiles.attachments⟩
+    p.controlFiles.orderDirectory, p.controlFiles.retiredRequests, p.boardFiles.attachments⟩
 
 inductive ProjectResponse where
   | found (name : String) (binding policy : State)
@@ -401,9 +402,9 @@ def readView (p : ProdState) : ReadViews where
   frozenRuns := frozenAt p.controlFiles.control
   launchStatus := p.localJournals.startOrder.execRecord
   orders := fun id => let s := taskOrder p.controlFiles.control p.localJournals.startOrder id; (s.ord, s.execRecord)
-  requests := taskRequests p.controlFiles.control p.localJournals.workerReq p.boardFiles.preDispatch
+  requests := serverRequests p.controlFiles.retiredRequests p.controlFiles.control p.localJournals.workerReq p.boardFiles.preDispatch
   order := p.localJournals.startOrder.ord
-  preDispatch := proposals p.boardFiles.preDispatch
+  preDispatch := serverProposals p.controlFiles.retiredRequests p.boardFiles.preDispatch
   target := observedTarget p.env.now p.controlFiles.targetExpiresAt p.controlFiles.multiTakeover.target
   observationExpiry := p.env.now + 30
   reserved := p.controlFiles.multiTakeover.reservedMembers
@@ -460,9 +461,9 @@ def abstractReadViews (u : UnifiedState) (expMap : Nat → Nat) (rebuilding : Bo
   frozenRuns := frozenAt u.control
   launchStatus := u.startOrder.execRecord
   orders := fun id => let s := taskOrder u.control u.startOrder id; (s.ord, s.execRecord)
-  requests := taskRequests u.control u.workerReq u.preDispatch
+  requests := serverRequests info.retiredRequests u.control u.workerReq u.preDispatch
   order := u.startOrder.ord
-  preDispatch := proposals u.preDispatch
+  preDispatch := serverProposals info.retiredRequests u.preDispatch
   target := observedTarget now info.targetDeadline u.multiTakeover.target
   observationExpiry := now + 30
   reserved := u.multiTakeover.reservedMembers

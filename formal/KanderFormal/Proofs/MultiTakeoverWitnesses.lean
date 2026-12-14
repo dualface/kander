@@ -35,11 +35,11 @@ theorem reviewGit_valid (tid : Nat) : (reviewGit tid).valid = true := by
   simp [TaskGit.valid, reviewGit, h]
 
 def reviewSlot (tid : Nat) (g : Goal) : MemberSlot :=
-  ⟨tid, g, true, ⟨3, true, 0, false⟩, ⟨true, 2, 1, true⟩, ⟨1, 1, 2, 1, true⟩, 2, true, initDispatch, none, none, none, none, reviewGit tid, none, none⟩
+  ⟨tid, g, true, ⟨3, true, 0, false⟩, ⟨true, 2, 1, true⟩, ⟨1, 1, 2, 1, true⟩, 2, true, initDispatch, none, none, none, none, reviewGit tid, none, none, false⟩
 
 def readySlot (tid : Nat) : Goal → MemberSlot
   | .deliver => reviewSlot tid .deliver
-  | .cancel => ⟨tid, .cancel, true, ⟨5, true, 0, true⟩, initClaim, initDelivery, 1, false, initDispatch, none, none, some cancelledRecord, none, {}, none, none⟩
+  | .cancel => ⟨tid, .cancel, true, ⟨5, true, 0, true⟩, initClaim, initDelivery, 1, false, initDispatch, none, none, some cancelledRecord, none, {}, none, none, false⟩
 
 theorem standingReviewSlot_reviewSlot (tid : Nat) (g : Goal) :
     standingReviewSlot (reviewSlot tid g) = true := by

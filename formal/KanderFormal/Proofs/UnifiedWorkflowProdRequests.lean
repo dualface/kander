@@ -29,7 +29,7 @@ theorem core_write_refines {cfg : UnifiedConfig} {p q : ProdState} {req : CoreWr
     cases ok
     have rb : RenewBinding m.entry none (project p) m.next :=
       ⟨fun e => (m.notRenew e).elim, fun _ h => by cases h⟩
-    exact ⟨.execUnified m.entry none m.transition m.allowed rb due, m.transition⟩
+    exact ⟨.execUnified m.entry none m.transition m.allowed rb due (.other m.notAnswer), m.transition⟩
 
 theorem core_write_refusal {cfg : UnifiedConfig} {p q : ProdState} {req : CoreWrite} {err}
     (h : ProdRefused cfg p (.core req) err q) :
@@ -814,7 +814,7 @@ theorem stale_branch_blocks_delivery :
   have ev := h.verified renamed (by exact List.mem_singleton_self _) rfl
   exact CoordinatorMember.enc_inj (Option.some.inj (ev.symm.trans refused))
 
-def firstInput : NoteInput := ⟨1,1,101,12,4,"first task",0⟩
+def firstInput : NoteInput := ⟨1,1,101,12,4,"first task",0,0,0,0⟩
 
 set_option maxRecDepth 10000 in
 set_option maxHeartbeats 3000000 in

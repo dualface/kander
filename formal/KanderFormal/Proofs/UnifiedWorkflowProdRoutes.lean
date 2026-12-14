@@ -245,9 +245,10 @@ def OnlyTargetCommit (u v : UnifiedState) : Prop :=
 def OnlyTargetRewrite (u u' : UnifiedState) : Prop := u' = { u with targetRewrite := u'.targetRewrite }
 def OnlySpecEdit (u v : UnifiedState) : Prop :=
   ∃ (i : Nat) (m : MultiTakeoverModel.MemberSlot) (q : MultiTakeoverModel.SpecEdit),
-    u.multiTakeover.members[i]? = some m ∧ m.card.col = 3 ∧ q.authorized u.multiTakeover.bounds m ∧
+    u.multiTakeover.members[i]? = some m ∧ m.card.col = 3 ∧ (q.authorized u.multiTakeover.bounds m ∧ MultiTakeoverModel.freeReceipt u.multiTakeover q.scopedKey = true) ∧
     v = {u with multiTakeover := {u.multiTakeover with
-      members := MultiTakeoverModel.setSlot u.multiTakeover.members i (q.apply m)}}
+      members := MultiTakeoverModel.setSlot u.multiTakeover.members i (q.apply m)
+      specReceipts := (q,q.apply m) :: u.multiTakeover.specReceipts}}
 
 def OnlyEvidenceDoc (u u' : UnifiedState) : Prop :=
   u' = { u with anchorEvidence := u'.anchorEvidence, siblingEvidences := u'.siblingEvidences }
@@ -516,7 +517,7 @@ def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
       CheckedNote cl rq wd wr u.multiTakeover u.roster u.control n t ∧
       u' = {u with control := postRequest u.control n t}
   | .postTaskRequestAnswer => OnlyWorkerReq RequestAnswer u u'
-  | .loopWorkerServe => (OnlyWorkerReq RequestWorker u u') ∨ OnlyShell entry u u'
+  | .loopWorkerServe => (OnlyWorkerReq RequestWorker u u') ∨ OnlyShell entry u u' ∨ OnlyWorkerReq RequestAnswer u u'
   | .postStartOrders => OnlyStartOrder OrderCreate u u' ∨
       ∃ pm id, CanReorder pm u.multiTakeover id (taskOrder u.control u.startOrder id) ∧ u' = restartOrder u id
   | .postStartOrderAccept => OnlyStartOrder OrderAccept u u'

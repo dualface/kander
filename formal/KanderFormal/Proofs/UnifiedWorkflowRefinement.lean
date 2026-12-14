@@ -179,11 +179,11 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
     obtain ⟨e, ne, ha⟩ := named_order_route_lift (p := cfg.startOrderParams) (auth := cfg.startOrderAuth)
       (project a) id (t := next) (by simpa [taskOrder, other] using hs)
     simp only [putFocus, ite_eq_right other] at ha
-    exact ⟨e, none, ha, .execUnified e none (.stepLinkedOrder id other hs bound atomic ready)
-      ha (renewBinding_of_ne ne _ _) due⟩
+    exact lift_checked_commit (.stepLinkedOrder id other hs bound atomic ready)
+      ha (renewBinding_of_ne ne _ _) due
   | stepStartOrder hs bound atomic ready =>
     obtain ⟨e, ne, ha⟩ := order_route_lift (project a) hs
-    exact ⟨e, none, ha, .execUnified e none (.stepStartOrder hs bound atomic ready) ha (renewBinding_of_ne ne _ _) due⟩
+    exact lift_checked_commit (.stepStartOrder hs bound atomic ready) ha (renewBinding_of_ne ne _ _) due
   | notePosted n t ok ready =>
     have allow : entryAllows .postTaskRequests (project a)
         {project a with control := postRequest (project a).control n t} :=
@@ -195,11 +195,11 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       (wd := cfg.wrWdP) (wr := cfg.wrWrP) (project a) id (t := t)
       (by simpa [requestAt, other] using hs) (by simpa [requestAt, other] using bound)
     simp only [writeRequest, ite_eq_right other] at ha
-    exact ⟨e, none, ha, .execUnified e none (.stepOtherRequest id other hs bound ready)
-      ha (renewBinding_of_ne ne _ _) due⟩
+    exact lift_checked_commit (.stepOtherRequest id other hs bound ready)
+      ha (renewBinding_of_ne ne _ _) due
   | stepWorkerRequest hs bound ready =>
     obtain ⟨e, ne, ha⟩ := request_route_lift (project a) hs bound
-    exact ⟨e, none, ha, .execUnified e none (.stepWorkerRequest hs bound ready) ha (renewBinding_of_ne ne _ _) due⟩
+    exact lift_checked_commit (.stepWorkerRequest hs bound ready) ha (renewBinding_of_ne ne _ _) due
   | stepPreExisting hSome hs bound ready =>
     exact ⟨.postDispatchAction, none, Or.inr (Or.inl rfl),
       .execUnified .postDispatchAction none (.stepPreExisting hSome hs bound ready) (Or.inr (Or.inl rfl)) (renewBinding_of_ne (by decide) _ _) due⟩
@@ -211,7 +211,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       .execUnified .postGroupReconcile none (.stepDynamicReopen hSome hs bound ready) (.inl (.inl (.inl rfl))) (renewBinding_of_ne (by decide) _ _) due⟩
   | stepReviewPub hs bound ready =>
     obtain ⟨e, ne, ha⟩ := publication_route_lift (project a) hs
-    exact ⟨e, none, ha, .execUnified e none (.stepReviewPub hs bound ready) ha (renewBinding_of_ne ne _ _) due⟩
+    exact lift_checked_commit (.stepReviewPub hs bound ready) ha (renewBinding_of_ne ne _ _) due
   | clearReviewGate hUnset hCleared bound ready =>
     exact ⟨.postReviewsClose, none, Or.inl rfl,
       .execUnified .postReviewsClose none (.clearReviewGate hUnset hCleared bound ready) (Or.inl rfl) (renewBinding_of_ne (by decide) _ _) due⟩
@@ -221,8 +221,8 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         ⟨q, run, ok, rfl⟩ (renewBinding_of_ne (by decide) _ _) due⟩
   | executeTaskWrite r x ok hi ready =>
     have frame := ledgerAllows (u := project a) cfg r x ok
-    exact ⟨ledgerOwner r.action.event, none, frame, .execUnified _ none
-      (.executeTaskWrite r x ok hi ready) frame (renewBinding_of_ne (ledgerNotRenew _) _ _) due⟩
+    exact lift_checked_commit (.executeTaskWrite r x ok hi ready) frame
+      (renewBinding_of_ne (ledgerNotRenew _) _ _) due
   | attestDelivery receipt m noIssue valid ready =>
     exact ⟨.postTaskDeliveries, none, ⟨receipt, m, valid, rfl⟩,
       .execUnified .postTaskDeliveries none (.attestDelivery receipt m noIssue valid ready)
@@ -373,7 +373,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         exact ⟨.postTaskMove, none, .inr (.inr (.inl (memberSlotsRel_setSlot hGet
           ⟨rfl, rfl, rfl, card_move_col hMove, rfl⟩))), renewBinding_of_ne (by decide) _ _⟩
     obtain ⟨entry, renewTask, hAllow, _, hRB⟩ := hPick
-    exact ⟨entry, renewTask, hAllow, .execUnified entry renewTask (.stepMultiTakeover hNoIss hGate hMt recorded ready stable) hAllow hRB due⟩
+    exact lift_checked_commit (.stepMultiTakeover hNoIss hGate hMt recorded ready stable) hAllow hRB due
   | stepTargetCommit stable client write ready =>
     exact ⟨.loopSessionIntegrate, none, .inr (.inr (.inr ⟨_, _, write, rfl⟩)),
       .execUnified .loopSessionIntegrate none (.stepTargetCommit stable client write ready)
@@ -385,7 +385,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
   | @stepResidual res' hNoIss hKeep hMtConf hs ready =>
     obtain ⟨k, hLab⟩ := hs
     obtain ⟨entry, hNe, hAllow⟩ := lift_residual_labeled_entry (u := project a) rfl hLab
-    exact ⟨entry, none, hAllow, .execUnified entry none (.stepResidual hNoIss hKeep hMtConf ⟨k, hLab⟩ ready) hAllow (renewBinding_of_ne hNe _ _) due⟩
+    exact lift_checked_commit (.stepResidual hNoIss hKeep hMtConf ⟨k, hLab⟩ ready) hAllow (renewBinding_of_ne hNe _ _) due
   | recoverHolders noneYet confirmed membersReady ready =>
     exact ⟨.postGroupRecover, none, .inr (.inr (.inr rfl)), .execUnified .postGroupRecover none
       (.recoverHolders noneYet confirmed membersReady ready) (.inr (.inr (.inr rfl))) (renewBinding_of_ne (by decide) _ _) due⟩
@@ -430,7 +430,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
         refine ⟨shellOwner k, by cases k <;> decide, ?_⟩
         have frame : OnlyShell (shellOwner k) (project a)
             { project a with control := putShell (project a).control k s } := ⟨k, s, rfl, rfl⟩
-        cases k <;> exact Or.inr frame
+        cases k <;> first | exact Or.inr frame | exact Or.inr (Or.inl frame)
       | recoverPolicy => exact ⟨.putProjectPolicy, by decide, rfl⟩
       | recoverBinding => exact ⟨.postProjectBinding, by decide, Or.inl rfl⟩
       | beginImport | resumeImport => exact ⟨.postProjectImport, by decide, rfl⟩
@@ -455,7 +455,7 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | importPub => exact ⟨.postProjectImport, by decide, rfl⟩
       | maintStep => exact ⟨.loopRebuildWorkerRecovery, by decide, rfl⟩
     obtain ⟨entry, hNe, hAllow⟩ := hPick
-    exact ⟨entry, none, hAllow, .execUnified entry none (.stepControl hC scope) hAllow (renewBinding_of_ne hNe _ _) due⟩
+    exact lift_checked_commit (.stepControl hC scope) hAllow (renewBinding_of_ne hNe _ _) due
   | attachAnchorReport rep hNoIss ready =>
     exact ⟨.putTaskDocument, none, .inr (.inl rfl),
       .execUnified .putTaskDocument none (.attachAnchorReport rep hNoIss ready) (.inr (.inl rfl)) (renewBinding_of_ne (by decide) _ _) due⟩

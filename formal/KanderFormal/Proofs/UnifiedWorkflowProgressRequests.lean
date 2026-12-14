@@ -21,7 +21,7 @@ theorem lift_other_request_path {cfg : UnifiedConfig} {u : UnifiedState} {id : R
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
     (other : id ≠ u.control.requestTask)
     (created : (u.control.otherRequests id).req.st ≠ 0)
-    (p : Path (JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP) (u.control.otherRequests id) t) :
+    (p : Path (DrainStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP) (u.control.otherRequests id) t) :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with control := putRequest u.control id t } := by
   generalize hS : u.control.otherRequests id = s at p
   induction p generalizing u with
@@ -34,9 +34,9 @@ theorem lift_other_request_path {cfg : UnifiedConfig} {u : UnifiedState} {id : R
   | @cons a b c step rest ih =>
     subst hS
     let v := {u with control := putRequest u.control id b}
-    have edge : UnifiedStep cfg u v := .stepOtherRequest id other step (.localStep (.terminal done) (.inl created)) ready
+    have edge : UnifiedStep cfg u v := .stepOtherRequest id other step.1 (.localStep (.terminal done) (.inl created) step.2) ready
     have tail := ih (u := v) ready done other
-      (by simpa [v, putRequest] using request_stays_created step created) (by simp [v, putRequest])
+      (by simpa [v, putRequest] using request_stays_created step.1 created) (by simp [v, putRequest])
     have same : (putRequest v.control id c).otherRequests = (putRequest u.control id c).otherRequests := by
       funext key; by_cases h : key = id <;> simp [v, putRequest, h]
     change WorkflowProgress.Path _ v { u with control := {u.control with
@@ -70,7 +70,7 @@ private theorem drainRequestKeys {cfg : UnifiedConfig} (u : UnifiedState)
     have other : id ≠ u.control.requestTask := fun h => skip (.inr (.inl h))
     have created : (u.control.otherRequests id).req.st ≠ 0 := fun h => skip (.inr (.inr h))
     obtain ⟨t, steps, terminal, clear⟩ :=
-      every_reachable_request_converges (tcb id other created) (valid id) created
+      request_converges_without_handoff (tcb id other created) (valid id) created
     have linked : id ≠ c.requestTask := focus.symm ▸ other
     have update := lift_other_request_path (cfg := cfg) (u := {u with control := c})
       (t := t) live done linked (by rw [untouched id fresh]; exact created)

@@ -61,7 +61,7 @@ theorem lift_workerReq_path {cfg : UnifiedConfig} {u : UnifiedState} {wr' : Work
     (ready : WritesReady u.control) (done : ∃ gs, MultiTakeoverModel.multiOutcomes u.multiTakeover = some gs)
     (empty : u.workerReq.req.st = 0 → wr' = u.workerReq)
     (p : WorkerRequestProgress.Path
-      (WorkerRequestProgress.JointStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP) u.workerReq wr') :
+      (WorkerRequestProgress.DrainStep cfg.wrClP cfg.wrRqP cfg.wrWdP cfg.wrWrP) u.workerReq wr') :
     WorkflowProgress.Path (UnifiedStep cfg) u { u with workerReq := wr' } := by
   by_cases created : u.workerReq.req.st = 0
   · rw [empty created]; exact .nil _
@@ -72,8 +72,8 @@ theorem lift_workerReq_path {cfg : UnifiedConfig} {u : UnifiedState} {wr' : Work
     cases u; simp only at hW; subst hW; exact .nil _
   | @cons a b c h rest ih =>
     subst hW
-    have h1 : UnifiedStep cfg u { u with workerReq := b } := .stepWorkerRequest h (.localStep (.terminal done) (.inl created)) ready
-    have h2 := ih (u := { u with workerReq := b }) ready done (request_stays_created h created) rfl
+    have h1 : UnifiedStep cfg u { u with workerReq := b } := .stepWorkerRequest h.1 (.localStep (.terminal done) (.inl created) h.2) ready
+    have h2 := ih (u := { u with workerReq := b }) ready done (request_stays_created h.1 created) rfl
     simpa using WorkflowProgress.Path.cons h1 h2
 
 theorem lift_multiTakeover_path {cfg : UnifiedConfig} {u : UnifiedState} {mt' : MultiTakeoverModel.MultiState}
