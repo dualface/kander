@@ -218,6 +218,13 @@ func TestStartOrderStartsThroughItsClaimAndConfirmation(t *testing.T) {
 	if o = orderState(t, a, o.ID); o.State != api.StartOrderAccepted || o.Generation != grant.Claim.Generation {
 		t.Fatalf("bound order = %+v", o)
 	}
+	// Another accept must not signal the host that it may launch a second
+	// time once the first claim has bound the order.
+	_, err = bp.AcceptStartOrder(t.Context(), "accept-after-claim", o.ID)
+	expectCode(t, err, api.CodeStartOrderRefused)
+	if after := orderState(t, a, o.ID); after.Generation != grant.Claim.Generation || !after.UpdatedAt.Equal(o.UpdatedAt) {
+		t.Fatalf("bound order changed: %+v", after)
+	}
 	// A bound order cannot be cancelled.
 	_, err = a.CancelStartOrder(t.Context(), "", o.ID)
 	expectCode(t, err, api.CodeStartOrderRefused)
@@ -358,6 +365,10 @@ func TestStartOrderPreemptExpireHostLostAndCancel(t *testing.T) {
 	cancelled := newOrder(t, a, todoTask(t, a, "cancel").TaskID, "hostb")
 	if o, err = a.CancelStartOrder(t.Context(), "", cancelled.ID); err != nil || o.State != api.StartOrderCancelled {
 		t.Fatalf("cancel = %+v %v", o, err)
+	}
+	f.clock.advance(time.Second)
+	if retry, err := bp.CancelStartOrder(t.Context(), "retry-cancel", cancelled.ID); err != nil || retry.State != o.State || !retry.UpdatedAt.Equal(o.UpdatedAt) || retry.Reason == nil || *retry.Reason != *o.Reason {
+		t.Fatalf("cancel replay must preserve its first reason and timestamp: %+v %v", retry, err)
 	}
 	// The worker reports a failure before any claim.
 	failing := newOrder(t, a, todoTask(t, a, "fail").TaskID, "hostb")

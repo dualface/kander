@@ -13,6 +13,37 @@ open Lean Elab Command
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- Follow the relation itself, including constructors, without importing
+coverage through theorem proofs, witness lists or the registry. -/
+def transitionDependencies (env : Environment) : NameSet := Id.run do
+  let mut todo := [``KanderFormal.Proofs.UnifiedWorkflow.UnifiedStep]
+  let mut seen : NameSet := {}
+  repeat
+    let n :: rest := todo | break
+    todo := rest
+    if seen.contains n || !(`KanderFormal).isPrefixOf (privateToUserName n) then continue
+    seen := seen.insert n
+    let some ci := env.find? n | continue
+    todo := ci.type.getUsedConstants.toList ++ todo
+    match ci with
+    | .inductInfo v => todo := v.ctors ++ todo
+    | .defnInfo v => todo := v.value.getUsedConstants.toList ++ todo
+    | _ => pure ()
+  return seen
+
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let deps := transitionDependencies env
+  let mut kernels := #[]
+  for (mod, idx) in env.header.moduleNames.zipIdx do
+    if !(`KanderFormal.Machines).isPrefixOf mod || mod == `KanderFormal.Machines.Example then continue
+    for c in env.header.moduleData[idx]!.constNames do
+      let some (.defnInfo info) := env.find? c | continue
+      if info.type.isConstOf ``KanderFormal.Machine then
+        kernels := kernels.push c
+        unless deps.contains c do logError m!"UnifiedStep does not use {c}"
+  logInfo m!"production kernel dependencies checked: {kernels.size}"
+
 #eval show CommandElabM Unit from do
   let env ← getEnv
   let mut failures : Array String := #[]
@@ -33,6 +64,7 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
     KanderFormal.Proofs.IssueProviderJoint.audited ++
     KanderFormal.Proofs.ImportPublicationRecovery.audited ++
     KanderFormal.Proofs.JournalMaintenanceRecovery.audited ++
+    KanderFormal.Proofs.JournalMaintenanceRecovery.batchAudited ++
     KanderFormal.Proofs.StartupLeaseRecovery.audited ++
     KanderFormal.Proofs.ResidualLedgerModel.audited ++
     KanderFormal.Proofs.ResidualLedgerWitnesses.audited ++
@@ -44,7 +76,26 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
     KanderFormal.Proofs.StartOrderWorkerProgress.audited ++
     KanderFormal.Proofs.WorkerRequestProgress.audited ++
     KanderFormal.Proofs.MultiTakeoverProgress.audited ++
+    KanderFormal.Proofs.UnifiedWorkflow.controlAudited ++
+    KanderFormal.Proofs.UnifiedWorkflow.causalAudited ++
+    KanderFormal.Proofs.UnifiedWorkflow.prefixAudited ++
     KanderFormal.Proofs.UnifiedWorkflow.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.taskOrderAudited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.LostHost.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.transactionAudited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.requestAudited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecChecks.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.EditReplayChecks.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.SpecHTTP.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.HTTPAdmission.waitAudited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.CoreExamples.noteAudited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.RequestHandoffChecks.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.LostReplayChecks.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.CoreExamples.detachedAudited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.Gap.audited ++
+    KanderFormal.Proofs.UnifiedWorkflow.OrderProgressChecks.audited ++
+    KanderFormal.Proofs.UnifiedWorkflowRefinement.LeaseChecks.audited ++
     KanderFormal.Proofs.UnifiedWorkflowRefinement.audited
   for n in registered do
     match env.find? n with

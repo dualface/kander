@@ -72,6 +72,7 @@ type Server struct {
 	maintenance          *maintenanceRequest
 	maintenanceChanged   int
 	importFault          func(string) error
+	documentLockWait     func()        // Reports a contended document PUT in tests.
 	importLockWait       time.Duration // ImportTimeout; tests shorten it
 	removeUploadStage    func(*fs.TempDir) error
 	syncImportStage      func(root, dir string, files, dirs []string) error
@@ -341,15 +342,19 @@ func (s *Server) load() error {
 		openState := boardrecovery.Initial(boardrecovery.Params{})
 		if err := s.attach(info); err != nil {
 			offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
-			next, _ := boardrecovery.Step(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
-			if next.Phase == boardrecovery.ProjectPhaseOpenFailed {
+			next, ok := boardRecoveryStep(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
+			if !ok || next.Phase != boardrecovery.ProjectPhaseUnopened {
 				return err
 			}
 			u := &unopenedProject{info: info, err: err, since: s.now(), attempts: 1}
 			s.unopened[info.ID] = u
 			s.logOpenFailure(u)
 		} else {
-			_, _ = boardrecovery.Step(openState, boardrecovery.OpenSucceed{}, boardrecovery.Params{})
+			params := boardrecovery.Params{}
+			next, ok := boardRecoveryStep(openState, boardrecovery.OpenSucceed{}, params)
+			if !ok || !boardrecovery.ServesRequests(next, params) || !next.IndexValid || !boardrecovery.LeasesReady(next, params) {
+				return fmt.Errorf("board recovery kernel refused opening project %s", info.Name)
+			}
 		}
 	}
 	// Enforce the startup lease publication barrier across all opened projects

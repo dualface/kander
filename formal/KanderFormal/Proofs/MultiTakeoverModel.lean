@@ -1,3 +1,6 @@
+import KanderFormal.Proofs.ReviewSpecDocument
+import KanderFormal.Proofs.CardManagementSteps
+import KanderFormal.Proofs.CoordinatorMember
 import KanderFormal.Proofs.ServerClaim
 import KanderFormal.Proofs.ServerGroupLease
 import KanderFormal.Proofs.ServerIntegration
@@ -65,6 +68,49 @@ def resultCode : WorkflowRecords.Result → Nat
   | .duplicate => 4
   | .wontfix => 5
 
+/-- Parsed Git fields persisted with the task document. The empty target
+selects the mainline, as in IntegrationTargetOf. -/
+structure TaskGit where
+  branch : String := ""
+  target : String := ""
+  deriving DecidableEq
+
+def validTargetSegment (s : List Char) : Bool :=
+  let ascii := fun c : Char => c.isAlpha || c.isDigit
+  s.head?.any ascii && s.all (fun c => ascii c || ['.', '_', '-'].contains c) &&
+    !(".lock".toList.isSuffixOf s) && s.getLast? != some '.' &&
+    !(s.zip s.tail).contains ('.', '.')
+
+/-- IntegrationTargetOf accepts an omitted target and otherwise validates
+the complete branch, including each slash-separated component. -/
+def validTarget (s : String) : Bool :=
+  let chars := s.toList
+  s.isEmpty || (chars.length ≤ 100 && s != "HEAD" &&
+    !("refs/".toList.isPrefixOf chars) && !("group/".toList.isPrefixOf chars) &&
+    (chars.splitOn '/').all validTargetSegment)
+
+def TaskGit.valid (spec : TaskGit) : Bool :=
+  !spec.branch.isEmpty && validTarget spec.target
+
+def validOID (s : String) : Bool :=
+  s.length == 40 && s.toList.all fun ch => ch.isDigit || ('a' ≤ ch && ch ≤ 'f')
+
+/-- A Git integration source supplied with verified wrap-up evidence.
+The same object is the dispatch base and completion delivery. -/
+abbrev WrapSource := { s : String // validOID s = true }
+
+/-- Immutable input of a wrap-up dispatch, with its completion receipt. -/
+structure DispatchRecord where
+  task : Nat
+  generation : Nat
+  integration : Nat
+  target : String
+  round : Nat
+  epoch : Nat
+  base : String
+  source : String
+  completed : Option (String × Nat) := none
+
 /-- One slot in an arbitrary finite ordered group roster. `inGroup` mirrors
 `card.TaskGroup != ""` (`internal/board/prune.go:589`); group multi-takeover
 slots carry `inGroup = true` while `inGroup = false` fails `retainWithdrawal`. -/
@@ -82,6 +128,113 @@ structure MemberSlot where
   receiptMemberGen : Option Nat
   archivedRecord : Option ArchiveRecord
   doneResult : Option Result
+  git : TaskGit := {}
+  dispatchRecord : Option DispatchRecord := none
+  storedSpec : Option StoredSpec := none
+  crlf : Bool := false
+
+def MemberSlot.specDigest (m : MemberSlot) := m.storedSpec.map StoredSpec.digest
+
+/-- HTTP has parsed the header and calculated the digest of the received
+bytes. Only the two Git fields are editable in this projection of spec.md. -/
+structure SpecEdit where
+  key : Nat
+  scope : Nat
+  proofs : Nat := 0
+  taskID : Nat
+  expected : Nat
+  generation : Nat
+  tokenGen : Nat
+  holderTask : Nat
+  git : TaskGit
+  digest : Nat
+  received : Nat
+  body : Option BoardText := none
+  path : String := "spec.md"
+  round : Nat := 0
+  epoch : Nat := 0
+  decision : String := ""
+  deriving DecidableEq
+
+def SpecEdit.approved (q : SpecEdit) := ReviewAdvanceEvidence.nonblank q.decision
+
+def SpecEdit.scopedKey (q : SpecEdit) : ScopedKey :=
+  (q.key,q.scope,q.holderTask,q.tokenGen,q.proofs,q.taskID,q.path)
+
+def SpecEdit.change (q : SpecEdit) (m : MemberSlot) : Nat :=
+  if q.git.target == m.git.target then 0 else 2
+
+def SpecEdit.baseDigest (q : SpecEdit) (m : MemberSlot) :=
+  (q.body.map (·.normalized m.crlf)).getD q.received
+
+def SpecEdit.snapshot (q : SpecEdit) (m : MemberSlot) : StoredSpec :=
+  ⟨q.baseDigest m, if CardLifecycle.records m.card (q.change m) q.approved then
+    some ⟨m.cardRev + 1, q.decision, m.git.target, q.git.target⟩ else none⟩
+
+def SpecEdit.committedDigest (q : SpecEdit) (m : MemberSlot) := (q.snapshot m).digest
+
+def SpecEdit.apply (q : SpecEdit) (m : MemberSlot) : MemberSlot :=
+  { m with
+    card := {m.card with dec :=
+      if (q.snapshot m).appended.isSome then m.card.dec + 1 else m.card.dec}
+    git := q.git
+    cardRev := m.cardRev + 1
+    storedSpec := some (q.snapshot m) }
+
+/-- The projected body is a Lean String with a single parsed header.
+The final card-management gate receives the actual column and the same
+request facts as the board transaction. -/
+def SpecEdit.commitGate (q : SpecEdit) (m : MemberSlot) : Bool :=
+  let state := CardManagement.enc ⟨true, m.card.col, false, 0, 0, m.card.dec⟩
+  let spec := q.path == "spec.md"
+  (step CardManagement.M MultiBounds.cardParams state
+    ⟨"putDocument", [boolV spec, boolV (q.digest == q.received), boolV true,
+      boolV (q.expected == m.cardRev), boolV (m.claim.held && q.holderTask == m.taskID),
+      boolV (!m.dispatch.bound), boolV spec, enumV 0, boolV q.approved,
+      boolV (validTarget q.git.target)]⟩).isSome
+
+/-- Compare-and-swap an unbound review document. A target change edits
+the frozen contract. A branch-only change leaves that contract intact. -/
+def SpecEdit.authorized (q : SpecEdit) (b : MultiBounds) (m : MemberSlot) : Prop :=
+  q.taskID = m.taskID ∧ q.expected = m.cardRev ∧ q.path = "spec.md" ∧ q.digest = q.received ∧
+  validTarget q.git.target = true ∧ m.dispatch.bound = false ∧ m.delivery.rrev ≤ m.cardRev ∧
+  step ServerClaim.M b.claimParams (ServerClaim.enc m.claim)
+    ⟨"write", [natV q.generation, natV q.tokenGen, boolV false]⟩ = some (ServerClaim.enc m.claim) ∧
+  step Dispatch.M b.dispatchParams (Dispatch.enc m.dispatch)
+    ⟨"exec", [natV q.round, natV q.epoch, boolV false, boolV false, boolV true]⟩ =
+      some (Dispatch.enc m.dispatch) ∧
+  step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
+    ⟨"update", [enumV (q.change m), boolV q.approved]⟩ = some (CardLifecycle.enc (q.apply m).card) ∧
+  m.cardRev < 18446744073709551615 ∧ q.commitGate m = true ∧
+  (q.body.map BoardText.original).getD q.received = q.received
+
+instance (q : SpecEdit) (b : MultiBounds) (m : MemberSlot) : Decidable (q.authorized b m) := by
+  unfold SpecEdit.authorized
+  infer_instance
+
+def preparedDispatch (m : MemberSlot) (rg : Nat) (d : Dispatch.Dp) (source : WrapSource) : DispatchRecord :=
+  ⟨m.taskID, m.claim.gen, rg, m.git.target, d.round, d.epoch, source.val, source.val, none⟩
+
+def DispatchRecord.matchesMember (r : DispatchRecord) (m : MemberSlot) : Bool :=
+  r.task == m.taskID && r.generation == m.claim.gen && m.receiptGen == some r.integration &&
+  m.receiptMemberGen == some r.generation && r.target == m.git.target &&
+  r.round == m.dispatch.round && r.epoch == m.dispatch.epoch &&
+  r.base == r.source && validOID r.source
+
+def completedDispatch (m : MemberSlot) (col : Nat) : Option DispatchRecord := do
+  let r ← m.dispatchRecord
+  guard (r.matchesMember m)
+  pure { r with completed := some (r.source, col) }
+
+/-- Settled rounds are no longer authorized. The chain walker still
+carries a completed receipt into the mirror for this task and claim cycle. -/
+def settledDelivery (m : MemberSlot) : Option String := do
+  guard (!m.dispatch.bound && m.dispatch.settled && m.dispatch.rcmp && m.dispatch.ph == 4)
+  let r ← m.dispatchRecord
+  guard (r.matchesMember m)
+  let (commit, col) ← r.completed
+  guard (commit == r.source && col == 4 && m.card.col == col)
+  pure commit
 
 def initSlot (taskID : Nat) (goal : Goal) : MemberSlot where
   taskID := taskID
@@ -153,7 +306,22 @@ structure CommittedExec where
 
 inductive ReviewStage | intake | reviewed deriving DecidableEq, Repr
 
-/-- Full state of the generalized multi-takeover workflow. -/
+structure MemberReport where
+  commit : String := ""
+  dispatch : Nat := 0
+  epoch : Nat := 0
+  base : String := ""
+  deriving BEq
+
+/-- Reconciliation history is independent of transient service availability. -/
+structure GroupMirror where
+  entries : Nat → CoordinatorMember.Mb := fun _ => ⟨0, 0, 0, 0, false, false⟩
+  version : Nat := 0
+  epoch : Nat := 0
+  removals : Nat := 0
+  request : List (Nat × Nat × MemberReport) := []
+  deliveries : Nat → Option (Nat × String) := fun _ => none
+
 structure MultiState where
   bounds : MultiBounds
   members : List MemberSlot
@@ -166,6 +334,14 @@ structure MultiState where
   committedExecs : Nat → Option CommittedExec
   inFlightPushes : List InFlightAttempt
   remote : RemoteTarget
+  mirror : GroupMirror := {}
+  specReceipts : List (SpecEdit × MemberSlot) := []
+
+def specAt (s : MultiState) (k : ScopedKey) :=
+  s.specReceipts.find? fun r => r.1.scopedKey == k
+
+def freeReceipt (s : MultiState) (k : ScopedKey) : Bool :=
+  k.1 != 0 && (specAt s k).isNone
 
 def initialState (bounds : MultiBounds) (gs : List Goal) (startID : Nat := 1) : MultiState where
   bounds := bounds
@@ -357,15 +533,18 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         ⟨"move", [enumV 1, boolV true]⟩ = some (CardLifecycle.enc c')) :
       MultiTakeoverStep s { s with members := setSlot s.members idx { m with card := c' } }
 
+  /-- An order-backed start publishes the working revision here. The abstract
+  claim used in group-only traces leaves publication to the delivery path. -/
   | claimMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {c' : CardLifecycle.Card} {cl' : ServerClaim.Cl}
-      (hGet : s.members[idx]? = some m)
+      (publish : Bool) (hGet : s.members[idx]? = some m)
       (hCol : m.card.col = 1)
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
         ⟨"move", [enumV 2, boolV true]⟩ = some (CardLifecycle.enc c'))
       (hClaim : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
         ⟨"claim", [boolV true]⟩ = some (ServerClaim.enc cl')) :
-      MultiTakeoverStep s { s with members := setSlot s.members idx { m with card := c', claim := cl' } }
+      MultiTakeoverStep s { s with members := setSlot s.members idx { m with
+        card := c', claim := cl', cardRev := if publish then m.cardRev + 1 else m.cardRev } }
 
   | submitMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {c' : CardLifecycle.Card} {dl' : ServerDelivery.Dl}
@@ -384,10 +563,18 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
           natV (m.cardRev + 1), natV (m.cardRev + 1)]⟩ = some (ServerDelivery.enc dl'))
       (hMemPub : memberAccepts "publication"
         [dl'.pur != 0, dl'.pur == 2, dl'.rrev == m.cardRev + 1, dl'.rgen == m.claim.gen,
-         g == m.claim.gen] = true) :
+         g == m.claim.gen] = true)
+      (spec : TaskGit) (valid : spec.valid = true) :
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
-          { m with card := c', delivery := dl', cardRev := m.cardRev + 1, cycleBound := true } }
+          { m with git := spec, card := c', delivery := dl', cardRev := m.cardRev + 1, cycleBound := true } }
+
+  | editSpec {s : MultiState} {idx : Nat} {m : MemberSlot} (q : SpecEdit)
+      (hGet : s.members[idx]? = some m) (review : m.card.col = 3)
+      (auth : q.authorized s.bounds m ∧ freeReceipt s q.scopedKey = true) :
+      MultiTakeoverStep s {s with
+        members := setSlot s.members idx (q.apply m)
+        specReceipts := (q,q.apply m) :: s.specReceipts}
 
   | republishMember {s : MultiState} {idx : Nat} {m : MemberSlot}
       {dl' : ServerDelivery.Dl}
@@ -709,8 +896,11 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
         ⟨"wrapUp", [boolV false, boolV true, boolV true, natV rg, boolV true, boolV true, boolV true,
           boolV true, boolV true, boolV true, boolV true]⟩ = some (ServerIntegration.enc ce.record))
       (hPrep : step Dispatch.M s.bounds.dispatchParams (Dispatch.enc m.dispatch)
-        ⟨"prepare", [enumV 2, enumV 1, boolV true, boolV true]⟩ = some (Dispatch.enc dp')) :
-      MultiTakeoverStep s { s with members := setSlot s.members idx { m with dispatch := dp' } }
+        ⟨"prepare", [enumV 2, enumV 1, boolV true, boolV true]⟩ = some (Dispatch.enc dp'))
+      (source : WrapSource) :
+      MultiTakeoverStep s { s with
+        members := setSlot s.members idx
+          { m with dispatch := dp', dispatchRecord := some (preparedDispatch m rg dp' source) } }
 
   | endWrap {s : MultiState} {idx : Nat} {m : MemberSlot} {dp' : Dispatch.Dp}
       (decided toFailed : Bool)
@@ -759,10 +949,12 @@ inductive MultiTakeoverStep : MultiState → MultiState → Prop
       (hLeave : step ServerClaim.M s.bounds.claimParams (ServerClaim.enc m.claim)
         ⟨"leave", [natV g, natV tg, boolV false]⟩ = some (ServerClaim.enc cl'))
       (hMove : step CardLifecycle.M MultiBounds.cardParams (CardLifecycle.enc m.card)
-        ⟨"move", [enumV 4, boolV true]⟩ = some (CardLifecycle.enc c')) :
+        ⟨"move", [enumV 4, boolV true]⟩ = some (CardLifecycle.enc c'))
+      (bound : (completedDispatch m c'.col).isSome = true) :
       MultiTakeoverStep s { s with
         members := setSlot s.members idx
-          { m with dispatch := dp2, claim := cl', card := c', doneResult := some res } }
+          { m with dispatch := dp2, claim := cl', card := c',
+                   doneResult := some res, dispatchRecord := completedDispatch m c'.col } }
 
 /-- Read terminal outcome of one member slot from authoritative persisted state. -/
 def slotOutcome (s : MultiState) (m : MemberSlot) : Option Goal :=

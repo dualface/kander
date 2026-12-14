@@ -146,14 +146,7 @@ func (g gcRun) run(ctx context.Context, o gcOptions) api.ServerGCReport {
 		project := api.ServerGCProject{Name: target.name}
 		if leave, err := target.enter(); err != nil {
 			project.Errors = append(project.Errors, err.Error())
-		} else if err := importPending(target.root); err != nil {
-			dueInit := servergcreceipt.Initial(serverGCReceiptParams)
-			dueInit.DueState = servergcreceipt.DueVerdictDue
-			_, _ = stepServerGCReceipt(dueInit, servergcreceipt.StageIntent{
-				ImportPend: true,
-				TxPending:  false,
-				DryRun:     o.dryRun,
-			})
+		} else if err := admitReceiptPass(importPending(target.root), nil, false); err != nil {
 			leave()
 			project.Errors = append(project.Errors, err.Error())
 		} else {
@@ -389,14 +382,7 @@ func (g gcRun) finishIntentShard(target gcTarget, o gcOptions, shard []receiptIn
 		return 0, nil, nil, err
 	}
 	defer unlock()
-	if err := requireNoPendingReceiptStage(target.board); err != nil {
-		if !board.LockBusy(err) {
-			_, _ = stepServerGCReceipt(servergcreceipt.State{File: servergcreceipt.ReceiptFileStateOriginal, InIntent: true}, servergcreceipt.ResumeShardMember{
-				ImportPend: false,
-				TxPending:  true,
-				DryRun:     o.dryRun,
-			})
-		}
+	if err := admitReceiptPass(nil, requireNoPendingReceiptStage(target.board), true); err != nil {
 		return 0, nil, nil, err
 	}
 	facts := &bindingFacts{board: target.board}
@@ -552,16 +538,7 @@ func (g gcRun) receiptBatch(target gcTarget, o gcOptions, names []string, carry 
 		return carry, err
 	}
 	defer unlock()
-	if err := requireNoPendingReceiptStage(target.board); err != nil {
-		if !board.LockBusy(err) {
-			dueInit := servergcreceipt.Initial(serverGCReceiptParams)
-			dueInit.DueState = servergcreceipt.DueVerdictDue
-			_, _ = stepServerGCReceipt(dueInit, servergcreceipt.StageIntent{
-				ImportPend: false,
-				TxPending:  true,
-				DryRun:     o.dryRun,
-			})
-		}
+	if err := admitReceiptPass(nil, requireNoPendingReceiptStage(target.board), false); err != nil {
 		return carry, err
 	}
 	facts := &bindingFacts{board: target.board}

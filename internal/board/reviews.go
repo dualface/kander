@@ -247,6 +247,17 @@ func reviewCards(tx *Transaction, ids []string, fallback, frozen string) (string
 // attest is recorded on the batch when this run creates it; a run of an
 // existing batch ignores it.
 func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
+	return prepareReviewRun(root, input, requirements, attest, advance, originals, version, false, extensions...)
+}
+
+// RetryPreparedReviewRun applies the same input, member and batch checks as
+// prepare under read-only locks. A vanished run cannot become a new launch.
+func RetryPreparedReviewRun(root string, input ReviewInput, requirements map[string]string, advance *ReviewAdvance, originals map[string][]byte) (ReviewRun, error) {
+	run, _, err := prepareReviewRun(root, input, requirements, nil, advance, originals, "", true)
+	return run, err
+}
+
+func prepareReviewRun(root string, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, retryOnly bool, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
 	if input.FindingsSchema < 0 || input.FindingsSchema > FindingsSchemaReceiver || input.RunID == "batches" || !ValidReviewID(input.RunID) || !ValidReviewID(input.BatchID) || input.PreviousRunID != "" && !ValidReviewID(input.PreviousRunID) {
 		return run, false, reviewError("run/batch/previous ID")
 	}
@@ -294,17 +305,20 @@ func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirement
 	if err != nil {
 		return run, false, err
 	}
-	err = WithTransaction(root, reviewScope(scopeIDs, false), func(tx *Transaction) error {
+	err = WithTransaction(root, reviewScope(scopeIDs, retryOnly), func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(ReviewPreparation{Run: run, Fresh: fresh}) }()
 		exists, e := readReviewJSON(tx, reviewRunName(input.RunID), &run)
 		if e != nil {
 			return e
 		}
-		if exists && reviewRunAbandoned(run) {
-			// Before the members are read: a member that finished since must not hide it.
-			return abandonedRunError(run.RunID)
+		if retryOnly && !exists {
+			return reviewError("missing review run")
 		}
 		if exists {
+			// Before the members are read: a member that finished since must not hide it.
+			if e = RequireReviewRunNotAbandoned(run); e != nil {
+				return e
+			}
 			// Compaction removed the inputs a replay would compare and copy.
 			if e = requireNotCompacted(root, run); e != nil {
 				return e

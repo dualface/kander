@@ -51,11 +51,10 @@ theorem Path.trans {α : Type} {R : α → α → Prop} {a b c : α}
   | nil _ => exact p2
   | cons h _ ih => exact .cons h (ih p2)
 
-/-- Explicit external TCB assumptions required for request convergence liveness. -/
+/-- Revision bound for convergence. We trust the Lean kernel and audited standard axioms.
+Atomic credential and board transactions and availability of a holder decision or
+handoff remain operational assumptions. -/
 structure ExternalTCB (rqP : Params) (rev : Nat) where
-  leanKernelAndStdAxioms : Prop
-  atomicCredentialAndBoardTransactions : Prop
-  holderDecisionOrHandoffAvailable : Prop
   revHeadroom : rev + 1 ≤ rqP "maxRev"
 
 /-- Exact server-side note class carried on the collaboration request. -/
@@ -241,6 +240,14 @@ inductive JointStep (clP rqP wdP wrP : Params) : JointState → JointState → P
       (hNoReq : s.req.st = 0)
       (hCl : step SC clP (ServerClaim.enc s.claim) ⟨"claim", [boolV true]⟩ = some (ServerClaim.enc cl')) :
       JointStep clP rqP wdP wrP s { s with claim := cl' }
+  /-- A note may first observe a server claim that predates the worker
+  journal. Its generation is supplied by the selected task's service record. -/
+  | createNote {s : JointState} {c : ServerClaim.Cl} {rq' : ServerRequest.Rq}
+      (active : Reachable SC clP (ServerClaim.enc c))
+      (hStand : step SC clP (ServerClaim.enc c) ⟨"standing", [natV c.gen]⟩ = some (ServerClaim.enc c))
+      (hRq : step SR rqP (ServerRequest.enc s.req)
+        ⟨"create", [boolV c.held, boolV true, natV c.gen, boolV false, natV 0]⟩ = some (ServerRequest.enc rq')) :
+      JointStep clP rqP wdP wrP s { s with claim := c, req := rq', noteKind := .none }
   | createRequest {s : JointState} {rq' : ServerRequest.Rq} (prop : Bool) (inRev : Nat)
       (hStand : step SC clP (ServerClaim.enc s.claim) ⟨"standing", [natV s.claim.gen]⟩ = some (ServerClaim.enc s.claim))
       (hRq : step SR rqP (ServerRequest.enc s.req)

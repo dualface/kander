@@ -1,4 +1,12 @@
+import KanderFormal.Proofs.UnifiedWorkflowOrderBinding
+import KanderFormal.Proofs.UnifiedWorkflowNegatives
+import KanderFormal.Proofs.UnifiedWorkflowOrderBinding
+import KanderFormal.Proofs.UnifiedWorkflowOrderGuards
 import KanderFormal.Proofs.UnifiedWorkflowProgress
+import KanderFormal.Proofs.MultiTakeoverRefusals
+import KanderFormal.Proofs.UnifiedWorkflowReworkWitness
+import KanderFormal.Proofs.UnifiedWorkflowResidualWitness
+import KanderFormal.Proofs.UnifiedWorkflowDeliveryWitness
 
 /-! End-to-end non-empty 4-member witness (`unified_rework_residual_takeover_to_issue_witness`
 exercising real single-state `u.residual.core` review clearance + 2 consecutive
@@ -74,17 +82,18 @@ private def witnessRewriteTCB : TargetRewriteProgress.ExternalTCB Nat where
   merge_anc_source t r m hm := by simp at hm; omega
   merge_strict_target t r m hm := by simp at hm; omega
   replayVerified _ _ := True
-  gitIdentityAndVersion238 := True
-  serviceAndStorageAvailable := True
-  actorLeaseStanding := True
 
 private def witnessRewriteBounds : TargetRewriteProgress.Bounds :=
   ⟨8, 8, 8, 8, 8, 16, 8, by decide, by decide, by decide, by decide⟩
 
 def witnessUnifiedConfig : UnifiedConfig where
+  stopVerified := fun id gen rev ledger ticket =>
+    id = 2 ∧ gen = 1 ∧ rev = 2 ∧ ledger = Prefix.pendingRecord.ledger ∧
+    ticket = ⟨2,1,2,"Executor stopped",true,true⟩
   control := witnessControlParams
   startOrderParams := defaultParams
   startOrderAuth := ⟨true, true⟩
+  takeoverPermit := some ⟨rfl⟩
   wrClP := defaultParams
   wrRqP := defaultParams
   wrWdP := defaultParams
@@ -98,71 +107,13 @@ def witnessUnifiedConfig : UnifiedConfig where
   issueAuthor := 1
   issueBody := "Verified unified delivery summary"
 
-private def witnessPlan : ReviewBatchDispositions.Plan := ⟨true, 1, [true, false], [true, false]⟩
+open Rework
 
-private def witnessBatch : ReviewBatchClosure.Batch :=
-  ⟨"b1", "p1", "", "0000000000000000000000000000000000000000", "v2-rev1", 1,
-   [1, 2, 3, 4], [(.pmqa, "required")], "en"⟩
-
-private def witnessConclusions : ReviewCycle.Conclusions :=
-  ⟨fun _ => "run-0", [⟨"run-0", "b1", .pmqa, true, some (fun _ => some "c1")⟩]⟩
-
-private def witnessCompletedSlots : List ReviewBatchSchedule.Slot :=
-  [.closed ⟨witnessBatch, true, witnessConclusions⟩]
-
-private def witnessObSt : ReviewObligation.St :=
-  { planned := true, bound := true, done := false, count := 1,
-    has := fun i => decide (i = 0), req := fun _ _ => false, closed := fun i => decide (i = 0),
-    cur := fun _ _ => false, cycNeed := false, cycFrom := 0, dropRec := fun _ => false,
-    dropFloor := fun _ => 0, droppedRoles := fun _ => false, recKind := 0,
-    recRoles := fun _ => false, recFloor := 0, recReleased := false }
-
-private def witnessSealWindow : ReviewBatchClosure.SealWindow :=
-  ⟨1, 1, [1, 2, 3, 4], fun id => id == 3, fun _ => witnessObSt, [],
-   [⟨1, true, false⟩, ⟨2, true, false⟩, ⟨3, false, true⟩, ⟨4, true, false⟩], true⟩
-
-private def witnessDelivSnap : ReviewedDelivery.DeliverySnapshot :=
-  JointReviewProgress.snapshotFromRecord ⟨1, "exec-1", 1, 1, "v2-rev1"⟩ []
-
-private def witnessSourceRows4 : List ReviewedDelivery.SourceRow :=
-  [ ⟨⟨1, 1, 1⟩, .inr witnessDelivSnap⟩,
-    ⟨⟨2, 1, 1⟩, .inr witnessDelivSnap⟩,
-    ⟨⟨3, 1, 0⟩, .inl WorkflowRecords.authorized⟩,
-    ⟨⟨4, 1, 1⟩, .inr witnessDelivSnap⟩ ]
-
-private def witnessPages4 : List JointReviewProgress.DeliveryUploadPage :=
-  [⟨[⟨⟨1, 1, 1⟩, "v2-rev1", .deliver⟩,
-     ⟨⟨2, 1, 1⟩, "v2-rev1", .deliver⟩,
-     ⟨⟨3, 1, 0⟩, "", .cancel⟩,
-     ⟨⟨4, 1, 1⟩, "v2-rev1", .deliver⟩], [], by decide⟩]
-
-private def witnessObs4 : ReviewedDelivery.Observation :=
-  ⟨"v2-rev1", fun _ => 1, fun id => if id == 3 then 0 else 1⟩
-
-private def witnessReviewFlowSealed : JointReviewProgress.JointState :=
-  .sealed witnessPlan witnessCompletedSlots witnessPlan.state witnessSealWindow
-    (fun _ => "c1") (fun _ => none) witnessSourceRows4 []
-
-private def witnessResSlots4 : List ResidualProgress.MemberSlot :=
-  [ ⟨"t1", "g1", .deliver, true, [], true, false, 0, 0, none, false, false, none, none⟩,
-    ⟨"t2", "g1", .deliver, true, [], true, false, 0, 0, none, false, false, none, none⟩,
-    ⟨"t3", "g1", .cancel, true, [], false, false, 0, 0, none, false, false,
-      some ⟨"withdrawn by user", "dec-cancel-3", .authorized⟩,
-      some ⟨WorkflowRecords.authorized, "dec-cancel-3"⟩⟩,
-    ⟨"t4", "g1", .deliver, true, [], true, false, 0, 0, none, false, false, none, none⟩ ]
-
-private def witnessResLedger4 : ResidualLedgerModel.ProjectLedger where
-  activation := some "2026-12-11T00:00:00Z"
-  seq := 1
-  boardCards := fun tid =>
-    if tid = "t1" ∨ tid = "t2" ∨ tid = "t4" then some .review
-    else if tid = "t3" then some .archived
-    else none
-  cards := fun _ => none
-  taskIndex := ["t1", "t2", "t3", "t4"]
+set_option maxHeartbeats 3000000
+set_option maxRecDepth 4096
 
 private def witnessResInit4 : ResidualProgress.UnifiedState :=
-  ⟨.jointReview witnessReviewFlowSealed, witnessResSlots4, witnessResLedger4⟩
+  ⟨.jointReview Rework.initial, Ledger.slots, Ledger.emptyLedger⟩
 
 private def witnessAnchor : IssueProviderJoint.MemberEvidence :=
   ⟨1, 101, true, 1, true, some "anchor unified report"⟩
@@ -197,31 +148,31 @@ private theorem witnessResInit4_consistent : ResidualProgress.ConsistentState wi
   · intro i sl hi
     match i with
     | 0 | 1 | 2 | 3 =>
-      simp [witnessResInit4, witnessResSlots4] at hi; subst hi
-      simp [witnessResInit4, witnessResLedger4, witnessReviewFlowSealed, witnessSourceRows4,
+      simp [witnessResInit4, Ledger.slots] at hi; subst hi
+      simp [Ledger.active, Ledger.archived, witnessResInit4, Ledger.emptyLedger, Rework.initial, witnessSourceRows4,
         ResidualProgress.memberColOfCore, JointReviewProgress.goals, ReviewedDelivery.SourceRow.goal]
-    | _ + 4 => simp [witnessResInit4, witnessResSlots4] at hi
+    | _ + 4 => simp [witnessResInit4, Ledger.slots] at hi
   · intro sl hsl
-    simp only [witnessResInit4, witnessResSlots4, List.mem_cons, List.not_mem_nil, or_false] at hsl
+    simp only [witnessResInit4, Ledger.slots, List.mem_cons, List.not_mem_nil, or_false] at hsl
     rcases hsl with rfl | rfl | rfl | rfl <;>
       simp [witnessResInit4, ResidualLedgerModel.cardOrInit, ResidualLedgerModel.initCard,
-        witnessResLedger4, ResidualLedgerModel.uint64Limit]
+        Ledger.emptyLedger, ResidualLedgerModel.uint64Limit]
   · intro i sl hi
     match i with
     | 0 | 1 | 2 | 3 =>
-      simp [witnessResInit4, witnessResSlots4] at hi; subst hi
-      simp [witnessResInit4, witnessReviewFlowSealed, witnessSourceRows4,
+      simp [witnessResInit4, Ledger.slots] at hi; subst hi
+      simp [Ledger.active, Ledger.archived, witnessResInit4, Rework.initial, witnessSourceRows4,
         ResidualProgress.memberColOfCore, JointReviewProgress.goals, ReviewedDelivery.SourceRow.goal]
-    | _ + 4 => simp [witnessResInit4, witnessResSlots4] at hi
+    | _ + 4 => simp [witnessResInit4, Ledger.slots] at hi
   · intro i sl hi
     match i with
     | 0 | 1 | 3 =>
-      simp [witnessResInit4, witnessResSlots4] at hi; subst hi
-      simp [witnessResInit4, witnessReviewFlowSealed, witnessSourceRows4,
+      simp [witnessResInit4, Ledger.slots] at hi; subst hi
+      simp [Ledger.active, witnessResInit4, Rework.initial, witnessSourceRows4,
         ResidualProgress.memberColOfCore, JointReviewProgress.goals, ReviewedDelivery.SourceRow.goal]
     | 2 =>
-      simp [witnessResInit4, witnessResSlots4] at hi; subst hi
-      simp only [witnessResInit4, witnessReviewFlowSealed, witnessSourceRows4,
+      simp [witnessResInit4, Ledger.slots] at hi; subst hi
+      simp only [witnessResInit4, Rework.initial, witnessSourceRows4,
         ResidualProgress.memberColOfCore, JointReviewProgress.goals, ReviewedDelivery.SourceRow.goal,
         List.map_cons, List.getElem?_cons_succ, List.getElem?_cons_zero]
       exact ⟨(fun h => by cases h), fun _ =>
@@ -229,44 +180,117 @@ private theorem witnessResInit4_consistent : ResidualProgress.ConsistentState wi
           ⟨"withdrawn by user", "dec-cancel-3", .authorized⟩,
           rfl, rfl, by decide, rfl, by decide⟩,
          fun _ => trivial⟩⟩
-    | _ + 4 => simp [witnessResInit4, witnessResSlots4] at hi
+    | _ + 4 => simp [witnessResInit4, Ledger.slots] at hi
   · intro i sl hi
     match i with
     | 0 | 1 | 2 | 3 =>
-      simp [witnessResInit4, witnessResSlots4] at hi; subst hi
-      simp [witnessResInit4, witnessReviewFlowSealed, ResidualProgress.wrapExecConsistent]
-    | _ + 4 => simp [witnessResInit4, witnessResSlots4] at hi
+      simp [witnessResInit4, Ledger.slots] at hi; subst hi
+      simp [Ledger.active, Ledger.archived, witnessResInit4, Rework.initial, ResidualProgress.wrapExecConsistent]
+    | _ + 4 => simp [witnessResInit4, Ledger.slots] at hi
   · intro i sl hi hg
     match i with
-    | 0 | 1 | 2 | 3 => simp [witnessResInit4, witnessResSlots4] at hi; subst hi; simp at hg
-    | _ + 4 => simp [witnessResInit4, witnessResSlots4] at hi
+    | 0 | 1 | 2 | 3 => simp [witnessResInit4, Ledger.slots] at hi; subst hi; simp [Ledger.active, Ledger.archived] at hg
+    | _ + 4 => simp [witnessResInit4, Ledger.slots] at hi
+
+theorem witnessInitialUnified_inv : UnifiedInv witnessUnifiedConfig witnessInitialUnified := {
+    multiInv := MultiTakeoverProgress.initialState_inv _ _ _
+    reviewPubInv := initialPub_inv _
+    preDispatchGoals := fun _ h => by simp [witnessInitialUnified] at h
+    dynStrayInv := fun _ h => by simp [witnessInitialUnified] at h
+    dynReopenInv := fun _ h => by simp [witnessInitialUnified] at h
+    targetRewriteInv := fun _ h => by simp [witnessInitialUnified] at h
+    reviewSealedRequiresCleared := fun h => by simp [witnessInitialUnified, MultiTakeoverModel.initialState] at h
+    reviewClearedValid := fun h => by simp [witnessInitialUnified] at h
+    residualCons := witnessResInit4_consistent
+    idsSyncResidual := by decide
+    goalsSyncResidual := by decide
+    linkedInv := fun _ => StartOrderWorkerProgress.init_joint_inv _
+    startOrderInv := StartOrderWorkerProgress.init_joint_inv _
+    finiteRequests := .empty (fun _ => rfl)
+    requestsValid := fun _ => .nil _
+    workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
+    controlInv := initialControlPlane_inv _ _ _
+    issueValid := fun _ h => by simp [witnessInitialUnified] at h
+  }
 
 private theorem witness_reserve_ok :
-    ReviewedDelivery.reserve witnessPlan witnessPlan.state
+    ReviewedDelivery.reserve witnessPlan sealedState
       (ReviewedDelivery.recordedWindow witnessSealWindow witnessCompletedSlots.reverse (fun _ => "c1"))
       witnessObs4 witnessCompletedSlots.reverse witnessSourceRows4 =
       GroupPushRecovery.record .reserved := by
   decide
 
-/-- Non-empty end-to-end witness unifying ALL subsystems on the SINGLE
-authoritative `u.residual.core` review+residual state:
-1. Starts from `witnessInitialUnified` with `reviewGateCleared = false` and
-   `residual.core = .jointReview witnessReviewFlowSealed`;
-2. Executes `JointStep.prepareDelivery` → `UnifiedStep.clearReviewGate` (on
-   that exact `u.residual.core`!) → `JointStep.reserveDirect` → atomic 4-slot
-   `ResidualProgressWrap.finish_transfer_from_consistent` with ZERO human triage;
-3. Executes the upgraded 4-member `MultiTakeoverProgress.multi_takeover_four_member_witness`
-   (2 consecutive lapsed target lease takeovers `1→2→3` + final `gen 4`, mid-push
-   `withdrawAfterReserve` on member #3, 3-way concurrent Git CAS race with
-   `remote.ref = 1, remote.advances = 1`, immutable `committedExecs 3` & `4`,
-   and withdrawn member zero receipt + excluded from every `committedExecs`);
-4. Admits directly via `admitFromUnified` (excluding withdrawn `.cancel`
-   sibling 3 so `workSet = some (workSetOf ⟨anchor, [sib2, sib4]⟩)`) and
-   drives `IssueProviderProgress` to durable committed issue publication! -/
+def served : UnifiedState :=
+  { witnessInitialUnified with control := servingControlPlane witnessControlParams 0 (fun _ => 10) }
+
+private theorem served_ready : WritesReady served.control :=
+  ⟨servingControlPlane_ready _ _ _, servingControlPlane_policyBindingReady _ _ _⟩
+
+def reviewing (j : JointReviewProgress.JointState) : UnifiedState :=
+  { served with residual := ⟨.jointReview j, Ledger.slots, Ledger.emptyLedger⟩ }
+
+private theorem review_step {j k : JointReviewProgress.JointState}
+    (p : JointReviewProgress.JointStep j k) (pre : ∀ b, j ≠ .delivery b) :
+    UnifiedStep witnessUnifiedConfig (reviewing j) (reviewing k) :=
+  .stepResidual rfl (fun h => by cases h)
+    (fun h => by
+      change InDeliveryCore (.jointReview j) at h
+      cases j <;> first | contradiction | exact (pre _ rfl).elim)
+    ⟨.joint, .stepJointPreDelivery pre p⟩ served_ready
+
+theorem review_prefix :
+    WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) served (reviewing afterSeal) :=
+  .cons (review_step Rework.publish (by intro _ h; cases h)) (
+  .cons (review_step Rework.prepare (by intro _ h; cases h)) (
+  .cons (review_step Rework.accept (by intro _ h; cases h)) (
+  .cons (review_step Rework.submit_fix (by intro _ h; cases h)) (
+  .cons (review_step Rework.advance_fix (by intro _ h; cases h)) (
+  .cons (review_step Rework.followup (by intro _ h; cases h)) (
+  .cons (review_step Rework.close_rework (by intro _ h; cases h)) (
+  .cons (review_step Rework.close_batch (by intro _ h; cases h)) (
+  .cons (review_step Rework.seal_plan (by intro _ h; cases h)) (
+  .nil _)))))))))
+
+private theorem no_done_before_records {a b : MultiTakeoverModel.MultiState}
+    (path : WorkflowProgress.Path MultiTakeoverProgress.BeforeFinish a b)
+    (start : ∀ m ∈ a.members, m.card.col ≠ 4) :
+    ∀ m ∈ b.members, m.card.col ≠ 4 := by
+  induction path with
+  | nil => exact start
+  | cons edge _ ih =>
+    apply ih
+    intro m hm done
+    obtain ⟨old, mem, _, was⟩ := edge.2 m hm done
+    exact start old mem was
+
+/-- Execution from an open finding through a dispatched fix, follow-up review,
+competing takeover pushes, author records, completion, both triage decisions
+and durable publication for exactly the three delivered members. -/
 theorem unified_rework_residual_takeover_to_issue_witness :
     ∃ (v : UnifiedState) (sysEnd : IssueProviderModel.Sys),
       WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified v ∧
       UnifiedInv witnessUnifiedConfig v ∧
+      (∃ cut, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified cut ∧
+        MultiTakeoverDeliveryConfirmed cut.multiTakeover ∧
+        cut.residual.ledger.cards "t1" = none ∧
+        (∀ t m, UnifiedStep witnessUnifiedConfig cut t → t.multiTakeover.members[0]? = some m →
+          m.card.col ≠ 4) ∧
+        ResidualLedgerModel.triageBatchStep cut.residual.ledger 2 "owner" "" true false false
+          [Ledger.decision "t1"] = none) ∧
+      (∃ closed, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified closed ∧
+        UnifiedInv witnessUnifiedConfig closed ∧ closed.issueSys = none ∧
+        closed.residual = Ledger.finished4 ∧ MultiTakeoverDeliveryConfirmed closed.multiTakeover ∧
+        WritesReady closed.control) ∧
+      (∃ partialCard, WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified partialCard ∧
+        (∃ c, partialCard.residual.ledger.cards "t1" = some c ∧ c.recorded = true) ∧
+        partialCard.residual.ledger.cards "t2" = none ∧
+        (∀ t m, UnifiedStep witnessUnifiedConfig partialCard t → t.multiTakeover.members[1]? = some m →
+          m.card.col ≠ 4) ∧
+        ¬UnifiedInv witnessUnifiedConfig {partialCard with residual := {partialCard.residual with
+          slots := [Ledger.active "t2", Ledger.active "t1", Ledger.archived, Ledger.active "t4"]}}) ∧
+      v.startOrder = StartOrderWorkerProgress.initJoint ∧
+      v.workerReq = WorkerRequestProgress.initJoint ∧
+      v.residual = Ledger.triaged ∧
       unifiedOutcomes v = some MultiTakeoverProgress.goals4 ∧
       3 ≤ v.multiTakeover.coord.gen ∧
       4 ≤ v.multiTakeover.target.gen ∧
@@ -279,93 +303,70 @@ theorem unified_rework_residual_takeover_to_issue_witness :
       IssueProviderModel.durableReadBack witnessUnifiedConfig.issueParams sysEnd =
         some ⟨sysEnd.rev, sysEnd.workSet, sysEnd.priorRecords, sysEnd.record, sysEnd.decisions⟩ ∧
       sysEnd.workSet = some (IssueProviderJoint.workSetOf ⟨witnessAnchor, [witnessSib2, witnessSib4]⟩) := by
-  have hInv0 : UnifiedInv witnessUnifiedConfig witnessInitialUnified := {
-    multiInv := MultiTakeoverProgress.initialState_inv _ _ _
-    reviewPubInv := initialPub_inv _
-    preDispatchGoals := fun _ h => by simp [witnessInitialUnified] at h
-    dynStrayInv := fun _ h => by simp [witnessInitialUnified] at h
-    dynReopenInv := fun _ h => by simp [witnessInitialUnified] at h
-    targetRewriteInv := fun _ h => by simp [witnessInitialUnified] at h
-    reviewSealedRequiresCleared := fun h => by simp [witnessInitialUnified, MultiTakeoverModel.initialState] at h
-    reviewClearedValid := fun h => by simp [witnessInitialUnified] at h
-    residualCons := witnessResInit4_consistent
-    goalsSyncResidual := by decide
-    startOrderInv := StartOrderWorkerProgress.init_joint_inv _
-    workerReqInv := WorkerRequestProgress.init_joint_inv _ _ _ _
-    controlInv := initialControlPlane_inv _ _ _
-    issueValid := fun _ h => by simp [witnessInitialUnified] at h
-  }
-  -- Step 1: single-state `u.residual.core` `.sealed → .deliveryReady → clearReviewGate → .delivery (.transfer ...)`
+  have hInv0 := witnessInitialUnified_inv
+  have pServe : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified served :=
+    .cons (.stepControl (.startupLoad (.finishOpenLoad rfl rfl rfl rfl (by intro id h; cases h))))
+      (.cons (.stepControl (.startupLoad (.publishServerReady rfl rfl rfl rfl (by intro id h; cases h))))
+        (.nil _))
+  have rd := served_ready
   let jReady : JointReviewProgress.JointState :=
-    .deliveryReady witnessPlan witnessCompletedSlots witnessPlan.state witnessSealWindow
+    .deliveryReady witnessPlan witnessCompletedSlots sealedState witnessSealWindow
       (fun _ => "c1") (fun _ => none) witnessSourceRows4 witnessPages4
-  have hPrepDeliv : JointReviewProgress.JointStep witnessReviewFlowSealed jReady :=
+  have hPrepDeliv : JointReviewProgress.JointStep afterSeal jReady :=
     .prepareDelivery witnessPages4
   have hResDirect : JointReviewProgress.JointStep jReady
       (.delivery (.transfer (witnessSourceRows4.map ReviewedDelivery.SourceRow.goal) GroupPushRecovery.start)) :=
     .reserveDirect witnessObs4 (by unfold WorkflowProgress.fits; decide) (by decide)
       (by intro _ _ _ _ _ h; cases h) witness_reserve_ok (by decide)
-  let u1 : UnifiedState := { witnessInitialUnified with
-    residual := ⟨.jointReview jReady, witnessResSlots4, witnessResLedger4⟩ }
-  have hS1 : UnifiedStep witnessUnifiedConfig witnessInitialUnified u1 :=
-    .stepResidual rfl (fun h => by cases h) (fun hIn => False.elim hIn)
-      ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by cases h) hPrepDeliv⟩
+  let u1 := reviewing jReady
+  have hS1 : UnifiedStep witnessUnifiedConfig (reviewing afterSeal) u1 :=
+    review_step hPrepDeliv (by intro _ h; cases h)
   let u2 : UnifiedState := { u1 with reviewGateCleared := true }
-  have hS2 : UnifiedStep witnessUnifiedConfig u1 u2 := .clearReviewGate rfl trivial
-  let u3 : UnifiedState := { u2 with
-    residual := ⟨.jointReview (.delivery (.transfer MultiTakeoverProgress.goals4 GroupPushRecovery.start)),
-      witnessResSlots4, witnessResLedger4⟩ }
+  have hS2 : UnifiedStep witnessUnifiedConfig u1 u2 := .clearReviewGate rfl trivial trivial rd
+  let u3 : UnifiedState := { u2 with residual := Ledger.transfer }
   have hS3 : UnifiedStep witnessUnifiedConfig u2 u3 :=
     .stepResidual rfl (fun _ => trivial) (fun hIn => False.elim hIn)
-      ⟨.joint, rfl, .stepJointPreDelivery (fun _ h => by dsimp [jReady] at h; cases h) hResDirect⟩
-  -- Step 2: upgraded 4-member multi-takeover witness BEFORE residual wrap-up/done (`PMQA-002` causal order!)
-  obtain ⟨_, _, _, _, mtEnd, p1, p2a, p2b, p2c, p3, _, _, _, _, _, hMtOut, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, _, _, _⟩ :=
-    MultiTakeoverProgress.multi_takeover_four_member_witness
-  let pMt := p1.append (p2a.append (p2b.append (p2c.append p3)))
-  let u4 : UnifiedState := { u3 with multiTakeover := mtEnd }
-  have pMtLift : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u3 u4 :=
-    lift_multiTakeover_path rfl rfl pMt
-  have hMtConf4 : MultiTakeoverDeliveryConfirmed u4.multiTakeover :=
-    multi_takeover_confirmed_of_outcomes pMt hMtOut
-  have hInv4 := (unified_safety_invariants (.cons hS1 (.cons hS2 (.cons hS3 pMtLift))) hInv0).1
-  -- Step 3: NOW unlocked by `MultiTakeoverDeliveryConfirmed u4.multiTakeover`, run atomic 4-slot residual completion gate!
-  let oracle : ResidualProgress.ExecAuthOracle := fun tid r e => some ⟨tid, ⟨r, e⟩, true, true⟩
-  obtain ⟨resEnd, pRes, hResOut⟩ :=
-    ResidualProgressWrap.finish_transfer_from_consistent true oracle MultiTakeoverProgress.goals4
-      GroupPushRecovery.start witnessResSlots4 witnessResLedger4 hInv4.residualCons
-      (fun sl hsl hDel => by
-        simp only [witnessResSlots4, List.mem_cons, List.not_mem_nil, or_false] at hsl
-        rcases hsl with rfl | rfl | rfl | rfl <;> simp_all)
-      (fun i sl hi hDel => by
-        left; exact ⟨⟨sl.taskID, ⟨sl.execRound + 1, 1⟩, true, true⟩, rfl, rfl, rfl, rfl⟩)
-      (by simp [witnessResLedger4, witnessResSlots4, ResidualLedgerModel.uint64Limit])
-      (fun sl hsl => by
-        simp only [witnessResSlots4, List.mem_cons, List.not_mem_nil, or_false] at hsl
-        rcases hsl with rfl | rfl | rfl | rfl <;>
-          simp [ResidualLedgerModel.cardOrInit, witnessResLedger4, ResidualLedgerModel.initCard,
-            ResidualLedgerModel.uint64Limit])
-  let u5 : UnifiedState := { u4 with residual := resEnd }
-  have pResLift : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u4 u5 :=
-    lift_residual_path rfl (fun _ => trivial) hMtConf4 pRes
-  -- Step 4: verify unifiedOutcomes u5 = some goals4, admitFromUnified, and publish issue!
+      ⟨.joint, .stepJointPreDelivery (fun _ h => by dsimp [jReady] at h; cases h) hResDirect⟩ rd
+  obtain ⟨mid, mtEnd, before, confirmed, finish, pMt, hMtOut, hC3, hT4, hCom3, hCom4, hRef1, hAdv1⟩ :=
+    confirmed_then_finish
+  let u4 : UnifiedState := { u3 with multiTakeover := mid }
+  have pBefore : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u3 u4 :=
+    lift_before_finish_path rfl rfl (.init (fun _ => rfl)) before rd
+  let recorded := { u4 with residual := Ledger.recorded }
+  have pRecords : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) u4 recorded :=
+    lift_residual_path rd rfl (fun _ => trivial) confirmed
+      (Ledger.confirm_transfer.append Ledger.record_path)
+  let delivered := { recorded with multiTakeover := mtEnd }
+  have pFinish : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) recorded delivered :=
+    lift_multiTakeover_path rfl rfl (.init (fun _ => rfl)) finish rd Ledger.all_recorded (by
+      exact (show Ledger.recorded.slots.map ResidualProgress.MemberSlot.taskID =
+        u3.multiTakeover.members.map memberKey by decide).trans
+        (by
+          have keys : ∀ {x y}, WorkflowProgress.Path MultiTakeoverModel.MultiTakeoverStep x y →
+              x.members.map memberKey = y.members.map memberKey := by
+            intro x y p
+            induction p with
+            | nil => rfl
+            | cons h _ ih => exact (step_keys h).trans ih
+          exact keys (MultiTakeoverProgress.before_path before)))
+  have hEnd := multi_takeover_confirmed_of_outcomes pMt hMtOut
+  let closedCards := { delivered with residual := Ledger.finished4 }
+  have pCards : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) delivered closedCards :=
+    lift_residual_path rd rfl (fun _ => trivial) hEnd Ledger.finish_path
+  let human := { closedCards with residual := Ledger.humanDone }
+  have hHuman : UnifiedStep witnessUnifiedConfig closedCards human :=
+    .stepResidual rfl (fun _ => trivial) (fun _ => hEnd) ⟨.decideHuman, Ledger.human_step⟩ rd
+  let u5 := { human with residual := Ledger.triaged }
+  have hLeader : UnifiedStep witnessUnifiedConfig human u5 :=
+    .stepResidual rfl (fun _ => trivial) (fun _ => hEnd) ⟨.decideLeader, Ledger.leader_step⟩ rd
   have pTo5 : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified u5 :=
-    .cons hS1 (.cons hS2 (.cons hS3 (pMtLift.append pResLift)))
-  have hInv5 := (unified_safety_invariants pTo5 hInv0).1
-  have hGoals4Mt : MultiTakeoverModel.goals mtEnd = MultiTakeoverProgress.goals4 := by
-    have hEq := (MultiTakeoverProgress.multi_takeover_preserves_intent pMt).1.symm
-    have hI : MultiTakeoverModel.goals (MultiTakeoverModel.initialState
-        MultiTakeoverProgress.witnessBounds MultiTakeoverProgress.goals4 1) =
-        MultiTakeoverProgress.goals4 := by decide
-    exact hEq.trans hI
-  have hGoals4Res : resEnd.slots.map ResidualProgress.MemberSlot.goal = MultiTakeoverProgress.goals4 := by
-    simpa [u5, u4, hGoals4Mt] using hInv5.goalsSyncResidual
-  have hResPres := ResidualProgressInvariant.consistent_path (noHuman_to_residualUnified pRes) hInv4.residualCons
-  have hExpEq : resEnd.slots.map ResidualProgress.expectedTerminalOfSlot =
-      witnessResSlots4.map ResidualProgress.expectedTerminalOfSlot :=
-    ResidualProgressWrap.map_expectedTerminal_eq (by rw [hGoals4Res]; rfl) hResPres.2.2.2.1
+    (pServe.append review_prefix).append (.cons hS1 (.cons hS2 (.cons hS3
+      (pBefore.append (pRecords.append (pFinish.append
+        (pCards.append (.cons hHuman (.cons hLeader (.nil _))))))))))
   have hOut5 : unifiedOutcomes u5 = some MultiTakeoverProgress.goals4 := by
     unfold unifiedOutcomes
-    simp only [u5, u4, u3, u2, ↓reduceIte, hMtOut, hResOut, hGoals4Res, hExpEq, beq_self_eq_true, Bool.and_self]
+    simp only [u5, human, closedCards, delivered, recorded, u4, u3, u2, ↓reduceIte, hMtOut]
+    rfl
   let gsTail : List WorkflowProgress.Goal := [.deliver, .cancel, .deliver]
   let ev : IssueProviderJoint.GroupWorkEvidence := ⟨witnessAnchor, [witnessSib2, witnessSib4]⟩
   let sys0 := IssueProviderModel.initForWork (1 + 2) (some (IssueProviderJoint.workSetOf ev))
@@ -392,7 +393,7 @@ theorem unified_rework_residual_takeover_to_issue_witness :
         [witnessAnchor.boundToIssue, decide (witnessAnchor.anchorTaskID = witnessAnchor.taskID), true] = true := hWA
     simp [hWA', gsTail]
   let u6 : UnifiedState := { u5 with issueSys := some sys0 }
-  have hStepAdm : UnifiedStep witnessUnifiedConfig u5 u6 := .admitIssueResult gsTail ev sys0 rfl hAdm
+  have hStepAdm : UnifiedStep witnessUnifiedConfig u5 u6 := .admitIssueResult gsTail ev sys0 rfl hAdm rd
   have hRoom : IssueProviderInvariant.HasRoom 5 witnessUnifiedConfig.issueParams sys0 := by
     refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
   have hNotMiss : ¬ IssueProviderProgress.MissingInput witnessUnifiedConfig.issueParams
@@ -407,9 +408,43 @@ theorem unified_rework_residual_takeover_to_issue_witness :
   obtain ⟨_, _, _, hWsEnd⟩ := IssueProviderModel.clientPath_preserves_versions pIss
   let v : UnifiedState := { u6 with issueSys := some sysEnd }
   have pFull : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified v :=
-    pTo5.append (.cons hStepAdm (lift_issueClient_path rfl pIss))
+    pTo5.append (.cons hStepAdm (lift_issueClient_path rd rfl pIss))
   have hInvV := (unified_safety_invariants pFull hInv0).1
-  exact ⟨v, sysEnd, pFull, hInvV, hOut5, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, rfl, hSat, hRB, hWsEnd⟩
+  have pre : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified u4 :=
+    (pServe.append review_prefix).append (.cons hS1 (.cons hS2 (.cons hS3 pBefore)))
+  have early := no_done_before_records before (by
+    intro m mem
+    change m ∈ [MultiTakeoverModel.initSlot 1 .deliver, MultiTakeoverModel.initSlot 2 .deliver,
+      MultiTakeoverModel.initSlot 3 .cancel, MultiTakeoverModel.initSlot 4 .deliver] at mem
+    simp at mem
+    rcases mem with rfl | rfl | rfl | rfl <;> decide)
+  have refuses : ∀ t m, UnifiedStep witnessUnifiedConfig u4 t →
+      t.multiTakeover.members[0]? = some m → m.card.col ≠ 4 := by
+    intro t m ht hm
+    apply missing_record_refuses_finish ht 0 m (Ledger.active "t1") hm (fun n hn _ => early n hn) rfl rfl
+    rintro ⟨_, hc, _⟩
+    cases hc
+  let one := {u4 with residual := ⟨Ledger.waiting,Ledger.slots,Ledger.l1⟩}
+  have pOne : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified one :=
+    pre.append (lift_residual_path rd rfl (fun _ => trivial) confirmed
+      (Ledger.confirm_transfer.append (.cons Ledger.record_first (.nil _))))
+  have second : ∀ t m, UnifiedStep witnessUnifiedConfig one t →
+      t.multiTakeover.members[1]? = some m → m.card.col ≠ 4 := by
+    intro t m ht hm
+    apply missing_record_refuses_finish ht 1 m (Ledger.active "t2") hm (fun n hn _ => early n hn) rfl rfl
+    rintro ⟨_, hc, _⟩
+    cases hc
+  have swapped : ¬ UnifiedInv witnessUnifiedConfig {one with residual := {one.residual with
+      slots := [Ledger.active "t2", Ledger.active "t1", Ledger.archived, Ledger.active "t4"]}} := by
+    intro bad
+    have same := bad.idsSyncResidual.trans
+      (unified_safety_invariants pOne hInv0).1.idsSyncResidual.symm
+    have wrong : ["t2","t1","t3","t4"] = ["t1","t2","t3","t4"] := same
+    contradiction
+  have pClosed := pre.append (pRecords.append (pFinish.append pCards))
+  exact ⟨v, sysEnd, pFull, hInvV, ⟨u4, pre, confirmed, rfl, refuses, rfl⟩,
+    ⟨closedCards, pClosed, (unified_safety_invariants pClosed hInv0).1, rfl, rfl, hEnd, rd⟩,
+    ⟨one, pOne, ⟨_,rfl,rfl⟩, rfl, second, swapped⟩, rfl, rfl, rfl, hOut5, hC3, hT4, hCom3, hCom4, hRef1, hAdv1, rfl, hSat, hRB, hWsEnd⟩
 
 /-! ## Direct Cross-Subsystem Negative Controls (on single `u.residual.core`!) -/
 
@@ -431,8 +466,8 @@ theorem neg_missing_residual_blocks_done_and_issue
   refine ⟨hOut, hAdm gs ev, ?_⟩
   intro v hStep
   cases hStep with
-  | admitIssueResult gs' ev' sys0 _ hA => rw [hAdm gs' ev'] at hA; cases hA
-  | stepIssueProvider hSome _ => rw [hNoIss] at hSome; cases hSome
+  | admitIssueResult gs' ev' sys0 _ hA _ => rw [hAdm gs' ev'] at hA; cases hA
+  | stepIssueProvider hSome _ _ => rw [hNoIss] at hSome; cases hSome
   | _ => exact hNoIss
 
 /-- Negative control 2: an unclosed scheduled review batch in `u.residual.core`
@@ -450,14 +485,16 @@ theorem neg_unclosed_review_batch_blocks_delivery
     ∀ v, UnifiedStep cfg u v → v.reviewGateCleared = false ∧ v.multiTakeover.review = .intake := by
   intro v hStep
   cases hStep with
-  | clearReviewGate _ hClr => rw [hSched] at hClr; exact absurd hClr id
-  | @stepMultiTakeover mt' _ hGate _ =>
+  | clearReviewGate _ hClr _ _ => rw [hSched] at hClr; exact absurd hClr id
+  | @stepMultiTakeover mt' _ hGate _ _ _ =>
     refine ⟨hUnset, ?_⟩
     cases hR : mt'.review with
     | intake => rfl
     | reviewed =>
       have hT := hGate hR
       simp [hUnset] at hT
+  | stepTargetCommit _ _ write => cases write.sealed.symm.trans hUnset
+  | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact ⟨hUnset, hIntake⟩
   | _ => exact ⟨hUnset, hIntake⟩
 
 /-- Negative control 3: a Wave 0 prepared-but-unaccepted fix dispatch in
@@ -478,14 +515,16 @@ theorem neg_unaccepted_fix_dispatch_blocks_clear_and_delivery
     ∀ v, UnifiedStep cfg u v → v.reviewGateCleared = false ∧ v.multiTakeover.review = .intake := by
   intro v hStep
   cases hStep with
-  | clearReviewGate _ hClr => rw [hRew] at hClr; exact absurd hClr id
-  | @stepMultiTakeover mt' _ hGate _ =>
+  | clearReviewGate _ hClr _ _ => rw [hRew] at hClr; exact absurd hClr id
+  | @stepMultiTakeover mt' _ hGate _ _ _ =>
     refine ⟨hUnset, ?_⟩
     cases hR : mt'.review with
     | intake => rfl
     | reviewed =>
       have hT := hGate hR
       simp [hUnset] at hT
+  | stepTargetCommit _ _ write => cases write.sealed.symm.trans hUnset
+  | executeTaskWrite => unfold ExecutionCommit.apply; split <;> exact ⟨hUnset, hIntake⟩
   | _ => exact ⟨hUnset, hIntake⟩
 
 /-- Negative control 4: a Wave 0 expired fix dispatch (`beforeDeadline = false`
@@ -514,7 +553,7 @@ theorem neg_expired_fix_dispatch_blocks_clear_and_delivery
     simp [hExp, hPrep]
   · intro v hStep
     cases hStep with
-    | clearReviewGate _ hClr => rw [hRew] at hClr; exact absurd hClr id
+    | clearReviewGate _ hClr _ _ => rw [hRew] at hClr; exact absurd hClr id
     | _ => exact hUnset
 
 /-- Negative control 5: a lapsed/stale coordinator generation inside `UnifiedState`
@@ -530,10 +569,17 @@ theorem neg_stale_generation_blocks_unified_write_and_confirm
       v.multiTakeover.target.ph ≠ 3 ∧ v.multiTakeover.committedExecs 1 = none := by
   intro v hStep
   cases hStep with
-  | stepMultiTakeover _ _ hs =>
+  | stepTargetCommit _ _ write =>
+    exact MultiTakeoverProgress.refuse_stale_coord_confirm _ (hMt ▸ write.service)
+  | stepMultiTakeover _ _ hs _ _ =>
     exact MultiTakeoverProgress.refuse_stale_coord_confirm _ (hMt ▸ hs)
+  | executeTaskWrite =>
+    unfold ExecutionCommit.apply
+    split <;> change u.multiTakeover.target.ph ≠ 3 ∧ u.multiTakeover.committedExecs 1 = none <;>
+      rw [hMt] <;> exact ⟨(by intro h; cases h), rfl⟩
   | _ =>
-    rw [hMt]; exact ⟨by decide, rfl⟩
+    try dsimp only [applyTxn, OrderTxn.board, restartOrder, withoutPeer, detachGroup]
+    rw [hMt]; exact ⟨(by intro h; cases h), rfl⟩
 
 /-- Negative control 6: even after unified board completion (`unifiedOutcomes = some [.deliver, .deliver]`),
 a large delivered sibling lacking `report.md` (`report = none`) causes
@@ -559,8 +605,8 @@ theorem neg_missing_large_report_blocks_admitFromUnified
   refine ⟨hNone [.deliver], ?_⟩
   intro v hStep
   cases hStep with
-  | admitIssueResult gs' ev' _ _ hA => rw [hNone gs' ev'] at hA; cases hA
-  | stepIssueProvider hSome _ => rw [hNoIss] at hSome; cases hSome
+  | admitIssueResult gs' ev' _ _ hA _ => rw [hNone gs' ev'] at hA; cases hA
+  | stepIssueProvider hSome _ _ => rw [hNoIss] at hSome; cases hSome
   | _ => exact hNoIss
 
 /-- Negative control 7: cross-group evidence (a sibling whose `anchorTaskID ≠ u.anchorEvidence.taskID`)
@@ -594,11 +640,19 @@ theorem neg_unconfirmed_multi_takeover_blocks_residual_done
   intro res' hNe hStep
   generalize hv : ({ u with residual := res' } : UnifiedState) = v at hStep
   cases hStep with
-  | stepResidual _ _ hMtConf _ =>
+  | stepResidual _ _ hMtConf _ _ =>
     obtain ⟨m, hm, hDel⟩ := hDelivMem
     obtain ⟨rg, ce, hCe, _⟩ := (hMtConf hIn).1 m hm hDel
     rw [hNoComm rg] at hCe
     cases hCe
+  | recoverHolders _ confirmed _ _ =>
+    obtain ⟨m, hm, hDel⟩ := hDelivMem
+    obtain ⟨rg, ce, hCe, _⟩ := confirmed.1 m hm hDel
+    rw [hNoComm rg] at hCe
+    cases hCe
+  | stepRoster current _ _ _ _ | stepDetach _ current =>
+    have plan := current.2
+    split at plan <;> simp_all [InDeliveryCore]
   | _ =>
     have hEq : res' = u.residual := congrArg UnifiedState.residual hv
     exact hNe hEq.symm
@@ -619,8 +673,37 @@ def audited : List Lean.Name :=
     ``multi_takeover_confirmed_of_outcomes,
     ``split_joint_path_with_review_gate,
     ``unified_rework_residual_to_issue_outcome,
+    ``Prefix.bind_at,
+    ``OrdersStable.expire,
+    ``orders_aligned_step,
+    ``stops_after_release,
+    ``release_budget,
+    ``orders_aligned_follow,
+    ``bound_change_requires_service,
+    ``verified_release_evidence,
+    ``release_bound,
+    ``release_prefix,
+    ``drain_unbound,
     ``unified_workflow_progress,
+    ``unified_workflow_progress_rework,
+    ``ResidualProgress.recovered_receipt_scoped,
+    ``complete_delivery,
+    ``single_progress,
+    ``review_progress,
+    ``Rework.rework_path,
+    ``MultiTakeoverProgress.w4_phase3,
+    ``confirmed_then_finish,
+    ``Ledger.confirm_transfer,
+    ``step_keys,
+    ``Ledger.record_first,
+    ``Ledger.record_path,
+    ``Ledger.all_recorded,
+    ``Ledger.finish_path,
+    ``Ledger.human_step,
+    ``Ledger.leader_step,
+    ``Ledger.terminal_triage,
     ``unified_rework_residual_takeover_to_issue_witness,
+
     ``neg_missing_residual_blocks_done_and_issue,
     ``neg_unclosed_review_batch_blocks_delivery,
     ``neg_unaccepted_fix_dispatch_blocks_clear_and_delivery,

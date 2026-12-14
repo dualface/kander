@@ -64,11 +64,13 @@ All single-machine safety theorems and joint progress theorems pass `formal/Audi
 
 ## External TCB Assumptions
 
+`ExternalTCB Commit` supplies the abstract history, merge oracle and replay predicate. Git setup, service availability, durable storage and lease availability are external conditions for executing the modeled continuations.
+
 The proofs rely explicitly on the following external trusted computing base assumptions:
 
 1. **Lean kernel and generator:** Lean 4 kernel with only `propext`, `Classical.choice`, and `Quot.sound`; differential vector compensation (`integrationclient` depth 5, `integrationaction` depth 5, `integrationclientguards` depth 1 exhaustive).
 2. **Git object-level semantics & CAS transport:** Git ≥ 2.38 (`merge-tree --write-tree`), configured author/committer identity (`user.useConfigOnly=true`), accurate ancestry and normalized patch diffing (`git merge-base --is-ancestor`, `git diff`, `NormalizePatch`), atomic compare-and-swap remote updates (`UpdateRef` with expected target), and eventual target quiescence / conflict-free mergeability on the completion window (a permanently conflicting target aborts cleanly per `conflict_aborts_cleanly`, and an endlessly moving target exhausts 3 passes with `remote.integration_target_moving` until the caller retries on a stable window).
-3. **Service, storage, and authority:** exclusive project locks, durable board transactions and server idempotency receipts, atomic local journal and sidecar ownership persistence (`BeginAction`/`Save` plus `<journal>.pending-auto-merges` before `git update-ref`), standing actor lease (`actorLeaseStanding`), and sufficient generation/revision/attempt/call-key counter headroom.
+3. **Service, storage, and authority:** exclusive project locks, durable board transactions and server idempotency receipts, atomic local journal and sidecar ownership persistence (`BeginAction`/`Save` plus `<journal>.pending-auto-merges` before `git update-ref`), standing actor lease, and sufficient generation/revision/attempt/call-key counter headroom.
 
 ## Verification Evidence
 

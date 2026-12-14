@@ -36,9 +36,6 @@ private def natTCB : ExternalTCB Nat where
   merge_anc_source t r m h := by cases h; omega
   merge_strict_target t r m h := by cases h; omega
   replayVerified _ _ := False
-  gitIdentityAndVersion238 := True
-  serviceAndStorageAvailable := True
-  actorLeaseStanding := True
 
 private def witnessBounds : Bounds where
   maxAttempts := 4
@@ -314,7 +311,7 @@ theorem witness_crash_restart_adopt_automerge :
     .cons s0 (.cons s1 (.cons s2 (.cons s3 (.cons s3s (.single s4)))))
   obtain ⟨wEnd, hFromMid, hPh3, hOp2, hStg, hPin, hCar, _, _, _, _⟩ :=
     target_rewrite_progress_from_any_cut natTCB witnessBounds 10 1 0 false hToMid
-      (fun t => ⟨max t 10 + 1, rfl⟩) trivial trivial trivial
+      (fun t => ⟨max t 10 + 1, rfl⟩)
       (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => ⟨by decide, by decide, by decide⟩)
   exact ⟨wMid, wEnd, hToMid, rfl, rfl, rfl, hFromMid, hPh3, hOp2, hStg, hPin, hCar⟩
 
@@ -494,7 +491,7 @@ theorem witness_orphan_staged_automerge_ref_cleaned_on_restart :
       ⟨show 1 ≤ 11 by decide, show 10 ≤ 11 by decide, show ¬(11 ≤ 1) by decide⟩
   obtain ⟨wEnd, hp, hPh3, hOp2, hStg, hPin, hCar, _, _, _, _⟩ :=
     target_rewrite_progress_from_any_cut natTCB witnessBounds 10 1 0 false (.single s0)
-      (fun t => ⟨max t 10 + 1, rfl⟩) trivial trivial trivial
+      (fun t => ⟨max t 10 + 1, rfl⟩)
       (fun _ => by decide) (fun _ => by decide) (fun _ => by decide) (fun _ => ⟨by decide, by decide, by decide⟩)
   exact ⟨wCut, wEnd, .single s0, rfl, rfl, hp, hPh3, hOp2, hStg, hPin, hCar⟩
 
@@ -509,9 +506,6 @@ private def replayNatTCB : ExternalTCB Nat where
   merge_anc_source t r m h := by cases h; omega
   merge_strict_target t r m h := by cases h; omega
   replayVerified _ t := t = 2
-  gitIdentityAndVersion238 := True
-  serviceAndStorageAvailable := True
-  actorLeaseStanding := True
 
 theorem witness_normalized_replay_no_push :
     ∃ wEnd,

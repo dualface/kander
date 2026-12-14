@@ -25,7 +25,7 @@ type preparedIdentity struct {
 	proof   client.Claim
 }
 
-func prepareWithVersion(t *testing.T, version string) preparedIdentity {
+func newPrepareIdentity(t *testing.T, version string) preparedIdentity {
 	t.Helper()
 	f := newFixture(t)
 	p := f.project("host-a")
@@ -43,19 +43,52 @@ func prepareWithVersion(t *testing.T, version string) preparedIdentity {
 		Version:      version,
 		WriterHash:   board.ReviewDigest([]byte(secret)),
 	}
-	raw, err := p.ReviewRuntime(t.Context(), "prepare", request.Input.RunID, "prepare", request, &proof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var prepared board.ReviewPreparation
-	if err := json.Unmarshal(raw, &prepared); err != nil || !prepared.Fresh {
-		t.Fatalf("first prepare: %+v %v", prepared, err)
-	}
 	return preparedIdentity{f: f, p: p, request: request, proof: proof}
 }
 
-// retry sends a same-ID prepare as a separate request, so it never matches the
-// receipt of the first one.
+func prepareWithVersion(t *testing.T, version string) preparedIdentity {
+	t.Helper()
+	s := newPrepareIdentity(t, version)
+	prepared, err := s.retry(t, "prepare", s.request, s.proof)
+	if err != nil || !prepared.Fresh {
+		t.Fatalf("first prepare: %+v %v", prepared, err)
+	}
+	return s
+}
+
+func TestPrepareRetryConcurrentSameKey(t *testing.T) {
+	s := newPrepareIdentity(t, "test")
+	type result struct {
+		prepared board.ReviewPreparation
+		err      error
+	}
+	const attempts = 6
+	results := make(chan result, attempts)
+	start := make(chan struct{})
+	for range attempts {
+		go func() {
+			<-start
+			prepared, err := s.retry(t, "prepare", s.request, s.proof)
+			results <- result{prepared, err}
+		}()
+	}
+	close(start)
+	fresh := 0
+	for range attempts {
+		r := <-results
+		if r.err != nil || r.prepared.Run.RunID != s.request.Input.RunID {
+			t.Errorf("concurrent prepare: %+v %v", r.prepared, r.err)
+		}
+		if r.prepared.Fresh {
+			fresh++
+		}
+	}
+	if fresh != 1 {
+		t.Fatalf("fresh authorizations = %d, want one", fresh)
+	}
+}
+
+// retry sends a same-ID prepare with the given idempotency key.
 func (s preparedIdentity) retry(t *testing.T, key string, request api.ReviewPrepare, proof client.Claim) (board.ReviewPreparation, error) {
 	t.Helper()
 	raw, err := s.p.ReviewRuntime(t.Context(), key, request.Input.RunID, "prepare", request, &proof)
@@ -195,5 +228,74 @@ func TestPrepareRetryAcceptsDigestWrittenByOlderBinary(t *testing.T) {
 	prepared, err := s.retry(t, "retry-newer", again, s.proof)
 	if err != nil || prepared.Fresh {
 		t.Fatalf("retry of a run an older binary prepared: %+v %v", prepared, err)
+	}
+}
+
+// A matching writer and digest cannot replace the current card and batch
+// checks, even for an exact replay of the original idempotency key.
+func TestPrepareRetryRevalidatesBoard(t *testing.T) {
+	for _, test := range []struct{ name, reason string }{
+		{"missing-batch", "missing batch"}, {"requirements", "requirements conflict"}, {"card", "report_language"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := prepareWithVersion(t, "test")
+			before, writer := s.records(t)
+			parent, name := "batches", s.request.Input.BatchID+".json"
+			if test.name == "card" {
+				parent, name = s.request.Input.TaskIDs[0], "spec.md"
+			}
+			var path string
+			if err := filepath.WalkDir(s.f.dir, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && d.Name() == name && filepath.Base(filepath.Dir(p)) == parent {
+					path = p
+				}
+				return err
+			}); err != nil || path == "" {
+				t.Fatalf("fixture path for %s: %v", name, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch test.name {
+			case "card":
+				changed := strings.Replace(string(data), "- LANGUAGE: en", "- LANGUAGE: ja", 1)
+				if changed == string(data) {
+					t.Fatal("expected English card")
+				}
+				err = os.WriteFile(path, []byte(changed), 0600)
+			case "missing-batch":
+				err = os.Remove(path)
+			case "requirements":
+				var batch board.ReviewBatch
+				if err := json.Unmarshal(data, &batch); err != nil {
+					t.Fatal(err)
+				}
+				batch.Requirements["Security"] = "required"
+				changed, marshalErr := json.Marshal(batch)
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				err = os.WriteFile(path, changed, 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"prepare", "separate-key"} {
+				if replay, err := s.retry(t, key, s.request, s.proof); err == nil || !strings.Contains(err.Error(), test.reason) || replay.Fresh {
+					t.Fatalf("retry %s returned %+v err=%v", key, replay, err)
+				}
+			}
+			after, writerAfter := s.records(t)
+			if string(before) != string(after) || string(writer) != string(writerAfter) {
+				t.Fatal("refusal changed prepared records")
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if replay, err := s.retry(t, "prepare", s.request, s.proof); err != nil || replay.Fresh {
+				t.Fatalf("restored retry: %+v %v", replay, err)
+			}
+		})
 	}
 }

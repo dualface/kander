@@ -434,19 +434,10 @@ theorem authorized_progress_from_clean {p : Params} {author : Nat} {body : Strin
     exact ⟨sPub, .single hstepPub, ⟨by dsimp [sPub]; omega, .inl rfl, rfl, hrc, hvisPub⟩,
       durableReadBack_of_persisted p sPub _ rfl (by dsimp [sPub]; omega)⟩
 
-/-- Universal reachable-prefix progress theorem (PMQA-002):
-Fixing ANY of the five intended terminal outcomes `goal : Outcome` and an
-optional sourced human grant `grant : Option UserGrant`, EVERY prefix `s`
-reachable from the real initial state `init` satisfies exact 3-way classification:
-1. Blocked on an unobservable pre-send cut (`beforePost` or `beforeClose`), OR
-2. Blocked on a missing sourced external input (`MissingInput p author body goal grant s`), OR
-3. Reaches `satisfies goal t` via a finite `ClientStep` suffix (preserving
-   `t.workVer = s.workVer`, `t.stateVer = s.stateVer`, and `t.existingComments = s.existingComments`,
-   with NO fabricated `newWorkVersion`, `providerExternalComment`, `remoteReopen`,
-   or unsourced grant), with independent `durableReadBack` and monotonic consent
-   and prior-record history. -/
-theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body : String}
-    {s : Sys} (hreach : Path (Step p author body) init s) (hroom : HasRoom 7 p s)
+/-- Admitted work sets use their own initial identity. The classification
+depends only on the maintained invariant. -/
+theorem invariant_classified_progress {p : Params} {author : Nat} {body : String}
+    {s : Sys} (inv : SysInv p body s) (hroom : HasRoom 7 p s)
     (goal : Outcome) (grant : Option UserGrant) :
     (s.record.st = 1 ∧ s.postPending = some .beforePost) ∨
     (s.remoteClosed = false ∧ s.closePending = some .beforeClose ∧ hasUncertainCloseOn s.stateVer s.decisions) ∨
@@ -458,7 +449,6 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
       durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ ∧
       s.decisions.map IssueDecisionProgress.Entry.consent <+: t.decisions.map IssueDecisionProgress.Entry.consent ∧
       s.priorRecords <+: t.priorRecords := by
-  have inv : SysInv p body s := reachable_sys_inv hreach
   have finishPub : ∀ {u : Sys}, SysInv p body u → (u.record.st = 2 ∨ u.record.st = 3) →
       HasRoom 5 p u →
       (u.remoteClosed = false ∧ u.closePending = some .beforeClose ∧ hasUncertainCloseOn u.stateVer u.decisions) ∨
@@ -626,7 +616,13 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
             reveal_and_inspect_settles_post (grant := grant) h1 hunc1 hfull1 hcid hbound inv.existingNonMatch haccVis
               ⟨by have := hroom.1; omega, hroom.2.1, hroom.2.2.1, hroom.2.2.2.1,
                 hroom.2.2.2.2.1, hroom.2.2.2.2.2.1, hroom.2.2.2.2.2.2.1, hroom.2.2.2.2.2.2.2⟩
-          have inv2 : SysInv p body s2 := reachable_sys_inv (hreach.append (Path.map ClientStep.toStep hs2))
+          have inv2 : SysInv p body s2 := by
+            have liftInv : ∀ {a b}, Path (Step p author body) a b → SysInv p body a → SysInv p body b := by
+              intro a b hab
+              induction hab with
+              | nil => exact id
+              | cons e _ ih => exact fun h => ih (step_preserves_inv h e)
+            exact liftInv (Path.map ClientStep.toStep hs2) inv
           obtain ⟨hwk2, hsv2, _, _⟩ := clientPath_preserves_versions hs2
           have hroom2 : HasRoom 5 p s2 :=
             ⟨by have := hroom.1; omega, by have := hroom.2.1; omega, by have := hroom.2.2.1; omega,
@@ -794,6 +790,32 @@ theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body :
 
 /-! ## Blocked converse theorems when sourced external inputs are absent (PMQA-002) -/
 
+/-- Universal reachable-prefix progress theorem (PMQA-002):
+Fixing ANY of the five intended terminal outcomes `goal : Outcome` and an
+optional sourced human grant `grant : Option UserGrant`, EVERY prefix `s`
+reachable from the real initial state `init` satisfies exact 3-way classification:
+1. Blocked on an unobservable pre-send cut (`beforePost` or `beforeClose`), OR
+2. Blocked on a missing sourced external input (`MissingInput p author body goal grant s`), OR
+3. Reaches `satisfies goal t` via a finite `ClientStep` suffix (preserving
+   `t.workVer = s.workVer`, `t.stateVer = s.stateVer`, and `t.existingComments = s.existingComments`,
+   with NO fabricated `newWorkVersion`, `providerExternalComment`, `remoteReopen`,
+   or unsourced grant), with independent `durableReadBack` and monotonic consent
+   and prior-record history. -/
+theorem reachable_prefix_classified_progress {p : Params} {author : Nat} {body : String}
+    {s : Sys} (hreach : Path (Step p author body) init s) (hroom : HasRoom 7 p s)
+    (goal : Outcome) (grant : Option UserGrant) :
+    (s.record.st = 1 ∧ s.postPending = some .beforePost) ∨
+    (s.remoteClosed = false ∧ s.closePending = some .beforeClose ∧ hasUncertainCloseOn s.stateVer s.decisions) ∨
+    MissingInput p author body goal grant s ∨
+    ∃ t, Path (ClientStep p author body grant) s t ∧
+      t.workVer = s.workVer ∧
+      t.stateVer = s.stateVer ∧
+      satisfies goal t ∧
+      durableReadBack p t = some ⟨t.rev, t.workSet, t.priorRecords, t.record, t.decisions⟩ ∧
+      s.decisions.map IssueDecisionProgress.Entry.consent <+: t.decisions.map IssueDecisionProgress.Entry.consent ∧
+      s.priorRecords <+: t.priorRecords := by
+  exact invariant_classified_progress (reachable_sys_inv hreach) hroom goal grant
+
 /-- Without an external `newWorkVersion`, an already-equivalent record (`st = 3`)
 on the fixed `workVer` can never become `publishedOnly` (`st = 2`) under
 `ClientStep`: `apply` can only reassess the existing record. -/
@@ -918,6 +940,7 @@ def audited : List Lean.Name := [
   ``reveal_and_inspect_settles_close,
   ``decide_from_published_open,
   ``authorized_progress_from_clean,
+  ``invariant_classified_progress,
   ``reachable_prefix_classified_progress,
   ``equivalent_cannot_publish_without_new_version,
   ``clean_without_visible_comment_cannot_be_equivalent,

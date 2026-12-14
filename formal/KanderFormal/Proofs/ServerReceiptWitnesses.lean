@@ -65,9 +65,9 @@ theorem witness_cut1_crash_before_apply :
   have hr3 := reach_step hr2 h3
   have h4 : step M p2 (enc s3) ⟨"gateCheckPending", [boolV true]⟩ = some (enc s4) := by
     rw [step_gateCheckPending p2 s3 (bounds_of_reach hr3)]; decide
-  let s5 := nextFinish s4 false true 0 false true
+  let s5 := nextFinish s4 false false 0 false true
   have hr4 := reach_step hr3 h4
-  have h5 : step M p2 (enc s4) ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ =
+  have h5 : step M p2 (enc s4) ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ =
       some (enc s5) := by
     rw [step_finish p2 s4 (bounds_of_reach hr4)]; decide
   let s6 := nextReplay s5 false true
@@ -78,8 +78,8 @@ theorem witness_cut1_crash_before_apply :
     .lookup 0 true true 0 false true false true false true
       rfl rfl (by decide) rfl rfl rfl (by decide) (by decide) (by decide)
   have hf5 : FaithfulEvent rfScoped .directOk s4
-      ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ :=
-    .finish false true 0 false true (by decide) (fun _ => rfl) (by decide)
+      ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ :=
+    .finish false false 0 false true (by decide) rfl (by decide)
       (fun h => by cases h) (by decide) (by decide)
   have hf6 : FaithfulEvent rfScoped .directOk s5 ⟨"replay", [boolV false, boolV true]⟩ :=
     .replay false true (by decide) (by decide)
@@ -252,7 +252,7 @@ theorem witness_confirm_pending_crash_staged_gate_converges :
       rfl rfl (by decide) rfl rfl rfl (by decide) (by decide) (by decide)
   have hf6 : FaithfulEvent rfConfirm roConfirmUnpubTransient s5
       ⟨"finish", [boolV true, boolV true, enumV 2, boolV true, boolV false]⟩ :=
-    .finish true true 2 true false (by decide) (fun _ => rfl) (by decide)
+    .finish true true 2 true false (by decide) rfl (by decide)
       (fun _ _ => rfl) (by decide) (by decide)
   have hf7 : FaithfulEvent rfConfirm roConfirmUnpubTransient sUnpub
       ⟨"lookup", [enumV 0, boolV true, boolV true, enumV 0,
@@ -288,7 +288,7 @@ updates the card revision; the client retries with the original key and stale
    `InspectApplied(false)` -> `GateCheckPending(true)`.
 2. `board.ConfirmRequest` rejects with a deterministic `apiErr` (`outKind = 1`)
    WITHOUT calling `StageTxCommit`.
-3. `Finish(committedDone = false, committedMatch = true, ok = 1, ic = false, cp = true)`
+3. `Finish(committedDone = false, committedMatch = false, ok = 1, ic = false, cp = true)`
    persists `done` (`lastAction = 16`, `slotIsConfirm200 = false`,
    `domainCommitted = false`, `commitCount = 0`).
 4. Subsequent same-key `Lookup(done, ic = false, cp = true)` replays the stored
@@ -325,9 +325,9 @@ theorem witness_confirm_pending_crash_revision_conflict_converges :
   have hr3 := reach_step hr2 h3
   have h4 : step M p2 (enc s3) ⟨"gateCheckPending", [boolV true]⟩ = some (enc s4) := by
     rw [step_gateCheckPending p2 s3 (bounds_of_reach hr3)]; decide
-  let sErrDone := nextFinish s4 false true 1 false true
+  let sErrDone := nextFinish s4 false false 1 false true
   have hr4 := reach_step hr3 h4
-  have h5 : step M p2 (enc s4) ⟨"finish", [boolV false, boolV true, enumV 1, boolV false, boolV true]⟩ =
+  have h5 : step M p2 (enc s4) ⟨"finish", [boolV false, boolV false, enumV 1, boolV false, boolV true]⟩ =
       some (enc sErrDone) := by
     rw [step_finish p2 s4 (bounds_of_reach hr4)]; decide
   have hre := reach_step hr4 h5
@@ -341,8 +341,8 @@ theorem witness_confirm_pending_crash_revision_conflict_converges :
     .lookup 0 true true 0 false true false true false true
       rfl rfl (by decide) rfl rfl rfl (by decide) (by decide) (by decide)
   have hf5 : FaithfulEvent rfConfirm .apiErrRefusal s4
-      ⟨"finish", [boolV false, boolV true, enumV 1, boolV false, boolV true]⟩ :=
-    .finish false true 1 false true (by decide) (fun h => by cases h) (by decide)
+      ⟨"finish", [boolV false, boolV false, enumV 1, boolV false, boolV true]⟩ :=
+    .finish false false 1 false true (by decide) rfl (by decide)
       (fun _ h0 => by cases h0) (by decide) (by decide)
   have hf6 : FaithfulEvent rfConfirm .apiErrRefusal sErrDone
       ⟨"lookup", [enumV 0, boolV true, boolV true, enumV 0,
@@ -367,8 +367,8 @@ theorem witness_cut4_transient_error_retry :
     ∃ sKeep y, Reachable M p2 (enc sKeep) ∧ sKeep.slotStatus = 1 ∧
       sKeep.lastAction = 15 ∧ FaithfulRecoveryTrace rfScoped .directOk p2 sKeep y ∧
       ConvergedFor rfScoped .directOk sKeep y := by
-  let sKeep := nextFinish sScopedRunning false true 2 false true
-  have h1 : step M p2 (enc sScopedRunning) ⟨"finish", [boolV false, boolV true, enumV 2, boolV false, boolV true]⟩ =
+  let sKeep := nextFinish sScopedRunning false false 2 false true
+  have h1 : step M p2 (enc sScopedRunning) ⟨"finish", [boolV false, boolV false, enumV 2, boolV false, boolV true]⟩ =
       some (enc sKeep) := by
     rw [step_finish p2 sScopedRunning (bounds_of_reach reach_scoped_running)]; decide
   have hr1 := reach_step reach_scoped_running h1
@@ -384,8 +384,8 @@ theorem witness_cut5_done_response_lost :
     ∃ sDone y, Reachable M p2 (enc sDone) ∧ sDone.slotStatus = 2 ∧
       sDone.domainCommitted = true ∧ FaithfulRecoveryTrace rfScoped .directOk p2 sDone y ∧
       ConvergedFor rfScoped .directOk sDone y ∧ y.commitCount = 1 ∧ y.postCommitRuns = 0 := by
-  let sDone := nextFinish sScopedRunning false true 0 false true
-  have h1 : step M p2 (enc sScopedRunning) ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ =
+  let sDone := nextFinish sScopedRunning false false 0 false true
+  have h1 : step M p2 (enc sScopedRunning) ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ =
       some (enc sDone) := by
     rw [step_finish p2 sScopedRunning (bounds_of_reach reach_scoped_running)]; decide
   have hr1 := reach_step reach_scoped_running h1
@@ -425,7 +425,7 @@ private def sLiveKeyADone : RS :=
   let a1 := nextLookup initRS 1 true false 0 false true false true false true
   let a2 := nextGateCheckNew a1 true
   let a3 := nextSlotPendingTxCheck a2 false
-  nextFinish a3 false true 0 false true
+  nextFinish a3 false false 0 false true
 
 private def sLiveKeyBRunning : RS :=
   let b1 := nextLookup sLiveKeyADone 1 true false 0 false true false true false true
@@ -446,7 +446,7 @@ private theorem reach_live_key_a_done : Reachable M p2 (enc sLiveKeyADone) := by
   have h3 : step M p2 (enc a2) ⟨"slotPendingTxCheck", [boolV false]⟩ = some (enc a3) := by
     rw [step_slotPendingTxCheck p2 a2 (bounds_of_reach hr2)]; decide
   have hr3 := reach_step hr2 h3
-  have h4 : step M p2 (enc a3) ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ =
+  have h4 : step M p2 (enc a3) ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ =
       some (enc sLiveKeyADone) := by
     rw [step_finish p2 a3 (bounds_of_reach hr3)]; decide
   exact reach_step hr3 h4
@@ -499,8 +499,8 @@ theorem witness_live_slot_key_b_lost_response_replays :
       FaithfulRecoveryTrace rfLive .directOk p2 sBDone y ∧
       ConvergedFor rfLive .directOk sBDone y ∧
       y.slotOverwritten = true ∧ y.commitCount = 1 ∧ y.postCommitRuns = 0 := by
-  let sBDone := nextFinish sLiveKeyBRunning false true 0 false true
-  have hf : step M p2 (enc sLiveKeyBRunning) ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ =
+  let sBDone := nextFinish sLiveKeyBRunning false false 0 false true
+  have hf : step M p2 (enc sLiveKeyBRunning) ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ =
       some (enc sBDone) := by
     rw [step_finish p2 sLiveKeyBRunning (bounds_of_reach reach_live_key_b_running)]; decide
   have hrbd := reach_step reach_live_key_b_running hf

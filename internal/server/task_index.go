@@ -62,6 +62,32 @@ func (p *project) markIndexTask(id string) {
 	p.indexDirty[id] = struct{}{}
 }
 
+// lockBoard takes mu for board access. Check closure and import failure after
+// acquiring it so an already queued request cannot reach the board.
+func (p *project) lockBoard() error {
+	return p.lockBoardOnWait(nil)
+}
+
+// With a wait observer, TryLock is the acquisition itself. On contention
+// the request is committed to the blocking path before it signals the test.
+func (p *project) lockBoardOnWait(onWait func()) error {
+	if onWait == nil || !p.mu.TryLock() {
+		if onWait != nil {
+			onWait()
+		}
+		p.mu.Lock()
+	}
+	if p.server.closing.Load() {
+		p.mu.Unlock()
+		return closingError()
+	}
+	if p.importBroken {
+		p.mu.Unlock()
+		return apiError(api.CodeNotReady, "project "+p.info.Name+" has an unfinished board import; restart the server to recover it")
+	}
+	return nil
+}
+
 // unlockBoard is the publication barrier for every project operation. Its
 // caller still holds the project lock, so readers cannot see committed files
 // paired with stale index rows, even when an operation returns a domain error.
@@ -74,16 +100,22 @@ func (p *project) unlockBoard() {
 	// A closure, because the lease pause below can create the map.
 	defer func() { clear(p.indexDirty) }()
 	if p.importBroken {
-		_, _ = boardrecovery.Step(
-			boardrecovery.State{
-				Phase:        boardrecovery.ProjectPhaseRebuilding,
-				WorkerActive: p.indexWake != nil,
-			},
-			boardrecovery.MarkImportBroken{},
-			boardrecovery.Params{},
-		)
-		p.indexRebuilding.Store(true)
-		p.wakeIndexRebuild()
+		// Project the phase before the import failure was latched.
+		state := p.recoveryState(false, false)
+		state.Phase = boardrecovery.ProjectPhaseReady
+		if p.indexRebuilding.Load() {
+			state.Phase = boardrecovery.ProjectPhaseRebuilding
+		}
+		state.IndexValid = state.Phase == boardrecovery.ProjectPhaseReady && p.index != nil
+		next, ok := boardRecoveryStep(state, boardrecovery.MarkImportBroken{}, boardrecovery.Params{})
+		if !ok || next.Phase != boardrecovery.ProjectPhaseBroken || next.IndexValid {
+			p.invalidateIndex(errors.New("board recovery kernel refused broken import"))
+			return
+		}
+		p.indexRebuilding.Store(!next.IndexValid)
+		if next.WorkerActive {
+			p.wakeIndexRebuild()
+		}
 		return
 	}
 	if p.indexFull {

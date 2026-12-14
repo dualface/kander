@@ -86,7 +86,7 @@ theorem split_joint_path_at_delivery
         hOracle sl (List.mem_of_getElem? hi) hDel
       obtain ⟨t, pFin, hCardOut⟩ :=
         finish_transfer_from_consistent true oracle gs snap slots l hConsB hHolders hExecT hSeqRoom hNextRoom
-      exact ⟨t, .cons hStepU pFin, hCardOut⟩
+      exact ⟨t, .cons hStepU (recorded_no_triage pFin), hCardOut⟩
     | _ =>
       subst hJ
       obtain ⟨t, pRestU, hCardOut⟩ := ih (fun _ h => by cases h) hOut hConsB
@@ -554,7 +554,7 @@ theorem deliver_with_pending_proposal_completes_then_human_decides :
     ⟨.completeWrap, rfl, .completeWrapMember (before := []) (after := []) (bs := []) (as := [])
       cf11 (Or.inl rfl) rfl rfl rfl rfl rfl rfl hEx1 WorkflowRecords.wrap_checked.2.2.1 w1_stage⟩
   have hS4 : UnifiedStep sDone sFinal :=
-    ⟨.acceptHuman, .acceptProposalsHuman "human-1" [] none (fun r => r) (fun _ => false) w1_acc⟩
+    ⟨.acceptHuman, .acceptProposalsHuman "human-1" [] none (fun r => r) (fun _ => false) rfl w1_acc⟩
   have hOutDone : cardOutcomes sDone = some [.done] := by
     have hw : WorkflowProgress.outcomes (.wrap [some .done]) = some [.deliver] := by decide
     simp [cardOutcomes, FlowCore.outcomes, sDone, hw, w1SlotDone, w1Slot]

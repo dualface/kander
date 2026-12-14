@@ -27,7 +27,8 @@ abbrev SI := KanderFormal.Proofs.ServerIntegration.M
 /-! ## Explicit External TCB Assumptions and Bounds -/
 
 /-- Explicit external TCB assumptions for integration under external target
-rewrites. Each theorem depends only on the hypotheses passed explicitly. -/
+rewrites. Git identity and Git ≥ 2.38, service and storage availability, and
+actor lease availability remain operational assumptions. -/
 structure ExternalTCB (Commit : Type) where
   Anc : Commit → Commit → Prop
   anc_refl : ∀ c, Anc c c
@@ -37,9 +38,6 @@ structure ExternalTCB (Commit : Type) where
   merge_anc_source : ∀ t r m, mergeCommit t r = some m → Anc r m
   merge_strict_target : ∀ t r m, mergeCommit t r = some m → ¬Anc m t
   replayVerified : Commit → Commit → Prop
-  gitIdentityAndVersion238 : Prop
-  serviceAndStorageAvailable : Prop
-  actorLeaseStanding : Prop
 
 /-- Counter bounds across client and server kernels. -/
 structure Bounds where

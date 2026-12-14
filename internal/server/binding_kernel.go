@@ -254,11 +254,15 @@ func (p *project) decideBindingApplied(r bindingAudit, voided, receiptMatch bool
 
 func (p *project) requireBoundForStartOrder() error {
 	st, _, params := projectBindingState(p.info.Remote, 0, false, 0)
-	if projectbinding.IsBound(st, params) {
+	// Local bindings need the concrete host, checked by decideAllowStartHost
+	// after the task and heartbeat lookup. All others can be decided now.
+	if projectbinding.IsLocal(st, params) {
 		return nil
 	}
-	p.stepBinding(st, projectbinding.AllowStartHost{SameHost: false}, params)
-	return apiError(api.CodeRemoteRequired, "project "+p.info.Name+" has no Git remote; a start on another host needs one")
+	if _, ok := p.stepBinding(st, projectbinding.AllowStartHost{}, params); !ok {
+		return apiError(api.CodeRemoteRequired, "project "+p.info.Name+" has no Git remote; a start on another host needs one")
+	}
+	return nil
 }
 
 func (p *project) decideAllowStartHost(host hostRecord) error {

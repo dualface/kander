@@ -268,6 +268,9 @@ func (p *project) orderTransition(scope receiptScope, operation, id string, requ
 		}
 		before := o
 		if !stepOrder(&o, event, 0) {
+			if accept, ok := event.(startorder.Accept); ok && !accept.Target {
+				return outcome{err: refused(before, "only its target host takes it")}
+			}
 			return outcome{err: refused(before, "the request does not apply")}
 		}
 		o.UpdatedAt = p.server.now()
@@ -282,13 +285,10 @@ func (p *project) orderTransition(scope receiptScope, operation, id string, requ
 func (p *project) acceptOrder(scope receiptScope, id, clientID string) outcome {
 	return p.orderTransition(scope, "start-order-accept:"+id, id, clientID, func(o *api.StartOrder) (startorder.Event, bool, error) {
 		target := o.TargetClientID == clientID
-		if o.State == api.StartOrderAccepted && target {
+		if target && startorder.RetryAccept(orderState(*o, 0), startOrderParams) {
 			return nil, true, nil
 		}
-		if !target {
-			return nil, false, refused(*o, "only its target host takes it")
-		}
-		return startorder.Accept{Target: true}, false, nil
+		return startorder.Accept{Target: target}, false, nil
 	})
 }
 
@@ -307,7 +307,7 @@ func (p *project) failOrder(scope receiptScope, id, clientID string, failure api
 
 func (p *project) cancelOrder(scope receiptScope, id, clientID string) outcome {
 	return p.orderTransition(scope, "start-order-cancel:"+id, id, clientID, func(o *api.StartOrder) (startorder.Event, bool, error) {
-		if o.State == api.StartOrderCancelled {
+		if startorder.RetryCancel(orderState(*o, 0), startOrderParams) {
 			return nil, true, nil
 		}
 		if !orderCancellable(*o) {

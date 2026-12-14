@@ -256,7 +256,7 @@ def ReachableMaintInv [DecidableEq α] {j : Journal α}
   (∀ e ∈ st.history, e.jp.slot < 7) ∧
   SortedByModTime st.history
 
-private theorem maintStep_preserves_inv [DecidableEq α] {j : Journal α}
+theorem maintStep_preserves_inv [DecidableEq α] {j : Journal α}
     {l : Layout j} {d0 : Storage α} {migSpec : MigrationPathSpec}
     {before after : List Char} {opID : String} {activeModTime : Nat}
     {staged : Bool} {history0 : List JournalEntry}
@@ -905,10 +905,28 @@ theorem neg_ctrl_wrong_spec_projection_breaks_fast_path (doc : List Char) :
   simp [brokenProjectSpec, projectSpec, projectRewrite, projectOrig,
     rewriteDecision_spec, expectedRewriteDecision]
 
+/-- The physical slot determines the partition. Publication determines the
+phase in the serialized record, independently of that partition. -/
+def decodeSlot (x : JP) (schema name : Bool) : Nat :=
+  runDecodeRecord schema name (if x.pub then 1 else 0)
+    (if x.slot ≤ 2 then 0 else if x.slot ≤ 4 then 1 else 2)
+
+/-- A pruned record is absent and cannot be read as a committed file. -/
+theorem decode_maintenance_slot (x : JP) (schema name : Bool)
+    (present : 1 ≤ x.slot ∧ x.slot ≤ 5)
+    (published : x.slot = 5 → x.pub = true) :
+    decodeSlot x schema name = 0 ↔ schema = true ∧ name = true := by
+  unfold decodeSlot
+  rw [decodeRecord_spec]
+  have h : x.slot = 1 ∨ x.slot = 2 ∨ x.slot = 3 ∨ x.slot = 4 ∨ x.slot = 5 := by omega
+  rcases h with h|h|h|h|h <;> cases hp : x.pub <;>
+    simp [h, hp, expectedDecodeRecord] at published ⊢
+
 def audited : List Lean.Name := [
   ``JournalMaintenanceOrder.legacy_partition_refused_without_maintenance,
   ``JournalMaintenanceOrder.unpartitioned_only_partitions_without_maintenance,
   ``JournalMaintenanceOrder.prune_committed_retention_and_pinning,
+  ``decode_maintenance_slot,
   ``full_maintenance_recovery_converges,
   ``unpartitioned_crash_cut_reaches_committed_and_prunes_safely,
   ``neg_ctrl_drop_maintenance_window_moves_legacy,

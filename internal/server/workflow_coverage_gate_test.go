@@ -37,10 +37,13 @@ func extractDocSubTableKeys(t *testing.T, doc, headerPrefix string) []string {
 	for line := range strings.SplitSeq(table, "\n") {
 		row, ok := strings.CutPrefix(line, "| `")
 		if !ok {
+			if strings.HasPrefix(line, "|") && !strings.HasPrefix(line, "| ---") {
+				t.Fatalf("unkeyed row under %q: %s", headerPrefix, line)
+			}
 			continue
 		}
-		key, _, ok := strings.Cut(row, "` |")
-		if !ok {
+		key, rest, ok := strings.Cut(row, "` |")
+		if !ok || strings.Trim(strings.TrimSpace(rest), " |") == "" {
 			t.Fatalf("malformed row under %q: %s", headerPrefix, line)
 		}
 		if seen[key] {
@@ -178,8 +181,14 @@ func loadAPIStringConstants(t *testing.T, relPath string) map[string]string {
 
 func hasFuncDecl(file *ast.File, name string) bool {
 	for _, decl := range file.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == name {
-			return true
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			receiver, method, qualified := strings.Cut(name, ".")
+			if !qualified && fn.Name.Name == name {
+				return true
+			}
+			if qualified && fn.Name.Name == method && fn.Recv != nil && strings.TrimPrefix(workflowExpr(fn.Recv.List[0].Type), "*") == receiver {
+				return true
+			}
 		}
 	}
 	return false
@@ -326,17 +335,16 @@ func waitGroupGoBodyLabel(arg ast.Expr) string {
 	return "func()"
 }
 
-// TestWorkflowCoverageASTGate statically parses every multiplexed sub-action
-// dispatch site (8 sites) and verifies 1-to-1 correspondence with the sub-tables
-// in docs/workflow-entry-coverage.md, plus AST-verifies every recover branch,
-// every background loop entrypoint in Execution outside HTTP, and every
-// background goroutine launch file in internal/server and internal/worker.
+// TestWorkflowCoverageASTGate checks the action and business mode inventories
+// against docs/workflow-entry-coverage.md. It also checks the recovery
+// branches, the non-HTTP entrypoints and every server and worker launch.
 func TestWorkflowCoverageASTGate(t *testing.T) {
 	docBytes, err := os.ReadFile(filepath.Join("..", "..", "docs", "workflow-entry-coverage.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc := string(docBytes)
+	t.Run("http_business_modes", func(t *testing.T) { checkHTTPModes(t, doc) })
 
 	t.Run("review_actions_dispatch", func(t *testing.T) {
 		fset, f := parseASTFile(t, "review_actions.go")
@@ -534,11 +542,15 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			{"../internal/worker/worker.go", filepath.Join("..", "worker", "worker.go"), "Serve"},
 			{"../internal/worker/reclaim.go", filepath.Join("..", "worker", "reclaim.go"), "startReclaim"},
 			{"../internal/remote/integrate.go", filepath.Join("..", "remote", "integrate.go"), "Integrate"},
+			{"../internal/remote/gc.go", filepath.Join("..", "remote", "gc.go"), "Session.CollectGarbage"},
 			{"../internal/board/prune.go", filepath.Join("..", "board", "prune.go"), "PruneArchived"},
 			{"../internal/server/start_orders.go", "start_orders.go", "runStartOrderSweeps"},
 			{"../internal/worker/host.go", filepath.Join("..", "worker", "host.go"), "supervise"},
 			{"../internal/issue/result_sync.go", filepath.Join("..", "issue", "result_sync.go"), "InspectResult"},
 			{"../internal/server/main.go", "main.go", "importBoard"},
+			{"../internal/server/gc.go", "gc.go", "OfflineGC.Run"},
+			{"../internal/server/gc.go", "gc.go", "Server.gcRoute"},
+			{"../internal/servicectl/logcap.go", filepath.Join("..", "servicectl", "logcap.go"), "LogCapper.Run"},
 			{"../internal/server/task_index.go", "task_index.go", "tryIndexRebuild"},
 			{"../internal/server/project_reopen.go", "project_reopen.go", "reopenProject"},
 		}
@@ -548,7 +560,14 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			if !hasFuncDecl(f, ls.funcName) {
 				t.Fatalf("background loop entrypoint %s missing from AST of %s", ls.funcName, ls.srcPath)
 			}
-			codeLoopLinks[ls.docLink] = true
+			key := ls.docLink
+			if strings.Contains(ls.funcName, ".") {
+				key += "#" + ls.funcName
+			}
+			if codeLoopLinks[key] {
+				t.Fatalf("duplicate loop key %s", key)
+			}
+			codeLoopLinks[key] = true
 		}
 
 		// 2. Parse the `## Execution outside HTTP` table row-by-row and column-by-column
@@ -562,7 +581,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			t.Fatal("missing `| Starting point |` table under `## Execution outside HTTP`")
 		}
 		table, _, _ = strings.Cut(table, "\n\n")
-		linkRE := regexp.MustCompile(`\[[^\]]+\]\(([^)#]+)`)
+		linkRE := regexp.MustCompile(`\[([^\]]+)\]\(([^)#]+)`)
 		docLoopLinks := make(map[string]bool)
 		rowCount := 0
 		for line := range strings.SplitSeq(table, "\n") {
@@ -570,21 +589,27 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 				continue
 			}
 			cols := strings.Split(strings.Trim(line, "|"), "|")
-			if len(cols) != 3 {
-				t.Fatalf("Execution outside HTTP malformed row (want 3 cols, got %d): %s", len(cols), line)
+			if len(cols) != 4 {
+				t.Fatalf("Execution outside HTTP malformed row (want 4 cols, got %d): %s", len(cols), line)
 			}
-			if strings.TrimSpace(cols[1]) == "" || strings.TrimSpace(cols[2]) == "" {
+			if strings.TrimSpace(cols[1]) == "" || strings.TrimSpace(cols[2]) == "" || strings.TrimSpace(cols[3]) == "" {
 				t.Fatalf("Execution outside HTTP row has empty evidence/boundary column: %s", line)
 			}
 			rowCount++
 			rowMatched := false
 			for _, m := range linkRE.FindAllStringSubmatch(cols[0], -1) {
-				target := m[1]
+				target := m[2]
 				resolved := filepath.Join("..", "..", "docs", filepath.FromSlash(target))
 				if _, err := os.Stat(resolved); err != nil {
 					t.Errorf("Execution outside HTTP row %d broken link %q: %v", rowCount, target, err)
 				}
+				if key := target + "#" + strings.TrimPrefix(m[1], "servicectl."); codeLoopLinks[key] {
+					target = key
+				}
 				if codeLoopLinks[target] {
+					if strings.Contains(target, "#") && docLoopLinks[target] {
+						t.Errorf("duplicate entrypoint %s", target)
+					}
 					docLoopLinks[target] = true
 					rowMatched = true
 				}
@@ -610,15 +635,17 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			"server.go:Open:wg.Go:s.openWorkers.Go(s.reopenProject)":                                          {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"startup_leases.go:enforceStartupLeasePublicationBarrier:wg.Go:s.openWorkers.Go(s.reopenProject)": {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"task_index.go:startIndexRebuild:wg.Go:p.server.indexWorkers.Go(p.rebuildIndex)":                  {count: 1, docLink: "../internal/server/task_index.go"},
-			"gc.go:gcRoute:go:func()":                                                                         {count: 1},
+			"gc.go:gcRoute:go:func()":                                                                         {count: 1, docLink: "../internal/server/gc.go#Server.gcRoute"},
 			"gc_command.go:askGC:go:func()":                                                                   {count: 1},
 			"import_emit.go:newImportEmitter:go:e.repeat":                                                     {count: 1},
 			"import_stage.go:copyImportFiles:wg.Go:workers.Go(func())":                                        {count: 1},
 			"import_stream.go:streamImport:go:func()":                                                         {count: 1},
 			"import_upload_client.go:uploadImport:go:func()":                                                  {count: 1},
-			"main.go:RunForeground:go:func()":                                                                 {count: 2},
+			"main.go:RunForeground:go:func()":                                                                 {count: 1},
+			"main.go:RunForeground:go:LogCapper.Run":                                                          {count: 1, docLink: "../internal/servicectl/logcap.go#LogCapper.Run"},
 			"main.go:watchImportInterrupt:go:func()":                                                          {count: 1},
 		}
+		checkGCEntrypoints(t)
 		checkLaunches(t, ".", expectedLaunches, docLoopLinks)
 		checkLaunches(t, filepath.Join("..", "worker"), workerLaunches(t, doc), docLoopLinks)
 	})
@@ -676,7 +703,11 @@ func checkLaunches(t *testing.T, dir string, expectedLaunches map[string]launchS
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
 				case *ast.GoStmt:
-					key := name + ":" + enclosing + ":go:" + callTargetLabel(node.Call.Fun)
+					callee := callTargetLabel(node.Call.Fun)
+					if name == "main.go" && enclosing == "RunForeground" && isLogCapperLaunch(node) {
+						callee = "LogCapper.Run"
+					}
+					key := name + ":" + enclosing + ":go:" + callee
 					actualLaunches[key]++
 					if _, ok := expectedLaunches[key]; !ok {
 						t.Errorf("undocumented goroutine launch %q (%s): register in Execution outside HTTP and AST gate",

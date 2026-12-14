@@ -314,6 +314,35 @@ private theorem inv_on_lost_reply_commit {clP rqP wdP wrP : Params} {s : JointSt
   }
   exact inv_on_setReceipt hInv k rc (fun hk => absurd hk hNotRej)
 
+private theorem create_inv {clP rqP wdP wrP : Params} {s : JointState}
+    {c : ServerClaim.Cl} {rq' : ServerRequest.Rq} {prop : Bool} {inRev : Nat}
+    (hi : JointInv clP rqP wdP wrP s)
+    (active : Reachable SC clP (ServerClaim.enc c))
+    (hStand : step SC clP (ServerClaim.enc c) ⟨"standing", [natV c.gen]⟩ = some (ServerClaim.enc c))
+    (hRq : step SR rqP (ServerRequest.enc s.req)
+      ⟨"create", [boolV c.held, boolV true, natV c.gen, boolV prop, natV inRev]⟩ =
+        some (ServerRequest.enc rq')) :
+    JointInv clP rqP wdP wrP { s with claim := c, req := rq', noteKind := .none } := by
+  have hRq' := hRq
+  rw [ServerClaim.step_standing] at hStand; obtain ⟨hStC, -⟩ := ite_some hStand
+  have hClAct : c.st = 2 := hStC.2.1
+  rw [ServerRequest.step_create] at hRq; obtain ⟨hCrC, hCrEq⟩ := ite_some hRq
+  obtain rfl := ServerRequest.enc_inj hCrEq.symm
+  obtain ⟨-, -, -, hSt0, -⟩ := hCrC
+  obtain ⟨hd0, hldr0, ht0, hr0, hj0, -, hta0, hra0, hja0⟩ := hi.absentClean hSt0
+  exact {
+    claimReach := active, reqReach := .step _ hi.reqReach hRq', delivReach := hi.delivReach,
+    typedReach := hi.typedReach, resultReach := hi.resultReach, rejReach := hi.rejReach,
+    reqRevPos := fun _ => Nat.le_refl 1,
+    lastDelivRevBound := ⟨by simp [hldr0], hi.lastDelivRevBound.2.1, by simp⟩,
+    absentClean := by simp,
+    activeClaimMatchesTarget := fun _ => by simp [hClAct, hd0, ht0, hr0, hj0],
+    legacyCoupling := by simp, holderNoteFinal := by simp, terminalResultFinal := by simp,
+    openExpRevBound := fun k ha => by cases k <;> simp [JointState.slot, hta0, hra0, hja0] at ha,
+    nonResultNotFallbackWait := hi.nonResultNotFallbackWait,
+    rejReceiptMeansTerminal := fun h => by have := hi.rejReceiptMeansTerminal h; omega
+  }
+
 theorem step_joint_inv {clP rqP wdP wrP : Params} {s s' : JointState}
     (hi : JointInv clP rqP wdP wrP s)
     (hs : JointStep clP rqP wdP wrP s s') : JointInv clP rqP wdP wrP s' := by
@@ -345,26 +374,8 @@ theorem step_joint_inv {clP rqP wdP wrP : Params} {s s' : JointState}
   cases hs with
   | claimTask hNoReq hCl =>
     exact { hi with claimReach := .step _ hi.claimReach hCl, activeClaimMatchesTarget := fun h => by simp at h; omega }
-  | createRequest prop inRev hStand hRq =>
-    have hRq' := hRq
-    rw [ServerClaim.step_standing] at hStand; obtain ⟨hStC, -⟩ := ite_some hStand
-    have hClAct : s.claim.st = 2 := hStC.2.1
-    rw [ServerRequest.step_create] at hRq; obtain ⟨hCrC, hCrEq⟩ := ite_some hRq
-    obtain rfl := ServerRequest.enc_inj hCrEq.symm
-    obtain ⟨-, -, -, hSt0, -⟩ := hCrC
-    obtain ⟨hd0, hldr0, ht0, hr0, hj0, -, hta0, hra0, hja0⟩ := hi.absentClean hSt0
-    exact {
-      claimReach := hi.claimReach, reqReach := .step _ hi.reqReach hRq', delivReach := hi.delivReach,
-      typedReach := hi.typedReach, resultReach := hi.resultReach, rejReach := hi.rejReach,
-      reqRevPos := fun _ => Nat.le_refl 1,
-      lastDelivRevBound := ⟨by simp [hldr0], hi.lastDelivRevBound.2.1, by simp⟩,
-      absentClean := by simp,
-      activeClaimMatchesTarget := fun _ => by simp [hClAct, hd0, ht0, hr0, hj0],
-      legacyCoupling := by simp, holderNoteFinal := by simp, terminalResultFinal := by simp,
-      openExpRevBound := fun k ha => by cases k <;> simp [JointState.slot, hta0, hra0, hja0] at ha,
-      nonResultNotFallbackWait := hi.nonResultNotFallbackWait,
-      rejReceiptMeansTerminal := fun h => by have := hi.rejReceiptMeansTerminal h; omega
-    }
+  | @createNote c _ active hStand hRq => exact create_inv hi active hStand hRq
+  | createRequest _ _ hStand hRq => exact create_inv hi hi.claimReach hStand hRq
   | seedLegacyReservation _ hRq hWd _ _ =>
     have hAct := hAnswerAct hRq
     obtain ⟨hCs, hCg, -, -, hTs, hRs, hJs⟩ := hi.activeClaimMatchesTarget hAct

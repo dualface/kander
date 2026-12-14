@@ -28,11 +28,11 @@ var orderStateNames = map[startorder.St]string{
 }
 
 // orderState projects o for an operation of generation gen (0 for an operation
-// without one). An unknown stored state projects as final failed, so the kernel
-// refuses every transition of an order a newer server wrote.
+// without one). Unknown states and impossible bound pending states
+// project as final failed so the kernel refuses every transition.
 func orderState(o api.StartOrder, gen uint64) startorder.State {
 	st, ok := orderStates[o.State]
-	if !ok {
+	if !ok || st == startorder.StPending && o.Generation != 0 {
 		st = startorder.StFailed
 	}
 	return startorder.State{St: st, Bgen: bucket(o.Generation, gen)}

@@ -253,14 +253,16 @@ func (p *project) appendPolicyLine(line []byte) error {
 // result whatever the hook answers now.
 func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, clientID string) outcome {
 	key := scope.key
-	if !api.ValidIdentity(clientID) {
-		p.decideAdmitPut(false, false, true, false, true)
-		return outcome{err: apiError(api.CodeInvalidRequest, api.HeaderClientID+" header is required and must be an identity")}
-	}
+	clientValid := api.ValidIdentity(clientID)
 	values, err := config.ValidatePolicyValues(req.Values)
-	if err != nil {
-		p.decideAdmitPut(false, true, false, false, true)
-		return outcome{err: apiError(api.CodeInvalidRequest, err.Error())}
+	if !p.decideAdmitPut(false, clientValid, err == nil, false, true) {
+		if !clientValid {
+			return outcome{err: apiError(api.CodeInvalidRequest, api.HeaderClientID+" header is required and must be an identity")}
+		}
+		if err != nil {
+			return outcome{err: apiError(api.CodeInvalidRequest, err.Error())}
+		}
+		return outcome{err: apiError(api.CodeInvalidRequest, "project policy write refused")}
 	}
 	canonical, err := json.Marshal(values)
 	if err != nil {
@@ -270,8 +272,7 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if p.policyIsBroken() {
-		p.decideAdmitPut(true, true, true, false, true)
+	if !p.decideAdmitPut(p.policyIsBroken(), true, true, false, true) {
 		return outcome{err: apiError(api.CodeNotReady, "project "+p.info.Name+" has a project policy write that could not be settled; restart the server to recover it")}
 	}
 	if api.ValidIdentity(key) {

@@ -398,11 +398,11 @@ private theorem fixed_core_ledger_change_requires_exec
     have hc2 := congrArg UnifiedState.core hU2
     have hEq := hc1.symm.trans hc2
     rcases hCoreS with rfl | rfl <;> cases hEq
-  | .proposeTriage _ _ hTr | .decideTriageHuman _ _ hTr | .decideTriageLeader _ _ _ hTr =>
+  | .proposeTriage _ _ hTr | .decideTriageHuman _ _ _ hTr | .decideTriageLeader _ _ _ _ _ hTr =>
     have hl1 : l = _ := congrArg UnifiedState.ledger hU1; subst hl1
     have hl2 : l' = _ := congrArg UnifiedState.ledger hU2; subst hl2
     exact absurd (triageBatch_preserves_rec_items_always hTr sl.taskID) hChanged
-  | .acceptProposalsHuman _ _ _ _ _ hAcc | .acceptProposalsLeader _ _ _ _ _ _ hAcc =>
+  | .acceptProposalsHuman _ _ _ _ _ _ hAcc | .acceptProposalsLeader _ _ _ _ _ _ _ _ hAcc =>
     have hl1 : l = _ := congrArg UnifiedState.ledger hU1; subst hl1
     have hl2 : l' = _ := congrArg UnifiedState.ledger hU2; subst hl2
     exact absurd (acceptProposals_preserves_rec_items_always hAcc sl.taskID) hChanged

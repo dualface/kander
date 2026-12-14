@@ -534,3 +534,131 @@ func TestImportSourceLocation(t *testing.T) {
 		t.Fatalf("no board anywhere: %v", err)
 	}
 }
+
+// A retry admitted while publication holds the project lock observes the
+// outcome of settlement in that same HTTP exchange. Disable client retries
+// so a premature 503 cannot be hidden by a second request.
+func TestDocumentReplayDuringOnlineImport(t *testing.T) {
+	for _, mode := range []string{"success", "broken", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			broken := mode == "broken"
+			closing := mode == "shutdown"
+			s, err := Open(Options{DataDir: t.TempDir(), Logger: quietIndexLogger()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			// Only observe contention during publication. The original PUT
+			// might also have waited for an unrelated board operation.
+			contended := make(chan struct{}, 1)
+			publishing := make(chan struct{})
+			s.documentLockWait = func() {
+				select {
+				case <-publishing:
+					contended <- struct{}{}
+				default:
+				}
+			}
+			h := httptest.NewServer(s.Handler())
+			defer h.Close()
+			c, err := client.New(h.URL, "host-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Retries = 0
+			info, err := c.Register(ctx, "demo", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			project, err := s.project(info.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := c.Project(info.ID)
+			task, err := p.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: "receipt", Title: "Receipt", Language: "en"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := api.Document{Path: "spec.md", Text: task.Text, ExpectedRevision: task.Revision}
+			put := func() (api.Task, error) { return p.PutDocument(ctx, "original", task.TaskID, doc, nil) }
+			first, err := put()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			source := v1Board(t)
+			paused, release := pauseImport(t, s, "backup-renamed")
+			defer release()
+			if broken {
+				pause := s.importFault
+				s.importFault = func(step string) error {
+					if err := pause(step); err != nil {
+						return err
+					}
+					if step == "backup-renamed" {
+						return errors.New("publication failed")
+					}
+					return nil
+				}
+			}
+			imported := make(chan error, 1)
+			go func() {
+				_, err := c.Import(ctx, s.adminToken, api.ImportRequest{Project: "demo", From: source})
+				imported <- err
+			}()
+			waitFor(t, paused, "publication with durable intent")
+			close(publishing)
+
+			type reply struct {
+				task api.Task
+				err  error
+			}
+			done := make(chan reply, 1)
+			go func() {
+				result, err := put()
+				done <- reply{result, err}
+			}()
+			waitFor(t, contended, "PUT contending for the import lock")
+			if closing {
+				go func() { _ = s.Close() }()
+				waitFor(t, s.shutdown.Done(), "shutdown while import holds the lock")
+				// A later arrival is refused before reaching the same mutex.
+				late := make(chan error, 1)
+				go func() { _, err := put(); late <- err }()
+				requireImportUnavailable(t, waitFor(t, late, "new PUT during shutdown"))
+			}
+			if broken {
+				// Prevent in-process recovery from completing the failed publication.
+				if err := os.WriteFile(filepath.Join(project.root, "board.import", "tampered.md"), []byte("x\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			select {
+			case r := <-done:
+				t.Fatalf("retry returned before settlement: %v", r.err)
+			default:
+			}
+			release()
+			if err := waitFor(t, imported, "import completion"); (err != nil) != broken {
+				t.Fatalf("import error = %v, broken = %v", err, broken)
+			}
+
+			got := waitFor(t, done, "queued PUT")
+			if broken || closing {
+				requireImportUnavailable(t, got.err)
+			} else if got.err != nil || got.task.Revision != first.Revision || got.task.Text != first.Text {
+				t.Fatalf("want original revision %d, got %d, err=%v", first.Revision, got.task.Revision, got.err)
+			}
+		})
+	}
+}
+
+func requireImportUnavailable(t *testing.T, err error) {
+	t.Helper()
+	var failure *api.Error
+	if !errors.As(err, &failure) || failure.Code != api.CodeNotReady || failure.Status != http.StatusServiceUnavailable {
+		t.Fatalf("want 503 not_ready, got %v", err)
+	}
+}

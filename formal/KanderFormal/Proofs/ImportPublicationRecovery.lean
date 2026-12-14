@@ -63,7 +63,7 @@ def ReachableCut (dt ds : Digest) (fs : PubFS) : Prop :=
     fs = { intentPresent := true,  board := .tree ds, staging := .absent,  backup := .absent,    receipt := .matched } ∨
     fs = { intentPresent := false, board := .tree ds, staging := .absent,  backup := .absent,    receipt := .matched }
 
-private theorem reachableCut_closed {r : IntentRecord} (hv : projectIntentValid r = true)
+theorem reachableCut_closed {r : IntentRecord} (hv : projectIntentValid r = true)
     {dt ds : Digest} (ht : r.effTarget = .valid dt) (hs : r.effStaged = .valid ds)
     (hsd : r.sameDigest = decide (dt = ds)) {fs fs' : PubFS}
     (hcut : ReachableCut dt ds fs) (hstep : PubStep r fs fs') : ReachableCut dt ds fs' := by

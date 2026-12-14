@@ -303,6 +303,11 @@ private theorem flush_send {pm : Params} {auth : UserAuthorization} {s : JointSt
     rw [eq]
     exact .nil _
 
+/-- Generation headroom and user approval are needed only for the recovery
+of a bound, accepted order. A completed journal may be at its ceiling. -/
+def RecoveryBudget (pm : Params) (auth : UserAuthorization) (s : JointState) :=
+  s.ord.st = 2 → s.ord.bgen ≠ 0 → ExternalTCB pm auth s.claim.gen
+
 /-- Universal convergence theorem (AC2, PMQA-001): under explicit `ExternalTCB`
 (providing actual `tcb.standaloneTakeoverGranted : auth.standaloneTakeoverApproved`),
 every reachable created start order (`ord.st ≠ 0`) admits a finite authorized
@@ -315,14 +320,13 @@ with `workerPendingOutcome = false`:
   + user-authorized `supersedeByTakeover` (`tcb.standaloneTakeoverGranted`);
 - no child running (`.none`) on a bound order retires via TTL `leaseExpire` +
   user-authorized `supersedeByTakeover`. -/
-theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization} {s : JointState}
-    (tcb : ExternalTCB pm auth s.claim.gen)
-    (hp : Path (JointStep pm auth) initJoint s)
+theorem every_order_converges_of_inv {pm : Params} {auth : UserAuthorization} {s : JointState}
+    (budget : RecoveryBudget pm auth s)
+    (hi : JointInv pm s)
     (hCreated : s.ord.st ≠ 0) :
     ∃ t, Path (JointStep pm auth) s t ∧
       (t.ord.st = 3 ∨ t.ord.st = 4 ∨ t.ord.st = 5 ∨ t.ord.st = 6) ∧
       t.workerPendingOutcome = false := by
-  have hi := reachable_joint_inv hp
   obtain ⟨hc, -⟩ := StartOrder.reachable_inv hi.ordReach
   obtain ⟨y, hy, hst, hbg⟩ := StartOrder.shape hc
   have := StartOrder.enc_inj hy; subst this
@@ -354,7 +358,8 @@ theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization}
         have step1 : JointStep pm auth s s1 := JointStep.cancelOrder hCanOrd
         obtain ⟨t, pt, hTerm, hpo⟩ := clear_terminal_outcome (pm := pm) (auth := auth) (s := s1) (.inr (.inr (.inl rfl)))
         exact ⟨t, .cons step1 pt, hTerm, hpo⟩
-    · cases hCh : s.child with
+    · have tcb := budget hS hb0
+      cases hCh : s.child with
       | none =>
         obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi hS hb0 tcb.genHeadroom tcb.standaloneTakeoverGranted
         exact ⟨t, pt, .inr (.inl ht4), htpo⟩
@@ -394,7 +399,13 @@ theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization}
             obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi1 hS hb0 tcb.genHeadroom tcb.standaloneTakeoverGranted
             exact ⟨t, .cons step1 pt, .inr (.inl ht4), htpo⟩
           · simp only [not_or, Bool.not_eq_true] at seen
-            exact rollback (.inr ⟨hr, seen⟩) (pending_never_started hp seen.1)
+            by_cases neverStarted : s.agentStartedCount = 0
+            · exact rollback (.inr ⟨hr, seen⟩) neverStarted
+            -- The invariant alone admits cuts with inconsistent send
+            -- metadata. Never infer safety to roll back a positive start count.
+            obtain ⟨t, pt, ht4, htpo⟩ := retire_crashed_bound_order hi hS hb0
+              tcb.genHeadroom tcb.standaloneTakeoverGranted
+            exact ⟨t, pt, .inr (.inl ht4), htpo⟩
         | unresolved =>
           let s1 : JointState := { s with receipt := .unresolved, child := .none, workerPendingOutcome := s.workerKnown, workerOutcomeQueued := s.workerKnown, workerOutcomeDue := false }
           have step1 : JointStep pm auth s s1 := JointStep.childRecoverUnresolved hCh (.inr hr)
@@ -442,6 +453,15 @@ theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization}
             exact ⟨t, save.trans (.cons step1 pt), hTerm, hpo⟩
           · have ha1 : s.agentStartedCount = 1 := by omega
             exact finish_from_launched hCh hr hS hb0 hbg hRGen ha1 hstC hgenC
+
+theorem every_reachable_order_converges {pm : Params} {auth : UserAuthorization} {s : JointState}
+    (tcb : ExternalTCB pm auth s.claim.gen)
+    (hp : Path (JointStep pm auth) initJoint s)
+    (hCreated : s.ord.st ≠ 0) :
+    ∃ t, Path (JointStep pm auth) s t ∧
+      (t.ord.st = 3 ∨ t.ord.st = 4 ∨ t.ord.st = 5 ∨ t.ord.st = 6) ∧
+      t.workerPendingOutcome = false := by
+  exact every_order_converges_of_inv (fun _ _ => tcb) (reachable_joint_inv hp) hCreated
 
 /-! ## Non-empty reachability witnesses (covering all production cuts & retries) -/
 
@@ -886,6 +906,7 @@ def audited : List Lean.Name := [
   ``non_started_terminal_no_dangling_lease,
   ``terminal_order_frozen,
   ``settle_drops_bound_order,
+  ``every_order_converges_of_inv,
   ``every_reachable_order_converges,
   ``witness_normal_launch_to_started,
   ``witness_pending_launch_rollback,

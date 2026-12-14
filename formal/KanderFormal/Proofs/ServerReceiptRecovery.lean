@@ -132,7 +132,7 @@ inductive FaithfulEvent (rf : RequestIdentity) (ro : RunOutcome) (x : RS) : Even
       FaithfulEvent rf ro x ⟨"recoverBoardTx", []⟩
   | finish (cd cm : Bool) (ok : Nat) (ic cp : Bool)
       (hcd : cd = x.committedDone)
-      (hcm : cd = true → cm = true)
+      (hcm : cm = cd)
       (hok : if x.lastAction == 13 then ok = 0 else ok = ro.finishOutKind)
       (hconfirm_staged : rf.isConfirm = true → ok = 0 → cd = true)
       (hic : ic = (if cd then x.slotIsConfirm200 else false))
@@ -356,7 +356,7 @@ private theorem finish_from_running_committed {rf : RequestIdentity} {ro : RunOu
     rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hoklt, hp6, hroom⟩)]
   have hfaith1 : FaithfulEvent rf ro x
       ⟨"finish", [boolV true, boolV true, enumV okArg, boolV x.slotIsConfirm200, boolV cpArg]⟩ := by
-    refine .finish true true okArg x.slotIsConfirm200 cpArg hcd.symm (fun _ => rfl) ?_
+    refine .finish true true okArg x.slotIsConfirm200 cpArg hcd.symm rfl ?_
       (fun _ _ => rfl) rfl ?_
     · dsimp [okArg]; split <;> rfl
     · cases hc2 : x.slotIsConfirm200 <;> simp [cpArg, hc2]
@@ -384,14 +384,14 @@ private theorem converge_from_running {rf : RequestIdentity} {ro : RunOutcome}
         cases hcf : rf.isConfirm
         · rfl
         · exact absurd (hcf_dom hcf hdc1) (by simp [hcd])
-      let x1 := nextFinish x false true 0 false true
+      let x1 := nextFinish x false false 0 false true
       have hstep1 : step M p (enc x)
-          ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ = some (enc x1) := by
+          ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ = some (enc x1) := by
         rw [step_finish p x hb]; dsimp only
         rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp6, fun hc => by simp [hdc1] at hc⟩)]
       have hfaith1 : FaithfulEvent rf ro x
-          ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ :=
-        .finish false true 0 false true hcd.symm (fun h => by cases h) (by simp [ha13])
+          ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ :=
+        .finish false false 0 false true hcd.symm rfl (by simp [ha13])
           (fun hcf _ => absurd hcf (by simp [hncf])) rfl (by simp)
       have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextFinish]
       obtain ⟨y, ht2, hc2, _, _, _⟩ :=
@@ -427,17 +427,17 @@ private theorem converge_from_running {rf : RequestIdentity} {ro : RunOutcome}
       | directOk =>
         have hncf : rf.isConfirm = false := hv
         have hroom : (((!(x.committedDone || false) && (0 == 0)) ||
-            ((x.committedDone || false) && (if x.committedDone then x.committedMatch else true))) &&
+            ((x.committedDone || false) && (if x.committedDone then x.committedMatch else false))) &&
             !x.domainCommitted = true) → x.commitCount + 1 ≤ p "maxOps" := by
           intro _; simp [hdc0] at hcc; omega
-        let x1 := nextFinish x false true 0 false true
+        let x1 := nextFinish x false false 0 false true
         have hstep1 : step M p (enc x)
-            ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ = some (enc x1) := by
+            ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ = some (enc x1) := by
           rw [step_finish p x hb]; dsimp only
           rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp6, hroom⟩)]
         have hfaith1 : FaithfulEvent rf .directOk x
-            ⟨"finish", [boolV false, boolV true, enumV 0, boolV false, boolV true]⟩ :=
-          .finish false true 0 false true hcd.symm (fun h => by cases h) (by simp [ha14, RunOutcome.finishOutKind])
+            ⟨"finish", [boolV false, boolV false, enumV 0, boolV false, boolV true]⟩ :=
+          .finish false false 0 false true hcd.symm rfl (by simp [ha14, RunOutcome.finishOutKind])
             (fun hcf _ => absurd hcf (by simp [hncf])) rfl (by simp)
         have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextFinish]
         obtain ⟨y, ht2, hc2, hyic, _, _⟩ :=
@@ -451,14 +451,14 @@ private theorem converge_from_running {rf : RequestIdentity} {ro : RunOutcome}
         obtain ⟨hyd, hyc⟩ := hc2.preservesCommitted (by simp [x1, nextFinish, hcd])
         exact ⟨hyd, hyc, hyic.trans (by simp [x1, nextFinish, hcd])⟩
       | apiErrRefusal =>
-        let x1 := nextFinish x false true 1 false true
+        let x1 := nextFinish x false false 1 false true
         have hstep1 : step M p (enc x)
-            ⟨"finish", [boolV false, boolV true, enumV 1, boolV false, boolV true]⟩ = some (enc x1) := by
+            ⟨"finish", [boolV false, boolV false, enumV 1, boolV false, boolV true]⟩ = some (enc x1) := by
           rw [step_finish p x hb]; dsimp only
           rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨by decide, hp6, fun hc => by simp [hcd] at hc⟩)]
         have hfaith1 : FaithfulEvent rf .apiErrRefusal x
-            ⟨"finish", [boolV false, boolV true, enumV 1, boolV false, boolV true]⟩ :=
-          .finish false true 1 false true hcd.symm (fun h => by cases h)
+            ⟨"finish", [boolV false, boolV false, enumV 1, boolV false, boolV true]⟩ :=
+          .finish false false 1 false true hcd.symm rfl
             (by simp [ha14, RunOutcome.finishOutKind]) (fun _ h0 => by cases h0) rfl (by simp)
         have hkeep1 : x1.slotOverwritten = x.slotOverwritten := by simp [x1, nextFinish]
         obtain ⟨y, ht2, hc2, hyic, _, hync⟩ :=

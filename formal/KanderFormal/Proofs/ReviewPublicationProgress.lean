@@ -196,9 +196,31 @@ def ValidPartialPrepared (s : MultiPubState) (mat : PreparedMaterial) : Prop :=
   AllMembersMatchWorld s.world mat.members ∧
   ∀ m ∈ mat.members, ∀ a, s.approvals m.id = some a → approvalMatches mat s.world m a = true
 
-/-- One atomic server step of the joint publication handshake. Every step executes the
-generated `ReviewPublication`, `RosterAssembly`, and `ServerClaim` kernels. -/
+/-- An independent card write or a fresh execution taking over the claim. -/
+inductive Change where
+  | revise
+  | takeover (clientID execID : Nat)
+
+def changed (c : CardState) : Change → CardState
+  | .revise => { c with revision := c.revision + 1 }
+  | .takeover client exec => ⟨c.revision, ⟨c.claim.held, 2, c.claim.gen + 1, true⟩, client, exec⟩
+
+def interfere (s : MultiPubState) (id : Nat) (d : Change) : MultiPubState :=
+  { s with world := fun i => if i = id then changed (s.world i) d else s.world i }
+
+/-- A restart presents the current holder credentials to the actual takeover kernel. -/
+inductive CanChange (c : CardState) : Change → Prop where
+  | revise : CanChange c .revise
+  | takeover {client exec : Nat} (fresh : exec ≠ c.execID)
+      (kernel : step ServerClaim.M (fun _ => c.claim.gen + 1) (ServerClaim.enc c.claim)
+        ⟨"takeover", [natV c.claim.gen, boolV true, boolV true, natV c.claim.gen, natV c.claim.gen]⟩ =
+        some (ServerClaim.enc (changed c (.takeover client exec)).claim)) :
+      CanChange c (.takeover client exec)
+
+/-- Atomic publication steps interleave with independent member changes. -/
 inductive PubStep : MultiPubState → MultiPubState → Prop where
+  | concurrentChange (s : MultiPubState) (id : Nat) (d : Change) (h : CanChange (s.world id) d) :
+      PubStep s (interfere s id d)
   | uploadRosterPart (s : MultiPubState) (pubID clientID : Nat) (part : StoredRosterPart)
       (hCount : part.binding.count > 0)
       (hOwner : part.pubID = pubID ∧ part.clientID = clientID)
@@ -448,6 +470,7 @@ theorem missing_member_confirmation_blocks_commit {s s' : MultiPubState} {mat : 
     (hMissing : ∃ m ∈ mat.members, s.approvals m.id = none)
     (hStep : PubStep s s') : s'.status ≠ 2 := by
   cases hStep with
+  | concurrentChange => simp [interfere, hStat]
   | uploadRosterPart => simp [hStat]
   | repeatRosterPart => simp [hStat]
   | startInline => simp
@@ -511,6 +534,7 @@ theorem stale_world_blocks_any_confirm_step {s s' : MultiPubState} {mat : Prepar
       (∃ m ∈ mat.members, claimStanding (s.world m.id).claim m.generation = false))
     (hStep : PubStep s s') : s'.approvals = s.approvals := by
   cases hStep with
+  | concurrentChange => rfl
   | uploadRosterPart => rfl
   | repeatRosterPart => rfl
   | startInline _ _ _ _ hK =>
@@ -554,6 +578,7 @@ theorem stale_world_blocks_any_commit_step {s s' : MultiPubState} {mat : Prepare
       (∃ m ∈ mat.members, claimStanding (s.world m.id).claim m.generation = false))
     (hStep : PubStep s s') : s'.status ≠ 2 := by
   cases hStep with
+  | concurrentChange => simp [interfere, hStat]
   | uploadRosterPart => simp [hStat]
   | repeatRosterPart => simp [hStat]
   | startInline => simp
@@ -819,7 +844,105 @@ theorem stale_publication_replaced_by_fresh_succeeds
         hFreshValid hFreshMatch hSub hCovers
     exact ⟨sFinal, hPath, hPub, hMat', hFreshID, hReplay⟩
 
+/-- The drift witness cannot disappear, even across further changes on other cards. -/
+def Outdated (s : MultiPubState) (mat : PreparedMaterial) : Prop :=
+  ∃ m ∈ mat.members, m.revision < (s.world m.id).revision ∨ m.generation < (s.world m.id).claim.gen
+
+theorem outdated_path_cannot_publish {s t : MultiPubState} {mat : PreparedMaterial}
+    (hs : s.status = 1) (hm : s.material = some mat) (ho : Outdated s mat)
+    (p : PubPath s t) : t.status = 1 ∧ t.material = some mat ∧ t.approvals = s.approvals := by
+  induction p with
+  | nil => exact ⟨hs, hm, rfl⟩
+  | @cons a b _ e _ ih =>
+    obtain ⟨m, hmem, h⟩ := ho
+    have drift : (∃ x ∈ mat.members, (a.world x.id).revision ≠ x.revision) ∨
+        (∃ x ∈ mat.members, claimStanding (a.world x.id).claim x.generation = false) := by
+      rcases h with h | h
+      · exact .inl ⟨m, hmem, Nat.ne_of_gt h⟩
+      · refine .inr ⟨m, hmem, ?_⟩
+        cases he : claimStanding (a.world m.id).claim m.generation with
+        | false => rfl
+        | true => exact False.elim (Nat.ne_of_gt h ((claimStanding_iff ..).mp he).2)
+    have noCommit := stale_world_blocks_any_commit_step hs hm drift e
+    have noConfirm := stale_world_blocks_any_confirm_step hs hm (drift.imp_right Or.inr) e
+    have stable : b.status = 1 ∧ b.material = some mat := by
+      cases e with
+      | commitPublish => exact False.elim (noCommit rfl)
+      | startInline _ _ _ _ hk | startPaged _ _ _ _ _ _ _ hk =>
+        have h0 := hk 0; rw [step_prepare] at h0; simp [projectMember, hs] at h0
+      | _ => exact ⟨hs, hm⟩
+    have next : Outdated b mat := by
+      refine ⟨m, hmem, ?_⟩
+      cases e with
+      | concurrentChange id d =>
+        simp only [interfere]
+        split
+        · cases d <;> simp only [changed] <;> omega
+        · exact h
+      | _ => exact h
+    obtain ⟨h1, h2, h3⟩ := ih stable.1 stable.2 next
+    exact ⟨h1, h2, h3.trans noConfirm⟩
+
+def refreshMember (s : MultiPubState) (m : VersionedMember) : VersionedMember :=
+  ⟨m.id, (s.world m.id).revision, (s.world m.id).claim.gen⟩
+
+/-- For every prepared prefix, a concurrent edit or holder restart freezes the old
+publication forever. Reissue in a separate ID with the same ordered card IDs and
+newly observed versions, including all pages and fresh approvals. -/
+theorem concurrent_change_and_reissue (s : MultiPubState) (mat : PreparedMaterial)
+    (h : ValidPartialPrepared s mat) (m : VersionedMember) (hm : m ∈ mat.members)
+    (d : Change) (hf : ∀ client exec, d = .takeover client exec → exec ≠ (s.world m.id).execID)
+    (newID : Nat) (hid : newID ≠ mat.pubID) (client result : Nat) (digest : RosterDigestFn) :
+    let stale := interfere s m.id d
+    let fresh := { mat with pubID := newID, members := mat.members.map (refreshMember stale) }
+    PubStep s stale ∧ Outdated stale mat ∧
+    (∀ t, PubPath stale t → t.status = 1 ∧ t.material = some mat ∧ t.approvals = s.approvals) ∧
+    (∃ t, PubPath (initialPub stale.world) t ∧ t.status = 2 ∧ t.material = some fresh ∧
+      fresh.pubID ≠ mat.pubID ∧ PubStep t t) := by
+  intro stale fresh
+  obtain ⟨hs, hmat, ⟨hne, hnodup, hpos⟩, hmatch, -⟩ := h
+  obtain ⟨hr, held, hst⟩ := hmatch m hm
+  obtain ⟨hc, hg⟩ := (claimStanding_iff ..).mp hst
+  have old : Outdated stale mat := by
+    refine ⟨m, hm, ?_⟩
+    cases d <;> simp [stale, interfere, changed, hr, hg]
+  refine ⟨.concurrentChange s m.id d ?_, old, fun _ p => outdated_path_cannot_publish (s := stale) hs hmat old p, ?_⟩
+  · cases d with
+    | revise => exact .revise
+    | takeover c e =>
+      refine .takeover (hf c e rfl) ?_
+      rw [ServerClaim.step_takeover]
+      simp [held, hc, ServerClaim.Holder, changed]
+  have versions : ∀ x ∈ fresh.members, x.revision > 0 ∧ x.generation > 0 ∧
+      (stale.world x.id).revision = x.revision ∧ (stale.world x.id).claim.held = true ∧
+      claimStanding (stale.world x.id).claim x.generation = true := by
+    intro x hx
+    obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+    obtain ⟨hr', held', hst'⟩ := hmatch y hy
+    obtain ⟨hc', hg'⟩ := (claimStanding_iff ..).mp hst'
+    obtain ⟨pr, pg⟩ := hpos y hy
+    simp only [refreshMember, claimStanding_iff, ServerClaim.Standing, stale, interfere]
+    split <;> cases d <;> simp [changed, hr', hg', held', hc', pr, pg]
+  have valid : ValidMembers fresh.members := by
+    refine ⟨by simp [fresh, hne], ?_, fun x hx => ⟨(versions x hx).1, (versions x hx).2.1⟩⟩
+    simpa only [fresh, List.map_map, Function.comp_def, refreshMember] using hnodup
+  obtain ⟨t, p, ht, hmt, rep⟩ := multi_holder_publication_progress stale.world client fresh digest
+    fresh.members result valid (fun x hx => (versions x hx).2.2) (fun _ h => h) (fun _ h => h)
+  exact ⟨t, p, ht, hmt, hid, rep⟩
+
+/-- Changing the publication ID alone cannot refresh a stale roster. -/
+theorem neg_reissue_with_old_versions {s : MultiPubState} {mat : PreparedMaterial}
+    (h : Outdated s mat) : ¬AllMembersMatchWorld s.world mat.members := by
+  intro matchWorld
+  obtain ⟨m, hm, hdiff⟩ := h
+  obtain ⟨hr, -, hs⟩ := matchWorld m hm
+  have hg := ((claimStanding_iff ..).mp hs).2
+  omega
+
 def audited : List Lean.Name := [
+  ``outdated_path_cannot_publish,
+  ``neg_reissue_with_old_versions,
+  ``concurrent_change_and_reissue,
   ``claimStanding_iff,
   ``holderWriteOk_iff,
   ``standing_implies_holder,

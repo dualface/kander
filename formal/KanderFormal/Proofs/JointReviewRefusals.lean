@@ -611,7 +611,6 @@ def audited := [
   ``wrong_predecessor_followup_refused, ``changed_commit_cannot_claim_paged_upload,
   ``changed_expected_target_cannot_claim_paged_upload, ``changed_edges_cannot_claim_paged_upload,
   ``prepared_dispatch_blocks_submit_step, ``expired_pending_dispatch_blocks_accept_step,
-  ``wrong_cycle_pending_dispatch_blocks_accept_step, ``mismatched_record_pending_dispatch_blocks_accept_step,
-  ``nonfix_pending_dispatch_blocks_accept_step]
+  ``wrong_cycle_pending_dispatch_blocks_accept_step, ``mismatched_record_pending_dispatch_blocks_accept_step]
 
 end KanderFormal.Proofs.JointReviewRefusals
