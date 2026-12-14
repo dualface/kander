@@ -130,4 +130,9 @@ func TestNewJSONServer(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, string(body), `{"ok":true}`)
+	got := testkit.UnmarshalJSON[map[string]bool](t, body)
+	testassert.True(t, got["ok"])
+	if runtime.GOOS != "windows" {
+		testkit.SkipOnWindows(t, "posix only")
+	}
 }
