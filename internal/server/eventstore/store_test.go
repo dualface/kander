@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -307,5 +308,103 @@ func TestOpenFailsFastOnUnsupportedSchemaVersion(t *testing.T) {
 	}
 	if _, err := Open(badDir, nil); !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("Open(missing event_meta) = %v; want ErrCorrupt", err)
+	}
+}
+
+func TestOpenRejectsUnsupportedSchemaInUncheckpointedWALWithoutModifyingFiles(t *testing.T) {
+	liveDir := t.TempDir()
+	store, err := Open(liveDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Disable auto-checkpoint so schema_version=99 commits only into -wal.
+	if _, err := store.writer.ExecContext(t.Context(), "PRAGMA wal_autocheckpoint = 0"); err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+	if _, err := store.writer.ExecContext(t.Context(), "UPDATE event_meta SET schema_version = 99 WHERE id = 1"); err != nil {
+		store.Close()
+		t.Fatal(err)
+	}
+
+	// Copy main DB + uncheckpointed -wal into two crash fixtures: one without -shm and one with -shm.
+	for _, includeSHM := range []bool{false, true} {
+		name := "wal_only"
+		if includeSHM {
+			name = "wal_and_shm"
+		}
+		t.Run(name, func(t *testing.T) {
+			crashDir := t.TempDir()
+			suffixes := []string{"", "-wal"}
+			if includeSHM {
+				suffixes = append(suffixes, "-shm")
+			}
+			for _, suffix := range suffixes {
+				raw, err := os.ReadFile(filepath.Join(liveDir, filename+suffix))
+				if err != nil {
+					t.Fatalf("read %s%s: %v", filename, suffix, err)
+				}
+				if err := os.WriteFile(filepath.Join(crashDir, filename+suffix), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			before := snapshotDir(t, crashDir)
+			if _, err := Open(crashDir, nil); !errors.Is(err, ErrUnsupportedSchema) {
+				t.Fatalf("Open(uncheckpointed schema 99 WAL) = %v; want ErrUnsupportedSchema", err)
+			}
+			after := snapshotDir(t, crashDir)
+			if !slices.Equal(before, after) {
+				t.Fatalf("Open modified source file set on ErrUnsupportedSchema:\nbefore=%+v\nafter =%+v", before, after)
+			}
+		})
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify a valid Schema v1 offline WAL snapshot (without -shm) opens and recovers committed WAL events.
+	v1LiveDir := t.TempDir()
+	v1Live, err := Open(v1LiveDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v1Live.writer.ExecContext(t.Context(), "PRAGMA wal_autocheckpoint = 0"); err != nil {
+		v1Live.Close()
+		t.Fatal(err)
+	}
+	if _, err := v1Live.AppendBatch(t.Context(), []Record{
+		{OutboxID: "wal-only-1", Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated}},
+	}); err != nil {
+		v1Live.Close()
+		t.Fatal(err)
+	}
+	v1CrashDir := t.TempDir()
+	for _, suffix := range []string{"", "-wal"} {
+		raw, err := os.ReadFile(filepath.Join(v1LiveDir, filename+suffix))
+		if err != nil {
+			v1Live.Close()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v1CrashDir, filename+suffix), raw, 0o600); err != nil {
+			v1Live.Close()
+			t.Fatal(err)
+		}
+	}
+	wantEpoch := v1Live.Epoch()
+	if err := v1Live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := Open(v1CrashDir, nil)
+	if err != nil {
+		t.Fatalf("Open(valid v1 offline WAL): %v", err)
+	}
+	defer recovered.Close()
+	if recovered.Epoch() != wantEpoch {
+		t.Fatalf("recovered epoch = %q; want %q", recovered.Epoch(), wantEpoch)
+	}
+	hist, err := recovered.QueryHistory(t.Context(), HistoryRequest{Order: "asc"})
+	if err != nil || len(hist.Events) != 1 || hist.Events[0].Seq != 1 {
+		t.Fatalf("recovered WAL history = %+v, err=%v; want 1 event at seq 1", hist, err)
 	}
 }

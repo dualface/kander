@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -169,6 +170,15 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 		return api.EventHistoryPage{}, err
 	}
 
+	if order == "asc" && (req.AfterSeq > math.MaxInt64 || req.AfterSeq >= headSeq) {
+		return api.EventHistoryPage{
+			Epoch:         epoch,
+			PrunedThrough: prunedThrough,
+			HeadSeq:       headSeq,
+			Events:        []api.Event{},
+		}, nil
+	}
+
 	conditions := []string{"seq <= ?"}
 	args := []any{int64(headSeq)}
 	conditions, args = appendProjectAndTypePredicates(conditions, args, req.ProjectID, req.Projects, req.Types)
@@ -192,7 +202,7 @@ func (s *Store) QueryHistory(ctx context.Context, req HistoryRequest) (api.Event
 		conditions = append(conditions, "seq > ?")
 		args = append(args, int64(req.AfterSeq))
 	}
-	if order == "desc" && req.BeforeSeq > 0 {
+	if order == "desc" && req.BeforeSeq > 0 && req.BeforeSeq <= math.MaxInt64 {
 		conditions = append(conditions, "seq < ?")
 		args = append(args, int64(req.BeforeSeq))
 	}

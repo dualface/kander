@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +112,69 @@ func TestPruneDimensionsPinFenceBatchingAndCursorReset(t *testing.T) {
 	})
 	if err != nil || len(next) != 1 || next[0].Seq != 11 {
 		t.Fatalf("post-empty-prune append = %+v, err=%v; want seq 11", next, err)
+	}
+}
+
+func TestPruneMaxAgePreservesInRetentionEventsWhenTimestampsOutOfOrder(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
+	store, err := Open(dir, fixedClock(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Insert in order: expired (seq 1), in-retention (seq 2), expired late event (seq 3).
+	_, err = store.AppendBatch(t.Context(), []Record{
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-48 * time.Hour)}},
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, At: now.Add(-1 * time.Hour)}},
+		{Event: api.Event{ProjectID: "p-2", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-72 * time.Hour)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// DryRun must stop strictly before the first in-retention event (seq 2).
+	dry, err := store.Prune(t.Context(), PruneRequest{MaxAge: 24 * time.Hour, DryRun: true, Now: now})
+	if err != nil || dry.Pruned != 1 || dry.PrunedThrough != 1 {
+		t.Fatalf("out-of-order DryRun = %+v, err=%v; want (1, 1)", dry, err)
+	}
+
+	// Real MaxAge prune must delete only seq 1, leaving seq 2 (in-retention) and seq 3 intact.
+	res, err := store.Prune(t.Context(), PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+	if err != nil || res.Pruned != 1 || res.PrunedThrough != 1 {
+		t.Fatalf("out-of-order Prune = %+v, err=%v; want (1, 1)", res, err)
+	}
+	hist, err := store.QueryHistory(t.Context(), HistoryRequest{Order: "asc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hist.PrunedThrough != 1 || len(hist.Events) != 2 || hist.Events[0].Seq != 2 || hist.Events[1].Seq != 3 {
+		t.Fatalf("remaining after out-of-order MaxAge prune = %+v; want seqs [2 3], pruned_through=1", hist)
+	}
+
+	// A second MaxAge prune at the same time must delete nothing (seq 2 is still fresh).
+	noop, err := store.Prune(t.Context(), PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+	if err != nil || noop.Pruned != 0 || noop.PrunedThrough != 1 {
+		t.Fatalf("repeat out-of-order Prune = %+v, err=%v; want (0, 1)", noop, err)
+	}
+
+	// MinPinnedSeq still protects seq 2 when MaxRows=1 would prune it.
+	pinned, err := store.Prune(t.Context(), PruneRequest{MaxAge: 24 * time.Hour, MaxRows: 1, MinPinnedSeq: 2, Now: now})
+	if err != nil || pinned.Pruned != 0 || pinned.PrunedThrough != 1 {
+		t.Fatalf("pinned MaxRows prune = %+v, err=%v; want (0, 1)", pinned, err)
+	}
+
+	// MaxRows=1 without pin still works independently and prunes seq 2, keeping newest row seq 3.
+	byRows, err := store.Prune(t.Context(), PruneRequest{MaxAge: 24 * time.Hour, MaxRows: 1, Now: now})
+	if err != nil || byRows.Pruned != 1 || byRows.PrunedThrough != 2 {
+		t.Fatalf("MaxRows independent prune = %+v, err=%v; want (1, 2)", byRows, err)
+	}
+
+	// Once now advances past seq 3's age, all remaining expired rows are reaped cleanly.
+	finalRes, err := store.Prune(t.Context(), PruneRequest{MaxAge: 24 * time.Hour, Now: now.Add(48 * time.Hour)})
+	if err != nil || finalRes.Pruned != 1 || finalRes.PrunedThrough != 3 {
+		t.Fatalf("final MaxAge prune = %+v, err=%v; want (1, 3)", finalRes, err)
 	}
 }
 
@@ -229,7 +293,65 @@ func TestPruneDryRunZeroWriteSideEffects(t *testing.T) {
 		t.Fatalf("PruneDryRun modified corrupt directory")
 	}
 
-	// 5. Active WAL database (with -wal present) reads uncheckpointed rows cleanly.
+	// 5. Offline WAL snapshot without -shm: reads committed WAL frames with zero source modifications.
+	walSrcDir := t.TempDir()
+	walSrcStore, err := Open(walSrcDir, fixedClock(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := walSrcStore.AppendBatch(t.Context(), []Record{
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-72 * time.Hour)}},
+	}); err != nil {
+		walSrcStore.Close()
+		t.Fatal(err)
+	}
+	if _, err := walSrcStore.writer.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		walSrcStore.Close()
+		t.Fatal(err)
+	}
+	if _, err := walSrcStore.writer.ExecContext(t.Context(), "PRAGMA wal_autocheckpoint = 0"); err != nil {
+		walSrcStore.Close()
+		t.Fatal(err)
+	}
+	// Commit 2 more expired events and 1 fresh event strictly in -wal.
+	if _, err := walSrcStore.AppendBatch(t.Context(), []Record{
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-48 * time.Hour)}},
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-36 * time.Hour)}},
+		{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, At: now}},
+	}); err != nil {
+		walSrcStore.Close()
+		t.Fatal(err)
+	}
+	offlineWALDir := t.TempDir()
+	for _, suffix := range []string{"", "-wal"} {
+		raw, err := os.ReadFile(filepath.Join(walSrcDir, filename+suffix))
+		if err != nil {
+			walSrcStore.Close()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(offlineWALDir, filename+suffix), raw, 0o600); err != nil {
+			walSrcStore.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := walSrcStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeOfflineWAL := snapshotDir(t, offlineWALDir)
+	if len(beforeOfflineWAL) != 2 {
+		t.Fatalf("offline WAL fixture should have exactly 2 files (main + -wal), got %+v", beforeOfflineWAL)
+	}
+	offlinePlan, err := PruneDryRun(t.Context(), offlineWALDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+	if err != nil || offlinePlan.Pruned != 3 || offlinePlan.PrunedThrough != 3 {
+		t.Fatalf("PruneDryRun(offline WAL) = %+v, err=%v; want (3, 3)", offlinePlan, err)
+	}
+	afterOfflineWAL := snapshotDir(t, offlineWALDir)
+	if !slices.Equal(beforeOfflineWAL, afterOfflineWAL) {
+		t.Fatalf("PruneDryRun modified offline WAL source directory (e.g. created -shm):\nbefore=%+v\nafter =%+v", beforeOfflineWAL, afterOfflineWAL)
+	}
+
+	// 6. Active WAL database (with -wal and -shm present) reads uncheckpointed rows cleanly.
 	liveDir := t.TempDir()
 	liveStore, err := Open(liveDir, fixedClock(now))
 	if err != nil {
@@ -316,4 +438,92 @@ func TestResetCorruptExistingAndAbsentDB(t *testing.T) {
 	if s2.Epoch() != epoch2 {
 		t.Fatalf("reopened epoch = %q; want %q", s2.Epoch(), epoch2)
 	}
+}
+
+func TestResetCorruptPartialRenameRollbackAndFailure(t *testing.T) {
+	now := time.Date(2026, 12, 14, 18, 30, 45, 0, time.UTC)
+	injectedErr := errors.New("injected sidecar busy")
+
+	t.Run("rollback_restores_full_set_for_clean_retry", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, filename)
+		if err := os.WriteFile(dbPath, []byte("main-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath+"-wal", []byte("wal-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotDir(t, dir)
+
+		origRename := renameFile
+		t.Cleanup(func() { renameFile = origRename })
+		renameFile = func(oldpath, newpath string) error {
+			if oldpath == dbPath+"-wal" {
+				return injectedErr
+			}
+			return origRename(oldpath, newpath)
+		}
+
+		backup, epoch, err := ResetCorrupt(dir, now)
+		if !errors.Is(err, injectedErr) || backup != "" || epoch != "" {
+			t.Fatalf("ResetCorrupt(failed sidecar) = (%q, %q, %v); want empty backup/epoch and injectedErr", backup, epoch, err)
+		}
+		after := snapshotDir(t, dir)
+		if !slices.Equal(before, after) {
+			t.Fatalf("failed ResetCorrupt did not roll back cleanly:\nbefore=%+v\nafter =%+v", before, after)
+		}
+
+		// Retry after fault clears keeps the entire file set under one backup prefix.
+		renameFile = origRename
+		backup, epoch, err = ResetCorrupt(dir, now)
+		if err != nil {
+			t.Fatalf("retry ResetCorrupt: %v", err)
+		}
+		wantBackup := filepath.Join(dir, "events.sqlite.corrupt-20261214T183045Z")
+		if backup != wantBackup || len(epoch) != 32 {
+			t.Fatalf("retry ResetCorrupt = (%q, %q); want (%q, 32-hex)", backup, epoch, wantBackup)
+		}
+		for suffix, want := range map[string]string{"": "main-bytes", "-wal": "wal-bytes"} {
+			got, err := os.ReadFile(backup + suffix)
+			if err != nil || string(got) != want {
+				t.Fatalf("retry backup%s = %q, err=%v; want %q", suffix, got, err, want)
+			}
+		}
+	})
+
+	t.Run("rollback_failure_reports_actual_backup_and_remaining", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, filename)
+		if err := os.WriteFile(dbPath, []byte("main-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath+"-wal", []byte("wal-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rbErr := errors.New("injected rollback failure")
+		origRename := renameFile
+		t.Cleanup(func() { renameFile = origRename })
+		renameFile = func(oldpath, newpath string) error {
+			if oldpath == dbPath+"-wal" {
+				return injectedErr
+			}
+			if newpath == dbPath {
+				return rbErr
+			}
+			return origRename(oldpath, newpath)
+		}
+
+		wantBackup := filepath.Join(dir, "events.sqlite.corrupt-20261214T183045Z")
+		backup, epoch, err := ResetCorrupt(dir, now)
+		if !errors.Is(err, injectedErr) || !errors.Is(err, rbErr) {
+			t.Fatalf("err = %v; want both injectedErr and rbErr", err)
+		}
+		if backup != wantBackup || epoch != "" {
+			t.Fatalf("backup=%q epoch=%q; want backup=%q empty epoch", backup, epoch, wantBackup)
+		}
+		if !strings.Contains(err.Error(), wantBackup) || !strings.Contains(err.Error(), dbPath+"-wal") {
+			t.Fatalf("error missing backed-up or remaining path details: %v", err)
+		}
+	})
 }

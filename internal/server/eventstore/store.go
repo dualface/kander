@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,6 +32,9 @@ const (
 )
 
 var sidecars = [...]string{"", "-wal", "-shm", "-journal"}
+
+// renameFile is overridden only in tests to fault-inject partial sidecar renames.
+var renameFile = os.Rename
 
 var (
 	// ErrCorrupt reports that events.sqlite failed integrity or metadata checks.
@@ -119,26 +123,26 @@ func Open(dataDir string, now func() time.Time) (*Store, error) {
 		return nil, err
 	}
 	path := filepath.Join(absDir, filename)
-	exists, walExists, anySidecar, err := inspectDatabaseFiles(absDir, path)
+	files, err := inspectDatabaseFiles(absDir, path)
 	if err != nil {
 		return nil, err
 	}
-	if !exists && anySidecar {
+	if !files.main && files.anySidecar() {
 		return nil, corruptError(path, "database file is missing while SQLite sidecar files exist")
 	}
 
 	var epoch string
-	needsInit := !exists
-	if exists {
+	needsInit := !files.main
+	if files.main {
 		size, err := regularFileSize(absDir, path)
 		if err != nil {
 			return nil, err
 		}
-		if size == 0 && !walExists {
+		if size == 0 && !files.wal && !files.journal {
 			needsInit = true
 		} else {
 			var probedEpoch string
-			probedEpoch, err = probeExistingDB(context.Background(), path, walExists)
+			probedEpoch, err = probeExistingDB(context.Background(), absDir, path, files.wal || files.journal)
 			if err != nil {
 				return nil, err
 			}
@@ -277,10 +281,35 @@ func ResetCorrupt(dataDir string, now time.Time) (backupPath string, freshEpoch 
 		if err != nil {
 			return "", "", err
 		}
-		for _, suffix := range present {
-			if err := os.Rename(path+suffix, base+suffix); err != nil {
+		moved := make([]string, 0, len(present))
+		for i, suffix := range present {
+			if err := renameFile(path+suffix, base+suffix); err != nil {
+				var rollbackErrs []error
+				var stuck []string
+				var rolledBack []string
+				for j := len(moved) - 1; j >= 0; j-- {
+					s := moved[j]
+					if rbErr := renameFile(base+s, path+s); rbErr != nil {
+						rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback %s -> %s: %w", base+s, path+s, rbErr))
+						stuck = append(stuck, base+s)
+					} else {
+						rolledBack = append(rolledBack, path+s)
+					}
+				}
+				if len(rollbackErrs) > 0 {
+					remaining := append(rolledBack, make([]string, 0, len(present)-i)...)
+					for _, rem := range present[i:] {
+						remaining = append(remaining, path+rem)
+					}
+					return base, "", fmt.Errorf("rename %s -> %s: %w (rollback failed; backed up: %s; remaining: %s): %w",
+						path+suffix, base+suffix, err,
+						strings.Join(stuck, ", "),
+						strings.Join(remaining, ", "),
+						errors.Join(rollbackErrs...))
+				}
 				return "", "", err
 			}
+			moved = append(moved, suffix)
 		}
 		backupPath = base
 	}
@@ -342,27 +371,36 @@ func ensureDataDir(dataDir string) (string, error) {
 	return absDir, nil
 }
 
-func inspectDatabaseFiles(absDir, path string) (exists, walExists, anySidecar bool, err error) {
+type dbFilePresence struct {
+	main    bool
+	wal     bool
+	shm     bool
+	journal bool
+}
+
+func (p dbFilePresence) anySidecar() bool {
+	return p.wal || p.shm || p.journal
+}
+
+func inspectDatabaseFiles(absDir, path string) (dbFilePresence, error) {
+	var files dbFilePresence
 	for _, suffix := range sidecars {
 		found, err := fs.RegularFileExists(absDir, path+suffix)
 		if err != nil {
-			return false, false, false, err
+			return dbFilePresence{}, err
 		}
 		switch suffix {
 		case "":
-			exists = found
+			files.main = found
 		case "-wal":
-			walExists = found
-			if found {
-				anySidecar = true
-			}
-		default:
-			if found {
-				anySidecar = true
-			}
+			files.wal = found
+		case "-shm":
+			files.shm = found
+		case "-journal":
+			files.journal = found
 		}
 	}
-	return exists, walExists, anySidecar, nil
+	return files, nil
 }
 
 func regularFileSize(absDir, path string) (int64, error) {
@@ -412,28 +450,96 @@ func openReaderDB(path string, immutable bool) (*sql.DB, error) {
 	return db, nil
 }
 
-// probeExistingDB validates integrity and schema version before opening the
-// database for WAL writes so a corrupt or newer-version file is never modified.
-func probeExistingDB(ctx context.Context, path string, walExists bool) (string, error) {
-	var (
-		db  *sql.DB
-		err error
-	)
-	if !walExists {
-		db, err = openReaderDB(path, true)
-	} else {
-		db, err = sql.Open("sqlite", sqliteFileURI(path, "mode=rw&_pragma=busy_timeout(5000)"))
+// withReadOnlySnapshot runs fn against a view of events.sqlite that never
+// writes to, checkpoints, or creates sidecars in absDir. When no -wal or
+// -journal sidecar exists, it opens path directly with mode=ro&immutable=1.
+// When -wal or -journal exists, it streams read-only copies of the main
+// database and journal/WAL files into a private temporary directory (omitting
+// -shm so SQLite reconstructs the WAL index privately) and removes the copy
+// when done.
+func withReadOnlySnapshot(ctx context.Context, absDir, path string, needsSnapshotCopy bool, fn func(db *sql.DB) error) error {
+	if !needsSnapshotCopy {
+		db, err := openReaderDB(path, true)
+		if err != nil {
+			return err
+		}
+		db.SetMaxOpenConns(1)
+		defer db.Close()
+		return fn(db)
 	}
+
+	tempDir, err := fs.CreatePrivateTempDir(resolveTempRoot(), "kander-eventstore-probe-")
 	if err != nil {
-		return "", err
+		return err
+	}
+	defer tempDir.Close()
+
+	copyPath := filepath.Join(tempDir.Path, filename)
+	if err := copyRegularSnapshotFile(absDir, path, tempDir.Path, copyPath, true); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if err := copyRegularSnapshotFile(absDir, path+suffix, tempDir.Path, copyPath+suffix, false); err != nil {
+			return err
+		}
+	}
+
+	db, err := sql.Open("sqlite", sqliteFileURI(copyPath, "mode=rw&_pragma=busy_timeout(5000)"))
+	if err != nil {
+		return err
 	}
 	db.SetMaxOpenConns(1)
 	defer db.Close()
-
-	if err := checkQuickCheck(ctx, db, path); err != nil {
-		return "", err
+	fnErr := fn(db)
+	closeErr := db.Close()
+	if fnErr != nil {
+		return fnErr
 	}
-	epoch, _, err := verifySchemaMeta(ctx, db, path)
+	return closeErr
+}
+
+func resolveTempRoot() string {
+	dir := os.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return filepath.Clean(dir)
+}
+
+func copyRegularSnapshotFile(srcRoot, srcPath, dstRoot, dstPath string, required bool) error {
+	src, err := fs.OpenSharedRegularFileIfExists(srcRoot, srcPath)
+	if err != nil {
+		return err
+	}
+	if src == nil {
+		if required {
+			return os.ErrNotExist
+		}
+		return nil
+	}
+	defer src.Close()
+
+	dst, err := fs.CreatePrivateRegularFile(dstRoot, dstPath)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	return errors.Join(copyErr, closeErr)
+}
+
+// probeExistingDB validates integrity and schema version without writing to
+// the source database or its sidecars, even when an uncheckpointed WAL exists.
+func probeExistingDB(ctx context.Context, absDir, path string, needsSnapshotCopy bool) (string, error) {
+	var epoch string
+	err := withReadOnlySnapshot(ctx, absDir, path, needsSnapshotCopy, func(db *sql.DB) error {
+		if err := checkQuickCheck(ctx, db, path); err != nil {
+			return err
+		}
+		var err error
+		epoch, _, err = verifySchemaMeta(ctx, db, path)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}

@@ -190,12 +190,12 @@ func PruneDryRun(ctx context.Context, dataDir string, req PruneRequest) (PruneRe
 	}
 
 	path := filepath.Join(absDir, filename)
-	exists, walExists, anySidecar, err := inspectDatabaseFiles(absDir, path)
+	files, err := inspectDatabaseFiles(absDir, path)
 	if err != nil {
 		return PruneResult{}, err
 	}
-	if !exists {
-		if anySidecar {
+	if !files.main {
+		if files.anySidecar() {
 			return PruneResult{}, corruptError(path, "database file is missing while SQLite sidecar files exist")
 		}
 		return PruneResult{}, nil
@@ -208,33 +208,32 @@ func PruneDryRun(ctx context.Context, dataDir string, req PruneRequest) (PruneRe
 		now = now.UTC()
 	}
 
-	// Pass immutable=1 whenever -wal is absent so SQLite never creates a -shm
-	// file in a writable directory after a clean WAL shutdown.
-	db, err := openReaderDB(path, !walExists)
+	var result PruneResult
+	err = withReadOnlySnapshot(ctx, absDir, path, files.wal || files.journal, func(db *sql.DB) error {
+		if err := checkQuickCheck(ctx, db, path); err != nil {
+			return err
+		}
+		if _, _, err := verifySchemaMeta(ctx, db, path); err != nil {
+			return err
+		}
+
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+
+		plan, err := computePrunePlan(ctx, tx, path, req, now)
+		if err != nil {
+			return err
+		}
+		result = PruneResult{Pruned: plan.count, PrunedThrough: plan.projectedThrough}
+		return nil
+	})
 	if err != nil {
 		return PruneResult{}, err
 	}
-	db.SetMaxOpenConns(1)
-	defer db.Close()
-
-	if err := checkQuickCheck(ctx, db, path); err != nil {
-		return PruneResult{}, err
-	}
-	if _, _, err := verifySchemaMeta(ctx, db, path); err != nil {
-		return PruneResult{}, err
-	}
-
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return PruneResult{}, err
-	}
-	defer tx.Rollback()
-
-	plan, err := computePrunePlan(ctx, tx, path, req, now)
-	if err != nil {
-		return PruneResult{}, err
-	}
-	return PruneResult{Pruned: plan.count, PrunedThrough: plan.projectedThrough}, nil
+	return result, nil
 }
 
 func validatePruneRequest(req PruneRequest) error {
@@ -273,12 +272,35 @@ func computePrunePlan(ctx context.Context, q queryRower, path string, req PruneR
 	var ageMaxSeq uint64
 	if req.MaxAge > 0 {
 		cutoffNS := now.UTC().Add(-req.MaxAge).UnixNano()
-		var raw int64
-		if err := q.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) FROM events WHERE at_ns < ?", cutoffNS).Scan(&raw); err != nil {
+		// Limit age pruning to the contiguous prefix strictly before the first
+		// still-in-retention event so out-of-order late events never cause an
+		// in-retention event to be deleted or skipped by pruned_through_seq.
+		// The unary '+' keeps SQLite scanning primary-key seq order and stopping
+		// at the first non-expired row.
+		var firstFresh int64
+		err := q.QueryRowContext(
+			ctx,
+			"SELECT seq FROM events WHERE +at_ns >= ? ORDER BY seq ASC LIMIT 1",
+			cutoffNS,
+		).Scan(&firstFresh)
+		if errors.Is(err, sql.ErrNoRows) {
+			var maxExisting int64
+			if err := q.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) FROM events").Scan(&maxExisting); err != nil {
+				return prunePlan{}, err
+			}
+			if maxExisting > 0 {
+				ageMaxSeq = uint64(maxExisting)
+			}
+		} else if err != nil {
 			return prunePlan{}, err
-		}
-		if raw > 0 {
-			ageMaxSeq = uint64(raw)
+		} else if firstFresh > 0 {
+			var beforeFresh int64
+			if err := q.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) FROM events WHERE seq < ?", firstFresh).Scan(&beforeFresh); err != nil {
+				return prunePlan{}, err
+			}
+			if beforeFresh > 0 {
+				ageMaxSeq = uint64(beforeFresh)
+			}
 		}
 	}
 

@@ -425,4 +425,22 @@ func TestQueryHistoryKeysetPaginationAndFilters(t *testing.T) {
 			t.Fatalf("bad query[%d] = %v; want ErrInvalidQuery", i, err)
 		}
 	}
+
+	// uint64 keyset bounds above math.MaxInt64 must not overflow to negative SQLite values.
+	for _, bound := range []uint64{math.MaxInt64 + 1, math.MaxUint64} {
+		descHigh, err := store.QueryHistory(t.Context(), HistoryRequest{Order: "desc", BeforeSeq: bound, Limit: 10})
+		if err != nil {
+			t.Fatalf("desc BeforeSeq=%d: %v", bound, err)
+		}
+		if len(descHigh.Events) != 5 || descHigh.Events[0].Seq != 5 || descHigh.Events[4].Seq != 1 || descHigh.HasMore {
+			t.Fatalf("desc BeforeSeq=%d = %+v; want all 5 events [5..1]", bound, descHigh)
+		}
+		ascHigh, err := store.QueryHistory(t.Context(), HistoryRequest{Order: "asc", AfterSeq: bound, Limit: 10})
+		if err != nil {
+			t.Fatalf("asc AfterSeq=%d: %v", bound, err)
+		}
+		if len(ascHigh.Events) != 0 || ascHigh.HasMore || ascHigh.HeadSeq != 5 {
+			t.Fatalf("asc AfterSeq=%d = %+v; want empty page with HeadSeq=5", bound, ascHigh)
+		}
+	}
 }
