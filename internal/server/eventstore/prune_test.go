@@ -2,6 +2,7 @@ package eventstore
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -342,14 +343,25 @@ func TestPruneDryRunZeroWriteSideEffects(t *testing.T) {
 	if len(beforeOfflineWAL) != 2 {
 		t.Fatalf("offline WAL fixture should have exactly 2 files (main + -wal), got %+v", beforeOfflineWAL)
 	}
-	offlinePlan, err := PruneDryRun(t.Context(), offlineWALDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
-	if err != nil || offlinePlan.Pruned != 3 || offlinePlan.PrunedThrough != 3 {
-		t.Fatalf("PruneDryRun(offline WAL) = %+v, err=%v; want (3, 3)", offlinePlan, err)
+	// Make TMPDIR unwritable to prove offline WAL dry-run creates zero temp files.
+	unwritableTmp := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(unwritableTmp, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	afterOfflineWAL := snapshotDir(t, offlineWALDir)
-	if !slices.Equal(beforeOfflineWAL, afterOfflineWAL) {
-		t.Fatalf("PruneDryRun modified offline WAL source directory (e.g. created -shm):\nbefore=%+v\nafter =%+v", beforeOfflineWAL, afterOfflineWAL)
-	}
+	t.Run("offline_wal_unwritable_tmpdir", func(t *testing.T) {
+		t.Setenv("TMPDIR", unwritableTmp)
+		t.Setenv("TMP", unwritableTmp)
+		t.Setenv("TEMP", unwritableTmp)
+
+		offlinePlan, err := PruneDryRun(t.Context(), offlineWALDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+		if err != nil || offlinePlan.Pruned != 3 || offlinePlan.PrunedThrough != 3 {
+			t.Fatalf("PruneDryRun(offline WAL, unwritable TMPDIR) = %+v, err=%v; want (3, 3)", offlinePlan, err)
+		}
+		afterOfflineWAL := snapshotDir(t, offlineWALDir)
+		if !slices.Equal(beforeOfflineWAL, afterOfflineWAL) {
+			t.Fatalf("PruneDryRun modified offline WAL source directory (e.g. created -shm):\nbefore=%+v\nafter =%+v", beforeOfflineWAL, afterOfflineWAL)
+		}
+	})
 
 	// 6. Active WAL database (with -wal and -shm present) reads uncheckpointed rows cleanly.
 	liveDir := t.TempDir()
@@ -368,6 +380,127 @@ func TestPruneDryRunZeroWriteSideEffects(t *testing.T) {
 	if err != nil || livePlan.Pruned != 1 || livePlan.PrunedThrough != 1 {
 		t.Fatalf("PruneDryRun(live WAL) = %+v, err=%v; want (1, 1)", livePlan, err)
 	}
+}
+
+func TestPruneDryRunCheckpointInterleavings(t *testing.T) {
+	now := time.Date(2026, 12, 14, 17, 30, 0, 0, time.UTC)
+
+	t.Run("active_db_pinned_snapshot_survives_concurrent_close_checkpoint", func(t *testing.T) {
+		dir := t.TempDir()
+		store, err := Open(dir, fixedClock(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.writer.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			store.Close()
+			t.Fatal(err)
+		}
+		if _, err := store.writer.ExecContext(t.Context(), "PRAGMA wal_autocheckpoint = 0"); err != nil {
+			store.Close()
+			t.Fatal(err)
+		}
+		// Commit 2 expired events + 1 fresh event strictly in -wal while store stays live.
+		if _, err := store.AppendBatch(t.Context(), []Record{
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-48 * time.Hour)}},
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-36 * time.Hour)}},
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, At: now}},
+		}); err != nil {
+			store.Close()
+			t.Fatal(err)
+		}
+
+		// Trigger store.Close() (TRUNCATE checkpoint) concurrently once PruneDryRun pins its SQLite read tx.
+		closeDone := make(chan error, 1)
+		origHook := afterLiveSnapshotTxHook
+		t.Cleanup(func() { afterLiveSnapshotTxHook = origHook })
+		afterLiveSnapshotTxHook = func() {
+			go func() {
+				closeDone <- store.Close()
+			}()
+			// Give Close() time to enter PRAGMA wal_checkpoint(TRUNCATE) against our pinned read tx.
+			time.Sleep(50 * time.Millisecond)
+		}
+
+		plan, err := PruneDryRun(t.Context(), dir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+		if err != nil {
+			t.Fatalf("PruneDryRun(live concurrent Close): %v", err)
+		}
+		if plan.Pruned != 2 || plan.PrunedThrough != 2 {
+			t.Fatalf("PruneDryRun(live concurrent Close) = %+v; want (2, 2)", plan)
+		}
+		if closeErr := <-closeDone; closeErr != nil {
+			t.Fatalf("concurrent store.Close(): %v", closeErr)
+		}
+	})
+
+	t.Run("offline_wal_returns_retryable_error_when_checkpointed_mid_read", func(t *testing.T) {
+		srcDir := t.TempDir()
+		srcStore, err := Open(srcDir, fixedClock(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srcStore.writer.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			srcStore.Close()
+			t.Fatal(err)
+		}
+		if _, err := srcStore.writer.ExecContext(t.Context(), "PRAGMA wal_autocheckpoint = 0"); err != nil {
+			srcStore.Close()
+			t.Fatal(err)
+		}
+		if _, err := srcStore.AppendBatch(t.Context(), []Record{
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-48 * time.Hour)}},
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated, At: now.Add(-36 * time.Hour)}},
+			{Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskMoved, At: now}},
+		}); err != nil {
+			srcStore.Close()
+			t.Fatal(err)
+		}
+
+		// Stage an offline WAL directory (main + -wal, no -shm).
+		offlineDir := t.TempDir()
+		for _, suffix := range []string{"", "-wal"} {
+			raw, err := os.ReadFile(filepath.Join(srcDir, filename+suffix))
+			if err != nil {
+				srcStore.Close()
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(offlineDir, filename+suffix), raw, 0o600); err != nil {
+				srcStore.Close()
+				t.Fatal(err)
+			}
+		}
+		if err := srcStore.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Deterministically checkpoint and remove -wal between opening mainFile and opening walFile.
+		origHook := beforeOverlayWALOpenHook
+		t.Cleanup(func() { beforeOverlayWALOpenHook = origHook })
+		beforeOverlayWALOpenHook = func() {
+			db, err := sql.Open("sqlite", sqliteFileURI(filepath.Join(offlineDir, filename), "mode=rw&_pragma=busy_timeout(5000)"))
+			if err != nil {
+				t.Errorf("checkpoint open: %v", err)
+				return
+			}
+			if _, err := db.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+				t.Errorf("checkpoint exec: %v", err)
+			}
+			if err := db.Close(); err != nil {
+				t.Errorf("checkpoint close: %v", err)
+			}
+		}
+
+		if _, err := PruneDryRun(t.Context(), offlineDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now}); !errors.Is(err, ErrSnapshotChanged) {
+			t.Fatalf("PruneDryRun(mid-read checkpoint) = %v; want ErrSnapshotChanged", err)
+		}
+
+		// Retrying after the checkpoint settles returns the exact count.
+		beforeOverlayWALOpenHook = nil
+		retryPlan, err := PruneDryRun(t.Context(), offlineDir, PruneRequest{MaxAge: 24 * time.Hour, Now: now})
+		if err != nil || retryPlan.Pruned != 2 || retryPlan.PrunedThrough != 2 {
+			t.Fatalf("PruneDryRun retry = %+v, err=%v; want (2, 2)", retryPlan, err)
+		}
+	})
 }
 
 func TestResetCorruptExistingAndAbsentDB(t *testing.T) {

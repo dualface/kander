@@ -408,3 +408,82 @@ func TestOpenRejectsUnsupportedSchemaInUncheckpointedWALWithoutModifyingFiles(t 
 		t.Fatalf("recovered WAL history = %+v, err=%v; want 1 event at seq 1", hist, err)
 	}
 }
+
+func TestOpenWALProbeRequiresNoWritableTempDir(t *testing.T) {
+	// Create a valid v1 offline WAL snapshot (missing -shm) and a schema-99 offline WAL snapshot.
+	makeWALSnapshot := func(t *testing.T, upgradeSchema bool) (dir, epoch string) {
+		t.Helper()
+		liveDir := t.TempDir()
+		s, err := Open(liveDir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.writer.ExecContext(t.Context(), "PRAGMA wal_autocheckpoint = 0"); err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		if upgradeSchema {
+			if _, err := s.writer.ExecContext(t.Context(), "UPDATE event_meta SET schema_version = 99 WHERE id = 1"); err != nil {
+				s.Close()
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := s.AppendBatch(t.Context(), []Record{
+				{OutboxID: "no-tmp-1", Event: api.Event{ProjectID: "p-1", Kind: api.EventTaskChanged, Type: api.EventTypeTaskCreated}},
+			}); err != nil {
+				s.Close()
+				t.Fatal(err)
+			}
+		}
+		snapDir := t.TempDir()
+		for _, suffix := range []string{"", "-wal"} {
+			raw, err := os.ReadFile(filepath.Join(liveDir, filename+suffix))
+			if err != nil {
+				s.Close()
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(snapDir, filename+suffix), raw, 0o600); err != nil {
+				s.Close()
+				t.Fatal(err)
+			}
+		}
+		ep := s.Epoch()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return snapDir, ep
+	}
+
+	v1Snap, wantEpoch := makeWALSnapshot(t, false)
+	v99Snap, _ := makeWALSnapshot(t, true)
+
+	// Point all temp-dir env vars at a regular file so any temp directory/file creation fails.
+	unwritableTmp := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(unwritableTmp, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", unwritableTmp)
+	t.Setenv("TMP", unwritableTmp)
+	t.Setenv("TEMP", unwritableTmp)
+
+	beforeV99 := snapshotDir(t, v99Snap)
+	if _, err := Open(v99Snap, nil); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("Open(v99 WAL with unwritable TMPDIR) = %v; want ErrUnsupportedSchema", err)
+	}
+	if afterV99 := snapshotDir(t, v99Snap); !slices.Equal(beforeV99, afterV99) {
+		t.Fatalf("Open modified v99 WAL source files:\nbefore=%+v\nafter =%+v", beforeV99, afterV99)
+	}
+
+	opened, err := Open(v1Snap, nil)
+	if err != nil {
+		t.Fatalf("Open(v1 WAL with unwritable TMPDIR) = %v; want success", err)
+	}
+	defer opened.Close()
+	if opened.Epoch() != wantEpoch {
+		t.Fatalf("opened epoch = %q; want %q", opened.Epoch(), wantEpoch)
+	}
+	hist, err := opened.QueryHistory(t.Context(), HistoryRequest{Order: "asc"})
+	if err != nil || len(hist.Events) != 1 || hist.Events[0].Seq != 1 {
+		t.Fatalf("opened v1 WAL history = %+v, err=%v; want 1 event", hist, err)
+	}
+}

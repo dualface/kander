@@ -209,21 +209,14 @@ func PruneDryRun(ctx context.Context, dataDir string, req PruneRequest) (PruneRe
 	}
 
 	var result PruneResult
-	err = withReadOnlySnapshot(ctx, absDir, path, files.wal || files.journal, func(db *sql.DB) error {
-		if err := checkQuickCheck(ctx, db, path); err != nil {
+	err = withReadOnlySnapshot(ctx, absDir, path, files, true, func(q queryRunner) error {
+		if err := checkQuickCheck(ctx, q, path); err != nil {
 			return err
 		}
-		if _, _, err := verifySchemaMeta(ctx, db, path); err != nil {
+		if _, _, err := verifySchemaMeta(ctx, q, path); err != nil {
 			return err
 		}
-
-		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-
-		plan, err := computePrunePlan(ctx, tx, path, req, now)
+		plan, err := computePrunePlan(ctx, q, path, req, now)
 		if err != nil {
 			return err
 		}

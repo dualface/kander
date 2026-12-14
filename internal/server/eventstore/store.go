@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -50,6 +49,9 @@ var (
 	ErrInvalidQuery = errors.New("invalid event query")
 	// ErrClosed reports that an operation was attempted on a closed Store.
 	ErrClosed = errors.New("event store is closed")
+	// ErrSnapshotChanged reports that the database or its WAL changed while an
+	// offline read-only inspection was in progress; callers may retry.
+	ErrSnapshotChanged = errors.New("event store snapshot changed concurrently")
 )
 
 const schemaDDL = `
@@ -142,7 +144,7 @@ func Open(dataDir string, now func() time.Time) (*Store, error) {
 			needsInit = true
 		} else {
 			var probedEpoch string
-			probedEpoch, err = probeExistingDB(context.Background(), absDir, path, files.wal || files.journal)
+			probedEpoch, err = probeExistingDB(context.Background(), absDir, path, files)
 			if err != nil {
 				return nil, err
 			}
@@ -450,94 +452,17 @@ func openReaderDB(path string, immutable bool) (*sql.DB, error) {
 	return db, nil
 }
 
-// withReadOnlySnapshot runs fn against a view of events.sqlite that never
-// writes to, checkpoints, or creates sidecars in absDir. When no -wal or
-// -journal sidecar exists, it opens path directly with mode=ro&immutable=1.
-// When -wal or -journal exists, it streams read-only copies of the main
-// database and journal/WAL files into a private temporary directory (omitting
-// -shm so SQLite reconstructs the WAL index privately) and removes the copy
-// when done.
-func withReadOnlySnapshot(ctx context.Context, absDir, path string, needsSnapshotCopy bool, fn func(db *sql.DB) error) error {
-	if !needsSnapshotCopy {
-		db, err := openReaderDB(path, true)
-		if err != nil {
-			return err
-		}
-		db.SetMaxOpenConns(1)
-		defer db.Close()
-		return fn(db)
-	}
-
-	tempDir, err := fs.CreatePrivateTempDir(resolveTempRoot(), "kander-eventstore-probe-")
-	if err != nil {
-		return err
-	}
-	defer tempDir.Close()
-
-	copyPath := filepath.Join(tempDir.Path, filename)
-	if err := copyRegularSnapshotFile(absDir, path, tempDir.Path, copyPath, true); err != nil {
-		return err
-	}
-	for _, suffix := range []string{"-wal", "-journal"} {
-		if err := copyRegularSnapshotFile(absDir, path+suffix, tempDir.Path, copyPath+suffix, false); err != nil {
-			return err
-		}
-	}
-
-	db, err := sql.Open("sqlite", sqliteFileURI(copyPath, "mode=rw&_pragma=busy_timeout(5000)"))
-	if err != nil {
-		return err
-	}
-	db.SetMaxOpenConns(1)
-	defer db.Close()
-	fnErr := fn(db)
-	closeErr := db.Close()
-	if fnErr != nil {
-		return fnErr
-	}
-	return closeErr
-}
-
-func resolveTempRoot() string {
-	dir := os.TempDir()
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		return resolved
-	}
-	return filepath.Clean(dir)
-}
-
-func copyRegularSnapshotFile(srcRoot, srcPath, dstRoot, dstPath string, required bool) error {
-	src, err := fs.OpenSharedRegularFileIfExists(srcRoot, srcPath)
-	if err != nil {
-		return err
-	}
-	if src == nil {
-		if required {
-			return os.ErrNotExist
-		}
-		return nil
-	}
-	defer src.Close()
-
-	dst, err := fs.CreatePrivateRegularFile(dstRoot, dstPath)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(dst, src)
-	closeErr := dst.Close()
-	return errors.Join(copyErr, closeErr)
-}
-
-// probeExistingDB validates integrity and schema version without writing to
-// the source database or its sidecars, even when an uncheckpointed WAL exists.
-func probeExistingDB(ctx context.Context, absDir, path string, needsSnapshotCopy bool) (string, error) {
+// probeExistingDB validates integrity and schema version without creating
+// temporary files or writing to the source database or any sidecar, even when
+// an uncheckpointed WAL exists.
+func probeExistingDB(ctx context.Context, absDir, path string, files dbFilePresence) (string, error) {
 	var epoch string
-	err := withReadOnlySnapshot(ctx, absDir, path, needsSnapshotCopy, func(db *sql.DB) error {
-		if err := checkQuickCheck(ctx, db, path); err != nil {
+	err := withReadOnlySnapshot(ctx, absDir, path, files, false, func(q queryRunner) error {
+		if err := checkQuickCheck(ctx, q, path); err != nil {
 			return err
 		}
 		var err error
-		epoch, _, err = verifySchemaMeta(ctx, db, path)
+		epoch, _, err = verifySchemaMeta(ctx, q, path)
 		return err
 	})
 	if err != nil {
@@ -546,8 +471,8 @@ func probeExistingDB(ctx context.Context, absDir, path string, needsSnapshotCopy
 	return epoch, nil
 }
 
-func checkQuickCheck(ctx context.Context, db *sql.DB, path string) error {
-	rows, err := db.QueryContext(ctx, "PRAGMA quick_check")
+func checkQuickCheck(ctx context.Context, q queryRunner, path string) error {
+	rows, err := q.QueryContext(ctx, "PRAGMA quick_check")
 	if err != nil {
 		if isSQLiteCorruptError(err) {
 			return corruptError(path, err.Error())
@@ -689,6 +614,11 @@ func isSQLiteCorruptError(err error) bool {
 
 type queryRower interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type queryRunner interface {
+	queryRower
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 func readHeadSnapshot(ctx context.Context, q queryRower, path string) (epoch string, prunedThrough, headSeq uint64, err error) {
