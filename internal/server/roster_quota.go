@@ -3,7 +3,9 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,10 +19,10 @@ import (
 )
 
 const (
-	publicationRostersRoot  = "publication-rosters"
-	integrationRostersRoot  = "integration-rosters"
-	publicationRosterDepth  = 3
-	integrationRosterDepth  = 5
+	publicationRostersRoot = "publication-rosters"
+	integrationRostersRoot = "integration-rosters"
+	publicationRosterDepth = 3
+	integrationRosterDepth = 5
 )
 
 // Quota bounds for staged roster uploads in one project. Package variables let
@@ -65,8 +67,8 @@ func readJSONWithSize(root, rel string, value any) (found bool, size int64, err 
 	return true, int64(len(data)), nil
 }
 
-func statRegularFile(root, path string) (size int64, modTime time.Time, found bool, err error) {
-	f, err := fs.OpenRegularFileIfExists(root, path)
+func statRegularFile(root, filePath string) (size int64, modTime time.Time, found bool, err error) {
+	f, err := fs.OpenRegularFileIfExists(root, filePath)
 	if err != nil || f == nil {
 		return 0, time.Time{}, false, err
 	}
@@ -81,13 +83,66 @@ func statRegularFile(root, path string) (size int64, modTime time.Time, found bo
 	return info.Size(), info.ModTime(), true, nil
 }
 
-func validRosterPartFileName(name string) bool {
+func readRegularFileWithMeta(root, filePath string) (data []byte, size int64, modTime time.Time, found bool, err error) {
+	f, err := fs.OpenRegularFileIfExists(root, filePath)
+	if err != nil || f == nil {
+		return nil, 0, time.Time{}, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, time.Time{}, false, err
+	}
+	if info.Size() < 0 {
+		return nil, 0, time.Time{}, false, errors.New("staged roster file has negative size")
+	}
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return nil, 0, time.Time{}, false, err
+	}
+	return data, int64(len(data)), info.ModTime(), true, nil
+}
+
+func parseRosterPartFileName(name string) (uint64, bool) {
 	stem, ok := strings.CutSuffix(name, ".json")
 	if !ok || stem == "" {
-		return false
+		return 0, false
 	}
 	n, err := strconv.ParseUint(stem, 10, 64)
-	return err == nil && strconv.FormatUint(n, 10) == stem
+	if err != nil || strconv.FormatUint(n, 10) != stem {
+		return 0, false
+	}
+	return n, true
+}
+
+func validRosterPartFileName(name string) bool {
+	_, ok := parseRosterPartFileName(name)
+	return ok
+}
+
+// rosterAtomicRemnantTarget reuses board.ImportAtomicRemnant to recognize an
+// interrupted atomic-write sibling temp file (".<target>.<pid>.<ns>.tmp")
+// inside a staged roster directory.
+func rosterAtomicRemnantTarget(relUnderService, filename string) (string, bool) {
+	boardRel := path.Join(".kander", "groups", serviceGroup, relUnderService, filename)
+	target, ok := board.ImportAtomicRemnant(boardRel)
+	if !ok {
+		return "", false
+	}
+	return path.Base(target), true
+}
+
+func isAllowedLeafRemnant(relUnderService, filename string, allowHead bool) bool {
+	if !allowHead {
+		return false
+	}
+	target, ok := rosterAtomicRemnantTarget(relUnderService, filename)
+	return ok && target == "head.json"
+}
+
+func isAllowedPartRemnant(partsRelUnderService, filename string) bool {
+	target, ok := rosterAtomicRemnantTarget(partsRelUnderService, filename)
+	return ok && validRosterPartFileName(target)
 }
 
 func validPublicationLeafSegments(parts []string) bool {
@@ -171,7 +226,7 @@ func walkRosterQuotaDir(root, dirPath, relSlash string, segments []string, leafD
 	for _, entry := range entries {
 		childPath := filepath.Join(dirPath, entry.Name)
 		switch {
-		case allowHead && entry.Kind == fs.KindFile && entry.Name == "head.json":
+		case allowHead && entry.Kind == fs.KindFile && (entry.Name == "head.json" || isAllowedLeafRemnant(relSlash, entry.Name, true)):
 			size, _, found, err := statRegularFile(root, childPath)
 			if err != nil {
 				return err
@@ -186,9 +241,10 @@ func walkRosterQuotaDir(root, dirPath, relSlash string, segments []string, leafD
 			if err != nil {
 				return err
 			}
+			partsRel := relSlash + "/parts"
 			for _, part := range parts {
-				if part.Kind != fs.KindFile || !validRosterPartFileName(part.Name) {
-					return errors.New("unexpected entry in staged roster parts directory: " + relSlash + "/parts/" + part.Name)
+				if part.Kind != fs.KindFile || (!validRosterPartFileName(part.Name) && !isAllowedPartRemnant(partsRel, part.Name)) {
+					return errors.New("unexpected entry in staged roster parts directory: " + partsRel + "/" + part.Name)
 				}
 				size, _, found, err := statRegularFile(root, filepath.Join(childPath, part.Name))
 				if err != nil {

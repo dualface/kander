@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -176,6 +177,64 @@ func (p *project) readIntegrationRoster(target, digest string, in api.Integratio
 	return in, nil
 }
 
+func readIntegrationClaimReceipt(root string, scope receiptScope, operation string) (receipt, bool, error) {
+	var rec receipt
+	found, err := readJSON(root, scope.receipt(operation).rel(), &rec)
+	if err != nil || found {
+		return rec, found, err
+	}
+	found, err = readJSON(root, legacyReceipt(scope.key).rel(), &rec)
+	return rec, found, err
+}
+
+// replayIntegrationRosterInput recovers the bound members and edges from a
+// completed integration-claim receipt when the exact same request is retried
+// with its original idempotency key after server gc reclaimed the staged roster.
+func (p *project) replayIntegrationRosterInput(scope receiptScope, target, digest string, in api.IntegrationRequest, h holder) (api.IntegrationRequest, bool, error) {
+	if _, err := rosterDirectory(target, digest, in.GroupID, h); err != nil {
+		return in, false, nil
+	}
+	if target != api.IntegrationID(in.TargetRef) || len(in.Members) != 0 || len(in.Edges) != 0 || !api.ValidIdentity(scope.key) {
+		return in, false, nil
+	}
+	if err := p.lockBoard(); err != nil {
+		return in, false, err
+	}
+	defer p.unlockBoard()
+	if p.info.Remote == "" {
+		return in, false, nil
+	}
+	operation := "integration-claim:" + target
+	rec, found, err := readIntegrationClaimReceipt(p.root, scope, operation)
+	if err != nil || !found || rec.Status != receiptDone || rec.HTTP != http.StatusOK || rec.Key != scope.key || rec.Operation != operation {
+		return in, false, err
+	}
+	var grant api.IntegrationGrant
+	if err := json.Unmarshal(rec.Body, &grant); err != nil {
+		return in, false, nil
+	}
+	reconstructed := in
+	reconstructed.Members = grant.Integration.Request.Members
+	reconstructed.Edges = grant.Integration.Request.Edges
+	actual, err := api.IntegrationRosterDigest(reconstructed)
+	if err != nil {
+		return in, false, nil
+	}
+	subject := grant.Integration.ID == target &&
+		grant.Integration.ClientID == h.clientID &&
+		grant.Integration.AuthorityGeneration == h.generation &&
+		grant.Integration.Request.GroupID == in.GroupID &&
+		grant.Integration.Request.ActorExecutionID == in.ActorExecutionID &&
+		grant.Integration.Request.ExecutionID == in.ExecutionID
+	if !rosterAllows(rosterassembly.Claim{Digest: actual == digest, Subject: subject}) {
+		return in, false, nil
+	}
+	if requestDigest(operation, reconstructed) != rec.Digest {
+		return in, false, nil
+	}
+	return reconstructed, true, nil
+}
+
 func requireRosterProtocol(r *http.Request) error {
 	peer, _ := strconv.Atoi(r.Header.Get(api.HeaderProtocol))
 	if peer < 8 {
@@ -204,11 +263,19 @@ func (s *Server) integrationRosterRoutes(mux *routeTable, base string) {
 		if err := decode(r, &input); err != nil {
 			return outcome{err: err}
 		}
-		id, h := r.PathValue("integration"), holderOf(r)
-		input, err := p.readIntegrationRoster(id, r.PathValue("roster"), input, h)
+		id, digest, h := r.PathValue("integration"), r.PathValue("roster"), holderOf(r)
+		scope := scopeOf(r)
+		reconstructed, replayed, err := p.replayIntegrationRosterInput(scope, id, digest, input, h)
 		if err != nil {
 			return outcome{err: err}
 		}
-		return p.claimIntegration(scopeOf(r), id, input, h)
+		if replayed {
+			return p.claimIntegration(scope, id, reconstructed, h)
+		}
+		input, err = p.readIntegrationRoster(id, digest, input, h)
+		if err != nil {
+			return outcome{err: err}
+		}
+		return p.claimIntegration(scope, id, input, h)
 	})
 }

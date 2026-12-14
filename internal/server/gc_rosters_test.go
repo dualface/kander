@@ -54,15 +54,24 @@ func writeTimedFile(t *testing.T, path string, data []byte, mod time.Time) int64
 
 func seedPublicationRoster(t *testing.T, root, pubID, clientID, digest string, partTimes []time.Time) (rel string, abs string, bytes int64) {
 	t.Helper()
-	dir, err := publicationRosterDir(pubID, clientID, api.PublicationRosterBinding{Digest: digest, Count: uint64(len(partTimes))})
+	count := uint64(len(partTimes))
+	dir, err := publicationRosterDir(pubID, clientID, api.PublicationRosterBinding{Digest: digest, Count: count})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rel = filepath.ToSlash(dir)
 	abs = filepath.Join(root, servicePath(dir))
 	for i, mod := range partTimes {
-		data := []byte(`{"digest":"` + digest + `","count":1,"index":0}` + "\n")
-		bytes += writeTimedFile(t, filepath.Join(root, servicePath(rosterPartName(dir, uint64(i)))), data, mod)
+		part := api.PublicationRosterPart{
+			PublicationRosterBinding: api.PublicationRosterBinding{Digest: digest, Count: count},
+			Index:                    uint64(i),
+			Members:                  []api.PublicationMember{{TaskID: "20261214-seed-task", Revision: 1, Generation: 1}},
+		}
+		raw, err := json.MarshalIndent(part, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes += writeTimedFile(t, filepath.Join(root, servicePath(rosterPartName(dir, uint64(i)))), append(raw, '\n'), mod)
 	}
 	return rel, abs, bytes
 }
@@ -75,13 +84,37 @@ func seedIntegrationRoster(t *testing.T, root, targetID, digest, group, clientID
 	}
 	rel = filepath.ToSlash(dir)
 	abs = filepath.Join(root, servicePath(dir))
+	count := max(uint64(len(partTimes)), 1)
 	if headMod != nil {
-		headData := []byte(`{"Group":"` + group + `","Count":1,"Next":1}` + "\n")
-		bytes += writeTimedFile(t, filepath.Join(abs, "head.json"), headData, *headMod)
+		head := integrationRosterHead{
+			Group:      group,
+			Client:     clientID,
+			Actor:      "coord-" + group,
+			Execution:  "int-exec-" + group,
+			Generation: gen,
+			Count:      count,
+			Next:       uint64(len(partTimes)),
+		}
+		raw, err := json.MarshalIndent(head, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes += writeTimedFile(t, filepath.Join(abs, "head.json"), append(raw, '\n'), *headMod)
 	}
 	for i, mod := range partTimes {
-		partData := []byte(`{"group_id":"` + group + `","index":0}` + "\n")
-		bytes += writeTimedFile(t, filepath.Join(root, servicePath(rosterPartName(dir, uint64(i)))), partData, mod)
+		part := api.IntegrationRosterPart{
+			GroupID:          group,
+			ActorExecutionID: "coord-" + group,
+			ExecutionID:      "int-exec-" + group,
+			Count:            count,
+			Index:            uint64(i),
+			Members:          []api.IntegrationMember{{TaskID: "20261214-seed-task", DeliveryCommit: rosterCommitHex('a'), Revision: 1, Generation: 1}},
+		}
+		raw, err := json.MarshalIndent(part, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes += writeTimedFile(t, filepath.Join(root, servicePath(rosterPartName(dir, uint64(i)))), append(raw, '\n'), mod)
 	}
 	return rel, abs, bytes
 }
@@ -118,6 +151,48 @@ func seedIntegrationRecord(t *testing.T, root, targetID, phase string) {
 	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func seedBoundIntegrationRecord(t *testing.T, root, targetRef, group, clientID string, authGen uint64, phase string) (targetID, digest string) {
+	t.Helper()
+	targetID = api.IntegrationID(targetRef)
+	req := api.IntegrationRequest{
+		Purpose:          "deliver",
+		TargetRef:        targetRef,
+		GroupID:          group,
+		ActorExecutionID: "coord-" + group,
+		ExecutionID:      "int-exec-" + group,
+		Commit:           rosterCommitHex('c'),
+		Members:          []api.IntegrationMember{{TaskID: "20261214-seed-task", DeliveryCommit: rosterCommitHex('a'), Revision: 1, Generation: 1}},
+	}
+	var err error
+	digest, err = api.IntegrationRosterDigest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := integrationRecord{
+		Value: api.Integration{
+			ID:                  targetID,
+			Phase:               phase,
+			ClientID:            clientID,
+			AuthorityGeneration: authGen,
+			Generation:          1,
+			Revision:            1,
+			Request:             req,
+		},
+	}
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, servicePath(integrationName(targetID)))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return targetID, digest
 }
 
 func TestServerGCReclaimsExpiredRostersOnlineAndOffline(t *testing.T) {
@@ -243,14 +318,12 @@ func TestServerGCProtectsActiveAndYoungRostersWithoutKept(t *testing.T) {
 	_, pubPreparedAbs, _ := seedPublicationRoster(t, p.root, "pub-prepared", "host-a", rosterDigestHex('1'), []time.Time{old})
 	// 2. Young publication (part 0 old, part 1 young => latest ModTime is young).
 	_, pubYoungAbs, _ := seedPublicationRoster(t, p.root, "pub-young", "host-a", rosterDigestHex('2'), []time.Time{old, young})
-	// 3. Active reserved integration (expired timestamp).
-	tRes := api.IntegrationID("refs/heads/v2-reserved")
-	seedIntegrationRecord(t, p.root, tRes, "reserved")
-	_, intResAbs, _ := seedIntegrationRoster(t, p.root, tRes, rosterDigestHex('3'), group, "host-a", 1, &old, []time.Time{old})
-	// 4. Active pushing integration (expired timestamp).
-	tPush := api.IntegrationID("refs/heads/v2-pushing")
-	seedIntegrationRecord(t, p.root, tPush, "pushing")
-	_, intPushAbs, _ := seedIntegrationRoster(t, p.root, tPush, rosterDigestHex('4'), group, "host-a", 1, &old, []time.Time{old})
+	// 3. Active reserved integration bound to this exact roster (expired timestamp).
+	tRes, dRes := seedBoundIntegrationRecord(t, p.root, "refs/heads/v2-reserved", group, "host-a", 1, "reserved")
+	_, intResAbs, _ := seedIntegrationRoster(t, p.root, tRes, dRes, group, "host-a", 1, &old, []time.Time{old})
+	// 4. Active pushing integration bound to this exact roster (expired timestamp).
+	tPush, dPush := seedBoundIntegrationRecord(t, p.root, "refs/heads/v2-pushing", group, "host-a", 1, "pushing")
+	_, intPushAbs, _ := seedIntegrationRoster(t, p.root, tPush, dPush, group, "host-a", 1, &old, []time.Time{old})
 	// 5. Young integration (head old, part 0 young => latest ModTime is young).
 	tYoung := api.IntegrationID("refs/heads/v2-young")
 	_, intYoungAbs, _ := seedIntegrationRoster(t, p.root, tYoung, rosterDigestHex('5'), group, "host-a", 1, &old, []time.Time{young})
@@ -288,11 +361,9 @@ func TestServerGCRostersDamagedAndFailClosed(t *testing.T) {
 		// 1. Unexpected file inside publication leaf.
 		extraRel, extraAbs, _ := seedPublicationRoster(t, p.root, "pub-extra", "host-a", rosterDigestHex('2'), []time.Time{old})
 		writeTimedFile(t, filepath.Join(extraAbs, "unexpected.txt"), []byte("x"), old)
-		// 2. Empty leaf directory (no regular files).
-		emptyRel := publicationRostersRoot + "/" + rosterDigestHex('3') + "/" + rosterDigestHex('4') + "/" + rosterDigestHex('5')
-		if err := os.MkdirAll(filepath.Join(p.root, servicePath(emptyRel)), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		// 2. Truncated JSON inside a validly named publication part file.
+		truncRel, truncAbs, _ := seedPublicationRoster(t, p.root, "pub-trunc", "host-a", rosterDigestHex('3'), []time.Time{old})
+		writeTimedFile(t, filepath.Join(truncAbs, "parts", "0.json"), []byte(`{"digest":"truncated`), old)
 		// 3. Invalid segment name at leaf depth.
 		badSegRel := publicationRostersRoot + "/not-a-hash/bad/seg"
 		writeTimedFile(t, filepath.Join(p.root, servicePath(badSegRel), "parts", "0.json"), []byte("{}\n"), old)
@@ -305,7 +376,7 @@ func TestServerGCRostersDamagedAndFailClosed(t *testing.T) {
 		seedIntegrationRecord(t, p.root, tUnknown, "mystery-phase")
 		unknownRel, unknownAbs, _ := seedIntegrationRoster(t, p.root, tUnknown, rosterDigestHex('7'), group, "host-a", 1, &old, []time.Time{old})
 
-		wantKept := []string{extraRel, emptyRel, badSegRel, corruptRel, unknownRel}
+		wantKept := []string{extraRel, truncRel, badSegRel, corruptRel, unknownRel}
 		if runtime.GOOS != "windows" {
 			// 6. Symlink inside publication-rosters tree.
 			linkRel := publicationRostersRoot + "/escape-link"

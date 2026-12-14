@@ -65,3 +65,18 @@ func LockBusy(err error) bool {
 	var failure *Error
 	return errors.As(err, &failure) && failure.Code == "board.lock_busy"
 }
+
+// TryLockBoardNoWait acquires the exclusive board lock without waiting and
+// verifies that no prepared board transaction waits for recovery (trying
+// journal.lock without waiting). Callers hold the board lock until unlock runs.
+// A held board or journal lock fails immediately with board.lock_busy.
+func TryLockBoardNoWait(root string) (unlock func() error, err error) {
+	boardLock, err := tryExclusiveBoard(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := RequireNoPendingOperationsNoWait(root); err != nil {
+		return nil, errors.Join(err, boardLock.close())
+	}
+	return boardLock.close, nil
+}

@@ -3,6 +3,7 @@
 package fs
 
 import (
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -78,6 +79,23 @@ func DirectoryIdentity(root, path string) (Identity, error) {
 		return Identity{}, wrap("fstat", dir.path, err)
 	}
 	return id, nil
+}
+
+// DirectoryModTime pins the directory chain level by level without following symlinks
+// and returns the leaf directory's modification time.
+func DirectoryModTime(root, path string) (time.Time, error) {
+	dir, err := openPosixDirectory(root, path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	f := os.NewFile(uintptr(dir.fd), dir.path)
+	dir.fd = -1
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return time.Time{}, wrap("fstat", dir.path, err)
+	}
+	return info.ModTime(), nil
 }
 
 // DirectoryExists safely tells a missing directory apart from a symlink or a type error.

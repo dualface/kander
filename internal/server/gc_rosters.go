@@ -68,12 +68,15 @@ func admitRosterPass(importErr, txErr error) error {
 	return nil
 }
 
-func requireNoPendingRosterStage(boardRoot string) error {
-	err := board.RequireNoPendingOperationsNoWait(boardRoot)
+// lockRosterBoardNoWait takes the exclusive board lock without waiting and
+// checks that no board transaction waits for recovery (trying journal.lock
+// without waiting). A held board or journal lock returns board.lock_busy.
+func lockRosterBoardNoWait(boardRoot string) (func() error, error) {
+	unlock, err := board.TryLockBoardNoWait(boardRoot)
 	if err == nil || board.LockBusy(err) {
-		return err
+		return unlock, err
 	}
-	return gcPendingRosterTransaction(err)
+	return nil, gcPendingRosterTransaction(err)
 }
 
 func gcPendingRosterTransaction(err error) error {
@@ -125,11 +128,30 @@ type rosterInspection struct {
 	reason      string
 }
 
+type activeIntegrationBinding struct {
+	active     bool
+	target     string
+	digest     string
+	group      string
+	clientHash string
+	generation string
+}
+
+func (b activeIntegrationBinding) matches(segments []string) bool {
+	return b.active &&
+		len(segments) == integrationRosterDepth &&
+		segments[0] == b.target &&
+		segments[1] == b.digest &&
+		segments[2] == b.group &&
+		segments[3] == b.clientHash &&
+		segments[4] == b.generation
+}
+
 // expireRosters reclaims expired, inactive staged roster directories under
 // publication-rosters/ and integration-rosters/, one batch per NoWait
-// project-lock hold. Active or within-retention rosters are skipped without
-// entering Rosters.Kept; only damaged/unexpected entries or removal failures
-// enter Rosters.Kept.
+// project- and board-lock hold. Active or within-retention rosters are skipped
+// without entering Rosters.Kept; only damaged/unexpected entries or removal
+// failures enter Rosters.Kept.
 func (g gcRun) expireRosters(ctx context.Context, target gcTarget, o gcOptions, project *api.ServerGCProject) {
 	candidates := collectRosterCandidates(target.root, project)
 	if len(candidates) == 0 {
@@ -215,9 +237,18 @@ func (g gcRun) rosterBatch(target gcTarget, o gcOptions, batch []rosterCandidate
 		return err
 	}
 	defer unlock()
-	if err := admitRosterPass(importPending(target.root), requireNoPendingRosterStage(target.board)); err != nil {
+	boardUnlock, lockErr := lockRosterBoardNoWait(target.board)
+	if err := admitRosterPass(importPending(target.root), lockErr); err != nil {
+		if boardUnlock != nil {
+			_ = boardUnlock()
+		}
 		return err
 	}
+	defer func() {
+		if boardUnlock != nil {
+			_ = boardUnlock()
+		}
+	}()
 
 	var activePubs map[string]bool
 	hasPub := slices.ContainsFunc(batch, func(c rosterCandidate) bool { return c.kind == servergcroster.RosterKindPublication })
@@ -230,17 +261,17 @@ func (g gcRun) rosterBatch(target gcTarget, o gcOptions, batch []rosterCandidate
 	}
 
 	type targetStatus struct {
-		active bool
-		err    error
+		binding activeIntegrationBinding
+		err     error
 	}
 	intCache := map[string]targetStatus{}
-	lookupIntegration := func(targetID string) (bool, error) {
+	lookupIntegration := func(targetID string) (activeIntegrationBinding, error) {
 		if cached, ok := intCache[targetID]; ok {
-			return cached.active, cached.err
+			return cached.binding, cached.err
 		}
-		active, err := integrationTargetActive(target.root, targetID)
-		intCache[targetID] = targetStatus{active: active, err: err}
-		return active, err
+		binding, err := loadIntegrationTargetBinding(target.root, targetID)
+		intCache[targetID] = targetStatus{binding: binding, err: err}
+		return binding, err
 	}
 
 	now := g.now()
@@ -273,12 +304,12 @@ func (g gcRun) rosterBatch(target gcTarget, o gcOptions, batch []rosterCandidate
 			if cand.kind == servergcroster.RosterKindPublication {
 				activeRef = activePubs[cand.segments[0]]
 			} else {
-				active, err := lookupIntegration(cand.segments[0])
+				binding, err := lookupIntegration(cand.segments[0])
 				if err != nil {
 					insp.damaged = true
 					insp.reason = "cannot verify integration state: " + err.Error()
 				} else {
-					activeRef = active
+					activeRef = binding.matches(cand.segments)
 				}
 			}
 		}
@@ -397,12 +428,14 @@ func (g gcRun) rosterBatch(target gcTarget, o gcOptions, batch []rosterCandidate
 func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 	var insp rosterInspection
 	allowHead := cand.kind == servergcroster.RosterKindIntegration
+	var leafGen uint64
 	if allowHead {
 		if !validIntegrationLeafSegments(cand.segments) {
 			insp.damaged = true
 			insp.reason = "invalid integration roster directory path"
 			return insp
 		}
+		leafGen, _ = strconv.ParseUint(cand.segments[4], 10, 64)
 	} else {
 		if !validPublicationLeafSegments(cand.segments) {
 			insp.damaged = true
@@ -418,6 +451,7 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 		return insp
 	}
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name, b.Name) })
+
 	var hasFile bool
 	recordFile := func(size int64, mod time.Time) {
 		if !hasFile || mod.After(insp.latestMod) {
@@ -428,11 +462,41 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 		insp.totalBytes += size
 	}
 
+	var (
+		head          integrationRosterHead
+		remnants      []rosterFileEntry
+		intPartsSeen  bool
+		intPartsCount uint64
+		intPartsActor string
+		intPartsExec  string
+		pubPartsSeen  bool
+		pubPartsCount uint64
+	)
+
 	for _, entry := range entries {
 		childAbs := filepath.Join(cand.abs, entry.Name)
 		childRel := cand.rel + "/" + entry.Name
 		switch {
 		case allowHead && entry.Kind == fs.KindFile && entry.Name == "head.json":
+			data, size, mod, found, err := readRegularFileWithMeta(root, childAbs)
+			if err != nil {
+				insp.damaged = true
+				insp.reason = err.Error()
+				return insp
+			}
+			if found {
+				if err := validateStagedIntegrationHead(data, cand.segments, leafGen, &head); err != nil {
+					insp.damaged = true
+					insp.reason = err.Error()
+					return insp
+				}
+				insp.hasHead = true
+				insp.headRel = childRel
+				insp.headAbs = childAbs
+				insp.headSize = size
+				recordFile(size, mod)
+			}
+		case allowHead && entry.Kind == fs.KindFile && isAllowedLeafRemnant(cand.rel, entry.Name, true):
 			size, mod, found, err := statRegularFile(root, childAbs)
 			if err != nil {
 				insp.damaged = true
@@ -440,10 +504,7 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 				return insp
 			}
 			if found {
-				insp.hasHead = true
-				insp.headRel = childRel
-				insp.headAbs = childAbs
-				insp.headSize = size
+				remnants = append(remnants, rosterFileEntry{rel: childRel, abs: childAbs, size: size})
 				recordFile(size, mod)
 			}
 		case entry.Kind == fs.KindDirectory && entry.Name == "parts":
@@ -458,18 +519,61 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 			for _, part := range parts {
 				partAbs := filepath.Join(childAbs, part.Name)
 				partRel := childRel + "/" + part.Name
-				if part.Kind != fs.KindFile || !validRosterPartFileName(part.Name) {
+				if part.Kind == fs.KindFile && isAllowedPartRemnant(childRel, part.Name) {
+					size, mod, found, err := statRegularFile(root, partAbs)
+					if err != nil {
+						insp.damaged = true
+						insp.reason = err.Error()
+						return insp
+					}
+					if found {
+						remnants = append(remnants, rosterFileEntry{rel: partRel, abs: partAbs, size: size})
+						recordFile(size, mod)
+					}
+					continue
+				}
+				idx, ok := parseRosterPartFileName(part.Name)
+				if part.Kind != fs.KindFile || !ok {
 					insp.damaged = true
 					insp.reason = "unexpected entry in parts directory: " + part.Name
 					return insp
 				}
-				size, mod, found, err := statRegularFile(root, partAbs)
+				data, size, mod, found, err := readRegularFileWithMeta(root, partAbs)
 				if err != nil {
 					insp.damaged = true
 					insp.reason = err.Error()
 					return insp
 				}
 				if found {
+					if allowHead {
+						var p api.IntegrationRosterPart
+						if err := validateStagedIntegrationPart(data, cand.segments, idx, insp.hasHead, head, &p); err != nil {
+							insp.damaged = true
+							insp.reason = err.Error()
+							return insp
+						}
+						if !intPartsSeen {
+							intPartsSeen, intPartsCount, intPartsActor, intPartsExec = true, p.Count, p.ActorExecutionID, p.ExecutionID
+						} else if p.Count != intPartsCount || p.ActorExecutionID != intPartsActor || p.ExecutionID != intPartsExec {
+							insp.damaged = true
+							insp.reason = "inconsistent integration roster part " + part.Name
+							return insp
+						}
+					} else {
+						var p api.PublicationRosterPart
+						if err := validateStagedPublicationPart(data, cand.segments, idx, &p); err != nil {
+							insp.damaged = true
+							insp.reason = err.Error()
+							return insp
+						}
+						if !pubPartsSeen {
+							pubPartsSeen, pubPartsCount = true, p.Count
+						} else if p.Count != pubPartsCount {
+							insp.damaged = true
+							insp.reason = "inconsistent publication roster part " + part.Name
+							return insp
+						}
+					}
 					insp.parts = append(insp.parts, rosterFileEntry{rel: partRel, abs: partAbs, size: size})
 					recordFile(size, mod)
 				}
@@ -480,11 +584,80 @@ func inspectRosterLeaf(root string, cand rosterCandidate) rosterInspection {
 			return insp
 		}
 	}
+	insp.parts = append(insp.parts, remnants...)
 	if !hasFile {
-		insp.damaged = true
-		insp.reason = "staged roster directory contains no regular files"
+		// A structurally valid empty leaf (for example, left after a transient
+		// directory-removal failure once all files were deleted) converges by
+		// directory modification time rather than staying permanently Kept.
+		dirMod, err := fs.DirectoryModTime(root, cand.abs)
+		if err != nil {
+			insp.damaged = true
+			insp.reason = err.Error()
+			return insp
+		}
+		if insp.hasPartsDir {
+			partsMod, err := fs.DirectoryModTime(root, filepath.Join(cand.abs, "parts"))
+			if err != nil {
+				insp.damaged = true
+				insp.reason = err.Error()
+				return insp
+			}
+			if partsMod.After(dirMod) {
+				dirMod = partsMod
+			}
+		}
+		insp.latestMod = dirMod
 	}
 	return insp
+}
+
+func validateStagedPublicationPart(data []byte, segments []string, idx uint64, part *api.PublicationRosterPart) error {
+	if err := json.Unmarshal(data, part); err != nil {
+		return errors.Join(errors.New("damaged publication roster part"), err)
+	}
+	if part.Digest != segments[2] || part.Count == 0 || part.Index != idx || part.Index >= part.Count {
+		return errors.New("publication roster part binding mismatch")
+	}
+	if len(part.Members) == 0 || len(part.Members) > api.RosterPartLimit {
+		return errors.New("publication roster part has invalid member count")
+	}
+	for _, m := range part.Members {
+		if !api.ValidIdentity(m.TaskID) || m.Generation == 0 || m.Revision == 0 {
+			return errors.New("publication roster part has invalid member version")
+		}
+	}
+	return nil
+}
+
+func validateStagedIntegrationHead(data []byte, segments []string, leafGen uint64, head *integrationRosterHead) error {
+	if err := json.Unmarshal(data, head); err != nil {
+		return errors.Join(errors.New("damaged integration roster head"), err)
+	}
+	if head.Group != segments[2] ||
+		!api.ValidIdentity(head.Client) || tokenHash(head.Client) != segments[3] ||
+		!api.ValidIdentity(head.Actor) || !api.ValidIdentity(head.Execution) ||
+		head.Generation != leafGen || head.Count == 0 || head.Next > head.Count {
+		return errors.New("integration roster head binding mismatch")
+	}
+	return nil
+}
+
+func validateStagedIntegrationPart(data []byte, segments []string, idx uint64, hasHead bool, head integrationRosterHead, part *api.IntegrationRosterPart) error {
+	if err := json.Unmarshal(data, part); err != nil {
+		return errors.Join(errors.New("damaged integration roster part"), err)
+	}
+	if part.GroupID != segments[2] ||
+		!api.ValidIdentity(part.ActorExecutionID) || !api.ValidIdentity(part.ExecutionID) ||
+		part.Count == 0 || part.Index != idx || part.Index >= part.Count {
+		return errors.New("integration roster part binding mismatch")
+	}
+	if (len(part.Members) == 0 && len(part.Edges) == 0) || len(part.Members) > api.RosterPartLimit || len(part.Edges) > api.RosterPartLimit {
+		return errors.New("integration roster part has invalid size")
+	}
+	if hasHead && (part.Count != head.Count || part.ActorExecutionID != head.Actor || part.ExecutionID != head.Execution) {
+		return errors.New("integration roster part does not match head.json")
+	}
+	return nil
 }
 
 func loadActivePublicationHashes(root string) (map[string]bool, error) {
@@ -524,19 +697,39 @@ func loadActivePublicationHashes(root string) (map[string]bool, error) {
 	return active, nil
 }
 
-func integrationTargetActive(root, targetID string) (bool, error) {
+func loadIntegrationTargetBinding(root, targetID string) (activeIntegrationBinding, error) {
 	var record integrationRecord
 	found, err := readJSON(root, servicePath(integrationName(targetID)), &record)
 	if err != nil || !found {
-		return false, err
+		return activeIntegrationBinding{}, err
 	}
 	switch record.Value.Phase {
 	case "reserved", "pushing":
-		return true, nil
+		if record.Value.ID != targetID {
+			return activeIntegrationBinding{}, errors.New("integration record target mismatch")
+		}
+		if record.Value.Request.GroupID == "" {
+			return activeIntegrationBinding{}, nil
+		}
+		if !api.ValidIdentity(record.Value.ClientID) || record.Value.AuthorityGeneration == 0 {
+			return activeIntegrationBinding{}, errors.New("active integration record missing holder binding")
+		}
+		digest, err := api.IntegrationRosterDigest(record.Value.Request)
+		if err != nil {
+			return activeIntegrationBinding{}, err
+		}
+		return activeIntegrationBinding{
+			active:     true,
+			target:     record.Value.ID,
+			digest:     digest,
+			group:      record.Value.Request.GroupID,
+			clientHash: tokenHash(record.Value.ClientID),
+			generation: strconv.FormatUint(record.Value.AuthorityGeneration, 10),
+		}, nil
 	case "integrated", "released", "uncertain":
-		return false, nil
+		return activeIntegrationBinding{}, nil
 	default:
-		return false, errors.New("unknown integration phase " + strconv.Quote(record.Value.Phase))
+		return activeIntegrationBinding{}, errors.New("unknown integration phase " + strconv.Quote(record.Value.Phase))
 	}
 }
 

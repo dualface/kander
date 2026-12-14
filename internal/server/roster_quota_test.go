@@ -318,7 +318,51 @@ func TestRosterQuotaProjectBytesAndFailClosedEntries(t *testing.T) {
 		t.Fatalf("integration part 0 replay over byte cap: HTTP %d %+v", status, apiErr)
 	}
 
-	// Unexpected stray file in staging root fails closed on quota usage scan.
+	// Matching atomic-write temp remnants count against byte quota without
+	// causing 5xx fail-closed rejections on subsequent uploads.
+	maxRosterProjectBytes = 64 << 20
+	pubDir, err := publicationRosterDir("pub-bytes-1", "gc-host", pubPart.PublicationRosterBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partRemnant := filepath.Join(p.root, servicePath(pubDir, "parts", ".0.json.4242.1700000000000000000.tmp"))
+	remnantData := bytes.Repeat([]byte("r"), 1024)
+	if err := os.WriteFile(partRemnant, remnantData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	intDir, err := rosterDirectory(targetID, rosterDigestHex('f'), group, holder{clientID: "gc-host", generation: lease.Claim.Generation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	headRemnant := filepath.Join(p.root, servicePath(intDir, ".head.json.4242.1700000000000000000.tmp"))
+	if err := os.WriteFile(headRemnant, remnantData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	usageWithRemnants, err := rosterStagingUsage(p.root, "")
+	if err != nil {
+		t.Fatalf("matching atomic remnants must not fail quota scan: %v", err)
+	}
+	if usageWithRemnants.bytes != usageAfterPart0.bytes+int64(len(remnantData)*2) {
+		t.Fatalf("atomic remnants must count toward byte usage: got %d, want %d", usageWithRemnants.bytes, usageAfterPart0.bytes+int64(len(remnantData)*2))
+	}
+	// A new publication upload succeeds when quota accommodates remnant bytes,
+	// and returns 413 quota_exceeded when remnant bytes push it over cap.
+	pubPart3 := pubPart
+	pubPart3.Digest = rosterDigestHex('8')
+	maxRosterProjectBytes = usageWithRemnants.bytes + pubBytes - 1
+	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-remnant-cap", "gc-host", pubPart3)
+	if status != http.StatusRequestEntityTooLarge || apiErr.Code != api.CodeQuotaExceeded {
+		t.Fatalf("remnant bytes pushing over cap: HTTP %d (%s), want 413 %s", status, apiErr.Code, api.CodeQuotaExceeded)
+	}
+	maxRosterProjectBytes = usageWithRemnants.bytes + pubBytes
+	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-remnant-ok", "gc-host", pubPart3)
+	if status != http.StatusOK {
+		t.Fatalf("upload with matching atomic remnants within quota: HTTP %d %+v", status, apiErr)
+	}
+	_ = os.Remove(partRemnant)
+	_ = os.Remove(headRemnant)
+
+	// Unexpected stray file (and non-matching .tmp name) in staging root fails closed.
 	maxRosterProjectBytes = 64 << 20
 	stray := filepath.Join(p.root, servicePath(publicationRostersRoot), "stray.txt")
 	if err := os.WriteFile(stray, []byte("junk"), 0o600); err != nil {
@@ -331,6 +375,16 @@ func TestRosterQuotaProjectBytesAndFailClosedEntries(t *testing.T) {
 		t.Fatalf("stray file in staging root must fail closed with 5xx, got HTTP %d", status)
 	}
 	_ = os.Remove(stray)
+
+	badRemnant := filepath.Join(p.root, servicePath(pubDir, "parts", ".evil.txt.4242.1700000000000000000.tmp"))
+	if err := os.WriteFile(badRemnant, []byte("bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, _ = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-bad-remnant", "gc-host", pubPart2)
+	if status < 500 {
+		t.Fatalf("non-matching remnant name must fail closed with 5xx, got HTTP %d", status)
+	}
+	_ = os.Remove(badRemnant)
 
 	if runtime.GOOS != "windows" {
 		link := filepath.Join(p.root, servicePath(publicationRostersRoot), "link-escape")
@@ -373,8 +427,7 @@ func TestRosterQuotaKernelNegativeControl(t *testing.T) {
 		t.Fatalf("refused Quota kernel must reject with 413 quota_exceeded: HTTP %d (%s) sawQuota=%d", status, apiErr.Code, sawQuota)
 	}
 
-	// 2. Forcing rosterassembly.Quota to accept an over-limit dir count must allow the write,
-	// proving the shell delegates quota admission to the Lean kernel.
+	// 2. Independently flipping DirsInBound admits an over-dir-limit upload.
 	prevDirs := maxRosterProjectDirs
 	maxRosterProjectDirs = 0
 	t.Cleanup(func() { maxRosterProjectDirs = prevDirs })
@@ -385,8 +438,48 @@ func TestRosterQuotaKernelNegativeControl(t *testing.T) {
 		}
 		return prevStep(s, e, p)
 	}
-	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-allow", "gc-host", pubPart)
+	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-dirs", "gc-host", pubPart)
 	if status != http.StatusOK {
 		t.Fatalf("negative control: mutating Quota.DirsInBound did not admit write: HTTP %d %+v", status, apiErr)
+	}
+	maxRosterProjectDirs = prevDirs
+
+	// 3. Independently flipping PartsInBound admits an oversized Count upload.
+	prevParts := maxRosterParts
+	maxRosterParts = 1
+	t.Cleanup(func() { maxRosterParts = prevParts })
+	overParts := pubPart
+	overParts.Digest = rosterDigestHex('8')
+	overParts.Count = 2
+	overParts.Index = 1 // last page allows < 256 members
+	rosterStepFunc = func(s rosterassembly.State, e rosterassembly.Event, p rosterassembly.Params) (rosterassembly.State, bool) {
+		if q, ok := e.(rosterassembly.Quota); ok {
+			q.PartsInBound = true
+			return prevStep(s, q, p)
+		}
+		return prevStep(s, e, p)
+	}
+	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-parts", "gc-host", overParts)
+	if status != http.StatusOK {
+		t.Fatalf("negative control: mutating Quota.PartsInBound did not admit write: HTTP %d %+v", status, apiErr)
+	}
+	maxRosterParts = prevParts
+
+	// 4. Independently flipping BytesInBound admits an over-byte-limit upload.
+	prevBytes := maxRosterProjectBytes
+	maxRosterProjectBytes = 1
+	t.Cleanup(func() { maxRosterProjectBytes = prevBytes })
+	overBytes := pubPart
+	overBytes.Digest = rosterDigestHex('9')
+	rosterStepFunc = func(s rosterassembly.State, e rosterassembly.Event, p rosterassembly.Params) (rosterassembly.State, bool) {
+		if q, ok := e.(rosterassembly.Quota); ok {
+			q.BytesInBound = true
+			return prevStep(s, q, p)
+		}
+		return prevStep(s, e, p)
+	}
+	status, apiErr = postPublicationRosterHTTP(t, f.s, a.ID(), "pub-neg-bytes", "gc-host", overBytes)
+	if status != http.StatusOK {
+		t.Fatalf("negative control: mutating Quota.BytesInBound did not admit write: HTTP %d %+v", status, apiErr)
 	}
 }
