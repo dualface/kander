@@ -54,7 +54,35 @@ func (tx *Transaction) notifyPublication(extensions []TransactionExtension, err 
 func (tx *Transaction) StagedSnapshot(id string) (Snapshot, error) {
 	s, err := tx.Snapshot(id)
 	if err != nil {
-		return Snapshot{}, err
+		for _, entry := range tx.record.Entries {
+			if entry.From != "" {
+				continue
+			}
+			taskID := strings.TrimSuffix(filepath.Base(entry.To), ".md")
+			if taskID != id {
+				continue
+			}
+			target := filepath.Join(tx.root, entry.To)
+			doc := target
+			if entry.Kind == "large" {
+				doc = filepath.Join(target, "spec.md")
+			}
+			s = Snapshot{
+				Entry: Entry{
+					TaskID:   taskID,
+					State:    filepath.Dir(entry.To),
+					Path:     target,
+					Document: doc,
+					Kind:     entry.Kind,
+				},
+				Text: entry.Text,
+			}
+			err = nil
+			break
+		}
+		if err != nil {
+			return Snapshot{}, err
+		}
 	}
 	for _, file := range tx.record.Files {
 		if filepath.Join(tx.root, file.Path) == s.Entry.Document {

@@ -4,26 +4,30 @@ import (
 	"context"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
 const subscriptionBuffer = 64
 
 // eventSink keeps the fan-out independent of the Go envelope chosen by the
-// subscriber. The log mutex serializes queue writes, resets, and closure.
+// subscriber. The hub leaf mutex serializes queue writes, resets, and closure.
 type eventSink interface {
-	publish(*eventLog, []api.Event)
-	reset(string)
+	matchesProject(projectID string) bool
+	isServerWide() bool
+	publish(events []api.Event, tipCursor string)
+	reset(cursor string)
 	close()
 }
 
 type eventSubscriber[T any] struct {
+	projectID    string
 	ch           chan T
 	notification func(api.Event, string, bool) T
 }
 
 // Subscribe watches the same events as the project's HTTP event stream.
 // notification maps each event or reset into the caller's Go envelope.
-// The mapping runs under the log lock and must not block or call the server.
+// The mapping runs under the hub lock and must not block or call the server.
 func Subscribe[T any](ctx context.Context, s *Server, projectID, cursor string, notification func(api.Event, string, bool) T) (<-chan T, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -31,55 +35,85 @@ func Subscribe[T any](ctx context.Context, s *Server, projectID, cursor string, 
 	if err := s.shutdown.Err(); err != nil {
 		return nil, err
 	}
-	p, err := s.project(projectID)
-	if err != nil {
+	if _, err := s.project(projectID); err != nil {
 		return nil, err
 	}
-	return subscribeEvents(p.events, ctx, s.shutdown, cursor, notification), nil
+	return subscribeEvents(s.events, projectID, ctx, s.shutdown, cursor, notification)
 }
 
-func subscribeEvents[T any](l *eventLog, ctx, shutdown context.Context, cursor string, notification func(api.Event, string, bool) T) <-chan T {
-	sub := &eventSubscriber[T]{ch: make(chan T, subscriptionBuffer), notification: notification}
-	l.mu.Lock()
-	if l.subs == nil {
-		l.subs = make(map[eventSink]struct{})
+func subscribeEvents[T any](h *eventHub, projectID string, ctx, shutdown context.Context, cursor string, notification func(api.Event, string, bool) T) (<-chan T, error) {
+	sub := &eventSubscriber[T]{
+		projectID:    projectID,
+		ch:           make(chan T, subscriptionBuffer),
+		notification: notification,
 	}
-	l.subs[sub] = struct{}{}
-	page, _ := l.pageLocked(cursor)
-	if page.Reset {
-		sub.reset(page.Cursor)
-	} else {
-		sub.publish(l, page.Events)
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, closingError()
 	}
-	l.mu.Unlock()
-	ctx, cancel := context.WithCancel(ctx)
-	stopShutdown := context.AfterFunc(shutdown, cancel)
-	context.AfterFunc(ctx, func() {
-		stopShutdown()
-		l.mu.Lock()
-		delete(l.subs, sub)
-		sub.close()
-		l.mu.Unlock()
+	page, err := h.store.ReadPage(context.Background(), eventstore.ReadPageRequest{
+		Cursor:    cursor,
+		ProjectID: projectID,
+		Limit:     subscriptionBuffer,
 	})
-	return sub.ch
+	if err != nil {
+		h.mu.Unlock()
+		return nil, err
+	}
+	if page.Reset || page.HasMore {
+		tipCursor := page.Cursor
+		if page.HasMore {
+			if head, _, headErr := h.store.HeadCursor(context.Background()); headErr == nil {
+				tipCursor = head
+			}
+		}
+		sub.reset(tipCursor)
+	} else if len(page.Events) > 0 {
+		sub.publish(page.Events, page.Cursor)
+	}
+	h.subs[sub] = struct{}{}
+	h.mu.Unlock()
+
+	subCtx, cancel := context.WithCancel(ctx)
+	stopShutdown := context.AfterFunc(shutdown, cancel)
+	context.AfterFunc(subCtx, func() {
+		stopShutdown()
+		h.removeSubscriber(sub)
+	})
+	return sub.ch, nil
 }
 
-func (s *eventSubscriber[T]) publish(l *eventLog, events []api.Event) {
-	// Only the consumer can change the length while the lock is held, and
-	// it can only shrink. None of the following sends can block a writer.
-	if len(events) > cap(s.ch)-len(s.ch) {
-		s.reset(l.cursorLocked(l.next - 1))
+func (s *eventSubscriber[T]) matchesProject(projectID string) bool {
+	return s.projectID != "" && s.projectID == projectID
+}
+
+func (s *eventSubscriber[T]) isServerWide() bool {
+	return s.projectID == ""
+}
+
+func (s *eventSubscriber[T]) publish(events []api.Event, tipCursor string) {
+	var matched []api.Event
+	if s.projectID == "" {
+		matched = events
+	} else {
+		for _, ev := range events {
+			if ev.ProjectID == s.projectID {
+				matched = append(matched, ev)
+			}
+		}
+	}
+	if len(matched) == 0 {
 		return
 	}
-	for _, event := range events {
-		s.ch <- s.notification(event, l.cursorLocked(event.Seq), false)
+	// Only the consumer can change the length while the hub lock is held, and
+	// it can only shrink. None of the following sends can block a writer.
+	if len(matched) > cap(s.ch)-len(s.ch) {
+		s.reset(tipCursor)
+		return
 	}
-}
-
-func (l *eventLog) resetSubscribersLocked() {
-	cursor := l.cursorLocked(l.next - 1)
-	for sub := range l.subs {
-		sub.reset(cursor)
+	for _, ev := range matched {
+		s.ch <- s.notification(ev, ev.EventID, false)
 	}
 }
 

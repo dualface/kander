@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -157,7 +158,11 @@ func (p *project) recoverImport() error {
 		}
 		return p.executeImportPublication(importPublication{}, proj)
 	}
-	return p.publishImport(pending)
+	if err := p.publishImport(pending); err != nil {
+		return err
+	}
+	p.importPublished(context.Background(), pending.Record)
+	return nil
 }
 
 // discardImportStaging removes board.import when no publication intent

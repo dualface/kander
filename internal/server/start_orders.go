@@ -84,23 +84,53 @@ func (p *project) openOrdersOf(clientID string) ([]api.StartOrder, error) {
 	return out, nil
 }
 
+// orderChange pairs an updated start order with its prior state ("" for creation).
+type orderChange struct {
+	prevState string
+	order     api.StartOrder
+}
+
 // orderChanges are the orders one board transaction writes.
-type orderChanges []api.StartOrder
+type orderChanges []orderChange
 
 func (c orderChanges) stage(tx *board.Transaction) error {
-	for _, o := range c {
-		if err := stageJSON(tx, startOrderName(o.ID), o); err != nil {
+	for _, item := range c {
+		if err := stageJSON(tx, startOrderName(item.order.ID), item.order); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// orderPublished updates the open order cache, appends one event per changed
-// order, and wakes the waiting heartbeats. The caller holds the board lock and
-// the transaction that wrote the changes committed.
+func (c orderChanges) events(info api.Project, origin eventOrigin, actor string, at time.Time) ([]api.Event, error) {
+	if len(c) == 0 {
+		return nil, nil
+	}
+	events := make([]api.Event, 0, len(c))
+	for _, item := range c {
+		var (
+			ev  api.Event
+			err error
+		)
+		if item.prevState == "" {
+			ev, err = newStartOrderCreatedEvent(info, item.order, origin, actor, at)
+		} else {
+			ev, err = newStartOrderChangedEvent(info, item.prevState, item.order, origin, actor, at)
+		}
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, nil
+}
+
+// orderPublished updates the open order cache, logs each changed order, and
+// wakes the waiting heartbeats. Domain events were already staged atomically
+// into the transaction outbox and are drained on unlockBoard.
 func (p *project) orderPublished(changes orderChanges) {
-	for _, o := range changes {
+	for _, item := range changes {
+		o := item.order
 		if p.openOrders != nil {
 			if orderOpen(o) {
 				p.openOrders[o.ID] = o
@@ -113,17 +143,23 @@ func (p *project) orderPublished(changes orderChanges) {
 			reason = o.Reason.Code
 		}
 		p.log().Info("start order changed", "order", o.ID, "task", o.TaskID, "state", o.State, "host", o.TargetHost, "generation", o.Generation, "reason", reason)
-		_ = p.events.append(api.Event{Kind: api.EventStartOrderChanged, TaskID: o.TaskID, OrderID: o.ID, State: o.State, Generation: o.Generation})
 	}
 	if len(changes) > 0 {
 		p.server.hosts.notify()
 	}
 }
 
-// commitOrders writes changes in a transaction of their own.
-func (p *project) commitOrders(changes orderChanges, after func(*board.Transaction) error) error {
+// commitOrders writes changes and their outbox events in a transaction of their own.
+func (p *project) commitOrders(changes orderChanges, origin eventOrigin, actor string, after func(*board.Transaction) error) error {
 	err := p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
 		if err := changes.stage(tx); err != nil {
+			return err
+		}
+		events, err := changes.events(p.info, origin, actor, p.server.now())
+		if err != nil {
+			return err
+		}
+		if err := stageOutboxBatch(tx, events); err != nil {
 			return err
 		}
 		if after != nil {
@@ -228,7 +264,7 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !stepOrder(&o, startorder.Create{}, 0) {
 			return outcome{err: apiError(api.CodeInternal, "the start order kernel refused a new order")}
 		}
-		err = p.commitOrders(orderChanges{o}, func(tx *board.Transaction) error {
+		err = p.commitOrders(orderChanges{{order: o}}, scope.origin, scope.eventActor(requester), func(tx *board.Transaction) error {
 			return p.stageOperationReceiptStatus(tx, scope, "start-order", req, http.StatusCreated, o)
 		})
 		return result(http.StatusCreated, o, err)
@@ -246,7 +282,7 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 // orderTransition applies one kernel event of a request to a stored order.
 // applied reports an order that already is in the state the request asks for,
 // which answers a retry without a change.
-func (p *project) orderTransition(scope receiptScope, operation, id string, request any, decide func(o *api.StartOrder) (event startorder.Event, applied bool, err error)) outcome {
+func (p *project) orderTransition(scope receiptScope, operation, id, fallbackActor string, request any, decide func(o *api.StartOrder) (event startorder.Event, applied bool, err error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
@@ -274,7 +310,7 @@ func (p *project) orderTransition(scope receiptScope, operation, id string, requ
 			return outcome{err: refused(before, "the request does not apply")}
 		}
 		o.UpdatedAt = p.server.now()
-		err = p.commitOrders(orderChanges{o}, func(tx *board.Transaction) error {
+		err = p.commitOrders(orderChanges{{prevState: before.State, order: o}}, scope.origin, scope.eventActor(fallbackActor), func(tx *board.Transaction) error {
 			return p.stageOperationReceipt(tx, scope, operation, request, o)
 		})
 		return result(http.StatusOK, o, err)
@@ -283,7 +319,7 @@ func (p *project) orderTransition(scope receiptScope, operation, id string, requ
 }
 
 func (p *project) acceptOrder(scope receiptScope, id, clientID string) outcome {
-	return p.orderTransition(scope, "start-order-accept:"+id, id, clientID, func(o *api.StartOrder) (startorder.Event, bool, error) {
+	return p.orderTransition(scope, "start-order-accept:"+id, id, clientID, clientID, func(o *api.StartOrder) (startorder.Event, bool, error) {
 		target := o.TargetClientID == clientID
 		if target && startorder.RetryAccept(orderState(*o, 0), startOrderParams) {
 			return nil, true, nil
@@ -293,7 +329,7 @@ func (p *project) acceptOrder(scope receiptScope, id, clientID string) outcome {
 }
 
 func (p *project) failOrder(scope receiptScope, id, clientID string, failure api.StartOrderFailure) outcome {
-	return p.orderTransition(scope, "start-order-fail:"+id, id, failure, func(o *api.StartOrder) (startorder.Event, bool, error) {
+	return p.orderTransition(scope, "start-order-fail:"+id, id, clientID, failure, func(o *api.StartOrder) (startorder.Event, bool, error) {
 		if !api.ValidIdentity(failure.Code) || len(failure.Message) > maxOrderReason {
 			return nil, false, apiError(api.CodeInvalidRequest, "a failure needs an identity code and a message of at most 2000 bytes")
 		}
@@ -306,7 +342,7 @@ func (p *project) failOrder(scope receiptScope, id, clientID string, failure api
 }
 
 func (p *project) cancelOrder(scope receiptScope, id, clientID string) outcome {
-	return p.orderTransition(scope, "start-order-cancel:"+id, id, clientID, func(o *api.StartOrder) (startorder.Event, bool, error) {
+	return p.orderTransition(scope, "start-order-cancel:"+id, id, clientID, clientID, func(o *api.StartOrder) (startorder.Event, bool, error) {
 		if startorder.RetryCancel(orderState(*o, 0), startOrderParams) {
 			return nil, true, nil
 		}
@@ -349,7 +385,7 @@ func (p *project) claimOrders(task string, req api.ClaimRequest, gen uint64) (or
 			return nil, refused(before, "it does not allow this claim")
 		}
 		o.UpdatedAt = now
-		changes = append(changes, o)
+		changes = append(changes, orderChange{prevState: before.State, order: o})
 	}
 	open, err := p.openOrdersLocked()
 	if err != nil {
@@ -360,10 +396,11 @@ func (p *project) claimOrders(task string, req api.ClaimRequest, gen uint64) (or
 		if o.TaskID != task || o.ID == req.StartOrderID {
 			continue
 		}
+		prevState := o.State
 		if stepOrder(&o, startorder.Preempt{}, 0) {
 			o.Reason = &api.OrderReason{Code: api.OrderReasonAlreadyClaimed, Message: "task " + task + " was claimed by execution " + req.ExecutionID + " of client " + req.ClientID}
 			o.UpdatedAt = now
-			changes = append(changes, o)
+			changes = append(changes, orderChange{prevState: prevState, order: o})
 		}
 	}
 	return changes, nil
@@ -381,11 +418,12 @@ func (p *project) generationOrders(orderID string, gen uint64, event startorder.
 	if err != nil || !found {
 		return nil, err
 	}
+	prevState := o.State
 	if !stepOrder(&o, event, gen) {
 		return nil, nil
 	}
 	o.Reason, o.UpdatedAt = reason, p.server.now()
-	return orderChanges{o}, nil
+	return orderChanges{{prevState: prevState, order: o}}, nil
 }
 
 func (p *project) confirmOrders(claim claimRecord) (orderChanges, error) {
@@ -403,15 +441,26 @@ func (p *project) supersedeOrders(claim claimRecord, how string) (orderChanges, 
 }
 
 // orderDecorator stages changes in a task transaction; a confirmation records
-// the WINDOW the start wrote.
-func orderDecorator(changes orderChanges) func(*board.Transaction, *api.Task) error {
+// the WINDOW the start wrote. When collector is non-nil, start_order.changed
+// events are appended into the transaction's outbox batch.
+func (p *project) orderDecorator(changes orderChanges, collector *outboxCollector, origin eventOrigin, actor string) func(*board.Transaction, *api.Task) error {
 	return func(tx *board.Transaction, task *api.Task) error {
 		for i := range changes {
-			if changes[i].State == api.StartOrderStarted {
-				changes[i].Window = board.MetadataFrom(task.Text, board.FieldWindow)
+			if changes[i].order.State == api.StartOrderStarted {
+				changes[i].order.Window = board.MetadataFrom(task.Text, board.FieldWindow)
 			}
 		}
-		return changes.stage(tx)
+		if err := changes.stage(tx); err != nil {
+			return err
+		}
+		if collector != nil && len(changes) > 0 {
+			events, err := changes.events(p.info, origin, actor, p.server.now())
+			if err != nil {
+				return err
+			}
+			collector.add(events...)
+		}
+		return nil
 	}
 }
 
@@ -431,6 +480,7 @@ func (p *project) sweepOrders() error {
 	var changes orderChanges
 	for _, id := range slices.Sorted(maps.Keys(open)) {
 		o := open[id]
+		prevState := o.State
 		var reason *api.OrderReason
 		switch {
 		case stepOrder(&o, startorder.Expire{Due: now.Sub(o.CreatedAt) >= api.StartOrderAcceptWindow}, 0):
@@ -441,12 +491,12 @@ func (p *project) sweepOrders() error {
 			continue
 		}
 		o.Reason, o.UpdatedAt = reason, now
-		changes = append(changes, o)
+		changes = append(changes, orderChange{prevState: prevState, order: o})
 	}
 	if len(changes) == 0 {
 		return nil
 	}
-	return p.commitOrders(changes, nil)
+	return p.commitOrders(changes, serverEventOrigin, "server", nil)
 }
 
 func (p *project) hostLost(clientID string, now time.Time) bool {
@@ -454,8 +504,9 @@ func (p *project) hostLost(clientID string, now time.Time) bool {
 	return !found || now.Sub(host.LastHeartbeat) >= api.HostOnlineWindow
 }
 
-// sweepStartOrders runs one sweep over every project.
+// sweepStartOrders runs one sweep over every project and detects expired hosts.
 func (s *Server) sweepStartOrders() {
+	s.sweepOfflineHosts()
 	s.mu.Lock()
 	projects := make([]*project, 0, len(s.projects))
 	for _, p := range s.projects {

@@ -149,6 +149,13 @@ func (p *project) recordResiduals(scope receiptScope, id string, input api.Resid
 				return err
 			}
 			body = api.ResidualRecordResult{TaskID: id, Items: items}
+			ev, err := newResidualRecordedEvent(p.info, id, input, len(items), scope.origin, scope.eventActor(input.RecordedBy), p.server.now())
+			if err != nil {
+				return err
+			}
+			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				return err
+			}
 			return p.stageOperationReceiptStatus(tx, scope, operation, input, http.StatusOK, body)
 		})
 		if err != nil {
@@ -173,6 +180,9 @@ func (p *project) writeResiduals(scope receiptScope, operation string, input any
 		err := p.boardTransaction(lock, func(tx *board.Transaction) error {
 			var err error
 			if body, err = apply(tx); err != nil {
+				return err
+			}
+			if err := p.stageResidualLedgerEvent(tx, scope, operation, body, input); err != nil {
 				return err
 			}
 			return p.stageOperationReceiptStatus(tx, scope, operation, input, http.StatusOK, body)

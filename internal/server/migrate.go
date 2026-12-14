@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/statemachine/importpublication"
 )
 
@@ -222,7 +223,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	if err := p.publishImport(pending); err != nil {
 		return result, p.settleFailedImport(err)
 	}
-	p.importPublished()
+	p.importPublished(ctx, pending.Record)
 	result = pending.Record.result(info, displaySource)
 	p.log().Info("board imported", "files", result.Files, "tasks", result.Tasks, "added_tasks", result.AddedTasks, "snapshot", result.Snapshot, "defaulted_size", len(result.DefaultedSize), "warnings", len(result.Warnings))
 	return result, nil
@@ -346,7 +347,7 @@ func (p *project) settleFailedImport(failure error) error {
 		p.log().Error("board import publication failed and could not be recovered; restart the server", "error", failure, "recovery_error", recoverErr)
 		return errors.Join(failure, recoverErr)
 	case importpublication.SettleActionMarkRecovered:
-		p.importPublished()
+		p.importPublished(context.Background(), pending.Record)
 		p.log().Warn("board import publication failed and was recovered in process", "error", failure)
 		return failure
 	default:
@@ -354,11 +355,25 @@ func (p *project) settleFailedImport(failure error) error {
 	}
 }
 
-// importPublished makes every observer re-read the replaced board.
-func (p *project) importPublished() {
+// importPublished records the deterministic project.imported event and advances
+// the single-project reset watermark so pre-import cursors for this project
+// return reset=true without affecting other projects or the global epoch.
+func (p *project) importPublished(ctx context.Context, rec importRecord) {
 	p.indexFull = true
-	if err := p.events.reset(); err != nil {
-		p.log().Error("event stream reset failed after a board import", "error", err)
+	if p.server.events != nil && rec.Snapshot != "" {
+		origin := eventOriginOf(ctx)
+		if ctx == nil || ctx.Value(eventOriginKey{}) == nil {
+			origin = serverEventOrigin
+		}
+		actor := resolveEventActor(ctx, "server")
+		if ev, err := newProjectImportedEvent(p.info, rec, origin, actor, p.server.now()); err != nil {
+			p.log().Error("build project imported event", "error", err)
+		} else if _, err := p.server.events.recordProjectReset(context.Background(), p.info.ID, eventstore.Record{
+			OutboxID: fmt.Sprintf("%s:import:%s", p.info.ID, rec.Snapshot),
+			Event:    ev,
+		}); err != nil {
+			p.log().Error("record project import reset failed", "error", err)
+		}
 	}
 	clear(p.starts)
 	p.openOrders = nil

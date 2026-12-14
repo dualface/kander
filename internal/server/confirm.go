@@ -51,22 +51,16 @@ func (p *project) confirm(scope receiptScope, id string, req api.Confirm, actor 
 	}{req, actor}
 	run := func() outcome {
 		var task api.Task
-		extension := p.taskTransaction(scope, operation, request, id, nil, nil, false, func(_ *board.Transaction, staged *api.Task) error {
+		extension := p.taskTransaction(scope, operation, request, id, nil, nil, false, func(tx *board.Transaction, staged *api.Task) error {
 			task = *staged
-			return nil
+			ev, err := newTaskConfirmedEvent(p.info, *staged, scope.origin, scope.eventActor(actor), p.server.now())
+			if err != nil {
+				return err
+			}
+			return stageOutboxBatch(tx, []api.Event{ev})
 		})
 		input := board.ConfirmInput{ExpectedRevision: req.ExpectedRevision, ConfirmedBy: actor, At: p.server.now()}
 		err := board.ConfirmRequest(p.board, id, input, extension)
-		committed := err == nil
-		if err != nil && task.OperationID != "" {
-			// Partitioning can fail after the commit marker is durable. A
-			// snapshot refuses a prepared operation and must name this write.
-			snapshot, readErr := board.ReadSnapshot(p.board, id)
-			committed = readErr == nil && snapshot.OperationID == task.OperationID
-		}
-		if committed {
-			p.changed(id, 0)
-		}
 		return result(http.StatusOK, task, err)
 	}
 	// A successful board transaction already contains the exact completed receipt.

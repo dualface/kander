@@ -182,6 +182,13 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 			if err := p.stageIntegration(tx, old, next); err != nil {
 				return err
 			}
+			ev, err := newIntegrationChangedEvent(p.info, "claimed", next.Value, scope.origin, scope.eventActor(h.clientID), now)
+			if err != nil {
+				return err
+			}
+			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				return err
+			}
 			return p.stageOperationReceipt(tx, scope, operation, input, grant)
 		}, board.TransactionExtension{After: guard})
 		if err == nil {
@@ -193,9 +200,6 @@ func (p *project) claimIntegration(scope receiptScope, id string, input api.Inte
 }
 func (p *project) integrationChanged(value api.Integration) {
 	p.log().Info("integration changed", "integration", value.ID, "generation", value.Generation, "phase", value.Phase, "client", value.ClientID, "execution", value.Request.ExecutionID)
-	for _, member := range value.Request.Members {
-		_ = p.events.append(api.Event{Kind: api.EventTaskChanged, TaskID: member.TaskID, Generation: member.Generation})
-	}
 }
 func (p *project) renewIntegration(id string, h holder) (api.Renewal, error) {
 	if err := p.lockBoard(); err != nil {
@@ -319,6 +323,9 @@ func (p *project) integrationAction(scope receiptScope, id string, input api.Int
 				if err := p.stageOperationReceipt(tx, confirm, confirmIntegrationOperation, confirmMaterial(input), next.Value); err != nil {
 					return err
 				}
+			}
+			if err := p.stageIntegrationActionEvent(tx, scope, input.Action, next.Value, h.clientID); err != nil {
+				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, next.Value)
 		}, board.TransactionExtension{After: guard})

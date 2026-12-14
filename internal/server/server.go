@@ -23,6 +23,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
 	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
@@ -119,6 +120,8 @@ type Server struct {
 	// lets Close wait for the start order sweeps (start_orders.go).
 	hosts        hostBook
 	sweepWorkers sync.WaitGroup
+	// events is the server-level authoritative SQLite event hub.
+	events *eventHub
 
 	mu               sync.Mutex
 	bindingRevisions map[string]uint64
@@ -210,6 +213,12 @@ func Open(o Options) (*Server, error) {
 		s.Close()
 		return nil, err
 	}
+	store, err := eventstore.Open(s.data, s.now)
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	s.events = newEventHub(store)
 	if err := s.load(); err != nil {
 		s.Close()
 		return nil, err
@@ -281,6 +290,10 @@ func (s *Server) close() error {
 	s.indexWorkers.Wait()
 	for _, p := range projects {
 		p.releaseRemarks()
+	}
+	if s.events != nil {
+		err = errors.Join(err, s.events.close())
+		s.events = nil
 	}
 	if s.lock != nil {
 		err = errors.Join(err, s.lock.Unlock())
@@ -437,7 +450,7 @@ func (s *Server) routeBoardRemarks(root string) func() {
 
 // register returns the project of name, creating it on first use. The remote
 // of the first registration binds the name; a different remote is refused.
-func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
+func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Project, bool, error) {
 	remoteValid := req.Remote == "" || api.SafeGitRemote(req.Remote)
 	localValid := req.Local == "" || api.IsLocalRemote(req.Local)
 	modeValid := req.Mode == "" || req.Mode == "local"
@@ -477,7 +490,7 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 	if id, ok := s.byName[req.Name]; ok {
 		p := s.projects[id]
 		s.mu.Unlock()
-		return s.bindRepository(p, req)
+		return s.bindRepository(p, req, meta...)
 	}
 	defer s.mu.Unlock()
 	if u := s.unopened[api.ProjectID(req.Name)]; u != nil && u.info.Name == req.Name {
@@ -520,7 +533,9 @@ func (s *Server) register(req api.RegisterProject) (api.Project, bool, error) {
 		delete(s.byName, info.Name)
 		return api.Project{}, false, err
 	}
-	info = s.projects[info.ID].view()
+	p := s.projects[info.ID]
+	info = p.view()
+	p.emitProjectRegistered(meta, info)
 	s.log.Info("project registered", "project", info.ID, "name", info.Name, "board", info.BoardPath)
 	return info, true, nil
 }

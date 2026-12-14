@@ -179,13 +179,15 @@ func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input
 			if err := stageJSON(tx, issueResultName(input.Query.SourceKey), next); err != nil {
 				return err
 			}
+			ev, err := newIssueResultSavedEvent(p.info, input.Query.SourceKey, input.Query.TaskID, next.Revision, work, store, scope.origin, scope.eventActor(""), p.server.now())
+			if err != nil {
+				return err
+			}
+			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				return err
+			}
 			return p.stageOperationReceipt(tx, scope, operation, input, resultState)
 		}, board.TransactionExtension{After: guard})
-		if err == nil {
-			for _, id := range ids {
-				p.changed(id, 0)
-			}
-		}
 		return result(http.StatusOK, resultState, err)
 	}, func() (outcome, bool) { return outcome{}, false })
 }

@@ -89,17 +89,40 @@ func (p *project) writeDecision(id string, scope receiptScope, action string, in
 		var body any
 		lock := board.LockScope{Tasks: []string{id}, Groups: []string{serviceGroup}}
 		err = p.boardTransaction(lock, func(tx *board.Transaction) error {
+			var prevMode api.DecisionMode
+			if action == "decision-mode" {
+				if snap, snapErr := tx.Snapshot(id); snapErr == nil {
+					prevMode = board.DecisionModeOf(snap.Text)
+				}
+			}
 			var err error
 			body, err = apply(tx)
 			if err != nil {
 				return err
+			}
+			if staged, snapErr := tx.StagedSnapshot(id); snapErr == nil {
+				now := p.server.now()
+				var ev api.Event
+				switch res := body.(type) {
+				case api.DecisionRecord:
+					ev, err = newTaskDecisionRecordedEvent(p.info, staged, claim.Generation, res, scope.origin, scope.eventActor(res.RecordedBy), now)
+				case api.DecisionModeResult:
+					ev, err = newTaskDecisionModeChangedEvent(p.info, staged, claim.Generation, prevMode, res.Mode, scope.origin, scope.eventActor(""), now)
+				}
+				if err != nil {
+					return err
+				}
+				if ev.Type != "" {
+					if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+						return err
+					}
+				}
 			}
 			return p.stageOperationReceiptStatus(tx, scope, operation, input, status, body)
 		})
 		if err != nil {
 			return outcome{err: err}
 		}
-		p.changed(id, claim.Generation)
 		return outcome{status: status, body: body}
 	}
 	// The completed receipt is inseparable from the board write. A recovered

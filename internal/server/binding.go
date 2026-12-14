@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 )
 
@@ -153,6 +155,14 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	}
 	p.bindingFault("registry-replaced")
 	p.stepBinding(st, projectbinding.RebindFinish{}, params)
+	if ev, err := newProjectReboundEvent(p.info, record.Revision, old, remote, scope.origin, scope.eventActor(clientID), record.At); err != nil {
+		p.log().Error("build project rebound event", "error", err)
+	} else {
+		p.emitPendingControlEvent(pendingBindingEventFile, eventstore.Record{
+			OutboxID: fmt.Sprintf("%s:binding:%d", p.info.ID, record.Revision),
+			Event:    ev,
+		})
+	}
 	p.log().Info("project repository rebound", "old_binding", old, "new_binding", remote)
 	return outcome{status: http.StatusOK, body: next}
 }

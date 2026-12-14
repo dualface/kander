@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -118,13 +119,21 @@ func (p *project) claimGroup(ctx context.Context, scope receiptScope, group, cli
 			if err := stageJSON(tx, groupClaimName(group), claim); err != nil {
 				return err
 			}
+			if !reuse {
+				ev, err := newGroupClaimedEvent(p.info, group, claim, p.policyView().Revision, found, scope.origin, scope.eventActor(cmp.Or(claim.Owner, client)), p.server.now())
+				if err != nil {
+					return err
+				}
+				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+					return err
+				}
+			}
 			return p.stageOperationReceipt(tx, scope, operation, input, api.GroupGrant{GroupID: group, Checkpoint: checkpoint, Claim: *p.groupClaimView(claim), RenewInterval: api.DurationOf(p.server.renew), TTL: api.DurationOf(p.server.ttl)})
 		}}
 		checkpoint, err := board.ClaimCoordinatorWithTransaction(ctx, p.board, request, extension)
 		if err != nil {
 			return outcome{err: err}
 		}
-		_ = p.events.append(api.Event{Kind: api.EventGroupChanged, GroupID: group, Generation: claim.Generation})
 		return outcome{status: http.StatusOK, body: api.GroupGrant{GroupID: group, Checkpoint: checkpoint, Claim: *p.groupClaimView(claim), RenewInterval: api.DurationOf(p.server.renew), TTL: api.DurationOf(p.server.ttl)}}
 	}, func() (outcome, bool) { return outcome{}, false })
 	if out.err == nil && out.status == http.StatusOK {

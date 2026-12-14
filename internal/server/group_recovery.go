@@ -190,10 +190,38 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 			if err := stageJSON(tx, "claims/"+next.TaskID+".json", next); err != nil {
 				return err
 			}
-			if err := p.stageSupersedeRequests(tx, next.TaskID, next.Generation); err != nil {
+			recoverActor := scope.eventActor(h.clientID)
+			var outbox outboxCollector
+			if err := p.stageSupersedeRequestsWithOutbox(tx, next.TaskID, next.Generation, scope.origin, recoverActor, &outbox); err != nil {
 				return err
 			}
 			if err := orders.stage(tx); err != nil {
+				return err
+			}
+			if orderEvents, err := orders.events(p.info, scope.origin, recoverActor, now); err != nil {
+				return err
+			} else {
+				outbox.add(orderEvents...)
+			}
+			relEv, err := newClaimReleasedEvent(p.info, next.TaskID, input.Request.GroupID, snapshot.Entry.State, after.Entry.State, after.Revision, next, "recover_lost", scope.origin, recoverActor, now)
+			if err != nil {
+				return err
+			}
+			outbox.add(relEv)
+			if after.Entry.State != snapshot.Entry.State {
+				moveTask := api.Task{TaskID: next.TaskID, State: after.Entry.State, Revision: after.Revision, Text: after.Text}
+				moveEv, err := newTaskMovedEvent(p.info, moveTask, snapshot.Entry.State, next.Generation, "", input.Request.Decision, "", scope.origin, recoverActor, now)
+				if err != nil {
+					return err
+				}
+				outbox.add(moveEv)
+			}
+			recEv, err := newGroupReconciledEvent(p.info, "recover_lost", input.Request.GroupID, h.generation, next.TaskID, checkpoint, scope.origin, recoverActor, now)
+			if err != nil {
+				return err
+			}
+			outbox.add(recEv)
+			if err := outbox.stage(tx); err != nil {
 				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, checkpoint)
@@ -201,9 +229,6 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 		checkpoint, err := board.RecoverCoordinatorWithTransaction(ctx, p.board, input.Request, input.ObservedRevision, extension)
 		if err == nil {
 			p.orderPublished(orders)
-			_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: next.TaskID, Generation: next.Generation})
-			_ = p.events.append(api.Event{Kind: api.EventGroupChanged, GroupID: input.Request.GroupID})
-			p.changed(next.TaskID, next.Generation)
 		}
 		return result(http.StatusOK, checkpoint, err)
 	}, func() (outcome, bool) { return outcome{}, false })

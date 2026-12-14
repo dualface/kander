@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"net/http"
 
 	"github.com/dualface/kander/v2/api"
@@ -24,15 +25,16 @@ func (s *Server) observationRoutes(mux *routeTable) {
 			return outcome{err: err}
 		}
 		defer p.unlockBoard()
+		h := holderOf(r)
 		scope, operation := scopeOf(r), "observation:"+id
 		// An observation keeps one receipt slot per execution, not one
 		// receipt per key: the agents of every execution send one each round.
-		presented, _ := holderOf(r).forTask(id)
+		presented, _ := h.forTask(id)
 		slot := liveReceipt(operation, presented.token)
 		return p.idempotentAt(slot, scope, operation, input, nil, func() outcome {
 			var view api.ClaimView
 			err := p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}, Tasks: []string{id}}, func(tx *board.Transaction) error {
-				claim, err := p.requireHolder(id, holderOf(r))
+				claim, err := p.requireHolder(id, h)
 				if err != nil {
 					return err
 				}
@@ -43,18 +45,24 @@ func (s *Server) observationRoutes(mux *routeTable) {
 				if !checkObservationClaimedState(claimedState(snapshot.Entry.State)) {
 					return apiError(api.CodeLeaseInvalid, "execution has already left its claimed state")
 				}
+				prev := claim.Observation
+				now := p.server.now()
 				observation := input
-				observation.ObservedAt = p.server.now()
+				observation.ObservedAt = now
 				claim.Observation = &observation
 				if err := stageJSON(tx, "claims/"+id+".json", claim); err != nil {
 					return err
 				}
-				view = *claim.view(p.server.now())
+				if ev, emit, err := newClaimObservationChangedEvent(p.info, id, board.TaskGroupFrom(snapshot.Text), claim.Generation, prev, observation, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), now); err != nil {
+					return err
+				} else if emit {
+					if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+						return err
+					}
+				}
+				view = *claim.view(now)
 				return p.stageReceiptAt(tx, slot, scope, operation, input, http.StatusOK, view)
 			})
-			if err == nil {
-				_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: id, Generation: view.Generation})
-			}
 			return result(http.StatusOK, view, err)
 		}, func() (outcome, bool) { return outcome{}, false })
 	})

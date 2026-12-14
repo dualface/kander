@@ -112,6 +112,7 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 			}
 		}
 
+		meta := p.preloadReviewEventMeta(operation, request)
 		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault, Tasks: ids, Before: func(tx *board.Transaction) error {
 			if publication != nil {
 				return p.validatePublication(tx, *publication)
@@ -191,21 +192,21 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 					return err
 				}
 			}
+			if ev, emit, err := p.buildReviewTransactionEvent(tx, scope, operation, request, meta, h, coordinatorGroup, ids); err != nil {
+				return err
+			} else if emit {
+				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+					return err
+				}
+			}
 			return p.stageOperationReceipt(tx, scope, operation, request, json.RawMessage(raw))
 		}
 		body, err := apply(extension)
 		if err != nil {
 			return outcome{err: err}
 		}
-		// The generation of an event is the writer's card execution. The joint
-		// publication has none, and a group lease generation is not a card's.
-		generation := h.generation
 		if h.basis != nil {
-			generation = 0
 			p.log().Info("review write by group coordinator", "operation", operation, "group", coordinatorGroup, "generation", h.generation, "tasks", authorityIDs)
-		}
-		for _, id := range ids {
-			p.changed(id, generation)
 		}
 		return outcome{status: http.StatusOK, body: body}
 	}

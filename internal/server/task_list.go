@@ -101,7 +101,10 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 		return api.TaskList{}, err
 	}
 	// Capture the stream cursor under the same project lock, before SQL.
-	cursor := p.events.cursor()
+	cursor, _, err := p.server.events.headCursor(ctx)
+	if err != nil {
+		return api.TaskList{}, err
+	}
 	rows, more, err := p.index.List(ctx, query, after)
 	if err != nil {
 		return api.TaskList{}, p.indexReadError(ctx, err)

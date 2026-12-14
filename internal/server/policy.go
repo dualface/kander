@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
@@ -363,10 +365,14 @@ func (p *project) writePolicy(scope receiptScope, expected uint64, values json.R
 	p.policyFault("policy-replaced")
 	p.stepPolicy(st, projectpolicy.WriteFinish{}, params)
 	// Only a write that ran announces itself: a retry answered from its receipt
-	// or from the audit log never reaches this point. A failed append rotates the
-	// event log, so every subscriber gets a reset and reads the policy anyway.
-	if err := p.events.append(api.Event{Kind: api.EventProjectPolicyChanged, Revision: next.Revision}); err != nil {
-		p.log().Error("event append failed", "event", api.EventProjectPolicyChanged, "error", err)
+	// or from the audit log never reaches this point.
+	if ev, err := newProjectPolicyUpdatedEvent(p.info, current.Values, next, scope.origin, scope.eventActor(updatedBy)); err != nil {
+		p.log().Error("build project policy event", "error", err)
+	} else {
+		p.emitPendingControlEvent(pendingPolicyEventFile, eventstore.Record{
+			OutboxID: fmt.Sprintf("%s:policy:%s:%d", p.info.ID, next.Epoch, next.Revision),
+			Event:    ev,
+		})
 	}
 	return outcome{status: http.StatusOK, body: next}
 }

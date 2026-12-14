@@ -14,7 +14,7 @@ import (
 // Server.mu, which readers holding only Server.mu (projectInfos, projectByName,
 // writeRegistry of other projects) rely on. The project lock precedes
 // Server.mu, as in rebind, so registration cannot deadlock with board writes.
-func (s *Server) bindRepository(p *project, req api.RegisterProject) (api.Project, bool, error) {
+func (s *Server) bindRepository(p *project, req api.RegisterProject, meta ...registerMeta) (api.Project, bool, error) {
 	if err := p.lockBoard(); err != nil {
 		return api.Project{}, false, err
 	}
@@ -44,9 +44,11 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject) (api.Projec
 	default:
 		return p.view(), false, nil
 	}
-	if err := s.publishBinding(p, next, params, binding); err != nil {
+	bindingRev, err := s.publishBinding(p, next, params, binding)
+	if err != nil {
 		return api.Project{}, false, err
 	}
+	p.emitProjectFirstBound(meta, bindingRev, binding)
 	s.log.Info("project repository bound", "project", p.info.ID, "name", p.info.Name)
 	return p.view(), false, nil
 }
@@ -54,21 +56,21 @@ func (s *Server) bindRepository(p *project, req api.RegisterProject) (api.Projec
 // publishBinding records the first binding of p in the registry. The caller
 // holds the project lock. A shutdown that began during the scan refuses the
 // write, as register refuses a registration that arrives after it.
-func (s *Server) publishBinding(p *project, st projectbinding.State, params projectbinding.Params, binding string) error {
+func (s *Server) publishBinding(p *project, st projectbinding.State, params projectbinding.Params, binding string) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p.bindingFault("local-write")
 	if _, ok := p.stepBinding(st, projectbinding.CommitFirstBind{Closing: s.closing.Load()}, params); !ok {
 		p.stepBinding(st, projectbinding.RollbackFirstBind{}, params)
-		return closingError()
+		return 0, closingError()
 	}
 	p.info.Remote = binding
 	if err := s.writeRegistry(); err != nil {
 		p.info.Remote = ""
 		p.stepBinding(st, projectbinding.RollbackFirstBind{}, params)
-		return err
+		return 0, err
 	}
-	return nil
+	return s.bindingRevisions[p.info.ID], nil
 }
 
 func bindingMismatch(info api.Project) error {

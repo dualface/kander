@@ -41,12 +41,12 @@ func (p *project) groupWrite(scope receiptScope, operation, group string, reques
 			if !ok {
 				return apiError(api.CodeInternal, "coordinator producer omitted its transaction result")
 			}
+			if err := p.stageGroupWriteEvent(tx, scope, operation, group, h.generation, request, value, h.clientID); err != nil {
+				return err
+			}
 			return p.stageOperationReceipt(tx, scope, operation, request, value)
 		}}
 		checkpoint, err := apply(guard)
-		if err == nil || len(checkpoint.Members) > 0 {
-			_ = p.events.append(api.Event{Kind: api.EventGroupChanged, GroupID: group})
-		}
 		return result(http.StatusOK, checkpoint, err)
 	}, func() (outcome, bool) { return outcome{}, false })
 }
@@ -164,14 +164,9 @@ func (s *Server) groupRoutes(mux *routeTable) {
 		if input.GroupID != r.PathValue("group") {
 			return outcome{err: apiError(api.CodeInvalidRequest, "removal group differs from its route")}
 		}
-		written := p.groupWrite(scopeOf(r), "group-remove-member:"+input.GroupID, input.GroupID, input, holderOf(r), func(extension board.TransactionExtension) (board.CoordinatorCheckpoint, error) {
+		return p.groupWrite(scopeOf(r), "group-remove-member:"+input.GroupID, input.GroupID, input, holderOf(r), func(extension board.TransactionExtension) (board.CoordinatorCheckpoint, error) {
 			return board.RemoveCoordinatorMemberWithTransaction(r.Context(), p.board, input, extension, p.memberUnclaimed(input.Member))
 		})
-		if written.err == nil && written.status == http.StatusOK {
-			// The card left its group: subscribers of the card see the new group.
-			p.changed(input.Member, 0)
-		}
-		return written
 	})
 	route("POST "+base+"/recover", func(p *project, r *http.Request) outcome {
 		var input api.GroupRecover

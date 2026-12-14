@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -142,6 +143,13 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 				if err := stageJSON(tx, deliveredPath(task), input); err != nil {
 					return err
 				}
+			}
+			ev, err := newDeliveryRecordedEvent(p.info, input, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), p.server.now())
+			if err != nil {
+				return err
+			}
+			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, input)
 		})

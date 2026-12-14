@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,7 +34,7 @@ type project struct {
 	info           api.Project
 	root           string
 	board          string
-	events         *eventLog
+	outboxPending  bool
 	starts         map[string]startCursor
 	releaseRemarks func()
 	// residualActivation is the activation time of the residual ledger
@@ -123,11 +124,10 @@ func (p *project) open() error {
 			return err
 		}
 	}
-	events, err := openEventLog(p.root)
-	if err != nil {
-		return err
+	p.drainOutbox()
+	if p.server.maintenance == nil {
+		p.drainPendingControlEvents()
 	}
-	p.events = events
 	p.starts = map[string]startCursor{}
 	if err := p.reconcileClaims(); err != nil {
 		return err
@@ -236,18 +236,6 @@ func digest(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// changed publishes a task event after a committed board write.
-func (p *project) changed(id string, generation uint64) {
-	s, err := board.ReadSnapshot(p.board, id)
-	e := api.Event{Kind: api.EventTaskChanged, TaskID: id, Generation: generation}
-	if err == nil {
-		e.State, e.Revision = s.Entry.State, s.Revision
-	}
-	if err := p.events.append(e); err != nil {
-		p.log().Error("event append failed", "task", id, "error", err)
-	}
-}
-
 func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string, peerProtocol int) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
@@ -266,7 +254,11 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string,
 			if !ok {
 				return apiError(api.CodeInternal, "creation did not stage its initial snapshot")
 			}
-			created = api.Task{ObservedAt: p.server.now(), TaskID: snapshot.Entry.TaskID, State: snapshot.Entry.State, Revision: snapshot.Revision, OperationID: snapshot.OperationID, Text: snapshot.Text}
+			now := p.server.now()
+			created = api.Task{ObservedAt: now, TaskID: snapshot.Entry.TaskID, State: snapshot.Entry.State, Revision: snapshot.Revision, OperationID: snapshot.OperationID, Text: snapshot.Text}
+			if err := p.stageNewTaskEvent(tx, snapshot, scope, submitter, now); err != nil {
+				return err
+			}
 			return p.stageOperationReceiptStatus(tx, scope, "new", req, http.StatusCreated, created)
 		}}
 		_, err := board.NewTaskWithTransaction(p.board, board.NewTaskInput{
@@ -275,7 +267,6 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string,
 		if err != nil {
 			return outcome{err: err}
 		}
-		p.changed(created.TaskID, 0)
 		if p.server.createFault != nil {
 			p.server.createFault(created)
 		}
@@ -305,21 +296,24 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 			return outcome{err: err}
 		}
 		var generation uint64
+		var holderOwner string
 		if claimedState(s.Entry.State) {
 			r, err := p.requireHolder(s.Entry.TaskID, h)
 			if err != nil {
 				return outcome{err: err}
 			}
-			generation = r.Generation
+			generation, holderOwner = r.Generation, r.Owner
 		}
+		prevGroup := board.TaskGroupFrom(s.Text)
 		err = board.UpdateDocument(p.board, s.Entry.TaskID, board.UpdateOptions{
 			Document: doc.Path, Text: doc.Text, ExpectedRevision: doc.ExpectedRevision, ContractDecision: doc.ContractDecision, Authorization: doc.Authorization,
-			Transaction: p.taskTransaction(scope, "put:"+id+":"+doc.Path, doc, id, p.mutationGuard(id, h, false), nil, false),
+			Transaction: p.taskTransaction(scope, "put:"+id+":"+doc.Path, doc, id, p.mutationGuard(id, h, false), nil, false, func(tx *board.Transaction, task *api.Task) error {
+				return p.stagePutDocEvent(tx, task, prevGroup, generation, doc, scope, holderOwner, h.clientID)
+			}),
 		})
 		if err != nil {
 			return outcome{err: err}
 		}
-		p.changed(s.Entry.TaskID, generation)
 		t, err := p.show(s.Entry.TaskID)
 		if err != nil {
 			return outcome{err: err}
@@ -443,23 +437,30 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			businessCommit = ""
 		}
 		replayed := false
+		moveActor := scope.eventActor(cmp.Or(claim.Owner, h.clientID))
+		var outbox outboxCollector
 		_, err = board.MoveWithOptions(entry, p.board, req.State, board.MoveOptions{
 			Transaction: p.taskTransaction(scope, "move:"+id, req, id, validate, nextClaim, false, func(tx *board.Transaction, task *api.Task) error {
 				task.MoveReceipt = &api.MoveReceipt{Replayed: replayed}
+				var stagedDispatch *board.Dispatch
 				if req.Authorization.DispatchID != "" {
 					d, err := tx.StagedDispatch(id, req.Authorization.DispatchID)
 					if err != nil {
 						return err
 					}
 					task.MoveReceipt.Dispatch = &d
+					stagedDispatch = &d
 					if req.State == "done" {
 						if err := p.stageCompletedProposal(tx, id, d); err != nil {
 							return err
 						}
 					}
 				}
+				if !replayed {
+					return p.collectMoveEvents(&outbox, task, from, req, claimed, claim, stagedDispatch, scope, moveActor)
+				}
 				return nil
-			}, orderDecorator(orders)),
+			}, p.moveOutboxDecorator(&outbox, orders, scope, moveActor)),
 			Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation,
 			Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition,
 		})
@@ -467,10 +468,6 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		if claimed && !claimedState(req.State) {
-			_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: entry.TaskID, Generation: claim.Generation})
-		}
-		p.changed(entry.TaskID, claim.Generation)
 		t, err := p.show(entry.TaskID)
 		if err != nil {
 			return outcome{err: err}
@@ -606,6 +603,8 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 		r.StartOrderID = req.StartOrderID
 		now := p.server.now()
 		r.Status, r.RenewedAt, r.ExpiresAt = api.ClaimActive, now, now.Add(p.server.ttl)
+		claimActor := scope.eventActor(r.Owner)
+		var outbox outboxCollector
 		extension := p.taskTransaction(scope, "claim:"+id, req, r.TaskID, func(tx *board.Transaction) error {
 			snapshot, err := tx.Snapshot(r.TaskID)
 			if err == nil && req.ExpectedRevision != 0 && req.ExpectedRevision != snapshot.Revision {
@@ -615,7 +614,9 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
 			return err
-		}, &r, true, orderDecorator(orders))
+		}, &r, true, p.orderDecorator(orders, &outbox, scope.origin, claimActor), func(tx *board.Transaction, task *api.Task) error {
+			return p.stageClaimOutbox(tx, task, r, req.Start, scope, claimActor, now, &outbox)
+		})
 
 		var moved board.Entry
 		if req.Start != nil {
@@ -630,8 +631,6 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: r.TaskID, Generation: r.Generation})
-		p.changed(r.TaskID, r.Generation)
 		return p.activate(r)
 	}
 	applied := func() (outcome, bool) {
@@ -656,8 +655,7 @@ func (p *project) activate(r claimRecord) outcome {
 			return outcome{err: err}
 		}
 		p.log().Info("claim granted", "task", r.TaskID, "generation", r.Generation, "client", r.ClientID)
-		_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: r.TaskID, Generation: r.Generation})
-		p.changed(r.TaskID, r.Generation)
+		p.emitLegacyActivatedClaim(r, now)
 	}
 	g, err := p.grant(r)
 	if err != nil {
@@ -819,6 +817,8 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 		if req.Start != nil {
 			in.Session, in.Window, in.ExecResolved = req.Start.Session, req.Start.Window, req.Start.ExecResolved
 		}
+		takeoverActor := scope.eventActor(r.Owner)
+		var outbox outboxCollector
 		if _, err := board.BeginTakeoverWithTransaction(p.board, snapshot.Entry, in, p.taskTransaction(scope, "takeover:"+id, req, r.TaskID, func(tx *board.Transaction) error {
 			_, err := tx.Expect(r.TaskID, snapshot.Entry.State, snapshot.Revision)
 			if err != nil {
@@ -833,13 +833,14 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 				}
 			}
 			return nil
-		}, &r, true, orderDecorator(orders)), board.TransactionExtension{Before: func(tx *board.Transaction) error { return p.stageSupersedeRequests(tx, r.TaskID, r.Generation) }}); err != nil {
+		}, &r, true, p.orderDecorator(orders, &outbox, scope.origin, takeoverActor), func(tx *board.Transaction, task *api.Task) error {
+			return p.stageTakeoverOutbox(tx, task, previous, r, scope, takeoverActor, now, &outbox)
+		}), board.TransactionExtension{Before: func(tx *board.Transaction) error { return p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation)) }}); err != nil {
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
 		p.starts[r.TaskID] = startCursor{entry: snapshot.Entry, generation: r.Generation}
 		p.log().Info("claim taken over", "task", r.TaskID, "from_generation", previous.Generation, "generation", r.Generation, "client", r.ClientID)
-		_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: r.TaskID, Generation: r.Generation})
 		g, err := p.grant(r)
 		if err != nil {
 			return outcome{err: err}
@@ -967,14 +968,16 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 		if err != nil {
 			return outcome{err: err}
 		}
+		reclaimActor := scope.eventActor(r.Owner)
+		var outbox outboxCollector
 		if _, err := board.MoveWithOptions(snapshot.Entry, p.board, "working", board.MoveOptions{
 			Owner:    req.Owner,
 			Decision: req.Decision,
 			Transaction: p.taskTransaction(scope, "reclaim:"+id, req, r.TaskID, func(tx *board.Transaction) error {
 				_, err := tx.Expect(r.TaskID, "review", snapshot.Revision)
 				return err
-			}, &r, true, orderDecorator(orders), func(tx *board.Transaction, _ *api.Task) error {
-				return p.stageSupersedeRequests(tx, r.TaskID, r.Generation)
+			}, &r, true, p.orderDecorator(orders, &outbox, scope.origin, reclaimActor), func(tx *board.Transaction, task *api.Task) error {
+				return p.stageReclaimOutbox(tx, task, previous, r, req.Decision, scope, reclaimActor, now, &outbox)
 			}),
 		}); err != nil {
 			return outcome{err: err}
@@ -982,8 +985,6 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 		delete(p.starts, r.TaskID)
 		p.orderPublished(orders)
 		p.log().Info("claim reclaimed", "task", r.TaskID, "from_generation", previous.Generation, "generation", r.Generation, "client", r.ClientID)
-		_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: r.TaskID, Generation: r.Generation})
-		p.changed(r.TaskID, r.Generation)
 		g, err := p.grant(r)
 		if err != nil {
 			return outcome{err: err}

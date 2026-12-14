@@ -181,8 +181,6 @@ func (p *project) replayBoardTransactions() error {
 }
 
 func (p *project) notifyBoardRecovery() {
-	if err := p.events.reset(); err != nil {
-		p.log().Error("reset events after board recovery", "error", err)
-	}
+	p.drainOutbox()
 	p.server.hosts.notify()
 }

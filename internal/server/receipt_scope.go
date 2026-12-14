@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/dualface/kander/v2/api"
 )
@@ -27,6 +28,16 @@ type receiptScope struct {
 	holder string
 	// caller is the value of Hooks.Attribution when it reported a caller.
 	caller string
+	// callerSet records that Hooks.Attribution positively identified a caller,
+	// even if caller is empty, so client payloads can never override it.
+	callerSet bool
+	// origin carries the validated Kander-Event-Source and Kander-Event-Hop
+	// provenance for events emitted by this request. It is not part of receipt
+	// hashing.
+	origin eventOrigin
+	// clientID is the optional Kander-Client-Id header for actor fallback when
+	// Hooks.Attribution is unset. It is not part of receipt hashing.
+	clientID string
 }
 
 // scopeOf is the receipt scope of one request. The claim token and the
@@ -36,11 +47,29 @@ type receiptScope struct {
 // resends a key, from a journal or a transport retry, resends the claim
 // credentials of its first attempt, so the holder digest of a retry matches.
 func scopeOf(r *http.Request) receiptScope {
-	scope := receiptScope{key: r.Header.Get(api.HeaderIdempotencyKey), holder: holderDigest(holderOf(r))}
+	scope := receiptScope{
+		key:      r.Header.Get(api.HeaderIdempotencyKey),
+		holder:   holderDigest(holderOf(r)),
+		origin:   eventOriginOf(r.Context()),
+		clientID: r.Header.Get(api.HeaderClientID),
+	}
 	if caller, ok := r.Context().Value(attributionKey{}).(callerAttribution); ok && caller.found {
 		scope.caller = caller.value
+		scope.callerSet = true
 	}
 	return scope
+}
+
+// eventActor returns the authoritative actor for domain events emitted under
+// this request scope. A host Attribution hook always wins over fallback.
+func (s receiptScope) eventActor(fallback string) string {
+	if s.callerSet {
+		return s.caller
+	}
+	if v := strings.TrimSpace(fallback); v != "" {
+		return v
+	}
+	return strings.TrimSpace(s.clientID)
 }
 
 // holderDigest is the one-way digest of the claim credentials a request

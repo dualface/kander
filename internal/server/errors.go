@@ -71,6 +71,7 @@ var codeStatus = map[string]int{
 	api.CodeHostLauncherUnavailable:  http.StatusUnprocessableEntity,
 	api.CodeStartOrderOpen:           http.StatusConflict,
 	api.CodeStartOrderRefused:        http.StatusConflict,
+	api.CodeEventHopLimit:            http.StatusBadRequest,
 	api.CodeInternal:                 http.StatusInternalServerError,
 }
 

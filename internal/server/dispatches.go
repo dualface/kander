@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,7 +48,8 @@ func (p *project) dispatchWrite(scope receiptScope, action, task string, input a
 			}
 			return nil
 		}, After: func(tx *board.Transaction) error {
-			if _, err := p.requireHolder(task, h); err != nil {
+			claim, err := p.requireHolder(task, h)
+			if err != nil {
 				return err
 			}
 			for _, id := range tx.ChangedTaskIDs() {
@@ -68,6 +70,13 @@ func (p *project) dispatchWrite(scope receiptScope, action, task string, input a
 				}
 			}
 			if err := p.stagePreparedProposal(tx, proposal); err != nil {
+				return err
+			}
+			ev, err := newDispatchChangedEvent(p.info, action, task, h.generation, dispatch, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), p.server.now())
+			if err != nil {
+				return err
+			}
+			if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
 			return p.stageOperationReceipt(tx, scope, operation, input, dispatch)
@@ -116,7 +125,6 @@ func (p *project) dispatchWrite(scope receiptScope, action, task string, input a
 				return outcome{err: err}
 			}
 		}
-		p.changed(task, h.generation)
 		return outcome{status: http.StatusOK, body: value}
 	}, func() (outcome, bool) { return outcome{}, false })
 }

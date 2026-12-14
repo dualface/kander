@@ -2,203 +2,160 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
-// eventRetention bounds the in-memory window a cursor can resume from. An
-// older cursor reads as reset, and the client re-reads the task list.
-const eventRetention = 4096
-
-// eventLog is a bounded per-project change stream. Restart or append failure
-// changes its epoch, so an observer always refreshes after an uncertain gap.
-type eventLog struct {
+// eventHub wraps the server-level authoritative SQLite event store and fans out
+// committed events to long-polling HTTP readers and in-process subscribers.
+// Lock order: p.maintenance -> p.mu / s.mu -> s.events.mu (leaf lock).
+// eventHub never calls back into Server or project while holding mu.
+type eventHub struct {
+	store   *eventstore.Store
 	mu      sync.Mutex
-	root    string
-	rel     string
-	epoch   string
-	next    uint64
-	window  []api.Event
+	closed  bool
 	changed chan struct{}
 	subs    map[eventSink]struct{}
 }
 
-func openEventLog(root string) (*eventLog, error) {
-	if err := ensureDir(root, "control"); err != nil {
-		return nil, err
-	}
-	l := &eventLog{root: root, rel: filepath.Join("control", "events.jsonl"), changed: make(chan struct{})}
-	// Events are invalidation hints, not the board's durable source of truth.
-	// Every service restart resets cursors, including a crash after a domain
-	// commit but before its event append.
-	if err := l.rotate(); err != nil {
-		return nil, err
-	}
-	if err := fs.WriteTextAtomic(root, filepath.Join(root, l.rel), "", true); err != nil {
-		return nil, err
-	}
-
-	return l, nil
-}
-
-func (l *eventLog) push(e api.Event) {
-	l.window = append(l.window, e)
-	if len(l.window) > eventRetention {
-		l.window = append([]api.Event(nil), l.window[len(l.window)-eventRetention:]...)
+func newEventHub(store *eventstore.Store) *eventHub {
+	return &eventHub{
+		store:   store,
+		changed: make(chan struct{}),
+		subs:    map[eventSink]struct{}{},
 	}
 }
 
-// append records events durably, then wakes long-polling readers.
-func (l *eventLog) append(events ...api.Event) (err error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	defer func() {
-		if err != nil {
-			// Any observer that could have missed a committed write must re-read.
-			_ = l.rotate()
-			l.resetSubscribersLocked()
-			l.wakeLocked()
-		}
-	}()
-	file, err := fs.OpenAppendFile(l.root, filepath.Join(l.root, l.rel))
+func (h *eventHub) epoch() string {
+	return h.store.Epoch()
+}
+
+func (h *eventHub) headCursor(ctx context.Context) (string, uint64, error) {
+	return h.store.HeadCursor(ctx)
+}
+
+// appendBatch persists records via INSERT OR IGNORE and wakes waiters and
+// subscribers only for rows actually inserted.
+func (h *eventHub) appendBatch(ctx context.Context, records []eventstore.Record) ([]api.Event, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil, eventstore.ErrClosed
+	}
+	inserted, err := h.store.AppendBatch(ctx, records)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var b strings.Builder
-	for i := range events {
-		events[i].Seq = l.next
-		if events[i].At.IsZero() {
-			events[i].At = time.Now().UTC()
-		}
-		l.next++
-		line, err := json.Marshal(events[i])
-		if err != nil {
-			file.Close()
-			return err
-		}
-		b.Write(line)
-		b.WriteByte('\n')
+	if len(inserted) == 0 {
+		return nil, nil
 	}
-	if _, err := file.WriteString(b.String()); err != nil {
-		file.Close()
-		return err
+	tipCursor := inserted[len(inserted)-1].EventID
+	for sub := range h.subs {
+		sub.publish(inserted, tipCursor)
 	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	for _, e := range events {
-		l.push(e)
-	}
-	if l.next%eventRetention == 0 {
-		var compact strings.Builder
-		for _, event := range l.window {
-			data, _ := json.Marshal(event)
-			compact.Write(data)
-			compact.WriteByte('\n')
-		}
-		if err := fs.WriteTextAtomic(l.root, filepath.Join(l.root, l.rel), compact.String(), true); err != nil {
-			return err
-		}
-	}
-	for sub := range l.subs {
-		sub.publish(l, events)
-	}
-	l.wakeLocked()
-	return nil
+	h.wakeLocked()
+	return inserted, nil
 }
 
-// cursor returns the position after the last recorded event.
-func (l *eventLog) cursor() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.cursorLocked(l.next - 1)
+// recordProjectReset atomically inserts the import marker and advances the
+// project's reset watermark without rotating the global epoch. Project-scoped
+// subscribers of projectID receive Reset=true; other projects are unaffected.
+func (h *eventHub) recordProjectReset(ctx context.Context, projectID string, marker eventstore.Record) ([]api.Event, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return nil, eventstore.ErrClosed
+	}
+	inserted, err := h.store.RecordProjectReset(ctx, projectID, marker)
+	if err != nil {
+		return nil, err
+	}
+	if len(inserted) == 0 {
+		return nil, nil
+	}
+	tipCursor := inserted[len(inserted)-1].EventID
+	for sub := range h.subs {
+		if sub.matchesProject(projectID) {
+			sub.reset(tipCursor)
+		} else if sub.isServerWide() {
+			sub.publish(inserted, tipCursor)
+		}
+	}
+	h.wakeLocked()
+	return inserted, nil
 }
 
-func (l *eventLog) cursorLocked(seq uint64) string {
-	return l.epoch + ":" + strconv.FormatUint(seq, 10)
-}
-
-func (l *eventLog) wakeLocked() {
-	close(l.changed)
-	l.changed = make(chan struct{})
-}
-
-// read returns the events after cursor, waiting up to wait for at least one.
-func (l *eventLog) read(ctx context.Context, cursor string, wait time.Duration) api.EventPage {
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
+// read returns the next page after req.Cursor, long-polling up to wait when no
+// matching events are currently available and no reset is required.
+func (h *eventHub) read(ctx context.Context, req eventstore.ReadPageRequest, wait time.Duration) (api.EventPage, error) {
+	var timer *time.Timer
+	var timeout <-chan time.Time
+	if wait > 0 {
+		timer = time.NewTimer(wait)
+		defer timer.Stop()
+		timeout = timer.C
+	}
 	for {
-		l.mu.Lock()
-		page, ready := l.pageLocked(cursor)
-		changed := l.changed
-		l.mu.Unlock()
-		if ready || wait <= 0 {
-			return page
+		// Snapshot the wakeup channel before reading SQLite so any commit that
+		// lands during or after ReadPage closes changed and wakes this reader.
+		h.mu.Lock()
+		changed := h.changed
+		closed := h.closed
+		h.mu.Unlock()
+		if closed {
+			return api.EventPage{}, eventstore.ErrClosed
+		}
+		page, err := h.store.ReadPage(ctx, req)
+		if err != nil {
+			return api.EventPage{}, err
+		}
+		if page.Reset || len(page.Events) > 0 || wait <= 0 {
+			return page, nil
 		}
 		select {
 		case <-changed:
-		case <-deadline.C:
-			return page
+		case <-timeout:
+			return page, nil
 		case <-ctx.Done():
-			return page
+			return page, nil
 		}
 	}
 }
 
-func (l *eventLog) pageLocked(cursor string) (api.EventPage, bool) {
-	current := l.cursorLocked(l.next - 1)
-	epoch, raw, ok := strings.Cut(cursor, ":")
-	after, err := strconv.ParseUint(raw, 10, 64)
-	if !ok || err != nil || epoch != l.epoch || after >= l.next {
-		return api.EventPage{Cursor: current, Reset: true, Events: []api.Event{}}, true
-	}
-	if after == l.next-1 {
-		return api.EventPage{Cursor: current, Events: []api.Event{}}, false
-	}
-	if len(l.window) == 0 || l.window[0].Seq > after+1 {
-		return api.EventPage{Cursor: current, Reset: true, Events: []api.Event{}}, true
-	}
-	out := []api.Event{}
-	for _, e := range l.window {
-		if e.Seq > after {
-			out = append(out, e)
-		}
-	}
-	return api.EventPage{Cursor: current, Events: out}, true
+func (h *eventHub) wakeLocked() {
+	close(h.changed)
+	h.changed = make(chan struct{})
 }
 
-// reset starts a new epoch and wakes every long poll, which then answers
-// reset. A board import calls it after replacing the whole board.
-func (l *eventLog) reset() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	err := l.rotate()
-	l.resetSubscribersLocked()
-	l.wakeLocked()
-	return err
+func (h *eventHub) removeSubscriber(sub eventSink) {
+	h.mu.Lock()
+	if _, ok := h.subs[sub]; ok {
+		delete(h.subs, sub)
+		sub.close()
+	}
+	h.mu.Unlock()
 }
 
-// rotate runs only during startup or under mu after an append failure.
-func (l *eventLog) rotate() error {
-	var entropy [16]byte
-	if _, err := rand.Read(entropy[:]); err != nil {
-		return err
+// close idempotently detaches and closes every active subscriber channel under
+// the hub leaf lock, wakes any long pollers, and closes the underlying store.
+func (h *eventHub) close() error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
 	}
-	l.epoch = hex.EncodeToString(entropy[:])
-	l.next = 1
-	l.window = nil
-	return nil
+	h.closed = true
+	for sub := range h.subs {
+		delete(h.subs, sub)
+		sub.close()
+	}
+	h.wakeLocked()
+	h.mu.Unlock()
+	return h.store.Close()
 }

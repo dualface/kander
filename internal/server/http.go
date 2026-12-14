@@ -15,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/i18n"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
 // maxBody bounds one request body; card documents and reports stay far below.
@@ -110,7 +111,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		if err := decode(r, &req); err != nil {
 			return outcome{err: err}
 		}
-		info, created, err := s.register(req)
+		info, created, err := s.register(req, registerMeta{ctx: r.Context(), clientID: r.Header.Get(api.HeaderClientID)})
 		if err != nil {
 			return outcome{err: err}
 		}
@@ -255,7 +256,16 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		stop := context.AfterFunc(s.shutdown, cancel)
 		defer stop()
 		defer cancel()
-		page := p.events.read(ctx, r.URL.Query().Get("cursor"), wait)
+		page, err := s.events.read(ctx, eventstore.ReadPageRequest{
+			Cursor:    r.URL.Query().Get("cursor"),
+			ProjectID: p.info.ID,
+		}, wait)
+		if err != nil {
+			if errors.Is(err, eventstore.ErrClosed) {
+				return outcome{err: closingError()}
+			}
+			return outcome{err: err}
+		}
 		// Read after the events: a policy write publishes the policy before its
 		// event, so the version is never older than an event of the page.
 		policy := p.policyView()
@@ -361,7 +371,16 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 					// Keep the same scope even if the registry changes between hooks.
 					request = request.WithContext(context.WithValue(request.Context(), requestScopeKey{}, scope))
 				}
-				out = fn(request)
+				if requiresEventProvenance(request) {
+					origin, originErr := parseEventOrigin(request)
+					if originErr != nil {
+						out = outcome{err: originErr}
+					} else {
+						out = fn(withEventOrigin(request, origin))
+					}
+				} else {
+					out = fn(request)
+				}
 			}
 		}
 		status := out.status

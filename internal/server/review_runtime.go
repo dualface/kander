@@ -228,6 +228,21 @@ func (s *Server) reviewRuntimeRoutes(mux *routeTable) {
 				if err := p.validateWriter(tx, writer); err != nil {
 					return err
 				}
+				if action == "finalize" {
+					groupID := ""
+					if len(run.TaskIDs) > 0 {
+						if snap, snapErr := tx.Snapshot(run.TaskIDs[0]); snapErr == nil {
+							groupID = board.TaskGroupFrom(snap.Text)
+						}
+					}
+					ev, err := newReviewRunChangedEvent(p.info, "finalized", run.RunID, run.Role, run.BatchID, groupID, run.TaskIDs, 0, scope.origin, scope.eventActor(writer.ClientID), p.server.now())
+					if err != nil {
+						return err
+					}
+					if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+						return err
+					}
+				}
 				return p.stageOperationReceipt(tx, scope, operation, payload, tx.OperationResult())
 			}
 			switch action {

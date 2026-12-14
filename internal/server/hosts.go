@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/statemachine/hostregistry"
 )
 
@@ -49,6 +50,7 @@ type hostRegistry struct {
 type hostBook struct {
 	mu         sync.Mutex
 	hosts      map[string]hostRecord
+	online     map[string]bool
 	writeFault func() error // Injects a writeHostsLocked failure in tests.
 	// wake is closed and replaced when a start order changes, so every waiting
 	// heartbeat looks for its orders again.
@@ -81,9 +83,14 @@ func (s *Server) loadHosts() error {
 		return err
 	}
 	s.hosts.hosts = map[string]hostRecord{}
+	s.hosts.online = map[string]bool{}
+	now := s.now()
 	for _, h := range reg.Hosts {
 		if api.ValidIdentity(h.ClientID) {
 			s.hosts.hosts[h.ClientID] = h
+			if now.Sub(h.LastHeartbeat) < api.HostOnlineWindow {
+				s.hosts.online[h.ClientID] = true
+			}
 		}
 	}
 	return nil
@@ -202,10 +209,32 @@ func sortedUnique(values []string) []string {
 // replaced and that sends a heartbeat again within the online window marks the
 // conflict, because two workers of the client ID then run at once.
 func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
+	return s.recordHeartbeatContext(context.Background(), hb)
+}
+
+func (s *Server) recordHeartbeatContext(ctx context.Context, hb api.HostHeartbeat) (api.Host, error) {
+	view, transitionedOnline, at, err := s.commitHeartbeat(hb)
+	if err != nil {
+		return api.Host{}, err
+	}
+	if transitionedOnline && s.events != nil {
+		if ev, evErr := newHostOnlineEvent(hb, eventOriginOf(ctx), resolveEventActor(ctx, hb.ClientID), at); evErr != nil {
+			s.log.Error("build host online event", "client", hb.ClientID, "error", evErr)
+		} else if _, evErr := s.events.appendBatch(context.Background(), []eventstore.Record{{Event: ev}}); evErr != nil {
+			s.log.Error("append host online event", "client", hb.ClientID, "error", evErr)
+		}
+	}
+	return view, nil
+}
+
+func (s *Server) commitHeartbeat(hb api.HostHeartbeat) (api.Host, bool, time.Time, error) {
 	s.hosts.mu.Lock()
 	defer s.hosts.mu.Unlock()
 	if s.hosts.hosts == nil {
 		s.hosts.hosts = map[string]hostRecord{}
+	}
+	if s.hosts.online == nil {
+		s.hosts.online = map[string]bool{}
 	}
 	var otherClientID string
 	for _, other := range s.hosts.hosts {
@@ -223,9 +252,11 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 		sameWorker     bool
 		inPrunedRecent bool
 		prunedCount    uint64
+		wasOnline      bool
 	)
 	if !nameUsedByOther {
 		now = s.now()
+		wasOnline = found && s.hosts.online[hb.ClientID] && now.Sub(previous.LastHeartbeat) < api.HostOnlineWindow
 		recent = recentWorkers(previous, found, now)
 		_, inPrunedRecent = recent[hb.WorkerID]
 		sameWorker = found && previous.WorkerID == hb.WorkerID
@@ -243,9 +274,9 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 	}, hostRegistryParams)
 	if !ok {
 		if nameUsedByOther {
-			return api.Host{}, apiError(api.CodeHostNameConflict, "host name "+hb.Name+" is used by client "+otherClientID)
+			return api.Host{}, false, time.Time{}, apiError(api.CodeHostNameConflict, "host name "+hb.Name+" is used by client "+otherClientID)
 		}
-		return api.Host{}, apiError(api.CodeInternal, "host heartbeat transition refused")
+		return api.Host{}, false, time.Time{}, apiError(api.CodeInternal, "host heartbeat transition refused")
 	}
 	record := hostRecord{HostHeartbeat: hb, LastHeartbeat: now, ConflictAt: previous.ConflictAt}
 	if hostregistry.IsConflictTriggered(staged, hostRegistryParams) {
@@ -262,13 +293,54 @@ func (s *Server) recordHeartbeat(hb api.HostHeartbeat) (api.Host, error) {
 		} else {
 			delete(s.hosts.hosts, hb.ClientID)
 		}
-		return api.Host{}, err
+		return api.Host{}, false, time.Time{}, err
 	}
 	committed, ok := hostregistry.Step(staged, hostregistry.CommitWrite{}, hostRegistryParams)
 	if !ok || projectHostRecord(record, true) != committed {
-		return api.Host{}, apiError(api.CodeInternal, "host heartbeat commit diverged from kernel")
+		return api.Host{}, false, time.Time{}, apiError(api.CodeInternal, "host heartbeat commit diverged from kernel")
 	}
-	return hostView(record, now), nil
+	s.hosts.online[hb.ClientID] = true
+	return hostView(record, now), !wasOnline, now, nil
+}
+
+// sweepOfflineHosts detects previously online hosts that have aged past
+// api.HostOnlineWindow and emits host.offline events. Called from the existing
+// sweepStartOrders loop with zero additional goroutines.
+func (s *Server) sweepOfflineHosts() {
+	if s.events == nil || s.closing.Load() {
+		return
+	}
+	now := s.now()
+	var expired []hostRecord
+	s.hosts.mu.Lock()
+	for clientID := range s.hosts.online {
+		rec, found := s.hosts.hosts[clientID]
+		if !found || now.Sub(rec.LastHeartbeat) >= api.HostOnlineWindow {
+			delete(s.hosts.online, clientID)
+			if found {
+				expired = append(expired, rec)
+			}
+		}
+	}
+	s.hosts.mu.Unlock()
+	if len(expired) == 0 {
+		return
+	}
+	slices.SortFunc(expired, func(a, b hostRecord) int { return strings.Compare(a.ClientID, b.ClientID) })
+	records := make([]eventstore.Record, 0, len(expired))
+	for _, rec := range expired {
+		ev, err := newHostOfflineEvent(rec, "expired", now)
+		if err != nil {
+			s.log.Error("build host offline event", "client", rec.ClientID, "error", err)
+			continue
+		}
+		records = append(records, eventstore.Record{Event: ev})
+	}
+	if len(records) > 0 {
+		if _, err := s.events.appendBatch(context.Background(), records); err != nil && !s.closing.Load() {
+			s.log.Error("append host offline events", "error", err)
+		}
+	}
 }
 
 // recentWorkers returns a new map with the worker IDs of previous whose last
@@ -325,7 +397,7 @@ func (s *Server) hostRoutes(mux *routeTable) {
 		if err := validHeartbeat(&hb); err != nil {
 			return outcome{err: err}
 		}
-		host, err := s.recordHeartbeat(hb)
+		host, err := s.recordHeartbeatContext(r.Context(), hb)
 		if err != nil {
 			return outcome{err: err}
 		}

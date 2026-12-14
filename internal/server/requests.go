@@ -59,14 +59,14 @@ func (p *project) requests(id string) ([]api.CollabRequest, error) {
 
 // requestWrite shares generation validation, the request state and the exact
 // operation receipt in one redo. It never advances the card's content version.
-func (p *project) requestWrite(scope receiptScope, operation, id string, payload any, produce func(*board.Transaction) (api.CollabRequest, error), status int) outcome {
+func (p *project) requestWrite(scope receiptScope, operation, id string, payload any, produce func(*board.Transaction) (api.CollabRequest, bool, string, error), status int) outcome {
 	return p.requestWriteScoped(scope, operation, id, payload, nil, produce, status)
 }
 
 // requestWriteScoped is requestWrite for a producer that reads more of the board
 // than the request and its card. extend adds the groups and cards it needs; it
 // runs only when the operation is not a replay of a stored receipt.
-func (p *project) requestWriteScoped(scope receiptScope, operation, id string, payload any, extend func(board.LockScope) board.LockScope, produce func(*board.Transaction) (api.CollabRequest, error), status int) outcome {
+func (p *project) requestWriteScoped(scope receiptScope, operation, id string, payload any, extend func(board.LockScope) board.LockScope, produce func(*board.Transaction) (api.CollabRequest, bool, string, error), status int) outcome {
 	return p.idempotent(scope, operation, payload, func() outcome {
 		var request api.CollabRequest
 		lock := board.LockScope{Groups: []string{serviceGroup}, Tasks: []string{id}}
@@ -74,20 +74,37 @@ func (p *project) requestWriteScoped(scope receiptScope, operation, id string, p
 			lock = extend(lock)
 		}
 		err := p.boardTransaction(lock, func(tx *board.Transaction) error {
-			var err error
-			request, err = produce(tx)
+			var (
+				changed       bool
+				fallbackActor string
+				err           error
+			)
+			request, changed, fallbackActor, err = produce(tx)
 			if err != nil {
 				return err
 			}
 			if err := stageJSON(tx, requestName(id, request.ID), request); err != nil {
 				return err
 			}
+			if changed {
+				var ev api.Event
+				if status == http.StatusCreated {
+					ev, err = newRequestCreatedEvent(p.info, request, scope.origin, scope.eventActor(fallbackActor), p.server.now())
+				} else {
+					ev, err = newRequestAnsweredEvent(p.info, request, scope.origin, scope.eventActor(fallbackActor), p.server.now())
+				}
+				if err != nil {
+					return err
+				}
+				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+					return err
+				}
+			}
 			return p.stageOperationReceiptStatus(tx, scope, operation, payload, status, request)
 		})
 		if err != nil {
 			return outcome{err: err}
 		}
-		_ = p.events.append(api.Event{Kind: api.EventRequest, TaskID: id, RequestID: request.ID, Generation: request.TargetGeneration})
 		return outcome{status: status, body: request}
 	}, func() (outcome, bool) { return outcome{}, false })
 }
@@ -128,41 +145,41 @@ func (p *project) createRequest(scope receiptScope, id string, input api.NewColl
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	return p.requestWriteScoped(scope, "request:"+normalized, normalized, input, p.proposalScope(input), func(tx *board.Transaction) (api.CollabRequest, error) {
+	return p.requestWriteScoped(scope, "request:"+normalized, normalized, input, p.proposalScope(input), func(tx *board.Transaction) (api.CollabRequest, bool, string, error) {
 		var request api.CollabRequest
 		task, err := tx.Snapshot(normalized)
 		if err != nil {
-			return request, err
+			return request, false, "", err
 		}
 		frame := newRequestFrame(0, task.Revision, nil)
 		if input.Dispatch != nil {
 			if input.Dispatch.Message != input.Message {
-				return request, apiError(api.CodeInvalidRequest, "dispatch proposal message differs from its visible request")
+				return request, false, "", apiError(api.CodeInvalidRequest, "dispatch proposal message differs from its visible request")
 			}
 			if !newRequestKernel(frame, nil).accepts(frame.bindEvent(input.Dispatch.TaskID == normalized, input.CardRevision)) {
-				return request, apiError(api.CodeRevisionConflict, bindRefusal(input.Dispatch.TaskID, normalized, input.CardRevision, task.Revision))
+				return request, false, "", apiError(api.CodeRevisionConflict, bindRefusal(input.Dispatch.TaskID, normalized, input.CardRevision, task.Revision))
 			}
 			raw, err := json.Marshal(input.Dispatch)
 			if err != nil || len(raw) > 512<<10 {
-				return request, apiError(api.CodeInvalidRequest, "dispatch request exceeds its evidence bound")
+				return request, false, "", apiError(api.CodeInvalidRequest, "dispatch request exceeds its evidence bound")
 			}
 		}
 		claim, found, err := p.readClaim(normalized)
 		if err != nil {
-			return request, err
+			return request, false, "", err
 		}
 		standing, err := p.standing(claim, found, input.TargetGeneration)
 		if err != nil {
-			return request, err
+			return request, false, "", err
 		}
 		facts := claimFacts{held: claimedState(task.Entry.State), active: found && claim.Status == api.ClaimActive, standing: standing}
 		frame = newRequestFrame(claim.Generation, task.Revision, nil)
 		create := frame.createEvent(facts, input.TargetGeneration, input.Dispatch != nil, input.CardRevision)
 		if !newRequestKernel(frame, nil).step(create) {
 			if !facts.held || !facts.active {
-				return request, apiError(api.CodeClaimRequired, "task has no holder to answer a request")
+				return request, false, "", apiError(api.CodeClaimRequired, "task has no holder to answer a request")
 			}
-			return request, apiError(api.CodeLeaseInvalid, "request target generation is not the claim's")
+			return request, false, "", apiError(api.CodeLeaseInvalid, "request target generation is not the claim's")
 		}
 		// The request ID derives from the key alone. A creation in another
 		// receipt scope with the same key reaches this point without a receipt
@@ -173,33 +190,33 @@ func (p *project) createRequest(scope receiptScope, id string, input api.NewColl
 			if err == nil {
 				err = apiError(api.CodeIdempotencyMismatch, "idempotency key already created another request")
 			}
-			return request, err
+			return request, false, "", err
 		}
 		if input.Dispatch != nil {
 			previous, err := p.readRequests(normalized)
 			if err != nil {
-				return request, err
+				return request, false, "", err
 			}
 			// The slot of the dispatch ID decides whether this creation takes it
 			// or finds the first proposal that already has the ID.
 			found := proposalsOf(previous, input.Dispatch.ID)
 			if slot := newProposalSlot(len(found)); !slot.step(serverproposal.Admit{}) {
 				if !slot.accepts(serverproposal.Repeat{}) {
-					return request, apiError(api.CodeInternal, "dispatch proposal slot refused a creation")
+					return request, false, "", apiError(api.CodeInternal, "dispatch proposal slot refused a creation")
 				}
 				old := found[0]
 				same := old.FromClient == input.FromClient && old.AcceptWithin == input.AcceptWithin && sameRequestedDispatch(old, input)
 				oldFrame := newRequestFrame(claim.Generation, task.Revision, &old)
 				if !newRequestKernel(oldFrame, &old).accepts(oldFrame.recreateEvent(facts, input.TargetGeneration, same)) {
-					return request, apiError(api.CodeIdempotencyMismatch, "dispatch ID already identifies another immutable proposal")
+					return request, false, "", apiError(api.CodeIdempotencyMismatch, "dispatch ID already identifies another immutable proposal")
 				}
-				return old, nil
+				return old, false, "", nil
 			}
 			// The shell checks the evidence of a new fix proposal once the kernel
 			// accepted the creation and the slot; a refusal writes nothing.
 			if input.Dispatch.Kind == "fix" {
 				if err := checkFixProposal(tx, *input.Dispatch); err != nil {
-					return request, err
+					return request, false, "", err
 				}
 			}
 		}
@@ -210,7 +227,7 @@ func (p *project) createRequest(scope receiptScope, id string, input api.NewColl
 			copy.CreatedAt, copy.ConfirmBy = now, now.Add(input.AcceptWithin.Std())
 			dispatch = &copy
 		}
-		return api.CollabRequest{AcceptWithin: input.AcceptWithin, Dispatch: dispatch, CardRevision: input.CardRevision, Revision: 1, ID: newID, TaskID: normalized, Kind: input.Kind, Message: input.Message, FromClient: input.FromClient, TargetGeneration: input.TargetGeneration, Status: api.RequestOpen, CreatedAt: now, UpdatedAt: now}, nil
+		return api.CollabRequest{AcceptWithin: input.AcceptWithin, Dispatch: dispatch, CardRevision: input.CardRevision, Revision: 1, ID: newID, TaskID: normalized, Kind: input.Kind, Message: input.Message, FromClient: input.FromClient, TargetGeneration: input.TargetGeneration, Status: api.RequestOpen, CreatedAt: now, UpdatedAt: now}, true, input.FromClient, nil
 	}, http.StatusCreated)
 }
 
@@ -264,21 +281,21 @@ func (p *project) answerRequest(scope receiptScope, id, requestID string, answer
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	return p.requestWrite(scope, "answer:"+normalized+":"+requestID, normalized, answer, func(tx *board.Transaction) (api.CollabRequest, error) {
+	return p.requestWrite(scope, "answer:"+normalized+":"+requestID, normalized, answer, func(tx *board.Transaction) (api.CollabRequest, bool, string, error) {
 		var request api.CollabRequest
 		claim, err := p.requireHolder(normalized, h)
 		if err != nil {
-			return request, err
+			return request, false, "", err
 		}
 		data, found, err := tx.ReadGroup(serviceGroup, filepath.ToSlash(requestName(normalized, requestID)))
 		if err != nil {
-			return request, err
+			return request, false, "", err
 		}
 		if !found {
-			return request, apiError(api.CodeNotFound, "request does not exist")
+			return request, false, "", apiError(api.CodeNotFound, "request does not exist")
 		}
 		if err := json.Unmarshal(data, &request); err != nil {
-			return request, err
+			return request, false, "", err
 		}
 		// The first acceptance of an open proposal also needs its acceptance
 		// window and the card at the version it binds; the card is read only
@@ -292,7 +309,7 @@ func (p *project) answerRequest(scope receiptScope, id, requestID string, answer
 		if firstAcceptance && !leaseBad && !expectedBad && window {
 			snapshot, err := tx.Snapshot(normalized)
 			if err != nil {
-				return request, err
+				return request, false, "", err
 			}
 			card = snapshot.Revision
 		}
@@ -301,33 +318,34 @@ func (p *project) answerRequest(scope receiptScope, id, requestID string, answer
 		k := newRequestKernel(frame, &request)
 		switch {
 		case k.step(same):
-			return request, nil
+			return request, false, "", nil
 		case k.step(change):
 			request.Status, request.Note, request.UpdatedAt = answer.Status, answer.Note, now
 			request.Revision++
-			return request, nil
+			return request, true, claim.Owner, nil
 		case leaseBad:
-			return request, apiError(api.CodeLeaseInvalid, "request targets another generation")
+			return request, false, "", apiError(api.CodeLeaseInvalid, "request targets another generation")
 		case expectedBad:
-			return request, apiError(api.CodeRevisionConflict, fmt.Sprintf("request revision changed: the answer has expected_revision %d, the request is at revision %d. Next step: read the request with kander request show %s %s --json, confirm that the answer still holds, and answer again", answer.ExpectedRevision, request.Revision, normalized, request.ID))
+			return request, false, "", apiError(api.CodeRevisionConflict, fmt.Sprintf("request revision changed: the answer has expected_revision %d, the request is at revision %d. Next step: read the request with kander request show %s %s --json, confirm that the answer still holds, and answer again", answer.ExpectedRevision, request.Revision, normalized, request.ID))
 		case firstAcceptance && !window:
-			return request, apiError(api.CodeEvidenceIncomplete, "dispatch proposal acceptance window has elapsed")
+			return request, false, "", apiError(api.CodeEvidenceIncomplete, "dispatch proposal acceptance window has elapsed")
 		case firstAcceptance && card != request.CardRevision:
 			if _, err := tx.Expect(normalized, "", request.CardRevision); err != nil {
-				return request, err
+				return request, false, "", err
 			}
 		}
-		return request, apiError(api.CodeRevisionConflict, "a settled request cannot change its answer")
+		return request, false, "", apiError(api.CodeRevisionConflict, "a settled request cannot change its answer")
 	}, http.StatusOK)
 }
 
 // stageSupersedeRequests runs inside the execution handoff transaction, so no
 // old request remains actionable after the successor claim becomes visible.
-func (p *project) stageSupersedeRequests(tx *board.Transaction, task string, generation uint64) error {
+func (p *project) stageSupersedeRequests(tx *board.Transaction, task string, generation uint64) ([]api.CollabRequest, error) {
 	requests, err := p.readRequests(task)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var superseded []api.CollabRequest
 	for _, request := range requests {
 		frame := newRequestFrame(generation, 0, &request)
 		if !newRequestKernel(frame, &request).step(frame.supersedeEvent()) {
@@ -336,10 +354,31 @@ func (p *project) stageSupersedeRequests(tx *board.Transaction, task string, gen
 		request.Status, request.UpdatedAt = api.RequestSuperseded, p.server.now()
 		request.Revision++
 		if err := stageJSON(tx, requestName(task, request.ID), request); err != nil {
+			return nil, err
+		}
+		superseded = append(superseded, request)
+	}
+	return superseded, nil
+}
+
+func (p *project) recordSupersededRequests(generation uint64, origin eventOrigin, actor string, outbox *outboxCollector) func([]api.CollabRequest, error) error {
+	return func(superseded []api.CollabRequest, err error) error {
+		if err != nil {
 			return err
 		}
+		for _, req := range superseded {
+			ev, err := newRequestSupersededEvent(p.info, req, generation, origin, actor, req.UpdatedAt)
+			if err != nil {
+				return err
+			}
+			outbox.add(ev)
+		}
+		return nil
 	}
-	return nil
+}
+
+func (p *project) stageSupersedeRequestsWithOutbox(tx *board.Transaction, task string, generation uint64, origin eventOrigin, actor string, outbox *outboxCollector) error {
+	return p.recordSupersededRequests(generation, origin, actor, outbox)(p.stageSupersedeRequests(tx, task, generation))
 }
 
 func sameRequestedDispatch(old api.CollabRequest, input api.NewCollabRequest) bool {

@@ -25,18 +25,22 @@ func (p *project) assign(scope receiptScope, id string, req api.Assign) outcome 
 	operation := "assign:" + id
 	run := func() outcome {
 		var updated api.Task
-		extension := p.taskTransaction(scope, operation, req, id, nil, nil, false, func(_ *board.Transaction, task *api.Task) error {
+		extension := p.taskTransaction(scope, operation, req, id, nil, nil, false, func(tx *board.Transaction, task *api.Task) error {
 			updated = *task
-			return nil
+			prevAssignee := ""
+			if prevSnap, snapErr := tx.Snapshot(id); snapErr == nil {
+				prevAssignee = board.MetadataFrom(prevSnap.Text, board.FieldAssignee)
+			}
+			nextAssignee := board.MetadataFrom(task.Text, board.FieldAssignee)
+			ev, err := newTaskAssignedEvent(p.info, *task, prevAssignee, nextAssignee, scope.origin, scope.eventActor(""), p.server.now())
+			if err != nil {
+				return err
+			}
+			return stageOutboxBatch(tx, []api.Event{ev})
 		})
 		if err := board.Assign(p.board, id, req.Assignee, req.ExpectedRevision, extension); err != nil {
 			return outcome{err: err}
 		}
-		var generation uint64
-		if updated.Claim != nil {
-			generation = updated.Claim.Generation
-		}
-		p.changed(id, generation)
 		return outcome{status: http.StatusOK, body: updated}
 	}
 	// The receipt is staged with the card, so a pending intent has no write

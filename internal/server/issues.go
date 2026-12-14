@@ -58,21 +58,36 @@ func (s *Server) issueRoutes(mux *routeTable) {
 		} else if request.Difficulty != "" || request.Risk != "" || request.Scale != "" {
 			return outcome{err: apiError(api.CodeProtocolIncompatible, "assessment fields require protocol "+strconv.Itoa(api.AssessmentProtocolVersion))}
 		}
+		scope := scopeOf(r)
 		run := func() outcome {
 			imported, err := issue.PublishImport(p.board, record, issue.ImportOptions{
 				Type: request.Type, Language: request.Language, Large: request.Large, Submitter: submitter, Assessment: assessment,
 			}, board.TransactionExtension{
 				Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault,
+				After: func(tx *board.Transaction) error {
+					changed := tx.ChangedTaskIDs()
+					if len(changed) == 0 {
+						return nil
+					}
+					snap, err := tx.StagedSnapshot(changed[0])
+					if err != nil {
+						return err
+					}
+					ev, err := newTaskCreatedEvent(p.info, snap, record.SourceKey, scope.origin, scope.eventActor(submitter), p.server.now())
+					if err != nil {
+						return err
+					}
+					return stageOutboxBatch(tx, []api.Event{ev})
+				},
 			})
 			if err != nil {
 				return outcome{err: err}
 			}
 			imported.Path = "kander-server:" + p.info.Name + "/" + imported.TaskID
-			p.changed(imported.TaskID, 0)
 			return outcome{status: http.StatusOK, body: imported}
 		}
 		// The importer rechecks source-key uniqueness inside its exclusive board
 		// transaction, including after a crash before the HTTP receipt was saved.
-		return p.idempotent(scopeOf(r), "issue-import", request, run, func() (outcome, bool) { return outcome{}, false })
+		return p.idempotent(scope, "issue-import", request, run, func() (outcome, bool) { return outcome{}, false })
 	})
 }

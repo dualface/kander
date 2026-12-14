@@ -38,8 +38,13 @@ func (p *project) indexPublication(changes board.TransactionChanges, err error) 
 	// Claim records are producer-owned control files inside the board journal.
 	claims := filepath.ToSlash(filepath.Dir(claimPath("task"))) + "/"
 	claims = strings.TrimPrefix(claims, "board/")
+	outbox := outboxBoardPrefix()
 	for _, name := range changes.Files {
-		relative, ok := strings.CutPrefix(filepath.ToSlash(name), claims)
+		slashed := filepath.ToSlash(name)
+		if strings.HasPrefix(slashed, outbox) {
+			p.outboxPending = true
+		}
+		relative, ok := strings.CutPrefix(slashed, claims)
 		if ok {
 			id, ok := strings.CutSuffix(relative, ".json")
 			if ok && !strings.Contains(id, "/") {
@@ -94,7 +99,7 @@ func (p *project) lockBoardOnWait(onWait func()) error {
 func (p *project) unlockBoard() {
 	defer p.mu.Unlock()
 	importLockedAt := p.takeImportPause()
-	if importLockedAt.IsZero() && len(p.indexDirty) == 0 && !p.indexFull && !p.indexRebuilding.Load() {
+	if importLockedAt.IsZero() && len(p.indexDirty) == 0 && !p.indexFull && !p.indexRebuilding.Load() && !p.outboxPending {
 		return
 	}
 	// A closure, because the lease pause below can create the map.
@@ -145,6 +150,9 @@ func (p *project) unlockBoard() {
 		if err := p.refreshIndex(); err != nil {
 			p.invalidateIndex(err)
 		}
+	}
+	if p.outboxPending {
+		p.drainOutbox()
 	}
 	if p.indexRebuilding.Load() {
 		p.startIndexRebuild()

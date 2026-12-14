@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"net/http"
 	"strings"
 
@@ -10,7 +11,7 @@ import (
 
 // updateGroupLease applies one holder write to a group lease. Its receipt is
 // kept at at.
-func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, operation string, input any, h holder, event groupEvent, update func(*claimRecord) error) outcome {
+func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, operation string, input any, h holder, event groupEvent, update func(*claimRecord) (api.Event, bool, error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
@@ -26,18 +27,21 @@ func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, oper
 				return c.holderError()
 			}
 			claim := c.record
-			if err := update(&claim); err != nil {
+			ev, emit, err := update(&claim)
+			if err != nil {
 				return err
 			}
 			if err := stageJSON(tx, groupClaimName(group), claim); err != nil {
 				return err
 			}
+			if emit {
+				if err := stageOutboxBatch(tx, []api.Event{ev}); err != nil {
+					return err
+				}
+			}
 			view = *p.groupClaimView(claim)
 			return p.stageReceiptAt(tx, at, scope, operation, input, http.StatusOK, api.Renewal{Claim: view})
 		})
-		if err == nil {
-			_ = p.events.append(api.Event{Kind: api.EventGroupChanged, GroupID: group, Generation: view.Generation})
-		}
 		return result(http.StatusOK, api.Renewal{Claim: view}, err)
 	}, func() (outcome, bool) { return outcome{}, false })
 }
@@ -51,15 +55,17 @@ func (p *project) observeGroup(r *http.Request) outcome {
 	}
 	group, h := r.PathValue("group"), holderOf(r)
 	// Like a task observation, one receipt slot per coordinator execution.
-	operation := "group-observation:" + group
-	return p.updateGroupLease(liveReceipt(operation, h.token), scopeOf(r), group, operation, observation, h, observeGroupEvent(observation.Status == "stopped"), func(claim *claimRecord) error {
-		observation.ObservedAt = p.server.now()
+	scope, operation := scopeOf(r), "group-observation:"+group
+	return p.updateGroupLease(liveReceipt(operation, h.token), scope, group, operation, observation, h, observeGroupEvent(observation.Status == "stopped"), func(claim *claimRecord) (api.Event, bool, error) {
+		prev := claim.Observation
+		now := p.server.now()
+		observation.ObservedAt = now
 		claim.Observation = &observation
 		if observation.Status == "stopped" {
 			claim.Status = api.ClaimLost
-			claim.ExpiresAt = p.server.now()
+			claim.ExpiresAt = now
 		}
-		return nil
+		return newGroupObservationChangedEvent(p.info, group, claim.Generation, prev, observation, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), now)
 	})
 }
 func (p *project) releaseGroup(r *http.Request) outcome {
@@ -71,6 +77,11 @@ func (p *project) releaseGroup(r *http.Request) outcome {
 	if input.GroupID != group || strings.TrimSpace(input.Decision) == "" || strings.TrimSpace(input.Reason) == "" {
 		return outcome{err: apiError(api.CodeInvalidRequest, "group release needs its identity, reason and decision")}
 	}
+	h := holderOf(r)
 	scope, operation := scopeOf(r), "group-release:"+group
-	return p.updateGroupLease(scope.receipt(operation), scope, group, operation, input, holderOf(r), releaseGroupEvent, func(claim *claimRecord) error { claim.Status = api.ClaimReleased; return nil })
+	return p.updateGroupLease(scope.receipt(operation), scope, group, operation, input, h, releaseGroupEvent, func(claim *claimRecord) (api.Event, bool, error) {
+		claim.Status = api.ClaimReleased
+		ev, err := newGroupReleasedEvent(p.info, group, *claim, scope.origin, scope.eventActor(cmp.Or(claim.Owner, h.clientID)), p.server.now())
+		return ev, err == nil, err
+	})
 }

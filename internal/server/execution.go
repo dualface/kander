@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"net/http"
@@ -201,7 +202,16 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 		if err != nil {
 			return outcome{err: err}
 		}
-		extension := p.taskTransaction(scope, "execution:"+id, u, id, validate, &nextClaim, false, orderDecorator(orders))
+		execActor := scope.eventActor(cmp.Or(claim.Owner, h.clientID))
+		var outbox outboxCollector
+		extension := p.taskTransaction(scope, "execution:"+id, u, id, validate, &nextClaim, false, p.orderDecorator(orders, &outbox, scope.origin, execActor), func(tx *board.Transaction, task *api.Task) error {
+			ev, err := p.buildExecutionEvent(*task, current.Entry.State, u, claim, scope.origin, execActor)
+			if err != nil {
+				return err
+			}
+			outbox.add(ev)
+			return outbox.stage(tx)
+		})
 		switch u.Action {
 		case api.ExecutionRelease:
 			if u.ExpectedRevision == 0 || strings.TrimSpace(u.Decision) == "" || u.Presence == nil || u.Presence.Status != "stopped" {
@@ -260,7 +270,6 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 			}
 			if err = board.RollbackDocumentWithReason(p.board, entry, claim.OriginalText, "todo", issue.SanitizeWithin(issue.RedactText(u.Reason), 300), extension); err == nil {
 				delete(p.starts, id)
-				_ = p.events.append(api.Event{Kind: api.EventClaimChanged, TaskID: id, Generation: claim.Generation})
 			}
 		default:
 			return outcome{err: apiError(api.CodeInvalidRequest, "unknown execution action")}
@@ -269,7 +278,6 @@ func (p *project) execution(scope receiptScope, id string, u api.ExecutionUpdate
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		p.changed(id, claim.Generation)
 		t, err := p.show(id)
 		if err != nil {
 			return outcome{err: err}
