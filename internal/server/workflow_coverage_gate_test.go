@@ -551,6 +551,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			{"../internal/server/gc.go", "gc.go", "OfflineGC.Run"},
 			{"../internal/server/gc.go", "gc.go", "Server.gcRoute"},
 			{"../internal/servicectl/logcap.go", filepath.Join("..", "servicectl", "logcap.go"), "LogCapper.Run"},
+			{"../internal/server/events.go", "events.go", "Server.runEventRetention"},
 			{"../internal/server/task_index.go", "task_index.go", "tryIndexRebuild"},
 			{"../internal/server/project_reopen.go", "project_reopen.go", "reopenProject"},
 		}
@@ -632,6 +633,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 		//    long-lived server background loop to `## Execution outside HTTP`.
 		expectedLaunches := map[string]launchSpec{
 			"server.go:Open:go:s.runStartOrderSweeps":                                                         {count: 1, docLink: "../internal/server/start_orders.go"},
+			"server.go:Open:wg.Go:s.eventWorkers.Go(s.runEventRetention)":                                     {count: 1, docLink: "../internal/server/events.go#Server.runEventRetention"},
 			"server.go:Open:wg.Go:s.openWorkers.Go(s.reopenProject)":                                          {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"startup_leases.go:enforceStartupLeasePublicationBarrier:wg.Go:s.openWorkers.Go(s.reopenProject)": {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"task_index.go:startIndexRebuild:wg.Go:p.server.indexWorkers.Go(p.rebuildIndex)":                  {count: 1, docLink: "../internal/server/task_index.go"},

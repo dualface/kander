@@ -28,6 +28,7 @@ kander server restart
 kander server status
 kander server import [--data DIR] --project NAME [--git-remote GIT-URL] [--from V1-BOARD-DIR] [--skip-conflicts]
 kander server maintain [--data DIR] --project NAME [--maintenance]
+kander server maintain [--data DIR] --reset-events --maintenance
 kander server projects [--data DIR]
 kander server gc [--data DIR] [--project NAME] [--dry-run] [--yes] [--older-than D] [--log-keep SIZE]
 kander service install server [--listen ADDR] [--data DIR] [--ttl D] [--renew D]

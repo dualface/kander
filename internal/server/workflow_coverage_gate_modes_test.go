@@ -815,6 +815,7 @@ var workflowSites = []workflowSite{
 			`call g.compact`,
 			`call g.expireReceipts`,
 			`call g.expireRosters`,
+			`call g.pruneEvents`,
 			`call servicectl.TrimLog`,
 		},
 	}},

@@ -253,9 +253,9 @@ def renderResidualItem (ledger : ResidualLedgerModel.ProjectLedger)
   pure ⟨item, card.triage.filter (·.itemID == id), ResidualLedgerModel.pendingProposalRec card id,
     ResidualLedgerModel.itemEffectiveState card id⟩
 
-/-- Full production read-view bundle covering all 36 state-sensitive GET
-routes, 5 read-only POST queries, and embedded `server.TaskAccess` &
-`server.Subscribe`. -/
+/-- Full production read-view bundle covering all 39 state-sensitive GET
+routes, 5 read-only POST queries, and embedded `server.TaskAccess`,
+`server.Subscribe`, and `server.SubscribeAll`. -/
 structure ReadViews where
   metadata : ReadMetadata
   tasks : TaskReads
@@ -553,8 +553,8 @@ def ReadViews.document (rv : ReadViews) (req : ReadSelection) : TaskResponse Doc
       | none => .notFound
       | some text => found (.text text)
 
-/-- Typed output returned by executing any of the 43 read-only entries
-(`36 GET + 5 read-only POST + 2 embedded Go APIs`). -/
+/-- Typed output returned by executing any of the 47 read-only entries
+(`39 GET + 5 read-only POST + 3 embedded Go APIs`). -/
 inductive ProdReadOutput where
   | getProjects (value : ProjectResponse)
   | getProject (value : State × State)
@@ -593,6 +593,9 @@ inductive ProdReadOutput where
   | getPublication (value : ReviewPublicationProgress.MultiPubState)
   | getIssuesIndex (value : State × List IssueProviderJoint.MemberEvidence)
   | getEvents (value : EventPage)
+  | getAllEvents (value : EventPage)
+  | getProjectEventsHistory (value : EventPage)
+  | getAllEventsHistory (value : EventPage)
   | getHosts (value : HostRegistry.HostTable)
   | getStartOrder (value : TaskResponse StoredOrder)
   | queryReviewsMembers (value : List Nat × (Nat → ReviewPublicationProgress.CardState))
@@ -603,6 +606,7 @@ inductive ProdReadOutput where
       Option (List WorkflowProgress.Goal) × Option IssueProviderModel.Sys × List IssueProviderJoint.MemberEvidence)
   | embeddedTaskAccess (value : Option (List (Nat × Nat × Nat × Nat)))
   | embeddedSubscribe (value : List Notification)
+  | embeddedSubscribeAll (value : List Notification)
 
 def ReadViews.projectByName (rv : ReadViews) (name : String) : ProjectResponse :=
   if name != rv.metadata.name || lookup "registered" rv.bindingState != some (boolV true) then
@@ -626,7 +630,7 @@ def executionStatus (x : ExecutionRecord) : StartOrderWorkerProgress.ExecRecordS
   | some (.scalar (.enum 2)) => .confirmed
   | _ => .ended
 
-/-- Pure read-only dispatch across all 43 endpoints. -/
+/-- Pure read-only dispatch across all 47 endpoints. -/
 def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdReadOutput
   | .getProjects => .getProjects (rv.projectByName req.name)
   | .getProject => .getProject (rv.bindingState, rv.policyState)
@@ -675,6 +679,9 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
   | .getPublication => .getPublication rv.publication
   | .getIssuesIndex => .getIssuesIndex (rv.issueImport, rv.documents.filter (·.boundToIssue))
   | .getEvents => .getEvents (rv.events.page req.cursor)
+  | .getAllEvents => .getAllEvents (rv.events.page req.cursor)
+  | .getProjectEventsHistory => .getProjectEventsHistory (rv.events.page req.cursor)
+  | .getAllEventsHistory => .getAllEventsHistory (rv.events.page req.cursor)
   | .getHosts => .getHosts rv.hosts
   | .getStartOrder => .getStartOrder (match rv.metadata.orderDirectory.find? (·.orderID == req.orderID) with
       | some row => .found row
@@ -687,11 +694,12 @@ def selectRead (rv : ReadViews) (req : ReadSelection) : ProdReadEntry → ProdRe
     .queryIssuesResultsView (rv.outcomes, rv.issueSys, rv.documents)
   | .embeddedTaskAccess => .embeddedTaskAccess (rv.taskList.map (fun _ => rv.tasks.access))
   | .embeddedSubscribe => .embeddedSubscribe (rv.events.page req.cursor).subscribe
+  | .embeddedSubscribeAll => .embeddedSubscribeAll (rv.events.page req.cursor).subscribe
 
 def execRead (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection := {}) : ProdReadOutput :=
   selectRead (readView p) req entry
 
-/-- Read-only execution step for all 43 read entries: strictly returns `(p, out)`
+/-- Read-only execution step for all 47 read entries: strictly returns `(p, out)`
 with ZERO mutation to any storage surface. -/
 def readOnlyQuery (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection := {}) : ProdState × ProdReadOutput :=
   (p, execRead entry p req)

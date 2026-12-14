@@ -157,6 +157,9 @@ def outputRoute : ProdReadOutput → ProdReadEntry
   | .getPublication _ => .getPublication
   | .getIssuesIndex _ => .getIssuesIndex
   | .getEvents _ => .getEvents
+  | .getAllEvents _ => .getAllEvents
+  | .getProjectEventsHistory _ => .getProjectEventsHistory
+  | .getAllEventsHistory _ => .getAllEventsHistory
   | .getHosts _ => .getHosts
   | .getStartOrder _ => .getStartOrder
   | .queryReviewsMembers _ => .queryReviewsMembers
@@ -166,6 +169,7 @@ def outputRoute : ProdReadOutput → ProdReadEntry
   | .queryIssuesResultsView _ => .queryIssuesResultsView
   | .embeddedTaskAccess _ => .embeddedTaskAccess
   | .embeddedSubscribe _ => .embeddedSubscribe
+  | .embeddedSubscribeAll _ => .embeddedSubscribeAll
 
 theorem execRead_route (entry : ProdReadEntry) (p : ProdState) (req : ReadSelection) :
     outputRoute (execRead entry p req) = entry := by

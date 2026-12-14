@@ -2,8 +2,8 @@ import KanderFormal.Proofs.UnifiedWorkflowRouteActions
 
 /-! Concrete production-state refinement model (`ProdState`, `project`,
 `ProdWriteEntry` for the 58 mutating non-GET HTTP routes + 13 background loops =
-71 mutating entries, `ProdReadEntry` for the 36 state-sensitive GET routes +
-5 read-only POST queries + 2 embedded Go APIs = 43 read entries, fine-grained
+71 mutating entries, `ProdReadEntry` for the 39 state-sensitive GET routes +
+5 read-only POST queries + 3 embedded Go APIs = 47 read entries, fine-grained
 `entryAllows` constraining `ProdStep.execUnified`, independent concrete
 `readView` without calling `project`, persisted lease `claimExpiresAt` driven
 by clock ticks without rewriting `taskIndex`, and operational `evalProdWrite`
@@ -69,10 +69,10 @@ theorem prodWriteEntry_count : ProdWriteEntry.all.length = 71 := by decide
 theorem prodWriteEntry_complete (e : ProdWriteEntry) : e ∈ ProdWriteEntry.all := by
   cases e <;> decide
 
-/-! ## Exhaustive enumeration of 36 state-sensitive GET + 5 read-only POST + 2 embedded APIs (43 total) -/
+/-! ## Exhaustive enumeration of 39 state-sensitive GET + 5 read-only POST + 3 embedded APIs (47 total) -/
 
 inductive ProdReadEntry where
-  -- 36 state-sensitive GET routes (excluding 3 probes + GET /api/v1/server)
+  -- 39 state-sensitive GET routes (excluding 3 probes + GET /api/v1/server)
   | getProjects | getProject | getProjectPolicy | getTasks
   | getTask | getTaskDocument | getTaskDecisions | getTaskExecutionRecord
   | getTaskExecution | getTaskRequests | getTaskDelivery | getTaskDispatch
@@ -81,11 +81,12 @@ inductive ProdReadEntry where
   | getIntegrationObservation | getResiduals | getResidualItem | getReviewPlan
   | getReviewBatch | getReviewBatchView | getReviewRun | getReviewEvidence
   | getReviewEvidenceIncremental | getReviewEvidenceStatus | getReviewProgress | getPublication
-  | getIssuesIndex | getEvents | getHosts | getStartOrder
+  | getIssuesIndex | getEvents | getAllEvents | getProjectEventsHistory
+  | getAllEventsHistory | getHosts | getStartOrder
   -- 5 read-only POST queries (NEVER in ProdWriteEntry!)
   | queryReviewsMembers | queryCheck | querySnapshot | queryGroupFacts | queryIssuesResultsView
-  -- 2 embedded Go APIs
-  | embeddedTaskAccess | embeddedSubscribe
+  -- 3 embedded Go APIs
+  | embeddedTaskAccess | embeddedSubscribe | embeddedSubscribeAll
   deriving DecidableEq, Repr
 
 def ProdReadEntry.all : List ProdReadEntry :=
@@ -97,11 +98,12 @@ def ProdReadEntry.all : List ProdReadEntry :=
     .getIntegrationObservation, .getResiduals, .getResidualItem, .getReviewPlan,
     .getReviewBatch, .getReviewBatchView, .getReviewRun, .getReviewEvidence,
     .getReviewEvidenceIncremental, .getReviewEvidenceStatus, .getReviewProgress,
-    .getPublication, .getIssuesIndex, .getEvents, .getHosts, .getStartOrder,
+    .getPublication, .getIssuesIndex, .getEvents, .getAllEvents,
+    .getProjectEventsHistory, .getAllEventsHistory, .getHosts, .getStartOrder,
     .queryReviewsMembers, .queryCheck, .querySnapshot, .queryGroupFacts,
-    .queryIssuesResultsView, .embeddedTaskAccess, .embeddedSubscribe ]
+    .queryIssuesResultsView, .embeddedTaskAccess, .embeddedSubscribe, .embeddedSubscribeAll ]
 
-theorem prodReadEntry_count : ProdReadEntry.all.length = 43 := by decide
+theorem prodReadEntry_count : ProdReadEntry.all.length = 47 := by decide
 
 theorem prodReadEntry_complete (e : ProdReadEntry) : e ∈ ProdReadEntry.all := by
   cases e <;> decide

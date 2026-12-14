@@ -352,6 +352,9 @@ var productionEntries = map[string]string{
 	"GET /api/v1/projects/{project}/publications/{publication}":                         "ProdReadEntry.getPublication",
 	"GET /api/v1/projects/{project}/issues/index":                                       "ProdReadEntry.getIssuesIndex",
 	"GET /api/v1/projects/{project}/events":                                             "ProdReadEntry.getEvents",
+	"GET /api/v1/events":                                                                "ProdReadEntry.getAllEvents",
+	"GET /api/v1/projects/{project}/events/history":                                     "ProdReadEntry.getProjectEventsHistory",
+	"GET /api/v1/events/history":                                                        "ProdReadEntry.getAllEventsHistory",
 	"GET /api/v1/hosts":                                                                 "ProdReadEntry.getHosts",
 	"GET /api/v1/projects/{project}/start-orders/{order}":                               "ProdReadEntry.getStartOrder",
 }
@@ -431,6 +434,7 @@ func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
 		"[start-order sweeper]": "StartOrderSweeper", "[Worker host agent]": "WorkerHostAgent",
 		"[Issue result submission, launch, and decision]": "IssueResultClient",
 		"[OfflineGC.Run]": "OfflineGC", "[Server.gcRoute]": "", "[servicectl.LogCapper.Run]": "",
+		"[Server.runEventRetention]": "",
 		"[offline command]": "OfflineImport", "[The rebuild worker]": "RebuildWorkerRecovery", "[project.open]": "StartupOpenReopen",
 	}
 	for line := range strings.SplitSeq(table, "\n") {
@@ -463,9 +467,11 @@ func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
 	}
 	_, line, _ := strings.Cut(string(doc), "Embedded Go read APIs in ")
 	line, _, _ = strings.Cut(line, "\n")
-	for _, name := range []string{"TaskAccess", "Subscribe"} {
+	for _, name := range []string{"TaskAccess", "Subscribe", "SubscribeAll"} {
 		_, part, _ := strings.Cut(line, "server."+name+"`")
-		part, _, _ = strings.Cut(part, " and ")
+		part, _, _ = strings.Cut(part, ", `server.")
+		part, _, _ = strings.Cut(part, ", and `server.")
+		part, _, _ = strings.Cut(part, " and `server.")
 		consume(name, part, "ProdReadEntry.embedded"+name)
 	}
 	for key := range missing {

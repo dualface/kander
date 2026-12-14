@@ -239,6 +239,7 @@ var workflowEffectPaths = map[string][]string{
 		"call g.expireReceipts @ range g.targets / after 1 / else err != nil / else err != nil / g.expireReceipts(ctx, target, o, &project)",
 		"call g.expireRosters @ range g.targets / after 1 / else err != nil / else err != nil / g.expireRosters(ctx, target, o, &project)",
 		"call servicectl.TrimLog @ if o.project == \"\" && ctx.Err() == nil / trim, err := servicectl.TrimLog(g.data, o.logKeep, o.dryRun)",
+		"call g.pruneEvents @ if o.project == \"\" && ctx.Err() == nil / after 1 / g.pruneEvents(ctx, o, &report)",
 	},
 	"residuals.go registerResidualRoutes": {
 		"call p.recordResiduals @ callback s.projectRoute / after 2 / return p.recordResiduals(scopeOf(r), r.PathValue(\"task\"), input, holderOf(r))",
