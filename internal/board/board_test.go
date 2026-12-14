@@ -1,11 +1,8 @@
 package board
 
 import (
-	"bytes"
-	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -47,7 +44,7 @@ func tempBoard(t *testing.T) string {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	writeCompleteConfig(t)
 	rules := filepath.Join(t.TempDir(), "KANDER-KANBAN-RULES.md")
-	testassert.NoErr(t, os.WriteFile(rules, []byte("# 全局文件看板规则\n"), 0o644))
+	testkit.WriteFile(t, rules, "# 全局文件看板规则\n")
 	installPathsFn = func() (config.InstallPaths, error) {
 		return config.InstallPaths{RulesDir: filepath.Dir(rules)}, nil
 	}
@@ -81,16 +78,14 @@ func makeReady(t *testing.T, path string) {
 		text = strings.Replace(text, "<FILL_IN>", replacement, 1)
 	}
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过\n", 1)
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o644))
+	testkit.WriteFile(t, path, text)
 }
 
 func complete(t *testing.T, path string) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	text := strings.Replace(string(data), "- RESULT:\n", "- RESULT: completed\n", 1)
+	text := strings.Replace(testkit.ReadFile(t, path), "- RESULT:\n", "- RESULT: completed\n", 1)
 	text = strings.ReplaceAll(text, "<FILL_IN>", "验证通过")
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o644))
+	testkit.WriteFile(t, path, text)
 	if filepath.Base(path) == "spec.md" {
 		exemptReviewFixture(t, filepath.Dir(filepath.Dir(filepath.Dir(path))), filepath.Base(filepath.Dir(path)))
 	}
@@ -98,9 +93,7 @@ func complete(t *testing.T, path string) {
 
 func setMeta(t *testing.T, path, old, neu string) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, []byte(strings.Replace(string(data), old, neu, 1)), 0o644))
+	testkit.WriteFile(t, path, strings.Replace(testkit.ReadFile(t, path), old, neu, 1))
 }
 
 func todayID(slug string) string {
@@ -110,97 +103,62 @@ func todayID(slug string) string {
 func TestSmallAndLargeLifecycle(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
-	smallID := todayID("small-fix")
-	if code, _, err := capture(t, func() int { return newCard("bug", "small-fix", "修复小问题", false) }); code != 0 {
-		t.Fatalf("new small: %s", err)
-	}
+	smallID := mustNewCard(t, "bug", "small-fix", "修复小问题", false)
 	small := filepath.Join(root, "backlog", smallID, "spec.md")
-	if code, _, err := capture(t, func() int { return moveCard(smallID, "todo") }); code == 0 {
-		t.Fatalf("expected todo reject: %s", err)
-	}
+	mustFailCmd(t, func() int { return moveCard(smallID, "todo") })
 	makeReady(t, small)
-	if code, _, err := capture(t, func() int { return moveCard(smallID, "todo") }); code != 0 {
-		t.Fatalf("todo: %s", err)
-	}
-	if code, _, err := capture(t, func() int { return moveCard(smallID, "working") }); code != 0 {
-		t.Fatalf("working: %s", err)
-	}
+	mustCmd(t, func() int { return moveCard(smallID, "todo") }, "todo")
+	mustCmd(t, func() int { return moveCard(smallID, "working") }, "working")
 	small = filepath.Join(root, "working", smallID, "spec.md")
 	complete(t, small)
-	if code, _, err := capture(t, func() int { return moveCard(smallID, "done") }); code != 0 {
-		t.Fatalf("done: %s", err)
-	}
+	mustCmd(t, func() int { return moveCard(smallID, "done") }, "done")
 
-	largeID := todayID("large-feature")
-	if code, _, err := capture(t, func() int { return newCard("feature", "large-feature", "大型功能", true) }); code != 0 {
-		t.Fatalf("new large: %s", err)
-	}
+	largeID := mustNewCard(t, "feature", "large-feature", "大型功能", true)
 	spec := filepath.Join(root, "backlog", largeID, "spec.md")
 	makeReady(t, spec)
-	capture(t, func() int { return moveCard(largeID, "todo") })
-	capture(t, func() int { return moveCard(largeID, "working") })
+	mustCmd(t, func() int { return moveCard(largeID, "todo") }, "large todo")
+	mustCmd(t, func() int { return moveCard(largeID, "working") }, "large working")
 	spec = filepath.Join(root, "working", largeID, "spec.md")
 	complete(t, spec)
 	setMeta(t, spec, "- FINISHED_AT:\n", "")
-	if code, _, _ := capture(t, func() int { return moveCard(largeID, "done") }); code == 0 {
-		t.Fatal("expected missing report")
-	}
-	testassert.NoErr(t, os.WriteFile(filepath.Join(filepath.Dir(spec), "report.md"), []byte("# 完成报告\n\n验证通过.\n"), 0o644))
-	if code, _, err := capture(t, func() int { return moveCard(largeID, "done") }); code != 0 {
-		t.Fatalf("large done: %s", err)
-	}
+	mustFailCmd(t, func() int { return moveCard(largeID, "done") })
+	testkit.WriteFile(t, filepath.Join(filepath.Dir(spec), "report.md"), "# 完成报告\n\n验证通过.\n")
+	mustCmd(t, func() int { return moveCard(largeID, "done") }, "large done")
 
-	completed, _ := os.ReadFile(filepath.Join(root, "done", smallID, "spec.md"))
-	testassert.True(t, regexp.MustCompile(`(?m)^- FINISHED_AT: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$`).Match(completed), "completion field: %s", completed)
-	code, out, _ := capture(t, func() int { return checkBoardCmd(false) })
-	testassert.False(t, code != 0 || out != "通过: 0 个任务\n", "check: code=%d out=%q", code, out)
-	code, out, _ = capture(t, func() int { return checkBoardCmd(true) })
-	testassert.False(t, code != 0 || out != "通过: 2 个任务\n", "check --all: code=%d out=%q", code, out)
+	completed := testkit.ReadFile(t, filepath.Join(root, "done", smallID, "spec.md"))
+	testassert.True(t, regexp.MustCompile(`(?m)^- FINISHED_AT: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$`).MatchString(completed), "completion field: %s", completed)
+	out, _ := mustCmd(t, func() int { return checkBoardCmd(false) }, "check")
+	testassert.Eq(t, out, "通过: 0 个任务\n")
+	out, _ = mustCmd(t, func() int { return checkBoardCmd(true) }, "check --all")
+	testassert.Eq(t, out, "通过: 2 个任务\n")
 }
 
 func TestPickAndReviewTransitions(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
-	taskID := todayID("pick")
-	capture(t, func() int { return newCard("chore", "pick", "挑选任务", false) })
+	taskID := mustNewCard(t, "chore", "pick", "挑选任务", false)
 	task := filepath.Join(root, "backlog", taskID, "spec.md")
-	code, _, err := capture(t, func() int { return pickCard(taskID) })
-	testassert.False(t, code == 0 || !strings.Contains(err, "任务未满足 todo 条件"), "pick unread: %s", err)
+	mustFailCmd(t, func() int { return pickCard(taskID) }, "任务未满足 todo 条件")
 	makeReady(t, task)
-	if code, _, err := capture(t, func() int { return pickCard(taskID) }); code != 0 {
-		t.Fatalf("pick: %s", err)
-	}
+	mustCmd(t, func() int { return pickCard(taskID) }, "pick")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "todo", taskID, "spec.md"))))
-	code, _, err = capture(t, func() int { return pickCard(taskID) })
-	testassert.False(t, code == 0 || !strings.Contains(err, "不允许迁移: todo -> todo"), "repick: %s", err)
-	if code, _, err := capture(t, func() int { return moveCard(taskID, "backlog") }); code != 0 {
-		t.Fatalf("todo to backlog: %s", err)
-	}
+	mustFailCmd(t, func() int { return pickCard(taskID) }, "不允许迁移: todo -> todo")
+	mustCmd(t, func() int { return moveCard(taskID, "backlog") }, "todo to backlog")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "backlog", taskID, "spec.md"))))
-	if code, _, err := capture(t, func() int { return pickCard(taskID) }); code != 0 {
-		t.Fatalf("repick after backlog: %s", err)
-	}
+	mustCmd(t, func() int { return pickCard(taskID) }, "repick after backlog")
 
-	code, _, err = capture(t, func() int { return moveCard(taskID, "review") })
-	testassert.False(t, code == 0 || !strings.Contains(err, "todo -> review"), "skip review: %s", err)
-	capture(t, func() int { return moveCard(taskID, "working") })
+	mustFailCmd(t, func() int { return moveCard(taskID, "review") }, "todo -> review")
+	mustCmd(t, func() int { return moveCard(taskID, "working") }, "working")
 	working := filepath.Join(root, "working", taskID, "spec.md")
-	code, _, err = capture(t, func() int { return moveCard(taskID, "review") })
-	testassert.False(t, code == 0 || !strings.Contains(err, "TASK_BRANCH"), "review branch: %s", err)
+	mustFailCmd(t, func() int { return moveCard(taskID, "review") }, "TASK_BRANCH")
 	setMeta(t, working, "- TASK_BRANCH:\n", "- TASK_BRANCH: review-flow\n")
-	if code, _, err := capture(t, func() int { return moveCard(taskID, "review") }); code != 0 {
-		t.Fatalf("to review: %s", err)
-	}
+	mustCmd(t, func() int { return moveCard(taskID, "review") }, "to review")
 	review := filepath.Join(root, "review", taskID, "spec.md")
-	capture(t, func() int { return moveCard(taskID, "working") })
-	capture(t, func() int { return moveCard(taskID, "review") })
-	if code, _, _ := capture(t, func() int { return moveCard(taskID, "done") }); code == 0 {
-		t.Fatal("done without complete")
-	}
+	mustCmd(t, func() int { return moveCard(taskID, "working") }, "review to working")
+	mustCmd(t, func() int { return moveCard(taskID, "review") }, "back to review")
+	mustFailCmd(t, func() int { return moveCard(taskID, "done") })
 	complete(t, review)
-	if code, _, err := capture(t, func() int { return moveCard(taskID, "done") }); code != 0 {
-		t.Fatalf("review to done: %s", err)
-	}
+	mustCmd(t, func() int { return moveCard(taskID, "done") }, "review to done")
 }
 
 func TestCheckDependenciesAndScope(t *testing.T) {
@@ -208,19 +166,21 @@ func TestCheckDependenciesAndScope(t *testing.T) {
 	root := tempBoard(t)
 	ids := map[string]string{}
 	for _, slug := range []string{"dependency-source", "dependency-internal", "dependency-external", "dependency-group-first", "dependency-group-second"} {
-		id := todayID(slug)
+		id := mustNewCard(t, "chore", slug, "任务 "+slug, false)
 		ids[slug] = id
-		capture(t, func() int { return newCard("chore", slug, "任务 "+slug, false) })
-		path := filepath.Join(root, "backlog", id, "spec.md")
-		makeReady(t, path)
-		capture(t, func() int { return moveCard(id, "todo") })
+		makeReady(t, filepath.Join(root, "backlog", id, "spec.md"))
+		mustCmd(t, func() int { return moveCard(id, "todo") }, "todo", slug)
 	}
 	todo := func(slug string) string { return filepath.Join(root, "todo", ids[slug], "spec.md") }
-	setMeta(t, todo("dependency-source"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-source-group\n")
-	setMeta(t, todo("dependency-internal"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-source-group\n")
-	setMeta(t, todo("dependency-external"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-external-group\n")
-	setMeta(t, todo("dependency-group-first"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-expanded-group\n")
-	setMeta(t, todo("dependency-group-second"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-expanded-group\n")
+	for slug, group := range map[string]string{
+		"dependency-source":       "20260901-source-group",
+		"dependency-internal":     "20260901-source-group",
+		"dependency-external":     "20260901-external-group",
+		"dependency-group-first":  "20260901-expanded-group",
+		"dependency-group-second": "20260901-expanded-group",
+	} {
+		setMeta(t, todo(slug), "- TASK_GROUP:\n", "- TASK_GROUP: "+group+"\n")
+	}
 	prereq := ids["dependency-internal"] + ", " + ids["dependency-external"] + ", 20260901-expanded-group"
 	setMeta(t, todo("dependency-source"), "## DISCUSSION\n\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+prereq+"\n```\n\n")
 	setMeta(t, todo("dependency-internal"), "## DISCUSSION\n\n", "## DISCUSSION\n\n```text\nPREREQUISITES: N/A\n```\n\n")
@@ -234,42 +194,36 @@ func TestCheckDependenciesAndScope(t *testing.T) {
 	testassert.Eq(t, strings.Join(deps.TaskGroups, ","), "20260901-expanded-group", "groups %+v", deps)
 	wantExpanded := []string{ids["dependency-internal"], ids["dependency-external"], ids["dependency-group-first"], ids["dependency-group-second"]}
 	testassert.Eq(t, strings.Join(deps.ExpandedTaskIDs, ","), strings.Join(wantExpanded, ","), "expanded %+v want %v", deps.ExpandedTaskIDs, wantExpanded)
-	code, out, _ := capture(t, func() int { return checkBoardCmd(false) })
-	testassert.False(t, code != 0 || out != "通过: 5 个任务\n", "check deps: %d %q", code, out)
+	out, _ := mustCmd(t, func() int { return checkBoardCmd(false) }, "check deps")
+	testassert.Eq(t, out, "通过: 5 个任务\n")
 
-	missingID := todayID("dependency-missing")
-	capture(t, func() int { return newCard("chore", "dependency-missing", "任务 dependency-missing", false) })
-	mp := filepath.Join(root, "backlog", missingID, "spec.md")
-	makeReady(t, mp)
-	capture(t, func() int { return moveCard(missingID, "todo") })
+	missingID := mustNewCard(t, "chore", "dependency-missing", "任务 dependency-missing", false)
+	makeReady(t, filepath.Join(root, "backlog", missingID, "spec.md"))
+	mustCmd(t, func() int { return moveCard(missingID, "todo") }, "todo missing")
 	setMeta(t, filepath.Join(root, "todo", missingID, "spec.md"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-validation-group\n")
 	setMeta(t, filepath.Join(root, "todo", missingID, "spec.md"), "## DISCUSSION\n\n", "## DISCUSSION\n\n```text\nPREREQUISITES: 20260901-does-not-exist-task\n```\n\n")
-	code, _, errb := capture(t, func() int { return checkBoardCmd(false, missingID) })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "20260901-does-not-exist-task"), "missing prereq: %s", errb)
+	mustFailCmd(t, func() int { return checkBoardCmd(false, missingID) }, "20260901-does-not-exist-task")
 
-	notes := filepath.Join(root, "backlog", "notes.md")
-	_ = os.WriteFile(notes, []byte("随手记"), 0o644)
-	code, _, errb = capture(t, func() int { return checkBoardCmd(false) })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "notes.md"), "invalid entry: %s", errb)
-	cleanID := ids["dependency-internal"]
-	code, out, errb = capture(t, func() int { return checkBoardCmd(false, cleanID) })
-	testassert.False(t, code != 0 || out != "通过: 1 个任务\n" || errb != "", "targeted: code=%d out=%q err=%q", code, out, errb)
+	testkit.WriteFile(t, filepath.Join(root, "backlog", "notes.md"), "随手记")
+	mustFailCmd(t, func() int { return checkBoardCmd(false) }, "notes.md")
+	out, errb := mustCmd(t, func() int { return checkBoardCmd(false, ids["dependency-internal"]) }, "targeted")
+	testassert.False(t, out != "通过: 1 个任务\n" || errb != "", "targeted: out=%q err=%q", out, errb)
 
-	_ = os.WriteFile(filepath.Join(root, "done", "notes.md"), []byte("旧笔记"), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "archived", "notes.md"), []byte("归档笔记"), 0o644)
+	testkit.WriteFile(t, filepath.Join(root, "done", "notes.md"), "旧笔记")
+	testkit.WriteFile(t, filepath.Join(root, "archived", "notes.md"), "归档笔记")
 	empty := t.TempDir()
 	for _, state := range States {
-		_ = os.Mkdir(filepath.Join(empty, state), 0o755)
+		testassert.NoErr(t, os.Mkdir(filepath.Join(empty, state), 0o755))
 	}
 	t.Setenv(EnvBoardDir, empty)
-	code, out, errb = capture(t, func() int { return checkBoardCmd(false) })
-	testassert.False(t, code != 0 || out != "通过: 0 个任务\n", "empty check %d %q %q", code, out, errb)
-	_ = os.WriteFile(filepath.Join(empty, "done", "notes.md"), []byte("旧笔记"), 0o644)
-	_ = os.WriteFile(filepath.Join(empty, "archived", "notes.md"), []byte("归档笔记"), 0o644)
-	code, out, errb = capture(t, func() int { return checkBoardCmd(false) })
-	testassert.False(t, code != 0 || out != "通过: 0 个任务\n" || errb != "", "skip done/archived: %d %q %q", code, out, errb)
-	code, out, errb = capture(t, func() int { return checkBoardCmd(true) })
-	testassert.False(t, code == 0 || !strings.Contains(out, "已检查: 0 个有效, 2 个无效"), "--all: %d %q %q", code, out, errb)
+	out, _ = mustCmd(t, func() int { return checkBoardCmd(false) }, "empty check")
+	testassert.Eq(t, out, "通过: 0 个任务\n")
+	testkit.WriteFile(t, filepath.Join(empty, "done", "notes.md"), "旧笔记")
+	testkit.WriteFile(t, filepath.Join(empty, "archived", "notes.md"), "归档笔记")
+	out, errb = mustCmd(t, func() int { return checkBoardCmd(false) }, "skip done/archived")
+	testassert.False(t, out != "通过: 0 个任务\n" || errb != "", "skip done/archived: out=%q err=%q", out, errb)
+	_, out, _ = mustFailCmd(t, func() int { return checkBoardCmd(true) })
+	testassert.Contains(t, out, "已检查: 0 个有效, 2 个无效")
 }
 
 func TestInitLayoutAndArchive(t *testing.T) {
@@ -277,130 +231,90 @@ func TestInitLayoutAndArchive(t *testing.T) {
 	project := t.TempDir()
 	t.Setenv(EnvBoardDir, "")
 	rulesDir := filepath.Join(t.TempDir(), "rules")
-	_ = os.MkdirAll(rulesDir, 0o755)
-	_ = os.WriteFile(filepath.Join(rulesDir, "KANDER-KANBAN-RULES.md"), []byte("# 全局文件看板规则\n"), 0o644)
+	testkit.WriteFile(t, filepath.Join(rulesDir, "KANDER-KANBAN-RULES.md"), "# 全局文件看板规则\n")
 	installPathsFn = func() (config.InstallPaths, error) {
 		return config.InstallPaths{RulesDir: rulesDir}, nil
 	}
 	t.Cleanup(func() { installPathsFn = config.CurrentInstallPaths })
 
-	code, out, err := capture(t, func() int { return initBoardCmd(project) })
-	testassert.Eq(t, code, 0, "init: %s", err)
+	out, _ := mustCmd(t, func() int { return initBoardCmd(project) }, "init")
 	testassert.False(t, !strings.Contains(out, "已初始化:") || !strings.Contains(out, "规则:"), "init out %q", out)
 	for _, state := range States {
-		if st, e := os.Stat(filepath.Join(project, "kanban", state)); e != nil || !st.IsDir() {
-			t.Fatalf("missing %s: %v", state, e)
-		}
+		requireDir(t, filepath.Join(project, "kanban", state), "missing %s", state)
 	}
-	if code, _, err := capture(t, func() int { return initBoardCmd(project) }); code != 0 {
-		t.Fatalf("init idempotent: %s", err)
-	}
+	mustCmd(t, func() int { return initBoardCmd(project) }, "init idempotent")
 
-	gitProj := t.TempDir()
-	cmd := exec.Command("git", "init", "-q", gitProj)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %s %s", err, out)
-	}
-	if code, _, err := capture(t, func() int { return initBoardCmd(gitProj) }); code != 0 {
-		t.Fatalf("git init board: %s", err)
-	}
-	exclude, _ := os.ReadFile(filepath.Join(gitProj, ".git", "info", "exclude"))
-	count := 0
-	for _, line := range strings.Split(string(exclude), "\n") {
-		if line == "/kanban/" {
-			count++
+	gitProj := testkit.InitGitRepo(t)
+	countExclude := func() int {
+		n := 0
+		for line := range strings.SplitSeq(testkit.ReadFile(t, filepath.Join(gitProj, ".git", "info", "exclude")), "\n") {
+			if line == "/kanban/" {
+				n++
+			}
 		}
+		return n
 	}
-	testassert.Eq(t, count, 1, "exclude %q", exclude)
-	capture(t, func() int { return initBoardCmd(gitProj) })
-	exclude, _ = os.ReadFile(filepath.Join(gitProj, ".git", "info", "exclude"))
-	count = 0
-	for _, line := range strings.Split(string(exclude), "\n") {
-		if line == "/kanban/" {
-			count++
-		}
-	}
-	testassert.Eq(t, count, 1, "exclude twice %q", exclude)
+	mustCmd(t, func() int { return initBoardCmd(gitProj) }, "git init board")
+	testassert.Eq(t, countExclude(), 1, "exclude once")
+	mustCmd(t, func() int { return initBoardCmd(gitProj) }, "git init board twice")
+	testassert.Eq(t, countExclude(), 1, "exclude twice")
 
 	root := tempBoard(t)
-	taskID := todayID("retired")
-	capture(t, func() int { return newCard("research", "retired", "终止研究", false) })
+	taskID := mustNewCard(t, "research", "retired", "终止研究", false)
 	task := filepath.Join(root, "backlog", taskID, "spec.md")
-	if code, _, _ := capture(t, func() int { return moveCard(taskID, "archived") }); code == 0 {
-		t.Fatal("archive without result")
-	}
+	mustFailCmd(t, func() int { return moveCard(taskID, "archived") })
 	setMeta(t, task, "- RESULT:\n", "- RESULT: cancelled\n")
-	if code, _, err := capture(t, func() int {
+	mustCmd(t, func() int {
 		return moveCardWith(taskID, "archived", MoveOptions{Reason: "cancelled by user", Decision: "test decision"})
-	}); code != 0 {
-		t.Fatalf("archive: %s", err)
-	}
-	code, _, errText := capture(t, func() int {
+	}, "archive")
+	mustFailCmd(t, func() int {
 		return moveCardWith(taskID, "trash", MoveOptions{Result: "trashed", Reason: "deleted by user", Decision: "test decision"})
-	})
-	testassert.False(t, code == 0 || !strings.Contains(errText, "最终态"), "archived card left its final state: %d %s", code, errText)
+	}, "最终态")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "archived", taskID, "spec.md"))))
 }
 
 func TestLegacyReviewAutocreateAndReject(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
-	taskID := todayID("legacy-board")
-	capture(t, func() int { return newCard("chore", "legacy-board", "任务 legacy-board", false) })
+	taskID := mustNewCard(t, "chore", "legacy-board", "任务 legacy-board", false)
 	makeReady(t, filepath.Join(root, "backlog", taskID, "spec.md"))
-	capture(t, func() int { return moveCard(taskID, "todo") })
+	mustCmd(t, func() int { return moveCard(taskID, "todo") }, "todo")
 	testassert.NoErr(t, os.RemoveAll(filepath.Join(root, "review")))
-	if code, out, err := capture(t, func() int { return loadBoardCmd() }); code != 0 {
-		t.Fatalf("list recreate review: %s %s", err, out)
-	}
-	if st, err := os.Stat(filepath.Join(root, "review")); err != nil || !st.IsDir() {
-		t.Fatal("review not recreated")
-	}
+	mustCmd(t, loadBoardCmd, "list recreate review")
+	requireDir(t, filepath.Join(root, "review"), "review not recreated")
 	testassert.NoErr(t, os.RemoveAll(filepath.Join(root, "review")))
 	testassert.NoErr(t, os.RemoveAll(filepath.Join(root, "archived")))
-	code, _, errb := capture(t, func() int { return loadBoardCmd() })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "状态目录不存在"), "missing archived: %s", errb)
-	if _, err := os.Stat(filepath.Join(root, "review")); !os.IsNotExist(err) {
-		t.Fatal("must not create review when other states missing")
-	}
+	mustFailCmd(t, loadBoardCmd, "状态目录不存在")
+	requireNotExist(t, filepath.Join(root, "review"), "must not create review when other states missing")
 
 	root = tempBoard(t)
-	capture(t, func() int { return newCard("chore", "occupied-review", "任务 occupied-review", false) })
-	makeReady(t, filepath.Join(root, "backlog", todayID("occupied-review"), "spec.md"))
-	_ = os.RemoveAll(filepath.Join(root, "review"))
-	_ = os.WriteFile(filepath.Join(root, "review"), []byte(""), 0o644)
-	code, _, errb = capture(t, func() int { return loadBoardCmd() })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "状态路径不是目录"), "review file: %s", errb)
+	id := mustNewCard(t, "chore", "occupied-review", "任务 occupied-review", false)
+	makeReady(t, filepath.Join(root, "backlog", id, "spec.md"))
+	testassert.NoErr(t, os.RemoveAll(filepath.Join(root, "review")))
+	testkit.WriteFile(t, filepath.Join(root, "review"), "")
+	mustFailCmd(t, loadBoardCmd, "状态路径不是目录")
 }
 
 func TestDuplicateCycleAndSymlinkTargets(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
-	taskID := todayID("duplicate")
-	capture(t, func() int { return newCard("chore", "duplicate", "重复检测", false) })
-	if code, _, _ := capture(t, func() int { return moveCard(taskID, "working") }); code == 0 {
-		t.Fatal("backlog to working")
-	}
-	_ = os.Mkdir(filepath.Join(root, "todo", taskID), 0o755)
-	_ = os.WriteFile(filepath.Join(root, "todo", taskID, "spec.md"), []byte("# 重复\n"), 0o644)
-	code, _, errb := capture(t, func() int { return checkBoardCmd(false) })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "重复任务 ID"), "dup: %s", errb)
+	taskID := mustNewCard(t, "chore", "duplicate", "重复检测", false)
+	mustFailCmd(t, func() int { return moveCard(taskID, "working") })
+	testkit.WriteFile(t, filepath.Join(root, "todo", taskID, "spec.md"), "# 重复\n")
+	mustFailCmd(t, func() int { return checkBoardCmd(false) }, "重复任务 ID")
 
 	root = tempBoard(t)
-	first := todayID("dependency-cycle-first")
-	second := todayID("dependency-cycle-second")
-	for _, slug := range []string{"dependency-cycle-first", "dependency-cycle-second"} {
-		capture(t, func() int { return newCard("chore", slug, "任务 "+slug, false) })
-		p := filepath.Join(root, "backlog", todayID(slug), "spec.md")
-		makeReady(t, p)
-		capture(t, func() int { return moveCard(todayID(slug), "todo") })
+	first := mustNewCard(t, "chore", "dependency-cycle-first", "任务 dependency-cycle-first", false)
+	second := mustNewCard(t, "chore", "dependency-cycle-second", "任务 dependency-cycle-second", false)
+	for _, id := range []string{first, second} {
+		makeReady(t, filepath.Join(root, "backlog", id, "spec.md"))
+		mustCmd(t, func() int { return moveCard(id, "todo") }, "todo", id)
 	}
 	setMeta(t, filepath.Join(root, "todo", first, "spec.md"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-cycle-first-group\n")
 	setMeta(t, filepath.Join(root, "todo", second, "spec.md"), "- TASK_GROUP:\n", "- TASK_GROUP: 20260901-cycle-second-group\n")
 	setMeta(t, filepath.Join(root, "todo", first, "spec.md"), "## DISCUSSION\n\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+second+"\n```\n\n")
 	setMeta(t, filepath.Join(root, "todo", second, "spec.md"), "## DISCUSSION\n\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+first+"\n```\n\n")
-	code, _, errb = capture(t, func() int { return checkBoardCmd(false, first) })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "依赖成环"), "cycle: %s", errb)
+	mustFailCmd(t, func() int { return checkBoardCmd(false, first) }, "依赖成环")
 
 	if runtime.GOOS == "windows" {
 		return
@@ -408,44 +322,35 @@ func TestDuplicateCycleAndSymlinkTargets(t *testing.T) {
 	root = tempBoard(t)
 	linkID := todayID("target-link")
 	outside := filepath.Join(t.TempDir(), "outside-target.md")
-	_ = os.WriteFile(outside, []byte("outside\n"), 0o644)
+	testkit.WriteFile(t, outside, "outside\n")
 	testassert.NoErr(t, os.Symlink(outside, filepath.Join(root, "todo", linkID+".md")))
-	code, _, errb = capture(t, func() int { return checkBoardCmd(false, linkID) })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "符号链接/重解析点"), "symlink: %s", errb)
-	_ = os.Remove(filepath.Join(root, "todo", linkID+".md"))
-	_ = os.Mkdir(filepath.Join(root, "todo", linkID), 0o755)
-	code, _, errb = capture(t, func() int { return checkBoardCmd(false, linkID) })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "大任务缺少 spec.md"), "missing spec: %s", errb)
+	mustFailCmd(t, func() int { return checkBoardCmd(false, linkID) }, "符号链接/重解析点")
+	testassert.NoErr(t, os.Remove(filepath.Join(root, "todo", linkID+".md")))
+	testassert.NoErr(t, os.Mkdir(filepath.Join(root, "todo", linkID), 0o755))
+	mustFailCmd(t, func() int { return checkBoardCmd(false, linkID) }, "大任务缺少 spec.md")
 }
 
 func TestDoneMetadataKeepsWorking(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
-	taskID := todayID("bad-done-metadata")
-	capture(t, func() int { return newCard("chore", "bad-done-metadata", "任务 bad-done-metadata", false) })
-	p := filepath.Join(root, "backlog", taskID, "spec.md")
-	makeReady(t, p)
-	capture(t, func() int { return moveCard(taskID, "todo") })
-	capture(t, func() int { return moveCard(taskID, "working") })
-	p = filepath.Join(root, "working", taskID, "spec.md")
+	taskID := mustNewCard(t, "chore", "bad-done-metadata", "任务 bad-done-metadata", false)
+	makeReady(t, filepath.Join(root, "backlog", taskID, "spec.md"))
+	mustCmd(t, func() int { return moveCard(taskID, "todo") }, "todo")
+	mustCmd(t, func() int { return moveCard(taskID, "working") }, "working")
+	p := filepath.Join(root, "working", taskID, "spec.md")
 	complete(t, p)
-	data, _ := os.ReadFile(p)
-	_ = os.WriteFile(p, bytes.Replace(data, []byte("- FINISHED_AT:\n"), []byte("- FINISHED_AT:\n- FINISHED_AT:\n"), 1), 0o644)
-	code, _, err := capture(t, func() int { return moveCard(taskID, "done") })
-	testassert.False(t, code == 0 || !strings.Contains(err, "缺少唯一元数据字段: FINISHED_AT"), "dup complete: %s", err)
-	if _, e := os.Stat(p); e != nil {
-		t.Fatal("should remain in working")
-	}
+	setMeta(t, p, "- FINISHED_AT:\n", "- FINISHED_AT:\n- FINISHED_AT:\n")
+	mustFailCmd(t, func() int { return moveCard(taskID, "done") }, "缺少唯一元数据字段: FINISHED_AT")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(p)), "should remain in working")
 }
 
 func TestEnglishCheck(t *testing.T) {
 	resetLang(t)
-	root := tempBoard(t)
+	tempBoard(t)
 	t.Setenv(config.EnvLang, "en")
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	code, out, _ := capture(t, func() int { return checkBoardCmd(false) })
-	testassert.False(t, code != 0 || out != "ok: 0 tasks\n", "en check: %d %q", code, out)
-	_ = root
+	out, _ := mustCmd(t, func() int { return checkBoardCmd(false) }, "en check")
+	testassert.Eq(t, out, "ok: 0 tasks\n")
 }
 
 func TestBoardRootRejectsSymlinkKanbanWithoutWalkingPast(t *testing.T) {
@@ -461,10 +366,9 @@ func TestBoardRootRejectsSymlinkKanbanWithoutWalkingPast(t *testing.T) {
 	project := filepath.Join(ancestor, "project")
 	nested := filepath.Join(project, "src")
 	testassert.NoErr(t, os.MkdirAll(nested, 0o755))
-	outside := t.TempDir()
-	testassert.NoErr(t, os.Symlink(outside, filepath.Join(project, "kanban")))
+	testassert.NoErr(t, os.Symlink(t.TempDir(), filepath.Join(project, "kanban")))
 	rules := filepath.Join(t.TempDir(), "KANDER-KANBAN-RULES.md")
-	testassert.NoErr(t, os.WriteFile(rules, []byte("# 全局文件看板规则\n"), 0o644))
+	testkit.WriteFile(t, rules, "# 全局文件看板规则\n")
 	installPathsFn = func() (config.InstallPaths, error) {
 		return config.InstallPaths{RulesDir: filepath.Dir(rules)}, nil
 	}
@@ -472,8 +376,7 @@ func TestBoardRootRejectsSymlinkKanbanWithoutWalkingPast(t *testing.T) {
 	t.Setenv(EnvBoardDir, "")
 	t.Chdir(nested)
 
-	code, _, errb := capture(t, func() int { return loadBoardCmd() })
-	testassert.False(t, code == 0 || !strings.Contains(errb, "不得是符号链接/重解析点"), "expected fail-closed on symlink kanban, got code=%d err=%q", code, errb)
+	_, _, errb := mustFailCmd(t, loadBoardCmd, "不得是符号链接/重解析点")
 	testassert.NotContains(t, errb, realBoard, "walked past symlink onto ancestor board: %s", errb)
 }
 
@@ -483,37 +386,30 @@ func TestInitBoardRejectsSymlinkAncestor(t *testing.T) {
 	}
 	resetLang(t)
 	realParent := t.TempDir()
-	linkParent := t.TempDir()
-	linked := filepath.Join(linkParent, "linked")
+	linked := filepath.Join(t.TempDir(), "linked")
 	testassert.NoErr(t, os.Symlink(realParent, linked))
 	t.Setenv(EnvBoardDir, filepath.Join(linked, "kanban"))
 	rules := filepath.Join(t.TempDir(), "KANDER-KANBAN-RULES.md")
-	testassert.NoErr(t, os.WriteFile(rules, []byte("# rules\n"), 0o600))
+	testkit.WriteFile(t, rules, "# rules\n")
 	installPathsFn = func() (config.InstallPaths, error) {
 		return config.InstallPaths{RulesDir: filepath.Dir(rules)}, nil
 	}
 	t.Cleanup(func() { installPathsFn = config.CurrentInstallPaths })
-	if _, _, _, err := InitBoard(""); err == nil {
-		t.Fatal("symlink ancestor accepted")
-	}
-	if _, err := os.Stat(filepath.Join(realParent, "kanban")); !os.IsNotExist(err) {
-		t.Fatal("initialization wrote through symlink ancestor")
-	}
+	_, _, _, err := InitBoard("")
+	testassert.Err(t, err, "symlink ancestor accepted")
+	requireNotExist(t, filepath.Join(realParent, "kanban"), "initialization wrote through symlink ancestor")
 }
 
 func TestCacheRootAndEnsureCacheDir(t *testing.T) {
 	root := t.TempDir()
-	if got, want := CacheRoot(root), filepath.Join(root, ".kander", "caches"); got != want {
-		t.Fatalf("CacheRoot=%s want %s", got, want)
-	}
+	testassert.Eq(t, CacheRoot(root), filepath.Join(root, ".kander", "caches"))
 	path, err := EnsureCacheDir(root, "triage", "alice-repo-7")
 	testassert.NoErr(t, err, "EnsureCacheDir")
-	want := filepath.Join(root, ".kander", "caches", "triage", "alice-repo-7")
-	testassert.Eq(t, path, want, "path=%s want %s", path, want)
+	testassert.Eq(t, path, filepath.Join(root, ".kander", "caches", "triage", "alice-repo-7"))
 	info, err := os.Stat(path)
 	testassert.False(t, err != nil || !info.IsDir(), "cache directory missing: %v", err)
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
-		t.Fatalf("cache directory mode=%o", info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		testassert.Eq(t, info.Mode().Perm(), os.FileMode(0o700), "cache directory mode")
 	}
 }
 
@@ -549,50 +445,30 @@ func TestTargetedScanLocatesMissingAndDamagedTasks(tt *testing.T) {
 	} {
 		b, err := scanner.scan()
 		testassert.NoErr(tt, err, "%s", scanner.name)
-		_, err = Locate(b, missing)
-		var located *Error
-		testassert.False(tt, !errors.As(err, &located) || located.Code != "board.task_does_not_exist" || located.Message != t("board.task_does_not_exist", missing), "%s: missing task error = %#v", scanner.name, err)
+		located := requireBoardCode(tt, testassert.ErrOf(Locate(b, missing)), "board.task_does_not_exist", scanner.name)
+		testassert.Eq(tt, located.Message, t("board.task_does_not_exist", missing), scanner.name)
 		damagedPath := filepath.Join(root, "todo", damaged)
-		_, err = Locate(b, damaged)
-		testassert.False(tt, !errors.As(err, &located) || located.Code != "" || located.Message != t("board.large_task_is_missing_spec_md", damagedPath), "%s: damaged task error = %#v", scanner.name, err)
+		located = requireBoardCode(tt, testassert.ErrOf(Locate(b, damaged)), "", scanner.name)
+		testassert.Eq(tt, located.Message, t("board.large_task_is_missing_spec_md", damagedPath), scanner.name)
 	}
 
 	b, err := scanTargets(root, []string{missing})
 	testassert.NoErr(tt, err)
 	want := Problem{Path: root, Message: t("board.task_does_not_exist", missing)}
 	testassert.True(tt, slices.ContainsFunc(b.Problems, func(p Problem) bool { return p.Path == want.Path && p.Message == want.Message }), "targeted scan problems = %#v", b.Problems)
-	if _, problems, err := collectBoardProblems(root, []string{missing}, false, false); err != nil || len(problems) != 1 || problems[0].Message != want.Message {
-		tt.Fatalf("check problems = %#v, %v", problems, err)
-	}
+	_, problems, err := collectBoardProblems(root, []string{missing}, false, false)
+	testassert.False(tt, err != nil || len(problems) != 1 || problems[0].Message != want.Message, "check problems = %#v, %v", problems, err)
 }
 
 func TestMetadataFromReusesCompiledPatternWithoutChangingSemantics(t *testing.T) {
 	text := "# Title\n\n- TYPE: Feature\n- SIZE: small\n- LANGUAGE: zh-CN\n- OWNER:\n- 类型: Bug\n"
-	if got := MetadataFrom(text, FieldType); got != "Feature" {
-		t.Fatalf("first TYPE %q", got)
-	}
-	if got := MetadataFrom(text, FieldType); got != "Feature" {
-		t.Fatalf("cached TYPE %q", got)
-	}
-	if got := MetadataFrom(text, FieldSize); got != "small" {
-		t.Fatalf("SIZE %q", got)
-	}
-	if got := MetadataFrom(text, FieldLanguage); got != "zh-CN" {
-		t.Fatalf("LANGUAGE %q", got)
-	}
-	if got := MetadataFrom(text, FieldOwner); got != "" {
-		t.Fatalf("empty OWNER %q", got)
-	}
-
-	legacy := "# 旧\n\n- 类型: Chore\n- SIZE: large\n"
-	if got := MetadataFrom(legacy, FieldType); got != "" {
-		t.Fatalf("Chinese TYPE of a card that is not converted %q", got)
-	}
-
-	wrapped := "- TYPE: one\nstill-type\n- SIZE: small\n"
-	if got := MetadataFrom(wrapped, FieldType); got != "one" {
-		t.Fatalf("cross-line TYPE %q", got)
-	}
+	testassert.Eq(t, MetadataFrom(text, FieldType), "Feature", "first TYPE")
+	testassert.Eq(t, MetadataFrom(text, FieldType), "Feature", "cached TYPE")
+	testassert.Eq(t, MetadataFrom(text, FieldSize), "small", "SIZE")
+	testassert.Eq(t, MetadataFrom(text, FieldLanguage), "zh-CN", "LANGUAGE")
+	testassert.Eq(t, MetadataFrom(text, FieldOwner), "", "empty OWNER")
+	testassert.Eq(t, MetadataFrom("# 旧\n\n- 类型: Chore\n- SIZE: large\n", FieldType), "", "unconverted Chinese TYPE")
+	testassert.Eq(t, MetadataFrom("- TYPE: one\nstill-type\n- SIZE: small\n", FieldType), "one", "cross-line TYPE")
 }
 
 func TestRouteRemarksReleaseOwnRegistration(t *testing.T) {
@@ -650,7 +526,5 @@ func TestRouteRemarksConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got, want := calls.Load(), int64(workers*rounds); got != want {
-		t.Fatalf("delivered %d remarks, want %d", got, want)
-	}
+	testassert.Eq(t, calls.Load(), int64(workers*rounds), "delivered remarks")
 }

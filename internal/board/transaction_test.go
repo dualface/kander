@@ -1,12 +1,10 @@
 package board
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,22 +13,18 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func transactionCard(t *testing.T, root, slug string, large bool) Snapshot {
 	t.Helper()
 	path, err := NewTask(root, "chore", slug, "测试事务", "zh-CN", large)
 	testassert.NoErr(t, err)
-	id := strings.TrimSuffix(filepath.Base(path), ".md")
-	s, err := ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
-	return s
+	return mustReadSnapshot(t, root, strings.TrimSuffix(filepath.Base(path), ".md"))
 }
 func transactionSnapshot(t *testing.T, root, id string) Snapshot {
 	t.Helper()
-	s, err := ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
-	return s
+	return mustReadSnapshot(t, root, id)
 }
 func readyText(s Snapshot) string {
 	text := s.Text
@@ -54,25 +48,19 @@ func TestControlledSmallLifecycleAndContractDecisions(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "controlled-lifecycle", false)
 	updateSnapshot(t, root, s, readyText(s))
-	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	todo, err := MoveEntry(s.Entry, root, "todo")
-	testassert.NoErr(t, err)
+	todo := mustMoveEntry(t, root, transactionSnapshot(t, root, s.Entry.TaskID).Entry, "todo")
 	s = transactionSnapshot(t, root, todo.TaskID)
 	edited := strings.Replace(s.Text, "## GOAL\n\n已确定的任务范围", "## GOAL\n\n用户批准的新目标", 1)
 	testassert.Err(t, UpdateDocument(root, todo.TaskID, UpdateOptions{Document: "spec.md", Text: edited, ExpectedRevision: s.Revision}), "frozen contract changed without decision")
 	testassert.NoErr(t, UpdateDocument(root, todo.TaskID, UpdateOptions{Document: "spec.md", Text: edited, ExpectedRevision: s.Revision, ContractDecision: "用户在本轮明确批准改为新目标。"}))
 	s = transactionSnapshot(t, root, todo.TaskID)
 	testassert.False(t, !strings.Contains(s.Text, "CONTRACT_DECISIONS") || !strings.Contains(s.Text, "用户批准的新目标"), "decision or new goal missing")
-	working, err := MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex"})
-	testassert.NoErr(t, err)
+	working := mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "codex"})
 	s = transactionSnapshot(t, root, working.TaskID)
 	testassert.False(t, MetadataFrom(s.Text, FieldOwner) != "codex" || MetadataFrom(s.Text, FieldStartedAt) == "", "claim metadata missing")
-	body := strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n已实现，验证通过。", 1)
-	updateSnapshot(t, root, s, body)
+	updateSnapshot(t, root, s, strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n已实现，验证通过。", 1))
 	exemptReviewFixture(t, root, working.TaskID)
-	s = transactionSnapshot(t, root, working.TaskID)
-	done, err := MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed"})
-	testassert.NoErr(t, err)
+	done := mustMove(t, root, transactionSnapshot(t, root, working.TaskID).Entry, "done", MoveOptions{Result: "completed"})
 	s = transactionSnapshot(t, root, done.TaskID)
 	testassert.False(t, s.Entry.State != "done" || MetadataFrom(s.Text, FieldResult) != "completed" || MetadataFrom(s.Text, FieldFinishedAt) == "", "completion was not atomic")
 }
@@ -85,9 +73,7 @@ func TestControlledTerminationAndProtectedFields(t *testing.T) {
 			state = "trash"
 		}
 		testassert.Err(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, state, MoveOptions{Result: result})), "termination without authorization accepted")
-		options := MoveOptions{Result: result, Reason: "用户决定终止此项。", Decision: "本轮用户明确决定", DuplicateOf: "20260907-replacement-task"}
-		moved, err := MoveWithOptions(s.Entry, root, state, options)
-		testassert.NoErr(t, err)
+		moved := mustMove(t, root, s.Entry, state, MoveOptions{Result: result, Reason: "用户决定终止此项。", Decision: "本轮用户明确决定", DuplicateOf: "20260907-replacement-task"})
 		current := transactionSnapshot(t, root, moved.TaskID)
 		testassert.False(t, MetadataFrom(current.Text, FieldResult) != result || !strings.Contains(current.Text, "LIFECYCLE_DECISION"), "termination record missing")
 	}
@@ -95,9 +81,7 @@ func TestControlledTerminationAndProtectedFields(t *testing.T) {
 	for _, field := range managedFields {
 		modified, err := setMetadata(s.Text, field, "forged")
 		testassert.NoErr(t, err)
-		if err = UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: modified, ExpectedRevision: s.Revision}); err == nil {
-			t.Fatalf("managed %s accepted", field)
-		}
+		testassert.Err(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: modified, ExpectedRevision: s.Revision}), "managed %s accepted", field)
 	}
 	for _, name := range []string{"../escape.md", "/tmp/escape", "spec.md/../../escape", "reviews/index.json", "reviews/run/report.md", ".kander/checkpoint.json", "x\\spec.md", "x:stream", "a/../plan.md"} {
 		testassert.Err(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: name, Text: "x", ExpectedRevision: s.Revision}), "unsafe %s accepted", name)
@@ -114,13 +98,8 @@ func TestConcurrentNewAndUpdateMove(t *testing.T) {
 	const workers = 12
 	var wg sync.WaitGroup
 	results := make(chan error, workers)
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := NewTask(root, "chore", "same-id", "same", "en", false)
-			results <- err
-		}()
+	for range workers {
+		wg.Go(func() { results <- testassert.ErrOf(NewTask(root, "chore", "same-id", "same", "en", false)) })
 	}
 	wg.Wait()
 	close(results)
@@ -133,9 +112,8 @@ func TestConcurrentNewAndUpdateMove(t *testing.T) {
 	testassert.Eq(t, success, 1, "created %d copies", success)
 	s := transactionCard(t, root, "move-race", false)
 	updateSnapshot(t, root, s, readyText(s))
-	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "todo")))
-	for i := 0; i < 20; i++ {
+	mustMoveEntry(t, root, transactionSnapshot(t, root, s.Entry.TaskID).Entry, "todo")
+	for range 20 {
 		s = transactionSnapshot(t, root, s.Entry.TaskID)
 		state := "backlog"
 		if s.Entry.State == "backlog" {
@@ -151,23 +129,21 @@ func TestConcurrentNewAndUpdateMove(t *testing.T) {
 		close(start)
 		a, b := <-results, <-results
 		testassert.False(t, a != nil && b != nil, "both failed: %v, %v", a, b)
-		board, err := Scan(root)
-		testassert.False(t, err != nil || len(board.Problems) != 0, "duplicates: %+v %v", board, err)
+		testassert.Len(t, mustScan(t, root).Problems, 0, "duplicates")
 	}
 }
 func TestSortedBatchLocksAndConcurrentIndexAppend(t *testing.T) {
 	root := tempBoard(t)
-	a := transactionCard(t, root, "batch-a", true)
-	b := transactionCard(t, root, "batch-b", true)
+	a, b := transactionCard(t, root, "batch-a", true), transactionCard(t, root, "batch-b", true)
 	const workers = 16
-	errors := make(chan error, workers)
-	for i := 0; i < workers; i++ {
+	errs := make(chan error, workers)
+	for i := range workers {
 		go func(i int) {
 			ids := []string{a.Entry.TaskID, b.Entry.TaskID}
 			if i%2 == 1 {
 				ids[0], ids[1] = ids[1], ids[0]
 			}
-			errors <- WithTransaction(root, LockScope{Tasks: ids, Groups: []string{"20260907-batch-group"}}, func(tx *Transaction) error {
+			errs <- WithTransaction(root, LockScope{Tasks: ids, Groups: []string{"20260907-batch-group"}}, func(tx *Transaction) error {
 				for _, id := range ids {
 					s, err := tx.Snapshot(id)
 					if err != nil {
@@ -181,32 +157,29 @@ func TestSortedBatchLocksAndConcurrentIndexAppend(t *testing.T) {
 			})
 		}(i)
 	}
-	for i := 0; i < workers; i++ {
+	for range workers {
 		select {
-		case err := <-errors:
+		case err := <-errs:
 			testassert.NoErr(t, err)
 		case <-time.After(20 * time.Second):
 			t.Fatal("batch lock deadlock")
 		}
 	}
 	for _, id := range []string{a.Entry.TaskID, b.Entry.TaskID} {
-		s := transactionSnapshot(t, root, id)
-		testassert.Eq(t, strings.Count(s.Text, "record-"), workers, "lost concurrent append")
+		testassert.Eq(t, strings.Count(transactionSnapshot(t, root, id).Text, "record-"), workers, "lost concurrent append")
 	}
 }
 func TestUpdateRejectsReparseAndMissingEntry(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "unsafe-attachment", true)
 	outside := filepath.Join(t.TempDir(), "outside.md")
-	testassert.NoErr(t, os.WriteFile(outside, []byte("outside"), 0600))
+	testkit.WriteFile(t, outside, "outside")
 	if err := os.Symlink(outside, filepath.Join(s.Entry.Path, "notes.md")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	testassert.Err(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "notes.md", Text: "overwrite", ExpectedRevision: s.Revision}), "reparse accepted")
-	body, _ := os.ReadFile(outside)
-	testassert.Eq(t, string(body), "outside", "outside overwritten")
-	missing := "20260907-missing-task"
-	testassert.Err(t, UpdateDocument(root, missing, UpdateOptions{Document: "spec.md", Text: "recreated"}), "missing card recreated")
+	testassert.Eq(t, testkit.ReadFile(t, outside), "outside", "outside overwritten")
+	testassert.Err(t, UpdateDocument(root, "20260907-missing-task", UpdateOptions{Document: "spec.md", Text: "recreated"}), "missing card recreated")
 }
 
 // The child is killed at persisted protocol boundaries without running deferred
@@ -221,24 +194,19 @@ func TestTransactionCrashChild(t *testing.T) {
 	locks, err := acquire(root, LockScope{Tasks: []string{id}, ExclusiveBoard: true})
 	testassert.NoErr(t, err)
 	defer locks.close()
-	before := "before\n"
-	after := "after\n"
+	before, after := "before\n", "after\n"
 
 	r := OperationRecord{Schema: 1, ID: "crash-operation", Phase: "prepared", Revisions: map[string]uint64{id: 1},
 		Directories: []string{filepath.Join("working", id, "reviews"), filepath.Join("working", id, "reviews", "run-1")},
 		Files:       []FileChange{{Path: filepath.Join("working", id, "spec.md"), Before: &before, After: after}, {Path: filepath.Join("working", id, "reviews", "run-1", "report.md"), After: "report\n"}},
 		Entries:     []EntryChange{{From: filepath.Join("working", id), To: filepath.Join("review", id), Kind: "large", Text: after}}}
 	path := control(root, "operations", r.ID+".json")
-	if err = writeJSON(root, path, r, false); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, writeJSON(root, path, r, false))
 	if stage == "prepared" {
 		crashBoundary()
 	}
 	for _, directory := range r.Directories {
-		if err = fs.CreatePrivateDirectory(root, filepath.Join(root, directory)); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, fs.CreatePrivateDirectory(root, filepath.Join(root, directory)))
 	}
 	if stage == "directories" {
 		crashBoundary()
@@ -267,54 +235,23 @@ func TestCrashRestartRecoveryAndReadVisibility(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			root := tempBoard(t)
 			id := "20260907-crash-task"
-
 			original := filepath.Join(root, "working", id)
 			testassert.NoErr(t, os.Mkdir(original, 0700))
 			testassert.NoErr(t, os.WriteFile(filepath.Join(original, "spec.md"), []byte("before\n"), 0600))
-			cmd := exec.Command(os.Args[0], "-test.run=^TestTransactionCrashChild$")
-			cmd.Env = append(os.Environ(), "KANDER_TEST_CRASH_ROOT="+root, "KANDER_TEST_CRASH_STAGE="+stage)
-
-			stdout, err := cmd.StdoutPipe()
-			testassert.NoErr(t, err)
-			cmd.Stderr = os.Stderr
-			testassert.NoErr(t, cmd.Start())
-			defer func() {
-				if cmd.ProcessState == nil {
-					_ = cmd.Process.Kill()
-					_ = cmd.Wait()
-				}
-			}()
-			reached := make(chan bool, 1)
-			go func() {
-				scanner := bufio.NewScanner(stdout)
-				reached <- scanner.Scan() && scanner.Text() == "crash-boundary"
-			}()
-			select {
-			case ok := <-reached:
-				testassert.True(t, ok, "child failed before crash boundary")
-			case <-time.After(15 * time.Second):
-				t.Fatal("crash child timed out")
-			}
-			testassert.NoErr(t, cmd.Process.Kill())
-			if err = cmd.Wait(); err == nil {
-				t.Fatal("child was not killed")
-			}
+			killAtBoundary(t, "TestTransactionCrashChild", "crash-boundary", "KANDER_TEST_CRASH_ROOT="+root, "KANDER_TEST_CRASH_STAGE="+stage)
 
 			if stage != "committed" {
 				testassert.Err(t, testassert.ErrOf(ReadSnapshot(root, id)), "uncommitted body visible")
 				testassert.Err(t, testassert.ErrOf(Scan(root)), "scan exposed pending move")
 			}
-			if _, _, _, _, err := InitBoardWithOptions("", InitOptions{Maintenance: true}); err != nil {
-				t.Fatal(err)
-			}
+			_, _, _, _, err := InitBoardWithOptions("", InitOptions{Maintenance: true})
+			testassert.NoErr(t, err)
 			testassert.NoErr(t, RecoverTransactions(root), "recovery is not idempotent")
 			s := transactionSnapshot(t, root, id)
 			testassert.False(t, s.Entry.State != "review" || s.Revision != 2 || s.Text != "- SIZE: large\nafter\n", "bad recovery %+v", s)
 			report, err := fs.ReadRegularFile(root, filepath.Join(root, "review", id, "reviews", "run-1", "report.md"))
 			testassert.False(t, err != nil || string(report) != "report\n", "report %q %v", report, err)
-			if _, err = os.Stat(filepath.Join(root, "working", id)); !os.IsNotExist(err) {
-				t.Fatal("source resurrected")
-			}
+			requireNotExist(t, filepath.Join(root, "working", id), "source resurrected")
 		})
 	}
 }
@@ -334,8 +271,7 @@ func TestRecoveryPreservesConflictingCopies(t *testing.T) {
 func TestSnapshotAndUpdateRevisionGuard(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "json-update", false)
-	read, err := ReadSnapshot(root, s.Entry.TaskID)
-	testassert.NoErr(t, err)
+	read := mustReadSnapshot(t, root, s.Entry.TaskID)
 	testassert.False(t, read.Revision != s.Revision || read.Text != s.Text || read.Entry.Path != s.Entry.Path, "inconsistent snapshot")
 	options := UpdateOptions{Document: "spec.md", Text: readyText(s), ExpectedRevision: s.Revision}
 	testassert.NoErr(t, UpdateDocument(root, s.Entry.TaskID, options))
@@ -348,10 +284,8 @@ func TestContractStaysFrozenAfterWithdrawal(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "withdrawal", false)
 	updateSnapshot(t, root, s, readyText(s))
-	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	todo, err := MoveEntry(s.Entry, root, "todo")
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(todo, root, "backlog")))
+	todo := mustMoveEntry(t, root, transactionSnapshot(t, root, s.Entry.TaskID).Entry, "todo")
+	mustMoveEntry(t, root, todo, "backlog")
 	s = transactionSnapshot(t, root, s.Entry.TaskID)
 	text := strings.Replace(s.Text, "## GOAL\n\n已确定的任务范围", "## GOAL\n\n未经授权的新目标", 1)
 	testassert.Err(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}), "withdrawal unfroze contract")
@@ -421,8 +355,7 @@ func TestStaleRecoveryDoesNotOverwriteNewRevision(t *testing.T) {
 	updateSnapshot(t, root, s, s.Text+"\nnew record\n")
 	testassert.NoErr(t, writeJSON(root, control(root, "operations", "stale-operation.json"), stale, false))
 	testassert.Err(t, RecoverTransactions(root), "stale operation took ownership of another commit")
-	body, err := os.ReadFile(s.Entry.Document)
-	testassert.False(t, err != nil || string(body) != s.Text+"\nnew record\n", "new data overwritten: %q %v", body, err)
+	testassert.Eq(t, testkit.ReadFile(t, s.Entry.Document), s.Text+"\nnew record\n", "new data overwritten")
 }
 
 func TestReadAndUpdateRejectIncompleteLayout(t *testing.T) {
@@ -435,8 +368,7 @@ func TestReadAndUpdateRejectIncompleteLayout(t *testing.T) {
 func TestTerminationHistoryRemainsOneProtectedSection(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "termination-history", false)
-	trash, err := MoveWithOptions(s.Entry, root, "trash", MoveOptions{Result: "trashed", Reason: "删除", Decision: "删除决定"})
-	testassert.NoErr(t, err)
+	trash := mustMove(t, root, s.Entry, "trash", MoveOptions{Result: "trashed", Reason: "删除", Decision: "删除决定"})
 	s = transactionSnapshot(t, root, trash.TaskID)
 	testassert.False(t, strings.Count(s.Text, "## LIFECYCLE_DECISION") != 1 || !strings.Contains(s.Text, "删除决定"), "termination history lost or ambiguous")
 	updateSnapshot(t, root, s, s.Text+"\n## NOTES\n\n后续说明\n")
@@ -449,10 +381,9 @@ func TestTransactionReadOnlyViewKeepsScopeAndCannotPublish(t *testing.T) {
 	other, err := NewTask(root, "chore", "outside-read-scope", "Keep undeclared attachments private to their scope", "en", false)
 	testassert.NoErr(t, err)
 	id, outside := filepath.Base(first), filepath.Base(other)
-	before, err := ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
+	before := mustReadSnapshot(t, root, id)
 	group := "20261112-read-only-group"
-	err = WithTransaction(root, LockScope{Tasks: []string{id}, Groups: []string{group}, ExclusiveBoard: true}, func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}, Groups: []string{group}, ExclusiveBoard: true}, func(tx *Transaction) error {
 		reader := tx.ReadOnly()
 		testassert.Err(t, reader.Put(id, "spec.md", "forbidden"), "read-only view published a card")
 		testassert.Err(t, reader.PutGroup(group, "forbidden.json", "{}"), "read-only view published control state")
@@ -467,15 +398,13 @@ func TestTransactionReadOnlyViewKeepsScopeAndCannotPublish(t *testing.T) {
 		}
 		testassert.False(t, document != before.Text || view.Entries[id].Version != nil, "committed view exposed a mutable cursor or changed text")
 		return nil
-	})
-	testassert.NoErr(t, err)
-	after, err := ReadSnapshot(root, id)
-	testassert.False(t, err != nil || after.Text != before.Text || after.Revision != before.Revision, "read-only transaction changed card state")
-	err = WithTransaction(root, LockScope{Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
+	}))
+	after := mustReadSnapshot(t, root, id)
+	testassert.False(t, after.Text != before.Text || after.Revision != before.Revision, "read-only transaction changed card state")
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 		testassert.Err(t, testassert.ErrOf(tx.CommittedView()), "full view bypassed the required board-exclusive lock")
 		return nil
-	})
-	testassert.NoErr(t, err)
+	}))
 }
 
 func contextTask(t *testing.T) (string, string) {
@@ -485,9 +414,7 @@ func contextTask(t *testing.T) (string, string) {
 		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0700))
 	}
 	testassert.NoErr(t, testassert.ErrOf(NewTask(root, "chore", "context-snapshot", "Context", "en", false)))
-	scanned, err := Scan(root)
-	testassert.NoErr(t, err)
-	for id := range scanned.Entries {
+	for id := range mustScan(t, root).Entries {
 		return root, id
 	}
 	t.Fatal("no task")
@@ -496,13 +423,13 @@ func contextTask(t *testing.T) (string, string) {
 
 func TestPinnedDocumentContextContention(t *testing.T) {
 	root, id := contextTask(t)
-	snapshot, err := ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
+	snapshot := mustReadSnapshot(t, root, id)
 	var holder lockSet
 	testassert.NoErr(t, holder.take(root, control(root, "locks", id+".lock"), false))
 	defer func() { _ = holder.close() }()
 	for _, write := range []bool{false, true} {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		var err error
 		if write {
 			_, err = RecordExecutionSession(ctx, root, snapshot.Entry, "before", "after")
 		} else {
@@ -527,17 +454,15 @@ func TestSnapshotContextContentionReleasesLocks(t *testing.T) {
 			}
 			var holder lockSet
 			testassert.NoErr(t, holder.take(root, control(root, "locks", file), false))
-			t.Cleanup(func() {
-				testassert.CheckNoErr(t, holder.close())
-			})
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			t.Cleanup(func() { testassert.CheckNoErr(t, holder.close()) })
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 			defer cancel()
 			start := time.Now()
 			_, err := ScanTargetsContext(ctx, root, []string{id})
 			testassert.False(t, !errors.Is(err, context.DeadlineExceeded) || SnapshotReadStatus(err) != "maintenance", "err=%v", err)
 			testassert.False(t, time.Since(start) > time.Second, "unbounded lock wait")
 			testassert.NoErr(t, holder.close())
-			ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+			ctx2, cancel2 := context.WithTimeout(t.Context(), time.Second)
 			defer cancel2()
 			testassert.NoErr(t, testassert.ErrOf(ScanContext(ctx2, root)), "read locks leaked")
 			// A subsequent writer must not be blocked by a timed-out reader.
@@ -563,13 +488,12 @@ func TestSnapshotPendingFactsFailWithoutRecovery(t *testing.T) {
 	for _, creation := range []bool{false, true} {
 		t.Run(map[bool]string{false: "document", true: "creation"}[creation], func(t *testing.T) {
 			root, id := contextTask(t)
-			s, err := ReadSnapshot(root, id)
-			testassert.NoErr(t, err)
+			s := mustReadSnapshot(t, root, id)
 			operation, err := operationID()
 			testassert.NoErr(t, err)
-			record := OperationRecord{Schema: 1, ID: operation, Phase: "prepared", Revisions: map[string]uint64{id: s.Revision + 1}}
 			before := s.Text
-			record.Files = []FileChange{{Path: filepath.Join(s.Entry.State, id, "spec.md"), Before: &before, After: before + "\nnew text\n"}}
+			record := OperationRecord{Schema: 1, ID: operation, Phase: "prepared", Revisions: map[string]uint64{id: s.Revision + 1},
+				Files: []FileChange{{Path: filepath.Join(s.Entry.State, id, "spec.md"), Before: &before, After: before + "\nnew text\n"}}}
 			if creation {
 				newID := "20260908-pending-create-task"
 				record.Revisions = map[string]uint64{newID: 1}
@@ -577,21 +501,12 @@ func TestSnapshotPendingFactsFailWithoutRecovery(t *testing.T) {
 				record.Entries = []EntryChange{{To: filepath.Join("backlog", newID), Kind: "large", Text: before}}
 			}
 			testassert.NoErr(t, writeOperation(root, control(root, "operations", operation+".json"), record, false))
-			for _, all := range []bool{false, true} {
-				var readErr error
-				if all {
-					_, readErr = ScanContext(context.Background(), root)
-				} else {
-					_, readErr = ScanTargetsContext(context.Background(), root, []string{id})
-				}
+			for _, readErr := range []error{testassert.ErrOf(ScanTargetsContext(t.Context(), root, []string{id})), testassert.ErrOf(ScanContext(t.Context(), root))} {
 				testassert.Eq(t, SnapshotReadStatus(readErr), "recoverable", "pending lost: %v", readErr)
 			}
-			raw, err := os.ReadFile(s.Entry.Document)
-			testassert.False(t, err != nil || string(raw) != before, "reader repaired: %s %v", raw, err)
-			records, err := operationRecords(root)
-			testassert.NoErr(t, err)
+			testassert.Eq(t, testkit.ReadFile(t, s.Entry.Document), before, "reader repaired")
 			found := false
-			for _, r := range records {
+			for _, r := range mustOpRecords(t, root) {
 				if r.ID == operation {
 					found = r.Phase == "prepared"
 				}
@@ -603,8 +518,7 @@ func TestSnapshotPendingFactsFailWithoutRecovery(t *testing.T) {
 
 func TestSnapshotRevisionSurvivesMutationCursor(t *testing.T) {
 	root, id := contextTask(t)
-	captured, err := Scan(root)
-	testassert.NoErr(t, err)
+	captured := mustScan(t, root)
 	revision, err := captured.Revision(id)
 	testassert.NoErr(t, err)
 	text, err := captured.Document(id)
@@ -612,38 +526,30 @@ func TestSnapshotRevisionSurvivesMutationCursor(t *testing.T) {
 	testassert.NoErr(t, fixtureWrite(root, captured.Entries[id], text+"\nnew\n"))
 	previous, err := captured.Revision(id)
 	testassert.False(t, err != nil || previous != revision, "captured version changed: %d %v", previous, err)
-	fresh, err := Scan(root)
-	testassert.NoErr(t, err)
-	latest, err := fresh.Revision(id)
+	latest, err := mustScan(t, root).Revision(id)
 	testassert.False(t, err != nil || latest != revision+1, "fresh version %d %v", latest, err)
 }
 
 func TestMembershipDependencyRejectsUnknownOwnership(t *testing.T) {
 	root, id := contextTask(t)
-	s, err := ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
+	s := mustReadSnapshot(t, root, id)
 	text := strings.Replace(s.Text, "- TASK_GROUP:", "- TASK_GROUP: 20260908-source-group", 1)
 	text = strings.Replace(text, "## DISCUSSION", "## DISCUSSION\n\n```text\nPREREQUISITES: 20260908-external-group\n```", 1)
 	testassert.NoErr(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}))
 	testassert.NoErr(t, testassert.ErrOf(NewTask(root, "chore", "membership-target", "Target", "en", false)))
-	scanned, err := Scan(root)
-	testassert.NoErr(t, err)
 	var target string
-	for candidate := range scanned.Entries {
+	for candidate := range mustScan(t, root).Entries {
 		if candidate != id {
 			target = candidate
 		}
 	}
-	s, err = ReadSnapshot(root, target)
-	testassert.NoErr(t, err)
+	s = mustReadSnapshot(t, root, target)
 	testassert.NoErr(t, UpdateDocument(root, target, UpdateOptions{Document: "spec.md", Text: strings.Replace(s.Text, "- TASK_GROUP:", "- TASK_GROUP: 20260908-external-group", 1), ExpectedRevision: s.Revision}))
-	scanned, err = Scan(root)
-	testassert.NoErr(t, err)
+	scanned := mustScan(t, root)
 	deps, err := TaskDependenciesOf(scanned.Entries[id], scanned, nil)
 	testassert.False(t, err != nil || len(deps.ExpandedTaskIDs) != 1 || deps.ExpandedTaskIDs[0] != target, "deps %+v %v", deps, err)
 	testassert.NoErr(t, os.WriteFile(s.Entry.Document, []byte{0xff}, 0600))
-	scanned, err = Scan(root)
-	testassert.NoErr(t, err)
+	scanned = mustScan(t, root)
 	testassert.Err(t, testassert.ErrOf(TaskDependenciesOf(scanned.Entries[id], scanned, map[string]string{id: text})), "partial dependency group accepted")
 	code, _, _, err := CheckBoard(root, []string{id}, false)
 	testassert.False(t, err == nil && code == 0, "check released unknown membership")

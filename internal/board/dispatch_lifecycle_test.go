@@ -1,18 +1,15 @@
 package board
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func endDispatchCommand(t *testing.T, d Dispatch, verb, decision string) {
@@ -30,25 +27,17 @@ func TestDispatchReleaseCommandsFenceOldAuthorization(t *testing.T) {
 			before := transactionSnapshot(t, root, s.Entry.TaskID)
 			testassert.NotEq(t, endDispatchCmd(verb, s.Entry.TaskID, d.Input.ID, 999, "reason", "decision"), 0, "stale termination accepted")
 			testassert.NotEq(t, endDispatchCmd(verb, s.Entry.TaskID, d.Input.ID, 1, "reason", " "), 0, "empty explicit decision accepted")
-			if got := transactionSnapshot(t, root, s.Entry.TaskID); got.Revision != before.Revision {
-				t.Fatal("rejected command wrote card")
-			}
+			testassert.Eq(t, transactionSnapshot(t, root, s.Entry.TaskID).Revision, before.Revision, "rejected command wrote card")
 			endDispatchCommand(t, d, verb, "user-stop")
 			s = transactionSnapshot(t, root, s.Entry.TaskID)
-			historical, err := ReadDispatch(root, s.Entry.TaskID, d.Input.ID)
-			testassert.NoErr(t, err)
-			if authFrom(s.Text) != (ExecutionAuthorization{}) || s.Revision != before.Revision+1 || historical.Release == nil || historical.Release.Decision != "user-stop" || historical.Release.Termination.Decision != "user-stop" {
-				t.Fatal("termination and release not atomic", historical)
-			}
+			historical := mustReadDispatch(t, root, s.Entry.TaskID, d.Input.ID)
+			testassert.False(t, authFrom(s.Text) != (ExecutionAuthorization{}) || s.Revision != before.Revision+1 || historical.Release == nil || historical.Release.Decision != "user-stop" || historical.Release.Termination.Decision != "user-stop", "termination and release not atomic: %+v", historical)
 			for _, target := range []string{"working", "review", "done"} {
-				o := MoveOptions{Authorization: d.Authorization, DeliveryCommit: strings.Repeat("b", 40), Disposition: &ArtifactReference{TaskID: s.Entry.TaskID, Path: "spec.md"}}
+				o := MoveOptions{Authorization: d.Authorization, DeliveryCommit: sha("b"), Disposition: &ArtifactReference{TaskID: s.Entry.TaskID, Path: "spec.md"}}
 				if target == "working" {
-					o.DeliveryCommit = ""
-					o.Disposition = nil
+					o.DeliveryCommit, o.Disposition = "", nil
 				}
-				if _, err := MoveWithOptions(s.Entry, root, target, o); err == nil {
-					t.Fatal("old epoch moved", target)
-				}
+				testassert.Err(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, target, o)), "old epoch moved %s", target)
 			}
 			testassert.Err(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: s.Text + "\nold writer\n", ExpectedRevision: s.Revision, Authorization: d.Authorization}), "old epoch authored")
 			stale := s.Entry
@@ -76,26 +65,18 @@ func TestLegacyTerminalReleasePreservesOriginalsAndRejectsNewBinding(t *testing.
 			d.State, d.Reason, d.Revision = state, "historical reason", d.Revision+1
 			testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error { return putDispatch(tx, d) }))
 			s = transactionSnapshot(t, root, s.Entry.TaskID)
-			original, err := os.ReadFile(filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, "intent")))
-			testassert.NoErr(t, err)
+			original := testkit.ReadFile(t, filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, "intent")))
 			testassert.Err(t, EndDispatch(root, s.Entry.TaskID, d.Input.ID, d.Revision, state, "new reason"), "legacy release without decision")
 			verb := "fail"
 			if state == DispatchCancelled {
 				verb = "cancel"
 			}
 			endDispatchCommand(t, d, verb, "legacy-release-decision")
-			released, err := ReadDispatch(root, s.Entry.TaskID, d.Input.ID)
-			if err != nil || released.Reason != "historical reason" || released.Accepted == nil || !released.Release.Legacy {
-				t.Fatal("legacy history replaced", err)
-			}
+			released := mustReadDispatch(t, root, s.Entry.TaskID, d.Input.ID)
+			testassert.False(t, released.Reason != "historical reason" || released.Accepted == nil || !released.Release.Legacy, "legacy history replaced")
 			s = transactionSnapshot(t, root, s.Entry.TaskID)
-			if _, err := os.Stat(filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, "termination"))); !os.IsNotExist(err) {
-				t.Fatal("legacy termination fabricated", err)
-			}
-			after, err := os.ReadFile(filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, "intent")))
-			if err != nil || string(original) != string(after) {
-				t.Fatal("intent rewritten", err)
-			}
+			requireNotExist(t, filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, "termination")), "legacy termination fabricated")
+			testassert.Eq(t, testkit.ReadFile(t, filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, "intent"))), original, "intent rewritten")
 			newer := prepareTestDispatch(t, root, dispatchInput(s, "newer"))
 			testassert.Err(t, EndDispatch(root, s.Entry.TaskID, d.Input.ID, released.Revision, state, "reason", "another decision"), "old release removed newer binding")
 			testassert.Eq(t, authFrom(transactionSnapshot(t, root, s.Entry.TaskID).Text), newer.Authorization, "new binding changed")
@@ -134,15 +115,13 @@ func TestCoordinatorAndReviewRecoverReleasedReclaim(t *testing.T) {
 					testassert.NoErr(t, RollbackDocument(root, entry, s.Text, "todo"))
 					testassert.Eq(t, moveCardWith(s.Entry.TaskID, "working", MoveOptions{Owner: "codex"}), 0, "claim after rollback")
 				}
-			} else if moveCardWith(s.Entry.TaskID, "working", MoveOptions{Owner: "codex"}) != 0 {
-				t.Fatal("manual claim failed")
+			} else {
+				testassert.Eq(t, moveCardWith(s.Entry.TaskID, "working", MoveOptions{Owner: "codex"}), 0, "manual claim failed")
 			}
 			c = coordinatorReconcile(t, root, c)
 			s = transactionSnapshot(t, root, s.Entry.TaskID)
 			p := gatePlan(t, root, []string{s.Entry.TaskID}, noReviewRequirements())
-			s = transactionSnapshot(t, root, s.Entry.TaskID)
-			testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
-			s = transactionSnapshot(t, root, s.Entry.TaskID)
+			s = mustMoveID(t, root, s.Entry.TaskID, "review")
 			d := prepareTestDispatch(t, root, dispatchInput(s, "handoff-dispatch"))
 			c = coordinatorReconcile(t, root, c)
 			original := c
@@ -150,10 +129,8 @@ func TestCoordinatorAndReviewRecoverReleasedReclaim(t *testing.T) {
 			unbound := coordinatorReconcile(t, root, c)
 			testassert.False(t, unbound.Members[s.Entry.TaskID].Dispatch != nil || len(unbound.Members[s.Entry.TaskID].ReleasedDispatches) != 1, "release not checkpointed")
 			testassert.Eq(t, moveCardWith(s.Entry.TaskID, "working", MoveOptions{Owner: "claude", Decision: "reclaim-decision"}), 0, "reclaim failed")
-			progress, err := ReviewTaskProgress(root, s.Entry.TaskID)
-			if err != nil || progress.Status != "requirements-needed" || len(progress.RebindCycles) != 1 {
-				t.Fatal(progress, err)
-			}
+			progress := mustTaskProgress(t, root, s.Entry.TaskID)
+			testassert.False(t, progress.Status != "requirements-needed" || len(progress.RebindCycles) != 1, "%+v", progress)
 			testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, RebindCycles: progress.RebindCycles, Author: "claude", Basis: "reclaim-decision"}))
 			c = coordinatorReconcile(t, root, unbound)
 			m := c.Members[s.Entry.TaskID]
@@ -161,8 +138,8 @@ func TestCoordinatorAndReviewRecoverReleasedReclaim(t *testing.T) {
 			testassert.DeepEq(t, coordinatorReconcile(t, root, c), c, "handoff replay changed checkpoint")
 			// Reconcile a previously observed bound member directly across both changes.
 			old := original.Members[s.Entry.TaskID]
-			err = WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}, Groups: []string{taskStartGroup, reviewControlGroup}}, func(tx *Transaction) error {
-				next, e := reconcileCoordinatorMember(context.Background(), tx, &coordinatorPass{}, s.Entry.TaskID, old, CoordinatorObservation{Revision: transactionRevision(t, root, s.Entry.TaskID)})
+			err := WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}, Groups: []string{taskStartGroup, reviewControlGroup}}, func(tx *Transaction) error {
+				next, e := reconcileCoordinatorMember(t.Context(), tx, &coordinatorPass{}, s.Entry.TaskID, old, CoordinatorObservation{Revision: transactionRevision(t, root, s.Entry.TaskID)})
 				testassert.False(t, e == nil && (next.Dispatch != nil || next.Cycle != m.Cycle), "old bound cursor not recovered")
 				return e
 			})
@@ -185,17 +162,14 @@ func TestCoordinatorRejectsMissingReleaseAndHandoffEvidence(t *testing.T) {
 			root := tempBoard(t)
 			s := coordinatorTodo(t, root, "missing-evidence")
 			testassert.Eq(t, moveCardWith(s.Entry.TaskID, "working", MoveOptions{Owner: "codex"}), 0, "claim")
-			s = transactionSnapshot(t, root, s.Entry.TaskID)
-			testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
-			s = transactionSnapshot(t, root, s.Entry.TaskID)
+			s = mustMoveID(t, root, s.Entry.TaskID, "review")
 			d := prepareTestDispatch(t, root, dispatchInput(s, "evidence"))
-			c := coordinatorClaim(t, root, s.Entry.TaskID)
-			c = coordinatorReconcile(t, root, c)
+			c := coordinatorReconcile(t, root, coordinatorClaim(t, root, s.Entry.TaskID))
 			if damage == "unproven-unbind" {
 				s = transactionSnapshot(t, root, s.Entry.TaskID)
 				text, _ := setMetadata(s.Text, "DISPATCH_ID", "")
 				text, _ = setMetadata(text, "EXECUTION_EPOCH", "")
-				testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error { return tx.Put(s.Entry.TaskID, "spec.md", text) }))
+				mustPutSpec(t, root, s.Entry.TaskID, text)
 			} else {
 				endDispatchCommand(t, d, "cancel", "decision")
 				if damage == "replay-release" {
@@ -207,25 +181,20 @@ func TestCoordinatorRejectsMissingReleaseAndHandoffEvidence(t *testing.T) {
 						c = coordinatorReconcile(t, root, c)
 					}
 					s = transactionSnapshot(t, root, s.Entry.TaskID)
-					lines := strings.Split(s.Text, "\n")
 					var kept []string
-					for _, line := range lines {
+					for line := range strings.SplitSeq(s.Text, "\n") {
 						if !strings.Contains(line, `"kind":"reclaim"`) {
 							kept = append(kept, line)
 						}
 					}
-					testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error { return tx.Put(s.Entry.TaskID, "spec.md", strings.Join(kept, "\n")) }))
+					mustPutSpec(t, root, s.Entry.TaskID, strings.Join(kept, "\n"))
 				} else {
 					s = transactionSnapshot(t, root, s.Entry.TaskID)
 					testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, strings.TrimPrefix(damage, "replay-")))))
 				}
 			}
-			if _, err := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), nil); err == nil {
-				t.Fatal("missing evidence accepted", damage)
-			}
-			after, err := ReadCoordinatorCheckpoint(root, c.GroupID)
-			testassert.NoErr(t, err)
-			coordinatorOnlyBlocked(t, c, after)
+			testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "missing evidence accepted: %s", damage)
+			coordinatorOnlyBlocked(t, c, mustReadCheckpoint(t, root, c.GroupID))
 		})
 	}
 }
@@ -284,23 +253,17 @@ func TestTerminalReleaseRejectsWrongStateOrSupersededBinding(t *testing.T) {
 			testassert.NotEq(t, endDispatchCmd(verb, s.Entry.TaskID, d.Input.ID, d.Revision, "release", "user-decision"), 0, "invalid terminal release accepted")
 			after := transactionSnapshot(t, root, s.Entry.TaskID)
 			testassert.False(t, before.Text != after.Text || before.Revision != after.Revision, "rejection changed card or newer binding")
-			unchanged, err := ReadDispatch(root, s.Entry.TaskID, d.Input.ID)
-			if err != nil || !reflect.DeepEqual(unchanged, d) {
-				t.Fatal("rejection changed old terminal facts", err)
-			}
+			testassert.DeepEq(t, mustReadDispatch(t, root, s.Entry.TaskID, d.Input.ID), d, "rejection changed old terminal facts")
 		})
 	}
 }
 
 func completedRound(t *testing.T, root, id, name string) Dispatch {
 	t.Helper()
-	s := transactionSnapshot(t, root, id)
-	d := prepareTestDispatch(t, root, dispatchInput(s, name))
+	d := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), name))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "review")))
-	read, err := ReadDispatch(root, id, name)
-	testassert.NoErr(t, err)
-	return read
+	return mustReadDispatch(t, root, id, name)
 }
 
 func TestPrepareRecordsCycleAndPredecessor(t *testing.T) {
@@ -318,40 +281,37 @@ func TestDispatchTransitionsRefuseAnotherCycle(t *testing.T) {
 		t.Helper()
 		path := filepath.Join(transactionSnapshot(t, root, id).Entry.Path, "dispatches", d.Input.ID)
 		for _, name := range []string{"state.json", "intent.json"} {
-			data, err := os.ReadFile(filepath.Join(path, name))
-			testassert.NoErr(t, err)
-			if err = os.WriteFile(filepath.Join(path, name), []byte(strings.ReplaceAll(string(data), d.Cycle, "earlier-cycle")), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			p := filepath.Join(path, name)
+			testkit.WriteFile(t, p, strings.ReplaceAll(testkit.ReadFile(t, p), d.Cycle, "earlier-cycle"))
 		}
 	}
-	changed := func(t *testing.T, err error) {
-		t.Helper()
-		var e *Error
-		testassert.False(t, !errors.As(err, &e) || e.Code != "board.dispatch_cycle_changed", "err=%v", err)
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, root string, s Snapshot) error
+	}{
+		{"accept", func(t *testing.T, root string, s Snapshot) error {
+			d := prepareTestDispatch(t, root, dispatchInput(s, "stale-round"))
+			stale(t, root, s.Entry.TaskID, d)
+			_, err := dispatchMove(t, root, d, "working")
+			return err
+		}},
+		{"end", func(t *testing.T, root string, s Snapshot) error {
+			d := prepareTestDispatch(t, root, dispatchInput(s, "stale-round"))
+			stale(t, root, s.Entry.TaskID, d)
+			return EndDispatch(root, s.Entry.TaskID, d.Input.ID, d.Revision, DispatchCancelled, "stop")
+		}},
+		{"settle", func(t *testing.T, root string, s Snapshot) error {
+			d := completedRound(t, root, s.Entry.TaskID, "stale-round")
+			stale(t, root, s.Entry.TaskID, d)
+			return SettleDispatch(root, s.Entry.TaskID, d.Input.ID, d.Revision)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tempBoard(t)
+			s := dispatchCard(t, root, "cycle-"+tc.name)
+			requireBoardCode(t, tc.run(t, root, s), "board.dispatch_cycle_changed")
+		})
 	}
-	t.Run("accept", func(t *testing.T) {
-		root := tempBoard(t)
-		s := dispatchCard(t, root, "cycle-accept")
-		d := prepareTestDispatch(t, root, dispatchInput(s, "stale-round"))
-		stale(t, root, s.Entry.TaskID, d)
-		_, err := dispatchMove(t, root, d, "working")
-		changed(t, err)
-	})
-	t.Run("end", func(t *testing.T) {
-		root := tempBoard(t)
-		s := dispatchCard(t, root, "cycle-end")
-		d := prepareTestDispatch(t, root, dispatchInput(s, "stale-round"))
-		stale(t, root, s.Entry.TaskID, d)
-		changed(t, EndDispatch(root, s.Entry.TaskID, d.Input.ID, d.Revision, DispatchCancelled, "stop"))
-	})
-	t.Run("settle", func(t *testing.T) {
-		root := tempBoard(t)
-		s := dispatchCard(t, root, "cycle-settle")
-		d := completedRound(t, root, s.Entry.TaskID, "stale-round")
-		stale(t, root, s.Entry.TaskID, d)
-		changed(t, SettleDispatch(root, s.Entry.TaskID, d.Input.ID, d.Revision))
-	})
 }
 
 func TestReleaseCycleEqualsDispatchCycle(t *testing.T) {
@@ -359,8 +319,8 @@ func TestReleaseCycleEqualsDispatchCycle(t *testing.T) {
 	s := dispatchCard(t, root, "release-cycle")
 	d := prepareTestDispatch(t, root, dispatchInput(s, "released-round"))
 	testassert.NoErr(t, EndDispatch(root, s.Entry.TaskID, d.Input.ID, d.Revision, DispatchCancelled, "stop"))
-	read, err := ReadDispatch(root, s.Entry.TaskID, d.Input.ID)
-	testassert.False(t, err != nil || read.Release.Cycle != read.Cycle, "release %+v %v", read.Release, err)
+	read := mustReadDispatch(t, root, s.Entry.TaskID, d.Input.ID)
+	testassert.Eq(t, read.Release.Cycle, read.Cycle, "release %+v", read.Release)
 }
 
 // A dispatch in flight across the upgrade has no cycle and must not become a dead end.
@@ -369,13 +329,9 @@ func TestSchemaOneDispatchStaysUsable(t *testing.T) {
 		t.Helper()
 		path := filepath.Join(transactionSnapshot(t, root, id).Entry.Path, "dispatches", d.Input.ID)
 		for _, name := range []string{"state.json", "intent.json"} {
-			data, err := os.ReadFile(filepath.Join(path, name))
-			testassert.NoErr(t, err)
-			text := strings.Replace(string(data), `"schema":2`, `"schema":1`, 1)
-			text = strings.Replace(text, `"cycle":"`+d.Cycle+`",`, "", 1)
-			if err = os.WriteFile(filepath.Join(path, name), []byte(text), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			p := filepath.Join(path, name)
+			text := strings.Replace(testkit.ReadFile(t, p), `"schema":2`, `"schema":1`, 1)
+			testkit.WriteFile(t, p, strings.Replace(text, `"cycle":"`+d.Cycle+`",`, "", 1))
 		}
 	}
 	root := tempBoard(t)
@@ -385,8 +341,8 @@ func TestSchemaOneDispatchStaysUsable(t *testing.T) {
 	downgrade(t, root, id, d)
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "review")))
-	read, err := ReadDispatch(root, id, d.Input.ID)
-	testassert.False(t, err != nil || read.Cycle != "", "read %+v %v", read, err)
+	read := mustReadDispatch(t, root, id, d.Input.ID)
+	testassert.Eq(t, read.Cycle, "", "read %+v", read)
 	testassert.NoErr(t, SettleDispatch(root, id, d.Input.ID, read.Revision))
 	next := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), "legacy-end"))
 	downgrade(t, root, id, next)
@@ -451,10 +407,8 @@ func TestReclaimFollowsASettlement(t *testing.T) {
 	testassert.NoErr(t, SettleDispatch(root, id, d.Input.ID, d.Revision))
 	current := transactionSnapshot(t, root, id)
 	testassert.Err(t, testassert.ErrOf(MoveWithOptions(current.Entry, root, "working", MoveOptions{Owner: "claude"})), "reclaim without a decision passed")
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(current.Entry, root, "working", MoveOptions{Owner: "claude", Decision: "user"})))
-	if cur := ledgerOf(t, root, id).current; cur.Kind != ExecutionReclaim {
-		t.Fatalf("record %+v", cur)
-	}
+	mustMove(t, root, current.Entry, "working", MoveOptions{Owner: "claude", Decision: "user"})
+	testassert.Eq(t, ledgerOf(t, root, id).current.Kind, ExecutionReclaim)
 }
 
 func TestEndingAnAcceptedRoundNeedsADecision(t *testing.T) {
@@ -463,27 +417,20 @@ func TestEndingAnAcceptedRoundNeedsADecision(t *testing.T) {
 	id := s.Entry.TaskID
 	d := prepareTestDispatch(t, root, dispatchInput(s, "accepted-round"))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
-	read, err := ReadDispatch(root, id, d.Input.ID)
-	testassert.NoErr(t, err)
-	var e *Error
-	if err = EndDispatch(root, id, d.Input.ID, read.Revision, DispatchFailed, "stop"); !errors.As(err, &e) || e.Code != "board.dispatch_end_decision_required" {
-		t.Fatalf("err=%v", err)
-	}
+	read := mustReadDispatch(t, root, id, d.Input.ID)
+	requireBoardCode(t, EndDispatch(root, id, d.Input.ID, read.Revision, DispatchFailed, "stop"), "board.dispatch_end_decision_required")
 	testassert.NoErr(t, EndDispatch(root, id, d.Input.ID, read.Revision, DispatchFailed, "stop", "user"))
 }
 
 // legacyRoundFile rewrites one schema 2 dispatch file the way the old binary wrote it.
 func legacyRoundFile(t *testing.T, path string, change func(*Dispatch)) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var d Dispatch
-	testassert.NoErr(t, json.Unmarshal(data, &d))
+	d := testkit.ReadJSON[Dispatch](t, path)
 	d.Schema, d.Cycle, d.PreviousID = 1, "", ""
 	if change != nil {
 		change(&d)
 	}
-	testassert.NoErr(t, os.WriteFile(path, []byte(reviewJSON(d)), 0o600))
+	testkit.WriteFile(t, path, reviewJSON(d))
 }
 
 func legacyRound(t *testing.T, root, id, name string, change func(*Dispatch)) {
@@ -497,9 +444,7 @@ func legacyRound(t *testing.T, root, id, name string, change func(*Dispatch)) {
 // receipt, which is what an old binary left when it replaced the round.
 func silentRound(t *testing.T, root, id string, from Dispatch, name string, created time.Time) {
 	t.Helper()
-	base := filepath.Join(transactionSnapshot(t, root, id).Entry.Path, "dispatches")
-	target := filepath.Join(base, name)
-	testassert.NoErr(t, os.MkdirAll(target, 0o700))
+	target := filepath.Join(transactionSnapshot(t, root, id).Entry.Path, "dispatches", name)
 	for _, file := range []string{"state.json", "intent.json"} {
 		d := from
 		d.Input.ID, d.Input.CreatedAt, d.Input.ConfirmBy = name, created, created.Add(time.Minute)
@@ -507,7 +452,7 @@ func silentRound(t *testing.T, root, id string, from Dispatch, name string, crea
 		if file == "state.json" {
 			d.State = DispatchCancelled
 		}
-		testassert.NoErr(t, os.WriteFile(filepath.Join(target, file), []byte(reviewJSON(d)), 0o600))
+		testkit.WriteFile(t, filepath.Join(target, file), reviewJSON(d))
 	}
 	legacyRound(t, root, id, name, func(d *Dispatch) { d.Accepted, d.Completed, d.Release, d.Settlement = nil, nil, nil, nil })
 }
@@ -549,9 +494,7 @@ func silentRoundsCard(t *testing.T, root, slug string, silent ...string) (string
 	legacyRound(t, root, id, first.Input.ID, nil)
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, first, "working")))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, first, "review")))
-	read, err := ReadDispatch(root, id, first.Input.ID)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, SettleDispatch(root, id, first.Input.ID, read.Revision))
+	testassert.NoErr(t, SettleDispatch(root, id, first.Input.ID, mustReadDispatch(t, root, id, first.Input.ID).Revision))
 	c = coordinatorReconcile(t, root, c)
 	for i, name := range silent {
 		silentRound(t, root, id, first, name, begin.Add(time.Duration(i+1)*time.Minute))
@@ -568,9 +511,7 @@ func TestSilentRoundKeepsItsPlace(t *testing.T) {
 			root := tempBoard(t)
 			id, c := silentRoundsCard(t, root, "silent-place", silent...)
 			want := slices.Concat([]string{"round-first"}, silent, []string{"round-last"})
-			if got := roundNames(t, root, id); !slices.Equal(got, want) {
-				t.Fatalf("rounds %v, want %v", got, want)
-			}
+			testassert.True(t, slices.Equal(roundNames(t, root, id), want), "rounds want %v", want)
 			m := coordinatorReconcile(t, root, c).Members[id]
 			testassert.False(t, m.Blocked != nil || m.Dispatch == nil || m.Dispatch.ID != "round-last", "mirror %+v", m)
 		})
@@ -580,8 +521,7 @@ func TestSilentRoundKeepsItsPlace(t *testing.T) {
 func TestPrepareDispatchFollowsSilentRounds(t *testing.T) {
 	root := tempBoard(t)
 	id, _ := silentRoundsCard(t, root, "silent-prepare", "silent-a", "silent-b")
-	last, err := ReadDispatch(root, id, "round-last")
-	testassert.NoErr(t, err)
+	last := mustReadDispatch(t, root, id, "round-last")
 	testassert.NoErr(t, EndDispatch(root, id, last.Input.ID, last.Revision, DispatchCancelled, "next round"))
 	next := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), "round-next"))
 	testassert.Eq(t, next.PreviousID, "round-last", "round %+v", next)
@@ -669,8 +609,7 @@ func TestDispatchWrapUpRejectsInsufficientExitFacts(t *testing.T) {
 			root, d, exit := wrapUpGrantFixture(t, true)
 			tc.change(&exit)
 			testassert.Err(t, testassert.ErrOf(AuthorizeDispatchWrapUp(root, d.Input.TaskID, d.Input.ID, d.Revision, "coordinator", "原执行者退出", exit)), "insufficient fact authorized wrap-up")
-			got, err := ReadDispatch(root, d.Input.TaskID, d.Input.ID)
-			testassert.NoErr(t, err)
+			got := mustReadDispatch(t, root, d.Input.TaskID, d.Input.ID)
 			testassert.False(t, got.Authorization != d.Authorization || got.WrapUpAuthority != nil, "failed grant changed epoch")
 		})
 	}
@@ -693,8 +632,7 @@ func TestDispatchWrapUpGrantFencesAndRestrictsWrites(t *testing.T) {
 	record := strings.TrimRight(s.Text, "\n") + "\n\n## WRAP_UP_RECORDS\n\n作者：coordinator。已确认集成；只清理任务资源。\n"
 	testassert.NoErr(t, UpdateDocument(root, d.Input.TaskID, UpdateOptions{Document: "spec.md", Text: record, ExpectedRevision: s.Revision, Authorization: next.Authorization}))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, "done")))
-	got, err := ReadDispatch(root, d.Input.TaskID, d.Input.ID)
-	testassert.NoErr(t, err)
+	got := mustReadDispatch(t, root, d.Input.TaskID, d.Input.ID)
 	testassert.False(t, got.State != DispatchCompleted || got.Completed.DeliveryCommit != d.Input.Base, got)
 	s = transactionSnapshot(t, root, d.Input.TaskID)
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(s.Entry.Path, d.Input.Evidence.WrapUp.Artifact.Path))), "move lost relative integration")
@@ -710,11 +648,8 @@ func TestDispatchWrapUpUnknownReconcilesBeforeFencing(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, unknown, "working")))
 	exit.CardRevision = transactionSnapshot(t, root, d.Input.TaskID).Revision
 	testassert.Err(t, testassert.ErrOf(AuthorizeDispatchWrapUp(root, d.Input.TaskID, d.Input.ID, unknown.Revision, "coordinator", "忽略新接受回执", exit)), "concurrent receipt overwritten")
-	current, err := ReadDispatch(root, d.Input.TaskID, d.Input.ID)
-	testassert.NoErr(t, err)
-	exit.Outcome = "reclaimed"
-	exit.Decision = "此前用户已授权回收，进程已退出"
-	exit.ObservedAt = time.Now().UTC()
+	current := mustReadDispatch(t, root, d.Input.TaskID, d.Input.ID)
+	exit.Outcome, exit.Decision, exit.ObservedAt = "reclaimed", "此前用户已授权回收，进程已退出", time.Now().UTC()
 	grant, err := AuthorizeDispatchWrapUp(root, d.Input.TaskID, d.Input.ID, current.Revision, "coordinator", "合法回收后代收尾", exit)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, grant.Authorization.Epoch, current.Authorization.Epoch+1, "did not isolate accepted executor")
@@ -724,7 +659,7 @@ func TestDispatchWrapUpUnknownReconcilesBeforeFencing(t *testing.T) {
 func TestDispatchWrapUpIntegrationCannotBeSubstituted(t *testing.T) {
 	root, d, _ := wrapUpGrantFixture(t, false)
 	s := transactionSnapshot(t, root, d.Input.TaskID)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(s.Entry.Path, d.Input.Evidence.WrapUp.Artifact.Path), []byte("{}\n"), 0600))
+	testkit.WriteFile(t, filepath.Join(s.Entry.Path, d.Input.Evidence.WrapUp.Artifact.Path), "{}\n")
 	testassert.Err(t, testassert.ErrOf(BeginDispatchAttempt(root, d.Input.TaskID, d.Input.ID, d.Revision)), "forged integration sent")
 	testassert.Err(t, ValidateDispatchEvidence(root, d.Input.TaskID, d.Input.ID), "forged integration read as valid")
 }
@@ -735,46 +670,35 @@ func TestDispatchWrapUpRecordAndCompletionKeepOriginalEvidence(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, grant, "working")))
 	s := transactionSnapshot(t, root, d.Input.TaskID)
-	record := "wrap-up/" + d.Input.ID + "-2.md"
-	options := UpdateOptions{Document: record, Text: "作者：coordinator。完成受授权清理。\n", ExpectedRevision: s.Revision, Authorization: grant.Authorization}
+	options := UpdateOptions{Document: "wrap-up/" + d.Input.ID + "-2.md", Text: "作者：coordinator。完成受授权清理。\n", ExpectedRevision: s.Revision, Authorization: grant.Authorization}
 	testassert.NoErr(t, UpdateDocument(root, d.Input.TaskID, options))
-	s = transactionSnapshot(t, root, d.Input.TaskID)
-	options.ExpectedRevision = s.Revision
+	options.ExpectedRevision = transactionSnapshot(t, root, d.Input.TaskID).Revision
 	testassert.NoErr(t, UpdateDocument(root, d.Input.TaskID, options), "identical record retry")
-	s = transactionSnapshot(t, root, d.Input.TaskID)
-	options.ExpectedRevision = s.Revision
-	options.Text = "替换先前结论"
+	options.ExpectedRevision, options.Text = transactionSnapshot(t, root, d.Input.TaskID).Revision, "替换先前结论"
 	testassert.Err(t, UpdateDocument(root, d.Input.TaskID, options), "on-behalf record overwritten")
 	s = transactionSnapshot(t, root, d.Input.TaskID)
 	report := UpdateOptions{Document: "report.md", Text: "报告\n", ExpectedRevision: s.Revision, Authorization: grant.Authorization}
-	if err = UpdateDocument(root, d.Input.TaskID, report); err == nil || !strings.Contains(err.Error(), "kander dispatch fail") {
-		t.Fatalf("wrap-up report hint: %v", err)
-	}
-	source := d.Input.Evidence.WrapUp.Git.SourceCommit
-	integration := d.Input.Evidence.WrapUp.Artifact
+	testassert.ErrContains(t, UpdateDocument(root, d.Input.TaskID, report), "kander dispatch fail", "wrap-up report hint")
+	source, integration := d.Input.Evidence.WrapUp.Git.SourceCommit, d.Input.Evidence.WrapUp.Artifact
 	for _, tc := range []struct {
 		name string
 		o    MoveOptions
 		want []string
 	}{
-		{"own final commit", MoveOptions{DeliveryCommit: strings.Repeat("c", 40)}, []string{"expected --delivery-commit " + source, `got "` + strings.Repeat("c", 40) + `"`, "intent.evidence.wrap_up.git.source_commit"}},
+		{"own final commit", MoveOptions{DeliveryCommit: sha("c")}, []string{"expected --delivery-commit " + source, `got "` + sha("c") + `"`, "intent.evidence.wrap_up.git.source_commit"}},
 		{"integration as disposition", MoveOptions{DeliveryCommit: source, Disposition: &integration}, []string{"takes no --disposition", "--delivery-commit " + source}},
 	} {
 		tc.o.Result, tc.o.Authorization = "completed", grant.Authorization
-		_, err = MoveWithOptions(s.Entry, root, "done", tc.o)
-		var boardErr *Error
-		testassert.False(t, !errors.As(err, &boardErr) || boardErr.Code != "board.dispatch_evidence_invalid", "%s: %v", tc.name, err)
+		boardErr := requireBoardCode(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "done", tc.o)), "board.dispatch_evidence_invalid", tc.name)
 		for _, part := range tc.want {
 			testassert.Contains(t, boardErr.Message, part, "%s: message lacks %q: %s", tc.name, part, boardErr.Message)
 		}
-		if s = transactionSnapshot(t, root, d.Input.TaskID); s.Entry.State != "working" {
-			t.Fatalf("%s: refused completion moved the card to %s", tc.name, s.Entry.State)
-		}
+		s = transactionSnapshot(t, root, d.Input.TaskID)
+		testassert.Eq(t, s.Entry.State, "working", "%s: refused completion moved the card", tc.name)
 	}
 	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, d.Input.Evidence.WrapUp.Artifact.Path)))
 	testassert.Err(t, testassert.ErrOf(dispatchMove(t, root, grant, "done")), "missing integration evidence completed")
-	current, err := ReadDispatch(root, d.Input.TaskID, d.Input.ID)
-	testassert.NoErr(t, err)
+	current := mustReadDispatch(t, root, d.Input.TaskID, d.Input.ID)
 	testassert.False(t, current.State != DispatchAccepted || current.Completed != nil, "invalid completion persisted")
 }
 
@@ -782,41 +706,37 @@ func TestDispatchWrapUpSnapshotUsesCurrentGrantDeadline(t *testing.T) {
 	root, d, exit := wrapUpGrantFixture(t, true)
 	grant, err := AuthorizeDispatchWrapUp(root, d.Input.TaskID, d.Input.ID, d.Revision, "coordinator", "确认退出", exit)
 	testassert.NoErr(t, err)
-	view, err := ScanDispatchesContext(context.Background(), root, []string{d.Input.TaskID})
+	view, err := ScanDispatchesContext(t.Context(), root, []string{d.Input.TaskID})
 	testassert.NoErr(t, err)
 	fact, err := view.CurrentDispatch(d.Input.TaskID)
 	testassert.NoErr(t, err)
-	if fact.Epoch != grant.Authorization.Epoch || !fact.ConfirmBy.Equal(grant.WrapUpAuthority.ConfirmBy) || !fact.ConfirmBy.After(time.Now()) || !grant.Input.ConfirmBy.Equal(d.Input.ConfirmBy) {
-		t.Fatal("snapshot used expired original deadline", fact)
-	}
+	testassert.False(t, fact.Epoch != grant.Authorization.Epoch || !fact.ConfirmBy.Equal(grant.WrapUpAuthority.ConfirmBy) || !fact.ConfirmBy.After(time.Now()) || !grant.Input.ConfirmBy.Equal(d.Input.ConfirmBy), "snapshot used expired original deadline: %+v", fact)
 }
 
-func TestWrapUpTargetRefAcceptsEitherMainline(t *testing.T) {
-	for _, ref := range []string{"refs/heads/develop", "refs/remotes/origin/develop", "refs/heads/main", "refs/remotes/origin/main"} {
-		testassert.True(t, mainlineTargetRef(ref), "rejected %s", ref)
-	}
-	for _, ref := range []string{"", "develop", "main", "refs/heads/task", "refs/heads/group/g", "refs/remotes/upstream/main", "refs/tags/main"} {
-		testassert.False(t, mainlineTargetRef(ref), "accepted %s", ref)
-	}
-}
-
-func TestWrapUpTargetFollowsEitherMainlineWithoutReceipt(t *testing.T) {
-	for _, ref := range []string{"refs/heads/develop", "refs/remotes/origin/develop", "refs/heads/main", "refs/remotes/origin/main"} {
-		testassert.True(t, validWrapUpTarget(DispatchIntegration{CWD: "/repo", TargetRef: ref}, ""), "local wrap-up rejected %s", ref)
-	}
-	testassert.False(t, validWrapUpTarget(DispatchIntegration{CWD: "/repo", TargetRef: "refs/heads/release"}, ""), "local wrap-up accepted a non-mainline target")
-}
-
-func TestWrapUpTargetWithReceiptKeepsServiceBinding(t *testing.T) {
-	receipt := DispatchIntegration{
-		CWD:                   "project:demo",
-		TargetRef:             "refs/heads/main",
-		IntegrationID:         "i-" + strings.Repeat("a", 64),
-		IntegrationExecution:  "execution-1",
-		IntegrationGeneration: 1,
-	}
-	testassert.True(t, validWrapUpTarget(receipt, ""), "portable wrap-up into main rejected")
-	local := receipt
-	local.CWD = "/repo"
-	testassert.False(t, validWrapUpTarget(local, ""), "a receipt-bound wrap-up accepted a local CWD")
+func TestWrapUpTargetRef(t *testing.T) {
+	mainlines := []string{"refs/heads/develop", "refs/remotes/origin/develop", "refs/heads/main", "refs/remotes/origin/main"}
+	t.Run("accepts_either_mainline", func(t *testing.T) {
+		for _, ref := range mainlines {
+			testassert.True(t, mainlineTargetRef(ref), "rejected %s", ref)
+		}
+		for _, ref := range []string{"", "develop", "main", "refs/heads/task", "refs/heads/group/g", "refs/remotes/upstream/main", "refs/tags/main"} {
+			testassert.False(t, mainlineTargetRef(ref), "accepted %s", ref)
+		}
+	})
+	t.Run("follows_either_mainline_without_receipt", func(t *testing.T) {
+		for _, ref := range mainlines {
+			testassert.True(t, validWrapUpTarget(DispatchIntegration{CWD: "/repo", TargetRef: ref}, ""), "local wrap-up rejected %s", ref)
+		}
+		testassert.False(t, validWrapUpTarget(DispatchIntegration{CWD: "/repo", TargetRef: "refs/heads/release"}, ""), "local wrap-up accepted a non-mainline target")
+	})
+	t.Run("with_receipt_keeps_service_binding", func(t *testing.T) {
+		receipt := DispatchIntegration{
+			CWD: "project:demo", TargetRef: "refs/heads/main",
+			IntegrationID: "i-" + strings.Repeat("a", 64), IntegrationExecution: "execution-1", IntegrationGeneration: 1,
+		}
+		testassert.True(t, validWrapUpTarget(receipt, ""), "portable wrap-up into main rejected")
+		local := receipt
+		local.CWD = "/repo"
+		testassert.False(t, validWrapUpTarget(local, ""), "a receipt-bound wrap-up accepted a local CWD")
+	})
 }

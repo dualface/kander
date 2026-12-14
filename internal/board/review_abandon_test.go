@@ -1,7 +1,6 @@
 package board
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // abandonBoard is a one-card board with a sealed plan that requires PMQA. Its
@@ -23,22 +23,14 @@ type abandonBoard struct {
 
 func newAbandonBoard(t *testing.T) abandonBoard {
 	t.Helper()
-	root := tempBoard(t)
-	id := gateCard(t, root, "abandon-card")
-	gatePlan(t, root, []string{id}, archiveRequirements())
+	root, id, _ := seedGateBoard(t, "abandon-card", archiveRequirements())
 	return abandonBoard{root: root, id: id}
 }
 
 // unpublished finalizes a successful run of the batch without publishing it.
 func (b abandonBoard) unpublished(t *testing.T, runID string) ReviewRun {
 	t.Helper()
-	input := archiveInput([]string{b.id}, runID, "PMQA")
-	run, _, err := PrepareReviewRun(b.root, input, nil, nil, archiveOriginals(), "test")
-	testassert.NoErr(t, err)
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	run, err = FinalizeReviewRun(b.root, run, structuredReport(emptyFindings()))
-	testassert.NoErr(t, err)
-	return run
+	return mustFinalizeRun(t, b.root, archiveInput([]string{b.id}, runID, "PMQA"), nil, nil, structuredReport(emptyFindings()))
 }
 
 func (b abandonBoard) published(t *testing.T, runID string) ReviewRun {
@@ -74,9 +66,7 @@ func snapshotFiles(t *testing.T, root, id string) map[string]string {
 // runRecord is the stored run.json of runID.
 func runRecord(t *testing.T, root, runID string) string {
 	t.Helper()
-	data, err := os.ReadFile(control(root, "groups", reviewControlGroup, "runs", runID, "run.json"))
-	testassert.NoErr(t, err)
-	return string(data)
+	return testkit.ReadFile(t, control(root, "groups", reviewControlGroup, "runs", runID, "run.json"))
 }
 
 // abandonTouched is what an abandon that was refused must leave alone.
@@ -103,15 +93,13 @@ func TestAbandonRetiresARunThatWasNeverPublished(t *testing.T) {
 	testassert.ErrContains(t, testassert.ErrOf(PublishReviewDisposition(b.root, "batch")), "lost-writer: incomplete publication", "an unpublished run did not block the aggregation")
 	before := b.touched(t, run.RunID)
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
-	stored, err := ReadReviewRun(b.root, run.RunID)
-	testassert.NoErr(t, err)
+	stored := mustReadRun(t, b.root, run.RunID)
 	testassert.False(t, stored.Abandonment == nil || stored.Abandonment.Decision != "user decision 2026-11-19" || stored.Abandonment.Reason == "" || stored.Abandonment.AbandonedAt == "", "the abandonment is not recorded: %+v", stored.Abandonment)
 	testassert.False(t, !stored.Published[b.id] || !containsID(stored.SkippedMembers, b.id), "the member is not settled: %+v", stored)
 	after := b.touched(t, run.RunID)
 	testassert.False(t, after.card.Revision != before.card.Revision || !reflect.DeepEqual(after.files, before.files), "the abandon wrote into the member card")
-	if indexes, err := ParseReviewIndexes(after.card.Text); err != nil || len(indexes) != 0 {
-		t.Fatalf("REVIEWS has rows after an abandon: %v %v", indexes, err)
-	}
+	indexes, err := ParseReviewIndexes(after.card.Text)
+	testassert.False(t, err != nil || len(indexes) != 0, "REVIEWS has rows after an abandon: %v %v", indexes, err)
 }
 
 func TestAbandonRefusalsWriteNothing(t *testing.T) {
@@ -144,10 +132,7 @@ func TestAbandonRefusalsWriteNothing(t *testing.T) {
 		"batch is closed": {
 			setup: func(t *testing.T, b abandonBoard) string {
 				run := b.unpublished(t, "late-run")
-				err := WithTransaction(b.root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
-					return tx.PutGroup(reviewControlGroup, closureName(run.BatchID), reviewJSON(ReviewClosure{Schema: 1, BatchID: run.BatchID}))
-				})
-				testassert.NoErr(t, err)
+				mustPutGroup(t, b.root, reviewControlGroup, closureName(run.BatchID), reviewJSON(ReviewClosure{Schema: 1, BatchID: run.BatchID}))
 				return run.RunID
 			},
 			want: "is closed",
@@ -157,10 +142,7 @@ func TestAbandonRefusalsWriteNothing(t *testing.T) {
 				run := b.unpublished(t, "head-run")
 				successor := run
 				successor.RunID, successor.PreviousRunID, successor.ReviewedCommit = "tail-run", run.RunID, run.Commit
-				err := WithTransaction(b.root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
-					return tx.PutGroup(reviewControlGroup, reviewRunName(successor.RunID), reviewJSON(successor))
-				})
-				testassert.NoErr(t, err)
+				mustPutGroup(t, b.root, reviewControlGroup, reviewRunName(successor.RunID), reviewJSON(successor))
 				return run.RunID
 			},
 			want: "tail-run",
@@ -168,10 +150,7 @@ func TestAbandonRefusalsWriteNothing(t *testing.T) {
 		"no live member": {
 			setup: func(t *testing.T, b abandonBoard) string {
 				run := b.unpublished(t, "no-live")
-				err := WithTransaction(b.root, LockScope{Tasks: []string{b.id}, ExclusiveBoard: true}, func(tx *Transaction) error {
-					return tx.Relocate(b.id, "done")
-				})
-				testassert.NoErr(t, err)
+				relocateCards(t, b.root, "done", b.id)
 				return run.RunID
 			},
 			want: "no member of this run is in working or review",
@@ -244,9 +223,8 @@ func TestAbandonedRunNoLongerBlocksTheBatch(t *testing.T) {
 	lost := b.unpublished(t, "lost-run")
 	good := b.published(t, "good-run")
 	testassert.ErrContains(t, testassert.ErrOf(PublishReviewDisposition(b.root, "batch")), "lost-run: incomplete publication", "the unpublished run did not block the aggregation")
-	if problems, err := CheckReviewEvidence(b.root, []string{b.id}); err != nil || len(problems) == 0 {
-		t.Fatalf("check did not report the unpublished run: %v %v", problems, err)
-	}
+	problems, err := CheckReviewEvidence(b.root, []string{b.id})
+	testassert.False(t, err != nil || len(problems) == 0, "check did not report the unpublished run: %v %v", problems, err)
 	goodBefore := runRecord(t, b.root, good.RunID)
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(lost.RunID)))
 	testassert.Eq(t, runRecord(t, b.root, good.RunID), goodBefore, "the abandon rewrote another run of the batch")
@@ -255,9 +233,7 @@ func TestAbandonedRunNoLongerBlocksTheBatch(t *testing.T) {
 	testassert.False(t, len(view.Runs) != 1 || view.Runs[0].Run.RunID != good.RunID || view.Runs[0].Findings == nil, "the view lost the findings of the other run or kept the abandoned one: %+v", view.Runs)
 	want := []ReviewAbandonedRun{{RunID: lost.RunID, Decision: "user decision 2026-11-19", Reason: abandonRequest("").Reason}}
 	testassert.DeepEq(t, view.AbandonedRuns, want, "abandoned_runs = %+v", view.AbandonedRuns)
-	if problems, err := CheckReviewEvidence(b.root, []string{b.id}); err != nil || len(problems) != 0 {
-		t.Fatalf("check reports the abandoned run: %v %v", problems, err)
-	}
+	requireNoReviewProblems(t, b.root, b.id)
 	closure, err := b.closeBatchWith(t, good)
 	testassert.NoErr(t, err)
 	testassert.DeepEq(t, closure.View.AbandonedRuns, want, "the closure lost the audit line: %+v", closure.View.AbandonedRuns)
@@ -271,25 +247,19 @@ func TestAbandonedRunNoLongerBlocksTheBatch(t *testing.T) {
 func TestBatchViewWithoutAnAbandonedRunKeepsItsBytes(t *testing.T) {
 	b := newAbandonBoard(t)
 	b.published(t, "plain-run")
-	view, err := ReadReviewBatchView(b.root, "batch")
-	testassert.NoErr(t, err)
-	testassert.NotContains(t, reviewJSON(view), `"abandoned_runs"`, "a view without an abandoned run carries the field")
-	run, err := ReadReviewRun(b.root, "plain-run")
-	testassert.NoErr(t, err)
-	encoded := reviewJSON(run)
+	testassert.NotContains(t, reviewJSON(mustReadBatchView(t, b.root, "batch")), `"abandoned_runs"`, "a view without an abandoned run carries the field")
+	encoded := reviewJSON(mustReadRun(t, b.root, "plain-run"))
 	testassert.NotContains(t, encoded, `"abandonment"`, "a run that was never abandoned carries the field: %s", encoded)
 	var decoded ReviewRun
-	if err := DecodeReviewJSON([]byte(encoded), &decoded); err != nil || reviewJSON(decoded) != encoded {
-		t.Fatalf("re-encoding changed the run: %v", err)
-	}
+	testassert.NoErr(t, DecodeReviewJSON([]byte(encoded), &decoded))
+	testassert.Eq(t, reviewJSON(decoded), encoded, "re-encoding changed the run")
 }
 
 func TestClosingNeedsANewRunWhenTheOnlyRunWasAbandoned(t *testing.T) {
 	b := newAbandonBoard(t)
 	run := b.unpublished(t, "only-run")
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
-	view, err := ReadReviewBatchView(b.root, "batch")
-	testassert.NoErr(t, err)
+	view := mustReadBatchView(t, b.root, "batch")
 	request := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: view.Batch.Revision, ViewHash: ReviewViewDigest(view), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(run)}}
 	testassert.ErrContains(t, testassert.ErrOf3(ReviewClosureEdges(view, request)), "required successful role conclusion", "an abandoned run satisfied the role")
 }
@@ -307,11 +277,9 @@ func TestAbandonedRunCannotBePreparedPublishedOrUsedAsPredecessor(t *testing.T) 
 	next.PreviousRunID, next.ReviewedCommit = run.RunID, run.Commit
 	testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(b.root, next, nil, nil, archiveOriginals(), "test")), abandoned, "an abandoned run became a predecessor")
 	testassert.ErrContains(t, testassert.ErrOf(PublishReviewRunAtomic(b.root, run.RunID)), abandoned, "an abandoned run was published")
-	if _, failures, err := PublishReviewRun(b.root, run.RunID); err != nil || len(failures) != 1 || !strings.Contains(failures[b.id].Error(), abandoned) {
-		t.Fatalf("per-card publication of an abandoned run: %v %v", failures, err)
-	}
-	stored, err := ReadReviewRun(b.root, run.RunID)
-	testassert.NoErr(t, err)
+	_, failures, err := PublishReviewRun(b.root, run.RunID)
+	testassert.False(t, err != nil || len(failures) != 1 || !strings.Contains(failures[b.id].Error(), abandoned), "per-card publication of an abandoned run: %v %v", failures, err)
+	stored := mustReadRun(t, b.root, run.RunID)
 	err = WithTransaction(b.root, reviewScope(stored.TaskIDs, true), func(tx *Transaction) error { return verifyPublishedReview(tx, stored) })
 	testassert.ErrContains(t, err, abandoned, "verifyPublishedReview accepted an abandoned run")
 	testassert.ErrContains(t, ReviewPublicationComplete(b.root, run.RunID), abandoned, "ReviewPublicationComplete accepted an abandoned run")
@@ -341,8 +309,7 @@ func TestHintOnlyForFinalizedIncompletePublication(t *testing.T) {
 	english(t)
 	b := newAbandonBoard(t)
 	b.unpublished(t, "hint-final")
-	_, _, err := PrepareReviewRun(b.root, archiveInput([]string{b.id}, "hint-open", "PMQA"), nil, nil, archiveOriginals(), "test")
-	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(b.root, archiveInput([]string{b.id}, "hint-open", "PMQA"), nil, nil, archiveOriginals(), "test")))
 	problems, err := CheckReviewEvidence(b.root, []string{b.id})
 	testassert.NoErr(t, err)
 	var final, unfinished string
@@ -356,9 +323,9 @@ func TestHintOnlyForFinalizedIncompletePublication(t *testing.T) {
 	}
 	testassert.False(t, !strings.Contains(final, "kander review abandon") || !strings.Contains(final, "same run ID"), "check gives no next step for a finalized run: %q", final)
 	testassert.False(t, unfinished == "" || strings.Contains(unfinished, "kander review abandon"), "check offers an abandon for a run that is not finalized: %q", unfinished)
-	if _, err := PublishReviewDisposition(b.root, "batch"); err == nil || !strings.Contains(err.Error(), "incomplete publication") || !strings.Contains(err.Error(), "kander review abandon") {
-		t.Fatalf("aggregation gives no next step: %v", err)
-	}
+	_, err = PublishReviewDisposition(b.root, "batch")
+	testassert.ErrContains(t, err, "incomplete publication", "aggregation gives no next step")
+	testassert.ErrContains(t, err, "kander review abandon", "aggregation gives no next step")
 }
 
 // These probes pin how the two admissions of a plan treat a card that ran outside
@@ -372,13 +339,7 @@ func strayFinished(t *testing.T, root, id, batch string) ReviewRun {
 	t.Helper()
 	in := archiveInput([]string{id}, "stray-lost", "PMQA")
 	in.BatchID, in.Base, in.Commit = batch, sha("b"), sha("c")
-	run, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
-	testassert.NoErr(t, err)
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-		t.Fatal(err)
-	}
-	return run
+	return mustFinalizeRun(t, root, in, archiveRequirements(), nil, structuredReport(emptyFindings()))
 }
 
 // controlFiles reads the raw bytes of the named control files, keyed by name.
@@ -510,9 +471,8 @@ func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 			// Once the group has no active parallel unsealed plan, the refused card still gets a plan of its own that names the stray batch.
 			w.relocate(t, w.first, "archived")
 			testassert.NoErr(t, CreateReviewPlan(w.root, strayAdoptingPlan(w.second, "probe-own")), "the card got no plan of its own")
-			if id, ok := w.planOf(t, w.second); !ok || id != "probe-own" {
-				t.Fatalf("the plan pointer of the card is %q", id)
-			}
+			id, ok := w.planOf(t, w.second)
+			testassert.False(t, !ok || id != "probe-own", "the plan pointer of the card is %q", id)
 		})
 	}
 }
@@ -572,11 +532,8 @@ func TestAbandonedOffPlanRunIsAdoptedByANewPlan(t *testing.T) {
 			other.Batches[0].TargetCommit = sha("d")
 			testassert.ErrContains(t, CreateReviewPlan(root, other), "existing batch/plan mismatch", "a batch with another binding was not refused")
 			testassert.NoErr(t, CreateReviewPlan(root, strayAdoptingPlan(id, "probe-adopt")), "the plan that names the stray batch was refused")
-			progress, err := ReviewTaskProgress(root, id)
-			testassert.False(t, err != nil || progress.PlanID != "probe-adopt", "the card is not planned: %+v, %v", progress, err)
-			if batch, err := ReadReviewBatch(root, "stray"); err != nil || batch.PlanID != "probe-adopt" {
-				t.Fatalf("the stray batch is not in the plan: %+v, %v", batch, err)
-			}
+			testassert.Eq(t, mustTaskProgress(t, root, id).PlanID, "probe-adopt", "the card is not planned")
+			testassert.Eq(t, mustReadBatch(t, root, "stray").PlanID, "probe-adopt", "the stray batch is not in the plan")
 		})
 	}
 }
@@ -609,20 +566,12 @@ func abandonedRun(id, role string) ReviewRun {
 func TestChainHeadsIgnoreAbandonedRuns(t *testing.T) {
 	root := plainRun("root", "PMQA")
 	dead := abandonedRun("dead", "PMQA")
-	if heads := reviewChainHeads([]ReviewRun{root, dead}, "PMQA"); !slices.Equal(heads, []string{"root"}) {
-		t.Fatalf("an abandoned ok run is a chain head: %v", heads)
-	}
+	testassert.True(t, slices.Equal(reviewChainHeads([]ReviewRun{root, dead}, "PMQA"), []string{"root"}), "an abandoned ok run is a chain head")
 	dead.PreviousRunID = "root"
-	if heads := reviewChainHeads([]ReviewRun{root, dead}, "PMQA"); !slices.Equal(heads, []string{"root"}) {
-		t.Fatalf("an abandoned run made its predecessor referenced: %v", heads)
-	}
+	testassert.True(t, slices.Equal(reviewChainHeads([]ReviewRun{root, dead}, "PMQA"), []string{"root"}), "an abandoned run made its predecessor referenced")
 	batch := ReviewBatch{BatchID: "b", Requirements: archiveRequirements()}
-	if actions := duplicateRunActions(batch, []ReviewRun{root, abandonedRun("twin", "PMQA")}); len(actions) != 0 {
-		t.Fatalf("an abandoned run is a duplicate head: %+v", actions)
-	}
-	if actions := duplicateRunActions(batch, []ReviewRun{root, plainRun("twin", "PMQA")}); len(actions) != 1 {
-		t.Fatalf("two live heads are no duplicate: %+v", actions)
-	}
+	testassert.Len(t, duplicateRunActions(batch, []ReviewRun{root, abandonedRun("twin", "PMQA")}), 0, "an abandoned run is a duplicate head")
+	testassert.Len(t, duplicateRunActions(batch, []ReviewRun{root, plainRun("twin", "PMQA")}), 1, "two live heads are no duplicate")
 }
 
 func TestFixEvidenceIgnoresAnAbandonedSuccessor(t *testing.T) {
@@ -630,19 +579,16 @@ func TestFixEvidenceIgnoresAnAbandonedSuccessor(t *testing.T) {
 	run.TaskIDs = []string{"task"}
 	ref := DispatchFindingReference{FindingRef: FindingRef{RunID: run.RunID, FindingID: "PMQA-001"}}
 	check := func(successor ReviewRun) []string {
-		c := fixRunCheck{in: DispatchInput{TaskID: "task"}, runs: []ReviewRun{run, successor}}
-		return c.problems(run, ref)
+		return fixRunCheck{in: DispatchInput{TaskID: "task"}, runs: []ReviewRun{run, successor}}.problems(run, ref)
 	}
 	live := plainRun("later-run", "PMQA")
 	live.PreviousRunID = run.RunID
-	if problems := check(live); len(problems) != 1 || !strings.Contains(problems[0], "later-run") {
-		t.Fatalf("a live successor does not supersede the round: %v", problems)
-	}
+	problems := check(live)
+	testassert.Len(t, problems, 1, "a live successor does not supersede the round")
+	testassert.Contains(t, problems[0], "later-run")
 	dead := live
 	dead.Abandonment = &ReviewAbandonment{Decision: "d", Reason: "r"}
-	if problems := check(dead); len(problems) != 0 {
-		t.Fatalf("an abandoned successor superseded the round: %v", problems)
-	}
+	testassert.Len(t, check(dead), 0, "an abandoned successor superseded the round")
 }
 
 func TestProgressAndPendingDispositionsSkipAnAbandonedRun(t *testing.T) {
@@ -697,9 +643,8 @@ func TestSettledReadersTreatAnAbandonedRunAsSettled(t *testing.T) {
 func transactionRun(t *testing.T, tx *Transaction, runID string) ReviewRun {
 	t.Helper()
 	var run ReviewRun
-	if ok, err := readReviewJSON(tx, reviewRunName(runID), &run); err != nil || !ok {
-		t.Fatalf("run %s: %v %v", runID, ok, err)
-	}
+	ok, err := readReviewJSON(tx, reviewRunName(runID), &run)
+	testassert.False(t, err != nil || !ok, "run %s: %v %v", runID, ok, err)
 	return run
 }
 
@@ -730,18 +675,12 @@ func TestCoordinatorMirrorSkipsAnAbandonedRun(t *testing.T) {
 	s := coordinatorCard(t, root, "abandoned-mirror")
 	c := coordinatorClaim(t, root, s.Entry.TaskID)
 	gatePlan(t, root, []string{s.Entry.TaskID}, archiveRequirements())
-	run, _, err := PrepareReviewRun(root, archiveInput([]string{s.Entry.TaskID}, "mirror-run", "PMQA"), nil, nil, archiveOriginals(), "test")
-	testassert.NoErr(t, err)
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-		t.Fatal(err)
-	}
+	run := mustFinalizeRun(t, root, archiveInput([]string{s.Entry.TaskID}, "mirror-run", "PMQA"), nil, nil, structuredReport(emptyFindings()))
 	testassert.NoErr(t, MoveEntryTo(t, root, s.Entry.TaskID, "working"))
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(root, abandonRequest(run.RunID)))
 	c = coordinatorReconcile(t, root, c)
-	if m := c.Members[s.Entry.TaskID]; m.Review == nil || len(m.Review.Runs) != 0 {
-		t.Fatalf("the mirror kept the abandoned run: %+v", m.Review)
-	}
+	m := c.Members[s.Entry.TaskID]
+	testassert.False(t, m.Review == nil || len(m.Review.Runs) != 0, "the mirror kept the abandoned run: %+v", m.Review)
 }
 
 // MoveEntryTo moves a card to state with the plain entry move.
@@ -759,22 +698,14 @@ func TestAbandonedStrayRunIsNotBoundByAResolution(t *testing.T) {
 	s := defaultStrayBoard(t, "abandoned-stray")
 	var lost ReviewRun
 	withoutPlanPointer(t, s.root, s.ids, func() {
-		run, _, err := PrepareReviewRun(s.root, strayRunInput(s.ids, strayBatchID, "stray-lost"), nil, nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if lost, err = FinalizeReviewRun(s.root, run, structuredReport(emptyFindings())); err != nil {
-			t.Fatal(err)
-		}
+		lost = mustFinalizeRun(t, s.root, strayRunInput(s.ids, strayBatchID, "stray-lost"), nil, nil, structuredReport(emptyFindings()))
 	})
 	testassert.Err(t, s.resolve(s.request(t, s.fixed())), "the unpublished stray run did not block the resolution")
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(s.root, ReviewAbandonRequest{RunID: lost.RunID, Decision: "d", Reason: "r"}))
 	s.mustResolve(t)
-	data, err := os.ReadFile(control(s.root, "groups", reviewControlGroup, "plan-history", s.plan, fmt.Sprintf("%d.json", s.revision(t))))
-	testassert.NoErr(t, err)
-	var history struct {
+	history := testkit.ReadJSON[struct {
 		Resolution ReviewBatchResolution `json:"resolution"`
-	}
-	testassert.NoErr(t, json.Unmarshal(data, &history))
+	}](t, control(s.root, "groups", reviewControlGroup, "plan-history", s.plan, fmt.Sprintf("%d.json", s.revision(t))))
 	testassert.False(t, len(history.Resolution.Runs) != 1 || history.Resolution.Runs[0].RunID != s.run.RunID, "the resolution bound the abandoned run: %+v", history.Resolution.Runs)
 }
 
@@ -789,12 +720,7 @@ func TestAbandonedOnlyRunLeavesNoUnplannedBatch(t *testing.T) {
 	s.closeClean(t, "b1", strayFirst, straySecond, s.ids)
 	var lost ReviewRun
 	withoutPlanPointer(t, s.root, s.ids, func() {
-		run, _, err := PrepareReviewRun(s.root, strayRunInput(s.ids, strayBatchID, "stray-only"), archiveRequirements(), nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if lost, err = FinalizeReviewRun(s.root, run, structuredReport(emptyFindings())); err != nil {
-			t.Fatal(err)
-		}
+		lost = mustFinalizeRun(t, s.root, strayRunInput(s.ids, strayBatchID, "stray-only"), archiveRequirements(), nil, structuredReport(emptyFindings()))
 	})
 	testassert.Contains(t, s.problems(s.ids[0]), "unplanned execution batch: "+strayBatchID, "the stray batch is not reported before the abandon")
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(s.root, ReviewAbandonRequest{RunID: lost.RunID, Decision: "d", Reason: "r"}))
@@ -808,11 +734,8 @@ func TestPrepareOfAnAbandonedRunSaysSoAfterTheMembersFinished(t *testing.T) {
 	b := newAbandonBoard(t)
 	run := b.unpublished(t, "finished-run")
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
-	err := WithTransaction(b.root, LockScope{Tasks: []string{b.id}, ExclusiveBoard: true}, func(tx *Transaction) error {
-		return tx.Relocate(b.id, "done")
-	})
-	testassert.NoErr(t, err)
-	_, _, err = PrepareReviewRun(b.root, archiveInput([]string{b.id}, run.RunID, "PMQA"), nil, nil, archiveOriginals(), "test")
+	relocateCards(t, b.root, "done", b.id)
+	_, _, err := PrepareReviewRun(b.root, archiveInput([]string{b.id}, run.RunID, "PMQA"), nil, nil, archiveOriginals(), "test")
 	testassert.ErrContains(t, err, "abandoned", "the abandoned message is hidden by the member state")
 }
 
@@ -822,20 +745,11 @@ func TestPrepareOfAnAbandonedRunSaysSoAfterTheMembersFinished(t *testing.T) {
 func TestAbandonedRunStaysAnUnplannedRunForAddMembers(t *testing.T) {
 	var run ReviewRun
 	w := newMembersWorldWithPrePlan(t, "abandoned-join", false, func(root, second string) {
-		in := archiveInput([]string{second}, "stray-lost", "PMQA")
-		in.BatchID, in.Base, in.Commit = "stray", sha("b"), sha("c")
-		var err error
-		run, _, err = PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-			t.Fatal(err)
-		}
+		run = strayFinished(t, root, second, "stray")
 	})
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(w.root, ReviewAbandonRequest{RunID: run.RunID, Decision: "d", Reason: "r"}))
 	err := w.extend(ReviewPlanExtension{AddMembers: []string{w.second}})
-	testassert.False(t, err == nil || !strings.Contains(err.Error(), w.second) || !strings.Contains(err.Error(), "stray"), "an abandoned run let its card join the plan: %v", err)
-	if got, exists := w.planOf(t, w.second); exists {
-		t.Fatalf("the card got a plan pointer: %s", got)
-	}
+	testassert.ErrContains(t, err, w.second, "an abandoned run let its card join the plan")
+	testassert.ErrContains(t, err, "stray", "an abandoned run let its card join the plan")
+	testassert.False(t, testassert.OkOf(w.planOf(t, w.second)), "the card got a plan pointer")
 }

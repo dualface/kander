@@ -1,7 +1,6 @@
 package board
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -32,7 +31,7 @@ func removeRequest(c CoordinatorCheckpoint, id string) CoordinatorRemoveMember {
 
 func removeMemberOf(t *testing.T, root string, c CoordinatorCheckpoint, id string) CoordinatorCheckpoint {
 	t.Helper()
-	next, err := RemoveCoordinatorMember(context.Background(), root, removeRequest(c, id))
+	next, err := RemoveCoordinatorMember(t.Context(), root, removeRequest(c, id))
 	testassert.NoErr(t, err)
 	return next
 }
@@ -41,10 +40,7 @@ func removeMemberOf(t *testing.T, root string, c CoordinatorCheckpoint, id strin
 // cards, and the removal records.
 func removeSnapshot(t *testing.T, root, group string, ids ...string) map[string]string {
 	t.Helper()
-	out := map[string]string{}
-	b, err := os.ReadFile(control(root, "groups", group, "checkpoint.json"))
-	testassert.NoErr(t, err)
-	out["checkpoint"] = string(b)
+	out := map[string]string{"checkpoint": testkit.ReadFile(t, control(root, "groups", group, "checkpoint.json"))}
 	for _, id := range ids {
 		snapshot := transactionSnapshot(t, root, id)
 		out[id] = snapshot.Text
@@ -54,8 +50,8 @@ func removeSnapshot(t *testing.T, root, group string, ids ...string) map[string]
 		for _, e := range entries {
 			out["removals/"+e.Name()] = testkit.ReadFile(t, control(root, "groups", group, "removals", e.Name()))
 		}
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
+	} else {
+		testassert.ErrIs(t, err, os.ErrNotExist)
 	}
 	return out
 }
@@ -73,13 +69,8 @@ func refusedWith(err error, want string) bool {
 func requireRemovalRefused(t *testing.T, root string, c CoordinatorCheckpoint, ids []string, r CoordinatorRemoveMember, want string) {
 	t.Helper()
 	before := removeSnapshot(t, root, c.GroupID, ids...)
-	_, err := RemoveCoordinatorMember(context.Background(), root, r)
-	testassert.True(t, refusedWith(err, want), "want an error with %q, got %v", want, err)
-	after := removeSnapshot(t, root, c.GroupID, ids...)
-	testassert.Eq(t, len(before), len(after), "a refused removal wrote: %v -> %v", before, after)
-	for k, v := range before {
-		testassert.Eq(t, after[k], v, "a refused removal changed %s", k)
-	}
+	testassert.True(t, refusedWith(testassert.ErrOf(RemoveCoordinatorMember(t.Context(), root, r)), want), "want an error with %q", want)
+	testassert.DeepEq(t, removeSnapshot(t, root, c.GroupID, ids...), before, "a refused removal wrote")
 	requireCheckpointUnchanged(t, root, c)
 }
 
@@ -95,7 +86,7 @@ func putCardText(t *testing.T, root, id string, edit func(string) string) {
 
 func moveWith(t *testing.T, root, id, state string, o MoveOptions) {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(transactionSnapshot(t, root, id).Entry, root, state, o)))
+	mustMove(t, root, transactionSnapshot(t, root, id).Entry, state, o)
 }
 
 func prerequisiteBlock(text, ids string) string {
@@ -107,13 +98,11 @@ func TestRemoveMemberTakesAnUnstartedMemberOut(t *testing.T) {
 	ids, c := removeGroup(t, root, "remove-a", "remove-b", "remove-c")
 	testassert.NotContains(t, reviewJSON(c), `"removals"`, "an empty removals list was written")
 	next := removeMemberOf(t, root, c, ids[0])
-	if _, still := next.Members[ids[0]]; still || len(next.Members) != 2 || next.MemberVersion != coordinatorHash(ids[1:]) {
-		t.Fatalf("members: %v", checkpointIDs(next))
-	}
+	_, still := next.Members[ids[0]]
+	testassert.False(t, still || len(next.Members) != 2 || next.MemberVersion != coordinatorHash(ids[1:]), "members: %v", checkpointIDs(next))
 	testassert.False(t, next.Revision != c.Revision+1 || next.Authority != c.Authority || next.Schema != checkpointSchema || checkpointSchema != 4 || next.LastRequestHash != "", "checkpoint: %+v", next)
-	if stored := storedCheckpoint(t, root); stored.Revision != next.Revision || len(stored.Removals) != 1 {
-		t.Fatalf("stored: %+v", stored)
-	}
+	stored := storedCheckpoint(t, root)
+	testassert.False(t, stored.Revision != next.Revision || len(stored.Removals) != 1, "stored: %+v", stored)
 	r := next.Removals[0]
 	testassert.False(t, r.TaskID != ids[0] || r.Decision != "user-decision-2" || r.Reason == "" || r.CheckpointRevision != c.Revision || r.CoordinatorEpoch != c.Authority.Epoch || r.FromTaskGroup != coordinatorGroup || r.Schema != removalSchema, "removal: %+v", r)
 	testassert.Eq(t, testkit.ReadFile(t, control(root, "groups", c.GroupID, removalName(r.RemovalID))), reviewJSON(r))
@@ -124,8 +113,7 @@ func TestRemoveMemberTakesAnUnstartedMemberOut(t *testing.T) {
 	testassert.False(t, !strings.Contains(decisions, "user-decision-2") || !strings.Contains(decisions, coordinatorGroup), "decisions: %s", decisions)
 	// A plain update cannot rewrite the record.
 	s := transactionSnapshot(t, root, ids[0])
-	stripped := strings.Replace(s.Text, decisions, "", 1)
-	testassert.Err(t, UpdateDocument(root, ids[0], UpdateOptions{Document: "spec.md", Text: stripped, ExpectedRevision: s.Revision}), "update rewrote CONTRACT_DECISIONS")
+	testassert.Err(t, UpdateDocument(root, ids[0], UpdateOptions{Document: "spec.md", Text: strings.Replace(s.Text, decisions, "", 1), ExpectedRevision: s.Revision}), "update rewrote CONTRACT_DECISIONS")
 }
 
 func TestRemoveMemberLeavesTheRestOfTheGroupWorking(t *testing.T) {
@@ -134,23 +122,18 @@ func TestRemoveMemberLeavesTheRestOfTheGroupWorking(t *testing.T) {
 	oldClaim := CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: "session-one", Basis: "测试编排授权", Members: slices.Clone(ids)}
 	next := removeMemberOf(t, root, c, ids[0])
 	// A reconcile of the remaining members, at the new revision, is accepted.
-	reconciled := coordinatorReconcile(t, root, next)
-	if len(reconciled.Members) != 2 {
-		t.Fatalf("members: %v", checkpointIDs(reconciled))
-	}
+	testassert.MapLen(t, coordinatorReconcile(t, root, next).Members, 2)
 	// The earlier claim replayed byte for byte is not a replay of the new set.
-	testassert.Err(t, testassert.ErrOf(ClaimCoordinator(context.Background(), root, oldClaim)), "the claim before the removal was accepted")
+	testassert.Err(t, testassert.ErrOf(ClaimCoordinator(t.Context(), root, oldClaim)), "the claim before the removal was accepted")
 	claim := func(token string, members ...string) (CoordinatorCheckpoint, error) {
 		stored := storedCheckpoint(t, root)
-		return ClaimCoordinator(context.Background(), root, CoordinatorClaim{GroupID: coordinatorGroup, ExpectedRevision: stored.Revision, ExpectedEpoch: stored.Authority.Epoch, Owner: "coordinator", Token: token, Basis: "测试编排授权", Members: members})
+		return ClaimCoordinator(t.Context(), root, CoordinatorClaim{GroupID: coordinatorGroup, ExpectedRevision: stored.Revision, ExpectedEpoch: stored.Authority.Epoch, Owner: "coordinator", Token: token, Basis: "测试编排授权", Members: members})
 	}
 	testassert.Err(t, testassert.ErrOf(claim("session-two", ids...)), "a claim that still names the removed member was accepted")
 	taken, err := claim("session-two", ids[1:]...)
 	testassert.False(t, err != nil || taken.Authority.Epoch != c.Authority.Epoch+1 || len(taken.Removals) != 1, "%+v %v", taken, err)
 	// A second removal needs the checkpoint it was decided on.
-	if _, err := RemoveCoordinatorMember(context.Background(), root, removeRequest(c, ids[1])); !refusedWith(err, "board.remove_member_stale_revision") {
-		t.Fatalf("a request on the old revision: %v", err)
-	}
+	requireBoardCode(t, testassert.ErrOf(RemoveCoordinatorMember(t.Context(), root, removeRequest(c, ids[1]))), "board.remove_member_stale_revision")
 }
 
 func TestRemovedCardIsAnOrdinaryCard(t *testing.T) {
@@ -164,8 +147,7 @@ func TestRemovedCardIsAnOrdinaryCard(t *testing.T) {
 	testassert.NoErr(t, UpdateDocument(root, ids[0], UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, ContractDecision: "user-decision-3"}))
 	testassert.Eq(t, TaskGroupFrom(transactionSnapshot(t, root, ids[0]).Text), otherRemoveGroup, "group")
 	// And it can start: the claim into working takes an owner.
-	s = transactionSnapshot(t, root, ids[0])
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex"})))
+	moveWith(t, root, ids[0], "working", MoveOptions{Owner: "codex"})
 }
 
 func TestRemovedBacklogCardCanBePicked(t *testing.T) {
@@ -179,10 +161,8 @@ func TestRemovedBacklogCardCanBePicked(t *testing.T) {
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id, other))
 	removeMemberOf(t, root, c, id)
 	s = transactionSnapshot(t, root, id)
-	if s.Entry.State != "backlog" || TaskGroupFrom(s.Text) != "" {
-		t.Fatalf("%s %q", s.Entry.State, TaskGroupFrom(s.Text))
-	}
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "todo")))
+	testassert.False(t, s.Entry.State != "backlog" || TaskGroupFrom(s.Text) != "", "%s %q", s.Entry.State, TaskGroupFrom(s.Text))
+	mustMoveEntry(t, root, s.Entry, "todo")
 }
 
 func TestRemoveMemberClearsAGroupWrittenInDiscussion(t *testing.T) {
@@ -197,9 +177,8 @@ func TestRemoveMemberClearsAGroupWrittenInDiscussion(t *testing.T) {
 	removeMemberOf(t, root, c, ids[0])
 	text := transactionSnapshot(t, root, ids[0]).Text
 	testassert.Eq(t, TaskGroupFrom(text), "", "group")
-	if discussion, _ := SectionBody(text, SectionDiscussion); strings.Contains(discussion, "TASK_GROUP:") {
-		t.Fatalf("discussion: %s", discussion)
-	}
+	discussion, _ := SectionBody(text, SectionDiscussion)
+	testassert.NotContains(t, discussion, "TASK_GROUP:")
 }
 
 func TestRemoveMemberKeepsItsOwnPrerequisites(t *testing.T) {
@@ -208,13 +187,9 @@ func TestRemoveMemberKeepsItsOwnPrerequisites(t *testing.T) {
 	putCardText(t, root, ids[1], func(text string) string { return prerequisiteBlock(text, ids[0]) })
 	c = coordinatorReconcile(t, root, c)
 	// The removed card waits for a member that stays: allowed, and unchanged.
-	next := removeMemberOf(t, root, c, ids[1])
-	if len(next.Members) != 1 {
-		t.Fatalf("members: %v", checkpointIDs(next))
-	}
-	if got, _ := SectionBody(transactionSnapshot(t, root, ids[1]).Text, SectionDiscussion); !strings.Contains(got, "PREREQUISITES: "+ids[0]) {
-		t.Fatalf("discussion: %s", got)
-	}
+	testassert.MapLen(t, removeMemberOf(t, root, c, ids[1]).Members, 1)
+	got, _ := SectionBody(transactionSnapshot(t, root, ids[1]).Text, SectionDiscussion)
+	testassert.Contains(t, got, "PREREQUISITES: "+ids[0])
 }
 
 func TestRemoveMemberRefusals(t *testing.T) {
@@ -255,12 +230,8 @@ func TestRemoveMemberRefusals(t *testing.T) {
 		r := good
 		r.GroupID = otherRemoveGroup
 		before := removeSnapshot(t, root, c.GroupID, ids...)
-		if _, err := RemoveCoordinatorMember(context.Background(), root, r); !refusedWith(err, "board.coordinator_conflict") {
-			t.Fatalf("%v", err)
-		}
-		if after := removeSnapshot(t, root, c.GroupID, ids...); len(after) != len(before) {
-			t.Fatal("a refused removal wrote")
-		}
+		requireBoardCode(t, testassert.ErrOf(RemoveCoordinatorMember(t.Context(), root, r)), "board.coordinator_conflict")
+		testassert.MapLen(t, removeSnapshot(t, root, c.GroupID, ids...), len(before), "a refused removal wrote")
 		// The refusal is the kernel's: no checkpoint, no removal.
 		testassert.False(t, testassert.OkOf(newGroupKernel(CoordinatorCheckpoint{}, false, 0).step(newGroupKernel(c, true, len(c.Members)).removeMember(r, removeFacts{known: true, unstarted: true, membership: true, remaining: true, noDependents: true}))), "the kernel took a removal with no checkpoint")
 	})
@@ -379,26 +350,19 @@ func TestRemoveMemberUpgradesASchema3Checkpoint(t *testing.T) {
 		return tx.PutGroup(c.GroupID, "checkpoint.json", reviewJSON(old))
 	}))
 	read := storedCheckpoint(t, root)
-	testassert.Eq(t, read.Schema, 3, "schema: %d", read.Schema)
-	if next := removeMemberOf(t, root, read, ids[0]); next.Schema != 4 || len(next.Removals) != 1 {
-		t.Fatalf("%+v", next)
-	}
+	testassert.Eq(t, read.Schema, 3)
+	next := removeMemberOf(t, root, read, ids[0])
+	testassert.False(t, next.Schema != 4 || len(next.Removals) != 1, "%+v", next)
 }
 
 func TestRemovalRecordIsImmutable(t *testing.T) {
 	root := tempBoard(t)
 	ids, c := removeGroup(t, root, "immutable-a", "immutable-b")
 	next := removeMemberOf(t, root, c, ids[0])
-	path := control(root, "groups", c.GroupID, removalName(next.Removals[0].RemovalID))
-	var record CoordinatorRemoval
-	b, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, json.Unmarshal(b, &record))
+	record := testkit.ReadJSON[CoordinatorRemoval](t, control(root, "groups", c.GroupID, removalName(next.Removals[0].RemovalID)))
 	record.Reason = "rewritten"
-	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{c.GroupID}, ExclusiveBoard: true}, func(tx *Transaction) error {
-		return tx.PutGroup(c.GroupID, removalName(record.RemovalID), reviewJSON(record))
-	}))
-	testassert.ErrContains(t, testassert.ErrOf(ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, next), nil)), "removal record changed", "a rewritten record was accepted")
+	mustPutGroup(t, root, c.GroupID, removalName(record.RemovalID), reviewJSON(record))
+	testassert.ErrContains(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, next), nil)), "removal record changed", "a rewritten record was accepted")
 }
 
 // Theorem 1 and 2: a removal raises the revision by one, keeps the epoch,
@@ -412,9 +376,7 @@ func TestCoordinatorRemoveMemberRefinesKernel(t *testing.T) {
 	want, taken := g.step(g.removeMember(r, ok))
 	testassert.True(t, taken, "the kernel refused the removal")
 	next := removeMemberOf(t, root, c, ids[0])
-	if got := groupState(next); got != want || next.Revision != c.Revision+1 || next.Authority != c.Authority {
-		t.Fatalf("%+v want %+v", got, want)
-	}
+	testassert.False(t, groupState(next) != want || next.Revision != c.Revision+1 || next.Authority != c.Authority, "%+v want %+v", groupState(next), want)
 	// Theorem 1: each fact the shell reads is the kernel's refusal when it fails.
 	g = newGroupKernel(next, true, len(next.Members))
 	for name, facts := range map[string]removeFacts{
@@ -504,28 +466,21 @@ func TestUpdateValidatesTheTargetField(t *testing.T) {
 		withTarget(s.Text, "HEAD"),
 		withTarget(withTarget(s.Text, "v2"), "v2"),
 	} {
-		if err := update(text); err == nil {
-			t.Fatalf("accepted a card header with %q", text[:strings.Index(text, "\n## ")])
-		}
-		if got := transactionSnapshot(t, root, s.Entry.TaskID); got.Text != s.Text || got.Revision != s.Revision {
-			t.Fatal("a rejected update changed the card")
-		}
+		testassert.Err(t, update(text), "accepted a card header with %q", text[:strings.Index(text, "\n## ")])
+		got := transactionSnapshot(t, root, s.Entry.TaskID)
+		testassert.False(t, got.Text != s.Text || got.Revision != s.Revision, "a rejected update changed the card")
 	}
 	// A card that never entered todo takes the field without a decision.
 	testassert.NoErr(t, update(withTarget(s.Text, "v2")))
-	if got := transactionSnapshot(t, root, s.Entry.TaskID); !strings.Contains(got.Text, "- INTEGRATION_TARGET: v2\n") || strings.Contains(got.Text, "CONTRACT_DECISIONS") {
-		t.Fatalf("field not written plainly:\n%s", got.Text)
-	}
+	got := transactionSnapshot(t, root, s.Entry.TaskID)
+	testassert.False(t, !strings.Contains(got.Text, "- INTEGRATION_TARGET: v2\n") || strings.Contains(got.Text, "CONTRACT_DECISIONS"), "field not written plainly:\n%s", got.Text)
 }
 
 func TestTargetFieldFreezesWithTheContract(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "target-freeze", false)
 	updateSnapshot(t, root, s, readyText(s))
-	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	todo, err := MoveEntry(s.Entry, root, "todo")
-	testassert.NoErr(t, err)
-	id := todo.TaskID
+	id := mustMoveID(t, root, s.Entry.TaskID, "todo").Entry.TaskID
 	update := func(text, decision string) error {
 		cur := transactionSnapshot(t, root, id)
 		return UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: cur.Revision, ContractDecision: decision})
@@ -547,8 +502,7 @@ func TestTargetFieldFreezesWithTheContract(t *testing.T) {
 	}
 	check("todo")
 	// A card withdrawn to backlog stays frozen.
-	s = transactionSnapshot(t, root, id)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "backlog")))
+	mustMoveID(t, root, id, "backlog")
 	check("backlog after todo")
 }
 
@@ -561,19 +515,15 @@ func TestTodoGateAndPickRejectABadTargetField(t *testing.T) {
 		},
 	} {
 		s := transactionCard(t, root, slug, false)
-		bad := text(readyText(s))
 		// The update gate refuses these too, so the card is written like a hand edit.
-		testassert.NoErr(t, fixtureWrite(root, s.Entry, bad))
+		testassert.NoErr(t, fixtureWrite(root, s.Entry, text(readyText(s))))
 		s = transactionSnapshot(t, root, s.Entry.TaskID)
 		testassert.Err(t, testassert.ErrOf(MoveEntry(s.Entry, root, "todo")), "%s: moved to todo", slug)
-		if got := transactionSnapshot(t, root, s.Entry.TaskID); got.Entry.State != "backlog" {
-			t.Fatalf("%s: card is in %s", slug, got.Entry.State)
-		}
+		testassert.Eq(t, transactionSnapshot(t, root, s.Entry.TaskID).Entry.State, "backlog", slug)
 	}
 	ok := transactionCard(t, root, "gate-valid", false)
 	testassert.NoErr(t, fixtureWrite(root, ok.Entry, withTarget(readyText(ok), "release/1.4")))
-	ok = transactionSnapshot(t, root, ok.Entry.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(ok.Entry, root, "todo")))
+	mustMoveID(t, root, ok.Entry.TaskID, "todo")
 }
 
 // groupCard puts a ready card into todo with a task group and a target field.
@@ -585,10 +535,7 @@ func targetGroupCard(t *testing.T, root, slug, group, target string) string {
 		text = withTarget(text, target)
 	}
 	testassert.NoErr(t, fixtureWrite(root, s.Entry, text))
-	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	moved, err := MoveEntry(s.Entry, root, "todo")
-	testassert.NoErr(t, err)
-	return moved.TaskID
+	return mustMoveID(t, root, s.Entry.TaskID, "todo").Entry.TaskID
 }
 
 func checkProblems(t *testing.T, root string, ids ...string) (int, string) {
@@ -603,9 +550,8 @@ func TestCheckReportsGroupTargetMismatch(t *testing.T) {
 	const group = "20260901-target-group"
 	first := targetGroupCard(t, root, "group-first", group, "v2")
 	second := targetGroupCard(t, root, "group-second", group, "v2")
-	if code, out := checkProblems(t, root); code != 0 {
-		t.Fatalf("a consistent group was reported: %s", out)
-	}
+	code, out := checkProblems(t, root)
+	testassert.Eq(t, code, 0, "a consistent group was reported: %s", out)
 	// Mixed values and a member with no field are each one problem for the group.
 	for label, edit := range map[string]func(string) string{
 		"other value": func(s string) string {
@@ -618,36 +564,31 @@ func TestCheckReportsGroupTargetMismatch(t *testing.T) {
 		code, out := checkProblems(t, root)
 		testassert.False(t, code == 0 || strings.Count(out, "INTEGRATION_TARGET") != 1 || !strings.Contains(out, group) || !strings.Contains(out, first), "%s: code=%d output=%q", label, code, out)
 		// Naming one member still finds the mismatch with its sibling.
-		if code, out = checkProblems(t, root, first); code == 0 || !strings.Contains(out, group) {
-			t.Fatalf("%s: single-member check code=%d output=%q", label, code, out)
-		}
+		code, out = checkProblems(t, root, first)
+		testassert.False(t, code == 0 || !strings.Contains(out, group), "%s: single-member check code=%d output=%q", label, code, out)
 		testassert.NoErr(t, fixtureWrite(root, entry.Entry, entry.Text))
 	}
-	if code, out := checkProblems(t, root, first); code != 0 {
-		t.Fatalf("restored group reported: %s", out)
-	}
+	code, out = checkProblems(t, root, first)
+	testassert.Eq(t, code, 0, "restored group reported: %s", out)
 }
 
 func TestCheckReportsDuplicateAndInvalidTargets(t *testing.T) {
 	root := tempBoard(t)
-	id := targetGroupCard(t, root, "single-target", "", "v2")
-	entry := transactionSnapshot(t, root, id)
+	entry := transactionSnapshot(t, root, targetGroupCard(t, root, "single-target", "", "v2"))
 	for label, text := range map[string]string{
 		"duplicate": strings.Replace(entry.Text, "- INTEGRATION_TARGET: v2\n", "- INTEGRATION_TARGET: v2\n- INTEGRATION_TARGET: v2\n", 1),
 		"invalid":   strings.Replace(entry.Text, "- INTEGRATION_TARGET: v2", "- INTEGRATION_TARGET: group/v2", 1),
 	} {
 		testassert.NoErr(t, fixtureWrite(root, entry.Entry, text))
-		if code, out := checkProblems(t, root); code == 0 || strings.Count(out, "INTEGRATION_TARGET") != 1 {
-			t.Fatalf("%s: code=%d output=%q", label, code, out)
-		}
+		code, out := checkProblems(t, root)
+		testassert.False(t, code == 0 || strings.Count(out, "INTEGRATION_TARGET") != 1, "%s: code=%d output=%q", label, code, out)
 	}
 	// A line with the same spelling in the body is ordinary text.
 	body := strings.Replace(entry.Text, "- INTEGRATION_TARGET: v2\n", "", 1)
 	body = strings.Replace(body, "## DISCUSSION\n", "## DISCUSSION\n\n- INTEGRATION_TARGET: group/v2\n- INTEGRATION_TARGET: x\n", 1)
 	testassert.NoErr(t, fixtureWrite(root, entry.Entry, body))
-	if code, out := checkProblems(t, root); code != 0 {
-		t.Fatalf("body lines reported: %s", out)
-	}
+	code, out := checkProblems(t, root)
+	testassert.Eq(t, code, 0, "body lines reported: %s", out)
 }
 
 // bindTargetFixture returns a board whose review card has a sealed N/A plan and a
@@ -731,16 +672,13 @@ func TestCheckSeesTargetsOfBacklogAndNamedCards(t *testing.T) {
 		testassert.NoErr(t, fixtureWrite(root, s.Entry, text))
 		ids = append(ids, s.Entry.TaskID)
 	}
-	if code, out := checkProblems(t, root, ids[0]); code == 0 || !strings.Contains(out, group) {
-		t.Fatalf("backlog mismatch: code=%d output=%q", code, out)
-	}
+	code, out := checkProblems(t, root, ids[0])
+	testassert.False(t, code == 0 || !strings.Contains(out, group), "backlog mismatch: code=%d output=%q", code, out)
 	// A named card is checked for its own field too.
 	s := transactionSnapshot(t, root, ids[1])
-	text := strings.Replace(s.Text, "- RESULT:\n", "- RESULT:\n- INTEGRATION_TARGET: group/x\n", 1)
-	testassert.NoErr(t, fixtureWrite(root, s.Entry, text))
-	if code, out := checkProblems(t, root, ids[1]); code == 0 || !strings.Contains(out, "INTEGRATION_TARGET") {
-		t.Fatalf("named card: code=%d output=%q", code, out)
-	}
+	testassert.NoErr(t, fixtureWrite(root, s.Entry, withTarget(s.Text, "group/x")))
+	code, out = checkProblems(t, root, ids[1])
+	testassert.False(t, code == 0 || !strings.Contains(out, "INTEGRATION_TARGET"), "named card: code=%d output=%q", code, out)
 }
 
 // An archived sibling still counts as a member of its group.
@@ -749,11 +687,9 @@ func TestCheckComparesArchivedMembers(t *testing.T) {
 	const group = "20260901-archived-group"
 	archived := targetGroupCard(t, root, "archived-sibling", group, "v2")
 	live := targetGroupCard(t, root, "live-member", group, "v3")
-	s := transactionSnapshot(t, root, archived)
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "archived", MoveOptions{Result: "cancelled", Reason: "fixture", Decision: "fixture"})))
-	if code, out := checkProblems(t, root, live); code == 0 || !strings.Contains(out, group) {
-		t.Fatalf("archived sibling ignored: code=%d output=%q", code, out)
-	}
+	moveWith(t, root, archived, "archived", MoveOptions{Result: "cancelled", Reason: "fixture", Decision: "fixture"})
+	code, out := checkProblems(t, root, live)
+	testassert.False(t, code == 0 || !strings.Contains(out, group), "archived sibling ignored: code=%d output=%q", code, out)
 }
 
 func TestCheckReportsInvalidTargetsInSelectedStates(t *testing.T) {
@@ -772,10 +708,9 @@ func TestCheckReportsInvalidTargetsInSelectedStates(t *testing.T) {
 				}
 				return tx.Relocate(id, state)
 			}))
-			if _, out := checkProblems(t, root, id); !strings.Contains(out, FieldIntegrationTarget) {
-				t.Fatalf("named %s card: %s", state, out)
-			}
-			_, out := checkProblems(t, root)
+			_, out := checkProblems(t, root, id)
+			testassert.Contains(t, out, FieldIntegrationTarget, "named %s card", state)
+			_, out = checkProblems(t, root)
 			_, deferred := deferredCheckStates[state]
 			testassert.NotEq(t, strings.Contains(out, FieldIntegrationTarget), deferred, "default check of %s card: %s", state, out)
 		})

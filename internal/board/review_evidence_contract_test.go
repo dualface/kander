@@ -1,14 +1,13 @@
 package board
 
 import (
-	"encoding/json"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -30,21 +29,13 @@ func staleUnplannedRun(t *testing.T, root string) (string, ReviewRun) {
 // historical run written by an older binary before publishing to cards.
 func preparedRun(t *testing.T, root string, in ReviewInput, requirements map[string]string, advance *ReviewAdvance, strip bool) ReviewRun {
 	t.Helper()
-	run, _, err := PrepareReviewRun(root, in, requirements, advance, archiveOriginals(), "test")
-	testassert.NoErr(t, err)
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-		t.Fatal(err)
-	}
+	run := mustFinalizeRun(t, root, in, requirements, advance, structuredReport(emptyFindings()))
 	if strip {
 		for _, name := range []string{"run.json", "sidecar.json"} {
 			path := reviewPath(root, "runs", run.RunID, name)
-			raw, err := os.ReadFile(path)
-			testassert.NoErr(t, err)
-			var stored ReviewRun
-			testassert.NoErr(t, json.Unmarshal(raw, &stored))
+			stored := testkit.ReadJSON[ReviewRun](t, path)
 			stored.MemberCycles = nil
-			testassert.NoErr(t, os.WriteFile(path, []byte(reviewJSON(stored)), 0o600))
+			testkit.WriteFile(t, path, reviewJSON(stored))
 		}
 	}
 	return publishRun(t, root, run.RunID)
@@ -62,12 +53,11 @@ func requireStaleRefusal(t *testing.T, root, id string, run ReviewRun) {
 	assignGate(t, root, run, map[string][]string{})
 	_, err := deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil)
 	testassert.False(t, err == nil || !strings.Contains(err.Error(), "PMQA") || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "superseded_runs"), "the run of the old cycle closed the batch: %v", err)
-	err = deadEndDone(t, root, id)
-	testassert.ErrContains(t, err, "stale-run:batch/PMQA/"+id, "the old cycle passed done")
-	progress, err := ReviewTaskProgress(root, id)
-	testassert.False(t, err != nil || !slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool {
+	testassert.ErrContains(t, deadEndDone(t, root, id), "stale-run:batch/PMQA/"+id, "the old cycle passed done")
+	progress := mustTaskProgress(t, root, id)
+	testassert.True(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool {
 		return a.Action == "rerun-current-cycle" && a.Role == "PMQA" && a.TaskID == id && a.BatchID == "batch"
-	}), "%+v %v", progress, err)
+	}), "%+v", progress)
 }
 
 func closeWithCurrentRoot(t *testing.T, root, id string, old ReviewRun) {
@@ -81,65 +71,59 @@ func closeWithCurrentRoot(t *testing.T, root, id string, old ReviewRun) {
 func TestRunRecordsTheCycleOfEachMember(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{recoveryMember(t, root, "bound-a"), recoveryMember(t, root, "bound-b")}
-	run := preparedRun(t, root, archiveInput(ids, "bound", "PMQA"), archiveRequirements(), nil, false)
-	stored, err := ReadReviewRun(root, run.RunID)
-	testassert.NoErr(t, err)
+	stored := mustReadRun(t, root, preparedRun(t, root, archiveInput(ids, "bound", "PMQA"), archiveRequirements(), nil, false).RunID)
 	for _, id := range ids {
 		testassert.Eq(t, stored.MemberCycles[id], planCycle(transactionSnapshot(t, root, id)), "%s: %+v", id, stored.MemberCycles)
 	}
 }
 
-func TestOldRunCannotCloseAnAdoptedBatchAfterAReset(t *testing.T) {
-	root := tempBoard(t)
-	id, run := staleUnplannedRun(t, root)
-	adoptingPlan(t, root, id, archiveRequirements())
-	requireStaleRefusal(t, root, id, run)
-}
-
-func TestOldRunCannotCloseAnAdoptedBatchAfterAReclaim(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "adopted-reclaim")
-	run := preparedRun(t, root, archiveInput([]string{id}, "old-run", "PMQA"), archiveRequirements(), nil, false)
-	deadEndReclaim(t, root, id)
-	adoptingPlan(t, root, id, archiveRequirements())
-	requireStaleRefusal(t, root, id, run)
-	closeWithCurrentRoot(t, root, id, run)
-	testassert.NoErr(t, deadEndDone(t, root, id))
-}
-
-func TestAdoptedBatchClosesOnACurrentRunOfANewCommit(t *testing.T) {
-	root := tempBoard(t)
-	id, old := staleUnplannedRun(t, root)
-	adoptingPlan(t, root, id, archiveRequirements())
-	assignGate(t, root, old, map[string][]string{})
-	in := archiveInput([]string{id}, "new-run", "PMQA")
-	in.Commit, in.PreviousRunID, in.ReviewedCommit = owedCommit(2), old.RunID, old.Commit
-	advance := &ReviewAdvance{PreviousTarget: old.Commit, Target: in.Commit, Reason: "new cycle delivery", Deliveries: map[string]string{in.Commit: id}}
-	next := preparedRun(t, root, in, nil, advance, false)
-	assignGate(t, root, next, map[string][]string{})
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{"PMQA": passRole(next)}, nil)))
-	testassert.NoErr(t, deadEndDone(t, root, id))
-}
-
-func TestAdoptedBatchClosesOnACurrentRunOfTheSameCommit(t *testing.T) {
-	root := tempBoard(t)
-	id, old := staleUnplannedRun(t, root)
-	adoptingPlan(t, root, id, archiveRequirements())
-	assignGate(t, root, old, map[string][]string{})
-	closeWithCurrentRoot(t, root, id, old)
-	testassert.NoErr(t, deadEndDone(t, root, id))
-}
-
-func TestOldRunOfAnOpenBatchCannotPassARebind(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "open-old-run")
-	gatePlan(t, root, []string{id}, archiveRequirements())
-	run := gateRun(t, root, archiveInput([]string{id}, "old-run", "PMQA"), emptyFindings())
-	deadEndReclaim(t, root, id)
-	deadEndRebind(t, root, id)
-	requireStaleRefusal(t, root, id, run)
-	closeWithCurrentRoot(t, root, id, run)
-	testassert.NoErr(t, deadEndDone(t, root, id))
+func TestOldRunCannotCloseAdoptedOrOpenBatch(t *testing.T) {
+	t.Run("adopted after reset", func(t *testing.T) {
+		root := tempBoard(t)
+		id, run := staleUnplannedRun(t, root)
+		adoptingPlan(t, root, id, archiveRequirements())
+		requireStaleRefusal(t, root, id, run)
+	})
+	t.Run("adopted after reclaim", func(t *testing.T) {
+		root := tempBoard(t)
+		id := gateCard(t, root, "adopted-reclaim")
+		run := preparedRun(t, root, archiveInput([]string{id}, "old-run", "PMQA"), archiveRequirements(), nil, false)
+		deadEndReclaim(t, root, id)
+		adoptingPlan(t, root, id, archiveRequirements())
+		requireStaleRefusal(t, root, id, run)
+		closeWithCurrentRoot(t, root, id, run)
+		testassert.NoErr(t, deadEndDone(t, root, id))
+	})
+	t.Run("adopted closes on new commit", func(t *testing.T) {
+		root := tempBoard(t)
+		id, old := staleUnplannedRun(t, root)
+		adoptingPlan(t, root, id, archiveRequirements())
+		assignGate(t, root, old, map[string][]string{})
+		in := archiveInput([]string{id}, "new-run", "PMQA")
+		in.Commit, in.PreviousRunID, in.ReviewedCommit = owedCommit(2), old.RunID, old.Commit
+		advance := &ReviewAdvance{PreviousTarget: old.Commit, Target: in.Commit, Reason: "new cycle delivery", Deliveries: map[string]string{in.Commit: id}}
+		next := preparedRun(t, root, in, nil, advance, false)
+		assignGate(t, root, next, map[string][]string{})
+		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{"PMQA": passRole(next)}, nil)))
+		testassert.NoErr(t, deadEndDone(t, root, id))
+	})
+	t.Run("adopted closes on same commit", func(t *testing.T) {
+		root := tempBoard(t)
+		id, old := staleUnplannedRun(t, root)
+		adoptingPlan(t, root, id, archiveRequirements())
+		assignGate(t, root, old, map[string][]string{})
+		closeWithCurrentRoot(t, root, id, old)
+		testassert.NoErr(t, deadEndDone(t, root, id))
+	})
+	t.Run("open batch after rebind", func(t *testing.T) {
+		root, id, _ := seedGateBoard(t, "open-old-run", archiveRequirements())
+		run := gateRun(t, root, archiveInput([]string{id}, "old-run", "PMQA"), emptyFindings())
+		deadEndReclaim(t, root, id)
+		deadEndRebind(t, root, id)
+		requireStaleRefusal(t, root, id, run)
+		closeWithCurrentRoot(t, root, id, run)
+		testassert.NoErr(t, deadEndDone(t, root, id))
+	})
 }
 
 func TestUnboundRunStaysEvidenceWhileTheCycleIsUnchanged(t *testing.T) {
@@ -180,12 +164,11 @@ func TestSharedLegacyReviewAfterOneMemberChangesCycle(t *testing.T) {
 	deadEndReclaim(t, root, ids[1])
 	deadEndRebind(t, root, ids[1])
 	requireStaleRefusal(t, root, ids[1], old)
-	progress, err := ReviewTaskProgress(root, ids[0])
-	testassert.NoErr(t, err)
+	progress := mustTaskProgress(t, root, ids[0])
 	testassert.False(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool {
 		return a.Action == "rerun-current-cycle" && a.TaskID == ids[0]
 	}), "the unchanged member lost its own review evidence: %+v", progress.NextActions)
-	err = WithTransaction(root, reviewLedgerScope(ids, true), func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, reviewLedgerScope(ids, true), func(tx *Transaction) error {
 		for i, id := range ids {
 			covers, err := runCoversCycle(tx, old, id)
 			if err != nil {
@@ -194,8 +177,7 @@ func TestSharedLegacyReviewAfterOneMemberChangesCycle(t *testing.T) {
 			testassert.CheckEq(t, covers, (i == 0), "legacy coverage of %s = %v", id, covers)
 		}
 		return nil
-	})
-	testassert.NoErr(t, err)
+	}))
 	next := preparedRun(t, root, archiveInput(ids, "current", "PMQA"), nil, nil, false)
 	assignGate(t, root, next, map[string][]string{})
 	superseded := map[string]ReviewSupersededRun{old.RunID: {Replacement: next.RunID, Basis: "current member cycles"}}
@@ -216,8 +198,7 @@ func TestClosedBatchKeepsItsRunsAfterTheCycleChanges(t *testing.T) {
 			testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil)))
 			deadEndReclaim(t, root, id)
 			deadEndRebind(t, root, id)
-			progress, err := ReviewTaskProgress(root, id)
-			testassert.NoErr(t, err)
+			progress := mustTaskProgress(t, root, id)
 			testassert.False(t, !slices.Contains(progress.Pending, "cycle-batch:"+id) || slices.ContainsFunc(progress.Pending, func(item string) bool { return strings.HasPrefix(item, "stale-run:") }), "%+v", progress.Pending)
 		})
 	}
@@ -234,37 +215,32 @@ func recoveredWithoutPlan(t *testing.T, root string) string {
 
 func recoveryRecord(t *testing.T, root, id string) (o RecoveryReview, ok bool) {
 	t.Helper()
-	err := WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
 		var e error
 		ok, e = readReviewJSON(tx, recoveryReviewName(id), &o)
 		return e
-	})
-	testassert.NoErr(t, err)
+	}))
 	return o, ok
 }
 
 func TestResetWithNoPlanLeavesARecovery(t *testing.T) {
 	root := tempBoard(t)
 	id := recoveredWithoutPlan(t, root)
-	if o, ok := recoveryRecord(t, root, id); !ok || o.PlanID != "" || o.RecoveryID == "" {
-		t.Fatalf("%+v %v", o, ok)
-	}
+	o, ok := recoveryRecord(t, root, id)
+	testassert.False(t, !ok || o.PlanID != "" || o.RecoveryID == "", "%+v %v", o, ok)
 }
 
 func TestAllNAPlanAfterAResetNeedsARecordedDecision(t *testing.T) {
 	root := tempBoard(t)
 	id := recoveredWithoutPlan(t, root)
 	p := adoptingPlan(t, root, id, noReviewRequirements())
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{}, nil)))
-	if err := deadEndDone(t, root, id); err == nil || !strings.Contains(err.Error(), "recovery-review:"+id) || !strings.Contains(err.Error(), "release_obligation") {
-		t.Fatalf("an all N/A plan released the recovery: %v", err)
-	}
+	mustCloseNA(t, root, "batch")
+	err := deadEndDone(t, root, id)
+	testassert.False(t, err == nil || !strings.Contains(err.Error(), "recovery-review:"+id) || !strings.Contains(err.Error(), "release_obligation"), "an all N/A plan released the recovery: %v", err)
 	release := &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: []string{id}}
 	testassert.Err(t, tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: release, Decision: " "}), "a blank decision released the recovery")
 	p = extendOwed(t, root, p, ReviewPlanExtension{ReleaseObligation: release, Decision: "user-decision-3"})
-	if got := historyDecision(t, root, p); got != "user-decision-3" {
-		t.Fatalf("history %q", got)
-	}
+	testassert.Eq(t, historyDecision(t, root, p), "user-decision-3")
 	testassert.NoErr(t, deadEndDone(t, root, id))
 }
 
@@ -278,9 +254,9 @@ func TestPlanWithARequiredRoleTakesTheReviewOfAReset(t *testing.T) {
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, plan))
 	p := readOwedPlan(t, root, plan.PlanID)
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch", map[string]ReviewRoleConclusion{}, nil)))
-	progress, err := ReviewTaskProgress(root, id)
-	testassert.False(t, err != nil || !slices.Contains(progress.Pending, "recovery-review:"+id), "an N/A batch discharged a required role: %+v %v", progress, err)
+	mustCloseNA(t, root, "batch")
+	progress := mustTaskProgress(t, root, id)
+	testassert.True(t, slices.Contains(progress.Pending, "recovery-review:"+id), "an N/A batch discharged a required role: %+v", progress)
 	release := &ReviewObligationRelease{Kind: releaseRecovery, TaskIDs: []string{id}}
 	testassert.ErrContains(t, tryExtendOwed(root, p, ReviewPlanExtension{ReleaseObligation: release, Decision: "user-decision"}), "PMQA", "a decision replaced a required role")
 	closeOwedBatch(t, root, p.Batches[1])
@@ -294,8 +270,8 @@ func TestReviewOfAnEarlierCycleDoesNotDischargeAReset(t *testing.T) {
 	closeOwedBatch(t, root, p.Batches[0])
 	deadEndReclaim(t, root, id)
 	deadEndRebind(t, root, id)
-	progress, err := ReviewTaskProgress(root, id)
-	testassert.False(t, err != nil || !slices.Contains(progress.Pending, "recovery-review:"+id), "a conclusion of the earlier cycle discharged the recovery: %+v %v", progress, err)
+	progress := mustTaskProgress(t, root, id)
+	testassert.True(t, slices.Contains(progress.Pending, "recovery-review:"+id), "a conclusion of the earlier cycle discharged the recovery: %+v", progress)
 }
 
 func TestDroppedRoleStaysOnARecoveryWithNoPlan(t *testing.T) {
@@ -351,23 +327,26 @@ func TestDispositionErrorsNameTheFailingField(t *testing.T) {
 		Author: "codex", ReportHash: "hash", Original: "original text", Status: "deferred", Basis: "checked",
 	}
 	testassert.NoErr(t, validateDisposition(record, run, item, assignment))
-	record.Author = "claude"
-	err := validateDisposition(record, run, item, assignment)
-	testassert.False(t, err == nil || !strings.Contains(err.Error(), `author "claude"`) || !strings.Contains(err.Error(), `owner "codex"`), err)
-	record.Author = "codex"
-	record.ReportHash = "other"
-	err = validateDisposition(record, run, item, assignment)
-	testassert.ErrContains(t, err, "report_hash")
-	record.ReportHash = "hash"
-	record.Status = "fixed"
-	record.FixCommit = "2026-09-22T00:30:00Z"
-	record.Verification = "go test"
-	err = validateDisposition(record, run, item, assignment)
-	testassert.ErrContains(t, err, "fix_commit")
-	record.FixCommit = strings.Repeat("ab", 20)
-	record.Verification = " "
-	err = validateDisposition(record, run, item, assignment)
-	testassert.ErrContains(t, err, "verification")
+	for _, tc := range []struct {
+		mutate func(*ReviewDisposition)
+		wants  []string
+	}{
+		{func(d *ReviewDisposition) { d.Author = "claude" }, []string{`author "claude"`, `owner "codex"`}},
+		{func(d *ReviewDisposition) { d.ReportHash = "other" }, []string{"report_hash"}},
+		{func(d *ReviewDisposition) {
+			d.Status, d.FixCommit, d.Verification = "fixed", "2026-09-22T00:30:00Z", "go test"
+		}, []string{"fix_commit"}},
+		{func(d *ReviewDisposition) {
+			d.Status, d.FixCommit, d.Verification = "fixed", strings.Repeat("ab", 20), " "
+		}, []string{"verification"}},
+	} {
+		bad := record
+		tc.mutate(&bad)
+		err := validateDisposition(bad, run, item, assignment)
+		for _, want := range tc.wants {
+			testassert.ErrContains(t, err, want)
+		}
+	}
 }
 
 func TestPassedAtNamesCommitRatherThanTimestamp(t *testing.T) {
@@ -442,22 +421,16 @@ func runHistoricalRoles(t *testing.T, root, id string, roles []string, requireme
 	closure, err := gateClose(t, root, conclusions)
 	testassert.False(t, err != nil || len(closure.RoleStatuses) != len(requirements), "closure=%+v: %v", closure, err)
 	for _, role := range roles {
-		if closure.RoleStatuses[role] != "PASS" {
-			t.Fatal("missing role conclusion", role)
-		}
+		testassert.Eq(t, closure.RoleStatuses[role], "PASS", "missing role conclusion %s", role)
 	}
 	for runID, original := range originals {
-		if recovered := publishRun(t, root, runID); reviewJSON(recovered) != original {
-			t.Fatal("recovery changed original", runID)
-		}
+		testassert.Eq(t, reviewJSON(publishRun(t, root, runID)), original, "recovery changed original %s", runID)
 	}
 	again, err := gateClose(t, root, conclusions)
-	if err != nil || !reflect.DeepEqual(closure, again) {
-		t.Fatal("closure retry changed evidence", err)
-	}
-	if code, out, stderr, err := CheckBoard(root, []string{id}, true); err != nil || code != 0 {
-		t.Fatalf("%d %s %v %v", code, out, stderr, err)
-	}
+	testassert.NoErr(t, err)
+	testassert.DeepEq(t, closure, again, "closure retry changed evidence")
+	code, out, stderr, err := CheckBoard(root, []string{id}, true)
+	testassert.False(t, err != nil || code != 0, "%d %s %v %v", code, out, stderr, err)
 }
 
 func TestIntegratedRequirementsRejectIncompleteAndUnknownRoles(t *testing.T) {
@@ -470,9 +443,7 @@ func TestIntegratedRequirementsRejectIncompleteAndUnknownRoles(t *testing.T) {
 	} {
 		root := tempBoard(t)
 		id := archiveCard(t, root, "invalid-integrated")
-		if _, _, err := PrepareReviewRun(root, archiveInput([]string{id}, "invalid", "QA"), requirements, nil, archiveOriginals(), "test"); err == nil {
-			t.Fatal("accepted incomplete, unknown, or new four/six-key role set", requirements)
-		}
+		testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput([]string{id}, "invalid", "QA"), requirements, nil, archiveOriginals(), "test")), "accepted incomplete, unknown, or new four/six-key role set: %v", requirements)
 	}
 }
 
@@ -492,20 +463,17 @@ func TestWaiversForOriginalAndIntegratedSecurityRoles(t *testing.T) {
 		t.Run(tc.role, func(t *testing.T) {
 			root := tempBoard(t)
 			id := gateCard(t, root, "waiver-"+strings.ToLower(tc.role))
-			var requirements map[string]string
 			if tc.historical {
-				requirements = historicalFourRoleRequirements()
+				requirements := historicalFourRoleRequirements()
 				requirements[tc.role] = "required"
 				historicalPlan(t, root, []string{id}, requirements)
 			} else {
-				requirements = noReviewRequirements()
+				requirements := noReviewRequirements()
 				requirements[tc.role] = "required"
 				gatePlan(t, root, []string{id}, requirements)
 			}
 			f := ReviewFinding{ID: tc.role + "-01", Tier: "high", Text: "material risk", Evidence: "x:1"}
-			findings := emptyFindings()
-			findings.Findings = []ReviewFinding{f}
-			run := gateRun(t, root, archiveInput([]string{id}, "risk", tc.role), findings)
+			run := gateRun(t, root, archiveInput([]string{id}, "risk", tc.role), findingsWith([]ReviewFinding{f}))
 			assignGate(t, root, run, map[string][]string{f.ID: {id}})
 			d := ReviewDisposition{RecordID: "accepted-risk", RunID: run.RunID, BatchID: run.BatchID, FindingID: f.ID, TaskID: id, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "waived", Basis: "verified risk", Waiver: &ReviewWaiver{Policy: "accepted-risk", Decision: "executing agent retains the documented risk"}}
 			err := SubmitReviewDisposition(root, d, transactionSnapshot(t, root, id).Revision)
@@ -530,8 +498,7 @@ func TestLegacyMappingIdentifiesUnmappedPredecessor(t *testing.T) {
 	second := finalizedRun(t, root, input)
 	publishRun(t, root, second.RunID)
 	mapping := func(run ReviewRun, findingID string) LegacyFindingMap {
-		f := emptyFindings()
-		f.NonBlocking = []ReviewFinding{{ID: findingID, Tier: "suggest", Text: "PASS", Evidence: "report.md:1"}}
+		f := findingsWith(nil, ReviewFinding{ID: findingID, Tier: "suggest", Text: "PASS", Evidence: "report.md:1"})
 		return LegacyFindingMap{RunID: run.RunID, ReportHash: run.Hashes["report.md"], Author: "human", Basis: "Complete original mapping", Complete: true, Findings: f, Locations: []LegacyFindingLocation{{FindingID: findingID, StartLine: 1, EndLine: 1, Quote: "PASS"}}}
 	}
 	next := mapping(second, "OLD-02")
@@ -551,9 +518,7 @@ func TestLegacyMappingIdentifiesUnmappedPredecessor(t *testing.T) {
 func TestFinalizeRejectsInvalidFindingRelationships(t *testing.T) {
 	for _, kind := range []string{"no-predecessor", "duplicate-reference", "missing-item", "reused-id"} {
 		t.Run(kind, func(t *testing.T) {
-			root := tempBoard(t)
-			id := gateCard(t, root, "lineage")
-			gatePlan(t, root, []string{id}, archiveRequirements())
+			root, id, _ := seedGateBoard(t, "lineage", archiveRequirements())
 			input := archiveInput([]string{id}, "bad", "PMQA")
 			input.FindingsSchema = 1
 			originals := archiveOriginals()
@@ -561,19 +526,17 @@ func TestFinalizeRejectsInvalidFindingRelationships(t *testing.T) {
 			if kind != "no-predecessor" {
 				prior := input
 				prior.RunID = "first"
-				f := emptyFindings()
-				f.NonBlocking = []ReviewFinding{{ID: "PM-01", Tier: "low", Text: "Prior item", Evidence: "a:1"}}
+				f := findingsWith(nil, ReviewFinding{ID: "PM-01", Tier: "low", Text: "Prior item", Evidence: "a:1"})
 				run := gateRun(t, root, prior, f)
 				assignGate(t, root, run, map[string][]string{"PM-01": {id}})
 				gateRecord(t, root, run, id, f.NonBlocking[0], "deferred")
 				context, err := ReviewIncrementalContext(root, run.RunID)
 				testassert.NoErr(t, err)
 				originals["review-context.md"] = MergeReviewContext(context, "")
-				input.PreviousRunID, input.ReviewedCommit, input.Commit = run.RunID, run.Commit, strings.Repeat("c", 40)
+				input.PreviousRunID, input.ReviewedCommit, input.Commit = run.RunID, run.Commit, sha("c")
 				advance = &ReviewAdvance{PreviousTarget: run.Commit, Target: input.Commit, Reason: "fix scope", Deliveries: map[string]string{input.Commit: id}}
 			}
-			f := emptyFindings()
-			f.Findings = []ReviewFinding{{ID: "PM-02", Tier: "medium", Text: "Invalid lineage", Evidence: "a:1", Lineage: &FindingRef{RunID: "first", FindingID: "PM-01"}}}
+			f := findingsWith([]ReviewFinding{{ID: "PM-02", Tier: "medium", Text: "Invalid lineage", Evidence: "a:1", Lineage: &FindingRef{RunID: "first", FindingID: "PM-01"}}})
 			switch kind {
 			case "duplicate-reference":
 				f.NonBlocking = []ReviewFinding{{ID: "PM-03", Tier: "low", Text: "Duplicate lineage", Evidence: "a:1", Lineage: &FindingRef{RunID: "first", FindingID: "PM-01"}}}
@@ -590,7 +553,7 @@ func TestFinalizeRejectsInvalidFindingRelationships(t *testing.T) {
 			run, err = FinalizeReviewRun(root, run, report)
 			testassert.False(t, err != nil || run.ExecutionStatus != "failed" || run.ExitCode == 0 || run.FailureReason == "", "invalid relation became ok: %+v %v", run, err)
 			publishRun(t, root, run.RunID)
-			testassert.NoErr(t, testassert.ErrOf(ReadReviewBatchView(root, "batch")), "failed relation poisoned aggregate")
+			mustReadBatchView(t, root, "batch")
 			testassert.Err(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})), "invalid relation established PASS")
 			bytes, err := ReadReviewOriginal(root, run.RunID, "report.md")
 			testassert.False(t, err != nil || string(bytes) != string(report), "report bytes changed")
@@ -644,97 +607,70 @@ var reviewOutputUndefinedFields = map[string]bool{
 	"ReviewBatch.DeliveryStats": true,
 }
 
-func TestReviewContractDefinesEveryResultObjectWithTypes(t *testing.T) {
+func TestReviewContract(t *testing.T) {
 	data, err := rules.File("snippets/commands/review.md")
 	testassert.NoErr(t, err)
 	text := string(data)
 	start, end := strings.Index(text, "## Output"), strings.Index(text, "## Rejections")
 	testassert.False(t, start < 0 || end < start, "the review contract has no Output section")
-	lines := strings.Split(text[start:end], "\n")
-	for _, object := range reviewOutputObjects {
-		prefix := "  - `" + object.label + "` ("
-		var line string
-		for _, candidate := range lines {
+	outputSection := text[start:end]
+	findLine := func(section, prefix string) string {
+		for candidate := range strings.SplitSeq(section, "\n") {
 			if strings.HasPrefix(candidate, prefix) {
-				line = candidate
-				break
+				return candidate
 			}
 		}
-		if line == "" {
-			t.Errorf("the Output section of review.md has no line for the object `%s`", object.label)
-			continue
-		}
-		for _, value := range object.types {
-			kind := reflect.TypeOf(value)
-			for i := range kind.NumField() {
-				name, _, _ := strings.Cut(kind.Field(i).Tag.Get("json"), ",")
-				if name == "" || name == "-" || reviewOutputUndefinedFields[kind.Name()+"."+kind.Field(i).Name] {
-					continue
+		return ""
+	}
+
+	t.Run("defines every result object with types", func(t *testing.T) {
+		for _, object := range reviewOutputObjects {
+			line := findLine(outputSection, "  - `"+object.label+"` (")
+			if line == "" {
+				t.Errorf("the Output section of review.md has no line for the object `%s`", object.label)
+				continue
+			}
+			for _, value := range object.types {
+				kind := reflect.TypeOf(value)
+				for i := range kind.NumField() {
+					name, _, _ := strings.Cut(kind.Field(i).Tag.Get("json"), ",")
+					if name == "" || name == "-" || reviewOutputUndefinedFields[kind.Name()+"."+kind.Field(i).Name] {
+						continue
+					}
+					testassert.CheckContains(t, line, "`"+name+"` (", "%s.%s: the line of `%s` does not define `%s` with its type", kind.Name(), kind.Field(i).Name, object.label, name)
 				}
-				if !strings.Contains(line, "`"+name+"` (") {
-					t.Errorf("%s.%s: the line of `%s` does not define `%s` with its type", kind.Name(), kind.Field(i).Name, object.label, name)
-				}
 			}
 		}
-	}
-}
+	})
 
-// The role of a run is any of the six roles a batch can hold: PMQA and Security for new runs, and
-// PM, QA, CSA and Hacker for the runs of historical batches.
-func TestReviewContractNamesEveryRunRole(t *testing.T) {
-	data, err := rules.File("snippets/commands/review.md")
-	testassert.NoErr(t, err)
-	var line string
-	for _, candidate := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(candidate, "  - `aggregate.runs[].run` (") {
-			line = candidate
-		}
-	}
-	// Every role of every requirements set a batch can hold, as the board orders them.
-	for size := range 7 {
-		requirements := map[string]string{}
-		for i := range size {
-			requirements[string(rune('a'+i))] = "required"
-		}
-		for _, role := range reviewRequirementRoles(requirements) {
-			testassert.CheckContains(t, line, "`"+role+"`", "the line of aggregate.runs[].run does not name the role `%s` of a %d-role batch", role, size)
-		}
-	}
-	testassert.CheckFalse(t, !strings.Contains(line, "requirements") || strings.Contains(line, "for a new run, and"), "the role of a run is not described by the requirements role set of its batch")
-	testassert.CheckNotContains(t, string(data), "the record the `assign` form printed", "review.md still says that assign prints the saved assignment")
-}
-
-// An abandoned run leaves the batch: the view lists it in abandoned_runs and never in runs, and the
-// closure keeps that view. The contract names the success field of abandon and the closure field, and
-// does not offer the abandonment record as a field of the runs of a view.
-func TestReviewContractPlacesAbandonedRuns(t *testing.T) {
-	data, err := rules.File("snippets/commands/review.md")
-	testassert.NoErr(t, err)
-	lines := map[string]string{}
-	for _, candidate := range strings.Split(string(data), "\n") {
-		for _, prefix := range []string{"  - `abandon`: ", "  - `close` (object): ", "  - `aggregate.runs[].run` ("} {
-			if strings.HasPrefix(candidate, prefix) {
-				lines[prefix] = candidate
+	// The role of a run is any of the six roles a batch can hold: PMQA and Security for new runs, and
+	// PM, QA, CSA and Hacker for the runs of historical batches.
+	t.Run("names every run role", func(t *testing.T) {
+		line := findLine(text, "  - `aggregate.runs[].run` (")
+		for size := range 7 {
+			requirements := map[string]string{}
+			for i := range size {
+				requirements[string(rune('a'+i))] = "required"
+			}
+			for _, role := range reviewRequirementRoles(requirements) {
+				testassert.CheckContains(t, line, "`"+role+"`", "the line of aggregate.runs[].run does not name the role `%s` of a %d-role batch", role, size)
 			}
 		}
-	}
-	testassert.CheckContains(t, lines["  - `abandon`: "], "`run_id` (string)", "the Output section does not define the run_id that abandon prints")
-	testassert.CheckContains(t, lines["  - `close` (object): "], "`abandoned_runs`", "the line of close does not name the abandoned_runs its view keeps")
-	run := lines["  - `aggregate.runs[].run` ("]
-	testassert.CheckNotContains(t, run, "; `abandonment` (", "the line of aggregate.runs[].run defines abandonment as a field of its entries, but a retired run is listed in abandoned_runs")
-	testassert.CheckContains(t, run, "`abandoned_runs`, not in `runs`", "the line of aggregate.runs[].run does not say where a run that carries abandonment is listed")
-}
+		testassert.CheckFalse(t, !strings.Contains(line, "requirements") || strings.Contains(line, "for a new run, and"), "the role of a run is not described by the requirements role set of its batch")
+		testassert.CheckNotContains(t, text, "the record the `assign` form printed", "review.md still says that assign prints the saved assignment")
+	})
 
-func TestReviewContractExcludesDeliveryStatsFromBatchView(t *testing.T) {
-	data, err := rules.File("snippets/commands/review.md")
-	testassert.NoErr(t, err)
-	var batchLine string
-	for _, candidate := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(candidate, "  - `aggregate.batch` (") {
-			batchLine = candidate
-			break
-		}
-	}
-	testassert.CheckNotContains(t, batchLine, "`delivery_stats` (", "the line of aggregate.batch defines delivery_stats as a field of the view, but aggregateReviewBatch strips it")
-	testassert.CheckContains(t, batchLine, "omitted from `aggregate.batch`", "the line of aggregate.batch does not explain that delivery_stats is omitted from the view")
+	t.Run("places abandoned runs", func(t *testing.T) {
+		testassert.CheckContains(t, findLine(text, "  - `abandon`: "), "`run_id` (string)", "the Output section does not define the run_id that abandon prints")
+		testassert.CheckContains(t, findLine(text, "  - `close` (object): "), "`abandoned_runs`", "the line of close does not name the abandoned_runs its view keeps")
+		run := findLine(text, "  - `aggregate.runs[].run` (")
+		testassert.CheckNotContains(t, run, "; `abandonment` (", "the line of aggregate.runs[].run defines abandonment as a field of its entries, but a retired run is listed in abandoned_runs")
+		testassert.CheckContains(t, run, "`abandoned_runs`, not in `runs`", "the line of aggregate.runs[].run does not say where a run that carries abandonment is listed")
+	})
+
+	t.Run("excludes delivery_stats from batch view", func(t *testing.T) {
+		batchLine := findLine(text, "  - `aggregate.batch` (")
+		testassert.CheckNotContains(t, batchLine, "`delivery_stats` (", "the line of aggregate.batch defines delivery_stats as a field of the view, but aggregateReviewBatch strips it")
+		testassert.CheckContains(t, batchLine, "omitted from `aggregate.batch`", "the line of aggregate.batch does not explain that delivery_stats is omitted from the view")
+	})
 }

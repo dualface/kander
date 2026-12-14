@@ -1,12 +1,10 @@
 package board
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
@@ -25,10 +24,28 @@ func legacyMigrationCard(t *testing.T, root, state, id string, directory bool, t
 	path := filepath.Join(root, state, id+".md")
 	if directory {
 		path = filepath.Join(root, state, id, "spec.md")
-		testassert.NoErr(t, os.Mkdir(filepath.Dir(path), 0700))
 	}
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0600))
+	testkit.WriteFile(t, path, text)
 	return path
+}
+
+func mustMigrate(t *testing.T, root string, opts InitOptions, want int) {
+	t.Helper()
+	n, err := MigrateCards(root, opts)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, n, want)
+}
+
+func mustStopAtMigrationStage(t *testing.T, root string, r *OperationRecord, stage string) {
+	t.Helper()
+	stop := errors.New("stop at " + stage)
+	err := applyRecordWithCheckpoint(root, control(root, "operations", r.ID+".json"), r, func(at string) error {
+		if at == stage {
+			return stop
+		}
+		return nil
+	})
+	testassert.ErrIs(t, err, stop, "checkpoint %s", stage)
 }
 
 func TestDirectorySizeAndCompletionContract(t *testing.T) {
@@ -40,9 +57,8 @@ func TestDirectorySizeAndCompletionContract(t *testing.T) {
 			want = "large"
 		}
 		testassert.False(t, !s.Entry.IsDirectory() || s.Entry.Kind != want || !strings.Contains(s.Text, "- TYPE: Chore\n- SIZE: "+want+"\n"), "wrong form/size: %+v", s)
-		if _, ok := SectionBody(s.Text, SectionSummary); ok == large {
-			t.Fatal("template completion sections disagree with SIZE")
-		}
+		_, ok := SectionBody(s.Text, SectionSummary)
+		testassert.NotEq(t, ok, large, "template completion sections disagree with SIZE")
 		text := strings.Replace(readyText(s), "CARD_REVIEW: 通过\n", "", 1)
 		err := validateTarget(s.Entry, "todo", text)
 		testassert.Eq(t, (err != nil), large, "independent card review size=%s err=%v", want, err)
@@ -62,8 +78,7 @@ func TestDirectorySizeAndCompletionContract(t *testing.T) {
 	s := transactionCard(t, root, "freeze-size", false)
 	updateSnapshot(t, root, s, readyText(s))
 	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	e, err := MoveEntry(s.Entry, root, "todo")
-	testassert.NoErr(t, err)
+	e := mustMoveEntry(t, root, s.Entry, "todo")
 	s = transactionSnapshot(t, root, e.TaskID)
 	testassert.Err(t, UpdateDocument(root, e.TaskID, UpdateOptions{Document: "spec.md", Text: strings.Replace(s.Text, "SIZE: small", "SIZE: large", 1), ExpectedRevision: s.Revision}), "SIZE changed after todo")
 }
@@ -80,14 +95,13 @@ func TestMigrationAllStatesAndIdempotence(t *testing.T) {
 	dirID := "20260907-legacy-directory-task"
 	path := legacyMigrationCard(t, root, "done", dirID, true, "# Directory\n- TYPE: Feature\n[notes](notes.txt)\n")
 	attachment := filepath.Join(filepath.Dir(path), "notes.txt")
-	testassert.NoErr(t, os.WriteFile(attachment, []byte("附件不可丢失"), 0600))
+	testkit.WriteFile(t, attachment, "附件不可丢失")
 	testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "active execution silently migrated")
 	for id, text := range original {
 		s := transactionSnapshot(t, root, id)
 		testassert.False(t, s.Text != text || s.Entry.IsDirectory() || s.Entry.Kind != "small", "preflight changed original")
 	}
-	n, err := MigrateCards(root, InitOptions{Maintenance: true})
-	testassert.False(t, err != nil || n != 8, "count=%d err=%v", n, err)
+	mustMigrate(t, root, InitOptions{Maintenance: true}, 8)
 	mtimes := map[string]time.Time{}
 	for id, text := range original {
 		s := transactionSnapshot(t, root, id)
@@ -99,12 +113,10 @@ func TestMigrationAllStatesAndIdempotence(t *testing.T) {
 	}
 	d := transactionSnapshot(t, root, dirID)
 	testassert.Eq(t, d.Entry.Kind, "large", "legacy directory size")
-	data, err := os.ReadFile(attachment)
-	testassert.False(t, err != nil || string(data) != "附件不可丢失", "attachment lost")
+	testassert.Eq(t, testkit.ReadFile(t, attachment), "附件不可丢失", "attachment lost")
 	info, _ := os.Stat(path)
 	mtimes[path] = info.ModTime()
-	n, err = MigrateCards(root, InitOptions{})
-	testassert.False(t, err != nil || n != 0, "second init %d %v", n, err)
+	mustMigrate(t, root, InitOptions{}, 0)
 	for path, mtime := range mtimes {
 		info, err := os.Stat(path)
 		testassert.False(t, err != nil || !info.ModTime().Equal(mtime), "mtime changed: %s", path)
@@ -116,23 +128,20 @@ func TestLegacyReadOnlyAndSizeDiagnostics(t *testing.T) {
 	fileID := "20260907-read-legacy-task"
 	legacyMigrationCard(t, root, "backlog", fileID, false, "# Legacy\n- TYPE: Feature\n")
 	s := transactionSnapshot(t, root, fileID)
-	if err := UpdateDocument(root, fileID, UpdateOptions{Document: "spec.md", Text: s.Text + "edit", ExpectedRevision: s.Revision}); err == nil || !strings.Contains(err.Error(), "kander server maintain --project NAME") {
-		t.Fatalf("legacy update %v", err)
-	}
-	if _, err := MoveWithOptions(s.Entry, root, "trash", MoveOptions{Result: "trashed", Reason: "test", Decision: "test"}); err == nil || !strings.Contains(err.Error(), "kander server maintain --project NAME") {
-		t.Fatalf("legacy move %v", err)
-	}
-	if code, _, _, err := CheckBoard(root, []string{fileID}, false); err != nil || code != 0 {
-		t.Fatalf("legacy read check %d %v", code, err)
-	}
+	testassert.ErrContains(t, UpdateDocument(root, fileID, UpdateOptions{Document: "spec.md", Text: s.Text + "edit", ExpectedRevision: s.Revision}), "kander server maintain --project NAME")
+	testassert.ErrContains(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "trash", MoveOptions{Result: "trashed", Reason: "test", Decision: "test"})), "kander server maintain --project NAME")
+	code, _, _, err := CheckBoard(root, []string{fileID}, false)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, code, 0)
 	dirID := "20260907-missing-size-task"
 	legacyMigrationCard(t, root, "done", dirID, true, "# Legacy directory\n")
-	if code, _, _, err := CheckBoard(root, nil, false); err != nil || code != 0 {
-		t.Fatalf("default scope expanded %d %v", code, err)
-	}
-	if code, _, messages, err := CheckBoard(root, []string{dirID}, false); err != nil || code != 1 || !strings.Contains(strings.Join(messages, ""), "SIZE") {
-		t.Fatalf("missing diagnostic %d %v %v", code, messages, err)
-	}
+	code, _, _, err = CheckBoard(root, nil, false)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, code, 0)
+	code, _, messages, err := CheckBoard(root, []string{dirID}, false)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, code, 1)
+	testassert.Contains(t, strings.Join(messages, ""), "SIZE")
 	for i, size := range []string{"", "medium", "Small", "small\n- SIZE: large"} {
 		id := fmt.Sprintf("20260907-invalid-%d-task", i)
 		legacyMigrationCard(t, root, "backlog", id, true, "# Invalid\n- SIZE: "+size+"\n")
@@ -168,40 +177,27 @@ func TestMigrationFailureRecovery(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			root := tempBoard(t)
 			r := migrationRecord(t, root)
-			injected := errors.New("injected migration failure")
-			err := applyRecordWithCheckpoint(root, control(root, "operations", r.ID+".json"), &r, func(at string) error {
-				if at == stage {
-					return injected
-				}
-				return nil
-			})
-			testassert.ErrIs(t, err, injected, "checkpoint %s", stage)
+			mustStopAtMigrationStage(t, root, &r, stage)
 			assertMigrationRecovery(t, root, stage)
 		})
 	}
 }
+
 func assertMigrationRecovery(t *testing.T, root, stage string) {
 	t.Helper()
 	id := "20260907-migration-crash-task"
 	if stage != "committed" {
-		checkPending := func(view string, err error) {
-			t.Helper()
-			var pending *Error
-			testassert.False(t, !errors.As(err, &pending) || pending.Code != "board.transaction_pending" || !strings.Contains(pending.Message, "migration-crash"), "%s did not identify the prepared migration operation: %v", view, err)
+		for name, err := range map[string]error{"scan": testassert.ErrOf(Scan(root)), "targeted scan": testassert.ErrOf(ScanTargets(root, []string{id}))} {
+			pending := requireBoardCode(t, err, "board.transaction_pending", name)
+			testassert.Contains(t, pending.Message, "migration-crash", name)
 		}
-		_, err := Scan(root)
-		checkPending("scan", err)
-		_, err = ScanTargets(root, []string{id})
-		checkPending("targeted scan", err)
 	}
 	testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{})))
 	s := transactionSnapshot(t, root, id)
 	testassert.False(t, !s.Entry.IsDirectory() || s.Entry.Kind != "small" || s.Text != "# Crash\n- TYPE: Chore\n- SIZE: small\nbody\n" || s.Revision != 1, "bad recovered snapshot %+v", s)
 	b := mustScan(t, root)
 	testassert.False(t, len(b.Entries) != 1 || len(b.Problems) != 0, "duplicate or incomplete recovery")
-	if n, err := MigrateCards(root, InitOptions{}); err != nil || n != 0 {
-		t.Fatalf("non-idempotent %d %v", n, err)
-	}
+	mustMigrate(t, root, InitOptions{}, 0)
 }
 
 func TestMigrationCrashChild(t *testing.T) {
@@ -223,31 +219,13 @@ func TestMigrationCrashChild(t *testing.T) {
 		return nil
 	}))
 }
+
 func TestMigrationKillRestart(t *testing.T) {
 	for _, stage := range migrationStages {
 		t.Run(stage, func(t *testing.T) {
 			root := tempBoard(t)
 			migrationRecord(t, root)
-			cmd := exec.Command(os.Args[0], "-test.run=^TestMigrationCrashChild$")
-			cmd.Env = append(os.Environ(), "KANDER_TEST_MIGRATION_ROOT="+root, "KANDER_TEST_MIGRATION_STAGE="+stage)
-			stdout, err := cmd.StdoutPipe()
-			testassert.NoErr(t, err)
-			cmd.Stderr = os.Stderr
-			testassert.NoErr(t, cmd.Start())
-			t.Cleanup(func() { _ = cmd.Process.Kill() })
-			ready := make(chan bool, 1)
-			go func() {
-				scanner := bufio.NewScanner(stdout)
-				ready <- scanner.Scan() && scanner.Text() == "crash-boundary"
-			}()
-			select {
-			case ok := <-ready:
-				testassert.True(t, ok, "child failed before checkpoint")
-			case <-time.After(10 * time.Second):
-				t.Fatal("child checkpoint timeout")
-			}
-			testassert.NoErr(t, cmd.Process.Kill())
-			_ = cmd.Wait()
+			killAtBoundary(t, "TestMigrationCrashChild", "crash-boundary", "KANDER_TEST_MIGRATION_ROOT="+root, "KANDER_TEST_MIGRATION_STAGE="+stage)
 			assertMigrationRecovery(t, root, stage)
 		})
 	}
@@ -291,8 +269,7 @@ func TestMigrationSerializesReadersAndWriters(t *testing.T) {
 		},
 	}
 	for _, action := range actions {
-		wg.Add(1)
-		go func(action func() error) { defer wg.Done(); started <- struct{}{}; results <- action() }(action)
+		wg.Go(func() { started <- struct{}{}; results <- action() })
 	}
 	for range actions {
 		<-started
@@ -324,14 +301,13 @@ func TestMigrationStagingRejectsSymlink(t *testing.T) {
 	testassert.NoErr(t, os.Mkdir(stageParent, 0700))
 	outside := t.TempDir()
 	marker := filepath.Join(outside, "spec.md")
-	testassert.NoErr(t, os.WriteFile(marker, []byte("outside"), 0600))
+	testkit.WriteFile(t, marker, "outside")
 	stage := filepath.Join(stageParent, filepath.Base(r.Migrations[0].To))
 	if err := os.Symlink(outside, stage); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "staging symlink followed")
-	data, err := os.ReadFile(marker)
-	testassert.False(t, err != nil || string(data) != "outside", "outside changed")
+	testassert.Eq(t, testkit.ReadFile(t, marker), "outside", "outside changed")
 	testassert.NoErr(t, testassert.ErrOf(os.Lstat(stage)), "symlink removed")
 }
 
@@ -342,9 +318,7 @@ func TestOldWindowSnapshotCannotResurrectAfterFormMigration(t *testing.T) {
 	s := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{Maintenance: true})))
 	testassert.Err(t, RollbackDocument(root, s.Entry, s.Text, ""), "old file snapshot rollback succeeded")
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
-		t.Fatalf("old file resurrected: %v", err)
-	}
+	requireNotExist(t, old, "old file resurrected")
 	current := transactionSnapshot(t, root, id)
 	testassert.False(t, !current.Entry.IsDirectory() || current.Text != addSize(s.Text, "small"), "migration overwritten")
 }
@@ -355,21 +329,14 @@ func TestDisplaySnapshotRemainsReadableAcrossMigration(t *testing.T) {
 	text := "# Original\n- TYPE: Chore\n"
 	legacyMigrationCard(t, root, "backlog", id, false, text)
 	scanned := mustScan(t, root)
-	if n, err := MigrateCards(root, InitOptions{}); err != nil || n != 1 {
-		t.Fatalf("migrate %d %v", n, err)
-	}
+	mustMigrate(t, root, InitOptions{}, 1)
 	body, err := scanned.Document(id)
 	testassert.False(t, err != nil || body != text, "captured body %q %v", body, err)
 	testassert.Err(t, testassert.ErrOf(ReadDocument(scanned.Entries[id])), "stale mutation cursor accepted")
-	fresh, err := ReadSnapshot(root, id)
-	if err != nil {
-		t.Fatalf("fresh snapshot %v", err)
-	}
+	fresh := mustReadSnapshot(t, root, id)
 	payload := TaskSummaryOf(fresh.Entry, fresh.Text)
 	testassert.False(t, payload.Kind != "small" || !strings.Contains(fresh.Text, "SIZE: small"), "fresh payload %+v", payload)
-	if summary := TaskSummaryOf(Entry{Kind: "large"}, "- SIZE: small\n"); summary.Kind != "small" {
-		t.Fatal("summary inferred size from entry form")
-	}
+	testassert.Eq(t, TaskSummaryOf(Entry{Kind: "large"}, "- SIZE: small\n").Kind, "small", "summary inferred size from entry form")
 }
 
 func TestInitMaintenanceAndMigrationCount(t *testing.T) {
@@ -377,29 +344,26 @@ func TestInitMaintenanceAndMigrationCount(t *testing.T) {
 	root := tempBoard(t)
 	id := "20260907-init-maintenance-task"
 	legacyMigrationCard(t, root, "review", id, false, "# Legacy\n")
-	if _, _, _, _, err := InitBoardWithOptions("", InitOptions{}); err == nil || !strings.Contains(err.Error(), "--maintenance") {
-		t.Fatalf("default init %v", err)
-	}
-	if _, _, _, migrated, err := InitBoardWithOptions("", InitOptions{Maintenance: true}); err != nil || migrated != 1 {
-		t.Fatalf("maintenance init migrated=%d %v", migrated, err)
-	}
-	if _, _, _, migrated, err := InitBoardWithOptions("", InitOptions{}); err != nil || migrated != 0 {
-		t.Fatalf("repeat init migrated=%d %v", migrated, err)
-	}
+	_, _, _, _, err := InitBoardWithOptions("", InitOptions{})
+	testassert.ErrContains(t, err, "--maintenance")
+	_, _, _, migrated, err := InitBoardWithOptions("", InitOptions{Maintenance: true})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, migrated, 1)
+	_, _, _, migrated, err = InitBoardWithOptions("", InitOptions{})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, migrated, 0)
 }
 
 func TestSizeScanDoesNotExpandCheckScopeForUnreadableHistory(t *testing.T) {
 	root := tempBoard(t)
 	for _, state := range []string{"done", "archived"} {
-		id := "20260907-" + state + "-invalid-utf8-task"
-		legacyMigrationCard(t, root, state, id, true, string([]byte{0xff}))
+		legacyMigrationCard(t, root, state, "20260907-"+state+"-invalid-utf8-task", true, string([]byte{0xff}))
 	}
-	if code, _, _, err := CheckBoard(root, nil, false); err != nil || code != 0 {
-		t.Fatalf("historical UTF-8 expanded default check: %d %v", code, err)
-	}
-	if code, _, _, err := CheckBoard(root, nil, true); err == nil && code == 0 {
-		t.Fatal("--all ignored unreadable history")
-	}
+	code, _, _, err := CheckBoard(root, nil, false)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, code, 0)
+	code, _, _, err = CheckBoard(root, nil, true)
+	testassert.False(t, err == nil && code == 0, "--all ignored unreadable history")
 }
 
 func TestRelocateMarkdownDestinationsOnly(t *testing.T) {
@@ -443,19 +407,15 @@ func linkMigrationFixture(t *testing.T) string {
 	for _, state := range States {
 		testassert.NoErr(t, os.MkdirAll(filepath.Join(root, state), 0700))
 	}
-	write := func(path, body string) {
-		t.Helper()
-		testassert.NoErr(t, os.WriteFile(path, []byte(body), 0600))
-	}
-	write(filepath.Join(project, "README.md"), "project target")
-	write(filepath.Join(filepath.Dir(root), "图 片.png"), "image target")
+	testkit.WriteFile(t, filepath.Join(project, "README.md"), "project target")
+	testkit.WriteFile(t, filepath.Join(filepath.Dir(root), "图 片.png"), "image target")
 	legacyMigrationCard(t, root, "backlog", linkA, false, "# A\n- TYPE: Chore\n[说明](../../README.md?q=1#intro)\n[other](../done/"+linkB+".md#b)\n![图](<../../图 片.png>)\n[参考](../done/"+linkD+"/spec.md)\n")
 	legacyMigrationCard(t, root, "done", linkB, false, "# B\n- TYPE: Chore\n[back](../backlog/"+linkA+".md)\n")
 	directory := legacyMigrationCard(t, root, "done", linkD, true, "# D\n- TYPE: Chore\n- SIZE: large\n[old](../"+linkB+".md)\n[asset](notes.txt)\n")
-	write(filepath.Join(filepath.Dir(directory), "notes.txt"), "attachment")
-	write(filepath.Join(filepath.Dir(directory), "report.md"), "[旧卡][ref]\n\n[ref]: ../../backlog/"+linkA+".md#intro\n")
+	testkit.WriteFile(t, filepath.Join(filepath.Dir(directory), "notes.txt"), "attachment")
+	testkit.WriteFile(t, filepath.Join(filepath.Dir(directory), "report.md"), "[旧卡][ref]\n\n[ref]: ../../backlog/"+linkA+".md#intro\n")
 	// Repository files outside the board are never scanned or changed.
-	write(filepath.Join(project, "outside.md"), "[old](kanban/done/"+linkB+".md)")
+	testkit.WriteFile(t, filepath.Join(project, "outside.md"), "[old](kanban/done/"+linkB+".md)")
 	return root
 }
 
@@ -464,9 +424,7 @@ func assertLinkTargets(t *testing.T, root string) {
 	docs := []string{filepath.Join(root, "backlog", linkA, "spec.md"), filepath.Join(root, "done", linkB, "spec.md"), filepath.Join(root, "done", linkD, "spec.md"), filepath.Join(root, "done", linkD, "report.md")}
 	wants := [][]string{{filepath.Join(filepath.Dir(root), "README.md"), docs[1], filepath.Join(filepath.Dir(root), "图 片.png"), docs[2]}, {docs[0]}, {docs[1], filepath.Join(root, "done", linkD, "notes.txt")}, {docs[0]}}
 	for i, doc := range docs {
-		data, err := os.ReadFile(doc)
-		testassert.NoErr(t, err)
-		parsed := goldmark.DefaultParser().Parse(text.NewReader(data))
+		parsed := goldmark.DefaultParser().Parse(text.NewReader([]byte(testkit.ReadFile(t, doc))))
 		index := 0
 		_ = ast.Walk(parsed, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
 			if !enter {
@@ -485,37 +443,30 @@ func assertLinkTargets(t *testing.T, root string) {
 			testassert.NoErr(t, err)
 			target := filepath.Clean(filepath.Join(filepath.Dir(doc), filepath.FromSlash(u.Path)))
 			testassert.False(t, index >= len(wants[i]) || migrationPathKey(target) != migrationPathKey(wants[i][index]), "%s destination %d = %s", doc, index, target)
-			testassert.NoErr(t, testassert.ErrOf(os.ReadFile(target)))
+			testkit.ReadFile(t, target)
 			index++
 			return ast.WalkContinue, nil
 		})
 		testassert.Eq(t, index, len(wants[i]), "lost link in %s", doc)
 	}
-	original, err := os.ReadFile(filepath.Join(filepath.Dir(root), "outside.md"))
-	testassert.False(t, err != nil || string(original) != "[old](kanban/done/"+linkB+".md)", "outside file changed")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(filepath.Dir(root), "outside.md")), "[old](kanban/done/"+linkB+".md)", "outside file changed")
 	before := map[string]time.Time{}
 	contents := map[string]string{}
 	for _, doc := range docs {
 		info, _ := os.Stat(doc)
 		before[doc] = info.ModTime()
-		data, _ := os.ReadFile(doc)
-		contents[doc] = string(data)
+		contents[doc] = testkit.ReadFile(t, doc)
 	}
-	if n, err := MigrateCards(root, InitOptions{}); err != nil || n != 0 {
-		t.Fatalf("repeat: %d %v", n, err)
-	}
+	mustMigrate(t, root, InitOptions{}, 0)
 	for _, doc := range docs {
 		info, _ := os.Stat(doc)
-		data, _ := os.ReadFile(doc)
-		testassert.False(t, !info.ModTime().Equal(before[doc]) || string(data) != contents[doc], "repeat changed content/mtime")
+		testassert.False(t, !info.ModTime().Equal(before[doc]) || testkit.ReadFile(t, doc) != contents[doc], "repeat changed content/mtime")
 	}
 }
 
 func TestMigrationPreservesActualLinkTargets(t *testing.T) {
 	root := linkMigrationFixture(t)
-	if n, err := MigrateCards(root, InitOptions{}); err != nil || n != 3 {
-		t.Fatalf("migration %d %v", n, err)
-	}
+	mustMigrate(t, root, InitOptions{}, 3)
 	assertLinkTargets(t, root)
 }
 
@@ -531,19 +482,11 @@ func prepareLinkMigration(t *testing.T, root string) OperationRecord {
 }
 
 func TestMigrationLinkRecovery(t *testing.T) {
-	stages := append([]string{"migration-link-file", "migration-links"}, migrationStages...)
-	for _, stage := range stages {
+	for _, stage := range append([]string{"migration-link-file", "migration-links"}, migrationStages...) {
 		t.Run(stage, func(t *testing.T) {
 			root := linkMigrationFixture(t)
 			r := prepareLinkMigration(t, root)
-			stop := errors.New("stop")
-			err := applyRecordWithCheckpoint(root, control(root, "operations", r.ID+".json"), &r, func(at string) error {
-				if at == stage {
-					return stop
-				}
-				return nil
-			})
-			testassert.ErrIs(t, err, stop)
+			mustStopAtMigrationStage(t, root, &r, stage)
 			testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{})))
 			assertLinkTargets(t, root)
 		})
@@ -555,23 +498,7 @@ func TestMigrationLinkKillRestart(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			root := linkMigrationFixture(t)
 			prepareLinkMigration(t, root)
-			cmd := exec.Command(os.Args[0], "-test.run=^TestMigrationCrashChild$")
-			cmd.Env = append(os.Environ(), "KANDER_TEST_MIGRATION_ROOT="+root, "KANDER_TEST_MIGRATION_STAGE="+stage)
-			stdout, err := cmd.StdoutPipe()
-			testassert.NoErr(t, err)
-			cmd.Stderr = os.Stderr
-			testassert.NoErr(t, cmd.Start())
-			t.Cleanup(func() { _ = cmd.Process.Kill() })
-			ready := make(chan bool, 1)
-			go func() { s := bufio.NewScanner(stdout); ready <- s.Scan() && s.Text() == "crash-boundary" }()
-			select {
-			case ok := <-ready:
-				testassert.True(t, ok, "child did not reach checkpoint")
-			case <-time.After(10 * time.Second):
-				t.Fatal("checkpoint timeout")
-			}
-			testassert.NoErr(t, cmd.Process.Kill())
-			_ = cmd.Wait()
+			killAtBoundary(t, "TestMigrationCrashChild", "crash-boundary", "KANDER_TEST_MIGRATION_ROOT="+root, "KANDER_TEST_MIGRATION_STAGE="+stage)
 			testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{})))
 			assertLinkTargets(t, root)
 		})
@@ -585,8 +512,7 @@ func TestMigrationRejectsUnsupportedLinksBeforeWriting(t *testing.T) {
 			body := "# Card\n- TYPE: Chore\n" + syntax + "\n"
 			path := legacyMigrationCard(t, root, "backlog", linkA, false, body)
 			testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "unsupported syntax silently migrated")
-			data, err := os.ReadFile(path)
-			testassert.False(t, err != nil || string(data) != body, "preflight changed source")
+			testassert.Eq(t, testkit.ReadFile(t, path), body, "preflight changed source")
 			records, err := operationRecords(root)
 			testassert.False(t, err != nil || len(records) != 0, "preflight published a partial plan")
 		})
@@ -628,12 +554,11 @@ func TestMigrationStationaryHistoricalUnsupportedLinks(t *testing.T) {
 	legacyMigrationCard(t, root, "archived", filepath.Base(dir), true, "# History\n- TYPE: Chore\n- SIZE: large\n")
 	body := "见 [构建日志](logs\\build.txt)，[old malformed](logs%ZZ.txt)；依据 [[RFC-7]] 定义\n<img srcset=\"https://example.com/a.png 1x, https://example.com/b.png 2x\">\n<img srcset=\"data:image/png;base64,AAAA 1x, https://example.com/b.png 2x\">\n"
 	report := filepath.Join(dir, "report.md")
-	testassert.NoErr(t, os.WriteFile(report, []byte(body), 0600))
+	testkit.WriteFile(t, report, body)
 	info, _ := os.Stat(report)
 	testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{})))
-	after, _ := os.ReadFile(report)
 	afterInfo, _ := os.Stat(report)
-	testassert.False(t, string(after) != body || !afterInfo.ModTime().Equal(info.ModTime()), "unrelated history changed")
+	testassert.False(t, testkit.ReadFile(t, report) != body || !afterInfo.ModTime().Equal(info.ModTime()), "unrelated history changed")
 	assertLinkTargets(t, root)
 }
 
@@ -646,9 +571,7 @@ func TestMigrationAffectedUnsupportedReferencesStillFail(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			root := linkMigrationFixture(t)
 			from := filepath.Join(root, "done", linkD, "spec.md")
-			data, err := os.ReadFile(from)
-			testassert.NoErr(t, err)
-			testassert.NoErr(t, os.WriteFile(from, append(data, []byte(body)...), 0600))
+			testkit.WriteFile(t, from, testkit.ReadFile(t, from)+body)
 			testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "affected unsupported reference silently retained")
 			testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "done", linkB+".md"))), "preflight changed legacy card")
 		})
@@ -660,11 +583,9 @@ func TestMigrationDoesNotRewriteProducerEvidence(t *testing.T) {
 	body := "[original reviewed path](../../../../backlog/" + linkA + ".md)\n"
 	var paths []string
 	for _, kind := range []string{"reviews", "dispatches"} {
-		dir := filepath.Join(root, "done", linkD, kind, "run")
-		testassert.NoErr(t, os.MkdirAll(dir, 0700))
-		path := filepath.Join(dir, "report.md")
+		path := filepath.Join(root, "done", linkD, kind, "run", "report.md")
 		paths = append(paths, path)
-		testassert.NoErr(t, os.WriteFile(path, []byte(body), 0600))
+		testkit.WriteFile(t, path, body)
 	}
 	r := prepareLinkMigration(t, root)
 	for _, file := range r.Files {
@@ -672,8 +593,7 @@ func TestMigrationDoesNotRewriteProducerEvidence(t *testing.T) {
 	}
 	testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{})))
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		testassert.False(t, err != nil || string(data) != body, "producer original changed")
+		testassert.Eq(t, testkit.ReadFile(t, path), body, "producer original changed")
 	}
 	root = linkMigrationFixture(t)
 	r = prepareLinkMigration(t, root)
@@ -685,12 +605,9 @@ func TestMigrationIdleStrayFileDoesNotBlockInit(t *testing.T) {
 	root := tempBoard(t)
 	legacyMigrationCard(t, root, "backlog", linkD, true, "# Ready\n- TYPE: Chore\n- SIZE: small\n")
 	path := filepath.Join(root, "backlog", "notes.md")
-	testassert.NoErr(t, os.WriteFile(path, []byte("ordinary notes"), 0600))
-	if n, err := MigrateCards(root, InitOptions{}); err != nil || n != 0 {
-		t.Fatalf("idle init: %d %v", n, err)
-	}
-	data, err := os.ReadFile(path)
-	testassert.False(t, err != nil || string(data) != "ordinary notes", "stray changed")
+	testkit.WriteFile(t, path, "ordinary notes")
+	mustMigrate(t, root, InitOptions{}, 0)
+	testassert.Eq(t, testkit.ReadFile(t, path), "ordinary notes", "stray changed")
 	legacyMigrationCard(t, root, "backlog", linkA, false, "# Needs migration\n")
 	testassert.ErrContains(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "kander check", "migration should report structure")
 }
@@ -701,8 +618,7 @@ func TestMigrationRecoveryPrecedesUnrelatedStructureFailure(t *testing.T) {
 	missing := filepath.Join(root, "done", "20260907-missing-spec-task")
 	testassert.NoErr(t, os.Mkdir(missing, 0700))
 	testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "missing spec silently accepted")
-	data, err := os.ReadFile(filepath.Join(root, r.Migrations[0].To, "spec.md"))
-	testassert.False(t, err != nil || string(data) != r.Migrations[0].After, "recovery did not precede structural failure: %v", err)
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(root, r.Migrations[0].To, "spec.md")), r.Migrations[0].After, "recovery did not precede structural failure")
 	records, err := operationRecords(root)
 	testassert.False(t, err != nil || records[0].Phase != "committed", "recovery not committed")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(missing)), "unknown directory removed")
@@ -711,8 +627,7 @@ func TestMigrationRecoveryPrecedesUnrelatedStructureFailure(t *testing.T) {
 func TestCheckAggregatesUnreadableDocuments(t *testing.T) {
 	root := tempBoard(t)
 	for _, id := range []string{linkA, linkB} {
-		path := legacyMigrationCard(t, root, "backlog", id, true, "# Placeholder\n")
-		testassert.NoErr(t, os.WriteFile(path, []byte{0xff}, 0600))
+		testkit.WriteFile(t, legacyMigrationCard(t, root, "backlog", id, true, "# Placeholder\n"), string([]byte{0xff}))
 	}
 	code, summary, problems, err := CheckBoard(root, nil, true)
 	testassert.False(t, err != nil || code != 1 || summary == "" || len(problems) != 2, "lost diagnostics: %d %q %v %v", code, summary, problems, err)
@@ -776,14 +691,10 @@ func TestMigrationPreservesUnregisteredAtomicTemporary(t *testing.T) {
 		return interrupted
 	})
 	testassert.ErrIs(t, err, interrupted)
-	for i := 0; i < 2; i++ {
-		if _, err = MigrateCards(root, InitOptions{}); err == nil {
-			t.Fatal("unknown temporary unexpectedly recovered")
-		}
+	for range 2 {
+		testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "unknown temporary unexpectedly recovered")
 	}
-	if _, err = os.Stat(filepath.Join(root, r.Migrations[0].From)); !os.IsNotExist(err) {
-		t.Fatal("expected source already removed")
-	}
+	requireNotExist(t, filepath.Join(root, r.Migrations[0].From), "expected source already removed")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(stage, ".spec.md.123.456.tmp"))), "unknown artifact was deleted")
 	t.Log("Unregistered leftovers from older atomic writes remain conflicts; only journal-bound scratch files can be recovered")
 }
@@ -792,13 +703,7 @@ func TestMigrationResumesOnlyMatchingPartialRewrite(t *testing.T) {
 	for _, corrupt := range []bool{false, true} {
 		root := tempBoard(t)
 		r := migrationRecord(t, root)
-		stopped := errors.New("stop before writing replacement")
-		testassert.ErrIs(t, applyRecordWithCheckpoint(root, control(root, "operations", r.ID+".json"), &r, func(at string) error {
-			if at == "migration-write-created" {
-				return stopped
-			}
-			return nil
-		}), stopped)
+		mustStopAtMigrationStage(t, root, &r, "migration-write-created")
 		stage := control(root, "migrations", r.ID, filepath.Base(r.Migrations[0].To))
 		rewrite, _ := migrationWriteNames(r.ID, r.Migrations[0])
 		partial := r.Migrations[0].After[:15]
@@ -808,9 +713,7 @@ func TestMigrationResumesOnlyMatchingPartialRewrite(t *testing.T) {
 		file, err := fs.OpenAppendFile(root, filepath.Join(stage, rewrite))
 		testassert.NoErr(t, err)
 		testassert.NoErr(t, testassert.ErrOf(file.WriteString(partial)))
-		if err = file.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, file.Close())
 		if corrupt {
 			testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "unrelated content adopted")
 			data, err := fs.ReadRegularFile(root, filepath.Join(stage, rewrite))
@@ -826,14 +729,7 @@ func TestMigrationLegacyRecordUsesOperationBoundScratchNames(t *testing.T) {
 	r := migrationRecord(t, root)
 	r.Migrations[0].Rewrite = ""
 	r.Migrations[0].Original = ""
-	path := control(root, "operations", r.ID+".json")
-	testassert.NoErr(t, writeOperation(root, path, r, true))
-	stop := errors.New("legacy record interrupted with named scratch")
-	testassert.ErrIs(t, applyRecordWithCheckpoint(root, path, &r, func(at string) error {
-		if at == "migration-write-created" {
-			return stop
-		}
-		return nil
-	}), stop)
+	testassert.NoErr(t, writeOperation(root, control(root, "operations", r.ID+".json"), r, true))
+	mustStopAtMigrationStage(t, root, &r, "migration-write-created")
 	assertMigrationRecovery(t, root, "migration-write-created")
 }

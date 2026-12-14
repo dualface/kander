@@ -1,7 +1,6 @@
 package board
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,8 +25,7 @@ func tickTodoCard(t *testing.T, root, slug string) Snapshot {
 	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: task/"+slug, 1)
 	updateSnapshot(t, root, s, text)
 	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	todo, err := MoveEntry(s.Entry, root, "todo")
-	testassert.NoErr(t, err)
+	todo := mustMoveEntry(t, root, s.Entry, "todo")
 	return transactionSnapshot(t, root, todo.TaskID)
 }
 
@@ -39,17 +37,10 @@ func tryUpdate(root string, s Snapshot, text string) error {
 	return UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision})
 }
 
-func requireDecisionError(t *testing.T, err error, label string) {
-	t.Helper()
-	var ke *Error
-	testassert.False(t, !errors.As(err, &ke) || ke.Code != "board.transaction_decision_required", "%s: want board.transaction_decision_required, got %v", label, err)
-}
-
 func TestAcceptanceTicksAllowedWhileWorking(t *testing.T) {
 	root := tempBoard(t)
 	s := tickTodoCard(t, root, "tick-working")
-	working, err := MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex"})
-	testassert.NoErr(t, err)
+	working := mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "codex"})
 	s = transactionSnapshot(t, root, working.TaskID)
 	testassert.NoErr(t, tryUpdate(root, s, tickFirst(s.Text)))
 	s = transactionSnapshot(t, root, working.TaskID)
@@ -66,17 +57,15 @@ func TestAcceptanceTicksAllowedWhileWorking(t *testing.T) {
 	}
 	for label, text := range rejected {
 		testassert.NotEq(t, text, s.Text, "%s: fixture did not change the card", label)
-		requireDecisionError(t, tryUpdate(root, s, text), label)
+		requireBoardCode(t, tryUpdate(root, s, text), "board.transaction_decision_required", label)
 	}
 }
 
 func TestAcceptanceTicksAllowedInReview(t *testing.T) {
 	root := tempBoard(t)
 	s := tickTodoCard(t, root, "tick-review")
-	working, err := MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex"})
-	testassert.NoErr(t, err)
-	review, err := MoveEntry(working, root, "review")
-	testassert.NoErr(t, err)
+	working := mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "codex"})
+	review := mustMoveEntry(t, root, working, "review")
 	s = transactionSnapshot(t, root, review.TaskID)
 	testassert.NoErr(t, tryUpdate(root, s, tickFirst(s.Text)))
 	s = transactionSnapshot(t, root, review.TaskID)
@@ -86,25 +75,21 @@ func TestAcceptanceTicksAllowedInReview(t *testing.T) {
 func TestAcceptanceTicksFrozenOutsideExecution(t *testing.T) {
 	root := tempBoard(t)
 	s := tickTodoCard(t, root, "tick-todo")
-	requireDecisionError(t, tryUpdate(root, s, tickFirst(s.Text)), "todo")
+	requireBoardCode(t, tryUpdate(root, s, tickFirst(s.Text)), "board.transaction_decision_required", "todo")
 
-	backlog, err := MoveEntry(s.Entry, root, "backlog")
-	testassert.NoErr(t, err)
+	backlog := mustMoveEntry(t, root, s.Entry, "backlog")
 	s = transactionSnapshot(t, root, backlog.TaskID)
-	requireDecisionError(t, tryUpdate(root, s, tickFirst(s.Text)), "frozen backlog")
+	requireBoardCode(t, tryUpdate(root, s, tickFirst(s.Text)), "board.transaction_decision_required", "frozen backlog")
 
-	todo, err := MoveEntry(s.Entry, root, "todo")
-	testassert.NoErr(t, err)
-	working, err := MoveWithOptions(todo, root, "working", MoveOptions{Owner: "codex"})
-	testassert.NoErr(t, err)
+	todo := mustMoveEntry(t, root, s.Entry, "todo")
+	working := mustMove(t, root, todo, "working", MoveOptions{Owner: "codex"})
 	s = transactionSnapshot(t, root, working.TaskID)
 	updateSnapshot(t, root, s, strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n已实现。", 1))
 	exemptReviewFixture(t, root, working.TaskID)
 	s = transactionSnapshot(t, root, working.TaskID)
-	done, err := MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed"})
-	testassert.NoErr(t, err)
+	done := mustMove(t, root, s.Entry, "done", MoveOptions{Result: "completed"})
 	s = transactionSnapshot(t, root, done.TaskID)
-	requireDecisionError(t, tryUpdate(root, s, tickFirst(s.Text)), "done")
+	requireBoardCode(t, tryUpdate(root, s, tickFirst(s.Text)), "board.transaction_decision_required", "done")
 }
 
 func TestPersonFieldValidation(t *testing.T) {
@@ -133,11 +118,8 @@ func TestPersonFieldValidation(t *testing.T) {
 func TestAssignmentPreservesOtherBytes(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "assignment-crlf", false)
-	before := strings.Replace(s.Text, "- ASSIGNEE:\n", "- ASSIGNEE:\r\n", 1)
-	before += "\n- ASSIGNEE: body text, not metadata\n"
-	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error {
-		return tx.Put(s.Entry.TaskID, "spec.md", before)
-	}))
+	before := strings.Replace(s.Text, "- ASSIGNEE:\n", "- ASSIGNEE:\r\n", 1) + "\n- ASSIGNEE: body text, not metadata\n"
+	mustPutSpec(t, root, s.Entry.TaskID, before)
 	testassert.NoErr(t, Assign(root, s.Entry.TaskID, "Alice", nil, TransactionExtension{}))
 	want := strings.Replace(before, "- ASSIGNEE:\r\n", "- ASSIGNEE: Alice\r\n", 1)
 	testassert.Eq(t, transactionSnapshot(t, root, s.Entry.TaskID).Text, want, "assignment changed more than the header")
@@ -145,9 +127,7 @@ func TestAssignmentPreservesOtherBytes(t *testing.T) {
 
 func readCard(t *testing.T, root, taskID string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, "backlog", taskID, "spec.md"))
-	testassert.NoErr(t, err)
-	return string(data)
+	return testkit.ReadFile(t, filepath.Join(root, "backlog", taskID, "spec.md"))
 }
 
 func TestNewCardRecordsConfiguredAgentLanguage(t *testing.T) {
@@ -157,39 +137,29 @@ func TestNewCardRecordsConfiguredAgentLanguage(t *testing.T) {
 	t.Setenv(config.EnvConfig, path)
 
 	// No config file: operational commands fail instead of deriving a language.
-	if code, _, stderr := capture(t, func() int { return newCard("chore", "lang-default", "默认语种", false) }); code == 0 {
-		t.Fatalf("missing config must fail kander new, stderr=%s", stderr)
-	}
+	mustFailCmd(t, func() int { return newCard("chore", "lang-default", "默认语种", false) })
 	// Explicit config value wins, even before initialization completes.
-	testassert.NoErr(t, os.WriteFile(path, []byte(`{"schema_version":1,"welcome_complete":false,"kanban_agent":"codex","launcher":"tmux","language":"en","agent_language":"ja","reviewers":{"PM":"codex","CSA":"codex","Hacker":"codex","QA":"codex"}}`), 0o600))
-	if code, _, stderr := capture(t, func() int { return newCard("chore", "lang-config", "配置语种", false) }); code != 0 {
-		t.Fatalf("code=%d %s", code, stderr)
-	}
-	text := readCard(t, root, todayID("lang-config"))
+	testkit.WriteConfig(t, path, `{"schema_version":1,"welcome_complete":false,"kanban_agent":"codex","launcher":"tmux","language":"en","agent_language":"ja","reviewers":{"PM":"codex","CSA":"codex","Hacker":"codex","QA":"codex"}}`)
+	id := mustNewCard(t, "chore", "lang-config", "配置语种", false)
+	text := readCard(t, root, id)
 	testassert.Contains(t, text, "## GOAL\n\n- "+config.LanguageConstraint("ja")+"\n", "missing card language requirement: %s", text)
 	testassert.Eq(t, MetadataFrom(text, FieldLanguage), "ja", "configured language")
 	testassert.Contains(t, text, "- TASK_GROUP:\n- LANGUAGE: ja\n- CREATED_AT: ", "LANGUAGE must sit between TASK_GROUP and CREATED_AT:\n%s", text)
 
 	// --language overrides the config and is normalized.
-	if code, _, stderr := capture(t, func() int { return newCardIn("chore", "lang-flag", "显式语种", " ko ", false) }); code != 0 {
-		t.Fatalf("code=%d %s", code, stderr)
-	}
+	mustCmd(t, func() int { return newCardIn("chore", "lang-flag", "显式语种", " ko ", false) }, "lang-flag")
 	testassert.Eq(t, MetadataFrom(readCard(t, root, todayID("lang-flag")), FieldLanguage), "ko", "flag language")
 
 	// An invalid explicit language is rejected and creates no card.
 	for _, language := range []string{"a\nb", strings.Repeat("x", 65)} {
-		if code, _, _ := capture(t, func() int { return newCardIn("chore", "lang-bad", "坏语种", language, false) }); code != 1 {
-			t.Fatalf("expected %q to be rejected, got code=%d", language, code)
-		}
+		code, _, _ := capture(t, func() int { return newCardIn("chore", "lang-bad", "坏语种", language, false) })
+		testassert.Eq(t, code, 1, "expected %q to be rejected", language)
 	}
-	if _, err := os.Stat(filepath.Join(root, "backlog", todayID("lang-bad")+".md")); !os.IsNotExist(err) {
-		t.Fatalf("rejected card must not exist: %v", err)
-	}
+	requireNotExist(t, filepath.Join(root, "backlog", todayID("lang-bad")+".md"), "rejected card must not exist")
 	// An invalid config file is an error, not a silently guessed language.
-	testassert.NoErr(t, os.WriteFile(path, []byte(`{"language":"xx"}`), 0o600))
-	if code, _, _ := capture(t, func() int { return newCard("chore", "lang-broken", "坏配置", false) }); code != 1 {
-		t.Fatalf("invalid config must fail kander new as an ordinary error, got %d", code)
-	}
+	testkit.WriteConfig(t, path, `{"language":"xx"}`)
+	code, _, _ := capture(t, func() int { return newCard("chore", "lang-broken", "坏配置", false) })
+	testassert.Eq(t, code, 1, "invalid config must fail kander new as an ordinary error")
 }
 
 func TestLargeCardRecordsAgentLanguage(t *testing.T) {
@@ -197,15 +167,10 @@ func TestLargeCardRecordsAgentLanguage(t *testing.T) {
 	root := tempBoard(t)
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	writeCompleteConfig(t)
-	if code, _, stderr := capture(t, func() int {
-		return newCardIn("feature", "lang-large", "大卡语种", "de", true)
-	}); code != 0 {
-		t.Fatalf("code=%d %s", code, stderr)
-	}
-	data, err := os.ReadFile(filepath.Join(root, "backlog", todayID("lang-large"), "spec.md"))
-	testassert.NoErr(t, err)
-	testassert.Contains(t, string(data), "## GOAL\n\n- "+config.LanguageConstraint("de")+"\n", "missing large card language requirement: %s", data)
-	testassert.Eq(t, MetadataFrom(string(data), FieldLanguage), "de", "large card language")
+	mustCmd(t, func() int { return newCardIn("feature", "lang-large", "大卡语种", "de", true) }, "lang-large")
+	text := readCard(t, root, todayID("lang-large"))
+	testassert.Contains(t, text, "## GOAL\n\n- "+config.LanguageConstraint("de")+"\n", "missing large card language requirement: %s", text)
+	testassert.Eq(t, MetadataFrom(text, FieldLanguage), "de", "large card language")
 }
 
 func TestMoveEntryRequiresConfirmationBeforeTodoGate(t *testing.T) {
@@ -215,9 +180,7 @@ func TestMoveEntryRequiresConfirmationBeforeTodoGate(t *testing.T) {
 	})
 	testassert.NoErr(t, err)
 	s := transactionSnapshot(t, root, filepath.Base(path))
-	_, err = MoveEntry(s.Entry, root, "todo")
-	var rejection *Error
-	testassert.False(t, !errors.As(err, &rejection) || rejection.Code != "board.confirmation_required", "MoveEntry returned %v, want board.confirmation_required", err)
+	requireBoardCode(t, testassert.ErrOf(MoveEntry(s.Entry, root, "todo")), "board.confirmation_required")
 	after := transactionSnapshot(t, root, s.Entry.TaskID)
 	testassert.False(t, after.Entry.State != s.Entry.State || after.Revision != s.Revision || after.Text != s.Text, "rejected move changed the card")
 }
@@ -228,15 +191,13 @@ func fillSections(t *testing.T, path string) {
 	for _, replacement := range []string{"实现目标", "产生可验证结果", "满足验收", "无额外范围"} {
 		text = strings.Replace(text, "<FILL_IN>", replacement, 1)
 	}
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o644))
+	testkit.WriteFile(t, path, text)
 }
 
 func appendDiscussion(t *testing.T, path, line string) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	text := strings.Replace(string(data), "## DISCUSSION\n", "## DISCUSSION\n\n"+line+"\n", 1)
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o644))
+	text := strings.Replace(testkit.ReadFile(t, path), "## DISCUSSION\n", "## DISCUSSION\n\n"+line+"\n", 1)
+	testkit.WriteFile(t, path, text)
 }
 
 func moveToTodo(t *testing.T, root, taskID string) error {
@@ -249,72 +210,59 @@ func moveToTodo(t *testing.T, root, taskID string) error {
 	return err
 }
 
-func TestTodoGateRequiresSelfReviewRecord(t *testing.T) {
-	resetLang(t)
-	root := tempBoard(t)
-	taskID := todayID("gate-self")
-	capture(t, func() int { return newCard("chore", "gate-self", "自审门禁", false) })
-	path := filepath.Join(root, "backlog", taskID, "spec.md")
-	fillSections(t, path)
-	// Complete contract but no self-review record: rejected.
-	testassert.ErrContains(t, moveToTodo(t, root, taskID), "自审", "expected self-review gate")
-	// Accepted once the self-review line is added.
-	appendDiscussion(t, path, "SELF_REVIEW: 通过, 契约与用户目标一致")
-	testassert.NoErr(t, moveToTodo(t, root, taskID))
-}
+func TestTodoGate(t *testing.T) {
+	seed := func(t *testing.T, slug, title string, large bool) (string, string, string) {
+		t.Helper()
+		resetLang(t)
+		root := tempBoard(t)
+		id := mustNewCard(t, "chore", slug, title, large)
+		path := filepath.Join(root, "backlog", id, "spec.md")
+		fillSections(t, path)
+		return root, id, path
+	}
 
-func TestTodoGateRequiresCardReviewForGroupAndLarge(t *testing.T) {
-	resetLang(t)
-	root := tempBoard(t)
+	t.Run("self_review_record", func(t *testing.T) {
+		root, id, path := seed(t, "gate-self", "自审门禁", false)
+		// Complete contract but no self-review record: rejected.
+		testassert.ErrContains(t, moveToTodo(t, root, id), "自审", "expected self-review gate")
+		// Accepted once the self-review line is added.
+		appendDiscussion(t, path, "SELF_REVIEW: 通过, 契约与用户目标一致")
+		testassert.NoErr(t, moveToTodo(t, root, id))
+	})
 
-	groupID := todayID("gate-group")
-	capture(t, func() int { return newCard("chore", "gate-group", "组员卡门禁", false) })
-	groupPath := filepath.Join(root, "backlog", groupID, "spec.md")
-	fillSections(t, groupPath)
-	setMeta(t, groupPath, "- TASK_GROUP:\n", "- TASK_GROUP: 20260906-demo-group\n")
-	appendDiscussion(t, groupPath, "SELF_REVIEW: 通过")
-	testassert.ErrContains(t, moveToTodo(t, root, groupID), MarkerCardReview, "group member card must require card review")
-	appendDiscussion(t, groupPath, "CARD_REVIEW: 独立复核通过")
-	testassert.NoErr(t, moveToTodo(t, root, groupID))
+	t.Run("card_review_for_group_and_large", func(t *testing.T) {
+		root, groupID, groupPath := seed(t, "gate-group", "组员卡门禁", false)
+		setMeta(t, groupPath, "- TASK_GROUP:\n", "- TASK_GROUP: 20260906-demo-group\n")
+		appendDiscussion(t, groupPath, "SELF_REVIEW: 通过")
+		testassert.ErrContains(t, moveToTodo(t, root, groupID), MarkerCardReview, "group member card must require card review")
+		appendDiscussion(t, groupPath, "CARD_REVIEW: 独立复核通过")
+		testassert.NoErr(t, moveToTodo(t, root, groupID))
 
-	largeID := todayID("gate-large")
-	capture(t, func() int { return newCard("chore", "gate-large", "大卡门禁", true) })
-	largeSpec := filepath.Join(root, "backlog", largeID, "spec.md")
-	fillSections(t, largeSpec)
-	appendDiscussion(t, largeSpec, "SELF_REVIEW: 通过")
-	testassert.ErrContains(t, moveToTodo(t, root, largeID), MarkerCardReview, "large card must require card review")
-	appendDiscussion(t, largeSpec, "- CARD_REVIEW: 独立复核通过")
-	testassert.NoErr(t, moveToTodo(t, root, largeID))
-}
+		largeID := mustNewCard(t, "chore", "gate-large", "大卡门禁", true)
+		largeSpec := filepath.Join(root, "backlog", largeID, "spec.md")
+		fillSections(t, largeSpec)
+		appendDiscussion(t, largeSpec, "SELF_REVIEW: 通过")
+		testassert.ErrContains(t, moveToTodo(t, root, largeID), MarkerCardReview, "large card must require card review")
+		appendDiscussion(t, largeSpec, "- CARD_REVIEW: 独立复核通过")
+		testassert.NoErr(t, moveToTodo(t, root, largeID))
+	})
 
-func TestTodoGateRequiresAcceptanceCheckbox(t *testing.T) {
-	resetLang(t)
-	root := tempBoard(t)
-	taskID := todayID("gate-accept")
-	capture(t, func() int { return newCard("chore", "gate-accept", "验收条目门禁", false) })
-	path := filepath.Join(root, "backlog", taskID, "spec.md")
-	fillSections(t, path)
-	appendDiscussion(t, path, "SELF_REVIEW: 通过")
-	// Rewrite the acceptance criteria as plain text with no checklist item.
-	data, _ := os.ReadFile(path)
-	text := strings.Replace(string(data), "- [ ] 满足验收", "尽量做好", 1)
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o644))
-	testassert.ErrContains(t, moveToTodo(t, root, taskID), "- [ ]", "expected acceptance checkbox gate")
-}
+	t.Run("acceptance_checkbox", func(t *testing.T) {
+		root, id, path := seed(t, "gate-accept", "验收条目门禁", false)
+		appendDiscussion(t, path, "SELF_REVIEW: 通过")
+		// Rewrite the acceptance criteria as plain text with no checklist item.
+		setMeta(t, path, "- [ ] 满足验收", "尽量做好")
+		testassert.ErrContains(t, moveToTodo(t, root, id), "- [ ]", "expected acceptance checkbox gate")
+	})
 
-func TestTodoGateIgnoresEmptyCRLFGroupMetadata(t *testing.T) {
-	resetLang(t)
-	root := tempBoard(t)
-	taskID := todayID("gate-crlf")
-	capture(t, func() int { return newCard("chore", "gate-crlf", "CRLF 门禁", false) })
-	path := filepath.Join(root, "backlog", taskID, "spec.md")
-	fillSections(t, path)
-	appendDiscussion(t, path, "SELF_REVIEW: 通过")
-	// Card saved with CRLF: an empty task-group field must not be treated as a group member needing card review.
-	data, _ := os.ReadFile(path)
-	crlf := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n", "\r\n")
-	testassert.NoErr(t, os.WriteFile(path, []byte(crlf), 0o644))
-	testassert.NoErr(t, moveToTodo(t, root, taskID), "CRLF card with empty group demanded extra records")
+	t.Run("empty_crlf_group_metadata", func(t *testing.T) {
+		root, id, path := seed(t, "gate-crlf", "CRLF 门禁", false)
+		appendDiscussion(t, path, "SELF_REVIEW: 通过")
+		// Card saved with CRLF: an empty task-group field must not be treated as a group member needing card review.
+		raw := strings.ReplaceAll(strings.ReplaceAll(testkit.ReadFile(t, path), "\r\n", "\n"), "\n", "\r\n")
+		testkit.WriteFile(t, path, raw)
+		testassert.NoErr(t, moveToTodo(t, root, id), "CRLF card with empty group demanded extra records")
+	})
 }
 
 func TestCheckFlagsContractDefectsForCommittedCards(t *testing.T) {
@@ -322,13 +270,13 @@ func TestCheckFlagsContractDefectsForCommittedCards(t *testing.T) {
 	root := tempBoard(t)
 
 	// Backlog card with placeholders: not checked.
-	capture(t, func() int { return newCard("chore", "draft-card", "草稿", false) })
+	mustNewCard(t, "chore", "draft-card", "草稿", false)
 
 	// Working card that still has a placeholder marker and no acceptance item: report each contract defect.
 	badID := todayID("bad-working")
 	bad := "# 缺陷卡\n\n- TYPE: Chore\n- TASK_GROUP:\n- CREATED_AT: 2026-09-06 03:00\n- OWNER:\n- SESSION:\n- WINDOW:\n- STARTED_AT:\n- FINISHED_AT:\n- TASK_BRANCH:\n- RESULT:\n\n" +
 		"## GOAL\n\n<FILL_IN>\n\n## USER_DECISIONS\n\nN/A\n\n## EXPECTED_OUTCOME\n\n成果\n\n## ACCEPTANCE_CRITERIA\n\n尽量做好\n\n## THREAT_MODEL\n\nN/A\n\n## OUT_OF_SCOPE\n\n- 无\n\n## DISCUSSION\n\nSELF_REVIEW: 通过\n\n## IMPLEMENTATION\n\n\n## SUMMARY\n"
-	testassert.NoErr(t, os.WriteFile(filepath.Join(root, "working", badID+".md"), []byte(bad), 0o644))
+	testkit.WriteFile(t, filepath.Join(root, "working", badID+".md"), bad)
 	code, out, errLines, err := CheckBoard(root, nil, false)
 	testassert.NoErr(t, err)
 	joined := strings.Join(errLines, "\n")
@@ -392,16 +340,12 @@ func TestNewTaskWithoutDescriptionKeepsTemplate(t *testing.T) {
 			testassert.NoErr(t, err)
 			snapshot := transactionSnapshot(t, root, filepath.Base(target))
 			// Captured from NewTaskWithTransaction at the delivery base.
-			golden, err := os.ReadFile(filepath.Join("testdata", "request-record", tc.name+".json"))
-			testassert.NoErr(t, err)
-			var want string
-			testassert.NoErr(t, json.Unmarshal(golden, &want))
+			want := testkit.ReadJSON[string](t, filepath.Join("testdata", "request-record", tc.name+".json"))
 			stamp := MetadataFrom(snapshot.Text, FieldCreatedAt)
 			got := strings.Replace(snapshot.Text, "- CREATED_AT: "+stamp, "- CREATED_AT: 2026-11-26 12:00", 1)
-			testassert.Eq(t, got, want, "ordinary spec changed: got %q, want %q", got, want)
-			if _, found, err := ReadCardFile(snapshot.Entry, requestDocument); found || err != nil {
-				t.Fatalf("ordinary card has a request record or read failed: %t, %v", found, err)
-			}
+			testassert.Eq(t, got, want, "ordinary spec changed")
+			_, found, err := ReadCardFile(snapshot.Entry, requestDocument)
+			testassert.False(t, found || err != nil, "ordinary card has a request record or read failed: %t, %v", found, err)
 		})
 	}
 }
@@ -411,8 +355,7 @@ func TestNewTaskRejectsInvalidUTF8Description(t *testing.T) {
 	_, err := NewTaskWithTransaction(root, NewTaskInput{
 		Kind: "feature", Slug: "invalid", Title: "Invalid description", Language: "en", Description: "text\xff",
 	})
-	var boardErr *Error
-	testassert.False(t, !errors.As(err, &boardErr) || boardErr.Code != "board.request_description_invalid", "creation error = %v", err)
+	requireBoardCode(t, err, "board.request_description_invalid")
 	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
 	testassert.False(t, err != nil || len(entries) != 0, "invalid description changed backlog: %v, %v", entries, err)
 }
@@ -437,9 +380,8 @@ func TestRequestCreationRecoversRecordAndSpecTogether(t *testing.T) {
 			if point == "files" {
 				// The attachment is durable before the marker can exist.
 				card := filepath.Join(root, "backlog", id)
-				data, err := os.ReadFile(filepath.Join(card, requestDocument))
-				testassert.False(t, err != nil || string(data) != "First line\nSecond line", "record at checkpoint: %q, %v", data, err)
-				testassert.ErrIs(t, testassert.ErrOf(os.Stat(filepath.Join(card, "spec.md"))), os.ErrNotExist, "spec exists before entry publication")
+				testassert.Eq(t, testkit.ReadFile(t, filepath.Join(card, requestDocument)), "First line\nSecond line")
+				requireNotExist(t, filepath.Join(card, "spec.md"), "spec exists before entry publication")
 			}
 			testassert.NoErr(t, RecoverTransactions(root))
 			s, record, err := readCardDocumentForTest(root, id, requestDocument)
@@ -463,60 +405,56 @@ func reportText(t *testing.T, state, body string) string {
 
 const reportBody = "# 报告模板\n\n- TYPE: Feature\n- LANGUAGE: zh-CN\n- RESULT:\n"
 
-func TestCompletionReportCarriesTemplateTaskAndLanguage(t *testing.T) {
-	resetLang(t)
-	tempBoard(t)
-	got := reportText(t, "done", reportBody)
-	for _, want := range []string{
-		config.Text("board.report_template_reminder"),
-		reportTemplateHeading,
-		"- Task: [20260101-report-task - 报告模板](kanban/done/20260101-report-task)",
-		"  - `[source or category][tier or status] <issue>; impact: <...>; reason: <...>`\n",
-		"Final card state: done\n",
-		`Write the report in "zh-CN".`,
-	} {
-		testassert.Contains(t, got, want, "report missing %q:\n%s", want, got)
-	}
-}
-
-func TestCompletionReportFinalState(t *testing.T) {
-	resetLang(t)
-	tempBoard(t)
-	archived := strings.Replace(reportBody, "- RESULT:\n", "- RESULT: cancelled\n", 1)
-	testassert.Contains(t, reportText(t, "archived", archived), "Final card state: archived (cancelled)\n", "archived")
-	testassert.Contains(t, reportText(t, "trash", reportBody), "Final card state: trash\n", "trash")
-}
-
-func TestCompletionReportOnlyForTerminalStatesWithReporting(t *testing.T) {
-	resetLang(t)
-	tempBoard(t)
-	for _, state := range []string{"backlog", "todo", "working", "review"} {
-		testassert.Eq(t, reportText(t, state, reportBody), "", "%s printed a report", state)
-	}
-	// Without a readable configuration there is no report.
-	var out strings.Builder
-	_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", reportBody, "kanban/done/20260101-report-task", nil, &out))
-	if out.Len() != 0 {
-		t.Fatalf("no configuration printed a report: %s", out.String())
-	}
-}
-
-func TestCompletionReportUsesConfigLanguageWithoutCardLanguage(t *testing.T) {
-	resetLang(t)
-	tempBoard(t)
-	cfg, err := config.Load(false)
-	testassert.NoErr(t, err)
-	cfg.AgentLanguage = "ja"
-	var out strings.Builder
-	_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", strings.Replace(reportBody, "- LANGUAGE: zh-CN\n", "", 1), "kanban/done/20260101-report-task", cfg, &out))
-	testassert.Contains(t, out.String(), `Write the report in "ja".`, "language fallback")
-}
-
-func TestCompletionReportTitleIsSingleLine(t *testing.T) {
-	resetLang(t)
-	tempBoard(t)
-	body := strings.Replace(reportBody, "# 报告模板\n", "# 标题\x1b[31m\t红\r色\n", 1)
-	testassert.Contains(t, reportText(t, "done", body), "- Task: [20260101-report-task - 标题 [31m 红 色](", "title not single line")
+func TestCompletionReport(t *testing.T) {
+	t.Run("template_task_and_language", func(t *testing.T) {
+		resetLang(t)
+		tempBoard(t)
+		got := reportText(t, "done", reportBody)
+		for _, want := range []string{
+			config.Text("board.report_template_reminder"),
+			reportTemplateHeading,
+			"- Task: [20260101-report-task - 报告模板](kanban/done/20260101-report-task)",
+			"  - `[source or category][tier or status] <issue>; impact: <...>; reason: <...>`\n",
+			"Final card state: done\n",
+			`Write the report in "zh-CN".`,
+		} {
+			testassert.Contains(t, got, want, "report missing %q:\n%s", want, got)
+		}
+	})
+	t.Run("final_state", func(t *testing.T) {
+		resetLang(t)
+		tempBoard(t)
+		archived := strings.Replace(reportBody, "- RESULT:\n", "- RESULT: cancelled\n", 1)
+		testassert.Contains(t, reportText(t, "archived", archived), "Final card state: archived (cancelled)\n", "archived")
+		testassert.Contains(t, reportText(t, "trash", reportBody), "Final card state: trash\n", "trash")
+	})
+	t.Run("terminal_states_only", func(t *testing.T) {
+		resetLang(t)
+		tempBoard(t)
+		for _, state := range []string{"backlog", "todo", "working", "review"} {
+			testassert.Eq(t, reportText(t, state, reportBody), "", "%s printed a report", state)
+		}
+		// Without a readable configuration there is no report.
+		var out strings.Builder
+		_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", reportBody, "kanban/done/20260101-report-task", nil, &out))
+		testassert.Eq(t, out.Len(), 0, "no configuration printed a report: %s", out.String())
+	})
+	t.Run("config_language_fallback", func(t *testing.T) {
+		resetLang(t)
+		tempBoard(t)
+		cfg, err := config.Load(false)
+		testassert.NoErr(t, err)
+		cfg.AgentLanguage = "ja"
+		var out strings.Builder
+		_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", strings.Replace(reportBody, "- LANGUAGE: zh-CN\n", "", 1), "kanban/done/20260101-report-task", cfg, &out))
+		testassert.Contains(t, out.String(), `Write the report in "ja".`, "language fallback")
+	})
+	t.Run("single_line_title", func(t *testing.T) {
+		resetLang(t)
+		tempBoard(t)
+		body := strings.Replace(reportBody, "# 报告模板\n", "# 标题\x1b[31m\t红\r色\n", 1)
+		testassert.Contains(t, reportText(t, "done", body), "- Task: [20260101-report-task - 标题 [31m 红 色](", "title not single line")
+	})
 }
 
 func TestReportTemplateMatchesReleasedRules(t *testing.T) {
@@ -526,14 +464,12 @@ func TestReportTemplateMatchesReleasedRules(t *testing.T) {
 	testassert.NotNil(t, block, "template block missing from KANDER-REPORTING-RULES.md")
 	rendered, err := rules.File("templates/report/completion.md")
 	testassert.NoErr(t, err)
-	if got, want := templateLabels(string(rendered)), templateLabels(string(block[1])); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("template drift:\n got %v\nwant %v", got, want)
-	}
+	testassert.Eq(t, strings.Join(templateLabels(string(rendered)), "|"), strings.Join(templateLabels(string(block[1])), "|"), "template drift")
 }
 
 func templateLabels(text string) []string {
 	var labels []string
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		switch {
 		case strings.HasPrefix(line, "# "):
 			labels = append(labels, line)
@@ -570,15 +506,13 @@ func TestMoveResultPolicy(t *testing.T) {
 			_, err := MoveWithOptions(before.Entry, root, tc.to, tc.options)
 			after := transactionSnapshot(t, root, before.Entry.TaskID)
 			if tc.refusal != nil {
-				var got *Error
-				testassert.False(t, !errors.As(err, &got) || *got != *tc.refusal, "move returned %v, want %v", err, tc.refusal)
+				testassert.Eq(t, *testassert.ErrAs[*Error](t, err), *tc.refusal, "move refusal")
 				testassert.False(t, after.Entry.State != before.Entry.State || after.Revision != before.Revision || after.Text != before.Text, "refused move changed the card")
 				return
 			}
-			if err != nil || after.Entry.State != tc.to || after.Revision != before.Revision+1 ||
-				resultFrom(after.Text) != tc.options.Result || !strings.Contains(after.Text, `"decision_reference":"decision"`) {
-				t.Fatalf("move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
-			}
+			testassert.False(t, err != nil || after.Entry.State != tc.to || after.Revision != before.Revision+1 ||
+				resultFrom(after.Text) != tc.options.Result || !strings.Contains(after.Text, `"decision_reference":"decision"`),
+				"move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
 		})
 	}
 }
@@ -608,14 +542,12 @@ func TestMoveInheritsStoredResult(t *testing.T) {
 			})
 			after := transactionSnapshot(t, root, id)
 			if tc.wantError != "" {
-				var got *Error
-				testassert.False(t, !errors.As(err, &got) || got.Code != tc.wantError, "move returned %v, want %s", err, tc.wantError)
+				requireBoardCode(t, err, tc.wantError)
 				testassert.False(t, after.Revision != before.Revision || after.Text != before.Text || after.Entry.State != tc.from, "refused move changed the card")
 				return
 			}
-			if err != nil || resultFrom(after.Text) != tc.result || after.Entry.State != tc.to || after.Revision != before.Revision+1 {
-				t.Fatalf("move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
-			}
+			testassert.False(t, err != nil || resultFrom(after.Text) != tc.result || after.Entry.State != tc.to || after.Revision != before.Revision+1,
+				"move returned %v, state %s, revision %d, result %q", err, after.Entry.State, after.Revision, resultFrom(after.Text))
 		})
 	}
 }
@@ -638,13 +570,10 @@ func TestOrdinaryMoveDecision(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			text, err := moveMetadata(s.Text, tc.from, tc.to, tc.options)
 			if tc.allowed {
-				if err != nil || MetadataFrom(text, FieldOwner) != tc.options.Owner {
-					t.Fatalf("move metadata returned %v, owner %q", err, MetadataFrom(text, FieldOwner))
-				}
+				testassert.False(t, err != nil || MetadataFrom(text, FieldOwner) != tc.options.Owner, "move metadata returned %v, owner %q", err, MetadataFrom(text, FieldOwner))
 				return
 			}
-			var got *Error
-			testassert.False(t, !errors.As(err, &got) || *got != *kanbanError("board.transaction_invalid", "termination options"), "expected termination options refusal, got %v", err)
+			testassert.Eq(t, *testassert.ErrAs[*Error](t, err), *kanbanError("board.transaction_invalid", "termination options"), "expected termination options refusal")
 		})
 	}
 }

@@ -1,8 +1,6 @@
 package board
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // writeLegacyAttempt writes a schema 1 start attempt the way the old binary did.
@@ -98,21 +97,13 @@ func TestLegacyCardReadsThroughASynthesizedChain(t *testing.T) {
 	s := legacyStartedCard(t, root, "legacy-running")
 	id := s.Entry.TaskID
 	legacyAttempt(t, root, s, "old-attempt", "succeeded", s.Revision)
-	before, err := os.ReadFile(s.Entry.Document)
-	testassert.NoErr(t, err)
+	before := testkit.ReadFile(t, s.Entry.Document)
 	l := ledgerOf(t, root, id)
 	testassert.False(t, l.synthesized == 0 || l.synthesized != len(l.chain) || l.current.Status != ExecutionRunning || l.current.Kind != ExecutionStart || l.current.Session != "codex old", "view %+v %+v", l, l.current)
-	c := coordinatorClaim(t, root, id)
-	if c = coordinatorReconcile(t, root, c); c.Members[id].AwaitingStart || c.Members[id].Cycle != planCycle(s) {
-		t.Fatalf("mirror %+v", c.Members[id])
-	}
-	after, err := os.ReadFile(s.Entry.Document)
-	if err != nil || string(after) != string(before) {
-		t.Fatal("reading a legacy card changed its bytes", err)
-	}
-	if _, err = os.Stat(filepath.Join(control(root, "groups", taskStartGroup, id), "transitions")); !os.IsNotExist(err) {
-		t.Fatal("the synthesized chain was written back", err)
-	}
+	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id))
+	testassert.False(t, c.Members[id].AwaitingStart || c.Members[id].Cycle != planCycle(s), "mirror %+v", c.Members[id])
+	testassert.Eq(t, testkit.ReadFile(t, s.Entry.Document), before, "reading a legacy card changed its bytes")
+	requireNotExist(t, filepath.Join(control(root, "groups", taskStartGroup, id), "transitions"), "the synthesized chain was written back")
 }
 
 func TestLegacyManualClaimReadsAsSelfClaimed(t *testing.T) {
@@ -126,9 +117,8 @@ func TestLegacyManualClaimReadsAsSelfClaimed(t *testing.T) {
 		}
 		return tx.Relocate(s.Entry.TaskID, "working")
 	}))
-	if cur := ledgerOf(t, root, s.Entry.TaskID).current; cur == nil || !cur.SelfClaimed() || cur.Status != ExecutionRunning {
-		t.Fatalf("record %+v", cur)
-	}
+	cur := ledgerOf(t, root, s.Entry.TaskID).current
+	testassert.False(t, cur == nil || !cur.SelfClaimed() || cur.Status != ExecutionRunning, "record %+v", cur)
 }
 
 // The first write on a legacy card turns its synthesized record into a stored one.
@@ -139,9 +129,7 @@ func TestFirstWriteStoresASynthesizedRecord(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
 	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, s.Entry, "foreground", "")))
 	l := ledgerOf(t, root, id)
-	if l.current == nil || l.current.Window != "foreground" || l.chain[len(l.chain)-1].Kind != TransitionWindowUpdate || l.chain[len(l.chain)-1].Seq != uint64(l.synthesized)+1 {
-		t.Fatalf("view %+v %v", l.current, chainKinds(l))
-	}
+	testassert.False(t, l.current == nil || l.current.Window != "foreground" || l.chain[len(l.chain)-1].Kind != TransitionWindowUpdate || l.chain[len(l.chain)-1].Seq != uint64(l.synthesized)+1, "view %+v %v", l.current, chainKinds(l))
 	testassert.NoErr(t, l.assertCard(transactionSnapshot(t, root, id)))
 }
 
@@ -158,12 +146,8 @@ func TestLegacyPendingAcceptsATakeover(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
 	testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
 	l := ledgerOf(t, root, id)
-	if l.synthesized == 0 || len(l.chain) != l.synthesized+2 || l.chain[l.synthesized].Kind != TransitionHandoff {
-		t.Fatalf("chain %v at %d", chainKinds(l), l.synthesized)
-	}
-	if c = coordinatorReconcile(t, root, c); c.Members[id].AwaitingStart {
-		t.Fatalf("mirror %+v", c.Members[id])
-	}
+	testassert.False(t, l.synthesized == 0 || len(l.chain) != l.synthesized+2 || l.chain[l.synthesized].Kind != TransitionHandoff, "chain %v at %d", chainKinds(l), l.synthesized)
+	testassert.False(t, coordinatorReconcile(t, root, c).Members[id].AwaitingStart, "mirror awaiting start")
 }
 
 // A schema 1 checkpoint has no chain position, so its facts select one, and the
@@ -178,16 +162,13 @@ func TestSchemaOneCheckpointFindsItsPositionByFacts(t *testing.T) {
 	old := c
 	m := old.Members[id]
 	m.TransitionSeq, m.DispatchSeq = 0, 0
-	old.Members = map[string]CoordinatorMember{id: m}
-	old.Schema = 1
+	old.Members, old.Schema = map[string]CoordinatorMember{id: m}, 1
 	old.Revision++
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{old.GroupID}}, func(tx *Transaction) error {
 		return putCheckpoint(tx, &old)
 	}))
-	loaded, err := ReadCoordinatorCheckpoint(root, old.GroupID)
-	if err != nil || loaded.Schema != 1 {
-		t.Fatal("a schema 1 checkpoint stopped loading", err)
-	}
+	loaded := mustReadCheckpoint(t, root, old.GroupID)
+	testassert.Eq(t, loaded.Schema, 1, "a schema 1 checkpoint stopped loading")
 	next := coordinatorReconcile(t, root, loaded)
 	testassert.False(t, next.Schema != checkpointSchema || next.Members[id].TransitionSeq == 0, "checkpoint %+v", next)
 	// A cycle nothing on the chain reaches fails with the existing refusal.
@@ -224,9 +205,7 @@ func writeOldReclaim(root string, s Snapshot, owner string) error {
 func legacyReviewCard(t *testing.T, root, slug string) Snapshot {
 	t.Helper()
 	id := legacyRunningCard(t, root, slug).Entry.TaskID
-	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(tx *Transaction) error {
-		return tx.Relocate(id, "review")
-	}))
+	relocateCards(t, root, "review", id)
 	return transactionSnapshot(t, root, id)
 }
 
@@ -251,9 +230,7 @@ func TestOldReclaimFixtureHasTheShapeOfTheOldBinary(t *testing.T) {
 	after := oldReclaim(t, root, before, "claude")
 	testassert.False(t, after.Entry.State != "working" || MetadataFrom(after.Text, FieldOwner) != "claude" || MetadataFrom(after.Text, FieldStartedAt) == "", "card %s\n%s", after.Entry.State, after.Text)
 	testassert.False(t, MetadataFrom(after.Text, FieldSession) != MetadataFrom(before.Text, FieldSession) || MetadataFrom(after.Text, FieldWindow) != MetadataFrom(before.Text, FieldWindow), "the reclaim changed SESSION or WINDOW")
-	if got, want := claimLines(after.Text), claimLines(before.Text)+1; got != want {
-		t.Fatalf("claim lines %d, want %d", got, want)
-	}
+	testassert.Eq(t, claimLines(after.Text), claimLines(before.Text)+1, "claim lines")
 	testassert.NotContains(t, modelSection(after.Text, "LIFECYCLE_DECISION"), `"kind":"reclaim"`, "the old binary wrote no handoff here")
 	testassert.NotEq(t, planCycle(after), planCycle(before), "the reclaim kept the cycle")
 }
@@ -263,25 +240,16 @@ func TestOldReclaimReadsAsAReclaimOfTheCardCycle(t *testing.T) {
 		root := tempBoard(t)
 		s := oldReclaim(t, root, legacyReviewCard(t, root, "old-read"), owner)
 		id := s.Entry.TaskID
-		before, err := os.ReadFile(s.Entry.Document)
-		testassert.NoErr(t, err)
+		before := testkit.ReadFile(t, s.Entry.Document)
 		r := requireRecordMatchesCard(t, root, id)
 		testassert.False(t, r.Cycle != planCycle(s) || r.Kind != ExecutionReclaim || !r.SelfClaimed() || r.Status != ExecutionRunning || r.PreviousID != legacyAttemptID || r.Session != "codex old", "record %+v", r)
 		l := ledgerOf(t, root, id)
-		if got := strings.Join(chainKinds(l), " "); got != "start confirm reclaim" || l.synthesized != len(l.chain) {
-			t.Fatalf("chain %s at %d", got, l.synthesized)
-		}
-		if tail, _ := l.tail(); !tail.Unrecorded || tail.ToRecord != r.ID || tail.ToCycle != planCycle(s) {
-			t.Fatalf("link %+v", tail)
-		}
+		testassert.False(t, strings.Join(chainKinds(l), " ") != "start confirm reclaim" || l.synthesized != len(l.chain), "chain %v at %d", chainKinds(l), l.synthesized)
+		tail, _ := l.tail()
+		testassert.False(t, !tail.Unrecorded || tail.ToRecord != r.ID || tail.ToCycle != planCycle(s), "link %+v", tail)
 		testassert.NoErr(t, l.assertCard(s))
-		after, err := os.ReadFile(s.Entry.Document)
-		if err != nil || string(after) != string(before) {
-			t.Fatal("reading the card changed its bytes", err)
-		}
-		if _, err = os.Stat(filepath.Join(control(root, "groups", taskStartGroup, id), "transitions")); !os.IsNotExist(err) {
-			t.Fatal("the synthesized chain was written back", err)
-		}
+		testassert.Eq(t, testkit.ReadFile(t, s.Entry.Document), before, "reading the card changed its bytes")
+		requireNotExist(t, filepath.Join(control(root, "groups", taskStartGroup, id), "transitions"), "the synthesized chain was written back")
 	})
 }
 
@@ -295,16 +263,11 @@ func TestOldReclaimPassesReconcileWithItsMark(t *testing.T) {
 		m := coordinatorReconcile(t, root, c).Members[id]
 		want := []CoordinatorUnrecordedReclaim{{FromCycle: planCycle(before), ToCycle: planCycle(after), Record: ledgerOf(t, root, id).current.ID}}
 		testassert.False(t, m.Blocked != nil || m.Cycle != planCycle(after) || len(m.Handoffs) != 0 || !reflect.DeepEqual(m.UnrecordedReclaims, want), "mirror %+v", m)
-		stored, err := ReadCoordinatorCheckpoint(root, coordinatorGroup)
-		if err != nil || !reflect.DeepEqual(stored.Members[id].UnrecordedReclaims, want) {
-			t.Fatalf("checkpoint %+v %v", stored.Members[id], err)
-		}
+		stored := mustReadCheckpoint(t, root, coordinatorGroup)
+		testassert.DeepEq(t, stored.Members[id].UnrecordedReclaims, want, "checkpoint")
 		// A claim after the reclaim sees the mark as well.
-		other, err := ClaimCoordinator(t.Context(), root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "next", Token: "session-next", ExpectedRevision: stored.Revision, ExpectedEpoch: stored.Authority.Epoch, Basis: "takeover", Members: []string{id}})
-		testassert.NoErr(t, err)
-		if got := coordinatorReconcile(t, root, other).Members[id]; !reflect.DeepEqual(got.UnrecordedReclaims, want) {
-			t.Fatalf("mirror %+v", got)
-		}
+		other := mustClaim(t, root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "next", Token: "session-next", ExpectedRevision: stored.Revision, ExpectedEpoch: stored.Authority.Epoch, Basis: "takeover", Members: []string{id}})
+		testassert.DeepEq(t, coordinatorReconcile(t, root, other).Members[id].UnrecordedReclaims, want, "mirror")
 	})
 }
 
@@ -322,9 +285,8 @@ func TestOldReclaimPassesASchemaOneCheckpoint(t *testing.T) {
 		return putCheckpoint(tx, &c)
 	}))
 	after := oldReclaim(t, root, s, "claude")
-	if m := coordinatorReconcile(t, root, c).Members[id]; m.Blocked != nil || m.Cycle != planCycle(after) || len(m.UnrecordedReclaims) != 1 {
-		t.Fatalf("mirror %+v", m)
-	}
+	m := coordinatorReconcile(t, root, c).Members[id]
+	testassert.False(t, m.Blocked != nil || m.Cycle != planCycle(after) || len(m.UnrecordedReclaims) != 1, "mirror %+v", m)
 }
 
 func TestOldReclaimKeepsWorkingAfterTheFirstWrite(t *testing.T) {
@@ -341,22 +303,16 @@ func TestOldReclaimKeepsWorkingAfterTheFirstWrite(t *testing.T) {
 				r := requireRecordMatchesCard(t, root, id)
 				testassert.Eq(t, r.Kind, ExecutionReclaim, "record %+v", r)
 				l := ledgerOf(t, root, id)
-				if l.synthesized != 3 || len(l.chain) != 4 || !l.chain[2].Unrecorded {
-					t.Fatalf("chain %v at %d", chainKinds(l), l.synthesized)
-				}
+				testassert.False(t, l.synthesized != 3 || len(l.chain) != 4 || !l.chain[2].Unrecorded, "chain %v at %d", chainKinds(l), l.synthesized)
 				c = coordinatorReconcile(t, root, c)
-				if m := c.Members[id]; m.Blocked != nil || m.Cycle != r.Cycle || len(m.UnrecordedReclaims) != 1 {
-					t.Fatalf("mirror %+v", m)
-				}
+				m := c.Members[id]
+				testassert.False(t, m.Blocked != nil || m.Cycle != r.Cycle || len(m.UnrecordedReclaims) != 1, "mirror %+v", m)
 				next := bound(t, root, id)
 				testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, next.Entry, TakeoverInput{Owner: "grok", Session: "grok next", Decision: "user"})))
 				testassert.NoErr(t, ConfirmTaskStart(root, next.Entry))
-				if r = requireRecordMatchesCard(t, root, id); r.Owner != "grok" || r.Kind != ExecutionTakeover {
-					t.Fatalf("record %+v", r)
-				}
-				if m := coordinatorReconcile(t, root, c).Members[id]; m.Blocked != nil {
-					t.Fatalf("mirror %+v", m)
-				}
+				r = requireRecordMatchesCard(t, root, id)
+				testassert.False(t, r.Owner != "grok" || r.Kind != ExecutionTakeover, "record %+v", r)
+				testassert.Nil(t, coordinatorReconcile(t, root, c).Members[id].Blocked)
 				testassert.DeepEq(t, legacyOriginals(t, root, id), originals, "the attempt originals changed")
 			})
 		})
@@ -375,15 +331,10 @@ func TestOldReclaimTakesATakeoverAsItsFirstWrite(t *testing.T) {
 		testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, next.Entry, TakeoverInput{Owner: "grok", Session: "grok next", Decision: "user"})))
 		testassert.NoErr(t, ConfirmTaskStart(root, next.Entry))
 		l := ledgerOf(t, root, id)
-		if got := strings.Join(chainKinds(l), " "); got != "start confirm reclaim handoff confirm" {
-			t.Fatalf("chain %s", got)
-		}
-		if l.chain[l.synthesized].FromCycle != planCycle(reclaimed) || !l.chain[2].Unrecorded {
-			t.Fatalf("handoff %+v", l.chain[l.synthesized])
-		}
-		if m := coordinatorReconcile(t, root, c).Members[id]; m.Blocked != nil || m.Cycle != planCycle(reclaimed) {
-			t.Fatalf("mirror %+v", m)
-		}
+		testassert.Eq(t, strings.Join(chainKinds(l), " "), "start confirm reclaim handoff confirm")
+		testassert.False(t, l.chain[l.synthesized].FromCycle != planCycle(reclaimed) || !l.chain[2].Unrecorded, "handoff %+v", l.chain[l.synthesized])
+		m := coordinatorReconcile(t, root, c).Members[id]
+		testassert.False(t, m.Blocked != nil || m.Cycle != planCycle(reclaimed), "mirror %+v", m)
 	})
 }
 
@@ -393,38 +344,24 @@ func dispatchlessHandoff(t *testing.T, root string, s Snapshot) Snapshot {
 	text, err := NewClaimMetadata(s.Text)
 	testassert.NoErr(t, err)
 	h := lifecycleHandoff{Kind: "reclaim", OldCycle: planCycle(s), NewCycle: planCycle(Snapshot{Entry: s.Entry, Text: text}), Decision: "user", Owner: "pi", CardRevision: s.Revision + 1}
-	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error {
-		return tx.Put(s.Entry.TaskID, "spec.md", appendLifecycleRecord(text, "LIFECYCLE_DECISION", lifecycleJSON(h)))
-	}))
+	mustPutSpec(t, root, s.Entry.TaskID, appendLifecycleRecord(text, "LIFECYCLE_DECISION", lifecycleJSON(h)))
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
 // A silent reclaim can sit on either side of a recorded one. The mirror crosses it
 // in both orders, also on the replay of the handoffs it kept.
 func TestOldReclaimBesideARecordedHandoff(t *testing.T) {
-	toReview := func(t *testing.T, root string, s Snapshot) Snapshot {
-		t.Helper()
-		testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}, ExclusiveBoard: true}, func(tx *Transaction) error {
-			return tx.Relocate(s.Entry.TaskID, "review")
-		}))
-		return transactionSnapshot(t, root, s.Entry.TaskID)
-	}
 	t.Run("silent first", func(t *testing.T) {
 		root := tempBoard(t)
 		s := legacyReviewCard(t, root, "silent-first")
 		id := s.Entry.TaskID
 		c := coordinatorClaim(t, root, id)
 		dispatchlessHandoff(t, root, oldReclaim(t, root, s, "claude"))
-		if got := strings.Join(chainKinds(ledgerOf(t, root, id)), " "); got != "start confirm reclaim reclaim" {
-			t.Fatalf("chain %s", got)
-		}
+		testassert.Eq(t, strings.Join(chainKinds(ledgerOf(t, root, id)), " "), "start confirm reclaim reclaim")
 		c = coordinatorReconcile(t, root, c)
-		if m := c.Members[id]; m.Blocked != nil || len(m.Handoffs) != 1 || len(m.UnrecordedReclaims) != 1 {
-			t.Fatalf("mirror %+v", m)
-		}
-		if m := coordinatorReconcile(t, root, c).Members[id]; m.Blocked != nil {
-			t.Fatalf("replay %+v", m)
-		}
+		m := c.Members[id]
+		testassert.False(t, m.Blocked != nil || len(m.Handoffs) != 1 || len(m.UnrecordedReclaims) != 1, "mirror %+v", m)
+		testassert.Nil(t, coordinatorReconcile(t, root, c).Members[id].Blocked, "replay")
 	})
 	t.Run("silent last", func(t *testing.T) {
 		root := tempBoard(t)
@@ -433,17 +370,14 @@ func TestOldReclaimBesideARecordedHandoff(t *testing.T) {
 		c := coordinatorClaim(t, root, id)
 		s = dispatchlessHandoff(t, root, s)
 		c = coordinatorReconcile(t, root, c)
-		if m := c.Members[id]; m.Blocked != nil || len(m.Handoffs) != 1 || len(m.UnrecordedReclaims) != 0 {
-			t.Fatalf("mirror %+v", m)
-		}
-		oldReclaim(t, root, toReview(t, root, s), "claude")
+		m := c.Members[id]
+		testassert.False(t, m.Blocked != nil || len(m.Handoffs) != 1 || len(m.UnrecordedReclaims) != 0, "mirror %+v", m)
+		relocateCards(t, root, "review", id)
+		oldReclaim(t, root, transactionSnapshot(t, root, id), "claude")
 		c = coordinatorReconcile(t, root, c)
-		if m := c.Members[id]; m.Blocked != nil || len(m.Handoffs) != 1 || len(m.UnrecordedReclaims) != 1 {
-			t.Fatalf("mirror %+v", m)
-		}
-		if m := coordinatorReconcile(t, root, c).Members[id]; m.Blocked != nil {
-			t.Fatalf("replay %+v", m)
-		}
+		m = c.Members[id]
+		testassert.False(t, m.Blocked != nil || len(m.Handoffs) != 1 || len(m.UnrecordedReclaims) != 1, "mirror %+v", m)
+		testassert.Nil(t, coordinatorReconcile(t, root, c).Members[id].Blocked, "replay")
 	})
 }
 
@@ -454,7 +388,7 @@ func TestStoredCycleChangeStillNeedsAHandoff(t *testing.T) {
 	s := legacyReviewCard(t, root, "stored-reclaim")
 	id := s.Entry.TaskID
 	c := coordinatorClaim(t, root, id)
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "pi", Decision: "user"})))
+	mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "pi", Decision: "user"})
 	moved := transactionSnapshot(t, root, id)
 	var lines []string
 	for line := range strings.SplitSeq(moved.Text, "\n") {
@@ -462,26 +396,16 @@ func TestStoredCycleChangeStillNeedsAHandoff(t *testing.T) {
 			lines = append(lines, line)
 		}
 	}
-	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
-		return tx.Put(id, "spec.md", strings.Join(lines, "\n"))
-	}))
+	mustPutSpec(t, root, id, strings.Join(lines, "\n"))
 	l := ledgerOf(t, root, id)
-	if len(l.unrecordedReclaims()) != 0 || l.chain[l.synthesized].Kind != TransitionReclaim {
-		t.Fatalf("chain %v at %d", chainKinds(l), l.synthesized)
-	}
-	var blocked *CoordinatorBlockedError
-	if _, err := ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil); !errors.As(err, &blocked) || !strings.Contains(err.Error(), "without lifecycle handoff") {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.False(t, len(l.unrecordedReclaims()) != 0 || l.chain[l.synthesized].Kind != TransitionReclaim, "chain %v at %d", chainKinds(l), l.synthesized)
+	requireBlockedErr(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "without lifecycle handoff")
 }
 
 func TestOnlyThePrefixCanHoldAMark(t *testing.T) {
 	l := executionLedger{chain: []ExecutionTransition{{Kind: TransitionReclaim, Unrecorded: true}, {Kind: TransitionReclaim, Unrecorded: true}}, synthesized: 1}
-	if got := l.unrecordedReclaims(); len(got) != 1 {
-		t.Fatalf("marks %+v", got)
-	}
-	data, err := json.Marshal(ExecutionTransition{Unrecorded: true})
-	testassert.False(t, err != nil || strings.Contains(string(data), "nrecorded"), "the mark reached a stored link: %s %v", data, err)
+	testassert.Len(t, l.unrecordedReclaims(), 1)
+	testassert.NotContains(t, string(testkit.MarshalJSON(t, ExecutionTransition{Unrecorded: true})), "nrecorded", "the mark reached a stored link")
 }
 
 // A cycle that changed with no second claim line is no reclaim: the card stays off
@@ -494,11 +418,8 @@ func TestCycleChangeWithoutAClaimStaysRefused(t *testing.T) {
 	text, err := setMetadata(s.Text, FieldStartedAt, "2030-01-01 00:00")
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, fixtureWrite(root, s.Entry, text))
-	testassert.Eq(t, len(ledgerOf(t, root, id).unrecordedReclaims()), 0, "a forged time read as a reclaim")
-	var blocked *CoordinatorBlockedError
-	if _, err = ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil); !errors.As(err, &blocked) || !strings.Contains(err.Error(), "without lifecycle handoff") {
-		t.Fatalf("err=%v", err)
-	}
+	testassert.Len(t, ledgerOf(t, root, id).unrecordedReclaims(), 0, "a forged time read as a reclaim")
+	requireBlockedErr(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "without lifecycle handoff")
 }
 
 // The binding check stays as strict as it was: a stored record of another cycle
@@ -554,16 +475,14 @@ func TestStandingKeepsEvidenceAcrossAnEntrance(t *testing.T) {
 	standing, err := ReadExecutionStanding(root, moved)
 	testassert.False(t, err != nil || !standing.Evidence, "before the write: %+v err=%v", standing, err)
 	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, moved, "tmux:a:b:c", "")))
-	if standing, err = ReadExecutionStanding(root, moved); err != nil || !standing.Evidence {
-		t.Fatalf("after the write: %+v err=%v", standing, err)
-	}
+	standing, err = ReadExecutionStanding(root, moved)
+	testassert.False(t, err != nil || !standing.Evidence, "after the write: %+v err=%v", standing, err)
 }
 
 func TestStandingSeesAColumnChange(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "column-evidence")
-	s := transactionSnapshot(t, root, moved.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
+	mustMoveID(t, root, moved.TaskID, "review")
 	standing, err := ReadExecutionStanding(root, moved)
 	testassert.False(t, err != nil || !standing.Evidence, "standing %+v err=%v", standing, err)
 }
@@ -579,9 +498,8 @@ func TestUnresolveKeepsCycleAndRecordsTheAddress(t *testing.T) {
 	testassert.False(t, r.Status != ExecutionUnresolved || r.Failure != "late failure" || r.Window != "tmux:a:b:c" || r.Cycle != planCycle(before), "record %+v", r)
 	testassert.False(t, planCycle(after) != planCycle(before) || MetadataFrom(after.Text, FieldWindow) != "tmux:a:b:c" || after.Entry.State != "working", "card %s", after.Text)
 	l := ledgerOf(t, root, id)
-	if tail, _ := l.tail(); tail.Kind != TransitionUnresolve || tail.FromStatus != ExecutionPending || tail.ToCycle != tail.FromCycle {
-		t.Fatalf("tail %+v", tail)
-	}
+	tail, _ := l.tail()
+	testassert.False(t, tail.Kind != TransitionUnresolve || tail.FromStatus != ExecutionPending || tail.ToCycle != tail.FromCycle, "tail %+v", tail)
 	testassert.NoErr(t, l.assertCard(after))
 }
 
@@ -592,8 +510,7 @@ func TestUnresolveAcceptsOnlyTheLauncher(t *testing.T) {
 	stranger := bound(t, root, id)
 	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, stranger.Entry, "", "forged")), "a writer that is not the launcher wrote unresolved")
 	stale := moved
-	version := &Version{revision: moved.Version.revision - 1, fence: moved.Version.fence}
-	stale.Version = version
+	stale.Version = &Version{revision: moved.Version.revision - 1, fence: moved.Version.fence}
 	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, stale, "", "stale")), "a cursor behind the attempt wrote unresolved")
 	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, moved, "", " ")), "unresolved without a reason")
 	testassert.NoErr(t, ConfirmTaskStart(root, moved))
@@ -605,13 +522,10 @@ func TestUnresolveLeavesAFinishedCardUnchanged(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "unresolve-finished")
 	id := moved.TaskID
-	s := transactionSnapshot(t, root, id)
-	testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "trash", MoveOptions{Result: "trashed", Reason: "gone", Decision: "user"})))
+	mustMove(t, root, transactionSnapshot(t, root, id).Entry, "trash", MoveOptions{Result: "trashed", Reason: "gone", Decision: "user"})
 	before := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "tmux:a:b:c", "late failure")))
-	if after := transactionSnapshot(t, root, id); after.Revision != before.Revision {
-		t.Fatalf("card changed: %s", after.Text)
-	}
+	testassert.Eq(t, transactionSnapshot(t, root, id).Revision, before.Revision, "card changed")
 }
 
 func TestAdoptEndsAnUnfinishedStart(t *testing.T) {
@@ -627,9 +541,7 @@ func TestAdoptEndsAnUnfinishedStart(t *testing.T) {
 			testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")))
 			r := cursorRecord(t, root, id)
 			testassert.False(t, r.Status != ExecutionRunning || r.Failure != "", "record %+v", r)
-			if after := transactionSnapshot(t, root, id); after.Revision != before.Revision {
-				t.Fatal("adoption changed the card")
-			}
+			testassert.Eq(t, transactionSnapshot(t, root, id).Revision, before.Revision, "adoption changed the card")
 			tail, _ := ledgerOf(t, root, id).tail()
 			testassert.False(t, tail.Kind != TransitionAdopt || tail.Decision != "user" || tail.FromStatus != status || tail.ToRecord != r.ID || tail.CardRevision != before.Revision, "tail %+v", tail)
 		})
@@ -640,14 +552,9 @@ func TestAdoptRefuses(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "adopt-refused")
 	id := moved.TaskID
-	var e *Error
-	if _, err := AdoptExecution(root, bound(t, root, id), " "); !errors.As(err, &e) || e.Code != "board.adopt_decision_required" {
-		t.Fatalf("err=%v", err)
-	}
+	requireBoardCode(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), " ")), "board.adopt_decision_required")
 	testassert.NoErr(t, ConfirmTaskStart(root, moved))
-	if _, err := AdoptExecution(root, bound(t, root, id), "user"); !errors.As(err, &e) || e.Code != "board.adopt_needs_unfinished_start" {
-		t.Fatalf("running: %v", err)
-	}
+	requireBoardCode(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")), "board.adopt_needs_unfinished_start")
 }
 
 // A cursor bound before a handoff cannot adopt what the handoff replaced.
@@ -667,17 +574,13 @@ func TestTakeoverOfAnUnfinishedStartNeedsADecision(t *testing.T) {
 	id := moved.TaskID
 	testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")))
 	s := bound(t, root, id)
-	var e *Error
-	if _, err := BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next"}); !errors.As(err, &e) || e.Code != "board.takeover_decision_required" {
-		t.Fatalf("err=%v", err)
-	}
+	requireBoardCode(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next"})), "board.takeover_decision_required")
 	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
 	tail, _ := ledgerOf(t, root, id).tail()
 	testassert.False(t, tail.Kind != TransitionHandoff || tail.FromStatus != ExecutionUnresolved || tail.Decision != "user", "tail %+v", tail)
-	testassert.NoErr(t, // The new attempt ran, so a takeover of it needs no decision.
-		ConfirmTaskStart(root, s.Entry))
-	next := bound(t, root, id)
-	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, next.Entry, TakeoverInput{Owner: "codex", Session: "codex again"})))
+	// The new attempt ran, so a takeover of it needs no decision.
+	testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, bound(t, root, id).Entry, TakeoverInput{Owner: "codex", Session: "codex again"})))
 }
 
 // A failed takeover restores the unresolved record it replaced, with its reason.
@@ -689,26 +592,21 @@ func TestRollbackRestoresTheUnresolvedRecord(t *testing.T) {
 	s := bound(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
 	testassert.NoErr(t, RollbackDocument(root, s.Entry, s.Text, "working"))
-	if r := cursorRecord(t, root, id); r.Status != ExecutionUnresolved || r.Failure != "late failure" || r.Kind != ExecutionStart {
-		t.Fatalf("record %+v", r)
-	}
+	r := cursorRecord(t, root, id)
+	testassert.False(t, r.Status != ExecutionUnresolved || r.Failure != "late failure" || r.Kind != ExecutionStart, "record %+v", r)
 }
 
 func TestSupersededLauncherStepsAside(t *testing.T) {
 	overtake := map[string]func(t *testing.T, root, id string){
 		"handoff": func(t *testing.T, root, id string) {
-			s := bound(t, root, id)
-			testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
+			testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, bound(t, root, id).Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
 		},
 		"adoption": func(t *testing.T, root, id string) {
 			testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")))
 		},
 		"reclaim": func(t *testing.T, root, id string) {
-			s := transactionSnapshot(t, root, id)
-			moved, err := MoveEntry(s.Entry, root, "review")
-			testassert.NoErr(t, err)
-			s = transactionSnapshot(t, root, moved.TaskID)
-			testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "claude", Decision: "user"})))
+			s := mustMoveID(t, root, id, "review")
+			mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "claude", Decision: "user"})
 		},
 	}
 	for name, run := range overtake {
@@ -722,9 +620,8 @@ func TestSupersededLauncherStepsAside(t *testing.T) {
 			testassert.False(t, err != nil || !standing.Superseded, "standing %+v err=%v", standing, err)
 			testassert.ErrIs(t, ConfirmTaskStart(root, moved), ErrExecutionSuperseded, "confirm")
 			testassert.ErrIs(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")), ErrExecutionSuperseded, "unresolve")
-			if after := cursorRecord(t, root, id); after.ID != before.ID || after.Status != before.Status {
-				t.Fatalf("record changed: %+v", after)
-			}
+			after := cursorRecord(t, root, id)
+			testassert.False(t, after.ID != before.ID || after.Status != before.Status, "record changed: %+v", after)
 		})
 	}
 }
@@ -739,10 +636,7 @@ func TestDispatchWaitsForAnUnfinishedStart(t *testing.T) {
 				testassert.NoErr(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "late failure")))
 			}
 			in := dispatchInput(transactionSnapshot(t, root, id), "dispatch-unfinished")
-			var e *Error
-			if _, err := PrepareDispatch(root, in); !errors.As(err, &e) || e.Code != "board.dispatch_start_unfinished" {
-				t.Fatalf("err=%v", err)
-			}
+			requireBoardCode(t, testassert.ErrOf(PrepareDispatch(root, in)), "board.dispatch_start_unfinished")
 			testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")))
 			prepareTestDispatch(t, root, in)
 		})
@@ -760,10 +654,6 @@ func TestLegacyPendingAcceptsAnAdoption(t *testing.T) {
 	c := coordinatorClaim(t, root, id)
 	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)))
 	testassert.NoErr(t, testassert.ErrOf(AdoptExecution(root, s, "user")))
-	if r := cursorRecord(t, root, id); r.Status != ExecutionRunning {
-		t.Fatalf("record %+v", r)
-	}
-	if c = coordinatorReconcile(t, root, c); c.Members[id].AwaitingStart {
-		t.Fatalf("mirror %+v", c.Members[id])
-	}
+	testassert.Eq(t, cursorRecord(t, root, id).Status, ExecutionRunning)
+	testassert.False(t, coordinatorReconcile(t, root, c).Members[id].AwaitingStart, "mirror awaiting start")
 }

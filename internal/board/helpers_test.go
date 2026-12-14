@@ -1,6 +1,8 @@
 package board
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,11 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // fixtureWrite publishes card text through a cursor without touching the
@@ -381,8 +385,7 @@ func TestPlannedInitRootMatchesInitBoard(t *testing.T) {
 	project := t.TempDir()
 	t.Setenv(EnvBoardDir, "")
 	rulesDir := filepath.Join(t.TempDir(), "rules")
-	testassert.NoErr(t, os.MkdirAll(rulesDir, 0o755))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(rulesDir, "KANDER-KANBAN-RULES.md"), []byte("# rules\n"), 0o644))
+	testkit.WriteFile(t, filepath.Join(rulesDir, "KANDER-KANBAN-RULES.md"), "# rules\n")
 	installPathsFn = func() (config.InstallPaths, error) {
 		return config.InstallPaths{RulesDir: rulesDir}, nil
 	}
@@ -444,7 +447,281 @@ func requireRunPruned(t *testing.T, root string, run ReviewRun, want bool) {
 func requireReceipt(t *testing.T, root string, run ReviewRun) {
 	t.Helper()
 	requireExists(t, compactionReceiptPath(root, run.RunID), true)
-	if _, exists, err := readCompactionReceipt(root, run.RunID); err != nil || !exists {
-		t.Fatalf("receipt of %s: exists=%v %v", run.RunID, exists, err)
+	_, exists, err := readCompactionReceipt(root, run.RunID)
+	testassert.False(t, err != nil || !exists, "receipt of %s: exists=%v %v", run.RunID, exists, err)
+}
+
+func mustCmd(t *testing.T, fn func() int, label ...string) (string, string) {
+	t.Helper()
+	code, out, errb := capture(t, fn)
+	testassert.Eq(t, code, 0, "%s: stderr=%s out=%s", strings.Join(label, " "), errb, out)
+	return out, errb
+}
+
+func mustFailCmd(t *testing.T, fn func() int, wantStderr ...string) (int, string, string) {
+	t.Helper()
+	code, out, errb := capture(t, fn)
+	testassert.NotEq(t, code, 0, "expected command failure: out=%q stderr=%q", out, errb)
+	for _, want := range wantStderr {
+		testassert.Contains(t, errb, want, "stderr=%q", errb)
 	}
+	return code, out, errb
+}
+
+func mustNewCard(t *testing.T, kind, slug, title string, large bool) string {
+	t.Helper()
+	mustCmd(t, func() int { return newCard(kind, slug, title, large) }, "new", slug)
+	return todayID(slug)
+}
+
+func requireBoardCode(t *testing.T, err error, code string, msg ...any) *Error {
+	t.Helper()
+	if len(msg) == 0 {
+		msg = []any{"got error %v, want board error code %q", err, code}
+	}
+	e := testassert.ErrAs[*Error](t, err, msg...)
+	testassert.Eq(t, e.Code, code, "got error %v (code %q), want code %q", err, e.Code, code)
+	return e
+}
+
+func requireBlockedErr(t *testing.T, err error, want ...string) *CoordinatorBlockedError {
+	t.Helper()
+	b := testassert.ErrAs[*CoordinatorBlockedError](t, err)
+	for _, part := range want {
+		testassert.Contains(t, err.Error(), part)
+	}
+	return b
+}
+
+func requireNotExist(t *testing.T, path string, msg ...any) {
+	t.Helper()
+	_, err := os.Stat(path)
+	testassert.ErrIs(t, err, os.ErrNotExist, msg...)
+}
+
+func requireDir(t *testing.T, path string, msg ...any) {
+	t.Helper()
+	info, err := os.Stat(path)
+	testassert.NoErr(t, err, msg...)
+	testassert.True(t, info.IsDir(), msg...)
+}
+
+func mustReadSnapshot(t *testing.T, root, id string) Snapshot {
+	t.Helper()
+	s, err := ReadSnapshot(root, id)
+	testassert.NoErr(t, err)
+	return s
+}
+
+func mustReadPlan(t *testing.T, root, id string) ReviewPlan {
+	t.Helper()
+	p, err := ReadReviewPlan(root, id)
+	testassert.NoErr(t, err)
+	return p
+}
+
+func mustReadBatch(t *testing.T, root, id string) ReviewBatch {
+	t.Helper()
+	b, err := ReadReviewBatch(root, id)
+	testassert.NoErr(t, err)
+	return b
+}
+
+func mustReadBatchView(t *testing.T, root, id string) ReviewBatchView {
+	t.Helper()
+	v, err := ReadReviewBatchView(root, id)
+	testassert.NoErr(t, err)
+	return v
+}
+
+func mustReadDispatch(t *testing.T, root, taskID, id string) Dispatch {
+	t.Helper()
+	d, err := ReadDispatch(root, taskID, id)
+	testassert.NoErr(t, err)
+	return d
+}
+
+func mustReadCheckpoint(t *testing.T, root, groupID string) CoordinatorCheckpoint {
+	t.Helper()
+	c, err := ReadCoordinatorCheckpoint(root, groupID)
+	testassert.NoErr(t, err)
+	return c
+}
+
+func mustReadRun(t *testing.T, root, runID string) ReviewRun {
+	t.Helper()
+	r, err := ReadReviewRun(root, runID)
+	testassert.NoErr(t, err)
+	return r
+}
+
+func mustTaskProgress(t *testing.T, root, id string) ReviewProgress {
+	t.Helper()
+	p, err := ReviewTaskProgress(root, id)
+	testassert.NoErr(t, err)
+	return p
+}
+
+func mustMoveEntry(t *testing.T, root string, entry Entry, state string) Entry {
+	t.Helper()
+	moved, err := MoveEntry(entry, root, state)
+	testassert.NoErr(t, err)
+	return moved
+}
+
+func mustMove(t *testing.T, root string, entry Entry, state string, opts MoveOptions) Entry {
+	t.Helper()
+	moved, err := MoveWithOptions(entry, root, state, opts)
+	testassert.NoErr(t, err)
+	return moved
+}
+
+func mustMoveID(t *testing.T, root, id, state string) Snapshot {
+	t.Helper()
+	mustMoveEntry(t, root, transactionSnapshot(t, root, id).Entry, state)
+	return transactionSnapshot(t, root, id)
+}
+
+func mustPutSpec(t *testing.T, root, id, text string) {
+	t.Helper()
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
+		return tx.Put(id, "spec.md", text)
+	}))
+}
+
+func mustPutGroup(t *testing.T, root, group, name, text string) {
+	t.Helper()
+	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{group}}, func(tx *Transaction) error {
+		return tx.PutGroup(group, name, text)
+	}))
+}
+
+func mustFinalizeRun(t *testing.T, root string, in ReviewInput, reqs map[string]string, adv *ReviewAdvance, report []byte) ReviewRun {
+	t.Helper()
+	run, _, err := PrepareReviewRun(root, in, reqs, adv, archiveOriginals(), "test")
+	testassert.NoErr(t, err)
+	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
+	run, err = FinalizeReviewRun(root, run, report)
+	testassert.NoErr(t, err)
+	return run
+}
+
+func findingsWith(blocking []ReviewFinding, nonBlocking ...ReviewFinding) ReviewFindings {
+	f := emptyFindings()
+	if len(blocking) > 0 {
+		f.Findings = blocking
+	}
+	if len(nonBlocking) > 0 {
+		f.NonBlocking = nonBlocking
+	}
+	return f
+}
+
+func mustCloseNA(t *testing.T, root, batch string) {
+	t.Helper()
+	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, batch, map[string]ReviewRoleConclusion{}, nil)))
+}
+
+func mustReconcile(t *testing.T, root string, r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error) CoordinatorCheckpoint {
+	t.Helper()
+	c, err := ReconcileCoordinator(t.Context(), root, r, verify)
+	testassert.NoErr(t, err)
+	return c
+}
+
+func mustClaim(t *testing.T, root string, claim CoordinatorClaim) CoordinatorCheckpoint {
+	t.Helper()
+	c, err := ClaimCoordinator(t.Context(), root, claim)
+	testassert.NoErr(t, err)
+	return c
+}
+
+func seedGateBoard(t *testing.T, slug string, reqs map[string]string) (string, string, ReviewPlan) {
+	t.Helper()
+	root := tempBoard(t)
+	id := gateCard(t, root, slug)
+	return root, id, gatePlan(t, root, []string{id}, reqs)
+}
+
+func seedGateCards(t *testing.T, reqs map[string]string, slugs ...string) (string, []string, ReviewPlan) {
+	t.Helper()
+	root := tempBoard(t)
+	ids := make([]string, len(slugs))
+	for i, slug := range slugs {
+		ids[i] = gateCard(t, root, slug)
+	}
+	return root, ids, gatePlan(t, root, ids, reqs)
+}
+
+// killAtBoundary spawns a crash-child test subprocess, waits until it prints
+// marker on stdout, kills it, and waits for process exit.
+func killAtBoundary(t *testing.T, testName, marker string, extraEnv ...string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^"+testName+"$")
+	cmd.Env = append(os.Environ(), extraEnv...)
+	stdout, err := cmd.StdoutPipe()
+	testassert.NoErr(t, err)
+	cmd.Stderr = os.Stderr
+	testassert.NoErr(t, cmd.Start())
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	reached := make(chan bool, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		reached <- scanner.Scan() && scanner.Text() == marker
+	}()
+	select {
+	case ok := <-reached:
+		testassert.True(t, ok, "child failed before %s", marker)
+	case <-time.After(15 * time.Second):
+		t.Fatalf("child %s timeout", marker)
+	}
+	testassert.NoErr(t, cmd.Process.Kill())
+	testassert.Err(t, cmd.Wait(), "child was not killed")
+}
+
+func mustRegularExists(t *testing.T, root, path string) bool {
+	t.Helper()
+	ok, err := fs.RegularFileExists(root, path)
+	testassert.NoErr(t, err)
+	return ok
+}
+
+func mustListDir(t *testing.T, root, path string) []fs.DirEntry {
+	t.Helper()
+	entries, err := fs.ListDirectory(root, path)
+	testassert.NoErr(t, err)
+	return entries
+}
+
+func mustOpRecords(t *testing.T, root string) []OperationRecord {
+	t.Helper()
+	records, err := operationRecords(root)
+	testassert.NoErr(t, err)
+	return records
+}
+
+func mustReadVersion(t *testing.T, root, id string) versionRecord {
+	t.Helper()
+	v, err := readVersion(root, id)
+	testassert.NoErr(t, err)
+	return v
+}
+
+func mustReauthorize(t *testing.T, root, taskID, id string, rev uint64, evidence ...WrapUpExitEvidence) Dispatch {
+	t.Helper()
+	d, err := ReauthorizeDispatch(root, taskID, id, rev, evidence...)
+	testassert.NoErr(t, err)
+	return d
+}
+
+func mustPublishDisposition(t *testing.T, root, batch string) ReviewBatchView {
+	t.Helper()
+	v, err := PublishReviewDisposition(root, batch)
+	testassert.NoErr(t, err)
+	return v
 }

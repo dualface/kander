@@ -1,8 +1,6 @@
 package board
 
 import (
-	"context"
-	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,8 +30,7 @@ func english(t *testing.T) {
 // part in want and none in absent.
 func requireRefusal(t *testing.T, err error, code string, want []string, absent ...string) {
 	t.Helper()
-	var e *Error
-	testassert.False(t, !errors.As(err, &e) || e.Code != code, "want board code %s, got %v", code, err)
+	e := requireBoardCode(t, err, code)
 	for _, part := range want {
 		testassert.Contains(t, e.Message, part, "%q missing from %q", part, e.Message)
 	}
@@ -45,38 +42,26 @@ func requireRefusal(t *testing.T, err error, code string, want []string, absent 
 // R1: a close request names what differs from the view it closes.
 func TestCloseRequestRefusal(t *testing.T) {
 	english(t)
-	root := tempBoard(t)
-	id := gateCard(t, root, "close-refusal")
-	gatePlan(t, root, []string{id}, noReviewRequirements())
-	v, err := ReadReviewBatchView(root, "batch")
-	testassert.NoErr(t, err)
-	good := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{}}
+	root, _, _ := seedGateBoard(t, "close-refusal", noReviewRequirements())
+	v := mustReadBatchView(t, root, "batch")
+	digest := ReviewViewDigest(v)
+	good := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: digest, Author: "coordinator", Roles: map[string]ReviewRoleConclusion{}}
 	testassert.NoErr(t, testassert.ErrOf3(ReviewClosureEdges(v, good)))
-
-	stale := good
-	stale.ExpectedRevision = 41
-	_, _, err = ReviewClosureEdges(v, stale)
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"close target/revision/view CAS", "batch batch", "expected_revision is 41", "revision 1", "kander review aggregate"}, "view_hash is")
-
-	other := good
-	other.ViewHash = strings.Repeat("0", 64)
-	_, _, err = ReviewClosureEdges(v, other)
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"close target/revision/view CAS", "view_hash is " + other.ViewHash, "hashes to " + ReviewViewDigest(v), "stdout bytes"}, "expected_revision is")
-
-	pasted := good
-	pasted.ViewHash = "tok-pasted-by-mistake"
-	_, _, err = ReviewClosureEdges(v, pasted)
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"view_hash is <invalid>", "hashes to " + ReviewViewDigest(v)}, "tok-pasted-by-mistake")
-
-	anyone := good
-	anyone.BatchID = "another"
-	_, _, err = ReviewClosureEdges(v, anyone)
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"close target/revision/view CAS", "batch_id is another", "belongs to batch batch"})
-
-	unsigned := good
-	unsigned.Author = " "
-	_, _, err = ReviewClosureEdges(v, unsigned)
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"close author required", "author must not be empty"}, "CAS")
+	for _, tc := range []struct {
+		mutate func(*ReviewCloseRequest)
+		want   []string
+		absent []string
+	}{
+		{func(r *ReviewCloseRequest) { r.ExpectedRevision = 41 }, []string{"close target/revision/view CAS", "batch batch", "expected_revision is 41", "revision 1", "kander review aggregate"}, []string{"view_hash is"}},
+		{func(r *ReviewCloseRequest) { r.ViewHash = strings.Repeat("0", 64) }, []string{"close target/revision/view CAS", "view_hash is " + strings.Repeat("0", 64), "hashes to " + digest, "stdout bytes"}, []string{"expected_revision is"}},
+		{func(r *ReviewCloseRequest) { r.ViewHash = "tok-pasted-by-mistake" }, []string{"view_hash is <invalid>", "hashes to " + digest}, []string{"tok-pasted-by-mistake"}},
+		{func(r *ReviewCloseRequest) { r.BatchID = "another" }, []string{"close target/revision/view CAS", "batch_id is another", "belongs to batch batch"}, nil},
+		{func(r *ReviewCloseRequest) { r.Author = " " }, []string{"close author required", "author must not be empty"}, []string{"CAS"}},
+	} {
+		req := good
+		tc.mutate(&req)
+		requireRefusal(t, testassert.ErrOf3(ReviewClosureEdges(v, req)), "board.review_evidence_invalid", tc.want, tc.absent...)
+	}
 }
 
 // R2: a close the kernel refuses with no cause found names the false facts, or the
@@ -219,23 +204,21 @@ func TestClaimRefusalNamesValues(t *testing.T) {
 	english(t)
 	root := tempBoard(t)
 	id := coordinatorCard(t, root, "claim-values").Entry.TaskID
-	c, err := ClaimCoordinator(context.Background(), root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "basis", Members: []string{id}})
-	testassert.NoErr(t, err)
+	c := mustClaim(t, root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "basis", Members: []string{id}})
 
 	stale := claimWith(secondToken, c, id)
 	stale.ExpectedRevision = 9
-	_, err = ClaimCoordinator(context.Background(), root, stale)
+	err := testassert.ErrOf(ClaimCoordinator(t.Context(), root, stale))
 	secretFree(t, err)
 	requireRefusal(t, err, "board.coordinator_conflict", []string{"claim CAS or reused token", "expected_revision is 9", "group " + coordinatorGroup + " is at revision 1", "kander coordinator show " + coordinatorGroup}, "expected_epoch", "the token is the same")
 
 	fenced := claimWith(secondToken, c, id)
 	fenced.ExpectedEpoch = 4
-	_, err = ClaimCoordinator(context.Background(), root, fenced)
+	err = testassert.ErrOf(ClaimCoordinator(t.Context(), root, fenced))
 	secretFree(t, err)
 	requireRefusal(t, err, "board.coordinator_conflict", []string{"claim CAS or reused token", "expected_epoch is 4", "coordinator epoch 1"}, "expected_revision", "same as the token")
 
-	reused := claimWith(firstToken, c, id)
-	_, err = ClaimCoordinator(context.Background(), root, reused)
+	err = testassert.ErrOf(ClaimCoordinator(t.Context(), root, claimWith(firstToken, c, id)))
 	secretFree(t, err)
 	requireRefusal(t, err, "board.coordinator_conflict", []string{"claim CAS or reused token", "the token is the same as the token of the current authority"}, "expected_revision", "expected_epoch", "kander coordinator show")
 }
@@ -250,25 +233,19 @@ func TestReconcileRefusalNamesValues(t *testing.T) {
 
 	missing := CoordinatorReconcile{GroupID: coordinatorGroup, ExpectedRevision: 1, Authority: CoordinatorAuthority{Owner: "coordinator", Epoch: 1, Token: firstToken},
 		Members: map[string]CoordinatorObservation{ids[0]: {Revision: 1}, ids[1]: {Revision: 1}}}
-	_, err := ReconcileCoordinator(context.Background(), root, missing, nil)
+	err := testassert.ErrOf(ReconcileCoordinator(t.Context(), root, missing, nil))
 	secretFree(t, err)
 	requireRefusal(t, err, "board.coordinator_conflict", []string{"checkpoint missing", "group " + coordinatorGroup + " has no checkpoint", "kander coordinator claim"}, "stale coordinator authority")
 
-	c0, err := ClaimCoordinator(context.Background(), root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "basis", Members: ids})
-	testassert.NoErr(t, err)
-	c0 = coordinatorReconcile(t, root, c0)
+	c0 := coordinatorReconcile(t, root, mustClaim(t, root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "basis", Members: ids}))
 	moveMember(t, root, ids[0], "review")
 	r := coordinatorRequest(t, root, c0)
-	c1, err := ReconcileCoordinator(context.Background(), root, r, nil)
-	testassert.NoErr(t, err)
+	c1 := mustReconcile(t, root, r, nil)
 
-	token := r
+	token, owner, pasted, epoch := r, r, r, r
 	token.Authority.Token = "someone-else-secret"
-	owner := r
 	owner.Authority.Owner = "someone-else"
-	pasted := r
 	pasted.Authority.Owner = firstToken
-	epoch := r
 	epoch.Authority.Epoch += 2
 	for name, tc := range map[string]struct {
 		request CoordinatorReconcile
@@ -281,7 +258,7 @@ func TestReconcileRefusalNamesValues(t *testing.T) {
 		"epoch":                 {epoch, []string{"stale coordinator authority", "epoch is 3", "authority is at epoch 1"}, []string{"the token differs", "owner is", "expected_revision"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ReconcileCoordinator(context.Background(), root, tc.request, nil)
+			err := testassert.ErrOf(ReconcileCoordinator(t.Context(), root, tc.request, nil))
 			secretFree(t, err)
 			requireRefusal(t, err, "board.coordinator_conflict", tc.want, tc.absent...)
 			requireCheckpointUnchanged(t, root, c1)
@@ -291,9 +268,9 @@ func TestReconcileRefusalNamesValues(t *testing.T) {
 	// The authority holds and only the revision is stale: the request is no retry of the last one.
 	stale := r
 	o := stale.Members[ids[0]]
-	o.Base = strings.Repeat("c", 40)
+	o.Base = sha("c")
 	stale.Members = map[string]CoordinatorObservation{ids[0]: o, ids[1]: r.Members[ids[1]]}
-	_, err = ReconcileCoordinator(context.Background(), root, stale, nil)
+	err = testassert.ErrOf(ReconcileCoordinator(t.Context(), root, stale, nil))
 	secretFree(t, err)
 	requireRefusal(t, err, "board.coordinator_conflict", []string{"checkpoint CAS", "expected_revision is " + num(c0.Revision), "group " + coordinatorGroup + " is at revision " + num(c1.Revision), "last_request_hash", "kander coordinator show"}, "owner is", "epoch is", "the token differs")
 	requireCheckpointUnchanged(t, root, c1)
@@ -307,18 +284,16 @@ func TestRecoverRefusalNamesValues(t *testing.T) {
 	ids, c := blockedGroup(t, root)
 	revision := transactionRevision(t, root, ids[0])
 	stale, fenced := recoverRequest(c, ids[0]), recoverRequest(c, ids[0])
-	stale.ExpectedRevision = 1
-	fenced.ExpectedEpoch = 6
-	_, err := RecoverCoordinator(context.Background(), root, stale, revision)
+	stale.ExpectedRevision, fenced.ExpectedEpoch = 1, 6
+	err := testassert.ErrOf(RecoverCoordinator(t.Context(), root, stale, revision))
 	secretFree(t, err)
 	requireRefusal(t, err, "board.coordinator_conflict", []string{"recover CAS", "names revision 1 of group " + coordinatorGroup, "checkpoint is at revision " + num(c.Revision), "kander coordinator show"}, "coordinator epoch")
-	_, err = RecoverCoordinator(context.Background(), root, fenced, revision)
+	err = testassert.ErrOf(RecoverCoordinator(t.Context(), root, fenced, revision))
 	secretFree(t, err)
 	requireRefusal(t, err, "board.coordinator_conflict", []string{"recover CAS", "names coordinator epoch 6", "is at epoch " + num(c.Authority.Epoch)}, "names revision")
 
 	// The CAS facts hold and the member is not blocked: the refusal is another one.
-	_, err = RecoverCoordinator(context.Background(), root, recoverRequest(c, ids[1]), transactionRevision(t, root, ids[1]))
-	requireRefusal(t, err, "board.recover_not_blocked", []string{ids[1]}, "recover CAS")
+	requireRefusal(t, testassert.ErrOf(RecoverCoordinator(t.Context(), root, recoverRequest(c, ids[1]), transactionRevision(t, root, ids[1]))), "board.recover_not_blocked", []string{ids[1]}, "recover CAS")
 	requireCheckpointUnchanged(t, root, c)
 }
 
@@ -329,7 +304,7 @@ func TestMirrorRevisionRefusalIsStable(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{recoveryMember(t, root, "stable-a"), recoveryMember(t, root, "stable-b")}
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
-	err := WithTransaction(root, LockScope{Groups: []string{coordinatorGroup}, ExclusiveBoard: true}, func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{coordinatorGroup}, ExclusiveBoard: true}, func(tx *Transaction) error {
 		current, _, e := readCheckpoint(tx, coordinatorGroup)
 		if e != nil {
 			return e
@@ -339,42 +314,36 @@ func TestMirrorRevisionRefusalIsStable(t *testing.T) {
 		current.Members[ids[0]] = m
 		current.Revision++
 		return putCheckpoint(tx, &current)
-	})
-	testassert.NoErr(t, err)
+	}))
 	mirror := storedCheckpoint(t, root).Members[ids[0]].Revision
 	card := transactionRevision(t, root, ids[0])
-	testassert.False(t, mirror <= card, "mirror %d card %d", mirror, card)
-	err = WithTransaction(root, LockScope{Tasks: ids, Groups: []string{taskStartGroup, reviewControlGroup, dispatchRegistry}, ReadOnly: true}, func(tx *Transaction) error {
+	testassert.True(t, mirror > card, "mirror %d card %d", mirror, card)
+	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: ids, Groups: []string{taskStartGroup, reviewControlGroup, dispatchRegistry}, ReadOnly: true}, func(tx *Transaction) error {
 		s, e := tx.Snapshot(ids[0])
 		if e != nil {
 			return e
 		}
-		_, e = reconcileCoordinatorMember(context.Background(), tx, &coordinatorPass{}, ids[0], storedCheckpoint(t, root).Members[ids[0]], CoordinatorObservation{Revision: s.Revision})
+		_, e = reconcileCoordinatorMember(t.Context(), tx, &coordinatorPass{}, ids[0], storedCheckpoint(t, root).Members[ids[0]], CoordinatorObservation{Revision: s.Revision})
 		requireRefusal(t, e, "board.coordinator_conflict", []string{"member revision or execution cycle changed: " + ids[0], "below the revision " + num(mirror)})
 		return nil
-	})
-	testassert.NoErr(t, err)
-	first, err := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, storedCheckpoint(t, root)), nil)
-	testassert.NoErr(t, err)
+	}))
+	first := mustReconcile(t, root, coordinatorRequest(t, root, storedCheckpoint(t, root)), nil)
 	block := first.Members[ids[0]].Blocked
 	testassert.NotNil(t, block, "the member was not blocked")
 	for _, part := range []string{"member revision or execution cycle changed: " + ids[0], "card is at revision " + num(card), "below the revision " + num(mirror)} {
 		testassert.Contains(t, block.Reason, part, "%q missing from %q", part, block.Reason)
 	}
-	testassert.False(t, first.Revision <= c.Revision, "the block was not published: %d", first.Revision)
-	second, err := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, first), nil)
-	testassert.False(t, err != nil || second.Revision != first.Revision || second.Members[ids[0]].Blocked.Reason != block.Reason, "the same block changed the checkpoint: %v %+v", err, second)
+	testassert.True(t, first.Revision > c.Revision, "the block was not published: %d", first.Revision)
+	second := mustReconcile(t, root, coordinatorRequest(t, root, first), nil)
+	testassert.False(t, second.Revision != first.Revision || second.Members[ids[0]].Blocked.Reason != block.Reason, "the same block changed the checkpoint: %+v", second)
 	// The card is written again and stays below the mirror: the block keeps its
 	// first text, so the checkpoint is not rewritten for a block that did not change.
 	text := transactionSnapshot(t, root, ids[0])
 	updateSnapshot(t, root, text, text.Text+"\nA note that advances the card revision.\n")
-	if now := transactionRevision(t, root, ids[0]); now <= card || now >= mirror {
-		t.Fatalf("card %d mirror %d", now, mirror)
-	}
-	third, err := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, second), nil)
-	if err != nil || third.Revision != second.Revision || third.Members[ids[0]].Blocked.Reason != block.Reason {
-		t.Fatalf("a block that stays the same rewrote the checkpoint: %v %+v", err, third.Members[ids[0]].Blocked)
-	}
+	now := transactionRevision(t, root, ids[0])
+	testassert.False(t, now <= card || now >= mirror, "card %d mirror %d", now, mirror)
+	third := mustReconcile(t, root, coordinatorRequest(t, root, second), nil)
+	testassert.False(t, third.Revision != second.Revision || third.Members[ids[0]].Blocked.Reason != block.Reason, "a block that stays the same rewrote the checkpoint: %+v", third.Members[ids[0]].Blocked)
 }
 
 // R20: a dispatch request names its revision when only the revision is stale, and
@@ -418,16 +387,14 @@ func TestDispatchRefusalAfterEnd(t *testing.T) {
 	d := prepareTestDispatch(t, root, dispatchInput(s, "ended-one"))
 	task, id := d.Input.TaskID, d.Input.ID
 	testassert.NoErr(t, EndDispatch(root, task, id, d.Revision, DispatchFailed, "stopped"))
-	ended, err := ReadDispatch(root, task, id)
-	testassert.NoErr(t, err)
+	ended := mustReadDispatch(t, root, task, id)
 	for name, run := range map[string]func() error{
 		"end":         func() error { return EndDispatch(root, task, id, ended.Revision, DispatchFailed, "again") },
 		"settle":      func() error { return SettleDispatch(root, task, id, ended.Revision) },
-		"reauthorize": func() error { _, e := ReauthorizeDispatch(root, task, id, ended.Revision); return e },
+		"reauthorize": func() error { return testassert.ErrOf(ReauthorizeDispatch(root, task, id, ended.Revision)) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := run()
-			requireRefusal(t, err, "board.dispatch_conflict", []string{id, "the dispatch is in state", "the card binds dispatch \"\""}, "the request names")
+			requireRefusal(t, run(), "board.dispatch_conflict", []string{id, "the dispatch is in state", "the card binds dispatch \"\""}, "the request names")
 		})
 	}
 }
@@ -465,29 +432,22 @@ func TestStaleTaskRefusal(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "stale-task")
 	s := transactionSnapshot(t, root, id)
-	err := WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
-		_, e := tx.Expect(id, "", s.Revision+7)
-		return e
-	})
-	requireRefusal(t, err, "board.transaction_conflict", []string{id, "expected revision " + num(s.Revision+7), "current revision " + num(s.Revision), "kander show --json " + id, "re-read"}, "expected state")
-
-	err = WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
-		_, e := tx.Expect(id, "review", s.Revision+7)
-		return e
-	})
-	requireRefusal(t, err, "board.transaction_conflict", []string{"expected revision " + num(s.Revision+7), "expected state review, current state working"})
-
-	err = WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
-		_, e := tx.Expect(id, "review", s.Revision)
-		return e
-	})
-	requireRefusal(t, err, "board.transaction_conflict", []string{"expected state review, current state working"}, "expected revision")
-
-	err = WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
-		_, e := tx.Expect(id, "working", s.Revision+7)
-		return e
-	})
-	requireRefusal(t, err, "board.transaction_conflict", []string{"expected revision " + num(s.Revision+7), "expected state working, current state working"})
+	for _, tc := range []struct {
+		state  string
+		rev    uint64
+		want   []string
+		absent []string
+	}{
+		{"", s.Revision + 7, []string{id, "expected revision " + num(s.Revision+7), "current revision " + num(s.Revision), "kander show --json " + id, "re-read"}, []string{"expected state"}},
+		{"review", s.Revision + 7, []string{"expected revision " + num(s.Revision+7), "expected state review, current state working"}, nil},
+		{"review", s.Revision, []string{"expected state review, current state working"}, []string{"expected revision"}},
+		{"working", s.Revision + 7, []string{"expected revision " + num(s.Revision+7), "expected state working, current state working"}, nil},
+	} {
+		err := WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
+			return testassert.ErrOf(tx.Expect(id, tc.state, tc.rev))
+		})
+		requireRefusal(t, err, "board.transaction_conflict", tc.want, tc.absent...)
+	}
 }
 
 // R14: kander move --expect-revision names the revision it expected.
@@ -505,7 +465,7 @@ func TestMoveExpectRevisionRefusal(t *testing.T) {
 func openPlan(t *testing.T, root string, ids []string) ReviewPlan {
 	t.Helper()
 	p := ReviewPlan{Schema: 1, PlanID: "plan-" + ids[0], Author: "coordinator", Basis: "测试契约明确指定适用角色", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids,
-		Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: noReviewRequirements()}}}
+		Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
 	return p
 }
@@ -513,51 +473,34 @@ func openPlan(t *testing.T, root string, ids []string) ReviewPlan {
 // R4 and R5: an advance names the revision and the targets that differ.
 func TestAdvanceRefusals(t *testing.T) {
 	english(t)
-	root := tempBoard(t)
-	id := gateCard(t, root, "advance-refusal")
-	gatePlan(t, root, []string{id}, noReviewRequirements())
-	registered, final := strings.Repeat("b", 40), strings.Repeat("c", 40)
+	root, id, _ := seedGateBoard(t, "advance-refusal", noReviewRequirements())
+	registered, final := sha("b"), sha("c")
 	advance := func(revision uint64, a ReviewAdvance) error {
 		a.Deliveries = map[string]string{final: id}
 		return AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: revision, Advance: a})
 	}
 
-	err := advance(9, ReviewAdvance{PreviousTarget: registered, Target: final, Reason: "member fix"})
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"batch revision CAS conflict", "expected_revision is 9", "batch batch is at revision 1", "kander review aggregate"}, "target_commit")
+	requireRefusal(t, advance(9, ReviewAdvance{PreviousTarget: registered, Target: final, Reason: "member fix"}), "board.review_evidence_invalid", []string{"batch revision CAS conflict", "expected_revision is 9", "batch batch is at revision 1", "kander review aggregate"}, "target_commit")
 
-	stale := strings.Repeat("e", 40)
-	err = advance(1, ReviewAdvance{PreviousTarget: stale, Target: final, Reason: "member fix"})
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"batch target CAS conflict", "previous_target is " + stale, "batch batch has target_commit " + registered}, "expected_revision")
-
-	err = advance(1, ReviewAdvance{PreviousTarget: registered, Target: registered, Reason: " "})
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"batch target invalid", "target " + registered + " equals previous_target", "reason must not be empty"}, "but batch batch has target_commit", "CAS")
-
-	err = advance(1, ReviewAdvance{PreviousTarget: registered, Target: "abc", Reason: "member fix"})
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"batch target invalid", "target <invalid> is not a full commit SHA"}, "CAS")
-
-	err = AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "missing-batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: registered, Target: final, Reason: "member fix", Deliveries: map[string]string{final: id}}})
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"missing batch: missing-batch"}, "CAS")
+	stale := sha("e")
+	requireRefusal(t, advance(1, ReviewAdvance{PreviousTarget: stale, Target: final, Reason: "member fix"}), "board.review_evidence_invalid", []string{"batch target CAS conflict", "previous_target is " + stale, "batch batch has target_commit " + registered}, "expected_revision")
+	requireRefusal(t, advance(1, ReviewAdvance{PreviousTarget: registered, Target: registered, Reason: " "}), "board.review_evidence_invalid", []string{"batch target invalid", "target " + registered + " equals previous_target", "reason must not be empty"}, "but batch batch has target_commit", "CAS")
+	requireRefusal(t, advance(1, ReviewAdvance{PreviousTarget: registered, Target: "abc", Reason: "member fix"}), "board.review_evidence_invalid", []string{"batch target invalid", "target <invalid> is not a full commit SHA"}, "CAS")
+	requireRefusal(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "missing-batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: registered, Target: final, Reason: "member fix", Deliveries: map[string]string{final: id}}}), "board.review_evidence_invalid", []string{"missing batch: missing-batch"}, "CAS")
 }
 
 // R6: a run for another commit than the batch target names what the advance file lacks.
 func TestRunAdvanceRefusal(t *testing.T) {
 	english(t)
-	root := tempBoard(t)
-	id := gateCard(t, root, "run-advance-refusal")
-	gatePlan(t, root, []string{id}, archiveRequirements())
+	root, id, _ := seedGateBoard(t, "run-advance-refusal", archiveRequirements())
 	first := gateRun(t, root, archiveInput([]string{id}, "first", "PMQA"), emptyFindings())
 	next := archiveInput([]string{id}, "second", "PMQA")
-	next.Commit = strings.Repeat("c", 40)
-	next.ReviewedCommit = first.Commit
-	next.PreviousRunID = first.RunID
+	next.Commit, next.ReviewedCommit, next.PreviousRunID = sha("c"), first.Commit, first.RunID
 
-	_, _, err := PrepareReviewRun(root, next, nil, nil, archiveOriginals(), "test")
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"batch target CAS conflict", "batch batch has target_commit " + first.Commit, "this run reviews " + next.Commit, "no --advance-file"})
+	requireRefusal(t, testassert.ErrOf3(PrepareReviewRun(root, next, nil, nil, archiveOriginals(), "test")), "board.review_evidence_invalid", []string{"batch target CAS conflict", "batch batch has target_commit " + first.Commit, "this run reviews " + next.Commit, "no --advance-file"})
 
-	stale := strings.Repeat("e", 40)
-	other := strings.Repeat("d", 40)
-	_, _, err = PrepareReviewRun(root, next, nil, &ReviewAdvance{PreviousTarget: stale, Target: other, Reason: " ", Deliveries: map[string]string{other: id}}, archiveOriginals(), "test")
-	requireRefusal(t, err, "board.review_evidence_invalid", []string{"previous_target is " + stale, "advance target " + other + " differs from the run commit " + next.Commit, "reason must not be empty"})
+	stale, other := sha("e"), sha("d")
+	requireRefusal(t, testassert.ErrOf3(PrepareReviewRun(root, next, nil, &ReviewAdvance{PreviousTarget: stale, Target: other, Reason: " ", Deliveries: map[string]string{other: id}}, archiveOriginals(), "test")), "board.review_evidence_invalid", []string{"previous_target is " + stale, "advance target " + other + " differs from the run commit " + next.Commit, "reason must not be empty"})
 }
 
 // R8: a plan extension names the revision when only the revision is wrong, and the
@@ -566,16 +509,13 @@ func TestPlanExtensionRefusals(t *testing.T) {
 	english(t)
 	t.Run("only the revision", func(t *testing.T) {
 		root := tempBoard(t)
-		id := gateCard(t, root, "extend-cas")
-		p := openPlan(t, root, []string{id})
+		p := openPlan(t, root, []string{gateCard(t, root, "extend-cas")})
 		err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 8, Seal: true, Author: "coordinator", Basis: "seal"})
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{"plan extension CAS/sealed conflict", "expected_revision is 8", "plan " + p.PlanID + " is at revision 1", "kander show --document reviews/plan.json"}, "is sealed", "Carrying Conclusions Forward")
 	})
 	t.Run("only the seal", func(t *testing.T) {
-		root := tempBoard(t)
-		id := gateCard(t, root, "extend-sealed")
-		p := gatePlan(t, root, []string{id}, noReviewRequirements())
-		batch := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "batch", TaskIDs: []string{id}, Base: strings.Repeat("b", 40), TargetCommit: strings.Repeat("c", 40), Requirements: noReviewRequirements()}
+		root, id, p := seedGateBoard(t, "extend-sealed", noReviewRequirements())
+		batch := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "batch", TaskIDs: []string{id}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()}
 		err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, Batch: &batch, Author: "coordinator", Basis: "more"})
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{"plan extension CAS/sealed conflict", "plan " + p.PlanID + " is sealed", "rebind_cycles", "release_obligation", "append-cycle-batch", "Next step: plan " + p.PlanID + " stays sealed", "send that batch again without seal", "new card", "Carrying Conclusions Forward"}, "expected_revision", "at revision", "kander show --document reviews/plan.json")
 	})
@@ -589,10 +529,8 @@ func TestPlanExtensionRefusals(t *testing.T) {
 // R11: a sync request names the target it holds and the target the batch has.
 func TestSyncTargetRefusal(t *testing.T) {
 	english(t)
-	root := tempBoard(t)
-	id := gateCard(t, root, "sync-refusal")
-	p := gatePlan(t, root, []string{id}, noReviewRequirements())
-	drifted, wrong := strings.Repeat("c", 40), strings.Repeat("d", 40)
+	root, _, p := seedGateBoard(t, "sync-refusal", noReviewRequirements())
+	drifted, wrong := sha("c"), sha("d")
 	driftBatchTarget(t, root, "batch", drifted)
 	err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, SyncTargets: map[string]string{"batch": wrong}, Author: "coordinator", Basis: "sync"})
 	requireRefusal(t, err, "board.review_evidence_invalid", []string{"sync target CAS requires the current batch target", "sync_targets names " + wrong + " for batch batch", "target_commit is " + drifted, "plan_target and batch_target with kander review progress"})
@@ -602,14 +540,11 @@ func TestSyncTargetRefusal(t *testing.T) {
 // of the plan when it is stale.
 func TestResolutionEntryRefusals(t *testing.T) {
 	english(t)
-	root := tempBoard(t)
-	id := gateCard(t, root, "resolve-refusal")
-	p := gatePlan(t, root, []string{id}, noReviewRequirements())
+	root, id, p := seedGateBoard(t, "resolve-refusal", noReviewRequirements())
 	resolve := func(plan string, revision uint64) error {
 		x := ReviewPlanExtension{PlanID: plan, ExpectedRevision: revision, ResolveBatch: &ReviewBatchResolutionRequest{BatchID: "stray", CoveringBatchID: "batch"}}
 		return WithTransaction(root, reviewScope([]string{id}, false), func(tx *Transaction) error {
-			_, _, e := resolutionEntry(tx, x, func(ReviewPlan, batchResolutionFacts) error { return nil })
-			return e
+			return testassert.ErrOf3(resolutionEntry(tx, x, func(ReviewPlan, batchResolutionFacts) error { return nil }))
 		})
 	}
 	requireRefusal(t, resolve("missing-plan", 1), "board.review_evidence_invalid", []string{"missing plan: missing-plan"}, "CAS")
@@ -634,18 +569,14 @@ func TestDispositionPredecessorRefusal(t *testing.T) {
 	fresh := f.recordOf("four", f.b, f.gate, "rejected")
 	fresh.PreviousRecordID = "one"
 	requireRefusal(t, f.submit(t, fresh), "board.review_evidence_invalid", []string{"ends at record \"\"", "previous_record_id is one"})
-	empty := f.recordOf("five", f.a, f.gate, "rejected")
-	requireRefusal(t, f.submit(t, empty), "board.review_evidence_invalid", []string{"ends at record two", "previous_record_id is \"\""})
-
+	requireRefusal(t, f.submit(t, f.recordOf("five", f.a, f.gate, "rejected")), "board.review_evidence_invalid", []string{"ends at record two", "previous_record_id is \"\""})
 }
 
 // R10 through the entrance: a rebind request naming a member whose cycle did not
 // change is refused with the member and the matching next step.
 func TestRebindRequestRefusal(t *testing.T) {
 	english(t)
-	root := tempBoard(t)
-	id := gateCard(t, root, "rebind-refusal")
-	p := gatePlan(t, root, []string{id}, noReviewRequirements())
+	root, id, p := seedGateBoard(t, "rebind-refusal", noReviewRequirements())
 	err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, RebindCycles: map[string]string{id: "stale-cycle"}, Author: "coordinator", Basis: "rebind"})
 	requireRefusal(t, err, "board.review_evidence_invalid", []string{"cycle rebind CAS requires exactly all changed members", "did not change: " + id, "no member's cycle changed"}, "kander review progress <CWD> <task-id> and write")
 }

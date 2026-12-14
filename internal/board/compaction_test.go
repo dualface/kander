@@ -19,6 +19,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // compactionMarker is in every file compaction removes, so a test can look
@@ -37,25 +38,19 @@ func settledCompactionRun(t *testing.T, root, runID string, ids ...string) Revie
 	run, _, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")
 	testassert.NoErr(t, err)
 	for _, name := range []string{"prompt.txt", "review-contract.md", "evidence.txt"} {
-		if err = StoreReviewArtifact(root, runID, name, []byte(name+" "+compactionMarker+"\n")); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, StoreReviewArtifact(root, runID, name, []byte(name+" "+compactionMarker+"\n")))
 	}
 	staging, err := ReviewStaging(root, runID)
 	testassert.NoErr(t, err)
 	for _, name := range []string{"output.raw", "stdout.log", "error.log"} {
-		if err = os.WriteFile(filepath.Join(staging, name), []byte(name+" "+compactionMarker+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testkit.WriteFile(t, filepath.Join(staging, name), name+" "+compactionMarker+"\n")
 	}
 	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-		t.Fatal(err)
-	}
+	run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings()))
+	testassert.NoErr(t, err)
 	run = publishRun(t, root, runID)
 	assignGate(t, root, run, map[string][]string{})
-	v, err := ReadReviewBatchView(root, batch)
-	testassert.NoErr(t, err)
+	v := mustReadBatchView(t, root, batch)
 	r := ReviewCloseRequest{BatchID: batch, ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(run)}}
 	edges, _, err := ReviewClosureEdges(v, r)
 	testassert.NoErr(t, err)
@@ -88,7 +83,7 @@ func compactionBoard(t *testing.T, slug string) (root, id string, run ReviewRun)
 
 func compactAt(t *testing.T, root string, now time.Time, dry bool) (CompactionReport, error) {
 	t.Helper()
-	return CompactReviewRuns(context.Background(), root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: now, DryRun: dry, KanderVersion: "test"})
+	return CompactReviewRuns(t.Context(), root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: now, DryRun: dry, KanderVersion: "test"})
 }
 
 func compact(t *testing.T, root string, dry bool) CompactionReport {
@@ -165,9 +160,8 @@ func requireCompacted(t *testing.T, root string, before map[string]string, run s
 
 func requireNoReviewProblems(t *testing.T, root string, ids ...string) {
 	t.Helper()
-	if problems, err := CheckReviewEvidence(root, ids); err != nil || len(problems) > 0 {
-		t.Fatalf("check: %v %+v", err, problems)
-	}
+	problems, err := CheckReviewEvidence(root, ids)
+	testassert.False(t, err != nil || len(problems) > 0, "check: %v %+v", err, problems)
 }
 
 func TestCompactionRemovesOnlyTheCompactedSet(t *testing.T) {
@@ -183,9 +177,7 @@ func TestCompactionRemovesOnlyTheCompactedSet(t *testing.T) {
 
 	report := compact(t, root, false)
 	testassert.False(t, !slices.Equal(report.Runs, dry.Runs) || report.Files != dry.Files || report.Bytes != dry.Bytes || report.Err != nil || len(report.Warnings) > 0, "run %+v differs from dry run %+v", report, dry)
-	if removed := requireCompacted(t, root, before, run.RunID); removed != report.Files {
-		t.Fatalf("removed %d files, reported %d", removed, report.Files)
-	}
+	testassert.Eq(t, requireCompacted(t, root, before, run.RunID), report.Files, "removed vs reported files")
 	// Nothing went through the journal, so the removed bytes cannot be there.
 	for rel := range boardFiles(t, root) {
 		if strings.HasPrefix(rel, ".kander/operations/") {
@@ -198,9 +190,8 @@ func TestCompactionRemovesOnlyTheCompactedSet(t *testing.T) {
 	testassert.False(t, err != nil || code2 != code || !slices.Equal(stderr2, stderr), "check changed: %d %v %v (was %d %v)", code2, stderr2, err, code, stderr)
 	marker := config.Text("board.check_review_compacted", id, run.RunID)
 	testassert.Eq(t, stdout2, stdout+marker+"\n", "check output %q, want %q plus %q", stdout2, stdout, marker)
-	if again := compact(t, root, false); again.Files != 0 || len(again.Runs) != 0 || len(again.Skipped) != 0 {
-		t.Fatalf("second compaction: %+v", again)
-	}
+	again := compact(t, root, false)
+	testassert.False(t, again.Files != 0 || len(again.Runs) != 0 || len(again.Skipped) != 0, "second compaction: %+v", again)
 }
 
 func editRun(t *testing.T, root, runID string, edit func(*ReviewRun)) {
@@ -287,14 +278,11 @@ func TestCompactionSkipsABusyRunWithoutWaiting(t *testing.T) {
 	testassert.NoErr(t, err)
 	start := time.Now()
 	report := compact(t, root, false)
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("compaction waited %v", elapsed)
-	}
+	testassert.False(t, time.Since(start) > 5*time.Second, "compaction waited %v", time.Since(start))
 	requireSkipped(t, report, run.RunID, CompactionRunLock)
 	testassert.NoErr(t, release())
-	if report = compact(t, root, false); len(report.Runs) != 1 || len(report.Skipped) != 0 {
-		t.Fatalf("released run: %+v", report)
-	}
+	report = compact(t, root, false)
+	testassert.False(t, len(report.Runs) != 1 || len(report.Skipped) != 0, "released run: %+v", report)
 	requireNoReviewProblems(t, root, id)
 }
 
@@ -314,9 +302,7 @@ func TestCompactionReportsABusySettledSuccessorAsALock(t *testing.T) {
 	report := compact(t, root, false)
 	requireSkipped(t, report, first.RunID, CompactionRunLock)
 	i := slices.IndexFunc(report.Skipped, func(s SkippedRun) bool { return s.RunID == first.RunID })
-	if slices.Contains(report.Skipped[i].Conditions, CompactionSuccessor) {
-		t.Fatalf("a settled successor must not count as unsettled: %+v", report.Skipped[i])
-	}
+	testassert.False(t, slices.Contains(report.Skipped[i].Conditions, CompactionSuccessor), "a settled successor must not count as unsettled: %+v", report.Skipped[i])
 }
 
 // With NoWait a held board lock ends the call at once with board.lock_busy and
@@ -329,12 +315,12 @@ func TestCompactionWithNoWaitSkipsABusyBoard(t *testing.T) {
 	testassert.NoErr(t, err)
 	before := boardFiles(t, root)
 	start := time.Now()
-	report, err := CompactReviewRuns(context.Background(), root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: time.Now().Add(8 * 24 * time.Hour), NoWait: true, KanderVersion: "test"})
-	var busy *Error
-	testassert.False(t, !errors.As(err, &busy) || busy.Code != "board.lock_busy" || len(report.Runs) != 0 || time.Since(start) > 5*time.Second, "a held board lock: %+v %v", report, err)
+	report, err := CompactReviewRuns(t.Context(), root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: time.Now().Add(8 * 24 * time.Hour), NoWait: true, KanderVersion: "test"})
+	requireBoardCode(t, err, "board.lock_busy")
+	testassert.False(t, len(report.Runs) != 0 || time.Since(start) > 5*time.Second, "a held board lock: %+v %v", report, err)
 	testassert.True(t, maps.Equal(before, boardFiles(t, root)), "a busy board must not change")
 	testassert.NoErr(t, errors.Join(lock.Unlock(), f.Close()))
-	report, err = CompactReviewRuns(context.Background(), root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: time.Now().Add(8 * 24 * time.Hour), NoWait: true, KanderVersion: "test"})
+	report, err = CompactReviewRuns(t.Context(), root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: time.Now().Add(8 * 24 * time.Hour), NoWait: true, KanderVersion: "test"})
 	testassert.False(t, err != nil || len(report.Runs) != 1 || report.Runs[0].RunID != run.RunID, "a free board: %+v %v", report, err)
 }
 
@@ -356,13 +342,10 @@ func TestCompactionResumesAfterEachInterruptedStep(t *testing.T) {
 			requireNoReviewProblems(t, root, id)
 			compactionInterrupt = nil
 			second := compact(t, root, false)
-			if removed := requireCompacted(t, root, before, run.RunID); removed != first.Files+second.Files {
-				t.Fatalf("removed %d files, reported %d + %d", removed, first.Files, second.Files)
-			}
+			testassert.Eq(t, requireCompacted(t, root, before, run.RunID), first.Files+second.Files, "removed vs first+second")
 			requireNoReviewProblems(t, root, id)
-			if third := compact(t, root, false); third.Files != 0 || len(third.Runs) != 0 {
-				t.Fatalf("third round: %+v", third)
-			}
+			third := compact(t, root, false)
+			testassert.False(t, third.Files != 0 || len(third.Runs) != 0, "third round: %+v", third)
 		})
 	}
 }
@@ -435,28 +418,19 @@ func editReceipt(t *testing.T, root, runID string, edit func(*compactionReceipt)
 	testassert.NoErr(t, writeJSON(root, path, r, true))
 }
 
-func requireBoardCode(t *testing.T, err error, code string) {
-	t.Helper()
-	var e *Error
-	testassert.False(t, !errors.As(err, &e) || e.Code != code, "want %s, got %v", code, err)
-}
-
 func TestCompactedRunReadsAndRetries(t *testing.T) {
 	root, id, run := compactionBoard(t, "compact-read")
-	if compacted, err := ReviewRunCompacted(root, run.RunID); err != nil || compacted {
-		t.Fatalf("before: %v %v", compacted, err)
-	}
+	compacted, err := ReviewRunCompacted(root, run.RunID)
+	testassert.False(t, err != nil || compacted, "before: %v %v", compacted, err)
 	compact(t, root, false)
-	if compacted, err := ReviewRunCompacted(root, run.RunID); err != nil || !compacted {
-		t.Fatalf("after: %v %v", compacted, err)
-	}
-	_, err := ReadReviewOriginal(root, run.RunID, "evidence.txt")
+	compacted, err = ReviewRunCompacted(root, run.RunID)
+	testassert.False(t, err != nil || !compacted, "after: %v %v", compacted, err)
+	_, err = ReadReviewOriginal(root, run.RunID, "evidence.txt")
 	requireBoardCode(t, err, "board.review_compacted")
 	_, err = ReadReviewInput(root, run.RunID, "task-context.md")
 	requireBoardCode(t, err, "board.review_compacted")
-	if report, err := ReadReviewOriginal(root, run.RunID, "report.md"); err != nil || len(report) == 0 {
-		t.Fatalf("report: %q %v", report, err)
-	}
+	report, err := ReadReviewOriginal(root, run.RunID, "report.md")
+	testassert.False(t, err != nil || len(report) == 0, "report: %q %v", report, err)
 	_, _, err = PrepareReviewRun(root, archiveInput([]string{id}, run.RunID, "PMQA"), nil, nil, archiveOriginals(), "test")
 	requireBoardCode(t, err, "board.review_run_compacted")
 	testassert.NoErr(t, ReviewPublicationComplete(root, run.RunID), "publication of a compacted run")
@@ -495,10 +469,8 @@ func TestCompactionKeepsRunsOfGroupsWithUnreadableMembership(t *testing.T) {
 		},
 		"sibling with two group lines": func(t *testing.T, root, sibling string) {
 			path := filepath.Join(transactionSnapshot(t, root, sibling).Entry.Path, "spec.md")
-			data, err := os.ReadFile(path)
-			testassert.NoErr(t, err)
-			text := strings.Replace(string(data), "- TASK_GROUP: ", "- TASK_GROUP: 20261127-other-group\n- TASK_GROUP: ", 1)
-			testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o600))
+			text := strings.Replace(testkit.ReadFile(t, path), "- TASK_GROUP: ", "- TASK_GROUP: 20261127-other-group\n- TASK_GROUP: ", 1)
+			testkit.WriteFile(t, path, text)
 		},
 	}
 	for name, damage := range tests {
@@ -526,9 +498,8 @@ func TestCheckReportsAnInvalidReceiptOfAnAbandonedRun(t *testing.T) {
 			run := b.unpublished(t, "compact-abandoned")
 			testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
 			relocateCards(t, b.root, "done", b.id)
-			if report := compact(t, b.root, false); len(report.Runs) != 1 || report.Runs[0].RunID != run.RunID {
-				t.Fatalf("abandoned run not compacted: %+v", report)
-			}
+			report := compact(t, b.root, false)
+			testassert.False(t, len(report.Runs) != 1 || report.Runs[0].RunID != run.RunID, "abandoned run not compacted: %+v", report)
 			requireNoReviewProblems(t, b.root, b.id)
 			editReceipt(t, b.root, run.RunID, edit)
 			problems, err := CheckReviewEvidence(b.root, []string{b.id})
@@ -543,7 +514,7 @@ func TestCompactionCancelledWhileWaitingForTheBoardLock(t *testing.T) {
 	before := boardFiles(t, root)
 	locks, err := acquire(root, LockScope{ExclusiveBoard: true})
 	testassert.NoErr(t, err)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
 		_, err := CompactReviewRuns(ctx, root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: time.Now().Add(8 * 24 * time.Hour)})
@@ -566,13 +537,10 @@ func TestCompactionReportsAResumedEmptyDirectoryLikeItsDryRun(t *testing.T) {
 	testassert.NoErr(t, os.Mkdir(inputs, 0o700))
 	dry := compact(t, root, true)
 	testassert.False(t, len(dry.Runs) != 1 || dry.Runs[0] != (CompactedRun{RunID: run.RunID}), "dry run: %+v", dry)
-	if report := compact(t, root, false); !slices.Equal(report.Runs, dry.Runs) || report.Files != 0 {
-		t.Fatalf("run %+v differs from dry run %+v", report, dry)
-	}
+	report := compact(t, root, false)
+	testassert.False(t, !slices.Equal(report.Runs, dry.Runs) || report.Files != 0, "run %+v differs from dry run %+v", report, dry)
 	requireExists(t, inputs, false)
-	if again := compact(t, root, false); len(again.Runs) != 0 {
-		t.Fatalf("third round: %+v", again)
-	}
+	testassert.Len(t, compact(t, root, false).Runs, 0, "third round")
 }
 
 // A compaction receipt that archive pruning cannot remove keeps its run, and
@@ -581,17 +549,13 @@ func TestArchivePruneKeepsARunWhoseReceiptCannotBeRemoved(t *testing.T) {
 	root, id, run := compactionBoard(t, "compact-stuck")
 	compact(t, root, false)
 	receipt := compactionReceiptPath(root, run.RunID)
-	data, err := os.ReadFile(receipt)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, // A directory in place of the receipt makes its removal fail.
-		os.Remove(receipt))
-	if err = os.Mkdir(receipt, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	data := testkit.ReadFile(t, receipt)
+	// A directory in place of the receipt makes its removal fail.
+	testassert.NoErr(t, os.Remove(receipt))
+	testassert.NoErr(t, os.Mkdir(receipt, 0o700))
 	relocateCards(t, root, "archived", id)
-	if report, err := PruneArchived(root); err == nil || slices.Contains(report.Runs, run.RunID) {
-		t.Fatalf("prune did not keep the run of the stuck receipt: %+v %v", report, err)
-	}
+	report, err := PruneArchived(root)
+	testassert.False(t, err == nil || slices.Contains(report.Runs, run.RunID), "prune did not keep the run of the stuck receipt: %+v %v", report, err)
 	// The kept run still reads its batch, its closure and its plan.
 	requireExists(t, reviewPath(root, "runs", run.RunID, "run.json"), true)
 	for _, path := range []string{reviewPath(root, "batches", run.BatchID+".json"), reviewPath(root, "closures", run.BatchID+".json"), reviewPath(root, "plans", "plan-"+run.RunID+".json")} {
@@ -599,12 +563,9 @@ func TestArchivePruneKeepsARunWhoseReceiptCannotBeRemoved(t *testing.T) {
 	}
 	testassert.NoErr(t, testassert.ErrOf(ReadReviewBatch(root, run.BatchID)), "the batch of the kept run")
 	testassert.NoErr(t, os.Remove(receipt))
-	if err = os.WriteFile(receipt, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if report, err := PruneArchived(root); err != nil || !slices.Contains(report.Runs, run.RunID) {
-		t.Fatalf("retry: %+v %v", report, err)
-	}
+	testkit.WriteFile(t, receipt, data)
+	report, err = PruneArchived(root)
+	testassert.False(t, err != nil || !slices.Contains(report.Runs, run.RunID), "retry: %+v %v", report, err)
 	requireExists(t, receipt, false)
 	requireExists(t, reviewPath(root, "runs", run.RunID), false)
 	requirePrunedCheck(t, root, id)
@@ -645,9 +606,8 @@ func TestCompactionCountsOnlyRunsWithACompletedRemoval(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	report, err := compactAt(t, root, time.Now().Add(8*24*time.Hour), false)
 	testassert.False(t, err == nil || len(report.Runs) != 0, "a failed removal counted as progress: %+v %v", report, err)
-	if i := slices.IndexFunc(report.Skipped, func(s SkippedRun) bool { return s.RunID == run.RunID }); i < 0 || !slices.Equal(report.Skipped[i].Conditions, []CompactionCondition{CompactionRemoval}) {
-		t.Fatalf("the run is not skipped for its removal: %+v", report.Skipped)
-	}
+	i := slices.IndexFunc(report.Skipped, func(s SkippedRun) bool { return s.RunID == run.RunID })
+	testassert.False(t, i < 0 || !slices.Equal(report.Skipped[i].Conditions, []CompactionCondition{CompactionRemoval}), "the run is not skipped for its removal: %+v", report.Skipped)
 }
 
 // An entry of a protected directory that no producer writes is kept and reported.
@@ -686,16 +646,14 @@ func twoRoleCompactionBoard(t *testing.T, slug string) (root, id string, runs []
 		testassert.NoErr(t, err)
 		testassert.NoErr(t, StoreReviewArtifact(root, run.RunID, "evidence.txt", []byte(compactionMarker+"\n")))
 		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-			t.Fatal(err)
-		}
+		run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings()))
+		testassert.NoErr(t, err)
 		run = publishRun(t, root, run.RunID)
 		assignGate(t, root, run, map[string][]string{})
 		roles[role] = passRole(run)
 		runs = append(runs, run)
 	}
-	v, err := ReadReviewBatchView(root, batch)
-	testassert.NoErr(t, err)
+	v := mustReadBatchView(t, root, batch)
 	r := ReviewCloseRequest{BatchID: batch, ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: roles}
 	edges, _, err := ReviewClosureEdges(v, r)
 	testassert.NoErr(t, err)
@@ -708,31 +666,22 @@ func twoRoleCompactionBoard(t *testing.T, slug string) (root, id string, runs []
 // stays with it and keeps its receipt, so its originals still read as compacted.
 func TestArchivePruneRestoresTheReceiptOfARunItKeeps(t *testing.T) {
 	root, id, runs := twoRoleCompactionBoard(t, "compact-pair")
-	if report := compact(t, root, false); len(report.Runs) != 2 {
-		t.Fatalf("pair not compacted: %+v", report)
-	}
+	testassert.Len(t, compact(t, root, false).Runs, 2, "pair not compacted")
 	kept, stuck := runs[0], runs[1]
 	receipt := compactionReceiptPath(root, stuck.RunID)
-	data, err := os.ReadFile(receipt)
-	testassert.NoErr(t, err)
+	data := testkit.ReadFile(t, receipt)
 	testassert.NoErr(t, os.Remove(receipt))
-	if err = os.Mkdir(receipt, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Mkdir(receipt, 0o700))
 	relocateCards(t, root, "archived", id)
-	if report, err := PruneArchived(root); err == nil || len(report.Runs) != 0 {
-		t.Fatalf("prune removed runs of a batch it keeps: %+v %v", report, err)
-	}
+	report, err := PruneArchived(root)
+	testassert.False(t, err == nil || len(report.Runs) != 0, "prune removed runs of a batch it keeps: %+v %v", report, err)
 	requireExists(t, compactionReceiptPath(root, kept.RunID), true)
 	_, err = ReadReviewOriginal(root, kept.RunID, "evidence.txt")
 	requireBoardCode(t, err, "board.review_compacted")
 	testassert.NoErr(t, os.Remove(receipt))
-	if err = os.WriteFile(receipt, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if report, err := PruneArchived(root); err != nil || !slices.Equal(report.Runs, []string{kept.RunID, stuck.RunID}) {
-		t.Fatalf("retry: %+v %v", report, err)
-	}
+	testkit.WriteFile(t, receipt, data)
+	report, err = PruneArchived(root)
+	testassert.False(t, err != nil || !slices.Equal(report.Runs, []string{kept.RunID, stuck.RunID}), "retry: %+v %v", report, err)
 	for _, run := range runs {
 		requireExists(t, compactionReceiptPath(root, run.RunID), false)
 		requireExists(t, reviewPath(root, "runs", run.RunID), false)
@@ -748,8 +697,7 @@ func interruptedPrune(t *testing.T, slug string) (root, id string, runs []Review
 	root, id, runs = twoRoleCompactionBoard(t, slug)
 	compact(t, root, false)
 	receipt := compactionReceiptPath(root, runs[1].RunID)
-	data, err := os.ReadFile(receipt)
-	testassert.NoErr(t, err)
+	data = []byte(testkit.ReadFile(t, receipt))
 	testassert.NoErr(t, os.Remove(receipt))
 	testassert.NoErr(t, os.Mkdir(receipt, 0o700))
 	relocateCards(t, root, "archived", id)
@@ -773,20 +721,16 @@ func TestArchivePruneKeepsReceiptsAcrossAnInterruption(t *testing.T) {
 	_, err := ReadReviewOriginal(root, kept.RunID, "evidence.txt")
 	requireBoardCode(t, err, "board.review_compacted")
 
-	if report, err := PruneArchived(root); err == nil || len(report.Runs) != 0 {
-		t.Fatalf("a stuck receipt let the batch go: %+v %v", report, err)
-	}
+	report, err := PruneArchived(root)
+	testassert.False(t, err == nil || len(report.Runs) != 0, "a stuck receipt let the batch go: %+v %v", report, err)
 	requireExists(t, compactionReceiptPath(root, kept.RunID), true)
 	requireExists(t, compactionBackupPath(root, kept.RunID), false)
 	_, err = ReadReviewOriginal(root, kept.RunID, "evidence.txt")
 	requireBoardCode(t, err, "board.review_compacted")
 	testassert.NoErr(t, os.Remove(receipt))
-	if err = os.WriteFile(receipt, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if report, err := PruneArchived(root); err != nil || len(report.Runs) != 2 {
-		t.Fatalf("retry: %+v %v", report, err)
-	}
+	testkit.WriteFile(t, receipt, string(data))
+	report, err = PruneArchived(root)
+	testassert.False(t, err != nil || len(report.Runs) != 2, "retry: %+v %v", report, err)
 	for _, run := range runs {
 		requireExists(t, compactionReceiptPath(root, run.RunID), false)
 		requireExists(t, compactionBackupPath(root, run.RunID), false)
@@ -804,9 +748,8 @@ func TestCompactedReviewRunsFindsARunWithOnlyItsBackup(t *testing.T) {
 	testassert.False(t, err != nil || !slices.Equal(compacted[id], []string{kept.RunID}), "compacted runs %v %v, want %s", compacted, err, kept.RunID)
 	_, stdout, _, err := CheckBoard(root, []string{id}, false)
 	testassert.NoErr(t, err)
-	if marker := config.Text("board.check_review_compacted", id, kept.RunID); !strings.Contains(stdout, marker+"\n") {
-		t.Fatalf("check output %q lacks %q", stdout, marker)
-	}
+	marker := config.Text("board.check_review_compacted", id, kept.RunID)
+	testassert.Contains(t, stdout, marker+"\n")
 }
 
 // A run with both its receipt and its backup is listed once; a receipt that
@@ -830,18 +773,15 @@ func TestCompactedReviewRunsPrefersTheReceiptOverItsBackup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root, id, runs, _ := interruptedPrune(t, "compact-both")
 			kept := runs[0]
-			backup, err := os.ReadFile(compactionBackupPath(root, kept.RunID))
-			testassert.NoErr(t, err)
-			testassert.NoErr(t, os.WriteFile(compactionReceiptPath(root, kept.RunID), tc.receipt(t, backup), 0o600))
+			backup := []byte(testkit.ReadFile(t, compactionBackupPath(root, kept.RunID)))
+			testkit.WriteFile(t, compactionReceiptPath(root, kept.RunID), string(tc.receipt(t, backup)))
 			compacted, err := CompactedReviewRuns(root, []string{id})
 			testassert.NoErr(t, err)
 			var want []string
 			if tc.want {
 				want = []string{kept.RunID}
 			}
-			if !slices.Equal(compacted[id], want) {
-				t.Fatalf("compacted runs %v, want %v", compacted[id], want)
-			}
+			testassert.True(t, slices.Equal(compacted[id], want), "compacted runs %v, want %v", compacted[id], want)
 		})
 	}
 }

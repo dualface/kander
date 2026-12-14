@@ -1,11 +1,9 @@
 package board
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -14,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestCoordinatorCrashChild(t *testing.T) {
@@ -24,36 +23,30 @@ func TestCoordinatorCrashChild(t *testing.T) {
 	stage := os.Getenv("KANDER_COORDINATOR_CRASH_STAGE")
 	scope := LockScope{Groups: []string{coordinatorGroup}}
 	locks, e := acquire(root, scope)
-	testassert.Nil(t, e, e)
+	testassert.NoErr(t, e)
 	defer locks.close()
 	tx := &Transaction{root: root, scope: scope, record: OperationRecord{Schema: 1, ID: "coordinator-crash", Phase: "prepared", Groups: scope.Groups, Revisions: map[string]uint64{}}}
 	c, _, e := readCheckpoint(tx, coordinatorGroup)
-	testassert.Nil(t, e, e)
+	testassert.NoErr(t, e)
 	c.Revision++
 	c.Authority.Epoch++
 	c.Authority.Owner = "successor"
 	c.Authority.Token = "successor-token"
-	testassert.Nil(t, putCheckpoint(tx, &c))
-	testassert.Nil(t, validateRecord(root, &tx.record))
+	testassert.NoErr(t, putCheckpoint(tx, &c))
+	testassert.NoErr(t, validateRecord(root, &tx.record))
 	if stage == "before-intent" {
 		crashBoundary()
 	}
 	path := control(root, "operations", tx.record.ID+".json")
-	if e = writeOperation(root, path, tx.record, false); e != nil {
-		t.Fatal(e)
-	}
+	testassert.NoErr(t, writeOperation(root, path, tx.record, false))
 	if stage == "prepared" {
 		crashBoundary()
 	}
 	for _, dir := range tx.record.Directories {
-		if e = fs.CreatePrivateDirectory(root, filepath.Join(root, dir)); e != nil {
-			t.Fatal(e)
-		}
+		testassert.NoErr(t, fs.CreatePrivateDirectory(root, filepath.Join(root, dir)))
 	}
 	for i, f := range tx.record.Files {
-		if e = fs.WriteTextAtomic(root, filepath.Join(root, f.Path), f.After, f.Before != nil); e != nil {
-			t.Fatal(e)
-		}
+		testassert.NoErr(t, fs.WriteTextAtomic(root, filepath.Join(root, f.Path), f.After, f.Before != nil))
 		if i == 0 && stage == "history" {
 			crashBoundary()
 		}
@@ -61,7 +54,7 @@ func TestCoordinatorCrashChild(t *testing.T) {
 	if stage == "checkpoint" {
 		crashBoundary()
 	}
-	testassert.Nil(t, applyRecord(root, path, &tx.record))
+	testassert.NoErr(t, applyRecord(root, path, &tx.record))
 	crashBoundary()
 }
 
@@ -71,61 +64,28 @@ func TestCoordinatorKillRestartPreservesCommittedEpoch(t *testing.T) {
 			root := tempBoard(t)
 			s := coordinatorCard(t, root, "kill")
 			before := coordinatorClaim(t, root, s.Entry.TaskID)
-			cmd := exec.Command(os.Args[0], "-test.run=^TestCoordinatorCrashChild$")
-			cmd.Env = append(os.Environ(), "KANDER_COORDINATOR_CRASH_ROOT="+root, "KANDER_COORDINATOR_CRASH_STAGE="+stage)
-			stdout, e := cmd.StdoutPipe()
-			testassert.Nil(t, e, e)
-			cmd.Stderr = os.Stderr
-			testassert.Nil(t, cmd.Start())
-			defer func() {
-				if cmd.ProcessState == nil {
-					_ = cmd.Process.Kill()
-					_ = cmd.Wait()
-				}
-			}()
-			ready := make(chan bool, 1)
-			go func() {
-				scanner := bufio.NewScanner(stdout)
-				ready <- scanner.Scan() && scanner.Text() == "crash-boundary"
-			}()
-			select {
-			case ok := <-ready:
-				testassert.True(t, ok, "child failed")
-			case <-time.After(15 * time.Second):
-				t.Fatal("child timeout")
-			}
-			testassert.Nil(t, cmd.Process.Kill())
-			testassert.NotNil(t, cmd.Wait(), "child not killed")
+			killAtBoundary(t, "TestCoordinatorCrashChild", "crash-boundary", "KANDER_COORDINATOR_CRASH_ROOT="+root, "KANDER_COORDINATOR_CRASH_STAGE="+stage)
 			_, readErr := ReadCoordinatorCheckpoint(root, coordinatorGroup)
-			if stage != "before-intent" && stage != "committed" && SnapshotReadStatus(readErr) != "recoverable" {
-				t.Fatal("partial checkpoint exposed", readErr)
+			if stage != "before-intent" && stage != "committed" {
+				testassert.Eq(t, SnapshotReadStatus(readErr), "recoverable", "partial checkpoint exposed: %v", readErr)
 			}
-			if _, _, _, _, e = InitBoardWithOptions("", InitOptions{Maintenance: true}); e != nil {
-				t.Fatal(e)
-			}
-			after, e := ReadCoordinatorCheckpoint(root, coordinatorGroup)
-			testassert.Nil(t, e, e)
+			_, _, _, _, e := InitBoardWithOptions("", InitOptions{Maintenance: true})
+			testassert.NoErr(t, e)
+			after := mustReadCheckpoint(t, root, coordinatorGroup)
 			if stage == "before-intent" {
 				testassert.DeepEq(t, before, after, "unprepared write visible")
 				return
 			}
 			testassert.False(t, after.Revision != before.Revision+1 || after.Authority.Epoch != before.Authority.Epoch+1 || !reflect.DeepEqual(after.Members, before.Members), "lost committed epoch or member facts")
-			if _, e = ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, before), nil); e == nil {
-				t.Fatal("old epoch wrote after recovery")
-			}
+			testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, before), nil)), "old epoch wrote after recovery")
 			records, e := operationRecords(root)
-			testassert.Nil(t, e, e)
-			if _, _, _, _, e = InitBoardWithOptions("", InitOptions{Maintenance: true}); e != nil {
-				t.Fatal(e)
-			}
-			again, e := ReadCoordinatorCheckpoint(root, coordinatorGroup)
-			if e != nil || !reflect.DeepEqual(after, again) {
-				t.Fatal("second recovery rewrote checkpoint", e)
-			}
+			testassert.NoErr(t, e)
+			_, _, _, _, e = InitBoardWithOptions("", InitOptions{Maintenance: true})
+			testassert.NoErr(t, e)
+			testassert.DeepEq(t, after, mustReadCheckpoint(t, root, coordinatorGroup), "second recovery rewrote checkpoint")
 			repeated, e := operationRecords(root)
-			if e != nil || len(records) != len(repeated) {
-				t.Fatal("duplicate recovery transaction", e)
-			}
+			testassert.NoErr(t, e)
+			testassert.Eq(t, len(records), len(repeated), "duplicate recovery transaction")
 		})
 	}
 }
@@ -135,22 +95,15 @@ func TestCoordinatorKillRestartPreservesCommittedEpoch(t *testing.T) {
 func TestAuditGuardCheckDoesNotCoverLaterMove(t *testing.T) {
 	root := tempBoard(t)
 	s := dispatchCard(t, root, "guard-race")
-	if _, e := MoveEntry(s.Entry, root, "working"); e != nil {
-		t.Fatal(e)
-	}
+	mustMoveEntry(t, root, s.Entry, "working")
 	current := transactionSnapshot(t, root, s.Entry.TaskID)
 	text := current.Text + "\n新作者记录保留。\n"
-	testassert.Nil(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: current.Revision}))
-	testassert.NotNil(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: s.Text, ExpectedRevision: s.Revision}), "old guarded write accepted")
-	b, e := Scan(root)
-	if e != nil || len(b.Problems) != 0 || len(b.Entries) != 1 {
-		t.Fatal("duplicate entry", e, b.Problems)
-	}
-	after := transactionSnapshot(t, root, s.Entry.TaskID)
-	testassert.Eq(t, after.Text, text, "new author record lost")
-	if _, e = os.Stat(s.Entry.Document); !os.IsNotExist(e) {
-		t.Fatal("old path resurrected", e)
-	}
+	testassert.NoErr(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: current.Revision}))
+	testassert.Err(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "spec.md", Text: s.Text, ExpectedRevision: s.Revision}), "old guarded write accepted")
+	b := mustScan(t, root)
+	testassert.False(t, len(b.Problems) != 0 || len(b.Entries) != 1, "duplicate entry: %v", b.Problems)
+	testassert.Eq(t, transactionSnapshot(t, root, s.Entry.TaskID).Text, text, "new author record lost")
+	requireNotExist(t, s.Entry.Document, "old path resurrected")
 }
 
 func TestCoordinatorAllFailedRolesRemainPending(t *testing.T) {
@@ -161,71 +114,48 @@ func TestCoordinatorAllFailedRolesRemainPending(t *testing.T) {
 	for _, role := range []string{"PMQA"} {
 		in := archiveInput([]string{s.Entry.TaskID}, "failed-"+strings.ToLower(role), role)
 		run, _, e := PrepareReviewRun(root, in, nil, nil, archiveOriginals(), "test")
-		testassert.Nil(t, e, e)
-		run.ExecutionStatus = "failed"
-		run.LaunchStatus = "failed"
-		run.FailureReason = "测试退出"
-		run.ExitCode = 1
+		testassert.NoErr(t, e)
+		run.ExecutionStatus, run.LaunchStatus, run.FailureReason, run.ExitCode = "failed", "failed", "测试退出", 1
 		run, e = FinalizeReviewRun(root, run, nil)
-		testassert.Nil(t, e, e)
+		testassert.NoErr(t, e)
 		publishRun(t, root, run.RunID)
 	}
 	c = coordinatorReconcile(t, root, c)
 	m := c.Members[s.Entry.TaskID]
 	testassert.False(t, m.Review.Status != "pending" || len(m.Review.Runs) != 1, m)
 	for _, ref := range m.Review.Runs {
-		if !strings.HasSuffix(ref.Path, "output.raw") {
-			t.Fatal("failed run invented report", ref)
-		}
-		if _, e := os.Stat(filepath.Join(s.Entry.Path, filepath.FromSlash(ref.Path))); e != nil {
-			t.Fatal(e)
-		}
+		testassert.True(t, strings.HasSuffix(ref.Path, "output.raw"), "failed run invented report: %+v", ref)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(s.Entry.Path, filepath.FromSlash(ref.Path)))))
 	}
-	if _, e := PrepareDispatch(root, coordinatorWrapInput(t, root, s.Entry.TaskID, "false-wrap")); e == nil {
-		t.Fatal("failed roles authorized wrap-up")
-	}
-	if _, e := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), nil); e != nil {
-		t.Fatal("legitimate pending evidence treated as damage", e)
-	}
+	testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, coordinatorWrapInput(t, root, s.Entry.TaskID, "false-wrap"))), "failed roles authorized wrap-up")
+	mustReconcile(t, root, coordinatorRequest(t, root, c), nil)
 }
 
 func coordinatorAdvancedFix(t *testing.T) (string, CoordinatorCheckpoint, DispatchInput, ReviewRun, ReviewDisposition) {
 	t.Helper()
 	root := tempBoard(t)
 	s := coordinatorCard(t, root, "completed-fix")
-	if _, e := MoveWithOptions(s.Entry, root, "working", MoveOptions{Owner: "codex", Decision: "测试决定"}); e != nil {
-		t.Fatal(e)
-	}
+	mustMove(t, root, s.Entry, "working", MoveOptions{Owner: "codex", Decision: "测试决定"})
 	gatePlan(t, root, []string{s.Entry.TaskID}, archiveRequirements())
 	finding := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "需要修复", Evidence: "file.go:1"}
-	findings := emptyFindings()
-	findings.Findings = []ReviewFinding{finding}
-	run := gateRun(t, root, archiveInput([]string{s.Entry.TaskID}, "completed-fix-pm", "PMQA"), findings)
+	run := gateRun(t, root, archiveInput([]string{s.Entry.TaskID}, "completed-fix-pm", "PMQA"), findingsWith([]ReviewFinding{finding}))
 	assignGate(t, root, run, map[string][]string{finding.ID: {s.Entry.TaskID}})
-	s = transactionSnapshot(t, root, s.Entry.TaskID)
-	if _, e := MoveEntry(s.Entry, root, "review"); e != nil {
-		t.Fatal(e)
-	}
+	s = mustMoveID(t, root, s.Entry.TaskID, "review")
 	in := dispatchInput(s, "completed-fix")
 	in.Kind, in.Base = "fix", run.Commit
 	in.Evidence.Fix = &DispatchFixBinding{BatchID: run.BatchID, Findings: []DispatchFindingReference{{FindingRef: FindingRef{run.RunID, finding.ID}}}}
 	c := coordinatorClaim(t, root, in.TaskID)
 	d := prepareTestDispatch(t, root, in)
-	if _, e := dispatchMove(t, root, d, "working"); e != nil {
-		t.Fatal(e)
-	}
+	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
 	s = transactionSnapshot(t, root, in.TaskID)
-	commit := strings.Repeat("c", 40)
+	commit := sha("c")
 	record := ReviewDisposition{RecordID: "coordinator-fixed", RunID: run.RunID, FindingID: finding.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: finding.Text, Status: "fixed", Basis: "验证本卡修复", FixCommit: commit, Verification: "测试验证", Authorization: &d.Authorization}
-	testassert.Nil(t, SubmitReviewDisposition(root, record, s.Revision))
+	testassert.NoErr(t, SubmitReviewDisposition(root, record, s.Revision))
 	s = transactionSnapshot(t, root, in.TaskID)
-	if _, e := MoveWithOptions(s.Entry, root, "review", MoveOptions{Authorization: d.Authorization, DeliveryCommit: commit}); e != nil {
-		t.Fatal(e)
-	}
+	mustMove(t, root, s.Entry, "review", MoveOptions{Authorization: d.Authorization, DeliveryCommit: commit})
 	c = coordinatorReconcile(t, root, c)
-	batch, e := ReadReviewBatch(root, run.BatchID)
-	testassert.Nil(t, e, e)
-	testassert.Nil(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: run.BatchID, ExpectedRevision: batch.Revision, Advance: ReviewAdvance{PreviousTarget: batch.TargetCommit, Target: commit, Reason: "接收同批修复", Deliveries: map[string]string{commit: in.TaskID}}}))
+	batch := mustReadBatch(t, root, run.BatchID)
+	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: run.BatchID, ExpectedRevision: batch.Revision, Advance: ReviewAdvance{PreviousTarget: batch.TargetCommit, Target: commit, Reason: "接收同批修复", Deliveries: map[string]string{commit: in.TaskID}}}))
 	return root, c, in, run, record
 }
 
@@ -234,14 +164,12 @@ func TestCoordinatorCompletedFixSurvivesBatchAdvance(t *testing.T) {
 	commit := record.FixCommit
 	// The immutable completed fix is historical evidence, even though its base
 	// can no longer be used to send another fix against the advanced batch.
-	testassert.NotNil(t, ValidateDispatchEvidence(root, in.TaskID, in.ID), "old fix still sendable after target advance")
+	testassert.Err(t, ValidateDispatchEvidence(root, in.TaskID, in.ID), "old fix still sendable after target advance")
 	c = coordinatorReconcile(t, root, c)
 	testassert.False(t, c.Members[in.TaskID].DeliveryCommit != commit || c.Members[in.TaskID].Dispatch.PendingDelivery, "completed fix lost at new target")
 	s := transactionSnapshot(t, root, in.TaskID)
-	testassert.Nil(t, os.Remove(filepath.Join(s.Entry.Path, dispositionPath(record))))
-	if _, e := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), nil); e == nil {
-		t.Fatal("lost author original accepted")
-	}
+	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, dispositionPath(record))))
+	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "lost author original accepted")
 }
 
 // roundGroup claims a group of one member bound to dispatch "round-one" at epoch 1
@@ -251,12 +179,9 @@ func roundGroup(t *testing.T, root string) (id string, c CoordinatorCheckpoint, 
 	t.Helper()
 	id = coordinatorCard(t, root, "round-bound").Entry.TaskID
 	rest := coordinatorCard(t, root, "round-rest").Entry.TaskID
-	c, err := ClaimCoordinator(context.Background(), root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "测试编排授权", Members: []string{id, rest}})
-	testassert.NoErr(t, err)
+	c = mustClaim(t, root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "测试编排授权", Members: []string{id, rest}})
 	d = prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), "round-one"))
-	if a := authFrom(transactionSnapshot(t, root, id).Text); a != (ExecutionAuthorization{DispatchID: "round-one", Epoch: 1}) {
-		t.Fatalf("the card binds %+v", a)
-	}
+	testassert.Eq(t, authFrom(transactionSnapshot(t, root, id).Text), ExecutionAuthorization{DispatchID: "round-one", Epoch: 1})
 	return id, coordinatorReconcile(t, root, c), d
 }
 
@@ -268,13 +193,11 @@ func reconcileBlocked(t *testing.T, root string, c CoordinatorCheckpoint, id str
 	r := coordinatorRequest(t, root, c)
 	o.Revision = r.Members[id].Revision
 	r.Members[id] = o
-	next, err := ReconcileCoordinator(context.Background(), root, r, nil)
+	next, err := ReconcileCoordinator(t.Context(), root, r, nil)
 	var blocked *CoordinatorBlockedError
 	testassert.False(t, err != nil && !errors.As(err, &blocked), err)
 	b := next.Members[id].Blocked
-	if b == nil {
-		t.Fatalf("%s was not blocked: %+v", id, next.Members[id])
-	}
+	testassert.NotNil(t, b, "%s was not blocked: %+v", id, next.Members[id])
 	testassert.NotContains(t, b.Reason, firstToken, "the token is written in %q", b.Reason)
 	return next, b.Reason
 }
@@ -295,8 +218,7 @@ func requireReason(tb testing.TB, reason, label string, want ...string) {
 // accepted or blocked does not change.
 func TestRoundReasonNamesBothSides(t *testing.T) {
 	english(t)
-	base := strings.Repeat("a", 40)
-	other := strings.Repeat("c", 40)
+	base, other := sha("a"), sha("c")
 	bound := "the card binds dispatch round-one at epoch 1"
 	same := "the observation gives dispatch_id round-one and epoch 1"
 	for name, tc := range map[string]struct {
@@ -324,14 +246,11 @@ func TestRoundReasonNamesBothSides(t *testing.T) {
 			id, c, _ := roundGroup(t, root)
 			blocked, reason := reconcileBlocked(t, root, c, id, tc.obs)
 			requireReason(t, reason, tc.prefix+id, append(tc.want, "kander show "+id, "kander dispatch show "+id, "kander coordinator show "+coordinatorGroup)...)
-			if m := blocked.Members[id]; m.Dispatch == nil || m.Dispatch.ID != "round-one" || m.State != "review" {
-				t.Fatalf("a block moved the mirror: %+v", m)
-			}
+			m := blocked.Members[id]
+			testassert.False(t, m.Dispatch == nil || m.Dispatch.ID != "round-one" || m.State != "review", "a block moved the mirror: %+v", m)
 			// The same card and dispatch accept the observation the card names.
-			next := coordinatorReconcile(t, root, blocked)
-			if m := next.Members[id]; m.Blocked != nil || m.Dispatch == nil || m.Dispatch.ID != "round-one" || m.Dispatch.Epoch != 1 {
-				t.Fatalf("a correct observation kept the block: %+v", m)
-			}
+			m = coordinatorReconcile(t, root, blocked).Members[id]
+			testassert.False(t, m.Blocked != nil || m.Dispatch == nil || m.Dispatch.ID != "round-one" || m.Dispatch.Epoch != 1, "a correct observation kept the block: %+v", m)
 		})
 	}
 }
@@ -346,8 +265,8 @@ func TestRoundReasonOfAnUnboundMember(t *testing.T) {
 	}{
 		"round": {CoordinatorObservation{DispatchID: "stale-round", Epoch: 1},
 			[]string{"the card binds no dispatch", "the observation gives dispatch_id stale-round and epoch 1", "leave dispatch_id, epoch and base out"}},
-		"base only": {CoordinatorObservation{Base: strings.Repeat("c", 40)},
-			[]string{"the card binds no dispatch", "the observation gives no dispatch_id and no epoch", "the observation gives base " + strings.Repeat("c", 40)}},
+		"base only": {CoordinatorObservation{Base: sha("c")},
+			[]string{"the card binds no dispatch", "the observation gives no dispatch_id and no epoch", "the observation gives base " + sha("c")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := tempBoard(t)
@@ -358,9 +277,7 @@ func TestRoundReasonOfAnUnboundMember(t *testing.T) {
 			}
 			blocked, reason := reconcileBlocked(t, root, c, rest, tc.obs)
 			requireReason(t, reason, "unbound member cannot acknowledge a dispatch: "+rest, tc.want...)
-			if next := coordinatorReconcile(t, root, blocked); next.Members[rest].Blocked != nil {
-				t.Fatalf("a correct observation kept the block: %+v", next.Members[rest])
-			}
+			testassert.Nil(t, coordinatorReconcile(t, root, blocked).Members[rest].Blocked, "a correct observation kept the block")
 		})
 	}
 }
@@ -381,12 +298,11 @@ func TestRoundReasonOfATerminalMember(t *testing.T) {
 					testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, state)))
 				}
 				result := map[string]string{"archived": "cancelled", "trash": "trashed"}[target]
-				testassert.NoErr(t, testassert.ErrOf(MoveWithOptions(transactionSnapshot(t, root, id).Entry, root, target, MoveOptions{Result: result, Reason: "stop", Decision: "user"})))
+				mustMove(t, root, transactionSnapshot(t, root, id).Entry, target, MoveOptions{Result: result, Reason: "stop", Decision: "user"})
 				blocked, reason := reconcileBlocked(t, root, c, id, obs)
 				requireReason(t, reason, "wrong dispatch round: "+id, "the card binds no dispatch", "the observation gives dispatch_id "+obs.DispatchID+" and epoch 1", "leave dispatch_id, epoch and base out")
-				if next := coordinatorReconcile(t, root, blocked); next.Members[id].Blocked != nil || next.Members[id].State != target {
-					t.Fatalf("a correct observation kept the block: %+v", next.Members[id])
-				}
+				m := coordinatorReconcile(t, root, blocked).Members[id]
+				testassert.False(t, m.Blocked != nil || m.State != target, "a correct observation kept the block: %+v", m)
 			})
 		}
 	}
@@ -404,9 +320,7 @@ func TestRoundReasonIsStableForTheSameObservation(t *testing.T) {
 	testassert.Eq(t, first.Revision, c.Revision+1, "the block was not published: %d after %d", first.Revision, c.Revision)
 	second, again := reconcileBlocked(t, root, first, id, wrong)
 	testassert.False(t, again != reason || second.Revision != first.Revision, "the same observation changed the checkpoint: %q at %d, then %q at %d", reason, first.Revision, again, second.Revision)
-	if stored := storedCheckpoint(t, root); stored.Revision != first.Revision {
-		t.Fatalf("a repeat wrote revision %d", stored.Revision)
-	}
+	testassert.Eq(t, storedCheckpoint(t, root).Revision, first.Revision, "a repeat wrote revision")
 	third, other := reconcileBlocked(t, root, second, id, CoordinatorObservation{DispatchID: "round-two", Epoch: 1})
 	testassert.False(t, other == reason || third.Revision != second.Revision+1, "another observation kept the text: %q at %d", other, third.Revision)
 }
@@ -415,7 +329,7 @@ func TestRoundReasonIsStableForTheSameObservation(t *testing.T) {
 // by mistake in a field the reason echoes.
 func TestRoundReasonNeverWritesTheToken(t *testing.T) {
 	english(t)
-	base := strings.Repeat("a", 40)
+	base := sha("a")
 	for name, o := range map[string]CoordinatorObservation{
 		"dispatch": {DispatchID: firstToken, Epoch: 1, Base: base},
 		"base":     {DispatchID: "round-one", Epoch: 1, Base: firstToken},
@@ -448,8 +362,7 @@ func TestRoundReasonKeepsLongDispatchIDsApart(t *testing.T) {
 	bound, stale := prefix+"one", prefix+"two"
 	id := coordinatorCard(t, root, "round-long").Entry.TaskID
 	rest := coordinatorCard(t, root, "round-long-rest").Entry.TaskID
-	c, err := ClaimCoordinator(context.Background(), root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "测试编排授权", Members: []string{id, rest}})
-	testassert.NoErr(t, err)
+	c := mustClaim(t, root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "coordinator", Token: firstToken, Basis: "测试编排授权", Members: []string{id, rest}})
 	prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), bound))
 	c = coordinatorReconcile(t, root, c)
 	_, reason := reconcileBlocked(t, root, c, id, CoordinatorObservation{DispatchID: stale, Epoch: 1})
@@ -476,29 +389,20 @@ func TestCoordinatorGitRunsWithoutBoardLocks(t *testing.T) {
 	verify := func(context.Context, CoordinatorGitFacts) error {
 		calls++
 		var locks lockSet
-		defer func() {
-			testassert.CheckNil(t, locks.close())
-		}()
+		defer func() { testassert.CheckNoErr(t, locks.close()) }()
 		for _, name := range []string{"board", c.GroupID, reviewControlGroup, dispatchRegistry, taskStartGroup, id, "journal"} {
-			testassert.Nil(t, locks.tryTake(root, control(root, "locks", name+".lock")), "%s lock held during Git verification", name)
+			testassert.NoErr(t, locks.tryTake(root, control(root, "locks", name+".lock")), "%s lock held during Git verification", name)
 		}
-		testassert.Nil(t, locks.close())
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		testassert.NoErr(t, locks.close())
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		b, e := ScanDispatchesContext(ctx, root, []string{id})
-		if e != nil {
-			t.Fatal("subscription read blocked during Git verification:", e)
-		}
-		if b.dispatches[id] == nil || b.dispatchErrors[id] != nil {
-			t.Fatal("subscription read lacks dispatch facts", b.dispatchErrors[id])
-		}
+		testassert.NoErr(t, e, "subscription read blocked during Git verification")
+		testassert.False(t, b.dispatches[id] == nil || b.dispatchErrors[id] != nil, "subscription read lacks dispatch facts: %v", b.dispatchErrors[id])
 		return nil
 	}
-	next, e := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), verify)
-	testassert.Nil(t, e, e)
-	if calls != 1 || next.Revision != c.Revision+1 || next.Members[id].Dispatch == nil {
-		t.Fatal("reconciliation did not commit verified facts", calls, next)
-	}
+	next := mustReconcile(t, root, coordinatorRequest(t, root, c), verify)
+	testassert.False(t, calls != 1 || next.Revision != c.Revision+1 || next.Members[id].Dispatch == nil, "reconciliation did not commit verified facts: calls=%d %+v", calls, next)
 }
 
 func TestCoordinatorBoardChangeDuringGitVerification(t *testing.T) {
@@ -517,21 +421,17 @@ func TestCoordinatorBoardChangeDuringGitVerification(t *testing.T) {
 		}},
 		{name: "other request", code: "board.coordinator_conflict", change: func(t *testing.T, root, id string, c CoordinatorCheckpoint, _ CoordinatorReconcile) CoordinatorCheckpoint {
 			bumpCoordinatorCard(t, root, id)
-			next, e := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), acceptGit)
-			testassert.Nil(t, e, e)
-			return next
+			return mustReconcile(t, root, coordinatorRequest(t, root, c), acceptGit)
 		}},
 		{name: "same request", replay: true, change: func(t *testing.T, root, _ string, _ CoordinatorCheckpoint, r CoordinatorReconcile) CoordinatorCheckpoint {
-			next, e := ReconcileCoordinator(context.Background(), root, r, acceptGit)
-			testassert.Nil(t, e, e)
-			return next
+			return mustReconcile(t, root, r, acceptGit)
 		}},
 		{name: "Git facts", code: "board.coordinator_conflict", change: func(t *testing.T, root, id string, c CoordinatorCheckpoint, _ CoordinatorReconcile) CoordinatorCheckpoint {
 			// No producer rewrites a closure; the test edits both copies in place
 			// so the closure differs while the card revision stays the same.
 			s := transactionSnapshot(t, root, id)
 			batch := "exempt-" + id
-			testassert.Nil(t, WithTransaction(root, LockScope{Groups: []string{reviewControlGroup}}, func(tx *Transaction) error {
+			testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{reviewControlGroup}}, func(tx *Transaction) error {
 				var closure ReviewClosure
 				if _, e := readReviewJSON(tx, closureName(batch), &closure); e != nil {
 					return e
@@ -552,23 +452,15 @@ func TestCoordinatorBoardChangeDuringGitVerification(t *testing.T) {
 			root, id, c := unlockedGitFixture(t, "changed")
 			r := coordinatorRequest(t, root, c)
 			var want CoordinatorCheckpoint
-			verify := func(context.Context, CoordinatorGitFacts) error {
-				want = tc.change(t, root, id, c, r)
-				return nil
-			}
-			got, e := ReconcileCoordinator(context.Background(), root, r, verify)
+			verify := func(context.Context, CoordinatorGitFacts) error { want = tc.change(t, root, id, c, r); return nil }
+			got, e := ReconcileCoordinator(t.Context(), root, r, verify)
 			if tc.replay {
-				if e != nil || !reflect.DeepEqual(got, want) {
-					t.Fatal("same request did not replay its committed result", e)
-				}
+				testassert.NoErr(t, e)
+				testassert.DeepEq(t, got, want, "same request did not replay its committed result")
 			} else {
-				var ke *Error
-				testassert.False(t, !errors.As(e, &ke) || ke.Code != tc.code, "want %s, got %v", tc.code, e)
+				requireBoardCode(t, e, tc.code)
 			}
-			after, e := ReadCoordinatorCheckpoint(root, c.GroupID)
-			if e != nil || !reflect.DeepEqual(after, want) {
-				t.Fatal("outer reconciliation changed the checkpoint", e)
-			}
+			testassert.DeepEq(t, mustReadCheckpoint(t, root, c.GroupID), want, "outer reconciliation changed the checkpoint")
 		})
 	}
 }
@@ -576,19 +468,15 @@ func TestCoordinatorBoardChangeDuringGitVerification(t *testing.T) {
 func TestCoordinatorGitFailureBlocksTheMember(t *testing.T) {
 	root, _, c := unlockedGitFixture(t, "failed")
 	absent := errors.New("Git ancestry absent")
-	var blocked *CoordinatorBlockedError
-	if _, e := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), func(context.Context, CoordinatorGitFacts) error { return absent }); !errors.As(e, &blocked) || !strings.Contains(e.Error(), absent.Error()) {
-		t.Fatal("Git error not returned", e)
-	}
-	after, e := ReadCoordinatorCheckpoint(root, c.GroupID)
-	testassert.Nil(t, e, e)
-	coordinatorOnlyBlocked(t, c, after)
+	_, e := ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), func(context.Context, CoordinatorGitFacts) error { return absent })
+	requireBlockedErr(t, e, absent.Error())
+	coordinatorOnlyBlocked(t, c, mustReadCheckpoint(t, root, c.GroupID))
 }
 
 func bumpCoordinatorCard(t *testing.T, root, id string) {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
-	testassert.Nil(t, fixtureWrite(root, s.Entry, s.Text+"\nbumped\n"))
+	testassert.NoErr(t, fixtureWrite(root, s.Entry, s.Text+"\nbumped\n"))
 }
 
 func TestCoordinatorInvalidCardFailsBeforeGit(t *testing.T) {
@@ -597,25 +485,21 @@ func TestCoordinatorInvalidCardFailsBeforeGit(t *testing.T) {
 	s := transactionSnapshot(t, root, id)
 	text := strings.Replace(s.Text, "- SIZE: small", "- SIZE: huge", 1)
 	testassert.NotEq(t, text, s.Text, "fixture has no SIZE line")
-	testassert.Nil(t, os.WriteFile(filepath.Join(s.Entry.Path, "spec.md"), []byte(text), 0600))
+	testkit.WriteFile(t, filepath.Join(s.Entry.Path, "spec.md"), text)
 	calls := 0
-	_, e := ReconcileCoordinator(context.Background(), root, r, func(context.Context, CoordinatorGitFacts) error {
+	_, e := ReconcileCoordinator(t.Context(), root, r, func(context.Context, CoordinatorGitFacts) error {
 		calls++
 		return errors.New("Git ancestry absent")
 	})
-	var blocked *CoordinatorBlockedError
-	if !errors.As(e, &blocked) || !strings.Contains(e.Error(), "SIZE") || calls != 0 {
-		t.Fatal("card error not reported before Git", e, calls)
-	}
-	after, e := ReadCoordinatorCheckpoint(root, c.GroupID)
-	testassert.Nil(t, e, e)
-	coordinatorOnlyBlocked(t, c, after)
+	requireBlockedErr(t, e, "SIZE")
+	testassert.Eq(t, calls, 0, "Git called despite card error")
+	coordinatorOnlyBlocked(t, c, mustReadCheckpoint(t, root, c.GroupID))
 }
 
 func coordinatorWrapInput(t *testing.T, root, task, dispatch string) DispatchInput {
 	t.Helper()
-	in := DispatchInput{ID: dispatch, TaskID: task, Kind: "wrap-up", Message: "集成后收尾", Base: strings.Repeat("b", 40)}
-	in.Evidence.WrapUp = &DispatchWrapUpBinding{Artifact: ArtifactReference{task, dispatchPath(dispatch, "integration")}, Git: DispatchIntegration{DispatchID: dispatch, TaskID: task, CWD: t.TempDir(), SourceCommit: in.Base, ReviewTarget: in.Base, ReviewBase: strings.Repeat("a", 40), TargetCommit: in.Base, TargetRef: "refs/heads/develop", Author: "coordinator", Basis: "结构测试；实际 Git 另由 launch 测试", VerifiedAt: time.Now().UTC()}}
+	in := DispatchInput{ID: dispatch, TaskID: task, Kind: "wrap-up", Message: "集成后收尾", Base: sha("b")}
+	in.Evidence.WrapUp = &DispatchWrapUpBinding{Artifact: ArtifactReference{task, dispatchPath(dispatch, "integration")}, Git: DispatchIntegration{DispatchID: dispatch, TaskID: task, CWD: t.TempDir(), SourceCommit: in.Base, ReviewTarget: in.Base, ReviewBase: sha("a"), TargetCommit: in.Base, TargetRef: "refs/heads/develop", Author: "coordinator", Basis: "结构测试；实际 Git 另由 launch 测试", VerifiedAt: time.Now().UTC()}}
 	return in
 }
 
@@ -625,23 +509,20 @@ func TestCoordinatorWrapUpRestartsAfterPartialArchive(t *testing.T) {
 	b := coordinatorCard(t, root, "second")
 	ids := []string{a.Entry.TaskID, b.Entry.TaskID}
 	c := coordinatorClaim(t, root, ids...)
-	reqs := map[string]string{"PMQA": "required", "Security": "required"}
-	gatePlan(t, root, ids, reqs)
+	gatePlan(t, root, ids, map[string]string{"PMQA": "required", "Security": "required"})
 	pmqa := gateRun(t, root, archiveInput(ids, "coordinator-pmqa", "PMQA"), emptyFindings())
 	assignGate(t, root, pmqa, map[string][]string{})
 	// A successful PMQA alone cannot manufacture Security or close the batch.
-	if _, e := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(pmqa)}); e == nil {
-		t.Fatal("missing Security closed")
-	}
+	testassert.Err(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(pmqa)})), "missing Security closed")
 	pending := coordinatorReconcile(t, root, c)
 	testassert.Eq(t, pending.Members[ids[0]].Review.Status, "pending", "missing role reported closed")
 	sec := gateRun(t, root, archiveInput(ids, "coordinator-security", "Security"), emptyFindings())
 	assignGate(t, root, sec, map[string][]string{})
 	closure, e := gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(pmqa), "Security": passRole(sec)})
-	testassert.Nil(t, e, e)
-	dispatches := []Dispatch{}
-	for i, id := range ids {
-		dispatches = append(dispatches, prepareTestDispatch(t, root, coordinatorWrapInput(t, root, id, []string{"wrap-first", "wrap-second"}[i])))
+	testassert.NoErr(t, e)
+	dispatches := []Dispatch{
+		prepareTestDispatch(t, root, coordinatorWrapInput(t, root, ids[0], "wrap-first")),
+		prepareTestDispatch(t, root, coordinatorWrapInput(t, root, ids[1], "wrap-second")),
 	}
 	calls := 0
 	verify := func(_ context.Context, f CoordinatorGitFacts) error {
@@ -649,50 +530,34 @@ func TestCoordinatorWrapUpRestartsAfterPartialArchive(t *testing.T) {
 		testassert.False(t, len(f.Closures) != 1 || !reflect.DeepEqual(f.Closures[0], closure), "closure originals not consumed")
 		return nil
 	}
-	c, e = ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, pending), verify)
-	testassert.Nil(t, e, e)
+	c = mustReconcile(t, root, coordinatorRequest(t, root, pending), verify)
 	for i, d := range dispatches {
 		for _, state := range []string{"working", "done"} {
-			if _, e = dispatchMove(t, root, d, state); e != nil {
-				t.Fatal(e)
-			}
+			testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, state)))
 		}
 		if i == 0 {
-			s := transactionSnapshot(t, root, d.Input.TaskID)
-			if _, e = MoveWithOptions(s.Entry, root, "archived", MoveOptions{Result: "completed", Reason: "用户确认归档", Decision: "测试决定"}); e != nil {
-				t.Fatal(e)
-			}
+			mustMove(t, root, transactionSnapshot(t, root, d.Input.TaskID).Entry, "archived", MoveOptions{Result: "completed", Reason: "用户确认归档", Decision: "测试决定"})
 		}
 		// A new consumer sees an archived first card and a still-pending second
 		// card; neither requires historical review-working-done edges.
-		c, e = ReadCoordinatorCheckpoint(root, coordinatorGroup)
-		testassert.Nil(t, e, e)
-		c, e = ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), verify)
-		testassert.Nil(t, e, e)
+		c = mustReconcile(t, root, coordinatorRequest(t, root, mustReadCheckpoint(t, root, coordinatorGroup)), verify)
 		testassert.False(t, c.Members[d.Input.TaskID].Dispatch.PendingWrapUp, "completed round remains pending")
 	}
 	// The archived member left the Git checks; its round stays as a record.
-	if calls < 4 {
-		t.Fatal("same delivery not reverified", calls)
-	}
+	testassert.True(t, calls >= 4, "same delivery not reverified: %d", calls)
 	for _, id := range ids {
 		m := c.Members[id]
-		testassert.False(t, len(m.Review.Runs) != 2 || m.Dispatch.Integration.TaskID != id || m.Dispatch.PendingConfirmation || m.DeliveryCommit != strings.Repeat("b", 40), m)
+		testassert.False(t, len(m.Review.Runs) != 2 || m.Dispatch.Integration.TaskID != id || m.Dispatch.PendingConfirmation || m.DeliveryCommit != sha("b"), m)
 		// No-finding members did not acquire artificial author records.
 		for _, run := range []ReviewRun{pmqa, sec} {
-			v, e := ReadReviewBatchView(root, run.BatchID)
-			testassert.Nil(t, e, e)
-			for _, r := range v.Runs {
-				testassert.Eq(t, len(r.Records), 0, "fabricated author record")
+			for _, r := range mustReadBatchView(t, root, run.BatchID).Runs {
+				testassert.Len(t, r.Records, 0, "fabricated author record")
 			}
 		}
 	}
 	before := c
-	s := transactionSnapshot(t, root, ids[0])
-	testassert.Nil(t, os.WriteFile(filepath.Join(s.Entry.Path, "reviews", pmqa.RunID, "report.md"), []byte("damaged"), 0600))
-	after, e := ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), verify)
-	testassert.Nil(t, e, e)
-	coordinatorOnlyBlocked(t, before, after)
+	testkit.WriteFile(t, filepath.Join(transactionSnapshot(t, root, ids[0]).Entry.Path, "reviews", pmqa.RunID, "report.md"), "damaged")
+	coordinatorOnlyBlocked(t, before, mustReconcile(t, root, coordinatorRequest(t, root, c), verify))
 }
 
 func TestCoordinatorWrapUpRequiresGitAndDedicatedGrant(t *testing.T) {
@@ -702,40 +567,24 @@ func TestCoordinatorWrapUpRequiresGitAndDedicatedGrant(t *testing.T) {
 	exemptReviewFixture(t, root, s.Entry.TaskID)
 	d := prepareTestDispatch(t, root, coordinatorWrapInput(t, root, s.Entry.TaskID, "wrap-grant"))
 	r := coordinatorRequest(t, root, c)
-	if _, e := ReconcileCoordinator(context.Background(), root, r, nil); e == nil {
-		t.Fatal("board inferred actual Git integration")
-	}
-	if _, e := ReconcileCoordinator(context.Background(), root, r, func(context.Context, CoordinatorGitFacts) error { return errors.New("Git ancestry absent") }); e == nil {
-		t.Fatal("Git error ignored")
-	}
-	verify := func(context.Context, CoordinatorGitFacts) error { return nil }
-	c, e := ReconcileCoordinator(context.Background(), root, r, verify)
-	testassert.Nil(t, e, e)
-	stored, e := ReadDispatch(root, s.Entry.TaskID, d.Input.ID)
-	testassert.Nil(t, e, e)
+	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, r, nil)), "board inferred actual Git integration")
+	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, r, func(context.Context, CoordinatorGitFacts) error { return errors.New("Git ancestry absent") })), "Git error ignored")
+	c = mustReconcile(t, root, r, acceptGit)
+	stored := mustReadDispatch(t, root, s.Entry.TaskID, d.Input.ID)
 	testassert.False(t, stored.WrapUpAuthority != nil || stored.Authorization != d.Authorization, "reconciliation granted on-behalf authority")
 	// The dedicated producer still rejects absent, unknown or live identities.
 	for _, outcome := range []string{"", "delivery-unknown", "alive"} {
-		if _, e = AuthorizeDispatchWrapUp(root, s.Entry.TaskID, d.Input.ID, d.Revision, "coordinator", "测试", WrapUpExitEvidence{Outcome: outcome}); e == nil {
-			t.Fatal("invalid exit granted")
-		}
+		testassert.Err(t, testassert.ErrOf(AuthorizeDispatchWrapUp(root, s.Entry.TaskID, d.Input.ID, d.Revision, "coordinator", "测试", WrapUpExitEvidence{Outcome: outcome})), "invalid exit granted")
 	}
 	current := transactionSnapshot(t, root, s.Entry.TaskID)
-	if _, e = BindExecutionCursor(root, current.Entry); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = BeginTakeover(root, current.Entry, TakeoverInput{Owner: "codex", Session: "original"}); e != nil {
-		t.Fatal(e)
-	}
-	testassert.Nil(t, ConfirmTaskStart(root, current.Entry))
+	testassert.NoErr(t, testassert.ErrOf(BindExecutionCursor(root, current.Entry)))
+	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, current.Entry, TakeoverInput{Owner: "codex", Session: "original"})))
+	testassert.NoErr(t, ConfirmTaskStart(root, current.Entry))
 	current = transactionSnapshot(t, root, s.Entry.TaskID)
 	exit := WrapUpExitEvidence{Outcome: "stopped", CardRevision: current.Revision, Session: "original", Window: MetadataFrom(current.Text, FieldWindow), Owner: MetadataFrom(current.Text, FieldOwner), StartedAt: MetadataFrom(current.Text, FieldStartedAt), ObservedAt: time.Now().UTC()}
 	next, e := AuthorizeDispatchWrapUp(root, s.Entry.TaskID, d.Input.ID, d.Revision, "coordinator", "已确认退出，仅代收尾", exit)
-	testassert.Nil(t, e, e)
-	c, e = ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, c), verify)
-	testassert.Nil(t, e, e)
+	testassert.NoErr(t, e)
+	c = mustReconcile(t, root, coordinatorRequest(t, root, c), acceptGit)
 	testassert.False(t, c.Members[s.Entry.TaskID].Dispatch.WrapUpAuthority == nil || c.Members[s.Entry.TaskID].Dispatch.Epoch != next.Authorization.Epoch, "dedicated grant not consumed")
-	if _, e = dispatchMove(t, root, d, "working"); e == nil {
-		t.Fatal("old executor not fenced")
-	}
+	testassert.Err(t, testassert.ErrOf(dispatchMove(t, root, d, "working")), "old executor not fenced")
 }

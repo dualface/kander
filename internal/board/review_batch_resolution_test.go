@@ -1,7 +1,6 @@
 package board
 
 import (
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewdisposition"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 const strayBatchID = "stray-b2"
@@ -23,10 +23,10 @@ const strayBatchID = "stray-b2"
 // The commits of the blocked card: b1 ends at second, the stray batch reviews second
 // to third, and the planned b3 reviews second to fourth, where the fix landed.
 var (
-	strayFirst  = strings.Repeat("a", 40)
-	straySecond = strings.Repeat("b", 40)
-	strayThird  = strings.Repeat("c", 40)
-	strayFourth = strings.Repeat("d", 40)
+	strayFirst  = sha("a")
+	straySecond = sha("b")
+	strayThird  = sha("c")
+	strayFourth = sha("d")
 )
 
 type strayBoard struct {
@@ -72,12 +72,7 @@ func (s *strayBoard) strayRun(t *testing.T, in ReviewInput, requirements map[str
 	t.Helper()
 	var published ReviewRun
 	withoutPlanPointer(t, s.root, s.ids, func() {
-		run, _, err := PrepareReviewRun(s.root, in, requirements, nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if run, err = FinalizeReviewRun(s.root, run, structuredReport(f)); err != nil {
-			t.Fatal(err)
-		}
+		run := mustFinalizeRun(t, s.root, in, requirements, nil, structuredReport(f))
 		published = publishRun(t, s.root, run.RunID)
 	})
 	return published
@@ -124,9 +119,7 @@ func defaultStrayBoard(t *testing.T, slug string) *strayBoard {
 
 func (s *strayBoard) revision(t *testing.T) uint64 {
 	t.Helper()
-	p, err := ReadReviewPlan(s.root, s.plan)
-	testassert.NoErr(t, err)
-	return p.Revision
+	return mustReadPlan(t, s.root, s.plan).Revision
 }
 
 func (s *strayBoard) fixed() ReviewResolvedFinding {
@@ -161,11 +154,9 @@ func (s *strayBoard) seal(t *testing.T) {
 	testassert.NoErr(t, ExtendReviewPlan(s.root, ReviewPlanExtension{PlanID: s.plan, ExpectedRevision: s.revision(t), Seal: true, Author: "coordinator", Basis: "seal"}))
 }
 
-func (s *strayBoard) planFile(t *testing.T) []byte {
+func (s *strayBoard) planFile(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(control(s.root, "groups", reviewControlGroup, "plans", s.plan+".json"))
-	testassert.NoErr(t, err)
-	return data
+	return testkit.ReadFile(t, control(s.root, "groups", reviewControlGroup, "plans", s.plan+".json"))
 }
 
 func (s *strayBoard) problems(id string) string {
@@ -192,9 +183,7 @@ func (s *strayBoard) strayEvidence(t *testing.T) map[string]string {
 		testassert.NoErr(t, err)
 	}
 	add(control(s.root, "groups", reviewControlGroup, "runs", s.run.RunID))
-	data, err := os.ReadFile(control(s.root, "groups", reviewControlGroup, "batches", strayBatchID+".json"))
-	testassert.NoErr(t, err)
-	files["batch"] = string(data)
+	files["batch"] = testkit.ReadFile(t, control(s.root, "groups", reviewControlGroup, "batches", strayBatchID+".json"))
 	for _, id := range s.ids {
 		card := transactionSnapshot(t, s.root, id)
 		add(filepath.Join(card.Entry.Path, "reviews", s.run.RunID))
@@ -220,16 +209,14 @@ func TestUnresolvedStrayBatchKeepsTheGateClosed(t *testing.T) {
 func TestResolvedStrayBatchLetsTheCardFinish(t *testing.T) {
 	s := defaultStrayBoard(t, "resolved")
 	id := s.ids[0]
-	before, err := ReadReviewPlan(s.root, s.plan)
-	testassert.NoErr(t, err)
+	before := mustReadPlan(t, s.root, s.plan)
 	evidence := s.strayEvidence(t)
 	s.mustResolve(t)
 	testassert.NotContains(t, s.problems(id), "unplanned", "check")
-	progress, err := ReviewTaskProgress(s.root, id)
-	testassert.False(t, err != nil || len(progress.ResolvedBatches) != 1, "progress: %+v %v", progress, err)
+	progress := mustTaskProgress(t, s.root, id)
+	testassert.Len(t, progress.ResolvedBatches, 1, "progress: %+v", progress)
 	testassert.DeepEq(t, progress.ResolvedBatches[0].Request.Findings, []ReviewResolvedFinding{s.fixed()}, "finding result")
-	after, err := ReadReviewPlan(s.root, s.plan)
-	testassert.NoErr(t, err)
+	after := mustReadPlan(t, s.root, s.plan)
 	testassert.False(t, !reflect.DeepEqual(after.Batches, before.Batches) || after.Sealed != before.Sealed || after.Revision != before.Revision+1, "plan moved: %+v", after)
 	testassert.DeepEq(t, s.strayEvidence(t), evidence, "stray evidence changed")
 	s.seal(t)
@@ -240,13 +227,9 @@ func TestResolvedStrayBatchLetsTheCardFinish(t *testing.T) {
 func TestResolutionRecordsHistoryAndBindsTheBatch(t *testing.T) {
 	s := defaultStrayBoard(t, "history")
 	s.mustResolve(t)
-	revision := s.revision(t)
-	data, err := os.ReadFile(control(s.root, "groups", reviewControlGroup, "plan-history", s.plan, fmt.Sprintf("%d.json", revision)))
-	testassert.NoErr(t, err)
-	var history struct {
+	history := testkit.ReadJSON[struct {
 		Resolution ReviewBatchResolution `json:"resolution"`
-	}
-	testassert.NoErr(t, json.Unmarshal(data, &history))
+	}](t, control(s.root, "groups", reviewControlGroup, "plan-history", s.plan, fmt.Sprintf("%d.json", s.revision(t))))
 	r := history.Resolution
 	testassert.False(t, r.Request.BatchID != strayBatchID || r.Request.CoveringBatchID != "b3" || r.Author != "claude" || r.Basis == "", "history: %+v", r)
 	testassert.False(t, r.BatchRevision != 1 || !slices.Equal(r.Runs, []ReviewResolvedRun{{RunID: s.run.RunID, ReportHash: s.run.Hashes["report.md"]}}), "binding: %+v", r)
@@ -258,9 +241,7 @@ func TestResolutionOfASealedPlanKeepsTheSeal(t *testing.T) {
 	s := defaultStrayBoard(t, "sealed")
 	s.seal(t)
 	s.mustResolve(t)
-	p, err := ReadReviewPlan(s.root, s.plan)
-	testassert.NoErr(t, err)
-	testassert.True(t, p.Sealed, "seal lost")
+	testassert.True(t, mustReadPlan(t, s.root, s.plan).Sealed, "seal lost")
 	testassert.NoErr(t, deadEndDone(t, s.root, s.ids[0]))
 }
 
@@ -279,7 +260,7 @@ func TestResolutionRequiresProvenance(t *testing.T) {
 			mutate(&x)
 			testassert.Err(t, s.resolve(x), "accepted")
 			testassert.Err(t, ResolveReviewBatch(s.root, x, ReviewResolutionGit{CWD: "/repo", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}), "accepted without the edges call")
-			testassert.True(t, slices.Equal(s.planFile(t), before), "plan changed")
+			testassert.Eq(t, s.planFile(t), before, "plan changed")
 		})
 	}
 }
@@ -296,9 +277,7 @@ func TestResolutionWithoutVerifiedEvidenceIsRefused(t *testing.T) {
 		"cwd":   {CWD: "/other", VerifiedAt: now, Edges: edges},
 		"time":  {CWD: "/repo", VerifiedAt: "soon", Edges: edges},
 	} {
-		if err = ResolveReviewBatch(s.root, x, git); err == nil {
-			t.Fatalf("%s: accepted", name)
-		}
+		testassert.Err(t, ResolveReviewBatch(s.root, x, git), "%s: accepted", name)
 	}
 }
 
@@ -368,7 +347,7 @@ func TestResolutionRefusesAWeakerCover(t *testing.T) {
 	s.closeClean(t, "b3", straySecond, strayFourth, s.ids)
 	testassert.ErrContains(t, s.resolve(s.request(t, s.fixed())), "Security", "role")
 	notApplicable := newStrayBoard(t, "not-applicable", archiveRequirements(), noReviewRequirements(), sameMembers, "medium", "one")
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, notApplicable.root, "b3", map[string]ReviewRoleConclusion{}, nil)))
+	mustCloseNA(t, notApplicable.root, "b3")
 	testassert.ErrContains(t, notApplicable.resolve(notApplicable.request(t, notApplicable.fixed())), "PMQA", "all N/A cover")
 }
 
@@ -384,13 +363,7 @@ func TestResolutionNeedsEveryRemainingMemberInTheCover(t *testing.T) {
 func TestResolutionRefusesABatchWithNoPlanMember(t *testing.T) {
 	s := defaultStrayBoard(t, "no-member")
 	other := planGroupCard(t, s.root, "foreign", "")
-	in := strayRunInput([]string{other}, "foreign-batch", "foreign-run")
-	run, _, err := PrepareReviewRun(s.root, in, archiveRequirements(), nil, archiveOriginals(), "test")
-	testassert.NoErr(t, err)
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = FinalizeReviewRun(s.root, run, structuredReport(emptyFindings())); err != nil {
-		t.Fatal(err)
-	}
+	run := mustFinalizeRun(t, s.root, strayRunInput([]string{other}, "foreign-batch", "foreign-run"), archiveRequirements(), nil, structuredReport(emptyFindings()))
 	publishRun(t, s.root, run.RunID)
 	x := s.request(t)
 	x.ResolveBatch.BatchID = "foreign-batch"
@@ -399,10 +372,9 @@ func TestResolutionRefusesABatchWithNoPlanMember(t *testing.T) {
 
 func TestResolutionRefusesABatchWithNoRun(t *testing.T) {
 	s := defaultStrayBoard(t, "no-run")
-	p, err := ReadReviewPlan(s.root, s.plan)
-	testassert.NoErr(t, err)
+	p := mustReadPlan(t, s.root, s.plan)
 	empty := ReviewBatch{Schema: 1, BatchID: "empty", TaskIDs: s.ids, Base: straySecond, TargetCommit: strayThird, ReportLanguage: p.ReportLanguage, Requirements: archiveRequirements(), Revision: 1}
-	testassert.NoErr(t, os.WriteFile(control(s.root, "groups", reviewControlGroup, "batches", "empty.json"), []byte(reviewJSON(empty)), 0o600))
+	testkit.WriteFile(t, control(s.root, "groups", reviewControlGroup, "batches", "empty.json"), reviewJSON(empty))
 	x := s.request(t)
 	x.ResolveBatch.BatchID = "empty"
 	testassert.ErrContains(t, s.resolve(x), config.Text("board.review_resolve_no_run", "empty"), "empty batch")
@@ -413,22 +385,14 @@ func TestResolutionWaitsForInterpretationAndPublication(t *testing.T) {
 	withoutPlanPointer(t, s.root, s.ids, func() {
 		in := strayRunInput(s.ids, strayBatchID, "stray-readable")
 		in.FindingsSchema = FindingsSchemaReceiver
-		run, _, err := PrepareReviewRun(s.root, in, nil, nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if run, err = FinalizeReviewRun(s.root, run, []byte("readable report without the fence\n")); err != nil {
-			t.Fatal(err)
-		}
+		run := mustFinalizeRun(t, s.root, in, nil, nil, []byte("readable report without the fence\n"))
 		publishRun(t, s.root, run.RunID)
 	})
 	testassert.ErrContains(t, s.resolve(s.request(t, s.fixed())), "kander review interpret", "pending interpretation")
 
 	u := defaultStrayBoard(t, "unpublished")
 	withoutPlanPointer(t, u.root, u.ids, func() {
-		run, _, err := PrepareReviewRun(u.root, strayRunInput(u.ids, strayBatchID, "stray-unpublished"), nil, nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		testassert.NoErr(t, testassert.ErrOf(FinalizeReviewRun(u.root, run, structuredReport(emptyFindings()))))
+		mustFinalizeRun(t, u.root, strayRunInput(u.ids, strayBatchID, "stray-unpublished"), nil, nil, structuredReport(emptyFindings()))
 	})
 	testassert.ErrContains(t, u.resolve(u.request(t, u.fixed())), config.Text("board.review_resolve_publication", "stray-unpublished"), "unpublished run")
 }
@@ -440,11 +404,9 @@ func TestResolutionIsVoidAfterTheBatchChanges(t *testing.T) {
 	bumpRevision := func(t *testing.T, s *strayBoard) {
 		path := control(s.root, "groups", reviewControlGroup, "batches", strayBatchID+".json")
 		var b ReviewBatch
-		data, err := os.ReadFile(path)
-		testassert.NoErr(t, err)
-		testassert.NoErr(t, DecodeReviewJSON(data, &b))
+		testassert.NoErr(t, DecodeReviewJSON([]byte(testkit.ReadFile(t, path)), &b))
 		b.Revision++
-		testassert.NoErr(t, os.WriteFile(path, []byte(reviewJSON(b)), 0o600))
+		testkit.WriteFile(t, path, reviewJSON(b))
 	}
 	for name, change := range map[string]func(*testing.T, *strayBoard){"new run": addRun, "revision": bumpRevision} {
 		t.Run(name, func(t *testing.T) {
@@ -472,9 +434,7 @@ func TestPlanInputCannotCarryAResolution(t *testing.T) {
 	id := gateCard(t, root, "forged")
 	p := ReviewPlan{Schema: 1, PlanID: "forged", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: strayFirst, TargetCommit: straySecond, Requirements: noReviewRequirements()}}, ResolvedBatches: []ReviewBatchResolution{{Request: ReviewBatchResolutionRequest{BatchID: "stray"}}}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	stored, err := ReadReviewPlan(root, "forged")
-	testassert.NoErr(t, err)
-	testassert.Eq(t, len(stored.ResolvedBatches), 0, "forged resolution stored: %+v", stored.ResolvedBatches)
+	testassert.Len(t, mustReadPlan(t, root, "forged").ResolvedBatches, 0, "forged resolution stored")
 }
 
 // The gate holds no lock on a batch member outside the plan, so a resolved batch
@@ -508,9 +468,7 @@ func TestArchiveCleanupRemovesTheResolutionWithThePlan(t *testing.T) {
 	testassert.NoErr(t, deadEndDone(t, s.root, id))
 	deadEndExit(t, s.root, id, "archived")
 	for _, path := range []string{control(s.root, "groups", reviewControlGroup, "plans", s.plan+".json"), control(s.root, "groups", reviewControlGroup, "plan-history", s.plan)} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("%s kept: %v", path, err)
-		}
+		requireNotExist(t, path, "%s kept", path)
 	}
 	testassert.Eq(t, s.problems(id), "", "archived card")
 }
@@ -530,8 +488,7 @@ func (s *strayBoard) failedRun(t *testing.T, run string, report []byte) {
 
 func TestResolutionCountsTheReportOfAFailedRun(t *testing.T) {
 	s := defaultStrayBoard(t, "failed-report")
-	found := ReviewFindings{Findings: []ReviewFinding{{ID: "PMQA-002", Tier: "high", Text: "real defect", Evidence: "x.go:1"}}, NonBlocking: []ReviewFinding{}}
-	s.failedRun(t, "stray-failed", structuredReport(found))
+	s.failedRun(t, "stray-failed", structuredReport(findingsWith([]ReviewFinding{{ID: "PMQA-002", Tier: "high", Text: "real defect", Evidence: "x.go:1"}})))
 	testassert.ErrContains(t, s.resolve(s.request(t, s.fixed())), "stray-failed/PMQA-002", "finding of a failed run skipped")
 	second := s.fixed()
 	second.RunID, second.FindingID = "stray-failed", "PMQA-002"
@@ -551,11 +508,8 @@ func TestResolutionAcceptsAFailedRunWithNoReport(t *testing.T) {
 	s := defaultStrayBoard(t, "failed-silent")
 	s.failedRun(t, "stray-silent", nil)
 	s.mustResolve(t)
-	p, err := ReadReviewPlan(s.root, s.plan)
-	testassert.NoErr(t, err)
-	if !slices.Contains(p.ResolvedBatches[0].Runs, ReviewResolvedRun{RunID: "stray-silent"}) {
-		t.Fatalf("failed run not bound: %+v", p.ResolvedBatches[0].Runs)
-	}
+	runs := mustReadPlan(t, s.root, s.plan).ResolvedBatches[0].Runs
+	testassert.True(t, slices.Contains(runs, ReviewResolvedRun{RunID: "stray-silent"}), "failed run not bound: %+v", runs)
 }
 
 // The trashed member keeps the plan, so the plan still revalidates the batch of the
@@ -616,12 +570,9 @@ func TestAddMembersExcludesWholeRequestFromPeerScan(t *testing.T) {
 		})
 	}
 	testassert.ErrContains(t, add(b), "unplanned group member "+c, "remaining peer did not block addition")
-	if err := add(c, b); err == nil || strings.Contains(err.Error(), "unplanned group member") || !strings.Contains(err.Error(), c) || !strings.Contains(err.Error(), "batch-cc-stray") {
-		t.Fatalf("second candidate was not checked independently: %v", err)
-	}
-	if after := readOwedPlan(t, root, p.PlanID); !reflect.DeepEqual(before, after) {
-		t.Fatal("a failed addition changed the plan")
-	}
+	err := add(c, b)
+	testassert.False(t, err == nil || strings.Contains(err.Error(), "unplanned group member") || !strings.Contains(err.Error(), c) || !strings.Contains(err.Error(), "batch-cc-stray"), "second candidate was not checked independently: %v", err)
+	testassert.DeepEq(t, readOwedPlan(t, root, p.PlanID), before, "a failed addition changed the plan")
 }
 
 // A report can be available without an author chain. Resolution must

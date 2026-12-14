@@ -1,12 +1,9 @@
 package board
 
 import (
-	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/compactionguards"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewcompaction"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 type reviewCompactionStepRecord struct {
@@ -69,7 +67,7 @@ func TestReviewCompactionKernelPreflightAndPendingTx(t *testing.T) {
 
 	// OlderThan <= 0 must be refused by CompactionPreflight with zero writes.
 	for _, bad := range []time.Duration{0, -time.Hour} {
-		_, err := CompactReviewRuns(context.Background(), root, CompactionOptions{OlderThan: bad, Now: time.Now().Add(8 * 24 * time.Hour)})
+		_, err := CompactReviewRuns(t.Context(), root, CompactionOptions{OlderThan: bad, Now: time.Now().Add(8 * 24 * time.Hour)})
 		testassert.ErrContains(t, err, "positive", "OlderThan=%v: want positive error", bad)
 	}
 	// Prepared operation record blocks compaction (both blocking and NoWait).
@@ -77,11 +75,7 @@ func TestReviewCompactionKernelPreflightAndPendingTx(t *testing.T) {
 	op := OperationRecord{Schema: 1, ID: "op-prepared-rc", Phase: "prepared"}
 	testassert.NoErr(t, writeJSON(root, control(root, "operations", op.ID+".json"), op, true))
 	for _, noWait := range []bool{false, true} {
-		_, err := CompactReviewRuns(context.Background(), root, CompactionOptions{
-			OlderThan: 7 * 24 * time.Hour,
-			Now:       time.Now().Add(8 * 24 * time.Hour),
-			NoWait:    noWait,
-		})
+		_, err := CompactReviewRuns(t.Context(), root, CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: time.Now().Add(8 * 24 * time.Hour), NoWait: noWait})
 		requireBoardCode(t, err, "board.transaction_pending")
 	}
 	// Board files except the staged operation file must remain untouched.
@@ -232,7 +226,7 @@ func TestReviewCompactionKernelProtectiveSubsetExhaustive(t *testing.T) {
 		CompactionRemoval:     true,
 	}
 	// Check all 2^9 = 512 subsets against the exact protective-subset specification.
-	for mask := 0; mask < (1 << len(all)); mask++ {
+	for mask := range 1 << len(all) {
 		var subset []CompactionCondition
 		want := mask != 0
 		for i, c := range all {
@@ -252,23 +246,20 @@ func TestReviewCompactionKernelProtectiveSubsetExhaustive(t *testing.T) {
 func TestReviewCompactionKernelReadFallbackAndValidation(t *testing.T) {
 	root, id, run := compactionBoard(t, "rc-fallback")
 	compact(t, root, false)
-	primary := compactionReceiptPath(root, run.RunID)
-	backup := compactionBackupPath(root, run.RunID)
-	data, err := os.ReadFile(primary)
-	testassert.NoErr(t, err)
+	primary, backup := compactionReceiptPath(root, run.RunID), compactionBackupPath(root, run.RunID)
+	data := testkit.ReadFile(t, primary)
 	testassert.NoErr(t, ensurePruneDir(root, "compaction-backups"))
-	testassert.NoErr(t, os.WriteFile(backup, data, 0o600))
-	testassert.NoErr(t, // Primary absent -> falls back to backup.
-		os.Remove(primary))
-	if _, exists, err := runCompaction(root, run.RunID, run.TaskIDs); err != nil || !exists {
-		t.Fatalf("missing primary should fall back to backup: exists=%v err=%v", exists, err)
-	}
+	testkit.WriteFile(t, backup, data)
+	// Primary absent -> falls back to backup.
+	testassert.NoErr(t, os.Remove(primary))
+	_, exists, err := runCompaction(root, run.RunID, run.TaskIDs)
+	testassert.False(t, err != nil || !exists, "missing primary should fall back to backup: exists=%v err=%v", exists, err)
 	// Primary read error (directory at primary path is cross-platform!) MUST NOT fall back to backup.
 	testassert.NoErr(t, os.Mkdir(primary, 0o700))
 	testassert.Err(t, testassert.ErrOf3(readCompactionReceipt(root, run.RunID)), "primary read error must fail closed without falling back to backup")
 	testassert.NoErr(t, os.Remove(primary))
-	testassert.NoErr(t, // Restore primary and verify member-set binding rejects mismatched TaskIDs.
-		os.WriteFile(primary, data, 0o600))
+	// Restore primary and verify member-set binding rejects mismatched TaskIDs.
+	testkit.WriteFile(t, primary, data)
 	testassert.Err(t, testassert.ErrOf3(runCompaction(root, run.RunID, []string{id, "20261210-other-task"})), "receipt with mismatched member set must be rejected")
 }
 
@@ -282,10 +273,8 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 			}
 			return prev(s, e, p)
 		}
-		defer func() { compactionGuardsStepFunc = prev }()
-
-		_, err := CompactReviewRuns(context.Background(), root, CompactionOptions{OlderThan: 0, DryRun: true})
-		testassert.NoErr(t, err, "negative control failed: mutating CompactionPreflight did not bypass OlderThan<=0 check")
+		t.Cleanup(func() { compactionGuardsStepFunc = prev })
+		testassert.NoErr(t, testassert.ErrOf(CompactReviewRuns(t.Context(), root, CompactionOptions{OlderThan: 0, DryRun: true})), "negative control failed: mutating CompactionPreflight did not bypass OlderThan<=0 check")
 	})
 
 	t.Run("mutating CompactionPreflight TxPending guard bypasses pending transaction block", func(t *testing.T) {
@@ -293,12 +282,9 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 		testassert.NoErr(t, os.MkdirAll(control(root, "operations"), 0o700))
 		op := OperationRecord{Schema: 1, ID: "op-prepared-neg", Phase: "prepared"}
 		testassert.NoErr(t, writeJSON(root, control(root, "operations", op.ID+".json"), op, true))
+		opts := CompactionOptions{OlderThan: 7 * 24 * time.Hour, Now: time.Now().Add(8 * 24 * time.Hour)}
 		// Baseline refuses with board.transaction_pending and writes no compaction receipt.
-		_, errBase := CompactReviewRuns(context.Background(), root, CompactionOptions{
-			OlderThan: 7 * 24 * time.Hour,
-			Now:       time.Now().Add(8 * 24 * time.Hour),
-		})
-		requireBoardCode(t, errBase, "board.transaction_pending")
+		requireBoardCode(t, testassert.ErrOf(CompactReviewRuns(t.Context(), root, opts)), "board.transaction_pending")
 		testassert.False(t, pathExists(compactionReceiptPath(root, run.RunID)), "baseline must not write receipt while txPending")
 
 		// Mutate CompactionPreflight to accept TxPending=true: compaction proceeds and writes receipt!
@@ -310,23 +296,16 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 			}
 			return prev(s, e, p)
 		}
-		defer func() { compactionGuardsStepFunc = prev }()
+		t.Cleanup(func() { compactionGuardsStepFunc = prev })
 
-		repMut, errMut := CompactReviewRuns(context.Background(), root, CompactionOptions{
-			OlderThan: 7 * 24 * time.Hour,
-			Now:       time.Now().Add(8 * 24 * time.Hour),
-		})
+		repMut, errMut := CompactReviewRuns(t.Context(), root, opts)
 		testassert.False(t, errMut != nil || len(repMut.Runs) != 1 || !pathExists(compactionReceiptPath(root, run.RunID)), "negative control failed: mutating CompactionPreflight TxPending did not bypass pending tx guard: rep=%+v err=%v", repMut, errMut)
 	})
 
 	t.Run("refusing MarkSuccessorUnsettled bypasses 2-hop predecessor protection", func(t *testing.T) {
 		root := tempBoard(t)
-		id1 := pruneCard(t, root, "neg-hop-1", "")
-		id2 := pruneCard(t, root, "neg-hop-2", "")
-		id3 := pruneCard(t, root, "neg-hop-3", "")
-		r1 := settledCompactionRun(t, root, "neg-hop-r1", id1)
-		r2 := settledCompactionRun(t, root, "neg-hop-r2", id2)
-		r3 := settledCompactionRun(t, root, "neg-hop-r3", id3)
+		id1, id2, id3 := pruneCard(t, root, "neg-hop-1", ""), pruneCard(t, root, "neg-hop-2", ""), pruneCard(t, root, "neg-hop-3", "")
+		r1, r2, r3 := settledCompactionRun(t, root, "neg-hop-r1", id1), settledCompactionRun(t, root, "neg-hop-r2", id2), settledCompactionRun(t, root, "neg-hop-r3", id3)
 		editRun(t, root, r2.RunID, func(r *ReviewRun) { r.PreviousRunID = r1.RunID })
 		editRun(t, root, r3.RunID, func(r *ReviewRun) { r.PreviousRunID = r2.RunID })
 		relocateCards(t, root, "done", id1, id2)
@@ -344,7 +323,7 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 			}
 			return prev(s, e, p)
 		}
-		defer func() { reviewCompactionStepFunc = prev }()
+		t.Cleanup(func() { reviewCompactionStepFunc = prev })
 
 		repMut := compact(t, root, false)
 		testassert.False(t, len(repMut.Runs) != 2 || !pathExists(compactionReceiptPath(root, r1.RunID)) || !pathExists(compactionReceiptPath(root, r2.RunID)), "negative control failed: disabling MarkSuccessorUnsettled did not compact 2-hop predecessors: %+v", repMut)
@@ -353,12 +332,10 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 	t.Run("mutating ReadReceiptFallback causes primary read error to fall back to backup", func(t *testing.T) {
 		root, _, run := compactionBoard(t, "rc-neg-fallback")
 		compact(t, root, false)
-		primary := compactionReceiptPath(root, run.RunID)
-		backup := compactionBackupPath(root, run.RunID)
-		data, err := os.ReadFile(primary)
-		testassert.NoErr(t, err)
+		primary, backup := compactionReceiptPath(root, run.RunID), compactionBackupPath(root, run.RunID)
+		data := testkit.ReadFile(t, primary)
 		testassert.NoErr(t, ensurePruneDir(root, "compaction-backups"))
-		testassert.NoErr(t, os.WriteFile(backup, data, 0o600))
+		testkit.WriteFile(t, backup, data)
 		testassert.NoErr(t, os.Remove(primary))
 		testassert.NoErr(t, os.Mkdir(primary, 0o700))
 		// Baseline fails closed on primary read error.
@@ -372,11 +349,10 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 			}
 			return prev(s, e, p)
 		}
-		defer func() { compactionGuardsStepFunc = prev }()
+		t.Cleanup(func() { compactionGuardsStepFunc = prev })
 
-		if _, exists, err := readCompactionReceipt(root, run.RunID); err != nil || !exists {
-			t.Fatalf("negative control failed: mutating ReadReceiptFallback did not fall back to backup: exists=%v err=%v", exists, err)
-		}
+		_, exists, err := readCompactionReceipt(root, run.RunID)
+		testassert.False(t, err != nil || !exists, "negative control failed: mutating ReadReceiptFallback did not fall back to backup: exists=%v err=%v", exists, err)
 	})
 
 	t.Run("mutating WriteReceipt guard allows writing receipt when execution lock is held", func(t *testing.T) {
@@ -398,7 +374,7 @@ func TestReviewCompactionKernelGuardNegativeControls(t *testing.T) {
 			}
 			return prev(s, e, p)
 		}
-		defer func() { reviewCompactionStepFunc = prev }()
+		t.Cleanup(func() { reviewCompactionStepFunc = prev })
 
 		repMut := compact(t, root, false)
 		testassert.False(t, len(repMut.Runs) != 1 || !pathExists(compactionReceiptPath(root, run.RunID)), "negative control failed: mutating CheckLockAndTargets did not bypass lock guard: %+v", repMut)
@@ -427,22 +403,16 @@ func TestReviewTaskContextDriftNamesFrozenSnapshot(t *testing.T) {
 	_, _, err := PrepareReviewRun(root, archiveInput([]string{id}, "drift-next", "PMQA"), nil, nil, driftOriginals(), "test")
 	want := frozenSnapshotPath(t, root, id, first.RunID)
 	testassert.False(t, err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "batch") || strings.Contains(err.Error(), "batch binding conflict"), "drift error = %v, want the snapshot %s", err, want)
-	if _, exists, err := LookupReviewRun(root, "drift-next"); err != nil || exists {
-		t.Fatalf("drifted run persisted: %v %v", exists, err)
-	}
-	snapshot, err := os.ReadFile(want)
-	testassert.NoErr(t, err)
-	batch, err := ReadReviewBatch(root, "batch")
-	testassert.NoErr(t, err)
-	if ReviewDigest(snapshot) != batch.TaskContextHash {
-		t.Fatalf("snapshot hash %s, batch %s", ReviewDigest(snapshot), batch.TaskContextHash)
-	}
+	_, exists, err := LookupReviewRun(root, "drift-next")
+	testassert.False(t, err != nil || exists, "drifted run persisted: %v %v", exists, err)
+	snapshot := []byte(testkit.ReadFile(t, want))
+	batch := mustReadBatch(t, root, "batch")
+	testassert.Eq(t, ReviewDigest(snapshot), batch.TaskContextHash, "snapshot hash")
 
 	originals := archiveOriginals()
 	originals["task-context.md"] = snapshot
-	if _, fresh, err := PrepareReviewRun(root, archiveInput([]string{id}, "drift-next", "PMQA"), nil, nil, originals, "test"); err != nil || !fresh {
-		t.Fatalf("frozen snapshot rejected: %v %v", fresh, err)
-	}
+	_, fresh, err := PrepareReviewRun(root, archiveInput([]string{id}, "drift-next", "PMQA"), nil, nil, originals, "test")
+	testassert.False(t, err != nil || !fresh, "frozen snapshot rejected: %v %v", fresh, err)
 }
 
 // The named previous run wins when it qualifies; otherwise the earliest finalized run is used.
@@ -454,18 +424,11 @@ func TestReviewTaskContextDriftPrefersPreviousRun(t *testing.T) {
 	late := finalizedRun(t, root, archiveInput([]string{id}, "drift-late", "PMQA"))
 	publishRun(t, root, late.RunID)
 
-	_, _, err := PrepareReviewRun(root, archiveInput([]string{id}, "drift-plain", "PMQA"), nil, nil, driftOriginals(), "test")
-	if want := frozenSnapshotPath(t, root, id, early.RunID); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("without a previous run: %v, want %s", err, want)
-	}
+	testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput([]string{id}, "drift-plain", "PMQA"), nil, nil, driftOriginals(), "test")), frozenSnapshotPath(t, root, id, early.RunID), "without a previous run")
 
 	input := archiveInput([]string{id}, "drift-incremental", "PMQA")
-	input.PreviousRunID = late.RunID
-	input.ReviewedCommit = late.Commit
-	_, _, err = PrepareReviewRun(root, input, nil, nil, driftOriginals(), "test")
-	if want := frozenSnapshotPath(t, root, id, late.RunID); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("with a previous run: %v, want %s", err, want)
-	}
+	input.PreviousRunID, input.ReviewedCommit = late.RunID, late.Commit
+	testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(root, input, nil, nil, driftOriginals(), "test")), frozenSnapshotPath(t, root, id, late.RunID), "with a previous run")
 }
 
 // Before any run finalized the frozen bytes sit in the control directory. A new batch is no way out.
@@ -476,21 +439,19 @@ func TestReviewTaskContextDriftWithoutPublishedRun(t *testing.T) {
 	_, _, err := PrepareReviewRun(root, archiveInput([]string{id}, "drift-after", "PMQA"), nil, nil, driftOriginals(), "test")
 	want := control(root, "groups", reviewControlGroup, "runs", "drift-prepared", "inputs", "task-context.md")
 	testassert.False(t, err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "batch binding conflict"), "no-snapshot error = %v, want %s", err, want)
-	if _, exists, err := LookupReviewRun(root, "drift-after"); err != nil || exists {
-		t.Fatalf("drifted run persisted: %v %v", exists, err)
-	}
+	_, exists, err := LookupReviewRun(root, "drift-after")
+	testassert.False(t, err != nil || exists, "drifted run persisted: %v %v", exists, err)
 }
 
 // Any other binding mismatch still reports the generic conflict, even when the task context also drifted.
 func TestReviewOtherBindingConflictsUnchanged(t *testing.T) {
 	root := tempBoard(t)
-	id := archiveCard(t, root, "drift-other")
-	other := archiveCard(t, root, "drift-member")
+	id, other := archiveCard(t, root, "drift-other"), archiveCard(t, root, "drift-member")
 	first := finalizedRun(t, root, archiveInput([]string{id}, "other-first", "PMQA"))
 	publishRun(t, root, first.RunID)
 	changed := map[string]string{"PMQA": "required", "Security": "required"}
 	for name, mutate := range map[string]func(*ReviewInput, *map[string]string){
-		"base":         func(in *ReviewInput, _ *map[string]string) { in.Base = strings.Repeat("c", 40) },
+		"base":         func(in *ReviewInput, _ *map[string]string) { in.Base = sha("c") },
 		"members":      func(in *ReviewInput, _ *map[string]string) { in.TaskIDs = []string{id, other} },
 		"requirements": func(_ *ReviewInput, req *map[string]string) { *req = changed },
 	} {
@@ -498,8 +459,7 @@ func TestReviewOtherBindingConflictsUnchanged(t *testing.T) {
 			input := archiveInput([]string{id}, "other-"+name, "PMQA")
 			var requirements map[string]string
 			mutate(&input, &requirements)
-			_, _, err := PrepareReviewRun(root, input, requirements, nil, originals, "test")
-			testassert.ErrContains(t, err, "batch binding conflict", "%s mismatch", name)
+			testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(root, input, requirements, nil, originals, "test")), "batch binding conflict", "%s mismatch", name)
 		}
 	}
 }
@@ -511,26 +471,17 @@ func TestReviewLanguageMismatchPrecedesTaskContextDrift(t *testing.T) {
 	id := archiveCard(t, root, "drift-language")
 	first := finalizedRun(t, root, archiveInput([]string{id}, "language-first", "PMQA"))
 	publishRun(t, root, first.RunID)
-	s := transactionSnapshot(t, root, id)
-	err := WithTransaction(root, LockScope{Tasks: []string{id}}, func(tx *Transaction) error {
-		return tx.Put(id, "spec.md", strings.Replace(s.Text, "- LANGUAGE: zh-CN", "- LANGUAGE: ja", 1))
-	})
-	testassert.NoErr(t, err)
-	_, _, err = PrepareReviewRun(root, archiveInput([]string{id}, "language-next", "PMQA"), nil, nil, driftOriginals(), "test")
-	testassert.ErrContains(t, err, id+": report_language", "language mismatch")
+	mustPutSpec(t, root, id, strings.Replace(transactionSnapshot(t, root, id).Text, "- LANGUAGE: zh-CN", "- LANGUAGE: ja", 1))
+	testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput([]string{id}, "language-next", "PMQA"), nil, nil, driftOriginals(), "test")), id+": report_language", "language mismatch")
 }
 
 // An accepted sync round authorizes the current owner to append a correction record for a fix
 // commit that a rebase rewrote. The round carries only the correction: nothing else about the
 // authorization changes, so the old record stays and the retired epoch stays refused.
 func TestAcceptedSyncRoundAuthorizesACorrectionRecord(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "correction-record")
-	gatePlan(t, root, []string{id}, archiveRequirements())
+	root, id, _ := seedGateBoard(t, "correction-record", archiveRequirements())
 	f := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "Needs a fix", Evidence: "x:1"}
-	findings := emptyFindings()
-	findings.Findings = []ReviewFinding{f}
-	run := gateRun(t, root, archiveInput([]string{id}, "pm", "PMQA"), findings)
+	run := gateRun(t, root, archiveInput([]string{id}, "pm", "PMQA"), findingsWith([]ReviewFinding{f}))
 	assignGate(t, root, run, map[string][]string{f.ID: {id}})
 	s := transactionSnapshot(t, root, id)
 	text, _ := setMetadata(s.Text, FieldSession, "codex correction-session")
@@ -538,9 +489,8 @@ func TestAcceptedSyncRoundAuthorizesACorrectionRecord(t *testing.T) {
 	record := func(recordID, previous, fix string, a *ExecutionAuthorization) ReviewDisposition {
 		return ReviewDisposition{RecordID: recordID, PreviousRecordID: previous, RunID: run.RunID, BatchID: run.BatchID, FindingID: f.ID, TaskID: id, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "fixed", Basis: "fixture fix", FixCommit: fix, Verification: "fixture verification", Authorization: a}
 	}
-	s = transactionSnapshot(t, root, id)
-	before, after := strings.Repeat("c", 40), strings.Repeat("d", 40)
-	testassert.NoErr(t, SubmitReviewDisposition(root, record("fix", "", before, nil), s.Revision))
+	before, after := sha("c"), sha("d")
+	testassert.NoErr(t, SubmitReviewDisposition(root, record("fix", "", before, nil), transactionSnapshot(t, root, id).Revision))
 
 	grant := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, id), "correction-round"))
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, grant, "working")))
@@ -548,12 +498,9 @@ func TestAcceptedSyncRoundAuthorizesACorrectionRecord(t *testing.T) {
 	testassert.Err(t, SubmitReviewDisposition(root, record("fix-rebased", "fix", after, nil), s.Revision), "a bound card took a correction record without the round authorization")
 	testassert.NoErr(t, SubmitReviewDisposition(root, record("fix-rebased", "fix", after, &grant.Authorization), s.Revision), "the accepted sync round refused its correction record")
 
-	v, err := ReadReviewBatchView(root, run.BatchID)
-	testassert.NoErr(t, err)
+	v := mustReadBatchView(t, root, run.BatchID)
 	latest := latestViewRecords(v.Runs[0])
-	if len(latest) != 1 || latest[0].RecordID != "fix-rebased" || latest[0].FixCommit != after || len(v.Runs[0].Records) != 2 {
-		t.Fatalf("the correction did not become the latest record next to the original: %+v", v.Runs[0].Records)
-	}
+	testassert.False(t, len(latest) != 1 || latest[0].RecordID != "fix-rebased" || latest[0].FixCommit != after || len(v.Runs[0].Records) != 2, "the correction did not become the latest record next to the original: %+v", v.Runs[0].Records)
 }
 
 func reviewCrashBoundary() {
@@ -581,14 +528,12 @@ func TestReviewCrashChild(t *testing.T) {
 	if stage == "prompt" {
 		reviewCrashBoundary()
 	}
-	run.Phase = "launching"
-	run.LaunchStatus = "unknown"
+	run.Phase, run.LaunchStatus = "launching", "unknown"
 	testassert.NoErr(t, UpdateReviewRun(root, run))
 	if stage == "launching" {
 		reviewCrashBoundary()
 	}
-	run.Phase = "running"
-	run.LaunchStatus = "started"
+	run.Phase, run.LaunchStatus = "running", "started"
 	testassert.NoErr(t, UpdateReviewRun(root, run))
 	staging, err := ReviewStaging(root, run.RunID)
 	testassert.NoErr(t, err)
@@ -616,56 +561,29 @@ func TestReviewKillRestartBoundaries(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			root := tempBoard(t)
 			ids := []string{archiveCard(t, root, "crash-a"), archiveCard(t, root, "crash-b")}
-			cmd := exec.Command(os.Args[0], "-test.run=^TestReviewCrashChild$")
-			cmd.Env = append(os.Environ(), "KANDER_REVIEW_CRASH_ROOT="+root, "KANDER_REVIEW_CRASH_STAGE="+stage, "KANDER_REVIEW_CRASH_TASKS="+strings.Join(ids, ","))
-			out, err := cmd.StdoutPipe()
-			testassert.NoErr(t, err)
-			cmd.Stderr = os.Stderr
-			testassert.NoErr(t, cmd.Start())
-			defer func() {
-				if cmd.ProcessState == nil {
-					_ = cmd.Process.Kill()
-					_ = cmd.Wait()
-				}
-			}()
-			ready := make(chan bool, 1)
-			go func() {
-				scanner := bufio.NewScanner(out)
-				ready <- scanner.Scan() && scanner.Text() == "review-boundary"
-			}()
-			select {
-			case ok := <-ready:
-				testassert.True(t, ok, "child exited early")
-			case <-time.After(15 * time.Second):
-				t.Fatal("checkpoint timeout")
-			}
-			testassert.NoErr(t, cmd.Process.Kill())
-			testassert.NotNil(t, cmd.Wait(), "child not killed")
+			killAtBoundary(t, "TestReviewCrashChild", "review-boundary",
+				"KANDER_REVIEW_CRASH_ROOT="+root, "KANDER_REVIEW_CRASH_STAGE="+stage, "KANDER_REVIEW_CRASH_TASKS="+strings.Join(ids, ","))
 			// Recovery can reacquire the OS-owned run lease after the abrupt exit.
 			unlock, err := LockReviewRun(root, "crash")
 			testassert.NoErr(t, err)
 			defer unlock()
-			run, err := ReadReviewRun(root, "crash")
-			testassert.NoErr(t, err)
+			run := mustReadRun(t, root, "crash")
 			finalized := run.Phase == "finalized"
 			if !finalized {
-				run.ExecutionStatus = "interrupted"
-				run.ExitCode = 2
-				run.FailureReason = "gate interrupted; completion unconfirmed"
+				run.ExecutionStatus, run.ExitCode, run.FailureReason = "interrupted", 2, "gate interrupted; completion unconfirmed"
 				run, err = FinalizeReviewRun(root, run, nil)
 				testassert.NoErr(t, err)
 			}
 			publishRun(t, root, run.RunID)
 			publishRun(t, root, run.RunID)
-			if err = ReviewPublicationComplete(root, run.RunID); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, ReviewPublicationComplete(root, run.RunID))
 			for _, id := range ids {
 				s := transactionSnapshot(t, root, id)
 				indexes, err := ParseReviewIndexes(s.Text)
 				testassert.False(t, err != nil || len(indexes) != 1, "%v %v", indexes, err)
-				_, err = os.Stat(filepath.Join(s.Entry.Path, "reviews", "crash", "report.md"))
-				testassert.False(t, !finalized && !os.IsNotExist(err), "interrupted run acquired a final report")
+				if !finalized {
+					requireNotExist(t, filepath.Join(s.Entry.Path, "reviews", "crash", "report.md"), "interrupted run acquired a final report")
+				}
 			}
 			problems, err := CheckReviewEvidence(root, ids)
 			testassert.False(t, err != nil || len(problems) > 0, "%v %v", problems, err)
@@ -674,31 +592,18 @@ func TestReviewKillRestartBoundaries(t *testing.T) {
 }
 
 func TestSameReviewCWDWindowsSpellings(t *testing.T) {
-	same := [][2]string{
-		{`C:\x\wt`, `C:/x/wt`},
-		{`C:\x\wt`, `c:/x/wt/`},
-		{`C:\x\wt\`, `c:\X\WT`},
-		{`C:\x\.\wt`, `C:/x/sub/../wt`},
-		{`C:\x\\wt`, `C:/x/wt`},
-		{`\\server\share\wt`, `//server/share/wt/`},
-		{`C:\`, `c:/`},
+	for _, c := range [][2]string{
+		{`C:\x\wt`, `C:/x/wt`}, {`C:\x\wt`, `c:/x/wt/`}, {`C:\x\wt\`, `c:\X\WT`},
+		{`C:\x\.\wt`, `C:/x/sub/../wt`}, {`C:\x\\wt`, `C:/x/wt`},
+		{`\\server\share\wt`, `//server/share/wt/`}, {`C:\`, `c:/`},
+	} {
+		testassert.CheckTrue(t, sameReviewCWD(c[0], c[1], true), "%q and %q must name the same directory", c[0], c[1])
 	}
-	for _, c := range same {
-		if !sameReviewCWD(c[0], c[1], true) {
-			t.Errorf("%q and %q must name the same directory", c[0], c[1])
-		}
-	}
-	different := [][2]string{
-		{`C:\x\wt`, `C:\x\wt2`},
-		{`C:\x\wt`, `D:\x\wt`},
-		{`C:\x\wt`, `C:\x`},
-		{`\\server\share\wt`, `\server\share\wt`},
-		{`C:\x\wt`, ``},
-	}
-	for _, c := range different {
-		if sameReviewCWD(c[0], c[1], true) {
-			t.Errorf("%q and %q must stay different", c[0], c[1])
-		}
+	for _, c := range [][2]string{
+		{`C:\x\wt`, `C:\x\wt2`}, {`C:\x\wt`, `D:\x\wt`}, {`C:\x\wt`, `C:\x`},
+		{`\\server\share\wt`, `\server\share\wt`}, {`C:\x\wt`, ``},
+	} {
+		testassert.CheckFalse(t, sameReviewCWD(c[0], c[1], true), "%q and %q must stay different", c[0], c[1])
 	}
 	testassert.CheckTrue(t, sameReviewCWD("", "", true), "two empty CWDs are equal")
 }
@@ -706,9 +611,7 @@ func TestSameReviewCWDWindowsSpellings(t *testing.T) {
 func TestSameReviewCWDPOSIXStaysCaseSensitive(t *testing.T) {
 	testassert.False(t, !sameReviewCWD("/repo/wt", "/repo/wt/", false) || !sameReviewCWD("/repo/./wt", "/repo//wt", false), "cleaned POSIX spellings must match")
 	for _, c := range [][2]string{{"/repo/wt", "/Repo/wt"}, {"/repo/wt", "/repo/wt2"}, {`/repo/wt`, `\repo\wt`}} {
-		if sameReviewCWD(c[0], c[1], false) {
-			t.Errorf("%q and %q must stay different on POSIX", c[0], c[1])
-		}
+		testassert.CheckFalse(t, sameReviewCWD(c[0], c[1], false), "%q and %q must stay different on POSIX", c[0], c[1])
 	}
 }
 
@@ -721,31 +624,25 @@ func TestHistoricalNonCanonicalPlanCWDStillCloses(t *testing.T) {
 	}
 	root := tempBoard(t)
 	id := gateCard(t, root, "plan-cwd")
-	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "historical slash spelling", CWD: "c:/x/wt/", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: archiveRequirements()}}}
+	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "historical slash spelling", CWD: "c:/x/wt/", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("b"), Requirements: archiveRequirements()}}}
 	testassert.NoErr(t, createReviewPlan(root, p, false, nil))
 	input := archiveInput([]string{id}, "pmqa", "PMQA")
 	input.CWD = `C:\x\wt`
 	run := gateRun(t, root, input, emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
 	testassert.NoErr(t, testassert.ErrOf(PublishReviewDisposition(root, "batch")))
-	v, err := ReadReviewBatchView(root, "batch")
-	testassert.NoErr(t, err)
+	v := mustReadBatchView(t, root, "batch")
 	r := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: ReviewViewDigest(v), Author: "coordinator", Roles: map[string]ReviewRoleConclusion{"PMQA": passRole(run)}}
 	edges, _, err := ReviewClosureEdges(v, r)
 	testassert.NoErr(t, err)
 	closure, err := CloseReviewBatch(root, r, ReviewGitEvidence{CWD: `C:\X\wt`, Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})
 	testassert.False(t, err != nil || closure.RoleStatuses["PMQA"] != "PASS", "%+v %v", closure, err)
-	stored, err := ReadReviewPlan(root, p.PlanID)
-	testassert.False(t, err != nil || stored.CWD != "c:/x/wt/", "stored plan CWD rewritten: %q %v", stored.CWD, err)
-	if problems := CheckReviewGate(root, []string{id}); len(problems) > 0 {
-		t.Fatalf("gate: %+v", problems)
-	}
+	testassert.Eq(t, mustReadPlan(t, root, p.PlanID).CWD, "c:/x/wt/", "stored plan CWD rewritten")
+	testassert.Len(t, CheckReviewGate(root, []string{id}), 0, "gate")
 }
 
 func TestPlanCWDStillRejectsDifferentDirectory(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "plan-cwd-other")
-	gatePlan(t, root, []string{id}, archiveRequirements())
+	root, id, _ := seedGateBoard(t, "plan-cwd-other", archiveRequirements())
 	input := archiveInput([]string{id}, "pmqa", "PMQA")
 	input.CWD = "/repo-other"
 	testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")), "worktree mismatch", "different directory accepted")

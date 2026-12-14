@@ -4,13 +4,32 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
+
+type planHistoryRecord struct {
+	Previous   ReviewPlan          `json:"previous"`
+	Request    ReviewPlanExtension `json:"request"`
+	RecordedAt string              `json:"recorded_at"`
+}
+
+func readPlanHistory(t *testing.T, root, planID string, rev uint64, strict bool) planHistoryRecord {
+	t.Helper()
+	var history planHistoryRecord
+	testassert.NoErr(t, WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+		raw, ok, e := tx.ReadGroup(reviewControlGroup, fmt.Sprintf("plan-history/%s/%d.json", planID, rev))
+		testassert.False(t, e != nil || !ok, "plan history missing: %v", e)
+		if strict {
+			return DecodeReviewJSON(raw, &history)
+		}
+		return json.Unmarshal(raw, &history)
+	}))
+	return history
+}
 
 // retargetWorld plans b1 (a..b) and b2 (b..c), both with every role N/A.
 func retargetWorld(t *testing.T, slug string, sealed bool) (root, id string, p ReviewPlan) {
@@ -22,9 +41,7 @@ func retargetWorld(t *testing.T, slug string, sealed bool) (root, id string, p R
 		{BatchID: "b2", PreviousBatchID: "b1", TaskIDs: []string{id}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	stored, err := ReadReviewPlan(root, p.PlanID)
-	testassert.NoErr(t, err)
-	return root, id, stored
+	return root, id, mustReadPlan(t, root, p.PlanID)
 }
 
 func retarget(root string, p ReviewPlan, batch string, r ReviewBatchRetarget) error {
@@ -34,12 +51,9 @@ func retarget(root string, p ReviewPlan, batch string, r ReviewBatchRetarget) er
 // untouched checks that a refused request changed no plan, batch, or copy.
 func untouched(t *testing.T, root, id string, p ReviewPlan, batch string) {
 	t.Helper()
-	got, err := ReadReviewPlan(root, p.PlanID)
-	testassert.NoErr(t, err)
+	got := mustReadPlan(t, root, p.PlanID)
 	testassert.False(t, got.Revision != p.Revision || reviewJSON(got) != reviewJSON(p) || reviewJSON(readPlanCopy(t, root, id)) != reviewJSON(p), "plan changed: %+v", got)
-	b, err := ReadReviewBatch(root, batch)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, b.Revision, 1, "batch revision %d", b.Revision)
+	testassert.Eq(t, mustReadBatch(t, root, batch).Revision, 1, "batch revision")
 }
 
 func TestRetargetCorrectsAnUnrunBatch(t *testing.T) {
@@ -47,37 +61,23 @@ func TestRetargetCorrectsAnUnrunBatch(t *testing.T) {
 		t.Run(fmt.Sprintf("sealed=%v", sealed), func(t *testing.T) {
 			root, id, p := retargetWorld(t, fmt.Sprintf("retarget-ok-%v", sealed), sealed)
 			testassert.NoErr(t, retarget(root, p, "b2", ReviewBatchRetarget{PreviousBase: sha("b"), PreviousTarget: sha("c"), Base: sha("b"), Target: sha("d")}))
-			got, err := ReadReviewPlan(root, p.PlanID)
-			testassert.NoErr(t, err)
+			got := mustReadPlan(t, root, p.PlanID)
 			testassert.False(t, got.Revision != p.Revision+1 || got.Sealed != sealed || got.Batches[1].TargetCommit != sha("d") || got.Batches[0].TargetCommit != sha("b"), "plan: %+v", got)
 			testassert.Eq(t, reviewJSON(readPlanCopy(t, root, id)), reviewJSON(got), "card plan copy differs from the plan")
-			b, err := ReadReviewBatch(root, "b2")
-			testassert.False(t, err != nil || b.TargetCommit != sha("d") || b.Base != sha("b") || b.Revision != 2, "batch: %+v %v", b, err)
-			var history struct {
-				Previous   ReviewPlan          `json:"previous"`
-				Request    ReviewPlanExtension `json:"request"`
-				RecordedAt string              `json:"recorded_at"`
-			}
-			err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-				raw, ok, e := tx.ReadGroup(reviewControlGroup, fmt.Sprintf("plan-history/%s/%d.json", p.PlanID, got.Revision))
-				testassert.False(t, e != nil || !ok, "plan history missing: %v", e)
-				return DecodeReviewJSON(raw, &history)
-			})
-			testassert.NoErr(t, err)
+			b := mustReadBatch(t, root, "b2")
+			testassert.False(t, b.TargetCommit != sha("d") || b.Base != sha("b") || b.Revision != 2, "batch: %+v", b)
+			history := readPlanHistory(t, root, p.PlanID, got.Revision, true)
 			r := history.Request.RetargetBatches["b2"]
 			testassert.False(t, history.Previous.Batches[1].TargetCommit != sha("c") || r.PreviousTarget != sha("c") || r.Target != sha("d") || history.Request.Author != "coordinator" || history.Request.Basis == "", "history: %+v", history)
-			if problems := CheckReviewGate(root, []string{id}); len(problems) > 0 {
-				t.Fatalf("%v", problems)
-			}
+			testassert.Len(t, CheckReviewGate(root, []string{id}), 0)
 		})
 	}
 }
 
 func TestRetargetKeepsTheBatchChain(t *testing.T) {
 	cases := []struct {
-		name  string
-		batch string
-		r     ReviewBatchRetarget
+		name, batch string
+		r           ReviewBatchRetarget
 	}{
 		{"base differs from the predecessor target", "b2", ReviewBatchRetarget{PreviousBase: sha("b"), PreviousTarget: sha("c"), Base: sha("e"), Target: sha("d")}},
 		{"target of a batch with a successor", "b1", ReviewBatchRetarget{PreviousBase: sha("a"), PreviousTarget: sha("b"), Base: sha("a"), Target: sha("e")}},
@@ -98,59 +98,43 @@ func TestRetargetKeepsTheBatchChain(t *testing.T) {
 	t.Run("the base of a batch with a successor may change", func(t *testing.T) {
 		root, _, p := retargetWorld(t, "retarget-first-base", false)
 		testassert.NoErr(t, retarget(root, p, "b1", ReviewBatchRetarget{PreviousBase: sha("a"), PreviousTarget: sha("b"), Base: sha("e"), Target: sha("b")}))
-		got, err := ReadReviewPlan(root, p.PlanID)
-		testassert.False(t, err != nil || got.Batches[0].Base != sha("e") || got.Batches[1].Base != sha("b"), "%+v %v", got, err)
+		got := mustReadPlan(t, root, p.PlanID)
+		testassert.False(t, got.Batches[0].Base != sha("e") || got.Batches[1].Base != sha("b"), "%+v", got)
 	})
 }
 
 func TestRetargetRefusesABatchThatHasEvidence(t *testing.T) {
 	t.Run("run", func(t *testing.T) {
-		root := tempBoard(t)
-		id := gateCard(t, root, "retarget-run")
-		gatePlan(t, root, []string{id}, archiveRequirements())
+		root, id, _ := seedGateBoard(t, "retarget-run", archiveRequirements())
 		gateRun(t, root, archiveInput([]string{id}, "first", "PMQA"), emptyFindings())
-		p, err := ReadReviewPlan(root, "plan-"+id)
-		testassert.NoErr(t, err)
+		p := mustReadPlan(t, root, "plan-"+id)
 		testassert.Err(t, retarget(root, p, "batch", ReviewBatchRetarget{PreviousBase: sha("a"), PreviousTarget: sha("b"), Base: sha("a"), Target: sha("c")}), "a batch with a run was retargeted")
-		after, _ := ReadReviewPlan(root, p.PlanID)
-		testassert.Eq(t, after.Revision, p.Revision, "plan changed")
+		testassert.Eq(t, mustReadPlan(t, root, p.PlanID).Revision, p.Revision, "plan changed")
 	})
 	t.Run("advance", func(t *testing.T) {
-		root := tempBoard(t)
-		id := gateCard(t, root, "retarget-advance")
-		gatePlan(t, root, []string{id}, noReviewRequirements())
+		root, id, _ := seedGateBoard(t, "retarget-advance", noReviewRequirements())
 		testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: sha("b"), Target: sha("c"), Reason: "member fix", Deliveries: map[string]string{sha("c"): id}}}))
-		p, err := ReadReviewPlan(root, "plan-"+id)
-		testassert.NoErr(t, err)
+		p := mustReadPlan(t, root, "plan-"+id)
 		testassert.Err(t, retarget(root, p, "batch", ReviewBatchRetarget{PreviousBase: sha("a"), PreviousTarget: sha("c"), Base: sha("a"), Target: sha("d")}), "an advanced batch was retargeted")
 	})
 	t.Run("closure", func(t *testing.T) {
-		root := tempBoard(t)
-		id := gateCard(t, root, "retarget-closed")
-		gatePlan(t, root, []string{id}, noReviewRequirements())
+		root, id, _ := seedGateBoard(t, "retarget-closed", noReviewRequirements())
 		testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
-		p, err := ReadReviewPlan(root, "plan-"+id)
-		testassert.NoErr(t, err)
+		p := mustReadPlan(t, root, "plan-"+id)
 		testassert.Err(t, retarget(root, p, "batch", ReviewBatchRetarget{PreviousBase: sha("a"), PreviousTarget: sha("b"), Base: sha("a"), Target: sha("d")}), "a closed batch was retargeted")
-		if problems := CheckReviewGate(root, []string{id}); len(problems) > 0 {
-			t.Fatalf("%v", problems)
-		}
+		testassert.Len(t, CheckReviewGate(root, []string{id}), 0)
 	})
 }
 
 func TestRetargetAfterAggregateInvalidatesTheOldView(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "retarget-aggregate")
-	gatePlan(t, root, []string{id}, noReviewRequirements())
-	old, err := PublishReviewDisposition(root, "batch")
-	testassert.NoErr(t, err)
-	p, err := ReadReviewPlan(root, "plan-"+id)
-	testassert.NoErr(t, err)
+	root, id, _ := seedGateBoard(t, "retarget-aggregate", noReviewRequirements())
+	old := mustPublishDisposition(t, root, "batch")
+	p := mustReadPlan(t, root, "plan-"+id)
 	testassert.NoErr(t, retarget(root, p, "batch", ReviewBatchRetarget{PreviousBase: sha("a"), PreviousTarget: sha("b"), Base: sha("a"), Target: sha("d")}))
-	view, err := ReadReviewBatchView(root, "batch")
-	testassert.False(t, err != nil || view.Batch.TargetCommit != sha("d") || view.Batch.Revision != 2, "%+v %v", view.Batch, err)
+	view := mustReadBatchView(t, root, "batch")
+	testassert.False(t, view.Batch.TargetCommit != sha("d") || view.Batch.Revision != 2, "%+v", view.Batch)
 	// The published copies carry the new target, so no copy keeps the old one.
-	err = WithTransaction(root, reviewScope([]string{id}, true), func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, reviewScope([]string{id}, true), func(tx *Transaction) error {
 		raw, ok, e := tx.ReadGroup(reviewControlGroup, "dispositions/batch.json")
 		testassert.False(t, e != nil || !ok, "aggregate view missing: %v", e)
 		text, e := tx.Read(id, "reviews/batches/batch/disposition.json")
@@ -159,8 +143,7 @@ func TestRetargetAfterAggregateInvalidatesTheOldView(t *testing.T) {
 		}
 		testassert.False(t, string(raw) != reviewJSON(view) || text != reviewJSON(view), "published views were not rewritten")
 		return nil
-	})
-	testassert.NoErr(t, err)
+	}))
 	closeWith := func(v ReviewBatchView, hash string, revision uint64) error {
 		r := ReviewCloseRequest{BatchID: "batch", ExpectedRevision: revision, ViewHash: hash, Author: "coordinator", Roles: map[string]ReviewRoleConclusion{}}
 		edges, _, e := ReviewClosureEdges(v, r)
@@ -172,12 +155,9 @@ func TestRetargetAfterAggregateInvalidatesTheOldView(t *testing.T) {
 	}
 	testassert.Err(t, closeWith(view, ReviewViewDigest(old), old.Batch.Revision), "the view hash from before the correction closed the batch")
 	testassert.False(t, batchClosed(t, root), "closure written")
-	fresh, err := PublishReviewDisposition(root, "batch")
-	testassert.NoErr(t, err)
+	fresh := mustPublishDisposition(t, root, "batch")
 	testassert.NoErr(t, closeWith(fresh, ReviewViewDigest(fresh), fresh.Batch.Revision))
-	if problems := CheckReviewGate(root, []string{id}); len(problems) > 0 {
-		t.Fatalf("%v", problems)
-	}
+	testassert.Len(t, CheckReviewGate(root, []string{id}), 0)
 }
 
 func TestRetargetExcludesTheOtherExtendOperations(t *testing.T) {
@@ -193,9 +173,7 @@ func TestRetargetExcludesTheOtherExtendOperations(t *testing.T) {
 		x.PlanID, x.ExpectedRevision, x.RetargetBatches, x.Author, x.Basis = p.PlanID, p.Revision, r, "coordinator", "mixed"
 		testassert.Err(t, ExtendReviewPlan(root, x), "%s combined with retarget_batches", name)
 	}
-	if got, _ := ReadReviewPlan(root, p.PlanID); got.Revision != p.Revision {
-		t.Fatal("plan changed")
-	}
+	testassert.Eq(t, mustReadPlan(t, root, p.PlanID).Revision, p.Revision, "plan changed")
 	testassert.Err(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision + 1, RetargetBatches: r, Author: "coordinator", Basis: "stale plan"}), "stale plan revision accepted")
 }
 
@@ -236,7 +214,7 @@ func foundingWorld(t *testing.T, slug string) *membersWorld {
 		{BatchID: "first", TaskIDs: []string{w.first}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil)))
+	mustCloseNA(t, root, "first")
 	w.plan.PlanID = p.PlanID
 	w.refresh(t)
 	return w
@@ -255,7 +233,7 @@ func addedWorld(t *testing.T, slug string) *membersWorld {
 func historyFiles(t *testing.T, w *membersWorld) int {
 	t.Helper()
 	n := 0
-	for revision := 0; revision < 16; revision++ {
+	for revision := range 16 {
 		if _, ok := w.groupFile(t, fmt.Sprintf("plan-history/%s/%d.json", w.plan.PlanID, revision)); ok {
 			n++
 		}
@@ -275,14 +253,11 @@ func requireSealedAndDone(t *testing.T, w *membersWorld) {
 func requireSealedPlanFinishes(t *testing.T, w *membersWorld) {
 	t.Helper()
 	testassert.True(t, w.plan.Sealed, "plan is not sealed: %+v", w.plan)
-	p, err := ReviewTaskProgress(w.root, w.first)
-	testassert.NoErr(t, err)
+	p := mustTaskProgress(t, w.root, w.first)
 	for _, item := range p.Pending {
 		testassert.NotEq(t, item, "unsealed-plan", "progress still waits for the seal: %+v", p)
 	}
-	if problems := CheckReviewGate(w.root, []string{w.first}); len(problems) != 0 {
-		t.Fatalf("%v", problems)
-	}
+	testassert.Len(t, CheckReviewGate(w.root, []string{w.first}), 0)
 	testassert.NoErr(t, deadEndDone(t, w.root, w.first), "move done")
 }
 
@@ -312,7 +287,7 @@ func TestBatchAndSealSkipAnExcludedMember(t *testing.T) {
 	batch := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{w.first}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()}
 	testassert.NoErr(t, w.extend(ReviewPlanExtension{Batch: &batch, Seal: true}), "batch and seal")
 	w.refresh(t)
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, w.root, "second", map[string]ReviewRoleConclusion{}, nil)))
+	mustCloseNA(t, w.root, "second")
 	requireSealedPlanFinishes(t, w)
 }
 
@@ -321,14 +296,10 @@ func TestSealStillWaitsForAnUnassignedMember(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := build(t, "seal-waits-"+name)
 			history := historyFiles(t, w)
-			err := w.extend(ReviewPlanExtension{Seal: true})
-			testassert.ErrContains(t, err, "seal requires every member assigned", "seal with an unassigned member")
-			if got := readOwedPlan(t, w.root, w.plan.PlanID); got.Revision != w.plan.Revision || got.Sealed {
-				t.Fatalf("plan after the refusal: %+v", got)
-			}
-			if got := historyFiles(t, w); got != history {
-				t.Fatalf("plan-history holds %d files, was %d", got, history)
-			}
+			testassert.ErrContains(t, w.extend(ReviewPlanExtension{Seal: true}), "seal requires every member assigned", "seal with an unassigned member")
+			got := readOwedPlan(t, w.root, w.plan.PlanID)
+			testassert.False(t, got.Revision != w.plan.Revision || got.Sealed, "plan after the refusal: %+v", got)
+			testassert.Eq(t, historyFiles(t, w), history, "plan-history count changed")
 		})
 	}
 }
@@ -343,15 +314,13 @@ func TestSealWaitsForAnUnassignedMemberBesideAnExcludedOne(t *testing.T) {
 		{BatchID: "first", TaskIDs: []string{w.first}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil)))
+	mustCloseNA(t, root, "first")
 	w.plan.PlanID = p.PlanID
 	w.refresh(t)
 	sealExit(t, root, w.second, "archived")
-	err := w.extend(ReviewPlanExtension{Seal: true})
-	testassert.ErrContains(t, err, "seal requires every member assigned", "seal with an unassigned member beside an excluded one")
-	if got := readOwedPlan(t, root, w.plan.PlanID); got.Revision != w.plan.Revision || got.Sealed {
-		t.Fatalf("plan after the refusal: %+v", got)
-	}
+	testassert.ErrContains(t, w.extend(ReviewPlanExtension{Seal: true}), "seal requires every member assigned", "seal with an unassigned member beside an excluded one")
+	got := readOwedPlan(t, root, w.plan.PlanID)
+	testassert.False(t, got.Revision != w.plan.Revision || got.Sealed, "plan after the refusal: %+v", got)
 }
 
 // A member a batch named before it left was never exempt from the seal; the seal
@@ -361,7 +330,7 @@ func TestSealAfterAnAssignedMemberLeaves(t *testing.T) {
 	batch := ReviewPlanBatch{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{w.second}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()}
 	testassert.NoErr(t, w.extend(ReviewPlanExtension{Batch: &batch}))
 	w.refresh(t)
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, w.root, "second", map[string]ReviewRoleConclusion{}, nil)))
+	mustCloseNA(t, w.root, "second")
 	sealExit(t, w.root, w.second, "archived")
 	requireSealedAndDone(t, w)
 }
@@ -383,7 +352,7 @@ func TestSealOfAStandaloneSingleMemberPlanIsUnchanged(t *testing.T) {
 		{BatchID: "first", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "first", map[string]ReviewRoleConclusion{}, nil)))
+	mustCloseNA(t, root, "first")
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: readOwedPlan(t, root, p.PlanID).Revision, Seal: true, Author: "codex", Basis: "the only batch closed"}), "seal")
 	testassert.True(t, readOwedPlan(t, root, p.PlanID).Sealed, "the plan is not sealed")
 	testassert.NoErr(t, deadEndDone(t, root, id), "move done")
@@ -392,20 +361,19 @@ func TestSealOfAStandaloneSingleMemberPlanIsUnchanged(t *testing.T) {
 func readPlanCopy(t *testing.T, root, id string) ReviewPlan {
 	t.Helper()
 	var p ReviewPlan
-	err := WithTransaction(root, reviewScope([]string{id}, true), func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, reviewScope([]string{id}, true), func(tx *Transaction) error {
 		text, e := tx.Read(id, "reviews/plan.json")
 		if e != nil {
 			return e
 		}
 		return json.Unmarshal([]byte(text), &p)
-	})
-	testassert.NoErr(t, err)
+	}))
 	return p
 }
 
 func driftBatchTarget(t *testing.T, root, batchID, target string) {
 	t.Helper()
-	err := WithTransaction(root, reviewScope(nil, false), func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, reviewScope(nil, false), func(tx *Transaction) error {
 		var b ReviewBatch
 		ok, e := readReviewJSON(tx, reviewBatchName(batchID), &b)
 		if e != nil {
@@ -417,63 +385,33 @@ func driftBatchTarget(t *testing.T, root, batchID, target string) {
 		b.TargetCommit = target
 		b.Revision++
 		return tx.PutGroup(reviewControlGroup, reviewBatchName(batchID), reviewJSON(b))
-	})
-	testassert.NoErr(t, err)
+	}))
 }
 
 func TestAdvanceReviewBatchSyncsPlanTarget(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "advance-sync")
-	gatePlan(t, root, []string{id}, noReviewRequirements())
-	registered := strings.Repeat("b", 40)
-	final := strings.Repeat("c", 40)
+	root, id, _ := seedGateBoard(t, "advance-sync", noReviewRequirements())
+	registered, final := sha("b"), sha("c")
 	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: registered, Target: final, Reason: "member fix", Deliveries: map[string]string{final: id}}}))
-	batch, err := ReadReviewBatch(root, "batch")
-	testassert.False(t, err != nil || batch.TargetCommit != final, "%+v %v", batch, err)
+	testassert.Eq(t, mustReadBatch(t, root, "batch").TargetCommit, final)
 	plan := readPlanCopy(t, root, id)
 	testassert.False(t, plan.Batches[0].TargetCommit != final || plan.Revision != 2, "plan not synced: %+v", plan)
-	var history struct {
-		Previous ReviewPlan `json:"previous"`
-	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-		raw, ok, e := tx.ReadGroup(reviewControlGroup, fmt.Sprintf("plan-history/%s/%d.json", plan.PlanID, plan.Revision))
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing plan history")
-		}
-		return json.Unmarshal(raw, &history)
-	})
-	testassert.NoErr(t, err)
-	if history.Previous.Batches[0].TargetCommit != registered {
-		t.Fatalf("history lost old target: %+v", history.Previous.Batches[0])
-	}
-	progress, err := ReviewTaskProgress(root, id)
-	testassert.False(t, err != nil || progress.Status != "pending", "%+v %v", progress, err)
-	if problems := CheckReviewGate(root, []string{id}); len(problems) > 0 {
-		t.Fatalf("%v", problems)
-	}
+	testassert.Eq(t, readPlanHistory(t, root, plan.PlanID, plan.Revision, false).Previous.Batches[0].TargetCommit, registered, "history lost old target")
+	testassert.Eq(t, mustTaskProgress(t, root, id).Status, "pending")
+	testassert.Len(t, CheckReviewGate(root, []string{id}), 0)
 }
 
 func TestAdvanceFileSyncsPlannedBatchAndLeavesUnplannedAlone(t *testing.T) {
 	t.Run("planned", func(t *testing.T) {
-		root := tempBoard(t)
-		id := gateCard(t, root, "advance-file-planned")
-		gatePlan(t, root, []string{id}, archiveRequirements())
+		root, id, _ := seedGateBoard(t, "advance-file-planned", archiveRequirements())
 		first := gateRun(t, root, archiveInput([]string{id}, "first", "PMQA"), emptyFindings())
 		next := archiveInput([]string{id}, "second", "PMQA")
-		next.Commit = strings.Repeat("c", 40)
-		next.ReviewedCommit = first.Commit
-		next.PreviousRunID = first.RunID
+		next.Commit, next.ReviewedCommit, next.PreviousRunID = sha("c"), first.Commit, first.RunID
 		advance := &ReviewAdvance{PreviousTarget: first.Commit, Target: next.Commit, Reason: "member fix", Deliveries: map[string]string{next.Commit: id}}
 		testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, next, nil, advance, archiveOriginals(), "test")))
 		plan := readPlanCopy(t, root, id)
 		testassert.False(t, plan.Batches[0].TargetCommit != next.Commit || plan.Revision < 2, "planned advance-file did not sync: %+v", plan)
 		testassert.NoErr(t, testassert.ErrOf(ReviewTaskProgress(root, id)))
-		if problems := CheckReviewGate(root, []string{id}); len(problems) > 0 {
-			t.Fatalf("%v", problems)
-		}
+		testassert.Len(t, CheckReviewGate(root, []string{id}), 0)
 	})
 	t.Run("unplanned", func(t *testing.T) {
 		root := tempBoard(t)
@@ -481,61 +419,36 @@ func TestAdvanceFileSyncsPlannedBatchAndLeavesUnplannedAlone(t *testing.T) {
 		first := finalizedRun(t, root, archiveInput([]string{id}, "u1", "PMQA"))
 		publishRun(t, root, first.RunID)
 		next := archiveInput([]string{id}, "u2", "PMQA")
-		next.Commit = strings.Repeat("c", 40)
-		next.ReviewedCommit = first.Commit
-		next.PreviousRunID = first.RunID
+		next.Commit, next.ReviewedCommit, next.PreviousRunID = sha("c"), first.Commit, first.RunID
 		advance := &ReviewAdvance{PreviousTarget: first.Commit, Target: next.Commit, Reason: "member fix", Deliveries: map[string]string{next.Commit: id}}
 		testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, next, nil, advance, archiveOriginals(), "test")))
-		batch, err := ReadReviewBatch(root, "batch")
-		testassert.False(t, err != nil || batch.PlanID != "" || batch.TargetCommit != next.Commit, "%+v %v", batch, err)
+		batch := mustReadBatch(t, root, "batch")
+		testassert.False(t, batch.PlanID != "" || batch.TargetCommit != next.Commit, "%+v", batch)
 	})
 }
 
 func TestPlanTargetMismatchProgressCheckAndExtendSync(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "target-drift")
-	gatePlan(t, root, []string{id}, noReviewRequirements())
-	registered := strings.Repeat("b", 40)
-	final := strings.Repeat("c", 40)
+	root, id, _ := seedGateBoard(t, "target-drift", noReviewRequirements())
+	registered, final := sha("b"), sha("c")
 	driftBatchTarget(t, root, "batch", final)
 	progress, err := ReviewTaskProgress(root, id)
 	testassert.False(t, err == nil || progress.PlanTarget != registered || progress.BatchTarget != final, "%+v %v", progress, err)
-	testassert.False(t, !strings.Contains(err.Error(), registered) || !strings.Contains(err.Error(), final), err)
+	testassert.Contains(t, err.Error(), registered)
+	testassert.Contains(t, err.Error(), final)
 	problems := CheckReviewGate(root, []string{id})
 	testassert.False(t, len(problems) != 1 || !strings.Contains(problems[0].Message, registered) || !strings.Contains(problems[0].Message, final), "%v", problems)
 	s := transactionSnapshot(t, root, id)
-	summary := strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n完成", 1)
-	updateSnapshot(t, root, s, summary)
-	s = transactionSnapshot(t, root, id)
-	testassert.ErrContains(t, testassert.ErrOf(MoveWithOptions(s.Entry, root, "done", MoveOptions{Result: "completed"})), registered, "move done ignored drift")
-	next := strings.Repeat("d", 40)
+	updateSnapshot(t, root, s, strings.Replace(s.Text, "## SUMMARY\n\n<FILL_IN>", "## SUMMARY\n\n完成", 1))
+	testassert.ErrContains(t, testassert.ErrOf(MoveWithOptions(transactionSnapshot(t, root, id).Entry, root, "done", MoveOptions{Result: "completed"})), registered, "move done ignored drift")
+	next := sha("d")
 	testassert.ErrContains(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 2, Advance: ReviewAdvance{PreviousTarget: final, Target: next, Reason: "silent repair attempt", Deliveries: map[string]string{next: id}}}), registered, "drifted advance silently repaired plan")
 	plan := readPlanCopy(t, root, id)
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: plan.Revision, SyncTargets: map[string]string{"batch": final}, Author: "coordinator", Basis: "align legacy plan target to runtime batch"}))
 	plan = readPlanCopy(t, root, id)
 	testassert.Eq(t, plan.Batches[0].TargetCommit, final, "%+v", plan)
-	var history struct {
-		Previous ReviewPlan `json:"previous"`
-	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-		raw, ok, e := tx.ReadGroup(reviewControlGroup, fmt.Sprintf("plan-history/%s/%d.json", plan.PlanID, plan.Revision))
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing plan history")
-		}
-		return json.Unmarshal(raw, &history)
-	})
-	testassert.NoErr(t, err)
-	if history.Previous.Batches[0].TargetCommit != registered {
-		t.Fatalf("history lost old target: %+v", history.Previous.Batches[0])
-	}
-	progress, err = ReviewTaskProgress(root, id)
-	testassert.False(t, err != nil || progress.Status != "pending", "%+v %v", progress, err)
-	if problems = CheckReviewGate(root, []string{id}); len(problems) > 0 {
-		t.Fatalf("%v", problems)
-	}
+	testassert.Eq(t, readPlanHistory(t, root, plan.PlanID, plan.Revision, false).Previous.Batches[0].TargetCommit, registered, "history lost old target")
+	testassert.Eq(t, mustTaskProgress(t, root, id).Status, "pending")
+	testassert.Len(t, CheckReviewGate(root, []string{id}), 0)
 }
 
 // A plan sync and its batch advance commit together at the uint64 boundary.
@@ -547,12 +460,8 @@ func TestReviewAdvanceAtRevisionCeiling(t *testing.T) {
 		{"batch", math.MaxUint64 - 1, 10}, {"plan", 10, math.MaxUint64 - 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := tempBoard(t)
-			id := gateCard(t, root, "advance-limit")
-			gatePlan(t, root, []string{id}, noReviewRequirements())
-			plan := readPlanCopy(t, root, id)
-			batch, err := ReadReviewBatch(root, "batch")
-			testassert.NoErr(t, err)
+			root, id, _ := seedGateBoard(t, "advance-limit", noReviewRequirements())
+			plan, batch := readPlanCopy(t, root, id), mustReadBatch(t, root, "batch")
 			plan.Revision, batch.Revision = tc.plan, tc.batch
 			testassert.NoErr(t, WithTransaction(root, reviewScope([]string{id}, false), func(tx *Transaction) error {
 				if e := putPlanCopies(tx, plan); e != nil {
@@ -568,20 +477,15 @@ func TestReviewAdvanceAtRevisionCeiling(t *testing.T) {
 					Advance: ReviewAdvance{PreviousTarget: from.TargetCommit, Target: target, Reason: "member fix", Deliveries: map[string]string{target: id}}})
 			}
 			cardRevision := transactionSnapshot(t, root, id).Revision
-			testassert.NoErr(t, advance(batch, strings.Repeat("c", 40)))
-			before, err := ReadReviewBatch(root, "batch")
-			testassert.NoErr(t, err)
-			beforePlan := readPlanCopy(t, root, id)
+			testassert.NoErr(t, advance(batch, sha("c")))
+			before, beforePlan := mustReadBatch(t, root, "batch"), readPlanCopy(t, root, id)
 			testassert.Eq(t, transactionSnapshot(t, root, id).Revision, cardRevision+1, "plan copy should advance the card once")
 			testassert.False(t, before.Revision != tc.batch+1 || beforePlan.Revision != tc.plan+1, "last accepted revisions: batch %d, plan %d", before.Revision, beforePlan.Revision)
-			testassert.ErrContains(t, advance(before, strings.Repeat("d", 40)), "revision overflow", "advance beyond %s ceiling", tc.name)
-			after, err := ReadReviewBatch(root, "batch")
-			testassert.False(t, err != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(beforePlan, readPlanCopy(t, root, id)), "refusal changed review records: %v", err)
-			if wrote := transactionSnapshot(t, root, id).Revision; wrote != cardRevision+1 {
-				t.Fatalf("refused advance changed the card revision to %d", wrote)
-			}
-			central, err := ReadReviewPlan(root, beforePlan.PlanID)
-			testassert.False(t, err != nil || !reflect.DeepEqual(beforePlan, central), "stored plan after refusal: %+v, %v", central, err)
+			testassert.ErrContains(t, advance(before, sha("d")), "revision overflow", "advance beyond %s ceiling", tc.name)
+			testassert.DeepEq(t, mustReadBatch(t, root, "batch"), before, "refusal changed batch")
+			testassert.DeepEq(t, readPlanCopy(t, root, id), beforePlan, "refusal changed plan copy")
+			testassert.Eq(t, transactionSnapshot(t, root, id).Revision, cardRevision+1, "refused advance changed card revision")
+			testassert.DeepEq(t, mustReadPlan(t, root, beforePlan.PlanID), beforePlan, "stored plan after refusal")
 		})
 	}
 }

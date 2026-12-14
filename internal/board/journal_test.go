@@ -2,7 +2,6 @@ package board
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,11 +14,12 @@ import (
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func journalHistory(t *testing.T, root, partition string, count int) {
 	t.Helper()
-	for i := 0; i < count; i++ {
+	for i := range count {
 		name := fmt.Sprintf("history-%04d", i)
 		r := OperationRecord{Schema: 1, ID: name, Phase: "committed"}
 		path := control(root, "operations", partition, name+".json")
@@ -32,8 +32,7 @@ func journalHistory(t *testing.T, root, partition string, count int) {
 func TestJournalPartitionPublishAndReadFastPath(t *testing.T) {
 	root := tempBoard(t)
 	s := transactionCard(t, root, "journal-fast", false)
-	files, err := fs.ListDirectory(root, control(root, "operations", "pending"))
-	testassert.False(t, err != nil || len(files) != 0, "pending after commit: %v %v", files, err)
+	testassert.Len(t, mustListDir(t, root, control(root, "operations", "pending")), 0, "pending after commit")
 	testassert.NoErr(t, testassert.ErrOf(fs.ReadRegularFile(root, control(root, "operations", "committed", s.OperationID+".json"))))
 	// Invalid JSON and a large sparse record prove that readers do not decode
 	// committed images, while full recovery inspection still rejects them.
@@ -48,8 +47,8 @@ func TestJournalPartitionPublishAndReadFastPath(t *testing.T) {
 		testassert.NoErr(t, file.Close())
 	}
 	testassert.NoErr(t, testassert.ErrOf(ReadSnapshot(root, s.Entry.TaskID)))
-	testassert.NoErr(t, testassert.ErrOf(ScanContext(context.Background(), root)))
-	testassert.NoErr(t, pendingContext(context.Background(), root, []string{s.Entry.TaskID}))
+	testassert.NoErr(t, testassert.ErrOf(ScanContext(t.Context(), root)))
+	testassert.NoErr(t, pendingContext(t.Context(), root, []string{s.Entry.TaskID}))
 	testassert.Err(t, testassert.ErrOf(operationRecords(root)), "full journal inspection accepted invalid JSON")
 }
 
@@ -153,18 +152,11 @@ func TestJournalInitMaintenanceAndRetention(t *testing.T) {
 	journalHistory(t, root, "", committedJournalRetention+5)
 	testassert.Err(t, testassert.ErrOf(MigrateCards(root, InitOptions{})), "legacy partition bypassed active writer maintenance")
 	testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{Maintenance: true})))
-	files, err := fs.ListDirectory(root, control(root, "operations", "committed"))
-	if err != nil || len(files) != committedJournalRetention {
-		t.Fatalf("retention: %d %v", len(files), err)
+	testassert.Len(t, mustListDir(t, root, control(root, "operations", "committed")), committedJournalRetention, "retention")
+	for i := range 6 {
+		testassert.False(t, mustRegularExists(t, root, control(root, "operations", "committed", fmt.Sprintf("history-%04d.json", i))), "old history survived: %d", i)
 	}
-	for i := 0; i < 6; i++ {
-		if ok, err := fs.RegularFileExists(root, control(root, "operations", "committed", fmt.Sprintf("history-%04d.json", i))); err != nil || ok {
-			t.Fatalf("old history survived: %d %v", i, err)
-		}
-	}
-	if n, err := MigrateCards(root, InitOptions{}); err != nil || n != 0 {
-		t.Fatalf("repeat init: %d %v", n, err)
-	}
+	mustMigrate(t, root, InitOptions{}, 0)
 }
 
 func TestJournalRetentionPinsMigrationEvidence(t *testing.T) {
@@ -176,10 +168,8 @@ func TestJournalRetentionPinsMigrationEvidence(t *testing.T) {
 	testassert.NoErr(t, os.Chtimes(path, old, old))
 	journalHistory(t, root, "committed", committedJournalRetention+5)
 	testassert.NoErr(t, testassert.ErrOf(MigrateCards(root, InitOptions{})))
-	records, err := operationRecords(root)
-	if err != nil || len(records) != committedJournalRetention+1 {
-		t.Fatalf("lost pinned migration: %d %v", len(records), err)
-	}
+	records := mustOpRecords(t, root)
+	testassert.Len(t, records, committedJournalRetention+1, "lost pinned migration")
 	testassert.NoErr(t, validateMigrationStaging(root, records))
 	testassert.NoErr(t, testassert.ErrOf(fs.ReadRegularFile(root, path)))
 }
@@ -250,31 +240,7 @@ func TestJournalPartitionKillRestart(t *testing.T) {
 			// An unrelated prepared record must survive even a kill during pruning.
 			other := OperationRecord{Schema: 1, ID: "other-pending", Phase: "prepared", Revisions: map[string]uint64{"20260908-other-task": 1}}
 			testassert.NoErr(t, writeOperation(root, control(root, "operations", "pending", other.ID+".json"), other, false))
-			cmd := exec.Command(os.Args[0], "-test.run=^TestJournalPartitionCrashChild$")
-			cmd.Env = append(os.Environ(), "KANDER_TEST_PARTITION_ROOT="+root, "KANDER_TEST_PARTITION_STAGE="+stage)
-			stdout, err := cmd.StdoutPipe()
-			testassert.NoErr(t, err)
-			cmd.Stderr = os.Stderr
-			testassert.NoErr(t, cmd.Start())
-			t.Cleanup(func() {
-				if cmd.ProcessState == nil {
-					_ = cmd.Process.Kill()
-					_ = cmd.Wait()
-				}
-			})
-			reached := make(chan bool, 1)
-			go func() {
-				scanner := bufio.NewScanner(stdout)
-				reached <- scanner.Scan() && scanner.Text() == "crash-boundary"
-			}()
-			select {
-			case ok := <-reached:
-				testassert.True(t, ok, "child failed before checkpoint")
-			case <-time.After(15 * time.Second):
-				t.Fatal("checkpoint timeout")
-			}
-			testassert.NoErr(t, cmd.Process.Kill())
-			testassert.Err(t, cmd.Wait(), "child was not killed")
+			killAtBoundary(t, "TestJournalPartitionCrashChild", "crash-boundary", "KANDER_TEST_PARTITION_ROOT="+root, "KANDER_TEST_PARTITION_STAGE="+stage)
 			testassert.NoErr(t, testassert.ErrOf(fs.ReadRegularFile(root, control(root, "operations", "pending", other.ID+".json"))), "pruning lost prepared transaction")
 			if stage == "prepared" || stage == "journal-partitioned" {
 				testassert.Err(t, testassert.ErrOf(ReadSnapshot(root, s.Entry.TaskID)), "pending update became visible")
@@ -283,12 +249,8 @@ func TestJournalPartitionKillRestart(t *testing.T) {
 			testassert.NoErr(t, RecoverTransactions(root), "repeat recovery")
 			current := transactionSnapshot(t, root, s.Entry.TaskID)
 			testassert.False(t, current.Revision != s.Revision+1 || current.Text != r.Files[0].After || current.OperationID != r.ID, "incorrect recovery: %+v", current)
-			pending, err := fs.ListDirectory(root, control(root, "operations", "pending"))
-			testassert.False(t, err != nil || len(pending) != 0, "pending after recovery: %v %v", pending, err)
-			committed, err := fs.ListDirectory(root, control(root, "operations", "committed"))
-			if err != nil || len(committed) != committedJournalRetention {
-				t.Fatalf("pruning did not resume: %d %v", len(committed), err)
-			}
+			testassert.Len(t, mustListDir(t, root, control(root, "operations", "pending")), 0, "pending after recovery")
+			testassert.Len(t, mustListDir(t, root, control(root, "operations", "committed")), committedJournalRetention, "pruning did not resume")
 		})
 	}
 }
@@ -299,16 +261,13 @@ func TestJournalCleanupSerializesWithProcessReader(t *testing.T) {
 	journalHistory(t, root, "committed", committedJournalRetention+5)
 	var cmd *exec.Cmd
 	var messages <-chan string
-	err := withJournalLock(root, false, func() error {
+	testassert.NoErr(t, withJournalLock(root, false, func() error {
 		cmd, messages = journalChild(t, root, "reader", s.Entry.TaskID)
 		journalChildBlocked(t, messages)
 		return pruneCommitted(root, func(string) error { return nil })
-	})
-	testassert.NoErr(t, err)
+	}))
 	journalChildComplete(t, cmd, messages)
-	if _, err := os.Stat(control(root, "operations", "committed", fmt.Sprintf("history-%04d.json", 0))); !os.IsNotExist(err) {
-		t.Fatal("old record not pruned", err)
-	}
+	requireNotExist(t, control(root, "operations", "committed", fmt.Sprintf("history-%04d.json", 0)), "old record not pruned")
 }
 
 func TestJournalProcessChild(t *testing.T) {
@@ -506,22 +465,16 @@ func TestJournalReplayConflictOrder(t *testing.T) {
 				allowedErrors = append(allowedErrors, kanbanError("board.transaction_conflict", rel).Message)
 			}
 			for range 2 {
-				var refusal *Error
-				if err := RecoverTransactions(root); !errors.As(err, &refusal) ||
-					refusal.Code != "board.transaction_conflict" || !slices.Contains(allowedErrors, refusal.Message) {
-					t.Fatalf("unexpected first refusal: %v, allowed %v", err, allowedErrors)
-				}
+				refusal := requireBoardCode(t, RecoverTransactions(root), "board.transaction_conflict")
+				testassert.True(t, slices.Contains(allowedErrors, refusal.Message), "unexpected first refusal: %v, allowed %v", refusal, allowedErrors)
 				for i, name := range names {
-					data, err := os.ReadFile(path(i))
 					switch {
 					case i == 3 || i == 0 && invalidVersions:
-						if !errors.Is(err, os.ErrNotExist) {
-							t.Fatalf("%s should remain absent: %q, %v", name, data, err)
-						}
+						requireNotExist(t, path(i), "%s should remain absent", name)
 					case i == 0:
-						testassert.False(t, err != nil || string(data) != "journal", "earlier write %s: %q, %v", name, data, err)
+						testassert.Eq(t, testkit.ReadFile(t, path(i)), "journal", "earlier write %s", name)
 					default:
-						testassert.False(t, err != nil || string(data) != "external", "conflicted file %s: %q, %v", name, data, err)
+						testassert.Eq(t, testkit.ReadFile(t, path(i)), "external", "conflicted file %s", name)
 					}
 				}
 				for _, c := range cards {
@@ -529,8 +482,8 @@ func TestJournalReplayConflictOrder(t *testing.T) {
 					if invalidVersions {
 						want, owner = want+1, "other"
 					}
-					v, err := readVersion(root, c.Entry.TaskID)
-					testassert.False(t, err != nil || v.Revision != want || v.OperationID != owner, "refusal changed version of %s: %+v, %v", c.Entry.TaskID, v, err)
+					v := mustReadVersion(t, root, c.Entry.TaskID)
+					testassert.False(t, v.Revision != want || v.OperationID != owner, "refusal changed version of %s: %+v", c.Entry.TaskID, v)
 				}
 			}
 		})
@@ -597,12 +550,11 @@ func TestJournalReplayAcrossMemberMoves(t *testing.T) {
 					after := transactionSnapshot(t, root, before.Entry.TaskID)
 					testassert.False(t, after.Text != before.Text+"\nupdated\n" || after.Entry.State != "todo" ||
 						after.OperationID != ids[0] || after.Revision != before.Revision+1, "replayed %s into %s, revision %d, operation %s", before.Entry.TaskID, after.Entry.State, after.Revision, after.OperationID)
-					v, err := readVersion(root, before.Entry.TaskID)
-					testassert.False(t, err != nil || !v.ContractFrozen, "contract freeze after replay: %+v, %v", v, err)
-					testassert.ErrIs(t, testassert.ErrOf(os.Stat(before.Entry.Path)), os.ErrNotExist, "source after replay")
+					v := mustReadVersion(t, root, before.Entry.TaskID)
+					testassert.True(t, v.ContractFrozen, "contract freeze after replay: %+v", v)
+					requireNotExist(t, before.Entry.Path, "source after replay")
 				}
-				b, err := os.ReadFile(filepath.Join(root, "todo", dir.Entry.TaskID, "artifact.bin"))
-				testassert.False(t, err != nil || !slices.Equal(b, newData), "replayed attachment = %x, %v", b, err)
+				testassert.True(t, slices.Equal([]byte(testkit.ReadFile(t, filepath.Join(root, "todo", dir.Entry.TaskID, "artifact.bin"))), newData), "replayed attachment mismatch")
 			}
 		})
 	}
@@ -613,32 +565,27 @@ func checkMemberMoveCut(t *testing.T, root, cut, op string, first, second Snapsh
 	moved := map[string]int{"entry-renamed": 1, "version-written": 2, "revision": 2}[cut]
 	advanced := 0
 	for i, card := range []Snapshot{first, second} {
-		want := card.Entry.Path
-		other := filepath.Join(root, "todo", filepath.Base(want))
+		want, other := card.Entry.Path, filepath.Join(root, "todo", filepath.Base(card.Entry.Path))
 		if i < moved {
 			want, other = other, want
 		}
-		testassert.ErrIs(t, testassert.ErrOf(os.Stat(other)), os.ErrNotExist, "unexpected duplicate at %s, cut %s", other, cut)
+		requireNotExist(t, other, "unexpected duplicate at %s, cut %s", other, cut)
 		if card.Entry.IsDirectory() {
 			want = filepath.Join(want, "spec.md")
 		}
-		data, err := os.ReadFile(want)
 		text := card.Text
 		if cut != "prepared" && (cut != "file-written" || i == 0) {
 			text += "\nupdated\n"
 		}
-		testassert.False(t, err != nil || string(data) != text, "member %s bytes at %s: %v", card.Entry.TaskID, cut, err)
-		v, err := readVersion(root, card.Entry.TaskID)
-		testassert.NoErr(t, err)
+		testassert.Eq(t, testkit.ReadFile(t, want), text, "member %s bytes at %s", card.Entry.TaskID, cut)
+		v := mustReadVersion(t, root, card.Entry.TaskID)
 		if v.Revision == card.Revision+1 && v.OperationID == op && v.ContractFrozen {
 			advanced++
 		} else if v.Revision != card.Revision || v.OperationID != card.OperationID {
 			t.Fatalf("partial revision at %s: %+v", cut, v)
 		}
 	}
-	if want := map[string]int{"version-written": 1, "revision": 2}[cut]; advanced != want {
-		t.Fatalf("%d revisions advanced at %s, want %d", advanced, cut, want)
-	}
+	testassert.Eq(t, advanced, map[string]int{"version-written": 1, "revision": 2}[cut], "revisions advanced at %s", cut)
 }
 
 // A current writer requires directory cards, but a prepared legacy journal
@@ -657,8 +604,7 @@ func TestJournalReplayLegacyRelocation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := tempBoard(t)
-			source := filepath.Join("backlog", id+".md")
-			target := filepath.Join("todo", id+".md")
+			source, target := filepath.Join("backlog", id+".md"), filepath.Join("todo", id+".md")
 			writeCard(t, root, "todo", id, tc.observed)
 			testassert.NoErr(t, ensureControl(root))
 			if tc.versionOwner != "" {
@@ -669,19 +615,19 @@ func TestJournalReplayLegacyRelocation(t *testing.T) {
 				Revisions: map[string]uint64{id: 1}, Files: []FileChange{{Path: source, Before: &before, After: staged}},
 				Entries: []EntryChange{{From: source, To: target, Kind: "small", Text: staged}}}
 			testassert.NoErr(t, writeOperation(root, control(root, "operations", "pending", r.ID+".json"), r, false))
-			err := RecoverTransactions(root)
-			var conflict *Error
-			testassert.False(t, tc.success && err != nil || !tc.success && (!errors.As(err, &conflict) || conflict.Code != "board.transaction_conflict"), "recover returned %v", err)
-			v, err := readVersion(root, id)
-			testassert.NoErr(t, err)
+			if tc.success {
+				testassert.NoErr(t, RecoverTransactions(root))
+			} else {
+				requireBoardCode(t, RecoverTransactions(root), "board.transaction_conflict")
+			}
+			v := mustReadVersion(t, root, id)
 			wantOwner := tc.versionOwner
 			if tc.success {
 				wantOwner = r.ID
 			}
 			testassert.False(t, v.OperationID != wantOwner || (v.Revision == 1) != (wantOwner != ""), "unexpected version after recovery: %+v", v)
-			b, err := os.ReadFile(filepath.Join(root, target))
-			testassert.False(t, err != nil || string(b) != tc.observed, "recovery changed destination: %q, %v", b, err)
-			testassert.ErrIs(t, testassert.ErrOf(os.Stat(filepath.Join(root, source))), os.ErrNotExist, "source after replay")
+			testassert.Eq(t, testkit.ReadFile(t, filepath.Join(root, target)), tc.observed, "recovery changed destination")
+			requireNotExist(t, filepath.Join(root, source), "source after replay")
 		})
 	}
 }

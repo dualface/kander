@@ -60,9 +60,7 @@ func existingBySourceKey(sourceKey string) func(Board) (Entry, bool, error) {
 
 func importCardText(t *testing.T, root, state, id string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, state, id, "spec.md"))
-	testassert.NoErr(t, err)
-	return string(data)
+	return testkit.ReadFile(t, filepath.Join(root, state, id, "spec.md"))
 }
 
 func TestImportTaskPublishesOneBacklogCard(t *testing.T) {
@@ -93,16 +91,11 @@ func TestImportTaskPublishesOneBacklogCard(t *testing.T) {
 	testassert.False(t, ContainsPlaceholder(strings.SplitN(text, "## IMPLEMENTATION", 2)[0]), "imported contract carries an unfilled placeholder")
 	testassert.False(t, selfReviewRe.MatchString(text) || cardReviewRe.MatchString(text), "imported card must not carry review records")
 	for _, name := range []string{"source/github-issue.json", "source/github-issue.md"} {
-		data, err := os.ReadFile(filepath.Join(root, "backlog", want, filepath.FromSlash(name)))
-		testassert.False(t, err != nil || len(data) == 0, "attachment %s: %v", name, err)
+		testassert.NotEq(t, len(testkit.ReadFile(t, filepath.Join(root, "backlog", want, filepath.FromSlash(name)))), 0, "attachment %s", name)
 	}
-	view, err := Scan(root)
-	testassert.NoErr(t, err)
-	entry, ok := view.Entries[want]
+	entry, ok := mustScan(t, root).Entries[want]
 	testassert.False(t, !ok || !entry.IsDirectory() || entry.State != "backlog" || entry.Kind != "small", "entry %+v", entry)
-	if _, err := os.Stat(filepath.Join(root, "todo", want)); !os.IsNotExist(err) {
-		t.Fatal("imported card left backlog without a transition")
-	}
+	requireNotExist(t, filepath.Join(root, "todo", want), "imported card left backlog without a transition")
 }
 
 func TestImportTaskExistingBindingReturnsTheSameCard(t *testing.T) {
@@ -118,9 +111,7 @@ func TestImportTaskExistingBindingReturnsTheSameCard(t *testing.T) {
 	testassert.False(t, !repeated.Existing || repeated.TaskID != first.TaskID || repeated.State != "backlog", "repeated import %+v", repeated)
 	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
 	testassert.NoErr(t, err)
-	if len(entries) != 1 {
-		t.Fatalf("duplicate card published: %d entries", len(entries))
-	}
+	testassert.Len(t, entries, 1, "duplicate card published")
 }
 
 func TestImportTaskReusesReadableIDOrFallsBackToHash(t *testing.T) {
@@ -141,29 +132,23 @@ func TestImportTaskConcurrentSameSourcePublishesOneCard(t *testing.T) {
 	var wait sync.WaitGroup
 	results := make([]ImportResult, workers)
 	errs := make([]error, workers)
-	for index := 0; index < workers; index++ {
-		wait.Add(1)
-		go func(slot int) {
-			defer wait.Done()
+	for slot := range workers {
+		wait.Go(func() {
 			request := importRequest(sourceKey, "gh-acme-tool-7")
 			request.Existing = existingBySourceKey(sourceKey)
 			results[slot], errs[slot] = ImportTask(root, request)
-		}(index)
+		})
 	}
 	wait.Wait()
 	for index, err := range errs {
 		testassert.NoErr(t, err, "import %d", index)
 	}
 	for index := 1; index < workers; index++ {
-		if results[index].TaskID != results[0].TaskID {
-			t.Fatalf("task id %d differs: %+v vs %+v", index, results[index], results[0])
-		}
+		testassert.Eq(t, results[index].TaskID, results[0].TaskID)
 	}
 	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
 	testassert.NoErr(t, err)
-	if len(entries) != 1 {
-		t.Fatalf("concurrent imports produced %d cards", len(entries))
-	}
+	testassert.Len(t, entries, 1, "concurrent imports produced duplicate cards")
 }
 
 func TestImportTaskRecoversAfterInterruptedPublication(t *testing.T) {
@@ -183,8 +168,7 @@ func TestImportTaskRecoversAfterInterruptedPublication(t *testing.T) {
 			testassert.Err(t, testassert.ErrOf(ReadSnapshot(root, id)), "interrupted import is visible as a card")
 			testassert.Err(t, testassert.ErrOf(Scan(root)), "interrupted import is visible to the scan")
 			testassert.NoErr(t, RecoverTransactions(root))
-			snapshot, err := ReadSnapshot(root, id)
-			testassert.NoErr(t, err)
+			snapshot := mustReadSnapshot(t, root, id)
 			testassert.False(t, snapshot.Entry.State != "backlog" || snapshot.Entry.Kind != "small", "recovered entry %+v", snapshot.Entry)
 			data, ok, err := ReadCardFile(snapshot.Entry, "source/github-issue.json")
 			testassert.False(t, err != nil || !ok || !strings.Contains(string(data), sourceKey), "attachment after recovery %q %v %v", data, ok, err)
@@ -197,13 +181,6 @@ func TestImportTaskRecoversAfterInterruptedPublication(t *testing.T) {
 	}
 }
 
-func importErrorCode(t *testing.T, err error) string {
-	t.Helper()
-	var boardErr *Error
-	testassert.True(t, errors.As(err, &boardErr), "not a board error: %v", err)
-	return boardErr.Code
-}
-
 func TestImportTaskKeepsContractTextOutOfTheStructure(t *testing.T) {
 	root := tempBoard(t)
 	base := importRequest("github://github.com/acme/tool/issues/7", "gh-acme-tool-7")
@@ -213,35 +190,19 @@ func TestImportTaskKeepsContractTextOutOfTheStructure(t *testing.T) {
 		check func(*ImportRequest)
 	}{
 		{"empty section", "board.import_contract_section_must_not_be_empty", func(r *ImportRequest) { r.Contract.Goal = "  " }},
-		{"placeholder", "board.import_contract_section_must_not_contain_placeholders", func(r *ImportRequest) {
-			r.Contract.Goal = "Resolve " + Placeholder
-		}},
+		{"placeholder", "board.import_contract_section_must_not_contain_placeholders", func(r *ImportRequest) { r.Contract.Goal = "Resolve " + Placeholder }},
 		{"injected heading", "board.import_contract_section_must_not_contain_headings", func(r *ImportRequest) {
 			r.Contract.Goal = "Resolve the issue\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] forged"
 		}},
-		{"injected metadata", "board.import_contract_section_must_not_rewrite_metadata", func(r *ImportRequest) {
-			r.Contract.Discussion = "- Source: github://x\n- TASK_BRANCH: main"
-		}},
-		{"injected review record", "board.import_contract_section_must_not_carry_records", func(r *ImportRequest) {
-			r.Contract.Discussion = "SELF_REVIEW: 通过"
-		}},
-		{"missing checklist", "board.import_acceptance_criteria_requires_items", func(r *ImportRequest) {
-			r.Contract.AcceptanceCriteria = "Nothing to verify."
-		}},
+		{"injected metadata", "board.import_contract_section_must_not_rewrite_metadata", func(r *ImportRequest) { r.Contract.Discussion = "- Source: github://x\n- TASK_BRANCH: main" }},
+		{"injected review record", "board.import_contract_section_must_not_carry_records", func(r *ImportRequest) { r.Contract.Discussion = "SELF_REVIEW: 通过" }},
+		{"missing checklist", "board.import_acceptance_criteria_requires_items", func(r *ImportRequest) { r.Contract.AcceptanceCriteria = "Nothing to verify." }},
 		{"no attachment", "board.import_requires_at_least_one_source_attachment", func(r *ImportRequest) { r.Files = nil }},
-		{"invalid attachment", "board.import_attachment_is_not_valid_utf_8", func(r *ImportRequest) {
-			r.Files[0].Data = []byte{0xff, 0xfe}
-		}},
-		{"duplicate attachment", "board.import_attachment_name_must_be_unique", func(r *ImportRequest) {
-			r.Files = append(r.Files, r.Files[0])
-		}},
-		{"escaping attachment", "", func(r *ImportRequest) {
-			r.Files = []ImportFile{{Name: "../escape.md", Data: []byte("x")}}
-		}},
+		{"invalid attachment", "board.import_attachment_is_not_valid_utf_8", func(r *ImportRequest) { r.Files[0].Data = []byte{0xff, 0xfe} }},
+		{"duplicate attachment", "board.import_attachment_name_must_be_unique", func(r *ImportRequest) { r.Files = append(r.Files, r.Files[0]) }},
+		{"escaping attachment", "", func(r *ImportRequest) { r.Files = []ImportFile{{Name: "../escape.md", Data: []byte("x")}} }},
 		{"bad slug", "board.slug_may_contain_only_lowercase_ascii_letters_digits_and", func(r *ImportRequest) { r.Slug = "Gh-Acme" }},
-		{"long slug", "board.import_slug_is_too_long", func(r *ImportRequest) {
-			r.Slug = strings.Repeat("a", MaxImportSlug+1)
-		}},
+		{"long slug", "board.import_slug_is_too_long", func(r *ImportRequest) { r.Slug = strings.Repeat("a", MaxImportSlug+1) }},
 		{"bad title", "board.title_must_not_be_empty_or_contain_newlines", func(r *ImportRequest) { r.Title = "two\nlines" }},
 		{"bad type", "board.unknown_task_type", func(r *ImportRequest) { r.Kind = "epic" }},
 		{"bad language", "board.import_language_is_invalid", func(r *ImportRequest) { r.Language = "zh CN\n" }},
@@ -254,12 +215,10 @@ func TestImportTaskKeepsContractTextOutOfTheStructure(t *testing.T) {
 			test.check(&request)
 			_, err := ImportTask(root, request)
 			testassert.Err(t, err, "invalid import was accepted")
-			if test.code != "" && importErrorCode(t, err) != test.code {
-				t.Fatalf("err=%v code=%s want %s", err, importErrorCode(t, err), test.code)
+			if test.code != "" {
+				requireBoardCode(t, err, test.code)
 			}
-			if _, statErr := os.Stat(filepath.Join(root, "backlog", todayPrefix()+"-gh-acme-tool-7-task")); !os.IsNotExist(statErr) {
-				t.Fatal("rejected import published a card")
-			}
+			requireNotExist(t, filepath.Join(root, "backlog", todayPrefix()+"-gh-acme-tool-7-task"), "rejected import published a card")
 		})
 	}
 }
@@ -277,25 +236,18 @@ func TestImportTaskRejectsEmptyAcceptanceAndKeepsSectionsDistinct(t *testing.T) 
 }
 
 func TestTaskTypesAreSortedAndComplete(t *testing.T) {
-	got := TaskTypes()
-	want := []string{"bug", "chore", "feature", "research"}
-	testassert.Eq(t, len(got), len(want), "types %v", got)
-	for index := range want {
-		testassert.Eq(t, got[index], want[index], "types %v", got)
-	}
+	testassert.DeepEq(t, TaskTypes(), []string{"bug", "chore", "feature", "research"})
 }
 
 func TestReadCardFileRejectsEscapingNames(t *testing.T) {
 	root := tempBoard(t)
 	result, err := ImportTask(root, importRequest("github://github.com/acme/tool/issues/7", "gh-acme-tool-7"))
 	testassert.NoErr(t, err)
-	view, err := Scan(root)
-	testassert.NoErr(t, err)
-	entry := view.Entries[result.TaskID]
+	entry := mustScan(t, root).Entries[result.TaskID]
 	testassert.Err(t, testassert.ErrOf3(ReadCardFile(entry, "../escape.md")), "escaping attachment name accepted")
-	if _, ok, err := ReadCardFile(entry, "source/missing.json"); err != nil || ok {
-		t.Fatalf("missing attachment %v %v", ok, err)
-	}
+	_, ok, err := ReadCardFile(entry, "source/missing.json")
+	testassert.NoErr(t, err)
+	testassert.False(t, ok, "missing attachment found")
 	data, ok, err := ReadCardFile(entry, "source/github-issue.md")
 	testassert.False(t, err != nil || !ok || !strings.Contains(string(data), "Issue #7"), "read %q %v %v", data, ok, err)
 }
@@ -341,12 +293,10 @@ func groupCard(t *testing.T, root, slug, state, prerequisite string) string {
 	testassert.NoErr(t, err)
 	id := filepath.Base(target)
 	spec := filepath.Join(target, "spec.md")
-	data, err := os.ReadFile(spec)
-	testassert.NoErr(t, err)
-	text := strings.ReplaceAll(string(data), "<FILL_IN>", "filled")
+	text := strings.ReplaceAll(testkit.ReadFile(t, spec), "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: 20261117-import-group\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\n```text\nPREREQUISITES: "+prerequisite+"\n```\n", 1)
-	testassert.NoErr(t, os.WriteFile(spec, []byte(text), 0o600))
+	testkit.WriteFile(t, spec, text)
 	if state != "backlog" {
 		testassert.NoErr(t, os.Rename(target, filepath.Join(root, state, id)))
 	}
@@ -364,26 +314,20 @@ func TestCheckBoardForImportProblemsSplitsWarningsFromBlockingProblems(t *testin
 	check, err := CheckBoardForImportProblems(root)
 	testassert.NoErr(t, err)
 	testassert.False(t, len(check.Warnings) != 0 || len(check.Blocking) != 1 || !strings.Contains(check.Blocking[0], first) || !strings.Contains(check.Blocking[0], second), "a cycle through an active card blocks: %+v", check)
-	testassert.NoErr(t, // Closing the second card turns the same cycle into a warning about both.
-		os.Rename(filepath.Join(root, "working", second), filepath.Join(root, "done", second)))
+	// Closing the second card turns the same cycle into a warning about both.
+	testassert.NoErr(t, os.Rename(filepath.Join(root, "working", second), filepath.Join(root, "done", second)))
 	check, err = CheckBoardForImportProblems(root)
 	testassert.NoErr(t, err)
 	testassert.False(t, len(check.Blocking) != 0 || len(check.Warnings) != 1 || !strings.Contains(check.Warnings[0].Message, first) || !strings.Contains(check.Warnings[0].Message, second), "a cycle of closed cards is a warning: %+v", check)
-	if want := []string{first, second}; !reflect.DeepEqual(check.Warnings[0].TaskIDs, want) {
-		t.Fatalf("the warning names every card of the cycle: %v, want %v", check.Warnings[0].TaskIDs, want)
-	}
+	testassert.DeepEq(t, check.Warnings[0].TaskIDs, []string{first, second}, "the warning names every card of the cycle")
 	// The unchanged strict check still reports it.
-	if code, _, problems, err := CheckBoardForImport(root); err != nil || code == 0 || len(problems) != 1 {
-		t.Fatalf("CheckBoardForImport: %d %v %v", code, problems, err)
-	}
+	code, _, problems, err := CheckBoardForImport(root)
+	testassert.False(t, err != nil || code == 0 || len(problems) != 1, "CheckBoardForImport: %d %v %v", code, problems, err)
 }
 
 func editPrerequisite(t *testing.T, spec, prerequisite string) {
 	t.Helper()
-	data, err := os.ReadFile(spec)
-	testassert.NoErr(t, err)
-	text := strings.Replace(string(data), "PREREQUISITES: N/A", "PREREQUISITES: "+prerequisite, 1)
-	testassert.NoErr(t, os.WriteFile(spec, []byte(text), 0o600))
+	testkit.WriteFile(t, spec, strings.Replace(testkit.ReadFile(t, spec), "PREREQUISITES: N/A", "PREREQUISITES: "+prerequisite, 1))
 }
 
 func TestDefaultMissingSizeInsertsOneLineIntoDirectoryCardsOnly(t *testing.T) {
@@ -399,32 +343,23 @@ func TestDefaultMissingSizeInsertsOneLineIntoDirectoryCardsOnly(t *testing.T) {
 	spec := func(id string) string { return filepath.Join(root, "backlog", id, "spec.md") }
 	original := map[string]string{}
 	for _, id := range ids[:1] {
-		data, err := os.ReadFile(spec(id))
-		testassert.NoErr(t, err)
-		stripped := sizeLine.ReplaceAllString(string(data), "")
-		testassert.NoErr(t, os.WriteFile(spec(id), []byte(stripped), 0o600))
+		stripped := sizeLine.ReplaceAllString(testkit.ReadFile(t, spec(id)), "")
+		testkit.WriteFile(t, spec(id), stripped)
 		original[id] = stripped
 	}
-	beta, err := os.ReadFile(spec(ids[1]))
-	testassert.NoErr(t, err)
+	beta := testkit.ReadFile(t, spec(ids[1]))
 	legacy := filepath.Join(root, "backlog", "20261117-legacy-task.md")
-	testassert.NoErr(t, os.WriteFile(legacy, []byte("# Legacy\n\n- TYPE: Feature\n"), 0o600))
+	testkit.WriteFile(t, legacy, "# Legacy\n\n- TYPE: Feature\n")
 	changed, err := DefaultMissingSize(root)
 	testassert.NoErr(t, err)
-	if want := []SizeDefault{{TaskID: ids[0], Document: "backlog/" + ids[0] + "/spec.md", Original: original[ids[0]]}}; !reflect.DeepEqual(changed, want) {
-		t.Fatalf("changed %+v, want %+v", changed, want)
-	}
-	got, _ := os.ReadFile(spec(ids[0]))
-	testassert.False(t, string(got) != DefaultedSizeText(original[ids[0]]) || strings.Count(string(got), "- SIZE: large\n") != 1, "the card gains exactly one SIZE line:\n%s", got)
-	if after, _ := os.ReadFile(spec(ids[1])); string(after) != string(beta) {
-		t.Fatal("a card with a SIZE line is left alone")
-	}
-	if after, _ := os.ReadFile(legacy); string(after) != "# Legacy\n\n- TYPE: Feature\n" {
-		t.Fatal("a legacy file card is left alone")
-	}
-	if again, err := DefaultMissingSize(root); err != nil || len(again) != 0 {
-		t.Fatalf("a second run changes nothing: %+v %v", again, err)
-	}
+	testassert.DeepEq(t, changed, []SizeDefault{{TaskID: ids[0], Document: "backlog/" + ids[0] + "/spec.md", Original: original[ids[0]]}})
+	got := testkit.ReadFile(t, spec(ids[0]))
+	testassert.False(t, got != DefaultedSizeText(original[ids[0]]) || strings.Count(got, "- SIZE: large\n") != 1, "the card gains exactly one SIZE line:\n%s", got)
+	testassert.Eq(t, testkit.ReadFile(t, spec(ids[1])), beta, "a card with a SIZE line is left alone")
+	testassert.Eq(t, testkit.ReadFile(t, legacy), "# Legacy\n\n- TYPE: Feature\n", "a legacy file card is left alone")
+	again, err := DefaultMissingSize(root)
+	testassert.NoErr(t, err)
+	testassert.Len(t, again, 0, "a second run changes nothing")
 }
 
 func TestClassifyImportProblemsOrdersItsResult(t *testing.T) {
@@ -445,21 +380,16 @@ func TestClassifyImportProblemsOrdersItsResult(t *testing.T) {
 	testassert.False(t, len(want.Blocking) != 2 || want.Blocking[0] >= want.Blocking[1], "blocking lines are sorted: %v", want.Blocking)
 	for i := range problems {
 		rotated := append(append([]Problem{}, problems[i:]...), problems[:i]...)
-		if got := classifyImportProblems(b, rotated); !reflect.DeepEqual(got, want) {
-			t.Fatalf("input order %d changes the result: %+v vs %+v", i, got, want)
-		}
+		testassert.DeepEq(t, classifyImportProblems(b, rotated), want, "input order %d changes the result", i)
 	}
 }
 
 func TestImportCheckNamesTheCardsOfABatchProblemOnce(t *testing.T) {
-	root := tempBoard(t)
-	testassert.NoErr(t, InitStorage(root))
-	first := gateCard(t, root, "batch-first")
-	second := gateCard(t, root, "batch-second")
-	gatePlan(t, root, []string{first, second}, noReviewRequirements())
+	root, ids, _ := seedGateCards(t, noReviewRequirements(), "batch-first", "batch-second")
+	first, second := ids[0], ids[1]
 	// A legacy board whose plan target lags the runtime batch.
-	driftBatchTarget(t, root, "batch", strings.Repeat("c", 40))
-	mismatch := strings.Repeat("b", 40) + " != batch target " + strings.Repeat("c", 40)
+	driftBatchTarget(t, root, "batch", sha("c"))
+	mismatch := sha("b") + " != batch target " + sha("c")
 	matching := func(check ImportCheck) (warnings []ImportFinding, blocking int) {
 		for _, w := range check.Warnings {
 			if strings.Contains(w.Message, mismatch) {
@@ -475,13 +405,11 @@ func TestImportCheckNamesTheCardsOfABatchProblemOnce(t *testing.T) {
 	}
 	// One member is still working: the batch problem concerns it, and blocks once.
 	testassert.NoErr(t, os.Rename(filepath.Join(root, "working", first), filepath.Join(root, "done", first)))
-	if warnings, blocking := matching(run()); len(warnings) != 0 || blocking == 0 {
-		t.Fatalf("a batch problem with an active member blocks: warnings %+v blocking %d", warnings, blocking)
-	}
+	warnings, blocking := matching(run())
+	testassert.False(t, len(warnings) != 0 || blocking == 0, "a batch problem with an active member blocks: warnings %+v blocking %d", warnings, blocking)
 	// Every member closed: the problem is one warning that names the whole batch.
 	testassert.NoErr(t, os.Rename(filepath.Join(root, "working", second), filepath.Join(root, "done", second)))
-	check := run()
-	warnings, blocking := matching(check)
+	warnings, blocking = matching(run())
 	want := []string{first, second}
 	slices.Sort(want)
 	testassert.False(t, len(warnings) == 0 || blocking != 0, "closed members: warnings %+v blocking %d", warnings, blocking)
@@ -491,25 +419,23 @@ func TestImportCheckNamesTheCardsOfABatchProblemOnce(t *testing.T) {
 		seen[w.Message] = true
 	}
 	// The same checks reach the problem through both cards, and report it once per message.
-	testassert.Eq(t, len(warnings), 1, "a batch problem is one warning, not one per checked card: %+v", warnings)
+	testassert.Len(t, warnings, 1, "a batch problem is one warning, not one per checked card: %+v", warnings)
 }
 
 func TestImportCheckLeavesAnUnrelatedActiveCardOutOfABatchProblem(t *testing.T) {
 	root := tempBoard(t)
-	testassert.NoErr(t, InitStorage(root))
-	closed := gateCard(t, root, "closed-batch")
-	active := gateCard(t, root, "active-batch")
+	closed, active := gateCard(t, root, "closed-batch"), gateCard(t, root, "active-batch")
 	requirements := noReviewRequirements()
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-two-batches", Author: "coordinator", Basis: "two batches of one plan", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{closed, active}, Batches: []ReviewPlanBatch{
-		{BatchID: "first", TaskIDs: []string{closed}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: requirements},
-		{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{active}, Base: strings.Repeat("b", 40), TargetCommit: strings.Repeat("d", 40), Requirements: requirements},
+		{BatchID: "first", TaskIDs: []string{closed}, Base: sha("a"), TargetCommit: sha("b"), Requirements: requirements},
+		{BatchID: "second", PreviousBatchID: "first", TaskIDs: []string{active}, Base: sha("b"), TargetCommit: sha("d"), Requirements: requirements},
 	}}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	driftBatchTarget(t, root, "first", strings.Repeat("c", 40))
+	driftBatchTarget(t, root, "first", sha("c"))
 	testassert.NoErr(t, os.Rename(filepath.Join(root, "working", closed), filepath.Join(root, "done", closed)))
 	check, err := CheckBoardForImportProblems(root)
 	testassert.NoErr(t, err)
-	mismatch := strings.Repeat("b", 40) + " != batch target " + strings.Repeat("c", 40)
+	mismatch := sha("b") + " != batch target " + sha("c")
 	testassert.NotContains(t, strings.Join(check.Blocking, "\n"), mismatch, "the problem of the closed batch must not block through the active card: %v", check.Blocking)
 	var named [][]string
 	for _, w := range check.Warnings {
@@ -521,22 +447,17 @@ func TestImportCheckLeavesAnUnrelatedActiveCardOutOfABatchProblem(t *testing.T) 
 }
 
 func TestImportCheckReportsABatchProblemOnceAcrossTheEvidenceAndGateChecks(t *testing.T) {
-	root := tempBoard(t)
-	testassert.NoErr(t, InitStorage(root))
-	first := gateCard(t, root, "evidence-first")
-	second := gateCard(t, root, "evidence-second")
-	ids := []string{first, second}
-	gatePlan(t, root, ids, archiveRequirements())
+	root, ids, _ := seedGateCards(t, archiveRequirements(), "evidence-first", "evidence-second")
 	// A published run makes the evidence check reach the batch problem too,
 	// wrapped with the run ID, besides the import gate that reports it bare.
 	gateRun(t, root, archiveInput(ids, "evidence-run", "PMQA"), emptyFindings())
-	driftBatchTarget(t, root, "batch", strings.Repeat("c", 40))
+	driftBatchTarget(t, root, "batch", sha("c"))
 	for _, id := range ids {
 		testassert.NoErr(t, os.Rename(filepath.Join(root, "working", id), filepath.Join(root, "done", id)))
 	}
 	check, err := CheckBoardForImportProblems(root)
 	testassert.NoErr(t, err)
-	mismatch := strings.Repeat("b", 40) + " != batch target " + strings.Repeat("c", 40)
+	mismatch := sha("b") + " != batch target " + sha("c")
 	testassert.NotContains(t, strings.Join(check.Blocking, "\n"), mismatch, "a closed batch must not block: %v", check.Blocking)
 	var named []ImportFinding
 	for _, w := range check.Warnings {
@@ -558,9 +479,8 @@ func TestImportAtomicRemnantRecognizesOnlyInterruptedWrites(t *testing.T) {
 		card + "/attachments/.a.b.txt.12.34.tmp": card + "/attachments/a.b.txt",
 		card + "/..hidden.1.2.tmp":               card + "/.hidden",
 	} {
-		if got, ok := ImportAtomicRemnant(rel); !ok || got != target {
-			t.Errorf("%s: got %q %v, want %q", rel, got, ok, target)
-		}
+		got, ok := ImportAtomicRemnant(rel)
+		testassert.CheckFalse(t, !ok || got != target, "%s: got %q %v, want %q", rel, got, ok, target)
 	}
 	for _, rel := range []string{
 		".kander/versions/.prompt.txt.tmp",
@@ -576,9 +496,8 @@ func TestImportAtomicRemnantRecognizesOnlyInterruptedWrites(t *testing.T) {
 		"backlog/notes/.a.1.2.tmp",
 		"unknown/20260901-bench-card-task/.a.1.2.tmp",
 	} {
-		if target, ok := ImportAtomicRemnant(rel); ok {
-			t.Errorf("%s was taken for a remnant of %q", rel, target)
-		}
+		target, ok := ImportAtomicRemnant(rel)
+		testassert.CheckFalse(t, ok, "%s was taken for a remnant of %q", rel, target)
 	}
 }
 
@@ -592,7 +511,7 @@ func TestRecoverTransactionsLeavesAtomicWriteRemnants(t *testing.T) {
 		filepath.Join(cardPath, ".spec.md.3.4.tmp"):                   "card bytes",
 	}
 	for path, text := range remnants {
-		testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o600))
+		testkit.WriteFile(t, path, text)
 	}
 	testassert.NoErr(t, RecoverTransactions(root))
 	for path, text := range remnants {
@@ -611,10 +530,8 @@ func TestImportCheckPreservesUnresolvedHistoricalReviewAndRejectsDamage(t *testi
 	// Import validation is a separate storage check; it grants neither closure
 	// nor completion and cannot suppress a broken immutable report digest.
 	testassert.Err(t, testassert.ErrOf(IntegrationReviewProgress(s.root, s.ids[0])), "import check bypassed ordinary completion")
-	snapshot, err := ReadSnapshot(s.root, s.ids[0])
-	testassert.NoErr(t, err)
-	path := filepath.Join(snapshot.Entry.Path, "reviews", s.run.RunID, "report.md")
-	testassert.NoErr(t, os.WriteFile(path, []byte("tampered\n"), 0600))
+	snapshot := mustReadSnapshot(t, s.root, s.ids[0])
+	testkit.WriteFile(t, filepath.Join(snapshot.Entry.Path, "reviews", s.run.RunID, "report.md"), "tampered\n")
 	code, _, _, err = CheckBoardForImport(s.root)
 	testassert.False(t, err == nil && code == 0, "damaged historical original passed import consistency")
 }

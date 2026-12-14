@@ -1,7 +1,6 @@
 package board
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func bindWrapUpFixture(t *testing.T, root string, in *DispatchInput) {
@@ -26,17 +26,11 @@ func bindWrapUpFixture(t *testing.T, root string, in *DispatchInput) {
 
 func fixBindingFixture(t *testing.T) (string, DispatchInput, ReviewRun, ReviewFinding) {
 	t.Helper()
-	root := tempBoard(t)
-	id := gateCard(t, root, "binding")
-	gatePlan(t, root, []string{id}, archiveRequirements())
+	root, id, _ := seedGateBoard(t, "binding", archiveRequirements())
 	f := ReviewFinding{ID: "PM-01", Tier: "medium", Text: "需要修复", Evidence: "file.go:1"}
-	findings := emptyFindings()
-	findings.Findings = []ReviewFinding{f}
-	run := gateRun(t, root, archiveInput([]string{id}, "pm-binding", "PMQA"), findings)
+	run := gateRun(t, root, archiveInput([]string{id}, "pm-binding", "PMQA"), findingsWith([]ReviewFinding{f}))
 	assignGate(t, root, run, map[string][]string{f.ID: {id}})
-	s := transactionSnapshot(t, root, id)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
-	s = transactionSnapshot(t, root, id)
+	s := mustMoveID(t, root, id, "review")
 	in := dispatchInput(s, "fix-binding")
 	in.Kind, in.Base = "fix", run.Commit
 	in.Evidence.Fix = &DispatchFixBinding{BatchID: run.BatchID, Findings: []DispatchFindingReference{{FindingRef: FindingRef{run.RunID, f.ID}}}}
@@ -94,9 +88,7 @@ func TestDispatchFixBindingRelocatesAndReplays(t *testing.T) {
 func TestDispatchFixExistingAuthorOriginals(t *testing.T) {
 	root, in, run, f := fixBindingFixture(t)
 	d := ReviewDisposition{RecordID: "author-one", RunID: run.RunID, FindingID: f.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: "已复现"}
-	s := transactionSnapshot(t, root, in.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "working")))
-	s = transactionSnapshot(t, root, in.TaskID)
+	s := mustMoveID(t, root, in.TaskID, "working")
 	testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 	testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, in)), "omitted existing author original")
 	ref := DispatchAuthorReference{Finding: FindingRef{run.RunID, f.ID}, RecordID: d.RecordID, Author: d.Author, Artifact: ArtifactReference{in.TaskID, dispositionPath(d)}}
@@ -108,17 +100,14 @@ func TestDispatchFixExistingAuthorOriginals(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, grant, "working")))
 	s = transactionSnapshot(t, root, in.TaskID)
 	path := filepath.Join(s.Entry.Path, dispositionPath(d))
-	raw, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
+	raw := testkit.ReadFile(t, path)
 	testassert.NoErr(t, os.Remove(path))
 	testassert.Err(t, ValidateDispatchEvidence(root, in.TaskID, in.ID), "missing author original accepted")
-	testassert.NoErr(t, os.WriteFile(path, raw, 0600))
-	d.RecordID = "author-two"
-	d.PreviousRecordID = "author-one"
-	d.Authorization = &grant.Authorization
+	testkit.WriteFile(t, path, raw)
+	d.RecordID, d.PreviousRecordID, d.Authorization = "author-two", "author-one", &grant.Authorization
 	testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 	replay := prepareTestDispatch(t, root, in)
-	testassert.Eq(t, len(replay.Input.Evidence.Fix.Authors), 1, "retry rebound later author revision")
+	testassert.Len(t, replay.Input.Evidence.Fix.Authors, 1, "retry rebound later author revision")
 	testassert.NoErr(t, ValidateDispatchEvidence(root, in.TaskID, in.ID))
 }
 
@@ -128,29 +117,23 @@ func TestDispatchFixIncompleteOriginalRejectedBeforeAttempt(t *testing.T) {
 	s := transactionSnapshot(t, root, in.TaskID)
 	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, "reviews", run.RunID, "report.md")))
 	testassert.Err(t, testassert.ErrOf(BeginDispatchAttempt(root, in.TaskID, in.ID, d.Revision)), "incomplete original sent")
-	current, err := ReadDispatch(root, in.TaskID, in.ID)
-	testassert.NoErr(t, err)
+	current := mustReadDispatch(t, root, in.TaskID, in.ID)
 	testassert.False(t, current.Attempts != 0 || current.State != DispatchPrepared, "attempt persisted on invalid evidence")
 }
 
 func TestDispatchInputRejectsUnknownEvidenceJSON(t *testing.T) {
 	var in DispatchInput
 	testassert.Err(t, DecodeReviewJSON([]byte(`{"evidence":{"fix":{"batch_id":"one","findings":[],"typo":true}}}`), &in), "unknown binding silently ignored")
-	data, _ := json.Marshal(DispatchEvidence{})
-	if string(data) != "{}" {
-		t.Fatal(string(data))
-	}
+	testassert.Eq(t, string(testkit.MarshalJSON(t, DispatchEvidence{})), "{}")
 }
 
 func TestDispatchFixLegacyRequiresExplicitMapping(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "legacy-dispatch")
-	run := finalizedRun(t, root, archiveInput([]string{id}, "legacy-fix", "PMQA"))
-	run = publishRun(t, root, run.RunID)
+	run := publishRun(t, root, finalizedRun(t, root, archiveInput([]string{id}, "legacy-fix", "PMQA")).RunID)
 	in := DispatchInput{ID: "legacy-dispatch", TaskID: id, Kind: "fix", Message: "修复映射问题", Base: run.Commit, Evidence: DispatchEvidence{Fix: &DispatchFixBinding{BatchID: run.BatchID, Findings: []DispatchFindingReference{{FindingRef: FindingRef{run.RunID, "PM-01"}}}}}}
 	testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, in)), "legacy prose inferred findings")
-	findings := emptyFindings()
-	findings.Findings = []ReviewFinding{{ID: "PM-01", Tier: "medium", Text: "人工映射条目", Evidence: "report.md:1"}}
+	findings := findingsWith([]ReviewFinding{{ID: "PM-01", Tier: "medium", Text: "人工映射条目", Evidence: "report.md:1"}})
 	mapping := LegacyFindingMap{RunID: run.RunID, ReportHash: run.Hashes["report.md"], Author: "human", Basis: "显式完整映射", Complete: true, Findings: findings, Locations: []LegacyFindingLocation{{FindingID: "PM-01", StartLine: 1, EndLine: 1, Quote: "PASS"}}}
 	testassert.NoErr(t, MapLegacyReview(root, mapping))
 	assignGate(t, root, run, map[string][]string{"PM-01": {id}})
@@ -160,17 +143,12 @@ func TestDispatchFixLegacyRequiresExplicitMapping(t *testing.T) {
 
 func TestDispatchFixRejectsSupersededRoundAndCarriesLineageAuthors(t *testing.T) {
 	root, in, run, f := fixBindingFixture(t)
-	s := transactionSnapshot(t, root, in.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "working")))
-	s = transactionSnapshot(t, root, in.TaskID)
+	s := mustMoveID(t, root, in.TaskID, "working")
 	record := ReviewDisposition{RecordID: "prior-author", RunID: run.RunID, FindingID: f.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: "已确认原问题"}
 	testassert.NoErr(t, SubmitReviewDisposition(root, record, s.Revision))
 	nextInput := archiveInput([]string{in.TaskID}, "pm-next", "PMQA")
-	nextInput.PreviousRunID = run.RunID
-	nextInput.ReviewedCommit = run.Commit
-	nextFindings := emptyFindings()
-	nextFindings.Findings = []ReviewFinding{{ID: "PM-02", Tier: "medium", Text: "前轮仍未关闭", Evidence: "file.go:2", Lineage: &FindingRef{run.RunID, f.ID}}}
-	next := gateRun(t, root, nextInput, nextFindings)
+	nextInput.PreviousRunID, nextInput.ReviewedCommit = run.RunID, run.Commit
+	next := gateRun(t, root, nextInput, findingsWith([]ReviewFinding{{ID: "PM-02", Tier: "medium", Text: "前轮仍未关闭", Evidence: "file.go:2", Lineage: &FindingRef{run.RunID, f.ID}}}))
 	assignGate(t, root, next, map[string][]string{"PM-02": {in.TaskID}})
 	testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, in)), "superseded run dispatched")
 	in.Evidence.Fix.Findings = []DispatchFindingReference{{FindingRef: FindingRef{next.RunID, "PM-02"}, PreviousRunID: run.RunID}}
@@ -181,26 +159,19 @@ func TestDispatchFixRejectsSupersededRoundAndCarriesLineageAuthors(t *testing.T)
 
 func nonBlockingFixFixture(t *testing.T, blocking bool) (string, DispatchInput, ReviewRun, ReviewFinding, ReviewFinding) {
 	t.Helper()
-	root := tempBoard(t)
-	id := gateCard(t, root, "nonblock")
-	gatePlan(t, root, []string{id}, archiveRequirements())
-	findings := emptyFindings()
+	root, id, _ := seedGateBoard(t, "nonblock", archiveRequirements())
 	nb := ReviewFinding{ID: "PM-NB", Tier: "low", Text: "建议整理命名", Evidence: "file.go:3"}
-	findings.NonBlocking = []ReviewFinding{nb}
 	var blockingFinding ReviewFinding
-	if blocking {
-		blockingFinding = ReviewFinding{ID: "PM-01", Tier: "medium", Text: "需要修复", Evidence: "file.go:1"}
-		findings.Findings = []ReviewFinding{blockingFinding}
-	}
-	run := gateRun(t, root, archiveInput([]string{id}, "pm-nb", "PMQA"), findings)
+	var blockingList []ReviewFinding
 	items := map[string][]string{nb.ID: {id}}
 	if blocking {
+		blockingFinding = ReviewFinding{ID: "PM-01", Tier: "medium", Text: "需要修复", Evidence: "file.go:1"}
+		blockingList = []ReviewFinding{blockingFinding}
 		items[blockingFinding.ID] = []string{id}
 	}
+	run := gateRun(t, root, archiveInput([]string{id}, "pm-nb", "PMQA"), findingsWith(blockingList, nb))
 	assignGate(t, root, run, items)
-	s := transactionSnapshot(t, root, id)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
-	s = transactionSnapshot(t, root, id)
+	s := mustMoveID(t, root, id, "review")
 	in := dispatchInput(s, "fix-nb")
 	in.Kind, in.Base = "fix", run.Commit
 	in.Evidence.Fix = &DispatchFixBinding{BatchID: run.BatchID, Findings: []DispatchFindingReference{{FindingRef: FindingRef{run.RunID, nb.ID}}}}
@@ -233,48 +204,35 @@ func TestDispatchFixBindsNonBlockingFindings(t *testing.T) {
 	})
 	t.Run("lineage requires existing author originals", func(t *testing.T) {
 		root, in, run, nb, _ := nonBlockingFixFixture(t, false)
-		s := transactionSnapshot(t, root, in.TaskID)
-		testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "working")))
-		s = transactionSnapshot(t, root, in.TaskID)
+		s := mustMoveID(t, root, in.TaskID, "working")
 		record := ReviewDisposition{RecordID: "nb-prior", RunID: run.RunID, FindingID: nb.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: nb.Text, Status: "deferred", Basis: "下轮再处理"}
 		testassert.NoErr(t, SubmitReviewDisposition(root, record, s.Revision))
 		nextInput := archiveInput([]string{in.TaskID}, "pm-nb-next", "PMQA")
-		nextInput.PreviousRunID = run.RunID
-		nextInput.ReviewedCommit = run.Commit
-		nextFindings := emptyFindings()
-		nextFindings.NonBlocking = []ReviewFinding{{ID: "PM-NB2", Tier: "suggest", Text: "命名仍待整理", Evidence: "file.go:4", Lineage: &FindingRef{run.RunID, nb.ID}}}
-		next := gateRun(t, root, nextInput, nextFindings)
+		nextInput.PreviousRunID, nextInput.ReviewedCommit = run.RunID, run.Commit
+		next := gateRun(t, root, nextInput, findingsWith(nil, ReviewFinding{ID: "PM-NB2", Tier: "suggest", Text: "命名仍待整理", Evidence: "file.go:4", Lineage: &FindingRef{run.RunID, nb.ID}}))
 		assignGate(t, root, next, map[string][]string{"PM-NB2": {in.TaskID}})
 		in.Evidence.Fix.Findings = []DispatchFindingReference{{FindingRef: FindingRef{next.RunID, "PM-NB2"}, PreviousRunID: run.RunID}}
 		testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, in)), "prior non-blocking author omitted")
 		in.Evidence.Fix.Authors = []DispatchAuthorReference{{Finding: FindingRef{run.RunID, nb.ID}, RecordID: record.RecordID, Author: record.Author, Artifact: ArtifactReference{in.TaskID, dispositionPath(record)}}}
 		d := prepareTestDispatch(t, root, in)
-		if d.Input.Evidence.Fix.Findings[0].Section != "NON_BLOCKING" {
-			t.Fatal(d.Input.Evidence.Fix.Findings[0].Section)
-		}
+		testassert.Eq(t, d.Input.Evidence.Fix.Findings[0].Section, "NON_BLOCKING")
 	})
 	t.Run("missing versus unassigned errors", func(t *testing.T) {
 		root, in, _, nb, _ := nonBlockingFixFixture(t, false)
 		in.Evidence.Fix.Findings[0].FindingID = "PM-404"
 		testassert.ErrContains(t, testassert.ErrOf(PrepareDispatch(root, in)), "PM-404", "missing")
 		in.Evidence.Fix.Findings[0].FindingID = nb.ID
-		root2 := tempBoard(t)
-		id := gateCard(t, root2, "unassigned-nb")
-		other := gateCard(t, root2, "other-owner")
-		gatePlan(t, root2, []string{id, other}, archiveRequirements())
-		findings := emptyFindings()
-		findings.NonBlocking = []ReviewFinding{{ID: "PM-UA", Tier: "recommend", Text: "可延后", Evidence: "a:1"}}
-		run2 := gateRun(t, root2, archiveInput([]string{id, other}, "pm-ua", "PMQA"), findings)
+		root2, ids2, _ := seedGateCards(t, archiveRequirements(), "unassigned-nb", "other-owner")
+		id, other := ids2[0], ids2[1]
+		run2 := gateRun(t, root2, archiveInput(ids2, "pm-ua", "PMQA"), findingsWith(nil, ReviewFinding{ID: "PM-UA", Tier: "recommend", Text: "可延后", Evidence: "a:1"}))
 		assignGate(t, root2, run2, map[string][]string{"PM-UA": {other}})
-		s := transactionSnapshot(t, root2, id)
-		testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root2, "review")))
-		s = transactionSnapshot(t, root2, id)
+		s := mustMoveID(t, root2, id, "review")
 		bad := dispatchInput(s, "fix-ua")
 		bad.Kind, bad.Base = "fix", run2.Commit
 		bad.Evidence.Fix = &DispatchFixBinding{BatchID: run2.BatchID, Findings: []DispatchFindingReference{{FindingRef: FindingRef{run2.RunID, "PM-UA"}}}}
-		if _, err := PrepareDispatch(root2, bad); err == nil || !strings.Contains(err.Error(), run2.RunID+"/PM-UA") || !strings.Contains(err.Error(), other) {
-			t.Fatalf("unassigned: %v", err)
-		}
+		_, err := PrepareDispatch(root2, bad)
+		testassert.ErrContains(t, err, run2.RunID+"/PM-UA", "unassigned")
+		testassert.ErrContains(t, err, other, "unassigned")
 	})
 }
 
@@ -319,20 +277,14 @@ func useEnglish(t *testing.T) {
 func twoFindingFixture(t *testing.T) (string, DispatchInput, ReviewRun, []ReviewFinding) {
 	t.Helper()
 	useEnglish(t)
-	root := tempBoard(t)
-	id := gateCard(t, root, "problems")
-	gatePlan(t, root, []string{id}, archiveRequirements())
+	root, id, _ := seedGateBoard(t, "problems", archiveRequirements())
 	items := []ReviewFinding{
 		{ID: "PM-01", Tier: "medium", Text: secretText + "-one", Evidence: secretEvidence + "-one"},
 		{ID: "PM-02", Tier: "medium", Text: secretText + "-two", Evidence: secretEvidence + "-two"},
 	}
-	findings := emptyFindings()
-	findings.Findings = items
-	run := gateRun(t, root, archiveInput([]string{id}, "pm-problems", "PMQA"), findings)
+	run := gateRun(t, root, archiveInput([]string{id}, "pm-problems", "PMQA"), findingsWith(items))
 	assignGate(t, root, run, map[string][]string{"PM-01": {id}, "PM-02": {id}})
-	s := transactionSnapshot(t, root, id)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "review")))
-	s = transactionSnapshot(t, root, id)
+	s := mustMoveID(t, root, id, "review")
 	in := dispatchInput(s, "fix-problems")
 	in.Kind, in.Base = "fix", run.Commit
 	in.Evidence.Fix = &DispatchFixBinding{BatchID: run.BatchID, Findings: []DispatchFindingReference{
@@ -354,18 +306,17 @@ func checkProposal(t *testing.T, root string, in DispatchInput) error {
 // checkProposal0 is checkProposal for evidence that may lack a fix binding.
 func checkProposal0(t *testing.T, root string, in DispatchInput) error {
 	t.Helper()
-	scope := LockScope{Groups: []string{reviewControlGroup}, Tasks: []string{in.TaskID}}
 	if in.Evidence.Fix != nil {
 		return checkProposal(t, root, in)
 	}
-	return WithTransaction(root, scope, func(tx *Transaction) error { return CheckDispatchFixProposal(tx, in) })
+	return WithTransaction(root, LockScope{Groups: []string{reviewControlGroup}, Tasks: []string{in.TaskID}}, func(tx *Transaction) error {
+		return CheckDispatchFixProposal(tx, in)
+	})
 }
 
 func wantLines(t *testing.T, err error, want ...string) string {
 	t.Helper()
-	testassert.Err(t, err, "evidence accepted")
-	var e *Error
-	testassert.False(t, !errors.As(err, &e) || e.Code != "board.dispatch_evidence_invalid", "not a dispatch evidence refusal: %v", err)
+	requireBoardCode(t, err, "board.dispatch_evidence_invalid", "evidence accepted")
 	for _, w := range want {
 		testassert.Contains(t, err.Error(), w, "refusal lacks %q:\n%v", w, err)
 	}
@@ -446,9 +397,8 @@ func TestFixRunProblemsNameBothValues(t *testing.T) {
 		testassert.Contains(t, text, want, "missing %q in:\n%s", want, text)
 	}
 	// A completed dispatch replays history: later rounds are expected.
-	if text = strings.Join(fixRunCheck{in: DispatchInput{TaskID: "20260908-one-task", Base: targets[1], Evidence: in.Evidence}, targets: targets, runs: []ReviewRun{successor("r3")}, completed: true}.problems(run, ref), "\n"); strings.Contains(text, "superseded") {
-		t.Fatalf("history replay refused a later round:\n%s", text)
-	}
+	text = strings.Join(fixRunCheck{in: DispatchInput{TaskID: "20260908-one-task", Base: targets[1], Evidence: in.Evidence}, targets: targets, runs: []ReviewRun{successor("r3")}, completed: true}.problems(run, ref), "\n")
+	testassert.NotContains(t, text, "superseded", "history replay refused a later round")
 }
 
 func TestFixProposalListsEveryProblemInAFixedOrder(t *testing.T) {
@@ -486,11 +436,10 @@ func TestFixProposalListsEveryProblemInAFixedOrder(t *testing.T) {
 
 func TestFixProposalReportsAuthorReferenceProblems(t *testing.T) {
 	root, in, run, items := twoFindingFixture(t)
-	s := transactionSnapshot(t, root, in.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "working")))
+	mustMoveID(t, root, in.TaskID, "working")
 	var records []ReviewDisposition
 	for _, f := range items {
-		s = transactionSnapshot(t, root, in.TaskID)
+		s := transactionSnapshot(t, root, in.TaskID)
 		d := ReviewDisposition{RecordID: "author-" + strings.ToLower(f.ID), RunID: run.RunID, FindingID: f.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: secretBasis}
 		testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 		records = append(records, d)
@@ -509,9 +458,7 @@ func TestFixProposalReportsAuthorReferenceProblems(t *testing.T) {
 	testassert.False(t, strings.Index(first, "finding_id=PM-01 ") > strings.Index(first, "finding_id=PM-02 "), "missing originals are not sorted:\n%s", first)
 	// The map the expected originals come from has no order; the text must not.
 	for range 20 {
-		if again := missing(); again != first {
-			t.Fatalf("one board state gave two texts:\n%s\n---\n%s", first, again)
-		}
+		testassert.Eq(t, missing(), first, "one board state gave two texts")
 	}
 	wrong := ref(records[0])
 	wrong.Author, wrong.Artifact.Path = "coordinator", "reviews/elsewhere.json"
@@ -536,16 +483,12 @@ func TestFixProposalReportsAuthorReferenceProblems(t *testing.T) {
 func TestFixProposalOnASupersededRoundNamesTheLineageOriginals(t *testing.T) {
 	useEnglish(t)
 	root, in, run, f := fixBindingFixture(t)
-	s := transactionSnapshot(t, root, in.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "working")))
-	s = transactionSnapshot(t, root, in.TaskID)
+	s := mustMoveID(t, root, in.TaskID, "working")
 	record := ReviewDisposition{RecordID: "prior-author", RunID: run.RunID, FindingID: f.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: secretBasis}
 	testassert.NoErr(t, SubmitReviewDisposition(root, record, s.Revision))
 	nextInput := archiveInput([]string{in.TaskID}, "pm-next-round", "PMQA")
 	nextInput.PreviousRunID, nextInput.ReviewedCommit = run.RunID, run.Commit
-	next := emptyFindings()
-	next.Findings = []ReviewFinding{{ID: "PM-02", Tier: "medium", Text: secretText, Evidence: secretEvidence, Lineage: &FindingRef{run.RunID, f.ID}}}
-	nextRun := gateRun(t, root, nextInput, next)
+	nextRun := gateRun(t, root, nextInput, findingsWith([]ReviewFinding{{ID: "PM-02", Tier: "medium", Text: secretText, Evidence: secretEvidence, Lineage: &FindingRef{run.RunID, f.ID}}}))
 	assignGate(t, root, nextRun, map[string][]string{"PM-02": {in.TaskID}})
 
 	// The first round now has a successor, so a proposal on it names that run.
@@ -565,9 +508,9 @@ func TestFixProposalOnASupersededRoundNamesTheLineageOriginals(t *testing.T) {
 	// Prepare lists the same problems and never the sender's next step.
 	_, err := PrepareDispatch(root, in)
 	prepare := wantLines(t, err, "missing original")
-	if next := config.Text("board.dispatch_problem_next_step"); strings.Contains(prepare, next) || !strings.Contains(text, next) {
-		t.Fatalf("next step: prepare %v, proposal %v", strings.Contains(prepare, next), strings.Contains(text, next))
-	}
+	nextStep := config.Text("board.dispatch_problem_next_step")
+	testassert.NotContains(t, prepare, nextStep)
+	testassert.Contains(t, text, nextStep)
 }
 
 // A batch that cannot be read is reported like any other problem, so the sender
@@ -576,12 +519,11 @@ func TestFixProposalOnASupersededRoundNamesTheLineageOriginals(t *testing.T) {
 func TestFixProposalSeparatesEvidenceFailuresFromErrors(t *testing.T) {
 	root, in, run, _ := twoFindingFixture(t)
 	path := filepath.Join(control(root, "groups", reviewControlGroup), "batches", run.BatchID+".json")
-	good, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, []byte("{broken"), 0o600))
+	good := testkit.ReadFile(t, path)
+	testkit.WriteFile(t, path, "{broken")
 	wantLines(t, checkProposal(t, root, in), "1 problem(s):", "Invalid review evidence")
 	// A record whose own batch_id differs from its name is a mismatch.
-	testassert.NoErr(t, os.WriteFile(path, []byte(strings.Replace(string(good), `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1)), 0o600))
+	testkit.WriteFile(t, path, strings.Replace(good, `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1))
 	wantLines(t, checkProposal(t, root, in), `batch_id: provided "`+run.BatchID+`", the batch record holds "renamed"`)
 	// A directory where the record belongs is an I/O failure, not a problem.
 	testassert.NoErr(t, os.Remove(path))
@@ -592,7 +534,7 @@ func TestFixProposalSeparatesEvidenceFailuresFromErrors(t *testing.T) {
 	testassert.False(t, len(scope.Tasks) != 0 || !slices.Equal(scope.Groups, []string{reviewControlGroup}), "scope of an unreadable batch: %+v", scope)
 	scope.Tasks = []string{in.TaskID}
 	var e *Error
-	err = WithTransaction(root, scope, func(tx *Transaction) error { return CheckDispatchFixProposal(tx, in) })
+	err := WithTransaction(root, scope, func(tx *Transaction) error { return CheckDispatchFixProposal(tx, in) })
 	testassert.False(t, err == nil || errors.As(err, &e) && e.Code == "board.dispatch_evidence_invalid", "a failure of the store was reported as a problem of the evidence: %v", err)
 }
 
@@ -608,9 +550,8 @@ func TestEvidenceProblemClassifiesErrors(t *testing.T) {
 		{"transaction conflict", kanbanError("board.transaction_conflict"), false},
 		{"plain error", errors.New("read: input/output error"), false},
 	} {
-		if _, got := evidenceProblem(tc.err); got != tc.want {
-			t.Fatalf("%s: %v", tc.name, got)
-		}
+		_, got := evidenceProblem(tc.err)
+		testassert.Eq(t, got, tc.want, tc.name)
 	}
 }
 
@@ -635,8 +576,7 @@ func TestFixProposalAndPrepareJudgeTheSame(t *testing.T) {
 func TestCoordinatorHistoryCheckListsProblemsWithoutANextStep(t *testing.T) {
 	useEnglish(t)
 	root, c, in, run, _ := coordinatorAdvancedFix(t)
-	d, err := ReadDispatch(root, in.TaskID, in.ID)
-	testassert.NoErr(t, err)
+	d := mustReadDispatch(t, root, in.TaskID, in.ID)
 	sidecar := control(root, "groups", reviewControlGroup, "runs", run.RunID, "sidecar.json")
 	testassert.NoErr(t, os.Remove(sidecar))
 	scope, err := dispatchEvidenceScope(root, d.Input)
@@ -646,27 +586,22 @@ func TestCoordinatorHistoryCheckListsProblemsWithoutANextStep(t *testing.T) {
 	reason := wantLines(t, err, "2 problem(s):", run.RunID+"/PM-01: ", "missing sidecar")
 	testassert.NotContains(t, reason, config.Text("board.dispatch_problem_next_step"), "the history check tells the sender how to send again:\n%s", reason)
 	// The reason is the text of the error, kept as it is in the checkpoint.
-	blocked := &CoordinatorBlockedError{Group: c.GroupID, Reason: blockReason(err)}
-	shown := blocked.Error()
+	shown := (&CoordinatorBlockedError{Group: c.GroupID, Reason: blockReason(err)}).Error()
 	testassert.False(t, strings.Contains(shown, "\n") || !strings.Contains(shown, "2 problem(s):") || !strings.Contains(shown, "kander coordinator show "+c.GroupID), "the error shows more than the first line or lacks the pointer:\n%s", shown)
 	member := CoordinatorMember{Blocked: &CoordinatorBlock{Reason: blockReason(err)}}
-	data, err := json.Marshal(CoordinatorCheckpoint{Members: map[string]CoordinatorMember{in.TaskID: member}})
-	testassert.NoErr(t, err)
+	data := testkit.MarshalJSON(t, CoordinatorCheckpoint{Members: map[string]CoordinatorMember{in.TaskID: member}})
 	var back CoordinatorCheckpoint
-	if err = json.Unmarshal(data, &back); err != nil || back.Members[in.TaskID].Blocked.Reason != reason {
-		t.Fatalf("the reason did not survive JSON: %v", err)
-	}
-	if one := (&CoordinatorBlockedError{Group: c.GroupID, Reason: "one line"}).Error(); strings.Contains(one, "coordinator show") || !strings.Contains(one, "one line") {
-		t.Fatalf("a one-line reason: %s", one)
-	}
+	testassert.NoErr(t, json.Unmarshal(data, &back))
+	testassert.Eq(t, back.Members[in.TaskID].Blocked.Reason, reason, "the reason did not survive JSON")
+	one := (&CoordinatorBlockedError{Group: c.GroupID, Reason: "one line"}).Error()
+	testassert.NotContains(t, one, "coordinator show")
+	testassert.Contains(t, one, "one line")
 	// A blocked state that does not change writes no new revision of the checkpoint.
-	request := coordinatorRequest(t, root, c)
-	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(context.Background(), root, request, nil)), "the damaged original was accepted")
-	first, err := ReadCoordinatorCheckpoint(root, c.GroupID)
-	testassert.NoErr(t, err)
-	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(context.Background(), root, coordinatorRequest(t, root, first), nil)), "the damaged original was accepted")
-	second, err := ReadCoordinatorCheckpoint(root, c.GroupID)
-	testassert.False(t, err != nil || second.Revision != first.Revision, "a repeated block raised the checkpoint revision: %d -> %d %v", first.Revision, second.Revision, err)
+	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "the damaged original was accepted")
+	first := mustReadCheckpoint(t, root, c.GroupID)
+	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, first), nil)), "the damaged original was accepted")
+	second := mustReadCheckpoint(t, root, c.GroupID)
+	testassert.Eq(t, second.Revision, first.Revision, "a repeated block raised the checkpoint revision")
 }
 
 // A finding that names a run of another batch is refused with both batch IDs,
@@ -676,13 +611,11 @@ func TestFixProposalNamesTheBatchOfAForeignRun(t *testing.T) {
 	root, in, _, _ := twoFindingFixture(t)
 	other := gateCard(t, root, "foreign-member")
 	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-foreign", Author: "coordinator", Basis: "fixture", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{other},
-		Batches: []ReviewPlanBatch{{BatchID: "foreign-batch", TaskIDs: []string{other}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: archiveRequirements()}}}
+		Batches: []ReviewPlanBatch{{BatchID: "foreign-batch", TaskIDs: []string{other}, Base: sha("a"), TargetCommit: sha("b"), Requirements: archiveRequirements()}}}
 	testassert.NoErr(t, CreateReviewPlan(root, plan))
 	input := archiveInput([]string{other}, "pm-foreign", "PMQA")
 	input.BatchID = "foreign-batch"
-	findings := emptyFindings()
-	findings.Findings = []ReviewFinding{{ID: "PM-01", Tier: "medium", Text: "x", Evidence: "y"}}
-	foreign := gateRun(t, root, input, findings)
+	foreign := gateRun(t, root, input, findingsWith([]ReviewFinding{{ID: "PM-01", Tier: "medium", Text: "x", Evidence: "y"}}))
 	in.Evidence.Fix.Findings[1].PreviousRunID = "earlier"
 	in.Evidence.Fix.Findings[0] = DispatchFindingReference{FindingRef: FindingRef{foreign.RunID, "PM-01"}}
 	wantLines(t, checkProposal(t, root, in), "3 problem(s):",
@@ -699,20 +632,17 @@ func TestFixProposalShowsOnlyOneLinePerProblem(t *testing.T) {
 	text := wantLines(t, checkProposal(t, root, in), "5 problem(s):", `"pm-problems/PM-01\nforged: line"`)
 	testassert.False(t, strings.Contains(text, "\nforged") || strings.Contains(text, "\x1b"), "a control character reached the list:\n%q", text)
 	// The header, one line for each problem and the next step: nothing more.
-	if lines := strings.Count(text, "\n"); lines != 5+1 {
-		t.Fatalf("%d line breaks for 5 problems:\n%q", lines, text)
-	}
+	testassert.Eq(t, strings.Count(text, "\n"), 5+1, "line breaks:\n%q", text)
 }
 
 // A reference whose artifact is no valid card path is reported with it, and
 // every field of it is still compared with the original.
 func TestFixProposalComparesTheAuthorOfABadArtifact(t *testing.T) {
 	root, in, run, items := twoFindingFixture(t)
-	s := transactionSnapshot(t, root, in.TaskID)
-	testassert.NoErr(t, testassert.ErrOf(MoveEntry(s.Entry, root, "working")))
+	mustMoveID(t, root, in.TaskID, "working")
 	var records []ReviewDisposition
 	for _, f := range items {
-		s = transactionSnapshot(t, root, in.TaskID)
+		s := transactionSnapshot(t, root, in.TaskID)
 		d := ReviewDisposition{RecordID: "author-" + strings.ToLower(f.ID), RunID: run.RunID, FindingID: f.ID, BatchID: run.BatchID, TaskID: in.TaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: "checked"}
 		testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 		records = append(records, d)
@@ -732,9 +662,7 @@ func TestFixProposalComparesTheAuthorOfABadArtifact(t *testing.T) {
 // The first failure reported for a chain of runs does not depend on the order
 // of a map: with two damaged ancestors it is always the first by run ID.
 func TestPublishedReviewVerificationNamesTheSameRunEachTime(t *testing.T) {
-	root := tempBoard(t)
-	id := gateCard(t, root, "chain")
-	gatePlan(t, root, []string{id}, archiveRequirements())
+	root, id, _ := seedGateBoard(t, "chain", archiveRequirements())
 	var previous ReviewRun
 	var runs []ReviewRun
 	for _, name := range []string{"chain-a", "chain-b", "chain-c"} {
@@ -756,9 +684,7 @@ func TestPublishedReviewVerificationNamesTheSameRunEachTime(t *testing.T) {
 	first := verify()
 	testassert.Contains(t, first, "chain-a", "the first ancestor by run ID is not the one named: %s", first)
 	for range 30 {
-		if again := verify(); again != first {
-			t.Fatalf("one board state named two runs:\n%s\n%s", first, again)
-		}
+		testassert.Eq(t, verify(), first, "one board state named two runs")
 	}
 }
 
@@ -771,7 +697,7 @@ func TestFixProposalShapeRefusalCarriesTheNextStep(t *testing.T) {
 	shapeless := in
 	shapeless.Evidence = DispatchEvidence{}
 	wantLines(t, checkProposal0(t, root, shapeless), "1 problem(s):", "evidence.fix", next)
-	in.Base = strings.Repeat("c", 40)
+	in.Base = sha("c")
 	_, err := PrepareDispatch(root, in)
 	text := wantLines(t, err, "base: provided")
 	testassert.False(t, strings.Contains(text, "kander notify") || strings.Contains(text, next), "a check of the holder tells the sender what to run:\n%s", text)
@@ -793,9 +719,7 @@ func TestPreparedFixDispatchIsReplayedOnARenamedBatchRecord(t *testing.T) {
 	root, in, run, _ := fixBindingFixture(t)
 	prepareTestDispatch(t, root, in)
 	path := control(root, "groups", reviewControlGroup, "batches", run.BatchID+".json")
-	raw, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, []byte(strings.Replace(string(raw), `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1)), 0o600))
+	testkit.WriteFile(t, path, strings.Replace(testkit.ReadFile(t, path), `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1))
 	testassert.NoErr(t, testassert.ErrOf(PrepareDispatch(root, in)), "replay of a prepared dispatch")
 	in.ID = "fix-new"
 	testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, in)), "a new dispatch was prepared on a renamed batch record")
@@ -806,15 +730,11 @@ func TestPreparedFixDispatchIsReplayedOnARenamedBatchRecord(t *testing.T) {
 func TestFixProposalScopeIgnoresARenamedBatchRecord(t *testing.T) {
 	root, in, run, _ := twoFindingFixture(t)
 	path := control(root, "groups", reviewControlGroup, "batches", run.BatchID+".json")
-	raw, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
 	var batch ReviewBatch
-	testassert.NoErr(t, DecodeReviewJSON(raw, &batch))
+	testassert.NoErr(t, DecodeReviewJSON([]byte(testkit.ReadFile(t, path)), &batch))
 	batch.BatchID, batch.TaskIDs = "renamed", []string{"20260101-ghost-task"}
-	testassert.NoErr(t, os.WriteFile(path, []byte(reviewJSON(batch)), 0o600))
-	if scope := FixProposalScope(root, in.Evidence.Fix); len(scope.Tasks) != 0 {
-		t.Fatalf("scope of a renamed batch record: %+v", scope)
-	}
+	testkit.WriteFile(t, path, reviewJSON(batch))
+	testassert.Len(t, FixProposalScope(root, in.Evidence.Fix).Tasks, 0, "scope of a renamed batch record")
 	wantLines(t, checkProposal(t, root, in), `batch_id: provided "`+run.BatchID+`", the batch record holds "renamed"`)
 }
 
@@ -840,9 +760,10 @@ func TestCheckDispatchEvidenceShape(t *testing.T) {
 			err := CheckDispatchEvidenceShape(tc.kind, tc.evidence)
 			if tc.detail == "" {
 				testassert.NoErr(t, err)
-			} else if want := dispatchEvidenceError(tc.detail).Error(); err == nil || err.Error() != want {
-				t.Fatalf("error %v, want %s", err, want)
+				return
 			}
+			testassert.Err(t, err)
+			testassert.Eq(t, err.Error(), dispatchEvidenceError(tc.detail).Error())
 		})
 	}
 }

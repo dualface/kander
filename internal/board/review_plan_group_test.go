@@ -2,7 +2,6 @@ package board
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
@@ -28,21 +27,9 @@ func planGroupCard(t *testing.T, root, slug, group string) string {
 
 func simpleNAPlan(planID, batchID string, sealed bool, base, target string, members ...string) ReviewPlan {
 	return ReviewPlan{
-		Schema:         1,
-		PlanID:         planID,
-		Sealed:         sealed,
-		Author:         "coordinator",
-		Basis:          "group plan rule fixture",
-		CWD:            "/repo",
-		ReportLanguage: "zh-CN",
-		TaskIDs:        members,
-		Batches: []ReviewPlanBatch{{
-			BatchID:      batchID,
-			TaskIDs:      members,
-			Base:         base,
-			TargetCommit: target,
-			Requirements: noReviewRequirements(),
-		}},
+		Schema: 1, PlanID: planID, Sealed: sealed, Author: "coordinator", Basis: "group plan rule fixture",
+		CWD: "/repo", ReportLanguage: "zh-CN", TaskIDs: members,
+		Batches: []ReviewPlanBatch{{BatchID: batchID, TaskIDs: members, Base: base, TargetCommit: target, Requirements: noReviewRequirements()}},
 	}
 }
 
@@ -50,11 +37,7 @@ func TestGroupPlanCreationRefusesParallelUnsealedPlan(t *testing.T) {
 	useEnglish(t)
 	const group = "20261207-parallel-group"
 	for _, sealed := range []bool{false, true} {
-		name := "unsealed"
-		if sealed {
-			name = "sealed"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(map[bool]string{false: "unsealed", true: "sealed"}[sealed], func(t *testing.T) {
 			root := tempBoard(t)
 			a := planGroupCard(t, root, "par-a", group)
 			b := planGroupCard(t, root, "par-b", group)
@@ -62,8 +45,7 @@ func TestGroupPlanCreationRefusesParallelUnsealedPlan(t *testing.T) {
 			testassert.NoErr(t, CreateReviewPlan(root, first))
 			specBefore := cardSpec(t, root, b)
 			second := simpleNAPlan("plan-parallel-b", "batch-parallel-b", sealed, sha("a"), sha("b"), b)
-			err := CreateReviewPlan(root, second)
-			requireRefusal(t, err, "board.review_evidence_invalid", []string{group, first.PlanID, "add_members"})
+			requireRefusal(t, CreateReviewPlan(root, second), "board.review_evidence_invalid", []string{group, first.PlanID, "add_members"})
 			requireNoPlanFiles(t, root, b, second.PlanID, "batch-parallel-b")
 			testassert.Eq(t, cardSpec(t, root, b), specBefore, "refused parallel plan modified card spec")
 		})
@@ -74,35 +56,23 @@ func TestGroupPlanCreationAllowedWhenExistingPlansSealedOrInactive(t *testing.T)
 	useEnglish(t)
 	cases := []struct {
 		name  string
-		setup func(t *testing.T, root, group, a, b string)
+		setup func(t *testing.T, root, a string)
 	}{
-		{
-			name: "existing plan is sealed",
-			setup: func(t *testing.T, root, _, a, _ string) {
-				testassert.NoErr(t, CreateHistoricalReviewPlan(root, simpleNAPlan("plan-sealed-old", "batch-sealed-old", true, sha("a"), sha("b"), a)))
-			},
-		},
-		{
-			name: "existing unsealed plan member is done",
-			setup: func(t *testing.T, root, _, a, _ string) {
-				testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-done-old", "batch-done-old", false, sha("a"), sha("b"), a)))
-				relocateCards(t, root, "done", a)
-			},
-		},
-		{
-			name: "existing unsealed plan member is archived and excluded",
-			setup: func(t *testing.T, root, _, a, _ string) {
-				testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-arch-old", "batch-arch-old", false, sha("a"), sha("b"), a)))
-				deadEndExit(t, root, a, "archived")
-			},
-		},
-		{
-			name: "existing unsealed plan member is trashed",
-			setup: func(t *testing.T, root, _, a, _ string) {
-				testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-trash-old", "batch-trash-old", false, sha("a"), sha("b"), a)))
-				deadEndExit(t, root, a, "trash")
-			},
-		},
+		{"existing plan is sealed", func(t *testing.T, root, a string) {
+			testassert.NoErr(t, CreateHistoricalReviewPlan(root, simpleNAPlan("plan-sealed-old", "batch-sealed-old", true, sha("a"), sha("b"), a)))
+		}},
+		{"existing unsealed plan member is done", func(t *testing.T, root, a string) {
+			testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-done-old", "batch-done-old", false, sha("a"), sha("b"), a)))
+			relocateCards(t, root, "done", a)
+		}},
+		{"existing unsealed plan member is archived and excluded", func(t *testing.T, root, a string) {
+			testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-arch-old", "batch-arch-old", false, sha("a"), sha("b"), a)))
+			deadEndExit(t, root, a, "archived")
+		}},
+		{"existing unsealed plan member is trashed", func(t *testing.T, root, a string) {
+			testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-trash-old", "batch-trash-old", false, sha("a"), sha("b"), a)))
+			deadEndExit(t, root, a, "trash")
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,11 +80,11 @@ func TestGroupPlanCreationAllowedWhenExistingPlansSealedOrInactive(t *testing.T)
 			root := tempBoard(t)
 			a := planGroupCard(t, root, "inact-a", group)
 			b := planGroupCard(t, root, "inact-b", group)
-			tc.setup(t, root, group, a, b)
+			tc.setup(t, root, a)
 			next := simpleNAPlan("plan-next-b", "batch-next-b", true, sha("a"), sha("b"), b)
 			testassert.NoErr(t, CreateReviewPlan(root, next), "expected plan creation to succeed")
-			stored, err := ReadReviewPlan(root, next.PlanID)
-			testassert.False(t, err != nil || !stored.Sealed || !slices.Equal(stored.TaskIDs, []string{b}), "stored plan mismatch: %+v %v", stored, err)
+			stored := mustReadPlan(t, root, next.PlanID)
+			testassert.False(t, !stored.Sealed || !slices.Equal(stored.TaskIDs, []string{b}), "stored plan mismatch: %+v", stored)
 		})
 	}
 }
@@ -166,65 +136,31 @@ func TestGroupPlanSealEntrancesRefuseAndAllowByUnplannedMembers(t *testing.T) {
 				root, a, b := setupPair(t, "e2")
 				p := simpleNAPlan("plan-e2", "batch-e2", false, sha("a"), sha("b"), a)
 				testassert.NoErr(t, CreateReviewPlan(root, p))
-				testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-e2", map[string]ReviewRoleConclusion{}, nil)))
+				mustCloseNA(t, root, "batch-e2")
 				before := readOwedPlan(t, root, p.PlanID)
-				err := ExtendReviewPlan(root, ReviewPlanExtension{
-					PlanID:           before.PlanID,
-					ExpectedRevision: before.Revision,
-					Seal:             true,
-					Author:           "coordinator",
-					Basis:            "attempt early seal",
-				})
+				err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: before.PlanID, ExpectedRevision: before.Revision, Seal: true, Author: "coordinator", Basis: "attempt early seal"})
 				requireRefusal(t, err, "board.review_evidence_invalid", []string{group, b, "add_members", "coordinator remove-member"})
 				after := readOwedPlan(t, root, p.PlanID)
 				testassert.False(t, after.Revision != before.Revision || after.Sealed, "refused seal mutated plan: %+v", after)
 				deadEndExit(t, root, b, "archived")
-				testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{
-					PlanID:           after.PlanID,
-					ExpectedRevision: after.Revision,
-					Seal:             true,
-					Author:           "coordinator",
-					Basis:            "seal after unplanned member left",
-				}), "plain seal failed once group was covered")
-				sealed := readOwedPlan(t, root, p.PlanID)
-				testassert.True(t, sealed.Sealed, "plan was not sealed")
+				testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: after.PlanID, ExpectedRevision: after.Revision, Seal: true, Author: "coordinator", Basis: "seal after unplanned member left"}), "plain seal failed once group was covered")
+				testassert.True(t, readOwedPlan(t, root, p.PlanID).Sealed, "plan was not sealed")
 			})
 
 			t.Run("entrance_3_extend_batch_and_seal", func(t *testing.T) {
 				root, a, b := setupPair(t, "e3")
 				p := simpleNAPlan("plan-e3", "batch-e3-1", false, sha("a"), sha("b"), a)
 				testassert.NoErr(t, CreateReviewPlan(root, p))
-				testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-e3-1", map[string]ReviewRoleConclusion{}, nil)))
+				mustCloseNA(t, root, "batch-e3-1")
 				before := readOwedPlan(t, root, p.PlanID)
-				nextBatch := ReviewPlanBatch{
-					BatchID:         "batch-e3-2",
-					PreviousBatchID: "batch-e3-1",
-					TaskIDs:         []string{a},
-					Base:            sha("b"),
-					TargetCommit:    sha("c"),
-					Requirements:    noReviewRequirements(),
-				}
-				err := ExtendReviewPlan(root, ReviewPlanExtension{
-					PlanID:           before.PlanID,
-					ExpectedRevision: before.Revision,
-					Batch:            &nextBatch,
-					Seal:             true,
-					Author:           "coordinator",
-					Basis:            "attempt batch+seal early",
-				})
+				nextBatch := ReviewPlanBatch{BatchID: "batch-e3-2", PreviousBatchID: "batch-e3-1", TaskIDs: []string{a}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()}
+				err := ExtendReviewPlan(root, ReviewPlanExtension{PlanID: before.PlanID, ExpectedRevision: before.Revision, Batch: &nextBatch, Seal: true, Author: "coordinator", Basis: "attempt batch+seal early"})
 				requireRefusal(t, err, "board.review_evidence_invalid", []string{group, b, "add_members", "coordinator remove-member"})
 				after := readOwedPlan(t, root, p.PlanID)
 				testassert.False(t, after.Revision != before.Revision || after.Sealed || len(after.Batches) != 1, "refused batch+seal mutated plan: %+v", after)
 				testassert.Eq(t, controlFiles(t, root, reviewBatchName(nextBatch.BatchID))[reviewBatchName(nextBatch.BatchID)], absent, "refused batch+seal wrote batch record")
 				deadEndExit(t, root, b, "archived")
-				testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{
-					PlanID:           after.PlanID,
-					ExpectedRevision: after.Revision,
-					Batch:            &nextBatch,
-					Seal:             true,
-					Author:           "coordinator",
-					Basis:            "batch+seal once group covered",
-				}), "batch+seal failed once group was covered")
+				testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: after.PlanID, ExpectedRevision: after.Revision, Batch: &nextBatch, Seal: true, Author: "coordinator", Basis: "batch+seal once group covered"}), "batch+seal failed once group was covered")
 				sealed := readOwedPlan(t, root, p.PlanID)
 				testassert.False(t, !sealed.Sealed || len(sealed.Batches) != 2, "batch+seal did not seal and append: %+v", sealed)
 			})
@@ -267,15 +203,9 @@ func TestGroupPlanIgnoresTerminalPrunedAndPreUpgradeCards(t *testing.T) {
 		// Construct pre-upgrade state: b has its own sealed plan, a and c have an unsealed group plan.
 		testassert.NoErr(t, CreateHistoricalReviewPlan(root, simpleNAPlan("plan-b-old", "batch-b-old", true, sha("a"), sha("b"), b)))
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-ac", "batch-ac", false, sha("a"), sha("c"), a, c)))
-		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-ac", map[string]ReviewRoleConclusion{}, nil)))
+		mustCloseNA(t, root, "batch-ac")
 		ac := readOwedPlan(t, root, "plan-ac")
-		testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{
-			PlanID:           ac.PlanID,
-			ExpectedRevision: ac.Revision,
-			Seal:             true,
-			Author:           "coordinator",
-			Basis:            "seal group plan while b already has its own historical plan",
-		}), "pre-upgrade card with its own plan blocked sealing the group plan")
+		testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: ac.PlanID, ExpectedRevision: ac.Revision, Seal: true, Author: "coordinator", Basis: "seal group plan while b already has its own historical plan"}), "pre-upgrade card with its own plan blocked sealing the group plan")
 	})
 }
 
@@ -287,7 +217,7 @@ func TestGroupPlanStandaloneOrchestratedSelfExecutedNAAndRemoveMember(t *testing
 		b := planGroupCard(t, root, "solo-b", "")
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-solo-a", "batch-solo-a", true, sha("a"), sha("b"), a)), "standalone sealed create")
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-solo-b", "batch-solo-b", false, sha("a"), sha("b"), b)), "standalone unsealed create")
-		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-solo-b", map[string]ReviewRoleConclusion{}, nil)))
+		mustCloseNA(t, root, "batch-solo-b")
 		pb := readOwedPlan(t, root, "plan-solo-b")
 		testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: pb.PlanID, ExpectedRevision: pb.Revision, Seal: true, Author: "codex", Basis: "seal standalone"}), "standalone seal")
 	})
@@ -300,7 +230,7 @@ func TestGroupPlanStandaloneOrchestratedSelfExecutedNAAndRemoveMember(t *testing
 		b := lateSnap.Entry.TaskID
 		// Create unsealed group plan for a while b is still in todo.
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-orch", "batch-orch-1", false, sha("a"), sha("b"), a)))
-		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-orch-1", map[string]ReviewRoleConclusion{}, nil)))
+		mustCloseNA(t, root, "batch-orch-1")
 		// Start b, join via add_members, append batch for b, close, and seal.
 		startGroupCard(t, root, lateSnap)
 		p := readOwedPlan(t, root, "plan-orch")
@@ -308,10 +238,8 @@ func TestGroupPlanStandaloneOrchestratedSelfExecutedNAAndRemoveMember(t *testing
 		p = readOwedPlan(t, root, "plan-orch")
 		second := ReviewPlanBatch{BatchID: "batch-orch-2", PreviousBatchID: "batch-orch-1", TaskIDs: []string{b}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()}
 		testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &second, Seal: true, Author: "coordinator", Basis: "cover b and seal"}))
-		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-orch-2", map[string]ReviewRoleConclusion{}, nil)))
-		if problems := CheckReviewGate(root, []string{a, b}); len(problems) != 0 {
-			t.Fatalf("review gate problems: %v", problems)
-		}
+		mustCloseNA(t, root, "batch-orch-2")
+		testassert.Len(t, CheckReviewGate(root, []string{a, b}), 0)
 	})
 
 	t.Run("self_executed_and_explicit_na_group_plan", func(t *testing.T) {
@@ -320,10 +248,8 @@ func TestGroupPlanStandaloneOrchestratedSelfExecutedNAAndRemoveMember(t *testing
 		a := planGroupCard(t, root, "self-a", group)
 		b := planGroupCard(t, root, "self-b", group)
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-self-na", "batch-self-na", true, sha("a"), sha("b"), a, b)))
-		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-self-na", map[string]ReviewRoleConclusion{}, nil)))
-		if problems := CheckReviewGate(root, []string{a, b}); len(problems) != 0 {
-			t.Fatalf("review gate problems: %v", problems)
-		}
+		mustCloseNA(t, root, "batch-self-na")
+		testassert.Len(t, CheckReviewGate(root, []string{a, b}), 0)
 	})
 
 	t.Run("removed_member_is_standalone_and_does_not_block_group_seal", func(t *testing.T) {
@@ -360,7 +286,7 @@ func TestGroupPlanGolfPreventionReplay(t *testing.T) {
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, card1, card3, "add_members", "coordinator remove-member"})
 		// Card2 creates an unsealed plan first, closes its batch, then tries entrances 2 and 3.
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-c2", "batch-c2-1", false, sha("a"), sha("b"), card2)))
-		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "batch-c2-1", map[string]ReviewRoleConclusion{}, nil)))
+		mustCloseNA(t, root, "batch-c2-1")
 		p := readOwedPlan(t, root, "plan-c2")
 
 		// Entrance 2: plain seal.
@@ -419,9 +345,8 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 		in.BatchID, in.Base, in.Commit = "sb-stray-batch", sha("a"), sha("b")
 		_, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, "plan-sb", "add_members"})
-		if got := controlFiles(t, root, reviewRunName(in.RunID), reviewBatchName(in.BatchID)); got[reviewRunName(in.RunID)] != absent || got[reviewBatchName(in.BatchID)] != absent {
-			t.Fatalf("refused off-plan run wrote records: %+v", got)
-		}
+		got := controlFiles(t, root, reviewRunName(in.RunID), reviewBatchName(in.BatchID))
+		testassert.False(t, got[reviewRunName(in.RunID)] != absent || got[reviewBatchName(in.BatchID)] != absent, "refused off-plan run wrote records: %+v", got)
 	})
 
 	t.Run("stray_adopting_parallel_plan_is_still_refused_by_group_free", func(t *testing.T) {
@@ -431,13 +356,7 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 		b := planGroupCard(t, root, "ss-b", group)
 		in := archiveInput([]string{b}, "ss-stray-run", "PMQA")
 		in.BatchID, in.Base, in.Commit = "ss-stray", sha("a"), sha("b")
-		run, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-			t.Fatal(err)
-		}
-		run = publishRun(t, root, run.RunID)
+		run := publishRun(t, root, mustFinalizeRun(t, root, in, archiveRequirements(), nil, structuredReport(emptyFindings())).RunID)
 		strayBefore := controlFiles(t, root, reviewRunName(run.RunID), reviewBatchName("ss-stray"))
 		testassert.NoErr(t, CreateHistoricalReviewPlan(root, simpleNAPlan("plan-ss-group", "batch-ss-group", false, sha("a"), sha("b"), a)))
 		specBefore := cardSpec(t, root, b)
@@ -447,8 +366,7 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 				CWD: "/repo", ReportLanguage: "zh-CN", TaskIDs: []string{b},
 				Batches: []ReviewPlanBatch{{BatchID: "ss-stray", TaskIDs: []string{b}, Base: sha("a"), TargetCommit: sha("b"), Requirements: archiveRequirements()}},
 			}
-			err = CreateReviewPlan(root, adopt)
-			requireRefusal(t, err, "board.review_evidence_invalid", []string{group, "plan-ss-group", "add_members"})
+			requireRefusal(t, CreateReviewPlan(root, adopt), "board.review_evidence_invalid", []string{group, "plan-ss-group", "add_members"})
 		}
 		for name, got := range controlFiles(t, root, planName("plan-ss-b"), taskPlanName(b), "tracked-cycles/"+b+".json") {
 			testassert.Eq(t, got, absent, "refused stray-adopting plan wrote %s: %s", name, got)
@@ -466,13 +384,7 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 		b := planGroupCard(t, root, "sg-b", group)
 		in := archiveInput([]string{b}, "sg-stray-run", "PMQA")
 		in.BatchID, in.Base, in.Commit = "sg-stray", sha("a"), sha("b")
-		run, _, err := PrepareReviewRun(root, in, archiveRequirements(), nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-		if run, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
-			t.Fatal(err)
-		}
-		run = publishRun(t, root, run.RunID)
+		run := publishRun(t, root, mustFinalizeRun(t, root, in, archiveRequirements(), nil, structuredReport(emptyFindings())).RunID)
 		strayBefore := controlFiles(t, root, reviewRunName(run.RunID))
 
 		single := ReviewPlan{
@@ -488,10 +400,8 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 		testassert.ErrContains(t, deadEndDone(t, root, b), "sg-stray", "single group plan excused required PMQA review on sg-stray")
 		assignGate(t, root, run, map[string][]string{})
 		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "sg-stray", map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil)))
-		testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, root, "sg-group", map[string]ReviewRoleConclusion{}, nil)))
-		if problems := CheckReviewGate(root, []string{a, b}); len(problems) != 0 {
-			t.Fatalf("review gate problems: %v", problems)
-		}
+		mustCloseNA(t, root, "sg-group")
+		testassert.Len(t, CheckReviewGate(root, []string{a, b}), 0)
 	})
 }
 
@@ -501,19 +411,14 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 func TestCreateReviewPlanKeepsTheCallerPlan(t *testing.T) {
 	root := tempBoard(t)
 	zeta, alpha := gateCard(t, root, "zeta"), gateCard(t, root, "alpha")
-	ids := []string{zeta, alpha}
-	members := []string{zeta, alpha}
-	p := ReviewPlan{Schema: 1, PlanID: "caller-plan", Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: ids, Batches: []ReviewPlanBatch{
-		{BatchID: "caller-batch", TaskIDs: members, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
+	p := ReviewPlan{Schema: 1, PlanID: "caller-plan", Author: "coordinator", Basis: "fixture", CWD: "/repo", TaskIDs: []string{zeta, alpha}, Batches: []ReviewPlanBatch{
+		{BatchID: "caller-batch", TaskIDs: []string{zeta, alpha}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
 	testassert.NoErr(t, CreateReviewPlanWithTransaction(root, p, nil))
 	want := []string{zeta, alpha}
-	if !slices.Equal(p.TaskIDs, want) || !slices.Equal(p.Batches[0].TaskIDs, want) {
-		t.Fatalf("caller plan changed: task_ids %v, batch task_ids %v", p.TaskIDs, p.Batches[0].TaskIDs)
-	}
-	if recorded := readOwedPlan(t, root, p.PlanID); !slices.IsSorted(recorded.Batches[0].TaskIDs) || !slices.IsSorted(recorded.TaskIDs) {
-		t.Fatalf("recorded plan not normalized: %+v", recorded)
-	}
+	testassert.False(t, !slices.Equal(p.TaskIDs, want) || !slices.Equal(p.Batches[0].TaskIDs, want), "caller plan changed: task_ids %v, batch task_ids %v", p.TaskIDs, p.Batches[0].TaskIDs)
+	recorded := readOwedPlan(t, root, p.PlanID)
+	testassert.False(t, !slices.IsSorted(recorded.Batches[0].TaskIDs) || !slices.IsSorted(recorded.TaskIDs), "recorded plan not normalized: %+v", recorded)
 }
 
 // conflictPlan is a plan whose provenance carries values that no refusal may repeat.
@@ -543,18 +448,7 @@ func TestPlanIDConflictsNameTheHolderAndTheFields(t *testing.T) {
 	t.Run("a batch held by another plan with another binding", func(t *testing.T) {
 		useEnglish(t)
 		root := tempBoard(t)
-		first, second := gateCard(t, root, "conflict-first"), gateCard(t, root, "conflict-second")
-		testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{second}, ExclusiveBoard: true}, func(tx *Transaction) error {
-			s, err := tx.Snapshot(second)
-			if err != nil {
-				return err
-			}
-			text, err := setMetadata(s.Text, FieldTaskGroup, "")
-			if err != nil {
-				return err
-			}
-			return tx.Put(second, "spec.md", text)
-		}))
+		first, second := gateCard(t, root, "conflict-first"), planGroupCard(t, root, "conflict-second", "")
 		testassert.NoErr(t, CreateReviewPlan(root, conflictPlan("plan-one", "shared", sha("a"), sha("b"), first)))
 		err := CreateReviewPlan(root, conflictPlan("plan-two", "shared", sha("a"), sha("c"), second))
 		requirePlanIDConflict(t, err, "existing batch/plan mismatch", "batch shared", "plan plan-one (members: "+first+")", "differs from it in: target_commit, task_ids")
@@ -612,15 +506,13 @@ func TestPlanIDConflictsNameTheHolderAndTheFields(t *testing.T) {
 }
 
 func TestHistoricalPlanMemberKeepsCompletionAcrossPeerBatch(t *testing.T) {
-	root := tempBoard(t)
-	peer, delivered := gateCard(t, root, "peer"), gateCard(t, root, "delivered")
-	ids := []string{peer, delivered}
-	gatePlan(t, root, ids, noReviewRequirements())
-	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
+	root, ids, _ := seedGateCards(t, noReviewRequirements(), "peer", "delivered")
+	peer, delivered := ids[0], ids[1]
+	mustCloseNA(t, root, "batch")
 	testassert.NoErr(t, deadEndDone(t, root, delivered))
 	deadEndReclaim(t, root, peer)
 	plan := deadEndRebind(t, root, peer)
-	b := ReviewPlanBatch{BatchID: "peer-cycle", PreviousBatchID: "batch", TaskIDs: ids[:1], Base: plan.Batches[0].TargetCommit, TargetCommit: strings.Repeat("f", 40), Requirements: noReviewRequirements()}
+	b := ReviewPlanBatch{BatchID: "peer-cycle", PreviousBatchID: "batch", TaskIDs: ids[:1], Base: plan.Batches[0].TargetCommit, TargetCommit: sha("f"), Requirements: noReviewRequirements()}
 	testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: plan.Revision, Batch: &b, Author: "coordinator", Basis: "rebound peer"}))
 	check := func(state string) {
 		t.Helper()
@@ -640,22 +532,21 @@ func TestIntegrationTargetFollowsLastBatchWithMembers(t *testing.T) {
 	root := tempBoard(t)
 	first, last := gateCard(t, root, "first"), gateCard(t, root, "last")
 	ids := []string{first, last}
-	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	a, b, c := sha("a"), sha("b"), sha("c")
 	plan := ReviewPlan{Schema: 1, Sealed: true, PlanID: "chain", Author: "coordinator", Basis: "batch coverage", CWD: "/repo", ReportLanguage: "en", TaskIDs: ids,
 		Batches: []ReviewPlanBatch{
 			{BatchID: "batch", TaskIDs: ids[:1], Base: a, TargetCommit: b, Requirements: noReviewRequirements()},
 			{BatchID: "tail", PreviousBatchID: "batch", TaskIDs: ids[1:], Base: b, TargetCommit: c, Requirements: noReviewRequirements()},
 		}}
 	testassert.NoErr(t, CreateReviewPlan(root, plan))
-	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{})))
+	mustCloseNA(t, root, "batch")
 	deadEndExit(t, root, last, "trash")
 	progress, err := IntegrationReviewProgress(root, first)
 	testassert.False(t, err != nil || progress.Status != "closed" || progress.PlanTarget != b, "withdrawn tail supplied target: %+v, %v", progress, err)
 	deadEndExit(t, root, first, "archived")
-	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
+	testassert.NoErr(t, WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
 		span, found, err := taskPlanSpan(tx, first)
 		testassert.CheckFalse(t, found || len(span.active) != 0, "all members withdrew but span survives: %+v", span)
 		return err
-	})
-	testassert.NoErr(t, err)
+	}))
 }
