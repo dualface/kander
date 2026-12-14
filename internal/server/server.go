@@ -72,8 +72,8 @@ type Server struct {
 	maintenance          *maintenanceRequest
 	maintenanceChanged   int
 	importFault          func(string) error
-	beforeDocumentLock   func(*project) // Observes a PUT reaching the board mutex in tests.
-	importLockWait       time.Duration  // ImportTimeout; tests shorten it
+	documentLockWait     func()        // Reports a contended document PUT in tests.
+	importLockWait       time.Duration // ImportTimeout; tests shorten it
 	removeUploadStage    func(*fs.TempDir) error
 	syncImportStage      func(root, dir string, files, dirs []string) error
 	upload               uploadLimits

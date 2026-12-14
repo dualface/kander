@@ -86,21 +86,6 @@ type project struct {
 
 func (p *project) log() *slog.Logger { return p.server.log.With("project", p.info.ID) }
 
-// lockBoard takes mu for board access. Check closure and import failure after
-// acquiring it so an already queued request cannot reach the board.
-func (p *project) lockBoard() error {
-	p.mu.Lock()
-	if p.server.closing.Load() {
-		p.mu.Unlock()
-		return closingError()
-	}
-	if p.importBroken {
-		p.mu.Unlock()
-		return apiError(api.CodeNotReady, "project "+p.info.Name+" has an unfinished board import; restart the server to recover it")
-	}
-	return nil
-}
-
 // open prepares the board, finishes interrupted board transactions, and
 // settles claims an interrupted operation left behind.
 func (p *project) open() error {
@@ -303,10 +288,7 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string,
 }
 
 func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h holder) outcome {
-	if observe := p.server.beforeDocumentLock; observe != nil {
-		observe(p)
-	}
-	if err := p.lockBoard(); err != nil {
+	if err := p.lockBoardOnWait(p.server.documentLockWait); err != nil {
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()

@@ -62,6 +62,32 @@ func (p *project) markIndexTask(id string) {
 	p.indexDirty[id] = struct{}{}
 }
 
+// lockBoard takes mu for board access. Check closure and import failure after
+// acquiring it so an already queued request cannot reach the board.
+func (p *project) lockBoard() error {
+	return p.lockBoardOnWait(nil)
+}
+
+// With a wait observer, TryLock is the acquisition itself. On contention
+// the request is committed to the blocking path before it signals the test.
+func (p *project) lockBoardOnWait(onWait func()) error {
+	if onWait == nil || !p.mu.TryLock() {
+		if onWait != nil {
+			onWait()
+		}
+		p.mu.Lock()
+	}
+	if p.server.closing.Load() {
+		p.mu.Unlock()
+		return closingError()
+	}
+	if p.importBroken {
+		p.mu.Unlock()
+		return apiError(api.CodeNotReady, "project "+p.info.Name+" has an unfinished board import; restart the server to recover it")
+	}
+	return nil
+}
+
 // unlockBoard is the publication barrier for every project operation. Its
 // caller still holds the project lock, so readers cannot see committed files
 // paired with stale index rows, even when an operation returns a domain error.

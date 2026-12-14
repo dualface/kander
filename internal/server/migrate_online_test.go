@@ -549,21 +549,16 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			// Probe the actual project mutex on the PUT path. The importer
-			// cannot release it until the test observes this failed acquisition.
+			// Only observe contention during publication. The original PUT
+			// might also have waited for an unrelated board operation.
 			contended := make(chan struct{}, 1)
-			probe := make(chan struct{})
-			s.beforeDocumentLock = func(p *project) {
+			publishing := make(chan struct{})
+			s.documentLockWait = func() {
 				select {
-				case <-probe:
+				case <-publishing:
+					contended <- struct{}{}
 				default:
-					return
 				}
-				if p.mu.TryLock() {
-					p.mu.Unlock()
-					return
-				}
-				contended <- struct{}{}
 			}
 			h := httptest.NewServer(s.Handler())
 			defer h.Close()
@@ -613,7 +608,7 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 				imported <- err
 			}()
 			waitFor(t, paused, "publication with durable intent")
-			close(probe)
+			close(publishing)
 
 			type reply struct {
 				task api.Task
