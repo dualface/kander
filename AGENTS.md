@@ -6,6 +6,7 @@ This file is the development contract for the Kander repository itself. The work
 
 - In this repository the second-stage role `Security` is always marked N/A and never run; `PMQA` remains applicable.
 - When every change since the review base is Markdown rules or documentation, skip the review. As soon as any script, code, or other non-Markdown file is included, run `PMQA` per the applicable rules; `Security` stays N/A per the previous bullet.
+- When a change consists entirely of Markdown rules or documentation, skip automated tests and `go vet`. Run `git diff --check` and verify any affected documentation links or examples as appropriate.
 
 ## v2 Development Branch
 
@@ -143,13 +144,13 @@ The command tree contains: `doctor` `config` `version` `server` `service` `insta
 
 ## Test Commands
 
-Shared by POSIX and Windows (Windows-specific tests skip on non-Windows):
+The documentation-only exception above applies to this section. For other changes, run the following command at the module root before committing. Windows-specific tests skip on non-Windows.
 
 ```sh
 go test -timeout 30m ./...
 ```
 
-Before integrating a task branch, run `go vet ./...` for all three platforms on the delivery commit. Task branches are merged without CI, and a test file without a build constraint that calls a unix-only helper (such as `defaultPayload` in `internal/menu/menu_harness_test.go`) passes Linux vet and only breaks `distributed-checks.yml` after it reaches `v2`:
+For changes outside that exception, run `go vet ./...` for all three platforms on the delivery commit before integrating a task branch. Task branches are merged without CI. A test file without a build constraint that calls a Unix-only helper (such as `defaultPayload` in `internal/menu/menu_harness_test.go`) can pass Linux vet and break `distributed-checks.yml` after it reaches `v2`.
 
 ```sh
 go vet ./... && GOOS=darwin go vet ./... && GOOS=windows go vet ./...
@@ -181,7 +182,7 @@ The formal toolchain check needs elan (Lean from `formal/lean-toolchain`) and ne
 scripts/formal-check.sh
 ```
 
-The only Python in the repository is the read-only stats tool in `scripts/production-stats/` (standard library only, outside `go test`). Run `go test -timeout 30m ./...` at the module root before committing; no coverage threshold is set currently. Tests must isolate themselves in temporary directories and never rewrite the user's real board or `$HOME` configuration.
+The only Python in the repository is the read-only stats tool in `scripts/production-stats/` (standard library only, outside `go test`). There is no coverage threshold. Tests must isolate themselves in temporary directories and never rewrite the user's real board or `$HOME` configuration.
 
 Packages whose test binaries link `internal/launch` must end `TestMain` with `os.Exit(testtemp.Run(m))`, which uses a private directory below the resolved `/tmp` instead of the inherited `TMPDIR` on Linux and macOS, as enforced for all linking packages by `internal/testtemp`'s `TestLaunchTestBinariesUseTestTemp`.
 
