@@ -1,7 +1,6 @@
 package menu
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,9 +10,9 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -26,17 +25,9 @@ func usableAgentsFixture() map[string]agentState {
 
 func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgent = "devin"
-	cfg.KanbanAgents["frontier"] = "claude"
-	cfg.KanbanAgents["hard"] = "devin"
-	cfg.KanbanAgents["standard"] = "claude"
-	cfg.KanbanAgents["routine"] = "claude"
-	cfg.ChatAgent = "kimi"
-	for _, scale := range config.TaskScales {
-		for _, role := range config.ReviewRoles {
-			cfg.Reviewers[scale][role] = "claude"
-		}
-	}
+	allTiers("claude")(cfg)
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
+	setAllReviewers(cfg, "claude")
 	cfg.Reviewers["large"]["PMQA"] = "devin"
 	cfg.Reviewers["small"]["Security"] = "devin"
 
@@ -46,18 +37,13 @@ func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 	for _, plan := range plans {
 		fields = append(fields, plan.field)
 		byField[plan.field] = plan
+		testassert.True(t, slices.Equal(plan.candidates, []string{"claude", "pi"}), "%s candidates=%v", plan.field, plan.candidates)
 	}
 	want := []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "reviewers.large.PMQA", "reviewers.small.Security"}
 	testassert.True(t, slices.Equal(fields, want), "fields=%v want %v", fields, want)
-	for _, plan := range plans {
-		testassert.True(t, slices.Equal(plan.candidates, []string{"claude", "pi"}), "%s candidates=%v", plan.field, plan.candidates)
-	}
-	if byField["kanban_agents.hard"].defaultFrom != "kanban_agent" || byField["kanban_agents.hard"].fallback != "devin" {
-		t.Fatalf("tier default chain wrong: %+v", byField["kanban_agents.hard"])
-	}
-	if byField["reviewers.large.PMQA"].current != "devin" {
-		t.Fatalf("current=%s", byField["reviewers.large.PMQA"].current)
-	}
+	testassert.Eq(t, byField["kanban_agents.hard"].defaultFrom, "kanban_agent")
+	testassert.Eq(t, byField["kanban_agents.hard"].fallback, "devin")
+	testassert.Eq(t, byField["reviewers.large.PMQA"].current, "devin")
 }
 
 // A chat_agent absent from the scope document is derived from
@@ -66,77 +52,53 @@ func TestPlanToolReplacementsCoversBrokenFields(t *testing.T) {
 func TestPlanToolReplacementsSkipsDerivedChat(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ChatAgent = "devin" // derived value after load fallbacks
-	cfg.KanbanAgents["large"] = "devin"
-	cfg.KanbanAgents["small"] = "claude"
-	cfg.KanbanAgent = "claude"
-	plans := planToolReplacements(cfg, usableAgentsFixture(), false)
-	for _, plan := range plans {
-		testassert.NotEq(t, plan.field, "chat_agent", "derived chat must not be planned: %+v", plan)
+	cfg.KanbanAgents["large"], cfg.KanbanAgents["small"], cfg.KanbanAgent = "devin", "claude", "claude"
+	hasChat := func(plans []toolReplacement) bool {
+		return slices.ContainsFunc(plans, func(p toolReplacement) bool { return p.field == "chat_agent" })
 	}
+	testassert.False(t, hasChat(planToolReplacements(cfg, usableAgentsFixture(), false)), "derived chat must not be planned")
 	// The same value plans a prompt once the document sets chat_agent itself.
-	plans = planToolReplacements(cfg, usableAgentsFixture(), true)
-	found := false
-	for _, plan := range plans {
-		if plan.field == "chat_agent" {
-			found = true
-		}
-	}
-	testassert.True(t, found, "explicit broken chat_agent must be planned")
+	testassert.True(t, hasChat(planToolReplacements(cfg, usableAgentsFixture(), true)), "explicit broken chat_agent must be planned")
 }
 
-func TestCollectToolReplacementsDecidesAndDefaults(t *testing.T) {
-	plans := []toolReplacement{
-		{field: "kanban_agent", current: "devin", candidates: []string{"claude", "pi"}},
-		{field: "kanban_agents.large", current: "devin", candidates: []string{"claude", "pi"}, defaultFrom: "kanban_agent", fallback: "devin"},
-		{field: "reviewers.large.PMQA", current: "devin", candidates: []string{"claude", "pi"}},
-	}
-	var defaults []string
-	answers := []string{"pi", "pi", "claude"}
-	old := askDoctorAgentChoice
-	askDoctorAgentChoice = func(prompt string, choices []choice, defaultValue string) (string, error) {
-		defaults = append(defaults, defaultValue)
-		next := answers[0]
-		answers = answers[1:]
-		return next, nil
-	}
-	t.Cleanup(func() { askDoctorAgentChoice = old })
-	text := func(id string, args ...any) string { return id }
-	decisions := collectToolReplacements(plans, text)
-	want := map[string]string{"kanban_agent": "pi", "kanban_agents.large": "pi", "reviewers.large.PMQA": "claude"}
-	testassert.Eq(t, len(decisions), len(want), "decisions=%v", decisions)
-	for field, agent := range want {
-		if decisions[field] != agent {
-			t.Fatalf("decisions[%s]=%s want %s", field, decisions[field], agent)
-		}
-	}
-	// The scale default follows the kanban_agent decision; the reviewer default is the first candidate.
-	testassert.True(t, slices.Equal(defaults, []string{"claude", "pi", "claude"}), "defaults=%v", defaults)
-}
+func TestCollectToolReplacements(t *testing.T) {
+	text := func(id string, _ ...any) string { return id }
 
-func TestCollectToolReplacementsStopsOnInputError(t *testing.T) {
-	plans := []toolReplacement{
-		{field: "kanban_agent", current: "devin", candidates: []string{"claude"}},
-		{field: "chat_agent", current: "devin", candidates: []string{"claude"}},
-	}
-	old := askDoctorAgentChoice
-	askDoctorAgentChoice = func(prompt string, choices []choice, defaultValue string) (string, error) {
-		return "", errors.New("input ended")
-	}
-	t.Cleanup(func() { askDoctorAgentChoice = old })
-	decisions := collectToolReplacements(plans, func(id string, args ...any) string { return id })
-	testassert.Eq(t, len(decisions), 0, "decisions=%v want none", decisions)
+	t.Run("decides and defaults", func(t *testing.T) {
+		plans := []toolReplacement{
+			{field: "kanban_agent", current: "devin", candidates: []string{"claude", "pi"}},
+			{field: "kanban_agents.large", current: "devin", candidates: []string{"claude", "pi"}, defaultFrom: "kanban_agent", fallback: "devin"},
+			{field: "reviewers.large.PMQA", current: "devin", candidates: []string{"claude", "pi"}},
+		}
+		var defaults []string
+		answers := []string{"pi", "pi", "claude"}
+		stubDoctorAgentChoice(t, func(_ string, _ []choice, defaultValue string) (string, error) {
+			defaults = append(defaults, defaultValue)
+			next := answers[0]
+			answers = answers[1:]
+			return next, nil
+		})
+		decisions := collectToolReplacements(plans, text)
+		testassert.DeepEq(t, decisions, map[string]string{"kanban_agent": "pi", "kanban_agents.large": "pi", "reviewers.large.PMQA": "claude"})
+		// The scale default follows the kanban_agent decision; the reviewer default is the first candidate.
+		testassert.True(t, slices.Equal(defaults, []string{"claude", "pi", "claude"}), "defaults=%v", defaults)
+	})
+
+	t.Run("stops on input error", func(t *testing.T) {
+		plans := []toolReplacement{
+			{field: "kanban_agent", current: "devin", candidates: []string{"claude"}},
+			{field: "chat_agent", current: "devin", candidates: []string{"claude"}},
+		}
+		stubDoctorAgentChoice(t, func(string, []choice, string) (string, error) { return "", errors.New("input ended") })
+		testassert.MapLen(t, collectToolReplacements(plans, text), 0)
+	})
 }
 
 func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgent = "devin"
-	cfg.KanbanAgents["frontier"] = "claude"
-	cfg.KanbanAgents["hard"] = "devin"
-	cfg.KanbanAgents["standard"] = "claude"
-	cfg.KanbanAgents["routine"] = "claude"
-	cfg.ChatAgent = "kimi"
-	cfg.Reviewers["large"]["PMQA"] = "devin"
-	cfg.Reviewers["small"]["PMQA"] = "claude"
+	allTiers("claude")(cfg)
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
+	cfg.Reviewers["large"]["PMQA"], cfg.Reviewers["small"]["PMQA"] = "devin", "claude"
 	decisions := toolRepairDecisions{chatExplicit: true, fields: map[string]string{
 		"kanban_agent":           "pi",
 		"kanban_agents.hard":     "claude",
@@ -146,17 +108,18 @@ func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 		"kanban_agents.standard": "pi", // not broken: must be ignored
 	}}
 	changes, warnings := repairConfiguredTools(cfg, cfg, usableAgentsFixture(), TerminalTools{}, decisions, nil)
-	testassert.Eq(t, len(warnings), 0, "warnings=%v", warnings)
-	testassert.False(t, cfg.KanbanAgent != "pi" || cfg.KanbanAgents["hard"] != "claude" || cfg.ChatAgent != "pi", "execution decisions not applied: %+v", cfg)
-	testassert.Eq(t, cfg.Reviewers["large"]["PMQA"], "claude", "reviewer decision not applied: %+v", cfg.Reviewers)
+	testassert.Len(t, warnings, 0)
+	testassert.Eq(t, cfg.KanbanAgent, "pi")
+	testassert.Eq(t, cfg.KanbanAgents["hard"], "claude")
+	testassert.Eq(t, cfg.ChatAgent, "pi")
+	testassert.Eq(t, cfg.Reviewers["large"]["PMQA"], "claude")
 	// Decisions naming healthy fields are ignored: only broken fields are rewritten.
 	for _, change := range changes {
 		testassert.False(t, strings.HasPrefix(change, "kanban_agents.standard") || strings.HasPrefix(change, "reviewers.small.PMQA"), "healthy field was rewritten: %v", changes)
 	}
-	testassert.False(t, cfg.KanbanAgents["standard"] != "claude" || cfg.Reviewers["small"]["PMQA"] != "claude", "healthy fields were rewritten: %+v", cfg)
-	if cfg.Models.ReviewRoles["PMQA"]["large_agent"] != "claude" {
-		t.Fatalf("role model binding not synced: %+v", cfg.Models.ReviewRoles["PMQA"])
-	}
+	testassert.Eq(t, cfg.KanbanAgents["standard"], "claude")
+	testassert.Eq(t, cfg.Reviewers["small"]["PMQA"], "claude")
+	testassert.Eq(t, cfg.Models.ReviewRoles["PMQA"]["large_agent"], "claude")
 	for _, want := range []string{"kanban_agent: devin -> pi", "kanban_agents.hard: devin -> claude", "chat_agent: kimi -> pi", "reviewers.large.PMQA: devin -> claude"} {
 		testassert.True(t, slices.Contains(changes, want), "changes missing %q: %v", want, changes)
 	}
@@ -164,12 +127,11 @@ func TestRepairConfiguredToolsAppliesDecisions(t *testing.T) {
 
 func TestRepairConfiguredToolsWarnsAndKeepsWithoutCandidates(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgent = "devin"
-	cfg.Launcher = "foreground"
-	cfg.Reviewers["large"]["PMQA"] = "devin"
+	cfg.KanbanAgent, cfg.Launcher, cfg.Reviewers["large"]["PMQA"] = "devin", "foreground", "devin"
 	changes, warnings := repairConfiguredTools(cfg, cfg, map[string]agentState{}, TerminalTools{}, toolRepairDecisions{chatExplicit: true}, nil)
-	testassert.False(t, cfg.KanbanAgent != "devin" || cfg.Reviewers["large"]["PMQA"] != "devin", "fields without candidates must keep their values: %+v", cfg)
-	testassert.Eq(t, len(changes), 0, "changes=%v want none", changes)
+	testassert.Eq(t, cfg.KanbanAgent, "devin")
+	testassert.Eq(t, cfg.Reviewers["large"]["PMQA"], "devin")
+	testassert.Len(t, changes, 0)
 	testassert.NotEq(t, len(warnings), 0, "missing no-candidate warnings")
 	joined := strings.Join(warnings, "\n")
 	for _, field := range []string{"kanban_agent", "kanban_agents.frontier", "kanban_agents.hard", "kanban_agents.standard", "kanban_agents.routine", "chat_agent", "reviewers.large.PMQA", "reviewers.large.Security", "reviewers.small.PMQA", "reviewers.small.Security"} {
@@ -178,22 +140,12 @@ func TestRepairConfiguredToolsWarnsAndKeepsWithoutCandidates(t *testing.T) {
 }
 
 func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	cfgPath := filepath.Join(home, "config.json")
+	_, _, cfgPath := isolatedMenuHome(t)
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgent = "devin"
-	cfg.KanbanAgents["frontier"] = "claude"
-	cfg.KanbanAgents["hard"] = "devin"
-	cfg.KanbanAgents["standard"] = "claude"
-	cfg.KanbanAgents["routine"] = "claude"
-	cfg.ChatAgent = "kimi"
+	allTiers("claude")(cfg)
+	cfg.KanbanAgent, cfg.KanbanAgents["hard"], cfg.ChatAgent = "devin", "devin", "kimi"
 	cfg.Reviewers["large"]["PMQA"] = "devin"
-	data, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(cfgPath, data, 0o600))
-	t.Setenv("KANDER_CONFIG", cfgPath)
+	testkit.WriteConfig(t, cfgPath, cfg)
 
 	var prompts []string
 	answers := map[string]string{
@@ -202,8 +154,7 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 		"chat_agent":           "claude",
 		"reviewers.large.PMQA": "claude",
 	}
-	old := askDoctorAgentChoice
-	askDoctorAgentChoice = func(prompt string, choices []choice, defaultValue string) (string, error) {
+	stubDoctorAgentChoice(t, func(prompt string, _ []choice, defaultValue string) (string, error) {
 		prompts = append(prompts, prompt)
 		for field, answer := range answers {
 			if strings.Contains(prompt, field) {
@@ -211,99 +162,71 @@ func TestRepairDoctorConfigInteractiveCollectsBeforeRepair(t *testing.T) {
 			}
 		}
 		return defaultValue, nil
-	}
-	t.Cleanup(func() { askDoctorAgentChoice = old })
+	})
 
 	repaired, ok := repairDoctorConfig(usableAgentsFixture(), TerminalTools{}, true)
-	testassert.False(t, !ok || repaired == nil, "interactive repair failed")
+	testassert.True(t, ok)
+	testassert.NotNil(t, repaired)
 	// Every broken field got its own prompt.
 	for _, field := range []string{"kanban_agent", "kanban_agents.hard", "chat_agent", "reviewers.large.PMQA"} {
-		found := false
-		for _, prompt := range prompts {
-			if strings.Contains(prompt, field) {
-				found = true
-			}
-		}
-		testassert.True(t, found, "no prompt for %s: %v", field, prompts)
+		testassert.True(t, slices.ContainsFunc(prompts, func(p string) bool { return strings.Contains(p, field) }), "no prompt for %s: %v", field, prompts)
 	}
-	testassert.False(t, repaired.KanbanAgent != "pi" || repaired.KanbanAgents["hard"] != "pi" || repaired.ChatAgent != "claude" || repaired.Reviewers["large"]["PMQA"] != "claude", "user choices were not written: %+v", repaired)
+	testassert.Eq(t, repaired.KanbanAgent, "pi")
+	testassert.Eq(t, repaired.KanbanAgents["hard"], "pi")
+	testassert.Eq(t, repaired.ChatAgent, "claude")
+	testassert.Eq(t, repaired.Reviewers["large"]["PMQA"], "claude")
 	// The written config agrees with the returned one.
-	saved, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
-	testassert.False(t, saved.KanbanAgent != "pi" || saved.ChatAgent != "claude" || saved.Reviewers["large"]["PMQA"] != "claude", "saved config ignores user choices: %+v", saved)
+	saved := mustLoadScope(t, false)
+	testassert.Eq(t, saved.KanbanAgent, "pi")
+	testassert.Eq(t, saved.ChatAgent, "claude")
+	testassert.Eq(t, saved.Reviewers["large"]["PMQA"], "claude")
 }
 
 // The non-interactive repair keeps the automatic first-usable replacement and
 // never prompts, even when a prompt seam would answer.
 func TestRepairDoctorConfigNonInteractiveNeverPrompts(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	cfgPath := filepath.Join(home, "config.json")
+	_, _, cfgPath := isolatedMenuHome(t)
 	cfg := config.DefaultConfig()
-	cfg.KanbanAgent = "devin"
-	cfg.Reviewers["large"]["PMQA"] = "devin"
-	data, err := json.Marshal(cfg)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(cfgPath, data, 0o600))
-	t.Setenv("KANDER_CONFIG", cfgPath)
+	cfg.KanbanAgent, cfg.Reviewers["large"]["PMQA"] = "devin", "devin"
+	testkit.WriteConfig(t, cfgPath, cfg)
 
-	old := askDoctorAgentChoice
 	called := false
-	askDoctorAgentChoice = func(prompt string, choices []choice, defaultValue string) (string, error) {
-		called = true
-		return "pi", nil
-	}
-	t.Cleanup(func() { askDoctorAgentChoice = old })
-
+	stubDoctorAgentChoice(t, func(string, []choice, string) (string, error) { called = true; return "pi", nil })
 	repaired, ok := repairDoctorConfig(usableAgentsFixture(), TerminalTools{}, false)
-	testassert.False(t, !ok || repaired == nil, "non-interactive repair failed")
+	testassert.True(t, ok)
+	testassert.NotNil(t, repaired)
 	testassert.False(t, called, "non-interactive repair prompted")
-	testassert.False(t, repaired.KanbanAgent != "claude" || repaired.Reviewers["large"]["PMQA"] != "claude", "automatic first-usable repair changed: %+v", repaired)
+	testassert.Eq(t, repaired.KanbanAgent, "claude")
+	testassert.Eq(t, repaired.Reviewers["large"]["PMQA"], "claude")
 }
 
 // PMQA-1 regression: a document that omits chat_agent derives the field from
 // kanban_agents.large; the interactive repair must not prompt for it, and the
 // written config follows the repaired large value, not the first candidate.
 func TestRepairDoctorConfigDerivedChatFollowsLarge(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	cfgPath := filepath.Join(home, "config.json")
-	payload := `{
+	_, _, cfgPath := isolatedMenuHome(t)
+	testkit.WriteConfig(t, cfgPath, `{
 		"schema_version": 1, "welcome_complete": true, "language": "en",
 		"kanban_agent": "claude",
 		"kanban_agents": {"large": "devin", "small": "claude"},
 		"launcher": "foreground",
 		"reviewers": {"large": {"PMQA": "claude", "Security": "claude"}, "small": {"PMQA": "claude", "Security": "claude"}}
-	}`
-	testassert.NoErr(t, os.WriteFile(cfgPath, []byte(payload), 0o600))
-	t.Setenv("KANDER_CONFIG", cfgPath)
+	}`)
 
 	var prompts []string
-	old := askDoctorAgentChoice
-	askDoctorAgentChoice = func(prompt string, choices []choice, defaultValue string) (string, error) {
+	stubDoctorAgentChoice(t, func(prompt string, _ []choice, _ string) (string, error) {
 		prompts = append(prompts, prompt)
 		return "pi", nil
-	}
-	t.Cleanup(func() { askDoctorAgentChoice = old })
-
+	})
 	repaired, ok := repairDoctorConfig(usableAgentsFixture(), TerminalTools{}, true)
-	testassert.False(t, !ok || repaired == nil, "interactive repair failed")
-	for _, prompt := range prompts {
-		testassert.NotContains(t, prompt, "chat_agent", "derived chat_agent must not prompt: %v", prompts)
-	}
-	found := false
-	for _, prompt := range prompts {
-		if strings.Contains(prompt, "kanban_agents.hard") {
-			found = true
-		}
-	}
-	testassert.True(t, found, "kanban_agents.hard should have prompted: %v", prompts)
-	testassert.Eq(t, repaired.ChatAgent, "pi", "derived chat must follow the repaired hard agent: %s", repaired.ChatAgent)
-	saved, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
-	testassert.False(t, saved.ChatAgent != "pi" || saved.KanbanAgents["hard"] != "pi", "saved config wrong: %+v", saved)
+	testassert.True(t, ok)
+	testassert.NotNil(t, repaired)
+	testassert.False(t, slices.ContainsFunc(prompts, func(p string) bool { return strings.Contains(p, "chat_agent") }), "derived chat_agent must not prompt: %v", prompts)
+	testassert.True(t, slices.ContainsFunc(prompts, func(p string) bool { return strings.Contains(p, "kanban_agents.hard") }), "kanban_agents.hard should have prompted: %v", prompts)
+	testassert.Eq(t, repaired.ChatAgent, "pi")
+	saved := mustLoadScope(t, false)
+	testassert.Eq(t, saved.ChatAgent, "pi")
+	testassert.Eq(t, saved.KanbanAgents["hard"], "pi")
 }
 
 var posixEnvNames = envNamePlatform{separator: ":", foldCase: false}
@@ -327,25 +250,21 @@ func TestCompareEnvironmentListsEveryDifference(t *testing.T) {
 	record := digestRecord(diffKey, worker, []string{"/w/bin", "/shared", "/scan"}, 2)
 	terminal := []string{"PATH=/venv/bin:/shared:", "SAME=1", "CHANGED=new-value-5e1a", "TERMINAL_ONLY=y", "SSH_AUTH_SOCK=/terminal.sock", "VIRTUAL_ENV=/venv", "HC_SOCKET=/hc", "KANDER_EXECUTION_ID=e"}
 	d := compareEnvironment(posixEnvNames, terminal, record, diffKey)
-	for name, got := range map[string][]string{
-		"terminal only":      d.terminalOnly,
-		"worker only":        d.workerOnly,
-		"values":             d.values,
-		"PATH terminal only": d.pathTerminalOnly,
-		"PATH worker only":   d.pathWorkerOnly,
-		"PATH service":       d.pathService,
+	for _, check := range []struct {
+		name      string
+		got, want []string
+	}{
+		{"terminal only", d.terminalOnly, []string{"TERMINAL_ONLY"}},
+		{"worker only", d.workerOnly, []string{"WORKER_ONLY"}},
+		{"values", d.values, []string{"CHANGED"}},
+		{"PATH terminal only", d.pathTerminalOnly, []string{"/venv/bin"}},
+		{"PATH worker only", d.pathWorkerOnly, []string{"/w/bin"}},
+		{"PATH service", d.pathService, []string{"/scan"}},
 	} {
-		want := map[string][]string{
-			"terminal only":      {"TERMINAL_ONLY"},
-			"worker only":        {"WORKER_ONLY"},
-			"values":             {"CHANGED"},
-			"PATH terminal only": {"/venv/bin"},
-			"PATH worker only":   {"/w/bin"},
-			"PATH service":       {"/scan"},
-		}[name]
-		testassert.CheckTrue(t, slices.Equal(got, want), "%s: %v, want %v", name, got, want)
+		testassert.CheckTrue(t, slices.Equal(check.got, check.want), "%s: %v, want %v", check.name, check.got, check.want)
 	}
-	testassert.False(t, d.valuesSkipped != "" || d.consistent(), "diff %+v", d)
+	testassert.Eq(t, d.valuesSkipped, "")
+	testassert.False(t, d.consistent())
 }
 
 // Environments that differ only in the names of the exclusion table and the kept sets and in
@@ -355,33 +274,28 @@ func TestCompareEnvironmentIgnoresServiceNamesAndAdditions(t *testing.T) {
 	record := digestRecord(diffKey, worker, []string{"/a", "/b", "/scan", "/usr/bin"}, 2)
 	terminal := []string{"PATH=/a:/b/", "A=1", "TERM=xterm", "SSH_TTY=/dev/pts/1", "HC_SESSION=other"}
 	d := compareEnvironment(posixEnvNames, terminal, record, diffKey)
-	testassert.False(t, !d.consistent() || !slices.Equal(d.pathService, []string{"/scan", "/usr/bin"}), "diff %+v", d)
+	testassert.True(t, d.consistent())
+	testassert.True(t, slices.Equal(d.pathService, []string{"/scan", "/usr/bin"}), "pathService=%v", d.pathService)
 }
 
 // Values are compared only with the key the worker used.
 func TestCompareEnvironmentNeedsTheWorkersKey(t *testing.T) {
 	record := digestRecord(diffKey, []string{"PATH=/a", "A=1"}, []string{"/a"}, 1)
 	terminal := []string{"PATH=/a", "A=2"}
-	if d := compareEnvironment(posixEnvNames, terminal, record, []byte("another key of thirty-two bytes!")); d.valuesSkipped != "envsnapshot.diff_values_other_key" || len(d.values) != 0 {
-		t.Fatalf("another key: %+v", d)
-	}
-	if d := compareEnvironment(posixEnvNames, terminal, record, nil); d.valuesSkipped != "envsnapshot.diff_values_other_key" {
-		t.Fatalf("no key: %+v", d)
-	}
+	d := compareEnvironment(posixEnvNames, terminal, record, []byte("another key of thirty-two bytes!"))
+	testassert.Eq(t, d.valuesSkipped, "envsnapshot.diff_values_other_key")
+	testassert.Len(t, d.values, 0)
+	testassert.Eq(t, compareEnvironment(posixEnvNames, terminal, record, nil).valuesSkipped, "envsnapshot.diff_values_other_key")
 	record.EnvDigest, record.EnvDigestKeyID = nil, ""
-	if d := compareEnvironment(posixEnvNames, terminal, record, diffKey); d.valuesSkipped != "envsnapshot.diff_values_no_digest" {
-		t.Fatalf("no digests: %+v", d)
-	}
+	testassert.Eq(t, compareEnvironment(posixEnvNames, terminal, record, diffKey).valuesSkipped, "envsnapshot.diff_values_no_digest")
 }
 
 // On Windows names and PATH entries ignore case.
 func TestCompareEnvironmentWindowsRules(t *testing.T) {
 	windows := envNamePlatform{separator: ";", foldCase: true}
-	record := digestRecord(diffKey, []string{`Path=C:\Tools;C:\Windows`, "UserProfile=C:\\Users\\u"}, []string{`C:\Tools`, `C:\Windows`}, 2)
-	terminal := []string{`PATH=c:\tools;C:\WINDOWS`, "USERPROFILE=C:\\Users\\u"}
-	if d := compareEnvironment(windows, terminal, record, diffKey); !d.consistent() {
-		t.Fatalf("diff %+v", d)
-	}
+	record := digestRecord(diffKey, []string{`Path=C:\Tools;C:\Windows`, `UserProfile=C:\Users\u`}, []string{`C:\Tools`, `C:\Windows`}, 2)
+	terminal := []string{`PATH=c:\tools;C:\WINDOWS`, `USERPROFILE=C:\Users\u`}
+	testassert.True(t, compareEnvironment(windows, terminal, record, diffKey).consistent())
 }
 
 // reportOf runs the comparison report of record in this process's environment.
@@ -406,13 +320,13 @@ func TestEnvDiffReportHoldsNoValue(t *testing.T) {
 	lines := reportOf(t, &record)
 	text := joinLines(lines)
 	for _, want := range []string{"differs from the worker", "only in this terminal: ", "ENV_DIFF_UNIQUE", "only in the worker: ENV_DIFF_WORKER", "different values: ENV_DIFF_CHANGED", extra, "PATH entries only in the worker: /worker/bin"} {
-		testassert.Contains(t, text, want, "report lacks %q:\n%s", want, text)
+		testassert.Contains(t, text, want)
 	}
 	for _, secret := range []string{"unique-value-0c9d7e", "changed-value-a41f"} {
-		testassert.NotContains(t, text, secret, "the report holds a value:\n%s", text)
+		testassert.NotContains(t, text, secret, "the report holds a value")
 	}
 	for _, line := range lines {
-		testassert.Eq(t, line.Level, LevelNote, "a comparison line of level %s: %q", line.Level, line.Text)
+		testassert.Eq(t, line.Level, LevelNote, "line %q", line.Text)
 	}
 }
 
@@ -424,20 +338,23 @@ func TestEnvDiffReportConsistentAndSkipped(t *testing.T) {
 	t.Setenv("PATH", "/only/bin")
 	var env []string
 	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if envNamesCompared(name) {
+		if name, _, _ := strings.Cut(entry, "="); envNamesCompared(name) {
 			env = append(env, entry)
 		}
 	}
-	record := digestRecord(key, append(env, "SSH_AUTH_SOCK=/service.sock"), []string{"/only/bin", "/usr/bin"}, 1)
-	if lines := reportOf(t, &record); len(lines) != 1 || !strings.Contains(lines[0].Text, "same environment") {
-		t.Fatalf("consistent:\n%s", joinLines(lines))
-	}
-	if lines := reportOf(t, nil); len(lines) != 1 || !strings.Contains(lines[0].Text, "the worker is not running") {
-		t.Fatalf("not running:\n%s", joinLines(lines))
-	}
-	if lines := reportOf(t, &remote.WorkerRecord{EnvSource: remote.WorkerEnvLoginShell}); len(lines) != 1 || !strings.Contains(lines[0].Text, "no variable names") {
-		t.Fatalf("no names:\n%s", joinLines(lines))
+	consistent := digestRecord(key, append(env, "SSH_AUTH_SOCK=/service.sock"), []string{"/only/bin", "/usr/bin"}, 1)
+	for _, tc := range []struct {
+		name   string
+		record *remote.WorkerRecord
+		want   string
+	}{
+		{"consistent", &consistent, "same environment"},
+		{"not running", nil, "the worker is not running"},
+		{"no names", &remote.WorkerRecord{EnvSource: remote.WorkerEnvLoginShell}, "no variable names"},
+	} {
+		lines := reportOf(t, tc.record)
+		testassert.Len(t, lines, 1, "%s:\n%s", tc.name, joinLines(lines))
+		testassert.Contains(t, lines[0].Text, tc.want, tc.name)
 	}
 }
 
@@ -455,41 +372,35 @@ func TestEnvDiffKeepsTheWorkerHealthy(t *testing.T) {
 	t.Setenv(config.EnvLang, "en")
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportBackgroundWorker() })
-	if !healthy || !strings.Contains(joinLines(lines), "differs from the worker") {
-		t.Fatalf("healthy=%v\n%s", healthy, joinLines(lines))
-	}
+	testassert.True(t, healthy, "output:\n%s", joinLines(lines))
+	testassert.Contains(t, joinLines(lines), "differs from the worker")
 }
 
 // Doctor hints at a snapshot file wider than 0600 and at one recorded outside the home
 // directory.
 func TestInteractiveSnapshotHints(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv(remote.EnvClientHome, home)
+	userHome, client, _ := isolatedMenuHome(t)
 	t.Setenv(config.EnvLangCLI, "1")
 	t.Setenv(config.EnvLang, "en")
-	userHome := t.TempDir()
-	t.Setenv("HOME", userHome)
-	t.Setenv("USERPROFILE", userHome)
 	interactiveTerminal(t)
 	t.Chdir(t.TempDir())
-	testassert.NoErr(t, testassert.ErrOf(remote.RecordInteractiveEnv(home, remote.InteractiveEnvTUI)))
+	testassert.NoErr(t, testassert.ErrOf(remote.RecordInteractiveEnv(client, remote.InteractiveEnvTUI)))
 	lines := CaptureReport(reportInteractiveSnapshot)
-	if len(lines) != 1 || lines[0].Level != LevelInfo || !strings.Contains(lines[0].Text, "outside your home directory") {
-		t.Fatalf("outside home:\n%s", joinLines(lines))
-	}
+	testassert.Len(t, lines, 1)
+	testassert.Eq(t, lines[0].Level, LevelInfo)
+	testassert.Contains(t, lines[0].Text, "outside your home directory")
+
 	t.Chdir(userHome)
-	testassert.NoErr(t, testassert.ErrOf(remote.RecordInteractiveEnv(home, remote.InteractiveEnvTUI)))
-	if lines := CaptureReport(reportInteractiveSnapshot); len(lines) != 0 {
-		t.Fatalf("in the home directory:\n%s", joinLines(lines))
-	}
+	testassert.NoErr(t, testassert.ErrOf(remote.RecordInteractiveEnv(client, remote.InteractiveEnvTUI)))
+	testassert.Len(t, CaptureReport(reportInteractiveSnapshot), 0)
 	if os.PathSeparator != '/' {
 		return
 	}
-	testassert.NoErr(t, os.Chmod(remote.InteractiveEnvPath(home), 0o644))
+	testassert.NoErr(t, os.Chmod(remote.InteractiveEnvPath(client), 0o644))
 	lines = CaptureReport(reportInteractiveSnapshot)
-	if len(lines) != 1 || lines[0].Level != LevelWarning || !strings.Contains(lines[0].Text, "0644") {
-		t.Fatalf("too open:\n%s", joinLines(lines))
-	}
+	testassert.Len(t, lines, 1)
+	testassert.Eq(t, lines[0].Level, LevelWarning)
+	testassert.Contains(t, lines[0].Text, "0644")
 }
 
 // interactiveTerminal makes the test process a terminal without the execution variables of an
@@ -526,14 +437,14 @@ func TestInstallStepsRecordTheSnapshot(t *testing.T) {
 			var result SetupResult
 			CaptureReport(func() { result = RunInstallSteps(SetupOptions{Source: tc.source}) })
 			snapshot, ok, err := remote.ReadInteractiveEnv(e.client)
+			testassert.NoErr(t, err)
 			if tc.command == "" {
-				testassert.False(t, ok || err != nil, "a snapshot was recorded: %+v %v", snapshot, err)
+				testassert.False(t, ok, "a snapshot was recorded: %+v", snapshot)
 				return
 			}
-			testassert.False(t, !ok || snapshot.Command != tc.command, "snapshot %+v ok=%v err=%v", snapshot, ok, err)
-			if record, found := findRecord(result.Files, remote.InteractiveEnvPath(e.client)); !found || record.Op != FileCreate {
-				t.Fatalf("file record %+v", record)
-			}
+			testassert.True(t, ok, "snapshot missing")
+			testassert.Eq(t, snapshot.Command, tc.command)
+			requireRecord(t, result.Files, remote.InteractiveEnvPath(e.client), FileCreate)
 		})
 	}
 }
@@ -563,10 +474,7 @@ func printDoctorWithTools(tools TerminalTools, interactive bool) bool {
 // in every section, in the order the checks produce them, and every kind of file record.
 func goldenDoctorView(t *testing.T) reportInput {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
+	home, _, _ := isolatedMenuHome(t)
 	useEnglish(t)
 	paths, err := config.GlobalInstallPaths()
 	testassert.NoErr(t, err)
@@ -604,9 +512,9 @@ func goldenDoctorView(t *testing.T) reportInput {
 // goldenText is the report as text with the running version replaced, so the golden file does
 // not depend on the build.
 func goldenText(lines []ReportLine) string {
-	var out []string
-	for _, line := range lines {
-		out = append(out, line.Level+"|"+strings.ReplaceAll(line.Text, version.String(), "<version>"))
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = line.Level + "|" + strings.ReplaceAll(line.Text, version.String(), "<version>")
 	}
 	return strings.Join(out, "\n") + "\n"
 }

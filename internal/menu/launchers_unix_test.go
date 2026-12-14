@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // fakeHC answers --version only: doctor must not ask hc about the core,
@@ -48,14 +49,11 @@ func listenCore(t *testing.T) string {
 func TestDoctorReportsMissingHC(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(true)
-	h.writeConfig(defaultPayload(map[string]any{"launcher": "herdr-core", "language": "en", "welcome_complete": true}))
-	code, _, out := h.run("doctor")
-	testassert.Eq(t, code, 0, "%d %s", code, out)
-	testassert.False(t, !strings.Contains(out, "hc: not installed") && !strings.Contains(out, config.Text("menu.not_installed", "hc")), "missing hc not reported: %s", out)
+	h.writeDefault(map[string]any{"launcher": "herdr-core", "language": "en", "welcome_complete": true})
+	_, out := h.mustRun("doctor")
+	testassert.True(t, strings.Contains(out, "hc: not installed") || strings.Contains(out, config.Text("menu.not_installed", "hc")), "missing hc not reported: %s", out)
 	// Doctor repairs a herdr-core launcher without hc like any unavailable launcher.
-	if cfg := readDoctorConfig(t, h); cfg.Launcher == "herdr-core" {
-		t.Fatalf("launcher=%s", cfg.Launcher)
-	}
+	testassert.NotEq(t, h.readConfig().Launcher, "herdr-core")
 }
 
 func TestDoctorReportsHerdrCoreNotRunning(t *testing.T) {
@@ -64,12 +62,13 @@ func TestDoctorReportsHerdrCoreNotRunning(t *testing.T) {
 	h.fakeCommand("hc", fakeHC)
 	missing := filepath.Join(t.TempDir(), "core.sock")
 	h.setenv("HC_SOCKET", missing)
-	h.writeConfig(defaultPayload(map[string]any{"launcher": "herdr-core", "language": "en", "welcome_complete": true}))
+	h.writeDefault(map[string]any{"launcher": "herdr-core", "language": "en", "welcome_complete": true})
 	code, _, out := h.run("doctor")
-	testassert.False(t, code == 0 || !strings.Contains(out, "herdr-core is not running") || !strings.Contains(out, "no core listens at "+missing) || strings.Contains(out, "doctor ran hc"), "%d %s", code, out)
-	if cfg := readDoctorConfig(t, h); cfg.Launcher != "herdr-core" {
-		t.Fatalf("launcher=%s", cfg.Launcher)
-	}
+	testassert.NotEq(t, code, 0)
+	testassert.Contains(t, out, "herdr-core is not running")
+	testassert.Contains(t, out, "no core listens at "+missing)
+	testassert.NotContains(t, out, "doctor ran hc")
+	testassert.Eq(t, h.readConfig().Launcher, "herdr-core")
 }
 
 // With herdr-core configured, doctor names the execution agents (both task
@@ -85,64 +84,86 @@ func TestDoctorListsHerdrCoreAgentsWithoutProgramStatus(t *testing.T) {
 	payload := defaultPayload(map[string]any{"launcher": "herdr-core", "language": "en", "welcome_complete": true,
 		"kanban_agents": map[string]any{"large": "claude", "small": "cursor"}, "chat_agent": "opencode"})
 	h.writeConfig(payload)
-	code, _, out := h.run("doctor")
-	testassert.False(t, code != 0 || !strings.Contains(out, "(program_status): cursor, opencode.") || !strings.Contains(out, "herdr-core: running"), "%d %s", code, out)
+	_, out := h.mustRun("doctor")
+	testassert.Contains(t, out, "(program_status): cursor, opencode.")
+	testassert.Contains(t, out, "herdr-core: running")
 	payload["kanban_agents"] = map[string]any{"large": "claude", "small": "claude"}
 	payload["chat_agent"] = "claude"
 	h.writeConfig(payload)
-	if code, _, out = h.run("doctor"); code != 0 || !strings.Contains(out, "launcher=herdr-core opens a new herdr-core terminal") || !strings.Contains(out, "herdr-core: running") {
-		t.Fatalf("%d %s", code, out)
-	}
+	_, out = h.mustRun("doctor")
+	testassert.Contains(t, out, "launcher=herdr-core opens a new herdr-core terminal")
+	testassert.Contains(t, out, "herdr-core: running")
 }
 
-func TestLauncherChoicesOfferHerdrCore(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+func englishLauncherSession(t *testing.T) *Session {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
 	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	session := &Session{Config: cfg, existing: cfg}
+	return &Session{Config: cfg, existing: cfg}
+}
 
-	t.Setenv("PATH", t.TempDir())
-	if got := launcherValues(session.LauncherChoices()); slices.Contains(got, "herdr-core") {
-		t.Fatalf("herdr-core offered without hc: %v", got)
-	}
-	cfg.Launcher = "herdr-core"
-	choices := session.LauncherChoices()
-	index := slices.Index(launcherValues(choices), "herdr-core")
-	testassert.False(t, index < 0 || choices[index].Label != config.Text("herdr_core.menu_choice")+config.Text("menu.not_currently_installed"), "configured herdr-core: %+v", choices)
+func TestLauncherChoicesOfferHerdrCoreAndLuvus(t *testing.T) {
+	t.Run("herdr-core", func(t *testing.T) {
+		session := englishLauncherSession(t)
+		t.Setenv("PATH", t.TempDir())
+		testassert.False(t, slices.Contains(launcherValues(session.LauncherChoices()), "herdr-core"), "herdr-core offered without hc")
+		session.Config.Launcher = "herdr-core"
+		choices := session.LauncherChoices()
+		index := slices.Index(launcherValues(choices), "herdr-core")
+		testassert.True(t, index >= 0)
+		testassert.Eq(t, choices[index].Label, config.Text("herdr_core.menu_choice")+config.Text("menu.not_currently_installed"))
 
-	bin := t.TempDir()
-	writeFakeExecutable(t, bin, "hc")
-	t.Setenv("PATH", bin)
-	cfg.Launcher = "auto"
-	choices = session.LauncherChoices()
-	index = slices.Index(launcherValues(choices), "herdr-core")
-	testassert.False(t, index < 0 || choices[index].Label != config.Text("herdr_core.menu_choice"), "with hc: %+v", choices)
+		bin := t.TempDir()
+		testkit.WriteExecutable(t, bin, "hc", "#!/bin/sh\nexit 0\n")
+		t.Setenv("PATH", bin)
+		session.Config.Launcher = "auto"
+		choices = session.LauncherChoices()
+		index = slices.Index(launcherValues(choices), "herdr-core")
+		testassert.True(t, index >= 0)
+		testassert.Eq(t, choices[index].Label, config.Text("herdr_core.menu_choice"))
+	})
+
+	t.Run("luvus", func(t *testing.T) {
+		session := englishLauncherSession(t)
+		t.Setenv("PATH", t.TempDir())
+		testassert.False(t, slices.Contains(launcherValues(session.LauncherChoices()), "luvus"), "luvus offered without luvus")
+		session.Config.Launcher = "luvus"
+		choices := session.LauncherChoices()
+		index := slices.Index(launcherValues(choices), "luvus")
+		testassert.True(t, index >= 0)
+		testassert.Eq(t, choices[index].Label, config.Text("luvus.menu_choice")+config.Text("menu.not_currently_installed"))
+
+		bin := t.TempDir()
+		testkit.WriteExecutable(t, bin, "luvus", "#!/bin/sh\nexit 0\n")
+		testkit.WriteExecutable(t, bin, "tmux", "#!/bin/sh\nexit 0\n")
+		t.Setenv("PATH", bin)
+		session.Config.Launcher = "auto"
+		choices = session.LauncherChoices()
+		testassert.True(t, slices.Equal(launcherValues(choices)[:4], []string{"auto", "tmux", "tmux-session", "luvus"}))
+		testassert.Eq(t, choices[0].Label, "choose herdr-core, herdr, luvus, or tmux from the current environment")
+		testassert.Eq(t, choices[3].Label, config.Text("luvus.menu_choice"))
+	})
 }
 
 func TestDoctorLuvusLauncher(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(true)
 	h.fakeCommand("luvus", "")
-	h.writeConfig(defaultPayload(map[string]any{"launcher": "luvus", "language": "cn"}))
-	code, _, out := h.run("doctor")
-	testassert.Eq(t, code, 0, "%d %s", code, out)
-	for _, want := range []string{"luvus: " + h.fakeBin, "launcher=luvus 需要当前处于 luvus pane (LUVUS_ENV=1)"} {
-		testassert.Contains(t, out, want, "missing %q: %s", want, out)
-	}
+	h.writeDefault(map[string]any{"launcher": "luvus", "language": "cn"})
+	_, out := h.mustRun("doctor")
+	testassert.Contains(t, out, "luvus: "+h.fakeBin)
+	testassert.Contains(t, out, "launcher=luvus 需要当前处于 luvus pane (LUVUS_ENV=1)")
 	h.setenv("LUVUS_ENV", "1")
-	if code, _, out = h.run("doctor"); code == 0 || !strings.Contains(out, "LUVUS_PANE_ID 为空") {
-		t.Fatalf("%d %s", code, out)
-	}
+	code, _, out := h.run("doctor")
+	testassert.NotEq(t, code, 0)
+	testassert.Contains(t, out, "LUVUS_PANE_ID 为空")
 	h.setenv("LUVUS_PANE_ID", "3")
-	if code, _, out = h.run("doctor"); code != 0 || !strings.Contains(out, "launcher=luvus 会在 luvus 新标签中打开 pane") {
-		t.Fatalf("%d %s", code, out)
-	}
-	if cfg := readDoctorConfig(t, h); cfg.Launcher != "luvus" {
-		t.Fatalf("launcher=%s", cfg.Launcher)
-	}
+	_, out = h.mustRun("doctor")
+	testassert.Contains(t, out, "launcher=luvus 会在 luvus 新标签中打开 pane")
+	testassert.Eq(t, h.readConfig().Launcher, "luvus")
 }
 
 // Without luvus on PATH, doctor repairs a luvus launcher like an unavailable
@@ -150,53 +171,18 @@ func TestDoctorLuvusLauncher(t *testing.T) {
 func TestDoctorRepairsUnavailableLuvus(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(true)
-	h.writeConfig(defaultPayload(map[string]any{"launcher": "luvus"}))
-	if code, _, out := h.run("doctor"); code != 0 {
-		t.Fatalf("%d %s", code, out)
-	}
-	if cfg := readDoctorConfig(t, h); cfg.Launcher != "tmux-session" {
-		t.Fatalf("launcher=%s", cfg.Launcher)
-	}
+	h.writeDefault(map[string]any{"launcher": "luvus"})
+	h.mustRun("doctor")
+	testassert.Eq(t, h.readConfig().Launcher, "tmux-session")
 
 	h = newHarness(t)
 	h.installFake(false)
 	h.fakeCommand("luvus", "")
-	h.writeConfig(defaultPayload(map[string]any{"launcher": "auto"}))
-	code, _, out := h.run("doctor")
-	testassert.False(t, code != 0 || strings.Contains(out, "https://herdr.dev/install.sh"), "%d %s", code, out)
-	testassert.Contains(t, out, "处于 luvus 则新建 luvus tab", "auto hint does not mention luvus: %s", out)
-	if cfg := readDoctorConfig(t, h); cfg.Launcher != "auto" {
-		t.Fatalf("launcher=%s", cfg.Launcher)
-	}
-}
-
-func TestLauncherChoicesOfferLuvus(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	langtest.PreserveSelection(t, config.CLILanguage, config.ApplyLanguageArgument)
-	config.ApplyLanguageArgument([]string{"kander", "--lang", "en"})
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	session := &Session{Config: cfg, existing: cfg}
-
-	t.Setenv("PATH", t.TempDir())
-	if got := launcherValues(session.LauncherChoices()); slices.Contains(got, "luvus") {
-		t.Fatalf("luvus offered without luvus: %v", got)
-	}
-	cfg.Launcher = "luvus"
-	choices := session.LauncherChoices()
-	index := slices.Index(launcherValues(choices), "luvus")
-	testassert.False(t, index < 0 || choices[index].Label != config.Text("luvus.menu_choice")+config.Text("menu.not_currently_installed"), "configured luvus: %+v", choices)
-
-	bin := t.TempDir()
-	writeFakeExecutable(t, bin, "luvus")
-	writeFakeExecutable(t, bin, "tmux")
-	t.Setenv("PATH", bin)
-	cfg.Launcher = "auto"
-	choices = session.LauncherChoices()
-	got := launcherValues(choices)
-	testassert.True(t, slices.Equal(got[:4], []string{"auto", "tmux", "tmux-session", "luvus"}), "with luvus: %v", got)
-	testassert.False(t, choices[0].Label != "choose herdr-core, herdr, luvus, or tmux from the current environment" || choices[3].Label != config.Text("luvus.menu_choice"), "labels: %+v", choices)
+	h.writeDefault(map[string]any{"launcher": "auto"})
+	_, out := h.mustRun("doctor")
+	testassert.NotContains(t, out, "https://herdr.dev/install.sh")
+	testassert.Contains(t, out, "处于 luvus 则新建 luvus tab")
+	testassert.Eq(t, h.readConfig().Launcher, "auto")
 }
 
 func TestTerminalToolsProbe(t *testing.T) {
@@ -225,9 +211,7 @@ func TestTerminalToolsProbe(t *testing.T) {
 					h.fakeCommand(name, "#!/bin/sh\n[ \"$1\" = \""+flag+"\" ] || exit 2\n"+script+"\n")
 				}
 			}
-			if got := CheckTerminalTools(); got.NeedsHerdrInstall() != tc.wantInstall {
-				t.Fatalf("tools=%+v, want recommendation=%v", got, tc.wantInstall)
-			}
+			testassert.Eq(t, CheckTerminalTools().NeedsHerdrInstall(), tc.wantInstall)
 		})
 	}
 }
@@ -237,11 +221,10 @@ func TestDoctorDoesNotRecommendHerdrWhenHerdrCoreIsRunning(t *testing.T) {
 	h.installFake(false)
 	h.fakeCommand("hc", fakeHC)
 	h.setenv("HC_SOCKET", listenCore(t))
-	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en", "welcome_complete": true}))
-
-	code, _, out := h.run("doctor")
-	testassert.False(t, code != 0 || !strings.Contains(out, "herdr-core: running"), "doctor did not detect a running herdr-core: code=%d output=%s", code, out)
-	testassert.NotContains(t, out, HerdrInstallCommand(), "doctor recommended installing herdr with herdr-core running: %s", out)
+	h.writeDefault(map[string]any{"launcher": "foreground", "language": "en", "welcome_complete": true})
+	_, out := h.mustRun("doctor")
+	testassert.Contains(t, out, "herdr-core: running")
+	testassert.NotContains(t, out, HerdrInstallCommand())
 }
 
 func TestTerminalToolProbeTimeout(t *testing.T) {
@@ -250,9 +233,9 @@ func TestTerminalToolProbeTimeout(t *testing.T) {
 	h.fakeCommand("herdr", "#!/bin/sh\nexec /bin/sleep 30\n")
 	started := time.Now()
 	result := probeTerminalTool(herdrBackend())
-	if result.Available() || result.Error == "" || time.Since(started) > 10*time.Second {
-		t.Fatalf("probe must time out: %+v, elapsed=%v", result, time.Since(started))
-	}
+	testassert.False(t, result.Available())
+	testassert.NotEq(t, result.Error, "")
+	testassert.True(t, time.Since(started) <= 10*time.Second, "probe took %v", time.Since(started))
 }
 
 func TestDoctorHerdrInstallConfirmation(t *testing.T) {
@@ -272,7 +255,7 @@ func TestDoctorHerdrInstallConfirmation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.installFake(tc.tmux)
-			h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground"}))
+			h.writeDefault(map[string]any{"launcher": "foreground"})
 			marker := filepath.Join(h.root, "installer-ran")
 			h.setenv("INSTALL_MARKER", marker)
 			h.fakeCommand("curl", "#!/bin/sh\n[ \"$1\" = -fsSL ] && [ \"$2\" = https://herdr.dev/install.sh ] || exit 3\n: > \"$INSTALL_MARKER\"\n"+tc.curl+"\n")
@@ -288,10 +271,14 @@ func TestDoctorHerdrInstallConfirmation(t *testing.T) {
 			} else {
 				code, _, out = h.run("doctor")
 			}
-			testassert.False(t, code != 0 || !strings.Contains(out, tc.message) || !strings.Contains(out, "检查完成："), "doctor did not continue: code=%d output=%s", code, out)
-			testassert.False(t, tc.name == "noninteractive" && !strings.Contains(out, "curl -fsSL https://herdr.dev/install.sh"), "non-interactive doctor must print the install command: %s", out)
+			testassert.Eq(t, code, 0, "output=%s", out)
+			testassert.Contains(t, out, tc.message)
+			testassert.Contains(t, out, "检查完成：")
+			if tc.name == "noninteractive" {
+				testassert.Contains(t, out, "curl -fsSL https://herdr.dev/install.sh")
+			}
 			_, err := os.Stat(marker)
-			testassert.Eq(t, (err == nil), tc.run, "installer ran=%v, want %v", err == nil, tc.run)
+			testassert.Eq(t, err == nil, tc.run, "installer ran")
 		})
 	}
 }
@@ -303,7 +290,7 @@ func TestHerdrInstallRechecksAvailability(t *testing.T) {
 	testassert.NoErr(t, os.Symlink("/bin/sh", filepath.Join(h.fakeBin, "sh")))
 	h.fakeCommand("curl", "#!/bin/sh\nprintf '%s\\n' 'printf \"#!/bin/sh\\necho herdr-version\\n\" > \"$TEST_HERDR_BIN\"' '/bin/chmod +x \"$TEST_HERDR_BIN\"'\n")
 	lines, ok := (&Session{}).InstallHerdr()
-	testassert.False(t, !ok || !CheckTerminalTools().Herdr.Available(), "installation failed: %+v", lines)
+	testassert.True(t, ok && CheckTerminalTools().Herdr.Available(), "installation failed: %+v", lines)
 }
 
 func TestHerdrWindowsInstallerArguments(t *testing.T) {
@@ -317,10 +304,8 @@ func TestHerdrWindowsInstallerArguments(t *testing.T) {
 	t.Cleanup(func() { windowsOS = previous })
 	lines, ok := (&Session{}).InstallHerdr()
 	testassert.False(t, ok, "installer failure reported as success")
-	data, err := os.ReadFile(record)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, string(data), "-ExecutionPolicy\nBypass\n-c\nirm https://herdr.dev/install.ps1 | iex\n", "argv: %q", data)
-	testassert.Contains(t, lines[len(lines)-1].Text, "herdr", "missing failure report: %+v", lines)
+	testassert.Eq(t, testkit.ReadFile(t, record), "-ExecutionPolicy\nBypass\n-c\nirm https://herdr.dev/install.ps1 | iex\n")
+	testassert.Contains(t, lines[len(lines)-1].Text, "herdr")
 }
 
 // The official installer only edits PATH in a shell rc, which the current
@@ -329,10 +314,7 @@ func TestHerdrWindowsInstallerArguments(t *testing.T) {
 // This is the POSIX twin of TestHerdrDetectedOutsidePathOnWindows.
 func TestHerdrDetectedOutsidePathOnPOSIX(t *testing.T) {
 	h := newHarness(t)
-	bin := filepath.Join(h.home, ".local", "bin")
-	testassert.NoErr(t, os.MkdirAll(bin, 0o755))
-	binary := filepath.Join(bin, "herdr")
-	testassert.NoErr(t, os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	binary := testkit.WriteExecutable(t, filepath.Join(h.home, ".local", "bin"), "herdr", "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", h.fakeBin)
 
 	tools := CheckTerminalTools()

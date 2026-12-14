@@ -14,9 +14,9 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
-	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -37,8 +37,8 @@ func stubKanderInventoryPtr(t *testing.T, binaries *[]install.PathKanderBinary) 
 func stubAskChoice(t *testing.T, answers []string) {
 	t.Helper()
 	old := askKanderChoice
-	remaining := append([]string{}, answers...)
-	askKanderChoice = func(prompt string, choices []choice, defaultValue string) (string, error) {
+	remaining := slices.Clone(answers)
+	askKanderChoice = func(_ string, _ []choice, defaultValue string) (string, error) {
 		if len(remaining) == 0 {
 			return defaultValue, nil
 		}
@@ -73,9 +73,9 @@ func stubBrewUpgrade(t *testing.T, upgraded *[]string, err error) {
 }
 
 func reportText(lines []ReportLine) string {
-	var parts []string
-	for _, line := range lines {
-		parts = append(parts, line.Text)
+	parts := make([]string, len(lines))
+	for i, line := range lines {
+		parts[i] = line.Text
 	}
 	return strings.Join(parts, "\n")
 }
@@ -86,7 +86,7 @@ func TestReportPathKandersSingleIsQuiet(t *testing.T) {
 	lines := CaptureReport(func() {
 		testassert.True(t, reportPathKanders(true, binaries), "single binary must report healthy")
 	})
-	testassert.Eq(t, len(lines), 0, "single binary printed %v, want silence", lines)
+	testassert.Len(t, lines, 0, "single binary printed output")
 }
 
 func TestReportPathKandersListsAndHintsNonInteractive(t *testing.T) {
@@ -96,132 +96,156 @@ func TestReportPathKandersListsAndHintsNonInteractive(t *testing.T) {
 	}
 	stubKanderInventory(t, binaries)
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportPathKanders(false, binaries) })
+	text := reportText(CaptureReport(func() { healthy = reportPathKanders(false, binaries) }))
 	testassert.False(t, healthy, "duplicates must report unhealthy")
-	text := reportText(lines)
 	for _, want := range []string{"/usr/local/bin/kander", "/opt/homebrew/bin/kander", "kander doctor"} {
 		testassert.Contains(t, text, want, "report missing %q:\n%s", want, text)
 	}
 }
 
 func TestReportPathKandersOffersBrewUpgrade(t *testing.T) {
-	t.Run("kander formula", func(t *testing.T) {
-		binaries := []install.PathKanderBinary{
-			{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/0.9.0/bin/kander", Version: "0.9.0", Brew: true},
-			{Path: "/usr/local/bin/kander", Resolved: "/usr/local/bin/kander", Version: "1.0.0"},
-		}
-		stubKanderInventory(t, binaries)
-		var upgraded []string
-		stubBrewUpgrade(t, &upgraded, nil)
-		stubAskChoice(t, []string{"upgrade", ""})
-		var removed []string
-		stubRemoval(t, &removed, nil)
-		lines := CaptureReport(func() { reportPathKanders(true, binaries) })
-		testassert.DeepEq(t, upgraded, []string{install.BrewFormulaStable}, "upgraded=%v, want [kander]", upgraded)
-		if !strings.Contains(reportText(lines), "brew upgrade kander") {
-			t.Fatalf("missing brew upgrade kander hint:\n%s", reportText(lines))
-		}
-	})
-
-	t.Run("kander-beta formula", func(t *testing.T) {
-		binaries := []install.PathKanderBinary{
-			{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander-beta/2.0.0-beta.4/bin/kander", Version: "2.0.0-beta.4", Brew: true},
-			{Path: "/usr/local/bin/kander", Resolved: "/usr/local/bin/kander", Version: "2.0.0-beta.5"},
-		}
-		stubKanderInventory(t, binaries)
-		var upgraded []string
-		stubBrewUpgrade(t, &upgraded, nil)
-		stubAskChoice(t, []string{"upgrade", "/usr/local/bin/kander"})
-		var removed []string
-		stubRemoval(t, &removed, nil)
-		lines := CaptureReport(func() { reportPathKanders(true, binaries) })
-		testassert.DeepEq(t, upgraded, []string{install.BrewFormulaBeta}, "upgraded=%v, want [kander-beta]", upgraded)
-		text := reportText(lines)
-		for _, want := range []string{"brew upgrade kander-beta", "brew uninstall kander-beta"} {
-			testassert.Contains(t, text, want, "report lacks %q:\n%s", want, text)
-		}
-	})
-
-	t.Run("brew 1.x kander coexisting with running direct v2 prerelease still uses kander", func(t *testing.T) {
-		oldVersion := version.Version
-		version.Version = "2.0.0-beta.5"
-		t.Cleanup(func() { version.Version = oldVersion })
-		binaries := []install.PathKanderBinary{
-			{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/1.6.3/bin/kander", Version: "1.6.3", Brew: true},
-			{Path: "/usr/local/bin/kander", Resolved: "/usr/local/bin/kander", Version: "2.0.0-beta.5"},
-		}
-		stubKanderInventory(t, binaries)
-		var upgraded []string
-		stubBrewUpgrade(t, &upgraded, nil)
-		stubAskChoice(t, []string{"upgrade", "/usr/local/bin/kander"})
-		var removed []string
-		stubRemoval(t, &removed, nil)
-		lines := CaptureReport(func() { reportPathKanders(true, binaries) })
-		testassert.DeepEq(t, upgraded, []string{install.BrewFormulaStable}, "upgraded=%v, want [kander]", upgraded)
-		text := reportText(lines)
-		testassert.NotContains(t, text, "kander-beta", "unexpected kander-beta mention for Cellar/kander:\n%s", text)
-		for _, want := range []string{"brew upgrade kander", "brew uninstall kander"} {
-			testassert.Contains(t, text, want, "report lacks %q:\n%s", want, text)
-		}
-	})
+	for _, tc := range []struct {
+		name        string
+		runVersion  string
+		binaries    []install.PathKanderBinary
+		answers     []string
+		wantFormula string
+		wantText    []string
+		forbidText  []string
+	}{
+		{
+			name: "kander formula",
+			binaries: []install.PathKanderBinary{
+				{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/0.9.0/bin/kander", Version: "0.9.0", Brew: true},
+				{Path: "/usr/local/bin/kander", Resolved: "/usr/local/bin/kander", Version: "1.0.0"},
+			},
+			answers:     []string{"upgrade", ""},
+			wantFormula: install.BrewFormulaStable,
+			wantText:    []string{"brew upgrade kander"},
+		},
+		{
+			name: "kander-beta formula",
+			binaries: []install.PathKanderBinary{
+				{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander-beta/2.0.0-beta.4/bin/kander", Version: "2.0.0-beta.4", Brew: true},
+				{Path: "/usr/local/bin/kander", Resolved: "/usr/local/bin/kander", Version: "2.0.0-beta.5"},
+			},
+			answers:     []string{"upgrade", "/usr/local/bin/kander"},
+			wantFormula: install.BrewFormulaBeta,
+			wantText:    []string{"brew upgrade kander-beta", "brew uninstall kander-beta"},
+		},
+		{
+			name:       "brew 1.x kander coexisting with running direct v2 prerelease still uses kander",
+			runVersion: "2.0.0-beta.5",
+			binaries: []install.PathKanderBinary{
+				{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/1.6.3/bin/kander", Version: "1.6.3", Brew: true},
+				{Path: "/usr/local/bin/kander", Resolved: "/usr/local/bin/kander", Version: "2.0.0-beta.5"},
+			},
+			answers:     []string{"upgrade", "/usr/local/bin/kander"},
+			wantFormula: install.BrewFormulaStable,
+			wantText:    []string{"brew upgrade kander", "brew uninstall kander"},
+			forbidText:  []string{"kander-beta"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.runVersion != "" {
+				stubRunningVersion(t, tc.runVersion)
+			}
+			stubKanderInventory(t, tc.binaries)
+			var upgraded, removed []string
+			stubBrewUpgrade(t, &upgraded, nil)
+			stubAskChoice(t, tc.answers)
+			stubRemoval(t, &removed, nil)
+			text := reportText(CaptureReport(func() { reportPathKanders(true, tc.binaries) }))
+			testassert.DeepEq(t, upgraded, []string{tc.wantFormula})
+			for _, want := range tc.wantText {
+				testassert.Contains(t, text, want)
+			}
+			for _, forbid := range tc.forbidText {
+				testassert.NotContains(t, text, forbid)
+			}
+		})
+	}
 }
 
-func TestReportPathKandersSkipsBrewUpgrade(t *testing.T) {
-	binaries := []install.PathKanderBinary{
+func TestReportPathKandersInteractiveChoices(t *testing.T) {
+	outdatedBrew := []install.PathKanderBinary{
 		{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/0.9.0/bin/kander", Version: "0.9.0", Brew: true},
 		{Path: "/usr/local/bin/kander", Version: "1.0.0"},
 	}
-	stubKanderInventory(t, binaries)
-	var upgraded []string
-	stubBrewUpgrade(t, &upgraded, nil)
-	stubAskChoice(t, []string{"skip", ""})
-	var removed []string
-	stubRemoval(t, &removed, nil)
-	CaptureReport(func() { reportPathKanders(true, binaries) })
-	testassert.Eq(t, len(upgraded), 0, "skip answer must not run brew upgrade: %v", upgraded)
-}
-
-func TestReportPathKandersBrewFailureWarns(t *testing.T) {
-	binaries := []install.PathKanderBinary{
-		{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/0.9.0/bin/kander", Version: "0.9.0", Brew: true},
-		{Path: "/usr/local/bin/kander", Version: "1.0.0"},
+	for _, tc := range []struct {
+		name        string
+		binaries    []install.PathKanderBinary
+		answers     []string
+		brewErr     error
+		wantHealthy bool
+		wantUpgrade int
+		wantRemoved []string
+		wantText    string
+	}{
+		{
+			name:        "skips brew upgrade",
+			binaries:    outdatedBrew,
+			answers:     []string{"skip", ""},
+			wantHealthy: false,
+		},
+		{
+			name:        "brew failure warns",
+			binaries:    outdatedBrew,
+			answers:     []string{"upgrade", ""},
+			brewErr:     errors.New("brew missing"),
+			wantHealthy: false,
+			wantUpgrade: 1,
+			wantText:    "brew upgrade failed",
+		},
+		{
+			name: "keep one removes others",
+			binaries: []install.PathKanderBinary{
+				{Path: "/usr/local/bin/kander", Version: "1.0.0"},
+				{Path: "/home/u/bin/kander", Version: "0.9.0"},
+				{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/1.0.0/bin/kander", Version: "1.0.0", Brew: true},
+			},
+			answers:     []string{"/home/u/bin/kander"},
+			wantHealthy: false,
+			wantRemoved: []string{"/usr/local/bin/kander"},
+			wantText:    "brew uninstall kander",
+		},
+		{
+			name: "keep brew removes non-brew",
+			binaries: []install.PathKanderBinary{
+				{Path: "/opt/homebrew/bin/kander", Version: "1.0.0", Brew: true},
+				{Path: "/usr/local/bin/kander", Version: "0.9.0"},
+			},
+			answers:     []string{"/opt/homebrew/bin/kander"},
+			wantHealthy: false,
+			wantRemoved: []string{"/usr/local/bin/kander"},
+		},
+		{
+			name: "skip removes nothing",
+			binaries: []install.PathKanderBinary{
+				{Path: "/usr/local/bin/kander", Version: "1.0.0"},
+				{Path: "/home/u/bin/kander", Version: "0.9.0"},
+			},
+			answers:     []string{""},
+			wantHealthy: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inventory := slices.Clone(tc.binaries)
+			stubKanderInventoryPtr(t, &inventory)
+			var upgraded, removed []string
+			stubBrewUpgrade(t, &upgraded, tc.brewErr)
+			stubAskChoice(t, tc.answers)
+			stubRemoval(t, &removed, nil)
+			var healthy bool
+			text := reportText(CaptureReport(func() { healthy = reportPathKanders(true, inventory) }))
+			testassert.Eq(t, healthy, tc.wantHealthy)
+			testassert.Len(t, upgraded, tc.wantUpgrade)
+			testassert.True(t, slices.Equal(removed, tc.wantRemoved), "removed=%v want %v", removed, tc.wantRemoved)
+			if tc.wantText != "" {
+				testassert.Contains(t, text, tc.wantText)
+			}
+		})
 	}
-	stubKanderInventory(t, binaries)
-	var upgraded []string
-	stubBrewUpgrade(t, &upgraded, errors.New("brew missing"))
-	stubAskChoice(t, []string{"upgrade", ""})
-	var removed []string
-	stubRemoval(t, &removed, nil)
-	var healthy bool
-	lines := CaptureReport(func() { healthy = reportPathKanders(true, binaries) })
-	testassert.False(t, healthy || len(upgraded) != 1, "failed brew upgrade: healthy=%v upgraded=%v", healthy, upgraded)
-	if !strings.Contains(reportText(lines), "brew upgrade failed") {
-		t.Fatalf("missing failure warning:\n%s", reportText(lines))
-	}
-}
-
-func TestReportPathKandersKeepOneRemovesOthers(t *testing.T) {
-	inventory := []install.PathKanderBinary{
-		{Path: "/usr/local/bin/kander", Version: "1.0.0"},
-		{Path: "/home/u/bin/kander", Version: "0.9.0"},
-		{Path: "/opt/homebrew/bin/kander", Resolved: "/opt/homebrew/Cellar/kander/1.0.0/bin/kander", Version: "1.0.0", Brew: true},
-	}
-	stubKanderInventoryPtr(t, &inventory)
-	var upgraded []string
-	stubBrewUpgrade(t, &upgraded, nil)
-	stubAskChoice(t, []string{"/home/u/bin/kander"})
-	var removed []string
-	stubRemoval(t, &removed, nil)
-	var lines []ReportLine
-	var healthy bool
-	lines = CaptureReport(func() { healthy = reportPathKanders(true, inventory) })
-	want := []string{"/usr/local/bin/kander"}
-	testassert.DeepEq(t, removed, want, "removed %v, want %v", removed, want)
-	testassert.Eq(t, len(upgraded), 0, "brew at latest must not trigger upgrade: %v", upgraded)
-	if !strings.Contains(reportText(lines), "brew uninstall kander") {
-		t.Fatalf("kept-nonbrew choice must hint brew uninstall kander:\n%s", reportText(lines))
-	}
-	testassert.False(t, healthy, "stale inventory still holding duplicates must report unhealthy")
 }
 
 // A successful keep-one that leaves a single file flips the report healthy.
@@ -243,7 +267,7 @@ func TestReportPathKandersHealthyAfterCleanup(t *testing.T) {
 	var healthy bool
 	CaptureReport(func() { healthy = reportPathKanders(true, inventory) })
 	testassert.True(t, healthy, "cleanup leaving one binary must report healthy")
-	testassert.DeepEq(t, removed, []string{"/usr/local/bin/kander"}, "removed %v", removed)
+	testassert.DeepEq(t, removed, []string{"/usr/local/bin/kander"})
 }
 
 // A successful brew upgrade re-probes before the keep-one question.
@@ -259,16 +283,12 @@ func TestReportPathKandersReprobesAfterBrewUpgrade(t *testing.T) {
 	inventory := before
 	stubKanderInventoryPtr(t, &inventory)
 	var brewRan bool
-	old := runBrewUpgrade
-	runBrewUpgrade = func(string) error {
-		brewRan = true
-		inventory = after
-		return nil
-	}
-	t.Cleanup(func() { runBrewUpgrade = old })
+	oldUpgrade := runBrewUpgrade
+	runBrewUpgrade = func(string) error { brewRan = true; inventory = after; return nil }
+	t.Cleanup(func() { runBrewUpgrade = oldUpgrade })
 	var seenChoices [][]choice
 	oldAsk := askKanderChoice
-	askKanderChoice = func(prompt string, choices []choice, defaultValue string) (string, error) {
+	askKanderChoice = func(_ string, choices []choice, _ string) (string, error) {
 		seenChoices = append(seenChoices, choices)
 		if len(choices) > 2 {
 			return choices[0].Value, nil
@@ -278,17 +298,13 @@ func TestReportPathKandersReprobesAfterBrewUpgrade(t *testing.T) {
 	t.Cleanup(func() { askKanderChoice = oldAsk })
 	var removed []string
 	oldRemove := removeKanderBinary
-	removeKanderBinary = func(path string) error {
-		removed = append(removed, path)
-		inventory = after[:1]
-		return nil
-	}
+	removeKanderBinary = func(path string) error { removed = append(removed, path); inventory = after[:1]; return nil }
 	t.Cleanup(func() { removeKanderBinary = oldRemove })
+
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportPathKanders(true, before) })
-	if !brewRan || len(seenChoices) != 2 {
-		t.Fatalf("brew=%v prompts=%d", brewRan, len(seenChoices))
-	}
+	CaptureReport(func() { healthy = reportPathKanders(true, before) })
+	testassert.True(t, brewRan)
+	testassert.Len(t, seenChoices, 2)
 	// The keep-one question must offer the post-upgrade inventory.
 	var keepChoices []choice
 	for _, c := range seenChoices {
@@ -296,37 +312,10 @@ func TestReportPathKandersReprobesAfterBrewUpgrade(t *testing.T) {
 			keepChoices = c
 		}
 	}
-	testassert.False(t, len(keepChoices) != 3 || keepChoices[0].Value != "/opt/homebrew/bin/kander", "keep-one choices = %+v", keepChoices)
-	_ = lines
+	testassert.Len(t, keepChoices, 3)
+	testassert.Eq(t, keepChoices[0].Value, "/opt/homebrew/bin/kander")
 	testassert.True(t, healthy, "keeping brew after upgrade leaves one binary -> healthy")
-	testassert.DeepEq(t, removed, []string{"/usr/local/bin/kander"}, "removed %v", removed)
-}
-
-func TestReportPathKandersKeepBrewRemovesNonBrew(t *testing.T) {
-	binaries := []install.PathKanderBinary{
-		{Path: "/opt/homebrew/bin/kander", Version: "1.0.0", Brew: true},
-		{Path: "/usr/local/bin/kander", Version: "0.9.0"},
-	}
-	stubKanderInventory(t, binaries)
-	stubAskChoice(t, []string{"/opt/homebrew/bin/kander"})
-	var removed []string
-	stubRemoval(t, &removed, nil)
-	CaptureReport(func() { reportPathKanders(true, binaries) })
-	want := []string{"/usr/local/bin/kander"}
-	testassert.DeepEq(t, removed, want, "removed %v, want %v", removed, want)
-}
-
-func TestReportPathKandersSkipRemovesNothing(t *testing.T) {
-	binaries := []install.PathKanderBinary{
-		{Path: "/usr/local/bin/kander", Version: "1.0.0"},
-		{Path: "/home/u/bin/kander", Version: "0.9.0"},
-	}
-	stubKanderInventory(t, binaries)
-	stubAskChoice(t, []string{""})
-	var removed []string
-	stubRemoval(t, &removed, nil)
-	CaptureReport(func() { reportPathKanders(true, binaries) })
-	testassert.Eq(t, len(removed), 0, "skip answer removed %v", removed)
+	testassert.DeepEq(t, removed, []string{"/usr/local/bin/kander"})
 }
 
 // refreshEnv isolates a version refresh: a temporary HOME, client home, and scope config, the
@@ -338,33 +327,59 @@ type refreshEnv struct {
 
 func newRefreshEnv(t *testing.T) refreshEnv {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
-	client := filepath.Join(t.TempDir(), "client")
-	t.Setenv(remote.EnvClientHome, client)
-	t.Setenv(config.EnvConfig, filepath.Join(home, ".config", "kander", "config.json"))
+	home, client, _ := isolatedMenuHome(t)
 	t.Chdir(t.TempDir())
-	oldVersion := version.Version
-	version.Version = "2.0.0"
+	stubRunningVersion(t, "2.0.0")
 	versionRefreshInjected.Store(true)
 	oldGlobal := runningFromGlobalEntry
 	runningFromGlobalEntry = func() (bool, error) { return true, nil }
-	oldAsk := askDoctorAgentChoice
-	askDoctorAgentChoice = func(string, []choice, string) (string, error) {
+	stubDoctorAgentChoice(t, func(string, []choice, string) (string, error) {
 		t.Fatal("the version refresh asked a question")
 		return "", nil
-	}
+	})
 	t.Cleanup(func() {
-		version.Version = oldVersion
 		versionRefreshInjected.Store(false)
 		runningFromGlobalEntry = oldGlobal
-		askDoctorAgentChoice = oldAsk
 	})
 	paths, err := config.GlobalInstallPaths()
 	testassert.NoErr(t, err)
 	return refreshEnv{home: home, client: client, paths: paths}
+}
+
+// newRefreshGitEnv sets up a POSIX version-refresh fixture with a registered Git repo, a
+// recorded scan PATH, and a recorded CLAUDE_CONFIG_DIR distinct from this process's env.
+func newRefreshGitEnv(t *testing.T, withClaude bool) (env refreshEnv, recorded, recordedPath, repo string, oldScan time.Time) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake agent is a POSIX script")
+	}
+	env = newRefreshEnv(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	recorded = t.TempDir()
+	if withClaude {
+		testkit.WriteExecutable(t, recorded, "claude", "#!/bin/sh\nexit 0\n")
+	}
+	recordedPath = recorded + string(os.PathListSeparator) + filepath.Dir(git)
+	t.Setenv("PATH", filepath.Dir(git))
+	t.Setenv("CLAUDE_CONFIG_DIR", "/process/claude")
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	saveConfig(t, cfg)
+	repo = testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
+	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", repo, time.Now())))
+	oldScan = time.Now().Add(-time.Hour)
+	testassert.NoErr(t, remote.StoreHostScan(env.client, remote.HostScan{
+		ScannedAt: oldScan, Path: recordedPath,
+		Projects: []remote.ProjectScan{{
+			ServerURL: "http://hosts:7878", Project: "app",
+			Agents:    []remote.AgentScan{{Name: "claude", Path: "/gone/claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "/recorded/claude"}}},
+			Launchers: []string{},
+		}},
+	}))
+	return env, recorded, recordedPath, repo, oldScan
 }
 
 // registerUnscannedProject registers a project without a recorded scan, which the refresh leaves
@@ -398,157 +413,103 @@ func refreshNoticeCodes(r VersionRefresh) []string {
 func TestVersionRefreshRunsOnceAndRecordsTheVersion(t *testing.T) {
 	env := newRefreshEnv(t)
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(env.home, ".claude"), 0o755))
-	testassert.NoErr(t, os.MkdirAll(env.paths.RulesDir, 0o755))
 	startup := filepath.Join(env.paths.RulesDir, "kander-startup-state.json")
-	testassert.NoErr(t, os.WriteFile(startup, []byte(`{"version":"1.9.0"}`), 0o644))
+	testkit.WriteFile(t, startup, `{"version":"1.9.0"}`)
 	keep := filepath.Join(env.paths.RulesDir, "notes.txt")
-	testassert.NoErr(t, os.WriteFile(keep, []byte("mine"), 0o644))
+	testkit.WriteFile(t, keep, "mine")
 
 	got := RefreshForVersion()
-	testassert.False(t, got.Status != VersionRefreshDone || !got.Ran() || len(got.Failures) > 0, "refresh = %+v", got)
-	if codes := refreshNoticeCodes(got); len(codes) != 1 || codes[0] != NoticeVersionRefreshed {
-		t.Fatalf("notices = %v", codes)
-	}
-	if env.recorded(t) != "2.0.0" {
-		t.Fatalf("recorded %q", env.recorded(t))
-	}
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.True(t, got.Ran())
+	testassert.Len(t, got.Failures, 0)
+	testassert.DeepEq(t, refreshNoticeCodes(got), []string{NoticeVersionRefreshed})
+	testassert.Eq(t, env.recorded(t), "2.0.0")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(env.entry())), "rules entry")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(env.paths.RulesDir, "leader", "leader.md"))), "leader.md in rules root")
-	if _, err := os.Lstat(filepath.Join(env.home, ".claude", "skills")); !os.IsNotExist(err) {
-		t.Fatalf("version refresh wrote into ~/.claude/skills: %v", err)
-	}
-	if _, err := os.Lstat(startup); !os.IsNotExist(err) {
-		t.Fatalf("the startup file stays: %v", err)
-	}
+	assertNotExists(t, filepath.Join(env.home, ".claude", "skills"), "version refresh wrote into ~/.claude/skills")
+	assertNotExists(t, startup, "the startup file stays")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(keep)), "another file of the rules directory was removed")
 	testassert.NoErr(t, os.Remove(env.entry()))
-	if again := RefreshForVersion(); again.Status != VersionRefreshCurrent || again.Ran() || len(again.Notices()) != 0 {
-		t.Fatalf("second refresh = %+v", again)
-	}
-	if _, err := os.Stat(env.entry()); !os.IsNotExist(err) {
-		t.Fatal("a current version refreshed again")
-	}
+	again := RefreshForVersion()
+	testassert.Eq(t, again.Status, VersionRefreshCurrent)
+	testassert.False(t, again.Ran())
+	testassert.Len(t, again.Notices(), 0)
+	assertNotExists(t, env.entry(), "a current version refreshed again")
 }
 
 // A failed step records nothing and reports the failure; the next call tries again.
 func TestVersionRefreshFailureRecordsNothingAndRetries(t *testing.T) {
 	env := newRefreshEnv(t)
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(env.paths.RulesDir), 0o755))
-	testassert.NoErr(t, os.WriteFile(env.paths.RulesDir, []byte("not a directory"), 0o644))
+	testkit.WriteFile(t, env.paths.RulesDir, "not a directory")
 	got := RefreshForVersion()
-	testassert.False(t, got.Status != VersionRefreshFailed || !got.Ran() || len(got.Failures) == 0, "refresh = %+v", got)
-	if codes := refreshNoticeCodes(got); len(codes) != 1 || codes[0] != NoticeVersionRefreshFailed {
-		t.Fatalf("notices = %v", codes)
-	}
+	testassert.Eq(t, got.Status, VersionRefreshFailed)
+	testassert.True(t, got.Ran())
+	testassert.NotEq(t, len(got.Failures), 0)
+	testassert.DeepEq(t, refreshNoticeCodes(got), []string{NoticeVersionRefreshFailed})
 	testassert.NotContains(t, got.Notices()[0].Text, "\n", "the summary is not one line")
-	if env.recorded(t) != "" {
-		t.Fatalf("a failed refresh recorded %q", env.recorded(t))
-	}
+	testassert.Eq(t, env.recorded(t), "")
 	testassert.NoErr(t, os.Remove(env.paths.RulesDir))
-	if again := RefreshForVersion(); again.Status != VersionRefreshDone {
-		t.Fatalf("retry = %+v", again)
-	}
-	if env.recorded(t) != "2.0.0" {
-		t.Fatalf("recorded %q after the retry", env.recorded(t))
-	}
+	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
+	testassert.Eq(t, env.recorded(t), "2.0.0")
 }
 
 // A rule file changed locally is backed up and replaced without a question, and a pending item
 // does not fail the refresh, which records the version and asks nothing.
 func TestVersionRefreshPendingItemsAreNotFailures(t *testing.T) {
 	env := newRefreshEnv(t)
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone {
-		t.Fatalf("first refresh = %+v", got)
-	}
-	testassert.NoErr(t, os.WriteFile(env.entry(), []byte("my own rules\n"), 0o644))
+	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
+	testkit.WriteFile(t, env.entry(), "my own rules\n")
 	env.registerUnscannedProject(t)
 	version.Version = "2.1.0"
 	got := RefreshForVersion()
-	testassert.False(t, got.Status != VersionRefreshDone || len(got.Failures) > 0 || len(got.Pending) != 1, "refresh = %+v", got)
-	if data, err := os.ReadFile(env.entry()); err != nil || string(data) == "my own rules\n" {
-		t.Fatalf("the modified rule file was not replaced: %q %v", data, err)
-	}
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.Len(t, got.Failures, 0)
+	testassert.Len(t, got.Pending, 1)
+	testassert.NotEq(t, testkit.ReadFile(t, env.entry()), "my own rules\n", "the modified rule file was not replaced")
 	testassert.Contains(t, got.Notices()[0].Text, got.Pending[0], "the summary leaves the pending item out")
-	if env.recorded(t) != "2.1.0" {
-		t.Fatalf("recorded %q", env.recorded(t))
-	}
+	testassert.Eq(t, env.recorded(t), "2.1.0")
 }
 
 // The refresh writes no file of the Git checkout it runs in, even one bound to a project with an
 // overlay and a registration on this host.
 func TestVersionRefreshWritesNoGitRepository(t *testing.T) {
 	env := newRefreshEnv(t)
-	git, err := exec.LookPath("git")
-	if err != nil {
+	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	repo := filepath.Join(t.TempDir(), "app")
-	if out, err := exec.Command(git, "init", "-q", repo).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
-	overlay := `{"project":{"name":"app"}}`
-	testassert.NoErr(t, os.WriteFile(filepath.Join(repo, config.OverlayFilename), []byte(overlay), 0o644))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("# App\n"), 0o644))
-	for _, args := range [][]string{{"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init"}} {
-		if out, err := exec.Command(git, append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	saveConfig(t, cfg)
+	repo := testkit.InitGitRepo(t,
+		testkit.WithDir(filepath.Join(t.TempDir(), "app")),
+		testkit.WithFiles(map[string]string{config.OverlayFilename: `{"project":{"name":"app"}}`, "AGENTS.md": "# App\n"}),
+		testkit.WithInitialCommit(),
+	)
 	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", repo, time.Now())))
 	testassert.NoErr(t, remote.StoreHostScan(env.client, remote.HostScan{Path: os.Getenv("PATH"), Projects: []remote.ProjectScan{}}))
 	t.Chdir(repo)
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone || len(got.Pending) > 0 {
-		t.Fatalf("refresh = %+v", got)
-	}
-	out, err := exec.Command(git, "-C", repo, "status", "--porcelain", "--ignored").CombinedOutput()
-	testassert.False(t, err != nil || len(out) != 0, "the refresh changed the checkout: %v\n%s", err, out)
+	got := RefreshForVersion()
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.Len(t, got.Pending, 0)
+	testassert.Eq(t, testkit.RunGit(t, repo, "status", "--porcelain", "--ignored"), "", "the refresh changed the checkout")
 }
 
 // The scan of the refresh resolves the agents with the PATH and the config_home.env values
 // host.json recorded, not with this process's, and keeps both.
 func TestVersionRefreshScansWithTheRecordedPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake agent is a POSIX script")
-	}
-	env := newRefreshEnv(t)
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git is not installed")
-	}
-	recorded := t.TempDir()
-	testassert.NoErr(t, os.WriteFile(filepath.Join(recorded, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	recordedPath := recorded + string(os.PathListSeparator) + filepath.Dir(git)
-	t.Setenv("PATH", filepath.Dir(git))
-	t.Setenv("CLAUDE_CONFIG_DIR", "/process/claude")
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	repo := filepath.Join(t.TempDir(), "app")
-	if out, err := exec.Command(git, "init", "-q", repo).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", repo, time.Now())))
-	old := remote.HostScan{ScannedAt: time.Now().Add(-time.Hour), Path: recordedPath, Projects: []remote.ProjectScan{{
-		ServerURL: "http://hosts:7878", Project: "app",
-		Agents:    []remote.AgentScan{{Name: "claude", Path: "/gone/claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "/recorded/claude"}}},
-		Launchers: []string{},
-	}}}
-	testassert.NoErr(t, remote.StoreHostScan(env.client, old))
-
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone || len(got.Pending) > 0 {
-		t.Fatalf("refresh = %+v", got)
-	}
+	env, recorded, recordedPath, _, oldScan := newRefreshGitEnv(t, true)
+	got := RefreshForVersion()
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.Len(t, got.Pending, 0)
 	record, err := remote.ReadHostRecord(env.client)
 	testassert.NoErr(t, err)
-	testassert.False(t, record.Scan.Path != recordedPath || !record.Scan.ScannedAt.After(old.ScannedAt), "scan path %q at %v", record.Scan.Path, record.Scan.ScannedAt)
+	testassert.Eq(t, record.Scan.Path, recordedPath)
+	testassert.True(t, record.Scan.ScannedAt.After(oldScan))
 	scan, _ := record.ScanOf("http://hosts:7878", "app")
 	index := slices.IndexFunc(scan.Agents, func(a remote.AgentScan) bool { return a.Name == "claude" })
-	testassert.False(t, index < 0, "claude is missing: %+v", scan.Agents)
-	agent := scan.Agents[index]
-	testassert.False(t, agent.Path != filepath.Join(recorded, "claude") || agent.Env["CLAUDE_CONFIG_DIR"] != "/recorded/claude", "claude = %+v", agent)
+	testassert.True(t, index >= 0, "claude is missing: %+v", scan.Agents)
+	testassert.Eq(t, scan.Agents[index].Path, filepath.Join(recorded, "claude"))
+	testassert.Eq(t, scan.Agents[index].Env["CLAUDE_CONFIG_DIR"], "/recorded/claude")
 }
 
 // A registered project without a recorded PATH skips the scan and names kander doctor as pending;
@@ -557,9 +518,11 @@ func TestVersionRefreshWithoutRecordedPathSkipsTheScan(t *testing.T) {
 	env := newRefreshEnv(t)
 	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", t.TempDir(), time.Now())))
 	got := RefreshForVersion()
-	testassert.False(t, got.Status != VersionRefreshDone || !slices.Contains(got.Pending, config.Text("versionrefresh.scan_needs_doctor")), "refresh = %+v", got)
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.True(t, slices.Contains(got.Pending, config.Text("versionrefresh.scan_needs_doctor")), "refresh = %+v", got)
 	record, err := remote.ReadHostRecord(env.client)
-	testassert.False(t, err != nil || record.Scan != nil, "scan = %+v %v", record.Scan, err)
+	testassert.NoErr(t, err)
+	testassert.Nil(t, record.Scan)
 }
 
 // A binary that is not the global entry only names the mismatch: nothing is written.
@@ -567,17 +530,20 @@ func TestVersionRefreshOutsideTheGlobalEntryOnlyReports(t *testing.T) {
 	env := newRefreshEnv(t)
 	runningFromGlobalEntry = func() (bool, error) { return false, nil }
 	got := RefreshForVersion()
-	testassert.False(t, got.Status != VersionRefreshNotGlobalEntry || got.Ran(), "refresh = %+v", got)
+	testassert.Eq(t, got.Status, VersionRefreshNotGlobalEntry)
+	testassert.False(t, got.Ran())
 	notices := got.Notices()
-	testassert.False(t, len(notices) != 1 || notices[0].Code != NoticeVersionRefreshSkipped || strings.Contains(notices[0].Text, "\n"), "notices = %+v", notices)
+	testassert.Len(t, notices, 1)
+	testassert.Eq(t, notices[0].Code, NoticeVersionRefreshSkipped)
+	testassert.NotContains(t, notices[0].Text, "\n")
 	for _, path := range []string{env.paths.RulesDir, env.client} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			t.Fatalf("%s was written: %v", path, err)
-		}
+		assertNotExists(t, path, "%s was written", path)
 	}
 	runningFromGlobalEntry = func() (bool, error) { return false, errors.New("unreadable") }
 	got = RefreshForVersion()
-	testassert.False(t, got.Status != VersionRefreshCheckFailed || got.Ran() || refreshNoticeCodes(got)[0] != NoticeVersionRefreshFailed, "refresh with an unreadable entry = %+v", got)
+	testassert.Eq(t, got.Status, VersionRefreshCheckFailed)
+	testassert.False(t, got.Ran())
+	testassert.Eq(t, refreshNoticeCodes(got)[0], NoticeVersionRefreshFailed)
 }
 
 // A process that finds the lock taken neither waits nor refreshes; after the lock is free, one
@@ -585,19 +551,19 @@ func TestVersionRefreshOutsideTheGlobalEntryOnlyReports(t *testing.T) {
 func TestVersionRefreshSkipsWhenTheLockIsTaken(t *testing.T) {
 	env := newRefreshEnv(t)
 	release, taken, err := remote.TryVersionRefreshLock(env.client)
-	testassert.False(t, err != nil || !taken, "lock: %v %v", taken, err)
+	testassert.NoErr(t, err)
+	testassert.True(t, taken)
 	done := make(chan VersionRefresh, 1)
 	go func() { done <- RefreshForVersion() }()
 	select {
 	case got := <-done:
-		testassert.False(t, got.Status != VersionRefreshBusy || len(got.Notices()) != 0, "refresh = %+v", got)
+		testassert.Eq(t, got.Status, VersionRefreshBusy)
+		testassert.Len(t, got.Notices(), 0)
 	case <-time.After(30 * time.Second):
 		t.Fatal("the refresh waited for the lock")
 	}
 	release()
-	if _, err := os.Lstat(env.paths.RulesDir); !os.IsNotExist(err) {
-		t.Fatalf("a refresh without the lock wrote: %v", err)
-	}
+	assertNotExists(t, env.paths.RulesDir, "a refresh without the lock wrote")
 	testassert.Eq(t, env.recorded(t), "", "a refresh without the lock recorded the version")
 
 	// The global entry check runs before the lock: a process that refreshed in between is seen
@@ -606,12 +572,8 @@ func TestVersionRefreshSkipsWhenTheLockIsTaken(t *testing.T) {
 		testassert.NoErr(t, remote.RecordHostVersion(env.client, "2.0.0"))
 		return true, nil
 	}
-	if got := RefreshForVersion(); got.Status != VersionRefreshCurrent {
-		t.Fatalf("refresh after another process = %+v", got)
-	}
-	if _, err := os.Lstat(env.paths.RulesDir); !os.IsNotExist(err) {
-		t.Fatal("the second read under the lock did not stop the refresh")
-	}
+	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshCurrent)
+	assertNotExists(t, env.paths.RulesDir, "the second read under the lock did not stop the refresh")
 }
 
 // The refresh never reads the terminal and prints nothing itself: with a modified rule file and a
@@ -619,10 +581,8 @@ func TestVersionRefreshSkipsWhenTheLockIsTaken(t *testing.T) {
 // does not hold it.
 func TestVersionRefreshAsksNothing(t *testing.T) {
 	env := newRefreshEnv(t)
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone {
-		t.Fatalf("first refresh = %+v", got)
-	}
-	testassert.NoErr(t, os.WriteFile(env.entry(), []byte("changed\n"), 0o644))
+	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
+	testkit.WriteFile(t, env.entry(), "changed\n")
 	env.registerUnscannedProject(t)
 	version.Version = "2.1.0"
 	stdinR, stdinW, err := os.Pipe()
@@ -643,8 +603,10 @@ func TestVersionRefreshAsksNothing(t *testing.T) {
 			t.Fatal("the refresh waited for input")
 		}
 	})
-	testassert.False(t, stdout != "" || stderr != "", "the refresh printed: stdout=%q stderr=%q", stdout, stderr)
-	testassert.False(t, got.Status != VersionRefreshDone || len(got.Pending) == 0, "refresh = %+v", got)
+	testassert.Eq(t, stdout, "")
+	testassert.Eq(t, stderr, "")
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.NotEq(t, len(got.Pending), 0)
 }
 
 // captureProcessOutput runs f with os.Stdout and os.Stderr connected to pipes and returns what
@@ -682,59 +644,29 @@ func captureProcessOutput(t *testing.T, f func()) (stdout, stderr string) {
 // no global reference, deletes no old marker, and reports no cleanup notice.
 func TestVersionRefreshLeavesTheLegacyCleanupToDoctor(t *testing.T) {
 	env := newRefreshEnv(t)
-	testassert.NoErr(t, os.MkdirAll(env.paths.RulesDir, 0o755))
 	marker := filepath.Join(env.paths.RulesDir, "kander-global-cleanup.json")
-	testassert.NoErr(t, os.WriteFile(marker, []byte(`{"version":2,"config_dirs":[]}`+"\n"), 0o644))
+	testkit.WriteFile(t, marker, `{"version":2,"config_dirs":[]}`+"\n")
 	claude := filepath.Join(env.home, ".claude", "CLAUDE.md")
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(claude), 0o755))
 	reference := "# Mine\n\n@~/.agents/kander/KANDER-AGENTS.md\n"
-	testassert.NoErr(t, os.WriteFile(claude, []byte(reference), 0o644))
+	testkit.WriteFile(t, claude, reference)
 	got := RefreshForVersion()
-	testassert.Eq(t, got.Status, VersionRefreshDone, "refresh = %+v", got)
-	if data, _ := os.ReadFile(claude); string(data) != reference {
-		t.Fatalf("CLAUDE.md = %q", data)
-	}
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.Eq(t, testkit.ReadFile(t, claude), reference)
 	testassert.NoErr(t, testassert.ErrOf(os.Lstat(marker)), "refresh removed the old marker")
-	if codes := refreshNoticeCodes(got); !slices.Equal(codes, []string{NoticeVersionRefreshed}) {
-		t.Fatalf("notices = %v", codes)
-	}
+	testassert.DeepEq(t, refreshNoticeCodes(got), []string{NoticeVersionRefreshed})
 }
 
 // An agent that the recorded PATH does not resolve during one refresh, and a project whose
 // configuration cannot be read during it, lose no config_home.env value: the snapshot stays in
 // host.json, and the next refresh resolves the agent with its recorded value again.
 func TestVersionRefreshKeepsTheEnvSnapshotWhileAnAgentIsUnavailable(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake agent is a POSIX script")
-	}
-	env := newRefreshEnv(t)
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git is not installed")
-	}
-	recorded := t.TempDir()
-	recordedPath := recorded + string(os.PathListSeparator) + filepath.Dir(git)
-	t.Setenv("PATH", filepath.Dir(git))
-	t.Setenv("CLAUDE_CONFIG_DIR", "/process/claude")
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	repo := filepath.Join(t.TempDir(), "app")
-	if out, err := exec.Command(git, "init", "-q", repo).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
-	testassert.NoErr(t, testassert.ErrOf(remote.RegisterProject(env.client, "http://hosts:7878", "app", repo, time.Now())))
-	testassert.NoErr(t, // A record of the previous release: the values live only in the agent entries.
-		remote.StoreHostScan(env.client, remote.HostScan{Path: recordedPath, Projects: []remote.ProjectScan{{
-			ServerURL: "http://hosts:7878", Project: "app",
-			Agents:    []remote.AgentScan{{Name: "claude", Path: "/gone/claude", Env: map[string]string{"CLAUDE_CONFIG_DIR": "/recorded/claude"}}},
-			Launchers: []string{},
-		}}}))
+	env, recorded, recordedPath, repo, _ := newRefreshGitEnv(t, false)
 	claudeOf := func() (remote.AgentScan, bool) {
 		t.Helper()
 		record, err := remote.ReadHostRecord(env.client)
 		testassert.NoErr(t, err)
-		testassert.False(t, record.Scan.Path != recordedPath || record.Scan.Env["CLAUDE_CONFIG_DIR"] != "/recorded/claude", "scan path %q env %v", record.Scan.Path, record.Scan.Env)
+		testassert.Eq(t, record.Scan.Path, recordedPath)
+		testassert.Eq(t, record.Scan.Env["CLAUDE_CONFIG_DIR"], "/recorded/claude")
 		scan, _ := record.ScanOf("http://hosts:7878", "app")
 		index := slices.IndexFunc(scan.Agents, func(a remote.AgentScan) bool { return a.Name == "claude" })
 		if index < 0 {
@@ -744,26 +676,27 @@ func TestVersionRefreshKeepsTheEnvSnapshotWhileAnAgentIsUnavailable(t *testing.T
 	}
 
 	// claude is not on the recorded PATH: it leaves the agent list, its value stays.
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone {
-		t.Fatalf("refresh = %+v", got)
-	}
+	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
 	testassert.False(t, testassert.OkOf(claudeOf()), "an unresolvable agent is listed")
 
 	// The project configuration cannot be read: nothing of it is scanned, the value stays.
 	overlay := filepath.Join(repo, config.OverlayFilename)
-	testassert.NoErr(t, os.WriteFile(overlay, []byte("{"), 0o644))
+	testkit.WriteFile(t, overlay, "{")
 	version.Version = "2.1.0"
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone || len(got.Pending) != 1 {
-		t.Fatalf("refresh with an unreadable configuration = %+v", got)
-	}
+	got := RefreshForVersion()
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.Len(t, got.Pending, 1)
 	claudeOf()
+
 	// Both recover: claude resolves again with its recorded value, not this process's.
 	testassert.NoErr(t, os.Remove(overlay))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(recorded, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	testkit.WriteExecutable(t, recorded, "claude", "#!/bin/sh\nexit 0\n")
 	version.Version = "2.2.0"
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone || len(got.Pending) > 0 {
-		t.Fatalf("refresh after the recovery = %+v", got)
-	}
+	got = RefreshForVersion()
+	testassert.Eq(t, got.Status, VersionRefreshDone)
+	testassert.Len(t, got.Pending, 0)
 	agent, ok := claudeOf()
-	testassert.False(t, !ok || agent.Path != filepath.Join(recorded, "claude") || agent.Env["CLAUDE_CONFIG_DIR"] != "/recorded/claude", "claude = %+v %v", agent, ok)
+	testassert.True(t, ok)
+	testassert.Eq(t, agent.Path, filepath.Join(recorded, "claude"))
+	testassert.Eq(t, agent.Env["CLAUDE_CONFIG_DIR"], "/recorded/claude")
 }

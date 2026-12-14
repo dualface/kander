@@ -1,7 +1,6 @@
 package menu
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,8 +20,121 @@ import (
 	"github.com/dualface/kander/v2/internal/servicecmd"
 	"github.com/dualface/kander/v2/internal/svcinstall"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
+
+// isolatedMenuHome isolates HOME, XDG dirs, KANDER_CLIENT_HOME, KANDER_CONFIG,
+// and agent config env vars into a temporary directory.
+func isolatedMenuHome(t *testing.T) (home, client, cfgPath string) {
+	t.Helper()
+	home = testkit.IsolatedHome(t)
+	installtest.IsolateAgentConfigEnv(t)
+	client = filepath.Join(home, ".local", "share", "kander", "client")
+	cfgPath = filepath.Join(home, ".config", "kander", "config.json")
+	t.Setenv(config.EnvConfig, cfgPath)
+	return home, client, cfgPath
+}
+
+func mustSession(t *testing.T, cfg *config.Config) *Session {
+	t.Helper()
+	s, err := NewSessionForTest(cfg)
+	return testassert.Must(t, s, err)
+}
+
+func mustLoadScope(t *testing.T, allowMissing bool) *config.Config {
+	t.Helper()
+	cfg, err := config.LoadScope(allowMissing)
+	return testassert.Must(t, cfg, err)
+}
+
+func mustLoad(t *testing.T, allowMissing bool) *config.Config {
+	t.Helper()
+	cfg, err := config.Load(allowMissing)
+	return testassert.Must(t, cfg, err)
+}
+
+func mustReadOverlay(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := config.ReadOverlayFile(path)
+	return testassert.Must(t, raw, err)
+}
+
+func saveConfig(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+}
+
+func saveSession(t *testing.T, s *Session) {
+	t.Helper()
+	testassert.NoErr(t, testassert.ErrOf(s.Save()))
+}
+
+func assertNotExists(t *testing.T, path string, msg ...any) {
+	t.Helper()
+	_, err := os.Lstat(path)
+	if len(msg) > 0 {
+		testassert.True(t, os.IsNotExist(err), msg...)
+		return
+	}
+	testassert.True(t, os.IsNotExist(err), "expected %s not to exist (err=%v)", path, err)
+}
+
+func assertOverlayEq(t *testing.T, raw map[string]any, want any, path ...string) {
+	t.Helper()
+	got, ok := config.OverlayGet(raw, path...)
+	testassert.True(t, ok, "missing overlay key %v in %#v", path, raw)
+	testassert.DeepEq(t, got, want, "overlay %v", path)
+}
+
+func defaultConfigDoc(t *testing.T) map[string]any {
+	t.Helper()
+	base := config.DefaultConfig()
+	base.WelcomeComplete = true
+	base.Language = "en"
+	var doc map[string]any
+	testassert.NoErr(t, json.Unmarshal(testkit.MarshalJSON(t, base), &doc))
+	return doc
+}
+
+func writeScopeConfig(t *testing.T, payload map[string]any) {
+	t.Helper()
+	testkit.WriteConfig(t, os.Getenv(config.EnvConfig), defaultPayload(payload))
+}
+
+func stubConfirmations(t *testing.T, fn func(TerminalTools, []install.PathKanderBinary) []string) {
+	t.Helper()
+	old := confirmationsOf
+	if fn == nil {
+		fn = func(TerminalTools, []install.PathKanderBinary) []string { return nil }
+	}
+	confirmationsOf = fn
+	t.Cleanup(func() { confirmationsOf = old })
+}
+
+func stubDoctorAgentChoice(t *testing.T, fn func(string, []choice, string) (string, error)) {
+	t.Helper()
+	old := askDoctorAgentChoice
+	askDoctorAgentChoice = fn
+	t.Cleanup(func() { askDoctorAgentChoice = old })
+}
+
+func allTiers(agent string) func(*config.Config) {
+	return func(cfg *config.Config) {
+		cfg.KanbanAgent = agent
+		for _, tier := range config.ExecutionTiers {
+			cfg.KanbanAgents[tier] = agent
+		}
+	}
+}
+
+func setAllReviewers(cfg *config.Config, agent string) {
+	for _, scale := range config.TaskScales {
+		for _, role := range config.ReviewRoles {
+			cfg.Reviewers[scale][role] = agent
+		}
+	}
+}
 
 // setupEnv is an isolated home for the install steps: temporary HOME, client home, and config, a
 // running version, no service manager, and no host scan unless a test says otherwise.
@@ -33,23 +145,13 @@ type setupEnv struct {
 
 func newSetupEnv(t *testing.T) setupEnv {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
-	client := filepath.Join(t.TempDir(), "client")
-	t.Setenv(remote.EnvClientHome, client)
-	t.Setenv(config.EnvConfig, filepath.Join(home, ".config", "kander", "config.json"))
+	home, client, _ := isolatedMenuHome(t)
 	t.Chdir(t.TempDir())
-	oldVersion := version.Version
-	version.Version = "2.0.0-beta.4"
+	stubRunningVersion(t, "2.0.0-beta.4")
 	oldAvailable, oldHost := serviceManagerAvailable, setupHost
 	serviceManagerAvailable = func(context.Context) error { return errors.New("no service manager in tests") }
 	setupHost = func(string, SetupSource, *SetupResult) {}
-	t.Cleanup(func() {
-		version.Version = oldVersion
-		serviceManagerAvailable, setupHost = oldAvailable, oldHost
-	})
+	t.Cleanup(func() { serviceManagerAvailable, setupHost = oldAvailable, oldHost })
 	paths, err := config.GlobalInstallPaths()
 	testassert.NoErr(t, err)
 	return setupEnv{home: home, client: client, paths: paths}
@@ -78,30 +180,29 @@ func findRecord(files []FileRecord, path string) (FileRecord, bool) {
 	return FileRecord{}, false
 }
 
+func requireRecord(t *testing.T, files []FileRecord, path string, op FileOp) {
+	t.Helper()
+	f, ok := findRecord(files, path)
+	testassert.True(t, ok, "missing file record for %s in %+v", path, files)
+	testassert.Eq(t, f.Op, op, "file record op for %s", path)
+}
+
 // One run of the steps records every file it touched: created, deleted, updated, and unchanged.
 func TestInstallStepsRecordEveryFileOperation(t *testing.T) {
 	env := newSetupEnv(t)
-	if first := RunInstallSteps(SetupOptions{Source: SetupDoctor}); len(first.Failures) > 0 {
-		t.Fatalf("first run failed: %v", first.Failures)
-	}
+	testassert.Len(t, RunInstallSteps(SetupOptions{Source: SetupDoctor}).Failures, 0, "first run failed")
 	testassert.NoErr(t, os.Remove(env.rule("KANDER-GIT-RULES.md")))
-	testassert.NoErr(t, os.WriteFile(env.rule("KANDER-CODE-RULES.md"), []byte("edited locally\n"), 0o644))
+	testkit.WriteFile(t, env.rule("KANDER-CODE-RULES.md"), "edited locally\n")
 	legacy := filepath.Join(filepath.Dir(env.paths.RulesDir), "KANDER-AGENTS.md")
-	testassert.NoErr(t, os.WriteFile(legacy, []byte("legacy"), 0o644))
+	testkit.WriteFile(t, legacy, "legacy")
 	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
-	testassert.False(t, len(result.Failures) > 0, "failures: %v", result.Failures)
+	testassert.Len(t, result.Failures, 0, "failures: %v", result.Failures)
 	for _, op := range []FileOp{FileCreate, FileDelete, FileUpdate, FileKeep} {
 		testassert.NotEq(t, len(recordsWith(result.Files, op)), 0, "no %s record in %+v", op, result.Files)
 	}
-	if f, ok := findRecord(result.Files, env.rule("KANDER-GIT-RULES.md")); !ok || f.Op != FileCreate {
-		t.Fatalf("restored rule: %+v %v", f, ok)
-	}
-	if f, ok := findRecord(result.Files, legacy); !ok || f.Op != FileDelete {
-		t.Fatalf("legacy rule: %+v %v", f, ok)
-	}
-	if f, ok := findRecord(result.Files, env.rule("KANDER-BASE-RULES.md")); !ok || f.Op != FileKeep {
-		t.Fatalf("unchanged rule: %+v %v", f, ok)
-	}
+	requireRecord(t, result.Files, env.rule("KANDER-GIT-RULES.md"), FileCreate)
+	requireRecord(t, result.Files, legacy, FileDelete)
+	requireRecord(t, result.Files, env.rule("KANDER-BASE-RULES.md"), FileKeep)
 	testassert.True(t, result.Completed, "a run without failures did not record the version")
 }
 
@@ -111,7 +212,7 @@ func TestInstallStepsBackUpAModifiedRuleBeforeReplacingIt(t *testing.T) {
 	env := newSetupEnv(t)
 	RunInstallSteps(SetupOptions{Source: SetupDoctor})
 	modified := env.rule("KANDER-CODE-RULES.md")
-	testassert.NoErr(t, os.WriteFile(modified, []byte("edited locally\n"), 0o644))
+	testkit.WriteFile(t, modified, "edited locally\n")
 	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
 	var backup FileRecord
 	for _, f := range result.Files {
@@ -120,16 +221,10 @@ func TestInstallStepsBackUpAModifiedRuleBeforeReplacingIt(t *testing.T) {
 		}
 	}
 	testassert.NotEq(t, backup.Path, "", "no backup record: %+v", result.Files)
-	testassert.Eq(t, backup.Op, FileCreate, "backup op=%s", backup.Op)
-	if data, err := os.ReadFile(backup.Path); err != nil || string(data) != "edited locally\n" {
-		t.Fatalf("backup=%q %v", data, err)
-	}
-	if f, ok := findRecord(result.Files, modified); !ok || f.Op != FileUpdate {
-		t.Fatalf("replaced rule: %+v %v", f, ok)
-	}
-	if data, _ := os.ReadFile(modified); string(data) == "edited locally\n" {
-		t.Fatal("the modified rule file was not replaced")
-	}
+	testassert.Eq(t, backup.Op, FileCreate, "backup op")
+	testassert.Eq(t, testkit.ReadFile(t, backup.Path), "edited locally\n", "backup content")
+	requireRecord(t, result.Files, modified, FileUpdate)
+	testassert.NotEq(t, testkit.ReadFile(t, modified), "edited locally\n", "the modified rule file was not replaced")
 }
 
 // Install writes the server it chose into config.json; a local server gets a loopback server.url.
@@ -137,10 +232,10 @@ func TestInstallStepsWriteTheLocalServerURL(t *testing.T) {
 	newSetupEnv(t)
 	server := ServerChoice{Mode: ServerModeLocal, Listen: "[::]:7979", URL: install.LocalServerURL("[::]:7979")}
 	result := RunInstallSteps(SetupOptions{Source: SetupInstall, Language: "ja", Server: server})
-	testassert.False(t, len(result.Failures) > 0, "failures: %v", result.Failures)
-	cfg, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
-	testassert.False(t, cfg.Server.URL != "http://127.0.0.1:7979" || cfg.Language != "ja", "server.url=%q language=%q", cfg.Server.URL, cfg.Language)
+	testassert.Len(t, result.Failures, 0, "failures: %v", result.Failures)
+	cfg := mustLoadScope(t, false)
+	testassert.Eq(t, cfg.Server.URL, "http://127.0.0.1:7979", "server.url")
+	testassert.Eq(t, cfg.Language, "ja", "language")
 }
 
 // fakeServices replaces the service manager, the processes, and the server of the service step.
@@ -154,7 +249,9 @@ type fakeServices struct {
 
 func stubServices(t *testing.T, f *fakeServices) {
 	t.Helper()
-	saved := []any{serviceManagerAvailable, lookupService, installService, readWorkerProcess, readServerProcess, stopWorkerProcess, stopServerProcess, probeServer}
+	oldAvail, oldLookup, oldInstall := serviceManagerAvailable, lookupService, installService
+	oldReadW, oldReadS := readWorkerProcess, readServerProcess
+	oldStopW, oldStopS, oldProbe := stopWorkerProcess, stopServerProcess, probeServer
 	serviceManagerAvailable = func(context.Context) error { return nil }
 	lookupService = func(_ context.Context, kind svcinstall.Kind) (svcinstall.Installed, bool, error) {
 		if f.defined[kind] {
@@ -184,14 +281,9 @@ func stubServices(t *testing.T, f *fakeServices) {
 		return api.VersionInfo{Protocol: api.ProtocolVersion, ServerVersion: "2.0.0-beta.4"}, nil
 	}
 	t.Cleanup(func() {
-		serviceManagerAvailable = saved[0].(func(context.Context) error)
-		lookupService = saved[1].(func(context.Context, svcinstall.Kind) (svcinstall.Installed, bool, error))
-		installService = saved[2].(func(context.Context, svcinstall.Kind, servicecmd.ServerOptions) (servicecmd.InstallResult, error))
-		readWorkerProcess = saved[3].(func() processVersion)
-		readServerProcess = saved[4].(func(string) processVersion)
-		stopWorkerProcess = saved[5].(func(context.Context) error)
-		stopServerProcess = saved[6].(func(context.Context, string) error)
-		probeServer = saved[7].(func(string) (api.VersionInfo, error))
+		serviceManagerAvailable, lookupService, installService = oldAvail, oldLookup, oldInstall
+		readWorkerProcess, readServerProcess = oldReadW, oldReadS
+		stopWorkerProcess, stopServerProcess, probeServer = oldStopW, oldStopS, oldProbe
 	})
 }
 
@@ -200,20 +292,23 @@ var (
 	otherServer    = ServerChoice{Mode: ServerModeRemote, URL: "http://lab5900:7878"}
 )
 
-func TestServiceStepInstallsServerAndWorkerForALocalServer(t *testing.T) {
-	f := &fakeServices{}
-	stubServices(t, f)
-	var r SetupResult
-	setupServices(thisHostServer, &r)
-	testassert.True(t, slices.Equal(f.installed, []svcinstall.Kind{svcinstall.KindServer, svcinstall.KindWorker}), "installed=%v", f.installed)
-}
-
-func TestServiceStepInstallsOnlyTheWorkerForARemoteServer(t *testing.T) {
-	f := &fakeServices{}
-	stubServices(t, f)
-	var r SetupResult
-	setupServices(otherServer, &r)
-	testassert.True(t, slices.Equal(f.installed, []svcinstall.Kind{svcinstall.KindWorker}), "installed=%v", f.installed)
+func TestServiceStepInstallsExpectedServices(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		server ServerChoice
+		want   []svcinstall.Kind
+	}{
+		{"local server", thisHostServer, []svcinstall.Kind{svcinstall.KindServer, svcinstall.KindWorker}},
+		{"remote server", otherServer, []svcinstall.Kind{svcinstall.KindWorker}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeServices{}
+			stubServices(t, f)
+			var r SetupResult
+			setupServices(tc.server, &r)
+			testassert.True(t, slices.Equal(f.installed, tc.want), "installed=%v want %v", f.installed, tc.want)
+		})
+	}
 }
 
 // A local server service stays when the configuration names another server: it is reported as
@@ -222,22 +317,18 @@ func TestServiceStepKeepsAnUnusedLocalServerService(t *testing.T) {
 	f := &fakeServices{defined: map[svcinstall.Kind]bool{svcinstall.KindServer: true}}
 	stubServices(t, f)
 	var r SetupResult
-	var outcomes []ServiceOutcome
-	lines := CaptureReport(func() {
-		outcomes = setupServices(otherServer, &r)
-		reportServiceOutcomes(outcomes)
-	})
-	testassert.False(t, slices.Contains(f.installed, svcinstall.KindServer) || slices.Contains(f.stopped, svcinstall.KindServer), "the local server service was changed: installed=%v stopped=%v", f.installed, f.stopped)
+	lines := CaptureReport(func() { reportServiceOutcomes(setupServices(otherServer, &r)) })
+	testassert.False(t, slices.Contains(f.installed, svcinstall.KindServer) || slices.Contains(f.stopped, svcinstall.KindServer),
+		"the local server service was changed: installed=%v stopped=%v", f.installed, f.stopped)
 	text := reportText(lines)
-	testassert.False(t, !strings.Contains(text, config.Text("setup.server_retained")) || !strings.Contains(text, "kander service uninstall server"), "report:\n%s", text)
+	testassert.Contains(t, text, config.Text("setup.server_retained"), "report:\n%s", text)
+	testassert.Contains(t, text, "kander service uninstall server", "report:\n%s", text)
 }
 
 func TestServiceStepRestartsAnOldWorker(t *testing.T) {
 	for _, old := range []string{"2.0.0-dev+8df9c3d", "2.0.0-beta.3"} {
 		t.Run(old, func(t *testing.T) {
-			oldVersion := version.Version
-			version.Version = "2.0.0-beta.4"
-			t.Cleanup(func() { version.Version = oldVersion })
+			stubRunningVersion(t, "2.0.0-beta.4")
 			f := &fakeServices{
 				defined: map[svcinstall.Kind]bool{svcinstall.KindWorker: true},
 				worker:  []processVersion{{Running: true, Version: old, PID: 343061}, {Running: true, Version: "2.0.0-beta.4", PID: 412873}},
@@ -249,9 +340,8 @@ func TestServiceStepRestartsAnOldWorker(t *testing.T) {
 				outcomes = setupServices(otherServer, &r)
 				reportServiceOutcomes(outcomes)
 			})
-			if !slices.Equal(f.stopped, []svcinstall.Kind{svcinstall.KindWorker}) || !outcomes[1].Restarted {
-				t.Fatalf("stopped=%v outcome=%+v", f.stopped, outcomes[1])
-			}
+			testassert.True(t, slices.Equal(f.stopped, []svcinstall.Kind{svcinstall.KindWorker}), "stopped=%v", f.stopped)
+			testassert.True(t, outcomes[1].Restarted, "outcome=%+v", outcomes[1])
 			text := reportText(lines)
 			for _, want := range []string{old + " (pid 343061)", "2.0.0-beta.4 (pid 412873)"} {
 				testassert.Contains(t, text, want, "report misses %q:\n%s", want, text)
@@ -262,18 +352,16 @@ func TestServiceStepRestartsAnOldWorker(t *testing.T) {
 
 // A worker newer than this binary is never downgraded: no stop, a version warning.
 func TestServiceStepLeavesANewerWorker(t *testing.T) {
-	oldVersion := version.Version
-	version.Version = "2.0.0-beta.4"
-	t.Cleanup(func() { version.Version = oldVersion })
+	stubRunningVersion(t, "2.0.0-beta.4")
 	f := &fakeServices{worker: []processVersion{{Running: true, Version: "2.0.0-beta.5", PID: 7}}}
 	stubServices(t, f)
 	var r SetupResult
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportServiceOutcomes(setupServices(otherServer, &r)) })
-	testassert.False(t, len(f.stopped) != 0 || slices.Contains(f.installed, svcinstall.KindWorker), "a newer worker was touched: stopped=%v installed=%v", f.stopped, f.installed)
-	if healthy || !strings.Contains(reportText(lines), "2.0.0-beta.5") {
-		t.Fatalf("healthy=%v report:\n%s", healthy, reportText(lines))
-	}
+	testassert.Len(t, f.stopped, 0, "a newer worker was stopped")
+	testassert.False(t, slices.Contains(f.installed, svcinstall.KindWorker), "a newer worker was installed")
+	testassert.False(t, healthy, "expected unhealthy")
+	testassert.Contains(t, reportText(lines), "2.0.0-beta.5")
 }
 
 // The version refresh runs the steps but never touches a service.
@@ -282,34 +370,28 @@ func TestRefreshStepsLeaveTheServicesAlone(t *testing.T) {
 	f := &fakeServices{worker: []processVersion{{Running: true, Version: "dev", PID: 1}}}
 	stubServices(t, f)
 	result := RunInstallSteps(SetupOptions{Source: SetupRefresh})
-	testassert.False(t, len(f.installed) != 0 || len(f.stopped) != 0 || len(result.Services) != 0, "installed=%v stopped=%v services=%+v", f.installed, f.stopped, result.Services)
+	testassert.Len(t, f.installed, 0)
+	testassert.Len(t, f.stopped, 0)
+	testassert.Len(t, result.Services, 0)
 	testassert.NotEq(t, len(recordsWith(result.Files, FileCreate)), 0, "the refresh did not run the rules step: %+v", result.Files)
 }
 
 // A local server named by this host's name is read and stopped at the loopback address of its
 // listen port: the authenticated stop answers on loopback only.
 func TestServiceStepStopsALocalServerThroughLoopback(t *testing.T) {
-	oldVersion := version.Version
-	version.Version = "2.0.0-beta.4"
-	t.Cleanup(func() { version.Version = oldVersion })
+	stubRunningVersion(t, "2.0.0-beta.4")
 	f := &fakeServices{server: []processVersion{{Running: true, Version: "2.0.0-beta.3", PID: 5}, {Running: true, Version: "2.0.0-beta.4", PID: 6}}}
 	stubServices(t, f)
 	var readAt, stoppedAt []string
-	readServerProcess = func(url string) processVersion {
-		readAt = append(readAt, url)
-		p := f.server[0]
-		if len(f.server) > 1 {
-			f.server = f.server[1:]
-		}
-		return p
-	}
+	origRead := readServerProcess
+	readServerProcess = func(url string) processVersion { readAt = append(readAt, url); return origRead(url) }
 	stopServerProcess = func(_ context.Context, url string) error { stoppedAt = append(stoppedAt, url); return nil }
 	var r SetupResult
 	outcomes := setupServices(ServerChoice{Mode: ServerModeLocal, URL: "http://center5900:7979", Listen: "[::]:7979"}, &r)
-	if len(r.Failures) > 0 || !outcomes[0].Restarted {
-		t.Fatalf("failures=%v outcome=%+v", r.Failures, outcomes[0])
-	}
-	testassert.False(t, !slices.Equal(stoppedAt, []string{"http://[::1]:7979"}) || readAt[0] != "http://[::1]:7979", "read=%v stopped=%v", readAt, stoppedAt)
+	testassert.Len(t, r.Failures, 0, "failures=%v", r.Failures)
+	testassert.True(t, outcomes[0].Restarted, "outcome=%+v", outcomes[0])
+	testassert.True(t, slices.Equal(stoppedAt, []string{"http://[::1]:7979"}), "stopped=%v", stoppedAt)
+	testassert.Eq(t, readAt[0], "http://[::1]:7979", "read=%v", readAt)
 }
 
 // An unreachable server on another host fails the steps, with or without a service manager, so
@@ -324,9 +406,12 @@ func TestInstallStepsDoNotCompleteWithAnUnreachableServer(t *testing.T) {
 				serviceManagerAvailable = func(context.Context) error { return errors.New("none") }
 			}
 			result := RunInstallSteps(SetupOptions{Source: SetupDoctor, Server: otherServer})
-			testassert.False(t, len(result.Failures) == 0 || result.Completed, "failures=%v completed=%v", result.Failures, result.Completed)
+			testassert.NotEq(t, len(result.Failures), 0, "expected failures")
+			testassert.False(t, result.Completed, "expected incomplete")
 			record, err := remote.ReadHostRecord(env.client)
-			testassert.False(t, err != nil || record.Version != "" || record.InstalledVersion != "", "record=%+v %v", record, err)
+			testassert.NoErr(t, err)
+			testassert.Eq(t, record.Version, "")
+			testassert.Eq(t, record.InstalledVersion, "")
 		})
 	}
 }
@@ -337,25 +422,19 @@ func TestInstallStepsRecordFirstWritesAndTheOldEntryRemoval(t *testing.T) {
 	env := newSetupEnv(t)
 	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
 	for _, path := range []string{filepath.Join(env.client, remote.HostRecordName), install.RulesStatePath(env.paths)} {
-		if f, ok := findRecord(result.Files, path); !ok || f.Op != FileCreate {
-			t.Fatalf("%s: %+v %v", path, f, ok)
-		}
+		requireRecord(t, result.Files, path, FileCreate)
 	}
 	marker := filepath.Join(env.paths.RulesDir, "kander-global-cleanup.json")
-	testassert.NoErr(t, os.WriteFile(marker, []byte("{}\n"), 0o644))
+	testkit.WriteFile(t, marker, "{}\n")
 	entry := filepath.Join(env.paths.RulesDir, "AGENTS.md")
 	if err := os.Symlink("KANDER-AGENTS.md", entry); err != nil {
 		t.Skipf("symlink: %v", err)
 	}
 	result = RunInstallSteps(SetupOptions{Source: SetupDoctor})
 	for _, path := range []string{entry, marker} {
-		if f, ok := findRecord(result.Files, path); !ok || f.Op != FileDelete {
-			t.Fatalf("%s: %+v %v in %+v", path, f, ok, result.Files)
-		}
+		requireRecord(t, result.Files, path, FileDelete)
 	}
-	if f, ok := findRecord(result.Files, filepath.Join(env.client, remote.HostRecordName)); !ok || f.Op != FileUpdate {
-		t.Fatalf("host.json: %+v %v", f, ok)
-	}
+	requireRecord(t, result.Files, filepath.Join(env.client, remote.HostRecordName), FileUpdate)
 }
 
 // A local server listening on an interface address is read at that address, and the stop goes the
@@ -373,12 +452,12 @@ func TestServiceStepStopsAnInterfaceBoundServerThroughTheServiceManager(t *testi
 	closed.Close()
 	spec := svcinstall.Spec{Kind: svcinstall.KindServer, Executable: "/opt/kander", Args: []string{"server", "start", "--foreground", "--listen", listen},
 		ClientHome: os.Getenv(remote.EnvClientHome), WorkDir: t.TempDir(), LogPath: filepath.Join(t.TempDir(), "server.log")}
-	prepared, err := svcinstall.Prepare(context.Background(), spec)
+	prepared, err := svcinstall.Prepare(t.Context(), spec)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, prepared.Write(context.Background()))
+	testassert.NoErr(t, prepared.Write(t.Context()))
 	testassert.Eq(t, localControlURL(ServerChoice{Mode: ServerModeLocal, URL: "http://192.168.1.20:7979", Listen: "192.168.1.20:7979"}), "http://192.168.1.20:7979", "control url")
-	testassert.NoErr(t, // The authenticated stop refuses an interface address; the service manager stops the unit.
-		stopServer(context.Background(), "http://192.168.1.20:7979"), "stop")
+	// The authenticated stop refuses an interface address; the service manager stops the unit.
+	testassert.NoErr(t, stopServer(t.Context(), "http://192.168.1.20:7979"), "stop")
 	testassert.True(t, slices.Contains(calls, "systemctl --user stop kander-server.service"), "calls=%v", calls)
 }
 
@@ -386,28 +465,17 @@ func TestServiceStepStopsAnInterfaceBoundServerThroughTheServiceManager(t *testi
 func TestInstallStepsRecordTheFlatEntryRemoval(t *testing.T) {
 	env := newSetupEnv(t)
 	RunInstallSteps(SetupOptions{Source: SetupDoctor})
-	flat := filepath.Dir(env.paths.RulesDir)
-	entry := filepath.Join(flat, "AGENTS.md")
+	entry := filepath.Join(filepath.Dir(env.paths.RulesDir), "AGENTS.md")
 	if err := os.Symlink("KANDER-AGENTS.md", entry); err != nil {
 		t.Skipf("symlink: %v", err)
 	}
 	result := RunInstallSteps(SetupOptions{Source: SetupDoctor})
-	if f, ok := findRecord(result.Files, entry); !ok || f.Op != FileDelete {
-		t.Fatalf("flat entry: %+v %v in %+v", f, ok, result.Files)
-	}
+	requireRecord(t, result.Files, entry, FileDelete)
 }
 
 func TestSetupRefreshRewritesLegacyConfigWithBackup(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
-	t.Setenv("KANDER_CLIENT_HOME", filepath.Join(home, ".local", "share", "kander", "client"))
-	cfgPath := filepath.Join(home, ".config", "kander", "config.json")
-	t.Setenv(config.EnvConfig, cfgPath)
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
-	original := []byte(`{
+	_, _, cfgPath := isolatedMenuHome(t)
+	original := `{
   "schema_version": 1,
   "welcome_complete": true,
   "kanban_agent": "claude",
@@ -435,35 +503,18 @@ func TestSetupRefreshRewritesLegacyConfigWithBackup(t *testing.T) {
   "language": "en",
   "agent_language": "en"
 }
-`)
-	testassert.NoErr(t, os.WriteFile(cfgPath, original, 0o600))
+`
+	testkit.WriteConfig(t, cfgPath, original)
 
 	outcome := RunInstallSteps(SetupOptions{Source: SetupRefresh})
-	foundUpdate := false
-	for _, file := range outcome.Files {
-		if file.Path == cfgPath && file.Op == FileUpdate {
-			foundUpdate = true
-		}
-	}
-	testassert.True(t, foundUpdate, "expected update record for %s, got %+v", cfgPath, outcome.Files)
+	requireRecord(t, outcome.Files, cfgPath, FileUpdate)
 
-	entries, err := os.ReadDir(filepath.Dir(cfgPath))
+	backups, err := filepath.Glob(cfgPath + ".bak.*")
 	testassert.NoErr(t, err)
-	backupFound := false
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "config.json.bak.") {
-			backupData, err := os.ReadFile(filepath.Join(filepath.Dir(cfgPath), entry.Name()))
-			testassert.NoErr(t, err)
-			testassert.True(t, bytes.Equal(backupData, original), "backup content mismatch")
-			backupFound = true
-		}
-	}
-	testassert.True(t, backupFound, "missing config.json.bak.* backup next to %s", cfgPath)
+	testassert.NotEq(t, len(backups), 0, "missing config.json.bak.* backup next to %s", cfgPath)
+	testassert.Eq(t, testkit.ReadFile(t, backups[0]), original, "backup content mismatch")
 
-	rewritten, err := os.ReadFile(cfgPath)
-	testassert.NoErr(t, err)
-	var doc map[string]any
-	testassert.NoErr(t, json.Unmarshal(rewritten, &doc))
+	doc := testkit.ReadJSON[map[string]any](t, cfgPath)
 	agents := doc["kanban_agents"].(map[string]any)
 	for _, legacy := range []string{"large", "small"} {
 		testassert.NoKey(t, agents, legacy, "legacy key kanban_agents.%s remained after SetupRefresh", legacy)
@@ -505,67 +556,83 @@ func markInstalled(t *testing.T, env setupEnv) {
 	}))
 }
 
-func TestStartupInstallEntersWhenOnlyTheStepsArePending(t *testing.T) {
-	startupEnv(t)
-	check := CheckStartupInstall()
-	testassert.False(t, !check.Enter || !check.StepsPending || len(check.Upgrades) != 0 || check.NoServices, "check=%+v", check)
+func TestStartupInstallConditions(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		setup          func(t *testing.T, env setupEnv, f *fakeServices)
+		wantEnter      bool
+		wantPending    bool
+		wantUpgrades   int
+		wantNoServices bool
+		wantNotGlobal  bool
+	}{
+		{
+			name:        "steps pending",
+			setup:       func(*testing.T, setupEnv, *fakeServices) {},
+			wantEnter:   true,
+			wantPending: true,
+		},
+		{
+			name: "worker needs upgrade",
+			setup: func(t *testing.T, env setupEnv, f *fakeServices) {
+				markInstalled(t, env)
+				f.worker = []processVersion{{Running: true, Version: "2.0.0-dev+8df9c3d", PID: 9}}
+			},
+			wantEnter:    true,
+			wantUpgrades: 1,
+		},
+		{
+			name: "services missing",
+			setup: func(t *testing.T, env setupEnv, f *fakeServices) {
+				markInstalled(t, env)
+				f.defined = nil
+			},
+			wantEnter:      true,
+			wantNoServices: true,
+		},
+		{
+			name:  "nothing holds",
+			setup: func(t *testing.T, env setupEnv, _ *fakeServices) { markInstalled(t, env) },
+		},
+		{
+			name: "missing services without manager",
+			setup: func(t *testing.T, env setupEnv, f *fakeServices) {
+				markInstalled(t, env)
+				f.defined = nil
+				serviceManagerAvailable = func(context.Context) error { return errors.New("no systemd user instance") }
+			},
+		},
+		{
+			name: "not global entry",
+			setup: func(*testing.T, setupEnv, *fakeServices) {
+				runningFromGlobalEntry = func() (bool, error) { return false, nil }
+			},
+			wantNotGlobal: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, f := startupEnv(t)
+			tc.setup(t, env, f)
+			check := CheckStartupInstall()
+			testassert.Eq(t, check.Enter, tc.wantEnter, "check=%+v", check)
+			testassert.Eq(t, check.StepsPending, tc.wantPending, "check=%+v", check)
+			testassert.Len(t, check.Upgrades, tc.wantUpgrades, "check=%+v", check)
+			testassert.Eq(t, check.NoServices, tc.wantNoServices, "check=%+v", check)
+			testassert.Eq(t, check.NotGlobalEntry, tc.wantNotGlobal, "check=%+v", check)
+		})
+	}
 }
 
 // The version refresh of a subcommand records host.json's version but not the install
 // completion, so bare kander still enters the install flow afterwards.
 func TestStartupInstallStillPendingAfterTheVersionRefresh(t *testing.T) {
 	env, _ := startupEnv(t)
-	if got := RefreshForVersion(); got.Status != VersionRefreshDone {
-		t.Fatalf("refresh=%+v", got)
-	}
+	testassert.Eq(t, RefreshForVersion().Status, VersionRefreshDone)
 	record, err := remote.ReadHostRecord(env.client)
-	testassert.False(t, err != nil || record.Version != version.String(), "record=%+v %v", record, err)
-	if check := CheckStartupInstall(); !check.Enter || !check.StepsPending {
-		t.Fatalf("check=%+v", check)
-	}
-}
-
-func TestStartupInstallEntersWhenOnlyAWorkerNeedsAnUpgrade(t *testing.T) {
-	env, f := startupEnv(t)
-	markInstalled(t, env)
-	f.worker = []processVersion{{Running: true, Version: "2.0.0-dev+8df9c3d", PID: 9}}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, record.Version, version.String())
 	check := CheckStartupInstall()
-	testassert.False(t, !check.Enter || check.StepsPending || len(check.Upgrades) != 1 || check.NoServices, "check=%+v", check)
-}
-
-func TestStartupInstallEntersWhenOnlyTheServicesAreMissing(t *testing.T) {
-	env, f := startupEnv(t)
-	markInstalled(t, env)
-	f.defined = nil
-	check := CheckStartupInstall()
-	testassert.False(t, !check.Enter || check.StepsPending || len(check.Upgrades) != 0 || !check.NoServices, "check=%+v", check)
-}
-
-func TestStartupInstallOpensTheBoardWhenNothingHolds(t *testing.T) {
-	env, _ := startupEnv(t)
-	markInstalled(t, env)
-	if check := CheckStartupInstall(); check.Enter {
-		t.Fatalf("check=%+v", check)
-	}
-}
-
-// Without a usable service manager, missing services never trigger the install flow.
-func TestStartupInstallIgnoresMissingServicesWithoutAManager(t *testing.T) {
-	env, f := startupEnv(t)
-	markInstalled(t, env)
-	f.defined = nil
-	serviceManagerAvailable = func(context.Context) error { return errors.New("no systemd user instance") }
-	if check := CheckStartupInstall(); check.Enter || check.NoServices {
-		t.Fatalf("check=%+v", check)
-	}
-}
-
-func TestStartupInstallSkipsABinaryThatIsNotTheGlobalEntry(t *testing.T) {
-	startupEnv(t)
-	runningFromGlobalEntry = func() (bool, error) { return false, nil }
-	if check := CheckStartupInstall(); check.Enter || !check.NotGlobalEntry {
-		t.Fatalf("check=%+v", check)
-	}
+	testassert.True(t, check.Enter && check.StepsPending, "check=%+v", check)
 }
 
 // A cancelled install flow records nothing, so the next start enters it again.
@@ -573,13 +640,10 @@ func TestStartupInstallReturnsAfterACancel(t *testing.T) {
 	startupEnv(t)
 	quietWizardLanguage(t)
 	flowSeams(t)
-	if check := CheckStartupInstall(); !check.Enter {
-		t.Fatalf("check=%+v", check)
-	}
+	testassert.True(t, CheckStartupInstall().Enter, "expected enter before cancel")
 	testassert.False(t, testassert.OkOf(runInstallFlow(newScriptUI(t, "", "local", "", "cancel"), false)), "confirmed")
-	if check := CheckStartupInstall(); !check.Enter || !check.StepsPending {
-		t.Fatalf("check after the cancel=%+v", check)
-	}
+	check := CheckStartupInstall()
+	testassert.True(t, check.Enter && check.StepsPending, "check after the cancel=%+v", check)
 }
 
 // defaultPayload is a minimal valid scope configuration document with the

@@ -1,7 +1,6 @@
 package menu
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,10 +15,11 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestHerdrCoreSocketResolution(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		name   string
 		env    map[string]string
 		config string
@@ -38,8 +38,7 @@ func TestHerdrCoreSocketResolution(t *testing.T) {
 		{"uid runtime dir", map[string]string{"HOME": "/h"}, "", true, "/run/user/1000/herdr-core/default.sock", false},
 		{"state dir", map[string]string{"HOME": "/h"}, "", false, "/h/.local/state/herdr-core/default/default.sock", false},
 		{"xdg state dir", map[string]string{"HOME": "/h", "XDG_STATE_HOME": "/st"}, "", false, "/st/herdr-core/default/default.sock", false},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := herdrCoreSocketEnv{
 				getenv: func(name string) string { return tc.env[name] },
@@ -53,7 +52,8 @@ func TestHerdrCoreSocketResolution(t *testing.T) {
 				uid:   1000,
 			}
 			got, err := herdrCoreSocket(env)
-			testassert.False(t, (err != nil) != tc.fails || filepath.ToSlash(got) != tc.want, "socket=%q err=%v; want %q fails=%v", got, err, tc.want, tc.fails)
+			testassert.Eq(t, err != nil, tc.fails, "err=%v", err)
+			testassert.Eq(t, filepath.ToSlash(got), tc.want)
 		})
 	}
 	failing := herdrCoreSocketEnv{
@@ -104,7 +104,7 @@ func installFakeHC(t *testing.T, replies ...terminaltest.Reply) *terminaltest.Fa
 }
 
 func TestWindowsHerdrCoreDoctor(t *testing.T) {
-	version := terminaltest.Reply{Args: []string{"--version"}, Stdout: "hc 0.1.21\n"}
+	ver := terminaltest.Reply{Args: []string{"--version"}, Stdout: "hc 0.1.21\n"}
 	status := []string{"server", "status", "--json"}
 	for _, tc := range []struct {
 		name  string
@@ -129,7 +129,7 @@ func TestWindowsHerdrCoreDoctor(t *testing.T) {
 				t.Cleanup(func() { herdrCoreStatusTimeout = saved })
 			}
 			tc.reply.Args = status
-			installFakeHC(t, version, tc.reply)
+			installFakeHC(t, ver, tc.reply)
 			tools := CheckTerminalTools()
 			got := "running"
 			switch {
@@ -138,26 +138,30 @@ func TestWindowsHerdrCoreDoctor(t *testing.T) {
 			case tools.HerdrCoreDown != "":
 				got = "down"
 			}
-			testassert.False(t, !tools.HerdrCore.Available() || got != tc.want, "state=%s, want %s: %+v", got, tc.want, tools)
+			testassert.True(t, tools.HerdrCore.Available())
+			testassert.Eq(t, got, tc.want, "tools=%+v", tools)
 			text := reportText(CaptureReport(func() { reportTerminalTools(tools) }))
-			testassert.Contains(t, text, "hc: ", "doctor does not report hc:\n%s", text)
-			testassert.Eq(t, strings.Contains(text, config.Text("herdr_core.doctor_running")), (tc.want == "running"), "reported running")
-			testassert.False(t, tc.want == "unknown" && !strings.Contains(text, tools.HerdrCoreUnknown), "the undecidable state is not reported:\n%s", text)
-			testassert.False(t, tc.want == "down" && !strings.Contains(text, config.Text("herdr_core.doctor_not_running", tools.HerdrCoreDown)), "the stopped state is not reported:\n%s", text)
-			cfg := config.DefaultConfig()
-			testassert.Eq(t, validateHerdrCoreLauncher(cfg, tools), (tc.want == "running"), "configured launcher healthy")
+			testassert.Contains(t, text, "hc: ")
+			testassert.Eq(t, strings.Contains(text, config.Text("herdr_core.doctor_running")), tc.want == "running")
+			if tc.want == "unknown" {
+				testassert.Contains(t, text, tools.HerdrCoreUnknown)
+			}
+			if tc.want == "down" {
+				testassert.Contains(t, text, config.Text("herdr_core.doctor_not_running", tools.HerdrCoreDown))
+			}
+			testassert.Eq(t, validateHerdrCoreLauncher(config.DefaultConfig(), tools), tc.want == "running")
 		})
 	}
 	t.Run("missing hc", func(t *testing.T) {
 		useWindowsMenu(t, true)
 		t.Setenv("PATH", t.TempDir())
 		text := reportText(CaptureReport(func() { reportTerminalTools(CheckTerminalTools()) }))
-		testassert.Contains(t, text, config.Text("menu.not_installed", "hc"), "a missing hc is not reported:\n%s", text)
+		testassert.Contains(t, text, config.Text("menu.not_installed", "hc"))
 	})
 	t.Run("POSIX never asks hc", func(t *testing.T) {
 		useWindowsMenu(t, false)
 		t.Setenv("HC_SOCKET", filepath.Join(t.TempDir(), "absent.sock"))
-		fake := installFakeHC(t, version)
+		fake := installFakeHC(t, ver)
 		CheckTerminalTools()
 		for _, call := range fake.Calls(t) {
 			testassert.False(t, slices.Equal(call, status), "POSIX ran hc server status, which starts a missing core")
@@ -168,12 +172,12 @@ func TestWindowsHerdrCoreDoctor(t *testing.T) {
 		tools := TerminalTools{HerdrCore: TerminalTool{Path: `C:\hc.exe`}}
 		cfg := config.DefaultConfig()
 		cfg.Launcher, cfg.WelcomeComplete = "auto", true
-		text := reportText(CaptureReport(func() {
-			validateConfiguredResources(cfg, map[string]agentState{}, tools)
-		}))
-		testassert.NotContains(t, text, config.Text("menu.the_configured_launcher_is_auto_but_herdr_is_not_available"), "auto reported unavailable:\n%s", text)
+		text := reportText(CaptureReport(func() { validateConfiguredResources(cfg, map[string]agentState{}, tools) }))
+		testassert.NotContains(t, text, config.Text("menu.the_configured_launcher_is_auto_but_herdr_is_not_available"))
 		ready := config.Text("menu.launcher_auto_chooses_at_start_on_windows")
-		testassert.False(t, !strings.Contains(text, ready) || strings.Contains(ready, "tmux") || strings.Contains(ready, "luvus"), "the Windows auto hint is wrong:\n%s", text)
+		testassert.Contains(t, text, ready)
+		testassert.NotContains(t, ready, "tmux")
+		testassert.NotContains(t, ready, "luvus")
 	})
 	for _, launcher := range []string{"auto", builtin.HerdrCore} {
 		t.Run("repair keeps "+launcher, func(t *testing.T) {
@@ -182,7 +186,7 @@ func TestWindowsHerdrCoreDoctor(t *testing.T) {
 			cfg := config.DefaultConfig()
 			cfg.Launcher = launcher
 			repairConfiguredTools(cfg, cfg, map[string]agentState{}, tools, toolRepairDecisions{}, nil)
-			testassert.Eq(t, cfg.Launcher, launcher, "repair rewrote %s to %s", launcher, cfg.Launcher)
+			testassert.Eq(t, cfg.Launcher, launcher)
 		})
 	}
 }
@@ -190,7 +194,7 @@ func TestWindowsHerdrCoreDoctor(t *testing.T) {
 func TestWindowsHerdrCoreOptions(t *testing.T) {
 	useWindowsMenu(t, true)
 	bin := t.TempDir()
-	writeFakeExecutable(t, bin, builtin.HerdrCoreExecutable)
+	testkit.WriteExecutable(t, bin, builtin.HerdrCoreExecutable, "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", bin)
 
 	cfg := config.DefaultConfig()
@@ -198,10 +202,8 @@ func TestWindowsHerdrCoreOptions(t *testing.T) {
 	session := &Session{Config: cfg, existing: config.DefaultConfig()}
 	session.existing.WelcomeComplete = false
 	session.normalizeLauncher(cfg)
-	testassert.Eq(t, cfg.Launcher, "auto", "auto rewritten to %s although hc is installed", cfg.Launcher)
-	if got := launcherValues(session.LauncherChoices()); !slices.Contains(got, builtin.HerdrCore) {
-		t.Fatalf("choices lack herdr-core: %v", got)
-	}
+	testassert.Eq(t, cfg.Launcher, "auto", "auto rewritten although hc is installed")
+	testassert.True(t, slices.Contains(launcherValues(session.LauncherChoices()), builtin.HerdrCore), "choices lack herdr-core")
 }
 
 // A user definition that still says posix replaces the built-in one: the menus
@@ -209,22 +211,18 @@ func TestWindowsHerdrCoreOptions(t *testing.T) {
 func TestWindowsHerdrCorePOSIXOverride(t *testing.T) {
 	useWindowsMenu(t, true)
 	useHerdrCoreOverride(t, `"platform": "posix"`)
-	if backend, ok := terminal.Lookup(builtin.HerdrCore); !ok || !backend.Capabilities().POSIXOnly {
-		t.Fatal("the override is not active")
-	}
+	backend, ok := terminal.Lookup(builtin.HerdrCore)
+	testassert.True(t, ok && backend.Capabilities().POSIXOnly, "the override is not active")
 	fake := installFakeHC(t, terminaltest.Reply{Args: []string{"--version"}, Stdout: "hc 0.1.21\n"})
 
 	tools := CheckTerminalTools()
-	testassert.False(t, tools.HerdrCore.Available() || len(fake.Calls(t)) != 0, "an unsupported definition was probed as available: %+v", tools)
+	testassert.False(t, tools.HerdrCore.Available())
+	testassert.Len(t, fake.Calls(t), 0)
 	unsupported := config.Text("terminal.platform_unsupported_posix", builtin.HerdrCore)
-	if text := reportText(CaptureReport(func() { reportTerminalTools(tools) })); !strings.Contains(text, unsupported) {
-		t.Fatalf("doctor does not explain the override:\n%s", text)
-	}
-	if text := reportText(CaptureReport(func() {
+	testassert.Contains(t, reportText(CaptureReport(func() { reportTerminalTools(tools) })), unsupported)
+	testassert.Contains(t, reportText(CaptureReport(func() {
 		testassert.CheckFalse(t, validateHerdrCoreLauncher(config.DefaultConfig(), tools), "the configured launcher is healthy")
-	})); !strings.Contains(text, unsupported) {
-		t.Fatalf("the configured launcher is not explained:\n%s", text)
-	}
+	})), unsupported)
 	for _, launcher := range []string{"auto", builtin.HerdrCore} {
 		testassert.CheckFalse(t, doctorLauncherAvailable(launcher, tools), "doctor repair keeps %s", launcher)
 	}
@@ -233,10 +231,8 @@ func TestWindowsHerdrCorePOSIXOverride(t *testing.T) {
 	session := &Session{Config: cfg, existing: config.DefaultConfig()}
 	session.existing.WelcomeComplete = false
 	CaptureReport(func() { session.normalizeLauncher(cfg) })
-	testassert.CheckEq(t, cfg.Launcher, "console", "normalization kept %s", cfg.Launcher)
-	if got := launcherValues(session.LauncherChoices()); slices.Contains(got, builtin.HerdrCore) {
-		t.Errorf("options offer herdr-core: %v", got)
-	}
+	testassert.CheckEq(t, cfg.Launcher, "console")
+	testassert.CheckFalse(t, slices.Contains(launcherValues(session.LauncherChoices()), builtin.HerdrCore), "options offer herdr-core")
 
 	// auto still resolves to herdr, or to nothing: neither hint may offer herdr-core.
 	auto := config.DefaultConfig()
@@ -245,12 +241,10 @@ func TestWindowsHerdrCorePOSIXOverride(t *testing.T) {
 		"menu.launcher_auto_chooses_at_start_on_windows_only_herdr":   {Herdr: TerminalTool{Path: `C:\herdr.exe`}},
 		"menu.the_configured_launcher_is_auto_but_only_herdr_can_run": {},
 	} {
-		text := reportText(CaptureReport(func() {
-			validateConfiguredResources(auto, map[string]agentState{}, available)
-		}))
-		testassert.CheckContains(t, text, config.Text(key), "want %s:\n%s", key, text)
+		text := reportText(CaptureReport(func() { validateConfiguredResources(auto, map[string]agentState{}, available) }))
+		testassert.CheckContains(t, text, config.Text(key))
 		for _, wrong := range []string{"menu.launcher_auto_chooses_at_start_on_windows", "menu.the_configured_launcher_is_auto_but_herdr_is_not_available"} {
-			testassert.CheckNotContains(t, text, config.Text(wrong), "%s offers the skipped definition:\n%s", wrong, text)
+			testassert.CheckNotContains(t, text, config.Text(wrong))
 		}
 	}
 }
@@ -259,14 +253,12 @@ func TestWindowsHerdrCorePOSIXOverride(t *testing.T) {
 // the given platform line and further replacements.
 func useHerdrCoreOverride(t *testing.T, platform string, replacements ...string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(packageDir, "..", "terminal", "builtin", "definitions", "herdr-core.json"))
-	testassert.NoErr(t, err)
-	testassert.Contains(t, string(data), `"platform": "any"`, "the embedded platform was not found")
+	data := testkit.ReadFile(t, filepath.Join(packageDir, "..", "terminal", "builtin", "definitions", "herdr-core.json"))
+	testassert.Contains(t, data, `"platform": "any"`, "the embedded platform was not found")
 	pairs := append([]string{`"platform": "any"`, platform}, replacements...)
 	share := t.TempDir()
 	dir := filepath.Join(share, terminal.DefinitionsDirName)
-	testassert.NoErr(t, os.Mkdir(dir, 0o700))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "herdr-core.json"), []byte(strings.NewReplacer(pairs...).Replace(string(data))), 0o600))
+	testkit.WriteConfig(t, filepath.Join(dir, "herdr-core.json"), strings.NewReplacer(pairs...).Replace(data))
 	useDefinitionDirs(t, terminal.DefinitionDir{Source: terminal.SourceGlobal, Root: share, Path: dir})
 }
 
@@ -277,41 +269,26 @@ func TestWindowsHerdrCoreOnlyOverrideOnPOSIX(t *testing.T) {
 	const wrapper = "kander-hc-wrapper"
 	useHerdrCoreOverride(t, `"platform": "windows"`, `"binary": "hc"`, `"binary": "`+wrapper+`"`)
 	backend, ok := terminal.Lookup(builtin.HerdrCore)
-	testassert.False(t, !ok || backend.Executable() != wrapper, "the override is not active")
+	testassert.True(t, ok && backend.Executable() == wrapper, "the override is not active")
 	bin := t.TempDir()
-	writeFakeExecutable(t, bin, wrapper)
+	testkit.WriteExecutable(t, bin, wrapper, "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", bin)
 	cfg := config.DefaultConfig()
 	cfg.Launcher = "foreground"
 	session := &Session{Config: cfg, existing: cfg}
-	if got := launcherValues(session.LauncherChoices()); slices.Contains(got, builtin.HerdrCore) {
-		t.Fatalf("options offer a Windows-only definition on POSIX: %v", got)
-	}
+	testassert.False(t, slices.Contains(launcherValues(session.LauncherChoices()), builtin.HerdrCore), "options offer a Windows-only definition on POSIX")
 	tools := CheckTerminalTools()
-	testassert.False(t, tools.HerdrCore.Available() || doctorLauncherAvailable(builtin.HerdrCore, tools), "a Windows-only definition counts as available: %+v", tools.HerdrCore)
+	testassert.False(t, tools.HerdrCore.Available() || doctorLauncherAvailable(builtin.HerdrCore, tools))
 	unsupported := config.Text("terminal.platform_unsupported_windows", builtin.HerdrCore)
-	if text := reportText(CaptureReport(func() { reportTerminalTools(tools) })); !strings.Contains(text, unsupported) {
-		t.Fatalf("doctor does not explain the override:\n%s", text)
-	}
+	testassert.Contains(t, reportText(CaptureReport(func() { reportTerminalTools(tools) })), unsupported)
 	cfg.Launcher = builtin.HerdrCore
-	if label := session.LauncherChoices(); !slices.Contains(label, Choice{Value: builtin.HerdrCore, Label: unsupported}) {
-		t.Fatalf("the configured launcher is not labelled: %v", label)
-	}
-}
-
-// writeFakeExecutable only has to be discoverable by lookPath; it never runs.
-func writeFakeExecutable(t *testing.T, dir, name string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		name += ".cmd"
-	}
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	testassert.True(t, slices.Contains(session.LauncherChoices(), Choice{Value: builtin.HerdrCore, Label: unsupported}), "the configured launcher is not labelled")
 }
 
 func launcherValues(choices []Choice) []string {
-	out := make([]string, 0, len(choices))
-	for _, choice := range choices {
-		out = append(out, choice.Value)
+	out := make([]string, len(choices))
+	for i, choice := range choices {
+		out[i] = choice.Value
 	}
 	return out
 }
@@ -328,29 +305,22 @@ func TestLauncherChoicesWindowsOffersHerdrWhenInstalled(t *testing.T) {
 	t.Setenv("KANDER_LANG", "cn")
 
 	cfg := config.DefaultConfig()
-	cfg.Launcher = "console"
-	cfg.WelcomeComplete = true
+	cfg.Launcher, cfg.WelcomeComplete = "console", true
 	session := &Session{Config: cfg, existing: cfg}
 
 	// Without herdr: Windows offers console and foreground only, never tmux.
 	t.Setenv("PATH", t.TempDir())
-	got := launcherValues(session.LauncherChoices())
-	testassert.False(t, len(got) != 2 || got[0] != "console" || got[1] != "foreground", "without herdr: %v", got)
+	testassert.DeepEq(t, launcherValues(session.LauncherChoices()), []string{"console", "foreground"})
 
 	// With herdr installed: it has a native Windows build, so it must be selectable.
 	bin := t.TempDir()
-	writeFakeExecutable(t, bin, "herdr")
+	testkit.WriteExecutable(t, bin, "herdr", "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", bin)
-	got = launcherValues(session.LauncherChoices())
-	testassert.False(t, len(got) != 3 || got[0] != "console" || got[1] != "herdr" || got[2] != "foreground", "with herdr: %v", got)
+	testassert.DeepEq(t, launcherValues(session.LauncherChoices()), []string{"console", "herdr", "foreground"})
 
 	session.SetLauncher("herdr")
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
-	raw, err := os.ReadFile(cfgPath)
-	testassert.NoErr(t, err)
-	var saved map[string]any
-	testassert.NoErr(t, json.Unmarshal(raw, &saved))
-	testassert.Eq(t, saved["launcher"], "herdr", "%v", saved)
+	saveConfig(t, cfg)
+	testassert.Eq[any](t, testkit.ReadJSON[map[string]any](t, cfgPath)["launcher"], "herdr")
 }
 
 // The first welcome normalization must only push tmux off Windows and keep an
@@ -361,36 +331,29 @@ func TestNormalizeLauncherWindowsOnlyDropsTmux(t *testing.T) {
 	t.Cleanup(func() { windowsOS = orig })
 
 	bin := t.TempDir()
-	writeFakeExecutable(t, bin, "herdr")
+	testkit.WriteExecutable(t, bin, "herdr", "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", bin)
 
 	fresh := func(launcher string) *config.Config {
 		cfg := config.DefaultConfig()
-		cfg.Launcher = launcher
-		cfg.WelcomeComplete = false
+		cfg.Launcher, cfg.WelcomeComplete = launcher, false
 		return cfg
 	}
 	for _, tc := range []struct{ launcher, want string }{
-		{"herdr", "herdr"},
-		{"auto", "auto"},
-		{"console", "console"},
-		{"foreground", "foreground"},
-		{"tmux", "console"},
-		{"tmux-session", "console"},
+		{"herdr", "herdr"}, {"auto", "auto"}, {"console", "console"},
+		{"foreground", "foreground"}, {"tmux", "console"}, {"tmux-session", "console"},
 	} {
 		cfg := fresh(tc.launcher)
-		session := &Session{Config: cfg, existing: fresh(tc.launcher)}
-		session.normalizeLauncher(cfg)
-		testassert.Eq(t, cfg.Launcher, tc.want, "%s -> %s, want %s", tc.launcher, cfg.Launcher, tc.want)
+		(&Session{Config: cfg, existing: fresh(tc.launcher)}).normalizeLauncher(cfg)
+		testassert.Eq(t, cfg.Launcher, tc.want, "normalize %s", tc.launcher)
 	}
 
 	// Without herdr, Windows sends herdr/auto to console rather than tmux/foreground.
 	t.Setenv("PATH", t.TempDir())
 	for _, launcher := range []string{"herdr", "auto"} {
 		cfg := fresh(launcher)
-		session := &Session{Config: cfg, existing: fresh(launcher)}
-		session.normalizeLauncher(cfg)
-		testassert.Eq(t, cfg.Launcher, "console", "%s without herdr -> %s", launcher, cfg.Launcher)
+		(&Session{Config: cfg, existing: fresh(launcher)}).normalizeLauncher(cfg)
+		testassert.Eq(t, cfg.Launcher, "console", "%s without herdr", launcher)
 	}
 }
 
@@ -424,34 +387,18 @@ func TestDefinitionLauncherChoicesAndRepair(t *testing.T) {
 	}
 	share := t.TempDir()
 	dir := filepath.Join(share, terminal.DefinitionsDirName)
-	testassert.NoErr(t, os.MkdirAll(dir, 0o755))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "zellij.json"), []byte(menuDefinition), 0o644))
-	saved := terminal.DefinitionDirs
-	terminal.DefinitionDirs = func() []terminal.DefinitionDir {
-		return []terminal.DefinitionDir{{Source: terminal.SourceGlobal, Root: share, Path: dir}}
-	}
-	terminal.ReloadDefinitions()
-	t.Cleanup(func() {
-		terminal.DefinitionDirs = saved
-		terminal.ReloadDefinitions()
-	})
+	testkit.WriteFile(t, filepath.Join(dir, "zellij.json"), menuDefinition)
+	useDefinitionDirs(t, terminal.DefinitionDir{Source: terminal.SourceGlobal, Root: share, Path: dir})
 
 	t.Setenv("PATH", t.TempDir())
 	testassert.False(t, doctorLauncherAvailable("zellij", TerminalTools{}), "definition launcher kept without its program")
 	bin := t.TempDir()
-	testassert.NoErr(t, os.WriteFile(filepath.Join(bin, "zellij"), []byte("#!/bin/sh\n"), 0o755))
+	testkit.WriteExecutable(t, bin, "zellij", "#!/bin/sh\n")
 	t.Setenv("PATH", bin)
 	testassert.True(t, doctorLauncherAvailable("zellij", TerminalTools{}), "definition launcher replaced although its program is on PATH")
 	session := &Session{Config: config.DefaultConfig()}
-	found := false
-	for _, choice := range session.LauncherChoices() {
-		if choice.Value == "zellij" {
-			found = choice.Label == config.Text("terminal.launcher_choice", "zellij")
-		}
-	}
-	if !found {
-		t.Fatalf("launcher choices=%+v", session.LauncherChoices())
-	}
+	wantChoice := Choice{Value: "zellij", Label: config.Text("terminal.launcher_choice", "zellij")}
+	testassert.True(t, slices.Contains(session.LauncherChoices(), wantChoice), "launcher choices=%+v", session.LauncherChoices())
 	testassert.False(t, testassert.OkOf(definitionLauncher("tmux")), "the built-in tmux definition keeps its tool-specific choices")
 }
 
@@ -460,15 +407,9 @@ func TestDefinitionLauncherChoicesAndRepair(t *testing.T) {
 func TestDoctorTerminalInventoryMatchesLoadErrors(t *testing.T) {
 	share := t.TempDir()
 	dir := filepath.Join(share, terminal.DefinitionsDirName)
-	testassert.NoErr(t, os.Mkdir(dir, 0700))
 	path := filepath.Join(dir, "broken.json")
-	testassert.NoErr(t, os.WriteFile(path, []byte("broken definition"), 0600))
-	saved := terminal.DefinitionDirs
-	terminal.DefinitionDirs = func() []terminal.DefinitionDir {
-		return []terminal.DefinitionDir{{Source: terminal.SourceGlobal, Root: share, Path: dir}}
-	}
-	terminal.ReloadDefinitions()
-	t.Cleanup(func() { terminal.DefinitionDirs = saved; terminal.ReloadDefinitions() })
+	testkit.WriteConfig(t, path, "broken definition")
+	useDefinitionDirs(t, terminal.DefinitionDir{Source: terminal.SourceGlobal, Root: share, Path: dir})
 	var diagnostic string
 	for _, report := range terminal.DefinitionInventory() {
 		if report.Path == path && report.Err != nil {
@@ -479,10 +420,6 @@ func TestDoctorTerminalInventoryMatchesLoadErrors(t *testing.T) {
 	healthy := true
 	lines := CaptureReport(func() { healthy = reportTerminalDefinitions() })
 	testassert.False(t, healthy, "doctor accepted the invalid definition")
-	for _, line := range lines {
-		if line.Text == diagnostic {
-			return
-		}
-	}
-	t.Fatalf("doctor lost inventory diagnostic: %q, lines=%+v", diagnostic, lines)
+	testassert.True(t, slices.ContainsFunc(lines, func(l ReportLine) bool { return l.Text == diagnostic }),
+		"doctor lost inventory diagnostic: %q, lines=%+v", diagnostic, lines)
 }

@@ -2,15 +2,15 @@ package menu
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // codeModeSession is a Global-tab session over a scope file that holds agents.
@@ -18,21 +18,12 @@ func codeModeSession(t *testing.T, agents map[string]any) (*Session, string, str
 	t.Helper()
 	scope := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, scope)
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete, cfg.Language = true, "en"
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+	doc := defaultConfigDoc(t)
 	if agents != nil {
-		var doc map[string]any
-		data, _ := os.ReadFile(scope)
-		testassert.NoErr(t, json.Unmarshal(data, &doc))
 		doc["agents"] = agents
-		data, _ = json.Marshal(doc)
-		testassert.NoErr(t, os.WriteFile(scope, data, 0o600))
 	}
-	loaded, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
-	session, err := NewSessionForTest(loaded)
-	testassert.NoErr(t, err)
+	testkit.WriteConfig(t, scope, doc)
+	session := mustSession(t, mustLoadScope(t, false))
 	dir := t.TempDir()
 	loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename)}
 	testassert.NoErr(t, session.AttachOverlay(loc, nil))
@@ -41,11 +32,7 @@ func codeModeSession(t *testing.T, agents map[string]any) (*Session, string, str
 
 func savedAgents(t *testing.T, path string) map[string]any {
 	t.Helper()
-	var doc map[string]any
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, json.Unmarshal(data, &doc))
-	agents, _ := doc["agents"].(map[string]any)
+	agents, _ := testkit.ReadJSON[map[string]any](t, path)["agents"].(map[string]any)
 	return agents
 }
 
@@ -62,12 +49,12 @@ func TestOptionsWriteOnlyTheCodeModeKeyOfAgents(t *testing.T) {
 	session, scope, _ := codeModeSession(t, agents)
 	before := savedAgents(t, scope)
 	session.SetExecutorCodeMode(true)
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
+	saveSession(t, session)
 	after := savedAgents(t, scope)
 	claude, _ := after["claude"].(map[string]any)
 	testassert.Eq[any](t, claude["executor_code_mode"], true, "the switch was not saved: %v", after)
 	delete(claude, "executor_code_mode")
-	testassert.DeepEq(t, before, after, "a Code Mode save changed agents.*:\nbefore %v\nafter  %v", before, after)
+	testassert.DeepEq(t, before, after, "a Code Mode save changed agents.*")
 }
 
 // Without an agents.claude entry the save creates one that holds only the key,
@@ -75,16 +62,13 @@ func TestOptionsWriteOnlyTheCodeModeKeyOfAgents(t *testing.T) {
 func TestOptionsCreateACodeModeOnlyClaudeEntry(t *testing.T) {
 	session, scope, _ := codeModeSession(t, map[string]any{"codex": map[string]any{"path": filepath.Join(t.TempDir(), "codex")}})
 	session.SetExecutorCodeMode(true)
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	agents := savedAgents(t, scope)
-	if !reflect.DeepEqual(agents["claude"], map[string]any{"executor_code_mode": true}) {
-		t.Fatalf("claude entry=%v", agents["claude"])
-	}
+	saveSession(t, session)
+	testassert.DeepEq(t, savedAgents(t, scope)["claude"], map[string]any{"executor_code_mode": true})
 	session.SetExecutorCodeMode(false)
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	if agents := savedAgents(t, scope); agents["claude"] != nil || agents["codex"] == nil {
-		t.Fatalf("agents after turning the switch off=%v", agents)
-	}
+	saveSession(t, session)
+	agents := savedAgents(t, scope)
+	testassert.Nil(t, agents["claude"])
+	testassert.NotNil(t, agents["codex"])
 }
 
 // The Project tab never writes the host switch into the overlay.
@@ -93,17 +77,12 @@ func TestProjectTabNeverWritesCodeMode(t *testing.T) {
 	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	session.SetExecutorCodeMode(true)
 	session.SetExtendedLaunchTimeouts(true)
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	data, err := os.ReadFile(overlay)
-	testassert.NoErr(t, err)
-	var doc map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &doc))
-	if _, found := doc["agents"]; found || doc["extended_launch_timeouts"] != true {
-		t.Fatalf("overlay=%s", data)
-	}
-	if savedAgents(t, scope) != nil || session.ScopeDirty {
-		t.Fatalf("the Project tab edit reached the scope: dirty=%t agents=%v", session.ScopeDirty, savedAgents(t, scope))
-	}
+	saveSession(t, session)
+	doc := testkit.ReadJSON[map[string]any](t, overlay)
+	testassert.NoKey(t, doc, "agents")
+	testassert.Eq[any](t, doc["extended_launch_timeouts"], true)
+	testassert.Nil(t, savedAgents(t, scope))
+	testassert.False(t, session.ScopeDirty)
 }
 
 // serverPolicy is a set policy in the shape the panel receives it: main-only,
@@ -117,120 +96,95 @@ func serverPolicy(revision uint64) config.PolicySnapshot {
 
 func requireFileValues(t *testing.T, want config.PolicyValues) {
 	t.Helper()
-	saved, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	if got := config.PolicyValuesOf(saved); !jsonEqual(t, got, want) {
-		t.Fatalf("config.json holds the policy values %+v, want the file values %+v", got, want)
-	}
+	got := config.PolicyValuesOf(mustLoadScope(t, true))
+	testassert.True(t, jsonEqual(t, got, want), "config.json holds policy values %+v, want %+v", got, want)
 }
 
 func TestOptionsShowTheServerPolicyAndSaveHostValuesOnly(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	fileValues := config.PolicyValuesOf(session.Config)
 	session.AttachPolicy(serverPolicy(3))
-	if session.Config.Git.BranchMode != "main-only" || session.Config.Issue.ResultOnDone != "ask" || session.Config.AgentLanguage != "zh-CN" {
-		t.Fatalf("the panel shows %+v, not the server policy", config.PolicyValuesOf(session.Config))
-	}
-	if label := session.PolicyLabel("git", "branch_mode"); !strings.Contains(label, "3") {
-		t.Fatalf("policy label %q does not name revision 3", label)
-	}
-	if label := session.PolicyLabel("launcher"); label != "" {
-		t.Fatalf("a host value carries the policy label %q", label)
-	}
+	testassert.Eq(t, session.Config.Git.BranchMode, "main-only")
+	testassert.Eq(t, session.Config.Issue.ResultOnDone, "ask")
+	testassert.Eq(t, session.Config.AgentLanguage, "zh-CN")
+	testassert.Contains(t, session.PolicyLabel("git", "branch_mode"), "3")
+	testassert.Eq(t, session.PolicyLabel("launcher"), "")
 	testassert.NoErr(t, session.SetIssueResultOnDone("off"))
-	if !session.PolicyDirty() || session.ScopeDirty || !session.HasUnsaved() {
-		t.Fatalf("a policy edit: policy dirty %v, scope dirty %v", session.PolicyDirty(), session.ScopeDirty)
-	}
+	testassert.True(t, session.PolicyDirty() && !session.ScopeDirty && session.HasUnsaved())
 	session.SetExtendedLaunchTimeouts(true)
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
+	saveSession(t, session)
 	requireFileValues(t, fileValues)
-	saved, _ := config.LoadScope(true)
-	testassert.True(t, saved.ExtendedLaunchTimeouts, "the host value of the same save was not written")
-	if session.Config.Issue.ResultOnDone != "off" || !session.PolicyDirty() {
-		t.Fatalf("after the file save the panel shows %q, dirty %v", session.Config.Issue.ResultOnDone, session.PolicyDirty())
-	}
+	testassert.True(t, mustLoadScope(t, true).ExtendedLaunchTimeouts, "the host value of the same save was not written")
+	testassert.Eq(t, session.Config.Issue.ResultOnDone, "off")
+	testassert.True(t, session.PolicyDirty())
 	expected, values, err := session.PolicyWrite()
-	testassert.False(t, err != nil || expected != 3, "policy write expects revision %d: %v", expected, err)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, expected, uint64(3))
 	for _, want := range []string{`"result_on_done":"off"`, `"branch_mode":"main-only"`, `"future_option":true`, `"future":{"knob":"x"}`} {
 		testassert.Contains(t, string(values), want, "policy write %s lacks %s", values, want)
 	}
 	testassert.NotContains(t, string(values), `"rules"`, "policy write %s keeps the retired rules key", values)
 	session.AcceptPolicyWrite(config.PolicySnapshot{Epoch: "e1", Revision: 4, Values: values})
-	if session.PolicyDirty() || session.PolicyRevision() != 4 || session.HasUnsaved() {
-		t.Fatalf("after the write: dirty %v, revision %d", session.PolicyDirty(), session.PolicyRevision())
-	}
+	testassert.False(t, session.PolicyDirty() || session.HasUnsaved())
+	testassert.Eq(t, session.PolicyRevision(), uint64(4))
 }
 
 func TestOptionsProjectTabKeepsPolicyEditsOutOfTheOverlay(t *testing.T) {
-	session, overlay := tempOverlaySession(t)
-	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	session, overlay := tempProjectTabSession(t)
 	session.AttachPolicy(serverPolicy(2))
 	testassert.NoErr(t, session.SetGitBranchMode("main-develop"))
 	testassert.False(t, session.OverlayDirty, "a policy edit marked the overlay dirty")
 	// A host edit rebuilds the merged buffer; the policy stays on display.
 	session.SetExtendedLaunchTimeouts(true)
-	if session.Config.Git.BranchMode != "main-develop" || session.Config.Issue.ResultOnDone != "ask" {
-		t.Fatalf("after a host edit the panel shows %+v", config.PolicyValuesOf(session.Config))
-	}
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	data, err := os.ReadFile(overlay)
-	testassert.NoErr(t, err)
+	testassert.Eq(t, session.Config.Git.BranchMode, "main-develop")
+	testassert.Eq(t, session.Config.Issue.ResultOnDone, "ask")
+	saveSession(t, session)
+	data := testkit.ReadFile(t, overlay)
 	for _, key := range config.PolicyKeys {
-		testassert.NotContains(t, string(data), `"`+key+`"`, "the overlay %s holds the policy key %s", data, key)
+		testassert.NotContains(t, data, `"`+key+`"`, "the overlay %s holds the policy key %s", data, key)
 	}
 	// The Global tab shows the same server values.
 	testassert.NoErr(t, session.SetTarget(config.TargetScope))
-	if session.Config.Git.BranchMode != "main-develop" || session.Config.AgentLanguage != "zh-CN" {
-		t.Fatalf("the Global tab shows %+v", config.PolicyValuesOf(session.Config))
-	}
+	testassert.Eq(t, session.Config.Git.BranchMode, "main-develop")
+	testassert.Eq(t, session.Config.AgentLanguage, "zh-CN")
 }
 
 func TestOptionsKeepPolicyEditsWhenTheServerChanges(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	session.AttachPolicy(serverPolicy(3))
 	// Without edits a newer policy replaces the shown one and the expected revision.
-	if session.AttachPolicy(serverPolicy(4)) || session.PolicyRevision() != 4 {
-		t.Fatalf("a refresh without edits left revision %d", session.PolicyRevision())
-	}
+	testassert.False(t, session.AttachPolicy(serverPolicy(4)))
+	testassert.Eq(t, session.PolicyRevision(), uint64(4))
 	testassert.NoErr(t, session.SetGitBranchMode("main-develop"))
 	testassert.True(t, session.AttachPolicy(serverPolicy(5)), "a newer policy during an edit was not reported")
-	if session.PolicyRevision() != 4 || session.PolicyChangedOnServer() != 5 || session.Config.Git.BranchMode != "main-develop" {
-		t.Fatalf("the edit moved: revision %d, newer %d, branch %s", session.PolicyRevision(), session.PolicyChangedOnServer(), session.Config.Git.BranchMode)
-	}
+	testassert.Eq(t, session.PolicyRevision(), uint64(4))
+	testassert.Eq(t, session.PolicyChangedOnServer(), uint64(5))
+	testassert.Eq(t, session.Config.Git.BranchMode, "main-develop")
 	// After a refused write the panel drops the edit and shows the server values.
 	session.ResetPolicy(serverPolicy(5))
-	if session.PolicyDirty() || session.PolicyRevision() != 5 || session.Config.Git.BranchMode != "main-only" || session.PolicyChangedOnServer() != 0 {
-		t.Fatalf("after the reset: dirty %v, revision %d, branch %s", session.PolicyDirty(), session.PolicyRevision(), session.Config.Git.BranchMode)
-	}
+	testassert.False(t, session.PolicyDirty())
+	testassert.Eq(t, session.PolicyRevision(), uint64(5))
+	testassert.Eq(t, session.Config.Git.BranchMode, "main-only")
+	testassert.Eq(t, session.PolicyChangedOnServer(), uint64(0))
 }
 
 func TestOptionsWithoutAPolicyKeepTheFileBehavior(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	session.AttachPolicy(config.PolicySnapshot{})
 	testassert.False(t, session.PolicyBacked(), "an unset policy backs the panel")
-	if label := session.PolicyLabel("git", "branch_mode"); !strings.Contains(label, "kander policy init") {
-		t.Fatalf("unset policy label %q", label)
-	}
+	testassert.Contains(t, session.PolicyLabel("git", "branch_mode"), "kander policy init")
 	testassert.NoErr(t, session.SetGitBranchMode("main-only"))
-	testassert.False(t, !session.ScopeDirty || session.PolicyDirty(), "an edit without a policy did not go to the file")
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	if saved, _ := config.LoadScope(true); saved.Git.BranchMode != "main-only" {
-		t.Fatalf("config.json holds %q", saved.Git.BranchMode)
-	}
+	testassert.True(t, session.ScopeDirty && !session.PolicyDirty(), "an edit without a policy did not go to the file")
+	saveSession(t, session)
+	testassert.Eq(t, mustLoadScope(t, true).Git.BranchMode, "main-only")
 	// A session of no server project shows no policy label at all.
 	plain, _ := tempOverlaySession(t)
-	if label := plain.PolicyLabel("git", "branch_mode"); label != "" {
-		t.Fatalf("an unbound session labels %q", label)
-	}
+	testassert.Eq(t, plain.PolicyLabel("git", "branch_mode"), "")
 }
 
 func jsonEqual(t *testing.T, a, b any) bool {
 	t.Helper()
-	left, err := json.Marshal(a)
-	testassert.NoErr(t, err)
-	right, err := json.Marshal(b)
-	testassert.NoErr(t, err)
-	return string(left) == string(right)
+	return string(testkit.MarshalJSON(t, a)) == string(testkit.MarshalJSON(t, b))
 }
 
 // sessionOpener builds an Options session over a loaded scope file. Every way the
@@ -250,12 +204,7 @@ func sessionOpeners() []sessionOpener {
 	return append([]sessionOpener{{
 		name:  "NewSessionForTest",
 		setup: func(*testing.T) {},
-		open: func(t *testing.T, existing *config.Config) *Session {
-			t.Helper()
-			session, err := NewSessionForTest(existing)
-			testassert.NoErr(t, err)
-			return session
-		},
+		open:  mustSession,
 	}}, extraOpeners...)
 }
 
@@ -287,26 +236,36 @@ func scopeSectionsFile(t *testing.T) string {
 	cfg.Host.Name = "devbox"
 	cfg.Git.BranchMode = config.GitBranchModeMainOnly
 	cfg.Issue.ResultOnDone = "off"
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+	saveConfig(t, cfg)
 	return path
 }
 
-func requireScopeSections(t *testing.T, path string) {
+func requireScopeSections(t *testing.T, path string, includeWorkflow bool) {
 	t.Helper()
-	saved := readDoc(t, path)
-	for _, want := range []struct {
+	saved := testkit.ReadJSON[map[string]any](t, path)
+	checks := []struct {
 		path  []string
 		value string
 	}{
 		{[]string{"server", "url"}, "http://127.0.0.1:7979"},
 		{[]string{"project", "name"}, "kander"},
 		{[]string{"host", "name"}, "devbox"},
-		{[]string{"git", "branch_mode"}, config.GitBranchModeMainOnly},
-		{[]string{"issue", "result_on_done"}, "off"},
-	} {
-		if got, _ := config.OverlayGet(saved, want.path...); got != want.value {
-			t.Errorf("config.json holds %v at %v, want %q", got, want.path, want.value)
-		}
+	}
+	if includeWorkflow {
+		checks = append(checks,
+			struct {
+				path  []string
+				value string
+			}{[]string{"git", "branch_mode"}, config.GitBranchModeMainOnly},
+			struct {
+				path  []string
+				value string
+			}{[]string{"issue", "result_on_done"}, "off"},
+		)
+	}
+	for _, want := range checks {
+		got, _ := config.OverlayGet(saved, want.path...)
+		testassert.CheckEq[any](t, got, want.value, "config.json at %v", want.path)
 	}
 }
 
@@ -319,23 +278,21 @@ func TestOptionsSaveKeepsServerProjectHostGitAndIssue(t *testing.T) {
 			t.Run(opener.name+"/"+saver.name, func(t *testing.T) {
 				opener.setup(t)
 				path := scopeSectionsFile(t)
-				existing, err := config.LoadScope(true)
-				testassert.NoErr(t, err)
+				existing := mustLoadScope(t, true)
 				session := opener.open(t, existing)
 				// Without a server policy the panel shows the file values of both workflow options.
 				testassert.False(t, session.PolicyBacked(), "the session is backed by a policy")
-				if got := session.Config; got.Git.BranchMode != config.GitBranchModeMainOnly || got.Issue.ResultOnDone != "off" ||
-					got.Server != existing.Server || got.Project != existing.Project || got.Host != existing.Host {
-					t.Fatalf("the edit buffer differs from the file: git %+v issue %+v server %+v project %+v host %+v",
-						got.Git, got.Issue, got.Server, got.Project, got.Host)
-				}
+				got := session.Config
+				testassert.Eq(t, got.Git.BranchMode, config.GitBranchModeMainOnly)
+				testassert.Eq(t, got.Issue.ResultOnDone, "off")
+				testassert.Eq(t, got.Server, existing.Server)
+				testassert.Eq(t, got.Project, existing.Project)
+				testassert.Eq(t, got.Host, existing.Host)
 				// An unrelated edit.
 				session.SetLauncher("foreground")
 				testassert.NoErr(t, testassert.ErrOf(saver.save(session)))
-				requireScopeSections(t, path)
-				if saved := readDoc(t, path); saved["launcher"] != "foreground" {
-					t.Fatalf("the launcher edit was not written: %v", saved["launcher"])
-				}
+				requireScopeSections(t, path, true)
+				testassert.Eq[any](t, testkit.ReadJSON[map[string]any](t, path)["launcher"], "foreground")
 			})
 		}
 	}
@@ -348,31 +305,14 @@ func TestOptionsSaveWritesEditedWorkflowValuesAndKeepsTheRest(t *testing.T) {
 		t.Run(opener.name, func(t *testing.T) {
 			opener.setup(t)
 			path := scopeSectionsFile(t)
-			existing, err := config.LoadScope(true)
-			testassert.NoErr(t, err)
-			session := opener.open(t, existing)
+			session := opener.open(t, mustLoadScope(t, true))
 			testassert.NoErr(t, session.SetGitBranchMode(config.GitBranchModeMainDevelop))
 			testassert.NoErr(t, session.SetIssueResultOnDone("ask"))
-			testassert.NoErr(t, testassert.ErrOf(session.Save()))
-			saved := readDoc(t, path)
-			if got, _ := config.OverlayGet(saved, "git", "branch_mode"); got != config.GitBranchModeMainDevelop {
-				t.Errorf("git.branch_mode is %v after the edit", got)
-			}
-			if got, _ := config.OverlayGet(saved, "issue", "result_on_done"); got != "ask" {
-				t.Errorf("issue.result_on_done is %v after the edit", got)
-			}
-			for _, want := range []struct {
-				path  []string
-				value string
-			}{
-				{[]string{"server", "url"}, "http://127.0.0.1:7979"},
-				{[]string{"project", "name"}, "kander"},
-				{[]string{"host", "name"}, "devbox"},
-			} {
-				if got, _ := config.OverlayGet(saved, want.path...); got != want.value {
-					t.Errorf("config.json holds %v at %v, want %q", got, want.path, want.value)
-				}
-			}
+			saveSession(t, session)
+			saved := testkit.ReadJSON[map[string]any](t, path)
+			assertOverlayEq(t, saved, config.GitBranchModeMainDevelop, "git", "branch_mode")
+			assertOverlayEq(t, saved, "ask", "issue", "result_on_done")
+			requireScopeSections(t, path, false)
 		})
 	}
 }
@@ -384,13 +324,11 @@ func TestOptionsSaveKeepsScopeSectionsUnderAServerPolicy(t *testing.T) {
 		t.Run(opener.name, func(t *testing.T) {
 			opener.setup(t)
 			path := scopeSectionsFile(t)
-			existing, err := config.LoadScope(true)
-			testassert.NoErr(t, err)
-			session := opener.open(t, existing)
+			session := opener.open(t, mustLoadScope(t, true))
 			session.AttachPolicy(serverPolicy(3))
 			session.SetLauncher("foreground")
-			testassert.NoErr(t, testassert.ErrOf(session.Save()))
-			requireScopeSections(t, path)
+			saveSession(t, session)
+			requireScopeSections(t, path, true)
 		})
 	}
 }
@@ -402,111 +340,61 @@ func futureScope(t *testing.T) (string, *config.Config) {
 	isolateOverlay(t)
 	path := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, path)
-	base := config.DefaultConfig()
-	base.WelcomeComplete = true
-	base.Language = "en"
-	data, err := json.Marshal(base)
-	testassert.NoErr(t, err)
-	var doc map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &doc))
+	doc := defaultConfigDoc(t)
 	doc["future_top"] = map[string]any{"enabled": true}
 	doc["kanban_agent"] = "newagent"
 	doc["kanban_agents"] = map[string]any{"large": "newagent", "small": "codex"}
 	doc["chat_agent"] = "newagent"
-	reviewers := doc["reviewers"].(map[string]any)
-	reviewers["large"].(map[string]any)["PMQA"] = "newagent"
+	doc["reviewers"].(map[string]any)["large"].(map[string]any)["PMQA"] = "newagent"
 	config.OverlaySet(doc, map[string]any{"large_model": "m"}, "models", "kanban", "newagent")
 	config.OverlaySet(doc, "x", "tui", "future")
-	writeDoc(t, path, doc)
+	testkit.WriteConfig(t, path, doc)
 	cfg, err := config.Load(false)
 	testassert.NoErr(t, err, "a configuration with unknown content must load")
 	return path, cfg
 }
 
-func writeDoc(t *testing.T, path string, doc map[string]any) {
-	t.Helper()
-	data, err := json.Marshal(doc)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, data, 0o600))
-}
-
-func readDoc(t *testing.T, path string) map[string]any {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	testassert.NoErr(t, err)
-	var doc map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &doc))
-	return doc
-}
-
 func TestOptionsShowAndKeepUnknownAgentReferences(t *testing.T) {
 	path, cfg := futureScope(t)
-	session, err := NewSessionForTest(cfg)
-	testassert.NoErr(t, err)
+	session := mustSession(t, cfg)
 	for name, choices := range map[string][]Choice{
 		"execution": session.ExecutionChoicesFor("newagent"),
 		"reviewer":  session.ReviewerChoicesFor("newagent"),
 	} {
-		var current *Choice
-		for i := range choices {
-			if choices[i].Value == "newagent" {
-				current = &choices[i]
-			}
-		}
-		testassert.False(t, current == nil || current.Label == "", "%s: the unknown agent must stay selectable under its own name: %+v", name, choices)
+		idx := slices.IndexFunc(choices, func(c Choice) bool { return c.Value == "newagent" && c.Label != "" })
+		testassert.True(t, idx >= 0, "%s: the unknown agent must stay selectable under its own name: %+v", name, choices)
 	}
 	// Editing another field must not touch the unknown references.
 	session.SetTUIField("theme", "dark")
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	saved := readDoc(t, path)
-	if saved["kanban_agent"] != "newagent" || saved["chat_agent"] != "newagent" {
-		t.Fatalf("unknown references changed: %v %v", saved["kanban_agent"], saved["chat_agent"])
-	}
-	if got, _ := config.OverlayGet(saved, "kanban_agents", "hard"); got != "newagent" {
-		t.Fatalf("kanban_agents.hard=%v", got)
-	}
-	if got, _ := config.OverlayGet(saved, "kanban_agents", "frontier"); got != "newagent" {
-		t.Fatalf("kanban_agents.frontier=%v", got)
-	}
-	if got, _ := config.OverlayGet(saved, "reviewers", "large", "PMQA"); got != "newagent" {
-		t.Fatalf("reviewers.large.PMQA=%v", got)
-	}
+	saveSession(t, session)
+	saved := testkit.ReadJSON[map[string]any](t, path)
+	testassert.Eq[any](t, saved["kanban_agent"], "newagent")
+	testassert.Eq[any](t, saved["chat_agent"], "newagent")
+	assertOverlayEq(t, saved, "newagent", "kanban_agents", "hard")
+	assertOverlayEq(t, saved, "newagent", "kanban_agents", "frontier")
+	assertOverlayEq(t, saved, "newagent", "reviewers", "large", "PMQA")
 	for _, p := range [][]string{{"future_top", "enabled"}, {"tui", "future"}, {"models", "kanban", "newagent", "large_model"}} {
 		testassert.True(t, testassert.OkOf(config.OverlayGet(saved, p...)), "Options save lost %v", p)
 	}
-	if got, _ := config.OverlayGet(saved, "tui", "theme"); got != "dark" {
-		t.Fatalf("the edit was not saved: %v", got)
-	}
+	assertOverlayEq(t, saved, "dark", "tui", "theme")
 }
 
 func TestOptionsProjectSaveKeepsUnknownOverlayKeys(t *testing.T) {
 	_, cfg := futureScope(t)
-	session, err := NewSessionForTest(cfg)
-	testassert.NoErr(t, err)
-	dir := t.TempDir()
-	loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename), Exists: true}
 	overlay := map[string]any{
 		"future_overlay": map[string]any{"a": 1},
 		"tui":            map[string]any{"refresh": 45, "future": "y"},
 		"kanban_agents":  map[string]any{"small": "otheragent"},
 	}
-	writeDoc(t, loc.Path, overlay)
-	raw, err := config.ReadOverlayFile(loc.Path)
-	testassert.NoErr(t, err, "an overlay with unknown keys must read")
-	testassert.NoErr(t, session.AttachOverlay(loc, raw), "an overlay with unknown keys must attach")
-	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	session, path := attachProject(t, cfg, overlay)
 	session.SetTUIField("theme", "dark")
-	testassert.NoErr(t, testassert.ErrOf(session.Save()), "an overlay with unknown keys must be saveable")
-	saved := readDoc(t, loc.Path)
+	saveSession(t, session)
+	saved := testkit.ReadJSON[map[string]any](t, path)
 	for _, p := range [][]string{{"future_overlay", "a"}, {"tui", "future"}, {"tui", "refresh"}, {"kanban_agents", "standard"}, {"kanban_agents", "routine"}} {
 		testassert.True(t, testassert.OkOf(config.OverlayGet(saved, p...)), "overlay save lost %v: %v", p, saved)
 	}
-	if got, _ := config.OverlayGet(saved, "kanban_agents", "standard"); got != "otheragent" {
-		t.Fatalf("an unknown agent reference in the overlay changed: %v", got)
-	}
-	if got, _ := config.OverlayGet(saved, "tui", "theme"); got != "dark" {
-		t.Fatalf("the edit was not saved: %v", got)
-	}
+	assertOverlayEq(t, saved, "otheragent", "kanban_agents", "standard")
+	assertOverlayEq(t, saved, "dark", "tui", "theme")
 }
 
 func TestDoctorReportsIgnoredContent(t *testing.T) {
@@ -528,20 +416,19 @@ func TestDoctorRepairKeepsUnknownAgentReferences(t *testing.T) {
 	for _, change := range changes {
 		testassert.NotContains(t, change, "newagent", "repair changed an unknown agent reference: %s", change)
 	}
-	testassert.False(t, cfg.KanbanAgent != "newagent" || cfg.ChatAgent != "newagent" || cfg.Reviewers["large"]["PMQA"] != "newagent", "references changed: %+v", cfg)
+	testassert.Eq(t, cfg.KanbanAgent, "newagent")
+	testassert.Eq(t, cfg.ChatAgent, "newagent")
+	testassert.Eq(t, cfg.Reviewers["large"]["PMQA"], "newagent")
 }
 
 // attachProject opens a Project-tab session over an overlay file.
 func attachProject(t *testing.T, cfg *config.Config, overlay map[string]any) (*Session, string) {
 	t.Helper()
-	session, err := NewSessionForTest(cfg)
-	testassert.NoErr(t, err)
+	session := mustSession(t, cfg)
 	dir := t.TempDir()
 	loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename), Exists: true}
-	writeDoc(t, loc.Path, overlay)
-	raw, err := config.ReadOverlayFile(loc.Path)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, session.AttachOverlay(loc, raw))
+	testkit.WriteConfig(t, loc.Path, overlay)
+	testassert.NoErr(t, session.AttachOverlay(loc, mustReadOverlay(t, loc.Path)))
 	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	return session, loc.Path
 }
@@ -556,79 +443,62 @@ func TestOptionsEditsDoNotClearUnknownOverlayContent(t *testing.T) {
 	session, path := attachProject(t, cfg, overlay)
 	// Switching away from the unknown agent must not delete its model overrides.
 	session.SetExecutionAgent("large", "codex")
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	saved := readDoc(t, path)
-	if got, _ := config.OverlayGet(saved, "models", "kanban", "newagent", "large_model"); got != "m" {
-		t.Fatalf("switching the agent cleared the unknown agent's overrides: %v", saved)
-	}
+	saveSession(t, session)
+	assertOverlayEq(t, testkit.ReadJSON[map[string]any](t, path), "m", "models", "kanban", "newagent", "large_model")
 	// Restoring the execution page clears known overrides and keeps the unknown ones.
 	testassert.NoErr(t, session.RestoreSection("execution"))
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	saved = readDoc(t, path)
-	if got, _ := config.OverlayGet(saved, "models", "kanban", "newagent", "large_effort"); got != "high" {
-		t.Fatalf("restoring the page cleared unknown content: %v", saved)
-	}
+	saveSession(t, session)
+	saved := testkit.ReadJSON[map[string]any](t, path)
+	assertOverlayEq(t, saved, "high", "models", "kanban", "newagent", "large_effort")
 	testassert.False(t, testassert.OkOf(config.OverlayGet(saved, "kanban_agents", "large")), "restoring the page kept a known override: %v", saved)
 }
 
 // Restoring a page keeps unknown overlay content as the overlay holds it, not as the
 // merge with the scope file shows it.
 func TestRestoreKeepsTheOverlaysOwnUnknownValues(t *testing.T) {
-	path, cfg := futureScope(t)
-	scope := readDoc(t, path)
+	path, _ := futureScope(t)
+	scope := testkit.ReadJSON[map[string]any](t, path)
 	config.OverlaySet(scope, "scope-large", "models", "kanban", "newagent", "large_model")
-	writeDoc(t, path, scope)
-	cfg, err := config.Load(false)
-	testassert.NoErr(t, err)
+	testkit.WriteConfig(t, path, scope)
 	overlay := map[string]any{"models": map[string]any{"kanban": map[string]any{"newagent": map[string]any{"small_model": "own"}}}}
-	session, overlayPath := attachProject(t, cfg, overlay)
+	session, overlayPath := attachProject(t, mustLoad(t, false), overlay)
 	testassert.NoErr(t, session.RestoreSection("execution"))
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	saved := readDoc(t, overlayPath)
-	if got, _ := config.OverlayGet(saved, "models", "kanban", "newagent", "small_model"); got != "own" {
-		t.Fatalf("the overlay's own value was lost: %v", saved)
-	}
+	saveSession(t, session)
+	saved := testkit.ReadJSON[map[string]any](t, overlayPath)
+	assertOverlayEq(t, saved, "own", "models", "kanban", "newagent", "small_model")
 	testassert.False(t, testassert.OkOf(config.OverlayGet(saved, "models", "kanban", "newagent", "large_model")), "a scope value was copied into the overlay: %v", saved)
 }
 
 func TestOptionsOffersNoModelFieldsForUnknownAgents(t *testing.T) {
 	_, cfg := futureScope(t)
-	session, err := NewSessionForTest(cfg)
-	testassert.NoErr(t, err)
-	if got := session.ExecutionModelFieldsFor("large"); len(got) != 0 {
-		t.Fatalf("execution fields for an unknown agent: %+v", got)
-	}
-	if got := session.ChatModelFieldsFor(); len(got) != 0 {
-		t.Fatalf("chat fields for an unknown agent: %+v", got)
-	}
-	if got := session.ReviewModelFieldsFor("PMQA", "large"); len(got) != 0 {
-		t.Fatalf("review fields for an unknown reviewer: %+v", got)
-	}
+	session := mustSession(t, cfg)
+	testassert.Len(t, session.ExecutionModelFieldsFor("large"), 0)
+	testassert.Len(t, session.ChatModelFieldsFor(), 0)
+	testassert.Len(t, session.ReviewModelFieldsFor("PMQA", "large"), 0)
 }
 
 func TestEditingTheSmallScaleLeavesKanbanAgentAlone(t *testing.T) {
 	_, cfg := futureScope(t)
-	session, err := NewSessionForTest(cfg)
-	testassert.NoErr(t, err)
+	session := mustSession(t, cfg)
 	session.SetExecutionAgent("standard", "claude")
-	testassert.Eq(t, session.Config.KanbanAgent, "newagent", "kanban_agent was overwritten: %q", session.Config.KanbanAgent)
+	testassert.Eq(t, session.Config.KanbanAgent, "newagent", "kanban_agent was overwritten")
 	// Editing the hard tier leaves a kanban_agent that names an unknown agent alone,
 	// whether it equals the replaced value or not.
 	session.Config.KanbanAgent = "independentagent"
 	session.SetExecutionAgent("hard", "claude")
-	testassert.Eq(t, session.Config.KanbanAgent, "independentagent", "an independent kanban_agent was overwritten: %q", session.Config.KanbanAgent)
+	testassert.Eq(t, session.Config.KanbanAgent, "independentagent", "an independent kanban_agent was overwritten")
 	session.Config.KanbanAgent = "newagent"
 	session.Config.KanbanAgents["hard"] = "newagent"
 	session.SetExecutionAgent("hard", "codex")
-	testassert.Eq(t, session.Config.KanbanAgent, "newagent", "an unknown kanban_agent was overwritten by a tier edit: %q", session.Config.KanbanAgent)
+	testassert.Eq(t, session.Config.KanbanAgent, "newagent", "an unknown kanban_agent was overwritten by a tier edit")
 	session.Config.KanbanAgent = "claude"
 	session.Config.KanbanAgents["hard"] = "claude"
 	session.SetExecutionAgent("hard", "codex")
-	testassert.Eq(t, session.Config.KanbanAgent, "codex", "a mirroring kanban_agent must follow the hard tier: %q", session.Config.KanbanAgent)
+	testassert.Eq(t, session.Config.KanbanAgent, "codex", "a mirroring kanban_agent must follow the hard tier")
 	// Editing frontier or routine must not change kanban_agent.
 	session.SetExecutionAgent("frontier", "claude")
 	session.SetExecutionAgent("routine", "claude")
-	testassert.Eq(t, session.Config.KanbanAgent, "codex", "non-hard tier overwrote kanban_agent: %q", session.Config.KanbanAgent)
+	testassert.Eq(t, session.Config.KanbanAgent, "codex", "non-hard tier overwrote kanban_agent")
 }
 
 // Saving a config whose agent entry held a retired install_rules key beside an unknown section
@@ -637,31 +507,18 @@ func TestOptionsSaveDropsLegacyInstallRulesAndKeepsUnknownSections(t *testing.T)
 	isolateOverlay(t)
 	path := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, path)
-	base := config.DefaultConfig()
-	base.WelcomeComplete = true
-	base.Language = "en"
-	data, err := json.Marshal(base)
-	testassert.NoErr(t, err)
-	var doc map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &doc))
+	doc := defaultConfigDoc(t)
 	doc["agents"] = map[string]any{
 		"codex":  map[string]any{"path": "codex"},
 		"claude": map[string]any{"install_rules": false, "session": map[string]any{"Mode": "generated"}},
 	}
-	writeDoc(t, path, doc)
-	cfg, err := config.Load(false)
-	testassert.NoErr(t, err)
-	session, err := NewSessionForTest(cfg)
-	testassert.NoErr(t, err)
+	testkit.WriteConfig(t, path, doc)
+	session := mustSession(t, mustLoad(t, false))
 	session.SetTUIField("theme", "light")
-	testassert.NoErr(t, testassert.ErrOf(session.Save()), "the first save")
-	saved := readDoc(t, path)
-	if got, _ := config.OverlayGet(saved, "agents", "claude", "session", "Mode"); got != "generated" {
-		t.Fatalf("the unknown content of the entry was lost: %v", got)
-	}
-	if _, ok := config.OverlayGet(saved, "agents", "claude", "install_rules"); ok {
-		t.Fatalf("retired install_rules survived the save: %v", saved["agents"])
-	}
+	saveSession(t, session)
+	saved := testkit.ReadJSON[map[string]any](t, path)
+	assertOverlayEq(t, saved, "generated", "agents", "claude", "session", "Mode")
+	testassert.False(t, testassert.OkOf(config.OverlayGet(saved, "agents", "claude", "install_rules")), "retired install_rules survived: %v", saved["agents"])
 	session.SetTUIField("theme", "dark")
-	testassert.NoErr(t, testassert.ErrOf(session.Save()), "the second save in the same session was refused")
+	saveSession(t, session)
 }

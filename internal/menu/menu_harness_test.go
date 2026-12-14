@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
@@ -211,6 +212,50 @@ func (h *harness) unsetenv(key string) {
 func (h *harness) writeConfig(payload map[string]any) {
 	h.t.Helper()
 	testkit.WriteConfig(h.t, h.configPath, payload)
+}
+
+func (h *harness) writeDefault(overrides map[string]any) {
+	h.t.Helper()
+	h.writeConfig(defaultPayload(overrides))
+}
+
+func (h *harness) readConfig() *config.Config {
+	h.t.Helper()
+	cfg, err := config.ValidateJSON([]byte(testkit.ReadFile(h.t, h.configPath)))
+	return testassert.Must(h.t, cfg, err)
+}
+
+func (h *harness) mustRun(args ...string) (string, string) {
+	h.t.Helper()
+	return h.mustRunIn(h.root, args...)
+}
+
+func (h *harness) mustRunIn(dir string, args ...string) (string, string) {
+	h.t.Helper()
+	code, out, errOut := h.runIn(dir, args...)
+	testassert.Eq(h.t, code, 0, "kander %v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+	return out, errOut
+}
+
+func (h *harness) mustRunCode(want int, args ...string) (string, string) {
+	h.t.Helper()
+	code, out, errOut := h.run(args...)
+	testassert.Eq(h.t, code, want, "kander %v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+	return out, errOut
+}
+
+func (h *harness) clearGHEnv() {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		h.setenv(name, "")
+	}
+}
+
+func writeOverlayFile(t *testing.T, dir string, payload map[string]any) (string, []byte) {
+	t.Helper()
+	path := filepath.Join(dir, config.OverlayFilename)
+	data := testkit.MarshalJSON(t, payload)
+	testkit.WriteConfig(t, path, data)
+	return path, data
 }
 
 func (h *harness) runOnTTY(answers string, args ...string) (int, string) {

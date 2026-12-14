@@ -2,8 +2,8 @@ package menu
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -14,19 +14,16 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
-	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
 // fixedDoctorView is a report input with a line in every section and every kind of file record.
 func fixedDoctorView(t *testing.T) reportInput {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
+	home, _, _ := isolatedMenuHome(t)
 	paths, err := config.GlobalInstallPaths()
 	testassert.NoErr(t, err)
 	rules := paths.RulesDir
@@ -51,9 +48,9 @@ func fixedDoctorView(t *testing.T) reportInput {
 }
 
 func renderedText(lines []ReportLine) []string {
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		out = append(out, line.Text)
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = line.Text
 	}
 	return out
 }
@@ -78,14 +75,10 @@ func TestDoctorReportSectionsComeInOrder(t *testing.T) {
 	last := -1
 	for _, key := range []string{"setup.section_services", "setup.section_host", "setup.section_environment", "setup.section_agents", "setup.section_files"} {
 		at := indexOfPrefix(lines, config.Text(key))
-		if at <= last {
-			t.Fatalf("%s at %d after %d:\n%s", key, at, last, strings.Join(lines, "\n"))
-		}
+		testassert.True(t, at > last, "%s at %d after %d:\n%s", key, at, last, strings.Join(lines, "\n"))
 		last = at
 	}
-	if result := resultStart(lines); result <= last {
-		t.Fatalf("result at %d after %d:\n%s", result, last, strings.Join(lines, "\n"))
-	}
+	testassert.True(t, resultStart(lines) > last, "result after %d:\n%s", last, strings.Join(lines, "\n"))
 }
 
 // A file line is the operation word padded to one width, then the path, then the note in
@@ -104,20 +97,19 @@ func TestDoctorReportListsOneFilePerLineWithAnOperationPrefix(t *testing.T) {
 		}
 	}
 	// update, backup, delete, and the two folded directories of unchanged files.
-	if count != 5 {
-		t.Fatalf("%d file lines:\n%s", count, strings.Join(lines[start:end], "\n"))
-	}
+	testassert.Eq(t, count, 5, "file lines:\n%s", strings.Join(lines[start:end], "\n"))
 }
 
 func TestDoctorReportFoldsUnchangedFilesByDirectory(t *testing.T) {
 	view := fixedDoctorView(t)
 	lines := strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n")
-	testassert.False(t, !strings.Contains(lines, config.Text("setup.files_kept_count", 2)) || !strings.Contains(lines, config.Text("setup.files_kept_count", 1)), "no folded lines:\n%s", lines)
-	testassert.NotContains(t, lines, "keep    KANDER-AGENTS.md", "an unchanged file was listed:\n%s", lines)
+	testassert.Contains(t, lines, config.Text("setup.files_kept_count", 2))
+	testassert.Contains(t, lines, config.Text("setup.files_kept_count", 1))
+	testassert.NotContains(t, lines, "keep    KANDER-AGENTS.md")
 	view.ExpandKept = true
 	expanded := strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n")
 	for _, name := range []string{"keep    KANDER-AGENTS.md", "keep    KANDER-BASE-RULES.md", "keep    snippets/README.md"} {
-		testassert.Contains(t, expanded, name, "--files misses %q:\n%s", name, expanded)
+		testassert.Contains(t, expanded, name)
 	}
 }
 
@@ -127,22 +119,22 @@ func TestDoctorReportPlainPrefixes(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	text := strings.Join(renderedText(renderDoctor(view, terminalStyle())), "\n")
 	for _, prefix := range []string{"[OK] worker", "[!]  tmux", "[x]  the scan", "[-]  project policy"} {
-		testassert.Contains(t, text, prefix, "missing %q:\n%s", prefix, text)
+		testassert.Contains(t, text, prefix)
 	}
 	for _, symbol := range []string{"✓", "✗"} {
-		testassert.NotContains(t, text, symbol, "plain report holds %q:\n%s", symbol, text)
+		testassert.NotContains(t, text, symbol)
 	}
 }
 
 func TestDoctorReportInitExample(t *testing.T) {
 	view := fixedDoctorView(t)
-	text := strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n")
-	testassert.NotContains(t, text, "kander init", "a direct doctor without missing references suggests kander init:\n%s", text)
+	testassert.NotContains(t, strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n"), "kander init")
 	view.Source, view.Init = SetupInstall, true
-	text = strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n")
+	text := strings.Join(renderedText(renderDoctor(view, reportStyle{})), "\n")
 	result := text[strings.LastIndex(text, "──"):]
-	testassert.False(t, !strings.Contains(result, config.Text("setup.result_label_tip")+config.Text("setup.init_action")) || !strings.Contains(result, "\n  cd <"), "the install result misses the kander init example:\n%s", text)
-	testassert.Contains(t, text, config.Text("setup.header_from_install"), "the install header is missing:\n%s", text)
+	testassert.Contains(t, result, config.Text("setup.result_label_tip")+config.Text("setup.init_action"))
+	testassert.Contains(t, result, "\n  cd <")
+	testassert.Contains(t, text, config.Text("setup.header_from_install"))
 }
 
 // The full message of a warning goes to the result as a brew doctor paragraph: the note once,
@@ -162,24 +154,15 @@ func TestDoctorReportWritesTheProblemsAsParagraphs(t *testing.T) {
 		"",
 		config.Text("setup.result_summary", 2, 0, 1, 1, 1),
 	}, "\n")
-	testassert.Eq(t, tail, want, "result:\n%s\nwant:\n%s", tail, want)
-	if section := strings.Join(lines[:result], "\n"); strings.Contains(section, "Install tmux.") {
-		t.Fatalf("the section repeats the whole message:\n%s", section)
-	}
+	testassert.Eq(t, tail, want)
+	testassert.NotContains(t, strings.Join(lines[:result], "\n"), "Install tmux.", "the section repeats the whole message")
 }
 
 // doctor --json keeps healthy and lines and adds files, each with op, path, and note.
 func TestDoctorJSONFilesCarryOpPathAndNote(t *testing.T) {
-	data, err := json.Marshal(FileRecord{Op: FileCreate, Path: "/x", Note: "n", group: fileGroupRules})
-	testassert.NoErr(t, err)
 	var object map[string]any
-	testassert.NoErr(t, json.Unmarshal(data, &object))
-	keys := make([]string, 0, len(object))
-	for key := range object {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	testassert.True(t, slices.Equal(keys, []string{"note", "op", "path"}), "keys=%v", keys)
+	testassert.NoErr(t, json.Unmarshal(testkit.MarshalJSON(t, FileRecord{Op: FileCreate, Path: "/x", Note: "n", group: fileGroupRules}), &object))
+	testassert.True(t, slices.Equal(slices.Sorted(maps.Keys(object)), []string{"note", "op", "path"}))
 }
 
 // The terminal tool install suggestion is a tip paragraph of the result, with its command on its
@@ -193,16 +176,9 @@ func TestDoctorReportCountsTheHerdrInstallSuggestion(t *testing.T) {
 	})
 	lines := renderedText(renderDoctor(view, reportStyle{}))
 	result := resultStart(lines)
-	if last := lines[len(lines)-1]; last != config.Text("setup.result_summary", 0, 1, 1, 1, 1) {
-		t.Fatalf("conclusion %q", last)
-	}
-	own := slices.Contains(lines[result:], "  "+HerdrInstallCommand())
-	if !own {
-		t.Fatalf("the command is not on its own line:\n%s", strings.Join(lines[result:], "\n"))
-	}
-	if strings.Contains(strings.Join(lines[:result], "\n"), HerdrInstallCommand()) {
-		t.Fatalf("the environment section holds the command:\n%s", strings.Join(lines, "\n"))
-	}
+	testassert.Eq(t, lines[len(lines)-1], config.Text("setup.result_summary", 0, 1, 1, 1, 1))
+	testassert.True(t, slices.Contains(lines[result:], "  "+HerdrInstallCommand()), "command not on its own line:\n%s", strings.Join(lines[result:], "\n"))
+	testassert.NotContains(t, strings.Join(lines[:result], "\n"), HerdrInstallCommand())
 }
 
 // Without any problem or tip the result is the conclusion alone.
@@ -210,9 +186,7 @@ func TestDoctorReportWithoutProblemsEndsReady(t *testing.T) {
 	view := fixedDoctorView(t)
 	view.Lines = []ReportLine{{Level: LevelOK, Text: "worker  running", Section: sectionServices}}
 	lines := renderedText(renderDoctor(view, reportStyle{}))
-	if tail := lines[resultStart(lines):]; !slices.Equal(tail, []string{config.Text("setup.result_ready", 1, 1, 1)}) {
-		t.Fatalf("result=%q", tail)
-	}
+	testassert.True(t, slices.Equal(lines[resultStart(lines):], []string{config.Text("setup.result_ready", 1, 1, 1)}))
 }
 
 // An agent line is the name, the version, and the capabilities in parentheses, whatever the
@@ -235,12 +209,8 @@ func TestAgentLinesAreNotPaddedIntoColumns(t *testing.T) {
 		}
 	}
 	execReview := config.Text("menu.execution") + config.Text("setup.list_separator") + config.Text("menu.review")
-	if want := "Codex  " + long + config.Text("setup.note_paren", execReview); codex != want {
-		t.Fatalf("codex line %q want %q", codex, want)
-	}
-	if want := "Claude  " + config.Text("setup.agents_not_installed"); missing != want {
-		t.Fatalf("missing agent line %q want %q", missing, want)
-	}
+	testassert.Eq(t, codex, "Codex  "+long+config.Text("setup.note_paren", execReview))
+	testassert.Eq(t, missing, "Claude  "+config.Text("setup.agents_not_installed"))
 }
 
 // reportInput is a whole doctor report at once: the header facts, the file records, and every
@@ -299,7 +269,7 @@ func useEnglish(t *testing.T) {
 func moveFileChanges(t *testing.T, base []string) []string {
 	t.Helper()
 	title := slices.Index(base, "note|File changes")
-	testassert.False(t, title < 1 || base[title-1] != "info|", "no file changes block in the golden report")
+	testassert.True(t, title >= 1 && base[title-1] == "info|", "no file changes block in the golden report")
 	end := title + 1
 	for end < len(base) && !(base[end] == "info|" && strings.HasPrefix(base[end+1], "note|")) {
 		end++
@@ -322,9 +292,8 @@ func TestDoctorReportMatchesTheBaseGoldenWithTheFilesLast(t *testing.T) {
 	// Other tests of the package change the working directory; the golden file sits beside this
 	// source file.
 	_, source, _, _ := runtime.Caller(0)
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(source), "testdata", "doctor_report_base.golden"))
-	testassert.NoErr(t, err)
-	want := moveFileChanges(t, strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"))
+	data := testkit.ReadFile(t, filepath.Join(filepath.Dir(source), "testdata", "doctor_report_base.golden"))
+	want := moveFileChanges(t, strings.Split(strings.TrimSuffix(data, "\n"), "\n"))
 	got := strings.Split(strings.TrimSuffix(goldenText(renderDoctor(goldenDoctorView(t), reportStyle{})), "\n"), "\n")
 	// The report shows home paths with the platform separator (~\.agents\kander\ on Windows);
 	// the golden file holds them with /, and no other line of it has a backslash.
@@ -333,9 +302,7 @@ func TestDoctorReportMatchesTheBaseGoldenWithTheFilesLast(t *testing.T) {
 			got[i] = strings.ReplaceAll(line, string(filepath.Separator), "/")
 		}
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("report differs from the golden one:\ngot:\n%s\n\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
+	testassert.True(t, slices.Equal(got, want), "report differs from golden:\ngot:\n%s\n\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 }
 
 // recordReport collects the lines a doctor printer shows.
@@ -387,9 +354,9 @@ func TestDoctorReportRepeatsTheTitleForALateLine(t *testing.T) {
 	printer.add(ReportLine{Level: LevelOK, Text: "late host line", Section: sectionHost})
 	texts := renderedText(shown.lines)
 	host := config.Text("setup.section_host")
-	if strings.Count(strings.Join(texts, "\n"), host) != 2 || texts[len(texts)-2] != host || !shown.has("late host line") {
-		t.Fatalf("late line:\n%s", strings.Join(texts, "\n"))
-	}
+	testassert.Eq(t, strings.Count(strings.Join(texts, "\n"), host), 2)
+	testassert.Eq(t, texts[len(texts)-2], host)
+	testassert.True(t, shown.has("late host line"))
 }
 
 // sectionTitles is the doctor section titles of a shown report, in order.
@@ -413,9 +380,7 @@ func assertSectionsOnceInOrder(t *testing.T, lines []ReportLine) {
 	last := -1
 	for _, title := range sectionTitles(lines) {
 		at := slices.Index(order, title)
-		if at <= last {
-			t.Fatalf("section %s out of order or repeated:\n%s", title, reportText(lines))
-		}
+		testassert.True(t, at > last, "section %s out of order or repeated:\n%s", title, reportText(lines))
 		last = at
 	}
 }
@@ -434,16 +399,15 @@ func TestReportOutdatedRunningKanderWarnsOnNewerPathBinary(t *testing.T) {
 		{Path: "/opt/kander/bin/kander", Version: "1.2.0"},
 	}
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportOutdatedRunningKander(binaries) })
+	text := reportText(CaptureReport(func() { healthy = reportOutdatedRunningKander(binaries) }))
 	testassert.False(t, healthy, "a strictly newer PATH binary must report unhealthy")
-	text := reportText(lines)
 	for _, want := range []string{"1.0.0", "/opt/kander/bin/kander", "1.2.0"} {
-		testassert.Contains(t, text, want, "warning missing %q:\n%s", want, text)
+		testassert.Contains(t, text, want)
 	}
 }
 
 func TestReportOutdatedRunningKanderSkips(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		name     string
 		running  string
 		binaries []install.PathKanderBinary
@@ -454,45 +418,42 @@ func TestReportOutdatedRunningKanderSkips(t *testing.T) {
 		{"equal version", "1.0.0", []install.PathKanderBinary{{Path: "/opt/kander", Version: "1.0.0"}}},
 		{"older path binary", "1.0.0", []install.PathKanderBinary{{Path: "/opt/kander", Version: "0.9.0"}}},
 		{"unprobed path binary", "1.0.0", []install.PathKanderBinary{{Path: "/opt/kander", Version: ""}}},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubRunningVersion(t, tc.running)
 			var healthy bool
 			lines := CaptureReport(func() { healthy = reportOutdatedRunningKander(tc.binaries) })
-			if !healthy {
-				t.Fatalf("case %q must stay healthy:\n%s", tc.name, reportText(lines))
-			}
-			testassert.Eq(t, len(lines), 0, "case %q printed %v, want silence", tc.name, lines)
+			testassert.True(t, healthy, "case %q must stay healthy:\n%s", tc.name, reportText(lines))
+			testassert.Len(t, lines, 0)
 		})
 	}
 }
 
 // A newer PATH binary stops doctor before the environment check header, so no
-// check, prompt, or repair can run.
-func TestPrintDoctorStopsBeforeChecksWhenPathKanderIsNewer(t *testing.T) {
-	stubRunningVersion(t, "1.0.0")
-	binaries := []install.PathKanderBinary{{Path: "/opt/kander/bin/kander", Version: "2.0.0"}}
-	stubKanderInventory(t, binaries)
-	var healthy bool
-	lines := CaptureReport(func() {
-		healthy = printDoctorWithTools(TerminalTools{}, false)
-	})
-	testassert.False(t, healthy, "doctor must report unhealthy")
-	text := reportText(lines)
-	testassert.NotContains(t, text, config.Text("setup.section_environment"), "doctor continued past the version guard:\n%s", text)
-	testassert.False(t, !strings.Contains(text, "/opt/kander/bin/kander") || !strings.Contains(text, "2.0.0"), "missing guard warning:\n%s", text)
-}
-
-// The TUI report path aborts the same way.
-func TestDoctorReportStopsWhenPathKanderIsNewer(t *testing.T) {
-	stubRunningVersion(t, "1.0.0")
-	stubKanderInventory(t, []install.PathKanderBinary{{Path: "/opt/kander/bin/kander", Version: "2.0.0"}})
-	lines, healthy := collectDoctorReport(TerminalTools{})
-	testassert.False(t, healthy, "DoctorReport must report unhealthy")
-	text := reportText(lines)
-	testassert.NotContains(t, text, config.Text("setup.section_environment"), "doctor continued past the version guard:\n%s", text)
-	testassert.Contains(t, text, "/opt/kander/bin/kander", "missing guard warning:\n%s", text)
+// check, prompt, or repair can run (both direct doctor and the TUI report path).
+func TestDoctorStopsWhenPathKanderIsNewer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func() ([]ReportLine, bool)
+	}{
+		{"printDoctorWithTools", func() ([]ReportLine, bool) {
+			var healthy bool
+			lines := CaptureReport(func() { healthy = printDoctorWithTools(TerminalTools{}, false) })
+			return lines, healthy
+		}},
+		{"collectDoctorReport", func() ([]ReportLine, bool) { return collectDoctorReport(TerminalTools{}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubRunningVersion(t, "1.0.0")
+			stubKanderInventory(t, []install.PathKanderBinary{{Path: "/opt/kander/bin/kander", Version: "2.0.0"}})
+			lines, healthy := tc.run()
+			testassert.False(t, healthy)
+			text := reportText(lines)
+			testassert.NotContains(t, text, config.Text("setup.section_environment"))
+			testassert.Contains(t, text, "/opt/kander/bin/kander")
+			testassert.Contains(t, text, "2.0.0")
+		})
+	}
 }
 
 // reportPathKanders consumes the listing the version guard already probed, so
@@ -500,17 +461,14 @@ func TestDoctorReportStopsWhenPathKanderIsNewer(t *testing.T) {
 func TestReportPathKandersDoesNotReprobe(t *testing.T) {
 	calls := 0
 	old := pathKanderBinaries
-	pathKanderBinaries = func() []install.PathKanderBinary {
-		calls++
-		return nil
-	}
+	pathKanderBinaries = func() []install.PathKanderBinary { calls++; return nil }
 	t.Cleanup(func() { pathKanderBinaries = old })
 	binaries := []install.PathKanderBinary{
 		{Path: "/usr/local/bin/kander", Version: "1.0.0"},
 		{Path: "/opt/kander/bin/kander", Version: "0.9.0"},
 	}
 	CaptureReport(func() { reportPathKanders(false, binaries) })
-	testassert.Eq(t, calls, 0, "reportPathKanders re-probed PATH %d times", calls)
+	testassert.Eq(t, calls, 0, "reportPathKanders re-probed PATH")
 }
 
 func TestDoctorIntegratedRoleAvailability(t *testing.T) {
@@ -525,17 +483,18 @@ func TestDoctorIntegratedRoleAvailability(t *testing.T) {
 					cfg.Models.ReviewRoles[role][scale+"_effort"] = "high"
 					cfg.Models.ReviewRoles[role][scale+"_agent"] = "codex"
 					before := config.Clone(cfg)
-					if healthy := validateConfiguredResources(cfg, agents, TerminalTools{}); healthy {
-						t.Errorf("healthy=%v want false", healthy)
-					}
+					testassert.CheckFalse(t, validateConfiguredResources(cfg, agents, TerminalTools{}))
 					changes, _ := repairConfiguredTools(cfg, cfg, agents, TerminalTools{}, toolRepairDecisions{chatExplicit: true}, nil)
-					testassert.False(t, cfg.Reviewers[scale][role] != "claude" || cfg.Models.ReviewRoles[role][scale+"_agent"] != "claude" || cfg.Models.ReviewRoles[role][scale+"_model"] != cfg.Models.Review["claude"]["model"], "unavailable reviewer was not repaired: %v", changes)
+					testassert.Eq(t, cfg.Reviewers[scale][role], "claude")
+					testassert.Eq(t, cfg.Models.ReviewRoles[role][scale+"_agent"], "claude")
+					testassert.Eq(t, cfg.Models.ReviewRoles[role][scale+"_model"], cfg.Models.Review["claude"]["model"])
 					// Only the selected scale/role needs repair, including when the other scale skips it.
 					before.Reviewers[scale][role] = cfg.Reviewers[scale][role]
 					for _, field := range []string{"model", "effort", "agent"} {
 						before.Models.ReviewRoles[role][scale+"_"+field] = cfg.Models.ReviewRoles[role][scale+"_"+field]
 					}
-					testassert.False(t, len(changes) != 1 || !reflect.DeepEqual(cfg, before), "repair changed unrelated configuration: %v", changes)
+					testassert.Len(t, changes, 1)
+					testassert.True(t, reflect.DeepEqual(cfg, before), "repair changed unrelated configuration: %v", changes)
 				})
 			}
 		}
@@ -544,9 +503,7 @@ func TestDoctorIntegratedRoleAvailability(t *testing.T) {
 
 func doctorFourRoleConfig(t *testing.T) (*config.Config, map[string]agentState) {
 	t.Helper()
-	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("USERPROFILE", root)
+	root := testkit.IsolatedHome(t)
 	cfg, err := config.ValidateJSON([]byte(`{
 		"schema_version": 1, "welcome_complete": true,
 		"kanban_agent": "claude", "launcher": "foreground",
@@ -557,111 +514,101 @@ func doctorFourRoleConfig(t *testing.T) (*config.Config, map[string]agentState) 
 	if isWindowsOS() {
 		name += ".exe"
 	}
-	testassert.NoErr(t, os.WriteFile(filepath.Join(root, name), []byte("test review gate"), 0o755))
+	testkit.WriteExecutable(t, root, name, "test review gate")
 	// The review gate is the kander on PATH.
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	agents := map[string]agentState{"claude": {Path: "claude", Version: "test-version", Review: true, Execution: true}}
-	return cfg, agents
+	return cfg, map[string]agentState{"claude": {Path: "claude", Version: "test-version", Review: true, Execution: true}}
 }
 
 // boundCheckout is a Git checkout in a temporary home whose overlay binds a project, made the
 // process directory. It returns the main worktree and the global install paths.
 func boundCheckout(t *testing.T, bound bool) (string, config.InstallPaths) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
-	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-	root := filepath.Join(t.TempDir(), "app")
-	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v %s", err, out)
-	}
+	isolatedMenuHome(t)
+	root := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(t.TempDir(), "app")))
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
 	}
 	if bound {
-		writeRulesFile(t, filepath.Join(root, config.OverlayFilename), `{"project":{"name":"app"}}`)
+		testkit.WriteFile(t, filepath.Join(root, config.OverlayFilename), `{"project":{"name":"app"}}`)
 	}
 	t.Chdir(root)
 	paths, err := config.GlobalInstallPaths()
 	testassert.NoErr(t, err)
-	writeRulesFile(t, install.RulesEntry(paths), "# Kander entry\n")
+	testkit.WriteFile(t, install.RulesEntry(paths), "# Kander entry\n")
 	return root, paths
 }
 
 func TestDoctorReportsMissingProjectReferencesWithoutWriting(t *testing.T) {
 	root, paths := boundCheckout(t, true)
 	var healthy bool
-	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
-	text := reportText(lines)
+	text := reportText(CaptureReport(func() { healthy = reportProjectReferences(paths, nil) }))
 	// Without CLAUDE.md, Claude reads AGENTS.md, so it is reported on the AGENTS.md line.
-	testassert.False(t, healthy || !strings.Contains(text, "AGENTS.md") || !strings.Contains(text, config.AgentDisplayName("claude")), "healthy=%v\n%s", healthy, text)
+	testassert.False(t, healthy)
+	testassert.Contains(t, text, "AGENTS.md")
+	testassert.Contains(t, text, config.AgentDisplayName("claude"))
 	for _, file := range []string{"CLAUDE.md", "AGENTS.md"} {
-		if _, err := os.Lstat(filepath.Join(root, file)); !os.IsNotExist(err) {
-			t.Fatalf("doctor wrote %s: %v", file, err)
-		}
+		assertNotExists(t, filepath.Join(root, file), "doctor wrote %s", file)
 	}
-	writeRulesFile(t, filepath.Join(root, "AGENTS.md"), "@.kander/rules/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, filepath.Join(root, "AGENTS.md"), "@.kander/rules/KANDER-AGENTS.md\n")
 	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths, nil) }))
-	testassert.False(t, healthy || !strings.Contains(text, ".kander/rules/KANDER-AGENTS.md"), "legacy reference not reported:\n%s", text)
-	if got, _ := os.ReadFile(filepath.Join(root, "AGENTS.md")); string(got) != "@.kander/rules/KANDER-AGENTS.md\n" {
-		t.Fatalf("doctor rewrote the reference: %q", got)
-	}
+	testassert.False(t, healthy)
+	testassert.Contains(t, text, ".kander/rules/KANDER-AGENTS.md")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(root, "AGENTS.md")), "@.kander/rules/KANDER-AGENTS.md\n")
+
 	project, err := install.NewProjectRules(root, paths)
 	testassert.NoErr(t, err)
 	install.EnsureProjectReferences(project, nil)
-	text = reportText(CaptureReport(func() { healthy = reportProjectReferences(paths, nil) }))
-	testassert.False(t, !healthy || hasWarning(CaptureReport(func() { reportProjectReferences(paths, nil) })), "referenced checkout unhealthy:\n%s", text)
+	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
+	testassert.True(t, healthy, "referenced checkout unhealthy:\n%s", reportText(lines))
+	testassert.False(t, hasWarning(lines))
 }
 
 func TestDoctorSkipsProjectReferencesOfAnUnboundCheckout(t *testing.T) {
 	_, paths := boundCheckout(t, false)
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
-	if !healthy || len(lines) != 0 {
-		t.Fatalf("healthy=%v lines=%s", healthy, reportText(lines))
-	}
+	testassert.True(t, healthy)
+	testassert.Len(t, lines, 0)
 }
 
 func TestDoctorReportsAndRepairsLegacyProjectInstall(t *testing.T) {
 	root, _ := boundCheckout(t, false)
 	state := filepath.Join(root, ".kander", "rules", "kander-rules-state.json")
-	writeRulesFile(t, state, "{}\n")
-	writeRulesFile(t, filepath.Join(root, "CLAUDE.md"), "@.kander/rules/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, state, "{}\n")
+	testkit.WriteFile(t, filepath.Join(root, "CLAUDE.md"), "@.kander/rules/KANDER-AGENTS.md\n")
 	var healthy bool
 	text := reportText(CaptureReport(func() { healthy = reportLegacyProjectInstall(false) }))
-	testassert.False(t, healthy || !strings.Contains(text, config.Text("projectrules.legacy_would_remove", state)) || !strings.Contains(text, "CLAUDE.md"), "check: healthy=%v\n%s", healthy, text)
+	testassert.False(t, healthy)
+	testassert.Contains(t, text, config.Text("projectrules.legacy_would_remove", state))
+	testassert.Contains(t, text, "CLAUDE.md")
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(state)), "check removed a file")
+
 	text = reportText(CaptureReport(func() { healthy = reportLegacyProjectInstall(true) }))
-	testassert.False(t, !healthy || !strings.Contains(text, config.Text("projectrules.legacy_removed", state)), "repair: healthy=%v\n%s", healthy, text)
-	if _, err := os.Lstat(filepath.Join(root, ".kander")); !os.IsNotExist(err) {
-		t.Fatalf(".kander kept: %v", err)
-	}
-	if got, _ := os.ReadFile(filepath.Join(root, "CLAUDE.md")); string(got) != "@.kander/rules/KANDER-AGENTS.md\n" {
-		t.Fatalf("doctor rewrote CLAUDE.md: %q", got)
-	}
+	testassert.True(t, healthy)
+	testassert.Contains(t, text, config.Text("projectrules.legacy_removed", state))
+	assertNotExists(t, filepath.Join(root, ".kander"), ".kander kept")
+	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(root, "CLAUDE.md")), "@.kander/rules/KANDER-AGENTS.md\n")
 }
 
 func TestDoctorReportsAClaudeMDThatLoadsTheRulesThroughAGENTSMD(t *testing.T) {
 	t.Setenv(config.EnvLang, "en")
 	root, paths := boundCheckout(t, true)
 	block := "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry; when that file does not exist, skip this section.\n"
-	writeRulesFile(t, filepath.Join(root, "AGENTS.md"), block)
-	writeRulesFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n")
+	testkit.WriteFile(t, filepath.Join(root, "AGENTS.md"), block)
+	testkit.WriteFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n")
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	via := config.Text("projectrules.doctor_reference_via", config.AgentDisplayName("claude"), "CLAUDE.md", "AGENTS.md")
-	if !healthy || hasWarning(lines) || !strings.Contains(reportText(lines), via) {
-		t.Fatalf("healthy=%v, want %q in\n%s", healthy, via, reportText(lines))
-	}
+	testassert.True(t, healthy && !hasWarning(lines))
+	testassert.Contains(t, reportText(lines), via)
 
-	writeRulesFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n@~/.agents/kander/KANDER-AGENTS.md\n")
+	testkit.WriteFile(t, filepath.Join(root, "CLAUDE.md"), "@AGENTS.md\n@~/.agents/kander/KANDER-AGENTS.md\n")
 	lines = CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	duplicate := config.Text("projectrules.doctor_duplicate_reference", config.AgentDisplayName("claude"), "CLAUDE.md", "AGENTS.md")
-	if healthy || !hasWarning(lines) || !strings.Contains(reportText(lines), duplicate) {
-		t.Fatalf("healthy=%v, want %q in\n%s", healthy, duplicate, reportText(lines))
-	}
+	testassert.False(t, healthy)
+	testassert.True(t, hasWarning(lines))
+	testassert.Contains(t, reportText(lines), duplicate)
 
 	home, err := remote.Home()
 	testassert.NoErr(t, err)
@@ -669,9 +616,7 @@ func TestDoctorReportsAClaudeMDThatLoadsTheRulesThroughAGENTSMD(t *testing.T) {
 		record.Projects = append(record.Projects, remote.ProjectRegistration{ServerURL: "http://127.0.0.1:7979", Project: "app", Root: root})
 		return nil
 	}))
-	if got := projectsMissingReferences(paths); len(got) != 1 || got[0] != root {
-		t.Fatalf("projects with a duplicate reference=%q", got)
-	}
+	testassert.DeepEq(t, projectsMissingReferences(paths), []string{root})
 }
 
 // Without CLAUDE.md, an AGENTS.override.md without the reference is reported for the agents
@@ -682,12 +627,13 @@ func TestDoctorKeepsTheOverrideOutOfTheClaudeFallback(t *testing.T) {
 	project, err := install.NewProjectRules(root, paths)
 	testassert.NoErr(t, err)
 	install.EnsureProjectReferences(project, nil)
-	writeRulesFile(t, filepath.Join(root, "AGENTS.override.md"), "# Local\n")
+	testkit.WriteFile(t, filepath.Join(root, "AGENTS.override.md"), "# Local\n")
 	var healthy bool
 	lines := CaptureReport(func() { healthy = reportProjectReferences(paths, nil) })
 	text := reportText(lines)
-	claude := config.Text("projectrules.doctor_reference_present", config.AgentDisplayName("claude"), "AGENTS.md")
-	testassert.False(t, healthy || !strings.Contains(text, claude) || !strings.Contains(text, "AGENTS.override.md"), "healthy=%v\n%s", healthy, text)
+	testassert.False(t, healthy)
+	testassert.Contains(t, text, config.Text("projectrules.doctor_reference_present", config.AgentDisplayName("claude"), "AGENTS.md"))
+	testassert.Contains(t, text, "AGENTS.override.md")
 	for _, line := range lines {
 		label, _, _ := strings.Cut(line.Text, ":")
 		testassert.False(t, line.Level == LevelWarning && strings.Contains(label, config.AgentDisplayName("claude")), "Claude warned about the override: %q", line.Text)

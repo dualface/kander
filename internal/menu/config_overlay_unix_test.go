@@ -3,13 +3,12 @@
 package menu
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,8 +17,8 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestConfigShowsRepositoryBindingFromItsSingleProjectLookup(t *testing.T) {
@@ -30,21 +29,19 @@ func TestConfigShowsRepositoryBindingFromItsSingleProjectLookup(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			h := newHarness(t)
-			h.writeConfig(defaultPayload(map[string]any{"language": "en"}))
+			h.writeDefault(map[string]any{"language": "en"})
 			var calls atomic.Int32
-			hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hs := testkit.NewJSONServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				testassert.CheckFalse(t, r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects", "unexpected %s %s", r.Method, r.URL.Path)
 				calls.Add(1)
 				_ = json.NewEncoder(w).Encode(api.Project{ID: api.ProjectID("golf"), Name: "golf", Remote: tc.binding, BoardPath: configBoardPath})
 			}))
-			defer hs.Close()
 			cwd := bindProject(t, h, hs.URL, "golf")
-			code, out, errOut := h.runIn(cwd, "config")
-			testassert.False(t, code != 0 || !strings.Contains(out, "Repository binding: "+tc.kind), "config %d %s %s", code, out, errOut)
-			testassert.Eq(t, calls.Load(), 1, "project lookups")
-			code, out, errOut = h.runIn(cwd, "config", "--json")
-			testassert.Eq(t, code, 0, "JSON config %d %s %s", code, out, errOut)
-			testassert.Eq(t, calls.Load(), 1, "JSON config queried service")
+			out, _ := h.mustRunIn(cwd, "config")
+			testassert.Contains(t, out, "Repository binding: "+tc.kind)
+			testassert.Eq(t, calls.Load(), int32(1), "project lookups")
+			h.mustRunIn(cwd, "config", "--json")
+			testassert.Eq(t, calls.Load(), int32(1), "JSON config queried service")
 		})
 	}
 }
@@ -61,11 +58,10 @@ type projectServer struct {
 func newProjectServer(t *testing.T) *projectServer {
 	t.Helper()
 	s := &projectServer{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = testkit.NewJSONServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.requests = append(s.requests, r.Method+" "+r.URL.Path)
 		s.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects" && r.URL.Query().Get("name") == "golf" {
 			_ = json.NewEncoder(w).Encode(api.Project{ID: api.ProjectID("golf"), Name: "golf", BoardPath: configBoardPath})
 			return
@@ -73,21 +69,19 @@ func newProjectServer(t *testing.T) *projectServer {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeNotFound, Message: "project is not registered"})
 	}))
-	t.Cleanup(s.Close)
 	return s
 }
 
 func (s *projectServer) seen() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]string(nil), s.requests...)
+	return slices.Clone(s.requests)
 }
 
 // bindProject writes a project overlay holding the binding and returns the checkout.
 func bindProject(t *testing.T, h *harness, url, name string) string {
 	t.Helper()
 	dir := filepath.Join(h.root, "checkout")
-	testassert.NoErr(t, os.MkdirAll(dir, 0o755))
 	binding := map[string]any{}
 	if url != "" {
 		binding["server"] = map[string]any{"url": url}
@@ -95,9 +89,7 @@ func bindProject(t *testing.T, h *harness, url, name string) string {
 	if name != "" {
 		binding["project"] = map[string]any{"name": name}
 	}
-	data, err := json.Marshal(binding)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, ".kander-config.json"), data, 0o600))
+	testkit.WriteConfig(t, filepath.Join(dir, ".kander-config.json"), binding)
 	return dir
 }
 
@@ -118,19 +110,16 @@ func homeFiles(t *testing.T, h *harness) []string {
 
 func TestConfigPrintsTheServerBoardPath(t *testing.T) {
 	h := newHarness(t)
-	h.writeConfig(defaultPayload(map[string]any{"language": "en"}))
+	h.writeDefault(map[string]any{"language": "en"})
 	srv := newProjectServer(t)
 	dir := bindProject(t, h, srv.URL, "golf")
 	before := homeFiles(t, h)
-	code, out, errOut := h.runIn(dir, "config")
-	testassert.Eq(t, code, 0, "%d %s", code, errOut)
-	testassert.Contains(t, out, ": "+configBoardPath, "output lacks the board path:\n%s", out)
+	out, _ := h.mustRunIn(dir, "config")
+	testassert.Contains(t, out, ": "+configBoardPath)
 	for _, request := range srv.seen() {
 		testassert.True(t, strings.HasPrefix(request, "GET "), "config sent %s", request)
 	}
-	if after := homeFiles(t, h); strings.Join(after, "\n") != strings.Join(before, "\n") {
-		t.Fatalf("config wrote files: before %v, after %v", before, after)
-	}
+	testassert.DeepEq(t, homeFiles(t, h), before, "config wrote files")
 }
 
 func TestConfigShowsAnUnavailableBoardPath(t *testing.T) {
@@ -143,183 +132,123 @@ func TestConfigShowsAnUnavailableBoardPath(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
-			h.writeConfig(defaultPayload(map[string]any{"language": "en"}))
+			h.writeDefault(map[string]any{"language": "en"})
 			url := binding[0]
 			if name == "unregistered" {
 				url = newProjectServer(t).URL
 			}
-			dir := bindProject(t, h, url, binding[1])
-			code, out, errOut := h.runIn(dir, "config")
-			testassert.Eq(t, code, 0, "%d %s", code, errOut)
-			testassert.Contains(t, out, "Server board path (on the server host): unavailable", "output lacks the unavailable board path:\n%s", out)
+			out, _ := h.mustRunIn(bindProject(t, h, url, binding[1]), "config")
+			testassert.Contains(t, out, "Server board path (on the server host): unavailable")
 		})
 	}
 }
 
 func TestConfigJSONDoesNotContactTheServer(t *testing.T) {
 	h := newHarness(t)
-	h.writeConfig(defaultPayload(map[string]any{"language": "en"}))
+	h.writeDefault(map[string]any{"language": "en"})
 	srv := newProjectServer(t)
-	dir := bindProject(t, h, srv.URL, "golf")
-	code, out, errOut := h.runIn(dir, "config", "--json")
-	testassert.Eq(t, code, 0, "%d %s", code, errOut)
-	testassert.False(t, strings.Contains(out, "board_path") || strings.Contains(out, configBoardPath), "JSON output changed:\n%s", out)
-	if requests := srv.seen(); len(requests) != 0 {
-		t.Fatalf("config --json contacted the server: %v", requests)
-	}
+	out, _ := h.mustRunIn(bindProject(t, h, srv.URL, "golf"), "config", "--json")
+	testassert.NotContains(t, out, "board_path")
+	testassert.NotContains(t, out, configBoardPath)
+	testassert.Len(t, srv.seen(), 0, "config --json contacted the server")
 }
 
 // The binding is in force before the welcome completes, so config shows it.
 func TestConfigShowsTheBindingBeforeTheWelcomeCompletes(t *testing.T) {
 	h := newHarness(t)
-	h.writeConfig(defaultPayload(map[string]any{"language": "en", "welcome_complete": false}))
-	dir := bindProject(t, h, "http://127.0.0.1:1", "golf")
-	code, out, errOut := h.runIn(dir, "--lang", "en", "config")
-	testassert.Eq(t, code, 0, "%d %s", code, errOut)
-	for _, want := range []string{"Server URL: http://127.0.0.1:1", "Project name: golf"} {
-		testassert.Contains(t, out, want, "output lacks %q:\n%s", want, out)
-	}
+	h.writeDefault(map[string]any{"language": "en", "welcome_complete": false})
+	out, _ := h.mustRunIn(bindProject(t, h, "http://127.0.0.1:1", "golf"), "--lang", "en", "config")
+	testassert.Contains(t, out, "Server URL: http://127.0.0.1:1")
+	testassert.Contains(t, out, "Project name: golf")
 }
 
-func TestConfigPrintsGitBranchMode(t *testing.T) {
-	h := newHarness(t)
-	h.writeConfig(defaultPayload(map[string]any{"git": map[string]any{"branch_mode": "main-only"}}))
-	code, out, err := h.run("config")
-	testassert.Eq(t, code, 0, "%d %s", code, err)
-	testassert.Contains(t, out, ": main-only", "human output misses git.branch_mode:\n%s", out)
-	code, out, err = h.run("config", "--json")
-	testassert.Eq(t, code, 0, "%d %s", code, err)
-	var cfg struct {
-		Git struct {
-			BranchMode string `json:"branch_mode"`
-		} `json:"git"`
+func TestConfigPrintsWorkflowFields(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]any
+		wantText  []string
+		jsonPath  []string
+		wantJSON  string
+	}{
+		{"git.branch_mode", map[string]any{"git": map[string]any{"branch_mode": "main-only"}}, []string{": main-only"}, []string{"git", "branch_mode"}, "main-only"},
+		{"issue.result_on_done", map[string]any{"issue": map[string]any{"result_on_done": "ask"}}, []string{": ask", "issue"}, []string{"issue", "result_on_done"}, "ask"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.writeDefault(tc.overrides)
+			out, _ := h.mustRun("config")
+			for _, want := range tc.wantText {
+				testassert.Contains(t, out, want)
+			}
+			out, _ = h.mustRun("config", "--json")
+			var raw map[string]any
+			testassert.NoErr(t, json.Unmarshal([]byte(out), &raw))
+			assertOverlayEq(t, raw, tc.wantJSON, tc.jsonPath...)
+		})
 	}
-	testassert.Nil(t, json.Unmarshal([]byte(out), &cfg))
-	testassert.Eq(t, cfg.Git.BranchMode, "main-only", "json git.branch_mode = %q", cfg.Git.BranchMode)
 }
 
 func TestSetGitBranchModeRejectsUnknownValue(t *testing.T) {
 	s := &Session{Config: config.DefaultConfig()}
 	testassert.Err(t, s.SetGitBranchMode("trunk"), "accepted an unknown branch mode")
-	testassert.False(t, s.Config.Git.BranchMode != config.GitBranchModeMainDevelop || s.ScopeDirty, "rejected value changed the session: %q dirty=%v", s.Config.Git.BranchMode, s.ScopeDirty)
+	testassert.Eq(t, s.Config.Git.BranchMode, config.GitBranchModeMainDevelop)
+	testassert.False(t, s.ScopeDirty)
 }
 
-func TestConfigPrintsIssueResultOnDone(t *testing.T) {
-	h := newHarness(t)
-	h.writeConfig(defaultPayload(map[string]any{"issue": map[string]any{"result_on_done": "ask"}}))
-	code, out, err := h.run("config")
-	testassert.Eq(t, code, 0, "%d %s", code, err)
-	testassert.False(t, !strings.Contains(out, ": ask") || !strings.Contains(out, "issue"), "human output misses issue.result_on_done:\n%s", out)
-	code, out, err = h.run("config", "--json")
-	testassert.Eq(t, code, 0, "%d %s", code, err)
-	var cfg struct {
-		Issue struct {
-			ResultOnDone string `json:"result_on_done"`
-		} `json:"issue"`
-	}
-	testassert.Nil(t, json.Unmarshal([]byte(out), &cfg))
-	testassert.Eq(t, cfg.Issue.ResultOnDone, "ask", "json issue.result_on_done = %q", cfg.Issue.ResultOnDone)
-}
+func TestConfigOverlayMerging(t *testing.T) {
+	t.Run("merges overlay and prints path", func(t *testing.T) {
+		h := newHarness(t)
+		h.writeDefault(map[string]any{"kanban_agent": "codex", "language": "cn"})
+		repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(h.root, "project")), testkit.WithInitialCommit())
+		overlay, _ := writeOverlayFile(t, repo, map[string]any{"kanban_agent": "claude"})
 
-func initGitDir(t *testing.T, dir string) {
-	t.Helper()
-	testassert.NoErr(t, os.MkdirAll(dir, 0o755))
-	cmd := exec.Command("git", "init", "-q", dir)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
-	for _, args := range [][]string{
-		{"-C", dir, "config", "user.email", "kander@example.com"},
-		{"-C", dir, "config", "user.name", "Kander Test"},
-		{"-C", dir, "commit", "--allow-empty", "-q", "-m", "init"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-	}
-}
+		out, _ := h.mustRunIn(repo, "config", "--json")
+		var payload map[string]any
+		testassert.NoErr(t, json.Unmarshal([]byte(out), &payload))
+		testassert.Eq[any](t, payload["kanban_agent"], "claude")
 
-func writeOverlayFile(t *testing.T, dir string, payload map[string]any) (string, []byte) {
-	t.Helper()
-	path := filepath.Join(dir, config.OverlayFilename)
-	data, err := json.Marshal(payload)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, data, 0o600))
-	return path, data
-}
+		out, _ = h.mustRunIn(repo, "config")
+		testassert.Contains(t, out, overlay)
+		testassert.Contains(t, out, "项目覆盖")
+	})
 
-func TestConfigJSONMergesOverlayAndHumanPrintsPath(t *testing.T) {
-	h := newHarness(t)
-	h.writeConfig(defaultPayload(map[string]any{"kanban_agent": "codex", "language": "cn"}))
-	repo := filepath.Join(h.root, "project")
-	initGitDir(t, repo)
-	overlay, _ := writeOverlayFile(t, repo, map[string]any{"kanban_agent": "claude"})
+	t.Run("uses overlay language", func(t *testing.T) {
+		h := newHarness(t)
+		h.writeDefault(map[string]any{"kanban_agent": "codex", "language": "en"})
+		repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(h.root, "project")), testkit.WithInitialCommit())
+		writeOverlayFile(t, repo, map[string]any{"language": "ja"})
 
-	code, out, errOut := h.runIn(repo, "config", "--json")
-	testassert.Eq(t, code, 0, "json=%d %s", code, errOut)
-	var payload map[string]any
-	testassert.NoErr(t, json.Unmarshal([]byte(out), &payload))
-	if payload["kanban_agent"] != "claude" {
-		t.Fatalf("merged json agent=%v", payload["kanban_agent"])
-	}
+		out, _ := h.mustRunIn(repo, "config", "--json")
+		var payload map[string]any
+		testassert.NoErr(t, json.Unmarshal([]byte(out), &payload))
+		testassert.Eq[any](t, payload["language"], "ja")
 
-	code, out, errOut = h.runIn(repo, "config")
-	testassert.Eq(t, code, 0, "human=%d %s", code, errOut)
-	testassert.False(t, !strings.Contains(out, overlay) || !strings.Contains(out, "项目覆盖"), "human output missing overlay path:\n%s", out)
-}
-
-func TestConfigUsesOverlayLanguage(t *testing.T) {
-	h := newHarness(t)
-	h.writeConfig(defaultPayload(map[string]any{"kanban_agent": "codex", "language": "en"}))
-	repo := filepath.Join(h.root, "project")
-	initGitDir(t, repo)
-	writeOverlayFile(t, repo, map[string]any{"language": "ja"})
-
-	code, out, errOut := h.runIn(repo, "config", "--json")
-	testassert.Eq(t, code, 0, "json=%d %s", code, errOut)
-	var payload map[string]any
-	testassert.NoErr(t, json.Unmarshal([]byte(out), &payload))
-	if payload["language"] != "ja" {
-		t.Fatalf("merged json language=%v", payload["language"])
-	}
-
-	code, out, errOut = h.runIn(repo, "config")
-	testassert.Eq(t, code, 0, "human=%d %s", code, errOut)
-	testassert.False(t, !strings.Contains(out, "プロジェクト上書き") || !strings.Contains(out, "言語"), "human output did not use overlay language:\n%s", out)
-	testassert.False(t, strings.Contains(out, "项目覆盖") || strings.Contains(out, "Language:"), "human output still used scope or English labels:\n%s", out)
+		out, _ = h.mustRunIn(repo, "config")
+		testassert.Contains(t, out, "プロジェクト上書き")
+		testassert.Contains(t, out, "言語")
+		testassert.NotContains(t, out, "项目覆盖")
+		testassert.NotContains(t, out, "Language:")
+	})
 }
 
 func TestSessionSaveLeavesOverlayLanguageIsolated(t *testing.T) {
 	h := newHarness(t)
 	h.installFake(false)
 	t.Setenv(config.EnvConfig, h.configPath)
-	h.writeConfig(defaultPayload(map[string]any{"kanban_agent": "codex", "language": "en"}))
-	repo := filepath.Join(h.root, "project")
-	initGitDir(t, repo)
+	h.writeDefault(map[string]any{"kanban_agent": "codex", "language": "en"})
+	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(h.root, "project")), testkit.WithInitialCommit())
 	overlay, original := writeOverlayFile(t, repo, map[string]any{"language": "ja"})
 	t.Chdir(repo)
 	t.Setenv("PATH", h.fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	scope, err := config.LoadScope(true)
+	session, err := NewSession(mustLoadScope(t, true), true)
 	testassert.NoErr(t, err)
-	session, err := NewSession(scope, true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, session.Config.Language, "en", "session language=%s", session.Config.Language)
-	if config.ConfiguredLanguage() != "ja" {
-		t.Fatalf("effective language=%s", config.ConfiguredLanguage())
-	}
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	data, err := os.ReadFile(overlay)
-	testassert.False(t, err != nil || !bytes.Equal(data, original), "overlay bytes changed: %s", data)
-	scopeCfg, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, scopeCfg.Language, "en", "TUI session save wrote overlay language into the scope file: %s", scopeCfg.Language)
-	merged, err := config.Load(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, merged.Language, "ja", "runtime merge lost overlay language: %s", merged.Language)
+	testassert.Eq(t, session.Config.Language, "en")
+	testassert.Eq(t, config.ConfiguredLanguage(), "ja")
+	saveSession(t, session)
+	testassert.Eq(t, testkit.ReadFile(t, overlay), string(original), "overlay bytes changed")
+	testassert.Eq(t, mustLoadScope(t, true).Language, "en", "TUI session save wrote overlay language into the scope file")
+	testassert.Eq(t, mustLoad(t, true).Language, "ja", "runtime merge lost overlay language")
 }
 
 func TestSessionSaveLeavesOverlayLanguageIsolatedWhenScopeOmitsKey(t *testing.T) {
@@ -336,53 +265,40 @@ func TestSessionSaveLeavesOverlayLanguageIsolatedWhenScopeOmitsKey(t *testing.T)
 	t.Setenv("LC_MESSAGES", "")
 	t.Setenv("LANG", "")
 	config.ApplyLanguageArgument(nil)
-	h.writeConfig(defaultPayload(map[string]any{"kanban_agent": "codex"}))
-	repo := filepath.Join(h.root, "project")
-	initGitDir(t, repo)
+	h.writeDefault(map[string]any{"kanban_agent": "codex"})
+	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(h.root, "project")), testkit.WithInitialCommit())
 	overlay, original := writeOverlayFile(t, repo, map[string]any{"language": "ja"})
 	t.Chdir(repo)
 	t.Setenv("PATH", h.fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	config.BindEffectiveLanguage()
-	if config.ConfiguredLanguage() != "ja" {
-		t.Fatalf("effective language=%s", config.ConfiguredLanguage())
-	}
-	if config.ConfiguredScopeLanguage() != "" {
-		t.Fatalf("scope language should be unset, got %q", config.ConfiguredScopeLanguage())
-	}
+	testassert.Eq(t, config.ConfiguredLanguage(), "ja")
+	testassert.Eq(t, config.ConfiguredScopeLanguage(), "")
 
-	scope, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	session, err := NewSession(scope, true)
+	session, err := NewSession(mustLoadScope(t, true), true)
 	testassert.NoErr(t, err)
 	testassert.NotEq(t, session.Config.Language, "ja", "session language fell back to the bound overlay language")
-	testassert.NoErr(t, testassert.ErrOf(session.Save()))
-	data, err := os.ReadFile(overlay)
-	testassert.False(t, err != nil || !bytes.Equal(data, original), "overlay bytes changed: %s", data)
-	scopeCfg, err := config.LoadScope(true)
-	testassert.NoErr(t, err)
-	testassert.NotEq(t, scopeCfg.Language, "ja", "TUI session save wrote overlay language into a scope file that omitted language")
-	merged, err := config.Load(true)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, merged.Language, "ja", "runtime merge lost overlay language: %s", merged.Language)
+	saveSession(t, session)
+	testassert.Eq(t, testkit.ReadFile(t, overlay), string(original), "overlay bytes changed")
+	testassert.NotEq(t, mustLoadScope(t, true).Language, "ja", "TUI session save wrote overlay language into a scope file that omitted language")
+	testassert.Eq(t, mustLoad(t, true).Language, "ja", "runtime merge lost overlay language")
 }
 
 func TestDoctorRepairDoesNotWriteOverlayValues(t *testing.T) {
 	h := newHarness(t)
 	h.fakeCommand("claude", "")
-	h.writeConfig(defaultPayload(map[string]any{
+	h.writeDefault(map[string]any{
 		"kanban_agent": "grok",
 		"language":     "en",
 		"reviewers":    map[string]any{"PM": "grok", "CSA": "grok", "Hacker": "grok", "QA": "grok"},
-	}))
-	repo := filepath.Join(h.root, "project")
-	initGitDir(t, repo)
+	})
+	repo := testkit.InitGitRepo(t, testkit.WithDir(filepath.Join(h.root, "project")), testkit.WithInitialCommit())
 	overlay, original := writeOverlayFile(t, repo, map[string]any{"kanban_agent": "cursor", "language": "ja"})
 
 	_, _, _ = h.runIn(repo, "doctor")
-	data, err := os.ReadFile(overlay)
-	testassert.False(t, err != nil || !bytes.Equal(data, original), "doctor changed overlay: %s", data)
-	cfg := readDoctorConfig(t, h)
-	testassert.False(t, cfg.KanbanAgent == "cursor" || cfg.Language == "ja", "scope file absorbed overlay-only values: agent=%s language=%s", cfg.KanbanAgent, cfg.Language)
+	testassert.Eq(t, testkit.ReadFile(t, overlay), string(original), "doctor changed overlay")
+	cfg := h.readConfig()
+	testassert.NotEq(t, cfg.KanbanAgent, "cursor", "scope file absorbed overlay agent")
+	testassert.NotEq(t, cfg.Language, "ja", "scope file absorbed overlay language")
 }
 
 func TestNewSessionDoesNotBindEffectiveLanguage(t *testing.T) {
@@ -392,26 +308,13 @@ func TestNewSessionDoesNotBindEffectiveLanguage(t *testing.T) {
 	t.Setenv(config.EnvConfig, h.configPath)
 	t.Cleanup(func() { config.BindConfigLanguage(nil) })
 	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	cfg.Language = "en"
-	cfg.Launcher = "foreground"
-	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+	cfg.WelcomeComplete, cfg.Language, cfg.Launcher = true, "en", "foreground"
+	saveConfig(t, cfg)
 	config.BindConfigLanguage(&config.Config{Language: "ja"})
 	session, err := NewSession(cfg, true)
 	testassert.NoErr(t, err)
-	if config.ResolveLanguage() != "ja" {
-		t.Fatalf("NewSession bound %q", config.ResolveLanguage())
-	}
-	testassert.Eq(t, session.Config.Language, "en", "session language=%s", session.Config.Language)
-}
-
-func writeScopeConfig(t *testing.T, payload map[string]any) {
-	t.Helper()
-	path := os.Getenv(config.EnvConfig)
-	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	data, err := json.Marshal(defaultPayload(payload))
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(path, data, 0o644))
+	testassert.Eq(t, config.ResolveLanguage(), "ja")
+	testassert.Eq(t, session.Config.Language, "en")
 }
 
 func TestWizardLanguageDefaultsToTheConfiguredLanguage(t *testing.T) {
@@ -432,16 +335,11 @@ func TestWizardLanguageDefaultsToTheConfiguredLanguage(t *testing.T) {
 func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
 	preserveBoundLanguage(t)
 	isolateOverlay(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	installtest.IsolateAgentConfigEnv(t)
+	home, _, scopePath := isolatedMenuHome(t)
 	work := t.TempDir()
 	t.Chdir(work)
-	scopePath := filepath.Join(t.TempDir(), "config.json")
-	t.Setenv(config.EnvConfig, scopePath)
 
-	scopeDoc := defaultPayload(map[string]any{
+	testkit.WriteConfig(t, scopePath, defaultPayload(map[string]any{
 		"welcome_complete": true,
 		"language":         "en",
 		"install_rules":    "legacy-string",
@@ -449,50 +347,32 @@ func TestOptionsAndDoctorCompatWithLegacyInstallRules(t *testing.T) {
 			"codex": map[string]any{"install_rules": false},
 			"pi":    map[string]any{"install_rules": false, "config_dir": filepath.Join(home, ".pi", "agent")},
 		},
-	})
-	rawScope, err := json.Marshal(scopeDoc)
-	testassert.NoErr(t, err)
-	writeRulesFile(t, scopePath, string(rawScope))
+	}))
 	overlayPath := filepath.Join(work, config.OverlayFilename)
-	writeRulesFile(t, overlayPath, `{"install_rules":false,"launcher":"tmux","agents":{"codex":{"install_rules":false},"pi":{"install_rules":"bad"}}}`)
+	testkit.WriteConfig(t, overlayPath, `{"install_rules":false,"launcher":"tmux","agents":{"codex":{"install_rules":false},"pi":{"install_rules":"bad"}}}`)
 
-	loaded, err := config.Load(false)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, len(loaded.Ignored), 0, "ignored=%+v", loaded.Ignored)
+	loaded := mustLoad(t, false)
+	testassert.Len(t, loaded.Ignored, 0)
 
 	// kander config --json emits no install_rules key and no config_ignored notice for it.
-	code, stdout, stderr := commandtest.Capture(func() int {
-		return commandtest.Run(NewConfigCommand(), "--json")
-	})
-	testassert.False(t, code != 0 || stderr != "", "config --json: code=%d stderr=%q stdout=%s", code, stderr, stdout)
-	testassert.False(t, strings.Contains(stdout, "install_rules") || strings.Contains(stdout, "config_ignored"), "config --json leaked install_rules or config_ignored: %s", stdout)
+	code, stdout, stderr := commandtest.Capture(func() int { return commandtest.Run(NewConfigCommand(), "--json") })
+	testassert.Eq(t, code, 0, "stderr=%q stdout=%s", stderr, stdout)
+	testassert.Eq(t, stderr, "")
+	testassert.NotContains(t, stdout, "install_rules")
+	testassert.NotContains(t, stdout, "config_ignored")
 
 	// Doctor does not report legacy install_rules as ignored.
-	lines := CaptureReport(func() {
-		reportIgnoredConfig(loaded)
-	})
-	if text := reportText(lines); text != "" {
-		t.Fatalf("doctor reported legacy install_rules as forward-compat issue:\n%s", text)
-	}
+	testassert.Eq(t, reportText(CaptureReport(func() { reportIgnoredConfig(loaded) })), "", "doctor reported legacy install_rules as forward-compat issue")
 
 	// Options saves drop legacy install_rules from both scope config.json and project overlay.
-	rawOverlay, err := config.ReadOverlayFile(overlayPath)
-	testassert.NoErr(t, err)
-	session, err := NewSessionForTest(loaded)
-	testassert.NoErr(t, err)
-	session.AttachOverlay(config.OverlayLocation{Path: overlayPath}, rawOverlay)
+	session := mustSession(t, loaded)
+	session.AttachOverlay(config.OverlayLocation{Path: overlayPath}, mustReadOverlay(t, overlayPath))
 	session.SetTUIField("theme", "dark")
-	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	setTarget(t, session, config.TargetOverlay)
 	session.SetLauncher("foreground")
 	testassert.NoErr(t, testassert.ErrOf(session.Finish()))
 	testassert.NoErr(t, testassert.ErrOf(session.SaveAllDirty()))
-	savedScope, err := os.ReadFile(scopePath)
-	testassert.NoErr(t, err)
-	testassert.NotContains(t, string(savedScope), "install_rules", "scope save kept install_rules: %s", savedScope)
-	savedOverlay, err := os.ReadFile(overlayPath)
-	testassert.NoErr(t, err)
-	testassert.NotContains(t, string(savedOverlay), "install_rules", "overlay save kept install_rules: %s", savedOverlay)
-	reloaded, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, reloaded.Agents["pi"].ConfigDir, filepath.Join(home, ".pi", "agent"), "scope save lost surviving agents: %+v", reloaded.Agents)
+	testassert.NotContains(t, testkit.ReadFile(t, scopePath), "install_rules")
+	testassert.NotContains(t, testkit.ReadFile(t, overlayPath), "install_rules")
+	testassert.Eq(t, mustLoadScope(t, false).Agents["pi"].ConfigDir, filepath.Join(home, ".pi", "agent"))
 }

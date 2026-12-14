@@ -1,13 +1,13 @@
 package menu
 
 import (
-	"encoding/json"
 	"os"
 	"reflect"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // storedObject reads one object of the saved config.json document, and reports
@@ -32,17 +32,17 @@ func wantUnchanged(t *testing.T, s *Session, act func(), paths ...[]string) {
 		before[i].value, before[i].present = storedObject(t, path...)
 	}
 	act()
-	testassert.NoErr(t, testassert.ErrOf(s.Save()))
+	saveSession(t, s)
 	for i, path := range paths {
 		value, present := storedObject(t, path...)
-		if present != before[i].present || !reflect.DeepEqual(value, before[i].value) {
-			t.Fatalf("%v: saved %#v (present=%v), was %#v (present=%v)", path, value, present, before[i].value, before[i].present)
-		}
+		testassert.Eq(t, present, before[i].present, "%v presence changed", path)
+		testassert.DeepEq(t, value, before[i].value, "%v value changed", path)
 	}
 }
 
 func claudeWithCLIDefaults(cfg *config.Config) {
-	cfg.KanbanAgents["frontier"], cfg.KanbanAgents["hard"], cfg.KanbanAgents["standard"], cfg.KanbanAgents["routine"], cfg.ChatAgent = "codex", "codex", "codex", "codex", "codex"
+	allTiers("codex")(cfg)
+	cfg.ChatAgent = "codex"
 	for _, tier := range config.ExecutionTiers {
 		cfg.Models.Kanban["claude"][tier+"_model"] = ""
 		cfg.Models.Kanban["claude"][tier+"_effort"] = ""
@@ -58,9 +58,8 @@ func TestPassingOverAnExecutionAgentKeepsItsSavedModels(t *testing.T) {
 				s.SetExecutionAgent(tier, "claude")
 				s.SetExecutionAgent(tier, "grok")
 			}, []string{"models", "kanban", "claude"})
-			if got, _ := storedObject(t, "kanban_agents", tier); got != "grok" {
-				t.Fatalf("kanban_agents.%s=%v", tier, got)
-			}
+			got, _ := storedObject(t, "kanban_agents", tier)
+			testassert.Eq[any](t, got, "grok")
 		})
 	}
 }
@@ -80,16 +79,13 @@ func TestPassingOverTheChatAgentKeepsItsEntry(t *testing.T) {
 	for name, edit := range cases {
 		t.Run(name, func(t *testing.T) {
 			s, _ := sessionWith(t, config.TargetScope, edit, nil)
-			if _, present := storedObject(t, "models", "chat", "claude"); present != (name != "no entry") {
-				t.Fatalf("fixture entry present=%v", present)
-			}
+			testassert.Eq(t, testassert.OkOf(storedObject(t, "models", "chat", "claude")), name != "no entry", "fixture entry presence")
 			wantUnchanged(t, s, func() {
 				s.SetChatAgent("claude")
 				s.SetChatAgent("grok")
 			}, []string{"models", "chat", "claude"})
-			if got, _ := storedObject(t, "chat_agent"); got != "grok" {
-				t.Fatalf("chat_agent=%v", got)
-			}
+			got, _ := storedObject(t, "chat_agent")
+			testassert.Eq[any](t, got, "grok")
 		})
 	}
 }
@@ -99,8 +95,7 @@ func TestTheSelectedExecutionAgentTakesTheBuiltinDefault(t *testing.T) {
 	for _, agent := range []string{"claude", "grok", "claude"} {
 		s.SetExecutionAgent("hard", agent)
 	}
-	want := config.DefaultModels().Kanban["claude"]["hard_model"]
-	testassert.Eq(t, savedConfig(t, s, path).Models.Kanban["claude"]["hard_model"], want, "saved model")
+	testassert.Eq(t, savedConfig(t, s, path).Models.Kanban["claude"]["hard_model"], config.DefaultModels().Kanban["claude"]["hard_model"])
 }
 
 func TestAnEditedPassingAgentKeepsWhatItShowed(t *testing.T) {
@@ -112,9 +107,8 @@ func TestAnEditedPassingAgentKeepsWhatItShowed(t *testing.T) {
 	testassert.NotEq(t, shownEffort, "", "fixture needs a built-in effort")
 	position.setAgent(s, "grok")
 	entry := savedConfig(t, s, path).Models.Kanban["claude"]
-	if entry["hard_model"] != "m1" || entry["hard_effort"] != shownEffort {
-		t.Fatalf("saved=%q/%q want m1/%q", entry["hard_model"], entry["hard_effort"], shownEffort)
-	}
+	testassert.Eq(t, entry["hard_model"], "m1")
+	testassert.Eq(t, entry["hard_effort"], shownEffort)
 }
 
 func TestReturningToTheOriginalAgentChangesNothing(t *testing.T) {
@@ -134,15 +128,10 @@ func sessionOnTrimmedConfig(t *testing.T, edit func(*config.Config), overlay map
 	raw, err := config.LoadScopeDocument(false)
 	testassert.NoErr(t, err)
 	config.OverlayDelete(raw, path...)
-	data, err := json.Marshal(raw)
-	testassert.NoErr(t, err)
 	file, err := config.ConfigPath()
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(file, data, 0o600))
-	stored, err := config.LoadScope(false)
-	testassert.NoErr(t, err)
-	s, err := NewSessionForTest(stored)
-	testassert.NoErr(t, err)
+	testkit.WriteConfig(t, file, raw)
+	s := mustSession(t, mustLoadScope(t, false))
 	testassert.NoErr(t, s.AttachOverlay(base.OverlayLocation, overlay))
 	return s
 }
@@ -166,12 +155,9 @@ func TestPassingOverKeepsTheProjectTabInheritingTheChatModel(t *testing.T) {
 	wantInherited := func(t *testing.T, s *Session) {
 		t.Helper()
 		setTarget(t, s, config.TargetOverlay)
-		if _, model, _ := config.ResolveChat(s.Config); model != "sonnet" {
-			t.Fatalf("project chat model=%q want sonnet", model)
-		}
-		if config.OverlayHas(s.scopeRaw, "models", "chat") {
-			t.Fatalf("project base gained %#v", s.scopeRaw["models"])
-		}
+		_, model, _ := config.ResolveChat(s.Config)
+		testassert.Eq(t, model, "sonnet")
+		testassert.False(t, config.OverlayHas(s.scopeRaw, "models", "chat"), "project base gained %#v", s.scopeRaw["models"])
 	}
 	for name, globalModel := range map[string]string{"nothing written": "opus", "a value written and taken back": ""} {
 		t.Run("Chat Agent/"+name, func(t *testing.T) {
@@ -201,8 +187,7 @@ func TestASavedSelectionIsNoLongerPassedOver(t *testing.T) {
 	s.SetExecutionAgent("hard", "claude")
 	savedConfig(t, s, path)
 	s.SetExecutionAgent("hard", "grok")
-	want := config.DefaultModels().Kanban["claude"]["hard_model"]
-	testassert.Eq(t, savedConfig(t, s, path).Models.Kanban["claude"]["hard_model"], want, "saved model")
+	testassert.Eq(t, savedConfig(t, s, path).Models.Kanban["claude"]["hard_model"], config.DefaultModels().Kanban["claude"]["hard_model"])
 }
 
 // projectSession opens the Project tab on a config.json changed by edit and on a
@@ -220,28 +205,25 @@ func projectSession(t *testing.T, edit func(*config.Config), overlayJSON string)
 // attachProjectFile writes overlayJSON as the project file and attaches it to s.
 func attachProjectFile(t *testing.T, s *Session, path, overlayJSON string) {
 	t.Helper()
-	testassert.NoErr(t, os.WriteFile(path, []byte(overlayJSON), 0o600))
-	overlay, err := config.ReadOverlayFile(path)
-	testassert.NoErr(t, err)
+	testkit.WriteConfig(t, path, overlayJSON)
 	location := s.OverlayLocation
 	location.Exists = true
-	testassert.NoErr(t, s.AttachOverlay(location, overlay))
+	testassert.NoErr(t, s.AttachOverlay(location, mustReadOverlay(t, path)))
 }
 
 // savedOverlay saves the active tab and reads the project file back.
 func savedOverlay(t *testing.T, s *Session, path string) map[string]any {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(s.Save()))
-	overlay, err := config.ReadOverlayFile(path)
-	testassert.NoErr(t, err)
-	return overlay
+	saveSession(t, s)
+	return mustReadOverlay(t, path)
 }
 
 func wantSameObject(t *testing.T, got, want map[string]any, path ...string) {
 	t.Helper()
 	gotValue, gotPresent := config.OverlayGet(got, path...)
 	wantValue, wantPresent := config.OverlayGet(want, path...)
-	testassert.False(t, gotPresent != wantPresent || !reflect.DeepEqual(gotValue, wantValue), "%v: saved %#v (present=%v), want %#v (present=%v)", path, gotValue, gotPresent, wantValue, wantPresent)
+	testassert.False(t, gotPresent != wantPresent || !reflect.DeepEqual(gotValue, wantValue),
+		"%v: saved %#v (present=%v), want %#v (present=%v)", path, gotValue, gotPresent, wantValue, wantPresent)
 }
 
 func readProjectFile(t *testing.T, path string) map[string]any {
@@ -249,16 +231,12 @@ func readProjectFile(t *testing.T, path string) map[string]any {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return map[string]any{}
 	}
-	overlay, err := config.ReadOverlayFile(path)
-	testassert.NoErr(t, err)
-	return overlay
+	return mustReadOverlay(t, path)
 }
 
-func codexAllTiers(cfg *config.Config) {
-	cfg.KanbanAgent = "codex"
-	for _, tier := range config.ExecutionTiers {
-		cfg.KanbanAgents[tier] = "codex"
-	}
+func codexChatWithClaudeDefaults(cfg *config.Config) {
+	cfg.ChatAgent = "codex"
+	cfg.Models.Chat["claude"] = map[string]string{"model": "", "effort": ""}
 }
 
 func TestProjectTabPassingKeepsHandWrittenExecutionModels(t *testing.T) {
@@ -277,27 +255,24 @@ func TestProjectTabPassingKeepsHandWrittenExecutionModels(t *testing.T) {
 	for tier, fixtures := range cases {
 		for name, entry := range fixtures {
 			t.Run(tier+"/"+name, func(t *testing.T) {
-				s, path := projectSession(t, codexAllTiers, `{"models":{"kanban":{"claude":`+entry+`}}}`)
+				s, path := projectSession(t, allTiers("codex"), `{"models":{"kanban":{"claude":`+entry+`}}}`)
 				before := readProjectFile(t, path)
 				s.SetExecutionAgent(tier, "claude")
 				s.SetExecutionAgent(tier, "grok")
 				after := savedOverlay(t, s, path)
 				wantSameObject(t, after, before, "models", "kanban", "claude")
-				if got, _ := config.OverlayGet(after, "kanban_agents", tier); got != "grok" {
-					t.Fatalf("kanban_agents.%s=%v", tier, got)
-				}
+				assertOverlayEq(t, after, "grok", "kanban_agents", tier)
 			})
 		}
 	}
 }
 
 func TestProjectTabPassingAddsNoExecutionEntry(t *testing.T) {
-	s, path := projectSession(t, codexAllTiers, "")
+	s, path := projectSession(t, allTiers("codex"), "")
 	s.SetExecutionAgent("hard", "claude")
 	s.SetExecutionAgent("hard", "grok")
-	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude") {
-		t.Fatalf("passing left an entry: %#v", after)
-	}
+	after := savedOverlay(t, s, path)
+	testassert.False(t, config.OverlayHas(after, "models", "kanban", "claude"), "passing left an entry: %#v", after)
 }
 
 // All tiers write below one agent entry, so the tier left last decides whether
@@ -308,7 +283,7 @@ func TestProjectTabPassingOnAllTiersKeepsTheExecutionEntryAsItWas(t *testing.T) 
 		"an empty entry": `{"models":{"kanban":{"claude":{}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, path := projectSession(t, codexAllTiers, fixture)
+			s, path := projectSession(t, allTiers("codex"), fixture)
 			before := readProjectFile(t, path)
 			for _, agent := range []string{"claude", "grok"} {
 				for _, tier := range config.ExecutionTiers {
@@ -318,11 +293,6 @@ func TestProjectTabPassingOnAllTiersKeepsTheExecutionEntryAsItWas(t *testing.T) 
 			wantSameObject(t, savedOverlay(t, s, path), before, "models", "kanban", "claude")
 		})
 	}
-}
-
-func codexChatWithClaudeDefaults(cfg *config.Config) {
-	cfg.ChatAgent = "codex"
-	cfg.Models.Chat["claude"] = map[string]string{"model": "", "effort": ""}
 }
 
 func TestProjectTabPassingOverTheChatAgentRemovesWhatItWrote(t *testing.T) {
@@ -337,9 +307,7 @@ func TestProjectTabPassingOverTheChatAgentRemovesWhatItWrote(t *testing.T) {
 			s.SetChatAgent("grok")
 			after := savedOverlay(t, s, path)
 			wantSameObject(t, after, before, "models")
-			if got, _ := config.OverlayGet(after, "chat_agent"); got != "grok" {
-				t.Fatalf("chat_agent=%v", got)
-			}
+			assertOverlayEq(t, after, "grok", "chat_agent")
 		})
 	}
 }
@@ -366,50 +334,51 @@ func TestProjectTabPassingLeavesTheNextChatAgentItsDerivedValues(t *testing.T) {
 	setTarget(t, s, config.TargetOverlay)
 	s.SetChatAgent("claude")
 	s.SetChatAgent("grok")
-	if _, model, _ := config.ResolveChat(s.Config); model != "grok-hard" || config.OverlayHas(s.overlayRaw, "models") {
-		t.Fatalf("chat model=%q overlay=%#v", model, s.overlayRaw)
+	_, model, _ := config.ResolveChat(s.Config)
+	testassert.Eq(t, model, "grok-hard")
+	testassert.False(t, config.OverlayHas(s.overlayRaw, "models"), "overlay=%#v", s.overlayRaw)
+}
+
+func TestProjectTabSelectedAgentTakesBuiltinDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*config.Config)
+		act  func(*Session, string)
+		path []string
+		want string
+	}{
+		{"execution", claudeWithCLIDefaults, func(s *Session, a string) { s.SetExecutionAgent("hard", a) },
+			[]string{"models", "kanban", "claude", "hard_model"}, config.DefaultModels().Kanban["claude"]["hard_model"]},
+		{"chat", codexChatWithClaudeDefaults, func(s *Session, a string) { s.SetChatAgent(a) },
+			[]string{"models", "chat", "claude", "model"}, config.DefaultModels().Chat["claude"]["model"]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, path := projectSession(t, tc.edit, "")
+			for _, agent := range []string{"claude", "grok", "claude"} {
+				tc.act(s, agent)
+			}
+			assertOverlayEq(t, savedOverlay(t, s, path), tc.want, tc.path...)
+		})
 	}
 }
 
-func TestProjectTabSelectedExecutionAgentTakesTheBuiltinDefault(t *testing.T) {
-	s, path := projectSession(t, claudeWithCLIDefaults, "")
-	for _, agent := range []string{"claude", "grok", "claude"} {
-		s.SetExecutionAgent("hard", agent)
-	}
-	got, _ := config.OverlayGet(savedOverlay(t, s, path), "models", "kanban", "claude", "hard_model")
-	if want := config.DefaultModels().Kanban["claude"]["hard_model"]; got != want {
-		t.Fatalf("saved model=%v want %q", got, want)
-	}
-}
+func TestProjectTabLeavingOrEditingAnAgentDropsOverride(t *testing.T) {
+	t.Run("leaving unpassed agent drops tier keys", func(t *testing.T) {
+		s, path := projectSession(t, nil, `{"kanban_agents":{"hard":"codex"},"models":{"kanban":{"codex":{"hard_model":"codex-hand"}}}}`)
+		s.SetExecutionAgent("hard", "grok")
+		after := savedOverlay(t, s, path)
+		testassert.False(t, config.OverlayHas(after, "models", "kanban", "codex", "hard_model"), "override of the left agent remained: %#v", after)
+	})
 
-func TestProjectTabSelectedChatAgentTakesTheBuiltinDefault(t *testing.T) {
-	s, path := projectSession(t, codexChatWithClaudeDefaults, "")
-	for _, agent := range []string{"claude", "grok", "claude"} {
-		s.SetChatAgent(agent)
-	}
-	got, _ := config.OverlayGet(savedOverlay(t, s, path), "models", "chat", "claude", "model")
-	if want := config.DefaultModels().Chat["claude"]["model"]; got != want {
-		t.Fatalf("saved model=%v want %q", got, want)
-	}
-}
-
-func TestProjectTabLeavingAnAgentItDidNotPassDropsItsTierKeys(t *testing.T) {
-	s, path := projectSession(t, nil, `{"kanban_agents":{"hard":"codex"},"models":{"kanban":{"codex":{"hard_model":"codex-hand"}}}}`)
-	s.SetExecutionAgent("hard", "grok")
-	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "codex", "hard_model") {
-		t.Fatalf("override of the left agent remained: %#v", after)
-	}
-}
-
-func TestProjectTabEditingAnAgentEndsItsPassing(t *testing.T) {
-	s, path := projectSession(t, codexAllTiers, `{"models":{"kanban":{"claude":{"hard_model":"hand-model"}}}}`)
-	position := executionPosition()
-	position.setAgent(s, "claude")
-	typeModel(s, position, 0, "m1")
-	position.setAgent(s, "grok")
-	if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude", "hard_model") {
-		t.Fatalf("override of the edited agent remained: %#v", after)
-	}
+	t.Run("editing passing agent ends its passing", func(t *testing.T) {
+		s, path := projectSession(t, allTiers("codex"), `{"models":{"kanban":{"claude":{"hard_model":"hand-model"}}}}`)
+		position := executionPosition()
+		position.setAgent(s, "claude")
+		typeModel(s, position, 0, "m1")
+		position.setAgent(s, "grok")
+		after := savedOverlay(t, s, path)
+		testassert.False(t, config.OverlayHas(after, "models", "kanban", "claude", "hard_model"), "override of the edited agent remained: %#v", after)
+	})
 }
 
 func TestProjectTabSaveEndsPassing(t *testing.T) {
@@ -421,28 +390,30 @@ func TestProjectTabSaveEndsPassing(t *testing.T) {
 	wantSameObject(t, savedOverlay(t, s, path), first, "models", "chat", "claude")
 }
 
-func TestGlobalSaveKeepsTheProjectTabPassing(t *testing.T) {
-	s, path := projectSession(t, codexAllTiers, `{"models":{"kanban":{"claude":{"hard_model":"hand-model","standard_model":"keep-standard"}}}}`)
-	before := readProjectFile(t, path)
-	s.SetExecutionAgent("hard", "claude")
-	setTarget(t, s, config.TargetScope)
-	s.SetLauncher("foreground")
-	testassert.NoErr(t, testassert.ErrOf(s.Save()))
-	setTarget(t, s, config.TargetOverlay)
-	s.SetExecutionAgent("hard", "grok")
-	wantSameObject(t, savedOverlay(t, s, path), before, "models", "kanban", "claude")
-}
-
-func TestProjectSaveKeepsTheGlobalTabPassing(t *testing.T) {
-	s, _ := sessionWith(t, config.TargetScope, claudeWithCLIDefaults, nil)
-	wantUnchanged(t, s, func() {
+func TestSavingOtherTabKeepsPassing(t *testing.T) {
+	t.Run("global save keeps project tab passing", func(t *testing.T) {
+		s, path := projectSession(t, allTiers("codex"), `{"models":{"kanban":{"claude":{"hard_model":"hand-model","standard_model":"keep-standard"}}}}`)
+		before := readProjectFile(t, path)
 		s.SetExecutionAgent("hard", "claude")
-		setTarget(t, s, config.TargetOverlay)
-		s.SetLauncher("foreground")
-		testassert.NoErr(t, testassert.ErrOf(s.Save()))
 		setTarget(t, s, config.TargetScope)
+		s.SetLauncher("foreground")
+		saveSession(t, s)
+		setTarget(t, s, config.TargetOverlay)
 		s.SetExecutionAgent("hard", "grok")
-	}, []string{"models", "kanban", "claude"})
+		wantSameObject(t, savedOverlay(t, s, path), before, "models", "kanban", "claude")
+	})
+
+	t.Run("project save keeps global tab passing", func(t *testing.T) {
+		s, _ := sessionWith(t, config.TargetScope, claudeWithCLIDefaults, nil)
+		wantUnchanged(t, s, func() {
+			s.SetExecutionAgent("hard", "claude")
+			setTarget(t, s, config.TargetOverlay)
+			s.SetLauncher("foreground")
+			saveSession(t, s)
+			setTarget(t, s, config.TargetScope)
+			s.SetExecutionAgent("hard", "grok")
+		}, []string{"models", "kanban", "claude"})
+	})
 }
 
 // A Project overlay that does not merge stays a draft until it is repaired, and a
@@ -457,7 +428,7 @@ func TestProjectTabTakesPassedKeysBackFromAnInvalidDraft(t *testing.T) {
 			}, nil, "tui")
 			setTarget(t, s, config.TargetOverlay)
 			position.setAgent(s, "claude")
-			testassert.Err(t, s.SetTUIField("theme", "dark"), "fixture needs an invalid draft")
+			makeInvalidDraft(t, s)
 			position.setAgent(s, "grok")
 			testassert.NoErr(t, s.RestoreSection("interface"))
 			overlay := savedOverlay(t, s, s.OverlayLocation.Path)
@@ -470,7 +441,7 @@ func TestProjectTabTakesPassedKeysBackFromAnInvalidDraft(t *testing.T) {
 			if position.name == "execution" {
 				selected = cfg.KanbanAgents["hard"]
 			}
-			testassert.Eq(t, selected, "grok", "selected=%q overlay=%#v", selected, overlay)
+			testassert.Eq(t, selected, "grok")
 		})
 	}
 }
@@ -488,9 +459,8 @@ func TestRestoringInheritanceEndsPassing(t *testing.T) {
 			s.SetExecutionAgent("hard", "claude")
 			testassert.NoErr(t, restore(s))
 			s.SetExecutionAgent("hard", "grok")
-			if after := savedOverlay(t, s, path); config.OverlayHas(after, "models", "kanban", "claude", "hard_model") {
-				t.Fatalf("restored override came back: %#v", after)
-			}
+			after := savedOverlay(t, s, path)
+			testassert.False(t, config.OverlayHas(after, "models", "kanban", "claude", "hard_model"), "restored override came back: %#v", after)
 		})
 	}
 }
@@ -499,7 +469,7 @@ func TestRestoringInheritanceEndsPassing(t *testing.T) {
 // config.json without a tui section, where a TUI key edited there does not merge.
 func untabledProjectSession(t *testing.T, overlayJSON string) *Session {
 	t.Helper()
-	s := sessionOnTrimmedConfig(t, codexAllTiers, nil, "tui")
+	s := sessionOnTrimmedConfig(t, allTiers("codex"), nil, "tui")
 	attachProjectFile(t, s, s.OverlayLocation.Path, overlayJSON)
 	setTarget(t, s, config.TargetOverlay)
 	return s
@@ -541,9 +511,7 @@ func TestProjectTabSwitchInAnInvalidDraftSavesAsInAValidOne(t *testing.T) {
 			makeInvalidDraft(t, s)
 			s.SetExecutionAgent(tc.tier, "grok")
 			testassert.NoErr(t, s.RestoreInherit("tui", "theme"))
-			if got := savedOverlay(t, s, s.OverlayLocation.Path); !reflect.DeepEqual(got, want) {
-				t.Fatalf("saved %#v, want %#v", got, want)
-			}
+			testassert.DeepEq(t, savedOverlay(t, s, s.OverlayLocation.Path), want)
 		})
 	}
 }
