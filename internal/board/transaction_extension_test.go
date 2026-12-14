@@ -122,3 +122,33 @@ func TestTransactionExtensionGuardAndAtomicRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestTransactionOperationIDMatchesStagedSnapshot(t *testing.T) {
+	root := tempBoard(t)
+	s := transactionCard(t, root, "tx-op-id", false)
+	var opID string
+	err := WithTransaction(root, LockScope{Tasks: []string{s.Entry.TaskID}}, func(tx *Transaction) error {
+		opID = tx.OperationID()
+		if opID == "" {
+			t.Fatal("tx.OperationID() returned empty string")
+		}
+		if err := tx.Put(s.Entry.TaskID, "spec.md", s.Text+"\nop-id\n"); err != nil {
+			return err
+		}
+		staged, err := tx.StagedSnapshot(s.Entry.TaskID)
+		if err != nil {
+			return err
+		}
+		if staged.OperationID != opID {
+			t.Fatalf("staged.OperationID = %q; want tx.OperationID() %q", staged.OperationID, opID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed := transactionSnapshot(t, root, s.Entry.TaskID)
+	if committed.OperationID != opID {
+		t.Fatalf("committed.OperationID = %q; want %q", committed.OperationID, opID)
+	}
+}

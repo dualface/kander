@@ -88,6 +88,9 @@ type Transaction struct {
 	reviewReads *lockedReviewReads
 }
 
+// OperationID returns the unique journal operation identifier of this transaction.
+func (tx *Transaction) OperationID() string { return tx.record.ID }
+
 // WithTransaction commits all staged writes, or leaves a prepared recovery record
 // on publication failure. No user callback runs during recovery.
 func WithTransaction(root string, scope LockScope, fn func(*Transaction) error, extensions ...TransactionExtension) (err error) {
