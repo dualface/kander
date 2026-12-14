@@ -152,6 +152,7 @@ func (g gcRun) run(ctx context.Context, o gcOptions) api.ServerGCReport {
 		} else {
 			g.compact(ctx, target, o, &project)
 			g.expireReceipts(ctx, target, o, &project)
+			g.expireRosters(ctx, target, o, &project)
 			leave()
 		}
 		report.Projects = append(report.Projects, project)

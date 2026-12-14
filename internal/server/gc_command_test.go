@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
+	"github.com/dualface/kander/v2/internal/config"
 )
 
 // gcCommandEnv points the command at target and gives it a terminal answering
@@ -167,5 +169,37 @@ func TestServerGCCommandUsesTheRunningServer(t *testing.T) {
 	code, stdout, _ = runGCCommand("--data", f.s.data, "--yes")
 	if code != 1 || !strings.Contains(stdout, "removal failed") {
 		t.Fatalf("a kept candidate: exit %d, want 1 with the reason\n%s", code, stdout)
+	}
+}
+
+func TestServerGCCommandRendersRostersAndKeptExitCode(t *testing.T) {
+	f := newGCFixture(t)
+	f.project("demo")
+	stubCompaction(t, noCompaction)
+	p := gcProject(t, f, "demo")
+	old := f.clock.now().UTC().Add(-48 * time.Hour)
+
+	// Seed one expired healthy publication roster and one damaged publication leaf.
+	_, _, _ = seedPublicationRoster(t, p.root, "pub-cli-ok", "host-a", rosterDigestHex('1'), []time.Time{old})
+	badRel, badAbs, _ := seedPublicationRoster(t, p.root, "pub-cli-bad", "host-a", rosterDigestHex('2'), []time.Time{old})
+	writeTimedFile(t, filepath.Join(badAbs, "stray.txt"), []byte("bad"), old)
+
+	gcCommandEnv(t, f.http.URL, "")
+	// JSON output always includes the non-omitempty "rosters" field and exits 1 when Rosters.Kept is non-empty.
+	code, stdout, stderr := runGCCommand("--data", f.s.data, "--dry-run", "--json", "--older-than", "1h")
+	var plan api.ServerGCReport
+	if code != 1 || json.Unmarshal([]byte(stdout), &plan) != nil || !strings.Contains(stdout, `"rosters"`) || len(plan.Projects[0].Rosters.Kept) != 1 {
+		t.Fatalf("dry-run json with kept roster: exit=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	// Verify text rendering in all three locales produces no broken placeholders and shows the kept roster.
+	t.Setenv(config.EnvLang, os.Getenv(config.EnvLang))
+	t.Setenv(config.EnvLangCLI, os.Getenv(config.EnvLangCLI))
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	for _, lang := range []string{"en", "ja", "cn"} {
+		config.ApplyLanguageArgument([]string{"--lang", lang})
+		code, stdout, stderr = runGCCommand("--data", f.s.data, "--dry-run", "--older-than", "1h")
+		if code != 1 || !strings.Contains(stdout, badRel) || strings.Contains(stdout, "<no value>") || strings.Contains(stdout, "%!") || strings.Contains(stdout, "{{") {
+			t.Fatalf("locale %s text output broken: exit=%d stdout=%q stderr=%q", lang, code, stdout, stderr)
+		}
 	}
 }

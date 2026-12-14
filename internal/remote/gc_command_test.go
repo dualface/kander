@@ -437,3 +437,42 @@ func TestGCReportWithOnlySettledReceiptsIsNotEmpty(t *testing.T) {
 		t.Fatal("a plan with a settled receipt intent member must not be empty")
 	}
 }
+
+func TestGCCommandServerRostersRenderingAndExitCode(t *testing.T) {
+	// A server plan with only staged rosters is non-empty and renders cleanly across locales.
+	rosterOnly := GCReport{Server: GCServer{Report: &api.ServerGCReport{
+		DryRun:   true,
+		Projects: []api.ServerGCProject{{Name: "demo", Rosters: api.ServerGCRosters{Rosters: 2, Files: 5, Bytes: 4096}}},
+	}}}
+	if rosterOnly.Empty() || rosterOnly.Incomplete() {
+		t.Fatalf("rosters-only plan must be non-empty and complete: empty=%v incomplete=%v", rosterOnly.Empty(), rosterOnly.Incomplete())
+	}
+
+	// A server report with Rosters.Kept makes kander gc Incomplete() -> exit 1 and renders gc.kept_roster.
+	f := newGCFixture(t)
+	c := &gcCommand{f: f, server: func(_ context.Context, req api.ServerGCRequest) (api.ServerGCReport, error) {
+		return api.ServerGCReport{
+			DryRun: req.DryRun,
+			Projects: []api.ServerGCProject{{
+				Name: "demo",
+				Rosters: api.ServerGCRosters{
+					Rosters: 1,
+					Files:   3,
+					Bytes:   2048,
+					Kept:    []api.ServerGCKept{{ID: "publication-rosters/a/b/c", Reason: "damaged entry"}},
+				},
+			}},
+		}, nil
+	}}
+	t.Setenv(config.EnvLang, os.Getenv(config.EnvLang))
+	t.Setenv(config.EnvLangCLI, os.Getenv(config.EnvLangCLI))
+	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })
+	for _, lang := range []string{"en", "ja", "cn"} {
+		config.ApplyLanguageArgument([]string{"--lang", lang})
+		code, out, errOut := c.run(t, "--dry-run")
+		if code != 1 || !strings.Contains(out, "publication-rosters/a/b/c") || !strings.Contains(out, "damaged entry") ||
+			strings.Contains(out, "<no value>") || strings.Contains(out, "%!") || strings.Contains(out, "{{") {
+			t.Fatalf("locale %s server rosters rendering failed: exit=%d out=%q err=%q", lang, code, out, errOut)
+		}
+	}
+}

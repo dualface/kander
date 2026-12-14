@@ -315,7 +315,11 @@ func printGCReport(w io.Writer, r api.ServerGCReport) {
 	}
 	fmt.Fprintln(w, config.Text(header))
 	for _, p := range r.Projects {
-		fmt.Fprintln(w, config.Text("gc.project_line", p.Name, p.Compaction.Runs, p.Compaction.Files, command.FormatBytes(p.Compaction.Bytes), p.Receipts.Files, command.FormatBytes(p.Receipts.Bytes)))
+		fmt.Fprintln(w, config.Text("gc.project_line",
+			p.Name,
+			p.Compaction.Runs, p.Compaction.Files, command.FormatBytes(p.Compaction.Bytes),
+			p.Receipts.Files, command.FormatBytes(p.Receipts.Bytes),
+			p.Rosters.Rosters, p.Rosters.Files, command.FormatBytes(p.Rosters.Bytes)))
 		for _, kept := range p.Compaction.Kept {
 			fmt.Fprintln(w, config.Text("gc.kept_run", kept.ID, oneLine(kept.Reason)))
 		}
@@ -324,6 +328,9 @@ func printGCReport(w io.Writer, r api.ServerGCReport) {
 		}
 		for _, kept := range p.Receipts.Kept {
 			fmt.Fprintln(w, config.Text("gc.kept_receipt", kept.ID, oneLine(kept.Reason)))
+		}
+		for _, kept := range p.Rosters.Kept {
+			fmt.Fprintln(w, config.Text("gc.kept_roster", kept.ID, oneLine(kept.Reason)))
 		}
 		for _, warning := range p.Warnings {
 			fmt.Fprintln(w, config.Text("gc.warning", oneLine(warning)))

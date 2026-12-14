@@ -133,14 +133,16 @@ type ServerGCProject struct {
 	Name       string             `json:"name"`
 	Compaction ServerGCCompaction `json:"compaction"`
 	Receipts   ServerGCReceipts   `json:"receipts"`
+	Rosters    ServerGCRosters    `json:"rosters"`
 	Warnings   []string           `json:"warnings,omitempty"`
 	Errors     []string           `json:"errors,omitempty"`
 }
 
 // HasWork reports whether the project part of a plan compacts a run, deletes
-// a receipt, or ends a member of an interrupted receipt gc.
+// a receipt, ends a member of an interrupted receipt gc, or removes a staged
+// roster directory or file.
 func (p ServerGCProject) HasWork() bool {
-	return p.Compaction.Runs > 0 || p.Receipts.Files > 0 || p.Receipts.Settled > 0
+	return p.Compaction.Runs > 0 || p.Receipts.Files > 0 || p.Receipts.Settled > 0 || p.Rosters.Rosters > 0 || p.Rosters.Files > 0
 }
 
 // ServerGCCompaction counts the review runs compacted (or, in a dry run, to
@@ -162,6 +164,17 @@ type ServerGCReceipts struct {
 	Files   int            `json:"files"`
 	Bytes   int64          `json:"bytes"`
 	Settled int            `json:"settled,omitempty"`
+	Kept    []ServerGCKept `json:"kept,omitempty"`
+}
+
+// ServerGCRosters counts the staged roster directories deleted (or, in a dry
+// run, to delete) along with their files and bytes. Kept lists only damaged,
+// unreadable, or unexpected entries and candidates whose removal failed;
+// active or retained rosters are skipped without appearing in Kept.
+type ServerGCRosters struct {
+	Rosters int            `json:"rosters"`
+	Files   int            `json:"files"`
+	Bytes   int64          `json:"bytes"`
 	Kept    []ServerGCKept `json:"kept,omitempty"`
 }
 
@@ -191,7 +204,7 @@ func (r ServerGCReport) Incomplete() bool {
 		return true
 	}
 	for _, p := range r.Projects {
-		if len(p.Errors) > 0 || len(p.Compaction.Kept) > 0 || len(p.Receipts.Kept) > 0 {
+		if len(p.Errors) > 0 || len(p.Compaction.Kept) > 0 || len(p.Receipts.Kept) > 0 || len(p.Rosters.Kept) > 0 {
 			return true
 		}
 	}
