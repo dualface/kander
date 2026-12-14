@@ -3,9 +3,11 @@
 package review
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,6 +18,8 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 var publicationIDPattern = regexp.MustCompile(`review-[0-9a-f]{64}`)
@@ -31,17 +35,11 @@ func (r *coordinatedRun) prepared(operation string, payload any) api.Publication
 // stored reads the publication that the wait for the holder names.
 func (r *coordinatedRun) stored(err error) api.Publication {
 	r.t.Helper()
-	if !api.IsCode(err, api.CodeEvidenceIncomplete) {
-		r.t.Fatalf("want a wait for the holder: %v", err)
-	}
+	testassert.True(r.t, api.IsCode(err, api.CodeEvidenceIncomplete), "want a wait for the holder: %v", err)
 	id := publicationIDPattern.FindString(err.Error())
-	if id == "" {
-		r.t.Fatalf("wait omits the publication: %v", err)
-	}
+	testassert.NotEq(r.t, id, "", "wait omits the publication: %v", err)
 	publication, err := r.holder.Project.Publication(r.t.Context(), id)
-	if err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoErr(r.t, err)
 	return publication
 }
 
@@ -50,22 +48,14 @@ func (r *coordinatedRun) stored(err error) api.Publication {
 func (r *coordinatedRun) view(id string) map[string]any {
 	r.t.Helper()
 	view, err := readPublicationView(r.t.Context(), r.stranger, id)
-	if err != nil {
-		r.t.Fatal(err)
-	}
+	testassert.NoErr(r.t, err)
 	return decoded(r.t, view)
 }
 
 func decoded(t *testing.T, value any) map[string]any {
 	t.Helper()
-	data, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var object map[string]any
-	if err := json.Unmarshal(data, &object); err != nil {
-		t.Fatal(err)
-	}
+	data := testkit.MarshalJSON(t, value)
+	object := testkit.UnmarshalJSON[map[string]any](t, data)
 	return object
 }
 
@@ -76,15 +66,11 @@ func at(t *testing.T, value any, path ...string) any {
 		switch v := value.(type) {
 		case map[string]any:
 			next, found := v[step]
-			if !found {
-				t.Fatalf("no %q in %v", step, v)
-			}
+			testassert.True(t, found, "no %q in %v", step, v)
 			value = next
 		case []any:
 			index, err := strconv.Atoi(step)
-			if err != nil || index < 0 || index >= len(v) {
-				t.Fatalf("no index %q in %v", step, v)
-			}
+			testassert.False(t, err != nil || index < 0 || index >= len(v), "no index %q in %v", step, v)
 			value = v[index]
 		default:
 			t.Fatalf("cannot step into %v at %q", value, step)
@@ -98,9 +84,7 @@ func at(t *testing.T, value any, path ...string) any {
 func TestPublicationViewPrintsTheStoredMaterial(t *testing.T) {
 	r := newCoordinatedRun(t, 1)
 	unlock, err := r.store.Lock("coordinated-run")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer unlock()
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: repository policy"}
 	_, _, err = r.store.Prepare(r.input(), requirements, nil, map[string][]byte{"task-context.md": []byte("frozen task")}, "test")
@@ -125,20 +109,15 @@ func TestPublicationViewPrintsTheStoredMaterial(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.publication.Operation, func(t *testing.T) {
 			got := r.view(c.publication.ID)
-			if got["publication_id"] != c.publication.ID || got["operation"] != c.publication.Operation || got["digest"] != c.publication.Digest || got["status"] != "prepared" {
-				t.Fatalf("view=%v, stored=%+v", got, c.publication)
-			}
-			if got["sanitized"] != false {
-				t.Fatalf("clean material marked sanitized: %v", got)
-			}
+			testassert.False(t, got["publication_id"] != c.publication.ID || got["operation"] != c.publication.Operation || got["digest"] != c.publication.Digest || got["status"] != "prepared", "view=%v, stored=%+v", got, c.publication)
+			testassert.Eq(t, got["sanitized"], false, "clean material marked sanitized")
 			if created, err := time.Parse(time.RFC3339Nano, got["created_at"].(string)); err != nil || !created.Equal(c.publication.CreatedAt) {
 				t.Fatalf("created_at %v, stored %v", got["created_at"], c.publication.CreatedAt)
 			}
 			member := c.publication.Members[0]
 			want := map[string]any{"task_id": member.TaskID, "revision": float64(member.Revision), "generation": float64(member.Generation), "confirmed": false, "stale": false}
-			if members := got["members"].([]any); len(members) != 1 || !equalObjects(members[0].(map[string]any), want) {
-				t.Fatalf("members=%v, want %v", members, want)
-			}
+			members := got["members"].([]any)
+			testassert.False(t, len(members) != 1 || !equalObjects(members[0].(map[string]any), want), "members=%v, want %v", members, want)
 			for path, value := range c.points {
 				var steps []string
 				if path != "" {
@@ -168,35 +147,20 @@ func TestPublicationViewSummarizesOriginalsWithoutContent(t *testing.T) {
 	_, err := r.coordinate.PrepareReviewAuthority(t.Context(), request, r.ids[:1], "")
 	publication := r.stored(err)
 	view, err := readPublicationView(t.Context(), r.stranger, publication.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	printed, err := json.Marshal(view)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	printed := testkit.MarshalJSON(t, view)
 	for _, leaked := range []string{"SECRET-FILE-CONTENT", "literal", "control", "U0VDUkVU"} {
-		if strings.Contains(string(printed), leaked) {
-			t.Fatalf("the output holds file content %q: %s", leaked, printed)
-		}
+		testassert.NotContains(t, string(printed), leaked, "the output holds file content")
 	}
 	files, ok := at(t, decoded(t, view), "payload", "originals").([]any)
-	if !ok || len(files) != 3 {
-		t.Fatalf("originals=%v, want three entries", files)
-	}
+	testassert.False(t, !ok || len(files) != 3, "originals=%v, want three entries", files)
 	sum := sha256.Sum256([]byte(content))
 	first := files[0].(map[string]any)
-	if len(first) != 3 || first["name"] != "task-context.md" || first["bytes"] != float64(len(content)) || first["sha256"] != hex.EncodeToString(sum[:]) {
-		t.Fatalf("first entry=%v", first)
-	}
+	testassert.False(t, len(first) != 3 || first["name"] != "task-context.md" || first["bytes"] != float64(len(content)) || first["sha256"] != hex.EncodeToString(sum[:]), "first entry=%v", first)
 	for _, file := range files[1:] {
-		if name := file.(map[string]any)["name"]; name != "x<U+0001>.md" {
-			t.Fatalf("name=%v, want the cleaned name", name)
-		}
+		testassert.Eq(t, file.(map[string]any)["name"], "x<U+0001>.md", "name")
 	}
-	if view.Sanitized != true {
-		t.Fatal("a cleaned file name left sanitized false")
-	}
+	testassert.Eq(t, view.Sanitized, true, "a cleaned file name left sanitized false")
 }
 
 // The material is written by the orchestrator. Whatever it holds, the strings a reader
@@ -207,40 +171,27 @@ func TestPublicationViewCleansUntrustedText(t *testing.T) {
 	payload := map[string]any{"note": hostile, "list": []string{hostile}, hostile: "value", "nested": map[string]any{hostile: hostile}, "count": json.Number("12345678901234567890")}
 	publication := r.prepared("review-assign", payload)
 	view, err := readPublicationView(t.Context(), r.stranger, publication.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	got := decoded(t, view)
-	if got["sanitized"] != true {
-		t.Fatalf("sanitized=%v", got["sanitized"])
-	}
+	testassert.Eq(t, got["sanitized"], true, "sanitized")
 	texts := stringsOf(got)
-	if len(texts) == 0 {
-		t.Fatal("the view has no strings")
-	}
+	testassert.NotEq(t, len(texts), 0, "the view has no strings")
 	for _, s := range texts {
 		for _, r := range s {
-			if unsafeRune(r) {
-				t.Fatalf("the decoded string %q holds %U", s, r)
-			}
+			testassert.False(t, unsafeRune(r), "the decoded string %q holds %U", s, r)
 		}
 	}
 	note := at(t, got["payload"], "note").(string)
 	for _, marker := range []string{"<U+001B>", "<U+0007>", "<U+0000>", "<U+007F>", "<U+0085>", "<U+202E>", "<U+2067>", "<U+200E>", "<U+200F>", "<U+061C>", "ok\tline\nend"} {
-		if !strings.Contains(note, marker) {
-			t.Fatalf("note %q omits %q", note, marker)
-		}
+		testassert.Contains(t, note, marker, "note")
 	}
 	// A whole escape sequence is one marker, not a marker and the rest of the sequence.
 	for _, rest := range []string{"[31m", "]0;title", "http://x"} {
-		if strings.Contains(note, rest) {
-			t.Fatalf("note %q keeps %q of an escape sequence", note, rest)
-		}
+		testassert.NotContains(t, note, rest, "note")
 	}
 	// A number keeps every digit it was stored with.
-	if printed, err := json.Marshal(view); err != nil || !strings.Contains(string(printed), `"count":12345678901234567890`) {
-		t.Fatalf("count was rewritten: %s %v", printed, err)
-	}
+	printed, err := json.Marshal(view)
+	testassert.False(t, err != nil || !strings.Contains(string(printed), `"count":12345678901234567890`), "count was rewritten: %s %v", printed, err)
 	if clean := r.view(r.prepared("review-assign", map[string]any{"note": "plain"}).ID); clean["sanitized"] != false {
 		t.Fatalf("clean material: sanitized=%v", clean["sanitized"])
 	}
@@ -275,14 +226,10 @@ func TestPublicationViewTruncatesLongText(t *testing.T) {
 	exact := strings.Repeat("界", 4096)
 	long := strings.Repeat("界", 4097)
 	got := r.view(r.prepared("review-assign", map[string]any{"exact": exact, "long": long}).ID)
-	if at(t, got["payload"], "exact") != exact {
-		t.Fatal("a value of 4096 characters was cut")
-	}
+	testassert.Eq[any](t, at(t, got["payload"], "exact"), exact, "a value of 4096 characters was cut")
 	cut := at(t, got["payload"], "long").(map[string]any)
 	sum := sha256.Sum256([]byte(long))
-	if len(cut) != 4 || cut["text"] != exact || cut["truncated"] != true || cut["length"] != float64(4097) || cut["sha256"] != hex.EncodeToString(sum[:]) {
-		t.Fatalf("long value printed as %v", cut)
-	}
+	testassert.False(t, len(cut) != 4 || cut["text"] != exact || cut["truncated"] != true || cut["length"] != float64(4097) || cut["sha256"] != hex.EncodeToString(sum[:]), "long value printed as %v", cut)
 }
 
 // confirmed reads only the confirmation records of the publication; stale reads the card of
@@ -295,15 +242,12 @@ func TestPublicationViewConfirmedAndStale(t *testing.T) {
 	}
 	confirm := func(t *testing.T, r *coordinatedRun, publication api.Publication) {
 		t.Helper()
-		if _, err := r.holder.ConfirmReviewPublication(t.Context(), publication.ID, r.ids[0]); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(r.holder.ConfirmReviewPublication(t.Context(), publication.ID, r.ids[0])))
 	}
 	t.Run("before and after the confirmation", func(t *testing.T) {
 		r, publication := prepare(t)
-		if got := member(r.view(publication.ID)); got["confirmed"] != false || got["stale"] != false {
-			t.Fatalf("unconfirmed member=%v", got)
-		}
+		got := member(r.view(publication.ID))
+		testassert.False(t, got["confirmed"] != false || got["stale"] != false, "unconfirmed member=%v", got)
 		confirm(t, r, publication)
 		if got := member(r.view(publication.ID)); got["confirmed"] != true || got["stale"] != false {
 			t.Fatalf("confirmed member=%v", got)
@@ -313,20 +257,13 @@ func TestPublicationViewConfirmedAndStale(t *testing.T) {
 		r, publication := prepare(t)
 		confirm(t, r, publication)
 		card, err := r.holder.Project.Show(t.Context(), r.ids[0])
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		own, _, err := r.holder.Credential(r.ids[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = r.holder.Project.PutDocument(t.Context(), "", r.ids[0], api.Document{Path: "spec.md", Text: card.Text + "\nNote.\n", ExpectedRevision: card.Revision}, own.Claim()); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, testassert.ErrOf(r.holder.Project.PutDocument(t.Context(), "", r.ids[0], api.Document{Path: "spec.md", Text: card.Text + "\nNote.\n", ExpectedRevision: card.Revision}, own.Claim())))
 		// The confirmation record is unchanged; the card is not the version it names.
-		if got := member(r.view(publication.ID)); got["confirmed"] != true || got["stale"] != true {
-			t.Fatalf("member of a changed card=%v", got)
-		}
+		got := member(r.view(publication.ID))
+		testassert.False(t, got["confirmed"] != true || got["stale"] != true, "member of a changed card=%v", got)
 	})
 	t.Run("another execution took the card over", func(t *testing.T) {
 		now := time.Now()
@@ -337,29 +274,19 @@ func TestPublicationViewConfirmedAndStale(t *testing.T) {
 		// The lease of the first execution runs out and a second execution takes the card.
 		now = now.Add(24 * time.Hour)
 		own, _, err := r.holder.Credential(r.ids[0])
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		next, err := r.coordinate.Project.Takeover(t.Context(), "stale-takeover", r.ids[0], api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "second-execution", Owner: "codex", Decision: "stale fixture", ExpectedGeneration: own.Generation})
-		if err != nil || next.Claim.Generation == own.Generation {
-			t.Fatalf("takeover: %+v %v", next, err)
-		}
-		if got := member(r.view(publication.ID)); got["stale"] != true {
-			t.Fatalf("member of a card another execution holds=%v", got)
-		}
+		testassert.False(t, err != nil || next.Claim.Generation == own.Generation, "takeover: %+v %v", next, err)
+		got := member(r.view(publication.ID))
+		testassert.False(t, got["stale"] != true, "member of a card another execution holds=%v", got)
 	})
 	t.Run("the card has no live claim", func(t *testing.T) {
 		r, publication := prepare(t)
 		own, _, err := r.holder.Credential(r.ids[0])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.holder.Project.Move(t.Context(), "", r.ids[0], api.Move{State: "trash", Result: "trashed", Reason: "left the batch", Decision: "stale fixture"}, own.Claim()); err != nil {
-			t.Fatal(err)
-		}
-		if got := member(r.view(publication.ID)); got["stale"] != true {
-			t.Fatalf("member of a card with no claim=%v", got)
-		}
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, testassert.ErrOf(r.holder.Project.Move(t.Context(), "", r.ids[0], api.Move{State: "trash", Result: "trashed", Reason: "left the batch", Decision: "stale fixture"}, own.Claim())))
+		got := member(r.view(publication.ID))
+		testassert.False(t, got["stale"] != true, "member of a card with no claim=%v", got)
 	})
 }
 
@@ -388,9 +315,8 @@ func TestMemberConfirmedNeedsARecordThatMatchesThePublicationAndTheMember(t *tes
 		"another revision":   {publication(other(func(a *api.PublicationApproval) { a.Revision = 5 })), false},
 		"another generation": {publication(other(func(a *api.PublicationApproval) { a.Generation = 3 })), false},
 	} {
-		if got := remote.MemberConfirmed(c.publication, member); got != c.want {
-			t.Errorf("%s: confirmed=%v, want %v", name, got, c.want)
-		}
+		got := remote.MemberConfirmed(c.publication, member)
+		testassert.CheckFalse(t, got != c.want, "%s: confirmed=%v, want %v", name, got, c.want)
 	}
 }
 
@@ -400,23 +326,15 @@ func TestConfirmResultListsTheMembersThatStillWait(t *testing.T) {
 	_, err := r.coordinate.ReviewAuthority(t.Context(), "review-assign", board.ReviewAssignment{RunID: "coordinated-run", BatchID: "coordinated-batch", Author: "coordinator", Basis: "two members", Items: map[string][]string{}}, r.ids)
 	publication := r.stored(err)
 	first, err := confirmPublication(t.Context(), r.holder, publication.ID, r.ids[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	if first.Operation != "review-assign" || first.Status != "confirmed" || first.Digest != publication.Digest || first.TaskID != r.ids[0] || !slices.Equal(first.Pending, r.ids[1:]) {
 		t.Fatalf("first=%+v, want %s pending", first, r.ids[1])
 	}
 	second, err := confirmPublication(t.Context(), r.holder, publication.ID, r.ids[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Pending == nil || len(second.Pending) != 0 {
-		t.Fatalf("second=%+v, want an empty pending array", second)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, second.Pending == nil || len(second.Pending) != 0, "second=%+v, want an empty pending array", second)
 	printed, err := json.Marshal(second)
-	if err != nil || !strings.Contains(string(printed), `"pending":[]`) {
-		t.Fatalf("printed=%s %v", printed, err)
-	}
+	testassert.False(t, err != nil || !strings.Contains(string(printed), `"pending":[]`), "printed=%s %v", printed, err)
 }
 
 // A file the client left empty is a nil byte slice, which JSON writes as null: it prints as an
@@ -426,13 +344,368 @@ func TestPublicationViewReadsAnEmptyOriginal(t *testing.T) {
 	request := api.ReviewPrepare{Input: r.input(), Requirements: map[string]string{"PMQA": "required"}, Originals: map[string][]byte{"review-context.md": nil, "task-context.md": []byte("frozen")}, Version: "test", WriterHash: strings.Repeat("b", 64)}
 	_, err := r.coordinate.PrepareReviewAuthority(t.Context(), request, r.ids[:1], "")
 	publication := r.stored(err)
-	if !strings.Contains(string(publication.Payload), `"review-context.md":null`) {
-		t.Fatalf("the stored material does not hold the null: %s", publication.Payload)
-	}
+	testassert.Contains(t, string(publication.Payload), `"review-context.md":null`, "the stored material does not hold the null")
 	files := at(t, r.view(publication.ID), "payload", "originals").([]any)
 	empty := sha256.Sum256(nil)
 	first := files[0].(map[string]any)
-	if len(files) != 2 || first["name"] != "review-context.md" || first["bytes"] != float64(0) || first["sha256"] != hex.EncodeToString(empty[:]) {
-		t.Fatalf("originals=%v", files)
+	testassert.False(t, len(files) != 2 || first["name"] != "review-context.md" || first["bytes"] != float64(0) || first["sha256"] != hex.EncodeToString(empty[:]), "originals=%v", files)
+}
+
+const hangs = time.Duration(-1)
+
+func ms(v float64) time.Duration { return time.Duration(v * float64(time.Millisecond)) }
+
+type simRead struct {
+	start, budget time.Duration
+	completed     bool
+}
+
+// recheckSim is a controlled clock with process snapshots that take simulated time. A snapshot samples the
+// process table when its read starts. It serves one member, which is alive until exitAt, and it is canceled
+// when its budget ends first. Nothing here depends on the real clock.
+type recheckSim struct {
+	at        time.Duration
+	snapshot  func(start time.Duration, call int) time.Duration
+	exitAt    time.Duration
+	overshoot time.Duration
+	failAt    map[int]error
+	readDelay time.Duration // scheduling delay before a read creates its context
+	reads     []simRead
+}
+
+func constSnapshot(d time.Duration) func(time.Duration, int) time.Duration {
+	return func(time.Duration, int) time.Duration { return d }
+}
+
+func newSim(snapshot time.Duration, exitAt time.Duration) *recheckSim {
+	return &recheckSim{snapshot: constSnapshot(snapshot), exitAt: exitAt}
+}
+
+var simBase = time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+
+func (s *recheckSim) clock() recheckClock {
+	return recheckClock{
+		now: func() time.Time { return simBase.Add(s.at) },
+		sleep: func(d time.Duration) {
+			s.at += d + s.overshoot
+		},
+		table: s.table,
+	}
+}
+
+func (s *recheckSim) table(limit time.Duration, hard time.Time) (map[int]procInfo, error) {
+	call := len(s.reads)
+	s.at += s.readDelay
+	start := s.at
+	if !hard.IsZero() {
+		limit = min(limit, hard.Sub(simBase.Add(start)))
+	}
+	if err := s.failAt[call]; err != nil {
+		s.reads = append(s.reads, simRead{start: start, budget: limit})
+		return nil, err
+	}
+	took := s.snapshot(start, call)
+	if limit <= 0 || took == hangs || took >= limit {
+		s.reads = append(s.reads, simRead{start: start, budget: limit})
+		s.at += max(limit, 0)
+		return nil, context.DeadlineExceeded
+	}
+	s.reads = append(s.reads, simRead{start: start, budget: limit, completed: true})
+	s.at += took
+	if start >= s.exitAt {
+		return map[int]procInfo{}, nil
+	}
+	return map[int]procInfo{100: member("a")}, nil
+}
+
+func (s *recheckSim) completed() int {
+	n := 0
+	for _, r := range s.reads {
+		if r.completed {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *recheckSim) positiveReads() []simRead {
+	var reads []simRead
+	for _, r := range s.reads {
+		if r.budget > 0 {
+			reads = append(reads, r)
+		}
+	}
+	return reads
+}
+
+// baselineRecheck is the schedule of v1.1.0 to v1.5.2, kept as the comparison for the extended schedule. It
+// returns true when the result would be rejected.
+func baselineRecheck(c recheckClock) bool {
+	deadline := c.now().Add(reviewerRecheckLimit)
+	for {
+		table, err := c.table(min(recheckSnapshotLimit, deadline.Sub(c.now())), time.Time{})
+		if err != nil {
+			return true
+		}
+		if len(table) == 0 {
+			return false
+		}
+		if deadline.Sub(c.now()) < recheckPollInterval+recheckSnapshotLimit {
+			return true
+		}
+		c.sleep(recheckPollInterval)
+	}
+}
+
+// runRecheck runs the recheck of the observer against the simulation.
+func runRecheck(s *recheckSim) (collection processCollection, empty bool) {
+	return newGroupObserver(fakeGroup(), s.clock()).collect(true)
+}
+
+func baselineRejects(s *recheckSim) bool { return baselineRecheck(s.clock()) }
+
+func TestRecheckUsesTheFullWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		sim          func() *recheckSim
+		baselineFail bool
+		completed    int
+	}{
+		{"fast snapshot, exit at 700", func() *recheckSim { return newSim(ms(5), ms(700)) }, true, 0},
+		{"snapshot 201, exit at 400", func() *recheckSim { return newSim(ms(201), ms(400)) }, true, 0},
+		{"slow first snapshot 465, then fast", func() *recheckSim {
+			s := newSim(ms(5), ms(100))
+			s.snapshot = func(_ time.Duration, call int) time.Duration {
+				if call == 0 {
+					return ms(465)
+				}
+				return ms(5)
+			}
+			return s
+		}, true, 2},
+		{"snapshot 480 each", func() *recheckSim { return newSim(ms(480), ms(100)) }, true, 2},
+		{"snapshot 400, exit at 430", func() *recheckSim { return newSim(ms(400), ms(430)) }, false, 0},
+		{"first snapshot 449.5 with 1 ms overshoot", func() *recheckSim {
+			s := newSim(ms(5), ms(100))
+			s.overshoot = ms(1)
+			s.snapshot = func(_ time.Duration, call int) time.Duration {
+				if call == 0 {
+					return ms(449.5)
+				}
+				return ms(460)
+			}
+			return s
+		}, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testassert.Eq(t, baselineRejects(tc.sim()), tc.baselineFail, "baseline rejects")
+			s := tc.sim()
+			collection, empty := runRecheck(s)
+			testassert.False(t, collection.lingering || !empty || collection.evidence.Observation.Failed, "%+v reads=%+v", collection, s.reads)
+			if tc.completed != 0 && s.completed() != tc.completed {
+				t.Fatalf("completed observations = %d, want %d: %+v", s.completed(), tc.completed, s.reads)
+			}
+		})
+	}
+}
+
+func TestRecheckKeepsAnAliveMemberRejected(t *testing.T) {
+	s := newSim(ms(5), time.Hour)
+	collection, empty := runRecheck(s)
+	got := outcomes(collection.evidence)
+	testassert.False(t, !collection.lingering || empty || collection.evidence.Observation.Failed || got["100/a"] != memberLeftover, "%+v %v", collection, got)
+	testassert.False(t, s.at > reviewerRecheckLimit || s.at < reviewerRecheckLimit-recheckSnapshotLimit, "recheck ended at %v", s.at)
+}
+
+func TestRecheckWithSlowSnapshotsReadsTwice(t *testing.T) {
+	s := newSim(ms(400), time.Hour)
+	collection, _ := runRecheck(s)
+	testassert.False(t, !collection.lingering || len(s.reads) != 2 || s.at != ms(850), "reads=%+v end=%v", s.reads, s.at)
+}
+
+func TestTruncatedObservationJudgesTheLastCompletedOne(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		sim   func() *recheckSim
+		reads int
+	}{
+		{"single completed observation", func() *recheckSim {
+			s := newSim(ms(5), time.Hour)
+			s.overshoot = ms(40)
+			s.snapshot = func(_ time.Duration, call int) time.Duration {
+				if call == 0 {
+					return ms(440)
+				}
+				return hangs
+			}
+			return s
+		}, 2},
+		{"several completed observations", func() *recheckSim {
+			s := newSim(ms(5), time.Hour)
+			s.snapshot = func(start time.Duration, _ int) time.Duration {
+				if start > ms(600) {
+					return hangs
+				}
+				return ms(5)
+			}
+			return s
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := tc.sim()
+			collection, empty := runRecheck(s)
+			got := outcomes(collection.evidence)
+			testassert.False(t, !collection.lingering || empty || collection.evidence.Observation.Failed || got["100/a"] != memberLeftover, "%+v %v", collection, got)
+			last := s.reads[len(s.reads)-1]
+			testassert.False(t, last.completed || last.budget >= recheckSnapshotLimit || last.start+last.budget != reviewerRecheckLimit, "the last read must be canceled at the limit: %+v", s.reads)
+			testassert.False(t, tc.reads != 0 && (len(s.reads) != tc.reads || s.completed() != 1), "%+v", s.reads)
+		})
+	}
+}
+
+func TestOvershootPastTheLimitReadsNothingMore(t *testing.T) {
+	s := newSim(ms(440), time.Hour)
+	s.overshoot = ms(600)
+	collection, _ := runRecheck(s)
+	got := outcomes(collection.evidence)
+	testassert.False(t, len(s.reads) != 1 || !collection.lingering || collection.evidence.Observation.Failed || got["100/a"] != memberLeftover, "%+v %+v", s.reads, collection)
+}
+
+func TestFailedObservationIsNotATruncation(t *testing.T) {
+	t.Run("hung read with a full budget", func(t *testing.T) {
+		s := newSim(ms(5), time.Hour)
+		s.snapshot = func(_ time.Duration, call int) time.Duration {
+			if call == 0 {
+				return ms(5)
+			}
+			return hangs
+		}
+		collection, _ := runRecheck(s)
+		testassert.False(t, !collection.lingering || !collection.evidence.Observation.Failed || s.reads[1].budget != recheckSnapshotLimit, "%+v %+v", collection, s.reads)
+	})
+	t.Run("another error after two completed observations", func(t *testing.T) {
+		s := newSim(ms(205), time.Hour)
+		s.failAt = map[int]error{2: errors.New("snapshot refused")}
+		collection, _ := runRecheck(s)
+		testassert.False(t, s.completed() != 2 || s.reads[2].budget >= recheckSnapshotLimit, "%+v", s.reads)
+		testassert.False(t, !collection.lingering || !collection.evidence.Observation.Failed, "%+v", collection)
+	})
+}
+
+// TestExtendedScheduleKeepsTheBaselinePrefix runs the baseline and the recheck over the same grid. A result
+// the baseline passed stays passed, and every read the baseline made with a positive budget starts at the same
+// time with the same budget.
+func TestExtendedScheduleKeepsTheBaselinePrefix(t *testing.T) {
+	var snapshots, exits []time.Duration
+	for v := 1; v <= 500; v += 5 {
+		snapshots = append(snapshots, ms(float64(v)))
+	}
+	snapshots = append(snapshots, ms(500))
+	for v := 1; v <= 1100; v += 5 {
+		exits = append(exits, ms(float64(v)))
+	}
+	exits = append(exits, ms(1100))
+	for _, overshoot := range []time.Duration{0, ms(1), ms(10), ms(25)} {
+		for _, snapshot := range snapshots {
+			for _, exit := range exits {
+				base := &recheckSim{snapshot: constSnapshot(snapshot), exitAt: exit, overshoot: overshoot}
+				baselineRejected := baselineRejects(base)
+				s := &recheckSim{snapshot: constSnapshot(snapshot), exitAt: exit, overshoot: overshoot}
+				o := newGroupObserver(fakeGroup(), s.clock())
+				live, err := o.recheck()
+				rejected := err != nil || o.hasUnattributed(live)
+				testassert.False(t, !baselineRejected && rejected, "snapshot %v exit %v overshoot %v: baseline passed, recheck rejected", snapshot, exit, overshoot)
+				want, got := base.positiveReads(), s.positiveReads()
+				testassert.False(t, len(got) < len(want), "snapshot %v exit %v overshoot %v: reads %+v, baseline %+v", snapshot, exit, overshoot, got, want)
+				for i := range want {
+					testassert.Eq(t, got[i], want[i], "snapshot %v exit %v overshoot %v: read %d is %+v, baseline %+v", snapshot, exit, overshoot, i, got[i], want[i])
+				}
+				end := s.at
+				testassert.False(t, end > reviewerRecheckLimit+overshoot, "snapshot %v exit %v overshoot %v: ended at %v", snapshot, exit, overshoot, end)
+			}
+		}
+	}
+}
+
+// TestDelayBeforeAReadDoesNotMoveTheEndOfTheRecheck delays every read by 1 ms before it creates its context.
+// The planned last read starts at 897 ms with 5 ms snapshots behind it, but this one takes 103.5 ms. A read
+// samples the process table when it starts, so this one sees the member gone at 897 ms. Its completion is
+// what falls late: counted from the delayed start, its budget would end at 1001 ms and it would finish at
+// 1000.5 ms, after the 1 second limit. The absolute end of the recheck cancels it, and the last completed
+// observation still decides. The simulated read applies the end itself, so the production read is checked
+// apart in TestReadEndsAtTheEndOfTheRecheck.
+func TestDelayBeforeAReadDoesNotMoveTheEndOfTheRecheck(t *testing.T) {
+	s := newSim(ms(5), ms(890))
+	s.readDelay = ms(1)
+	s.snapshot = func(start time.Duration, _ int) time.Duration {
+		if start >= ms(890) {
+			return ms(103.5)
+		}
+		return ms(5)
+	}
+	collection, empty := runRecheck(s)
+	got := outcomes(collection.evidence)
+	last := s.reads[len(s.reads)-1]
+	testassert.False(t, !collection.lingering || empty || collection.evidence.Observation.Failed || got["100/a"] != memberLeftover, "%+v %v reads=%+v", collection, got, s.reads)
+	testassert.False(t, last.completed || last.start < ms(890) || last.start+last.budget != reviewerRecheckLimit, "the last read must start late and be canceled at the limit: %+v", s.reads)
+}
+
+// TestCutOffByTheEndOfTheRecheckIsNotAFailure plans a full 500 ms budget for the second read, which starts
+// at 499.5 ms. The 1 ms delay before it creates its context leaves 499.5 ms to the end of the recheck, so the
+// read is canceled there with a planned budget of 500 ms. It is still a cut-off, not an observation failure.
+func TestCutOffByTheEndOfTheRecheckIsNotAFailure(t *testing.T) {
+	s := newSim(ms(5), time.Hour)
+	s.readDelay = ms(1)
+	s.snapshot = func(_ time.Duration, call int) time.Duration {
+		if call == 0 {
+			return ms(448.5)
+		}
+		return hangs
+	}
+	collection, empty := runRecheck(s)
+	got := outcomes(collection.evidence)
+	testassert.False(t, len(s.reads) != 2 || s.reads[1].budget >= recheckSnapshotLimit, "the second read must be clamped by the end of the recheck: %+v", s.reads)
+	testassert.False(t, !collection.lingering || empty || collection.evidence.Observation.Failed || got["100/a"] != memberLeftover || s.at != reviewerRecheckLimit, "%+v %v end=%v reads=%+v", collection, got, s.at, s.reads)
+}
+
+// TestReadEndsAtTheEndOfTheRecheck runs the production read with a stand-in table reader that records the
+// deadline of its context. The end of the recheck wins when it comes before the budget, and the budget wins
+// otherwise.
+func TestReadEndsAtTheEndOfTheRecheck(t *testing.T) {
+	deadlines := make(chan time.Time, 3)
+	injectRead(t, func(ctx context.Context) (map[int]procInfo, error) {
+		deadline, _ := ctx.Deadline()
+		deadlines <- deadline
+		return map[int]procInfo{}, nil
+	})
+	hard := time.Now().Add(250 * time.Millisecond)
+	testassert.NoErr(t, testassert.ErrOf(boundedProcessTable(recheckSnapshotLimit, hard)))
+	if got := <-deadlines; !got.Equal(hard) {
+		t.Fatalf("the read deadline is %v, want %v", got, hard)
+	}
+	for _, hard := range []time.Time{time.Now().Add(time.Hour), {}} {
+		before := time.Now()
+		testassert.NoErr(t, testassert.ErrOf(boundedProcessTable(recheckSnapshotLimit, hard)))
+		got := <-deadlines
+		testassert.False(t, got.Before(before.Add(recheckSnapshotLimit)) || got.After(time.Now().Add(recheckSnapshotLimit)), "the read deadline for limit %v is %v, want a deadline within the snapshot budget", hard, got)
+	}
+}
+
+func TestSnapshotReadErrorAfterTheDeadlineIsTheDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Nanosecond)
+	defer cancel()
+	<-ctx.Done()
+	deadline, _ := ctx.Deadline()
+	before := deadline.Add(-time.Millisecond)
+	_, err := settleTableRead(ctx, before, nil, errors.New("signal: killed"))
+	testassert.ErrIs(t, err, context.DeadlineExceeded)
+	failure := errors.New("snapshot refused")
+	testassert.ErrIs(t, testassert.ErrOf(settleTableRead(t.Context(), before, nil, failure)), failure)
+	table := map[int]procInfo{1: member("a")}
+	if got, err := settleTableRead(ctx, before, table, nil); err != nil || len(got) != 1 {
+		t.Fatalf("a read that finished inside its budget stays completed when it is received late: %v %v", got, err)
+	}
+	if got, err := settleTableRead(ctx, deadline.Add(time.Millisecond), map[int]procInfo{}, nil); !errors.Is(err, context.DeadlineExceeded) || got != nil {
+		t.Fatalf("a read that finished after the deadline is the deadline: %v %v", got, err)
 	}
 }

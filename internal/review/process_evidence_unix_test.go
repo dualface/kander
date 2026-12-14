@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 const leaderPID = 4242
@@ -61,13 +63,8 @@ func outcomes(e *processEvidence) map[string]string {
 func archivedEvidence(t *testing.T, root, runID string) (*processEvidence, string) {
 	t.Helper()
 	data, err := board.ReadReviewOriginal(root, runID, board.ReviewProcessEvidence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var evidence processEvidence
-	if err = json.Unmarshal(data, &evidence); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	evidence := testkit.UnmarshalJSON[processEvidence](t, data)
 	return &evidence, string(data)
 }
 
@@ -82,9 +79,7 @@ func waitProcessGone(t *testing.T, pid int) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		table, err := snapshotProcessTable(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		if info, ok := table[pid]; !ok || info.zombie {
 			return
 		}
@@ -96,9 +91,7 @@ func waitProcessGone(t *testing.T, pid int) {
 func readPID(t *testing.T, path string) int {
 	t.Helper()
 	pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, path)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return pid
 }
 
@@ -117,15 +110,11 @@ type releaseGate struct {
 func newReleaseGate(t *testing.T, dir string) *releaseGate {
 	t.Helper()
 	g := &releaseGate{t: t, path: filepath.Join(dir, "release.fifo"), pidFile: filepath.Join(dir, "gated.pid")}
-	if err := syscall.Mkfifo(g.path, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, syscall.Mkfifo(g.path, 0o600))
 	// The read-write open keeps the child's open from waiting for a writer and lets the release write without
 	// waiting for the child to reach its read.
 	fifo, err := os.OpenFile(g.path, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	g.fifo = fifo
 	// A failed test must not leave the child blocked either.
 	t.Cleanup(func() {
@@ -148,9 +137,7 @@ func (g *releaseGate) release() {
 		return
 	}
 	g.released = true
-	if _, err := g.fifo.Write([]byte("\n")); err != nil {
-		g.t.Errorf("releasing the gated child: %v", err)
-	}
+	testassert.CheckNoErr(g.t, testassert.ErrOf(g.fifo.Write([]byte("\n"))), "releasing the gated child")
 }
 
 func (g *releaseGate) childPID() int {
@@ -211,20 +198,12 @@ func TestChildExitingDuringRecheckIsNotLeftover(t *testing.T) {
 	injectRead(t, gate.read)
 	reviewerChild(t, h, gate.script())
 	code, out, stderr := captureRun(t, args)
-	if code != 0 || !strings.Contains(out, "REPORT BODY") {
-		t.Fatalf("%d %q %s", code, out, stderr)
-	}
+	testassert.False(t, code != 0 || !strings.Contains(out, "REPORT BODY"), "%d %q %s", code, out, stderr)
 	evidence, _ := archivedEvidence(t, root, "stable")
-	if !evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillNotSent || !evidence.Cleanup.Collected {
-		t.Fatalf("%+v", evidence)
-	}
-	if len(evidence.Members) == 0 {
-		t.Fatal("the exiting child must be recorded")
-	}
+	testassert.False(t, !evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillNotSent || !evidence.Cleanup.Collected, "%+v", evidence)
+	testassert.NotEq(t, len(evidence.Members), 0, "the exiting child must be recorded")
 	for _, m := range evidence.Members {
-		if m.Outcome != memberExited {
-			t.Fatalf("%+v", m)
-		}
+		testassert.Eq(t, m.Outcome, memberExited)
 	}
 }
 
@@ -235,20 +214,12 @@ func TestChildExitingLateInTheRecheckIsNotLeftover(t *testing.T) {
 	h, root, args := archiveHarness(t)
 	reviewerChild(t, h, "(sleep 0.7) >/dev/null 2>&1 &")
 	code, out, stderr := captureRun(t, args)
-	if code != 0 || !strings.Contains(out, "REPORT BODY") {
-		t.Fatalf("%d %q %s", code, out, stderr)
-	}
+	testassert.False(t, code != 0 || !strings.Contains(out, "REPORT BODY"), "%d %q %s", code, out, stderr)
 	evidence, _ := archivedEvidence(t, root, "stable")
-	if !evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillNotSent || !evidence.Cleanup.Collected || evidence.Observation.Failed {
-		t.Fatalf("%+v", evidence)
-	}
-	if len(evidence.Members) == 0 {
-		t.Fatal("the exiting child must be recorded")
-	}
+	testassert.False(t, !evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillNotSent || !evidence.Cleanup.Collected || evidence.Observation.Failed, "%+v", evidence)
+	testassert.NotEq(t, len(evidence.Members), 0, "the exiting child must be recorded")
 	for _, m := range evidence.Members {
-		if m.Outcome != memberExited {
-			t.Fatalf("%+v", m)
-		}
+		testassert.Eq(t, m.Outcome, memberExited)
 	}
 }
 
@@ -257,47 +228,30 @@ func TestLeftoverIsRejectedCollectedAndAttributed(t *testing.T) {
 	pidFile := filepath.Join(h.root, "child.pid")
 	secret := "argv-secret-value"
 	privateDir := filepath.Join(h.root, "private dir")
-	if err := os.Mkdir(privateDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Mkdir(privateDir, 0o755))
 	helper := filepath.Join(privateDir, "helper")
 	writeFake(t, helper, "#!/bin/sh\nexec sleep 20\n")
 	reviewerChild(t, h, fmt.Sprintf("%q %s >/dev/null 2>&1 &\nprintf '%%s\\n' \"$!\" > %q", helper, secret, pidFile))
 	code, _, stderr := captureRun(t, args)
 	location := "reviews/stable/" + board.ReviewProcessEvidence
-	if code != 2 || !strings.Contains(stderr, "background child processes") || !strings.Contains(stderr, location) {
-		t.Fatalf("%d %s", code, stderr)
-	}
+	testassert.False(t, code != 2 || !strings.Contains(stderr, "background child processes") || !strings.Contains(stderr, location), "%d %s", code, stderr)
 	pid := readPID(t, pidFile)
 	waitProcessGone(t, pid)
 	run, err := board.ReadReviewRun(root, "stable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.ExecutionStatus != "failed" || !strings.Contains(run.FailureReason, location) {
-		t.Fatalf("%+v", run)
-	}
-	if err = board.ReviewPublicationComplete(root, "stable"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, run.ExecutionStatus != "failed" || !strings.Contains(run.FailureReason, location), "%+v", run)
+	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
 	evidence, raw := archivedEvidence(t, root, "stable")
-	if !evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillSent || !evidence.Cleanup.Collected {
-		t.Fatalf("%+v", evidence)
-	}
+	testassert.False(t, !evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillSent || !evidence.Cleanup.Collected, "%+v", evidence)
 	var found *processMember
 	for i, m := range evidence.Members {
 		if m.PID == pid {
 			found = &evidence.Members[i]
 		}
 	}
-	if found == nil || found.Outcome != memberLeftover || found.PGID != evidence.LeaderPID || found.PPID == 0 ||
-		found.StartTime == "" || found.Executable != "sleep" || found.ObservedAt == "" {
-		t.Fatalf("%+v in %s", found, raw)
-	}
+	testassert.False(t, found == nil || found.Outcome != memberLeftover || found.PGID != evidence.LeaderPID || found.PPID == 0 || found.StartTime == "" || found.Executable != "sleep" || found.ObservedAt == "", "%+v in %s", found, raw)
 	for _, private := range []string{secret, h.root, "private dir"} {
-		if strings.Contains(raw, private) {
-			t.Fatalf("evidence leaks %q: %s", private, raw)
-		}
+		testassert.NotContains(t, raw, private, "evidence leaks")
 	}
 }
 
@@ -305,9 +259,7 @@ func TestStandaloneLeftoverPrintsEvidenceWithoutLocation(t *testing.T) {
 	h := newCodexHarness(t)
 	reviewerChild(t, h, "(sleep 20) >/dev/null 2>&1 &")
 	code, _, stderr := h.defaultReview()
-	if code != 2 || !strings.Contains(stderr, "background child processes") {
-		t.Fatalf("%d %s", code, stderr)
-	}
+	testassert.False(t, code != 2 || !strings.Contains(stderr, "background child processes"), "%d %s", code, stderr)
 	line := ""
 	for candidate := range strings.SplitSeq(stderr, "\n") {
 		if strings.HasPrefix(candidate, "process evidence: {") {
@@ -315,15 +267,10 @@ func TestStandaloneLeftoverPrintsEvidenceWithoutLocation(t *testing.T) {
 		}
 	}
 	var evidence processEvidence
-	if err := json.Unmarshal([]byte(line), &evidence); err != nil {
-		t.Fatalf("%v in %s", err, stderr)
-	}
-	if len(evidence.Members) == 0 || evidence.Cleanup.Sigkill != sigkillSent {
-		t.Fatalf("%+v", evidence)
-	}
-	if strings.Contains(stderr, board.ReviewProcessEvidence) {
-		t.Fatalf("no run, no location: %s", stderr)
-	}
+	err := json.Unmarshal([]byte(line), &evidence)
+	testassert.False(t, err != nil, "%v in %s", err, stderr)
+	testassert.False(t, len(evidence.Members) == 0 || evidence.Cleanup.Sigkill != sigkillSent, "%+v", evidence)
+	testassert.NotContains(t, stderr, board.ReviewProcessEvidence, "no run, no location")
 }
 
 func TestSnapshotFailureRejectsAndRecordsTheFailure(t *testing.T) {
@@ -332,13 +279,9 @@ func TestSnapshotFailureRejectsAndRecordsTheFailure(t *testing.T) {
 	reviewerChild(t, h, fmt.Sprintf("(sleep 20) >/dev/null 2>&1 &\nprintf '%%s\\n' \"$!\" > %q", pidFile))
 	injectRead(t, func(context.Context) (map[int]procInfo, error) { return nil, errors.New("snapshot refused") })
 	code, _, stderr := captureRun(t, args)
-	if code != 2 || !strings.Contains(stderr, "could not observe its processes") {
-		t.Fatalf("%d %s", code, stderr)
-	}
+	testassert.False(t, code != 2 || !strings.Contains(stderr, "could not observe its processes"), "%d %s", code, stderr)
 	evidence, _ := archivedEvidence(t, root, "stable")
-	if !evidence.Observation.Failed || !strings.Contains(evidence.Observation.Reason, "snapshot refused") || evidence.Cleanup.Sigkill != sigkillSent {
-		t.Fatalf("%+v", evidence)
-	}
+	testassert.False(t, !evidence.Observation.Failed || !strings.Contains(evidence.Observation.Reason, "snapshot refused") || evidence.Cleanup.Sigkill != sigkillSent, "%+v", evidence)
 	waitProcessGone(t, readPID(t, pidFile))
 }
 
@@ -371,17 +314,11 @@ func TestAbnormalEndsSkipTheRecheck(t *testing.T) {
 				}()
 			}
 			code, _, stderr := captureRun(t, args)
-			if code != tc.code {
-				t.Fatalf("%d %s", code, stderr)
-			}
+			testassert.Eq(t, code, tc.code, "%d %s", code, stderr)
 			evidence, _ := archivedEvidence(t, root, "stable")
-			if evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillSent || len(evidence.Members) == 0 {
-				t.Fatalf("%+v", evidence)
-			}
+			testassert.False(t, evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillSent || len(evidence.Members) == 0, "%+v", evidence)
 			for _, m := range evidence.Members {
-				if m.Outcome != memberNotRechecked {
-					t.Fatalf("%+v", m)
-				}
+				testassert.Eq(t, m.Outcome, memberNotRechecked)
 			}
 		})
 	}
@@ -391,9 +328,7 @@ func TestOwnHelperIsRecordedButNotLeftover(t *testing.T) {
 	h := newCursorHarness(t)
 	t.Setenv("FAKE_CURSOR_OWN_CHILD", "1")
 	code, _, stderr := h.review("cursor", "PMQA", "确认改动正确")
-	if code != 0 || !strings.Contains(stderr, `"outcome":"attributed"`) {
-		t.Fatalf("%d %s", code, stderr)
-	}
+	testassert.False(t, code != 0 || !strings.Contains(stderr, `"outcome":"attributed"`), "%d %s", code, stderr)
 }
 
 func TestLateMemberIsLeftover(t *testing.T) {
@@ -413,9 +348,7 @@ func TestReusedPIDInsideTheGroupIsLeftover(t *testing.T) {
 	injectTables(t, map[int]procInfo{100: member("first")}, map[int]procInfo{100: member("second")})
 	collection, _ := observeReviewerGroup(fakeGroup(), true)
 	got := outcomes(collection.evidence)
-	if !collection.lingering || got["100/first"] != memberExited || got["100/second"] != memberLeftover {
-		t.Fatalf("%+v %v", collection, got)
-	}
+	testassert.False(t, !collection.lingering || got["100/first"] != memberExited || got["100/second"] != memberLeftover, "%+v %v", collection, got)
 }
 
 func TestReusedPIDOutsideTheGroupIsNotLeftover(t *testing.T) {
@@ -424,9 +357,7 @@ func TestReusedPIDOutsideTheGroupIsNotLeftover(t *testing.T) {
 	injectTables(t, map[int]procInfo{100: member("first")}, map[int]procInfo{100: stranger})
 	collection, empty := observeReviewerGroup(fakeGroup(), true)
 	got := outcomes(collection.evidence)
-	if collection.lingering || !empty || len(got) != 1 || got["100/first"] != memberExited {
-		t.Fatalf("%+v %v", collection, got)
-	}
+	testassert.False(t, collection.lingering || !empty || len(got) != 1 || got["100/first"] != memberExited, "%+v %v", collection, got)
 }
 
 func TestUnrelatedProcessesStayOutOfTheRecord(t *testing.T) {
@@ -434,9 +365,7 @@ func TestUnrelatedProcessesStayOutOfTheRecord(t *testing.T) {
 	stranger.pgid = 7
 	injectTables(t, map[int]procInfo{1: stranger, 2: stranger})
 	collection, empty := observeReviewerGroup(fakeGroup(), true)
-	if collection.lingering || !empty || len(collection.evidence.Members) != 0 {
-		t.Fatalf("%+v", collection)
-	}
+	testassert.False(t, collection.lingering || !empty || len(collection.evidence.Members) != 0, "%+v", collection)
 }
 
 func TestZombieMemberIsNotLeftover(t *testing.T) {
@@ -444,9 +373,7 @@ func TestZombieMemberIsNotLeftover(t *testing.T) {
 	dead.zombie = true
 	injectTables(t, map[int]procInfo{100: dead})
 	collection, empty := observeReviewerGroup(fakeGroup(), true)
-	if collection.lingering || !empty {
-		t.Fatalf("%+v", collection)
-	}
+	testassert.False(t, collection.lingering || !empty, "%+v", collection)
 }
 
 func TestTrackerAttribution(t *testing.T) {
@@ -458,22 +385,16 @@ func TestTrackerAttribution(t *testing.T) {
 	tracked.tracker.observed = true
 	collection, empty := observeReviewerGroup(tracked, true)
 	got := outcomes(collection.evidence)
-	if !collection.lingering || empty || got["100/own"] != memberAttributed || got["200/stray"] != memberLeftover {
-		t.Fatalf("%+v %v", collection, got)
-	}
+	testassert.False(t, !collection.lingering || empty || got["100/own"] != memberAttributed || got["200/stray"] != memberLeftover, "%+v %v", collection, got)
 
 	delete(table, 200)
 	collection, empty = observeReviewerGroup(tracked, true)
-	if collection.lingering || empty || collection.evidence.Recheck.DurationMS >= recheckPollInterval.Milliseconds() {
-		t.Fatalf("attributed member must end the recheck at once: %+v", collection)
-	}
+	testassert.False(t, collection.lingering || empty || collection.evidence.Recheck.DurationMS >= recheckPollInterval.Milliseconds(), "attributed member must end the recheck at once: %+v", collection)
 
 	// A tracker that never finished an observation attributes nothing.
 	tracked.tracker.observed = false
 	collection, _ = observeReviewerGroup(tracked, true)
-	if !collection.lingering || outcomes(collection.evidence)["100/own"] != memberLeftover {
-		t.Fatalf("%+v", collection)
-	}
+	testassert.False(t, !collection.lingering || outcomes(collection.evidence)["100/own"] != memberLeftover, "%+v", collection)
 }
 
 func TestReusedHelperPIDInheritsNoAttribution(t *testing.T) {
@@ -486,9 +407,8 @@ func TestReusedHelperPIDInheritsNoAttribution(t *testing.T) {
 	tracked.tracker.ownTree[100] = "own"
 	tracked.tracker.observed = true
 	collection, _ := observeReviewerGroup(tracked, true)
-	if got := outcomes(collection.evidence); !collection.lingering || got["100/reused"] != memberLeftover {
-		t.Fatalf("%+v %v", collection, got)
-	}
+	got := outcomes(collection.evidence)
+	testassert.False(t, !collection.lingering || got["100/reused"] != memberLeftover, "%+v %v", collection, got)
 }
 
 func TestTrackerAttributesAHelperByIncarnation(t *testing.T) {
@@ -498,34 +418,25 @@ func TestTrackerAttributesAHelperByIncarnation(t *testing.T) {
 	tree := newReviewerProcessTree(leaderPID)
 	tree.ownTree[100] = "first"
 	tree.observe()
-	if tree.ownTree[100] != "second" {
-		t.Fatalf("%v", tree.ownTree)
-	}
+	testassert.Eq(t, tree.ownTree[100], "second")
 }
 
 func TestEvidenceIsRecordedBeforeSIGKILL(t *testing.T) {
 	cmd := exec.Command("sleep", "20")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, cmd.Start())
 	lp := &launchedProcess{cmd: cmd, waitDone: make(chan struct{})}
 	go func() {
 		lp.waitErr = cmd.Wait()
 		close(lp.waitDone)
 	}()
 	var states []string
-	_, err := stopProcessTree(lp, false, func(e *processEvidence) {
+	testassert.NoErr(t, testassert.ErrOf(stopProcessTree(lp, false, func(e *processEvidence) {
 		alive := syscall.Kill(cmd.Process.Pid, 0) == nil && !processExited(lp)
 		states = append(states, fmt.Sprintf("%s/%d/%v", e.Cleanup.Sigkill, len(e.Members), alive))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	})))
 	want := []string{sigkillPending + "/1/true", sigkillSent + "/1/false"}
-	if !slices.Equal(states, want) {
-		t.Fatalf("%v", states)
-	}
+	testassert.True(t, slices.Equal(states, want), "%v", states)
 }
 
 func processExited(lp *launchedProcess) bool {
@@ -542,57 +453,31 @@ func TestEveryProcessFailureNamesTheEvidence(t *testing.T) {
 	writeFake(t, h.fake, "#!/bin/sh\ncat >/dev/null\n(sleep 20) >/dev/null 2>&1 &\nexit 3\n")
 	code, _, stderr := captureRun(t, args)
 	location := "reviews/stable/" + board.ReviewProcessEvidence
-	if code != 3 || !strings.Contains(stderr, location) {
-		t.Fatalf("%d %s", code, stderr)
-	}
+	testassert.False(t, code != 3 || !strings.Contains(stderr, location), "%d %s", code, stderr)
 	run, err := board.ReadReviewRun(root, "stable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(run.FailureReason, location) {
-		t.Fatalf("%+v", run)
-	}
+	testassert.NoErr(t, err)
+	testassert.Contains(t, run.FailureReason, location)
 }
 
 func TestStagedEvidenceSurvivesAnInterruptedGate(t *testing.T) {
 	_, root, args := archiveHarness(t)
 	options, remaining, err := parseArchiveOptions(args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	agent, rest, err := splitAgentArgs(remaining)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	ctx, err := validateContextMode(agent, rest, false, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = archiveInvocation(&ctx, options, rest, root, board.FindingsSchemaReceiver); err != nil {
-		t.Fatal(err)
-	}
-	if err = ctx.archive.phase("running", "started"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(archiveInvocation(&ctx, options, rest, root, board.FindingsSchemaReceiver)))
+	testassert.NoErr(t, ctx.archive.phase("running", "started"))
 	pending := &processEvidence{Schema: 1, Cleanup: processCleanup{Sigkill: sigkillPending}}
-	if err = retainProcessEvidence(ctx, pending); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, retainProcessEvidence(ctx, pending))
 	code, _, stderr := captureRun(t, args)
-	if code != 2 || !strings.Contains(stderr, "reviews/stable/"+board.ReviewProcessEvidence) {
-		t.Fatalf("%d %s", code, stderr)
-	}
+	testassert.False(t, code != 2 || !strings.Contains(stderr, "reviews/stable/"+board.ReviewProcessEvidence), "%d %s", code, stderr)
 	run, err := board.ReadReviewRun(root, "stable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.ExecutionStatus != "interrupted" || !strings.Contains(run.FailureReason, board.ReviewProcessEvidence) {
-		t.Fatalf("%+v", run)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, run.ExecutionStatus != "interrupted" || !strings.Contains(run.FailureReason, board.ReviewProcessEvidence), "%+v", run)
 	evidence, _ := archivedEvidence(t, root, "stable")
-	if evidence.Cleanup.Sigkill != sigkillPending {
-		t.Fatalf("%+v", evidence)
-	}
+	testassert.Eq(t, evidence.Cleanup.Sigkill, sigkillPending)
 }
 
 func TestRecheckStaysInsideItsLimit(t *testing.T) {
@@ -616,12 +501,9 @@ func TestRecheckStaysInsideItsLimit(t *testing.T) {
 			injectRead(t, tc.read)
 			started := time.Now()
 			collection, _ := observeReviewerGroup(fakeGroup(), true)
-			if elapsed := time.Since(started); elapsed > reviewerRecheckLimit {
-				t.Fatalf("recheck took %v", elapsed)
-			}
-			if !collection.lingering || collection.evidence.Observation.Failed != tc.failed {
-				t.Fatalf("%+v", collection)
-			}
+			elapsed := time.Since(started)
+			testassert.False(t, elapsed > reviewerRecheckLimit, "recheck took %v", elapsed)
+			testassert.False(t, !collection.lingering || collection.evidence.Observation.Failed != tc.failed, "%+v", collection)
 		})
 	}
 }
@@ -650,16 +532,12 @@ func TestParseProcStat(t *testing.T) {
 		{"42 (dir/name)" + tail, "name"},
 	} {
 		info, ok := parseProcStat(tc.record)
-		if !ok || info.ppid != 10 || info.pgid != 20 || info.zombie || info.startTime != "987654" || info.executable != tc.executable {
-			t.Fatalf("%q: %+v %v", tc.record, info, ok)
-		}
+		testassert.False(t, !ok || info.ppid != 10 || info.pgid != 20 || info.zombie || info.startTime != "987654" || info.executable != tc.executable, "%q: %+v %v", tc.record, info, ok)
 	}
 	if info, ok := parseProcStat("42 (sleep) Z 10 20"); !ok || !info.zombie || info.startTime != "" {
 		t.Fatalf("%+v %v", info, ok)
 	}
-	if _, ok := parseProcStat("garbage"); ok {
-		t.Fatal("garbage accepted")
-	}
+	testassert.False(t, testassert.OkOf(parseProcStat("garbage")), "garbage accepted")
 }
 
 func TestParsePsLine(t *testing.T) {
@@ -675,24 +553,17 @@ func TestParsePsLine(t *testing.T) {
 		{"  79  12  77 Z    -", 79, procInfo{ppid: 12, pgid: 77, zombie: true}},
 	} {
 		pid, info, ok := parsePsLine(tc.line)
-		if !ok || pid != tc.pid || info != tc.info {
-			t.Fatalf("%q: %d %+v %v", tc.line, pid, info, ok)
-		}
+		testassert.False(t, !ok || pid != tc.pid || info != tc.info, "%q: %d %+v %v", tc.line, pid, info, ok)
 	}
 	for _, line := range []string{"", "ps: warning", "a b c d", "1 2"} {
-		if _, _, ok := parsePsLine(line); ok {
-			t.Fatalf("%q accepted", line)
-		}
+		_, _, ok := parsePsLine(line)
+		testassert.False(t, ok, "%q accepted", line)
 	}
 }
 
 func TestProcessTableHasIdentity(t *testing.T) {
 	table, err := snapshotProcessTable(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	self, ok := table[os.Getpid()]
-	if !ok || self.startTime == "" || self.executable == "" || strings.Contains(self.executable, "/") {
-		t.Fatalf("%+v %v", self, ok)
-	}
+	testassert.False(t, !ok || self.startTime == "" || self.executable == "" || strings.Contains(self.executable, "/"), "%+v %v", self, ok)
 }
