@@ -4,6 +4,7 @@ package menu
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // Content only a newer version writes, in the three kinds the loader reports: unknown keys
@@ -30,13 +32,9 @@ func forwardCompatDocument(t *testing.T, withRefs bool) map[string]any {
 	base.WelcomeComplete = true
 	base.Language = "en"
 	data, err := json.Marshal(base)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal(data, &doc))
 	config.OverlaySet(doc, map[string]any{"enabled": true}, "future_top")
 	config.OverlaySet(doc, "x", "tui", "future")
 	config.OverlaySet(doc, "t", "server", "token")
@@ -89,29 +87,22 @@ func TestConfigJSONReportsIgnoredContentAsNotices(t *testing.T) {
 	t.Setenv(config.EnvConfig, path)
 	writeDoc(t, path, forwardCompatDocument(t, true))
 	run := runConfigCommand(t, "--json")
-	if run.code != 0 || run.stderr != "" {
-		t.Fatalf("code=%d stderr=%q", run.code, run.stderr)
-	}
+	testassert.False(t, run.code != 0 || run.stderr != "", "code=%d stderr=%q", run.code, run.stderr)
 	var result struct {
 		Notices []command.Notice `json:"notices"`
 	}
-	if err := json.Unmarshal([]byte(run.stdout), &result); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, json.Unmarshal([]byte(run.stdout), &result))
 	counts := noticeCounts(t, result.Notices)
-	// Every item is one notice: an unknown agent reference is agent_unusable,
-	// every other ignored item is config_ignored.
-	if counts["config_ignored"] != ignoredFieldCount+ignoredAgentCount || counts["agent_unusable"] != unknownRefCount {
-		t.Fatalf("notices=%+v", result.Notices)
-	}
+	testassert.
+		// Every item is one notice: an unknown agent reference is agent_unusable,
+		// every other ignored item is config_ignored.
+		False(t, counts["config_ignored"] != ignoredFieldCount+ignoredAgentCount || counts["agent_unusable"] != unknownRefCount, "notices=%+v", result.Notices)
 	text := ""
 	for _, notice := range result.Notices {
 		text += notice.Code + " " + notice.Message + "\n"
 	}
 	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA"} {
-		if strings.Count(text, want) < 1 {
-			t.Fatalf("no notice names %q:\n%s", want, text)
-		}
+		testassert.False(t, strings.Count(text, want) < 1, "no notice names %q:\n%s", want, text)
 	}
 }
 
@@ -289,39 +280,24 @@ func TestConfigOutputEqualsThatWithoutTheIgnoredContent(t *testing.T) {
 			}
 			cleanJSON, cleanText := runConfigCommand(t, "--json"), runConfigCommand(t)
 			for name, run := range map[string]configRun{"dirty --json": dirtyJSON, "clean --json": cleanJSON, "clean": cleanText, "dirty": dirtyText} {
-				if run.code != 0 {
-					t.Fatalf("%s: code=%d stderr=%q", name, run.code, run.stderr)
-				}
+				testassert.Eq(t, run.code, 0, "%s: code=%d stderr=%q", name, run.code, run.stderr)
 			}
-			// With --json the notices are a field of the result and stderr stays empty.
-			if dirtyJSON.stderr != "" || cleanJSON.stderr != "" {
-				t.Fatalf("stderr with --json: %q %q", dirtyJSON.stderr, cleanJSON.stderr)
-			}
+			testassert.
+				// With --json the notices are a field of the result and stderr stays empty.
+				False(t, dirtyJSON.stderr != "" || cleanJSON.stderr != "", "stderr with --json: %q %q", dirtyJSON.stderr, cleanJSON.stderr)
 			var dirtyObject, cleanObject map[string]any
-			if err := json.Unmarshal([]byte(dirtyJSON.stdout), &dirtyObject); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal([]byte(cleanJSON.stdout), &cleanObject); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := cleanObject["notices"]; ok {
-				t.Fatalf("a configuration without ignored content has notices: %s", cleanJSON.stdout)
-			}
+			testassert.NoErr(t, json.Unmarshal([]byte(dirtyJSON.stdout), &dirtyObject))
+			testassert.NoErr(t, json.Unmarshal([]byte(cleanJSON.stdout), &cleanObject))
+			testassert.NoKey(t, cleanObject, "notices", "a configuration without ignored content has notices: %s", cleanJSON.stdout)
 			notices, _ := dirtyObject["notices"].([]any)
 			if len(notices) != tc.notices {
 				t.Fatalf("notices=%d want %d: %s", len(notices), tc.notices, dirtyJSON.stdout)
 			}
 			delete(dirtyObject, "notices")
-			if !jsonEqual(t, dirtyObject, cleanObject) {
-				t.Fatalf("stdout differs apart from notices:\n%s\n%s", dirtyJSON.stdout, cleanJSON.stdout)
-			}
-			// Without --json the same lines go to stderr and stdout is unchanged.
-			if dirtyText.stdout != cleanText.stdout {
-				t.Fatalf("stdout changed by ignored content:\n%s\n---\n%s", dirtyText.stdout, cleanText.stdout)
-			}
-			if cleanText.stderr != "" {
-				t.Fatalf("stderr of a clean configuration: %q", cleanText.stderr)
-			}
+			testassert.True(t, jsonEqual(t, dirtyObject, cleanObject), "stdout differs apart from notices:\n%s\n%s", dirtyJSON.stdout, cleanJSON.stdout)
+			testassert.Eq(t, // Without --json the same lines go to stderr and stdout is unchanged.
+				dirtyText.stdout, cleanText.stdout, "stdout changed by ignored content:\n%s\n---\n%s", dirtyText.stdout, cleanText.stdout)
+			testassert.Eq(t, cleanText.stderr, "", "stderr of a clean configuration: %q", cleanText.stderr)
 			if lines := strings.Split(strings.TrimSpace(dirtyText.stderr), "\n"); len(lines) != tc.notices {
 				t.Fatalf("stderr lines=%d want %d:\n%s", len(lines), tc.notices, dirtyText.stderr)
 			}
@@ -334,17 +310,11 @@ func TestConfigTextReportsUnknownAgentReferencesOnStderr(t *testing.T) {
 	t.Setenv(config.EnvConfig, path)
 	writeDoc(t, path, forwardCompatDocument(t, true))
 	run := runConfigCommand(t)
-	if run.code != 0 {
-		t.Fatalf("code=%d stderr=%q", run.code, run.stderr)
-	}
+	testassert.Eq(t, run.code, 0, "code=%d stderr=%q", run.code, run.stderr)
 	for _, want := range []string{"kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA", "newagent"} {
-		if !strings.Contains(run.stderr, want) {
-			t.Fatalf("stderr misses %q:\n%s", want, run.stderr)
-		}
+		testassert.Contains(t, run.stderr, want, "stderr misses %q:\n%s", want, run.stderr)
 	}
-	if strings.Contains(run.stdout, "future_top") {
-		t.Fatalf("ignored content reached stdout:\n%s", run.stdout)
-	}
+	testassert.NotContains(t, run.stdout, "future_top", "ignored content reached stdout:\n%s", run.stdout)
 }
 
 type doctorJSONRun struct {
@@ -366,9 +336,7 @@ func runDoctorWith(t *testing.T, h *harness, doc map[string]any) doctorJSONRun {
 		Healthy bool         `json:"healthy"`
 		Lines   []doctorLine `json:"lines"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
-		t.Fatalf("doctor --json: code=%d stdout=%q stderr=%q: %v", code, stdout, stderr, err)
-	}
+	testassert.NoErr(t, json.Unmarshal([]byte(stdout), &result), "doctor --json: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	return doctorJSONRun{code, result.Healthy, result.Lines, stdout, stderr}
 }
 
@@ -389,14 +357,10 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 	doc := forwardCompatDocument(t, true)
 	doc["launcher"] = "foreground"
 	dirty := runDoctorWith(t, h, doc)
-	if dirty.stderr != "" {
-		t.Fatalf("stderr with --json: %q", dirty.stderr)
-	}
+	testassert.Eq(t, dirty.stderr, "", "stderr with --json: %q", dirty.stderr)
 	joined := doctorText(dirty)
 	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("doctor lines miss %q:\n%s", want, joined)
-		}
+		testassert.Contains(t, joined, want, "doctor lines miss %q:\n%s", want, joined)
 	}
 	// Ignored content never makes the installation unhealthy. In the fixed probe environment the
 	// control (the same configuration without the ignored keys and the unusable entry, which
@@ -410,9 +374,7 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 	if !twinRun.healthy {
 		t.Fatalf("the probe environment is not healthy even without ignored content: code=%d\n%s", twinRun.code, doctorText(twinRun))
 	}
-	if !dirty.healthy || dirty.code != 0 {
-		t.Fatalf("ignored content made the installation unhealthy: code=%d\n%s", dirty.code, joined)
-	}
+	testassert.False(t, !dirty.healthy || dirty.code != 0, "ignored content made the installation unhealthy: code=%d\n%s", dirty.code, joined)
 	// Unknown keys are info lines, an unusable agent and unknown references are warnings.
 	levels := map[string]string{}
 	for _, line := range dirty.lines {
@@ -422,12 +384,8 @@ func TestDoctorListsIgnoredContentAndStaysHealthy(t *testing.T) {
 			}
 		}
 	}
-	if levels["future_top"] != LevelInfo || levels["agents.badagent"] != LevelInfo || levels["reviewers.large.PMQA"] != LevelWarning {
-		t.Fatalf("levels=%v\n%s", levels, joined)
-	}
-	if !slices.ContainsFunc(dirty.lines, func(l doctorLine) bool { return l.Level == LevelOK }) {
-		t.Fatalf("doctor produced no ok line:\n%s", joined)
-	}
+	testassert.False(t, levels["future_top"] != LevelInfo || levels["agents.badagent"] != LevelInfo || levels["reviewers.large.PMQA"] != LevelWarning, "levels=%v\n%s", levels, joined)
+	testassert.True(t, slices.ContainsFunc(dirty.lines, func(l doctorLine) bool { return l.Level == LevelOK }), "doctor produced no ok line:\n%s", joined)
 }
 
 func TestDoctorTextListsIgnoredContent(t *testing.T) {
@@ -437,14 +395,10 @@ func TestDoctorTextListsIgnoredContent(t *testing.T) {
 	doc["launcher"] = "foreground"
 	h.writeConfig(doc)
 	code, stdout, stderr := commandtest.Capture(func() int { return commandtest.Run(NewDoctorCommand()) })
-	if code != 0 && code != 1 {
-		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	testassert.False(t, code != 0 && code != 1, "code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	text := stdout + stderr
 	for _, want := range []string{"future_top", "tui.future", "server.token", "models.kanban.newagent", "agents.badagent", "kanban_agent", "kanban_agents.hard", "kanban_agents.frontier", "chat_agent", "reviewers.large.PMQA"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("doctor text misses %q:\n%s", want, text)
-		}
+		testassert.Contains(t, text, want, "doctor text misses %q:\n%s", want, text)
 	}
 }
 
@@ -464,12 +418,8 @@ func TestDoctorAggregatesLegacyAgentMigrationHintAsInfo(t *testing.T) {
 	foundHint := false
 	for _, line := range run.lines {
 		if strings.Contains(line.Message, "kander agent migrate --dry-run") && strings.Contains(line.Message, "agy-1") {
-			if line.Level != LevelInfo {
-				t.Fatalf("migration hint level=%q, want %q: %s", line.Level, LevelInfo, line.Message)
-			}
-			if strings.Contains(line.Message, "claude") {
-				t.Fatalf("future-only agent claude must not appear in legacy migration hint: %s", line.Message)
-			}
+			testassert.Eq(t, line.Level, LevelInfo, "migration hint level=%q, want %q: %s", line.Level, LevelInfo, line.Message)
+			testassert.NotContains(t, line.Message, "claude", "future-only agent claude must not appear in legacy migration hint: %s", line.Message)
 			foundHint = true
 		}
 	}
@@ -485,4 +435,134 @@ func TestDoctorAggregatesLegacyAgentMigrationHintAsInfo(t *testing.T) {
 	if strings.Contains(doctorText(futureRun), "kander agent migrate --dry-run") {
 		t.Fatalf("future-only unknown key triggered legacy migration hint:\n%s", doctorText(futureRun))
 	}
+}
+
+// Before the welcome completes, opening Options picks installed agents for the roles that name
+// one that is missing, but a role that names an agent only a newer version knows stays as it is.
+func TestOptionsBeforeWelcomeKeepsUnknownAgentReferences(t *testing.T) {
+	isolateOverlay(t)
+	h := newHarness(t)
+	t.Setenv("PATH", h.fakeBin)
+	for _, name := range []string{"claude", "codex"} {
+		testassert.NoErr(t, os.WriteFile(filepath.Join(h.fakeBin, name), []byte("#!/bin/sh\necho fixture\n"), 0o700))
+	}
+	t.Setenv(config.EnvConfig, h.configPath)
+	doc := defaultPayload(map[string]any{"welcome_complete": false, "kanban_agent": "newagent", "launcher": "foreground", "language": "en"})
+	doc["kanban_agents"] = map[string]any{"large": "newagent", "small": "newagent"}
+	doc["reviewers"] = map[string]any{
+		"large": map[string]any{"PMQA": "newagent", "Security": "newagent"},
+		"small": map[string]any{"PMQA": "newagent", "Security": "newagent"},
+	}
+	h.writeConfig(doc)
+	existing, err := config.Load(false)
+	testassert.NoErr(t, err)
+	session, err := NewSession(existing, true)
+	testassert.NoErr(t, err)
+	cfg := session.Config
+	testassert.False(t, cfg.KanbanAgent != "newagent" || cfg.KanbanAgents["frontier"] != "newagent" || cfg.KanbanAgents["hard"] != "newagent" || cfg.KanbanAgents["standard"] != "newagent" || cfg.KanbanAgents["routine"] != "newagent" ||
+		cfg.Reviewers["large"]["PMQA"] != "newagent" || cfg.Reviewers["small"]["Security"] != "newagent", "the preparation replaced a legal unknown agent reference: %q %v %v", cfg.KanbanAgent, cfg.KanbanAgents, cfg.Reviewers)
+}
+
+// A task scale that has to fall back before the welcome completes takes an agent that is
+// installed, never the unknown agent kept for kanban_agent: the legacy mirror is not a usable
+// choice, and the saved file must start small tasks.
+func TestOptionsBeforeWelcomeFallsBackToAnInstalledAgentAndKeepsTheUnknownMirror(t *testing.T) {
+	isolateOverlay(t)
+	h := newHarness(t)
+	t.Setenv("PATH", h.fakeBin)
+	for _, name := range []string{"codex", "grok"} {
+		testassert.NoErr(t, os.WriteFile(filepath.Join(h.fakeBin, name), []byte("#!/bin/sh\necho fixture\n"), 0o700))
+	}
+	t.Setenv(config.EnvConfig, h.configPath)
+	doc := defaultPayload(map[string]any{"welcome_complete": false, "kanban_agent": "futureagent", "launcher": "foreground", "language": "en"})
+	// large is installed; small names a built-in agent this machine lacks.
+	doc["kanban_agents"] = map[string]any{"large": "codex", "small": "claude"}
+	h.writeConfig(doc)
+	existing, err := config.Load(false)
+	testassert.NoErr(t, err)
+	session, err := NewSession(existing, true)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(session.Save()))
+	saved, err := config.Load(false)
+	testassert.NoErr(t, err)
+	testassert.False(t, saved.KanbanAgent != "futureagent" || saved.KanbanAgents["hard"] != "codex" || saved.KanbanAgents["frontier"] != "codex", "the unknown mirror or the installed hard/frontier agent changed: %q %v", saved.KanbanAgent, saved.KanbanAgents)
+	if standard := saved.KanbanAgents["standard"]; !config.HasAgent(standard) || standard == "claude" {
+		t.Fatalf("standard must fall back to an installed agent, got %q", standard)
+	}
+	if routine := saved.KanbanAgents["routine"]; !config.HasAgent(routine) || routine == "claude" {
+		t.Fatalf("routine must fall back to an installed agent, got %q", routine)
+	}
+}
+
+// The product opens its session through NewSession and Session.prepare, which
+// probe the agent executables. The probe runs against a PATH that holds only the
+// harness's fake agents, so no real agent CLI is started.
+func init() {
+	extraOpeners = append(extraOpeners, sessionOpener{
+		name: "NewSession",
+		setup: func(t *testing.T) {
+			h := newHarness(t)
+			h.installFake(false)
+			t.Setenv("PATH", h.fakeBin)
+		},
+		open: func(t *testing.T, existing *config.Config) *Session {
+			t.Helper()
+			session, err := NewSession(existing, true)
+			testassert.NoErr(t, err)
+			return session
+		},
+	})
+}
+
+// kander config --json shows agents.claude.executor_code_mode whether the file
+// sets it or not.
+func TestConfigJSONShowsExecutorCodeMode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		agents map[string]any
+		want   bool
+	}{
+		{"missing", nil, false},
+		{"on", map[string]any{"claude": map[string]any{"executor_code_mode": true}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			payload := map[string]any{"language": "en"}
+			if tc.agents != nil {
+				payload["agents"] = tc.agents
+			}
+			h.writeConfig(defaultPayload(payload))
+			code, out, errOut := h.run("config", "--json")
+			testassert.Eq(t, code, 0, "config --json=%d %s", code, errOut)
+			var result struct {
+				Agents map[string]map[string]any `json:"agents"`
+			}
+			testassert.NoErr(t, json.Unmarshal([]byte(out), &result))
+			if got, ok := result.Agents["claude"]["executor_code_mode"]; !ok || got != tc.want {
+				t.Fatalf("agents=%v", result.Agents)
+			}
+		})
+	}
+}
+
+func TestDoctorWarnsAboutOverlayAndMisplacedExecutorCodeMode(t *testing.T) {
+	h := newHarness(t)
+	h.writeConfig(defaultPayload(map[string]any{"launcher": "foreground", "language": "en",
+		"agents": map[string]any{"codex": map[string]any{"executor_code_mode": true}}}))
+	work := t.TempDir()
+	t.Chdir(work)
+	overlay := filepath.Join(work, config.OverlayFilename)
+	testassert.NoErr(t, os.WriteFile(overlay, []byte(`{"agents":{"claude":{"executor_code_mode":true}}}`), 0o600))
+	lines := CaptureReport(func() {
+		printDoctorWithTools(TerminalTools{}, false)
+	})
+	var overlayWarned, misplacedWarned bool
+	for _, line := range lines {
+		if line.Level != LevelWarning {
+			continue
+		}
+		overlayWarned = overlayWarned || strings.Contains(line.Text, "agents.claude.executor_code_mode") && strings.Contains(line.Text, config.OverlayFilename)
+		misplacedWarned = misplacedWarned || strings.Contains(line.Text, "agents.codex.executor_code_mode")
+	}
+	testassert.False(t, !overlayWarned || !misplacedWarned, "overlay=%t misplaced=%t: %+v", overlayWarned, misplacedWarned, lines)
 }

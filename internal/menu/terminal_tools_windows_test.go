@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // Native Windows has no tmux, so doctor must neither probe nor report it — even
@@ -16,14 +17,10 @@ import (
 // still rejects the tmux launcher on Windows.
 func TestCheckTerminalToolsSkipsTmuxOnWindows(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux.cmd"), []byte("@echo off"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(filepath.Join(bin, "tmux.cmd"), []byte("@echo off"), 0o755))
 	t.Setenv("PATH", bin)
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	if found := lookPath("tmux"); found == "" {
-		t.Fatal("fake tmux is not discoverable; the assertion below would be vacuous")
-	}
+	testassert.NotEq(t, lookPath("tmux"), "", "fake tmux is not discoverable; the assertion below would be vacuous")
 	if tools := CheckTerminalTools(); tools.Tmux != (TerminalTool{}) {
 		t.Fatalf("tmux probed on windows: %+v", tools.Tmux)
 	}
@@ -35,26 +32,16 @@ func TestCheckTerminalToolsSkipsTmuxOnWindows(t *testing.T) {
 func TestHerdrDetectedOutsidePathOnWindows(t *testing.T) {
 	local := t.TempDir()
 	bin := filepath.Join(local, "Programs", "Herdr", "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(bin, 0o755))
 	binary := filepath.Join(bin, "herdr.exe")
-	if err := os.WriteFile(binary, []byte("fake"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(binary, []byte("fake"), 0o755))
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("LOCALAPPDATA", local)
 
 	tools := CheckTerminalTools()
-	if tools.Herdr.Available() {
-		t.Fatalf("off-PATH herdr must not count as available: %+v", tools.Herdr)
-	}
-	if tools.Herdr.OffPath != binary {
-		t.Fatalf("off-PATH herdr not found: %+v", tools.Herdr)
-	}
-	if tools.NeedsHerdrInstall() {
-		t.Fatal("herdr is already installed; must not offer to install it again")
-	}
+	testassert.False(t, tools.Herdr.Available(), "off-PATH herdr must not count as available: %+v", tools.Herdr)
+	testassert.Eq(t, tools.Herdr.OffPath, binary, "off-PATH herdr not found: %+v", tools.Herdr)
+	testassert.False(t, tools.NeedsHerdrInstall(), "herdr is already installed; must not offer to install it again")
 }
 
 // herdr has a native Windows build, so doctor must stop calling herdr/auto unavailable.
@@ -115,18 +102,14 @@ func TestValidateConfiguredResourcesAcceptsHerdrOnWindows(t *testing.T) {
 
 	installed := TerminalTools{Herdr: TerminalTool{Path: `C:\herdr.exe`}}
 	warned, lines := herdrWarning(installed)
-	if warned {
-		t.Fatalf("herdr 在 Windows 上仍被硬拒: %+v", lines)
-	}
+	testassert.False(t, warned, "herdr 在 Windows 上仍被硬拒: %+v", lines)
 	accepted := false
 	for _, line := range lines {
 		if strings.Contains(line.Text, "herdr") {
 			accepted = true
 		}
 	}
-	if !accepted {
-		t.Fatalf("没有走到 herdr 分支: %+v", lines)
-	}
+	testassert.True(t, accepted, "没有走到 herdr 分支: %+v", lines)
 
 	// It must still warn when herdr is unavailable, otherwise the assertion above is vacuous.
 	if warned, lines := herdrWarning(TerminalTools{}); !warned {

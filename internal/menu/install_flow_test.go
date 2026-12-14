@@ -16,8 +16,11 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
+	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/svcinstall"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
 // scriptUI answers the wizard from a script and records what it showed, in order.
@@ -90,9 +93,7 @@ func flowSeams(t *testing.T) *[]string {
 	installRequest = func() install.Request { return install.Request{} }
 	installDoctor = func(run doctorRun, show func(ReportLine)) doctorOutcome {
 		*order = append(*order, "steps")
-		if run.Source != SetupInstall {
-			t.Fatalf("source=%s", run.Source)
-		}
+		testassert.Eq(t, run.Source, SetupInstall, "source=%s", run.Source)
 		// doctor shows its report while it runs, before it returns.
 		show(ReportLine{Level: LevelOK, Text: "line"})
 		*order = append(*order, "steps-end")
@@ -128,13 +129,9 @@ func TestWizardLanguageComesFirstAndTheNoticeListsTheUpgrade(t *testing.T) {
 	flowSeams(t)
 	ui := newScriptUI(t, "", "remote", "http://lab5900:7878", "")
 	runInstallFlow(ui, false)
-	if len(ui.shown) < 2 || ui.shown[0] != "select:"+config.Text("install.choose_language") || !strings.HasPrefix(ui.shown[1], "note:") {
-		t.Fatalf("shown=%v", ui.shown)
-	}
+	testassert.False(t, len(ui.shown) < 2 || ui.shown[0] != "select:"+config.Text("install.choose_language") || !strings.HasPrefix(ui.shown[1], "note:"), "shown=%v", ui.shown)
 	body := ui.bodies[strings.TrimPrefix(ui.shown[1], "note:")]
-	if !strings.Contains(body, "2.0.0-dev+8df9c3d") || !strings.Contains(body, "343061") {
-		t.Fatalf("the notice misses the worker:\n%s", body)
-	}
+	testassert.False(t, !strings.Contains(body, "2.0.0-dev+8df9c3d") || !strings.Contains(body, "343061"), "the notice misses the worker:\n%s", body)
 }
 
 // Cancelling on the confirmation page writes nothing into the home.
@@ -171,9 +168,7 @@ func snapshotTree(t *testing.T, root string) []string {
 		out = append(out, path+" "+info.ModTime().String()+" "+info.Mode().String())
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return out
 }
 
@@ -189,16 +184,10 @@ func TestWizardRefusesAnUnreachableServer(t *testing.T) {
 	address := unreachable.URL
 	unreachable.Close()
 	ui := newScriptUI(t, "", "remote", address, "cancel")
-	if _, confirmed := runInstallFlow(ui, false); confirmed {
-		t.Fatal("confirmed an unreachable server")
-	}
+	testassert.False(t, testassert.OkOf(runInstallFlow(ui, false)), "confirmed an unreachable server")
 	title := config.Text("setup.wizard_test_failed")
-	if !slices.Contains(ui.shown, "select:"+title) || ui.bodies[title] == "" {
-		t.Fatalf("no failure page: shown=%v", ui.shown)
-	}
-	if slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_confirm")) {
-		t.Fatalf("reached the confirmation: %v", ui.shown)
-	}
+	testassert.False(t, !slices.Contains(ui.shown, "select:"+title) || ui.bodies[title] == "", "no failure page: shown=%v", ui.shown)
+	testassert.False(t, slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_confirm")), "reached the confirmation: %v", ui.shown)
 }
 
 // A reachable server leads to the confirmation page.
@@ -214,9 +203,7 @@ func TestWizardConfirmsAReachableServer(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	ui := newScriptUI(t, "", "remote", server.URL, "")
-	if _, confirmed := runInstallFlow(ui, false); !confirmed {
-		t.Fatalf("not confirmed: shown=%v", ui.shown)
-	}
+	testassert.True(t, testassert.OkOf(runInstallFlow(ui, false)), "not confirmed: shown=%v", ui.shown)
 	if !slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_confirm")) || len(*order) == 0 {
 		t.Fatalf("shown=%v order=%v", ui.shown, *order)
 	}
@@ -248,22 +235,16 @@ func TestWizardListenScope(t *testing.T) {
 				return doctorOutcome{Healthy: true}
 			}
 			ui := newScriptUI(t, "", "local", "", "")
-			if _, confirmed := runInstallFlow(ui, false); !confirmed {
-				t.Fatalf("not confirmed: %v", ui.shown)
-			}
+			testassert.True(t, testassert.OkOf(runInstallFlow(ui, false)), "not confirmed: %v", ui.shown)
 			title := config.Text("setup.wizard_listen_scope")
-			if got := ui.defaults[title]; got != "127.0.0.1:7878" {
-				t.Fatalf("listen default=%q shown=%v", got, ui.shown)
-			}
+			testassert.Eq(t, ui.defaults[title], "127.0.0.1:7878", "listen default")
 			if got := ui.options[title]; !slices.Equal(got, []string{"127.0.0.1:7878", "[::]:7878"}) {
 				t.Fatalf("listen options=%v", got)
 			}
 			if ui.bodies[title] != config.Text("setup.wizard_listen_lan_warning") {
 				t.Fatalf("listen scope body=%q", ui.bodies[title])
 			}
-			if listen != "127.0.0.1:7878" {
-				t.Fatalf("steps listen=%q", listen)
-			}
+			testassert.Eq(t, listen, "127.0.0.1:7878", "steps listen=%q", listen)
 		})
 	}
 }
@@ -277,14 +258,10 @@ func TestWizardLANListenWarnsOnTheConfirmation(t *testing.T) {
 	ui := newScriptUI(t, "", "local", "[::]:7878", "cancel")
 	runInstallFlow(ui, false)
 	confirm := ui.bodies[config.Text("setup.wizard_confirm")]
-	if !strings.Contains(confirm, "[::]:7878") || !strings.Contains(confirm, config.Text("setup.wizard_listen_lan_warning")) {
-		t.Fatalf("confirmation:\n%s", confirm)
-	}
+	testassert.False(t, !strings.Contains(confirm, "[::]:7878") || !strings.Contains(confirm, config.Text("setup.wizard_listen_lan_warning")), "confirmation:\n%s", confirm)
 	if loopback := newScriptUI(t, "", "local", "127.0.0.1:7878", "cancel"); true {
 		runInstallFlow(loopback, false)
-		if strings.Contains(loopback.bodies[config.Text("setup.wizard_confirm")], config.Text("setup.wizard_listen_lan_warning")) {
-			t.Fatal("a loopback listen shows the warning")
-		}
+		testassert.NotContains(t, loopback.bodies[config.Text("setup.wizard_confirm")], config.Text("setup.wizard_listen_lan_warning"), "a loopback listen shows the warning")
 	}
 }
 
@@ -292,16 +269,10 @@ func TestWizardLANListenWarnsOnTheConfirmation(t *testing.T) {
 func writeServerURL(t *testing.T, url string) {
 	t.Helper()
 	path := os.Getenv(config.EnvConfig)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	body, err := json.Marshal(defaultPayload(map[string]any{"server": map[string]any{"url": url}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, body, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, os.WriteFile(path, body, 0o644))
 }
 
 // The services of this host decide whether the wizard asks for the server mode.
@@ -335,22 +306,14 @@ func TestWizardServerPlanFollowsTheServicesOfThisHost(t *testing.T) {
 			stubServices(t, &fakeServices{defined: map[svcinstall.Kind]bool{svcinstall.KindWorker: tc.worker, svcinstall.KindServer: tc.server}})
 			order := flowSeams(t)
 			ui := newScriptUI(t, tc.answers...)
-			if _, confirmed := runInstallFlow(ui, false); !confirmed {
-				t.Fatalf("not confirmed: shown=%v", ui.shown)
-			}
+			testassert.True(t, testassert.OkOf(runInstallFlow(ui, false)), "not confirmed: shown=%v", ui.shown)
 			for _, q := range tc.asked {
-				if !slices.Contains(ui.shown, q) {
-					t.Fatalf("did not ask %s: shown=%v", q, ui.shown)
-				}
+				testassert.True(t, slices.Contains(ui.shown, q), "did not ask %s: shown=%v", q, ui.shown)
 			}
 			for _, q := range tc.notAsked {
-				if slices.Contains(ui.shown, q) {
-					t.Fatalf("asked %s: shown=%v", q, ui.shown)
-				}
+				testassert.False(t, slices.Contains(ui.shown, q), "asked %s: shown=%v", q, ui.shown)
 			}
-			if !slices.Contains(ui.shown, "select:"+config.Text("install.choose_language")) {
-				t.Fatalf("no language question: %v", ui.shown)
-			}
+			testassert.True(t, slices.Contains(ui.shown, "select:"+config.Text("install.choose_language")), "no language question: %v", ui.shown)
 			// A defined service makes the wizard upgrade an earlier install.
 			title := config.Text("setup.wizard_confirm")
 			if tc.worker || tc.server {
@@ -360,9 +323,7 @@ func TestWizardServerPlanFollowsTheServicesOfThisHost(t *testing.T) {
 			if row := install.PadLabel(config.Text("setup.wizard_summary_services"), 10) + tc.services + " ("; !strings.Contains(confirm, row) {
 				t.Fatalf("services want %q:\n%s", tc.services, confirm)
 			}
-			if len(*order) == 0 {
-				t.Fatal("the steps did not run")
-			}
+			testassert.NotEq(t, len(*order), 0, "the steps did not run")
 		})
 	}
 }
@@ -384,19 +345,13 @@ func TestWizardRetriesAFailingConfiguredServer(t *testing.T) {
 	}
 	flowSeams(t)
 	ui := newScriptUI(t, "", "retry", "http://192.0.2.11:7878", "")
-	if _, confirmed := runInstallFlow(ui, false); !confirmed {
-		t.Fatalf("not confirmed: shown=%v", ui.shown)
-	}
+	testassert.True(t, testassert.OkOf(runInstallFlow(ui, false)), "not confirmed: shown=%v", ui.shown)
 	want := []string{"select:" + config.Text("setup.wizard_test_failed"), "input:" + config.Text("setup.wizard_server_url")}
 	if i := slices.Index(ui.shown, want[0]); i < 0 || i+1 >= len(ui.shown) || ui.shown[i+1] != want[1] {
 		t.Fatalf("shown=%v", ui.shown)
 	}
-	if slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_server_mode")) {
-		t.Fatalf("asked the server mode: %v", ui.shown)
-	}
-	if confirm := ui.bodies[config.Text("setup.wizard_confirm_upgrade")]; !strings.Contains(confirm, "192.0.2.11") {
-		t.Fatalf("confirmation: %s", confirm)
-	}
+	testassert.False(t, slices.Contains(ui.shown, "select:"+config.Text("setup.wizard_server_mode")), "asked the server mode: %v", ui.shown)
+	testassert.Contains(t, ui.bodies[config.Text("setup.wizard_confirm_upgrade")], "192.0.2.11", "confirmation")
 }
 
 // After the confirmation the flow copies, runs the steps, which print the report while they
@@ -434,16 +389,147 @@ func TestWizardInputUpgradeFollowsAnEarlierInstall(t *testing.T) {
 			env := newSetupEnv(t)
 			stubServices(t, tc.services)
 			if tc.recorded {
-				if err := remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
+				testassert.NoErr(t, remote.UpdateHostRecord(env.client, func(r *remote.HostRecord) error {
 					r.InstalledVersion = "2.0.0-beta.3"
 					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
+				}))
 			}
-			if got := wizardInput().Upgrade; got != tc.upgrading {
-				t.Fatalf("Upgrade=%v, want %v", got, tc.upgrading)
-			}
+			testassert.Eq(t, wizardInput().Upgrade, tc.upgrading, "Upgrade")
 		})
 	}
+}
+
+func writeRulesFile(t *testing.T, path, contents string) {
+	t.Helper()
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	testassert.NoErr(t, os.WriteFile(path, []byte(contents), 0o644))
+}
+
+func hasWarning(lines []ReportLine) bool {
+	for _, line := range lines {
+		if line.Level == LevelWarning {
+			return true
+		}
+	}
+	return false
+}
+
+// TestGlobalOperationsNeverWriteOutsideAllowedDirectories verifies the global write boundary:
+// after pre-creating ~/.claude/, ~/.codex/, and ~/.pi/agent/ in an isolated HOME, running
+// install.Perform, doctor repair, version refresh, legacy cleanup, and Options Finish/Save
+// creates or modifies paths only under ~/.agents/kander/, ~/.config/kander/,
+// ~/.local/share/kander/, or ~/.local/bin/.
+func TestGlobalOperationsNeverWriteOutsideAllowedDirectories(t *testing.T) {
+	isolateOverlay(t)
+	home := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv(config.EnvConfig, filepath.Join(home, ".config", "kander", "config.json"))
+	t.Setenv(remote.EnvClientHome, filepath.Join(home, ".local", "share", "kander", "client"))
+	installtest.IsolateAgentConfigEnv(t)
+	t.Chdir(t.TempDir())
+
+	preCreated := []string{
+		filepath.Join(home, ".claude"),
+		filepath.Join(home, ".codex"),
+		filepath.Join(home, ".pi", "agent"),
+	}
+	for _, dir := range preCreated {
+		testassert.NoErr(t, os.MkdirAll(dir, 0o755))
+	}
+	testassert.
+
+		// 1. install.Perform
+		NoErr(t, testassert.ErrOf(install.Perform(install.Request{})), "install.Perform")
+
+	// 2. doctor (with repair)
+	collectDoctorReport(TerminalTools{})
+
+	// 3. version refresh
+	oldVersion := version.Version
+	version.Version = "2.99.0"
+	versionRefreshInjected.Store(true)
+	oldGlobal := runningFromGlobalEntry
+	runningFromGlobalEntry = func() (bool, error) { return true, nil }
+	t.Cleanup(func() {
+		version.Version = oldVersion
+		versionRefreshInjected.Store(false)
+		runningFromGlobalEntry = oldGlobal
+	})
+	if res := RefreshForVersion(); res.Status != VersionRefreshDone {
+		t.Fatalf("RefreshForVersion = %+v", res)
+	}
+
+	// 4. shared legacy cleanup
+	paths, err := config.GlobalInstallPaths()
+	testassert.NoErr(t, err)
+	if res := install.CleanLegacy(paths); res.Err != nil {
+		t.Fatalf("CleanLegacy: %v", res.Err)
+	}
+
+	// 5. Options session Finish + SaveAllDirty
+	cfg, err := config.LoadScope(false)
+	testassert.NoErr(t, err)
+	session, err := NewSessionForTest(cfg)
+	testassert.NoErr(t, err)
+	session.SetTUIField("theme", "dark")
+	testassert.NoErr(t, testassert.ErrOf(session.Finish()), "session.Finish")
+	testassert.NoErr(t, testassert.ErrOf(session.SaveAllDirty()), "session.SaveAllDirty")
+
+	// Walk the entire temporary HOME and assert every path is either a pre-created agent dir
+	// (still completely empty) or inside the four allowed Kander directories (and their ancestors).
+	allowedRoots := []string{
+		filepath.Join(home, ".agents", "kander"),
+		filepath.Join(home, ".config", "kander"),
+		filepath.Join(home, ".local", "share", "kander"),
+		filepath.Join(home, ".local", "bin"),
+	}
+	allowedExact := map[string]bool{
+		home:                                   true,
+		filepath.Join(home, ".agents"):         true,
+		filepath.Join(home, ".config"):         true,
+		filepath.Join(home, ".local"):          true,
+		filepath.Join(home, ".local", "share"): true,
+		filepath.Join(home, ".claude"):         true,
+		filepath.Join(home, ".codex"):          true,
+		filepath.Join(home, ".pi"):             true,
+		filepath.Join(home, ".pi", "agent"):    true,
+	}
+	isAllowed := func(p string) bool {
+		if allowedExact[p] {
+			return true
+		}
+		for _, root := range allowedRoots {
+			if p == root || strings.HasPrefix(p, root+string(filepath.Separator)) {
+				return true
+			}
+		}
+		return false
+	}
+	testassert.NoErr(t, filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		testassert.CheckTrue(t, isAllowed(p), "unexpected path written outside allowed Kander directories: %s", p)
+		return nil
+	}))
+	for _, dir := range preCreated {
+		entries, err := os.ReadDir(dir)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, len(entries), 0, "agent directory %s is not empty: %v", dir, entries)
+	}
+}
+
+// hideHostHomebrew keeps the Homebrew and WinGet kander of the host away from every test of this
+// package, in doctor and in the global entry; a test of the warning replaces runningOtherBinary for
+// itself.
+func hideHostHomebrew() {
+	install.HideBrewKanderForTests()
+	install.HideWingetKanderForTests()
 }
