@@ -1,18 +1,26 @@
 package server
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
+	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/server/eventstore"
+	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/version"
 )
 
@@ -27,6 +35,15 @@ type MaintenanceResult struct {
 	Project      api.Project `json:"project"`
 	ChangedTasks int         `json:"changed_tasks"`
 	Snapshot     string      `json:"snapshot"`
+}
+
+// ResetEventsResult reports one explicit offline event store reset and outbox
+// drain.
+type ResetEventsResult struct {
+	BackupPath      string `json:"backup_path,omitempty"`
+	Epoch           string `json:"epoch"`
+	DrainedProjects int    `json:"drained_projects"`
+	DrainedEvents   int    `json:"drained_events"`
 }
 
 // Maintain holds the server's exclusive data-directory lock while the board's
@@ -66,23 +83,177 @@ func Maintain(options Options, project string, acknowledged bool) (result Mainte
 	return result, nil
 }
 
-// NewMaintainCommand builds `kander server maintain`, the offline form migration of one project.
+// ResetEvents bypasses Server.Open, acquires the exclusive server.lock
+// directly, backs up a corrupt events.sqlite to events.sqlite.corrupt-<ts>,
+// initializes a fresh event database with a new epoch, and drains committed
+// serviceGroup/outbox/*.json files across all registered projects.
+func ResetEvents(options Options) (result ResetEventsResult, err error) {
+	if !filepath.IsAbs(options.DataDir) {
+		return result, errors.New("server data directory must be an absolute path")
+	}
+	dir := options.DataDir
+	exists, err := fs.DirectoryExists(filepath.Dir(dir), dir)
+	if err != nil {
+		return result, err
+	}
+	if !exists {
+		return result, errors.New("server data directory " + dir + " does not exist")
+	}
+	if err := fs.EnsurePrivateDirectory(filepath.Dir(dir), dir, false); err != nil {
+		return result, err
+	}
+	file, err := fs.OpenLockFile(dir, filepath.Join(dir, servicectl.DataLockName))
+	if err != nil {
+		return result, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	lock, err := fs.LockExclusiveContext(ctx, file)
+	cancel()
+	if err != nil {
+		file.Close()
+		return result, fmt.Errorf("server data directory %s is in use by another kander server: %w", dir, ErrDataDirInUse)
+	}
+	defer func() {
+		err = errors.Join(err, lock.Unlock(), file.Close())
+	}()
+
+	now := options.Now
+	if now == nil {
+		now = time.Now
+	}
+	backupPath, freshEpoch, err := eventstore.ResetCorrupt(dir, now().UTC())
+	if err != nil {
+		return result, err
+	}
+	result = ResetEventsResult{BackupPath: backupPath, Epoch: freshEpoch}
+
+	store, err := eventstore.Open(dir, now)
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		err = errors.Join(err, store.Close())
+	}()
+
+	projects, err := readRegistry(dir)
+	if err != nil {
+		return result, err
+	}
+	slices.SortFunc(projects, func(a, b api.Project) int { return strings.Compare(a.ID, b.ID) })
+	for _, info := range projects {
+		drained, err := drainProjectOutboxOffline(dir, info, store)
+		if err != nil {
+			return result, fmt.Errorf("drain outbox for project %s: %w", info.Name, err)
+		}
+		if drained > 0 {
+			result.DrainedProjects++
+			result.DrainedEvents += drained
+		}
+	}
+	return result, nil
+}
+
+func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventstore.Store) (int, error) {
+	root := projectRoot(dataDir, info.Name)
+	outboxDir := filepath.Join(root, servicePath("outbox"))
+	exists, err := fs.DirectoryExists(root, outboxDir)
+	if err != nil || !exists {
+		return 0, err
+	}
+	entries, err := fs.ListDirectory(root, outboxDir)
+	if err != nil {
+		return 0, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
+			names = append(names, entry.Name)
+		}
+	}
+	slices.Sort(names)
+	if len(names) == 0 {
+		return 0, nil
+	}
+	boardPath := projectBoardPath(dataDir, info.Name)
+	drained := 0
+	for _, name := range names {
+		rel := servicePath("outbox", name)
+		var batch stagedOutboxBatch
+		found, err := readJSON(root, rel, &batch)
+		if err != nil {
+			return drained, fmt.Errorf("read outbox batch %s: %w", name, err)
+		}
+		if !found {
+			continue
+		}
+		opID := cmp.Or(batch.OpID, strings.TrimSuffix(name, ".json"))
+		if err := board.RequirePublishedOperation(boardPath, opID); err != nil {
+			continue
+		}
+		if len(batch.Events) > 0 {
+			records := make([]eventstore.Record, len(batch.Events))
+			for i, ev := range batch.Events {
+				if ev.ProjectID == "" {
+					ev.ProjectID = info.ID
+				}
+				if ev.ProjectName == "" {
+					ev.ProjectName = info.Name
+				}
+				if ev.Source == "" {
+					ev.Source = "api"
+				}
+				ev.Data = compactEventData(ev.Data)
+				records[i] = eventstore.Record{
+					OutboxID: fmt.Sprintf("%s:%s:%d", info.ID, opID, i),
+					Event:    ev,
+				}
+			}
+			inserted, err := store.AppendBatch(context.Background(), records)
+			if err != nil {
+				return drained, fmt.Errorf("append outbox batch %s: %w", name, err)
+			}
+			drained += len(inserted)
+		}
+		if _, err := fs.RemoveRegularFileIfExists(root, filepath.Join(root, rel)); err != nil {
+			return drained, fmt.Errorf("remove drained outbox batch %s: %w", name, err)
+		}
+	}
+	return drained, nil
+}
+
+// NewMaintainCommand builds `kander server maintain`, the offline form migration
+// of one project or explicit event store reset.
 func NewMaintainCommand() *cobra.Command {
 	var data, project string
-	var maintenance bool
+	var maintenance, resetEvents bool
 	c := &cobra.Command{
 		Use:  "maintain",
 		Args: command.Args(0, 0),
-		RunE: func(*cobra.Command, []string) error { return command.Exit(runMaintain(data, project, maintenance)) },
+		RunE: func(*cobra.Command, []string) error {
+			return command.Exit(runMaintain(data, project, maintenance, resetEvents))
+		},
 	}
-	c.PreRunE = func(*cobra.Command, []string) error { return command.Required(c, "project") }
+	c.PreRunE = func(*cobra.Command, []string) error {
+		hasProject := c.Flags().Changed("project") || strings.TrimSpace(project) != ""
+		if resetEvents && hasProject {
+			return command.UsageText("--reset-events and --project cannot be used together")
+		}
+		if !resetEvents && !hasProject {
+			return command.Required(c, "project")
+		}
+		if resetEvents && !maintenance {
+			return command.UsageText("--reset-events requires --maintenance")
+		}
+		return nil
+	}
 	c.Flags().StringVar(&data, "data", "", "")
 	c.Flags().StringVar(&project, "project", "", "")
 	c.Flags().BoolVar(&maintenance, "maintenance", false, "")
+	c.Flags().BoolVar(&resetEvents, "reset-events", false, "")
 	return c
 }
 
-func runMaintain(data, project string, maintenance bool) int {
+func runMaintain(data, project string, maintenance, resetEvents bool) int {
 	dir, err := dataDir(data)
 	if err != nil {
 		return command.Fail(err)
@@ -93,6 +264,17 @@ func runMaintain(data, project string, maintenance bool) int {
 		logOutput = io.Discard
 	}
 	logger := slog.New(slog.NewJSONHandler(logOutput, nil))
+	if resetEvents {
+		result, err := ResetEvents(Options{DataDir: dir, Logger: logger, Version: version.String()})
+		if err != nil {
+			logger.Error("offline event store reset failed", "error", err)
+			if command.JSON() {
+				return command.Fail(err)
+			}
+			return 1
+		}
+		return command.Object(result)
+	}
 	result, err := Maintain(Options{DataDir: dir, Logger: logger, Version: version.String()}, project, maintenance)
 	if err != nil {
 		logger.Error("offline maintenance failed", "project_name", project, "changed_tasks", result.ChangedTasks, "error", err)

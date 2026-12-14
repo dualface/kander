@@ -6,6 +6,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -38,20 +39,27 @@ var projectIDFor = api.ProjectID
 const (
 	DefaultTTL           = api.DefaultTTL
 	DefaultRenewInterval = api.DefaultRenewInterval
+
+	DefaultEventMaxAge            = 30 * 24 * time.Hour
+	MinEventMaxAge                = time.Hour
+	DefaultEventMaxRows     int64 = 200_000
+	MinEventMaxRows         int64 = 1000
+	defaultEventRetentionInterval = 15 * time.Minute
 )
 
 // Options configure one server instance.
 type Options struct {
-	offlineImportProject string
-	maintenance          *maintenanceRequest
-	indexFault           func(*project, string) error
-	indexRetryDelay      func(attempt int) time.Duration
-	openRetryDelay       func(attempt int, computed time.Duration) time.Duration
-	DataDir              string
-	TTL                  time.Duration
-	RenewInterval        time.Duration
-	Logger               *slog.Logger
-	Hooks                Hooks
+	offlineImportProject   string
+	maintenance            *maintenanceRequest
+	indexFault             func(*project, string) error
+	indexRetryDelay        func(attempt int) time.Duration
+	openRetryDelay         func(attempt int, computed time.Duration) time.Duration
+	eventRetentionInterval time.Duration
+	DataDir                string
+	TTL                    time.Duration
+	RenewInterval          time.Duration
+	Logger                 *slog.Logger
+	Hooks                  Hooks
 	// Remarks receives board remarks for this instance when set.
 	Remarks func(code, text string)
 	// Now overrides the clock in tests.
@@ -62,6 +70,12 @@ type Options struct {
 	// ImportUploadLimits bound board uploads; nil uses
 	// api.DefaultImportUploadLimits.
 	ImportUploadLimits *api.ImportUploadLimits
+	// EventMaxAge caps event retention age; zero uses DefaultEventMaxAge (30d).
+	EventMaxAge time.Duration
+	// EventMaxRows caps retained rows in events.sqlite; zero uses DefaultEventMaxRows (200,000).
+	EventMaxRows int64
+	// MinPinnedEventSeq, when set, protects events with seq >= returned value from pruning.
+	MinPinnedEventSeq func() uint64
 }
 
 // Server is one opened data directory. Open takes its exclusive lock; Close
@@ -121,7 +135,12 @@ type Server struct {
 	hosts        hostBook
 	sweepWorkers sync.WaitGroup
 	// events is the server-level authoritative SQLite event hub.
-	events *eventHub
+	events                 *eventHub
+	eventWorkers           sync.WaitGroup
+	eventMaxAge            time.Duration
+	eventMaxRows           int64
+	minPinnedEventSeq      func() uint64
+	eventRetentionInterval time.Duration
 	// controlStageHook is a test hook invoked after persisting a pending control
 	// event intent and before committing the business state.
 	controlStageHook func(kind string)
@@ -184,6 +203,16 @@ func Open(o Options) (*Server, error) {
 	if s.renew >= s.ttl {
 		return nil, errors.New("renew interval must be shorter than the lease TTL")
 	}
+	if o.EventMaxAge < 0 || (o.EventMaxAge > 0 && o.EventMaxAge < MinEventMaxAge) {
+		return nil, errors.New("event max age must be at least 1h")
+	}
+	if o.EventMaxRows < 0 || (o.EventMaxRows > 0 && o.EventMaxRows < MinEventMaxRows) {
+		return nil, errors.New("event max rows must be at least 1000")
+	}
+	s.eventMaxAge = cmp.Or(o.EventMaxAge, DefaultEventMaxAge)
+	s.eventMaxRows = cmp.Or(o.EventMaxRows, DefaultEventMaxRows)
+	s.minPinnedEventSeq = o.MinPinnedEventSeq
+	s.eventRetentionInterval = cmp.Or(o.eventRetentionInterval, defaultEventRetentionInterval)
 	if s.log == nil {
 		s.log = slog.New(slog.NewJSONHandler(servicectl.Stderr, nil))
 	}
@@ -242,6 +271,7 @@ func Open(o Options) (*Server, error) {
 		}
 		s.log.Info("server ready", "data", s.data, "projects", len(s.projects)+len(s.unopened), "unavailable", len(s.unopened))
 		if s.offlineImportProject == "" {
+			s.eventWorkers.Go(s.runEventRetention)
 			s.mu.Lock()
 			for _, u := range s.unopened {
 				s.openWorkers.Go(func() { s.reopenProject(u) })
@@ -279,6 +309,7 @@ func (s *Server) close() error {
 	s.uploadWorkers.Wait()
 	// A gc stops at its next batch once shutdown is cancelled above.
 	s.gcWorkers.Wait()
+	s.eventWorkers.Wait()
 	s.sweepWorkers.Wait()
 	var err error
 	for _, p := range projects {

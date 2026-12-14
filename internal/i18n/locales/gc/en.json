@@ -18,6 +18,8 @@
   "gc.kept_log": "  server.log was not trimmed: {{.V0}}",
   "gc.log_recover": "  the tail an interrupted trim saved, {{.V0}}, goes back into server.log first",
   "gc.log_recovered": "  the tail an interrupted trim saved, {{.V0}}, went back into server.log first",
+  "gc.events_line": "events.sqlite: pruned {{.V0}} event(s), pruned_through_seq {{.V1}}",
+  "gc.kept_events": "  events.sqlite was not pruned ({{.V0}}): {{.V1}}",
   "gc.nothing": "Nothing to reclaim.",
   "gc.refused": "the server refused the gc: it accepts gc only from a loopback peer with the administration key of its data directory",
   "gc.running": "the server is already running a gc; wait for it to finish and run kander server gc --dry-run to see what is left",

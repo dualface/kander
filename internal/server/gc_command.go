@@ -292,6 +292,9 @@ func gcEmpty(r api.ServerGCReport) bool {
 	if r.Log != nil && (r.Log.Bytes > 0 || r.Log.Recovered > 0) {
 		return false
 	}
+	if r.Events != nil && r.Events.Pruned > 0 {
+		return false
+	}
 	for _, p := range r.Projects {
 		if p.HasWork() {
 			return false
@@ -350,6 +353,12 @@ func printGCReport(w io.Writer, r api.ServerGCReport) {
 		}
 		if r.Log.Kept != "" {
 			fmt.Fprintln(w, config.Text("gc.kept_log", oneLine(r.Log.Kept)))
+		}
+	}
+	if r.Events != nil {
+		fmt.Fprintln(w, config.Text("gc.events_line", r.Events.Pruned, r.Events.PrunedThrough))
+		for _, kept := range r.Events.Kept {
+			fmt.Fprintln(w, config.Text("gc.kept_events", kept.ID, oneLine(kept.Reason)))
 		}
 	}
 	for _, e := range r.Errors {

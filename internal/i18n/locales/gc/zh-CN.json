@@ -18,6 +18,8 @@
   "gc.kept_log": "  server.log 未截断：{{.V0}}",
   "gc.log_recover": "  上次中断的截断留下的尾部 {{.V0}} 将先写回 server.log",
   "gc.log_recovered": "  上次中断的截断留下的尾部 {{.V0}} 已先写回 server.log",
+  "gc.events_line": "events.sqlite：裁剪 {{.V0}} 条事件，pruned_through_seq {{.V1}}",
+  "gc.kept_events": "  events.sqlite 未裁剪（{{.V0}}）：{{.V1}}",
   "gc.nothing": "没有可回收的数据。",
   "gc.refused": "服务端拒绝了 gc：gc 只接受来自回环地址、并持有该数据目录管理密钥的请求",
   "gc.running": "服务端已有一个 gc 在运行；请等它结束后运行 kander server gc --dry-run 查看剩余部分",

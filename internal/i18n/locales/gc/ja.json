@@ -18,6 +18,8 @@
   "gc.kept_log": "  server.log は切り詰めていません: {{.V0}}",
   "gc.log_recover": "  中断した切り詰めが残した末尾 {{.V0}} を先に server.log へ戻します",
   "gc.log_recovered": "  中断した切り詰めが残した末尾 {{.V0}} を先に server.log へ戻しました",
+  "gc.events_line": "events.sqlite: イベント {{.V0}} 件を削除、pruned_through_seq {{.V1}}",
+  "gc.kept_events": "  events.sqlite は削除しませんでした（{{.V0}}）: {{.V1}}",
   "gc.nothing": "回収するデータはありません。",
   "gc.refused": "サーバーが gc を拒否しました。gc はループバックから、そのデータディレクトリの管理キーを持つ要求だけを受け付けます",
   "gc.running": "サーバーは別の gc を実行中です。終了を待ってから kander server gc --dry-run で残りを確認してください",

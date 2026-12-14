@@ -77,10 +77,13 @@ func (p *project) tryLockBoard() error {
 // gcRun carries what one gc needs from its host: the running server or the
 // offline command that holds the data directory lock.
 type gcRun struct {
-	data    string
-	version string
-	now     func() time.Time
-	targets []gcTarget
+	data              string
+	version           string
+	now               func() time.Time
+	targets           []gcTarget
+	events            *eventHub
+	eventMaxRows      int64
+	minPinnedEventSeq func() uint64
 }
 
 // validGC checks a request against the shared limits. A project the registry
@@ -163,6 +166,7 @@ func (g gcRun) run(ctx context.Context, o gcOptions) api.ServerGCReport {
 		if err != nil {
 			report.Log.Kept = err.Error()
 		}
+		g.pruneEvents(ctx, o, &report)
 	}
 	return report
 }
@@ -858,7 +862,15 @@ func (s *Server) gcRoute(r *http.Request) outcome {
 		// The deferred release also frees it when the gc panics.
 		report := func() api.ServerGCReport {
 			defer s.gcBusy.Store(false)
-			run := gcRun{data: s.data, version: s.version, now: s.now, targets: s.gcTargets(o.project)}
+			run := gcRun{
+				data:              s.data,
+				version:           s.version,
+				now:               s.now,
+				targets:           s.gcTargets(o.project),
+				events:            s.events,
+				eventMaxRows:      s.eventMaxRows,
+				minPinnedEventSeq: s.minPinnedEventSeq,
+			}
 			return run.run(s.shutdown, o)
 		}()
 		s.log.Info("gc finished", "dry_run", o.dryRun, "project_name", o.project, "incomplete", report.Incomplete())
@@ -923,7 +935,7 @@ func OpenOfflineGC(dataDir, version string) (*OfflineGC, error) {
 		targets = append(targets, gcTarget{name: info.Name, root: projectRoot(dataDir, info.Name), board: projectBoardPath(dataDir, info.Name), enter: noGCLock, lock: noGCLock})
 	}
 	slices.SortFunc(targets, func(a, b gcTarget) int { return strings.Compare(a.name, b.name) })
-	return &OfflineGC{run: gcRun{data: dataDir, version: version, now: func() time.Time { return time.Now().UTC() }, targets: targets}, lock: lock, file: file}, nil
+	return &OfflineGC{run: gcRun{data: dataDir, version: version, now: func() time.Time { return time.Now().UTC() }, targets: targets, eventMaxRows: DefaultEventMaxRows}, lock: lock, file: file}, nil
 }
 
 // Run validates req like the route does and plans or runs the gc.
