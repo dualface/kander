@@ -143,6 +143,7 @@ type Server struct {
 	eventMaxRows           int64
 	minPinnedEventSeq      func() uint64
 	eventRetentionInterval time.Duration
+	opened                 atomic.Bool
 	// controlStageHook is a test hook invoked after persisting a pending control
 	// event intent and before committing the business state.
 	controlStageHook func(kind string)
@@ -295,6 +296,7 @@ func Open(o Options) (*Server, error) {
 		}
 	}
 	opened = true
+	s.opened.Store(true)
 	return s, nil
 }
 
@@ -341,7 +343,7 @@ func (s *Server) close() error {
 		p.releaseRemarks()
 	}
 	if s.events != nil {
-		if s.maintenance == nil && s.offlineImportProject == "" {
+		if s.opened.Load() && s.maintenance == nil && s.offlineImportProject == "" {
 			err = errors.Join(err, s.saveEventRetentionPolicy(true))
 		}
 		err = errors.Join(err, s.events.close())

@@ -553,9 +553,11 @@ func TestOfflineGCHonorsCustomEventMaxRowsAndPinnedSeq(t *testing.T) {
 
 func TestOpenDoesNotInvokeMinPinnedEventSeqCallback(t *testing.T) {
 	// Simulate an embedded host holding its own lifecycle mutex across server.Open()
-	// while MinPinnedEventSeq acquires that same mutex.
+	// while MinPinnedEventSeq acquires that same mutex. Use TryLock so any regression
+	// fails immediately instead of hanging until test timeout.
 	var hostMu sync.Mutex
 	var calls atomic.Int32
+	var calledWhileLocked atomic.Bool
 	var pin atomic.Uint64
 	pin.Store(42)
 
@@ -565,7 +567,10 @@ func TestOpenDoesNotInvokeMinPinnedEventSeqCallback(t *testing.T) {
 		Version: "test",
 		MinPinnedEventSeq: func() uint64 {
 			calls.Add(1)
-			hostMu.Lock()
+			if !hostMu.TryLock() {
+				calledWhileLocked.Store(true)
+				return pin.Load()
+			}
 			defer hostMu.Unlock()
 			return pin.Load()
 		},
@@ -576,15 +581,74 @@ func TestOpenDoesNotInvokeMinPinnedEventSeqCallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if openCalls != 0 {
+	if calledWhileLocked.Load() || openCalls != 0 {
 		_ = s.Close()
-		t.Fatalf("MinPinnedEventSeq called %d times during Open, want 0", openCalls)
+		t.Fatalf("MinPinnedEventSeq called synchronously during Open: calls=%d while_locked=%v", openCalls, calledWhileLocked.Load())
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() < 1 {
 		t.Fatalf("MinPinnedEventSeq was not persisted on clean Close: calls=%d", calls.Load())
+	}
+}
+
+func TestOpenFailureAfterEventStoreSkipsPinCallbackAndReleasesLock(t *testing.T) {
+	dir := t.TempDir()
+	projectsPath := filepath.Join(dir, "projects.json")
+	if err := os.WriteFile(projectsPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var hostMu sync.Mutex
+	var calls atomic.Int32
+	var calledWhileLocked atomic.Bool
+
+	hostMu.Lock()
+	s, err := Open(Options{
+		DataDir: dir,
+		Version: "test",
+		MinPinnedEventSeq: func() uint64 {
+			calls.Add(1)
+			if !hostMu.TryLock() {
+				calledWhileLocked.Store(true)
+				return 99
+			}
+			defer hostMu.Unlock()
+			return 99
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	openCalls := calls.Load()
+	hostMu.Unlock()
+	if s != nil {
+		_ = s.Close()
+		t.Fatal("expected Open to fail on damaged projects.json")
+	}
+	if err == nil || !strings.Contains(err.Error(), "projects.json") {
+		t.Fatalf("expected original projects.json read error, got: %v", err)
+	}
+	if calledWhileLocked.Load() || openCalls != 0 {
+		t.Fatalf("failed Open invoked MinPinnedEventSeq during cleanup: calls=%d while_locked=%v", openCalls, calledWhileLocked.Load())
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "events.sqlite")); statErr != nil {
+		t.Fatalf("expected events.sqlite to have been opened before s.load failed: %v", statErr)
+	}
+
+	// Repair projects.json and verify server.lock was released by reopening immediately.
+	if err := os.Remove(projectsPath); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(Options{
+		DataDir: dir,
+		Version: "test",
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("expected server.lock to be released after failed Open, got: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
