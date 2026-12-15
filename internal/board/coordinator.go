@@ -204,40 +204,8 @@ func putCheckpoint(tx *Transaction, c *CoordinatorCheckpoint) error {
 	return tx.PutGroup(c.GroupID, "checkpoint.json", reviewJSON(c))
 }
 
-func ReadCoordinatorCheckpoint(root, group string) (c CoordinatorCheckpoint, err error) {
-	return ReadCoordinatorCheckpointContext(context.Background(), root, group)
-}
-
-func ReadCoordinatorCheckpointContext(ctx context.Context, root, group string) (c CoordinatorCheckpoint, err error) {
-	err = WithTransactionContext(ctx, root, LockScope{Groups: []string{group}, ReadOnly: true}, func(tx *Transaction) error {
-		var exists bool
-		c, exists, err = readCheckpoint(tx, group)
-		if err == nil && !exists {
-			return coordinatorError("checkpoint missing")
-		}
-		return err
-	})
-	return
-}
-
-func ReadBlockedMembers(ctx context.Context, root, group string, into map[string]string) error {
-	return WithTransactionContext(ctx, root, LockScope{Groups: []string{group}, ReadOnly: true}, func(tx *Transaction) error {
-		c, exists, err := readCheckpoint(tx, group)
-		if err != nil || !exists {
-			return err
-		}
-		for _, id := range c.BlockedMembers() {
-			into[id] = c.Members[id].Blocked.Reason
-		}
-		return nil
-	})
-}
-
-func ClaimCoordinatorWithTransaction(ctx context.Context, root string, r CoordinatorClaim, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
-	return claimCoordinatorWithRunner(ctx, fileTxRunner(root), r, extensions...)
-}
-
-func claimCoordinatorWithRunner(ctx context.Context, runFn txRunner, r CoordinatorClaim, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
+func (tx *Tx) ClaimCoordinatorFull(r CoordinatorClaim) (c CoordinatorCheckpoint, err error) {
+	ctx := tx.ctx
 	ids, err := orderedIDs(r.Members, false)
 	if err != nil {
 		return c, err
@@ -246,8 +214,7 @@ func claimCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coordinat
 		return c, coordinatorError("claim identity, basis or members")
 	}
 	r.Members = ids
-	err = runFn(ctx, LockScope{Groups: []string{r.GroupID, taskStartGroup}, Tasks: ids, ExclusiveBoard: true}, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(c) }()
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -296,7 +263,7 @@ func claimCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coordinat
 		c.Authority = CoordinatorAuthority{Owner: r.Owner, Token: r.Token, Epoch: g.epochOut(next.Epoch)}
 		c.ClaimHash, c.LastRequestHash, c.Basis = coordinatorHash(r), "", r.Basis
 		return putCheckpoint(tx, &c)
-	}, extensions...)
+	})
 	return
 }
 
@@ -338,11 +305,8 @@ type coordinatorPass struct {
 	evidence []WrapUpGitEvidence
 }
 
-func ReconcileCoordinatorWithTransaction(ctx context.Context, root string, r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
-	return reconcileCoordinatorWithRunner(ctx, fileTxRunner(root), r, verify, extensions...)
-}
-
-func reconcileCoordinatorWithRunner(ctx context.Context, runFn txRunner, r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
+func (tx *Tx) ReconcileCoordinatorFull(r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error) (c CoordinatorCheckpoint, err error) {
+	ctx := tx.ctx
 	ids := make([]string, 0, len(r.Members))
 	for id := range r.Members {
 		ids = append(ids, id)
@@ -351,7 +315,6 @@ func reconcileCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coord
 	if len(ids) == 0 {
 		return c, coordinatorError("members required")
 	}
-	scope := LockScope{Groups: []string{r.GroupID, reviewControlGroup, dispatchRegistry, taskStartGroup}, Tasks: ids, ExclusiveBoard: true}
 	var checked []checkedGitFact
 	var collect, compare func(context.Context, CoordinatorGitFacts) error
 	if verify != nil {
@@ -368,9 +331,7 @@ func reconcileCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coord
 			return errGitFactsChanged
 		}
 	}
-	readOnly := scope
-	readOnly.ExclusiveBoard, readOnly.ReadOnly, readOnly.validateMutable = false, true, true
-	err = runFn(ctx, readOnly, func(tx *Transaction) error {
+	err = tx.runBoardReadTxMutable(func(tx *Transaction) error {
 		_, _, e := reconcileCheckpoint(ctx, tx, r, ids, &coordinatorPass{group: r.GroupID, verify: collect})
 		return e
 	})
@@ -383,8 +344,7 @@ func reconcileCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coord
 			return c, err
 		}
 	}
-	err = runFn(ctx, scope, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(c) }()
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		pass := &coordinatorPass{group: r.GroupID, verify: compare}
 		var changed bool
 		c, changed, err = reconcileCheckpoint(ctx, tx, r, ids, pass)
@@ -400,7 +360,7 @@ func reconcileCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coord
 			return nil
 		}
 		return putCheckpoint(tx, &c)
-	}, extensions...)
+	})
 	if err != nil {
 		return c, err
 	}
@@ -500,4 +460,23 @@ func reconcileCheckpoint(ctx context.Context, tx *Transaction, r CoordinatorReco
 	c.Revision = g.revOut(next.Rev)
 	c.Schema, c.Members, c.LastRequestHash = checkpointSchema, members, coordinatorHash(r)
 	return c, true, nil
+}
+
+func orderedIDs(values []string, group bool) ([]string, error) {
+	values = slices.Clone(values)
+	slices.Sort(values)
+	result := values[:0]
+	for _, id := range values {
+		valid := taskIDRe.MatchString(id)
+		if group {
+			valid = taskGroupRe.MatchString(id)
+		}
+		if !valid {
+			return nil, kanbanError("board.transaction_invalid", id)
+		}
+		if len(result) == 0 || result[len(result)-1] != id {
+			result = append(result, id)
+		}
+	}
+	return result, nil
 }

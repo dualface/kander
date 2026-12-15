@@ -1,13 +1,10 @@
 package board
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/executionledger"
 )
 
@@ -47,20 +44,14 @@ type ExecutionStanding struct {
 	Evidence bool `json:"evidence"`
 }
 
-func ReadExecutionStanding(root string, entry Entry) (standing ExecutionStanding, err error) {
-	return readExecutionStandingWithRunner(fileTxRunner(root), entry)
-}
-
-func readExecutionStandingWithRunner(run txRunner, entry Entry) (standing ExecutionStanding, err error) {
+func (r *ReadTx) ReadExecutionStandingEntry(entry Entry) (standing ExecutionStanding, err error) {
 	v := entry.Version
 	if v == nil {
 		return standing, kanbanError("board.transaction_conflict", entry.TaskID)
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	scope := executionScope(entry)
-	scope.ReadOnly = true
-	err = run(nil, scope, func(tx *Transaction) error {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		s, e := tx.Snapshot(entry.TaskID)
 		if e != nil {
 			return e
@@ -85,35 +76,18 @@ func (e Entry) AdvancedPastCursor() bool {
 	return e.Version.advanced
 }
 
-func executionScope(entry Entry) LockScope {
-	return LockScope{Groups: []string{taskStartGroup}, Tasks: []string{entry.TaskID}, warnings: entryWarningLog(entry)}
-}
-
-func CurrentExecution(root, task string) (r ExecutionRecord, exists bool, err error) {
-	view, err := readExecutionView(context.Background(), root, task)
-	return view.Record, view.Exists, err
-}
-
 type ExecutionView struct {
 	Record ExecutionRecord
 	Exists bool
 	Stored bool
 }
 
-func ReadEntryExecution(ctx context.Context, entry Entry) (ExecutionView, error) {
-	return readExecutionView(ctx, boardRootFromEntry(entry), entry.TaskID)
-}
-
-func readExecutionView(ctx context.Context, root, task string) (view ExecutionView, err error) {
-	return readExecutionViewWithRunner(ctx, fileTxRunner(root), task)
-}
-
-func readExecutionViewWithRunner(ctx context.Context, run txRunner, task string) (view ExecutionView, err error) {
+func (r *ReadTx) readExecutionView(task string) (view ExecutionView, err error) {
 	task, err = NormalizeTaskID(task)
 	if err != nil {
 		return view, err
 	}
-	err = run(ctx, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{task}, ReadOnly: true}, func(tx *Transaction) error {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		s, e := tx.Snapshot(task)
 		if e != nil {
 			return e
@@ -136,36 +110,10 @@ func ExecutionCycle(entry Entry, text string) string {
 }
 
 func (tx *Transaction) storedRecordID(task string) (string, error) {
-	if tx.sqliteRead != nil {
-		return tx.sqliteRead.storedRecordID(task)
-	}
-	data, exists, err := fs.ReadRegularFileIfExists(tx.root, control(tx.root, "groups", taskStartGroup, task, "current.json"))
-	if err != nil || !exists {
-		return "", err
-	}
-	var pointer struct {
-		ID string `json:"id"`
-	}
-	if err = json.Unmarshal(data, &pointer); err != nil {
-		return "", coordinatorError("start attempt identity")
-	}
-	return pointer.ID, nil
+	return tx.sqliteRead.storedRecordID(task)
 }
 
-func (tx *Transaction) pinExecution(s Snapshot) error {
-	record, err := tx.storedRecordID(s.Entry.TaskID)
-	if err != nil {
-		return err
-	}
-	s.Entry.Version.record, s.Entry.Version.pinned = record, true
-	return nil
-}
-
-func BindExecutionCursor(root string, entry Entry) (r ExecutionRecord, err error) {
-	return bindExecutionCursorWithRunner(fileTxRunner(root), entry)
-}
-
-func bindExecutionCursorWithRunner(run txRunner, entry Entry) (r ExecutionRecord, err error) {
+func (rd *ReadTx) BindExecutionCursor(entry Entry) (r ExecutionRecord, err error) {
 	v := entry.Version
 	if v == nil {
 		return r, kanbanError("board.transaction_conflict", entry.TaskID)
@@ -175,7 +123,7 @@ func bindExecutionCursorWithRunner(run txRunner, entry Entry) (r ExecutionRecord
 	if !v.pinned {
 		return r, kanbanError("board.transaction_conflict", entry.TaskID)
 	}
-	err = run(nil, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{entry.TaskID}, ReadOnly: true}, func(tx *Transaction) error {
+	err = rd.runBoardReadTx(func(tx *Transaction) error {
 		record, e := tx.storedRecordID(entry.TaskID)
 		if e != nil {
 			return e
@@ -203,27 +151,19 @@ func bindExecutionCursorWithRunner(run txRunner, entry Entry) (r ExecutionRecord
 	return r, err
 }
 
-func BeginTaskStartWithTransaction(entry Entry, root string, in TaskStartInput, extensions ...TransactionExtension) (Entry, error) {
-	return beginTaskStartWithRunner(fileTxRunner(root), entry, root, in, extensions...)
-}
-
-func beginTaskStartWithRunner(run txRunner, entry Entry, root string, in TaskStartInput, extensions ...TransactionExtension) (Entry, error) {
-	moved, err := moveWithRunner(run, entry, root, "working", MoveOptions{Owner: in.Owner, start: &in, Transaction: combineExtensions(extensions)})
+func (tx *Tx) beginTaskStart(entry Entry, in TaskStartInput) (Entry, error) {
+	moved, err := tx.moveEntryTx(entry, "working", MoveOptions{Owner: in.Owner, start: &in})
 	if err == nil {
 		moved.Version.fence.launcher = true
 	}
 	return moved, err
 }
 
-func executionWrite(ctx context.Context, root string, entry Entry, fn func(tx *Transaction, s Snapshot, l *executionLedger) (string, error), extensions ...TransactionExtension) (ExecutionResult, error) {
-	return executionWriteGuardedWithRunner(ctx, fileTxRunner(root), entry, fn, requireIdentityWrite, extensions...)
+func (tx *Tx) executionWrite(entry Entry, fn func(tx *Transaction, s Snapshot, l *executionLedger) (string, error)) (ExecutionResult, error) {
+	return tx.executionWriteGuarded(entry, fn, requireIdentityWrite)
 }
 
-func executionWriteWithRunner(ctx context.Context, run txRunner, entry Entry, fn func(tx *Transaction, s Snapshot, l *executionLedger) (string, error), extensions ...TransactionExtension) (ExecutionResult, error) {
-	return executionWriteGuardedWithRunner(ctx, run, entry, fn, requireIdentityWrite, extensions...)
-}
-
-func executionWriteGuardedWithRunner(ctx context.Context, run txRunner, entry Entry, fn func(tx *Transaction, s Snapshot, l *executionLedger) (string, error), identityGuard func(*Transaction, Snapshot, *Version) error, extensions ...TransactionExtension) (result ExecutionResult, err error) {
+func (tx *Tx) executionWriteGuarded(entry Entry, fn func(tx *Transaction, s Snapshot, l *executionLedger) (string, error), identityGuard func(*Transaction, Snapshot, *Version) error) (result ExecutionResult, err error) {
 	v := entry.Version
 	if v == nil {
 		return result, kanbanError("board.transaction_conflict", entry.TaskID)
@@ -231,7 +171,7 @@ func executionWriteGuardedWithRunner(ctx context.Context, run txRunner, entry En
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	var revision uint64
-	err = run(ctx, executionScope(entry), func(tx *Transaction) error {
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		s, e := tx.Snapshot(entry.TaskID)
 		if e != nil {
 			return e
@@ -260,7 +200,7 @@ func executionWriteGuardedWithRunner(ctx context.Context, run txRunner, entry En
 		}
 		revision++
 		return tx.Put(entry.TaskID, "spec.md", text)
-	}, extensions...)
+	})
 	if err == nil {
 		v.revision, v.advanced = revision, v.advanced || result.Advanced
 	}
@@ -292,12 +232,8 @@ func applyExecResolved(text, resolved string) (string, error) {
 	return WithResolvedRecord(text, FieldExecResolved, resolved)
 }
 
-func RecordExecutionWindowWithTransaction(root string, entry Entry, window, resolved string, extensions ...TransactionExtension) (ExecutionResult, error) {
-	return recordExecutionWindowWithRunner(fileTxRunner(root), entry, window, resolved, extensions...)
-}
-
-func recordExecutionWindowWithRunner(run txRunner, entry Entry, window, resolved string, extensions ...TransactionExtension) (ExecutionResult, error) {
-	return executionWriteWithRunner(context.Background(), run, entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
+func (tx *Tx) RecordExecutionWindowEntry(entry Entry, window, resolved string) (ExecutionResult, error) {
+	return tx.executionWrite(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		text, err := setExecutionField(s.Text, FieldWindow, FieldSession, window)
 		if err != nil {
 			return "", err
@@ -321,18 +257,14 @@ func recordExecutionWindowWithRunner(run txRunner, entry Entry, window, resolved
 			return "", err
 		}
 		return text, putTransition(tx, l, transitionFrom(TransitionWindowUpdate, s, l.current).withCard(s, text, s.Revision+1))
-	}, extensions...)
+	})
 }
 
-func RecordExecutionSessionWithTransaction(ctx context.Context, root string, entry Entry, before, after string, extensions ...TransactionExtension) (ExecutionResult, error) {
-	return recordExecutionSessionWithRunner(ctx, fileTxRunner(root), entry, before, after, extensions...)
-}
-
-func recordExecutionSessionWithRunner(ctx context.Context, run txRunner, entry Entry, before, after string, extensions ...TransactionExtension) (ExecutionResult, error) {
+func (tx *Tx) RecordExecutionSessionEntry(entry Entry, before, after string) (ExecutionResult, error) {
 	if before == "" || after == "" || before == after {
 		return ExecutionResult{}, coordinatorError("start discovered session binding")
 	}
-	return executionWriteWithRunner(ctx, run, entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
+	return tx.executionWrite(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		current := MetadataFrom(s.Text, FieldSession)
 		if current == after {
 			return "", nil
@@ -357,44 +289,10 @@ func recordExecutionSessionWithRunner(ctx context.Context, run txRunner, entry E
 			return "", err
 		}
 		return text, putTransition(tx, l, transitionFrom(TransitionSessionRepair, s, l.current).withCard(s, text, s.Revision+1))
-	}, extensions...)
+	})
 }
 
-func RecordExecutionProcessWithTransaction(root string, entry Entry, process ExecutionProcess, extensions ...TransactionExtension) (ExecutionResult, error) {
-	return executionWrite(context.Background(), root, entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
-		if l.current.Process != nil {
-			return "", coordinatorError("immutable start original")
-		}
-		path := executionPath(l.task, l.current.ID, "process")
-		if _, ok, err := tx.ReadGroup(taskStartGroup, path); err != nil {
-			return "", err
-		} else if ok {
-			return "", coordinatorError("immutable start original")
-		}
-		k, fence, err := fencedLedger(s, l, entry.Version)
-		if err != nil {
-			return "", err
-		}
-		if !k.step(executionledger.Field{Fence: fence, Text: false}) {
-			return "", coordinatorError("start success binding")
-		}
-		if err := tx.PutGroup(taskStartGroup, path, reviewJSON(process)); err != nil {
-			return "", err
-		}
-		updated := *l.current
-		updated.Process = &process
-		if err := putCurrentRecord(tx, s, l, updated); err != nil {
-			return "", err
-		}
-		return "", putTransition(tx, l, transitionFrom(TransitionProcessIdentity, s, l.current).withCard(s, s.Text, s.Revision))
-	}, extensions...)
-}
-
-func BeginTakeoverWithTransaction(root string, entry Entry, in TakeoverInput, extensions ...TransactionExtension) (ExecutionResult, error) {
-	return beginTakeoverWithRunner(fileTxRunner(root), entry, in, extensions...)
-}
-
-func beginTakeoverWithRunner(run txRunner, entry Entry, in TakeoverInput, extensions ...TransactionExtension) (ExecutionResult, error) {
+func (tx *Tx) beginTakeover(entry Entry, in TakeoverInput) (ExecutionResult, error) {
 	v := entry.Version
 	if v == nil {
 		return ExecutionResult{}, kanbanError("board.transaction_conflict", entry.TaskID)
@@ -411,7 +309,7 @@ func beginTakeoverWithRunner(run txRunner, entry Entry, in TakeoverInput, extens
 		}
 		return tx.requireFullExecution(s)
 	}
-	result, err := executionWriteGuardedWithRunner(context.Background(), run, entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
+	result, err := tx.executionWriteGuarded(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		cur := l.current
 		k, kfence, err := fencedLedger(s, l, v)
 		if err != nil {
@@ -462,7 +360,7 @@ func beginTakeoverWithRunner(run txRunner, entry Entry, in TakeoverInput, extens
 		t.ToRecord, t.FromStatus, t.Decision = next.ID, cur.Status, in.Decision
 		fence = ExecutionFence{RecordID: next.ID, Cycle: next.Cycle, launcher: true}
 		return text, putTransition(tx, l, t)
-	}, guard, extensions...)
+	}, guard)
 	if err == nil {
 		v.mu.Lock()
 		v.fence, v.record, v.pinned = fence, fence.RecordID, true
@@ -472,11 +370,7 @@ func beginTakeoverWithRunner(run txRunner, entry Entry, in TakeoverInput, extens
 	return result, err
 }
 
-func UnresolveExecutionWithTransaction(root string, entry Entry, window, reason string, extensions ...TransactionExtension) (ExecutionResult, error) {
-	return unresolveExecutionWithRunner(fileTxRunner(root), entry, window, reason, extensions...)
-}
-
-func unresolveExecutionWithRunner(run txRunner, entry Entry, window, reason string, extensions ...TransactionExtension) (ExecutionResult, error) {
+func (tx *Tx) UnresolveExecutionEntry(entry Entry, window, reason string) (ExecutionResult, error) {
 	if strings.TrimSpace(reason) == "" {
 		return ExecutionResult{}, coordinatorError("start unresolved reason")
 	}
@@ -484,7 +378,7 @@ func unresolveExecutionWithRunner(run txRunner, entry Entry, window, reason stri
 	if v == nil {
 		return ExecutionResult{}, kanbanError("board.transaction_conflict", entry.TaskID)
 	}
-	return executionWriteWithRunner(context.Background(), run, entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
+	return tx.executionWrite(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		cur := l.current
 		k, fence, err := fencedLedger(s, l, v)
 		if err != nil {
@@ -510,7 +404,7 @@ func unresolveExecutionWithRunner(run txRunner, entry Entry, window, reason stri
 		t := transitionFrom(TransitionUnresolve, s, cur).withCard(s, text, revision)
 		t.FromStatus = cur.Status
 		return text, putTransition(tx, l, t)
-	}, extensions...)
+	})
 }
 
 func StartIdentityChanged(s Snapshot, record ExecutionRecord) bool {
@@ -525,16 +419,12 @@ func CheckAdoptable(s Snapshot, record ExecutionRecord) error {
 	return nil
 }
 
-func AdoptExecutionWithTransaction(root string, observed Snapshot, decision string, extensions ...TransactionExtension) (ExecutionResult, error) {
-	return adoptExecutionWithRunner(fileTxRunner(root), observed, decision, extensions...)
-}
-
-func adoptExecutionWithRunner(run txRunner, observed Snapshot, decision string, extensions ...TransactionExtension) (ExecutionResult, error) {
+func (tx *Tx) AdoptExecutionEntry(observed Snapshot, decision string) (ExecutionResult, error) {
 	if strings.TrimSpace(decision) == "" {
 		return ExecutionResult{}, kanbanError("board.adopt_decision_required", observed.Entry.TaskID)
 	}
 	owner, session, window := cardExecutionFacts(observed)
-	return executionWriteWithRunner(context.Background(), run, observed.Entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
+	return tx.executionWrite(observed.Entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		cur := l.current
 		adoptable := CheckAdoptable(s, *cur)
 		o, ses, w := cardExecutionFacts(s)
@@ -563,28 +453,20 @@ func adoptExecutionWithRunner(run txRunner, observed Snapshot, decision string, 
 		t := transitionFrom(TransitionAdopt, s, cur).withCard(s, s.Text, s.Revision)
 		t.FromStatus, t.Decision = cur.Status, decision
 		return "", putTransition(tx, l, t)
-	}, extensions...)
+	})
 }
 
-func ConfirmTaskStartWithTransaction(root string, entry Entry, extensions ...TransactionExtension) error {
-	return confirmTaskStartWithRunner(fileTxRunner(root), entry, extensions...)
-}
-
-func confirmTaskStartWithRunner(run txRunner, entry Entry, extensions ...TransactionExtension) error {
-	return confirmExecutionWithRunner(run, entry, false, func(Snapshot, *executionLedger) bool { return true }, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
+func (tx *Tx) ConfirmTaskStartEntry(entry Entry) error {
+	return tx.confirmExecution(entry, false, func(Snapshot, *executionLedger) bool { return true }, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		return "", finishConfirm(tx, s, s.Text, s.Revision, l)
-	}, extensions...)
+	})
 }
 
-func ConfirmTaskStartSessionWithTransaction(root string, entry Entry, before, after string, extensions ...TransactionExtension) error {
-	return confirmTaskStartSessionWithRunner(fileTxRunner(root), entry, before, after, extensions...)
-}
-
-func confirmTaskStartSessionWithRunner(run txRunner, entry Entry, before, after string, extensions ...TransactionExtension) error {
+func (tx *Tx) ConfirmTaskStartSessionEntry(entry Entry, before, after string) error {
 	if before == "" || after == "" || before == after {
 		return coordinatorError("start discovered session binding")
 	}
-	return confirmExecutionWithRunner(run, entry, true, func(s Snapshot, l *executionLedger) bool {
+	return tx.confirmExecution(entry, true, func(s Snapshot, l *executionLedger) bool {
 		if l.current.Status == ExecutionRunning {
 			return l.current.Session == after
 		}
@@ -596,14 +478,14 @@ func confirmTaskStartSessionWithRunner(run txRunner, entry Entry, before, after 
 		}
 		l.current.Session = after
 		return text, finishConfirm(tx, s, text, s.Revision+1, l)
-	}, extensions...)
+	})
 }
 
-func confirmExecutionWithRunner(run txRunner, entry Entry, session bool, matches func(Snapshot, *executionLedger) bool, confirm func(*Transaction, Snapshot, *executionLedger) (string, error), extensions ...TransactionExtension) error {
+func (tx *Tx) confirmExecution(entry Entry, session bool, matches func(Snapshot, *executionLedger) bool, confirm func(*Transaction, Snapshot, *executionLedger) (string, error)) error {
 	if entry.Version == nil {
 		return coordinatorError("start cursor missing")
 	}
-	_, err := executionWriteWithRunner(context.Background(), run, entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
+	_, err := tx.executionWrite(entry, func(tx *Transaction, s Snapshot, l *executionLedger) (string, error) {
 		k, fence, err := fencedLedger(s, l, entry.Version)
 		if err != nil {
 			return "", err
@@ -616,7 +498,7 @@ func confirmExecutionWithRunner(run txRunner, entry Entry, session bool, matches
 			return "", nil
 		}
 		return confirm(tx, s, l)
-	}, extensions...)
+	})
 	return err
 }
 

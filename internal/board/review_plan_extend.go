@@ -34,11 +34,7 @@ type ReviewPlanExtension struct {
 	PolicyRevision uint64 `json:"policy_revision,omitzero"`
 }
 
-func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest BatchAttestations, extensions ...TransactionExtension) error {
-	return extendReviewPlanWithRunner(fileTxRunner(root), x, attest, extensions...)
-}
-
-func extendReviewPlanWithRunner(runFn txRunner, x ReviewPlanExtension, attest BatchAttestations, extensions ...TransactionExtension) error {
+func (tx *Tx) ExtendReviewPlanFull(x ReviewPlanExtension, attest BatchAttestations) error {
 	x.PolicyRevision = 0
 	if x.ResolveBatch != nil {
 		return reviewError("resolve_batch needs the Git evidence of ResolveReviewBatch")
@@ -54,25 +50,8 @@ func extendReviewPlanWithRunner(runFn txRunner, x ReviewPlanExtension, attest Ba
 	if added != nil {
 		x.AddMembers = added
 	}
-	var p ReviewPlan
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
-		ok, e := readReviewJSON(tx, planName(x.PlanID), &p)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing plan: " + x.PlanID)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	scope, err := normalizedReviewTasks(slices.Concat(p.TaskIDs, added))
-	if err != nil {
-		return err
-	}
-	return runFn(nil, reviewScope(scope, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
+		var p ReviewPlan
 		ok, err := readReviewJSON(tx, planName(x.PlanID), &p)
 		if err != nil {
 			return err
@@ -200,7 +179,7 @@ func extendReviewPlanWithRunner(runFn txRunner, x ReviewPlanExtension, attest Ba
 			return err
 		}
 		return tx.PutGroup(reviewControlGroup, planName(p.PlanID), reviewJSON(p))
-	}, extensions...)
+	})
 }
 
 func extensionShape(x ReviewPlanExtension) error {

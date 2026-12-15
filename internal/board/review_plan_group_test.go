@@ -96,8 +96,7 @@ func TestGroupPlanIdempotentReplayAllowedAfterGroupRules(t *testing.T) {
 	a := planGroupCard(t, root, "replay-a", group)
 	p := simpleNAPlan("plan-replay", "batch-replay", true, sha("a"), sha("b"), a)
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	// A new unplanned member arrives in the same group; replaying the exact
-	// same plan ID and content must still succeed.
+
 	_ = planGroupCard(t, root, "replay-b", group)
 	testassert.NoErr(t, CreateReviewPlan(root, p), "idempotent plan replay was refused")
 }
@@ -127,7 +126,7 @@ func TestGroupPlanSealEntrancesRefuseAndAllowByUnplannedMembers(t *testing.T) {
 				requireRefusal(t, err, "board.review_evidence_invalid", []string{group, b, "add_members", "coordinator remove-member"})
 				requireNoPlanFiles(t, root, a, p.PlanID, "batch-e1")
 				testassert.Eq(t, cardSpec(t, root, a), specBefore, "refused sealed create modified card spec")
-				// Removing the unplanned member from the group (archived/excluded) lets create+seal succeed.
+
 				deadEndExit(t, root, b, "archived")
 				testassert.NoErr(t, CreateReviewPlan(root, p), "create with seal failed after unplanned member left")
 			})
@@ -177,8 +176,8 @@ func TestGroupPlanIgnoresTerminalPrunedAndPreUpgradeCards(t *testing.T) {
 		oldPlan := simpleNAPlan("plan-old", "batch-old", true, sha("a"), sha("b"), old)
 		testassert.NoErr(t, CreateReviewPlan(root, oldPlan))
 		deadEndExit(t, root, old, "archived")
-		testassert.NoErr(t, testassert.ErrOf(PruneArchived(root)))
-		// Verify prune deleted both pointer and exclusion record of the archived card.
+		testassert.NoErr(t, testStoreWrite(root, func(tx *Tx) error { _, err := tx.PruneArchived(); return err }))
+
 		files := controlFiles(t, root, taskPlanName(old), exclusionName(old))
 		testassert.False(t, files[taskPlanName(old)] != absent || files[exclusionName(old)] != absent, "expected pruned pointer and exclusion to be absent: %+v", files)
 		fresh := planGroupCard(t, root, "pruned-fresh", group)
@@ -200,7 +199,7 @@ func TestGroupPlanIgnoresTerminalPrunedAndPreUpgradeCards(t *testing.T) {
 		a := planGroupCard(t, root, "pre-a", group)
 		b := planGroupCard(t, root, "pre-b", group)
 		c := planGroupCard(t, root, "pre-c", group)
-		// Construct pre-upgrade state: b has its own sealed plan, a and c have an unsealed group plan.
+
 		testassert.NoErr(t, CreateHistoricalReviewPlan(root, simpleNAPlan("plan-b-old", "batch-b-old", true, sha("a"), sha("b"), b)))
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-ac", "batch-ac", false, sha("a"), sha("c"), a, c)))
 		mustCloseNA(t, root, "batch-ac")
@@ -228,10 +227,10 @@ func TestGroupPlanStandaloneOrchestratedSelfExecutedNAAndRemoveMember(t *testing
 		a := planGroupCard(t, root, "orch-a", group)
 		lateSnap := modelTodoCard(t, root, "orch-b", group)
 		b := lateSnap.Entry.TaskID
-		// Create unsealed group plan for a while b is still in todo.
+
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-orch", "batch-orch-1", false, sha("a"), sha("b"), a)))
 		mustCloseNA(t, root, "batch-orch-1")
-		// Start b, join via add_members, append batch for b, close, and seal.
+
 		startGroupCard(t, root, lateSnap)
 		p := readOwedPlan(t, root, "plan-orch")
 		testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, AddMembers: []string{b}, Author: "coordinator", Basis: "late member started"}))
@@ -258,13 +257,13 @@ func TestGroupPlanStandaloneOrchestratedSelfExecutedNAAndRemoveMember(t *testing
 		aSnap := transactionSnapshot(t, root, ids[0])
 		startGroupCard(t, root, aSnap)
 		ckpt = coordinatorReconcile(t, root, ckpt)
-		// Before remove-member, sealing a's plan is refused because b is still an unplanned member of the group.
+
 		err := CreateReviewPlan(root, simpleNAPlan("plan-rem-a", "batch-rem-a", true, sha("a"), sha("b"), ids[0]))
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{ckpt.GroupID, ids[1], "coordinator remove-member"})
-		// Remove unstarted member b via coordinator remove-member (clears TASK_GROUP).
+
 		testassert.NoErr(t, testassert.ErrOf(RemoveCoordinatorMember(t.Context(), root, removeRequest(ckpt, ids[1]))))
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-rem-a", "batch-rem-a", true, sha("a"), sha("b"), ids[0])), "group plan seal after remove-member")
-		// Start removed card b as a standalone card and verify it can create and seal its own plan.
+
 		bSnap := transactionSnapshot(t, root, ids[1])
 		testassert.Eq(t, TaskGroupFrom(bSnap.Text), "", "removed card still has TASK_GROUP")
 		startGroupCard(t, root, bSnap)
@@ -281,19 +280,16 @@ func TestGroupPlanGolfPreventionReplay(t *testing.T) {
 		card2 := planGroupCard(t, root, "golf1-c2", group)
 		card3 := planGroupCard(t, root, "golf1-c3", group)
 
-		// Entrance 1: card2 tries to create its own sealed plan.
 		err := CreateReviewPlan(root, simpleNAPlan("plan-c2-sealed", "batch-c2-sealed", true, sha("a"), sha("b"), card2))
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, card1, card3, "add_members", "coordinator remove-member"})
-		// Card2 creates an unsealed plan first, closes its batch, then tries entrances 2 and 3.
+
 		testassert.NoErr(t, CreateReviewPlan(root, simpleNAPlan("plan-c2", "batch-c2-1", false, sha("a"), sha("b"), card2)))
 		mustCloseNA(t, root, "batch-c2-1")
 		p := readOwedPlan(t, root, "plan-c2")
 
-		// Entrance 2: plain seal.
 		err = ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Seal: true, Author: "codex", Basis: "seal card2 alone"})
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, card1, card3, "add_members", "coordinator remove-member"})
 
-		// Entrance 3: batch + seal.
 		extra := ReviewPlanBatch{BatchID: "batch-c2-2", PreviousBatchID: "batch-c2-1", TaskIDs: []string{card2}, Base: sha("b"), TargetCommit: sha("c"), Requirements: noReviewRequirements()}
 		err = ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Batch: &extra, Seal: true, Author: "codex", Basis: "batch+seal card2 alone"})
 		requireRefusal(t, err, "board.review_evidence_invalid", []string{group, card1, card3, "add_members", "coordinator remove-member"})
@@ -405,9 +401,6 @@ func TestGroupPlanOffPlanRunRefusalAndStrictGroupFree(t *testing.T) {
 	})
 }
 
-// TestCreateReviewPlanKeepsTheCallerPlan creates a plan whose members are out of order. The board
-// records them sorted, and the plan the caller sent stays as it was: the service digests that
-// request again when it stages the receipt of the operation.
 func TestCreateReviewPlanKeepsTheCallerPlan(t *testing.T) {
 	root := tempBoard(t)
 	zeta, alpha := gateCard(t, root, "zeta"), gateCard(t, root, "alpha")
@@ -421,7 +414,6 @@ func TestCreateReviewPlanKeepsTheCallerPlan(t *testing.T) {
 	testassert.False(t, !slices.IsSorted(recorded.Batches[0].TaskIDs) || !slices.IsSorted(recorded.TaskIDs), "recorded plan not normalized: %+v", recorded)
 }
 
-// conflictPlan is a plan whose provenance carries values that no refusal may repeat.
 func conflictPlan(planID, batchID string, base, target string, members ...string) ReviewPlan {
 	requirements := map[string]string{"PMQA": "N/A: reason-token-pmqa", "Security": "N/A: reason-token-security"}
 	return ReviewPlan{Schema: 1, PlanID: planID, Author: "author-token", Basis: "basis-token", CWD: "/cwd-token", TaskIDs: members, Batches: []ReviewPlanBatch{
@@ -429,8 +421,6 @@ func conflictPlan(planID, batchID string, base, target string, members ...string
 	}}
 }
 
-// requirePlanIDConflict checks a refusal: it keeps its English prefix, names every part,
-// carries the ID hint, and repeats no value a request holds besides IDs and fields.
 func requirePlanIDConflict(t *testing.T, err error, parts ...string) {
 	t.Helper()
 	testassert.Err(t, err, "the plan was accepted")
@@ -442,8 +432,6 @@ func requirePlanIDConflict(t *testing.T, err error, parts ...string) {
 	}
 }
 
-// A plan that reuses the ID of a batch or a plan names that ID, who holds it, and
-// the fields in which the new plan differs; what is accepted does not change.
 func TestPlanIDConflictsNameTheHolderAndTheFields(t *testing.T) {
 	t.Run("a batch held by another plan with another binding", func(t *testing.T) {
 		useEnglish(t)
@@ -469,9 +457,7 @@ func TestPlanIDConflictsNameTheHolderAndTheFields(t *testing.T) {
 		useEnglish(t)
 		root := tempBoard(t)
 		holder, id := gateCard(t, root, "conflict-holder"), gateCard(t, root, "conflict-planned")
-		// The record of a planned batch whose member has no plan pointer: the pointer
-		// check comes first on every path the commands write, so the batch check is
-		// reached only with a record like this one.
+
 		planned := conflictPlan("plan-new", "planned", sha("a"), sha("b"), id)
 		err := WithTransaction(root, reviewScope([]string{holder, id}, false), func(tx *Transaction) error {
 			return tx.PutGroup(reviewControlGroup, reviewBatchName("planned"), reviewJSON(ReviewBatch{Schema: 1, BatchID: "planned", PlanID: "plan-old", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("b"), Requirements: planned.Batches[0].Requirements, ReportLanguage: "zh-CN", Revision: 1}))

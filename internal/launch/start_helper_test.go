@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -25,11 +26,9 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-var testBeginStartFn = board.BeginTaskStart
+var testBeginStartFn = boardtest.BeginTaskStart
 
-// selectTodoForTest resolves one explicit todo card or prompts on stdin for
-// tests that drive the local launch harness.
-func selectTodoForTest(b board.Board, task string) (board.Entry, error) {
+func selectTodoForTest(root string, b board.Board, task string) (board.Entry, error) {
 	if task != "" {
 		entry, err := board.Locate(b, task)
 		if err != nil {
@@ -51,7 +50,7 @@ func selectTodoForTest(b board.Board, task string) (board.Entry, error) {
 		return board.Entry{}, launchError("launch.no_tasks_in_todo")
 	}
 	for i, entry := range candidates {
-		text, err := board.ReadDocument(entry)
+		text, err := boardtest.ReadDocument(root, entry.TaskID, "spec.md")
 		if err != nil {
 			return board.Entry{}, err
 		}
@@ -72,12 +71,8 @@ func selectTodoForTest(b board.Board, task string) (board.Entry, error) {
 	}
 }
 
-// localPreviewStart drives the live execution-resolution and launcher-preflight
-// functions against a test board directory without a server.
 func localPreviewStart(root, taskID string) (preview StartPreview, err error) {
-	var warnings board.WarningLog
-	defer func() { preview.Warnings = warnings.Messages() }()
-	snapshot, err := board.ReadSnapshotWithWarnings(root, taskID, &warnings)
+	snapshot, err := boardtest.ReadSnapshot(root, taskID)
 	if err != nil {
 		return StartPreview{}, err
 	}
@@ -100,20 +95,15 @@ func localPreviewStart(root, taskID string) (preview StartPreview, err error) {
 	return StartPreview{TaskID: taskID, State: snapshot.Entry.State, Size: snapshot.Entry.Kind, Tier: tier, Agent: choice.Agent, Launcher: launcher}, nil
 }
 
-// localStart drives the live agent-launch pipeline against a test board
-// directory for unit tests of argv templates, prompt delivery, session
-// discovery, and launcher contracts.
 func localStart(root, agentOverride, launcherOverride, taskID string) (result StartResult, err error) {
 	if taskID == "" {
 		return result, launchError("launch.task_id_is_required")
 	}
-	var warnings board.WarningLog
-	defer func() { result.Warnings = append(warnings.Messages(), result.Warnings...) }()
-	loaded, err := board.LoadBoardWithWarnings(root, &warnings)
+	loaded, err := boardtest.LoadBoard(root)
 	if err != nil {
 		return result, err
 	}
-	entry, err := selectTodoForTest(loaded, taskID)
+	entry, err := selectTodoForTest(root, loaded, taskID)
 	if err != nil {
 		return result, err
 	}
@@ -121,7 +111,7 @@ func localStart(root, agentOverride, launcherOverride, taskID string) (result St
 	if err != nil {
 		return result, err
 	}
-	original, err := board.ReadDocument(entry)
+	original, err := boardtest.ReadDocument(root, entry.TaskID, "spec.md")
 	if err != nil {
 		return result, err
 	}
@@ -251,13 +241,13 @@ func localStart(root, agentOverride, launcherOverride, taskID string) (result St
 	}
 	if persistSession {
 		plan.sessionFinalize = func(effective AgentSession) error {
-			return board.ConfirmTaskStartSession(root, moved, initialSession, effective.Render())
+			return boardtest.ConfirmTaskStartSession(root, moved, initialSession, effective.Render())
 		}
 	}
 	var loc func(LaunchOutcome) error
 	if plan.capabilities().Container {
 		loc = func(outcome LaunchOutcome) error {
-			_, err := board.RecordExecutionWindow(root, moved, locationOf(plan, outcome), "")
+			_, err := boardtest.RecordExecutionWindow(root, moved, locationOf(plan, outcome), "")
 			return err
 		}
 	}
@@ -268,14 +258,14 @@ func localStart(root, agentOverride, launcherOverride, taskID string) (result St
 	if err != nil {
 		failure := asLaunchFailure(err)
 		result.Outcome = failure.Outcome
-		_ = board.RollbackDocument(root, moved, original, entry.State)
+		_ = boardtest.RollbackDocument(root, moved, original, entry.State, failure.Err.Error())
 		keepSessionSettings = !shouldRemoveSessionSettings(failure)
 		err = failure.Err
 	} else {
 		taskFileHandedOff = true
 		keepSessionSettings = true
 		if !persistSession {
-			err = board.ConfirmTaskStart(root, moved)
+			err = boardtest.ConfirmTaskStart(root, moved)
 		}
 	}
 	if errors.Is(err, board.ErrExecutionSuperseded) {
@@ -285,14 +275,13 @@ func localStart(root, agentOverride, launcherOverride, taskID string) (result St
 	return result, err
 }
 
-// commandStart starts one card of a local test board and reports the result.
 func commandStart(root, agentOverride, launcherOverride, taskID string) error {
 	if taskID == "" {
-		loaded, err := board.LoadBoard(root)
+		loaded, err := boardtest.LoadBoard(root)
 		if err != nil {
 			return err
 		}
-		entry, err := selectTodoForTest(loaded, "")
+		entry, err := selectTodoForTest(root, loaded, "")
 		if err != nil {
 			return err
 		}
@@ -312,30 +301,22 @@ func commandStart(root, agentOverride, launcherOverride, taskID string) error {
 	return reportLaunch(t("launch.started"), board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome)
 }
 
-// startOrchestratorLocal runs the orchestrator start against the cards of a
-// local board root, without a server session.
 func startOrchestratorLocal(request OrchestrateRequest) (OrchestrateResult, error) {
-	var warnings board.WarningLog
 	cfg, err := loadEffective()
 	if err != nil {
 		return OrchestrateResult{}, err
 	}
-	loaded, err := board.LoadBoardWithWarnings(request.Root, &warnings)
+	loaded, err := boardtest.LoadBoard(request.Root)
 	if err != nil {
 		return OrchestrateResult{}, err
 	}
-	result, err := startOrchestrator(request, cfg, loaded, nil)
-	result.Warnings = append(warnings.Messages(), result.Warnings...)
-	return result, err
+	return startOrchestrator(request, cfg, loaded, nil)
 }
 
 const startProblemCard = "# Start problem\n\n- TYPE: Feature\n- SIZE: small\n- TASK_GROUP: GROUP\n- LANGUAGE: en\n\n" +
 	"## GOAL\n\nGoal\n\n## EXPECTED_OUTCOME\n\nOutcome\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] Test\n\n" +
 	"## OUT_OF_SCOPE\n\nOther work\n\n## DISCUSSION\n\nSELF_REVIEW: passed\nCARD_REVIEW: passed\n"
 
-// useRetiredGroupSwitches writes a configuration whose retired rules key turns
-// task groups and Git off, and counts the configuration reads of the launch
-// package.
 func useRetiredGroupSwitches(t *testing.T) *int {
 	t.Helper()
 	cfg := config.DefaultConfig()
@@ -383,10 +364,6 @@ func TestStartProblemChecksInOrderWithoutTheConfiguration(t *testing.T) {
 	}
 }
 
-// taskWorktreePath is where a start from the current directory creates the
-// worktree of a generation: below the project main worktree, read here from
-// Git's own listing rather than through the code under test (Git resolves
-// symbolic links such as macOS's /var).
 func taskWorktreePath(t *testing.T, task, generation string) string {
 	t.Helper()
 	listing := lifecycleGit(t, ".", "worktree", "list", "--porcelain")
@@ -398,8 +375,8 @@ func taskWorktreePath(t *testing.T, task, generation string) string {
 
 const (
 	taskFileChildEnv  = "KANDER_LAUNCH_TEST_TASK_FILE_CHILD"
-	testTempMarkerEnv = "TESTTEMP_DIR" // Same marker name as internal/testtemp.
-	testTempDirPrefix = "ktmp-"        // Same directory prefix as internal/testtemp.
+	testTempMarkerEnv = "TESTTEMP_DIR"
+	testTempDirPrefix = "ktmp-"
 	taskFileEvidence  = "kander-task-file-evidence "
 )
 
@@ -434,8 +411,7 @@ func TestStartTaskFileIsRemovedWithPrivateTempDir(t *testing.T) {
 
 	var directory taskFileChildEvidence
 	var files []taskFileChildEvidence
-	// Register before parsing so even a failed child can leave enough evidence
-	// to remove only the paths that belong to this invocation.
+
 	t.Cleanup(func() {
 		private := directory.PrivateDir
 		if private != "" && filepath.Dir(private) == base && strings.HasPrefix(filepath.Base(private), testTempDirPrefix) && private != os.Getenv(testTempMarkerEnv) {
@@ -529,7 +505,7 @@ func TestLaunchAgentSendsShellSpecificCommandToTmux(t *testing.T) {
 	resetLang(t)
 	dir := t.TempDir()
 	source := filepath.Join(dir, "main.go")
-	// Record argv without shell interpretation, including on Windows hosts.
+
 	const fakeTmux = `package main
 import ("encoding/json"; "fmt"; "os")
 func main() {
@@ -582,8 +558,6 @@ func main() {
 	}
 }
 
-// A control character in any value of the typed line fails the launch before
-// hc is asked for a terminal.
 func TestWindowsHerdrCoreControlChars(t *testing.T) {
 	resetLang(t)
 	saved := runtimeWindows
@@ -621,7 +595,6 @@ func TestWindowsHerdrCoreControlChars(t *testing.T) {
 	}
 }
 
-// A start refused by a POSIX-only override never advises the launcher it refuses.
 func TestWindowsHerdrCoreOverrideLaunchMessages(t *testing.T) {
 	resetLang(t)
 	saved := runtimeWindows

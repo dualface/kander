@@ -60,8 +60,6 @@ func gateClose(t *testing.T, root string, roles map[string]ReviewRoleConclusion)
 	return CloseReviewBatch(root, r, ReviewGitEvidence{CWD: "/repo", Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})
 }
 
-// Lifecycle tests use an explicit, machine-readable N/A plan. This helper does
-// not run Git and is only a fixture for the board's pure structural contract.
 func exemptReviewFixture(t *testing.T, root, id string) {
 	t.Helper()
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "exempt-" + id, Author: "fixture", Basis: "lifecycle-only test", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "exempt-" + id, TaskIDs: []string{id}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: noReviewRequirements()}}}
@@ -202,8 +200,8 @@ func TestSharedFindingRequiresEachAuthorAndNoFindingMemberNeedsNoRecord(t *testi
 		p, e := ReviewTaskProgress(root, id)
 		testassert.False(t, e != nil || p.Status != "closed", "%+v %v", p, e)
 	}
-	// Removing a member's closure must fail even when checking another member.
-	testassert.NoErr(t, os.Remove(filepath.Join(after.Entry.Path, "reviews", "batches", "batch", "closed.json")))
+
+	testassert.NoErr(t, boardRemovePath(filepath.Join(after.Entry.Path, "reviews", "batches", "batch", "closed.json")))
 	testassert.Err(t, testassert.ErrOf(ReviewTaskProgress(root, a)), "partial closure publication passed")
 }
 func TestDispositionOwnershipIdentityAndImmutableOriginal(t *testing.T) {
@@ -319,7 +317,7 @@ func TestPlanExtensionUsesClosedCommitNotArbitraryRolePass(t *testing.T) {
 	testassert.False(t, err != nil || !reflect.DeepEqual(progress.Pending, []string{"second"}), "%+v %v", progress, err)
 }
 func TestReviewJSONRoundTrip(t *testing.T) {
-	// Unknown fields cannot silently become an empty disposition or plan.
+
 	var d ReviewDisposition
 	testassert.NotNil(t, DecodeReviewJSON([]byte(`{"status":"rejected","unknown":1}`), &d), "unknown field ignored")
 	b, _ := json.Marshal(emptyFindings())
@@ -342,7 +340,7 @@ func TestPlanCannotHideUnplannedRunsOrDeletedPointer(t *testing.T) {
 	root = tempBoard(t)
 	id = gateCard(t, root, "pointer")
 	exemptReviewFixture(t, root, id)
-	testassert.NoErr(t, os.Remove(control(root, "groups", reviewControlGroup, "task-plans", id+".json")))
+	testassert.NoErr(t, boardRemovePath(control(root, "groups", reviewControlGroup, "task-plans", id+".json")))
 	testassert.Err(t, testassert.ErrOf(ReviewTaskProgress(root, id)), "deleted plan pointer became legacy")
 }
 func TestConcurrentDispositionAppendUsesRevisionAndPreservesOriginals(t *testing.T) {
@@ -451,7 +449,6 @@ func TestHistoricalSecurityTimeoutCanReplayAndClose(t *testing.T) {
 		})
 	}
 
-	// Reconstruct the immutable originals written by an older version.
 	d.RecordedAt = timeoutAt
 	d.SubmittedRevision = revision
 	err := WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
@@ -483,7 +480,7 @@ func TestPartialRunPublicationCannotCloseEvenWithNoFindings(t *testing.T) {
 	run := gateRun(t, root, archiveInput([]string{a, b}, "pm", "PMQA"), emptyFindings())
 	assignGate(t, root, run, map[string][]string{})
 	s := transactionSnapshot(t, root, b)
-	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, "reviews", run.RunID, "manifest.json")))
+	testassert.NoErr(t, boardRemovePath(filepath.Join(s.Entry.Path, "reviews", run.RunID, "manifest.json")))
 	testassert.Err(t, testassert.ErrOf(ReadReviewBatchView(root, "batch")), "partial archive accepted")
 }
 
@@ -548,14 +545,14 @@ func TestBatchCloseVerifiesEveryPredecessorCopy(t *testing.T) {
 		git := ReviewGitEvidence{CWD: plan.CWD, Head: b.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
 		before := transactionSnapshot(t, root, member)
 		original := filepath.Join(before.Entry.Path, "reviews", "batches", plan.Batches[0].BatchID, "closed.json")
-		saved, err := os.ReadFile(original)
+		saved, err := boardReadPathBytes(original)
 		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.WriteFile(original, []byte("{}"), 0600))
+		testassert.NoErr(t, boardWriteFile(original, []byte("{}"), 0600))
 		testassert.ErrContains(t, testassert.ErrOf(CloseReviewBatch(root, req, git)), "partial or conflicting closure publication", "last batch accepted a damaged first closure or failed at a different gate")
 		if after := transactionSnapshot(t, root, member); after.Revision != before.Revision {
 			t.Fatalf("refused close changed member revision from %d to %d", before.Revision, after.Revision)
 		}
-		testassert.NoErr(t, os.WriteFile(original, saved, 0600))
+		testassert.NoErr(t, boardWriteFile(original, saved, 0600))
 		testassert.NoErr(t, testassert.ErrOf(CloseReviewBatch(root, req, git)))
 	}
 	progress, err := ReviewTaskProgress(root, member)
@@ -642,7 +639,7 @@ func scanFixtureWrite(t *testing.T, root, name, body string) {
 	t.Helper()
 	path := control(root, "groups", reviewControlGroup, name)
 	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	testassert.NoErr(t, os.WriteFile(path, []byte(body), 0o600))
+	testassert.NoErr(t, boardWriteFile(path, []byte(body), 0o600))
 }
 
 func scanFixtureFill(t *testing.T, root string, n int, template ReviewRun) {

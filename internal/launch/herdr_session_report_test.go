@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -52,7 +53,7 @@ func TestHerdrCodexDiscoversAndPersistsWithoutNativeHook(t *testing.T) {
 			t.Setenv("KANBAN_HERDR_SESSION", id)
 			result, err := localStart(root, "codex", "herdr", task)
 			testassert.NoErr(t, err)
-			snapshot, err := board.ReadSnapshot(root, task)
+			snapshot, err := boardtest.ReadSnapshot(root, task)
 			testassert.False(t, err != nil || board.MetadataFrom(snapshot.Text, board.FieldSession) != "codex "+id, "session=%s err=%v", snapshot.Text, err)
 			testassert.Eq(t, snapshot.Entry.State, "working", "launch was rolled back")
 			testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(log+".close"))), "live container closed")
@@ -73,8 +74,6 @@ func TestHerdrCodexDiscoversAndPersistsWithoutNativeHook(t *testing.T) {
 	}
 }
 
-// Session-report deadlines use the injected clock but are consumed as real time
-// by the terminal layer, so this clock must not fall behind real time.
 func realTimeVirtualSleepClock(t *testing.T) {
 	t.Helper()
 	var extra time.Duration
@@ -105,7 +104,7 @@ func TestCodexDiscoveryRejectsAbsentAndAmbiguousNewSessions(t *testing.T) {
 			const task = "task-1"
 			launchStart := nowFn()
 			repairRollout(t, task, "old", "old-session", "")
-			// A new session whose prompt only mentions the task is never a candidate.
+
 			codexRolloutAt(t, task, "orchestrator", "orchestrator-session", "orchestrate "+task, launchStart.Add(time.Second))
 			for index := range count {
 				name := []string{"first", "second"}[index]
@@ -117,12 +116,9 @@ func TestCodexDiscoveryRejectsAbsentAndAmbiguousNewSessions(t *testing.T) {
 	}
 }
 
-// herdrReportListener fakes the herdr session-report socket: every accepted
-// connection's request line is decoded into the reports channel and answered
-// with a success result.
 func herdrReportListener(t *testing.T) (socketPath string, reports chan map[string]any) {
 	t.Helper()
-	// Unix socket names have a small kernel limit, independent of TMPDIR.
+
 	root, err := os.MkdirTemp("", "kh-")
 	testassert.NoErr(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
@@ -158,10 +154,6 @@ func herdrReportListener(t *testing.T) (socketPath string, reports chan map[stri
 	return socketPath, reports
 }
 
-// An agent declaring session.file reports its path-kind identity through its
-// own integration, so a herdr launch must not send the id-kind
-// pane.report_agent_session call or warn about it. An agent without the
-// declaration keeps the proactive report, its read-back, and real warnings.
 func TestHerdrSessionReportSkipsSessionFileAgents(t *testing.T) {
 	testkit.SkipOnWindows(t, "herdr fakes are POSIX")
 	root, _, fakeBin := setupBoard(t)
@@ -169,7 +161,7 @@ func TestHerdrSessionReportSkipsSessionFileAgents(t *testing.T) {
 	socketPath, reports := herdrReportListener(t)
 	t.Setenv("HERDR_SOCKET_PATH", socketPath)
 
-	piID, piPath := makeTodo(t, root, "herdr-report-pi-skip")
+	piID, _ := makeTodo(t, root, "herdr-report-pi-skip")
 	out, errb, err := capture(t, func() error { return commandStart(root, "pi", "herdr", piID) })
 	testassert.NoErr(t, err)
 	testassert.Contains(t, out, "已启动: "+piID, "stdout")
@@ -179,21 +171,17 @@ func TestHerdrSessionReportSkipsSessionFileAgents(t *testing.T) {
 		t.Fatalf("session.file agent must not send an id report: %v", request)
 	case <-time.After(300 * time.Millisecond):
 	}
-	spec, err := os.ReadFile(filepath.Join(root, "working", filepath.Base(filepath.Dir(piPath)), "spec.md"))
+	assertCardState(t, root, piID, "working")
+	spec, err := boardtest.ReadDocument(root, piID, "spec.md")
 	testassert.NoErr(t, err)
-	testassert.False(t, !strings.Contains(string(spec), "- SESSION: pi ") || !strings.Contains(string(spec), "- WINDOW: herdr:w1:t9:w1:p9"), "spec=%s", spec)
+	testassert.False(t, !strings.Contains(spec, "- SESSION: pi ") || !strings.Contains(spec, "- WINDOW: herdr:w1:t9:w1:p9"), "spec=%s", spec)
 
-	// A missing socket must not warn for a session.file agent either: there
-	// is no report attempt to fail.
 	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(root, "missing-herdr.sock"))
 	missID, _ := makeTodo(t, root, "herdr-report-pi-missing-socket")
 	_, errb, err = capture(t, func() error { return commandStart(root, "pi", "herdr", missID) })
 	testassert.NoErr(t, err)
 	testassert.NotContains(t, errb, "警告", "session.file agent must not warn on a missing socket: stderr")
 
-	// An id-type agent without session.file keeps the report and read-back:
-	// the request carries this invocation's pane, source, and reference, and
-	// a matching read-back produces no warning.
 	t.Setenv("HERDR_SOCKET_PATH", socketPath)
 	t.Setenv("KANBAN_HERDR_SESSION", "chat-fake-0001")
 	cursorID, _ := makeTodo(t, root, "herdr-report-cursor-id")
@@ -212,8 +200,6 @@ func TestHerdrSessionReportSkipsSessionFileAgents(t *testing.T) {
 	}
 }
 
-// The plan flag follows the agent definition: only a declared session.file
-// suppresses the proactive report.
 func TestApplyAgentDeliveryMarksSessionFileDeclaration(t *testing.T) {
 	cfg := envConfig("pi", "herdr", nil)
 	var plan LaunchPlan
@@ -248,14 +234,12 @@ func TestHerdrCodexInvalidSnapshotFailsBeforeClaim(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(filepath.Dir(codexSessionsRoot()), 0o700))
 	testassert.NoErr(t, os.WriteFile(codexSessionsRoot(), []byte("not a directory"), 0o600))
 	testassert.Err(t, testassert.ErrOf(localStart(root, "codex", "herdr", task)), "invalid pre-launch snapshot accepted")
-	snapshot, err := board.ReadSnapshot(root, task)
+	snapshot, err := boardtest.ReadSnapshot(root, task)
 	testassert.NoErr(t, err)
 	testassert.False(t, snapshot.Entry.State != "todo" || board.MetadataFrom(snapshot.Text, board.FieldOwner) != "", "failed snapshot claimed card")
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(log))), "failed snapshot launched a container")
 }
 
-// launchSignalRecorder replaces the registration, its undo, and the end of the process, and
-// records every starter the commands install.
 type launchSignalRecorder struct {
 	mu         sync.Mutex
 	registered []os.Signal
@@ -306,7 +290,6 @@ func stubLaunchSignals(t *testing.T) *launchSignalRecorder {
 	return r
 }
 
-// current is the starter the running command installed.
 func (r *launchSignalRecorder) current(t *testing.T) *launchInterrupt {
 	t.Helper()
 	r.mu.Lock()
@@ -315,7 +298,6 @@ func (r *launchSignalRecorder) current(t *testing.T) *launchInterrupt {
 	return r.installed[len(r.installed)-1]
 }
 
-// send calls the signal handler of the running command, as the forwarding goroutine does.
 func (r *launchSignalRecorder) send(t *testing.T, sig os.Signal) {
 	t.Helper()
 	r.current(t).receive(sig)
@@ -327,7 +309,6 @@ func (r *launchSignalRecorder) recorded() (registered []os.Signal, events []stri
 	return slices.Clone(r.registered), slices.Clone(r.events), slices.Clone(r.exits)
 }
 
-// wantLaunchSignals is the signal set of a starter on this platform.
 func wantLaunchSignals() []os.Signal {
 	if runtime.GOOS == "windows" {
 		return []os.Signal{os.Interrupt, syscall.SIGTERM}
@@ -335,7 +316,6 @@ func wantLaunchSignals() []os.Signal {
 	return []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
 }
 
-// installRecordedInterrupt installs a starter whose warnings go to the recorder's events.
 func installRecordedInterrupt(t *testing.T, r *launchSignalRecorder) *launchInterrupt {
 	t.Helper()
 	li := installLaunchInterrupt()
@@ -348,8 +328,6 @@ func installRecordedInterrupt(t *testing.T, r *launchSignalRecorder) *launchInte
 	return li
 }
 
-// The signal handler and the delivery point take one lock: a signal first makes the delivery
-// point fail.
 func TestLaunchInterruptSignalBeforeDeliveryPoint(t *testing.T) {
 	resetLang(t)
 	r := stubLaunchSignals(t)
@@ -366,13 +344,12 @@ func TestLaunchInterruptSignalBeforeDeliveryPoint(t *testing.T) {
 	default:
 		t.Fatal("done is open after the first signal")
 	}
-	// Both registrations are undone before done closes and before the warning is printed.
+
 	_, events, _ := r.recorded()
 	want := []string{"stop-terminations", "stop-interrupts", "launch_warning: " + config.Text("launchsignal.warning_stopping", "SIGINT") + "\n"}
 	testassert.True(t, slices.Equal(events, want), "events = %q, want %q", events, want)
 }
 
-// A delivery point first: no later checkpoint fails, and the warning says the launch continues.
 func TestLaunchInterruptDeliveryPointBeforeSignal(t *testing.T) {
 	resetLang(t)
 	r := stubLaunchSignals(t)
@@ -385,8 +362,6 @@ func TestLaunchInterruptDeliveryPointBeforeSignal(t *testing.T) {
 	testassert.True(t, slices.Equal(events, want), "events = %q, want %q", events, want)
 }
 
-// Once a foreground agent exists, SIGINT is the agent's: it is swallowed without a word, and its
-// registration stays until the command ends. SIGTERM is handled silently after the delivery point.
 func TestLaunchInterruptForegroundAgentKeepsSIGINT(t *testing.T) {
 	resetLang(t)
 	r := stubLaunchSignals(t)
@@ -405,8 +380,6 @@ func TestLaunchInterruptForegroundAgentKeepsSIGINT(t *testing.T) {
 	testassert.True(t, slices.Contains(events[2:], "stop-interrupts after-done"), "the command end left SIGINT caught: %q", events)
 }
 
-// A signal after the first one ends the process with that signal; a swallowed foreground SIGINT
-// does not.
 func TestLaunchInterruptSecondSignalEndsTheProcess(t *testing.T) {
 	resetLang(t)
 	r := stubLaunchSignals(t)
@@ -427,7 +400,6 @@ func TestLaunchInterruptSecondSignalEndsTheProcess(t *testing.T) {
 	}
 }
 
-// A signal after the command has its result changes neither the result nor its exit status.
 func TestLaunchInterruptAfterResultChangesNothing(t *testing.T) {
 	resetLang(t)
 	r := stubLaunchSignals(t)
@@ -452,7 +424,6 @@ func TestLaunchInterruptAfterResultChangesNothing(t *testing.T) {
 	testassert.NoErr(t, fresh.deliver(false), "a signal after the result stopped the launch")
 }
 
-// Only a proven interruption is a cancellation; one joined with a failed rollback is not.
 func TestCancelledFailureNeedsAProvenOutcome(t *testing.T) {
 	resetLang(t)
 	interrupted := func(sig os.Signal) *launchInterruptedError {
@@ -472,7 +443,6 @@ func TestCancelledFailureNeedsAProvenOutcome(t *testing.T) {
 	}
 }
 
-// The handle stays out of the receipt key and of the stored intent.
 func TestRemoteLaunchInputJSONLeavesOutTheInterrupt(t *testing.T) {
 	input := remoteLaunchInput{Agent: "codex", TaskID: "task-1", Message: "m", Takeover: true}
 	without := testkit.MarshalJSON(t, input)
@@ -481,8 +451,6 @@ func TestRemoteLaunchInputJSONLeavesOutTheInterrupt(t *testing.T) {
 	testassert.True(t, bytes.Equal(with, without), "%s != %s", with, without)
 }
 
-// Every wait before the delivery point asks the interrupted hook in every round and returns its
-// error.
 func TestLaunchWaitsStopAtTheInterruptedHook(t *testing.T) {
 	resetLang(t)
 	stop := errors.New("interrupted")
@@ -501,7 +469,7 @@ func TestLaunchWaitsStopAtTheInterruptedHook(t *testing.T) {
 			plan, b := readyDeadlinePlan(t)
 			calls := 0
 			plan.interrupted = hook(&calls)
-			// Nothing in the pane ever becomes ready, so only the hook ends a wait.
+
 			b.screens = []string{"loading"}
 			b.facts = terminal.PaneFacts{AgentStatus: "working"}
 			plan.PromptDelivery.Ready = &config.PromptReady{Match: "ready", TimeoutMS: 15000}
@@ -535,15 +503,11 @@ func TestLaunchWaitsStopAtTheInterruptedHook(t *testing.T) {
 	}
 }
 
-// runJSON runs run under a command that was given --json and returns its exit status and what
-// the command layer wrote to stdout and stderr.
 func runJSON(run func() int) (int, string, string) {
 	c := &cobra.Command{Use: "probe", RunE: func(*cobra.Command, []string) error { return command.Exit(run()) }}
 	return commandtest.Capture(func() int { return commandtest.Run(c, "--json") })
 }
 
-// The outcome of a reconcile is the result object with --json, with the exit status that the
-// text form has; a request that was refused is the error object and prints no checkpoint.
 func TestReconcileOutcomeWithJSON(t *testing.T) {
 	blocked := board.CoordinatorCheckpoint{Members: map[string]board.CoordinatorMember{"a": {Blocked: &board.CoordinatorBlock{Reason: "x"}}, "b": {}}}
 	for _, tc := range []struct {
@@ -574,9 +538,6 @@ func TestReconcileOutcomeWithJSON(t *testing.T) {
 	testassert.False(t, status != 1 || stdout != "" || !strings.Contains(stderr, `"error":{"code":"failed","message":"checkpoint CAS"}`), "refused: status=%d stdout=%q stderr=%q", status, stdout, stderr)
 }
 
-// Every launch form (start, resume, orchestrate, issue triage and result, chat) prepares its
-// launcher through prepareLaunch, so a launcher that takes the terminal is refused there with
-// --json, before a container or an agent exists.
 func TestPrepareLaunchRefusesTerminalLaunchersWithJSON(t *testing.T) {
 	for _, launcher := range []string{"foreground", "console"} {
 		status, stdout, stderr := runJSON(func() int {
@@ -597,8 +558,6 @@ func TestPrepareLaunchRefusesTerminalLaunchersWithJSON(t *testing.T) {
 	}
 }
 
-// A confirmed release prints the claim object with --json and carries the closing remark as the
-// notice coordinator_release_final; standard error stays empty.
 func TestReleaseResultWithJSON(t *testing.T) {
 	f := newReleaseFixture(t)
 	status, stdout, stderr := commandtest.Capture(func() int { return RunCoordinatorRemote([]string{"--json", "release", "--end-execution", f.path}) })
@@ -612,7 +571,6 @@ func TestReleaseResultWithJSON(t *testing.T) {
 	testassert.False(t, len(object.Notices) != 1 || object.Notices[0].Code != "coordinator_release_final" || !strings.Contains(object.Notices[0].Message, f.group), "notices %+v", object.Notices)
 }
 
-// An unconfirmed or misplaced --end-execution is a usage error object before any request.
 func TestReleaseArgumentErrorsWithJSON(t *testing.T) {
 	f := newReleaseFixture(t)
 	f.requests.Store(0)
@@ -623,7 +581,6 @@ func TestReleaseArgumentErrorsWithJSON(t *testing.T) {
 	testassert.Eq(t, f.requests.Load(), 0, "the commands sent")
 }
 
-// stubKimiDiscovery returns one new session id after the pre-launch snapshot.
 func stubKimiDiscovery(t *testing.T, id string) {
 	t.Helper()
 	previous := enumerateSessionsFn
@@ -658,7 +615,7 @@ func TestKimiStartDeliversPromptToPane(t *testing.T) {
 	testassert.Contains(t, joined, "--auto", "kimi argv missing --auto: %q", captured)
 	sent := mustRead(t, filepath.Join(root, "tmux.log")+".send-keys")
 	testassert.False(t, !strings.Contains(sent, "UTF-8 task file") || !strings.Contains(sent, "Enter"), "prompt was not delivered to the pane: %q", sent)
-	snapshot, err := board.ReadSnapshot(root, id)
+	snapshot, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
 	testassert.Contains(t, snapshot.Text, "- SESSION: kimi kimi-ses-1\n", "discovered session was not persisted")
 }
@@ -686,7 +643,7 @@ func TestKimiStartDeliversPromptThroughHerdr(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "kimi", "herdr", id) })))
 	prompt := mustRead(t, herdrLog+".prompt")
 	testassert.False(t, !strings.Contains(prompt, "agent\nprompt") || !strings.Contains(prompt, "UTF-8 task file"), "herdr did not deliver the prompt: %q", prompt)
-	snapshot, err := board.ReadSnapshot(root, id)
+	snapshot, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
 	testassert.Contains(t, snapshot.Text, "- SESSION: kimi kimi-ses-2\n", "discovered session was not persisted")
 }

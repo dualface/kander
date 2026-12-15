@@ -244,16 +244,13 @@ func validateFindingLineage(tx *Transaction, run ReviewRun, f ReviewFindings) er
 	}
 	return nil
 }
-func ReadReviewBatchView(root, id string) (v ReviewBatchView, err error) {
-	return readReviewBatchViewWithRunner(fileTxRunner(root), id)
-}
 
-func readReviewBatchViewWithRunner(runFn txRunner, id string) (v ReviewBatchView, err error) {
-	b, err := readReviewBatchWithRunner(runFn, id)
+func (r *ReadTx) ReadReviewBatchView(id string) (v ReviewBatchView, err error) {
+	b, err := r.ReadReviewBatch(id)
 	if err != nil {
 		return v, err
 	}
-	err = runFn(nil, reviewScope(b.TaskIDs, true), func(tx *Transaction) error {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		ok, e := readReviewJSON(tx, reviewBatchName(id), &b)
 		if e != nil {
 			return e
@@ -266,17 +263,13 @@ func readReviewBatchViewWithRunner(runFn txRunner, id string) (v ReviewBatchView
 	})
 	return
 }
-func PublishReviewDispositionWithTransaction(root, id string, extensions ...TransactionExtension) (v ReviewBatchView, err error) {
-	return publishReviewDispositionWithRunner(fileTxRunner(root), id, extensions...)
-}
 
-func publishReviewDispositionWithRunner(runFn txRunner, id string, extensions ...TransactionExtension) (v ReviewBatchView, err error) {
-	b, err := readReviewBatchWithRunner(runFn, id)
+func (tx *Tx) PublishReviewDisposition(id string) (v ReviewBatchView, err error) {
+	b, err := tx.ReadReviewBatch(id)
 	if err != nil {
 		return v, err
 	}
-	err = runFn(nil, reviewScope(b.TaskIDs, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(v) }()
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		ok, e := readReviewJSON(tx, reviewBatchName(id), &b)
 		if e != nil {
 			return e
@@ -298,7 +291,7 @@ func publishReviewDispositionWithRunner(runFn txRunner, id string, extensions ..
 			}
 		}
 		return tx.PutGroup(reviewControlGroup, "dispositions/"+id+".json", reviewJSON(v))
-	}, extensions...)
+	})
 	return
 }
 
@@ -566,28 +559,19 @@ func reviewClosureEdges(v ReviewBatchView, r ReviewCloseRequest, keepEqualFix bo
 	}
 	return edges, statuses, claims, nil
 }
-func CloseReviewBatchWithTransaction(root string, r ReviewCloseRequest, evidence ReviewGitEvidence, extensions ...TransactionExtension) (c ReviewClosure, err error) {
-	return closeReviewBatchWithRunner(fileTxRunner(root), r, evidence, extensions...)
-}
 
-func closeReviewBatchWithRunner(runFn txRunner, r ReviewCloseRequest, evidence ReviewGitEvidence, extensions ...TransactionExtension) (c ReviewClosure, err error) {
-	b, err := readReviewBatchWithRunner(runFn, r.BatchID)
-	if err != nil {
-		return c, err
+func (tx *Tx) CloseReviewBatchFull(r ReviewCloseRequest, evidence ReviewGitEvidence) (c ReviewClosure, err error) {
+	if !ValidReviewID(r.BatchID) {
+		return c, reviewError("batch_id")
 	}
-	var plan ReviewPlan
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error { var e error; plan, e = batchPlan(tx, b); return e })
-	if err != nil {
-		return c, err
-	}
-	err = runFn(nil, reviewLedgerScope(plan.TaskIDs, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(c) }()
+	err = tx.runBoardTx(func(tx *Transaction) error {
+		var b ReviewBatch
 		ok, e := readReviewJSON(tx, reviewBatchName(r.BatchID), &b)
 		if e != nil {
 			return e
 		}
 		if !ok {
-			return reviewError("missing batch")
+			return reviewError("missing batch: " + r.BatchID)
 		}
 		p, e := batchPlan(tx, b)
 		if e != nil {
@@ -665,7 +649,7 @@ func closeReviewBatchWithRunner(runFn txRunner, r ReviewCloseRequest, evidence R
 			return e
 		}
 		return tx.PutGroup(reviewControlGroup, closureName(b.BatchID), reviewJSON(c))
-	}, extensions...)
+	})
 	return
 }
 

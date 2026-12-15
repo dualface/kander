@@ -10,7 +10,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// v1Board builds a v1 board with a backlog card and a working card.
 func v1Board(t *testing.T) string {
 	t.Helper()
 	return v1BoardWithTarget(t, "")
@@ -19,42 +18,31 @@ func v1Board(t *testing.T) string {
 func v1BoardWithTarget(t *testing.T, integrationTarget string) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "kanban")
-	if err := board.InitStorage(root); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := board.NewTask(root, "feature", "idle", "Idle", "en", false); err != nil {
-		t.Fatal(err)
-	}
-	target, err := board.NewTask(root, "feature", "busy", "Busy", "en", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := filepath.Base(target)
-	s, err := board.ReadSnapshot(root, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.ReplaceAll(s.Text, "<FILL_IN>", "filled")
-	if integrationTarget != "" {
-		text = strings.Replace(text, "- RESULT:", "- INTEGRATION_TARGET: "+integrationTarget+"\n- RESULT:", 1)
-	}
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
-	if err := board.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}); err != nil {
-		t.Fatal(err)
-	}
-	for _, state := range []string{"todo", "working"} {
-		view, _ := board.LoadBoard(root)
-		entry, _ := board.Locate(view, id)
-		options := board.MoveOptions{}
-		if state == "working" {
-			options.Owner = "claude"
+	v1WithStore(t, root, func(tx *board.Tx) error {
+		if _, err := tx.NewTask(board.NewTaskInput{Kind: "feature", Slug: "idle", Title: "Idle", Language: "en"}); err != nil {
+			return err
 		}
-		if _, err := board.MoveWithOptions(entry, root, state, options); err != nil {
-			t.Fatal(err)
+		target, err := tx.NewTask(board.NewTaskInput{Kind: "feature", Slug: "busy", Title: "Busy", Language: "en"})
+		if err != nil {
+			return err
 		}
-	}
+		id := target.Entry.TaskID
+		text := strings.ReplaceAll(target.Text, "<FILL_IN>", "filled")
+		if integrationTarget != "" {
+			text = strings.Replace(text, "- RESULT:", "- INTEGRATION_TARGET: "+integrationTarget+"\n- RESULT:", 1)
+		}
+		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+		text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
+		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
+		if err := tx.UpdateDocumentFull(id, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: target.Revision}); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(id, "todo", board.MoveOptions{}); err != nil {
+			return err
+		}
+		_, err = tx.MoveTask(id, "working", board.MoveOptions{Owner: "claude"})
+		return err
+	})
 	return root
 }
 

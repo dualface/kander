@@ -13,7 +13,6 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// RemoteIndex reads source bindings without requiring a local kanban directory.
 func RemoteIndex(ctx context.Context, session *remote.Session) (Index, error) {
 	raw, err := session.Project.IssueIndex(ctx)
 	if err != nil {
@@ -24,9 +23,6 @@ func RemoteIndex(ctx context.Context, session *remote.Session) (Index, error) {
 	return index, err
 }
 
-// ImportRemote fetches the provider snapshot on this host, then publishes it
-// through the server's atomic source-key importer. Repeated imports preserve
-// the original source bytes and never create another anchor.
 func ImportRemote(ctx context.Context, session *remote.Session, provider IssueProvider, repository Repository, number int, options ImportOptions) (ImportResult, error) {
 	if (options.Difficulty != "" || options.Risk != "" || options.Scale != "") && session.Client.Protocol() < api.AssessmentProtocolVersion {
 		return ImportResult{}, &api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.assessment_server_old")}
@@ -77,8 +73,6 @@ func ImportRemote(ctx context.Context, session *remote.Session, provider IssuePr
 	return result, err
 }
 
-// StartRemoteTriage keeps source evidence on this host and resolves bindings
-// on the server. A refinement downloads the original source attachments only.
 func StartRemoteTriage(ctx context.Context, session *remote.Session, provider IssueProvider, projectDir string, repository Repository, number int, options TriageOptions, refine bool) (TriageOutcome, error) {
 	if triageStarter == nil {
 		return TriageOutcome{}, NewError(ErrorCLIUnavailable, "triage", "no takeover launcher is registered")
@@ -115,7 +109,7 @@ func StartRemoteTriage(ctx context.Context, session *remote.Session, provider Is
 	}
 	var evidence TriageEvidence
 	if refine {
-		directory, err := board.EnsureCacheDir(root, "refine", options.CardID)
+		directory, err := EnsureCacheDir(root, "refine", options.CardID)
 		if err != nil {
 			return TriageOutcome{}, err
 		}

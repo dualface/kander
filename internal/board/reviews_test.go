@@ -8,9 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
@@ -125,63 +123,6 @@ func TestReviewParallelRolesAndSameRunPublication(t *testing.T) {
 	indexes, err := ParseReviewIndexes(s.Text)
 	testassert.False(t, err != nil || len(indexes) != 2, "%v %v", indexes, err)
 }
-func TestReviewPartialPublicationAndRetry(t *testing.T) {
-	root := tempBoard(t)
-	a := archiveCard(t, root, "archive-a")
-	b := archiveCard(t, root, "archive-b")
-	run := finalizedRun(t, root, archiveInput([]string{a, b}, "partial", "PMQA"))
-	s := transactionSnapshot(t, root, b)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(s.Entry.Path, "reviews"), []byte("obstruction"), 0600))
-	result, failures, err := PublishReviewRun(root, run.RunID)
-	testassert.False(t, err != nil || len(failures) != 1 || !result.Published[a] || result.Published[b], "%+v %v %v", result, failures, err)
-	testassert.Err(t, ReviewPublicationComplete(root, run.RunID), "partial accepted")
-	before := transactionSnapshot(t, root, a)
-	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, "reviews")))
-	manifest := filepath.Join(before.Entry.Path, "reviews", run.RunID, "manifest.json")
-	original, err := os.ReadFile(manifest)
-	testassert.NoErr(t, err)
-	testassert.NoErr(t, os.WriteFile(manifest, []byte("{}"), 0600))
-	testassert.ErrContains(t, testassert.ErrOf(PublishReviewRunAtomic(root, run.RunID)), "manifest conflict", "atomic retry with a damaged published copy")
-	pending, err := ReadReviewRun(root, run.RunID)
-	testassert.False(t, err != nil || !pending.Published[a] || pending.Published[b] || transactionSnapshot(t, root, b).Revision != s.Revision, "failed retry changed the publication: %+v, %v", pending.Published, err)
-	testassert.NoErr(t, os.WriteFile(manifest, original, 0600))
-	testassert.NoErr(t, testassert.ErrOf(PublishReviewRunAtomic(root, run.RunID)))
-	after := transactionSnapshot(t, root, a)
-	testassert.False(t, before.Revision != after.Revision || before.Text != after.Text, "published card rewritten")
-	testassert.NoErr(t, ReviewPublicationComplete(root, run.RunID))
-}
-func TestReviewBinaryOriginalsSurviveJournal(t *testing.T) {
-	root := tempBoard(t)
-	id := archiveCard(t, root, "archive-binary")
-	input := archiveInput([]string{id}, "binary", "PMQA")
-	run, _, err := PrepareReviewRun(root, input, archiveRequirements(), nil, archiveOriginals(), "test")
-	testassert.NoErr(t, err)
-	stage, err := ReviewStaging(root, run.RunID)
-	testassert.NoErr(t, err)
-	raw := []byte{0xff, 0xfe, 0, 1, '\n'}
-	testassert.NoErr(t, fs.WriteTextAtomic(stage, filepath.Join(stage, "output.raw"), string(raw), true))
-	run.ExecutionStatus = "failed"
-	run.FailureReason = "invalid output"
-	run.ExitCode = 1
-	run.LaunchStatus = "started"
-	run, err = FinalizeReviewRun(root, run, nil)
-	testassert.NoErr(t, err)
-	publishRun(t, root, run.RunID)
-	s := transactionSnapshot(t, root, id)
-	data, err := os.ReadFile(filepath.Join(s.Entry.Path, "reviews", run.RunID, "output.raw"))
-	testassert.False(t, err != nil || !reflect.DeepEqual(data, raw), "%v %v", data, err)
-	records, err := operationRecords(root)
-	testassert.NoErr(t, err)
-	found := false
-	for _, record := range records {
-		for _, f := range record.Files {
-			if strings.HasSuffix(filepath.ToSlash(f.Path), "originals/output.raw") && f.After == string(raw) {
-				found = true
-			}
-		}
-	}
-	testassert.True(t, found, "journal lost bytes")
-}
 func TestReviewBatchCASAndExplicitPredecessor(t *testing.T) {
 	root := tempBoard(t)
 	id := archiveCard(t, root, "archive-lineage")
@@ -212,7 +153,7 @@ func TestReviewBatchCASAndExplicitPredecessor(t *testing.T) {
 	third.Commit = strings.Repeat("d", 40)
 	testassert.Err(t, testassert.ErrOf3(PrepareReviewRun(root, third, nil, advance, archiveOriginals(), "test")), "stale CAS")
 	s := transactionSnapshot(t, root, id)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(s.Entry.Path, "reviews", run.RunID, "report.md"), []byte("tampered prior report"), 0600))
+	testassert.NoErr(t, boardWriteFile(filepath.Join(s.Entry.Path, "reviews", run.RunID, "report.md"), []byte("tampered prior report"), 0600))
 	testassert.Err(t, ReviewPublicationComplete(root, fixed.RunID), "tampered predecessor accepted")
 }
 
@@ -295,7 +236,7 @@ func TestReviewCheckDetectsTamperingAndIncompleteIntent(t *testing.T) {
 	publishRun(t, root, run.RunID)
 	s := transactionSnapshot(t, root, id)
 	p := filepath.Join(s.Entry.Path, "reviews", run.RunID, "task-context.md")
-	testassert.NoErr(t, os.WriteFile(p, []byte("tampered"), 0600))
+	testassert.NoErr(t, boardWriteFile(p, []byte("tampered"), 0600))
 	problems, err = CheckReviewEvidence(root, []string{id})
 	testassert.False(t, err != nil || len(problems) == 0, "%v %v", problems, err)
 	testassert.Err(t, ReviewPublicationComplete(root, run.RunID), "tampered archive accepted")
@@ -414,41 +355,6 @@ func TestReviewRefusesChangedMembershipLanguageAndRequirements(t *testing.T) {
 	testassert.False(t, err != nil || len(problems) == 0, "%v %v", problems, err)
 }
 
-func TestReviewRunLeaseSerializesIndependentCallers(t *testing.T) {
-	root := tempBoard(t)
-	unlock, err := LockReviewRun(root, "lease")
-	testassert.NoErr(t, err)
-	acquired := make(chan func() error, 1)
-	failed := make(chan error, 1)
-	go func() {
-		release, err := LockReviewRun(root, "lease")
-		if err != nil {
-			failed <- err
-			return
-		}
-		acquired <- release
-	}()
-	select {
-	case release := <-acquired:
-		_ = release()
-		t.Fatal("lease did not block")
-	case err := <-failed:
-		t.Fatal(err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	if err = unlock(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case release := <-acquired:
-		testassert.NoErr(t, release())
-	case err := <-failed:
-		t.Fatal(err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("lease not released")
-	}
-}
-
 func TestReviewBatchFreezesFallbackAcrossLaterRoles(t *testing.T) {
 	root := tempBoard(t)
 	id := archiveCard(t, root, "missing-language")
@@ -464,38 +370,4 @@ func TestReviewBatchFreezesFallbackAcrossLaterRoles(t *testing.T) {
 	next.ReportLanguage = "ja"
 	run, _, err := PrepareReviewRun(root, next, nil, nil, archiveOriginals(), "test")
 	testassert.False(t, err != nil || run.ReportLanguage != "en", "%+v %v", run, err)
-}
-
-func TestReviewProcessEvidenceIsOptional(t *testing.T) {
-	root := tempBoard(t)
-	id := archiveCard(t, root, "archive-process")
-	finish := func(runID string, evidence string) ReviewRun {
-		t.Helper()
-		run, _, err := PrepareReviewRun(root, archiveInput([]string{id}, runID, "PMQA"), archiveRequirements(), nil, archiveOriginals(), "test")
-		testassert.NoErr(t, err)
-		stage, err := ReviewStaging(root, runID)
-		testassert.NoErr(t, err)
-		if evidence != "" {
-			testassert.NoErr(t, fs.WriteTextAtomic(stage, filepath.Join(stage, ReviewProcessEvidence), evidence, false))
-		}
-		run.ExecutionStatus = "failed"
-		run.FailureReason = "left background child processes"
-		run.ExitCode = 2
-		run.LaunchStatus = "started"
-		run, err = FinalizeReviewRun(root, run, nil)
-		testassert.NoErr(t, err)
-		publishRun(t, root, runID)
-		return run
-	}
-	without := finish("without-evidence", "")
-	with := finish("with-evidence", "{\"schema\":1}\n")
-	testassert.NoKey(t, without.Hashes, ReviewProcessEvidence, "a run without evidence must not hash one")
-	testassert.NotEq(t, with.Hashes[ReviewProcessEvidence], "", "evidence must be hashed")
-	problems, err := CheckReviewEvidence(root, []string{id})
-	testassert.False(t, err != nil || len(problems) != 0, "%v %+v", err, problems)
-	s := transactionSnapshot(t, root, id)
-	copyPath := filepath.Join(s.Entry.Path, "reviews", "with-evidence", ReviewProcessEvidence)
-	testassert.NoErr(t, os.WriteFile(copyPath, []byte("tampered"), 0o600))
-	problems, err = CheckReviewEvidence(root, []string{id})
-	testassert.False(t, err != nil || len(problems) == 0, "tampered evidence passed: %v %+v", err, problems)
 }

@@ -110,43 +110,11 @@ func (b *ReviewBatch) recordAdvance(a ReviewAdvance) error {
 	return nil
 }
 
-func AdvanceReviewBatchWithTransaction(root string, x ReviewBatchAdvance, extensions ...TransactionExtension) error {
-	return advanceReviewBatchWithRunner(fileTxRunner(root), x, extensions...)
-}
-
-func advanceReviewBatchWithRunner(runFn txRunner, x ReviewBatchAdvance, extensions ...TransactionExtension) error {
+func (tx *Tx) AdvanceReviewBatchFull(x ReviewBatchAdvance) error {
 	if !ValidReviewID(x.BatchID) {
 		return reviewError("batch_id")
 	}
-	var scopeIDs []string
-	err := runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
-		var b ReviewBatch
-		ok, e := readReviewJSON(tx, reviewBatchName(x.BatchID), &b)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing batch: " + x.BatchID)
-		}
-		scopeIDs = b.TaskIDs
-		if b.PlanID == "" {
-			return nil
-		}
-		var p ReviewPlan
-		found, e := readReviewJSON(tx, planName(b.PlanID), &p)
-		if e != nil {
-			return e
-		}
-		if !found || p.PlanID != b.PlanID {
-			return reviewError("batch review plan required")
-		}
-		scopeIDs = p.TaskIDs
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	return runFn(nil, reviewScope(scopeIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		var b ReviewBatch
 		ok, err := readReviewJSON(tx, reviewBatchName(x.BatchID), &b)
 		if err != nil {
@@ -190,7 +158,7 @@ func advanceReviewBatchWithRunner(runFn txRunner, x ReviewBatchAdvance, extensio
 			Kind:           "advance",
 			PreviousTarget: a.PreviousTarget,
 		})
-	}, extensions...)
+	})
 }
 
 func syncPlannedBatchTarget(tx *Transaction, batch ReviewBatch, request reviewPlanTargetSyncRequest) error {

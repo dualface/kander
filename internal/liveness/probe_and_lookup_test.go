@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -22,13 +23,10 @@ import (
 	"github.com/dualface/kander/v2/internal/worker"
 )
 
-// The terminal programs are found through the base environment of the worker.
 func TestTerminalProgramsAreFoundThroughTheBaseEnvironment(t *testing.T) {
 	testassert.Eq(t, reflect.ValueOf(lookPath).Pointer(), reflect.ValueOf(process.LookPath).Pointer(), "lookPath is not process.LookPath")
 }
 
-// A missing terminal program is named by the backend that owns the WINDOW,
-// not by the herdr or tmux wording.
 func TestClassifyNamesMissingTerminalProgram(t *testing.T) {
 	resetLang(t)
 	original := lookPath
@@ -87,8 +85,6 @@ func TestBuiltinPiProcessNameReverseLookup(t *testing.T) {
 	testassert.False(t, err != nil || got.Pane != "%9", "%+v %v", got, err)
 }
 
-// fakeAgentBackend answers agent lists and pane facts from memory and counts
-// the calls. Unused Backend methods stay nil and would panic if called.
 type fakeAgentBackend struct {
 	terminal.Backend
 	name     string
@@ -131,7 +127,6 @@ func (b *fakeAgentBackend) AgentList(context.Context, terminal.Conn) ([]terminal
 	return b.panes, b.listErr
 }
 
-// useFakeBackends routes WINDOW values "<name>:<pane>" to the given backends.
 func useFakeBackends(t *testing.T, backends ...*fakeAgentBackend) {
 	t.Helper()
 	t.Chdir(t.TempDir())
@@ -230,8 +225,6 @@ func TestObserveAgentStatusSkipsProbesAfterDeadline(t *testing.T) {
 	testassert.False(t, reports[0].Status != Unknown || len(plain.factsCalls) != 0, "report=%+v facts=%v", reports[0], plain.factsCalls)
 }
 
-// A process-pane backend (tmux, dsh) is classified by the foreground command
-// and the session marker, never by an agent list or a reverse lookup.
 func TestObserveAgentStatusClassifiesProcessPanes(t *testing.T) {
 	dsh := &fakeAgentBackend{name: "dsh", process: true, lister: true, facts: map[string]terminal.PaneFacts{
 		"p1": {Command: "claude", Dead: "0", InMode: "0", SessionMarker: "s1"},
@@ -257,8 +250,6 @@ func TestObserveExecutorsKeepsUnobservableExecutorsUnknown(t *testing.T) {
 	testassert.False(t, len(statuses) != 2 || statuses[0] != Unknown || statuses[1] != Unknown, "an execution without a session or a window is unknown: %v", statuses)
 }
 
-// A stale recorded pane is no proof the executor stopped: the session that
-// moved to another pane is found by reverse lookup, and its worktree stays.
 func TestObserveExecutorsFindsAnExecutorThatMovedPanes(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -272,8 +263,6 @@ func TestObserveExecutorsFindsAnExecutorThatMovedPanes(t *testing.T) {
 	testassert.False(t, len(statuses) != 1 || statuses[0] != Drifted, "an executor in another pane is found there, not taken for stopped: %v", statuses)
 }
 
-// A stale address of a session without a reference was never searched for:
-// the card classification calls it stopped, the gc keeps it unknown.
 func TestObserveExecutorsKeepsAnUnsearchedStaleSessionUnknown(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -285,15 +274,11 @@ func TestObserveExecutorsKeepsAnUnsearchedStaleSessionUnknown(t *testing.T) {
 	testassert.False(t, len(statuses) != 1 || statuses[0] != Unknown, "a stale session without a reference is unknown: %v", statuses)
 }
 
-// An executor without a terminal container is never classified through a
-// local board: from a checkout that still holds a board, the gc reads it
-// unknown and no file of that board, its locks and control directory
-// included, is created or changed.
 func TestObserveExecutorsNeverReadsALocalBoard(t *testing.T) {
 	resetLang(t)
 	dir := tempBoard(t)
 	id := todayID("gc-probe")
-	testassert.NoErr(t, testassert.ErrOf(board.NewTask(dir, "chore", "gc-probe", "gc-probe", "en", false)))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(dir, "chore", "gc-probe", "gc-probe", "en", false)))
 	t.Chdir(dir)
 	before := treeState(t, dir)
 	for _, window := range []string{"foreground", "console"} {
@@ -303,7 +288,6 @@ func TestObserveExecutorsNeverReadsALocalBoard(t *testing.T) {
 	testassert.Eq(t, treeState(t, dir), before, "the board changed")
 }
 
-// treeState lists every path below dir with the size of each file.
 func treeState(t *testing.T, dir string) string {
 	t.Helper()
 	var out strings.Builder
@@ -323,8 +307,7 @@ func treeState(t *testing.T, dir string) string {
 
 func processNameOverride(t *testing.T) {
 	t.Helper()
-	// The user environment is kept out before useFakeBackends saves the scope
-	// configuration, whose launcher check loads the terminal definitions.
+
 	global := filepath.Join(t.TempDir(), "gitconfig")
 	testassert.NoErr(t, os.WriteFile(global, nil, 0o600))
 	t.Setenv("HOME", t.TempDir())
@@ -438,7 +421,6 @@ func TestReverseLookupTimeoutIsUnknown(t *testing.T) {
 			resetLang(t)
 			installPOSIXFakes(t, true)
 			testassert.
-				// exec leaves no child holding the output pipe after timeout kills it.
 				NoErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), channel), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o755))
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 			defer cancel()

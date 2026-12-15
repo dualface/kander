@@ -66,11 +66,7 @@ func badPrerequisites(text string) string {
 
 func addClosedCard(t *testing.T, source, state, slug string, bad bool) string {
 	t.Helper()
-	target, err := board.NewTask(source, "feature", slug, "Closed "+slug, "en", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := filepath.Base(target)
+	id := v1NewTask(t, source, "feature", slug, "Closed "+slug, "en", false)
 	editSpec(t, source, "backlog", id, func(text string) string {
 		text = strings.ReplaceAll(text, "<FILL_IN>", "filled")
 		if bad {
@@ -376,12 +372,12 @@ func TestImportRouteStreamsAnErrorWithItsStatus(t *testing.T) {
 	if _, err := s.Import("demo", "", source); err != nil {
 		t.Fatal(err)
 	}
-	view, err := board.InspectImportCards(source)
+	snap, err := board.ReadV1Directory(t.Context(), source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, entry := range view.Entries {
-		editSpec(t, source, entry.State, id, func(text string) string { return text + "\nconflict\n" })
+	for id, card := range snap.Cards {
+		editSpec(t, source, card.State, id, func(text string) string { return text + "\nconflict\n" })
 	}
 	status, _, lines, _ := streamImport(t, h.URL, s.adminToken, fmt.Sprintf(`{"project":"demo","from":%q}`, source))
 	last := lines[len(lines)-1]

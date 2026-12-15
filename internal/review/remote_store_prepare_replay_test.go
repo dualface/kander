@@ -26,6 +26,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -41,14 +42,11 @@ const (
 	upgradeHead  = "4444444444444444444444444444444444444444"
 )
 
-// sentPrepare is a prepare request as the server received it.
 type sentPrepare struct {
 	publication string
 	body        []byte
 }
 
-// legacyHistoryName is the replay record name of a client from before the
-// version left the key: a hash of the operation and the whole material.
 func legacyHistoryName(t *testing.T, request api.ReviewPrepare) string {
 	t.Helper()
 	raw := testkit.MarshalJSON(t, request)
@@ -65,9 +63,6 @@ func legacyHistoryName(t *testing.T, request api.ReviewPrepare) string {
 	return hex.EncodeToString(sum[:]) + ".json"
 }
 
-// TestPrepareAfterUpgradeReusesJointPublication prepares a run of a plan whose
-// two cards are held by two clients, then prepares it again as a client of
-// another version through the store, which reads the recorded version itself.
 func TestPrepareAfterUpgradeReusesJointPublication(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "current history", true: "history of an older client"}[legacy], func(t *testing.T) {
@@ -78,7 +73,7 @@ func TestPrepareAfterUpgradeReusesJointPublication(t *testing.T) {
 			dataDir := filepath.Join(t.TempDir(), "server")
 			srv, err := server.Open(server.Options{DataDir: dataDir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 			testassert.NoErr(t, err)
-			// The retry must send the frozen material of the first prepare.
+
 			var mu sync.Mutex
 			var prepares []sentPrepare
 			handler := srv.Handler()
@@ -154,7 +149,7 @@ func TestPrepareAfterUpgradeReusesJointPublication(t *testing.T) {
 
 			var legacyPath string
 			if legacy {
-				// Replace the record of this client by the one an older client wrote.
+
 				root, err := holder.LocalDataRoot()
 				testassert.NoErr(t, err)
 				history := filepath.Join(root, "review-operations")
@@ -194,8 +189,7 @@ func TestPrepareAfterUpgradeReusesJointPublication(t *testing.T) {
 				testassert.NoErr(t, err)
 				return len(all)
 			}
-			// Each retry is a new request that carries the first prepare's
-			// publication and exact body, and it adds no publication or request.
+
 			retry := func(version string) {
 				t.Helper()
 				mu.Lock()
@@ -216,8 +210,6 @@ func TestPrepareAfterUpgradeReusesJointPublication(t *testing.T) {
 			retry("v-b")
 			if legacyPath != "" {
 				testassert.
-					// The older record found the publication and wrote it under the
-					// current key, so the older record is no longer needed.
 					NoErr(t, os.Remove(legacyPath))
 				retry("v-c")
 			}
@@ -225,9 +217,6 @@ func TestPrepareAfterUpgradeReusesJointPublication(t *testing.T) {
 	}
 }
 
-// TestRemoteReviewRetriesAfterClientUpgrade interrupts the publication of a
-// finished run, replaces the client binary by one of another version, and runs
-// the same command again.
 func TestRemoteReviewRetriesAfterClientUpgrade(t *testing.T) {
 	t.Setenv(remote.EnvExecutionID, "")
 	useServer(t)
@@ -270,8 +259,7 @@ func TestRemoteReviewRetriesAfterClientUpgrade(t *testing.T) {
 	testassert.NoErr(t, os.WriteFile(configPath, data, 0600))
 	effective, err := config.Load(false)
 	testassert.NoErr(t, err)
-	// This upgrade fixture starts unbound; its claim keeps later checkout
-	// registrations unbound while it exercises publication recovery.
+
 	session, err := remote.Open(t.Context(), effective, h.root)
 	testassert.NoErr(t, err)
 	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "upgrade-review", Title: "Review across an upgrade", Language: "en"})
@@ -305,7 +293,6 @@ func TestRemoteReviewRetriesAfterClientUpgrade(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(pending)), "pending evidence removed before publication")
 	launched := readFile(t, h.argvLog)
 
-	// The binary is replaced: it has another version and no reviewer to launch.
 	version.Version = "v-b"
 	failPublish.Store(false)
 	testassert.NoErr(t, os.Remove(h.fake))
@@ -320,7 +307,6 @@ func TestRemoteReviewRetriesAfterClientUpgrade(t *testing.T) {
 	indexes, err := board.ParseReviewIndexes(published.Text)
 	testassert.False(t, err != nil || len(indexes) != 1 || indexes[0].RunID != "upgrade-run", "card index: %+v %v", indexes, err)
 
-	// A prepare for a run the service does not know carries the client version.
 	mu.Lock()
 	defer mu.Unlock()
 	var first api.ReviewPrepare
@@ -335,12 +321,9 @@ func serviceRun(t *testing.T, session *remote.Session, id string) board.ReviewRu
 	return run
 }
 
-// agy, grok, kimi, and opencode run read-only Git through their shell tools, so a
-// new run with any of them reaches the reviewer instead of being refused.
 func TestReviewLaunchesShellReviewers(t *testing.T) {
 	h, _, task, requirements := remoteReviewHarness(t, nil)
-	// The review home of a definition that names one would otherwise resolve to
-	// the real user home; grok requires it to exist, so isolate it per run.
+
 	homeEnv := map[string]string{"grok": "GROK_HOME", "kimi": "KIMI_CODE_HOME"}
 	for _, agent := range []string{"agy", "grok", "kimi", "opencode"} {
 		t.Run(agent, func(t *testing.T) {
@@ -367,8 +350,6 @@ func TestReviewLaunchesShellReviewers(t *testing.T) {
 	}
 }
 
-// reviewArgvFor runs a custom reviewer whose args.review passes the rules
-// directory behind a flag, and returns the argv the fake reviewer received.
 func reviewArgvFor(t *testing.T, h *reviewHarness) []string {
 	t.Helper()
 	t.Setenv("FAKE_CUSTOM_MODE", "file")
@@ -410,38 +391,37 @@ func TestMissingRulesDirDropsTheElementAndItsFlag(t *testing.T) {
 
 const staleCycleGroup = "20260907-stale-group"
 
-// staleCycleRun runs path 2 up to the plan: a passing run through the command, a
-// member the coordinator cannot follow, and a reset.
 func staleCycleRun(t *testing.T, h *reviewHarness, root string, args []string) string {
 	t.Helper()
 	id := "20260907-stale-cycle-task"
-	dir := filepath.Join(root, "working", id)
-	testassert.NoErr(t, os.Mkdir(dir, 0o700))
 	text := "# Stale cycle\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- TASK_GROUP: " + staleCycleGroup + "\n- TASK_BRANCH: task\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n\n## LIFECYCLE_DECISION\n\n{\"kind\":\"claim\",\"claim_id\":\"00000000000000000000000000000001\"}\n\n## GOAL\n\nReview recovery\n\n## SUMMARY\n\nFixture delivery verified.\n"
-	path := filepath.Join(dir, "spec.md")
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0o600))
-	c, err := board.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: staleCycleGroup, Owner: "coordinator", Token: "session", Basis: "fixture", Members: []string{id}})
+	testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
+	c, err := boardtest.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: staleCycleGroup, Owner: "coordinator", Token: "session", Basis: "fixture", Members: []string{id}})
 	testassert.NoErr(t, err)
 	reconcile := func() {
 		t.Helper()
-		s, e := board.ReadSnapshot(root, id)
+		s, e := boardtest.ReadSnapshot(root, id)
 		testassert.Nil(t, e)
-		c, e = board.ReconcileCoordinator(context.Background(), root, board.CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]board.CoordinatorObservation{id: {Revision: s.Revision}}}, nil)
+		c, e = boardtest.ReconcileCoordinator(context.Background(), root, board.CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]board.CoordinatorObservation{id: {Revision: s.Revision}}}, nil)
 		var blocked *board.CoordinatorBlockedError
 		testassert.False(t, e != nil && !errors.As(e, &blocked), e)
 		if blocked != nil {
-			c, e = board.ReadCoordinatorCheckpoint(root, staleCycleGroup)
+			c, e = boardtest.ReadCoordinatorCheckpoint(root, staleCycleGroup)
 			testassert.False(t, e != nil, e)
 		}
 	}
 	reconcile()
 	commandOK(t, staleCycleArgs(args, id, "old-run")...)
-	published := []byte(testkit.ReadFile(t, path))
-	testassert.NoErr(t, os.WriteFile(path, []byte(strings.Replace(string(published), "00000000000000000000000000000001", "00000000000000000000000000000002", 1)), 0o600))
-	reconcile()
-	s, err := board.ReadSnapshot(root, id)
+	beforeTamper, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.RecoverCoordinator(context.Background(), root, board.CoordinatorRecover{GroupID: c.GroupID, Member: id, ExpectedRevision: c.Revision, ExpectedEpoch: c.Authority.Epoch, Decision: "user-decision", Reason: "fixture"}, s.Revision)))
+	updatedSpec := strings.Replace(beforeTamper.Text, "00000000000000000000000000000001", "00000000000000000000000000000002", 1)
+	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+		return tx.PutTaskRaw(id, beforeTamper.Entry.State, beforeTamper.Revision+1, "test-tamper", true, updatedSpec, "null")
+	}))
+	reconcile()
+	s, err := boardtest.ReadSnapshot(root, id)
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(boardtest.RecoverCoordinator(context.Background(), root, board.CoordinatorRecover{GroupID: c.GroupID, Member: id, ExpectedRevision: c.Revision, ExpectedEpoch: c.Authority.Epoch, Decision: "user-decision", Reason: "fixture"}, s.Revision)))
 	return id
 }
 
@@ -459,7 +439,7 @@ func TestOldRunCannotReachDoneThroughTheReviewCommand(t *testing.T) {
 	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "stale-plan", Author: "coordinator", Basis: "fixture", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	commandOK(t, "plan", h.repo, dispositionJSON(t, h, "plan", p))
 	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign", board.ReviewAssignment{RunID: "old-run", BatchID: "batch", Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}))
-	v, err := board.ReadReviewBatchView(root, "batch")
+	v, err := boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
 	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "old-run", PassedAt: h.head, Basis: "old evidence"}}}
 	code, _, stderr := captureRun(t, []string{"close", h.repo, dispositionJSON(t, h, "close", r)})
@@ -471,7 +451,7 @@ func TestOldRunCannotReachDoneThroughTheReviewCommand(t *testing.T) {
 
 	commandOK(t, staleCycleArgs(args, id, "new-run")...)
 	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign-new", board.ReviewAssignment{RunID: "new-run", BatchID: "batch", Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}))
-	v, err = board.ReadReviewBatchView(root, "batch")
+	v, err = boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
 	r.ExpectedRevision, r.ViewHash = v.Batch.Revision, board.ReviewViewDigest(v)
 	r.Roles["PMQA"] = board.ReviewRoleConclusion{RunID: "new-run", PassedAt: h.head, Basis: "the new cycle reviewed the delivery"}

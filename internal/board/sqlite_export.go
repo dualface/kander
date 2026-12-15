@@ -76,20 +76,13 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 				return err
 			}
 			for _, docPath := range docs {
-				content, found, err := r.ReadDocument(id, docPath)
-				if err != nil {
+				if content, found, err := r.ReadDocument(id, docPath); err != nil {
 					return err
+				} else if found {
+					attempt.TaskFiles = append(attempt.TaskFiles, ExportFile{Path: taskState[id] + "/" + id + "/" + docPath, Content: slices.Clone(content)})
 				}
-				if !found {
-					continue
-				}
-				attempt.TaskFiles = append(attempt.TaskFiles, ExportFile{
-					Path:    taskState[id] + "/" + id + "/" + docPath,
-					Content: slices.Clone(content),
-				})
 			}
 		}
-
 		if includeMeta {
 			metaFiles, err := collectExportMeta(r)
 			if err != nil {
@@ -97,22 +90,14 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 			}
 			attempt.MetaFiles = metaFiles
 		}
-
-		slices.SortFunc(attempt.TaskFiles, func(a, b ExportFile) int {
-			return cmp.Compare(a.Path, b.Path)
-		})
-		slices.SortFunc(attempt.MetaFiles, func(a, b ExportFile) int {
-			return cmp.Compare(a.Path, b.Path)
-		})
+		slices.SortFunc(attempt.TaskFiles, func(a, b ExportFile) int { return cmp.Compare(a.Path, b.Path) })
+		slices.SortFunc(attempt.MetaFiles, func(a, b ExportFile) int { return cmp.Compare(a.Path, b.Path) })
 
 		h := sha256.New()
-		for _, f := range attempt.TaskFiles {
-			sum := sha256.Sum256(f.Content)
-			fmt.Fprintf(h, "%s\x00%x\n", f.Path, sum)
-		}
-		for _, f := range attempt.MetaFiles {
-			sum := sha256.Sum256(f.Content)
-			fmt.Fprintf(h, "%s\x00%x\n", f.Path, sum)
+		for _, list := range [][]ExportFile{attempt.TaskFiles, attempt.MetaFiles} {
+			for _, f := range list {
+				fmt.Fprintf(h, "%s\x00%x\n", f.Path, sha256.Sum256(f.Content))
+			}
 		}
 		attempt.Manifest = ExportManifest{
 			SchemaVersion: ExportManifestSchemaVersion,
@@ -152,15 +137,16 @@ func normalizeExportStates(states []string) ([]string, error) {
 
 func collectExportMeta(r *ReadTx) ([]ExportFile, error) {
 	var files []ExportFile
-	if act, found, err := r.GetResidualActivation(); err == nil && found {
-		if data, err := json.MarshalIndent(act, "", "  "); err == nil {
-			files = append(files, ExportFile{Path: "meta/residual-activation.json", Content: append(data, '\n')})
+	addJSON := func(path string, v any) {
+		if data, err := json.MarshalIndent(v, "", "  "); err == nil {
+			files = append(files, ExportFile{Path: path, Content: append(data, '\n')})
 		}
 	}
+	if act, found, err := r.GetResidualActivation(); err == nil && found {
+		addJSON("meta/residual-activation.json", act)
+	}
 	if pol, found, err := r.GetPolicy(); err == nil && found {
-		if data, err := json.MarshalIndent(pol, "", "  "); err == nil {
-			files = append(files, ExportFile{Path: "meta/policy.json", Content: append(data, '\n')})
-		}
+		addJSON("meta/policy.json", pol)
 	}
 	if claims, err := r.ListClaims(); err == nil {
 		for _, c := range claims {
@@ -187,17 +173,11 @@ func collectExportMeta(r *ReadTx) ([]ExportFile, error) {
 			return nil, err
 		}
 		for _, p := range docs {
-			data, found, err := r.ReadGroupDocument(g, p)
-			if err != nil {
+			if data, found, err := r.ReadGroupDocument(g, p); err != nil {
 				return nil, err
+			} else if found {
+				files = append(files, ExportFile{Path: "meta/groups/" + g + "/" + p, Content: slices.Clone(data)})
 			}
-			if !found {
-				continue
-			}
-			files = append(files, ExportFile{
-				Path:    "meta/groups/" + g + "/" + p,
-				Content: slices.Clone(data),
-			})
 		}
 	}
 	return files, nil
@@ -211,23 +191,24 @@ func WriteExportSnapshot(targetDir string, snap BoardExportSnapshot) error {
 	if err := os.MkdirAll(absDir, 0o700); err != nil {
 		return err
 	}
-	writeFiles := func(files []ExportFile) error {
-		for _, f := range files {
+	if fs.IsReparsePoint(absDir) {
+		return kanbanError("board.board_path_component_must_not_be_a_symlink_reparse", absDir)
+	}
+	for _, st := range States {
+		if err := fs.EnsurePrivateDirectory(absDir, filepath.Join(absDir, st), true); err != nil {
+			return err
+		}
+	}
+	for _, list := range [][]ExportFile{snap.TaskFiles, snap.MetaFiles} {
+		for _, f := range list {
 			dst := filepath.Join(absDir, filepath.FromSlash(f.Path))
-			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+			if err := fs.EnsurePrivateDirectory(absDir, filepath.Dir(dst), true); err != nil {
 				return err
 			}
 			if err := fs.WriteBytesAtomicInherited(absDir, dst, f.Content, true); err != nil {
 				return err
 			}
 		}
-		return nil
-	}
-	if err := writeFiles(snap.TaskFiles); err != nil {
-		return err
-	}
-	if err := writeFiles(snap.MetaFiles); err != nil {
-		return err
 	}
 	manifestBytes, err := json.MarshalIndent(snap.Manifest, "", "  ")
 	if err != nil {

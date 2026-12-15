@@ -8,24 +8,10 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-// IntegrationScope locks review originals, execution facts and complete group
-// topology for a service-owned integration record. It grants no task write.
-func IntegrationScope(ids []string, group string) LockScope {
-	scope := reviewScope(ids, false)
-	scope.Groups = append(scope.Groups, taskStartGroup)
-	if group != "" {
-		scope.Groups = append(scope.Groups, group)
-	}
-	scope.ExclusiveBoard = true
-	return scope
-}
-
 func IntegrationGroupMembers(tx *Transaction, group string, ids []string) error {
 	return coordinatorMembership(tx, group, ids)
 }
 
-// The Git range starts at the original plan base. Only batches with at least
-// one remaining member contribute a target or a no-delivery requirement.
 type integrationPlanSpan struct {
 	base   string
 	active []ReviewPlanBatch
@@ -60,8 +46,6 @@ func (s integrationPlanSpan) target() string {
 	return s.active[len(s.active)-1].TargetCommit
 }
 
-// batchesEmptyRange reports whether a non-empty active batch span is a same-SHA
-// no-delivery plan: every batch satisfies ReviewNoDelivery on the same full SHA.
 func batchesEmptyRange(batches []ReviewPlanBatch) bool {
 	if !workflow.CompletionAllows(completionevidence.NonemptySpan{Nonempty: len(batches) != 0}) {
 		return false
@@ -75,18 +59,10 @@ func batchesEmptyRange(batches []ReviewPlanBatch) bool {
 	return true
 }
 
-// IntegrationReview requires the same completion gate used by done. The caller
-// binds its code target separately and does not infer success from card prose.
-// Even when validation fails with a recoverable review error, plan facts
-// (PlanID, PlanMembers, PlanSealed, PlanTarget) are populated when a readable
-// plan exists so the server can explain concrete next steps without changing
-// the error.
 func IntegrationReview(tx *Transaction, id string) (ReviewProgress, error) {
 	return integrationReview(tx, id, nil)
 }
 
-// GroupIntegrationReview returns the per-member gate for one read-only pass
-// over a frozen roster under IntegrationScope. Discard it before any mutation.
 func GroupIntegrationReview(tx *Transaction) func(string) (ReviewProgress, error) {
 	tx = tx.reviewReadView()
 	closedPlans := make(map[string]ReviewProgress)
@@ -129,16 +105,4 @@ func integrationReview(tx *Transaction, id string, closedPlans map[string]Review
 	progress.PlanTarget = span.target()
 	progress.EmptyRange = batchesEmptyRange(span.active)
 	return progress, nil
-}
-
-// IntegrationReviewProgress exposes the closed plan target with the same
-// complete review scope used by the ordinary progress and completion gates.
-func IntegrationReviewProgress(root, id string) (progress ReviewProgress, err error) {
-	scope, err := reviewGateScope(root, id, false)
-	if err != nil {
-		return progress, err
-	}
-	scope.ReadOnly = true
-	err = WithTransaction(root, scope, func(tx *Transaction) error { var e error; progress, e = IntegrationReview(tx, id); return e })
-	return progress, err
 }

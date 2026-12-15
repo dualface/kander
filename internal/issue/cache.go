@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
@@ -47,7 +46,7 @@ func CacheFilePath(root string, repository Repository, number int) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(board.CacheRoot(root), "issues", cacheVersionDir, cacheFileName(key)), nil
+	return filepath.Join(CacheRoot(root), "issues", cacheVersionDir, cacheFileName(key)), nil
 }
 
 func cacheFileName(sourceKey string) string {
@@ -123,7 +122,7 @@ func WriteCachedSnapshot(root string, snapshot IssueSnapshot, bounds CacheBounds
 	if len(encoded) > MaxCacheFileBytes {
 		return nil
 	}
-	directory, err := board.EnsureCacheDir(root, "issues", cacheVersionDir)
+	directory, err := EnsureCacheDir(root, "issues", cacheVersionDir)
 	if err != nil {
 		return err
 	}

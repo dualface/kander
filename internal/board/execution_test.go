@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func ledgerOf(t *testing.T, root, id string) executionLedger {
@@ -78,7 +77,7 @@ func TestLedgerRecordsEveryOwnershipChange(t *testing.T) {
 	last := l.chain[len(l.chain)-1]
 	testassert.False(t, last.OldSession != "claude next" || last.OldWindow != "foreground" || last.NewSession != "" || last.NewWindow != "", "reclaim transition did not audit cleared SESSION/WINDOW: %+v", last)
 	testassert.NoErr(t, l.assertCard(after))
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(control(root, "groups", taskStartGroup, id), "transitions", "8.json"))))
+	testassert.NoErr(t, boardStatErr(filepath.Join(control(root, "groups", taskStartGroup, id), "transitions", "8.json")))
 }
 
 func TestLedgerRecordsAreProducerOwned(t *testing.T) {
@@ -96,7 +95,7 @@ func TestLedgerRecordsAreProducerOwned(t *testing.T) {
 		return nil
 	})
 	testassert.NoErr(t, err)
-	// The ledger is outside every card, so update has no path that reaches it.
+
 	for _, document := range []string{"../../.kander/groups/" + taskStartGroup + "/" + id + "/current.json", "transitions/1.json/../../x"} {
 		testassert.Err(t, UpdateDocument(root, id, UpdateOptions{Document: document, Text: "{}", ExpectedRevision: s.Revision}), "update wrote %s", document)
 	}
@@ -106,8 +105,6 @@ func TestLedgerRecordsAreProducerOwned(t *testing.T) {
 	}
 }
 
-// The entrance reports an executor write even when its own write then catches the
-// cursor up. Without the fact, the launcher's write would hide the executor's.
 func TestEntranceWritesOnLatestSnapshotAndReportsAdvance(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "ledger-advance")
@@ -158,7 +155,7 @@ func TestProcessIdentityIsWrittenOnce(t *testing.T) {
 	l := ledgerOf(t, root, moved.TaskID)
 	testassert.False(t, l.current.Process == nil || l.current.Process.AgentPID != 9 || !slices.Contains(chainKinds(l), TransitionProcessIdentity), "record %+v", l.current)
 	path := filepath.Join(control(root, "groups", taskStartGroup, moved.TaskID), l.current.ID, "process.json")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)))
+	testassert.NoErr(t, boardStatErr(path))
 }
 
 func TestPlainMoveToWorkingHasACurrentRecord(t *testing.T) {
@@ -185,8 +182,6 @@ func TestTakeoverRollbackRestoresTheReplacedRecord(t *testing.T) {
 	testassert.NoErr(t, ledgerOf(t, root, id).assertCard(after))
 }
 
-// An old binary decodes the record strictly and rejects it; a newer schema fails
-// closed the same way in this binary.
 func TestUnknownRecordSchemasFailClosed(t *testing.T) {
 	root := tempBoard(t)
 	id := startedCard(t, root, "ledger-schema").TaskID
@@ -202,15 +197,13 @@ func TestUnknownRecordSchemasFailClosed(t *testing.T) {
 		Status           string `json:"status"`
 		FinishedRevision uint64 `json:"finished_revision,omitempty"`
 	}
-	testassert.Err(t, DecodeReviewJSON([]byte(testkit.ReadFile(t, current)), &oldReader), "the old start attempt shape accepted a schema 2 record")
-	record := testkit.ReadJSON[map[string]any](t, current)
+	testassert.Err(t, DecodeReviewJSON([]byte(boardReadPath(t, current)), &oldReader), "the old start attempt shape accepted a schema 2 record")
+	record := boardReadJSON[map[string]any](t, current)
 	record["schema"] = 3
-	testkit.WriteJSON(t, current, record)
+	boardWriteJSON(t, current, record)
 	testassert.Err(t, testassert.ErrOf3(CurrentExecution(root, id)), "an unknown record schema was accepted")
 }
 
-// The transition entrances are the only writers of OWNER, SESSION and WINDOW. The
-// packages that launch and notify may read those fields, never render them.
 func TestLaunchPackagesDoNotSpellExecutionFields(t *testing.T) {
 	forbidden := map[string]bool{"RenderField": true, "FieldLineRe": true, "WithResolvedRecord": true, "NewClaimMetadata": true}
 	for _, dir := range []string{"launch", "notify"} {
@@ -234,8 +227,6 @@ func requireConflict(t *testing.T, err error) {
 	requireBoardCode(t, err, "board.transaction_conflict")
 }
 
-// A snapshot read before a takeover belongs to the replaced execution. Binding it
-// must fail: a caller holding it probed that execution, not the new one.
 func TestBindRefusesARecordNewerThanTheSnapshot(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "stale-snapshot")
@@ -250,7 +241,6 @@ func TestBindRefusesARecordNewerThanTheSnapshot(t *testing.T) {
 	testassert.Eq(t, MetadataFrom(transactionSnapshot(t, root, id).Text, FieldWindow), "tmux:new", "window")
 }
 
-// The first stored record of a legacy card replaces the synthesized one the same way.
 func TestBindRefusesTheFirstRecordAfterALegacySnapshot(t *testing.T) {
 	root := tempBoard(t)
 	stale := legacyStartedCard(t, root, "legacy-stale")
@@ -259,8 +249,6 @@ func TestBindRefusesTheFirstRecordAfterALegacySnapshot(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(BindExecutionCursor(root, stale.Entry)), "a legacy snapshot bound the first stored record")
 }
 
-// A cursor's first write stores the legacy card's synthesized record. That is the
-// same execution, so the cursor binds again after it; a successor stays refused.
 func TestBindAcceptsTheRecordItsOwnWriteStored(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyStartedCard(t, root, "legacy-own-write")
@@ -273,7 +261,6 @@ func TestBindAcceptsTheRecordItsOwnWriteStored(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(BindExecutionCursor(root, s.Entry)), "the cursor bound a successor of the record it stored")
 }
 
-// Confirmation keeps the record, so it never invalidates a snapshot of that record.
 func TestBindAcceptsAConfirmedRecord(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "confirmed-snapshot")
@@ -292,8 +279,6 @@ func TestBindRefusesACursorThatPinnedNothing(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(BindExecutionCursor(root, entry)), "a cursor that read no execution was bound")
 }
 
-// A dispatch that bound the card after the cursor was read owns the card. The
-// cursor's empty authorization no longer matches.
 func TestEmptyAuthorizationCannotWriteABoundCard(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "empty-authorization")
@@ -345,8 +330,6 @@ func TestPendingTakeoverDropsTheMirrorDispatchAndKeepsItsPosition(t *testing.T) 
 
 const legacyAttemptID = "old-attempt"
 
-// legacyRunningCard is a card 1.0.0 started: a succeeded schema 1 attempt and no
-// transition.
 func legacyRunningCard(t *testing.T, root, slug string) Snapshot {
 	t.Helper()
 	s := legacyStartedCard(t, root, slug)
@@ -354,8 +337,6 @@ func legacyRunningCard(t *testing.T, root, slug string) Snapshot {
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
-// legacyTakenOverCard adds what a 1.0.0 takeover left: new OWNER, SESSION and
-// WINDOW on the card, and the attempt as it was.
 func legacyTakenOverCard(t *testing.T, root, slug string) Snapshot {
 	t.Helper()
 	s := legacyRunningCard(t, root, slug)
@@ -371,7 +352,6 @@ var legacyFixtures = []struct {
 	{"taken over", legacyTakenOverCard},
 }
 
-// legacyFirstWrites holds every caller of putCurrentRecord. s carries a bound cursor.
 var legacyFirstWrites = []struct {
 	name  string
 	write func(t *testing.T, root string, s Snapshot) error
@@ -401,12 +381,11 @@ func legacyOriginals(t *testing.T, root, id string) map[string]string {
 	t.Helper()
 	originals := map[string]string{}
 	for _, name := range []string{"pending.json", "result.json"} {
-		originals[name] = testkit.ReadFile(t, filepath.Join(control(root, "groups", taskStartGroup, id), legacyAttemptID, name))
+		originals[name] = boardReadPath(t, filepath.Join(control(root, "groups", taskStartGroup, id), legacyAttemptID, name))
 	}
 	return originals
 }
 
-// requireRecordMatchesCard reads the current record and compares it with the card.
 func requireRecordMatchesCard(t *testing.T, root, id string) ExecutionRecord {
 	t.Helper()
 	r, exists, err := CurrentExecution(root, id)
@@ -436,7 +415,6 @@ func TestFirstWriteKeepsALegacyCardWorking(t *testing.T) {
 	}
 }
 
-// The old takeover gets a record of its own, linked after the attempt it replaced.
 func TestFirstWriteLinksAnOldTakeover(t *testing.T) {
 	root := tempBoard(t)
 	id := legacyTakenOverCard(t, root, "legacy-owner").Entry.TaskID
@@ -450,7 +428,6 @@ func TestFirstWriteLinksAnOldTakeover(t *testing.T) {
 	testassert.False(t, handoff.FromRecord != legacyAttemptID || handoff.ToRecord != l.current.ID || handoff.OldOwner != "codex" || handoff.NewOwner != "claude", "handoff %+v", handoff)
 }
 
-// A takeover on a card an old takeover changed is itself a first write.
 func TestTakeoverAroundAFirstWrite(t *testing.T) {
 	cases := map[string]bool{"before the first write": false, "after the first write": true}
 	for name, written := range cases {
@@ -472,8 +449,6 @@ func TestTakeoverAroundAFirstWrite(t *testing.T) {
 	}
 }
 
-// The stored links are numbered after the synthesized prefix, so a prefix that
-// followed OWNER would break the chain at the next change of OWNER.
 func TestSynthesizedPrefixIgnoresTheCardOwner(t *testing.T) {
 	builds := map[string]func(*testing.T, string, string) Snapshot{"attempt": legacyRunningCard, "no attempt": legacyStartedCard}
 	for name, build := range builds {
@@ -499,14 +474,13 @@ func TestSynthesizedPrefixIgnoresTheCardOwner(t *testing.T) {
 	})
 }
 
-// The first write adds no tolerance: a stored record that lost a fact stays damage.
 func TestFirstWriteKeepsTheLedgerChecks(t *testing.T) {
 	root := tempBoard(t)
 	id := legacyRunningCard(t, root, "legacy-tamper").Entry.TaskID
 	testassert.NoErr(t, testassert.ErrOf(RecordExecutionWindow(root, bound(t, root, id).Entry, "tmux:drifted", "")))
 	path := filepath.Join(control(root, "groups", taskStartGroup, id), "current.json")
 	var record ExecutionRecord
-	testassert.NoErr(t, DecodeReviewJSON([]byte(testkit.ReadFile(t, path)), &record))
+	testassert.NoErr(t, DecodeReviewJSON([]byte(boardReadPath(t, path)), &record))
 	tamper := map[string]struct {
 		change func(*ExecutionRecord)
 		want   string
@@ -518,7 +492,7 @@ func TestFirstWriteKeepsTheLedgerChecks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bad := record
 			c.change(&bad)
-			testkit.WriteFile(t, path, reviewJSON(bad))
+			boardWritePath(t, path, reviewJSON(bad))
 			testassert.ErrContains(t, testassert.ErrOf3(CurrentExecution(root, id)), c.want)
 		})
 	}
@@ -531,8 +505,6 @@ func TestSetExecutionFieldInsertsBelowTheAnchor(t *testing.T) {
 	testassert.False(t, err != nil || !strings.Contains(inserted, "- SESSION: claude abc\n- "+FieldWindow+": foreground\n"), "insert: %q %v", inserted, err)
 }
 
-// A legacy card is converted when it is read, so a start or a takeover renders
-// the English names and keeps each field unique.
 func TestStartAndTakeoverKeepFieldsUnique(t *testing.T) {
 	legacy, _ := normalizeLegacyCard("# 旧卡\n\n- 创建时间: 2026-09-01 03:00\n- 负责人:\n- 会话:\n- 窗口:\n- 开始时间:\n- 完成时间:\n")
 
@@ -555,8 +527,6 @@ func TestStartAndTakeoverKeepFieldsUnique(t *testing.T) {
 		testassert.Len(t, FieldLineRe(name).FindAllString(takenOver, -1), 1, "takeover %s in %q", name, takenOver)
 	}
 
-	// The start path also has to cope with a card that never had a session or
-	// window field at all.
 	old := "# Card\n\n- OWNER:\n- STARTED_AT:\n- FINISHED_AT:\n"
 	filled, err := renderStart(old, "claude", TaskStartInput{Session: "claude abc", Window: "foreground"})
 	testassert.NoErr(t, err)
@@ -568,7 +538,7 @@ func TestStartRetryCreatesNewClaimAndTakeoverPreservesIt(t *testing.T) {
 	original := "# Card\n\n- OWNER:\n- SESSION:\n- WINDOW:\n- STARTED_AT:\n\n## GOAL\n\nFixture.\n"
 	first, err := renderStart(original, "codex", TaskStartInput{Session: "codex", Window: "foreground"})
 	testassert.NoErr(t, err)
-	// A failed start restores this original body before the next launch renders it.
+
 	second, err := renderStart(original, "codex", TaskStartInput{Session: "codex", Window: "foreground"})
 	testassert.NoErr(t, err)
 	firstClaim, _ := SectionBody(first, "LIFECYCLE_DECISION")

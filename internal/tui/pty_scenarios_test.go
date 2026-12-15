@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/servicectl"
@@ -63,9 +63,6 @@ func TestStartupOptionalCopyOnPTY(t *testing.T) {
 	}
 }
 
-// TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles drives kander install: the notice
-// comes first, cancelling at the language step or on the confirmation page writes nothing, and
-// confirming installs without showing an agent file plan or writing into ~/.claude/.
 func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	bin := buildKander(t)
 	home, env := isolatedHome(t)
@@ -90,10 +87,7 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 			assertNotExist(t, path, "install cancelled at %s wrote %s", stage, path)
 		}
 	}
-	// Each run must have exited before the next one starts and before the test ends: the
-	// doctor report streams, so its last line shows while install still writes into the
-	// temporary home, and a process killed by the cleanup can still be writing when
-	// t.TempDir removes the home.
+
 	exited := func(run *ptySession) {
 		t.Helper()
 		select {
@@ -115,14 +109,14 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 		}
 		run.mustWaitForPlain("Confirm the installation", 15*time.Second, "missing Confirm the installation")
 	}
-	// Ctrl+C at the language step: nothing is written.
+
 	cancel := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
 	cancel.mustWaitForPlain("Language", 15*time.Second, "missing Language")
 	cancel.send("\x03")
 	exited(cancel)
 	cancel.mustWaitForPlain("Installation cancelled", 15*time.Second, "missing Installation cancelled")
 	nothingWritten("the language step")
-	// Cancel on the confirmation page: still nothing is written.
+
 	declined := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
 	walkToConfirm(declined)
 	declined.send("\x1b[B")
@@ -130,7 +124,7 @@ func TestInstallWizardConfirmsBeforeWritingAndWritesNoAgentFiles(t *testing.T) {
 	declined.mustWaitForPlain("Installation cancelled", 15*time.Second, "missing Installation cancelled")
 	exited(declined)
 	nothingWritten("the confirmation page")
-	// Confirming installs and prints the doctor report with the kander init example.
+
 	run := startPTYAt(t, home, bin, childEnv, "--lang", "en", "install")
 	walkToConfirm(run)
 	run.send("\r")
@@ -152,7 +146,7 @@ func TestStatusMouseOnPTY(t *testing.T) {
 	writeCompleteConfig(t, env)
 	session := startPTY(t, bin, env)
 	session.mustWaitFor("o options | ? help", 8*time.Second, "status actions missing")
-	// Dismiss the empty-board welcome before clicking the underlying status.
+
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
 	session.send("\x1b[<0;116;32M\x1b[<0;116;32m")
@@ -216,8 +210,7 @@ func TestLocalServerQuestionPrecedesTUIAndOutlives15Seconds(t *testing.T) {
 		defer cancel()
 		_, _ = (servicectl.Controller{}).Stop(ctx, target)
 	})
-	// Global arguments keep the harness from binding its own already-running
-	// service while still invoking the actual bare-command TUI entrance.
+
 	session := startPTYAt(t, t.TempDir(), bin, env, "--lang", "en")
 	session.mustWaitForPlain("[Y/n]", 10*time.Second, "no question")
 	out := session.text()
@@ -243,7 +236,7 @@ func TestTaskActionsLifecycleOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	root, env := boardEnv(t)
 	writeCompleteConfig(t, env)
-	path, err := board.NewTask(root, "feature", "action-menu", "Action menu", "en", false)
+	path, err := boardtest.NewTask(root, "feature", "action-menu", "Action menu", "en", false)
 	testassert.NoErr(t, err)
 	session := startPTY(t, bin, env)
 	session.mustWaitFor("Action menu", 8*time.Second, "board")
@@ -263,7 +256,7 @@ func TestTaskActionsLifecycleOnPTY(t *testing.T) {
 	session.mustWaitFor("moved to trash", 8*time.Second, "completion")
 	snapshot, err := session.service.Show(t.Context(), filepath.Base(path))
 	testassert.False(t, err != nil || snapshot.State != "trash", "state=%s error=%v", snapshot.State, err)
-	original, err := board.ReadSnapshot(root, filepath.Base(path))
+	original, err := boardtest.ReadSnapshot(root, filepath.Base(path))
 	testassert.False(t, err != nil || original.Entry.State != "backlog", "REST action changed the retained migration source")
 	session.quit(0)
 }

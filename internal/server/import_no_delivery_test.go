@@ -19,25 +19,24 @@ func TestImportKeepsANoDeliveryClosureOfAnUnfinishedCard(t *testing.T) {
 	target, observed := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	roles := map[string]string{"PMQA": "N/A: no delivery commit", "Security": "N/A: no delivery commit"}
 	plan := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan", Author: "coordinator", Basis: "the card has no delivery commit", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: target, TargetCommit: target, Requirements: roles}}}
-	if err := board.CreateReviewPlan(source, plan); err != nil {
-		t.Fatal(err)
-	}
-	view, err := board.ReadReviewBatchView(source, "batch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{}}
-	edges, _, err := board.ReviewClosureEdges(view, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	evidence := board.ReviewGitEvidence{CWD: "/repo", Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges, NoDelivery: true, ObservedHead: observed}
-	if _, err := board.CloseReviewBatch(source, request, evidence); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, problems, err := board.CheckBoardForImport(source); err != nil || code != 0 {
-		t.Fatalf("the source does not check: %d %v %v", code, problems, err)
-	}
+	v1WithStore(t, source, func(tx *board.Tx) error {
+		if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
+			return err
+		}
+		view, err := tx.ReadReviewBatchView("batch")
+		if err != nil {
+			return err
+		}
+		request := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{}}
+		edges, _, err := board.ReviewClosureEdges(view, request)
+		if err != nil {
+			return err
+		}
+		evidence := board.ReviewGitEvidence{CWD: "/repo", Head: target, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges, NoDelivery: true, ObservedHead: observed}
+		_, err = tx.CloseReviewBatchFull(request, evidence)
+		return err
+	})
+	v1CheckForImport(t, source)
 
 	s, h := openTest(t, t.TempDir(), nil)
 	defer h.Close()

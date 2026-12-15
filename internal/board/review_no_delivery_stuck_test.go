@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -32,8 +31,6 @@ func TestReviewNoDeliveryDefinition(t *testing.T) {
 	}
 }
 
-// noDeliveryPlan plans one batch whose base equals its target, as a card with no
-// delivery commit does.
 func noDeliveryPlan(t *testing.T, root, id string) {
 	t.Helper()
 	p := ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan-" + id, Author: "coordinator", Basis: "no delivery commit", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("a"), Requirements: noReviewRequirements()}}}
@@ -131,8 +128,6 @@ func TestNoDeliveryClosureIsBoundToANoDeliveryBatch(t *testing.T) {
 	})
 }
 
-// rewriteClosure replaces the stored closure and every card copy, as a forged or
-// damaged record would look to the readers.
 func rewriteClosure(t *testing.T, root, id string, mutate func(*ReviewClosure)) {
 	t.Helper()
 	err := WithTransaction(root, reviewScope([]string{id}, false), func(tx *Transaction) error {
@@ -391,7 +386,6 @@ func TestReviewPlanEmptyRange(t *testing.T) {
 			testassert.False(t, txProgress.EmptyRange != tc.want || rootProgress.EmptyRange != tc.want, "EmptyRange mismatch: tx=%v root=%v want=%v", txProgress.EmptyRange, rootProgress.EmptyRange, tc.want)
 			testassert.Eq(t, txProgress.PlanTarget, rootProgress.PlanTarget, "PlanTarget mismatch: tx=%q root=%q", txProgress.PlanTarget, rootProgress.PlanTarget)
 
-			// EmptyRange must not appear in ReviewProgress JSON output.
 			raw, err := json.Marshal(rootProgress)
 			testassert.NoErr(t, err)
 			var fields map[string]any
@@ -403,8 +397,6 @@ func TestReviewPlanEmptyRange(t *testing.T) {
 	}
 }
 
-// recoveryMember leaves a group member owned and in working, the state in which
-// the plan, the review run, and the assignment are created.
 func recoveryMember(t *testing.T, root, slug string) string {
 	t.Helper()
 	s := coordinatorCard(t, root, slug)
@@ -426,7 +418,6 @@ func fixInput(t *testing.T, root, id, dispatch, base string, run ReviewRun, f Re
 	return in
 }
 
-// fixRound completes one member's fix dispatch with an author record.
 func fixRound(t *testing.T, root string, in DispatchInput, run ReviewRun, f ReviewFinding, delivery string) Dispatch {
 	t.Helper()
 	d := prepareTestDispatch(t, root, in)
@@ -446,8 +437,6 @@ func batchAdvance(t *testing.T, root, batchID, target, task string) ReviewBatchA
 	return ReviewBatchAdvance{BatchID: batchID, ExpectedRevision: b.Revision, Advance: ReviewAdvance{PreviousTarget: b.TargetCommit, Target: target, Reason: "接收同批修复", Deliveries: map[string]string{target: task}}}
 }
 
-// forceAdvance records an advance the way older binaries did, without the
-// disposition gate, to build a batch that was stuck before the gate existed.
 func forceAdvance(t *testing.T, root string, x ReviewBatchAdvance, tasks []string) {
 	t.Helper()
 	testassert.NoErr(t, WithTransaction(root, reviewScope(tasks, false), func(tx *Transaction) error {
@@ -474,8 +463,6 @@ type stuckBatch struct {
 	c        CoordinatorCheckpoint
 }
 
-// stuckRecoveryBatch has three members with findings at one run. Two members
-// finish their fix rounds, and the batch advances past the third member's run.
 func stuckRecoveryBatch(t *testing.T) stuckBatch {
 	t.Helper()
 	root := tempBoard(t)
@@ -581,14 +568,14 @@ func TestFixDispatchStillRejectsForeignRuns(t *testing.T) {
 		findings.Findings = []ReviewFinding{f}
 		input := archiveInput([]string{in.TaskID}, "stray-pmqa", "PMQA")
 		input.BatchID = "stray"
-		// Only a binary from before the stray-batch refusal could add this run.
+
 		pointer := control(root, "groups", reviewControlGroup, "task-plans", in.TaskID+".json")
-		saved, err := os.ReadFile(pointer)
+		saved, err := boardReadPathBytes(pointer)
 		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.Remove(pointer))
+		testassert.NoErr(t, boardRemovePath(pointer))
 		prepared, _, err := PrepareReviewRun(root, input, archiveRequirements(), nil, archiveOriginals(), "test")
 		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.WriteFile(pointer, saved, 0o600))
+		testassert.NoErr(t, boardWriteFile(pointer, saved, 0o600))
 		prepared.LaunchStatus, prepared.ExecutionStatus = "started", "ok"
 		if prepared, err = FinalizeReviewRun(root, prepared, structuredReport(findings)); err != nil {
 			t.Fatal(err)
@@ -626,8 +613,6 @@ func TestFixDispatchStillRejectsForeignRuns(t *testing.T) {
 	})
 }
 
-// The recovery path uses only supported commands after the stuck state: the
-// third member's fix round, a real advance, an incremental run, and closure.
 func TestStuckBatchRecoversThroughAdvanceChain(t *testing.T) {
 	s := stuckRecoveryBatch(t)
 	delivery := strings.Repeat("e", 40)
@@ -635,8 +620,8 @@ func TestStuckBatchRecoversThroughAdvanceChain(t *testing.T) {
 	fixRound(t, s.root, in, s.run, s.findings[2], delivery)
 	c := coordinatorReconcile(t, s.root, s.c)
 	testassert.NoErr(t, AdvanceReviewBatch(s.root, batchAdvance(t, s.root, s.run.BatchID, delivery, s.ids[2])))
-	testassert.Err(t, // The completed dispatch stays valid history although its base is no longer
-		// the current target, and it is no longer sendable.
+	testassert.Err(t,
+
 		ValidateDispatchEvidence(s.root, in.TaskID, in.ID), "old fix still sendable after the target moved")
 	c = coordinatorReconcile(t, s.root, c)
 	input := archiveInput(s.ids, "recovery-incremental", "PMQA")

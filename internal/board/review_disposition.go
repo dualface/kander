@@ -114,16 +114,12 @@ func reviewRunForMutation(tx *Transaction, runID string) (run ReviewRun, err err
 	}
 	return
 }
-func MapLegacyReviewWithTransaction(root string, m LegacyFindingMap, extensions ...TransactionExtension) error {
-	return mapLegacyReviewWithRunner(fileTxRunner(root), m, extensions...)
-}
 
-func mapLegacyReviewWithRunner(runFn txRunner, m LegacyFindingMap, extensions ...TransactionExtension) error {
-	run, err := runFn.ReadReviewRun(m.RunID)
-	if err != nil {
+func (tx *Tx) MapLegacyReview(m LegacyFindingMap) error {
+	if _, err := tx.ReadReviewRun(m.RunID); err != nil {
 		return err
 	}
-	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, m.RunID)
 		if err != nil {
 			return err
@@ -173,18 +169,14 @@ func mapLegacyReviewWithRunner(runFn txRunner, m LegacyFindingMap, extensions ..
 			}
 		}
 		return tx.PutGroup(reviewControlGroup, name, reviewJSON(m))
-	}, extensions...)
-}
-func AssignReviewFindingsWithTransaction(root string, a ReviewAssignment, extensions ...TransactionExtension) error {
-	return assignReviewFindingsWithRunner(fileTxRunner(root), a, extensions...)
+	})
 }
 
-func assignReviewFindingsWithRunner(runFn txRunner, a ReviewAssignment, extensions ...TransactionExtension) error {
-	run, err := runFn.ReadReviewRun(a.RunID)
-	if err != nil {
+func (tx *Tx) AssignReviewFindings(a ReviewAssignment) error {
+	if _, err := tx.ReadReviewRun(a.RunID); err != nil {
 		return err
 	}
-	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, a.RunID)
 		if err != nil {
 			return err
@@ -273,7 +265,7 @@ func assignReviewFindingsWithRunner(runFn txRunner, a ReviewAssignment, extensio
 			}
 		}
 		return tx.PutGroup(reviewControlGroup, ledgerName(run.RunID), reviewJSON(dispositionLedger{Assignment: a, Records: []ReviewDisposition{}}))
-	}, extensions...)
+	})
 }
 
 func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding, a ReviewAssignment) error {
@@ -366,16 +358,12 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 	}
 	return nil
 }
-func SubmitReviewDispositionWithTransaction(root string, d ReviewDisposition, expectedRevision uint64, extensions ...TransactionExtension) error {
-	return submitReviewDispositionWithRunner(fileTxRunner(root), d, expectedRevision, extensions...)
-}
 
-func submitReviewDispositionWithRunner(runFn txRunner, d ReviewDisposition, expectedRevision uint64, extensions ...TransactionExtension) error {
-	run, err := runFn.ReadReviewRun(d.RunID)
-	if err != nil {
+func (tx *Tx) SubmitReviewDispositionFull(d ReviewDisposition, expectedRevision uint64) error {
+	if _, err := tx.ReadReviewRun(d.RunID); err != nil {
 		return err
 	}
-	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, d.RunID)
 		if err != nil {
 			return err
@@ -409,7 +397,7 @@ func submitReviewDispositionWithRunner(runFn txRunner, d ReviewDisposition, expe
 			return err
 		}
 		return tx.PutGroup(reviewControlGroup, ledgerName(d.RunID), reviewJSON(ledger))
-	}, extensions...)
+	})
 }
 
 func appendDisposition(tx *Transaction, run ReviewRun, d *ReviewDisposition) (ledger dispositionLedger, fresh bool, err error) {

@@ -37,25 +37,16 @@ func seedLegacyV2BetaProject(t *testing.T, dataDir, name string) (api.Project, s
 	}
 	root := projectRoot(dataDir, name)
 	boardDir := filepath.Join(root, "board")
-	if err := board.InitStorage(boardDir); err != nil {
-		t.Fatal(err)
-	}
-	taskPath, err := board.NewTask(boardDir, "chore", "legacy-migrated", "Legacy migrated task", "en", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	taskID := filepath.Base(taskPath)
-	snap, err := board.ReadSnapshot(boardDir, taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var taskID string
 	report := "# Legacy report\nExact bytes: 日本語\n"
-	if err := board.UpdateDocument(boardDir, taskID, board.UpdateOptions{Document: "report.md", Text: report, ExpectedRevision: snap.Revision}); err != nil {
-		t.Fatal(err)
-	}
-	if err := board.RecoverTransactions(boardDir); err != nil {
-		t.Fatal(err)
-	}
+	v1WithStore(t, boardDir, func(tx *board.Tx) error {
+		s, err := tx.NewTask(board.NewTaskInput{Kind: "chore", Slug: "legacy-migrated", Title: "Legacy migrated task", Language: "en"})
+		if err != nil {
+			return err
+		}
+		taskID = s.Entry.TaskID
+		return tx.UpdateDocumentFull(taskID, board.UpdateOptions{Document: "report.md", Text: report, ExpectedRevision: s.Revision})
+	})
 
 	serviceRoot := filepath.Join(boardDir, ".kander", "groups", serviceGroup)
 	for _, sub := range []string{"claims", "group-claims", "start-orders", "receipts", "outbox"} {
@@ -371,43 +362,30 @@ func TestV2BetaMigrationSingleFileSmallCardPreservesSizeAndCompletesWithSummary(
 	dataDir := t.TempDir()
 	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
 	boardDir := filepath.Join(projectRoot(dataDir, "legacy"), "board")
-	smallTarget, err := board.NewTask(boardDir, "chore", "legacy-small", "Legacy small single-file task", "en", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	smallID := filepath.Base(smallTarget)
-	snap, err := board.ReadSnapshot(boardDir, smallID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.ReplaceAll(snap.Text, "<FILL_IN>", "filled")
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
-	text = strings.Replace(text, "## SUMMARY\n", "## SUMMARY\n\nCompleted using SUMMARY without report.md.\n", 1)
-	if err := board.UpdateDocument(boardDir, smallID, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: snap.Revision}); err != nil {
-		t.Fatal(err)
-	}
-	for _, st := range []string{"todo", "working"} {
-		view, err := board.LoadBoard(boardDir)
+	var smallID, workingSpec string
+	v1WithStore(t, boardDir, func(tx *board.Tx) error {
+		s, err := tx.NewTask(board.NewTaskInput{Kind: "chore", Slug: "legacy-small", Title: "Legacy small single-file task", Language: "en"})
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		entry, err := board.Locate(view, smallID)
+		smallID = s.Entry.TaskID
+		text := strings.ReplaceAll(s.Text, "<FILL_IN>", "filled")
+		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
+		text = strings.Replace(text, "## SUMMARY\n", "## SUMMARY\n\nCompleted using SUMMARY without report.md.\n", 1)
+		if err := tx.UpdateDocumentFull(smallID, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(smallID, "todo", board.MoveOptions{}); err != nil {
+			return err
+		}
+		moved, err := tx.MoveTask(smallID, "working", board.MoveOptions{Owner: "codex"})
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		opts := board.MoveOptions{}
-		if st == "working" {
-			opts.Owner = "codex"
-		}
-		if _, err := board.MoveWithOptions(entry, boardDir, st, opts); err != nil {
-			t.Fatal(err)
-		}
-	}
-	snap, err = board.ReadSnapshot(boardDir, smallID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyNoSize := strings.Replace(snap.Text, "- SIZE: small\n", "", 1)
+		workingSpec = moved.Text
+		return nil
+	})
+	legacyNoSize := strings.Replace(workingSpec, "- SIZE: small\n", "", 1)
 	if strings.Contains(legacyNoSize, "- SIZE:") {
 		t.Fatalf("failed to strip SIZE line from legacy fixture:\n%s", legacyNoSize)
 	}

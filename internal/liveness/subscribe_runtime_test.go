@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -67,10 +68,9 @@ func runRuntimeSubscription(t *testing.T, root string, opts subscribeOptions, w 
 	return cancel, done
 }
 
-// Reverse the historical audit: a real slow probe cannot hold the scan or stop.
 func TestAuditProbeBlocksScanAndCancellation(t *testing.T) {
 	root, opts, id := factsMember(t)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, id), root, "working")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, id), root, "working")))
 	setLocation(t, currentEntry(t, root, id).Document, "codex wanted", "herdr:w1:t1:w1:p0")
 	dir := installBatchFake(t, false)
 	events := make(runtimeEvents, 32)
@@ -84,7 +84,7 @@ func TestAuditProbeBlocksScanAndCancellation(t *testing.T) {
 		testassert.False(t, time.Now().After(deadline), "probe never started")
 		time.Sleep(time.Millisecond)
 	}
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, id), root, "review")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, id), root, "review")))
 	event := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "state-change" })
 	testassert.Eq(t, event.Tasks[id], "review", "state")
 	started := time.Now()
@@ -117,16 +117,13 @@ fi
 	alive := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "heartbeat" && e.Liveness[deadID].Status == Alive })
 	testassert.False(t, alive.Liveness[deadID].ObservedAt == nil || alive.Liveness[deadID].RuntimeState != "working", "observation=%+v", alive)
 	testassert.NoErr(t, os.WriteFile(marker, []byte("dead"), 0600))
-	// Continue changing one card while the other agent disappears.
+
 	updates := make(chan struct{})
 	updateErr := make(chan error, 1)
 	go func() {
 		defer close(updates)
 		for {
-			// Wait after each update, not on a fixed tick: when a slow fsync makes an
-			// update outlast the tick, a ticker starts the next update the moment the
-			// card lock is released, and the subscription's 10ms shared-lock poll can
-			// miss every release window and starve behind this writer.
+
 			select {
 			case <-done:
 				return
@@ -151,10 +148,10 @@ fi
 
 func TestSubscriptionRejectsSupersededObservations(t *testing.T) {
 	root, opts, id := factsMember(t)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, id), root, "working")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, id), root, "working")))
 	s, err := newSubscription(opts)
 	testassert.NoErr(t, err)
-	facts, err := s.readContext(context.Background(), root)
+	facts, err := readSubscriptionFacts(s, context.Background(), root)
 	testassert.NoErr(t, err)
 	text, _ := facts.scanned.Document(id)
 	p := newSubscriptionProbes(context.Background())
@@ -172,7 +169,7 @@ func TestSubscriptionRejectsSupersededObservations(t *testing.T) {
 	report.ObservedAt = time.Now()
 	cache()
 	testassert.NoErr(t, factsUpdate(root, id, func(text string) string { return text + "\nUpdated.\n" }))
-	current, err := s.readContext(context.Background(), root)
+	current, err := readSubscriptionFacts(s, context.Background(), root)
 	testassert.NoErr(t, err)
 	if live := p.liveness(current, time.Second)[id]; live.Status != Unknown || live.ObservedAt != nil {
 		t.Fatalf("old revision reused: %+v", live)
@@ -246,7 +243,7 @@ func TestSubscriptionOutputBounds(t *testing.T) {
 
 func moveRuntimeWorking(t *testing.T, root, id string) {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, id), root, "working")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, id), root, "working")))
 }
 
 func TestSubscribeQueueOverflowIsNotSuccessfulCancellation(t *testing.T) {
@@ -269,23 +266,21 @@ func factsMember(t *testing.T) (string, subscribeOptions, string) {
 	id, path := makeWorking(t, "facts-member", "Member")
 	group := "20260908-facts-group"
 	setTaskGroup(t, path, group)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, id), root, "review")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, id), root, "review")))
 	return root, subscribeOptions{Group: group, Members: []string{id}, Refresh: .001, Heartbeat: .02, Follow: true}, id
 }
 
 func factsUpdate(root, id string, change func(string) string) error {
-	snapshot, err := board.ReadSnapshot(root, id)
+	snapshot, err := boardtest.ReadSnapshot(root, id)
 	if err != nil {
 		return err
 	}
-	return board.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: change(snapshot.Text), ExpectedRevision: snapshot.Revision})
+	return boardtest.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: change(snapshot.Text), ExpectedRevision: snapshot.Revision})
 }
 
 func factsEvents(t *testing.T, root string, opts subscribeOptions, onEvent func(groupEvent) error) ([]groupEvent, error) {
 	t.Helper()
-	// Mutations in the snapshot callback must finish within one scan interval.
-	// Output delivery is asynchronous; these facts tests intentionally use a
-	// slower scan to exercise changes between observations.
+
 	opts.Refresh = max(opts.Refresh, .25)
 	opts.Heartbeat = max(opts.Heartbeat, .5)
 	stop := make(chan struct{})
@@ -312,7 +307,6 @@ func factsEvents(t *testing.T, root string, opts subscribeOptions, onEvent func(
 	return writer.events, err
 }
 
-// Reverse the historical invisible round trip using committed directory moves.
 func TestAuditRoundTripIsInvisible(t *testing.T) {
 	for _, roundTrip := range []bool{false, true} {
 		t.Run(map[bool]string{false: "same-state", true: "round-trip"}[roundTrip], func(t *testing.T) {
@@ -327,19 +321,19 @@ func TestAuditRoundTripIsInvisible(t *testing.T) {
 					return nil
 				}
 				if roundTrip {
-					if _, err := board.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: dispatch.Authorization}); err != nil {
+					if _, err := boardtest.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: dispatch.Authorization}); err != nil {
 						return err
 					}
 				}
-				snapshot, err := board.ReadSnapshot(root, id)
+				snapshot, err := boardtest.ReadSnapshot(root, id)
 				if err != nil {
 					return err
 				}
-				if err := board.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: snapshot.Text + "\nDelivery updated.\n", ExpectedRevision: snapshot.Revision, Authorization: dispatch.Authorization}); err != nil {
+				if err := boardtest.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: snapshot.Text + "\nDelivery updated.\n", ExpectedRevision: snapshot.Revision, Authorization: dispatch.Authorization}); err != nil {
 					return err
 				}
 				if roundTrip {
-					_, err := board.MoveWithOptions(currentEntry(t, root, id), root, "review", board.MoveOptions{Authorization: dispatch.Authorization, DeliveryCommit: strings.Repeat("b", 40)})
+					_, err := boardtest.MoveWithOptions(currentEntry(t, root, id), root, "review", board.MoveOptions{Authorization: dispatch.Authorization, DeliveryCommit: strings.Repeat("b", 40)})
 					return err
 				}
 				return nil
@@ -362,12 +356,11 @@ func TestAuditRoundTripIsInvisible(t *testing.T) {
 
 func addFactsExternal(t *testing.T, root, slug, group string) string {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", slug, "External", "en", false)))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", slug, "External", "en", false)))
 	testassert.NoErr(t, factsUpdate(root, todayID(slug), func(text string) string { return strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1) }))
 	return todayID(slug)
 }
 
-// Reverse frozen group expansion and compare a restarted snapshot to dependencies.
 func TestAuditWatchedGroupMembershipIsFrozen(t *testing.T) {
 	root, opts, id := factsMember(t)
 	group := "20260908-facts-external-group"
@@ -385,12 +378,11 @@ func TestAuditWatchedGroupMembershipIsFrozen(t *testing.T) {
 	testassert.False(t, events[0].MembershipVersions[group] == events[1].MembershipVersions[group] || !reflect.DeepEqual(events[1].WatchReferences, opts.Watch), "missing membership version/reference")
 	restarted, err := factsEvents(t, root, opts, nil)
 	testassert.NoErr(t, err)
-	scanned, err := board.Scan(root)
+	scanned, err := boardtest.Scan(root)
 	testassert.NoErr(t, err)
 	text, err := scanned.Document(id)
 	testassert.NoErr(t, err)
-	// Dependency resolution consumes the same immutable membership; only the
-	// source contract is supplied separately to avoid changing a frozen card.
+
 	docs := map[string]string{id: strings.Replace(text, "## DISCUSSION", "## DISCUSSION\n\n```text\nPREREQUISITES: "+group+"\n```", 1)}
 	deps, err := board.TaskDependenciesOf(scanned.Entries[id], scanned, docs)
 	testassert.NoErr(t, err)
@@ -409,7 +401,7 @@ func TestSubscribeMembershipRemovalRequiresReconciliation(t *testing.T) {
 					return nil
 				}
 				if mode == "removed" {
-					return os.RemoveAll(currentEntry(t, root, external).Path)
+					return boardtest.DeleteTask(root, external)
 				}
 				return factsUpdate(root, external, func(text string) string { return strings.Replace(text, group, "20260908-another-group", 1) })
 			})
@@ -420,7 +412,6 @@ func TestSubscribeMembershipRemovalRequiresReconciliation(t *testing.T) {
 	}
 }
 
-// Reverse silent omission, both on startup and after the initial snapshot.
 func TestAuditWatchedGroupSilentlyOmitsUnreadableMember(t *testing.T) {
 	for _, atStart := range []bool{true, false} {
 		t.Run(map[bool]string{true: "startup", false: "refresh"}[atStart], func(t *testing.T) {
@@ -429,7 +420,7 @@ func TestAuditWatchedGroupSilentlyOmitsUnreadableMember(t *testing.T) {
 			addFactsExternal(t, root, "facts-readable", group)
 			bad := addFactsExternal(t, root, "facts-unreadable", group)
 			opts.Watch = []string{group}
-			corrupt := func() error { return os.WriteFile(currentEntry(t, root, bad).Document, []byte{0xff}, 0600) }
+			corrupt := func() error { return boardtest.PutDocumentRaw(root, bad, "spec.md", []byte{0xff}) }
 			if atStart {
 				testassert.NoErr(t, corrupt())
 			}
@@ -442,7 +433,7 @@ func TestAuditWatchedGroupSilentlyOmitsUnreadableMember(t *testing.T) {
 			testassert.Err(t, err, "unreadable member accepted")
 			last := events[len(events)-1]
 			testassert.False(t, last.Event != "membership-unknown" || last.MembershipComplete || !last.ReconciliationRequired || last.ReadStatus != "invalid", "unsafe event: %+v", last)
-			scanned, err := board.Scan(root)
+			scanned, err := boardtest.Scan(root)
 			testassert.NoErr(t, err)
 			testassert.NotNil(t, scanned.GroupMembership().ErrFor(), "lost document failure")
 		})
@@ -450,7 +441,7 @@ func TestAuditWatchedGroupSilentlyOmitsUnreadableMember(t *testing.T) {
 }
 
 func TestSubscribeRejectsDuplicateTargetsAndUnknownStructure(t *testing.T) {
-	for _, mode := range []string{"member-alias", "watch-alias", "overlap", "group-overlap", "duplicate-card", "missing-spec", "unrelated-invalid", "own-regrouped", "invalid-group", "duplicate-group"} {
+	for _, mode := range []string{"member-alias", "watch-alias", "overlap", "group-overlap", "own-regrouped", "invalid-group", "duplicate-group"} {
 		t.Run(mode, func(t *testing.T) {
 			root, opts, id := factsMember(t)
 			group := "20260908-duplicates-group"
@@ -465,25 +456,15 @@ func TestSubscribeRejectsDuplicateTargetsAndUnknownStructure(t *testing.T) {
 				opts.Watch = []string{id}
 			case "group-overlap":
 				opts.Watch = append(opts.Watch, external)
-			case "duplicate-card":
-				data, err := os.ReadFile(currentEntry(t, root, external).Document)
-				testassert.NoErr(t, err)
-				testassert.NoErr(t, os.WriteFile(filepath.Join(root, "todo", external+".md"), data, 0600))
-			case "missing-spec":
-				testassert.NoErr(t, os.Remove(currentEntry(t, root, external).Document))
-			case "unrelated-invalid":
-				testassert.NoErr(t, os.WriteFile(filepath.Join(root, "backlog", "unknown.txt"), []byte("unknown owner"), 0600))
 			case "invalid-group", "duplicate-group":
-				path := currentEntry(t, root, external).Document
-				data, err := os.ReadFile(path)
+				text, err := boardtest.ReadDocument(root, external, "spec.md")
 				testassert.NoErr(t, err)
-				text := string(data)
 				if mode == "invalid-group" {
 					text = strings.Replace(text, group, "not-a-group", 1)
 				} else {
 					text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: 20260908-other-group\n- TASK_GROUP:", 1)
 				}
-				testassert.NoErr(t, os.WriteFile(path, []byte(text), 0600))
+				testassert.NoErr(t, boardtest.PutDocumentRaw(root, external, "spec.md", []byte(text)))
 			case "own-regrouped":
 				opts.Group = "20260908-wrong-group"
 			}
@@ -497,7 +478,7 @@ func TestSubscribeExplicitTargetsIgnoreUnrelatedKnownProblems(t *testing.T) {
 	testassert.NoErr(t, os.WriteFile(filepath.Join(root, "backlog", "unrelated.txt"), []byte("invalid"), 0600))
 	events, err := factsEvents(t, root, opts, nil)
 	testassert.False(t, err != nil || len(events) != 2, "unrelated scan: %+v %v", events, err)
-	// Exercise the actual wire shape, including explicit completeness flags.
+
 	raw := testkit.MarshalJSON(t, events[0])
 	wire := testkit.UnmarshalJSON[map[string]any](t, raw)
 	testassert.False(t, wire["task_revisions"] == nil || wire["membership_complete"] != true || wire["read_status"] != "committed", "wire: %s", raw)

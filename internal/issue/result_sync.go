@@ -17,12 +17,8 @@ import (
 	dk "github.com/dualface/kander/v2/internal/statemachine/issueresultdecision"
 )
 
-// InspectResult refreshes complete evidence and reconciles uncertain writes.
-// An absent comment never clears an uncertain intent: GitHub does not provide
-// an idempotency key or a proof that an interrupted request was not accepted.
-// The issue result kernels decide each change of status.
 func InspectResult(ctx context.Context, provider ResultProvider, root string, repository Repository, number int, cardID string) (out ResultInspection, err error) {
-	err = withResultStore(ctx, root, repository, number, cardID, func(store *resultStore, save func() error) error {
+	err = withResultStoreFn(ctx, root, repository, number, cardID, func(store *resultStore, save func() error) error {
 		work, remote, err := readResult(ctx, provider, root, repository, number, cardID, store)
 		if err != nil {
 			return err
@@ -44,8 +40,7 @@ func InspectResult(ctx context.Context, provider ResultProvider, root string, re
 			}
 			for i := range record.Decisions {
 				d := &record.Decisions[i]
-				// The kernel settles an uncertain consent. Any other decision, and an
-				// uncertain one on an open remote with the same state version, stays.
+
 				if next, ok := decisionStep(dk.State{Ds: dstatOf(d.Status)}, dk.Reconcile{Closed: remote.State == "closed", Same: remote.StateVersion == d.StateVersion}); ok {
 					d.Status = decisionStatusOf(next.Ds)
 				}
@@ -85,8 +80,7 @@ func proposalVersion(work ResultWork, proposal ResultProposal) (string, error) {
 			return "", resultError("incomplete criteria cannot authorize closure")
 		}
 	}
-	// Evidence may come from any member: a sibling can carry the verification
-	// or the completion statement for the whole issue.
+
 	if !assessmentAccepts(assessment.Citation{
 		Full: proposal.FullyResolved, Nonblank: strings.TrimSpace(proposal.ResolutionEvidence) != "",
 		InCompletion: containsInAny(completion, proposal.ResolutionEvidence),
@@ -111,7 +105,6 @@ func proposalVersion(work ResultWork, proposal ResultProposal) (string, error) {
 	return resultVersion(work.TaskKey, work.Commits, proposal.Outcomes, proposal.FullyResolved), nil
 }
 
-// containsInAny matches within one document, never across a document boundary.
 func containsInAny(documents []string, text string) bool {
 	for _, document := range documents {
 		if strings.Contains(document, text) {
@@ -141,15 +134,8 @@ func validateResultBody(body string) error {
 	return nil
 }
 
-// ApplyResult permits one pending or accepted publication per result version.
-// A definite provider rejection may be retried after fresh inspection.
-// Semantic equivalence is assessed by the agent against the inspected comments;
-// a stale observation cannot be used to publish or assert equivalence. The issue
-// result kernels decide what is written and what is refused; the checks run in
-// the order they always had, each asked of the kernel with every other fact
-// holding.
 func ApplyResult(ctx context.Context, provider ResultProvider, root string, repository Repository, number int, cardID string, proposal ResultProposal) (out ResultRecord, err error) {
-	err = withResultStore(ctx, root, repository, number, cardID, func(store *resultStore, save func() error) error {
+	err = withResultStoreFn(ctx, root, repository, number, cardID, func(store *resultStore, save func() error) error {
 		work, remote, err := readResult(ctx, provider, root, repository, number, cardID, store)
 		if err != nil {
 			return err
@@ -166,8 +152,7 @@ func ApplyResult(ctx context.Context, provider ResultProvider, root string, repo
 		met := allMet(proposal.Outcomes)
 		uncertain := resultError("publication uncertain; inspect remote before any further write")
 		if record := store.Records[version]; record != nil && record.Status != "rejected" {
-			// Reassessing current evidence may allow a close, without republishing
-			// a language rewrite or new run log as another result comment.
+
 			if _, ok := resultStep(state, rk.Reassess{}); !ok {
 				return uncertain
 			}
@@ -178,7 +163,7 @@ func ApplyResult(ctx context.Context, provider ResultProvider, root string, repo
 			out = *record
 			return save()
 		}
-		// No record may be uncertain before a new one is written.
+
 		if _, ok := resultStep(state, rk.Intent{Nfull: proposal.FullyResolved, Nmet: met, BodyOk: true, Nbod: 1, Nchk: 1, Nsound: true}); !ok {
 			return uncertain
 		}
@@ -271,14 +256,8 @@ func ApplyResult(ctx context.Context, provider ResultProvider, root string, repo
 	return
 }
 
-// DecideResult records explicit target-bound consent or refusal. An unchanged
-// refusal is returned without prompting/writing again; reconsider is only for
-// a user who actively requests another decision. Old consent is never reused.
-// The issue result kernels decide each step: the record gate, a closed remote,
-// the scan of the earlier decisions of the same state version, the decision
-// fields, and the outcome of the close request.
 func DecideResult(ctx context.Context, provider ResultProvider, root string, repository Repository, number int, cardID string, decision ResultDecision) (out ResultRecord, err error) {
-	err = withResultStore(ctx, root, repository, number, cardID, func(store *resultStore, save func() error) error {
+	err = withResultStoreFn(ctx, root, repository, number, cardID, func(store *resultStore, save func() error) error {
 		work, remote, err := readResult(ctx, provider, root, repository, number, cardID, store)
 		if err != nil {
 			return err
@@ -290,7 +269,7 @@ func DecideResult(ctx context.Context, provider ResultProvider, root string, rep
 		record := store.Records[decision.Version]
 		state := projectRecord(*store, decision.Version, ids, work)
 		digestOk := record != nil && record.CardDigest == work.Digest
-		// The gate: a record that is published or equivalent, of the current work, and fully resolved.
+
 		if _, ok := resultStep(state, rk.Keep{DigestOk: digestOk, Closed: true}); !ok {
 			return resultError("no current fully resolved assessment")
 		}
@@ -365,9 +344,6 @@ func DecideResult(ctx context.Context, provider ResultProvider, root string, rep
 	return
 }
 
-// hasPriorYesReference reports whether the trimmed user reference was already
-// used for an earlier yes-close consent on a different remote state version
-// in any persisted result version of this issue.
 func hasPriorYesReference(store *resultStore, stateVersion, reference string) bool {
 	ref := strings.TrimSpace(reference)
 	if ref == "" || store == nil {

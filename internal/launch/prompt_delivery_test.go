@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
@@ -63,15 +63,14 @@ func TestPaneDeliveryRejectedBeforeForegroundClaim(t *testing.T) {
 	})
 	usePaneAgent(t, root, bin, "foreground")
 	taskID, path := makeTodo(t, root, "pane-fg")
-	original := []byte(testkit.ReadFile(t, path))
-	before, err := board.ReadSnapshot(root, taskID)
+	original := readCardSpec(t, path)
+	before, err := boardtest.ReadSnapshot(root, taskID)
 	testassert.NoErr(t, err)
 	_, _, startErr := capture(t, func() error { return commandStart(root, "panecli", "foreground", taskID) })
 	testassert.False(t, startErr == nil || !strings.Contains(startErr.Error(), "tmux") || !strings.Contains(startErr.Error(), "herdr"), "err=%v", startErr)
-	got, _ := os.ReadFile(path)
-	testassert.Eq(t, string(got), string(original), "card rewritten before claim")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "card left todo")
-	after, err := board.ReadSnapshot(root, taskID)
+	testassert.Eq(t, readCardSpec(t, path), original, "card rewritten before claim")
+	assertCardState(t, root, taskID, "todo")
+	after, err := boardtest.ReadSnapshot(root, taskID)
 	testassert.False(t, err != nil || after.Revision != before.Revision, "revision changed before claim: %d -> %d, %v", before.Revision, after.Revision, err)
 }
 
@@ -165,7 +164,7 @@ func TestPaneDeliveryBlockedWinsBeforeTimeout(t *testing.T) {
 	t.Setenv("KANBAN_HERDR_BLOCKED_OUTPUT", "TUI_READY TRUST_DIALOG")
 	writeFakeHerdr(t, filepath.Join(bin, "herdr"), log)
 	id, path := makeTodo(t, root, "pane-block")
-	original, _ := os.ReadFile(path)
+	original := []byte(readCardSpec(t, path))
 	started := time.Now()
 	_, _, err := capture(t, func() error { return commandStart(root, "panecli", "herdr", id) })
 	elapsed := time.Since(started)
@@ -187,7 +186,7 @@ func TestPaneDeliveryHerdrPromptRejected(t *testing.T) {
 	t.Setenv("KANBAN_HERDR_PROMPT_FAIL", "1")
 	writeFakeHerdr(t, filepath.Join(bin, "herdr"), log)
 	id, path := makeTodo(t, root, "pane-reject")
-	original, _ := os.ReadFile(path)
+	original := []byte(readCardSpec(t, path))
 	_, _, err := capture(t, func() error { return commandStart(root, "panecli", "herdr", id) })
 	testassert.False(t, err == nil || !strings.Contains(err.Error(), "在终端中手动运行一次该 CLI 回答对话框") || strings.Contains(err.Error(), "kander start"), "err=%v", err)
 	testassert.Contains(t, err.Error(), "TUI_READY", "missing pane output")
@@ -209,7 +208,7 @@ func TestPaneDeliveryReadyTimeout(t *testing.T) {
 	writeFakeHerdr(t, filepath.Join(bin, "herdr"), log)
 	freezeClock(t)
 	id, path := makeTodo(t, root, "pane-timeout")
-	original, _ := os.ReadFile(path)
+	original := []byte(readCardSpec(t, path))
 	_, _, err := capture(t, func() error { return commandStart(root, "panecli", "herdr", id) })
 	testassert.False(t, err == nil || strings.Contains(err.Error(), "手动跑一次该 CLI 回答对话框后重试"), "err=%v", err)
 	testassert.Contains(t, err.Error(), "still starting", "missing pane output")
@@ -246,20 +245,26 @@ func TestPaneDeliveryDurableBlockedClosesTab(t *testing.T) {
 
 func assertPaneStartRolledBack(t *testing.T, root, todoPath string, original []byte, herdrLog string) {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(todoPath)), "card not in todo")
-	got, _ := os.ReadFile(todoPath)
-	testassert.Eq(t, string(got), string(original), "card changed")
-	testassert.False(t, strings.Contains(string(got), "WINDOW:") && metadataFrom(string(got), windowField) != "", "WINDOW residual")
-	testassert.Eq(t, metadataFrom(string(got), sessionField), "", "SESSION residual")
+	taskID := filepath.Base(filepath.Dir(todoPath))
+	assertCardState(t, root, taskID, "todo")
+	got := readCardSpec(t, todoPath)
+	testassert.Eq(t, got, string(original), "card changed")
+	testassert.False(t, strings.Contains(got, "WINDOW:") && metadataFrom(got, windowField) != "", "WINDOW residual")
+	testassert.Eq(t, metadataFrom(got, sessionField), "", "SESSION residual")
 	if herdrLog != "" {
 		testassert.NoErr(t, testassert.ErrOf(os.Stat(herdrLog+".close")), "tab not closed")
 	}
-	matches, _ := filepath.Glob(filepath.Join(root, "working", "*", "spec.md"))
-	testassert.Eq(t, len(matches), 0, "working leftovers")
+	loaded, err := boardtest.LoadBoard(root)
+	testassert.NoErr(t, err)
+	var workingCount int
+	for _, entry := range loaded.Entries {
+		if entry.State == "working" {
+			workingCount++
+		}
+	}
+	testassert.Eq(t, workingCount, 0, "working leftovers")
 }
 
-// goldenPaths keeps every rendered path deterministic; the rules root does not exist, so the
-// embedded templates render.
 var goldenPaths = config.InstallPaths{RulesDir: "/rules"}
 
 func goldenConfig(t *testing.T) {
@@ -273,7 +278,6 @@ func goldenConfig(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
 }
 
-// Every prompt body template carries the PhaseSnippets extension point.
 func TestPromptTemplatesCarryPhaseSnippetsPlaceholder(t *testing.T) {
 	for _, name := range []string{"start.md", "resume.md", "takeover.md", "orchestrate.md", "dispatch.md"} {
 		data, err := config.ReadRulesFile(goldenPaths, "templates/prompt/"+name, nil)
@@ -282,7 +286,6 @@ func TestPromptTemplatesCarryPhaseSnippetsPlaceholder(t *testing.T) {
 	}
 }
 
-// An installed template wins over the embedded copy: editing it changes the next prompt.
 func TestInstalledPromptTemplateOverridesEmbedded(t *testing.T) {
 	goldenConfig(t)
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
@@ -293,8 +296,6 @@ func TestInstalledPromptTemplateOverridesEmbedded(t *testing.T) {
 	testassert.True(t, strings.HasPrefix(start, "LOCAL START 20260101-golden-task First read"), "installed template not used: %s", start)
 }
 
-// waitingReminder is the embedded text of templates/prompt/waiting.md, which every execution
-// prompt carries.
 func waitingReminder(t *testing.T) string {
 	t.Helper()
 	data, err := config.ReadRulesFile(goldenPaths, "templates/prompt/waiting.md", nil)
@@ -302,8 +303,6 @@ func waitingReminder(t *testing.T) string {
 	return string(data)
 }
 
-// The start, resume, and takeover prompts carry the preamble, the report reminder, the waiting reminder,
-// and the SIZE sentence in this order, and read no configuration for it.
 func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	waiting := waitingReminder(t)
 	card := "- LANGUAGE: en\n- SIZE: small\n"
@@ -314,7 +313,7 @@ func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	sizeText, err := render(goldenPaths, "size.md", sizePromptData{Field: "SIZE", Value: "small", Report: false, Size: "small"})
 	testassert.NoErr(t, err)
 	want := preamble + " " + reporting + " " + waiting + " " + sizeText
-	// An unreadable configuration changes nothing: the reminders come from the templates.
+
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "missing", "config.json"))
 	prompts := map[string]func() (string, error){
 		"start": func() (string, error) { return startAgentPrompt("20260101-golden-task", goldenPaths, "", card) },
@@ -332,8 +331,6 @@ func TestExecutionPromptsCarryTheReportAndWaitingReminders(t *testing.T) {
 	}
 }
 
-// The orchestrate prompt carries its own reminder: the wake-up rule of subscribe.md, the way each
-// kind of subscription wakes the session, and the long-command rule.
 func TestOrchestratePromptCarriesTheWaitingReminder(t *testing.T) {
 	goldenConfig(t)
 	text, err := orchestratorAgentPrompt([]OrchestrateTask{{TaskID: "20260101-golden-task", State: "todo"}}, []string{"- LANGUAGE: en\n- SIZE: small\n"}, "plan notes", goldenPaths)
@@ -347,8 +344,6 @@ func TestOrchestratePromptCarriesTheWaitingReminder(t *testing.T) {
 	}
 }
 
-// An installation from before the waiting reminder has no waiting.md: the prompt still builds and
-// carries the embedded sentence, while the installed templates keep winning.
 func TestOldInstallWithoutWaitingTemplateUsesEmbedded(t *testing.T) {
 	goldenConfig(t)
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
@@ -360,8 +355,6 @@ func TestOldInstallWithoutWaitingTemplateUsesEmbedded(t *testing.T) {
 	testassert.Contains(t, start, waitingReminder(t)+" OLD SIZE small", "embedded waiting reminder missing before the installed size sentence")
 }
 
-// The rollout prefixes used to find a Codex session come from the same installed head template
-// the launch wrote with, so a customized head still matches.
 func TestPromptPrefixesFollowInstalledHead(t *testing.T) {
 	goldenConfig(t)
 	paths := config.InstallPaths{RulesDir: t.TempDir()}
@@ -502,8 +495,7 @@ func TestReadyObservationDeadlines(t *testing.T) {
 					want := min(30*time.Second, deadline.Sub(nowFn()))
 					testassert.False(t, want <= 0 || ctx.Err() != nil, "observation started after its deadline")
 					remaining := contextBudget(t, ctx, want)
-					// Advance the test clock as though this command waited for
-					// cancellation. No wall-clock sleep is needed.
+
 					sleepFn(remaining)
 				}
 				b.read = func(ctx context.Context) (string, error) { hang(ctx); return "", context.DeadlineExceeded }

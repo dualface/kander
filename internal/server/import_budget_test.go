@@ -16,6 +16,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/fs"
 )
 
 func openLogged(t *testing.T, dir string) (s *Server, url string, logs *syncBuffer, requestContext func() context.Context) {
@@ -146,11 +147,22 @@ func holdSourceLock(t *testing.T, s *Server, source string) {
 		held := make(chan struct{})
 		go func() {
 			defer close(finished)
-			_ = board.WithTransactionContext(context.Background(), source, board.LockScope{ExclusiveBoard: true, ReadOnly: true}, func(*board.Transaction) error {
+			lockDir := filepath.Join(source, ".kander", "locks")
+			_ = os.MkdirAll(lockDir, 0o700)
+			f, err := fs.OpenLockFile(source, filepath.Join(lockDir, "board.lock"))
+			if err != nil {
 				close(held)
-				<-release
-				return nil
-			})
+				return
+			}
+			defer func() { _ = f.Close() }()
+			lock, err := fs.LockExclusive(f)
+			if err != nil {
+				close(held)
+				return
+			}
+			defer func() { _ = lock.Unlock() }()
+			close(held)
+			<-release
 		}()
 		<-held
 		return nil

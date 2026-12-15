@@ -1,13 +1,10 @@
 package board
 
 import (
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/workflow"
 )
@@ -34,8 +31,6 @@ func metadataValueRe(name string) *regexp.Regexp {
 	return actual.(*regexp.Regexp)
 }
 
-// MetadataFrom reads a `- field:` metadata value from the card header; a line
-// with the same spelling in a body section is ordinary text.
 func MetadataFrom(text, name string) string {
 	match := metadataValueRe(name).FindStringSubmatch(CardHeader(text))
 	if match == nil {
@@ -44,41 +39,6 @@ func MetadataFrom(text, name string) string {
 	return match[1]
 }
 
-// readDocument reads the task document as UTF-8, byte for byte. Paths that compare
-// disk bytes (migration, recovery, replay) use it; readers of the card's meaning
-// use readCardText.
-func readDocument(entry Entry) (string, error) {
-	data, err := fs.ReadRegularFile(boardRootFromEntry(entry), entry.Document)
-	if err != nil {
-		return "", kanbanError(
-			"board.task_path_must_not_contain_a_symlink_reparse_point", err.Error(),
-		)
-	}
-	if !utf8.Valid(data) {
-		return "", kanbanError("board.task_document_is_not_valid_utf_8", entry.Document)
-	}
-	return string(data), nil
-}
-
-// readCardText reads the task document for its meaning: a card written before the
-// schema rename comes back with English schema names. The disk is not touched.
-func readCardText(entry Entry) (string, error) {
-	text, _, err := readCardTextLegacy(entry)
-	return text, err
-}
-
-// readCardTextLegacy is readCardText that also reports whether the card on disk
-// uses the legacy Chinese schema names.
-func readCardTextLegacy(entry Entry) (string, bool, error) {
-	text, err := readDocument(entry)
-	if err != nil {
-		return "", false, err
-	}
-	text, legacy := normalizeLegacyCard(text)
-	return text, legacy, nil
-}
-
-// TitleFrom returns the first level-one heading.
 func TitleFrom(text string) string {
 	for _, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(line, "# ") {
@@ -88,7 +48,6 @@ func TitleFrom(text string) string {
 	return untitled()
 }
 
-// SectionBody returns the body of a ## section.
 func SectionBody(text, heading string) (string, bool) {
 	body, ok := rawSectionBody(text, heading)
 	return strings.TrimSpace(body), ok
@@ -111,7 +70,6 @@ func rawSectionBody(text, heading string) (string, bool) {
 
 func resultFrom(text string) string { return MetadataFrom(text, FieldResult) }
 
-// TaskGroupFrom also recognizes legacy group metadata in the discussion section.
 func TaskGroupFrom(text string) string {
 	if value := MetadataFrom(text, FieldTaskGroup); value != "" {
 		return value
@@ -119,8 +77,6 @@ func TaskGroupFrom(text string) string {
 	return legacyTaskGroupFrom(text)
 }
 
-// legacyTaskGroupFrom reads the group value from the discussion section, which
-// older cards used instead of the metadata field.
 func legacyTaskGroupFrom(text string) string {
 	discussion, ok := SectionBody(text, SectionDiscussion)
 	if !ok {
@@ -240,8 +196,6 @@ func validateReady(text string) error {
 	return nil
 }
 
-// validateReviewRecords checks that the post-creation self-review (plus the independent card review for large cards and task-group member cards) left a
-// machine-checkable conclusion line in the card's discussion section. It only proves the step was explicitly acknowledged, never its quality.
 func validateReviewRecords(entry Entry, text string) error {
 	discussion, ok := SectionBody(text, SectionDiscussion)
 	if !ok || !selfReviewRe.MatchString(discussion) {
@@ -289,21 +243,6 @@ func validateTarget(entry Entry, targetState, text string) error {
 			summary, ok := SectionBody(text, SectionSummary)
 			if !ok || summary == "" || ContainsPlaceholder(summary) {
 				return kanbanError("board.complete_the_summary_before_moving_a_small_task_to")
-			}
-		} else {
-			report := filepath.Join(entry.Path, "report.md")
-			data, err := fs.ReadRegularFile(boardRootFromEntry(entry), report)
-			if err != nil {
-				if isNotExist(err) {
-					return kanbanError("board.complete_report_md_before_moving_a_large_task_to")
-				}
-				return kanbanError("board.cannot_read_large_task_report_md", err.Error())
-			}
-			if !utf8.Valid(data) {
-				return kanbanError("board.large_task_report_md_is_not_valid_utf_8", report)
-			}
-			if strings.TrimSpace(string(data)) == "" {
-				return kanbanError("board.complete_report_md_before_moving_a_large_task_to")
 			}
 		}
 	case "archived":

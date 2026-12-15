@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -27,9 +26,6 @@ func deliveryStatsFixture(base, target string) ReviewDeliveryStats {
 	}
 }
 
-// B1 & B2: CreateReviewPlan stores delivery_stats on new batch records only,
-// strips it from plan records and member copies without mutating caller input,
-// and accepts plan replays with different or missing delivery_stats.
 func TestReviewDeliveryStatsPlanCreateAndReplay(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "dstats-plan")
@@ -58,7 +54,7 @@ func TestReviewDeliveryStatsPlanCreateAndReplay(t *testing.T) {
 		},
 	}
 	testassert.NoErr(t, CreateReviewPlan(root, p))
-	// Caller's ReviewPlan and its DeliveryStats pointers must remain untouched.
+
 	if p.Batches[0].DeliveryStats != &stats1 || *p.Batches[0].DeliveryStats != stats1 {
 		t.Fatalf("caller batch-1 delivery_stats mutated: %+v", p.Batches[0].DeliveryStats)
 	}
@@ -66,7 +62,6 @@ func TestReviewDeliveryStatsPlanCreateAndReplay(t *testing.T) {
 		t.Fatalf("caller batch-2 delivery_stats mutated: %+v", p.Batches[1].DeliveryStats)
 	}
 
-	// Batch records store delivery_stats with the exact nine JSON keys.
 	for _, tc := range []struct {
 		batchID string
 		want    ReviewDeliveryStats
@@ -77,7 +72,7 @@ func TestReviewDeliveryStatsPlanCreateAndReplay(t *testing.T) {
 		batch, err := ReadReviewBatch(root, tc.batchID)
 		testassert.NoErr(t, err)
 		testassert.False(t, batch.DeliveryStats == nil || *batch.DeliveryStats != tc.want, "%s delivery_stats = %+v, want %+v", tc.batchID, batch.DeliveryStats, tc.want)
-		raw, err := os.ReadFile(control(root, "groups", reviewControlGroup, reviewBatchName(tc.batchID)))
+		raw, err := boardReadPathBytes(control(root, "groups", reviewControlGroup, reviewBatchName(tc.batchID)))
 		testassert.NoErr(t, err)
 		var doc map[string]any
 		testassert.NoErr(t, json.Unmarshal(raw, &doc))
@@ -92,15 +87,13 @@ func TestReviewDeliveryStatsPlanCreateAndReplay(t *testing.T) {
 		}
 	}
 
-	// Plan record and member copy must not contain delivery_stats.
-	planRaw, err := os.ReadFile(control(root, "groups", reviewControlGroup, planName(p.PlanID)))
+	planRaw, err := boardReadPathBytes(control(root, "groups", reviewControlGroup, planName(p.PlanID)))
 	testassert.NoErr(t, err)
 	testassert.False(t, bytes.Contains(planRaw, []byte("delivery_stats")), "plan record must not contain delivery_stats: %s", planRaw)
 	_, cardPlanRaw, err := readCardDocumentForTest(root, id, "reviews/plan.json")
 	testassert.NoErr(t, err)
 	testassert.NotContains(t, cardPlanRaw, "delivery_stats", "member plan copy must not contain delivery_stats: %s", cardPlanRaw)
 
-	// B2: Replay with different delivery_stats succeeds and keeps stored batch.
 	different := stats1
 	different.CountedFiles = 99
 	different.ChangedFiles = 102
@@ -116,7 +109,6 @@ func TestReviewDeliveryStatsPlanCreateAndReplay(t *testing.T) {
 	testassert.False(t, err != nil || after2.DeliveryStats == nil || *after2.DeliveryStats != stats2, "batch-2 changed on replay: %+v %v", after2.DeliveryStats, err)
 }
 
-// B3: A plan that adopts an already-existing batch does not add delivery_stats.
 func TestReviewDeliveryStatsPlanAdoptsExistingBatchUnchanged(t *testing.T) {
 	root := tempBoard(t)
 	id := archiveCard(t, root, "dstats-adopt")
@@ -136,9 +128,6 @@ func TestReviewDeliveryStatsPlanAdoptsExistingBatchUnchanged(t *testing.T) {
 	testassert.Nil(t, batch.DeliveryStats, "adopted batch should not gain delivery_stats: %+v", batch.DeliveryStats)
 }
 
-// B4: Extending a plan stores delivery_stats on the new batch, strips it from
-// the plan record, preserves it in plan-history request without mutating x.Batch,
-// and re-appending a previously dropped batch keeps the stored delivery_stats.
 func TestReviewDeliveryStatsPlanExtensionAndReappend(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "dstats-extend")
@@ -172,14 +161,14 @@ func TestReviewDeliveryStatsPlanExtensionAndReappend(t *testing.T) {
 		},
 	}
 	testassert.NoErr(t, ExtendReviewPlanWithTransaction(root, ext, nil))
-	testassert.False(t, // Caller's x.Batch must not be mutated.
+	testassert.False(t,
 		ext.Batch.DeliveryStats != &stats2 || *ext.Batch.DeliveryStats != stats2, "caller ext.Batch.DeliveryStats mutated: %+v", ext.Batch.DeliveryStats)
 	appended, err := ReadReviewBatch(root, "batch-two")
 	testassert.False(t, err != nil || appended.DeliveryStats == nil || *appended.DeliveryStats != stats2, "appended batch = %+v, err = %v", appended.DeliveryStats, err)
-	planRaw, err := os.ReadFile(control(root, "groups", reviewControlGroup, planName(p.PlanID)))
+	planRaw, err := boardReadPathBytes(control(root, "groups", reviewControlGroup, planName(p.PlanID)))
 	testassert.NoErr(t, err)
 	testassert.False(t, bytes.Contains(planRaw, []byte("delivery_stats")), "extended plan record contains delivery_stats: %s", planRaw)
-	histRaw, err := os.ReadFile(control(root, "groups", reviewControlGroup, "plan-history", p.PlanID, "2.json"))
+	histRaw, err := boardReadPathBytes(control(root, "groups", reviewControlGroup, "plan-history", p.PlanID, "2.json"))
 	testassert.NoErr(t, err)
 	var hist struct {
 		Previous json.RawMessage     `json:"previous"`
@@ -189,9 +178,6 @@ func TestReviewDeliveryStatsPlanExtensionAndReappend(t *testing.T) {
 	testassert.False(t, bytes.Contains(hist.Previous, []byte("delivery_stats")), "plan-history previous contains delivery_stats: %s", hist.Previous)
 	testassert.False(t, hist.Request.Batch == nil || hist.Request.Batch.DeliveryStats == nil || *hist.Request.Batch.DeliveryStats != stats2, "plan-history request.batch.delivery_stats = %+v, want %+v", hist.Request.Batch, stats2)
 
-	// Drop the unused tail batch, then re-append with the same batch ID using
-	// different delivery_stats and again with nil delivery_stats: both succeed
-	// and preserve the original stored delivery_stats.
 	dropReq := ReviewPlanExtension{
 		PlanID: p.PlanID, ExpectedRevision: 2, Author: "coordinator", Basis: "drop tail",
 		DropBatches: []string{"batch-two"},
@@ -228,7 +214,6 @@ func TestReviewDeliveryStatsPlanExtensionAndReappend(t *testing.T) {
 	testassert.False(t, err != nil || stored.DeliveryStats == nil || *stored.DeliveryStats != stats2, "stored delivery_stats changed after reappend2: %+v %v", stored.DeliveryStats, err)
 }
 
-// B5: Invalid delivery_stats shapes are rejected without writing plan or batch records.
 func TestReviewDeliveryStatsValidationRejections(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	mid := strings.Repeat("b", 40)
@@ -282,7 +267,7 @@ func TestReviewDeliveryStatsValidationRejections(t *testing.T) {
 			name: "base mismatch on create second batch", batchID: "b-basemm2",
 			batches: func(id string) []ReviewPlanBatch {
 				s1 := deliveryStatsFixture(base, mid)
-				s2 := deliveryStatsFixture(mid, head) // should be base, not mid
+				s2 := deliveryStatsFixture(mid, head)
 				return []ReviewPlanBatch{
 					{BatchID: "b-first", TaskIDs: []string{id}, Base: base, TargetCommit: mid, Requirements: reqs, DeliveryStats: &s1},
 					{BatchID: "b-basemm2", PreviousBatchID: "b-first", TaskIDs: []string{id}, Base: mid, TargetCommit: head, Requirements: reqs, DeliveryStats: &s2},
@@ -344,7 +329,6 @@ func TestReviewDeliveryStatsValidationRejections(t *testing.T) {
 		})
 	}
 
-	// Extension with wrong range base is also rejected without updating plan or writing batch.
 	t.Run("base mismatch on extend", func(t *testing.T) {
 		root := tempBoard(t)
 		id := gateCard(t, root, "dstats-ext-reject")
@@ -358,7 +342,7 @@ func TestReviewDeliveryStatsValidationRejections(t *testing.T) {
 		assignGate(t, root, run, map[string][]string{})
 		testassert.NoErr(t, testassert.ErrOf(PublishReviewDisposition(root, "batch")))
 		testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
-		badStats := deliveryStatsFixture(mid, head) // should be base, not mid
+		badStats := deliveryStatsFixture(mid, head)
 		ext := ReviewPlanExtension{
 			PlanID: p.PlanID, ExpectedRevision: 1, Author: "coordinator", Basis: "bad extend",
 			Batch: &ReviewPlanBatch{
@@ -377,8 +361,6 @@ func TestReviewDeliveryStatsValidationRejections(t *testing.T) {
 	})
 }
 
-// B6: Aggregate view excludes delivery_stats so view_hash is identical with or
-// without delivery_stats, and closure succeeds.
 func TestReviewDeliveryStatsExcludedFromAggregateViewAndDigest(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	target := strings.Repeat("b", 40)
@@ -403,7 +385,6 @@ func TestReviewDeliveryStatsExcludedFromAggregateViewAndDigest(t *testing.T) {
 	testassert.False(t, bytes.Contains(raw, []byte("delivery_stats")), "aggregate view JSON must not contain delivery_stats: %s", raw)
 	hashWith := ReviewViewDigest(viewWith)
 
-	// Compare against the exact same batch record with DeliveryStats cleared.
 	stored, err := ReadReviewBatch(root, "batch")
 	testassert.NoErr(t, err)
 	testassert.NotNil(t, stored.DeliveryStats, "expected delivery_stats on stored batch")
@@ -417,14 +398,13 @@ func TestReviewDeliveryStatsExcludedFromAggregateViewAndDigest(t *testing.T) {
 	hashWithout := ReviewViewDigest(viewWithout)
 	testassert.DeepEq(t, viewWithout, viewWith, "views differ:\nwithout=%+v\nwith=%+v", viewWithout, viewWith)
 	testassert.Eq(t, hashWithout, hashWith, "view_hash differs: without=%s with=%s", hashWithout, hashWith)
-	testassert.NoErr(t, // Restore DeliveryStats and verify the batch closes normally.
+	testassert.NoErr(t,
 		WithTransaction(root, reviewScope([]string{id}, false), func(tx *Transaction) error {
 			return tx.PutGroup(reviewControlGroup, reviewBatchName("batch"), reviewJSON(stored))
 		}))
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})), "closing batch with delivery_stats")
 }
 
-// B7: advance, retarget_batches, and sync_targets preserve delivery_stats.
 func TestReviewDeliveryStatsPreservedAcrossAdvanceRetargetAndSync(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	t1 := strings.Repeat("b", 40)
@@ -454,8 +434,7 @@ func TestReviewDeliveryStatsPreservedAcrossAdvanceRetargetAndSync(t *testing.T) 
 		}))
 		afterAdv, err := ReadReviewBatch(root, "batch")
 		testassert.False(t, err != nil || afterAdv.DeliveryStats == nil || *afterAdv.DeliveryStats != stats, "after advance delivery_stats = %+v, err = %v", afterAdv.DeliveryStats, err)
-		// Simulate a legacy plan whose batch target lags behind the runtime batch
-		// so sync_targets rewrites the plan while preserving batch delivery_stats.
+
 		plan, err := ReadReviewPlan(root, p.PlanID)
 		testassert.NoErr(t, err)
 		plan.Batches[0].TargetCommit = t1
@@ -494,7 +473,6 @@ func TestReviewDeliveryStatsPreservedAcrossAdvanceRetargetAndSync(t *testing.T) 
 	})
 }
 
-// B8: Older batch records without delivery_stats re-encode byte-identically.
 func TestReviewDeliveryStatsLegacyBatchReencodeBytesIdentical(t *testing.T) {
 	orig := ReviewBatch{
 		PlanID:          "plan-old",
@@ -516,10 +494,6 @@ func TestReviewDeliveryStatsLegacyBatchReencodeBytesIdentical(t *testing.T) {
 	testassert.Eq(t, before, after, "re-encoded bytes differ:\nbefore=%s\nafter=%s", before, after)
 }
 
-// A batch keeps the policy revision and the decisions of the request that
-// created it, from a plan, an extension, or a run. The plan record keeps the
-// decisions its author gave and never the policy revision, so an exact retry
-// with another revision is the same plan; progress lists the batch records.
 func TestReviewBatchesKeepTheAttestationOfTheRequestThatCreatedThem(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "attested")
@@ -553,8 +527,6 @@ func TestReviewBatchesKeepTheAttestationOfTheRequestThatCreatedThem(t *testing.T
 	testassert.False(t, err != nil || progress.BatchPolicies["batch-two"].PolicyRevision != 8 || len(progress.BatchPolicies) != 2, "progress after extension: %+v %v", progress, err)
 }
 
-// A run that creates its batch records the attestation; a later run of the
-// same batch leaves the batch record as it was.
 func TestReviewRunRecordsTheAttestationOnlyWhenItCreatesTheBatch(t *testing.T) {
 	root := tempBoard(t)
 	id := archiveCard(t, root, "attested-run")
@@ -568,7 +540,6 @@ func TestReviewRunRecordsTheAttestationOnlyWhenItCreatesTheBatch(t *testing.T) {
 	testassert.False(t, err != nil || batch.PolicyRevision != 3 || batch.RequirementDecisions["Security"] != "decision-2", "batch: %+v %v", batch, err)
 }
 
-// A card without SIZE takes the size of its storage form.
 func TestTaskSizeOfACardWithoutSize(t *testing.T) {
 	for path, want := range map[string]string{"kanban/todo/20261127-old-task.md": "small", "kanban/todo/20261127-new-task": "large"} {
 		if size, err := TaskSize(Entry{TaskID: "20261127-x-task", Path: path}, "# Old\n\n- TYPE: Feature\n"); err != nil || size != want {
@@ -655,7 +626,7 @@ func TestRebindPreservesClosedEvidenceAndTerminalMember(t *testing.T) {
 	testassert.False(t, err != nil || progress.Status != "requirements-needed", "%+v %v", progress, err)
 	x := ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, RebindCycles: progress.RebindCycles, Author: "main", Basis: "reclaim keeps closed evidence"}
 	testassert.NoErr(t, ExtendReviewPlan(root, x))
-	// The rebind keeps the closed evidence and owes the new cycle a batch.
+
 	if progress, err = ReviewTaskProgress(root, ids[0]); err != nil || progress.Status != "pending" || !slices.Contains(progress.Pending, "cycle-batch:"+ids[0]) {
 		t.Fatalf("%+v %v", progress, err)
 	}

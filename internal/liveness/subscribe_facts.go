@@ -95,42 +95,11 @@ func newSubscription(opts subscribeOptions) (*subscription, error) {
 	return session, nil
 }
 
-func (s *subscription) readContext(ctx context.Context, root string) (facts subscriptionFacts, err error) {
-	if s.service != nil {
-		return s.readRemote(ctx)
+func (s *subscription) readContext(ctx context.Context, _ string) (facts subscriptionFacts, err error) {
+	if s.service == nil {
+		return facts, fmt.Errorf("service session required")
 	}
-	facts.observedAt = nowFn().UTC()
-	ctx, cancel := context.WithTimeout(ctx, subscriptionReadTimeout)
-	defer cancel()
-	if s.hasGroups {
-		facts.scanned, err = board.ScanDispatchesContext(ctx, root, nil)
-	} else {
-		ids := append(append([]string{}, s.opts.Members...), s.opts.Watch...)
-		if !uniqueStrings(ids) {
-			return facts, fmt.Errorf("%s", t("liveness.watched_target_duplicates_a_member_task", "--watch"))
-		}
-		facts.scanned, err = board.ScanDispatchesContext(ctx, root, ids)
-	}
-	facts.observedAt = nowFn().UTC()
-	if err != nil {
-		return facts, err
-	}
-	facts, err = s.expandFacts(facts)
-	if err != nil {
-		return facts, err
-	}
-	facts.blocked = map[string]string{}
-	for group := range facts.versions {
-		if err = board.ReadBlockedMembers(ctx, root, group, facts.blocked); err != nil {
-			return facts, err
-		}
-	}
-	if s.opts.Group != "" {
-		if err = board.ReadBlockedMembers(ctx, root, s.opts.Group, facts.blocked); err != nil {
-			return facts, err
-		}
-	}
-	return facts, nil
+	return s.readRemote(ctx)
 }
 
 func (s *subscription) expandFacts(facts subscriptionFacts) (subscriptionFacts, error) {

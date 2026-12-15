@@ -99,7 +99,7 @@ func PrepareTriage(ctx context.Context, provider IssueProvider, root string, rep
 	if err != nil {
 		return TriageEvidence{}, err
 	}
-	directory, err := board.EnsureCacheDir(root, "triage", TriageDirectoryName(repository, number))
+	directory, err := EnsureCacheDir(root, "triage", TriageDirectoryName(repository, number))
 	if err != nil {
 		return TriageEvidence{}, err
 	}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -19,7 +18,7 @@ import (
 )
 
 func TestDismissKernelGuardsAllConditions(t *testing.T) {
-	// Pre-RPC scene checks: wrong state, scene mismatch, agent-only legacy, exact match.
+
 	if got := evalDismissScenePreRPC(false, true, true, true); got != clientlocalguards.DismissPreVerdictWrongState {
 		t.Fatalf("non-done/archived state got=%v want WrongState", got)
 	}
@@ -36,8 +35,6 @@ func TestDismissKernelGuardsAllConditions(t *testing.T) {
 		t.Fatalf("exact match got=%v want OkExact", got)
 	}
 
-	// Post-RPC record checks enforce SelfClaimed > RecordMismatch > Ok BEFORE
-	// ParseWindow is ever called; target checks then enforce NoContainer > SessionInvalid > Ok.
 	if got := evalDismissRecordPostRPC(true, false); got != clientlocalguards.DismissPostVerdictSelfClaimed {
 		t.Fatalf("selfClaimed got=%v want SelfClaimed", got)
 	}
@@ -57,7 +54,6 @@ func TestDismissKernelGuardsAllConditions(t *testing.T) {
 		t.Fatalf("valid target got=%v want Ok", got)
 	}
 
-	// Pre-send checks: TaskChanged > PaneStale (with !allowReverse) / ReverseLookup (with allowReverse) > Proceed.
 	if got := evalDismissPreSend(true, true, true); got != clientlocalguards.DismissSendVerdictTaskChanged {
 		t.Fatalf("task changed got=%v want TaskChanged", got)
 	}
@@ -84,15 +80,7 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 	})
 
 	root, _ := setupBoard(t)
-	task, path := makeDone(t, root, "pre-rpc-shortcircuit", "herdr:w1:t8:w1:p8")
-	text, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record, _, err := board.CurrentExecution(root, task)
-	if err != nil {
-		t.Fatal(err)
-	}
+	task, text, record := makeDone(t, root, "pre-rpc-shortcircuit", "herdr:w1:t8:w1:p8")
 
 	cwd := t.TempDir()
 	t.Chdir(cwd)
@@ -148,7 +136,6 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Save retained execution with a DIFFERENT window to trigger RefusalSceneMismatch.
 	cred := remote.Credential{
 		ServerURL: service.ServerURL, ClientID: identity, ProjectID: service.Info.ID,
 		TaskID: task, ExecutionID: dismissClaim, Generation: 1, Token: dismissToken,
@@ -161,7 +148,6 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Scene mismatch must fail BEFORE calling GET .../execution/record.
 	err = commandRemoteDismiss(cfg, task, 120)
 	if err == nil || !strings.Contains(err.Error(), "herdr:w1:t99:w1:p99") {
 		t.Fatalf("expected scene_mismatch refusal, got: %v", err)
@@ -170,7 +156,6 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 		t.Fatalf("scene_mismatch must short-circuit before ExecutionRecord RPC: calls=%d want 0", execRecordCalls.Load())
 	}
 
-	// 2. Wrong state must fail BEFORE calling GET .../execution/record.
 	servedCard.State = "working"
 	err = commandRemoteDismiss(cfg, task, 120)
 	if err == nil {
@@ -180,7 +165,6 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 		t.Fatalf("wrong_state must short-circuit before ExecutionRecord RPC: calls=%d want 0", execRecordCalls.Load())
 	}
 
-	// 3. Matching scene reaches ExecutionRecord RPC and enforces self_claimed & record_mismatch via DismissRecordPostRPC.
 	servedCard.State = "done"
 	credMatch := cred
 	credMatch.ExecutionID = "finished-executor-2"
@@ -214,7 +198,6 @@ func TestDismissScenePreRPCShortCircuitsBeforeExecutionRecordRPC(t *testing.T) {
 		t.Fatalf("record_mismatch must invoke ExecutionRecord and never call ParseWindow: rpc=%d parse=%d", execRecordCalls.Load(), parseWindowCalls.Load())
 	}
 
-	// 4. Only after DismissRecordPostRPC returns Ok does ParseWindow run and feed DismissTargetPostRPC.
 	servedRecord.Owner = record.Owner
 	badWin := "unsupported:p1"
 	servedCard.Text = strings.Replace(servedCard.Text, board.MetadataFrom(servedCard.Text, board.FieldWindow), badWin, 1)

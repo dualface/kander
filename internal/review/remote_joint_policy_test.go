@@ -18,6 +18,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -26,23 +27,18 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// reviewWrite is one review write as the server received it.
 type reviewWrite struct {
 	path, key, publication string
 	body                   map[string]json.RawMessage
 }
 
-// jointPolicyWorld is a project with a set policy in which one client holds two
-// claimed cards of a group, so every review write over both is a joint
-// publication that the holder confirms for each card.
 type jointPolicyWorld struct {
 	holder *remote.Session
 	url    string
 	ids    []string
 	mu     sync.Mutex
 	writes []reviewWrite
-	// before, when set, runs once before the next review write reaches the
-	// server.
+
 	before func()
 }
 
@@ -61,7 +57,7 @@ func newJointPolicyWorld(t *testing.T) *jointPolicyWorld {
 			data, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(strings.NewReader(string(data)))
 			write := reviewWrite{path: r.URL.Path, key: r.Header.Get(api.HeaderIdempotencyKey), publication: r.Header.Get(api.HeaderPublication)}
-			// The body of aggregate is a JSON string; only object bodies carry a revision.
+
 			_ = json.Unmarshal(data, &write.body)
 			w.mu.Lock()
 			w.writes = append(w.writes, write)
@@ -97,8 +93,6 @@ func newJointPolicyWorld(t *testing.T) *jointPolicyWorld {
 	return w
 }
 
-// setPolicy writes the project policy, which moves its revision by one, and
-// has the session read it.
 func (w *jointPolicyWorld) setPolicy(t *testing.T) uint64 {
 	t.Helper()
 	current, err := w.holder.Project.Policy(t.Context())
@@ -122,8 +116,6 @@ func (w *jointPolicyWorld) claim(t *testing.T) {
 	}
 }
 
-// confirmed runs write until the holder confirmed the joint publication it
-// waits for on both cards, and returns its result.
 func (w *jointPolicyWorld) confirmed(t *testing.T, write func() error) error {
 	t.Helper()
 	for range 4 {
@@ -141,7 +133,6 @@ func (w *jointPolicyWorld) confirmed(t *testing.T, write func() error) error {
 	return nil
 }
 
-// sent returns the review writes to a path ending in suffix.
 func (w *jointPolicyWorld) sent(suffix string) []reviewWrite {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -169,7 +160,6 @@ func (w *jointPolicyWorld) gitBatch(id, previous string) board.ReviewPlanBatch {
 	return board.ReviewPlanBatch{BatchID: id, PreviousBatchID: previous, TaskIDs: w.ids, Base: coordinatedBase, TargetCommit: coordinatedHead, Requirements: map[string]string{"PMQA": "required", "Security": "N/A: test"}}
 }
 
-// wireRevision is the policy_revision of a write body, 0 when it has none.
 func wireRevision(t *testing.T, write reviewWrite) uint64 {
 	t.Helper()
 	raw, found := write.body["policy_revision"]
@@ -180,8 +170,6 @@ func wireRevision(t *testing.T, write reviewWrite) uint64 {
 	return revision
 }
 
-// A joint review plan that creates a batch sends the policy revision with the
-// confirmed payload, and the batch records it.
 func TestJointPlanCarriesThePolicyRevision(t *testing.T) {
 	w := newJointPolicyWorld(t)
 	revision := w.setPolicy(t)
@@ -197,8 +185,6 @@ func TestJointPlanCarriesThePolicyRevision(t *testing.T) {
 	testassert.Eq(t, w.batchRevision(t, "joint-batch"), revision, "batch policy revision")
 }
 
-// A joint extend-plan that appends a batch after a closed one sends the policy
-// revision with the confirmed payload, and the new batch records it.
 func TestJointExtendPlanCarriesThePolicyRevision(t *testing.T) {
 	w := newJointPolicyWorld(t)
 	w.claim(t)
@@ -227,7 +213,6 @@ func TestJointExtendPlanCarriesThePolicyRevision(t *testing.T) {
 	testassert.Eq(t, w.batchRevision(t, "joint-b2"), revision, "batch policy revision")
 }
 
-// closeBatch closes an explicit N/A batch through the joint close write.
 func (w *jointPolicyWorld) closeBatch(t *testing.T, batch string) {
 	t.Helper()
 	testassert.NoErr(t, testassert.ErrOf(w.holder.AggregateReview(t.Context(), batch)))
@@ -246,8 +231,6 @@ func (w *jointPolicyWorld) closeBatch(t *testing.T, batch string) {
 	}), "close %s", batch)
 }
 
-// A joint run of the holder that creates its own batch sends the policy
-// revision with the confirmed payload.
 func TestJointRunThatCreatesItsBatchCarriesThePolicyRevision(t *testing.T) {
 	w := newJointPolicyWorld(t)
 	revision := w.setPolicy(t)
@@ -274,16 +257,12 @@ func TestJointRunThatCreatesItsBatchCarriesThePolicyRevision(t *testing.T) {
 	testassert.Eq(t, run.RunID, "joint-run", "run")
 }
 
-// A policy that changes after the client read it refuses the first joint write;
-// the client reads the policy again and sends the same request, with the same
-// key and publication, at the new revision.
 func TestJointPlanRetriesAStaleRevisionWithTheSameKey(t *testing.T) {
 	w := newJointPolicyWorld(t)
 	read := w.setPolicy(t)
 	w.claim(t)
 	plan := w.plan(w.gitBatch("joint-batch", ""))
-	// The confirmation waits happen before any plan write, so the change lands
-	// right before the first write of the confirmed plan.
+
 	w.before = func() { bumpJointPolicy(t, w.url) }
 	testassert.NoErr(t, w.confirmed(t, func() error { _, err := sendReviewPlan(t.Context(), w.holder, plan); return err }), "the joint plan was refused after the refresh")
 	sent := w.sent("/reviews/plan")
@@ -297,8 +276,6 @@ func TestJointPlanRetriesAStaleRevisionWithTheSameKey(t *testing.T) {
 	testassert.False(t, got != read+1, "batch policy revision %d, want %d", got, read+1)
 }
 
-// bumpJointPolicy writes the policy again unchanged through another client,
-// which moves its revision.
 func bumpJointPolicy(t *testing.T, url string) {
 	t.Helper()
 	c, err := client.New(url, "policy-bumper")
@@ -319,9 +296,6 @@ func bumpJointPolicy(t *testing.T, url string) {
 	testassert.CheckNoErr(t, err)
 }
 
-// remoteWorld is a server project with one claimed card and a client checkout.
-// The evidence commands of the tests run through the same entry as the CLI, so
-// the Git checks run in h.repo and the server only revalidates the board side.
 type remoteWorld struct {
 	h       *reviewHarness
 	session *remote.Session
@@ -329,7 +303,6 @@ type remoteWorld struct {
 	writes  *writeRecorder
 }
 
-// writeRecorder lists the requests that reached the service with a method other than GET.
 type writeRecorder struct {
 	mu    sync.Mutex
 	calls []string
@@ -346,7 +319,6 @@ func (r *writeRecorder) wrap(next http.Handler) http.Handler {
 	})
 }
 
-// take returns the writes recorded since the last call and forgets them.
 func (r *writeRecorder) take() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -377,8 +349,7 @@ func newRemoteWorld(t *testing.T) *remoteWorld {
 	testassert.NoErr(t, os.WriteFile(configPath, data, 0600))
 	effective, err := config.Load(false)
 	testassert.NoErr(t, err)
-	// Register outside the checkout to keep this fixture unbound. Its active
-	// claim preserves that binding on subsequent checkout sessions (rule 7).
+
 	session, err := remote.Open(t.Context(), effective, h.root)
 	testassert.NoErr(t, err)
 	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "no-delivery", Title: "No delivery", Language: "en"})
@@ -413,8 +384,6 @@ func (w *remoteWorld) view(t *testing.T, batch string) board.ReviewBatchView {
 	return v
 }
 
-// closeRequest aggregates the batch through the service and writes the close
-// request that binds the aggregated view.
 func (w *remoteWorld) closeRequest(t *testing.T, batch string) (board.ReviewCloseRequest, string) {
 	t.Helper()
 	commandOK(t, "aggregate", w.h.repo, batch)
@@ -447,12 +416,12 @@ func TestRemoteNoDeliveryBatchClosesAfterHeadMovedOnAndWorktreeIsDirty(t *testin
 	testassert.True(t, strings.HasPrefix(c.Git.CWD, "project:"), "the server stored the client path: %q", c.Git.CWD)
 	got := w.progress(t)
 	testassert.False(t, got.Status != "closed", "progress: %+v", got)
-	// With --json the command prints the same object on one line, and nothing on stderr.
+
 	code, out, stderr := captureRun(t, []string{"progress", w.h.repo, w.task, "--json"})
 	var printed board.ReviewProgress
 	err := json.Unmarshal([]byte(out), &printed)
 	testassert.False(t, code != 0 || stderr != "" || err != nil || printed.Status != "closed" || strings.Count(out, "\n") != 1, "progress --json: %d %q %q %v", code, out, stderr, err)
-	// A refused request is the error object, with the status of the text form.
+
 	code, out, stderr = captureRun(t, []string{"progress", w.h.repo, "20260101-no-such-task", "--json"})
 	testassert.False(t, code == 0 || out != "" || !strings.Contains(stderr, `{"error":{"code":`) || strings.Count(stderr, "\n") != 1, "missing card --json: %d %q %q", code, out, stderr)
 }
@@ -483,8 +452,6 @@ func TestRemoteBatchWithADeliveryKeepsTheStrictClosureChecks(t *testing.T) {
 	testassert.False(t, c.Git.NoDelivery || c.Git.ObservedHead != "", "a batch with a delivery carries the marker: %+v", c.Git)
 }
 
-// TestServerRefusesANoDeliveryMarkerOnABatchWithADelivery sends the closure
-// without the client's own checks: the request a hand-built client could send.
 func TestServerRefusesANoDeliveryMarkerOnABatchWithADelivery(t *testing.T) {
 	w := newRemoteWorld(t)
 	w.plan(t, true, w.batch("batch", "", w.h.base, w.h.head))
@@ -506,7 +473,7 @@ func TestServerRefusesANoDeliveryMarkerOnABatchWithADelivery(t *testing.T) {
 		got := w.progress(t)
 		testassert.False(t, got.Status == "closed", "%s: the refused closure was written: %+v", name, got)
 	}
-	// The same batch closes through the client, which sends no marker.
+
 	commandOK(t, "close", w.h.repo, dispositionJSON(t, w.h, "close", r))
 }
 
@@ -539,7 +506,7 @@ func TestRemoteRetargetCorrectsAnUnrunBatchThroughTheServer(t *testing.T) {
 	testassert.False(t, after.Revision != before.Revision+1 || batchAfter.Revision != batchBefore.Revision+1 || !after.Sealed, "revisions: plan %d to %d, batch %d to %d, sealed %v", before.Revision, after.Revision, batchBefore.Revision, batchAfter.Revision, after.Sealed)
 	got := after.Batches[0]
 	testassert.False(t, got.Base != w.h.head || got.TargetCommit != next || batchAfter.Base != w.h.head || batchAfter.TargetCommit != next, "plan %+v, batch %+v", got, batchAfter)
-	// The aggregate view changed with the batch revision: the old hash closes nothing.
+
 	viewAfter := w.view(t, "batch")
 	testassert.False(t, board.ReviewViewDigest(viewAfter) == board.ReviewViewDigest(viewBefore) || viewAfter.Batch.TargetCommit != next, "the aggregate view kept the old target: %+v", viewAfter.Batch)
 	stale := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: viewBefore.Batch.Revision, ViewHash: board.ReviewViewDigest(viewBefore), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{}}
@@ -571,7 +538,7 @@ func TestRemoteRetargetRefusalsWriteNothing(t *testing.T) {
 		w.resource(t, "plans", "plan", &after)
 		testassert.Eq(t, after.Revision, before.Revision, "%s: the refused request wrote the plan", name)
 	}
-	// A closed batch cannot be corrected, though the request is well formed.
+
 	gitRepo(t, w.h.repo, "reset", "-q", "--hard", w.h.head)
 	_, file := w.closeRequest(t, "one")
 	commandOK(t, "close", w.h.repo, file)
@@ -585,8 +552,6 @@ const (
 	resolveCover = "b3"
 )
 
-// resolveWorld is a blocked card on a real repository: b1 closed from base to head,
-// the stray batch reviewed head to strayTarget, and b3 closed from head to cover.
 type resolveWorld struct {
 	h           *reviewHarness
 	root, id    string
@@ -604,30 +569,28 @@ func resolveFinding() board.ReviewFindings {
 func publishResolveRun(t *testing.T, root string, in board.ReviewInput, requirements map[string]string, f board.ReviewFindings) board.ReviewRun {
 	t.Helper()
 	originals := map[string][]byte{"task-context.md": []byte("task\n"), "review-context.md": []byte("context\n")}
-	run, _, err := board.PrepareReviewRun(root, in, requirements, nil, originals, "test")
+	run, _, err := boardtest.PrepareReviewRun(root, in, requirements, nil, originals, "test")
 	testassert.NoErr(t, err)
 	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 	report, err := json.Marshal(f)
 	testassert.NoErr(t, err)
-	run, err = board.FinalizeReviewRun(root, run, []byte("```kander-findings\n"+string(report)+"\n```\n"))
+	run, err = boardtest.FinalizeReviewRun(root, run, []byte("```kander-findings\n"+string(report)+"\n```\n"))
 	testassert.NoErr(t, err)
-	_, failures, err := board.PublishReviewRun(root, run.RunID)
+	_, failures, err := boardtest.PublishReviewRun(root, run.RunID)
 	testassert.False(t, err != nil || len(failures) > 0, "publish: %v %v", failures, err)
 	return run
 }
 
 func closeResolveBatch(t *testing.T, root, batch string, roles map[string]board.ReviewRoleConclusion, cwd string) {
 	t.Helper()
-	v, err := board.ReadReviewBatchView(root, batch)
+	v, err := boardtest.ReadReviewBatchView(root, batch)
 	testassert.NoErr(t, err)
 	r := board.ReviewCloseRequest{BatchID: batch, ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: roles}
 	edges, _, err := board.ReviewClosureEdges(v, r)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.CloseReviewBatch(root, r, board.ReviewGitEvidence{CWD: cwd, Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.CloseReviewBatch(root, r, board.ReviewGitEvidence{CWD: cwd, Head: v.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})))
 }
 
-// newResolveWorld writes the stray run as v1.0.0 did: with the plan pointer away,
-// because develop refuses a batch outside the plan before it exists.
 func newResolveWorld(t *testing.T, strayBase func(*resolveWorld) string, strayTarget func(*resolveWorld) string) *resolveWorld {
 	t.Helper()
 	h, root, _ := archiveHarness(t)
@@ -648,14 +611,26 @@ func newResolveWorld(t *testing.T, strayBase func(*resolveWorld) string, strayTa
 	input := func(run, batch, base, commit string) board.ReviewInput {
 		return board.ReviewInput{RunID: run, BatchID: batch, TaskIDs: []string{w.id}, Role: "PMQA", Reviewer: "codex", Model: "model", Effort: "high", CWD: repo, Base: base, Commit: commit, ReportLanguage: "zh-CN"}
 	}
-	pointer := filepath.Join(root, ".kander", "groups", "00000000-review-archive-group", "task-plans", w.id+".json")
-	testassert.NoErr(t, os.Rename(pointer, pointer+".moved"))
+	var savedPointer []byte
+	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+		b, ok, err := tx.ReadGroupDocument("00000000-review-archive-group", "task-plans/"+w.id+".json")
+		if err != nil {
+			return err
+		}
+		if ok {
+			savedPointer = b
+			_, err = tx.DeleteGroupDocument("00000000-review-archive-group", "task-plans/"+w.id+".json")
+		}
+		return err
+	}))
 	publishResolveRun(t, root, input(resolveRun, resolveStray, strayBase(w), strayTarget(w)), required, resolveFinding())
-	testassert.NoErr(t, os.Rename(pointer+".moved", pointer))
+	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+		return tx.PutGroupDocument("00000000-review-archive-group", "task-plans/"+w.id+".json", savedPointer)
+	}))
 	b3 := board.ReviewPlanBatch{BatchID: resolveCover, PreviousBatchID: "b1", TaskIDs: []string{w.id}, Base: h.head, TargetCommit: w.cover, Requirements: required}
 	commandOK(t, "extend-plan", h.repo, dispositionJSON(t, h, "extend", board.ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: 1, Batch: &b3, Author: "coordinator", Basis: "next batch"}))
 	run := publishResolveRun(t, root, input("b3-run", resolveCover, h.head, w.cover), nil, board.ReviewFindings{Findings: []board.ReviewFinding{}, NonBlocking: []board.ReviewFinding{}})
-	testassert.NoErr(t, board.AssignReviewFindings(root, board.ReviewAssignment{RunID: run.RunID, BatchID: resolveCover, Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}))
+	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: run.RunID, BatchID: resolveCover, Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}))
 	closeResolveBatch(t, root, resolveCover, map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run.RunID, PassedAt: run.Commit, Basis: "fixture"}}, repo)
 	return w
 }
@@ -664,25 +639,24 @@ func (w *resolveWorld) fixed(fix string) board.ReviewResolvedFinding {
 	return board.ReviewResolvedFinding{RunID: resolveRun, FindingID: "PMQA-001", Status: "fixed", Basis: "fixed in the next commit", FixCommit: fix, Verification: "b3 reviewed the fix"}
 }
 
-// decided carries no fix commit, so only the coverage edges can refuse it.
 func decided() board.ReviewResolvedFinding {
 	return board.ReviewResolvedFinding{RunID: resolveRun, FindingID: "PMQA-001", Status: "rejected", Basis: "user accepted the wording", Decision: "user-1"}
 }
 
 func (w *resolveWorld) request(t *testing.T, finding board.ReviewResolvedFinding) string {
 	t.Helper()
-	p, err := board.ReadReviewPlan(w.root, "stray-plan")
+	p, err := boardtest.ReadReviewPlan(w.root, "stray-plan")
 	testassert.NoErr(t, err)
 	return dispositionJSON(t, w.h, "resolve", board.ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Author: "claude", Basis: "b3 reviewed the range", ResolveBatch: &board.ReviewBatchResolutionRequest{BatchID: resolveStray, CoveringBatchID: resolveCover, Findings: []board.ReviewResolvedFinding{finding}}})
 }
 
 func (w *resolveWorld) refused(t *testing.T, finding board.ReviewResolvedFinding) {
 	t.Helper()
-	before, err := board.ReadReviewPlan(w.root, "stray-plan")
+	before, err := boardtest.ReadReviewPlan(w.root, "stray-plan")
 	testassert.NoErr(t, err)
 	code, _, stderr := captureRun(t, []string{"extend-plan", w.h.repo, w.request(t, finding)})
 	testassert.False(t, code == 0 || !strings.Contains(stderr, "Git ancestry"), "accepted: %d %s", code, stderr)
-	after, err := board.ReadReviewPlan(w.root, "stray-plan")
+	after, err := boardtest.ReadReviewPlan(w.root, "stray-plan")
 	testassert.NoErr(t, err)
 	testassert.False(t, after.Revision != before.Revision || len(after.ResolvedBatches) != 0, "plan changed: %+v", after)
 }
@@ -695,13 +669,13 @@ func TestResolveBatchRecordsVerifiedGitThroughCLI(t *testing.T) {
 	code, _, stderr := captureRun(t, []string{"progress", w.h.repo, w.id})
 	testassert.False(t, code == 0 || !strings.Contains(stderr, "unplanned execution batch: "+resolveStray), "stray batch not reported: %d %s", code, stderr)
 	commandOK(t, "extend-plan", w.h.repo, w.request(t, w.fixed(w.cover)))
-	p, err := board.ReadReviewPlan(w.root, "stray-plan")
+	p, err := boardtest.ReadReviewPlan(w.root, "stray-plan")
 	testassert.NoErr(t, err)
 	git := p.ResolvedBatches[0].Git
 	testassert.False(t, git.CWD != w.h.repoReal || len(git.Edges) != 3, "Git evidence: %+v", git)
 	out := commandOK(t, "progress", w.h.repo, w.id)
 	testassert.False(t, !strings.Contains(out, `"resolved_batches"`) || !strings.Contains(out, `"PMQA-001"`) || !strings.Contains(out, w.cover), out)
-	problems := board.CheckReviewGate(w.root, []string{w.id})
+	problems := boardtest.CheckReviewGate(w.root, []string{w.id})
 	testassert.False(t, len(problems) > 0, "%+v", problems)
 }
 
@@ -710,7 +684,7 @@ func TestResolveBatchRefusesACoverOutsideTheRange(t *testing.T) {
 		w := newResolveWorld(t, stayOnHead, func(w *resolveWorld) string { return w.side })
 		w.refused(t, decided())
 	})
-	// A range that spans two closed batches has no single cover: the known limit.
+
 	t.Run("base", func(t *testing.T) {
 		w := newResolveWorld(t, func(w *resolveWorld) string { return w.h.base }, onStrayTarget)
 		w.refused(t, decided())

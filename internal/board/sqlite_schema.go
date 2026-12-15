@@ -29,247 +29,49 @@ const (
 var reservedGroupIDRe = regexp.MustCompile(`^00000000-[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 const projectStoreSchemaDDL = `
-CREATE TABLE project_meta (
-	key   TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-
-CREATE TABLE tasks (
-	task_id         TEXT PRIMARY KEY,
-	state           TEXT NOT NULL,
-	state_rank      INTEGER NOT NULL,
-	kind            TEXT NOT NULL,
-	revision        TEXT NOT NULL,
-	operation_id    TEXT NOT NULL,
-	contract_frozen INTEGER NOT NULL DEFAULT 0,
-	title           TEXT NOT NULL,
-	type            TEXT NOT NULL,
-	difficulty      TEXT NOT NULL DEFAULT '',
-	risk            TEXT NOT NULL DEFAULT '',
-	scale           TEXT NOT NULL DEFAULT '',
-	task_group      TEXT NOT NULL DEFAULT '',
-	submitter       TEXT NOT NULL DEFAULT '',
-	request         INTEGER NOT NULL DEFAULT 0,
-	assignee        TEXT NOT NULL DEFAULT '',
-	decision_mode   TEXT NOT NULL DEFAULT 'leader',
-	owner           TEXT NOT NULL DEFAULT '',
-	session         TEXT NOT NULL DEFAULT '',
-	window          TEXT NOT NULL DEFAULT '',
-	created_at      TEXT NOT NULL DEFAULT '',
-	started_at      TEXT NOT NULL DEFAULT '',
-	completed_at    TEXT NOT NULL DEFAULT '',
-	display_time    TEXT NOT NULL DEFAULT '',
-	result          TEXT NOT NULL DEFAULT '',
-	claim_json      TEXT NOT NULL DEFAULT 'null'
-);
-
-CREATE INDEX idx_tasks_order         ON tasks(state_rank, display_time DESC, task_id DESC);
-CREATE INDEX idx_tasks_state         ON tasks(state);
-CREATE INDEX idx_tasks_assignee      ON tasks(assignee);
+CREATE TABLE project_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE tasks (task_id TEXT PRIMARY KEY, state TEXT NOT NULL, state_rank INTEGER NOT NULL, kind TEXT NOT NULL, revision TEXT NOT NULL, operation_id TEXT NOT NULL, contract_frozen INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, type TEXT NOT NULL, difficulty TEXT NOT NULL DEFAULT '', risk TEXT NOT NULL DEFAULT '', scale TEXT NOT NULL DEFAULT '', task_group TEXT NOT NULL DEFAULT '', submitter TEXT NOT NULL DEFAULT '', request INTEGER NOT NULL DEFAULT 0, assignee TEXT NOT NULL DEFAULT '', decision_mode TEXT NOT NULL DEFAULT 'leader', owner TEXT NOT NULL DEFAULT '', session TEXT NOT NULL DEFAULT '', window TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL DEFAULT '', completed_at TEXT NOT NULL DEFAULT '', display_time TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', claim_json TEXT NOT NULL DEFAULT 'null');
+CREATE INDEX idx_tasks_order ON tasks(state_rank, display_time DESC, task_id DESC);
+CREATE INDEX idx_tasks_state ON tasks(state);
+CREATE INDEX idx_tasks_assignee ON tasks(assignee);
 CREATE INDEX idx_tasks_decision_mode ON tasks(decision_mode);
-CREATE INDEX idx_tasks_submitter     ON tasks(submitter);
-CREATE INDEX idx_tasks_group         ON tasks(task_group);
-
+CREATE INDEX idx_tasks_submitter ON tasks(submitter);
+CREATE INDEX idx_tasks_group ON tasks(task_group);
 CREATE VIRTUAL TABLE tasks_fts USING fts5(title, content='tasks', tokenize='trigram');
-
-CREATE TRIGGER tasks_insert AFTER INSERT ON tasks BEGIN
-	INSERT INTO tasks_fts(rowid, title) VALUES(new.rowid, new.title);
-END;
-
-CREATE TRIGGER tasks_delete AFTER DELETE ON tasks BEGIN
-	INSERT INTO tasks_fts(tasks_fts, rowid, title) VALUES('delete', old.rowid, old.title);
-END;
-
-CREATE TRIGGER tasks_update AFTER UPDATE OF title ON tasks WHEN old.title <> new.title BEGIN
-	INSERT INTO tasks_fts(tasks_fts, rowid, title) VALUES('delete', old.rowid, old.title);
-	INSERT INTO tasks_fts(rowid, title) VALUES(new.rowid, new.title);
-END;
-
-CREATE TABLE task_documents (
-	task_id    TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
-	path       TEXT NOT NULL,
-	content    BLOB NOT NULL,
-	updated_at TEXT NOT NULL,
-	PRIMARY KEY(task_id, path)
-);
-
-CREATE TABLE group_documents (
-	group_id   TEXT NOT NULL,
-	path       TEXT NOT NULL,
-	content    BLOB NOT NULL,
-	updated_at TEXT NOT NULL,
-	PRIMARY KEY(group_id, path)
-);
-
-CREATE TABLE claims (
-	task_id        TEXT PRIMARY KEY,
-	client_id      TEXT NOT NULL DEFAULT '',
-	execution_id   TEXT NOT NULL DEFAULT '',
-	owner          TEXT NOT NULL DEFAULT '',
-	generation     TEXT NOT NULL DEFAULT '0',
-	status         TEXT NOT NULL DEFAULT '',
-	expires_at     TEXT NOT NULL DEFAULT '',
-	renewed_at     TEXT NOT NULL DEFAULT '',
-	start_order_id TEXT NOT NULL DEFAULT '',
-	payload        BLOB NOT NULL,
-	updated_at     TEXT NOT NULL
-);
-
+CREATE TRIGGER tasks_insert AFTER INSERT ON tasks BEGIN INSERT INTO tasks_fts(rowid, title) VALUES(new.rowid, new.title); END;
+CREATE TRIGGER tasks_delete AFTER DELETE ON tasks BEGIN INSERT INTO tasks_fts(tasks_fts, rowid, title) VALUES('delete', old.rowid, old.title); END;
+CREATE TRIGGER tasks_update AFTER UPDATE OF title ON tasks WHEN old.title <> new.title BEGIN INSERT INTO tasks_fts(tasks_fts, rowid, title) VALUES('delete', old.rowid, old.title); INSERT INTO tasks_fts(rowid, title) VALUES(new.rowid, new.title); END;
+CREATE TABLE task_documents (task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE, path TEXT NOT NULL, content BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(task_id, path));
+CREATE TABLE group_documents (group_id TEXT NOT NULL, path TEXT NOT NULL, content BLOB NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(group_id, path));
+CREATE TABLE claims (task_id TEXT PRIMARY KEY, client_id TEXT NOT NULL DEFAULT '', execution_id TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '', generation TEXT NOT NULL DEFAULT '0', status TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', renewed_at TEXT NOT NULL DEFAULT '', start_order_id TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, updated_at TEXT NOT NULL);
 CREATE INDEX idx_claims_status ON claims(status);
-
-CREATE TABLE group_claims (
-	group_id     TEXT PRIMARY KEY,
-	client_id    TEXT NOT NULL DEFAULT '',
-	execution_id TEXT NOT NULL DEFAULT '',
-	owner        TEXT NOT NULL DEFAULT '',
-	generation   TEXT NOT NULL DEFAULT '0',
-	status       TEXT NOT NULL DEFAULT '',
-	expires_at   TEXT NOT NULL DEFAULT '',
-	renewed_at   TEXT NOT NULL DEFAULT '',
-	payload      BLOB NOT NULL,
-	updated_at   TEXT NOT NULL
-);
-
+CREATE TABLE group_claims (group_id TEXT PRIMARY KEY, client_id TEXT NOT NULL DEFAULT '', execution_id TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '', generation TEXT NOT NULL DEFAULT '0', status TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', renewed_at TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, updated_at TEXT NOT NULL);
 CREATE INDEX idx_group_claims_status ON group_claims(status);
-
-CREATE TABLE start_orders (
-	order_id         TEXT PRIMARY KEY,
-	task_id          TEXT NOT NULL DEFAULT '',
-	target_client_id TEXT NOT NULL DEFAULT '',
-	status           TEXT NOT NULL DEFAULT '',
-	expires_at       TEXT NOT NULL DEFAULT '',
-	payload          BLOB NOT NULL,
-	updated_at       TEXT NOT NULL
-);
-
-CREATE INDEX idx_start_orders_status        ON start_orders(status);
+CREATE TABLE start_orders (order_id TEXT PRIMARY KEY, task_id TEXT NOT NULL DEFAULT '', target_client_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX idx_start_orders_status ON start_orders(status);
 CREATE INDEX idx_start_orders_target_status ON start_orders(target_client_id, status);
-CREATE INDEX idx_start_orders_task          ON start_orders(task_id);
-
-CREATE TABLE receipts (
-	receipt_key     TEXT PRIMARY KEY,
-	idempotency_key TEXT NOT NULL DEFAULT '',
-	operation       TEXT NOT NULL DEFAULT '',
-	digest          TEXT NOT NULL DEFAULT '',
-	status          TEXT NOT NULL,
-	is_live         INTEGER NOT NULL DEFAULT 0,
-	http_status     INTEGER NOT NULL DEFAULT 0,
-	body            BLOB NOT NULL,
-	payload         BLOB NOT NULL,
-	created_at      TEXT NOT NULL
-);
-
+CREATE INDEX idx_start_orders_task ON start_orders(task_id);
+CREATE TABLE receipts (receipt_key TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL DEFAULT '', operation TEXT NOT NULL DEFAULT '', digest TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, is_live INTEGER NOT NULL DEFAULT 0, http_status INTEGER NOT NULL DEFAULT 0, body BLOB NOT NULL, payload BLOB NOT NULL, created_at TEXT NOT NULL);
 CREATE INDEX idx_receipts_status_live_created ON receipts(status, is_live, created_at);
-
-CREATE TABLE roster_parts (
-	kind        TEXT NOT NULL,
-	subject_key TEXT NOT NULL,
-	part_index  INTEGER NOT NULL,
-	payload     BLOB NOT NULL,
-	created_at  TEXT NOT NULL,
-	PRIMARY KEY(kind, subject_key, part_index)
-);
-
-CREATE TABLE project_policy (
-	id          INTEGER PRIMARY KEY CHECK (id = 1),
-	epoch       TEXT NOT NULL,
-	revision    TEXT NOT NULL,
-	values_json TEXT NOT NULL,
-	updated_at  TEXT NOT NULL,
-	updated_by  TEXT NOT NULL
-);
-
-CREATE TABLE project_policy_audit (
-	seq          INTEGER PRIMARY KEY AUTOINCREMENT,
-	attempt      TEXT NOT NULL DEFAULT '',
-	epoch        TEXT NOT NULL DEFAULT '',
-	revision     TEXT NOT NULL DEFAULT '0',
-	void_attempt TEXT NOT NULL DEFAULT '',
-	payload      BLOB NOT NULL,
-	created_at   TEXT NOT NULL
-);
-
-CREATE TABLE binding_audit (
-	seq          INTEGER PRIMARY KEY AUTOINCREMENT,
-	attempt      TEXT NOT NULL DEFAULT '',
-	revision     TEXT NOT NULL DEFAULT '0',
-	void_attempt TEXT NOT NULL DEFAULT '',
-	payload      BLOB NOT NULL,
-	created_at   TEXT NOT NULL
-);
-
-CREATE TABLE import_records (
-	snapshot    TEXT PRIMARY KEY,
-	payload     BLOB NOT NULL,
-	imported_at TEXT NOT NULL
-);
-
-CREATE TABLE event_outbox (
-	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-	op_id      TEXT NOT NULL,
-	payload    BLOB NOT NULL,
-	created_at TEXT NOT NULL
-);
-
-CREATE TABLE pending_control_events (
-	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-	event_key  TEXT NOT NULL UNIQUE,
-	payload    BLOB NOT NULL,
-	created_at TEXT NOT NULL
-);
+CREATE TABLE roster_parts (kind TEXT NOT NULL, subject_key TEXT NOT NULL, part_index INTEGER NOT NULL, payload BLOB NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(kind, subject_key, part_index));
+CREATE TABLE project_policy (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL, revision TEXT NOT NULL, values_json TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);
+CREATE TABLE project_policy_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, attempt TEXT NOT NULL DEFAULT '', epoch TEXT NOT NULL DEFAULT '', revision TEXT NOT NULL DEFAULT '0', void_attempt TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE binding_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, attempt TEXT NOT NULL DEFAULT '', revision TEXT NOT NULL DEFAULT '0', void_attempt TEXT NOT NULL DEFAULT '', payload BLOB NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE import_records (snapshot TEXT PRIMARY KEY, payload BLOB NOT NULL, imported_at TEXT NOT NULL);
+CREATE TABLE event_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL, payload BLOB NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE pending_control_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE, payload BLOB NOT NULL, created_at TEXT NOT NULL);
 `
 
 var requiredStoreTables = []string{
-	"project_meta",
-	"tasks",
-	"tasks_fts",
-	"task_documents",
-	"group_documents",
-	"claims",
-	"group_claims",
-	"start_orders",
-	"receipts",
-	"roster_parts",
-	"project_policy",
-	"project_policy_audit",
-	"binding_audit",
-	"import_records",
-	"event_outbox",
-	"pending_control_events",
+	"project_meta", "tasks", "tasks_fts", "task_documents", "group_documents",
+	"claims", "group_claims", "start_orders", "receipts", "roster_parts",
+	"project_policy", "project_policy_audit", "binding_audit", "import_records",
+	"event_outbox", "pending_control_events",
 }
 
 const taskRowColumns = `task_id, state, state_rank, kind, revision, operation_id, contract_frozen, title, type, difficulty, risk, scale, task_group, submitter, request, assignee, decision_mode, owner, session, window, created_at, started_at, completed_at, display_time, result, claim_json`
 
-const taskUpsertSQL = `
-INSERT INTO tasks (` + taskRowColumns + `)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(task_id) DO UPDATE SET
-	state = excluded.state,
-	state_rank = excluded.state_rank,
-	kind = excluded.kind,
-	revision = excluded.revision,
-	operation_id = excluded.operation_id,
-	contract_frozen = excluded.contract_frozen,
-	title = excluded.title,
-	type = excluded.type,
-	difficulty = excluded.difficulty,
-	risk = excluded.risk,
-	scale = excluded.scale,
-	task_group = excluded.task_group,
-	submitter = excluded.submitter,
-	request = excluded.request,
-	assignee = excluded.assignee,
-	decision_mode = excluded.decision_mode,
-	owner = excluded.owner,
-	session = excluded.session,
-	window = excluded.window,
-	created_at = excluded.created_at,
-	started_at = excluded.started_at,
-	completed_at = excluded.completed_at,
-	display_time = excluded.display_time,
-	result = excluded.result,
-	claim_json = excluded.claim_json
-`
+const taskUpsertSQL = `INSERT INTO tasks (` + taskRowColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET state = excluded.state, state_rank = excluded.state_rank, kind = excluded.kind, revision = excluded.revision, operation_id = excluded.operation_id, contract_frozen = excluded.contract_frozen, title = excluded.title, type = excluded.type, difficulty = excluded.difficulty, risk = excluded.risk, scale = excluded.scale, task_group = excluded.task_group, submitter = excluded.submitter, request = excluded.request, assignee = excluded.assignee, decision_mode = excluded.decision_mode, owner = excluded.owner, session = excluded.session, window = excluded.window, created_at = excluded.created_at, started_at = excluded.started_at, completed_at = excluded.completed_at, display_time = excluded.display_time, result = excluded.result, claim_json = excluded.claim_json`
 
 func initProjectStoreSchema(ctx context.Context, db *sql.DB) error {
 	tx, err := db.BeginTx(ctx, nil)
@@ -277,44 +79,34 @@ func initProjectStoreSchema(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-
 	if _, err := tx.ExecContext(ctx, projectStoreSchemaDDL); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO project_meta (key, value) VALUES (?, ?)`,
-		metaKeySchemaVersion,
-		strconv.Itoa(projectStoreSchemaVersion),
-	); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO project_meta (key, value) VALUES (?, ?)`, metaKeySchemaVersion, strconv.Itoa(projectStoreSchemaVersion)); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
+func wrapCorruptErr(path string, err error) error {
+	if isStoreSQLiteCorruptError(err) {
+		return storeCorruptError(path, err.Error())
+	}
+	return err
+}
+
 func verifyProjectStoreSchema(ctx context.Context, q storeQueryRunner, path string) error {
 	var metaTable string
-	err := q.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'project_meta'`).Scan(&metaTable)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'project_meta'`).Scan(&metaTable); errors.Is(err, sql.ErrNoRows) {
 		return storeCorruptError(path, "project_meta table is missing")
+	} else if err != nil {
+		return wrapCorruptErr(path, err)
 	}
-	if err != nil {
-		if isStoreSQLiteCorruptError(err) {
-			return storeCorruptError(path, err.Error())
-		}
-		return err
-	}
-
 	var rawVersion string
-	err = q.QueryRowContext(ctx, `SELECT value FROM project_meta WHERE key = ?`, metaKeySchemaVersion).Scan(&rawVersion)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRowContext(ctx, `SELECT value FROM project_meta WHERE key = ?`, metaKeySchemaVersion).Scan(&rawVersion); errors.Is(err, sql.ErrNoRows) {
 		return storeCorruptError(path, "project_meta schema_version row is missing")
-	}
-	if err != nil {
-		if isStoreSQLiteCorruptError(err) {
-			return storeCorruptError(path, err.Error())
-		}
-		return err
+	} else if err != nil {
+		return wrapCorruptErr(path, err)
 	}
 	version, err := strconv.Atoi(strings.TrimSpace(rawVersion))
 	if err != nil {
@@ -323,26 +115,18 @@ func verifyProjectStoreSchema(ctx context.Context, q storeQueryRunner, path stri
 	if version != projectStoreSchemaVersion {
 		return fmt.Errorf("%w: %s has schema_version %d (supported: %d)", ErrUnsupportedStoreSchema, path, version, projectStoreSchemaVersion)
 	}
-
 	for _, table := range requiredStoreTables {
 		var name string
-		err := q.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
-		if errors.Is(err, sql.ErrNoRows) {
+		if err := q.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name); errors.Is(err, sql.ErrNoRows) {
 			return storeCorruptError(path, fmt.Sprintf("required table %s is missing", table))
-		}
-		if err != nil {
-			if isStoreSQLiteCorruptError(err) {
-				return storeCorruptError(path, err.Error())
-			}
-			return err
+		} else if err != nil {
+			return wrapCorruptErr(path, err)
 		}
 	}
 	return nil
 }
 
-func formatUint64(v uint64) string {
-	return strconv.FormatUint(v, 10)
-}
+func formatUint64(v uint64) string { return strconv.FormatUint(v, 10) }
 
 func parseUint64(raw string) (uint64, error) {
 	v, err := strconv.ParseUint(raw, 10, 64)
@@ -383,7 +167,7 @@ func validStoreImportDocumentPath(name string) error {
 }
 
 func validStoreGroupID(groupID string) error {
-	if ValidTaskGroup(groupID) || reservedGroupIDRe.MatchString(groupID) {
+	if taskGroupRe.MatchString(groupID) || reservedGroupIDRe.MatchString(groupID) {
 		return nil
 	}
 	return kanbanError("board.transaction_invalid", groupID)

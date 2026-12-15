@@ -54,26 +54,6 @@ func CheckDispatchFixProposal(tx *Transaction, in DispatchInput) error {
 	return nil
 }
 
-func readFixBatchOutside(root, batchID string) (batch ReviewBatch, readable bool, problem string, err error) {
-	return readFixBatchOutsideWithRunner(fileTxRunner(root), batchID)
-}
-
-func readFixBatchOutsideWithRunner(run txRunner, batchID string) (batch ReviewBatch, readable bool, problem string, err error) {
-	err = run(nil, reviewScope(nil, true), func(tx *Transaction) (e error) {
-		batch, readable, problem, e = readFixBatch(tx, batchID)
-		return e
-	})
-	return batch, readable, problem, err
-}
-
-func FixProposalScope(root string, fix *DispatchFixBinding) LockScope {
-	scope := LockScope{Groups: []string{reviewControlGroup}}
-	if batch, readable, problem, err := readFixBatchOutside(root, fix.BatchID); readable && problem == "" && err == nil {
-		scope.Tasks = slices.Clone(batch.TaskIDs)
-	}
-	return scope
-}
-
 func collectDispatchFix(tx *Transaction, in DispatchInput, initial, completed bool) (stamped []DispatchFindingReference, problems []string, err error) {
 	binding := in.Evidence.Fix
 	batch, _, problem, err := readFixBatch(tx, binding.BatchID)

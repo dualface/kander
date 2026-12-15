@@ -19,6 +19,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
@@ -30,10 +31,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// fakeHerdrLaunchSource answers only the three subcommands launchAgent uses and
-// writes whatever `pane run` receives verbatim to FAKE_HERDR_RUN_LOG. It is
-// compiled to a binary rather than written as a /bin/sh script so this path runs
-// on Windows too.
 const fakeHerdrLaunchSource = `package main
 
 import (
@@ -96,9 +93,6 @@ func buildFakeHerdrLauncher(t *testing.T) string {
 	return binary
 }
 
-// launchAgent must hand the exact line paneCommand rendered to herdr pane run.
-// A Windows pane runs PowerShell, where POSIX-style quoting is printed back
-// verbatim and the agent never starts.
 func TestLaunchAgentSendsShellSpecificCommandToHerdr(t *testing.T) {
 	resetLang(t)
 	binary := buildFakeHerdrLauncher(t)
@@ -132,7 +126,6 @@ func readRunLog(t *testing.T, path string) string {
 	return string(data)
 }
 
-// writeResolvableAgent writes a fake agent that this platform's ResolveAgentProgram can actually find.
 func writeResolvableAgent(t *testing.T, dir, name string) {
 	t.Helper()
 	body := "#!/bin/sh\nexit 0\n"
@@ -143,12 +136,6 @@ func writeResolvableAgent(t *testing.T, dir, name string) {
 	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755))
 }
 
-// start through herdr must build the invocation in shell form: on Windows only
-// cmd.exe variable references restore argv verbatim (%VAR% for the .cmd agent
-// of this fixture), and handing argv straight to PowerShell loses embedded
-// double quotes.
-// This case watches whether the real call sites use launchInvocation, not
-// launchInvocation itself.
 func TestCommandStartUsesShellInvocationForHerdr(t *testing.T) {
 	root, _, fakeBin := setupBoard(t)
 	writeResolvableAgent(t, fakeBin, "codex")
@@ -177,12 +164,6 @@ func TestCommandStartUsesShellInvocationForHerdr(t *testing.T) {
 	testassert.False(t, shell != 1 || direct != 0, "shell=%d direct=%d", shell, direct)
 }
 
-// launchInvocation is the only place allowed to call newInvocation directly: the
-// card launch points (start / resume / takeover) must route through
-// it so the form follows the launcher, or a Windows herdr pane goes back to
-// receiving native argv that PowerShell cannot reassemble.
-// Watching that invariant with the AST is cheaper than writing one integration
-// case per call site.
 func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 	files := token.NewFileSet()
 	entries, err := os.ReadDir(".")
@@ -210,7 +191,7 @@ func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 				case *ast.Ident:
 					name = fun.Name
 				case *ast.SelectorExpr:
-					// Bypassing the package variable and calling process.NewProcessInvocation directly breaks the invariant too.
+
 					if qualifier, ok := fun.X.(*ast.Ident); ok && qualifier.Name == "process" {
 						name = fun.Sel.Name
 					}
@@ -230,8 +211,6 @@ func TestOnlyLaunchInvocationCallsNewInvocation(t *testing.T) {
 	testassert.NotEq(t, found, 0, "没有找到 newInvocation 的调用, 断言失效")
 }
 
-// kander start takes the order of a worker's start out of its own environment
-// before it starts anything, so no agent or terminal server inherits it.
 func TestTakeStartOrderRemovesTheVariable(t *testing.T) {
 	t.Setenv(process.EnvStartOrder, "so-0123456789abcdef")
 	testassert.Eq(t, takeStartOrder(), "so-0123456789abcdef", "order")
@@ -242,10 +221,6 @@ func TestTakeStartOrderRemovesTheVariable(t *testing.T) {
 	testassert.Eq(t, takeStartOrder(), "", "no order")
 }
 
-// The start of an order passes the scanned PATH and the set config_home.env
-// variables of its agent in the pane command: a terminal server that already
-// runs would start the agent with its own environment. Another start passes
-// only the execution identity.
 func TestAgentStartEnvironmentOfAnOrder(t *testing.T) {
 	if runtimeWindows() {
 		t.Skip("the POSIX pane command")
@@ -398,8 +373,6 @@ func preflightTask(t *testing.T, session *remote.Session) api.Task {
 	return grant.Task
 }
 
-// The local board path remains available for historical machine-path evidence.
-// The v2 CLI's service receipt path is exercised by the distributed tests.
 func TestWrapUpIntoNonMainlineTargetCompletesFromPrepareToReconcile(t *testing.T) {
 	root, task, in, c := launchCoordinatorFixture(t)
 	w := in.Evidence.WrapUp
@@ -413,13 +386,13 @@ func TestWrapUpIntoNonMainlineTargetCompletesFromPrepareToReconcile(t *testing.T
 	w.Git.DispatchID, w.Git.TaskID = in.ID, task
 	w.Git.VerifiedAt = time.Now().UTC()
 	w.Artifact = board.ArtifactReference{TaskID: task, Path: "dispatches/" + in.ID + "/integration.json"}
-	testassert.ErrContains(t, testassert.ErrOf(board.PrepareDispatch(root, in)), "integration binding", "v2 evidence for a card without a target")
+	testassert.ErrContains(t, testassert.ErrOf(boardtest.PrepareDispatch(root, in)), "integration binding", "v2 evidence for a card without a target")
 
-	s, err := board.ReadSnapshot(root, task)
+	s, err := boardtest.ReadSnapshot(root, task)
 	testassert.NoErr(t, err)
 	text := strings.Replace(s.Text, "\n- RESULT:", "\n- INTEGRATION_TARGET: v2\n- RESULT:", 1)
-	testassert.NoErr(t, board.UpdateDocument(root, task, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, ContractDecision: "Fixture targets v2"}))
-	d, err := board.PrepareDispatch(root, in)
+	testassert.NoErr(t, boardtest.UpdateDocument(root, task, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, ContractDecision: "Fixture targets v2"}))
+	d, err := boardtest.PrepareDispatch(root, in)
 	testassert.NoErr(t, err)
 	observedWrapUp := false
 	verify := func(ctx context.Context, facts board.CoordinatorGitFacts) error {
@@ -429,7 +402,7 @@ func TestWrapUpIntoNonMainlineTargetCompletesFromPrepareToReconcile(t *testing.T
 	}
 	request := func(d board.Dispatch) board.CoordinatorReconcile {
 		t.Helper()
-		s, err := board.ReadSnapshot(root, task)
+		s, err := boardtest.ReadSnapshot(root, task)
 		testassert.NoErr(t, err)
 		o := board.CoordinatorObservation{Revision: s.Revision, DispatchID: d.Input.ID, Epoch: d.Authorization.Epoch, Base: d.Input.Base}
 		if d.Completed != nil {
@@ -437,27 +410,30 @@ func TestWrapUpIntoNonMainlineTargetCompletesFromPrepareToReconcile(t *testing.T
 		}
 		return board.CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]board.CoordinatorObservation{task: o}}
 	}
-	c, err = board.ReconcileCoordinator(t.Context(), root, request(d), verify)
+	c, err = boardtest.ReconcileCoordinator(t.Context(), root, request(d), verify)
 	testassert.False(t, err != nil || !observedWrapUp, "reconcile did not verify wrap-up: %v", err)
-	s, err = board.ReadSnapshot(root, task)
+	s, err = boardtest.ReadSnapshot(root, task)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveWithOptions(s.Entry, root, "working", board.MoveOptions{Authorization: d.Authorization})))
-	s, err = board.ReadSnapshot(root, task)
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(s.Entry, root, "working", board.MoveOptions{Authorization: d.Authorization})))
+	s, err = boardtest.ReadSnapshot(root, task)
 	testassert.NoErr(t, err)
 	text = strings.ReplaceAll(s.Text, "<FILL_IN>", "测试完成")
 	text = strings.Replace(text, "## SUMMARY\n", "## SUMMARY\n\n测试交付和收尾完成。\n", 1)
-	testassert.NoErr(t, board.UpdateDocument(root, task, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, Authorization: d.Authorization}))
-	s, err = board.ReadSnapshot(root, task)
+	testassert.NoErr(t, boardtest.UpdateDocument(root, task, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, Authorization: d.Authorization}))
+	s, err = boardtest.ReadSnapshot(root, task)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveWithOptions(s.Entry, root, "done", board.MoveOptions{Authorization: d.Authorization, Result: "completed", DeliveryCommit: in.Base})))
-	witness := filepath.Join(root, ".kander", "groups", c.GroupID, "wrap-up-git", d.Input.ID+".json")
-	if _, err := os.Stat(witness); err != nil {
-		t.Fatal("move done wrote no Git evidence", err)
-	}
-	d, err = board.ReadDispatch(root, task, d.Input.ID)
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(s.Entry, root, "done", board.MoveOptions{Authorization: d.Authorization, Result: "completed", DeliveryCommit: in.Base})))
+	d, err = boardtest.ReadDispatch(root, task, d.Input.ID)
 	testassert.NoErr(t, err)
-	next, err := board.ReconcileCoordinator(t.Context(), root, request(d), verify)
+	next, err := boardtest.ReconcileCoordinator(t.Context(), root, request(d), verify)
 	testassert.False(t, err != nil || next.Members[task].Dispatch.PendingWrapUp, "completed wrap-up still pending: %v", err)
+	var hasWitness bool
+	testassert.NoErr(t, boardtest.Read(root, func(r *board.ReadTx) error {
+		var err error
+		_, hasWitness, err = r.ReadGroupDocument(c.GroupID, "wrap-up-git/"+d.Input.ID+".json")
+		return err
+	}))
+	testassert.True(t, hasWitness, "reconcile wrote no Git evidence")
 }
 
 func TestFirstDeliveryRefusesTheTargetBranch(t *testing.T) {
@@ -471,22 +447,22 @@ func TestFirstDeliveryRefusesTheTargetBranch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, task, in, c := launchCoordinatorFixture(t)
-			s, err := board.ReadSnapshot(root, task)
+			s, err := boardtest.ReadSnapshot(root, task)
 			testassert.NoErr(t, err)
 			oldBranch := board.MetadataFrom(s.Text, board.FieldTaskBranch)
 			text := strings.Replace(s.Text, "- TASK_BRANCH: "+oldBranch+"\n", "- TASK_BRANCH: "+tc.branch+"\n", 1)
 			if tc.target != "" {
 				text = strings.Replace(text, "\n- RESULT:", "\n- INTEGRATION_TARGET: "+tc.target+"\n- RESULT:", 1)
 			}
-			testassert.NoErr(t, board.UpdateDocument(root, task, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, ContractDecision: "Fixture declares its integration target"}))
-			s, err = board.ReadSnapshot(root, task)
+			testassert.NoErr(t, boardtest.UpdateDocument(root, task, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision, ContractDecision: "Fixture declares its integration target"}))
+			s, err = boardtest.ReadSnapshot(root, task)
 			testassert.NoErr(t, err)
 			req := board.CoordinatorReconcile{
 				GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority,
 				Members: map[string]board.CoordinatorObservation{task: {Revision: s.Revision, DeliveryCommit: in.Base}},
 			}
 			verified := false
-			next, err := board.ReconcileCoordinator(t.Context(), root, req, func(_ context.Context, facts board.CoordinatorGitFacts) error {
+			next, err := boardtest.ReconcileCoordinator(t.Context(), root, req, func(_ context.Context, facts board.CoordinatorGitFacts) error {
 				verified = true
 				testassert.False(t, facts.Delivery == nil || facts.Delivery.Branch != tc.branch || facts.IntegrationTarget != tc.target, "unexpected first-delivery Git facts: %+v", facts)
 				return nil
@@ -501,8 +477,6 @@ func TestFirstDeliveryRefusesTheTargetBranch(t *testing.T) {
 	}
 }
 
-// Refuse the first occurrence only. The retry must reconstruct a safe
-// starting point from the completed writes of the original attempt.
 func refuseAdoptionStep(t *testing.T, target clientadoption.Event) {
 	t.Helper()
 	previous := stepAdoption

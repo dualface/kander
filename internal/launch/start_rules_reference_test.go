@@ -13,6 +13,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -26,10 +27,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// A start base without the project reference of the executing agent is refused before the
-// claim; once the reference is committed on the start branch, the same card starts. Claude
-// reads AGENTS.md when the base has no CLAUDE.md, so the refusal names AGENTS.md once it lacks
-// the reference too.
 func TestRemoteStartRefusesABaseWithoutTheProjectReference(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
@@ -46,8 +43,6 @@ func TestRemoteStartRefusesABaseWithoutTheProjectReference(t *testing.T) {
 	f.start(t, card.TaskID, f.commits["develop"])
 }
 
-// A start base without CLAUDE.md whose AGENTS.md references the entry starts Claude: Claude
-// Code reads AGENTS.md when the project has no CLAUDE.md.
 func TestRemoteStartAcceptsAGENTSmdWithoutCLAUDEmd(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
@@ -58,8 +53,6 @@ func TestRemoteStartAcceptsAGENTSmdWithoutCLAUDEmd(t *testing.T) {
 	f.start(t, card.TaskID, noClaude)
 }
 
-// A start base with neither CLAUDE.md nor AGENTS.md is refused for Claude with the message
-// that names both files as missing.
 func TestRemoteStartRefusesABaseWithoutEitherRulesFile(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
@@ -75,8 +68,6 @@ func TestRemoteStartRefusesABaseWithoutEitherRulesFile(t *testing.T) {
 	testassert.False(t, !errors.As(err, &failure) || failure.Code != CodeRulesReferenceMissing, "refusal=%v", err)
 }
 
-// An AGENTS.override.md shadows AGENTS.md for Codex: a start base whose override lacks the
-// reference is refused before the claim, naming the override, although AGENTS.md has it.
 func TestRemoteStartRefusesAnOverrideWithoutTheProjectReference(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
@@ -93,18 +84,16 @@ func TestRemoteStartRefusesAnOverrideWithoutTheProjectReference(t *testing.T) {
 	testassert.False(t, !errors.As(err, &failure) || failure.Code != CodeRulesReferenceMissing, "refusal=%v", err)
 }
 
-// Every built-in agent with a project rules file is checked even when a legacy config has
-// install_rules: false, while a custom agent skips the check with a notice.
 func TestRemoteStartChecksEveryBuiltinAgentAndSkipsCustomAgent(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
-	// Add an external wrapper agent without rules.project.
+
 	installGlobalAgent(t, "custom-claude", map[string]any{
 		"path":    "claude",
 		"args":    map[string]any{"start": []string{"--session-id", "{session}"}, "resume": []string{"--resume", "{session}"}},
 		"session": map[string]any{"mode": "generated"},
 	})
-	// Dropping AGENTS.md refuses every built-in agent whose project rules file is AGENTS.md.
+
 	noAgents := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop AGENTS.md",
 		emptyTreeWithout(t, f.bare, f.commits["develop"], "AGENTS.md"))
 	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", noAgents)
@@ -120,7 +109,7 @@ func TestRemoteStartChecksEveryBuiltinAgentAndSkipsCustomAgent(t *testing.T) {
 		var failure *command.Failure
 		testassert.False(t, !errors.As(err, &failure) || failure.Code != CodeRulesReferenceMissing, "%s refusal=%v", agent, err)
 	}
-	// A custom agent has no built-in project rules file and skips the check with a notice.
+
 	noClaude := lifecycleGit(t, f.bare, "commit-tree", "-p", f.commits["develop"], "-m", "drop CLAUDE.md",
 		emptyTreeWithout(t, f.bare, f.commits["develop"], "CLAUDE.md"))
 	lifecycleGit(t, f.bare, "update-ref", "refs/heads/develop", noClaude)
@@ -133,9 +122,6 @@ func TestRemoteStartChecksEveryBuiltinAgentAndSkipsCustomAgent(t *testing.T) {
 	testassert.Contains(t, stderr, config.Text("projectrules.start_check_skipped", "custom-claude", config.Text("projectrules.start_skip_no_rules_file")), "no skip notice")
 }
 
-// A CLAUDE.md that is a directory or a submodule exists, as kander init and doctor see it in
-// the worktree: Claude does not fall back to the AGENTS.md that references the entry, and the
-// start is refused naming CLAUDE.md.
 func TestRemoteStartRefusesACLAUDEmdThatIsNotAFile(t *testing.T) {
 	skipOnWindows(t)
 	f := newStartBaseFixture(t)
@@ -163,8 +149,6 @@ func TestRemoteStartRefusesACLAUDEmdThatIsNotAFile(t *testing.T) {
 	}
 }
 
-// treeWithEntry returns the tree of commit with the top-level entry of the same name replaced
-// by entry, an ls-tree line.
 func treeWithEntry(t *testing.T, repo, commit, entry string) string {
 	t.Helper()
 	_, name, _ := strings.Cut(entry, "\t")
@@ -178,7 +162,6 @@ func treeWithEntry(t *testing.T, repo, commit, entry string) string {
 	return lifecycleGitInput(t, repo, strings.Join(kept, "\n")+"\n", "mktree")
 }
 
-// lifecycleGitInput runs Git in dir with input on standard input.
 func lifecycleGitInput(t *testing.T, dir, input string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
@@ -188,7 +171,6 @@ func lifecycleGitInput(t *testing.T, dir, input string, args ...string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// emptyTreeWithout returns the tree of commit without the top-level entry name.
 func emptyTreeWithout(t *testing.T, repo, commit, name string) string {
 	t.Helper()
 	listing := lifecycleGit(t, repo, "ls-tree", commit)
@@ -201,8 +183,6 @@ func emptyTreeWithout(t *testing.T, repo, commit, name string) string {
 	return lifecycleGitInput(t, repo, strings.Join(kept, "\n")+"\n", "mktree")
 }
 
-// treeReplacing returns the tree of commit with each top-level entry of files replaced by a
-// blob holding its text, or removed when the text is empty.
 func treeReplacing(t *testing.T, repo, commit string, files map[string]string) string {
 	t.Helper()
 	listing := lifecycleGit(t, repo, "ls-tree", commit)
@@ -281,13 +261,10 @@ func TestStartReferenceMessagesForLocalAndUnboundMainOnly(t *testing.T) {
 	}
 }
 
-// startupDirectoryCases are directories a container cannot start in. Each one
-// returns the root whose parent is that directory.
 var startupDirectoryCases = []struct {
 	name string
 	root func(t *testing.T) string
-	// reason is the catalog ID of the refusal; empty means the platform's stat
-	// error, whose text is not asserted.
+
 	reason string
 }{
 	{"missing", func(t *testing.T) string {
@@ -353,8 +330,6 @@ func TestDirectLaunchersSkipTheStartupDirectoryCheck(t *testing.T) {
 	}
 }
 
-// paneEntryScript is package state because the registry keeps the first
-// backend of a name for the whole process.
 var paneEntryScript struct {
 	directories []string
 	facts       []terminal.PaneFacts
@@ -363,15 +338,12 @@ var paneEntryScript struct {
 	blocked     bool
 }
 
-// scriptedPane replays one answer per poll and repeats the last.
 type scriptedPane struct{ terminal.Backend }
 
 func (scriptedPane) Name() string { return "pane-entry-test" }
 
-// A registered backend stays for the test binary, so ParseWindow reaches it later.
 func (scriptedPane) Capabilities() terminal.Capabilities { return terminal.Capabilities{} }
 
-// For the same reason auto resolution reaches it later.
 func (scriptedPane) AutoDetect(func(string) string) bool { return false }
 
 func (scriptedPane) PaneDirectory(ctx context.Context, _ terminal.Conn, _ string) (string, error) {
@@ -438,8 +410,6 @@ func TestWatchPaneEntry(t *testing.T) {
 	}
 }
 
-// One deadline covers the probes too: a hung terminal must not spend the probe
-// budget of each poll in turn.
 func TestWatchPaneEntryStaysWithinOneBudget(t *testing.T) {
 	resetLang(t)
 	terminal.Register(scriptedPane{})
@@ -453,8 +423,6 @@ func TestWatchPaneEntryStaysWithinOneBudget(t *testing.T) {
 	testassert.False(t, elapsed > 2*time.Second, "watch took %s", elapsed)
 }
 
-// An unconfirmed pane may hold a running agent: a durable dispatch keeps it and
-// stays unknown, and any other launch closes it like a failed start.
 func TestUnconfirmedPaneKeepsADurableDelivery(t *testing.T) {
 	testkit.SkipOnWindows(t, "POSIX terminal fakes")
 	resetLang(t)
@@ -531,8 +499,6 @@ func triageRepository() issue.Repository {
 	}
 }
 
-// triageRequest prepares the real evidence layout the command layer writes and
-// returns the request StartTriage consumes.
 func triageRequest(t *testing.T, root string) issue.TriageLaunch {
 	t.Helper()
 	repository := triageRepository()
@@ -731,12 +697,15 @@ func TestResultSessionPromptAndLaunchCleanup(t *testing.T) {
 			record, err := issue.UnmarshalImportSnapshot(data)
 			testassert.NoErr(t, err)
 			id := "20260914-result-task"
-			dir := filepath.Join(root, "done", id)
-			testassert.NoErr(t, os.MkdirAll(filepath.Join(dir, "source"), 0700))
-			testassert.NoErr(t, os.WriteFile(filepath.Join(dir, issue.SourceFileName), data, 0600))
 			spec := "# Completed\n\n- SIZE: small\n- LANGUAGE: ja\n\n## SUMMARY\n\nResolved.\n"
-			testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(spec), 0600))
+			testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "done", spec))
+			testassert.NoErr(t, boardtest.PutDocumentRaw(root, id, issue.SourceFileName, data))
+			snap, err := boardtest.ReadSnapshot(root, id)
+			testassert.NoErr(t, err)
+			summary := board.TaskSummaryOf(snap.Entry, snap.Text)
+			summary.Document = snap.Text
 			request.CardID = id
+			request.CardSnapshot = &summary
 			request.ResultSync = true
 			request.Agent = "claude"
 			request.Launcher = "tmux"
@@ -768,8 +737,9 @@ func TestResultSessionPromptAndLaunchCleanup(t *testing.T) {
 			} else {
 				assertTaskLanguage(t, lastCommand(t, root), taskFile, "ja")
 			}
-			after, _ := os.ReadFile(filepath.Join(dir, "spec.md"))
-			testassert.Eq(t, string(after), spec, "completed card changed")
+			after, err := boardtest.ReadDocument(root, id, "spec.md")
+			testassert.NoErr(t, err)
+			testassert.Eq(t, after, spec, "completed card changed")
 		})
 	}
 }

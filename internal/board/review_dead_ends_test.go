@@ -2,7 +2,6 @@ package board
 
 import (
 	"errors"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func deadEndFinding() ReviewFinding {
@@ -104,7 +102,7 @@ func TestSupersedeRecordClosesTwoRootRuns(t *testing.T) {
 	assignGate(t, root, second, map[string][]string{})
 	roles := map[string]ReviewRoleConclusion{"PMQA": {RunID: second.RunID, PassedAt: second.Commit, Basis: "换 reviewer 后的结论"}}
 	entry := ReviewSupersededRun{Replacement: second.RunID, Basis: "reviewer 不再可用"}
-	// The finding of the retired run still needs its author record.
+
 	testassert.Err(t, testassert.ErrOf(deadEndClose(t, root, "batch", roles, map[string]ReviewSupersededRun{first.RunID: entry})), "closed with an undisposed finding of a retired run")
 	s := transactionSnapshot(t, root, id)
 	d := ReviewDisposition{RecordID: "record-root", RunID: first.RunID, FindingID: "PMQA-01", BatchID: "batch", TaskID: id, Author: "codex", ReportHash: first.Hashes["report.md"], Original: "原始发现", Status: "rejected", Basis: "事实依据"}
@@ -167,7 +165,7 @@ func TestAdvanceRefusesPlannedSuccessorAndDropBatchesLeavesOneWayOut(t *testing.
 	stored := mustReadPlan(t, root, p.PlanID)
 	testassert.False(t, stored.Sealed || len(stored.Batches) != 1, "%+v", stored)
 	testassert.NoErr(t, AdvanceReviewBatch(root, advance))
-	// The record of the dropped batch stays, so its ID cannot return with a new base.
+
 	again := planned("second", "first", d, c)
 	testassert.Err(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: stored.Revision + 1, Batch: &again, Author: "coordinator", Basis: "again"}), "dropped ID came back")
 }
@@ -195,7 +193,7 @@ func TestMemberExclusionFollowsTheTerminalMove(t *testing.T) {
 	deadEndExit(t, root, ids[1], "trash")
 	e, ok = deadEndExclusion(t, root, ids[1])
 	testassert.False(t, !ok || e.Result != "trashed", "%+v %v", e, ok)
-	// done is not excluded, done then archived is not either, and trash after done is.
+
 	for _, id := range ids[2:] {
 		testassert.NoErr(t, deadEndDone(t, root, id))
 		testassert.False(t, testassert.OkOf(deadEndExclusion(t, root, id)), "done member excluded")
@@ -242,7 +240,7 @@ func TestMemberArchivedAfterDoneKeepsThePlanWritable(t *testing.T) {
 	deadEndReclaim(t, root, ids[0])
 	stored := deadEndRebind(t, root, ids[0])
 	testassert.False(t, stored.PlanID != p.PlanID || len(stored.CycleBatchFrom) != 1, "%+v", stored)
-	// The copy of the archived member stays behind; no gate treats that as damage.
+
 	testassert.Eq(t, mustTaskProgress(t, root, ids[0]).Status, "pending")
 }
 
@@ -251,7 +249,7 @@ func TestDoneGateCoversOnlyMembersNotExcluded(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			root, ids, _ := seedGateCards(t, noReviewRequirements(), "survivor", "gone")
 			mustCloseNA(t, root, "batch")
-			// The cycle of the member changes, and it leaves before any rebind.
+
 			deadEndReclaim(t, root, ids[1])
 			deadEndExit(t, root, ids[1], state)
 			testassert.NoErr(t, deadEndDone(t, root, ids[0]))
@@ -275,8 +273,6 @@ func TestRunNamesTheMembersThatRemain(t *testing.T) {
 	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
 }
 
-// The incremental round names fewer members than its predecessor, and holds no
-// lock of the member that left.
 func TestIncrementalRunAfterAMemberLeft(t *testing.T) {
 	root, ids, _ := seedGateCards(t, archiveRequirements(), "next-stays", "next-leaves")
 	first := gateRun(t, root, archiveInput(ids, "next-first", "PMQA"), deadEndFindings())
@@ -490,15 +486,13 @@ func TestPruneRemovesExclusionWithItsPlan(t *testing.T) {
 	root, ids, _ := seedGateCards(t, noReviewRequirements(), "prune-a", "prune-b")
 	name := func(id string) string { return control(root, "groups", reviewControlGroup, "exclusions", id+".json") }
 	deadEndExit(t, root, ids[0], "archived")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(name(ids[0]))), "exclusion removed with a live plan")
+	testassert.NoErr(t, boardStatErr(name(ids[0])), "exclusion removed with a live plan")
 	deadEndExit(t, root, ids[1], "archived")
 	for _, id := range ids {
 		requireNotExist(t, name(id), "exclusion kept")
 	}
 }
 
-// deadEndReconcile reports the block of a member as the failure it is. It keeps
-// reconciling from the last stored checkpoint, because a block advances it.
 func deadEndReconcile(t *testing.T, root string, c CoordinatorCheckpoint) error {
 	t.Helper()
 	next, err := ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, mustReadCheckpoint(t, root, c.GroupID)), nil)
@@ -517,14 +511,14 @@ func TestCoordinatorTerminalBranchNeedsTheExclusionRecord(t *testing.T) {
 	c := mustReconcile(t, root, coordinatorRequest(t, root, coordinatorClaim(t, root, ids...)), nil)
 	deadEndExit(t, root, ids[1], "trash")
 	path := control(root, "groups", reviewControlGroup, "exclusions", ids[1]+".json")
-	saved := testkit.ReadFile(t, path)
-	e := testkit.ReadJSON[ReviewExclusion](t, path)
-	testassert.NoErr(t, os.Remove(path))
+	saved := boardReadPath(t, path)
+	e := boardReadJSON[ReviewExclusion](t, path)
+	testassert.NoErr(t, boardRemovePath(path))
 	testassert.ErrContains(t, deadEndReconcile(t, root, c), "no exclusion record", "missing exclusion passed")
 	e.Result = "cancelled"
-	testkit.WriteFile(t, path, reviewJSON(e))
+	boardWritePath(t, path, reviewJSON(e))
 	testassert.ErrContains(t, deadEndReconcile(t, root, c), "does not match", "forged exclusion passed")
-	testkit.WriteFile(t, path, saved)
+	boardWritePath(t, path, saved)
 	testassert.NoErr(t, deadEndReconcile(t, root, c))
 }
 
@@ -533,7 +527,7 @@ func TestCoordinatorLegacyTerminalMemberKeepsResultOnlyCheck(t *testing.T) {
 	id := coordinatorCard(t, root, "legacy-member").Entry.TaskID
 	coordinatorCard(t, root, "legacy-peer")
 	deadEndExit(t, root, id, "archived")
-	testassert.NoErr(t, os.Remove(control(root, "groups", reviewControlGroup, "exclusions", id+".json")))
+	testassert.NoErr(t, boardRemovePath(control(root, "groups", reviewControlGroup, "exclusions", id+".json")))
 	s := transactionSnapshot(t, root, id)
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{reviewControlGroup, taskStartGroup}, Tasks: []string{id}, ReadOnly: true}, func(tx *Transaction) error {
 		return verifyTerminalExit(tx, s, executionLedger{task: id})
@@ -593,5 +587,4 @@ func TestHintsNameTheRealWayOut(t *testing.T) {
 	})
 }
 
-// catalogText reads a message by ID. A test's t shadows the package helper.
 func catalogText(id string, args ...any) string { return t(id, args...) }

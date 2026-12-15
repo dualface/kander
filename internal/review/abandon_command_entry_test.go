@@ -17,6 +17,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -25,14 +26,10 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// abandonRequest is the request `kander review abandon` reads for run.
 func abandonRequest(run string) board.ReviewAbandonRequest {
 	return board.ReviewAbandonRequest{RunID: run, Decision: "user decision 2026-11-19", Reason: "the writer secret was lost"}
 }
 
-// The command entry (Run, runDispositionMode, runRemoteDisposition) abandons a
-// finalized run of a card that has no plan: the stray run a planless card can open
-// through the same entry as every other review.
 func TestAbandonRunsThroughTheCommandEntry(t *testing.T) {
 	w := newRemoteWorld(t)
 	store, err := newRemoteReviewStore(w.session)
@@ -61,8 +58,6 @@ func TestAbandonRunsThroughTheCommandEntry(t *testing.T) {
 	}
 }
 
-// Without a configured project the local board has no abandon: the command fails
-// before it reads the request.
 func TestAbandonNeedsAConfiguredProject(t *testing.T) {
 	h := newCodexHarness(t)
 	t.Chdir(h.repo)
@@ -72,8 +67,6 @@ func TestAbandonNeedsAConfiguredProject(t *testing.T) {
 	testassert.True(t, strings.Contains(stderr, want), "the failure does not say %q: %q", want, stderr)
 }
 
-// recordingStore records the calls of the execution driver that change a run:
-// the phase updates and the finalization.
 type recordingStore struct {
 	reviewStore
 	calls []string
@@ -89,9 +82,6 @@ func (s *recordingStore) Finalize(run board.ReviewRun, report []byte) (board.Rev
 	return s.reviewStore.Finalize(run, report)
 }
 
-// archiveSequences is the set the Lean machine proves accepted
-// (Proofs/ReviewRun.lean, archiveSequences): the sequences of calls the driver
-// makes on one run, written as the persisted values.
 var archiveSequences = [][]string{
 	{"update launching unknown", "update running started", "finalize started ok"},
 	{"update launching unknown", "update running started", "finalize started failed"},
@@ -102,7 +92,6 @@ var archiveSequences = [][]string{
 	{"update launching unknown", "update running started", "finalize started interrupted"},
 }
 
-// kernelEvent maps one recorded call to the kernel event it is.
 func kernelEvent(call string) reviewrun.Event {
 	words := strings.Fields(call)
 	launch := map[string]reviewrun.Launch{"unknown": reviewrun.LaunchUnknown, "started": reviewrun.LaunchStarted,
@@ -119,12 +108,6 @@ func kernelEvent(call string) reviewrun.Event {
 		Complete: true, SameInput: true}
 }
 
-// archiveDrive runs the real execution path of one archived review on the
-// harness's board with the store calls recorded. A run that exists is recovered,
-// as runReview does; a new one goes through executeReview. prefix is the calls
-// that made the run what it was before this invocation. before runs after the
-// invocation has prepared the run and before it executes, to break the
-// environment or stage a crash.
 func archiveDrive(t *testing.T, args []string, prefix []string, before func(*reviewContext, *recordingStore)) []string {
 	t.Helper()
 	options, remaining, err := parseArchiveOptions(args)
@@ -147,8 +130,6 @@ func archiveDrive(t *testing.T, args []string, prefix []string, before func(*rev
 	return store.calls
 }
 
-// stageCrash leaves a run unfinished as a driver killed after the given phase
-// updates would, through the same calls the driver makes.
 func stageCrash(t *testing.T, args []string, phases ...[2]string) []string {
 	t.Helper()
 	var calls []string
@@ -157,7 +138,7 @@ func stageCrash(t *testing.T, args []string, phases ...[2]string) []string {
 			testassert.NoErr(t, ctx.archive.phase(p[0], p[1]))
 		}
 		calls = slices.Clone(store.calls)
-		// The run stays unfinished: the invocation that follows replays it.
+
 		ctx.archive = nil
 	})
 	return calls
@@ -172,12 +153,6 @@ func inProvedSet(calls []string) bool {
 	return false
 }
 
-// The calls the execution driver makes on a run are the sequences the Lean machine
-// proves accepted. Each case runs the real path of the driver, with only the
-// reviewer process and the environment faked: a reviewer that succeeds, one that
-// fails, one that cannot start, a private runtime directory that cannot be
-// created, and the replay of a run left unfinished after each phase. A run that
-// loses or reorders a phase update records another sequence and fails here.
 func TestArchiveCallSequencesAreTheProvedSet(t *testing.T) {
 	crashAt := func(phases ...[2]string) func(t *testing.T, h *reviewHarness, args []string) []string {
 		return func(t *testing.T, h *reviewHarness, args []string) []string {
@@ -219,11 +194,6 @@ func TestArchiveCallSequencesAreTheProvedSet(t *testing.T) {
 	}
 }
 
-// The kernel accepts every proved sequence from a prepared run. The set itself is
-// what excludes a driver that skips the launching update: the kernel accepts any
-// phase an update presents to a run that is not finalized, so it would accept
-// that sequence, and the set check (inProvedSet) is what refuses it. The kernel
-// refuses an update of a run after it finalized.
 func TestArchiveProvedSequencesAreAcceptedByTheKernel(t *testing.T) {
 	prepared := func() reviewrun.State {
 		st, ok := reviewrun.Step(reviewrun.Initial(reviewrun.Params{}), reviewrun.Create{Ids: true, Cards: true, Batch: true, Role: true}, reviewrun.Params{})
@@ -251,8 +221,7 @@ func TestArchiveProvedSequencesAreAcceptedByTheKernel(t *testing.T) {
 func TestRemoteCombinedReviewUsesBoundCardScaleAndIndependentSettings(t *testing.T) {
 	session, _, args, launches := remoteCombinedHarness(t, nil)
 	setIndependentCombinedSettings(t)
-	// Omit the explicit Agent. The small card has no pins and the task
-	// argument is prose, so the card is the sole source of its actual size.
+
 	if code, _, stderr := captureRun(t, args[1:]); code != 0 || launchCount(t, launches) != 1 {
 		t.Fatalf("review: %d launches=%d %s", code, launchCount(t, launches), stderr)
 	}
@@ -308,9 +277,6 @@ func setIndependentCombinedSettings(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 }
 
-// A retry with the ID of a compacted run is refused before any reviewer
-// starts, with the text that names the compaction; a receipt that cannot be
-// validated refuses it too, never reading as "not compacted".
 func TestRetryOfACompactedRunIsRefusedWithoutAReviewer(t *testing.T) {
 	for name, tasks := range map[string]func(board.ReviewRun) []string{
 		"valid receipt":   func(run board.ReviewRun) []string { return run.TaskIDs },
@@ -326,14 +292,16 @@ func retryCompactedRun(t *testing.T, tasks func(board.ReviewRun) []string) {
 	if code, _, stderr := captureRun(t, args); code != 0 {
 		t.Fatalf("first review: %d %s", code, stderr)
 	}
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
-	control := filepath.Join(root, ".kander", "groups")
 	receipt := testkit.MarshalJSON(t, map[string]any{"schema": 1, "run_id": run.RunID, "task_ids": tasks(run), "files": []map[string]any{{"location": "originals", "name": "evidence.txt", "bytes": 1}}, "compacted_at": "2026-11-27T00:00:00Z", "kander_version": "test"})
-	dir := filepath.Join(control, "00000000-prune-group", "compactions")
-	testassert.NoErr(t, os.MkdirAll(dir, 0o700))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, run.RunID+".json"), receipt, 0o600))
-	testassert.NoErr(t, os.Remove(filepath.Join(control, "00000000-review-archive-group", "runs", run.RunID, "originals", "evidence.txt")))
+	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+		if err := tx.PutGroupDocument("00000000-prune-group", "compactions/"+run.RunID+".json", receipt); err != nil {
+			return err
+		}
+		_, err := tx.DeleteGroupDocument("00000000-review-archive-group", "runs/"+run.RunID+"/originals/evidence.txt")
+		return err
+	}))
 	testassert.NoErr(t, os.Remove(h.argvLog))
 	code, out, stderr := captureRun(t, args)
 	want := config.Text("board.review_run_compacted", run.RunID)
@@ -344,8 +312,6 @@ func retryCompactedRun(t *testing.T, tasks func(board.ReviewRun) []string) {
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(h.argvLog))), "the retry started a reviewer")
 }
 
-// The same retries against a server: the client reads the run resource, which
-// succeeds, and refuses from its compacted or compaction_error field.
 func TestRemoteRetryOfACompactedRunIsRefusedWithoutAReviewer(t *testing.T) {
 	for name, tasks := range map[string]func([]string) []string{
 		"valid receipt":   func(ids []string) []string { return ids },
@@ -379,24 +345,39 @@ func TestRemoteRetryOfACompactedRunIsRefusedWithoutAReviewer(t *testing.T) {
 	}
 }
 
-// writeServerReceipt writes a compaction receipt for run into the one board
-// below the server data directory that holds the run.
 func writeServerReceipt(t *testing.T, data, run string, tasks []string) {
 	t.Helper()
-	var root string
-	suffix := filepath.Join(".kander", "groups", "00000000-review-archive-group", "runs", run)
+	var dbPath string
 	err := filepath.WalkDir(data, func(path string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() && strings.HasSuffix(path, string(filepath.Separator)+suffix) {
-			root = strings.TrimSuffix(path, string(filepath.Separator)+suffix)
+		if err != nil || d.IsDir() || d.Name() != board.ProjectStoreFilename {
+			return err
+		}
+		s, err := board.OpenStore(path)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		var ok bool
+		if err := s.Read(t.Context(), func(r *board.ReadTx) error {
+			_, ok, err = r.ReadGroupDocument("00000000-review-archive-group", "runs/"+run+"/run.json")
+			return err
+		}); err != nil {
+			return err
+		}
+		if ok {
+			dbPath = path
 			return filepath.SkipAll
 		}
-		return err
+		return nil
 	})
-	testassert.False(t, err != nil || root == "", "no board holds %s: %v", run, err)
+	testassert.False(t, err != nil || dbPath == "", "no board holds %s: %v", run, err)
 	receipt := testkit.MarshalJSON(t, map[string]any{"schema": 1, "run_id": run, "task_ids": tasks, "files": []map[string]any{}, "compacted_at": "2026-11-27T00:00:00Z", "kander_version": "test"})
-	dir := filepath.Join(root, ".kander", "groups", "00000000-prune-group", "compactions")
-	testassert.NoErr(t, os.MkdirAll(dir, 0o700))
-	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, run+".json"), receipt, 0o600))
+	s, err := board.OpenStore(dbPath)
+	testassert.NoErr(t, err)
+	defer s.Close()
+	testassert.NoErr(t, s.Write(t.Context(), func(tx *board.Tx) error {
+		return tx.PutGroupDocument("00000000-prune-group", "compactions/"+run+".json", receipt)
+	}))
 }
 
 const fakeDevin = `#!/bin/sh
@@ -422,7 +403,7 @@ func TestDevinReviewUsesArgvInstructionWithoutDevinHome(t *testing.T) {
 	t.Setenv("GIT_CEILING_DIRECTORIES", root)
 	t.Setenv("TMPDIR", h.tmp)
 	setupLang(t, filepath.Join(root, "kander-config.json"))
-	// HOME exists but has no .devin directory; the optional home policy must accept it.
+
 	t.Setenv("HOME", h.home)
 	t.Setenv("DEVIN_REVIEW_BIN", h.fake)
 	t.Setenv("DEVIN_REVIEW_CHECK_INTERVAL_SECONDS", "1")
@@ -452,17 +433,18 @@ func TestDevinReviewUsesArgvInstructionWithoutDevinHome(t *testing.T) {
 func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.T) {
 	h, root, _ := archiveHarness(t)
 	ids := []string{"20260907-archive-test-task", "20260907-other-test-task"}
-	// Establish a two-member group before any producer records exist.
+
 	for _, id := range ids {
 		dir := filepath.Join(root, "working", id)
 		testassert.NoErr(t, os.MkdirAll(dir, 0700))
 		text := "# Group review\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- TASK_GROUP: 20260907-review-test-group\n- TASK_BRANCH: task\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n\n## GOAL\n\nReview recovery\n\n## SUMMARY\n\nFixture delivery verified.\n"
 		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600))
+		testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
 	}
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: fixture"}
 	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "group-cycle", Author: "coordinator", Basis: "both cards share every review obligation", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	commandOK(t, "plan", h.repo, dispositionJSON(t, h, "plan", p))
-	oldPlan, err := board.ReadReviewPlan(root, p.PlanID)
+	oldPlan, err := boardtest.ReadReviewPlan(root, p.PlanID)
 	testassert.NoErr(t, err)
 	args := []string{"codex", "--task", ids[0], "--task", ids[1], "--batch-id", "batch", "--run-id", "bad", h.repo, h.base, h.head, "PMQA", "group goal"}
 	t.Setenv("FAKE_CODEX_FAIL", "1")
@@ -470,7 +452,7 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 		t.Fatal("failed process passed")
 	}
 	t.Setenv("FAKE_CODEX_FAIL", "")
-	failed, err := board.ReadReviewRun(root, "bad")
+	failed, err := boardtest.ReadReviewRun(root, "bad")
 	testassert.NoErr(t, err)
 	f := board.ReviewFinding{ID: "PM-01", Tier: "medium", Text: "Potential defect", Evidence: "base.txt:1"}
 	data, _ := json.Marshal(board.ReviewFindings{Findings: []board.ReviewFinding{f}, NonBlocking: []board.ReviewFinding{}})
@@ -478,14 +460,15 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	args[8] = "pm"
 	commandOK(t, args...)
 	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign", board.ReviewAssignment{RunID: "pm", BatchID: "batch", Author: "coordinator", Basis: "finding concerns first member", Items: map[string][]string{f.ID: {ids[0]}}}))
-	run, err := board.ReadReviewRun(root, "pm")
+	run, err := boardtest.ReadReviewRun(root, "pm")
 	testassert.NoErr(t, err)
 	d := board.ReviewDisposition{RecordID: "old-author", RunID: "pm", FindingID: f.ID, BatchID: "batch", TaskID: ids[0], Author: "codex", ReportHash: run.Hashes["report.md"], Original: f.Text, Status: "confirmed", Basis: "Original author investigation"}
-	s, err := board.ReadSnapshot(root, ids[0])
+	s, err := boardtest.ReadSnapshot(root, ids[0])
 	testassert.NoErr(t, err)
 	commandOK(t, "disposition", h.repo, dispositionJSON(t, h, "old-author", d), itoa(int(s.Revision)))
-	originalPath := filepath.Join(s.Entry.Path, "reviews", "pm", "dispositions", "old-author.json")
-	original := []byte(testkit.ReadFile(t, originalPath))
+	originalText, err := boardtest.ReadDocument(root, ids[0], "reviews/pm/dispositions/old-author.json")
+	testassert.NoErr(t, err)
+	original := []byte(originalText)
 	for _, id := range ids {
 		testassert.Eq(t, moveCard(id, "review", board.MoveOptions{}), 0, "move review failed")
 	}
@@ -505,18 +488,18 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	}
 	x := board.ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: oldPlan.Revision, RebindCycles: progress.RebindCycles, Author: "coordinator", Basis: "Explicit owner handoff; carry every existing obligation"}
 	commandOK(t, "extend-plan", h.repo, dispositionJSON(t, h, "rebind", x))
-	afterPlan, err := board.ReadReviewPlan(root, p.PlanID)
+	afterPlan, err := boardtest.ReadReviewPlan(root, p.PlanID)
 	testassert.False(t, err != nil || !reflect.DeepEqual(afterPlan.Batches, oldPlan.Batches) || !reflect.DeepEqual(afterPlan.TaskIDs, oldPlan.TaskIDs) || afterPlan.Revision != oldPlan.Revision+1, "rebind changed obligations: %+v %v", afterPlan, err)
 	x.ExpectedRevision = afterPlan.Revision
 	if code, _, _ := captureRun(t, []string{"extend-plan", h.repo, dispositionJSON(t, h, "same-cycle", x)}); code == 0 {
 		t.Fatal("same cycle rebind accepted")
 	}
 	for i, id := range ids {
-		s, err = board.ReadSnapshot(root, id)
+		s, err = boardtest.ReadSnapshot(root, id)
 		testassert.False(t, err != nil || s.Entry.State != []string{"working", "review"}[i], "rebind moved member: %+v %v", s.Entry, err)
 		testassert.Contains(t, commandOK(t, "progress", h.repo, id), `"status": "pending"`)
 	}
-	s, err = board.ReadSnapshot(root, ids[0])
+	s, err = boardtest.ReadSnapshot(root, ids[0])
 	testassert.NoErr(t, err)
 	oldAttempt := d
 	oldAttempt.RecordID = "old-owner-again"
@@ -526,7 +509,7 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	}
 	d.RecordID, d.PreviousRecordID, d.Author, d.Status, d.Basis = "new-author", "old-author", "claude", "rejected", "Successor independently verifies source and disproves initial claim"
 	commandOK(t, "disposition", h.repo, dispositionJSON(t, h, "new-author", d), itoa(int(s.Revision)))
-	v, err := board.ReadReviewBatchView(root, "batch")
+	v, err := boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
 	r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "pm", PassedAt: h.head, Basis: "author evidence independently verified"}}}
 	if code, _, _ := captureRun(t, []string{"close", h.repo, dispositionJSON(t, h, "close", r)}); code == 0 {
@@ -540,7 +523,7 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	args[8] = "pm-new-cycle"
 	commandOK(t, args...)
 	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "assign-new", board.ReviewAssignment{RunID: "pm-new-cycle", BatchID: "batch", Author: "coordinator", Basis: "no findings", Items: map[string][]string{}}))
-	v, err = board.ReadReviewBatchView(root, "batch")
+	v, err = boardtest.ReadReviewBatchView(root, "batch")
 	testassert.NoErr(t, err)
 	r.ViewHash = board.ReviewViewDigest(v)
 	r.ExpectedRevision = v.Batch.Revision
@@ -551,13 +534,13 @@ func TestGroupReclaimRetainsPlanFailuresAndOriginalAuthorsThroughCLI(t *testing.
 	for _, id := range ids {
 		testassert.Eq(t, moveCard(id, "done", board.MoveOptions{Result: "completed"}), 0, "group member cannot finish recovered cycle")
 	}
-	s, err = board.ReadSnapshot(root, ids[0])
+	s, err = boardtest.ReadSnapshot(root, ids[0])
 	testassert.NoErr(t, err)
-	saved, err := os.ReadFile(filepath.Join(s.Entry.Path, "reviews", "pm", "dispositions", "old-author.json"))
-	testassert.False(t, err != nil || string(saved) != string(original), "handoff rewrote original author's conclusion")
-	afterFailure, err := board.ReadReviewRun(root, "bad")
+	saved, err := boardtest.ReadDocument(root, ids[0], "reviews/pm/dispositions/old-author.json")
+	testassert.False(t, err != nil || saved != string(original), "handoff rewrote original author's conclusion")
+	afterFailure, err := boardtest.ReadReviewRun(root, "bad")
 	testassert.False(t, err != nil || !reflect.DeepEqual(afterFailure, failed), "handoff rewrote failed run")
-	problems := board.CheckReviewGate(root, ids)
+	problems := boardtest.CheckReviewGate(root, ids)
 	testassert.False(t, len(problems) != 0, problems)
 }
 
@@ -632,8 +615,7 @@ func TestEvidenceRemoteArtifactLimitMatchesHandler(t *testing.T) {
 	testassert.False(t, err != nil || !fresh, "prepare: fresh=%v %v", fresh, err)
 	payload := api.ReviewArtifact{Name: "evidence.txt", Data: []byte{}, Digest: strings.Repeat("0", 64)}
 	empty := testkit.MarshalJSON(t, payload)
-	// Base64 sizes grow in multiples of four. Exercise the closest payloads
-	// to the boundary on each side, not merely a comfortably smaller request.
+
 	size := (artifactRequestLimit - len(empty)) / 4 * 3
 	testassert.NoErr(t, store.Artifact(input.RunID, "evidence.txt", make([]byte, size)), "service did not accept evidence at the request limit")
 
@@ -641,7 +623,7 @@ func TestEvidenceRemoteArtifactLimitMatchesHandler(t *testing.T) {
 	payload.Digest = board.ReviewDigest(payload.Data)
 	body, err := json.Marshal(payload)
 	testassert.False(t, err != nil || len(body) <= artifactRequestLimit || len(body) > artifactRequestLimit+4, "fixture is %d bytes, not just beyond the mirror: %v", len(body), err)
-	// Bypass the preflight to pin the actual handler's limit independently.
+
 	_, err = session.Project.ReviewRuntime(t.Context(), client.NewKey(), input.RunID, "artifact",
 		json.RawMessage(body), &client.Claim{ReviewWriter: store.writers[input.RunID]})
 	testassert.False(t, !api.IsCode(err, api.CodeInvalidRequest) || !strings.Contains(err.Error(), "request body is too large"), "request beyond the mirror was not rejected at the body boundary: %v", err)

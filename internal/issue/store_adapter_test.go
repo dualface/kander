@@ -91,7 +91,7 @@ func TestIssueStoreEntrypoints(t *testing.T) {
 		readySpec := strings.Replace(cur.Text, "## DISCUSSION", "## DISCUSSION\n\n- SELF_REVIEW: PASS", 1)
 		readySpec = strings.ReplaceAll(readySpec, board.Placeholder, "Completed.")
 		readySpec = strings.Replace(readySpec, "## SUMMARY", "## SUMMARY\n\nFixed in commit "+strings.Repeat("a", 40)+".", 1)
-		if _, err := tx.UpdateDocument(imported.TaskID, board.UpdateOptions{
+		if err := tx.UpdateDocumentFull(imported.TaskID, board.UpdateOptions{
 			Document:         "spec.md",
 			Text:             readySpec,
 			ExpectedRevision: cur.Revision,
@@ -123,10 +123,10 @@ func TestIssueStoreEntrypoints(t *testing.T) {
 				Requirements: map[string]string{"PMQA": "N/A: test", "Security": "N/A: test"},
 			}},
 		}
-		if _, err := tx.CreateReviewPlan(plan, nil); err != nil {
+		if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
 			return err
 		}
-		v, err := tx.AggregateReviewBatch("issue-batch-1")
+		v, err := tx.ReadReviewBatchView("issue-batch-1")
 		if err != nil {
 			return err
 		}
@@ -141,7 +141,7 @@ func TestIssueStoreEntrypoints(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.CloseReviewBatch(closeReq, board.ReviewGitEvidence{
+		if _, err := tx.CloseReviewBatchFull(closeReq, board.ReviewGitEvidence{
 			CWD:        "/repo",
 			Head:       strings.Repeat("a", 40),
 			Edges:      edges,

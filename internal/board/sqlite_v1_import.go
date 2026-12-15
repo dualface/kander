@@ -5,43 +5,32 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
 type V1AtomicRemnant struct {
-	Path         string
-	Target       string
-	TargetExists bool
-	Same         bool
+	Path, Target       string
+	TargetExists, Same bool
 }
 
 type V1Card struct {
-	TaskID         string
-	State          string
-	LegacyFile     bool
-	Spec           string
-	SpecRawBytes   int64
-	DefaultedSize  bool
-	Group          string
-	Revision       uint64
-	OperationID    string
-	ContractFrozen bool
-	Documents      map[string][]byte
+	TaskID, State, Spec, Group, OperationID   string
+	LegacyFile, DefaultedSize, ContractFrozen bool
+	SpecRawBytes                              int64
+	Revision                                  uint64
+	Documents                                 map[string][]byte
 }
 
 type V1DirectorySnapshot struct {
-	Root          string
-	Digest        string
+	Root, Digest  string
 	FileCount     int
 	TotalBytes    int64
 	Cards         map[string]V1Card
@@ -53,13 +42,6 @@ type V1DirectorySnapshot struct {
 	DefaultedSize []string
 }
 
-type V1ImportResult struct {
-	AddedTasks       int
-	ExistingTasks    []string
-	SkippedConflicts []string
-	ImportedFiles    int
-}
-
 func ReadV1Directory(ctx context.Context, root string, progress func(done, total int, bytes int64)) (V1DirectorySnapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -68,14 +50,11 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 	if err != nil {
 		return V1DirectorySnapshot{}, err
 	}
-	exists, err := fs.DirectoryExists(absRoot, absRoot)
-	if err != nil {
+	if exists, err := fs.DirectoryExists(absRoot, absRoot); err != nil {
 		return V1DirectorySnapshot{}, err
+	} else if !exists {
+		return V1DirectorySnapshot{}, kanbanError("board.board_directory_does_not_exist_or_is_a_symlink", absRoot)
 	}
-	if !exists {
-		return V1DirectorySnapshot{}, kanbanError("board.invalid_board_path", root)
-	}
-
 	var allFiles []string
 	var walk func(rel string) error
 	walk = func(rel string) error {
@@ -111,24 +90,19 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 	slices.Sort(allFiles)
 
 	out := V1DirectorySnapshot{
-		Root:         absRoot,
-		Cards:        map[string]V1Card{},
-		SharedFiles:  map[string][]byte{},
-		Records:      map[ImportRecordKey][]string{},
-		RecordOwners: map[ImportRecordKey][]string{},
-		CardRefs:     map[ImportRecordKey][]string{},
+		Root: absRoot, Cards: map[string]V1Card{}, SharedFiles: map[string][]byte{},
+		Records: map[ImportRecordKey][]string{}, RecordOwners: map[ImportRecordKey][]string{}, CardRefs: map[ImportRecordKey][]string{},
 	}
-
 	fileData := make(map[string][]byte, len(allFiles))
 	fileSums := make(map[string][sha256.Size]byte, len(allFiles))
+	remnantSums := make(map[string][sha256.Size]byte)
 	digestHash := sha256.New()
 
-	remnantSums := make(map[string][sha256.Size]byte)
 	for i, rel := range allFiles {
 		if err := ctx.Err(); err != nil {
 			return V1DirectorySnapshot{}, err
 		}
-		if isPendingOperationPath(rel) {
+		if strings.HasPrefix(rel, ".kander/operations/pending/") {
 			return V1DirectorySnapshot{}, kanbanError("board.transaction_pending", rel)
 		}
 		data, err := fs.ReadRegularFile(absRoot, filepath.Join(absRoot, filepath.FromSlash(rel)))
@@ -142,13 +116,9 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 		if target, ok := ImportAtomicRemnant(rel); ok {
 			out.Remnants = append(out.Remnants, V1AtomicRemnant{Path: rel, Target: target})
 			remnantSums[rel] = sum
-			if progress != nil {
-				progress(i+1, len(allFiles), out.TotalBytes)
-			}
-			continue
+		} else {
+			fileData[rel], fileSums[rel] = data, sum
 		}
-		fileData[rel] = data
-		fileSums[rel] = sum
 		if progress != nil {
 			progress(i+1, len(allFiles), out.TotalBytes)
 		}
@@ -156,15 +126,13 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 	for i := range out.Remnants {
 		rem := &out.Remnants[i]
 		if targetSum, ok := fileSums[rem.Target]; ok {
-			rem.TargetExists = true
-			rem.Same = remnantSums[rem.Path] == targetSum
+			rem.TargetExists, rem.Same = true, remnantSums[rem.Path] == targetSum
 		}
 	}
 	out.Digest = hex.EncodeToString(digestHash.Sum(nil))
 
 	groups := map[string][]string{}
 	versions := map[string]versionRecord{}
-
 	for _, rel := range allFiles {
 		data, ok := fileData[rel]
 		if !ok {
@@ -196,25 +164,23 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 		state := top
 		name, subPath, inDir := strings.Cut(rest, "/")
 		if !inDir {
-			if strings.HasSuffix(name, ".md") {
-				id := strings.TrimSuffix(name, ".md")
-				if !taskIDRe.MatchString(id) {
-					continue
-				}
-				if _, dup := out.Cards[id]; dup {
-					return V1DirectorySnapshot{}, fmt.Errorf("duplicate v1 task card %q", id)
-				}
-				card, err := buildV1Card(id, state, true, data)
-				if err != nil {
-					return V1DirectorySnapshot{}, err
-				}
-				out.Cards[id] = card
-				if card.DefaultedSize {
-					out.DefaultedSize = append(out.DefaultedSize, id)
-				}
-				if card.Group != "" {
-					groups[card.Group] = append(groups[card.Group], id)
-				}
+			id, ok := strings.CutSuffix(name, ".md")
+			if !ok || !taskIDRe.MatchString(id) {
+				continue
+			}
+			if _, dup := out.Cards[id]; dup {
+				return V1DirectorySnapshot{}, fmt.Errorf("duplicate v1 task card %q", id)
+			}
+			card, err := buildV1Card(id, state, true, data)
+			if err != nil {
+				return V1DirectorySnapshot{}, err
+			}
+			out.Cards[id] = card
+			if card.DefaultedSize {
+				out.DefaultedSize = append(out.DefaultedSize, id)
+			}
+			if card.Group != "" {
+				groups[card.Group] = append(groups[card.Group], id)
 			}
 			continue
 		}
@@ -224,11 +190,7 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 		}
 		card, exists := out.Cards[id]
 		if !exists {
-			card = V1Card{
-				TaskID:    id,
-				State:     state,
-				Documents: map[string][]byte{},
-			}
+			card = V1Card{TaskID: id, State: state, Documents: map[string][]byte{}}
 		} else if card.State != state || card.LegacyFile {
 			return V1DirectorySnapshot{}, fmt.Errorf("duplicate v1 task card %q across states or forms", id)
 		}
@@ -263,9 +225,7 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 			out.DefaultedSize = append(out.DefaultedSize, id)
 		}
 		if v, ok := versions[id]; ok {
-			card.Revision = v.Revision
-			card.OperationID = v.OperationID
-			card.ContractFrozen = v.ContractFrozen
+			card.Revision, card.OperationID, card.ContractFrozen = v.Revision, v.OperationID, v.ContractFrozen
 		} else {
 			card.Revision = 1
 		}
@@ -276,7 +236,6 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 		slices.Sort(groups[g])
 		groups[g] = slices.Compact(groups[g])
 	}
-
 	owners, err := resolveV1RecordOwners(out.Records, fileData, groups, out.CardRefs)
 	if err != nil {
 		return V1DirectorySnapshot{}, err
@@ -286,71 +245,36 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 }
 
 func isIgnoredExportArtifact(slash string, isDir bool) bool {
-	if slash == "export-manifest.json" && !isDir {
-		return true
-	}
-	if slash == "meta" || strings.HasPrefix(slash, "meta/") {
-		return true
-	}
-	return false
-}
-
-func isPendingOperationPath(rel string) bool {
-	return strings.HasPrefix(rel, ".kander/operations/pending/")
+	return (slash == "export-manifest.json" && !isDir) || slash == "meta" || strings.HasPrefix(slash, "meta/")
 }
 
 func buildV1Card(id, state string, legacyFile bool, raw []byte) (V1Card, error) {
 	if !utf8.Valid(raw) {
 		return V1Card{}, kanbanError("board.task_document_is_not_valid_utf_8", id)
 	}
-	entry := Entry{
-		TaskID: id,
-		State:  state,
-		Kind:   "large",
-	}
+	entry := Entry{TaskID: id, State: state, Kind: "large", Path: state + "/" + id, Document: state + "/" + id + "/spec.md"}
 	if legacyFile {
-		entry.Path = state + "/" + id + ".md"
-		entry.Document = entry.Path
-		entry.Kind = "small"
-	} else {
-		entry.Path = state + "/" + id
-		entry.Document = entry.Path + "/spec.md"
+		entry.Path, entry.Document, entry.Kind = state+"/"+id+".md", state+"/"+id+".md", "small"
 	}
 	group, defaulted := ImportCardDetails(entry, raw)
-	spec := string(raw)
-	defaultedFlag := false
+	spec, defaultedFlag := string(raw), false
 	if defaulted != "" {
-		spec = defaulted
-		defaultedFlag = true
+		spec, defaultedFlag = defaulted, true
 	} else if legacyFile {
 		normalized, _ := normalizeLegacyCard(spec)
 		if len(fieldLines(normalized, FieldSize)) == 0 {
-			spec = DefaultedSizeText(normalized)
-			defaultedFlag = true
+			spec, defaultedFlag = DefaultedSizeText(normalized), true
 		} else {
 			spec = normalized
 		}
 	}
 	return V1Card{
-		TaskID:        id,
-		State:         state,
-		LegacyFile:    legacyFile,
-		Spec:          spec,
-		SpecRawBytes:  int64(len(raw)),
-		DefaultedSize: defaultedFlag,
-		Group:         group,
-		Documents: map[string][]byte{
-			"spec.md": []byte(spec),
-		},
+		TaskID: id, State: state, LegacyFile: legacyFile, Spec: spec, SpecRawBytes: int64(len(raw)),
+		DefaultedSize: defaultedFlag, Group: group, Documents: map[string][]byte{"spec.md": []byte(spec)},
 	}, nil
 }
 
-func resolveV1RecordOwners(
-	records map[ImportRecordKey][]string,
-	fileData map[string][]byte,
-	groups map[string][]string,
-	refs map[ImportRecordKey][]string,
-) (map[ImportRecordKey][]string, error) {
+func resolveV1RecordOwners(records map[ImportRecordKey][]string, fileData map[string][]byte, groups map[string][]string, refs map[ImportRecordKey][]string) (map[ImportRecordKey][]string, error) {
 	out := make(map[ImportRecordKey][]string, len(records))
 	for key, files := range records {
 		if key.Kind == "operation" {
@@ -375,19 +299,15 @@ func resolveV1RecordOwners(
 	return out, nil
 }
 
-func v1OwnersForKey(
-	key ImportRecordKey,
-	files []string,
-	fileData map[string][]byte,
-	groups map[string][]string,
-	refs []string,
-) ([]string, error) {
+func v1OwnersForKey(key ImportRecordKey, files []string, fileData map[string][]byte, groups map[string][]string, refs []string) ([]string, error) {
 	invalid := func() error {
 		return fmt.Errorf("cannot determine ownership of v1 board record %s %q", key.Kind, key.ID)
 	}
 	switch key.Kind {
-	case "version", "execution", "review-task", "prune":
+	case "version", "execution", "review-task", "prune", "service-claim":
 		return []string{key.ID}, nil
+	case "service-group-claim":
+		return slices.Clone(groups[key.ID]), nil
 	case "group":
 		ids := slices.Clone(groups[key.ID])
 		for _, p := range files {
@@ -421,10 +341,6 @@ func v1OwnersForKey(
 			}
 		}
 		return ids, nil
-	case "service-claim":
-		return []string{key.ID}, nil
-	case "service-group-claim":
-		return slices.Clone(groups[key.ID]), nil
 	case "service-start-order":
 		var o struct {
 			TaskID string `json:"task_id"`
@@ -434,11 +350,8 @@ func v1OwnersForKey(
 		}
 		return nil, nil
 	case "residual":
-		if strings.HasPrefix(key.ID, "cards/") && strings.HasSuffix(key.ID, ".json") {
-			id := strings.TrimSuffix(strings.TrimPrefix(key.ID, "cards/"), ".json")
-			if taskIDRe.MatchString(id) {
-				return []string{id}, nil
-			}
+		if id, ok := strings.CutSuffix(strings.TrimPrefix(key.ID, "cards/"), ".json"); ok && strings.HasPrefix(key.ID, "cards/") && taskIDRe.MatchString(id) {
+			return []string{id}, nil
 		}
 		return nil, nil
 	case "service-receipt", "service-outbox", "service-roster", "service-group":
@@ -476,28 +389,24 @@ func v1OwnersForKey(
 	return nil, invalid()
 }
 
-func v1OperationOwners(
-	key ImportRecordKey,
-	file string,
-	fileData map[string][]byte,
-	groups map[string][]string,
-	owners map[ImportRecordKey][]string,
-) ([]string, error) {
-	invalid := func() error {
-		return fmt.Errorf("cannot determine ownership of v1 board record %s %q", key.Kind, key.ID)
+func v1OperationOwners(key ImportRecordKey, file string, fileData map[string][]byte, groups map[string][]string, owners map[ImportRecordKey][]string) ([]string, error) {
+	var op struct {
+		Phase     string            `json:"phase"`
+		Revisions map[string]uint64 `json:"revisions"`
+		Groups    []string          `json:"groups,omitempty"`
+		Files     []struct {
+			Path string `json:"path"`
+		} `json:"files,omitempty"`
 	}
-	var op OperationRecord
 	if err := json.Unmarshal(fileData[file], &op); err != nil || op.Phase != "committed" {
-		return nil, invalid()
+		return nil, fmt.Errorf("cannot determine ownership of v1 board record %s %q", key.Kind, key.ID)
 	}
 	ids := slices.Collect(maps.Keys(op.Revisions))
 	for _, group := range op.Groups {
 		ids = append(ids, groups[group]...)
 	}
 	for _, changed := range op.Files {
-		p := strings.ReplaceAll(changed.Path, "\\", "/")
-		rec := classifyLegacyBoardRecord(p)
-		ids = append(ids, owners[rec]...)
+		ids = append(ids, owners[classifyLegacyBoardRecord(strings.ReplaceAll(changed.Path, "\\", "/"))]...)
 	}
 	return ids, nil
 }
@@ -513,9 +422,8 @@ func isV1PrimaryRecord(kind, p string) bool {
 		return len(parts) >= 4 && parts[3] == "batches"
 	case "review-plan":
 		return len(parts) >= 4 && parts[3] == "plans"
-	default:
-		return false
 	}
+	return false
 }
 
 func uniqueSortedIDs(ids []string) []string {
@@ -525,83 +433,6 @@ func uniqueSortedIDs(ids []string) []string {
 	out := slices.Clone(ids)
 	slices.Sort(out)
 	return slices.Compact(out)
-}
-
-func (tx *Tx) ApplyV1Snapshot(snap V1DirectorySnapshot, skipConflicts bool) (V1ImportResult, error) {
-	var res V1ImportResult
-	skipped := map[string]bool{}
-	for _, id := range sortedMapKeys(snap.Cards) {
-		card := snap.Cards[id]
-		exists, err := tx.TaskExists(id)
-		if err != nil {
-			return V1ImportResult{}, err
-		}
-		if exists {
-			existingRow, _, err := tx.GetTaskRow(id)
-			if err != nil {
-				return V1ImportResult{}, err
-			}
-			existingSpec, _, err := tx.ReadDocument(id, "spec.md")
-			if err != nil {
-				return V1ImportResult{}, err
-			}
-			if existingRow.Summary.State == card.State && string(existingSpec) == card.Spec {
-				res.ExistingTasks = append(res.ExistingTasks, id)
-				continue
-			}
-			if !skipConflicts {
-				return V1ImportResult{}, fmt.Errorf("import conflict for task %q", id)
-			}
-			skipped[id] = true
-			res.SkippedConflicts = append(res.SkippedConflicts, id)
-			continue
-		}
-		rev := card.Revision
-		if rev == 0 {
-			rev = 1
-		}
-		if err := tx.PutTaskRaw(id, card.State, rev, card.OperationID, card.ContractFrozen, card.Spec, "null"); err != nil {
-			return V1ImportResult{}, err
-		}
-		for _, docPath := range sortedMapKeys(card.Documents) {
-			if docPath == "spec.md" {
-				continue
-			}
-			if err := tx.PutDocumentNoBump(id, docPath, card.Documents[docPath]); err != nil {
-				return V1ImportResult{}, err
-			}
-			res.ImportedFiles++
-			if strings.HasPrefix(docPath, "dispatches/") && strings.HasSuffix(docPath, "/intent.json") {
-				statePath := strings.TrimSuffix(docPath, "/intent.json") + "/state.json"
-				if _, hasState := card.Documents[statePath]; !hasState {
-					var d Dispatch
-					if json.Unmarshal(card.Documents[docPath], &d) == nil && d.Input.TaskID == id && validDispatchID(d.Input.ID) {
-						if err := tx.PutDocumentNoBump(id, statePath, card.Documents[docPath]); err != nil {
-							return V1ImportResult{}, err
-						}
-					}
-				}
-			}
-		}
-		res.AddedTasks++
-		res.ImportedFiles++
-	}
-
-	for _, rel := range sortedMapKeys(snap.SharedFiles) {
-		key := classifyLegacyBoardRecord(rel)
-		if key.Kind == "version" || key.Kind == "operation" || key.Kind == "runtime" {
-			continue
-		}
-		if len(skipped) > 0 && slices.ContainsFunc(snap.RecordOwners[key], func(id string) bool { return skipped[id] }) {
-			continue
-		}
-		data := snap.SharedFiles[rel]
-		if err := tx.applyLegacyControlRecord(rel, key, data); err != nil {
-			return V1ImportResult{}, err
-		}
-		res.ImportedFiles++
-	}
-	return res, nil
 }
 
 func classifyLegacyBoardRecord(rel string) ImportRecordKey {
@@ -616,13 +447,9 @@ func classifyLegacyBoardRecord(rel string) ImportRecordKey {
 	sub := strings.Join(path, "/")
 	switch group {
 	case ResidualControlGroup:
-		switch {
-		case len(path) == 1 && (path[0] == "seq.json" || path[0] == "index.json" || path[0] == "activation.json"):
+		if (len(path) == 1 && (path[0] == "seq.json" || path[0] == "index.json" || path[0] == "activation.json")) ||
+			(len(path) == 2 && path[0] == "cards" && func() bool { _, ok := importJSONID(path[1:], taskIDRe.MatchString); return ok }()) {
 			return ImportRecordKey{Kind: "residual", ID: sub}
-		case len(path) == 2 && path[0] == "cards":
-			if _, ok := importJSONID(path[1:], taskIDRe.MatchString); ok {
-				return ImportRecordKey{Kind: "residual", ID: sub}
-			}
 		}
 	case ServiceControlGroup:
 		switch path[0] {
@@ -650,7 +477,7 @@ func classifyLegacyBoardRecord(rel string) ImportRecordKey {
 				return ImportRecordKey{Kind: "service-outbox", ID: strings.TrimSuffix(path[1], ".json")}
 			}
 		case "publication-rosters", "integration-rosters":
-			if _, _, _, ok := parseLegacyRosterPath(path); ok {
+			if validLegacyRosterPath(path) {
 				return ImportRecordKey{Kind: "service-roster", ID: sub}
 			}
 		case "requests", "deliveries", "delivered", "delivery-history", "integrations", "task-integrations", "publications", "review-writers", "issue-results", "coordinator-leases":
@@ -662,246 +489,27 @@ func classifyLegacyBoardRecord(rel string) ImportRecordKey {
 	return ImportRecordKey{}
 }
 
-func (tx *Tx) applyLegacyControlRecord(rel string, key ImportRecordKey, data []byte) error {
-	switch key.Kind {
-	case "service-claim":
-		var rec struct {
-			TaskID       string    `json:"task_id"`
-			ClientID     string    `json:"client_id"`
-			ExecutionID  string    `json:"execution_id"`
-			Owner        string    `json:"owner"`
-			Generation   uint64    `json:"generation"`
-			Status       string    `json:"status"`
-			ExpiresAt    time.Time `json:"expires_at"`
-			RenewedAt    time.Time `json:"renewed_at"`
-			StartOrderID string    `json:"start_order_id"`
-		}
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("invalid v2-beta claim record %q: %w", rel, err)
-		}
-		taskID := rec.TaskID
-		if taskID == "" {
-			taskID = key.ID
-		}
-		return tx.PutClaim(StoredClaim{
-			TaskID:       taskID,
-			ClientID:     rec.ClientID,
-			ExecutionID:  rec.ExecutionID,
-			Owner:        rec.Owner,
-			Generation:   rec.Generation,
-			Status:       rec.Status,
-			ExpiresAt:    formatLegacyTime(rec.ExpiresAt),
-			RenewedAt:    formatLegacyTime(rec.RenewedAt),
-			StartOrderID: rec.StartOrderID,
-			Payload:      data,
-			UpdatedAt:    tx.nowText(),
-		})
-	case "service-group-claim":
-		var rec struct {
-			GroupID     string    `json:"group_id"`
-			TaskID      string    `json:"task_id"`
-			ClientID    string    `json:"client_id"`
-			ExecutionID string    `json:"execution_id"`
-			Owner       string    `json:"owner"`
-			Generation  uint64    `json:"generation"`
-			Status      string    `json:"status"`
-			ExpiresAt   time.Time `json:"expires_at"`
-			RenewedAt   time.Time `json:"renewed_at"`
-		}
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("invalid v2-beta group claim record %q: %w", rel, err)
-		}
-		groupID := rec.GroupID
-		if groupID == "" {
-			groupID = rec.TaskID
-		}
-		if groupID == "" {
-			groupID = key.ID
-		}
-		return tx.PutGroupClaim(StoredGroupClaim{
-			GroupID:     groupID,
-			ClientID:    rec.ClientID,
-			ExecutionID: rec.ExecutionID,
-			Owner:       rec.Owner,
-			Generation:  rec.Generation,
-			Status:      rec.Status,
-			ExpiresAt:   formatLegacyTime(rec.ExpiresAt),
-			RenewedAt:   formatLegacyTime(rec.RenewedAt),
-			Payload:     data,
-			UpdatedAt:   tx.nowText(),
-		})
-	case "service-start-order":
-		var rec struct {
-			ID             string    `json:"id"`
-			OrderID        string    `json:"order_id"`
-			TaskID         string    `json:"task_id"`
-			TargetClientID string    `json:"target_client_id"`
-			State          string    `json:"state"`
-			Status         string    `json:"status"`
-			ExpiresAt      time.Time `json:"expires_at"`
-			UpdatedAt      time.Time `json:"updated_at"`
-		}
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("invalid v2-beta start order record %q: %w", rel, err)
-		}
-		orderID := rec.ID
-		if orderID == "" {
-			orderID = rec.OrderID
-		}
-		if orderID == "" {
-			orderID = key.ID
-		}
-		status := rec.State
-		if status == "" {
-			status = rec.Status
-		}
-		updatedAt := formatLegacyTime(rec.UpdatedAt)
-		if updatedAt == "" {
-			updatedAt = tx.nowText()
-		}
-		return tx.PutStartOrder(StoredStartOrder{
-			OrderID:        orderID,
-			TaskID:         rec.TaskID,
-			TargetClientID: rec.TargetClientID,
-			Status:         status,
-			ExpiresAt:      formatLegacyTime(rec.ExpiresAt),
-			Payload:        data,
-			UpdatedAt:      updatedAt,
-		})
-	case "service-receipt":
-		var rec struct {
-			Key       string          `json:"key"`
-			Operation string          `json:"operation"`
-			Digest    string          `json:"digest"`
-			Status    string          `json:"status"`
-			HTTP      int             `json:"http"`
-			Body      json.RawMessage `json:"body"`
-			CreatedAt time.Time       `json:"created_at"`
-		}
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("invalid v2-beta receipt record %q: %w", rel, err)
-		}
-		createdAt := formatLegacyTime(rec.CreatedAt)
-		if createdAt == "" {
-			createdAt = tx.nowText()
-		}
-		return tx.PutReceipt(StoredReceipt{
-			ReceiptKey:     key.ID,
-			IdempotencyKey: rec.Key,
-			Operation:      rec.Operation,
-			Digest:         rec.Digest,
-			Status:         rec.Status,
-			IsLive:         strings.HasPrefix(key.ID, "live/") || strings.HasPrefix(key.ID, "live-"),
-			HTTPStatus:     rec.HTTP,
-			Body:           rec.Body,
-			Payload:        data,
-			CreatedAt:      createdAt,
-		})
-	case "service-outbox":
-		var rec struct {
-			OpID string `json:"op_id"`
-		}
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("invalid v2-beta outbox record %q: %w", rel, err)
-		}
-		opID := rec.OpID
-		if opID == "" {
-			opID = key.ID
-		}
-		_, err := tx.EnqueueOutbox(opID, data)
-		return err
-	case "service-roster":
-		kind, subject, idx, ok := parseLegacyRosterPath(strings.Split(key.ID, "/"))
-		if !ok {
-			return fmt.Errorf("invalid v2-beta roster path %q", rel)
-		}
-		return tx.PutRosterPart(kind, subject, idx, data)
-	case "residual":
-		if key.ID == "activation.json" {
-			var act ResidualActivation
-			if err := json.Unmarshal(data, &act); err == nil && act.Schema == residualSchema && strings.TrimSpace(act.ActivatedAt) != "" {
-				if err := tx.SetMeta(metaKeyResidualActivation, string(data)); err != nil {
-					return err
-				}
-			} else {
-				var legacy struct {
-					ActivatedAt string `json:"activated_at"`
-				}
-				if err := json.Unmarshal(data, &legacy); err == nil && strings.TrimSpace(legacy.ActivatedAt) != "" {
-					wrapped, err := json.Marshal(ResidualActivation{Schema: residualSchema, ActivatedAt: legacy.ActivatedAt})
-					if err != nil {
-						return err
-					}
-					if err := tx.SetMeta(metaKeyResidualActivation, string(wrapped)); err != nil {
-						return err
-					}
-				} else if err := tx.SetMeta(metaKeyResidualActivation, strings.TrimSpace(string(data))); err != nil {
-					return err
-				}
-			}
-		}
-		return tx.PutGroupDocument(ResidualControlGroup, key.ID, data)
-	}
-	if rest, ok := strings.CutPrefix(rel, ".kander/groups/"); ok {
-		groupID, docPath, ok := strings.Cut(rest, "/")
-		if !ok {
-			return errors.New("invalid v1 group record path: " + rel)
-		}
-		return tx.PutGroupDocument(groupID, docPath, data)
-	}
-	if rest, ok := strings.CutPrefix(rel, ".kander/issue-results/v1/"); ok {
-		return tx.PutGroupDocument(V1IssueResultsGroup, rest, data)
-	}
-	return fmt.Errorf("unhandled legacy record %q", rel)
-}
-
-func formatLegacyTime(ts time.Time) string {
-	if ts.IsZero() {
-		return ""
-	}
-	return ts.UTC().Format(time.RFC3339Nano)
-}
-
-func parseLegacyRosterPath(parts []string) (kind, subject string, partIndex int, ok bool) {
-	if len(parts) < 3 {
-		return "", "", 0, false
-	}
-	kind = parts[0]
-	if kind != "publication-rosters" && kind != "integration-rosters" {
-		return "", "", 0, false
+func validLegacyRosterPath(parts []string) bool {
+	if len(parts) < 3 || (parts[0] != "publication-rosters" && parts[0] != "integration-rosters") {
+		return false
 	}
 	file := parts[len(parts)-1]
 	if !importJSONFile(file) {
-		return "", "", 0, false
+		return false
 	}
-	var subjParts []string
+	var subj []string
 	if file == "head.json" {
-		subjParts = parts[1 : len(parts)-1]
-		partIndex = RosterHeadPartIndex
+		subj = parts[1 : len(parts)-1]
 	} else if len(parts) >= 4 && parts[len(parts)-2] == "parts" {
-		subjParts = parts[1 : len(parts)-2]
-		stem := strings.TrimSuffix(file, ".json")
-		parsed, err := strconv.Atoi(stem)
-		if err != nil || parsed < 0 {
-			return "", "", 0, false
+		subj = parts[1 : len(parts)-2]
+		if n, err := strconv.Atoi(strings.TrimSuffix(file, ".json")); err != nil || n < 0 {
+			return false
 		}
-		partIndex = parsed
 	} else {
-		subjParts = parts[1 : len(parts)-1]
-		stem := strings.TrimPrefix(strings.TrimSuffix(file, ".json"), "part-")
-		parsed, err := strconv.Atoi(stem)
-		if err != nil || parsed < 0 {
-			return "", "", 0, false
-		}
-		partIndex = parsed
-	}
-	if len(subjParts) == 0 {
-		return "", "", 0, false
-	}
-	for _, seg := range subjParts {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", "", 0, false
+		subj = parts[1 : len(parts)-1]
+		if n, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSuffix(file, ".json"), "part-")); err != nil || n < 0 {
+			return false
 		}
 	}
-	return kind, strings.Join(subjParts, "/"), partIndex, true
+	return len(subj) > 0 && !slices.ContainsFunc(subj, func(s string) bool { return s == "" || s == "." || s == ".." })
 }

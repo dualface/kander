@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
@@ -29,9 +29,6 @@ func useEffectiveConfig(t *testing.T, cfg *config.Config, err error) {
 	t.Cleanup(func() { loadEffective = previous })
 }
 
-// Adoption can write a missing session marker when the card names the session
-// or when the agent's sessions can be found again, which only the Codex
-// rollout provider offers.
 func TestMarkerRepairableByProviderCapability(t *testing.T) {
 	useEffectiveConfig(t, config.DefaultConfig(), nil)
 	for _, test := range []struct {
@@ -62,8 +59,6 @@ func TestSessionProviderLookupRefusesUnknownAgent(t *testing.T) {
 	testassert.False(t, err == nil || err.Error() != want, "err=%v, want %q", err, want)
 }
 
-// Only an allocated session has an allocator to resolve; every other provider
-// passes the check, and a missing allocator is the same plain refusal as before.
 func TestRequireSessionAllocatorByProvider(t *testing.T) {
 	cfg := config.DefaultConfig()
 	for _, agent := range []string{"claude", "devin", "codex"} {
@@ -91,7 +86,6 @@ func TestRequireSessionAllocatorByProvider(t *testing.T) {
 	testassert.False(t, err == nil || err.Error() != want, "err=%v, want %q", err, want)
 }
 
-// receiptCheckingBackend reads the launch receipt from disk when the agent command is sent.
 type receiptCheckingBackend struct {
 	*renameTestBackend
 	receipt string
@@ -111,8 +105,6 @@ func (b *receiptCheckingBackend) RunCommand(conn terminal.Conn, pane, cwd, comma
 	return b.renameTestBackend.RunCommand(conn, pane, cwd, command, posix)
 }
 
-// The launch receipt records that the agent command was sent before the command is sent, for an
-// argv and a pane prompt alike; a failed save sends nothing.
 func TestLaunchAgentRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 	resetLang(t)
 	for _, tc := range []struct {
@@ -142,7 +134,7 @@ func TestLaunchAgentRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 				PromptDelivery: config.PromptDelivery{Mode: tc.mode, Ready: &config.PromptReady{Match: "ready", TimeoutMS: 500}},
 				warning:        func(string) {},
 			}
-			// The hook of a server-mode launch (remote_start.go).
+
 			plan.beforeAgentCommand = func() error {
 				if tc.saveErr != nil {
 					return tc.saveErr
@@ -164,8 +156,6 @@ func TestLaunchAgentRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 	}
 }
 
-// receiptReadingLauncher is tmux whose RunCommand first reads the task-launch receipts of the
-// client home from disk.
 type receiptReadingLauncher struct {
 	capsBackend
 	home string
@@ -193,8 +183,6 @@ func (b receiptReadingLauncher) RunCommand(conn terminal.Conn, pane, cwd, comman
 	return b.capsBackend.RunCommand(conn, pane, cwd, command, posix)
 }
 
-// A server-mode start binds the hook: when the agent command is sent, the receipt on disk
-// already records it.
 func TestRemoteStartRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 	skipOnWindows(t)
 	t.Setenv(remote.EnvExecutionID, "")
@@ -202,15 +190,13 @@ func TestRemoteStartRecordsTheAgentCommandBeforeSendingIt(t *testing.T) {
 	tmux, ok := terminal.Lookup("tmux")
 	testassert.True(t, ok, "tmux backend is not registered")
 	var seen []string
-	// The backend registry keeps the first backend of a name, so every run registers its own.
+
 	launcher := "receipt-reading-" + terminal.ProjectKey(t.TempDir())
 	terminal.Register(receiptReadingLauncher{capsBackend: capsBackend{Backend: tmux, name: launcher, caps: tmux.Capabilities()}, home: session.Home, seen: &seen})
 	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", launcher, card.TaskID)))
 	testassert.False(t, len(seen) != 1 || seen[0] != remote.AgentCommandSent, "receipts when the agent command was sent: %q", seen)
 }
 
-// A server-mode start flushes the sent mark before it sends the agent command: when the flush
-// fails, the command is never sent.
 func TestRemoteStartSendsNothingWhenTheSentMarkCannotBeFlushed(t *testing.T) {
 	skipOnWindows(t)
 	t.Setenv(remote.EnvExecutionID, "")
@@ -257,13 +243,6 @@ const (
 	agyOtherConversation    = "agy-conversation-of-another-launch"
 )
 
-// agyConversationWriter stands in for agy. When discovery opens its scan after
-// the launch, it writes the conversation agy would have created for the
-// instruction the launch command passed to --prompt-interactive, and a
-// conversation of another launch whose first request only starts with that
-// instruction. The request is read from the launch command, never from the
-// facts discovery received, so the wrapped provider binds the conversation only
-// when it was handed the same, complete instruction.
 type agyConversationWriter struct {
 	sessionDiscoverer
 	t       *testing.T
@@ -280,10 +259,6 @@ func (w agyConversationWriter) Scan(l sessionLaunch, previous map[string]struct{
 	return w.sessionDiscoverer.Scan(l, previous)
 }
 
-// launchedAgyRequest returns the instruction a launch command passes to agy as
-// the value of --prompt-interactive, decoded from its POSIX quoting: a single
-// quote inside the value, such as one in the temporary directory of the task
-// file, is written as '"'"'.
 func launchedAgyRequest(t *testing.T, command string) string {
 	t.Helper()
 	const flag = " --prompt-interactive '"
@@ -294,9 +269,6 @@ func launchedAgyRequest(t *testing.T, command string) string {
 	return request
 }
 
-// fakeAgyConversations makes the next agy launch create its conversation from
-// the command the launch sent to the terminal, which command returns, and
-// counts the discovery scans.
 func fakeAgyConversations(t *testing.T, command func() string) *int {
 	t.Helper()
 	const mode = "hook:agy-transcript"
@@ -397,8 +369,7 @@ func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
 						}
 						want = append(want, "--trust", "--force", "--resume", ref)
 					case "pi":
-						// pi became a built-in after the four original agents; this case
-						// pins its initial baseline rather than pre-change output.
+
 						flag := "--session-id"
 						if resume {
 							flag = "--session"
@@ -465,7 +436,6 @@ func TestBuiltinAgentArgumentsMatchPreChangeOutput(t *testing.T) {
 						got, err := agentArguments(agent, model, tier, AgentSession{Agent: agent, Reference: ref}, resume, cfg)
 						if resume && !hasSession && resumableAgent(t, cfg, agent) {
 							testassert.
-								// Resuming without a session ID continues no session.
 								False(t, err == nil || got != nil, "args=%q err=%v, want an error and no arguments", got, err)
 							return
 						}
@@ -483,9 +453,7 @@ func TestBuiltinStartWithRenameDisabledKeepsPromptOnArgv(t *testing.T) {
 	root, _, bin := setupBoard(t)
 	herdrLog := installHerdr(t, root, bin)
 	var captured []string
-	// onLaunch runs once the launch instruction is known, which is after the
-	// pre-launch session snapshot, so it can stand in for an agent that writes
-	// its session then.
+
 	var onLaunch func(args []string)
 	previous := newShellInvocation
 	newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
@@ -520,7 +488,7 @@ func TestBuiltinStartWithRenameDisabledKeepsPromptOnArgv(t *testing.T) {
 				captured = nil
 				agyConversation := ""
 				if definition.Session.Mode == "hook:agy-transcript" {
-					// The fake agy writes the conversation the launch created.
+
 					agyConversation = "agy-" + launcher
 					onLaunch = func(args []string) {
 						writeAgyTranscript(t, agyBrainDir(t), agyConversation, agyTranscriptLine(args[len(args)-1]))
@@ -535,12 +503,12 @@ func TestBuiltinStartWithRenameDisabledKeepsPromptOnArgv(t *testing.T) {
 				testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log.send-keys"))), "argv path sent keys")
 				testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(herdrLog+".prompt"))), "argv path used agent prompt")
 				if discovered {
-					snapshot, err := board.ReadSnapshot(root, id)
+					snapshot, err := boardtest.ReadSnapshot(root, id)
 					testassert.NoErr(t, err)
 					testassert.Contains(t, snapshot.Text, "- SESSION: "+agent+" "+agent+"-session\n", "card session was not persisted")
 				}
 				if agyConversation != "" {
-					snapshot, err := board.ReadSnapshot(root, id)
+					snapshot, err := boardtest.ReadSnapshot(root, id)
 					testassert.NoErr(t, err)
 					testassert.Contains(t, snapshot.Text, "- SESSION: agy "+agyConversation+"\n", "the discovered conversation was not written to the card")
 				}
@@ -559,8 +527,6 @@ func TestPiStartUsesAGeneratedUUIDSession(t *testing.T) {
 	testassert.DeepEq(t, got[:3], []string{"--approve", "--session-id", session.Reference}, "start argv")
 }
 
-// orchestratorRolloutWriter reads what the terminal actually received, rather
-// than discovery's facts, so a mismatched instruction or directory fails.
 type orchestratorRolloutWriter struct {
 	sessionDiscoverer
 	t        *testing.T
@@ -687,8 +653,6 @@ func TestRemoteCodexOrchestratorWithoutRolloutKeepsThePane(t *testing.T) {
 	testassert.ErrContains(t, testassert.ErrOf(StartOrchestrator(request)), config.Text("launch.the_newly_started_codex_session_has_not_appeared_yet"), "missing discovery failure")
 	testassert.False(t, containerClosed(fakeRoot), "undiscovered orchestrator pane was closed")
 }
-
-// The tests drive each command the way the binary does, with the arguments after its name.
 
 func RunStartRemote(args []string) int    { return commandtest.Run(NewStartCommand(), args...) }
 func RunResumeRemote(args []string) int   { return commandtest.Run(NewResumeCommand(), args...) }

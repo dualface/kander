@@ -21,6 +21,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -29,9 +30,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// add_members is a joint review write: the coordinator of the group asks for the
-// confirmation of the holder of every started member, the new one included, and
-// the plan takes the member only after the last confirmation.
 func TestAddMembersWaitsForTheHolderOfTheNewMember(t *testing.T) {
 	r := newCoordinatedRunOf(t, 2, 1)
 	first, second := r.ids[0], r.ids[1]
@@ -75,20 +73,22 @@ func TestRemoteHistoricalResolutionVerifiesGitAndBindsOriginals(t *testing.T) {
 	requestPath := w.request(t, w.fixed(w.cover))
 	var extension board.ReviewPlanExtension
 	testassert.NoErr(t, readArchiveJSON(requestPath, &extension))
-	snapshot, err := board.ReadSnapshot(w.root, w.id)
+	snapshot, err := boardtest.ReadSnapshot(w.root, w.id)
 	testassert.NoErr(t, err)
 	text := strings.Replace(snapshot.Text, "- TASK_BRANCH: task\n", "- TASK_BRANCH: task\n- OWNER: codex\n- SESSION: codex legacy\n- WINDOW: foreground\n- STARTED_AT:\n", 1)
 	text += "\n## EXPECTED_OUTCOME\n\nResolve historical review evidence.\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] Historical originals remain intact.\n\n## OUT_OF_SCOPE\n\nNo unrelated changes.\n"
-	originalPath := filepath.Join(snapshot.Entry.Path, "reviews", resolveRun, "report.md")
-	originalReport := []byte(testkit.ReadFile(t, originalPath))
-	testassert.NoErr(t, os.WriteFile(snapshot.Entry.Document, []byte(text), 0o600))
+	originalReportStr, err := boardtest.ReadDocument(w.root, w.id, "reviews/"+resolveRun+"/report.md")
+	testassert.NoErr(t, err)
+	originalReport := []byte(originalReportStr)
+	testassert.NoErr(t, boardtest.PutDocumentRaw(w.root, w.id, "spec.md", []byte(text)))
+	v1Dir := filepath.Join(t.TempDir(), "v1")
+	testassert.NoErr(t, boardtest.ExportV1Dir(t.Context(), w.root, v1Dir))
+	originalPath := filepath.Join(v1Dir, snapshot.Entry.Path, "reviews", resolveRun, "report.md")
 	dataDir := filepath.Join(t.TempDir(), "server")
 	options := server.Options{DataDir: dataDir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	srv, err := server.Open(options)
 	testassert.NoErr(t, err)
-	// Exercise the real explicit migration boundary. Unresolved historical
-	// business work must retain its original evidence without becoming PASS.
-	imported, err := srv.Import("historical-review", "", w.root)
+	imported, err := srv.Import("historical-review", "", v1Dir)
 	testassert.NoErr(t, err)
 	info := imported.Project
 	testassert.NoErr(t, srv.Close())
@@ -111,14 +111,13 @@ func TestRemoteHistoricalResolutionVerifiesGitAndBindsOriginals(t *testing.T) {
 	identity, err := remote.ClientID(home)
 	testassert.NoErr(t, err)
 	testassert.NoErr(
-		// Keep this fixture's private identity consistent with the granted holder.
+
 		t, os.WriteFile(filepath.Join(home, "client-id"), []byte("fixture-host"), 0o600))
 	_ = identity
 	session := &remote.Session{Client: connection, Project: project, Info: info, ServerURL: httpServer.URL, Home: home}
 	testassert.NoErr(t, session.SaveCredential(remote.Credential{ServerURL: session.ServerURL, ClientID: "fixture-host", ProjectID: info.ID, TaskID: w.id, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token}))
 	testassert.NoErr(
-		// A loaded configuration may carry overlay or policy values; the scope file changes
-		// through Update.
+
 		t, testassert.ErrOf(config.Update(func(cfg *config.Config) error {
 			cfg.Server.URL, cfg.Project.Name = httpServer.URL, info.Name
 			return nil
@@ -149,17 +148,10 @@ const (
 	coordinatedHead  = "2222222222222222222222222222222222222222"
 )
 
-// coordinatedRemote is the Git remote the fixture registers its project with.
-// A test that moves cards to review sets one, because the service accepts
-// delivery facts only for a registered remote.
 var coordinatedRemote string
 
-// coordinatedClock, when set, is the clock of the fixture's server. A test that lapses a
-// lease sets it and moves it past the lease.
 var coordinatedClock func() time.Time
 
-// coordinatedRun is a group review whose cards are held by a process on host a
-// and whose reviewer runs on host b, the process that coordinates the group.
 type coordinatedRun struct {
 	t                  *testing.T
 	holder, coordinate *remote.Session
@@ -169,23 +161,16 @@ type coordinatedRun struct {
 	grants             map[string]api.ClaimGrant
 }
 
-// newCoordinatedRun plans one batch over members cards. A member after the
-// first is trashed once the plan exists, so only the first stays live.
 func newCoordinatedRun(t *testing.T, members int) *coordinatedRun {
 	t.Helper()
 	return newCoordinatedRunOf(t, members, members)
 }
 
-// newCoordinatedRunOf starts members cards of the group and plans the first
-// planned of them; a started card the plan leaves out stays live and unplanned.
 func newCoordinatedRunOf(t *testing.T, members, planned int) *coordinatedRun {
 	t.Helper()
 	return newCoordinatedRunKeeping(t, members, planned, false)
 }
 
-// newCoordinatedRunKeeping is newCoordinatedRunOf, and with keepLive the planned
-// members after the first stay live, so a run can have several live members. The
-// stranger session is a third host that holds no credential of the group.
 func newCoordinatedRunKeeping(t *testing.T, members, planned int, keepLive bool) *coordinatedRun {
 	t.Helper()
 	t.Setenv(remote.EnvExecutionID, "")
@@ -249,8 +234,6 @@ func (r *coordinatedRun) input() board.ReviewInput {
 	return board.ReviewInput{RunID: "coordinated-run", BatchID: "coordinated-batch", TaskIDs: r.ids[:1], Role: "PMQA", Reviewer: "codex", Model: "test", Effort: "high", Base: coordinatedBase, Commit: coordinatedHead, ReportLanguage: "en"}
 }
 
-// awaitHolder checks that the wait names the run and its retry, then has the
-// holder confirm the publication it names.
 func (r *coordinatedRun) awaitHolder(err error) {
 	r.t.Helper()
 	testassert.True(r.t, api.IsCode(err, api.CodeEvidenceIncomplete), "want a wait for the holder: %v", err)
@@ -262,8 +245,6 @@ func (r *coordinatedRun) awaitHolder(err error) {
 	testassert.NoErr(r.t, testassert.ErrOf(r.holder.ConfirmReviewPublication(r.t.Context(), id, r.ids[0])))
 }
 
-// assign runs the real assign command path of the coordinator for a published
-// run: it waits for the holder once, then writes the assignment.
 func (r *coordinatedRun) assign(run board.ReviewRun) {
 	r.t.Helper()
 	assignment := board.ReviewAssignment{RunID: run.RunID, BatchID: run.BatchID, Author: "coordinator", Basis: "single member fixture", Items: map[string][]string{}}
@@ -306,8 +287,6 @@ func TestCoordinatorRunPublishesAfterHolderConfirmation(t *testing.T) {
 	}
 }
 
-// inReview moves cards the holder started to review, with the delivery facts
-// the service needs for that move.
 func (r *coordinatedRun) inReview(ids ...string) {
 	r.t.Helper()
 	commit := strings.Repeat("c", 40)
@@ -326,9 +305,6 @@ func (r *coordinatedRun) inReview(ids ...string) {
 	}
 }
 
-// A coordinator that holds the group lease prepares and publishes a run of
-// review members with the same run ID, once each, with no holder confirmation.
-// The run's private writer secret is still required.
 func TestCoordinatorRunNeedsNoConfirmationForReviewMembers(t *testing.T) {
 	for _, members := range []int{1, 2} {
 		t.Run(map[int]string{1: "one member", 2: "one live of two members"}[members], func(t *testing.T) {
@@ -346,7 +322,7 @@ func TestCoordinatorRunNeedsNoConfirmationForReviewMembers(t *testing.T) {
 			run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 			run, err = r.store.Finalize(run, []byte(emptyStructuredReview))
 			testassert.NoErr(t, err)
-			// The coordinator proof alone does not publish: the run's writer is not its secret.
+
 			proof, err := r.coordinate.ReviewAuthority(t.Context(), "review-publish:"+run.RunID, run.RunID, run.TaskIDs)
 			testassert.False(t, err != nil || len(proof.CoordinatorBasis) == 0, "the coordinator proof was not chosen: %+v %v", proof, err)
 			proof.ReviewWriter = strings.Repeat("b", 64)
@@ -361,8 +337,6 @@ func TestCoordinatorRunNeedsNoConfirmationForReviewMembers(t *testing.T) {
 	}
 }
 
-// assignWithoutConfirmation runs the assign command path of the coordinator:
-// one command writes the assignment.
 func (r *coordinatedRun) assignWithoutConfirmation(run board.ReviewRun) {
 	r.t.Helper()
 	assignment := board.ReviewAssignment{RunID: run.RunID, BatchID: run.BatchID, Author: "coordinator", Basis: "coordinator write", Items: map[string][]string{}}
@@ -373,10 +347,6 @@ func (r *coordinatedRun) assignWithoutConfirmation(run board.ReviewRun) {
 	testassert.NoErr(r.t, testassert.ErrOf(remoteEvidenceAction(r.t.Context(), r.coordinate, "/host-b/clone", "assign", input, nil)), "assign needed more than the coordinator")
 }
 
-// A joint publication that was published while its members were in working (as
-// before the coordinator write existed) still answers a retry after the members
-// reached review and meet every condition: the saved result comes back, no new
-// write happens, and no request is created.
 func TestPublishedJointPublicationReplaysWhenMembersMeetCoordinatorConditions(t *testing.T) {
 	for _, members := range []int{1, 2} {
 		t.Run(map[int]string{1: "one member", 2: "two live members"}[members], func(t *testing.T) {
@@ -424,8 +394,6 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// sameView compares two aggregate views by their digest: the saved result is
-// stored compact, so its bytes differ from a freshly printed view.
 func sameView(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y board.ReviewBatchView
@@ -479,7 +447,7 @@ func remoteArchiveCLI(t *testing.T, interrupted bool) {
 	if err := os.Remove(h.fake); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	// A manual retry gets the durable run. It cannot launch another reviewer.
+
 	code, replayed, stderr := captureRun(t, args)
 	testassert.False(t, code != 0 || replayed != out, "remote replay: %d %q %s", code, replayed, stderr)
 	after, err := session.Project.Show(t.Context(), task.TaskID)
@@ -489,7 +457,6 @@ func remoteArchiveCLI(t *testing.T, interrupted bool) {
 	}
 }
 
-// remoteHarnessGroup is the task group the card of remoteReviewHarness joins; empty for none.
 var remoteHarnessGroup string
 
 func remoteReviewHarness(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool, local ...bool) (*reviewHarness, *remote.Session, api.Task, string) {
@@ -518,8 +485,7 @@ func remoteReviewHarness(t *testing.T, intercept func(http.ResponseWriter, *http
 	testassert.NoErr(t, os.WriteFile(configPath, data, 0600))
 	effective, err := config.Load(false)
 	testassert.NoErr(t, err)
-	// Register outside the checkout to keep this fixture unbound. Its active
-	// claim preserves that binding on subsequent checkout sessions (rule 7).
+
 	registrationDir := h.root
 	if len(local) > 0 && local[0] {
 		registrationDir = h.repo

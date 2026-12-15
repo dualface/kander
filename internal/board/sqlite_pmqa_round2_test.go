@@ -732,7 +732,7 @@ func TestSQLiteSelfExecutedGroupRedeliveryInSameCycleUsesGitVerifier(t *testing.
 func TestSQLiteImportedReauthorizedDispatchReauthorizeAndAccept(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	baseTime := time.Date(2026, 12, 15, 19, 0, 0, 0, time.UTC)
+	baseTime := time.Now().UTC().Truncate(time.Second)
 
 	taskID := "20261215-reauth-import-task"
 	groupID := "20261215-reauth-import-group"

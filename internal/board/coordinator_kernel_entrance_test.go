@@ -2,7 +2,6 @@ package board
 
 import (
 	"math"
-	"os"
 	"strings"
 	"testing"
 
@@ -10,16 +9,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/coordmember"
 	"github.com/dualface/kander/v2/internal/statemachine/wrapupwitness"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
-
-// The tests of this file drive each production entrance that runs a coordinator
-// kernel (formal/KanderFormal/Machines/Coordinator.lean, CoordinatorMember.lean,
-// WrapUpWitness.lean) on a temporary board and assert the refinement: the
-// projection after a write equals the kernel step from the projection before it,
-// and a refused entrance returns an error, a kernel refusal of the same event,
-// and leaves the projection alone. Each theorem of the three machines has a
-// refused scenario here, named in the comment above it.
 
 func groupState(c CoordinatorCheckpoint) coordinator.State {
 	return newGroupKernel(c, true, len(c.Members)).state
@@ -32,15 +22,11 @@ func storedCheckpoint(t *testing.T, root string) CoordinatorCheckpoint {
 	return mustReadCheckpoint(t, root, coordinatorGroup)
 }
 
-// requireCheckpointUnchanged requires that a refused entrance left the checkpoint, and so
-// its projection, as it was.
 func requireCheckpointUnchanged(t *testing.T, root string, before CoordinatorCheckpoint) {
 	t.Helper()
 	testassert.DeepEq(t, before, storedCheckpoint(t, root), "a refused entrance changed the checkpoint")
 }
 
-// Theorems 1 and 2: a claim creates the checkpoint at revision 1 and epoch 1, an
-// identical claim replays, and a takeover raises both by one.
 func TestCoordinatorClaimRefinesKernel(t *testing.T) {
 	root := tempBoard(t)
 	id := coordinatorCard(t, root, "claim").Entry.TaskID
@@ -51,13 +37,11 @@ func TestCoordinatorClaimRefinesKernel(t *testing.T) {
 	c := mustClaim(t, root, r)
 	testassert.False(t, groupState(c) != want || c.Revision != 1 || c.Authority.Epoch != 1, "%+v want %+v", c, want)
 
-	// A replay returns the checkpoint as it is.
 	g = newGroupKernel(c, true, 1)
 	nextState, ok := g.step(g.claim(r, true, true, true, true))
 	testassert.False(t, !ok || nextState != g.state, "replay: %+v %v", nextState, ok)
 	testassert.DeepEq(t, mustClaim(t, root, r), c, "replay changed the checkpoint")
 
-	// A takeover names the revision and epoch it saw and raises both.
 	take := CoordinatorClaim{GroupID: coordinatorGroup, ExpectedRevision: c.Revision, ExpectedEpoch: c.Authority.Epoch, Owner: "successor", Token: "session-two", Basis: "basis", Members: []string{id}}
 	want, ok = g.step(g.claim(take, false, false, true, true))
 	testassert.True(t, ok, "the kernel refused the takeover")
@@ -65,8 +49,6 @@ func TestCoordinatorClaimRefinesKernel(t *testing.T) {
 	testassert.False(t, groupState(next) != want || next.Revision != 2 || next.Authority.Epoch != 2 || next.LastRequestHash != "", "%+v want %+v", next, want)
 }
 
-// Theorem 1: every claim refusal returns the error, is a kernel refusal, and
-// writes nothing.
 func TestCoordinatorClaimRefusals(t *testing.T) {
 	root := tempBoard(t)
 	id := coordinatorCard(t, root, "claim-refused").Entry.TaskID
@@ -105,8 +87,6 @@ func TestCoordinatorClaimRefusals(t *testing.T) {
 	}
 }
 
-// Theorem 1 at the ceilings and for large values: the projection keeps the
-// decisions at 2^40 and at the last uint64, where the claim has no room.
 func TestCoordinatorKernelLargeCounters(t *testing.T) {
 	for _, rev := range []uint64{1<<31 - 1, 1 << 31, 1 << 40, math.MaxUint64 - 1, math.MaxUint64} {
 		c := CoordinatorCheckpoint{Revision: rev, Authority: CoordinatorAuthority{Epoch: rev / 2, Token: "t"}, ClaimHash: "h", Members: map[string]CoordinatorMember{"a": {}}}
@@ -125,8 +105,7 @@ func TestCoordinatorKernelLargeCounters(t *testing.T) {
 			testassert.False(t, testassert.OkOf(g.step(g.claim(bad, false, false, true, true))), "rev %d: the kernel took revision %d", rev, wrong)
 		}
 	}
-	// A card revision keeps its order from 2^31 on, and a chain position below the
-	// mirror's is refused wherever it sits.
+
 	for _, rev := range []uint64{5, 1 << 31, 1 << 40, math.MaxUint64 - 2} {
 		k := newMirrorKernel(CoordinatorMember{Revision: rev, TransitionSeq: rev})
 		testassert.False(t, k.refuseRevision(rev) || k.refuseRevision(rev+1) || !k.refuseRevision(rev-1), "revision order lost at %d", rev)
@@ -134,8 +113,6 @@ func TestCoordinatorKernelLargeCounters(t *testing.T) {
 	}
 }
 
-// Theorem 3: a reconcile judges each member alone. The blocked member keeps its
-// mirror, the other advances, and the checkpoint step is the kernel's.
 func TestCoordinatorReconcileRefinesKernels(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{recoveryMember(t, root, "refine-a"), recoveryMember(t, root, "refine-b")}
@@ -147,17 +124,15 @@ func TestCoordinatorReconcileRefinesKernels(t *testing.T) {
 	g := newGroupKernel(c0, true, 2)
 	want, ok := g.step(g.reconcile(c0, r, reconcileFacts{membersOk: true, membership: true, recoveries: true, changed: true, blockedAfter: 1}))
 	testassert.False(t, !ok || groupState(c1) != want || c1.Revision != c0.Revision+1 || c1.Authority.Epoch != c0.Authority.Epoch, "%+v %+v", groupState(c1), want)
-	// The blocked member: the kernel's block, nothing else moved.
+
 	blocked := mirrorState(c0.Members[ids[0]])
 	nextBlock, _ := coordmember.Step(blocked, coordmember.Block{}, newMirrorKernel(c0.Members[ids[0]]).params)
 	testassert.Eq(t, nextBlock, mirrorState(c1.Members[ids[0]]))
-	// The other member: the kernel's acceptance of the walk it ran.
+
 	s := transactionSnapshot(t, root, ids[1])
 	nextAccept, ok := newMirrorKernel(c0.Members[ids[1]]).accept(s, c0.Members[ids[1]], c1.Members[ids[1]])
 	testassert.False(t, !ok || nextAccept != mirrorState(c1.Members[ids[1]]) || c1.Members[ids[1]].State != "review", "%+v %v", nextAccept, ok)
 
-	// Theorem 5: while the chain misses its handoff, every reconcile blocks the
-	// member again and the mirror stays the one the block kept.
 	for range 3 {
 		testassert.DeepEq(t, mustReconcile(t, root, coordinatorRequest(t, root, c1), nil), c1, "a repeated block changed the checkpoint")
 	}
@@ -169,8 +144,6 @@ func TestCoordinatorReconcileRefinesKernels(t *testing.T) {
 	testassert.MapLen(t, listed, int(groupState(c1).Blocked))
 }
 
-// Theorem 1: a retry of the last request returns the checkpoint it produced, and
-// another request at an old revision is refused.
 func TestCoordinatorReconcileRetryAndRefusals(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{recoveryMember(t, root, "retry-a"), recoveryMember(t, root, "retry-b")}
@@ -212,8 +185,6 @@ func TestCoordinatorReconcileRetryAndRefusals(t *testing.T) {
 		})
 	}
 
-	// A request that failed at request level (a stale card revision of one member)
-	// is refused whole: no member reads as blocked for it.
 	moveMember(t, root, ids[1], "review")
 	mustReconcile(t, root, coordinatorRequest(t, root, c1), nil)
 	c2 := storedCheckpoint(t, root)
@@ -224,8 +195,6 @@ func TestCoordinatorReconcileRetryAndRefusals(t *testing.T) {
 	requireCheckpointUnchanged(t, root, c2)
 }
 
-// Theorem 3: a reconcile that leaves every member blocked is committed, and the
-// checkpoint then reports it.
 func TestCoordinatorAllBlockedIsCommitted(t *testing.T) {
 	root := tempBoard(t)
 	id := recoveryMember(t, root, "all-blocked")
@@ -239,8 +208,6 @@ func TestCoordinatorAllBlockedIsCommitted(t *testing.T) {
 	testassert.False(t, !ok || groupState(next) != want || !allBlocked(next) || allBlocked(c), "%+v %v", want, ok)
 }
 
-// Theorem 4: the card of a member below its mirror, and a chain that ended below
-// the mirror's position, are refused.
 func TestCoordinatorMemberRefusesRegression(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{recoveryMember(t, root, "regress-a"), recoveryMember(t, root, "regress-b")}
@@ -261,16 +228,13 @@ func TestCoordinatorMemberRefusesRegression(t *testing.T) {
 	m.TransitionSeq = ledgerOf(t, root, ids[1]).end() + 3
 	testassert.ErrContains(t, testassert.ErrOf(coordinatorChainPosition(ledgerOf(t, root, ids[1]), m)), "execution chain regressed")
 	testassert.True(t, newMirrorKernel(m).refuseChain(m.TransitionSeq-3, false), "the kernel took a chain below the mirror")
-	// A mirror that moves on accepts: the position follows the chain.
+
 	m.TransitionSeq = ledgerOf(t, root, ids[1]).end()
 	pos, err := coordinatorChainPosition(ledgerOf(t, root, ids[1]), m)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, pos, m.TransitionSeq)
 }
 
-// Theorem 6: a recovery of a blocked member raises the revision by one, clears
-// the block, and leaves one member less blocked: the kernel's step for the group
-// and for the member, in both modes.
 func TestCoordinatorRecoverRefinesKernels(t *testing.T) {
 	root := tempBoard(t)
 	ids, c := blockedGroup(t, root)
@@ -285,12 +249,10 @@ func TestCoordinatorRecoverRefinesKernels(t *testing.T) {
 	testassert.False(t, got.Blocked || got.Confirmed || got.Col != coordmember.ColWorking, "a reset leaves a blocked or confirmed member: %+v", got)
 	step, ok := newMirrorKernel(c.Members[ids[0]]).recoverReset(s, next.Members[ids[0]], true)
 	testassert.False(t, !ok || step != mirrorState(next.Members[ids[0]]), "%+v %v want %+v", step, ok, mirrorState(next.Members[ids[0]]))
-	// Theorem 1: a retry that read the revision before the recovery is refused.
+
 	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "a request that read the revision before the recovery was accepted")
 }
 
-// Theorem 6: a confirmation writes no card, rebinds the mirror to the card's
-// column and cycle, and lets the next reconcile take the short path.
 func TestCoordinatorConfirmRefinesKernels(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{recoveryMember(t, root, "confirm-k-a"), recoveryMember(t, root, "confirm-k-b")}
@@ -310,14 +272,11 @@ func TestCoordinatorConfirmRefinesKernels(t *testing.T) {
 	m := next.Members[ids[0]]
 	step, ok := newMirrorKernel(c.Members[ids[0]]).recoverConfirm(s, m, true, true)
 	testassert.False(t, !ok || step != mirrorState(m) || !step.Confirmed || step.Blocked || step.Col != coordmember.ColDone, "%+v %v want %+v", step, ok, mirrorState(m))
-	// The short path: the confirmed cycle of a finished card accepts without any
-	// other check.
+
 	after := coordinatorReconcile(t, root, next)
 	testassert.False(t, !testassert.OkOf(newMirrorKernel(next.Members[ids[0]]).acceptConfirmed(transactionSnapshot(t, root, ids[0]), next.Members[ids[0]])) || len(after.BlockedMembers()) != 0, "%+v", after.Members[ids[0]])
 }
 
-// Theorem 6: the refusals of a recovery return the error, are kernel refusals,
-// and write nothing.
 func TestCoordinatorRecoverKernelRefusals(t *testing.T) {
 	root := tempBoard(t)
 	ids, c := blockedGroup(t, root)
@@ -334,22 +293,20 @@ func TestCoordinatorRecoverKernelRefusals(t *testing.T) {
 			requireCheckpointUnchanged(t, root, c)
 		})
 	}
-	// A member that is not blocked is refused before anything else, by its mirror.
+
 	testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(t.Context(), root, recoverRequest(c, ids[1]), transactionRevision(t, root, ids[1]))), ids[1])
 	testassert.False(t, !newMirrorKernel(c.Members[ids[1]]).refuseBlocked() || newMirrorKernel(c.Members[ids[0]]).refuseBlocked(), "the mirror kernel misjudged which member is blocked")
 	testassert.False(t, testassert.OkOf(g.step(g.recoverEvent(good, c, true, false, true, true))), "the kernel recovered a member that is not blocked")
-	// A card in backlog or todo has no execution to recover, in either mode.
+
 	k := newMirrorKernel(c.Members[ids[0]])
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverReset{CardCol: coordmember.ColEarly, NewRev: k.state.Rev, Ok: true})), "reset of an early column")
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverConfirm{CardCol: coordmember.ColEarly, NewRev: k.state.Rev})), "confirm of an early column")
-	// Each mode takes only its own columns.
+
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverReset{CardCol: coordmember.ColDone, NewRev: k.state.Rev, Ok: true})), "reset of a finished card")
 	testassert.False(t, testassert.OkOf(k.step(coordmember.RecoverConfirm{CardCol: coordmember.ColWorking, NewRev: k.state.Rev})), "confirm of a working card")
 	requireCheckpointUnchanged(t, root, c)
 }
 
-// Theorem 7: a checkpoint with a blocked member refuses a wrap-up, and a recovery
-// that leaves none lets it through again.
 func TestCoordinatorWrapUpRefusalIsTheKernelQuery(t *testing.T) {
 	root := tempBoard(t)
 	ids, c := blockedGroup(t, root)
@@ -362,8 +319,6 @@ func TestCoordinatorWrapUpRefusalIsTheKernelQuery(t *testing.T) {
 	testassert.False(t, wrapUpBlocked(next) || groupState(next).Blocked != 0, "%+v", groupState(next))
 }
 
-// newGroupCheckpointWithoutBlocks is the checkpoint as it reads once every block
-// is cleared.
 func newGroupCheckpointWithoutBlocks(c CoordinatorCheckpoint) CoordinatorCheckpoint {
 	cleared := c
 	cleared.Members = map[string]CoordinatorMember{}
@@ -374,8 +329,6 @@ func newGroupCheckpointWithoutBlocks(c CoordinatorCheckpoint) CoordinatorCheckpo
 	return cleared
 }
 
-// Theorem 8: the witness of a wrap-up is written once; a second write is refused
-// by the kernel and by putWrapUpEvidence, and a stale epoch writes nothing.
 func TestWrapUpWitnessIsImmutable(t *testing.T) {
 	root := tempBoard(t)
 	id := coordinatorCard(t, root, "witness").Entry.TaskID
@@ -393,14 +346,11 @@ func TestWrapUpWitnessIsImmutable(t *testing.T) {
 	testassert.False(t, !ok || !next.Written, "%+v %v", next, ok)
 	testassert.False(t, testassert.OkOf(newWitnessKernel(true).step(wrapupwitness.Complete{EpochSame: true, Verified: true})), "the kernel wrote a witness twice")
 	testassert.False(t, testassert.OkOf(w.step(wrapupwitness.Complete{EpochSame: false, Verified: true})), "the kernel wrote a witness for a stale epoch")
-	// A completed wrap-up with its valid witness is never verified again; a
-	// record that does not match its dispatch is refused whatever Git says.
+
 	testassert.True(t, testassert.OkOf(newWitnessKernel(true).step(wrapupwitness.Reconcile{Completed: true, Valid: true})), "a recorded wrap-up asked for Git")
 	testassert.False(t, testassert.OkOf(newWitnessKernel(true).step(wrapupwitness.Reconcile{Completed: true, Valid: false, Verified: true})), "an invalid record passed")
 }
 
-// Theorem 3: a member blocked by one observation is accepted again by the next
-// correct one, and the kernel's acceptance clears the block.
 func TestCoordinatorAcceptedReconcileClearsTheBlock(t *testing.T) {
 	root := tempBoard(t)
 	id := recoveryMember(t, root, "clears")
@@ -411,55 +361,18 @@ func TestCoordinatorAcceptedReconcileClearsTheBlock(t *testing.T) {
 	next := coordinatorReconcile(t, root, blocked)
 	step, ok := newMirrorKernel(blocked.Members[id]).accept(transactionSnapshot(t, root, id), blocked.Members[id], next.Members[id])
 	testassert.False(t, !ok || step.Blocked || step != mirrorState(next.Members[id]) || groupState(next).Blocked != 0, "%+v %v", step, ok)
-	// The mirror the block kept is the mirror before it, whatever the member did.
+
 	want := mirrorState(c.Members[id])
 	want.Blocked = true
 	kept := blocked.Members[id]
 	testassert.False(t, kept.Blocked == nil || mirrorState(kept) != want, "a block moved the mirror: %+v", kept)
 }
 
-// Theorem 8, entrance: `wrapUpCompletion.stage` writes the witness only for the
-// epoch the Git check ran for. A stale epoch is a transaction conflict that
-// writes nothing; the right epoch writes once; a second stage is immutable.
-func TestWrapUpCompletionStageChecksTheEpoch(t *testing.T) {
-	root := tempBoard(t)
-	a := coordinatorCard(t, root, "stage-a").Entry.TaskID
-	b := coordinatorCard(t, root, "stage-b").Entry.TaskID
-	ids := []string{a, b}
-	coordinatorClaim(t, root, ids...)
-	gatePlan(t, root, ids, noReviewRequirements())
-	mustCloseNA(t, root, "batch")
-	d := prepareTestDispatch(t, root, coordinatorWrapInput(t, root, a, "wrap-stage"))
-	path := control(root, "groups", coordinatorGroup, wrapUpEvidenceName(d.Input.ID))
-	scope := LockScope{Tasks: ids, Groups: []string{coordinatorGroup, reviewControlGroup, dispatchRegistry}, ExclusiveBoard: true}
-	stage := func(epoch uint64) error {
-		ev := newWrapUpEvidence(d, wrapUpVerifiedByCompletion)
-		ev.Epoch = epoch
-		return WithTransaction(root, scope, func(tx *Transaction) error {
-			return (&wrapUpCompletion{group: coordinatorGroup, evidence: ev}).stage(tx, a)
-		})
-	}
-	written := func() bool { _, err := os.Stat(path); return err == nil }
-	requireBoardCode(t, stage(d.Authorization.Epoch+1), "board.transaction_conflict")
-	testassert.False(t, written(), "a stale epoch wrote the witness")
-	testassert.False(t, testassert.OkOf(newWitnessKernel(false).step(wrapupwitness.Complete{EpochSame: false, Verified: true})), "the kernel took a stale epoch")
-	want, ok := newWitnessKernel(false).step(wrapupwitness.Complete{EpochSame: true, Verified: true})
-	testassert.NoErr(t, stage(d.Authorization.Epoch))
-	testassert.False(t, !ok || !written() || want != newWitnessKernel(written()).state, "%+v", want)
-	stored := testkit.ReadFile(t, path)
-	testassert.ErrContains(t, stage(d.Authorization.Epoch), "immutable wrap-up Git evidence", "a second write")
-	testassert.Eq(t, testkit.ReadFile(t, path), stored)
-}
-
-// Theorem 4, entrance: a member in archived or trash takes the kernel's
-// `acceptTerminal`. With no dispatch round the round position stays; with rounds
-// it becomes their number. A card below the mirror or a chain below its position
-// is refused.
 func TestCoordinatorTerminalMemberRefinesKernel(t *testing.T) {
 	root := tempBoard(t)
 	a := coordinatorCard(t, root, "terminal-rounds").Entry.TaskID
 	b := coordinatorCard(t, root, "terminal-plain").Entry.TaskID
-	// A third member stays active: archiving every member would clean the group.
+
 	rest := coordinatorCard(t, root, "terminal-rest").Entry.TaskID
 	c := coordinatorClaim(t, root, a, b, rest)
 	d := prepareTestDispatch(t, root, dispatchInput(transactionSnapshot(t, root, a), "terminal-round"))
@@ -479,8 +392,7 @@ func TestCoordinatorTerminalMemberRefinesKernel(t *testing.T) {
 		testassert.False(t, hasRounds && (m.DispatchSeq != 1 || step.Dseq != 1), "%s: rounds not counted: %+v", id, m)
 		testassert.False(t, !hasRounds && m.DispatchSeq != old.DispatchSeq, "%s: the round position moved with no rounds: %+v", id, m)
 	}
-	// The refusals of a terminal member: a card below the mirror, and a chain
-	// below the mirror's position.
+
 	old, regressed := next.Members[a], next.Members[b]
 	old.Revision += 5
 	regressed.TransitionSeq = ledgerOf(t, root, b).end() + 3

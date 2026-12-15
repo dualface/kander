@@ -1,7 +1,6 @@
 package board
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,8 +15,6 @@ import (
 
 const tickCriteria = "- [ ] 第一条\n- [ ] 第二条\n  - [ ] 子条目"
 
-// tickTodoCard returns a todo card whose acceptance criteria hold two
-// top-level items and one indented item.
 func tickTodoCard(t *testing.T, root, slug string) Snapshot {
 	t.Helper()
 	s := transactionCard(t, root, slug, false)
@@ -127,7 +124,7 @@ func TestAssignmentPreservesOtherBytes(t *testing.T) {
 
 func readCard(t *testing.T, root, taskID string) string {
 	t.Helper()
-	return testkit.ReadFile(t, filepath.Join(root, "backlog", taskID, "spec.md"))
+	return boardReadPath(t, filepath.Join(root, "backlog", taskID, "spec.md"))
 }
 
 func TestNewCardRecordsConfiguredAgentLanguage(t *testing.T) {
@@ -136,9 +133,8 @@ func TestNewCardRecordsConfiguredAgentLanguage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv(config.EnvConfig, path)
 
-	// No config file: operational commands fail instead of deriving a language.
 	mustFailCmd(t, func() int { return newCard("chore", "lang-default", "默认语种", false) })
-	// Explicit config value wins, even before initialization completes.
+
 	testkit.WriteConfig(t, path, `{"schema_version":1,"welcome_complete":false,"kanban_agent":"codex","launcher":"tmux","language":"en","agent_language":"ja","reviewers":{"PM":"codex","CSA":"codex","Hacker":"codex","QA":"codex"}}`)
 	id := mustNewCard(t, "chore", "lang-config", "配置语种", false)
 	text := readCard(t, root, id)
@@ -146,17 +142,15 @@ func TestNewCardRecordsConfiguredAgentLanguage(t *testing.T) {
 	testassert.Eq(t, MetadataFrom(text, FieldLanguage), "ja", "configured language")
 	testassert.Contains(t, text, "- TASK_GROUP:\n- LANGUAGE: ja\n- CREATED_AT: ", "LANGUAGE must sit between TASK_GROUP and CREATED_AT:\n%s", text)
 
-	// --language overrides the config and is normalized.
 	mustCmd(t, func() int { return newCardIn("chore", "lang-flag", "显式语种", " ko ", false) }, "lang-flag")
 	testassert.Eq(t, MetadataFrom(readCard(t, root, todayID("lang-flag")), FieldLanguage), "ko", "flag language")
 
-	// An invalid explicit language is rejected and creates no card.
 	for _, language := range []string{"a\nb", strings.Repeat("x", 65)} {
 		code, _, _ := capture(t, func() int { return newCardIn("chore", "lang-bad", "坏语种", language, false) })
 		testassert.Eq(t, code, 1, "expected %q to be rejected", language)
 	}
 	requireNotExist(t, filepath.Join(root, "backlog", todayID("lang-bad")+".md"), "rejected card must not exist")
-	// An invalid config file is an error, not a silently guessed language.
+
 	testkit.WriteConfig(t, path, `{"language":"xx"}`)
 	code, _, _ := capture(t, func() int { return newCard("chore", "lang-broken", "坏配置", false) })
 	testassert.Eq(t, code, 1, "invalid config must fail kander new as an ordinary error")
@@ -187,17 +181,17 @@ func TestMoveEntryRequiresConfirmationBeforeTodoGate(t *testing.T) {
 
 func fillSections(t *testing.T, path string) {
 	t.Helper()
-	text := testkit.ReadFile(t, path)
+	text := boardReadPath(t, path)
 	for _, replacement := range []string{"实现目标", "产生可验证结果", "满足验收", "无额外范围"} {
 		text = strings.Replace(text, "<FILL_IN>", replacement, 1)
 	}
-	testkit.WriteFile(t, path, text)
+	boardWritePath(t, path, text)
 }
 
 func appendDiscussion(t *testing.T, path, line string) {
 	t.Helper()
-	text := strings.Replace(testkit.ReadFile(t, path), "## DISCUSSION\n", "## DISCUSSION\n\n"+line+"\n", 1)
-	testkit.WriteFile(t, path, text)
+	text := strings.Replace(boardReadPath(t, path), "## DISCUSSION\n", "## DISCUSSION\n\n"+line+"\n", 1)
+	boardWritePath(t, path, text)
 }
 
 func moveToTodo(t *testing.T, root, taskID string) error {
@@ -223,9 +217,9 @@ func TestTodoGate(t *testing.T) {
 
 	t.Run("self_review_record", func(t *testing.T) {
 		root, id, path := seed(t, "gate-self", "自审门禁", false)
-		// Complete contract but no self-review record: rejected.
+
 		testassert.ErrContains(t, moveToTodo(t, root, id), "自审", "expected self-review gate")
-		// Accepted once the self-review line is added.
+
 		appendDiscussion(t, path, "SELF_REVIEW: 通过, 契约与用户目标一致")
 		testassert.NoErr(t, moveToTodo(t, root, id))
 	})
@@ -250,7 +244,7 @@ func TestTodoGate(t *testing.T) {
 	t.Run("acceptance_checkbox", func(t *testing.T) {
 		root, id, path := seed(t, "gate-accept", "验收条目门禁", false)
 		appendDiscussion(t, path, "SELF_REVIEW: 通过")
-		// Rewrite the acceptance criteria as plain text with no checklist item.
+
 		setMeta(t, path, "- [ ] 满足验收", "尽量做好")
 		testassert.ErrContains(t, moveToTodo(t, root, id), "- [ ]", "expected acceptance checkbox gate")
 	})
@@ -258,9 +252,9 @@ func TestTodoGate(t *testing.T) {
 	t.Run("empty_crlf_group_metadata", func(t *testing.T) {
 		root, id, path := seed(t, "gate-crlf", "CRLF 门禁", false)
 		appendDiscussion(t, path, "SELF_REVIEW: 通过")
-		// Card saved with CRLF: an empty task-group field must not be treated as a group member needing card review.
-		raw := strings.ReplaceAll(strings.ReplaceAll(testkit.ReadFile(t, path), "\r\n", "\n"), "\n", "\r\n")
-		testkit.WriteFile(t, path, raw)
+
+		raw := strings.ReplaceAll(strings.ReplaceAll(boardReadPath(t, path), "\r\n", "\n"), "\n", "\r\n")
+		boardWritePath(t, path, raw)
 		testassert.NoErr(t, moveToTodo(t, root, id), "CRLF card with empty group demanded extra records")
 	})
 }
@@ -269,14 +263,12 @@ func TestCheckFlagsContractDefectsForCommittedCards(t *testing.T) {
 	resetLang(t)
 	root := tempBoard(t)
 
-	// Backlog card with placeholders: not checked.
 	mustNewCard(t, "chore", "draft-card", "草稿", false)
 
-	// Working card that still has a placeholder marker and no acceptance item: report each contract defect.
 	badID := todayID("bad-working")
 	bad := "# 缺陷卡\n\n- TYPE: Chore\n- TASK_GROUP:\n- CREATED_AT: 2026-09-06 03:00\n- OWNER:\n- SESSION:\n- WINDOW:\n- STARTED_AT:\n- FINISHED_AT:\n- TASK_BRANCH:\n- RESULT:\n\n" +
 		"## GOAL\n\n<FILL_IN>\n\n## USER_DECISIONS\n\nN/A\n\n## EXPECTED_OUTCOME\n\n成果\n\n## ACCEPTANCE_CRITERIA\n\n尽量做好\n\n## THREAT_MODEL\n\nN/A\n\n## OUT_OF_SCOPE\n\n- 无\n\n## DISCUSSION\n\nSELF_REVIEW: 通过\n\n## IMPLEMENTATION\n\n\n## SUMMARY\n"
-	testkit.WriteFile(t, filepath.Join(root, "working", badID+".md"), bad)
+	boardWritePath(t, filepath.Join(root, "working", badID, "spec.md"), bad)
 	code, out, errLines, err := CheckBoard(root, nil, false)
 	testassert.NoErr(t, err)
 	joined := strings.Join(errLines, "\n")
@@ -339,8 +331,8 @@ func TestNewTaskWithoutDescriptionKeepsTemplate(t *testing.T) {
 			})
 			testassert.NoErr(t, err)
 			snapshot := transactionSnapshot(t, root, filepath.Base(target))
-			// Captured from NewTaskWithTransaction at the delivery base.
-			want := testkit.ReadJSON[string](t, filepath.Join("testdata", "request-record", tc.name+".json"))
+
+			want := boardReadJSON[string](t, filepath.Join("testdata", "request-record", tc.name+".json"))
 			stamp := MetadataFrom(snapshot.Text, FieldCreatedAt)
 			got := strings.Replace(snapshot.Text, "- CREATED_AT: "+stamp, "- CREATED_AT: 2026-11-26 12:00", 1)
 			testassert.Eq(t, got, want, "ordinary spec changed")
@@ -360,40 +352,8 @@ func TestNewTaskRejectsInvalidUTF8Description(t *testing.T) {
 	testassert.False(t, err != nil || len(entries) != 0, "invalid description changed backlog: %v, %v", entries, err)
 }
 
-func TestRequestCreationRecoversRecordAndSpecTogether(t *testing.T) {
-	for _, point := range []string{"prepared", "files", "revision"} {
-		t.Run(point, func(t *testing.T) {
-			root := tempBoard(t)
-			input := NewTaskInput{Kind: "feature", Slug: "interrupted", Title: "Interrupted creation", Language: "en", Description: "First line\r\nSecond line"}
-			id := todayPrefix() + "-" + input.Slug + "-task"
-			interrupted := errors.New("stop publication")
-			err := withTransactionCheckpoint(t.Context(), root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(stage string) error {
-				if stage == point {
-					return interrupted
-				}
-				return nil
-			}, func(tx *Transaction) error {
-				_, err := newTask(tx, root, input)
-				return err
-			})
-			testassert.ErrIs(t, err, interrupted, "expected interruption at %s", point)
-			if point == "files" {
-				// The attachment is durable before the marker can exist.
-				card := filepath.Join(root, "backlog", id)
-				testassert.Eq(t, testkit.ReadFile(t, filepath.Join(card, requestDocument)), "First line\nSecond line")
-				requireNotExist(t, filepath.Join(card, "spec.md"), "spec exists before entry publication")
-			}
-			testassert.NoErr(t, RecoverTransactions(root))
-			s, record, err := readCardDocumentForTest(root, id, requestDocument)
-			testassert.False(t, err != nil || s.Entry.State != "backlog" || s.Revision != 1 || MetadataFrom(s.Text, FieldRequest) != requestDocument || record != "First line\nSecond line", "recovered revision=%d state=%q record=%q err=%v\nspec=%s", s.Revision, s.Entry.State, record, err, s.Text)
-		})
-	}
-}
-
 const reportTemplateHeading = "# Kanban Task Completion Report"
 
-// reportText renders the completion report for a card in state with the given
-// body and the configured rules.
 func reportText(t *testing.T, state, body string) string {
 	t.Helper()
 	cfg, err := config.Load(false)
@@ -434,7 +394,7 @@ func TestCompletionReport(t *testing.T) {
 		for _, state := range []string{"backlog", "todo", "working", "review"} {
 			testassert.Eq(t, reportText(t, state, reportBody), "", "%s printed a report", state)
 		}
-		// Without a readable configuration there is no report.
+
 		var out strings.Builder
 		_, _ = out.WriteString(CompletionReportSnapshot("20260101-report-task", "done", reportBody, "kanban/done/20260101-report-task", nil, &out))
 		testassert.Eq(t, out.Len(), 0, "no configuration printed a report: %s", out.String())

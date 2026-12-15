@@ -6,15 +6,11 @@ import (
 	"strings"
 )
 
-// ImportRecordKey identifies one indivisible record by its producer and ID.
-// Multiple files may implement the same record.
 type ImportRecordKey struct {
 	Kind string
 	ID   string
 }
 
-// ImportCardRecordReference identifies the shared record a card-local copy
-// belongs to. The copy still moves as part of its card, never on its own.
 func ImportCardRecordReference(rel string) ImportRecordKey {
 	parts := strings.Split(rel, "/")
 	if len(parts) < 3 {
@@ -31,9 +27,6 @@ func ImportCardRecordReference(rel string) ImportRecordKey {
 	return ImportRecordKey{}
 }
 
-// ImportRecord identifies a regular, slash-relative file below .kander.
-// Runtime files have kind "runtime". Unknown files (including v2-only
-// producers) return the zero key and must not be copied from a v1 input.
 func ImportRecord(rel string) ImportRecordKey {
 	parts := strings.Split(rel, "/")
 	if len(parts) < 3 || parts[0] != ".kander" {
@@ -48,12 +41,10 @@ func ImportRecord(rel string) ImportRecordKey {
 			return ImportRecordKey{"version", id}
 		}
 	case "operations":
-		// Legacy flat history is partitioned by RecoverTransactions. Recognize
-		// it on the target as the same ID, never as a second operation.
 		if len(path) == 2 && path[0] == "committed" {
 			path = path[1:]
 		}
-		if len(path) == 1 && journalName.MatchString(path[0]) {
+		if len(path) == 1 && importJournalName.MatchString(path[0]) {
 			return ImportRecordKey{"operation", strings.ToLower(strings.TrimSuffix(path[0], ".json"))}
 		}
 	case "groups":

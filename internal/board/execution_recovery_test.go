@@ -12,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// writeLegacyAttempt writes a schema 1 start attempt the way the old binary did.
 func writeLegacyAttempt(root string, s Snapshot, id, status string, finished uint64) error {
 	cycle, owner, session := planCycle(s), MetadataFrom(s.Text, FieldOwner), MetadataFrom(s.Text, FieldSession)
 	type attempt struct {
@@ -44,7 +43,7 @@ func writeLegacyAttempt(root string, s Snapshot, id, status string, finished uin
 		}{filepath.Join(dir, id, "result.json"), result})
 	}
 	for _, file := range files {
-		if err := os.WriteFile(file.path, []byte(reviewJSON(file.value)), 0o600); err != nil {
+		if err := boardWriteFile(file.path, []byte(reviewJSON(file.value)), 0o600); err != nil {
 			return err
 		}
 	}
@@ -56,8 +55,6 @@ func legacyAttempt(t *testing.T, root string, s Snapshot, id, status string, fin
 	testassert.NoErr(t, writeLegacyAttempt(root, s, id, status, finished))
 }
 
-// writeLegacyTakeover writes what a takeover of the old binary left: new facts on
-// the card, no record of them, and the start attempt as it was.
 func writeLegacyTakeover(root string, s Snapshot, owner, session, window string) error {
 	text, err := setMetadata(s.Text, FieldOwner, owner)
 	if err == nil {
@@ -74,7 +71,6 @@ func writeLegacyTakeover(root string, s Snapshot, owner, session, window string)
 	})
 }
 
-// fixtureClaim gives a card the metadata an old binary's start left, with no ledger.
 func legacyStartedCard(t *testing.T, root, slug string) Snapshot {
 	t.Helper()
 	s := coordinatorTodo(t, root, slug)
@@ -97,12 +93,12 @@ func TestLegacyCardReadsThroughASynthesizedChain(t *testing.T) {
 	s := legacyStartedCard(t, root, "legacy-running")
 	id := s.Entry.TaskID
 	legacyAttempt(t, root, s, "old-attempt", "succeeded", s.Revision)
-	before := testkit.ReadFile(t, s.Entry.Document)
+	before := boardReadPath(t, s.Entry.Document)
 	l := ledgerOf(t, root, id)
 	testassert.False(t, l.synthesized == 0 || l.synthesized != len(l.chain) || l.current.Status != ExecutionRunning || l.current.Kind != ExecutionStart || l.current.Session != "codex old", "view %+v %+v", l, l.current)
 	c := coordinatorReconcile(t, root, coordinatorClaim(t, root, id))
 	testassert.False(t, c.Members[id].AwaitingStart || c.Members[id].Cycle != planCycle(s), "mirror %+v", c.Members[id])
-	testassert.Eq(t, testkit.ReadFile(t, s.Entry.Document), before, "reading a legacy card changed its bytes")
+	testassert.Eq(t, boardReadPath(t, s.Entry.Document), before, "reading a legacy card changed its bytes")
 	requireNotExist(t, filepath.Join(control(root, "groups", taskStartGroup, id), "transitions"), "the synthesized chain was written back")
 }
 
@@ -121,7 +117,6 @@ func TestLegacyManualClaimReadsAsSelfClaimed(t *testing.T) {
 	testassert.False(t, cur == nil || !cur.SelfClaimed() || cur.Status != ExecutionRunning, "record %+v", cur)
 }
 
-// The first write on a legacy card turns its synthesized record into a stored one.
 func TestFirstWriteStoresASynthesizedRecord(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyStartedCard(t, root, "legacy-first-write")
@@ -133,8 +128,6 @@ func TestFirstWriteStoresASynthesizedRecord(t *testing.T) {
 	testassert.NoErr(t, l.assertCard(transactionSnapshot(t, root, id)))
 }
 
-// A legacy card stuck in pending opens to a takeover, and the first stored link
-// continues the synthesized prefix.
 func TestLegacyPendingAcceptsATakeover(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyStartedCard(t, root, "legacy-pending")
@@ -150,8 +143,6 @@ func TestLegacyPendingAcceptsATakeover(t *testing.T) {
 	testassert.False(t, coordinatorReconcile(t, root, c).Members[id].AwaitingStart, "mirror awaiting start")
 }
 
-// A schema 1 checkpoint has no chain position, so its facts select one, and the
-// first published reconcile upgrades it.
 func TestSchemaOneCheckpointFindsItsPositionByFacts(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyStartedCard(t, root, "legacy-mirror")
@@ -171,15 +162,12 @@ func TestSchemaOneCheckpointFindsItsPositionByFacts(t *testing.T) {
 	testassert.Eq(t, loaded.Schema, 1, "a schema 1 checkpoint stopped loading")
 	next := coordinatorReconcile(t, root, loaded)
 	testassert.False(t, next.Schema != checkpointSchema || next.Members[id].TransitionSeq == 0, "checkpoint %+v", next)
-	// A cycle nothing on the chain reaches fails with the existing refusal.
+
 	m = next.Members[id]
 	m.TransitionSeq, m.Cycle = 0, ReviewDigest([]byte("unknown"))
 	testassert.Err(t, testassert.ErrOf(coordinatorChainPosition(ledgerOf(t, root, id), m)), "an unmatched mirror found a position")
 }
 
-// writeOldReclaim writes what kander move <id> working --owner <agent> of 1.0.0 left
-// on a review card no release preceded: the old move metadata (which kept SESSION and
-// WINDOW), no handoff, no ledger link.
 func writeOldReclaim(root string, s Snapshot, owner string) error {
 	text, err := setMetadata(s.Text, FieldOwner, owner)
 	if err != nil {
@@ -201,7 +189,6 @@ func writeOldReclaim(root string, s Snapshot, owner string) error {
 	})
 }
 
-// legacyReviewCard is a card 1.0.0 started that its executor moved to review.
 func legacyReviewCard(t *testing.T, root, slug string) Snapshot {
 	t.Helper()
 	id := legacyRunningCard(t, root, slug).Entry.TaskID
@@ -215,7 +202,6 @@ func oldReclaim(t *testing.T, root string, s Snapshot, owner string) Snapshot {
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
-// oldReclaimOwners holds both forms: --owner names a new agent, or the same one.
 var oldReclaimOwners = map[string]string{"owner changes": "claude", "owner stays": "codex"}
 
 func forOldReclaimOwners(t *testing.T, run func(t *testing.T, owner string)) {
@@ -240,7 +226,7 @@ func TestOldReclaimReadsAsAReclaimOfTheCardCycle(t *testing.T) {
 		root := tempBoard(t)
 		s := oldReclaim(t, root, legacyReviewCard(t, root, "old-read"), owner)
 		id := s.Entry.TaskID
-		before := testkit.ReadFile(t, s.Entry.Document)
+		before := boardReadPath(t, s.Entry.Document)
 		r := requireRecordMatchesCard(t, root, id)
 		testassert.False(t, r.Cycle != planCycle(s) || r.Kind != ExecutionReclaim || !r.SelfClaimed() || r.Status != ExecutionRunning || r.PreviousID != legacyAttemptID || r.Session != "codex old", "record %+v", r)
 		l := ledgerOf(t, root, id)
@@ -248,7 +234,7 @@ func TestOldReclaimReadsAsAReclaimOfTheCardCycle(t *testing.T) {
 		tail, _ := l.tail()
 		testassert.False(t, !tail.Unrecorded || tail.ToRecord != r.ID || tail.ToCycle != planCycle(s), "link %+v", tail)
 		testassert.NoErr(t, l.assertCard(s))
-		testassert.Eq(t, testkit.ReadFile(t, s.Entry.Document), before, "reading the card changed its bytes")
+		testassert.Eq(t, boardReadPath(t, s.Entry.Document), before, "reading the card changed its bytes")
 		requireNotExist(t, filepath.Join(control(root, "groups", taskStartGroup, id), "transitions"), "the synthesized chain was written back")
 	})
 }
@@ -265,13 +251,12 @@ func TestOldReclaimPassesReconcileWithItsMark(t *testing.T) {
 		testassert.False(t, m.Blocked != nil || m.Cycle != planCycle(after) || len(m.Handoffs) != 0 || !reflect.DeepEqual(m.UnrecordedReclaims, want), "mirror %+v", m)
 		stored := mustReadCheckpoint(t, root, coordinatorGroup)
 		testassert.DeepEq(t, stored.Members[id].UnrecordedReclaims, want, "checkpoint")
-		// A claim after the reclaim sees the mark as well.
+
 		other := mustClaim(t, root, CoordinatorClaim{GroupID: coordinatorGroup, Owner: "next", Token: "session-next", ExpectedRevision: stored.Revision, ExpectedEpoch: stored.Authority.Epoch, Basis: "takeover", Members: []string{id}})
 		testassert.DeepEq(t, coordinatorReconcile(t, root, other).Members[id].UnrecordedReclaims, want, "mirror")
 	})
 }
 
-// A schema 1 checkpoint has no chain position: the old cycle selects one.
 func TestOldReclaimPassesASchemaOneCheckpoint(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyReviewCard(t, root, "old-schema-one")
@@ -319,7 +304,6 @@ func TestOldReclaimKeepsWorkingAfterTheFirstWrite(t *testing.T) {
 	}
 }
 
-// The takeover is the first write here, so it stores the first link after the prefix.
 func TestOldReclaimTakesATakeoverAsItsFirstWrite(t *testing.T) {
 	forOldReclaimOwners(t, func(t *testing.T, owner string) {
 		root := tempBoard(t)
@@ -338,7 +322,6 @@ func TestOldReclaimTakesATakeoverAsItsFirstWrite(t *testing.T) {
 	})
 }
 
-// dispatchlessHandoff appends a reclaim record that binds no release, with its claim.
 func dispatchlessHandoff(t *testing.T, root string, s Snapshot) Snapshot {
 	t.Helper()
 	text, err := NewClaimMetadata(s.Text)
@@ -348,8 +331,6 @@ func dispatchlessHandoff(t *testing.T, root string, s Snapshot) Snapshot {
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
-// A silent reclaim can sit on either side of a recorded one. The mirror crosses it
-// in both orders, also on the replay of the handoffs it kept.
 func TestOldReclaimBesideARecordedHandoff(t *testing.T) {
 	t.Run("silent first", func(t *testing.T) {
 		root := tempBoard(t)
@@ -381,8 +362,6 @@ func TestOldReclaimBesideARecordedHandoff(t *testing.T) {
 	})
 }
 
-// A link after the prefix proves nothing by itself: a stored cycle change needs a
-// handoff, also on a legacy card.
 func TestStoredCycleChangeStillNeedsAHandoff(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyReviewCard(t, root, "stored-reclaim")
@@ -408,8 +387,6 @@ func TestOnlyThePrefixCanHoldAMark(t *testing.T) {
 	testassert.NotContains(t, string(testkit.MarshalJSON(t, ExecutionTransition{Unrecorded: true})), "nrecorded", "the mark reached a stored link")
 }
 
-// A cycle that changed with no second claim line is no reclaim: the card stays off
-// its chain, and the mirror stays refused.
 func TestCycleChangeWithoutAClaimStaysRefused(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyReviewCard(t, root, "forged-start")
@@ -422,8 +399,6 @@ func TestCycleChangeWithoutAClaimStaysRefused(t *testing.T) {
 	requireBlockedErr(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "without lifecycle handoff")
 }
 
-// The binding check stays as strict as it was: a stored record of another cycle
-// fails, whichever way the card left that cycle.
 func TestStartBindingStillRefusesAStoredRecordOfAnotherCycle(t *testing.T) {
 	builds := map[string]func(*testing.T, string) string{
 		"ledger card": func(t *testing.T, root string) string {
@@ -465,8 +440,6 @@ func TestStandingIgnoresTheLaunchersOwnWrites(t *testing.T) {
 	testassert.False(t, err != nil || standing != (ExecutionStanding{}), "standing %+v err=%v", standing, err)
 }
 
-// A successful entrance moves the cursor to the latest revision. The executor's
-// earlier write must stay evidence after that.
 func TestStandingKeepsEvidenceAcrossAnEntrance(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "kept-evidence")
@@ -517,7 +490,6 @@ func TestUnresolveAcceptsOnlyTheLauncher(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(UnresolveExecution(root, moved, "", "too late")), "a running record became unresolved")
 }
 
-// A card that already left the two columns keeps its text; the record ends anyway.
 func TestUnresolveLeavesAFinishedCardUnchanged(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "unresolve-finished")
@@ -557,7 +529,6 @@ func TestAdoptRefuses(t *testing.T) {
 	requireBoardCode(t, testassert.ErrOf(AdoptExecution(root, bound(t, root, id), "user")), "board.adopt_needs_unfinished_start")
 }
 
-// A cursor bound before a handoff cannot adopt what the handoff replaced.
 func TestAdoptIsFencedToTheObservedRecord(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "adopt-fenced")
@@ -578,12 +549,11 @@ func TestTakeoverOfAnUnfinishedStartNeedsADecision(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, s.Entry, TakeoverInput{Owner: "claude", Session: "claude next", Decision: "user"})))
 	tail, _ := ledgerOf(t, root, id).tail()
 	testassert.False(t, tail.Kind != TransitionHandoff || tail.FromStatus != ExecutionUnresolved || tail.Decision != "user", "tail %+v", tail)
-	// The new attempt ran, so a takeover of it needs no decision.
+
 	testassert.NoErr(t, ConfirmTaskStart(root, s.Entry))
 	testassert.NoErr(t, testassert.ErrOf(BeginTakeover(root, bound(t, root, id).Entry, TakeoverInput{Owner: "codex", Session: "codex again"})))
 }
 
-// A failed takeover restores the unresolved record it replaced, with its reason.
 func TestRollbackRestoresTheUnresolvedRecord(t *testing.T) {
 	root := tempBoard(t)
 	moved := startedCard(t, root, "restore-unresolved")
@@ -643,8 +613,6 @@ func TestDispatchWaitsForAnUnfinishedStart(t *testing.T) {
 	}
 }
 
-// A schema 1 start stuck in pending opens to an adoption. The first stored link
-// continues the synthesized prefix.
 func TestLegacyPendingAcceptsAnAdoption(t *testing.T) {
 	root := tempBoard(t)
 	s := legacyStartedCard(t, root, "legacy-adopt")

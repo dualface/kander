@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,34 @@ func TestImportMergeKeepsImmutableReviewEvidence(t *testing.T) {
 	target, _ := newImportFixture(t, "existing")
 	source := v1Board(t)
 	id := workingImportTask(t, source)
-	review := boardtest.ReviewedFinding(t, source, id)
+	var review boardtest.Reviewed
+	v1WithStore(t, source, func(tx *board.Tx) error {
+		return nil
+	})
+	reviewStorePath := filepath.Join(t.TempDir(), board.ProjectStoreFilename)
+	{
+		st, err := board.OpenStore(reviewStorePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := board.ReadV1Directory(t.Context(), source, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Write(t.Context(), func(tx *board.Tx) error {
+			return applyV1SnapForTest(tx, snap)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = st.Close()
+		review = boardtest.ReviewedFinding(t, reviewStorePath, id)
+		st2, err := board.OpenStore(reviewStorePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v1WriteFromStore(t, st2, source)
+		_ = st2.Close()
+	}
 	s, h := openTest(t, t.TempDir(), nil)
 	defer h.Close()
 	defer s.Close()
@@ -26,17 +54,18 @@ func TestImportMergeKeepsImmutableReviewEvidence(t *testing.T) {
 	if err != nil || result.AddedTasks != 2 {
 		t.Fatalf("merge evidence: %+v %v", result, err)
 	}
-	original, err := board.ReadReviewOriginal(source, review.RunID, "report.md")
-	if err != nil {
-		t.Fatal(err)
-	}
+	original := v1ReadReviewOriginal(t, source, review.RunID, "report.md")
 	var merged []byte
 	var checked board.ImportCheck
 	if err := project.readTx(t.Context(), func(r *board.ReadTx) error {
+		var found bool
 		var err error
-		merged, err = r.ReadReviewOriginal(review.RunID, "report.md")
+		merged, found, err = r.ReadGroupDocument("00000000-review-archive-group", "runs/"+review.RunID+"/originals/report.md")
 		if err != nil {
 			return err
+		}
+		if !found {
+			t.Fatalf("missing merged original report.md")
 		}
 		checked, err = r.CheckBoardForImportProblems()
 		return err
@@ -102,12 +131,12 @@ func TestImportMergeDoesNotRewriteExistingClaims(t *testing.T) {
 
 func workingImportTask(t *testing.T, root string) string {
 	t.Helper()
-	view, err := board.InspectImportCards(root)
+	snap, err := board.ReadV1Directory(t.Context(), root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, entry := range view.Entries {
-		if entry.State == "working" {
+	for id, card := range snap.Cards {
+		if card.State == "working" {
 			return id
 		}
 	}

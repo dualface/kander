@@ -14,14 +14,13 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// importTestIndex builds the board mapping the TUI shows beside the issue list.
 func importTestIndex(repository issue.Repository, number int, taskID string, updatedAt, fetchedAt time.Time) issue.Index {
 	key, err := repository.IssueSourceKey(number)
 	if err != nil {
@@ -39,7 +38,6 @@ type importCall struct {
 	options    issue.ImportOptions
 }
 
-// issuesImportApp wires the overlay to a fake importer and a fixed index loader.
 func issuesImportApp(t *testing.T, fake *fakeIssues, tasks []Task, index issue.Index, importer func(context.Context, issue.Repository, int, issue.ImportOptions) (issue.ImportResult, error)) (*App, *[]importCall) {
 	t.Helper()
 	app := newApp(true, 30, tuiPageContext(), func() (BoardPayload, error) {
@@ -208,7 +206,7 @@ func TestIssuesImportStaleResultIsDropped(t *testing.T) {
 	app.HandleKey("i")
 	stale := app.pendingWork
 	testassert.NotNil(t, stale, "no import queued")
-	// Select another issue before the result lands.
+
 	app.HandleKey("down")
 	pending := app.Issues.notice
 	app.applyWork(stale())
@@ -286,7 +284,7 @@ func TestIssuesImportUpdateMarker(t *testing.T) {
 	sendKeys(t, app, "g")
 	view := appView(app)
 	testassert.False(t, !strings.Contains(view, config.Text("tui.issues_imported", "task-1", config.Text("tui.backlog"))) || !strings.Contains(view, config.Text("tui.issues_import_update")), "update marker missing:\n%s", view)
-	// Without a newer remote revision the marker stays quiet.
+
 	fresh := newFakeIssues()
 	fresh.listResult = defaultPage(issuesListLimit)
 	freshIndex := importTestIndex(fresh.repository, 42, "task-1",
@@ -294,7 +292,7 @@ func TestIssuesImportUpdateMarker(t *testing.T) {
 	freshApp, _ := issuesImportApp(t, fresh, []Task{{TaskID: "task-1", Title: "Task", State: "working"}}, freshIndex, nil)
 	sendKeys(t, freshApp, "g")
 	testassert.NotContains(t, appView(freshApp), config.Text("tui.issues_import_update"), "fresh card reported an update")
-	// A fallback binding has no snapshot timestamp until an index scan succeeds.
+
 	for key, local := range freshApp.Issues.index {
 		local.IssueUpdatedAt = time.Time{}
 		freshApp.Issues.index[key] = local
@@ -339,8 +337,6 @@ func TestIssuesImportWithoutImporterReportsFailure(t *testing.T) {
 	testassert.False(t, app.Issues == nil || !strings.Contains(app.Issues.notice, config.Text("tui.issues_import_failed")), "notice %q", app.Issues.notice)
 }
 
-// tuiImportBoard creates an isolated board and configuration for the one test
-// that drives the real import service instead of a fake.
 func tuiImportBoard(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -368,39 +364,61 @@ func TestIssuesImportSharesTheCLIService(t *testing.T) {
 		return BoardPayload{Tasks: []Task{{TaskID: "task-1", Title: "Task", State: "working"}}}, nil
 	}, func(string) (Task, error) { return Task{}, errors.New("no detail") }, "dark", 1, nil, nil)
 	app.Width, app.Height = 120, 30
+	store, err := boardtest.StoreForRoot(root)
+	testassert.NoErr(t, err)
+	importViaStore := func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
+		index, err := issue.LoadIndexStore(ctx, store)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		key, err := repository.IssueSourceKey(number)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		if local, ok := index[key]; ok {
+			return issue.ImportResult{TaskID: local.TaskID, State: local.State, Path: local.Path, Existing: true}, nil
+		}
+		snap, err := fake.GetIssue(ctx, repository, number, options.Comments)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		record, err := issue.BuildImportSnapshot(snap)
+		if err != nil {
+			return issue.ImportResult{}, err
+		}
+		return issue.PublishImportStore(ctx, store, record, options)
+	}
 	app.IssueProvider = func() issue.IssueProvider { return fake }
-	app.ImportIndex = func() (issue.Index, error) { return issue.LoadIndex(root) }
+	app.ImportIndex = func() (issue.Index, error) { return issue.LoadIndexStore(t.Context(), store) }
 	app.ImportIssue = func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
 		if strings.TrimSpace(options.Language) == "" {
 			options.Language = configuredAgentLanguage()
 		}
-		return issue.Import(ctx, fake, root, repository, number, options)
+		return importViaStore(ctx, repository, number, options)
 	}
 	app.refreshBoard()
 
 	sendKeys(t, app, "g", "i")
 	testassert.False(t, app.Issues == nil || app.Issues.notice == "", "the import result was not reported")
-	index, err := issue.LoadIndex(root)
+	index, err := issue.LoadIndexStore(t.Context(), store)
 	testassert.NoErr(t, err)
 	key, err := fake.repository.IssueSourceKey(42)
 	testassert.NoErr(t, err)
 	local := testassert.HasKey(t, index, key, "index after the TUI import: %+v", index)
-	// The CLI entry point resolves to the same card without a second fetch.
 	before := fake.getCalls
-	result, err := issue.Import(t.Context(), fake, root, fake.repository, 42, issue.ImportOptions{Language: "zh-CN"})
+	result, err := importViaStore(t.Context(), fake.repository, 42, issue.ImportOptions{Language: "zh-CN"})
 	testassert.NoErr(t, err)
 	testassert.False(t, !result.Existing || result.TaskID != local.TaskID, "CLI import %+v vs TUI card %+v", result, local)
 	testassert.Eq(t, fake.getCalls, before, "the repeated import fetched the issue again")
-	data := testkit.ReadFile(t, filepath.Join(root, "backlog", local.TaskID, "spec.md"))
+	data, err := boardtest.ReadDocument(root, local.TaskID, "spec.md")
+	testassert.NoErr(t, err)
 	for _, want := range []string{"- SIZE: small", "## ACCEPTANCE_CRITERIA", "source/github-issue.md"} {
 		testassert.Contains(t, data, want, "card missing %q", want)
 	}
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "backlog", local.TaskID, "source", "github-issue.json"))))
+	_, err = boardtest.ReadDocument(root, local.TaskID, issue.SourceFileName)
+	testassert.NoErr(t, err)
 }
 
-// Bound markers keep an emphasized style after plain-text clip/pad, without
-// changing row width or unbound label styling. Legacy selected rows use the
-// selection surface plus underline rather than an Accent chip.
 func TestIssuesBoundMarkerHighlightKeepsGeometry(t *testing.T) {
 	useTrueColor(t)
 	marker := config.Text("tui.issues_imported", "task-1", config.Text("tui.backlog"))

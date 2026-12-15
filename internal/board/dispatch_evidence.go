@@ -38,46 +38,6 @@ func dispatchEvidenceError(detail string) error {
 	return kanbanError("board.dispatch_evidence_invalid", detail)
 }
 
-func dispatchEvidenceScope(root string, in DispatchInput) (LockScope, error) {
-	return dispatchEvidenceScopeWithRunner(fileTxRunner(root), in)
-}
-
-func dispatchEvidenceScopeWithRunner(run txRunner, in DispatchInput) (LockScope, error) {
-	scope := LockScope{Tasks: []string{in.TaskID}, Groups: []string{dispatchRegistry, reviewControlGroup, taskStartGroup}}
-	if in.Evidence.Fix != nil {
-		batch, readable, problem, err := readFixBatchOutsideWithRunner(run, in.Evidence.Fix.BatchID)
-		if err != nil {
-			return scope, err
-		}
-		if !readable {
-			return scope, dispatchProblemsError([]string{problem}, "")
-		}
-		scope.Tasks = append(scope.Tasks, batch.TaskIDs...)
-	}
-	if in.Evidence.WrapUp != nil {
-		review, err := reviewGateScopeWithRunner(run, in.TaskID, false)
-		if err != nil {
-			return scope, err
-		}
-		scope.Tasks = append(scope.Tasks, review.Tasks...)
-		var card Snapshot
-		err = run(nil, LockScope{Tasks: []string{in.TaskID}, ReadOnly: true}, func(tx *Transaction) error {
-			var e error
-			card, e = tx.Snapshot(in.TaskID)
-			return e
-		})
-		if err != nil {
-			return scope, err
-		}
-		if group := TaskGroupFrom(card.Text); group != "" {
-			scope.Groups = append(scope.Groups, group)
-		}
-	}
-	slices.Sort(scope.Tasks)
-	scope.Tasks = slices.Compact(scope.Tasks)
-	return scope, nil
-}
-
 func refuseBlockedWrapUp(tx *Transaction, in DispatchInput) error {
 	if in.Evidence.WrapUp == nil {
 		return nil
@@ -232,21 +192,8 @@ func collectDispatchAuthors(tx *Transaction, run ReviewRun, findingID, task, ori
 	return section, "", nil
 }
 
-func ValidateDispatchEvidence(root, task, id string) error {
-	return validateDispatchEvidenceWithRunner(fileTxRunner(root), task, id)
-}
-
-func validateDispatchEvidenceWithRunner(run txRunner, task, id string) error {
-	d, err := readDispatchWithRunner(run, task, id)
-	if err != nil {
-		return err
-	}
-	scope, err := dispatchEvidenceScopeWithRunner(run, d.Input)
-	if err != nil {
-		return err
-	}
-	scope.ReadOnly = true
-	return run(nil, scope, func(tx *Transaction) error {
+func (r *ReadTx) ValidateDispatchEvidence(task, id string) error {
+	return r.runBoardReadTx(func(tx *Transaction) error {
 		current, err := readDispatch(tx, task, id)
 		if err != nil {
 			return err

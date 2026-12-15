@@ -2,7 +2,6 @@ package issue
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/statemachine/issueimport"
 )
 
@@ -269,186 +267,12 @@ func RenderImportMarkdown(record ImportSnapshot) string {
 	return builder.String()
 }
 
-func LoadIndex(root string) (Index, error) {
-	view, err := board.Scan(root)
-	if err != nil {
-		return nil, err
-	}
-	index := indexFrom(view)
-	for key, set := range workSetsFrom(view, index) {
-		local := index[key]
-		local.WorkDone, local.WorkTotal = set.Progress()
-		local.WorkReady = set.Ready()
-		local.WorkExcluded = len(set.Excluded)
-		if local.WorkReady {
-			local.ResultPending = resultPending(root, set)
-		}
-		index[key] = local
-	}
-	return index, nil
-}
-
-func indexFrom(view board.Board) Index {
-	index := Index{}
-	for _, id := range sortedTaskIDs(view) {
-		entry := view.Entries[id]
-		if !entry.IsDirectory() {
-			continue
-		}
-		data, ok, err := board.ReadCardFile(entry, SourceFileName)
-		if err != nil || !ok {
-			continue
-		}
-		record, err := UnmarshalImportSnapshot(data)
-		if err != nil {
-			continue
-		}
-		updatedAt, err := parseSnapshotTime(record.Issue.UpdatedAt)
-		if err != nil {
-			continue
-		}
-		fetchedAt, _ := parseSnapshotTime(record.FetchedAt)
-		if _, exists := index[record.SourceKey]; exists {
-			continue
-		}
-		index[record.SourceKey] = LocalCard{
-			TaskID:         entry.TaskID,
-			State:          entry.State,
-			Path:           entry.Path,
-			IssueUpdatedAt: updatedAt,
-			FetchedAt:      fetchedAt,
-			CommentsLoaded: record.CommentsLoaded,
-			Repository:     record.Repository,
-			Number:         record.Issue.Number,
-		}
-	}
-	return index
-}
-
 func fastPathIndexMatch(index Index, sourceKey string) (LocalCard, bool) {
 	local, inIndex := index[sourceKey]
 	_, reuse := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.FastPathReuse{
 		InKnownSchemaIndex: inIndex,
 	}, issueImportParams)
 	return local, reuse
-}
-
-func Import(ctx context.Context, provider IssueProvider, root string, repository Repository, number int, options ImportOptions) (result ImportResult, err error) {
-	if provider == nil {
-		return result, NewError(ErrorCLIUnavailable, "import", "no issue provider is registered")
-	}
-	if err = repository.Validate(); err != nil {
-		return result, err
-	}
-	if number <= 0 {
-		return result, NewError(ErrorInvalidQuery, "number", strconv.Itoa(number))
-	}
-	_, err = config.ValidateAgentLanguage(options.Language)
-	if err != nil {
-		return result, NewError(ErrorInvalidQuery, "language", Sanitize(options.Language))
-	}
-	requestedType := strings.TrimSpace(options.Type)
-	if requestedType != "" && !slices.Contains(board.TaskTypes(), requestedType) {
-		return result, NewError(ErrorInvalidQuery, "type", Sanitize(requestedType))
-	}
-	sourceKey, err := repository.IssueSourceKey(number)
-	if err != nil {
-		return result, err
-	}
-	sourceURL, err := repository.IssueURL(number)
-	if err != nil {
-		return result, err
-	}
-	if index, indexErr := LoadIndex(root); indexErr == nil {
-		if local, reuse := fastPathIndexMatch(index, sourceKey); reuse {
-			return ImportResult{
-				TaskID: local.TaskID, State: local.State, Path: local.Path, Existing: true,
-				SourceKey: sourceKey, SourceURL: sourceURL, CommentsLoaded: local.CommentsLoaded,
-			}, nil
-		}
-	}
-	snapshot, err := provider.GetIssue(ctx, repository, number, options.Comments)
-	if err != nil {
-		return result, err
-	}
-	record, err := BuildImportSnapshot(snapshot)
-	if err != nil {
-		return result, err
-	}
-	if err := validateImportIdentity(record, repository, number); err != nil {
-		return result, err
-	}
-	return PublishImport(root, record, options)
-}
-
-func PublishImport(root string, record ImportSnapshot, options ImportOptions, extensions ...board.TransactionExtension) (result ImportResult, err error) {
-	snapshot, err := SnapshotFromImport(record)
-	if err != nil {
-		return result, err
-	}
-	normalized, err := BuildImportSnapshot(snapshot)
-	if err != nil {
-		return result, err
-	}
-	if _, ok := issueimport.Step(issueimport.Initial(issueImportParams), issueimport.ValidateIdentity{
-		RepoValid:      true,
-		NumberPositive: snapshot.Number > 0,
-		KeyMatches:     normalized.SourceKey == record.SourceKey,
-		UrlMatches:     normalized.SourceURL == record.SourceURL,
-		ReplyMatches:   true,
-	}, issueImportParams); !ok {
-		return result, NewError(ErrorImportConflict, "import", "source identity mismatch")
-	}
-	record = normalized
-	repository, number := snapshot.Repository, snapshot.Number
-	sourceKey, sourceURL := record.SourceKey, record.SourceURL
-	language, err := config.ValidateAgentLanguage(options.Language)
-	if err != nil {
-		return result, err
-	}
-	requestedType := strings.TrimSpace(options.Type)
-	if requestedType != "" && !slices.Contains(board.TaskTypes(), requestedType) {
-		return result, NewError(ErrorInvalidQuery, "type", Sanitize(requestedType))
-	}
-	taskType := requestedType
-	if taskType == "" {
-		taskType = KindFromLabels(record.Issue.Labels)
-	}
-	encoded, err := MarshalImportSnapshot(record)
-	if err != nil {
-		return result, err
-	}
-	assessment := options.Assessment
-	if assessment == nil && (options.Difficulty != "" || options.Risk != "" || options.Scale != "") {
-		assessment = &board.Assessment{Difficulty: options.Difficulty, Risk: options.Risk, Scale: options.Scale, Present: true}
-	}
-	request := board.ImportRequest{
-		SourceKey:  sourceKey,
-		Slug:       taskSlug(repository, number),
-		Title:      importTitle(record),
-		Kind:       taskType,
-		Language:   language,
-		Submitter:  options.Submitter,
-		Large:      options.Large,
-		Assessment: assessment,
-		Contract:   BuildImportContract(record, requestedType, options.Large),
-		Files: []board.ImportFile{
-			{Name: SourceFileName, Data: encoded},
-			{Name: SourceMarkdownName, Data: []byte(RenderImportMarkdown(record))},
-		},
-		Existing: func(view board.Board) (board.Entry, bool, error) {
-			return findImportedCard(view, sourceKey)
-		},
-	}
-	imported, err := board.ImportTask(root, request, extensions...)
-	if err != nil {
-		return result, err
-	}
-	return ImportResult{
-		TaskID: imported.TaskID, State: imported.State, Path: imported.Path,
-		Existing: imported.Existing, SourceKey: sourceKey, SourceURL: sourceURL,
-		CommentsLoaded: record.CommentsLoaded,
-	}, nil
 }
 
 func BuildImportContract(record ImportSnapshot, requestedType string, large bool) board.ImportContract {
@@ -528,60 +352,6 @@ func validateImportIdentity(record ImportSnapshot, repository Repository, number
 		return NewError(ErrorInvalidResponse, "repository", Sanitize(record.Repository.Owner+"/"+record.Repository.Name))
 	}
 	return nil
-}
-
-func findImportedCard(view board.Board, sourceKey string) (board.Entry, bool, error) {
-	entry, st, err := scanImportedCard(view, sourceKey)
-	if err != nil {
-		return board.Entry{}, false, err
-	}
-	if st.ScanState == issueimport.ScanStateMatchedExisting {
-		return entry, true, nil
-	}
-	return board.Entry{}, false, nil
-}
-
-func scanImportedCard(view board.Board, sourceKey string) (board.Entry, issueimport.State, error) {
-	st := issueimport.Initial(issueImportParams)
-	for _, id := range sortedTaskIDs(view) {
-		entry := view.Entries[id]
-		if !entry.IsDirectory() {
-			continue
-		}
-		data, ok, err := board.ReadCardFile(entry, SourceFileName)
-		if err != nil {
-			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, issueImportParams)
-			return board.Entry{}, st, err
-		}
-		if !ok {
-			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindAbsent}, issueImportParams)
-			continue
-		}
-		var header struct {
-			SchemaVersion int    `json:"schema_version"`
-			SourceKey     string `json:"source_key"`
-		}
-		if err := json.Unmarshal(data, &header); err != nil || strings.TrimSpace(header.SourceKey) == "" {
-			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, issueImportParams)
-			return board.Entry{}, st, NewError(ErrorImportConflict, "import", Sanitize(entry.TaskID))
-		}
-		kind := issueimport.CardKindValidOtherKey
-		if header.SourceKey == sourceKey {
-			if header.SchemaVersion == ImportSchema {
-				kind = issueimport.CardKindValidSameKeyKnownSchema
-			} else {
-				kind = issueimport.CardKindValidSameKeyUnknownSchema
-			}
-		}
-		st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: kind}, issueImportParams)
-		if issueimport.IsScanDone(st, issueImportParams) {
-			if st.ScanState == issueimport.ScanStateMatchedExisting {
-				return entry, st, nil
-			}
-			return board.Entry{}, st, NewError(ErrorImportConflict, "import", Sanitize(entry.TaskID))
-		}
-	}
-	return board.Entry{}, st, nil
 }
 
 func sortedTaskIDs(view board.Board) []string {

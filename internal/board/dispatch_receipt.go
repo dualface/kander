@@ -4,21 +4,14 @@ import (
 	"encoding/json"
 	"reflect"
 	"strconv"
-	"time"
 
 	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
-// requireExecution checks a write of the executor against the card's binding
-// and its dispatch record. The kernel decides: an empty authorization on a card
-// with no binding passes; otherwise the authorization is the binding's and the
-// round is open, accepted or before its deadline, and accepted for an author
-// write.
 func (tx *Transaction) requireExecution(s Snapshot, a ExecutionAuthorization, author bool) error {
 	v := projectDispatch(s, nil)
 	round, epoch := v.pair(a)
-	// The binding is compared before the record is read; the phase of a bound
-	// card is not known yet, so the probe takes an accepted one.
+
 	fence := v.state
 	if fence.Bound {
 		fence.Phase = dispatchkernel.PhaseAccepted
@@ -34,18 +27,12 @@ func (tx *Transaction) requireExecution(s Snapshot, a ExecutionAuthorization, au
 		return err
 	}
 	v = projectDispatch(s, &d)
-	if _, ok := v.next(dispatchkernel.Exec{AuthRound: round, AuthEpoch: epoch, Rec: d.Authorization == a, Before: dispatchBefore(d), Author: author}); !ok {
+	if _, ok := v.next(dispatchkernel.Exec{AuthRound: round, AuthEpoch: epoch, Rec: d.Authorization == a, Before: dispatchBefore(tx, d), Author: author}); !ok {
 		return dispatchError(a.DispatchID)
 	}
 	return nil
 }
 
-// stageDispatchMove returns replay=true only for an identical durable receipt.
-// The caller publishes the receipt and card relocation in this transaction. The
-// kernel decides each acceptance, replay, and refusal; the checks of one
-// request keep the order they have always run in, so a request that fails
-// several returns the error of the first. A probe isolates one fact on a state
-// that no other fact can refuse.
 func stageDispatchMove(tx *Transaction, s Snapshot, target string, o MoveOptions) (replay, settled bool, err error) {
 	a := o.Authorization
 	if target == "archived" || target == "trash" {
@@ -66,7 +53,7 @@ func stageDispatchMove(tx *Transaction, s Snapshot, target string, o MoveOptions
 	accept := func(rec, cycle, before bool) dispatchkernel.Accept {
 		return dispatchkernel.Accept{AuthRound: round, AuthEpoch: epoch, Rec: rec, Cycle: cycle, Before: before}
 	}
-	// The binding is compared before the record is read.
+
 	fence := v.state
 	fence.Phase = dispatchkernel.PhaseAccepted
 	if o.Owner != "" || !v.allows(fence, accept(true, true, true)) {
@@ -86,13 +73,13 @@ func stageDispatchMove(tx *Transaction, s Snapshot, target string, o MoveOptions
 		return false, false, cycleErr
 	}
 	var name string
-	receipt := DispatchReceipt{At: time.Now().UTC(), CardRevision: s.Revision + 1, State: target, DeliveryCommit: o.DeliveryCommit, Disposition: o.Disposition}
+	receipt := DispatchReceipt{At: tx.nowTime(), CardRevision: s.Revision + 1, State: target, DeliveryCommit: o.DeliveryCommit, Disposition: o.Disposition}
 	switch target {
 	case "working":
 		if o.DeliveryCommit != "" || o.Disposition != nil {
 			return false, false, dispatchError(a.DispatchID)
 		}
-		next, ok := v.next(accept(true, true, dispatchBefore(d)))
+		next, ok := v.next(accept(true, true, dispatchBefore(tx, d)))
 		if !ok {
 			return false, false, dispatchError(a.DispatchID)
 		}
@@ -153,11 +140,6 @@ func stageDispatchMove(tx *Transaction, s Snapshot, target string, o MoveOptions
 	return false, false, putDispatch(tx, d)
 }
 
-// Explicit lifecycle decisions remain available for bound cards. They cancel
-// an unfinished grant in the same transaction, never authorize further work. A
-// completed binding has nothing left to cancel: it is settled instead, which
-// also empties the authorization. The kernel decides both: the cancellation, and
-// the settlement as the event of a completed round.
 func stageDispatchTermination(tx *Transaction, s Snapshot, o MoveOptions) (settled bool, err error) {
 	current := authFrom(s.Text)
 	if current.DispatchID == "" {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/i18n"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -24,8 +25,6 @@ import (
 
 const missingSessionIdentityKey = "liveness.session_identity_was_not_reported_direct_delivery_is_unavailable"
 
-// The text points at the session marker and at the worker version, and no
-// longer sends the user to reopen the container or promises that notify resumes.
 func TestMissingSessionIdentityTextPointsAtTheMarkerAndTheWorker(t *testing.T) {
 	for _, tc := range []struct {
 		lang   string
@@ -47,8 +46,6 @@ func TestMissingSessionIdentityTextPointsAtTheMarkerAndTheWorker(t *testing.T) {
 	}
 }
 
-// An agent pane that reports no session identity is classified alive with the
-// new text, whatever worker runs.
 func TestClassifyAgentFactsReportsTheMissingSessionIdentityWithTheMarkerText(t *testing.T) {
 	resetLang(t)
 	pane := terminal.PaneFacts{Agent: "claude", AgentStatus: "idle"}
@@ -58,8 +55,6 @@ func TestClassifyAgentFactsReportsTheMissingSessionIdentityWithTheMarkerText(t *
 	testassert.False(t, !strings.Contains(report.Detail, "kander.session") || !strings.Contains(report.Detail, "kander doctor"), "the detail names the marker and the doctor command: %s", report.Detail)
 }
 
-// writePiSessionFile writes a pi-style session JSONL: a session header first
-// line, then an arbitrary record.
 func writePiSessionFile(t *testing.T, id string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
@@ -80,8 +75,6 @@ func herdrRow(tab, pane, agent, session string) string {
 	return `{"pane_id":"` + pane + `","tab_id":"` + tab + `","agent":"` + agent + `","agent_status":"idle","agent_session":` + session + `}`
 }
 
-// The reported path-kind identity resolves through the agent session file:
-// the forward check proves the same session instead of calling it stale.
 func TestHerdrPathIdentityForwardAlive(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -93,8 +86,6 @@ func TestHerdrPathIdentityForwardAlive(t *testing.T) {
 	testassert.Eq(t, report.Status, Alive, "report")
 }
 
-// A path-kind pane resolving to a different session is a proven mismatch:
-// the reverse lookup finds the real pane in another workspace.
 func TestHerdrPathIdentityForwardMismatchDrifts(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -103,7 +94,7 @@ func TestHerdrPathIdentityForwardMismatchDrifts(t *testing.T) {
 	t.Setenv("KANBAN_HERDR_SESSION_KIND", "path")
 	t.Setenv("KANBAN_HERDR_AGENT", "pi")
 	t.Setenv("KANBAN_HERDR_SESSION", other)
-	// The re-probe of the drifted pane resolves the same path-kind identity.
+
 	t.Setenv("KANBAN_HERDR_PANE2", "w9:p9")
 	t.Setenv("KANBAN_HERDR_AGENT2", "pi")
 	t.Setenv("KANBAN_HERDR_TAB_ID2", "w9:t9")
@@ -117,7 +108,6 @@ func TestHerdrPathIdentityForwardMismatchDrifts(t *testing.T) {
 	testassert.False(t, report.Status != Drifted || report.NewWindow != "herdr:w9:t9:w9:p9", "report=%+v", report)
 }
 
-// An unresolvable reported identity is undecidable, never stale evidence.
 func TestHerdrPathIdentityForwardUnresolvableIsUnknown(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -129,8 +119,6 @@ func TestHerdrPathIdentityForwardUnresolvableIsUnknown(t *testing.T) {
 	testassert.False(t, report.Status != Unknown || report.Detail == "", "report=%+v", report)
 }
 
-// Reverse lookup across the whole pane list resolves the path-kind identity
-// of the only matching pane.
 func TestHerdrPathIdentityReverseLookupDrifts(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -147,8 +135,6 @@ func TestHerdrPathIdentityReverseLookupDrifts(t *testing.T) {
 	testassert.False(t, report.Status != Drifted || report.NewWindow != "herdr:w9:t9:w9:p9", "report=%+v", report)
 }
 
-// An unresolvable same-agent candidate makes the lookup incomplete: it is
-// unknown, never a proven absence and never a unique match.
 func TestHerdrPathIdentityLookupIncomplete(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -178,7 +164,6 @@ func TestHerdrPathIdentityLookupIncomplete(t *testing.T) {
 	}
 }
 
-// A complete lookup that decided every same-agent candidate keeps stopped.
 func TestHerdrPathIdentityLookupDecidedZeroStaysStopped(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -192,8 +177,6 @@ func TestHerdrPathIdentityLookupDecidedZeroStaysStopped(t *testing.T) {
 	testassert.Eq(t, report.Status, Stopped, "report")
 }
 
-// Revalidation re-resolves the drifted pane's identity: an identity that
-// changed between lookup and revalidation is unknown, never drift evidence.
 func TestHerdrPathIdentityRevalidationChanged(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, true)
@@ -219,7 +202,6 @@ func TestHerdrPathIdentityRevalidationChanged(t *testing.T) {
 	}
 }
 
-// resolvedLookupBackend answers a reverse lookup and records the reference it got.
 type resolvedLookupBackend struct {
 	terminal.Backend
 	address   terminal.Address
@@ -261,7 +243,6 @@ func TestFailedResolutionIsAProbeFailure(t *testing.T) {
 	testassert.False(t, report.Status != Unknown || report.Evidence != nil || !strings.Contains(report.Detail, "no rollout"), "report=%+v", report)
 }
 
-// Without a resolver the classification of check and adoption stays as it was.
 func TestStaleCodexWithoutAResolverStaysStopped(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, false)
@@ -269,7 +250,6 @@ func TestStaleCodexWithoutAResolverStaysStopped(t *testing.T) {
 	testassert.False(t, report.Status != Stopped, "report=%+v", report)
 }
 
-// The resolver gets the deadline of the classification, not one of its own.
 func TestResolutionInheritsTheClassificationDeadline(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, false)
@@ -292,8 +272,6 @@ func TestSeveralMatchesAreEvidenceWithTheirCount(t *testing.T) {
 	testassert.False(t, report.Status != Unknown || report.Evidence == nil || report.Evidence.Matches != 3, "report=%+v", report)
 }
 
-// An uncertain identity at the end of the deadline says nothing about the pane, so
-// it stays a probe failure. A finished probe that reads the same pane is evidence.
 func TestUncertainIdentityIsEvidenceOnlyBeforeTheDeadline(t *testing.T) {
 	resetLang(t)
 	installPOSIXFakes(t, false)
@@ -310,7 +288,6 @@ func TestUncertainIdentityIsEvidenceOnlyBeforeTheDeadline(t *testing.T) {
 	}
 }
 
-// Evidence only serves recover. kander check and subscribe show an unknown as before.
 func TestEvidenceStaysOutOfTheCheckOutput(t *testing.T) {
 	resetLang(t)
 	plain := Report{TaskID: "task", Status: Unknown, Detail: "reason"}
@@ -327,9 +304,6 @@ const (
 	identityOwner     = "codex"
 )
 
-// TestProcessIdentityHelper is the fake agent of the regression tests. As "parent"
-// it stands for a foreground Kander: it starts a child, prints the child's ID and
-// exits when its stdin closes.
 func TestProcessIdentityHelper(t *testing.T) {
 	switch os.Getenv(identityHelperEnv) {
 	case "sleep":
@@ -366,27 +340,25 @@ func observed(t *testing.T, pid int) process.ProcessFacts {
 	return facts
 }
 
-// startedForeground puts a card through the same start entrance as kander start.
 func startedForeground(t *testing.T, root, slug, window string) (board.Entry, string) {
 	t.Helper()
 	id := todayID(slug)
-	testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", slug, slug, "en", false)))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", slug, slug, "en", false)))
 	makeReady(t, filepath.Join(root, "backlog", id, "spec.md"))
-	todo, err := board.MoveEntry(currentEntry(t, root, id), root, "todo")
+	todo, err := boardtest.MoveEntry(currentEntry(t, root, id), root, "todo")
 	testassert.NoErr(t, err)
-	moved, err := board.BeginTaskStart(todo, root, board.TaskStartInput{Owner: identityOwner, Session: identityOwner + " session-1", Window: window})
+	moved, err := boardtest.BeginTaskStart(todo, root, board.TaskStartInput{Owner: identityOwner, Session: identityOwner + " session-1", Window: window})
 	testassert.NoErr(t, err)
-	s, err := board.ReadSnapshot(root, id)
+	s, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
 	return moved, s.Text
 }
 
 func recordIdentity(t *testing.T, root string, entry board.Entry, identity board.ExecutionProcess) {
 	t.Helper()
-	testassert.NoErr(t, testassert.ErrOf(board.RecordExecutionProcess(root, entry, identity)))
+	testassert.NoErr(t, boardtest.RecordExecutionProcess(root, entry.TaskID, identity))
 }
 
-// foregroundIdentity is what a launcher records for agent, started by this test.
 func foregroundIdentity(t *testing.T, pid int) board.ExecutionProcess {
 	t.Helper()
 	boot, err := process.BootIdentity()
@@ -402,11 +374,17 @@ func requireIdentityPlatform(t *testing.T) {
 	}
 }
 
+func execReaderCtx(ctx context.Context, root string) context.Context {
+	return WithExecutionReader(ctx, func(_ context.Context, e board.Entry) (board.ExecutionView, error) {
+		return boardtest.ReadExecutionView(root, e.TaskID)
+	})
+}
+
 func classified(t *testing.T, root string, entry board.Entry) Report {
 	t.Helper()
-	s, err := board.ReadSnapshot(root, entry.TaskID)
+	s, err := boardtest.ReadSnapshot(root, entry.TaskID)
 	testassert.NoErr(t, err)
-	return ClassifyTaskContext(context.Background(), s.Entry, s.Text)
+	return ClassifyTaskContext(execReaderCtx(context.Background(), root), s.Entry, s.Text)
 }
 
 func TestForegroundProcessLifecycle(t *testing.T) {
@@ -423,7 +401,6 @@ func TestForegroundProcessLifecycle(t *testing.T) {
 	testassert.False(t, got.Status != Stopped || !got.ObservationValid, "report=%+v", got)
 }
 
-// A live process that holds the recorded ID is not the executor.
 func TestAnotherProcessInTheRecordedIdentityIsNotAlive(t *testing.T) {
 	requireIdentityPlatform(t)
 	for _, c := range []struct {
@@ -480,7 +457,6 @@ func TestForegroundStarterExitLeavesTheAgentOrphaned(t *testing.T) {
 	}
 }
 
-// fakeProcessProbe answers for a fixed process table. A missing ID is gone.
 func fakeProcessProbe(t *testing.T, table map[int]process.ProcessFacts, failures map[int]error, boot string, bootErr error, supported bool) {
 	t.Helper()
 	saved := processProbe
@@ -499,7 +475,6 @@ func fakeProcessProbe(t *testing.T, table map[int]process.ProcessFacts, failures
 	}
 }
 
-// Every step of the check, in order: the first failed step decides.
 func TestProcessIdentitySteps(t *testing.T) {
 	const kander, agent = 100, 200
 	foreground := board.ExecutionProcess{Launcher: "foreground", KanderPID: kander, KanderStart: "k1", AgentPID: agent, AgentStart: "a1", BootID: "boot-1", Executable: "node"}
@@ -574,7 +549,7 @@ func TestProcessIdentitySteps(t *testing.T) {
 			if c.cycle != "" {
 				text = strings.Replace(text, "- STARTED_AT: "+board.MetadataFrom(text, board.FieldStartedAt), "- STARTED_AT: "+c.cycle, 1)
 			}
-			got := ClassifyTaskContext(context.Background(), entry, text)
+			got := ClassifyTaskContext(execReaderCtx(context.Background(), root), entry, text)
 			testassert.False(t, got.Status != c.status || !strings.Contains(got.Detail, c.detail) || got.ObservationValid != c.valid, "report=%+v", got)
 		})
 	}
@@ -585,12 +560,9 @@ func TestMissingProcessIdentityIsUnknown(t *testing.T) {
 	t.Run("old card", func(t *testing.T) {
 		id, path := makeWorking(t, "identity-legacy", "legacy")
 		setLocation(t, path, "codex session-1", "foreground")
-		testassert.
-			// A binary from before the ledger left no record of this card.
-			NoErr(t, os.RemoveAll(filepath.Join(root, ".kander", "groups", "00000000-start-group", id)))
-		s, err := board.ReadSnapshot(root, id)
+		s, err := boardtest.ReadSnapshot(root, id)
 		testassert.NoErr(t, err)
-		got := ClassifyTaskContext(context.Background(), s.Entry, s.Text)
+		got := ClassifyTaskContext(WithExecutionView(context.Background(), board.ExecutionView{}), s.Entry, s.Text)
 		testassert.False(t, got.Status != Unknown || !strings.Contains(got.Detail, "旧卡没有进程身份"), "report=%+v", got)
 	})
 	t.Run("launcher got no identity", func(t *testing.T) {
@@ -600,7 +572,6 @@ func TestMissingProcessIdentityIsUnknown(t *testing.T) {
 	})
 }
 
-// A probe cut short never reads as alive.
 func TestAProbeThatEndsEarlyIsNeverAlive(t *testing.T) {
 	requireIdentityPlatform(t)
 	root := tempBoard(t)
@@ -609,6 +580,6 @@ func TestAProbeThatEndsEarlyIsNeverAlive(t *testing.T) {
 	recordIdentity(t, root, entry, foregroundIdentity(t, agent.Process.Pid))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got := ClassifyTaskContext(ctx, entry, text)
+	got := ClassifyTaskContext(execReaderCtx(ctx, root), entry, text)
 	testassert.False(t, got.Status != Unknown || got.ObservationValid, "report=%+v", got)
 }

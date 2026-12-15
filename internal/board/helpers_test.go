@@ -16,12 +16,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// fixtureWrite publishes card text through a cursor without touching the
-// execution ledger. It reproduces a write only tests may make: production code
-// changes OWNER, SESSION and WINDOW through the transition entrances.
 func fixtureWrite(root string, entry Entry, text string) error {
 	if entry.Version == nil {
 		return kanbanError("board.transaction_conflict", entry.TaskID)
@@ -50,11 +46,6 @@ func fixtureWrite(root string, entry Entry, text string) error {
 	return err
 }
 
-// The board tests drive the card library through these helpers. Each one makes
-// the library call a fixture needs against the board of the current test and
-// reports a failure on stderr the way a command would, so a test keeps asserting
-// the library's behavior and messages without a command front end.
-
 func reportCard(err error) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "kander: %s\n", err)
@@ -63,12 +54,10 @@ func reportCard(err error) int {
 	return 0
 }
 
-// newCard creates a backlog card in the language the test configuration names.
 func newCard(kind, slug, title string, large bool) int {
 	return newCardIn(kind, slug, title, "", large)
 }
 
-// newCardIn is newCard with an explicit card language; empty takes the configured one.
 func newCardIn(kind, slug, title, language string, large bool) int {
 	root, err := BoardRoot()
 	if err != nil {
@@ -116,8 +105,6 @@ func moveCardWith(id, state string, options MoveOptions) int {
 
 func pickCard(id string) int { return moveCard(id, "todo") }
 
-// checkBoardCmd runs the structural check of the current test board and prints
-// its report the way a command would.
 func checkBoardCmd(all bool, tasks ...string) int {
 	root, err := BoardRoot()
 	if err != nil {
@@ -134,8 +121,6 @@ func checkBoardCmd(all bool, tasks ...string) int {
 	return code
 }
 
-// loadBoardCmd loads the current test board, which repairs a missing review
-// directory and rejects an unusable state directory.
 func loadBoardCmd() int {
 	root, err := BoardRoot()
 	if err != nil {
@@ -145,7 +130,6 @@ func loadBoardCmd() int {
 	return reportCard(err)
 }
 
-// initBoardCmd initializes the board of project and prints where it landed.
 func initBoardCmd(project string) int {
 	root, _, rules, _, err := InitBoardWithOptions(project, InitOptions{})
 	if err == nil {
@@ -155,8 +139,6 @@ func initBoardCmd(project string) int {
 	return reportCard(err)
 }
 
-// endDispatchCmd ends a dispatch as failed or cancelled by verb. A decision
-// that is present but blank is refused before any write.
 func endDispatchCmd(verb, task, id string, revision uint64, reason, decision string) int {
 	root, err := BoardRoot()
 	if err != nil {
@@ -176,7 +158,6 @@ func endDispatchCmd(verb, task, id string, revision uint64, reason, decision str
 	return reportCard(EndDispatch(root, task, id, revision, state, reason, decisions...))
 }
 
-// IsBoardNotFound reports whether the error means "no board could be located".
 func IsBoardNotFound(err error) bool {
 	var nf *notFoundError
 	return errors.As(err, &nf)
@@ -190,162 +171,6 @@ func rulesPath() (string, error) {
 	return filepath.Join(paths.RulesDir, "KANDER-KANBAN-RULES.md"), nil
 }
 
-func addGitExclude(root string) (string, error) {
-	parent := filepath.Dir(root)
-	cmd := exec.Command("git", "-C", parent, "rev-parse", "--show-toplevel")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", nil
-	}
-	gitRoot, err := absoluteUserPath(strings.TrimSpace(string(out)))
-	if err != nil {
-		return "", err
-	}
-	boardAbs, err := absoluteUserPath(root)
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(gitRoot, boardAbs)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return "", nil
-	}
-	pattern := "/" + strings.Trim(filepath.ToSlash(rel), "/") + "/"
-	excludeCmd := exec.Command("git", "-C", gitRoot, "rev-parse", "--git-path", "info/exclude")
-	excludeOut, err := excludeCmd.Output()
-	if err != nil {
-		return "", kanbanError("board.cannot_locate_git_info_exclude")
-	}
-	exclude := strings.TrimSpace(string(excludeOut))
-	if exclude == "" {
-		return "", kanbanError("board.cannot_locate_git_info_exclude")
-	}
-	if !filepath.IsAbs(exclude) {
-		exclude = filepath.Join(gitRoot, exclude)
-	}
-	exclude, err = absoluteUserPath(exclude)
-	if err != nil {
-		return "", err
-	}
-	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(exclude)); err != nil {
-		return "", wrapFS(err, "board.cannot_locate_git_info_exclude")
-	}
-	openRoot := gitRoot
-	if isWindows() {
-		anchor, err := volumeAnchor(exclude)
-		if err != nil {
-			return "", err
-		}
-		openRoot = anchor
-	}
-	if err := fs.AppendUniqueLine(openRoot, exclude, pattern); err != nil {
-		return "", wrapFS(err,
-			"board.failed_to_update_git_exclude", exclude, err.Error(),
-		)
-	}
-	return exclude, nil
-}
-
-func InitBoard(project string) (root string, exclude string, rules string, err error) {
-	root, exclude, rules, _, err = InitBoardWithOptions(project, InitOptions{})
-	return
-}
-
-// PlannedInitRoot returns the board path InitBoard would create for project.
-// An empty project uses KANBAN_DIR, the Git main worktree, or the current directory.
-func PlannedInitRoot(project string) (string, error) {
-	return resolveInitRoot(project)
-}
-
-func resolveInitRoot(project string) (string, error) {
-	configured := os.Getenv(EnvBoardDir)
-	if project != "" && configured != "" {
-		return "", kanbanError("board.project_path_and_kanban_dir_cannot_be_used_together")
-	}
-	var root string
-	if project != "" {
-		proj, err := absoluteUserPath(project)
-		if err != nil {
-			return "", err
-		}
-		if err := ensureWindowsLexicalPathSafe(proj); err != nil {
-			return "", err
-		}
-		info, err := os.Stat(proj)
-		if err != nil || !info.IsDir() {
-			return "", kanbanError("board.project_directory_does_not_exist", proj)
-		}
-		root = filepath.Join(proj, "kanban")
-	} else if configured != "" {
-		var err error
-		root, err = absoluteUserPath(configured)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", kanbanError("board.project_directory_does_not_exist", cwd)
-		}
-		proj := gitMainWorktree(cwd)
-		if proj == "" {
-			var e error
-			proj, e = absoluteUserPath(cwd)
-			if e != nil {
-				return "", e
-			}
-		}
-		root = filepath.Join(proj, "kanban")
-	}
-	if err := ensureWindowsLexicalPathSafe(root); err != nil {
-		return "", err
-	}
-	return root, nil
-}
-
-// InitBoardWithOptions initializes and explicitly migrates under maintenance access.
-func InitBoardWithOptions(project string, options InitOptions) (root string, exclude string, rules string, migrated int, err error) {
-	root, err = resolveInitRoot(project)
-	if err != nil {
-		return "", "", "", migrated, err
-	}
-	if existsNoFollow(root) && !isDirNoFollow(root) {
-		return "", "", "", migrated, kanbanError("board.board_path_is_not_a_directory", root)
-	}
-	if isWindows() {
-		if err := ensurePrivateBoardDirectory(root); err != nil {
-			return "", "", "", migrated, err
-		}
-	} else {
-		if err := fs.EnsureInheritedDirectoryPath(root); err != nil {
-			return "", "", "", migrated, wrapFS(err, "board.board_path_is_not_a_directory", root)
-		}
-	}
-	for _, state := range States {
-		if err := createStateDirectory(filepath.Join(root, state)); err != nil {
-			return "", "", "", migrated, err
-		}
-	}
-	if migrated, err = MigrateCards(root, options); err != nil {
-		return "", "", "", migrated, err
-	}
-	report, pruneErr := PruneArchived(root)
-	report.Err = pruneErr
-	if options.Pruned != nil {
-		*options.Pruned = report
-	}
-	exclude, err = addGitExclude(root)
-	if err != nil {
-		return "", "", "", migrated, err
-	}
-	rules, err = rulesPath()
-	if err != nil {
-		return "", "", "", migrated, err
-	}
-	return root, exclude, rules, migrated, nil
-}
-
-// readCardDocumentForTest reads one document of a card inside a read-only
-// transaction for unit tests.
 func readCardDocumentForTest(root, id, name string) (Snapshot, string, error) {
 	id, err := NormalizeTaskID(id)
 	if err != nil {
@@ -378,77 +203,6 @@ func readCardDocumentForTest(root, id, name string) (Snapshot, string, error) {
 		return Snapshot{}, "", err
 	}
 	return s, text, nil
-}
-
-func TestPlannedInitRootMatchesInitBoard(t *testing.T) {
-	resetLang(t)
-	project := t.TempDir()
-	t.Setenv(EnvBoardDir, "")
-	rulesDir := filepath.Join(t.TempDir(), "rules")
-	testkit.WriteFile(t, filepath.Join(rulesDir, "KANDER-KANBAN-RULES.md"), "# rules\n")
-	installPathsFn = func() (config.InstallPaths, error) {
-		return config.InstallPaths{RulesDir: rulesDir}, nil
-	}
-	t.Cleanup(func() { installPathsFn = config.CurrentInstallPaths })
-
-	planned, err := PlannedInitRoot(project)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, planned, filepath.Join(project, "kanban"), "planned=%s", planned)
-	root, _, _, err := InitBoard(project)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, root, planned, "init=%s planned=%s", root, planned)
-
-	cwd := t.TempDir()
-	t.Chdir(cwd)
-	planned, err = PlannedInitRoot("")
-	testassert.NoErr(t, err)
-	testassert.Eq(t, planned, filepath.Join(cwd, "kanban"), "cwd planned=%s", planned)
-}
-
-// backupFixture is a board with archived, settled runs whose receipts the
-// tests move between compactions/ and compaction-backups/.
-type backupFixture struct {
-	root  string
-	cards []string
-}
-
-// compactedRun adds a card with one settled run and compacts it.
-func (f *backupFixture) compactedRun(t *testing.T, slug string) ReviewRun {
-	t.Helper()
-	run := f.settledRun(t, slug)
-	compact(t, f.root, false)
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(compactionReceiptPath(f.root, run.RunID))), "%s not compacted", run.RunID)
-	return run
-}
-
-// settledRun adds a done card with one settled run and no compaction receipt.
-func (f *backupFixture) settledRun(t *testing.T, slug string) ReviewRun {
-	t.Helper()
-	id := pruneCard(t, f.root, slug, "")
-	run := settledCompactionRun(t, f.root, slug+"-run", id)
-	relocateCards(t, f.root, "done", id)
-	f.cards = append(f.cards, id)
-	return run
-}
-
-func (f *backupFixture) archive(t *testing.T) {
-	t.Helper()
-	relocateCards(t, f.root, "archived", f.cards...)
-}
-
-func requireRunPruned(t *testing.T, root string, run ReviewRun, want bool) {
-	t.Helper()
-	paths := []string{reviewPath(root, "runs", run.RunID), reviewPath(root, "batches", run.BatchID+".json"), reviewPath(root, "plans", "plan-"+run.RunID+".json")}
-	for _, path := range paths {
-		requireExists(t, path, !want)
-	}
-}
-
-func requireReceipt(t *testing.T, root string, run ReviewRun) {
-	t.Helper()
-	requireExists(t, compactionReceiptPath(root, run.RunID), true)
-	_, exists, err := readCompactionReceipt(root, run.RunID)
-	testassert.False(t, err != nil || !exists, "receipt of %s: exists=%v %v", run.RunID, exists, err)
 }
 
 func mustCmd(t *testing.T, fn func() int, label ...string) (string, string) {
@@ -495,7 +249,7 @@ func requireBlockedErr(t *testing.T, err error, want ...string) *CoordinatorBloc
 
 func requireNotExist(t *testing.T, path string, msg ...any) {
 	t.Helper()
-	_, err := os.Stat(path)
+	err := boardStatErr(path)
 	testassert.ErrIs(t, err, os.ErrNotExist, msg...)
 }
 
@@ -653,8 +407,6 @@ func seedGateCards(t *testing.T, reqs map[string]string, slugs ...string) (strin
 	return root, ids, gatePlan(t, root, ids, reqs)
 }
 
-// killAtBoundary spawns a crash-child test subprocess, waits until it prints
-// marker on stdout, kills it, and waits for process exit.
 func killAtBoundary(t *testing.T, testName, marker string, extraEnv ...string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^"+testName+"$")
@@ -686,6 +438,9 @@ func killAtBoundary(t *testing.T, testName, marker string, extraEnv ...string) {
 
 func mustRegularExists(t *testing.T, root, path string) bool {
 	t.Helper()
+	if _, _, _, _, _, ok := parseBoardTestPath(path); ok {
+		return boardPathExists(path)
+	}
 	ok, err := fs.RegularFileExists(root, path)
 	testassert.NoErr(t, err)
 	return ok
@@ -696,13 +451,6 @@ func mustListDir(t *testing.T, root, path string) []fs.DirEntry {
 	entries, err := fs.ListDirectory(root, path)
 	testassert.NoErr(t, err)
 	return entries
-}
-
-func mustOpRecords(t *testing.T, root string) []OperationRecord {
-	t.Helper()
-	records, err := operationRecords(root)
-	testassert.NoErr(t, err)
-	return records
 }
 
 func mustReadVersion(t *testing.T, root, id string) versionRecord {

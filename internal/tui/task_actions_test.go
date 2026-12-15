@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,20 +14,33 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/focus"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/launch"
+	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
+func actionTestReadSnapshot(t *testing.T, source taskActionSource, id string) (board.Snapshot, error) {
+	t.Helper()
+	task, err := source.service.Project.Show(t.Context(), id)
+	if err != nil {
+		return board.Snapshot{}, err
+	}
+	return remoteSnapshot(source.service, task), nil
+}
+
 func actionTestSource(t *testing.T, state string, ready bool) taskActionSource {
 	t.Helper()
-	root := t.TempDir()
-	for _, state := range board.States {
-		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0700))
+	v1 := t.TempDir()
+	for _, st := range board.States {
+		testassert.NoErr(t, os.Mkdir(filepath.Join(v1, st), 0700))
 	}
 	const id = "20260914-action-task"
 	text := "# Task actions\n\n- TYPE: Feature\n- SIZE: small\n- LANGUAGE: en\n- WINDOW: herdr:w1:t2:w1:p3\n- RESULT: "
@@ -35,28 +51,34 @@ func actionTestSource(t *testing.T, state string, ready bool) taskActionSource {
 	if !ready {
 		text = strings.Replace(text, "Goal", "<FILL_IN>", 1)
 	}
-	testkit.WriteConfig(t, filepath.Join(root, state, id, "spec.md"), text)
-	snapshot, err := board.ReadSnapshot(root, id)
+	testkit.WriteConfig(t, filepath.Join(v1, state, id, "spec.md"), text)
+	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)
-	return taskActionSource{root: root, snapshot: snapshot}
+	t.Cleanup(func() { _ = srv.Close() })
+	imported, err := srv.Import("action-test", "", v1)
+	testassert.NoErr(t, err)
+	httpServer := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpServer.Close)
+	cli, err := client.New(httpServer.URL, "test-host")
+	testassert.NoErr(t, err)
+	cli.Retries = 0
+	session := &remote.Session{Client: cli, Project: cli.Project(imported.Project.ID), Info: imported.Project, Home: t.TempDir(), ServerURL: httpServer.URL}
+	task, err := session.Project.Show(t.Context(), id)
+	testassert.NoErr(t, err)
+	return taskActionSource{service: session, snapshot: remoteSnapshot(session, task)}
 }
 
 func actionTestApp(t *testing.T, source taskActionSource) *App {
 	t.Helper()
 	app := startTestApp(source.snapshot.Entry.State)
-	app.GetBoard = func() (BoardPayload, error) { return board.BoardPayloadContext(t.Context(), source.root) }
-	app.GetTask = func(id string) (Task, error) {
-		snapshot, err := board.ReadSnapshot(source.root, id)
-		if err != nil {
-			return Task{}, err
-		}
-		summary := board.TaskSummaryOf(snapshot.Entry, snapshot.Text)
-		summary.Document = snapshot.Text
-		return summary, nil
-	}
+	attachRemoteBoard(app, source.service)
+	app.cancelBoardEvents()
+	app.boardEvents = boardEventWatch{}
+	load := app.LoadTaskActions
 	app.LoadTaskActions = func(id string) (taskActionSource, error) {
-		snapshot, err := board.ReadSnapshot(source.root, id)
-		return taskActionSource{root: source.root, snapshot: snapshot}, err
+		loaded, err := load(id)
+		loaded.localExecution = true
+		return loaded, err
 	}
 	app.refreshBoard()
 	return app
@@ -132,8 +154,8 @@ func useStartCheck(t *testing.T, problem error) *bool {
 
 func TestTaskActionSourceStartProblem(t *testing.T) {
 	notReady := actionTestSource(t, "backlog", false)
-	t.Setenv("KANBAN_DIR", notReady.root)
-	source, err := loadTaskActionSource(notReady.snapshot.Entry.TaskID)
+	notReadyApp := actionTestApp(t, notReady)
+	source, err := notReadyApp.LoadTaskActions(notReady.snapshot.Entry.TaskID)
 	testassert.False(t, err != nil || source.startProblem == nil || !strings.Contains(source.startProblem.Error(), "GOAL"), "todo gate problem missing: %v %v", source.startProblem, err)
 	for _, tc := range []struct {
 		name    string
@@ -148,9 +170,9 @@ func TestTaskActionSourceStartProblem(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := actionTestSource(t, tc.state, true)
-			t.Setenv("KANBAN_DIR", fixture.root)
+			app := actionTestApp(t, fixture)
 			called := useStartCheck(t, tc.problem)
-			source, err := loadTaskActionSource(fixture.snapshot.Entry.TaskID)
+			source, err := app.LoadTaskActions(fixture.snapshot.Entry.TaskID)
 			testassert.NoErr(t, err)
 			testassert.Eq(t, *called, tc.checked, "checked")
 			testassert.DeepEq(t, source.startProblem, tc.want, "startProblem")
@@ -163,8 +185,8 @@ func talkTestApp(t *testing.T, problem error) (*App, taskActionSource, *[]string
 	source := actionTestSource(t, "backlog", false)
 	app := actionTestApp(t, source)
 	app.LoadTaskActions = func(id string) (taskActionSource, error) {
-		snapshot, err := board.ReadSnapshot(source.root, id)
-		return taskActionSource{root: source.root, snapshot: snapshot, startProblem: problem}, err
+		snapshot, err := actionTestReadSnapshot(t, source, id)
+		return taskActionSource{service: source.service, snapshot: snapshot, startProblem: problem}, err
 	}
 	sent := &[]string{}
 	app.PrepareChat = func() (launch.ChatPreview, error) { return launch.ChatPreview{Agent: "claude", Launcher: "herdr"}, nil }
@@ -283,12 +305,12 @@ func TestTaskActionMoves(t *testing.T) {
 			source := actionTestSource(t, tc.state, tc.ready)
 			app := actionTestApp(t, source)
 			chooseTaskAction(t, app, tc.action)
-			before, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+			before, _ := actionTestReadSnapshot(t, source, source.snapshot.Entry.TaskID)
 			testassert.False(t, before.Entry.State != tc.state || !app.TaskActions.running, "move ran on UI goroutine")
 			work := app.takePending()
 			result := work().(workMsg).payload.(taskActionResult)
 			app.applyWork(result)
-			after, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+			after, _ := actionTestReadSnapshot(t, source, source.snapshot.Entry.TaskID)
 			testassert.False(t, after.Entry.State != tc.target || app.TaskActions != nil, "move result: %s", after.Entry.State)
 			testassert.False(t, !tc.ready && (result.err == nil || !strings.Contains(app.CopyNotice, result.err.Error())), "board error not passed through")
 			testassert.False(t, tc.ready && (result.err != nil || app.Model.Tasks[0].State != tc.target || app.CopyNotice == ""), "successful move not refreshed")
@@ -298,9 +320,10 @@ func TestTaskActionMoves(t *testing.T) {
 	source := actionTestSource(t, "todo", true)
 	app := actionTestApp(t, source)
 	chooseTaskAction(t, app, actionBacklog)
-	testassert.NoErr(t, board.UpdateDocument(source.root, source.snapshot.Entry.TaskID, board.UpdateOptions{Document: "spec.md", Text: source.snapshot.Text + "\nNew note\n", ExpectedRevision: source.snapshot.Revision}))
+	_, err := source.service.Project.PutDocument(t.Context(), "", source.snapshot.Entry.TaskID, api.Document{Path: "spec.md", Text: source.snapshot.Text + "\nNew note\n", ExpectedRevision: source.snapshot.Revision}, nil)
+	testassert.NoErr(t, err)
 	runPendingWork(t, app)
-	after, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+	after, _ := actionTestReadSnapshot(t, source, source.snapshot.Entry.TaskID)
 	testassert.False(t, after.Entry.State != "todo" || app.CopyNotice == "", "stale reverse move was accepted")
 }
 
@@ -330,9 +353,9 @@ func TestTaskActionLifecycleForms(t *testing.T) {
 			if tc.result == "duplicate" {
 				send("enter")
 				testassert.False(t, app.pendingWork != nil || dialog.options.DuplicateOf != "", "blank replacement accepted")
-				replacement, err := board.NewTask(source.root, "feature", "replacement", "Replacement", "en", false)
+				replacement, err := source.service.Project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "replacement", Title: "Replacement", Language: "en"})
 				testassert.NoErr(t, err)
-				send(filepath.Base(replacement))
+				send(replacement.TaskID)
 				send("enter")
 			}
 			send("enter")
@@ -348,7 +371,7 @@ func TestTaskActionLifecycleForms(t *testing.T) {
 			testassert.False(t, !dialog.running || app.pendingWork == nil, "form did not submit: %s", dialog.form.View())
 			testassert.Eq(t, dialog.options.Result, tc.result, "result")
 			runPendingWork(t, app)
-			after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+			after, err := actionTestReadSnapshot(t, source, source.snapshot.Entry.TaskID)
 			testassert.NoErr(t, err)
 			target := "archived"
 			if tc.action == actionTrash {
@@ -358,8 +381,7 @@ func TestTaskActionLifecycleForms(t *testing.T) {
 				testassert.Contains(t, after.Text, want, "missing %s; notice: %s", want, app.CopyNotice)
 			}
 			testassert.Eq(t, after.Entry.State, target, "state; notice: %s", app.CopyNotice)
-			cleanup := board.PruneSummary(board.PruneReport{})[0]
-			testassert.Eq(t, strings.Contains(app.CopyNotice, cleanup), tc.action == actionArchive, "cleanup summary in notice: %s", app.CopyNotice)
+			testassert.Contains(t, app.CopyNotice, target, "notice: %s", app.CopyNotice)
 			testassert.False(t, tc.result == "duplicate" && !strings.Contains(after.Text, "replacement-task"), "replacement lost")
 		})
 	}
@@ -379,7 +401,7 @@ func TestTaskActionLifecycleRejectionAndCancel(t *testing.T) {
 			} {
 				_, _, err := runTaskAction(source, action, options)
 				testassert.Err(t, err, "board accepted missing authorization fields")
-				after, _ := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+				after, _ := actionTestReadSnapshot(t, source, source.snapshot.Entry.TaskID)
 				testassert.False(t, after.Revision != source.snapshot.Revision || after.Entry.State != "backlog", "failed lifecycle changed card")
 			}
 			app := actionTestApp(t, source)
@@ -636,9 +658,9 @@ func TestIssuesIndexRefreshIsThrottled(t *testing.T) {
 func TestTaskActionFormBidirectionalNavigationAndDrafts(t *testing.T) {
 	t.Run("archive round trip with tab and shift-tab", func(t *testing.T) {
 		source := actionTestSource(t, "todo", true)
-		replacement, err := board.NewTask(source.root, "feature", "replacement", "Replacement", "en", false)
+		replacement, err := source.service.Project.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "replacement", Title: "Replacement", Language: "en"})
 		testassert.NoErr(t, err)
-		replID := filepath.Base(replacement)
+		replID := replacement.TaskID
 		app := actionTestApp(t, source)
 		pumpActionForm(app, chooseTaskAction(t, app, actionArchive))
 		dialog := app.TaskActions
@@ -687,7 +709,7 @@ func TestTaskActionFormBidirectionalNavigationAndDrafts(t *testing.T) {
 		testassert.True(t, dialog.running && app.pendingWork != nil, "enter on last step must submit")
 		runPendingWork(t, app)
 
-		after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+		after, err := actionTestReadSnapshot(t, source, source.snapshot.Entry.TaskID)
 		testassert.NoErr(t, err)
 		testassert.Eq(t, after.Entry.State, "archived", "state")
 		for _, want := range []string{"RESULT: duplicate", replID, "initial reason revised", "draft decision confirmed final"} {
@@ -722,7 +744,7 @@ func TestTaskActionFormBidirectionalNavigationAndDrafts(t *testing.T) {
 		testassert.True(t, dialog.running && app.pendingWork != nil, "enter on trash last step must submit")
 		runPendingWork(t, app)
 
-		after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+		after, err := actionTestReadSnapshot(t, source, source.snapshot.Entry.TaskID)
 		testassert.NoErr(t, err)
 		testassert.Eq(t, after.Entry.State, "trash", "state")
 		for _, want := range []string{"RESULT: trashed", "first reason updated", "user approved"} {

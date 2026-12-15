@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/issue"
@@ -37,8 +36,6 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 		}
 		return result, launchError("remote.launch_reconciliation_required", journal.Path)
 	}
-	var warnings board.WarningLog
-	defer func() { result.Warnings = append(warnings.Messages(), result.Warnings...) }()
 
 	if err := request.Repository.Validate(); err != nil {
 		return result, err

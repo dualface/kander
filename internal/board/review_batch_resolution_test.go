@@ -2,9 +2,6 @@ package board
 
 import (
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,13 +12,10 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewdisposition"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 const strayBatchID = "stray-b2"
 
-// The commits of the blocked card: b1 ends at second, the stray batch reviews second
-// to third, and the planned b3 reviews second to fourth, where the fix landed.
 var (
 	strayFirst  = sha("a")
 	straySecond = sha("b")
@@ -48,15 +42,13 @@ func strayFinding(tier string) ReviewFindings {
 	return f
 }
 
-// withoutPlanPointer runs fn the way v1.0.0 did: requireNoStrayBatch sees no plan,
-// and no public path can write a run outside the plan.
 func withoutPlanPointer(t *testing.T, root string, ids []string, fn func()) {
 	t.Helper()
 	for _, id := range ids {
 		path := control(root, "groups", reviewControlGroup, "task-plans", id+".json")
-		testassert.NoErr(t, os.Rename(path, path+".moved"))
+		testassert.NoErr(t, boardRenamePath(path, path+".moved"))
 		defer func() {
-			testassert.NoErr(t, os.Rename(path+".moved", path))
+			testassert.NoErr(t, boardRenamePath(path+".moved", path))
 		}()
 	}
 	fn()
@@ -87,8 +79,6 @@ func (s *strayBoard) closeClean(t *testing.T, batch string, base, commit string,
 	testassert.NoErr(t, testassert.ErrOf(deadEndClose(t, s.root, batch, map[string]ReviewRoleConclusion{"PMQA": passRole(run)}, nil)))
 }
 
-// newStrayBoard builds the blocked card: b1 closed, the stray batch has one run with
-// one finding, and b3 is planned with the same base as the stray batch.
 func newStrayBoard(t *testing.T, slug string, stray, cover map[string]string, coverIDs func([]string) []string, tier string, members ...string) *strayBoard {
 	t.Helper()
 	s := &strayBoard{root: tempBoard(t)}
@@ -156,7 +146,7 @@ func (s *strayBoard) seal(t *testing.T) {
 
 func (s *strayBoard) planFile(t *testing.T) string {
 	t.Helper()
-	return testkit.ReadFile(t, control(s.root, "groups", reviewControlGroup, "plans", s.plan+".json"))
+	return boardReadPath(t, control(s.root, "groups", reviewControlGroup, "plans", s.plan+".json"))
 }
 
 func (s *strayBoard) problems(id string) string {
@@ -167,26 +157,45 @@ func (s *strayBoard) problems(id string) string {
 	return strings.Join(text, "\n")
 }
 
-// strayEvidence collects every byte the resolution promises to leave alone.
 func (s *strayBoard) strayEvidence(t *testing.T) map[string]string {
 	t.Helper()
 	files := map[string]string{}
-	add := func(dir string) {
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+	testassert.NoErr(t, testStoreRead(s.root, func(r *ReadTx) error {
+		runPrefix := "runs/" + s.run.RunID + "/"
+		paths, err := r.ListGroupDocuments(reviewControlGroup, runPrefix)
+		if err != nil {
+			return err
+		}
+		for _, p := range paths {
+			data, ok, err := r.ReadGroupDocument(reviewControlGroup, p)
+			if err != nil {
 				return err
 			}
-			data, err := os.ReadFile(path)
-			files[path] = string(data)
-			return err
-		})
-		testassert.NoErr(t, err)
-	}
-	add(control(s.root, "groups", reviewControlGroup, "runs", s.run.RunID))
-	files["batch"] = testkit.ReadFile(t, control(s.root, "groups", reviewControlGroup, "batches", strayBatchID+".json"))
+			if ok {
+				files["group:"+p] = string(data)
+			}
+		}
+		for _, id := range s.ids {
+			docPrefix := "reviews/" + s.run.RunID + "/"
+			docs, err := r.ListDocumentsWithPrefix(id, docPrefix)
+			if err != nil {
+				return err
+			}
+			for _, p := range docs {
+				data, ok, err := r.ReadDocument(id, p)
+				if err != nil {
+					return err
+				}
+				if ok {
+					files[id+":"+p] = string(data)
+				}
+			}
+		}
+		return nil
+	}))
+	files["batch"] = boardReadPath(t, control(s.root, "groups", reviewControlGroup, "batches", strayBatchID+".json"))
 	for _, id := range s.ids {
 		card := transactionSnapshot(t, s.root, id)
-		add(filepath.Join(card.Entry.Path, "reviews", s.run.RunID))
 		indexes, err := ParseReviewIndexes(card.Text)
 		testassert.NoErr(t, err)
 		for _, index := range indexes {
@@ -227,7 +236,7 @@ func TestResolvedStrayBatchLetsTheCardFinish(t *testing.T) {
 func TestResolutionRecordsHistoryAndBindsTheBatch(t *testing.T) {
 	s := defaultStrayBoard(t, "history")
 	s.mustResolve(t)
-	history := testkit.ReadJSON[struct {
+	history := boardReadJSON[struct {
 		Resolution ReviewBatchResolution `json:"resolution"`
 	}](t, control(s.root, "groups", reviewControlGroup, "plan-history", s.plan, fmt.Sprintf("%d.json", s.revision(t))))
 	r := history.Resolution
@@ -374,7 +383,7 @@ func TestResolutionRefusesABatchWithNoRun(t *testing.T) {
 	s := defaultStrayBoard(t, "no-run")
 	p := mustReadPlan(t, s.root, s.plan)
 	empty := ReviewBatch{Schema: 1, BatchID: "empty", TaskIDs: s.ids, Base: straySecond, TargetCommit: strayThird, ReportLanguage: p.ReportLanguage, Requirements: archiveRequirements(), Revision: 1}
-	testkit.WriteFile(t, control(s.root, "groups", reviewControlGroup, "batches", "empty.json"), reviewJSON(empty))
+	boardWritePath(t, control(s.root, "groups", reviewControlGroup, "batches", "empty.json"), reviewJSON(empty))
 	x := s.request(t)
 	x.ResolveBatch.BatchID = "empty"
 	testassert.ErrContains(t, s.resolve(x), config.Text("board.review_resolve_no_run", "empty"), "empty batch")
@@ -404,9 +413,9 @@ func TestResolutionIsVoidAfterTheBatchChanges(t *testing.T) {
 	bumpRevision := func(t *testing.T, s *strayBoard) {
 		path := control(s.root, "groups", reviewControlGroup, "batches", strayBatchID+".json")
 		var b ReviewBatch
-		testassert.NoErr(t, DecodeReviewJSON([]byte(testkit.ReadFile(t, path)), &b))
+		testassert.NoErr(t, DecodeReviewJSON([]byte(boardReadPath(t, path)), &b))
 		b.Revision++
-		testkit.WriteFile(t, path, reviewJSON(b))
+		boardWritePath(t, path, reviewJSON(b))
 	}
 	for name, change := range map[string]func(*testing.T, *strayBoard){"new run": addRun, "revision": bumpRevision} {
 		t.Run(name, func(t *testing.T) {
@@ -437,8 +446,6 @@ func TestPlanInputCannotCarryAResolution(t *testing.T) {
 	testassert.Len(t, mustReadPlan(t, root, "forged").ResolvedBatches, 0, "forged resolution stored")
 }
 
-// The gate holds no lock on a batch member outside the plan, so a resolved batch
-// must validate from control records alone.
 func TestResolvedBatchWithAMemberOutsideThePlan(t *testing.T) {
 	s := defaultStrayBoard(t, "outside")
 	other := gateCard(t, s.root, "outside-other")
@@ -450,7 +457,6 @@ func TestResolvedBatchWithAMemberOutsideThePlan(t *testing.T) {
 	testassert.Eq(t, s.problems(s.ids[0]), "", "check")
 }
 
-// review progress fails on the stray batch, so a reclaim can only rebind after it.
 func TestResolutionComesBeforeTheRebindOfAReclaimedCard(t *testing.T) {
 	s := defaultStrayBoard(t, "reclaimed")
 	id := s.ids[0]
@@ -473,8 +479,6 @@ func TestArchiveCleanupRemovesTheResolutionWithThePlan(t *testing.T) {
 	testassert.Eq(t, s.problems(id), "", "archived card")
 }
 
-// failedRun ends a stray run the way a runtime cleanup failure does: the reviewer
-// wrote its report, and the run is failed all the same.
 func (s *strayBoard) failedRun(t *testing.T, run string, report []byte) {
 	t.Helper()
 	withoutPlanPointer(t, s.root, s.ids, func() {
@@ -512,8 +516,6 @@ func TestResolutionAcceptsAFailedRunWithNoReport(t *testing.T) {
 	testassert.True(t, slices.Contains(runs, ReviewResolvedRun{RunID: "stray-silent"}), "failed run not bound: %+v", runs)
 }
 
-// The trashed member keeps the plan, so the plan still revalidates the batch of the
-// archived member, which alone would pass for settled.
 func TestArchiveCleanupKeepsABatchAKeptPlanResolved(t *testing.T) {
 	s := newStrayBoard(t, "kept", archiveRequirements(), archiveRequirements(), sameMembers, "medium", "one", "two")
 	s.closeClean(t, "b3", straySecond, strayFourth, s.ids)
@@ -528,13 +530,11 @@ func TestArchiveCleanupKeepsABatchAKeptPlanResolved(t *testing.T) {
 	testassert.NoErr(t, deadEndDone(t, s.root, archived))
 	deadEndExit(t, s.root, archived, "archived")
 	for _, path := range []string{control(s.root, "groups", reviewControlGroup, "batches", "stray-solo.json"), control(s.root, "groups", reviewControlGroup, "runs", "solo-run", "run.json"), control(s.root, "groups", reviewControlGroup, "plans", s.plan+".json")} {
-		testassert.NoErr(t, testassert.ErrOf(os.Stat(path)))
+		testassert.NoErr(t, boardStatErr(path))
 	}
 	testassert.Eq(t, s.problems(archived), "", "archived card")
 }
 
-// The last three gates are independent. Each refusal must preserve the
-// projected plan, including the existing batch.
 func TestAddMembersCandidateAndGroupGates(t *testing.T) {
 	p := reviewplan.Params{MaxBatch: 2}
 	before := reviewplan.Initial(p)
@@ -549,8 +549,6 @@ func TestAddMembersCandidateAndGroupGates(t *testing.T) {
 	}
 }
 
-// The remaining-peer scan must exclude every candidate, even candidates
-// beyond the first one. Their own checks name the affected member.
 func TestAddMembersExcludesWholeRequestFromPeerScan(t *testing.T) {
 	useEnglish(t)
 	const group = "20261211-candidate-clear"
@@ -575,8 +573,6 @@ func TestAddMembersExcludesWholeRequestFromPeerScan(t *testing.T) {
 	testassert.DeepEq(t, readOwedPlan(t, root, p.PlanID), before, "a failed addition changed the plan")
 }
 
-// A report can be available without an author chain. Resolution must
-// accept valid evidence without appending to a chain or undoing closure.
 func TestResolutionReadOnlyChecks(t *testing.T) {
 	for _, pair := range []reviewdisposition.State{{}, {Assigned: true, Chain: true, Closed: true}} {
 		for _, tc := range []struct {

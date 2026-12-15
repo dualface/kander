@@ -15,8 +15,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// modelInfraError marks a failure of the model itself. A rejected command is an
-// ordinary result; a failed read or copy must stop the test.
 type modelInfraError struct{ err error }
 
 func (e modelInfraError) Error() string { return "model infrastructure: " + e.err.Error() }
@@ -33,8 +31,6 @@ func modelInfra(err error) error {
 	return modelInfraError{err}
 }
 
-// modelViolation marks a refusal that breaks what the model asserts: the search
-// reports it like a broken invariant.
 type modelViolation struct{ err error }
 
 func (e modelViolation) Error() string { return e.err.Error() }
@@ -47,47 +43,39 @@ type modelCursor struct {
 	fence    ExecutionFence
 }
 
-// modelMember holds the facts that live outside the board: processes and the
-// private cursor of a running launcher.
 type modelMember struct {
 	id       string
 	label    string
 	launcher *modelCursor
-	original string // the todo text a launcher restores on rollback
-	executor bool   // an executor process is alive
-	unproven bool   // the liveness probe cannot confirm the executor (unknown)
-	self     bool   // the current session owns the card (manual claim)
-	stranded string // why a launcher ended without finishing its start attempt
+	original string
+	executor bool
+	unproven bool
+	self     bool
+	stranded string
 	debts    []modelDebt
-	dropped  bool // a dropped batch required a role of this card
-	// oldReclaimed: 1.0.0 reclaimed this card, with no stored link on its chain.
+	dropped  bool
+
 	oldReclaimed bool
 }
 
-// modelDebt is a review the operation history says a card owes. The model writes it
-// where the operation runs and reads no gate, record or board verdict for it, so it
-// still names the debt when a change stops the board from asking. Only a batch the
-// plan did not hold at that moment can pay it.
 type modelDebt struct {
-	item   string   // the pending item the done gate must name
-	before []string // the batches of the plan when the debt arose
+	item   string
+	before []string
 }
 
-// modelWorld is one concrete state: a private copy of a board plus the facts
-// the board does not record. seq allocates identifiers along one path, so a
-// path produces the same identifiers in every run.
 type modelWorld struct {
 	root    string
 	group   bool
 	members []*modelMember
 	plans   []string
-	stray   string // the run an old binary left outside the plan
-	drops   int    // batches this path dropped
+	stray   string
+	drops   int
 	seq     int
 	trace   []string
 }
 
 func (w *modelWorld) clone(root string) (*modelWorld, error) {
+	closeTestStoreForRoot(w.root)
 	if err := modelCopyTree(w.root, root); err != nil {
 		return nil, modelInfra(err)
 	}
@@ -108,9 +96,6 @@ func (w *modelWorld) clone(root string) (*modelWorld, error) {
 	return &c, nil
 }
 
-// modelCopyTree skips what no later operation reads: lock files, which the board
-// recreates on demand, and the retained journal of finished transactions, which
-// grows with the path and dominates the size of a copy.
 func modelCopyTree(src, dst string) error {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return err
@@ -149,13 +134,12 @@ func (w *modelWorld) snapshot(m *modelMember) (Snapshot, error) {
 	return s, modelInfra(err)
 }
 
-// launcherEntry rebuilds the stale cursor a launcher holds, inside this copy.
 func (w *modelWorld) launcherEntry(m *modelMember, s Snapshot) Entry {
 	e := s.Entry
 	e.State = m.launcher.state
-	e.Path = joinBoard(w.root, m.launcher.state, baseEntryName(s.Entry))
-	e.Document = filepath.Join(e.Path, "spec.md")
-	e.Version = &Version{revision: m.launcher.revision, authorization: m.launcher.auth, fence: m.launcher.fence, warnings: entryWarningLog(s.Entry)}
+	e.Path = m.launcher.state + "/" + s.Entry.TaskID
+	e.Document = e.Path + "/spec.md"
+	e.Version = &Version{revision: m.launcher.revision, authorization: m.launcher.auth, fence: m.launcher.fence}
 	return e
 }
 
@@ -169,8 +153,6 @@ func (w *modelWorld) nextCommit() string {
 	return fmt.Sprintf("%040x", 0xc0+w.seq)
 }
 
-// modelFacts is everything a guard or the state key may read. One read serves
-// the key, every guard and the invariant checks of a state.
 type modelFacts struct {
 	world    *modelWorld
 	cards    []Snapshot
@@ -180,11 +162,10 @@ type modelFacts struct {
 	bound    []*Dispatch
 	ckpt     *CoordinatorCheckpoint
 	review   modelReviewFacts
-	excluded []bool   // the member has an exclusion record
-	copies   []string // the text of each member's plan copy, "" when it has none
+	excluded []bool
+	copies   []string
 }
 
-// modelMemberFacts is the view of one member an invariant reads.
 type modelMemberFacts struct {
 	card   Snapshot
 	ledger executionLedger
@@ -195,8 +176,6 @@ func (f *modelFacts) member(i int) modelMemberFacts {
 	return modelMemberFacts{f.cards[i], f.ledgers[i], f.rounds[i]}
 }
 
-// chained reports a card whose chain still exists. Archive cleanup removes the
-// records of a card, and the receipt stands in for them.
 func (m modelMemberFacts) chained() bool {
 	return m.card.Entry.State != "archived" || m.ledger.synthesized < len(m.ledger.chain)
 }
@@ -211,9 +190,9 @@ type modelBatchFacts struct {
 	advances   int
 	required   []string
 	members    []string
-	live       []string // members that can still take a run
+	live       []string
 	runs       []modelRunFacts
-	superseded map[string]ReviewSupersededRun // the closure's retired runs
+	superseded map[string]ReviewSupersededRun
 }
 
 type modelRunFacts struct {
@@ -222,25 +201,23 @@ type modelRunFacts struct {
 	commit   string
 	previous string
 	report   string
-	current  bool // the run reviewed the current cycle of every member left
+	current  bool
 	findings []string
-	assigned map[string][]string // nil when the run has no assignment
+	assigned map[string][]string
 	records  []ReviewDisposition
 }
 
 type modelReviewFacts struct {
 	batches    []modelBatchFacts
-	cycleOwed  []string // members whose rebound cycle has no batch
-	reviewOwed []string // members whose recovery still needs an actual review
-	dropOwed   []string // members a dropped required batch still owes a review
-	unassigned []string // members of a plan that no batch names and no exclusion record covers
-	recoveries int      // recovery records of members reset with no plan
-	foreign    []string // runs of a plan member outside every batch of that plan
-	resolved   int      // unplanned batches a plan accepted
+	cycleOwed  []string
+	reviewOwed []string
+	dropOwed   []string
+	unassigned []string
+	recoveries int
+	foreign    []string
+	resolved   int
 }
 
-// owed lists the debts of a member that no closed batch paid. The cycle of a
-// conclusion stays out: a later reclaim can only leave more owed than this says.
 func (f *modelFacts) owed(i int) []string {
 	m := f.world.members[i]
 	var owed []string
@@ -255,7 +232,6 @@ func (f *modelFacts) owed(i int) []string {
 	return owed
 }
 
-// debtKey holds what decides a later payment and what a later reset reads.
 func (f *modelFacts) debtKey(i int) string {
 	m := f.world.members[i]
 	parts := []string{fmt.Sprintf("dropped=%v unpaid=%d", m.dropped, len(f.owed(i)))}
@@ -281,7 +257,6 @@ func (r modelRunFacts) undisposed() []string {
 	return open
 }
 
-// head returns the run of role no other run of the batch continues.
 func (b modelBatchFacts) head(role string) (modelRunFacts, bool) {
 	var found modelRunFacts
 	ok := false
@@ -315,7 +290,7 @@ func (w *modelWorld) readReview() (facts modelReviewFacts, err error) {
 			if e != nil {
 				return e
 			}
-			if !ok { // removed by archive cleanup
+			if !ok {
 				continue
 			}
 			for _, b := range p.Batches {
@@ -504,8 +479,6 @@ func (w *modelWorld) read() (*modelFacts, error) {
 	return f, err
 }
 
-// checkpoint returns nil for a single card, and for a group whose checkpoint
-// the archive cleanup removed with its last member.
 func (w *modelWorld) checkpoint() (*CoordinatorCheckpoint, error) {
 	if !w.group {
 		return nil, nil
@@ -530,7 +503,6 @@ func modelTerminal(state string) bool {
 	return state == "done" || state == "archived" || state == "trash"
 }
 
-// blocked reports a member the last reconcile did not accept.
 func (f *modelFacts) blocked(i int) bool {
 	return f.ckpt != nil && f.ckpt.Members[f.world.members[i].id].Blocked != nil
 }
@@ -539,8 +511,6 @@ func (f *modelFacts) evidence(i int) bool {
 	return f.attempts[i].ID != "" && f.cards[i].Revision > f.attempts[i].Revision
 }
 
-// memberKey abstracts one card. Revisions, identifiers and time stay out, so
-// two paths that differ only in those reach one abstract state.
 func (f *modelFacts) memberKey(i int) string {
 	m, s := f.world.members[i], f.cards[i]
 	attempt := "none"
@@ -567,9 +537,6 @@ func (f *modelFacts) memberKey(i int) string {
 		strings.Count(modelSection(s.Text, "LIFECYCLE_DECISION"), `"kind":"reclaim"`), mirror, modelGroupClass(TaskGroupFrom(s.Text)), f.debtKey(i))
 }
 
-// modelMirrorDispatch relates the dispatch of a checkpoint mirror to the card. A
-// reconcile that adopts a new round changes this relation, and the next release
-// is verified against the dispatch the mirror holds.
 func modelMirrorDispatch(c CoordinatorMember, bound *Dispatch, releases []DispatchRelease) string {
 	switch {
 	case c.Dispatch == nil:
@@ -628,13 +595,10 @@ func (f *modelFacts) rebindNeeded(i int) bool {
 	return err == nil && len(p.RebindCycles) > 0
 }
 
-// reconcile observes every member through the same request the orchestrator
-// sends. Git is structural in this model: the verifier accepts every fact.
 func (w *modelWorld) reconcile() error {
 	return w.reconcileWith(func(context.Context, CoordinatorGitFacts) error { return nil })
 }
 
-// reconcileAll is the reconcile of a finished group: a blocked member is a failure.
 func (w *modelWorld) reconcileAll() error {
 	if err := w.reconcile(); err != nil {
 		return err
@@ -649,8 +613,6 @@ func (w *modelWorld) reconcileAll() error {
 	return nil
 }
 
-// reconcileWith publishes whatever the request decides: a blocked member is a
-// result of the command, and only a refused request discards the copy.
 func (w *modelWorld) reconcileWith(verify func(context.Context, CoordinatorGitFacts) error) error {
 	checkpoint, err := w.checkpoint()
 	if err != nil || checkpoint == nil {
@@ -684,7 +646,6 @@ func (w *modelWorld) reconcileWith(verify func(context.Context, CoordinatorGitFa
 	return err
 }
 
-// modelSummary keeps a short, stable error text for a state's diagnostics.
 func modelSummary(err error) string {
 	if err == nil {
 		return "ok"
@@ -708,7 +669,6 @@ func modelTodoCard(t *testing.T, root, slug, group string) Snapshot {
 	return transactionSnapshot(t, root, s.Entry.TaskID)
 }
 
-// modelInitial builds the single root every seed starts from.
 func modelInitial(t *testing.T, group bool, count int) *modelWorld {
 	t.Helper()
 	root := tempBoard(t)
@@ -731,9 +691,6 @@ func modelInitial(t *testing.T, group bool, count int) *modelWorld {
 	return w
 }
 
-// modelDispatchWindow returns the creation time and acceptance deadline of a
-// dispatch. Time stays out of the abstract state: a deadline the search cannot
-// outlive keeps a slow machine from refusing what a fast one accepts.
 func modelDispatchWindow() (time.Time, time.Time) {
 	now := time.Now().UTC()
 	return now, now.Add(24 * time.Hour)

@@ -5,15 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/fs"
 	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	rk "github.com/dualface/kander/v2/internal/statemachine/issueresult"
 )
@@ -47,135 +43,17 @@ func recordTaskKeyValid(record *ResultRecord, anchor string) bool {
 	return assessmentAccepts(assessment.TaskKey{Legacy: len(record.TaskIDs) == 0, Multiple: len(record.TaskIDs) > 1, FirstAnchor: len(record.TaskIDs) > 0 && record.TaskIDs[0] == anchor})
 }
 
-func withResultStore(ctx context.Context, root string, repository Repository, number int, cardID string, fn func(*resultStore, func() error) error) (err error) {
-	if backend, ok := remoteResultOf(ctx); ok {
-		return withRemoteResultStore(ctx, backend, repository, number, cardID, fn)
+var withResultStoreFn = withResultStore
+
+func withResultStore(ctx context.Context, _ string, repository Repository, number int, cardID string, fn func(*resultStore, func() error) error) error {
+	backend, ok := remoteResultOf(ctx)
+	if !ok {
+		return resultError("service session required")
 	}
-	key, err := repository.IssueSourceKey(number)
-	if err != nil {
-		return err
-	}
-	if cardID == "" {
-		return resultError("a bound done card is required")
-	}
-	dir, err := board.EnsurePrivateDataDir(root, "issue-results", "v1", resultHash(key))
-	if err != nil {
-		return err
-	}
-	file, err := fs.OpenLockFile(root, filepath.Join(dir, "lock"))
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, file.Close()) }()
-	lock, err := fs.LockExclusiveContext(ctx, file)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, lock.Unlock()) }()
-	path := filepath.Join(dir, "state.json")
-	data, found, err := fs.ReadRegularFileIfExists(root, path)
-	if err != nil {
-		return err
-	}
-	store := resultStore{Schema: 1, SourceKey: key, TaskID: cardID, Records: map[string]*ResultRecord{}}
-	if found {
-		if err := json.Unmarshal(data, &store); err != nil {
-			return err
-		}
-		if store.TaskID != cardID {
-			if sets, err := LoadWorkSets(root); err != nil {
-				return err
-			} else if err := siblingCardError(sets[key], cardID); err != nil {
-				return err
-			}
-		}
-		if err := ValidateResultStore(store, key, cardID); err != nil {
-			return err
-		}
-	}
-	save := func() error {
-		encoded, err := json.MarshalIndent(store, "", "  ")
-		if err != nil {
-			return err
-		}
-		return fs.WriteTextAtomic(root, path, string(encoded)+"\n", true)
-	}
-	return fn(&store, save)
+	return withRemoteResultStore(ctx, backend, repository, number, cardID, fn)
 }
 
 var resultSHA = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
-
-func ReadResultWork(root string, repository Repository, number int, cardID string) (ResultWork, error) {
-	key, err := repository.IssueSourceKey(number)
-	if err != nil {
-		return ResultWork{}, err
-	}
-	view, err := board.Scan(root)
-	if err != nil {
-		return ResultWork{}, err
-	}
-	return readResultWorkView(view, key, cardID, func(id string, anchor bool) (ResultCard, error) {
-		return readResultEvidence(root, key, repository, number, id, anchor)
-	})
-}
-
-func ReadResultWorkInTransaction(tx *board.Transaction, repository Repository, number int, cardID string) (ResultWork, error) {
-	key, err := repository.IssueSourceKey(number)
-	if err != nil {
-		return ResultWork{}, err
-	}
-	reader := tx.ReadOnly()
-	view, err := reader.CommittedView()
-	if err != nil {
-		return ResultWork{}, err
-	}
-	return readResultWorkView(view, key, cardID, func(id string, anchor bool) (ResultCard, error) {
-		snapshot, err := reader.Snapshot(id)
-		if err != nil {
-			return ResultCard{}, err
-		}
-		return resultEvidence(snapshot, key, repository, number, id, anchor, func(name string) ([]byte, bool, error) {
-			if !snapshot.Entry.IsDirectory() && name != "spec.md" {
-				return nil, false, nil
-			}
-			text, err := reader.Read(id, name)
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, false, nil
-			}
-			return []byte(text), err == nil, err
-		})
-	})
-}
-
-func readResultWorkView(view board.Board, key, cardID string, read func(string, bool) (ResultCard, error)) (ResultWork, error) {
-	sets := workSetsFrom(view, indexFrom(view))
-	set, ok := sets[key]
-	if !assessmentAccepts(assessment.WorkAdmission{Found: ok && cardID != "", AnchorMatch: true, Ready: true}) {
-		return ResultWork{}, NewError(ErrorInvalidQuery, "card", Sanitize(cardID))
-	}
-	if !assessmentAccepts(assessment.WorkAdmission{Found: true, AnchorMatch: set.Anchor.TaskID == cardID, Ready: true}) {
-		if err := siblingCardError(set, cardID); err != nil {
-			return ResultWork{}, err
-		}
-		return ResultWork{}, NewError(ErrorInvalidQuery, "card", Sanitize(cardID))
-	}
-	if pending := set.Pending(); !assessmentAccepts(assessment.WorkAdmission{Found: true, AnchorMatch: true, Ready: len(pending) == 0}) {
-		return ResultWork{}, resultError("work set incomplete; pending cards: " + strings.Join(pending, ", "))
-	}
-	work := ResultWork{Excluded: set.Excluded}
-	if work.Excluded == nil {
-		work.Excluded = []WorkCard{}
-	}
-	for i, member := range set.Members() {
-		card, err := read(member.TaskID, i == 0)
-		if err != nil {
-			return ResultWork{}, err
-		}
-		work.Cards = append(work.Cards, card)
-	}
-	work.combine()
-	return work, nil
-}
 
 func siblingCardError(set WorkSet, cardID string) error {
 	if cardID == "" || set.Anchor.TaskID == "" || set.Anchor.TaskID == cardID || !set.Contains(cardID) {
@@ -213,14 +91,6 @@ func uniqueSorted(values []string) []string {
 	return slices.Compact(sorted)
 }
 
-func readResultEvidence(root, key string, repository Repository, number int, taskID string, anchor bool) (ResultCard, error) {
-	snapshot, err := board.ReadSnapshot(root, taskID)
-	if err != nil {
-		return ResultCard{}, err
-	}
-	return resultEvidence(snapshot, key, repository, number, taskID, anchor, func(name string) ([]byte, bool, error) { return board.ReadCardFile(snapshot.Entry, name) })
-}
-
 func resultEvidence(snapshot board.Snapshot, key string, repository Repository, number int, taskID string, anchor bool, read func(string) ([]byte, bool, error)) (ResultCard, error) {
 	if !workCardOf(snapshot.Entry, snapshot.Text).Complete() {
 		return ResultCard{}, resultError("card " + taskID + " is no longer complete")
@@ -256,48 +126,12 @@ func resultEvidence(snapshot board.Snapshot, key string, repository Repository, 
 		Digest:          resultHash([]string{key, taskID, snapshot.Text, string(report)})}, nil
 }
 
-func resultPending(root string, set WorkSet) bool {
-	key := set.SourceKey
-	evidence := make([]ResultCard, 0, len(set.Siblings)+1)
-	for _, member := range set.Members() {
-		snapshot, err := board.ReadSnapshot(root, member.TaskID)
-		if err != nil {
-			return true
-		}
-		report, _, err := board.ReadCardFile(snapshot.Entry, "report.md")
-		if err != nil {
-			return true
-		}
-		summary, _ := board.SectionBody(snapshot.Text, "SUMMARY")
-		acceptance, _ := board.SectionBody(snapshot.Text, "ACCEPTANCE_CRITERIA")
-		evidence = append(evidence, ResultCard{TaskID: member.TaskID, EvidenceVersion: resultHash([]string{summary, acceptance, string(report)})})
-	}
-	work := ResultWork{Cards: evidence}
-	work.combine()
-	dir, err := board.PrivateDataPath(root, "issue-results", "v1", resultHash(key))
-	if err != nil {
-		return true
-	}
-	data, found, err := fs.ReadRegularFileIfExists(root, filepath.Join(dir, "state.json"))
-	if err != nil {
-		return true
-	}
-	if !found {
-		return true
-	}
-	var store resultStore
-	if err := json.Unmarshal(data, &store); err != nil {
-		return true
-	}
-	return !store.HasPublishedEvidence(work.EvidenceVersion)
-}
-
 func resultToken(digest string, remote ResultRemote) string {
 	return resultHash([]string{digest, resultHash(remote)})
 }
 
 func readResult(ctx context.Context, provider ResultProvider, root string, repository Repository, number int, cardID string, store *resultStore) (ResultWork, ResultRemote, error) {
-	work, err := readResultWork(ctx, root, repository, number, cardID)
+	work, err := readResultWorkFn(ctx, root, repository, number, cardID)
 	if err != nil {
 		return work, ResultRemote{}, err
 	}
@@ -316,7 +150,7 @@ func readResult(ctx context.Context, provider ResultProvider, root string, repos
 		return work, remote, resultError("remote identity or state mismatch")
 	}
 	store.IssueID = remote.IssueID
-	current, err := readResultWork(ctx, root, repository, number, cardID)
+	current, err := readResultWorkFn(ctx, root, repository, number, cardID)
 	if err != nil {
 		return work, remote, err
 	}

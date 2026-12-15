@@ -158,7 +158,7 @@ func TestLocalBindingBlockerCategories(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
-					_, err := tx.ClaimCoordinator(board.CoordinatorClaim{GroupID: want, Owner: "codex", Token: "coordinator-test", Basis: "test", Members: []string{task.TaskID}})
+					_, err := tx.ClaimCoordinatorFull(board.CoordinatorClaim{GroupID: want, Owner: "codex", Token: "coordinator-test", Basis: "test", Members: []string{task.TaskID}})
 					return err
 				}); err != nil {
 					t.Fatal(err)

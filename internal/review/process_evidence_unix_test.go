@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -33,7 +34,6 @@ func member(start string) procInfo {
 	return procInfo{ppid: 1, pgid: leaderPID, startTime: start, executable: "sleep"}
 }
 
-// injectTables serves the tables in order and repeats the last one.
 func injectTables(t *testing.T, tables ...map[int]procInfo) *int {
 	t.Helper()
 	calls := 0
@@ -62,13 +62,12 @@ func outcomes(e *processEvidence) map[string]string {
 
 func archivedEvidence(t *testing.T, root, runID string) (*processEvidence, string) {
 	t.Helper()
-	data, err := board.ReadReviewOriginal(root, runID, board.ReviewProcessEvidence)
+	data, err := boardtest.ReadReviewOriginal(root, runID, board.ReviewProcessEvidence)
 	testassert.NoErr(t, err)
 	evidence := testkit.UnmarshalJSON[processEvidence](t, data)
 	return &evidence, string(data)
 }
 
-// reviewerChild replaces the fake codex exit with a script body.
 func reviewerChild(t *testing.T, h *reviewHarness, body string) {
 	t.Helper()
 	writeFake(t, h.fake, strings.Replace(fakeCodex, "exit 0\n", body+"\nexit 0\n", 1))
@@ -95,8 +94,6 @@ func readPID(t *testing.T, path string) int {
 	return pid
 }
 
-// releaseGate holds a background reviewer child on a FIFO until the recheck has observed it, so the child exits
-// when the test lets it go and not when a timer runs out under load.
 type releaseGate struct {
 	t       *testing.T
 	fifo    *os.File
@@ -111,12 +108,11 @@ func newReleaseGate(t *testing.T, dir string) *releaseGate {
 	t.Helper()
 	g := &releaseGate{t: t, path: filepath.Join(dir, "release.fifo"), pidFile: filepath.Join(dir, "gated.pid")}
 	testassert.NoErr(t, syscall.Mkfifo(g.path, 0o600))
-	// The read-write open keeps the child's open from waiting for a writer and lets the release write without
-	// waiting for the child to reach its read.
+
 	fifo, err := os.OpenFile(g.path, os.O_RDWR, 0)
 	testassert.NoErr(t, err)
 	g.fifo = fifo
-	// A failed test must not leave the child blocked either.
+
 	t.Cleanup(func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -126,12 +122,10 @@ func newReleaseGate(t *testing.T, dir string) *releaseGate {
 	return g
 }
 
-// script starts the gated child in the background and records its PID before the reviewer leader exits.
 func (g *releaseGate) script() string {
 	return fmt.Sprintf("( read _ <%q ) >/dev/null 2>&1 &\nprintf '%%s\\n' \"$!\" > %q", g.path, g.pidFile)
 }
 
-// release lets the child exit. The caller holds g.mu.
 func (g *releaseGate) release() {
 	if g.released {
 		return
@@ -157,13 +151,6 @@ func childAlive(table map[int]procInfo, pid int) bool {
 	return ok && !info.zombie
 }
 
-// read serves real snapshots. The first snapshot with a short deadline that holds the gated child releases it
-// and is returned as taken, so that observation records the child. Later snapshots with a short deadline wait
-// until the child is gone. The wait checks for cancellation between polls, and boundedProcessTable stops
-// waiting for the caller at the snapshot deadline, so the wait limit is the caller's and not the hook's. The
-// recheck takes such snapshots (at most recheckSnapshotLimit each), and so does a single observation without a
-// recheck. The pre-check in processGroupHasLiveMembers and the tracker use processTableBudget, so they pass
-// through untouched and cannot release the child before the first observation.
 func (g *releaseGate) read(ctx context.Context) (map[int]procInfo, error) {
 	deadline, bounded := ctx.Deadline()
 	shortDeadline := bounded && time.Until(deadline) <= recheckSnapshotLimit
@@ -207,9 +194,6 @@ func TestChildExitingDuringRecheckIsNotLeftover(t *testing.T) {
 	}
 }
 
-// TestChildExitingLateInTheRecheckIsNotLeftover uses a real child that exits on its own about 700 ms after
-// the leader, which is after the observations the recheck made before it used the full window. A real clock
-// and the real process table drive it, and it runs on macOS too, where the table comes from ps.
 func TestChildExitingLateInTheRecheckIsNotLeftover(t *testing.T) {
 	h, root, args := archiveHarness(t)
 	reviewerChild(t, h, "(sleep 0.7) >/dev/null 2>&1 &")
@@ -237,10 +221,10 @@ func TestLeftoverIsRejectedCollectedAndAttributed(t *testing.T) {
 	testassert.False(t, code != 2 || !strings.Contains(stderr, "background child processes") || !strings.Contains(stderr, location), "%d %s", code, stderr)
 	pid := readPID(t, pidFile)
 	waitProcessGone(t, pid)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "failed" || !strings.Contains(run.FailureReason, location), "%+v", run)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
 	evidence, raw := archivedEvidence(t, root, "stable")
 	testassert.False(t, !evidence.Recheck.Performed || evidence.Cleanup.Sigkill != sigkillSent || !evidence.Cleanup.Collected, "%+v", evidence)
 	var found *processMember
@@ -391,7 +375,6 @@ func TestTrackerAttribution(t *testing.T) {
 	collection, empty = observeReviewerGroup(tracked, true)
 	testassert.False(t, collection.lingering || empty || collection.evidence.Recheck.DurationMS >= recheckPollInterval.Milliseconds(), "attributed member must end the recheck at once: %+v", collection)
 
-	// A tracker that never finished an observation attributes nothing.
 	tracked.tracker.observed = false
 	collection, _ = observeReviewerGroup(tracked, true)
 	testassert.False(t, !collection.lingering || outcomes(collection.evidence)["100/own"] != memberLeftover, "%+v", collection)
@@ -454,7 +437,7 @@ func TestEveryProcessFailureNamesTheEvidence(t *testing.T) {
 	code, _, stderr := captureRun(t, args)
 	location := "reviews/stable/" + board.ReviewProcessEvidence
 	testassert.False(t, code != 3 || !strings.Contains(stderr, location), "%d %s", code, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.Contains(t, run.FailureReason, location)
 }
@@ -473,7 +456,7 @@ func TestStagedEvidenceSurvivesAnInterruptedGate(t *testing.T) {
 	testassert.NoErr(t, retainProcessEvidence(ctx, pending))
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code != 2 || !strings.Contains(stderr, "reviews/stable/"+board.ReviewProcessEvidence), "%d %s", code, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "interrupted" || !strings.Contains(run.FailureReason, board.ReviewProcessEvidence), "%+v", run)
 	evidence, _ := archivedEvidence(t, root, "stable")

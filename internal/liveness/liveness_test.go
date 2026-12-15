@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/terminal"
@@ -68,25 +70,60 @@ func tempBoard(t *testing.T) string {
 	return root
 }
 
+func parseCardSpecPath(path string) (root, taskID string, ok bool) {
+	if filepath.Base(path) != "spec.md" {
+		return "", "", false
+	}
+	taskDir := filepath.Dir(path)
+	stateDir := filepath.Dir(taskDir)
+	st := filepath.Base(stateDir)
+	r := filepath.Dir(stateDir)
+	if !slices.Contains(board.States, st) {
+		return "", "", false
+	}
+	if r == "" || r == "." {
+		r = os.Getenv(board.EnvBoardDir)
+		if r == "" {
+			return "", "", false
+		}
+	}
+	return r, filepath.Base(taskDir), true
+}
+
+func readCardSpec(t *testing.T, path string) string {
+	t.Helper()
+	if root, id, ok := parseCardSpecPath(path); ok {
+		text, err := boardtest.ReadDocument(root, id, "spec.md")
+		testassert.NoErr(t, err)
+		return text
+	}
+	return testkit.ReadFile(t, path)
+}
+
+func writeCardSpec(t *testing.T, path, text string) {
+	t.Helper()
+	if root, id, ok := parseCardSpecPath(path); ok {
+		testassert.NoErr(t, boardtest.PutDocumentRaw(root, id, "spec.md", []byte(text)))
+		return
+	}
+	testkit.WriteFile(t, path, text)
+}
+
 func makeReady(t *testing.T, path string) {
 	t.Helper()
-	data := []byte(testkit.ReadFile(t, path))
-	// A Windows checkout gives the card template CRLF line ends; the edits of these
-	// tests match LF.
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text := strings.ReplaceAll(readCardSpec(t, path), "\r\n", "\n")
 	for _, replacement := range []string{"实现目标", "产生可验证结果", "满足验收", "无额外范围"} {
 		text = strings.Replace(text, "<FILL_IN>", replacement, 1)
 	}
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过\n", 1)
-	testkit.WriteFile(t, path, text)
+	writeCardSpec(t, path, text)
 }
 
 func setMeta(t *testing.T, path, old, neu string) {
 	t.Helper()
-	data := []byte(testkit.ReadFile(t, path))
-	testkit.WriteFile(t, path, strings.Replace(string(data), old, neu, 1))
+	writeCardSpec(t, path, strings.Replace(readCardSpec(t, path), old, neu, 1))
 }
 
 func todayID(slug string) string {
@@ -96,16 +133,16 @@ func todayID(slug string) string {
 func makeWorking(t *testing.T, slug, title string) (string, string) {
 	t.Helper()
 	id := todayID(slug)
-	testassert.NoErr(t, testassert.ErrOf(board.NewTask(os.Getenv(board.EnvBoardDir), "chore", slug, title, "en", false)))
 	root := os.Getenv(board.EnvBoardDir)
+	testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", slug, title, "en", false)))
 	path := filepath.Join(root, "backlog", id, "spec.md")
 	makeReady(t, path)
 	setMeta(t, path, "- TASK_BRANCH:\n", "- TASK_BRANCH: task/"+slug+"\n")
-	moved, err := board.MoveEntry(currentEntry(t, root, id), root, "todo")
+	moved, err := boardtest.MoveEntry(currentEntry(t, root, id), root, "todo")
 	testassert.NoErr(t, err)
-	moved, err = board.MoveEntry(moved, root, "working")
+	moved, err = boardtest.MoveEntry(moved, root, "working")
 	testassert.NoErr(t, err)
-	return id, moved.Document
+	return id, filepath.Join(root, moved.State, moved.TaskID, "spec.md")
 }
 
 func setLocation(t *testing.T, path, session, window string) {
@@ -234,7 +271,6 @@ func setTaskGroup(t *testing.T, path, group string) {
 	setMeta(t, path, "- TASK_GROUP:\n", "- TASK_GROUP: "+group+"\n")
 }
 
-// subscriptionOutput permits the test to inspect output while Subscribe writes it.
 type subscriptionOutput struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -265,7 +301,7 @@ func startTestSubscription(t *testing.T, root string, opts subscribeOptions) (*s
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	var runErr error
-	// These tests read events until they stop the subscription themselves.
+
 	opts.Follow = true
 	go func() {
 		runErr = Subscribe(root, opts, buf, stop)
@@ -280,7 +316,7 @@ func startTestSubscription(t *testing.T, root string, opts subscribeOptions) (*s
 			testassert.CheckNoErr(t, runErr, "subscribe")
 		})
 	}
-	// Join before earlier cleanups restore environment variables or remove the board.
+
 	t.Cleanup(finish)
 	return buf, done, finish
 }
@@ -354,22 +390,22 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 	root := tempBoard(t)
 	groupID := time.Now().Format("20060102") + "-events-group"
 	firstID, first := makeWorking(t, "event-first", "成员一")
-	testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", "event-second", "成员二", "en", false)))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", "event-second", "成员二", "en", false)))
 	secondID := todayID("event-second")
 	second := filepath.Join(root, "backlog", secondID, "spec.md")
 	makeReady(t, second)
 	setMeta(t, second, "- TASK_BRANCH:\n", "- TASK_BRANCH: task/event-second\n")
 	setTaskGroup(t, first, groupID)
 	setTaskGroup(t, second, groupID)
-	todo, err := board.MoveEntry(currentEntry(t, root, secondID), root, "todo")
+	todo, err := boardtest.MoveEntry(currentEntry(t, root, secondID), root, "todo")
 	testassert.NoErr(t, err)
 	externalID, _ := func() (string, string) {
 		id := todayID("watch-external")
-		testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", "watch-external", "外部", "en", false)))
+		testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", "watch-external", "外部", "en", false)))
 		path := filepath.Join(root, "backlog", id, "spec.md")
 		makeReady(t, path)
 		setMeta(t, path, "- TASK_BRANCH:\n", "- TASK_BRANCH: task/ext\n")
-		moved, err := board.MoveEntry(currentEntry(t, root, id), root, "todo")
+		moved, err := boardtest.MoveEntry(currentEntry(t, root, id), root, "todo")
 		testassert.NoErr(t, err)
 		return id, moved.Document
 	}()
@@ -392,8 +428,7 @@ func TestSubscribeSnapshotStateChangeAndWatch(t *testing.T) {
 	testassert.Eq(t, snapshot["event"], "snapshot", "snapshot=%s", buf.String())
 	watched, _ := snapshot["watched"].([]any)
 	testassert.False(t, len(watched) != 1 || watched[0] != externalID, "watched=%v", snapshot["watched"])
-	extPath := filepath.Join(root, "todo", externalID)
-	testassert.NoErr(t, os.Rename(extPath, filepath.Join(root, "working", externalID)))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, externalID), root, "working")))
 	var changed map[string]any
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -462,43 +497,11 @@ func TestSubscribeExpandsWatchedTaskGroup(t *testing.T) {
 
 func currentEntry(t *testing.T, root, id string) board.Entry {
 	t.Helper()
-	s, err := board.ReadSnapshot(root, id)
+	s, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
 	return s.Entry
 }
 
-func TestSubscribeLegacyCardSurvivesDirectoryMigration(t *testing.T) {
-	root := tempBoard(t)
-	id := "20260907-subscribe-legacy-task"
-	group := "20260907-subscribe-migration-group"
-	legacy := filepath.Join(root, "backlog", id+".md")
-	text := "# Legacy\n- TYPE: Chore\n- TASK_GROUP: " + group + "\n"
-	testassert.NoErr(t, os.WriteFile(legacy, []byte(text), 0600))
-	buf, done, finish := startTestSubscription(t, root, subscribeOptions{Group: group, Members: []string{id}, Refresh: 0.01, Heartbeat: 0.03})
-	deadline := time.Now().Add(2 * time.Second)
-	for firstJSONLine(buf.String()) == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	testassert.NotEq(t, firstJSONLine(buf.String()), "", "missing legacy snapshot")
-	n, err := board.MigrateCards(root, board.InitOptions{})
-	testassert.False(t, err != nil || n != 1, "migration %d %v", n, err)
-	deadline = time.Now().Add(2 * time.Second)
-	for !strings.Contains(buf.String(), `"heartbeat"`) && time.Now().Before(deadline) {
-		select {
-		case <-done:
-			t.Fatal("subscription exited during migration")
-		default:
-		}
-		time.Sleep(time.Millisecond)
-	}
-	testassert.Contains(t, buf.String(), `"heartbeat"`, "subscription did not continue after migration")
-	finish()
-	s, err := board.ReadSnapshot(root, id)
-	testassert.False(t, err != nil || !s.Entry.IsDirectory() || s.Entry.Kind != "small", "snapshot %+v %v", s, err)
-}
-
-// parseSubscribeArgs runs the argument handling of kander subscribe on args and returns the
-// subscription it would start, or the report of the argument error.
 func parseSubscribeArgs(args []string) (subscribeOptions, string) {
 	var parsed subscribeOptions
 	run := func(opts subscribeOptions) int {

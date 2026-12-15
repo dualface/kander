@@ -139,33 +139,34 @@ func newIssueResultFixture(t *testing.T, legacy ...bool) *issueResultFixture {
 	return f
 }
 func boardInitIssueResultSource(t *testing.T, root string, f *issueResultFixture) error {
-	if err := board.InitStorage(root); err != nil {
+	store, err := board.OpenMemory()
+	if err != nil {
 		return err
 	}
+	defer func() { _ = store.Close() }()
 	snapshot, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: f.repo, Number: 42, Title: "Verify distributed result publication", State: "open", CreatedAt: time.Now(), UpdatedAt: time.Now(), FetchedAt: time.Now()})
 	if err != nil {
 		return err
 	}
-	imported, err := issue.PublishImport(root, snapshot, issue.ImportOptions{Language: "en"})
+	imported, err := issue.PublishImportStore(t.Context(), store, snapshot, issue.ImportOptions{Language: "en"})
 	if err != nil {
 		return err
 	}
 	f.cardID, f.sourceKey = imported.TaskID, imported.SourceKey
-	// A stopped historical v1 board supplies completed evidence. Migration and
-	// all result operations themselves still use their real production entrances.
-	destination := filepath.Join(root, "done", f.cardID)
-	if err := os.Rename(imported.Path, destination); err != nil {
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		s, err := tx.Snapshot(f.cardID)
+		if err != nil {
+			return err
+		}
+		text := strings.ReplaceAll(s.Text, "<FILL_IN>", "filled")
+		text = strings.Replace(text, "## SUMMARY", "## SUMMARY\n\nThe entire issue is resolved. Verified: go test ./...\nDelivery: "+strings.Repeat("a", 40)+"\n", 1)
+		text = strings.Replace(text, "- RESULT:", "- RESULT: completed", 1)
+		return tx.PutTaskRaw(f.cardID, "done", s.Revision, "fixture", true, text, "null")
+	}); err != nil {
 		return err
 	}
-	path := filepath.Join(destination, "spec.md")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	text := strings.ReplaceAll(string(data), "<FILL_IN>", "filled")
-	text = strings.Replace(text, "## SUMMARY", "## SUMMARY\n\nThe entire issue is resolved. Verified: go test ./...\nDelivery: "+strings.Repeat("a", 40)+"\n", 1)
-	text = strings.Replace(text, "- RESULT:", "- RESULT: completed", 1)
-	return os.WriteFile(path, []byte(text), 0600)
+	v1WriteFromStore(t, store, root)
+	return nil
 }
 func (f *issueResultFixture) inspect(ctx context.Context, root string) issue.ResultInspection {
 	f.t.Helper()

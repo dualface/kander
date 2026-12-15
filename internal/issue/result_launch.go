@@ -13,9 +13,6 @@ import (
 	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 )
 
-// StartResult starts a distinct read/remote-result session, never a card claim.
-// Each launch owns immutable evidence paths, so concurrent sessions cannot
-// overwrite the snapshot another agent is about to read.
 func StartResult(ctx context.Context, provider ResultProvider, root string, repository Repository, number int, options TriageOptions) (TriageOutcome, error) {
 	if triageStarter == nil {
 		return TriageOutcome{}, resultError("result session launcher unavailable")
@@ -47,7 +44,7 @@ func StartResult(ctx context.Context, provider ResultProvider, root string, repo
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return TriageOutcome{}, err
 	}
-	dir, err := board.EnsureCacheDir(root, "result-sessions", hex.EncodeToString(nonce[:]))
+	dir, err := EnsureCacheDir(root, "result-sessions", hex.EncodeToString(nonce[:]))
 	if err != nil {
 		return TriageOutcome{}, err
 	}
@@ -59,7 +56,7 @@ func StartResult(ctx context.Context, provider ResultProvider, root string, repo
 	if err := fs.WriteTextAtomic(root, path, string(data)+"\n", true); err != nil {
 		return TriageOutcome{}, err
 	}
-	current, err := readResultWork(ctx, root, repository, number, options.CardID)
+	current, err := readResultWorkFn(ctx, root, repository, number, options.CardID)
 	if err != nil {
 		return TriageOutcome{}, err
 	}

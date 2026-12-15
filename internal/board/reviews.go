@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
@@ -131,33 +130,9 @@ func reviewJSON(value any) string {
 }
 func reviewRunName(id string) string   { return "runs/" + id + "/run.json" }
 func reviewBatchName(id string) string { return "batches/" + id + ".json" }
-func reviewScope(ids []string, readOnly bool) LockScope {
-	return LockScope{Groups: []string{reviewControlGroup}, Tasks: ids, ReadOnly: readOnly}
-}
 func readReviewJSON(tx *Transaction, name string, value any) (bool, error) {
 	_, exists, err := readReviewJSONBytes(tx, name, value, false)
 	return exists, err
-}
-
-func LockReviewRun(root, runID string) (func() error, error) {
-	if !ValidReviewID(runID) {
-		return nil, reviewError("run_id")
-	}
-	if err := ensureLayout(root); err != nil {
-		return nil, err
-	}
-	if err := ensureControl(root); err != nil {
-		return nil, err
-	}
-	f, err := fs.OpenLockFile(root, control(root, "locks", "review-run-"+runID+".lock"))
-	if err != nil {
-		return nil, err
-	}
-	lock, err := fs.LockExclusive(f)
-	if err != nil {
-		return nil, errors.Join(err, f.Close())
-	}
-	return func() error { return errors.Join(lock.Unlock(), f.Close()) }, nil
 }
 
 func normalizedReviewTasks(ids []string) ([]string, error) {
@@ -217,20 +192,12 @@ func reviewCards(tx *Transaction, ids []string, fallback, frozen string) (string
 	return language, nil
 }
 
-func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
-	return prepareReviewRun(root, input, requirements, attest, advance, originals, version, false, extensions...)
+type ReviewPreparation struct {
+	Run   ReviewRun `json:"run"`
+	Fresh bool      `json:"fresh"`
 }
 
-func RetryPreparedReviewRun(root string, input ReviewInput, requirements map[string]string, advance *ReviewAdvance, originals map[string][]byte) (ReviewRun, error) {
-	run, _, err := prepareReviewRun(root, input, requirements, nil, advance, originals, "", true)
-	return run, err
-}
-
-func prepareReviewRun(root string, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, retryOnly bool, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
-	return prepareReviewRunWithRunner(fileTxRunner(root), input, requirements, attest, advance, originals, version, retryOnly, extensions...)
-}
-
-func prepareReviewRunWithRunner(runFn txRunner, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, retryOnly bool, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
+func (r *ReadTx) prepareReviewRun(w *Tx, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, retryOnly bool) (run ReviewRun, fresh bool, err error) {
 	if input.FindingsSchema < 0 || input.FindingsSchema > FindingsSchemaReceiver || input.RunID == "batches" || !ValidReviewID(input.RunID) || !ValidReviewID(input.BatchID) || input.PreviousRunID != "" && !ValidReviewID(input.PreviousRunID) {
 		return run, false, reviewError("run/batch/previous ID")
 	}
@@ -254,31 +221,13 @@ func prepareReviewRunWithRunner(runFn txRunner, input ReviewInput, requirements 
 	if len(originals) != 2 {
 		return run, false, reviewError("missing inputs")
 	}
-	scopeIDs := input.TaskIDs
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
-		var batch ReviewBatch
-		ok, e := readReviewJSON(tx, reviewBatchName(input.BatchID), &batch)
-		if e != nil {
-			return e
+	runMain := func(fn func(*Transaction) error) error {
+		if retryOnly {
+			return r.runBoardReadTx(fn)
 		}
-		if ok && batch.PlanID != "" {
-			var p ReviewPlan
-			found, e := readReviewJSON(tx, planName(batch.PlanID), &p)
-			if e != nil {
-				return e
-			}
-			if !found || p.PlanID != batch.PlanID {
-				return reviewError("batch review plan required")
-			}
-			scopeIDs = p.TaskIDs
-		}
-		return nil
-	})
-	if err != nil {
-		return run, false, err
+		return w.runBoardTx(fn)
 	}
-	err = runFn(nil, reviewScope(scopeIDs, retryOnly), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(ReviewPreparation{Run: run, Fresh: fresh}) }()
+	err = runMain(func(tx *Transaction) error {
 		exists, e := readReviewJSON(tx, reviewRunName(input.RunID), &run)
 		if e != nil {
 			return e
@@ -468,7 +417,7 @@ func prepareReviewRunWithRunner(runFn txRunner, input ReviewInput, requirements 
 		}
 		fresh = true
 		return tx.PutGroup(reviewControlGroup, reviewRunName(input.RunID), reviewJSON(run))
-	}, extensions...)
+	})
 	return
 }
 func reviewRole(role string) bool {
@@ -484,24 +433,9 @@ func allPublished(run ReviewRun) bool {
 	return len(run.TaskIDs) > 0
 }
 
-func ReviewStaging(root, runID string) (string, error) {
-	if !ValidReviewID(runID) {
-		return "", reviewError("run_id")
-	}
-	path := control(root, "groups", reviewControlGroup, "runs", runID, "staging")
-	_, err := fs.DirectoryIdentity(root, path)
-	return path, err
-}
-
-func UpdateReviewRunWithTransaction(root string, run ReviewRun, extensions ...TransactionExtension) error {
-	_, err := updateReviewRunWithRunner(fileTxRunner(root), run, extensions...)
-	return err
-}
-
-func updateReviewRunWithRunner(runFn txRunner, run ReviewRun, extensions ...TransactionExtension) (ReviewRun, error) {
+func (tx *Tx) UpdateReviewRunFull(run ReviewRun) (ReviewRun, error) {
 	var updated ReviewRun
-	err := runFn(nil, reviewScope(nil, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(updated) }()
+	err := tx.runBoardTx(func(tx *Transaction) error {
 		var old ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(run.RunID), &old)
 		if err != nil {
@@ -520,20 +454,15 @@ func updateReviewRunWithRunner(runFn txRunner, run ReviewRun, extensions ...Tran
 		updated.ExitCode = run.ExitCode
 		updated.FailureReason = run.FailureReason
 		return tx.PutGroup(reviewControlGroup, reviewRunName(updated.RunID), reviewJSON(updated))
-	}, extensions...)
+	})
 	return updated, err
 }
 
-func StoreReviewArtifactWithTransaction(root, runID, name string, data []byte, extensions ...TransactionExtension) error {
-	return storeReviewArtifactWithRunner(fileTxRunner(root), runID, name, data, extensions...)
-}
-
-func storeReviewArtifactWithRunner(runFn txRunner, runID, name string, data []byte, extensions ...TransactionExtension) error {
+func (tx *Tx) StoreReviewArtifactFull(runID, name string, data []byte) error {
 	if !ValidReviewID(runID) || (name != "prompt.txt" && name != "review-contract.md" && name != "evidence.txt") {
 		return reviewError("artifact")
 	}
-	return runFn(nil, reviewScope(nil, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(map[string]string{"run_id": runID}) }()
+	return tx.runBoardTx(func(tx *Transaction) error {
 		var run ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(runID), &run)
 		if err != nil {
@@ -559,17 +488,17 @@ func storeReviewArtifactWithRunner(runFn txRunner, runID, name string, data []by
 			return nil
 		}
 		return tx.putGroupBytes(reviewControlGroup, path, data)
-	}, extensions...)
+	})
 }
 
-func FinalizeReviewRunWithTransaction(root string, run ReviewRun, report []byte, extensions ...TransactionExtension) (ReviewRun, error) {
-	return finalizeReviewRunWithRunner(fileTxRunner(root), run, report, extensions...)
-}
-
-func finalizeReviewRunWithRunner(runFn txRunner, run ReviewRun, report []byte, extensions ...TransactionExtension) (ReviewRun, error) {
+func (tx *Tx) finalizeReviewRun(run ReviewRun, report []byte, before func(*Transaction) error) (ReviewRun, error) {
 	var finalized ReviewRun
-	err := runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(finalized) }()
+	err := tx.runBoardTx(func(tx *Transaction) error {
+		if before != nil {
+			if err := before(tx); err != nil {
+				return err
+			}
+		}
 		var old ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(run.RunID), &old)
 		if err != nil {
@@ -628,7 +557,7 @@ func finalizeReviewRunWithRunner(runFn txRunner, run ReviewRun, report []byte, e
 			}
 		}
 		finalized.Phase = reviewRunPhaseName(next.Phase)
-		finalized.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		finalized.FinishedAt = tx.nowTime().Format(time.RFC3339Nano)
 		start, err := time.Parse(time.RFC3339Nano, finalized.CreatedAt)
 		if err != nil {
 			return err
@@ -640,7 +569,7 @@ func finalizeReviewRunWithRunner(runFn txRunner, run ReviewRun, report []byte, e
 			return err
 		}
 		return tx.PutGroup(reviewControlGroup, reviewRunName(finalized.RunID), reviewJSON(finalized))
-	}, extensions...)
+	})
 	return finalized, err
 }
 func reviewOriginals(tx *Transaction, id string, final bool) (map[string][]byte, error) {
@@ -833,68 +762,22 @@ func verifyCardReview(tx *Transaction, id string, manifest ReviewManifest, sidec
 	return nil
 }
 
-func ReadReviewRun(root, id string) (run ReviewRun, err error) {
-	return fileTxRunner(root).ReadReviewRun(id)
-}
-
-func (runFn txRunner) ReadReviewRun(id string) (run ReviewRun, err error) {
-	if !ValidReviewID(id) {
-		return run, reviewError("run_id")
-	}
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
-		ok, e := readReviewJSON(tx, reviewRunName(id), &run)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing run: " + id)
-		}
-		return nil
-	})
-	return
-}
-func ReviewPublicationComplete(root, id string) error {
-	return reviewPublicationCompleteWithRunner(fileTxRunner(root), id)
-}
-
-func reviewPublicationCompleteWithRunner(runFn txRunner, id string) error {
-	run, err := runFn.ReadReviewRun(id)
+func (r *ReadTx) ReviewPublicationComplete(id string) error {
+	run, err := r.ReadReviewRun(id)
 	if err != nil {
 		return err
 	}
 	if !reviewRunComplete(run) {
 		return reviewError(id + ": incomplete publication")
 	}
-	return runFn(nil, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
-		return verifyPublishedReview(tx, run)
-	})
+	return r.runBoardReadTx(func(tx *Transaction) error { return verifyPublishedReview(tx, run) })
 }
 
-func LookupReviewRun(root, id string) (run ReviewRun, exists bool, err error) {
-	return lookupReviewRunWithRunner(fileTxRunner(root), id)
-}
-
-func lookupReviewRunWithRunner(runFn txRunner, id string) (run ReviewRun, exists bool, err error) {
-	if !ValidReviewID(id) {
-		return run, false, reviewError("run_id")
-	}
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
-		var e error
-		exists, e = readReviewJSON(tx, reviewRunName(id), &run)
-		return e
-	})
-	return
-}
-
-func ReadReviewOriginal(root, id, name string) (data []byte, err error) {
-	return readReviewOriginalWithRunner(fileTxRunner(root), id, name)
-}
-
-func readReviewOriginalWithRunner(runFn txRunner, id, name string) (data []byte, err error) {
+func (r *ReadTx) ReadReviewOriginalFull(id, name string) (data []byte, err error) {
 	if !ValidReviewID(id) {
 		return nil, reviewError("run_id")
 	}
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		var run ReviewRun
 		ok, e := readReviewJSON(tx, reviewRunName(id), &run)
 		if e != nil {

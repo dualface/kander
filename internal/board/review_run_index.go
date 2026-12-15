@@ -1,7 +1,6 @@
 package board
 
 import (
-	"slices"
 	"strings"
 )
 
@@ -20,12 +19,7 @@ type reviewRunIndex struct {
 }
 
 func (tx *Transaction) reviewRuns() *reviewRunIndex {
-	var index *reviewRunIndex
-	if tx.sqliteRead != nil || slices.Contains(tx.scope.Groups, reviewControlGroup) {
-		index = tx.sharedReviewRuns()
-	} else {
-		index = &reviewRunIndex{}
-	}
+	index := tx.sharedReviewRuns()
 	if !index.built {
 		index.built = true
 		var entries []groupDirEntry

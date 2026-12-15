@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -341,16 +342,10 @@ func refinementAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths
 }
 
 func resultAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (string, error) {
-	spec := ""
-	if request.CardSnapshot != nil {
-		spec = request.CardSnapshot.Document
-	} else {
-		work, err := issue.ReadResultWork(request.Root, request.Repository, request.Number, request.CardID)
-		if err != nil {
-			return "", err
-		}
-		spec = work.Anchor().Spec
+	if request.CardSnapshot == nil {
+		return "", fmt.Errorf("card snapshot is required")
 	}
+	spec := request.CardSnapshot.Document
 	lang, err := resolvePromptLanguage(spec, paths)
 	if err != nil {
 		return "", err

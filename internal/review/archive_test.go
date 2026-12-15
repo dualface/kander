@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -34,6 +35,7 @@ func archiveHarnessFor(t *testing.T, h *reviewHarness, agent string) (*reviewHar
 	testassert.NoErr(t, os.Mkdir(dir, 0700))
 	text := "# 审核\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- TASK_BRANCH: task\n\n## GOAL\n\n目标\n"
 	testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600))
+	testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
 	requirements := filepath.Join(h.root, "requirements.json")
 	testassert.NoErr(t, os.WriteFile(requirements, []byte("{\"PMQA\":\"required\",\"Security\":\"N/A: project\"}"), 0600))
 	args := []string{agent, "--task", id, "--task", id, "--run-id", "stable", "--batch-id", "batch", "--requirements-file", requirements, h.repo, h.base, h.head, "PMQA", "原始目标"}
@@ -47,25 +49,24 @@ func TestArchiveCLIOutputRetryAndLanguage(t *testing.T) {
 	t.Setenv("FAKE_CODEX_REPORT", report)
 	code, out, stderr := captureRun(t, args)
 	testassert.False(t, code != 0 || out != report+"\n", "%d %q %s", code, out, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "ok" || run.SemanticStatus != "unassessed" || run.ReportLanguage != "zh-CN" || len(run.TaskIDs) != 1, "%+v", run)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
-	raw, err := board.ReadReviewOriginal(root, "stable", "report.md")
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
+	raw, err := boardtest.ReadReviewOriginal(root, "stable", "report.md")
 	testassert.False(t, err != nil || string(raw) != out, "%q %v", raw, err)
-	prompt, err := board.ReadReviewOriginal(root, "stable", "prompt.txt")
+	prompt, err := boardtest.ReadReviewOriginal(root, "stable", "prompt.txt")
 	testassert.False(t, err != nil || !strings.Contains(string(prompt), "review-contract.md"), "%s %v", prompt, err)
-	contract, err := board.ReadReviewOriginal(root, "stable", "review-contract.md")
+	contract, err := boardtest.ReadReviewOriginal(root, "stable", "review-contract.md")
 	testassert.False(t, err != nil || !strings.Contains(string(contract), "zh-CN") || run.Hashes["review-contract.md"] != board.ReviewDigest(contract), "contract hash/archive mismatch: %s %v", contract, err)
 	mode := strings.TrimSpace(readFile(t, contractMode))
 	testassert.True(t, strings.HasPrefix(mode, "-r--------"), "runtime contract mode=%q", mode)
 	testassert.
-		// The retry may run after the worktree advanced or the CLI disappeared.
 		NoErr(t, os.Remove(h.fake))
 	testassert.NoErr(t, os.WriteFile(filepath.Join(h.repo, "dirty.txt"), []byte("user changes"), 0600))
 	code, replayed, stderr := captureRun(t, args)
 	testassert.False(t, code != 0 || replayed != out, "%d %q %s", code, replayed, stderr)
-	s, err := board.ReadSnapshot(root, run.TaskIDs[0])
+	s, err := boardtest.ReadSnapshot(root, run.TaskIDs[0])
 	testassert.NoErr(t, err)
 	indexes, err := board.ParseReviewIndexes(s.Text)
 	testassert.False(t, err != nil || len(indexes) != 1, "%v %v", indexes, err)
@@ -78,13 +79,13 @@ func TestArchiveCLIFailurePreservesEvidence(t *testing.T) {
 	t.Setenv("FAKE_CODEX_FAIL", "1")
 	code, _, stderr := captureRun(t, args)
 	testassert.Eq(t, code, 3, "%d %s", code, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "failed" || run.LaunchStatus != "started" || run.FailureReason == "", "%+v", run)
-	raw, err := board.ReadReviewOriginal(root, "stable", "error.log")
+	raw, err := boardtest.ReadReviewOriginal(root, "stable", "error.log")
 	testassert.False(t, err != nil || !strings.Contains(string(raw), "fake codex failure"), "%q %v", raw, err)
-	testassert.Err(t, testassert.ErrOf(board.ReadReviewOriginal(root, "stable", "report.md")), "fabricated report")
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
+	testassert.Err(t, testassert.ErrOf(boardtest.ReadReviewOriginal(root, "stable", "report.md")), "fabricated report")
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
 }
 func TestArchiveCLITimeoutAndMalformedOutput(t *testing.T) {
 	for _, kind := range []string{"timeout", "empty"} {
@@ -98,10 +99,10 @@ func TestArchiveCLITimeoutAndMalformedOutput(t *testing.T) {
 			}
 			code, _, stderr := captureRun(t, args)
 			testassert.NotEq(t, code, 0, "accepted %s", stderr)
-			run, err := board.ReadReviewRun(root, "stable")
+			run, err := boardtest.ReadReviewRun(root, "stable")
 			testassert.NoErr(t, err)
 			testassert.False(t, run.ExecutionStatus != "failed" || run.Phase != "finalized", "%+v", run)
-			testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
+			testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
 		})
 	}
 }
@@ -111,7 +112,7 @@ func TestArchiveRejectsBeforeReviewerAndNoIntent(t *testing.T) {
 	code, _, _ := captureRun(t, args)
 	testassert.NotEq(t, code, 0, "missing card accepted")
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(h.argvLog))), "reviewer ran")
-	_, exists, err := board.LookupReviewRun(root, "stable")
+	_, exists, err := boardtest.LookupReviewRun(root, "stable")
 	testassert.False(t, err != nil || exists, "false run %v %v", exists, err)
 }
 func TestArchiveOptionsAndRequirementsValidation(t *testing.T) {
@@ -128,7 +129,7 @@ func TestArchiveOptionsAndRequirementsValidation(t *testing.T) {
 	testassert.NoErr(t, os.WriteFile(path, []byte("{} broken"), 0600))
 	code, _, _ := captureRun(t, args)
 	testassert.NotEq(t, code, 0, "invalid requirements accepted")
-	_, exists, err := board.LookupReviewRun(root, "stable")
+	_, exists, err := boardtest.LookupReviewRun(root, "stable")
 	testassert.False(t, err != nil || exists, "%v %v", exists, err)
 }
 func TestArchiveExplicitRecoveryDoesNotRerun(t *testing.T) {
@@ -145,10 +146,10 @@ func TestArchiveExplicitRecoveryDoesNotRerun(t *testing.T) {
 	testassert.NoErr(t, os.Remove(h.fake))
 	code, _, stderr := captureRun(t, args)
 	testassert.Eq(t, code, 2, "%d %s", code, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "interrupted" || run.LaunchStatus != "unknown", "%+v", run)
-	testassert.Err(t, testassert.ErrOf(board.ReadReviewOriginal(root, "stable", "report.md")), "recovery fabricated report")
+	testassert.Err(t, testassert.ErrOf(boardtest.ReadReviewOriginal(root, "stable", "report.md")), "recovery fabricated report")
 }
 
 func TestArchiveEmptyForeignCommitsLaunchesAndPublishes(t *testing.T) {
@@ -156,7 +157,7 @@ func TestArchiveEmptyForeignCommitsLaunchesAndPublishes(t *testing.T) {
 	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code != 0, "first review: code=%d stderr=%s", code, stderr)
-	testassert.NoErr(t, board.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
+	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
 
 	target := commitFile(t, h.repo, "fix.txt", "fix", "fix")
 	data := testkit.MarshalJSON(t, map[string]any{"previous_target": h.head, "target": target, "reason": "member fix", "deliveries": map[string]string{target: "20260907-archive-test-task"}, "foreign_commits": map[string]string{}})
@@ -172,10 +173,10 @@ func TestArchiveEmptyForeignCommitsLaunchesAndPublishes(t *testing.T) {
 		t.Fatalf("incremental review: code=%d stderr=%s", code, stderr)
 	}
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(h.argvLog)), "reviewer was not launched")
-	run, err := board.ReadReviewRun(root, "fixed")
+	run, err := boardtest.ReadReviewRun(root, "fixed")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.Phase != "finalized" || run.LaunchStatus != "started" || run.ExecutionStatus != "ok" || run.Advance == nil || run.Advance.ForeignCommits != nil, "unexpected run state: %+v", run)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, run.RunID))
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, run.RunID))
 }
 
 func TestArchiveHistoricalProtocolReplayDoesNotUpgrade(t *testing.T) {
@@ -194,12 +195,12 @@ func TestArchiveHistoricalProtocolReplayDoesNotUpgrade(t *testing.T) {
 			ctx.archive.report = []byte("No findings in either section.\n")
 			code := ctx.archive.finish(0)
 			testassert.Eq(t, code, schema, "historical format validation")
-			before, err := board.ReadReviewRun(root, "stable")
+			before, err := boardtest.ReadReviewRun(root, "stable")
 			testassert.NoErr(t, err)
 			testassert.NoErr(t, os.Remove(h.fake))
 			got, out, stderr := captureRun(t, args)
 			testassert.False(t, got != code || out != string(ctx.archive.report), "historical replay: %d %q %s", got, out, stderr)
-			after, err := board.ReadReviewRun(root, "stable")
+			after, err := boardtest.ReadReviewRun(root, "stable")
 			testassert.False(t, err != nil || !reflect.DeepEqual(before, after), "historical identity changed: %v", err)
 		})
 	}
@@ -247,20 +248,28 @@ func TestArchiveBatchAdvanceRangeAttribution(t *testing.T) {
 	t.Setenv("FAKE_CODEX_REPORT", "```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```")
 	options, _, err := parseArchiveOptions(args)
 	testassert.NoErr(t, err)
-	snapshot, err := board.ReadSnapshot(root, options.tasks[0])
+	snapshot, err := boardtest.ReadSnapshot(root, options.tasks[0])
 	testassert.NoErr(t, err)
 	args[len(args)-1] = snapshot.Entry.Document
 	code, _, stderr := captureRun(t, args)
 	testassert.Eq(t, code, 0, "%d %s", code, stderr)
-	testassert.NoErr(t, board.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
+	testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: "stable", BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
 	foreign := commitFile(t, h.repo, "foreign.txt", "foreign", "foreign")
 	next := commitFile(t, h.repo, "fix.txt", "fix", "fix")
 	advance := board.ReviewAdvance{PreviousTarget: h.head, Target: next, Reason: "member fix", Deliveries: map[string]string{next: "20260907-foreign-task"}, ForeignCommits: map[string]string{foreign: "concurrent delivery outside this batch"}}
 	path := filepath.Join(h.root, "advance.json")
-	snapshot, err = board.ReadSnapshot(root, options.tasks[0])
+	snapshot, err = boardtest.ReadSnapshot(root, options.tasks[0])
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, board.UpdateDocument(root, options.tasks[0], board.UpdateOptions{Document: "spec.md", Text: snapshot.Text + "\n## IMPLEMENTATION\n\nFix delivery recorded\n", ExpectedRevision: snapshot.Revision}))
-	nextArgs := []string{"codex", "--task", options.tasks[0], "--batch-id", "batch", "--run-id", "fixed", "--previous-run-id", "stable", "--advance-file", path, h.repo, h.base, next, "PMQA", snapshot.Entry.Document, "fix context", h.head}
+	updatedSpec := snapshot.Text + "\n## IMPLEMENTATION\n\nFix delivery recorded\n"
+	testassert.NoErr(t, boardtest.UpdateDocument(root, options.tasks[0], board.UpdateOptions{Document: "spec.md", Text: updatedSpec, ExpectedRevision: snapshot.Revision}))
+	liveSpecPath := filepath.Join(root, snapshot.Entry.Document)
+	testassert.NoErr(t, os.WriteFile(liveSpecPath, []byte(updatedSpec), 0o600))
+	frozenText, err := boardtest.ReadDocument(root, options.tasks[0], "reviews/stable/task-context.md")
+	testassert.NoErr(t, err)
+	frozen := filepath.Join(root, snapshot.Entry.Path, "reviews", "stable", "task-context.md")
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(frozen), 0o700))
+	testassert.NoErr(t, os.WriteFile(frozen, []byte(frozenText), 0o600))
+	nextArgs := []string{"codex", "--task", options.tasks[0], "--batch-id", "batch", "--run-id", "fixed", "--previous-run-id", "stable", "--advance-file", path, h.repo, h.base, next, "PMQA", liveSpecPath, "fix context", h.head}
 	writeAdvance := func() {
 		t.Helper()
 		data := testkit.MarshalJSON(t, advance)
@@ -269,22 +278,21 @@ func TestArchiveBatchAdvanceRangeAttribution(t *testing.T) {
 	writeAdvance()
 	code, _, stderr = captureRun(t, nextArgs)
 	testassert.False(t, code != 2 || !strings.Contains(stderr, "unattributed or foreign delivery: "+next), "foreign delivery accepted: %d %s", code, stderr)
-	if _, exists, err := board.LookupReviewRun(root, "fixed"); err != nil || exists {
+	if _, exists, err := boardtest.LookupReviewRun(root, "fixed"); err != nil || exists {
 		t.Fatalf("foreign delivery persisted: %v %v", exists, err)
 	}
 	advance.Deliveries[next] = options.tasks[0]
 	writeAdvance()
-	frozen := filepath.Join(snapshot.Entry.Path, "reviews", "stable", "task-context.md")
 	code, _, stderr = captureRun(t, nextArgs)
-	testassert.False(t, code != 2 || !strings.Contains(stderr, frozen) || strings.Contains(stderr, "batch binding conflict"), "changed live spec accepted or not pointed at %s: %d %s", frozen, code, stderr)
-	if _, exists, err := board.LookupReviewRun(root, "fixed"); err != nil || exists {
+	testassert.False(t, code != 2 || !strings.Contains(stderr, "reviews/stable/task-context.md") || strings.Contains(stderr, "batch binding conflict"), "changed live spec accepted or not pointed at %s: %d %s", frozen, code, stderr)
+	if _, exists, err := boardtest.LookupReviewRun(root, "fixed"); err != nil || exists {
 		t.Fatalf("changed spec persisted: %v %v", exists, err)
 	}
 	nextArgs[len(nextArgs)-3] = frozen
 	code, _, stderr = captureRun(t, nextArgs)
 	testassert.Eq(t, code, 0, "%d %s", code, stderr)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "fixed"))
-	run, err := board.ReadReviewRun(root, "fixed")
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "fixed"))
+	run, err := boardtest.ReadReviewRun(root, "fixed")
 	testassert.False(t, err != nil || run.Commit != next || run.PreviousRunID != "stable" || run.ReviewedCommit != h.head, "%+v %v", run, err)
 }
 
@@ -293,10 +301,10 @@ func TestArchiveLaunchFailureRecordsNotStarted(t *testing.T) {
 	writeFake(t, h.fake, "#!/nonexistent/kander-test-interpreter\n")
 	code, _, stderr := captureRun(t, args)
 	testassert.Eq(t, code, 127, "%d %s", code, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "not_started" || run.LaunchStatus != "not_started" || run.FailureReason == "", "%+v", run)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
 }
 
 func TestArchiveWorktreeRejectionKeepsReportWithoutPassing(t *testing.T) {
@@ -304,10 +312,10 @@ func TestArchiveWorktreeRejectionKeepsReportWithoutPassing(t *testing.T) {
 	t.Setenv("FAKE_CODEX_TAMPER", filepath.Join(h.repo, "a.txt"))
 	code, out, stderr := captureRun(t, args)
 	testassert.False(t, code != 2 || !strings.Contains(out, "REPORT BODY"), "%d %q %s", code, out, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "failed" || run.SemanticStatus != "unassessed" || !strings.Contains(run.FailureReason, "modified"), "%+v", run)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
 }
 
 func TestArchiveCleanupFailureCannotPublishOK(t *testing.T) {
@@ -323,10 +331,10 @@ exit 0
 	writeFake(t, h.fake, script)
 	code, out, stderr := captureRun(t, args)
 	testassert.False(t, code != 2 || !strings.Contains(out, "REPORT BODY") || !strings.Contains(stderr, "clean"), "%d %q %s", code, out, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "failed" || run.FailureReason == "", "%+v", run)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
 }
 
 func TestStandaloneReviewIgnoresInvalidBoard(t *testing.T) {
@@ -346,10 +354,10 @@ func TestArchiveLeftoverProcessesRejectButKeepRawOutput(t *testing.T) {
 	writeFake(t, h.fake, script)
 	code, out, stderr := captureRun(t, args)
 	testassert.False(t, code != 2 || !strings.Contains(out, "REPORT BODY") || !strings.Contains(stderr, "background"), "%d %q %s", code, out, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.NoErr(t, err)
 	testassert.False(t, run.ExecutionStatus != "failed" || !strings.Contains(run.FailureReason, "background"), "%+v", run)
-	testassert.NoErr(t, board.ReviewPublicationComplete(root, "stable"))
+	testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, "stable"))
 }
 
 func TestArchiveInvalidUTF8IsRawEvidenceNotValidReport(t *testing.T) {
@@ -358,9 +366,9 @@ func TestArchiveInvalidUTF8IsRawEvidenceNotValidReport(t *testing.T) {
 	writeFake(t, h.fake, script)
 	code, out, stderr := captureRun(t, args)
 	testassert.NotEq(t, code, 0, "invalid UTF-8 accepted: %q %s", out, stderr)
-	data, err := board.ReadReviewOriginal(root, "stable", "output.raw")
+	data, err := boardtest.ReadReviewOriginal(root, "stable", "output.raw")
 	testassert.False(t, err != nil || len(data) != 1 || data[0] != 0xff, "%v %v", data, err)
-	testassert.Err(t, testassert.ErrOf(board.ReadReviewOriginal(root, "stable", "report.md")), "invalid UTF-8 report published")
+	testassert.Err(t, testassert.ErrOf(boardtest.ReadReviewOriginal(root, "stable", "report.md")), "invalid UTF-8 report published")
 }
 
 func TestArchiveJSONReviewerReplayBytes(t *testing.T) {
@@ -371,7 +379,7 @@ func TestArchiveJSONReviewerReplayBytes(t *testing.T) {
 			t.Setenv("FAKE_CLAUDE_REPORT", string(encoded[1:len(encoded)-1]))
 			code, first, stderr := captureRun(t, args)
 			testassert.Eq(t, code, 0, "%d %s", code, stderr)
-			saved, err := board.ReadReviewOriginal(root, "stable", "report.md")
+			saved, err := boardtest.ReadReviewOriginal(root, "stable", "report.md")
 			testassert.NoErr(t, err)
 			testassert.NoErr(t, os.Remove(h.fake))
 			code, replay, stderr := captureRun(t, args)
@@ -516,8 +524,6 @@ func TestClaudeTimeout(t *testing.T) {
 	testassert.False(t, code != 124 || !strings.Contains(err, "Claude review exceeded 1 seconds"), "code=%d err=%q", code, err)
 }
 
-// The recheck lets a group member run for up to a second before SIGKILL, so the child must outlive that by a
-// wide margin for the tamper file to prove the kill and not the schedule.
 const delayedTamperSeconds = 3
 
 func TestClaudeDelayedTamperRejected(t *testing.T) {

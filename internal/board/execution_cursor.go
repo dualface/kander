@@ -1,33 +1,13 @@
 package board
 
-func (tx *Transaction) StagedExecutionRecord(task string) (record ExecutionRecord, err error) {
-	data, found, err := tx.StagedGroup(taskStartGroup, task+"/current.json")
-	if err != nil {
-		return record, err
-	}
-	if !found {
-		return record, coordinatorError("start attempt missing")
-	}
-	if err := DecodeReviewJSON(data, &record); err != nil {
-		return record, err
-	}
-	return record, normalizeRecord(&record)
-}
-
-func RestoreLauncherCursor(root string, entry Entry, recordID string, revision uint64, evidence bool) error {
-	return restoreLauncherCursorWithRunner(fileTxRunner(root), entry, recordID, revision, evidence)
-}
-
-func restoreLauncherCursorWithRunner(run txRunner, entry Entry, recordID string, revision uint64, evidence bool) error {
-	if _, err := bindExecutionCursorWithRunner(run, entry); err != nil {
+func (r *ReadTx) RestoreLauncherCursor(entry Entry, recordID string, revision uint64, evidence bool) error {
+	if _, err := r.BindExecutionCursor(entry); err != nil {
 		return err
 	}
 	v := entry.Version
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	scope := executionScope(entry)
-	scope.ReadOnly = true
-	err := run(nil, scope, func(tx *Transaction) error {
+	err := r.runBoardReadTx(func(tx *Transaction) error {
 		snapshot, err := tx.Snapshot(entry.TaskID)
 		if err != nil {
 			return err

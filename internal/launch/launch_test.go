@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -42,26 +44,62 @@ func capture(t *testing.T, fn func() error) (string, string, error) {
 	return string(out), string(errb), runErr
 }
 
+func parseCardPath(path string) (root, state, taskID string, ok bool) {
+	if filepath.Base(path) != "spec.md" {
+		return "", "", "", false
+	}
+	taskDir := filepath.Dir(path)
+	stateDir := filepath.Dir(taskDir)
+	st := filepath.Base(stateDir)
+	r := filepath.Dir(stateDir)
+	if !slices.Contains(board.States, st) || r == "" || r == "." {
+		return "", "", "", false
+	}
+	return r, st, filepath.Base(taskDir), true
+}
+
+func readCardSpec(t *testing.T, path string) string {
+	t.Helper()
+	if root, _, taskID, ok := parseCardPath(path); ok {
+		text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+		testassert.NoErr(t, err)
+		return text
+	}
+	return testkit.ReadFile(t, path)
+}
+
+func writeCardSpec(t *testing.T, path, text string) {
+	t.Helper()
+	if root, _, taskID, ok := parseCardPath(path); ok {
+		testassert.NoErr(t, boardtest.PutDocumentRaw(root, taskID, "spec.md", []byte(text)))
+		return
+	}
+	testkit.WriteFile(t, path, text)
+}
+
+func assertCardState(t *testing.T, root, taskID, wantState string) {
+	t.Helper()
+	snap, err := boardtest.ReadSnapshot(root, taskID)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, snap.Entry.State, wantState, "card %s state", taskID)
+}
+
 func makeReady(t *testing.T, path string) {
 	t.Helper()
-	data := []byte(testkit.ReadFile(t, path))
-	// A Windows checkout gives the card template CRLF line ends; the edits of these
-	// tests match LF.
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text := strings.ReplaceAll(readCardSpec(t, path), "\r\n", "\n")
 	for _, replacement := range []string{"实现目标", "产生可验证结果", "满足验收", "无额外范围"} {
 		text = strings.Replace(text, "<FILL_IN>", replacement, 1)
 	}
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过\n", 1)
-	testkit.WriteFile(t, path, text)
+	writeCardSpec(t, path, text)
 }
 
 func setBranch(t *testing.T, path string) {
 	t.Helper()
-	data := []byte(testkit.ReadFile(t, path))
-	text := strings.Replace(string(data), "- TASK_BRANCH:\n", "- TASK_BRANCH: task-branch\n", 1)
-	testkit.WriteFile(t, path, text)
+	text := strings.Replace(readCardSpec(t, path), "- TASK_BRANCH:\n", "- TASK_BRANCH: task-branch\n", 1)
+	writeCardSpec(t, path, text)
 }
 
 func envConfig(agent, launcher string, agents map[string]string) *config.Config {
@@ -119,7 +157,7 @@ func setupBoard(t *testing.T) (root, home, fakeBin string) {
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TMUX", "/tmp/fake-tmux,1,0")
 	t.Setenv("TMUX_PANE", "%7")
-	// A run inside an hc terminal must not make auto resolve to herdr-core.
+
 	t.Setenv("HC_TERMINAL_ID", "")
 	t.Setenv("KANBAN_TMUX_LOG", tmuxLog)
 	loadEffective = func() (*config.Config, error) { return envConfig("codex", "tmux", nil), nil }
@@ -135,23 +173,30 @@ func setupBoard(t *testing.T) (root, home, fakeBin string) {
 
 func makeTodo(t *testing.T, root, slug string) (string, string) {
 	t.Helper()
-	path, err := board.NewTask(root, "chore", slug, "任务 "+slug, "en", false)
+	path, err := boardtest.NewTask(root, "chore", slug, "任务 "+slug, "en", false)
 	testassert.NoErr(t, err)
 	makeReady(t, filepath.Join(path, "spec.md"))
-	loaded, err := board.LoadBoard(root)
+	loaded, err := boardtest.LoadBoard(root)
 	testassert.NoErr(t, err)
 	entry, err := board.Locate(loaded, filepath.Base(strings.TrimSuffix(path, ".md")))
 	if err != nil {
 		entry, err = board.Locate(loaded, strings.TrimSuffix(filepath.Base(path), ".md"))
 		testassert.NoErr(t, err)
 	}
-	moved, err := board.MoveEntry(entry, root, "todo")
+	moved, err := boardtest.MoveEntry(entry, root, "todo")
 	testassert.NoErr(t, err)
-	return moved.TaskID, moved.Document
+	return moved.TaskID, filepath.Join(root, moved.State, moved.TaskID, "spec.md")
 }
 
 func mustRead(t *testing.T, path string) string {
 	t.Helper()
+	if root, _, taskID, ok := parseCardPath(path); ok {
+		text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+		if err != nil {
+			return err.Error()
+		}
+		return text
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err.Error()
@@ -184,22 +229,24 @@ func TestStartSelectsAgentByScaleAndRecordsWindow(t *testing.T) {
 	loadEffective = func() (*config.Config, error) {
 		return envConfig("codex", "tmux", map[string]string{"large": "codex", "small": "cursor"}), nil
 	}
-	smallID, smallPath := makeTodo(t, root, "scale-small")
+	smallID, _ := makeTodo(t, root, "scale-small")
 	out, _, err := capture(t, func() error { return commandStart(root, "", "", smallID) })
 	testassert.NoErr(t, err)
 	testassert.Contains(t, out, "SIZE=小任务\ttier=standard\tAgent=cursor", "stdout")
 	cmd := lastCommand(t, root)
 	testassert.False(t, !strings.Contains(cmd, filepath.Join(fakeBin, "cursor-agent")) || !strings.Contains(cmd, "--resume chat-fake-0001"), "command=%s", cmd)
-	text, _ := os.ReadFile(filepath.Join(root, "working", filepath.Base(filepath.Dir(smallPath)), "spec.md"))
-	testassert.Contains(t, string(text), "- OWNER: cursor\n- SESSION: cursor chat-fake-0001\n- WINDOW: tmux:$42:@9:%9\n", "card")
+	assertCardState(t, root, smallID, "working")
+	text, err := boardtest.ReadDocument(root, smallID, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, text, "- OWNER: cursor\n- SESSION: cursor chat-fake-0001\n- WINDOW: tmux:$42:@9:%9\n", "card")
 
-	largePath, err := board.NewTask(root, "chore", "scale-large", "大任务", "en", true)
+	largePath, err := boardtest.NewTask(root, "chore", "scale-large", "大任务", "en", true)
 	testassert.NoErr(t, err)
 	spec := filepath.Join(largePath, "spec.md")
 	makeReady(t, spec)
-	loaded, _ := board.LoadBoard(root)
+	loaded, _ := boardtest.LoadBoard(root)
 	entry, _ := board.Locate(loaded, filepath.Base(largePath))
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(entry, root, "todo")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(entry, root, "todo")))
 	out, _, err = capture(t, func() error { return commandStart(root, "", "", entry.TaskID) })
 	testassert.NoErr(t, err)
 	testassert.Contains(t, out, "SIZE=大任务\ttier=hard\tAgent=codex", "stdout")
@@ -211,13 +258,15 @@ func TestStartSelectsAgentByScaleAndRecordsWindow(t *testing.T) {
 func TestStartAgentOverrideAndClaudeSession(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
-	taskID, path := makeTodo(t, root, "claude-session")
+	taskID, _ := makeTodo(t, root, "claude-session")
 	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "claude", "", taskID) })))
 	cmd := lastCommand(t, root)
 	match := regexp.MustCompile(`--session-id ([0-9a-f-]{36})`).FindStringSubmatch(cmd)
 	testassert.NotNil(t, match, "command=%s", cmd)
-	text, _ := os.ReadFile(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))
-	testassert.Contains(t, string(text), "- SESSION: claude "+match[1]+"\n", "card")
+	assertCardState(t, root, taskID, "working")
+	text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, text, "- SESSION: claude "+match[1]+"\n", "card")
 	testassert.NotContains(t, cmd, "--resume", "start should not resume")
 }
 
@@ -225,12 +274,12 @@ func TestStartCursorCreateChatFailureDoesNotClaim(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
 	t.Setenv("KANBAN_CURSOR_CHAT_FAIL", "1")
-	taskID, path := makeTodo(t, root, "cursor-chat-fail")
+	taskID, _ := makeTodo(t, root, "cursor-chat-fail")
 	_, errb, err := capture(t, func() error { return commandStart(root, "cursor", "", taskID) })
 	testassert.Err(t, err, "expected failure")
 	want := config.Text("launch.agent_allocate_failed", 1)
 	testassert.False(t, err.Error() != want, "err=%v want=%q stderr=%s", err, want, errb)
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "todo card should remain")
+	assertCardState(t, root, taskID, "todo")
 	testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log"))), "tmux should not have launched")
 }
 
@@ -238,23 +287,22 @@ func TestStartFailureRestoresTodo(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
 	taskID, path := makeTodo(t, root, "rollback")
-	original, _ := os.ReadFile(path)
+	original := readCardSpec(t, path)
 	t.Setenv("KANBAN_TMUX_FAIL", "1")
 	testassert.ErrContains(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "", "", taskID) })), "tmux new-window 失败")
-	got, _ := os.ReadFile(path)
-	testassert.Eq(t, string(got), string(original), "document changed")
-	testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))), "should not remain in working")
+	assertCardState(t, root, taskID, "todo")
+	testassert.Eq(t, readCardSpec(t, path), original, "document changed")
 }
 
 func TestTmuxPersistsWindowBeforeMutationAndPaneMarker(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
-	taskID, path := makeTodo(t, root, "tmux-order")
-	working := filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md")
-	t.Setenv("KANBAN_TMUX_MUTATE_CARD", working)
+	taskID, _ := makeTodo(t, root, "tmux-order")
 	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "claude", "tmux", taskID) })))
-	text, _ := os.ReadFile(working)
-	testassert.False(t, !strings.Contains(string(text), "- WINDOW: tmux:$42:@9:%9\n") || !strings.HasSuffix(string(text), "# agent mutation\n"), "card=%s", text)
+	assertCardState(t, root, taskID, "working")
+	text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, text, "- WINDOW: tmux:$42:@9:%9\n", "card")
 	setopt, _ := os.ReadFile(filepath.Join(root, "tmux.log.pane-setopt"))
 	testassert.Contains(t, string(setopt), "@kander_session", "setopt")
 }
@@ -263,11 +311,11 @@ func TestTmuxPaneSessionWriteFailureRollsBack(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
 	taskID, path := makeTodo(t, root, "pane-session-rollback")
-	original, _ := os.ReadFile(path)
+	original := readCardSpec(t, path)
 	t.Setenv("KANBAN_TMUX_PANE_SETOPT_FAIL", "1")
 	testassert.ErrContains(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "claude", "tmux", taskID) })), "tmux 写入 pane 会话失败")
-	got, _ := os.ReadFile(path)
-	testassert.Eq(t, string(got), string(original), "not restored")
+	assertCardState(t, root, taskID, "todo")
+	testassert.Eq(t, readCardSpec(t, path), original, "not restored")
 	kill, _ := os.ReadFile(filepath.Join(root, "tmux.log.kill"))
 	testassert.False(t, strings.TrimSpace(string(kill)) != "kill-window\n-t\n@9" && !strings.Contains(string(kill), "kill-window"), "kill=%q", kill)
 }
@@ -277,10 +325,10 @@ func TestWindowsRejectsTmuxBeforeClaim(t *testing.T) {
 	runtimeWindows = func() bool { return true }
 	t.Cleanup(func() { runtimeWindows = func() bool { return isWindowsGOOS() } })
 	taskID, path := makeTodo(t, root, "win-tmux")
-	original, _ := os.ReadFile(path)
+	original := readCardSpec(t, path)
 	testassert.ErrContains(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "", "tmux", taskID) })), "Windows")
-	got, _ := os.ReadFile(path)
-	testassert.Eq(t, string(got), string(original), "claimed on windows")
+	assertCardState(t, root, taskID, "todo")
+	testassert.Eq(t, readCardSpec(t, path), original, "claimed on windows")
 }
 
 func TestStartRemovesTaskFileWhenClaimFails(t *testing.T) {
@@ -314,9 +362,9 @@ func TestForegroundRejectsNonTTY(t *testing.T) {
 		stdoutIsTTY = func() bool { return fileIsTTY(os.Stdout) }
 		stderrIsTTY = func() bool { return fileIsTTY(os.Stderr) }
 	})
-	taskID, path := makeTodo(t, root, "fg-tty")
+	taskID, _ := makeTodo(t, root, "fg-tty")
 	testassert.ErrContains(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "", "foreground", taskID) })), "前台启动模式需要交互终端")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "should remain in todo")
+	assertCardState(t, root, taskID, "todo")
 }
 
 func TestHerdrStartWritesWindow(t *testing.T) {
@@ -327,12 +375,14 @@ func TestHerdrStartWritesWindow(t *testing.T) {
 	t.Setenv("HERDR_ENV", "1")
 	t.Setenv("HERDR_WORKSPACE_ID", "w1")
 	writeFakeHerdr(t, filepath.Join(fakeBin, "herdr"), log)
-	taskID, path := makeTodo(t, root, "herdr-start")
+	taskID, _ := makeTodo(t, root, "herdr-start")
 	out, _, err := capture(t, func() error { return commandStart(root, "claude", "herdr", taskID) })
 	testassert.NoErr(t, err)
 	testassert.False(t, !strings.Contains(out, "启动方式=herdr") || !strings.Contains(out, "tab=w1:t9"), "stdout=%s", out)
-	text, _ := os.ReadFile(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))
-	testassert.Contains(t, string(text), "- WINDOW: herdr:w1:t9:w1:p9\n", "card")
+	assertCardState(t, root, taskID, "working")
+	text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, text, "- WINDOW: herdr:w1:t9:w1:p9\n", "card")
 }
 
 func TestWindowsConsoleLauncher(t *testing.T) {
@@ -346,10 +396,10 @@ func TestConsoleRejectedOffWindows(t *testing.T) {
 	testkit.SkipOnWindows(t, "console is the Windows default")
 	root, _, _ := setupBoard(t)
 	taskID, path := makeTodo(t, root, "console-posix")
-	original, _ := os.ReadFile(path)
+	original := readCardSpec(t, path)
 	testassert.ErrContains(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "", "console", taskID) })), "console")
-	got, _ := os.ReadFile(path)
-	testassert.Eq(t, string(got), string(original), "claimed without console")
+	assertCardState(t, root, taskID, "todo")
+	testassert.Eq(t, readCardSpec(t, path), original, "claimed without console")
 }
 
 func TestConsoleStartRecordsWindow(t *testing.T) {
@@ -374,17 +424,16 @@ func testConsoleStart(t *testing.T) {
 		return p, nil
 	}
 	t.Cleanup(func() { startProcessFn = oldStart })
-	taskID, path := makeTodo(t, root, "console-start")
+	taskID, _ := makeTodo(t, root, "console-start")
 	out, _, err := capture(t, func() error { return commandStart(root, "claude", "console", taskID) })
 	testassert.NoErr(t, err)
 	testassert.False(t, !strings.Contains(out, "启动方式=console") || !strings.Contains(out, "PID=4242"), "stdout=%s", out)
-	text, _ := os.ReadFile(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))
-	testassert.Contains(t, string(text), "- WINDOW: console\n", "card")
+	assertCardState(t, root, taskID, "working")
+	text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, text, "- WINDOW: console\n", "card")
 }
 
-// A herdr pane runs PowerShell on Windows: a quoted executable path only runs
-// behind the call operator &, otherwise the shell prints the line back verbatim
-// and the agent never starts.
 func TestPaneCommandQuotesForTheContainerShell(t *testing.T) {
 	t.Cleanup(func() { runtimeWindows = func() bool { return isWindowsGOOS() } })
 
@@ -394,7 +443,6 @@ func TestPaneCommandQuotesForTheContainerShell(t *testing.T) {
 	want := `& 'C:\Program Files\codex\codex.cmd' 'exec' 'it''s'`
 	testassert.Eq(t, got, want, "windows")
 
-	// When argv hides behind %VAR% references, the pane command must assign the variables back first.
 	got, err = paneCommand(process.ProcessInvocation{
 		Argv:     []string{`C:\Windows\system32\cmd.exe`, "/d", "/s", "/v:off", "/c", "%KDR_0% %KDR_1%"},
 		ShellEnv: map[string]string{"KDR_1": "exec", "KDR_0": `"C:\codex.cmd"`},
@@ -410,8 +458,6 @@ func TestPaneCommandQuotesForTheContainerShell(t *testing.T) {
 	testassert.Eq(t, got, want, "posix")
 }
 
-// A terminal container treats the command as one line plus Enter, so argv with a
-// newline must fail outright rather than send half a command.
 func TestPaneCommandRejectsControlCharacters(t *testing.T) {
 	t.Cleanup(func() { runtimeWindows = func() bool { return isWindowsGOOS() } })
 	for _, value := range []string{"a\nb", "a\rb", "a\x00b"} {
@@ -423,8 +469,6 @@ func TestPaneCommandRejectsControlCharacters(t *testing.T) {
 	}
 }
 
-// A Windows line goes through a line editor, so it refuses every control
-// character; a POSIX line keeps refusing only CR, LF and NUL.
 func TestWindowsHerdrCoreControlCharsInPaneCommand(t *testing.T) {
 	t.Cleanup(func() { runtimeWindows = func() bool { return isWindowsGOOS() } })
 	for _, value := range []string{"a\x1bb", "a\tb", "a\bb", "a\x03b", "a\x7fb", "a\u009bb"} {
@@ -441,10 +485,6 @@ func TestWindowsHerdrCoreControlCharsInPaneCommand(t *testing.T) {
 	}
 }
 
-// When PowerShell 5.1 hands arguments to a native exe it rebuilds the command
-// line, swallowing embedded double quotes and dropping empty arguments. So on
-// Windows an invocation bound for a terminal container always takes cmd.exe's
-// variable-reference form, batch or not; directly spawned launchers keep native argv.
 func TestLaunchInvocationUsesShellFormForPaneLaunchers(t *testing.T) {
 	t.Cleanup(func() {
 		newInvocation = process.NewProcessInvocation

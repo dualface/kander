@@ -1,441 +1,15 @@
 package board
 
 import (
-	"errors"
-	"maps"
-	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-type scanGateFixture struct {
-	ids        []string
-	closed     ReviewRun
-	exempt     string
-	exemptPlan ReviewPlan
-}
-
-func newScanGateFixture(t *testing.T, root string) scanGateFixture {
-	t.Helper()
-	var exempt []string
-	for _, suffix := range []string{"a", "b", "c"} {
-		id := standaloneScanGateCard(t, root, "scan-exempt-"+suffix)
-		exemptReviewFixture(t, root, id)
-		exempt = append(exempt, id)
-	}
-	closed := standaloneScanGateCard(t, root, "scan-closed")
-	other := standaloneScanGateCard(t, root, "scan-other")
-	open := standaloneScanGateCard(t, root, "scan-open")
-	group := []string{gateCard(t, root, "scan-group-a"), gateCard(t, root, "scan-group-b")}
-	run := scanFixtureReviewed(t, root, "closed", []string{closed})
-	scanFixtureReviewed(t, root, "other", []string{other})
-	scanFixtureReviewed(t, root, "group", group)
-	scanFixturePlan(t, root, "open", []string{open})
-	scanFixtureFill(t, root, 5, run)
-	var p ReviewPlan
-	testassert.NoErr(t, WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) (err error) {
-		p, _, err = readTaskPlan(tx, exempt[0])
-		return err
-	}))
-	return scanGateFixture{ids: append(append(exempt, closed, other, open), group...), closed: run, exempt: exempt[0], exemptPlan: p}
-}
-
-func standaloneScanGateCard(t *testing.T, root, slug string) string {
-	t.Helper()
-	s := transactionCard(t, root, slug, false)
-	text, err := setMetadata(readyText(s), FieldOwner, "codex")
-	testassert.NoErr(t, err)
-	text, err = setMetadata(text, FieldTaskBranch, "evidence")
-	testassert.NoErr(t, err)
-	id := s.Entry.TaskID
-	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{id}, ExclusiveBoard: true}, func(tx *Transaction) error {
-		if err := tx.Put(id, "spec.md", text); err != nil {
-			return err
-		}
-		return tx.Relocate(id, "working")
-	}))
-	return id
-}
-
-func copyScanGateFixture(t *testing.T, base string) string {
-	t.Helper()
-	root := t.TempDir()
-	testassert.NoErr(t, os.CopyFS(root, os.DirFS(base)))
-	return root
-}
-
-func scanGateVariants() []string {
-	return []string{"clean", "stray-file", "bad-name-dir", "missing-run-json", "malformed-json", "unknown-field",
-		"identity-mismatch", "unplanned-run", "closed-run-changed", "foreign-member", "foreign-member-published",
-		"plan-pointer-broken", "plan-invalid-member", "pending-record", "runs-symlink-member"}
-}
-
-func (f scanGateFixture) damage(t *testing.T, root, variant string) {
-	t.Helper()
-	const filler = "fill-0000"
-	name := reviewRunName(f.closed.RunID)
-	switch variant {
-	case "clean":
-	case "stray-file":
-		scanFixtureWrite(t, root, "runs/stray", "stray")
-	case "bad-name-dir":
-		scanFixtureWrite(t, root, "runs/INVALID/placeholder", "placeholder")
-	case "missing-run-json":
-		testassert.NoErr(t, os.Remove(control(root, "groups", reviewControlGroup, reviewRunName(filler))))
-	case "malformed-json":
-		scanFixtureWrite(t, root, reviewRunName(filler), "{")
-	case "unknown-field":
-		scanFixtureWrite(t, root, reviewRunName(filler), `{"unknown":true}`)
-	case "identity-mismatch":
-		scanFixtureWrite(t, root, reviewRunName(filler), reviewJSON(f.closed))
-	case "unplanned-run":
-		run := f.closed
-		run.RunID, run.BatchID, run.TaskIDs = filler, "unplanned", []string{f.exempt}
-		scanFixtureWrite(t, root, reviewRunName(filler), reviewJSON(run))
-	case "closed-run-changed":
-		f.closed.DurationMS++
-		scanFixtureWrite(t, root, name, reviewJSON(f.closed))
-	case "foreign-member", "foreign-member-published":
-		f.closed.TaskIDs = append(f.closed.TaskIDs, f.exempt)
-		if variant == "foreign-member-published" {
-			f.closed.Published = maps.Clone(f.closed.Published)
-			f.closed.Published[f.exempt] = true
-		}
-		scanFixtureWrite(t, root, name, reviewJSON(f.closed))
-	case "plan-pointer-broken":
-		scanFixtureWrite(t, root, taskPlanName(f.exempt), "{")
-	case "plan-invalid-member":
-		f.exemptPlan.TaskIDs = append(f.exemptPlan.TaskIDs, "../invalid")
-		scanFixtureWrite(t, root, planName(f.exemptPlan.PlanID), reviewJSON(f.exemptPlan))
-	case "pending-record":
-		s := transactionSnapshot(t, root, f.exempt)
-		before := s.Text
-		op := OperationRecord{Schema: 1, ID: "check-pending", Phase: "prepared", Revisions: map[string]uint64{f.exempt: s.Revision + 1},
-			Files: []FileChange{{Path: filepath.Join("working", f.exempt, "spec.md"), Before: &before, After: before + "\n"}}}
-		testassert.NoErr(t, writeOperation(root, control(root, "operations", "pending", op.ID+".json"), op, false))
-	case "runs-symlink-member":
-		if err := os.Symlink(control(root, "groups", reviewControlGroup, "runs", filler), control(root, "groups", reviewControlGroup, "runs", "linked")); err != nil {
-			t.Skipf("creating symlinks: %v", err)
-		}
-	default:
-		t.Fatalf("unknown variant %q", variant)
-	}
-}
-
-func TestReviewScanLegacyEquivalence(t *testing.T) {
-	base := tempBoard(t)
-	f := newScanGateFixture(t, base)
-	for _, variant := range append(scanGateVariants(), "no-runs", "empty-runs", "abandoned-run") {
-		t.Run(variant, func(t *testing.T) {
-			root := copyScanGateFixture(t, base)
-			switch variant {
-			case "no-runs", "empty-runs":
-				path := control(root, "groups", reviewControlGroup, "runs")
-				testassert.NoErr(t, os.RemoveAll(path))
-				if variant == "empty-runs" {
-					testassert.NoErr(t, os.Mkdir(path, 0o700))
-				}
-			case "abandoned-run":
-				run := f.closed
-				run.RunID, run.BatchID, run.TaskIDs = "fill-0000", "unplanned", []string{f.exempt}
-				run.Abandonment = &ReviewAbandonment{}
-				scanFixtureWrite(t, root, reviewRunName(run.RunID), reviewJSON(run))
-			default:
-				f.damage(t, root, variant)
-			}
-			testassert.NoErr(t, WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-				for range 2 {
-					for _, id := range []string{f.closed.BatchID, "absent", "unplanned"} {
-						b := ReviewBatch{BatchID: id}
-						want, oldErr := legacyBatchRuns(tx, b)
-						got, err := batchRuns(tx, b)
-						testassert.CheckFalse(t, !reflect.DeepEqual(got, want) || scanError(err) != scanError(oldErr), "batch %s: got %v, %v; want %v, %v", id, got, err, want, oldErr)
-					}
-					for _, enforce := range []bool{false, true} {
-						for _, skip := range []bool{false, true} {
-							want, oldListed, oldErr := legacyUnplannedReviewRun(tx, f.exemptPlan, f.exemptPlan.TaskIDs, enforce, skip)
-							got, listed, err := unplannedReviewRun(tx, f.exemptPlan, f.exemptPlan.TaskIDs, enforce, skip)
-							testassert.CheckFalse(t, got != want || listed != oldListed || scanError(err) != scanError(oldErr), "enforce=%v, skip=%v: got %q,%v,%v; want %q,%v,%v", enforce, skip, got, listed, err, want, oldListed, oldErr)
-						}
-					}
-				}
-				return nil
-			}))
-		})
-	}
-}
-
-func TestReviewGateBatchLegacyEquivalence(t *testing.T) {
-	base := tempBoard(t)
-	f := newScanGateFixture(t, base)
-	for _, variant := range scanGateVariants() {
-		t.Run(variant, func(t *testing.T) {
-			root := copyScanGateFixture(t, base)
-			f.damage(t, root, variant)
-			for _, importHistory := range []bool{false, true} {
-				current, legacy := CheckReviewGate, legacyCheckReviewGate
-				if importHistory {
-					current, legacy = checkImportReviewGate, legacyCheckImportReviewGate
-				}
-				got, want := current(root, f.ids), legacy(root, f.ids)
-				testassert.CheckDeepEq(t, got, want, "gate import=%v: got %+v; want %+v", importHistory, got, want)
-				gotCode, gotOut, gotLines, gotErr := checkBoard(root, nil, true, importHistory)
-				wantCode, wantOut, wantLines, wantErr := legacyCheckBoard(root, nil, true, importHistory)
-				slices.Sort(gotLines)
-				slices.Sort(wantLines)
-				testassert.CheckFalse(t, gotCode != wantCode || gotOut != wantOut || !slices.Equal(gotLines, wantLines) || scanError(gotErr) != scanError(wantErr), "board import=%v: got %d, %q, %q, %v; want %d, %q, %q, %v", importHistory, gotCode, gotOut, gotLines, gotErr, wantCode, wantOut, wantLines, wantErr)
-				testassert.CheckFalse(t, variant == "clean" && (gotCode != 0 || len(got) != 0 || len(gotLines) != 0 || gotErr != nil), "clean fixture must pass: %d, %v, %v, %v", gotCode, got, gotLines, gotErr)
-				testassert.CheckFalse(t, variant == "pending-record" && (len(got) != 1 || got[0].Path != f.exempt || !strings.Contains(got[0].Message, "check-pending")), "pending record should affect only its card: %+v", got)
-			}
-		})
-	}
-}
-
-func scanError(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-func listedScanFixtureNames(t *testing.T, root string) []string {
-	t.Helper()
-	entries, err := fs.ListDirectory(root, control(root, "groups", reviewControlGroup, "runs"))
-	testassert.NoErr(t, err)
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, reviewRunName(entry.Name))
-	}
-	return names
-}
-
-// These reference paths are copied from v2 at 32c18b75. The gate loops still
-// call the current validator. The separate scan equivalence tests cover it.
-
-func legacyBatchRuns(tx *Transaction, b ReviewBatch) ([]ReviewRun, error) {
-	entries, err := fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var result []ReviewRun
-	for _, entry := range entries {
-		if !ValidReviewID(entry.Name) || entry.Kind != fs.KindDirectory {
-			return nil, reviewError("invalid run entry")
-		}
-		var run ReviewRun
-		exists, err := readReviewJSON(tx, reviewRunName(entry.Name), &run)
-		if err != nil {
-			return nil, err
-		}
-		if !exists || run.RunID != entry.Name {
-			return nil, reviewError("invalid run identity")
-		}
-		if run.BatchID == b.BatchID {
-			result = append(result, run)
-		}
-	}
-	slices.SortFunc(result, func(a, b ReviewRun) int { return strings.Compare(a.RunID, b.RunID) })
-	return result, nil
-}
-
-func legacyUnplannedReviewRun(tx *Transaction, p ReviewPlan, ids []string, enforce, skipAbandoned bool) (batch string, listed bool, err error) {
-	planned := map[string]bool{}
-	for _, b := range p.Batches {
-		planned[b.BatchID] = true
-	}
-	entries, err := fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	for _, entry := range entries {
-		if !ValidReviewID(entry.Name) || entry.Kind != fs.KindDirectory {
-			return "", true, reviewError("invalid run entry")
-		}
-		var run ReviewRun
-		ok, e := readReviewJSON(tx, reviewRunName(entry.Name), &run)
-		if e != nil {
-			return "", true, e
-		}
-		if !ok {
-			return "", true, reviewError("missing run")
-		}
-		if skipAbandoned && reviewRunAbandoned(run) {
-			continue
-		}
-		for _, id := range ids {
-			if enforce && containsID(run.TaskIDs, id) && !planned[run.BatchID] && resolvedBatch(p, run.BatchID) == nil {
-				return run.BatchID, true, nil
-			}
-		}
-	}
-	return "", true, nil
-}
-
-func legacyCheckImportReviewGate(root string, ids []string) (problems []Problem) {
-	for _, id := range ids {
-		var problem *Problem
-		scope, err := reviewGateScope(root, id, false)
-		if err == nil {
-			scope.ReadOnly = true
-			err = WithTransaction(root, scope, func(tx *Transaction) error {
-				_, err := validateTaskReviewMode(tx, id, false, true)
-				if err != nil {
-					found := reviewProblem(tx, id, err.Error(), err)
-					problem = &found
-				}
-				return err
-			})
-		}
-		if err != nil {
-			if problem == nil {
-				problem = &Problem{Path: id, Message: err.Error()}
-			}
-			problems = append(problems, *problem)
-		}
-	}
-	return problems
-}
-
-func legacyCheckReviewGate(root string, ids []string) []Problem {
-	var problems []Problem
-	for _, id := range ids {
-		if _, err := ReviewTaskProgress(root, id); err != nil {
-			problems = append(problems, Problem{Path: id, Message: err.Error()})
-		}
-	}
-	return problems
-}
-
-func legacyCollectBoardProblems(root string, taskIDs []string, includeAll, importHistory bool) (Board, []Problem, error) {
-	var err error
-	skipStates := map[string]struct{}{}
-	if !includeAll {
-		skipStates = deferredCheckStates
-	}
-	var board Board
-	if len(taskIDs) > 0 {
-		board, err = ScanTargets(root, taskIDs)
-	} else {
-		board, err = Scan(root)
-	}
-	if err != nil {
-		return Board{}, nil, err
-	}
-	var allProblems []Problem
-	if len(taskIDs) > 0 {
-		allProblems = append(allProblems, board.Problems...)
-	} else {
-		for _, problem := range board.Problems {
-			if problemInCheckScope(root, problem, includeAll) {
-				allProblems = append(allProblems, problem)
-			}
-		}
-	}
-	for _, entry := range board.Entries {
-		if len(taskIDs) == 0 && !includeAll {
-			if _, skip := deferredCheckStates[entry.State]; skip {
-				continue
-			}
-		}
-		text, e := board.Document(entry.TaskID)
-		if e != nil {
-			// The dependency pass below aggregates this document error once.
-			continue
-		}
-		if _, e = taskSize(entry, text); e != nil {
-			allProblems = append(allProblems, Problem{Path: entry.Path, Message: e.Error()})
-		} else if entry.IsDirectory() && len(fieldLines(text, FieldSize)) == 0 {
-			allProblems = append(allProblems, Problem{Path: entry.Path, Message: t("board.size_missing", entry.TaskID)})
-		}
-	}
-	reviewTasks := []string{}
-	for id, entry := range board.Entries {
-		if len(taskIDs) == 0 && !includeAll {
-			if _, skip := deferredCheckStates[entry.State]; skip {
-				continue
-			}
-		}
-		if _, e := board.Document(id); e == nil {
-			reviewTasks = append(reviewTasks, id)
-		}
-	}
-	reviewProblems, reviewErr := CheckReviewEvidence(root, reviewTasks)
-	if reviewErr != nil {
-		allProblems = append(allProblems, Problem{Path: root, Message: reviewErr.Error()})
-	}
-	allProblems = append(allProblems, reviewProblems...)
-	if importHistory {
-		allProblems = append(allProblems, legacyCheckImportReviewGate(root, reviewTasks)...)
-	} else {
-		allProblems = append(allProblems, legacyCheckReviewGate(root, reviewTasks)...)
-	}
-	dependencyBoard := board
-	if len(taskIDs) > 0 {
-		dependencyBoard, err = Scan(root)
-		if err != nil {
-			return Board{}, nil, err
-		}
-	}
-	var selected map[string]struct{}
-	if len(taskIDs) > 0 {
-		selected = map[string]struct{}{}
-		for id := range board.Entries {
-			selected[id] = struct{}{}
-		}
-	}
-	allProblems = append(allProblems, dependencyProblems(dependencyBoard, selected, skipStates)...)
-	allProblems = append(allProblems, contractProblems(board)...)
-	allProblems = append(allProblems, integrationTargetProblems(board, dependencyBoard, includeAll || len(taskIDs) > 0)...)
-	return board, allProblems, nil
-}
-
-func legacyCheckBoard(root string, taskIDs []string, includeAll, importHistory bool) (code int, stdout string, stderr []string, err error) {
-	board, allProblems, err := legacyCollectBoardProblems(root, taskIDs, includeAll, importHistory)
-	if err != nil {
-		return 1, "", nil, err
-	}
-	checked := 0
-	if len(taskIDs) > 0 || includeAll {
-		checked = len(board.Entries)
-	} else {
-		for _, entry := range board.Entries {
-			if _, skip := deferredCheckStates[entry.State]; !skip {
-				checked++
-			}
-		}
-	}
-	// A compaction line is information: a lookup that failed is one more
-	// problem, never the loss of the summary and the other diagnostics.
-	notes, err := compactionNotes(root, board, taskIDs, includeAll)
-	if err != nil && !slices.ContainsFunc(allProblems, func(p Problem) bool { return p.Message == err.Error() }) {
-		allProblems = append(allProblems, Problem{Path: root, Message: err.Error()})
-	}
-	for _, problem := range allProblems {
-		stderr = append(stderr, t("board.invalid", problem.Message))
-	}
-	if len(allProblems) > 0 {
-		return 1, t(
-			"board.checked_valid_invalid", itoa(checked), itoa(len(allProblems)),
-		) + "\n" + notes, stderr, nil
-	}
-	return 0, t("board.ok_tasks", itoa(checked)) + "\n" + notes, nil, nil
-}
-
-// twinRuns publishes two parallel successful PMQA runs on the same commit and
-// reviewer, both without findings.
 func twinRuns(t *testing.T, root string, id string) (ReviewRun, ReviewRun) {
 	t.Helper()
 	gatePlan(t, root, []string{id}, archiveRequirements())
@@ -463,8 +37,6 @@ func closeWith(t *testing.T, root string, v ReviewBatchView, r ReviewCloseReques
 	return c, edges, err
 }
 
-// advanceAndRun advances the batch to target and publishes an incremental PMQA
-// run after previous on it.
 func advanceAndRun(t *testing.T, root, id string, previous ReviewRun, runID, target string, revision uint64) ReviewRun {
 	t.Helper()
 	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: revision, Advance: ReviewAdvance{PreviousTarget: previous.Commit, Target: target, Reason: "member fix", Deliveries: map[string]string{target: id}}}))
@@ -494,8 +66,6 @@ func TestSupersededTwinRunClosesBatch(t *testing.T) {
 		testassert.Contains(t, err.Error(), want, "close error lacks %q: %v", want, err)
 	}
 
-	// Conclude on a later commit so the superseded edge differs from every edge
-	// the conclusion chain produces by itself.
 	c := advanceAndRun(t, root, id, a, "twin-c", strings.Repeat("c", 40), 1)
 	v, r = supersedeRequest(t, root, c, map[string]ReviewSupersededRun{b.RunID: {Replacement: c.RunID, Basis: "parallel duplicate of twin-a"}})
 	_, edges, err := closeWith(t, root, v, r)
@@ -610,8 +180,7 @@ func TestSupersededTwinWithFixedMustFixClosesThroughIncrementalRun(t *testing.T)
 	testassert.NoErr(t, SubmitReviewDisposition(root, d, transactionSnapshot(t, root, id).Revision))
 	testassert.NoErr(t, AdvanceReviewBatch(root, ReviewBatchAdvance{BatchID: "batch", ExpectedRevision: 1, Advance: ReviewAdvance{PreviousTarget: a.Commit, Target: fix, Reason: "member fix", Deliveries: map[string]string{fix: id}}}))
 	v, r := supersedeRequest(t, root, a, map[string]ReviewSupersededRun{b.RunID: {Replacement: a.RunID, Basis: "dup"}})
-	// Concluding with the twin claims the fix is an ancestor of the reviewed
-	// commit, which Git verification refuses; a later run must conclude.
+
 	if edges, _, err := ReviewClosureEdges(v, r); err != nil || !slices.Contains(edges, ReviewGitEdge{Ancestor: fix, Descendant: a.Commit}) {
 		t.Fatalf("fixed must-fix lost its ancestry claim: %v %v", edges, err)
 	}
@@ -632,7 +201,7 @@ func TestClosureWithoutSupersededRunsKeepsStoredBytes(t *testing.T) {
 	assignGate(t, root, run, map[string][]string{})
 	testassert.NoErr(t, testassert.ErrOf(gateClose(t, root, map[string]ReviewRoleConclusion{"PMQA": passRole(run)})))
 	s := transactionSnapshot(t, root, id)
-	data, err := os.ReadFile(filepath.Join(s.Entry.Path, "reviews", "batches", "batch", "closed.json"))
+	data, err := boardReadPathBytes(filepath.Join(s.Entry.Path, "reviews", "batches", "batch", "closed.json"))
 	testassert.NoErr(t, err)
 	stored, err := readClosure(root, "batch")
 	testassert.NoErr(t, err)
@@ -663,8 +232,6 @@ func TestProgressReportsDuplicateChainHeads(t *testing.T) {
 	testassert.DeepEq(t, p.NextActions, want, "next actions %+v", p.NextActions)
 }
 
-// legacyCloseRequest and legacyClosure mirror the closure schema before
-// superseded_runs existed; encoding through them yields the old stored bytes.
 type legacyCloseRequest struct {
 	Mechanical       []ReviewMechanicalAssessment    `json:"mechanical,omitempty"`
 	BatchID          string                          `json:"batch_id"`

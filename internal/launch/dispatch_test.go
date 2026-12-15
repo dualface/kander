@@ -49,9 +49,6 @@ func TestDispatchPromptTranslations(t *testing.T) {
 	}
 }
 
-// A wrap-up completion binds the source_commit of its evidence and takes no disposition, so the
-// prompt names that exact command and never offers the disposition flag or the integration file
-// as one.
 func TestDispatchPromptWrapUpNamesSourceCommit(t *testing.T) {
 	source := strings.Repeat("d", 40)
 	d := board.Dispatch{
@@ -70,7 +67,6 @@ func TestDispatchPromptWrapUpNamesSourceCommit(t *testing.T) {
 	testassert.False(t, strings.Contains(prompt, "--disposition") || strings.Contains(prompt, "<final full SHA>"), "wrap-up prompt offers a disposition or a placeholder commit: %s", prompt)
 }
 
-// probe.Error and launch.Error unwrap to their cause, so errors.Is finds the sentinel.
 func TestErrorsUnwrapToExecutableNotFound(t *testing.T) {
 	for _, err := range []interface {
 		error
@@ -84,9 +80,6 @@ func TestErrorsUnwrapToExecutableNotFound(t *testing.T) {
 	testassert.False(t, errors.Is(launchError("launch.task_id_is_required"), process.ErrExecutableNotFound), "an error without a cause reached the sentinel")
 }
 
-// kander start --json reports an agent or a terminal program missing from PATH with the code
-// executable_not_found, and a missing environment variable of the terminal definition with
-// another code.
 func TestStartJSONCodeOfMissingExecutables(t *testing.T) {
 	skipOnWindows(t)
 	for _, tc := range []struct {
@@ -129,8 +122,6 @@ func TestStartJSONCodeOfMissingExecutables(t *testing.T) {
 	}
 }
 
-// realDir is dir with its symbolic links resolved, as Git reports a main
-// worktree.
 func realDir(t *testing.T, dir string) string {
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(dir)
@@ -138,8 +129,6 @@ func realDir(t *testing.T, dir string) string {
 	return resolved
 }
 
-// enterSubdirectory turns the process directory into a subdirectory of a
-// checkout, so the execution directory must be found as its main worktree.
 func enterSubdirectory(t *testing.T, checkout string) {
 	t.Helper()
 	sub := filepath.Join(checkout, "nested", "dir")
@@ -152,10 +141,6 @@ func requireExecutionDir(t *testing.T, got, checkout string) {
 	testassert.False(t, got == "" || realDir(t, got) != realDir(t, checkout), "execution directory = %q, want the main checkout %q", got, checkout)
 }
 
-// isolateExecutionDirTest keeps the user's home, Git configuration and
-// terminal definitions out of the test before any fixture runs. The terminal
-// definitions are read again after the fixture moves HOME, and again for the
-// next test.
 func isolateExecutionDirTest(t *testing.T) {
 	t.Helper()
 	isolateTestGit(t)
@@ -188,7 +173,7 @@ func TestRemoteStartWithAWorktreeRecordsTheMainCheckout(t *testing.T) {
 func TestRemoteStartWithoutAWorktreeRecordsTheMainCheckout(t *testing.T) {
 	skipOnWindows(t)
 	isolateExecutionDirTest(t)
-	// Protocol 5 preserves unbound in-place execution for a no-origin checkout.
+
 	previous := remoteFixtureMiddleware
 	remoteFixtureMiddleware = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -257,9 +242,6 @@ func TestRemoteOrchestratorRecordsTheMainCheckout(t *testing.T) {
 	requireExecutionDir(t, context.ProjectDir, checkout)
 }
 
-// A pane-delivery executor runs before WINDOW is registered with the service.
-// Its claimed card write must not fail the remote start (DE-16). The agents
-// come from their definitions so every pane-delivery agent runs this case.
 func TestPaneDeliveryExecutorWriteKeepsTheStart(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	covered := map[string]bool{}
@@ -333,7 +315,6 @@ func TestPaneDeliveryExecutorWriteKeepsTheStart(t *testing.T) {
 	}
 }
 
-// DE-02: a fast executor's write no longer fails the session confirmation.
 func TestStartConfirmsSessionOverExecutorWrite(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
@@ -348,13 +329,11 @@ func TestStartConfirmsSessionOverExecutorWrite(t *testing.T) {
 		return []string{"existing", "devin-new-session"}
 	})
 	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "devin", "tmux", taskID) })))
-	record, _, err := board.CurrentExecution(root, taskID)
+	record, _, err := boardtest.CurrentExecution(root, taskID)
 	testassert.False(t, err != nil || record.Status != board.ExecutionRunning || !strings.Contains(record.Session, "devin-new-session"), "record=%+v err=%v", record, err)
 	testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log.kill"))), "the confirmed launch closed its container")
 }
 
-// DE-02 reaches every agent whose session a launcher writes back after start. The
-// list comes from the definitions, so a new agent cannot miss the fix.
 func TestSessionConfirmationAppliesBySessionDefinition(t *testing.T) {
 	setupBoard(t)
 	testassert.NoErr(t, testassert.ErrOf(loadEffective()))
@@ -370,16 +349,14 @@ func TestSessionConfirmationAppliesBySessionDefinition(t *testing.T) {
 	}
 }
 
-// executorWrite stands in for the executor publishing progress on the card.
 func executorWrite(t *testing.T, root, taskID string) {
 	t.Helper()
-	s, err := board.ReadSnapshot(root, taskID)
+	s, err := boardtest.ReadSnapshot(root, taskID)
 	testassert.NoErr(t, err)
 	text := strings.TrimRight(s.Text, "\n") + "\n\n- executor progress\n"
-	testassert.NoErr(t, board.UpdateDocument(root, taskID, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}), "executor write")
+	testassert.NoErr(t, boardtest.UpdateDocument(root, taskID, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}), "executor write")
 }
 
-// stubDiscovery lets poll run on each session enumeration of a launch.
 func stubDiscovery(t *testing.T, poll func(call int) []string) {
 	t.Helper()
 	calls := 0
@@ -391,8 +368,6 @@ func stubDiscovery(t *testing.T, poll func(call int) []string) {
 	t.Cleanup(func() { enumerateSessionsFn = previous })
 }
 
-// remoteExecutorWrite stands in for a claimed executor publishing progress
-// through the service before WINDOW is recorded.
 func remoteExecutorWrite(ctx context.Context, session *remote.Session, taskID string) (uint64, error) {
 	credential, found, err := session.Credential(taskID)
 	if err != nil {
@@ -416,8 +391,6 @@ func remoteExecutorWrite(ctx context.Context, session *remote.Session, taskID st
 	return updated.Revision, nil
 }
 
-// paneDiscoveryStubs prepares the session discovery of each pane agent. The
-// function it returns runs after prompt delivery and before WINDOW is recorded.
 var paneDiscoveryStubs = map[string]func(t *testing.T, launchDir string) func() error{
 	"kimi": func(t *testing.T, _ string) func() error {
 		stubKimiDiscovery(t, "kimi-race")
@@ -435,21 +408,15 @@ var paneDiscoveryStubs = map[string]func(t *testing.T, launchDir string) func() 
 	},
 }
 
-// The test binary doubles as git: installFakeGit copies it under that name in
-// front of PATH, and TestMain hands control to serveFakeGit, which records the
-// arguments, delays the network commands a test names, can move a ref of the
-// bare repository before an ls-remote, and then runs the real git.
 const (
 	envFakeGitReal = "KANDER_TEST_FAKE_GIT_REAL"
 	envFakeGitLog  = "KANDER_TEST_FAKE_GIT_LOG"
-	// envFakeGitSlow lists "<subcommand>=<duration>" pairs separated by commas.
+
 	envFakeGitSlow = "KANDER_TEST_FAKE_GIT_SLOW"
-	// envFakeGitRewind is "<bare>|<ref>|<commit>|<n>": the n-th ls-remote of
-	// ref first points ref of the bare repository at commit.
+
 	envFakeGitRewind = "KANDER_TEST_FAKE_GIT_REWIND"
 )
 
-// fakeGitSeparator joins the arguments of one call on its log line.
 const fakeGitSeparator = "\x1f"
 
 func serveFakeGit() {
@@ -488,8 +455,6 @@ func serveFakeGit() {
 	os.Exit(0)
 }
 
-// fakeGitSubcommand skips the "-c name=value" options git takes before its
-// subcommand.
 func fakeGitSubcommand(args []string) string {
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-c" {
@@ -506,7 +471,7 @@ func rewindBeforeLsRemote(real string, args []string) {
 	if len(parts) != 4 || len(args) == 0 || args[len(args)-1] != parts[1] {
 		return
 	}
-	// The log holds the earlier calls; this one is not written yet.
+
 	data, _ := os.ReadFile(os.Getenv(envFakeGitLog))
 	seen := 0
 	for line := range strings.SplitSeq(string(data), "\n") {
@@ -520,8 +485,6 @@ func rewindBeforeLsRemote(real string, args []string) {
 	}
 }
 
-// installFakeGit puts the fake git in front of PATH for the rest of the test
-// and returns the file its calls are recorded in.
 func installFakeGit(t *testing.T) string {
 	t.Helper()
 	real, err := exec.LookPath("git")
@@ -540,15 +503,12 @@ func installFakeGit(t *testing.T) string {
 	log := filepath.Join(t.TempDir(), "git.log")
 	t.Setenv(envFakeGitReal, real)
 	t.Setenv(envFakeGitLog, log)
-	// Each fake Git is a race-instrumented copy of this binary. Remove its
-	// default one-second exit sleep so it does not consume command deadlines.
-	// The parent detector is already initialized; keep all other options.
+
 	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
 }
 
-// fakeGitCalls returns the recorded calls of one subcommand.
 func fakeGitCalls(t *testing.T, log, sub string) [][]string {
 	t.Helper()
 	data, err := os.ReadFile(log)
@@ -566,9 +526,6 @@ func fakeGitCalls(t *testing.T, log, sub string) [][]string {
 	return calls
 }
 
-// A coordinator whose fix evidence is wrong learns it from the notify itself:
-// the command fails with the list of problems, the server keeps no proposal,
-// and the corrected evidence sent again without a dispatch ID creates one.
 func TestRemoteNotifyRefusesWrongFixEvidenceAndAcceptsTheCorrection(t *testing.T) {
 	_, session, card, _, _ := remoteLifecycleFixture(t, "remote-fix-evidence")
 	grant, err := session.Project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", PolicyRevision: session.PolicyRevision(), ClientID: session.Client.ClientID(), ExecutionID: "fix-evidence-holder", Owner: "claude", Start: &api.StartInput{Session: "claude fix evidence", Window: "tmux:$1:@1:%1"}})
@@ -576,11 +533,11 @@ func TestRemoteNotifyRefusesWrongFixEvidenceAndAcceptsTheCorrection(t *testing.T
 	credential := remote.Credential{ServerURL: session.ServerURL, ProjectID: session.Info.ID, TaskID: card.TaskID, ClientID: session.Client.ClientID(), ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token}
 	testassert.NoErr(t, session.SaveCredential(credential))
 	testassert.NoErr(
-		// A notify is refused while the start has not ended.
+
 		t, testassert.ErrOf(session.Project.Execution(t.Context(), "", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionConfirm}, *credential.Claim())))
 	testassert.NotEq(t, session.Info.BoardPath, "", "the session does not name the board of the test server")
 	reviewed := boardtest.ReviewedFinding(t, session.Info.BoardPath, card.TaskID)
-	// The coordinator is another client of the project.
+
 	t.Setenv(remote.EnvClientHome, filepath.Join(t.TempDir(), "coordinator"))
 
 	evidence := func(previous string) string {
@@ -615,8 +572,6 @@ func TestRemoteNotifyRefusesWrongFixEvidenceAndAcceptsTheCorrection(t *testing.T
 	testassert.False(t, err != nil || len(requests) != 1, "proposals after the correction: %+v %v", requests, err)
 }
 
-// A role that names an agent this version cannot use fails when the role is used,
-// with a message that names the agent and says why.
 func TestUnavailableAgentsFailOnUse(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.KanbanAgents["hard"] = "newagent"
@@ -629,8 +584,6 @@ func TestUnavailableAgentsFailOnUse(t *testing.T) {
 	testassert.ErrContains(t, testassert.ErrOf3(sessionDefaults(cfg, "standard", "futureagent", "")), "futureagent", "an explicit unknown agent")
 }
 
-// Each role is judged on its own: an unusable large-scale agent does not block a
-// usable Chat Agent, and the other way round. Start-side preflights refuse first.
 func TestChatAndStartPreflightJudgeTheirOwnAgent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.KanbanAgents["hard"] = "newagent"

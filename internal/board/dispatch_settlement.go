@@ -15,12 +15,8 @@ type DispatchSettlement struct {
 	At            string                 `json:"at"`
 }
 
-func SettleDispatchWithTransaction(root, task, id string, expected uint64, extensions ...TransactionExtension) error {
-	return settleDispatchWithRunner(fileTxRunner(root), task, id, expected, extensions...)
-}
-
-func settleDispatchWithRunner(run txRunner, task, id string, expected uint64, extensions ...TransactionExtension) error {
-	return run(nil, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
+func (tx *Tx) SettleDispatchFull(task, id string, expected uint64) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		d, err := readDispatch(tx, task, id)
 		if err != nil {
 			return err
@@ -48,7 +44,7 @@ func settleDispatchWithRunner(run txRunner, task, id string, expected uint64, ex
 			return err
 		}
 		return tx.Put(task, "spec.md", text)
-	}, extensions...)
+	})
 }
 
 func stageDispatchSettlement(tx *Transaction, s Snapshot, d Dispatch, decision string) error {

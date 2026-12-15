@@ -7,11 +7,6 @@ import (
 	rk "github.com/dualface/kander/v2/internal/statemachine/issueresult"
 )
 
-// ValidateResultStore is shared by local recovery and the service's controlled
-// CAS producer. It preserves the existing result-version identity contract. The
-// identities, outcomes, statuses, and close decisions of a record are decided by
-// the issue result kernels (result_kernel.go); the schema, the source, the
-// version identity, and the field shapes stay text checks.
 func ValidateResultStore(store ResultStore, sourceKey, cardID string) error {
 	if !assessmentAccepts(assessment.Store{Schema: store.Schema == 1, Source: store.SourceKey == sourceKey, Anchor: store.TaskID == cardID, Records: store.Records != nil, ValidId: store.IssueID >= 0}) {
 		return resultError("inconsistent result recovery record")
@@ -38,8 +33,6 @@ func ValidateResultStore(store ResultStore, sourceKey, cardID string) error {
 	return nil
 }
 
-// ValidateResultStoreUpdate refuses deletion or regression of durable remote
-// effects. An uncertain result can only be reconciled or definitely rejected.
 func ValidateResultStoreUpdate(previous, next ResultStore) error {
 	if err := ValidateResultStore(next, previous.SourceKey, previous.TaskID); err != nil {
 		return err
@@ -61,14 +54,11 @@ func ValidateResultStoreUpdate(previous, next ResultStore) error {
 	return nil
 }
 
-// ReadResultStore supplies a validated copy of migrated local history. A service
-// adopts these records on its first central CAS without rewriting the originals.
 func ReadResultStore(ctx context.Context, root string, repository Repository, number int, cardID string) (out ResultStore, err error) {
-	err = withResultStore(ctx, root, repository, number, cardID, func(store *resultStore, _ func() error) error { out = *store; return nil })
+	err = withResultStoreFn(ctx, root, repository, number, cardID, func(store *resultStore, _ func() error) error { out = *store; return nil })
 	return out, err
 }
 
-// HasPublishedEvidence is a display predicate, never permission to close.
 func (s ResultStore) HasPublishedEvidence(version string) bool {
 	for _, record := range s.Records {
 		if publishedEvidence(record, version) {
@@ -78,8 +68,6 @@ func (s ResultStore) HasPublishedEvidence(version string) bool {
 	return false
 }
 
-// ValidateResultStoreWork binds newly assessed records to the exact completed
-// work. Historical reconciliation retains its original assessment context.
 func ValidateResultStoreWork(previous, next ResultStore, work ResultWork) error {
 	for version, current := range next.Records {
 		if err := validRecordWork(previous, version, current, work); err != nil {

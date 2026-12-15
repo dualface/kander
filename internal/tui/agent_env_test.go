@@ -3,7 +3,6 @@ package tui
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,10 +14,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
-	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/menu"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -488,80 +485,4 @@ func withoutJournalOutput(t *testing.T, run func()) {
 	run()
 	info, err := file.Stat()
 	testassert.False(t, err != nil || info.Size() != 0, "journal bypassed TUI output channel: %v %v", info, err)
-}
-
-func TestJournalWarningsReachRefreshDetailAndBacklogStart(t *testing.T) {
-	root := t.TempDir()
-	for _, state := range board.States {
-		testassert.NoErr(t, os.Mkdir(filepath.Join(root, state), 0700))
-	}
-	path, err := board.NewTask(root, "feature", "journal-notice", "Journal notice", "en", false)
-	testassert.NoErr(t, err)
-	id := filepath.Base(path)
-	before, err := board.ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
-	testkit.WriteFile(t, filepath.Join(path, "spec.md"), readySpecText(before.Text, "SELF_REVIEW: Ready"))
-	testkit.WriteFile(t, filepath.Join(root, ".kander", "operations", "legacy.json"), `{"schema":1,"operation_id":"legacy","phase":"committed"}`)
-	testkit.WriteFile(t, filepath.Join(root, ".kander", "migrations", "cleanup-blocked"), "preserve")
-	t.Setenv("KANDER_CONFIG", filepath.Join(t.TempDir(), "config.json"))
-	t.Setenv("HERDR_ENV", "")
-	t.Setenv("HERDR_WORKSPACE_ID", "")
-	app := startTestApp("backlog")
-	app.GetBoard = func() (BoardPayload, error) { return board.BoardPayloadContext(t.Context(), root) }
-	app.GetTask = func(id string) (Task, error) {
-		var warnings board.WarningLog
-		snapshot, err := board.ReadSnapshotWithWarnings(root, id, &warnings)
-		if err != nil {
-			return Task{}, err
-		}
-		summary := board.TaskSummaryOf(snapshot.Entry, snapshot.Text)
-		summary.Document = snapshot.Text
-		summary.Warnings = warnings.Messages()
-		return summary, nil
-	}
-	withoutJournalOutput(t, func() {
-		app.refreshBoard()
-		testassert.Contains(t, app.CopyNotice, "kander server maintain --project NAME", "refresh warning not visible")
-		app.openDetail()
-		finishQueuedWork(t, app)
-		testassert.False(t, app.Detail == nil || len(app.Detail.Warnings) != 1, "detail warning not retained")
-		var startWarnings board.WarningLog
-		testassert.NoErr(t, testassert.ErrOf(board.ReadSnapshotWithWarnings(root, id, &startWarnings)))
-		app.applyStartResult(confirmWork{
-			payload: launch.StartResult{TaskID: id, Warnings: append(startWarnings.Messages(), "cleanup-blocked")},
-			err:     errors.New("launcher preflight failed"),
-		})
-		testassert.False(t, !strings.Contains(app.CopyNotice, "cleanup-blocked") || !strings.Contains(app.CopyNotice, "kander server maintain --project NAME"), "start warnings not visible: %s", app.CopyNotice)
-	})
-}
-
-func TestTaskActionJournalWarningsUseNotice(t *testing.T) {
-	for _, action := range []taskAction{actionPick, actionBacklog, actionArchive, actionTrash} {
-		t.Run(string(action), func(t *testing.T) {
-			state := "backlog"
-			if action == actionBacklog {
-				state = "todo"
-			}
-			source := actionTestSource(t, state, true)
-			testkit.WriteFile(t, filepath.Join(source.root, ".kander", "operations", "legacy.json"), `{"schema":1,"operation_id":"legacy","phase":"committed"}`)
-			testkit.WriteFile(t, filepath.Join(source.root, ".kander", "migrations", "cleanup-blocked"), "preserve")
-			t.Setenv(board.EnvBoardDir, source.root)
-			app := actionTestApp(t, source)
-			app.LoadTaskActions = loadTaskActionSource
-			withoutJournalOutput(t, func() {
-				chooseTaskAction(t, app, action)
-				testassert.Contains(t, app.CopyNotice, "kander server maintain --project NAME", "load warning hidden")
-				if action == actionArchive || action == actionTrash {
-					result := "cancelled"
-					if action == actionTrash {
-						result = "trashed"
-					}
-					app.TaskActions.options = board.MoveOptions{Result: result, Reason: "User reason", Decision: "User reference"}
-					app.queueTaskAction()
-				}
-				runPendingWork(t, app)
-				testassert.False(t, !strings.Contains(app.CopyNotice, "cleanup-blocked") || !strings.Contains(app.CopyNotice, "kander server maintain --project NAME"), "move warning hidden: %s", app.CopyNotice)
-			})
-		})
-	}
 }

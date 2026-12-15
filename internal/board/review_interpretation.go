@@ -108,16 +108,11 @@ func readInterpretation(tx *Transaction, run ReviewRun, report []byte) (ReviewIn
 	return m, exists, nil
 }
 
-func InterpretReviewWithTransaction(root string, m ReviewInterpretation, extensions ...TransactionExtension) error {
-	return interpretReviewWithRunner(fileTxRunner(root), m, extensions...)
-}
-
-func interpretReviewWithRunner(runFn txRunner, m ReviewInterpretation, extensions ...TransactionExtension) error {
-	run, err := runFn.ReadReviewRun(m.RunID)
-	if err != nil {
+func (tx *Tx) InterpretReviewFull(m ReviewInterpretation) error {
+	if _, err := tx.ReadReviewRun(m.RunID); err != nil {
 		return err
 	}
-	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		run, err := reviewRunForConsumption(tx, m.RunID)
 		if err != nil {
 			return err
@@ -173,19 +168,15 @@ func interpretReviewWithRunner(runFn txRunner, m ReviewInterpretation, extension
 			}
 		}
 		return tx.PutGroup(reviewControlGroup, interpretationName(run.RunID), reviewJSON(m))
-	}, extensions...)
+	})
 }
 
-func ReviewNeedsInterpretation(root, runID string) (pending bool, err error) {
-	return reviewNeedsInterpretationWithRunner(fileTxRunner(root), runID)
-}
-
-func reviewNeedsInterpretationWithRunner(runFn txRunner, runID string) (pending bool, err error) {
-	run, err := runFn.ReadReviewRun(runID)
+func (r *ReadTx) ReviewNeedsInterpretation(runID string) (pending bool, err error) {
+	run, err := r.ReadReviewRun(runID)
 	if err != nil || run.FindingsSchema != FindingsSchemaReceiver || run.ExecutionStatus != "ok" {
 		return false, err
 	}
-	err = runFn(nil, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		if err := verifyPublishedReview(tx, run); err != nil {
 			return err
 		}

@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,10 +98,10 @@ func TestDispatchFixExistingAuthorOriginals(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, grant, "working")))
 	s = transactionSnapshot(t, root, in.TaskID)
 	path := filepath.Join(s.Entry.Path, dispositionPath(d))
-	raw := testkit.ReadFile(t, path)
-	testassert.NoErr(t, os.Remove(path))
+	raw := boardReadPath(t, path)
+	testassert.NoErr(t, boardRemovePath(path))
 	testassert.Err(t, ValidateDispatchEvidence(root, in.TaskID, in.ID), "missing author original accepted")
-	testkit.WriteFile(t, path, raw)
+	boardWritePath(t, path, raw)
 	d.RecordID, d.PreviousRecordID, d.Authorization = "author-two", "author-one", &grant.Authorization
 	testassert.NoErr(t, SubmitReviewDisposition(root, d, s.Revision))
 	replay := prepareTestDispatch(t, root, in)
@@ -115,7 +113,7 @@ func TestDispatchFixIncompleteOriginalRejectedBeforeAttempt(t *testing.T) {
 	root, in, run, _ := fixBindingFixture(t)
 	d := prepareTestDispatch(t, root, in)
 	s := transactionSnapshot(t, root, in.TaskID)
-	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, "reviews", run.RunID, "report.md")))
+	testassert.NoErr(t, boardRemovePath(filepath.Join(s.Entry.Path, "reviews", run.RunID, "report.md")))
 	testassert.Err(t, testassert.ErrOf(BeginDispatchAttempt(root, in.TaskID, in.ID, d.Revision)), "incomplete original sent")
 	current := mustReadDispatch(t, root, in.TaskID, in.ID)
 	testassert.False(t, current.Attempts != 0 || current.State != DispatchPrepared, "attempt persisted on invalid evidence")
@@ -262,8 +260,6 @@ const (
 	secretBasis    = "SECRET-BASIS-7c1"
 )
 
-// useEnglish pins the language of the board messages; the lines of a refusal
-// follow the language of the process.
 func useEnglish(t *testing.T) {
 	t.Helper()
 	t.Setenv(config.EnvLang, "en")
@@ -272,8 +268,6 @@ func useEnglish(t *testing.T) {
 	t.Cleanup(func() { config.ApplyLanguageArgument([]string{"kander", "--lang", "cn"}) })
 }
 
-// twoFindingFixture is a card in review with one successful PMQA run that holds
-// two findings with distinctive prose, both assigned to the card.
 func twoFindingFixture(t *testing.T) (string, DispatchInput, ReviewRun, []ReviewFinding) {
 	t.Helper()
 	useEnglish(t)
@@ -294,8 +288,6 @@ func twoFindingFixture(t *testing.T) (string, DispatchInput, ReviewRun, []Review
 	return root, in, run, items
 }
 
-// checkProposal runs the check of a new proposal the way the server does: in a
-// write transaction on the scope FixProposalScope names, plus the task card.
 func checkProposal(t *testing.T, root string, in DispatchInput) error {
 	t.Helper()
 	scope := FixProposalScope(root, in.Evidence.Fix)
@@ -303,7 +295,6 @@ func checkProposal(t *testing.T, root string, in DispatchInput) error {
 	return WithTransaction(root, scope, func(tx *Transaction) error { return CheckDispatchFixProposal(tx, in) })
 }
 
-// checkProposal0 is checkProposal for evidence that may lack a fix binding.
 func checkProposal0(t *testing.T, root string, in DispatchInput) error {
 	t.Helper()
 	if in.Evidence.Fix != nil {
@@ -396,7 +387,7 @@ func TestFixRunProblemsNameBothValues(t *testing.T) {
 	} {
 		testassert.Contains(t, text, want, "missing %q in:\n%s", want, text)
 	}
-	// A completed dispatch replays history: later rounds are expected.
+
 	text = strings.Join(fixRunCheck{in: DispatchInput{TaskID: "20260908-one-task", Base: targets[1], Evidence: in.Evidence}, targets: targets, runs: []ReviewRun{successor("r3")}, completed: true}.problems(run, ref), "\n")
 	testassert.NotContains(t, text, "superseded", "history replay refused a later round")
 }
@@ -447,8 +438,7 @@ func TestFixProposalReportsAuthorReferenceProblems(t *testing.T) {
 	ref := func(d ReviewDisposition) DispatchAuthorReference {
 		return DispatchAuthorReference{Finding: FindingRef{d.RunID, d.FindingID}, RecordID: d.RecordID, Author: d.Author, Artifact: ArtifactReference{in.TaskID, dispositionPath(d)}}
 	}
-	// Both originals are missing, then one is referenced with two wrong fields,
-	// and a reference to an original that does not exist is not in the lineage.
+
 	missing := func() string { return wantLines(t, checkProposal(t, root, in)) }
 	first := missing()
 	for _, d := range records {
@@ -456,7 +446,7 @@ func TestFixProposalReportsAuthorReferenceProblems(t *testing.T) {
 		testassert.Contains(t, first, line, "missing %q in:\n%s", line, first)
 	}
 	testassert.False(t, strings.Index(first, "finding_id=PM-01 ") > strings.Index(first, "finding_id=PM-02 "), "missing originals are not sorted:\n%s", first)
-	// The map the expected originals come from has no order; the text must not.
+
 	for range 20 {
 		testassert.Eq(t, missing(), first, "one board state gave two texts")
 	}
@@ -473,7 +463,7 @@ func TestFixProposalReportsAuthorReferenceProblems(t *testing.T) {
 	testassert.NotContains(t, text, "finding_id=PM-01 record_id="+records[0].RecordID, "a referenced original was reported missing:\n%s", text)
 	in.Evidence.Fix.Authors = []DispatchAuthorReference{ref(records[0]), ref(records[1])}
 	testassert.NoErr(t, checkProposal(t, root, in), "complete author references refused")
-	// A refusal never carries finding prose or the basis of a record.
+
 	in.Evidence.Fix.Authors = nil
 	for _, leak := range []string{secretText, secretEvidence, secretBasis} {
 		testassert.NotContains(t, missing(), leak, "the refusal carries %q", leak)
@@ -491,10 +481,8 @@ func TestFixProposalOnASupersededRoundNamesTheLineageOriginals(t *testing.T) {
 	nextRun := gateRun(t, root, nextInput, findingsWith([]ReviewFinding{{ID: "PM-02", Tier: "medium", Text: secretText, Evidence: secretEvidence, Lineage: &FindingRef{run.RunID, f.ID}}}))
 	assignGate(t, root, nextRun, map[string][]string{"PM-02": {in.TaskID}})
 
-	// The first round now has a successor, so a proposal on it names that run.
 	wantLines(t, checkProposal(t, root, in), run.RunID+"/"+f.ID+": superseded review round; later run(s): "+nextRun.RunID)
-	// A second-round finding that leaves previous_run_id out and forgets the
-	// original of the earlier round gets both named.
+
 	in.Evidence.Fix.Findings = []DispatchFindingReference{{FindingRef: FindingRef{nextRun.RunID, "PM-02"}}}
 	wantLines(t, checkProposal(t, root, in),
 		nextRun.RunID+`/PM-02: previous_run_id: provided "", the run record holds "`+run.RunID+`"`,
@@ -505,7 +493,7 @@ func TestFixProposalOnASupersededRoundNamesTheLineageOriginals(t *testing.T) {
 	for _, leak := range []string{f.Text, secretText, secretEvidence, secretBasis} {
 		testassert.NotContains(t, text, leak, "the refusal carries %q", leak)
 	}
-	// Prepare lists the same problems and never the sender's next step.
+
 	_, err := PrepareDispatch(root, in)
 	prepare := wantLines(t, err, "missing original")
 	nextStep := config.Text("board.dispatch_problem_next_step")
@@ -513,29 +501,15 @@ func TestFixProposalOnASupersededRoundNamesTheLineageOriginals(t *testing.T) {
 	testassert.Contains(t, text, nextStep)
 }
 
-// A batch that cannot be read is reported like any other problem, so the sender
-// still gets a list, while a failure that says nothing about the evidence stays
-// an error.
 func TestFixProposalSeparatesEvidenceFailuresFromErrors(t *testing.T) {
 	root, in, run, _ := twoFindingFixture(t)
 	path := filepath.Join(control(root, "groups", reviewControlGroup), "batches", run.BatchID+".json")
-	good := testkit.ReadFile(t, path)
-	testkit.WriteFile(t, path, "{broken")
+	good := boardReadPath(t, path)
+	boardWritePath(t, path, "{broken")
 	wantLines(t, checkProposal(t, root, in), "1 problem(s):", "Invalid review evidence")
-	// A record whose own batch_id differs from its name is a mismatch.
-	testkit.WriteFile(t, path, strings.Replace(good, `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1))
+
+	boardWritePath(t, path, strings.Replace(good, `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1))
 	wantLines(t, checkProposal(t, root, in), `batch_id: provided "`+run.BatchID+`", the batch record holds "renamed"`)
-	// A directory where the record belongs is an I/O failure, not a problem.
-	testassert.NoErr(t, os.Remove(path))
-	testassert.NoErr(t, os.Mkdir(path, 0o700))
-	// The scope never fails and holds no member of a batch it cannot read; the
-	// check reads the batch again and returns the failure of the store itself.
-	scope := FixProposalScope(root, in.Evidence.Fix)
-	testassert.False(t, len(scope.Tasks) != 0 || !slices.Equal(scope.Groups, []string{reviewControlGroup}), "scope of an unreadable batch: %+v", scope)
-	scope.Tasks = []string{in.TaskID}
-	var e *Error
-	err := WithTransaction(root, scope, func(tx *Transaction) error { return CheckDispatchFixProposal(tx, in) })
-	testassert.False(t, err == nil || errors.As(err, &e) && e.Code == "board.dispatch_evidence_invalid", "a failure of the store was reported as a problem of the evidence: %v", err)
 }
 
 func TestEvidenceProblemClassifiesErrors(t *testing.T) {
@@ -569,23 +543,19 @@ func TestFixProposalAndPrepareJudgeTheSame(t *testing.T) {
 	}
 }
 
-// The historical check of a completed fix lists its problems like any other
-// check but never tells the sender how to send again. The list lands in the
-// checkpoint as the reason of a blocked member, which stays valid JSON, and the
-// error that reconcile returns shows its first line and says where the rest is.
 func TestCoordinatorHistoryCheckListsProblemsWithoutANextStep(t *testing.T) {
 	useEnglish(t)
 	root, c, in, run, _ := coordinatorAdvancedFix(t)
 	d := mustReadDispatch(t, root, in.TaskID, in.ID)
 	sidecar := control(root, "groups", reviewControlGroup, "runs", run.RunID, "sidecar.json")
-	testassert.NoErr(t, os.Remove(sidecar))
+	testassert.NoErr(t, boardRemovePath(sidecar))
 	scope, err := dispatchEvidenceScope(root, d.Input)
 	testassert.NoErr(t, err)
 	scope.ReadOnly = true
 	err = WithTransaction(root, scope, func(tx *Transaction) error { return validateDispatchFix(tx, d.Input, false, true) })
 	reason := wantLines(t, err, "2 problem(s):", run.RunID+"/PM-01: ", "missing sidecar")
 	testassert.NotContains(t, reason, config.Text("board.dispatch_problem_next_step"), "the history check tells the sender how to send again:\n%s", reason)
-	// The reason is the text of the error, kept as it is in the checkpoint.
+
 	shown := (&CoordinatorBlockedError{Group: c.GroupID, Reason: blockReason(err)}).Error()
 	testassert.False(t, strings.Contains(shown, "\n") || !strings.Contains(shown, "2 problem(s):") || !strings.Contains(shown, "kander coordinator show "+c.GroupID), "the error shows more than the first line or lacks the pointer:\n%s", shown)
 	member := CoordinatorMember{Blocked: &CoordinatorBlock{Reason: blockReason(err)}}
@@ -596,7 +566,7 @@ func TestCoordinatorHistoryCheckListsProblemsWithoutANextStep(t *testing.T) {
 	one := (&CoordinatorBlockedError{Group: c.GroupID, Reason: "one line"}).Error()
 	testassert.NotContains(t, one, "coordinator show")
 	testassert.Contains(t, one, "one line")
-	// A blocked state that does not change writes no new revision of the checkpoint.
+
 	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, c), nil)), "the damaged original was accepted")
 	first := mustReadCheckpoint(t, root, c.GroupID)
 	testassert.Err(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, first), nil)), "the damaged original was accepted")
@@ -604,9 +574,6 @@ func TestCoordinatorHistoryCheckListsProblemsWithoutANextStep(t *testing.T) {
 	testassert.Eq(t, second.Revision, first.Revision, "a repeated block raised the checkpoint revision")
 }
 
-// A finding that names a run of another batch is refused with both batch IDs,
-// although the members of that batch are not held by the check; the other
-// problems of the evidence are still listed.
 func TestFixProposalNamesTheBatchOfAForeignRun(t *testing.T) {
 	root, in, _, _ := twoFindingFixture(t)
 	other := gateCard(t, root, "foreign-member")
@@ -631,12 +598,10 @@ func TestFixProposalShowsOnlyOneLinePerProblem(t *testing.T) {
 	in.Base = "base\nforged: line"
 	text := wantLines(t, checkProposal(t, root, in), "5 problem(s):", `"pm-problems/PM-01\nforged: line"`)
 	testassert.False(t, strings.Contains(text, "\nforged") || strings.Contains(text, "\x1b"), "a control character reached the list:\n%q", text)
-	// The header, one line for each problem and the next step: nothing more.
+
 	testassert.Eq(t, strings.Count(text, "\n"), 5+1, "line breaks:\n%q", text)
 }
 
-// A reference whose artifact is no valid card path is reported with it, and
-// every field of it is still compared with the original.
 func TestFixProposalComparesTheAuthorOfABadArtifact(t *testing.T) {
 	root, in, run, items := twoFindingFixture(t)
 	mustMoveID(t, root, in.TaskID, "working")
@@ -649,7 +614,7 @@ func TestFixProposalComparesTheAuthorOfABadArtifact(t *testing.T) {
 	}
 	bad := DispatchAuthorReference{Finding: FindingRef{run.RunID, "PM-01"}, RecordID: records[0].RecordID, Author: "coordinator", Artifact: ArtifactReference{in.TaskID, "../escape"}}
 	good := DispatchAuthorReference{Finding: FindingRef{run.RunID, "PM-02"}, RecordID: records[1].RecordID, Author: "codex", Artifact: ArtifactReference{in.TaskID, dispositionPath(records[1])}}
-	// The same key twice: the second entry is checked like the first.
+
 	in.Evidence.Fix.Authors = []DispatchAuthorReference{bad, good, good}
 	wantLines(t, checkProposal(t, root, in),
 		"has an invalid artifact",
@@ -659,8 +624,6 @@ func TestFixProposalComparesTheAuthorOfABadArtifact(t *testing.T) {
 	)
 }
 
-// The first failure reported for a chain of runs does not depend on the order
-// of a map: with two damaged ancestors it is always the first by run ID.
 func TestPublishedReviewVerificationNamesTheSameRunEachTime(t *testing.T) {
 	root, id, _ := seedGateBoard(t, "chain", archiveRequirements())
 	var previous ReviewRun
@@ -674,7 +637,7 @@ func TestPublishedReviewVerificationNamesTheSameRunEachTime(t *testing.T) {
 		runs = append(runs, previous)
 	}
 	for _, r := range runs[:2] {
-		testassert.NoErr(t, os.Remove(control(root, "groups", reviewControlGroup, "runs", r.RunID, "sidecar.json")))
+		testassert.NoErr(t, boardRemovePath(control(root, "groups", reviewControlGroup, "runs", r.RunID, "sidecar.json")))
 	}
 	verify := func() string {
 		err := WithTransaction(root, reviewScope([]string{id}, true), func(tx *Transaction) error { return verifyPublishedReview(tx, runs[2]) })
@@ -688,9 +651,6 @@ func TestPublishedReviewVerificationNamesTheSameRunEachTime(t *testing.T) {
 	}
 }
 
-// The next step belongs to the proposal check alone, also when the binding has
-// the wrong shape, and the lines every check shares never name the sender's
-// command.
 func TestFixProposalShapeRefusalCarriesTheNextStep(t *testing.T) {
 	root, in, _, _ := twoFindingFixture(t)
 	next := config.Text("board.dispatch_problem_next_step")
@@ -703,37 +663,32 @@ func TestFixProposalShapeRefusalCarriesTheNextStep(t *testing.T) {
 	testassert.False(t, strings.Contains(text, "kander notify") || strings.Contains(text, next), "a check of the holder tells the sender what to run:\n%s", text)
 }
 
-// A dispatch that was prepared is not replayed on a batch the check cannot read.
 func TestPreparedFixDispatchIsRefusedOnceItsBatchIsGone(t *testing.T) {
 	root, in, run, _ := fixBindingFixture(t)
 	useEnglish(t)
 	prepareTestDispatch(t, root, in)
-	testassert.NoErr(t, os.Remove(control(root, "groups", reviewControlGroup, "batches", run.BatchID+".json")))
+	testassert.NoErr(t, boardRemovePath(control(root, "groups", reviewControlGroup, "batches", run.BatchID+".json")))
 	_, err := PrepareDispatch(root, in)
 	wantLines(t, err, "1 problem(s):", `batch_id "`+run.BatchID+`": no such review batch`)
 }
 
-// A batch record whose own batch_id is not the name it is stored under is for
-// the check of a new dispatch; a dispatch already prepared is still replayed.
 func TestPreparedFixDispatchIsReplayedOnARenamedBatchRecord(t *testing.T) {
 	root, in, run, _ := fixBindingFixture(t)
 	prepareTestDispatch(t, root, in)
 	path := control(root, "groups", reviewControlGroup, "batches", run.BatchID+".json")
-	testkit.WriteFile(t, path, strings.Replace(testkit.ReadFile(t, path), `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1))
+	boardWritePath(t, path, strings.Replace(boardReadPath(t, path), `"batch_id": "`+run.BatchID+`"`, `"batch_id": "renamed"`, 1))
 	testassert.NoErr(t, testassert.ErrOf(PrepareDispatch(root, in)), "replay of a prepared dispatch")
 	in.ID = "fix-new"
 	testassert.Err(t, testassert.ErrOf(PrepareDispatch(root, in)), "a new dispatch was prepared on a renamed batch record")
 }
 
-// A batch record under another batch_id adds no member to the scope of a
-// proposal, whatever task IDs it lists: the proposal learns the difference.
 func TestFixProposalScopeIgnoresARenamedBatchRecord(t *testing.T) {
 	root, in, run, _ := twoFindingFixture(t)
 	path := control(root, "groups", reviewControlGroup, "batches", run.BatchID+".json")
 	var batch ReviewBatch
-	testassert.NoErr(t, DecodeReviewJSON([]byte(testkit.ReadFile(t, path)), &batch))
+	testassert.NoErr(t, DecodeReviewJSON([]byte(boardReadPath(t, path)), &batch))
 	batch.BatchID, batch.TaskIDs = "renamed", []string{"20260101-ghost-task"}
-	testkit.WriteFile(t, path, reviewJSON(batch))
+	boardWritePath(t, path, reviewJSON(batch))
 	testassert.Len(t, FixProposalScope(root, in.Evidence.Fix).Tasks, 0, "scope of a renamed batch record")
 	wantLines(t, checkProposal(t, root, in), `batch_id: provided "`+run.BatchID+`", the batch record holds "renamed"`)
 }

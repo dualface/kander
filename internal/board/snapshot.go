@@ -1,65 +1,17 @@
 package board
 
 import (
-	"context"
-
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
 )
 
-func Scan(root string) (Board, error) { return ScanContext(context.Background(), root) }
-
-func ScanWithWarnings(root string, warnings *WarningLog) (Board, error) {
-	return scanContext(context.Background(), root, nil, false, warnings)
-}
-
-func ScanTargets(root string, values []string) (Board, error) {
-	return ScanTargetsContext(context.Background(), root, values)
-}
-
-func ReadDocument(entry Entry) (string, error) {
-	return readPinnedDocument(nil, entry)
-}
-
-func ReadDocumentContext(ctx context.Context, entry Entry) (string, error) {
-	return readPinnedDocument(ctx, entry)
-}
-
-func readPinnedDocument(ctx context.Context, entry Entry) (string, error) {
-	if entry.Version != nil {
-		entry.Version.mu.Lock()
-		defer entry.Version.mu.Unlock()
-	}
-	var s Snapshot
-	err := withTransaction(ctx, boardRootFromEntry(entry), LockScope{Tasks: []string{entry.TaskID}, ReadOnly: true, warnings: entryWarningLog(entry)}, func(tx *Transaction) error {
-		var err error
-		s, err = tx.Snapshot(entry.TaskID)
-		return err
-	})
-	if err != nil {
-		return "", err
-	}
-	if s.Entry.Path != entry.Path || (entry.Version != nil && entry.Version.revision != s.Revision) {
-		return "", kanbanError("board.transaction_conflict", entry.TaskID)
-	}
-	return s.Text, nil
-}
-
-func RollbackDocumentWithTransaction(root string, entry Entry, text, state string, extensions ...TransactionExtension) error {
-	return RollbackDocumentWithReason(root, entry, text, state, "", extensions...)
-}
-
-func RollbackDocumentWithReason(root string, entry Entry, text, state, reason string, extensions ...TransactionExtension) error {
-	return rollbackDocumentWithRunner(fileTxRunner(root), entry, text, state, reason, extensions...)
-}
-
-func rollbackDocumentWithRunner(run txRunner, entry Entry, text, state, reason string, extensions ...TransactionExtension) error {
+func (tx *Tx) RollbackDocumentEntry(entry Entry, text, state, reason string) error {
 	v := entry.Version
 	if v == nil {
 		return kanbanError("board.transaction_conflict", entry.TaskID)
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	err := run(nil, LockScope{Groups: []string{taskStartGroup}, Tasks: []string{entry.TaskID}, ExclusiveBoard: state != "" && state != entry.State, warnings: entryWarningLog(entry)}, func(tx *Transaction) error {
+	err := tx.runBoardTx(func(tx *Transaction) error {
 		s, err := tx.Expect(entry.TaskID, entry.State, v.revision)
 		if err != nil {
 			return err
@@ -92,7 +44,7 @@ func rollbackDocumentWithRunner(run txRunner, entry Entry, text, state, reason s
 			return tx.Relocate(entry.TaskID, state)
 		}
 		return nil
-	}, extensions...)
+	})
 	if err == nil {
 		v.revision++
 	}
@@ -100,8 +52,6 @@ func rollbackDocumentWithRunner(run txRunner, entry Entry, text, state, reason s
 }
 
 type MoveOptions struct {
-	Transaction TransactionExtension
-
 	ResidualActivation string
 	Owner              string
 	Result             string
@@ -113,69 +63,24 @@ type MoveOptions struct {
 	DeliveryCommit     string
 	Disposition        *ArtifactReference
 	Replayed           *bool
-
-	ServiceCompletion bool
-
-	Pruned *PruneReport
-
-	start *TaskStartInput
-
-	confirmation *ConfirmInput
+	ServiceCompletion  bool
+	Pruned             *PruneReport
+	start              *TaskStartInput
+	confirmation       *ConfirmInput
 }
 
-func MoveEntry(entry Entry, root, target string) (Entry, error) {
-	return MoveWithOptions(entry, root, target, MoveOptions{})
-}
-
-func MoveWithOptions(entry Entry, root, target string, options MoveOptions) (Entry, error) {
-	return moveWithOptions(entry, root, target, options, options.Transaction)
-}
-
-func moveWithOptions(entry Entry, root, target string, options MoveOptions, extensions ...TransactionExtension) (moved Entry, err error) {
-	return moveWithRunner(fileTxRunner(root), entry, root, target, options, extensions...)
-}
-
-func moveWithRunner(run txRunner, entry Entry, root, target string, options MoveOptions, extensions ...TransactionExtension) (moved Entry, err error) {
+func (tx *Tx) moveEntryTx(entry Entry, target string, options MoveOptions) (moved Entry, err error) {
 	if entry.Version == nil {
 		return moved, kanbanError("board.transaction_conflict", entry.TaskID)
 	}
-	if entry.Version != nil {
-		entry.Version.mu.Lock()
-		defer entry.Version.mu.Unlock()
-	}
-	scope := LockScope{Tasks: []string{entry.TaskID}, ExclusiveBoard: true}
-	if target == "archived" {
-		scope.Groups = []string{pruneControlGroup, reviewControlGroup}
-	}
-	if target == "trash" {
-		scope.Groups = []string{reviewControlGroup}
-	}
-	if target == "working" {
-		scope.Groups = []string{taskStartGroup}
-	}
-	var wrapUp *wrapUpCompletion
-	if target == "done" {
-		if !options.ServiceCompletion && root != "" {
-			if wrapUp, err = verifyWrapUpCompletion(root, entry, options); err != nil {
-				return moved, err
-			}
-		}
-		scope, err = reviewGateScopeWithRunner(run, entry.TaskID, true, entryWarningLog(entry))
-		if err != nil {
-			return moved, err
-		}
-		if wrapUp != nil {
-			scope.Groups = append(scope.Groups, wrapUp.group)
-		}
-		scope.Groups = append(scope.Groups, ResidualControlGroup)
-	}
-	scope.warnings = entryWarningLog(entry)
-	err = run(nil, scope, func(tx *Transaction) error {
+	entry.Version.mu.Lock()
+	defer entry.Version.mu.Unlock()
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		s, e := tx.Snapshot(entry.TaskID)
 		if e != nil {
 			return e
 		}
-		if s.Entry.State != entry.State || s.Entry.Path != entry.Path || (entry.Version != nil && s.Revision != entry.Version.revision) || (options.ExpectedRevision != nil && s.Revision != *options.ExpectedRevision) {
+		if s.Entry.State != entry.State || s.Entry.Path != entry.Path || s.Revision != entry.Version.revision || (options.ExpectedRevision != nil && s.Revision != *options.ExpectedRevision) {
 			return moveConflictError(entry, s, options)
 		}
 		if options.confirmation != nil {
@@ -247,11 +152,6 @@ func moveWithRunner(run txRunner, entry Entry, root, target string, options Move
 		if e = stageExecutionMove(tx, s, target, updated, options, handoff); e != nil {
 			return e
 		}
-		if wrapUp != nil {
-			if e = wrapUp.stage(tx, entry.TaskID); e != nil {
-				return e
-			}
-		}
 		if e = stageMemberExclusion(tx, s, target, updated, options); e != nil {
 			return e
 		}
@@ -265,26 +165,11 @@ func moveWithRunner(run txRunner, entry Entry, root, target string, options Move
 		}
 		moved = s.Entry
 		moved.State = target
-		if root == "" {
-			moved.Path = target + "/" + entry.TaskID
-			moved.Document = moved.Path + "/spec.md"
-		} else {
-			moved.Path = joinBoard(root, target, baseEntryName(entry))
-			moved.Document = moved.Path
-			if moved.IsDirectory() {
-				moved.Document = joinBoard(moved.Path, "spec.md")
-			}
-		}
-		moved.Version = &Version{revision: s.Revision + 1, authorization: authFrom(updated), warnings: entryWarningLog(entry), fence: ExecutionFence{RecordID: tx.record.ID, Cycle: planCycle(Snapshot{Entry: s.Entry, Text: updated})}, record: tx.record.ID, pinned: true}
+		moved.Path = target + "/" + entry.TaskID
+		moved.Document = moved.Path + "/spec.md"
+		moved.Version = &Version{revision: s.Revision + 1, authorization: authFrom(updated), fence: ExecutionFence{RecordID: tx.record.ID, Cycle: planCycle(Snapshot{Entry: s.Entry, Text: updated})}, record: tx.record.ID, pinned: true}
 		return nil
-	}, extensions...)
-	if err == nil && root != "" && moved.State == "archived" && entry.State != "archived" {
-		report, e := pruneArchived(root, entryWarningLog(entry))
-		report.Err = e
-		if options.Pruned != nil {
-			*options.Pruned = report
-		}
-	}
+	})
 	return moved, err
 }
 

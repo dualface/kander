@@ -19,17 +19,16 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// A fixed roster can be created through the public API even when no request
-// can both name it exactly and satisfy the integration wire limit.
 func TestGroupRosterCanExceedIntegrationLimit(t *testing.T) {
 	f := newFixture(t)
 	host := f.project("coordinator")
-	// Import the first 255 siblings in one transaction. Add the last card
-	// through ordinary HTTP writes to cross the limit on a live board.
+
 	seed := backlogTask(t, host, "limit-seed", coordGroup)
 	root := filepath.Join(t.TempDir(), "kanban")
-	if err := board.InitStorage(root); err != nil {
-		t.Fatal(err)
+	for _, st := range board.States {
+		if err := os.MkdirAll(filepath.Join(root, st), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := range 255 {
 		dir := filepath.Join(root, "backlog", fmt.Sprintf("20261209-limit-%03d-task", i))
@@ -58,8 +57,7 @@ func TestGroupRosterCanExceedIntegrationLimit(t *testing.T) {
 	}
 	var ids []string
 	var members []api.IntegrationMember
-	// Imported backlog cards can still have revision zero. A claim must name
-	// a positive revision to reach the exact-roster check, which precedes CAS.
+
 	for _, card := range list.Tasks {
 		ids = append(ids, card.TaskID)
 		members = append(members, api.IntegrationMember{TaskID: card.TaskID, Revision: max(1, card.Revision)})
@@ -99,9 +97,7 @@ func TestGroupRosterCanExceedIntegrationLimit(t *testing.T) {
 		refusal.Code != api.CodeInvalidRequest || !strings.Contains(refusal.Message, "complete member set") {
 		t.Fatalf("legacy inline roster: status=%d, refusal=%+v, err=%v", resp.Code, refusal, err)
 	}
-	// Protocol 8 carries all 257 entries into the ordinary board checks. This
-	// fixture deliberately includes unready members; staging must not reserve
-	// the target or publish a member receipt.
+
 	_, err = host.ClaimIntegration(ctx, "bounded-large", input, proof)
 	if !api.IsCode(err, api.CodeRevisionConflict) && !api.IsCode(err, api.CodeBoardRejected) {
 		t.Fatalf("bounded full roster should reach the board checks: %v", err)
@@ -109,7 +105,7 @@ func TestGroupRosterCanExceedIntegrationLimit(t *testing.T) {
 	input.Members = members[:256]
 	_, err = host.ClaimIntegration(ctx, "", input, proof)
 	requireMessageParts(t, err, api.CodeBoardRejected, []string{"group membership changed"}, nil)
-	// A holder cannot bypass the roster by submitting a member as standalone.
+
 	solo := groupDeliverInput(t, holder, "", memberGrant.Claim.ExecutionID, "single-delivery", coordBase, coordTarget,
 		[]groupDeliveryMember{{taskID: last.TaskID, delivery: coordTarget}})
 	_, err = holder.ClaimIntegration(ctx, "", solo, client.Claim{Token: memberGrant.Token, Generation: memberGrant.Claim.Generation})
@@ -122,8 +118,6 @@ func TestGroupRosterCanExceedIntegrationLimit(t *testing.T) {
 	}
 }
 
-// All three writes enter the same column. The persisted result and decision
-// reference determine which write fulfills the member's cancellation decision.
 func TestWorkflowCancellationReadsAuthorizedResult(t *testing.T) {
 	f := newFixture(t)
 	host := f.project("coordinator")
@@ -192,7 +186,7 @@ func TestExpiredWrapUpCanFinishAgainstOriginalReceipt(t *testing.T) {
 		}
 		return round
 	}
-	// A valid window entirely in the past gives a deterministic late acceptance.
+
 	late := wrapUpRound(t, host, member, receipt, "expired-round")
 	late.CreatedAt = time.Now().UTC().Add(-time.Minute)
 	late.ConfirmBy = late.CreatedAt.Add(time.Second)

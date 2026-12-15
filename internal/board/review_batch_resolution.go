@@ -69,38 +69,6 @@ func validateResolutionProvenance(x ReviewPlanExtension) error {
 	return nil
 }
 
-func resolutionScope(root string, x ReviewPlanExtension) ([]string, error) {
-	return resolutionScopeWithRunner(fileTxRunner(root), x)
-}
-
-func resolutionScopeWithRunner(runFn txRunner, x ReviewPlanExtension) ([]string, error) {
-	if err := validateResolutionProvenance(x); err != nil {
-		return nil, err
-	}
-	var ids []string
-	err := runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
-		var p ReviewPlan
-		ok, e := readReviewJSON(tx, planName(x.PlanID), &p)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing plan")
-		}
-		var b ReviewBatch
-		ok, e = readReviewJSON(tx, reviewBatchName(x.ResolveBatch.BatchID), &b)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError(t("board.review_resolve_missing", x.ResolveBatch.BatchID))
-		}
-		ids = slices.Compact(slices.Sorted(slices.Values(slices.Concat(p.TaskIDs, b.TaskIDs))))
-		return nil
-	})
-	return ids, err
-}
-
 func resolutionEntry(tx *Transaction, x ReviewPlanExtension, git func(ReviewPlan, batchResolutionFacts) error) (ReviewPlan, batchResolutionFacts, error) {
 	var p ReviewPlan
 	var facts batchResolutionFacts
@@ -154,34 +122,11 @@ func resolutionEntry(tx *Transaction, x ReviewPlanExtension, git func(ReviewPlan
 
 func previewGit(ReviewPlan, batchResolutionFacts) error { return nil }
 
-func ReviewBatchResolutionEdges(root string, x ReviewPlanExtension) (edges []ReviewGitEdge, err error) {
-	ids, err := resolutionScope(root, x)
-	if err != nil {
-		return nil, err
-	}
-	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
-		_, facts, e := resolutionEntry(tx, x, previewGit)
-		edges = facts.edges
-		return e
-	})
-	return edges, err
-}
-
-func ResolveReviewBatch(root string, x ReviewPlanExtension, git ReviewResolutionGit) error {
-	return ResolveReviewBatchWithTransaction(root, x, git)
-}
-
-func ResolveReviewBatchWithTransaction(root string, x ReviewPlanExtension, git ReviewResolutionGit, extensions ...TransactionExtension) error {
-	return resolveReviewBatchWithRunner(fileTxRunner(root), x, git, extensions...)
-}
-
-func resolveReviewBatchWithRunner(runFn txRunner, x ReviewPlanExtension, git ReviewResolutionGit, extensions ...TransactionExtension) error {
-	ids, err := resolutionScopeWithRunner(runFn, x)
-	if err != nil {
+func (tx *Tx) ResolveReviewBatch(x ReviewPlanExtension, git ReviewResolutionGit) error {
+	if err := validateResolutionProvenance(x); err != nil {
 		return err
 	}
-	return runFn(nil, reviewScope(ids, false), func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(map[string]string{"plan_id": x.PlanID}) }()
+	return tx.runBoardTx(func(tx *Transaction) error {
 		p, facts, err := resolutionEntry(tx, x, func(p ReviewPlan, facts batchResolutionFacts) error {
 			if !SameReviewCWD(git.CWD, p.CWD) || !reflect.DeepEqual(facts.edges, git.Edges) {
 				return reviewError("Git evidence binding")
@@ -213,7 +158,7 @@ func resolveReviewBatchWithRunner(runFn txRunner, x ReviewPlanExtension, git Rev
 			return err
 		}
 		return tx.PutGroup(reviewControlGroup, planName(p.PlanID), reviewJSON(p))
-	}, extensions...)
+	})
 }
 
 func resolvedBatch(p ReviewPlan, id string) *ReviewBatchResolution {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
@@ -105,8 +106,7 @@ func TestRemoteGroupRecoveryReplaysFrozenRequestAfterUnknownResponse(t *testing.
 	testassert.Err(t, testassert.ErrOf(recoverRemoteCoordinatorMember(t.Context(), session, request)), "hidden response reported as success")
 	after, err := service.Show(t.Context(), members[0])
 	testassert.False(t, err != nil || after.Claim.Generation != 2, "server did not commit recovery: %+v %v", after, err)
-	// A restarted command has no current group credential. Only the frozen call
-	// can reconcile the prior effect; acquiring fresh authority would fail.
+
 	credentials, err := remote.Credentials(home)
 	testassert.False(t, err != nil || len(credentials) != 1, "credentials: %+v %v", credentials, err)
 	testassert.NoErr(t, remote.RemoveCredential(home, credentials[0]))
@@ -149,7 +149,7 @@ func TestRemoteGroupRecoveryHTTPFailures(t *testing.T) {
 			service := &retryRecoveryService{failure: &api.Error{Status: tc.status, Code: tc.code}}
 			session := &remote.Session{Home: t.TempDir(), Project: service}
 			request := board.CoordinatorRecover{GroupID: "test-group", Member: "test-task"}
-			// Resume a frozen call, so no new authority can be derived.
+
 			journal, _, err := session.BeginAction("coordinator-recover", request)
 			testassert.NoErr(t, err)
 			journal.Value.Phase = "pending"
@@ -208,9 +208,6 @@ func TestIntegrationCommandValidatesInputWithoutLocalBoard(t *testing.T) {
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(forbidden))), "integration command touched local board")
 }
 
-// projectKeyBackend wraps the tmux-session backend under a test launcher name
-// to record the Project passed to Prepare and the startup cwd passed to
-// CreateContainer.
 type projectKeyBackend struct {
 	terminal.Backend
 	mu       sync.Mutex
@@ -313,8 +310,6 @@ func TestRemoteStartUsesProjectDirForSessionKeyAndWorktreeForCWD(t *testing.T) {
 	testassert.Eq(t, probe.created[0].session, wantSession, "first card CreateContainer session")
 	firstSession := probe.created[0].session
 
-	// Start a second card in the same project and verify it resolves the exact
-	// same tmux-session name while running in its own execution worktree.
 	probe.reset()
 	second := remoteLifecycleTodo(t, session, "project-key-second")
 	secondWorktree := taskWorktreePath(t, second.TaskID, "g1")
@@ -360,8 +355,6 @@ func TestRemoteNativeResumeUsesProjectDirForSessionKey(t *testing.T) {
 	testassert.Eq(t, probe.created[0].session, wantSession, "native resume CreateContainer session")
 }
 
-// A complete reconcile runs the cleanup of the group's evidence in the
-// checkout it verified in, and a failed cleanup only warns.
 func TestReconcileRunsTheGroupEvidenceCleanup(t *testing.T) {
 	f := newReconcileFixture(t)
 	var groups, dirs []string
@@ -377,8 +370,6 @@ func TestReconcileRunsTheGroupEvidenceCleanup(t *testing.T) {
 	testassert.Contains(t, stderr, "remote unreachable in the fixture", "stderr")
 }
 
-// The real cleanup of a group whose members are still in flight deletes
-// nothing and prints nothing.
 func TestReconcileOfAnUnsettledGroupKeepsItsEvidence(t *testing.T) {
 	f := newReconcileFixture(t)
 	before := runGit(t, f.clone, "ls-remote", "--refs", "origin")
@@ -388,8 +379,6 @@ func TestReconcileOfAnUnsettledGroupKeepsItsEvidence(t *testing.T) {
 	testassert.False(t, after != before || !strings.Contains(after, "refs/heads/kander/"), "refs changed:\n%s\n%s", before, after)
 }
 
-// The command takes the request file through the service with the coordinator
-// credential of the group, and prints the checkpoint.
 func TestRemoveMemberCommandThroughTheService(t *testing.T) {
 	srv, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	testassert.NoErr(t, err)
@@ -434,7 +423,7 @@ func TestRemoveMemberCommandThroughTheService(t *testing.T) {
 	testassert.False(t, err != nil || len(printed.Members) != 1 || len(printed.Removals) != 1 || printed.Revision != c.Revision+1, "%+v %v", printed, err)
 	task, err := session.Project.Show(t.Context(), members[0])
 	testassert.False(t, err != nil || board.TaskGroupFrom(task.Text) != "", "%+v %v", task, err)
-	// The same request again names the old revision.
+
 	status, _ = captureStdout(t, func() int { return runRemoteCoordinator(t.Context(), cfg, []string{"remove-member", path}) })
 	testassert.False(t, status == 0, "a request on the old revision was accepted")
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(forbidden))), "the command used the local board")
@@ -447,7 +436,7 @@ func TestRemoveMemberCommandRefusesAStartedMemberLocally(t *testing.T) {
 	b, _ := json.Marshal(request)
 	testassert.NoErr(t, os.WriteFile(path, b, 0o600))
 	testassert.NotEq(t, RunCoordinatorRemote([]string{"remove-member", path}), 0, "a started member left the group")
-	after, err := board.ReadCoordinatorCheckpoint(root, c.GroupID)
+	after, err := boardtest.ReadCoordinatorCheckpoint(root, c.GroupID)
 	testassert.False(t, err != nil || after.Revision != c.Revision || len(after.Members) != 1, "%+v %v", after, err)
 }
 
@@ -513,7 +502,6 @@ func TestRemoteStartAndPreviewSizeFallback(t *testing.T) {
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
 	t.Chdir(t.TempDir())
 
-	// Put a fake agent binary on PATH so agentPreflight succeeds without host tools.
 	binDir := t.TempDir()
 	for _, name := range []string{"claude", "codex"} {
 		file := filepath.Join(binDir, name)
@@ -565,12 +553,10 @@ func TestRemoteStartAndPreviewSizeFallback(t *testing.T) {
 	session, err := remote.Open(context.Background(), cfg, "")
 	testassert.NoErr(t, err)
 
-	// Missing SIZE falls back to large in PreviewRemoteStart.
 	preview, err := PreviewRemoteStart(context.Background(), session, "20261208-nosize-task")
 	testassert.NoErr(t, err, "PreviewRemoteStart missing SIZE")
 	testassert.Eq(t, preview.Size, "large", "PreviewRemoteStart missing SIZE")
 
-	// Invalid SIZE fails with board.size_invalid in PreviewRemoteStart.
 	if _, err := PreviewRemoteStart(context.Background(), session, "20261208-badsize-task"); err == nil {
 		t.Fatal("PreviewRemoteStart invalid SIZE should fail")
 	} else {
@@ -578,15 +564,12 @@ func TestRemoteStartAndPreviewSizeFallback(t *testing.T) {
 		testassert.False(t, !errors.As(err, &berr) || berr.Code != "board.size_invalid", "PreviewRemoteStart invalid SIZE err = %v, want board.size_invalid", err)
 	}
 
-	// Invalid SIZE fails before claim in StartRemote.
 	_, err = StartRemote("", "foreground", "20261208-badsize-task")
 	var berr *board.Error
 	testassert.False(t, !errors.As(err, &berr) || berr.Code != "board.size_invalid", "StartRemote invalid SIZE err = %v, want board.size_invalid", err)
 	testassert.False(t, claimCalled, "StartRemote should fail with board.size_invalid before claiming")
 }
 
-// kander start in server mode refuses an unknown agent with the same error as
-// the local start. The card stays in todo and no terminal is touched.
 func TestRemoteStartRefusesUnknownAgents(t *testing.T) {
 	skipOnWindows(t)
 	cfg, direct, task, _, _ := remoteLifecycleFixture(t, "remote-unavailable-agent")
@@ -605,8 +588,6 @@ func TestRemoteStartRefusesUnknownAgents(t *testing.T) {
 	testassert.False(t, err != nil || current.State != "todo" || current.Claim != nil, "a refused start changed the card: %+v %v", current, err)
 }
 
-// The round precheck refuses a shape mismatch with the JSON code notify gives for the same
-// input and keeps the resume text; the earlier checks keep their own codes.
 func TestResumeRoundShapeRefusalUsesTheDispatchEvidenceCode(t *testing.T) {
 	writeEvidence := func(t *testing.T, data string) string {
 		t.Helper()
@@ -643,7 +624,6 @@ func TestResumeRoundShapeRefusalUsesTheDispatchEvidenceCode(t *testing.T) {
 	}
 }
 
-// The recovery command is rendered without a terminal launch, including on Windows.
 func TestResumeRoundRecoveryKeepsMessageFileOnEveryPlatform(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -671,7 +651,7 @@ func TestResumeRoundRecoveryKeepsMessageFileOnEveryPlatform(t *testing.T) {
 func TestKanbanRulesKeepArgvPromisesAndDocumentPane(t *testing.T) {
 	_, file, _, ok := runtime.Caller(0)
 	testassert.True(t, ok, "caller")
-	// The start contract carries the argv promises; the kanban rules keep the start checks.
+
 	var text string
 	for _, name := range []string{"KANDER-KANBAN-RULES.md", "snippets/commands/start.md", "snippets/execute-single.md"} {
 		data := []byte(testkit.ReadFile(t, filepath.Join(filepath.Dir(file), "..", "..", "rules", filepath.FromSlash(name))))

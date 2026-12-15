@@ -21,7 +21,6 @@ import (
 const sqliteReaderConns = 4
 
 var sqliteSidecars = [...]string{"", "-wal", "-shm", "-journal"}
-
 var memoryStoreSeq atomic.Uint64
 
 var (
@@ -60,7 +59,6 @@ func OpenStore(dbPath string) (*Store, error) {
 	if !files.main && files.anySidecar() {
 		return nil, storeCorruptError(absPath, "database file is missing while SQLite sidecar files exist")
 	}
-
 	needsInit := !files.main
 	if files.main {
 		size, err := storeRegularFileSize(absDir, absPath)
@@ -69,15 +67,11 @@ func OpenStore(dbPath string) (*Store, error) {
 		}
 		if size == 0 && !files.wal && !files.journal {
 			needsInit = true
-		} else {
-			if err := probeExistingProjectStore(context.Background(), absDir, absPath, files); err != nil {
-				return nil, err
-			}
-		}
-	} else {
-		if err := fs.WriteTextAtomicPrivate(absDir, absPath, "", false); err != nil {
+		} else if err := probeExistingProjectStore(context.Background(), absDir, absPath, files); err != nil {
 			return nil, err
 		}
+	} else if err := fs.WriteTextAtomicPrivate(absDir, absPath, "", false); err != nil {
+		return nil, err
 	}
 
 	writer, err := openStoreWriterDB(absPath)
@@ -91,40 +85,28 @@ func OpenStore(dbPath string) (*Store, error) {
 		if err := initProjectStoreSchema(context.Background(), writer); err != nil {
 			return nil, errors.Join(err, writer.Close())
 		}
-	} else {
-		if err := verifyProjectStoreSchema(context.Background(), writer, absPath); err != nil {
-			return nil, errors.Join(err, writer.Close())
-		}
+	} else if err := verifyProjectStoreSchema(context.Background(), writer, absPath); err != nil {
+		return nil, errors.Join(err, writer.Close())
 	}
 	if err := checkStoreFTSIntegrity(context.Background(), writer, absPath); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
-
 	reader, err := openStoreReaderDB(absPath, false)
 	if err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader.SetMaxOpenConns(sqliteReaderConns)
-
-	return &Store{
-		writer: writer,
-		reader: reader,
-		path:   absPath,
-		now:    time.Now,
-	}, nil
+	return &Store{writer: writer, reader: reader, path: absPath, now: time.Now}, nil
 }
 
 func OpenMemory() (*Store, error) {
-	seq := memoryStoreSeq.Add(1)
-	name := "kander_board_mem_" + strconv.FormatUint(seq, 10)
-	writerDSN := "file:" + name + "?mode=memory&cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
-	writer, err := sql.Open("sqlite", writerDSN)
+	name := "kander_board_mem_" + strconv.FormatUint(memoryStoreSeq.Add(1), 10)
+	writer, err := sql.Open("sqlite", "file:"+name+"?mode=memory&cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
-
 	if err := initProjectStoreSchema(context.Background(), writer); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
@@ -134,21 +116,12 @@ func OpenMemory() (*Store, error) {
 	if err := checkStoreFTSIntegrity(context.Background(), writer, name); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
-
-	readerDSN := "file:" + name + "?mode=memory&cache=shared&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
-	reader, err := sql.Open("sqlite", readerDSN)
+	reader, err := sql.Open("sqlite", "file:"+name+"?mode=memory&cache=shared&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader.SetMaxOpenConns(sqliteReaderConns)
-
-	return &Store{
-		writer: writer,
-		reader: reader,
-		path:   ":memory:" + name,
-		memory: true,
-		now:    time.Now,
-	}, nil
+	return &Store{writer: writer, reader: reader, path: ":memory:" + name, memory: true, now: time.Now}, nil
 }
 
 func (s *Store) IntegrityCheck(ctx context.Context) error {
@@ -158,23 +131,15 @@ func (s *Store) IntegrityCheck(ctx context.Context) error {
 	if s.closed.Load() {
 		return ErrStoreClosed
 	}
-	rows, err := s.writer.QueryContext(ctx, `PRAGMA integrity_check`)
+	lines, err := queryRows(&ReadTx{ctx: ctx, q: s.writer}, scanString, `PRAGMA integrity_check`)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	var problems []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			return err
-		}
+	for _, line := range lines {
 		if line != "ok" {
 			problems = append(problems, line)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("sqlite integrity_check failed: %s", strings.Join(problems, "; "))
@@ -182,9 +147,7 @@ func (s *Store) IntegrityCheck(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) Path() string {
-	return s.path
-}
+func (s *Store) Path() string { return s.path }
 
 func (s *Store) WithClock(now func() time.Time) {
 	s.mu.Lock()
@@ -214,8 +177,7 @@ func (s *Store) Close() error {
 	if !s.memory {
 		_, checkpointErr = s.writer.ExecContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)")
 	}
-	writerErr := s.writer.Close()
-	return errors.Join(readerErr, checkpointErr, writerErr)
+	return errors.Join(readerErr, checkpointErr, s.writer.Close())
 }
 
 func (s *Store) Checkpoint(ctx context.Context) error {
@@ -245,7 +207,6 @@ func (s *Store) Write(ctx context.Context, fn func(*Tx) error) error {
 		return err
 	}
 	defer conn.Close()
-
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
@@ -255,21 +216,11 @@ func (s *Store) Write(ctx context.Context, fn func(*Tx) error) error {
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-
 	opID, err := operationID()
 	if err != nil {
 		return err
 	}
-	tx := &Tx{
-		ReadTx: ReadTx{
-			ctx: ctx,
-			q:   conn,
-		},
-		exec:         conn,
-		opID:         opID,
-		now:          s.nowUTC(),
-		changedTasks: map[string]bool{},
-	}
+	tx := &Tx{ReadTx: ReadTx{ctx: ctx, q: conn}, exec: conn, opID: opID, now: s.nowUTC(), changedTasks: map[string]bool{}}
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -295,12 +246,7 @@ func (s *Store) Read(ctx context.Context, fn func(*ReadTx) error) error {
 		return err
 	}
 	defer sqlTx.Rollback()
-
-	rtx := &ReadTx{
-		ctx: ctx,
-		q:   sqlTx,
-	}
-	return fn(rtx)
+	return fn(&ReadTx{ctx: ctx, q: sqlTx})
 }
 
 func ensureStoreParentDir(absDir string) error {
@@ -316,45 +262,27 @@ func ensureStoreParentDir(absDir string) error {
 	return fs.EnsurePrivateDirectory(filepath.Dir(absDir), absDir, false)
 }
 
-type storeFilePresence struct {
-	main    bool
-	wal     bool
-	shm     bool
-	journal bool
-}
+type storeFilePresence struct{ main, wal, shm, journal bool }
 
-func (p storeFilePresence) anySidecar() bool {
-	return p.wal || p.shm || p.journal
-}
+func (p storeFilePresence) anySidecar() bool { return p.wal || p.shm || p.journal }
 
 func inspectStoreFiles(absDir, path string) (storeFilePresence, error) {
 	var files storeFilePresence
-	for _, suffix := range sqliteSidecars {
+	targets := []*bool{&files.main, &files.wal, &files.shm, &files.journal}
+	for i, suffix := range sqliteSidecars {
 		found, err := fs.RegularFileExists(absDir, path+suffix)
 		if err != nil {
 			return storeFilePresence{}, err
 		}
-		switch suffix {
-		case "":
-			files.main = found
-		case "-wal":
-			files.wal = found
-		case "-shm":
-			files.shm = found
-		case "-journal":
-			files.journal = found
-		}
+		*targets[i] = found
 	}
 	return files, nil
 }
 
 func storeRegularFileSize(absDir, path string) (int64, error) {
 	f, err := fs.OpenRegularFileIfExists(absDir, path)
-	if err != nil {
+	if err != nil || f == nil {
 		return 0, err
-	}
-	if f == nil {
-		return 0, nil
 	}
 	defer f.Close()
 	info, err := f.Stat()
@@ -369,13 +297,11 @@ func sqliteStoreFileURI(path, rawQuery string) string {
 	if name == "" || name[0] != '/' {
 		name = "/" + name
 	}
-	uri := url.URL{Scheme: "file", Path: name, RawQuery: rawQuery}
-	return uri.String()
+	return (&url.URL{Scheme: "file", Path: name, RawQuery: rawQuery}).String()
 }
 
 func openStoreWriterDB(path string) (*sql.DB, error) {
-	dsn := sqliteStoreFileURI(path, "mode=rw&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", sqliteStoreFileURI(path, "mode=rw&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"))
 	if err != nil {
 		return nil, err
 	}
@@ -402,30 +328,9 @@ func probeExistingProjectStore(ctx context.Context, absDir, path string, files s
 }
 
 func checkStoreQuickCheck(ctx context.Context, q storeQueryRunner, path string) error {
-	rows, err := q.QueryContext(ctx, "PRAGMA quick_check")
+	results, err := queryRows(&ReadTx{ctx: ctx, q: q}, scanString, "PRAGMA quick_check")
 	if err != nil {
-		if isStoreSQLiteCorruptError(err) {
-			return storeCorruptError(path, err.Error())
-		}
-		return err
-	}
-	defer rows.Close()
-	var results []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			if isStoreSQLiteCorruptError(err) {
-				return storeCorruptError(path, err.Error())
-			}
-			return err
-		}
-		results = append(results, line)
-	}
-	if err := rows.Err(); err != nil {
-		if isStoreSQLiteCorruptError(err) {
-			return storeCorruptError(path, err.Error())
-		}
-		return err
+		return wrapCorruptErr(path, err)
 	}
 	if len(results) != 1 || results[0] != "ok" {
 		return storeCorruptError(path, fmt.Sprintf("PRAGMA quick_check returned %q", strings.Join(results, "; ")))
@@ -435,10 +340,7 @@ func checkStoreQuickCheck(ctx context.Context, q storeQueryRunner, path string) 
 
 func checkStoreFTSIntegrity(ctx context.Context, db *sql.DB, path string) error {
 	if _, err := db.ExecContext(ctx, "INSERT INTO tasks_fts(tasks_fts, rank) VALUES('integrity-check', 1)"); err != nil {
-		if isStoreSQLiteCorruptError(err) {
-			return storeCorruptError(path, err.Error())
-		}
-		return err
+		return wrapCorruptErr(path, err)
 	}
 	return nil
 }
@@ -460,9 +362,7 @@ func isStoreSQLiteCorruptError(err error) bool {
 		}
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not a database") ||
-		strings.Contains(msg, "malformed") ||
-		strings.Contains(msg, "corrupt")
+	return strings.Contains(msg, "not a database") || strings.Contains(msg, "malformed") || strings.Contains(msg, "corrupt")
 }
 
 type storeQueryRower interface {

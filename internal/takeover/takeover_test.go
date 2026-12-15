@@ -191,80 +191,75 @@ func doneCard(title string) string {
 	return "# " + title + "\n\n- TYPE: Feature\n- SIZE: small\n- TASK_GROUP:\n- CREATED_AT: 2026-09-04 02:19\n- OWNER: claude\n- SESSION: claude session-1\n- WINDOW: herdr:w1:t9:w1:p9\n- STARTED_AT: 2026-09-04 11:00\n- FINISHED_AT: 2026-09-04 12:00\n- TASK_BRANCH: task/demo\n- RESULT: completed\n\n## GOAL\n\n实现目标\n\n## USER_DECISIONS\n\nN/A\n\n## EXPECTED_OUTCOME\n\n产生可验证结果\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] 满足验收\n\n## THREAT_MODEL\n\nN/A\n\n## OUT_OF_SCOPE\n\n- 无额外范围\n\n## DISCUSSION\n\nSELF_REVIEW: 通过\nCARD_REVIEW: 通过\n\n## IMPLEMENTATION\n\n## SUMMARY\n完成\n"
 }
 
-// makeWorkingCard is a card with a running execution at window.
-func makeWorkingCard(t *testing.T, root, slug, window string) board.Entry {
+func makeDone(t *testing.T, _ string, slug, window string) (string, string, board.ExecutionRecord) {
 	t.Helper()
-	path, err := board.NewTask(root, "feature", slug, "任务 "+slug, "en", false)
+	store, err := board.OpenMemory()
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := doneCard("任务 " + slug)
-	text = regexp.MustCompile(`(?m)^- WINDOW:.*$`).ReplaceAllLiteralString(text, "- WINDOW: "+window)
-	if err := os.WriteFile(filepath.Join(path, "spec.md"), []byte(text), 0o644); err != nil {
+	defer func() { _ = store.Close() }()
+	var taskID, doneText string
+	var record board.ExecutionRecord
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		created, err := tx.NewTask(board.NewTaskInput{Kind: "feature", Slug: slug, Title: "任务 " + slug, Language: "en"})
+		if err != nil {
+			return err
+		}
+		taskID = created.Entry.TaskID
+		text := doneCard("任务 " + slug)
+		text = regexp.MustCompile(`(?m)^- WINDOW:.*$`).ReplaceAllLiteralString(text, "- WINDOW: "+window)
+		if err := tx.PutDocumentNoBump(taskID, "spec.md", []byte(text)); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "todo", board.MoveOptions{}); err != nil {
+			return err
+		}
+		working, err := tx.MoveTask(taskID, "working", board.MoveOptions{})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.BindExecutionCursor(working.Entry); err != nil {
+			return err
+		}
+		in := board.TakeoverInput{Owner: board.MetadataFrom(working.Text, board.FieldOwner), Session: board.MetadataFrom(working.Text, board.FieldSession), Window: board.MetadataFrom(working.Text, board.FieldWindow)}
+		if _, _, err := tx.BeginTakeoverEntry(working.Entry, in); err != nil {
+			return err
+		}
+		if err := tx.ConfirmTaskStartEntry(working.Entry); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "review", board.MoveOptions{}); err != nil {
+			return err
+		}
+		requirements := map[string]string{"PMQA": "N/A: dismissal fixture", "Security": "N/A: dismissal fixture"}
+		batchID := "dismiss-" + slug
+		p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: batchID, Author: "fixture", Basis: "dismissal test", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{taskID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{taskID}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: requirements}}}
+		if err := tx.CreateReviewPlanFull(p, nil); err != nil {
+			return err
+		}
+		view, err := tx.ReadReviewBatchView(batchID)
+		if err != nil {
+			return err
+		}
+		request := board.ReviewCloseRequest{BatchID: batchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "fixture", Roles: map[string]board.ReviewRoleConclusion{}}
+		edges, _, err := board.ReviewClosureEdges(view, request)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.CloseReviewBatchFull(request, board.ReviewGitEvidence{CWD: "/repo", Head: view.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}); err != nil {
+			return err
+		}
+		done, err := tx.MoveTask(taskID, "done", board.MoveOptions{})
+		if err != nil {
+			return err
+		}
+		doneText = done.Text
+		record, _, err = tx.CurrentExecutionFull(taskID)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := board.LoadBoard(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry, err := board.Locate(loaded, filepath.Base(strings.TrimSuffix(path, ".md")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	todo, err := board.MoveEntry(entry, root, "todo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	working, err := board.MoveEntry(todo, root, "working")
-	if err != nil {
-		t.Fatal(err)
-	}
-	executionFixture(t, root, working)
-	return working
-}
-
-func makeDone(t *testing.T, root, slug, window string) (string, string) {
-	t.Helper()
-	return makeDoneAfter(t, root, slug, window, func(board.Entry) {})
-}
-
-// makeDoneAfter lets during act on the card once it holds an execution.
-func makeDoneAfter(t *testing.T, root, slug, window string, during func(board.Entry)) (string, string) {
-	t.Helper()
-	working := makeWorkingCard(t, root, slug, window)
-	during(working)
-	review, err := board.MoveEntry(working, root, "review")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Dismissal fixtures record review as explicitly inapplicable before completion.
-	requirements := map[string]string{"PMQA": "N/A: dismissal fixture", "Security": "N/A: dismissal fixture"}
-	batchID := "dismiss-" + slug
-	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: batchID, Author: "fixture", Basis: "dismissal test", CWD: "/repo", ReportLanguage: "en", TaskIDs: []string{review.TaskID}, Batches: []board.ReviewPlanBatch{{BatchID: batchID, TaskIDs: []string{review.TaskID}, Base: strings.Repeat("a", 40), TargetCommit: strings.Repeat("b", 40), Requirements: requirements}}}
-	if err = board.CreateReviewPlan(root, p); err != nil {
-		t.Fatal(err)
-	}
-	view, err := board.ReadReviewBatchView(root, batchID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := board.ReviewCloseRequest{BatchID: batchID, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "fixture", Roles: map[string]board.ReviewRoleConclusion{}}
-	edges, _, err := board.ReviewClosureEdges(view, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = board.CloseReviewBatch(root, request, board.ReviewGitEvidence{CWD: "/repo", Head: view.Batch.TargetCommit, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := board.ReadSnapshot(root, review.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done, err := board.MoveEntry(snapshot.Entry, root, "done")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return done.TaskID, done.Document
+	return taskID, doneText, record
 }
 
 func TestAgentExitCommands(t *testing.T) {

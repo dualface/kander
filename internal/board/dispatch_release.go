@@ -27,11 +27,7 @@ type DispatchRelease struct {
 	Legacy       bool                `json:"legacy,omitempty"`
 }
 
-func EndDispatchWithTransaction(root, task, id string, expected uint64, state DispatchState, reason string, decisions []string, extensions ...TransactionExtension) error {
-	return endDispatchWithRunner(fileTxRunner(root), task, id, expected, state, reason, decisions, extensions...)
-}
-
-func endDispatchWithRunner(run txRunner, task, id string, expected uint64, state DispatchState, reason string, decisions []string, extensions ...TransactionExtension) error {
+func (tx *Tx) EndDispatchFull(task, id string, expected uint64, state DispatchState, reason string, decisions ...string) error {
 	decision := ""
 	if len(decisions) > 1 {
 		return dispatchError(id)
@@ -42,7 +38,7 @@ func endDispatchWithRunner(run txRunner, task, id string, expected uint64, state
 	if (state != DispatchFailed && state != DispatchCancelled) || strings.TrimSpace(reason) == "" || !utf8.ValidString(reason) || !utf8.ValidString(decision) {
 		return dispatchError(id)
 	}
-	return run(nil, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		d, err := readDispatch(tx, task, id)
 		if err != nil {
 			return err
@@ -102,7 +98,7 @@ func endDispatchWithRunner(run txRunner, task, id string, expected uint64, state
 		}
 		text = appendLifecycleRecord(text, "DISPATCHES", lifecycleJSON(release))
 		return tx.Put(task, "spec.md", text)
-	}, extensions...)
+	})
 }
 
 func clearDispatchBinding(text string) (string, error) {

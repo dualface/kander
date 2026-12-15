@@ -253,9 +253,7 @@ func TestImportRecognizesMultipleSnapshotReceiptsInSQLite(t *testing.T) {
 	if err := os.CopyFS(moved, os.DirFS(source)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := board.NewTask(moved, "chore", "later", "Later", "en", false); err != nil {
-		t.Fatal(err)
-	}
+	v1NewTask(t, moved, "chore", "later", "Later", "en", false)
 	second, err := s.Import("demo", "", moved)
 	if err != nil || second.AddedTasks != 1 || second.Snapshot == first.Snapshot {
 		t.Fatalf("changed snapshot: %+v %v", second, err)
@@ -272,9 +270,7 @@ func TestImportRecognizesMultipleSnapshotReceiptsInSQLite(t *testing.T) {
 
 func TestImportAfterAnEmptyBoardImportKeepsTheFullFlow(t *testing.T) {
 	empty := filepath.Join(t.TempDir(), "kanban")
-	if err := board.InitStorage(empty); err != nil {
-		t.Fatal(err)
-	}
+	v1InitDir(t, empty)
 	s, err := Open(Options{DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -405,9 +401,7 @@ func TestImportSourceLocation(t *testing.T) {
 		t.Skipf("git unavailable: %v %s", err, out)
 	}
 	kanban := filepath.Join(repo, "kanban")
-	if err := board.InitStorage(kanban); err != nil {
-		t.Fatal(err)
-	}
+	v1InitDir(t, kanban)
 	sub := filepath.Join(repo, "nested", "dir")
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		t.Fatal(err)
@@ -432,9 +426,7 @@ func TestImportSourceLocation(t *testing.T) {
 	}
 
 	explicit := filepath.Join(t.TempDir(), "kanban")
-	if err := board.InitStorage(explicit); err != nil {
-		t.Fatal(err)
-	}
+	v1InitDir(t, explicit)
 	t.Setenv(board.EnvBoardDir, explicit)
 	if got, err := importSource(""); err != nil || got != explicit {
 		t.Fatalf("KANBAN_DIR: %s %v", got, err)

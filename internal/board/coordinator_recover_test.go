@@ -4,18 +4,14 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// staleReclaim writes what a reclaim of an old binary left: a new claim on the
-// card with no handoff and no ledger link.
 func staleReclaim(t *testing.T, root, id string) {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
@@ -54,8 +50,6 @@ func blockStaleRound(t *testing.T, root string, c CoordinatorCheckpoint, id stri
 	return next
 }
 
-// blockedGroup is a two-member group whose first member the coordinator cannot
-// follow any more.
 func blockedGroup(t *testing.T, root string) (ids []string, c CoordinatorCheckpoint) {
 	t.Helper()
 	ids = []string{recoveryMember(t, root, "blocked-a"), recoveryMember(t, root, "blocked-b")}
@@ -128,7 +122,7 @@ func TestBlockedMemberRefusesWrapUp(t *testing.T) {
 	} {
 		testassert.ErrContains(t, err, a, "wrap-up passed a blocked member")
 	}
-	// A sync round is no part of ending the group.
+
 	testassert.NoErr(t, testassert.ErrOf(PrepareDispatch(root, dispatchInput(transactionSnapshot(t, root, a), "sync-still-works"))))
 }
 
@@ -183,8 +177,6 @@ func TestRecoverResetRefusesABoundMember(t *testing.T) {
 	testassert.ErrContains(t, testassert.ErrOf(RecoverCoordinator(t.Context(), root, recoverRequest(c, ids[0]), transactionRevision(t, root, ids[0]))), d.Input.ID, "reset passed a binding")
 }
 
-// launch refuses a pending record first, for its error. This is the check that holds
-// when a start begins after that read.
 func TestRecoverResetRefusesAPendingStart(t *testing.T) {
 	root := tempBoard(t)
 	id := recoveryMember(t, root, "pending-reset")
@@ -250,7 +242,6 @@ func TestRecoverResetStartsANewCycle(t *testing.T) {
 	testassert.Len(t, coordinatorReconcile(t, root, next).BlockedMembers(), 0, "the reset did not end the block")
 }
 
-// coordinatorRequestAfter reconciles the current board from the stored checkpoint.
 func coordinatorRequestAfter(t *testing.T, root string, c CoordinatorCheckpoint) CoordinatorCheckpoint {
 	t.Helper()
 	return coordinatorReconcile(t, root, mustReadCheckpoint(t, root, c.GroupID))
@@ -265,7 +256,7 @@ func TestRecoverRecordStaysOutOfUpdateAndCheckpointsMatchIt(t *testing.T) {
 		testassert.Err(t, UpdateDocument(root, ids[0], UpdateOptions{Document: path, Text: "{}", ExpectedRevision: s.Revision}), "update reached %s", path)
 	}
 	path := control(root, "groups", c.GroupID, recoveryName(next.Recoveries[0].RecoveryID))
-	testkit.WriteFile(t, path, strings.Replace(testkit.ReadFile(t, path), "user-decision-1", "forged-decision", 1))
+	boardWritePath(t, path, strings.Replace(boardReadPath(t, path), "user-decision-1", "forged-decision", 1))
 	testassert.ErrContains(t, testassert.ErrOf(ReconcileCoordinator(t.Context(), root, coordinatorRequest(t, root, next), nil)), "recovery record changed", "a changed record was accepted")
 }
 
@@ -273,7 +264,7 @@ func TestOldPlainReclaimCheckpointRecovers(t *testing.T) {
 	root := tempBoard(t)
 	ids, c := blockedGroup(t, root)
 	testassert.Contains(t, c.Members[ids[0]].Blocked.Reason, "without lifecycle handoff")
-	// The old cursor had no chain position.
+
 	testassert.NoErr(t, WithTransaction(root, LockScope{Groups: []string{c.GroupID}}, func(tx *Transaction) error {
 		stored, _, e := readCheckpoint(tx, c.GroupID)
 		if e != nil {
@@ -290,8 +281,6 @@ func TestOldPlainReclaimCheckpointRecovers(t *testing.T) {
 	testassert.Len(t, coordinatorReconcile(t, root, next).BlockedMembers(), 0)
 }
 
-// recoveredPlan builds a group with a closed required batch and resets its first
-// member.
 func recoveredPlan(t *testing.T, root string) (ids []string, p ReviewPlan) {
 	t.Helper()
 	ids = []string{recoveryMember(t, root, "plan-a"), recoveryMember(t, root, "plan-b")}
@@ -333,14 +322,12 @@ func TestRecoveredMemberNeedsAnActualReview(t *testing.T) {
 	testassert.ErrContains(t, deadEndDone(t, root, ids[0]), "recovery-review:"+ids[0], "an N/A batch laundered the recovery")
 	progress := mustTaskProgress(t, root, ids[0])
 	testassert.True(t, slices.ContainsFunc(progress.NextActions, func(a ReviewNextAction) bool { return a.Action == "append-cycle-batch" && a.TaskID == ids[0] }), "%+v", progress)
-	// The sealed plan takes the batch the recovery owes: this is no dead end.
+
 	p = appendBatch(t, root, p, ids[0], "cycle-real", archiveRequirements())
 	closeActualBatch(t, root, p, ids[0], "cycle-real")
 	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
 }
 
-// droppedTailPlan resets a member whose plan has a closed batch and an unrun tail,
-// then drops the tail. The recovery position was past the end of the plan.
 func droppedTailPlan(t *testing.T, root string) (string, ReviewPlan) {
 	t.Helper()
 	ids := []string{recoveryMember(t, root, "drop-a"), recoveryMember(t, root, "drop-b")}
@@ -367,7 +354,7 @@ func TestDroppedTailReplacementDischargesOnlyWithActualReview(t *testing.T) {
 		id, p := droppedTailPlan(t, root)
 		p = appendBatch(t, root, p, id, "cycle-real", archiveRequirements())
 		closeActualBatch(t, root, p, id, "cycle-real")
-		// A drop reopens a sealed plan.
+
 		p = mustReadPlan(t, root, p.PlanID)
 		testassert.NoErr(t, ExtendReviewPlan(root, ReviewPlanExtension{PlanID: p.PlanID, ExpectedRevision: p.Revision, Seal: true, Author: "coordinator", Basis: "seal"}))
 		testassert.NoErr(t, deadEndDone(t, root, id), "the review that replaced the tail did not count")
@@ -416,8 +403,7 @@ func TestRecoverConfirmLeavesTheCardAlone(t *testing.T) {
 			c := coordinatorReconcile(t, root, coordinatorClaim(t, root, ids...))
 			gatePlan(t, root, ids, noReviewRequirements())
 			mustCloseNA(t, root, "batch")
-			// A change no record carries makes the finished member unreadable for
-			// the mirror; the terminal states reach this after the same failure.
+
 			staleReclaim(t, root, ids[0])
 			relocateCards(t, root, "done", ids[0])
 			if state != "done" {
@@ -448,7 +434,7 @@ func TestConfirmationSurvivesAnUnreadableLedger(t *testing.T) {
 	gatePlan(t, root, ids, noReviewRequirements())
 	mustCloseNA(t, root, "batch")
 	testassert.NoErr(t, deadEndDone(t, root, ids[0]))
-	testassert.NoErr(t, os.Remove(control(root, "groups", taskStartGroup, ids[0], "current.json")))
+	testassert.NoErr(t, boardRemovePath(control(root, "groups", taskStartGroup, ids[0], "current.json")))
 	c = coordinatorRequestAfter(t, root, c)
 	testassert.NotNil(t, c.Members[ids[0]].Blocked, "%+v", c.Members[ids[0]])
 	testassert.Len(t, coordinatorReconcile(t, root, recoverMember(t, root, c, ids[0])).BlockedMembers(), 0)
@@ -478,11 +464,11 @@ func TestWrapUpEvidenceRecordsOnceAndStopsGit(t *testing.T) {
 	reconcile()
 	testassert.Eq(t, calls, 1, "an old wrap-up verifies once, got %d", calls)
 	path := control(root, "groups", coordinatorGroup, wrapUpEvidenceName(d.Input.ID))
-	e := testkit.ReadJSON[WrapUpGitEvidence](t, path)
+	e := boardReadJSON[WrapUpGitEvidence](t, path)
 	testassert.False(t, e.VerifiedBy != wrapUpVerifiedByReconcile || e.DispatchID != d.Input.ID, "%+v", e)
 	verify = func(context.Context, CoordinatorGitFacts) error { t.Fatal("Git ran again"); return nil }
 	reconcile()
-	testkit.WriteFile(t, path, strings.Replace(testkit.ReadFile(t, path), d.Input.ID, "wrap-other", 1))
+	boardWritePath(t, path, strings.Replace(boardReadPath(t, path), d.Input.ID, "wrap-other", 1))
 	broken := mustReconcile(t, root, coordinatorRequest(t, root, c), verify)
 	testassert.NotNil(t, broken.Members[a].Blocked, "evidence of another dispatch passed: %+v", broken.Members[a])
 }

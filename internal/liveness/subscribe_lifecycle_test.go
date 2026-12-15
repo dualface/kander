@@ -17,9 +17,9 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
 )
@@ -45,74 +45,20 @@ func TestSubscriptionReadStatusClassifiesServiceRefusals(t *testing.T) {
 	}
 }
 
-func TestSubscribeUnavailableCommittedFacts(t *testing.T) {
-	for _, mode := range []string{"prepared", "maintenance", "corrupt-journal", "reparse"} {
-		t.Run(mode, func(t *testing.T) {
-			root, opts, id := factsMember(t)
-			snapshot, err := board.ReadSnapshot(root, id)
-			testassert.NoErr(t, err)
-			switch mode {
-			case "prepared":
-				writePreparedOperation(t, root, id)
-			case "maintenance":
-				file, err := fs.OpenLockFile(root, filepath.Join(root, ".kander", "locks", "board.lock"))
-				testassert.NoErr(t, err)
-				lock, err := fs.LockExclusive(file)
-				if err != nil {
-					file.Close()
-					t.Fatal(err)
-				}
-				defer file.Close()
-				defer lock.Unlock()
-			case "corrupt-journal":
-				testassert.NoErr(t, os.WriteFile(filepath.Join(root, ".kander", "operations", "bad.json"), []byte("{"), 0600))
-			case "reparse":
-				if err = os.Symlink(snapshot.Entry.Path, filepath.Join(root, "todo", id)); err != nil {
-					t.Skipf("symlink unavailable: %v", err)
-				}
-			}
-			// Real reads; each failure advances the clock past the contention
-			// limit, so only a tolerated failure (a lock wait timeout or an
-			// unfinished transaction) earns exactly one retry.
-			script := installFailureCrossesWindow(t)
-			start := time.Now()
-			events, err := factsEvents(t, root, opts, nil)
-			testassert.False(t, err == nil || len(events) != 1, "normal facts emitted: %+v %v", events, err)
-			expected := "invalid"
-			if mode == "prepared" {
-				expected = "recoverable"
-			}
-			if mode == "maintenance" {
-				expected = "maintenance"
-			}
-			testassert.False(t, events[0].ReadStatus != expected || events[0].MembershipComplete || !events[0].ReconciliationRequired, "unsafe failure: %+v", events[0])
-			reads := 1
-			if mode == "maintenance" || mode == "prepared" {
-				reads = 2
-			}
-			testassert.Eq(t, script.callCount(), reads, "reads")
-			testassert.False(t, mode == "maintenance" && time.Since(start) > 2*subscriptionReadTimeout+time.Second, "unbounded maintenance wait")
-			raw, err := os.ReadFile(snapshot.Entry.Document)
-			testassert.False(t, err != nil || string(raw) != snapshot.Text, "subscriber repaired board")
-		})
-	}
-}
-
 func TestSubscriptionUsesRecoveredEpochDeadline(t *testing.T) {
 	root, opts, id := factsMember(t)
-	setLocation(t, currentEntry(t, root, id).Document, "codex wanted", "herdr:w1:t1:w1:p0")
+	setLocation(t, filepath.Join(root, currentEntry(t, root, id).Document), "codex wanted", "herdr:w1:t1:w1:p0")
 	d := prepareSubscriptionDispatch(t, root, id, "sync", time.Minute)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: d.Authorization})))
-	s, err := board.ReadSnapshot(root, id)
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: d.Authorization})))
+	s, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
-	d, err = board.ReadDispatch(root, id, d.Input.ID)
+	d, err = boardtest.ReadDispatch(root, id, d.Input.ID)
 	testassert.NoErr(t, err)
 	exit := board.WrapUpExitEvidence{Outcome: "stopped", CardRevision: s.Revision, Session: board.MetadataFrom(s.Text, "SESSION"), Window: board.MetadataFrom(s.Text, "WINDOW"), Owner: board.MetadataFrom(s.Text, "OWNER"), StartedAt: board.MetadataFrom(s.Text, "STARTED_AT"), ObservedAt: time.Now().UTC()}
-	next, err := board.ReauthorizeDispatch(root, id, d.Input.ID, d.Revision, exit)
+	next, err := boardtest.ReauthorizeDispatch(root, id, d.Input.ID, d.Revision, exit)
 	testassert.NoErr(t, err)
 	oldNow, oldLookPath := nowFn, lookPath
-	// Only the deadline is under test: the recorded address must not be probed
-	// through a herdr installed on the host.
+
 	lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 	t.Cleanup(func() { nowFn, lookPath = oldNow, oldLookPath })
 	for _, overdue := range []bool{false, true} {
@@ -134,7 +80,6 @@ func TestSubscriptionUsesRecoveredEpochDeadline(t *testing.T) {
 	}
 }
 
-// A new test process models subscriber restart without sharing memory or a cursor.
 func TestSubscribeRestartProcess(t *testing.T) {
 	if os.Getenv("KANDER_FACTS_CHILD") == "1" {
 		stop := make(chan struct{})
@@ -175,33 +120,29 @@ func TestGroupExpansionKeepsCommittedSnapshot(t *testing.T) {
 	group := "20260907-member-race-group"
 	var ids []string
 	for _, slug := range []string{"member-a", "member-b"} {
-		testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", slug, "member", "en", false)))
+		testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", slug, "member", "en", false)))
 		id := todayID(slug)
 		ids = append(ids, id)
-		s, err := board.ReadSnapshot(root, id)
+		s, err := boardtest.ReadSnapshot(root, id)
 		testassert.NoErr(t, err)
 		text := strings.Replace(s.Text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
-		testassert.NoErr(t, board.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}))
+		testassert.NoErr(t, boardtest.UpdateDocument(root, id, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: s.Revision}))
 	}
-	scanned, err := board.Scan(root)
+	scanned, err := boardtest.Scan(root)
 	testassert.NoErr(t, err)
-	fresh, err := board.ReadSnapshot(root, ids[0])
+	fresh, err := boardtest.ReadSnapshot(root, ids[0])
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, board.UpdateDocument(root, ids[0], board.UpdateOptions{Document: "spec.md", Text: fresh.Text + "\nupdated execution record\n", ExpectedRevision: fresh.Revision}))
-	// The update occurs after Scan and before the consumer reads its entries.
+	testassert.NoErr(t, boardtest.UpdateDocument(root, ids[0], board.UpdateOptions{Document: "spec.md", Text: fresh.Text + "\nupdated execution record\n", ExpectedRevision: fresh.Revision}))
 	membership := scanned.GroupMembership()
 	members, err := membership.Groups, membership.ErrFor()
 	testassert.False(t, err != nil || !reflect.DeepEqual(members[group], ids), "partial expansion returned: %+v, %v", members, err)
-	scanned, err = board.Scan(root)
+	scanned, err = boardtest.Scan(root)
 	testassert.NoErr(t, err)
 	membership = scanned.GroupMembership()
 	members, err = membership.Groups, membership.ErrFor()
 	testassert.False(t, err != nil || !reflect.DeepEqual(members[group], ids), "fresh expansion: %+v, %v", members, err)
 }
 
-// watchedGroupBoard builds a board with one subscription member, one watched
-// group holding a card, and one backlog card whose group ownership is broken in
-// the given way.
 func watchedGroupBoard(t *testing.T, brokenMetadata string) (string, subscribeOptions, string) {
 	t.Helper()
 	root, opts, _ := factsMember(t)
@@ -209,19 +150,19 @@ func watchedGroupBoard(t *testing.T, brokenMetadata string) (string, subscribeOp
 	_, path := makeWorking(t, "scope-watched", "Watched")
 	setTaskGroup(t, path, watched)
 	opts.Watch = []string{watched}
-	testassert.NoErr(t, testassert.ErrOf(board.NewTask(root, "chore", "scope-broken", "Broken", "en", false)))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.NewTask(root, "chore", "scope-broken", "Broken", "en", false)))
 	setMeta(t, filepath.Join(root, "backlog", todayID("scope-broken"), "spec.md"), "- TASK_GROUP:", brokenMetadata)
 	return root, opts, watched
 }
 
 func TestReadContextIgnoresCardsOutsideTheWatchedGroups(t *testing.T) {
 	root, opts, watched := watchedGroupBoard(t, "- TASK_GROUP: not a group id")
-	scanned, err := board.Scan(root)
+	scanned, err := boardtest.Scan(root)
 	testassert.NoErr(t, err)
 	testassert.NotNil(t, scanned.GroupMembership().ErrFor(), "the card under test is not actually broken")
 	s, err := newSubscription(opts)
 	testassert.NoErr(t, err)
-	facts, err := s.readContext(context.Background(), root)
+	facts, err := readSubscriptionFacts(s, context.Background(), root)
 	testassert.NoErr(t, err, "an unrelated broken card blocked the subscription")
 	testassert.Eq(t, len(facts.groups[watched]), 1, "watched members changed under narrowing")
 }
@@ -230,15 +171,15 @@ func TestReadContextStillBlocksOnOwnershipItCannotRuleOut(t *testing.T) {
 	root, opts, watched := watchedGroupBoard(t, "- TASK_GROUP: 20260908-other-group\n- TASK_GROUP: "+"20260908-watched-group")
 	s, err := newSubscription(opts)
 	testassert.NoErr(t, err)
-	testassert.Err(t, testassert.ErrOf(s.readContext(context.Background(), root)), "ownership that could hide a member of %s did not block", watched)
+	testassert.Err(t, testassert.ErrOf(readSubscriptionFacts(s, context.Background(), root)), "ownership that could hide a member of %s did not block", watched)
 }
 
 func TestSubscriptionShowsBlockedMembers(t *testing.T) {
 	root, opts, _ := factsMember(t)
 	id := opts.Members[0]
-	s, err := board.ReadSnapshot(root, id)
+	s, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
-	c, err := board.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: opts.Group, Owner: "coordinator", Token: "session-one", Basis: "fixture", Members: []string{id}})
+	c, err := boardtest.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: opts.Group, Owner: "coordinator", Token: "session-one", Basis: "fixture", Members: []string{id}})
 	testassert.NoErr(t, err)
 	opts.Refresh = 0.02
 	events := make(runtimeEvents, 64)
@@ -246,17 +187,15 @@ func TestSubscriptionShowsBlockedMembers(t *testing.T) {
 	defer cancel()
 	nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "snapshot" && len(e.Blocked) == 0 })
 	r := board.CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]board.CoordinatorObservation{id: {Revision: s.Revision, DispatchID: "stale-round", Epoch: 1}}}
-	c, _ = board.ReconcileCoordinator(context.Background(), root, r, nil)
+	c, _ = boardtest.ReconcileCoordinator(context.Background(), root, r, nil)
 	testassert.NotNil(t, c.Members[id].Blocked, "no block: %+v", c.Members[id])
 	event := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "member-blocked" })
 	testassert.Eq(t, event.Blocked[id], c.Members[id].Blocked.Reason, "reason missing")
 	r = board.CoordinatorReconcile{GroupID: c.GroupID, ExpectedRevision: c.Revision, Authority: c.Authority, Members: map[string]board.CoordinatorObservation{id: {Revision: s.Revision}}}
-	testassert.NoErr(t, testassert.ErrOf(board.ReconcileCoordinator(context.Background(), root, r, nil)))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.ReconcileCoordinator(context.Background(), root, r, nil)))
 	nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "member-blocked" && len(e.Blocked) == 0 })
 }
 
-// subscriberPolicyReads counts the policy reads of the observer and fails them
-// while failing is set.
 type subscriberPolicyReads struct {
 	count   atomic.Int32
 	failing atomic.Bool
@@ -275,7 +214,6 @@ func (r *subscriberPolicyReads) wrap(next http.Handler) http.Handler {
 	})
 }
 
-// writeSubscriberPolicy writes the next policy revision from the executor host.
 func writeSubscriberPolicy(t *testing.T, p *client.Project, branchMode string) api.ProjectPolicy {
 	t.Helper()
 	current, err := p.Policy(t.Context())
@@ -325,8 +263,7 @@ func TestSubscribeIgnoresAPolicyEventItAlreadyKnows(t *testing.T) {
 	service, executor := remoteSubscriptionServiceBehind(t, reads.wrap)
 	const group = "20261128-policy-known-group"
 	task := subscriptionRemoteCard(t, executor, "policy-known", group)
-	// The session already works with a later revision of the same epoch than
-	// the next event announces.
+
 	first := writeSubscriberPolicy(t, executor, "main-develop")
 	service.Info.Policy = &api.ProjectPolicy{Epoch: first.Epoch, Revision: 5}
 	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {
@@ -351,7 +288,7 @@ func TestSubscribeReadsThePolicyAfterAReset(t *testing.T) {
 	})
 	const group = "20261128-policy-reset-group"
 	subscriptionRemoteCard(t, executor, "policy-reset", group)
-	// The policy changed while the session was not looking; only the reset tells.
+
 	written := writeSubscriberPolicy(t, executor, "main-only")
 	events, err := runSingleRemote(t, service, subscribeOptions{Watch: []string{group}, Refresh: 0.01, Heartbeat: 3600}, func() {})
 	requireEventNames(t, events, err, "snapshot", "snapshot-reset", "policy-change")
@@ -400,7 +337,7 @@ fi
 	testassert.False(t, attention.Tasks[id] != "review" || attention.Dispatches[id].Accepted != nil || !attention.Dispatches[id].ConfirmationOverdue || !attention.Liveness[id].ObservedAt.After(*alive.Liveness[id].ObservedAt), "exit confused with acceptance: %+v", attention)
 	cancel()
 	<-done
-	actual, err := board.ReadDispatch(root, id, dispatch.Input.ID)
+	actual, err := boardtest.ReadDispatch(root, id, dispatch.Input.ID)
 	testassert.False(t, err != nil || actual.State != board.DispatchPrepared || actual.Attempts != 0, "executor automatically recovered: %+v %v", actual, err)
 }
 
@@ -414,8 +351,7 @@ func TestSubscriptionDispatchDeadlineDoesNotWaitForProbe(t *testing.T) {
 	cancel, done := runRuntimeSubscription(t, root, opts, events)
 	attention := nextRuntimeEvent(t, events, func(e groupEvent) bool { return e.Event == "dispatch-attention" })
 	testassert.False(t, !attention.Liveness[id].Collecting || attention.Liveness[id].Status != Unknown || !attention.Dispatches[id].ConfirmationOverdue, "slow probe hid deadline: %+v", attention)
-	// The attention event may precede the probe process: it never waits for one,
-	// and a slow dispatch write can leave the deadline already past at startup.
+
 	waitForBatchProbe(t, dir, "w1:p0")
 	cancel()
 	<-done
@@ -425,9 +361,8 @@ func TestSubscriptionDispatchDeadlineDoesNotWaitForProbe(t *testing.T) {
 func TestSubscriptionAcceptanceEndsConfirmationDeadline(t *testing.T) {
 	root, opts, id := factsMember(t)
 	dispatch := prepareSubscriptionDispatch(t, root, id, "sync", time.Minute)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: dispatch.Authorization})))
-	// Move only the observation clock beyond the immutable deadline; acceptance
-	// already persisted and must not become a synthetic completion timeout.
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(currentEntry(t, root, id), root, "working", board.MoveOptions{Authorization: dispatch.Authorization})))
+
 	oldNow := nowFn
 	nowFn = func() time.Time { return time.Now().Add(2 * time.Minute) }
 	t.Cleanup(func() { nowFn = oldNow })

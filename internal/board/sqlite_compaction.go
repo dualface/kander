@@ -18,29 +18,18 @@ func (s *Store) CompactReviewRuns(ctx context.Context, options CompactionOptions
 		options.Now = s.nowUTC()
 	}
 	if options.DryRun {
-		err = s.Read(ctx, func(r *ReadTx) error {
-			var e error
-			report, e = planAndDryRunCompactionTx(r, options)
-			return e
-		})
+		err = s.Read(ctx, func(r *ReadTx) error { var e error; report, e = planAndDryRunCompactionTx(r, options); return e })
 		return report, err
 	}
-	err = s.Write(ctx, func(tx *Tx) error {
-		var e error
-		report, e = tx.CompactReviewRuns(options)
-		return e
-	})
+	err = s.Write(ctx, func(tx *Tx) error { var e error; report, e = tx.CompactReviewRuns(options); return e })
 	return report, err
 }
 
 type sqliteCompactionTarget struct {
-	location string
-	name     string
-	taskID   string
-	groupDoc string
-	prefix   bool
-	files    int
-	bytes    int64
+	location, name, taskID, groupDoc string
+	prefix                           bool
+	files                            int
+	bytes                            int64
 }
 
 type sqliteCompactionPlan struct {
@@ -66,12 +55,18 @@ func (p *sqliteCompactionPlan) skip(id string, c CompactionCondition, reason str
 	}
 }
 
+func (p *sqliteCompactionPlan) finishReport(report *CompactionReport) {
+	for _, id := range sortedMapKeys(p.skipped) {
+		report.Skipped = append(report.Skipped, *p.skipped[id])
+	}
+	report.Warnings = slices.Clone(p.warnings)
+	slices.Sort(report.Warnings)
+}
+
 func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCompactionPlan, error) {
 	plan := &sqliteCompactionPlan{
-		runs:       map[string]ReviewRun{},
-		states:     map[string]reviewcompaction.State{},
-		skipped:    map[string]*SkippedRun{},
-		candidates: map[string][]sqliteCompactionTarget{},
+		runs: map[string]ReviewRun{}, states: map[string]reviewcompaction.State{},
+		skipped: map[string]*SkippedRun{}, candidates: map[string][]sqliteCompactionTarget{},
 	}
 	view, err := r.BoardView()
 	if err != nil {
@@ -103,7 +98,6 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 		settledGroups[g] = settled
 		return settled
 	}
-
 	paths, err := r.ListGroupDocuments(reviewControlGroup, "runs/")
 	if err != nil {
 		return nil, err
@@ -117,8 +111,7 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 			continue
 		}
 		var run ReviewRun
-		found, err := r.readGroupJSON(reviewControlGroup, p, &run)
-		if err != nil || !found || run.RunID != parts[1] {
+		if found, err := r.readGroupJSON(reviewControlGroup, p, &run); err != nil || !found || run.RunID != parts[1] {
 			plan.warnings = append(plan.warnings, "runs/"+parts[1]+": invalid intent")
 			continue
 		}
@@ -127,8 +120,7 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 
 	for _, id := range sortedMapKeys(plan.runs) {
 		run := plan.runs[id]
-		runFinal, published, batchClosed := true, true, true
-		membersFinal, groupOK, retention := true, true, true
+		runFinal, published, batchClosed, membersFinal, groupOK, retention := true, true, true, true, true, true
 		abandoned := run.Abandonment != nil
 		if run.Phase != "finalized" && !abandoned {
 			runFinal = false
@@ -142,8 +134,7 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 			}
 		}
 		if !abandoned {
-			_, closed, err := r.ReadGroupDocument(reviewControlGroup, closureName(run.BatchID))
-			if err != nil || !ValidReviewID(run.BatchID) || !closed {
+			if _, closed, err := r.ReadGroupDocument(reviewControlGroup, closureName(run.BatchID)); err != nil || !ValidReviewID(run.BatchID) || !closed {
 				batchClosed = false
 				plan.skip(id, CompactionBatchClosed, "batch "+run.BatchID+" is not closed")
 			}
@@ -177,21 +168,15 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 			finished = run.Abandonment.AbandonedAt
 		}
 		at, err := time.Parse(time.RFC3339Nano, finished)
-		switch {
-		case finished == "" || err != nil:
+		if finished == "" || err != nil {
 			retention = false
 			plan.skip(id, CompactionRetention, "run has no valid finish time")
-		case !at.Before(options.Now.Add(-options.OlderThan)):
+		} else if !at.Before(options.Now.Add(-options.OlderThan)) {
 			retention = false
 			plan.skip(id, CompactionRetention, "run finished at "+finished+", inside the retention period")
 		}
 		st, _ := stepReviewCompaction(reviewcompaction.Initial(reviewCompactionParams), reviewcompaction.EvalBase{
-			RunFinal:     runFinal,
-			Published:    published,
-			BatchClosed:  batchClosed,
-			MembersFinal: membersFinal,
-			GroupSettled: groupOK,
-			Retention:    retention,
+			RunFinal: runFinal, Published: published, BatchClosed: batchClosed, MembersFinal: membersFinal, GroupSettled: groupOK, Retention: retention,
 		})
 		plan.states[id] = st
 	}
@@ -200,18 +185,10 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 		changed = false
 		for _, id := range sortedMapKeys(plan.runs) {
 			prev := plan.runs[id].PreviousRunID
-			if prev == "" {
-				continue
-			}
 			prevState, hasPrev := plan.states[prev]
-			if !hasPrev {
-				continue
-			}
-			if !compactionBaseAndSuccessorOK(plan.states[id]) && compactionBaseAndSuccessorOK(prevState) {
-				next, ok := stepReviewCompaction(prevState, reviewcompaction.MarkSuccessorUnsettled{})
-				if ok && next != prevState {
-					plan.states[prev] = next
-					changed = true
+			if prev != "" && hasPrev && !compactionBaseAndSuccessorOK(plan.states[id]) && compactionBaseAndSuccessorOK(prevState) {
+				if next, ok := stepReviewCompaction(prevState, reviewcompaction.MarkSuccessorUnsettled{}); ok && next != prevState {
+					plan.states[prev], changed = next, true
 					plan.skip(prev, CompactionSuccessor, "successor run "+id+" is not settled")
 				}
 			}
@@ -243,19 +220,12 @@ func collectSQLiteCompactionTargets(r *ReadTx, run ReviewRun) ([]sqliteCompactio
 	var targets []sqliteCompactionTarget
 	for _, task := range run.TaskIDs {
 		for _, name := range compactedNames {
-			docPath := "reviews/" + run.RunID + "/" + name
-			data, found, err := r.ReadDocument(task, docPath)
+			data, found, err := r.ReadDocument(task, "reviews/"+run.RunID+"/"+name)
 			if err != nil {
 				return nil, err
 			}
 			if found {
-				targets = append(targets, sqliteCompactionTarget{
-					location: compactedCardPre + task,
-					name:     name,
-					taskID:   task,
-					files:    1,
-					bytes:    int64(len(data)),
-				})
+				targets = append(targets, sqliteCompactionTarget{location: compactedCardPre + task, name: name, taskID: task, files: 1, bytes: int64(len(data))})
 			}
 		}
 	}
@@ -266,13 +236,7 @@ func collectSQLiteCompactionTargets(r *ReadTx, run ReviewRun) ([]sqliteCompactio
 			return nil, err
 		}
 		if found {
-			targets = append(targets, sqliteCompactionTarget{
-				location: compactedOriginals,
-				name:     name,
-				groupDoc: groupDoc,
-				files:    1,
-				bytes:    int64(len(data)),
-			})
+			targets = append(targets, sqliteCompactionTarget{location: compactedOriginals, name: name, groupDoc: groupDoc, files: 1, bytes: int64(len(data))})
 		}
 	}
 	for _, loc := range []string{compactedInputs, compactedStaging} {
@@ -292,14 +256,7 @@ func collectSQLiteCompactionTargets(r *ReadTx, run ReviewRun) ([]sqliteCompactio
 					totalBytes += int64(len(data))
 				}
 			}
-			targets = append(targets, sqliteCompactionTarget{
-				location: loc,
-				name:     compactedTree,
-				groupDoc: prefix,
-				prefix:   true,
-				files:    len(docs),
-				bytes:    totalBytes,
-			})
+			targets = append(targets, sqliteCompactionTarget{location: loc, name: compactedTree, groupDoc: prefix, prefix: true, files: len(docs), bytes: totalBytes})
 		}
 	}
 	return targets, nil
@@ -312,19 +269,14 @@ func planAndDryRunCompactionTx(r *ReadTx, options CompactionOptions) (Compaction
 	}
 	var report CompactionReport
 	for _, id := range sortedMapKeys(plan.candidates) {
-		var cr CompactedRun
-		cr.RunID = id
+		cr := CompactedRun{RunID: id}
 		for _, target := range plan.candidates[id] {
 			cr.Files += target.files
 			cr.Bytes += target.bytes
 		}
 		addCompactedRun(&report, cr)
 	}
-	for _, id := range sortedMapKeys(plan.skipped) {
-		report.Skipped = append(report.Skipped, *plan.skipped[id])
-	}
-	report.Warnings = slices.Clone(plan.warnings)
-	slices.Sort(report.Warnings)
+	plan.finishReport(&report)
 	return report, nil
 }
 
@@ -351,8 +303,7 @@ func (tx *Tx) CompactReviewRuns(options CompactionOptions) (CompactionReport, er
 	}
 	var report CompactionReport
 	for _, id := range sortedMapKeys(plan.candidates) {
-		run := plan.runs[id]
-		targets := plan.candidates[id]
+		run, targets := plan.runs[id], plan.candidates[id]
 		prev, _, err := tx.readCompactionReceiptTx(id, run.TaskIDs)
 		if err != nil {
 			return CompactionReport{}, err
@@ -363,19 +314,10 @@ func (tx *Tx) CompactReviewRuns(options CompactionOptions) (CompactionReport, er
 				files = append(files, compactedFile{Location: target.location, Name: target.name, Bytes: target.bytes})
 			}
 		}
-		slices.SortFunc(files, func(a, b compactedFile) int {
-			return strings.Compare(a.Location+"/"+a.Name, b.Location+"/"+b.Name)
-		})
+		slices.SortFunc(files, func(a, b compactedFile) int { return strings.Compare(a.Location+"/"+a.Name, b.Location+"/"+b.Name) })
 		taskIDs := slices.Clone(run.TaskIDs)
 		slices.Sort(taskIDs)
-		receipt := compactionReceipt{
-			Schema:        1,
-			RunID:         id,
-			TaskIDs:       taskIDs,
-			Files:         files,
-			CompactedAt:   options.Now.UTC().Format(time.RFC3339),
-			KanderVersion: options.KanderVersion,
-		}
+		receipt := compactionReceipt{Schema: 1, RunID: id, TaskIDs: taskIDs, Files: files, CompactedAt: options.Now.UTC().Format(time.RFC3339), KanderVersion: options.KanderVersion}
 		if err := tx.putGroupJSON(pruneControlGroup, compactionReceiptName(id), receipt); err != nil {
 			return CompactionReport{}, err
 		}
@@ -410,10 +352,6 @@ func (tx *Tx) CompactReviewRuns(options CompactionOptions) (CompactionReport, er
 		}
 		addCompactedRun(&report, cr)
 	}
-	for _, id := range sortedMapKeys(plan.skipped) {
-		report.Skipped = append(report.Skipped, *plan.skipped[id])
-	}
-	report.Warnings = slices.Clone(plan.warnings)
-	slices.Sort(report.Warnings)
+	plan.finishReport(&report)
 	return report, nil
 }

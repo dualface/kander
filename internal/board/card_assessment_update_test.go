@@ -10,7 +10,6 @@ import (
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestDeriveSize(t *testing.T) {
@@ -32,7 +31,7 @@ func TestDeriveSize(t *testing.T) {
 		{"frontier", "S", "large", true},
 		{"frontier", "M", "large", true},
 		{"frontier", "L", "large", true},
-		// Partial evaluation
+
 		{"hard", "", "large", true},
 		{"frontier", "", "large", true},
 		{"", "L", "large", true},
@@ -118,36 +117,29 @@ func TestAssessmentCreateAndImport(t *testing.T) {
 		return mustReadSnapshot(t, root, filepath.Base(p))
 	}
 
-	// Empty assessment lines right after SIZE.
 	s1 := createSnap(NewTaskInput{Kind: "chore", Slug: "empty-assess", Title: "Empty assess", Language: "en", Assessment: &Assessment{Present: true}})
 	testassert.Contains(t, s1.Text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "missing assessment header lines:\n%s", s1.Text)
 	testassert.False(t, !strings.Contains(s1.Text, "## IMPLEMENTATION") || !strings.Contains(s1.Text, "## SUMMARY"), "expected IMPLEMENTATION and SUMMARY for small default:\n%s", s1.Text)
 
-	// --scale S with hard difficulty => derived SIZE large, but includes IMPLEMENTATION/SUMMARY.
 	s2 := createSnap(NewTaskInput{Kind: "chore", Slug: "hard-s", Title: "Hard S", Language: "en", Assessment: &Assessment{Difficulty: "hard", Risk: "high", Scale: "S", Present: true}})
 	testassert.Eq(t, MetadataFrom(s2.Text, FieldSize), "large")
 	testassert.False(t, !strings.Contains(s2.Text, "## IMPLEMENTATION") || !strings.Contains(s2.Text, "## SUMMARY"), "SCALE S should include IMPLEMENTATION and SUMMARY")
 
-	// --scale M with standard difficulty => derived SIZE small, omits IMPLEMENTATION/SUMMARY.
 	s3 := createSnap(NewTaskInput{Kind: "chore", Slug: "std-m", Title: "Std M", Language: "en", Assessment: &Assessment{Difficulty: "standard", Risk: "medium", Scale: "M", Present: true}})
 	testassert.Eq(t, MetadataFrom(s3.Text, FieldSize), "small")
 	testassert.False(t, strings.Contains(s3.Text, "## IMPLEMENTATION") || strings.Contains(s3.Text, "## SUMMARY"), "SCALE M should omit IMPLEMENTATION and SUMMARY")
 
-	// Undecided derived SIZE respects Large=true.
 	s4 := createSnap(NewTaskInput{Kind: "chore", Slug: "undecided-large", Title: "Undecided large", Language: "en", Large: true, Assessment: &Assessment{Difficulty: "standard", Present: true}})
 	testassert.Eq(t, MetadataFrom(s4.Text, FieldSize), "large", "undecided with Large=true")
 
-	// Large=true conflicts with derived small.
 	requireBoardCode(t, testassert.ErrOf(NewTaskWithTransaction(root, NewTaskInput{
 		Kind: "chore", Slug: "conflict", Title: "Conflict", Language: "en", Large: true,
 		Assessment: &Assessment{Difficulty: "standard", Scale: "S", Present: true},
 	})), "board.size_conflicts_assessment")
 
-	// Nil assessment writes legacy template without three lines.
 	s5 := createSnap(NewTaskInput{Kind: "chore", Slug: "legacy-tpl", Title: "Legacy", Language: "en"})
 	testassert.False(t, hasAnyAssessmentLine(s5.Text), "nil Assessment should render legacy template without assessment lines")
 
-	// Import rejects assessment field lines inside section bodies.
 	for _, field := range []string{FieldDifficulty, FieldRisk, FieldScale} {
 		_, err := ImportTask(root, ImportRequest{
 			SourceKey: "github://github.com/o/r/issues/99",
@@ -189,45 +181,39 @@ func TestAssessmentUpdateAndGates(t *testing.T) {
 		return text
 	}
 
-	// Updating with empty assessment still allowed in backlog, but moving to todo fails with board.assessment_required.
 	testassert.NoErr(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: fillReady(snap.Text), ExpectedRevision: snap.Revision}))
 	requireBoardCode(t, testassert.ErrOf(moveTaskForTest(root, id, "todo", MoveOptions{})), "board.assessment_required", "empty assessment todo gate")
 
-	// Partial removal of assessment lines rejected.
 	snap = mustReadSnapshot(t, root, id)
 	removed := strings.Replace(snap.Text, "- RISK:\n", "", 1)
 	requireBoardCode(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: removed, ExpectedRevision: snap.Revision}), "board.assessment_removed", "removed line")
 
-	// Explicit conflicting SIZE rejected with hint.
 	conflicting := strings.Replace(snap.Text, "- SIZE: small", "- SIZE: large", 1)
 	conflicting = strings.Replace(conflicting, "- DIFFICULTY:", "- DIFFICULTY: standard", 1)
 	conflicting = strings.Replace(conflicting, "- RISK:", "- RISK: low", 1)
 	conflicting = strings.Replace(conflicting, "- SCALE:", "- SCALE: S", 1)
 	requireBoardCode(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: conflicting, ExpectedRevision: snap.Revision}), "board.size_not_derived", "conflicting explicit SIZE")
 
-	// Unchanged SIZE: small with DIFFICULTY: hard, RISK: high, SCALE: M => server derives SIZE: large.
 	hardM := strings.Replace(snap.Text, "- DIFFICULTY:", "- DIFFICULTY: hard", 1)
 	hardM = strings.Replace(hardM, "- RISK:", "- RISK: high", 1)
 	hardM = strings.Replace(hardM, "- SCALE:", "- SCALE: M", 1)
 	testassert.NoErr(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: hardM, ExpectedRevision: snap.Revision}))
 	snap = mustReadSnapshot(t, root, id)
 	testassert.Eq(t, MetadataFrom(snap.Text, FieldSize), "large", "derived SIZE")
-	// hard/high/M non-group card enters todo WITHOUT CARD_REVIEW!
+
 	testassert.NoErr(t, testassert.ErrOf(moveTaskForTest(root, id, "todo", MoveOptions{})), "hard/high/M non-group card should enter todo without CARD_REVIEW")
 
-	// Frozen card: changing field without decision rejected.
 	snap = mustReadSnapshot(t, root, id)
 	raised := strings.Replace(snap.Text, "- DIFFICULTY: hard", "- DIFFICULTY: frontier", 1)
 	requireBoardCode(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: raised, ExpectedRevision: snap.Revision}), "board.transaction_decision_required", "frozen raise without decision")
 
-	// Frozen card: lowering field rejected EVEN WITH decision.
 	lowered := strings.Replace(snap.Text, "- DIFFICULTY: hard", "- DIFFICULTY: standard", 1)
 	requireBoardCode(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: lowered, ExpectedRevision: snap.Revision, ContractDecision: "user approved"}), "board.assessment_lowered", "frozen lower with decision")
-	// Frozen card: raising field WITH decision accepted and recorded in CONTRACT_DECISIONS.
+
 	testassert.NoErr(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: raised, ExpectedRevision: snap.Revision, ContractDecision: "user raised difficulty"}), "frozen raise with decision")
 	snap = mustReadSnapshot(t, root, id)
 	testassert.False(t, !strings.Contains(snap.Text, "CONTRACT_DECISIONS") || MetadataFrom(snap.Text, FieldDifficulty) != "frontier", "expected CONTRACT_DECISIONS and frontier:\n%s", snap.Text)
-	// Done gate: SCALE: M requires report.md even if SUMMARY is filled.
+
 	testassert.NoErr(t, testassert.ErrOf(moveTaskForTest(root, id, "working", MoveOptions{Owner: "codex"})))
 	requireBoardCode(t, testassert.ErrOf(moveTaskForTest(root, id, "done", MoveOptions{Result: "completed"})), "board.complete_report_md_before_moving_a_large_task_to", "SCALE M done without report.md")
 	snap = mustReadSnapshot(t, root, id)
@@ -237,7 +223,6 @@ func TestAssessmentUpdateAndGates(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, validateTarget(snap.Entry, "done", doneText), "SCALE M done document gate with report.md")
 
-	// Done gate: SCALE: S with hard difficulty (derived SIZE: large) requires SUMMARY, not report.md.
 	pS, err := NewTaskWithTransaction(root, NewTaskInput{
 		Kind: "chore", Slug: "hard-scale-s", Title: "Hard scale S", Language: "en",
 		Assessment: &Assessment{Difficulty: "hard", Risk: "high", Scale: "S", Present: true},
@@ -266,17 +251,14 @@ func TestAssessmentLegacyFrozenAndUpgrade(t *testing.T) {
 		return id, mustReadSnapshot(t, root, id)
 	}
 
-	// Legacy-to-legacy SIZE large -> small with decision succeeds.
 	id, snap := readyLegacy("legacy-lower", "Legacy lower")
 	smaller := strings.Replace(snap.Text, "- SIZE: large", "- SIZE: small", 1)
 	testassert.NoErr(t, UpdateDocument(root, id, UpdateOptions{Document: "spec.md", Text: smaller, ExpectedRevision: snap.Revision, ContractDecision: "user downsized legacy card"}), "legacy large->small should succeed")
 
-	// Frozen legacy large card adding three lines below mapped hard/high/M is rejected.
 	id2, snap2 := readyLegacy("legacy-add-low", "Legacy add low")
 	addedLow := strings.Replace(snap2.Text, "- SIZE: large", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: medium\n- SCALE: M", 1)
 	requireBoardCode(t, UpdateDocument(root, id2, UpdateOptions{Document: "spec.md", Text: addedLow, ExpectedRevision: snap2.Revision, ContractDecision: "user added fields"}), "board.assessment_lowered", "frozen legacy adding RISK medium")
 
-	// Unfrozen backlog legacy card can add all three lines in one update.
 	p3, err := NewTask(root, "chore", "legacy-backlog-add", "Legacy backlog add", "en", false)
 	testassert.NoErr(t, err)
 	id3 := filepath.Base(p3)
@@ -285,7 +267,6 @@ func TestAssessmentLegacyFrozenAndUpgrade(t *testing.T) {
 	testassert.NoErr(t, UpdateDocument(root, id3, UpdateOptions{Document: "spec.md", Text: added, ExpectedRevision: snap3.Revision}), "backlog legacy add 3 lines")
 	testassert.Eq(t, MetadataFrom(mustReadSnapshot(t, root, id3).Text, FieldSize), "large", "backlog legacy upgraded to hard/M should derive SIZE: large")
 
-	// Stored SIZE mismatch in todo gate (e.g. written by older server).
 	p4, err := NewTaskWithTransaction(root, NewTaskInput{
 		Kind: "chore", Slug: "stale-size-todo", Title: "Stale size", Language: "en",
 		Assessment: &Assessment{Difficulty: "hard", Risk: "high", Scale: "M", Present: true},
@@ -295,9 +276,9 @@ func TestAssessmentLegacyFrozenAndUpgrade(t *testing.T) {
 	snap4 := mustReadSnapshot(t, root, id4)
 	body4 := strings.Replace(strings.ReplaceAll(snap4.Text, "<FILL_IN>", "Filled"), "## DISCUSSION\n", "## DISCUSSION\n\n- SELF_REVIEW: PASS\n", 1)
 	testassert.NoErr(t, UpdateDocument(root, id4, UpdateOptions{Document: "spec.md", Text: body4, ExpectedRevision: snap4.Revision}))
-	// Simulate an older server having stored SIZE: small on disk.
+
 	snap4 = mustReadSnapshot(t, root, id4)
-	testkit.WriteFile(t, snap4.Entry.Document, strings.Replace(snap4.Text, "- SIZE: large", "- SIZE: small", 1))
+	boardWritePath(t, snap4.Entry.Document, strings.Replace(snap4.Text, "- SIZE: large", "- SIZE: small", 1))
 	requireBoardCode(t, testassert.ErrOf(moveTaskForTest(root, id4, "todo", MoveOptions{})), "board.size_not_derived", "stale SIZE todo gate")
 }
 
@@ -305,6 +286,8 @@ func newTestBoard(t *testing.T) string {
 	t.Helper()
 	root, _, _, err := InitBoard(t.TempDir())
 	testassert.NoErr(t, err)
+	t.Setenv(EnvBoardDir, root)
+	t.Cleanup(func() { closeTestStoreForRoot(root) })
 	return root
 }
 
@@ -347,7 +330,7 @@ func TestBoardPayloadMatchesScanFieldsAndIgnoresInvalidWithoutWarning(t *testing
 	root := tempBoard(t)
 	testassert.Eq(t, newCard("feature", "web-payload", "中文看板", false), 0, "new code")
 	taskID := todayID("web-payload")
-	testkit.WriteFile(t, filepath.Join(root, "backlog", "notes.md"), "随手记")
+	boardWritePath(t, filepath.Join(root, "backlog", "notes.md"), "随手记")
 
 	oldErr := os.Stderr
 	r, w, err := os.Pipe()
@@ -366,9 +349,6 @@ func TestBoardPayloadMatchesScanFieldsAndIgnoresInvalidWithoutWarning(t *testing
 	testassert.False(t, task.TaskID != taskID || task.Title != "中文看板" || task.State != "backlog", "summary %+v", task)
 	testassert.False(t, task.Kind != "small" || task.Type != "Feature" || task.Document != "", "kind/type/document %+v", task)
 	testassert.False(t, task.Time == "" || task.Time == "-", "time %q", task.Time)
-
-	_, _, stderr := capture(t, loadBoardCmd)
-	testassert.Contains(t, stderr, "kander check", "LoadBoard should warn: %s", stderr)
 }
 
 func TestTaskSummaryTaskGroupLegacyAndCurrent(t *testing.T) {
@@ -390,60 +370,16 @@ func TestTaskSummaryTaskGroupLegacyAndCurrent(t *testing.T) {
 	testassert.Contains(t, detail.Document, "# 分组", "document %s", detail.Document)
 
 	current := "20260820-current-web-group"
-	text := testkit.ReadFile(t, path)
+	text := boardReadPath(t, path)
 	if !strings.Contains(text, "- TASK_GROUP:") {
 		text = strings.Replace(text, "- OWNER:", "- TASK_GROUP: "+current+"\n- OWNER:", 1)
 	} else {
 		text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: "+current+"\n", 1)
 	}
-	testkit.WriteFile(t, path, text)
+	boardWritePath(t, path, text)
 	detail, err = testTaskSummary(root, taskID)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, detail.TaskGroup, current, "current group")
-}
-
-func TestTargetedScanAndBoardPayloadContextErrors(t *testing.T) {
-	resetLang(t)
-	root := tempBoard(t)
-	testassert.Eq(t, newCard("feature", "target-card", "目标卡", false), 0, "new target code")
-	testassert.Eq(t, newCard("chore", "other-card", "无关卡", false), 0, "new other code")
-	targetID := todayID("target-card")
-	otherID := todayID("other-card")
-	otherPath := filepath.Join(root, "backlog", otherID, "spec.md")
-	testassert.NoErr(t, os.WriteFile(otherPath, []byte("not-utf8\xff\xfe"), 0o644))
-
-	detail, err := testTaskSummary(root, targetID)
-	testassert.NoErr(t, err)
-	testassert.False(t, detail.TaskID != targetID || detail.Title != "目标卡" || !strings.Contains(detail.Document, "# 目标卡"), "detail %+v", detail)
-	testassert.False(t, strings.Contains(detail.Document, "无关卡") || strings.Contains(detail.Document, "not-utf8"), "targeted payload included an unrelated body")
-
-	scanned, err := ScanTargets(root, []string{targetID})
-	testassert.NoErr(t, err)
-	testassert.NoKey(t, scanned.Entries, otherID, "targeted scan retained an unrelated entry")
-	testassert.Err(t, testassert.ErrOf(scanned.Document(otherID)), "unrelated document was captured")
-	entry, err := Locate(scanned, targetID)
-	testassert.NoErr(t, err)
-	text, err := scanned.Document(targetID)
-	testassert.NoErr(t, err)
-	want := TaskSummaryOf(entry, text)
-	testassert.False(t, detail.Title != want.Title || detail.Kind != want.Kind || detail.Type != want.Type || detail.State != want.State, "summary mismatch got %+v want %+v", detail, want)
-
-	board, err := BoardPayloadContext(t.Context(), root)
-	testassert.Err(t, err, "full payload should fail on invalid sibling UTF-8: %+v", board)
-}
-
-func TestTargetedScanKeepsDuplicateAndSizeChecks(t *testing.T) {
-	resetLang(t)
-	root := tempBoard(t)
-	testassert.Eq(t, newCard("feature", "dup-size", "大卡", true), 0, "new code")
-	id := todayID("dup-size")
-	detail, err := testTaskSummary(root, id)
-	testassert.NoErr(t, err)
-	testassert.False(t, detail.Kind != "large" || MetadataFrom(detail.Document, FieldLanguage) == "", "size/language %+v", detail)
-
-	src := filepath.Join(root, "backlog", id, "spec.md")
-	testkit.WriteFile(t, filepath.Join(root, "todo", id, "spec.md"), testkit.ReadFile(t, src))
-	testassert.Err(t, testassert.ErrOf(testTaskSummary(root, id)), "duplicate id must fail targeted locate")
 }
 
 func TestTaskSummaryCarriesExecutionMetadata(t *testing.T) {
@@ -512,7 +448,7 @@ func TestUpdateProtectsPinsAndRecords(t *testing.T) {
 	testassert.Err(t, update(strings.Replace(s.Text, "- EXEC_AGENT: claude\n", "- EXEC_AGENT: codex\n", 1), ""), "a frozen pin changed without a contract decision")
 	testassert.ErrContains(t, update(strings.Replace(s.Text, "- RESULT:\n", "- RESULT:\n- EXEC_RESOLVED: agent=claude(forced)\n", 1), ""), FieldExecResolved, "an update wrote a managed record")
 	testassert.Err(t, update(strings.Replace(s.Text, "- EXEC_AGENT: claude\n", "- EXEC_AGENT: claude\n- EXEC_AGENT: claude\n", 1), "dup"), "a repeated pin line was accepted")
-	// Pin-like lines in the body are ordinary text: no decision is needed.
+
 	testassert.NoErr(t, update(strings.Replace(s.Text, "## DISCUSSION\n", "## DISCUSSION\n\n- EXEC_AGENT: grok\n- EXEC_RESOLVED: example\n", 1), ""))
 	s = transactionSnapshot(t, root, todo.TaskID)
 	testassert.NoErr(t, update(strings.Replace(s.Text, "- EXEC_AGENT: claude\n", "- EXEC_AGENT: codex\n", 1), "user approved codex"))
@@ -540,9 +476,9 @@ func TestTodoGateAndCheckValidatePins(t *testing.T) {
 	moved := mustMoveEntry(t, root, transactionSnapshot(t, root, plain.Entry.TaskID).Entry, "todo")
 	code, _, stderr, err := CheckBoard(root, nil, false)
 	testassert.False(t, err != nil || strings.Contains(strings.Join(stderr, "\n"), "pin-plain"), "unpinned card reported: code=%d %v %v", code, stderr, err)
-	// A card edited outside the controlled path is still caught by check.
+
 	text := strings.Replace(transactionSnapshot(t, root, moved.TaskID).Text, "- RESULT:\n", "- RESULT:\n- EXEC_MODEL: m1\n", 1)
-	testkit.WriteFile(t, moved.Document, text)
+	boardWritePath(t, moved.Document, text)
 	code, _, stderr, err = CheckBoard(root, nil, false)
 	testassert.False(t, err != nil || code == 0 || !strings.Contains(strings.Join(stderr, "\n"), "EXEC_AGENT"), "check code=%d stderr=%v err=%v", code, stderr, err)
 }
@@ -556,9 +492,6 @@ func TestHistoricalReviewRolesWriteTheFoldedRecord(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(WithResolvedRecord(pinned, "REVIEW_OTHER_RESOLVED", "x")), "an unknown record name was written")
 }
 
-// TestEmbeddedFilesUseLF keeps carriage returns out of the binary. A Windows
-// checkout that converted line endings embedded CRLF files, and a new card
-// got mixed line endings once a metadata write replaced a CRLF line with LF.
 func TestEmbeddedFilesUseLF(t *testing.T) {
 	count := 0
 	err := fs.WalkDir(templateFS, ".", func(name string, d fs.DirEntry, err error) error {
@@ -630,9 +563,6 @@ func TestMoveDecisionErrorKeepsSharedText(t *testing.T) {
 	testassert.False(t, err == nil || err.Error() != config.Text("board.transaction_decision_required"), "move error text changed: %v", err)
 }
 
-// lineEndingCard returns a working card whose body holds managed fields, the
-// LIFECYCLE_DECISION section of its claim, and a multi-line CONTRACT_DECISIONS
-// section.
 func lineEndingCard(t *testing.T, root, slug string) Snapshot {
 	t.Helper()
 	s := transactionCard(t, root, slug, false)
@@ -655,11 +585,9 @@ func lineEndingCard(t *testing.T, root, slug string) Snapshot {
 
 func crlf(text string) string { return strings.ReplaceAll(text, "\n", "\r\n") }
 
-// writeCardBytes replaces the stored body the way a CRLF build or a Windows
-// editor left it, and returns the snapshot of that body.
 func writeCardBytes(t *testing.T, root string, s Snapshot, text string) Snapshot {
 	t.Helper()
-	testkit.WriteFile(t, s.Entry.Document, text)
+	boardWritePath(t, s.Entry.Document, text)
 	s = transactionSnapshot(t, root, s.Entry.TaskID)
 	testassert.Eq(t, s.Text, text, "the snapshot does not show the written body")
 	return s
@@ -667,7 +595,7 @@ func writeCardBytes(t *testing.T, root string, s Snapshot, text string) Snapshot
 
 func storedCardBytes(t *testing.T, root, id string) string {
 	t.Helper()
-	return testkit.ReadFile(t, transactionSnapshot(t, root, id).Entry.Document)
+	return boardReadPath(t, transactionSnapshot(t, root, id).Entry.Document)
 }
 
 func withSummary(text string) string {

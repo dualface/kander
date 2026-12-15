@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -64,7 +63,6 @@ func (s *stubResolver) GetIssue(_ context.Context, repository Repository, number
 	return s.snapshot, s.issueErr
 }
 
-// useChinese pins the interface language so message assertions stay stable.
 func useChinese(t *testing.T) {
 	t.Helper()
 	t.Setenv(config.EnvLang, "cn")
@@ -230,7 +228,7 @@ func TestFormatErrorMessagesAndHints(t *testing.T) {
 
 func TestIssueHelpDoesNotResolve(t *testing.T) {
 	stub := &stubResolver{}
-	// A stale or missing installed contract adds the hint to run kander doctor on stderr.
+
 	onlyHint := func(stderr string) bool { return stderr == "" || strings.Contains(stderr, "kander doctor") }
 	code, stdout, stderr := runIssue(t, stub, "--help")
 	testassert.False(t, code != 0 || !onlyHint(stderr) || !strings.Contains(stdout, "kander issue"), "code=%d stdout=%q stderr=%q", code, stdout, stderr)
@@ -374,7 +372,6 @@ func TestIssueTriageReportsFailures(t *testing.T) {
 	testassert.Contains(t, stderr, "20260101-not-bound-task", "stderr")
 }
 
-// jsonObject parses text as one JSON object and a newline.
 func jsonObject(t *testing.T, text string) map[string]any {
 	t.Helper()
 	var object map[string]any
@@ -382,20 +379,18 @@ func jsonObject(t *testing.T, text string) map[string]any {
 	return object
 }
 
-// A failure with --json is the error object on stderr, with the code of the issue error kind
-// and the localized text, and nothing on stdout.
 func TestIssueFailureWithJSONIsAnErrorObject(t *testing.T) {
 	stub := &stubResolver{err: &Error{Kind: ErrorAmbiguousRemotes, Op: "remote", Candidates: []string{"github.com/a/b (origin)", "gitlab.com/c/d (mirror)"}}}
 	code, stdout, stderr := runIssue(t, stub, "repo", "--json")
 	testassert.False(t, code != 1 || stdout != "", "code=%d stdout=%q", code, stdout)
 	detail := jsonObject(t, stderr)["error"].(map[string]any)
 	testassert.False(t, detail["code"] != "issue_ambiguous_remotes" || !strings.Contains(detail["message"].(string), "github.com/a/b (origin)"), "stderr=%s", stderr)
-	// The failure of a query before any provider call keeps its exit status.
+
 	code, stdout, stderr = runIssue(t, &stubResolver{}, "list", "--state", "bogus", "--json")
 	testassert.False(t, code != 2 || stdout != "", "code=%d stdout=%q", code, stdout)
 	detail = jsonObject(t, stderr)["error"].(map[string]any)
 	testassert.Eq[any](t, detail["code"], "issue_invalid_query", "stderr=%s", stderr)
-	// A failure that is not an issue error is a plain failure.
+
 	code, _, stderr = runIssue(t, &stubResolver{issueErr: errPlain}, "show", "42", "--json")
 	detail = jsonObject(t, stderr)["error"].(map[string]any)
 	testassert.False(t, code != 1 || detail["code"] != "failed", "code=%d stderr=%s", code, stderr)
@@ -482,10 +477,6 @@ func TestResultCommandWithJSON(t *testing.T) {
 	testassert.False(t, detail["code"] != "failed" || !strings.Contains(detail["message"].(string), "simulated terminal failure"), "start stderr=%s", stderr)
 }
 
-// A launcher that takes the terminal is refused with --json before the evidence, the result
-// snapshot, or a receipt is written, with the code and exit status of an interactive form, so the
-// same request can be repeated without --json. The error keeps its status through the issue
-// command's own error wrapper.
 func TestTerminalLauncherIsRefusedBeforeAnythingIsWrittenWithJSON(t *testing.T) {
 	root, repo, id, fake := resultFixture(t)
 	oldStarter, oldGate := triageStarter, launcherGate
@@ -514,8 +505,8 @@ func TestTerminalLauncherIsRefusedBeforeAnythingIsWrittenWithJSON(t *testing.T) 
 		testassert.False(t, detail["code"] != command.CodeInteractive, "%s: stderr=%s", name, stderr)
 	}
 	testassert.False(t, started, "a session was started")
-	if _, err := os.Stat(board.CacheRoot(root)); err == nil {
-		entries, _ := os.ReadDir(board.CacheRoot(root))
+	if _, err := os.Stat(CacheRoot(root)); err == nil {
+		entries, _ := os.ReadDir(CacheRoot(root))
 		testassert.Eq(t, len(entries), 0, "the refusal left cache entries")
 	}
 }

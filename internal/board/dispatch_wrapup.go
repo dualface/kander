@@ -152,21 +152,8 @@ type WrapUpAuthority struct {
 	ConfirmBy time.Time              `json:"confirm_by"`
 }
 
-func AuthorizeDispatchWrapUpWithTransaction(root, task, id string, expected uint64, author, reason string, exit WrapUpExitEvidence, extensions ...TransactionExtension) (d Dispatch, err error) {
-	return authorizeDispatchWrapUpWithRunner(fileTxRunner(root), task, id, expected, author, reason, exit, extensions...)
-}
-
-func authorizeDispatchWrapUpWithRunner(run txRunner, task, id string, expected uint64, author, reason string, exit WrapUpExitEvidence, extensions ...TransactionExtension) (d Dispatch, err error) {
-	d, err = readDispatchWithRunner(run, task, id)
-	if err != nil {
-		return
-	}
-	scope, err := dispatchEvidenceScopeWithRunner(run, d.Input)
-	if err != nil {
-		return d, err
-	}
-	err = run(nil, scope, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(d) }()
+func (tx *Tx) AuthorizeDispatchWrapUpFull(task, id string, expected uint64, author, reason string, exit WrapUpExitEvidence) (d Dispatch, err error) {
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		var e error
 		d, e = readDispatch(tx, task, id)
 		if e != nil {
@@ -195,7 +182,7 @@ func authorizeDispatchWrapUpWithRunner(run txRunner, task, id string, expected u
 			return cycleErr
 		}
 		authorize.Outcome, authorize.Decided = kernelExitOutcome(exit), strings.TrimSpace(exit.Decision) != ""
-		authorize.Fresh = validDispatchExit(s, exit, time.Now())
+		authorize.Fresh = validDispatchExit(s, exit, tx.nowTime())
 		if !v.allows(v.state, authorize) {
 			return dispatchEvidenceError("fresh confirmed exit required")
 		}
@@ -208,7 +195,7 @@ func authorizeDispatchWrapUpWithRunner(run txRunner, task, id string, expected u
 		if e = tx.Put(task, dispatchPath(id, "execution-"+strconv.FormatUint(d.Authorization.Epoch, 10)), reviewJSON(d)); e != nil {
 			return e
 		}
-		now := time.Now().UTC()
+		now := tx.nowTime()
 		grant := WrapUpAuthority{Epoch: v.real(next.Epoch), Previous: d.Authorization, Author: author, Reason: reason, Exit: exit, IssuedAt: now, ConfirmBy: now.Add(120 * time.Second)}
 		d.Authorization.Epoch = grant.Epoch
 		d.Revision++
@@ -228,7 +215,7 @@ func authorizeDispatchWrapUpWithRunner(run txRunner, task, id string, expected u
 			return e
 		}
 		return tx.Put(task, "spec.md", text)
-	}, extensions...)
+	})
 	return
 }
 
@@ -353,17 +340,8 @@ func dispatchReviewRange(tx *Transaction, task string) (ReviewGitEdge, error) {
 	return ReviewGitEdge{Ancestor: span.base, Descendant: span.target()}, nil
 }
 
-func DispatchReviewRange(root, task string) (reviewRange ReviewGitEdge, err error) {
-	return dispatchReviewRangeWithRunner(fileTxRunner(root), task)
-}
-
-func dispatchReviewRangeWithRunner(run txRunner, task string) (reviewRange ReviewGitEdge, err error) {
-	scope, err := reviewGateScopeWithRunner(run, task, false)
-	if err != nil {
-		return ReviewGitEdge{}, err
-	}
-	scope.ReadOnly = true
-	err = run(nil, scope, func(tx *Transaction) error { var e error; reviewRange, e = dispatchReviewRange(tx, task); return e })
+func (r *ReadTx) DispatchReviewRange(task string) (reviewRange ReviewGitEdge, err error) {
+	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; reviewRange, e = dispatchReviewRange(tx, task); return e })
 	return
 }
 

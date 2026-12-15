@@ -18,46 +18,35 @@ import (
 	"github.com/dualface/kander/v2/internal/testassert"
 )
 
-// modelBounds are the search limits of one scenario. explore counts operations
-// from a seed; exit counts operations from a state to a finished board, with one
-// F.done as a single operation.
 type modelBounds struct {
 	explore int
 	exit    int
 }
 
-// modelBatchSize bounds the states expanded between two merges, and with them
-// the copies on disk at one time.
 const modelBatchSize = 64
 
 type modelEdge struct {
 	op    string
 	child int
-	exit  bool // false for an operation that does not count as a way out
+	exit  bool
 }
 
-// modelNode is one abstract state. Its world is released after expansion; the
-// diagnostics stay for classification.
 type modelNode struct {
 	key       string
 	world     *modelWorld
 	facts     *modelFacts
 	depth     int
 	seed      string
-	focus     string // the member whose operations this state's seed explores
+	focus     string
 	trace     []string
 	edges     []modelEdge
 	finished  bool
-	narrow    []string // limits the operations of a state that needs no full expansion
-	tailed    bool     // the F.done operations of this state ran
-	expanded  bool     // every operation of this state ran
+	narrow    []string
+	tailed    bool
+	expanded  bool
 	diagnosis modelDiagnosis
 }
 
-// modelSearch is the bounded graph of one scenario. The search keeps one world
-// per abstract state, so an exit costs edges of the graph instead of a walk per
-// state. Exits are searched on demand: most states finish through F.done, and
-// only the states that do not pay for a wider search.
 type modelSearch struct {
 	bounds     modelBounds
 	ops        []modelOp
@@ -88,9 +77,6 @@ func (s *modelSearch) worldRoot() string {
 	return filepath.Join(s.scratch, fmt.Sprintf("w%d", s.nextWorld.Add(1)))
 }
 
-// goalReached reports whether every card is terminal and, when a card rests in
-// done, the checkpoint accepts the final board. A group with no card in done
-// owes no exit: archive cleanup may already have removed what a reconcile reads.
 func (s *modelSearch) goalReached(w *modelWorld, f *modelFacts) (bool, error) {
 	delivered := false
 	for _, card := range f.cards {
@@ -106,7 +92,7 @@ func (s *modelSearch) goalReached(w *modelWorld, f *modelFacts) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer os.RemoveAll(c.root)
+	defer func() { closeTestStoreForRoot(c.root); _ = os.RemoveAll(c.root) }()
 	err = c.reconcileAll()
 	var infra modelInfraError
 	if errors.As(err, &infra) {
@@ -157,7 +143,7 @@ func (s *modelSearch) expand(n *modelNode, tailOnly bool) (x modelExpansion) {
 				}
 			}
 			if err = op.apply(c, m, n.facts); err != nil {
-				os.RemoveAll(c.root)
+				func() { closeTestStoreForRoot(c.root); _ = os.RemoveAll(c.root) }()
 				var infra modelInfraError
 				if errors.As(err, &infra) {
 					x.err = fmt.Errorf("%s: %w", name, err)
@@ -181,11 +167,9 @@ func (s *modelSearch) expand(n *modelNode, tailOnly bool) (x modelExpansion) {
 			}
 			x.violations = append(x.violations, modelCheckInvariants(n.facts, f, name)...)
 			child := modelChild{op: name, exit: !op.abandons, narrow: op.narrows, finished: finished, key: f.key(), world: c, facts: f}
-			// The index only grows between batches, so this read is safe and the merge
-			// sees the same result. Dropping the copy here keeps a batch's disk use
-			// to its new states: most children repeat a known state.
+
 			if _, known := s.index[child.key]; known {
-				os.RemoveAll(c.root)
+				func() { closeTestStoreForRoot(c.root); _ = os.RemoveAll(c.root) }()
 				child.world, child.facts = nil, nil
 			}
 			x.children = append(x.children, child)
@@ -200,10 +184,6 @@ func (s *modelSearch) add(world *modelWorld, facts *modelFacts, key string, dept
 	return len(s.nodes) - 1
 }
 
-// expandAll expands ids in batches, one after the other. Each batch expands in
-// parallel and merges in the fixed node and operation order, so the first path
-// to a state and the identifiers on that path do not depend on scheduling. It
-// returns the states the batches added.
 func (s *modelSearch) expandAll(ids []int, tailOnly bool) ([]int, error) {
 	var added []int
 	for batch := range slices.Chunk(ids, modelBatchSize) {
@@ -247,7 +227,7 @@ func (s *modelSearch) expandBatch(ids []int, tailOnly bool) ([]int, error) {
 		}
 	}
 	s.release(released)
-	modelParallel(len(discarded), func(at int) { os.RemoveAll(discarded[at]) })
+	modelParallel(len(discarded), func(at int) { func() { closeTestStoreForRoot(discarded[at]); _ = os.RemoveAll(discarded[at]) }() })
 	return added, nil
 }
 
@@ -255,15 +235,13 @@ func (s *modelSearch) release(ids []int) {
 	modelParallel(len(ids), func(at int) {
 		n := s.nodes[ids[at]]
 		if n.world != nil {
-			os.RemoveAll(n.world.root)
+			func() { closeTestStoreForRoot(n.world.root); _ = os.RemoveAll(n.world.root) }()
 			n.world = nil
 			n.facts = nil
 		}
 	})
 }
 
-// run explores every state inside the explore bound, then widens the search
-// only around the states that have no exit yet.
 func (s *modelSearch) run(seeds []modelSeed, start *modelWorld) error {
 	level := []int{}
 	for _, seed := range seeds {
@@ -277,7 +255,7 @@ func (s *modelSearch) run(seeds []modelSeed, start *modelWorld) error {
 		}
 		key := f.key()
 		if _, seen := s.index[key]; seen {
-			os.RemoveAll(w.root)
+			func() { closeTestStoreForRoot(w.root); _ = os.RemoveAll(w.root) }()
 			continue
 		}
 		id := s.add(w, f, key, 0, seed, w.trace)
@@ -307,7 +285,7 @@ func (s *modelSearch) run(seeds []modelSeed, start *modelWorld) error {
 			}
 		}
 		s.release(idle)
-		// One batch per pass: the next pass releases what this one resolved.
+
 		switch {
 		case len(tail) > 0:
 			_, err = s.expandBatch(tail[:min(len(tail), modelBatchSize)], true)
@@ -322,8 +300,6 @@ func (s *modelSearch) run(seeds []modelSeed, start *modelWorld) error {
 	}
 }
 
-// demand returns the states whose expansion can still give an exit to a state
-// inside the explore bound: those within exit-1 steps of a state with no exit.
 func (s *modelSearch) demand() map[int]bool {
 	distance := s.exitDistances()
 	reach := map[int]bool{}
@@ -349,9 +325,6 @@ func (s *modelSearch) demand() map[int]bool {
 	return reach
 }
 
-// modelParallel caps the workers: board paths are opened component by component,
-// and past eight workers the kernel's path walk contention costs more than the
-// extra workers return (measured in the report of card 20261030-composite-model-test-task).
 func modelParallel(count int, task func(int)) {
 	work := make(chan int)
 	var wg sync.WaitGroup
@@ -419,9 +392,6 @@ func (s *modelSearch) op(name string) (modelOp, bool) {
 
 func (s *modelSearch) opShared(name string) bool { op, ok := s.op(name); return ok && op.shared }
 
-// exitDistances answers, for every state, how many operations reach a finished
-// board. An archive or a trash is not a way out, so those edges do not count. A
-// state with no answer is absent.
 func (s *modelSearch) exitDistances() map[int]int {
 	reverse := make([][]int, len(s.nodes))
 	for id, n := range s.nodes {
@@ -452,8 +422,6 @@ func (s *modelSearch) exitDistances() map[int]int {
 	return distance
 }
 
-// deadStates returns the states inside the explore bound with no exit inside
-// the exit bound. Sorted keys make the list comparable between runs.
 func (s *modelSearch) deadStates() []*modelNode {
 	distance := s.exitDistances()
 	var dead []*modelNode
@@ -470,30 +438,27 @@ func (s *modelSearch) deadStates() []*modelNode {
 	return dead
 }
 
-// modelDiagnosis records why the board refuses to go on from a dead state.
 type modelDiagnosis struct {
 	facts  *modelFacts
-	mirror string   // the reconcile result of the state itself
-	tails  []string // the tail result of each card, on one copy in member order
-	final  string   // the reconcile result after the tails
+	mirror string
+	tails  []string
+	final  string
 }
 
 func (d modelDiagnosis) String() string {
 	return "reconcile=" + d.mirror + " | tails=" + strings.Join(d.tails, ", ") + " | final=" + d.final
 }
 
-// has reports whether any recorded refusal contains text.
 func (d modelDiagnosis) has(text string) bool {
 	return strings.Contains(d.mirror, text) || strings.Contains(d.final, text) || slices.ContainsFunc(d.tails, func(tail string) bool { return strings.Contains(tail, text) })
 }
 
-// diagnose replays the path to a dead state on a private copy.
 func (s *modelSearch) diagnose(start *modelWorld, n *modelNode) (d modelDiagnosis, err error) {
 	w, err := s.applySeed(start, modelSeed{name: n.seed, steps: n.trace})
 	if err != nil {
 		return d, fmt.Errorf("replay %s: %w", strings.Join(n.trace, " -> "), err)
 	}
-	defer os.RemoveAll(w.root)
+	defer func() { closeTestStoreForRoot(w.root); _ = os.RemoveAll(w.root) }()
 	if d.facts, err = w.read(); err != nil {
 		return d, err
 	}

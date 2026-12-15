@@ -367,11 +367,11 @@ func TestUploadRouteIsAReadyAuthorizedDomainRoute(t *testing.T) {
 
 func TestUploadValidationRefusalDoesNotExposeBoardContent(t *testing.T) {
 	source := v1Board(t)
-	view, err := board.InspectImportCards(source)
+	snap, err := board.ReadV1Directory(t.Context(), source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, card := range view.Entries {
+	for id, card := range snap.Cards {
 		if card.State == "working" {
 			editSpec(t, source, card.State, id, func(text string) string {
 				return strings.Replace(text, "- RESULT:", "- INTEGRATION_TARGET: private-invalid-target!\n- RESULT:", 1)

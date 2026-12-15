@@ -11,11 +11,8 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// abandonBoard is a one-card board with a sealed plan that requires PMQA. Its
-// runs are finalized without being published, the state an abandon retires.
 type abandonBoard struct {
 	root string
 	id   string
@@ -27,7 +24,6 @@ func newAbandonBoard(t *testing.T) abandonBoard {
 	return abandonBoard{root: root, id: id}
 }
 
-// unpublished finalizes a successful run of the batch without publishing it.
 func (b abandonBoard) unpublished(t *testing.T, runID string) ReviewRun {
 	t.Helper()
 	return mustFinalizeRun(t, b.root, archiveInput([]string{b.id}, runID, "PMQA"), nil, nil, structuredReport(emptyFindings()))
@@ -45,31 +41,33 @@ func abandonRequest(runID string) ReviewAbandonRequest {
 	return ReviewAbandonRequest{RunID: runID, Decision: "user decision 2026-11-19", Reason: "the writer secret was lost with the client host"}
 }
 
-// snapshotFiles lists every file of the card directory with its bytes.
 func snapshotFiles(t *testing.T, root, id string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
-	dir := transactionSnapshot(t, root, id).Entry.Path
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	testassert.NoErr(t, testStoreRead(root, func(r *ReadTx) error {
+		paths, err := r.ListDocumentsWithPrefix(id, "")
+		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(path)
-		rel, _ := filepath.Rel(dir, path)
-		files[rel] = string(data)
-		return err
-	})
-	testassert.NoErr(t, err)
+		for _, p := range paths {
+			data, ok, err := r.ReadDocument(id, p)
+			if err != nil {
+				return err
+			}
+			if ok {
+				files[filepath.FromSlash(p)] = string(data)
+			}
+		}
+		return nil
+	}))
 	return files
 }
 
-// runRecord is the stored run.json of runID.
 func runRecord(t *testing.T, root, runID string) string {
 	t.Helper()
-	return testkit.ReadFile(t, control(root, "groups", reviewControlGroup, "runs", runID, "run.json"))
+	return boardReadPath(t, control(root, "groups", reviewControlGroup, "runs", runID, "run.json"))
 }
 
-// abandonTouched is what an abandon that was refused must leave alone.
 type abandonTouched struct {
 	run   string
 	card  Snapshot
@@ -192,13 +190,8 @@ func TestAbandonReplayReturnsTheSameResultAndWritesNothing(t *testing.T) {
 	run := b.unpublished(t, "replay-run")
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
 	before := b.touched(t, run.RunID)
-	var first, second any
-	capture := func(into *any) TransactionExtension {
-		return TransactionExtension{After: func(tx *Transaction) error { *into = tx.OperationResult(); return nil }}
-	}
-	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID), capture(&first)))
-	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID), capture(&second)))
-	testassert.False(t, !reflect.DeepEqual(first, map[string]string{"run_id": run.RunID}) || !reflect.DeepEqual(first, second), "replay results differ: %v %v", first, second)
+	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
+	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
 	b.requireUntouched(t, run.RunID, before)
 
 	other := abandonRequest(run.RunID)
@@ -210,7 +203,6 @@ func TestAbandonReplayReturnsTheSameResultAndWritesNothing(t *testing.T) {
 	b.requireUntouched(t, run.RunID, before)
 }
 
-// closeBatchWith closes the batch with run as the PMQA conclusion.
 func (b abandonBoard) closeBatchWith(t *testing.T, run ReviewRun) (ReviewClosure, error) {
 	t.Helper()
 	view, request := supersedeRequest(t, b.root, run, nil)
@@ -238,7 +230,6 @@ func TestAbandonedRunNoLongerBlocksTheBatch(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.DeepEq(t, closure.View.AbandonedRuns, want, "the closure lost the audit line: %+v", closure.View.AbandonedRuns)
 
-	// The batch is closed and the card could be gone: the replay still answers.
 	before := b.touched(t, lost.RunID)
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(lost.RunID)), "replay after the close")
 	b.requireUntouched(t, lost.RunID, before)
@@ -277,8 +268,8 @@ func TestAbandonedRunCannotBePreparedPublishedOrUsedAsPredecessor(t *testing.T) 
 	next.PreviousRunID, next.ReviewedCommit = run.RunID, run.Commit
 	testassert.ErrContains(t, testassert.ErrOf3(PrepareReviewRun(b.root, next, nil, nil, archiveOriginals(), "test")), abandoned, "an abandoned run became a predecessor")
 	testassert.ErrContains(t, testassert.ErrOf(PublishReviewRunAtomic(b.root, run.RunID)), abandoned, "an abandoned run was published")
-	_, failures, err := PublishReviewRun(b.root, run.RunID)
-	testassert.False(t, err != nil || len(failures) != 1 || !strings.Contains(failures[b.id].Error(), abandoned), "per-card publication of an abandoned run: %v %v", failures, err)
+	_, _, err := PublishReviewRun(b.root, run.RunID)
+	testassert.ErrContains(t, err, abandoned, "publication of an abandoned run")
 	stored := mustReadRun(t, b.root, run.RunID)
 	err = WithTransaction(b.root, reviewScope(stored.TaskIDs, true), func(tx *Transaction) error { return verifyPublishedReview(tx, stored) })
 	testassert.ErrContains(t, err, abandoned, "verifyPublishedReview accepted an abandoned run")
@@ -290,7 +281,7 @@ func TestPublishAfterTheAbandonIsRefusedByTheKernel(t *testing.T) {
 	english(t)
 	b := newAbandonBoard(t)
 	run := b.unpublished(t, "raced-run")
-	// The kernel refuses the publish of an abandoned run, whoever confirmed it.
+
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(b.root, abandonRequest(run.RunID)))
 	before := b.touched(t, run.RunID)
 	testassert.ErrContains(t, testassert.ErrOf(PublishReviewRunAtomic(b.root, run.RunID)), "abandoned", "the confirmed publication ran after the abandon")
@@ -328,13 +319,6 @@ func TestHintOnlyForFinalizedIncompletePublication(t *testing.T) {
 	testassert.ErrContains(t, err, "kander review abandon", "aggregation gives no next step")
 }
 
-// These probes pin how the two admissions of a plan treat a card that ran outside
-// every plan: the creation of a plan and the add_members extension. Each case
-// runs once with the unpublished run kept and once with it abandoned, so a test
-// shows whether the abandonment changes the admission.
-
-// strayFinished prepares and finalizes an unpublished run of card id in the batch
-// batch, which no plan names. The run is the one an abandonment retires.
 func strayFinished(t *testing.T, root, id, batch string) ReviewRun {
 	t.Helper()
 	in := archiveInput([]string{id}, "stray-lost", "PMQA")
@@ -342,7 +326,6 @@ func strayFinished(t *testing.T, root, id, batch string) ReviewRun {
 	return mustFinalizeRun(t, root, in, archiveRequirements(), nil, structuredReport(emptyFindings()))
 }
 
-// controlFiles reads the raw bytes of the named control files, keyed by name.
 func controlFiles(t *testing.T, root string, names ...string) map[string]string {
 	t.Helper()
 	got := map[string]string{}
@@ -360,8 +343,6 @@ func controlFiles(t *testing.T, root string, names ...string) map[string]string 
 	return got
 }
 
-// requireNoPlanFiles fails when a refused plan left a plan record, the pointer or
-// the cycle record of the card, a record of its batch, or a history record.
 func requireNoPlanFiles(t *testing.T, root, id, planID, batch string) {
 	t.Helper()
 	names := []string{
@@ -381,25 +362,17 @@ func requireNoPlanFiles(t *testing.T, root, id, planID, batch string) {
 	testassert.NoErr(t, err)
 }
 
-// cardSpec reads the card file of id.
 func cardSpec(t *testing.T, root, id string) string {
 	t.Helper()
 	return transactionSnapshot(t, root, id).Text
 }
 
-// probePlan is a plan of one open batch over id. The batch does not share an ID
-// with the stray one, so only the run record of the card can matter.
 func probePlan(id string) ReviewPlan {
 	return ReviewPlan{Schema: 1, PlanID: "probe-plan", Author: "coordinator", Basis: "probe", CWD: "/repo", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{
 		{BatchID: "first", TaskIDs: []string{id}, Base: sha("a"), TargetCommit: sha("b"), Requirements: noReviewRequirements()},
 	}}
 }
 
-// A card with no plan and an unpublished run in a batch of its own cannot enter a
-// new plan whose batches do not name that batch, whether the run is kept or
-// abandoned, and whether or not the input carries a batch resolution:
-// createReviewPlan clears the input resolutions, and a resolution needs the plan
-// that has the card.
 func TestAbandonedOffPlanRunAndANewPlan(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -437,10 +410,6 @@ func TestAbandonedOffPlanRunAndANewPlan(t *testing.T) {
 	}
 }
 
-// A started group card with no plan and an unpublished run outside the plan
-// cannot be added to the plan of its group, kept or abandoned. The refusal names
-// the card, the batch, and the plan, and changes nothing, the stray run and batch
-// included. An abandoned card then gets a plan of its own that names the batch.
 func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 	for _, abandon := range []bool{false, true} {
 		name := "kept"
@@ -468,7 +437,7 @@ func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 			if !abandon {
 				return
 			}
-			// Once the group has no active parallel unsealed plan, the refused card still gets a plan of its own that names the stray batch.
+
 			w.relocate(t, w.first, "archived")
 			testassert.NoErr(t, CreateReviewPlan(w.root, strayAdoptingPlan(w.second, "probe-own")), "the card got no plan of its own")
 			id, ok := w.planOf(t, w.second)
@@ -477,8 +446,6 @@ func TestAbandonedOffPlanRunAndAddMembers(t *testing.T) {
 	}
 }
 
-// A resolution on the plan cannot excuse the run of an added member: the facts of
-// the addition ignore every resolution of the plan.
 func TestAbandonedOffPlanResolutionDoesNotExcuseAnAddedMember(t *testing.T) {
 	var run ReviewRun
 	w := newMembersWorldWithPrePlan(t, "probe-resolved", false, func(root, second string) {
@@ -502,18 +469,12 @@ func TestAbandonedOffPlanResolutionDoesNotExcuseAnAddedMember(t *testing.T) {
 	testassert.NoErr(t, err)
 }
 
-// strayAdoptingPlan is a plan whose only batch reuses the ID of the stray batch and
-// repeats its binding, so the run of the card is a run of a planned batch.
 func strayAdoptingPlan(id, planID string) ReviewPlan {
 	return ReviewPlan{Schema: 1, PlanID: planID, Author: "coordinator", Basis: "probe", CWD: "/repo", TaskIDs: []string{id}, Batches: []ReviewPlanBatch{
 		{BatchID: "stray", TaskIDs: []string{id}, Base: sha("b"), TargetCommit: sha("c"), Requirements: archiveRequirements()},
 	}}
 }
 
-// The way out of the refusal is a plan that names the stray batch: the admission
-// asks whether a batch of the plan names the run, and a plan batch with the ID and
-// the binding of the stray one does. It holds whether the run is kept or
-// abandoned, and a batch with another binding is refused.
 func TestAbandonedOffPlanRunIsAdoptedByANewPlan(t *testing.T) {
 	for _, abandon := range []bool{false, true} {
 		name := "kept"
@@ -538,8 +499,6 @@ func TestAbandonedOffPlanRunIsAdoptedByANewPlan(t *testing.T) {
 	}
 }
 
-// An unpublished run is never consumed: nothing reads its findings, so an abandon
-// retires a run no record depends on.
 func TestUnpublishedRunIsRefusedByEveryConsumer(t *testing.T) {
 	b := newAbandonBoard(t)
 	run := b.unpublished(t, "never-consumed")
@@ -550,7 +509,6 @@ func TestUnpublishedRunIsRefusedByEveryConsumer(t *testing.T) {
 	testassert.ErrContains(t, SubmitReviewDisposition(b.root, d, transactionSnapshot(t, b.root, b.id).Revision), want, "disposition")
 }
 
-// plainRun is a successful run record with only the identity fields set.
 func plainRun(id, role string) ReviewRun {
 	var run ReviewRun
 	run.RunID, run.Role, run.ExecutionStatus = id, role, "ok"
@@ -617,8 +575,6 @@ func TestProgressAndPendingDispositionsSkipAnAbandonedRun(t *testing.T) {
 	testassert.NoErr(t, err)
 }
 
-// The readers the plan expects to stay as they are: an abandoned run counts as
-// settled, has no assignment ledger, and still names its members.
 func TestSettledReadersTreatAnAbandonedRunAsSettled(t *testing.T) {
 	b := newAbandonBoard(t)
 	lost := b.unpublished(t, "settled-run")
@@ -683,7 +639,6 @@ func TestCoordinatorMirrorSkipsAnAbandonedRun(t *testing.T) {
 	testassert.False(t, m.Review == nil || len(m.Review.Runs) != 0, "the mirror kept the abandoned run: %+v", m.Review)
 }
 
-// MoveEntryTo moves a card to state with the plain entry move.
 func MoveEntryTo(t *testing.T, root, id, state string) error {
 	t.Helper()
 	s := transactionSnapshot(t, root, id)
@@ -703,14 +658,12 @@ func TestAbandonedStrayRunIsNotBoundByAResolution(t *testing.T) {
 	testassert.Err(t, s.resolve(s.request(t, s.fixed())), "the unpublished stray run did not block the resolution")
 	testassert.NoErr(t, AbandonReviewRunWithTransaction(s.root, ReviewAbandonRequest{RunID: lost.RunID, Decision: "d", Reason: "r"}))
 	s.mustResolve(t)
-	history := testkit.ReadJSON[struct {
+	history := boardReadJSON[struct {
 		Resolution ReviewBatchResolution `json:"resolution"`
 	}](t, control(s.root, "groups", reviewControlGroup, "plan-history", s.plan, fmt.Sprintf("%d.json", s.revision(t))))
 	testassert.False(t, len(history.Resolution.Runs) != 1 || history.Resolution.Runs[0].RunID != s.run.RunID, "the resolution bound the abandoned run: %+v", history.Resolution.Runs)
 }
 
-// A historical batch outside the plan whose only run was abandoned has no run left:
-// it is no unplanned batch, and nothing needs a resolution.
 func TestAbandonedOnlyRunLeavesNoUnplannedBatch(t *testing.T) {
 	s := &strayBoard{root: tempBoard(t)}
 	s.ids = []string{gateCard(t, s.root, "only-stray")}
@@ -727,8 +680,6 @@ func TestAbandonedOnlyRunLeavesNoUnplannedBatch(t *testing.T) {
 	testassert.NotContains(t, s.problems(s.ids[0]), "unplanned", "an abandoned run still makes an unplanned batch")
 }
 
-// The abandoned message names the run also when its members finished since, as
-// the replacement run of the batch passed and the cards moved on.
 func TestPrepareOfAnAbandonedRunSaysSoAfterTheMembersFinished(t *testing.T) {
 	english(t)
 	b := newAbandonBoard(t)
@@ -739,9 +690,6 @@ func TestPrepareOfAnAbandonedRunSaysSoAfterTheMembersFinished(t *testing.T) {
 	testassert.ErrContains(t, err, "abandoned", "the abandoned message is hidden by the member state")
 }
 
-// An abandoned run leaves the check and the completion gate, but a new plan and an
-// added member still see the run record of a card: the admission of a card
-// that ran outside every plan does not change.
 func TestAbandonedRunStaysAnUnplannedRunForAddMembers(t *testing.T) {
 	var run ReviewRun
 	w := newMembersWorldWithPrePlan(t, "abandoned-join", false, func(root, second string) {

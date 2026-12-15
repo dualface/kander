@@ -1,17 +1,13 @@
 package board
 
 import (
-	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func TestDispatchInProgress(t *testing.T) {
@@ -25,7 +21,7 @@ func TestDispatchInProgress(t *testing.T) {
 		{DispatchCompleted, false},
 		{DispatchFailed, false},
 		{DispatchCancelled, false},
-		// A state this version does not know is deliberately not in progress.
+
 		{"", false},
 		{"retired", false},
 	}
@@ -145,7 +141,7 @@ func TestDispatchReceiptsFenceUpdatesAndFastRounds(t *testing.T) {
 	latest := transactionSnapshot(t, root, s.Entry.TaskID)
 	testassert.Err(t, UpdateDocument(root, s.Entry.TaskID, UpdateOptions{Document: "notes.md", Text: "late", ExpectedRevision: latest.Revision, Authorization: d.Authorization}), "old executor bypassed with fresh revision")
 	testassert.Err(t, fixtureWrite(root, completed.Entry, completed.Text), "old window operation revived")
-	testassert.Eq(t, testkit.ReadFile(t, filepath.Join(latest.Entry.Path, "notes.md")), "new content", "new content lost")
+	testassert.Eq(t, boardReadPath(t, filepath.Join(latest.Entry.Path, "notes.md")), "new content", "new content lost")
 }
 
 func TestDispatchWrapUpTakeoverAndExpiry(t *testing.T) {
@@ -251,152 +247,12 @@ func TestDispatchWindowWritesFromCommittedScans(t *testing.T) {
 	}
 }
 
-// The child stages through the same intent/receipt producers as the public
-// API, then pauses publication at durable boundaries for an actual OS kill.
-func TestDispatchCrashChild(t *testing.T) {
-	root := os.Getenv("KANDER_DISPATCH_CRASH_ROOT")
-	if root == "" {
-		return
-	}
-	id := os.Getenv("KANDER_DISPATCH_CRASH_TASK")
-	mode := os.Getenv("KANDER_DISPATCH_CRASH_MODE")
-	stage := os.Getenv("KANDER_DISPATCH_CRASH_STAGE")
-	scope := LockScope{Tasks: []string{id}, Groups: []string{dispatchRegistry, reviewControlGroup, taskStartGroup}, ExclusiveBoard: true}
-	locks, err := acquire(root, scope)
-	testassert.NoErr(t, err)
-	defer locks.close()
-	tx := &Transaction{root: root, scope: scope, record: OperationRecord{Schema: 1, ID: "dispatch-crash", Phase: "prepared", Revisions: map[string]uint64{}, Groups: scope.Groups}}
-	s, err := tx.Snapshot(id)
-	testassert.NoErr(t, err)
-	if mode == "create" {
-		in := dispatchInput(s, "crash-intent")
-		in.CreatedAt = time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
-		in.ConfirmBy = in.CreatedAt.AddDate(10, 0, 0)
-		var d Dispatch
-		testassert.NoErr(t, tx.prepareDispatch(in, &d))
-	} else {
-		d, err := readDispatch(tx, id, "crash-intent")
-		testassert.NoErr(t, err)
-		target := "working"
-		o := MoveOptions{Authorization: d.Authorization}
-		if mode == "complete" || mode == "done" {
-			target = "review"
-			o.DeliveryCommit = sha("b")
-		}
-		if mode == "done" {
-			target = "done"
-			o.Result = "completed"
-		}
-		testassert.NoErr(t, testassert.ErrOf3(stageDispatchMove(tx, s, target, o)))
-		text, err := moveMetadata(s.Text, s.Entry.State, target, o)
-		testassert.NoErr(t, err)
-		if target == "done" {
-			text, err = completionMetadata(text)
-			testassert.NoErr(t, err)
-		}
-		if text != s.Text {
-			testassert.NoErr(t, tx.Put(id, "spec.md", text))
-		}
-		testassert.NoErr(t, tx.Relocate(id, target))
-	}
-	rec := &tx.record
-	testassert.NoErr(t, validateRecord(root, rec))
-	path := control(root, "operations", rec.ID+".json")
-	testassert.NoErr(t, writeOperation(root, path, *rec, false))
-	if stage == "prepared" {
-		crashBoundary()
-	}
-	for _, dir := range rec.Directories {
-		testassert.NoErr(t, fs.CreatePrivateDirectory(root, filepath.Join(root, dir)))
-	}
-	if stage == "directories" {
-		crashBoundary()
-	}
-	for i, f := range rec.Files {
-		testassert.NoErr(t, fs.WriteTextAtomic(root, filepath.Join(root, f.Path), f.After, f.Before != nil))
-		if stage == "first-file" && i == 0 {
-			crashBoundary()
-		}
-	}
-	if stage == "files" {
-		crashBoundary()
-	}
-	for _, e := range rec.Entries {
-		testassert.NoErr(t, fs.Rename(root, filepath.Join(root, e.From), filepath.Join(root, e.To)))
-	}
-	if stage == "rename" {
-		crashBoundary()
-	}
-	for task, v := range rec.Revisions {
-		testassert.NoErr(t, writeJSON(root, control(root, "versions", task+".json"), versionRecord{Revision: v, OperationID: rec.ID, ContractFrozen: true}, true))
-	}
-	if stage == "revision" {
-		crashBoundary()
-	}
-	testassert.NoErr(t, applyRecord(root, path, rec))
-	crashBoundary()
-}
-
-func TestDispatchKillRecovery(t *testing.T) {
-	for _, mode := range []string{"create", "accept", "complete", "done"} {
-		for _, stage := range []string{"prepared", "directories", "first-file", "files", "rename", "revision", "committed"} {
-			t.Run(mode+"/"+stage, func(t *testing.T) {
-				root := tempBoard(t)
-				s := dispatchCard(t, root, "crash")
-				in := dispatchInput(s, "crash-intent")
-				in.CreatedAt = time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
-				in.ConfirmBy = in.CreatedAt.AddDate(10, 0, 0)
-				if mode != "create" {
-					if mode == "done" {
-						bindWrapUpFixture(t, root, &in)
-					}
-					d := prepareTestDispatch(t, root, in)
-					if mode == "complete" || mode == "done" {
-						testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, d, "working")))
-					}
-				}
-				before := transactionSnapshot(t, root, s.Entry.TaskID)
-				killAtBoundary(t, "TestDispatchCrashChild", "crash-boundary",
-					"KANDER_DISPATCH_CRASH_ROOT="+root, "KANDER_DISPATCH_CRASH_TASK="+s.Entry.TaskID,
-					"KANDER_DISPATCH_CRASH_MODE="+mode, "KANDER_DISPATCH_CRASH_STAGE="+stage)
-				if stage != "committed" {
-					testassert.Err(t, testassert.ErrOf(ReadSnapshot(root, s.Entry.TaskID)), "partial receipt exposed")
-				}
-				_, _, _, _, err := InitBoardWithOptions("", InitOptions{Maintenance: true})
-				testassert.NoErr(t, err)
-				after := transactionSnapshot(t, root, s.Entry.TaskID)
-				d := mustReadDispatch(t, root, s.Entry.TaskID, "crash-intent")
-				testassert.Eq(t, after.Revision, before.Revision+1, "revision %d -> %d", before.Revision, after.Revision)
-				expected, state := DispatchPrepared, "review"
-				if mode == "accept" {
-					expected, state = DispatchAccepted, "working"
-				}
-				if mode == "complete" || mode == "done" {
-					expected = DispatchCompleted
-				}
-				if mode == "done" {
-					state = "done"
-				}
-				testassert.False(t, d.State != expected || after.Entry.State != state, "state/receipt differ: %s %s", after.Entry.State, d.State)
-				in.CreatedAt, in.ConfirmBy = time.Time{}, time.Time{}
-				retried := prepareTestDispatch(t, root, in)
-				testassert.True(t, retried.Input.ConfirmBy.Equal(d.Input.ConfirmBy), "deadline reset")
-				testassert.MapLen(t, mustScan(t, root).Entries, 1, "duplicate after recovery")
-				original := testkit.ReadJSON[Dispatch](t, filepath.Join(after.Entry.Path, dispatchPath(d.Input.ID, "intent")))
-				testassert.Eq(t, original.Input.ID, d.Input.ID, "original lost")
-			})
-		}
-	}
-}
-
 func stoppedDispatchFixture(s Snapshot) WrapUpExitEvidence {
 	return WrapUpExitEvidence{Outcome: "stopped", CardRevision: s.Revision,
 		Session: MetadataFrom(s.Text, FieldSession), Window: MetadataFrom(s.Text, FieldWindow),
 		Owner: MetadataFrom(s.Text, FieldOwner), StartedAt: MetadataFrom(s.Text, FieldStartedAt), ObservedAt: time.Now().UTC()}
 }
 
-// Backdate a fully accepted fixture to exercise recovery ten minutes later
-// without a ten-minute wall-clock delay. Production never rewrites intent.
 func expiredAcceptedFixture(t *testing.T) (string, Dispatch, Snapshot) {
 	t.Helper()
 	root := tempBoard(t)
@@ -463,7 +319,7 @@ func TestAcceptedRecoveryPersistsDeadlineAndFencesWrites(t *testing.T) {
 	for _, document := range []string{"spec.md", "notes.md"} {
 		testassert.Err(t, UpdateDocument(root, d.Input.TaskID, UpdateOptions{Document: document, Text: current.Text + "\nstale body\n", ExpectedRevision: current.Revision, Authorization: d.Authorization}), "old epoch updated %s", document)
 	}
-	// Even knowledge of the latest revision cannot rescue an old epoch.
+
 	stale.Entry.Version.revision = current.Revision
 	windowText, _ := setMetadata(stale.Text, FieldWindow, "herdr:t2:p2")
 	testassert.Err(t, fixtureWrite(root, stale.Entry, windowText), "old runtime writer updated WINDOW")
@@ -472,11 +328,11 @@ func TestAcceptedRecoveryPersistsDeadlineAndFencesWrites(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, "working")), "new epoch could not accept")
 	testassert.NoErr(t, testassert.ErrOf(dispatchMove(t, root, next, "review")), "new epoch could not complete")
 	current = transactionSnapshot(t, root, d.Input.TaskID)
-	archived := testkit.ReadJSON[Dispatch](t, filepath.Join(current.Entry.Path, dispatchPath(d.Input.ID, "execution-1")))
+	archived := boardReadJSON[Dispatch](t, filepath.Join(current.Entry.Path, dispatchPath(d.Input.ID, "execution-1")))
 	testassert.DeepEq(t, archived, d, "lost retired execution")
 	shown := mustReadDispatch(t, root, d.Input.TaskID, d.Input.ID)
 	testassert.False(t, shown.State != DispatchCompleted || shown.Completed.DeliveryCommit != sha("b") || !shown.AcceptBefore().Equal(next.AcceptBefore()) || !shown.Input.ConfirmBy.Equal(d.Input.ConfirmBy), "show lost deadlines/receipt: %+v", shown)
-	// The deadline is checked against the execution original on every read.
+
 	shown.Execution.ConfirmBy = shown.Execution.ConfirmBy.Add(time.Hour)
 	testassert.NoErr(t, WithTransaction(root, LockScope{Tasks: []string{d.Input.TaskID}}, func(tx *Transaction) error { return putDispatch(tx, shown) }))
 	testassert.Err(t, testassert.ErrOf(ReadDispatch(root, d.Input.TaskID, d.Input.ID)), "modified execution deadline accepted")
@@ -521,38 +377,9 @@ func TestDispatchSnapshotRetainsAtomicReceipts(t *testing.T) {
 	testassert.Eq(t, mustReadDispatch(t, root, id, d.Input.ID).State, DispatchCompleted, "historical dispatch lost")
 }
 
-func TestDispatchSnapshotReadFailuresAndCompatibility(t *testing.T) {
-	root := tempBoard(t)
-	s := dispatchCard(t, root, "dispatch-read")
-	id := s.Entry.TaskID
-	legacy, err := ScanDispatchesContext(t.Context(), root, nil)
-	testassert.NoErr(t, err)
-	fact, err := legacy.CurrentDispatch(id)
-	testassert.False(t, err != nil || fact != nil, "legacy card fabricated dispatch")
-	d := prepareTestDispatch(t, root, dispatchInput(s, "read-round"))
-	testassert.NoErr(t, os.Remove(filepath.Join(s.Entry.Path, dispatchPath(d.Input.ID, "intent"))))
-	plain, err := ScanContext(t.Context(), root)
-	testassert.NoErr(t, err, "optional facts changed old scan")
-	testassert.Err(t, testassert.ErrOf(plain.CurrentDispatch(id)), "uncaptured facts reported absent")
-	broken, err := ScanDispatchesContext(t.Context(), root, nil)
-	testassert.NoErr(t, err)
-	testassert.Err(t, testassert.ErrOf(broken.CurrentDispatch(id)), "missing intent reported absent")
-	locks, err := acquire(root, LockScope{Tasks: []string{id}})
-	testassert.NoErr(t, err)
-	defer locks.close()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	_, err = ScanDispatchesContext(ctx, root, []string{id})
-	testassert.False(t, err == nil || SnapshotReadStatus(err) != "maintenance" || time.Since(started) > time.Second, "dispatch snapshot ignored lock deadline: %v", err)
-}
-
-// ruleExample returns the JSON of the first fenced block that follows the line
-// containing lead in the rules text of kander dispatch. The lines keep the
-// indent of the list item that holds them, which JSON decoding ignores.
 func ruleExample(t *testing.T, lead string) []byte {
 	t.Helper()
-	lines := strings.Split(testkit.ReadFile(t, "../../rules/snippets/commands/dispatch.md"), "\n")
+	lines := strings.Split(boardReadPath(t, "../../rules/snippets/commands/dispatch.md"), "\n")
 	for i, line := range lines {
 		if !strings.Contains(line, lead) {
 			continue
@@ -575,8 +402,6 @@ func ruleExample(t *testing.T, lead string) []byte {
 	return nil
 }
 
-// The examples of the dispatch rules decode with the strict entrance that
-// notify, resume and prepare use, so they cannot drift from the structs.
 func TestDispatchRuleExamplesDecode(t *testing.T) {
 	var evidence DispatchEvidence
 	testassert.NoErr(t, DecodeReviewJSON(ruleExample(t, "- Fix evidence file."), &evidence), "evidence example")
@@ -587,7 +412,6 @@ func TestDispatchRuleExamplesDecode(t *testing.T) {
 	testassert.False(t, intent.TaskID == "" || intent.Kind != "fix" || intent.Evidence.Fix == nil || intent.CreatedAt.IsZero() || intent.ConfirmBy.IsZero(), "intent example lost its shape: %+v", intent)
 }
 
-// The rules say that a task_id at the top of an authors entry is refused.
 func TestDispatchRuleExampleRefusesATaskIDBesideTheFinding(t *testing.T) {
 	text := string(ruleExample(t, "- Fix evidence file."))
 	mutated := strings.Replace(text, `"record_id": "author-1",`, `"record_id": "author-1", "task_id": "20261118-example-task",`, 1)

@@ -10,13 +10,12 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// combinedHarness is the archive harness for a combined review: both roles required, the role
-// argument PMQA+Security, and a reviewer that counts its launches in the returned file.
 func combinedHarness(t *testing.T) (*reviewHarness, string, []string, string) {
 	t.Helper()
 	h, root, args := archiveHarness(t)
@@ -51,7 +50,6 @@ func findingsBlock(t *testing.T, findings board.ReviewFindings) string {
 	return "```kander-findings\n" + string(data) + "\n```\n"
 }
 
-// combinedReport is a report with one part per role, each holding its own findings block.
 func combinedReport(t *testing.T, pmqa, security board.ReviewFindings) (report, pmqaPart, securityPart string) {
 	t.Helper()
 	pmqaPart = combinedRoleMarker("PMQA") + "\nRole: PMQA\n" + findingsBlock(t, pmqa)
@@ -73,30 +71,29 @@ func TestCombinedReviewRecordsOneRunPerRoleFromOneLaunch(t *testing.T) {
 	testassert.False(t, !slices.Equal(result.Runs, want) || result.RunID != "" || result.ExecutionStatus != "" || result.BatchID != "batch" || result.Report != report+"\n", "result=%+v", result)
 	runs := map[string]board.ReviewRun{}
 	for _, id := range []string{"stable-pmqa", "stable-security"} {
-		run, err := board.ReadReviewRun(root, id)
+		run, err := boardtest.ReadReviewRun(root, id)
 		testassert.NoErr(t, err)
-		testassert.NoErr(t, board.ReviewPublicationComplete(root, id))
+		testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, id))
 		runs[id] = run
 	}
 	first, second := runs["stable-pmqa"], runs["stable-security"]
 	testassert.False(t, first.Role != "PMQA" || second.Role != "Security" || first.Reviewer != second.Reviewer || first.Base != second.Base || first.Commit != second.Commit || first.BatchID != second.BatchID || !slices.Equal(first.TaskIDs, second.TaskIDs), "pmqa=%+v security=%+v", first, second)
 	for id, part := range map[string]string{"stable-pmqa": pmqaPart, "stable-security": securityPart} {
-		data, err := board.ReadReviewOriginal(root, id, "report.md")
+		data, err := boardtest.ReadReviewOriginal(root, id, "report.md")
 		testassert.False(t, err != nil || string(data) != part+"\n" && string(data) != part, "%s report=%q err=%v", id, data, err)
 		findings, err := board.ParseReviewFindings(data)
 		testassert.NoErr(t, err, "%s: %v", id, err)
 		for _, item := range append(findings.Findings, findings.NonBlocking...) {
 			testassert.True(t, strings.HasPrefix(item.ID, runs[id].Role+"-"), "%s holds %s", id, item.ID)
 		}
-		raw, err := board.ReadReviewOriginal(root, id, "output.raw")
+		raw, err := boardtest.ReadReviewOriginal(root, id, "output.raw")
 		testassert.False(t, err != nil || !strings.Contains(string(raw), report), "%s raw=%q err=%v", id, raw, err)
 	}
-	contract, err := board.ReadReviewOriginal(root, "stable-security", "review-contract.md")
+	contract, err := boardtest.ReadReviewOriginal(root, "stable-security", "review-contract.md")
 	testassert.False(t, err != nil || !strings.Contains(string(contract), "## Role: PMQA") || !strings.Contains(string(contract), "## Role: Security") || !strings.Contains(string(contract), combinedRoleMarker("Security")), "contract=%s err=%v", contract, err)
 	prompt := readFile(t, h.stdinLog)
 	testassert.Contains(t, prompt, "You are the PMQA+Security review agent.", "prompt")
 
-	// The same invocation again replays both runs without a reviewer.
 	code, out, stderr = captureRun(t, args)
 	testassert.False(t, code != 0 || launchCount(t, launches) != 1 || !strings.Contains(out, pmqaPart) || !strings.Contains(out, securityPart), "replay %d %q %s", code, out, stderr)
 }
@@ -127,17 +124,17 @@ func TestCombinedReviewFailsBothRunsTogether(t *testing.T) {
 			testassert.False(t, code == 0 || launchCount(t, launches) != 1, "%d %s", code, stderr)
 			var reasons []string
 			for _, id := range []string{"stable-pmqa", "stable-security"} {
-				run, err := board.ReadReviewRun(root, id)
+				run, err := boardtest.ReadReviewRun(root, id)
 				testassert.NoErr(t, err)
 				testassert.False(t, run.ExecutionStatus != "failed" || run.Phase != "finalized", "%s: %+v", id, run)
-				testassert.Err(t, testassert.ErrOf(board.ReadReviewOriginal(root, id, "report.md")), "%s kept a report", id)
+				testassert.Err(t, testassert.ErrOf(boardtest.ReadReviewOriginal(root, id, "report.md")), "%s kept a report", id)
 				reasons = append(reasons, run.FailureReason)
 			}
 			testassert.Eq(t, reasons[0], reasons[1], "reasons differ")
 			if name != "reviewer failed" {
 				testassert.Eq(t, reasons[0], "combined report role markers invalid", "reason")
 				for _, id := range []string{"stable-pmqa", "stable-security"} {
-					raw, err := board.ReadReviewOriginal(root, id, "output.raw")
+					raw, err := boardtest.ReadReviewOriginal(root, id, "output.raw")
 					testassert.False(t, err != nil || len(raw) == 0, "%s raw=%q err=%v", id, raw, err)
 				}
 			}
@@ -186,7 +183,7 @@ func TestCombinedReviewRefusesBeforeTheReviewerStarts(t *testing.T) {
 			code, _, stderr := captureRun(t, args)
 			testassert.False(t, code != 2 || launchCount(t, launches) != before || !strings.Contains(stderr, refusals[name]), "%d %s", code, stderr)
 			if name != "orphan run" {
-				_, found, err := board.LookupReviewRun(root, "stable-pmqa")
+				_, found, err := boardtest.LookupReviewRun(root, "stable-pmqa")
 				testassert.False(t, err != nil || found, "run created: %v %v", found, err)
 			}
 		})
@@ -198,6 +195,7 @@ func pinCard(t *testing.T, root, id, pins string) {
 	spec := filepath.Join(root, "working", id, "spec.md")
 	text := strings.Replace(readFile(t, spec), "- TASK_BRANCH: task\n", "- TASK_BRANCH: task\n"+pins, 1)
 	testassert.NoErr(t, os.WriteFile(spec, []byte(text), 0600))
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, id, "spec.md", []byte(text)))
 }
 
 func TestCombinedReviewUsesThePMQAModel(t *testing.T) {
@@ -209,7 +207,7 @@ func TestCombinedReviewUsesThePMQAModel(t *testing.T) {
 	testassert.False(t, code != 0, "%d %s", code, stderr)
 	testassert.Contains(t, readFile(t, h.argvLog), "pmqa-model", "argv")
 	for _, id := range []string{"stable-pmqa", "stable-security"} {
-		run, err := board.ReadReviewRun(root, id)
+		run, err := boardtest.ReadReviewRun(root, id)
 		testassert.False(t, err != nil || run.Model != "pmqa-model", "%s: %+v %v", id, run, err)
 	}
 }
@@ -220,21 +218,19 @@ func TestCombinedReviewRecordsEachRolesPinSources(t *testing.T) {
 	testassert.NoErr(t, err)
 	model, _ := config.ReviewModelFor(cfg, "codex", "PMQA", "small")
 	testassert.NotEq(t, model, "", "the harness configures no PMQA review model")
-	// Security pins the model PMQA takes from the configuration: the review is valid, and each
-	// role records where its own value came from.
+
 	pinCard(t, root, args[2], "- REVIEW_SECURITY_AGENT: codex\n- REVIEW_SECURITY_MODEL: "+model+"\n")
 	report, _, _ := combinedReport(t, board.ReviewFindings{}, board.ReviewFindings{})
 	t.Setenv("FAKE_CODEX_REPORT", report)
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code != 0, "%d %s", code, stderr)
-	text := readFile(t, filepath.Join(root, "working", args[2], "spec.md"))
+	text, err := boardtest.ReadDocument(root, args[2], "spec.md")
+	testassert.NoErr(t, err)
 	security, pmqa := resolvedLine(text, "REVIEW_SECURITY_RESOLVED"), resolvedLine(text, "REVIEW_PMQA_RESOLVED")
 	testassert.Contains(t, security, "model="+model+"(forced)", "Security record %q:\n%s", security, text)
 	testassert.Contains(t, pmqa, "model="+model+"(config:small)", "PMQA record %q:\n%s", pmqa, text)
 }
 
-// TestCombinedReviewKeepsTheFixedMarkerReasonWithProcessEvidence uses a reviewer child that exits
-// during the recheck, so process evidence is kept while the report itself lacks its markers.
 func TestCombinedReviewKeepsTheFixedMarkerReasonWithProcessEvidence(t *testing.T) {
 	h, root, args := archiveHarness(t)
 	testassert.NoErr(t, os.WriteFile(args[10], []byte(`{"PMQA":"required","Security":"required"}`), 0600))
@@ -244,23 +240,24 @@ func TestCombinedReviewKeepsTheFixedMarkerReasonWithProcessEvidence(t *testing.T
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code == 0 || !strings.Contains(stderr, "reviews/stable-pmqa/"+board.ReviewProcessEvidence), "%d %s", code, stderr)
 	for _, id := range []string{"stable-pmqa", "stable-security"} {
-		run, err := board.ReadReviewRun(root, id)
+		run, err := boardtest.ReadReviewRun(root, id)
 		testassert.NoErr(t, err)
 		testassert.False(t, run.ExecutionStatus != "failed" || run.FailureReason != combinedMarkersInvalid, "%s: %+v", id, run)
-		evidence, err := board.ReadReviewOriginal(root, id, board.ReviewProcessEvidence)
+		evidence, err := boardtest.ReadReviewOriginal(root, id, board.ReviewProcessEvidence)
 		testassert.False(t, err != nil || len(evidence) == 0, "%s evidence %q: %v", id, evidence, err)
 	}
 }
 
 func TestCombinedReviewSecurityInheritsThePMQAPinSource(t *testing.T) {
 	_, root, args, _ := combinedHarness(t)
-	// Only PMQA pins its model; the Security run records the value it ran with as forced.
+
 	pinCard(t, root, args[2], "- REVIEW_PMQA_AGENT: codex\n- REVIEW_PMQA_MODEL: pmqa-model\n")
 	report, _, _ := combinedReport(t, board.ReviewFindings{}, board.ReviewFindings{})
 	t.Setenv("FAKE_CODEX_REPORT", report)
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code != 0, "%d %s", code, stderr)
-	text := readFile(t, filepath.Join(root, "working", args[2], "spec.md"))
+	text, err := boardtest.ReadDocument(root, args[2], "spec.md")
+	testassert.NoErr(t, err)
 	for _, field := range []string{"REVIEW_PMQA_RESOLVED", "REVIEW_SECURITY_RESOLVED"} {
 		line := resolvedLine(text, field)
 		testassert.True(t, strings.Contains(line, "model=pmqa-model(forced)"), "%s %q:\n%s", field, line, text)
@@ -279,7 +276,7 @@ func resolvedLine(text, field string) string {
 func TestCombinedReviewAdvancesTheBatchOnce(t *testing.T) {
 	h, root, args, launches := combinedHarness(t)
 	id := args[2]
-	// A first attempt fails on its markers; both failed runs settle the batch at the head.
+
 	t.Setenv("FAKE_CODEX_REPORT", emptyStructuredReview)
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code == 0, "first attempt %d %s", code, stderr)
@@ -292,13 +289,13 @@ func TestCombinedReviewAdvancesTheBatchOnce(t *testing.T) {
 		t.Fatalf("advance %d %s", code, stderr)
 	}
 	for _, runID := range []string{"retry-pmqa", "retry-security"} {
-		run, err := board.ReadReviewRun(root, runID)
+		run, err := boardtest.ReadReviewRun(root, runID)
 		testassert.False(t, err != nil || run.ExecutionStatus != "ok" || run.Commit != next, "%s: %+v %v", runID, run, err)
-		testassert.NoErr(t, board.ReviewPublicationComplete(root, runID))
+		testassert.NoErr(t, boardtest.ReviewPublicationComplete(root, runID))
 	}
-	batch, err := board.ReadReviewBatch(root, "batch")
+	batch, err := boardtest.ReadReviewBatch(root, "batch")
 	testassert.False(t, err != nil || batch.TargetCommit != next, "batch=%+v err=%v", batch, err)
-	// A retry replays both runs: no reviewer, and the advance is not applied twice.
+
 	before := launchCount(t, launches)
 	if code, _, stderr := captureRun(t, retry); code != 0 || launchCount(t, launches) != before {
 		t.Fatalf("replay %d %s", code, stderr)
@@ -350,8 +347,6 @@ func TestSplitCombinedReport(t *testing.T) {
 	}
 }
 
-// advanceGateStore is a store whose planned batch already ends with an advance, so
-// advanceCombinedBatch decides only on the member set.
 type advanceGateStore struct {
 	reviewStore
 	batch     board.ReviewBatch
@@ -373,9 +368,9 @@ func TestCombinedAdvanceGateDropsExcludedMembers(t *testing.T) {
 		remaining []string
 		want      bool
 	}{
-		// "left" has an audited exclusion: the two remaining members are the whole member set.
+
 		{[]string{"one", "two"}, true},
-		// Without the exclusion the invocation leaves out a member; the prepare decides.
+
 		{[]string{"one", "two", "left"}, false},
 	} {
 		got, err := advanceCombinedBatch(reviewContext{}, advanceGateStore{batch: batch, remaining: tc.remaining}, options, false, board.ReviewRun{})

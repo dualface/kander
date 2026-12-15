@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -31,10 +32,6 @@ func TestNativeResumeNewSessionTextNamesTheAgent(t *testing.T) {
 	}
 }
 
-// resumeStoppedExecutor starts a card with the given claude session definition,
-// marks its executor stopped, resumes it natively with --json, and returns the
-// launch_warning messages of the resume and the credential of the stopped
-// execution.
 func resumeStoppedExecutor(t *testing.T, slug string, session *config.AgentSessionDefinition) ([]string, remote.Credential) {
 	t.Helper()
 	service, card, _ := remoteGitFixture(t, slug)
@@ -88,8 +85,6 @@ func TestNativeResumeOfResumableAgentDoesNotWarnAboutANewSession(t *testing.T) {
 	testassert.False(t, slices.Contains(warnings, want), "a resumable agent warned about a new session: %q", warnings)
 }
 
-// A resume request for an agent without a restorable session expands the start
-// template without a session reference instead of failing.
 func TestResumeArgumentsOfNoneSessionAgentUseTheStartTemplate(t *testing.T) {
 	def := config.AgentFor("claude")
 	def.Session = config.AgentSessionDefinition{Mode: "none"}
@@ -103,11 +98,9 @@ func TestResumeArgumentsOfNoneSessionAgentUseTheStartTemplate(t *testing.T) {
 	testassert.False(t, !slices.Equal(resumed, start) || slices.Contains(resumed, "terminal-marker") || slices.Contains(resumed, "--resume"), "resume arguments %q, want the start arguments %q without a session reference", resumed, start)
 }
 
-// makeBacklog creates a card that stays in backlog; ready also writes the
-// contract and review records the todo gate requires.
 func makeBacklog(t *testing.T, root, slug string, ready bool) (string, string) {
 	t.Helper()
-	path, err := board.NewTask(root, "chore", slug, "任务 "+slug, "en", false)
+	path, err := boardtest.NewTask(root, "chore", slug, "任务 "+slug, "en", false)
 	testassert.NoErr(t, err)
 	document := filepath.Join(path, "spec.md")
 	if ready {
@@ -118,20 +111,18 @@ func makeBacklog(t *testing.T, root, slug string, ready bool) (string, string) {
 
 func replaceInFile(t *testing.T, path, old, updated string) {
 	t.Helper()
-	text := mustRead(t, path)
+	text := readCardSpec(t, path)
 	testassert.Contains(t, text, old, "%s does not contain %q", path, old)
-	testkit.WriteFile(t, path, strings.Replace(text, old, updated, 1))
+	writeCardSpec(t, path, strings.Replace(text, old, updated, 1))
 }
 
 func boardStates(t *testing.T, root string) map[string][]string {
 	t.Helper()
 	states := map[string][]string{}
-	for _, state := range board.States {
-		entries, err := os.ReadDir(filepath.Join(root, state))
-		testassert.NoErr(t, err)
-		for _, entry := range entries {
-			states[state] = append(states[state], entry.Name())
-		}
+	loaded, err := boardtest.LoadBoard(root)
+	testassert.NoErr(t, err)
+	for _, entry := range loaded.Entries {
+		states[entry.State] = append(states[entry.State], entry.TaskID)
 	}
 	return states
 }
@@ -223,9 +214,9 @@ func TestStartOrchestratorRejectsInvalidTaskSets(t *testing.T) {
 	otherID, _ := makeTodo(t, root, "orchestrate-other")
 	draftID, _ := makeBacklog(t, root, "orchestrate-draft", false)
 	startedID, _ := makeTodo(t, root, "orchestrate-started")
-	loaded, err := board.LoadBoard(root)
+	loaded, err := boardtest.LoadBoard(root)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(loaded.Entries[startedID], root, "working")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(loaded.Entries[startedID], root, "working")))
 	emptyGroup := time.Now().Format("20060102") + "-empty-orchestrate-group"
 	cases := []struct {
 		name       string
@@ -303,12 +294,11 @@ func TestRunOrchestrateRequiresTasksAndHandover(t *testing.T) {
 	testassert.False(t, err != nil || !strings.Contains(out, "--message-file"), "help=%s err=%v", out, err)
 }
 
-// pinCard adds header pin lines after RESULT.
 func pinCard(t *testing.T, path, lines string) {
 	t.Helper()
-	text := mustRead(t, path)
+	text := readCardSpec(t, path)
 	testassert.Contains(t, text, "- RESULT:\n", "no RESULT line in")
-	testkit.WriteFile(t, path, strings.Replace(text, "- RESULT:\n", "- RESULT:\n"+lines, 1))
+	writeCardSpec(t, path, strings.Replace(text, "- RESULT:\n", "- RESULT:\n"+lines, 1))
 }
 
 func workingSpec(root, todoPath string) string {
@@ -367,7 +357,6 @@ func TestStartPinnedCardUsesCardValuesAndRecordsSources(t *testing.T) {
 	want := "- EXEC_RESOLVED: agent=claude(forced) model=" + config.KanbanModelFor(entry, "standard") + "(config:standard) effort=" + config.KanbanEffortFor(entry, "standard") + "(config:standard)\n"
 	testassert.Contains(t, mustRead(t, workingSpec(root, partialPath)), want, "card")
 
-	// A card that pins only a reviewer still records how its executor was chosen.
 	cliID, cliPath := makeTodo(t, root, "pin-cli")
 	pinCard(t, cliPath, "- REVIEW_PMQA_AGENT: grok\n")
 	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "cursor", "", cliID) })))
@@ -424,7 +413,6 @@ func TestPinnedCustomAgentWithUnderscoreIsAccepted(t *testing.T) {
 	testassert.Eq(t, choice.record, "agent=my_agent(forced) model=org_model.v2(forced) effort=high(forced)", "record")
 }
 
-// plainAgent is a custom agent without an OSC 7501 declaration.
 func plainAgent(bin string) config.AgentDefinition {
 	return config.AgentDefinition{
 		Path:    filepath.Join(bin, "claude"),
@@ -433,8 +421,6 @@ func plainAgent(bin string) config.AgentDefinition {
 	}
 }
 
-// programStatusFixture prepares a board whose configuration knows the
-// undeclared agent plaincli; launcher picks the configured launcher.
 func programStatusFixture(t *testing.T, launcher string) (root, bin string, cfg *config.Config) {
 	t.Helper()
 	testkit.SkipOnWindows(t, "the fake hc of this fixture is a POSIX shell script")
@@ -446,9 +432,6 @@ func programStatusFixture(t *testing.T, launcher string) (root, bin string, cfg 
 	return root, bin, cfg
 }
 
-// herdr-core runs an agent it cannot identify: one without a declaration and
-// one that declares it does not report both start, with the prompt in argv and
-// no wait for a program status report.
 func TestHerdrCoreStartsAgentWithoutReports(t *testing.T) {
 	for _, agent := range []string{"plaincli", "quietcli"} {
 		t.Run(agent, func(t *testing.T) {
@@ -462,7 +445,7 @@ func TestHerdrCoreStartsAgentWithoutReports(t *testing.T) {
 			if _, _, err := capture(t, func() error { return commandStart(root, agent, "herdr-core", taskID) }); err != nil {
 				t.Fatalf("start: %v\n%s", err, mustRead(t, log))
 			}
-			snapshot, err := board.ReadSnapshot(root, taskID)
+			snapshot, err := boardtest.ReadSnapshot(root, taskID)
 			testassert.False(t, err != nil || snapshot.Entry.State != "working" || board.MetadataFrom(snapshot.Text, board.FieldWindow) != "herdr-core:t8", "state=%s err=%v text=%s", snapshot.Entry.State, err, snapshot.Text)
 			calls := mustRead(t, log)
 			testassert.False(t, !strings.Contains(calls, "&& exec ") || !strings.Contains(calls, "UTF-8"), "the agent command does not carry the prompt:\n%s", calls)
@@ -470,8 +453,6 @@ func TestHerdrCoreStartsAgentWithoutReports(t *testing.T) {
 	}
 }
 
-// writeStatefulHC installs an hc that opens terminal t8, answers get with the
-// file named by the get argument of the test, and records every call.
 func writeStatefulHC(t *testing.T, bin, root string) (log, getFile string) {
 	t.Helper()
 	log = filepath.Join(root, "hc.log")
@@ -500,9 +481,6 @@ func reportApp(t *testing.T, getFile, app string) {
 	testassert.NoErr(t, os.WriteFile(getFile, []byte(body+"\n"), 0o600))
 }
 
-// hc tags text sent from inside an hc terminal as <hc from="...">, so an agent
-// reads the pane prompt as another terminal's message. The prompt delivery
-// must run hc without the calling terminal, while the other sends may keep it.
 func TestHerdrCorePaneDeliveryDropsCallerTerminal(t *testing.T) {
 	root, bin, _ := programStatusFixture(t, "herdr-core")
 	installGlobalAgentDef(t, "panecore", paneCoreAgent(bin))
@@ -522,22 +500,18 @@ func TestHerdrCorePaneDeliveryDropsCallerTerminal(t *testing.T) {
 	testassert.False(t, len(prompts) != 1 || !strings.HasPrefix(prompts[0], "send-env[] "), "prompt sends=%q", prompts)
 }
 
-// A herdr-core start opens a parentless terminal that inherits the Kander
-// environment, runs the agent by its resolved absolute path, records WINDOW
-// as herdr-core:<terminal>, and stores the session in the terminal label.
 func TestHerdrCoreStartRecordsTerminal(t *testing.T) {
 	root, bin, _ := programStatusFixture(t, "herdr-core")
 	log, _ := writeStatefulHC(t, bin, root)
 	t.Setenv("KANDER_CONFIG", filepath.Join(root, "custom-config.json"))
 	t.Setenv("KANBAN_DIR", root)
-	// Without a calling terminal the launch copies no placement labels, so
-	// a run inside an hc terminal cannot add a get call before run.
+
 	t.Setenv("HC_TERMINAL_ID", "")
 	taskID, _ := makeTodo(t, root, "pstatus-launch")
 	if _, _, err := capture(t, func() error { return commandStart(root, "claude", "herdr-core", taskID) }); err != nil {
 		t.Fatalf("start: %v\n%s", err, mustRead(t, log))
 	}
-	snapshot, err := board.ReadSnapshot(root, taskID)
+	snapshot, err := boardtest.ReadSnapshot(root, taskID)
 	testassert.NoErr(t, err)
 	testassert.False(t, snapshot.Entry.State != "working" || board.MetadataFrom(snapshot.Text, board.FieldWindow) != "herdr-core:t8", "state=%s text=%s", snapshot.Entry.State, snapshot.Text)
 	calls := strings.Split(strings.TrimSpace(mustRead(t, log)), "\n")
@@ -563,9 +537,6 @@ func paneCoreAgent(bin string) config.AgentDefinition {
 	return def
 }
 
-// Pane delivery waits for the first OSC 7501 report of the declared app and
-// never reads the screen for readiness; an unreported terminal or another app
-// fails the start the way a pane that never became ready does.
 func TestHerdrCorePaneDeliveryWaitsForProgramStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name, app string
@@ -598,16 +569,15 @@ func TestHerdrCorePaneDeliveryWaitsForProgramStatus(t *testing.T) {
 			}
 			testassert.False(t, err == nil || !strings.Contains(err.Error(), want) || prompted, "err=%v prompted=%v", err, prompted)
 			testassert.Contains(t, calls, "kill --json t8", "terminal not closed after the failed delivery")
-			snapshot, readErr := board.ReadSnapshot(root, taskID)
+			snapshot, readErr := boardtest.ReadSnapshot(root, taskID)
 			testassert.False(t, readErr != nil || snapshot.Entry.State != "todo", "card not rolled back: %+v %v", snapshot.Entry, readErr)
 		})
 	}
 }
 
-// The TUI start preview accepts an agent without reports on herdr-core.
 func TestHerdrCorePreviewStartAcceptsAgentWithoutReports(t *testing.T) {
 	root, _, _ := programStatusFixture(t, "herdr-core")
-	path, err := board.NewTask(root, "chore", "pstatus-preview", "任务 pstatus-preview", "en", false)
+	path, err := boardtest.NewTask(root, "chore", "pstatus-preview", "任务 pstatus-preview", "en", false)
 	testassert.NoErr(t, err)
 	preview, err := localPreviewStart(root, filepath.Base(path))
 	testassert.False(t, err != nil || preview.Agent != "plaincli" || preview.Launcher != "herdr-core", "preview=%+v err=%v", preview, err)

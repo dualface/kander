@@ -153,15 +153,13 @@ func (l *sqliteResidualLedger) liveItem(itemID string) (*residualCard, error) {
 	var cardFound, itemFound, superseded bool
 	if syntaxOK {
 		var err error
-		c, cardFound, err = l.existing(task)
-		if err != nil {
+		if c, cardFound, err = l.existing(task); err != nil {
 			return nil, err
 		}
 		if cardFound {
 			for _, item := range c.Items {
 				if item.ItemID == itemID {
-					itemFound = true
-					superseded = item.Superseded
+					itemFound, superseded = true, item.Superseded
 					break
 				}
 			}
@@ -188,22 +186,17 @@ func (l *sqliteResidualLedger) validateTriage(in ResidualTriageInput) (ResidualT
 	switch in.State {
 	case "covered", "carded":
 		if id, err := NormalizeTaskID(in.Ref); err == nil && id == in.Ref {
-			exists, _ := l.r.TaskExists(id)
-			refCardExists = exists
+			refCardExists, _ = l.r.TaskExists(id)
 		}
 	case "duplicate":
 		if in.Ref != in.ItemID {
-			if _, err := l.liveItem(in.Ref); err == nil {
-				refDupLive = true
-			}
+			_, err := l.liveItem(in.Ref)
+			refDupLive = err == nil
 		}
 	case "batched":
 		refLabelValid = len(in.Ref) <= maxResidualLabel && residualLabelPattern.MatchString(in.Ref)
 	}
-	if err := admitResidualTriageRecord(in, refCardExists, refDupLive, refLabelValid); err != nil {
-		return in, err
-	}
-	return in, nil
+	return in, admitResidualTriageRecord(in, refCardExists, refDupLive, refLabelValid)
 }
 
 func (l *sqliteResidualLedger) appendTriage(c *residualCard, r ResidualTriage) (ResidualTriage, error) {
@@ -215,8 +208,7 @@ func (l *sqliteResidualLedger) appendTriage(c *residualCard, r ResidualTriage) (
 	if err != nil {
 		return ResidualTriage{}, err
 	}
-	r.RecordID = id
-	r.Seq = seq
+	r.RecordID, r.Seq = id, seq
 	c.Triage = append(c.Triage, r)
 	l.changed[c.TaskID] = true
 	return r, nil
@@ -233,8 +225,7 @@ func (l *sqliteResidualLedger) flush() error {
 	grew := false
 	for _, id := range sortedMapKeys(l.changed) {
 		if !slices.Contains(index.Tasks, id) {
-			index.Tasks = append(index.Tasks, id)
-			grew = true
+			index.Tasks, grew = append(index.Tasks, id), true
 		}
 		if err := l.putJSON(residualCardName(id), l.cards[id]); err != nil {
 			return err
@@ -264,7 +255,7 @@ func (tx *Tx) RecordResiduals(taskID string, in ResidualRecordInput, now time.Ti
 	if err := admitResidualRecordState(id, s.Entry.State); err != nil {
 		return nil, err
 	}
-	if err := tx.requireExecutionTx(s, in.Authorization, true); err != nil {
+	if err := tx.runBoardReadTx(func(btx *Transaction) error { return btx.requireExecution(s, in.Authorization, true) }); err != nil {
 		return nil, err
 	}
 	grant, err := tx.residualWrapUpGrantTx(s)
@@ -302,8 +293,7 @@ func (tx *Tx) RecordResiduals(taskID string, in ResidualRecordInput, now time.Ti
 			c.Items[i].Superseded = true
 		}
 	}
-	group := TaskGroupFrom(s.Text)
-	stamp := now.UTC().Format(time.RFC3339Nano)
+	group, stamp := TaskGroupFrom(s.Text), now.UTC().Format(time.RFC3339Nano)
 	for _, item := range items {
 		seq, err := l.nextSeq()
 		if err != nil {
@@ -314,23 +304,12 @@ func (tx *Tx) RecordResiduals(taskID string, in ResidualRecordInput, now time.Ti
 			return nil, err
 		}
 		c.Items = append(c.Items, ResidualItem{
-			ItemID:     itemID,
-			TaskID:     id,
-			GroupID:    group,
-			Source:     ResidualSource{Kind: ResidualSourceRecord},
-			Category:   item.Category,
-			Text:       item.Text,
-			Impact:     item.Impact,
-			Reason:     item.Reason,
-			Evidence:   item.Evidence,
-			Hint:       item.Hint,
-			RecordedBy: recordedBy,
-			RecordedAt: stamp,
-			Seq:        seq,
+			ItemID: itemID, TaskID: id, GroupID: group, Source: ResidualSource{Kind: ResidualSourceRecord},
+			Category: item.Category, Text: item.Text, Impact: item.Impact, Reason: item.Reason,
+			Evidence: item.Evidence, Hint: item.Hint, RecordedBy: recordedBy, RecordedAt: stamp, Seq: seq,
 		})
 	}
-	c.Recorded = true
-	l.changed[id] = true
+	c.Recorded, l.changed[id] = true, true
 	if err := l.flush(); err != nil {
 		return nil, err
 	}
@@ -380,15 +359,8 @@ func (tx *Tx) TriageResiduals(kind string, entries []ResidualTriageInput, author
 	out := make([]ResidualTriage, 0, len(batch))
 	for _, b := range batch {
 		r, err := l.appendTriage(b.card, ResidualTriage{
-			ItemID:     b.in.ItemID,
-			State:      b.in.State,
-			Ref:        b.in.Ref,
-			Reason:     b.in.Reason,
-			Evidence:   b.in.Evidence,
-			Author:     author,
-			AuthorKind: kind,
-			Decision:   decision,
-			RecordedAt: stamp,
+			ItemID: b.in.ItemID, State: b.in.State, Ref: b.in.Ref, Reason: b.in.Reason, Evidence: b.in.Evidence,
+			Author: author, AuthorKind: kind, Decision: decision, RecordedAt: stamp,
 		})
 		if err != nil {
 			return nil, err
@@ -419,10 +391,10 @@ func (tx *Tx) AcceptResidualProposals(kind string, filter ResidualFilter, author
 	var planned []plannedAccept
 	for _, id := range tasks {
 		c, found, err := l.existing(id)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
+		if err != nil || !found {
+			if err != nil {
+				return nil, err
+			}
 			continue
 		}
 		for _, item := range c.Items {
@@ -430,13 +402,7 @@ func (tx *Tx) AcceptResidualProposals(kind string, filter ResidualFilter, author
 			if !selectResidualAcceptItem(filter.Categories, item, proposal != nil) {
 				continue
 			}
-			if _, err := l.validateTriage(ResidualTriageInput{
-				ItemID:   item.ItemID,
-				State:    proposal.State,
-				Ref:      proposal.Ref,
-				Reason:   proposal.Reason,
-				Evidence: proposal.Evidence,
-			}); err != nil {
+			if _, err := l.validateTriage(ResidualTriageInput{ItemID: item.ItemID, State: proposal.State, Ref: proposal.Ref, Reason: proposal.Reason, Evidence: proposal.Evidence}); err != nil {
 				return nil, err
 			}
 			planned = append(planned, plannedAccept{card: c, itemID: item.ItemID, proposal: proposal})
@@ -449,16 +415,8 @@ func (tx *Tx) AcceptResidualProposals(kind string, filter ResidualFilter, author
 	out := make([]ResidualTriage, 0, len(planned))
 	for _, p := range planned {
 		r, err := l.appendTriage(p.card, ResidualTriage{
-			ItemID:       p.itemID,
-			State:        p.proposal.State,
-			Ref:          p.proposal.Ref,
-			Reason:       p.proposal.Reason,
-			Evidence:     p.proposal.Evidence,
-			Author:       author,
-			AuthorKind:   kind,
-			Decision:     decision,
-			AcceptedFrom: p.proposal.RecordID,
-			RecordedAt:   stamp,
+			ItemID: p.itemID, State: p.proposal.State, Ref: p.proposal.Ref, Reason: p.proposal.Reason, Evidence: p.proposal.Evidence,
+			Author: author, AuthorKind: kind, Decision: decision, AcceptedFrom: p.proposal.RecordID, RecordedAt: stamp,
 		})
 		if err != nil {
 			return nil, err
@@ -466,6 +424,13 @@ func (tx *Tx) AcceptResidualProposals(kind string, filter ResidualFilter, author
 		out = append(out, r)
 	}
 	return out, l.flush()
+}
+
+func (r *ReadTx) residualTaskMeta(id string) (state, title string) {
+	if row, ok, err := r.GetTaskRow(id); err == nil && ok {
+		return row.Summary.State, row.Summary.Title
+	}
+	return "", ""
 }
 
 func (r *ReadTx) ListResiduals(filter ResidualFilter) ([]ResidualView, error) {
@@ -486,24 +451,12 @@ func (r *ReadTx) ListResiduals(filter ResidualFilter) ([]ResidualView, error) {
 		if !found {
 			continue
 		}
-		var taskState, taskTitle string
-		if row, ok, err := r.GetTaskRow(id); err == nil && ok {
-			taskState = row.Summary.State
-			taskTitle = row.Summary.Title
-		}
+		taskState, taskTitle := r.residualTaskMeta(id)
 		for _, item := range c.Items {
 			state, dec, prop := effectiveResidual(item, c.Triage)
-			if !selectResidualListItem(filter, item, state) {
-				continue
+			if selectResidualListItem(filter, item, state) {
+				out = append(out, ResidualView{ResidualItem: item, TaskState: taskState, TaskTitle: taskTitle, EffectiveState: state, Decision: dec, Proposal: prop})
 			}
-			out = append(out, ResidualView{
-				ResidualItem:   item,
-				TaskState:      taskState,
-				TaskTitle:      taskTitle,
-				EffectiveState: state,
-				Decision:       dec,
-				Proposal:       prop,
-			})
 		}
 	}
 	return out, nil
@@ -512,33 +465,21 @@ func (r *ReadTx) ListResiduals(filter ResidualFilter) ([]ResidualView, error) {
 func (r *ReadTx) ReadResidual(itemID string) (ResidualDetail, error) {
 	task, ok := residualTaskOf(itemID)
 	if !ok {
-		return ResidualDetail{}, kanbanError("board.residual_item_not_found", itemID)
+		return ResidualDetail{}, kanbanError("board.residual_item_unknown", itemID)
 	}
-	l := newSQLiteResidualReader(r)
-	c, found, err := l.existing(task)
+	c, found, err := newSQLiteResidualReader(r).existing(task)
 	if err != nil {
 		return ResidualDetail{}, err
 	}
 	if !found {
-		return ResidualDetail{}, kanbanError("board.residual_item_not_found", itemID)
+		return ResidualDetail{}, kanbanError("board.residual_item_unknown", itemID)
 	}
-	var item ResidualItem
-	matched := false
-	for _, candidate := range c.Items {
-		if candidate.ItemID == itemID {
-			item = candidate
-			matched = true
-			break
-		}
+	idx := slices.IndexFunc(c.Items, func(candidate ResidualItem) bool { return candidate.ItemID == itemID })
+	if idx < 0 {
+		return ResidualDetail{}, kanbanError("board.residual_item_unknown", itemID)
 	}
-	if !matched {
-		return ResidualDetail{}, kanbanError("board.residual_item_not_found", itemID)
-	}
-	var taskState, taskTitle string
-	if row, ok, err := r.GetTaskRow(task); err == nil && ok {
-		taskState = row.Summary.State
-		taskTitle = row.Summary.Title
-	}
+	item := c.Items[idx]
+	taskState, taskTitle := r.residualTaskMeta(task)
 	state, dec, prop := effectiveResidual(item, c.Triage)
 	records := []ResidualTriage{}
 	for _, rec := range c.Triage {
@@ -547,14 +488,7 @@ func (r *ReadTx) ReadResidual(itemID string) (ResidualDetail, error) {
 		}
 	}
 	return ResidualDetail{
-		Item: ResidualView{
-			ResidualItem:   item,
-			TaskState:      taskState,
-			TaskTitle:      taskTitle,
-			EffectiveState: state,
-			Decision:       dec,
-			Proposal:       prop,
-		},
+		Item:    ResidualView{ResidualItem: item, TaskState: taskState, TaskTitle: taskTitle, EffectiveState: state, Decision: dec, Proposal: prop},
 		Records: records,
 	}, nil
 }
@@ -591,10 +525,10 @@ func (tx *Tx) snapshotReviewResidualsTx(l *sqliteResidualLedger, id, group strin
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	for _, pb := range plan.Batches {
 		b, found, err := tx.LookupReviewBatch(pb.BatchID)
-		if err != nil {
-			return err
-		}
-		if !found {
+		if err != nil || !found {
+			if err != nil {
+				return err
+			}
 			continue
 		}
 		runs, err := tx.batchRunsTx(b)
@@ -603,11 +537,10 @@ func (tx *Tx) snapshotReviewResidualsTx(l *sqliteResidualLedger, id, group strin
 		}
 		for _, run := range withoutAbandonedRuns(runs) {
 			var ledger dispositionLedger
-			found, err := tx.readGroupJSON(reviewControlGroup, ledgerName(run.RunID), &ledger)
-			if err != nil {
-				return err
-			}
-			if !found {
+			if found, err := tx.readGroupJSON(reviewControlGroup, ledgerName(run.RunID), &ledger); err != nil || !found {
+				if err != nil {
+					return err
+				}
 				continue
 			}
 			for _, d := range latestDispositions(ledger) {
@@ -635,17 +568,10 @@ func (tx *Tx) snapshotReviewResidualsTx(l *sqliteResidualLedger, id, group strin
 					return err
 				}
 				c.Items = append(c.Items, ResidualItem{
-					ItemID:     itemID,
-					TaskID:     id,
-					GroupID:    group,
-					Source:     ResidualSource{Kind: ResidualSourceReview, RunID: d.RunID, FindingID: d.FindingID, RecordID: d.RecordID, DispositionStatus: d.Status},
-					Category:   category,
-					Text:       d.Original,
-					Reason:     d.Basis,
-					Evidence:   dispositionPath(d),
-					RecordedBy: d.Author,
-					RecordedAt: stamp,
-					Seq:        seq,
+					ItemID: itemID, TaskID: id, GroupID: group,
+					Source:   ResidualSource{Kind: ResidualSourceReview, RunID: d.RunID, FindingID: d.FindingID, RecordID: d.RecordID, DispositionStatus: d.Status},
+					Category: category, Text: d.Original, Reason: d.Basis, Evidence: dispositionPath(d),
+					RecordedBy: d.Author, RecordedAt: stamp, Seq: seq,
 				})
 				l.changed[id] = true
 			}

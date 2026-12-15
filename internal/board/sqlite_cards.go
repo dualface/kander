@@ -2,15 +2,20 @@ package board
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
 	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
 	"github.com/dualface/kander/v2/internal/statemachine/issueimport"
 )
+
+type NewTaskInput struct {
+	Kind, Slug, Title, Language, Submitter, Description string
+	Large                                               bool
+	Assessment                                          *Assessment
+}
 
 func (tx *Tx) NewTask(input NewTaskInput) (Snapshot, error) {
 	kind, slug, title := input.Kind, input.Slug, strings.TrimSpace(input.Title)
@@ -20,27 +25,21 @@ func (tx *Tx) NewTask(input NewTaskInput) (Snapshot, error) {
 	submitter, submitterErr := personField(FieldSubmitter, input.Submitter)
 	description, descErr := normalizeRequestDescription(input.Description)
 	if _, accepted := checkCreateCardGuard(cardmanagement.CreateCard{
-		SlugValid:      slugValid,
-		TitleValid:     titleValid,
-		KindValid:      kindValid,
-		SubmitterValid: submitterErr == nil,
-		DescValid:      descErr == nil,
-		IdFree:         true,
-		HasRequestDesc: description != "",
+		SlugValid: slugValid, TitleValid: titleValid, KindValid: kindValid,
+		SubmitterValid: submitterErr == nil, DescValid: descErr == nil, IdFree: true, HasRequestDesc: description != "",
 	}); !accepted {
-		if !slugValid {
+		switch {
+		case !slugValid:
 			return Snapshot{}, kanbanError("board.slug_may_contain_only_lowercase_ascii_letters_digits_and")
-		}
-		if !titleValid {
+		case !titleValid:
 			return Snapshot{}, kanbanError("board.title_must_not_be_empty_or_contain_newlines")
-		}
-		if !kindValid {
+		case !kindValid:
 			return Snapshot{}, kanbanError("board.unknown_task_type", kind)
-		}
-		if submitterErr != nil {
+		case submitterErr != nil:
 			return Snapshot{}, submitterErr
+		default:
+			return Snapshot{}, descErr
 		}
-		return Snapshot{}, descErr
 	}
 	taskKind, includeSmallExtra, err := resolveCreateSize(input.Large, input.Assessment)
 	if err != nil {
@@ -52,13 +51,8 @@ func (tx *Tx) NewTask(input NewTaskInput) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	if _, accepted := checkCreateCardGuard(cardmanagement.CreateCard{
-		SlugValid:      slugValid,
-		TitleValid:     titleValid,
-		KindValid:      kindValid,
-		SubmitterValid: submitterErr == nil,
-		DescValid:      descErr == nil,
-		IdFree:         !exists,
-		HasRequestDesc: description != "",
+		SlugValid: slugValid, TitleValid: titleValid, KindValid: kindValid,
+		SubmitterValid: submitterErr == nil, DescValid: descErr == nil, IdFree: !exists, HasRequestDesc: description != "",
 	}); !accepted {
 		return Snapshot{}, kanbanError("board.task_already_exists", taskID)
 	}
@@ -79,8 +73,7 @@ func (tx *Tx) NewTask(input NewTaskInput) (Snapshot, error) {
 
 func (tx *Tx) ImportTask(request ImportRequest) (ImportResult, error) {
 	var err error
-	request.Submitter, err = personField(FieldSubmitter, request.Submitter)
-	if err != nil {
+	if request.Submitter, err = personField(FieldSubmitter, request.Submitter); err != nil {
 		return ImportResult{}, err
 	}
 	if err := validateImportRequest(request); err != nil {
@@ -103,22 +96,15 @@ func (tx *Tx) ImportTask(request ImportRequest) (ImportResult, error) {
 	if request.Existing != nil {
 		var found bool
 		existing, found, existingErr = request.Existing(view)
-		switch {
-		case existingErr != nil:
+		if existingErr != nil {
 			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, boardImportParams)
-		case found:
+		} else if found {
 			st, _ = issueimport.Step(st, issueimport.InspectCard{Kind: issueimport.CardKindValidSameKeyKnownSchema}, boardImportParams)
 		}
 	}
 	id, decided := importTaskID(st, canonical, alternative, view)
 	if issueimport.ShouldReuse(decided, boardImportParams) {
-		return ImportResult{
-			TaskID:    existing.TaskID,
-			State:     existing.State,
-			Path:      existing.Path,
-			Existing:  true,
-			SourceKey: request.SourceKey,
-		}, nil
+		return ImportResult{TaskID: existing.TaskID, State: existing.State, Path: existing.Path, Existing: true, SourceKey: request.SourceKey}, nil
 	}
 	if !issueimport.ShouldCreate(decided, boardImportParams) || id == "" {
 		if existingErr != nil {
@@ -126,7 +112,6 @@ func (tx *Tx) ImportTask(request ImportRequest) (ImportResult, error) {
 		}
 		return ImportResult{}, kanbanError("board.task_already_exists", canonical)
 	}
-
 	seen := make([]string, 0, len(request.Files))
 	for _, file := range request.Files {
 		if err := validStoreDocumentPath(file.Name); err != nil {
@@ -135,16 +120,12 @@ func (tx *Tx) ImportTask(request ImportRequest) (ImportResult, error) {
 		if file.Name == "spec.md" {
 			return ImportResult{}, kanbanError("board.transaction_invalid", file.Name)
 		}
-		for _, prev := range seen {
-			if strings.EqualFold(prev, file.Name) {
-				return ImportResult{}, kanbanError("board.import_attachment_name_must_be_unique", file.Name)
-			}
+		if slices.ContainsFunc(seen, func(prev string) bool { return strings.EqualFold(prev, file.Name) }) {
+			return ImportResult{}, kanbanError("board.import_attachment_name_must_be_unique", file.Name)
 		}
 		seen = append(seen, file.Name)
 	}
-
-	text := renderImportedContract(request, size, includeSmallExtra)
-	if err := tx.PutTaskRaw(id, "backlog", 1, tx.opID, false, text, "null"); err != nil {
+	if err := tx.PutTaskRaw(id, "backlog", 1, tx.opID, false, renderImportedContract(request, size, includeSmallExtra), "null"); err != nil {
 		return ImportResult{}, err
 	}
 	for _, file := range request.Files {
@@ -152,299 +133,18 @@ func (tx *Tx) ImportTask(request ImportRequest) (ImportResult, error) {
 			return ImportResult{}, err
 		}
 	}
-	return ImportResult{
-		TaskID:    id,
-		State:     "backlog",
-		Path:      "backlog/" + id,
-		SourceKey: request.SourceKey,
-	}, nil
-}
-
-func (tx *Tx) UpdateDocument(taskID string, o UpdateOptions) (Snapshot, error) {
-	id, err := NormalizeTaskID(taskID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if err := checkPutDocumentUTF8Guard(utf8.ValidString(o.Text) && utf8.ValidString(o.ContractDecision), o.Document); err != nil {
-		return Snapshot{}, err
-	}
-	s, err := tx.Expect(id, "", o.ExpectedRevision)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	row, _, err := tx.GetTaskRow(id)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	crlfCard := false
-	rawText := s.Text
-	if o.Document == "spec.md" {
-		crlfCard = strings.Contains(s.Text, "\r\n")
-		s.Text = lfLineEndings(s.Text)
-		o.Text = lfLineEndings(o.Text)
-		o.Text = normalizeLegacyInput(o.Text, s.legacy)
-	}
-	execErr := tx.requireExecutionTx(s, o.Authorization, true)
-	var wrapErr, pathErr error
-	if execErr == nil {
-		wrapErr = tx.validateWrapUpUpdateTx(s, o)
-	}
-	if execErr == nil && wrapErr == nil {
-		pathErr = validStoreDocumentPath(o.Document)
-	}
-	if err := checkPutDocumentPathGuard(s, o.Document, o.ContractDecision != "", execErr, wrapErr, pathErr); err != nil {
-		return Snapshot{}, err
-	}
-
-	text := o.Text
-	var specErr error
-	if o.Document == "spec.md" {
-		state := s.Entry.State
-		if row.ContractFrozen && state == "backlog" {
-			state = "frozen"
-		}
-		specErr = tx.rejectCheckpointedRegroupTx(s.Text, text)
-		if specErr == nil {
-			specErr = tx.rejectReviewedRegroupTx(s, text)
-		}
-		if specErr == nil && len(fieldLines(s.Text, FieldSize)) > 0 && len(fieldLines(text, FieldSize)) == 0 {
-			specErr = kanbanError("board.size_invalid", id)
-		}
-		if specErr == nil {
-			if applied, err := applyAssessment(id, s.Text, text); err != nil {
-				specErr = err
-			} else {
-				text = applied
-			}
-		}
-		if specErr == nil {
-			if validated, err := validSpecUpdate(id, s.Text, text, state, o.ContractDecision); err != nil {
-				specErr = err
-			} else {
-				text = validated
-			}
-		}
-		if specErr == nil {
-			if s.legacy && text == s.Text {
-				text = rawText
-			} else if crlfCard {
-				text = strings.ReplaceAll(text, "\n", "\r\n")
-			}
-		}
-	}
-	if err := checkPutDocumentCommitGuard(s, o.Document, o.ContractDecision != "", specErr); err != nil {
-		return Snapshot{}, err
-	}
-	if err := tx.PutDocument(id, o.Document, []byte(text)); err != nil {
-		return Snapshot{}, err
-	}
-	return tx.Snapshot(id)
-}
-
-func (tx *Tx) rejectCheckpointedRegroupTx(before, after string) error {
-	oldGroup, nextGroup := TaskGroupFrom(before), TaskGroupFrom(after)
-	if oldGroup == nextGroup {
-		return nil
-	}
-	for _, group := range []string{oldGroup, nextGroup} {
-		if !validDispatchID(group) {
-			continue
-		}
-		if validStoreGroupID(group) != nil {
-			continue
-		}
-		_, exists, err := tx.ReadGroupDocument(group, "checkpoint.json")
-		if err != nil {
-			return err
-		}
-		if exists {
-			return withUpdateHint(kanbanError("board.update_group_checkpointed", group), "board.update_hint_group_checkpointed")
-		}
-	}
-	return nil
-}
-
-func (tx *Tx) rejectReviewedRegroupTx(s Snapshot, after string) error {
-	if s.Entry.State == "archived" || TaskGroupFrom(s.Text) == TaskGroupFrom(after) {
-		return nil
-	}
-	if p, planned, err := tx.readTaskPlanTx(s.Entry.TaskID); err != nil {
-		return err
-	} else if planned {
-		return reviewError("cannot change TASK_GROUP of " + s.Entry.TaskID + ": card belongs to review plan " + p.PlanID)
-	}
-	if idx, err := ParseReviewIndexes(s.Text); err != nil {
-		return err
-	} else if len(idx) > 0 {
-		return reviewError("cannot change TASK_GROUP of " + s.Entry.TaskID + ": card has review run records")
-	}
-	return nil
+	return ImportResult{TaskID: id, State: "backlog", Path: "backlog/" + id, SourceKey: request.SourceKey}, nil
 }
 
 func (tx *Tx) MoveTask(taskID, target string, options MoveOptions) (Snapshot, error) {
-	id, err := NormalizeTaskID(taskID)
+	s, err := tx.Snapshot(taskID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if _, ok := stateSet[target]; !ok {
-		return Snapshot{}, kanbanError("board.unknown_state", target)
-	}
-	s, err := tx.Snapshot(id)
-	if err != nil {
+	if _, err := tx.moveEntryTx(s.Entry, target, options); err != nil {
 		return Snapshot{}, err
 	}
-	if options.ExpectedRevision != nil && s.Revision != *options.ExpectedRevision {
-		return Snapshot{}, staleTaskError(id, *options.ExpectedRevision, s.Revision, "", s.Entry.State)
-	}
-	row, _, err := tx.GetTaskRow(id)
-	if err != nil {
-		return Snapshot{}, err
-	}
-
-	if options.confirmation != nil {
-		if err := checkConfirmation(s); err != nil {
-			return Snapshot{}, err
-		}
-	} else if s.Entry.State == "backlog" && target == "todo" {
-		if err := checkPlainMoveToTodoGuard(s); err != nil {
-			return Snapshot{}, err
-		}
-	}
-	if err := requireNotArchived(s); err != nil {
-		return Snapshot{}, err
-	}
-
-	replayed, settled, err := tx.stageDispatchMoveTx(s, target, options)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if options.Replayed != nil {
-		*options.Replayed = replayed
-	}
-	if replayed {
-		return s, nil
-	}
-
-	sameColumn := options.Authorization.DispatchID != "" && target == "working" && s.Entry.State == "working"
-	if !allowedMove(s.Entry.State, target) && !(sameColumn && allowedDispatchMove(s.Entry.State, true)) {
-		return Snapshot{}, kanbanError("board.move_not_allowed", s.Entry.State, target)
-	}
-
-	updated, err := moveMetadata(s.Text, s.Entry.State, target, options)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if settled {
-		if updated, err = clearDispatchBinding(updated); err != nil {
-			return Snapshot{}, err
-		}
-	}
-	if err := tx.validateTargetTx(s.Entry, target, updated); err != nil {
-		return Snapshot{}, err
-	}
-	if options.confirmation != nil {
-		updated, err = appendConfirmation(updated, *options.confirmation)
-		if err != nil {
-			return Snapshot{}, err
-		}
-	}
-	if target == "done" {
-		if _, err := tx.ValidateTaskReview(id, true); err != nil {
-			return Snapshot{}, err
-		}
-		if err := tx.stageResidualCompletionTx(id, updated, options.ResidualActivation); err != nil {
-			return Snapshot{}, err
-		}
-		updated, err = completionMetadata(updated)
-		if err != nil {
-			return Snapshot{}, err
-		}
-	}
-
-	if s.Revision == ^uint64(0) {
-		return Snapshot{}, kanbanError("board.transaction_invalid", "revision overflow")
-	}
-	nextRev := s.Revision + 1
-	frozen := row.ContractFrozen || target == "todo" || target == "working" || target == "review" || target == "done" || target == "archived"
-
-	if err := tx.PutTaskRaw(id, target, nextRev, tx.opID, frozen, updated, row.ClaimJSON); err != nil {
-		return Snapshot{}, err
-	}
-	if target == "archived" {
-		if err := tx.stageArchivePruneIntentTx(id); err != nil {
-			return Snapshot{}, err
-		}
-	}
-	return tx.Snapshot(id)
-}
-
-func (tx *Tx) validateTargetTx(entry Entry, targetState, text string) error {
-	if targetState != "done" {
-		return validateTarget(entry, targetState, text)
-	}
-	if !storedTerminalResult(targetState, text) {
-		return kanbanError("board.before_moving_to_done_set_completed")
-	}
-	if !UsesReport(entry.Kind, text) {
-		summary, ok := SectionBody(text, SectionSummary)
-		if !ok || summary == "" || ContainsPlaceholder(summary) {
-			return kanbanError("board.complete_the_summary_before_moving_a_small_task_to")
-		}
-		return nil
-	}
-	data, found, err := tx.ReadDocument(entry.TaskID, "report.md")
-	if err != nil {
-		return kanbanError("board.cannot_read_large_task_report_md", err.Error())
-	}
-	if !found {
-		return kanbanError("board.complete_report_md_before_moving_a_large_task_to")
-	}
-	if !utf8.Valid(data) {
-		return kanbanError("board.large_task_report_md_is_not_valid_utf_8", "report.md")
-	}
-	if strings.TrimSpace(string(data)) == "" {
-		return kanbanError("board.complete_report_md_before_moving_a_large_task_to")
-	}
-	return nil
-}
-
-func (tx *Tx) RollbackTask(taskID, originalText, targetState, reason string, expectedRevision uint64, fence ExecutionFence) (Snapshot, error) {
-	id, err := NormalizeTaskID(taskID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	s, err := tx.Expect(id, "", expectedRevision)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if err := tx.requireExecutionTx(s, authFrom(s.Text), false); err != nil {
-		return Snapshot{}, err
-	}
-	if authFrom(originalText) != authFrom(s.Text) {
-		return Snapshot{}, dispatchError(id)
-	}
-	nextState := s.Entry.State
-	if targetState != "" && targetState != s.Entry.State {
-		k, _ := columnState(s.Entry.State)
-		if _, ok := lifecycleStep(k, cardlifecycle.Rollback{ToTodo: targetState == "todo", Owns: true}); !ok || targetState != "todo" {
-			return Snapshot{}, coordinatorError("start rollback binding")
-		}
-		nextState = targetState
-	}
-	if err := tx.stageExecutionRollbackTx(s, originalText, nextState, reason, fence); err != nil {
-		return Snapshot{}, err
-	}
-	row, _, err := tx.GetTaskRow(id)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if s.Revision == ^uint64(0) {
-		return Snapshot{}, kanbanError("board.transaction_invalid", "revision overflow")
-	}
-	if err := tx.PutTaskRaw(id, nextState, s.Revision+1, tx.opID, row.ContractFrozen, originalText, row.ClaimJSON); err != nil {
-		return Snapshot{}, err
-	}
-	return tx.Snapshot(id)
+	return tx.Snapshot(s.Entry.TaskID)
 }
 
 func (tx *Tx) Assign(taskID, assignee string, expected *uint64) (Snapshot, error) {
@@ -471,11 +171,7 @@ func (tx *Tx) Assign(taskID, assignee string, expected *uint64) (Snapshot, error
 	}
 	dupAssignee := len(fieldLines(s.Text, FieldAssignee)) > 1
 	if _, accepted := cardManagementStep(ks, cardmanagement.AssignCard{
-		CanonicalID:   true,
-		AssigneeValid: true,
-		AuthAllowed:   true,
-		RevisionMatch: true,
-		DupAssignee:   dupAssignee,
+		CanonicalID: true, AssigneeValid: true, AuthAllowed: true, RevisionMatch: true, DupAssignee: dupAssignee,
 	}); !accepted {
 		if ks.Column == cardmanagement.ColumnTrash {
 			return Snapshot{}, kanbanError("board.assign_trash", id)
@@ -496,10 +192,7 @@ func (tx *Tx) Assign(taskID, assignee string, expected *uint64) (Snapshot, error
 }
 
 func (tx *Tx) ConfirmRequest(taskID string, input ConfirmInput) (Snapshot, error) {
-	return tx.MoveTask(taskID, "todo", MoveOptions{
-		ExpectedRevision: &input.ExpectedRevision,
-		confirmation:     &input,
-	})
+	return tx.MoveTask(taskID, "todo", MoveOptions{ExpectedRevision: &input.ExpectedRevision, confirmation: &input})
 }
 
 func (tx *Tx) SetDecisionMode(taskID string, mode DecisionMode) (Snapshot, error) {
@@ -520,10 +213,7 @@ func (tx *Tx) SetDecisionMode(taskID string, mode DecisionMode) (Snapshot, error
 	}
 	dupDecisionMode := len(fieldLines(s.Text, FieldDecisionMode)) > 1
 	if _, accepted := cardManagementStep(ks, cardmanagement.SetDecisionMode{
-		CanonicalID:     true,
-		ModeValid:       true,
-		Mode:            managementDecisionMode(mode),
-		DupDecisionMode: dupDecisionMode,
+		CanonicalID: true, ModeValid: true, Mode: managementDecisionMode(mode), DupDecisionMode: dupDecisionMode,
 	}); !accepted {
 		if err := decisionWritable(s); err != nil {
 			return Snapshot{}, err
@@ -556,45 +246,32 @@ func (tx *Tx) RecordDecision(taskID string, kind DecisionKind, in DecisionInput,
 	}
 	dupDecisionMode := len(fieldLines(s.Text, FieldDecisionMode)) > 1
 	kernelKind, kindValid := managementDecisionKind(kind)
-	writableErr := decisionWritable(s)
-	valErr := validateDecision(kind, in)
+	writableErr, valErr := decisionWritable(s), validateDecision(kind, in)
 	recBy, recByErr := personField("recorded_by", in.RecordedBy)
-	recordedByValid := recByErr == nil && recBy != ""
-	hasAuth := in.Authorization != nil
-	authFieldsValid := false
+	recordedByValid, hasAuth, authFieldsValid := recByErr == nil && recBy != "", in.Authorization != nil, false
 	if hasAuth {
 		gb, gbErr := personField("authorization.granted_by", in.Authorization.GrantedBy)
 		date, dateErr := time.Parse(time.DateOnly, in.Authorization.Date)
-		authFieldsValid = gbErr == nil && gb != "" &&
-			decisionText(in.Authorization.Wording, 8192) &&
-			dateErr == nil && date.Format(time.DateOnly) == in.Authorization.Date
+		authFieldsValid = gbErr == nil && gb != "" && decisionText(in.Authorization.Wording, 8192) && dateErr == nil && date.Format(time.DateOnly) == in.Authorization.Date
 	}
 	_, accepted := cardManagementStep(ks, cardmanagement.RecordDecision{
-		CanonicalID:      true,
-		Kind:             kernelKind,
-		DupDecisionMode:  dupDecisionMode,
-		ChannelValid:     valErr == nil,
-		QuestionValid:    valErr == nil,
-		AnswerValid:      valErr == nil,
-		OptionsValid:     valErr == nil,
-		RecordedByValid:  recordedByValid,
-		HasAuthorization: hasAuth,
-		AuthFieldsValid:  authFieldsValid,
+		CanonicalID: true, Kind: kernelKind, DupDecisionMode: dupDecisionMode,
+		ChannelValid: valErr == nil, QuestionValid: valErr == nil, AnswerValid: valErr == nil, OptionsValid: valErr == nil,
+		RecordedByValid: recordedByValid, HasAuthorization: hasAuth, AuthFieldsValid: authFieldsValid,
 	})
 	if !kindValid || !accepted {
-		if writableErr != nil {
+		switch {
+		case writableErr != nil:
 			return zero, writableErr
-		}
-		if kind == DecisionLeader && (DecisionModeOf(s.Text) != DecisionModeLeader || dupDecisionMode) {
+		case kind == DecisionLeader && (DecisionModeOf(s.Text) != DecisionModeLeader || dupDecisionMode):
+			return zero, kanbanError("board.decision_reserved")
+		case valErr != nil:
+			return zero, valErr
+		case !recordedByValid:
+			return zero, kanbanError("board.decision_invalid", "recorded_by")
+		default:
 			return zero, kanbanError("board.decision_reserved")
 		}
-		if valErr != nil {
-			return zero, valErr
-		}
-		if !recordedByValid {
-			return zero, kanbanError("board.decision_invalid", "recorded_by")
-		}
-		return zero, kanbanError("board.decision_reserved")
 	}
 	recordID, err := operationID()
 	if err != nil {
@@ -622,10 +299,7 @@ func (tx *Tx) RecordDecision(taskID string, kind DecisionKind, in DecisionInput,
 	if strings.Contains(s.Text, "\r\n") {
 		text = strings.ReplaceAll(text, "\n", "\r\n")
 	}
-	if err := tx.PutDocument(id, "spec.md", []byte(text)); err != nil {
-		return zero, err
-	}
-	return record, nil
+	return record, tx.PutDocument(id, "spec.md", []byte(text))
 }
 
 func (r *ReadTx) Decisions(taskID string) ([]DecisionRecord, error) {
@@ -638,8 +312,7 @@ func (r *ReadTx) Decisions(taskID string) ([]DecisionRecord, error) {
 		return nil, err
 	}
 	section, _ := SectionBody(s.Text, SectionDecisions)
-	records := []DecisionRecord{}
-	seen := map[string]bool{}
+	records, seen := []DecisionRecord{}, map[string]bool{}
 	for line := range strings.SplitSeq(section, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -654,13 +327,9 @@ func (r *ReadTx) Decisions(taskID string) ([]DecisionRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !exists {
-			return nil, kanbanError("board.decision_corrupt", id)
-		}
 		var record DecisionRecord
-		if json.Unmarshal(raw, &record) != nil || record.Schema != 1 || record.ID != item.ID ||
-			record.TaskID != id || record.Kind != item.Kind || !record.CreatedAt.Equal(item.CreatedAt) ||
-			record.RecordedBy != item.RecordedBy {
+		if !exists || json.Unmarshal(raw, &record) != nil || record.Schema != 1 || record.ID != item.ID ||
+			record.TaskID != id || record.Kind != item.Kind || !record.CreatedAt.Equal(item.CreatedAt) || record.RecordedBy != item.RecordedBy {
 			return nil, kanbanError("board.decision_corrupt", id)
 		}
 		records = append(records, record)
@@ -668,19 +337,6 @@ func (r *ReadTx) Decisions(taskID string) ([]DecisionRecord, error) {
 	return records, nil
 }
 
-func (tx *Tx) stageArchivePruneIntentTx(taskID string) error {
-	b, err := json.MarshalIndent(pruneIntent{Schema: 1, TaskID: taskID, At: nowStamp()}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return tx.PutGroupDocument(pruneControlGroup, pruneIntentName(taskID), append(b, '\n'))
-}
-
 func sortedMapKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
+	return slices.Sorted(maps.Keys(m))
 }

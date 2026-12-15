@@ -3,7 +3,6 @@ package boardtest
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 
@@ -17,15 +16,7 @@ type Reviewed struct {
 	Commit    string
 }
 
-func isSQLitePath(root string) bool {
-	if strings.HasSuffix(root, ".sqlite") {
-		return true
-	}
-	info, err := os.Stat(root)
-	return err == nil && !info.IsDir()
-}
-
-func ReviewedFinding(t testing.TB, root, task string) Reviewed {
+func ReviewedFinding(t testing.TB, storePath, task string) Reviewed {
 	t.Helper()
 	r := Reviewed{BatchID: "batch-" + task, RunID: "run-" + task, FindingID: "PM-01", Commit: strings.Repeat("b", 40)}
 	base := strings.Repeat("a", 40)
@@ -44,56 +35,35 @@ func ReviewedFinding(t testing.TB, root, task string) Reviewed {
 	report := []byte("```kander-findings\n" + string(data) + "\n```\n")
 	assignment := board.ReviewAssignment{RunID: r.RunID, BatchID: r.BatchID, Author: "coordinator", Basis: "assigned by scope", Items: map[string][]string{r.FindingID: {task}}}
 
-	if isSQLitePath(root) {
-		store, err := board.OpenStore(root)
-		if err != nil {
-			t.Fatalf("open sqlite store: %v", err)
-		}
-		defer func() { _ = store.Close() }()
-		if err := store.Write(context.Background(), func(tx *board.Tx) error {
-			if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
-				return err
-			}
-			run, _, err := tx.PrepareReviewRunFull(input, nil, nil, nil, originals, "test")
-			if err != nil {
-				return err
-			}
-			run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-			run, err = tx.FinalizeUploadedReview(run, report, nil)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.PublishReviewRunFull(run.RunID); err != nil {
-				t.Fatalf("publish run: %v", err)
-			}
-			return tx.AssignReviewFindings(assignment)
-		}); err != nil {
-			t.Fatalf("seed sqlite reviewed finding: %v", err)
-		}
-		return r
-	}
-
-	if err := board.CreateReviewPlan(root, plan); err != nil {
-		t.Fatalf("review plan: %v", err)
-	}
-	run, _, err := board.PrepareReviewRun(root, input, nil, nil, originals, "test")
+	store, err := board.OpenStore(storePath)
 	if err != nil {
-		t.Fatalf("prepare run: %v", err)
+		t.Fatalf("open sqlite store: %v", err)
 	}
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = board.FinalizeReviewRun(root, run, report); err != nil {
-		t.Fatalf("finalize run: %v", err)
-	}
-	if _, failures, err := board.PublishReviewRun(root, run.RunID); err != nil || len(failures) > 0 {
-		t.Fatalf("publish run: %v %v", err, failures)
-	}
-	if err = board.AssignReviewFindings(root, assignment); err != nil {
-		t.Fatalf("assign findings: %v", err)
+	defer func() { _ = store.Close() }()
+	if err := store.Write(context.Background(), func(tx *board.Tx) error {
+		if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
+			return err
+		}
+		run, _, err := tx.PrepareReviewRunFull(input, nil, nil, nil, originals, "test")
+		if err != nil {
+			return err
+		}
+		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
+		run, err = tx.FinalizeUploadedReview(run, report, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.PublishReviewRunFull(run.RunID); err != nil {
+			return err
+		}
+		return tx.AssignReviewFindings(assignment)
+	}); err != nil {
+		t.Fatalf("seed sqlite reviewed finding: %v", err)
 	}
 	return r
 }
 
-func Successor(t testing.TB, root, task string, prev Reviewed) Reviewed {
+func Successor(t testing.TB, storePath, task string, prev Reviewed) Reviewed {
 	t.Helper()
 	next := Reviewed{BatchID: prev.BatchID, RunID: "next-" + prev.RunID, FindingID: "PM-02", Commit: prev.Commit}
 	input := board.ReviewInput{RunID: next.RunID, BatchID: next.BatchID, PreviousRunID: prev.RunID, ReviewedCommit: prev.Commit, TaskIDs: []string{task}, Role: "PMQA", Reviewer: "codex", Model: "model", Effort: "high", CWD: "/repo", Base: strings.Repeat("a", 40), Commit: next.Commit, ReportLanguage: "en"}
@@ -106,45 +76,27 @@ func Successor(t testing.TB, root, task string, prev Reviewed) Reviewed {
 	report := []byte("```kander-findings\n" + string(data) + "\n```\n")
 	assignment := board.ReviewAssignment{RunID: next.RunID, BatchID: next.BatchID, Author: "coordinator", Basis: "assigned by scope", Items: map[string][]string{next.FindingID: {task}}}
 
-	if isSQLitePath(root) {
-		store, err := board.OpenStore(root)
-		if err != nil {
-			t.Fatalf("open sqlite store: %v", err)
-		}
-		defer func() { _ = store.Close() }()
-		if err := store.Write(context.Background(), func(tx *board.Tx) error {
-			run, _, err := tx.PrepareReviewRunFull(input, nil, nil, nil, originals, "test")
-			if err != nil {
-				return err
-			}
-			run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-			run, err = tx.FinalizeUploadedReview(run, report, nil)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.PublishReviewRunFull(run.RunID); err != nil {
-				t.Fatalf("publish successor: %v", err)
-			}
-			return tx.AssignReviewFindings(assignment)
-		}); err != nil {
-			t.Fatalf("seed sqlite successor: %v", err)
-		}
-		return next
-	}
-
-	run, _, err := board.PrepareReviewRun(root, input, nil, nil, originals, "test")
+	store, err := board.OpenStore(storePath)
 	if err != nil {
-		t.Fatalf("prepare successor: %v", err)
+		t.Fatalf("open sqlite store: %v", err)
 	}
-	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
-	if run, err = board.FinalizeReviewRun(root, run, report); err != nil {
-		t.Fatalf("finalize successor: %v", err)
-	}
-	if _, failures, err := board.PublishReviewRun(root, run.RunID); err != nil || len(failures) > 0 {
-		t.Fatalf("publish successor: %v %v", err, failures)
-	}
-	if err = board.AssignReviewFindings(root, assignment); err != nil {
-		t.Fatalf("assign successor: %v", err)
+	defer func() { _ = store.Close() }()
+	if err := store.Write(context.Background(), func(tx *board.Tx) error {
+		run, _, err := tx.PrepareReviewRunFull(input, nil, nil, nil, originals, "test")
+		if err != nil {
+			return err
+		}
+		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
+		run, err = tx.FinalizeUploadedReview(run, report, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.PublishReviewRunFull(run.RunID); err != nil {
+			return err
+		}
+		return tx.AssignReviewFindings(assignment)
+	}); err != nil {
+		t.Fatalf("seed sqlite successor: %v", err)
 	}
 	return next
 }

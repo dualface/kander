@@ -15,14 +15,12 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// The review command itself, not only the board, continues a batch for the
-// members that remain: the --task set shrinks, and the advance may name a
-// delivery of the member that left.
 func TestIncrementalReviewContinuesAfterAMemberLeft(t *testing.T) {
 	h, root, _ := archiveHarness(t)
 	ids := excludedMemberPlan(t, h, root)
@@ -30,15 +28,15 @@ func TestIncrementalReviewContinuesAfterAMemberLeft(t *testing.T) {
 	commandOK(t, "assign", h.repo, dispositionJSON(t, h, "first-assignment", board.ReviewAssignment{RunID: "first", BatchID: "batch", Author: "main", Basis: "no findings", Items: map[string][]string{}}))
 	commandOK(t, "aggregate", h.repo, "batch")
 
-	s, err := board.ReadSnapshot(root, ids[1])
+	s, err := boardtest.ReadSnapshot(root, ids[1])
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveWithOptions(s.Entry, root, "trash", board.MoveOptions{Result: "trashed", Reason: "cancelled", Decision: "decision-1"})))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(s.Entry, root, "trash", board.MoveOptions{Result: "trashed", Reason: "cancelled", Decision: "decision-1"})))
 	target := commitFile(t, h.repo, "fix.txt", "fix scope\n", "fix")
 	advance := filepath.Join(t.TempDir(), "advance.json")
 	data := testkit.MarshalJSON(t, board.ReviewAdvance{PreviousTarget: h.head, Target: target, Reason: "delivery of the member that left", Deliveries: map[string]string{target: ids[1]}})
 	testassert.NoErr(t, os.WriteFile(advance, data, 0o600))
 	commandOK(t, "codex", "--task", ids[0], "--batch-id", "batch", "--run-id", "second", "--previous-run-id", "first", "--advance-file", advance, h.repo, h.base, target, "PMQA", "Frozen lineage goal")
-	run, err := board.ReadReviewRun(root, "second")
+	run, err := boardtest.ReadReviewRun(root, "second")
 	testassert.False(t, err != nil || run.ExecutionStatus != "ok" || len(run.TaskIDs) != 1, "%+v %v", run, err)
 }
 
@@ -46,10 +44,8 @@ func excludedMemberPlan(t *testing.T, h *reviewHarness, root string) []string {
 	t.Helper()
 	ids := []string{"20260907-archive-test-task", "20260907-other-test-task"}
 	for _, id := range ids {
-		dir := filepath.Join(root, "working", id)
-		testassert.NoErr(t, os.MkdirAll(dir, 0700))
 		text := "# Lineage fixture\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- TASK_GROUP: 20260907-lineage-group\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n- TASK_BRANCH: fixture\n\n## GOAL\n\nVerify lineage recovery.\n\n## SUMMARY\n\nFixture delivery verified.\n"
-		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600))
+		testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
 	}
 	requirements := map[string]string{"PMQA": "required", "Security": "N/A: fixture"}
 	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan", Author: "main", Basis: "lineage recovery", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
@@ -58,7 +54,6 @@ func excludedMemberPlan(t *testing.T, h *reviewHarness, root string) []string {
 	return ids
 }
 
-// A run prepared before the exit recovers with its own frozen members.
 func TestInterruptedIncrementalRunRecoversAfterAMemberLeft(t *testing.T) {
 	h, root, _ := archiveHarness(t)
 	ids := excludedMemberPlan(t, h, root)
@@ -80,17 +75,15 @@ func TestInterruptedIncrementalRunRecoversAfterAMemberLeft(t *testing.T) {
 	fresh, err := archiveInvocation(&ctx, options, rest, root, board.FindingsSchemaReceiver)
 	testassert.False(t, err != nil || !fresh, "%v %v", fresh, err)
 	testassert.NoErr(t, ctx.archive.phase("launching", "unknown"))
-	s, err := board.ReadSnapshot(root, ids[1])
+	s, err := boardtest.ReadSnapshot(root, ids[1])
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveWithOptions(s.Entry, root, "trash", board.MoveOptions{Result: "trashed", Reason: "cancelled", Decision: "decision-1"})))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveWithOptions(s.Entry, root, "trash", board.MoveOptions{Result: "trashed", Reason: "cancelled", Decision: "decision-1"})))
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code != 2 || strings.Contains(stderr, "incremental batch/members mismatch"), "%d %s", code, stderr)
-	run, err := board.ReadReviewRun(root, "second")
+	run, err := boardtest.ReadReviewRun(root, "second")
 	testassert.False(t, err != nil || run.ExecutionStatus != "interrupted" || !slices.Equal(run.SkippedMembers, ids[1:]), "%+v %v", run, err)
 }
 
-// The close of a client of a server lists every fixed record whose fix commit left the batch
-// history, and the same batch closes once the author appended the correction records.
 func TestRemoteCloseListsRecordsWhoseFixCommitLeftTheHistoryUntilCorrected(t *testing.T) {
 	w := newRemoteWorld(t)
 	reviewed := w.h.head
@@ -296,6 +289,7 @@ func TestLineageFailuresRecoverThroughControlledCLI(t *testing.T) {
 				testassert.NoErr(t, os.MkdirAll(dir, 0700))
 				text := "# Lineage fixture\n\n- TYPE: Chore\n- SIZE: small\n- LANGUAGE: zh-CN\n- TASK_GROUP: 20260907-lineage-group\n- OWNER: codex\n- STARTED_AT: 2026-01-01 00:00\n- TASK_BRANCH: fixture\n\n## GOAL\n\nVerify lineage recovery.\n\n## SUMMARY\n\nFixture delivery verified.\n"
 				testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte(text), 0600))
+				testassert.NoErr(t, boardtest.PutTaskRaw(root, id, "working", text))
 			}
 			requirements := map[string]string{"PMQA": "required", "Security": "N/A: fixture"}
 			p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan", Author: "main", Basis: "lineage recovery", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: ids, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: ids, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
@@ -324,9 +318,9 @@ func TestLineageFailuresRecoverThroughControlledCLI(t *testing.T) {
 				if finding == nil {
 					return
 				}
-				run, err := board.ReadReviewRun(root, id)
+				run, err := boardtest.ReadReviewRun(root, id)
 				testassert.NoErr(t, err)
-				s, err := board.ReadSnapshot(root, ids[0])
+				s, err := boardtest.ReadSnapshot(root, ids[0])
 				testassert.NoErr(t, err)
 				d := board.ReviewDisposition{RecordID: id + "-author", RunID: id, BatchID: "batch", FindingID: finding.ID, TaskID: ids[0], Author: "codex", ReportHash: run.Hashes["report.md"], Original: finding.Text, Status: "rejected", Basis: "Independently checked source; claimed defect is not present"}
 				commandOK(t, "disposition", h.repo, dispositionJSON(t, h, id+"-author", d), itoa(int(s.Revision)))
@@ -359,7 +353,7 @@ func TestLineageFailuresRecoverThroughControlledCLI(t *testing.T) {
 			badArgs := args("invalid", target, previous)
 			code, output, stderr := captureRun(t, badArgs)
 			testassert.False(t, code == 0 || output != original || !strings.Contains(stderr, want), "invalid relation accepted: %d %q %s", code, output, stderr)
-			failed, err := board.ReadReviewRun(root, "invalid")
+			failed, err := boardtest.ReadReviewRun(root, "invalid")
 			testassert.False(t, err != nil || failed.ExecutionStatus != "failed" || failed.ExitCode == 0 || !strings.Contains(failed.FailureReason, want), "%+v %v", failed, err)
 			if code, _, _ := captureRun(t, badArgs); code == 0 {
 				t.Fatal("retry promoted failed output")
@@ -373,7 +367,7 @@ func TestLineageFailuresRecoverThroughControlledCLI(t *testing.T) {
 				testassert.NotEq(t, moveCard(id, "done", board.MoveOptions{Result: "completed"}), 0, "invalid report completed member")
 			}
 			if previous != "" {
-				// Resume the last valid predecessor, retaining the failed attempt as evidence.
+
 				first.Lineage = &board.FindingRef{RunID: "first", FindingID: first.ID}
 				setReport(board.ReviewFindings{Findings: []board.ReviewFinding{first}, NonBlocking: []board.ReviewFinding{}})
 			} else {
@@ -384,7 +378,7 @@ func TestLineageFailuresRecoverThroughControlledCLI(t *testing.T) {
 			}
 			commandOK(t, args("replacement", target, previous)...)
 			if previous != "" {
-				prompt, err := board.ReadReviewOriginal(root, "replacement", "prompt.txt")
+				prompt, err := boardtest.ReadReviewOriginal(root, "replacement", "prompt.txt")
 				testassert.False(t, err != nil || !strings.Contains(string(prompt), "Automatic archived review context:") || strings.Contains(string(prompt), "KANDER_AUTOMATIC_CONTEXT_BYTES:") || strings.Contains(string(prompt), "Additional caller-supplied review context:"), "empty supplement prompt framing: %v %s", err, prompt)
 			}
 			if previous == "" {
@@ -392,7 +386,7 @@ func TestLineageFailuresRecoverThroughControlledCLI(t *testing.T) {
 			} else {
 				assign("replacement", &first)
 			}
-			v, err := board.ReadReviewBatchView(root, "batch")
+			v, err := boardtest.ReadReviewBatchView(root, "batch")
 			testassert.NoErr(t, err)
 			r := board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "main", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: "replacement", PassedAt: target, Basis: "verified valid report and original author conclusions"}}}
 			if code, _, _ := captureRun(t, []string{"close", h.repo, dispositionJSON(t, h, "close", r)}); code == 0 {
@@ -403,11 +397,11 @@ func TestLineageFailuresRecoverThroughControlledCLI(t *testing.T) {
 			for _, id := range ids {
 				testassert.Eq(t, moveCard(id, "done", board.MoveOptions{Result: "completed"}), 0, "recovered member cannot finish")
 			}
-			after, err := board.ReadReviewRun(root, "invalid")
+			after, err := boardtest.ReadReviewRun(root, "invalid")
 			testassert.False(t, err != nil || !reflect.DeepEqual(after, failed), "failed run rewritten")
-			saved, err := board.ReadReviewOriginal(root, "invalid", "report.md")
+			saved, err := boardtest.ReadReviewOriginal(root, "invalid", "report.md")
 			testassert.False(t, err != nil || string(saved) != original, "invalid original rewritten")
-			problems := board.CheckReviewGate(root, ids)
+			problems := boardtest.CheckReviewGate(root, ids)
 			testassert.False(t, len(problems) > 0, problems)
 		})
 	}
@@ -452,7 +446,7 @@ func TestPiReviewRunsWithoutPiHome(t *testing.T) {
 	t.Setenv("GIT_CEILING_DIRECTORIES", root)
 	t.Setenv("TMPDIR", h.tmp)
 	setupLang(t, filepath.Join(root, "kander-config.json"))
-	// HOME exists but has no .pi directory; the optional home policy must accept it.
+
 	t.Setenv("HOME", h.home)
 	t.Setenv("PI_REVIEW_BIN", h.fake)
 	t.Setenv("PI_REVIEW_CHECK_INTERVAL_SECONDS", "1")
@@ -465,8 +459,6 @@ func TestPiReviewRunsWithoutPiHome(t *testing.T) {
 	testassert.Contains(t, readFile(t, h.stdinLog), "task file at ", "stdin instruction")
 }
 
-// pinnedArchiveHarness pins the PMQA reviewer on the archive card, requires both
-// roles, and reviews the live card spec instead of a goal string.
 func pinnedArchiveHarness(t *testing.T, pins string) (*reviewHarness, string, []string, string) {
 	t.Helper()
 	h, root, args := archiveHarness(t)
@@ -475,6 +467,7 @@ func pinnedArchiveHarness(t *testing.T, pins string) (*reviewHarness, string, []
 	spec := filepath.Join(root, "working", id, "spec.md")
 	text := strings.Replace(readFile(t, spec), "- TASK_BRANCH: task\n", "- TASK_BRANCH: task\n"+pins, 1)
 	testassert.NoErr(t, os.WriteFile(spec, []byte(text), 0600))
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, id, "spec.md", []byte(text)))
 	testassert.NoErr(t, os.WriteFile(args[10], []byte(`{"PMQA":"required","Security":"required"}`), 0600))
 	args[len(args)-1] = spec
 	return h, root, args, spec
@@ -485,31 +478,34 @@ func TestPinnedReviewRecordsKeepTheBatchContextFrozen(t *testing.T) {
 	id := args[2]
 	code, _, stderr := captureRun(t, args)
 	testassert.False(t, code != 0, "PMQA: %d %s", code, stderr)
-	run, err := board.ReadReviewRun(root, "stable")
+	run, err := boardtest.ReadReviewRun(root, "stable")
 	testassert.False(t, err != nil || run.Model != "pinned-review", "run=%+v err=%v", run, err)
 	testassert.Contains(t, readFile(t, h.argvLog), "pinned-review", "argv")
-	testassert.Contains(t, readFile(t, spec), "- REVIEW_PMQA_RESOLVED: agent=codex(forced) model=pinned-review(forced) effort=", "card")
-	frozenPath := filepath.Join(filepath.Dir(spec), "reviews", "stable", "task-context.md")
-	frozen := readFile(t, frozenPath)
+	card, err := boardtest.ReadDocument(root, id, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.Contains(t, card, "- REVIEW_PMQA_RESOLVED: agent=codex(forced) model=pinned-review(forced) effort=", "card")
+	frozen, err := boardtest.ReadDocument(root, id, "reviews/stable/task-context.md")
+	testassert.NoErr(t, err)
 	testassert.False(t, strings.Contains(frozen, "_RESOLVED:") || !strings.Contains(frozen, "- REVIEW_PMQA_MODEL: pinned-review\n"), "frozen context=%s", frozen)
+	frozenPath := filepath.Join(filepath.Dir(spec), "reviews", "stable", "task-context.md")
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(frozenPath), 0o700))
+	testassert.NoErr(t, os.WriteFile(frozenPath, []byte(frozen), 0o600))
 
-	// Later runs of the batch pass the frozen snapshot, as for every card whose
-	// live spec gained a REVIEWS index line; the records never enter it, so the
-	// pins still come from the bound card itself.
 	security := append([]string(nil), args...)
 	security[6], security[len(security)-2], security[len(security)-1] = "security", "Security", frozenPath
 	if code, _, stderr := captureRun(t, security); code != 0 {
 		t.Fatalf("Security: %d %s", code, stderr)
 	}
-	card := readFile(t, spec)
+	card, err = boardtest.ReadDocument(root, id, "spec.md")
+	testassert.NoErr(t, err)
 	testassert.False(t, !strings.Contains(card, "- REVIEW_SECURITY_RESOLVED: agent=codex(cli) model=") || !strings.Contains(card, "(config:small)"), "card=%s", card)
 
-	// An executor relaunch rewrites EXEC_RESOLVED before the incremental round.
-	text, err := board.WithResolvedRecord(readFile(t, spec), board.FieldExecResolved, "agent=claude(config:small)")
+	text, err := board.WithResolvedRecord(card, board.FieldExecResolved, "agent=claude(config:small)")
 	testassert.NoErr(t, err)
 	testassert.NoErr(t, os.WriteFile(spec, []byte(text), 0600))
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, id, "spec.md", []byte(text)))
 	for _, runID := range []string{"stable", "security"} {
-		testassert.NoErr(t, board.AssignReviewFindings(root, board.ReviewAssignment{RunID: runID, BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
+		testassert.NoErr(t, boardtest.AssignReviewFindings(root, board.ReviewAssignment{RunID: runID, BatchID: "batch", Author: "coordinator", Basis: "empty structured report", Items: map[string][]string{}}))
 	}
 	next := commitFile(t, h.repo, "fix.txt", "fix", "fix")
 	advance := filepath.Join(h.root, "advance.json")
@@ -519,7 +515,7 @@ func TestPinnedReviewRecordsKeepTheBatchContextFrozen(t *testing.T) {
 	if code, _, stderr := captureRun(t, incremental); code != 0 {
 		t.Fatalf("incremental: %d %s", code, stderr)
 	}
-	fixed, err := board.ReadReviewRun(root, "fixed")
+	fixed, err := boardtest.ReadReviewRun(root, "fixed")
 	testassert.False(t, err != nil || fixed.Model != "pinned-review", "incremental run=%+v err=%v", fixed, err)
 }
 
@@ -538,7 +534,7 @@ func TestPinnedReviewConflictsFailBeforeTheReviewer(t *testing.T) {
 			h, root, args, _ := pinnedArchiveHarness(t, "- REVIEW_PMQA_AGENT: codex\n- REVIEW_PMQA_MODEL: pinned-review\n")
 			code, _, stderr := captureRun(t, setup(args))
 			testassert.False(t, code != 2 || !strings.Contains(stderr, "REVIEW_PMQA_"), "%d %s", code, stderr)
-			_, exists, err := board.LookupReviewRun(root, "stable")
+			_, exists, err := boardtest.LookupReviewRun(root, "stable")
 			testassert.False(t, err != nil || exists, "run persisted: %v %v", exists, err)
 			testassert.Err(t, testassert.ErrOf(os.Stat(h.argvLog)), "reviewer started")
 		})
@@ -552,10 +548,12 @@ func TestBoundReviewPinningRequiresOneSettingPerRole(t *testing.T) {
 	testassert.NoErr(t, os.MkdirAll(filepath.Join(root, "working", second), 0700))
 	other := strings.Replace(readFile(t, spec), "- SIZE: small\n", "- SIZE: large\n", 1)
 	testassert.NoErr(t, os.WriteFile(filepath.Join(root, "working", second, "spec.md"), []byte(other), 0600))
+	testassert.NoErr(t, boardtest.PutTaskRaw(root, second, "working", other))
 	pinning, err := boundReviewPinning(root, []string{first, second}, "PMQA")
 	testassert.False(t, err != nil || pinning.pin.Agent != "codex" || pinning.scale != "large", "pinning=%+v err=%v", pinning, err)
 	unpinned := strings.Replace(other, "- REVIEW_PMQA_AGENT: codex\n", "", 1)
 	testassert.NoErr(t, os.WriteFile(filepath.Join(root, "working", second, "spec.md"), []byte(unpinned), 0600))
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, second, "spec.md", []byte(unpinned)))
 	if _, err := boundReviewPinning(root, []string{first, second}, "PMQA"); err == nil || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), "--contract-decision-file") {
 		t.Fatalf("forced vs unset accepted: %v", err)
 	}
@@ -564,9 +562,6 @@ func TestBoundReviewPinningRequiresOneSettingPerRole(t *testing.T) {
 	}
 }
 
-// The coordinator of a single-card batch is no holder: its abandon waits for the
-// holder's confirmation, leaves a review request on the member card, and succeeds
-// with the same arguments once the holder confirmed. The holder abandons directly.
 func TestCoordinatorAbandonWaitsForTheHolder(t *testing.T) {
 	r := newCoordinatedRun(t, 1)
 	unlock, err := r.store.Lock("coordinated-run")
@@ -650,9 +645,6 @@ func TestHolderAbandonsDirectlyThroughTheCommand(t *testing.T) {
 	testassert.False(t, got != before, "a direct abandon created %d requests", got-before)
 }
 
-// With several live members a process that holds no member and coordinates no
-// group is refused before any joint material or request exists; the coordinator
-// of the group still gets its wait.
 func TestStrangerCannotAskForAJointAbandon(t *testing.T) {
 	r := newCoordinatedRunKeeping(t, 2, 2, true)
 	unlock, err := r.store.Lock("coordinated-run")
@@ -689,8 +681,7 @@ func TestStrangerCannotAskForAJointAbandon(t *testing.T) {
 	before := requests()
 	_, err = remoteEvidenceAction(t.Context(), r.stranger, "/host-c/clone", "abandon", abandonFile, nil)
 	testassert.True(t, api.IsCode(err, api.CodeHeldByOther), "a stranger was not refused: %v", err)
-	// A credential of another generation is no authority either, also before the
-	// worker has marked it lost.
+
 	for _, id := range r.ids {
 		grant := r.grants[id]
 		stale := remote.Credential{ServerURL: r.stranger.ServerURL, ClientID: "host-c", ProjectID: r.stranger.Info.ID, TaskID: id, ExecutionID: "stale-" + id, Generation: grant.Claim.Generation + 1, Token: grant.Token}

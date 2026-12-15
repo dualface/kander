@@ -186,8 +186,6 @@ func residualEffectiveStateString(st residualeffective.TriageState, fallback str
 	}
 }
 
-// checkResidualCounter verifies through the residualledger kernel that counter
-// cur can advance by one without overflowing uint64.
 func checkResidualCounter(cur uint64, name string) error {
 	hi, lo := splitUint64Words(cur)
 	if _, ok := stepResidualLedger(residualledger.CheckCounter{High: hi, Low: lo}); !ok {
@@ -196,9 +194,6 @@ func checkResidualCounter(cur uint64, name string) error {
 	return nil
 }
 
-// checkResidualCounterRoom verifies through the residualledger kernel that
-// counter cur can accommodate count sequential increments without overflowing
-// uint64. Zero increments require no counter room.
 func checkResidualCounterRoom(cur uint64, count int, name string) error {
 	v := cur
 	for range count {
@@ -210,8 +205,6 @@ func checkResidualCounterRoom(cur uint64, count int, name string) error {
 	return nil
 }
 
-// checkResidualCardHeader validates a persisted card ledger file header through
-// the residualledger kernel.
 func checkResidualCardHeader(c *residualCard, id string) error {
 	hi, lo := splitUint64Words(c.Next)
 	_, ok := stepResidualLedger(residualledger.CheckCardRecord{
@@ -226,8 +219,6 @@ func checkResidualCardHeader(c *residualCard, id string) error {
 	return nil
 }
 
-// checkResidualLedgerSchema validates a persisted project-level ledger file
-// (seq.json or index.json) through the residualledger kernel.
 func checkResidualLedgerSchema(found bool, schema int, name string) error {
 	_, ok := stepResidualLedger(residualledger.CheckLedgerSchema{
 		Found:    found,
@@ -452,17 +443,6 @@ func selectResidualAcceptItem(categories []string, item ResidualItem, proposalPe
 	return residualledger.IsSelected(st, residualLedgerParams)
 }
 
-func residualPruneGroupEligible(name string) bool {
-	_, ok := stepResidualLedger(residualledger.PruneGroupEligible{
-		ValidTaskGroup: taskGroupRe.MatchString(name),
-		ReservedPrefix: strings.HasPrefix(name, residualReservedPrefix),
-	})
-	return ok
-}
-
-// projectResidualEffective drives the generated residualeffective kernel across
-// the card's triage records for itemID and returns the final kernel state along
-// with pointers to the winning decision and latest proposal records.
 func projectResidualEffective(itemID string, triage []ResidualTriage) (residualeffective.State, *ResidualTriage, *ResidualTriage) {
 	st := residualeffective.Initial(residualEffectiveParams)
 	var decision, latestProposal *ResidualTriage

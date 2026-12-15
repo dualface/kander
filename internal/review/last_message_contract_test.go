@@ -16,6 +16,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -32,8 +33,6 @@ const (
 	baselineCommit   = "3333333333333333333333333333333333333333"
 )
 
-// contractVariants builds the contract inputs the baseline files cover: a full
-// PMQA review, and an incremental Security review with a report language.
 func contractVariants(t *testing.T, agent string) map[string]reviewContext {
 	t.Helper()
 	settings, err := agentSettingsFor(agent, "PMQA", "large")
@@ -53,7 +52,6 @@ func isolateBuiltinConfig(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "home"))
 }
 
-// writeUserConfig writes a scope configuration whose agents section is agents.
 func writeUserConfig(t *testing.T, agents map[string]any) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -70,7 +68,6 @@ func writeUserConfig(t *testing.T, agents map[string]any) {
 	testassert.NoErr(t, os.WriteFile(path, data, 0o600))
 }
 
-// jsonObjectOf converts a definition part to the generic form a configuration file holds.
 func jsonObjectOf(t *testing.T, value any) map[string]any {
 	t.Helper()
 	data := testkit.MarshalJSON(t, value)
@@ -98,7 +95,6 @@ func installGlobalAgentDefs(t *testing.T, defs map[string]map[string]any) {
 	})
 }
 
-// clonedAgentDef clones a built-in agent definition as a JSON object for global override tests.
 func clonedAgentDef(t *testing.T, agent string, mutate func(doc map[string]any)) map[string]any {
 	t.Helper()
 	doc := jsonObjectOf(t, config.AgentFor(agent))
@@ -154,8 +150,6 @@ func TestGlobalReviewOverrideHonorsLastMessageReport(t *testing.T) {
 
 const legacySpec = "# 旧卡\n\n- 类型: Bug\n- SIZE: small\n- 创建时间: 2026-09-01 03:00\n- 结果:\n\n## 任务目标\n\n目标\n"
 
-// A spec written before the schema rename is shown to a reviewer, and read for
-// its size, with English schema names; the card on disk is not touched.
 func TestSpecReadersConvertLegacyCard(t *testing.T) {
 	dir := t.TempDir()
 	spec := filepath.Join(dir, "spec.md")
@@ -171,8 +165,6 @@ func TestSpecReadersConvertLegacyCard(t *testing.T) {
 	testassert.False(t, err != nil || string(disk) != legacySpec, "spec on disk changed: %v", err)
 }
 
-// A batch frozen before the schema rename holds the Chinese bytes of a legacy
-// card; the run that passes that original again must hash to the same identity.
 func TestTaskContextBytesKeepsTheSpellingOfAFrozenBatch(t *testing.T) {
 	frozen := board.ReviewDigest([]byte(board.WithoutResolvedRecords(legacySpec)))
 	english := board.WithoutResolvedRecords(board.NormalizeLegacyCard(legacySpec))
@@ -190,9 +182,6 @@ func TestTaskContextBytesKeepsTheSpellingOfAFrozenBatch(t *testing.T) {
 	testassert.Eq(t, string(taskContextBytes(english, board.ReviewDigest([]byte(english)))), english, "an English card changed")
 }
 
-// The review tests run against a board directory: evidence commands go through
-// the board library and review runs use the store of that directory. A test
-// that runs a server calls useServer.
 func init() {
 	runDisposition = runLocalDisposition
 	openReviewStore = func(_ *config.Config, cwd string, _ ...string) (reviewStore, error) {
@@ -201,7 +190,6 @@ func init() {
 	}
 }
 
-// useServer binds the review commands to the server project for a test that runs a server.
 func useServer(t *testing.T) {
 	t.Helper()
 	oldDisposition, oldStore := runDisposition, openReviewStore
@@ -209,7 +197,6 @@ func useServer(t *testing.T) {
 	runDisposition, openReviewStore = runRemoteDisposition, openServerReviewStore
 }
 
-// runLocalDisposition runs one evidence command against the board directory.
 func runLocalDisposition(_ *config.Config, args []string) int {
 	action, cwd, input := args[0], args[1], args[2]
 	if action == "confirm" || action == "abandon" || action == "publication" {
@@ -239,7 +226,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 			}
 			if err == nil {
 				attachPlanDeliveryStats(context.Background(), cwd, &p, true)
-				err = board.CreateReviewPlan(root, p)
+				err = boardtest.CreateReviewPlan(root, p)
 			}
 		}
 		result = map[string]string{"plan_id": p.PlanID}
@@ -247,7 +234,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 		var x board.ReviewBatchAdvance
 		if err = readArchiveJSON(input, &x); err == nil {
 			var b board.ReviewBatch
-			b, err = board.ReadReviewBatch(root, x.BatchID)
+			b, err = boardtest.ReadReviewBatch(root, x.BatchID)
 			if err == nil {
 				if b.PlanID == "" {
 					err = archiveError("batch has no review plan; create its plan before advancing")
@@ -262,7 +249,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 				err = validateReviewAdvance(reviewContext{root: cwd, commit: x.Advance.Target}, x.Advance, b.TaskIDs)
 			}
 			if err == nil {
-				err = board.AdvanceReviewBatch(root, x)
+				err = boardtest.AdvanceReviewBatch(root, x)
 			}
 		}
 		result = map[string]string{"batch_id": x.BatchID}
@@ -278,18 +265,18 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 				}
 				if err == nil && len(x.RetargetBatches) > 0 {
 					var p board.ReviewPlan
-					if p, err = board.ReadReviewPlan(root, x.PlanID); err == nil {
+					if p, err = boardtest.ReadReviewPlan(root, x.PlanID); err == nil {
 						err = verifyRetargetGit(cwd, p, x)
 					}
 				}
 				if err == nil && x.Batch != nil {
 					var p board.ReviewPlan
-					if p, err = board.ReadReviewPlan(root, x.PlanID); err == nil {
+					if p, err = boardtest.ReadReviewPlan(root, x.PlanID); err == nil {
 						attachExtensionDeliveryStats(context.Background(), cwd, p, &x, true)
 					}
 				}
 				if err == nil {
-					err = board.ExtendReviewPlan(root, x)
+					err = boardtest.ExtendReviewPlan(root, x)
 				}
 			}
 		}
@@ -297,7 +284,7 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 	case "assign":
 		var a board.ReviewAssignment
 		if err = readArchiveJSON(input, &a); err == nil {
-			err = board.AssignReviewFindings(root, a)
+			err = boardtest.AssignReviewFindings(root, a)
 		}
 		result = map[string]string{"run_id": a.RunID}
 	case "disposition":
@@ -308,26 +295,26 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 			err = readArchiveJSON(input, &d)
 		}
 		if err == nil {
-			err = board.SubmitReviewDisposition(root, d, revision)
+			err = boardtest.SubmitReviewDisposition(root, d, revision)
 		}
 		result = map[string]string{"record_id": d.RecordID}
 	case "interpret":
 		var m board.ReviewInterpretation
 		if err = readArchiveJSON(input, &m); err == nil {
-			err = board.InterpretReview(root, m)
+			err = boardtest.InterpretReview(root, m)
 		}
 		result = map[string]string{"run_id": m.RunID}
 	case "map-legacy":
 		var m board.LegacyFindingMap
 		if err = readArchiveJSON(input, &m); err == nil {
-			err = board.MapLegacyReview(root, m)
+			err = boardtest.MapLegacyReview(root, m)
 		}
 		result = map[string]string{"run_id": m.RunID}
 	case "aggregate":
-		result, err = board.PublishReviewDisposition(root, input)
+		result, err = boardtest.PublishReviewDisposition(root, input)
 	case "progress":
 		var progress board.ReviewProgress
-		progress, err = board.ReviewTaskProgress(root, input)
+		progress, err = boardtest.ReviewTaskProgress(root, input)
 		result = progress
 		if err != nil && (progress.PlanTarget != "" || progress.BatchTarget != "") {
 			data, marshalErr := json.MarshalIndent(progress, "", "  ")
@@ -348,10 +335,8 @@ func runLocalDisposition(_ *config.Config, args []string) int {
 	return printDisposition(result)
 }
 
-// closeWithGit closes the batch on a board directory. The Git half is closureEvidence, the one
-// the client of a server runs, so these tests cover that path.
 func closeWithGit(root, cwd string, r board.ReviewCloseRequest) (board.ReviewClosure, error) {
-	v, err := board.ReadReviewBatchView(root, r.BatchID)
+	v, err := boardtest.ReadReviewBatchView(root, r.BatchID)
 	if err != nil {
 		return board.ReviewClosure{}, err
 	}
@@ -359,13 +344,11 @@ func closeWithGit(root, cwd string, r board.ReviewCloseRequest) (board.ReviewClo
 	if err != nil {
 		return board.ReviewClosure{}, err
 	}
-	return board.CloseReviewBatch(root, r, evidence)
+	return boardtest.CloseReviewBatch(root, r, evidence)
 }
 
-// resolveBatchWithGit verifies the claims of a resolution the way closeWithGit does:
-// board names the edges, this layer runs Git, and board compares the evidence.
 func resolveBatchWithGit(root, cwd string, x board.ReviewPlanExtension) error {
-	edges, err := board.ReviewBatchResolutionEdges(root, x)
+	edges, err := boardtest.ReviewBatchResolutionEdges(root, x)
 	if err != nil {
 		return err
 	}
@@ -374,11 +357,11 @@ func resolveBatchWithGit(root, cwd string, x board.ReviewPlanExtension) error {
 			return err
 		}
 	}
-	return board.ResolveReviewBatch(root, x, board.ReviewResolutionGit{CWD: cwd, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})
+	return boardtest.ResolveReviewBatch(root, x, board.ReviewResolutionGit{CWD: cwd, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges})
 }
 
 func verifyPlanCWD(root, planID, cwd string) error {
-	p, err := board.ReadReviewPlan(root, planID)
+	p, err := boardtest.ReadReviewPlan(root, planID)
 	if err != nil {
 		return err
 	}
@@ -388,16 +371,14 @@ func verifyPlanCWD(root, planID, cwd string) error {
 	return nil
 }
 
-// moveCard moves one card of the current test board and reports a failure on
-// stderr; it returns 0 on success and 1 otherwise.
 func moveCard(id, state string, options board.MoveOptions) int {
 	root, err := board.BoardRoot()
 	if err == nil {
 		var loaded board.Board
-		if loaded, err = board.LoadBoard(root); err == nil {
+		if loaded, err = boardtest.LoadBoard(root); err == nil {
 			var entry board.Entry
 			if entry, err = board.Locate(loaded, id); err == nil {
-				_, err = board.MoveWithOptions(entry, root, state, options)
+				_, err = boardtest.MoveWithOptions(entry, root, state, options)
 			}
 		}
 	}
@@ -408,8 +389,6 @@ func moveCard(id, state string, options board.MoveOptions) int {
 	return 0
 }
 
-// parseArchiveOptions runs the argument handling of the review command on args and returns the
-// archive options and the positional arguments it would hand to the review.
 func parseArchiveOptions(args []string) (archiveOptions, []string, error) {
 	var options archiveOptions
 	var positional []string
@@ -475,8 +454,6 @@ func compactionView(t *testing.T, publication api.Publication) map[string]any {
 	return object
 }
 
-// The view marks the runs the server reports compacted, and prints nothing new
-// for a material whose runs are not compacted.
 func TestPublicationViewMarksCompactedRuns(t *testing.T) {
 	publication := api.Publication{PublicationPrepare: api.PublicationPrepare{ID: "publication-1", Operation: "review-publish:run-1", Payload: json.RawMessage(`"run-1"`), Members: []api.PublicationMember{{TaskID: "20261127-view-task", Revision: 1, Generation: 1}}}, Status: "prepared", Digest: "digest"}
 	plain := compactionView(t, publication)
@@ -507,7 +484,6 @@ func TestReportLanguageFromConfigNeedsReadableConfig(t *testing.T) {
 	testassert.NoErr(t, os.WriteFile(path, []byte(`{"language":"xx"}`), 0o600))
 	testassert.Err(t, testassert.ErrOf(reportLanguageFromConfig()), "schema-invalid config must fail")
 	testassert.
-		// An uninitialized config still carries the user's explicit choice.
 		NoErr(t, os.WriteFile(path, []byte(`{"schema_version":1,"welcome_complete":false,"kanban_agent":"codex","launcher":"tmux","language":"en","agent_language":"ja","reviewers":{"PM":"codex","CSA":"codex","Hacker":"codex","QA":"codex"}}`), 0o600))
 	got, err := reportLanguageFromConfig()
 	testassert.NoErr(t, err)
@@ -533,8 +509,6 @@ func TestReportLanguageRuleOnlyWhenKnown(t *testing.T) {
 	testassert.False(t, !strings.Contains(rule, `"ja"`) || !strings.Contains(rule, "exactly as they are"), "unexpected rule: %q", rule)
 }
 
-// --requirement-decision takes ROLE=ID once per role, for PMQA or Security,
-// and only with --requirements-file, which creates the batch it justifies.
 func TestRequirementDecisionFlag(t *testing.T) {
 	parse := func(args ...string) (archiveOptions, error) {
 		var flags archiveFlags

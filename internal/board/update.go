@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-func baseEntryName(e Entry) string { return filepath.Base(e.Path) }
 func setMetadata(text, field, value string) (string, error) {
 	if strings.ContainsAny(value, "\n\r") {
 		return "", kanbanError("board.transaction_invalid", field)
@@ -128,7 +126,6 @@ func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 }
 
 type UpdateOptions struct {
-	Transaction      TransactionExtension
 	Document         string
 	Text             string
 	ExpectedRevision uint64
@@ -284,11 +281,7 @@ func managedDocumentPart(part string) bool {
 	return false
 }
 
-func UpdateDocument(root, id string, o UpdateOptions) error {
-	return updateDocumentWithRunner(fileTxRunner(root), id, o)
-}
-
-func updateDocumentWithRunner(run txRunner, id string, o UpdateOptions) error {
+func (tx *Tx) UpdateDocumentFull(id string, o UpdateOptions) error {
 	id, err := NormalizeTaskID(id)
 	if err != nil {
 		return err
@@ -296,11 +289,7 @@ func updateDocumentWithRunner(run txRunner, id string, o UpdateOptions) error {
 	if err := checkPutDocumentUTF8Guard(utf8.ValidString(o.Text) && utf8.ValidString(o.ContractDecision), o.Document); err != nil {
 		return err
 	}
-	scope := LockScope{Tasks: []string{id}}
-	if o.Document == "spec.md" {
-		scope.Groups = []string{reviewControlGroup}
-	}
-	return run(nil, scope, func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		s, err := tx.Expect(id, "", o.ExpectedRevision)
 		if err != nil {
 			return err
@@ -369,7 +358,7 @@ func updateDocumentWithRunner(run txRunner, id string, o UpdateOptions) error {
 			return err
 		}
 		return tx.Put(id, o.Document, text)
-	}, o.Transaction)
+	})
 }
 
 func lfLineEndings(text string) string {

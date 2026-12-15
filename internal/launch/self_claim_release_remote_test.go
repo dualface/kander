@@ -23,8 +23,6 @@ import (
 
 const selfClaimDecision = "decision-20261204: the user declared that the claiming session ended"
 
-// holderState is everything a refused release or takeover on the holding host must leave as it
-// was: the card, its execution record, the claim, and the local credential.
 type holderState struct {
 	Card       cardState
 	Claim      string
@@ -39,12 +37,10 @@ func (f *unresumableFixture) holderState(t *testing.T) holderState {
 	return holderState{Card: f.state(t), Claim: claimOf(t, f.session, f.card.TaskID).Status, Credential: credential, Found: found}
 }
 
-// resume runs kander resume on the fixture card.
 func (f *unresumableFixture) resume(args ...string) (int, string, string) {
 	return commandtest.Capture(func() int { return RunResumeRemote(append([]string{f.card.TaskID}, args...)) })
 }
 
-// refusedRelease runs a release that must fail with want and change nothing.
 func (f *unresumableFixture) refusedRelease(t *testing.T, want string) {
 	t.Helper()
 	before := f.holderState(t)
@@ -54,7 +50,6 @@ func (f *unresumableFixture) refusedRelease(t *testing.T, want string) {
 	testassert.True(t, reflect.DeepEqual(before, after), "the refused release changed the execution:\nbefore %+v\nafter  %+v", before, after)
 }
 
-// release runs the declared-stop release of the self-claim on this host and checks its result.
 func (f *unresumableFixture) release(t *testing.T) {
 	t.Helper()
 	probe := stubProbe(t, observedAs("unknown", false))
@@ -69,16 +64,12 @@ func (f *unresumableFixture) release(t *testing.T) {
 	testassert.Eq(t, probe.calls.Load(), 0, "the declared stop ran")
 }
 
-// editState changes the execution record the test server answers on the execution state route,
-// the route a release and a takeover read; the execution record route stays as it is.
 func (f *unresumableFixture) editState(edit func(*board.ExecutionRecord)) {
 	f.route.mu.Lock()
 	defer f.route.mu.Unlock()
 	f.route.stateEdit = edit
 }
 
-// otherHostSelfClaim claims the card on another host the way kander move --owner does, without a
-// start, and returns that host's project client and proof.
 func (f *unresumableFixture) otherHostSelfClaim(t *testing.T) (*client.Project, client.Claim) {
 	t.Helper()
 	other, err := client.New(f.cfg.Server.URL, "other-host")
@@ -90,7 +81,6 @@ func (f *unresumableFixture) otherHostSelfClaim(t *testing.T) (*client.Project, 
 	return project, client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 }
 
-// useGroupMember replaces the fixture card with a todo card of a task group.
 func (f *unresumableFixture) useGroupMember(t *testing.T, slug string) {
 	t.Helper()
 	task, err := f.session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Self-claimed group member", Language: "en"})
@@ -117,7 +107,6 @@ func TestSelfClaimReleaseDeclaresTheStop(t *testing.T) {
 	f.release(t)
 }
 
-// Release accepts a reclaim record the same way it accepts a claim record.
 func TestSelfClaimReleaseAcceptsAReclaimRecord(t *testing.T) {
 	f := newUnresumableFixture(t, "self-claim-release-reclaim")
 	f.claim(t, nil)
@@ -139,8 +128,6 @@ func TestSelfClaimTakeoverAfterTheReleaseOnTheSameHost(t *testing.T) {
 	testassert.False(t, record.Kind != board.ExecutionTakeover, "record after the takeover: %+v", record)
 }
 
-// This exercises the existing takeover path, not the declared stop: another host released its own
-// self-claim, and this host takes the card over.
 func TestSelfClaimTakeoverAfterTheReleaseOnAnotherHost(t *testing.T) {
 	skipOnWindows(t)
 	f := newUnresumableFixture(t, "self-claim-takeover-other")
@@ -166,7 +153,7 @@ func TestSelfClaimReleaseKeepsTheProbeForLaunchedExecutions(t *testing.T) {
 		testassert.Eq(t, probe.calls.Load(), 1, "probes")
 	})
 	t.Run("unaddressed-start", func(t *testing.T) {
-		// No launch receipt exists, so the real probe reads the start as unknown.
+
 		f := newUnresumableFixture(t, "self-claim-release-unaddressed")
 		f.claim(t, &api.StartInput{Session: "claude", Window: ""})
 		f.refusedRelease(t, needsStopped)
@@ -602,9 +589,9 @@ func TestStartDiscoveryEnumerationFailureKeepsCardInTodo(t *testing.T) {
 		return nil, launchError("launch.session_list_failed", "stub")
 	}
 	t.Cleanup(func() { enumerateSessionsFn = previousList })
-	taskID, path := makeTodo(t, root, "disc-snapshot-fail")
+	taskID, _ := makeTodo(t, root, "disc-snapshot-fail")
 	testassert.Err(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "devin", "tmux", taskID) })), "start must fail when the baseline enumeration fails")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "card must stay in todo")
+	assertCardState(t, root, taskID, "todo")
 }
 
 func TestStartPostLaunchDiscoveryFailureRollsBack(t *testing.T) {
@@ -622,12 +609,11 @@ func TestStartPostLaunchDiscoveryFailureRollsBack(t *testing.T) {
 		return now
 	}
 	t.Cleanup(func() { nowFn = previousNow })
-	taskID, path := makeTodo(t, root, "disc-post-fail")
+	taskID, _ := makeTodo(t, root, "disc-post-fail")
 	testassert.Err(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, "devin", "tmux", taskID) })), "start must fail when no new session appears")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "card must roll back to todo")
+	assertCardState(t, root, taskID, "todo")
 }
 
-// jsonPath escapes a native path for embedding in a JSON string literal.
 func jsonPath(p string) string {
 	return strings.ReplaceAll(p, `\`, `\\`)
 }

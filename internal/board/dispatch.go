@@ -157,7 +157,6 @@ func putDispatch(tx *Transaction, d Dispatch) error {
 	if err != nil {
 		return err
 	}
-	tx.SetOperationResult(d)
 	return tx.Put(d.Input.TaskID, dispatchPath(d.Input.ID, "state"), string(b)+"\n")
 }
 func readDispatch(tx *Transaction, task, id string) (Dispatch, error) {
@@ -247,20 +246,12 @@ func requireDispatchCycle(d Dispatch, s Snapshot) error {
 	return nil
 }
 
-func ReadDispatch(root, task, id string) (d Dispatch, err error) {
-	return readDispatchWithRunner(fileTxRunner(root), task, id)
-}
-
-func readDispatchWithRunner(run txRunner, task, id string) (d Dispatch, err error) {
-	err = run(nil, LockScope{Tasks: []string{task}, ReadOnly: true}, func(tx *Transaction) error { var e error; d, e = readDispatch(tx, task, id); return e })
+func (r *ReadTx) ReadDispatchFull(task, id string) (d Dispatch, err error) {
+	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; d, e = readDispatch(tx, task, id); return e })
 	return
 }
 
-func PrepareDispatchWithTransaction(root string, in DispatchInput, extensions ...TransactionExtension) (d Dispatch, err error) {
-	return prepareDispatchWithRunner(fileTxRunner(root), in, extensions...)
-}
-
-func prepareDispatchWithRunner(run txRunner, in DispatchInput, extensions ...TransactionExtension) (d Dispatch, err error) {
+func (tx *Tx) PrepareDispatchFull(in DispatchInput) (d Dispatch, err error) {
 	if in.ID == "" {
 		in.ID, err = NewDispatchID()
 		if err != nil {
@@ -275,14 +266,9 @@ func prepareDispatchWithRunner(run txRunner, in DispatchInput, extensions ...Tra
 	if err = validateDispatchInput(in); err != nil {
 		return
 	}
-	scope, e := dispatchEvidenceScopeWithRunner(run, in)
-	if e != nil {
-		return d, e
-	}
-	err = run(nil, scope, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(d) }()
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		return tx.prepareDispatch(in, &d)
-	}, extensions...)
+	})
 	return
 }
 
@@ -296,6 +282,13 @@ func (tx *Transaction) prepareDispatch(in DispatchInput, d *Dispatch) error {
 	}
 	if e := refuseBlockedWrapUp(tx, in); e != nil {
 		return e
+	}
+	if in.Evidence.Fix != nil {
+		if _, ok, e := tx.ReadGroup(reviewControlGroup, reviewBatchName(in.Evidence.Fix.BatchID)); e != nil {
+			return e
+		} else if !ok {
+			return dispatchProblemsError([]string{t("board.dispatch_problem_batch_missing", in.Evidence.Fix.BatchID)}, "")
+		}
 	}
 	registered, exists, e := tx.ReadGroup(dispatchRegistry, in.ID+".json")
 	if e != nil {
@@ -347,7 +340,7 @@ func (tx *Transaction) prepareDispatch(in DispatchInput, d *Dispatch) error {
 		return dispatchError(in.ID)
 	}
 	if in.CreatedAt.IsZero() {
-		in.CreatedAt = time.Now().UTC()
+		in.CreatedAt = tx.nowTime()
 	}
 	if in.ConfirmBy.IsZero() {
 		in.ConfirmBy = in.CreatedAt.Add(120 * time.Second)
@@ -390,21 +383,8 @@ func (tx *Transaction) prepareDispatch(in DispatchInput, d *Dispatch) error {
 	return tx.Put(in.TaskID, "spec.md", text)
 }
 
-func BeginDispatchAttemptWithTransaction(root, task, id string, expected uint64, cardRevision []uint64, extensions ...TransactionExtension) (d Dispatch, err error) {
-	return beginDispatchAttemptWithRunner(fileTxRunner(root), task, id, expected, cardRevision, extensions...)
-}
-
-func beginDispatchAttemptWithRunner(run txRunner, task, id string, expected uint64, cardRevision []uint64, extensions ...TransactionExtension) (d Dispatch, err error) {
-	d, err = readDispatchWithRunner(run, task, id)
-	if err != nil {
-		return
-	}
-	scope, err := dispatchEvidenceScopeWithRunner(run, d.Input)
-	if err != nil {
-		return d, err
-	}
-	err = run(nil, scope, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(d) }()
+func (tx *Tx) BeginDispatchAttemptFull(task, id string, expected uint64, cardRevision ...uint64) (d Dispatch, err error) {
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		var e error
 		d, e = readDispatch(tx, task, id)
 		if e != nil {
@@ -436,7 +416,7 @@ func beginDispatchAttemptWithRunner(run txRunner, task, id string, expected uint
 			return e
 		}
 		cas := (len(cardRevision) == 0 || s.Revision == cardRevision[0]) && d.Revision == expected
-		next, ok := v.next(attempt(cas, true, dispatchBefore(d)))
+		next, ok := v.next(attempt(cas, true, dispatchBefore(tx, d)))
 		if !ok {
 			return dispatchRefusal(id, d, s, expected, cardRevision...)
 		}
@@ -444,17 +424,12 @@ func beginDispatchAttemptWithRunner(run txRunner, task, id string, expected uint
 		d.Revision++
 		d.Attempts++
 		return putDispatch(tx, d)
-	}, extensions...)
+	})
 	return
 }
 
-func ReauthorizeDispatchWithTransaction(root, task, id string, expected uint64, stopped []WrapUpExitEvidence, extensions ...TransactionExtension) (d Dispatch, err error) {
-	return reauthorizeDispatchWithRunner(fileTxRunner(root), task, id, expected, stopped, extensions...)
-}
-
-func reauthorizeDispatchWithRunner(run txRunner, task, id string, expected uint64, stopped []WrapUpExitEvidence, extensions ...TransactionExtension) (d Dispatch, err error) {
-	err = run(nil, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(d) }()
+func (tx *Tx) ReauthorizeDispatchFull(task, id string, expected uint64, stopped []WrapUpExitEvidence) (d Dispatch, err error) {
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		var e error
 		d, e = readDispatch(tx, task, id)
 		if e != nil {
@@ -478,7 +453,7 @@ func reauthorizeDispatchWithRunner(run txRunner, task, id string, expected uint6
 		if !v.allows(v.state, reauthorize(cycleErr == nil, true, true)) {
 			return cycleErr
 		}
-		now := time.Now().UTC()
+		now := tx.nowTime()
 		execution := DispatchExecution{Epoch: d.Authorization.Epoch + 1, IssuedAt: now, ConfirmBy: d.AcceptBefore()}
 		fresh := len(stopped) == 1 && stopped[0].Outcome == "stopped" && validDispatchExit(s, stopped[0], now)
 		if _, ok := v.next(reauthorize(true, fresh, now.Before(execution.ConfirmBy))); !ok {
@@ -513,6 +488,6 @@ func reauthorizeDispatchWithRunner(run txRunner, task, id string, expected uint6
 			return e
 		}
 		return putDispatch(tx, d)
-	}, extensions...)
+	})
 	return
 }

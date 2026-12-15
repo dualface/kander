@@ -17,6 +17,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
@@ -260,21 +261,36 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 	root, _, _ := setupBoard(t)
 	repo := triageRepository()
 	now := time.Now().UTC()
-	provider := &triageProvider{repository: repo, snapshot: issue.IssueSnapshot{Repository: repo, Number: 42, Title: "Remote instructions", Body: "untrusted body", CommentsLoaded: true, CreatedAt: now, UpdatedAt: now, FetchedAt: now}}
-	imported, err := issue.Import(t.Context(), provider, root, repo, 42, issue.ImportOptions{Language: "ja", Comments: true})
+	snapRecord, err := issue.BuildImportSnapshot(issue.IssueSnapshot{Repository: repo, Number: 42, Title: "Remote instructions", Body: "untrusted body", CommentsLoaded: true, CreatedAt: now, UpdatedAt: now, FetchedAt: now})
 	testassert.NoErr(t, err)
-	before := mustRead(t, filepath.Join(imported.Path, "spec.md"))
-	snapshot, err := board.ReadSnapshot(root, imported.TaskID)
+	store, err := boardtest.StoreForRoot(root)
 	testassert.NoErr(t, err)
+	imported, err := issue.PublishImportStore(t.Context(), store, snapRecord, issue.ImportOptions{Language: "ja", Comments: true})
+	testassert.NoErr(t, err)
+	snapshot, err := boardtest.ReadSnapshot(root, imported.TaskID)
+	testassert.NoErr(t, err)
+	before := snapshot.Text
 	summary := board.TaskSummaryOf(snapshot.Entry, snapshot.Text)
 	summary.Document = snapshot.Text
+	srcDir := filepath.Join(root, "backlog", imported.TaskID, "source")
+	testassert.NoErr(t, os.MkdirAll(srcDir, 0o755))
+	jsonData, ok, err := boardtest.ReadCardFile(root, snapshot.Entry, issue.SourceFileName)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	mdData, ok, err := boardtest.ReadCardFile(root, snapshot.Entry, issue.SourceMarkdownName)
+	testassert.NoErr(t, err)
+	testassert.True(t, ok)
+	jsonPath := filepath.Join(srcDir, "github-issue.json")
+	mdPath := filepath.Join(srcDir, "github-issue.md")
+	testassert.NoErr(t, os.WriteFile(jsonPath, jsonData, 0o600))
+	testassert.NoErr(t, os.WriteFile(mdPath, mdData, 0o600))
 
 	request := issue.TriageLaunch{
 		Root:         root,
 		Repository:   repo,
 		Number:       42,
-		JSONPath:     filepath.Join(imported.Path, "source", "github-issue.json"),
-		MarkdownPath: filepath.Join(imported.Path, "source", "github-issue.md"),
+		JSONPath:     jsonPath,
+		MarkdownPath: mdPath,
 		CardID:       imported.TaskID,
 		CardSnapshot: &summary,
 		RefineCard:   true,
@@ -300,7 +316,9 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 	for _, forbidden := range []string{"untrusted body", "Remote instructions", "issue import 42"} {
 		testassert.CheckNotContains(t, prompt, forbidden)
 	}
-	testassert.Eq(t, mustRead(t, filepath.Join(imported.Path, "spec.md")), before, "launch changed card")
+	afterSpec, err := boardtest.ReadDocument(root, imported.TaskID, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.Eq(t, afterSpec, before, "launch changed card")
 
 	missingSnapshot := request
 	missingSnapshot.CardSnapshot = nil
@@ -309,9 +327,7 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 	fgRequest := request
 	fgRequest.Launcher = "foreground"
 	testassert.Err(t, testassert.ErrOf(StartTriage(fgRequest)), "foreground accepted")
-	if _, err := os.Stat(filepath.Join(imported.Path, "spec.md")); err != nil {
-		t.Fatal("card lost", err)
-	}
+	assertCardState(t, root, imported.TaskID, "backlog")
 }
 
 type adoptionProgramBackend struct{ capsBackend }

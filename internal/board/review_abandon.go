@@ -154,19 +154,15 @@ func abandonRefusal(state reviewrun.State, facts reviewrun.Abandon, runID string
 	return reviewError(runID + ": " + t("board.review_abandon_input_changed"))
 }
 
-func AbandonReviewRunWithTransaction(root string, request ReviewAbandonRequest, extensions ...TransactionExtension) error {
-	return abandonReviewRunWithRunner(fileTxRunner(root), request, extensions...)
-}
-
-func abandonReviewRunWithRunner(runFn txRunner, request ReviewAbandonRequest, extensions ...TransactionExtension) error {
-	before, exists, err := lookupReviewRunWithRunner(runFn, request.RunID)
+func (tx *Tx) AbandonReviewRunFull(request ReviewAbandonRequest) error {
+	before, exists, err := tx.LookupReviewRun(request.RunID)
 	if err != nil {
 		return err
 	}
 	if !exists {
 		return reviewError(request.RunID + ": " + t("board.review_abandon_missing_run"))
 	}
-	return runFn(nil, reviewScope(before.TaskIDs, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		var current ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(request.RunID), &current)
 		if err != nil {
@@ -181,7 +177,6 @@ func abandonReviewRunWithRunner(runFn txRunner, request ReviewAbandonRequest, ex
 			if recorded.Decision != decision || recorded.Reason != reason {
 				return reviewError(request.RunID + ": " + t("board.review_abandon_conflict"))
 			}
-			tx.SetOperationResult(map[string]string{"run_id": request.RunID})
 			return nil
 		}
 		facts, err := abandonFacts(tx, request, before, current)
@@ -216,7 +211,6 @@ func abandonReviewRunWithRunner(runFn txRunner, request ReviewAbandonRequest, ex
 			}
 		}
 		current.Abandonment = &ReviewAbandonment{Decision: decision, Reason: reason, AbandonedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-		tx.SetOperationResult(map[string]string{"run_id": request.RunID})
 		return tx.PutGroup(reviewControlGroup, reviewRunName(request.RunID), reviewJSON(current))
-	}, extensions...)
+	})
 }

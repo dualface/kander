@@ -14,14 +14,11 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/testassert"
-	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// singleEvents runs a subscription without Follow to its end and returns every
-// event written. The 10 second context turns a subscription that never exits
-// into a test failure instead of a hang.
 func singleEvents(t *testing.T, root string, opts subscribeOptions, onEvent func(groupEvent) error) ([]groupEvent, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -29,8 +26,6 @@ func singleEvents(t *testing.T, root string, opts subscribeOptions, onEvent func
 	return singleEventsContext(ctx, root, opts, onEvent)
 }
 
-// singleEventsContext leaves the caller's context alive, for tests that check
-// the state of the subscription's resources at the moment it returns.
 func singleEventsContext(ctx context.Context, root string, opts subscribeOptions, onEvent func(groupEvent) error) ([]groupEvent, error) {
 	opts.Follow = false
 	writer := &clockEvents{onEvent: func(event groupEvent) error {
@@ -58,9 +53,6 @@ func requireEventNames(t *testing.T, events []groupEvent, err error, want ...str
 	testassert.True(t, reflect.DeepEqual(got, want), "events=%v want %v", got, want)
 }
 
-// holdScansUntil blocks every facts read after the snapshot until ready is
-// closed, so that a test can make several board writes without a scan seeing
-// the board between them.
 func holdScansUntil(t *testing.T, ready <-chan struct{}) {
 	t.Helper()
 	oldRead := readSubscriptionFacts
@@ -77,8 +69,6 @@ func holdScansUntil(t *testing.T, ready <-chan struct{}) {
 	t.Cleanup(func() { readSubscriptionFacts = oldRead })
 }
 
-// switchClock replaces nowFn with a clock that reads `at` until the returned
-// function is called and `at + jump` afterwards.
 func switchClock(t *testing.T, at time.Time, jump time.Duration) (advance func()) {
 	t.Helper()
 	var advanced atomic.Bool
@@ -93,8 +83,6 @@ func switchClock(t *testing.T, at time.Time, jump time.Duration) (advance func()
 	return func() { advanced.Store(true) }
 }
 
-// attentionSession returns a subscription that can call dispatchAttention
-// directly, with the facts read of the board's current state.
 func attentionSession(t *testing.T, opts subscribeOptions, root string) (*subscription, func() subscriptionFacts) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -108,7 +96,7 @@ func attentionSession(t *testing.T, opts subscribeOptions, root string) (*subscr
 	t.Cleanup(func() { session.probes.finish(); cancel() })
 	return session, func() subscriptionFacts {
 		t.Helper()
-		facts, err := session.readContext(ctx, root)
+		facts, err := readSubscriptionFacts(session, ctx, root)
 		testassert.NoErr(t, err)
 		return facts
 	}
@@ -142,8 +130,6 @@ func TestParseSubscribeFollow(t *testing.T) {
 	testassert.False(t, opts.Heartbeat != 30 || opts.Refresh != 2 || !reflect.DeepEqual(opts.Watch, []string{"other-task"}) || opts.Group != group || !reflect.DeepEqual(opts.Members, []string{member}), "--follow disturbed other options: %+v", opts)
 }
 
-// --until-event is not an option: the default already ends after the first
-// wake-up event, and a rejected spelling never starts a subscription.
 func TestParseSubscribeRejectsUntilEvent(t *testing.T) {
 	called := false
 	run := func(subscribeOptions) int { called = true; return 0 }
@@ -158,7 +144,7 @@ func TestSingleEventExitsAfterStateChange(t *testing.T) {
 	opts.Refresh, opts.Heartbeat = .25, 3600
 	events, err := singleEvents(t, root, opts, func(event groupEvent) error {
 		if event.Event == "snapshot" {
-			_, err := board.MoveEntry(currentEntry(t, root, id), root, "working")
+			_, err := boardtest.MoveEntry(currentEntry(t, root, id), root, "working")
 			return err
 		}
 		return nil
@@ -167,16 +153,11 @@ func TestSingleEventExitsAfterStateChange(t *testing.T) {
 	testassert.False(t, events[1].Tasks[id] != "working" || len(events[1].Changed) != 1, "state-change: %+v", events[1])
 }
 
-// The wake-up exit waits for the probe task and for the output worker. Both
-// are held by a barrier, the probe task after it sent its result and the
-// output worker inside the write of the last event. subscribeContext must not
-// return while either barrier is closed, whichever one is released first; the
-// caller's context stays alive, so only the exit's own joins can hold it.
 func TestSingleEventExitWaitsForWorkers(t *testing.T) {
 	for _, first := range []string{"output", "probe"} {
 		t.Run("release "+first+" first", func(t *testing.T) {
 			root, opts, id := factsMember(t)
-			testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, id), root, "working")))
+			testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, id), root, "working")))
 			setLocation(t, currentEntry(t, root, id).Document, "codex wanted", "herdr:w1:t1:w1:p0")
 			dir := installBatchFake(t, false)
 			opts.Refresh, opts.Heartbeat = .05, 3600
@@ -190,11 +171,7 @@ func TestSingleEventExitWaitsForWorkers(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			done := make(chan struct{})
-			// Every exit path, including a t.Fatal on a barrier timeout, runs
-			// this cleanup. The hook is restored only after the subscription
-			// goroutine ended, since that goroutine reads it. When the join
-			// times out the hook stays, which is harmless: both barriers are
-			// open by then.
+
 			t.Cleanup(func() {
 				cancel()
 				closeOnce(releaseOutput)
@@ -210,19 +187,18 @@ func TestSingleEventExitWaitsForWorkers(t *testing.T) {
 			var err error
 			go func() {
 				defer close(done)
-				// This callback runs outside the test goroutine, so it reports
-				// failures by returning them and never calls a testing.T method.
+
 				events, err = singleEventsContext(ctx, root, opts, func(event groupEvent) error {
 					switch event.Event {
 					case "snapshot":
 						if err := batchProbeStarted(dir, "w1:p0"); err != nil {
 							return err
 						}
-						snapshot, err := board.ReadSnapshot(root, id)
+						snapshot, err := boardtest.ReadSnapshot(root, id)
 						if err != nil {
 							return err
 						}
-						_, err = board.MoveEntry(snapshot.Entry, root, "review")
+						_, err = boardtest.MoveEntry(snapshot.Entry, root, "review")
 						return err
 					case "state-change":
 						closeOnce(outputHeld)
@@ -295,15 +271,13 @@ func TestSingleEventExitsAfterEachWakeEvent(t *testing.T) {
 		{
 			name: "member-blocked",
 			mutate: func(t *testing.T, root string, opts subscribeOptions, id string) {
-				snapshot, err := board.ReadSnapshot(root, id)
+				snapshot, err := boardtest.ReadSnapshot(root, id)
 				testassert.NoErr(t, err)
-				claim, err := board.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: opts.Group, Owner: "coordinator", Token: "session-one", Basis: "fixture", Members: []string{id}})
+				claim, err := boardtest.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: opts.Group, Owner: "coordinator", Token: "session-one", Basis: "fixture", Members: []string{id}})
 				testassert.NoErr(t, err)
 				stale := board.CoordinatorReconcile{GroupID: claim.GroupID, ExpectedRevision: claim.Revision, Authority: claim.Authority,
 					Members: map[string]board.CoordinatorObservation{id: {Revision: snapshot.Revision, DispatchID: "stale-round", Epoch: 1}}}
-				// The reconcile reports the stale dispatch as an error, but the
-				// checkpoint it returns records the block the subscription shows.
-				checkpoint, _ := board.ReconcileCoordinator(context.Background(), root, stale, nil)
+				checkpoint, _ := boardtest.ReconcileCoordinator(context.Background(), root, stale, nil)
 				testassert.NotNil(t, checkpoint.Members[id].Blocked, "no block: %+v", checkpoint.Members[id])
 			},
 			want: []string{"snapshot", "member-blocked"},
@@ -340,8 +314,7 @@ func TestSingleEventWritesWholeScanBeforeExit(t *testing.T) {
 	addFactsExternal(t, root, "whole-first", group)
 	opts.Watch = []string{group}
 	opts.Refresh, opts.Heartbeat = .25, 3600
-	// Both writes finish before any scan reads the board, so the first scan
-	// carries both changes.
+
 	written := make(chan struct{})
 	holdScansUntil(t, written)
 	events, err := singleEvents(t, root, opts, func(event groupEvent) error {
@@ -350,16 +323,14 @@ func TestSingleEventWritesWholeScanBeforeExit(t *testing.T) {
 		}
 		defer close(written)
 		addFactsExternal(t, root, "whole-added", group)
-		_, err := board.MoveEntry(currentEntry(t, root, id), root, "working")
+		_, err := boardtest.MoveEntry(currentEntry(t, root, id), root, "working")
 		return err
 	})
 	requireEventNames(t, events, err, "snapshot", "membership-change", "state-change")
 }
 
-// The key of a dispatch is its ID and epoch, never the card: only an overdue
-// dispatch the snapshot did not report wakes a single-event subscription.
 func TestDispatchAttentionWakesOnlyForNewOverdueKeys(t *testing.T) {
-	// Every dispatch below counts as overdue at this observation time.
+
 	switchClock(t, time.Now().Add(10*time.Minute), 0)
 	root, opts, id := factsMember(t)
 	session, read := attentionSession(t, opts, root)
@@ -378,14 +349,12 @@ func TestDispatchAttentionWakesOnlyForNewOverdueKeys(t *testing.T) {
 	if written, woke := attention(atSnapshot, false); !written || woke {
 		t.Fatalf("start-up attention written=%v woke=%v", written, woke)
 	}
-	// The probe-completion attention names the same dispatch key.
+
 	if written, woke := attention(atSnapshot, true); !written || woke {
 		t.Fatalf("probe-completion attention written=%v woke=%v", written, woke)
 	}
 	testassert.
-
-		// The same card gets a new overdue dispatch: a new key.
-		NoErr(t, board.EndDispatch(root, id, first.Input.ID, first.Revision, board.DispatchCancelled, "replaced in test"))
+		NoErr(t, boardtest.EndDispatch(root, id, first.Input.ID, first.Revision, board.DispatchCancelled, "replaced in test"))
 	prepareSubscriptionDispatchID(t, root, id, "second-round", "sync", time.Minute)
 	replaced := read()
 	testassert.False(t, replaced.dispatches[id].ID != "second-round" || !replaced.dispatches[id].ConfirmationOverdue, "replacement dispatch: %+v", replaced.dispatches[id])
@@ -394,8 +363,6 @@ func TestDispatchAttentionWakesOnlyForNewOverdueKeys(t *testing.T) {
 	}
 }
 
-// gatedProbes installs a herdr fake that answers the n-th pane query only when
-// the file gate<n> exists, so a test decides when each probe batch completes.
 func gatedProbes(t *testing.T) (open func(n int), started func() int) {
 	t.Helper()
 	installPOSIXFakes(t, true)
@@ -421,16 +388,8 @@ echo '{"result":{"pane":{"pane_id":"w1:p0","agent":"codex","agent_status":"worki
 	return open, started
 }
 
-// Overdue at the snapshot: neither the start-up attention event nor the one
-// written when the first deadline probe finishes ends the subscription. The
-// refresh interval is far longer than the test, so the only scan before the
-// heartbeat is the one the probe result channel starts: the second attention
-// event comes from the loop's own probe-completion branch, not from a timed
-// scan. The second probe stays blocked; the heartbeat, which falls due on the
-// real clock long after that scan, ends the subscription.
 func TestSingleEventIgnoresDispatchOverdueAtSnapshot(t *testing.T) {
-	// Every dispatch counts as overdue; the clock keeps running so that the
-	// heartbeat becomes due.
+
 	start := time.Now()
 	oldNow := nowFn
 	nowFn = func() time.Time { return start.Add(10*time.Minute + time.Since(start)) }
@@ -450,15 +409,12 @@ func TestSingleEventIgnoresDispatchOverdueAtSnapshot(t *testing.T) {
 		}
 		return nil
 	})
-	// The first finished probe starts a second batch, which stays blocked until
-	// the subscription ends, so exactly two attention events are written.
+
 	requireEventNames(t, events, err, "snapshot", "dispatch-attention", "dispatch-attention", "heartbeat")
 	testassert.Eq(t, started(), 2, "probe batches started")
 	testassert.True(t, events[0].Dispatches[id].ConfirmationOverdue, "snapshot did not carry an overdue dispatch: %+v", events[0].Dispatches[id])
 	testassert.False(t, events[1].Liveness[id].CollectionState != "pending" || events[2].Liveness[id].CollectionState != "complete", "probe states: %+v / %+v", events[1].Liveness[id], events[2].Liveness[id])
 	testassert.
-		// Events of one scan share the observation time, so a different time proves
-		// the heartbeat came from a later scan than the probe-completion attention.
 		True(t, events[3].ObservedAt.After(events[2].ObservedAt), "heartbeat shares the scan of the last attention: %v / %v", events[3].ObservedAt, events[2].ObservedAt)
 }
 
@@ -477,23 +433,19 @@ func TestSingleEventWakesForDispatchOverdueDuringSubscription(t *testing.T) {
 	testassert.False(t, events[0].Dispatches[id].ConfirmationOverdue || !events[1].Dispatches[id].ConfirmationOverdue, "overdue flags: %+v / %+v", events[0].Dispatches[id], events[1].Dispatches[id])
 }
 
-// A dispatch-attention event names every overdue card. One that was overdue at the snapshot comes
-// first, so a check of the first name alone would miss the card that became overdue later.
 func TestSingleEventWakesForOtherCardOverdueDuringSubscription(t *testing.T) {
 	now := time.Now()
-	// The first dispatch is overdue at the snapshot (10 minutes on, deadline 1 minute); the second,
-	// with a deadline of 20 minutes, becomes overdue when the clock jumps.
+
 	advance := switchClock(t, now.Add(10*time.Minute), 20*time.Minute)
 	root, opts, id := factsMember(t)
 	late, latePath := makeWorking(t, "facts-zlate", "Late member")
 	setTaskGroup(t, latePath, opts.Group)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, late), root, "review")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(currentEntry(t, root, late), root, "review")))
 	opts.Members = append(opts.Members, late)
 	prepareSubscriptionDispatchID(t, root, id, "early-round", "sync", time.Minute)
 	prepareSubscriptionDispatchID(t, root, late, "late-round", "sync", 20*time.Minute)
 	opts.Refresh, opts.Heartbeat = .1, 3600
-	// No scan reads the board before the clock has moved, so a finished start-up probe cannot
-	// cause one more attention event at the old time.
+
 	moved := make(chan struct{})
 	holdScansUntil(t, moved)
 	events, err := singleEvents(t, root, opts, func(event groupEvent) error {
@@ -510,24 +462,21 @@ func TestSingleEventWakesForOtherCardOverdueDuringSubscription(t *testing.T) {
 	testassert.False(t, !reflect.DeepEqual(events[1].Attention, []string{id}) || !reflect.DeepEqual(events[2].Attention, []string{id, late}), "attention: start-up %v, wake-up %v", events[1].Attention, events[2].Attention)
 }
 
-// A card whose overdue dispatch is replaced during the subscription: the scan
-// that sees the new dispatch writes task-update and the attention event, and
-// the attention event is the one that names a new key.
 func TestSingleEventWakesForNewDispatchOnSameCard(t *testing.T) {
-	// Both dispatches count as overdue at the fixed observation time.
+
 	switchClock(t, time.Now().Add(10*time.Minute), 0)
 	root, opts, id := factsMember(t)
 	first := prepareSubscriptionDispatchID(t, root, id, "first-round", "sync", time.Minute)
 	swapped := make(chan struct{})
 	holdScansUntil(t, swapped)
-	// A timed scan follows the swap, whichever side takes the start-up probe result.
+
 	opts.Refresh, opts.Heartbeat = .25, 3600
 	events, err := singleEvents(t, root, opts, func(event groupEvent) error {
 		if event.Event != "snapshot" {
 			return nil
 		}
 		defer close(swapped)
-		if err := board.EndDispatch(root, id, first.Input.ID, first.Revision, board.DispatchCancelled, "replaced in test"); err != nil {
+		if err := boardtest.EndDispatch(root, id, first.Input.ID, first.Revision, board.DispatchCancelled, "replaced in test"); err != nil {
 			return err
 		}
 		prepareSubscriptionDispatchID(t, root, id, "second-round", "sync", time.Minute)
@@ -540,29 +489,26 @@ func TestSingleEventWakesForNewDispatchOnSameCard(t *testing.T) {
 	testassert.False(t, last.Dispatches[id].ID != "second-round" || !last.Dispatches[id].ConfirmationOverdue, "last dispatch: %+v", last.Dispatches[id])
 }
 
-// writePreparedOperation leaves a prepared, uncommitted board transaction, the
-// state a recoverable read error reports.
-func writePreparedOperation(t *testing.T, root, id string) {
+func injectTransactionPending(t *testing.T, targetRoot string) {
 	t.Helper()
-	snapshot, err := board.ReadSnapshot(root, id)
-	testassert.NoErr(t, err)
-	operation := "abcdefabcdefabcdefabcdefabcdefab"
-	text := snapshot.Text
-	record := board.OperationRecord{Schema: 1, ID: operation, Phase: "prepared", Revisions: map[string]uint64{id: snapshot.Revision + 1},
-		Files: []board.FileChange{{Path: filepath.Join("review", id, "spec.md"), Before: &text, After: text + "\nnot committed\n"}}}
-	data := testkit.MarshalJSON(t, record)
-	testassert.NoErr(t, os.WriteFile(filepath.Join(root, ".kander", "operations", operation+".json"), data, 0600))
+	testInjectedReadMu.Lock()
+	testInjectedReadErr[targetRoot] = &board.Error{Code: "board.transaction_pending", Message: "transaction pending"}
+	testInjectedReadMu.Unlock()
+	t.Cleanup(func() {
+		testInjectedReadMu.Lock()
+		delete(testInjectedReadErr, targetRoot)
+		testInjectedReadMu.Unlock()
+	})
 }
 
-// Terminal events behave as under --follow: the same events, the same error.
 func TestSingleEventTerminalEventsMatchFollow(t *testing.T) {
 	cases := []struct {
 		event      string
 		readStatus string
 		arrange    func(t *testing.T, root string, opts *subscribeOptions, id string) func(groupEvent) error
 	}{
-		{"read-error", "recoverable", func(t *testing.T, root string, _ *subscribeOptions, id string) func(groupEvent) error {
-			writePreparedOperation(t, root, id)
+		{"read-error", "recoverable", func(t *testing.T, root string, _ *subscribeOptions, _ string) func(groupEvent) error {
+			injectTransactionPending(t, root)
 			return nil
 		}},
 		{"membership-unknown", "invalid", func(t *testing.T, root string, opts *subscribeOptions, _ string) func(groupEvent) error {
@@ -572,7 +518,7 @@ func TestSingleEventTerminalEventsMatchFollow(t *testing.T) {
 			opts.Watch = []string{group}
 			return func(event groupEvent) error {
 				if event.Event == "snapshot" {
-					return os.WriteFile(currentEntry(t, root, bad).Document, []byte{0xff}, 0600)
+					return boardtest.PutDocumentRaw(root, bad, "spec.md", []byte{0xff})
 				}
 				return nil
 			}
@@ -581,9 +527,7 @@ func TestSingleEventTerminalEventsMatchFollow(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.event, func(t *testing.T) {
 			if test.readStatus == "recoverable" {
-				// The unfinished transaction is retried within the unavailable
-				// window; crossing the window on each failure lets the second
-				// read end the subscription without a 30-second wait.
+
 				installFailureCrossesWindow(t)
 			}
 			run := func(follow bool) ([]groupEvent, string) {
@@ -601,7 +545,7 @@ func TestSingleEventTerminalEventsMatchFollow(t *testing.T) {
 				}}
 				err := subscribeContext(ctx, root, opts, writer, nil)
 				testassert.Err(t, err, "follow=%v: terminal event ended with status 0", follow)
-				// Each run has its own temporary board.
+
 				return writer.events, strings.ReplaceAll(err.Error(), root, "<root>")
 			}
 			followed, followErr := run(true)
@@ -615,8 +559,6 @@ func TestSingleEventTerminalEventsMatchFollow(t *testing.T) {
 	}
 }
 
-// An output failure, a cancellation, and a closed stop channel end a single-event subscription as
-// they end a --follow one: the same events, the same result.
 func TestSingleEventOutputFailureCancellationAndStopMatchFollow(t *testing.T) {
 	failure := errors.New("output refused")
 	cases := []struct {

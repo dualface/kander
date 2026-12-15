@@ -11,10 +11,6 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-// reconcileCoordinatorMember judges one member alone. The mirror kernel decides
-// whether the card moved back, whether a recovery confirmed the finished card,
-// and finally whether the mirror the walk built is accepted; the walk itself is
-// the shell's.
 func reconcileCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinatorPass, id string, old CoordinatorMember, o CoordinatorObservation) (m CoordinatorMember, err error) {
 	s, err := tx.Expect(id, "", o.Revision)
 	if err != nil {
@@ -25,8 +21,7 @@ func reconcileCoordinatorMember(ctx context.Context, tx *Transaction, pass *coor
 		return m, coordinatorError(memberRevisionPrefix(id) + t("board.refusal_member_revision", s.Revision, old.Revision))
 	}
 	if _, ok := k.acceptConfirmed(s, old); ok {
-		// A recovery accepted this finished execution as it is. Nothing is left to
-		// check: the record of that decision replaces the facts that failed.
+
 		m = old
 		m.Revision, m.State, m.Blocked = s.Revision, s.Entry.State, nil
 		return m, nil
@@ -43,9 +38,6 @@ func reconcileCoordinatorMember(ctx context.Context, tx *Transaction, pass *coor
 	return m, nil
 }
 
-// walkCoordinatorMember builds the mirror of a member that is neither finished
-// and confirmed nor terminal: it verifies the chain, the review projection, and
-// the dispatch round the card is bound to.
 func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinatorPass, s Snapshot, old CoordinatorMember, o CoordinatorObservation) (m CoordinatorMember, err error) {
 	id := s.Entry.TaskID
 	if err := verifyCoordinatorHandoffs(tx, s, old); err != nil {
@@ -72,7 +64,7 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 		OldAwaiting: old.AwaitingStart,
 		OldEmpty:    old.Cycle == emptyCycle(id),
 	}) {
-		// A previous cycle's delivery is history, never this executor's delivery.
+
 		m.DeliveryCommit = ""
 	}
 	unconfirmed := l.current != nil && !l.current.ExecutionTerminal() && l.current.Status != ExecutionRunning
@@ -114,9 +106,7 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 		}
 	}
 	if unconfirmed {
-		// No dispatch is active for an execution that has not started. The round
-		// the mirror held stays reachable: dispatch_seq stops before an open round,
-		// so the walk validates it once a durable result ends the attempt.
+
 		return m, nil
 	}
 	rounds, err := dispatchRounds(tx, s)
@@ -124,7 +114,8 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 		return m, err
 	}
 	a := authFrom(s.Text)
-	if err = coordinatorAdvanceRounds(tx, s, &m, old, rounds, a.DispatchID); err != nil {
+	applicableReceipt, err := coordinatorAdvanceRounds(tx, s, &m, old, rounds, a.DispatchID)
+	if err != nil {
 		return m, err
 	}
 	if a == (ExecutionAuthorization{}) {
@@ -132,6 +123,9 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 			return m, roundRefusal("unbound member cannot acknowledge a dispatch: ", s, o, true)
 		}
 		if o.DeliveryCommit != "" {
+			if applicableReceipt != "" && applicableReceipt != o.DeliveryCommit {
+				return m, coordinatorError("completion delivery mismatch: " + id)
+			}
 			branch := MetadataFrom(s.Text, "TASK_BRANCH")
 			if !workflow.CoordinatorAllows(coordinatorevidence.FirstDelivery{
 				Review:   s.Entry.State == "review",
@@ -153,7 +147,7 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 			}
 			m.DeliveryCommit = o.DeliveryCommit
 		}
-		// State alone never supplies a delivery or a business receipt.
+
 		return m, nil
 	}
 	if a != (ExecutionAuthorization{DispatchID: o.DispatchID, Epoch: o.Epoch}) {
@@ -167,8 +161,7 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 		return m, dispatchBaseRefusal(s, d, o)
 	}
 	if d.Input.Kind == "fix" && d.State == DispatchCompleted {
-		// A closed later round may supersede the batch target. Verify immutable
-		// lineage without requiring an old completed intent to be sendable again.
+
 		if err = validateDispatchFix(tx, d.Input, false, true); err != nil {
 			return m, err
 		}
@@ -211,10 +204,7 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 		}
 		recorded, e := readWrapUpEvidence(tx, pass.group, d)
 		w, valid := newWitnessKernel(recorded), e == nil
-		// Q9: a completed wrap-up is verified once. Later rewrites of the history
-		// are for kander check delivery, not a reason to fail the group. The
-		// witness kernel refuses without a passed verification exactly when Git
-		// must be asked, and refuses a record that does not match its dispatch.
+
 		if _, ok := w.step(wrapupwitness.Reconcile{Completed: completed, Valid: valid}); !ok {
 			if !valid {
 				return m, e
@@ -237,7 +227,6 @@ func walkCoordinatorMember(ctx context.Context, tx *Transaction, pass *coordinat
 	return m, ctx.Err()
 }
 
-// mirrorDispatch copies the facts of one round into a checkpoint.
 func mirrorDispatch(id string, d Dispatch) *CoordinatorDispatch {
 	m := &CoordinatorDispatch{ID: d.Input.ID, Epoch: d.Authorization.Epoch, Base: d.Input.Base, Kind: d.Input.Kind, Revision: d.Revision, State: d.State, Intent: ArtifactReference{id, dispatchPath(d.Input.ID, "intent")}}
 	terminal := coordinatorDispatchTerminal(d.State)
@@ -282,8 +271,7 @@ func coordinatorDispatchAdvance(tx *Transaction, id string, old CoordinatorDispa
 	if old.Epoch > d.Authorization.Epoch {
 		return coordinatorError("old execution epoch: " + id)
 	}
-	// Only the dispatch producer can archive and fence an earlier grant. Merely
-	// observing a newer epoch value is insufficient; consume that exact original.
+
 	raw, err := tx.Read(id, dispatchPath(d.Input.ID, "execution-"+strconv.FormatUint(old.Epoch, 10)))
 	if err != nil {
 		return err

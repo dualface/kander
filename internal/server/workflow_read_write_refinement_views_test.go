@@ -225,8 +225,12 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	}
 	var wantOrig []byte
 	if err := st.Read(ctx, func(r *board.ReadTx) error {
+		var ok bool
 		var e error
-		wantOrig, e = r.ReadReviewOriginal(run2.RunID, "task-context.md")
+		wantOrig, ok, e = r.ReadGroupDocument("00000000-review-archive-group", "runs/"+run2.RunID+"/originals/task-context.md")
+		if e == nil && !ok {
+			t.Fatal("missing review evidence document")
+		}
 		return e
 	}); err != nil {
 		t.Fatal(err)
@@ -245,8 +249,12 @@ func testRWReviewRuntimeEvidenceCompactionAndQueries(t *testing.T) {
 	}
 	var wantInp []byte
 	if err := st.Read(ctx, func(r *board.ReadTx) error {
+		var ok bool
 		var e error
-		wantInp, e = r.ReadReviewInput(run2.RunID, "review-context.md")
+		wantInp, ok, e = r.ReadGroupDocument("00000000-review-archive-group", "runs/"+run2.RunID+"/inputs/review-context.md")
+		if e == nil && !ok {
+			t.Fatal("missing review evidence document")
+		}
 		return e
 	}); err != nil {
 		t.Fatal(err)

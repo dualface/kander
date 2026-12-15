@@ -16,8 +16,6 @@ type remoteResultContext struct {
 	projectDir string
 }
 
-// WithRemoteResult binds the existing result protocol to service data and
-// private local launch evidence. It provides no local board backend.
 func WithRemoteResult(ctx context.Context, session *remote.Session, projectDir string) context.Context {
 	return context.WithValue(ctx, remoteResultKey{}, remoteResultContext{session, projectDir})
 }
@@ -29,10 +27,13 @@ func resultQuery(repository Repository, number int, cardID string) (api.IssueRes
 	key, err := repository.IssueSourceKey(number)
 	return api.IssueResultQuery{SourceKey: key, TaskID: cardID}, err
 }
-func readResultWork(ctx context.Context, root string, repository Repository, number int, cardID string) (ResultWork, error) {
+
+var readResultWorkFn = readResultWork
+
+func readResultWork(ctx context.Context, _ string, repository Repository, number int, cardID string) (ResultWork, error) {
 	backend, ok := remoteResultOf(ctx)
 	if !ok {
-		return ReadResultWork(root, repository, number, cardID)
+		return ResultWork{}, resultError("service session required")
 	}
 	query, err := resultQuery(repository, number, cardID)
 	if err != nil {

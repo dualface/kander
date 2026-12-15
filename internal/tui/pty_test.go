@@ -19,14 +19,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// ptySession runs kander inside a pseudo-terminal and answers capability queries like a real terminal would,
-// otherwise Bubble Tea keeps waiting for the background color and cursor position responses.
 type ptySession struct {
 	service *client.Project
 	t       *testing.T
@@ -100,16 +99,12 @@ func startPTYAtReply(t *testing.T, dir, bin string, env []string, osc11 string, 
 	return session
 }
 
-// setOSC11 changes the response the harness gives to later background
-// queries; an empty string makes it stop answering, like a terminal that
-// does not support the query.
 func (s *ptySession) setOSC11(reply string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.osc11 = reply
 }
 
-// countOSC11 returns how many background queries the child has emitted.
 func (s *ptySession) countOSC11() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -151,8 +146,6 @@ func (s *ptySession) textFrom(offset int) string {
 	return string(s.out[offset:])
 }
 
-// waitForPlain waits for text to appear after every ANSI sequence is stripped,
-// which is what styled Markdown needs: escape codes can split a phrase.
 func (s *ptySession) waitForPlain(needle string, timeout time.Duration) bool {
 	s.t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -165,7 +158,6 @@ func (s *ptySession) waitForPlain(needle string, timeout time.Duration) bool {
 	return false
 }
 
-// waitFor waits for some text to appear in the pseudo-terminal output.
 func (s *ptySession) waitFor(needle string, timeout time.Duration) bool {
 	s.t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -208,8 +200,6 @@ func (s *ptySession) mustWaitFrom(offset int, needle string, plain bool, timeout
 	s.t.Fatalf("%s\npty:\n%q", msg, s.textFrom(offset))
 }
 
-// quit sends escapes separated by a pause (so terminals do not parse Esc+key as Alt+key),
-// then sends q and waits for a clean exit.
 func (s *ptySession) quit(escapes int) {
 	s.t.Helper()
 	for range escapes {
@@ -242,8 +232,6 @@ func buildKander(t *testing.T) string {
 	return bin
 }
 
-// isolatedHome gives the child process its own HOME and config path and drops in a fake codex,
-// so the test neither reads nor writes the user's real Kander config.
 func isolatedHome(t *testing.T) (home string, env []string) {
 	t.Helper()
 	root := t.TempDir()
@@ -251,8 +239,7 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	fakeBin := filepath.Join(root, "bin")
 	testassert.NoErr(t, os.MkdirAll(home, 0o755))
 	testkit.WriteExecutable(t, fakeBin, "codex", "#!/bin/sh\nprintf '%s\\n' 'codex test-version'\n")
-	// No service manager answers for the child: the install steps never reach the real user
-	// systemd instance.
+
 	testkit.WriteExecutable(t, fakeBin, "systemctl", "#!/bin/sh\nexit 1\n")
 	env = []string{
 		"TERM=xterm-256color",
@@ -266,18 +253,13 @@ func isolatedHome(t *testing.T) (home string, env []string) {
 	for _, name := range installtest.AgentConfigEnvNames() {
 		env = append(env, name+"=")
 	}
-	// Record the running version and its install completion in host.json so config-backed
-	// launches reach the board directly, without a version refresh or the install flow; a
-	// missing config still triggers doctor plus the Enter wait.
+
 	clientHome := filepath.Join(home, ".local", "share", "kander", "client")
 	testassert.NoErr(t, os.MkdirAll(clientHome, 0o700))
 	testkit.WriteConfig(t, filepath.Join(clientHome, "host.json"), `{"schema":1,"version":"dev","installed_version":"dev","projects":[]}`)
 	return home, env
 }
 
-// childEnvWithoutKander returns env with every PATH directory holding a kander
-// executable removed, so this machine's own installs cannot leak into doctor's
-// duplicate check inside a spawned child.
 func childEnvWithoutKander(t *testing.T, env []string) []string {
 	t.Helper()
 	var out []string
@@ -304,7 +286,10 @@ func boardEnv(t *testing.T) (string, []string) {
 	root := filepath.Join(t.TempDir(), "kanban")
 	t.Chdir(filepath.Dir(root))
 	t.Setenv(board.EnvBoardDir, root)
-	testassert.NoErr(t, board.InitStorage(root))
+	for _, st := range board.States {
+		testassert.NoErr(t, os.MkdirAll(filepath.Join(root, st), 0o700))
+	}
+	testassert.NoErr(t, boardtest.InitStorage(root))
 	_, env := isolatedHome(t)
 	return root, append(env, board.EnvBoardDir+"="+root)
 }
@@ -336,15 +321,13 @@ func writeCompleteConfigTheme(t *testing.T, env []string, theme string) {
 	testkit.WriteConfig(t, configPathFromEnv(t, env), cfg)
 }
 
-// A bare first launch runs doctor, then enters the board and opens the interface options automatically.
 func TestBareKanderBootstrapsConfigAndOpensInterfaceOptionsOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	_, env := boardEnv(t)
-	// Drop this machine's own kander installs so doctor's duplicate check stays
-	// passive and only the final Enter acknowledgement needs an answer.
+
 	env = childEnvWithoutKander(t, env)
 	session := startPTY(t, bin, env)
-	// The first-launch doctor report holds until the user acknowledges it.
+
 	session.mustWaitForPlain("Press Enter to open the board", 20*time.Second, "doctor acknowledgement prompt missing")
 	session.send("\n")
 	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
@@ -361,7 +344,6 @@ func TestBareKanderBootstrapsConfigAndOpensInterfaceOptionsOnPTY(t *testing.T) {
 	testassert.Eq(t, cfg.TUI, config.DefaultTUI(), "opening interface changed defaults: %+v", cfg.TUI)
 }
 
-// Press o to open options; detect a top item because Save can scroll below the viewport.
 func TestBoardOpensOptionsPanelOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	_, env := boardEnv(t)
@@ -375,7 +357,7 @@ func TestBoardOpensOptionsPanelOnPTY(t *testing.T) {
 
 func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
 	bin := buildKander(t)
-	// Keep the complete path visible at the fixed wide-terminal test geometry.
+
 	project, err := os.MkdirTemp("", "kp-")
 	testassert.NoErr(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(project) })
@@ -411,8 +393,6 @@ func TestOptionsProjectTabsAndNarrowPathsOnPTY(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(configPath)), "isolated scope config missing")
 }
 
-// Solarized remaps ANSI 0/15. Truecolor hex canvases must stay on the designed
-// RGB even when OSC 11 reports those solarized backgrounds.
 func TestBoardTrueColorIgnoresSolarizedPaletteOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	cases := []struct {
@@ -506,9 +486,6 @@ func openPTY() (master, slave *os.File, err error) {
 	return master, slave, nil
 }
 
-// writeFakeIssueCommands installs a fake gh and git into the child PATH so the
-// issues smoke test never reaches the network. The git wrapper answers the
-// local-remote query and defers everything else to the real git.
 func writeFakeIssueCommands(t *testing.T, env []string) {
 	t.Helper()
 	fakeBin := ""
@@ -551,8 +528,6 @@ esac
 	}
 }
 
-// Pressing g opens the issues overlay, Enter loads the detail with comments,
-// and closing the overlay returns to the untouched board.
 func TestIssuesOverlayOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	_, env := boardEnv(t)
@@ -574,16 +549,12 @@ func TestIssuesOverlayOnPTY(t *testing.T) {
 	session.quit(1)
 }
 
-// Pressing s on an unbound issue opens the takeover confirmation dialog over
-// the overlay; cancelling it leaves the board untouched, without a card and
-// without a source attachment.
 func TestIssueTakeoverDialogOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	root, env := boardEnv(t)
 	writeCompleteConfig(t, env)
 	writeFakeIssueCommands(t, env)
-	// The default launcher resolves through the environment; a tmux marker makes
-	// `auto` resolvable without starting anything.
+
 	env = append(env, "TMUX=/tmp/pty-tmux,1,0", "TMUX_PANE=%419")
 	session := startPTY(t, bin, env)
 	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
@@ -593,8 +564,7 @@ func TestIssueTakeoverDialogOnPTY(t *testing.T) {
 	session.send("s")
 	session.mustWaitForPlain("Take over issue #42", 20*time.Second, "takeover dialog did not open")
 	session.mustWaitForPlain("Agent:", 10*time.Second, "takeover dialog is missing the resolved settings")
-	// Cancel the dialog, close the overlay and quit; a single Esc at a time keeps
-	// the terminal from reading two rapid escapes as one Alt+Esc sequence.
+
 	session.send("\x1b")
 	time.Sleep(300 * time.Millisecond)
 	session.mustWaitForPlain("GitHub Issues", 5*time.Second, "cancelling the dialog must return to the overlay")
@@ -607,20 +577,15 @@ func TestIssueTakeoverDialogOnPTY(t *testing.T) {
 	testassert.False(t, err != nil || len(tasks.Tasks) != 0, "cancelled takeover changed the service board: %+v %v", tasks, err)
 }
 
-// With tui.theme=auto the board follows the terminal background at runtime:
-// the harness answers the first queries as a light terminal, then switches to
-// dark and back, and each flip must repaint the canvas within the probe cycle.
 func TestAutoThemeFollowsRuntimeBackgroundOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	_, env := boardEnv(t)
 	env = append(env, "COLORTERM=truecolor")
 	writeCompleteConfigTheme(t, env, "auto")
-	// fg+bg pairs identify the palette: a lone bg can also come from an
-	// inverted selection, while the pair only matches the theme canvas.
+
 	const lightCanvas = "38;2;22;24;29;48;2;250;250;250"
 	const darkCanvas = "38;2;230;232;235;48;2;22;24;29"
-	// The startup palette depends on the terminal's own fallback, so each
-	// phase is checked only in bytes written after that phase began.
+
 	session := startPTYReply(t, bin, env, "\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
 	session.mustWaitFor("Task Board", 8*time.Second, "board did not render")
 	session.mustWaitFrom(session.size(), lightCanvas, false, 6*time.Second, "light canvas missing")
@@ -632,8 +597,6 @@ func TestAutoThemeFollowsRuntimeBackgroundOnPTY(t *testing.T) {
 	session.quit(0)
 }
 
-// A named theme never probes: the only query on the wire is the one Lip Gloss
-// sends before Bubble Tea starts, and runtime answers change nothing.
 func TestNamedThemeSkipsBackgroundProbeOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	_, env := boardEnv(t)
@@ -648,8 +611,6 @@ func TestNamedThemeSkipsBackgroundProbeOnPTY(t *testing.T) {
 	session.quit(0)
 }
 
-// When the terminal stops answering, the board keeps the last valid theme and
-// input keeps working; queries keep running so a later answer still applies.
 func TestAutoThemeKeepsThemeWhenProbeUnansweredOnPTY(t *testing.T) {
 	bin := buildKander(t)
 	_, env := boardEnv(t)
@@ -668,8 +629,6 @@ func TestAutoThemeKeepsThemeWhenProbeUnansweredOnPTY(t *testing.T) {
 	session.quit(0)
 }
 
-// PTY fixtures may prepare legacy storage as migration input. The subprocess
-// always consumes the imported service project and never that local board.
 func bindPTYService(t *testing.T, dir string, env []string) *client.Project {
 	t.Helper()
 	var source string

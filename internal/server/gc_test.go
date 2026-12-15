@@ -726,7 +726,7 @@ func TestServerGCProjectStoreRollsBackAtomically(t *testing.T) {
 		filled := strings.ReplaceAll(snap.Text, "<FILL_IN>", "filled for atomic gc test")
 		filled = strings.Replace(filled, "- TASK_BRANCH:", "- TASK_BRANCH: kander-task/demo/"+taskID+"/g1", 1)
 		filled = strings.Replace(filled, "## DISCUSSION", "## DISCUSSION\n\nSELF_REVIEW: looks good\nCARD_REVIEW: approved", 1)
-		if _, err := tx.UpdateDocument(taskID, board.UpdateOptions{
+		if err := tx.UpdateDocumentFull(taskID, board.UpdateOptions{
 			Document:         "spec.md",
 			Text:             filled,
 			ExpectedRevision: snap.Revision,
@@ -737,7 +737,7 @@ func TestServerGCProjectStoreRollsBackAtomically(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.UpdateDocument(taskID, board.UpdateOptions{
+		if err := tx.UpdateDocumentFull(taskID, board.UpdateOptions{
 			Document:         "report.md",
 			Text:             "# Report\n\nDone.\n",
 			ExpectedRevision: snap.Revision,
@@ -768,31 +768,48 @@ func TestServerGCProjectStoreRollsBackAtomically(t *testing.T) {
 				Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"},
 			}},
 		}
-		if _, err := tx.CreateReviewPlan(plan, nil); err != nil {
+		if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
 			return err
 		}
 		cleanReport := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
-		run, _, err := tx.PrepareReviewRun(board.ReviewInput{
+		run, _, err := tx.PrepareReviewRunFull(board.ReviewInput{
 			RunID:          runID,
 			BatchID:        batchID,
 			TaskIDs:        []string{taskID},
 			Role:           "PMQA",
+			Reviewer:       "codex",
+			Model:          "model",
+			Effort:         "high",
+			CWD:            "/repo",
 			ReportLanguage: "en",
 			Base:           strings.Repeat("a", 40),
 			Commit:         strings.Repeat("b", 40),
-		}, map[string][]byte{"prompt.txt": []byte("large prompt payload")}, "2.0.0")
+		}, nil, nil, nil, map[string][]byte{"task-context.md": []byte("task context\n"), "review-context.md": []byte("review context\n")}, "2.0.0")
 		if err != nil {
 			return err
 		}
+		if err := tx.PutGroupDocument("00000000-review-archive-group", "runs/"+runID+"/inputs/prompt.txt", []byte("large prompt payload")); err != nil {
+			return err
+		}
+		run.LaunchStatus = "started"
 		run.ExecutionStatus = "ok"
 		run.FinishedAt = baseNow.Format(time.RFC3339Nano)
-		if _, err := tx.FinalizeReviewRun(run, cleanReport, map[string][]byte{"evidence.txt": []byte("large evidence payload")}); err != nil {
+		if _, err := tx.FinalizeUploadedReview(run, cleanReport, map[string][]byte{"output.raw": []byte("large output payload")}); err != nil {
 			return err
 		}
-		if _, err := tx.PublishReviewRun(runID); err != nil {
+		if _, err := tx.PublishReviewRunFull(runID); err != nil {
 			return err
 		}
-		view, err := tx.AggregateReviewBatch(batchID)
+		if err := tx.AssignReviewFindings(board.ReviewAssignment{
+			RunID:   runID,
+			BatchID: batchID,
+			Author:  "agent-1",
+			Basis:   "zero findings",
+			Items:   map[string][]string{},
+		}); err != nil {
+			return err
+		}
+		view, err := tx.ReadReviewBatchView(batchID)
 		if err != nil {
 			return err
 		}
@@ -809,7 +826,7 @@ func TestServerGCProjectStoreRollsBackAtomically(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.CloseReviewBatch(closeReq, board.ReviewGitEvidence{
+		if _, err := tx.CloseReviewBatchFull(closeReq, board.ReviewGitEvidence{
 			CWD:        "/repo",
 			Head:       strings.Repeat("b", 40),
 			VerifiedAt: baseNow.Format(time.RFC3339Nano),
@@ -817,7 +834,7 @@ func TestServerGCProjectStoreRollsBackAtomically(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		if _, err := tx.ExtendReviewPlan(board.ReviewPlanExtension{
+		if err := tx.ExtendReviewPlanFull(board.ReviewPlanExtension{
 			PlanID:           "plan-atomic",
 			ExpectedRevision: 1,
 			Author:           "agent-1",

@@ -24,14 +24,12 @@ const (
 	dismissToken       = "removed-secret"
 )
 
-// remoteDismiss is one done card on an in-process test server, claimed by this
-// host's client, whose terminal is the fake herdr of setupBoard.
 type remoteDismiss struct {
 	root, task, home, identity, forbidden string
 	card                                  api.Task
 	record                                board.ExecutionRecord
 	service                               *remote.Session
-	// onShow may change the served card; n counts the reads of it.
+
 	onShow func(n int, card *api.Task)
 	shows  int
 }
@@ -53,12 +51,9 @@ func newRemoteDismiss(t *testing.T, slug string) *remoteDismiss {
 	return newRemoteDismissAt(t, slug, "herdr:w1:t8:w1:p8")
 }
 
-// newRemoteDismissAt is newRemoteDismiss with the execution at window.
 func newRemoteDismissAt(t *testing.T, slug, window string) *remoteDismiss {
 	t.Helper()
-	// A user terminal definition named herdr would replace the fake terminal.
-	// Only the embedded definitions take part, whatever the share directories
-	// of this machine or of the checkout hold.
+
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	saved := terminal.DefinitionDirs
@@ -69,15 +64,7 @@ func newRemoteDismissAt(t *testing.T, slug, window string) *remoteDismiss {
 		terminal.ReloadDefinitions()
 	})
 	root, _ := setupBoard(t)
-	task, path := makeDone(t, root, slug, window)
-	text, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	record, _, err := board.CurrentExecution(root, task)
-	if err != nil {
-		t.Fatal(err)
-	}
+	task, text, record := makeDone(t, root, slug, window)
 	d := &remoteDismiss{root: root, task: task, record: record}
 	cwd := t.TempDir()
 	t.Chdir(cwd)
@@ -85,6 +72,7 @@ func newRemoteDismissAt(t *testing.T, slug, window string) *remoteDismiss {
 	t.Setenv(board.EnvBoardDir, d.forbidden)
 	d.home = filepath.Join(t.TempDir(), "client")
 	t.Setenv(remote.EnvClientHome, d.home)
+	var err error
 	if d.identity, err = remote.ClientID(d.home); err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +108,6 @@ func newRemoteDismissAt(t *testing.T, slug, window string) *remoteDismiss {
 	return d
 }
 
-// retain saves the member's credential and removes it, which leaves the
-// retained execution record that dismiss reads after the claim is released.
 func (d *remoteDismiss) retain(t *testing.T, change func(*remote.Credential)) {
 	t.Helper()
 	credential := remote.Credential{ServerURL: d.service.ServerURL, ClientID: d.identity, ProjectID: d.service.Info.ID, TaskID: d.task, ExecutionID: dismissClaim, Generation: 1, Token: dismissToken, Session: d.record.Session, Window: board.MetadataFrom(d.card.Text, board.FieldWindow)}
@@ -195,9 +181,6 @@ func (d *remoteDismiss) terminalLog(name string) bool {
 	return err == nil
 }
 
-// requireRefused checks one refusal: a failing exit, the common sentence, the
-// condition text with its values, no token, no terminal operation and no
-// dismiss receipt.
 func (d *remoteDismiss) requireRefused(t *testing.T, want ...string) {
 	t.Helper()
 	code, _, stderr := d.run(t)
@@ -446,8 +429,6 @@ func TestRemoteDismissRefusalsNameTheFailedCondition(t *testing.T) {
 	})
 }
 
-// changeAgentAfterFirstProbe makes the fake herdr report another agent from
-// the second pane lookup on, as when the pane is reused between two probes.
 func changeAgentAfterFirstProbe(t *testing.T, root string) {
 	t.Helper()
 	real := filepath.Join(root, "fake-bin", "herdr")
@@ -498,8 +479,6 @@ func TestRemoteDismissRecordsAnAbsentTerminalAsComplete(t *testing.T) {
 	}
 }
 
-// A process-identified pane that proves the execution gets the exit command,
-// and its window is closed once the agent is gone.
 func TestRemoteDismissClosesTheProcessPaneWindow(t *testing.T) {
 	d := newRemoteDismissAt(t, "process-closed", "tmux:$88:@8:%8")
 	d.retain(t, nil)
@@ -517,8 +496,6 @@ func TestRemoteDismissClosesTheProcessPaneWindow(t *testing.T) {
 	}
 }
 
-// piPathDismiss is a done card of a pi execution whose pane reports its
-// session as the path of file.
 func piPathDismiss(t *testing.T, slug, file string) *remoteDismiss {
 	t.Helper()
 	d := newRemoteDismiss(t, slug)
@@ -533,8 +510,6 @@ func piPathDismiss(t *testing.T, slug, file string) *remoteDismiss {
 	return d
 }
 
-// A path-kind pane identity that resolves to the retained session proves the
-// pane like an id match.
 func TestRemoteDismissAcceptsAPathSessionIdentity(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "session.jsonl")
 	if err := os.WriteFile(file, []byte(`{"type":"session","version":3,"id":"session-1"}`+"\n"), 0o600); err != nil {
@@ -550,8 +525,6 @@ func TestRemoteDismissAcceptsAPathSessionIdentity(t *testing.T) {
 	}
 }
 
-// A path-kind identity that cannot be resolved proves nothing, so nothing is
-// sent and the container stays.
 func TestRemoteDismissRefusesAnUnverifiableSessionIdentity(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "gone.jsonl")
 	d := piPathDismiss(t, "path-uncertain", missing)

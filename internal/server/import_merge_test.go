@@ -20,19 +20,13 @@ import (
 func newImportFixture(t *testing.T, slug string) (root, id string) {
 	t.Helper()
 	root = filepath.Join(t.TempDir(), "kanban")
-	if err := board.InitStorage(root); err != nil {
-		t.Fatal(err)
-	}
+	v1InitDir(t, root)
 	return root, addImportTask(t, root, slug)
 }
 
 func addImportTask(t *testing.T, root, slug string) string {
 	t.Helper()
-	path, err := board.NewTask(root, "feature", slug, slug, "en", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Base(path)
+	return v1NewTask(t, root, "feature", slug, slug, "en", false)
 }
 
 func importProject(t *testing.T, s *Server, source string) (*project, api.ImportResult) {

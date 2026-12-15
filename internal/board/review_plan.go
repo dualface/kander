@@ -103,19 +103,8 @@ func planCycle(s Snapshot) string {
 	}
 	return ReviewDigest([]byte(identity))
 }
-func CreateReviewPlan(root string, p ReviewPlan) error {
-	return createReviewPlan(root, p, true, nil)
-}
 
-func CreateHistoricalReviewPlan(root string, p ReviewPlan) error {
-	return createReviewPlan(root, p, false, nil)
-}
-
-func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest BatchAttestations, extensions ...TransactionExtension) error {
-	return createReviewPlanWithRunner(fileTxRunner(root), p, restrictNewShape, attest, extensions...)
-}
-
-func createReviewPlanWithRunner(runFn txRunner, p ReviewPlan, restrictNewShape bool, attest BatchAttestations, extensions ...TransactionExtension) error {
+func (tx *Tx) createReviewPlan(p ReviewPlan, restrictNewShape bool, attest BatchAttestations) error {
 	p.Batches = slices.Clone(p.Batches)
 	p.PolicyRevision = 0
 	if p.Schema != 1 || !ValidReviewID(p.PlanID) || strings.TrimSpace(p.Author) == "" || strings.TrimSpace(p.Basis) == "" || p.CWD == "" || len(p.Batches) == 0 {
@@ -126,7 +115,7 @@ func createReviewPlanWithRunner(runFn txRunner, p ReviewPlan, restrictNewShape b
 		return err
 	}
 	p.TaskIDs = ids
-	return runFn(nil, reviewScope(ids, false), func(tx *Transaction) error {
+	return tx.runBoardTx(func(tx *Transaction) error {
 		language, err := reviewCards(tx, ids, p.ReportLanguage, "")
 		if err != nil {
 			return err
@@ -333,7 +322,7 @@ func createReviewPlanWithRunner(runFn txRunner, p ReviewPlan, restrictNewShape b
 			}
 		}
 		return tx.PutGroup(reviewControlGroup, planName(p.PlanID), reviewJSON(p))
-	}, extensions...)
+	})
 }
 
 func planIDConflict(prefix, detail string) error {
@@ -512,38 +501,6 @@ func verifyPlanCopiesFor(tx *Transaction, p ReviewPlan, currentCycle bool) error
 	return nil
 }
 
-func LookupReviewBatch(root, id string) (b ReviewBatch, found bool, err error) {
-	if !ValidReviewID(id) {
-		return b, false, reviewError("batch_id")
-	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
-		var e error
-		found, e = readReviewJSON(tx, reviewBatchName(id), &b)
-		return e
-	})
-	return b, found, err
-}
-
-func ReadReviewBatch(root, id string) (b ReviewBatch, err error) {
-	return readReviewBatchWithRunner(fileTxRunner(root), id)
-}
-
-func readReviewBatchWithRunner(runFn txRunner, id string) (b ReviewBatch, err error) {
-	if !ValidReviewID(id) {
-		return b, reviewError("batch_id")
-	}
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
-		ok, e := readReviewJSON(tx, reviewBatchName(id), &b)
-		if e != nil {
-			return e
-		}
-		if !ok {
-			return reviewError("missing batch")
-		}
-		return nil
-	})
-	return
-}
 func batchPlan(tx *Transaction, b ReviewBatch) (ReviewPlan, error) {
 	var p ReviewPlan
 	ok, err := readReviewJSON(tx, planName(b.PlanID), &p)
@@ -656,10 +613,6 @@ func validReviewTargets(base, target string, requirements map[string]string) boo
 
 func ReviewNeedsGit(b ReviewPlanBatch) bool {
 	return !noGitReviewBatch(b.Base, b.TargetCommit, b.Requirements)
-}
-
-func CreateReviewPlanWithTransaction(root string, plan ReviewPlan, attest BatchAttestations, extensions ...TransactionExtension) error {
-	return createReviewPlan(root, plan, true, attest, extensions...)
 }
 
 func ReviewNoDelivery(b ReviewPlanBatch) bool {

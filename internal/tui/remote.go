@@ -15,8 +15,6 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// attachRemoteBoard binds display and mutations to the REST service. The
-// resource location is a label; it is never used as a filesystem board root.
 func attachRemoteBoard(app *App, session *remote.Session) {
 	app.cancelBoardEvents()
 	app.boardEvents = boardEventWatch{seq: app.boardEvents.seq, poll: func(ctx context.Context, cursor string) (api.EventPage, error) {
@@ -44,7 +42,7 @@ func attachRemoteBoard(app *App, session *remote.Session) {
 			return taskActionSource{}, err
 		}
 		localExecution := session.SceneIsLocal(task.TaskID, task.Claim, board.MetadataFrom(task.Text, board.FieldWindow), board.MetadataFrom(task.Text, board.FieldSession))
-		source := taskActionSource{localExecution: localExecution, root: session.Location(""), service: session, warnings: &board.WarningLog{}, snapshot: remoteSnapshot(session, task)}
+		source := taskActionSource{localExecution: localExecution, root: session.Location(""), service: session, snapshot: remoteSnapshot(session, task)}
 		if task.State == "backlog" {
 			source.startProblem = checkStartProblem(source.snapshot.Entry, task.Text)
 		}

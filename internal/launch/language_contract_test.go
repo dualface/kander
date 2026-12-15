@@ -16,6 +16,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -26,8 +27,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// assertTaskLanguage checks that the language contract travels in the task file,
-// while the delivered command ends at the task-file instruction.
 func assertTaskLanguage(t *testing.T, command, taskFile, language string) {
 	t.Helper()
 	testassert.NotContains(t, command, "follow it exactly. ", "delivered line carries a suffix")
@@ -35,7 +34,6 @@ func assertTaskLanguage(t *testing.T, command, taskFile, language string) {
 	testassert.Contains(t, body, `Hard requirement for every conversation related to this task: communicate with the user in "`+language+`".`, "task file lacks the")
 }
 
-// configuredAgentLanguage is the agent_language the prompt builders read from the test scope.
 func configuredAgentLanguage(t *testing.T) string {
 	t.Helper()
 	cfg, err := config.Load(false)
@@ -100,7 +98,6 @@ func TestStartChatCarriesTheConfiguredLanguageContract(t *testing.T) {
 	assertTaskLanguage(t, cmd, taskFile, "fr")
 }
 
-// Service snapshots must supply the frozen card language without local board reads.
 func TestRemoteSnapshotLanguageContract(t *testing.T) {
 	setupBoard(t)
 	paths := config.InstallPaths{RulesDir: filepath.Join(t.TempDir(), "rules")}
@@ -130,8 +127,6 @@ func lateFailureClock(t *testing.T) *atomic.Int64 {
 	return &offset
 }
 
-// endStartAttempt uses real service transitions, including the generation fence.
-// It can run in an HTTP handler, so errors use Errorf rather than Fatalf.
 func endStartAttempt(t *testing.T, session *remote.Session, id, action string, offset *atomic.Int64) {
 	t.Helper()
 	credential, found, err := session.Credential(id)
@@ -373,7 +368,6 @@ func TestRemoteLostClaimResponseRecoversOriginalKeyWithoutLaunching(t *testing.T
 	execution := claimed.Claim.ExecutionID
 	hide.Store(false)
 	testassert.
-		// A new invocation opens the private journal before enforcing todo-only start.
 		Err(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)), "recovery pretended it launched an executor")
 	recovered, err := direct.Project.Show(t.Context(), task.TaskID)
 	testassert.False(t, err != nil || recovered.State != "todo" || recovered.Claim.ExecutionID != execution || recovered.Claim.Status != "released", "claim recovery: %+v %v", recovered, err)
@@ -405,9 +399,6 @@ func TestRemoteOrchestratorUncertainLaunchIsNeverRepeated(t *testing.T) {
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(journal.Value.TaskFile)), "uncertain launch lost task file")
 }
 
-// renameRetryAgent renames claude sessions on a terminal that reports the
-// agent idle, and shows a startup dialog until the test clears the screen. It
-// returns the launcher to start on.
 func renameRetryAgent(t *testing.T, _ *config.Config) string {
 	t.Helper()
 	freezeClock(t)
@@ -466,8 +457,6 @@ func TestIssueResultCanRetryAClosedPaneThatNeverReceivedThePrompt(t *testing.T) 
 	testassert.False(t, phase != "launched" || retry == initial || err != nil, "result launch retry phase=%q, reused id=%t, err=%v", phase, retry == initial, err)
 }
 
-// A missing allocator refuses the start before the receipt records the
-// allocation, so the same start reaches the allocator once it is installed.
 func TestRemoteMissingSessionAllocatorKeepsStartRetryable(t *testing.T) {
 	skipOnWindows(t)
 	_, service, task, _, fakeRoot := remoteLifecycleFixture(t, "missing-session-allocator")
@@ -551,9 +540,9 @@ func startThenReview(t *testing.T, root, agent, taskID, path string) string {
 	testassert.NoErr(t, testassert.ErrOf3(capture(t, func() error { return commandStart(root, agent, "", taskID) })))
 	working := filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md")
 	setBranch(t, working)
-	loaded, _ := board.LoadBoard(root)
+	loaded, _ := boardtest.LoadBoard(root)
 	entry, _ := board.Locate(loaded, taskID)
-	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(entry, root, "review")))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.MoveEntry(entry, root, "review")))
 	return working
 }
 
@@ -571,26 +560,26 @@ func TestAutoLauncherResolvesHerdrOverTmux(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux/herdr fakes are POSIX")
 	root, _, fakeBin := setupBoard(t)
 	installHerdr(t, root, fakeBin)
-	taskID, path := makeTodo(t, root, "auto-herdr-first")
+	taskID, _ := makeTodo(t, root, "auto-herdr-first")
 	out, _, err := capture(t, func() error { return commandStart(root, "", "auto", taskID) })
 	testassert.NoErr(t, err)
 	testassert.False(t, !strings.Contains(out, "启动方式=herdr") || strings.Contains(out, "启动方式=auto"), "stdout=%s", out)
 	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "herdr.log.create"))), "herdr tab was not created")
 	testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log"))), "tmux should not have launched")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))))
+	assertCardState(t, root, taskID, "working")
 }
 
 func TestAutoLauncherUsesTmuxWhenNotInHerdr(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
 	t.Setenv("HERDR_ENV", "")
-	taskID, path := makeTodo(t, root, "auto-tmux")
+	taskID, _ := makeTodo(t, root, "auto-tmux")
 	out, _, err := capture(t, func() error { return commandStart(root, "", "auto", taskID) })
 	testassert.NoErr(t, err)
 	testassert.False(t, !strings.Contains(out, "启动方式=tmux") || strings.Contains(out, "启动方式=auto"), "stdout=%s", out)
 	args := mustRead(t, filepath.Join(root, "tmux.log"))
 	testassert.Contains(t, args, "new-window", "tmux")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))))
+	assertCardState(t, root, taskID, "working")
 }
 
 func TestAutoLauncherWithoutHerdrOrTmuxDoesNotClaim(t *testing.T) {
@@ -603,13 +592,12 @@ func TestAutoLauncherWithoutHerdrOrTmuxDoesNotClaim(t *testing.T) {
 		return envConfig("codex", "auto", nil), nil
 	}
 	taskID, path := makeTodo(t, root, "auto-none")
-	original, _ := os.ReadFile(path)
+	original := readCardSpec(t, path)
 	_, _, err := capture(t, func() error { return commandStart(root, "", "", taskID) })
 	testassert.ErrContains(t, err, "auto 无法解析")
 	testassert.False(t, !strings.Contains(err.Error(), "tmux-session") || !strings.Contains(err.Error(), "foreground"), "err=%v", err)
-	got, _ := os.ReadFile(path)
-	testassert.Eq(t, string(got), string(original), "claimed")
-	testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))), "should remain in todo")
+	testassert.Eq(t, readCardSpec(t, path), original, "claimed")
+	assertCardState(t, root, taskID, "todo")
 }
 
 func TestTmuxSessionLauncherCreateReuseForeignAndRollback(t *testing.T) {
@@ -652,14 +640,13 @@ func TestTmuxSessionLauncherCreateReuseForeignAndRollback(t *testing.T) {
 	testassert.Contains(t, out, "会话="+alt, "stdout")
 
 	failID, failPath := makeTodo(t, root, "session-rollback")
-	original, _ := os.ReadFile(failPath)
+	original := readCardSpec(t, failPath)
 	t.Setenv("KANBAN_TMUX_FAIL", "1")
 	t.Setenv("KANBAN_TMUX_SESSIONS", "")
 	t.Setenv("KANBAN_TMUX_PROJECT", "")
 	_, _, err = capture(t, func() error { return commandStart(root, "", "tmux-session", failID) })
 	testassert.ErrContains(t, err, "tmux new-session 失败")
-	got, _ := os.ReadFile(failPath)
-	testassert.Eq(t, string(got), string(original), "not restored")
+	testassert.Eq(t, readCardSpec(t, failPath), original, "not restored")
 }
 
 func TestHerdrReportWarnsWithoutRollback(t *testing.T) {
@@ -668,12 +655,12 @@ func TestHerdrReportWarnsWithoutRollback(t *testing.T) {
 	root, _, fakeBin := setupBoard(t)
 	log := installHerdr(t, root, fakeBin)
 	t.Setenv("HERDR_SOCKET_PATH", filepath.Join(root, "missing-herdr.sock"))
-	taskID, path := makeTodo(t, root, "herdr-report-socket-fail")
+	taskID, _ := makeTodo(t, root, "herdr-report-socket-fail")
 	out, errb, err := capture(t, func() error { return commandStart(root, "cursor", "herdr", taskID) })
 	testassert.NoErr(t, err)
 	testassert.Contains(t, out, "已启动: "+taskID, "stdout")
 	testassert.Eq(t, strings.Count(errb, "警告: herdr 会话身份上报失败"), 1, "stderr")
-	testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Join(root, "working", filepath.Base(filepath.Dir(path)), "spec.md"))))
+	assertCardState(t, root, taskID, "working")
 	testassert.Err(t, testassert.ErrOf(os.Stat(log+".close")), "should not close tab")
 }
 
@@ -683,33 +670,30 @@ func TestHerdrTabAndPaneFailuresCloseAndRollback(t *testing.T) {
 	installHerdr(t, root, fakeBin)
 
 	createID, createPath := makeTodo(t, root, "herdr-create-fail")
-	original, _ := os.ReadFile(createPath)
+	original := readCardSpec(t, createPath)
 	t.Setenv("KANBAN_HERDR_CREATE_FAIL", "1")
 	_, _, err := capture(t, func() error { return commandStart(root, "", "herdr", createID) })
 	testassert.ErrContains(t, err, "herdr tab create 失败")
-	got, _ := os.ReadFile(createPath)
-	testassert.Eq(t, string(got), string(original), "create not restored")
+	testassert.Eq(t, readCardSpec(t, createPath), original, "create not restored")
 	testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "herdr.log.close"))), "create fail should not close")
 
 	t.Setenv("KANBAN_HERDR_CREATE_FAIL", "")
 	waitID, waitPath := makeTodo(t, root, "herdr-wait-fail")
-	original, _ = os.ReadFile(waitPath)
+	original = readCardSpec(t, waitPath)
 	t.Setenv("KANBAN_HERDR_WAIT_FAIL", "1")
 	_, _, err = capture(t, func() error { return commandStart(root, "", "herdr", waitID) })
 	testassert.ErrContains(t, err, "herdr pane 未就绪")
-	got, _ = os.ReadFile(waitPath)
-	testassert.Eq(t, string(got), string(original), "wait not restored")
+	testassert.Eq(t, readCardSpec(t, waitPath), original, "wait not restored")
 	testassert.Contains(t, mustRead(t, filepath.Join(root, "herdr.log.close")), "w1:t9", "wait fail should close tab")
 
 	t.Setenv("KANBAN_HERDR_WAIT_FAIL", "")
 	_ = os.Remove(filepath.Join(root, "herdr.log.close"))
 	runID, runPath := makeTodo(t, root, "herdr-run-fail")
-	original, _ = os.ReadFile(runPath)
+	original = readCardSpec(t, runPath)
 	t.Setenv("KANBAN_HERDR_RUN_FAIL", "1")
 	_, _, err = capture(t, func() error { return commandStart(root, "", "herdr", runID) })
 	testassert.ErrContains(t, err, "herdr pane run 失败")
-	got, _ = os.ReadFile(runPath)
-	testassert.Eq(t, string(got), string(original), "run not restored")
+	testassert.Eq(t, readCardSpec(t, runPath), original, "run not restored")
 	if !strings.Contains(mustRead(t, filepath.Join(root, "herdr.log.close")), "tab\nclose\nw1:t9") &&
 		!strings.Contains(mustRead(t, filepath.Join(root, "herdr.log.close")), "w1:t9") {
 		t.Fatalf("close=%s", mustRead(t, filepath.Join(root, "herdr.log.close")))
@@ -721,34 +705,29 @@ func TestWindowsRejectsTmuxAndRequiresHerdrEnvCreateRollback(t *testing.T) {
 	runtimeWindows = func() bool { return true }
 	t.Cleanup(func() { runtimeWindows = func() bool { return isWindowsGOOS() } })
 	t.Setenv("HERDR_ENV", "")
-	// tmux is still rejected by platform.
 	for _, launcher := range []string{"tmux", "tmux-session"} {
 		taskID, path := makeTodo(t, root, "win-"+launcher)
-		original, _ := os.ReadFile(path)
+		original := readCardSpec(t, path)
 		_, _, err := capture(t, func() error { return commandStart(root, "", launcher, taskID) })
 		testassert.ErrContains(t, err, "Windows", "launcher=%s err=%v", launcher, err)
-		got, _ := os.ReadFile(path)
-		testassert.Eq(t, string(got), string(original), "claimed launcher=%s", launcher)
+		testassert.Eq(t, readCardSpec(t, path), original, "claimed launcher=%s", launcher)
 	}
-	// herdr and auto are no longer rejected by platform on Windows, but they still require being inside herdr.
 	for _, launcher := range []string{"auto", "herdr"} {
 		taskID, path := makeTodo(t, root, "win-"+launcher)
-		original, _ := os.ReadFile(path)
+		original := readCardSpec(t, path)
 		_, _, err := capture(t, func() error { return commandStart(root, "", launcher, taskID) })
 		testassert.False(t, err == nil || strings.Contains(err.Error(), "Windows"), "launcher=%s err=%v", launcher, err)
 		testassert.Contains(t, err.Error(), "herdr", "launcher=%s err=%v", launcher, err)
-		got, _ := os.ReadFile(path)
-		testassert.Eq(t, string(got), string(original), "claimed launcher=%s", launcher)
+		testassert.Eq(t, readCardSpec(t, path), original, "claimed launcher=%s", launcher)
 	}
 	loadEffective = func() (*config.Config, error) {
 		return envConfig("codex", "tmux-session", nil), nil
 	}
 	taskID, path := makeTodo(t, root, "win-cfg-tmux")
-	original, _ := os.ReadFile(path)
+	original := readCardSpec(t, path)
 	_, _, err := capture(t, func() error { return commandStart(root, "", "", taskID) })
 	testassert.ErrContains(t, err, "Windows", "configured tmux-session")
-	got, _ := os.ReadFile(path)
-	testassert.Eq(t, string(got), string(original), "configured tmux-session claimed")
+	testassert.Eq(t, readCardSpec(t, path), original, "configured tmux-session claimed")
 
 	oldStart := startProcessFn
 	startProcessFn = func([]string, map[string]string, string, bool) (*startedProc, error) {
@@ -756,10 +735,9 @@ func TestWindowsRejectsTmuxAndRequiresHerdrEnvCreateRollback(t *testing.T) {
 	}
 	t.Cleanup(func() { startProcessFn = oldStart })
 	consoleID, consolePath := makeTodo(t, root, "console-create-fail")
-	original, _ = os.ReadFile(consolePath)
+	original = readCardSpec(t, consolePath)
 	_, _, err = capture(t, func() error { return commandStart(root, "claude", "console", consoleID) })
 	testassert.False(t, err == nil || (!strings.Contains(err.Error(), "permission denied") && !strings.Contains(err.Error(), "启动 Agent 失败")), "err=%v", err)
-	got, _ = os.ReadFile(consolePath)
-	testassert.Eq(t, string(got), string(original), "console create should restore todo")
-	testassert.Err(t, testassert.ErrOf(os.Stat(filepath.Join(root, "working", filepath.Base(filepath.Dir(consolePath)), "spec.md"))), "should not remain in working")
+	testassert.Eq(t, readCardSpec(t, consolePath), original, "console create should restore todo")
+	assertCardState(t, root, consoleID, "todo")
 }

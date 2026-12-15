@@ -18,12 +18,12 @@ import (
 
 func writeResidualSeq(t *testing.T, root string, seq uint64) {
 	t.Helper()
-	testkit.WriteJSON(t, control(root, "groups", ResidualControlGroup, residualSeqName), residualSeq{Schema: residualSchema, Seq: seq})
+	boardWriteJSON(t, control(root, "groups", ResidualControlGroup, residualSeqName), residualSeq{Schema: residualSchema, Seq: seq})
 }
 
 func readResidualSeq(t *testing.T, root string) residualSeq {
 	t.Helper()
-	return testkit.ReadJSON[residualSeq](t, control(root, "groups", ResidualControlGroup, residualSeqName))
+	return boardReadJSON[residualSeq](t, control(root, "groups", ResidualControlGroup, residualSeqName))
 }
 
 func mustRecordResiduals(t *testing.T, root, id string, in ResidualRecordInput) []ResidualItem {
@@ -43,9 +43,9 @@ func mustAcceptResiduals(t *testing.T, root string) []ResidualTriage {
 func setResidualCardNext(t *testing.T, root, id string, next uint64) string {
 	t.Helper()
 	p := control(root, "groups", ResidualControlGroup, filepath.FromSlash(residualCardName(id)))
-	card := testkit.ReadJSON[residualCard](t, p)
+	card := boardReadJSON[residualCard](t, p)
 	card.Next = next
-	testkit.WriteJSON(t, p, card)
+	boardWriteJSON(t, p, card)
 	return p
 }
 
@@ -110,7 +110,7 @@ func TestResidualEffectiveKernelRefinementAndBoundaries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			gotState, gotDec, gotProp := effectiveResidual(item, tc.triage)
-			// Verify step-by-step correspondence with generated residualeffective kernel.
+
 			kState := residualeffective.Initial(residualEffectiveParams)
 			for _, r := range tc.triage {
 				hi, lo := splitUint64Words(r.Seq)
@@ -161,17 +161,17 @@ func TestResidualReviewDeferredListVsAcceptContrast(t *testing.T) {
 	itemID := id + ".001"
 	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorAgent, "triage-agent", "",
 		ResidualTriageInput{ItemID: itemID, State: "no-action", Reason: "intentionally deferred"})))
-	// ListResiduals hides review-deferred by default unless IncludeDeferred or Categories names it.
+
 	defList, err := ListResiduals(root, ResidualFilter{})
 	testassert.False(t, err != nil || len(defList) != 0, "default list should hide review-deferred: %+v, %v", defList, err)
 	incList, err := ListResiduals(root, ResidualFilter{IncludeDeferred: true})
 	testassert.False(t, err != nil || len(incList) != 1 || incList[0].ItemID != itemID || incList[0].Proposal == nil, "include-deferred list = %+v, %v", incList, err)
 	catList, err := ListResiduals(root, ResidualFilter{Categories: []string{ResidualCategoryReviewDeferred}})
 	testassert.False(t, err != nil || len(catList) != 1 || catList[0].ItemID != itemID, "explicit category list = %+v, %v", catList, err)
-	// AcceptResidualProposals with empty Categories does NOT hide review-deferred.
+
 	accepted, err := acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})
 	testassert.False(t, err != nil || len(accepted) != 1 || accepted[0].ItemID != itemID || accepted[0].State != "no-action", "accept with empty categories = %+v, %v", accepted, err)
-	// Ordinary replace on the card keeps review-sourced items unsuperseded.
+
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{None: true})))
 	detail, err := ReadResidual(root, itemID)
 	testassert.False(t, err != nil || detail.Item.Superseded || detail.Item.EffectiveState != "no-action", "review item after ordinary --none = %+v, %v", detail, err)
@@ -189,7 +189,7 @@ func TestResidualCounterOverflowAndBatchBounds(t *testing.T) {
 		before := residualFiles(t, root)
 		tooMany := append(slices.Clone(many), ResidualInput{Category: "scope", Text: "overflow"})
 		requireBoardCode(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: tooMany})), "board.residual_too_many_items")
-		// None+201 items must still report residual_none_with_items first.
+
 		requireBoardCode(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{None: true, Items: tooMany})), "board.residual_none_with_items")
 		testassert.True(t, slices.Equal(residualFiles(t, root), before), "refused record batch mutated ledger files")
 	})
@@ -220,7 +220,6 @@ func TestResidualCounterOverflowAndBatchBounds(t *testing.T) {
 			ResidualTriageInput{ItemID: id + ".001", State: "batched", Ref: "batch-a"},
 			ResidualTriageInput{ItemID: id + ".002", State: "batched", Ref: "batch-b"})))
 
-		// Two pending items cannot fit at MaxUint64-1 (batch must fail atomically).
 		writeResidualSeq(t, root, math.MaxUint64-1)
 		before := residualFiles(t, root)
 		requireBoardCode(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("x", "y")})), "board.residual_counter_overflow")
@@ -230,7 +229,6 @@ func TestResidualCounterOverflowAndBatchBounds(t *testing.T) {
 		requireBoardCode(t, testassert.ErrOf(acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})), "board.residual_counter_overflow")
 		testassert.True(t, slices.Equal(residualFiles(t, root), before), "overflow refusal mutated ledger files at MaxUint64-1")
 
-		// At exact MaxUint64, any 1-step write fails, but --none consumes 0 Seq and succeeds.
 		writeResidualSeq(t, root, math.MaxUint64)
 		before = residualFiles(t, root)
 		requireBoardCode(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("z")})), "board.residual_counter_overflow")
@@ -238,7 +236,7 @@ func TestResidualCounterOverflowAndBatchBounds(t *testing.T) {
 			ResidualTriageInput{ItemID: id + ".001", State: "batched", Ref: "batch-a"})), "board.residual_counter_overflow")
 		testassert.True(t, slices.Equal(residualFiles(t, root), before), "overflow refusal mutated ledger files at MaxUint64")
 		testassert.Len(t, mustRecordResiduals(t, root, id, ResidualRecordInput{None: true}), 0, "--none at MaxUint64 seq")
-		// Verify seq.json never wrapped to 0.
+
 		testassert.Eq(t, readResidualSeq(t, root).Seq, math.MaxUint64, "seq wrapped or damaged")
 	})
 
@@ -251,9 +249,9 @@ func TestResidualCounterOverflowAndBatchBounds(t *testing.T) {
 		before := residualFiles(t, root)
 		requireBoardCode(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("overflow-next")})), "board.residual_counter_overflow")
 		testassert.True(t, slices.Equal(residualFiles(t, root), before), "Next overflow refusal mutated ledger files")
-		// --none consumes 0 Next, preserves Next == MaxUint64 without wrapping to 0.
+
 		testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{None: true})), "--none at MaxUint64 Next")
-		testassert.Eq(t, testkit.ReadJSON[residualCard](t, cardPath).Next, math.MaxUint64, "Next wrapped or damaged")
+		testassert.Eq(t, boardReadJSON[residualCard](t, cardPath).Next, math.MaxUint64, "Next wrapped or damaged")
 	})
 
 	t.Run("corrupt seq.json and index.json schema are refused", func(t *testing.T) {
@@ -261,11 +259,11 @@ func TestResidualCounterOverflowAndBatchBounds(t *testing.T) {
 		id := gateCard(t, root, "residual-corrupt-schema")
 		testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("ok")})))
 		seqPath := control(root, "groups", ResidualControlGroup, residualSeqName)
-		origSeq := testkit.ReadFile(t, seqPath)
-		testkit.WriteFile(t, seqPath, `{"schema":99,"seq":1}`+"\n")
+		origSeq := boardReadPath(t, seqPath)
+		boardWritePath(t, seqPath, `{"schema":99,"seq":1}`+"\n")
 		requireBoardCode(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("fail")})), "board.residual_corrupt")
-		testkit.WriteFile(t, seqPath, origSeq)
-		testkit.WriteFile(t, control(root, "groups", ResidualControlGroup, residualIndexName), `{"schema":99,"tasks":[]}`+"\n")
+		boardWritePath(t, seqPath, origSeq)
+		boardWritePath(t, control(root, "groups", ResidualControlGroup, residualIndexName), `{"schema":99,"tasks":[]}`+"\n")
 		requireBoardCode(t, testassert.ErrOf(ListResiduals(root, ResidualFilter{})), "board.residual_corrupt")
 	})
 }
@@ -289,10 +287,6 @@ func TestResidualPruneExemptionRefinesKernel(t *testing.T) {
 	}
 }
 
-// TestResidualGeneratedGuardTargetStaleDuplicate exercises the production
-// AcceptResidualProposals path on a cross-card stale duplicate reference. It is
-// run directly on the baseline generated kernel and under a mutated `-overlay`
-// by TestResidualGeneratedGuardNegativeControl.
 func TestResidualGeneratedGuardTargetStaleDuplicate(t *testing.T) {
 	root := tempBoard(t)
 	cardA := gateCard(t, root, "negctrl-a")
@@ -303,23 +297,19 @@ func TestResidualGeneratedGuardTargetStaleDuplicate(t *testing.T) {
 		ResidualTriageInput{ItemID: cardA + ".001", State: "duplicate", Ref: cardB + ".001"},
 		ResidualTriageInput{ItemID: cardA + ".002", State: "batched", Ref: "device-run"})))
 	testassert.NoErr(t, testassert.ErrOf(
-		// Card B supersedes b1, invalidating cardA.001's duplicate reference.
+
 		recordResiduals(root, cardB, ResidualRecordInput{None: true})))
 	before := residualFiles(t, root)
-	// Production AcceptResidualProposals invokes the generated AdmitTriageRecord guard and refuses atomically.
+
 	requireBoardCode(t, testassert.ErrOf(acceptResiduals(root, ResidualAuthorHuman, "", ResidualFilter{})), "board.residual_ref_invalid")
 	testassert.True(t, slices.Equal(residualFiles(t, root), before), "production AcceptResidualProposals wrote partial records on stale duplicate")
-	// Recovery: replacing the stale proposal with a valid state restores batch acceptance.
+
 	testassert.NoErr(t, testassert.ErrOf(triageResiduals(root, ResidualAuthorAgent, "agent", "",
 		ResidualTriageInput{ItemID: cardA + ".001", State: "no-action", Reason: "target superseded on card B"})))
 	testassert.Len(t, mustAcceptResiduals(t, root), 2, "recovery accept")
 	testassert.Len(t, mustAcceptResiduals(t, root), 0, "repeat accept")
 }
 
-// TestResidualGeneratedGuardTargetCounterOverflow exercises the production
-// RecordResiduals path when seq.json is at math.MaxUint64. It is run directly
-// on the baseline generated kernel and under a mutated `-overlay` by
-// TestResidualGeneratedGuardNegativeControl.
 func TestResidualGeneratedGuardTargetCounterOverflow(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "negctrl-overflow")
@@ -329,18 +319,13 @@ func TestResidualGeneratedGuardTargetCounterOverflow(t *testing.T) {
 	testassert.Eq(t, readResidualSeq(t, root).Seq, math.MaxUint64, "seq mutated on overflow refusal")
 }
 
-// TestResidualGeneratedGuardNegativeControl mutates actual Lean-generated
-// guards in an isolated temporary copy of internal/statemachine/residualledger/zz_generated.go
-// via `go test -overlay` and verifies that the exact same production test
-// PASSES on the baseline kernel and FAILS with the expected regression message
-// when the generated guard is weakened (PMQA-007).
 func TestResidualGeneratedGuardNegativeControl(t *testing.T) {
 	if os.Getenv("KANDER_RESIDUAL_GUARD_MUTATION_CHILD") == "1" {
 		t.Skip("mutation child process")
 	}
 	genPath, err := filepath.Abs(filepath.Join("..", "statemachine", "residualledger", "zz_generated.go"))
 	testassert.NoErr(t, err)
-	origSrc := testkit.ReadFile(t, genPath)
+	origSrc := boardReadPath(t, genPath)
 
 	runSubTest := func(t *testing.T, testName, overlayPath string) (string, error) {
 		t.Helper()
@@ -377,15 +362,14 @@ func TestResidualGeneratedGuardNegativeControl(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			testassert.Eq(t, strings.Count(origSrc, tc.oldSnippet), 1, "generated snippet %q in %s", tc.oldSnippet, genPath)
-			// 1. Baseline production test MUST pass on the unmodified generated kernel.
+
 			baseOut, baseErr := runSubTest(t, tc.targetTest, "")
 			testassert.NoErr(t, baseErr, "baseline %s failed unexpectedly:\n%s", tc.targetTest, baseOut)
 			t.Logf("baseline PASS (%s):\n%s", tc.targetTest, strings.TrimSpace(baseOut))
 
-			// 2. Mutated generated guard via `-overlay` MUST fail on the exact same production test.
 			tmpDir := t.TempDir()
 			mutatedPath := filepath.Join(tmpDir, "zz_generated.go")
-			testkit.WriteFile(t, mutatedPath, strings.Replace(origSrc, tc.oldSnippet, tc.mutatedSnippet, 1))
+			boardWritePath(t, mutatedPath, strings.Replace(origSrc, tc.oldSnippet, tc.mutatedSnippet, 1))
 			overlayPath := filepath.Join(tmpDir, "overlay.json")
 			testkit.WriteJSON(t, overlayPath, map[string]map[string]string{"Replace": {genPath: mutatedPath}})
 			mutOut, mutErr := runSubTest(t, tc.targetTest, overlayPath)
@@ -425,12 +409,12 @@ func TestResidualReviewSnapshotCounterOverflow(t *testing.T) {
 			return stageResidualCompletion(tx, id, s.Text, activation)
 		})
 	}
-	// Set seq.json to MaxUint64 so review snapshotting hits the generated counter guard.
+
 	writeResidualSeq(t, root, math.MaxUint64)
 	before := residualFiles(t, root)
 	requireBoardCode(t, runStage(), "board.residual_counter_overflow")
 	testassert.True(t, slices.Equal(residualFiles(t, root), before), "review snapshot overflow mutated ledger files")
-	// Also test Next == MaxUint64 with normal Seq on snapshotReviewResiduals.
+
 	writeResidualSeq(t, root, 10)
 	setResidualCardNext(t, root, id, math.MaxUint64)
 	before = residualFiles(t, root)
@@ -459,27 +443,21 @@ func TestResidualWrapUpGrantNonePreservesPriorItems(t *testing.T) {
 		}))
 		return seq
 	}
-	// Under wrap-up grant, None=true must NOT supersede the existing item and must keep seq/next unchanged.
+
 	seqBefore := loadSeq()
 	got := mustRecordResiduals(t, root, id, ResidualRecordInput{None: true, Authorization: next.Authorization})
 	testassert.False(t, len(got) != 1 || got[0].ItemID != first[0].ItemID || got[0].Superseded, "grant --none superseded existing item: %+v", got)
 	testassert.Eq(t, loadSeq(), seqBefore, "grant --none advanced seq")
-	// Verify timestamp format helper agrees with NewResidualActivation.
+
 	act := NewResidualActivation()
 	testassert.False(t, !act.HasCurrentSchema() || !act.HasValidStamp() || !act.Valid(), "fresh activation invalid: %+v", act)
 	testassert.False(t, (ResidualActivation{Schema: 2, ActivatedAt: time.Now().Format("2006-01-02 15:04")}).Valid(), "activation with wrong schema reported valid")
 }
 
-// TestResidualLegacyUnknownEnumCompatibility verifies PMQA-008 historical file
-// compatibility: an existing persisted ledger item with an unknown source.kind
-// is NOT superseded by ordinary RecordResiduals replacement (only source.kind
-// == "record" is), and an existing human decision with an unknown legacy
-// effective state is still included by ListResiduals(State: "decided") and
-// excluded by ListResiduals(State: "open").
 func TestResidualLegacyUnknownEnumCompatibility(t *testing.T) {
 	root := tempBoard(t)
 	id := gateCard(t, root, "legacy-unknown-enum")
-	// Seed the residual control group first via a normal write.
+
 	testassert.NoErr(t, testassert.ErrOf(recordResiduals(root, id, ResidualRecordInput{Items: items("seed")})))
 	now := "2026-12-09 10:00"
 	legacyCard := residualCard{
@@ -492,10 +470,9 @@ func TestResidualLegacyUnknownEnumCompatibility(t *testing.T) {
 			{RecordID: "rec-legacy-3", ItemID: id + ".001", State: "legacy-closed", Reason: "historical legacy state", RecordedAt: now, Author: "human-user", AuthorKind: ResidualAuthorHuman, Seq: 3},
 		},
 	}
-	testkit.WriteJSON(t, control(root, "groups", ResidualControlGroup, "cards", id+".json"), legacyCard)
+	boardWriteJSON(t, control(root, "groups", ResidualControlGroup, "cards", id+".json"), legacyCard)
 	writeResidualSeq(t, root, 3)
 
-	// Ordinary replacement must supersede .002 ("record") while keeping .001 ("legacy-custom") live.
 	cur := mustRecordResiduals(t, root, id, ResidualRecordInput{Items: items("fresh replacement item")})
 	testassert.False(t, len(cur) != 2 || cur[0].ItemID != id+".001" || cur[0].Superseded || cur[1].ItemID != id+".003", "after ordinary replacement, live items = %+v, want [.001 (legacy-custom), .003]", cur)
 	supDetail, err := ReadResidual(root, id+".002")
@@ -503,7 +480,6 @@ func TestResidualLegacyUnknownEnumCompatibility(t *testing.T) {
 	legDetail, err := ReadResidual(root, id+".001")
 	testassert.False(t, err != nil || legDetail.Item.Superseded || legDetail.Item.EffectiveState != "legacy-closed", "legacy item .001 detail = %+v, %v", legDetail, err)
 
-	// List(State: "decided") must include legacy non-open state "legacy-closed", while List(State: "open") excludes it.
 	decided, err := ListResiduals(root, ResidualFilter{State: "decided", Task: id})
 	testassert.False(t, err != nil || len(decided) != 1 || decided[0].ItemID != id+".001" || decided[0].EffectiveState != "legacy-closed", "decided filter = %+v, %v", decided, err)
 	opened, err := ListResiduals(root, ResidualFilter{State: "open", Task: id})

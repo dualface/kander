@@ -20,6 +20,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
@@ -31,11 +32,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// moveToLegacyWorktree turns the running generation into one an earlier
-// release started: its worktree moves to the client-private location, and
-// every private record of the client that names the worktree (credential,
-// retained execution, intent) names that place instead, as if the earlier
-// release had written them.
 func moveToLegacyWorktree(t *testing.T, session *remote.Session, task string) string {
 	t.Helper()
 	credential, found, err := session.Credential(task)
@@ -69,10 +65,6 @@ func moveToLegacyWorktree(t *testing.T, session *remote.Session, task string) st
 	return legacy
 }
 
-// A generation an earlier release started below the client directory keeps
-// working: its delivery publishes from there, and a native continuation from
-// it creates the next generation below the project main worktree with the
-// preserved edits.
 func TestRemoteLegacyWorktreeDeliversAndContinuesIntoTheProject(t *testing.T) {
 	skipOnWindows(t)
 	t.Run("delivery", func(t *testing.T) {
@@ -96,8 +88,7 @@ func TestRemoteLegacyWorktreeDeliversAndContinuesIntoTheProject(t *testing.T) {
 		lifecycleGit(t, legacy, "add", "progress.txt")
 		lifecycleGit(t, legacy, "commit", "-m", "Work in the legacy worktree")
 		head := lifecycleGit(t, legacy, "rev-parse", "HEAD")
-		// Without --base the proposal takes the HEAD of the worktree the
-		// credential names.
+
 		request, err := NotifyRemote(task.TaskID, "Synchronize the legacy worktree", "", "", true, 120, DispatchOptions{ID: "legacy-worktree-sync", Kind: "sync"})
 		testassert.False(t, err != nil || request.Dispatch == nil || request.Dispatch.Base != head, "notify from the legacy worktree: %+v %v, want base %s", request, err, head)
 	})
@@ -119,8 +110,6 @@ func TestRemoteLegacyWorktreeDeliversAndContinuesIntoTheProject(t *testing.T) {
 	})
 }
 
-// A repository without a main worktree is refused before the claim: the card
-// stays in todo with no generation, intent, task branch or worktree.
 func TestRemoteStartRefusesABareRepositoryBeforeTheClaim(t *testing.T) {
 	skipOnWindows(t)
 	session, task, _ := remoteGitFixture(t, "bare-repository-start")
@@ -145,11 +134,8 @@ func TestRemoteStartRefusesABareRepositoryBeforeTheClaim(t *testing.T) {
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Lstat(filepath.Join(bare, "worktrees", task.TaskID)))), "nothing in Git's own worktrees directory")
 }
 
-// remoteFixtureMiddleware, when set before remoteLifecycleFixture, wraps the
-// handler of the fixture server so a test can observe or refuse its requests.
 var remoteFixtureMiddleware func(http.Handler) http.Handler
 
-// remoteFixtureNow, when set before remoteLifecycleFixture, is the fixture server clock.
 var remoteFixtureNow func() time.Time
 
 func remoteLifecycleFixture(t *testing.T, slug string, origin ...string) (*config.Config, *remote.Session, api.Task, string, string) {
@@ -214,7 +200,7 @@ func TestRemoteAdoptionProvesLocalProcessWithoutReadingBoard(t *testing.T) {
 	testassert.NoErr(t, err)
 	credential := remote.Credential{ServerURL: session.ServerURL, ClientID: session.Client.ClientID(), ProjectID: session.Info.ID, TaskID: card.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token, AgentPID: facts.PID, AgentStart: facts.Start, BootID: boot, Session: "codex local-process", Window: "foreground"}
 	testassert.NoErr(t, session.SaveCredential(credential))
-	// With --json the adoption is one object and nothing on stderr.
+
 	code, adopted, diagnostics := commandtest.Capture(func() int {
 		return RunResumeRemote([]string{card.TaskID, "--adopt", "--json", "--decision", "explicit local process adoption"})
 	})
@@ -266,11 +252,9 @@ func TestRemoteStartCreatesExecutionWorktreeAndPublishesItsActualHead(t *testing
 	bare := filepath.Join(t.TempDir(), "common.git")
 	lifecycleGit(t, source, "clone", "--bare", source, bare)
 	cfg, session, card, forbidden, fakeRoot := remoteLifecycleFixture(t, "managed-execution-worktree", bare)
-	// The project policy says ja, the card says en: the card language must win, and only a card
-	// without LANGUAGE falls back to the policy (asserted after the start).
+
 	cfg.AgentLanguage = "ja"
 	testassert.
-		// cfg carries the fixture's project policy; the scope file changes through Update.
 		NoErr(t, testassert.ErrOf(config.Update(func(scope *config.Config) error { scope.AgentLanguage = cfg.AgentLanguage; return nil })))
 	putTestPolicy(t, session, cfg)
 	worktree := taskWorktreePath(t, card.TaskID, "g1")
@@ -297,11 +281,9 @@ func TestRemoteStartCreatesExecutionWorktreeAndPublishesItsActualHead(t *testing
 	lifecycleGit(t, worktree, "add", "implemented.txt")
 	lifecycleGit(t, worktree, "commit", "-m", "Implement execution work")
 	implemented := lifecycleGit(t, worktree, "rev-parse", "HEAD")
-	// The baseline is already published below refs/heads/kander/<project>/<task>/g1/,
-	// so the task branch must not live at a path that is a prefix of it.
+
 	lifecycleGit(t, worktree, "push", "origin", credential.Branch)
-	// The invoking view still runs in the main checkout. The shared MoveTask
-	// boundary must publish this execution's worktree HEAD, not that checkout.
+
 	moved, err := session.MoveTask(t.Context(), card.TaskID, api.Move{State: "review"})
 	testassert.False(t, err != nil || moved.State != "review", "delivery move: %+v %v", moved, err)
 	delivery, err := session.Project.Delivery(t.Context(), card.TaskID, implemented)
@@ -350,7 +332,6 @@ func TestCompletedRemoteLaunchReceiptNeverRestoresReleasedAuthority(t *testing.T
 	log := os.Getenv("KANBAN_TMUX_LOG")
 	before, _ := os.ReadFile(log)
 	testassert.
-		// A terminal transition ends authority; the completed private receipt remains.
 		NoErr(t, testassert.ErrOf(session.Project.Move(t.Context(), client.NewKey(), task.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "test", Decision: "test"}, old.Claim())))
 	testassert.NoErr(t, remote.RemoveCredential(session.Home, old))
 	second, err := StartRemote("claude", "tmux", task.TaskID)
@@ -401,7 +382,6 @@ func TestImplicitNativeResumeReopensFrozenHandoffAfterUnknownResponse(t *testing
 	t.Cleanup(proxy.Close)
 	cfg.Server.URL = proxy.URL
 	testassert.
-		// cfg carries the fixture's project policy; the scope file changes through Update.
 		NoErr(t, testassert.ErrOf(config.Update(func(scope *config.Config) error { scope.Server.URL = cfg.Server.URL; return nil })))
 	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", task.TaskID)))
 	cwd, err := os.Getwd()
@@ -417,8 +397,7 @@ func TestImplicitNativeResumeReopensFrozenHandoffAfterUnknownResponse(t *testing
 	current, err := direct.Project.Show(t.Context(), task.TaskID)
 	testassert.False(t, err != nil || current.Claim.Generation != 2 || current.Claim.Status != api.ClaimActive, "handoff=%+v %v", current, err)
 	frozen := current.Claim.ExecutionID
-	// The new generation's start has not ended. The retry still reconciles the pending receipt of
-	// this command instead of meeting the refusal of an unfinished start.
+
 	if record, err := direct.Project.ExecutionRecord(t.Context(), task.TaskID); err != nil || record.Status != board.ExecutionPending {
 		t.Fatalf("record after the hidden handoff: %+v %v", record, err)
 	}
@@ -426,8 +405,7 @@ func TestImplicitNativeResumeReopensFrozenHandoffAfterUnknownResponse(t *testing
 		t.Fatalf("command receipt: %+v %t %v", receipt, found, err)
 	}
 	hide.Store(false)
-	// Reopening the command happens after the current generation has changed.
-	// It must reconcile the old frozen handoff, not queue a new proposal.
+
 	for range 2 {
 		testassert.NotEq(t, RunResumeRemote(args), 0, "unlaunched recovery reported a new start")
 	}
@@ -455,15 +433,14 @@ func TestNativeOwnerContinuationSupersedesStoppedGenerationQueue(t *testing.T) {
 	testassert.False(t, err != nil || !found || next.Generation != old.Generation+1, "successor=%+v %v", next, err)
 	requests, err := session.Project.Requests(t.Context(), task.TaskID)
 	testassert.False(t, err != nil || len(requests) != 1 || requests[0].ID != request.ID || requests[0].Status != api.RequestSuperseded, "queue=%+v %v", requests, err)
-	// Preserve a live local process fact so this is a completed-response retry,
-	// not a later intentional continuation after another confirmed stop.
+
 	facts, err := process.ObserveProcess(t.Context(), os.Getpid())
 	testassert.NoErr(t, err)
 	boot, err := process.BootIdentity()
 	testassert.NoErr(t, err)
 	next.AgentPID, next.AgentStart, next.BootID = facts.PID, facts.Start, boot
 	testassert.NoErr(t, remote.WriteCredential(session.Home, next))
-	// The command's completed response can be reread without another handoff.
+
 	log := os.Getenv("KANBAN_TMUX_LOG")
 	before, _ := os.ReadFile(log)
 	testassert.Eq(t, RunResumeRemote(args), 0, "completed retry exit")
@@ -472,8 +449,6 @@ func TestNativeOwnerContinuationSupersedesStoppedGenerationQueue(t *testing.T) {
 	testassert.Err(t, testassert.ErrOf(session.Project.Renew(t.Context(), task.TaskID, *old.Claim())), "old worker retained authority")
 }
 
-// Sentences of a launch task file that tell the prompts apart, and the parts
-// that remoteLaunch adds around the rendered body.
 const (
 	resumedContextSentence = "This session continues with its earlier context in a new execution generation."
 	resumedCheckClause     = "check the Git history and status of the current worktree"
@@ -483,9 +458,6 @@ const (
 	earlierGenerationNote  = "Your earlier context may name the worktree and branch of an earlier generation; keep them intact and work only in the current directory."
 )
 
-// requireLaunchPrompt checks the task file and the one-line instruction of the
-// last launch, a native resume or a takeover of task. continued says that the
-// launch resumed the recorded session. It returns the agent command.
 func requireLaunchPrompt(t *testing.T, task string, continued bool) string {
 	t.Helper()
 	command := lastCommand(t, filepath.Dir(os.Getenv("KANBAN_TMUX_LOG")))
@@ -527,7 +499,6 @@ func TestNativeResumeOfANoneSessionAgentUsesTheTakeoverPrompt(t *testing.T) {
 	requireLaunchPrompt(t, prior.TaskID, false)
 }
 
-// A takeover keeps the takeover body, with nothing of a continued session.
 func TestTakeoverKeepsTheTakeoverTaskFile(t *testing.T) {
 	skipOnWindows(t)
 	service, card, _ := remoteGitFixture(t, "takeover-prompt")
@@ -590,8 +561,6 @@ func TestRemoteNotifyFreezesProposalAndHolderPreparesItAtomically(t *testing.T) 
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(forbidden))), "notification touched local board")
 }
 
-// orchestrateGroupBoard builds a board holding a two-member group plus one card
-// whose task group ownership is broken in the given way.
 func orchestrateGroupBoard(t *testing.T, brokenMetadata, brokenDiscussion string) (string, string) {
 	t.Helper()
 	root, _, _ := setupBoard(t)
@@ -632,7 +601,7 @@ func TestStartOrchestratorIgnoresCardsOfOtherGroups(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			root, group := orchestrateGroupBoard(t, testCase.metadata, testCase.discussion)
-			loaded, err := board.LoadBoard(root)
+			loaded, err := boardtest.LoadBoard(root)
 			testassert.NoErr(t, err)
 			testassert.NotNil(t, loaded.GroupMembership().ErrFor(), "the card under test is not actually broken")
 			tasks, _, err := resolveOrchestrateTasks(loaded, []string{group})
@@ -657,8 +626,7 @@ func TestStartOrchestratorStillBlocksOnOwnershipItCannotRuleOut(t *testing.T) {
 			metadata: "- TASK_GROUP: 20260101-other-group\n- TASK_GROUP: {{g}}",
 		},
 		{
-			// The discussion value is what TaskGroupFrom resolves when the
-			// metadata lines are empty, so this card may still be a member.
+
 			name:       "duplicate empty lines with a legacy value of the group",
 			metadata:   "- TASK_GROUP:\n- TASK_GROUP:",
 			discussion: "TASK_GROUP: {{g}}",
@@ -667,7 +635,7 @@ func TestStartOrchestratorStillBlocksOnOwnershipItCannotRuleOut(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			root, group := orchestrateGroupBoard(t, testCase.metadata, testCase.discussion)
-			loaded, err := board.LoadBoard(root)
+			loaded, err := boardtest.LoadBoard(root)
 			testassert.NoErr(t, err)
 			testassert.Err(t, testassert.ErrOf3(resolveOrchestrateTasks(loaded, []string{group})), "ownership that could hide a member did not block")
 		})

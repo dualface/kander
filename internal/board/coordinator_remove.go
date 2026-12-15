@@ -1,7 +1,6 @@
 package board
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -73,11 +72,7 @@ type removeFacts struct {
 	blockedAfter                                          int
 }
 
-func RemoveCoordinatorMemberWithTransaction(ctx context.Context, root string, r CoordinatorRemoveMember, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
-	return removeCoordinatorMemberWithRunner(ctx, fileTxRunner(root), r, extensions...)
-}
-
-func removeCoordinatorMemberWithRunner(ctx context.Context, runFn txRunner, r CoordinatorRemoveMember, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
+func (tx *Tx) RemoveCoordinatorMemberFull(r CoordinatorRemoveMember) (c CoordinatorCheckpoint, err error) {
 	if !workflow.CoordinatorAllows(coordinatorevidence.RemovalRequest{
 		Group:    taskGroupRe.MatchString(r.GroupID),
 		Revision: r.ExpectedRevision != 0,
@@ -91,12 +86,11 @@ func removeCoordinatorMemberWithRunner(ctx context.Context, runFn txRunner, r Co
 	if err != nil {
 		return c, err
 	}
-	scope := LockScope{Groups: []string{r.GroupID, reviewControlGroup, dispatchRegistry, taskStartGroup}, Tasks: []string{id}, ExclusiveBoard: true}
-	err = runFn(ctx, scope, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(c) }()
-		if err := ctx.Err(); err != nil {
+	err = tx.runBoardTx(func(btx *Transaction) error {
+		if err := tx.ctx.Err(); err != nil {
 			return err
 		}
+		tx := btx
 		var exists bool
 		var e error
 		if c, exists, e = readCheckpoint(tx, r.GroupID); e != nil {
@@ -143,7 +137,7 @@ func removeCoordinatorMemberWithRunner(ctx context.Context, runFn txRunner, r Co
 			return e
 		}
 		return putCheckpoint(tx, &c)
-	}, extensions...)
+	})
 	return c, err
 }
 

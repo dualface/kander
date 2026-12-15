@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -54,14 +55,12 @@ func resultFixture(t *testing.T) (string, Repository, string, *resultFake) {
 	stub := &stubResolver{snapshot: importTestSnapshot(repository, 42)}
 	imported, err := Import(context.Background(), stub, root, repository, 42, ImportOptions{Language: "en"})
 	testassert.NoErr(t, err)
-	// Construct an isolated historical done fixture without inventing runtime
-	// review conclusions; no real board/configuration is touched by these tests.
-	done := filepath.Join(root, "done", imported.TaskID)
-	testassert.NoErr(t, os.Rename(imported.Path, done))
-	path := filepath.Join(done, "spec.md")
-	data := []byte(testkit.ReadFile(t, path))
-	text := strings.Replace(string(data), "## SUMMARY", "## SUMMARY\n\nThe entire issue is resolved. Verified: go test ./...\nDelivery: "+strings.Repeat("a", 40)+"\n", 1)
-	testassert.NoErr(t, os.WriteFile(path, []byte(text), 0600))
+	data, err := boardtest.ReadDocument(root, imported.TaskID, "spec.md")
+	testassert.NoErr(t, err)
+	text := strings.Replace(data, "## SUMMARY", "## SUMMARY\n\nThe entire issue is resolved. Verified: go test ./...\nDelivery: "+strings.Repeat("a", 40)+"\n", 1)
+	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+		return tx.PutTaskRaw(imported.TaskID, "done", 2, "test-done", true, text, "null")
+	}))
 	key, _ := repository.IssueSourceKey(42)
 	fake := &resultFake{remote: ResultRemote{SourceKey: key, IssueID: 42, ActorID: 7, State: "open", StateVersion: "42:initial", Revision: "one", Comments: []ResultComment{}}}
 	return root, repository, imported.TaskID, fake
@@ -83,18 +82,18 @@ func TestResultRepeatLanguageLogsAndUpdatedDelivery(t *testing.T) {
 	i := inspectFixture(t, root, repo, id, fake)
 	first, err := ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i))
 	testassert.NoErr(t, err)
-	path := filepath.Join(root, "done", id, "spec.md")
-	data, _ := os.ReadFile(path)
-	data = []byte(strings.Replace(string(data), "## IMPLEMENTATION", "## IMPLEMENTATION\n\n2026-09-14: unrelated execution note.", 1))
-	testassert.NoErr(t, os.WriteFile(path, data, 0600))
+	data, err := boardtest.ReadDocument(root, id, "spec.md")
+	testassert.NoErr(t, err)
+	data = strings.Replace(data, "## IMPLEMENTATION", "## IMPLEMENTATION\n\n2026-09-14: unrelated execution note.", 1)
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, id, "spec.md", []byte(data)))
 	i = inspectFixture(t, root, repo, id, fake)
 	p := fixtureProposal(i)
 	p.Body = "问题已解决。测试通过，无遗留项。"
 	second, err := ApplyResult(ctx, fake, root, repo, 42, id, p)
 	testassert.NoErr(t, err)
 	testassert.False(t, fake.posts != 1 || first.Version != second.Version, "duplicated rewrite: posts=%d", fake.posts)
-	data = []byte(strings.Replace(string(data), strings.Repeat("a", 40), strings.Repeat("b", 40), 1))
-	testassert.NoErr(t, os.WriteFile(path, data, 0600))
+	data = strings.Replace(data, strings.Repeat("a", 40), strings.Repeat("b", 40), 1)
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, id, "spec.md", []byte(data)))
 	i = inspectFixture(t, root, repo, id, fake)
 	third, err := ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i))
 	testassert.NoErr(t, err)
@@ -258,7 +257,7 @@ func TestResultRejectsChangedBindingStateAndPrivateText(t *testing.T) {
 	fake.remote.SourceKey = "github://github.com/other/repo/issues/42"
 	testassert.Err(t, testassert.ErrOf(InspectResult(ctx, fake, root, repo, 42, id)), "foreign issue accepted")
 	fake.remote.SourceKey = i.SourceKey
-	testassert.NoErr(t, os.Rename(filepath.Join(root, "done", id), filepath.Join(root, "archived", id)))
+	moveFixture(t, root, id, "done", "archived", "")
 	testassert.Err(t, testassert.ErrOf(ApplyResult(ctx, fake, root, repo, 42, id, fixtureProposal(i))), "archived card published")
 	testassert.Eq(t, fake.posts, 0, "invalid target wrote")
 }
@@ -287,7 +286,7 @@ func TestResultUnchangedEvidenceBlocksDifferentAssessments(t *testing.T) {
 	proposal.Outcomes[0] = "unknown"
 	proposal.FullyResolved = false
 	testassert.Err(t, testassert.ErrOf(ApplyResult(ctx, fake, root, repo, 42, id, proposal)), "changed assessment bypassed unchanged evidence")
-	// A reassessment can reference existing coverage without publishing again.
+
 	proposal.EquivalentCommentID = first.CommentID
 	testassert.NoErr(t, testassert.ErrOf(ApplyResult(ctx, fake, root, repo, 42, id, proposal)))
 	testassert.Eq(t, fake.posts, 1, "equivalent reassessment posted")
@@ -322,7 +321,6 @@ func TestResultDefiniteWriteRejectionsCanRecover(t *testing.T) {
 	testassert.False(t, fake.closes != 2 || len(record.Failures) != 2 || record.Decisions[len(record.Decisions)-1].Status != "closed", "close retry or failure history missing")
 }
 
-// multiProposal assesses the anchor's four criteria and one criterion per sibling.
 func multiProposal(i ResultInspection) ResultProposal {
 	p := fixtureProposal(i)
 	for range i.Cards[1:] {
@@ -377,7 +375,7 @@ func TestResultRejectsSiblingCardAfterRecordExists(t *testing.T) {
 	root, repo, id, fake := resultFixture(t)
 	key, _ := repo.IssueSourceKey(42)
 	sibling := siblingFixture(t, root, "sib-recorded", sourceLine(key, id), "done", "")
-	// The anchor inspection persists the recovery record for the issue.
+
 	inspectFixture(t, root, repo, id, fake)
 	testassert.ErrContains(t, testassert.ErrOf(InspectResult(context.Background(), fake, root, repo, 42, sibling)), "--card "+id)
 }
@@ -409,7 +407,6 @@ func TestResultOutcomesFollowEveryCard(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.False(t, !reflect.DeepEqual(record.TaskIDs, []string{id, sibling}) || fake.posts != 1, "record = %+v posts = %d", record, fake.posts)
 	testassert.
-		// The stored multi-card record must load again under the store validation.
 		NoErr(t, testassert.ErrOf(InspectResult(ctx, fake, root, repo, 42, id)))
 }
 
@@ -428,9 +425,9 @@ func TestResultRequiresReportOfLargeSibling(t *testing.T) {
 	root, repo, id, fake := resultFixture(t)
 	key, _ := repo.IssueSourceKey(42)
 	sibling := siblingFixture(t, root, "sib-large", sourceLine(key, id), "done", "")
-	spec := filepath.Join(root, "done", sibling, "spec.md")
-	data, _ := os.ReadFile(spec)
-	testassert.NoErr(t, os.WriteFile(spec, []byte(strings.Replace(string(data), "- SIZE: small", "- SIZE: large", 1)), 0600))
+	data, err := boardtest.ReadDocument(root, sibling, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, sibling, "spec.md", []byte(strings.Replace(data, "- SIZE: small", "- SIZE: large", 1))))
 	testassert.ErrContains(t, testassert.ErrOf(InspectResult(context.Background(), fake, root, repo, 42, id)), sibling)
 }
 
@@ -441,24 +438,20 @@ func TestResultIdentityChangesWithSiblingEvidence(t *testing.T) {
 	before, err := ReadResultWork(root, repo, 42, id)
 	testassert.NoErr(t, err)
 	token := inspectFixture(t, root, repo, id, fake).Token
-	spec := filepath.Join(root, "done", sibling, "spec.md")
-	data, _ := os.ReadFile(spec)
-	testassert.NoErr(t, os.WriteFile(spec, []byte(strings.Replace(string(data), "## SUMMARY\n", "## SUMMARY\n\nFollow-up delivered.\n", 1)), 0600))
+	data, err := boardtest.ReadDocument(root, sibling, "spec.md")
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, sibling, "spec.md", []byte(strings.Replace(data, "## SUMMARY\n", "## SUMMARY\n\nFollow-up delivered.\n", 1))))
 	after, err := ReadResultWork(root, repo, 42, id)
 	testassert.NoErr(t, err)
 	testassert.False(t, after.EvidenceVersion == before.EvidenceVersion || inspectFixture(t, root, repo, id, fake).Token == token, "sibling SUMMARY change kept the evidence version or token")
 }
 
-// pinnedResultVersion was computed by the result key algorithm before work
-// sets existed.
 const pinnedResultVersion = "e83c6ac921ebd1838330fb5cbb0f26d2caf6dbd94371c5a2c2e13919175baaa1"
 
-// Single-card identity must equal the pre-work-set formulas, so records
-// written before this change stay valid.
 func TestResultSingleCardIdentityUnchanged(t *testing.T) {
 	root, repo, id, fake := resultFixture(t)
 	key, _ := repo.IssueSourceKey(42)
-	snapshot, err := board.ReadSnapshot(root, id)
+	snapshot, err := boardtest.ReadSnapshot(root, id)
 	testassert.NoErr(t, err)
 	summary, _ := board.SectionBody(snapshot.Text, "SUMMARY")
 	acceptance, _ := board.SectionBody(snapshot.Text, "ACCEPTANCE_CRITERIA")
@@ -472,7 +465,6 @@ func TestResultSingleCardIdentityUnchanged(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.False(t, record.Version != resultVersion(id, work.Commits, []string{"met", "met", "met", "met"}, true) || record.TaskIDs != nil, "record = %+v", record)
 	testassert.
-		// Pin the hash function itself on fixed input.
 		Eq(t, resultVersion("20260101-pin-task", []string{strings.Repeat("a", 40)}, []string{"met"}, true), pinnedResultVersion, "resultVersion drifted")
 }
 
@@ -524,8 +516,6 @@ func TestPrepareTriageWritesRefreshedEvidence(t *testing.T) {
 		testassert.False(t, err != nil || info.Mode().Perm() != 0o600, "evidence mode=%v err=%v", info, err)
 	}
 
-	// A second attempt refetches and overwrites the evidence instead of reusing
-	// the previous copy.
 	stub.snapshot.Body = "Second fetch body."
 	stub.snapshot.FetchedAt = stub.snapshot.FetchedAt.Add(1)
 	stub.snapshot.Comments = nil
@@ -631,38 +621,30 @@ func sourceLine(key, anchor string) string {
 	return "SOURCE_ISSUE: " + key + " (anchor: " + anchor + ")"
 }
 
-// siblingFixture creates a small card whose DISCUSSION starts with the given
-// text, then places it in state with the given RESULT. Only the isolated test
-// board is written.
 func siblingFixture(t *testing.T, root, slug, discussion, state, result string) string {
 	t.Helper()
-	path, err := board.NewTask(root, "feature", slug, "Sibling "+slug, "en", false)
+	path, err := boardtest.NewTask(root, "feature", slug, "Sibling "+slug, "en", false)
 	testassert.NoErr(t, err)
 	id := filepath.Base(path)
-	spec := filepath.Join(path, "spec.md")
-	data := []byte(testkit.ReadFile(t, spec))
-	text := strings.Replace(string(data), "## DISCUSSION\n", "## DISCUSSION\n\n"+discussion+"\n", 1)
+	data, err := boardtest.ReadDocument(root, id, "spec.md")
+	testassert.NoErr(t, err)
+	text := strings.Replace(data, "## DISCUSSION\n", "## DISCUSSION\n\n"+discussion+"\n", 1)
 	text = strings.Replace(text, "- [ ] <FILL_IN>", "- [x] Sibling "+slug+" delivered", 1)
 	text = strings.Replace(text, "## SUMMARY\n", "## SUMMARY\n\nSibling "+slug+" verified: go vet ./...\n", 1)
 	if result != "" {
 		text = strings.Replace(text, "- RESULT:\n", "- RESULT: "+result+"\n", 1)
 	}
-	testassert.NoErr(t, os.WriteFile(spec, []byte(text), 0600))
-	if state != "backlog" {
-		testassert.NoErr(t, os.Rename(path, filepath.Join(root, state, id)))
-	}
+	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+		return tx.PutTaskRaw(id, state, 2, "test-sibling", state != "backlog", text, "null")
+	}))
 	return id
 }
 
-// moveFixture relocates a card directory and rewrites its RESULT, standing in
-// for lifecycle moves whose gates are covered by the board package.
-func moveFixture(t *testing.T, root, id, from, to, result string) {
+func moveFixture(t *testing.T, root, id, _, to, result string) {
 	t.Helper()
-	target := filepath.Join(root, to, id)
-	testassert.NoErr(t, os.Rename(filepath.Join(root, from, id), target))
-	spec := filepath.Join(target, "spec.md")
-	data := []byte(testkit.ReadFile(t, spec))
-	lines := strings.Split(string(data), "\n")
+	snap, err := boardtest.ReadSnapshot(root, id)
+	testassert.NoErr(t, err)
+	lines := strings.Split(snap.Text, "\n")
 	for i, line := range lines {
 		if strings.HasPrefix(line, "- RESULT:") {
 			lines[i] = strings.TrimSpace("- RESULT: " + result)
@@ -671,7 +653,9 @@ func moveFixture(t *testing.T, root, id, from, to, result string) {
 			}
 		}
 	}
-	testassert.NoErr(t, os.WriteFile(spec, []byte(strings.Join(lines, "\n")), 0600))
+	testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+		return tx.PutTaskRaw(id, to, snap.Revision+1, "test-move", to != "backlog", strings.Join(lines, "\n"), "null")
+	}))
 }
 
 func loadFixtureWorkSet(t *testing.T, root, key string) WorkSet {

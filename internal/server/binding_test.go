@@ -168,7 +168,7 @@ func TestRebindBusyCategories(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
-					_, err := tx.ClaimCoordinator(board.CoordinatorClaim{GroupID: id, Owner: "codex", Token: "binding-coordinator", Basis: "test", Members: []string{task.TaskID}})
+					_, err := tx.ClaimCoordinatorFull(board.CoordinatorClaim{GroupID: id, Owner: "codex", Token: "binding-coordinator", Basis: "test", Members: []string{task.TaskID}})
 					return err
 				}); err != nil {
 					t.Fatal(err)

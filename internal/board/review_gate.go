@@ -41,30 +41,6 @@ type ReviewBatchPolicy struct {
 	RequirementDecisions map[string]string `json:"requirement_decisions,omitempty"`
 }
 
-func reviewGateScope(root, id string, exclusive bool, warnings ...*WarningLog) (LockScope, error) {
-	return reviewGateScopeWithRunner(fileTxRunner(root), id, exclusive, warnings...)
-}
-
-func reviewGateScopeWithRunner(runFn txRunner, id string, exclusive bool, warnings ...*WarningLog) (LockScope, error) {
-	ids := []string{id}
-	readScope := reviewScope(nil, true)
-	readScope.warnings = journalWarningLog(warnings)
-	err := runFn(nil, readScope, func(tx *Transaction) error {
-		p, exists, e := readTaskPlan(tx, id)
-		if e != nil {
-			return e
-		}
-		if exists {
-			ids = p.TaskIDs
-		}
-		return nil
-	})
-	scope := reviewLedgerScope(ids, false)
-	scope.ExclusiveBoard = exclusive
-	scope.warnings = journalWarningLog(warnings)
-	return scope, err
-}
-
 func validateTaskReview(tx *Transaction, id string, completion bool) (progress ReviewProgress, err error) {
 	return validateTaskReviewMode(tx, id, completion, false)
 }
@@ -466,32 +442,12 @@ func checkPendingDispositions(tx *Transaction, b ReviewBatch) (pending []string,
 	}
 	return pending, nil
 }
-func ReviewTaskProgress(root, id string) (p ReviewProgress, err error) {
-	return reviewTaskProgressWithRunner(fileTxRunner(root), id)
-}
 
-func reviewTaskProgressWithRunner(runFn txRunner, id string) (p ReviewProgress, err error) {
-	scope, err := reviewGateScopeWithRunner(runFn, id, false)
-	if err != nil {
-		return p, err
-	}
-	scope.ReadOnly = true
-	err = runFn(nil, scope, func(tx *Transaction) error { var e error; p, e = validateTaskReview(tx, id, false); return e })
+func (r *ReadTx) ReviewTaskProgress(id string) (p ReviewProgress, err error) {
+	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; p, e = validateTaskReview(tx, id, false); return e })
 	return
 }
 
-func CheckReviewGate(root string, ids []string) []Problem {
-	return reviewGateProblems(root, ids, false, func(id string) *Problem {
-		if _, err := ReviewTaskProgress(root, id); err != nil {
-			return &Problem{Path: id, Message: err.Error()}
-		}
-		return nil
-	})
-}
-
-func checkUnplannedReviewRuns(tx *Transaction, p ReviewPlan) error {
-	return checkUnplannedReviewRunsGate(tx, p, false, false)
-}
 func checkUnplannedReviewRunsMode(tx *Transaction, p ReviewPlan, importHistory bool) error {
 	return checkUnplannedReviewRunsGate(tx, p, importHistory, true)
 }

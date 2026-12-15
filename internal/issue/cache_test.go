@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/statemachine/issueimport"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
@@ -216,7 +217,7 @@ func TestPruneEvictsTheOldestByTotalBytes(t *testing.T) {
 	testassert.False(t, err != nil || len(entries) != 1, "entries=%v err=%v", entries, err)
 	info, err := entries[0].Info()
 	testassert.NoErr(t, err)
-	// Two records fit into the bound, three do not, so the oldest one has to go.
+
 	bounds := CacheBounds{MaxEntries: MaxCachedIssues, MaxBytes: 2*info.Size() + 1}
 	write(2, 1, bounds)
 	write(3, 2, bounds)
@@ -454,10 +455,7 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		testassert.NoErr(t, err)
 		opts := ImportOptions{Language: "en"}
 
-		// 1. Clean board scans to Searching; Decide selects CreateCanonical.
-		view, err := board.Scan(root)
-		testassert.NoErr(t, err)
-		_, st, err := scanImportedCard(view, snap.SourceKey)
+		_, st, err := scanImportedCardRoot(root, snap.SourceKey)
 		testassert.False(t, err != nil || st.ScanState != issueimport.ScanStateSearching, "clean scan = (%+v, %v)", st, err)
 		decided, ok := issueimport.Step(st, issueimport.Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: true}, issueImportParams)
 		testassert.False(t, !ok || decided.Decision != issueimport.DecisionCreateCanonical || !issueimport.ShouldCreate(decided, issueImportParams), "kernel clean decide = (%+v, %v)", decided, ok)
@@ -466,7 +464,6 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		testassert.NoErr(t, err)
 		testassert.False(t, first.Existing, "first import reported existing: %+v", first)
 
-		// 2. Existing schema_version=1 card is reused by both fast-path Import and PublishImport.
 		index, err := LoadIndex(root)
 		testassert.NoErr(t, err)
 		_, inIndex := index[snap.SourceKey]
@@ -475,21 +472,16 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		fastRes, err := Import(t.Context(), stub, root, repo, 42, opts)
 		testassert.False(t, err != nil || !fastRes.Existing || fastRes.TaskID != first.TaskID || stub.issueCalls != 0, "fast-path import = %+v, calls=%d, err=%v", fastRes, stub.issueCalls, err)
 
-		// 3. Upgrade the attachment to future schema_version=2: LoadIndex skips it,
-		//    yet scanImportedCard, Import, and PublishImport still reuse the card with zero new cards.
-		sourcePath := filepath.Join(root, "backlog", first.TaskID, "source", "github-issue.json")
 		v2 := snap
 		v2.SchemaVersion = ImportSchema + 1
 		rawV2 := testkit.MarshalJSON(t, v2)
-		testassert.NoErr(t, os.WriteFile(sourcePath, rawV2, 0o600))
+		testassert.NoErr(t, boardtest.PutDocumentRaw(root, first.TaskID, SourceFileName, rawV2))
 
 		indexV2, err := LoadIndex(root)
 		testassert.NoErr(t, err)
 		testassert.NoKey(t, indexV2, snap.SourceKey, "LoadIndex should skip unknown schema version 2: %+v", indexV2)
 
-		viewV2, err := board.Scan(root)
-		testassert.NoErr(t, err)
-		matched, stV2, err := scanImportedCard(viewV2, snap.SourceKey)
+		matched, stV2, err := scanImportedCardRoot(root, snap.SourceKey)
 		testassert.False(t, err != nil || matched.TaskID != first.TaskID || stV2.ScanState != issueimport.ScanStateMatchedExisting, "v2 scan = (%+v, %+v, %v)", matched, stV2, err)
 		decidedV2, ok := issueimport.Step(stV2, issueimport.Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: true}, issueImportParams)
 		testassert.False(t, !ok || !issueimport.ShouldReuse(decidedV2, issueImportParams) || issueimport.ShouldCreate(decidedV2, issueImportParams), "kernel v2 decide = (%+v, %v)", decidedV2, ok)
@@ -498,8 +490,8 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		testassert.False(t, err != nil || !reusedPublish.Existing || reusedPublish.TaskID != first.TaskID, "PublishImport on v2 card = (%+v, %v)", reusedPublish, err)
 		reusedImport, err := Import(t.Context(), stub, root, repo, 42, opts)
 		testassert.False(t, err != nil || !reusedImport.Existing || reusedImport.TaskID != first.TaskID, "Import on v2 card = (%+v, %v)", reusedImport, err)
-		entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-		testassert.False(t, err != nil || len(entries) != 1, "expected 1 card after v2 reuse, got %d (%v)", len(entries), err)
+		ids, err := boardtest.SortedTaskIDs(root)
+		testassert.False(t, err != nil || len(ids) != 1, "expected 1 card after v2 reuse, got %d (%v)", len(ids), err)
 	})
 
 	t.Run("corrupt_attachment_refuses_fail_closed", func(t *testing.T) {
@@ -512,16 +504,13 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		first, err := PublishImport(root, snap42, ImportOptions{Language: "en"})
 		testassert.NoErr(t, err)
 
-		sourcePath := filepath.Join(root, "backlog", first.TaskID, "source", "github-issue.json")
-		testassert.NoErr(t, os.WriteFile(sourcePath, []byte("{corrupt"), 0o600))
+		testassert.NoErr(t, boardtest.PutDocumentRaw(root, first.TaskID, SourceFileName, []byte("{corrupt")))
 
-		view, err := board.Scan(root)
-		testassert.NoErr(t, err)
-		_, st, err := scanImportedCard(view, snap43.SourceKey)
+		_, st, err := scanImportedCardRoot(root, snap43.SourceKey)
 		testassert.False(t, err == nil || st.ScanState != issueimport.ScanStateScanError, "corrupt scan = (%+v, %v), want ScanStateScanError and error", st, err)
 		testassert.Err(t, testassert.ErrOf(PublishImport(root, snap43, ImportOptions{Language: "en"})), "PublishImport accepted import with corrupt attachment on board")
-		entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-		testassert.False(t, err != nil || len(entries) != 1, "corrupt refusal created extra cards: %d (%v)", len(entries), err)
+		ids, err := boardtest.SortedTaskIDs(root)
+		testassert.False(t, err != nil || len(ids) != 1, "corrupt refusal created extra cards: %d (%v)", len(ids), err)
 	})
 
 	t.Run("missing_source_key_attachment_refuses_fail_closed", func(t *testing.T) {
@@ -531,17 +520,13 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		testassert.NoErr(t, err)
 		first, err := PublishImport(root, snap42, ImportOptions{Language: "en"})
 		testassert.NoErr(t, err)
-		// Valid JSON lacking source_key must fail closed instead of being skipped as ValidOtherKey.
-		sourcePath := filepath.Join(root, "backlog", first.TaskID, "source", "github-issue.json")
-		testassert.NoErr(t, os.WriteFile(sourcePath, []byte(`{"schema_version":2}`+"\n"), 0o600))
-		view, err := board.Scan(root)
-		testassert.NoErr(t, err)
-		_, st, err := scanImportedCard(view, snap42.SourceKey)
+		testassert.NoErr(t, boardtest.PutDocumentRaw(root, first.TaskID, SourceFileName, []byte(`{"schema_version":2}`+"\n")))
+		_, st, err := scanImportedCardRoot(root, snap42.SourceKey)
 		var issueErr *Error
 		testassert.False(t, !errors.As(err, &issueErr) || issueErr.Kind != ErrorImportConflict || st.ScanState != issueimport.ScanStateScanError, "missing source_key scan = (%+v, %v), want ErrorImportConflict + ScanStateScanError", st, err)
 		testassert.Err(t, testassert.ErrOf(PublishImport(root, snap42, ImportOptions{Language: "en"})), "PublishImport created a duplicate despite missing source_key attachment")
-		entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-		testassert.False(t, err != nil || len(entries) != 1, "missing source_key refusal created extra cards: %d (%v)", len(entries), err)
+		ids, err := boardtest.SortedTaskIDs(root)
+		testassert.False(t, err != nil || len(ids) != 1, "missing source_key refusal created extra cards: %d (%v)", len(ids), err)
 	})
 
 	t.Run("mixed_corrupt_and_anchor_both_orders", func(t *testing.T) {
@@ -553,8 +538,6 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		rawV2, err := json.Marshal(v2)
 		testassert.NoErr(t, err)
 
-		// Create the exact same two cards (one valid schema-2 anchor for issue #42,
-		// one unrelated card with a corrupt attachment) in both lexicographical orders.
 		seedTwoCards := func(t *testing.T, root, anchorID, corruptID string) {
 			t.Helper()
 			for _, card := range []struct {
@@ -564,37 +547,31 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 				{anchorID, rawV2},
 				{corruptID, []byte("{corrupt")},
 			} {
-				dir := filepath.Join(root, "backlog", card.id)
-				testassert.NoErr(t, os.MkdirAll(filepath.Join(dir, "source"), 0o755))
-				testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "spec.md"), []byte("# Seed "+card.id+"\n\n- TYPE: Feature\n- SIZE: small\n- LANGUAGE: en\n"), 0o600))
-				testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "source", "github-issue.json"), card.data, 0o600))
+				testassert.NoErr(t, boardtest.PutTaskRaw(root, card.id, "backlog", "# Seed "+card.id+"\n\n- TYPE: Feature\n- SIZE: small\n- LANGUAGE: en\n"))
+				testassert.NoErr(t, boardtest.PutDocumentRaw(root, card.id, SourceFileName, card.data))
 			}
 		}
 
 		t.Run("corrupt_before_anchor_refuses", func(t *testing.T) {
 			root := importTestBoard(t)
 			seedTwoCards(t, root, "20260101-zzz-anchor-task", "20260101-aaa-corrupt-task")
-			view, err := board.Scan(root)
-			testassert.NoErr(t, err)
-			_, st, err := scanImportedCard(view, snap42.SourceKey)
+			_, st, err := scanImportedCardRoot(root, snap42.SourceKey)
 			testassert.False(t, err == nil || st.ScanState != issueimport.ScanStateScanError, "corrupt-first scan = (%+v, %v), want ScanStateScanError", st, err)
 			testassert.Err(t, testassert.ErrOf(PublishImport(root, snap42, ImportOptions{Language: "en"})), "PublishImport did not refuse when corrupt card preceded anchor")
-			entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-			testassert.False(t, err != nil || len(entries) != 2, "expected 2 cards after refusal, got %d (%v)", len(entries), err)
+			ids, err := boardtest.SortedTaskIDs(root)
+			testassert.False(t, err != nil || len(ids) != 2, "expected 2 cards after refusal, got %d (%v)", len(ids), err)
 		})
 
 		t.Run("anchor_before_corrupt_reuses", func(t *testing.T) {
 			root := importTestBoard(t)
 			const anchorID = "20260101-aaa-anchor-task"
 			seedTwoCards(t, root, anchorID, "20260101-zzz-corrupt-task")
-			view, err := board.Scan(root)
-			testassert.NoErr(t, err)
-			matched, st, err := scanImportedCard(view, snap42.SourceKey)
+			matched, st, err := scanImportedCardRoot(root, snap42.SourceKey)
 			testassert.False(t, err != nil || matched.TaskID != anchorID || st.ScanState != issueimport.ScanStateMatchedExisting, "anchor-first scan = (%+v, %+v, %v), want %s", matched, st, err, anchorID)
 			res, err := PublishImport(root, snap42, ImportOptions{Language: "en"})
 			testassert.False(t, err != nil || !res.Existing || res.TaskID != anchorID, "PublishImport anchor-first = (%+v, %v), want existing %s", res, err, anchorID)
-			entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-			testassert.False(t, err != nil || len(entries) != 2, "expected 2 cards after reuse, got %d (%v)", len(entries), err)
+			ids, err := boardtest.SortedTaskIDs(root)
+			testassert.False(t, err != nil || len(ids) != 2, "expected 2 cards after reuse, got %d (%v)", len(ids), err)
 		})
 	})
 
@@ -602,7 +579,6 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 		root := importTestBoard(t)
 		repoA := importTestRepository()
 		repoB := Repository{Host: "ghe.example.com", Owner: "dualface", Name: "kander", URL: "https://ghe.example.com/dualface/kander"}
-		// Same owner/name/number yields the same canonical slug, distinct source keys.
 		snapA, err := BuildImportSnapshot(importTestSnapshot(repoA, 77))
 		testassert.NoErr(t, err)
 		snapB, err := BuildImportSnapshot(importTestSnapshot(repoB, 77))
@@ -610,28 +586,25 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 
 		resA, err := PublishImport(root, snapA, ImportOptions{Language: "en"})
 		testassert.NoErr(t, err)
-		// Canonical ID is occupied by repoA; repoB deterministically falls back to alternative ID.
 		resB, err := PublishImport(root, snapB, ImportOptions{Language: "en"})
 		testassert.NoErr(t, err)
 		testassert.False(t, resB.Existing || resB.TaskID == resA.TaskID, "expected distinct fallback task ID: A=%+v B=%+v", resA, resB)
 
-		// Now remove repoB's source attachment and create a third repo whose canonical
-		// and alternative IDs are both occupied by manually placing directories.
 		repoC := Repository{Host: "git.internal.example", Owner: "dualface", Name: "kander", URL: "https://git.internal.example/dualface/kander"}
 		snapC, err := BuildImportSnapshot(importTestSnapshot(repoC, 77))
 		testassert.NoErr(t, err)
-		// Import once to learn repoC's deterministic alternative ID, then turn it into an unrelated card.
 		resC, err := PublishImport(root, snapC, ImportOptions{Language: "en"})
 		testassert.NoErr(t, err)
-		testassert.NoErr(t, os.Remove(filepath.Join(root, "backlog", resC.TaskID, "source", "github-issue.json")))
+		testassert.NoErr(t, boardtest.Write(root, func(tx *board.Tx) error {
+			_, err := tx.DeleteDocument(resC.TaskID, SourceFileName)
+			return err
+		}))
 
-		// Both canonical (taken by resA) and alternative (taken by resC) are occupied:
-		// kernel refuses with DecisionRefuse and board returns board.task_already_exists.
 		_, err = PublishImport(root, snapC, ImportOptions{Language: "en"})
 		var boardErr *board.Error
 		testassert.False(t, !errors.As(err, &boardErr) || boardErr.Code != "board.task_already_exists", "both-occupied err = %v, want board.task_already_exists", err)
-		entries, err := os.ReadDir(filepath.Join(root, "backlog"))
-		testassert.False(t, err != nil || len(entries) != 3, "refused import changed card count: %d (%v)", len(entries), err)
+		ids, err := boardtest.SortedTaskIDs(root)
+		testassert.False(t, err != nil || len(ids) != 3, "refused import changed card count: %d (%v)", len(ids), err)
 	})
 
 	t.Run("identity_mismatch_refused_with_zero_writes", func(t *testing.T) {
@@ -653,12 +626,11 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 				_, err := PublishImport(root, bad, ImportOptions{Language: "en"})
 				var issueErr *Error
 				testassert.False(t, !errors.As(err, &issueErr) || issueErr.Kind != ErrorImportConflict, "expected ErrorImportConflict, got %v", err)
-				entries, readErr := os.ReadDir(filepath.Join(root, "backlog"))
-				testassert.False(t, readErr != nil || len(entries) != 0, "mismatched import published cards: %d (%v)", len(entries), readErr)
+				ids, readErr := boardtest.SortedTaskIDs(root)
+				testassert.False(t, readErr != nil || len(ids) != 0, "mismatched import published cards: %d (%v)", len(ids), readErr)
 			})
 		}
 
-		// Provider reply mismatch check via validateImportIdentity.
 		otherRepo := base
 		otherRepo.Repository.Owner = "attacker"
 		testassert.Err(t, validateImportIdentity(otherRepo, repo, 99), "validateImportIdentity accepted wrong repository")
@@ -669,7 +641,6 @@ func TestIssueImportRefinesKernelEndToEnd(t *testing.T) {
 func TestIssueImportKernelNegativeControls(t *testing.T) {
 	initSt := issueimport.Initial(issueImportParams)
 
-	// Every flag of ValidateIdentity is required.
 	for _, ev := range []issueimport.ValidateIdentity{
 		{RepoValid: false, NumberPositive: true, KeyMatches: true, UrlMatches: true, ReplyMatches: true},
 		{RepoValid: true, NumberPositive: false, KeyMatches: true, UrlMatches: true, ReplyMatches: true},
@@ -680,11 +651,8 @@ func TestIssueImportKernelNegativeControls(t *testing.T) {
 		testassert.False(t, testassert.OkOf(issueimport.Step(initSt, ev, issueImportParams)), "invalid identity %+v was accepted", ev)
 	}
 	testassert.
-
-		// FastPathReuse refuses when absent from the known-schema index.
 		False(t, testassert.OkOf(issueimport.Step(initSt, issueimport.FastPathReuse{InKnownSchemaIndex: false}, issueImportParams)), "fastPathReuse accepted missing index entry")
 
-	// Corrupt attachment latches ScanError even if a matching card appears later, and Decide refuses.
 	stErr, ok := issueimport.Step(initSt, issueimport.InspectCard{Kind: issueimport.CardKindCorruptOrReadError}, issueImportParams)
 	testassert.False(t, !ok || stErr.ScanState != issueimport.ScanStateScanError, "corrupt inspect = (%+v, %v)", stErr, ok)
 	stErr2, ok := issueimport.Step(stErr, issueimport.InspectCard{Kind: issueimport.CardKindValidSameKeyKnownSchema}, issueImportParams)
@@ -692,13 +660,11 @@ func TestIssueImportKernelNegativeControls(t *testing.T) {
 	decErr, ok := issueimport.Step(stErr2, issueimport.Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: true}, issueImportParams)
 	testassert.False(t, !ok || !issueimport.ShouldRefuse(decErr, issueImportParams) || decErr.AnchorCount != 0, "corrupt decide = (%+v, %v)", decErr, ok)
 
-	// Unknown-schema match latches MatchedExisting and always reuses without creating.
 	stUnk, ok := issueimport.Step(initSt, issueimport.InspectCard{Kind: issueimport.CardKindValidSameKeyUnknownSchema}, issueImportParams)
 	testassert.False(t, !ok || stUnk.ScanState != issueimport.ScanStateMatchedExisting || stUnk.AnchorCount != 1, "unknown schema inspect = (%+v, %v)", stUnk, ok)
 	decUnk, ok := issueimport.Step(stUnk, issueimport.Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: true}, issueImportParams)
 	testassert.False(t, !ok || !issueimport.ShouldReuse(decUnk, issueImportParams) || issueimport.ShouldCreate(decUnk, issueImportParams) || decUnk.AnchorCount != 1, "unknown schema decide = (%+v, %v)", decUnk, ok)
 
-	// After one anchor is created, a second attempt never creates a second anchor.
 	created, ok := issueimport.Step(initSt, issueimport.Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: true}, issueImportParams)
 	testassert.False(t, !ok || created.AnchorCount != 1 || !issueimport.ShouldCreate(created, issueImportParams), "first create = (%+v, %v)", created, ok)
 	nextAttempt, ok := issueimport.Step(created, issueimport.BeginAttempt{}, issueImportParams)
@@ -706,7 +672,6 @@ func TestIssueImportKernelNegativeControls(t *testing.T) {
 	secondDec, ok := issueimport.Step(nextAttempt, issueimport.Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: true}, issueImportParams)
 	testassert.False(t, !ok || !issueimport.ShouldRefuse(secondDec, issueImportParams) || secondDec.AnchorCount != 1, "second create not blocked: (%+v, %v)", secondDec, ok)
 
-	// Invalid identity always refuses regardless of scan state.
 	for _, base := range []issueimport.State{initSt, stUnk, stErr} {
 		dec, ok := issueimport.Step(base, issueimport.Decide{IdentityValid: false, CanonicalFree: true, AlternativeFree: true}, issueImportParams)
 		testassert.False(t, !ok || !issueimport.ShouldRefuse(dec, issueImportParams) || dec.AnchorCount != base.AnchorCount, "invalid identity decide on %+v = (%+v, %v)", base, dec, ok)

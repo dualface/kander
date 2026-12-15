@@ -5,16 +5,12 @@ import (
 	"strings"
 )
 
-func ReadReviewInput(root, id, name string) (data []byte, err error) {
-	return readReviewInputWithRunner(fileTxRunner(root), id, name)
-}
-
-func readReviewInputWithRunner(runFn txRunner, id, name string) (data []byte, err error) {
+func (r *ReadTx) ReadReviewInputFull(id, name string) (data []byte, err error) {
 	frozen := name == "task-context.md" || name == "review-context.md"
 	if !ValidReviewID(id) || !frozen && !safeInputName(name) {
 		return nil, reviewError("review input name")
 	}
-	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		var run ReviewRun
 		ok, e := readReviewJSON(tx, reviewRunName(id), &run)
 		if e != nil {
@@ -61,16 +57,12 @@ func readReviewInputWithRunner(runFn txRunner, id, name string) (data []byte, er
 	return
 }
 
-func ReviewIncrementalContext(root, id string) (data []byte, err error) {
-	return reviewIncrementalContextWithRunner(fileTxRunner(root), id)
-}
-
-func reviewIncrementalContextWithRunner(runFn txRunner, id string) (data []byte, err error) {
-	run, err := runFn.ReadReviewRun(id)
+func (r *ReadTx) ReviewIncrementalContext(id string) (data []byte, err error) {
+	run, err := r.ReadReviewRun(id)
 	if err != nil {
 		return nil, err
 	}
-	err = runFn(nil, reviewScope(run.TaskIDs, true), func(tx *Transaction) error { var e error; data, e = incrementalReviewContext(tx, run); return e })
+	err = r.runBoardReadTx(func(tx *Transaction) error { var e error; data, e = incrementalReviewContext(tx, run); return e })
 	return
 }
 func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err error) {

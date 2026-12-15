@@ -2,7 +2,6 @@ package board
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,14 +38,12 @@ func TestModelRegistriesAreComplete(t *testing.T) {
 	testassert.CheckTrue(t, slices.Equal(ids, []string{"I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "I9", "I10", "I11", "I12"}), "invariant table %v", ids)
 }
 
-// modelTestExists scans the sources: the launch package imports this one, so
-// this test cannot reference its directed tests directly.
 func modelTestExists(t *testing.T, relative, name string) bool {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "..", relative, "*_test.go"))
 	testassert.NoErr(t, err)
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := boardReadPathBytes(file)
 		testassert.NoErr(t, err)
 		if strings.Contains(string(data), "func "+name+"(t *testing.T)") {
 			return true
@@ -55,9 +52,6 @@ func modelTestExists(t *testing.T, relative, name string) bool {
 	return false
 }
 
-// modelPoison breaks a card copy the done gate verifies. It stands for a new
-// transition that strands a card: nothing on the allow list covers it. Like any
-// transition it adds its fact to the state key, or the search merges it away.
 func modelPoison() modelOp {
 	return modelOp{name: "Z.poison", cli: "injected dead end", shared: true, narrows: []string{modelTailOp},
 		guard: func(f *modelFacts, _ int) bool { return f.review.planned() },
@@ -67,17 +61,14 @@ func modelPoison() modelOp {
 				return err
 			}
 			w.members[0].stranded = "injected"
-			return os.WriteFile(filepath.Join(s.Entry.Path, "reviews", "plan.json"), []byte("{}\n"), 0o600)
+			return boardWriteFile(filepath.Join(w.root, s.Entry.Path, "reviews", "plan.json"), []byte("{}\n"), 0o600)
 		}}
 }
 
-// A removed row, a repaired dead end and an injected dead end each fail the
-// verdict, so the allow list can neither go stale nor hide a new dead end.
 func TestModelVerdictRejectsListDrift(t *testing.T) {
 	modelFastTemp(t)
 	start := modelInitial(t, false, 1)
-	// The injection runs as a searched operation from a healthy seed, so the search
-	// itself must keep the damaged copy and leave the healthy state unchanged.
+
 	seeds := []modelSeed{{name: "healthy", steps: []string{"H.claim", "R.planNA"}}}
 	runs := []modelRun{modelExplore(t, "injected", start, seeds, modelBounds{explore: 1, exit: 1}, append(modelOps(), modelPoison()))}
 	listed := []modelDeadEnd{{id: "DE-99", class: modelReached, covers: func(d modelDiagnosis) bool {
@@ -102,8 +93,6 @@ func TestModelVerdictRejectsListDrift(t *testing.T) {
 	}), "the injection damaged a state it did not reach: %v", failures)
 }
 
-// Adoption needs a confirmed executor. A stopped or an unconfirmed one leaves the
-// card to a takeover, which must still reach done.
 func TestModelAdoptionNeedsConfirmedLiveness(t *testing.T) {
 	modelFastTemp(t)
 	start := modelInitial(t, false, 1)
@@ -125,8 +114,6 @@ func TestModelAdoptionNeedsConfirmedLiveness(t *testing.T) {
 	}
 }
 
-// A reconcile that adopts a new dispatch changes what a later release must
-// match, so the state before and after it must not merge.
 func TestModelKeyFollowsTheCheckpointDispatch(t *testing.T) {
 	modelFastTemp(t)
 	start := modelInitial(t, true, 2)
@@ -142,8 +129,6 @@ func TestModelKeyFollowsTheCheckpointDispatch(t *testing.T) {
 	}
 }
 
-// The ledger closed these by walking chains instead of comparing snapshots. Each
-// path is the one that used to strand the member.
 func TestModelConfirmsTheLedgerClosedItsDeadEnds(t *testing.T) {
 	modelFastTemp(t)
 	start := modelInitial(t, true, 2)
@@ -187,7 +172,6 @@ func TestModelInvariantI7RejectsAdvanceOverOpenFinding(t *testing.T) {
 	testassert.NoErr(t, modelCheckI7(before, after))
 }
 
-// The history owes what the operations left, and only a later closed batch pays it.
 func TestModelDebtFollowsTheOperations(t *testing.T) {
 	modelFastTemp(t)
 	start := modelInitial(t, false, 1)
@@ -234,8 +218,6 @@ func TestModelResetOwesOnlyWhatThePlanRequired(t *testing.T) {
 	}
 }
 
-// A refusal that names another obligation and a pass that owes both fail the model,
-// which is how a change that stops the gate from asking shows.
 func TestModelDoneOwingFailsAGateThatStoppedAsking(t *testing.T) {
 	modelFastTemp(t)
 	start := modelInitial(t, false, 1)
@@ -279,8 +261,6 @@ func modelAllDone(t *testing.T, w *modelWorld) {
 	testassert.NoErr(t, w.reconcile())
 }
 
-// DE-05 and DE-06 were closed by #20. The search reports any state with their
-// signature as unlisted; this test walks both arrival paths to done.
 func TestModelConfirmsIssue20ClosedItsDeadEnds(t *testing.T) {
 	modelFastTemp(t)
 	start := modelInitial(t, true, 2)

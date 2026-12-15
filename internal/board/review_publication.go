@@ -3,63 +3,16 @@ package board
 import (
 	"encoding/json"
 	"reflect"
-	"slices"
 
 	"github.com/dualface/kander/v2/internal/statemachine/reviewrun"
 )
 
-func PublishReviewRun(root string, runID string) (ReviewRun, map[string]error, error) {
-	return publishReviewRun(root, runID, nil)
-}
-func publishReviewRun(root string, runID string, published func(string)) (ReviewRun, map[string]error, error) {
-	run, err := ReadReviewRun(root, runID)
-	if err != nil {
-		return run, nil, err
-	}
-	if !reviewRunFinal(run, true) {
-		return run, nil, reviewError("run not finalized")
-	}
-	failures := map[string]error{}
-	for _, id := range run.TaskIDs {
-		var current ReviewRun
-		err = WithTransaction(root, reviewScope([]string{id}, false), func(tx *Transaction) error {
-			ok, e := readReviewJSON(tx, reviewRunName(runID), &current)
-			if e != nil {
-				return e
-			}
-			if !ok || !reflect.DeepEqual(current.ReviewInput, run.ReviewInput) {
-				return reviewError("intent conflict")
-			}
-			if e = stageReviewRunCard(tx, &current, run, id); e != nil {
-				return e
-			}
-			return tx.PutGroup(reviewControlGroup, reviewRunName(runID), reviewJSON(current))
-		})
-		if err != nil {
-			failures[id] = err
-		} else {
-			run.Published[id] = true
-			if slices.Contains(current.SkippedMembers, id) && !slices.Contains(run.SkippedMembers, id) {
-				run.SkippedMembers = append(run.SkippedMembers, id)
-			}
-			if published != nil {
-				published(id)
-			}
-		}
-	}
-	return run, failures, nil
-}
-
-func PublishReviewRunAtomic(root, runID string, extensions ...TransactionExtension) (ReviewRun, error) {
-	return publishReviewRunAtomicWithRunner(fileTxRunner(root), runID, extensions...)
-}
-
-func publishReviewRunAtomicWithRunner(runFn txRunner, runID string, extensions ...TransactionExtension) (ReviewRun, error) {
-	run, err := runFn.ReadReviewRun(runID)
+func (tx *Tx) PublishReviewRunFull(runID string) (ReviewRun, error) {
+	run, err := tx.ReadReviewRun(runID)
 	if err != nil {
 		return run, err
 	}
-	err = runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		var current ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(runID), &current)
 		if err != nil {
@@ -74,9 +27,8 @@ func publishReviewRunAtomicWithRunner(runFn txRunner, runID string, extensions .
 			}
 		}
 		run = current
-		tx.SetOperationResult(run)
 		return tx.PutGroup(reviewControlGroup, reviewRunName(runID), reviewJSON(run))
-	}, extensions...)
+	})
 	return run, err
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -44,11 +45,9 @@ func newMechanicalFixtureWithRequirements(t *testing.T, files map[string]string,
 		h.head = commitFile(t, h.repo, name, files[name], "seed fixture")
 	}
 	h, root, _ := archiveHarnessFor(t, h, "codex")
-	s, err := board.ReadSnapshot(root, mechanicalTaskID)
+	s, err := boardtest.ReadSnapshot(root, mechanicalTaskID)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, board.WithTransaction(root, board.LockScope{Tasks: []string{mechanicalTaskID}}, func(tx *board.Transaction) error {
-		return tx.Put(mechanicalTaskID, "spec.md", strings.Replace(s.Text, "- TASK_BRANCH: task\n", "- OWNER: codex\n- TASK_BRANCH: task\n", 1))
-	}))
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, mechanicalTaskID, "spec.md", []byte(strings.Replace(s.Text, "- TASK_BRANCH: task\n", "- OWNER: codex\n- TASK_BRANCH: task\n", 1))))
 	p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan", Author: "main", Basis: "mechanical closure regression", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{mechanicalTaskID}, Batches: []board.ReviewPlanBatch{{BatchID: "batch", TaskIDs: []string{mechanicalTaskID}, Base: h.base, TargetCommit: h.head, Requirements: requirements}}}
 	commandOK(t, "plan", h.repo, dispositionJSON(t, h, "plan", p))
 	f := &mechanicalFixture{h: h, root: root, items: items, records: map[string]string{}}
@@ -92,7 +91,7 @@ func (f *mechanicalFixture) fixed(t *testing.T, index int, commit string, paths 
 func (f *mechanicalFixture) fixedRun(t *testing.T, runID string, index int, commit string, paths ...string) board.ReviewMechanicalAssessment {
 	t.Helper()
 	item := f.items[index]
-	run, err := board.ReadReviewRun(f.root, runID)
+	run, err := boardtest.ReadReviewRun(f.root, runID)
 	testassert.NoErr(t, err)
 	d := board.ReviewDisposition{RecordID: "fix-" + strings.ToLower(item.ID), RunID: runID, BatchID: "batch", FindingID: item.ID, TaskID: mechanicalTaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: item.Text, Status: "fixed", Basis: "verified fixture change", FixCommit: commit, Mechanical: item.Mechanical, Verification: "inspected fixture diff"}
 
@@ -100,9 +99,9 @@ func (f *mechanicalFixture) fixedRun(t *testing.T, runID string, index int, comm
 	if d.PreviousRecordID != "" {
 		d.RecordID += "-updated"
 	}
-	s, err := board.ReadSnapshot(f.root, mechanicalTaskID)
+	s, err := boardtest.ReadSnapshot(f.root, mechanicalTaskID)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, board.SubmitReviewDisposition(f.root, d, s.Revision))
+	testassert.NoErr(t, boardtest.SubmitReviewDisposition(f.root, d, s.Revision))
 	f.records[runID+"/"+item.ID] = d.RecordID
 	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", "--full-index", "--no-color", run.Commit, commit, "--"}
 	slices.Sort(paths)
@@ -116,7 +115,7 @@ func (f *mechanicalFixture) fixedRun(t *testing.T, runID string, index int, comm
 
 func (f *mechanicalFixture) advance(t *testing.T, target string, commits ...string) {
 	t.Helper()
-	v, err := board.ReadReviewBatchView(f.root, "batch")
+	v, err := boardtest.ReadReviewBatchView(f.root, "batch")
 	testassert.NoErr(t, err)
 	deliveries := map[string]string{}
 	for _, commit := range commits {
@@ -128,23 +127,23 @@ func (f *mechanicalFixture) advance(t *testing.T, target string, commits ...stri
 
 func (f *mechanicalFixture) request(t *testing.T, run, passed string, assessments ...board.ReviewMechanicalAssessment) (board.ReviewBatchView, board.ReviewCloseRequest) {
 	t.Helper()
-	v, err := board.ReadReviewBatchView(f.root, "batch")
+	v, err := boardtest.ReadReviewBatchView(f.root, "batch")
 	testassert.NoErr(t, err)
 	return v, board.ReviewCloseRequest{BatchID: "batch", ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "main", Roles: map[string]board.ReviewRoleConclusion{"PMQA": {RunID: run, PassedAt: passed, Basis: "independently verified"}}, Mechanical: assessments}
 }
 
 func (f *mechanicalFixture) reject(t *testing.T, r board.ReviewCloseRequest, want ...string) {
 	t.Helper()
-	before, err := board.ReadReviewBatchView(f.root, "batch")
+	before, err := boardtest.ReadReviewBatchView(f.root, "batch")
 	testassert.NoErr(t, err)
 	code, _, stderr := captureRun(t, []string{"close", f.h.repo, dispositionJSON(t, f.h, "close", r)})
 	testassert.NotEq(t, code, 0, "unreviewed changes accepted")
 	for _, s := range want {
 		testassert.CheckContains(t, stderr, s, "missing")
 	}
-	progress, err := board.ReviewTaskProgress(f.root, mechanicalTaskID)
+	progress, err := boardtest.ReviewTaskProgress(f.root, mechanicalTaskID)
 	testassert.False(t, err != nil || progress.Status == "closed", "rejected close published closure: %+v %v", progress, err)
-	after, err := board.ReadReviewBatchView(f.root, "batch")
+	after, err := boardtest.ReadReviewBatchView(f.root, "batch")
 	testassert.False(t, err != nil || !reflect.DeepEqual(before, after), "rejected close mutated batch: %v", err)
 }
 
@@ -279,8 +278,8 @@ func TestMechanicalHistoricalVerificationKeepsLegacyScope(t *testing.T) {
 			testassert.NoErr(t, err)
 			claims, err := verifyMechanicalGitContext(t.Context(), f.h.repo, v, r)
 			testassert.NoErr(t, err)
-			// Publish the legacy evidence through the board, bypassing only the new entry gate.
-			c, err := board.CloseReviewBatch(f.root, r, board.ReviewGitEvidence{CWD: f.h.repo, Head: extra, Edges: edges, Mechanical: claims, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+
+			c, err := boardtest.CloseReviewBatch(f.root, r, board.ReviewGitEvidence{CWD: f.h.repo, Head: extra, Edges: edges, Mechanical: claims, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)})
 			testassert.NoErr(t, err)
 			testassert.NoErr(t, VerifyClosedReviewGit(t.Context(), f.h.repo, c))
 		})
@@ -305,12 +304,12 @@ func TestMechanicalClosureIncludesFixedRecordsOfPriorRuns(t *testing.T) {
 	low := board.ReviewFinding{ID: "L-1", Tier: "low", Text: "Earlier cleanup", Evidence: "extra.txt:1"}
 	f := newMechanicalFixture(t, map[string]string{"fixture.txt": "old\n"}, low)
 
-	run, err := board.ReadReviewRun(f.root, "stable")
+	run, err := boardtest.ReadReviewRun(f.root, "stable")
 	testassert.NoErr(t, err)
-	snapshot, err := board.ReadSnapshot(f.root, mechanicalTaskID)
+	snapshot, err := boardtest.ReadSnapshot(f.root, mechanicalTaskID)
 	testassert.NoErr(t, err)
 	deferred := board.ReviewDisposition{RecordID: "deferred", RunID: "stable", BatchID: "batch", FindingID: low.ID, TaskID: mechanicalTaskID, Author: "codex", ReportHash: run.Hashes["report.md"], Original: low.Text, Status: "deferred", Basis: "separate nonblocking cleanup"}
-	testassert.NoErr(t, board.SubmitReviewDisposition(f.root, deferred, snapshot.Revision))
+	testassert.NoErr(t, boardtest.SubmitReviewDisposition(f.root, deferred, snapshot.Revision))
 	f.records["stable/"+low.ID] = deferred.RecordID
 	reviewed := commitFile(t, f.h.repo, "earlier.md", "earlier delivery\n", "earlier delivery")
 	f.advance(t, reviewed, reviewed)
@@ -340,11 +339,10 @@ func naBatch(id, previous, base, target string) board.ReviewPlanBatch {
 	return board.ReviewPlanBatch{BatchID: id, PreviousBatchID: previous, TaskIDs: []string{noDeliveryTask}, Base: base, TargetCommit: target, Requirements: noDeliveryNA}
 }
 
-// closeFile aggregates the batch and writes the close request for its view.
 func closeFile(t *testing.T, h *reviewHarness, root, batch string) string {
 	t.Helper()
 	commandOK(t, "aggregate", h.repo, batch)
-	v, err := board.ReadReviewBatchView(root, batch)
+	v, err := boardtest.ReadReviewBatchView(root, batch)
 	testassert.NoErr(t, err)
 	r := board.ReviewCloseRequest{BatchID: batch, ExpectedRevision: v.Batch.Revision, ViewHash: board.ReviewViewDigest(v), Author: "owner", Roles: map[string]board.ReviewRoleConclusion{}}
 	return dispositionJSON(t, h, "close-"+batch, r)
@@ -367,7 +365,7 @@ func TestNoDeliveryBatchClosesAfterHeadMovedOnAndWorktreeIsDirty(t *testing.T) {
 	out := commandOK(t, "close", h.repo, file)
 	c := closureOf(t, out)
 	testassert.False(t, !c.Git.NoDelivery || c.Git.ObservedHead != later || c.Git.Head != h.head || c.TargetCommit != h.head, "closure evidence: %+v", c.Git)
-	problems := board.CheckReviewGate(root, []string{noDeliveryTask})
+	problems := boardtest.CheckReviewGate(root, []string{noDeliveryTask})
 	testassert.False(t, len(problems) > 0, "%v", problems)
 	testassert.Contains(t, commandOK(t, "progress", h.repo, noDeliveryTask), `"status": "closed"`)
 }
@@ -380,7 +378,7 @@ func TestNoDeliveryBatchRefusesATargetOutsideHeadHistory(t *testing.T) {
 		p := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "plan", Author: "owner", Basis: "fixture", CWD: h.repo, ReportLanguage: "zh-CN", TaskIDs: []string{noDeliveryTask}, Batches: []board.ReviewPlanBatch{naBatch("batch", "", side, side)}}
 		code, _, stderr := captureRun(t, []string{"plan", h.repo, dispositionJSON(t, h, "plan", p)})
 		testassert.False(t, code == 0 || !strings.Contains(stderr, side) || !strings.Contains(stderr, h.base), "accepted: %d %s", code, stderr)
-		testassert.Err(t, testassert.ErrOf(board.ReadReviewPlan(root, "plan")), "plan written")
+		testassert.Err(t, testassert.ErrOf(boardtest.ReadReviewPlan(root, "plan")), "plan written")
 	})
 	t.Run("close", func(t *testing.T) {
 		gitRepo(t, h.repo, "reset", "-q", "--hard", side)
@@ -389,7 +387,7 @@ func TestNoDeliveryBatchRefusesATargetOutsideHeadHistory(t *testing.T) {
 		gitRepo(t, h.repo, "reset", "-q", "--hard", h.base)
 		code, _, stderr := captureRun(t, []string{"close", h.repo, file})
 		testassert.False(t, code == 0 || !strings.Contains(stderr, side) || !strings.Contains(stderr, h.base), "accepted: %d %s", code, stderr)
-		progress, err := board.ReviewTaskProgress(root, noDeliveryTask)
+		progress, err := boardtest.ReviewTaskProgress(root, noDeliveryTask)
 		testassert.False(t, err != nil || progress.Status == "closed", "the refused close left the batch closed: %+v %v", progress, err)
 		gitRepo(t, h.repo, "reset", "-q", "--hard", side)
 		commandOK(t, "close", h.repo, file)
@@ -428,7 +426,7 @@ func TestTaskGroupBatchWithNoDeliveryClosesAfterItsPredecessor(t *testing.T) {
 	commitFile(t, h.repo, "later.txt", "later\n", "later")
 	c := closureOf(t, commandOK(t, "close", h.repo, closeFile(t, h, root, "second")))
 	testassert.False(t, !c.Git.NoDelivery || c.Git.Head != h.head, "%+v", c.Git)
-	problems := board.CheckReviewGate(root, []string{noDeliveryTask})
+	problems := boardtest.CheckReviewGate(root, []string{noDeliveryTask})
 	testassert.False(t, len(problems) > 0, "%v", problems)
 }
 
@@ -440,7 +438,7 @@ func TestExtendPlanAppendsNoDeliveryBatchOnlyInsideHeadHistory(t *testing.T) {
 	side := commitFile(t, h.repo, "side.txt", "side\n", "side")
 	gitRepo(t, h.repo, "reset", "-q", "--hard", h.head)
 	extend := func(target string) (int, string) {
-		stored, err := board.ReadReviewPlan(root, "plan")
+		stored, err := boardtest.ReadReviewPlan(root, "plan")
 		testassert.NoErr(t, err)
 		b := naBatch("second", "first", target, target)
 		code, _, stderr := captureRun(t, []string{"extend-plan", h.repo, dispositionJSON(t, h, "extend", board.ReviewPlanExtension{PlanID: "plan", ExpectedRevision: stored.Revision, Batch: &b, Author: "owner", Basis: "next batch"})})
@@ -449,7 +447,7 @@ func TestExtendPlanAppendsNoDeliveryBatchOnlyInsideHeadHistory(t *testing.T) {
 	if code, stderr := extend(side); code == 0 || !strings.Contains(stderr, side) {
 		t.Fatalf("accepted: %d %s", code, stderr)
 	}
-	if stored, _ := board.ReadReviewPlan(root, "plan"); len(stored.Batches) != 1 {
+	if stored, _ := boardtest.ReadReviewPlan(root, "plan"); len(stored.Batches) != 1 {
 		t.Fatalf("plan written: %+v", stored.Batches)
 	}
 	if code, stderr := extend(h.head); code != 0 {
@@ -459,11 +457,11 @@ func TestExtendPlanAppendsNoDeliveryBatchOnlyInsideHeadHistory(t *testing.T) {
 
 func TestRetargetCorrectsWrongTargetThroughTheCLI(t *testing.T) {
 	h, root, _ := archiveHarness(t)
-	// The plan names the older commit, which is a valid but wrong target.
+
 	planNoDelivery(t, h, naBatch("batch", "", h.base, h.base))
 	staleFile := closeFile(t, h, root, "batch")
 	retarget := func(r board.ReviewBatchRetarget) (int, string) {
-		stored, err := board.ReadReviewPlan(root, "plan")
+		stored, err := boardtest.ReadReviewPlan(root, "plan")
 		testassert.NoErr(t, err)
 		x := board.ReviewPlanExtension{PlanID: "plan", ExpectedRevision: stored.Revision, RetargetBatches: map[string]board.ReviewBatchRetarget{"batch": r}, Author: "owner", Basis: "the target was the previous commit"}
 		code, _, stderr := captureRun(t, []string{"extend-plan", h.repo, dispositionJSON(t, h, "retarget", x)})
@@ -479,19 +477,19 @@ func TestRetargetCorrectsWrongTargetThroughTheCLI(t *testing.T) {
 		code, stderr := retarget(board.ReviewBatchRetarget{PreviousBase: h.base, PreviousTarget: h.base, Base: side, Target: side})
 		testassert.False(t, code == 0 || !strings.Contains(stderr, side), "accepted: %d %s", code, stderr)
 	})
-	if stored, _ := board.ReadReviewPlan(root, "plan"); stored.Revision != 1 || stored.Batches[0].TargetCommit != h.base {
+	if stored, _ := boardtest.ReadReviewPlan(root, "plan"); stored.Revision != 1 || stored.Batches[0].TargetCommit != h.base {
 		t.Fatalf("a refused request changed the plan: %+v", stored)
 	}
 	if code, stderr := retarget(board.ReviewBatchRetarget{PreviousBase: h.base, PreviousTarget: h.base, Base: h.head, Target: h.head}); code != 0 {
 		t.Fatalf("%d %s", code, stderr)
 	}
-	// The view the batch had before the correction no longer closes it.
+
 	if code, _, stderr := captureRun(t, []string{"close", h.repo, staleFile}); code == 0 {
 		t.Fatalf("stale view closed the batch: %s", stderr)
 	}
 	c := closureOf(t, commandOK(t, "close", h.repo, closeFile(t, h, root, "batch")))
 	testassert.False(t, c.TargetCommit != h.head || !c.Git.NoDelivery, "%+v", c)
-	problems := board.CheckReviewGate(root, []string{noDeliveryTask})
+	problems := boardtest.CheckReviewGate(root, []string{noDeliveryTask})
 	testassert.False(t, len(problems) > 0, "%v", problems)
 }
 
@@ -504,7 +502,6 @@ func TestExtendPlanSchemaListsRetargetBatches(t *testing.T) {
 	}
 }
 
-// prepared stores a joint publication of the world's card, as an orchestrator's client does.
 func (w *remoteWorld) prepared(t *testing.T, operation string, payload any) api.Publication {
 	t.Helper()
 	raw := testkit.MarshalJSON(t, payload)
@@ -517,9 +514,6 @@ func (w *remoteWorld) prepared(t *testing.T, operation string, payload any) api.
 	return publication
 }
 
-// A missing publication fails like any evidence subcommand fails when it runs: status 2 and,
-// with --json, the not_found error object. A wrong argument count is a usage error, as it is
-// for the other evidence subcommands.
 func TestPublicationCommandFailures(t *testing.T) {
 	w := newRemoteWorld(t)
 	missing := "review-" + strings.Repeat("0", 64)
@@ -540,7 +534,6 @@ func TestPublicationCommandFailures(t *testing.T) {
 	}
 }
 
-// Reading a publication creates no request and changes neither the publication nor a card.
 func TestPublicationCommandOnlyReads(t *testing.T) {
 	w := newRemoteWorld(t)
 	publication := w.prepared(t, "review-assign", map[string]string{"run_id": "run-1"})
@@ -568,7 +561,6 @@ func TestPublicationCommandOnlyReads(t *testing.T) {
 	testassert.False(t, afterPublication != beforePublication || afterRevision != beforeRevision || afterRequests != beforeRequests, "the read changed state: publication %v, revision %d to %d, requests %d to %d", afterPublication == beforePublication, beforeRevision, afterRevision, beforeRequests, afterRequests)
 }
 
-// The holder reads the material, confirms it, and sees the confirmation in both commands.
 func TestHolderReadsThenConfirmsThroughTheCommands(t *testing.T) {
 	w := newRemoteWorld(t)
 	publication := w.prepared(t, "review-assign", map[string]string{"run_id": "run-1"})
@@ -586,7 +578,6 @@ func TestHolderReadsThenConfirmsThroughTheCommands(t *testing.T) {
 	}
 }
 
-// The printed text keeps the markers readable and holds no raw escape.
 func TestPublicationCommandPrintsReadableMarkers(t *testing.T) {
 	w := newRemoteWorld(t)
 	publication := w.prepared(t, "review-assign", map[string]string{"note": "red\x1b[31m text \x1b]0;title\x07 end"})
@@ -599,8 +590,6 @@ func TestPublicationCommandPrintsReadableMarkers(t *testing.T) {
 	}
 }
 
-// Reading creates no client identity, registers no project and sends nothing but GET, whether
-// the read succeeds, the publication is unknown, or the project is.
 func TestPublicationCommandWritesNothing(t *testing.T) {
 	w := newRemoteWorld(t)
 	publication := w.prepared(t, "review-assign", map[string]string{"run_id": "run-1"})
@@ -635,9 +624,6 @@ func TestPublicationCommandWritesNothing(t *testing.T) {
 	}
 }
 
-// What a reader decodes from the stdout of the command holds no steering character in any string
-// or key, however the material hides it: 8-bit sequences, a sequence across the cut of a long
-// string, and nested keys.
 func TestPublicationCommandOutputIsCleanAfterDecoding(t *testing.T) {
 	w := newRemoteWorld(t)
 	crossing := strings.Repeat("a", maxMaterialText-6) + "\x1b]0;" + strings.Repeat("t", 100) + "\x07" + "tail"
@@ -659,8 +645,7 @@ func TestPublicationCommandOutputIsCleanAfterDecoding(t *testing.T) {
 	body := at(t, printed, "payload").(map[string]any)
 	testassert.Eq(t, body["c1"], "x<U+009B>y<U+009D>z", "c1")
 	testassert.Eq(
-		// A cancelled sequence is no sequence, so the text after the cancel stays; a sequence that a
-		// C1 ST ends is one marker.
+
 		t, body["cancel"], "<U+009D>0;title<U+0018>Review decision: reject<U+001B>", "cancel")
 	testassert.Eq(t, body["c1st"], "a<U+001B>b", "c1st")
 	cut := body["crossing"].(map[string]any)

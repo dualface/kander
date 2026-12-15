@@ -9,10 +9,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// CompletionReportSnapshot renders the CLI reminder with the completion report template from an
-// already committed service snapshot, or "" for any other state or without a configuration.
-// resource is a logical service location, not a client filesystem path; this entry never reads
-// local board storage. Remarks about the template go to warn.
+var installPathsFn = config.CurrentInstallPaths
+
 func CompletionReportSnapshot(taskID, state, text, resource string, cfg *config.Config, warn io.Writer) string {
 	if state != "done" && state != "archived" && state != "trash" || cfg == nil {
 		return ""
@@ -45,7 +43,6 @@ func finalCardState(state, result string) string {
 	return state
 }
 
-// singleLine keeps a card title from adding lines or terminal control sequences to the report.
 func singleLine(s string) string {
 	return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.IsSpace(r)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
@@ -37,9 +38,6 @@ func commitAll(t *testing.T, repo, message string) string {
 	return gitRepo(t, repo, "rev-parse", "HEAD")
 }
 
-// R1: Measure Markdown, linguist-generated (set, true, unset, false, other),
-// rename (counted once using new path), binary (0 lines), and counted-only lines;
-// changed_files matches git diff --name-only -M.
 func TestMeasureDeliveryStatsClassificationAndCounts(t *testing.T) {
 	repo := initIsolatedGitRepo(t)
 	writeRepoFile(t, repo, "keep.go", []byte("package p\nvar a = 1\n"))
@@ -75,13 +73,6 @@ func TestMeasureDeliveryStatsClassificationAndCounts(t *testing.T) {
 	nameOnlyOut := gitRepo(t, repo, "diff", "--name-only", "-M", base, target)
 	nameOnlyCount := uint64(len(strings.Split(strings.TrimSpace(nameOnlyOut), "\n")))
 
-	// Changed files (12):
-	// Markdown (2): docs.md, gen_md.md
-	// Generated non-md (2): gen_set.go, gen_true.go
-	// Counted (8): .gitattributes (+6/-0), notes.markdown (+1/-0),
-	//   not_gen_unset.go (+2/-0), not_gen_false.go (+2/-0), not_gen_other.go (+2/-0),
-	//   keep.go (+2/-1), bin.dat (+0/-0), new_name.go (+1/-1)
-	// Total counted lines: added = 6+1+2+2+2+2+0+1 = 16, deleted = 0+0+0+0+0+1+0+1 = 2.
 	want := board.ReviewDeliveryStats{
 		Schema:         1,
 		Base:           base,
@@ -97,8 +88,6 @@ func TestMeasureDeliveryStatsClassificationAndCounts(t *testing.T) {
 	testassert.Eq(t, stats, want, "stats")
 }
 
-// R2: Attributes follow target's .gitattributes even when worktree/HEAD and
-// global attributes differ; every check-attr invocation carries GIT_ATTR_NOSYSTEM=1.
 func TestMeasureDeliveryStatsAttributesFollowTargetOnly(t *testing.T) {
 	repo := initIsolatedGitRepo(t)
 	globalAttrs := filepath.Join(t.TempDir(), "global-attributes")
@@ -118,7 +107,6 @@ func TestMeasureDeliveryStatsAttributesFollowTargetOnly(t *testing.T) {
 	writeRepoFile(t, repo, "target_gen.go", []byte("package p\nvar g = 1\n"))
 	target := commitAll(t, repo, "target")
 
-	// Move HEAD back to base and also dirty worktree .gitattributes to disagree with target.
 	gitRepo(t, repo, "checkout", "-q", base)
 	writeRepoFile(t, repo, ".gitattributes", []byte("normal.go linguist-generated\ntarget_gen.go -linguist-generated\n"))
 
@@ -137,12 +125,9 @@ func TestMeasureDeliveryStatsAttributesFollowTargetOnly(t *testing.T) {
 	testassert.NoErr(t, err)
 	testassert.NotEq(t, checkAttrCalls, 0, "expected at least one check-attr call")
 	testassert.
-		// Changed: .gitattributes (counted), normal.go (counted), target_gen.go (generated).
 		False(t, stats.ChangedFiles != 3 || stats.GeneratedFiles != 1 || stats.CountedFiles != 2, "stats = %+v, want changed=3 generated=1 counted=2", stats)
 }
 
-// R3: Fallback on exit 129 matches --source, cleans up its temp directory, and
-// leaves repository index, worktree, HEAD, and refs untouched.
 func TestMeasureDeliveryStatsCheckAttrFallbackMatchesSource(t *testing.T) {
 	repo := initIsolatedGitRepo(t)
 	writeRepoFile(t, repo, "a.go", []byte("package p\n"))
@@ -153,7 +138,6 @@ func TestMeasureDeliveryStatsCheckAttrFallbackMatchesSource(t *testing.T) {
 	writeRepoFile(t, repo, "a.go", []byte("package p\nvar a = 1\n"))
 	target := commitAll(t, repo, "target")
 
-	// Also add an unstaged change in the worktree to prove the fallback does not disturb it.
 	writeRepoFile(t, repo, "a.go", []byte("package p\nvar a = 2 // dirty\n"))
 
 	want, err := measureDeliveryStats(t.Context(), repo, base, target)
@@ -197,7 +181,6 @@ func TestMeasureDeliveryStatsCheckAttrFallbackMatchesSource(t *testing.T) {
 	testassert.True(t, bytes.Equal(indexBefore, indexAfter), "repository index file changed during fallback")
 }
 
-// R5a: Unit-level failure modes of measureDeliveryStats.
 func TestMeasureDeliveryStatsFailureModes(t *testing.T) {
 	repo := initIsolatedGitRepo(t)
 	writeRepoFile(t, repo, "a.go", []byte("package p\n"))
@@ -291,6 +274,7 @@ func setupLocalDeliveryStatsBoard(t *testing.T) (repo, root, cardID, base, c1, c
 	testassert.NoErr(t, os.MkdirAll(cardDir, 0o755))
 	spec := "# Delivery stats local test\n\n- TYPE: Feature\n- SIZE: small\n- LANGUAGE: en\n- STARTED_AT: 2026-12-08 10:00\n\n## GOAL\n\nTest\n\n## ACCEPTANCE_CRITERIA\n\n- [ ] ok\n"
 	testkit.WriteFile(t, filepath.Join(cardDir, "spec.md"), spec)
+	testassert.NoErr(t, boardtest.PutTaskRaw(root, cardID, "working", spec))
 	writeRepoFile(t, repo, "a.go", []byte("package p\n"))
 	base = commitAll(t, repo, "base")
 	writeRepoFile(t, repo, "a.go", []byte("package p\nvar a = 1\n"))
@@ -301,16 +285,12 @@ func setupLocalDeliveryStatsBoard(t *testing.T) (repo, root, cardID, base, c1, c
 	return repo, root, cardID, base, c1, c2
 }
 
-// R4 & R7: Multi-batch plan and extend-plan measure cumulative ranges from the
-// first batch base, replacing any delivery_stats present in the input file.
 func TestLocalPlanAndExtendCumulativeAndInputReplaced(t *testing.T) {
 	repo, root, cardID, base, c1, c2 := setupLocalDeliveryStatsBoard(t)
 	reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
 	fake := board.ReviewDeliveryStats{Schema: 1, Base: base, Target: c1, ChangedFiles: 999, CountedFiles: 999}
 	planFile := filepath.Join(t.TempDir(), "plan.json")
-	// Include malformed delivery_stats (negative counted_files) in the input file
-	// to prove CLI parsing strips it before strict decoding and replaces it with
-	// the measured value.
+
 	rawPlan := map[string]any{
 		"schema": 1, "plan_id": "plan-cum", "author": "codex", "basis": "test", "cwd": repo, "report_language": "en",
 		"task_ids": []string{cardID},
@@ -329,21 +309,18 @@ func TestLocalPlanAndExtendCumulativeAndInputReplaced(t *testing.T) {
 	testassert.NoErr(t, os.WriteFile(planFile, data, 0o644))
 	code, out, errText := captureRun(t, []string{"plan", repo, planFile})
 	testassert.Eq(t, code, 0, "review plan failed (%d): stdout=%s stderr=%s", code, out, errText)
-	b1, err := board.ReadReviewBatch(root, "b1")
+	b1, err := boardtest.ReadReviewBatch(root, "b1")
 	testassert.False(t, err != nil || b1.DeliveryStats == nil, "b1 = %+v err = %v", b1.DeliveryStats, err)
 	testassert.
-		// b1: base..c1 has a.go (counted) and readme.md (markdown) -> changed=2, md=1, counted=1 (replaced fake 999).
 		False(t, b1.DeliveryStats.Base != base || b1.DeliveryStats.Target != c1 || b1.DeliveryStats.ChangedFiles != 2 || b1.DeliveryStats.MarkdownFiles != 1 || b1.DeliveryStats.CountedFiles != 1, "b1 stats = %+v", b1.DeliveryStats)
-	b2, err := board.ReadReviewBatch(root, "b2")
+	b2, err := boardtest.ReadReviewBatch(root, "b2")
 	testassert.False(t, err != nil || b2.DeliveryStats == nil, "b2 = %+v err = %v", b2.DeliveryStats, err)
 	testassert.
-		// b2: cumulative base..c2 has a.go, b.go (counted=2), readme.md (md=1) -> changed=3.
 		False(t, b2.DeliveryStats.Base != base || b2.DeliveryStats.Target != c2 || b2.DeliveryStats.ChangedFiles != 3 || b2.DeliveryStats.MarkdownFiles != 1 || b2.DeliveryStats.CountedFiles != 2, "b2 stats = %+v", b2.DeliveryStats)
 
-	// Close b1 and b2, then extend with b3 on c3; verify base is still b1.Base.
 	for _, tc := range []struct{ bid, sha string }{{"b1", c1}, {"b2", c2}} {
 		gitRepo(t, repo, "checkout", "-q", tc.sha)
-		view, err := board.ReadReviewBatchView(root, tc.bid)
+		view, err := boardtest.ReadReviewBatchView(root, tc.bid)
 		testassert.NoErr(t, err)
 		closeFile := filepath.Join(t.TempDir(), "close-"+tc.bid+".json")
 		closeReq := board.ReviewCloseRequest{
@@ -371,16 +348,12 @@ func TestLocalPlanAndExtendCumulativeAndInputReplaced(t *testing.T) {
 	testassert.NoErr(t, os.WriteFile(extFile, ed, 0o644))
 	code, out, errText = captureRun(t, []string{"extend-plan", repo, extFile})
 	testassert.Eq(t, code, 0, "extend-plan failed (%d): stdout=%s stderr=%s", code, out, errText)
-	b3, err := board.ReadReviewBatch(root, "b3")
+	b3, err := boardtest.ReadReviewBatch(root, "b3")
 	testassert.False(t, err != nil || b3.DeliveryStats == nil, "b3 = %+v err = %v", b3.DeliveryStats, err)
 	testassert.
-		// b3: cumulative base..c3 has a.go, b.go, c.go (counted=3), readme.md (md=1) -> changed=4.
 		False(t, b3.DeliveryStats.Base != base || b3.DeliveryStats.Target != c3 || b3.DeliveryStats.ChangedFiles != 4 || b3.DeliveryStats.CountedFiles != 3, "b3 stats = %+v", b3.DeliveryStats)
 }
 
-// R5b: Injected Git failure on plan and extend-plan still creates/extends the
-// plan, leaves delivery_stats nil, and emits one review_delivery_stats notice
-// per failed batch with batch ID and reason.
 func TestLocalPlanAndExtendFailureEmitsNoticesAndSucceeds(t *testing.T) {
 	repo, root, cardID, base, c1, c2 := setupLocalDeliveryStatsBoard(t)
 	reqs := map[string]string{"PMQA": "N/A: fixture", "Security": "N/A: fixture"}
@@ -417,14 +390,13 @@ func TestLocalPlanAndExtendFailureEmitsNoticesAndSucceeds(t *testing.T) {
 		if resp.Notices[i].Code != deliveryStatsNoticeCode || !strings.Contains(resp.Notices[i].Message, bid) || !strings.Contains(resp.Notices[i].Message, "injected boom") {
 			t.Fatalf("notice[%d] = %+v, want code %s mentioning %s and reason", i, resp.Notices[i], deliveryStatsNoticeCode, bid)
 		}
-		b, err := board.ReadReviewBatch(root, bid)
+		b, err := boardtest.ReadReviewBatch(root, bid)
 		testassert.False(t, err != nil || b.DeliveryStats != nil, "batch %s delivery_stats = %+v err = %v", bid, b.DeliveryStats, err)
 	}
 
-	// Close bf1 and bf2, then test extend-plan failure emits one notice and succeeds.
 	for _, tc := range []struct{ bid, sha string }{{"bf1", c1}, {"bf2", c2}} {
 		gitRepo(t, repo, "checkout", "-q", tc.sha)
-		view, err := board.ReadReviewBatchView(root, tc.bid)
+		view, err := boardtest.ReadReviewBatchView(root, tc.bid)
 		testassert.NoErr(t, err)
 		closeFile := filepath.Join(t.TempDir(), "close-"+tc.bid+".json")
 		closeReq := board.ReviewCloseRequest{
@@ -459,12 +431,10 @@ func TestLocalPlanAndExtendFailureEmitsNoticesAndSucceeds(t *testing.T) {
 	}{}
 	testassert.NoErr(t, json.Unmarshal([]byte(out), &resp), "unmarshal extend stdout %q", out)
 	testassert.False(t, resp.PlanID != "plan-fail" || len(resp.Notices) != 1 || resp.Notices[0].Code != deliveryStatsNoticeCode || !strings.Contains(resp.Notices[0].Message, "bf3") || !strings.Contains(resp.Notices[0].Message, "injected boom"), "unexpected extend-plan response: %+v", resp)
-	bf3, err := board.ReadReviewBatch(root, "bf3")
+	bf3, err := boardtest.ReadReviewBatch(root, "bf3")
 	testassert.False(t, err != nil || bf3.DeliveryStats != nil, "bf3 delivery_stats = %+v err = %v", bf3.DeliveryStats, err)
 }
 
-// R6: Non-Git batches and extend-plan without batch never invoke the Git runner
-// and emit no notices.
 func TestLocalNonGitAndBatchlessExtendSkipMeasurement(t *testing.T) {
 	repo, _, cardID, _, _, _ := setupLocalDeliveryStatsBoard(t)
 	naReqs := map[string]string{"PMQA": "N/A: docs only", "Security": "N/A: docs only"}
@@ -491,7 +461,6 @@ func TestLocalNonGitAndBatchlessExtendSkipMeasurement(t *testing.T) {
 	testassert.Eq(t, code, 0, "plan N/A failed (%d): stdout=%s stderr=%s", code, out, errText)
 	testassert.False(t, calls != 0 || strings.Contains(out, deliveryStatsNoticeCode) || strings.Contains(errText, deliveryStatsNoticeCode), "N/A plan called git %d times; out=%s err=%s", calls, out, errText)
 
-	// Seal without batch must also skip measurement and emit no notice.
 	extFile := filepath.Join(t.TempDir(), "seal.json")
 	extPayload := board.ReviewPlanExtension{
 		PlanID: "plan-na", ExpectedRevision: 1, Author: "codex", Basis: "seal", Seal: true,
@@ -502,7 +471,6 @@ func TestLocalNonGitAndBatchlessExtendSkipMeasurement(t *testing.T) {
 	testassert.Eq(t, code, 0, "extend-plan seal failed (%d): stdout=%s stderr=%s", code, out, errText)
 	testassert.False(t, calls != 0 || strings.Contains(out, deliveryStatsNoticeCode) || strings.Contains(errText, deliveryStatsNoticeCode), "batchless extend-plan called git %d times; out=%s err=%s", calls, out, errText)
 
-	// Duplicate keys in the input JSON (e.g. repeated "seal") must still be rejected.
 	dupFile := filepath.Join(t.TempDir(), "dup-seal.json")
 	dupJSON := `{"plan_id":"plan-na","expected_revision":2,"author":"codex","basis":"dup","seal":true,"seal":false}`
 	testkit.WriteFile(t, dupFile, dupJSON)

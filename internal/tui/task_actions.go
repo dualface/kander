@@ -30,7 +30,7 @@ type taskActionSource struct {
 	service  *remote.Session
 	root     string
 	snapshot board.Snapshot
-	warnings *board.WarningLog
+	warnings []string
 
 	startProblem   error
 	localExecution bool
@@ -86,19 +86,8 @@ func availableTaskActions(state, window string, startBlocked bool) []taskAction 
 	return actions
 }
 
-func loadTaskActionSource(id string) (taskActionSource, error) {
-	root, err := board.BoardRoot()
-	if err != nil {
-		return taskActionSource{}, err
-	}
-	warnings := &board.WarningLog{}
-	snapshot, err := board.ReadSnapshotWithWarnings(root, id, warnings)
-	source := taskActionSource{root: root, snapshot: snapshot, warnings: warnings}
-	if err != nil || snapshot.Entry.State != "backlog" {
-		return source, err
-	}
-	source.startProblem = checkStartProblem(snapshot.Entry, snapshot.Text)
-	return source, nil
+func loadTaskActionSource(_ string) (taskActionSource, error) {
+	return taskActionSource{}, fmt.Errorf("%s", t("actions.none"))
 }
 
 func (a *App) openTaskActions() {
@@ -112,6 +101,9 @@ func (a *App) openTaskActions() {
 	}
 	a.actionSequence++
 	id, sequence, load := selected.TaskID, a.actionSequence, a.LoadTaskActions
+	if load == nil {
+		load = loadTaskActionSource
+	}
 	a.TaskActions = &taskActions{id: id, sequence: sequence, loading: true}
 	a.resetMouseSelection()
 	a.pendingWork = func() any {
@@ -202,27 +194,13 @@ func runTaskAction(source taskActionSource, action taskAction, options board.Mov
 	case actionArchive:
 		target = "archived"
 	}
-	if source.service != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		revision := source.snapshot.Revision
-		_, err := source.service.MoveTask(ctx, source.snapshot.Entry.TaskID, api.Move{State: target, ExpectedRevision: &revision, Result: options.Result, Reason: options.Reason, Decision: options.Decision, DuplicateOf: options.DuplicateOf})
-		return target, nil, err
+	if source.service == nil {
+		return target, nil, fmt.Errorf("%s", t("actions.none"))
 	}
-	var err error
-	switch action {
-	case actionPick, actionBacklog:
-		_, err = board.MoveEntry(source.snapshot.Entry, source.root, target)
-	case actionArchive, actionTrash:
-		var pruned board.PruneReport
-		options.Pruned = &pruned
-		_, err = board.MoveWithOptions(source.snapshot.Entry, source.root, target, options)
-		if err == nil && action == actionArchive {
-			return target, board.PruneSummary(pruned), nil
-		}
-	default:
-		err = fmt.Errorf("%s", t("actions.none"))
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	revision := source.snapshot.Revision
+	_, err := source.service.MoveTask(ctx, source.snapshot.Entry.TaskID, api.Move{State: target, ExpectedRevision: &revision, Result: options.Result, Reason: options.Reason, Decision: options.Decision, DuplicateOf: options.DuplicateOf})
 	return target, nil, err
 }
 
@@ -305,8 +283,5 @@ func (a *App) renderTaskActions() (popupBox, string) {
 }
 
 func (source taskActionSource) warningMessages() []string {
-	if source.warnings == nil {
-		return nil
-	}
-	return source.warnings.Messages()
+	return source.warnings
 }

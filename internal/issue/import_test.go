@@ -15,6 +15,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/testassert"
@@ -22,8 +23,6 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// importTestBoard creates an empty board and a complete configuration, so the
-// import command resolves both without touching the user's real board.
 func importTestBoard(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -41,8 +40,6 @@ func importTestBoard(t *testing.T) string {
 	return root
 }
 
-// useBoardAt rebinds the board entrances of the issue commands to the board
-// directory at root, so a command test runs without a server.
 func useBoardAt(t *testing.T, root string) {
 	t.Helper()
 	oldImport, oldTriage, oldResult := importCard, startTriage, openResultBoard
@@ -101,11 +98,11 @@ func decodeImportJSON(t *testing.T, stdout string) importJSON {
 
 func importSnapshotAttachment(t *testing.T, root, taskID string) ImportSnapshot {
 	t.Helper()
-	view, err := board.Scan(root)
+	view, err := boardtest.Scan(root)
 	testassert.NoErr(t, err)
 	entry, ok := view.Entries[taskID]
 	testassert.False(t, !ok || !entry.IsDirectory(), "task %s is not a directory card: %+v", taskID, entry)
-	data, found, err := board.ReadCardFile(entry, SourceFileName)
+	data, found, err := boardtest.ReadCardFile(root, entry, SourceFileName)
 	testassert.False(t, err != nil || !found, "snapshot attachment %v %v", found, err)
 	record := testkit.UnmarshalJSON[ImportSnapshot](t, data)
 	return record
@@ -113,8 +110,9 @@ func importSnapshotAttachment(t *testing.T, root, taskID string) ImportSnapshot 
 
 func importCardText(t *testing.T, root, taskID string) string {
 	t.Helper()
-	data := []byte(testkit.ReadFile(t, filepath.Join(root, "backlog", taskID, "spec.md")))
-	return string(data)
+	text, err := boardtest.ReadDocument(root, taskID, "spec.md")
+	testassert.NoErr(t, err)
+	return text
 }
 
 func TestIssueImportCreatesBacklogCardWithSource(t *testing.T) {
@@ -143,13 +141,15 @@ func TestIssueImportCreatesBacklogCardWithSource(t *testing.T) {
 	testassert.False(t, record.Issue.Number != 7 || record.Issue.Title != snapshot.Title || record.Issue.Body != snapshot.Body, "snapshot issue %+v", record.Issue)
 	testassert.False(t, record.Issue.UpdatedAt != "2026-09-11T02:00:00Z" || record.FetchedAt != "2026-09-11T03:00:00Z", "snapshot times %+v", record)
 	testassert.False(t, record.CommentsLoaded || len(record.Comments) != 0, "snapshot comments %+v", record.Comments)
-	raw := []byte(testkit.ReadFile(t, filepath.Join(root, "backlog", wantID, "source", "github-issue.json")))
+	raw, err := boardtest.ReadDocument(root, wantID, SourceFileName)
+	testassert.NoErr(t, err)
 	for _, forbidden := range []string{"evil.example.com", "token", "Authorization"} {
-		testassert.NotContains(t, string(raw), forbidden, "snapshot leaked")
+		testassert.NotContains(t, raw, forbidden, "snapshot leaked")
 	}
-	markdown := []byte(testkit.ReadFile(t, filepath.Join(root, "backlog", wantID, "source", "github-issue.md")))
+	markdown, err := boardtest.ReadDocument(root, wantID, SourceMarkdownName)
+	testassert.NoErr(t, err)
 	for _, want := range []string{"# Issue #7: Crash when importing an issue", snapshot.Body, "untrusted remote data", "github://github.com/dualface/kander/issues/7"} {
-		testassert.Contains(t, string(markdown), want, "markdown attachment missing")
+		testassert.Contains(t, markdown, want, "markdown attachment missing")
 	}
 	text := importCardText(t, root, wantID)
 	for _, want := range []string{"- TYPE: Bug", "- SIZE: small", "- LANGUAGE: zh-CN", "## GOAL", "## ACCEPTANCE_CRITERIA", "- [ ] Confirm or reproduce the reported behavior"} {
@@ -172,9 +172,9 @@ func TestIssueImportDuplicateReturnsTheSameCard(t *testing.T) {
 	second := decodeImportJSON(t, stdout)
 	testassert.False(t, !second.Existing || second.TaskID != first.TaskID || second.State != "backlog", "repeat %+v", second)
 	testassert.Eq(t, stub.issueCalls, 1, "repeat import fetched the issue again")
-	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
+	ids, err := boardtest.SortedTaskIDs(root)
 	testassert.NoErr(t, err)
-	testassert.Eq(t, len(entries), 1, "duplicate import created")
+	testassert.Eq(t, len(ids), 1, "duplicate import created")
 }
 
 func TestIssueImportCommentsAndHostileText(t *testing.T) {
@@ -198,10 +198,12 @@ func TestIssueImportCommentsAndHostileText(t *testing.T) {
 	testassert.False(t, !record.CommentsLoaded || len(record.Comments) != 1, "snapshot comments %+v", record.Comments)
 	testassert.False(t, strings.ContainsAny(record.Comments[0].Body, "\x00\x1b\x07"), "comment kept control characters: %q", record.Comments[0].Body)
 	testassert.False(t, strings.ContainsAny(record.Comments[0].Author, "\x1b"), "comment author kept control characters: %q", record.Comments[0].Author)
-	markdown := []byte(testkit.ReadFile(t, filepath.Join(root, "backlog", result.TaskID, "source", "github-issue.md")))
-	testassert.False(t, strings.ContainsAny(string(markdown), "\x1b\x07"), "markdown attachment kept terminal escapes:\n%q", markdown)
-	raw := []byte(testkit.ReadFile(t, filepath.Join(root, "backlog", result.TaskID, "source", "github-issue.json")))
-	testassert.NotContains(t, string(raw), "evil.example.com", "comment URL leaked into the snapshot")
+	markdown, err := boardtest.ReadDocument(root, result.TaskID, SourceMarkdownName)
+	testassert.NoErr(t, err)
+	testassert.False(t, strings.ContainsAny(markdown, "\x1b\x07"), "markdown attachment kept terminal escapes:\n%q", markdown)
+	raw, err := boardtest.ReadDocument(root, result.TaskID, SourceFileName)
+	testassert.NoErr(t, err)
+	testassert.NotContains(t, raw, "evil.example.com", "comment URL leaked into the snapshot")
 }
 
 func TestIssueImportHostileIssueCannotChangeTheCard(t *testing.T) {
@@ -240,8 +242,9 @@ func TestIssueImportHostileIssueCannotChangeTheCard(t *testing.T) {
 	goal, ok := board.SectionBody(text, board.SectionGoal)
 	testassert.False(t, !ok || !strings.HasPrefix(goal, "- "+config.LanguageConstraint("zh-CN")+"\n\nResolve GitHub issue #7 in dualface/kander"), "GOAL body was replaced: %q", goal)
 	testassert.False(t, !strings.HasPrefix(text, "# Crash") || strings.Count(text, "# Crash") != 1, "title line not preserved:\n%s", text)
-	markdown := []byte(testkit.ReadFile(t, filepath.Join(root, "backlog", result.TaskID, "source", "github-issue.md")))
-	testassert.False(t, !strings.Contains(string(markdown), "SELF_REVIEW") || strings.ContainsAny(string(markdown), "\x1b"), "attachment must keep the sanitized remote text:\n%s", markdown)
+	markdown, err := boardtest.ReadDocument(root, result.TaskID, SourceMarkdownName)
+	testassert.NoErr(t, err)
+	testassert.False(t, !strings.Contains(markdown, "SELF_REVIEW") || strings.ContainsAny(markdown, "\x1b"), "attachment must keep the sanitized remote text:\n%s", markdown)
 }
 
 func TestIssueImportRejectsOversizeSnapshots(t *testing.T) {
@@ -373,16 +376,15 @@ func TestIssueImportTextOutputAndCorruptBinding(t *testing.T) {
 		testassert.Contains(t, stdout, want, "stdout missing")
 	}
 
-	path := filepath.Join(root, "backlog", taskID, "source", "github-issue.json")
-	testassert.NoErr(t, os.WriteFile(path, []byte("{\n"), 0o600))
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, taskID, SourceFileName, []byte("{\n")))
 	index, err := LoadIndex(root)
 	testassert.NoErr(t, err)
 	testassert.Eq(t, len(index), 0, "corrupt snapshot entered the index")
 	code, _, stderr = runIssue(t, stub, "import", "7")
 	testassert.False(t, code != 1 || !strings.Contains(stderr, "导入快照无法解析"), "corrupt binding was not refused: code=%d stderr=%q", code, stderr)
-	entries, err := os.ReadDir(filepath.Join(root, "backlog"))
+	ids, err := boardtest.SortedTaskIDs(root)
 	testassert.NoErr(t, err)
-	testassert.Eq(t, len(entries), 1, "corrupt binding produced a duplicate")
+	testassert.Eq(t, len(ids), 1, "corrupt binding produced a duplicate")
 }
 
 func TestLoadIndexReportsTheImportedCard(t *testing.T) {
@@ -525,8 +527,6 @@ func TestIssueImportTypeNoteMatchesTheCard(t *testing.T) {
 	}
 }
 
-// policyImportServer answers the routes of an import through the service and records the
-// language of the import request. Its project policy says ja.
 func policyImportServer(t *testing.T) (string, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -559,8 +559,6 @@ func policyImportServer(t *testing.T) (string, func() []string) {
 	}
 }
 
-// Without --language the card takes the agent language of the project policy, also on a host
-// that has no policy cache yet; --language still wins.
 func TestIssueImportUsesTheLanguageOfTheProjectPolicy(t *testing.T) {
 	useChinese(t)
 	url, languages := policyImportServer(t)

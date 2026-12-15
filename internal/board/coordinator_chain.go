@@ -245,47 +245,74 @@ func walkTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, old Co
 	return m, nil
 }
 
-func coordinatorAdvanceRounds(tx *Transaction, s Snapshot, m *CoordinatorMember, old CoordinatorMember, rounds []Dispatch, bound string) error {
+func coordinatorAdvanceRounds(tx *Transaction, s Snapshot, m *CoordinatorMember, old CoordinatorMember, rounds []Dispatch, bound string) (string, error) {
 	id := s.Entry.TaskID
 	position := int(old.DispatchSeq)
 	if old.Dispatch != nil {
 		at := slices.IndexFunc(rounds, func(d Dispatch) bool { return d.Input.ID == old.Dispatch.ID })
 		if at < 0 {
-			return coordinatorError("unbound member lacks dispatch termination and release originals")
+			return "", coordinatorError("unbound member lacks dispatch termination and release originals")
 		}
 		if d := rounds[at]; !workflow.CoordinatorAllows(coordinatorevidence.RoundOriginal{Base: d.Input.Base == old.Dispatch.Base, Kind: d.Input.Kind == old.Dispatch.Kind}) {
-			return coordinatorError("released dispatch facts changed")
+			return "", coordinatorError("released dispatch facts changed")
 		}
 		if err := coordinatorDispatchAdvance(tx, id, *old.Dispatch, rounds[at]); err != nil {
-			return err
+			return "", err
 		}
 		position = at
 	}
 	if position > len(rounds) {
-		return coordinatorError("dispatch chain regressed: " + id)
+		return "", coordinatorError("dispatch chain regressed: " + id)
 	}
 	for i := position; i < len(rounds); i++ {
 		d := rounds[i]
 		if d.Input.ID == bound {
 			if i != len(rounds)-1 {
-				return coordinatorError("unfinished previous dispatch: " + id)
+				return "", coordinatorError("unfinished previous dispatch: " + id)
 			}
 			break
 		}
 		switch {
 		case d.Release != nil:
 			if err := verifyCardRelease(tx, s, *d.Release); err != nil {
-				return err
+				return "", err
 			}
 			m.ReleasedDispatches = appendReference(m.ReleasedDispatches, ArtifactReference{id, dispatchPath(d.Input.ID, "release")})
 		case d.Settlement != nil:
 			m.ReleasedDispatches = appendReference(m.ReleasedDispatches, ArtifactReference{id, dispatchPath(d.Input.ID, "settlement")})
 		case workflow.CoordinatorAllows(coordinatorevidence.MaySkipRound{Successor: i+1 < len(rounds), Terminal: coordinatorDispatchTerminal(d.State)}):
 		default:
-			return coordinatorError("unbound member lacks dispatch termination and release originals")
+			return "", coordinatorError("unbound member lacks dispatch termination and release originals")
+		}
+		if d.Completed != nil {
+			if !workflow.CoordinatorAllows(coordinatorevidence.CompletionRecord{
+				Commit: true,
+				Valid:  dispatchCommitPattern.MatchString(d.Completed.DeliveryCommit),
+				Review: d.Completed.State == "review",
+				Done:   d.Completed.State == "done",
+			}) {
+				return "", coordinatorError("completion delivery mismatch: " + id)
+			}
+			if workflow.CoordinatorAllows(coordinatorevidence.CurrentReceipt{Completed: true, SameCycle: d.Cycle == m.Cycle}) {
+				m.DeliveryCommit = d.Completed.DeliveryCommit
+			}
+		}
+	}
+	applicableReceipt := ""
+	for _, d := range rounds {
+		if d.Input.ID == bound {
+			break
 		}
 		if workflow.CoordinatorAllows(coordinatorevidence.CurrentReceipt{Completed: d.Completed != nil, SameCycle: d.Cycle == m.Cycle}) {
-			m.DeliveryCommit = d.Completed.DeliveryCommit
+			if !workflow.CoordinatorAllows(coordinatorevidence.CompletionRecord{
+				Commit: true,
+				Valid:  dispatchCommitPattern.MatchString(d.Completed.DeliveryCommit),
+				Review: d.Completed.State == "review",
+				Done:   d.Completed.State == "done",
+			}) {
+				return "", coordinatorError("completion delivery mismatch: " + id)
+			}
+			applicableReceipt = d.Completed.DeliveryCommit
 		}
 	}
 
@@ -293,7 +320,7 @@ func coordinatorAdvanceRounds(tx *Transaction, s Snapshot, m *CoordinatorMember,
 	if bound != "" {
 		m.DispatchSeq--
 	}
-	return nil
+	return applicableReceipt, nil
 }
 
 func appendReference(refs []ArtifactReference, ref ArtifactReference) []ArtifactReference {

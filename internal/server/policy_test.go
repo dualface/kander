@@ -543,12 +543,7 @@ func TestPolicyImportAndMaintainLeaveThePolicyAlone(t *testing.T) {
 	}
 	policyBefore, auditBefore := f.files()
 	source := t.TempDir()
-	if err := board.InitStorage(source); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := board.NewTask(source, "chore", "imported", "Imported card", "en", false); err != nil {
-		t.Fatal(err)
-	}
+	v1NewTask(t, source, "chore", "imported", "Imported card", "en", false)
 	if _, err := f.srv.Import("golf", "", source); err != nil {
 		t.Fatal(err)
 	}

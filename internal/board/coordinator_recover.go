@@ -1,7 +1,6 @@
 package board
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -53,10 +52,6 @@ type CoordinatorConfirmation struct {
 
 func recoveryName(id string) string { return "recoveries/" + id + ".json" }
 
-func memberConfirmed(s Snapshot, old CoordinatorMember) bool {
-	return newMirrorKernel(old).confirmed(s, old)
-}
-
 func verifyCoordinatorRecoveries(tx *Transaction, c CoordinatorCheckpoint) error {
 	for _, r := range c.Recoveries {
 		var stored CoordinatorRecovery
@@ -92,11 +87,7 @@ func verifyCoordinatorRecoveries(tx *Transaction, c CoordinatorCheckpoint) error
 	return nil
 }
 
-func RecoverCoordinatorWithTransaction(ctx context.Context, root string, r CoordinatorRecover, observed uint64, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
-	return recoverCoordinatorWithRunner(ctx, fileTxRunner(root), r, observed, extensions...)
-}
-
-func recoverCoordinatorWithRunner(ctx context.Context, runFn txRunner, r CoordinatorRecover, observed uint64, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
+func (tx *Tx) RecoverCoordinatorFull(r CoordinatorRecover, observed uint64) (c CoordinatorCheckpoint, err error) {
 	if !taskGroupRe.MatchString(r.GroupID) || r.ExpectedRevision == 0 || r.ExpectedEpoch == 0 || strings.TrimSpace(r.Decision) == "" || strings.TrimSpace(r.Reason) == "" {
 		return c, kanbanError("board.recover_request_invalid")
 	}
@@ -104,9 +95,7 @@ func recoverCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coordin
 	if err != nil {
 		return c, err
 	}
-	scope := LockScope{Groups: []string{r.GroupID, reviewControlGroup, dispatchRegistry, taskStartGroup}, Tasks: []string{id}, ExclusiveBoard: true}
-	err = runFn(ctx, scope, func(tx *Transaction) error {
-		defer func() { tx.SetOperationResult(c) }()
+	err = tx.runBoardTx(func(tx *Transaction) error {
 		var exists bool
 		var e error
 		if c, exists, e = readCheckpoint(tx, r.GroupID); e != nil {
@@ -166,7 +155,7 @@ func recoverCoordinatorWithRunner(ctx context.Context, runFn txRunner, r Coordin
 			return e
 		}
 		return putCheckpoint(tx, &c)
-	}, extensions...)
+	})
 	return c, err
 }
 

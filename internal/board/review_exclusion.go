@@ -140,12 +140,8 @@ func voidReviewBatch(tx *Transaction, ids []string) (bool, error) {
 	return allowsPlanEvidence(planevidence.VoidBatch{Nonempty: len(ids) > 0, AllExcluded: allExcluded}), nil
 }
 
-func ReviewRemainingMembers(root string, ids []string) (remaining []string, err error) {
-	return reviewRemainingMembersWithRunner(fileTxRunner(root), ids)
-}
-
-func reviewRemainingMembersWithRunner(runFn txRunner, ids []string) (remaining []string, err error) {
-	err = runFn(nil, reviewScope(ids, true), func(tx *Transaction) error {
+func (r *ReadTx) ReviewRemainingMembers(ids []string) (remaining []string, err error) {
+	err = r.runBoardReadTx(func(tx *Transaction) error {
 		var e error
 		remaining, e = ReviewRemainingMembersInTransaction(tx, ids)
 		return e

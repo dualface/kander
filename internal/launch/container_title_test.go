@@ -20,6 +20,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
@@ -139,12 +140,12 @@ func TestChatAndTriagePlaceContainerWithLabel(t *testing.T) {
 func launchCoordinatorFixture(t *testing.T) (string, string, board.DispatchInput, board.CoordinatorCheckpoint) {
 	t.Helper()
 	root, task, _, in := launchWrapFixture(t)
-	s, e := board.ReadSnapshot(root, task)
+	s, e := boardtest.ReadSnapshot(root, task)
 	testassert.Nil(t, e)
 
 	text := strings.Replace(s.Text, "- TASK_GROUP:", "- TASK_GROUP: 20260908-launch-coordinator-group", 1)
-	testassert.NoErr(t, board.WithTransaction(root, board.LockScope{Tasks: []string{task}}, func(tx *board.Transaction) error { return tx.Put(task, "spec.md", text) }))
-	c, e := board.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: "20260908-launch-coordinator-group", Owner: "coordinator", Token: "one-session", Basis: "测试授权", Members: []string{task}})
+	testassert.NoErr(t, boardtest.PutDocumentRaw(root, task, "spec.md", []byte(text)))
+	c, e := boardtest.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: "20260908-launch-coordinator-group", Owner: "coordinator", Token: "one-session", Basis: "测试授权", Members: []string{task}})
 	testassert.Nil(t, e)
 	return root, task, in, c
 }
@@ -198,7 +199,7 @@ func TestCoordinatorCommandRejectsInvalidInputBeforeClaim(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "request.json")
 	testassert.NoErr(t, os.WriteFile(p, []byte(`{"group_id":"x","group_id":"y"}`), 0600))
 	testassert.NotEq(t, RunCoordinatorRemote([]string{"claim", p}), 0, "ambiguous JSON accepted")
-	after, e := board.ReadCoordinatorCheckpoint(root, c.GroupID)
+	after, e := boardtest.ReadCoordinatorCheckpoint(root, c.GroupID)
 	testassert.False(t, e != nil || !reflect.DeepEqual(c, after), "invalid command changed checkpoint", e)
 }
 
@@ -435,13 +436,13 @@ func closeIntegrationReview(t *testing.T, root, task, language, cwd, base, head 
 		}))
 		return
 	}
-	testassert.NoErr(t, board.CreateReviewPlan(root, plan))
-	view, err := board.ReadReviewBatchView(root, "wrap-batch")
+	testassert.NoErr(t, boardtest.CreateReviewPlan(root, plan))
+	view, err := boardtest.ReadReviewBatchView(root, "wrap-batch")
 	testassert.NoErr(t, err)
 	request := board.ReviewCloseRequest{BatchID: "wrap-batch", ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "fixture", Roles: map[string]board.ReviewRoleConclusion{}}
 	edges, _, err := board.ReviewClosureEdges(view, request)
 	testassert.NoErr(t, err)
-	testassert.NoErr(t, testassert.ErrOf(board.CloseReviewBatch(root, request, board.ReviewGitEvidence{CWD: cwd, Head: head, Edges: edges, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)})))
+	testassert.NoErr(t, testassert.ErrOf(boardtest.CloseReviewBatch(root, request, board.ReviewGitEvidence{CWD: cwd, Head: head, Edges: edges, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)})))
 }
 
 func TestVerifyDispatchRebaseUsesClosedFinalTargetAfterAdvance(t *testing.T) {
