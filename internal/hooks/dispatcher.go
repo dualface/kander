@@ -356,14 +356,20 @@ func (d *Dispatcher) ingestLocked(ctx context.Context, serverKey, epoch string, 
 			sawUninitialized = true
 			continue
 		}
-		hookMaxSeq := maxSeq
-		if cur.Epoch == epoch && cur.LastSeq > hookMaxSeq {
-			hookMaxSeq = cur.LastSeq
+		if !allowBackfill {
+			hookMaxSeq := maxSeq
+			if cur.Epoch == epoch && cur.LastSeq > hookMaxSeq {
+				hookMaxSeq = cur.LastSeq
+			}
+			cursorUpdates[def.Name] = hookMaxSeq
 		}
-		cursorUpdates[def.Name] = hookMaxSeq
 
 		for _, ev := range events {
-			if !allowBackfill && cur.Epoch == epoch && ev.Seq <= cur.LastSeq {
+			if allowBackfill {
+				if cur.Epoch == epoch && ev.Seq <= cur.InitialSeq {
+					continue
+				}
+			} else if cur.Epoch == epoch && ev.Seq <= cur.LastSeq {
 				continue
 			}
 			if ok, _ := Matches(def, serverKey, ev); ok {

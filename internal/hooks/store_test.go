@@ -139,6 +139,34 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 	if err != nil || noRegress.LastSeq != 12 || noRegress.ResetCount != 1 {
 		t.Fatalf("AdvanceCursor non-regressing = (%+v, %v)", noRegress, err)
 	}
+	if noRegress.InitialSeq != 5 {
+		t.Fatalf("InitialSeq after epoch rotation and advance = %d, want 5", noRegress.InitialSeq)
+	}
+
+	if err := store.EnsureProjectRecoveryCursor(ctx, "local", "p-1", "ep2", 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureProjectRecoveryCursor(ctx, "local", "p-1", "ep2", 20); err != nil {
+		t.Fatal(err)
+	}
+	recMap, err := store.ListProjectRecoveryCursors(ctx, "local")
+	if err != nil || recMap["p-1"].LastSeq != 10 {
+		t.Fatalf("EnsureProjectRecoveryCursor must preserve earlier same-epoch seq: %+v err=%v", recMap, err)
+	}
+	if err := store.AdvanceProjectRecoveryCursor(ctx, "local", "p-1", "ep2", 15); err != nil {
+		t.Fatal(err)
+	}
+	recMap, err = store.ListProjectRecoveryCursors(ctx, "local")
+	if err != nil || recMap["p-1"].LastSeq != 15 {
+		t.Fatalf("AdvanceProjectRecoveryCursor = %+v err=%v", recMap, err)
+	}
+	if err := store.DeleteProjectRecoveryCursor(ctx, "local", "p-1"); err != nil {
+		t.Fatal(err)
+	}
+	recMap, err = store.ListProjectRecoveryCursors(ctx, "local")
+	if err != nil || len(recMap) != 0 {
+		t.Fatalf("DeleteProjectRecoveryCursor left %+v err=%v", recMap, err)
+	}
 }
 
 func TestStoreMinPinnedSeqStalenessCap(t *testing.T) {

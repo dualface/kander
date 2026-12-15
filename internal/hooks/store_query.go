@@ -134,8 +134,12 @@ func InspectReadOnly(ctx context.Context, dbPath string, opts InspectOptions) (R
 		if err != nil {
 			return err
 		}
+		cursorCols, err := inspectTableColumns(ctx, q, "hook_cursors")
+		if err != nil {
+			return err
+		}
 
-		cursors, err := queryCursors(ctx, q, opts.ServerKey)
+		cursors, err := queryCursorsWithInitialSeq(ctx, q, opts.ServerKey, cursorCols["initial_seq"])
 		if err != nil {
 			return err
 		}

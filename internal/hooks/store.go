@@ -72,6 +72,7 @@ CREATE TABLE hook_cursors (
 	hook_name     TEXT    NOT NULL,
 	epoch         TEXT    NOT NULL,
 	last_seq      INTEGER NOT NULL,
+	initial_seq   INTEGER NOT NULL DEFAULT 0,
 	reset_count   INTEGER NOT NULL DEFAULT 0,
 	last_reset_at TEXT    NOT NULL DEFAULT '',
 	updated_at    TEXT    NOT NULL,
@@ -111,6 +112,7 @@ type Cursor struct {
 	HookName    string
 	Epoch       string
 	LastSeq     uint64
+	InitialSeq  uint64
 	ResetCount  uint64
 	LastResetAt time.Time
 	UpdatedAt   time.Time
@@ -252,6 +254,9 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 			return nil, errors.Join(err, writer.Close())
 		}
 	}
+	if err := ensureHookRecoveryExtensions(context.Background(), writer); err != nil {
+		return nil, errors.Join(err, writer.Close())
+	}
 
 	reader, err := openDispatchReaderDB(absPath, false)
 	if err != nil {
@@ -312,9 +317,9 @@ func (s *Store) EnsureCursorTail(ctx context.Context, serverKey, hookName, epoch
 	nowStr := now.Format(time.RFC3339Nano)
 	nowNS := now.UnixNano()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, reset_count, last_reset_at, updated_at, updated_at_ns)
-		 VALUES (?, ?, ?, ?, 0, '', ?, ?)`,
-		serverKey, hookName, epoch, int64(headSeq), nowStr, nowNS,
+		`INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, initial_seq, reset_count, last_reset_at, updated_at, updated_at_ns)
+		 VALUES (?, ?, ?, ?, ?, 0, '', ?, ?)`,
+		serverKey, hookName, epoch, int64(headSeq), int64(headSeq), nowStr, nowNS,
 	); err != nil {
 		return Cursor{}, false, err
 	}
@@ -322,11 +327,12 @@ func (s *Store) EnsureCursorTail(ctx context.Context, serverKey, hookName, epoch
 		return Cursor{}, false, err
 	}
 	return Cursor{
-		ServerKey: serverKey,
-		HookName:  hookName,
-		Epoch:     epoch,
-		LastSeq:   headSeq,
-		UpdatedAt: now,
+		ServerKey:  serverKey,
+		HookName:   hookName,
+		Epoch:      epoch,
+		LastSeq:    headSeq,
+		InitialSeq: headSeq,
+		UpdatedAt:  now,
 	}, true, nil
 }
 
@@ -352,16 +358,17 @@ func (s *Store) RecordCursorReset(ctx context.Context, serverKey, hookName, newE
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, reset_count, last_reset_at, updated_at, updated_at_ns)
-		 VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+		`INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, initial_seq, reset_count, last_reset_at, updated_at, updated_at_ns)
+		 VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
 		 ON CONFLICT (server_key, hook_name) DO UPDATE SET
+		   initial_seq = CASE WHEN hook_cursors.epoch = excluded.epoch THEN hook_cursors.initial_seq ELSE excluded.initial_seq END,
 		   epoch = excluded.epoch,
 		   last_seq = excluded.last_seq,
 		   reset_count = hook_cursors.reset_count + 1,
 		   last_reset_at = excluded.last_reset_at,
 		   updated_at = excluded.updated_at,
 		   updated_at_ns = excluded.updated_at_ns`,
-		serverKey, hookName, newEpoch, int64(newSeq), nowStr, nowStr, nowNS,
+		serverKey, hookName, newEpoch, int64(newSeq), int64(newSeq), nowStr, nowStr, nowNS,
 	); err != nil {
 		return Cursor{}, err
 	}
@@ -876,13 +883,13 @@ func isSQLiteCorrupt(err error) bool {
 
 func queryCursor(ctx context.Context, q sqlQueryRunner, serverKey, hookName string) (Cursor, bool, error) {
 	var c Cursor
-	var lastSeq, resetCount, updatedNS int64
+	var lastSeq, initialSeq, resetCount, updatedNS int64
 	var lastResetStr, updatedStr string
 	err := q.QueryRowContext(ctx,
-		`SELECT server_key, hook_name, epoch, last_seq, reset_count, last_reset_at, updated_at, updated_at_ns
+		`SELECT server_key, hook_name, epoch, last_seq, initial_seq, reset_count, last_reset_at, updated_at, updated_at_ns
 		 FROM hook_cursors WHERE server_key = ? AND hook_name = ?`,
 		serverKey, hookName,
-	).Scan(&c.ServerKey, &c.HookName, &c.Epoch, &lastSeq, &resetCount, &lastResetStr, &updatedStr, &updatedNS)
+	).Scan(&c.ServerKey, &c.HookName, &c.Epoch, &lastSeq, &initialSeq, &resetCount, &lastResetStr, &updatedStr, &updatedNS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Cursor{}, false, nil
 	}
@@ -890,6 +897,7 @@ func queryCursor(ctx context.Context, q sqlQueryRunner, serverKey, hookName stri
 		return Cursor{}, false, err
 	}
 	c.LastSeq = uint64(max(lastSeq, 0))
+	c.InitialSeq = uint64(max(initialSeq, 0))
 	c.ResetCount = uint64(max(resetCount, 0))
 	if lastResetStr != "" {
 		if parsed, err := time.Parse(time.RFC3339Nano, lastResetStr); err == nil {
@@ -907,50 +915,5 @@ func queryCursor(ctx context.Context, q sqlQueryRunner, serverKey, hookName stri
 }
 
 func queryCursors(ctx context.Context, q sqlQueryRunner, serverKey string) ([]Cursor, error) {
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if strings.TrimSpace(serverKey) != "" {
-		rows, err = q.QueryContext(ctx,
-			`SELECT server_key, hook_name, epoch, last_seq, reset_count, last_reset_at, updated_at, updated_at_ns
-			 FROM hook_cursors WHERE server_key = ? ORDER BY server_key ASC, hook_name ASC`,
-			NormalizeServerKey(serverKey),
-		)
-	} else {
-		rows, err = q.QueryContext(ctx,
-			`SELECT server_key, hook_name, epoch, last_seq, reset_count, last_reset_at, updated_at, updated_at_ns
-			 FROM hook_cursors ORDER BY server_key ASC, hook_name ASC`,
-		)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []Cursor
-	for rows.Next() {
-		var c Cursor
-		var lastSeq, resetCount, updatedNS int64
-		var lastResetStr, updatedStr string
-		if err := rows.Scan(&c.ServerKey, &c.HookName, &c.Epoch, &lastSeq, &resetCount, &lastResetStr, &updatedStr, &updatedNS); err != nil {
-			return nil, err
-		}
-		c.LastSeq = uint64(max(lastSeq, 0))
-		c.ResetCount = uint64(max(resetCount, 0))
-		if lastResetStr != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, lastResetStr); err == nil {
-				c.LastResetAt = parsed.UTC()
-			}
-		}
-		if updatedNS > 0 {
-			c.UpdatedAt = time.Unix(0, updatedNS).UTC()
-		} else if updatedStr != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
-				c.UpdatedAt = parsed.UTC()
-			}
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return queryCursorsWithInitialSeq(ctx, q, serverKey, true)
 }
