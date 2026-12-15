@@ -189,16 +189,16 @@ func (tx *Tx) PutClaim(c StoredClaim) error {
 		`INSERT INTO claims (task_id, client_id, execution_id, owner, generation, status, expires_at, renewed_at, start_order_id, payload, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(task_id) DO UPDATE SET
-		 	client_id = excluded.client_id,
-		 	execution_id = excluded.execution_id,
-		 	owner = excluded.owner,
-		 	generation = excluded.generation,
-		 	status = excluded.status,
-		 	expires_at = excluded.expires_at,
-		 	renewed_at = excluded.renewed_at,
-		 	start_order_id = excluded.start_order_id,
-		 	payload = excluded.payload,
-		 	updated_at = excluded.updated_at`,
+			client_id = excluded.client_id,
+			execution_id = excluded.execution_id,
+			owner = excluded.owner,
+			generation = excluded.generation,
+			status = excluded.status,
+			expires_at = excluded.expires_at,
+			renewed_at = excluded.renewed_at,
+			start_order_id = excluded.start_order_id,
+			payload = excluded.payload,
+			updated_at = excluded.updated_at`,
 		c.TaskID, c.ClientID, c.ExecutionID, c.Owner, formatUint64(c.Generation), c.Status, c.ExpiresAt, c.RenewedAt, c.StartOrderID, c.Payload, updatedAt,
 	)
 	return err
@@ -273,15 +273,15 @@ func (tx *Tx) PutGroupClaim(c StoredGroupClaim) error {
 		`INSERT INTO group_claims (group_id, client_id, execution_id, owner, generation, status, expires_at, renewed_at, payload, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(group_id) DO UPDATE SET
-		 	client_id = excluded.client_id,
-		 	execution_id = excluded.execution_id,
-		 	owner = excluded.owner,
-		 	generation = excluded.generation,
-		 	status = excluded.status,
-		 	expires_at = excluded.expires_at,
-		 	renewed_at = excluded.renewed_at,
-		 	payload = excluded.payload,
-		 	updated_at = excluded.updated_at`,
+			client_id = excluded.client_id,
+			execution_id = excluded.execution_id,
+			owner = excluded.owner,
+			generation = excluded.generation,
+			status = excluded.status,
+			expires_at = excluded.expires_at,
+			renewed_at = excluded.renewed_at,
+			payload = excluded.payload,
+			updated_at = excluded.updated_at`,
 		c.GroupID, c.ClientID, c.ExecutionID, c.Owner, formatUint64(c.Generation), c.Status, c.ExpiresAt, c.RenewedAt, c.Payload, updatedAt,
 	)
 	return err
@@ -355,12 +355,12 @@ func (tx *Tx) PutStartOrder(o StoredStartOrder) error {
 		`INSERT INTO start_orders (order_id, task_id, target_client_id, status, expires_at, payload, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(order_id) DO UPDATE SET
-		 	task_id = excluded.task_id,
-		 	target_client_id = excluded.target_client_id,
-		 	status = excluded.status,
-		 	expires_at = excluded.expires_at,
-		 	payload = excluded.payload,
-		 	updated_at = excluded.updated_at`,
+			task_id = excluded.task_id,
+			target_client_id = excluded.target_client_id,
+			status = excluded.status,
+			expires_at = excluded.expires_at,
+			payload = excluded.payload,
+			updated_at = excluded.updated_at`,
 		o.OrderID, o.TaskID, o.TargetClientID, o.Status, o.ExpiresAt, o.Payload, updatedAt,
 	)
 	return err
@@ -416,15 +416,15 @@ func (tx *Tx) PutReceipt(rec StoredReceipt) error {
 		`INSERT INTO receipts (receipt_key, idempotency_key, operation, digest, status, is_live, http_status, body, payload, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(receipt_key) DO UPDATE SET
-		 	idempotency_key = excluded.idempotency_key,
-		 	operation = excluded.operation,
-		 	digest = excluded.digest,
-		 	status = excluded.status,
-		 	is_live = excluded.is_live,
-		 	http_status = excluded.http_status,
-		 	body = excluded.body,
-		 	payload = excluded.payload,
-		 	created_at = excluded.created_at`,
+			idempotency_key = excluded.idempotency_key,
+			operation = excluded.operation,
+			digest = excluded.digest,
+			status = excluded.status,
+			is_live = excluded.is_live,
+			http_status = excluded.http_status,
+			body = excluded.body,
+			payload = excluded.payload,
+			created_at = excluded.created_at`,
 		rec.ReceiptKey, rec.IdempotencyKey, rec.Operation, rec.Digest, rec.Status, liveInt, rec.HTTPStatus, body, payload, createdAt,
 	)
 	return err
@@ -508,8 +508,8 @@ func (tx *Tx) PutRosterPart(kind, subjectKey string, partIndex int, payload []by
 		`INSERT INTO roster_parts (kind, subject_key, part_index, payload, created_at)
 		 VALUES (?, ?, ?, ?, ?)
 		 ON CONFLICT(kind, subject_key, part_index) DO UPDATE SET
-		 	payload = excluded.payload,
-		 	created_at = excluded.created_at`,
+			payload = excluded.payload,
+			created_at = excluded.created_at`,
 		kind, subjectKey, partIndex, payload, tx.nowText(),
 	)
 	return err
@@ -604,11 +604,11 @@ func (tx *Tx) PutPolicy(p StoredPolicy) error {
 		`INSERT INTO project_policy (id, epoch, revision, values_json, updated_at, updated_by)
 		 VALUES (1, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
-		 	epoch = excluded.epoch,
-		 	revision = excluded.revision,
-		 	values_json = excluded.values_json,
-		 	updated_at = excluded.updated_at,
-		 	updated_by = excluded.updated_by`,
+			epoch = excluded.epoch,
+			revision = excluded.revision,
+			values_json = excluded.values_json,
+			updated_at = excluded.updated_at,
+			updated_by = excluded.updated_by`,
 		p.Epoch, formatUint64(p.Revision), p.ValuesJSON, p.UpdatedAt, p.UpdatedBy,
 	)
 	return err
