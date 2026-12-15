@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -47,6 +48,7 @@ type hookServerLoop struct {
 type hookAgent struct {
 	o          Options
 	log        *slog.Logger
+	reg        *hooks.Registry
 	store      *hooks.Store
 	dispatcher *hooks.Dispatcher
 
@@ -86,68 +88,80 @@ func (w *loop) startHooks(ctx context.Context) {
 		}
 		hooksDir = resolved
 	}
-	store, err := hooks.OpenStore(filepath.Join(o.Home, hooks.DispatchDBName), o.Now)
-	if err != nil {
-		o.Logger.Error("workstation hook dispatch store could not be opened; hooks disabled", "error", err)
-		return
-	}
 	reg := hooks.NewRegistry("", hooksDir, hooks.LoadOptions{
 		Role:           hooks.HostRoleWorker,
 		AllowExecHooks: true,
 	})
-	webhookDriver := hooks.NewWebhookDriver(hooks.WebhookDriverOptions{
-		AllowPrivateWebhookTargets: true,
-		LookupEnv:                  lookupProcessEnv,
-		Now:                        o.Now,
-		Version:                    o.Version(),
-	})
-	execDriver := hooks.NewExecDriver(hooks.ExecDriverOptions{
-		BaseEnv: process.Environ,
-		Now:     o.Now,
-	})
 	h := &hookAgent{
 		o:       o,
 		log:     o.Logger.With("component", "hooks"),
-		store:   store,
+		reg:     reg,
 		servers: map[string]hookServerEntry{},
 		loops:   map[string]*hookServerLoop{},
 	}
-	disp, err := hooks.NewDispatcher(hooks.DispatcherOptions{
-		Store:                store,
-		Registry:             reg,
-		Webhook:              webhookDriver,
-		Exec:                 execDriver,
-		RescanInterval:       o.HostRescan,
-		ProjectRoot:          h.resolveProjectRoot,
-		ServerURL:            h.resolveServerURL,
-		Logger:               h.log,
-		Now:                  o.Now,
-		CloseStoreOnShutdown: false,
-	})
-	if err != nil {
-		_ = store.Close()
-		o.Logger.Error("workstation hook dispatcher could not be created; hooks disabled", "error", err)
-		return
-	}
-	h.dispatcher = disp
-	for _, rep := range reg.Reports() {
+	for _, rep := range reg.Load() {
 		if rep.Err != nil {
 			h.log.Warn("workstation hook definition load error", "hook", rep.Name, "path", rep.Path, "error", rep.Err)
 		}
 	}
 	hookCtx, cancel := context.WithCancel(ctx)
-	if err := disp.Start(hookCtx); err != nil {
-		cancel()
-		_ = store.Close()
-		o.Logger.Error("workstation hook dispatcher could not be started; hooks disabled", "error", err)
-		return
-	}
 	h.wg.Add(1)
 	go h.supervise(hookCtx)
 	w.hooksStop = func() {
 		cancel()
 		h.wg.Wait()
 	}
+}
+
+func (h *hookAgent) ensureDispatcher(ctx context.Context) bool {
+	if h.dispatcher != nil {
+		return true
+	}
+	store, err := hooks.OpenStore(filepath.Join(h.o.Home, hooks.DispatchDBName), h.o.Now)
+	if err != nil {
+		h.log.Error("workstation hook dispatch store could not be opened; hooks disabled", "error", err)
+		return false
+	}
+	webhookDriver := hooks.NewWebhookDriver(hooks.WebhookDriverOptions{
+		AllowPrivateWebhookTargets: true,
+		LookupEnv:                  lookupProcessEnv,
+		Now:                        h.o.Now,
+		Version:                    h.o.Version(),
+	})
+	execDriver := hooks.NewExecDriver(hooks.ExecDriverOptions{
+		BaseEnv: process.Environ,
+		Now:     h.o.Now,
+	})
+	disp, err := hooks.NewDispatcher(hooks.DispatcherOptions{
+		Store:                store,
+		Registry:             h.reg,
+		Webhook:              webhookDriver,
+		Exec:                 execDriver,
+		RescanInterval:       h.o.HostRescan,
+		ProjectRoot:          h.resolveProjectRoot,
+		ServerURL:            h.resolveServerURL,
+		Logger:               h.log,
+		Now:                  h.o.Now,
+		CloseStoreOnShutdown: false,
+	})
+	if err != nil {
+		_ = store.Close()
+		h.log.Error("workstation hook dispatcher could not be created; hooks disabled", "error", err)
+		return false
+	}
+	if err := disp.Start(ctx); err != nil {
+		_ = store.Close()
+		h.log.Error("workstation hook dispatcher could not be started; hooks disabled", "error", err)
+		return false
+	}
+	h.store = store
+	h.dispatcher = disp
+	return true
+}
+
+func (h *hookAgent) dispatchDBExists() bool {
+	_, err := os.Lstat(filepath.Join(h.o.Home, hooks.DispatchDBName))
+	return err == nil
 }
 
 func (w *loop) stopHooks() {
@@ -243,7 +257,7 @@ func (h *hookAgent) updateRegistrations(projects []remote.ProjectRegistration) m
 }
 
 func (h *hookAgent) hasEnabledHooks() bool {
-	for _, def := range h.dispatcher.Registry().Active() {
+	for _, def := range h.reg.Active() {
 		if def.IsEnabled() {
 			return true
 		}
@@ -260,28 +274,49 @@ func (h *hookAgent) supervise(ctx context.Context) {
 		}
 		h.mu.Unlock()
 		h.loopWG.Wait()
-		drainCtx, drainCancel := context.WithTimeout(context.Background(), defaultHookShutdownTimeout)
-		defer drainCancel()
-		if err := h.dispatcher.Shutdown(drainCtx); err != nil {
-			h.log.Warn("workstation hook dispatcher shutdown failed", "error", err)
+		if h.dispatcher != nil {
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), defaultHookShutdownTimeout)
+			defer drainCancel()
+			if err := h.dispatcher.Shutdown(drainCtx); err != nil {
+				h.log.Warn("workstation hook dispatcher shutdown failed", "error", err)
+			}
 		}
-		if err := h.store.Close(); err != nil {
-			h.log.Warn("workstation hook dispatch store close failed", "error", err)
+		if h.store != nil {
+			if err := h.store.Close(); err != nil {
+				h.log.Warn("workstation hook dispatch store close failed", "error", err)
+			}
 		}
 		h.wg.Done()
 	}()
 	ticker := time.NewTicker(h.o.HostRescan)
 	defer ticker.Stop()
 	for {
-		record, err := remote.ReadHostRecord(h.o.Home)
-		if err != nil {
-			h.log.Warn("host.json could not be read for hooks", "error", err)
-		} else {
-			grouped := h.updateRegistrations(record.Projects)
-			if h.hasEnabledHooks() {
-				h.reconcileLoops(ctx, grouped)
+		if h.dispatcher == nil {
+			if changed, reports := h.reg.ReloadIfChanged(); changed {
+				for _, rep := range reports {
+					if rep.Err != nil {
+						h.log.Warn("workstation hook definition load error", "hook", rep.Name, "path", rep.Path, "error", rep.Err)
+					}
+				}
+			}
+		}
+		enabled := h.hasEnabledHooks()
+		if enabled || h.dispatchDBExists() {
+			if !h.ensureDispatcher(ctx) {
+				enabled = false
+			}
+		}
+		if h.dispatcher != nil {
+			record, err := remote.ReadHostRecord(h.o.Home)
+			if err != nil {
+				h.log.Warn("host.json could not be read for hooks", "error", err)
 			} else {
-				h.reconcileLoops(ctx, nil)
+				grouped := h.updateRegistrations(record.Projects)
+				if enabled {
+					h.reconcileLoops(ctx, grouped)
+				} else {
+					h.reconcileLoops(ctx, nil)
+				}
 			}
 		}
 		select {
