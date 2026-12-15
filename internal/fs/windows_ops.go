@@ -17,7 +17,6 @@ import (
 
 var procNtQueryDirectoryFile = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtQueryDirectoryFile")
 
-// IsReparsePoint reports whether the path is a reparse point or a symlink, without following it.
 func IsReparsePoint(path string) bool {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -33,7 +32,6 @@ func IsReparsePoint(path string) bool {
 	return data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-// IsBusyFile reports whether err means the target executable is occupied and cannot be replaced in place.
 func IsBusyFile(err error) bool {
 	if err == nil {
 		return false
@@ -48,10 +46,7 @@ func IsBusyFile(err error) bool {
 	return false
 }
 
-// IsSharingViolation reports whether err means another open handle blocked this open through its share mode.
-// Unlike IsBusyFile it excludes access-denied and lock violations, which can be real refusals.
 func IsSharingViolation(err error) bool {
-	// errors.Is walks every branch of a joined error, where errors.As would stop at the first errno.
 	return errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }
 
@@ -118,10 +113,6 @@ func OpenRegularFileIfExists(root, path string) (*os.File, error) {
 	return openExistingRegular(root, path, windows.GENERIC_READ|windows.FILE_READ_ATTRIBUTES, false)
 }
 
-// openExistingRegular opens a regular file that may be absent through pinned
-// handles and never creates anything. A missing file or parent directory
-// returns (nil, nil). shareWrite decides whether other handles may keep or
-// take write access while this one is open.
 func openExistingRegular(root, path string, access uint32, shareWrite bool) (*os.File, error) {
 	candidate, handle, err := openOptionalLeaf("open", root, path, access, shareWrite)
 	if err != nil || handle == 0 {
@@ -130,9 +121,6 @@ func openExistingRegular(root, path string, access uint32, shareWrite bool) (*os
 	return os.NewFile(uintptr(handle), candidate), nil
 }
 
-// OpenSharedRegularFileIfExists is OpenRegularFileIfExists for a file that
-// other handles keep open for writing, such as a log a running process appends
-// to: the handle shares write access, which such a file needs to be opened.
 func OpenSharedRegularFileIfExists(root, path string) (*os.File, error) {
 	return openExistingRegular(root, path, windows.GENERIC_READ|windows.FILE_READ_ATTRIBUTES, true)
 }
@@ -141,8 +129,6 @@ func OpenWritableRegularFile(root, path string) (*os.File, error) {
 	return openWritableRegular(root, path, false)
 }
 
-// OpenSharedWritableRegularFile is OpenWritableRegularFile for a file that
-// other handles keep open for writing: the handle shares write access.
 func OpenSharedWritableRegularFile(root, path string) (*os.File, error) {
 	return openWritableRegular(root, path, true)
 }
@@ -164,7 +150,6 @@ func openWritableRegular(root, path string, shareWrite bool) (*os.File, error) {
 	return os.NewFile(uintptr(handle), candidate), nil
 }
 
-// MakeRegularFileReadOnly keeps the existing ACLs and attributes on Windows but still validates the object through a pinned handle.
 func MakeRegularFileReadOnly(root, path string) error {
 	_, _, cleanup, err := openChain(root, path, windows.FILE_READ_ATTRIBUTES, kindFile)
 	if err != nil {
@@ -174,7 +159,6 @@ func MakeRegularFileReadOnly(root, path string) error {
 	return nil
 }
 
-// CopyRegularFile copies at most limit bytes without following reparse points.
 func CopyRegularFile(dst io.Writer, root, path string, limit int64) (int64, error) {
 	candidate, handle, cleanup, err := openChain(root, path, windows.GENERIC_READ|windows.FILE_READ_ATTRIBUTES, kindFile)
 	if err != nil {
@@ -185,7 +169,6 @@ func CopyRegularFile(dst io.Writer, root, path string, limit int64) (int64, erro
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		return 0, wrap("stat", candidate, err)
 	}
-	// Lock files can hold a Windows byte-range lock even while empty.
 	if info.FileSizeHigh == 0 && info.FileSizeLow == 0 {
 		return 0, nil
 	}
@@ -199,21 +182,14 @@ func CopyRegularFile(dst io.Writer, root, path string, limit int64) (int64, erro
 	return copyFileBytes(dst, f, limit)
 }
 
-// CreatePrivateRegularFile opens a new writable file with a protected DACL,
-// through a pinned parent. The caller owns the returned file.
 func CreatePrivateRegularFile(root, path string) (*os.File, error) {
 	return createRegularFile(root, path, kindFile)
 }
 
-// CreateInheritedRegularFile is CreatePrivateRegularFile for a file that
-// inherits the ACL of its directory, like DirectoryWriter.CreateInherited.
-// The caller owns the returned file.
 func CreateInheritedRegularFile(root, path string) (*os.File, error) {
 	return createRegularFile(root, path, kindAny)
 }
 
-// createRegularFile creates a new file through a pinned parent; privateCreate
-// is kindFile for a protected DACL and kindAny for the inherited ACL.
 func createRegularFile(root, path string, privateCreate objectKind) (*os.File, error) {
 	candidate, parent, cleanup, err := openWindowsParent("create", root, path, false)
 	if err != nil {
@@ -256,18 +232,14 @@ func removeLeafIfExists(root, path string, kind objectKind) (bool, error) {
 	return true, nil
 }
 
-// RemoveRegularFileIfExists deletes one regular file through a pinned leaf handle.
 func RemoveRegularFileIfExists(root, path string) (bool, error) {
 	return removeLeafIfExists(root, path, kindFile)
 }
 
-// RemoveEmptyDirectoryIfExists deletes one empty directory through a pinned
-// leaf handle; reparse points and non-empty directories fail.
 func RemoveEmptyDirectoryIfExists(root, path string) (bool, error) {
 	return removeLeafIfExists(root, path, kindDirectory)
 }
 
-// RemoveNonDirectoryIfExists unlinks a regular file or reparse point. Directories are rejected.
 func RemoveNonDirectoryIfExists(root, path string) (bool, error) {
 	candidate, parent, cleanup, err := openWindowsParent("remove", root, path, false)
 	if err != nil {
@@ -372,8 +344,6 @@ func DirectoryIdentity(root, path string) (Identity, error) {
 	return handleIdentity(handle, candidate)
 }
 
-// DirectoryModTime pins the directory chain without following reparse points
-// and returns the leaf directory's modification time.
 func DirectoryModTime(root, path string) (time.Time, error) {
 	candidate, handle, cleanup, err := openChain(root, path, windows.FILE_READ_ATTRIBUTES, kindDirectory)
 	if err != nil {
@@ -446,8 +416,6 @@ func listNames(handle windows.Handle, path string, remaining int) ([]string, err
 
 func ListDirectory(root, path string) ([]DirEntry, error) { return listDirectory(root, path, false) }
 
-// ListDirectoryWithLinks reports any reparse point member (symlink, junction and the like) as KindLink instead of
-// failing the whole listing. Members are probed for attributes only and opened without following reparse points.
 func ListDirectoryWithLinks(root, path string) ([]DirEntry, error) {
 	return listDirectory(root, path, true)
 }
@@ -644,10 +612,6 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, style writeS
 	return verifyMovedIdentity("write", parent, candidate, kindFile, id)
 }
 
-// ReplaceRegularFile renames the regular file source over target in one
-// atomic step under a protected root. Target may be missing; when it exists it
-// must be a regular file, never a link or a directory. Readers see either the
-// old or the new content at target, never neither.
 func ReplaceRegularFile(root, source, target string) error {
 	sourceAbs, targetAbs, srcParent, dstParent, cleanup, err := openWindowsRenameParents("replace", root, source, target, "cannot replace the protected root")
 	if err != nil {
@@ -745,7 +709,6 @@ func LockExclusive(file *os.File) (*ExclusiveLock, error) {
 	return lockFileEx(file, windows.LOCKFILE_EXCLUSIVE_LOCK)
 }
 
-// LockShared takes a blocking shared byte-range lock through the validated handle.
 func LockShared(file *os.File) (*ExclusiveLock, error) { return lockFileEx(file, 0) }
 
 func (l *ExclusiveLock) Unlock() error {
@@ -774,7 +737,6 @@ func tryContextLock(file *os.File, shared bool) (bool, error) {
 	return err == nil, err
 }
 
-// OpenLockFile opens or creates a stable private lock file through pinned handles.
 func OpenLockFile(root, path string) (*os.File, error) {
 	candidate, parent, cleanup, err := openWindowsParent("lock-open", root, path, false)
 	if err != nil {
@@ -788,15 +750,10 @@ func OpenLockFile(root, path string) (*os.File, error) {
 	return os.NewFile(uintptr(handle), candidate), nil
 }
 
-// OpenExistingLockFile opens an existing lock file with the access and sharing
-// of the handle OpenLockFile returns, and never creates it. A missing file or
-// parent directory returns (nil, nil).
 func OpenExistingLockFile(root, path string) (*os.File, error) {
 	return openExistingRegular(root, path, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, true)
 }
 
-// SyncFile makes the regular file at path durable. NTFS journals directory entries, so the
-// file's entry needs no flush of its own.
 func SyncFile(root, path string) error {
 	candidate, handle, cleanup, err := openChain(root, path, windows.GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES, kindFile)
 	if err != nil {
@@ -809,10 +766,6 @@ func SyncFile(root, path string) error {
 	return nil
 }
 
-// SyncTree makes the files below dir durable, listed in files as
-// slash-separated paths relative to dir. Windows has no file system wide
-// flush for an unprivileged process, so every file is flushed, in parallel.
-// Directory entries are journaled by NTFS; dirs is not used.
 func SyncTree(root, dir string, files, dirs []string) error {
 	return eachParallel(treePaths(dir, files), func(path string) error {
 		return SyncFile(root, path)
@@ -834,8 +787,6 @@ func (d *windowsDirectory) close() error {
 	return nil
 }
 
-// OpenDirectoryWriter pins the directory path below root without following
-// reparse points.
 func OpenDirectoryWriter(root, path string) (*DirectoryWriter, error) {
 	candidate, handle, cleanup, err := openChain(root, path, windows.FILE_READ_ATTRIBUTES, kindDirectory)
 	if err != nil {
@@ -844,8 +795,6 @@ func OpenDirectoryWriter(root, path string) (*DirectoryWriter, error) {
 	return &DirectoryWriter{path: candidate, impl: &windowsDirectory{handle: handle, cleanup: cleanup}}, nil
 }
 
-// CreateInherited writes data to the new file name. The file inherits the
-// ACL of its directory, like the other inherited writes of this package.
 func (w *DirectoryWriter) CreateInherited(name string, data []byte) error {
 	path := filepath.Join(w.path, name)
 	if !validChildName(name) {
@@ -863,8 +812,6 @@ func (w *DirectoryWriter) CreateInherited(name string, data []byte) error {
 	return writeAllHandle(handle, path, data)
 }
 
-// validChildName accepts exactly one Windows path component; openRelative
-// validates the rest of the component rules.
 func validChildName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }

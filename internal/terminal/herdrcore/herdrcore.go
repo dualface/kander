@@ -1,6 +1,3 @@
-// Package herdrcore contains the layout protocol the herdr-core definition
-// uses to give every new terminal its own named tab, placed last, in the
-// caller's space.
 package herdrcore
 
 import (
@@ -21,9 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// Budgets of one placement. They are fixed and independent of
-// extended_launch_timeouts: a Herdr App that is not connected to the core
-// never shows the tab, and every launch then waits the same bounded time.
 var (
 	totalBudget  = 15 * time.Second
 	callBudget   = 3 * time.Second
@@ -44,10 +38,6 @@ var (
 	errConflict   = errors.New("herdrcore: the layout document changed")
 )
 
-// PlaceTab gives the new terminal the caller's Herdr App space and a new tab
-// of its own, then names that tab and places it last in the space. Without a caller space there is nothing to
-// place into and the result is OK. Every problem degrades: the terminal keeps
-// running, only the placement or the tab name is missing.
 func PlaceTab(ctx context.Context, call terminal.HookCall) terminal.HookResult {
 	callerID := strings.TrimSpace(call.Getenv("HC_TERMINAL_ID"))
 	if callerID == "" {
@@ -88,7 +78,6 @@ func degraded(id string, args ...any) terminal.HookResult {
 	return terminal.HookResult{Status: terminal.HookDegraded, Note: config.Text(id, args...)}
 }
 
-// newTabID returns a random tab ID in the form Herdr App itself generates.
 func newTabID() (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -97,8 +86,6 @@ func newTabID() (string, error) {
 	return "tb" + hex.EncodeToString(raw[:]), nil
 }
 
-// tabTitle is the title with control characters removed; it falls back to the
-// container label.
 func tabTitle(title, label string) string {
 	for _, candidate := range []string{title, label} {
 		cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -114,13 +101,10 @@ func tabTitle(title, label string) string {
 	return ""
 }
 
-// hc runs the herdr-core executable through the launch connection.
 type hc struct {
 	conn terminal.Conn
 }
 
-// callerSpace reads the Herdr App space of the caller terminal. It is empty
-// when the caller carries no valid space label.
 func (h hc) callerSpace(ctx context.Context, callerID string) (string, error) {
 	out, err := h.run(ctx, "get", "--json", callerID)
 	if err != nil {
@@ -139,7 +123,6 @@ func (h hc) callerSpace(ctx context.Context, callerID string) (string, error) {
 	return space, nil
 }
 
-// run executes one hc command within the per-call budget and returns stdout.
 func (h hc) run(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, callBudget)
 	defer cancel()
@@ -153,9 +136,6 @@ func (h hc) run(ctx context.Context, args ...string) (string, error) {
 	return res.Stdout, nil
 }
 
-// rpc sends one JSON-RPC request through `hc connect` and returns the result
-// of the response with the same ID. The response stream may carry event lines
-// too, so lines are matched by ID.
 func (h hc) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	const requestID = 1
 	request, err := encodeJSON(map[string]any{"jsonrpc": "2.0", "id": requestID, "method": method, "params": params})
@@ -200,8 +180,6 @@ func (h hc) rpc(ctx context.Context, method string, params any) (json.RawMessage
 	return nil, fmt.Errorf("%s: no response", method)
 }
 
-// getLayout reads the layout document as a generic JSON value, with numbers
-// kept as their original text, together with its version.
 func (h hc) getLayout(ctx context.Context) (any, uint64, error) {
 	raw, err := h.rpc(ctx, "doc.get", map[string]string{"name": layoutDocument})
 	if err != nil {
@@ -223,7 +201,6 @@ func (h hc) getLayout(ctx context.Context) (any, uint64, error) {
 	return doc, result.Version, nil
 }
 
-// setLayout writes the layout document back at the version it was read at.
 func (h hc) setLayout(ctx context.Context, doc any, version uint64) error {
 	value, err := encodeJSON(doc)
 	if err != nil {
@@ -233,8 +210,6 @@ func (h hc) setLayout(ctx context.Context, doc any, version uint64) error {
 	return err
 }
 
-// encodeJSON is compact JSON that leaves <, > and & as they are: the layout
-// document is written back unchanged except for the one tab's name and place.
 func encodeJSON(value any) (string, error) {
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
@@ -245,11 +220,6 @@ func encodeJSON(value any) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// placeTab waits for Herdr App to create the tab and then, in one versioned
-// write of the layout document, sets its name and moves it to the end of its
-// space. Only that tab's name and position change: everything else in the
-// document is written back as it was read. A version conflict rereads the
-// document and redoes both changes on it, up to maxConflicts times.
 func (h hc) placeTab(ctx context.Context, space, tab, title string) error {
 	deadline := time.Now().Add(tabWait)
 	conflicts := 0
@@ -279,10 +249,6 @@ func (h hc) placeTab(ctx context.Context, space, tab, title string) error {
 	}
 }
 
-// placeTabLast sets the name of the tab with the given ID inside the given
-// space and moves that tab entry, as it is, to the end of the space's tabs.
-// Herdr App inserts a new tab after the active one, so the order it wrote is
-// not the order Kander wants. It reports whether the tab exists.
 func placeTabLast(doc any, space, tab, title string) bool {
 	root, _ := doc.(map[string]any)
 	spaces, _ := root["spaces"].([]any)

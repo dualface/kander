@@ -15,35 +15,26 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// Definition sources in ascending precedence.
 const (
 	SourceEmbedded = "embedded"
 	SourceGlobal   = "global"
 )
 
-// DefinitionsDirName is the share subdirectory holding user definitions.
 const DefinitionsDirName = "terminals"
 
-// DefinitionReport is the outcome of one terminal definition source: an
-// embedded definition, a user definition file, or a user definitions
-// directory that could not be listed.
 type DefinitionReport struct {
 	Source    string
 	Path      string
 	Name      string
 	Launchers []string
-	// Active is false when a higher-precedence file of the same name replaced
-	// this one.
-	Active bool
-	Err    error
+	Active    bool
+	Err       error
 }
 
-// DefinitionDir is one user definition directory.
 type DefinitionDir struct {
 	Source string
-	// Root is the trusted share directory; Path is its terminals directory.
-	Root string
-	Path string
+	Root   string
+	Path   string
 }
 
 type loadedDefinition struct {
@@ -55,23 +46,18 @@ type loadedDefinition struct {
 
 var definitionRegistry struct {
 	sync.Mutex
-	embedded []*loadedDefinition
-	// userLoaded is false until the share directories are read.
+	embedded   []*loadedDefinition
 	userLoaded bool
 	active     []*loadedDefinition
 	reports    []DefinitionReport
 }
 
-// DefinitionDirs lists the user definition directories in ascending
-// precedence. Tests replace it to point at temporary share directories.
 var DefinitionDirs = defaultDefinitionDirs
 
 func init() {
 	config.RegisterLauncherNameSource(definitionLauncherNames)
 }
 
-// defaultDefinitionDirs returns the global share directory. Kander has no project share
-// directory: every definition a user adds lives in the global share.
 func defaultDefinitionDirs() []DefinitionDir {
 	global, err := config.GlobalInstallPaths()
 	if err != nil {
@@ -80,10 +66,6 @@ func defaultDefinitionDirs() []DefinitionDir {
 	return []DefinitionDir{{Source: SourceGlobal, Root: global.ShareDir, Path: filepath.Join(global.ShareDir, DefinitionsDirName)}}
 }
 
-// RegisterDefinition registers a built-in definition embedded in the binary.
-// It runs from package initialization and pushes the launcher names to
-// configuration validation; an invalid or conflicting built-in definition is
-// a programming error.
 func RegisterDefinition(source string, data []byte) {
 	def, err := DecodeDefinition(source, data)
 	if err != nil {
@@ -103,7 +85,6 @@ func RegisterDefinition(source string, data []byte) {
 	config.RegisterLauncherNames(def.LauncherNames()...)
 }
 
-// LauncherNames returns the launcher names a definition provides, sorted.
 func (d *Definition) LauncherNames() []string {
 	return slices.Sorted(maps.Keys(d.Launchers))
 }
@@ -120,9 +101,6 @@ func newLoadedDefinition(source, path string, def *Definition) (*loadedDefinitio
 	return loaded, nil
 }
 
-// launcherConflict reports a launcher name of candidate already provided by a
-// Go backend or by another definition (a same-name definition is replaced,
-// not a conflict).
 func launcherConflict(candidate *loadedDefinition, others []*loadedDefinition) string {
 	for _, launcher := range candidate.def.LauncherNames() {
 		if launcher == Auto {
@@ -143,8 +121,6 @@ func launcherConflict(candidate *loadedDefinition, others []*loadedDefinition) s
 	return ""
 }
 
-// ReloadDefinitions discards the loaded user definitions; the next lookup
-// reads the share directories again.
 func ReloadDefinitions() {
 	definitionRegistry.Lock()
 	defer definitionRegistry.Unlock()
@@ -153,7 +129,6 @@ func ReloadDefinitions() {
 	definitionRegistry.reports = nil
 }
 
-// DefinitionReports returns the load outcome of every user definition file.
 func DefinitionReports() []DefinitionReport {
 	definitionRegistry.Lock()
 	defer definitionRegistry.Unlock()
@@ -161,8 +136,6 @@ func DefinitionReports() []DefinitionReport {
 	return append([]DefinitionReport{}, definitionRegistry.reports...)
 }
 
-// DefinitionInventory includes embedded and user load outcomes in precedence
-// order. Invalid overrides remain visible alongside the active fallback.
 func DefinitionInventory() []DefinitionReport {
 	definitionRegistry.Lock()
 	defer definitionRegistry.Unlock()
@@ -192,10 +165,6 @@ func definitionLauncherNames() []string {
 	return names
 }
 
-// ensureDefinitionsLocked reads the user definition directories once. A file
-// replaces the same-name definition of a lower-precedence source as a whole;
-// an invalid file is reported and leaves the lower-precedence definition in
-// force.
 func ensureDefinitionsLocked() {
 	if definitionRegistry.userLoaded {
 		return
@@ -204,9 +173,6 @@ func ensureDefinitionsLocked() {
 	definitionRegistry.userLoaded = true
 }
 
-// loadDefinitions resolves the definitions in force from the embedded ones
-// and the files of dirs, in ascending precedence, with the rules of
-// ensureDefinitionsLocked. It changes no registry state.
 func loadDefinitions(embedded []*loadedDefinition, dirs []DefinitionDir) ([]*loadedDefinition, []DefinitionReport) {
 	active := append([]*loadedDefinition{}, embedded...)
 	var reports []DefinitionReport
@@ -258,8 +224,6 @@ type definitionFile struct {
 	data []byte
 }
 
-// readDefinitionDir reads the *.json regular files of one directory in name
-// order without following links. A missing directory has no definitions.
 func readDefinitionDir(dir DefinitionDir, reports *[]DefinitionReport) []definitionFile {
 	if _, err := os.Lstat(dir.Path); os.IsNotExist(err) {
 		return nil

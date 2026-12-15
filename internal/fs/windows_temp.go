@@ -15,8 +15,6 @@ type windowsTempDir struct {
 	path   string
 }
 
-// tempDirBeforeReopen runs between closing the lease and reopening the directory for removal. Tests use it to
-// replace the directory; production leaves it nil.
 var tempDirBeforeReopen func(path string)
 
 func (d *windowsTempDir) close() error {
@@ -42,11 +40,6 @@ func (d *windowsTempDir) close() error {
 	return nil
 }
 
-// releaseAndDeleteTempDir closes the lease of a private temporary directory and removes the directory through a
-// fresh DELETE handle. The lease holds no DELETE access, so it cannot delete the directory itself. The directory is
-// reopened from the volume anchor without following reparse points, and it is deleted only when the new handle
-// carries the lease's identity; otherwise the directory was replaced after the lease closed and nothing is deleted.
-// The lease handle is always closed.
 func releaseAndDeleteTempDir(lease windows.Handle, anchor, path string) error {
 	id, err := handleIdentity(lease, path)
 	closeHandle(lease)
@@ -71,9 +64,6 @@ func releaseAndDeleteTempDir(lease windows.Handle, anchor, path string) error {
 	return deleteHandle(handle, path, true)
 }
 
-// probeAndOpenChild probes a direct child of dir without following reparse points,
-// determines whether it is a directory, and reopens it with baseAccess (plus
-// FILE_LIST_DIRECTORY for directories). Returns (0, false, nil) when the child vanished.
 func probeAndOpenChild(dir windows.Handle, name, child string, baseAccess uint32, shareWrite, ignoreMissing bool) (windows.Handle, bool, error) {
 	probe, err := tryOpenLeaf(dir, name, child, windows.FILE_READ_ATTRIBUTES, kindAny, shareWrite, false)
 	if err != nil {
@@ -166,11 +156,6 @@ func CreatePrivateTempDir(parent, prefix string) (*TempDir, error) {
 	for range tempNameAttempts {
 		name := prefix + randomHex(16)
 		candidate := filepath.Join(parentAbs, name)
-		// The lease handle lives until Close, so shared write is required: when renameHandle renames the temporary file into
-		// that directory, the kernel opens the target parent directory for write, which is a sharing violation without shared write.
-		// The lease holds no DELETE access: another process setting the directory as its working directory opens it without
-		// FILE_SHARE_DELETE, which would conflict with a lease holding DELETE. Delete is not shared either, so while the lease
-		// is open no other handle can rename or delete the directory. Close reopens it with DELETE after releasing the lease.
 		handle, err := openRelative(
 			parentHandle, name, candidate,
 			windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,

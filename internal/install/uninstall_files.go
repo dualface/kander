@@ -21,11 +21,6 @@ import (
 	"github.com/dualface/kander/v2/rules"
 )
 
-// planReferenceRemoval plans dropping the Kander load commands from one global rules file. A
-// file left with only blank lines, or a .mdc rule left with only the alwaysApply frontmatter
-// Kander wrote, is deleted; an AGENTS.override.md sibling and a symlinked rules file are only
-// edited, and a .mdc rule the user changed keeps its other content. A rules file that is a
-// symlink to the Kander rules entry, current or previous, is removed as a link.
 func planReferenceRemoval(target string, override bool, paths config.InstallPaths) (UninstallItem, bool) {
 	keep := func(reason string) (UninstallItem, bool) {
 		return UninstallItem{Action: UninstallKeep, Path: target, Reason: reason}, true
@@ -42,8 +37,6 @@ func planReferenceRemoval(target string, override bool, paths config.InstallPath
 	}
 	linked := info.Mode()&os.ModeSymlink != 0
 	if linked && linksToRulesEntry(target, paths) {
-		// The link itself goes, never its target; it is removed below the resolved directory
-		// so the removal does not walk through a symlinked config directory.
 		dir, err := filepath.EvalSymlinks(filepath.Dir(target))
 		if err != nil {
 			return fail(err)
@@ -54,8 +47,6 @@ func planReferenceRemoval(target string, override bool, paths config.InstallPath
 	if key := format.SymlinkRefusal(); linked && key != "" {
 		return keep(config.Text(key, target))
 	}
-	// The write goes to the real path, so a config directory the user keeps behind a symlink
-	// is edited in place.
 	resolved, err := realRulesPath(target, linked)
 	if err != nil {
 		return fail(err)
@@ -75,22 +66,16 @@ func planReferenceRemoval(target string, override bool, paths config.InstallPath
 	}
 	rest := strings.TrimSpace(stripped)
 	kanderOnly := rest == "" || format.OnlyKander(rest)
-	// Deletion never follows a symlink: a file whose directory is reached through one is
-	// emptied of the Kander lines instead.
 	if kanderOnly && !linked && !override && resolved == filepath.Clean(target) {
 		return UninstallItem{Action: UninstallRemove, Path: target}, true
 	}
 	item := UninstallItem{Action: UninstallEdit, Path: resolved, content: []byte(stripped)}
 	if format.Prefix() != "" && !kanderOnly {
-		// A rule file Kander created and the user changed afterwards stays without the
-		// Kander load command; it is reported as kept.
 		item.Reason = config.Text("install.global_rules_file_modified_kept")
 	}
 	return item, true
 }
 
-// linksToRulesEntry reports whether target is a symlink to the Kander rules entry: the current
-// one, or the previous global entry, whose link may already dangle.
 func linksToRulesEntry(target string, paths config.InstallPaths) bool {
 	link, err := os.Readlink(target)
 	if err != nil {
@@ -112,8 +97,6 @@ func linksToRulesEntry(target string, paths config.InstallPaths) bool {
 	return false
 }
 
-// realRulesPath resolves a rules file to the path without symlinks: the link target for a
-// symlinked file, otherwise the file below its resolved directory.
 func realRulesPath(target string, linked bool) (string, error) {
 	if linked {
 		return filepath.EvalSymlinks(target)
@@ -125,8 +108,6 @@ func realRulesPath(target string, linked bool) (string, error) {
 	return filepath.Join(dir, filepath.Base(target)), nil
 }
 
-// planPiExtensionRemoval plans deleting the retired global pi rules extension when its
-// digest matches a released version; a locally modified copy or a path behind a symlink stays.
 func planPiExtensionRemoval(paths config.InstallPaths) (UninstallItem, bool) {
 	outcome, err := inspectPiExtension(paths)
 	if outcome.Target == "" && err == nil {
@@ -134,8 +115,6 @@ func planPiExtensionRemoval(paths config.InstallPaths) (UninstallItem, bool) {
 	}
 	path := cmp.Or(outcome.Target, "pi")
 	if err != nil {
-		// Unresolvable config dir (no target yet) blocks marking the cleanup complete; a
-		// reparse point or unreadable target stays kept and reported without deleting through it.
 		return UninstallItem{Action: UninstallKeep, Path: path, Reason: err.Error(), failed: outcome.Target == ""}, true
 	}
 	switch outcome.Status {
@@ -148,16 +127,12 @@ func planPiExtensionRemoval(paths config.InstallPaths) (UninstallItem, bool) {
 	}
 }
 
-// sortDirsDeepestFirst orders directories by descending path-separator depth so a parent is
-// only tried after its children are gone.
 func sortDirsDeepestFirst(dirs []string) {
 	slices.SortStableFunc(dirs, func(a, b string) int {
 		return cmp.Compare(strings.Count(b, string(os.PathSeparator)), strings.Count(a, string(os.PathSeparator)))
 	})
 }
 
-// walkManagedDir walks a non-symlink directory without following symlinks, collecting
-// directories for empty-dir pruning and classifying every file entry with classify.
 func walkManagedDir(dir string, classify func(path, rel string, entry fs.DirEntry) UninstallItem) ([]UninstallItem, []string) {
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
@@ -197,8 +172,6 @@ func walkManagedDir(dir string, classify func(path, rel string, entry fs.DirEntr
 	return items, dirs
 }
 
-// planRulesDirRemoval plans deleting the rule files and state files Kander installs into the
-// rules directory; every other entry stays and is reported. Symlinks are never followed.
 func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 	known := map[string]struct{}{stateFileName: {}, startupStateFileName: {}, globalCleanupFileName: {}, globalCleanupLockName: {}}
 	for _, name := range rules.Names() {
@@ -212,12 +185,8 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 	})
 }
 
-// errSkillRemoval marks a failed removal of a bundled skill file, which stops the uninstall so
-// the receipt stays and a later run can finish the bundle.
 var errSkillRemoval = errors.New("skill removal failed")
 
-// applyUninstallItems edits and removes the planned paths, reporting each to out, and returns
-// the number of removed rules directory files, the paths it changed, and every failure joined.
 func applyUninstallItems(items []UninstallItem, out io.Writer) (int, []string, error) {
 	var failed error
 	var changed []string
@@ -233,7 +202,6 @@ func applyUninstallItems(items []UninstallItem, out io.Writer) (int, []string, e
 		case UninstallRemove:
 			if item.skillDigest != "" {
 				if err = removeSkillFile(item); err != nil {
-					// Keep the receipt so a later run can finish this bundle.
 					return removedRules, changed, errors.Join(failed, errSkillRemoval, err)
 				}
 			} else {
@@ -267,8 +235,6 @@ func removeUninstallFile(path string) error {
 	return err
 }
 
-// uninstallWriteObserver sees every path the uninstall file layer is about to change; tests
-// record it to prove what uninstall itself writes and deletes.
 var uninstallWriteObserver func(path string)
 
 func observeUninstallWrite(path string) {
@@ -277,7 +243,6 @@ func observeUninstallWrite(path string) {
 	}
 }
 
-// removeEmptyDirs deletes each listed directory that is empty, children first.
 func removeEmptyDirs(dirs []string) error {
 	var failed error
 	for _, dir := range dirs {
@@ -297,30 +262,18 @@ func removeEmptyDirs(dirs []string) error {
 	return failed
 }
 
-// joinFailure adds the failure of one path to the failures so far.
 func joinFailure(failed error, path string, err error) error {
 	return errors.Join(failed, fmt.Errorf("%s: %w", path, err))
 }
 
-// The global entry is the kander the user runs from PATH. A direct install copies it into the
-// global bin directory, which uninstall deletes. Homebrew links it from the Cellar, and WinGet and
-// the Microsoft Store install it inside a package: uninstall leaves those to their package manager.
 var (
-	// uninstallPackaged reports a Microsoft Store (MSIX) install.
-	uninstallPackaged = Packaged
-	// uninstallExecutable is the running binary.
+	uninstallPackaged   = Packaged
 	uninstallExecutable = os.Executable
-	// uninstallVersion runs `<path> version` and returns its first output line.
-	uninstallVersion = probeVersionLine
-	// removeEntry deletes the global entry without following a link.
-	removeEntry = kfs.RemoveNonDirectoryIfExists
-	// startDeferredDelete starts a detached helper that deletes path once process pid exited.
+	uninstallVersion    = probeVersionLine
+	removeEntry         = kfs.RemoveNonDirectoryIfExists
 	startDeferredDelete = startDeferredDeleteHelper
 )
 
-// planBinaryRemoval plans the global entry: deleted when it is a kander binary the installer
-// copied, skipped with the package manager's uninstall when Homebrew, WinGet, or the Microsoft
-// Store owns it, and kept with the reason otherwise.
 func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 	if uninstallPackaged() {
 		exe, _ := uninstallExecutable()
@@ -331,7 +284,6 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 	keep := func(reason string) {
 		items = append(items, UninstallItem{Action: UninstallKeep, Path: entry, Reason: reason})
 	}
-	// The Homebrew kander counts wherever its prefix is, also off PATH.
 	var brew, brewResolved string
 	if found, ok := lookupBrewKander(); ok {
 		brew, brewResolved = found.Link, found.Resolved
@@ -367,10 +319,6 @@ func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
 	return items
 }
 
-// removeBinary deletes the global entry. Windows refuses to delete a running executable: the
-// entry is then renamed to <name>.old in its directory, and a detached helper deletes that file
-// after this process exited. The renamed file is returned as an outcome: removed by the helper,
-// or kept with the reason when the helper cannot start (the next install deletes it).
 func removeBinary(item UninstallItem, out io.Writer) (*UninstallItem, error) {
 	anchor, err := fileAnchor(item.Path)
 	if err != nil {
@@ -399,9 +347,6 @@ func removeBinary(item UninstallItem, out io.Writer) (*UninstallItem, error) {
 	return &UninstallItem{Action: UninstallRemove, Path: aside, Reason: reason}, nil
 }
 
-// startDeferredDeleteHelper starts a hidden, detached PowerShell that waits for process pid to
-// exit and then deletes path. The script is passed encoded, so no path needs shell quoting. It
-// is used on Windows only, where a running executable cannot be deleted.
 func startDeferredDeleteHelper(path string, pid int) error {
 	quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
 	script := "Wait-Process -Id " + strconv.Itoa(pid) + " -ErrorAction SilentlyContinue; " +
@@ -414,7 +359,6 @@ func startDeferredDeleteHelper(path string, pid int) error {
 	return cmd.Process.Release()
 }
 
-// encodePowerShell encodes a script for -EncodedCommand: base64 of its UTF-16LE bytes.
 func encodePowerShell(script string) string {
 	units := utf16.Encode([]rune(script))
 	data := make([]byte, 0, 2*len(units))

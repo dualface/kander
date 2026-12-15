@@ -10,11 +10,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// localGroupReadAccess is read-and-execute: read data, attributes, extended attributes and the security
-// descriptor, plus list and traverse on directories. It grants no write, delete, or permission change.
 const localGroupReadAccess = windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE
 
-// securityNTNonUnique is SECURITY_NT_NON_UNIQUE, the first sub-authority of account domain SIDs.
 const securityNTNonUnique = 21
 
 func (d *windowsTempDir) grantLocalGroupRead(groups []string) error {
@@ -34,8 +31,6 @@ func (d *windowsTempDir) grantLocalGroupRead(groups []string) error {
 	return grantReadWin(d.handle, d.path, sids, true, 0, new(int))
 }
 
-// resolveLocalGroups maps group names to SIDs of this machine's account domain. A name that does not
-// resolve is skipped; a name that resolves to anything other than a local group of this machine fails.
 func resolveLocalGroups(groups []string) ([]*windows.SID, error) {
 	computer, err := windows.ComputerName()
 	if err != nil {
@@ -58,8 +53,6 @@ func resolveLocalGroup(computer, group string) (*windows.SID, bool, error) {
 	if group == "" || strings.ContainsAny(group, `\/@`) {
 		return nil, false, failClosed("acl", group, "review read group must be a plain local group name")
 	}
-	// The plain name is looked up so that builtin and well-known groups resolve and are rejected below instead of
-	// being skipped as unknown; the local account domain is searched before any primary domain.
 	sid, domain, accountType, err := windows.LookupSID("", group)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_NONE_MAPPED) {
@@ -73,8 +66,6 @@ func resolveLocalGroup(computer, group string) (*windows.SID, bool, error) {
 	return sid, true, nil
 }
 
-// isMachineDomainSID accepts S-1-5-21-a-b-c-rid: an account of a local account domain. Builtin groups
-// (S-1-5-32-*) and well-known SIDs such as Everyone or Authenticated Users have a different shape.
 func isMachineDomainSID(sid *windows.SID) bool {
 	return sid != nil && sid.IsValid() && sid.IdentifierAuthority() == windows.SECURITY_NT_AUTHORITY &&
 		sid.SubAuthorityCount() == 5 && sid.SubAuthority(0) == securityNTNonUnique
@@ -118,7 +109,6 @@ func grantReadWin(handle windows.Handle, path string, sids []*windows.SID, isDir
 	return nil
 }
 
-// addReadEntries merges one read entry per SID into the object's DACL and keeps the DACL's protection state.
 func addReadEntries(handle windows.Handle, path string, sids []*windows.SID, isDir bool) error {
 	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {

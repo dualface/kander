@@ -47,7 +47,6 @@ func walkPosixDirs(rootAbs, candidate string, parts []string, mode uint32, creat
 	return nil
 }
 
-// EnsureInheritedDirectoryPath creates directories component by component, keeping existing modes and letting new directories take the caller's umask.
 func EnsureInheritedDirectoryPath(path string) error {
 	candidate, err := absolutePath(path)
 	if err != nil {
@@ -64,7 +63,6 @@ func EnsureInheritedDirectoryPath(path string) error {
 	return walkPosixDirs(anchor, candidate, parts, uint32(inheritedDirMode), true, false)
 }
 
-// DirectoryIdentity pins the directory chain level by level and returns the identity of the leaf directory.
 func DirectoryIdentity(root, path string) (Identity, error) {
 	dir, err := openPosixDirectory(root, path)
 	if err != nil {
@@ -78,8 +76,6 @@ func DirectoryIdentity(root, path string) (Identity, error) {
 	return id, nil
 }
 
-// DirectoryModTime pins the directory chain level by level without following symlinks
-// and returns the leaf directory's modification time.
 func DirectoryModTime(root, path string) (time.Time, error) {
 	dir, err := openPosixDirectory(root, path)
 	if err != nil {
@@ -95,8 +91,6 @@ func DirectoryModTime(root, path string) (time.Time, error) {
 	return info.ModTime(), nil
 }
 
-// RemoveEmptyDirectoryIfExists removes one empty directory relative to a
-// no-follow parent. A symlink, a non-directory, or a non-empty directory fails.
 func RemoveEmptyDirectoryIfExists(root, path string) (bool, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
@@ -123,8 +117,6 @@ func RemoveEmptyDirectoryIfExists(root, path string) (bool, error) {
 	return true, nil
 }
 
-// directoryNames reads non-dot entry names from a pinned directory descriptor.
-// When remaining >= 0, exceeding remaining entries fails closed with a cleanup budget error.
 func directoryNames(directoryFD int, directory string, remaining int) ([]string, error) {
 	if _, err := unix.Seek(directoryFD, 0, 0); err != nil {
 		return nil, wrap("seek", directory, err)
@@ -154,12 +146,8 @@ func directoryNames(directoryFD int, directory string, remaining int) ([]string,
 	return filtered, nil
 }
 
-// ListDirectory enumerates direct members through a pinned directory descriptor and rejects symlinks.
 func ListDirectory(root, path string) ([]DirEntry, error) { return listDirectory(root, path, false) }
 
-// ListDirectoryWithLinks enumerates direct members like ListDirectory but reports a symlink member as KindLink
-// instead of failing the whole listing. It never follows or opens a link; the directory itself is still opened
-// without following links.
 func ListDirectoryWithLinks(root, path string) ([]DirEntry, error) {
 	return listDirectory(root, path, true)
 }
@@ -201,7 +189,6 @@ func listDirectory(root, path string, reportLinks bool) ([]DirEntry, error) {
 	return entries, nil
 }
 
-// CreatePrivateDirectory strictly creates a single 0700 directory relative to a no-follow parent directory.
 func CreatePrivateDirectory(root, path string) error {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
@@ -228,7 +215,6 @@ func CreatePrivateDirectory(root, path string) error {
 	return nil
 }
 
-// EnsurePrivateDirectory creates or opens directories level by level and tightens both new and existing leaf directories to 0700.
 func EnsurePrivateDirectory(root, path string, create bool) error {
 	rootAbs, candidate, parts, err := relativeParts(root, path)
 	if err != nil {
@@ -261,10 +247,6 @@ func openPosixRenameParents(op, root, source, target, depthMsg string) (*posixPa
 	return srcParent, dstParent, nil
 }
 
-// ReplaceRegularFile renames the regular file source over target in one
-// atomic step under a protected root. Target may be missing; when it exists it
-// must be a regular file, never a link or a directory. Readers see either the
-// old or the new content at target, never neither.
 func ReplaceRegularFile(root, source, target string) error {
 	srcParent, dstParent, err := openPosixRenameParents("replace", root, source, target, "protected replacement must stay below state directories")
 	if err != nil {
@@ -292,7 +274,6 @@ func ReplaceRegularFile(root, source, target string) error {
 	return nil
 }
 
-// Rename renames atomically under a protected root; the target must not exist. POSIX requires the entry to live under a state directory.
 func Rename(root, source, target string) error {
 	srcParent, dstParent, err := openPosixRenameParents("rename", root, source, target, "protected rename must stay below state directories")
 	if err != nil {
@@ -321,8 +302,6 @@ func (d *posixDirectoryWriter) close() error {
 	return nil
 }
 
-// OpenDirectoryWriter pins the directory path below root without following
-// links.
 func OpenDirectoryWriter(root, path string) (*DirectoryWriter, error) {
 	dir, err := openPosixDirectory(root, path)
 	if err != nil {
@@ -331,8 +310,6 @@ func OpenDirectoryWriter(root, path string) (*DirectoryWriter, error) {
 	return &DirectoryWriter{path: dir.path, impl: &posixDirectoryWriter{dir: dir}}, nil
 }
 
-// CreateInherited writes data to the new file name. The file is created with
-// mode 0666 less the umask, like the other inherited writes of this package.
 func (w *DirectoryWriter) CreateInherited(name string, data []byte) error {
 	path := filepath.Join(w.path, name)
 	if !validChildName(name) {
@@ -355,8 +332,6 @@ func (w *DirectoryWriter) CreateInherited(name string, data []byte) error {
 	return nil
 }
 
-// validChildName accepts exactly one POSIX path component. A backslash is
-// an ordinary character here, as it is for the other writes of this package.
 func validChildName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }

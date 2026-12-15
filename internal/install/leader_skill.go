@@ -15,7 +15,6 @@ import (
 const leaderName = "kander-leader"
 const leaderReceipt = ".kander-install.json"
 
-// Fixed payload names written by earlier Kander releases under skills/kander-leader/.
 var leaderFiles = []string{"references/deployment.md", "references/handover.md", "references/server-mode.md", "SKILL.md"}
 
 type skillReceipt struct {
@@ -45,7 +44,6 @@ func leaderTarget(agent string, paths config.InstallPaths) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// Only inspect an existing Claude configuration directory.
 		if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
 			return "", nil
 		} else if err != nil {
@@ -58,8 +56,6 @@ func leaderTarget(agent string, paths config.InstallPaths) (string, error) {
 	return filepath.Join(base, "skills", leaderName), nil
 }
 
-// A directory without a receipt for this scope and exact destination stays user-owned
-// and is never removed.
 func inspectLeaderSkill(dir string, paths config.InstallPaths) (leaderSkill, error) {
 	s := leaderSkill{dir: dir}
 	var err error
@@ -90,8 +86,6 @@ func inspectLeaderSkill(dir string, paths config.InstallPaths) (leaderSkill, err
 	return s, nil
 }
 
-// Case can differ on a case-insensitive volume. Compare pinned directory
-// identities before accepting a variant; unrelated receipt paths are never opened.
 func sameSkillDirectory(recorded, target string) bool {
 	if recorded == target {
 		return true
@@ -111,9 +105,6 @@ func sameSkillDirectory(recorded, target string) bool {
 	return err == nil && actual == original
 }
 
-// Receipt paths verify directory identity. Removal targets come from the current
-// install directory and fixed payload names, and must match their recorded digests.
-// Keep a modified skill together with its references.
 func planLeaderRemoval(dir string, paths config.InstallPaths) ([]UninstallItem, []string) {
 	keep := func(reason string) ([]UninstallItem, []string) {
 		return []UninstallItem{{Action: UninstallKeep, Path: dir, Reason: reason}}, nil

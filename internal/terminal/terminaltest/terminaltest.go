@@ -1,12 +1,3 @@
-// Package terminaltest provides a fake terminal executable for declarative
-// backend tests. The running test binary acts as the fake when the activation
-// environment names a script directory; it records every argv and answers with
-// the first reply whose argv prefix matches, so no shell or platform-specific
-// launcher is involved.
-//
-// Every test package that uses it must call Main first in TestMain:
-//
-//	func TestMain(m *testing.M) { terminaltest.Main(); terminaltest.ClearEnv(); os.Exit(m.Run()) }
 package terminaltest
 
 import (
@@ -20,25 +11,18 @@ import (
 	"time"
 )
 
-// ActivationEnv names the directory holding the replies and the call log.
 const ActivationEnv = "KANDER_FAKE_TERMINAL_DIR"
 
-// Reply answers every invocation whose argv starts with Args.
 type Reply struct {
 	Args   []string      `json:"args"`
 	Stdout string        `json:"stdout,omitempty"`
 	Stderr string        `json:"stderr,omitempty"`
 	Code   int           `json:"code,omitempty"`
 	Sleep  time.Duration `json:"sleep,omitempty"`
-	// Times limits how often the reply matches; zero is unlimited.
-	Times int `json:"times,omitempty"`
-	// EnvSet restricts the reply to invocations whose environment holds a
-	// non-empty value for this variable, so a test can reject a command that
-	// kept a variable it should have dropped.
-	EnvSet string `json:"env_set,omitempty"`
+	Times  int           `json:"times,omitempty"`
+	EnvSet string        `json:"env_set,omitempty"`
 }
 
-// Main runs the fake and exits when this process was launched as one.
 func Main() {
 	dir := os.Getenv(ActivationEnv)
 	if dir == "" {
@@ -89,7 +73,6 @@ func hasPrefix(args, prefix []string) bool {
 	return true
 }
 
-// consume counts the uses of a limited reply in a marker file per use.
 func consume(dir string, index, times int) bool {
 	if times == 0 {
 		return true
@@ -105,14 +88,11 @@ func consume(dir string, index, times int) bool {
 	return false
 }
 
-// Fake is one configured fake terminal executable.
 type Fake struct {
-	// Program is the executable to run: the test binary itself.
 	Program string
 	dir     string
 }
 
-// New activates a fake for the test with the given replies.
 func New(t *testing.T, replies ...Reply) *Fake {
 	t.Helper()
 	program, err := os.Executable()
@@ -125,7 +105,6 @@ func New(t *testing.T, replies ...Reply) *Fake {
 	return fake
 }
 
-// SetReplies replaces the replies of later invocations.
 func (f *Fake) SetReplies(t *testing.T, replies ...Reply) {
 	t.Helper()
 	data, err := json.Marshal(replies)
@@ -141,7 +120,6 @@ func (f *Fake) SetReplies(t *testing.T, replies ...Reply) {
 	}
 }
 
-// Calls returns the argv of every invocation so far, and clears the log.
 func (f *Fake) Calls(t *testing.T) [][]string {
 	t.Helper()
 	path := filepath.Join(f.dir, "calls.jsonl")
@@ -167,8 +145,6 @@ func (f *Fake) Calls(t *testing.T) [][]string {
 	return calls
 }
 
-// terminalEnv names the variables that identify the caller's terminal or
-// locate its service.
 var terminalEnv = []string{
 	"HC_TERMINAL_ID", "HC_SOCKET", "HC_SESSION",
 	"HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH",
@@ -176,10 +152,6 @@ var terminalEnv = []string{
 	"TMUX", "TMUX_PANE",
 }
 
-// ClearEnv removes the inherited terminal environment, so no test creates or
-// drives a terminal of the developer who runs it. Every test package that
-// depends on internal/terminal calls it in TestMain, after any fake program
-// entry: a test process started as a fake keeps the values the test gave it.
 func ClearEnv() {
 	for _, name := range terminalEnv {
 		if err := os.Unsetenv(name); err != nil {
@@ -188,8 +160,6 @@ func ClearEnv() {
 	}
 }
 
-// CopyExecutable copies the test binary to path, so a test can install it
-// under a program name on an isolated PATH.
 func CopyExecutable(t *testing.T, path string) {
 	t.Helper()
 	self, err := os.Executable()
