@@ -148,6 +148,15 @@ func TestProjectReferenceStatusNegationScopeAndInlineCode(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:  "claude import under hyphenated disabled-by-default heading",
+			agent: "claude",
+			file:  "CLAUDE.md",
+			content: "# Notes\n\nKeep active.\n\n" +
+				"## Kander Rules (disabled-by-default)\n\n" +
+				"@~/.agents/kander/KANDER-AGENTS.md\n",
+			wantOK: false,
+		},
+		{
 			name:  "utf8 bom before preceding independent section heading",
 			agent: "codex",
 			file:  "AGENTS.md",
