@@ -349,6 +349,9 @@ func (tx *Tx) MoveTask(taskID, target string, options MoveOptions) (Snapshot, er
 		}
 	}
 	if target == "done" {
+		if _, err := tx.ValidateTaskReview(id, true); err != nil {
+			return Snapshot{}, err
+		}
 		if err := tx.stageResidualCompletionTx(id, updated, options.ResidualActivation); err != nil {
 			return Snapshot{}, err
 		}

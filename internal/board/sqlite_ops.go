@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/rosterassembly"
 )
 
 const RosterHeadPartIndex = -1
@@ -68,10 +70,20 @@ type StoredRosterPart struct {
 }
 
 type RosterQuotaUsage struct {
-	SubjectParts int64
-	ProjectDirs  int64
-	TargetExists bool
-	ProjectBytes int64
+	SubjectParts  int64
+	ProjectDirs   int64
+	TargetExists  bool
+	PartExists    bool
+	ReplacedBytes int64
+	ProjectBytes  int64
+}
+
+type RosterQuotaDecision struct {
+	PartsInBound bool
+	DirsInBound  bool
+	BytesInBound bool
+	Allowed      bool
+	Usage        RosterQuotaUsage
 }
 
 type RosterQuotaCounts struct {
@@ -532,6 +544,10 @@ func (tx *Tx) PruneRosterPartsBefore(before time.Time) (int64, error) {
 }
 
 func (r *ReadTx) RosterQuotaUsage(kind, subjectKey string) (RosterQuotaUsage, error) {
+	return r.RosterWriteQuotaUsage(kind, subjectKey, RosterHeadPartIndex-1)
+}
+
+func (r *ReadTx) RosterWriteQuotaUsage(kind, subjectKey string, partIndex int) (RosterQuotaUsage, error) {
 	var out RosterQuotaUsage
 	if err := r.q.QueryRowContext(
 		r.ctx,
@@ -549,6 +565,20 @@ func (r *ReadTx) RosterQuotaUsage(kind, subjectKey string) (RosterQuotaUsage, er
 		return RosterQuotaUsage{}, err
 	}
 	out.TargetExists = targetRows != 0
+	if partIndex >= RosterHeadPartIndex {
+		var replacedBytes int64
+		err := r.q.QueryRowContext(
+			r.ctx,
+			`SELECT LENGTH(payload) FROM roster_parts WHERE kind = ? AND subject_key = ? AND part_index = ?`,
+			kind, subjectKey, partIndex,
+		).Scan(&replacedBytes)
+		if err == nil {
+			out.PartExists = true
+			out.ReplacedBytes = replacedBytes
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return RosterQuotaUsage{}, err
+		}
+	}
 	if err := r.q.QueryRowContext(
 		r.ctx,
 		`SELECT COUNT(DISTINCT kind || ':' || subject_key), COALESCE(SUM(LENGTH(payload)), 0) FROM roster_parts`,
@@ -556,6 +586,37 @@ func (r *ReadTx) RosterQuotaUsage(kind, subjectKey string) (RosterQuotaUsage, er
 		return RosterQuotaUsage{}, err
 	}
 	return out, nil
+}
+
+func (r *ReadTx) CheckRosterWriteQuota(kind, subjectKey string, partIndex int, addedBytes int64, maxParts uint64, maxDirs int, maxBytes int64) (RosterQuotaDecision, error) {
+	usage, err := r.RosterWriteQuotaUsage(kind, subjectKey, partIndex)
+	if err != nil {
+		return RosterQuotaDecision{}, err
+	}
+	nextParts := uint64(max(int64(0), usage.SubjectParts))
+	if partIndex >= 0 && !usage.PartExists {
+		nextParts++
+	}
+	nextDirs := usage.ProjectDirs
+	if !usage.TargetExists {
+		nextDirs++
+	}
+	baseBytes := max(int64(0), usage.ProjectBytes-usage.ReplacedBytes)
+	partsInBound := nextParts <= maxParts
+	dirsInBound := maxDirs >= 0 && nextDirs <= int64(maxDirs)
+	bytesInBound := maxBytes >= 0 && addedBytes >= 0 && addedBytes <= maxBytes && baseBytes <= maxBytes-addedBytes
+	_, allowed := rosterassembly.Step(rosterassembly.State{}, rosterassembly.Quota{
+		PartsInBound: partsInBound,
+		DirsInBound:  dirsInBound,
+		BytesInBound: bytesInBound,
+	}, rosterassembly.Params{})
+	return RosterQuotaDecision{
+		PartsInBound: partsInBound,
+		DirsInBound:  dirsInBound,
+		BytesInBound: bytesInBound,
+		Allowed:      allowed,
+		Usage:        usage,
+	}, nil
 }
 
 func (r *ReadTx) QuotaCounts(kind string) (RosterQuotaCounts, error) {

@@ -54,6 +54,7 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 
 	var out BoardExportSnapshot
 	err = WithReadOnlySnapshotContext(ctx, dbPath, func(r *ReadTx) error {
+		var attempt BoardExportSnapshot
 		rows, _, err := r.ListTasks(TaskListQuery{}, nil)
 		if err != nil {
 			return err
@@ -82,7 +83,7 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 				if !found {
 					continue
 				}
-				out.TaskFiles = append(out.TaskFiles, ExportFile{
+				attempt.TaskFiles = append(attempt.TaskFiles, ExportFile{
 					Path:    taskState[id] + "/" + id + "/" + docPath,
 					Content: slices.Clone(content),
 				})
@@ -94,34 +95,35 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 			if err != nil {
 				return err
 			}
-			out.MetaFiles = metaFiles
+			attempt.MetaFiles = metaFiles
 		}
 
-		slices.SortFunc(out.TaskFiles, func(a, b ExportFile) int {
+		slices.SortFunc(attempt.TaskFiles, func(a, b ExportFile) int {
 			return cmp.Compare(a.Path, b.Path)
 		})
-		slices.SortFunc(out.MetaFiles, func(a, b ExportFile) int {
+		slices.SortFunc(attempt.MetaFiles, func(a, b ExportFile) int {
 			return cmp.Compare(a.Path, b.Path)
 		})
 
 		h := sha256.New()
-		for _, f := range out.TaskFiles {
+		for _, f := range attempt.TaskFiles {
 			sum := sha256.Sum256(f.Content)
 			fmt.Fprintf(h, "%s\x00%x\n", f.Path, sum)
 		}
-		for _, f := range out.MetaFiles {
+		for _, f := range attempt.MetaFiles {
 			sum := sha256.Sum256(f.Content)
 			fmt.Fprintf(h, "%s\x00%x\n", f.Path, sum)
 		}
-		out.Manifest = ExportManifest{
+		attempt.Manifest = ExportManifest{
 			SchemaVersion: ExportManifestSchemaVersion,
 			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 			States:        selectedStates,
 			IncludeMeta:   includeMeta,
 			TaskCount:     len(taskIDs),
-			FileCount:     len(out.TaskFiles) + len(out.MetaFiles),
+			FileCount:     len(attempt.TaskFiles) + len(attempt.MetaFiles),
 			Digest:        hex.EncodeToString(h.Sum(nil)),
 		}
+		out = attempt
 		return nil
 	})
 	if err != nil {

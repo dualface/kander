@@ -118,7 +118,6 @@ func TestSQLiteDomainWorkflowAndSingleTxCompaction(t *testing.T) {
 	runOld := "run-old-1"
 	runNew := "run-new-2"
 	batchClosed := "batch-closed-1"
-	batchOpen := "batch-open-2"
 	oldTime := now.Add(-48 * time.Hour)
 
 	err = store.Write(ctx, func(tx *Tx) error {
@@ -134,8 +133,8 @@ func TestSQLiteDomainWorkflowAndSingleTxCompaction(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		if _, err := tx.MoveTask(taskID, "done", MoveOptions{Result: "completed"}); err != nil {
-			return err
+		if _, err := tx.MoveTask(taskID, "done", MoveOptions{Result: "completed"}); err == nil {
+			t.Fatal("expected MoveTask done without review plan to fail")
 		}
 
 		plan := ReviewPlan{
@@ -153,66 +152,92 @@ func TestSQLiteDomainWorkflowAndSingleTxCompaction(t *testing.T) {
 					TargetCommit: strings.Repeat("b", 40),
 					Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"},
 				},
-				{
-					BatchID:      batchOpen,
-					TaskIDs:      []string{taskID},
-					Base:         strings.Repeat("b", 40),
-					TargetCommit: strings.Repeat("c", 40),
-					Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"},
-				},
 			},
 		}
 		if _, err := tx.CreateReviewPlan(plan, nil); err != nil {
 			return err
 		}
 
+		cleanReport := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
 		r1, _, err := tx.PrepareReviewRun(ReviewInput{
-			RunID:   runOld,
-			BatchID: batchClosed,
-			TaskIDs: []string{taskID},
-			Role:    "PMQA",
-			Base:    strings.Repeat("a", 40),
-			Commit:  strings.Repeat("b", 40),
+			RunID:          runOld,
+			BatchID:        batchClosed,
+			TaskIDs:        []string{taskID},
+			Role:           "PMQA",
+			ReportLanguage: "en",
+			Base:           strings.Repeat("a", 40),
+			Commit:         strings.Repeat("b", 40),
 		}, map[string][]byte{"prompt.txt": []byte("big prompt 1")}, "2.0.0")
 		if err != nil {
 			return err
 		}
 		r1.ExecutionStatus = "ok"
 		r1.FinishedAt = oldTime.Format(time.RFC3339Nano)
-		r1, err = tx.FinalizeReviewRun(r1, []byte("# Report 1\nPASS\n"), map[string][]byte{"evidence.txt": []byte("large evidence 1")})
+		r1, err = tx.FinalizeReviewRun(r1, cleanReport, map[string][]byte{"evidence.txt": []byte("large evidence 1")})
 		if err != nil {
 			return err
 		}
 		if _, err := tx.PublishReviewRun(runOld); err != nil {
 			return err
 		}
-		if _, err := tx.CloseReviewBatch(ReviewCloseRequest{
-			BatchID:          batchClosed,
-			ExpectedRevision: 1,
-			Author:           "agent-1",
-		}, ReviewGitEvidence{Head: strings.Repeat("b", 40)}); err != nil {
-			return err
-		}
 
 		r2, _, err := tx.PrepareReviewRun(ReviewInput{
-			RunID:         runNew,
-			BatchID:       batchOpen,
-			PreviousRunID: runOld,
-			TaskIDs:       []string{taskID},
-			Role:          "PMQA",
-			Base:          strings.Repeat("b", 40),
-			Commit:        strings.Repeat("c", 40),
+			RunID:          runNew,
+			BatchID:        batchClosed,
+			PreviousRunID:  runOld,
+			TaskIDs:        []string{taskID},
+			Role:           "PMQA",
+			ReportLanguage: "en",
+			Base:           strings.Repeat("a", 40),
+			Commit:         strings.Repeat("b", 40),
 		}, map[string][]byte{"prompt.txt": []byte("big prompt 2")}, "2.0.0")
 		if err != nil {
 			return err
 		}
 		r2.ExecutionStatus = "ok"
-		r2.FinishedAt = oldTime.Format(time.RFC3339Nano)
-		_, err = tx.FinalizeReviewRun(r2, []byte("# Report 2\nPASS\n"), map[string][]byte{"evidence.txt": []byte("large evidence 2")})
+		r2.FinishedAt = now.Format(time.RFC3339Nano)
+		_, err = tx.FinalizeReviewRun(r2, cleanReport, map[string][]byte{"evidence.txt": []byte("large evidence 2")})
 		if err != nil {
 			return err
 		}
-		_, err = tx.PublishReviewRun(runNew)
+		if _, err := tx.PublishReviewRun(runNew); err != nil {
+			return err
+		}
+		v1, err := tx.AggregateReviewBatch(batchClosed)
+		if err != nil {
+			return err
+		}
+		req1 := ReviewCloseRequest{
+			BatchID:          batchClosed,
+			ExpectedRevision: 1,
+			ViewHash:         ReviewViewDigest(v1),
+			Author:           "agent-1",
+			Roles: map[string]ReviewRoleConclusion{
+				"PMQA": {RunID: runNew, PassedAt: strings.Repeat("b", 40), Basis: "zero findings"},
+			},
+		}
+		edges1, _, err := ReviewClosureEdges(v1, req1)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.CloseReviewBatch(req1, ReviewGitEvidence{
+			CWD:        "/repo",
+			Head:       strings.Repeat("b", 40),
+			VerifiedAt: now.Format(time.RFC3339Nano),
+			Edges:      edges1,
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.ExtendReviewPlan(ReviewPlanExtension{
+			PlanID:           "plan-1",
+			ExpectedRevision: 1,
+			Author:           "agent-1",
+			Basis:            "seal plan",
+			Seal:             true,
+		}, nil); err != nil {
+			return err
+		}
+		_, err = tx.MoveTask(taskID, "done", MoveOptions{Result: "completed"})
 		return err
 	})
 	if err != nil {
@@ -240,14 +265,8 @@ func TestSQLiteDomainWorkflowAndSingleTxCompaction(t *testing.T) {
 		t.Fatalf("expected CompactionSuccessor skip for %s, got %+v", runOld, dryReport.Skipped)
 	}
 
-	err = store.Write(ctx, func(tx *Tx) error {
-		_, err := tx.CloseReviewBatch(ReviewCloseRequest{
-			BatchID:          batchOpen,
-			ExpectedRevision: 1,
-			Author:           "agent-1",
-		}, ReviewGitEvidence{Head: strings.Repeat("c", 40)})
-		return err
-	})
+	now = now.Add(48 * time.Hour)
+	err = nil
 	if err != nil {
 		t.Fatalf("close second batch: %v", err)
 	}
@@ -272,7 +291,7 @@ func TestSQLiteDomainWorkflowAndSingleTxCompaction(t *testing.T) {
 		if _, found, err := r.ReadDocument(taskID, "reviews/"+runOld+"/evidence.txt"); err != nil || found {
 			t.Fatalf("expected evidence.txt removed, found=%v err=%v", found, err)
 		}
-		if data, found, err := r.ReadDocument(taskID, "reviews/"+runOld+"/report.md"); err != nil || !found || !strings.Contains(string(data), "PASS") {
+		if data, found, err := r.ReadDocument(taskID, "reviews/"+runOld+"/report.md"); err != nil || !found || !strings.Contains(string(data), "FINDINGS") {
 			t.Fatalf("expected report.md preserved, found=%v data=%q err=%v", found, string(data), err)
 		}
 		return nil
@@ -491,11 +510,21 @@ func TestSQLiteExecutionDispatchAndCoordinatorFlow(t *testing.T) {
 			return err
 		}
 
+		if _, err := tx.PrepareDispatch(DispatchInput{
+			ID:      "disp-invalid",
+			TaskID:  taskA,
+			Kind:    "fix",
+			Message: "Missing fix evidence",
+			Base:    strings.Repeat("a", 40),
+		}); err == nil {
+			t.Fatal("expected PrepareDispatch fix without evidence.fix to fail")
+		}
+
 		disp, err := tx.PrepareDispatch(DispatchInput{
 			ID:      "disp-1",
 			TaskID:  taskA,
-			Kind:    "fix",
-			Message: "Fix review findings",
+			Kind:    "sync",
+			Message: "Sync review state",
 			Base:    strings.Repeat("a", 40),
 		})
 		if err != nil {

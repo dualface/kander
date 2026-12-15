@@ -2,9 +2,12 @@ package board
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
 func (r *ReadTx) ReadReviewPlan(planID string) (ReviewPlan, error) {
@@ -164,53 +167,7 @@ func (r *ReadTx) batchRunsTx(b ReviewBatch) ([]ReviewRun, error) {
 }
 
 func (r *ReadTx) ReviewProgress(taskID string) (ReviewProgress, error) {
-	id, err := NormalizeTaskID(taskID)
-	if err != nil {
-		return ReviewProgress{}, err
-	}
-	s, err := r.Snapshot(id)
-	if err != nil {
-		return ReviewProgress{}, err
-	}
-	plan, found, err := r.readTaskPlanTx(id)
-	if err != nil {
-		return ReviewProgress{}, err
-	}
-	if !found {
-		return ReviewProgress{TaskID: id, Status: "no-plan"}, nil
-	}
-	prog := ReviewProgress{
-		TaskID:      id,
-		PlanID:      plan.PlanID,
-		PlanMembers: slices.Clone(plan.TaskIDs),
-		PlanSealed:  plan.Sealed,
-	}
-	var pending []string
-	for _, pb := range plan.Batches {
-		if !slices.Contains(pb.TaskIDs, id) {
-			continue
-		}
-		prog.BatchID = pb.BatchID
-		prog.BatchTarget = pb.TargetCommit
-		prog.PlanTarget = pb.TargetCommit
-		_, closed, err := r.ReadGroupDocument(reviewControlGroup, closureName(pb.BatchID))
-		if err != nil {
-			return ReviewProgress{}, err
-		}
-		if !closed {
-			pending = append(pending, pb.BatchID)
-		}
-	}
-	prog.Pending = pending
-	if plan.Cycles[id] != "" && plan.Cycles[id] != planCycle(s) {
-		prog.RebindCycles = map[string]string{id: planCycle(s)}
-	}
-	if len(pending) == 0 && plan.Sealed && len(prog.RebindCycles) == 0 {
-		prog.Status = "complete"
-	} else {
-		prog.Status = "pending"
-	}
-	return prog, nil
+	return r.ValidateTaskReview(taskID, false)
 }
 
 func (tx *Tx) CreateReviewPlan(p ReviewPlan, attest BatchAttestations) (ReviewPlan, error) {
@@ -284,11 +241,15 @@ func (tx *Tx) CreateReviewPlan(p ReviewPlan, attest BatchAttestations) (ReviewPl
 		return ReviewPlan{}, err
 	}
 	ptr := map[string]string{"plan_id": p.PlanID}
+	planBytes := []byte(reviewJSON(p))
 	for _, id := range ids {
 		if err := tx.putGroupJSON(reviewControlGroup, taskPlanName(id), ptr); err != nil {
 			return ReviewPlan{}, err
 		}
-		if err := tx.PutDocumentNoBump(id, "reviews/plans/"+p.PlanID+".json", []byte(reviewJSON(p))); err != nil {
+		if err := tx.putGroupJSON(reviewControlGroup, "tracked-cycles/"+id+".json", map[string]string{"cycle": p.Cycles[id]}); err != nil {
+			return ReviewPlan{}, err
+		}
+		if err := tx.PutDocumentNoBump(id, "reviews/plan.json", planBytes); err != nil {
 			return ReviewPlan{}, err
 		}
 	}
@@ -374,8 +335,16 @@ func (tx *Tx) ExtendReviewPlan(x ReviewPlanExtension, attest BatchAttestations) 
 	if err := tx.putGroupJSON(reviewControlGroup, "plan-history/"+p.PlanID+"/"+padSeq(p.Revision)+".json", x); err != nil {
 		return ReviewPlan{}, err
 	}
-	for _, id := range p.TaskIDs {
-		if err := tx.PutDocumentNoBump(id, "reviews/plans/"+p.PlanID+".json", []byte(reviewJSON(p))); err != nil {
+	targets, err := tx.reviewCopyTargetsTx(p.TaskIDs)
+	if err != nil {
+		return ReviewPlan{}, err
+	}
+	planBytes := []byte(reviewJSON(p))
+	for _, id := range targets {
+		if err := tx.putGroupJSON(reviewControlGroup, "tracked-cycles/"+id+".json", map[string]string{"cycle": p.Cycles[id]}); err != nil {
+			return ReviewPlan{}, err
+		}
+		if err := tx.PutDocumentNoBump(id, "reviews/plan.json", planBytes); err != nil {
 			return ReviewPlan{}, err
 		}
 	}
@@ -469,6 +438,11 @@ func (tx *Tx) FinalizeReviewRun(run ReviewRun, report []byte, extras map[string]
 	if run.FinishedAt == "" {
 		run.FinishedAt = tx.now.UTC().Format(time.RFC3339Nano)
 	}
+	sidecar := run
+	sidecar.Published = nil
+	if err := tx.PutGroupDocument(reviewControlGroup, "runs/"+run.RunID+"/sidecar.json", []byte(reviewJSON(sidecar))); err != nil {
+		return ReviewRun{}, err
+	}
 	if err := tx.putGroupJSON(reviewControlGroup, reviewRunName(run.RunID), run); err != nil {
 		return ReviewRun{}, err
 	}
@@ -480,72 +454,192 @@ func (tx *Tx) PublishReviewRun(runID string) (ReviewRun, error) {
 	if err != nil {
 		return ReviewRun{}, err
 	}
-	report, err := tx.ReadReviewOriginal(runID, "report.md")
+	if !reviewRunFinal(run, true) {
+		return ReviewRun{}, reviewError("run not finalized")
+	}
+	batch, found, err := tx.LookupReviewBatch(run.BatchID)
 	if err != nil {
 		return ReviewRun{}, err
+	}
+	if !found || batch.Base != run.Base || batch.ReportLanguage != run.ReportLanguage {
+		return ReviewRun{}, reviewError("publication batch binding")
+	}
+	originals, err := tx.readReviewOriginalsTx(runID)
+	if err != nil {
+		return ReviewRun{}, err
+	}
+	compacted, err := tx.reviewCompactedLookupTx(run)
+	if err != nil {
+		return ReviewRun{}, err
+	}
+	if err := verifyReviewHashes(originals, run.Hashes, func(name string) bool { return compacted(compactedOriginals, name) }); err != nil {
+		return ReviewRun{}, err
+	}
+	sidecar, ok, err := tx.ReadGroupDocument(reviewControlGroup, "runs/"+runID+"/sidecar.json")
+	if err != nil {
+		return ReviewRun{}, err
+	}
+	if !ok {
+		return ReviewRun{}, reviewError("missing sidecar")
 	}
 	if run.Published == nil {
 		run.Published = map[string]bool{}
 	}
-	origPaths, err := tx.ListGroupDocuments(reviewControlGroup, "runs/"+runID+"/originals/")
-	if err != nil {
-		return ReviewRun{}, err
-	}
-	idx := ReviewIndex{
-		RunID:           run.RunID,
-		BatchID:         run.BatchID,
-		Role:            run.Role,
-		ExecutionStatus: run.ExecutionStatus,
-		Base:            run.Base,
-		Commit:          run.Commit,
-		PreviousRunID:   run.PreviousRunID,
-		Report:          "reviews/" + run.RunID + "/report.md",
-	}
+	manifest := ReviewManifest{Schema: 1, Input: run.ReviewInput, SidecarHash: ReviewDigest(sidecar), Hashes: run.Hashes}
+	idx := reviewIndex(run)
 	idxLine, err := json.Marshal(idx)
 	if err != nil {
 		return ReviewRun{}, err
 	}
+	runChanged := false
 	for _, id := range run.TaskIDs {
+		if slices.Contains(run.SkippedMembers, id) {
+			continue
+		}
+		if run.Published[id] {
+			if err := tx.verifyCardReviewTx(id, manifest, sidecar); err != nil {
+				return ReviewRun{}, err
+			}
+			continue
+		}
+		if _, isCompacted, err := tx.readCompactionReceiptTx(runID, run.TaskIDs); err != nil {
+			return ReviewRun{}, err
+		} else if isCompacted {
+			return ReviewRun{}, reviewError("compacted run cannot publish new copy: " + runID)
+		}
 		s, err := tx.Snapshot(id)
 		if err != nil {
 			return ReviewRun{}, err
 		}
 		if s.Entry.State == "archived" {
-			if !slices.Contains(run.SkippedMembers, id) {
-				run.SkippedMembers = append(run.SkippedMembers, id)
-			}
+			run.Published[id] = true
+			run.SkippedMembers = append(run.SkippedMembers, id)
+			runChanged = true
 			continue
 		}
-		if err := tx.PutDocumentNoBump(id, "reviews/"+runID+"/report.md", report); err != nil {
+		indexes, err := ParseReviewIndexes(s.Text)
+		if err != nil {
 			return ReviewRun{}, err
 		}
-		for _, p := range origPaths {
-			name := strings.TrimPrefix(p, "runs/"+runID+"/originals/")
-			if name == "report.md" {
-				continue
+		for _, existing := range indexes {
+			if existing.RunID == runID {
+				return ReviewRun{}, reviewError("index exists without receipt")
 			}
-			data, ok, err := tx.ReadGroupDocument(reviewControlGroup, p)
-			if err != nil || !ok {
-				continue
-			}
-			if err := tx.PutDocumentNoBump(id, "reviews/"+runID+"/"+name, data); err != nil {
+		}
+		prefix := "reviews/" + runID + "/"
+		for _, name := range sortedMapKeys(originals) {
+			if err := tx.PutDocumentNoBump(id, prefix+name, originals[name]); err != nil {
 				return ReviewRun{}, err
 			}
 		}
-		manifest := ReviewManifest{Schema: 1, Input: run.ReviewInput, Hashes: run.Hashes}
-		if err := tx.PutDocumentNoBump(id, "reviews/"+runID+"/manifest.json", []byte(reviewJSON(manifest))); err != nil {
+		if err := tx.PutDocumentNoBump(id, prefix+"sidecar.json", sidecar); err != nil {
 			return ReviewRun{}, err
 		}
-		updated := appendRecordSection(lfLineEndings(s.Text), "REVIEWS", string(idxLine))
+		if err := tx.PutDocumentNoBump(id, prefix+"manifest.json", []byte(reviewJSON(manifest))); err != nil {
+			return ReviewRun{}, err
+		}
+		updated, err := appendReviewIndex(s.Text, string(idxLine))
+		if err != nil {
+			return ReviewRun{}, err
+		}
+		if _, err := ParseReviewIndexes(updated); err != nil {
+			return ReviewRun{}, err
+		}
 		if err := tx.PutDocument(id, "spec.md", []byte(updated)); err != nil {
 			return ReviewRun{}, err
 		}
 		run.Published[id] = true
+		runChanged = true
 	}
-	if err := tx.putGroupJSON(reviewControlGroup, reviewRunName(run.RunID), run); err != nil {
-		return ReviewRun{}, err
+	if runChanged {
+		if err := tx.putGroupJSON(reviewControlGroup, reviewRunName(run.RunID), run); err != nil {
+			return ReviewRun{}, err
+		}
 	}
 	return run, nil
+}
+
+func (tx *Tx) AssignReviewFindings(a ReviewAssignment) error {
+	run, err := tx.ReadReviewRun(a.RunID)
+	if err != nil {
+		return err
+	}
+	if err := RequireReviewRunNotAbandoned(run); err != nil {
+		return err
+	}
+	if err := tx.verifyPublishedReviewTx(run); err != nil {
+		return err
+	}
+	if a.BatchID != run.BatchID || strings.TrimSpace(a.Author) == "" || strings.TrimSpace(a.Basis) == "" || a.Items == nil {
+		return reviewError("assignment provenance")
+	}
+	f, err := tx.runFindingsTx(run)
+	if err != nil {
+		return err
+	}
+	if err := tx.validateFindingLineageTx(run, f); err != nil {
+		return err
+	}
+	if len(a.Items) != len(f.all()) {
+		return reviewError("assignment items must use finding IDs as keys and task IDs as values, covering every finding")
+	}
+	a.Owners = map[string]string{}
+	for _, item := range f.all() {
+		ids, err := normalizedReviewTasks(a.Items[item.ID])
+		if err != nil {
+			return err
+		}
+		a.Items[item.ID] = ids
+		for _, id := range ids {
+			if !containsID(run.TaskIDs, id) {
+				return reviewError("foreign assignment")
+			}
+			excluded, err := tx.memberExcludedTx(id)
+			if err != nil {
+				return err
+			}
+			if excluded {
+				return reviewError("assigned card left the plan: " + id)
+			}
+			s, err := tx.Snapshot(id)
+			if err != nil {
+				return err
+			}
+			owner := MetadataFrom(s.Text, FieldOwner)
+			if strings.TrimSpace(owner) == "" {
+				return reviewError("assigned card owner required")
+			}
+			a.Owners[id] = owner
+		}
+	}
+	var old dispositionLedger
+	exists, err := tx.readGroupJSON(reviewControlGroup, ledgerName(a.RunID), &old)
+	if err != nil {
+		return err
+	}
+	if exists {
+		a.RecordedAt = old.Assignment.RecordedAt
+		if reflect.DeepEqual(old.Assignment, a) {
+			return nil
+		}
+		return reviewError("immutable finding assignment")
+	}
+	a.RecordedAt = tx.now.UTC().Format(time.RFC3339Nano)
+	ledger := dispositionLedger{Assignment: a, Records: []ReviewDisposition{}}
+	if err := tx.putGroupJSON(reviewControlGroup, ledgerName(a.RunID), ledger); err != nil {
+		return err
+	}
+	targets, err := tx.reviewCopyTargetsTx(run.TaskIDs)
+	if err != nil {
+		return err
+	}
+	assignBytes := []byte(reviewJSON(a))
+	for _, id := range targets {
+		if err := tx.PutDocumentNoBump(id, "reviews/"+a.RunID+"/assignment.json", assignBytes); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (tx *Tx) SubmitReviewDisposition(d ReviewDisposition, expectedRevision uint64) error {
@@ -630,39 +724,97 @@ func (tx *Tx) CloseReviewBatch(req ReviewCloseRequest, gitEvidence ReviewGitEvid
 	if err != nil {
 		return ReviewClosure{}, err
 	}
-	if b.Revision != req.ExpectedRevision {
-		return ReviewClosure{}, reviewError("review batch revision conflict")
-	}
-	if _, exists, err := tx.ReadGroupDocument(reviewControlGroup, closureName(b.BatchID)); err != nil {
+	p, err := tx.batchPlanTx(b)
+	if err != nil {
 		return ReviewClosure{}, err
-	} else if exists {
-		return ReviewClosure{}, reviewError("review batch already closed: " + b.BatchID)
 	}
-	roleStatuses := map[string]string{}
-	for role, val := range b.Requirements {
-		if val == "required" {
-			roleStatuses[role] = "pass"
-		} else {
-			roleStatuses[role] = "N/A"
+	at := slices.IndexFunc(p.Batches, func(pb ReviewPlanBatch) bool { return pb.BatchID == b.BatchID })
+	pk, err := tx.projectPlanTx(p, kernelBound(p))
+	if err != nil {
+		return ReviewClosure{}, err
+	}
+	f := reviewplan.Close{At: uint64(at)}
+	var refusal error
+	hold := func(fact *bool, e error) {
+		if refusal == nil {
+			*fact, refusal = e == nil, e
 		}
+	}
+	hold(&f.Bound, tx.verifyPlanCopiesTx(p))
+	if refusal == nil {
+		hold(&f.PreviousClosed, tx.validatePreviousClosureTx(p, b))
+	}
+	var v ReviewBatchView
+	if refusal == nil {
+		v, err = tx.aggregateReviewBatchTx(b)
+		if err != nil {
+			return ReviewClosure{}, err
+		}
+		f.Revision = req.BatchID == b.BatchID && req.ExpectedRevision == b.Revision
+		f.ViewHash = req.ViewHash == ReviewViewDigest(v)
+	}
+	var edges []ReviewGitEdge
+	var statuses map[string]string
+	if refusal == nil {
+		edges, statuses, err = ReviewClosureEdges(v, req)
+		hold(&f.Conclusions, err)
+	}
+	if refusal == nil {
+		hold(&f.Git, closeGitEvidence(v, b, p, req, gitEvidence, edges))
+	}
+	var existing ReviewClosure
+	exists := false
+	if refusal == nil {
+		exists, err = tx.readGroupJSON(reviewControlGroup, closureName(b.BatchID), &existing)
+		if err != nil {
+			return ReviewClosure{}, err
+		}
+	}
+	if exists {
+		if !reflect.DeepEqual(existing.Request, req) {
+			return ReviewClosure{}, reviewError("immutable closure")
+		}
+		if err := tx.verifyClosureCopiesTx(existing); err != nil {
+			return ReviewClosure{}, err
+		}
+		return existing, nil
+	}
+	if refusal == nil {
+		hold(&f.Current, tx.requireCurrentConclusionsTx(b, req))
+	}
+	if !pk.step(f) {
+		return ReviewClosure{}, firstError(refusal, closeRefusal(p.PlanID, b.BatchID, f.At, f, pk.state))
 	}
 	closure := ReviewClosure{
 		Schema:       1,
-		PlanID:       b.PlanID,
+		PlanID:       p.PlanID,
 		BatchID:      b.BatchID,
 		TargetCommit: b.TargetCommit,
 		Request:      req,
 		Git:          gitEvidence,
-		RoleStatuses: roleStatuses,
-		ClosedAt:     tx.now.UTC().Format(time.RFC3339),
+		RoleStatuses: statuses,
+		View:         v,
+		ClosedAt:     tx.now.UTC().Format(time.RFC3339Nano),
 	}
-	if err := tx.putGroupJSON(reviewControlGroup, closureName(b.BatchID), closure); err != nil {
+	targets, err := tx.reviewCopyTargetsTx(b.TaskIDs)
+	if err != nil {
 		return ReviewClosure{}, err
 	}
-	for _, id := range b.TaskIDs {
-		if err := tx.PutDocumentNoBump(id, "reviews/batches/"+b.BatchID+"/closed.json", []byte(reviewJSON(closure))); err != nil {
+	viewBytes := []byte(reviewJSON(v))
+	closureBytes := []byte(reviewJSON(closure))
+	for _, id := range targets {
+		if err := tx.PutDocumentNoBump(id, "reviews/batches/"+b.BatchID+"/disposition.json", viewBytes); err != nil {
 			return ReviewClosure{}, err
 		}
+		if err := tx.PutDocumentNoBump(id, "reviews/batches/"+b.BatchID+"/closed.json", closureBytes); err != nil {
+			return ReviewClosure{}, err
+		}
+	}
+	if err := tx.PutGroupDocument(reviewControlGroup, "dispositions/"+b.BatchID+".json", viewBytes); err != nil {
+		return ReviewClosure{}, err
+	}
+	if err := tx.PutGroupDocument(reviewControlGroup, closureName(b.BatchID), closureBytes); err != nil {
+		return ReviewClosure{}, err
 	}
 	return closure, nil
 }

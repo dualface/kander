@@ -1,13 +1,10 @@
 package board
 
 import (
-	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
+	"github.com/dualface/kander/v2/internal/statemachine/executionledger"
 )
 
 func (r *ReadTx) CurrentExecution(taskID string) (ExecutionRecord, bool, error) {
@@ -114,7 +111,10 @@ func (tx *Tx) BeginTaskStart(taskID string, input TaskStartInput) (Snapshot, Exe
 	if err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
-	recID := tx.opID
+	recID, err := operationID()
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, err
+	}
 	rec := ExecutionRecord{
 		Schema:   executionSchema,
 		ID:       recID,
@@ -145,6 +145,8 @@ func (tx *Tx) BeginTaskStart(taskID string, input TaskStartInput) (Snapshot, Exe
 		NewOwner:   rec.Owner,
 		OldSession: prev.Session,
 		NewSession: rec.Session,
+		OldWindow:  prev.Window,
+		NewWindow:  rec.Window,
 	}); err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
@@ -167,6 +169,7 @@ func (tx *Tx) ConfirmTaskStart(taskID, recordID, window string, process *Executi
 		return ExecutionRecord{}, coordinatorError("execution record cannot be confirmed")
 	}
 	prevStatus := rec.Status
+	oldWindow := rec.Window
 	rec.Status = ExecutionRunning
 	if window != "" {
 		rec.Window = window
@@ -197,6 +200,8 @@ func (tx *Tx) ConfirmTaskStart(taskID, recordID, window string, process *Executi
 		NewOwner:   rec.Owner,
 		OldSession: rec.Session,
 		NewSession: rec.Session,
+		OldWindow:  oldWindow,
+		NewWindow:  rec.Window,
 	}); err != nil {
 		return ExecutionRecord{}, err
 	}
@@ -233,14 +238,23 @@ func (tx *Tx) UnresolveExecution(taskID, recordID, reason string) (ExecutionReco
 		NewOwner:   rec.Owner,
 		OldSession: rec.Session,
 		NewSession: rec.Session,
+		OldWindow:  rec.Window,
+		NewWindow:  rec.Window,
 	}); err != nil {
 		return ExecutionRecord{}, err
 	}
 	return rec, nil
 }
 
-func (tx *Tx) AdoptExecution(taskID, owner, session, window, decision string) (Snapshot, ExecutionRecord, error) {
-	id, err := NormalizeTaskID(taskID)
+func (tx *Tx) putRetiredExecutionRecordTx(rec ExecutionRecord) error {
+	return tx.putGroupJSON(taskStartGroup, rec.TaskID+"/"+rec.ID+"/"+statusOriginal(rec.Status)+".json", rec)
+}
+
+func (tx *Tx) AdoptExecution(observed Snapshot, decision string, fence ExecutionFence) (Snapshot, ExecutionRecord, error) {
+	if strings.TrimSpace(decision) == "" {
+		return Snapshot{}, ExecutionRecord{}, kanbanError("board.adopt_decision_required", observed.Entry.TaskID)
+	}
+	id, err := NormalizeTaskID(observed.Entry.TaskID)
 	if err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
@@ -251,69 +265,149 @@ func (tx *Tx) AdoptExecution(taskID, owner, session, window, decision string) (S
 	if err := requireNotArchived(s); err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
-	prev, _, err := tx.CurrentExecution(id)
+	l, err := tx.readExecutionLedgerTx(s)
 	if err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
-	text := s.Text
-	if owner != "" {
-		if text, err = setMetadata(text, FieldOwner, owner); err != nil {
-			return Snapshot{}, ExecutionRecord{}, err
-		}
+	if l.current == nil {
+		return Snapshot{}, ExecutionRecord{}, coordinatorError("start adoption binding")
 	}
-	if session != "" {
-		if text, err = setMetadata(text, FieldSession, session); err != nil {
-			return Snapshot{}, ExecutionRecord{}, err
-		}
+	cur := l.current
+	owner, session, window := cardExecutionFacts(observed)
+	adoptable := CheckAdoptable(s, *cur)
+	o, ses, w := cardExecutionFacts(s)
+	same := o == owner && ses == session && w == window
+	var refusal error
+	switch {
+	case !cur.StartUnfinished():
+		refusal = kanbanError("board.adopt_needs_unfinished_start", l.task, cur.Status)
+	case adoptable != nil:
+		refusal = adoptable
+	case !same:
+		refusal = coordinatorError("start adoption binding")
 	}
-	if window != "" {
-		if text, err = setMetadata(text, FieldWindow, window); err != nil {
-			return Snapshot{}, ExecutionRecord{}, err
-		}
-	}
-	if err := tx.PutDocument(id, "spec.md", []byte(text)); err != nil {
-		return Snapshot{}, ExecutionRecord{}, err
-	}
-	nextSnap, err := tx.Snapshot(id)
+	v := &Version{revision: observed.Revision, fence: fence, record: fence.RecordID, pinned: fence.RecordID != ""}
+	k, kfence, err := fencedLedger(s, &l, v)
 	if err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
-	rec := ExecutionRecord{
-		Schema:     executionSchema,
-		ID:         tx.opID,
-		TaskID:     id,
-		PreviousID: prev.ID,
-		Cycle:      planCycle(nextSnap),
-		Kind:       ExecutionClaim,
-		Status:     ExecutionRunning,
-		Owner:      MetadataFrom(nextSnap.Text, FieldOwner),
-		Session:    MetadataFrom(nextSnap.Text, FieldSession),
-		Window:     MetadataFrom(nextSnap.Text, FieldWindow),
-		Revision:   nextSnap.Revision,
+	if !k.step(executionledger.Adopt{Fence: kfence, Decision: true, Identity: adoptable == nil && same}) {
+		return Snapshot{}, ExecutionRecord{}, firstError(refusal, coordinatorError("start adoption binding"))
 	}
+	rec := *cur
+	rec.Schema = executionSchema
+	rec.Status = ExecutionRunning
+	rec.FinishedRevision = s.Revision
+	rec.Failure = ""
 	if err := tx.putExecutionRecordTx(rec); err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
-	if err := tx.appendExecutionTransitionTx(ExecutionTransition{
-		TaskID:     id,
-		Kind:       TransitionAdopt,
-		FromRecord: prev.ID,
-		ToRecord:   rec.ID,
-		FromStatus: prev.Status,
-		FromCycle:  prev.Cycle,
-		ToCycle:    rec.Cycle,
-		OldOwner:   prev.Owner,
-		NewOwner:   rec.Owner,
-		OldSession: prev.Session,
-		NewSession: rec.Session,
-	}); err != nil {
+	tr := transitionFrom(TransitionAdopt, s, cur).withCard(s, s.Text, s.Revision)
+	tr.TaskID = id
+	tr.FromStatus = cur.Status
+	tr.Decision = decision
+	if err := tx.appendExecutionTransitionTx(tr); err != nil {
 		return Snapshot{}, ExecutionRecord{}, err
 	}
-	return nextSnap, rec, nil
+	return s, rec, nil
 }
 
-func (tx *Tx) BeginTakeover(taskID string, input TakeoverInput) (Snapshot, ExecutionRecord, error) {
-	return tx.AdoptExecution(taskID, input.Owner, input.Session, input.Window, input.Decision)
+func (tx *Tx) BeginTakeover(taskID string, input TakeoverInput, fence ExecutionFence) (Snapshot, ExecutionRecord, ExecutionFence, error) {
+	id, err := NormalizeTaskID(taskID)
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	s, err := tx.Snapshot(id)
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	if err := requireNotArchived(s); err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	l, err := tx.readExecutionLedgerTx(s)
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	if l.current == nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, coordinatorError("start success binding")
+	}
+	cur := l.current
+	v := &Version{revision: s.Revision, fence: fence, record: fence.RecordID, pinned: fence.RecordID != ""}
+	k, kfence, err := fencedLedger(s, &l, v)
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	decided := strings.TrimSpace(input.Decision) != ""
+	var refusal error
+	if cur.ExecutionTerminal() {
+		refusal = coordinatorError("start success binding")
+	} else if cur.StartUnfinished() && !decided {
+		refusal = kanbanError("board.takeover_decision_required", l.task, cur.Status)
+	}
+	if probe := *k; refusal != nil && !probe.step(executionledger.Takeover{Fence: kfence, Decision: decided}) {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, refusal
+	}
+	source, _, err := tx.stageTakeoverDispatchTx(s, input.Dispatch, input.Decision)
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	text, err := renderTakeover(source, input)
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	revision := s.Revision
+	if text != s.Text {
+		revision++
+	}
+	if !k.step(executionledger.Takeover{Fence: kfence, Decision: decided, Changes: text != s.Text}) {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, firstError(refusal, coordinatorError("start success binding"))
+	}
+	retired := *cur
+	retired.Schema = executionSchema
+	retired.Status = ExecutionHandedOff
+	retired.FinishedRevision = revision
+	if err := tx.putRetiredExecutionRecordTx(retired); err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	nextID, err := operationID()
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	nextRec := ExecutionRecord{
+		Schema:     executionSchema,
+		ID:         nextID,
+		TaskID:     id,
+		PreviousID: cur.ID,
+		Cycle:      cur.Cycle,
+		Kind:       ExecutionTakeover,
+		Status:     ExecutionPending,
+		Owner:      input.Owner,
+		Session:    input.Session,
+		Window:     input.Window,
+		Revision:   revision,
+	}
+	if err := tx.putExecutionRecordTx(nextRec); err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	if text != s.Text {
+		if err := tx.PutDocument(id, "spec.md", []byte(text)); err != nil {
+			return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+		}
+	}
+	tr := transitionFrom(TransitionHandoff, s, cur).withCard(s, text, revision)
+	tr.TaskID = id
+	tr.ToRecord = nextRec.ID
+	tr.FromStatus = cur.Status
+	tr.Decision = input.Decision
+	if err := tx.appendExecutionTransitionTx(tr); err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	nextSnap, err := tx.Snapshot(id)
+	if err != nil {
+		return Snapshot{}, ExecutionRecord{}, ExecutionFence{}, err
+	}
+	nextFence := ExecutionFence{RecordID: nextRec.ID, Cycle: nextRec.Cycle, launcher: true}
+	return nextSnap, nextRec, nextFence, nil
 }
 
 func (tx *Tx) RecordExecutionSession(taskID, recordID, session string) (ExecutionRecord, error) {
@@ -362,6 +456,8 @@ func (tx *Tx) RecordExecutionSession(taskID, recordID, session string) (Executio
 		NewOwner:   rec.Owner,
 		OldSession: oldSession,
 		NewSession: session,
+		OldWindow:  rec.Window,
+		NewWindow:  rec.Window,
 	}); err != nil {
 		return ExecutionRecord{}, err
 	}
@@ -397,6 +493,7 @@ func (tx *Tx) RecordExecutionWindow(taskID, recordID, window string) (ExecutionR
 	if recordID != "" && rec.ID != recordID {
 		return ExecutionRecord{}, coordinatorError("execution record mismatch")
 	}
+	oldWindow := rec.Window
 	rec.Window = window
 	if err := tx.putExecutionRecordTx(rec); err != nil {
 		return ExecutionRecord{}, err
@@ -413,6 +510,8 @@ func (tx *Tx) RecordExecutionWindow(taskID, recordID, window string) (ExecutionR
 		NewOwner:   rec.Owner,
 		OldSession: rec.Session,
 		NewSession: rec.Session,
+		OldWindow:  oldWindow,
+		NewWindow:  window,
 	}); err != nil {
 		return ExecutionRecord{}, err
 	}
@@ -468,383 +567,7 @@ func (tx *Tx) stageExecutionRollbackTx(s Snapshot, originalText, targetState, re
 		NewOwner:   MetadataFrom(originalText, FieldOwner),
 		OldSession: rec.Session,
 		NewSession: MetadataFrom(originalText, FieldSession),
+		OldWindow:  rec.Window,
+		NewWindow:  MetadataFrom(originalText, FieldWindow),
 	})
-}
-
-func (r *ReadTx) ReadDispatch(taskID, dispatchID string) (Dispatch, error) {
-	id, err := NormalizeTaskID(taskID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if !validDispatchID(dispatchID) {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	var d Dispatch
-	found, err := r.readGroupJSON(dispatchRegistry, dispatchID+".json", &d)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if !found {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if d.Input.TaskID != id {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	return d, nil
-}
-
-func (r *ReadTx) ListDispatches(taskID string) ([]Dispatch, error) {
-	id, err := NormalizeTaskID(taskID)
-	if err != nil {
-		return nil, err
-	}
-	paths, err := r.ListGroupDocuments(dispatchRegistry, "")
-	if err != nil {
-		return nil, err
-	}
-	var out []Dispatch
-	for _, p := range paths {
-		if !strings.HasSuffix(p, ".json") || strings.Contains(p, "/") {
-			continue
-		}
-		var d Dispatch
-		found, err := r.readGroupJSON(dispatchRegistry, p, &d)
-		if err != nil || !found {
-			continue
-		}
-		if d.Input.TaskID == id {
-			out = append(out, d)
-		}
-	}
-	slices.SortFunc(out, func(a, b Dispatch) int {
-		return strings.Compare(a.Input.ID, b.Input.ID)
-	})
-	return out, nil
-}
-
-func (tx *Tx) putDispatchTx(d Dispatch) error {
-	if err := tx.putGroupJSON(dispatchRegistry, d.Input.ID+".json", d); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(d, "", "  ")
-	if err != nil {
-		return err
-	}
-	return tx.PutDocumentNoBump(d.Input.TaskID, dispatchPath(d.Input.ID, "state"), append(data, '\n'))
-}
-
-func (tx *Tx) PrepareDispatch(input DispatchInput) (Dispatch, error) {
-	id, err := NormalizeTaskID(input.TaskID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	input.TaskID = id
-	if !validDispatchID(input.ID) {
-		return Dispatch{}, dispatchError(input.ID)
-	}
-	if _, ok := kernelDispatchKinds[input.Kind]; !ok {
-		return Dispatch{}, dispatchError(input.Kind)
-	}
-	if strings.TrimSpace(input.Message) == "" {
-		return Dispatch{}, dispatchError("message")
-	}
-	s, err := tx.Snapshot(id)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if err := requireNotArchived(s); err != nil {
-		return Dispatch{}, err
-	}
-	if _, exists, err := tx.ReadGroupDocument(dispatchRegistry, input.ID+".json"); err != nil {
-		return Dispatch{}, err
-	} else if exists {
-		return Dispatch{}, dispatchError(input.ID)
-	}
-	now := tx.now
-	if input.CreatedAt.IsZero() {
-		input.CreatedAt = now
-	}
-	if input.ConfirmBy.IsZero() {
-		input.ConfirmBy = input.CreatedAt.Add(10 * time.Minute)
-	}
-	v := projectDispatch(s, nil)
-	if s.Entry.State != "review" {
-		return Dispatch{}, dispatchError(id)
-	}
-	if v.state.Bound {
-		prev, err := tx.ReadDispatch(id, v.binding.DispatchID)
-		if err != nil {
-			return Dispatch{}, err
-		}
-		if DispatchInProgress(prev.State) {
-			return Dispatch{}, dispatchError(prev.Input.ID)
-		}
-	}
-	nextEpoch := v.epoch + 1
-	d := Dispatch{
-		Schema:        dispatchSchema,
-		Input:         input,
-		Cycle:         planCycle(s),
-		PreviousID:    v.binding.DispatchID,
-		MessageHash:   messageHash(input.Message),
-		Authorization: ExecutionAuthorization{DispatchID: input.ID, Epoch: nextEpoch},
-		Revision:      1,
-		State:         DispatchPrepared,
-	}
-	updated, err := bindDispatchMetadata(s.Text, d.Authorization)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if err := tx.putDispatchTx(d); err != nil {
-		return Dispatch{}, err
-	}
-	intentBytes, err := json.MarshalIndent(input, "", "  ")
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if err := tx.PutDocumentNoBump(id, dispatchPath(input.ID, "intent"), append(intentBytes, '\n')); err != nil {
-		return Dispatch{}, err
-	}
-	if err := tx.PutDocument(id, "spec.md", []byte(updated)); err != nil {
-		return Dispatch{}, err
-	}
-	return d, nil
-}
-
-func bindDispatchMetadata(text string, auth ExecutionAuthorization) (string, error) {
-	updated, err := setMetadata(text, "DISPATCH_ID", auth.DispatchID)
-	if err != nil {
-		return "", err
-	}
-	return setMetadata(updated, "EXECUTION_EPOCH", strconv.FormatUint(auth.Epoch, 10))
-}
-
-func (tx *Tx) BeginDispatchAttempt(taskID, dispatchID string, expectedRevision uint64) (Dispatch, error) {
-	d, err := tx.ReadDispatch(taskID, dispatchID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if d.Revision != expectedRevision {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if d.State != DispatchPrepared && d.State != DispatchUnknown {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	d.Attempts++
-	d.Revision++
-	d.State = DispatchUnknown
-	if err := tx.putDispatchTx(d); err != nil {
-		return Dispatch{}, err
-	}
-	return d, nil
-}
-
-func (tx *Tx) EndDispatch(taskID, dispatchID string, expectedRevision uint64, state DispatchState, reason, decision string) (Dispatch, error) {
-	d, err := tx.ReadDispatch(taskID, dispatchID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if d.Revision != expectedRevision {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if state != DispatchFailed && state != DispatchCancelled {
-		return Dispatch{}, dispatchError(string(state))
-	}
-	if !DispatchInProgress(d.State) {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	d.State = state
-	d.Reason = reason
-	d.Revision++
-	if err := tx.putDispatchTx(d); err != nil {
-		return Dispatch{}, err
-	}
-	return d, nil
-}
-
-func (tx *Tx) SettleDispatch(taskID, dispatchID string, expectedRevision uint64) (Dispatch, error) {
-	d, err := tx.ReadDispatch(taskID, dispatchID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if d.Revision != expectedRevision {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if d.State != DispatchFailed && d.State != DispatchCancelled {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	s, err := tx.Snapshot(taskID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	d.Settlement = &DispatchSettlement{
-		Authorization: d.Authorization,
-		Cycle:         planCycle(s),
-		CardRevision:  s.Revision,
-		At:            tx.nowText(),
-	}
-	d.Revision++
-	if err := tx.putDispatchTx(d); err != nil {
-		return Dispatch{}, err
-	}
-	if authFrom(s.Text) == d.Authorization {
-		cleared, err := clearDispatchBinding(s.Text)
-		if err != nil {
-			return Dispatch{}, err
-		}
-		if err := tx.PutDocument(taskID, "spec.md", []byte(cleared)); err != nil {
-			return Dispatch{}, err
-		}
-	}
-	return d, nil
-}
-
-func (tx *Tx) AuthorizeDispatchWrapUp(taskID, dispatchID string, auth WrapUpAuthority) (Dispatch, error) {
-	d, err := tx.ReadDispatch(taskID, dispatchID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if d.Input.Kind != "wrap-up" || !DispatchInProgress(d.State) {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	d.WrapUpAuthority = &auth
-	d.Revision++
-	if err := tx.putDispatchTx(d); err != nil {
-		return Dispatch{}, err
-	}
-	return d, nil
-}
-
-func (tx *Tx) ReauthorizeDispatch(taskID, dispatchID string, expectedRevision uint64, input TakeoverInput) (Dispatch, error) {
-	d, err := tx.ReadDispatch(taskID, dispatchID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if d.Revision != expectedRevision {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if !DispatchInProgress(d.State) {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	s, err := tx.Snapshot(taskID)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	d.Authorization.Epoch++
-	d.Accepted = nil
-	d.Completed = nil
-	d.State = DispatchPrepared
-	d.Revision++
-	updated, err := bindDispatchMetadata(s.Text, d.Authorization)
-	if err != nil {
-		return Dispatch{}, err
-	}
-	if err := tx.putDispatchTx(d); err != nil {
-		return Dispatch{}, err
-	}
-	if err := tx.PutDocument(taskID, "spec.md", []byte(updated)); err != nil {
-		return Dispatch{}, err
-	}
-	return d, nil
-}
-
-func (tx *Tx) requireExecutionTx(s Snapshot, auth ExecutionAuthorization, authorWrite bool) error {
-	v := projectDispatch(s, nil)
-	round, epoch := v.pair(auth)
-	fence := v.state
-	if fence.Bound {
-		fence.Phase = dispatchkernel.PhaseAccepted
-	}
-	if !v.allows(fence, dispatchkernel.Exec{AuthRound: round, AuthEpoch: epoch, Rec: true, Before: true}) {
-		return dispatchError(auth.DispatchID)
-	}
-	if !v.state.Bound {
-		return nil
-	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, auth.DispatchID)
-	if err != nil {
-		return err
-	}
-	v = projectDispatch(s, &d)
-	if _, ok := v.next(dispatchkernel.Exec{AuthRound: round, AuthEpoch: epoch, Rec: d.Authorization == auth, Before: dispatchBefore(d), Author: authorWrite}); !ok {
-		return dispatchError(auth.DispatchID)
-	}
-	return nil
-}
-
-func (tx *Tx) validateWrapUpUpdateTx(s Snapshot, o UpdateOptions) error {
-	v := projectDispatch(s, nil)
-	if !v.state.Bound {
-		return nil
-	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, v.binding.DispatchID)
-	if err != nil {
-		return err
-	}
-	if d.WrapUpAuthority == nil {
-		return nil
-	}
-	if o.Document != "spec.md" && o.Document != "report.md" {
-		return dispatchError(d.Input.ID)
-	}
-	return nil
-}
-
-func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions) (replayed, settled bool, err error) {
-	v := projectDispatch(s, nil)
-	if !v.state.Bound {
-		if options.Authorization != (ExecutionAuthorization{}) {
-			return false, false, dispatchError(options.Authorization.DispatchID)
-		}
-		return false, false, nil
-	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, v.binding.DispatchID)
-	if err != nil {
-		return false, false, err
-	}
-	v = projectDispatch(s, &d)
-	if options.Authorization == (ExecutionAuthorization{}) {
-		if target == "archived" || target == "trash" {
-			return false, true, nil
-		}
-		if d.State == DispatchCompleted || d.State == DispatchFailed || d.State == DispatchCancelled {
-			return false, true, nil
-		}
-		return false, false, dispatchError(d.Input.ID)
-	}
-	if options.Authorization != d.Authorization {
-		return false, false, dispatchError(options.Authorization.DispatchID)
-	}
-	switch {
-	case target == "working" && (s.Entry.State == "review" || s.Entry.State == "working"):
-		if d.State == DispatchAccepted && s.Entry.State == "working" {
-			return true, false, nil
-		}
-		if d.State != DispatchPrepared && d.State != DispatchUnknown {
-			return false, false, dispatchError(d.Input.ID)
-		}
-		d.State = DispatchAccepted
-		d.Accepted = &DispatchReceipt{At: tx.now, CardRevision: s.Revision + 1, State: "working"}
-		d.Revision++
-		return false, false, tx.putDispatchTx(d)
-	case (target == "review" || target == "done") && s.Entry.State == "working":
-		if d.State == DispatchCompleted {
-			return true, false, nil
-		}
-		if d.State != DispatchAccepted {
-			return false, false, dispatchError(d.Input.ID)
-		}
-		d.State = DispatchCompleted
-		d.Completed = &DispatchReceipt{
-			At:             tx.now,
-			CardRevision:   s.Revision + 1,
-			State:          target,
-			DeliveryCommit: options.DeliveryCommit,
-			Disposition:    options.Disposition,
-		}
-		d.Revision++
-		return false, true, tx.putDispatchTx(d)
-	default:
-		return false, false, dispatchError(d.Input.ID)
-	}
 }

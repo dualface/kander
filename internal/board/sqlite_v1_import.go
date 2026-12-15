@@ -10,7 +10,9 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/internal/fs"
@@ -155,7 +157,7 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 		}
 		top, rest, hasSlash := strings.Cut(rel, "/")
 		if strings.EqualFold(top, ".kander") {
-			key := ImportRecord(rel)
+			key := classifyLegacyBoardRecord(rel)
 			if key == (ImportRecordKey{}) {
 				return V1DirectorySnapshot{}, fmt.Errorf("unrecognized or unrecovered v1 board record %q", rel)
 			}
@@ -220,9 +222,6 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 			built.Documents = card.Documents
 			built.Documents["spec.md"] = []byte(built.Spec)
 			card = built
-			if card.DefaultedSize {
-				out.DefaultedSize = append(out.DefaultedSize, id)
-			}
 			if card.Group != "" {
 				groups[card.Group] = append(groups[card.Group], id)
 			}
@@ -241,6 +240,9 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 	for id, card := range out.Cards {
 		if _, hasSpec := card.Documents["spec.md"]; !hasSpec {
 			return V1DirectorySnapshot{}, fmt.Errorf("v1 directory card %q is missing spec.md", id)
+		}
+		if card.DefaultedSize {
+			out.DefaultedSize = append(out.DefaultedSize, id)
 		}
 		if v, ok := versions[id]; ok {
 			card.Revision = v.Revision
@@ -400,6 +402,28 @@ func v1OwnersForKey(
 			}
 		}
 		return ids, nil
+	case "service-claim":
+		return []string{key.ID}, nil
+	case "service-group-claim":
+		return slices.Clone(groups[key.ID]), nil
+	case "service-start-order":
+		var o struct {
+			TaskID string `json:"task_id"`
+		}
+		if len(files) > 0 && json.Unmarshal(fileData[files[0]], &o) == nil && o.TaskID != "" {
+			return []string{o.TaskID}, nil
+		}
+		return nil, nil
+	case "residual":
+		if strings.HasPrefix(key.ID, "cards/") && strings.HasSuffix(key.ID, ".json") {
+			id := strings.TrimSuffix(strings.TrimPrefix(key.ID, "cards/"), ".json")
+			if taskIDRe.MatchString(id) {
+				return []string{id}, nil
+			}
+		}
+		return nil, nil
+	case "service-receipt", "service-outbox", "service-roster", "service-group":
+		return nil, nil
 	case "dispatch", "review-run", "review-batch", "review-plan":
 		var metadata string
 		for _, file := range files {
@@ -453,7 +477,7 @@ func v1OperationOwners(
 	}
 	for _, changed := range op.Files {
 		p := strings.ReplaceAll(changed.Path, "\\", "/")
-		rec := ImportRecord(p)
+		rec := classifyLegacyBoardRecord(p)
 		ids = append(ids, owners[rec]...)
 	}
 	return ids, nil
@@ -528,13 +552,24 @@ func (tx *Tx) ApplyV1Snapshot(snap V1DirectorySnapshot, skipConflicts bool) (V1I
 				return V1ImportResult{}, err
 			}
 			res.ImportedFiles++
+			if strings.HasPrefix(docPath, "dispatches/") && strings.HasSuffix(docPath, "/intent.json") {
+				statePath := strings.TrimSuffix(docPath, "/intent.json") + "/state.json"
+				if _, hasState := card.Documents[statePath]; !hasState {
+					var d Dispatch
+					if json.Unmarshal(card.Documents[docPath], &d) == nil && d.Input.TaskID == id && validDispatchID(d.Input.ID) {
+						if err := tx.PutDocumentNoBump(id, statePath, card.Documents[docPath]); err != nil {
+							return V1ImportResult{}, err
+						}
+					}
+				}
+			}
 		}
 		res.AddedTasks++
 		res.ImportedFiles++
 	}
 
 	for _, rel := range sortedMapKeys(snap.SharedFiles) {
-		key := ImportRecord(rel)
+		key := classifyLegacyBoardRecord(rel)
 		if key.Kind == "version" || key.Kind == "operation" || key.Kind == "runtime" {
 			continue
 		}
@@ -542,21 +577,268 @@ func (tx *Tx) ApplyV1Snapshot(snap V1DirectorySnapshot, skipConflicts bool) (V1I
 			continue
 		}
 		data := snap.SharedFiles[rel]
-		if rest, ok := strings.CutPrefix(rel, ".kander/groups/"); ok {
-			groupID, docPath, ok := strings.Cut(rest, "/")
-			if !ok {
-				return V1ImportResult{}, errors.New("invalid v1 group record path: " + rel)
-			}
-			if err := tx.PutGroupDocument(groupID, docPath, data); err != nil {
-				return V1ImportResult{}, err
-			}
-			res.ImportedFiles++
-		} else if rest, ok := strings.CutPrefix(rel, ".kander/issue-results/v1/"); ok {
-			if err := tx.PutGroupDocument(V1IssueResultsGroup, rest, data); err != nil {
-				return V1ImportResult{}, err
-			}
-			res.ImportedFiles++
+		if err := tx.applyLegacyControlRecord(rel, key, data); err != nil {
+			return V1ImportResult{}, err
 		}
+		res.ImportedFiles++
 	}
 	return res, nil
+}
+
+func classifyLegacyBoardRecord(rel string) ImportRecordKey {
+	if key := ImportRecord(rel); key != (ImportRecordKey{}) {
+		return key
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) < 4 || parts[0] != ".kander" || parts[1] != "groups" {
+		return ImportRecordKey{}
+	}
+	group, path := parts[2], parts[3:]
+	sub := strings.Join(path, "/")
+	switch group {
+	case ResidualControlGroup:
+		switch {
+		case len(path) == 1 && (path[0] == "seq.json" || path[0] == "index.json" || path[0] == "activation.json"):
+			return ImportRecordKey{Kind: "residual", ID: sub}
+		case len(path) == 2 && path[0] == "cards":
+			if _, ok := importJSONID(path[1:], taskIDRe.MatchString); ok {
+				return ImportRecordKey{Kind: "residual", ID: sub}
+			}
+		}
+	case ServiceControlGroup:
+		switch path[0] {
+		case "claims":
+			if id, ok := importJSONID(path[1:], taskIDRe.MatchString); ok {
+				return ImportRecordKey{Kind: "service-claim", ID: id}
+			}
+		case "group-claims":
+			if id, ok := importJSONID(path[1:], taskGroupRe.MatchString); ok {
+				return ImportRecordKey{Kind: "service-group-claim", ID: id}
+			}
+		case "start-orders":
+			if len(path) == 2 && importJSONFile(path[1]) {
+				return ImportRecordKey{Kind: "service-start-order", ID: strings.TrimSuffix(path[1], ".json")}
+			}
+		case "receipts":
+			if len(path) == 2 && importJSONFile(path[1]) {
+				return ImportRecordKey{Kind: "service-receipt", ID: strings.TrimSuffix(path[1], ".json")}
+			}
+		case "outbox":
+			if len(path) == 2 && importJSONFile(path[1]) {
+				return ImportRecordKey{Kind: "service-outbox", ID: strings.TrimSuffix(path[1], ".json")}
+			}
+		case "publication-rosters", "integration-rosters":
+			if len(path) == 3 && path[1] != "" && importJSONFile(path[2]) {
+				return ImportRecordKey{Kind: "service-roster", ID: sub}
+			}
+		case "requests", "deliveries", "delivered", "delivery-history", "integrations", "task-integrations", "publications", "review-writers", "issue-results", "coordinator-leases":
+			if validStoreDocumentPath(sub) == nil {
+				return ImportRecordKey{Kind: "service-group", ID: sub}
+			}
+		}
+	}
+	return ImportRecordKey{}
+}
+
+func (tx *Tx) applyLegacyControlRecord(rel string, key ImportRecordKey, data []byte) error {
+	switch key.Kind {
+	case "service-claim":
+		var rec struct {
+			TaskID       string    `json:"task_id"`
+			ClientID     string    `json:"client_id"`
+			ExecutionID  string    `json:"execution_id"`
+			Owner        string    `json:"owner"`
+			Generation   uint64    `json:"generation"`
+			Status       string    `json:"status"`
+			ExpiresAt    time.Time `json:"expires_at"`
+			RenewedAt    time.Time `json:"renewed_at"`
+			StartOrderID string    `json:"start_order_id"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return fmt.Errorf("invalid v2-beta claim record %q: %w", rel, err)
+		}
+		taskID := rec.TaskID
+		if taskID == "" {
+			taskID = key.ID
+		}
+		return tx.PutClaim(StoredClaim{
+			TaskID:       taskID,
+			ClientID:     rec.ClientID,
+			ExecutionID:  rec.ExecutionID,
+			Owner:        rec.Owner,
+			Generation:   rec.Generation,
+			Status:       rec.Status,
+			ExpiresAt:    formatLegacyTime(rec.ExpiresAt),
+			RenewedAt:    formatLegacyTime(rec.RenewedAt),
+			StartOrderID: rec.StartOrderID,
+			Payload:      data,
+			UpdatedAt:    tx.nowText(),
+		})
+	case "service-group-claim":
+		var rec struct {
+			GroupID     string    `json:"group_id"`
+			TaskID      string    `json:"task_id"`
+			ClientID    string    `json:"client_id"`
+			ExecutionID string    `json:"execution_id"`
+			Owner       string    `json:"owner"`
+			Generation  uint64    `json:"generation"`
+			Status      string    `json:"status"`
+			ExpiresAt   time.Time `json:"expires_at"`
+			RenewedAt   time.Time `json:"renewed_at"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return fmt.Errorf("invalid v2-beta group claim record %q: %w", rel, err)
+		}
+		groupID := rec.GroupID
+		if groupID == "" {
+			groupID = rec.TaskID
+		}
+		if groupID == "" {
+			groupID = key.ID
+		}
+		return tx.PutGroupClaim(StoredGroupClaim{
+			GroupID:     groupID,
+			ClientID:    rec.ClientID,
+			ExecutionID: rec.ExecutionID,
+			Owner:       rec.Owner,
+			Generation:  rec.Generation,
+			Status:      rec.Status,
+			ExpiresAt:   formatLegacyTime(rec.ExpiresAt),
+			RenewedAt:   formatLegacyTime(rec.RenewedAt),
+			Payload:     data,
+			UpdatedAt:   tx.nowText(),
+		})
+	case "service-start-order":
+		var rec struct {
+			ID             string    `json:"id"`
+			OrderID        string    `json:"order_id"`
+			TaskID         string    `json:"task_id"`
+			TargetClientID string    `json:"target_client_id"`
+			Status         string    `json:"status"`
+			ExpiresAt      time.Time `json:"expires_at"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return fmt.Errorf("invalid v2-beta start order record %q: %w", rel, err)
+		}
+		orderID := rec.ID
+		if orderID == "" {
+			orderID = rec.OrderID
+		}
+		if orderID == "" {
+			orderID = key.ID
+		}
+		return tx.PutStartOrder(StoredStartOrder{
+			OrderID:        orderID,
+			TaskID:         rec.TaskID,
+			TargetClientID: rec.TargetClientID,
+			Status:         rec.Status,
+			ExpiresAt:      formatLegacyTime(rec.ExpiresAt),
+			Payload:        data,
+			UpdatedAt:      tx.nowText(),
+		})
+	case "service-receipt":
+		var rec struct {
+			Key       string          `json:"key"`
+			Operation string          `json:"operation"`
+			Digest    string          `json:"digest"`
+			Status    string          `json:"status"`
+			HTTP      int             `json:"http"`
+			Body      json.RawMessage `json:"body"`
+			CreatedAt time.Time       `json:"created_at"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return fmt.Errorf("invalid v2-beta receipt record %q: %w", rel, err)
+		}
+		createdAt := formatLegacyTime(rec.CreatedAt)
+		if createdAt == "" {
+			createdAt = tx.nowText()
+		}
+		return tx.PutReceipt(StoredReceipt{
+			ReceiptKey:     key.ID,
+			IdempotencyKey: rec.Key,
+			Operation:      rec.Operation,
+			Digest:         rec.Digest,
+			Status:         rec.Status,
+			IsLive:         strings.HasPrefix(key.ID, "live-"),
+			HTTPStatus:     rec.HTTP,
+			Body:           rec.Body,
+			Payload:        data,
+			CreatedAt:      createdAt,
+		})
+	case "service-outbox":
+		var rec struct {
+			OpID string `json:"op_id"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return fmt.Errorf("invalid v2-beta outbox record %q: %w", rel, err)
+		}
+		opID := rec.OpID
+		if opID == "" {
+			opID = key.ID
+		}
+		_, err := tx.EnqueueOutbox(opID, data)
+		return err
+	case "service-roster":
+		parts := strings.Split(key.ID, "/")
+		if len(parts) != 3 {
+			return fmt.Errorf("invalid v2-beta roster path %q", rel)
+		}
+		kind, subject, file := parts[0], parts[1], parts[2]
+		var idx int
+		if file == "head.json" {
+			idx = RosterHeadPartIndex
+		} else {
+			stem := strings.TrimSuffix(file, ".json")
+			stem = strings.TrimPrefix(stem, "part-")
+			parsed, err := strconv.Atoi(stem)
+			if err != nil || parsed < 0 {
+				return fmt.Errorf("invalid v2-beta roster part index %q", rel)
+			}
+			idx = parsed
+		}
+		return tx.PutRosterPart(kind, subject, idx, data)
+	case "residual":
+		if key.ID == "activation.json" {
+			var act ResidualActivation
+			if err := json.Unmarshal(data, &act); err == nil && act.Schema == residualSchema && strings.TrimSpace(act.ActivatedAt) != "" {
+				if err := tx.SetMeta(metaKeyResidualActivation, string(data)); err != nil {
+					return err
+				}
+			} else {
+				var legacy struct {
+					ActivatedAt string `json:"activated_at"`
+				}
+				if err := json.Unmarshal(data, &legacy); err == nil && strings.TrimSpace(legacy.ActivatedAt) != "" {
+					wrapped, err := json.Marshal(ResidualActivation{Schema: residualSchema, ActivatedAt: legacy.ActivatedAt})
+					if err != nil {
+						return err
+					}
+					if err := tx.SetMeta(metaKeyResidualActivation, string(wrapped)); err != nil {
+						return err
+					}
+				} else if err := tx.SetMeta(metaKeyResidualActivation, strings.TrimSpace(string(data))); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.PutGroupDocument(ResidualControlGroup, key.ID, data)
+	}
+	if rest, ok := strings.CutPrefix(rel, ".kander/groups/"); ok {
+		groupID, docPath, ok := strings.Cut(rest, "/")
+		if !ok {
+			return errors.New("invalid v1 group record path: " + rel)
+		}
+		return tx.PutGroupDocument(groupID, docPath, data)
+	}
+	if rest, ok := strings.CutPrefix(rel, ".kander/issue-results/v1/"); ok {
+		return tx.PutGroupDocument(V1IssueResultsGroup, rest, data)
+	}
+	return fmt.Errorf("unhandled legacy record %q", rel)
+}
+
+func formatLegacyTime(ts time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	return ts.UTC().Format(time.RFC3339Nano)
 }

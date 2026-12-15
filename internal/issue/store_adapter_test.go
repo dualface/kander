@@ -104,6 +104,51 @@ func TestIssueStoreEntrypoints(t *testing.T) {
 		if _, err := tx.MoveTask(imported.TaskID, "working", board.MoveOptions{Owner: "agent-1"}); err != nil {
 			return err
 		}
+		if _, err := tx.MoveTask(imported.TaskID, "done", board.MoveOptions{Result: "completed"}); err == nil {
+			t.Fatal("expected move done without sealed closed review plan to fail")
+		}
+		plan := board.ReviewPlan{
+			Schema:  1,
+			PlanID:  "issue-plan-1",
+			Author:  "agent-1",
+			Basis:   "all-na",
+			CWD:     "/repo",
+			TaskIDs: []string{imported.TaskID},
+			Sealed:  true,
+			Batches: []board.ReviewPlanBatch{{
+				BatchID:      "issue-batch-1",
+				TaskIDs:      []string{imported.TaskID},
+				Base:         strings.Repeat("a", 40),
+				TargetCommit: strings.Repeat("a", 40),
+				Requirements: map[string]string{"PMQA": "N/A: test", "Security": "N/A: test"},
+			}},
+		}
+		if _, err := tx.CreateReviewPlan(plan, nil); err != nil {
+			return err
+		}
+		v, err := tx.AggregateReviewBatch("issue-batch-1")
+		if err != nil {
+			return err
+		}
+		closeReq := board.ReviewCloseRequest{
+			BatchID:          "issue-batch-1",
+			ExpectedRevision: 1,
+			ViewHash:         board.ReviewViewDigest(v),
+			Author:           "agent-1",
+			Roles:            map[string]board.ReviewRoleConclusion{},
+		}
+		edges, _, err := board.ReviewClosureEdges(v, closeReq)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.CloseReviewBatch(closeReq, board.ReviewGitEvidence{
+			CWD:        "/repo",
+			Head:       strings.Repeat("a", 40),
+			Edges:      edges,
+			VerifiedAt: now.Format(time.RFC3339Nano),
+		}); err != nil {
+			return err
+		}
 		if _, err := tx.MoveTask(imported.TaskID, "done", board.MoveOptions{Result: "completed"}); err != nil {
 			return err
 		}

@@ -2,7 +2,6 @@ package board
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -406,45 +405,5 @@ func (tx *Tx) CompactReviewRuns(options CompactionOptions) (CompactionReport, er
 	}
 	report.Warnings = slices.Clone(plan.warnings)
 	slices.Sort(report.Warnings)
-	return report, nil
-}
-
-func (tx *Tx) PruneArchived() (PruneReport, error) {
-	var report PruneReport
-	pendingPaths, err := tx.ListGroupDocuments(pruneControlGroup, "pending/")
-	if err != nil {
-		return report, err
-	}
-	for _, p := range pendingPaths {
-		var intent pruneIntent
-		data, ok, err := tx.ReadGroupDocument(pruneControlGroup, p)
-		if err != nil || !ok {
-			continue
-		}
-		if json.Unmarshal(data, &intent) != nil || intent.TaskID == "" {
-			continue
-		}
-		row, found, err := tx.GetTaskRow(intent.TaskID)
-		if err != nil || !found || row.Summary.State != "archived" {
-			continue
-		}
-		n, b, err := tx.DeleteDocumentsWithPrefix(intent.TaskID, "reviews/")
-		if err != nil {
-			return report, err
-		}
-		report.Files += n
-		report.Bytes += b
-		n2, b2, err := tx.DeleteDocumentsWithPrefix(intent.TaskID, "dispatches/")
-		if err != nil {
-			return report, err
-		}
-		report.Files += n2
-		report.Bytes += b2
-		if _, err := tx.DeleteGroupDocument(pruneControlGroup, p); err != nil {
-			return report, err
-		}
-		report.Tasks = append(report.Tasks, intent.TaskID)
-	}
-	slices.Sort(report.Tasks)
 	return report, nil
 }
