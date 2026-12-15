@@ -1,6 +1,7 @@
 package check
 
 import (
+	"bytes"
 	"context"
 	"slices"
 )
@@ -135,4 +136,15 @@ func countBlob(ctx context.Context, git gitRunner, commit string, path []byte) (
 		return 0, false, nil
 	}
 	return physicalLines(blob), true, nil
+}
+
+func physicalLines(blob []byte) int {
+	if len(blob) == 0 {
+		return 0
+	}
+	n := bytes.Count(blob, []byte{'\n'})
+	if blob[len(blob)-1] != '\n' {
+		n++
+	}
+	return n
 }
