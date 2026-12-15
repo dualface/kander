@@ -753,26 +753,38 @@ func inspectDeliveriesColumns(ctx context.Context, q sqlQueryRunner) (map[string
 
 const legacyUnknownModeError = "legacy delivery predates driver mode tracking; inspect and replay manually if still needed"
 
-// ensureDeliveriesModeColumn adds the deliveries.mode column in place when
-// opening an older Schema v1 database created prior to per-delivery mode
-// binding, preserving all cursors and terminal history while moving unfinished
-// rows with unknown driver provenance to dead for explicit operator review.
 func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) error {
 	cols, err := inspectDeliveriesColumns(ctx, db)
 	if err != nil {
 		return err
 	}
-	if cols["mode"] {
-		return nil
+	hasMode := cols["mode"]
+	if hasMode {
+		var hasLegacyUnfinished int
+		err := db.QueryRowContext(ctx,
+			`SELECT 1 FROM deliveries
+			 WHERE status IN (?, ?, ?) AND mode = ''
+			 LIMIT 1`,
+			DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
+		).Scan(&hasLegacyUnfinished)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, "ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
+	if !hasMode {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE deliveries

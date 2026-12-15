@@ -738,3 +738,89 @@ CREATE TABLE deliveries (
 		t.Fatalf("new row ep1:6 = %+v, want pending with mode=exec", byEv["ep1:6"])
 	}
 }
+
+func TestStoreQuarantinesPreMigratedUnknownModeDeliveriesOnOpen(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 15, 10, 20, 0, 0, time.UTC)
+	dbPath := filepath.Join(t.TempDir(), DispatchDBName)
+
+	if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sql.Open("sqlite", dispatchSQLiteURI(dbPath, "mode=rw&_pragma=journal_mode(WAL)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initDispatchSchema(ctx, rawDB, now); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, updated_at, updated_at_ns) VALUES ('local', 'two-step-hook', 'ep1', 10, ?, ?)", now.Format(time.RFC3339Nano), now.UnixNano()); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		evID   string
+		seq    int
+		mode   string
+		status string
+		att    int
+	}{
+		{"ep1:7", 7, "", DeliveryStatusPending, 0},
+		{"ep1:8", 8, "", DeliveryStatusRetryWait, 2},
+		{"ep1:9", 9, "", DeliveryStatusRunning, 1},
+		{"ep1:10", 10, "", DeliveryStatusSucceeded, 1},
+		{"ep1:11", 11, ModeExec, DeliveryStatusPending, 0},
+	} {
+		if _, err := rawDB.ExecContext(ctx,
+			`INSERT INTO deliveries (server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, next_attempt_at_ns, created_at_ns, updated_at_ns)
+			 VALUES ('local', 'two-step-hook', ?, ?, ?, ?, 'task.moved', '{}', ?, ?, 5, ?, ?, ?)`,
+			row.mode, row.evID, row.evID, row.seq, row.status, row.att, now.Add(time.Minute).UnixNano(), now.UnixNano(), now.UnixNano(),
+		); err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+	if _, err := rawDB.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dbPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := OpenStore(dbPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("OpenStore two-step migrated DB failed: %v", err)
+	}
+	defer store.Close()
+
+	list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "two-step-hook", Limit: 10})
+	if err != nil || len(list) != 5 {
+		t.Fatalf("ListDeliveries = (%+v, %v), want 5 rows", list, err)
+	}
+	byEv := map[string]Delivery{}
+	for _, d := range list {
+		byEv[d.EventID] = d
+	}
+	for _, id := range []string{"ep1:7", "ep1:8", "ep1:9"} {
+		if byEv[id].Status != DeliveryStatusDead || byEv[id].LastError != legacyUnknownModeError || !byEv[id].NextAttemptAt.IsZero() {
+			t.Fatalf("pre-migrated unknown-mode unfinished row %s = %+v, want dead with unknown-mode notice and zero next_attempt", id, byEv[id])
+		}
+	}
+	if byEv["ep1:10"].Status != DeliveryStatusSucceeded || byEv["ep1:10"].Mode != "" {
+		t.Fatalf("terminal legacy row ep1:10 = %+v, want succeeded preserved", byEv["ep1:10"])
+	}
+	if byEv["ep1:11"].Status != DeliveryStatusPending || byEv["ep1:11"].Mode != ModeExec {
+		t.Fatalf("known-mode pending row ep1:11 = %+v, want pending with mode=exec preserved", byEv["ep1:11"])
+	}
+	cur, found, err := store.GetCursor(ctx, "local", "two-step-hook")
+	if err != nil || !found || cur.LastSeq != 10 {
+		t.Fatalf("cursor after two-step quarantine = (%+v, found=%v, err=%v), want last_seq=10", cur, found, err)
+	}
+}
