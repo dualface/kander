@@ -21,7 +21,6 @@ var (
 	errInputEnded    = errors.New("input ended")
 )
 
-// choice is a package-local alias of Choice, kept for the older spelling in the line-based menu.
 type choice = Choice
 
 func isTerminal(f *os.File) bool {
@@ -68,9 +67,6 @@ func choiceLabels(choices []choice, defaultValue string) []string {
 	return labels
 }
 
-// eofFile wraps *os.File while preserving term.File and cancelreader.File
-// methods (Fd, Name, ReadWriteCloser). It maps io.EOF to errMenuEnded so
-// bubbletea's readLoop does not swallow EOF and hang waiting for input.
 type eofFile struct {
 	*os.File
 }

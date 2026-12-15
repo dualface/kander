@@ -12,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// setModelValue stands for an edit of the model row at index i.
 func setModelValue(panel *optionsPanel, i int, value string) {
 	row := &panel.rows[i]
 	switch row.kind {
@@ -56,9 +55,6 @@ func registerCustomAgentDef(t *testing.T, name, defJSON string) {
 	})
 }
 
-// freeTextConfig is a config whose execution agents, Chat Agent and reviewers
-// have no predefined models, so their model fields stay text inputs. Execution
-// and Chat use an external agent without models.choices; droid has no list.
 func freeTextConfig(t *testing.T) *config.Config {
 	t.Helper()
 	const agent = "my-devin"
@@ -82,8 +78,6 @@ func freeTextConfig(t *testing.T) *config.Config {
 	})
 }
 
-// modelAt finds the model row of the open page by kind and config key, and
-// returns its row index and pointer.
 func modelAt(t *testing.T, panel *optionsPanel, kind, name string) (int, *optionRow) {
 	t.Helper()
 	for i := range panel.rows {
@@ -128,14 +122,12 @@ func TestModelSelectChoosesListedModelAndEffortsFollow(t *testing.T) {
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
 	focusModel(t, panel, "kanban", "frontier_model")
-	// gemini-4-carbon is listed before gemini-4-neon.
+
 	driveKeys(panel, "left")
 	entry := panel.session.Config.Models.Kanban["agy"]
 	testassert.False(t, entry["frontier_model"] != "gemini-4-carbon" || entry["frontier_effort"] != "medium", "entry=%v", entry)
 	testassert.Contains(t, panelText(panel), "← gemini-4-carbon →", "view")
-	// A listed effort applies directly. gemini-4-carbon stops at high, so the step
-	// after high is the custom option; the agent list would offer xhigh there.
-	// The rebuild kept focus on the model.
+
 	driveKeys(panel, "down")
 	_, effort := modelAt(t, panel, "kanban", "frontier_effort")
 	testassert.Eq(t, focusedKey(panel), effort.key, "focus did not stay on the model across the rebuild")
@@ -153,7 +145,7 @@ func TestCustomModelInput(t *testing.T) {
 		_, panel := openPanel(t, cfg)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
 		focusModel(t, panel, "kanban", "frontier_model")
-		// gpt-6.1-sol is the last listed model, so the custom option follows it.
+
 		driveKeys(panel, "right")
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
 		testassert.False(t, field.kind != optInput || focusedKey(panel) != field.key, "custom did not open a focused input: kind=%d", field.kind)
@@ -288,7 +280,7 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		_, panel := openPanel(t)
 		pumpPanel(panel, panel.dispatch(sectionExecution))
 		focusModel(t, panel, "kanban", "frontier_effort")
-		// high, medium, low, then the CLI default.
+
 		driveRepeatKey(panel, "left", 3)
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_effort"], "", "effort")
 		i, _ := modelAt(t, panel, "chat", "effort")
@@ -313,8 +305,6 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 	})
 }
 
-// A click on the reviewer selector while a custom model is typed applies the
-// text to the reviewer it was typed for, before the reviewer changes.
 func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 	useInterfaceLanguage(t, "en")
 	app, panel := openPanel(t)
@@ -322,7 +312,7 @@ func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 	focusModel(t, panel, "review", "large_model")
 	_, firstModel := modelAt(t, panel, "review", "large_model")
 	testassert.Eq(t, firstModel.modelField.Value(), "gpt-6.2-sol", "setup: model")
-	// gpt-6.1-sol is the last listed Codex model, so the custom option follows it.
+
 	driveKeys(panel, "right", "right")
 	testassert.NotNil(t, panel.custom, "custom input did not open")
 	typeRune(panel, 'X')
@@ -341,7 +331,7 @@ func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 	testassert.False(t, reviewer == "codex" || panel.custom != nil, "reviewer=%q custom=%v", reviewer, panel.custom)
 	model, _ := config.ReviewModelFor(panel.session.Config, reviewer, "PMQA", "large")
 	testassert.NotEq(t, model, "gpt-6.1-solX", "the text typed for codex went to %s", reviewer)
-	// Switching back shows the text typed for codex.
+
 	panel.session.SetReviewer("large", "PMQA", "codex")
 	model, _ = config.ReviewModelFor(panel.session.Config, "codex", "PMQA", "large")
 	testassert.Eq(t, model, "gpt-6.1-solX", "codex model")
@@ -556,8 +546,6 @@ func TestCursorChatOmitsEffortInput(t *testing.T) {
 	testassert.Eq(t, chatFields, 1, "chat fields")
 }
 
-// A kanban_agent that names an agent this version does not know has no control of its
-// own, so the execution page shows it as a note.
 func TestExecutionSectionShowsAnUnknownKanbanAgent(t *testing.T) {
 	_, panel := openPanel(t)
 	panel.session.Config.KanbanAgent = "newagent"
@@ -610,7 +598,6 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 	assertMode(config.ReviewModeSeparate, "PMQA", "Security")
 	testassert.Eq(t, panel.session.Config.CombinedReview["large"]["model"], "large-combined", "hidden combined draft")
 
-	// Edit the other two small settings, keeping its combined setting in the draft.
 	panel.session.SetReviewMode("small", config.ReviewModeSeparate)
 	pumpPanel(panel, panel.rebuildSection(modeKey, 0))
 	editModel("small", "PMQA", "small-pm")

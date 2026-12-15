@@ -29,7 +29,7 @@ func choicesWithCurrent(choices []Choice, current string) []Choice {
 	unavailable := config.Text("menu.currently_unavailable")
 	label := agentLabels()[current]
 	if label == "" {
-		// An agent this version does not know has no label; show its name as written.
+
 		label = current
 	}
 	return append([]Choice{{Value: current, Label: label + " (" + unavailable + ")"}}, choices...)
@@ -43,8 +43,6 @@ func languageChoices() []Choice {
 	return out
 }
 
-// agentLanguageFixedChoices is the options-panel list for agent_language: each
-// stored code with the catalog ID of its label.
 var agentLanguageFixedChoices = []struct{ value, labelID string }{
 	{"en", "menu.agent_language_choice.en"},
 	{"zh-CN", "menu.agent_language_choice.zh_cn"},
@@ -56,9 +54,6 @@ var agentLanguageFixedChoices = []struct{ value, labelID string }{
 	{"de", "menu.agent_language_choice.de"},
 }
 
-// agentLanguageChoices returns the fixed list with labels in the current interface
-// language, appending the current stored value when it is outside the list so
-// hand-edited codes are not silently replaced; that value is labeled by its code.
 func agentLanguageChoices(current string) []Choice {
 	out := make([]Choice, 0, len(agentLanguageFixedChoices)+1)
 	for _, item := range agentLanguageFixedChoices {
@@ -149,14 +144,10 @@ func herdrLauncherChoices(cfg *config.Config) []Choice {
 	return optionalLauncherChoice(cfg, builtin.HerdrExecutable, builtin.Herdr, "menu.new_tab_in_the_current_herdr_workspace")
 }
 
-// luvusLauncherChoices offers luvus once installed, or keeps a configured
-// luvus visible with the not-installed note.
 func luvusLauncherChoices(cfg *config.Config) []Choice {
 	return optionalLauncherChoice(cfg, builtin.LuvusExecutable, builtin.Luvus, "luvus.menu_choice")
 }
 
-// windowsLauncherChoices leaves out tmux and luvus: native Windows has neither.
-// herdr has a native Windows build, so it is offered once installed.
 func windowsLauncherChoices(cfg *config.Config) []Choice {
 	choices := []Choice{{Value: direct.Console, Label: config.Text("menu.separate_windows_console")}}
 	choices = append(choices, herdrLauncherChoices(cfg)...)
@@ -180,9 +171,7 @@ func copyModels(src config.Models) config.Models {
 	out := config.DefaultModels()
 	mergeModelSection(out.Kanban, src.Kanban)
 	mergeModelSection(out.Review, src.Review)
-	// Keep Chat sparse: DefaultModels pre-creates every built-in Chat entry,
-	// which would hide a later EnsureChatEntry fallback to that agent's
-	// effective kanban large values.
+
 	out.Chat = map[string]map[string]string{}
 	mergeModelSection(out.Chat, src.Chat)
 	mergeModelSection(out.ReviewRoles, src.ReviewRoles)
@@ -207,16 +196,12 @@ func (s *Session) setWorkflowEnum(mode string, allowed []string, key string, pat
 	return nil
 }
 
-// SetIssueResultOnDone shares the completion handoff choice between both
-// configuration UIs, with one validation and copy boundary.
 func (s *Session) SetIssueResultOnDone(mode string) error {
 	return s.setWorkflowEnum(mode, config.IssueResultModes, "issue.result_on_done",
 		[]string{"issue", "result_on_done"}, s.Config.Issue.ResultOnDone,
 		func(cfg *config.Config) { cfg.Issue.ResultOnDone = mode })
 }
 
-// SetGitBranchMode shares the branch mode choice between both configuration
-// UIs, with one validation and copy boundary.
 func (s *Session) SetGitBranchMode(mode string) error {
 	return s.setWorkflowEnum(mode, config.GitBranchModes, "git.branch_mode",
 		[]string{"git", "branch_mode"}, s.Config.Git.BranchMode,

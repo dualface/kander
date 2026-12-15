@@ -27,7 +27,6 @@ func hasInheritedMarker(plain string) bool {
 		strings.Contains(plain, "(継承 ")
 }
 
-// confirmPageRestore selects the page-level restore control and confirms clearing.
 func confirmPageRestore(t *testing.T, panel *optionsPanel) {
 	t.Helper()
 	idx := -1
@@ -51,7 +50,6 @@ func attachTempOverlay(t *testing.T, session *menu.Session) (string, string) {
 	return dir, path
 }
 
-// attachProjectTab is attachTempOverlay switched to the Project tab.
 func attachProjectTab(t *testing.T, session *menu.Session) (string, string) {
 	t.Helper()
 	dir, path := attachTempOverlay(t, session)
@@ -166,8 +164,7 @@ func TestModelInputShowsInheritedValue(t *testing.T) {
 func TestOverlaySaveFailureKeepsEdits(t *testing.T) {
 	_, panel := openPanel(t)
 	dir := t.TempDir()
-	// A regular file in the parent position blocks the save on every
-	// platform; a read-only directory does not stop writes on Windows.
+
 	blocked := filepath.Join(dir, "blocked")
 	testkit.WriteConfig(t, blocked, "")
 	path := filepath.Join(blocked, config.OverlayFilename)
@@ -316,7 +313,7 @@ func TestModelOverrideRefreshKeepsCursorAndRestore(t *testing.T) {
 	input := row.input
 	testassert.True(t, strings.HasPrefix(input.Value(), "("), "setup: want inherited input, got %q", input.Value())
 	panel.setFocusIndex(idx)
-	// Replace the inherited marker with a concrete override.
+
 	input.SetValue("")
 	driveKeys(panel, "x", "y")
 	_, updated := modelAt(t, panel, "kanban", "frontier_model")
@@ -383,8 +380,6 @@ func TestAppUpdateRoutesOptionsClick(t *testing.T) {
 	testassert.Eq(t, panel.current, sectionReview, "App.Update click should open Review, got %q", panel.current)
 }
 
-// useSessionWithoutTUISection gives panel a session on a config.json without a
-// tui section, where a TUI key edited on the Project tab does not merge.
 func useSessionWithoutTUISection(t *testing.T, panel *optionsPanel) *menu.Session {
 	t.Helper()
 	editJSONFile(t, os.Getenv(config.EnvConfig), func(raw map[string]any) { delete(raw, "tui") })
@@ -394,7 +389,6 @@ func useSessionWithoutTUISection(t *testing.T, panel *optionsPanel) *menu.Sessio
 	return session
 }
 
-// editThemeIntoInvalidDraft changes the theme on the Interface page and returns it.
 func editThemeIntoInvalidDraft(t *testing.T, panel *optionsPanel) string {
 	t.Helper()
 	pumpPanel(panel, panel.openSection(sectionInterface))
@@ -465,7 +459,7 @@ func TestOptionsHintShowsAvailableTabsAndKeys(t *testing.T) {
 }
 
 func TestOptionsHintOmitsTabSwitchWhenUnavailable(t *testing.T) {
-	// The scope hint is appended after the page hint, so match it with its separator.
+
 	keys := " · " + scopeSwitchHint()
 	_, panel := openPanel(t)
 	attachTempOverlay(t, panel.session)
@@ -502,8 +496,6 @@ func TestOptionsHintKeepsTabSwitchWhenNarrow(t *testing.T) {
 	testassert.False(t, !strings.Contains(plain, "Tab") || strings.Contains(plain, "Tab ["), "narrow hint must show only the Tab key:\n%s", plain)
 }
 
-// The Global tab shows the Code Mode switch below the launch switches and saves
-// it to the scope config file; the Project tab does not show it.
 func TestCodeModeSwitchOnTheGlobalTabOnly(t *testing.T) {
 	app, panel := openPanel(t)
 	app.Height = 80
@@ -550,7 +542,7 @@ func TestInlineConfirmKeepsOneSpaceBeforeButtons(t *testing.T) {
 }
 
 func TestExecutionModelInputSavesWhenAgentsMatch(t *testing.T) {
-	// This scope-save assertion must not inherit the developer project overlay.
+
 	t.Chdir(t.TempDir())
 	_, panel := openPanel(t, freeTextConfig(t))
 	pumpPanel(panel, panel.dispatch(sectionExecution))

@@ -248,9 +248,6 @@ func hexNibble(b byte) int {
 	return 0
 }
 
-// trueColorSeq asks termenv for the emitted bytes instead of recomputing them:
-// the renderer drops a channel by one for values like #232923, where the
-// float round trip through colorful.Hex ends below the integer.
 func trueColorSeq(hex string, foreground bool) string {
 	return termenv.TrueColor.Color(hex).Sequence(!foreground)
 }
@@ -297,9 +294,6 @@ func TestMarkdownCanvasStyleOwnBackgroundAndFamily(t *testing.T) {
 	}
 }
 
-// TestThemeSurfacesPaintOwnBackground checks that in-process TrueColor
-// frames contain each theme's canvas sequence. It does not close the
-// live-terminal walkthrough; that record is testdata/theme-live-walkthrough.md.
 func TestThemeSurfacesPaintOwnBackground(t *testing.T) {
 	useTrueColor(t)
 	for _, name := range namedThemeNames() {
@@ -342,7 +336,6 @@ func TestThemeSurfacesPaintOwnBackground(t *testing.T) {
 	}
 }
 
-// The new themes separate selection surfaces from decorative panel outlines.
 func TestSurfaceThemeSelectionAndFocus(t *testing.T) {
 	for _, name := range []string{"tide", "dusk", "slate-dark", "slate-light", "matcha-zen", "bamboo-multiplex"} {
 		t.Run(name, func(t *testing.T) {
@@ -366,8 +359,6 @@ func TestSurfaceThemeSelectionAndFocus(t *testing.T) {
 	}
 }
 
-// stubStartupBackground pins the one-time startup probe and clears any runtime
-// classification for the duration of a test.
 func stubStartupBackground(t *testing.T, dark bool) {
 	t.Helper()
 	resetAutoBackground()
@@ -469,8 +460,6 @@ func TestPrefsConfigResetsInvalidAutoVariants(t *testing.T) {
 	testassert.False(t, got.ThemeLight != config.DefaultTUIThemeLight || got.ThemeDark != "slate-light", "variants=%q/%q", got.ThemeLight, got.ThemeDark)
 }
 
-// bareSpaces matches padding that no style covers — the start of a line, or anything right after a
-// reset. Such spaces are drawn in the raw terminal color and punch holes in the theme background.
 var bareSpaces = regexp.MustCompile(`(\x1b\[0m|^) +`)
 
 func expectFilled(t *testing.T, name, screen string) {
@@ -506,12 +495,9 @@ func fillProbeApp(t *testing.T, theme string, width, height int) *App {
 	return app
 }
 
-// Every screen has to paint its whole rectangle with the theme background. Lip Gloss joins, the
-// viewport and Glamour all pad with bare spaces, which show the terminal background instead —
-// glaring when the theme and the terminal disagree, such as the light theme in a dark terminal.
 func TestScreensFillBackground(t *testing.T) {
 	useTrueColor(t)
-	// The narrowest size drops the board to its "too small" notice and the help overlay to one column.
+
 	sizes := [][2]int{{200, 50}, {120, 30}, {60, 20}, {40, 8}}
 	for _, theme := range []string{"light", "dark"} {
 		for _, size := range sizes {

@@ -43,8 +43,6 @@ func runTaskStart(request startRequest) (result launch.StartResult, err error) {
 	return launch.StartRemote(request.Agent, request.Launcher, request.TaskID)
 }
 
-// backgroundStartLauncher reports whether the launcher starts the agent in a
-// terminal container, leaving the board in control of this terminal.
 func backgroundStartLauncher(launcher string) bool {
 	return terminal.HasCapability(launcher, func(c terminal.Capabilities) bool { return c.Container })
 }
@@ -175,8 +173,6 @@ func (a *App) requestQuit() {
 	a.Running = false
 }
 
-// confirmCapturesKeys reports whether a shared confirmation dialog owns input,
-// so Ctrl+C is ignored instead of quitting the board.
 func (a *App) confirmCapturesKeys() bool {
 	return a.StartConfirmation != nil || a.Takeover != nil || (a.Options != nil && a.Options.confirm != nil)
 }

@@ -37,7 +37,6 @@ func clickOptions(t *testing.T, app *App, x, y int) {
 	}
 }
 
-// Click a visible string in the rendered frame, as the terminal user sees it.
 func clickOptionsText(t *testing.T, app *App, label string) {
 	t.Helper()
 	for y, line := range strings.Split(ansi.Strip(app.View()), "\n") {
@@ -122,7 +121,7 @@ func TestOptionsWheelPreservesValuesAndReachesLastField(t *testing.T) {
 	testassert.False(t, string(before) != string(after) || focused != focusedKey(panel), "wheel edited values or focus")
 	testassert.False(t, panel.formView.YOffset == 0 || !panel.formView.AtBottom(), "options bottom unreachable")
 	old := app.Model.ShowArchived
-	// Last option is deliberately below the initial viewport.
+
 	label := "Yes"
 	if old {
 		label = "No"
@@ -152,7 +151,7 @@ func TestOptionsMouseSelectAndInput(t *testing.T) {
 			app.View()
 			key := focusedKey(panel)
 			before := rowTextValue(panel.focusedRow())
-			// Use the right arrow in the current selector; one click must edit, never submit.
+
 			clickOptionsText(t, app, "→")
 			testassert.Eq(t, panel.current, section, "selector click submitted section")
 			testassert.NotEq(t, rowTextValue(rowByKey(panel, key)), before, "selector click did not edit")
@@ -286,8 +285,6 @@ func TestStatusWheelStillMovesBoardSelection(t *testing.T) {
 	testassert.False(t, app.Options != nil || app.Help, "wheel activated status action")
 }
 
-// clickMenuOption clicks the rendered row of a menu option: the label follows the
-// focus border and optional selector, so descriptions and footers never match.
 func clickMenuOption(t *testing.T, app *App, label string) {
 	t.Helper()
 	pattern := regexp.MustCompile(`┃\s*(▸\s*)?` + regexp.QuoteMeta(label))
@@ -301,7 +298,6 @@ func clickMenuOption(t *testing.T, app *App, label string) {
 	t.Fatalf("missing menu option %q:\n%s", label, ansi.Strip(app.View()))
 }
 
-// Real terminals style the selector; its escape bytes once counted as label width.
 func useTrueColor(t *testing.T) {
 	t.Helper()
 	useColorProfile(t, termenv.TrueColor)
@@ -457,8 +453,7 @@ func TestModelDraftSurvivesConfigReplacementAndFormRebuild(t *testing.T) {
 		return -1
 	}
 	setModelValue(panel, find(model.Key()), "second-model")
-	// An effort of only spaces is invalid (an empty one is the CLI default); set a concrete
-	// override first so the invalid draft is a real edit that must stay visible and block Save.
+
 	setModelValue(panel, find(effort.Key()), "low")
 	setModelValue(panel, find(effort.Key()), " ")
 	pumpPanel(panel, panel.rebuildSection("", 0))
@@ -469,8 +464,6 @@ func TestModelDraftSurvivesConfigReplacementAndFormRebuild(t *testing.T) {
 	testassert.Eq(t, panel.session.Config.Models.Kanban[model.Agent][model.FieldName()], "second-model", "earlier edit lost")
 }
 
-// tuiPolicyValues are policy values with the given branch mode and issue
-// completion handoff.
 func tuiPolicyValues(t *testing.T, mode, result string) json.RawMessage {
 	t.Helper()
 	values := config.PolicyValuesOf(config.DefaultConfig())
@@ -487,7 +480,6 @@ func writeTUIPolicy(t *testing.T, p *client.Project, mode string) api.ProjectPol
 	return written
 }
 
-// runPolicyRequest runs the queued policy request and applies its answer.
 func runPolicyRequest(t *testing.T, app *App) {
 	t.Helper()
 	cmd := app.takePolicy()
@@ -543,20 +535,16 @@ func TestPolicyReadFailureKeepsTheOldValues(t *testing.T) {
 	runPolicyRequest(t, app)
 	testassert.False(t, app.policy.known.Revision != 2 || !app.Running, "a failed read changed the known revision to %d", app.policy.known.Revision)
 	testassert.Contains(t, app.CopyNotice, "policy endpoint unavailable", "no notice for the failed read: %q", app.CopyNotice)
-	// The next reset tries again.
+
 	app.notePolicyPage(api.EventPage{Reset: true})
 	testassert.NotNil(t, app.takePolicy(), "the next reset did not read again")
 }
 
-// policyPanel opens Options on page with the server policy at revision 2
-// (main-only) and fake policy requests.
-// sentPolicy is one policy write a fake server received.
 type sentPolicy struct {
 	expected uint64
 	values   json.RawMessage
 }
 
-// readsPolicy makes the policy reads of app answer snapshot.
 func readsPolicy(app *App, snapshot config.PolicySnapshot) {
 	app.policy.read = func(context.Context) (config.PolicySnapshot, error, error) { return snapshot, nil, nil }
 }
@@ -598,7 +586,7 @@ func TestOptionsSavePolicyThroughTheServerWithTheLoadedRevision(t *testing.T) {
 	app, panel, writes := policyPanel(t, sectionWorkflow)
 	setFieldValue(t, panel, gitBranchModeFocusKey, "main-develop")
 	testassert.True(t, panel.session.PolicyDirty(), "the branch mode edit is not a policy edit")
-	// The server changes while the edit is open: the edit and its base stay.
+
 	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: tuiPolicyValues(t, "main-only", "auto")})
 	app.policy.readQueued = true
 	runPolicyRequest(t, app)
@@ -645,7 +633,7 @@ func TestOptionsLoadTakesThePolicyKnownWhenItIsInstalled(t *testing.T) {
 	app.policy.known = config.PolicySnapshot{Epoch: "e1", Revision: 2, Values: tuiPolicyValues(t, "main-only", "ask")}
 	readsPolicy(app, config.PolicySnapshot{Epoch: "e1", Revision: 3, Values: tuiPolicyValues(t, "main-develop", "off")})
 	app.HandleKey("o")
-	// The refresh finishes while the session still loads: no panel session to update.
+
 	app.policy.readQueued = true
 	runPolicyRequest(t, app)
 	finishOptionsLoad(t, app)
@@ -659,7 +647,7 @@ func TestOptionsEditsMadeWhileAWriteRunsStayPending(t *testing.T) {
 	driveKeys(panel, "enter")
 	cmd := app.takePolicy()
 	testassert.NotNil(t, cmd, "the save did not start a policy write")
-	// The user edits again before the server answers the first write.
+
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
 	setFieldValue(t, panel, issueResultFocusKey, "off")
 	if next := app.applyWork(eventMessage(t, cmd).(workMsg).payload); next != nil {
@@ -678,7 +666,7 @@ func TestOptionsWriteOfAClosedPanelDoesNotResetANewOne(t *testing.T) {
 	setFieldValue(t, panel, gitBranchModeFocusKey, "main-develop")
 	driveKeys(panel, "enter")
 	cmd := app.takePolicy()
-	// The panel is closed and opened again with its own unsaved policy edit.
+
 	reopened := newTestSession(t)
 	reopened.AttachPolicy(config.PolicySnapshot{Epoch: "e1", Revision: 2, Values: tuiPolicyValues(t, "main-only", "ask")})
 	testassert.NoErr(t, reopened.SetIssueResultOnDone("off"))
@@ -698,7 +686,7 @@ func TestPolicyCacheFailureIsShownAndStoredAtTheNextEvent(t *testing.T) {
 	driveKeys(panel, "enter")
 	runPolicyRequest(t, app)
 	testassert.False(t, !strings.Contains(panel.policyNotice, "cache lock busy") || !strings.Contains(app.CopyNotice, "cache lock busy") || !app.policy.cacheStale, "a failed cache write was not reported: notice %q", panel.policyNotice)
-	// An event page of the same version reads again, and never writes again.
+
 	reads := 0
 	app.policy.read = func(context.Context) (config.PolicySnapshot, error, error) {
 		reads++

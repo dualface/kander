@@ -142,16 +142,11 @@ func newPanelApp(t *testing.T) *App {
 		func() (BoardPayload, error) { return BoardPayload{}, nil },
 		func(string) (Task, error) { return Task{}, nil },
 		"dark", 40, func(int) (config.TUI, error) { return config.TUI{}, nil }, func(string) (bool, string) { return true, "" })
-	// Tall enough for the execution page, whose model and effort Selects take two lines each.
+
 	app.Width, app.Height = 120, 44
 	return app
 }
 
-// newTestSession builds a config session directly, without any environment probing.
-// It overrides KANDER_CONFIG and every agent config directory variable with a
-// missing directory, so saving options cannot reach the user's config or the
-// rules of an agent that honors one of those variables. It restores the language
-// selection when t ends, because loading and saving the panel bind a language.
 func newTestSession(t *testing.T, initial ...*config.Config) *menu.Session {
 	t.Helper()
 	preserveLanguageSelection(t)
@@ -285,7 +280,6 @@ func TestOpenOptionsAtInterface(t *testing.T) {
 	testassert.False(t, !app.Options.hasForm() || focusedKey(app.Options) != interfaceFocusKey("language"), "default language should have initial focus")
 }
 
-// openLoadedOptions creates a test app and session, opens options, and completes the initial load.
 func openLoadedOptions(t *testing.T, initial ...*config.Config) *App {
 	t.Helper()
 	app := newPanelApp(t)
@@ -315,13 +309,10 @@ func mustReadOverlay(t *testing.T, path string) map[string]any {
 	return raw
 }
 
-// Send one message to the panel and run the commands it returns, simulating the Bubble Tea event loop.
 func drivePanel(panel *optionsPanel, msg teaMsg) {
 	pumpPanel(panel, panel.Update(msg))
 }
 
-// pumpPanel runs one command chain in place of Bubble Tea. The chain may contain timer commands such as
-// cursor blinking, which would really sleep when run synchronously, so each step gets a very short timeout.
 func pumpPanel(panel *optionsPanel, cmd teaCmd) {
 	for i := 0; i < 24 && cmd != nil; i++ {
 		msg, ok := runCmd(cmd)
@@ -366,11 +357,11 @@ func TestEscapeKeepsSectionEdits(t *testing.T) {
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	testassert.Eq(t, panel.current, sectionReview, "section")
 	before := panel.session.Config.Reviewers["large"]["PMQA"]
-	// ←→ edits in place, with no need to Enter through the whole section.
+
 	driveKeys(panel, "down", "right")
 	after := panel.session.Config.Reviewers["large"]["PMQA"]
 	testassert.NotEq(t, after, before, "right arrow did not change the reviewer")
-	// Esc only returns one level up and must not drop the values already changed.
+
 	driveKeys(panel, "esc")
 	testassert.Eq(t, panel.current, "", "esc should return to the root menu")
 	testassert.Eq(t, panel.session.Config.Reviewers["large"]["PMQA"], after, "esc discarded the edit")
@@ -423,7 +414,7 @@ func TestOptionsThemeSelectListsAllThemes(t *testing.T) {
 	testassert.Eq(t, strings.Join(themes, ","), strings.Join(want, ","), "themes=%v", themes)
 	driveKeys(panel, "down", "down")
 	for _, name := range want {
-		// Walk until this theme is selected so its label is visible.
+
 		for i := 0; i < len(want) && app.Theme != name; i++ {
 			driveKeys(panel, "right")
 		}
@@ -450,8 +441,7 @@ func TestThemeChangeKeepsInterfaceState(t *testing.T) {
 	pumpPanel(panel, panel.dispatch(sectionInterface))
 	testassert.Eq(t, rowByKey(panel, interfaceFocusKey("theme")).selected, "light", "theme row")
 	testassert.False(t, focusedKey(panel) != interfaceFocusKey("language") || fieldIndex(panel, interfaceFocusKey("language")) != 0, "default language should be the first interface option")
-	// Change a neighboring field first, then switch themes repeatedly, verifying that the refresh loses no setting and does not move focus.
-	// The interface section is ordered language, agent language, theme, the two auto variants, refresh.
+
 	driveRepeatKey(panel, "down", 5)
 	driveKeys(panel, "right")
 	refresh := app.RefreshSecs
@@ -494,7 +484,7 @@ func TestAgentLanguageSelectUpdatesSession(t *testing.T) {
 	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("language")), 0, "language should be first")
 	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("agent_language")), 1, "agent language should follow language")
 	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("theme")), 2, "theme should follow agent language")
-	// language (0) -> agent language (1)
+
 	driveKeys(panel, "down")
 	testassert.Eq(t, focusedKey(panel), interfaceFocusKey("agent_language"), "focus should be on agent language")
 	before := panel.session.Config.AgentLanguage
@@ -539,7 +529,7 @@ func TestArrowsMoveBetweenFields(t *testing.T) {
 
 func TestUnsavedChangesGuardOnClose(t *testing.T) {
 	app, panel := openPanel(t)
-	// In a clean state q closes right away.
+
 	drivePanel(panel, keyMsg("q"))
 	testassert.Nil(t, app.Options, "q should close a clean panel")
 
@@ -574,8 +564,6 @@ func TestMeasureFormMatchesRenderedLines(t *testing.T) {
 	testassert.True(t, panel.formNatural > 1, "expected multi-line review section")
 }
 
-// In the nested layout the small task agent sits behind the model fields of the large task, so its position is not a fixed 1.
-// Focus has to be restored to that position after a section rebuild, otherwise it jumps back to the model input of the first agent.
 func TestSelectorFieldIndexAccountsForNestedModels(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
@@ -660,7 +648,6 @@ func TestNextFieldPastLastStaysInSection(t *testing.T) {
 	testassert.Eq(t, panel.current, "", "enter should still submit the section")
 }
 
-// typeRune sends one character into the current form as a keyboard event, through the real input path.
 func typeRune(panel *optionsPanel, ch rune) {
 	drivePanel(panel, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{ch}})
 }

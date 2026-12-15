@@ -329,7 +329,7 @@ func TestDoctorSyncPreservesPendingSettings(t *testing.T) {
 func TestDoctorInstallDecision(t *testing.T) {
 	for _, action := range []string{"default", "escape", "confirm", "available", "offpath"} {
 		t.Run(action, func(t *testing.T) {
-			// An empty PATH guarantees the confirmation flow only ever meets a missing installer and never performs a real download.
+
 			home := testkit.IsolatedHome(t)
 			installtest.IsolateAgentConfigEnv(t)
 			t.Setenv(config.EnvConfig, filepath.Join(home, "config.json"))
@@ -340,7 +340,7 @@ func TestDoctorInstallDecision(t *testing.T) {
 			case "available":
 				tools.Tmux.Path = "tmux"
 			case "offpath":
-				// Installed by the official installer but not yet on PATH: no install prompt.
+
 				tools.Herdr.OffPath = filepath.Join(home, ".local", "bin", "herdr")
 			}
 			pumpPanel(panel, app.applyWork(terminalToolsResult{tools: tools}))
@@ -386,8 +386,6 @@ func TestDoctorInstallDecision(t *testing.T) {
 	}
 }
 
-// fakeDoctor replaces the doctor of the environment check: it shows the lines of first, waits
-// for release, shows the lines of then, and reports when it returned.
 type fakeDoctor struct {
 	first, then []menu.ReportLine
 	release     chan struct{}
@@ -413,8 +411,6 @@ func stubDoctor(t *testing.T, first, then []menu.ReportLine) *fakeDoctor {
 	return fake
 }
 
-// startCheck starts the environment check with usable tools and runs its background work; the
-// result arrives on the returned channel.
 func startCheck(t *testing.T, app *App, panel *optionsPanel) chan any {
 	t.Helper()
 	tools := menu.TerminalTools{}
@@ -428,7 +424,6 @@ func startCheck(t *testing.T, app *App, panel *optionsPanel) chan any {
 	return result
 }
 
-// nextBatch runs the panel's wait for doctor lines and hands the batch to the app.
 func nextBatch(t *testing.T, app *App, cmd teaCmd) teaCmd {
 	t.Helper()
 	msg, ok := runCmd(cmd)
@@ -446,7 +441,6 @@ func reportTexts(panel *optionsPanel) []string {
 	return texts
 }
 
-// drainCheck follows the panel's waits for doctor lines until the check ended.
 func drainCheck(t *testing.T, app *App, wait teaCmd) {
 	t.Helper()
 	for i := 0; wait != nil; i++ {
@@ -455,8 +449,6 @@ func drainCheck(t *testing.T, app *App, wait teaCmd) {
 	}
 }
 
-// The report opens when the check starts and shows each doctor line before doctor ended; the
-// last batch ends the check and applies the repaired configuration.
 func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
 	app, panel := openPanel(t)
 	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "worker running"}}, []menu.ReportLine{{Level: menu.LevelOK, Text: "Claude  2.1"}})
@@ -486,8 +478,6 @@ func TestEnvironmentCheckShowsDoctorLinesWhileItRuns(t *testing.T) {
 	testassert.True(t, applied, "the repaired configuration was not applied")
 }
 
-// A batch already taken from the feed when doctor ends still reaches the report, once and in
-// order, before the check ends.
 func TestEnvironmentCheckKeepsABatchTakenBeforeTheEnd(t *testing.T) {
 	app, panel := openPanel(t)
 	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "first"}}, []menu.ReportLine{{Level: menu.LevelOK, Text: "last"}})
@@ -498,14 +488,13 @@ func TestEnvironmentCheckKeepsABatchTakenBeforeTheEnd(t *testing.T) {
 	testassert.True(t, ok, "no first batch")
 	close(fake.release)
 	app.applyWork(<-result)
-	// The batch taken before doctor ended arrives after the background work finished.
+
 	wait = app.applyWork(taken.(workMsg).payload)
 	drainCheck(t, app, wait)
 	testassert.DeepEq(t, reportTexts(panel), []string{"first", "last"}, "report lines")
 	testassert.Nil(t, panel.doctorFeed, "the check did not end")
 }
 
-// An error of the configuration repair ends the report as a warning.
 func TestEnvironmentCheckReportsTheRepairError(t *testing.T) {
 	app, panel := openPanel(t)
 	fake := stubDoctor(t, []menu.ReportLine{{Level: menu.LevelOK, Text: "worker running"}}, nil)
@@ -522,7 +511,6 @@ func TestEnvironmentCheckReportsTheRepairError(t *testing.T) {
 	testassert.False(t, last.Level != menu.LevelWarning || last.Text != "repair failed", "last line %+v", last)
 }
 
-// The herdr install output comes before the doctor lines.
 func TestEnvironmentCheckKeepsTheHerdrOutputFirst(t *testing.T) {
 	app, panel := openPanel(t)
 	fake := stubDoctor(t, nil, []menu.ReportLine{{Level: menu.LevelOK, Text: "doctor line"}})
@@ -536,13 +524,10 @@ func TestEnvironmentCheckKeepsTheHerdrOutputFirst(t *testing.T) {
 	testassert.DeepEq(t, reportTexts(panel), []string{"herdr installed", "doctor line"}, "report lines")
 }
 
-// renderReport lays the options panel out in a small window, as a frame does.
 func renderReport(panel *optionsPanel) {
 	panel.content(themePalette(panel.app.Theme), 60, 8)
 }
 
-// A growing report stays at its newest lines, also for the lines of the last batch, unless the
-// reader scrolled up; scrolling back to the end follows again.
 func TestEnvironmentCheckReportFollowsItsNewestLines(t *testing.T) {
 	app, panel := openPanel(t)
 	many := func(text string) []menu.ReportLine {
@@ -575,8 +560,6 @@ func TestEnvironmentCheckReportFollowsItsNewestLines(t *testing.T) {
 	testassert.True(t, panel.report.view.AtBottom(), "the report did not follow again at its end")
 }
 
-// Closing the options panel while doctor runs never blocks doctor: it ends, and the pending wait
-// for its lines ends too.
 func TestEnvironmentCheckEndsAfterThePanelClosed(t *testing.T) {
 	app, panel := openPanel(t)
 	many := make([]menu.ReportLine, 500)
@@ -644,8 +627,6 @@ func TestExtendedLaunchTimeoutsSeparatedByBlankLines(t *testing.T) {
 	t.Fatalf("switch missing:\n%s", strings.Join(lines, "\n"))
 }
 
-// The workflow page holds the branch mode and the issue completion handoff and
-// nothing else: no workflow preset, no rule module switch, no note.
 func TestWorkflowPageHasOnlyBranchModeAndIssueResult(t *testing.T) {
 	useInterfaceLanguage(t, "cn")
 	_, panel := openPanel(t)
@@ -661,7 +642,6 @@ func TestWorkflowPageHasOnlyBranchModeAndIssueResult(t *testing.T) {
 	testassert.False(t, rowByKey(panel, gitBranchModeFocusKey) == nil || rowByKey(panel, issueResultFocusKey) == nil, "workflow page lacks the branch mode or the issue result field")
 }
 
-// On the project tab an override adds the page restore control and nothing else.
 func TestWorkflowPageRestoreControlOnTheProjectTab(t *testing.T) {
 	_, panel := openPanel(t)
 	attachProjectTab(t, panel.session)

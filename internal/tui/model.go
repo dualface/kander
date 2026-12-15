@@ -2,7 +2,6 @@ package tui
 
 import "slices"
 
-// BoardModel holds column focus, search, and per-state selection/scroll.
 type BoardModel struct {
 	Cursor          string
 	Stale           bool

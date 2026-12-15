@@ -54,8 +54,6 @@ type languageEdit struct {
 	seq      int
 }
 
-// optionsPanel is the options popup opened with o. Native schema-driven rows
-// handle all input and rendering; Bubbles viewports scroll forms and reports.
 type optionsPanel struct {
 	app        *App
 	session    *menu.Session
@@ -139,7 +137,6 @@ func (p *optionsPanel) Init() tea.Cmd {
 func (p *optionsPanel) hasForm() bool { return len(p.rows) > 0 }
 func (p *optionsPanel) markDirty()    { p.dirty = true }
 
-// newOptionsSession builds the editable options session. Tests replace this to skip agent probing.
 var newOptionsSession = menu.NewSession
 
 func (p *optionsPanel) requestSession() {
@@ -194,7 +191,6 @@ type doctorResult struct {
 	before, after *config.Config
 }
 
-// applyWork consumes the result of a background task; the Bubble Tea shell calls it on a workMsg.
 func (a *App) applyWork(payload any) tea.Cmd {
 	switch result := payload.(type) {
 	case boardEventResult:

@@ -202,8 +202,6 @@ func TestCompactStackRelayoutsOnGroupToggle(t *testing.T) {
 	testassert.False(t, reopened["working"].VisualColumn != 1 || reopened["backlog"].Height != expanded["backlog"].Height, "expand did not restore the stack: %+v", reopened)
 }
 
-// assertEvenSpareRows checks that the stacked panels of one column each got
-// their content height plus an even share of the spare rows.
 func assertEvenSpareRows(t *testing.T, app *App, panels map[string]boardLayout, states ...string) {
 	t.Helper()
 	low, high := -1, -1
@@ -224,8 +222,7 @@ func TestCompactExactHeightPanelPagesWithoutHidingFirstRow(t *testing.T) {
 		{TaskID: "T1", Title: "t", State: "todo"},
 	}
 	app := compactLayoutApp(minColumnWidth*3+2, 40, tasks)
-	// Shrink the board until the first column has no spare rows, so todo is
-	// exactly as tall as its content.
+
 	columnHeight, contentHeight := 0, 0
 	for _, panel := range app.visibleColumnLayout() {
 		if panel.VisualColumn == 0 {
@@ -243,8 +240,6 @@ func TestCompactExactHeightPanelPagesWithoutHidingFirstRow(t *testing.T) {
 	testassert.Eq(t, app.Model.SelectedIDs["todo"], "T1", "page down selected")
 }
 
-// stackedNavigationApp stacks backlog, an empty todo and working in the first
-// visual column; review and done sit in their own columns.
 func stackedNavigationApp(t *testing.T) *App {
 	t.Helper()
 	tasks := []Task{
@@ -628,13 +623,13 @@ func TestOptionsDismissalOutsidePages(t *testing.T) {
 					panel.markDirty()
 				}
 				app.View()
-				// Use the underlying status action unless the tall flow covers it.
+
 				x, y := app.statusHits[0].x, app.Height-1
 				if panel.box.contains(x, y) {
 					x = panel.box.X - 1
 				}
 				if page == "section" {
-					// A section click only returns to the root; the next one tries to close.
+
 					clickOptions(t, app, x, y)
 					testassert.False(t, app.Options == nil || panel.current != "" || panel.confirming || panel.dirty != dirty, "outside click on a section did not return to root")
 					app.View()
@@ -690,7 +685,7 @@ func TestOptionsDismissalSaveAndDiscard(t *testing.T) {
 			panel.session.SetLauncher("foreground")
 			panel.markDirty()
 			if choice == "save-error" {
-				// An invalid file forces the normal save path to retain pending edits.
+
 				testkit.WriteConfig(t, cfgPath, "{")
 			}
 			app.View()

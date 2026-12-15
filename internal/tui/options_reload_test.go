@@ -284,8 +284,6 @@ func TestOpenOptionsPersistsSingleWhenAppAlreadyMatches(t *testing.T) {
 	testassert.False(t, loadPrefs().Single, "scope TUI single should be persisted as false")
 }
 
-// The panel opens on Project only when the overlay customizes the project; a
-// file that holds just the server binding keeps Global.
 func TestOpenOptionsInitialTabFollowsOverlayContent(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -328,7 +326,6 @@ func TestOpenOptionsInitialTabFollowsOverlayContent(t *testing.T) {
 	}
 }
 
-// useInterfaceLanguage pins the language inputs so only the bound config language decides the copy.
 func useInterfaceLanguage(t *testing.T, bound string) {
 	t.Helper()
 	resetTestLocale(t, "en_US.UTF-8", false)
@@ -339,7 +336,6 @@ func englishConfig() *config.Config {
 	return welcomeConfig(func(c *config.Config) { c.Language = "en" })
 }
 
-// openLanguageField opens the interface page with focus on the language selector and moves it one step right.
 func openLanguageField(t *testing.T, panel *optionsPanel) {
 	t.Helper()
 	pumpPanel(panel, panel.dispatch(sectionInterface))
@@ -384,7 +380,7 @@ func TestLanguageChangeRedrawsFormAndPersistsOnSubmit(t *testing.T) {
 func TestLanguageChangeRefreshesAgentChoiceCopy(t *testing.T) {
 	useInterfaceLanguage(t, "en")
 	t.Chdir(t.TempDir())
-	// An empty PATH makes every probed agent "not currently installed" without running any CLI.
+
 	t.Setenv("PATH", t.TempDir())
 	for _, name := range config.ExecutionAgents {
 		t.Setenv(strings.ToUpper(name)+"_REVIEW_BIN", "")
