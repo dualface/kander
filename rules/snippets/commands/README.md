@@ -53,6 +53,7 @@ kander server stop
 kander server restart
 kander server status
 kander server import [--data DIR] --project NAME [--git-remote GIT-URL] [--from V1-BOARD-DIR] [--skip-conflicts]
+kander server export [--data DIR] --project NAME --out DIR [--state STATE]... [--include-meta] [--overwrite]
 kander server maintain [--data DIR] --project NAME [--maintenance]
 kander server maintain [--data DIR] --reset-events --maintenance
 kander server projects [--data DIR]

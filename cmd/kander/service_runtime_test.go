@@ -205,6 +205,7 @@ var requiredFlags = map[string][]string{
 	"hook replay":     {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
 	"hook retry":      {"--hook", "myhook", "--scope", "worker"},
 	"init":            {"--project", "sample"},
+	"server export":   {"--project", "sample", "--out", "/tmp/out", "--data", "/abs/data"},
 	"server import":   {"--project", "sample", "--from", "/abs/board", "--data", "/abs/data"},
 	"server maintain": {"--project", "sample", "--data", "/abs/data"},
 	"issue result":    {"--card", sampleTask},

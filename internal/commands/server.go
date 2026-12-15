@@ -54,6 +54,7 @@ func NewServerCommand(runForeground func(context.Context, server.Options, string
 		&cobra.Command{Use: "restart", Args: command.Args(0, 0), RunE: func(*cobra.Command, []string) error { return command.Exit(runRestart()) }},
 		status,
 		server.NewImportCommand(),
+		server.NewExportCommand(),
 		server.NewMaintainCommand(),
 		server.NewProjectsCommand(),
 		server.NewGCCommand(),

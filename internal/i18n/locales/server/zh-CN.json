@@ -285,5 +285,14 @@
   "remote.notify_round_shape_sync": "有效 kind 为 sync：不能带 fix 或 wrap-up 证据。本次拒绝没有发出请求，不占用派发 ID。请省略 --evidence-file。",
   "remote.dispatch_proposal_shape_fix": "kind 为 fix 的意图需要 evidence.fix，不能带 evidence.wrap_up。本次拒绝没有创建提案，不占用派发 ID。没有审查证据时请把 kind 改为 sync，否则请补 evidence.fix。请更新或删去意图文件中的 created_at 与 confirm_by，再运行 kander dispatch prepare。",
   "remote.dispatch_proposal_shape_wrap-up": "kind 为 wrap-up 的意图需要 evidence.wrap_up，不能带 evidence.fix。本次拒绝没有创建提案，不占用派发 ID。请在意图文件中补 evidence.wrap_up，更新或删去其中的 created_at 与 confirm_by，再运行 kander dispatch prepare。",
-  "remote.dispatch_proposal_shape_sync": "kind 为 sync 的意图不能带 evidence。本次拒绝没有创建提案，不占用派发 ID。请删去意图文件中的 evidence，更新或删去其中的 created_at 与 confirm_by，再运行 kander dispatch prepare。"
+  "remote.dispatch_proposal_shape_sync": "kind 为 sync 的意图不能带 evidence。本次拒绝没有创建提案，不占用派发 ID。请删去意图文件中的 evidence，更新或删去其中的 created_at 与 confirm_by，再运行 kander dispatch prepare。",
+  "server.export_summary": "已导出项目 {{.V0}} 到 {{.V1}}（{{.V2}} 张任务卡，{{.V3}} 个文件，摘要 {{.V4}}）",
+  "server.export_project_not_found": "项目 {{.V0}} 未注册",
+  "server.export_data_missing": "服务端数据目录 {{.V0}} 不存在或不是普通目录",
+  "server.export_store_missing": "项目 {{.V0}} 缺少 project.sqlite 数据库",
+  "server.export_out_symlink": "导出输出路径不能包含符号链接或重解析点：{{.V0}}",
+  "server.export_out_overlap": "导出输出目录 {{.V0}} 不能与服务端数据目录 {{.V1}} 重叠",
+  "server.export_out_not_empty": "导出输出目录 {{.V0}} 非空；请传入 --overwrite 允许写入",
+  "server.export_out_not_dir": "导出输出路径 {{.V0}} 不是目录",
+  "server.export_invalid_state": "无效状态 {{.V0}}；可选值：backlog, todo, working, review, done, archived, trash"
 }

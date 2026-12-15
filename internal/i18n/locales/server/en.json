@@ -285,5 +285,14 @@
   "remote.notify_round_shape_sync": "The effective kind is sync: fix and wrap-up evidence are forbidden. No request was sent, so this refusal does not use the dispatch ID. Omit --evidence-file.",
   "remote.dispatch_proposal_shape_fix": "A fix intent needs evidence.fix and no evidence.wrap_up. No proposal was created, so this refusal does not use the dispatch ID. For a round without review evidence change kind to sync; otherwise add evidence.fix. Update or remove created_at and confirm_by in the intent file, and run kander dispatch prepare again.",
   "remote.dispatch_proposal_shape_wrap-up": "A wrap-up intent needs evidence.wrap_up and no evidence.fix. No proposal was created, so this refusal does not use the dispatch ID. Add evidence.wrap_up to the intent file, update or remove its created_at and confirm_by, and run kander dispatch prepare again.",
-  "remote.dispatch_proposal_shape_sync": "A sync intent cannot carry evidence. No proposal was created, so this refusal does not use the dispatch ID. Remove evidence from the intent file, update or remove its created_at and confirm_by, and run kander dispatch prepare again."
+  "remote.dispatch_proposal_shape_sync": "A sync intent cannot carry evidence. No proposal was created, so this refusal does not use the dispatch ID. Remove evidence from the intent file, update or remove its created_at and confirm_by, and run kander dispatch prepare again.",
+  "server.export_summary": "Exported project {{.V0}} to {{.V1}} ({{.V2}} tasks, {{.V3}} files, digest {{.V4}})",
+  "server.export_project_not_found": "project {{.V0}} is not registered",
+  "server.export_data_missing": "server data directory {{.V0}} does not exist or is not a plain directory",
+  "server.export_store_missing": "project {{.V0}} has no project.sqlite store",
+  "server.export_out_symlink": "export output path must not contain a symlink or reparse point: {{.V0}}",
+  "server.export_out_overlap": "export output directory {{.V0}} must not overlap server data directory {{.V1}}",
+  "server.export_out_not_empty": "export output directory {{.V0}} is not empty; pass --overwrite to write into it",
+  "server.export_out_not_dir": "export output path {{.V0}} is not a directory",
+  "server.export_invalid_state": "invalid state {{.V0}}; expected one of backlog, todo, working, review, done, archived, trash"
 }

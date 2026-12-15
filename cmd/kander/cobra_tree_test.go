@@ -136,6 +136,7 @@ var samplePositionals = map[string][]string{
 	"review plan":                  {"/abs/repo", "/abs/plan.json"},
 	"review progress":              {"/abs/repo", sampleTask},
 	"review publication":           {"/abs/repo", "publication-1"},
+	"server export":                {},
 	"server gc":                    {},
 	"server import":                {},
 	"server maintain":              {},
@@ -167,7 +168,7 @@ var sampleValues = map[string]string{
 	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",
 	"file": "input.md", "from": "/tmp/board", "group": "20261125-example-group", "head": "HEAD", "heartbeat": "5", "hook": "myhook", "host": "build-b", "kind": "fix", "label": "bug",
 	"language": "en", "launcher": "herdr", "limit": "5", "listen": "127.0.0.1:7878", "log-keep": "64MiB", "message": "hello",
-	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "owner": "codex", "pane": "pane-1", "prev-state": "todo", "previous-run-id": "run-0",
+	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "out": "/tmp/out", "owner": "codex", "pane": "pane-1", "prev-state": "todo", "previous-run-id": "run-0",
 	"project": "demo", "reason": "because", "refresh": "2", "git-remote": "https://example.com/r.git", "renew": "10s",
 	"repo": "github.com/owner/repo", "requirement-decision": "PMQA=decision-1", "requirements-file": "requirements.json", "result": "completed", "risk": "low", "run-id": "run-1",
 	"scale": "S", "scope": "worker", "search": "query", "server": "http://127.0.0.1:7878", "since": "2026-12-14T00:00:00Z", "source": "HEAD", "state": "open", "status": "dead", "submitter": "bob", "task": sampleTask,
@@ -183,6 +184,9 @@ func sampleValue(path, flag string) (string, bool) {
 	}
 	if path == "hook test" && flag == "state" {
 		return "review", true
+	}
+	if path == "server export" && flag == "state" {
+		return "done", true
 	}
 	value, ok := sampleValues[flag]
 	return value, ok

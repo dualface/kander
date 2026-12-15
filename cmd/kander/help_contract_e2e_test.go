@@ -14,7 +14,6 @@ import (
 	"github.com/dualface/kander/v2/rules"
 )
 
-// visibleLeaves lists the command paths that have a contract: every leaf but the internal worker.
 func visibleLeaves(t *testing.T) []leafCommand {
 	t.Helper()
 	var leaves []leafCommand
@@ -26,11 +25,8 @@ func visibleLeaves(t *testing.T) []leafCommand {
 	return leaves
 }
 
-// contractOf is the top-level command that owns the contract of a command path.
 func contractOf(path string) string { return strings.Fields(path)[0] }
 
-// Every command path answers every form of help request with the contract help of its
-// top-level command, in the fixed text format, on stdout with exit 0.
 func TestEveryCommandHelpFollowsTheTextFormat(t *testing.T) {
 	for _, leaf := range visibleLeaves(t) {
 		contract, err := rules.EmbeddedContract(contractOf(leaf.path))
@@ -64,8 +60,6 @@ func TestEveryCommandHelpFollowsTheTextFormat(t *testing.T) {
 	}
 }
 
-// checkTextFormat checks the sections of a command help, in order, and the fixed line width of
-// the wrapped ones.
 func checkTextFormat(t *testing.T, text string, contract rules.Contract) {
 	t.Helper()
 	if strings.Contains(text, "\x1b") {
@@ -102,7 +96,7 @@ func checkTextFormat(t *testing.T, text string, contract rules.Contract) {
 		if strings.HasSuffix(line, ":") && !strings.HasPrefix(line, " ") {
 			section = line
 		}
-		// Only Description and Arguments are wrapped; syntax, examples, and flags keep their lines.
+
 		if (section == "Description:" || section == "Arguments:") && len(line) > 80 {
 			t.Fatalf("line of %s is longer than 80 columns: %q", section, line)
 		}
@@ -117,7 +111,6 @@ func checkTextFormat(t *testing.T, text string, contract rules.Contract) {
 	}
 }
 
-// A subcommand shows the full contract help of its top-level command.
 func TestSubcommandHelpIsTheCommandHelp(t *testing.T) {
 	want := runKander(t, "server", "--help").stdout
 	if got := runKander(t, "server", "start", "--help"); got.code != 0 || got.stdout != want || !strings.Contains(want, "kander server stop") {
@@ -125,8 +118,6 @@ func TestSubcommandHelpIsTheCommandHelp(t *testing.T) {
 	}
 }
 
-// The request help is generated from the embedded contract: it lists the note kind and never
-// offers wrap-up as a message kind.
 func TestRequestHelpListsTheNoteKindButNotWrapUp(t *testing.T) {
 	got := runKander(t, "request", "--help")
 	if got.code != 0 || !strings.Contains(got.stdout, "kander request <task-id> fix|sync|review|stop|note <message...>") {
@@ -137,7 +128,6 @@ func TestRequestHelpListsTheNoteKindButNotWrapUp(t *testing.T) {
 	}
 }
 
-// help does not follow --lang.
 func TestHelpIgnoresLangSetting(t *testing.T) {
 	for _, args := range [][]string{{"move", "--help"}, {"help", "move"}, {"--help"}, {"help"}, {"help", "--json", "move"}, {"help", "--json"}} {
 		cn := runCLI(t, append([]string{"--lang", "cn"}, args...)...)
@@ -149,7 +139,6 @@ func TestHelpIgnoresLangSetting(t *testing.T) {
 	}
 }
 
-// The top-level help names every visible command with its summary; the worker is not named.
 func TestTopLevelHelp(t *testing.T) {
 	for _, args := range [][]string{{"--help"}, {"help"}, {"-h"}} {
 		result := runKander(t, args...)
@@ -183,7 +172,6 @@ func TestTopLevelHelp(t *testing.T) {
 	}
 }
 
-// The commands of the tree are the commands of the order the help lists, and the other way around.
 func TestHelpListsTheCommandsOfTheTree(t *testing.T) {
 	var tree []string
 	for _, c := range cli.NewRoot().Commands() {
@@ -196,7 +184,6 @@ func TestHelpListsTheCommandsOfTheTree(t *testing.T) {
 	}
 }
 
-// decodeObject decodes the one JSON object a command printed.
 func decodeObject(t *testing.T, stdout string) map[string]any {
 	t.Helper()
 	var object map[string]any
@@ -206,7 +193,6 @@ func decodeObject(t *testing.T, stdout string) map[string]any {
 	return object
 }
 
-// typeCheck reports a mismatch between value and the JSON type want ("string", "array", ...).
 func typeCheck(t *testing.T, where string, value any, want string) {
 	t.Helper()
 	ok := false
@@ -223,7 +209,6 @@ func typeCheck(t *testing.T, where string, value any, want string) {
 	}
 }
 
-// checkObject checks that object has exactly the fields of schema, with their types.
 func checkObject(t *testing.T, where string, object map[string]any, schema map[string]string) {
 	t.Helper()
 	if got, want := slices.Sorted(maps.Keys(object)), slices.Sorted(maps.Keys(schema)); !slices.Equal(got, want) {
@@ -248,8 +233,6 @@ func checkItems(t *testing.T, where string, value any, schema map[string]string)
 	}
 }
 
-// For every command path, `<path> --help --json` and `help --json <path>` are the same object, in
-// the schema of docs/command-help.md.
 func TestHelpJSONOfEveryCommandFollowsTheSchema(t *testing.T) {
 	for _, leaf := range visibleLeaves(t) {
 		t.Run(leaf.path, func(t *testing.T) {
@@ -303,7 +286,6 @@ func TestDispatchPrepareHelpDescribesIntegrationPreflight(t *testing.T) {
 	}
 }
 
-// The subcommands of a command with subcommands carry their usage lines.
 func TestHelpJSONListsSubcommands(t *testing.T) {
 	object := decodeObject(t, runKander(t, "help", "--json", "server").stdout)
 	var names []string
@@ -314,7 +296,7 @@ func TestHelpJSONListsSubcommands(t *testing.T) {
 			t.Errorf("subcommand %v has no usage", sub["name"])
 		}
 	}
-	if want := []string{"start", "stop", "restart", "status", "import", "maintain", "projects", "gc"}; !slices.Equal(names, want) {
+	if want := []string{"start", "stop", "restart", "status", "import", "export", "maintain", "projects", "gc"}; !slices.Equal(names, want) {
 		t.Fatalf("subcommands %v, want %v", names, want)
 	}
 	if plain := decodeObject(t, runKander(t, "help", "--json", "version").stdout); len(plain["subcommands"].([]any)) != 0 {
@@ -322,7 +304,6 @@ func TestHelpJSONListsSubcommands(t *testing.T) {
 	}
 }
 
-// `help --json` and `--help --json` are the same index of every command.
 func TestHelpJSONIndex(t *testing.T) {
 	first := runKander(t, "help", "--json")
 	second := runKander(t, "--help", "--json")
@@ -342,8 +323,6 @@ func TestHelpJSONIndex(t *testing.T) {
 	}
 }
 
-// withoutNotices checks the optional notices of a help object and removes them: they appear
-// only when the installed contract is missing or differs, which depends on the machine.
 func withoutNotices(t *testing.T, object map[string]any) {
 	t.Helper()
 	if notices, ok := object["notices"]; ok {
@@ -352,8 +331,6 @@ func withoutNotices(t *testing.T, object map[string]any) {
 	}
 }
 
-// The notices of help are fixed English and name the one thing to do; an installed contract
-// that matches the binary raises none.
 func TestHelpNoticesAreFixedEnglish(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -375,7 +352,7 @@ func TestHelpNoticesAreFixedEnglish(t *testing.T) {
 	if text := runKander(t, "move", "--help"); !strings.Contains(text.stderr, "kander doctor") || strings.Contains(text.stdout, "kander doctor") {
 		t.Fatalf("text help: stdout=%q stderr=%q", text.stdout, text.stderr)
 	}
-	// An installed copy that differs is reported, and one that matches is not.
+
 	embedded, _ := rules.File("snippets/commands/move.md")
 	installed := filepath.Join(paths.RulesDir, "snippets", "commands", "move.md")
 	if err := os.MkdirAll(filepath.Dir(installed), 0o700); err != nil {
@@ -396,7 +373,6 @@ func TestHelpNoticesAreFixedEnglish(t *testing.T) {
 	}
 }
 
-// splitCommandLine splits an example command line at spaces; a double-quoted part is one word.
 func splitCommandLine(line string) []string {
 	var words []string
 	var word strings.Builder
@@ -422,8 +398,6 @@ func splitCommandLine(line string) []string {
 	return words
 }
 
-// Every example of every contract starts with the command path it belongs to, parses against the
-// command tree without an argument error, and every command path has an example.
 func TestEveryExampleParsesAndEveryPathHasOne(t *testing.T) {
 	covered := map[string]bool{}
 	root := cli.NewRoot()
@@ -448,7 +422,7 @@ func TestEveryExampleParsesAndEveryPathHasOne(t *testing.T) {
 			if !strings.HasPrefix(example.Command, "kander "+path) {
 				t.Errorf("%s: example %q does not start with `kander %s`", command, example.Command, path)
 			}
-			// The words of the example stay POSIX in the contract; the run needs the paths of this platform.
+
 			args := slices.Clone(words[1:])
 			for i, word := range args {
 				args[i] = platformAbs(t, word)
