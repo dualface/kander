@@ -375,6 +375,47 @@ func (s *Store) RecordCursorReset(ctx context.Context, serverKey, hookName, newE
 	return cur, nil
 }
 
+func (s *Store) AdvanceCursor(ctx context.Context, serverKey, hookName, epoch string, seq uint64) (Cursor, error) {
+	serverKey = NormalizeServerKey(serverKey)
+	if serverKey == "" || hookName == "" || epoch == "" {
+		return Cursor{}, fmt.Errorf("%w: server_key, hook_name, and epoch are required", ErrInvalidQuery)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return Cursor{}, ErrStoreClosed
+	}
+
+	now := s.now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	nowNS := now.UnixNano()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return Cursor{}, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE hook_cursors
+		 SET last_seq = MAX(last_seq, ?),
+		     updated_at = ?,
+		     updated_at_ns = ?
+		 WHERE server_key = ? AND hook_name = ? AND epoch = ?`,
+		int64(seq), nowStr, nowNS, serverKey, hookName, epoch,
+	); err != nil {
+		return Cursor{}, err
+	}
+	cur, _, err := queryCursor(ctx, tx, serverKey, hookName)
+	if err != nil {
+		return Cursor{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Cursor{}, err
+	}
+	return cur, nil
+}
+
 func (s *Store) GetCursor(ctx context.Context, serverKey, hookName string) (Cursor, bool, error) {
 	if s.closed.Load() {
 		return Cursor{}, false, ErrStoreClosed

@@ -292,12 +292,20 @@ func (d *Dispatcher) EnsureTail(ctx context.Context, serverKey, epoch string, he
 }
 
 func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events []api.Event) (int, error) {
+	return d.ingest(ctx, serverKey, epoch, events, false)
+}
+
+func (d *Dispatcher) IngestBackfill(ctx context.Context, serverKey, epoch string, events []api.Event) (int, error) {
+	return d.ingest(ctx, serverKey, epoch, events, true)
+}
+
+func (d *Dispatcher) ingest(ctx context.Context, serverKey, epoch string, events []api.Event, allowBackfill bool) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
 	}
 	serverKey = NormalizeServerKey(serverKey)
 
-	inserted, sawUninitialized, err := d.ingestLocked(ctx, serverKey, epoch, events)
+	inserted, sawUninitialized, err := d.ingestLocked(ctx, serverKey, epoch, events, allowBackfill)
 	if err != nil {
 		return 0, err
 	}
@@ -310,7 +318,7 @@ func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events
 	return inserted, nil
 }
 
-func (d *Dispatcher) ingestLocked(ctx context.Context, serverKey, epoch string, events []api.Event) (int, bool, error) {
+func (d *Dispatcher) ingestLocked(ctx context.Context, serverKey, epoch string, events []api.Event, allowBackfill bool) (int, bool, error) {
 	d.defMu.RLock()
 	defer d.defMu.RUnlock()
 
@@ -355,7 +363,7 @@ func (d *Dispatcher) ingestLocked(ctx context.Context, serverKey, epoch string, 
 		cursorUpdates[def.Name] = hookMaxSeq
 
 		for _, ev := range events {
-			if cur.Epoch == epoch && ev.Seq <= cur.LastSeq {
+			if !allowBackfill && cur.Epoch == epoch && ev.Seq <= cur.LastSeq {
 				continue
 			}
 			if ok, _ := Matches(def, serverKey, ev); ok {

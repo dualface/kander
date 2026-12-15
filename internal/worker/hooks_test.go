@@ -632,6 +632,338 @@ func TestWorkerHooksPerProjectSameEpochResetDoesNotSkipSiblingEvents(t *testing.
 		t.Fatal("expected proj-a same-epoch reset to be injected")
 	}
 
+	waitForWorkerCondition(t, 10*time.Second, "shared cursor recorded single reset diagnostic", func() bool {
+		snap, snapErr := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{
+			ServerKey: hooks.NormalizeServerKey(srv.URL),
+		})
+		return snapErr == nil && len(snap.Cursors) == 1 && snap.Cursors[0].ResetCount == 1
+	})
+
+	cancel()
+	if err := <-serveDone; err != nil {
+		t.Fatalf("Serve exit: %v", err)
+	}
+}
+
+func TestWorkerHooksNotReadyProjectIsolatedAndBackfillsOnRecovery(t *testing.T) {
+	var (
+		aNotReady   atomic.Bool
+		projAPath   atomic.Value
+		notReadyHit atomic.Int32
+	)
+	aNotReady.Store(true)
+	_, srv := startHookTestServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/events" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "forbidden"})
+				return
+			}
+			if pA, _ := projAPath.Load().(string); pA != "" && r.Method == http.MethodGet && r.URL.Path == pA && aNotReady.Load() {
+				notReadyHit.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeNotReady, Message: "project temporarily unavailable"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	cl, err := client.New(srv.URL, "c-test-notready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projA, err := cl.Register(t.Context(), "nr-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := cl.Register(t.Context(), "nr-b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headPage, err := cl.Project(projB.ID).EventsWithOptions(t.Context(), api.EventStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, startSeq, ok := parseEventCursor(headPage.Cursor)
+	if !ok {
+		t.Fatalf("parse initial cursor %q failed", headPage.Cursor)
+	}
+	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
+
+	home := t.TempDir()
+	if _, err := remote.RegisterProject(home, srv.URL, "nr-a", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.RegisterProject(home, srv.URL, "nr-b", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	outDir := t.TempDir()
+	writeWorkerExecHookFile(t, hooksDir, "nr-exec", outDir, "project", nil)
+
+	serverKey := hooks.NormalizeServerKey(srv.URL)
+	st, err := hooks.OpenStore(filepath.Join(home, hooks.DispatchDBName), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.EnsureCursorTail(t.Context(), serverKey, "nr-exec", ep, startSeq); err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- Serve(ctx, Options{
+			Home:              home,
+			HooksDir:          hooksDir,
+			HookEventWait:     50 * time.Millisecond,
+			HookRetryInterval: 80 * time.Millisecond,
+			HostRescan:        50 * time.Millisecond,
+			Tick:              50 * time.Millisecond,
+			Managed:           true,
+			Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+	}()
+
+	waitForWorkerCondition(t, 10*time.Second, "not_ready project hit during startup", func() bool {
+		return notReadyHit.Load() >= 1
+	})
+
+	taskB1, err := cl.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "b-while-a-notready", Title: "B while A not_ready",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkerCondition(t, 10*time.Second, "healthy proj-b delivered while proj-a stays not_ready", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.TaskID == taskB1.TaskID {
+				return true
+			}
+		}
+		return false
+	})
+
+	taskA1, err := cl.Project(projA.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "a-during-outage", Title: "A during outage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskB2, err := cl.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "b-advances-cursor", Title: "B advances cursor",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkerCondition(t, 10*time.Second, "proj-b second event delivered and advanced cursor", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.TaskID == taskB2.TaskID {
+				return true
+			}
+		}
+		return false
+	})
+
+	aNotReady.Store(false)
+	waitForWorkerCondition(t, 10*time.Second, "proj-a backfilled retained event after recovery", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.TaskID == taskA1.TaskID {
+				return true
+			}
+		}
+		return false
+	})
+
+	snap, err := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{
+		ServerKey: serverKey,
+		HookName:  "nr-exec",
+		Limit:     20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, del := range snap.Deliveries {
+		var ev api.Event
+		if json.Unmarshal([]byte(del.Payload), &ev) == nil {
+			counts[ev.TaskID]++
+		}
+	}
+	for _, id := range []string{taskA1.TaskID, taskB1.TaskID, taskB2.TaskID} {
+		if counts[id] != 1 {
+			t.Fatalf("delivery count for %s = %d, want 1 (all counts=%v)", id, counts[id], counts)
+		}
+	}
+
+	cancel()
+	if err := <-serveDone; err != nil {
+		t.Fatalf("Serve exit: %v", err)
+	}
+}
+
+func TestWorkerHooksRevokedProjectPermissionBackfillsWithoutDuplicatingSibling(t *testing.T) {
+	var (
+		aRevoked   atomic.Bool
+		projAPath  atomic.Value
+		revokedHit atomic.Int32
+	)
+	_, srv := startHookTestServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/events" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "forbidden"})
+				return
+			}
+			if pA, _ := projAPath.Load().(string); pA != "" && r.Method == http.MethodGet && r.URL.Path == pA && aRevoked.Load() {
+				revokedHit.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "project access temporarily revoked"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	cl, err := client.New(srv.URL, "c-test-revoke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projA, err := cl.Register(t.Context(), "rev-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := cl.Register(t.Context(), "rev-b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
+
+	home := t.TempDir()
+	if _, err := remote.RegisterProject(home, srv.URL, "rev-a", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.RegisterProject(home, srv.URL, "rev-b", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	outDir := t.TempDir()
+	writeWorkerExecHookFile(t, hooksDir, "rev-exec", outDir, "project", nil)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- Serve(ctx, Options{
+			Home:              home,
+			HooksDir:          hooksDir,
+			HookEventWait:     50 * time.Millisecond,
+			HookRetryInterval: 80 * time.Millisecond,
+			HostRescan:        50 * time.Millisecond,
+			Tick:              50 * time.Millisecond,
+			Managed:           true,
+			Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+	}()
+
+	serverKey := hooks.NormalizeServerKey(srv.URL)
+	waitForWorkerCondition(t, 10*time.Second, "initial cursor synced before revocation", func() bool {
+		snap, snapErr := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{ServerKey: serverKey})
+		return snapErr == nil && snap.Exists && len(snap.Cursors) >= 1
+	})
+
+	taskA0, err := cl.Project(projA.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "a-before-revoke", Title: "A before revoke",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkerCondition(t, 10*time.Second, "proj-a initial event delivered", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.TaskID == taskA0.TaskID {
+				return true
+			}
+		}
+		return false
+	})
+
+	aRevoked.Store(true)
+	waitForWorkerCondition(t, 10*time.Second, "proj-a isolated after 403", func() bool {
+		return revokedHit.Load() >= 1
+	})
+
+	taskA11, err := cl.Project(projA.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "a-during-revoke", Title: "A during revoke",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskB12, err := cl.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "b-after-a-event", Title: "B after A event",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitForWorkerCondition(t, 10*time.Second, "proj-b event delivered while proj-a revoked", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.TaskID == taskB12.TaskID {
+				return true
+			}
+		}
+		return false
+	})
+
+	aRevoked.Store(false)
+	waitForWorkerCondition(t, 10*time.Second, "proj-a retained event backfilled after permission restored", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.TaskID == taskA11.TaskID {
+				return true
+			}
+		}
+		return false
+	})
+
+	time.Sleep(200 * time.Millisecond)
+	snap, err := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{
+		ServerKey: serverKey,
+		HookName:  "rev-exec",
+		Limit:     20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, del := range snap.Deliveries {
+		var ev api.Event
+		if json.Unmarshal([]byte(del.Payload), &ev) == nil {
+			counts[ev.TaskID]++
+		}
+	}
+	for _, id := range []string{taskA0.TaskID, taskA11.TaskID, taskB12.TaskID} {
+		if counts[id] != 1 {
+			t.Fatalf("delivery count for %s = %d, want 1 (all counts=%v)", id, counts[id], counts)
+		}
+	}
+
 	cancel()
 	if err := <-serveDone; err != nil {
 		t.Fatalf("Serve exit: %v", err)

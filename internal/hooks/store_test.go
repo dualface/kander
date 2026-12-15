@@ -129,6 +129,16 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 	if err != nil || resetCur.Epoch != "ep2" || resetCur.LastSeq != 5 || resetCur.ResetCount != 1 || !resetCur.LastResetAt.Equal(now) {
 		t.Fatalf("RecordCursorReset = (%+v, %v)", resetCur, err)
 	}
+
+	now = now.Add(time.Minute)
+	advCur, err := store.AdvanceCursor(ctx, "local", "hook-a", "ep2", 12)
+	if err != nil || advCur.LastSeq != 12 || advCur.ResetCount != 1 || !advCur.LastResetAt.Equal(resetCur.LastResetAt) {
+		t.Fatalf("AdvanceCursor forward = (%+v, %v)", advCur, err)
+	}
+	noRegress, err := store.AdvanceCursor(ctx, "local", "hook-a", "ep2", 8)
+	if err != nil || noRegress.LastSeq != 12 || noRegress.ResetCount != 1 {
+		t.Fatalf("AdvanceCursor non-regressing = (%+v, %v)", noRegress, err)
+	}
 }
 
 func TestStoreMinPinnedSeqStalenessCap(t *testing.T) {

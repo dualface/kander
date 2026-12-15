@@ -36,6 +36,7 @@ type Options struct {
 	Home               string
 	HooksDir           string
 	HookEventWait      time.Duration
+	HookRetryInterval  time.Duration
 	Tick               time.Duration
 	IdleExit           time.Duration
 	OutageSummary      time.Duration
