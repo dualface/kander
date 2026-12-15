@@ -1,10 +1,11 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 
 	"github.com/dualface/kander/v2/api"
@@ -15,29 +16,37 @@ import (
 
 const residualsRoute = "/api/v1/projects/{project}/residuals"
 
-// residualActivationFile keeps the activation time of the residual ledger
-// beside the project policy, outside the board, so an empty project's board
-// stays empty for an import.
-var residualActivationFile = filepath.Join("control", "residual-activation.json")
-
-// openResidualActivation reads the activation time of the project's residual
-// ledger and writes it the first time the server opens the project with this
-// version. A stored time is never changed.
 func (p *project) openResidualActivation() error {
 	var a board.ResidualActivation
-	found, err := readJSON(p.root, residualActivationFile, &a)
-	if err != nil {
+	var found bool
+	if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		raw, ok, err := r.GetMeta("residual_activation")
+		if err != nil || !ok {
+			return err
+		}
+		found = true
+		if err := json.Unmarshal([]byte(raw), &a); err != nil {
+			return errors.New(config.Text("server.residual_activation_damaged", "residual_activation", p.info.Name))
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	switch decideResidualActivation(found, a) {
 	case residualledger.ActivationActionWriteOnce:
 		a = board.NewResidualActivation()
-		if err := writeJSON(p.root, residualActivationFile, a); err != nil {
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		if err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			return tx.SetMeta("residual_activation", string(raw))
+		}); err != nil {
 			return err
 		}
 	case residualledger.ActivationActionKeepExisting:
 	default:
-		return errors.New(config.Text("server.residual_activation_damaged", residualActivationFile, p.info.Name))
+		return errors.New(config.Text("server.residual_activation_damaged", "residual_activation", p.info.Name))
 	}
 	p.residualActivation = a.ActivatedAt
 	return nil
@@ -61,15 +70,23 @@ func (s *Server) registerResidualRoutes(mux *routeTable, task string) {
 		if err != nil {
 			return outcome{err: err}
 		}
-		items, err := board.ListResiduals(p.board, filter)
+		var items []board.ResidualView
+		err = p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			items, e = rd.ListResiduals(filter)
+			return e
+		})
 		return result(http.StatusOK, api.ResidualList{Items: items}, err)
 	})
 	s.projectRoute(mux, "GET "+residualsRoute+"/{item}", func(p *project, r *http.Request) outcome {
-		detail, err := board.ReadResidual(p.board, r.PathValue("item"))
+		var detail board.ResidualDetail
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			detail, e = rd.ReadResidual(r.PathValue("item"))
+			return e
+		})
 		return result(http.StatusOK, detail, err)
 	})
-	// One route per author kind lets the host authorize proposals, human
-	// decisions and leader decisions separately, as for decision records.
 	for _, kind := range []string{api.ResidualAuthorAgent, api.ResidualAuthorHuman, api.ResidualAuthorLeader} {
 		s.projectRoute(mux, "POST "+residualsRoute+"/triage/"+kind, func(p *project, r *http.Request) outcome {
 			var input api.ResidualTriageRequest
@@ -81,7 +98,7 @@ func (s *Server) registerResidualRoutes(mux *routeTable, task string) {
 				return outcome{err: err}
 			}
 			input.RecordedBy = actor
-			return p.writeResiduals(scopeOf(r), "residual-triage-"+kind, input, func(tx *board.Transaction) (any, error) {
+			return p.writeResiduals(scopeOf(r), "residual-triage-"+kind, input, func(tx *board.Tx) (any, error) {
 				records, err := tx.TriageResiduals(kind, input.Records, actor, input.Decision, s.now())
 				return api.ResidualTriageResult{Records: records}, err
 			})
@@ -99,7 +116,7 @@ func (s *Server) registerResidualRoutes(mux *routeTable, task string) {
 			}
 			input.RecordedBy = actor
 			filter := board.ResidualFilter{Categories: input.Categories, Task: input.Task}
-			return p.writeResiduals(scopeOf(r), "residual-accept-"+kind, input, func(tx *board.Transaction) (any, error) {
+			return p.writeResiduals(scopeOf(r), "residual-accept-"+kind, input, func(tx *board.Tx) (any, error) {
 				records, err := tx.AcceptResidualProposals(kind, filter, actor, input.Decision, s.now())
 				return api.ResidualTriageResult{Records: records}, err
 			})
@@ -107,9 +124,6 @@ func (s *Server) registerResidualRoutes(mux *routeTable, task string) {
 	}
 }
 
-// residualActor selects the author of a residual write the way decision
-// records do: the host's caller when an attribution hook is configured, the
-// client's value otherwise. A hooked caller with a blank name is refused.
 func residualActor(r *http.Request, client string) (string, error) {
 	return decideResidualActor(r, client)
 }
@@ -126,8 +140,6 @@ func parseResidualFilter(q url.Values) (board.ResidualFilter, error) {
 	return f, nil
 }
 
-// recordResiduals writes a card's completion record. On a card in working or
-// review only the holder of its claim writes, as for its documents.
 func (p *project) recordResiduals(scope receiptScope, id string, input api.ResidualRecord, h holder) outcome {
 	if _, err := canonicalTaskID(id); err != nil {
 		return outcome{err: err}
@@ -139,9 +151,8 @@ func (p *project) recordResiduals(scope receiptScope, id string, input api.Resid
 	operation := "residual-record:" + id
 	run := func() outcome {
 		var body api.ResidualRecordResult
-		lock := board.LockScope{Tasks: []string{id}, Groups: []string{serviceGroup, board.ResidualControlGroup}}
-		err := p.boardTransaction(lock, func(tx *board.Transaction) error {
-			if err := p.mutationGuard(id, h, false)(tx); err != nil {
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			if err := p.mutationGuardTx(tx, id, h, false); err != nil {
 				return err
 			}
 			items, err := tx.RecordResiduals(id, board.ResidualRecordInput{None: input.None, Items: input.Items, RecordedBy: input.RecordedBy, Authorization: input.Authorization}, p.server.now())
@@ -156,28 +167,24 @@ func (p *project) recordResiduals(scope receiptScope, id string, input api.Resid
 			if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
-			return p.stageOperationReceiptStatus(tx, scope, operation, input, http.StatusOK, body)
+			return p.stageOperationReceiptStatusTx(tx, scope, operation, input, http.StatusOK, body)
 		})
 		if err != nil {
 			return outcome{err: err}
 		}
 		return outcome{status: http.StatusOK, body: body}
 	}
-	// The receipt commits with the ledger write; a pending receipt has no
-	// mutation to infer.
 	return p.idempotent(scope, operation, input, run, func() (outcome, bool) { return outcome{}, false })
 }
 
-// writeResiduals runs one project-level ledger write with its receipt.
-func (p *project) writeResiduals(scope receiptScope, operation string, input any, apply func(*board.Transaction) (any, error)) outcome {
+func (p *project) writeResiduals(scope receiptScope, operation string, input any, apply func(*board.Tx) (any, error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
 		var body any
-		lock := board.LockScope{Groups: []string{serviceGroup, board.ResidualControlGroup}}
-		err := p.boardTransaction(lock, func(tx *board.Transaction) error {
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
 			var err error
 			if body, err = apply(tx); err != nil {
 				return err
@@ -185,7 +192,7 @@ func (p *project) writeResiduals(scope receiptScope, operation string, input any
 			if err := p.stageResidualLedgerEvent(tx, scope, operation, body, input); err != nil {
 				return err
 			}
-			return p.stageOperationReceiptStatus(tx, scope, operation, input, http.StatusOK, body)
+			return p.stageOperationReceiptStatusTx(tx, scope, operation, input, http.StatusOK, body)
 		})
 		if err != nil {
 			return outcome{err: err}

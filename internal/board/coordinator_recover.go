@@ -12,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-// Recovery modes. The column of the member selects the mode.
 const (
 	RecoverReset   = "reset"
 	RecoverConfirm = "confirm"
@@ -20,9 +19,6 @@ const (
 
 const recoverySchema = 1
 
-// CoordinatorRecover asks to recover one blocked member. Every field is required:
-// the two expected values bind the request to the checkpoint the decision was
-// made on, and the decision reference is the audit basis.
 type CoordinatorRecover struct {
 	GroupID          string `json:"group_id"`
 	Member           string `json:"member"`
@@ -32,9 +28,6 @@ type CoordinatorRecover struct {
 	Reason           string `json:"reason"`
 }
 
-// CoordinatorRecovery is the immutable record of one recovery. It binds the
-// checkpoint revision and the coordinator epoch it was decided on, so an old
-// record or request cannot apply to a later checkpoint.
 type CoordinatorRecovery struct {
 	Schema             int    `json:"schema"`
 	RecoveryID         string `json:"recovery_id"`
@@ -53,8 +46,6 @@ type CoordinatorRecovery struct {
 	RecordedAt         string `json:"recorded_at"`
 }
 
-// CoordinatorConfirmation lets reconcile accept a finished member as it is, for the
-// execution cycle the user looked at.
 type CoordinatorConfirmation struct {
 	RecoveryID string `json:"recovery_id"`
 	Cycle      string `json:"cycle"`
@@ -62,14 +53,10 @@ type CoordinatorConfirmation struct {
 
 func recoveryName(id string) string { return "recoveries/" + id + ".json" }
 
-// memberConfirmed asks the mirror kernel whether a finished card is still in the
-// cycle a recovery confirmed.
 func memberConfirmed(s Snapshot, old CoordinatorMember) bool {
 	return newMirrorKernel(old).confirmed(s, old)
 }
 
-// verifyCoordinatorRecoveries requires every listed recovery to equal its immutable
-// record, and every confirmation of a mirror to name a listed confirm record.
 func verifyCoordinatorRecoveries(tx *Transaction, c CoordinatorCheckpoint) error {
 	for _, r := range c.Recoveries {
 		var stored CoordinatorRecovery
@@ -105,12 +92,11 @@ func verifyCoordinatorRecoveries(tx *Transaction, c CoordinatorCheckpoint) error
 	return nil
 }
 
-// RecoverCoordinator is the last resort for a blocked member. Working and review
-// members are reset: a new execution cycle replaces the old one and its review
-// evidence. Finished members are confirmed: the audit record and the mirror change,
-// and no card, cycle or review evidence does. The caller reads the card at revision
-// observed and probes its executor before this runs, with no lock held.
 func RecoverCoordinatorWithTransaction(ctx context.Context, root string, r CoordinatorRecover, observed uint64, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
+	return recoverCoordinatorWithRunner(ctx, fileTxRunner(root), r, observed, extensions...)
+}
+
+func recoverCoordinatorWithRunner(ctx context.Context, runFn txRunner, r CoordinatorRecover, observed uint64, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
 	if !taskGroupRe.MatchString(r.GroupID) || r.ExpectedRevision == 0 || r.ExpectedEpoch == 0 || strings.TrimSpace(r.Decision) == "" || strings.TrimSpace(r.Reason) == "" {
 		return c, kanbanError("board.recover_request_invalid")
 	}
@@ -119,7 +105,7 @@ func RecoverCoordinatorWithTransaction(ctx context.Context, root string, r Coord
 		return c, err
 	}
 	scope := LockScope{Groups: []string{r.GroupID, reviewControlGroup, dispatchRegistry, taskStartGroup}, Tasks: []string{id}, ExclusiveBoard: true}
-	err = WithTransactionContext(ctx, root, scope, func(tx *Transaction) error {
+	err = runFn(ctx, scope, func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(c) }()
 		var exists bool
 		var e error
@@ -184,9 +170,6 @@ func RecoverCoordinatorWithTransaction(ctx context.Context, root string, r Coord
 	return c, err
 }
 
-// stageRecoverReset gives the member a new execution cycle. Its column returns to
-// working, because a delivery of the old cycle is void. OWNER, SESSION and WINDOW
-// stay: the takeover that follows replaces them and leaves the old container open.
 func stageRecoverReset(tx *Transaction, s Snapshot, r CoordinatorRecover, record *CoordinatorRecovery) (m CoordinatorMember, err error) {
 	id := s.Entry.TaskID
 	unbound := authFrom(s.Text) == (ExecutionAuthorization{})
@@ -198,7 +181,7 @@ func stageRecoverReset(tx *Transaction, s Snapshot, r CoordinatorRecover, record
 	if err != nil {
 		return m, err
 	}
-	// A reset would make the starter step aside and leave its executor unmanaged.
+
 	settled := l.current == nil || l.current.Status != ExecutionPending
 	if !settled {
 		refusal = firstError(refusal, kanbanError("board.recover_start_pending", id))
@@ -207,7 +190,7 @@ func stageRecoverReset(tx *Transaction, s Snapshot, r CoordinatorRecover, record
 	if err != nil {
 		return m, err
 	}
-	// The caller matched the checkpoint CAS and found the member blocked.
+
 	if _, ok := lifecycleStep(card, cardlifecycle.Recover{Cas: true, Blocked: true, Unbound: unbound, Settled: settled}); !ok {
 		return m, firstError(refusal, kanbanError("board.recover_state", id, s.Entry.State))
 	}
@@ -272,9 +255,6 @@ func stageRecoverReset(tx *Transaction, s Snapshot, r CoordinatorRecover, record
 	return CoordinatorMember{Revision: revision, State: "working", Cycle: exec.Cycle, StartAttempt: l.startAttempt(), TransitionSeq: l.end(), DispatchSeq: uint64(len(rounds))}, nil
 }
 
-// confirmedMirror rebinds the mirror of a finished member. A ledger or dispatch
-// that cannot be read is a reason a member can be blocked, so it stops nothing
-// here: the position stays where it was and the confirmation does not use it.
 func confirmedMirror(tx *Transaction, k *mirrorKernel, s Snapshot, old CoordinatorMember, record *CoordinatorRecovery) (CoordinatorMember, error) {
 	m := old
 	record.ToCycle = planCycle(s)

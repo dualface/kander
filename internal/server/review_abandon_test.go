@@ -3,7 +3,6 @@ package server_test
 import (
 	"encoding/json"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,9 +13,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// unpublished is a finalized run of one member that was never published: the
-// state the abandon retires. proof is the run's writer proof, held[0] the direct
-// proof of the member's holder, which carries no writer secret.
 type unpublished struct {
 	f      *fixture
 	p      *client.Project
@@ -58,7 +54,6 @@ func (u unpublished) record(t *testing.T) board.ReviewRun {
 	return run
 }
 
-// files lists the files below the server data directory whose path holds part.
 func (u unpublished) files(t *testing.T, part string) []string {
 	t.Helper()
 	var found []string
@@ -88,8 +83,6 @@ func (u unpublished) notAbandoned(t *testing.T) {
 	}
 }
 
-// Pre-flight check of the root cause: each way the writer is lost, the publish
-// does not succeed, so a run that stays unpublished needs another way out.
 func TestPublishFailsOnceTheWriterIsLost(t *testing.T) {
 	t.Run("the claim was taken over", func(t *testing.T) {
 		u := finalizedUnpublished(t)
@@ -142,17 +135,29 @@ func TestAbandonByTheHolderWritesOnceWithoutPublicationOrRequest(t *testing.T) {
 	if err != nil || len(requests) != 0 {
 		t.Fatalf("a direct abandon created a collaboration request: %+v %v", requests, err)
 	}
-	receipt := u.files(t, "/receipts/")
-	var saved []string
-	for _, path := range receipt {
-		data, err := os.ReadFile(path)
+	readAbandonReceipts := func() []string {
+		root, err := u.f.srv.BoardRoot(u.p.ID())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(data), "review-abandon") {
-			saved = append(saved, string(data))
+		var out []string
+		if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+			rows, err := r.ListReceipts()
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if strings.Contains(string(row.Payload), "review-abandon") {
+					out = append(out, string(row.Payload))
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
+		return out
 	}
+	saved := readAbandonReceipts()
 	if len(saved) != 1 || !strings.Contains(saved[0], u.run.RunID) {
 		t.Fatalf("saved receipt: %q", saved)
 	}
@@ -165,13 +170,7 @@ func TestAbandonByTheHolderWritesOnceWithoutPublicationOrRequest(t *testing.T) {
 	if after := u.record(t); !jsonEqual(t, runBefore, after) {
 		t.Fatalf("the retry rewrote the run: %+v", after)
 	}
-	var receiptsAfter []string
-	for _, path := range u.files(t, "/receipts/") {
-		data, _ := os.ReadFile(path)
-		if strings.Contains(string(data), "review-abandon") {
-			receiptsAfter = append(receiptsAfter, string(data))
-		}
-	}
+	receiptsAfter := readAbandonReceipts()
 	if len(receiptsAfter) != 1 || receiptsAfter[0] != saved[0] {
 		t.Fatalf("the retry changed the receipt: %q", receiptsAfter)
 	}
@@ -193,7 +192,7 @@ func jsonEqual(t *testing.T, a, b any) bool {
 
 func TestAbandonNeedsNoWriterCredentialAndBlocksALaterPublish(t *testing.T) {
 	u := finalizedUnpublished(t)
-	// The holder presents no writer secret: it was lost with the host that prepared the run.
+
 	if _, err := u.p.ReviewAction(t.Context(), "abandon-no-writer", "abandon", u.request(), &u.holder); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +230,7 @@ func TestAbandonAfterTheClaimWasTakenOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The run belongs to host-a, and its member now has a newer generation.
+
 	if _, err := u.p.ReviewAction(t.Context(), "abandon-old-generation", "abandon", u.request(), &u.holder); err == nil {
 		t.Fatal("the credential of the old generation abandoned the run")
 	}
@@ -267,7 +266,6 @@ func TestAbandonWithoutALiveMemberIsRefusedForEveryCaller(t *testing.T) {
 	u.notAbandoned(t)
 }
 
-// Two live members: every holder confirms the same material before it is written.
 func TestAbandonOfAJointRunNeedsEveryHolder(t *testing.T) {
 	f := newFixture(t)
 	a, b := f.project("host-a"), f.project("host-b")
@@ -356,9 +354,6 @@ func TestAbandonOfAJointRunNeedsEveryHolder(t *testing.T) {
 	}
 }
 
-// The coordinator process of a single-card batch has no credential of the
-// member's generation: the holder confirms the publication, then the abandon
-// runs with the same arguments.
 func TestAbandonThroughTheCoordinatorWaitsForTheHolder(t *testing.T) {
 	u := finalizedUnpublished(t)
 	coordinator := u.f.project("coordinator")
@@ -375,7 +370,7 @@ func TestAbandonThroughTheCoordinatorWaitsForTheHolder(t *testing.T) {
 	if _, err := u.p.ConfirmPublication(t.Context(), publication.ID, api.PublicationApproval{TaskID: u.grant.Task.TaskID, Digest: publication.Digest, Revision: u.grant.Task.Revision, Generation: u.grant.Claim.Generation}, u.holder); err != nil {
 		t.Fatal(err)
 	}
-	// Another run of the same material is refused: the confirmation names this request.
+
 	other := request
 	other.Decision = "another decision"
 	if _, err := coordinator.ReviewAction(t.Context(), "abandon-other-material", "abandon", other, proof); err == nil {
@@ -400,8 +395,6 @@ func TestPrepareOfAnAbandonedRunIsRefused(t *testing.T) {
 	}
 }
 
-// A publication the holder confirmed before the abandon is refused afterwards: the
-// confirmed material does not publish an abandoned run, and writes nothing.
 func TestConfirmedPublishIsRefusedAfterTheAbandon(t *testing.T) {
 	u := finalizedUnpublished(t)
 	before, err := u.p.Show(t.Context(), u.grant.Task.TaskID)

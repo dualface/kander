@@ -97,8 +97,6 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 	cA, pA := f.client("c-000000000001-hosta", "https://example.invalid/demo.git")
 	_, pB := f.client("c-000000000002-hostb", "https://example.invalid/demo.git")
 
-	// Register host A so we can bind a start order to generation 1 and verify
-	// reclaim supersedes both the unconfirmed start order and open requests.
 	hb := api.HostHeartbeat{
 		ClientID: "c-000000000001-hosta", Name: "hosta", WorkerID: "w-hosta", Version: "test",
 		Accepting: true, OrderProtocol: api.StartOrderProtocol,
@@ -128,8 +126,7 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 	if grant1.Claim.BranchSnapshot == nil || grant1.Claim.BranchSnapshot.BranchMode != "main-only" {
 		t.Fatalf("unexpected branch snapshot on claim 1: %+v", grant1.Claim.BranchSnapshot)
 	}
-	// Move card into review while start order stays claimed (unconfirmed), and
-	// create an open collaboration request targeting generation 1.
+
 	deliveryCommit := strings.Repeat("a", 40)
 	if _, err := pA.PublishDelivery(ctx, "", api.DeliveryEvidence{
 		Purpose: "delivery", TaskID: card.TaskID, ExecutionID: grant1.Claim.ExecutionID,
@@ -162,7 +159,6 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 	}
 	beforeClaimLines := strings.Count(reviewCard.Text, `"kind":"claim"`)
 
-	// Active lease refuses reclaim with lease_active and leaves state untouched.
 	probe := claimProbe{t: t, s: f.s, p: pB}
 	reclaimReq := api.ClaimRequest{
 		BranchMode: "main-develop", ClientID: "c-000000000002-hostb", ExecutionID: "exec-2", Owner: "codex",
@@ -177,7 +173,6 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 		return err
 	})
 
-	// Let generation 1's lease lapse; reclaim now succeeds and refines ServerClaim.Takeover(restart=false).
 	f.advance(95 * time.Second)
 	reclaimKey := client.NewKey()
 	var grant2 api.ClaimGrant
@@ -210,7 +205,6 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 		t.Fatalf("unexpected execution record after reclaim: %+v", record)
 	}
 
-	// Stored claim record has empty LaunchRecordID, appended handoff, and cleared p.starts.
 	stored, found, err := proj.readClaim(card.TaskID)
 	if err != nil || !found {
 		t.Fatalf("readClaim: found=%t err=%v", found, err)
@@ -222,7 +216,6 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 		t.Fatal("p.starts was not cleared after reclaim")
 	}
 
-	// Start order and open collaboration request from generation 1 are superseded.
 	gotOrder, err := pB.StartOrder(ctx, order.ID)
 	if err != nil || gotOrder.State != api.StartOrderFailed || gotOrder.Reason == nil || gotOrder.Reason.Code != api.OrderReasonSuperseded {
 		t.Fatalf("start order after reclaim: %+v %v", gotOrder, err)
@@ -232,8 +225,6 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 		t.Fatalf("requests after reclaim: %+v %v", reqs, err)
 	}
 
-	// Same idempotency key replays the exact same generation and a valid derived token,
-	// even after a subsequent edit advances the card's revision.
 	proof2 := client.Claim{Token: grant2.Token, Generation: grant2.Claim.Generation}
 	if _, err := pB.PutDocument(ctx, "", card.TaskID, api.Document{
 		Path:             "spec.md",
@@ -249,7 +240,7 @@ func TestReclaimMovesReviewCardClearsSessionAndSupersedesPriorWork(t *testing.T)
 	if replayed.Claim.Generation != grant2.Claim.Generation || replayed.Token != grant2.Token || replayed.Task.Revision != grant2.Task.Revision {
 		t.Fatalf("replay mismatch:\ngot  %+v\nwant %+v", replayed, grant2)
 	}
-	// Derived token works for holder writes.
+
 	if _, err := pB.Renew(ctx, card.TaskID, client.Claim{Token: replayed.Token, Generation: replayed.Claim.Generation}); err != nil {
 		t.Fatalf("renew with replayed token: %v", err)
 	}
@@ -261,8 +252,6 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 	_, pA := f.client("host-a")
 	_, pB := f.client("host-b")
 
-	// 1. Source state checks run before lease check: working card returns invalid_request
-	// mentioning resume --agent, NOT lease_active (both while active and after lapse).
 	workingCard := f.todo(pA, "working-refusal", "")
 	grantW, err := pA.Claim(ctx, "", workingCard.TaskID, api.ClaimRequest{
 		BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-w1", Owner: "claude",
@@ -278,7 +267,6 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		t.Fatalf("working card (active lease): want invalid_request mentioning resume --agent, got %v", err)
 	}
 
-	// 2. Non-claimed states (todo, backlog, done) return claim_required.
 	todoCard := f.todo(pA, "todo-refusal", "")
 	_, err = pB.Reclaim(ctx, "", todoCard.TaskID, api.ClaimRequest{
 		BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-t1", Owner: "codex",
@@ -299,7 +287,6 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		t.Fatalf("backlog card: want claim_required, got %v", err)
 	}
 
-	// 3. Invalid request fields rejected before touching the board.
 	reviewSource := f.todo(pA, "invalid-fields", "")
 	grantR, err := pA.Claim(ctx, "", reviewSource.TaskID, api.ClaimRequest{
 		BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-r1", Owner: "claude",
@@ -339,15 +326,12 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		})
 	}
 
-	// Project.Reclaim requires callers to supply ExpectedRevision (never auto-fills
-	// from Show, which would break cross-call idempotent retries).
 	zeroRevReq := baseValid
 	zeroRevReq.ExpectedRevision = 0
 	if _, err := pB.Reclaim(ctx, client.NewKey(), reviewSource.TaskID, zeroRevReq); !api.IsCode(err, api.CodeRevisionConflict) {
 		t.Fatalf("zero expected_revision via Project.Reclaim: want revision_conflict, got %v", err)
 	}
 
-	// Missing ExpectedRevision over raw HTTP also returns revision_conflict.
 	rawReq := baseValid
 	rawReq.ExpectedRevision = 0
 	body, _ := json.Marshal(rawReq)
@@ -370,7 +354,6 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		t.Fatalf("zero expected_revision: want revision_conflict, got %d %+v", resp.StatusCode, apiErr)
 	}
 
-	// Stale generation and reused execution ID return lease_invalid.
 	staleGen := baseValid
 	staleGen.ExpectedGeneration = 99
 	if _, err := pB.Reclaim(ctx, "", reviewSource.TaskID, staleGen); !api.IsCode(err, api.CodeLeaseInvalid) {
@@ -382,24 +365,18 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		t.Fatalf("same execution ID: want lease_invalid, got %v", err)
 	}
 
-	// 4. Migrated review card with no claim record can be reclaimed with ExpectedGeneration 0.
 	proj, err := f.s.project(pA.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
 	migrated := f.todo(pA, "migrated-review", "")
-	snap, err := board.ReadSnapshot(proj.board, migrated.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := board.MoveWithOptions(snap.Entry, proj.board, "working", board.MoveOptions{Owner: "claude"}); err != nil {
-		t.Fatal(err)
-	}
-	snap, err = board.ReadSnapshot(proj.board, migrated.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := board.MoveEntry(snap.Entry, proj.board, "review"); err != nil {
+	if err := proj.writeTx(ctx, func(tx *board.Tx) error {
+		if _, err := tx.MoveTask(migrated.TaskID, "working", board.MoveOptions{Owner: "claude"}); err != nil {
+			return err
+		}
+		_, err := tx.MoveTask(migrated.TaskID, "review", board.MoveOptions{})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.ReconcileIndexForSeed(pA.ID()); err != nil {
@@ -420,7 +397,6 @@ func TestReclaimRefusalsAndMigratedReviewCard(t *testing.T) {
 		t.Fatalf("unexpected migrated grant: %+v", migratedGrant)
 	}
 
-	// 5. A review card whose previous claim status is released can also be reclaimed.
 	releasedCard := f.todo(pA, "released-review", "")
 	grantRel, err := pA.Claim(ctx, "", releasedCard.TaskID, api.ClaimRequest{
 		BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-rel1", Owner: "claude",
@@ -494,7 +470,7 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 			if _, err := pA.Move(ctx, "", card.TaskID, api.Move{State: "review"}, &proof1); err != nil {
 				t.Fatal(err)
 			}
-			// Reconcile initial review cycle.
+
 			reviewedCard, err := pA.Show(ctx, card.TaskID)
 			if err != nil {
 				t.Fatal(err)
@@ -510,7 +486,6 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Prepare a sync dispatch on the review card so DISPATCH_ID is bound.
 			dispID := "20261206-disp-" + endMode
 			disp, err := pA.DispatchAction(ctx, "", card.TaskID, "prepare", api.DispatchCommand{
 				CardRevision: reviewedCard.Revision,
@@ -526,7 +501,7 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 				t.Fatal(err)
 			}
 			if endMode == "settle" {
-				// Accept and complete the dispatch into review so the card has a completed, unsettled binding.
+
 				if _, err := pA.Move(ctx, "", card.TaskID, api.Move{
 					State: "working", Authorization: disp.Authorization,
 				}, &proof1); err != nil {
@@ -540,7 +515,6 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 				}
 			}
 
-			// Let lease lapse while binding is still present; reclaim MUST be refused.
 			f.advance(95 * time.Second)
 			boundCard, err := pB.Show(ctx, card.TaskID)
 			if err != nil {
@@ -553,7 +527,6 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 				t.Fatalf("%s: reclaim succeeded while DISPATCH_ID was still bound", endMode)
 			}
 
-			// Unbind the dispatch via fail/cancel or settle (using host-a's proof after renewing).
 			if _, err := pA.Renew(ctx, card.TaskID, proof1); err != nil {
 				t.Fatal(err)
 			}
@@ -584,7 +557,6 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 				}
 			}
 
-			// Now let lease lapse again and reclaim into working.
 			f.advance(95 * time.Second)
 			unboundCard, err := pB.Show(ctx, card.TaskID)
 			if err != nil {
@@ -601,7 +573,6 @@ func TestReclaimGroupMemberDispatchAndReconcile(t *testing.T) {
 				t.Fatalf("%s: unexpected reclaimed card:\n%s", endMode, grant2.Task.Text)
 			}
 
-			// Renew group lease and reconcile: coordinator must accept the reclaim handoff without blocking.
 			if _, err := coord.RenewGroup(ctx, groupID, groupProof); err != nil {
 				t.Fatal(err)
 			}
@@ -646,7 +617,6 @@ func TestReclaimPendingReceiptRecovery(t *testing.T) {
 		}
 		f.advance(95 * time.Second)
 
-		// Simulate crash after writing the pending reclaim receipt, before redo staging.
 		proj, err := f.s.project(pB.ID())
 		if err != nil {
 			t.Fatal(err)
@@ -664,12 +634,8 @@ func TestReclaimPendingReceiptRecovery(t *testing.T) {
 			Digest: requestDigest(op, digestReq), Status: receiptPending, CreatedAt: f.atTime().UTC(),
 		}
 		scope := receiptScope{key: key}
-		if err := writeJSON(proj.root, scope.receipt(op).rel(), pending); err != nil {
-			t.Fatal(err)
-		}
+		writeSQLitePendingReceipt(t, proj, scope.receipt(op), pending)
 
-		// A compatible client performs an in-place /takeover with the exact same ExecutionID,
-		// advancing generation to ExpectedGeneration+1 while leaving the card in review.
 		takeoverGrant, err := pB.Takeover(ctx, client.NewKey(), card.TaskID, api.ClaimRequest{
 			BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-shared", Owner: "codex",
 			Decision: "user: legacy takeover", ExpectedRevision: inReview.Revision, ExpectedGeneration: grant1.Claim.Generation,
@@ -681,7 +647,6 @@ func TestReclaimPendingReceiptRecovery(t *testing.T) {
 			t.Fatalf("unexpected takeover result: %+v", takeoverGrant)
 		}
 
-		// Retrying the interrupted /reclaim must NOT mistake the takeover claim for its own commit.
 		if _, err := pB.Reclaim(ctx, key, card.TaskID, req); !api.IsCode(err, api.CodeRevisionConflict) {
 			t.Fatalf("pending reclaim retry after takeover: want revision_conflict, got %v", err)
 		}
@@ -731,9 +696,7 @@ func TestReclaimPendingReceiptRecovery(t *testing.T) {
 			Digest: requestDigest(op, digestReq), Status: receiptPending, CreatedAt: f.atTime().UTC(),
 		}
 		scope := receiptScope{key: key}
-		if err := writeJSON(proj.root, scope.receipt(op).rel(), pending); err != nil {
-			t.Fatal(err)
-		}
+		writeSQLitePendingReceipt(t, proj, scope.receipt(op), pending)
 
 		grant2, err := pB.Reclaim(ctx, key, card.TaskID, req)
 		if err != nil {
@@ -742,7 +705,7 @@ func TestReclaimPendingReceiptRecovery(t *testing.T) {
 		if grant2.Task.State != "working" || grant2.Claim.Generation != 2 || grant2.Token == "" {
 			t.Fatalf("unexpected retry grant: %+v", grant2)
 		}
-		// Replay after completion returns the same grant and valid derived token.
+
 		replayed, err := pB.Reclaim(ctx, key, card.TaskID, req)
 		if err != nil {
 			t.Fatalf("replay after pending recovery: %v", err)

@@ -19,7 +19,7 @@ type groupDeliveryMember struct {
 	taskID   string
 	grant    api.ClaimGrant
 	delivery string
-	execKind string // "launcher" or "claim"
+	execKind string
 	done     bool
 }
 
@@ -88,29 +88,43 @@ func claimGroupCoordinator(t *testing.T, coordinator *client.Project, group stri
 	return req, lease
 }
 
-func closeNABatchOffline(t *testing.T, root, batchID, cwd, target string) {
+func createAndCloseHistoricalPlanOffline(t *testing.T, dbPath string, plan board.ReviewPlan, batchID, cwd, target string) {
 	t.Helper()
-	v, err := board.ReadReviewBatchView(root, batchID)
+	store, err := board.OpenStore(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := board.ReviewCloseRequest{
-		BatchID:          v.Batch.BatchID,
-		ExpectedRevision: v.Batch.Revision,
-		ViewHash:         board.ReviewViewDigest(v),
-		Author:           "coordinator",
-		Roles:            map[string]board.ReviewRoleConclusion{},
-	}
-	edges, _, err := board.ReviewClosureEdges(v, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := board.CloseReviewBatch(root, req, board.ReviewGitEvidence{
-		CWD:        cwd,
-		Head:       target,
-		VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		Edges:      edges,
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		if err := tx.CreateHistoricalReviewPlan(plan); err != nil {
+			return err
+		}
+		v, err := tx.ReadReviewBatchView(batchID)
+		if err != nil {
+			return err
+		}
+		req := board.ReviewCloseRequest{
+			BatchID:          v.Batch.BatchID,
+			ExpectedRevision: v.Batch.Revision,
+			ViewHash:         board.ReviewViewDigest(v),
+			Author:           "coordinator",
+			Roles:            map[string]board.ReviewRoleConclusion{},
+		}
+		edges, _, err := board.ReviewClosureEdges(v, req)
+		if err != nil {
+			return err
+		}
+		_, err = tx.CloseReviewBatchFull(req, board.ReviewGitEvidence{
+			CWD:        cwd,
+			Head:       target,
+			VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			Edges:      edges,
+		})
+		return err
 	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -260,10 +274,6 @@ func requireMessageParts(t *testing.T, err error, wantCode string, want, forbid 
 	}
 }
 
-// Regression for the golf incident: a pre-upgrade two-plan state where member 2
-// holds its own sealed single-member plan at an earlier commit while members 1
-// and 3 closed a group plan at the newer delivery commit. No worker is stopped,
-// no clock is advanced, and no lease expires.
 func TestGroupDeliveryRefusalGolfScenarioWithoutFreezingWorker(t *testing.T) {
 	f := newFixture(t)
 	coordinator := f.project("coordinator")
@@ -281,10 +291,8 @@ func TestGroupDeliveryRefusalGolfScenarioWithoutFreezingWorker(t *testing.T) {
 	projectID := coordinator.ID()
 	cwd := "project:" + projectID
 
-	// Build the pre-upgrade two-plan state offline via CreateHistoricalReviewPlan
-	// without advancing f.clock or expiring any lease.
 	f.stop()
-	root := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), "board")
+	dbPath := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename)
 	naReqs := map[string]string{"PMQA": "N/A: historical fixture", "Security": "N/A: repository rule"}
 	card2Plan := board.ReviewPlan{
 		Schema: 1, PlanID: "plan-1", Sealed: true, Author: "codex", Basis: "historical member plan",
@@ -296,14 +304,8 @@ func TestGroupDeliveryRefusalGolfScenarioWithoutFreezingWorker(t *testing.T) {
 		CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m1.taskID, m3.taskID},
 		Batches: []board.ReviewPlanBatch{{BatchID: "b-group", TaskIDs: []string{m1.taskID, m3.taskID}, Base: base, TargetCommit: finalTarget, Requirements: naReqs}},
 	}
-	if err := board.CreateHistoricalReviewPlan(root, card2Plan); err != nil {
-		t.Fatal(err)
-	}
-	closeNABatchOffline(t, root, "b-card2", cwd, earlyTarget)
-	if err := board.CreateHistoricalReviewPlan(root, groupPlan); err != nil {
-		t.Fatal(err)
-	}
-	closeNABatchOffline(t, root, "b-group", cwd, finalTarget)
+	createAndCloseHistoricalPlanOffline(t, dbPath, card2Plan, "b-card2", cwd, earlyTarget)
+	createAndCloseHistoricalPlanOffline(t, dbPath, groupPlan, "b-group", cwd, finalTarget)
 	f = start(t, f.dir, f.clock)
 	coordinator = f.project("coordinator")
 
@@ -326,7 +328,7 @@ func TestGroupDeliveryRefusalGolfScenarioWithoutFreezingWorker(t *testing.T) {
 			"snippets/failure-recovery.md",
 		},
 		[]string{
-			"plan-group", // server must not infer which plan is the group plan
+			"plan-group",
 			"review status",
 			"worker",
 			"kill -STOP",
@@ -336,9 +338,6 @@ func TestGroupDeliveryRefusalGolfScenarioWithoutFreezingWorker(t *testing.T) {
 	)
 }
 
-// Cause A1: member's review plan is not closed (status != "closed"), e.g. a
-// done member whose shared group plan requires a new cycle batch after a
-// sibling reclaimed a new execution cycle.
 func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 	f := newFixture(t)
 	coordinator := f.project("coordinator")
@@ -355,7 +354,6 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 	cwd := "project:" + coordinator.ID()
 	naReqs := map[string]string{"PMQA": "N/A: A1 fixture", "Security": "N/A: repository rule"}
 
-	// Create and close a sealed group plan covering both members at first.
 	plan := board.ReviewPlan{
 		Schema: 1, PlanID: "plan-a1", Sealed: true, Author: "coordinator", Basis: "A1 fixture",
 		CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m1.taskID, m2.taskID},
@@ -368,7 +366,6 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 	coordProof.CoordinatorBasis = coordBasis(t, coordinator, m1.taskID, m2.taskID)
 	closeNABatchOverHTTP(t, coordinator, "batch-a1", cwd, first, coordProof)
 
-	// Integrate the group at first, then move m1 to done.
 	initDeliver := groupDeliverInput(t, coordinator, group, coordReq.ExecutionID, "a1-deliver-1", base, first, []groupDeliveryMember{m1, m2})
 	grant, err := coordinator.ClaimIntegration(t.Context(), "a1-deliver-1", initDeliver, client.Claim{Token: lease.Token, Generation: lease.Claim.Generation})
 	if err != nil {
@@ -381,9 +378,6 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 	}
 	m1.done = true
 
-	// Release launcher-started m2 (no clock advance) and reclaim it with a new
-	// execution ID so m2 enters a new execution cycle, causing plan-a1's
-	// IntegrationReview status for done member m1 to become requirements-needed.
 	m2Claim := m2.claim()
 	execState, err := host2.ExecutionState(t.Context(), m2.taskID, m2Claim)
 	if err != nil {
@@ -414,7 +408,6 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Attempting group delivery now hits closedTargetMismatch on m1 with Status != "closed".
 	input := groupDeliverInput(t, coordinator, group, coordReq.ExecutionID, "a1-deliver-2", first, second, []groupDeliveryMember{m1, m2})
 	_, err = coordinator.ClaimIntegration(t.Context(), "a1-deliver-2", input, client.Claim{Token: lease.Token, Generation: lease.Claim.Generation})
 	requireMessageParts(t, err, api.CodeEvidenceIncomplete,
@@ -433,9 +426,6 @@ func TestGroupDeliveryRefusalReasonA1PlanNotClosed(t *testing.T) {
 	)
 }
 
-// Causes A2 and A3: a single closed group plan covers every member at C1, while
-// delivery is requested with another commit C2. Because the server does not run
-// Git, the refusal emits the A2 and A3 remedies as parallel conditional clauses.
 func TestGroupDeliveryRefusalReasonA2AndA3(t *testing.T) {
 	setupClosedGroup := func(t *testing.T, group, slugPrefix, closedTarget, requestedCommit string) (error, string, []string) {
 		t.Helper()
@@ -504,7 +494,6 @@ func TestGroupDeliveryRefusalReasonA2AndA3(t *testing.T) {
 	})
 }
 
-// Cause B by execution kind: launcher-started vs claim/reclaim/legacy-takeover.
 func TestGroupDeliveryRefusalReasonBByExecutionKind(t *testing.T) {
 	for _, launcher := range []bool{true, false} {
 		name := "claim-execution"
@@ -528,23 +517,17 @@ func TestGroupDeliveryRefusalReasonBByExecutionKind(t *testing.T) {
 			naReqs := map[string]string{"PMQA": "N/A: B fixture", "Security": "N/A: repository rule"}
 
 			f.stop()
-			root := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), "board")
-			if err := board.CreateHistoricalReviewPlan(root, board.ReviewPlan{
+			dbPath := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename)
+			createAndCloseHistoricalPlanOffline(t, dbPath, board.ReviewPlan{
 				Schema: 1, PlanID: "plan-separate-" + name, Sealed: true, Author: "codex", Basis: "separate plan",
 				CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m2.taskID},
 				Batches: []board.ReviewPlanBatch{{BatchID: "b-sep-" + name, TaskIDs: []string{m2.taskID}, Base: base, TargetCommit: earlyTarget, Requirements: naReqs}},
-			}); err != nil {
-				t.Fatal(err)
-			}
-			closeNABatchOffline(t, root, "b-sep-"+name, cwd, earlyTarget)
-			if err := board.CreateHistoricalReviewPlan(root, board.ReviewPlan{
+			}, "b-sep-"+name, cwd, earlyTarget)
+			createAndCloseHistoricalPlanOffline(t, dbPath, board.ReviewPlan{
 				Schema: 1, PlanID: "plan-other-" + name, Sealed: true, Author: "coordinator", Basis: "group plan",
 				CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m1.taskID},
 				Batches: []board.ReviewPlanBatch{{BatchID: "b-grp-" + name, TaskIDs: []string{m1.taskID}, Base: base, TargetCommit: finalTarget, Requirements: naReqs}},
-			}); err != nil {
-				t.Fatal(err)
-			}
-			closeNABatchOffline(t, root, "b-grp-"+name, cwd, finalTarget)
+			}, "b-grp-"+name, cwd, finalTarget)
 			f = start(t, f.dir, f.clock)
 			coordinator = f.project("coordinator")
 
@@ -578,8 +561,6 @@ func TestGroupDeliveryRefusalReasonBByExecutionKind(t *testing.T) {
 	}
 }
 
-// Golf prevention through the server HTTP review endpoints, without stopping
-// any worker or advancing the server clock.
 func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 	t.Run("card2_first_all_three_seal_entrances_refused", func(t *testing.T) {
 		f := newFixture(t)
@@ -597,7 +578,6 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 		cwd := "project:" + host2.ID()
 		naReqs := map[string]string{"PMQA": "N/A: http golf fixture", "Security": "N/A: repository rule"}
 
-		// Entrance 1: sealed create refused.
 		sealedCreate := board.ReviewPlan{
 			Schema: 1, PlanID: "plan-hg1-sealed", Sealed: true, Author: "codex", Basis: "card2 alone",
 			CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m2.taskID},
@@ -614,7 +594,6 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 			}
 		}
 
-		// Create unsealed plan for card2 and close its batch, then test entrances 2 and 3.
 		openCreate := sealedCreate
 		openCreate.PlanID, openCreate.Sealed = "plan-hg1-open", false
 		openCreate.Batches[0].BatchID = "b-hg1-open-1"
@@ -624,7 +603,6 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 		closeNABatchOverHTTP(t, host2, "b-hg1-open-1", cwd, c1, &m2Claim)
 		stored := readPlan(t, host2, openCreate.PlanID)
 
-		// Entrance 2: plain seal refused.
 		_, err = host2.ReviewAction(t.Context(), "hg1-e2", "extend-plan", board.ReviewPlanExtension{
 			PlanID: stored.PlanID, ExpectedRevision: stored.Revision, Seal: true, Author: "codex", Basis: "seal card2 alone",
 		}, &m2Claim)
@@ -637,7 +615,6 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 			}
 		}
 
-		// Entrance 3: batch + seal refused.
 		nextBatch := board.ReviewPlanBatch{BatchID: "b-hg1-open-2", PreviousBatchID: "b-hg1-open-1", TaskIDs: []string{m2.taskID}, Base: c1, TargetCommit: c2, Requirements: naReqs}
 		_, err = host2.ReviewAction(t.Context(), "hg1-e3", "extend-plan", board.ReviewPlanExtension{
 			PlanID: stored.PlanID, ExpectedRevision: stored.Revision, Batch: &nextBatch, Seal: true, Author: "codex", Basis: "batch+seal card2 alone",
@@ -678,7 +655,6 @@ func TestGroupPlanGolfPreventionOverHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Card 2 tries to create its own plan while plan-hg2-group is unsealed.
 		m2Claim := m2.claim()
 		card2Plan := board.ReviewPlan{
 			Schema: 1, PlanID: "plan-hg2-card2", Sealed: false, Author: "codex", Basis: "card2 parallel attempt",

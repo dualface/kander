@@ -12,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewfindings"
 )
 
-// ReviewAssignment attributes every parsed item explicitly, including shared findings.
 type ReviewAssignment struct {
 	RunID      string              `json:"run_id"`
 	BatchID    string              `json:"batch_id"`
@@ -29,8 +28,6 @@ type ReviewWaiver struct {
 	TimeoutAt string `json:"timeout_at,omitempty"`
 }
 
-// ReviewDisposition is an immutable original author's observation. Revisions append
-// using PreviousRecordID; the previous original remains available and attributable.
 type ReviewDisposition struct {
 	Authorization     *ExecutionAuthorization `json:"authorization,omitempty"`
 	SubmittedRevision uint64                  `json:"submitted_revision,omitempty"`
@@ -54,15 +51,11 @@ type ReviewDisposition struct {
 	Withdrawal        *ReviewWithdrawal       `json:"withdrawal,omitempty"`
 }
 
-// Grounds of a rejected disposition: factual grounds say the finding is wrong,
-// scope grounds say it may be right but is not this card's to fix.
 const (
 	DispositionGroundFactual = "factual"
 	DispositionGroundScope   = "scope"
 )
 
-// ReviewWithdrawal binds a withdrawn record to the exclusion of its member and to
-// the user decision. It is never a fix, and only an excluded member can have one.
 type ReviewWithdrawal struct {
 	ExclusionID string `json:"exclusion_id"`
 	Decision    string `json:"decision"`
@@ -78,9 +71,6 @@ func dispositionPath(d ReviewDisposition) string {
 }
 func dispositionKey(d ReviewDisposition) string { return d.FindingID + "/" + d.TaskID }
 
-// runFindingsView is the kernel state of the run with the findings of its
-// source. A run whose findings are not available returns the pending or parse
-// error with the run's ID in front.
 func runFindingsView(tx *Transaction, run ReviewRun) (v reviewFindingsView, err error) {
 	defer func() {
 		if err != nil {
@@ -101,8 +91,6 @@ func runFindings(tx *Transaction, run ReviewRun) (ReviewFindings, error) {
 	return v.findings, err
 }
 
-// reviewRunForConsumption validates the successful immutable run and every
-// publication without requiring its batch to remain open for new mutations.
 func reviewRunForConsumption(tx *Transaction, runID string) (run ReviewRun, err error) {
 	ok, err := readReviewJSON(tx, reviewRunName(runID), &run)
 	if err != nil {
@@ -115,8 +103,6 @@ func reviewRunForConsumption(tx *Transaction, runID string) (run ReviewRun, err 
 	return
 }
 
-// reviewRunForMutation is the consumption check plus the kernel's decision that
-// the batch of the run is still open.
 func reviewRunForMutation(tx *Transaction, runID string) (run ReviewRun, err error) {
 	run, err = reviewRunForConsumption(tx, runID)
 	if err != nil {
@@ -129,11 +115,15 @@ func reviewRunForMutation(tx *Transaction, runID string) (run ReviewRun, err err
 	return
 }
 func MapLegacyReviewWithTransaction(root string, m LegacyFindingMap, extensions ...TransactionExtension) error {
-	run, err := ReadReviewRun(root, m.RunID)
+	return mapLegacyReviewWithRunner(fileTxRunner(root), m, extensions...)
+}
+
+func mapLegacyReviewWithRunner(runFn txRunner, m LegacyFindingMap, extensions ...TransactionExtension) error {
+	run, err := runFn.ReadReviewRun(m.RunID)
 	if err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, m.RunID)
 		if err != nil {
 			return err
@@ -186,11 +176,15 @@ func MapLegacyReviewWithTransaction(root string, m LegacyFindingMap, extensions 
 	}, extensions...)
 }
 func AssignReviewFindingsWithTransaction(root string, a ReviewAssignment, extensions ...TransactionExtension) error {
-	run, err := ReadReviewRun(root, a.RunID)
+	return assignReviewFindingsWithRunner(fileTxRunner(root), a, extensions...)
+}
+
+func assignReviewFindingsWithRunner(runFn txRunner, a ReviewAssignment, extensions ...TransactionExtension) error {
+	run, err := runFn.ReadReviewRun(a.RunID)
 	if err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, a.RunID)
 		if err != nil {
 			return err
@@ -206,8 +200,7 @@ func AssignReviewFindingsWithTransaction(root string, a ReviewAssignment, extens
 		if err = validateFindingLineage(tx, run, f); err != nil {
 			return err
 		}
-		// Each fact is judged by the kernel with every other fact holding, in the
-		// order the entrance always checked them; the provenance came first.
+
 		facts := reviewfindings.Assign{Provenance: true, Lineage: true, Covers: true, Members: true, Active: true, Owners: true, Same: true}
 		allows := func(e reviewfindings.Assign) bool { _, ok := stepFindings(v.state, e); return ok }
 		covers := facts
@@ -283,11 +276,6 @@ func AssignReviewFindingsWithTransaction(root string, a ReviewAssignment, extens
 	}, extensions...)
 }
 
-// validateDisposition validates d against its run, finding, and assignment. The
-// facts that depend on the pair (the assignment, the status rules for the tier,
-// and the role of a waiver) are judged by the disposition kernel with every other
-// fact holding and the record chain empty, in the order the checks have always
-// run; the text and evidence facts stay hand-written.
 func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding, a ReviewAssignment) error {
 	pair := pairState(a, item.ID, d.TaskID, false)
 	gate, security, withdrawn := mustFix(item.Tier), securityReviewRole(run.Role), d.Status == "withdrawn"
@@ -379,11 +367,15 @@ func validateDisposition(d ReviewDisposition, run ReviewRun, item ReviewFinding,
 	return nil
 }
 func SubmitReviewDispositionWithTransaction(root string, d ReviewDisposition, expectedRevision uint64, extensions ...TransactionExtension) error {
-	run, err := ReadReviewRun(root, d.RunID)
+	return submitReviewDispositionWithRunner(fileTxRunner(root), d, expectedRevision, extensions...)
+}
+
+func submitReviewDispositionWithRunner(runFn txRunner, d ReviewDisposition, expectedRevision uint64, extensions ...TransactionExtension) error {
+	run, err := runFn.ReadReviewRun(d.RunID)
 	if err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
 		run, err := reviewRunForMutation(tx, d.RunID)
 		if err != nil {
 			return err
@@ -420,10 +412,6 @@ func SubmitReviewDispositionWithTransaction(root string, d ReviewDisposition, ex
 	}, extensions...)
 }
 
-// appendDisposition validates d against the assignment and adds it to the ledger.
-// fresh is false when the same record already exists. The disposition kernel
-// decides whether d is that same record, a conflicting one, or a new record that
-// names the last record of its chain.
 func appendDisposition(tx *Transaction, run ReviewRun, d *ReviewDisposition) (ledger dispositionLedger, fresh bool, err error) {
 	exists, err := readReviewJSON(tx, ledgerName(d.RunID), &ledger)
 	if err != nil {
@@ -473,7 +461,7 @@ func appendDisposition(tx *Transaction, run ReviewRun, d *ReviewDisposition) (le
 	if dup == reviewdisposition.DupSame {
 		return ledger, false, nil
 	}
-	// Historical waivers remain readable and replayable under their original rules.
+
 	if w := d.Waiver; w != nil && (w.Policy != "accepted-risk" || w.SentAt != "" || w.TimeoutAt != "") {
 		return ledger, false, reviewError("new waivers require accepted-risk and omit legacy timestamps")
 	}
@@ -482,9 +470,6 @@ func appendDisposition(tx *Transaction, run ReviewRun, d *ReviewDisposition) (le
 	return ledger, true, nil
 }
 
-// withdrawReviewFinding records the orchestrator's withdrawal of a finding assigned
-// to an excluded member. The member has no executor left to dispose of it, and its
-// card may be final, so the original lives in the ledger alone.
 func withdrawReviewFinding(tx *Transaction, run ReviewRun, d ReviewDisposition, expectedRevision uint64) error {
 	s, err := tx.Expect(d.TaskID, "", expectedRevision)
 	if err != nil {
@@ -501,9 +486,6 @@ func withdrawReviewFinding(tx *Transaction, run ReviewRun, d ReviewDisposition, 
 	return tx.PutGroup(reviewControlGroup, ledgerName(d.RunID), reviewJSON(ledger))
 }
 
-// requireWithdrawalBinding has the disposition kernel judge the three facts of a
-// withdrawal in order: the record carries one, the member is excluded, and the
-// withdrawal names its exclusion. The probe holds every other fact.
 func requireWithdrawalBinding(tx *Transaction, d ReviewDisposition) error {
 	allows := func(declared, excluded, named bool) bool {
 		_, ok := stepPair(reviewdisposition.State{Assigned: true}, reviewdisposition.Withdraw{Dup: reviewdisposition.DupNone,

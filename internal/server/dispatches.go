@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,53 +18,76 @@ func (p *project) dispatchWrite(scope receiptScope, action, task string, input a
 	defer p.unlockBoard()
 	operation := "dispatch:" + task + ":" + action
 	return p.idempotent(scope, operation, input, func() outcome {
-		if _, err := p.requireHolder(task, h); err != nil {
-			return outcome{err: err}
-		}
-		existing := false
-		if action == "prepare" && input.Input != nil {
-			_, err := board.ReadDispatch(p.board, task, input.Input.ID)
-			existing = err == nil
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return outcome{err: err}
-			}
-		}
-		var proposal *dispatchProposal
-		guard := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Before: func(tx *board.Transaction) error {
-			if _, err := p.requireHolder(task, h); err != nil {
+		var value board.Dispatch
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			claim, err := p.requireHolderTx(&tx.ReadTx, task, h)
+			if err != nil {
 				return err
+			}
+			existing := false
+			if action == "prepare" && input.Input != nil {
+				_, err := tx.ReadDispatchFull(task, input.Input.ID)
+				existing = err == nil
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
 			}
 			if input.CardRevision != 0 {
 				if _, err := tx.Expect(task, "", input.CardRevision); err != nil {
 					return err
 				}
 			}
+			var proposal *dispatchProposal
 			if action == "prepare" && !existing {
-				var err error
 				proposal, err = p.inspectDispatchProposal(tx, task, input, h)
 				if err != nil {
 					return err
 				}
 			}
-			return nil
-		}, After: func(tx *board.Transaction) error {
-			claim, err := p.requireHolder(task, h)
+			switch action {
+			case "prepare":
+				if input.Input == nil || input.Input.TaskID != task || input.CardRevision == 0 {
+					return apiError(api.CodeInvalidRequest, "dispatch preparation needs its task input and card revision")
+				}
+				value, err = tx.PrepareDispatchFull(*input.Input)
+			case "attempt":
+				if input.CardRevision == 0 {
+					return apiError(api.CodeInvalidRequest, "delivery attempt requires its observed card revision")
+				}
+				value, err = tx.BeginDispatchAttemptFull(task, input.DispatchID, input.Revision, input.CardRevision)
+			case "reauthorize":
+				var exits []board.WrapUpExitEvidence
+				if input.Exit != nil {
+					exits = append(exits, *input.Exit)
+				}
+				value, err = tx.ReauthorizeDispatchFull(task, input.DispatchID, input.Revision, exits)
+			case "end":
+				err = tx.EndDispatchFull(task, input.DispatchID, input.Revision, input.State, input.Reason, input.Decision)
+				if err == nil {
+					value, err = tx.ReadDispatchFull(task, input.DispatchID)
+				}
+			case "settle":
+				err = tx.SettleDispatchFull(task, input.DispatchID, input.Revision)
+				if err == nil {
+					value, err = tx.ReadDispatchFull(task, input.DispatchID)
+				}
+			case "authorize-wrap-up":
+				if input.Exit == nil {
+					return apiError(api.CodeEvidenceIncomplete, "wrap-up authorization requires fresh exit evidence")
+				}
+				value, err = tx.AuthorizeDispatchWrapUpFull(task, input.DispatchID, input.Revision, input.Author, input.Reason, *input.Exit)
+			default:
+				return apiError(api.CodeInvalidRequest, "unsupported dispatch producer")
+			}
 			if err != nil {
 				return err
 			}
 			for _, id := range tx.ChangedTaskIDs() {
-				if _, err := p.requireHolder(id, h); err != nil {
+				if _, err := p.requireHolderTx(&tx.ReadTx, id, h); err != nil {
 					return err
 				}
 			}
-			dispatch, ok := tx.OperationResult().(board.Dispatch)
-			if !ok {
-				return apiError(api.CodeInternal, "dispatch producer omitted its transaction result")
-			}
-			// end and settle only release the binding and never consume the
-			// integration evidence, so a successor generation can end a round
-			// whose integration belongs to an earlier generation.
-			if w := dispatch.Input.Evidence.WrapUp; w != nil && action != "end" && action != "settle" {
+			if w := value.Input.Evidence.WrapUp; w != nil && action != "end" && action != "settle" {
 				if err := p.wrapUpIntegration(tx, task, h.generation, w.Git); err != nil {
 					return err
 				}
@@ -71,69 +95,25 @@ func (p *project) dispatchWrite(scope receiptScope, action, task string, input a
 			if err := p.stagePreparedProposal(tx, proposal); err != nil {
 				return err
 			}
-			ev, err := newDispatchChangedEvent(p.info, action, task, h.generation, dispatch, scope.origin, scope.eventActor(claim.Owner), p.server.now())
+			ev, err := newDispatchChangedEvent(p.info, action, task, h.generation, value, scope.origin, scope.eventActor(claim.Owner), p.server.now())
 			if err != nil {
 				return err
 			}
 			if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
-			return p.stageOperationReceipt(tx, scope, operation, input, dispatch)
-		}}
-		var value board.Dispatch
-		var err error
-		switch action {
-		case "prepare":
-			if input.Input == nil || input.Input.TaskID != task || input.CardRevision == 0 {
-				return outcome{err: apiError(api.CodeInvalidRequest, "dispatch preparation needs its task input and card revision")}
-			}
-			value, err = board.PrepareDispatchWithTransaction(p.board, *input.Input, guard)
-		case "attempt":
-			if input.CardRevision == 0 {
-				return outcome{err: apiError(api.CodeInvalidRequest, "delivery attempt requires its observed card revision")}
-			}
-			value, err = board.BeginDispatchAttemptWithTransaction(p.board, task, input.DispatchID, input.Revision, []uint64{input.CardRevision}, guard)
-		case "reauthorize":
-			var exits []board.WrapUpExitEvidence
-			if input.Exit != nil {
-				exits = append(exits, *input.Exit)
-			}
-			value, err = board.ReauthorizeDispatchWithTransaction(p.board, task, input.DispatchID, input.Revision, exits, guard)
-		case "end":
-			var decisions []string
-			if input.Decision != "" {
-				decisions = append(decisions, input.Decision)
-			}
-			err = board.EndDispatchWithTransaction(p.board, task, input.DispatchID, input.Revision, input.State, input.Reason, decisions, guard)
-		case "settle":
-			err = board.SettleDispatchWithTransaction(p.board, task, input.DispatchID, input.Revision, guard)
-		case "authorize-wrap-up":
-			if input.Exit == nil {
-				return outcome{err: apiError(api.CodeEvidenceIncomplete, "wrap-up authorization requires fresh exit evidence")}
-			}
-			value, err = board.AuthorizeDispatchWrapUpWithTransaction(p.board, task, input.DispatchID, input.Revision, input.Author, input.Reason, *input.Exit, guard)
-		default:
-			return outcome{err: apiError(api.CodeInvalidRequest, "unsupported dispatch producer")}
-		}
+			return p.stageOperationReceiptTx(tx, scope, operation, input, value)
+		})
 		if err != nil {
 			return outcome{err: err}
-		}
-		if action == "end" || action == "settle" {
-			value, err = board.ReadDispatch(p.board, task, input.DispatchID)
-			if err != nil {
-				return outcome{err: err}
-			}
 		}
 		return outcome{status: http.StatusOK, body: value}
 	}, func() (outcome, bool) { return outcome{}, false })
 }
 
-// missingDispatch explains why a dispatch has no record. A proposal that carries
-// the ID means the holder has not run kander dispatch prepare for it yet; a
-// request list that cannot be read keeps the plain answer.
-func (p *project) missingDispatch(task, dispatchID string) error {
+func (p *project) missingDispatchTx(r *board.ReadTx, task, dispatchID string) error {
 	if id, err := board.NormalizeTaskID(task); err == nil {
-		if requests, err := p.readRequests(id); err == nil {
+		if requests, err := p.readRequestsTx(r, id); err == nil {
 			if proposals := proposalsOf(requests, dispatchID); len(proposals) > 0 {
 				return apiError(api.CodeNotFound, fmt.Sprintf("dispatch does not exist: request %s proposed it and the holder has not prepared it; inspect it with kander request show %s %s", proposals[0].ID, id, proposals[0].ID))
 			}
@@ -145,10 +125,15 @@ func (p *project) missingDispatch(task, dispatchID string) error {
 func (s *Server) dispatchRoutes(mux *routeTable) {
 	const base = "/api/v1/projects/{project}/tasks/{task}/dispatches"
 	s.projectRoute(mux, "GET "+base+"/{dispatch}", func(p *project, r *http.Request) outcome {
-		value, err := board.ReadDispatch(p.board, r.PathValue("task"), r.PathValue("dispatch"))
-		if errors.Is(err, os.ErrNotExist) {
-			err = p.missingDispatch(r.PathValue("task"), r.PathValue("dispatch"))
-		}
+		var value board.Dispatch
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			value, e = rd.ReadDispatchFull(r.PathValue("task"), r.PathValue("dispatch"))
+			if errors.Is(e, os.ErrNotExist) {
+				e = p.missingDispatchTx(rd, r.PathValue("task"), r.PathValue("dispatch"))
+			}
+			return e
+		})
 		return result(http.StatusOK, value, err)
 	})
 	s.projectRoute(mux, "POST "+base+"/actions/{action}", func(p *project, r *http.Request) outcome {
@@ -163,11 +148,18 @@ func (s *Server) dispatchRoutes(mux *routeTable) {
 		return p.dispatchWrite(scopeOf(r), r.PathValue("action"), task, input, holderOf(r))
 	})
 	s.projectRoute(mux, "GET "+base+"/review-range", func(p *project, r *http.Request) outcome {
-		value, err := board.DispatchReviewRange(p.board, r.PathValue("task"))
+		var value board.ReviewGitEdge
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			value, e = rd.DispatchReviewRange(r.PathValue("task"))
+			return e
+		})
 		return result(http.StatusOK, value, err)
 	})
 	s.projectRoute(mux, "GET "+base+"/{dispatch}/validate", func(p *project, r *http.Request) outcome {
-		err := board.ValidateDispatchEvidence(p.board, r.PathValue("task"), r.PathValue("dispatch"))
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			return rd.ValidateDispatchEvidence(r.PathValue("task"), r.PathValue("dispatch"))
+		})
 		return result(http.StatusOK, map[string]bool{"valid": err == nil}, err)
 	})
 }

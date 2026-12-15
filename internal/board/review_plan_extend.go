@@ -13,14 +13,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
-// ReviewPlanExtension appends one batch after the prior closure, seals the
-// cycle, rebinds execution cycles, syncs a drifted plan target to the runtime
-// batch, drops trailing batches no run has reached, corrects the base and target
-// of a batch no run has reached, adds started members of the plan's group,
-// releases an obligation on a user decision, or resolves an unplanned batch
-// (ResolveReviewBatch). Existing requirements, members and evidence are never
-// replaced. A sealed plan takes a batch only for a rebound cycle that has none, or
-// for a recovery that still owes a review, and takes no member.
 type ReviewPlanExtension struct {
 	RebindCycles      map[string]string             `json:"rebind_cycles,omitempty"`
 	SyncTargets       map[string]string             `json:"sync_targets,omitempty"`
@@ -35,26 +27,22 @@ type ReviewPlanExtension struct {
 	Author            string                        `json:"author"`
 	Basis             string                        `json:"basis"`
 
-	// RetargetBatches corrects the base and target of batches no run has reached.
 	RetargetBatches map[string]ReviewBatchRetarget `json:"retarget_batches,omitempty"`
 
-	// AddMembers adds started members of the plan's task group to a plan that is
-	// not sealed. A nil slice is no operation; an empty one is refused.
 	AddMembers []string `json:"add_members,omitempty"`
 
-	// PolicyRevision is the project policy revision of a request that appends
-	// a batch; the client fills it in. It is checked and never stored.
 	PolicyRevision uint64 `json:"policy_revision,omitzero"`
 }
 
-// ExtendReviewPlanWithTransaction applies x; attest is recorded on the batch x
-// appends when the extension creates it.
 func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest BatchAttestations, extensions ...TransactionExtension) error {
+	return extendReviewPlanWithRunner(fileTxRunner(root), x, attest, extensions...)
+}
+
+func extendReviewPlanWithRunner(runFn txRunner, x ReviewPlanExtension, attest BatchAttestations, extensions ...TransactionExtension) error {
 	x.PolicyRevision = 0
 	if x.ResolveBatch != nil {
 		return reviewError("resolve_batch needs the Git evidence of ResolveReviewBatch")
 	}
-	// A decision of only white space is no decision, also in plan-history.
 	x.Decision = strings.TrimSpace(x.Decision)
 	if err := extensionShape(x); err != nil {
 		return err
@@ -67,7 +55,7 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 		x.AddMembers = added
 	}
 	var p ReviewPlan
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		ok, e := readReviewJSON(tx, planName(x.PlanID), &p)
 		if e != nil {
 			return e
@@ -84,7 +72,7 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 	if err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(scope, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(scope, false), func(tx *Transaction) error {
 		ok, err := readReviewJSON(tx, planName(x.PlanID), &p)
 		if err != nil {
 			return err
@@ -136,7 +124,7 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 			if p.Cycles[id] == planCycle(s) {
 				continue
 			}
-			// A terminal card keeps the cycle it ended with, so a drift is damage.
+
 			if !allowsPlanEvidence(planevidence.TakesBatches{Working: s.Entry.State == "working", Review: s.Entry.State == "review"}) {
 				return reviewError("plan member is terminal")
 			}
@@ -215,8 +203,6 @@ func ExtendReviewPlanWithTransaction(root string, x ReviewPlanExtension, attest 
 	}, extensions...)
 }
 
-// extensionShape runs the request shape through the plan kernel: at least one
-// operation, no two exclusive ones, and a decision only with a drop or a release.
 func extensionShape(x ReviewPlanExtension) error {
 	shape := reviewplan.Extend{
 		Rebind:     len(x.RebindCycles) > 0,
@@ -245,9 +231,6 @@ func extensionShape(x ReviewPlanExtension) error {
 	}
 }
 
-// rebindPlanCycles records the new cycle of every changed member. The plan kernel
-// requires the request to name exactly the changed members; each member's kernel
-// sets where a batch reviewing its new cycle starts.
 func rebindPlanCycles(tx *Transaction, pk *planKernel, p *ReviewPlan, changed, requested map[string]string) error {
 	if !pk.step(reviewplan.Rebind{Cas: true, Exact: maps.Equal(changed, requested), MembersActive: true}) {
 		return rebindRefusal(changed, requested)
@@ -275,11 +258,6 @@ func rebindPlanCycles(tx *Transaction, pk *planKernel, p *ReviewPlan, changed, r
 	return nil
 }
 
-// sealFacts computes the seal conditions on the plan as it stands: every member
-// that is not excluded is in a batch, every drop obligation has a planned
-// batch, and for a group plan no non-terminal, non-excluded group card outside
-// the plan lacks a plan pointer. An excluded member can never be named by a
-// batch again, and the completion gate already exempts it.
 func sealFacts(tx *Transaction, p ReviewPlan) (assigned, noDropOwed, groupCovered bool, refusal error, err error) {
 	assigned = true
 	for _, id := range p.TaskIDs {
@@ -319,8 +297,6 @@ func sealFacts(tx *Transaction, p ReviewPlan) (assigned, noDropOwed, groupCovere
 	return assigned, true, true, nil, nil
 }
 
-// syncPlanTargets moves recorded plan targets to the runtime batches and
-// publishes the plan.
 func syncPlanTargets(tx *Transaction, pk *planKernel, p ReviewPlan, x ReviewPlanExtension, cyclesCurrent bool) error {
 	var refusal error
 	if !cyclesCurrent {
@@ -384,9 +360,6 @@ func syncPlanTargets(tx *Transaction, pk *planKernel, p ReviewPlan, x ReviewPlan
 	return tx.PutGroup(reviewControlGroup, planName(p.PlanID), reviewJSON(p))
 }
 
-// appendPlanBatch appends b, sealing the plan with it when seal. The plan kernel
-// decides the append from the batch facts and, under a seal, the seal facts of
-// the plan with the batch; each member's kernel takes the batch.
 func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPlanBatch, seal, owed bool, attest BatchAttestations) error {
 	binding := allowsPlanEvidence(planevidence.AppendBinding{
 		ValidID:     ValidReviewID(b.BatchID),
@@ -405,9 +378,7 @@ func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPla
 		stats := *b.DeliveryStats
 		deliveryStats = &stats
 	}
-	// Clear DeliveryStats only on the value copy b, never through x.Batch: the
-	// caller may still digest the request it sent (the service receipt does),
-	// and plan-history records the request as received.
+
 	b.DeliveryStats = nil
 	if refusal == nil && slices.ContainsFunc(p.Batches, func(prior ReviewPlanBatch) bool { return prior.BatchID == b.BatchID }) {
 		binding, refusal = false, reviewError("duplicate planned batch")
@@ -473,7 +444,7 @@ func appendPlanBatch(tx *Transaction, pk *planKernel, p *ReviewPlan, b ReviewPla
 		case !reflect.DeepEqual(actual, old.withoutAttestation()):
 			binding, refusal = false, reviewError("extension batch already exists")
 		default:
-			// The stored batch keeps the attestation of the request that created it.
+
 			actual = old
 		}
 	}

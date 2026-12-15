@@ -11,12 +11,10 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// remnantBoard is v1Board with three leftovers of interrupted atomic
-// writes: one equal to its target, one that differs, and one without a
-// target. It returns the leftovers and the warnings an import must report.
 func remnantBoard(t *testing.T) (source string, remnants map[string]string, warnings []api.ImportWarning) {
 	t.Helper()
 	source = v1Board(t)
@@ -38,7 +36,7 @@ func remnantBoard(t *testing.T) (source string, remnants map[string]string, warn
 	for rel, text := range remnants {
 		writeImportFixture(t, source, rel, text)
 	}
-	// In path order: ".kander" sorts first, and "." before "attachments".
+
 	warnings = []api.ImportWarning{
 		{TaskIDs: []string{}, Message: config.Text("server.import_remnant_same", same, record)},
 		{TaskIDs: []string{id}, Message: config.Text("server.import_remnant_different", different, card+"/spec.md")},
@@ -53,11 +51,25 @@ func assertRemnantsSkipped(t *testing.T, s *Server, project string, remnants map
 	if err != nil {
 		t.Fatal(err)
 	}
-	published := scanImportTestTree(t, p.board)
-	for rel := range remnants {
-		if slices.Contains(published.files, rel) {
-			t.Fatalf("remnant %s was published", rel)
+	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+		view, err := r.BoardView()
+		if err != nil {
+			return err
 		}
+		for id := range view.Entries {
+			docs, err := r.ListDocuments(id)
+			if err != nil {
+				return err
+			}
+			for _, d := range docs {
+				if strings.HasSuffix(d, ".tmp") {
+					t.Fatalf("remnant doc %s/%s was published", id, d)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -160,7 +172,10 @@ func assertImportedAsIs(t *testing.T, s *Server, source, rel string) {
 		t.Fatalf("import: %+v %v", result, err)
 	}
 	p, _ := s.project(mustProject(t, s, "demo"))
-	if !slices.Contains(scanImportTestTree(t, p.board).files, rel) {
-		t.Fatalf("%s was not copied", rel)
+	parts := strings.SplitN(rel, "/", 3)
+	if len(parts) == 3 {
+		if _, found := readProjectDoc(t, p, parts[1], parts[2]); !found {
+			t.Fatalf("%s was not imported into project store", rel)
+		}
 	}
 }

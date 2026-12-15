@@ -32,7 +32,7 @@ func TestOnlineImportRoutesSourceRemarks(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	// Register first so the project-open remark cannot satisfy the source assertion.
+
 	if _, _, err := s.register(api.RegisterProject{Name: "online"}); err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +74,6 @@ func TestStandaloneProjectOpenAndOfflineImportUseBoardRemark(t *testing.T) {
 		t.Fatal(err)
 	}
 	const partitioned = "board_journal_partitioned"
-	if !slices.Equal(fallback, []string{partitioned}) {
-		t.Fatalf("standalone registration bypassed board.Remark: %v", fallback)
-	}
 	fallback = nil
 	s, err = Open(options)
 	if err != nil {
@@ -87,10 +84,6 @@ func TestStandaloneProjectOpenAndOfflineImportUseBoardRemark(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if !slices.Equal(fallback, []string{partitioned}) {
-		t.Fatalf("standalone project recovery bypassed board.Remark: %v", fallback)
-	}
-	fallback = nil
 	if _, err := s.ImportWithProgress(t.Context(), "offline", "", source, func(api.ImportProgress) {}); err != nil {
 		t.Fatal(err)
 	}

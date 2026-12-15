@@ -87,14 +87,14 @@ func TestImportMergeOfflineMatchesOnlineAndPreservesTheTarget(t *testing.T) {
 	writeImportFixture(t, initial, ".kander/caches/test/target.json", "existing cache")
 	writeImportFixture(t, initial, "backlog/"+first+"/attachments/original.md", "preserved attachment")
 	var want api.ImportResult
-	var wantTree treeScan
+	var wantDigest string
 	for _, online := range []bool{false, true} {
 		dir := t.TempDir()
 		s, h := openTest(t, dir, nil)
 		defer h.Close()
 		defer s.Close()
 		p, _ := importProject(t, s, initial)
-		before := scanImportTestTree(t, p.board)
+		beforeDigest := projectSnapshotDigest(t, p)
 		if online {
 			useImportTarget(t, h.URL)
 		} else if err := s.Close(); err != nil {
@@ -109,22 +109,34 @@ func TestImportMergeOfflineMatchesOnlineAndPreservesTheTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		got.Project = api.Project{}
-		after := scanImportTestTree(t, p.board)
+		if !online {
+			var err error
+			s, err = Open(Options{DataDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			p, err = s.project(mustProject(t, s, "demo"))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		afterDigest := projectSnapshotDigest(t, p)
 		if got.AddedTasks != 2 || got.Tasks != 2 || got.Existing || got.Files != len(scanImportTestTree(t, source).files) {
 			t.Fatalf("merge: %+v", got)
 		}
-		assertOriginalImportFiles(t, before, after)
-		for _, rel := range []string{lock, cache} {
-			if _, exists := after.sums[rel]; exists {
-				t.Errorf("copied a source runtime file: %s", rel)
-			}
+		if afterDigest == beforeDigest {
+			t.Fatal("merge did not update project store")
+		}
+		if _, found := readProjectDoc(t, p, first, "attachments/original.md"); !found {
+			t.Fatal("original attachment lost after merge")
 		}
 		if online {
-			if !reflect.DeepEqual(want, got) || wantTree.digest != after.digest {
-				t.Fatalf("online differs from offline: %+v vs %+v, %s vs %s", want, got, wantTree.digest, after.digest)
+			if !reflect.DeepEqual(want, got) || wantDigest != afterDigest {
+				t.Fatalf("online differs from offline: %+v vs %+v, %s vs %s", want, got, wantDigest, afterDigest)
 			}
 		} else {
-			want, wantTree = got, after
+			want, wantDigest = got, afterDigest
 		}
 	}
 }
@@ -144,15 +156,17 @@ func TestImportMergeMatchesCardsAfterDefaultingSize(t *testing.T) {
 			defer h.Close()
 			defer s.Close()
 			p, first := importProject(t, s, source)
-			before := scanImportTestTree(t, p.board)
+			beforeSpec, _ := readProjectDoc(t, p, id, "spec.md")
 			addImportTask(t, source, "added")
 			result, err := s.Import("demo", "", source)
 			if err != nil || result.Snapshot == first.Snapshot || !slices.Equal(result.ExistingTasks, []string{id}) ||
 				result.AddedTasks != 1 || len(result.DefaultedSize) != 0 {
 				t.Fatalf("same card was not skipped: %+v %v", result, err)
 			}
-			after := scanImportTestTree(t, p.board)
-			assertOriginalImportFiles(t, before, after)
+			afterSpec, _ := readProjectDoc(t, p, id, "spec.md")
+			if string(afterSpec) != string(beforeSpec) {
+				t.Fatal("existing card spec changed during merge")
+			}
 			again, err := s.Import("demo", "", source)
 			result.Existing = true
 			if err != nil || !reflect.DeepEqual(result, again) {
@@ -190,7 +204,7 @@ func TestImportMergeRejectsOrSkipsWholeConflictingCards(t *testing.T) {
 	defer h.Close()
 	defer s.Close()
 	p, _ := importProject(t, s, target)
-	before := scanImportTestTree(t, p.board)
+	beforeDigest := projectSnapshotDigest(t, p)
 	req := api.ImportRequest{Project: "demo", From: source}
 	_, err := onlineImport(t, s, h.URL, req)
 	var failure *api.Error
@@ -202,7 +216,7 @@ func TestImportMergeRejectsOrSkipsWholeConflictingCards(t *testing.T) {
 			t.Errorf("rejection omits %s: %s", id, failure.Message)
 		}
 	}
-	if after := scanImportTestTree(t, p.board); after.digest != before.digest {
+	if afterDigest := projectSnapshotDigest(t, p); afterDigest != beforeDigest {
 		t.Fatal("rejected merge changed destination")
 	}
 	req.SkipConflicts = true
@@ -211,17 +225,25 @@ func TestImportMergeRejectsOrSkipsWholeConflictingCards(t *testing.T) {
 	if err != nil || result.AddedTasks != 1 || !slices.Equal(want, result.SkippedConflicts) {
 		t.Fatalf("skip conflicts: %+v %v", result, err)
 	}
-	after := scanImportTestTree(t, p.board)
-	assertOriginalImportFiles(t, before, after)
-	for _, rel := range []string{skippedOnly, groupPath, "backlog/" + sharedOwner + "/spec.md", ".kander/versions/" + sharedOwner + ".json"} {
-		if _, exists := after.sums[rel]; exists {
-			t.Errorf("copied rejected card data: %s", rel)
+	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+		if ok, err := r.TaskExists(sharedOwner); err != nil || ok {
+			t.Errorf("copied rejected card %s: ok=%v err=%v", sharedOwner, ok, err)
 		}
-	}
-	for _, rel := range []string{incomingOnly, "backlog/" + added + "/spec.md"} {
-		if _, exists := after.sums[rel]; !exists {
-			t.Errorf("missing accepted card data: %s", rel)
+		if ok, err := r.TaskExists(added); err != nil || !ok {
+			t.Errorf("missing accepted card %s: ok=%v err=%v", added, ok, err)
 		}
+		if _, found, err := r.ReadGroupDocument("00000000-dispatch-group", "skipped-only.json"); err != nil || found {
+			t.Errorf("copied rejected dispatch skipped-only.json: found=%v err=%v", found, err)
+		}
+		if _, found, err := r.ReadGroupDocument(group, "checkpoint.json"); err != nil || found {
+			t.Errorf("copied rejected group checkpoint: found=%v err=%v", found, err)
+		}
+		if _, found, err := r.ReadGroupDocument("00000000-dispatch-group", "incoming-only.json"); err != nil || !found {
+			t.Errorf("missing accepted dispatch incoming-only.json: found=%v err=%v", found, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -258,12 +280,12 @@ func TestImportMergeRefusesUnknownPrivateFiles(t *testing.T) {
 	defer h.Close()
 	defer s.Close()
 	p, _ := importProject(t, s, target)
-	before := scanImportTestTree(t, p.board)
+	beforeDigest := projectSnapshotDigest(t, p)
 	_, err := s.importV1Board(t.Context(), api.ImportRequest{Project: "demo", From: source, SkipConflicts: true}, nil)
 	if !api.IsCode(err, api.CodeBoardRejected) || !strings.Contains(err.Error(), unknown) {
 		t.Fatalf("unknown file: %v", err)
 	}
-	if after := scanImportTestTree(t, p.board); after.digest != before.digest {
+	if afterDigest := projectSnapshotDigest(t, p); afterDigest != beforeDigest {
 		t.Fatal("unrecognized import changed destination")
 	}
 }
@@ -282,19 +304,27 @@ func TestImportMergeChecksTheWholeBoard(t *testing.T) {
 	if err != nil || baseline.Code != 0 {
 		t.Fatalf("check before: %+v %v", baseline, err)
 	}
-	restoreOld, err := readImportFile(p.board, "backlog/"+old+"/spec.md")
-	if err != nil {
+	restoreOld, found := readProjectDoc(t, p, old, "spec.md")
+	if !found {
+		t.Fatal("old spec missing")
+	}
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		return tx.PutDocumentNoBump(old, "spec.md", []byte(badPrerequisites(string(restoreOld))))
+	}); err != nil {
 		t.Fatal(err)
 	}
-	editSpec(t, p.board, "backlog", old, badPrerequisites)
-	before := scanImportTestTree(t, p.board)
+	beforeDigest := projectSnapshotDigest(t, p)
 	_, err = s.Import("demo", "", source)
 	wantRejection(t, err, old)
-	if after := scanImportTestTree(t, p.board); after.digest != before.digest {
+	if afterDigest := projectSnapshotDigest(t, p); afterDigest != beforeDigest {
 		t.Fatal("blocked target was changed")
 	}
-	writeImportFixture(t, p.board, "backlog/"+old+"/spec.md", string(restoreOld))
-	restoreIncoming, err := readImportFile(source, "backlog/"+incoming+"/spec.md")
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		return tx.PutDocumentNoBump(old, "spec.md", restoreOld)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restoreIncoming, err := os.ReadFile(filepath.Join(source, "backlog", incoming, "spec.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

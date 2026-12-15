@@ -58,7 +58,15 @@ func seedOffPlanReviewRun(t *testing.T, f *fixture, projectID, group, runID, bat
 		"task-context.md":   origTask,
 		"review-context.md": origReview,
 	}
-	if _, _, err := board.PrepareReviewRun(root, in, map[string]string{"PMQA": "required", "Security": "N/A: repository policy"}, nil, originals, "test"); err != nil {
+	st, err := board.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+		_, _, err := tx.PrepareReviewRunFull(in, map[string]string{"PMQA": "required", "Security": "N/A: repository policy"}, nil, nil, originals, "test")
+		return err
+	}); err != nil {
 		t.Fatalf("PrepareReviewRun(%s): %v", runID, err)
 	}
 }
@@ -153,10 +161,8 @@ func TestServerStrayClosurePathsABC(t *testing.T) {
 		proofA := client.Claim{Token: grantA.Token, Generation: grantA.Claim.Generation}
 		proofB := client.Claim{Token: grantB.Token, Generation: grantB.Claim.Generation}
 
-		// Create an off-plan stray run on B before any group plan exists.
 		seedOffPlanReviewRun(t, f, hostB.ID(), group, "srv-stray-run", "srv-stray-batch", b.TaskID)
 
-		// Path A over HTTP: unsealed plan for A omitting sibling B (with stray run) is refused.
 		planA := board.ReviewPlan{
 			Schema: 1, PlanID: "srv-plan-a-only", Sealed: false, Author: "host-a", Basis: "omit B with stray run",
 			CWD: "project:" + hostA.ID(), ReportLanguage: "en", TaskIDs: []string{a.TaskID},
@@ -168,7 +174,6 @@ func TestServerStrayClosurePathsABC(t *testing.T) {
 			t.Fatalf("expected Path A refusal naming batch and B, got %+v", refusal)
 		}
 
-		// Path C over HTTP: regrouping B (which holds a review run) is refused with zero writes.
 		bBefore, err := hostB.Show(ctx, b.TaskID)
 		if err != nil {
 			t.Fatal(err)
@@ -197,7 +202,6 @@ func TestServerStrayClosurePathsABC(t *testing.T) {
 		}
 		proofA := client.Claim{Token: grantA.Token, Generation: grantA.Claim.Generation}
 
-		// Create a two-batch sealed plan for A alone (only card in group so far).
 		nextTarget := strings.Repeat("d", 40)
 		plan := board.ReviewPlan{
 			Schema: 1, PlanID: "srv-plan-b-sealed", Sealed: true, Author: "host-a", Basis: "two-batch sealed plan",
@@ -210,7 +214,7 @@ func TestServerStrayClosurePathsABC(t *testing.T) {
 		if _, err := hostA.ReviewPlan(ctx, "srv-b-create", plan, &proofA); err != nil {
 			t.Fatal(err)
 		}
-		// Path C over HTTP: regrouping A (which holds a task-plan pointer) is refused.
+
 		aBefore, err := hostA.Show(ctx, a.TaskID)
 		if err != nil {
 			t.Fatal(err)
@@ -221,7 +225,6 @@ func TestServerStrayClosurePathsABC(t *testing.T) {
 		}, &proofA)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		// Now sibling B joins the group and runs an off-plan batch while plan is sealed.
 		b := todoTask(t, hostB, "srv-b-b", group)
 		if _, err := claim(t, hostB, b.TaskID, "host-b"); err != nil {
 			t.Fatal(err)
@@ -250,7 +253,6 @@ func TestServerDynamicRemoveMemberLapsedLeaseUnblocksSealAndDualDelivery(t *test
 	host := f.host
 	keepA, keepB, removeC := f.members[0], f.members[1], f.members[2]
 
-	// Negative control: claim keepB and roll it back to todo; server claim record still refuses removal.
 	_, ownB := startClaim(t, host, keepB)
 	if _, err := host.Execution(ctx, "", keepB, api.ExecutionUpdate{Action: api.ExecutionRollback}, ownB); err != nil {
 		t.Fatal(err)
@@ -258,7 +260,6 @@ func TestServerDynamicRemoveMemberLapsedLeaseUnblocksSealAndDualDelivery(t *test
 	_, err := f.remove(t, "refuse-claimed-b", f.request(keepB), f.proof)
 	expectCode(t, err, api.CodeBoardRejected)
 
-	// Start keepA; re-claim keepB and archive keepB so only keepA remains alongside unstarted removeC.
 	grantA, err := claim(t, host, keepA, "host-a")
 	if err != nil {
 		t.Fatal(err)
@@ -286,14 +287,12 @@ func TestServerDynamicRemoveMemberLapsedLeaseUnblocksSealAndDualDelivery(t *test
 	}
 	jointCloseNABatch(t, host, "srv-rem-close-b1", "srv-rem-b1", cwd, "N/A", map[string]client.Claim{keepA: proofA})
 
-	// Sealing before removing C is refused because C is still an unplanned active group member.
 	curPlan := readPlan(t, host, plan.PlanID)
 	_, err = host.ReviewAction(ctx, "srv-rem-seal-early", "extend-plan", board.ReviewPlanExtension{
 		PlanID: curPlan.PlanID, ExpectedRevision: curPlan.Revision, Seal: true, Author: "host-a", Basis: "early seal",
 	}, &proofA)
 	expectCode(t, err, api.CodeBoardRejected)
 
-	// Let coordinator lease lapse (live = false, still active standing): remove-member on unstarted unclaimed C succeeds.
 	f.fixture.clock.advance(91 * time.Second)
 	nextCP, err := f.remove(t, "remove-c-lapsed", f.request(removeC), f.proof)
 	if err != nil || len(nextCP.Members) != 2 || nextCP.Revision != f.grant.Checkpoint.Revision+1 {
@@ -304,7 +303,6 @@ func TestServerDynamicRemoveMemberLapsedLeaseUnblocksSealAndDualDelivery(t *test
 		t.Fatalf("expected C TASK_GROUP cleared, got %+v %v", cCard, err)
 	}
 
-	// 1. Original group plan can now seal and deliver keepA to done!
 	if _, err := host.ReviewAction(ctx, "srv-rem-seal-ok", "extend-plan", board.ReviewPlanExtension{
 		PlanID: curPlan.PlanID, ExpectedRevision: curPlan.Revision, Seal: true, Author: "host-a", Basis: "seal after C removed",
 	}, &proofA); err != nil {
@@ -318,7 +316,6 @@ func TestServerDynamicRemoveMemberLapsedLeaseUnblocksSealAndDualDelivery(t *test
 		t.Fatalf("move keepA done: %+v %v", doneA, err)
 	}
 
-	// 2. Removed standalone card C can independently claim, open its own sealed plan, and move to done!
 	grantC, err := claim(t, host, removeC, "host-a")
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +350,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 		p := f.project("member")
 		cwd := "project:" + p.ID()
 
-		// m = 2 historical members open an initial plan, withdraw to archived, and get pruned across restart.
 		h1 := startGroupMember(t, f, p, "member", "hist-one", group, midTarget, false)
 		h2 := startGroupMember(t, f, p, "member", "hist-two", group, midTarget, false)
 		c1, c2 := h1.claim(), h2.claim()
@@ -408,7 +404,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 			exits[i] = exit
 		}
 
-		// Restart server so archived pruning settles cleanly, then verify both historical withdrawals stay valid.
 		f.stop()
 		f = start(t, f.dir, f.clock)
 		p = f.project("member")
@@ -426,7 +421,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 			}
 		}
 
-		// n = 2 newly added contributors reopen the group in a fresh sealed plan and deliver via real group integration.
 		n1 := startGroupMember(t, f, p, "member", "new-one", group, coordTarget, false)
 		n2 := startGroupMember(t, f, p, "member", "new-two", group, coordTarget, false)
 		clN1, clN2 := n1.claim(), n2.claim()
@@ -542,7 +536,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 			}
 		}
 
-		// Both historical withdrawn cards stay strictly untouched and hold no integration receipt.
 		for _, want := range exits {
 			got, err := p.Show(ctx, want.TaskID)
 			if err != nil || got.State != "archived" || got.Revision != want.Revision || got.Text != want.Text {
@@ -561,9 +554,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 		p := f.project("member")
 		cwd := "project:" + p.ID()
 
-		// Two withdrawn historical members + three contributors share a group;
-		// hDone completes first via initial group integration, then a follow-up group
-		// integration delivers n1 and n2 while keeping hDone (done) and h1/h2 (archived) untouched.
 		h1 := backlogTask(t, p, "mix-hist-1", group)
 		h2 := backlogTask(t, p, "mix-hist-2", group)
 		exits := make([]api.Task, 2)
@@ -638,7 +628,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 		}
 		confirmGroupIntegration(t, f, p, grant1, coordBase, coordTarget)
 
-		// hDone completes to done (becoming a historical completed member).
 		recDone, err := p.TaskIntegration(ctx, hDone.taskID)
 		if err != nil || recDone.Phase != "integrated" {
 			t.Fatalf("hDone receipt: %+v %v", recDone, err)
@@ -656,7 +645,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 			t.Fatalf("complete hDone: %+v %v", doneCard, err)
 		}
 
-		// Follow-up reconciled group delivery includes hDone (done=true, Historical) + h1/h2 (Excluded) + n1/n2 (active).
 		in2 := groupDeliverInput(t, p, group, req.ExecutionID, "mix-delivery-2", coordTarget, coordTarget, []groupDeliveryMember{
 			{taskID: h1.TaskID, done: true},
 			{taskID: h2.TaskID, done: true},
@@ -706,7 +694,6 @@ func TestServerReopenedGroupMultiMemberCrossPlanDelivery(t *testing.T) {
 			}
 		}
 
-		// Historical completed (done) AND historical withdrawn (archived) cards remain strictly unchanged.
 		for _, want := range []api.Task{doneCard, exits[0], exits[1]} {
 			got, err := p.Show(ctx, want.TaskID)
 			if err != nil || got.State != want.State || got.Revision != want.Revision || got.Text != want.Text {
@@ -724,7 +711,6 @@ func TestServerDynamicAddMembersJointPublishSealAndDelivery(t *testing.T) {
 	cwd := "project:" + p.ID()
 	group := "20261211-add-members-e2e"
 
-	// Member A starts an unsealed group plan and closes batch 1.
 	cardA := todoTask(t, p, "add-e2e-a", group)
 	gA, err := claim(t, p, cardA.TaskID, "member")
 	if err != nil {
@@ -742,7 +728,6 @@ func TestServerDynamicAddMembersJointPublishSealAndDelivery(t *testing.T) {
 	}
 	jointCloseNABatch(t, p, "add-e2e-close-b1", "add-e2e-b1", cwd, "N/A", map[string]client.Claim{cardA.TaskID: clA})
 
-	// Member B joins the same group dynamically.
 	cardB := todoTask(t, p, "add-e2e-b", group)
 	gB, err := claim(t, p, cardB.TaskID, "member")
 	if err != nil {
@@ -750,7 +735,6 @@ func TestServerDynamicAddMembersJointPublishSealAndDelivery(t *testing.T) {
 	}
 	clB := client.Claim{Token: gB.Token, Generation: gB.Claim.Generation}
 
-	// Narrow single-holder add_members (only A) is refused; full-holder joint confirmation succeeds.
 	addExt := board.ReviewPlanExtension{
 		PlanID: plan.PlanID, ExpectedRevision: readPlan(t, p, plan.PlanID).Revision,
 		Author: "member", Basis: "add B into group plan",
@@ -791,14 +775,12 @@ func TestServerDynamicAddMembersJointPublishSealAndDelivery(t *testing.T) {
 		t.Fatalf("joint add_members: %v", err)
 	}
 
-	// B has no covering batch yet, so moving B to done is refused.
 	if _, err := p.RecordResiduals(ctx, "add-e2e-res-b", cardB.TaskID, api.ResidualRecord{None: true}, &clB); err != nil {
 		t.Fatal(err)
 	}
 	_, err = p.Move(ctx, "add-e2e-b-early-done", cardB.TaskID, api.Move{State: "done", Result: "completed"}, &clB)
 	expectCode(t, err, api.CodeBoardRejected)
 
-	// Append covering batch 2 for B and seal the plan under full-holder joint confirmation.
 	sealExt := board.ReviewPlanExtension{
 		PlanID: plan.PlanID, ExpectedRevision: readPlan(t, p, plan.PlanID).Revision,
 		Author: "member", Basis: "cover B and seal plan",
@@ -832,7 +814,6 @@ func TestServerDynamicAddMembersJointPublishSealAndDelivery(t *testing.T) {
 	}
 	jointCloseNABatch(t, p, "add-e2e-close-b2", "add-e2e-b2", cwd, "N/A", map[string]client.Claim{cardB.TaskID: clB})
 
-	// Both A and B now reach done cleanly.
 	if _, err := p.RecordResiduals(ctx, "add-e2e-res-a", cardA.TaskID, api.ResidualRecord{None: true}, &clA); err != nil {
 		t.Fatal(err)
 	}

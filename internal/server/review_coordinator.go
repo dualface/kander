@@ -13,23 +13,12 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-// A group coordinator writes the review evidence of review-state members
-// without the holders' confirmation when every condition of
-// coordinatorAuthority holds for the whole operation. CoordinatorEvidence
-// checks the scope, card and dispatch facts alongside the group lease and
-// execution claim kernels. See
-// docs/distributed-server.md "Review gate".
-
-// coordinatorBasis is the parsed Kander-Coordinator-Basis header of a request.
-// err keeps the refusal of a malformed header until reviewWrite answers it.
 type coordinatorBasis struct {
 	digest  string
 	members api.CoordinatorBasis
 	err     error
 }
 
-// coordinatorBasisOf parses the declaration of a request, or returns nil when
-// the request carries none.
 func coordinatorBasisOf(r *http.Request) *coordinatorBasis {
 	values := r.Header.Values(api.HeaderCoordinatorBasis)
 	if len(values) == 0 {
@@ -67,11 +56,6 @@ func coordinatorBasisOf(r *http.Request) *coordinatorBasis {
 	return &coordinatorBasis{members: members}
 }
 
-// coordinatorConflict refuses a malformed coordinator declaration, or one that
-// accompanies another proof. The declaration proves the group lease, never a
-// card claim or a joint publication, so mixing them is ambiguous. Every review
-// write answers it, including the recovery of a prepared run, which returns
-// before it reaches reviewWrite.
 func (h holder) coordinatorConflict() error {
 	if h.basis == nil {
 		return nil
@@ -82,10 +66,7 @@ func (h holder) coordinatorConflict() error {
 	return h.basis.err
 }
 
-// expandBasis reads the versions in the service's own operation scope. The
-// ordinary coordinator rules check group authority, standing and dispatches
-// against these same versions, including the second check in the transaction.
-func (p *project) expandBasis(basis *coordinatorBasis, live []string, read func(string) (board.Snapshot, error)) error {
+func (p *project) expandBasis(rd *board.ReadTx, basis *coordinatorBasis, live []string, read func(string) (board.Snapshot, error)) error {
 	if basis.digest == "" {
 		return nil
 	}
@@ -95,7 +76,7 @@ func (p *project) expandBasis(basis *coordinatorBasis, live []string, read func(
 		if err != nil {
 			return err
 		}
-		claim, _, err := p.readClaim(id)
+		claim, _, err := p.readClaimTx(rd, id)
 		if err != nil {
 			return err
 		}
@@ -112,34 +93,15 @@ func (p *project) expandBasis(basis *coordinatorBasis, live []string, read func(
 	return nil
 }
 
-// coordinatorRefused is the answer to a coordinator write that the conditions
-// do not allow. The request is not retried as a joint publication; the client
-// reads the cards again and selects the flow anew.
 func coordinatorRefused(task, reason string) error {
 	return apiError(api.CodeHeldByOther, "coordinator write authority does not apply to "+task+": "+reason)
 }
 
-// coordinatorAuthority decides whether the holder h of a group lease may write
-// the review evidence of operation, which touches the live cards in live. It
-// returns the group of the lease. All of these must hold, or the whole
-// operation is refused and nothing is written:
-//   - the operation is not a disposition, which only a holder submits;
-//   - the declared members are exactly the live cards;
-//   - every live card is in review and belongs to one task group;
-//   - h holds that group's lease, which the lease clock does not decide;
-//   - every live card has the declared revision and a standing claim of the
-//     declared generation;
-//   - no live card has a dispatch in progress.
-//
-// read is the card reader of the caller: the board outside a transaction or
-// the transaction itself, so the same facts are checked again at write time.
-// dispatch reads a dispatch record and is nil inside a transaction, where the
-// revision check already fixes the card header the binding comes from.
-func (p *project) coordinatorAuthority(operation string, live []string, h holder, read func(string) (board.Snapshot, error), dispatch func(task, id string) (board.Dispatch, error)) (string, error) {
+func (p *project) coordinatorAuthority(rd *board.ReadTx, operation string, live []string, h holder, read func(string) (board.Snapshot, error), dispatch func(task, id string) (board.Dispatch, error)) (string, error) {
 	if !workflow.CoordinatorAllows(coordinatorevidence.Operation{Disposition: operation == "review-disposition"}) {
 		return "", apiError(api.CodeHeldByOther, "a review disposition needs the card holder; the coordinator write authority does not cover it")
 	}
-	if err := p.expandBasis(h.basis, live, read); err != nil {
+	if err := p.expandBasis(rd, h.basis, live, read); err != nil {
 		return "", err
 	}
 	declared := make(map[string]api.PublicationMember, len(h.basis.members))
@@ -189,7 +151,7 @@ func (p *project) coordinatorAuthority(operation string, live []string, h holder
 			return "", coordinatorRefused(id, "the live members belong to different task groups")
 		}
 	}
-	if _, err := p.requireGroup(group, h); err != nil {
+	if _, err := p.requireGroupTx(rd, group, h); err != nil {
 		return "", err
 	}
 	for _, id := range live {
@@ -197,7 +159,7 @@ func (p *project) coordinatorAuthority(operation string, live []string, h holder
 		if !workflow.CoordinatorAllows(coordinatorevidence.SameRevision{Same: snapshot.Revision == member.Revision}) {
 			return "", apiError(api.CodeRevisionConflict, "task "+id+" is at revision "+strconv.FormatUint(snapshot.Revision, 10)+", not the declared "+strconv.FormatUint(member.Revision, 10))
 		}
-		claim, found, err := p.readClaim(id)
+		claim, found, err := p.readClaimTx(rd, id)
 		if err != nil {
 			return "", err
 		}
@@ -217,9 +179,6 @@ func (p *project) coordinatorAuthority(operation string, live []string, h holder
 	return group, nil
 }
 
-// openDispatch refuses a card whose bound dispatch is still in progress. A
-// bound dispatch that completed is not in progress: the holder handed its work
-// back and nothing settles it before the next review.
 func openDispatch(task, text string, read func(task, id string) (board.Dispatch, error)) error {
 	id := board.MetadataFrom(text, "DISPATCH_ID")
 	if id == "" {

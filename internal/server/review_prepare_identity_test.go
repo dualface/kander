@@ -4,10 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io/fs"
 	"maps"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,8 +13,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// preparedIdentity is a run prepared by a client of one version, ready to be
-// retried by a client of another.
 type preparedIdentity struct {
 	f       *fixture
 	p       *client.Project
@@ -88,7 +83,6 @@ func TestPrepareRetryConcurrentSameKey(t *testing.T) {
 	}
 }
 
-// retry sends a same-ID prepare with the given idempotency key.
 func (s preparedIdentity) retry(t *testing.T, key string, request api.ReviewPrepare, proof client.Claim) (board.ReviewPreparation, error) {
 	t.Helper()
 	raw, err := s.p.ReviewRuntime(t.Context(), key, request.Input.RunID, "prepare", request, &proof)
@@ -99,27 +93,28 @@ func (s preparedIdentity) retry(t *testing.T, key string, request api.ReviewPrep
 	return prepared, err
 }
 
-// records reads the two files a retry must never touch.
 func (s preparedIdentity) records(t *testing.T) (run, writer []byte) {
 	t.Helper()
-	find := func(dir, name string) []byte {
-		var found string
-		err := filepath.WalkDir(s.f.dir, func(path string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && d.Name() == name && filepath.Base(filepath.Dir(path)) == dir {
-				found = path
-			}
-			return err
-		})
-		if err != nil || found == "" {
-			t.Fatalf("record %s/%s not found: %v", dir, name, err)
-		}
-		data, err := os.ReadFile(found)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
+	root, err := s.f.srv.BoardRoot(s.p.ID())
+	if err != nil {
+		t.Fatal(err)
 	}
-	return find("identity-run", "run.json"), find("review-writers", "identity-run.json")
+	if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+		var ok bool
+		var e error
+		run, ok, e = r.ReadGroupDocument("00000000-review-archive-group", "runs/identity-run/run.json")
+		if e != nil || !ok {
+			t.Fatalf("record identity-run/run.json not found: ok=%v err=%v", ok, e)
+		}
+		writer, ok, e = r.ReadGroupDocument("00000000-service-group", "review-writers/identity-run.json")
+		if e != nil || !ok {
+			t.Fatalf("record review-writers/identity-run.json not found: ok=%v err=%v", ok, e)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return run, writer
 }
 
 func TestPrepareRetryIgnoresRequestVersion(t *testing.T) {
@@ -207,8 +202,6 @@ func TestPrepareRetryAcceptsDigestWrittenByOlderBinary(t *testing.T) {
 	s := prepareWithVersion(t, older)
 	_, writerRecord := s.records(t)
 
-	// The digest an older binary wrote: the whole request, version included,
-	// with the working directory the server normalizes before comparing.
 	legacy := s.request
 	legacy.Input.CWD = "project:" + s.p.ID()
 	data, err := json.Marshal(legacy)
@@ -231,8 +224,6 @@ func TestPrepareRetryAcceptsDigestWrittenByOlderBinary(t *testing.T) {
 	}
 }
 
-// A matching writer and digest cannot replace the current card and batch
-// checks, even for an exact replay of the original idempotency key.
 func TestPrepareRetryRevalidatesBoard(t *testing.T) {
 	for _, test := range []struct{ name, reason string }{
 		{"missing-batch", "missing batch"}, {"requirements", "requirements conflict"}, {"card", "report_language"},
@@ -240,47 +231,62 @@ func TestPrepareRetryRevalidatesBoard(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			s := prepareWithVersion(t, "test")
 			before, writer := s.records(t)
-			parent, name := "batches", s.request.Input.BatchID+".json"
-			if test.name == "card" {
-				parent, name = s.request.Input.TaskIDs[0], "spec.md"
-			}
-			var path string
-			if err := filepath.WalkDir(s.f.dir, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && d.Name() == name && filepath.Base(filepath.Dir(p)) == parent {
-					path = p
-				}
-				return err
-			}); err != nil || path == "" {
-				t.Fatalf("fixture path for %s: %v", name, err)
-			}
-			data, err := os.ReadFile(path)
+			root, err := s.f.srv.BoardRoot(s.p.ID())
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch test.name {
-			case "card":
-				changed := strings.Replace(string(data), "- LANGUAGE: en", "- LANGUAGE: ja", 1)
-				if changed == string(data) {
-					t.Fatal("expected English card")
-				}
-				err = os.WriteFile(path, []byte(changed), 0600)
-			case "missing-batch":
-				err = os.Remove(path)
-			case "requirements":
-				var batch board.ReviewBatch
-				if err := json.Unmarshal(data, &batch); err != nil {
-					t.Fatal(err)
-				}
-				batch.Requirements["Security"] = "required"
-				changed, marshalErr := json.Marshal(batch)
-				if marshalErr != nil {
-					t.Fatal(marshalErr)
-				}
-				err = os.WriteFile(path, changed, 0600)
-			}
+			taskID := s.request.Input.TaskIDs[0]
+			batchDoc := "batches/" + s.request.Input.BatchID + ".json"
+			var savedSpec string
+			var savedBatch []byte
+			store, err := board.OpenStore(root)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := store.Write(t.Context(), func(tx *board.Tx) error {
+				switch test.name {
+				case "card":
+					snap, err := tx.Snapshot(taskID)
+					if err != nil {
+						return err
+					}
+					savedSpec = snap.Text
+					changed := strings.Replace(savedSpec, "- LANGUAGE: en", "- LANGUAGE: ja", 1)
+					if changed == savedSpec {
+						t.Fatal("expected English card")
+					}
+					return tx.PutDocumentNoBump(taskID, "spec.md", []byte(changed))
+				case "missing-batch":
+					var ok bool
+					savedBatch, ok, err = tx.ReadGroupDocument("00000000-review-archive-group", batchDoc)
+					if err != nil || !ok {
+						t.Fatalf("missing batch doc: %v %v", ok, err)
+					}
+					_, err = tx.DeleteGroupDocument("00000000-review-archive-group", batchDoc)
+					return err
+				case "requirements":
+					var ok bool
+					savedBatch, ok, err = tx.ReadGroupDocument("00000000-review-archive-group", batchDoc)
+					if err != nil || !ok {
+						t.Fatalf("missing batch doc: %v %v", ok, err)
+					}
+					var batch board.ReviewBatch
+					if err := json.Unmarshal(savedBatch, &batch); err != nil {
+						return err
+					}
+					batch.Requirements["Security"] = "required"
+					changed, err := json.Marshal(batch)
+					if err != nil {
+						return err
+					}
+					return tx.PutGroupDocument("00000000-review-archive-group", batchDoc, changed)
+				}
+				return nil
+			}); err != nil {
+				_ = store.Close()
+				t.Fatal(err)
+			}
+			_ = store.Close()
 			for _, key := range []string{"prepare", "separate-key"} {
 				if replay, err := s.retry(t, key, s.request, s.proof); err == nil || !strings.Contains(err.Error(), test.reason) || replay.Fresh {
 					t.Fatalf("retry %s returned %+v err=%v", key, replay, err)
@@ -290,9 +296,20 @@ func TestPrepareRetryRevalidatesBoard(t *testing.T) {
 			if string(before) != string(after) || string(writer) != string(writerAfter) {
 				t.Fatal("refusal changed prepared records")
 			}
-			if err := os.WriteFile(path, data, 0600); err != nil {
+			store, err = board.OpenStore(root)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if err := store.Write(t.Context(), func(tx *board.Tx) error {
+				if test.name == "card" {
+					return tx.PutDocumentNoBump(taskID, "spec.md", []byte(savedSpec))
+				}
+				return tx.PutGroupDocument("00000000-review-archive-group", batchDoc, savedBatch)
+			}); err != nil {
+				_ = store.Close()
+				t.Fatal(err)
+			}
+			_ = store.Close()
 			if replay, err := s.retry(t, "prepare", s.request, s.proof); err != nil || replay.Fresh {
 				t.Fatalf("restored retry: %+v %v", replay, err)
 			}

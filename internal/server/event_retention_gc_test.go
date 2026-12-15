@@ -83,11 +83,10 @@ func TestBackgroundEventRetentionPrunesAgeRowsAndRespectsPin(t *testing.T) {
 	if len(histBefore.Events) < 4 {
 		t.Fatalf("expected >= 4 events, got %d", len(histBefore.Events))
 	}
-	// Pin at the 3rd event so only the first two events can be pruned.
+
 	pinSeq := histBefore.Events[2].Seq
 	pin.Store(pinSeq)
 
-	// Advance clock past EventMaxAge and wait for background retention loop to prune up to pinSeq-1.
 	clock.advance(2 * time.Hour)
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -107,7 +106,6 @@ func TestBackgroundEventRetentionPrunesAgeRowsAndRespectsPin(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// Release pin and verify remaining old events are pruned cleanly.
 	pin.Store(0)
 	deadline = time.Now().Add(2 * time.Second)
 	for {
@@ -134,10 +132,9 @@ func TestServerGCEventsOnlineAndOfflineDryRunZeroWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Advance clock 10 days so events are eligible for 7d retention.
+
 	f.clock.advance(10 * 24 * time.Hour)
 
-	// Project-scoped GC must leave events untouched and omit report.Events.
 	projReport, err := f.gc(api.ServerGCRequest{
 		Project:   "demo",
 		DryRun:    false,
@@ -151,7 +148,6 @@ func TestServerGCEventsOnlineAndOfflineDryRunZeroWrite(t *testing.T) {
 		t.Fatalf("project-scoped GC unexpectedly populated Events: %+v", projReport.Events)
 	}
 
-	// Online global dry-run estimates pruned events without mutating the store.
 	dryReport, err := f.gc(api.ServerGCRequest{
 		DryRun:    true,
 		OlderThan: (7 * 24 * time.Hour).String(),
@@ -164,7 +160,6 @@ func TestServerGCEventsOnlineAndOfflineDryRunZeroWrite(t *testing.T) {
 		t.Fatalf("online dry-run Events = %+v, want >= 3 pruned", dryReport.Events)
 	}
 
-	// Add one fresh event, then stop server to verify offline GC zero-write dry-run and real prune.
 	if _, err := p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "fresh", Title: "Fresh"}); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +199,6 @@ func TestServerGCEventsOnlineAndOfflineDryRunZeroWrite(t *testing.T) {
 		}
 	}
 
-	// Offline real GC prunes old rows and checkpoints WAL cleanly.
 	offline2, err := OpenOfflineGC(dir, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +220,6 @@ func TestServerGCEventsOnlineAndOfflineDryRunZeroWrite(t *testing.T) {
 		t.Fatalf("offline real GC Events = %+v, want pruned=%d", offlineReal.Events, dryReport.Events.Pruned)
 	}
 
-	// Reopen event store directly and verify only the 1 fresh row remains.
 	store, err := eventstore.Open(dir, f.clock.now)
 	if err != nil {
 		t.Fatal(err)
@@ -240,7 +233,6 @@ func TestServerGCEventsOnlineAndOfflineDryRunZeroWrite(t *testing.T) {
 		t.Fatalf("after offline GC history len=%d pruned=%d, want len=1 pruned=%d", len(hist.Events), hist.PrunedThrough, offlineReal.Events.PrunedThrough)
 	}
 
-	// Verify JSON encoding and 3-locale text rendering of Events GC output.
 	raw, err := json.Marshal(offlineReal)
 	if err != nil {
 		t.Fatal(err)
@@ -279,7 +271,7 @@ func TestOnlineGCEventsResetsStaleHTTPStreamCursors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Capture a cursor pointing inside the rows that will be pruned.
+
 	hist, err := c.EventsHistory(t.Context(), api.EventHistoryOptions{Order: "asc", Limit: 10})
 	if err != nil || len(hist.Events) < 2 {
 		t.Fatalf("seed history = (%+v, %v)", hist, err)
@@ -302,7 +294,6 @@ func TestOnlineGCEventsResetsStaleHTTPStreamCursors(t *testing.T) {
 		t.Fatalf("online GC Events = %+v, want >= 3 pruned", rep.Events)
 	}
 
-	// Both project and global HTTP streams must reset for the pruned cursor.
 	projPage, err := p.Events(t.Context(), staleCursor, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +337,6 @@ func TestOutboxFaultBeforeUnlinkSurvivesOfflineGCWithoutDuplicate(t *testing.T) 
 	task := gcTodoTask(t, p, "dedup-card", "")
 	cursorBefore := mustHeadCursor(t, s.events)
 
-	// Interrupt right after SQLite insert and before unlinking the outbox file.
 	s.publicationFault = func(stage string) error {
 		if stage == "outbox-before-unlink" {
 			return errors.New("injected unlink interruption")
@@ -368,7 +358,6 @@ func TestOutboxFaultBeforeUnlinkSurvivesOfflineGCWithoutDuplicate(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// Advance clock past retention and run offline GC (both dry-run and real) BEFORE restart.
 	clock.advance(10 * 24 * time.Hour)
 	offline, err := OpenOfflineGC(dir, "test")
 	if err != nil {
@@ -395,7 +384,6 @@ func TestOutboxFaultBeforeUnlinkSurvivesOfflineGCWithoutDuplicate(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// Restart drains the leftover outbox file: dedup row must still exist so zero duplicate is emitted.
 	s2, err := Open(Options{
 		DataDir: dir,
 		Now:     clock.now,
@@ -448,7 +436,7 @@ func TestOfflineGCHonorsCustomEventMaxRowsAndPinnedSeq(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Append 1050 events directly into the hub so row-cap pruning (1000) is triggered within age retention.
+
 	records := make([]eventstore.Record, 1050)
 	for i := range records {
 		records[i] = eventstore.Record{
@@ -468,14 +456,13 @@ func TestOfflineGCHonorsCustomEventMaxRowsAndPinnedSeq(t *testing.T) {
 	if err != nil || len(inserted) != 1050 {
 		t.Fatalf("appendBatch = (%d, %v)", len(inserted), err)
 	}
-	// Pin at the 21st event so only the first 20 rows (out of 50 excess over 1000) may be pruned.
+
 	pinSeq := inserted[20].Seq
 	pin.Store(pinSeq)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	// Clean shutdown: both offline dry-run and real run honor EventMaxRows=1000 and MinPinnedSeq=pinSeq.
 	beforeDry := dataFiles(t, dir)
 	offline, err := OpenOfflineGC(dir, "test")
 	if err != nil {
@@ -519,7 +506,6 @@ func TestOfflineGCHonorsCustomEventMaxRowsAndPinnedSeq(t *testing.T) {
 		t.Fatalf("offline real GC with custom cap+pin = %+v, want pruned=20 through=%d", realRep.Events, pinSeq-1)
 	}
 
-	// Unclean shutdown with active MinPinnedEventSeq callback: offline GC must refuse to prune events.
 	if err := writeEventRetentionPolicy(dir, eventRetentionPolicy{
 		Schema:            1,
 		MaxRows:           MinEventMaxRows,
@@ -552,9 +538,7 @@ func TestOfflineGCHonorsCustomEventMaxRowsAndPinnedSeq(t *testing.T) {
 }
 
 func TestOpenDoesNotInvokeMinPinnedEventSeqCallback(t *testing.T) {
-	// Simulate an embedded host holding its own lifecycle mutex across server.Open()
-	// while MinPinnedEventSeq acquires that same mutex. Use TryLock so any regression
-	// fails immediately instead of hanging until test timeout.
+
 	var hostMu sync.Mutex
 	var calls atomic.Int32
 	var calledWhileLocked atomic.Bool
@@ -635,7 +619,6 @@ func TestOpenFailureAfterEventStoreSkipsPinCallbackAndReleasesLock(t *testing.T)
 		t.Fatalf("expected events.sqlite to have been opened before s.load failed: %v", statErr)
 	}
 
-	// Repair projects.json and verify server.lock was released by reopening immediately.
 	if err := os.Remove(projectsPath); err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +658,7 @@ func TestCollectPendingReplayOutboxIDsToleratesConcurrentControlDirRemoval(t *te
 		t.Fatal(err)
 	}
 
-	ctrlDir := filepath.Join(projectRoot(dir, "alpha"), pendingControlDirRel())
+	ctrlDir := filepath.Join(projectRoot(dir, "alpha"), "control", pendingControlEventsDir)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() {

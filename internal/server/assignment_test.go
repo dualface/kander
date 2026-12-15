@@ -241,21 +241,25 @@ func TestOldCardWithoutPeopleFieldsStillWorks(t *testing.T) {
 	f := newFixture(t)
 	f.project("host-a")
 	f.stop()
-	// Seed the historical header offline. Startup takes it into the index.
-	root := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), "board")
-	path, err := board.NewTask(root, "chore", "old-people", "Historical card", "en", false)
+	dbPath := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename)
+	store, err := board.OpenStore(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := filepath.Base(path)
-	err = board.WithTransaction(root, board.LockScope{Tasks: []string{id}}, func(tx *board.Transaction) error {
-		card, err := tx.Snapshot(id)
+	var id string
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		snap, err := tx.NewTask(board.NewTaskInput{Kind: "chore", Slug: "old-people", Title: "Historical card", Language: "en"})
 		if err != nil {
 			return err
 		}
-		return tx.Put(id, "spec.md", strings.Replace(card.Text, "- SUBMITTER:\n- ASSIGNEE:\n", "", 1))
-	})
-	if err != nil {
+		id = snap.Entry.TaskID
+		legacy := strings.Replace(snap.Text, "- SUBMITTER:\n- ASSIGNEE:\n", "", 1)
+		return tx.PutTaskRaw(id, snap.Entry.State, snap.Revision, snap.OperationID, false, legacy, "null")
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	f = start(t, f.dir, f.clock)

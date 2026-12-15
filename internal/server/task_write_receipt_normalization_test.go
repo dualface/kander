@@ -5,15 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 )
 
@@ -73,42 +71,30 @@ func assertAPIErrorStatus(t *testing.T, status int, data []byte, wantStatus int,
 
 func assertReceiptPresence(t *testing.T, proj *project, canonicalOp, aliasOp, key, token string) {
 	t.Helper()
-	canonicalPath := filepath.Join(proj.root, scopedReceiptPath(canonicalOp, key, token))
-	if _, err := os.Stat(canonicalPath); err != nil {
-		t.Fatalf("expected canonical receipt %s (%s): %v", canonicalOp, canonicalPath, err)
+	if _, found, err := proj.readReceipt(scopedReceiptPath(canonicalOp, key, token)); err != nil || !found {
+		t.Fatalf("expected canonical receipt %s: found=%v err=%v", canonicalOp, found, err)
 	}
-	aliasPath := filepath.Join(proj.root, scopedReceiptPath(aliasOp, key, token))
-	if _, err := os.Stat(aliasPath); !os.IsNotExist(err) {
-		t.Fatalf("alias receipt %s (%s) must not exist, stat err = %v", aliasOp, aliasPath, err)
+	if _, found, err := proj.readReceipt(scopedReceiptPath(aliasOp, key, token)); err != nil || found {
+		t.Fatalf("alias receipt %s must not exist: found=%v err=%v", aliasOp, found, err)
 	}
 }
 
 func listReceiptFiles(t *testing.T, proj *project) []string {
 	t.Helper()
-	dir := filepath.Join(proj.root, servicePath("receipts"))
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return nil
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	var keys []string
+	if err := proj.readTx(t.Context(), func(r *board.ReadTx) error {
+		recs, err := r.ListReceipts()
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() {
-			rel, relErr := filepath.Rel(dir, path)
-			if relErr != nil {
-				return relErr
-			}
-			files = append(files, filepath.ToSlash(rel))
+		for _, rec := range recs {
+			keys = append(keys, rec.ReceiptKey)
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	return files
+	return keys
 }
 
 func prepareRemoteTodoTask(t *testing.T, s *Server, h *httptest.Server, remote string) (*project, *client.Project, string) {
@@ -249,87 +235,6 @@ func TestExecutionAliasAndCanonicalShareReceiptAndOperationID(t *testing.T) {
 	}
 }
 
-func TestExecutionAliasCrashRecoveryReplaysToBothPaths(t *testing.T) {
-	for _, stage := range []string{"prepared", "files"} {
-		t.Run(stage, func(t *testing.T) {
-			s, h, clock := openRecoveryTest(t, quietIndexLogger())
-			proj, p, id := recoveryProject(t, s, h)
-			grant, err := p.Claim(t.Context(), "claim-crash", id, api.ClaimRequest{
-				BranchMode:  "main-develop",
-				ClientID:    "host-a",
-				ExecutionID: "exec-a",
-				Owner:       "codex",
-				Start:       &api.StartInput{Session: "sess-1", Window: "win-1", ExecResolved: "/usr/bin/codex"},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			holder := &client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
-
-			var blocked atomic.Bool
-			blocked.Store(true)
-			s.indexFault = func(_ *project, phase string) error {
-				if phase == "recover" && blocked.Load() {
-					return errInterruptedPublication
-				}
-				return nil
-			}
-			s.indexRetryDelay = func(int) time.Duration { return 5 * time.Millisecond }
-			failPublicationOnce(s, stage)
-
-			const key = "exec-crash-alias"
-			payload := api.ExecutionUpdate{
-				Action:        api.ExecutionConfirm,
-				SessionBefore: "sess-1",
-				SessionAfter:  "sess-confirmed",
-			}
-			base := "/api/v1/projects/" + p.ID() + "/tasks/"
-			status, raw := sendRawJSON(t, h.URL, http.MethodPost, base+id+".md/execution", key, "host-a", holder, payload)
-			if stage == "prepared" {
-				assertAPIErrorStatus(t, status, raw, http.StatusInternalServerError, api.CodeInternal)
-			} else if status != http.StatusOK {
-				t.Fatalf("stage %s expected staged replay 200, got %d (%s)", stage, status, string(raw))
-			}
-
-			op := onlyPreparedID(t, proj)
-			clock.seconds.Add(int64(2 * s.ttl / time.Second))
-			blocked.Store(false)
-			waitForRecoveryList(t, p)
-			if left := preparedIDs(t, proj); len(left) != 0 {
-				t.Fatalf("prepared operations left after recovery: %v", left)
-			}
-
-			assertReceiptPresence(t, proj, "execution:"+id, "execution:"+id+".md", key, holder.Token)
-			var stored receipt
-			found, err := readJSON(proj.root, scopedReceiptPath("execution:"+id, key, holder.Token), &stored)
-			if err != nil || !found || stored.Status != receiptDone || stored.Operation != "execution:"+id {
-				t.Fatalf("recovered receipt = (%+v, found=%v, err=%v)", stored, found, err)
-			}
-			shown, err := p.Show(t.Context(), id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if shown.Revision != grant.Task.Revision+1 || shown.OperationID == "" || shown.OperationID != op {
-				t.Fatalf("shown after recovery = (rev=%d, op=%q); want (rev=%d, op=%q)", shown.Revision, shown.OperationID, grant.Task.Revision+1, op)
-			}
-
-			for _, pathID := range []string{id, id + ".md"} {
-				status, raw = sendRawJSON(t, h.URL, http.MethodPost, base+pathID+"/execution", key, "host-a", holder, payload)
-				if status != http.StatusOK {
-					t.Fatalf("retry via %s status = %d (%s)", pathID, status, string(raw))
-				}
-				var replayed api.Task
-				if err := json.Unmarshal(raw, &replayed); err != nil {
-					t.Fatal(err)
-				}
-				if replayed.OperationID == "" || replayed.OperationID != shown.OperationID || replayed.Revision != shown.Revision {
-					t.Fatalf("retry via %s = (rev=%d, op=%q); want (rev=%d, op=%q)", pathID, replayed.Revision, replayed.OperationID, shown.Revision, shown.OperationID)
-				}
-			}
-		})
-	}
-}
-
 func TestTaskWriteRoutesShareCanonicalReceiptAcrossAlias(t *testing.T) {
 	s, h, clock := openRecoveryTest(t, quietIndexLogger())
 	c, err := client.New(h.URL, "host-a")
@@ -353,7 +258,6 @@ func TestTaskWriteRoutesShareCanonicalReceiptAcrossAlias(t *testing.T) {
 	id := created.TaskID
 	base := "/api/v1/projects/" + info.ID + "/tasks/"
 
-	// 1. putDocument: .md -> canonical
 	specText := strings.ReplaceAll(created.Text, "<FILL_IN>", "filled")
 	specText = strings.Replace(specText, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	specText = strings.Replace(specText, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
@@ -385,7 +289,6 @@ func TestTaskWriteRoutesShareCanonicalReceiptAcrossAlias(t *testing.T) {
 	status, raw = sendRawJSON(t, h.URL, http.MethodPut, base+id+"/documents/spec.md", "put-key-1", "host-a", nil, diffDoc)
 	assertAPIErrorStatus(t, status, raw, http.StatusUnprocessableEntity, api.CodeIdempotencyMismatch)
 
-	// 2. move: .md -> canonical
 	moveReq := api.Move{State: "todo", ExpectedRevision: &putFirst.Revision}
 	status, raw = sendRawJSON(t, h.URL, http.MethodPost, base+id+".md/move", "move-key-1", "host-a", nil, moveReq)
 	if status != http.StatusOK {
@@ -410,7 +313,6 @@ func TestTaskWriteRoutesShareCanonicalReceiptAcrossAlias(t *testing.T) {
 	status, raw = sendRawJSON(t, h.URL, http.MethodPost, base+id+"/move", "move-key-1", "host-a", nil, api.Move{State: "backlog"})
 	assertAPIErrorStatus(t, status, raw, http.StatusUnprocessableEntity, api.CodeIdempotencyMismatch)
 
-	// 3. claim: .md -> canonical
 	claimReq := api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-1", Owner: "codex"}
 	status, raw = sendRawJSON(t, h.URL, http.MethodPost, base+id+".md/claim", "claim-key-1", "host-a", nil, claimReq)
 	if status != http.StatusOK {
@@ -438,7 +340,6 @@ func TestTaskWriteRoutesShareCanonicalReceiptAcrossAlias(t *testing.T) {
 	assertAPIErrorStatus(t, status, raw, http.StatusUnprocessableEntity, api.CodeIdempotencyMismatch)
 	holder := &client.Claim{Token: claimFirst.Token, Generation: claimFirst.Claim.Generation}
 
-	// 4. createRequest: .md -> canonical
 	reqInput := api.NewCollabRequest{
 		Kind:             api.RequestNote,
 		Message:          "check progress",
@@ -470,7 +371,6 @@ func TestTaskWriteRoutesShareCanonicalReceiptAcrossAlias(t *testing.T) {
 	status, raw = sendRawJSON(t, h.URL, http.MethodPost, base+id+"/requests", "req-key-1", "host-b", nil, diffReq)
 	assertAPIErrorStatus(t, status, raw, http.StatusUnprocessableEntity, api.CodeIdempotencyMismatch)
 
-	// 5. answerRequest: canonical -> .md
 	ansInput := api.CollabAnswer{Status: api.RequestAccepted, Note: "acknowledged", ExpectedRevision: reqFirst.Revision}
 	status, raw = sendRawJSON(t, h.URL, http.MethodPost, base+id+"/requests/"+reqFirst.ID+"/answer", "ans-key-1", "host-a", holder, ansInput)
 	if status != http.StatusOK {
@@ -497,7 +397,6 @@ func TestTaskWriteRoutesShareCanonicalReceiptAcrossAlias(t *testing.T) {
 	status, raw = sendRawJSON(t, h.URL, http.MethodPost, base+id+".md/requests/"+reqFirst.ID+"/answer", "ans-key-1", "host-a", holder, diffAns)
 	assertAPIErrorStatus(t, status, raw, http.StatusUnprocessableEntity, api.CodeIdempotencyMismatch)
 
-	// 6. takeover: .md -> canonical (after lease expiration)
 	clock.seconds.Add(int64(2 * s.ttl / time.Second))
 	shown, err := p.Show(t.Context(), id)
 	if err != nil {
@@ -690,7 +589,6 @@ func TestPublishDeliveryRejectsAliasAndInvalidIDWithoutReceipt(t *testing.T) {
 		})
 	}
 
-	// Canonical delivery publication and same-key replay still succeed.
 	validEv := api.DeliveryEvidence{
 		TaskID:       id,
 		ExecutionID:  grant.Claim.ExecutionID,

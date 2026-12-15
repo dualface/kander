@@ -8,18 +8,12 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// BindingBlockers identifies the work that must end before a local binding can
-// change. Call bindingBlockers with the project lock held.
 type BindingBlockers struct {
 	Cards, Integrations, GroupLeases, StartOrders, Groups []string
 }
 
-// bindingScanError distinguishes an incomplete board inventory from failures to
-// read checkpoint members or service records. Automatic binding can defer only
-// the inventory case without losing access to an otherwise readable project.
 type bindingScanError struct{ problem board.Problem }
 
 func (e *bindingScanError) Error() string {
@@ -30,7 +24,6 @@ func (b BindingBlockers) Empty() bool {
 	return len(b.Cards)+len(b.Integrations)+len(b.GroupLeases)+len(b.StartOrders)+len(b.Groups) == 0
 }
 
-// Message includes deterministic IDs and an action for each blocking category.
 func (b BindingBlockers) Message() string {
 	var parts []string
 	for _, item := range []struct {
@@ -54,76 +47,88 @@ func (b BindingBlockers) Message() string {
 }
 
 func (p *project) bindingBlockers() (b BindingBlockers, err error) {
-	snapshot, err := board.Scan(p.board)
-	if err != nil {
-		return b, err
-	}
-	membership := snapshot.GroupMembership()
-	for id, entry := range snapshot.Entries {
-		if entry.State == "working" || entry.State == "review" {
-			b.Cards = append(b.Cards, id)
-		}
-	}
-	ids, err := p.serviceNames("integrations", "", fs.KindDirectory)
-	if err != nil {
-		return b, err
-	}
-	for _, id := range ids {
-		r, found, err := p.readIntegration(id)
+	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		snapshot, err := r.BoardView()
 		if err != nil {
-			return b, err
+			return err
 		}
-		if found && r.Value.Phase != "integrated" && r.Value.Phase != "released" && r.Value.Phase != "uncertain" {
-			b.Integrations = append(b.Integrations, id)
-		}
-	}
-	ids, err = p.serviceNames("group-claims", ".json", fs.KindFile)
-	if err != nil {
-		return b, err
-	}
-	for _, id := range ids {
-		r, found, err := p.readGroupClaim(id)
+		membership, err := r.GroupMembership()
 		if err != nil {
-			return b, err
+			return err
 		}
-		if p.groupStanding(r, found, r.Generation) {
-			b.GroupLeases = append(b.GroupLeases, id)
-		}
-	}
-	orders, err := p.openOrdersLocked()
-	if err != nil {
-		return b, err
-	}
-	for id, order := range orders {
-		if order.State == api.StartOrderPending || order.State == api.StartOrderAccepted {
-			b.StartOrders = append(b.StartOrders, id)
-		}
-	}
-	checkpoints, err := board.ListCoordinatorCheckpoints(context.Background(), p.board)
-	if err != nil {
-		return b, err
-	}
-	for _, checkpoint := range checkpoints {
-		for id := range checkpoint.Members {
-			if _, err := snapshot.Document(id); err != nil {
-				return b, fmt.Errorf("group %s member %s cannot be read: %w", checkpoint.GroupID, id, err)
+		for id, entry := range snapshot.Entries {
+			if entry.State == "working" || entry.State == "review" {
+				b.Cards = append(b.Cards, id)
 			}
 		}
-		active, err := bindingGroupActive(snapshot, checkpoint)
+		docs, err := r.ListGroupDocuments(serviceGroup, "integrations/")
 		if err != nil {
-			return b, err
+			return err
 		}
-		if active {
-			b.Groups = append(b.Groups, checkpoint.GroupID)
+		for _, doc := range docs {
+			rest, ok := strings.CutPrefix(doc, "integrations/")
+			if !ok {
+				continue
+			}
+			id, ok := strings.CutSuffix(rest, "/current.json")
+			if !ok || strings.Contains(id, "/") {
+				continue
+			}
+			var rec integrationRecord
+			found, err := p.readServiceJSON(r, doc, &rec)
+			if err != nil {
+				return err
+			}
+			if found && rec.Value.Phase != "integrated" && rec.Value.Phase != "released" && rec.Value.Phase != "uncertain" {
+				b.Integrations = append(b.Integrations, id)
+			}
 		}
-	}
-	// A rejected or unreadable unrelated entry may hide active work. Keep the
-	// project unbound instead of certifying this incomplete inventory as idle.
-	// Checkpoint reads above remain fatal even in the automatic mode.
-	if len(membership.Problems) > 0 {
-		return b, &bindingScanError{problem: membership.Problems[0]}
-	}
-	return b, nil
+		groupClaims, err := r.ListGroupClaims()
+		if err != nil {
+			return err
+		}
+		for _, sc := range groupClaims {
+			rec, err := groupClaimRecordFromStored(sc)
+			if err != nil {
+				return err
+			}
+			if p.groupStanding(rec, true, rec.Generation) {
+				b.GroupLeases = append(b.GroupLeases, sc.GroupID)
+			}
+		}
+		orders, err := p.openOrdersTx(r)
+		if err != nil {
+			return err
+		}
+		for id, order := range orders {
+			if order.State == api.StartOrderPending || order.State == api.StartOrderAccepted {
+				b.StartOrders = append(b.StartOrders, id)
+			}
+		}
+		checkpoints, err := r.ListCoordinatorCheckpoints()
+		if err != nil {
+			return err
+		}
+		for _, checkpoint := range checkpoints {
+			for id := range checkpoint.Members {
+				if _, err := snapshot.Document(id); err != nil {
+					return fmt.Errorf("group %s member %s cannot be read: %w", checkpoint.GroupID, id, err)
+				}
+			}
+			active, err := bindingGroupActive(snapshot, checkpoint)
+			if err != nil {
+				return err
+			}
+			if active {
+				b.Groups = append(b.Groups, checkpoint.GroupID)
+			}
+		}
+		if len(membership.Problems) > 0 {
+			return &bindingScanError{problem: membership.Problems[0]}
+		}
+		return nil
+	})
+	return b, err
 }
 
 func bindingGroupActive(snapshot board.Board, checkpoint board.CoordinatorCheckpoint) (bool, error) {

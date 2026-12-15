@@ -71,10 +71,6 @@ func normalizedIntegrationEdges(edges []api.IntegrationEdge) []api.IntegrationEd
 	return slices.Compact(value)
 }
 
-// nameMember prefixes a member review refusal with the member it belongs to
-// and appends the member's review plan facts and concrete next steps when a
-// plan is known. The board error keeps its code, so the API code and
-// board_code stay the same; any other error passes unchanged.
 func nameMember(id, groupID string, progress board.ReviewProgress, requested string, err error) error {
 	var b *board.Error
 	if !errors.As(err, &b) {
@@ -127,11 +123,6 @@ func nameMember(id, groupID string, progress board.ReviewProgress, requested str
 	return &named
 }
 
-// closedTargetMismatch states both commits the refusal compares, the member's
-// review plan facts (plan ID, members, and closed target), and the supported
-// next steps by cause and execution kind. The server does not run Git and does
-// not infer which plan is the group plan, so post-closure causes are stated as
-// parallel conditional steps.
 func closedTargetMismatch(id, groupID string, progress board.ReviewProgress, requested string) string {
 	target := cmp.Or(progress.PlanTarget, "none")
 	message := fmt.Sprintf("integration requires the closed review target %s of member %s; the request names %s", target, id, requested)
@@ -170,13 +161,13 @@ func closedTargetMismatch(id, groupID string, progress board.ReviewProgress, req
 	)
 }
 
-func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationRequest, exactVersions bool) error {
+func (p *project) integrationFacts(tx *board.Tx, input api.IntegrationRequest, exactVersions bool) error {
 	ids, err := integrationIDs(input)
 	if err != nil {
 		return err
 	}
 	if input.GroupID != "" {
-		if err := board.IntegrationGroupMembers(tx, input.GroupID, ids); err != nil {
+		if err := tx.IntegrationGroupMembers(input.GroupID, ids); err != nil {
 			return err
 		}
 	}
@@ -186,7 +177,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 	}
 	purpose, _ := workflow.Purpose(input.Purpose)
 	var deliveries []string
-	review := board.GroupIntegrationReview(tx)
+	review := tx.GroupIntegrationReview()
 	for _, member := range input.Members {
 		snapshot, err := tx.Snapshot(member.TaskID)
 		if err != nil {
@@ -195,7 +186,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 		if board.TaskGroupFrom(snapshot.Text) != input.GroupID {
 			return apiError(api.CodeEvidenceIncomplete, "integration member belongs to another group")
 		}
-		claim, found, err := p.readClaim(member.TaskID)
+		claim, found, err := p.readClaimTx(&tx.ReadTx, member.TaskID)
 		if err != nil {
 			return err
 		}
@@ -234,7 +225,7 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 		if !workflow.Allows(memberdelivery.ContributorStanding{InReview: snapshot.Entry.State == "review", Standing: standing}) {
 			return apiError(api.CodeLeaseInvalid, "contributor must have an active review execution")
 		}
-		delivery, err := p.latestDelivery(member.TaskID)
+		delivery, err := p.latestDeliveryTx(&tx.ReadTx, member.TaskID)
 		if err != nil {
 			return err
 		}
@@ -252,9 +243,9 @@ func (p *project) integrationFacts(tx *board.Transaction, input api.IntegrationR
 	return nil
 }
 
-func (p *project) integrationActor(input api.IntegrationRequest, h holder) (claimRecord, error) {
+func (p *project) integrationActorTx(r *board.ReadTx, input api.IntegrationRequest, h holder) (claimRecord, error) {
 	if input.GroupID != "" {
-		return p.requireGroup(input.GroupID, h)
+		return p.requireGroupTx(r, input.GroupID, h)
 	}
-	return p.requireHolder(input.Members[0].TaskID, h)
+	return p.requireHolderTx(r, input.Members[0].TaskID, h)
 }

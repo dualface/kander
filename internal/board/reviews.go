@@ -26,8 +26,6 @@ const reviewControlGroup = "00000000-review-archive-group"
 
 var reviewIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-// ReviewInput is the immutable identity of one invocation. Hashes cover bytes,
-// not normalized Markdown. ReportLanguage is frozen at intent creation.
 type ReviewInput struct {
 	FindingsSchema int               `json:"findings_schema,omitempty"`
 	TaskGroup      string            `json:"task_group"`
@@ -46,13 +44,10 @@ type ReviewInput struct {
 	ReviewedCommit string            `json:"reviewed_commit,omitempty"`
 	ReportLanguage string            `json:"report_language"`
 	InputHashes    map[string]string `json:"input_hashes"`
-	// Resolved is the REVIEW_<ROLE>_RESOLVED record publication writes on the
-	// bound cards that pin anything; empty when none does.
+
 	Resolved string `json:"resolved,omitempty"`
 }
 
-// ReviewAdvance records the explicit CAS and attribution for every new commit.
-// The review layer verifies the Git range; board only validates structure.
 type ReviewAdvance struct {
 	PreviousTarget string            `json:"previous_target"`
 	Target         string            `json:"target"`
@@ -74,32 +69,20 @@ type ReviewBatch struct {
 	Requirements    map[string]string `json:"requirements"`
 	Advances        []ReviewAdvance   `json:"advances"`
 	Revision        uint64            `json:"revision"`
-	// PolicyRevision is the project policy revision the server checked the
-	// batch against when it created it, and RequirementDecisions the decision
-	// record that justified each role the policy required but Requirements
-	// marks N/A. A batch created before the server checked batches, or while
-	// the project had no policy, has neither; omitted, its record keeps its
-	// bytes.
+
 	PolicyRevision       uint64            `json:"policy_revision,omitzero"`
 	RequirementDecisions map[string]string `json:"requirement_decisions,omitempty"`
-	// DeliveryStats is the client-measured delivery size recorded when a plan
-	// or plan extension creates the batch; omitted when unmeasured so older
-	// batch records keep their bytes.
+
 	DeliveryStats *ReviewDeliveryStats `json:"delivery_stats,omitempty"`
 }
 
-// BatchAttestation is what the server records on a batch it creates: the
-// policy revision it checked the batch against and the decisions it used.
 type BatchAttestation struct {
 	PolicyRevision       uint64
 	RequirementDecisions map[string]string
 }
 
-// BatchAttestations maps the ID of each batch a request creates to its
-// attestation. A batch the request does not create takes none.
 type BatchAttestations map[string]BatchAttestation
 
-// attest writes the attestation of b, if any, onto b.
 func (a BatchAttestations) attest(b *ReviewBatch) {
 	if value, ok := a[b.BatchID]; ok {
 		b.PolicyRevision = value.PolicyRevision
@@ -109,9 +92,6 @@ func (a BatchAttestations) attest(b *ReviewBatch) {
 	}
 }
 
-// withoutAttestation is b without the fields the server sets when it creates a
-// batch (policy attestation and client-measured delivery_stats), for comparing
-// a repeated batch binding with the stored one.
 func (b ReviewBatch) withoutAttestation() ReviewBatch {
 	b.PolicyRevision, b.RequirementDecisions, b.DeliveryStats = 0, nil, nil
 	return b
@@ -128,8 +108,6 @@ type ReviewIndex struct {
 	Report          string `json:"report"`
 }
 
-// ReviewProcessEvidence is the optional original that records the reviewer process group. Only a run that
-// observed a group member has it, so older runs stay valid without it.
 const ReviewProcessEvidence = "process-evidence.json"
 
 type ReviewManifest struct {
@@ -161,8 +139,6 @@ func readReviewJSON(tx *Transaction, name string, value any) (bool, error) {
 	return exists, err
 }
 
-// LockReviewRun serializes retries across processes without holding board,
-// group, or task locks while a reviewer runs. The OS releases it on process exit.
 func LockReviewRun(root, runID string) (func() error, error) {
 	if !ValidReviewID(runID) {
 		return nil, reviewError("run_id")
@@ -241,23 +217,20 @@ func reviewCards(tx *Transaction, ids []string, fallback, frozen string) (string
 	return language, nil
 }
 
-// PrepareReviewRun commits all input bytes and intent before process launch.
-// Reusing an identity returns its durable state and never authorizes a rerun.
-//
-// attest is recorded on the batch when this run creates it; a run of an
-// existing batch ignores it.
 func PrepareReviewRunWithTransaction(root string, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
 	return prepareReviewRun(root, input, requirements, attest, advance, originals, version, false, extensions...)
 }
 
-// RetryPreparedReviewRun applies the same input, member and batch checks as
-// prepare under read-only locks. A vanished run cannot become a new launch.
 func RetryPreparedReviewRun(root string, input ReviewInput, requirements map[string]string, advance *ReviewAdvance, originals map[string][]byte) (ReviewRun, error) {
 	run, _, err := prepareReviewRun(root, input, requirements, nil, advance, originals, "", true)
 	return run, err
 }
 
 func prepareReviewRun(root string, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, retryOnly bool, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
+	return prepareReviewRunWithRunner(fileTxRunner(root), input, requirements, attest, advance, originals, version, retryOnly, extensions...)
+}
+
+func prepareReviewRunWithRunner(runFn txRunner, input ReviewInput, requirements map[string]string, attest BatchAttestations, advance *ReviewAdvance, originals map[string][]byte, version string, retryOnly bool, extensions ...TransactionExtension) (run ReviewRun, fresh bool, err error) {
 	if input.FindingsSchema < 0 || input.FindingsSchema > FindingsSchemaReceiver || input.RunID == "batches" || !ValidReviewID(input.RunID) || !ValidReviewID(input.BatchID) || input.PreviousRunID != "" && !ValidReviewID(input.PreviousRunID) {
 		return run, false, reviewError("run/batch/previous ID")
 	}
@@ -266,7 +239,6 @@ func prepareReviewRun(root string, input ReviewInput, requirements map[string]st
 		return run, false, err
 	}
 	if advance != nil && len(advance.ForeignCommits) == 0 {
-		// JSON omits an empty map, so keep the returned input equal to its durable identity.
 		normalized := *advance
 		normalized.ForeignCommits = nil
 		advance = &normalized
@@ -283,7 +255,7 @@ func prepareReviewRun(root string, input ReviewInput, requirements map[string]st
 		return run, false, reviewError("missing inputs")
 	}
 	scopeIDs := input.TaskIDs
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		var batch ReviewBatch
 		ok, e := readReviewJSON(tx, reviewBatchName(input.BatchID), &batch)
 		if e != nil {
@@ -305,7 +277,7 @@ func prepareReviewRun(root string, input ReviewInput, requirements map[string]st
 	if err != nil {
 		return run, false, err
 	}
-	err = WithTransaction(root, reviewScope(scopeIDs, retryOnly), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(scopeIDs, retryOnly), func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(ReviewPreparation{Run: run, Fresh: fresh}) }()
 		exists, e := readReviewJSON(tx, reviewRunName(input.RunID), &run)
 		if e != nil {
@@ -315,12 +287,10 @@ func prepareReviewRun(root string, input ReviewInput, requirements map[string]st
 			return reviewError("missing review run")
 		}
 		if exists {
-			// Before the members are read: a member that finished since must not hide it.
 			if e = RequireReviewRunNotAbandoned(run); e != nil {
 				return e
 			}
-			// Compaction removed the inputs a replay would compare and copy.
-			if e = requireNotCompacted(root, run); e != nil {
+			if e = tx.requireNotCompactedTx(run); e != nil {
 				return e
 			}
 		}
@@ -338,7 +308,7 @@ func prepareReviewRun(root string, input ReviewInput, requirements map[string]st
 				input.ReportLanguage = existingBatch.ReportLanguage
 			}
 		}
-		// A replay finishes a run for the members that remain.
+
 		cards, e := input.TaskIDs, error(nil)
 		if exists {
 			cards, e = ReviewRemainingMembersInTransaction(tx, cards)
@@ -413,7 +383,7 @@ func prepareReviewRun(root string, input ReviewInput, requirements map[string]st
 				if advance == nil || !advance.targetAccepted(batch.TargetCommit, advance.Target == input.Commit) {
 					return runAdvanceRefusal(batch, input.Commit, advance)
 				}
-				// The run carries a target CAS and holds the batch transaction.
+
 				runAdvance = &reviewplan.Advance{Revision: true, Target: true}
 				if e = collectAdvanceFacts(tx, batch, *advance, runAdvance); e != nil {
 					return e
@@ -437,8 +407,7 @@ func prepareReviewRun(root string, input ReviewInput, requirements map[string]st
 		} else if ok {
 			return reviewError("batch already closed")
 		}
-		// This batch is present and open. The advance reads its successor
-		// condition from the plan and otherwise uses only the batch slot.
+
 		if runAdvance != nil && !batchViewKernel().step(*runAdvance) {
 			return reviewError("batch advance refused")
 		}
@@ -515,7 +484,6 @@ func allPublished(run ReviewRun) bool {
 	return len(run.TaskIDs) > 0
 }
 
-// ReviewStaging is the producer-owned output boundary, independent of card paths.
 func ReviewStaging(root, runID string) (string, error) {
 	if !ValidReviewID(runID) {
 		return "", reviewError("run_id")
@@ -525,11 +493,14 @@ func ReviewStaging(root, runID string) (string, error) {
 	return path, err
 }
 
-// UpdateReviewRun records execution phase before and after launch. Callers hold
-// LockReviewRun; this short transaction never retains a card lock during review.
 func UpdateReviewRunWithTransaction(root string, run ReviewRun, extensions ...TransactionExtension) error {
-	return WithTransaction(root, reviewScope(nil, false), func(tx *Transaction) error {
-		var updated ReviewRun
+	_, err := updateReviewRunWithRunner(fileTxRunner(root), run, extensions...)
+	return err
+}
+
+func updateReviewRunWithRunner(runFn txRunner, run ReviewRun, extensions ...TransactionExtension) (ReviewRun, error) {
+	var updated ReviewRun
+	err := runFn(nil, reviewScope(nil, false), func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(updated) }()
 		var old ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(run.RunID), &old)
@@ -550,15 +521,18 @@ func UpdateReviewRunWithTransaction(root string, run ReviewRun, extensions ...Tr
 		updated.FailureReason = run.FailureReason
 		return tx.PutGroup(reviewControlGroup, reviewRunName(updated.RunID), reviewJSON(updated))
 	}, extensions...)
+	return updated, err
 }
 
-// StoreReviewArtifact snapshots generated prompts before launch, without giving
-// the reviewer a board transaction or write access through a Kander command.
 func StoreReviewArtifactWithTransaction(root, runID, name string, data []byte, extensions ...TransactionExtension) error {
+	return storeReviewArtifactWithRunner(fileTxRunner(root), runID, name, data, extensions...)
+}
+
+func storeReviewArtifactWithRunner(runFn txRunner, runID, name string, data []byte, extensions ...TransactionExtension) error {
 	if !ValidReviewID(runID) || (name != "prompt.txt" && name != "review-contract.md" && name != "evidence.txt") {
 		return reviewError("artifact")
 	}
-	return WithTransaction(root, reviewScope(nil, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(nil, false), func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(map[string]string{"run_id": runID}) }()
 		var run ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(runID), &run)
@@ -566,8 +540,7 @@ func StoreReviewArtifactWithTransaction(root, runID, name string, data []byte, e
 			return err
 		}
 		st := projectReviewRun(run, ok, "")
-		// A run takes an artifact only while it is prepared; the probe holds no
-		// artifact, so only the phase can refuse it.
+
 		if _, accepted := stepReviewRun(st, storeReviewArtifactEvent(name, true)); !accepted {
 			return reviewError("artifact phase")
 		}
@@ -589,11 +562,13 @@ func StoreReviewArtifactWithTransaction(root, runID, name string, data []byte, e
 	}, extensions...)
 }
 
-// FinalizeReviewRun freezes originals only after the execution layer has settled
-// process collection, target checks and runtime cleanup. Recovery uses interrupted.
 func FinalizeReviewRunWithTransaction(root string, run ReviewRun, report []byte, extensions ...TransactionExtension) (ReviewRun, error) {
+	return finalizeReviewRunWithRunner(fileTxRunner(root), run, report, extensions...)
+}
+
+func finalizeReviewRunWithRunner(runFn txRunner, run ReviewRun, report []byte, extensions ...TransactionExtension) (ReviewRun, error) {
 	var finalized ReviewRun
-	err := WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	err := runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(finalized) }()
 		var old ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(run.RunID), &old)
@@ -616,7 +591,7 @@ func FinalizeReviewRunWithTransaction(root string, run ReviewRun, report []byte,
 			}
 			findings, e := ParseReviewFindings(report)
 			if e != nil && finalized.FindingsSchema == FindingsSchemaReceiver {
-				// Formatting is interpreted separately; execution facts stay successful.
+
 				e = nil
 			} else if e == nil {
 				e = validateFindingLineage(tx, finalized, findings)
@@ -689,9 +664,6 @@ func reviewOriginals(tx *Transaction, id string, final bool) (map[string][]byte,
 	return result, nil
 }
 
-// verifyReviewHashes compares the originals of a run with its hashes. A hashed
-// original may be missing only when compacted lists it; one that exists is
-// always hashed.
 func verifyReviewHashes(files map[string][]byte, hashes map[string]string, compacted func(name string) bool) error {
 	for name := range files {
 		if _, ok := hashes[name]; !ok {
@@ -732,7 +704,6 @@ func reviewIndex(run ReviewRun) ReviewIndex {
 
 var reviewSectionRe = regexp.MustCompile(`(?m)^## REVIEWS[ \t\r]*$`)
 
-// Both readers and writers accept the same heading and section boundaries.
 func reviewSectionBounds(text string) (start, end int, found bool, err error) {
 	matches := reviewSectionRe.FindAllStringIndex(text, -1)
 	if len(matches) > 1 {
@@ -767,8 +738,6 @@ func appendReviewIndex(text, line string) (string, error) {
 	return result, nil
 }
 
-// ParseReviewIndexes is shared by board, review, and future disposition gates.
-// It reads only the machine-owned section, never reviewer prose.
 func ParseReviewIndexes(text string) ([]ReviewIndex, error) {
 	start, end, found, err := reviewSectionBounds(text)
 	if err != nil {
@@ -816,7 +785,7 @@ func verifyCardReview(tx *Transaction, id string, manifest ReviewManifest, sidec
 	if b != string(sidecar) || ReviewDigest([]byte(b)) != manifest.SidecarHash {
 		return reviewError("sidecar hash mismatch")
 	}
-	compacted, err := compactionLookup(tx.root, ReviewRun{ReviewInput: manifest.Input})
+	compacted, err := tx.compactionLookupTx(ReviewRun{ReviewInput: manifest.Input})
 	if err != nil {
 		return err
 	}
@@ -864,13 +833,15 @@ func verifyCardReview(tx *Transaction, id string, manifest ReviewManifest, sidec
 	return nil
 }
 
-// ReadReviewRun returns committed execution facts; callers must still use
-// ReviewPublicationComplete before treating the cross-card evidence as complete.
 func ReadReviewRun(root, id string) (run ReviewRun, err error) {
+	return fileTxRunner(root).ReadReviewRun(id)
+}
+
+func (runFn txRunner) ReadReviewRun(id string) (run ReviewRun, err error) {
 	if !ValidReviewID(id) {
 		return run, reviewError("run_id")
 	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		ok, e := readReviewJSON(tx, reviewRunName(id), &run)
 		if e != nil {
 			return e
@@ -883,24 +854,31 @@ func ReadReviewRun(root, id string) (run ReviewRun, err error) {
 	return
 }
 func ReviewPublicationComplete(root, id string) error {
-	run, err := ReadReviewRun(root, id)
+	return reviewPublicationCompleteWithRunner(fileTxRunner(root), id)
+}
+
+func reviewPublicationCompleteWithRunner(runFn txRunner, id string) error {
+	run, err := runFn.ReadReviewRun(id)
 	if err != nil {
 		return err
 	}
 	if !reviewRunComplete(run) {
 		return reviewError(id + ": incomplete publication")
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
 		return verifyPublishedReview(tx, run)
 	})
 }
 
-// LookupReviewRun distinguishes an unused identity from corrupt durable state.
 func LookupReviewRun(root, id string) (run ReviewRun, exists bool, err error) {
+	return lookupReviewRunWithRunner(fileTxRunner(root), id)
+}
+
+func lookupReviewRunWithRunner(runFn txRunner, id string) (run ReviewRun, exists bool, err error) {
 	if !ValidReviewID(id) {
 		return run, false, reviewError("run_id")
 	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		var e error
 		exists, e = readReviewJSON(tx, reviewRunName(id), &run)
 		return e
@@ -908,12 +886,15 @@ func LookupReviewRun(root, id string) (run ReviewRun, exists bool, err error) {
 	return
 }
 
-// ReadReviewOriginal exposes immutable evidence without exposing control paths.
 func ReadReviewOriginal(root, id, name string) (data []byte, err error) {
+	return readReviewOriginalWithRunner(fileTxRunner(root), id, name)
+}
+
+func readReviewOriginalWithRunner(runFn txRunner, id, name string) (data []byte, err error) {
 	if !ValidReviewID(id) {
 		return nil, reviewError("run_id")
 	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		var run ReviewRun
 		ok, e := readReviewJSON(tx, reviewRunName(id), &run)
 		if e != nil {
@@ -931,7 +912,7 @@ func ReadReviewOriginal(root, id, name string) (data []byte, err error) {
 			return e
 		}
 		if !ok {
-			compacted, e := compactionLookup(tx.root, run)
+			compacted, e := tx.compactionLookupTx(run)
 			if e != nil {
 				return e
 			}

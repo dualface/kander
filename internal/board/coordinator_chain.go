@@ -8,7 +8,6 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-// coordinatorWalk is what one member's chain says since its mirror was written.
 type coordinatorWalk struct {
 	cycle    string
 	awaiting bool
@@ -17,8 +16,6 @@ type coordinatorWalk struct {
 	segment  []ExecutionTransition
 }
 
-// startAttempt names the newest launcher record of the chain. A reclaim is not
-// one: it neither starts nor replaces a launcher.
 func (l executionLedger) startAttempt() string {
 	for _, t := range slices.Backward(l.chain) {
 		if t.Kind == TransitionStart || t.Kind == TransitionHandoff {
@@ -28,9 +25,6 @@ func (l executionLedger) startAttempt() string {
 	return ""
 }
 
-// coordinatorChainPosition finds where a mirror sits on the chain. A schema 1
-// checkpoint has no position, so its facts select one. No match is the same
-// refusal the snapshot comparison gave.
 func coordinatorChainPosition(l executionLedger, old CoordinatorMember) (uint64, error) {
 	k := newMirrorKernel(old)
 	if old.TransitionSeq != 0 {
@@ -61,8 +55,6 @@ func coordinatorChainPosition(l executionLedger, old CoordinatorMember) (uint64,
 	return 0, k.chainError(l, true)
 }
 
-// verifyChainOriginals requires the immutable original each stored link
-// published. A link without its original is damage, not a shorter history.
 func verifyChainOriginals(tx *Transaction, l executionLedger) error {
 	for _, t := range l.chain[l.synthesized:] {
 		record, name := t.ToRecord, "result"
@@ -96,10 +88,6 @@ func verifyChainOriginals(tx *Transaction, l executionLedger) error {
 	return nil
 }
 
-// coordinatorWalkChain replaces the rules that guessed transitions from
-// snapshots. Producers record every change, so any change the chain carries is
-// legal however many reconciles it skipped, and the card must end where the chain
-// ends. A missed reconcile can no longer strand a member.
 func coordinatorWalkChain(ctx context.Context, tx *Transaction, s Snapshot, old CoordinatorMember) (l executionLedger, w coordinatorWalk, err error) {
 	if err = ctx.Err(); err != nil {
 		return l, w, err
@@ -119,8 +107,7 @@ func coordinatorWalkChain(ctx context.Context, tx *Transaction, s Snapshot, old 
 	}
 	w = coordinatorWalk{cycle: planCycle(s), attempt: l.startAttempt(), seq: l.end(), segment: l.chain[position:]}
 	for _, t := range w.segment {
-		// A checkpoint from before the ledger can hold the cycle of a start that
-		// was only ever pending. Only the exact rollback revokes such a cursor.
+
 		if workflow.CoordinatorAllows(coordinatorevidence.RollbackConflict{
 			Rollback:  t.Kind == TransitionRollback,
 			FromOld:   t.FromCycle == old.Cycle,
@@ -141,8 +128,7 @@ func coordinatorWalkChain(ctx context.Context, tx *Transaction, s Snapshot, old 
 	case cur.ExecutionTerminal():
 		w.cycle, w.awaiting = empty, true
 	case cur.Status == ExecutionPending || cur.Status == ExecutionUnresolved:
-		// Metadata is only an attempt: the mirror keeps the cycle it confirmed,
-		// and a first start keeps the unbound cycle until a durable result exists.
+
 		w.awaiting = true
 		if !workflow.CoordinatorAllows(coordinatorevidence.RetainCycle{Same: old.Cycle == cur.Cycle, Awaiting: old.AwaitingStart}) {
 			w.cycle = empty
@@ -151,7 +137,6 @@ func coordinatorWalkChain(ctx context.Context, tx *Transaction, s Snapshot, old 
 	return l, w, nil
 }
 
-// reclaimHandoffs collects the protected records of the reclaims a walk crossed.
 func reclaimHandoffs(tx *Transaction, s Snapshot, l executionLedger, w coordinatorWalk) ([]lifecycleHandoff, error) {
 	at := slices.IndexFunc(w.segment, func(t ExecutionTransition) bool { return t.Kind == TransitionReclaim })
 	if at < 0 {
@@ -160,8 +145,6 @@ func reclaimHandoffs(tx *Transaction, s Snapshot, l executionLedger, w coordinat
 	return lifecycleHandoffs(tx, s, w.segment[at].FromCycle, l.unrecordedReclaims())
 }
 
-// mirrorUnrecorded copies the marked links of a chain into a checkpoint mirror. It
-// reads the whole prefix, so a checkpoint claimed after the reclaim shows it too.
 func mirrorUnrecorded(l executionLedger) []CoordinatorUnrecordedReclaim {
 	var marks []CoordinatorUnrecordedReclaim
 	for _, t := range l.unrecordedReclaims() {
@@ -170,9 +153,6 @@ func mirrorUnrecorded(l executionLedger) []CoordinatorUnrecordedReclaim {
 	return marks
 }
 
-// verifyTerminalExit accepts the end of a member only from what the move wrote. A
-// member archived after done keeps the facts of done. A legacy member has only its
-// result. Any other member needs the exclusion record of that same move.
 func verifyTerminalExit(tx *Transaction, s Snapshot, l executionLedger) error {
 	id, result := s.Entry.TaskID, MetadataFrom(s.Text, FieldResult)
 	if workflow.CoordinatorAllows(coordinatorevidence.CompletedArchive{Archive: s.Entry.State == "archived", Completed: result == "completed"}) {
@@ -201,10 +181,6 @@ func verifyTerminalExit(tx *Transaction, s Snapshot, l executionLedger) error {
 	return nil
 }
 
-// reconcileTerminalMember is the branch of a member that ended in archived or
-// trash. No later round can start there, so it checks the end the move recorded
-// and the chain. Start facts and dispatch rounds no longer matter. Archive cleanup
-// may have removed the records of a card; its receipt stands in for them.
 func reconcileTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, old CoordinatorMember, o CoordinatorObservation) (m CoordinatorMember, err error) {
 	var hasRounds bool
 	if m, err = walkTerminalMember(ctx, tx, s, old, o, &hasRounds); err != nil {
@@ -216,8 +192,6 @@ func reconcileTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, o
 	return m, nil
 }
 
-// walkTerminalMember builds the mirror of a terminal member; hasRounds reports
-// whether the card has dispatch rounds, which move the mirror's round position.
 func walkTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, old CoordinatorMember, o CoordinatorObservation, hasRounds *bool) (m CoordinatorMember, err error) {
 	id := s.Entry.TaskID
 	if MetadataFrom(s.Text, FieldResult) == "" {
@@ -232,7 +206,7 @@ func walkTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, old Co
 	m = old
 	m.State, m.Revision, m.AwaitingStart, m.Blocked = s.Entry.State, s.Revision, false, nil
 	if s.Entry.State == "archived" {
-		receipt, e := readPruneReceipt(tx.root, id)
+		receipt, e := tx.readPruneReceiptTx(id)
 		if e != nil || receipt.TaskID == id {
 			return m, e
 		}
@@ -253,7 +227,7 @@ func walkTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, old Co
 		m.DeliveryCommit = ""
 	}
 	m.Handoffs = append(slices.Clone(old.Handoffs), handoffs...)
-	// The mirror keeps the last round as a record. Nothing here validates it.
+
 	rounds, err := dispatchRounds(tx, s)
 	if err != nil || len(rounds) == 0 {
 		return m, err
@@ -271,9 +245,6 @@ func walkTerminalMember(ctx context.Context, tx *Transaction, s Snapshot, old Co
 	return m, nil
 }
 
-// coordinatorAdvanceRounds walks the card's rounds from the mirror up to, but not
-// including, the bound round. Every walked round must be over: released, settled,
-// or replaced by the round after it. A round no reconcile saw counts the same.
 func coordinatorAdvanceRounds(tx *Transaction, s Snapshot, m *CoordinatorMember, old CoordinatorMember, rounds []Dispatch, bound string) error {
 	id := s.Entry.TaskID
 	position := int(old.DispatchSeq)
@@ -317,7 +288,7 @@ func coordinatorAdvanceRounds(tx *Transaction, s Snapshot, m *CoordinatorMember,
 			m.DeliveryCommit = d.Completed.DeliveryCommit
 		}
 	}
-	// An open round is not passed yet, so the next walk starts at it.
+
 	m.DispatchSeq = uint64(len(rounds))
 	if bound != "" {
 		m.DispatchSeq--

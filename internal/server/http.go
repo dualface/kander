@@ -17,16 +17,10 @@ import (
 	"github.com/dualface/kander/v2/internal/i18n"
 )
 
-// maxBody bounds one request body; card documents and reports stay far below.
 const maxBody = 32 << 20
 
-// maxWait bounds an event long poll.
 const maxWait = 60 * time.Second
 
-// Handler returns the /api/v1 routes wrapped with the shared serving-activation
-// startup lease publication barrier. All returned handlers share s.servingOnce
-// so delayed listening or concurrent Handler() construction cannot admit a
-// first HTTP request before the publication barrier completes.
 func (s *Server) Handler() http.Handler {
 	h := s.routes().handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +35,6 @@ type route struct {
 	authorized bool
 }
 
-// routeTable is the inventory used to mount and verify the same set of routes.
 type routeTable []route
 
 func (t *routeTable) HandleFunc(pattern string, handler http.HandlerFunc) {
@@ -66,13 +59,11 @@ func (s *Server) routes() routeTable {
 	return table
 }
 
-// Route describes the method and path pattern and whether it uses authorization.
 type Route struct {
 	Pattern    string
 	Authorized bool
 }
 
-// Routes returns a fresh inventory from the same registrations as Handler.
 func Routes() []Route {
 	table := (&Server{}).routes()
 	routes := make([]Route, 0, len(table))
@@ -119,8 +110,7 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		}
 		return outcome{status: http.StatusOK, body: info}
 	}))
-	// The project by its ID, for a client that holds the ID but not the name,
-	// such as kander gc matching a client project directory to its project.
+
 	s.projectRoute(mux, "GET /api/v1/projects/{project}", func(p *project, _ *http.Request) outcome {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -209,7 +199,12 @@ func (s *Server) registerRoutes(mux *routeTable) {
 		return p.reclaim(scopeOf(r), r.PathValue("task"), req)
 	})
 	s.projectRoute(mux, "GET "+task+"/execution/record", func(p *project, r *http.Request) outcome {
-		record, _, err := board.CurrentExecution(p.board, r.PathValue("task"))
+		var record board.ExecutionRecord
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			record, _, e = rd.CurrentExecutionFull(r.PathValue("task"))
+			return e
+		})
 		return result(http.StatusOK, record, err)
 	})
 	s.projectRoute(mux, "GET "+task+"/execution", func(p *project, r *http.Request) outcome {
@@ -290,8 +285,6 @@ func holderOf(r *http.Request) holder {
 	return h
 }
 
-// projectEvents and projectEventsHistory read from events.sqlite and never
-// touch the project board lock.
 const (
 	projectEvents        = "GET /api/v1/projects/{project}/events"
 	projectEventsHistory = "GET /api/v1/projects/{project}/events/history"
@@ -300,15 +293,14 @@ const (
 )
 
 func (s *Server) projectRoute(mux *routeTable, pattern string, fn func(*project, *http.Request) outcome) {
-	// The registered pattern decides the lock: a GET pattern also serves
-	// HEAD, and a request path ending in /events may still name a document.
+
 	read := strings.HasPrefix(pattern, http.MethodGet+" ") && pattern != projectEvents && pattern != projectEventsHistory && pattern != taskListRoute
 	mux.HandleFunc(pattern, s.domain(func(r *http.Request) outcome {
 		p, err := s.project(r.PathValue("project"))
 		if err != nil {
 			return outcome{err: err}
 		}
-		out := func() outcome {
+		return func() outcome {
 			if !read {
 				return fn(p, r)
 			}
@@ -318,18 +310,9 @@ func (s *Server) projectRoute(mux *routeTable, pattern string, fn func(*project,
 			defer p.unlockBoard()
 			return fn(p, r)
 		}()
-		if isPendingBoardTransaction(out.err) {
-			if err := p.lockBoard(); err == nil {
-				p.handOffPreparedRecords(out.err)
-				p.unlockBoard()
-			}
-		}
-		return out
 	}))
 }
 
-// domain wraps a domain route with the protocol handshake, the readiness
-// gate, embedding hooks, the body limit, and the access log.
 func (s *Server) domain(fn func(*http.Request) outcome) http.HandlerFunc {
 	return s.domainWithBodyLimit(maxBody, fn)
 }
@@ -351,7 +334,7 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 				r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 				request := s.withAttribution(r)
 				if s.hooks.AuthorizeAssignment != nil && s.hooks.Authorize != nil {
-					// Keep the same scope even if the registry changes between hooks.
+
 					request = request.WithContext(context.WithValue(request.Context(), requestScopeKey{}, scope))
 				}
 				if requiresEventProvenance(request) {
@@ -384,10 +367,6 @@ func (s *Server) domainWithBodyLimit(bodyLimit int64, fn func(*http.Request) out
 	}
 }
 
-// pollingRoutes are the routes clients call on a timer: the worker's renewals,
-// observations and request lists, and the subscribers' and the TUI's event
-// polls, snapshots and task lists. The observation ticket of an integration is
-// not one: a client takes it when it prepares or submits an integration step.
 var pollingRoutes = map[string]bool{
 	projectEvents: true,
 	allEvents:     true,
@@ -402,19 +381,14 @@ var pollingRoutes = map[string]bool{
 	"POST " + api.HostHeartbeatRoute:                                   true,
 }
 
-// slowRequest is the duration from which a polling request is logged like any
-// other request; tests replace it.
 var slowRequest = time.Second
 
-// requestLevel is the level of the request log line: DEBUG for a polling
-// request that succeeded in less than slowRequest, INFO otherwise. The time an
-// event poll asked to wait, at most maxWait, is not slowness and does not count.
 func requestLevel(r *http.Request, status int, elapsed time.Duration) slog.Level {
 	if !pollingRoutes[r.Pattern] || status >= http.StatusBadRequest {
 		return slog.LevelInfo
 	}
 	if r.Pattern == projectEvents || r.Pattern == allEvents || r.Pattern == "POST "+api.HostHeartbeatRoute {
-		// The route refused a malformed wait, so the status is already 400.
+
 		wait, _ := eventWait(r)
 		elapsed -= wait
 	}
@@ -424,8 +398,6 @@ func requestLevel(r *http.Request, status int, elapsed time.Duration) slog.Level
 	return slog.LevelDebug
 }
 
-// eventWait is the wait an event poll asks for, bounded by maxWait; no value
-// waits for nothing.
 func eventWait(r *http.Request) (time.Duration, error) {
 	raw := r.URL.Query().Get("wait")
 	if raw == "" {
@@ -438,7 +410,6 @@ func eventWait(r *http.Request) (time.Duration, error) {
 	return min(time.Duration(seconds)*time.Second, maxWait), nil
 }
 
-// failure converts an operation error to its API error and logs an internal one.
 func (s *Server) failure(r *http.Request, err error) *api.Error {
 	e := asAPIError(err)
 	if e.Code == api.CodeInternal {
@@ -448,8 +419,7 @@ func (s *Server) failure(r *http.Request, err error) *api.Error {
 }
 
 func decodeNewTask(r *http.Request) (api.NewTask, error) {
-	// Decode the description separately so JSON's replacement of invalid UTF-8
-	// cannot silently change the submitter's text. Other fields decode as before.
+
 	var wire struct {
 		api.NewTask
 		Description json.RawMessage `json:"description"`

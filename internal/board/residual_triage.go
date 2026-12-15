@@ -9,14 +9,10 @@ import (
 
 var residualLabelPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-// ValidResidualAuthorKind reports whether kind is a triage author kind.
 func ValidResidualAuthorKind(kind string) bool {
 	return admitResidualTriageAuthorKind(false, kind) == nil
 }
 
-// residualAuthor validates the author and the decision reference of a batch
-// through the residualledger kernel: a leader record needs a decision
-// reference, the other kinds take none, and acceptMode refuses agent records.
 func residualAuthorFor(acceptMode bool, kind, author, decision string) (string, string, error) {
 	if err := admitResidualTriageAuthorKind(acceptMode, kind); err != nil {
 		return "", "", err
@@ -38,8 +34,6 @@ func residualAuthorFor(acceptMode bool, kind, author, decision string) (string, 
 	return author, cleanDecision, nil
 }
 
-// TriageResiduals appends one batch of triage records of one author kind. The
-// whole batch is refused when one record breaks a rule; nothing is written then.
 func (tx *Transaction) TriageResiduals(kind string, entries []ResidualTriageInput, author, decision string, now time.Time) ([]ResidualTriage, error) {
 	author, decision, err := residualAuthorFor(false, kind, author, decision)
 	if err != nil {
@@ -82,10 +76,6 @@ func (tx *Transaction) TriageResiduals(kind string, entries []ResidualTriageInpu
 	return out, l.flush()
 }
 
-// AcceptResidualProposals appends, for every item whose pending proposal is
-// newer than its latest decision, a decision with the proposal's state,
-// reference and reason. Categories and Task of the filter narrow the items;
-// the other filter fields are ignored.
 func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilter, author, decision string, now time.Time) ([]ResidualTriage, error) {
 	author, decision, err := residualAuthorFor(true, kind, author, decision)
 	if err != nil {
@@ -118,10 +108,7 @@ func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilte
 			if !selectResidualAcceptItem(filter.Categories, item, proposal != nil) {
 				continue
 			}
-			// A proposal was valid when it was written, but its reference may
-			// have changed since, for example a duplicate's item replaced by a
-			// later completion record. Check it again as a decision written
-			// now would be; one stale proposal refuses the whole batch.
+
 			if _, err := l.validateTriage(ResidualTriageInput{ItemID: item.ItemID, State: proposal.State, Ref: proposal.Ref, Reason: proposal.Reason, Evidence: proposal.Evidence}); err != nil {
 				return nil, err
 			}
@@ -146,7 +133,6 @@ func (tx *Transaction) AcceptResidualProposals(kind string, filter ResidualFilte
 	return out, l.flush()
 }
 
-// liveItem returns the card file of an item that exists and was not replaced.
 func (l *residualLedger) liveItem(itemID string) (*residualCard, error) {
 	task, syntaxOK := residualTaskOf(itemID)
 	var c *residualCard
@@ -173,8 +159,6 @@ func (l *residualLedger) liveItem(itemID string) (*residualCard, error) {
 	return c, nil
 }
 
-// validateTriage checks one record against the rules of its state through the
-// residualledger kernel.
 func (l *residualLedger) validateTriage(in ResidualTriageInput) (ResidualTriageInput, error) {
 	if err := admitResidualTriageState(in.State); err != nil {
 		return in, err
@@ -190,8 +174,7 @@ func (l *residualLedger) validateTriage(in ResidualTriageInput) (ResidualTriageI
 	switch in.State {
 	case "covered", "carded":
 		if id, err := NormalizeTaskID(in.Ref); err == nil && id == in.Ref {
-			b, _ := scanTargetsOnce(l.tx.root, []string{id})
-			if _, err := Locate(b, id); err == nil {
+			if ok, err := l.tx.taskExistsTx(id); err == nil && ok {
 				refCardExists = true
 			}
 		}
@@ -225,7 +208,6 @@ func (l *residualLedger) appendTriage(c *residualCard, r ResidualTriage) (Residu
 	return r, nil
 }
 
-// taskIDs returns the cards of the ledger, or only task when it is given.
 func (l *residualLedger) taskIDs(task string) ([]string, error) {
 	if task != "" {
 		id, err := NormalizeTaskID(task)
@@ -269,14 +251,10 @@ func validateResidualFilter(f ResidualFilter) error {
 	return admitResidualListFilter(f, taskValid, groupValid, categoriesValid, badCategory)
 }
 
-// residualSelected applies a listing filter to one item via the residualledger
-// kernel.
 func residualSelected(f ResidualFilter, item ResidualItem, state string) bool {
 	return selectResidualListItem(f, item, state)
 }
 
-// ListResiduals returns the items a filter selects, ordered by card and write
-// order, with the state of each card.
 func ListResiduals(root string, f ResidualFilter) ([]ResidualView, error) {
 	if err := validateResidualFilter(f); err != nil {
 		return nil, err
@@ -310,8 +288,6 @@ func ListResiduals(root string, f ResidualFilter) ([]ResidualView, error) {
 	return out, err
 }
 
-// ReadResidual returns one item, including a replaced one, with every triage
-// record of it in write order.
 func ReadResidual(root, itemID string) (ResidualDetail, error) {
 	var detail ResidualDetail
 	task, ok := residualTaskOf(itemID)
@@ -349,8 +325,6 @@ func ReadResidual(root, itemID string) (ResidualDetail, error) {
 
 type residualTaskCard struct{ state, title string }
 
-// residualTaskCards reads the board state and title of each card. A card that
-// is no longer on the board, such as one cleaned out of trash, has neither.
 func residualTaskCards(root string, tasks []string) map[string]residualTaskCard {
 	cards := map[string]residualTaskCard{}
 	if len(tasks) == 0 {

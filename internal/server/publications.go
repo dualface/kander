@@ -2,12 +2,12 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,12 +38,12 @@ func payloadDigest(value any) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func (p *project) readPublication(id string) (api.Publication, error) {
+func (p *project) readPublicationTx(r *board.ReadTx, id string) (api.Publication, error) {
 	if !api.ValidIdentity(id) {
 		return api.Publication{}, apiError(api.CodeInvalidRequest, "invalid publication ID")
 	}
 	var value api.Publication
-	found, err := readJSON(p.root, servicePath(filepath.FromSlash(publicationName(id))), &value)
+	found, err := p.readServiceJSON(r, publicationName(id), &value)
 	if err != nil {
 		return value, err
 	}
@@ -53,8 +53,18 @@ func (p *project) readPublication(id string) (api.Publication, error) {
 	return value, nil
 }
 
-func (p *project) publicationBinding(id, operation string, request any, tasks []string) (api.Publication, error) {
-	value, err := p.readPublication(id)
+func (p *project) readPublication(id string) (api.Publication, error) {
+	var value api.Publication
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		value, e = p.readPublicationTx(r, id)
+		return e
+	})
+	return value, err
+}
+
+func (p *project) publicationBindingTx(r *board.ReadTx, id, operation string, request any, tasks []string) (api.Publication, error) {
+	value, err := p.readPublicationTx(r, id)
 	if err != nil {
 		return value, err
 	}
@@ -68,7 +78,7 @@ func (p *project) publicationBinding(id, operation string, request any, tasks []
 	return value, nil
 }
 
-func (p *project) validatePublication(tx *board.Transaction, value api.Publication) error {
+func (p *project) validatePublication(tx *board.Tx, value api.Publication) error {
 	if len(value.Members) == 0 {
 		if _, ok := p.stepPublication(projectPublication(&value, ""), reviewpublication.ValidateMember{RevMatch: true, Standing: true, ApprovalMatch: false}); !ok {
 			if !publicationIsPrepared(&value) {
@@ -90,7 +100,7 @@ func (p *project) validatePublication(tx *board.Transaction, value api.Publicati
 				ev.RevMatch = false
 				cause = err
 			} else {
-				claim, found, err := p.readClaim(member.TaskID)
+				claim, found, err := p.readClaimTx(&tx.ReadTx, member.TaskID)
 				if err != nil {
 					return err
 				}
@@ -123,10 +133,15 @@ func (p *project) validatePublication(tx *board.Transaction, value api.Publicati
 func (s *Server) publicationRoutes(mux *routeTable) {
 	const base = "/api/v1/projects/{project}/publications"
 	s.projectRoute(mux, "GET "+base+"/{publication}", func(p *project, r *http.Request) outcome {
-		value, err := p.readPublication(r.PathValue("publication"))
-		if err == nil {
-			value.CompactedRuns, value.CompactionErrors = p.compactedPublicationRuns(value)
-		}
+		var value api.Publication
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			value, e = p.readPublicationTx(rd, r.PathValue("publication"))
+			if e == nil {
+				value.CompactedRuns, value.CompactionErrors = p.compactedPublicationRunsTx(rd, value)
+			}
+			return e
+		})
 		return result(http.StatusOK, value, err)
 	})
 	s.publicationRosterRoute(mux, base)
@@ -163,43 +178,38 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 			return outcome{err: err}
 		}
 		defer p.unlockBoard()
-		value, err := p.readPublication(r.PathValue("publication"))
-		if err != nil {
-			return outcome{err: err}
-		}
-		st := projectPublication(&value, request.TaskID)
-		digestMatch := request.Digest == value.Digest
-		var member *api.PublicationMember
-		for i := range value.Members {
-			if value.Members[i].TaskID == request.TaskID {
-				member = &value.Members[i]
-				break
+		var value api.Publication
+		err := p.writeTx(r.Context(), func(tx *board.Tx) error {
+			var err error
+			value, err = p.readPublicationTx(&tx.ReadTx, r.PathValue("publication"))
+			if err != nil {
+				return err
 			}
-		}
-		memberMatch := member != nil && member.Revision == request.Revision && member.Generation == request.Generation
-		if _, ok := p.stepPublication(st, reviewpublication.Confirm{
-			DigestMatch:    digestMatch,
-			MemberMatch:    memberMatch,
-			RevMatch:       true,
-			HolderOk:       true,
-			GenMatch:       true,
-			RosterRevMatch: true,
-			RosterStanding: true,
-			SameApproval:   true,
-		}); !ok {
-			if !publicationIsPrepared(&value) || !digestMatch {
-				return outcome{err: apiError(api.CodeRevisionConflict, "publication material changed or was published")}
+			st := projectPublication(&value, request.TaskID)
+			digestMatch := request.Digest == value.Digest
+			var member *api.PublicationMember
+			for i := range value.Members {
+				if value.Members[i].TaskID == request.TaskID {
+					member = &value.Members[i]
+					break
+				}
 			}
-			return outcome{err: apiError(api.CodeEvidenceIncomplete, "confirmation does not match the prepared version")}
-		}
-		lockIDs, seenLock := make([]string, 0, len(value.Members)), map[string]bool{}
-		for _, m := range value.Members {
-			if m.TaskID != "" && !seenLock[m.TaskID] {
-				seenLock[m.TaskID] = true
-				lockIDs = append(lockIDs, m.TaskID)
+			memberMatch := member != nil && member.Revision == request.Revision && member.Generation == request.Generation
+			if _, ok := p.stepPublication(st, reviewpublication.Confirm{
+				DigestMatch:    digestMatch,
+				MemberMatch:    memberMatch,
+				RevMatch:       true,
+				HolderOk:       true,
+				GenMatch:       true,
+				RosterRevMatch: true,
+				RosterStanding: true,
+				SameApproval:   true,
+			}); !ok {
+				if !publicationIsPrepared(&value) || !digestMatch {
+					return apiError(api.CodeRevisionConflict, "publication material changed or was published")
+				}
+				return apiError(api.CodeEvidenceIncomplete, "confirmation does not match the prepared version")
 			}
-		}
-		err = p.boardTransaction(board.LockScope{Tasks: lockIDs, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
 			ev := reviewpublication.Confirm{
 				DigestMatch:    digestMatch,
 				MemberMatch:    memberMatch,
@@ -215,7 +225,7 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 			if snap, err := tx.Expect(request.TaskID, "", request.Revision); err != nil {
 				ev.RevMatch = false
 				cause = err
-			} else if c, err := p.requireHolder(request.TaskID, holderOf(r)); err != nil {
+			} else if c, err := p.requireHolderTx(&tx.ReadTx, request.TaskID, holderOf(r)); err != nil {
 				ev.HolderOk = false
 				cause = err
 			} else {
@@ -239,7 +249,7 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 						cause = err
 						break
 					}
-					mc, found, err := p.readClaim(m.TaskID)
+					mc, found, err := p.readClaimTx(&tx.ReadTx, m.TaskID)
 					if err != nil {
 						return err
 					}
@@ -277,22 +287,18 @@ func (s *Server) publicationRoutes(mux *routeTable) {
 			request.ClientID, request.ExecutionID, request.ConfirmedAt = claim.ClientID, claim.ExecutionID, p.server.now()
 			value.Approvals[request.TaskID] = request
 			value.Status = publicationStatusName(next.Status)
-			return stageJSON(tx, publicationName(value.ID), value)
+			return p.putServiceJSON(tx, publicationName(value.ID), value)
 		})
 		return result(http.StatusOK, value, err)
 	})
 }
 
-// compactedPublicationRuns lists the runs a material names that are compacted
-// now, and the runs whose state cannot be verified with the reason. The
-// material itself never changes, and a damaged receipt never hides it.
-func (p *project) compactedPublicationRuns(value api.Publication) ([]string, map[string]string) {
+func (p *project) compactedPublicationRunsTx(r *board.ReadTx, value api.Publication) ([]string, map[string]string) {
 	ids := map[string]bool{}
 	if id, ok := strings.CutPrefix(value.Operation, "review-publish:"); ok {
 		ids[id] = true
 	}
 	var material any
-	// A material that is no JSON names no run beyond its operation.
 	if json.Unmarshal(value.Payload, &material) == nil {
 		publicationRunReferences(material, "", ids)
 	}
@@ -302,7 +308,7 @@ func (p *project) compactedPublicationRuns(value api.Publication) ([]string, map
 		if !board.ValidReviewID(id) {
 			continue
 		}
-		ok, err := board.ReviewRunCompacted(p.board, id)
+		ok, err := r.ReviewRunCompacted(id)
 		if err != nil {
 			if failures == nil {
 				failures = map[string]string{}
@@ -317,12 +323,6 @@ func (p *project) compactedPublicationRuns(value api.Publication) ([]string, map
 	return compacted, failures
 }
 
-// publicationRunReferences collects the review runs a material names at any
-// depth, by the field names the review records use for them: run_id and
-// previous_run_id (prepare input, assign, disposition, interpret, map-legacy,
-// abandon, close roles and mechanical assessments, resolve-batch findings and
-// runs), run_ids, the keys and replacements of superseded_runs, and the failed
-// runs and their replacements of resolved_failures.
 func publicationRunReferences(value any, parent string, ids map[string]bool) {
 	add := func(v any) {
 		if id, ok := v.(string); ok && id != "" {
@@ -359,7 +359,6 @@ func publicationRunReferences(value any, parent string, ids map[string]bool) {
 	}
 }
 
-// preparePublication revalidates all member versions under the project lock.
 func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bool, rosterErr error) outcome {
 	pre := reviewpublication.Prepare{
 		Valid:           true,
@@ -373,7 +372,6 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 		preCause = rosterErr
 	}
 	var digest string
-	var ids []string
 	if pre.RosterOk {
 		if !api.ValidIdentity(request.ID) || !strings.HasPrefix(request.Operation, "review-") || len(request.Members) == 0 || len(request.Payload) == 0 {
 			pre.Valid = false
@@ -388,7 +386,6 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 		}
 	}
 	if pre.RosterOk && pre.Valid {
-		ids = make([]string, 0, len(request.Members))
 		seen := make(map[string]bool, len(request.Members))
 		for _, member := range request.Members {
 			if !api.ValidIdentity(member.TaskID) || seen[member.TaskID] || member.Revision == 0 || member.Generation == 0 {
@@ -397,15 +394,14 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 				break
 			}
 			seen[member.TaskID] = true
-			ids = append(ids, member.TaskID)
 		}
 	}
 	if _, err := p.decidePrepareNew(pre, preCause); err != nil {
 		return outcome{err: err}
 	}
 	value := api.Publication{PublicationPrepare: request, Digest: digest, Approvals: map[string]api.PublicationApproval{}, CreatedAt: p.server.now()}
-	err := p.boardTransaction(board.LockScope{Tasks: ids, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
-		existing, err := p.readPublication(request.ID)
+	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+		existing, err := p.readPublicationTx(&tx.ReadTx, request.ID)
 		if err == nil {
 			oldDigest, oldErr := payloadDigest(existing.PublicationPrepare)
 			newDigest, newErr := payloadDigest(request)
@@ -434,7 +430,7 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 				cause = err
 				break
 			}
-			claim, found, err := p.readClaim(member.TaskID)
+			claim, found, err := p.readClaimTx(&tx.ReadTx, member.TaskID)
 			if err != nil {
 				return err
 			}
@@ -453,7 +449,7 @@ func (p *project) preparePublication(request api.PublicationPrepare, rosterOk bo
 			return err
 		}
 		value.Status = status
-		return stageJSON(tx, publicationName(request.ID), value)
+		return p.putServiceJSON(tx, publicationName(request.ID), value)
 	})
 	return result(http.StatusOK, value, err)
 }

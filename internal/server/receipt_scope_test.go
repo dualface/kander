@@ -6,12 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -24,12 +21,8 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// contentKey has the shape of the worker's content key for a managed answer:
-// a key anyone who reads the request can compute before the holder sends it.
 const contentKey = "answer-0123456789abcdef0123456789abcdef"
 
-// scopeFixture is a project with one claimed task and an open request to its
-// holder.
 type scopeFixture struct {
 	server  *Server
 	http    *httptest.Server
@@ -70,13 +63,10 @@ func newScopeFixture(t *testing.T, hooks Hooks) *scopeFixture {
 	return &scopeFixture{server: s, http: h, project: proj, holder: holder, other: other, task: task, proof: client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}, request: request}
 }
 
-// answer is the holder's managed answer to the open request.
 func (f *scopeFixture) answer(note string) api.CollabAnswer {
 	return api.CollabAnswer{ExpectedRevision: f.request.Revision, Status: api.RequestDone, Note: note}
 }
 
-// post sends one write as raw HTTP and returns the status and the exact body.
-// An empty token sends no claim headers.
 func (f *scopeFixture) post(t *testing.T, path, key, token string, generation uint64, body any, header ...string) (int, []byte) {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -114,7 +104,6 @@ func (f *scopeFixture) answerPath() string {
 	return "/tasks/" + f.task + "/requests/" + f.request.ID + "/answer"
 }
 
-// stored is the request record the server holds now.
 func (f *scopeFixture) stored(t *testing.T) api.CollabRequest {
 	t.Helper()
 	requests, err := f.holder.Requests(t.Context(), f.task)
@@ -139,9 +128,6 @@ func errorCode(t *testing.T, raw []byte) string {
 	return e.Code
 }
 
-// B1: a caller without the claim token who writes the holder's predictable
-// key on another route first no longer turns the holder's answer into
-// idempotency_mismatch (Security-001).
 func TestReceiptScopeKeepsAnotherRouteFromTakingTheHoldersKey(t *testing.T) {
 	f := newScopeFixture(t, Hooks{})
 	if _, err := f.other.CreateRequest(t.Context(), contentKey, f.task, api.NewCollabRequest{Kind: api.RequestNote, Message: "taken first", TargetGeneration: f.proof.Generation}); err != nil {
@@ -156,9 +142,6 @@ func TestReceiptScopeKeepsAnotherRouteFromTakingTheHoldersKey(t *testing.T) {
 	}
 }
 
-// B2 and B2b: a caller without the token, or with a token of its own, that
-// sends the holder's key and body to the same route gets its own refusal; the
-// holder's later answer runs instead of replaying that refusal.
 func TestReceiptScopeKeepsAnotherCallersRefusalFromTheHolder(t *testing.T) {
 	for name, token := range map[string]string{
 		"no token":    "",
@@ -179,12 +162,8 @@ func TestReceiptScopeKeepsAnotherCallersRefusalFromTheHolder(t *testing.T) {
 	}
 }
 
-// claimRefusals are the codes a write gets for credentials that do not hold
-// the claim.
 var claimRefusals = []string{api.CodeClaimRequired, api.CodeHeldByOther, api.CodeLeaseInvalid, api.CodeTakenOver}
 
-// B3 and B9: the holder's retry of the same key and body replays the first
-// answer byte for byte and applies it once; no receipt holds the token.
 func TestReceiptScopeReplaysTheSameCallersRetry(t *testing.T) {
 	f := newScopeFixture(t, Hooks{})
 	cursor := mustHeadCursor(t, f.server.events)
@@ -210,22 +189,23 @@ func TestReceiptScopeReplaysTheSameCallersRetry(t *testing.T) {
 	if written != 1 {
 		t.Fatalf("request events = %d, want 1: %+v", written, page.Events)
 	}
-	err := filepath.WalkDir(filepath.Join(f.project.root, servicePath("receipts")), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
+	err := f.project.readTx(t.Context(), func(rd *board.ReadTx) error {
+		rows, e := rd.ListReceipts()
+		if e != nil {
+			return e
 		}
-		data, err := os.ReadFile(path)
-		if err == nil && strings.Contains(string(data), f.proof.Token) {
-			t.Errorf("receipt %s holds the claim token", path)
+		for _, row := range rows {
+			if strings.Contains(string(row.Payload), f.proof.Token) {
+				t.Errorf("receipt %s holds the claim token", row.ReceiptKey)
+			}
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-// B4: inside one scope a key reused with another body is still refused.
 func TestReceiptScopeRefusesAnotherBodyInTheSameScope(t *testing.T) {
 	f := newScopeFixture(t, Hooks{})
 	if _, err := f.holder.AnswerRequest(t.Context(), contentKey, f.task, f.request.ID, f.answer("fixed and verified"), f.proof); err != nil {
@@ -237,12 +217,11 @@ func TestReceiptScopeRefusesAnotherBodyInTheSameScope(t *testing.T) {
 	}
 }
 
-// callerHeader carries the caller a test host attributes a request to.
 const callerHeader = "X-Test-Caller"
 
 func attributedHooks() Hooks {
 	return Hooks{Attribution: func(ctx context.Context) (string, bool) {
-		// The fixture's own setup sends no test caller; it is the owner.
+
 		if caller, _ := ctx.Value(testCallerKey{}).(string); caller != "" {
 			return caller, true
 		}
@@ -252,20 +231,12 @@ func attributedHooks() Hooks {
 
 type testCallerKey struct{}
 
-// attributedHandler puts the caller of the test header into the context the
-// attribution hook reads, as an embedding host's authentication would.
 func attributedHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), testCallerKey{}, r.Header.Get(callerHeader))))
 	})
 }
 
-// B10: the request ID derives from the key alone. Another attributed caller
-// that sends the key of an existing request, with another body or the same
-// one, and for a plain request or a dispatch proposal, is refused; the request
-// stays as it was and no request event is added. Each case starts from its own
-// state, so the refusal comes from the creation itself, never from a receipt of
-// an earlier attempt.
 func TestReceiptScopeKeepsAKeyDerivedRequestFromAnotherScope(t *testing.T) {
 	for _, dispatch := range []bool{false, true} {
 		for _, same := range []bool{false, true} {
@@ -314,9 +285,6 @@ func TestReceiptScopeKeepsAKeyDerivedRequestFromAnotherScope(t *testing.T) {
 	}
 }
 
-// A key may spell out the printable part of a scoped receipt encoding. The
-// legacy receipt of such a key, left by a server before the receipt scopes,
-// never shares a file with the scoped receipt of the request it spells.
 func TestReceiptScopeNeverSharesAFileWithALegacyReceipt(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	t.Cleanup(func() { h.Close(); _ = s.Close() })
@@ -331,7 +299,7 @@ func TestReceiptScopeNeverSharesAFileWithALegacyReceipt(t *testing.T) {
 	if !api.ValidIdentity(spelled) {
 		t.Fatalf("%q is no key", spelled)
 	}
-	if err := writeJSON(proj.root, legacyReceiptPath(spelled), receipt{Key: spelled, Operation: "assign:" + id, Digest: "d", Status: receiptDone, HTTP: http.StatusOK, Body: json.RawMessage(`{}`)}); err != nil {
+	if err := proj.writeReceipt(legacyReceipt(spelled), receipt{Key: spelled, Operation: "assign:" + id, Digest: "d", Status: receiptDone, HTTP: http.StatusOK, Body: json.RawMessage(`{}`)}); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := p.Move(t.Context(), "k", id, api.Move{State: "backlog", ExpectedRevision: &shown.Revision}, nil)
@@ -340,9 +308,6 @@ func TestReceiptScopeNeverSharesAFileWithALegacyReceipt(t *testing.T) {
 	}
 }
 
-// The release record of an execution is named by the key alone. A later
-// generation's release with the same key runs in another receipt scope and is
-// refused; the earlier generation's record stays as it was.
 func TestReceiptScopeKeepsTheReleaseRecordOfAnEarlierGeneration(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	t.Cleanup(func() { h.Close(); _ = s.Close() })
@@ -367,9 +332,16 @@ func TestReceiptScopeKeepsTheReleaseRecordOfAnEarlierGeneration(t *testing.T) {
 	if err := release(client.Claim{Token: first.Token, Generation: first.Claim.Generation}); err != nil {
 		t.Fatal(err)
 	}
-	record := filepath.Join(proj.root, servicePath("releases", id, digest("shared-release")+".json"))
-	recorded, err := os.ReadFile(record)
-	if err != nil {
+	relPath := "releases/" + id + "/" + digest("shared-release") + ".json"
+	var recorded []byte
+	if err := proj.readTx(t.Context(), func(rd *board.ReadTx) error {
+		data, found, e := rd.ReadGroupDocument(serviceGroup, relPath)
+		if e != nil || !found {
+			t.Fatalf("read release record: found=%t err=%v", found, e)
+		}
+		recorded = data
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	second, err := p.Takeover(t.Context(), "", id, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-b", Owner: "claude", Decision: "test takeover", ExpectedGeneration: first.Claim.Generation})
@@ -380,13 +352,17 @@ func TestReceiptScopeKeepsTheReleaseRecordOfAnEarlierGeneration(t *testing.T) {
 	if !api.IsCode(err, api.CodeIdempotencyMismatch) {
 		t.Fatalf("second release = %v, want idempotency_mismatch", err)
 	}
-	if after, err := os.ReadFile(record); err != nil || !bytes.Equal(after, recorded) {
-		t.Fatalf("the earlier release record changed: %s %v", after, err)
+	if err := proj.readTx(t.Context(), func(rd *board.ReadTx) error {
+		after, found, e := rd.ReadGroupDocument(serviceGroup, relPath)
+		if e != nil || !found || !bytes.Equal(after, recorded) {
+			t.Fatalf("the earlier release record changed: %s %v", after, e)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// legacyMove writes a receipt where a server before the receipt scopes kept
-// the receipt of key, for a move of the fixture's task to backlog.
 func legacyMove(t *testing.T, proj *project, key, id string, move api.Move, r receipt) {
 	t.Helper()
 	r.Key = key
@@ -394,13 +370,11 @@ func legacyMove(t *testing.T, proj *project, key, id string, move api.Move, r re
 		r.Operation = "move:" + id
 	}
 	r.Digest = requestDigest(r.Operation, move)
-	if err := writeJSON(proj.root, legacyReceiptPath(key), r); err != nil {
+	if err := proj.writeReceipt(legacyReceipt(key), r); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// B6: a done receipt an older server wrote for the same operation and body
-// still answers the retry, and the operation does not run.
 func TestReceiptScopeReplaysALegacyReceiptOfTheSameRequest(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	t.Cleanup(func() { h.Close(); _ = s.Close() })
@@ -428,8 +402,6 @@ func TestReceiptScopeReplaysALegacyReceiptOfTheSameRequest(t *testing.T) {
 	}
 }
 
-// B7: a pending receipt an older server left for an applied move is finished
-// from the card state on retry; the move takes effect once.
 func TestReceiptScopeFinishesALegacyPendingReceipt(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	t.Cleanup(func() { h.Close(); _ = s.Close() })
@@ -441,9 +413,18 @@ func TestReceiptScopeFinishesALegacyPendingReceipt(t *testing.T) {
 	}
 	move := api.Move{State: "backlog", ExpectedRevision: &shown.Revision}
 	legacyMove(t, proj, "legacy-pending", id, move, receipt{Status: receiptPending})
-	view, _ := board.LoadBoard(proj.board)
-	entry, _ := board.Locate(view, id)
-	if _, err := board.MoveWithOptions(entry, proj.board, "backlog", board.MoveOptions{}); err != nil {
+	if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+		view, err := tx.BoardView()
+		if err != nil {
+			return err
+		}
+		entry, err := board.Locate(view, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.MoveEntry(entry, "backlog", board.MoveOptions{})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	applied, err := p.Show(t.Context(), id)
@@ -454,14 +435,11 @@ func TestReceiptScopeFinishesALegacyPendingReceipt(t *testing.T) {
 	if err != nil || moved.State != "backlog" || moved.Revision != applied.Revision {
 		t.Fatalf("retry = %+v %v, want the applied move at revision %d", moved, err, applied.Revision)
 	}
-	var finished receipt
-	if found, err := readJSON(proj.root, scopedReceiptPath("move:"+id, "legacy-pending", ""), &finished); err != nil || !found || finished.Status != receiptDone {
+	if finished, found, err := proj.readReceipt(scopedReceiptPath("move:"+id, "legacy-pending", "")); err != nil || !found || finished.Status != receiptDone {
 		t.Fatalf("the scoped receipt was not finished: %+v %t %v", finished, found, err)
 	}
 }
 
-// B8: a legacy receipt of another operation under the key may be another
-// caller's; it is ignored instead of refusing the request.
 func TestReceiptScopeIgnoresALegacyReceiptOfAnotherOperation(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	t.Cleanup(func() { h.Close(); _ = s.Close() })
@@ -479,8 +457,6 @@ func TestReceiptScopeIgnoresALegacyReceiptOfAnotherOperation(t *testing.T) {
 	}
 }
 
-// A scoped receipt expires by the same rule as a legacy one: the done
-// receipts of an archived card go together once they are older than the age.
 func TestServerGCExpiresScopedAndLegacyReceiptsAlike(t *testing.T) {
 	f := newGCFixture(t)
 	p := f.project("demo")
@@ -500,16 +476,13 @@ func TestServerGCExpiresScopedAndLegacyReceiptsAlike(t *testing.T) {
 	legacy := receipt{Key: "legacy-put", Operation: operation, Digest: "d", Status: receiptDone, CreatedAt: f.clock.now().UTC()}
 	scoped := legacy
 	scoped.Schema, scoped.Key = receiptSchema, "scoped-put"
-	paths := []string{legacyReceiptPath(legacy.Key), scopedReceiptPath(operation, scoped.Key, "")}
+	ats := []receiptAt{legacyReceipt(legacy.Key), (receiptScope{key: scoped.Key}).receipt(operation)}
 	for i, r := range []receipt{legacy, scoped} {
-		if err := writeJSON(proj.root, paths[i], r); err != nil {
-			t.Fatal(err)
-		}
+		writeSQLitePendingReceipt(t, proj, ats[i], r)
 	}
 	present := func() (n int) {
-		files := receiptFiles(t, f.s, "demo")
-		for _, path := range paths {
-			if _, ok := files[filepath.Base(path)]; ok {
+		for _, at := range ats {
+			if receiptExistsInProject(t, proj, at.key()) {
 				n++
 			}
 		}

@@ -2,12 +2,11 @@ package server_test
 
 import (
 	"maps"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 )
 
@@ -46,20 +45,30 @@ func TestLocalStartOrderHostRestriction(t *testing.T) {
 
 func localOrderRecords(t *testing.T, boardPath string) map[string]string {
 	t.Helper()
-	root := filepath.Join(boardPath, ".kander", "groups", "00000000-service-group")
 	records := map[string]string{}
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+	if err := board.WithReadOnlySnapshot(boardPath, func(r *board.ReadTx) error {
+		orders, err := r.ListStartOrders("", "")
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			return nil
+		for _, o := range orders {
+			records["start-orders/"+o.OrderID] = string(o.Payload)
 		}
-		data, err := os.ReadFile(path)
-		records[path] = string(data)
-		return err
-	})
-	if err != nil {
+		docs, err := r.ListGroupDocuments("00000000-service-group", "")
+		if err != nil {
+			return err
+		}
+		for _, doc := range docs {
+			data, ok, err := r.ReadGroupDocument("00000000-service-group", doc)
+			if err != nil {
+				return err
+			}
+			if ok {
+				records["group/"+doc] = string(data)
+			}
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return records

@@ -10,8 +10,6 @@ import (
 	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
-// DispatchTermination preserves the explicit terminal decision independently of
-// mutable dispatch state. Legacy releases retain the already-terminal facts.
 type DispatchTermination struct {
 	Authorization ExecutionAuthorization `json:"authorization"`
 	State         DispatchState          `json:"state"`
@@ -20,7 +18,6 @@ type DispatchTermination struct {
 	Decision      string                 `json:"decision_reference,omitempty"`
 }
 
-// DispatchRelease binds the removal of authority to one card revision and cycle.
 type DispatchRelease struct {
 	Termination  DispatchTermination `json:"termination"`
 	Cycle        string              `json:"cycle"`
@@ -30,10 +27,11 @@ type DispatchRelease struct {
 	Legacy       bool                `json:"legacy,omitempty"`
 }
 
-// EndDispatch records explicit termination and removes the active binding in
-// one transaction. A legacy terminal binding needs a decision to release only,
-// and so does ending an accepted round.
 func EndDispatchWithTransaction(root, task, id string, expected uint64, state DispatchState, reason string, decisions []string, extensions ...TransactionExtension) error {
+	return endDispatchWithRunner(fileTxRunner(root), task, id, expected, state, reason, decisions, extensions...)
+}
+
+func endDispatchWithRunner(run txRunner, task, id string, expected uint64, state DispatchState, reason string, decisions []string, extensions ...TransactionExtension) error {
 	decision := ""
 	if len(decisions) > 1 {
 		return dispatchError(id)
@@ -44,7 +42,7 @@ func EndDispatchWithTransaction(root, task, id string, expected uint64, state Di
 	if (state != DispatchFailed && state != DispatchCancelled) || strings.TrimSpace(reason) == "" || !utf8.ValidString(reason) || !utf8.ValidString(decision) {
 		return dispatchError(id)
 	}
-	return WithTransaction(root, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
+	return run(nil, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
 		d, err := readDispatch(tx, task, id)
 		if err != nil {
 			return err
@@ -53,11 +51,7 @@ func EndDispatchWithTransaction(root, task, id string, expected uint64, state Di
 		if err != nil {
 			return err
 		}
-		// The kernel decides, in the order the checks have always run: the
-		// revision, the binding, and the phase; the cycle; then the decision
-		// that ending an accepted round needs, or the one a legacy terminal
-		// round needs to be released with its own state. The first probes
-		// take a matching state and a decision, so each sees its facts alone.
+
 		legacy := d.State == DispatchFailed || d.State == DispatchCancelled
 		decided := strings.TrimSpace(decision) != ""
 		v := projectDispatch(s, &d)
@@ -79,8 +73,7 @@ func EndDispatchWithTransaction(root, task, id string, expected uint64, state Di
 		}
 		next, ok := v.next(end(true, decided, state == DispatchFailed))
 		if !ok {
-			// Unbinding an accepted round leaves its executor running with no
-			// fence, so somebody must have decided that.
+
 			if d.State == DispatchAccepted {
 				return kanbanError("board.dispatch_end_decision_required", id)
 			}

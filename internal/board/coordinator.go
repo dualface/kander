@@ -10,16 +10,12 @@ import (
 	"strings"
 )
 
-// CoordinatorAuthority fences checkpoint writers only. It grants no task,
-// integration, transport or cleanup authority.
 type CoordinatorAuthority struct {
 	Owner string `json:"owner"`
 	Token string `json:"token"`
 	Epoch uint64 `json:"epoch"`
 }
 
-// CoordinatorCheckpoint is a cursor over producer-owned facts, not a task state
-// or a replacement for review originals. Every path is relative to its task.
 type CoordinatorCheckpoint struct {
 	ContentHash     string                       `json:"content_hash"`
 	Schema          int                          `json:"schema"`
@@ -48,25 +44,20 @@ type CoordinatorMember struct {
 	DeliveryCommit     string               `json:"delivery_commit,omitempty"`
 	Dispatch           *CoordinatorDispatch `json:"dispatch,omitempty"`
 	Review             *CoordinatorReview   `json:"review,omitempty"`
-	// Blocked is recomputed on every reconcile: the member stays at its last good
-	// mirror, and the next reconcile that accepts it clears the field.
+
 	Blocked *CoordinatorBlock `json:"blocked,omitempty"`
-	// Confirmed names the recovery that accepted a finished member as it is.
+
 	Confirmed *CoordinatorConfirmation `json:"confirmed,omitempty"`
-	// UnrecordedReclaims lists the reclaims of 1.0.0 on the chain of this member.
-	// They changed the cycle with no handoff, so they have no decision record.
+
 	UnrecordedReclaims []CoordinatorUnrecordedReclaim `json:"unrecorded_reclaims,omitempty"`
 }
 
-// CoordinatorUnrecordedReclaim names one synthesized reclaim link by its cycles and
-// the record it leads to.
 type CoordinatorUnrecordedReclaim struct {
 	FromCycle string `json:"from_cycle"`
 	ToCycle   string `json:"to_cycle"`
 	Record    string `json:"record"`
 }
 
-// CoordinatorBlock says why reconcile did not accept a member.
 type CoordinatorBlock struct {
 	Reason string `json:"reason"`
 }
@@ -103,8 +94,6 @@ type CoordinatorClaim struct {
 	Members          []string `json:"members"`
 }
 
-// CoordinatorObservation names exactly the round the caller is reconciling.
-// A new current dispatch is never adopted merely because an event mentions it.
 type CoordinatorObservation struct {
 	Revision       uint64 `json:"revision"`
 	DispatchID     string `json:"dispatch_id,omitempty"`
@@ -121,40 +110,27 @@ type CoordinatorReconcile struct {
 	Members          map[string]CoordinatorObservation `json:"members"`
 }
 
-// CoordinatorGitFacts passes validated originals to the Git-aware consumer.
-// Checkpoints retain only relative references, never these copied reports.
 type CoordinatorGitFacts struct {
 	Integration DispatchIntegration
 	Closures    []ReviewClosure
 	Delivery    *CoordinatorDelivery
-	// IntegrationTarget is the card's target field, empty for the mainline
-	// branch. It is read from the card, never from the integration record.
+
 	IntegrationTarget string `json:",omitempty"`
 }
 
-// CoordinatorDelivery binds a first delivery to the card's recorded branch and
-// current revision. It is not evidence that the group received that commit.
 type CoordinatorDelivery struct {
 	TaskID string
 	Branch string
 	Commit string
 }
 
-// checkpointSchema 4 adds member removal records; schema 3 added blocked members
-// and recovery records; schema 2 added the chain positions of a mirror. Older
-// checkpoints stay readable and upgrade on the first write that publishes.
 const checkpointSchema = 4
 
 func coordinatorError(detail string) error { return kanbanError("board.coordinator_conflict", detail) }
 func coordinatorHash(v any) string         { b, _ := json.Marshal(v); return messageHash(string(b)) }
 
-// missingHandoffError refuses an execution cycle change that no lifecycle handoff
-// records. Its text is the coordinator conflict with a fixed detail.
 func missingHandoffError() error { return kanbanError("board.coordinator_missing_handoff") }
 
-// blockReason is the reason a checkpoint keeps for a member it did not accept. A
-// cycle change without a handoff never reconciles by itself, and its only exit
-// loosens checks, so the reason adds that exit after the user's decision.
 func blockReason(err error) string {
 	var e *Error
 	if errors.As(err, &e) && e.Code == "board.coordinator_missing_handoff" {
@@ -163,15 +139,10 @@ func blockReason(err error) string {
 	return err.Error()
 }
 
-// memberRevisionPrefix starts the refusal of a card below its mirror.
 func memberRevisionPrefix(id string) string {
 	return "member revision or execution cycle changed: " + id + ": "
 }
 
-// keepBlockReason keeps the reason a member was first blocked with while the same
-// card stays below its mirror. The text names the revision the card had, which
-// moves with every write to the card, and a changed text would raise the
-// checkpoint revision for a block that did not change.
 func keepBlockReason(old *CoordinatorBlock, fresh, id string) string {
 	prefix := memberRevisionPrefix(id)
 	if old != nil && strings.Contains(old.Reason, prefix) && strings.Contains(fresh, prefix) {
@@ -233,13 +204,10 @@ func putCheckpoint(tx *Transaction, c *CoordinatorCheckpoint) error {
 	return tx.PutGroup(c.GroupID, "checkpoint.json", reviewJSON(c))
 }
 
-// ReadCoordinatorCheckpoint reads only a committed cursor; pending transactions
-// fail explicitly and require the existing init maintenance protocol.
 func ReadCoordinatorCheckpoint(root, group string) (c CoordinatorCheckpoint, err error) {
 	return ReadCoordinatorCheckpointContext(context.Background(), root, group)
 }
 
-// ReadCoordinatorCheckpointContext bounds contention during recovery reads.
 func ReadCoordinatorCheckpointContext(ctx context.Context, root, group string) (c CoordinatorCheckpoint, err error) {
 	err = WithTransactionContext(ctx, root, LockScope{Groups: []string{group}, ReadOnly: true}, func(tx *Transaction) error {
 		var exists bool
@@ -252,8 +220,6 @@ func ReadCoordinatorCheckpointContext(ctx context.Context, root, group string) (
 	return
 }
 
-// ReadBlockedMembers adds the blocked members of a group and their reasons to
-// into. A group with no checkpoint has none.
 func ReadBlockedMembers(ctx context.Context, root, group string, into map[string]string) error {
 	return WithTransactionContext(ctx, root, LockScope{Groups: []string{group}, ReadOnly: true}, func(tx *Transaction) error {
 		c, exists, err := readCheckpoint(tx, group)
@@ -267,9 +233,11 @@ func ReadBlockedMembers(ctx context.Context, root, group string, into map[string
 	})
 }
 
-// ClaimCoordinator creates a checkpoint or explicitly fences an earlier writer
-// under group CAS. Replaying an identical claim preserves its epoch and cursor.
 func ClaimCoordinatorWithTransaction(ctx context.Context, root string, r CoordinatorClaim, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
+	return claimCoordinatorWithRunner(ctx, fileTxRunner(root), r, extensions...)
+}
+
+func claimCoordinatorWithRunner(ctx context.Context, runFn txRunner, r CoordinatorClaim, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
 	ids, err := orderedIDs(r.Members, false)
 	if err != nil {
 		return c, err
@@ -278,7 +246,7 @@ func ClaimCoordinatorWithTransaction(ctx context.Context, root string, r Coordin
 		return c, coordinatorError("claim identity, basis or members")
 	}
 	r.Members = ids
-	err = WithTransactionContext(ctx, root, LockScope{Groups: []string{r.GroupID, taskStartGroup}, Tasks: ids, ExclusiveBoard: true}, func(tx *Transaction) error {
+	err = runFn(ctx, LockScope{Groups: []string{r.GroupID, taskStartGroup}, Tasks: ids, ExclusiveBoard: true}, func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(c) }()
 		if err := ctx.Err(); err != nil {
 			return err
@@ -332,12 +300,8 @@ func ClaimCoordinatorWithTransaction(ctx context.Context, root string, r Coordin
 	return
 }
 
-// coordinatorMembership runs under the board lock: shared while reconcile
-// collects Git facts, exclusive for claim and for the reconcile pass that
-// commits. Either freezes topology while metadata is read and rejects partial
-// or ambiguous membership.
 func coordinatorMembership(tx *Transaction, group string, ids []string) error {
-	b, err := scan(tx.root)
+	b, err := tx.scanBoard()
 	if err != nil {
 		return err
 	}
@@ -346,7 +310,7 @@ func coordinatorMembership(tx *Transaction, group string, ids []string) error {
 	}
 	actual := []string{}
 	for id, entry := range b.Entries {
-		text, e := readCardText(entry)
+		text, e := tx.readScannedCardText(b, id, entry)
 		if e != nil {
 			return e
 		}
@@ -361,37 +325,24 @@ func coordinatorMembership(tx *Transaction, group string, ids []string) error {
 	return nil
 }
 
-// errGitFactsChanged is not a verdict on a member: the board moved between the
-// passes, so the whole request retries.
 var errGitFactsChanged = coordinatorError("Git facts changed after verification")
 
-// checkedGitFact is one collected fact and the verdict of the unlocked check.
 type checkedGitFact struct {
 	facts CoordinatorGitFacts
 	err   error
 }
 
-// coordinatorPass carries one run over the members. verify is nil for a caller
-// without Git access. evidence collects what the pass may publish.
 type coordinatorPass struct {
 	group    string
 	verify   func(context.Context, CoordinatorGitFacts) error
 	evidence []WrapUpGitEvidence
 }
 
-// ReconcileCoordinator uses the same path for snapshots and every later event.
-// The verifier is the Git-aware consumer; it must be read-only. It runs with no
-// board, group, task or journal lock held, so Git subprocesses never block
-// readers: a shared-lock pass collects the facts to verify, the verifier checks
-// them unlocked, and the exclusive pass repeats the same reconciliation and
-// commits only with verdicts on the facts it needs. A board change in between
-// fails through the card revision or checkpoint CAS; changed Git facts behind an
-// unchanged revision fail as a coordinator conflict.
-//
-// Each member is judged alone. A member that fails stays at its last mirror with
-// the reason in blocked, and the others advance. The checkpoint is published
-// either way; a *CoordinatorBlockedError reports that every member is blocked.
 func ReconcileCoordinatorWithTransaction(ctx context.Context, root string, r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
+	return reconcileCoordinatorWithRunner(ctx, fileTxRunner(root), r, verify, extensions...)
+}
+
+func reconcileCoordinatorWithRunner(ctx context.Context, runFn txRunner, r CoordinatorReconcile, verify func(context.Context, CoordinatorGitFacts) error, extensions ...TransactionExtension) (c CoordinatorCheckpoint, err error) {
 	ids := make([]string, 0, len(r.Members))
 	for id := range r.Members {
 		ids = append(ids, id)
@@ -419,7 +370,7 @@ func ReconcileCoordinatorWithTransaction(ctx context.Context, root string, r Coo
 	}
 	readOnly := scope
 	readOnly.ExclusiveBoard, readOnly.ReadOnly, readOnly.validateMutable = false, true, true
-	err = WithTransactionContext(ctx, root, readOnly, func(tx *Transaction) error {
+	err = runFn(ctx, readOnly, func(tx *Transaction) error {
 		_, _, e := reconcileCheckpoint(ctx, tx, r, ids, &coordinatorPass{group: r.GroupID, verify: collect})
 		return e
 	})
@@ -432,7 +383,7 @@ func ReconcileCoordinatorWithTransaction(ctx context.Context, root string, r Coo
 			return c, err
 		}
 	}
-	err = WithTransactionContext(ctx, root, scope, func(tx *Transaction) error {
+	err = runFn(ctx, scope, func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(c) }()
 		pass := &coordinatorPass{group: r.GroupID, verify: compare}
 		var changed bool
@@ -459,7 +410,6 @@ func ReconcileCoordinatorWithTransaction(ctx context.Context, root string, r Coo
 	return c, nil
 }
 
-// BlockedMembers lists the members the last reconcile did not accept.
 func (c CoordinatorCheckpoint) BlockedMembers() []string {
 	blocked := []string{}
 	for _, id := range checkpointIDs(c) {
@@ -470,15 +420,11 @@ func (c CoordinatorCheckpoint) BlockedMembers() []string {
 	return blocked
 }
 
-// CoordinatorBlockedError reports a reconcile that accepted no member. The
-// checkpoint it returns beside this error is committed and names each reason.
 type CoordinatorBlockedError struct {
 	Group  string
 	Reason string
 }
 
-// Error shows the first line of the reason. A reason of several lines, such as
-// the problem list of dispatch evidence, is complete only in the checkpoint.
 func (e *CoordinatorBlockedError) Error() string {
 	first, _, more := strings.Cut(e.Reason, "\n")
 	text := t("board.coordinator_all_blocked", e.Group, first)
@@ -488,9 +434,6 @@ func (e *CoordinatorBlockedError) Error() string {
 	return text
 }
 
-// coordinatorRequestFailure reports an error that says nothing about the member
-// it surfaced on: the observation went stale or the run was cut short. The whole
-// request fails and retries, so no member reads as blocked for it.
 func coordinatorRequestFailure(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errGitFactsChanged) {
 		return true
@@ -499,9 +442,6 @@ func coordinatorRequestFailure(err error) bool {
 	return errors.As(err, &e) && (e.Code == "board.transaction_conflict" || e.Code == "board.transaction_pending")
 }
 
-// reconcileCheckpoint validates the request and members against the board and
-// returns the next checkpoint. It stages no write; changed reports whether the
-// caller must publish the returned checkpoint.
 func reconcileCheckpoint(ctx context.Context, tx *Transaction, r CoordinatorReconcile, ids []string, pass *coordinatorPass) (c CoordinatorCheckpoint, changed bool, err error) {
 	c, exists, err := readCheckpoint(tx, r.GroupID)
 	if err != nil {
@@ -511,8 +451,7 @@ func reconcileCheckpoint(ctx context.Context, tx *Transaction, r CoordinatorReco
 	if g.refuseAuthority(c, r) {
 		return c, false, authorityRefusal(c, exists, r)
 	}
-	// A lost response may retry the same request, but evidence is still
-	// revalidated before returning its existing result.
+
 	if g.refuseRevision(c, r) {
 		return c, false, checkpointRevisionRefusal(c, r)
 	}

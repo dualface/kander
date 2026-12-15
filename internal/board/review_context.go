@@ -3,19 +3,18 @@ package board
 import (
 	"fmt"
 	"strings"
-
-	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// ReadReviewInput reads the frozen input even after a crash before finalization.
 func ReadReviewInput(root, id, name string) (data []byte, err error) {
+	return readReviewInputWithRunner(fileTxRunner(root), id, name)
+}
+
+func readReviewInputWithRunner(runFn txRunner, id, name string) (data []byte, err error) {
 	frozen := name == "task-context.md" || name == "review-context.md"
-	// Only the frozen contexts are readable. Any other single file name below
-	// inputs/ is named only to say that a compaction removed it.
 	if !ValidReviewID(id) || !frozen && !safeInputName(name) {
 		return nil, reviewError("review input name")
 	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		var run ReviewRun
 		ok, e := readReviewJSON(tx, reviewRunName(id), &run)
 		if e != nil {
@@ -25,22 +24,16 @@ func ReadReviewInput(root, id, name string) (data []byte, err error) {
 			return reviewError("missing run")
 		}
 		if !frozen {
-			compacted, e := compactionLookup(tx.root, run)
+			compacted, e := tx.compactionLookupTx(run)
 			if e != nil {
 				return e
 			}
-			// Existence only: the content of such an input is never read.
-			path, e := tx.groupPath(reviewControlGroup, "runs/"+id+"/inputs/"+name)
+			exists, e := tx.hasGroupFile(reviewControlGroup, "runs/"+id+"/inputs/"+name)
 			if e != nil {
 				return e
 			}
-			f, e := fs.OpenRegularFileIfExists(tx.root, path)
-			if f != nil {
-				e = f.Close()
-				return firstError(e, reviewError("review input name"))
-			}
-			if e != nil {
-				return e
+			if exists {
+				return reviewError("review input name")
 			}
 			if compacted(compactedInputs, name) {
 				return compactedError(id, name)
@@ -52,7 +45,7 @@ func ReadReviewInput(root, id, name string) (data []byte, err error) {
 			return e
 		}
 		if !ok {
-			compacted, e := compactionLookup(tx.root, run)
+			compacted, e := tx.compactionLookupTx(run)
 			if e != nil {
 				return e
 			}
@@ -68,14 +61,16 @@ func ReadReviewInput(root, id, name string) (data []byte, err error) {
 	return
 }
 
-// ReviewIncrementalContext accepts unresolved semantic findings. Execution and
-// archive integrity are required; semantic PASS is deliberately not a precondition.
 func ReviewIncrementalContext(root, id string) (data []byte, err error) {
-	run, err := ReadReviewRun(root, id)
+	return reviewIncrementalContextWithRunner(fileTxRunner(root), id)
+}
+
+func reviewIncrementalContextWithRunner(runFn txRunner, id string) (data []byte, err error) {
+	run, err := runFn.ReadReviewRun(id)
 	if err != nil {
 		return nil, err
 	}
-	err = WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error { var e error; data, e = incrementalReviewContext(tx, run); return e })
+	err = runFn(nil, reviewScope(run.TaskIDs, true), func(tx *Transaction) error { var e error; data, e = incrementalReviewContext(tx, run); return e })
 	return
 }
 func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err error) {
@@ -109,7 +104,7 @@ func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err 
 		if e != nil {
 			return e
 		}
-		// A published disposition is optional; when present, its copies must agree.
+
 		var published ReviewBatchView
 		exists, e := readReviewJSON(tx, "dispositions/"+b.BatchID+".json", &published)
 		if e != nil {
@@ -136,8 +131,6 @@ func incrementalReviewContext(tx *Transaction, run ReviewRun) (data []byte, err 
 	return
 }
 
-// safeInputName accepts one path segment that names a plain file: no
-// separator, no traversal, no hidden or reserved spelling.
 func safeInputName(name string) bool {
 	return name != "" && len(name) <= 255 && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, "/\\:\x00") && strings.TrimRight(name, " .") == name
 }

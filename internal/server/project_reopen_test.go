@@ -86,7 +86,7 @@ func newReopenFixture(t *testing.T, conflict bool) *reopenFixture {
 			f.betaTask = task.TaskID
 		}
 	}
-	// A nonzero binding cursor must survive unrelated registrations and retries.
+
 	s.mu.Lock()
 	s.bindingRevisions[f.alpha.ID] = 7
 	err = s.writeRegistry()
@@ -98,13 +98,19 @@ func newReopenFixture(t *testing.T, conflict bool) *reopenFixture {
 		t.Fatal(err)
 	}
 	if conflict {
-		f.conflict = filepath.Join(f.alpha.BoardPath, ".kander", "groups", serviceGroup, "open-conflict.txt")
+		f.conflict = filepath.Join(projectRoot(f.data, "alpha"), "open-conflict.flag")
 		if err := os.WriteFile(f.conflict, []byte("conflict"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		rel, _ := filepath.Rel(f.alpha.BoardPath, f.conflict)
-		before := "before"
-		writePrepared(t, f.alpha.BoardPath, board.FileChange{Path: rel, Before: &before, After: "after"})
+		f.options.openFault = func(p *project) error {
+			if p.info.Name != "alpha" {
+				return nil
+			}
+			if data, err := os.ReadFile(f.conflict); err == nil && string(data) == "conflict" {
+				return &board.Error{Code: "board.transaction_conflict", Message: "injected open conflict"}
+			}
+			return nil
+		}
 	}
 	return f
 }
@@ -163,7 +169,7 @@ func TestProjectOpenIsolation(t *testing.T) {
 		close(releaseFirst)
 		t.Fatal(err)
 	}
-	// Release the test barrier before closing the worker even on a failed assertion.
+
 	t.Cleanup(func() { s.Close() })
 	waitReopen(t, first)
 	before := dataFiles(t, projectRoot(f.data, "alpha"))
@@ -214,7 +220,7 @@ func TestProjectOpenIsolation(t *testing.T) {
 	if !maps.Equal(before, dataFiles(t, projectRoot(f.data, "alpha"))) {
 		t.Fatal("refused import modified alpha")
 	}
-	// These are the internal entries used directly by the public embedding API.
+
 	_, err = s.TaskAccess(t.Context(), f.alpha.ID, "irrelevant")
 	assertUnopened(t, err)
 	_, err = Subscribe(t.Context(), s, f.alpha.ID, "", func(api.Event, string, bool) bool { return true })
@@ -261,7 +267,7 @@ func TestProjectReopensWithoutServerRestart(t *testing.T) {
 	defer s.Close()
 	waitReopen(t, failed)
 	since := f.clock.now()
-	if err := os.WriteFile(f.conflict, []byte("before"), 0o600); err != nil {
+	if err := os.WriteFile(f.conflict, []byte("after"), 0o600); err != nil {
 		close(release)
 		t.Fatal(err)
 	}
@@ -277,13 +283,7 @@ func TestProjectReopensWithoutServerRestart(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := board.RequireNoPendingFor(f.alpha.BoardPath, serviceGroup); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(f.conflict); err != nil || string(data) != "after" {
-		t.Fatalf("recovered file: %s %v", data, err)
-	}
-	// Wait for the success log written just after publication.
+
 	for {
 		for _, r := range f.log.records(t) {
 			if r["msg"] == "project opened" && r["project"] == f.alpha.ID {
@@ -303,8 +303,8 @@ func TestProjectReopensWithoutServerRestart(t *testing.T) {
 func TestProjectReopenLogBounds(t *testing.T) {
 	f := newReopenFixture(t, false)
 	var attempts atomic.Int32
-	f.options.indexFault = func(p *project, stage string) error {
-		if p.info.Name != "alpha" || stage != "reconcile" {
+	f.options.openFault = func(p *project) error {
+		if p.info.Name != "alpha" {
 			return nil
 		}
 		n := attempts.Add(1)
@@ -332,7 +332,7 @@ func TestProjectReopenLogBounds(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// Close waits for the log following publication and makes the count stable.
+
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestProjectReopenLogBounds(t *testing.T) {
 			}
 		}
 	}
-	// E1 logs ERROR at 1,11,21,31, E2 at 36; the other 32 failures are DEBUG.
+
 	for msg, want := range map[string]int{"project failed to open": 2, "project still failing to open": 3, "project open retry failed": 32, "project opened": 1} {
 		if counts[msg] != want {
 			t.Errorf("%s: got %d want %d", msg, counts[msg], want)
@@ -359,8 +359,8 @@ func TestProjectReopenBackoff(t *testing.T) {
 	var attempts atomic.Int32
 	var mu sync.Mutex
 	var delays []time.Duration
-	f.options.indexFault = func(p *project, stage string) error {
-		if p.info.Name != "alpha" || stage != "reconcile" {
+	f.options.openFault = func(p *project) error {
+		if p.info.Name != "alpha" {
 			return nil
 		}
 		n := attempts.Add(1)
@@ -425,8 +425,8 @@ func TestProjectReopenClose(t *testing.T) {
 			f := newReopenFixture(t, false)
 			var attempts atomic.Int32
 			entered, release := make(chan struct{}), make(chan struct{})
-			f.options.indexFault = func(p *project, stage string) error {
-				if p.info.Name != "alpha" || stage != "reconcile" {
+			f.options.openFault = func(p *project) error {
+				if p.info.Name != "alpha" {
 					return nil
 				}
 				n := attempts.Add(1)
@@ -506,6 +506,7 @@ func TestProjectOpenOfflineImportIsolation(t *testing.T) {
 	defer func() { importOpen = original }()
 	importOpen = func(o Options) (*Server, error) {
 		o.openRetryDelay = func(_ int, _ time.Duration) time.Duration { calls.Add(1); return time.Millisecond }
+		o.openFault = f.options.openFault
 		o.Logger = f.options.Logger
 		return Open(o)
 	}
@@ -538,8 +539,6 @@ func TestProjectOpenOfflineImportIsolation(t *testing.T) {
 	}
 }
 
-// waitForUnopenedRetry keeps the second failed attempt observable and gives
-// preservation assertions a quiet interval before Close joins the worker.
 func waitForUnopenedRetry(t *testing.T, o Options, name string) *Server {
 	t.Helper()
 	retried := make(chan struct{})

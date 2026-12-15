@@ -11,8 +11,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
 )
 
-// claimProbe projects the claim record of one task before and after an
-// entrance and compares it with the kernel step.
 type claimProbe struct {
 	t *testing.T
 	s *Server
@@ -25,8 +23,6 @@ func (c claimProbe) state(id string) serverclaim.State {
 	return st
 }
 
-// stateAt projects with the generation base of an operation, or with the base
-// the record fixes when base is nil, and returns the base it used.
 func (c claimProbe) stateAt(id string, base *uint64) (serverclaim.State, uint64) {
 	c.t.Helper()
 	proj, err := c.s.project(c.p.ID())
@@ -37,11 +33,15 @@ func (c claimProbe) stateAt(id string, base *uint64) (serverclaim.State, uint64)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	view, err := board.LoadBoard(proj.board)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	entry, err := board.Locate(view, id)
+	var entry board.Entry
+	err = proj.readTx(c.t.Context(), func(rd *board.ReadTx) error {
+		view, e := rd.BoardView()
+		if e != nil {
+			return e
+		}
+		entry, e = board.Locate(view, id)
+		return e
+	})
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -52,9 +52,6 @@ func (c claimProbe) stateAt(id string, base *uint64) (serverclaim.State, uint64)
 	return k.state, k.base
 }
 
-// refines runs fn and asserts projection(after) = Step(projection(before), e),
-// both with the generation base fixed before fn, when accepted, or an error, a
-// kernel refusal, and an unchanged projection.
 func (c claimProbe) refines(id string, e serverclaim.Event, accepted bool, fn func() error) {
 	c.t.Helper()
 	before, base := c.stateAt(id, nil)
@@ -75,12 +72,6 @@ func (c claimProbe) refines(id string, e serverclaim.Event, accepted bool, fn fu
 	}
 }
 
-// Every claim entrance of the server refines the claim kernel: a claim, a
-// renewal, holder writes, a lease expiry, a takeover, a release, and a
-// termination. The refusals cover theorems 3 to 5: a second claim of a held
-// card, a forged token, a write and a termination of an older generation while
-// a valid claim exists, a takeover against a live lease and with a stale
-// observed generation.
 func TestClaimEntrancesRefineTheKernel(t *testing.T) {
 	var at atomic.Int64
 	at.Store(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC).UnixNano())
@@ -119,14 +110,12 @@ func TestClaimEntrancesRefineTheKernel(t *testing.T) {
 		return err
 	})
 
-	// The environment: the lease expires with no request at all.
 	before := c.state(id)
 	at.Add(int64(DefaultTTL + time.Second))
 	if want, _ := serverclaim.Step(before, serverclaim.Expire{}, serverclaim.Params{MaxGen: 2}); c.state(id) != want {
 		t.Fatalf("lease expiry: %+v, kernel %+v", c.state(id), want)
 	}
-	// A lapsed lease keeps its holder: the renewal is accepted at the same
-	// generation, and the lease then lapses again.
+
 	c.refines(id, serverclaim.Renew{G: 1, Tg: 1}, true, func() error { _, err := p.Renew(ctx, id, own); return err })
 	before = c.state(id)
 	at.Add(int64(DefaultTTL + time.Second))
@@ -147,7 +136,7 @@ func TestClaimEntrancesRefineTheKernel(t *testing.T) {
 	if next.Claim.Generation != 2 {
 		t.Fatalf("takeover granted generation %d", next.Claim.Generation)
 	}
-	// The old execution's requests are refused while the new claim is valid.
+
 	c.refines(id, serverclaim.Write{G: 3, Tg: 3}, false, func() error {
 		_, err := p.PutDocument(ctx, "", id, api.Document{Path: "report.md", Text: "late", ExpectedRevision: next.Task.Revision}, &own)
 		return err
@@ -156,8 +145,7 @@ func TestClaimEntrancesRefineTheKernel(t *testing.T) {
 		_, err := p.Move(ctx, "", id, api.Move{State: "archived", Result: "cancelled", Reason: "late", Decision: "old"}, &own)
 		return err
 	})
-	// The current token with a header of another generation is the exemption
-	// theorem 5 leaves to v2 (counterexample C): the termination passes.
+
 	current := client.Claim{Token: next.Token, Generation: 1}
 	c.refines(id, serverclaim.Leave{G: 3, Tg: 2, Terminate: true}, true, func() error {
 		_, err := p.Move(ctx, "", id, api.Move{State: "archived", Result: "cancelled", Reason: "header", Decision: "user:end"}, &current)
@@ -165,7 +153,6 @@ func TestClaimEntrancesRefineTheKernel(t *testing.T) {
 	})
 }
 
-// A launcher adoption is a holder write that keeps the claim record.
 func TestAdoptionRefinesTheKernel(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	defer s.Close()
@@ -192,19 +179,24 @@ func TestAdoptionRefinesTheKernel(t *testing.T) {
 	}
 }
 
-// A generation beyond the kernel's uint32 parameters keeps every decision and
-// refines the kernel: startup reconciliation reads the record, the holder
-// renews, an older header is refused, and after the lease expires a takeover
-// that observed the generation gets the next one.
 func TestLargeGenerationKeepsDecisions(t *testing.T) {
 	for _, gen := range []uint64{1 << 31, 1 << 40, ^uint64(0) - 2} {
 		dir := t.TempDir()
 		s, h := openTest(t, dir, nil)
 		p, id := prepareTodo(t, h.URL)
 		proj, _ := s.project(p.ID())
-		view, _ := board.LoadBoard(proj.board)
-		entry, _ := board.Locate(view, id)
-		if _, err := board.MoveWithOptions(entry, proj.board, "working", board.MoveOptions{Owner: "claude"}); err != nil {
+		if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+			view, err := tx.BoardView()
+			if err != nil {
+				return err
+			}
+			entry, err := board.Locate(view, id)
+			if err != nil {
+				return err
+			}
+			_, err = tx.MoveEntry(entry, "working", board.MoveOptions{Owner: "claude"})
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		var at atomic.Int64
@@ -246,8 +238,6 @@ func TestLargeGenerationKeepsDecisions(t *testing.T) {
 	}
 }
 
-// A lease release and a launch rollback refine the kernel, and so does the
-// termination of a task whose lease the server answers CodeLeaseInvalid for.
 func TestReleaseRollbackAndTerminationRefineTheKernel(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	defer s.Close()
@@ -284,15 +274,13 @@ func TestReleaseRollbackAndTerminationRefineTheKernel(t *testing.T) {
 		_, err := p.Execution(ctx, "", id, release, proof)
 		return err
 	})
-	// No claim is valid any more: a termination needs no holder proof.
+
 	c.refines(id, serverclaim.Leave{G: 3, Tg: 3, Terminate: true}, true, func() error {
 		_, err := p.Move(ctx, "", id, api.Move{State: "archived", Result: "cancelled", Reason: "stopped", Decision: "user:stop"}, nil)
 		return err
 	})
 }
 
-// Startup reconciliation refines the kernel: a pending record whose move
-// committed for its owner becomes active.
 func TestReconcileRefinesTheKernel(t *testing.T) {
 	dir := t.TempDir()
 	s, h := openTest(t, dir, nil)
@@ -302,9 +290,18 @@ func TestReconcileRefinesTheKernel(t *testing.T) {
 	if err := proj.writeClaim(r); err != nil {
 		t.Fatal(err)
 	}
-	view, _ := board.LoadBoard(proj.board)
-	entry, _ := board.Locate(view, id)
-	if _, err := board.MoveWithOptions(entry, proj.board, "working", board.MoveOptions{Owner: "claude"}); err != nil {
+	if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+		view, err := tx.BoardView()
+		if err != nil {
+			return err
+		}
+		entry, err := board.Locate(view, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.MoveEntry(entry, "working", board.MoveOptions{Owner: "claude"})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	before := claimProbe{t: t, s: s, p: p}.state(id)

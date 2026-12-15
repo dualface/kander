@@ -5,9 +5,6 @@ import (
 	"slices"
 )
 
-// lockedReviewReads is private to a read-only validation pass. Its consumers
-// never mutate the projected records or version cursors. The underlying board
-// and task locks are held from the first read until the pass returns.
 type lockedReviewReads struct {
 	snapshots map[string]Snapshot
 	plans     map[string]ReviewPlan
@@ -21,20 +18,18 @@ func (tx *Transaction) reviewReadView() *Transaction {
 	scope := tx.scope
 	scope.validateMutable = scope.validateMutable || !scope.ReadOnly
 	scope.ReadOnly = true
-	view := &Transaction{root: tx.root, scope: scope, record: tx.record, result: tx.result}
+	view := &Transaction{root: tx.root, scope: scope, record: tx.record, result: tx.result, sqliteTx: tx.sqliteTx, sqliteRead: tx.sqliteRead, sqliteStagedDocs: tx.sqliteStagedDocs, sqliteStagedGroups: tx.sqliteStagedGroups, sqliteStagedMoves: tx.sqliteStagedMoves}
 	view.reviewReads = &lockedReviewReads{
 		snapshots: make(map[string]Snapshot),
 		plans:     make(map[string]ReviewPlan),
 		closures:  make(map[string]ReviewClosure),
 	}
-	if slices.Contains(scope.Groups, reviewControlGroup) {
+	if tx.sqliteRead != nil || slices.Contains(scope.Groups, reviewControlGroup) {
 		view.runs = tx.sharedReviewRuns()
 	}
 	return view
 }
 
-// view does not acquire locks. It keeps the original per-card access checks
-// under a transaction whose locks cover the whole selection.
 func (tx *Transaction) view(scope LockScope) (*Transaction, error) {
 	if !tx.scope.ReadOnly || !scope.ReadOnly || scope.ExclusiveBoard && !tx.scope.ExclusiveBoard {
 		return nil, kanbanError("board.transaction_invalid", "read-only view scope")
@@ -49,8 +44,8 @@ func (tx *Transaction) view(scope LockScope) (*Transaction, error) {
 			return nil, kanbanError("board.transaction_invalid", id)
 		}
 	}
-	view := &Transaction{root: tx.root, scope: scope}
-	if slices.Contains(scope.Groups, reviewControlGroup) {
+	view := &Transaction{root: tx.root, scope: scope, sqliteRead: tx.sqliteRead}
+	if tx.sqliteRead != nil || slices.Contains(scope.Groups, reviewControlGroup) {
 		view.runs = tx.sharedReviewRuns()
 	}
 	return view, nil
@@ -75,7 +70,7 @@ func reviewGateProblemsWithView(root string, ids []string, importHistory bool, s
 			continue
 		}
 		scope.ReadOnly = true
-		// A malformed range must not prevent valid cards from sharing locks.
+
 		_, taskErr := orderedIDs(scope.Tasks, false)
 		_, groupErr := orderedIDs(scope.Groups, true)
 		if taskErr != nil || groupErr != nil {
@@ -111,8 +106,7 @@ func reviewGateProblemsWithView(root string, ids []string, importHistory bool, s
 			return nil
 		})
 		if err != nil {
-			// A union failure may concern only one card. Discard all of its
-			// partial results and let each original scope diagnose itself.
+
 			for _, card := range selected {
 				problems[card.index] = single(ids[card.index])
 			}

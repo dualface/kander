@@ -1,10 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,19 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/rosterassembly"
+)
+
+const (
+	rosterKindPublication = "publication"
+	rosterKindIntegration = "integration"
+)
+
+var (
+	maxRosterParts        uint64 = 64
+	maxRosterProjectDirs         = 256
+	maxRosterProjectBytes int64  = 64 << 20
+
+	rosterStepFunc = rosterassembly.Step
 )
 
 type integrationRosterHead struct {
@@ -25,6 +39,48 @@ func rosterAllows(event rosterassembly.Event) bool {
 	return ok
 }
 
+func checkRosterPartCount(count uint64) error {
+	if !rosterAllows(rosterassembly.Quota{
+		PartsInBound: count <= maxRosterParts,
+		DirsInBound:  true,
+		BytesInBound: true,
+	}) {
+		return apiError(api.CodeQuotaExceeded, "staged roster exceeds maximum part count")
+	}
+	return nil
+}
+
+func marshalRosterJSON(value any) ([]byte, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func (p *project) checkRosterProjectQuotaTx(r *board.ReadTx, kind, subjectKey string, count uint64, addedBytes, replacedBytes int64) error {
+	usage, err := r.RosterQuotaUsage(kind, subjectKey)
+	if err != nil {
+		return err
+	}
+	nextDirs := int(usage.ProjectDirs)
+	if !usage.TargetExists {
+		nextDirs++
+	}
+	baseBytes := max(int64(0), usage.ProjectBytes-replacedBytes)
+	bytesInBound := maxRosterProjectBytes >= 0 && addedBytes >= 0 &&
+		addedBytes <= maxRosterProjectBytes &&
+		baseBytes <= maxRosterProjectBytes-addedBytes
+	if !rosterAllows(rosterassembly.Quota{
+		PartsInBound: count <= maxRosterParts,
+		DirsInBound:  nextDirs <= maxRosterProjectDirs,
+		BytesInBound: bytesInBound,
+	}) {
+		return apiError(api.CodeQuotaExceeded, "project staged roster quota exceeded")
+	}
+	return nil
+}
+
 func validRosterDigest(s string) bool {
 	if len(s) != 64 || strings.ToLower(s) != s {
 		return false
@@ -34,20 +90,15 @@ func validRosterDigest(s string) bool {
 }
 
 func rosterDirectory(target, digest, group string, h holder) (string, error) {
-	// The holder generation and client separate uploads under successive leases.
 	hash, ok := strings.CutPrefix(target, "i-")
 	if !ok || !validRosterDigest(hash) || !validRosterDigest(digest) || !board.ValidTaskGroup(group) || !api.ValidIdentity(h.clientID) || h.generation == 0 {
 		return "", apiError(api.CodeInvalidRequest, "invalid integration roster subject")
 	}
-	return filepath.Join("integration-rosters", target, digest, group, tokenHash(h.clientID), strconv.FormatUint(h.generation, 10)), nil
-}
-
-func rosterPartName(dir string, index uint64) string {
-	return filepath.Join(dir, "parts", strconv.FormatUint(index, 10)+".json")
+	return "integration-rosters/" + target + "/" + digest + "/" + group + "/" + tokenHash(h.clientID) + "/" + strconv.FormatUint(h.generation, 10), nil
 }
 
 func (p *project) storeIntegrationPart(target, digest string, part api.IntegrationRosterPart, h holder) error {
-	dir, err := rosterDirectory(target, digest, part.GroupID, h)
+	subject, err := rosterDirectory(target, digest, part.GroupID, h)
 	if err != nil {
 		return err
 	}
@@ -63,77 +114,86 @@ func (p *project) storeIntegrationPart(target, digest string, part api.Integrati
 		return err
 	}
 	defer p.unlockBoard()
-	actor, err := p.requireGroup(part.GroupID, h)
-	if err != nil {
-		return err
-	}
-	if actor.ExecutionID != part.ActorExecutionID {
-		return apiError(api.CodeLeaseInvalid, "integration roster belongs to another coordinator execution")
-	}
-	name := filepath.Join(dir, "head.json")
-	var head integrationRosterHead
-	found, oldHeadBytes, err := readJSONWithSize(p.root, servicePath(name), &head)
-	if err != nil {
-		return err
-	}
-	if !found {
-		head = integrationRosterHead{Group: part.GroupID, Client: h.clientID, Actor: actor.ExecutionID,
-			Execution: part.ExecutionID, Generation: actor.Generation, Count: part.Count}
-	}
-	if !rosterAllows(rosterassembly.SameSubject{Group: head.Group == part.GroupID, Client: head.Client == h.clientID,
-		Actor: head.Actor == actor.ExecutionID, Execution: head.Execution == part.ExecutionID,
-		Generation: head.Generation == actor.Generation, Count: head.Count == part.Count}) {
-		return apiError(api.CodeIdempotencyMismatch, "integration roster subject changed")
-	}
-	file := rosterPartName(dir, part.Index)
-	if part.Index < head.Next {
-		var old api.IntegrationRosterPart
-		found, err := readJSON(p.root, servicePath(file), &old)
+	return p.writeTx(context.Background(), func(tx *board.Tx) error {
+		actor, err := p.requireGroupTx(&tx.ReadTx, part.GroupID, h)
 		if err != nil {
 			return err
 		}
-		if !rosterAllows(rosterassembly.Repeat{Stored: found, Identical: slices.Equal(old.Members, part.Members) && slices.Equal(old.Edges, part.Edges)}) {
-			return apiError(api.CodeIdempotencyMismatch, "integration roster part changed")
+		if actor.ExecutionID != part.ActorExecutionID {
+			return apiError(api.CodeLeaseInvalid, "integration roster belongs to another coordinator execution")
 		}
-		return nil
-	}
-	last := head.LastMember
-	ordered := true
-	for _, member := range part.Members {
-		if member.TaskID <= last {
-			ordered = false
-		}
-		if err := validIntegrationMember(member); err != nil {
+		var head integrationRosterHead
+		var oldHeadBytes int64
+		storedHead, found, err := tx.GetRosterPart(rosterKindIntegration, subject, board.RosterHeadPartIndex)
+		if err != nil {
 			return err
 		}
-		last = member.TaskID
-	}
-	if !rosterAllows(rosterassembly.Append{NextIndex: part.Index == head.Next, InRange: part.Index < head.Count, Ordered: ordered}) {
-		return apiError(api.CodeInvalidRequest, "integration roster parts and their distinct members must be appended in order")
-	}
-	head.Next++
-	head.LastMember = last
-	partBytes, err := stagedJSONSize(part)
-	if err != nil {
-		return err
-	}
-	headBytes, err := stagedJSONSize(head)
-	if err != nil {
-		return err
-	}
-	if err := p.checkRosterProjectQuota(dir, part.Count, partBytes+headBytes, oldHeadBytes); err != nil {
-		return err
-	}
-	return p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
-		if err := stageJSON(tx, file, part); err != nil {
+		if found {
+			oldHeadBytes = int64(len(storedHead.Payload))
+			if err := json.Unmarshal(storedHead.Payload, &head); err != nil {
+				return errors.Join(errors.New("control record "+subject+"/head.json is damaged"), err)
+			}
+		} else {
+			head = integrationRosterHead{Group: part.GroupID, Client: h.clientID, Actor: actor.ExecutionID,
+				Execution: part.ExecutionID, Generation: actor.Generation, Count: part.Count}
+		}
+		if !rosterAllows(rosterassembly.SameSubject{Group: head.Group == part.GroupID, Client: head.Client == h.clientID,
+			Actor: head.Actor == actor.ExecutionID, Execution: head.Execution == part.ExecutionID,
+			Generation: head.Generation == actor.Generation, Count: head.Count == part.Count}) {
+			return apiError(api.CodeIdempotencyMismatch, "integration roster subject changed")
+		}
+		if part.Index < head.Next {
+			storedPart, partFound, err := tx.GetRosterPart(rosterKindIntegration, subject, int(part.Index))
+			if err != nil {
+				return err
+			}
+			var old api.IntegrationRosterPart
+			if partFound {
+				if err := json.Unmarshal(storedPart.Payload, &old); err != nil {
+					return errors.Join(errors.New("control record "+subject+"/parts/"+strconv.FormatUint(part.Index, 10)+".json is damaged"), err)
+				}
+			}
+			if !rosterAllows(rosterassembly.Repeat{Stored: partFound, Identical: slices.Equal(old.Members, part.Members) && slices.Equal(old.Edges, part.Edges)}) {
+				return apiError(api.CodeIdempotencyMismatch, "integration roster part changed")
+			}
+			return nil
+		}
+		last := head.LastMember
+		ordered := true
+		for _, member := range part.Members {
+			if member.TaskID <= last {
+				ordered = false
+			}
+			if err := validIntegrationMember(member); err != nil {
+				return err
+			}
+			last = member.TaskID
+		}
+		if !rosterAllows(rosterassembly.Append{NextIndex: part.Index == head.Next, InRange: part.Index < head.Count, Ordered: ordered}) {
+			return apiError(api.CodeInvalidRequest, "integration roster parts and their distinct members must be appended in order")
+		}
+		head.Next++
+		head.LastMember = last
+		partPayload, err := marshalRosterJSON(part)
+		if err != nil {
 			return err
 		}
-		return stageJSON(tx, name, head)
+		headPayload, err := marshalRosterJSON(head)
+		if err != nil {
+			return err
+		}
+		if err := p.checkRosterProjectQuotaTx(&tx.ReadTx, rosterKindIntegration, subject, part.Count, int64(len(partPayload)+len(headPayload)), oldHeadBytes); err != nil {
+			return err
+		}
+		if err := tx.PutRosterPart(rosterKindIntegration, subject, int(part.Index), partPayload); err != nil {
+			return err
+		}
+		return tx.PutRosterPart(rosterKindIntegration, subject, board.RosterHeadPartIndex, headPayload)
 	})
 }
 
 func (p *project) readIntegrationRoster(target, digest string, in api.IntegrationRequest, h holder) (api.IntegrationRequest, error) {
-	dir, err := rosterDirectory(target, digest, in.GroupID, h)
+	subject, err := rosterDirectory(target, digest, in.GroupID, h)
 	if err != nil {
 		return in, err
 	}
@@ -144,52 +204,60 @@ func (p *project) readIntegrationRoster(target, digest string, in api.Integratio
 		return in, err
 	}
 	defer p.unlockBoard()
-	var head integrationRosterHead
-	found, err := readJSON(p.root, servicePath(dir, "head.json"), &head)
-	if err != nil {
-		return in, err
-	}
-	if !rosterAllows(rosterassembly.Ready{Stored: found, Nonempty: head.Count != 0, Complete: head.Next == head.Count}) {
-		return in, apiError(api.CodeRosterIncomplete, "integration roster has missing parts")
-	}
-	for i := range head.Next {
-		var part api.IntegrationRosterPart
-		found, err := readJSON(p.root, servicePath(rosterPartName(dir, i)), &part)
+	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		storedHead, found, err := r.GetRosterPart(rosterKindIntegration, subject, board.RosterHeadPartIndex)
 		if err != nil {
-			return in, err
+			return err
 		}
-		same := found && part.GroupID == head.Group && part.ActorExecutionID == head.Actor && part.ExecutionID == head.Execution
-		if !rosterAllows(rosterassembly.PartBinding{Index: part.Index == i, Count: part.Count == head.Count, Subject: same}) {
-			return in, apiError(api.CodeEvidenceIncomplete, "integration roster part is missing or inconsistent")
+		var head integrationRosterHead
+		if found {
+			if err := json.Unmarshal(storedHead.Payload, &head); err != nil {
+				return errors.Join(errors.New("control record "+subject+"/head.json is damaged"), err)
+			}
 		}
-		in.Members = append(in.Members, part.Members...)
-		in.Edges = append(in.Edges, part.Edges...)
-	}
-	actual, err := api.IntegrationRosterDigest(in)
-	if err != nil {
-		return in, err
-	}
-	subject := head.Client == h.clientID && head.Generation == h.generation && head.Group == in.GroupID &&
-		head.Actor == in.ActorExecutionID && head.Execution == in.ExecutionID
-	if !rosterAllows(rosterassembly.Claim{Digest: actual == digest, Subject: subject}) {
-		return in, apiError(api.CodeEvidenceIncomplete, "integration roster does not bind this request")
-	}
-	return in, nil
+		if !rosterAllows(rosterassembly.Ready{Stored: found, Nonempty: head.Count != 0, Complete: head.Next == head.Count}) {
+			return apiError(api.CodeRosterIncomplete, "integration roster has missing parts")
+		}
+		for i := range head.Next {
+			storedPart, partFound, err := r.GetRosterPart(rosterKindIntegration, subject, int(i))
+			if err != nil {
+				return err
+			}
+			var part api.IntegrationRosterPart
+			if partFound {
+				if err := json.Unmarshal(storedPart.Payload, &part); err != nil {
+					return errors.Join(errors.New("control record "+subject+"/parts/"+strconv.FormatUint(i, 10)+".json is damaged"), err)
+				}
+			}
+			same := partFound && part.GroupID == head.Group && part.ActorExecutionID == head.Actor && part.ExecutionID == head.Execution
+			if !rosterAllows(rosterassembly.PartBinding{Index: part.Index == i, Count: part.Count == head.Count, Subject: same}) {
+				return apiError(api.CodeEvidenceIncomplete, "integration roster part is missing or inconsistent")
+			}
+			in.Members = append(in.Members, part.Members...)
+			in.Edges = append(in.Edges, part.Edges...)
+		}
+		actual, err := api.IntegrationRosterDigest(in)
+		if err != nil {
+			return err
+		}
+		subjectMatch := head.Client == h.clientID && head.Generation == h.generation && head.Group == in.GroupID &&
+			head.Actor == in.ActorExecutionID && head.Execution == in.ExecutionID
+		if !rosterAllows(rosterassembly.Claim{Digest: actual == digest, Subject: subjectMatch}) {
+			return apiError(api.CodeEvidenceIncomplete, "integration roster does not bind this request")
+		}
+		return nil
+	})
+	return in, err
 }
 
-func readIntegrationClaimReceipt(root string, scope receiptScope, operation string) (receipt, bool, error) {
-	var rec receipt
-	found, err := readJSON(root, scope.receipt(operation).rel(), &rec)
+func (p *project) readIntegrationClaimReceipt(scope receiptScope, operation string) (receipt, bool, error) {
+	rec, found, err := p.readReceipt(scope.receipt(operation).key())
 	if err != nil || found {
 		return rec, found, err
 	}
-	found, err = readJSON(root, legacyReceipt(scope.key).rel(), &rec)
-	return rec, found, err
+	return p.readReceipt(legacyReceipt(scope.key).key())
 }
 
-// replayIntegrationRosterInput recovers the bound members and edges from a
-// completed integration-claim receipt when the exact same request is retried
-// with its original idempotency key after server gc reclaimed the staged roster.
 func (p *project) replayIntegrationRosterInput(scope receiptScope, target, digest string, in api.IntegrationRequest, h holder) (api.IntegrationRequest, bool, error) {
 	if _, err := rosterDirectory(target, digest, in.GroupID, h); err != nil {
 		return in, false, nil
@@ -205,7 +273,7 @@ func (p *project) replayIntegrationRosterInput(scope receiptScope, target, diges
 		return in, false, nil
 	}
 	operation := "integration-claim:" + target
-	rec, found, err := readIntegrationClaimReceipt(p.root, scope, operation)
+	rec, found, err := p.readIntegrationClaimReceipt(scope, operation)
 	if err != nil || !found || rec.Status != receiptDone || rec.HTTP != http.StatusOK || rec.Key != scope.key || rec.Operation != operation {
 		return in, false, err
 	}

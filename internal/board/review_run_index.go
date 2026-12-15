@@ -3,8 +3,6 @@ package board
 import (
 	"slices"
 	"strings"
-
-	"github.com/dualface/kander/v2/internal/fs"
 )
 
 type reviewRunEntry struct {
@@ -21,27 +19,22 @@ type reviewRunIndex struct {
 	entries []reviewRunEntry
 }
 
-// reviewRuns keeps the directory order and defers each read until a caller
-// reaches it. Only transactions that hold the review control lock can reuse
-// results. That lock and the board lock fence the writers listed in
-// docs/review-evidence.md. A transaction's own staged writes are not visible
-// to ReadGroup until the callback finishes.
 func (tx *Transaction) reviewRuns() *reviewRunIndex {
 	var index *reviewRunIndex
-	if slices.Contains(tx.scope.Groups, reviewControlGroup) {
+	if tx.sqliteRead != nil || slices.Contains(tx.scope.Groups, reviewControlGroup) {
 		index = tx.sharedReviewRuns()
 	} else {
 		index = &reviewRunIndex{}
 	}
 	if !index.built {
 		index.built = true
-		var entries []fs.DirEntry
-		entries, index.err = fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
+		var entries []groupDirEntry
+		entries, index.err = tx.listGroupSubdir(reviewControlGroup, "runs")
 		if index.err == nil {
 			index.entries = make([]reviewRunEntry, len(entries))
 			for i, entry := range entries {
 				index.entries[i].name = entry.Name
-				index.entries[i].valid = ValidReviewID(entry.Name) && entry.Kind == fs.KindDirectory
+				index.entries[i].valid = ValidReviewID(entry.Name) && entry.IsDir
 			}
 		}
 	}
@@ -63,8 +56,6 @@ func (entry *reviewRunEntry) load(tx *Transaction) {
 	entry.data, entry.exists, entry.err = readListedReviewRun(tx, entry.name, &entry.run)
 }
 
-// reviewRunReadHook is set only by tests, which distinguish directory scans
-// from reads of an individual run named by other evidence.
 var reviewRunReadHook func(name string, scan bool)
 
 func readListedReviewRun(tx *Transaction, id string, run *ReviewRun) ([]byte, bool, error) {

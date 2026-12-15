@@ -17,8 +17,10 @@ import (
 )
 
 type V1AtomicRemnant struct {
-	Path   string
-	Target string
+	Path         string
+	Target       string
+	TargetExists bool
+	Same         bool
 }
 
 type V1Card struct {
@@ -118,13 +120,10 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 	fileSums := make(map[string][sha256.Size]byte, len(allFiles))
 	digestHash := sha256.New()
 
+	remnantSums := make(map[string][sha256.Size]byte)
 	for i, rel := range allFiles {
 		if err := ctx.Err(); err != nil {
 			return V1DirectorySnapshot{}, err
-		}
-		if target, ok := ImportAtomicRemnant(rel); ok {
-			out.Remnants = append(out.Remnants, V1AtomicRemnant{Path: rel, Target: target})
-			continue
 		}
 		if isPendingOperationPath(rel) {
 			return V1DirectorySnapshot{}, kanbanError("board.transaction_pending", rel)
@@ -134,13 +133,28 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 			return V1DirectorySnapshot{}, err
 		}
 		sum := sha256.Sum256(data)
-		fileData[rel] = data
-		fileSums[rel] = sum
 		out.FileCount++
 		out.TotalBytes += int64(len(data))
 		fmt.Fprintf(digestHash, "%s\x00%x\n", rel, sum)
+		if target, ok := ImportAtomicRemnant(rel); ok {
+			out.Remnants = append(out.Remnants, V1AtomicRemnant{Path: rel, Target: target})
+			remnantSums[rel] = sum
+			if progress != nil {
+				progress(i+1, len(allFiles), out.TotalBytes)
+			}
+			continue
+		}
+		fileData[rel] = data
+		fileSums[rel] = sum
 		if progress != nil {
 			progress(i+1, len(allFiles), out.TotalBytes)
+		}
+	}
+	for i := range out.Remnants {
+		rem := &out.Remnants[i]
+		if targetSum, ok := fileSums[rem.Target]; ok {
+			rem.TargetExists = true
+			rem.Same = remnantSums[rem.Path] == targetSum
 		}
 	}
 	out.Digest = hex.EncodeToString(digestHash.Sum(nil))
@@ -192,6 +206,9 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 					return V1DirectorySnapshot{}, err
 				}
 				out.Cards[id] = card
+				if card.DefaultedSize {
+					out.DefaultedSize = append(out.DefaultedSize, id)
+				}
 				if card.Group != "" {
 					groups[card.Group] = append(groups[card.Group], id)
 				}
@@ -227,7 +244,7 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 				groups[card.Group] = append(groups[card.Group], id)
 			}
 		} else {
-			if err := validStoreDocumentPath(subPath); err != nil {
+			if err := validStoreImportDocumentPath(subPath); err != nil {
 				return V1DirectorySnapshot{}, err
 			}
 			card.Documents[subPath] = data
@@ -240,7 +257,7 @@ func ReadV1Directory(ctx context.Context, root string, progress func(done, total
 
 	for id, card := range out.Cards {
 		if _, hasSpec := card.Documents["spec.md"]; !hasSpec {
-			return V1DirectorySnapshot{}, fmt.Errorf("v1 directory card %q is missing spec.md", id)
+			return V1DirectorySnapshot{}, fmt.Errorf("v1 directory card %q (%s) is missing spec.md", id, filepath.Join(absRoot, card.State, id))
 		}
 		if v, ok := versions[id]; ok {
 			card.Revision = v.Revision

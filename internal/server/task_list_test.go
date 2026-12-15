@@ -3,8 +3,6 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -12,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 )
 
@@ -129,38 +126,5 @@ func TestTaskListFiltersSearchAndKeysetPagination(t *testing.T) {
 		if w.Code != http.StatusBadRequest || !containsErrorCode(w, api.CodeInvalidRequest) {
 			t.Errorf("invalid query %q returned %d %s", invalid, w.Code, w.Body)
 		}
-	}
-}
-
-func TestTaskListWarningsRemainBoardWide(t *testing.T) {
-	s, h := openTest(t, t.TempDir(), nil)
-	t.Cleanup(func() { h.Close(); _ = s.Close() })
-	p, id := prepareTodo(t, h.URL)
-	proj, _ := s.project(p.ID())
-	// Simulate a legacy committed journal advisory without an invalid task.
-	journal := filepath.Join(proj.board, ".kander", "operations")
-	if err := writeJSON(proj.board, filepath.Join(".kander", "operations", "old-index-warning.json"), board.OperationRecord{
-		Schema: 1, ID: "old-index-warning", Phase: "committed",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Assign(t.Context(), "", id, api.Assign{Assignee: "alice"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := proj.checkIndex(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	list, err := p.List(t.Context(), "trash")
-	if err != nil || len(list.Tasks) != 0 || len(list.Warnings) == 0 {
-		t.Fatalf("filtered list lost board-wide journal warnings: %+v %v", list, err)
-	}
-	if err := os.Remove(filepath.Join(journal, "old-index-warning.json")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Assign(t.Context(), "", id, api.Assign{Assignee: "bob"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := proj.checkIndex(t.Context()); err != nil {
-		t.Fatal(err)
 	}
 }

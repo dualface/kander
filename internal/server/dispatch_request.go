@@ -10,22 +10,17 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/serverrequest"
 )
 
-// dispatchProposal is the proposal a formal dispatch preparation inspected: the
-// request as the inspection read it, and the kernel event the inspection
-// accepted, which the staging runs again.
 type dispatchProposal struct {
 	request api.CollabRequest
 	kernel  *requestKernel
 	event   serverrequest.Prepare
 }
 
-// inspectDispatchProposal binds formal preparation to the exact material a
-// collaborator proposed. A later card version needs a new proposal identity.
-func (p *project) inspectDispatchProposal(tx *board.Transaction, task string, command api.DispatchCommand, h holder) (*dispatchProposal, error) {
+func (p *project) inspectDispatchProposal(tx *board.Tx, task string, command api.DispatchCommand, h holder) (*dispatchProposal, error) {
 	if command.Input == nil {
 		return nil, nil
 	}
-	requests, err := p.readRequests(task)
+	requests, err := p.readRequestsTx(&tx.ReadTx, task)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +32,7 @@ func (p *project) inspectDispatchProposal(tx *board.Transaction, task string, co
 	var claim claimRecord
 	var cardRevision uint64
 	if proposalUnique(len(matches)) {
-		if claim, err = p.requireHolder(task, h); err != nil {
+		if claim, err = p.requireHolderTx(&tx.ReadTx, task, h); err != nil {
 			return nil, err
 		}
 		snapshot, err := tx.Snapshot(task)
@@ -56,19 +51,10 @@ func (p *project) inspectDispatchProposal(tx *board.Transaction, task string, co
 	return &dispatchProposal{request: match, kernel: kernel, event: event}, nil
 }
 
-// proposalUnique says that the proposals one dispatch ID names are exactly one,
-// which the slot kernel decides.
 func proposalUnique(proposals int) bool {
 	return newProposalSlot(proposals).accepts(serverproposal.Lookup{})
 }
 
-// prepareEvent is the frame and the Prepare event the request kernel decides
-// for match, the first of proposals requests that carry its dispatch ID, when the
-// holder of claim prepares it against the card at cardRevision. The preparation
-// and the guard of a plain move share it, so both ask the kernel the same
-// question. material says that the dispatch the holder submits is the one the
-// proposal froze. A slot that is not unique has no holder, generation, card, or
-// window to compare, and the kernel refuses it whatever they are.
 func (p *project) prepareEvent(match api.CollabRequest, proposals int, claim claimRecord, cardRevision uint64, material bool) (requestFrame, serverrequest.Prepare) {
 	event := serverrequest.Prepare{Unique: proposalUnique(proposals)}
 	if !event.Unique {
@@ -81,9 +67,7 @@ func (p *project) prepareEvent(match api.CollabRequest, proposals int, claim cla
 	return frame, event
 }
 
-// proposalError is the answer to a preparation the kernel refused, in the order
-// the server has always checked.
-func (p *project) proposalError(tx *board.Transaction, task string, command api.DispatchCommand, match api.CollabRequest, claim claimRecord, event serverrequest.Prepare, state serverrequest.State) error {
+func (p *project) proposalError(tx *board.Tx, task string, command api.DispatchCommand, match api.CollabRequest, claim claimRecord, event serverrequest.Prepare, state serverrequest.State) error {
 	switch {
 	case !event.Unique:
 		return apiError(api.CodeEvidenceIncomplete, "dispatch proposal identity is ambiguous")
@@ -101,10 +85,7 @@ func (p *project) proposalError(tx *board.Transaction, task string, command api.
 	return apiError(api.CodeIdempotencyMismatch, "formal dispatch differs from the immutable proposed material")
 }
 
-// stagePreparedProposal accepts the inspected proposal: the kernel runs the
-// event of the inspection again, so the proposal becomes accepted and its
-// revision grows, also when it already was accepted.
-func (p *project) stagePreparedProposal(tx *board.Transaction, proposal *dispatchProposal) error {
+func (p *project) stagePreparedProposal(tx *board.Tx, proposal *dispatchProposal) error {
 	if proposal == nil {
 		return nil
 	}
@@ -114,23 +95,18 @@ func (p *project) stagePreparedProposal(tx *board.Transaction, proposal *dispatc
 	request := proposal.request
 	request.Status, request.Note, request.UpdatedAt = api.RequestAccepted, "holder prepared the proposed dispatch; business acceptance still requires its receipt", p.server.now()
 	request.Revision++
-	return stageJSON(tx, requestName(request.TaskID, request.ID), request)
+	return p.putServiceJSON(tx, requestName(request.TaskID, request.ID), request)
 }
 
-// stageCompletedProposal settles the proposal a completion move fulfilled. The
-// move into done releases the claim, so the holder can no longer answer the
-// request itself; the completed dispatch of the same generation is the fact
-// that settles it. An exact replay of that completion settles a request left
-// accepted by an earlier server. Nothing else changes a request here.
-func (p *project) stageCompletedProposal(tx *board.Transaction, task string, d board.Dispatch) error {
+func (p *project) stageCompletedProposal(tx *board.Tx, task string, d board.Dispatch) error {
 	if d.State != board.DispatchCompleted {
 		return nil
 	}
-	claim, found, err := p.readClaim(task)
+	claim, found, err := p.readClaimTx(&tx.ReadTx, task)
 	if err != nil || !found {
 		return err
 	}
-	requests, err := p.readRequests(task)
+	requests, err := p.readRequestsTx(&tx.ReadTx, task)
 	if err != nil {
 		return err
 	}
@@ -142,7 +118,7 @@ func (p *project) stageCompletedProposal(tx *board.Transaction, task string, d b
 		}
 		request.Status, request.Note, request.UpdatedAt = api.RequestDone, "the proposed dispatch completed with its task; settled by the completion receipt", p.server.now()
 		request.Revision++
-		if err := stageJSON(tx, requestName(task, request.ID), request); err != nil {
+		if err := p.putServiceJSON(tx, requestName(task, request.ID), request); err != nil {
 			return err
 		}
 	}

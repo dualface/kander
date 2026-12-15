@@ -17,10 +17,6 @@ import (
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
-// eventHub wraps the server-level authoritative SQLite event store and fans out
-// committed events to long-polling HTTP readers and in-process subscribers.
-// Lock order: p.maintenance -> p.mu / s.mu -> s.events.mu (leaf lock).
-// eventHub never calls back into Server or project while holding mu.
 type eventHub struct {
 	store   *eventstore.Store
 	mu      sync.Mutex
@@ -30,23 +26,21 @@ type eventHub struct {
 }
 
 func newEventHub(store *eventstore.Store) *eventHub {
-	return &eventHub{
-		store:   store,
-		changed: make(chan struct{}),
-		subs:    map[eventSink]struct{}{},
-	}
+	return &eventHub{store: store, changed: make(chan struct{}), subs: map[eventSink]struct{}{}}
 }
 
-func (h *eventHub) epoch() string {
-	return h.store.Epoch()
-}
-
+func (h *eventHub) epoch() string { return h.store.Epoch() }
 func (h *eventHub) headCursor(ctx context.Context) (string, uint64, error) {
 	return h.store.HeadCursor(ctx)
 }
 
-// appendBatch persists records via INSERT OR IGNORE and wakes waiters and
-// subscribers only for rows actually inserted.
+func (h *eventHub) isClosed() bool {
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	return closed
+}
+
 func (h *eventHub) appendBatch(ctx context.Context, records []eventstore.Record) ([]api.Event, error) {
 	if len(records) == 0 {
 		return nil, nil
@@ -57,11 +51,8 @@ func (h *eventHub) appendBatch(ctx context.Context, records []eventstore.Record)
 		return nil, eventstore.ErrClosed
 	}
 	inserted, err := h.store.AppendBatch(ctx, records)
-	if err != nil {
+	if err != nil || len(inserted) == 0 {
 		return nil, err
-	}
-	if len(inserted) == 0 {
-		return nil, nil
 	}
 	tipCursor := inserted[len(inserted)-1].EventID
 	for sub := range h.subs {
@@ -71,9 +62,6 @@ func (h *eventHub) appendBatch(ctx context.Context, records []eventstore.Record)
 	return inserted, nil
 }
 
-// recordProjectReset atomically inserts the import marker and advances the
-// project's reset watermark without rotating the global epoch. Project-scoped
-// subscribers of projectID receive Reset=true; other projects are unaffected.
 func (h *eventHub) recordProjectReset(ctx context.Context, projectID string, marker eventstore.Record) ([]api.Event, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -81,11 +69,8 @@ func (h *eventHub) recordProjectReset(ctx context.Context, projectID string, mar
 		return nil, eventstore.ErrClosed
 	}
 	inserted, err := h.store.RecordProjectReset(ctx, projectID, marker)
-	if err != nil {
+	if err != nil || len(inserted) == 0 {
 		return nil, err
-	}
-	if len(inserted) == 0 {
-		return nil, nil
 	}
 	tipCursor := inserted[len(inserted)-1].EventID
 	for sub := range h.subs {
@@ -99,32 +84,23 @@ func (h *eventHub) recordProjectReset(ctx context.Context, projectID string, mar
 	return inserted, nil
 }
 
-// read returns the next page after req.Cursor, long-polling up to wait when no
-// matching events are currently available and no reset is required.
 func (h *eventHub) read(ctx context.Context, req eventstore.ReadPageRequest, wait time.Duration) (api.EventPage, error) {
-	var timer *time.Timer
 	var timeout <-chan time.Time
 	if wait > 0 {
-		timer = time.NewTimer(wait)
+		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		timeout = timer.C
 	}
 	for {
-		// Snapshot the wakeup channel before reading SQLite so any commit that
-		// lands during or after ReadPage closes changed and wakes this reader.
 		h.mu.Lock()
-		changed := h.changed
-		closed := h.closed
+		changed, closed := h.changed, h.closed
 		h.mu.Unlock()
 		if closed {
 			return api.EventPage{}, eventstore.ErrClosed
 		}
 		page, err := h.store.ReadPage(ctx, req)
-		if err != nil {
-			return api.EventPage{}, err
-		}
-		if page.Reset || len(page.Events) > 0 || wait <= 0 {
-			return page, nil
+		if err != nil || page.Reset || len(page.Events) > 0 || wait <= 0 {
+			return page, err
 		}
 		select {
 		case <-changed:
@@ -150,8 +126,6 @@ func (h *eventHub) removeSubscriber(sub eventSink) {
 	h.mu.Unlock()
 }
 
-// close idempotently detaches and closes every active subscriber channel under
-// the hub leaf lock, wakes any long pollers, and closes the underlying store.
 func (h *eventHub) close() error {
 	h.mu.Lock()
 	if h.closed {
@@ -169,48 +143,34 @@ func (h *eventHub) close() error {
 }
 
 func (h *eventHub) queryHistory(ctx context.Context, req eventstore.HistoryRequest) (api.EventHistoryPage, error) {
-	h.mu.Lock()
-	closed := h.closed
-	h.mu.Unlock()
-	if closed {
+	if h.isClosed() {
 		return api.EventHistoryPage{}, eventstore.ErrClosed
 	}
 	return h.store.QueryHistory(ctx, req)
 }
 
 func (h *eventHub) prune(ctx context.Context, req eventstore.PruneRequest) (eventstore.PruneResult, error) {
-	h.mu.Lock()
-	closed := h.closed
-	h.mu.Unlock()
-	if closed {
+	if h.isClosed() {
 		return eventstore.PruneResult{}, eventstore.ErrClosed
 	}
 	res, err := h.store.Prune(ctx, req)
-	if err != nil {
-		return res, err
-	}
-	if !req.DryRun && res.Pruned > 0 {
+	if err == nil && !req.DryRun && res.Pruned > 0 {
 		h.mu.Lock()
 		if !h.closed {
 			h.wakeLocked()
 		}
 		h.mu.Unlock()
 	}
-	return res, nil
+	return res, err
 }
 
 func (h *eventHub) checkpoint(ctx context.Context) error {
-	h.mu.Lock()
-	closed := h.closed
-	h.mu.Unlock()
-	if closed {
+	if h.isClosed() {
 		return eventstore.ErrClosed
 	}
 	return h.store.Checkpoint(ctx)
 }
 
-// runEventRetention periodically prunes aged or excess events from
-// events.sqlite according to EventMaxAge, EventMaxRows, and MinPinnedEventSeq.
 func (s *Server) runEventRetention() {
 	ticker := time.NewTicker(s.eventRetentionInterval)
 	defer ticker.Stop()
@@ -228,7 +188,6 @@ func (s *Server) pruneEventsOnce(ctx context.Context) {
 	if s.events == nil {
 		return
 	}
-	now := s.now()
 	protectedIDs, err := collectPendingReplayOutboxIDs(s.data)
 	if err != nil {
 		s.log.Error("event retention outbox scan failed", "error", err)
@@ -239,11 +198,7 @@ func (s *Server) pruneEventsOnce(ctx context.Context) {
 		pinned = s.minPinnedEventSeq()
 	}
 	res, err := s.events.prune(ctx, eventstore.PruneRequest{
-		MaxAge:             s.eventMaxAge,
-		MaxRows:            s.eventMaxRows,
-		MinPinnedSeq:       pinned,
-		ProtectedOutboxIDs: protectedIDs,
-		Now:                now,
+		MaxAge: s.eventMaxAge, MaxRows: s.eventMaxRows, MinPinnedSeq: pinned, ProtectedOutboxIDs: protectedIDs, Now: s.now(),
 	})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, eventstore.ErrClosed) {
@@ -256,91 +211,61 @@ func (s *Server) pruneEventsOnce(ctx context.Context) {
 	}
 }
 
-func (s *Server) projectEventsRoute(p *project, r *http.Request) outcome {
+func (s *Server) readStreamRoute(r *http.Request, projectID string, withProjects bool) (api.EventPage, error) {
 	q, err := parseQueryValues(r.URL.RawQuery)
 	if err != nil {
-		return outcome{err: err}
+		return api.EventPage{}, err
 	}
 	wait, err := parseEventWait(q)
 	if err != nil {
-		return outcome{err: err}
+		return api.EventPage{}, err
 	}
 	limit, err := parseEventLimit(q, api.DefaultEventLimit)
 	if err != nil {
-		return outcome{err: err}
+		return api.EventPage{}, err
 	}
 	types, err := parseEventTypes(q)
 	if err != nil {
-		return outcome{err: err}
+		return api.EventPage{}, err
+	}
+	var projects []string
+	if withProjects {
+		rawProjects, projErr := parseCommaList(q, "projects", api.MaxEventProjectFilters)
+		if projErr != nil {
+			return api.EventPage{}, projErr
+		}
+		if projects, projErr = s.resolveEventProjects(rawProjects); projErr != nil {
+			return api.EventPage{}, projErr
+		}
 	}
 	cursor, err := singleQueryParam(q, "cursor")
 	if err != nil {
-		return outcome{err: err}
+		return api.EventPage{}, err
 	}
-	// Long polls have no writes to drain and should not delay shutdown.
 	ctx, cancel := context.WithCancel(r.Context())
 	stop := context.AfterFunc(s.shutdown, cancel)
 	defer stop()
 	defer cancel()
-	page, readErr := s.events.read(ctx, eventstore.ReadPageRequest{
-		Cursor:    cursor,
-		ProjectID: p.info.ID,
-		Types:     types,
-		Limit:     limit,
-	}, wait)
+	page, readErr := s.events.read(ctx, eventstore.ReadPageRequest{Cursor: cursor, ProjectID: projectID, Projects: projects, Types: types, Limit: limit}, wait)
 	if readErr != nil {
-		return outcome{err: mapEventStoreError(readErr)}
+		return api.EventPage{}, mapEventStoreError(readErr)
 	}
-	// Read after the events: a policy write publishes the policy before its
-	// event, so the version is never older than an event of the page.
+	return page, nil
+}
+
+func (s *Server) projectEventsRoute(p *project, r *http.Request) outcome {
+	page, err := s.readStreamRoute(r, p.info.ID, false)
+	if err != nil {
+		return outcome{err: err}
+	}
 	policy := p.policyView()
 	page.PolicyEpoch, page.PolicyRevision = policy.Epoch, policy.Revision
 	return outcome{status: http.StatusOK, body: page}
 }
 
 func (s *Server) allEventsRoute(r *http.Request) outcome {
-	q, err := parseQueryValues(r.URL.RawQuery)
-	if err != nil {
-		return outcome{err: err}
-	}
-	wait, err := parseEventWait(q)
-	if err != nil {
-		return outcome{err: err}
-	}
-	limit, err := parseEventLimit(q, api.DefaultEventLimit)
-	if err != nil {
-		return outcome{err: err}
-	}
-	types, err := parseEventTypes(q)
-	if err != nil {
-		return outcome{err: err}
-	}
-	rawProjects, err := parseCommaList(q, "projects", api.MaxEventProjectFilters)
-	if err != nil {
-		return outcome{err: err}
-	}
-	projects, err := s.resolveEventProjects(rawProjects)
-	if err != nil {
-		return outcome{err: err}
-	}
-	cursor, err := singleQueryParam(q, "cursor")
-	if err != nil {
-		return outcome{err: err}
-	}
-	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(s.shutdown, cancel)
-	defer stop()
-	defer cancel()
-	page, readErr := s.events.read(ctx, eventstore.ReadPageRequest{
-		Cursor:   cursor,
-		Projects: projects,
-		Types:    types,
-		Limit:    limit,
-	}, wait)
-	if readErr != nil {
-		return outcome{err: mapEventStoreError(readErr)}
-	}
-	return outcome{status: http.StatusOK, body: page}
+	page, err := s.readStreamRoute(r, "", true)
+	return result(http.StatusOK, page, err)
 }
 
 func (s *Server) projectEventsHistoryRoute(p *project, r *http.Request) outcome {
@@ -400,11 +325,8 @@ func singleQueryParam(q url.Values, name string) (string, *api.Error) {
 
 func parseEventWait(q url.Values) (time.Duration, *api.Error) {
 	raw, err := singleQueryParam(q, "wait")
-	if err != nil {
+	if err != nil || raw == "" {
 		return 0, err
-	}
-	if raw == "" {
-		return 0, nil
 	}
 	seconds, convErr := strconv.Atoi(raw)
 	if convErr != nil || seconds < 0 {
@@ -463,9 +385,6 @@ func parseEventTypes(q url.Values) ([]string, *api.Error) {
 	return types, nil
 }
 
-// resolveEventProjects validates and resolves project IDs or registered project
-// names to canonical project IDs. Invalid syntax or >64 items return
-// invalid_request; an unknown registered project returns not_found.
 func (s *Server) resolveEventProjects(raw []string) ([]string, *api.Error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -485,9 +404,7 @@ func (s *Server) resolveEventProjects(raw []string) ([]string, *api.Error) {
 	for _, token := range raw {
 		var id string
 		switch {
-		case s.projects[token] != nil:
-			id = token
-		case s.unopened[token] != nil:
+		case s.projects[token] != nil, s.unopened[token] != nil:
 			id = token
 		default:
 			if mapped, ok := s.byName[token]; ok {
@@ -531,8 +448,7 @@ func (s *Server) parseEventHistoryRequest(rawQuery string, allowProjects bool) (
 		if projErr != nil {
 			return eventstore.HistoryRequest{}, projErr
 		}
-		projects, projErr = s.resolveEventProjects(rawProjects)
-		if projErr != nil {
+		if projects, projErr = s.resolveEventProjects(rawProjects); projErr != nil {
 			return eventstore.HistoryRequest{}, projErr
 		}
 	} else if q.Has("projects") {
@@ -591,16 +507,8 @@ func (s *Server) parseEventHistoryRequest(rawQuery string, allowProjects bool) (
 		return eventstore.HistoryRequest{}, apiError(api.CodeInvalidRequest, "before_seq cannot be combined with order=asc")
 	}
 	return eventstore.HistoryRequest{
-		Projects:  projects,
-		TaskID:    taskID,
-		GroupID:   groupID,
-		Types:     types,
-		Since:     since,
-		Until:     until,
-		AfterSeq:  afterSeq,
-		BeforeSeq: beforeSeq,
-		Order:     order,
-		Limit:     limit,
+		Projects: projects, TaskID: taskID, GroupID: groupID, Types: types,
+		Since: since, Until: until, AfterSeq: afterSeq, BeforeSeq: beforeSeq, Order: order, Limit: limit,
 	}, nil
 }
 
@@ -612,11 +520,8 @@ func parseEventTimeParam(q url.Values, name string) (*time.Time, *api.Error) {
 	if err != nil {
 		return nil, err
 	}
-	if raw == "" {
-		return nil, apiError(api.CodeInvalidRequest, name+" must be an RFC3339 timestamp")
-	}
 	parsed, parseErr := time.Parse(time.RFC3339Nano, raw)
-	if parseErr != nil {
+	if raw == "" || parseErr != nil {
 		return nil, apiError(api.CodeInvalidRequest, name+" must be an RFC3339 timestamp")
 	}
 	utc := parsed.UTC()
@@ -631,11 +536,8 @@ func parseEventSeqParam(q url.Values, name string) (uint64, *api.Error) {
 	if err != nil {
 		return 0, err
 	}
-	if raw == "" {
-		return 0, apiError(api.CodeInvalidRequest, name+" must be a non-negative integer")
-	}
 	v, parseErr := strconv.ParseUint(raw, 10, 64)
-	if parseErr != nil || strconv.FormatUint(v, 10) != raw {
+	if raw == "" || parseErr != nil || strconv.FormatUint(v, 10) != raw {
 		return 0, apiError(api.CodeInvalidRequest, name+" must be a non-negative integer")
 	}
 	return v, nil

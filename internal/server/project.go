@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,87 +18,69 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/server/taskindex"
+	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/serverclaim"
 )
 
-// project is one registered project: its board below the data directory and
-// the control records the server keeps beside it. mu serializes every write,
-// so ownership checks, board transactions, receipts, and events of one
-// project never interleave.
 type project struct {
-	mu sync.Mutex
-	// maintenance excludes the operations that replace the board directory
-	// (an import) from those that work on it for long outside mu (a gc). It
-	// does not move with the board directory. Take it before mu.
+	mu                                              sync.Mutex
 	maintenance                                     sync.Mutex
 	server                                          *Server
 	info                                            api.Project
 	root                                            string
-	board                                           string
+	dbPath                                          string
+	store                                           *board.Store
 	outboxPending                                   bool
 	outboxSeq, controlEventSeq, committedBindingRev atomic.Uint64
 	registeredCreatedAt                             atomic.Int64
 	committedBound, registeredCommitted             atomic.Bool
 	starts                                          map[string]startCursor
 	releaseRemarks                                  func()
-	// residualActivation is the activation time of the residual ledger
-	// (control/residual-activation.json), passed to every move into done.
-	residualActivation string
-	// receiptReadFault injects a post-operation receipt read failure in tests.
-	receiptReadFault func(string) error
-	// importBroken is guarded by mu. It is set when a board import failed
-	// after its publication intent and in-process recovery failed too.
-	importBroken bool
-	// importLockedAt and importCrashed are guarded by mu and set only by a
-	// board import while it holds mu; unlockBoard reads and clears them to
-	// pause the lease clock for that span (pauseImportLeases).
-	importLockedAt time.Time
-	importCrashed  bool
-	// Index state is protected by mu, except the fail-closed read gate.
-	index           *taskindex.Store
-	indexDirty      map[string]struct{}
-	indexFull       bool
-	indexWake       chan struct{} // Non-nil while a rebuild worker owns retries.
-	indexRebuilding atomic.Bool
-	// recoverySettle records replay progress not yet followed by claim settlement. Guarded by mu.
-	recoverySettle bool
-	// recoveryLeasePending is guarded by mu until recovery lease refresh passes.
-	recoveryLeasePending bool
-	// startupLeaseFloor is the earliest expiry guaranteed by startupLeases.
-	startupLeaseFloor time.Time
-	// policy is the current project policy (see policy.go). Writes replace it
-	// under mu after the file is written; reads load it without a lock.
-	policy atomic.Pointer[api.ProjectPolicy]
-	// policyBroken is guarded by mu. It is set when a policy write could
-	// neither take effect nor void its audit line; policy writes then wait
-	// for the startup recovery of a restart.
-	policyBroken bool
-	// Binding audit failures stop further changes until startup recovery.
-	bindingBroken bool
-	// bindingRevision is the registry cursor captured before this open attempt.
-	bindingRevision uint64
-	// bindingFaultHook interrupts a binding write at a named stage in tests.
-	bindingFaultHook func(string)
-	// policyFaultHook interrupts a policy write at a named stage in tests.
-	policyFaultHook func(stage string)
-	// policyAppendFault fails an audit append after its line was written, as a
-	// failed sync would, in tests.
-	policyAppendFault func() error
-	// openOrders caches the start orders that are not finished, by ID; it is
-	// guarded by mu and rebuilt from the stored orders when nil (start_orders.go).
-	openOrders map[string]api.StartOrder
+	residualActivation                              string
+	receiptReadFault                                func(string) error
+	recoverySettle                                  bool
+	recoveryLeasePending                            bool
+	startupLeaseFloor                               time.Time
+	policy                                          atomic.Pointer[api.ProjectPolicy]
+	bindingBroken                                   bool
+	bindingRevision                                 uint64
+	bindingFaultHook                                func(string)
+	policyFaultHook                                 func(stage string)
+	openOrders                                      map[string]api.StartOrder
 }
 
 func (p *project) log() *slog.Logger { return p.server.log.With("project", p.info.ID) }
 
-// open prepares the board, finishes interrupted board transactions, and
-// settles claims an interrupted operation left behind.
 func (p *project) open() error {
 	if err := ensureDir(p.root, "control"); err != nil {
 		return err
 	}
-	// Offline maintenance leaves policy and binding audit recovery to startup.
+	legacyBoardDir := filepath.Join(p.root, "board")
+	hasDB, err := fs.RegularFileExists(p.root, p.dbPath)
+	if err != nil {
+		return err
+	}
+	hasLegacyBoard, err := fs.DirectoryExists(p.root, legacyBoardDir)
+	if err != nil {
+		return err
+	}
+	if !hasDB && hasLegacyBoard {
+		if req := p.server.maintenance; req != nil && req.Project == p.info.Name {
+			changed, err := p.migrateV2BetaBoard(req.Acknowledged)
+			if err != nil {
+				return err
+			}
+			p.server.maintenanceChanged = changed
+		} else {
+			return fmt.Errorf("project %s uses legacy v2-beta board/ layout; stop the server and run `kander server maintain --project %s --maintenance` to migrate it to SQLite", p.info.Name, p.info.Name)
+		}
+	}
+	store, err := board.OpenStore(p.dbPath)
+	if err != nil {
+		return err
+	}
+	store.WithClock(p.server.now)
+	p.store = store
 	if p.server.maintenance == nil {
 		if err := p.openBindingAudit(); err != nil {
 			return err
@@ -103,25 +88,6 @@ func (p *project) open() error {
 		if err := p.openPolicy(); err != nil {
 			return err
 		}
-	}
-	if err := p.recoverImport(); err != nil {
-		return err
-	}
-	if err := board.InitStorage(p.board); err != nil {
-		return err
-	}
-	if request := p.server.maintenance; request != nil && request.Project == p.info.Name {
-		count, err := board.MigrateCards(p.board, board.InitOptions{Maintenance: request.Acknowledged})
-		if err != nil {
-			return err
-		}
-		p.server.maintenanceChanged = count
-	} else if err := board.RecoverTransactions(p.board); err != nil {
-		return err
-	}
-	// The residual ledger starts at the first open with this version: cards
-	// started from then on need a completion record before done.
-	if p.server.maintenance == nil {
 		if err := p.openResidualActivation(); err != nil {
 			return err
 		}
@@ -131,103 +97,104 @@ func (p *project) open() error {
 	if err := p.reconcileClaims(); err != nil {
 		return err
 	}
-	if err := p.reconcileIndex(); err != nil {
-		return err
-	}
 	return boundaryRefreshStartupLeases(p)
 }
 
-// reconcileClaims derives every claim from the committed card state: a
-// pending claim whose move committed becomes active, one whose move did not
-// is released, and a claim of a card that left working/review is released.
-// It then extends the active leases past the server's downtime
-// (startupLeases).
 func (p *project) reconcileClaims() error {
-	if err := ensureDir(p.root, servicePath("claims")); err != nil {
-		return err
-	}
-	view, err := board.LoadBoard(p.board)
-	if err != nil {
-		return err
-	}
-	for id := range view.Entries {
-		r, found, err := p.readClaim(id)
-		if err != nil || !found {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		state := view.Entries[id].State
-		k, err := p.projectClaim(r, true, claimedState(state))
+	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+		view, err := tx.BoardView()
 		if err != nil {
 			return err
 		}
-		before := k.state.Status
-		owner := r.Status == claimPending && claimedState(state) && p.ownerMatches(view.Entries[id], r)
-		if !k.step(serverclaim.Reconcile{Owner: owner}) {
-			return apiError(api.CodeLeaseInvalid, "claim reconciliation refused for task "+id)
+		claims, err := tx.ListClaims()
+		if err != nil {
+			return err
 		}
-		changed := k.state.Status != before
-		switch k.state.Status {
-		case serverclaim.StatusActive:
-			if changed {
-				r.Status, r.RenewedAt, r.ExpiresAt = api.ClaimActive, p.server.now(), p.server.now().Add(p.server.ttl)
+		for _, sc := range claims {
+			entry, ok := view.Entries[sc.TaskID]
+			if !ok {
+				continue
 			}
-		case serverclaim.StatusReleased:
-			r.Status = api.ClaimReleased
+			r, err := claimRecordFromStored(sc)
+			if err != nil {
+				return err
+			}
+			state := entry.State
+			k, err := p.projectClaim(r, true, claimedState(state))
+			if err != nil {
+				return err
+			}
+			before := k.state.Status
+			owner := false
+			if r.Status == claimPending && claimedState(state) {
+				if text, docErr := view.Document(sc.TaskID); docErr == nil {
+					owner = board.MetadataFrom(text, board.FieldOwner) == r.Owner
+				}
+			}
+			if !k.step(serverclaim.Reconcile{Owner: owner}) {
+				return apiError(api.CodeLeaseInvalid, "claim reconciliation refused for task "+sc.TaskID)
+			}
+			changed := k.state.Status != before
+			switch k.state.Status {
+			case serverclaim.StatusActive:
+				if changed {
+					r.Status, r.RenewedAt, r.ExpiresAt = api.ClaimActive, p.server.now(), p.server.now().Add(p.server.ttl)
+				}
+			case serverclaim.StatusReleased:
+				r.Status = api.ClaimReleased
+			}
+			if changed {
+				p.log().Info("claim reconciled", "task", sc.TaskID, "generation", r.Generation, "status", r.Status)
+				if err := p.writeClaimTx(tx, r); err != nil {
+					return err
+				}
+			}
 		}
-		if changed {
-			p.log().Info("claim reconciled", "task", id, "generation", r.Generation, "status", r.Status)
-			if err := p.writeClaim(r); err != nil {
+		if p.server.maintenance == nil {
+			if _, err := tx.PruneArchived(); err != nil {
 				return err
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return p.startupLeases()
 }
 
-func (p *project) ownerMatches(entry board.Entry, r claimRecord) bool {
-	text, err := board.ReadDocument(entry)
-	return err == nil && board.MetadataFrom(text, board.FieldOwner) == r.Owner
-}
-
 func (p *project) show(id string) (api.Task, error) {
-	s, err := board.ReadSnapshot(p.board, id)
-	if err != nil {
-		return api.Task{}, err
-	}
-	t := api.Task{ObservedAt: p.server.now(), TaskID: s.Entry.TaskID, State: s.Entry.State, Revision: s.Revision, OperationID: s.OperationID, Text: s.Text}
-	t.Delivery, err = p.latestDelivery(s.Entry.TaskID)
-	if err != nil {
-		return api.Task{}, err
-	}
-	r, found, err := p.readClaim(s.Entry.TaskID)
-	if err != nil {
-		return api.Task{}, err
-	}
-	if found && r.Status != claimPending {
-		t.Claim = p.claimView(r, s.Text)
-	}
-	return t, nil
+	var t api.Task
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		t, e = p.taskFromTx(r, id, nil)
+		return e
+	})
+	return t, err
 }
 
 func (p *project) document(id, path string) (api.Document, error) {
-	s, err := board.ReadSnapshot(p.board, id)
-	if err != nil {
-		return api.Document{}, err
-	}
-	if path == "spec.md" {
-		return api.Document{Path: path, Text: s.Text, SHA256: digest(s.Text), ExpectedRevision: s.Revision}, nil
-	}
-	data, ok, err := board.ReadCardFile(s.Entry, path)
-	if err != nil {
-		return api.Document{}, err
-	}
-	if !ok {
-		return api.Document{}, apiError(api.CodeNotFound, "document "+path+" does not exist")
-	}
-	return api.Document{Path: path, Text: string(data), SHA256: digest(string(data)), ExpectedRevision: s.Revision}, nil
+	var out api.Document
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		s, err := r.Snapshot(id)
+		if err != nil {
+			return err
+		}
+		if path == "spec.md" {
+			out = api.Document{Path: path, Text: s.Text, SHA256: digest(s.Text), ExpectedRevision: s.Revision}
+			return nil
+		}
+		data, ok, err := r.ReadDocument(s.Entry.TaskID, path)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return apiError(api.CodeNotFound, "document "+path+" does not exist")
+		}
+		out = api.Document{Path: path, Text: string(data), SHA256: digest(string(data)), ExpectedRevision: s.Revision}
+		return nil
+	})
+	return out, err
 }
 
 func digest(text string) string {
@@ -248,21 +215,20 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string,
 	}
 	run := func() outcome {
 		var created api.Task
-		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault, After: func(tx *board.Transaction) error {
-			snapshot, ok := tx.OperationResult().(board.Snapshot)
-			if !ok {
-				return apiError(api.CodeInternal, "creation did not stage its initial snapshot")
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			snapshot, err := tx.NewTask(board.NewTaskInput{
+				Kind: req.Type, Slug: req.Slug, Title: req.Title, Language: req.Language, Large: req.Large, Submitter: submitter, Description: req.Description, Assessment: assessment,
+			})
+			if err != nil {
+				return err
 			}
 			now := p.server.now()
 			created = api.Task{ObservedAt: now, TaskID: snapshot.Entry.TaskID, State: snapshot.Entry.State, Revision: snapshot.Revision, OperationID: snapshot.OperationID, Text: snapshot.Text}
 			if err := p.stageNewTaskEvent(tx, snapshot, scope, submitter, now); err != nil {
 				return err
 			}
-			return p.stageOperationReceiptStatus(tx, scope, "new", req, http.StatusCreated, created)
-		}}
-		_, err := board.NewTaskWithTransaction(p.board, board.NewTaskInput{
-			Kind: req.Type, Slug: req.Slug, Title: req.Title, Language: req.Language, Large: req.Large, Submitter: submitter, Description: req.Description, Assessment: assessment,
-		}, extension)
+			return p.stageOperationReceiptStatusTx(tx, scope, "new", req, http.StatusCreated, created)
+		})
 		if err != nil {
 			return outcome{err: err}
 		}
@@ -271,9 +237,6 @@ func (p *project) newTask(scope receiptScope, req api.NewTask, submitter string,
 		}
 		return outcome{status: http.StatusCreated, body: created}
 	}
-	// Recovery restores a committed creation receipt before the service is
-	// ready. A pending current-schema intent has not committed a creation;
-	// mutable titles, dates and card states are never operation identities.
 	return p.idempotent(scope, "new", req, run, func() (outcome, bool) { return outcome{}, false })
 }
 
@@ -290,34 +253,39 @@ func (p *project) putDocument(scope receiptScope, id string, doc api.Document, h
 		return outcome{err: apiError(api.CodeEvidenceIncomplete, "document digest does not match the received bytes")}
 	}
 	run := func() outcome {
-		s, err := board.ReadSnapshot(p.board, id)
-		if err != nil {
-			return outcome{err: err}
-		}
-		var generation uint64
-		var holderOwner string
-		if claimedState(s.Entry.State) {
-			r, err := p.requireHolder(s.Entry.TaskID, h)
+		var updated api.Task
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			s, err := tx.Snapshot(id)
 			if err != nil {
-				return outcome{err: err}
+				return err
 			}
-			generation, holderOwner = r.Generation, r.Owner
-		}
-		prevGroup := board.TaskGroupFrom(s.Text)
-		err = board.UpdateDocument(p.board, s.Entry.TaskID, board.UpdateOptions{
-			Document: doc.Path, Text: doc.Text, ExpectedRevision: doc.ExpectedRevision, ContractDecision: doc.ContractDecision, Authorization: doc.Authorization,
-			Transaction: p.taskTransaction(scope, "put:"+id+":"+doc.Path, doc, id, p.mutationGuard(id, h, false), nil, false, func(tx *board.Transaction, task *api.Task) error {
+			var generation uint64
+			var holderOwner string
+			if claimedState(s.Entry.State) {
+				r, err := p.requireHolderTx(&tx.ReadTx, s.Entry.TaskID, h)
+				if err != nil {
+					return err
+				}
+				generation, holderOwner = r.Generation, r.Owner
+			}
+			if err := p.mutationGuardTx(tx, s.Entry.TaskID, h, false); err != nil {
+				return err
+			}
+			prevGroup := board.TaskGroupFrom(s.Text)
+			if err := tx.UpdateDocumentFull(s.Entry.TaskID, board.UpdateOptions{
+				Document: doc.Path, Text: doc.Text, ExpectedRevision: doc.ExpectedRevision, ContractDecision: doc.ContractDecision, Authorization: doc.Authorization,
+			}); err != nil {
+				return err
+			}
+			updated, err = p.commitTaskWrite(tx, scope, "put:"+id+":"+doc.Path, doc, s.Entry.TaskID, nil, false, func(tx *board.Tx, task *api.Task) error {
 				return p.stagePutDocEvent(tx, task, prevGroup, generation, doc, scope, holderOwner, h.clientID)
-			}),
+			})
+			return err
 		})
 		if err != nil {
 			return outcome{err: err}
 		}
-		t, err := p.show(s.Entry.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		return outcome{status: http.StatusOK, body: t}
+		return outcome{status: http.StatusOK, body: updated}
 	}
 	applied := func() (outcome, bool) {
 		current, err := p.document(id, doc.Path)
@@ -349,101 +317,82 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		view, err := board.LoadBoard(p.board)
-		if err != nil {
-			return outcome{err: err}
-		}
-		entry, err := board.Locate(view, id)
-		if err != nil {
-			return outcome{err: err}
-		}
-		from := entry.State
-		if req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "") {
-			return outcome{err: apiError(api.CodeClaimRequired, "a move into working is a claim")}
-		}
-		var claim claimRecord
-		claimed := false
-		if claimedState(from) {
-			terminate := req.State == "archived" || req.State == "trash"
-			// A user-authorized termination may end a task whose lease was
-			// lost; a live lease of another execution still refuses it.
-			event := writeEvent(false)
-			if !claimedState(req.State) {
-				event = leaveEvent(terminate)
-			}
-			r, found, err := p.holderDecision(entry.TaskID, h, true, event)
-			if err != nil {
-				return outcome{err: err}
-			}
-			claim, claimed = r, found
-		}
-		var nextClaim *claimRecord
+		var updated api.Task
 		var orders orderChanges
-		if claimed && !claimedState(req.State) {
-			// The order of a start that never confirmed ends with its claim.
-			if orders, err = p.supersedeOrders(claim, "a move to "+req.State); err != nil {
-				return outcome{err: err}
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			snap, err := tx.Snapshot(id)
+			if err != nil {
+				return err
 			}
-			claim.Status = api.ClaimReleased
-			nextClaim = &claim
-		}
-		validate := p.mutationGuard(id, h, req.State == "archived" || req.State == "trash")
-		// An exact completed dispatch replay is a read-only receipt. The board
-		// producer still validates the entire authorization and completion payload;
-		// it cannot turn this exception into a new mutation of a released task.
-		if from == "done" && req.State == "done" && req.Authorization.DispatchID != "" {
-			validate = func(tx *board.Transaction) error {
-				snapshot, err := tx.Snapshot(id)
+			entry := snap.Entry
+			from := entry.State
+			if req.State == "working" && from != "review" && !(from == "working" && req.Authorization.DispatchID != "") {
+				return apiError(api.CodeClaimRequired, "a move into working is a claim")
+			}
+			var claim claimRecord
+			claimed := false
+			if claimedState(from) {
+				terminate := req.State == "archived" || req.State == "trash"
+				event := writeEvent(false)
+				if !claimedState(req.State) {
+					event = leaveEvent(terminate)
+				}
+				r, found, err := p.holderDecisionTx(&tx.ReadTx, entry.TaskID, h, true, event)
 				if err != nil {
 					return err
 				}
-				if snapshot.Entry.State != "done" {
+				claim, claimed = r, found
+			}
+			var nextClaim *claimRecord
+			if claimed && !claimedState(req.State) {
+				if orders, err = p.supersedeOrdersTx(&tx.ReadTx, claim, "a move to "+req.State); err != nil {
+					return err
+				}
+				claim.Status = api.ClaimReleased
+				nextClaim = &claim
+			}
+			if from == "done" && req.State == "done" && req.Authorization.DispatchID != "" {
+				if snap.Entry.State != "done" {
 					return apiError(api.CodeRevisionConflict, "completed dispatch moved")
 				}
-				return nil
-			}
-		}
-		if from == "review" && req.State == "working" && req.Authorization.DispatchID == "" {
-			ownership := validate
-			validate = func(tx *board.Transaction) error {
-				if err := ownership(tx); err != nil {
+			} else {
+				if err := p.mutationGuardTx(tx, id, h, req.State == "archived" || req.State == "trash"); err != nil {
 					return err
 				}
-				return p.refuseBareMoveOfProposal(tx, entry.TaskID, claim)
-			}
-		}
-		if p.info.Remote != "" && from == "working" && req.State == "review" {
-			ownership := validate
-			validate = func(tx *board.Transaction) error {
-				if err := ownership(tx); err != nil {
-					return err
+				if from == "review" && req.State == "working" && req.Authorization.DispatchID == "" {
+					if err := p.refuseBareMoveOfProposal(tx, entry.TaskID, claim); err != nil {
+						return err
+					}
 				}
-				return p.deliveryGuard(entry.TaskID, req.DeliveryCommit, h)(tx)
-			}
-		}
-		if p.info.Remote != "" && req.State == "done" && from != "done" {
-			ownership := validate
-			validate = func(tx *board.Transaction) error {
-				if err := ownership(tx); err != nil {
-					return err
+				if p.info.Remote != "" && from == "working" && req.State == "review" {
+					if err := p.deliveryGuard(tx, entry.TaskID, req.DeliveryCommit, h); err != nil {
+						return err
+					}
 				}
-				_, err := p.completionIntegration(tx, entry.TaskID, h.generation)
+				if p.info.Remote != "" && req.State == "done" && from != "done" {
+					if _, err := p.completionIntegration(tx, entry.TaskID, h.generation); err != nil {
+						return err
+					}
+				}
+			}
+			businessCommit := req.DeliveryCommit
+			if req.Authorization.DispatchID == "" {
+				businessCommit = ""
+			}
+			replayed := false
+			if _, err := tx.MoveEntry(entry, req.State, board.MoveOptions{
+				Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation,
+				Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition,
+			}); err != nil {
 				return err
 			}
-		}
-		businessCommit := req.DeliveryCommit
-		if req.Authorization.DispatchID == "" {
-			businessCommit = ""
-		}
-		replayed := false
-		moveActor := scope.eventActor(claim.Owner)
-		var outbox outboxCollector
-		_, err = board.MoveWithOptions(entry, p.board, req.State, board.MoveOptions{
-			Transaction: p.taskTransaction(scope, "move:"+id, req, id, validate, nextClaim, false, func(tx *board.Transaction, task *api.Task) error {
+			moveActor := scope.eventActor(claim.Owner)
+			var outbox outboxCollector
+			updated, err = p.commitTaskWrite(tx, scope, "move:"+id, req, id, nextClaim, false, func(tx *board.Tx, task *api.Task) error {
 				task.MoveReceipt = &api.MoveReceipt{Replayed: replayed}
 				var stagedDispatch *board.Dispatch
 				if req.Authorization.DispatchID != "" {
-					d, err := tx.StagedDispatch(id, req.Authorization.DispatchID)
+					d, err := tx.ReadDispatchFull(id, req.Authorization.DispatchID)
 					if err != nil {
 						return err
 					}
@@ -459,27 +408,20 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 					return p.collectMoveEvents(&outbox, task, from, req, claimed, claim, stagedDispatch, scope, moveActor)
 				}
 				return nil
-			}, p.moveOutboxDecorator(&outbox, orders, scope, moveActor)),
-			Replayed: &replayed, ServiceCompletion: true, ResidualActivation: p.residualActivation,
-			Result: req.Result, Reason: req.Reason, Decision: req.Decision, DuplicateOf: req.DuplicateOf, ExpectedRevision: req.ExpectedRevision, Authorization: req.Authorization, DeliveryCommit: businessCommit, Disposition: req.Disposition,
+			}, p.moveOutboxDecorator(&outbox, orders, scope, moveActor))
+			return err
 		})
 		if err != nil {
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		t, err := p.show(entry.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		return outcome{status: http.StatusOK, body: t}
+		return outcome{status: http.StatusOK, body: updated}
 	}
 	applied := func() (outcome, bool) {
 		t, err := p.show(id)
 		if err != nil || t.State != req.State || req.ExpectedRevision == nil || t.Revision <= *req.ExpectedRevision {
 			return outcome{}, false
 		}
-		// Only confirmation can admit a request card. Its result cannot
-		// prove that a different move committed.
 		if req.State == "todo" && !allowMoveAppliedToTodo(t, true) {
 			return outcome{}, false
 		}
@@ -488,7 +430,6 @@ func (p *project) move(scope receiptScope, id string, req api.Move, h holder) ou
 	return p.idempotent(scope, "move:"+id, req, run, applied)
 }
 
-// grant renders a claim answer; the token is derived, never stored.
 func (p *project) grant(r claimRecord) (api.ClaimGrant, error) {
 	t, err := p.show(r.TaskID)
 	if err != nil {
@@ -500,7 +441,6 @@ func (p *project) grant(r claimRecord) (api.ClaimGrant, error) {
 	}, nil
 }
 
-// withToken restores the token a stored receipt omits.
 func (p *project) withToken(out outcome) outcome {
 	if out.err != nil || out.status != http.StatusOK {
 		return out
@@ -528,7 +468,6 @@ func validClaimRequest(req api.ClaimRequest) error {
 	return nil
 }
 
-// claim atomically moves a todo task into working and grants a new lease.
 func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) outcome {
 	id, err := board.NormalizeTaskID(id)
 	if err != nil {
@@ -537,8 +476,6 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 	if err := validClaimRequest(req); err != nil {
 		return outcome{err: err}
 	}
-	// The policy context is checked, never part of the claim identity: a
-	// resend of the same key after a policy refresh is the same claim.
 	revision, branchMode := req.PolicyRevision, req.BranchMode
 	req.PolicyRevision, req.BranchMode = 0, ""
 	if err := p.lockBoard(); err != nil {
@@ -547,87 +484,75 @@ func (p *project) claim(scope receiptScope, id string, req api.ClaimRequest) out
 	defer p.unlockBoard()
 	check := func() error { return p.checkClaimAdmission(id, revision, branchMode) }
 	run := func() outcome {
-		view, err := board.LoadBoard(p.board)
-		if err != nil {
-			return outcome{err: err}
-		}
-		entry, err := board.Locate(view, id)
-		if err != nil {
-			return outcome{err: err}
-		}
-		previous, found, err := p.readClaim(entry.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		k, err := p.projectClaim(previous, found, claimedState(entry.State))
-		if err != nil {
-			return outcome{err: err}
-		}
-		fresh := !(found && (previous.ExecutionID == req.ExecutionID || previous.Generation == ^uint64(0)))
-		if !k.step(serverclaim.Claim{Fresh: fresh}) {
-			if claimedState(entry.State) {
-				return outcome{err: apiError(api.CodeHeldByOther, "task "+entry.TaskID+" is already claimed")}
-			}
-			return outcome{err: apiError(api.CodeLeaseInvalid, "a new claim requires a fresh execution identity and generation")}
-		}
-
-		r := claimRecord{TaskID: entry.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner, Generation: 1, Status: claimPending}
-		if found {
-			r.Generation, r.Handoffs, r.BranchSnapshot = previous.Generation+1, previous.Handoffs, previous.BranchSnapshot
-		} else {
-			// The first claim of a card outside a task group fixes its branch
-			// model; a member delivers under the snapshot of its group.
-			text, err := view.Document(entry.TaskID)
+		var r claimRecord
+		var moved board.Entry
+		var orders orderChanges
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			snap, err := tx.Snapshot(id)
 			if err != nil {
-				return outcome{err: err}
+				return err
 			}
-			if board.TaskGroupFrom(text) == "" {
+			entry := snap.Entry
+			previous, found, err := p.readClaimTx(&tx.ReadTx, entry.TaskID)
+			if err != nil {
+				return err
+			}
+			k, err := p.projectClaim(previous, found, claimedState(entry.State))
+			if err != nil {
+				return err
+			}
+			fresh := !(found && (previous.ExecutionID == req.ExecutionID || previous.Generation == ^uint64(0)))
+			if !k.step(serverclaim.Claim{Fresh: fresh}) {
+				if claimedState(entry.State) {
+					return apiError(api.CodeHeldByOther, "task "+entry.TaskID+" is already claimed")
+				}
+				return apiError(api.CodeLeaseInvalid, "a new claim requires a fresh execution identity and generation")
+			}
+			r = claimRecord{TaskID: entry.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner, Generation: 1, Status: claimPending}
+			if found {
+				r.Generation, r.Handoffs, r.BranchSnapshot = previous.Generation+1, previous.Handoffs, previous.BranchSnapshot
+			} else if board.TaskGroupFrom(snap.Text) == "" {
 				if r.BranchSnapshot, err = p.newBranchSnapshot(api.BranchSnapshotTask, branchMode); err != nil {
-					return outcome{err: err}
+					return err
 				}
 			}
-		}
-		r.TokenHash = tokenHash(p.server.token(p.info.ID, r.TaskID, r.ExecutionID, r.Generation))
-		if req.Start != nil {
-			if r.OriginalText, err = view.Document(entry.TaskID); err != nil {
-				return outcome{err: err}
+			r.TokenHash = tokenHash(p.server.token(p.info.ID, r.TaskID, r.ExecutionID, r.Generation))
+			if req.Start != nil {
+				r.OriginalText = snap.Text
 			}
-		}
-		// The start order the claim names binds this generation, and every
-		// other open order of the card ends: the card is taken.
-		orders, err := p.claimOrders(entry.TaskID, req, r.Generation)
-		if err != nil {
-			return outcome{err: err}
-		}
-		r.StartOrderID = req.StartOrderID
-		now := p.server.now()
-		r.Status, r.RenewedAt, r.ExpiresAt = api.ClaimActive, now, now.Add(p.server.ttl)
-		claimActor := scope.eventActor(r.Owner)
-		var outbox outboxCollector
-		extension := p.taskTransaction(scope, "claim:"+id, req, r.TaskID, func(tx *board.Transaction) error {
-			snapshot, err := tx.Snapshot(r.TaskID)
-			if err == nil && req.ExpectedRevision != 0 && req.ExpectedRevision != snapshot.Revision {
+			orders, err = p.claimOrdersTx(&tx.ReadTx, entry.TaskID, req, r.Generation)
+			if err != nil {
+				return err
+			}
+			r.StartOrderID = req.StartOrderID
+			now := p.server.now()
+			r.Status, r.RenewedAt, r.ExpiresAt = api.ClaimActive, now, now.Add(p.server.ttl)
+			if req.ExpectedRevision != 0 && req.ExpectedRevision != snap.Revision {
 				return apiError(api.CodeRevisionConflict, "start input names an earlier card version")
 			}
-			if err == nil && snapshot.Entry.State != "todo" {
+			if snap.Entry.State != "todo" {
 				return apiError(api.CodeRevisionConflict, "task is no longer todo")
 			}
+			if req.Start != nil {
+				moved, _, err = tx.BeginTaskStartEntry(entry, board.TaskStartInput{Owner: req.Owner, Session: req.Start.Session, Window: req.Start.Window, ExecResolved: req.Start.ExecResolved})
+			} else {
+				moved, err = tx.MoveEntry(entry, "working", board.MoveOptions{Owner: req.Owner})
+			}
+			if err != nil {
+				return err
+			}
+			claimActor := scope.eventActor(r.Owner)
+			var outbox outboxCollector
+			_, err = p.commitTaskWrite(tx, scope, "claim:"+id, req, r.TaskID, &r, true, p.orderDecorator(orders, &outbox, scope.origin, claimActor), func(tx *board.Tx, task *api.Task) error {
+				return p.stageClaimOutbox(tx, task, r, req.Start, scope, claimActor, now, &outbox)
+			})
 			return err
-		}, &r, true, p.orderDecorator(orders, &outbox, scope.origin, claimActor), func(tx *board.Transaction, task *api.Task) error {
-			return p.stageClaimOutbox(tx, task, r, req.Start, scope, claimActor, now, &outbox)
 		})
-
-		var moved board.Entry
-		if req.Start != nil {
-			moved, err = board.BeginTaskStartWithTransaction(entry, p.board, board.TaskStartInput{Owner: req.Owner, Session: req.Start.Session, Window: req.Start.Window, ExecResolved: req.Start.ExecResolved}, extension)
-		} else {
-			moved, err = board.MoveWithOptions(entry, p.board, "working", board.MoveOptions{Owner: req.Owner, Transaction: extension})
-		}
-		if err == nil && req.Start != nil {
-			p.starts[entry.TaskID] = startCursor{entry: moved, generation: r.Generation}
-		}
 		if err != nil {
 			return outcome{err: err}
+		}
+		if req.Start != nil {
+			p.starts[r.TaskID] = startCursor{entry: moved, generation: r.Generation}
 		}
 		p.orderPublished(orders)
 		return p.activate(r)
@@ -664,8 +589,6 @@ func (p *project) activate(r claimRecord) outcome {
 	return outcome{status: http.StatusOK, body: g}
 }
 
-// renew extends the live lease of h. It writes no card and no receipt; a
-// repeated renewal is naturally idempotent.
 func (p *project) renew(id string, h holder) (api.Renewal, error) {
 	if err := p.lockBoard(); err != nil {
 		return api.Renewal{}, err
@@ -676,15 +599,15 @@ func (p *project) renew(id string, h holder) (api.Renewal, error) {
 		return api.Renewal{}, err
 	}
 	var r claimRecord
-	err = p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
+	err = p.writeTx(context.Background(), func(tx *board.Tx) error {
 		var err error
-		r, _, err = p.holderDecision(id, h, true, renewEvent)
+		r, _, err = p.holderDecisionTx(&tx.ReadTx, id, h, true, renewEvent)
 		if err != nil {
 			return err
 		}
 		now := p.server.now()
 		r.RenewedAt, r.ExpiresAt = now, now.Add(p.server.ttl)
-		return stageJSON(tx, "claims/"+id+".json", r)
+		return p.writeClaimTx(tx, r)
 	})
 	if err != nil {
 		return api.Renewal{}, err
@@ -692,10 +615,6 @@ func (p *project) renew(id string, h holder) (api.Renewal, error) {
 	return p.policyRenewal(api.Renewal{Claim: *r.view(p.server.now())}), nil
 }
 
-// takeover hands a lost claim to a new execution with the next generation.
-// Only an expired lease, or a claimed card without any claim record (a
-// migrated board), can be taken over. A live lease is never preempted: its
-// own holder may restart a freshly confirmed stopped executor on the same host.
 func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, h holder) outcome {
 	id, err := board.NormalizeTaskID(id)
 	if err != nil {
@@ -710,8 +629,6 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 	if req.StartOrderID != "" {
 		return outcome{err: apiError(api.CodeInvalidRequest, "a takeover never runs for a start order")}
 	}
-	// A takeover keeps the branch snapshot the card has and creates none, so
-	// it depends on no policy: the policy context is only validated.
 	if err := validReportedBranchMode(req.BranchMode); err != nil {
 		return outcome{err: err}
 	}
@@ -721,126 +638,129 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		t, err := p.show(id)
-		if err != nil {
-			return outcome{err: err}
-		}
-		if !claimedState(t.State) {
-			return outcome{err: apiError(api.CodeClaimRequired, "task "+t.TaskID+" is not claimed; claim it instead")}
-		}
-		if req.ExpectedRevision == 0 || req.ExpectedRevision != t.Revision {
-			return outcome{err: apiError(api.CodeRevisionConflict, "takeover requires the inspected card revision")}
-		}
-		previous, found, err := p.readClaim(t.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		now := p.server.now()
-		k, err := p.projectClaim(previous, found, true)
-		if err != nil {
-			return outcome{err: err}
-		}
-		// A valid lease is preempted by nobody; only its holder restarts its
-		// own stopped executor. The refusal is the first check that fails, in
-		// the order the server has always checked.
-		var refusal error
-		restart := false
-		ownedRestart := serverclaim.Valid(k.state, k.params)
-		if ownedRestart {
-			ht, herr := h.forTask(t.TaskID)
-			hg, htg := k.headers(previous, found, ht)
-			evidence := req.ClientID == previous.ClientID && req.ExpectedRevision == t.Revision && req.PreviousPresence != nil && req.PreviousPresence.Status == "stopped" && p.validObservationTicket(t.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)
-			restart = h.token != "" && h.clientID == previous.ClientID && evidence
-			switch {
-			case h.token == "":
-				refusal = apiError(api.CodeLeaseActive, "the lease of task "+t.TaskID+" is still active")
-			case h.clientID != previous.ClientID:
-				refusal = apiError(api.CodeHeldByOther, "only the current client may restart its stopped executor")
-			case herr != nil:
-				refusal = herr
-			case hg != k.state.Gen || htg != k.state.Gen:
-				refusal = p.holderError(t.TaskID, previous, found, ht)
-			case !evidence:
-				refusal = apiError(api.CodeEvidenceIncomplete, "an owned restart requires a fresh stopped observation, version and private holder proof")
-			}
-		}
-		if refusal == nil && previous.Generation != req.ExpectedGeneration {
-			refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
-		}
-		fresh := !(previous.Generation == ^uint64(0) || previous.ExecutionID != "" && previous.ExecutionID == req.ExecutionID)
-		if refusal == nil && !fresh {
-			refusal = apiError(api.CodeLeaseInvalid, "takeover requires a fresh execution identity and generation")
-		}
-		// The observed generation maps like a header: the record's, or another.
-		expected := k.state.Gen
-		if req.ExpectedGeneration != previous.Generation {
-			expected = k.state.Gen + 1
-		}
-		ht, _ := h.forTask(t.TaskID)
-		hg, htg := k.headers(previous, found, ht)
-		if !k.step(serverclaim.Takeover{Expected: expected, Fresh: fresh, Restart: restart, G: hg, Tg: htg}) {
-			if refusal == nil {
-				refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
-			}
-			return outcome{err: refusal}
-		}
-
-		r := claimRecord{
-			TaskID: t.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner,
-			Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl),
-			BranchSnapshot: previous.BranchSnapshot,
-			Handoffs: append(previous.Handoffs, api.Handoff{
-				At: now, FromGeneration: previous.Generation, ToGeneration: previous.Generation + 1,
-				FromClient: previous.ClientID, ToClient: req.ClientID, Owner: req.Owner, Decision: req.Decision,
-			}),
-		}
-		r.TokenHash = tokenHash(p.server.token(p.info.ID, r.TaskID, r.ExecutionID, r.Generation))
-		// The card's execution ledger hands off in the same project lock: the
-		// new owner, session, and window replace the old execution's, and the
-		// new executor reports and confirms its start through .../execution.
-		snapshot, err := board.ReadSnapshot(p.board, t.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		if _, err := board.BindExecutionCursor(p.board, snapshot.Entry); err != nil {
-			return outcome{err: err}
-		}
-		if board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != "" && req.Dispatch == nil {
-			return outcome{err: apiError(api.CodeEvidenceIncomplete, "takeover of a bound task needs the exact inspected dispatch context")}
-		}
-		orders, err := p.supersedeOrders(previous, "a takeover")
-		if err != nil {
-			return outcome{err: err}
-		}
-		in := board.TakeoverInput{Owner: req.Owner, Decision: req.Decision, Dispatch: req.Dispatch}
-		if req.Start != nil {
-			in.Session, in.Window, in.ExecResolved = req.Start.Session, req.Start.Window, req.Start.ExecResolved
-		}
-		takeoverActor := scope.eventActor(r.Owner)
-		var outbox outboxCollector
-		if _, err := board.BeginTakeoverWithTransaction(p.board, snapshot.Entry, in, p.taskTransaction(scope, "takeover:"+id, req, r.TaskID, func(tx *board.Transaction) error {
-			_, err := tx.Expect(r.TaskID, snapshot.Entry.State, snapshot.Revision)
+		var r claimRecord
+		var previous claimRecord
+		var entry board.Entry
+		var orders orderChanges
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			t, err := p.taskFromTx(&tx.ReadTx, id, nil)
 			if err != nil {
 				return err
 			}
+			if !claimedState(t.State) {
+				return apiError(api.CodeClaimRequired, "task "+t.TaskID+" is not claimed; claim it instead")
+			}
+			if req.ExpectedRevision == 0 || req.ExpectedRevision != t.Revision {
+				return apiError(api.CodeRevisionConflict, "takeover requires the inspected card revision")
+			}
+			var found bool
+			previous, found, err = p.readClaimTx(&tx.ReadTx, t.TaskID)
+			if err != nil {
+				return err
+			}
+			now := p.server.now()
+			k, err := p.projectClaim(previous, found, true)
+			if err != nil {
+				return err
+			}
+			var refusal error
+			restart := false
+			ownedRestart := serverclaim.Valid(k.state, k.params)
 			if ownedRestart {
-				if _, err := p.requireHolder(r.TaskID, h); err != nil {
+				ht, herr := h.forTask(t.TaskID)
+				hg, htg := k.headers(previous, found, ht)
+				evidence := req.ClientID == previous.ClientID && req.ExpectedRevision == t.Revision && req.PreviousPresence != nil && req.PreviousPresence.Status == "stopped" && p.validObservationTicket(t.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket)
+				restart = h.token != "" && h.clientID == previous.ClientID && evidence
+				switch {
+				case h.token == "":
+					refusal = apiError(api.CodeLeaseActive, "the lease of task "+t.TaskID+" is still active")
+				case h.clientID != previous.ClientID:
+					refusal = apiError(api.CodeHeldByOther, "only the current client may restart its stopped executor")
+				case herr != nil:
+					refusal = herr
+				case hg != k.state.Gen || htg != k.state.Gen:
+					refusal = p.holderError(t.TaskID, previous, found, ht)
+				case !evidence:
+					refusal = apiError(api.CodeEvidenceIncomplete, "an owned restart requires a fresh stopped observation, version and private holder proof")
+				}
+			}
+			if refusal == nil && previous.Generation != req.ExpectedGeneration {
+				refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
+			}
+			fresh := !(previous.Generation == ^uint64(0) || previous.ExecutionID != "" && previous.ExecutionID == req.ExecutionID)
+			if refusal == nil && !fresh {
+				refusal = apiError(api.CodeLeaseInvalid, "takeover requires a fresh execution identity and generation")
+			}
+			expected := k.state.Gen
+			if req.ExpectedGeneration != previous.Generation {
+				expected = k.state.Gen + 1
+			}
+			ht, _ := h.forTask(t.TaskID)
+			hg, htg := k.headers(previous, found, ht)
+			if !k.step(serverclaim.Takeover{Expected: expected, Fresh: fresh, Restart: restart, G: hg, Tg: htg}) {
+				if refusal == nil {
+					refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
+				}
+				return refusal
+			}
+			r = claimRecord{
+				TaskID: t.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner,
+				Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl),
+				BranchSnapshot: previous.BranchSnapshot,
+				Handoffs: append(slices.Clone(previous.Handoffs), api.Handoff{
+					At: now, FromGeneration: previous.Generation, ToGeneration: previous.Generation + 1,
+					FromClient: previous.ClientID, ToClient: req.ClientID, Owner: req.Owner, Decision: req.Decision,
+				}),
+			}
+			r.TokenHash = tokenHash(p.server.token(p.info.ID, r.TaskID, r.ExecutionID, r.Generation))
+			snapshot, err := tx.Snapshot(t.TaskID)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.BindExecutionCursor(snapshot.Entry); err != nil {
+				return err
+			}
+			if board.MetadataFrom(snapshot.Text, "DISPATCH_ID") != "" && req.Dispatch == nil {
+				return apiError(api.CodeEvidenceIncomplete, "takeover of a bound task needs the exact inspected dispatch context")
+			}
+			orders, err = p.supersedeOrdersTx(&tx.ReadTx, previous, "a takeover")
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Expect(r.TaskID, snapshot.Entry.State, snapshot.Revision); err != nil {
+				return err
+			}
+			if ownedRestart {
+				if _, err := p.requireHolderTx(&tx.ReadTx, r.TaskID, h); err != nil {
 					return err
 				}
 				if !p.validObservationTicket(r.TaskID, req.ExpectedRevision, previous.Generation, req.ObservationTicket) {
 					return apiError(api.CodeEvidenceIncomplete, "owned restart observation expired before commit")
 				}
 			}
-			return nil
-		}, &r, true, p.orderDecorator(orders, &outbox, scope.origin, takeoverActor), func(tx *board.Transaction, task *api.Task) error {
-			return p.stageTakeoverOutbox(tx, task, previous, r, scope, takeoverActor, now, &outbox)
-		}), board.TransactionExtension{Before: func(tx *board.Transaction) error {
-			return p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation))
-		}}); err != nil {
+			takeoverActor := scope.eventActor(r.Owner)
+			var outbox outboxCollector
+			if err := p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation)); err != nil {
+				return err
+			}
+			in := board.TakeoverInput{Owner: req.Owner, Decision: req.Decision, Dispatch: req.Dispatch}
+			if req.Start != nil {
+				in.Session, in.Window, in.ExecResolved = req.Start.Session, req.Start.Window, req.Start.ExecResolved
+			}
+			if _, _, err := tx.BeginTakeoverEntry(snapshot.Entry, in); err != nil {
+				return err
+			}
+			entry = snapshot.Entry
+			_, err = p.commitTaskWrite(tx, scope, "takeover:"+id, req, r.TaskID, &r, true, p.orderDecorator(orders, &outbox, scope.origin, takeoverActor), func(tx *board.Tx, task *api.Task) error {
+				return p.stageTakeoverOutbox(tx, task, previous, r, scope, takeoverActor, now, &outbox)
+			})
+			return err
+		})
+		if err != nil {
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)
-		p.starts[r.TaskID] = startCursor{entry: snapshot.Entry, generation: r.Generation}
+		p.starts[r.TaskID] = startCursor{entry: entry, generation: r.Generation}
 		p.log().Info("claim taken over", "task", r.TaskID, "from_generation", previous.Generation, "generation", r.Generation, "client", r.ClientID)
 		g, err := p.grant(r)
 		if err != nil {
@@ -864,10 +784,6 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 	return p.withToken(p.idempotentChecked(scope, "takeover:"+id, req, p.requireRecoveryLeasesReady, run, applied))
 }
 
-// reclaim atomically moves an unbound review card back into working for a new
-// execution after its previous lease ended, advancing the review cycle,
-// recording the protected LIFECYCLE_DECISION handoff, and clearing stale
-// SESSION and WINDOW header fields.
 func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) outcome {
 	normalized, err := board.NormalizeTaskID(id)
 	if err != nil {
@@ -892,8 +808,6 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 	if req.PreviousPresence != nil || req.ObservationTicket != "" {
 		return outcome{err: apiError(api.CodeInvalidRequest, "a reclaim never performs an owned restart")}
 	}
-	// A reclaim keeps the branch snapshot the card already has and creates none,
-	// so it depends on no policy: the policy context is only validated.
 	if err := validReportedBranchMode(req.BranchMode); err != nil {
 		return outcome{err: err}
 	}
@@ -903,84 +817,87 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 	}
 	defer p.unlockBoard()
 	run := func() outcome {
-		t, err := p.show(id)
-		if err != nil {
-			return outcome{err: err}
-		}
-		// Check the source column before the lease so a working card does not
-		// report lease_active and mislead the caller into releasing before
-		// learning that working cards use resume --agent instead.
-		if t.State == "working" {
-			return outcome{err: apiError(api.CodeInvalidRequest, "task "+t.TaskID+" is in working; reclaim applies only to review cards. Use kander resume "+t.TaskID+" --agent <agent> --decision <reference> instead")}
-		}
-		if !claimedState(t.State) {
-			return outcome{err: apiError(api.CodeClaimRequired, "task "+t.TaskID+" is not in review; reclaim applies only to review cards (claim a todo card without --decision)")}
-		}
-		if req.ExpectedRevision == 0 || req.ExpectedRevision != t.Revision {
-			return outcome{err: apiError(api.CodeRevisionConflict, "reclaim requires the inspected card revision")}
-		}
-		previous, found, err := p.readClaim(t.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		now := p.server.now()
-		k, err := p.projectClaim(previous, found, true)
-		if err != nil {
-			return outcome{err: err}
-		}
-		var refusal error
-		if serverclaim.Valid(k.state, k.params) {
-			refusal = apiError(api.CodeLeaseActive, "the lease of task "+t.TaskID+" is still active")
-		}
-		if refusal == nil && previous.Generation != req.ExpectedGeneration {
-			refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
-		}
-		fresh := !(previous.Generation == ^uint64(0) || previous.ExecutionID != "" && previous.ExecutionID == req.ExecutionID)
-		if refusal == nil && !fresh {
-			refusal = apiError(api.CodeLeaseInvalid, "reclaim requires a fresh execution identity and generation")
-		}
-		expected := k.state.Gen
-		if req.ExpectedGeneration != previous.Generation {
-			expected = k.state.Gen + 1
-		}
-		other := k.state.Gen + 1
-		if !k.step(serverclaim.Takeover{Expected: expected, Fresh: fresh, Restart: false, G: other, Tg: other}) {
-			if refusal == nil {
+		var r claimRecord
+		var previous claimRecord
+		var orders orderChanges
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			t, err := p.taskFromTx(&tx.ReadTx, id, nil)
+			if err != nil {
+				return err
+			}
+			if t.State == "working" {
+				return apiError(api.CodeInvalidRequest, "task "+t.TaskID+" is in working; reclaim applies only to review cards. Use kander resume "+t.TaskID+" --agent <agent> --decision <reference> instead")
+			}
+			if !claimedState(t.State) {
+				return apiError(api.CodeClaimRequired, "task "+t.TaskID+" is not in review; reclaim applies only to review cards (claim a todo card without --decision)")
+			}
+			if req.ExpectedRevision == 0 || req.ExpectedRevision != t.Revision {
+				return apiError(api.CodeRevisionConflict, "reclaim requires the inspected card revision")
+			}
+			var found bool
+			previous, found, err = p.readClaimTx(&tx.ReadTx, t.TaskID)
+			if err != nil {
+				return err
+			}
+			now := p.server.now()
+			k, err := p.projectClaim(previous, found, true)
+			if err != nil {
+				return err
+			}
+			var refusal error
+			if serverclaim.Valid(k.state, k.params) {
+				refusal = apiError(api.CodeLeaseActive, "the lease of task "+t.TaskID+" is still active")
+			}
+			if refusal == nil && previous.Generation != req.ExpectedGeneration {
 				refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
 			}
-			return outcome{err: refusal}
-		}
-
-		r := claimRecord{
-			TaskID: t.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner,
-			Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl),
-			BranchSnapshot: previous.BranchSnapshot,
-			Handoffs: append(slices.Clone(previous.Handoffs), api.Handoff{
-				At: now, FromGeneration: previous.Generation, ToGeneration: previous.Generation + 1,
-				FromClient: previous.ClientID, ToClient: req.ClientID, Owner: req.Owner, Decision: req.Decision,
-			}),
-		}
-		r.TokenHash = tokenHash(p.server.token(p.info.ID, r.TaskID, r.ExecutionID, r.Generation))
-		orders, err := p.supersedeOrders(previous, "a reclaim")
-		if err != nil {
-			return outcome{err: err}
-		}
-		snapshot, err := board.ReadSnapshot(p.board, t.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		reclaimActor := scope.eventActor(r.Owner)
-		var outbox outboxCollector
-		if _, err := board.MoveWithOptions(snapshot.Entry, p.board, "working", board.MoveOptions{
-			Owner:    req.Owner,
-			Decision: req.Decision,
-			Transaction: p.taskTransaction(scope, "reclaim:"+id, req, r.TaskID, func(tx *board.Transaction) error {
-				_, err := tx.Expect(r.TaskID, "review", snapshot.Revision)
+			fresh := !(previous.Generation == ^uint64(0) || previous.ExecutionID != "" && previous.ExecutionID == req.ExecutionID)
+			if refusal == nil && !fresh {
+				refusal = apiError(api.CodeLeaseInvalid, "reclaim requires a fresh execution identity and generation")
+			}
+			expected := k.state.Gen
+			if req.ExpectedGeneration != previous.Generation {
+				expected = k.state.Gen + 1
+			}
+			other := k.state.Gen + 1
+			if !k.step(serverclaim.Takeover{Expected: expected, Fresh: fresh, Restart: false, G: other, Tg: other}) {
+				if refusal == nil {
+					refusal = apiError(api.CodeLeaseInvalid, "the observed generation is not current")
+				}
+				return refusal
+			}
+			r = claimRecord{
+				TaskID: t.TaskID, ClientID: req.ClientID, ExecutionID: req.ExecutionID, Owner: req.Owner,
+				Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl),
+				BranchSnapshot: previous.BranchSnapshot,
+				Handoffs: append(slices.Clone(previous.Handoffs), api.Handoff{
+					At: now, FromGeneration: previous.Generation, ToGeneration: previous.Generation + 1,
+					FromClient: previous.ClientID, ToClient: req.ClientID, Owner: req.Owner, Decision: req.Decision,
+				}),
+			}
+			r.TokenHash = tokenHash(p.server.token(p.info.ID, r.TaskID, r.ExecutionID, r.Generation))
+			orders, err = p.supersedeOrdersTx(&tx.ReadTx, previous, "a reclaim")
+			if err != nil {
 				return err
-			}, &r, true, p.orderDecorator(orders, &outbox, scope.origin, reclaimActor), func(tx *board.Transaction, task *api.Task) error {
+			}
+			snapshot, err := tx.Expect(r.TaskID, "review", t.Revision)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.MoveEntry(snapshot.Entry, "working", board.MoveOptions{
+				Owner:    req.Owner,
+				Decision: req.Decision,
+			}); err != nil {
+				return err
+			}
+			reclaimActor := scope.eventActor(r.Owner)
+			var outbox outboxCollector
+			_, err = p.commitTaskWrite(tx, scope, "reclaim:"+id, req, r.TaskID, &r, true, p.orderDecorator(orders, &outbox, scope.origin, reclaimActor), func(tx *board.Tx, task *api.Task) error {
 				return p.stageReclaimOutbox(tx, task, previous, r, req.Decision, scope, reclaimActor, now, &outbox)
-			}),
-		}); err != nil {
+			})
+			return err
+		})
+		if err != nil {
 			return outcome{err: err}
 		}
 		delete(p.starts, r.TaskID)
@@ -993,8 +910,5 @@ func (p *project) reclaim(scope receiptScope, id string, req api.ClaimRequest) o
 		g.Token = ""
 		return outcome{status: http.StatusOK, body: g}
 	}
-	// The completed receipt is staged in the same board transaction as the
-	// reclaim move and claim record, so a pending receipt has no mutation to
-	// infer from a later claim record (such as an intervening /takeover).
 	return p.withToken(p.idempotentChecked(scope, "reclaim:"+id, req, p.requireRecoveryLeasesReady, run, func() (outcome, bool) { return outcome{}, false }))
 }

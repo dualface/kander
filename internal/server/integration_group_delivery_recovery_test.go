@@ -12,10 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// Active group members whose review plan still has an open batch, is unsealed
-// (at either a matching or an earlier closed target), or owes rebind_cycles
-// keep the original board_rejected / board.review_evidence_invalid code and
-// "member <id>: " prefix while adding real plan facts and concrete next steps.
 func TestGroupDeliveryRefusalActiveMemberReviewStatesOverHTTP(t *testing.T) {
 	const (
 		base   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -137,7 +133,6 @@ func TestGroupDeliveryRefusalActiveMemberReviewStatesOverHTTP(t *testing.T) {
 			proof.CoordinatorBasis = coordBasis(t, coordinator, m1.taskID, m2.taskID)
 			closeNABatchOverHTTP(t, coordinator, "batch-active-rebind", cwd, first, proof)
 
-			// Release launcher-started m2 and reclaim with a new execution ID so the cycle changes.
 			m2Claim := m2.claim()
 			execState, err := host2.ExecutionState(t.Context(), m2.taskID, m2Claim)
 			if err != nil {
@@ -205,11 +200,6 @@ func TestGroupDeliveryRefusalActiveMemberReviewStatesOverHTTP(t *testing.T) {
 	}
 }
 
-// Launcher-started member carrying an unsettled completed dispatch binding in
-// review/: verifies the refusal instructs settling/ending the binding before
-// --release, proves releasing first strands dispatch cleanup and blocks reclaim,
-// and proves settling first -> release -> reclaim with a different execution ID
-// succeeds cleanly without advancing the server clock.
 func TestGroupDeliveryLauncherMemberWithUnsettledDispatchOrder(t *testing.T) {
 	setupBoundMember := func(t *testing.T, slugPrefix string) (f *fixture, coordinator, host2 *client.Project, group, earlyTarget, finalTarget string, m1, m2 groupDeliveryMember, coordReq api.GroupClaim, lease api.GroupGrant, round board.Dispatch) {
 		t.Helper()
@@ -224,7 +214,6 @@ func TestGroupDeliveryLauncherMemberWithUnsettledDispatchOrder(t *testing.T) {
 		m2 = startGroupMember(t, f, host2, "host-2", slugPrefix+"-c2", group, earlyTarget, true)
 		coordReq, lease = claimGroupCoordinator(t, coordinator, group, []string{m1.taskID, m2.taskID})
 
-		// Put a completed but unsettled sync dispatch binding onto launcher-started m2.
 		m2Claim := m2.claim()
 		shown, err := host2.Show(t.Context(), m2.taskID)
 		if err != nil {
@@ -261,27 +250,20 @@ func TestGroupDeliveryLauncherMemberWithUnsettledDispatchOrder(t *testing.T) {
 			t.Fatalf("expected completed unsettled dispatch: %+v %v", round, err)
 		}
 
-		// Create the historical two-plan split without advancing f.clock.
 		cwd := "project:" + coordinator.ID()
 		naReqs := map[string]string{"PMQA": "N/A: dispatch order fixture", "Security": "N/A: repository rule"}
 		f.stop()
-		root := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), "board")
-		if err := board.CreateHistoricalReviewPlan(root, board.ReviewPlan{
+		dbPath := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename)
+		createAndCloseHistoricalPlanOffline(t, dbPath, board.ReviewPlan{
 			Schema: 1, PlanID: "plan-bound-" + slugPrefix, Sealed: true, Author: "codex", Basis: "separate plan",
 			CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m2.taskID},
 			Batches: []board.ReviewPlanBatch{{BatchID: "b-bound-" + slugPrefix, TaskIDs: []string{m2.taskID}, Base: base, TargetCommit: earlyTarget, Requirements: naReqs}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		closeNABatchOffline(t, root, "b-bound-"+slugPrefix, cwd, earlyTarget)
-		if err := board.CreateHistoricalReviewPlan(root, board.ReviewPlan{
+		}, "b-bound-"+slugPrefix, cwd, earlyTarget)
+		createAndCloseHistoricalPlanOffline(t, dbPath, board.ReviewPlan{
 			Schema: 1, PlanID: "plan-grp-" + slugPrefix, Sealed: true, Author: "coordinator", Basis: "group plan",
 			CWD: cwd, ReportLanguage: "en", TaskIDs: []string{m1.taskID},
 			Batches: []board.ReviewPlanBatch{{BatchID: "b-grp-" + slugPrefix, TaskIDs: []string{m1.taskID}, Base: base, TargetCommit: finalTarget, Requirements: naReqs}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		closeNABatchOffline(t, root, "b-grp-"+slugPrefix, cwd, finalTarget)
+		}, "b-grp-"+slugPrefix, cwd, finalTarget)
 		f = start(t, f.dir, f.clock)
 		coordinator = f.project("coordinator")
 		host2 = f.project("host-2")
@@ -292,7 +274,6 @@ func TestGroupDeliveryLauncherMemberWithUnsettledDispatchOrder(t *testing.T) {
 		const base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		_, coordinator, host2, group, earlyTarget, finalTarget, m1, m2, coordReq, lease, round := setupBoundMember(t, "okord")
 
-		// Group delivery refusal instructs settling/ending dispatch binding BEFORE --release.
 		input := groupDeliverInput(t, coordinator, group, coordReq.ExecutionID, "okord-deliver", base, finalTarget, []groupDeliveryMember{m1, m2})
 		_, err := coordinator.ClaimIntegration(t.Context(), "okord-deliver", input, client.Claim{Token: lease.Token, Generation: lease.Claim.Generation})
 		requireMessageParts(t, err, api.CodeEvidenceIncomplete,
@@ -304,7 +285,6 @@ func TestGroupDeliveryLauncherMemberWithUnsettledDispatchOrder(t *testing.T) {
 			[]string{"review status"},
 		)
 
-		// Follow documented order: settle while still holder -> release -> reclaim with different execution ID.
 		m2Claim := m2.claim()
 		if _, err := host2.DispatchAction(t.Context(), "okord-settle", m2.taskID, "settle", api.DispatchCommand{DispatchID: round.Input.ID, Revision: round.Revision}, m2Claim); err != nil {
 			t.Fatalf("settle before release failed: %v", err)
@@ -346,11 +326,11 @@ func TestGroupDeliveryLauncherMemberWithUnsettledDispatchOrder(t *testing.T) {
 		}, m2Claim); err != nil {
 			t.Fatal(err)
 		}
-		// Released holder can no longer settle the dispatch.
+
 		if _, err := host2.DispatchAction(t.Context(), "badord-settle", m2.taskID, "settle", api.DispatchCommand{DispatchID: round.Input.ID, Revision: round.Revision}, m2Claim); err == nil {
 			t.Fatal("released holder unexpectedly settled dispatch")
 		}
-		// Reclaim is also refused while the completed dispatch remains unsettled.
+
 		afterRelease, err := host2.Show(t.Context(), m2.taskID)
 		if err != nil {
 			t.Fatal(err)

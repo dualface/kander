@@ -342,7 +342,7 @@ func (tx *Tx) residualWrapUpGrantTx(s Snapshot) (bool, error) {
 	if !v.state.Bound {
 		return false, nil
 	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, v.binding.DispatchID)
+	d, err := tx.ReadDispatchFull(s.Entry.TaskID, v.binding.DispatchID)
 	if err != nil {
 		return false, err
 	}

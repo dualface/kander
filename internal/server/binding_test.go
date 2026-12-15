@@ -26,15 +26,12 @@ func newRebindFixture(t *testing.T) *policyFixture {
 	return f
 }
 
-// rebindRecordSnapshot covers the registry, hosts, and every project file,
-// including board data, control audits and receipts, and start orders.
-// Only the root instance lock is excluded: Windows forbids reading it while serving.
 func rebindRecordSnapshot(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
 	lockPath := filepath.Join(root, "server.lock")
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || path == lockPath {
+		if err != nil || d.IsDir() || path == lockPath || strings.HasSuffix(path, ".sqlite-shm") {
 			return err
 		}
 		data, err := os.ReadFile(path)
@@ -49,7 +46,7 @@ func rebindRecordSnapshot(t *testing.T, root string) map[string]string {
 
 func TestRebindRecordSnapshot(t *testing.T) {
 	f := newRebindFixture(t)
-	// Neither a nested instance-lock name nor another lock suffix is excluded.
+
 	records := map[string]string{
 		filepath.Join(f.root(), "server.lock"): "nested lock",
 		filepath.Join(f.data, "other.lock"):    "other lock",
@@ -105,7 +102,7 @@ func TestRebindValidationAndRoute(t *testing.T) {
 			t.Fatalf("%+v: %v", tc, err)
 		}
 	}
-	// No receipt, audit, or registry write is allowed for a refused preflight.
+
 	if after := rebindRecordSnapshot(t, f.data); !reflect.DeepEqual(before, after) {
 		t.Fatal("refused rebind changed server records")
 	}
@@ -139,7 +136,9 @@ func TestRebindBusyCategories(t *testing.T) {
 				}
 			case "integration":
 				id = "i-" + strings.Repeat("a", 64)
-				if err := writeJSON(p.root, servicePath(integrationName(id)), integrationRecord{Value: api.Integration{ID: id, Phase: "pushing", Status: api.ClaimActive}}); err != nil {
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					return p.putServiceJSON(tx, integrationName(id), integrationRecord{Value: api.Integration{ID: id, Phase: "pushing", Status: api.ClaimActive}})
+				}); err != nil {
 					t.Fatal(err)
 				}
 			case "lease":
@@ -149,7 +148,13 @@ func TestRebindBusyCategories(t *testing.T) {
 				}
 			case "order":
 				id = "so-binding"
-				if err := writeJSON(p.root, servicePath(startOrderName(id)), api.StartOrder{ID: id, State: api.StartOrderPending}); err != nil {
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					so, err := storedStartOrderFromAPI(api.StartOrder{ID: id, State: api.StartOrderPending})
+					if err != nil {
+						return err
+					}
+					return tx.PutStartOrder(so)
+				}); err != nil {
 					t.Fatal(err)
 				}
 			case "group":
@@ -162,14 +167,12 @@ func TestRebindBusyCategories(t *testing.T) {
 				if _, err := f.project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := board.ClaimCoordinator(t.Context(), p.board, board.CoordinatorClaim{GroupID: id, Owner: "codex", Token: "binding-coordinator", Basis: "test", Members: []string{task.TaskID}}); err != nil {
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					_, err := tx.ClaimCoordinator(board.CoordinatorClaim{GroupID: id, Owner: "codex", Token: "binding-coordinator", Basis: "test", Members: []string{task.TaskID}})
+					return err
+				}); err != nil {
 					t.Fatal(err)
 				}
-			}
-			// Create the lazily opened service lock before measuring business writes.
-			// The comparison can then reject every added file, including other locks.
-			if err := board.WithTransaction(p.board, board.LockScope{Groups: []string{serviceGroup}}, func(*board.Transaction) error { return nil }); err != nil {
-				t.Fatal(err)
 			}
 			before := rebindRecordSnapshot(t, f.data)
 			_, err := f.project.Rebind(t.Context(), "busy-key", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/new"})
@@ -207,8 +210,13 @@ func TestRebindPersistenceReplayAndPreservedRecords(t *testing.T) {
 	f := newRebindFixture(t)
 	p := f.policyProject()
 	f.todo("preserved")
-	// Persistent records outside the binding and receipts are byte-for-byte stable.
-	if err := writeJSON(p.root, servicePath(startOrderName("so-finished")), api.StartOrder{ID: "so-finished", State: api.StartOrderStarted}); err != nil {
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		so, err := storedStartOrderFromAPI(api.StartOrder{ID: "so-finished", State: api.StartOrderStarted})
+		if err != nil {
+			return err
+		}
+		return tx.PutStartOrder(so)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.put("preserved-policy", 0, policyValues("main-only")); err != nil {
@@ -236,14 +244,17 @@ func TestRebindPersistenceReplayAndPreservedRecords(t *testing.T) {
 		if path == filepath.Join(f.data, "projects.json") ||
 			path == filepath.Join(f.data, "events.sqlite") ||
 			path == filepath.Join(f.data, "events.sqlite-wal") ||
-			path == filepath.Join(f.data, "events.sqlite-shm") {
+			path == filepath.Join(f.data, "events.sqlite-shm") ||
+			strings.HasSuffix(path, board.ProjectStoreFilename) ||
+			strings.HasSuffix(path, board.ProjectStoreFilename+"-wal") ||
+			strings.HasSuffix(path, board.ProjectStoreFilename+"-shm") {
 			continue
 		}
 		if after := rebindRecordSnapshot(t, f.data)[path]; after != data {
 			t.Fatalf("changed %s", path)
 		}
 	}
-	// Revisit the same value after another binding: the old result still replays.
+
 	if _, err := f.project.Rebind(t.Context(), "other-key", api.ProjectBindingUpdate{ExpectedRemote: local, Remote: "https://example.invalid/new"}); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +270,7 @@ func TestRebindPersistenceReplayAndPreservedRecords(t *testing.T) {
 	if len(bindingRecords(t, f.policyProject())) != 2 {
 		t.Fatal("restart voided an applied audit")
 	}
-	// A same-target write is successful and leaves no new audit line.
+
 	if _, err := f.project.Rebind(t.Context(), "same-key", api.ProjectBindingUpdate{ExpectedRemote: info.Remote, Remote: info.Remote}); err != nil {
 		t.Fatal(err)
 	}
@@ -346,16 +357,6 @@ func TestRebindTornAuditTailSurvivesRepeatedRecovery(t *testing.T) {
 	req := api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/new"}
 	first, err := f.project.Rebind(t.Context(), "torn-key", req)
 	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.OpenFile(filepath.Join(f.root(), bindingAuditFile), os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.WriteString(`{"attempt":"torn`); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

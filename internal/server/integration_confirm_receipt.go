@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/rosterassembly"
 )
 
@@ -28,13 +27,9 @@ func (p *project) replayIntegrationConfirm(scope receiptScope, in api.Integratio
 	if h.invalid != nil || h.token == "" {
 		return outcome{}, false
 	}
-	var r receipt
-	found, err := readJSON(p.root, scope.receipt(confirmIntegrationOperation).rel(), &r)
+	r, found, err := p.readReceipt(scope.receipt(confirmIntegrationOperation).key())
 	if err != nil || !found {
 		return outcome{err: err}, err != nil
-	}
-	if err := board.RequireNoPendingFor(p.board, serviceGroup); err != nil {
-		return outcome{err: err}, true
 	}
 	_, ticket := p.authenticatedObservationTime("integration:"+id, in.ExpectedRevision, h.generation, in.ObservationTicket)
 	if !rosterAllows(rosterassembly.ConfirmReplay{

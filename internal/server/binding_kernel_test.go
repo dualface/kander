@@ -45,10 +45,6 @@ func hasObservedBindingStep(steps []observedBindingStep, match func(observedBind
 	return false
 }
 
-// TestBindingKernelRefinement verifies registration, binding matrix, 5-category
-// blockers, scan fail-closed vs automatic deferral, explicit rebind lifecycle,
-// bindingBroken latch recovery, pending-receipt replay, and local start-order
-// host restriction against the proved projectbinding kernel.
 func TestBindingKernelRefinement(t *testing.T) {
 	originA := "https://example.invalid/team/a.git"
 	originB := "https://example.invalid/team/b.git"
@@ -59,7 +55,6 @@ func TestBindingKernelRefinement(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		steps, mu := attachBindingObserver(f.srv)
 
-		// Unbound -> local first bind rolls back cleanly when writeRegistry fails.
 		f.srv.registryFault = func() error { return errors.New("injected registry failure") }
 		if _, err := f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "golf", Local: localA, Mode: "local"}); err == nil {
 			t.Fatal("expected registry write failure")
@@ -78,24 +73,22 @@ func TestBindingKernelRefinement(t *testing.T) {
 		*steps = nil
 		mu.Unlock()
 
-		// Clean first local bind commits via CommitFirstBind.
 		got, err := f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "golf", Local: localA, Mode: "local"})
 		if err != nil || got.Remote != localA {
 			t.Fatalf("first local bind = %+v %v", got, err)
 		}
-		// Bound local refuses different local without mutating kind.
+
 		_, err = f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "golf", Local: localB})
 		requireAPICode(t, err, api.CodeProjectMismatch, http.StatusConflict)
 		if f.policyProject().info.Remote != localA {
 			t.Fatalf("mismatched registration changed binding to %q", f.policyProject().info.Remote)
 		}
 
-		// Registering a brand-new project with explicit mode=local wins over remote.
 		explicit, err := f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "explicit-local", Remote: originA, Local: localA, Mode: "local"})
 		if err != nil || explicit.Remote != localA {
 			t.Fatalf("explicit local new project = %+v %v", explicit, err)
 		}
-		// Origin-bound project refuses mode=local and different remote.
+
 		originProj, err := f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "origin-only", Remote: originA})
 		if err != nil || originProj.Remote != originA {
 			t.Fatalf("origin new project = %+v %v", originProj, err)
@@ -109,7 +102,7 @@ func TestBindingKernelRefinement(t *testing.T) {
 	t.Run("all five blocker categories and scan boundary", func(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		p := f.policyProject()
-		// Exercise each of the 5 blocker categories individually through decideRegisterExisting & decideRebindCheck.
+
 		allFive := []struct {
 			name     string
 			blockers BindingBlockers
@@ -122,18 +115,17 @@ func TestBindingKernelRefinement(t *testing.T) {
 		}
 		for _, tc := range allFive {
 			t.Run(tc.name, func(t *testing.T) {
-				// Automatic mode defers to unbound.
+
 				next, _, err := p.decideRegisterExisting(api.RegisterProject{Name: "golf", Local: localA}, tc.blockers, nil)
 				if err != nil || next.LastAction != projectbinding.RegActionDeferUnbound {
 					t.Fatalf("auto mode with %s: next=%+v err=%v", tc.name, next, err)
 				}
-				// Explicit mode=local refuses with CodeBindingBusy.
+
 				_, _, err = p.decideRegisterExisting(api.RegisterProject{Name: "golf", Local: localA, Mode: "local"}, tc.blockers, nil)
 				requireAPICode(t, err, api.CodeBindingBusy, http.StatusConflict)
 			})
 		}
 
-		// Incomplete inventory defers in automatic mode, refuses in explicit mode=local, and fails closed in rebind.
 		incomplete := &bindingScanError{problem: board.Problem{Message: "broken unrelated card"}}
 		next, _, err := p.decideRegisterExisting(api.RegisterProject{Name: "golf", Local: localA}, BindingBlockers{}, incomplete)
 		if err != nil || next.LastAction != projectbinding.RegActionDeferUnbound {
@@ -142,13 +134,12 @@ func TestBindingKernelRefinement(t *testing.T) {
 		if _, _, err = p.decideRegisterExisting(api.RegisterProject{Name: "golf", Local: localA, Mode: "local"}, BindingBlockers{}, incomplete); !errors.Is(err, incomplete) {
 			t.Fatalf("explicit mode incomplete scan err=%v, want %v", err, incomplete)
 		}
-		// Fatal checkpoint error fails closed even in automatic mode.
+
 		fatalErr := errors.New("group g1 member m1 cannot be read")
 		if _, _, err = p.decideRegisterExisting(api.RegisterProject{Name: "golf", Local: localA}, BindingBlockers{}, fatalErr); !errors.Is(err, fatalErr) {
 			t.Fatalf("auto mode fatal scan err=%v, want %v", err, fatalErr)
 		}
 
-		// Bind to originA and verify rebindCheck fails closed on all 5 blockers + incomplete + fatal.
 		if _, err := f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "golf", Remote: originA}); err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +163,6 @@ func TestBindingKernelRefinement(t *testing.T) {
 		f := newRebindFixture(t)
 		steps, mu := attachBindingObserver(f.srv)
 
-		// Same-target no-op succeeds without incrementing bindingRevisions.
 		noop, err := f.project.Rebind(t.Context(), "k-noop", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: rebindOldRemote})
 		if err != nil || noop.Remote != rebindOldRemote {
 			t.Fatalf("noop = %+v %v", noop, err)
@@ -190,12 +180,11 @@ func TestBindingKernelRefinement(t *testing.T) {
 		*steps = nil
 		mu.Unlock()
 
-		// Inject writeRegistry failure + read-only audit file so voidBinding fails and latches bindingBroken.
 		f.srv.registryFault = func() error { return errors.New("injected registry failure") }
-		auditPath := filepath.Join(f.root(), bindingAuditFile)
-		f.policyProject().bindingFaultHook = func(stage string) {
+		brokenProj := f.policyProject()
+		brokenProj.bindingFaultHook = func(stage string) {
 			if stage == "audit-appended" {
-				_ = os.Chmod(auditPath, 0o400)
+				_ = brokenProj.store.Close()
 			}
 		}
 		if _, err := f.project.Rebind(t.Context(), "k-broken", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: localA}); err == nil {
@@ -206,17 +195,12 @@ func TestBindingKernelRefinement(t *testing.T) {
 		if !f.policyProject().bindingBroken {
 			t.Fatal("expected bindingBroken latch after RebindVoidFailed")
 		}
-		// While broken, rebind refuses with CodeNotReady even when ExpectedRemote mismatches.
+
 		_, err = f.project.Rebind(t.Context(), "k-while-broken", api.ProjectBindingUpdate{ExpectedRemote: "https://example.invalid/wrong.git", Remote: localB})
 		requireAPICode(t, err, api.CodeNotReady, http.StatusServiceUnavailable)
 
-		// Make audit file writable again and restart: openBindingAudit voids unapplied attempt and clears latch.
-		if err := os.Chmod(auditPath, 0o600); err != nil {
-			t.Fatal(err)
-		}
 		f.restart()
 
-		// Crash at registry-replaced on retry, then restart and replay via CheckApplied without incrementing again.
 		f.policyProject().bindingFaultHook = func(stage string) {
 			if stage == "registry-replaced" {
 				panic("crash after registry replacement")
@@ -252,7 +236,6 @@ func TestBindingKernelRefinement(t *testing.T) {
 		steps, mu := attachBindingObserver(f.srv)
 		taskID := f.todo("host-check")
 
-		// Unbound project refuses start orders through requireBoundForStartOrder -> AllowStartHost(false).
 		_, err := f.project.CreateStartOrder(t.Context(), "k-so-unbound", api.NewStartOrder{TaskID: taskID, Host: "box-a"})
 		requireAPICode(t, err, api.CodeRemoteRequired, http.StatusUnprocessableEntity)
 		mu.Lock()
@@ -265,7 +248,6 @@ func TestBindingKernelRefinement(t *testing.T) {
 		*steps = nil
 		mu.Unlock()
 
-		// Bind to localA and register bound host and foreign host heartbeats.
 		if _, err := f.client.RegisterBinding(t.Context(), api.RegisterProject{Name: "golf", Local: localA, Mode: "local"}); err != nil {
 			t.Fatal(err)
 		}
@@ -283,10 +265,10 @@ func TestBindingKernelRefinement(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// Foreign host refused by AllowStartHost(false) with CodeRemoteRequired.
+
 		_, err = f.project.CreateStartOrder(t.Context(), "k-so-foreign", api.NewStartOrder{TaskID: taskID, Host: "box-b"})
 		requireAPICode(t, err, api.CodeRemoteRequired, http.StatusUnprocessableEntity)
-		// Bound host accepted by AllowStartHost(true).
+
 		order, err := f.project.CreateStartOrder(t.Context(), "k-so-bound", api.NewStartOrder{TaskID: taskID, Host: "box-a"})
 		if err != nil || order.TargetClientID != "host-a" {
 			t.Fatalf("bound start order = %+v %v", order, err)
@@ -305,9 +287,6 @@ func TestBindingKernelRefinement(t *testing.T) {
 	})
 }
 
-// TestBindingRevisionUint64CeilingAndLargeRevision verifies order-preserving
-// revision projection above uint32 and fail-closed math.MaxUint64 ceiling
-// protection while keeping same-target no-ops and blocker priority intact.
 func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 	const originB = "https://example.invalid/team/b.git"
 
@@ -358,7 +337,6 @@ func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 		seedBindingRev(t, f, math.MaxUint64)
 		steps, mu := attachBindingObserver(f.srv)
 
-		// No-op still succeeds at ceiling without changing revision or audit log.
 		noop, err := f.project.Rebind(t.Context(), "k-ceil-noop", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: rebindOldRemote})
 		if err != nil || noop.Remote != rebindOldRemote {
 			t.Fatalf("noop at ceiling = %+v %v", noop, err)
@@ -368,14 +346,15 @@ func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 		}
 
 		regPath := filepath.Join(f.data, "projects.json")
-		auditPath := filepath.Join(f.root(), bindingAuditFile)
 		regBefore, err := os.ReadFile(regPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		auditBefore, _ := os.ReadFile(auditPath)
+		auditBefore, err := f.policyProject().readBindingAudit()
+		if err != nil {
+			t.Fatal(err)
+		}
 
-		// Real rebind refuses with non-transient CodeRevisionConflict (409) and zero disk writes.
 		_, err = f.project.Rebind(t.Context(), "k-ceil-real", api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: originB})
 		requireAPICode(t, err, api.CodeRevisionConflict, http.StatusConflict)
 
@@ -383,27 +362,26 @@ func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		auditAfter, _ := os.ReadFile(auditPath)
-		if !bytes.Equal(regBefore, regAfter) || !bytes.Equal(auditBefore, auditAfter) {
-			t.Fatal("ceiling refusal modified projects.json or binding-audit.jsonl")
+		auditAfter, err := f.policyProject().readBindingAudit()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(regBefore, regAfter) || len(auditBefore) != len(auditAfter) {
+			t.Fatal("ceiling refusal modified projects.json or binding_audit")
 		}
 		if f.srv.bindingRevisions[f.info.ID] != math.MaxUint64 {
 			t.Fatalf("bindingRevision wrapped to %d", f.srv.bindingRevisions[f.info.ID])
 		}
-		// Failed in pre-receipt check, so no receipt was left behind.
-		receiptFile := filepath.Join(f.root(), receiptScope{key: "k-ceil-real"}.receipt(bindingOperation).rel())
-		if _, statErr := os.Stat(receiptFile); !os.IsNotExist(statErr) {
-			t.Fatalf("expected no receipt after pre-check ceiling refusal, statErr=%v", statErr)
+		if _, found, err := f.policyProject().readReceipt(receiptScope{key: "k-ceil-real"}.receipt(bindingOperation).key()); err != nil || found {
+			t.Fatalf("expected no receipt after pre-check ceiling refusal, found=%t err=%v", found, err)
 		}
 
-		// Defense in depth: direct writeBinding also refuses at math.MaxUint64.
 		p := f.policyProject()
 		p.server.mu.Lock()
 		directOut := p.writeBinding(receiptScope{key: "k-direct"}, rebindOldRemote, originB, "policy-client")
 		p.server.mu.Unlock()
 		requireAPICode(t, directOut.err, api.CodeRevisionConflict, http.StatusConflict)
 
-		// When a blocker also exists at ceiling, blocker error priority still wins.
 		p.server.mu.Lock()
 		blockerErr := p.decideRebindCheck(
 			api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: originB},
@@ -427,9 +405,6 @@ func TestBindingRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 	})
 }
 
-// TestBindingKernelNegativeControls verifies direct kernel refusals for
-// ceiling exhaustion, broken-latch writes, incomplete-scan fail-closed, and
-// foreign-host local start orders.
 func TestBindingKernelNegativeControls(t *testing.T) {
 	params := projectbinding.Params{MaxRev: 3}
 	origin := projectbinding.State{
@@ -464,9 +439,5 @@ func TestBindingKernelNegativeControls(t *testing.T) {
 	}
 	if _, ok := projectbinding.Step(local, projectbinding.AllowStartHost{SameHost: false}, params); ok {
 		t.Fatal("AllowStartHost(false) on local project must be refused")
-	}
-
-	if !strings.Contains(bindingAuditFile, "binding-audit.jsonl") {
-		t.Fatalf("unexpected bindingAuditFile %q", bindingAuditFile)
 	}
 }

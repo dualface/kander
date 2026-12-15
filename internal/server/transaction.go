@@ -3,124 +3,285 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"path/filepath"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-func (p *project) boardTransaction(scope board.LockScope, fn func(*board.Transaction) error, extensions ...board.TransactionExtension) error {
-	return board.WithTransaction(p.board, scope, fn, append(extensions, board.TransactionExtension{Published: p.indexPublication, Checkpoint: p.server.publicationFault})...)
-}
-
-func (p *project) boardTransactionContext(ctx context.Context, scope board.LockScope, fn func(*board.Transaction) error, extensions ...board.TransactionExtension) error {
-	return board.WithTransactionContext(ctx, p.board, scope, fn, append(extensions, board.TransactionExtension{Published: p.indexPublication, Checkpoint: p.server.publicationFault})...)
-}
-
-// serviceGroup shares the board redo journal with cards and execution records.
-// Renewals write only this group, so they never advance a card revision.
 const serviceGroup = "00000000-service-group"
 
-func servicePath(parts ...string) string {
-	return filepath.Join(append([]string{"board", ".kander", "groups", serviceGroup}, parts...)...)
+func (p *project) readTx(ctx context.Context, fn func(*board.ReadTx) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.store == nil {
+		return apiError(api.CodeNotReady, "project "+p.info.Name+" store is not open")
+	}
+	return p.store.Read(ctx, fn)
 }
 
-func stageJSON(tx *board.Transaction, name string, value any) error {
+func (p *project) writeTx(ctx context.Context, fn func(*board.Tx) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if p.store == nil {
+		return apiError(api.CodeNotReady, "project "+p.info.Name+" store is not open")
+	}
+	return p.store.Write(ctx, fn)
+}
+
+func (p *project) readServiceJSON(r *board.ReadTx, name string, value any) (bool, error) {
+	key := filepath.ToSlash(name)
+	data, found, err := r.ReadGroupDocument(serviceGroup, key)
+	if err != nil || !found {
+		return false, err
+	}
+	if err := json.Unmarshal(data, value); err != nil {
+		return true, errors.Join(errors.New("control record "+key+" is damaged"), err)
+	}
+	return true, nil
+}
+
+func (p *project) readServiceJSONOnce(name string, value any) (bool, error) {
+	var found bool
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		found, e = p.readServiceJSON(r, name, value)
+		return e
+	})
+	return found, err
+}
+
+func (p *project) putServiceJSON(tx *board.Tx, name string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	// Board document names use slashes even when the host joins native paths.
-	return tx.PutGroup(serviceGroup, filepath.ToSlash(name), string(data)+"\n")
+	return tx.PutGroupDocument(serviceGroup, filepath.ToSlash(name), append(data, '\n'))
 }
 
-func (p *project) taskFromTransaction(tx *board.Transaction, id string, claim *claimRecord) (api.Task, error) {
-	snapshot, err := tx.StagedSnapshot(id)
+func storedClaimFromRecord(r claimRecord) (board.StoredClaim, string, error) {
+	payload, err := json.Marshal(r)
+	if err != nil {
+		return board.StoredClaim{}, "", err
+	}
+	viewJSON := "null"
+	if r.Status != "" {
+		rawView, err := json.Marshal(r.storedView())
+		if err != nil {
+			return board.StoredClaim{}, "", err
+		}
+		viewJSON = string(rawView)
+	}
+	return board.StoredClaim{
+		TaskID:       r.TaskID,
+		ClientID:     r.ClientID,
+		ExecutionID:  r.ExecutionID,
+		Owner:        r.Owner,
+		Generation:   r.Generation,
+		Status:       r.Status,
+		ExpiresAt:    formatOptionalTime(r.ExpiresAt),
+		RenewedAt:    formatOptionalTime(r.RenewedAt),
+		StartOrderID: r.StartOrderID,
+		Payload:      payload,
+	}, viewJSON, nil
+}
+
+func claimRecordFromStored(sc board.StoredClaim) (claimRecord, error) {
+	var r claimRecord
+	if err := json.Unmarshal(sc.Payload, &r); err != nil {
+		return claimRecord{}, errors.Join(errors.New("control record claims/"+sc.TaskID+".json is damaged"), err)
+	}
+	return r, nil
+}
+
+func storedGroupClaimFromRecord(group string, r claimRecord) (board.StoredGroupClaim, error) {
+	payload, err := json.Marshal(r)
+	if err != nil {
+		return board.StoredGroupClaim{}, err
+	}
+	return board.StoredGroupClaim{
+		GroupID:     group,
+		ClientID:    r.ClientID,
+		ExecutionID: r.ExecutionID,
+		Owner:       r.Owner,
+		Generation:  r.Generation,
+		Status:      r.Status,
+		ExpiresAt:   formatOptionalTime(r.ExpiresAt),
+		RenewedAt:   formatOptionalTime(r.RenewedAt),
+		Payload:     payload,
+	}, nil
+}
+
+func groupClaimRecordFromStored(sc board.StoredGroupClaim) (claimRecord, error) {
+	var r claimRecord
+	if err := json.Unmarshal(sc.Payload, &r); err != nil {
+		return claimRecord{}, errors.Join(errors.New("control record group-claims/"+sc.GroupID+".json is damaged"), err)
+	}
+	return r, nil
+}
+
+func formatOptionalTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func (p *project) readClaimTx(r *board.ReadTx, id string) (claimRecord, bool, error) {
+	sc, found, err := r.GetClaim(id)
+	if err != nil || !found {
+		return claimRecord{}, false, err
+	}
+	rec, err := claimRecordFromStored(sc)
+	return rec, true, err
+}
+
+func (p *project) readClaim(id string) (claimRecord, bool, error) {
+	var rec claimRecord
+	var found bool
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		rec, found, e = p.readClaimTx(r, id)
+		return e
+	})
+	return rec, found, err
+}
+
+func (p *project) writeClaimTx(tx *board.Tx, r claimRecord) error {
+	sc, viewJSON, err := storedClaimFromRecord(r)
+	if err != nil {
+		return err
+	}
+	if err := tx.PutClaim(sc); err != nil {
+		return err
+	}
+	return tx.SetTaskClaimJSON(r.TaskID, viewJSON)
+}
+
+func (p *project) writeClaim(r claimRecord) error {
+	return p.writeTx(context.Background(), func(tx *board.Tx) error {
+		return p.writeClaimTx(tx, r)
+	})
+}
+
+func (p *project) readGroupClaimTx(r *board.ReadTx, group string) (claimRecord, bool, error) {
+	sc, found, err := r.GetGroupClaim(group)
+	if err != nil || !found {
+		return claimRecord{}, false, err
+	}
+	rec, err := groupClaimRecordFromStored(sc)
+	return rec, true, err
+}
+
+func (p *project) readGroupClaim(group string) (claimRecord, bool, error) {
+	var rec claimRecord
+	var found bool
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		rec, found, e = p.readGroupClaimTx(r, group)
+		return e
+	})
+	return rec, found, err
+}
+
+func (p *project) writeGroupClaimTx(tx *board.Tx, group string, r claimRecord) error {
+	sc, err := storedGroupClaimFromRecord(group, r)
+	if err != nil {
+		return err
+	}
+	return tx.PutGroupClaim(sc)
+}
+
+func (p *project) taskFromTx(r *board.ReadTx, id string, claim *claimRecord) (api.Task, error) {
+	s, err := r.Snapshot(id)
 	if err != nil {
 		return api.Task{}, err
 	}
-	task := api.Task{ObservedAt: p.server.now(), TaskID: id, State: snapshot.Entry.State, Revision: snapshot.Revision, OperationID: snapshot.OperationID, Text: snapshot.Text}
-	task.Delivery, err = p.latestDelivery(id)
+	t := api.Task{ObservedAt: p.server.now(), TaskID: s.Entry.TaskID, State: s.Entry.State, Revision: s.Revision, OperationID: s.OperationID, Text: s.Text}
+	t.Delivery, err = p.latestDeliveryTx(r, s.Entry.TaskID)
 	if err != nil {
 		return api.Task{}, err
 	}
-	if claim == nil {
-		stored, found, err := p.readClaim(id)
+	if claim != nil {
+		t.Claim = p.claimViewTx(r, *claim, s.Text)
+		return t, nil
+	}
+	if stored, found, err := p.readClaimTx(r, s.Entry.TaskID); err != nil {
+		return api.Task{}, err
+	} else if found && stored.Status != claimPending {
+		t.Claim = p.claimViewTx(r, stored, s.Text)
+	}
+	return t, nil
+}
+
+func (p *project) mutationGuardTx(tx *board.Tx, id string, h holder, terminate bool) error {
+	s, err := tx.Snapshot(id)
+	if err != nil {
+		return err
+	}
+	if !claimedState(s.Entry.State) && h.token == "" && h.generation == 0 {
+		return nil
+	}
+	_, _, err = p.holderDecisionTx(&tx.ReadTx, id, h, claimedState(s.Entry.State), writeEvent(terminate))
+	return err
+}
+
+func (p *project) commitTaskWrite(
+	tx *board.Tx,
+	scope receiptScope,
+	operation string,
+	request any,
+	id string,
+	claim *claimRecord,
+	grant bool,
+	decorators ...func(*board.Tx, *api.Task) error,
+) (api.Task, error) {
+	if claim != nil {
+		snap, err := tx.Snapshot(id)
 		if err != nil {
 			return api.Task{}, err
 		}
-		if found {
-			claim = &stored
+		if grant {
+			record, _, err := tx.CurrentExecutionFull(id)
+			if err != nil {
+				return api.Task{}, err
+			}
+			if record.StartUnfinished() {
+				claim.LaunchRecordID = record.ID
+			}
+		}
+		claim.LaunchRevision = snap.Revision
+		if err := p.writeClaimTx(tx, *claim); err != nil {
+			return api.Task{}, err
 		}
 	}
-	if claim != nil {
-		task.Claim = p.claimView(*claim, task.Text)
+	task, err := p.taskFromTx(&tx.ReadTx, id, claim)
+	if err != nil {
+		return api.Task{}, err
+	}
+	for _, fn := range decorators {
+		if fn != nil {
+			if err := fn(tx, &task); err != nil {
+				return api.Task{}, err
+			}
+		}
+	}
+	var body any = task
+	if grant {
+		body = api.ClaimGrant{
+			Task:          task,
+			Claim:         *p.claimViewTx(&tx.ReadTx, *claim, task.Text),
+			RenewInterval: api.DurationOf(p.server.renew),
+			TTL:           api.DurationOf(p.server.ttl),
+		}
+	}
+	if err := p.stageOperationReceiptStatusTx(tx, scope, operation, request, http.StatusOK, body); err != nil {
+		return api.Task{}, err
 	}
 	return task, nil
-}
-
-// taskTransaction publishes a receipt and an optional claim in the card's
-// transaction. A crash at any publication step rolls all of them forward.
-func (p *project) taskTransaction(scope receiptScope, operation string, request any, id string, validate func(*board.Transaction) error, claim *claimRecord, grant bool, decorate ...func(*board.Transaction, *api.Task) error) board.TransactionExtension {
-	return board.TransactionExtension{
-		Groups: []string{serviceGroup}, Before: validate, Published: p.indexPublication, Checkpoint: p.server.publicationFault,
-		After: func(tx *board.Transaction) error {
-			if validate != nil {
-				if err := validate(tx); err != nil {
-					return err
-				}
-			}
-			if claim != nil {
-				snapshot, err := tx.StagedSnapshot(id)
-				if err != nil {
-					return err
-				}
-				if grant {
-					record, err := tx.StagedExecutionRecord(id)
-					if err != nil {
-						return err
-					}
-					if record.StartUnfinished() {
-						claim.LaunchRecordID = record.ID
-					}
-				}
-				claim.LaunchRevision = snapshot.Revision
-				if err := stageJSON(tx, "claims/"+id+".json", claim); err != nil {
-					return err
-				}
-			}
-			task, err := p.taskFromTransaction(tx, id, claim)
-			if err != nil {
-				return err
-			}
-			for _, fn := range decorate {
-				if err := fn(tx, &task); err != nil {
-					return err
-				}
-			}
-			var body any = task
-			if grant {
-				body = api.ClaimGrant{Task: task, Claim: *p.claimView(*claim, task.Text), RenewInterval: api.DurationOf(p.server.renew), TTL: api.DurationOf(p.server.ttl)}
-			}
-			return p.stageOperationReceipt(tx, scope, operation, request, body)
-		},
-	}
-}
-
-// mutationGuard runs inside the board transaction. Even a write addressed to
-// an unclaimed card refuses an old execution's credential after release.
-func (p *project) mutationGuard(id string, h holder, terminate bool) func(*board.Transaction) error {
-	return func(tx *board.Transaction) error {
-		snapshot, err := tx.Snapshot(id)
-		if err != nil {
-			return err
-		}
-		if !claimedState(snapshot.Entry.State) && h.token == "" && h.generation == 0 {
-			return nil
-		}
-		// A user-authorized termination may end a task whose lease the server
-		// answers CodeLeaseInvalid for; the claim kernel decides.
-		_, _, err = p.holderDecision(id, h, claimedState(snapshot.Entry.State), writeEvent(terminate))
-		return err
-	}
 }

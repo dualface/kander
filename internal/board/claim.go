@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/executionledger"
 )
 
@@ -18,9 +16,6 @@ type claimRecord struct {
 	ClaimID string `json:"claim_id"`
 }
 
-// NewClaimMetadata adds a fresh execution identity without changing published
-// metadata field names or the display timestamp. Rollback restores the old body;
-// takeover preserves it. Both launch and manual claim use this producer.
 func NewClaimMetadata(text string) (string, error) {
 	id, err := operationID()
 	if err != nil {
@@ -81,8 +76,7 @@ func stageReclaim(tx *Transaction, s Snapshot, target, text string, o MoveOption
 	}
 	decided := strings.TrimSpace(o.Decision) != ""
 	if s.Entry.State != "review" {
-		// The previous record is the start entrance's to judge; this decision
-		// covers the decision reference and the release only.
+
 		var refusal error
 		switch {
 		case released != nil:
@@ -124,8 +118,6 @@ func stageReclaim(tx *Transaction, s Snapshot, target, text string, o MoveOption
 	return appendLifecycleRecord(text, "LIFECYCLE_DECISION", lifecycleJSON(handoff)), &handoff, nil
 }
 
-// cycleReleased reports whether a dispatch release ended a binding in the
-// card's current cycle.
 func cycleReleased(s Snapshot) (bool, error) {
 	releases, err := cardReleases(s)
 	if err != nil {
@@ -134,18 +126,13 @@ func cycleReleased(s Snapshot) (bool, error) {
 	return slices.ContainsFunc(releases, func(r DispatchRelease) bool { return r.Cycle == planCycle(s) }), nil
 }
 
-// verifyDispatchlessHandoff proves that the old cycle never held a dispatch.
-// Only a release clears a binding, and a bound card refuses --owner, so a cycle
-// that held one has a release of its own. A completed dispatch of an earlier
-// cycle passes only when a release ended its binding before this handoff. A
-// settlement ends a completed binding the way a release ends any other.
 func verifyDispatchlessHandoff(tx *Transaction, s Snapshot, releases []DispatchRelease, h lifecycleHandoff) error {
 	for _, r := range releases {
 		if r.Cycle == h.OldCycle {
 			return coordinatorError("dispatchless handoff hides a dispatch release")
 		}
 	}
-	entries, err := fs.ListDirectory(tx.root, filepath.Join(s.Entry.Path, "dispatches"))
+	entries, err := tx.listTaskSubdir(s, "dispatches")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -171,10 +158,6 @@ func verifyDispatchlessHandoff(tx *Transaction, s Snapshot, releases []DispatchR
 	return nil
 }
 
-// lifecycleHandoffs consumes only producer-owned records. Each link must bind a
-// verified release, or prove its old cycle never held a dispatch, and advance
-// both cycle and revision; old owners remain history. unrecorded holds the marked
-// links of the synthesized prefix, the only cycle changes a handoff need not record.
 func lifecycleHandoffs(tx *Transaction, s Snapshot, from string, unrecorded []ExecutionTransition) ([]lifecycleHandoff, error) {
 	if from == planCycle(s) {
 		return nil, nil

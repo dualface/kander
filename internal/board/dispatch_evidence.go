@@ -9,7 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-// DispatchAuthorReference preserves the original author and producer-owned ID.
 type DispatchAuthorReference struct {
 	Finding  FindingRef        `json:"finding"`
 	RecordID string            `json:"record_id"`
@@ -20,8 +19,7 @@ type DispatchAuthorReference struct {
 type DispatchFindingReference struct {
 	FindingRef
 	PreviousRunID string `json:"previous_run_id,omitempty"`
-	// Section is a read-only stamp of FINDINGS or NON_BLOCKING from the
-	// published report. Callers may omit it; prepare fills it in.
+
 	Section string `json:"section,omitempty"`
 }
 
@@ -31,8 +29,6 @@ type DispatchFixBinding struct {
 	Authors  []DispatchAuthorReference  `json:"authors,omitempty"`
 }
 
-// DispatchEvidence travels with the immutable intent. Paths always name artifacts
-// relative to task IDs; moving a card never changes an evidence identity.
 type DispatchEvidence struct {
 	Fix    *DispatchFixBinding    `json:"fix,omitempty"`
 	WrapUp *DispatchWrapUpBinding `json:"wrap_up,omitempty"`
@@ -43,27 +39,33 @@ func dispatchEvidenceError(detail string) error {
 }
 
 func dispatchEvidenceScope(root string, in DispatchInput) (LockScope, error) {
+	return dispatchEvidenceScopeWithRunner(fileTxRunner(root), in)
+}
+
+func dispatchEvidenceScopeWithRunner(run txRunner, in DispatchInput) (LockScope, error) {
 	scope := LockScope{Tasks: []string{in.TaskID}, Groups: []string{dispatchRegistry, reviewControlGroup, taskStartGroup}}
 	if in.Evidence.Fix != nil {
-		batch, readable, problem, err := readFixBatchOutside(root, in.Evidence.Fix.BatchID)
+		batch, readable, problem, err := readFixBatchOutsideWithRunner(run, in.Evidence.Fix.BatchID)
 		if err != nil {
 			return scope, err
 		}
-		// A batch that is missing or cannot be parsed refuses the evidence here, as
-		// it always did, so a dispatch already prepared cannot be replayed on it.
-		// A record under another batch_id is for the check of a new dispatch.
 		if !readable {
 			return scope, dispatchProblemsError([]string{problem}, "")
 		}
 		scope.Tasks = append(scope.Tasks, batch.TaskIDs...)
 	}
 	if in.Evidence.WrapUp != nil {
-		review, err := reviewGateScope(root, in.TaskID, false)
+		review, err := reviewGateScopeWithRunner(run, in.TaskID, false)
 		if err != nil {
 			return scope, err
 		}
 		scope.Tasks = append(scope.Tasks, review.Tasks...)
-		card, err := ReadSnapshot(root, in.TaskID)
+		var card Snapshot
+		err = run(nil, LockScope{Tasks: []string{in.TaskID}, ReadOnly: true}, func(tx *Transaction) error {
+			var e error
+			card, e = tx.Snapshot(in.TaskID)
+			return e
+		})
 		if err != nil {
 			return scope, err
 		}
@@ -76,8 +78,6 @@ func dispatchEvidenceScope(root string, in DispatchInput) (LockScope, error) {
 	return scope, nil
 }
 
-// refuseBlockedWrapUp keeps a group from ending while the coordinator has not
-// accepted one of its members. dispatchEvidenceScope locks the group of a wrap-up.
 func refuseBlockedWrapUp(tx *Transaction, in DispatchInput) error {
 	if in.Evidence.WrapUp == nil {
 		return nil
@@ -100,8 +100,6 @@ func refuseBlockedWrapUp(tx *Transaction, in DispatchInput) error {
 	return nil
 }
 
-// CheckDispatchEvidenceShape checks only the kind and binding structure. It reads no
-// board state; semantic validation still belongs to dispatch preparation.
 func CheckDispatchEvidenceShape(kind string, evidence DispatchEvidence) error {
 	shape, _ := coordinatorevidence.Step(coordinatorevidence.State{}, coordinatorevidence.EvidenceShape{
 		Fix: kind == "fix", Wrap: kind == "wrap-up", Sync: kind == "sync",
@@ -164,10 +162,6 @@ func findingSection(findings ReviewFindings, id string) (ReviewFinding, string, 
 	return ReviewFinding{}, "", false
 }
 
-// collectDispatchAuthors gathers the author originals of one finding and its
-// lineage. A failure of the evidence returns as the problem line of the first
-// lineage step that fails, since the later steps depend on it. origin is the
-// finding as the evidence names it; a lineage step names itself next to it.
 func collectDispatchAuthors(tx *Transaction, run ReviewRun, findingID, task, origin string, refs map[string]DispatchAuthorReference, seen map[string]bool) (section, problem string, err error) {
 	key := run.RunID + "/" + findingID
 	label := plain(origin)
@@ -238,19 +232,21 @@ func collectDispatchAuthors(tx *Transaction, run ReviewRun, findingID, task, ori
 	return section, "", nil
 }
 
-// ValidateDispatchEvidence re-resolves every producer original before transport.
-// ReadDispatch alone remains usable for historical unbound intents and receipts.
 func ValidateDispatchEvidence(root, task, id string) error {
-	d, err := ReadDispatch(root, task, id)
+	return validateDispatchEvidenceWithRunner(fileTxRunner(root), task, id)
+}
+
+func validateDispatchEvidenceWithRunner(run txRunner, task, id string) error {
+	d, err := readDispatchWithRunner(run, task, id)
 	if err != nil {
 		return err
 	}
-	scope, err := dispatchEvidenceScope(root, d.Input)
+	scope, err := dispatchEvidenceScopeWithRunner(run, d.Input)
 	if err != nil {
 		return err
 	}
 	scope.ReadOnly = true
-	return WithTransaction(root, scope, func(tx *Transaction) error {
+	return run(nil, scope, func(tx *Transaction) error {
 		current, err := readDispatch(tx, task, id)
 		if err != nil {
 			return err
@@ -259,7 +255,6 @@ func ValidateDispatchEvidence(root, task, id string) error {
 	})
 }
 
-// DispatchEvidenceInstruction renders identifiers only, never substitutes report prose.
 func DispatchEvidenceInstruction(d Dispatch) string {
 	var lines []string
 	if f := d.Input.Evidence.Fix; f != nil {

@@ -16,20 +16,29 @@ func (s *Server) TaskAccess(ctx context.Context, projectID, task string) (api.Ta
 	if err != nil {
 		return api.TaskAccess{}, err
 	}
-	if err := p.lockIndex(); err != nil {
-		return api.TaskAccess{}, err
-	}
-	defer p.unlockBoard()
 	id, err := board.NormalizeTaskID(task)
 	if err != nil {
 		return api.TaskAccess{}, asAPIError(err)
 	}
-	access, found, err := p.index.Access(ctx, id)
+	var access board.TaskAccess
+	var found bool
+	err = p.readTx(ctx, func(r *board.ReadTx) error {
+		var e error
+		access, found, e = r.TaskAccess(id)
+		return e
+	})
 	if err != nil {
-		return api.TaskAccess{}, p.indexReadError(ctx, err)
+		return api.TaskAccess{}, err
 	}
 	if !found {
 		return api.TaskAccess{}, apiError(api.CodeNotFound, i18n.Text("en", "server.index_task_not_found"))
 	}
-	return access, nil
+	return api.TaskAccess{
+		Submitter:    access.Submitter,
+		Request:      access.Request,
+		Assignee:     access.Assignee,
+		DecisionMode: access.DecisionMode,
+		State:        access.State,
+		Revision:     access.Revision,
+	}, nil
 }

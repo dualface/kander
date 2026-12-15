@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +13,19 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// A successful release receipt of a group whose members are all archived or in
-// trash goes after the retention; every other group receipt, a failed release,
-// a release of a group with an open member, and a release of a group no card
-// names stay.
+func receiptExistsInProject(t *testing.T, p *project, name string) bool {
+	t.Helper()
+	key := name
+	if !strings.HasPrefix(key, "receipts/") {
+		key = "receipts/" + key
+	}
+	_, found, err := p.readReceipt(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
 func TestServerGCExpiresTheReleaseReceiptsOfEndedGroups(t *testing.T) {
 	f := newGCFixture(t)
 	a := f.project("demo")
@@ -48,27 +55,20 @@ func TestServerGCExpiresTheReleaseReceiptsOfEndedGroups(t *testing.T) {
 	if err != nil || report.Incomplete() || report.Projects[0].Receipts.Files != 1 {
 		t.Fatalf("gc: %+v %v", report, err)
 	}
-	if fileExists(receiptNamePath(p.root, due)) {
+	if receiptExistsInProject(t, p, due) {
 		t.Fatal("the release receipt of an ended group must go")
 	}
 	for name, why := range kept {
-		if !fileExists(receiptNamePath(p.root, name)) {
+		if !receiptExistsInProject(t, p, name) {
 			t.Fatalf("the receipt of %s must stay", why)
 		}
 	}
 }
 
-// A board scan that may hide a member of the group cannot tell that the group
-// ended, so a release receipt stays: a card whose text cannot be read, and a
-// member card directory whose spec.md is gone, which the scan reports as a
-// problem instead of an entry.
 func TestGroupReleaseDueNeedsACompleteScan(t *testing.T) {
-	for name, damage := range map[string]func(b board.Board, member, other string) error{
-		"unreadable text": func(b board.Board, _, other string) error {
-			return os.WriteFile(b.Entries[other].Document, []byte{0xff, 0xfe}, 0o600)
-		},
-		"missing spec.md": func(b board.Board, member, _ string) error {
-			return os.Remove(b.Entries[member].Document)
+	for name, damage := range map[string]func(tx *board.Tx, member, other string) error{
+		"unreadable text": func(tx *board.Tx, _, other string) error {
+			return tx.PutDocumentNoBump(other, "spec.md", []byte{0xff, 0xfe})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -80,25 +80,33 @@ func TestGroupReleaseDueNeedsACompleteScan(t *testing.T) {
 			other := gcArchivedCard(t, a, "unrelated", "")
 			p := gcProject(t, f, "demo")
 			r := receipt{Operation: "group-release:" + group, Status: receiptDone, HTTP: http.StatusOK, CreatedAt: f.clock.now().UTC().Add(-48 * time.Hour)}
-			if due, err := receiptDue(r, f.clock.now(), time.Hour, &bindingFacts{board: p.board}); err != nil || !due {
-				t.Fatalf("complete board: %v %v", due, err)
-			}
-			b, err := board.ScanNoWait(p.board)
-			if err != nil {
+			if err := p.readTx(t.Context(), func(rd *board.ReadTx) error {
+				due, err := receiptDueSQLite(r, f.clock.now(), time.Hour, &receiptBindingFacts{r: rd})
+				if err != nil || !due {
+					t.Fatalf("complete board: %v %v", due, err)
+				}
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := damage(b, member, other); err != nil {
+			if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+				return damage(tx, member, other)
+			}); err != nil {
 				t.Fatal(err)
 			}
-			if due, err := receiptDue(r, f.clock.now(), time.Hour, &bindingFacts{board: p.board}); err != nil || due {
-				t.Fatalf("the receipt must stay: %v %v", due, err)
+			if err := p.readTx(t.Context(), func(rd *board.ReadTx) error {
+				due, err := receiptDueSQLite(r, f.clock.now(), time.Hour, &receiptBindingFacts{r: rd})
+				if err != nil || due {
+					t.Fatalf("the receipt must stay: %v %v", due, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
 }
 
-// A replay of a release whose receipt a gc removed is refused and leaves the
-// group lease record as it was.
 func TestServerGCReleaseReceiptReplayCannotChangeTheLease(t *testing.T) {
 	f := newGCFixture(t)
 	a := f.project("demo")
@@ -132,13 +140,19 @@ func TestServerGCReleaseReceiptReplayCannotChangeTheLease(t *testing.T) {
 	if releaseReceipt == "" {
 		t.Fatal("the release wrote no receipt")
 	}
-	record := filepath.Join(p.root, servicePath(groupClaimName(group)))
-	before, err := os.ReadFile(record)
-	if err != nil {
+	var before []byte
+	if err := p.readTx(ctx, func(rd *board.ReadTx) error {
+		sc, found, err := rd.GetGroupClaim(group)
+		if err != nil || !found {
+			t.Fatalf("read group claim: found=%t err=%v", found, err)
+		}
+		before = sc.Payload
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	f.clock.advance(2 * time.Hour)
-	if report, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20}); err != nil || fileExists(receiptNamePath(p.root, releaseReceipt)) {
+	if report, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20}); err != nil || receiptExistsInProject(t, p, releaseReceipt) {
 		t.Fatalf("the release receipt must go: %+v %v", report, err)
 	}
 	_, err = a.ReleaseGroup(ctx, "release-key", group, release, proof)
@@ -146,11 +160,16 @@ func TestServerGCReleaseReceiptReplayCannotChangeTheLease(t *testing.T) {
 	if !errors.As(err, &refused) || refused.Status < 300 || refused.Status >= 500 {
 		t.Fatalf("the replayed release must be refused with a non-2xx answer below 500: %v", err)
 	}
-	after, err := os.ReadFile(record)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("the lease record changed:\n%s\n%s", before, after)
-	}
-	if strings.TrimSpace(string(after)) == "" {
-		t.Fatal("the lease record is empty")
+	if err := p.readTx(ctx, func(rd *board.ReadTx) error {
+		sc, found, err := rd.GetGroupClaim(group)
+		if err != nil || !found || !bytes.Equal(before, sc.Payload) {
+			t.Fatalf("the lease record changed:\n%s\n%s", before, sc.Payload)
+		}
+		if strings.TrimSpace(string(sc.Payload)) == "" {
+			t.Fatal("the lease record is empty")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

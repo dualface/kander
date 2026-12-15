@@ -1,27 +1,19 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"path/filepath"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/projectbinding"
 )
 
 const bindingOperation = "project-binding"
 
-var bindingAuditFile = filepath.Join("control", "binding-audit.jsonl")
-
-// The revision is committed in projects.json with the new binding. Audit lines
-// precede that replacement; recovery voids attempts beyond the stored revision.
-// The original answer and receipt scope make an interrupted retry independent
-// of later bindings, policy changes, or the self-reported client ID.
 type bindingAudit struct {
 	Attempt        string      `json:"attempt"`
 	Revision       uint64      `json:"revision"`
@@ -95,8 +87,6 @@ func (p *project) rebind(scope receiptScope, req api.ProjectBindingUpdate, clien
 	return answerBindingWrite(p.idempotentChecked(scope, bindingOperation, req, check, run, applied))
 }
 
-// Stored receipts are indented JSON. Normalize the raw policy object so the
-// response has the same representation on its first answer and every replay.
 func answerBindingWrite(out outcome) outcome {
 	if out.err != nil || out.status != http.StatusOK {
 		return out
@@ -139,7 +129,7 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	}
 	p.bindingFault("audit-appended")
 	old := p.info.Remote
-	pendingRel, err := p.stageBindingEvent(record, old, remote, scope, clientID)
+	pendingKey, err := p.stageBindingEvent(record, old, remote, scope, clientID)
 	if err != nil {
 		p.voidBinding(st, params, record)
 		return outcome{err: err}
@@ -151,7 +141,7 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 		p.info.Remote = old
 		p.bindingRevision = revision
 		p.server.bindingRevisions[p.info.ID] = revision
-		p.discardPendingControlEvent(pendingRel)
+		p.discardPendingControlEvent(pendingKey)
 		p.voidBinding(st, params, record)
 		return outcome{err: err}
 	}
@@ -210,47 +200,38 @@ func (p *project) openBindingAudit() error {
 }
 
 func (p *project) readBindingAudit() ([]bindingAudit, error) {
-	data, found, err := fs.ReadRegularFileIfExists(p.root, filepath.Join(p.root, bindingAuditFile))
-	if err != nil || !found {
-		return nil, err
-	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		if err := p.appendBindingLine(nil); err != nil {
-			return nil, err
-		}
-	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 64<<10), maxBody)
 	var records []bindingAudit
-	for scanner.Scan() {
-		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
-			continue
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		rows, err := r.ListBindingAudit()
+		if err != nil {
+			return err
 		}
-		var record bindingAudit
-		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-			// Like policy audit recovery, retain and report torn lines. No registry
-			// write follows an append that did not finish successfully.
-			p.log().Warn("skipped a damaged repository binding audit line", "error", err)
-			continue
+		for _, row := range rows {
+			var record bindingAudit
+			if err := json.Unmarshal(row.Payload, &record); err != nil {
+				p.log().Warn("skipped a damaged repository binding audit line", "error", err)
+				continue
+			}
+			records = append(records, record)
 		}
-		records = append(records, record)
-	}
-	return records, scanner.Err()
+		return nil
+	})
+	return records, err
 }
 
 func (p *project) appendBindingAudit(record bindingAudit) error {
-	line, err := json.Marshal(record)
+	payload, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	return p.appendBindingLine(line)
-}
-
-func (p *project) appendBindingLine(line []byte) error {
-	file, err := fs.OpenAppendFile(p.root, filepath.Join(p.root, bindingAuditFile))
-	if err != nil {
+	return p.writeTx(context.Background(), func(tx *board.Tx) error {
+		_, err := tx.AppendBindingAudit(board.StoredBindingAudit{
+			Attempt:     record.Attempt,
+			Revision:    record.Revision,
+			VoidAttempt: record.Void,
+			Payload:     payload,
+			CreatedAt:   formatOptionalTime(record.At),
+		})
 		return err
-	}
-	_, writeErr := file.Write(append(line, '\n'))
-	return errors.Join(writeErr, file.Sync(), file.Close())
+	})
 }

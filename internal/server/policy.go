@@ -1,33 +1,19 @@
 package server
 
 import (
-	"bufio"
-	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
-	"path/filepath"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
-)
-
-// The project policy lives beside the board, in the control directory of the
-// project, so a board import or replacement never touches it:
-// control/policy.json holds the current policy and control/policy-audit.jsonl
-// one line per write. A write appends its audit line first and then replaces
-// policy.json, so a crash between the two leaves an audit line that never
-// took effect; startup recovery appends a void line for it and never
-// rewrites an earlier line. See docs/project-policy.md.
-var (
-	policyFile      = filepath.Join("control", "policy.json")
-	policyAuditFile = filepath.Join("control", "policy-audit.jsonl")
 )
 
 const (
@@ -35,10 +21,6 @@ const (
 	policyVoidReason = "not_applied"
 )
 
-// policyAuditWrite is the audit line of one physical write attempt. Every field
-// is written, an empty submitter and the null old values of a first write
-// included. Attempt is a random ID of the attempt: a retry with the same
-// idempotency key is another attempt, so a void line cancels exactly one.
 type policyAuditWrite struct {
 	Attempt        string          `json:"attempt"`
 	Epoch          string          `json:"epoch"`
@@ -52,15 +34,12 @@ type policyAuditWrite struct {
 	NewValues      json.RawMessage `json:"new_values"`
 }
 
-// policyAuditVoid is the audit line that cancels one attempt that never took
-// effect.
 type policyAuditVoid struct {
 	At     time.Time  `json:"at"`
 	Void   policyVoid `json:"void"`
 	Reason string     `json:"reason"`
 }
 
-// policyVoid names the attempt a void line cancels.
 type policyVoid struct {
 	Attempt        string `json:"attempt"`
 	Epoch          string `json:"epoch"`
@@ -68,7 +47,6 @@ type policyVoid struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
-// policyAuditRecord reads either kind of audit line.
 type policyAuditRecord struct {
 	policyAuditWrite
 	Void   *policyVoid `json:"void,omitempty"`
@@ -79,26 +57,20 @@ func (r policyAuditWrite) policy() api.ProjectPolicy {
 	return withoutRetiredValues(api.ProjectPolicy{Epoch: r.Epoch, Revision: r.Revision, Values: r.NewValues, UpdatedAt: r.At, UpdatedBy: r.UpdatedBy})
 }
 
-// withoutRetiredValues is policy without the retired rules key in its values.
-// A policy written before the rule module switches were retired still carries
-// it: in the stored policy, in the audit log, and in a completed receipt.
 func withoutRetiredValues(policy api.ProjectPolicy) api.ProjectPolicy {
 	policy.Values = config.WithoutRetiredPolicyKeys(policy.Values)
 	return policy
 }
 
-// answerPolicyWrite drops the retired rules key from the policy a write answers,
-// including the stored body that the replay of a completed receipt returns.
 func answerPolicyWrite(out outcome) outcome {
 	if out.err != nil || out.status != http.StatusOK {
 		return out
 	}
 	if body, ok := out.body.(json.RawMessage); ok {
 		var policy api.ProjectPolicy
-		if err := json.Unmarshal(body, &policy); err != nil {
-			return out
+		if json.Unmarshal(body, &policy) == nil {
+			out.body = withoutRetiredValues(policy)
 		}
-		out.body = withoutRetiredValues(policy)
 	}
 	return out
 }
@@ -107,14 +79,10 @@ func (r policyAuditWrite) void(at time.Time) policyAuditVoid {
 	return policyAuditVoid{At: at, Void: policyVoid{Attempt: r.Attempt, Epoch: r.Epoch, Revision: r.Revision, IdempotencyKey: r.IdempotencyKey}, Reason: policyVoidReason}
 }
 
-// appliedTo reports whether the write of r is part of current: the same epoch
-// and a revision current has reached.
 func (r policyAuditWrite) appliedTo(current api.ProjectPolicy) bool {
 	return current.Revision > 0 && r.Epoch == current.Epoch && r.Revision <= current.Revision
 }
 
-// policyView is the current policy of the project; revision 0 when it has
-// none. It needs no lock: writes publish a new value atomically.
 func (p *project) policyView() api.ProjectPolicy {
 	if current := p.policy.Load(); current != nil {
 		return *current
@@ -122,52 +90,74 @@ func (p *project) policyView() api.ProjectPolicy {
 	return api.ProjectPolicy{}
 }
 
-// view is the project as the project routes answer it: its registry entry
-// with the current policy.
 func (p *project) view() api.Project {
-	info := p.info
-	policy := p.policyView()
+	info, policy := p.info, p.policyView()
 	info.Policy = &policy
 	return info
 }
 
-// openPolicy loads the policy and voids the audit lines a crash left without
-// effect. Offline maintenance never calls it (project.open), so a damaged
-// policy file never blocks a board maintenance.
 func (p *project) openPolicy() error {
-	current := api.ProjectPolicy{}
-	found, err := readJSON(p.root, policyFile, &current)
-	if err != nil {
+	var current api.ProjectPolicy
+	var found bool
+	if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		sp, ok, err := r.GetPolicy()
+		if err != nil || !ok {
+			return err
+		}
+		found = true
+		var updatedAt time.Time
+		if sp.UpdatedAt != "" {
+			updatedAt, _ = time.Parse(time.RFC3339Nano, sp.UpdatedAt)
+		}
+		current = api.ProjectPolicy{Epoch: sp.Epoch, Revision: sp.Revision, Values: json.RawMessage(sp.ValuesJSON), UpdatedAt: updatedAt, UpdatedBy: sp.UpdatedBy}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err := p.decideOpenPolicy(found, current); err != nil {
 		return err
 	}
-	// The policy is answered, and recorded as the old values of the next write,
-	// without the retired rules key.
 	current = withoutRetiredValues(current)
 	p.policy.Store(&current)
 	return p.voidUnappliedPolicy(current)
 }
 
-// voidUnappliedPolicy appends a void line for every write attempt of the
-// audit log that current does not contain and no void line cancels yet.
+func appendPolicyVoidTx(tx *board.Tx, r policyAuditWrite, now time.Time) error {
+	payload, err := json.Marshal(r.void(now))
+	if err != nil {
+		return err
+	}
+	_, err = tx.AppendPolicyAudit(board.StoredPolicyAudit{
+		Attempt: r.Attempt, Epoch: r.Epoch, Revision: r.Revision, VoidAttempt: r.Attempt, Payload: payload, CreatedAt: now.UTC().Format(time.RFC3339Nano),
+	})
+	return err
+}
+
 func (p *project) voidUnappliedPolicy(current api.ProjectPolicy) error {
 	records, err := p.readPolicyAudit()
 	if err != nil {
 		return err
 	}
 	voided := voidedPolicyAttempts(records)
+	var toVoid []policyAuditWrite
 	for _, r := range records {
-		if r.Void != nil || voided[r.Attempt] || !p.decidePolicyAuditVoid(current, r.policyAuditWrite) {
-			continue
+		if r.Void == nil && !voided[r.Attempt] && p.decidePolicyAuditVoid(current, r.policyAuditWrite) {
+			toVoid = append(toVoid, r.policyAuditWrite)
 		}
-		if err := p.appendPolicyAudit(r.void(p.server.now())); err != nil {
-			return err
-		}
-		p.log().Warn("voided a project policy write that did not take effect", "epoch", r.Epoch, "revision", r.Revision, "attempt", r.Attempt)
 	}
-	return nil
+	if len(toVoid) == 0 {
+		return nil
+	}
+	return p.writeTx(context.Background(), func(tx *board.Tx) error {
+		now := p.server.now()
+		for _, r := range toVoid {
+			if err := appendPolicyVoidTx(tx, r, now); err != nil {
+				return err
+			}
+			p.log().Warn("voided a project policy write that did not take effect", "epoch", r.Epoch, "revision", r.Revision, "attempt", r.Attempt)
+		}
+		return nil
+	})
 }
 
 func voidedPolicyAttempts(records []policyAuditRecord) map[string]bool {
@@ -180,79 +170,27 @@ func voidedPolicyAttempts(records []policyAuditRecord) map[string]bool {
 	return voided
 }
 
-// readPolicyAudit reads the audit log. A last line without its newline is
-// the torn tail of an append that a crash interrupted; it is ended, so the
-// next line starts on its own, and read like the others when it decodes.
 func (p *project) readPolicyAudit() ([]policyAuditRecord, error) {
-	path := filepath.Join(p.root, policyAuditFile)
-	data, found, err := fs.ReadRegularFileIfExists(p.root, path)
-	if err != nil || !found {
-		return nil, err
-	}
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		if err := p.appendPolicyLine(nil); err != nil {
-			return nil, err
-		}
-	}
 	var records []policyAuditRecord
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 0, 64<<10), maxBody)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var r policyAuditRecord
-		if err := json.Unmarshal(line, &r); err != nil {
-			p.log().Warn("skipped a damaged project policy audit line", "error", err)
-			continue
-		}
-		records = append(records, r)
-	}
-	return records, scanner.Err()
-}
-
-func (p *project) appendPolicyAudit(r any) error {
-	line, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	return p.appendPolicyLine(line)
-}
-
-// appendPolicyLine appends line and a newline to the audit log and syncs it.
-func (p *project) appendPolicyLine(line []byte) error {
-	file, err := fs.OpenAppendFile(p.root, filepath.Join(p.root, policyAuditFile))
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(append(line, '\n')); err != nil {
-		file.Close()
-		return err
-	}
-	if p.policyAppendFault != nil {
-		if err := p.policyAppendFault(); err != nil {
-			file.Close()
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		rows, err := r.ListPolicyAudit()
+		if err != nil {
 			return err
 		}
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	return file.Close()
+		for _, row := range rows {
+			var rec policyAuditRecord
+			if err := json.Unmarshal(row.Payload, &rec); err != nil {
+				p.log().Warn("skipped a damaged project policy audit line", "error", err)
+				continue
+			}
+			records = append(records, rec)
+		}
+		return nil
+	})
+	return records, err
 }
 
-// putPolicy is PUT /api/v1/projects/{project}/policy: a compare-and-swap of
-// the whole policy on its revision, with an audit line per write attempt. The
-// request is checked before the idempotency receipt exists, so a refused
-// request leaves no receipt and the client may send a corrected one with the
-// same key. The submitter comes from the Attribution hook when there is one,
-// and its value can differ between a request and its retry, so it is checked
-// only for a write that runs: a retry whose receipt exists replays the first
-// result whatever the hook answers now.
 func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, clientID string) outcome {
-	key := scope.key
 	clientValid := api.ValidIdentity(clientID)
 	values, err := config.ValidatePolicyValues(req.Values)
 	if !p.decideAdmitPut(false, clientValid, err == nil, false, true) {
@@ -272,20 +210,16 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	if !p.decideAdmitPut(p.policyIsBroken(), true, true, false, true) {
-		return outcome{err: apiError(api.CodeNotReady, "project "+p.info.Name+" has a project policy write that could not be settled; restart the server to recover it")}
-	}
-	if api.ValidIdentity(key) {
+	if api.ValidIdentity(scope.key) {
 		found, err := p.policyReceiptExists(scope)
 		if err != nil {
 			return outcome{err: err}
 		}
 		var submitterErr error
 		if !found {
-			// A new request: refuse a bad submitter before its receipt exists.
 			_, submitterErr = board.NormalizePersonField("submitter", submitter)
 		}
-		if !p.decideAdmitPut(p.policyBroken, true, true, found, submitterErr == nil) {
+		if !p.decideAdmitPut(false, true, true, found, submitterErr == nil) {
 			if submitterErr != nil {
 				return outcome{err: submitterErr}
 			}
@@ -297,31 +231,25 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		if err != nil {
 			return outcome{err: err}
 		}
-		return p.writePolicy(scope, req.ExpectedRevision, canonical, updatedBy, clientID)
+		return p.writePolicy(scope, req, canonical, updatedBy, clientID)
 	}
 	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(scope, req.ExpectedRevision) }))
 }
 
-// policyReceiptExists reports whether a policy write in scope already has a
-// receipt that idempotent would answer from: the scoped receipt, or the
-// receipt a server before the receipt scopes kept for the same key and
-// operation.
 func (p *project) policyReceiptExists(scope receiptScope) (bool, error) {
-	var existing receipt
-	found, err := readJSON(p.root, scope.receipt(policyOperation).rel(), &existing)
-	if err != nil || found {
+	if _, found, err := p.readReceipt(scope.receipt(policyOperation).key()); err != nil || found {
 		return found, err
 	}
-	found, err = readJSON(p.root, legacyReceipt(scope.key).rel(), &existing)
+	existing, found, err := p.readReceipt(legacyReceipt(scope.key).key())
 	if err != nil || !found {
 		return false, err
 	}
 	return existing.Key == scope.key && existing.Operation == policyOperation, nil
 }
 
-func (p *project) writePolicy(scope receiptScope, expected uint64, values json.RawMessage, updatedBy, clientID string) outcome {
+func (p *project) writePolicy(scope receiptScope, req api.PolicyWrite, values json.RawMessage, updatedBy, clientID string) outcome {
 	current := p.policyView()
-	st, params, err := p.decidePolicyWriteBegin(current, expected)
+	st, params, err := p.decidePolicyWriteBegin(current, req.ExpectedRevision)
 	if err != nil {
 		return outcome{err: err}
 	}
@@ -339,26 +267,42 @@ func (p *project) writePolicy(scope receiptScope, expected uint64, values json.R
 	if api.ValidIdentity(scope.key) {
 		receiptName = scope.receipt(policyOperation).name
 	}
+	now := p.server.now()
 	record := policyAuditWrite{
-		Attempt: attempt, Epoch: epoch, Revision: current.Revision + 1, At: p.server.now(), UpdatedBy: updatedBy, ClientID: clientID,
+		Attempt: attempt, Epoch: epoch, Revision: current.Revision + 1, At: now, UpdatedBy: updatedBy, ClientID: clientID,
 		IdempotencyKey: scope.key, Receipt: receiptName, OldValues: current.Values, NewValues: values,
 	}
-	if err := p.appendPolicyAudit(record); err != nil {
-		// The line may be in the log although the append failed (a failed sync or
-		// close): void the attempt before anything may read it as a write.
-		p.voidPolicyAttempt(st, params, record)
+	next := record.policy()
+	auditPayload, err := json.Marshal(record)
+	if err != nil {
+		return outcome{err: err}
+	}
+	ev, err := newProjectPolicyUpdatedEvent(p.info, current.Values, next, scope.origin, scope.eventActor(updatedBy))
+	if err != nil {
+		return outcome{err: err}
+	}
+	if err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+		_, err := tx.AppendPolicyAudit(board.StoredPolicyAudit{
+			Attempt: record.Attempt, Epoch: record.Epoch, Revision: record.Revision, Payload: auditPayload, CreatedAt: now.UTC().Format(time.RFC3339Nano),
+		})
+		return err
+	}); err != nil {
 		return outcome{err: err}
 	}
 	p.policyFault("audit-appended")
-	next := record.policy()
-	pendingRel, err := p.stagePolicyEvent(current.Values, next, record.Attempt, scope, updatedBy)
-	if err != nil {
-		p.voidPolicyAttempt(st, params, record)
-		return outcome{err: err}
-	}
-	if err := writeJSON(p.root, policyFile, next); err != nil {
-		p.discardPendingControlEvent(pendingRel)
-		p.voidPolicyAttempt(st, params, record)
+	if err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+		if err := tx.PutPolicy(board.StoredPolicy{
+			Epoch: next.Epoch, Revision: next.Revision, ValuesJSON: string(next.Values), UpdatedAt: next.UpdatedAt.UTC().Format(time.RFC3339Nano), UpdatedBy: next.UpdatedBy,
+		}); err != nil {
+			return err
+		}
+		return p.stageOutboxBatch(tx, []api.Event{ev})
+	}); err != nil {
+		if voidErr := p.writeTx(context.Background(), func(tx *board.Tx) error { return appendPolicyVoidTx(tx, record, p.server.now()) }); voidErr != nil {
+			p.stepPolicy(st, projectpolicy.WriteVoidFailed{}, params)
+			return outcome{err: errors.Join(err, voidErr)}
+		}
+		p.stepPolicy(st, projectpolicy.WriteVoid{}, params)
 		return outcome{err: err}
 	}
 	st, ok := p.stepPolicy(st, projectpolicy.WriteCommit{}, params)
@@ -368,39 +312,15 @@ func (p *project) writePolicy(scope receiptScope, expected uint64, values json.R
 	p.policy.Store(&next)
 	p.policyFault("policy-replaced")
 	p.stepPolicy(st, projectpolicy.WriteFinish{}, params)
-	// Only a write that ran announces itself: a retry answered from its receipt
-	// or from the audit log never reaches this point.
-	p.drainPendingControlEvents(false)
 	return outcome{status: http.StatusOK, body: next}
 }
 
-// policyRenewal adds the current policy version to a lease renewal.
 func (p *project) policyRenewal(renewal api.Renewal) api.Renewal {
 	policy := p.policyView()
 	renewal.PolicyEpoch, renewal.PolicyRevision = policy.Epoch, policy.Revision
 	return renewal
 }
 
-// voidPolicyAttempt cancels an attempt that did not take effect. When even the
-// void line cannot be written, policy writes of the project wait for the
-// startup recovery of a restart, which voids it.
-func (p *project) voidPolicyAttempt(st projectpolicy.State, params projectpolicy.Params, record policyAuditWrite) {
-	if err := p.appendPolicyAudit(record.void(p.server.now())); err != nil {
-		next, _ := p.stepPolicy(st, projectpolicy.WriteVoidFailed{}, params)
-		p.policyBroken = projectpolicy.IsBroken(next, params)
-		return
-	}
-	p.stepPolicy(st, projectpolicy.WriteVoid{}, params)
-}
-
-// policyApplied answers the retry of a write whose receipt stayed pending.
-// Scoped audit lines match strictly by the pending request's receipt scope
-// name (binding operation, holder, raw caller attribution, and key), so two
-// callers reusing the same bare idempotency key never collide. Pre-upgrade
-// legacy audit lines without a receipt field cannot prove which receipt scope
-// wrote them: if any unvoided applied legacy row could correspond to this
-// request (same key and expected_revision + 1), recovery refuses fail-closed
-// with CodeEvidenceIncomplete instead of guessing ownership.
 func (p *project) policyApplied(scope receiptScope, expected uint64) (outcome, bool) {
 	if !api.ValidIdentity(scope.key) {
 		return outcome{}, false
@@ -409,15 +329,10 @@ func (p *project) policyApplied(scope receiptScope, expected uint64) (outcome, b
 	if err != nil {
 		return outcome{err: err}, true
 	}
-	current := p.policyView()
-	voided := voidedPolicyAttempts(records)
-	wantReceipt := scope.receipt(policyOperation).name
+	current, voided, wantReceipt := p.policyView(), voidedPolicyAttempts(records), scope.receipt(policyOperation).name
 	var scopedMatches []policyAuditWrite
 	for _, r := range records {
-		if r.Void != nil || r.Receipt == "" {
-			continue
-		}
-		if p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.Receipt == wantReceipt) {
+		if r.Void == nil && r.Receipt != "" && p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.Receipt == wantReceipt) {
 			scopedMatches = append(scopedMatches, r.policyAuditWrite)
 		}
 	}
@@ -432,11 +347,7 @@ func (p *project) policyApplied(scope receiptScope, expected uint64) (outcome, b
 	}
 	targetRev := expected + 1
 	for _, r := range records {
-		if r.Void != nil || r.Receipt != "" {
-			continue
-		}
-		if p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.IdempotencyKey == scope.key) &&
-			r.Revision == targetRev {
+		if r.Void == nil && r.Receipt == "" && p.decidePolicyApplied(current, r.policyAuditWrite, voided[r.Attempt], r.IdempotencyKey == scope.key) && r.Revision == targetRev {
 			return outcome{err: apiError(api.CodeEvidenceIncomplete, "legacy project policy audit entry lacks receipt scope and cannot prove whether this pending write took effect; inspect the current policy before retrying")}, true
 		}
 	}
@@ -449,7 +360,6 @@ func (p *project) policyFault(stage string) {
 	}
 }
 
-// newPolicyID is a random hexadecimal ID: a policy epoch or a write attempt.
 func newPolicyID() (string, error) {
 	var entropy [16]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
@@ -460,12 +370,8 @@ func newPolicyID() (string, error) {
 
 func (s *Server) policyRoutes(mux *routeTable) {
 	const route = "/api/v1/projects/{project}/policy"
-	s.projectRoute(mux, "GET "+route, func(p *project, _ *http.Request) outcome {
-		return outcome{status: http.StatusOK, body: p.policyView()}
-	})
+	s.projectRoute(mux, "GET "+route, func(p *project, _ *http.Request) outcome { return outcome{status: http.StatusOK, body: p.policyView()} })
 	s.projectRoute(mux, "PUT "+route, func(p *project, r *http.Request) outcome {
-		// expected_revision is required: a missing or null value must not
-		// initialize the policy as an explicit 0 does.
 		var wire struct {
 			ExpectedRevision *uint64         `json:"expected_revision"`
 			Values           json.RawMessage `json:"values"`

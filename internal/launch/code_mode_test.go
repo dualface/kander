@@ -28,8 +28,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// stubAgentVersion answers the --version probe with version (or err) and
-// records the programs it was asked about.
 func stubAgentVersion(t *testing.T, version string, err error) *[]string {
 	t.Helper()
 	var probed []string
@@ -77,8 +75,6 @@ func TestDecideCodeModeForAStartOrTakeover(t *testing.T) {
 	}
 }
 
-// A native resume reuses the previous generation's intent without reading the
-// switch or probing; without a record it injects nothing.
 func TestDecideCodeModeForANativeResume(t *testing.T) {
 	probed := stubAgentVersion(t, "", errors.New("must not probe"))
 	for _, tc := range []struct {
@@ -97,8 +93,6 @@ func TestDecideCodeModeForANativeResume(t *testing.T) {
 	testassert.Eq(t, len(*probed), 0, "a native resume probed")
 }
 
-// Only the built-in claude executor takes part; an external wrapper agent and
-// any other agent inject nothing, whatever the switch says.
 func TestDecideCodeModeLeavesOtherAgentsAlone(t *testing.T) {
 	probed := stubAgentVersion(t, "2.1.400", nil)
 	installGlobalAgent(t, "wrapper", map[string]any{
@@ -115,8 +109,6 @@ func TestDecideCodeModeLeavesOtherAgentsAlone(t *testing.T) {
 	testassert.Eq(t, len(*probed), 0, "probed")
 }
 
-// A replay of a launch takes the intent frozen in its journal value and neither
-// reads the switch again nor probes.
 func TestLaunchCodeModeReusesTheFrozenIntent(t *testing.T) {
 	probed := stubAgentVersion(t, "2.1.400", nil)
 	journal := &remote.ActionJournal{}
@@ -127,9 +119,6 @@ func TestLaunchCodeModeReusesTheFrozenIntent(t *testing.T) {
 	testassert.Eq(t, len(*probed), 1, "probed")
 }
 
-// The three ways a launch passes its environment all carry the variable: the
-// process environment of a direct start, the env prefix of a POSIX terminal
-// container, and ShellEnv of a Windows terminal container.
 func TestCodeModeEnvironmentReachesEveryInvocationForm(t *testing.T) {
 	t.Cleanup(func() { runtimeWindows = func() bool { return isWindowsGOOS() } })
 	base := process.ProcessInvocation{Argv: []string{"/bin/claude", "--prompt"}}
@@ -151,7 +140,6 @@ func TestCodeModeEnvironmentReachesEveryInvocationForm(t *testing.T) {
 	testassert.NoKey(t, agentStartEnvironment("exec-1", "", "claude", codeModeNone), envClaudeCodeMode, "intent none injected the variable")
 }
 
-// codexScanFixture returns the sessions root and launch directory of a fresh board.
 func codexScanFixture(t *testing.T) (root, cwd string) {
 	t.Helper()
 	board, _, _ := setupBoard(t)
@@ -208,8 +196,7 @@ func TestCodexScanSkipsSessionsCreatedBeforeLaunch(t *testing.T) {
 	root, cwd := codexScanFixture(t)
 	const task = "task-1"
 	launchStart := time.Now()
-	// The same card's earlier session keeps writing during the launch: a fresh
-	// mtime must not make it a candidate.
+
 	old := codexRolloutAt(t, task, "running", "running-session", "", launchStart.Add(-time.Minute))
 	appendRolloutPrompt(t, old.Path, codexPromptPrefixes(task)[0]+" again")
 	undated := codexRolloutAt(t, task, "undated", "undated-session", "", launchStart.Add(time.Second))
@@ -239,16 +226,15 @@ func TestCodexScanIgnoresCodexTimeZone(t *testing.T) {
 	t.Cleanup(func() { time.Local = previous })
 	root, cwd := codexScanFixture(t)
 	const task = "task-1"
-	// The launch sits just before UTC midnight, so the new session lands in the
-	// next UTC date directory.
+
 	launchStart := time.Date(2026, 10, 13, 23, 59, 58, 0, time.UTC)
 	created := launchStart.Add(3 * time.Second)
 	for _, offset := range []int{-10, 0, 14} {
 		zone := time.FixedZone("codex", offset*60*60)
 		name := fmt.Sprintf("%s-tz%+d", created.In(zone).Format(codexRolloutNameLayout), offset)
-		id := fmt.Sprintf("tz%d-session", offset+12) // ids allow no "+"
+		id := fmt.Sprintf("tz%d-session", offset+12)
 		file := codexRolloutAt(t, task, name, id, "", created)
-		// Codex files the rollout under the date of its own time zone.
+
 		local := filepath.Join(root, filepath.FromSlash(created.In(zone).Format("2006/01/02")))
 		testassert.NoErr(t, os.MkdirAll(local, 0o700))
 		moved := filepath.Join(local, filepath.Base(file.Path))
@@ -269,7 +255,7 @@ func TestCodexScanOpensNoOldRollout(t *testing.T) {
 		created := old.Add(time.Duration(index) * time.Hour)
 		codexRolloutAt(t, task, fmt.Sprintf("%s-old-%d", created.UTC().Format(codexRolloutNameLayout), index), fmt.Sprintf("old-%d", index), "", created)
 	}
-	// Named within the candidate days but more than the name skew before launch.
+
 	stale := launchStart.Add(-codexRolloutNameSkew - time.Hour)
 	codexRolloutAt(t, task, stale.UTC().Format(codexRolloutNameLayout)+"-stale", "stale-session", "", stale)
 	codexRolloutAt(t, task, launchStart.UTC().Format(codexRolloutNameLayout)+"-new", "new-session", "", launchStart.Add(time.Second))
@@ -288,7 +274,6 @@ func appendRolloutPrompt(t *testing.T, path, prompt string) {
 	testassert.NoErr(t, json.NewEncoder(file).Encode(record))
 }
 
-// setRolloutTimestamp rewrites the session_meta payload timestamp; nil removes it.
 func setRolloutTimestamp(t *testing.T, path string, value any) {
 	t.Helper()
 	data := []byte(testkit.ReadFile(t, path))
@@ -313,9 +298,6 @@ func setRolloutTimestamp(t *testing.T, path string, value any) {
 	}
 }
 
-// capsBackend drives the fake tmux under its own launcher name with another
-// capability set, so a remote start can run on the capabilities of a launcher
-// the tests have no fake for.
 type capsBackend struct {
 	terminal.Backend
 	name string
@@ -326,8 +308,6 @@ func (b capsBackend) Name() string                        { return b.name }
 func (b capsBackend) Capabilities() terminal.Capabilities { return b.caps }
 func (b capsBackend) AutoDetect(func(string) string) bool { return false }
 
-// ParseAddress claims only this backend's own addresses: the registry is
-// global, so later tests probe every registered backend.
 func (b capsBackend) ParseAddress(value string) (terminal.Address, bool) {
 	rest, ok := strings.CutPrefix(value, b.name+":")
 	if !ok {
@@ -336,14 +316,12 @@ func (b capsBackend) ParseAddress(value string) (terminal.Address, bool) {
 	return b.Backend.ParseAddress("tmux:" + rest)
 }
 
-// Capability sets of the launchers under test.
 var (
 	herdrCoreCaps = terminal.Capabilities{Container: true, PaneMetadata: true, AgentIdentity: true, ProgramStatus: true}
 	herdrCaps     = terminal.Capabilities{Container: true, AgentIdentity: true, SessionReport: true}
 	unmarkedCaps  = terminal.Capabilities{Container: true}
 )
 
-// registerCapsLauncher registers name over the fake tmux with caps and returns it.
 func registerCapsLauncher(t *testing.T, name string, caps terminal.Capabilities) string {
 	t.Helper()
 	tmux, ok := terminal.Lookup("tmux")
@@ -354,9 +332,6 @@ func registerCapsLauncher(t *testing.T, name string, caps terminal.Capabilities)
 	return name
 }
 
-// statusCapsBackend is a capsBackend whose terminal recognizes the agent of
-// every live pane and reports it idle, the state a session rename waits for on
-// an agent identity terminal.
 type statusCapsBackend struct {
 	capsBackend
 	agent string
@@ -371,8 +346,6 @@ func (b statusCapsBackend) PaneFacts(ctx context.Context, conn terminal.Conn, pa
 	return facts, nil
 }
 
-// registerStatusLauncher registers name over the fake tmux as an agent
-// identity terminal that reports agent idle in every live pane.
 func registerStatusLauncher(t *testing.T, name, agent string) string {
 	t.Helper()
 	tmux, ok := terminal.Lookup("tmux")
@@ -381,8 +354,6 @@ func registerStatusLauncher(t *testing.T, name, agent string) string {
 	return name
 }
 
-// executionUpdates records the execution updates the fixture server receives.
-// refuse, when set, answers an update with a conflict instead of serving it.
 type executionUpdates struct {
 	mu      sync.Mutex
 	updates []api.ExecutionUpdate
@@ -434,16 +405,12 @@ func (o *executionUpdates) confirms() []api.ExecutionUpdate {
 	return out
 }
 
-// codexRolloutWriter stands in for Codex: the first discovery scan of a launch
-// finds the rollout Codex writes for the launch prompt, in the launch
-// directory. It also counts the scans.
 type codexRolloutWriter struct {
 	sessionDiscoverer
 	t     *testing.T
 	scans *int
 }
 
-// launchedCodexSession is the id of the rollout codexRolloutWriter writes.
 const launchedCodexSession = "codex-rollout-of-this-launch"
 
 func (w codexRolloutWriter) Scan(l sessionLaunch, previous map[string]struct{}) (sessionScan, error) {
@@ -481,8 +448,6 @@ func writeTestRollout(t *testing.T, id, cwd, prompt string, created time.Time) s
 	return path
 }
 
-// fakeCodexRollouts makes the next Codex launch create its rollout and returns
-// the count of discovery scans.
 func fakeCodexRollouts(t *testing.T) *int {
 	t.Helper()
 	t.Setenv("KANBAN_TMUX_SKIP_CODEX_ROLLOUT", "1")
@@ -495,7 +460,6 @@ func fakeCodexRollouts(t *testing.T) *int {
 	return scans
 }
 
-// remoteSessionFacts is every place a remote start records the session.
 type remoteSessionFacts struct {
 	card, record, credential, journal string
 }
@@ -516,7 +480,6 @@ func readRemoteSessionFacts(t *testing.T, session *remote.Session, taskID string
 	return facts
 }
 
-// launchJournal reads the one task-launch receipt.
 func launchJournal(t *testing.T, session *remote.Session) remote.LocalAction {
 	t.Helper()
 	root, err := session.LocalDataRoot()
@@ -534,16 +497,12 @@ func launchJournal(t *testing.T, session *remote.Session) remote.LocalAction {
 	return found[0]
 }
 
-// paneMarker is the session marker the fake tmux pane carries.
 func paneMarker(t *testing.T, fakeRoot string) string {
 	t.Helper()
 	data := []byte(testkit.ReadFile(t, filepath.Join(fakeRoot, "tmux.log.pane-session")))
 	return strings.TrimSpace(string(data))
 }
 
-// A Codex start on a launcher with pane metadata, such as herdr-core, records
-// the discovered session on the server card, the server execution record, the
-// credential, and the journal alike, and confirms the replacement.
 func TestRemoteCodexStartOnPaneMetadataConfirmsTheDiscoveredSession(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-herdr-core", herdrCoreCaps)
@@ -562,8 +521,6 @@ func TestRemoteCodexStartOnPaneMetadataConfirmsTheDiscoveredSession(t *testing.T
 	testassert.False(t, len(confirms) != 1 || confirms[0].SessionBefore != "codex" || confirms[0].SessionAfter != "codex "+reference, "confirms=%+v, want one codex -> codex %s", confirms, reference)
 }
 
-// A refused confirmation of the discovered session leaves the pane that got
-// the prompt running and records the execution unresolved.
 func TestRemoteCodexStartKeepsThePaneWhenTheSessionConfirmationFails(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-herdr-core", herdrCoreCaps)
@@ -585,9 +542,6 @@ func TestRemoteCodexStartKeepsThePaneWhenTheSessionConfirmationFails(t *testing.
 	testassert.False(t, err != nil || current.State != "working", "the claim was rolled back: state=%q err=%v", current.State, err)
 }
 
-// Claude allocates its session before the launch, so pane metadata changes
-// nothing: the card keeps the allocated session and the start confirms
-// without a replacement.
 func TestRemoteClaudeStartOnPaneMetadataKeepsTheAllocatedSession(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-herdr-core", herdrCoreCaps)
@@ -601,8 +555,6 @@ func TestRemoteClaudeStartOnPaneMetadataKeepsTheAllocatedSession(t *testing.T) {
 	testassert.False(t, len(confirms) != 1 || confirms[0].SessionBefore != "" || confirms[0].SessionAfter != "", "confirms=%+v, want one without a session replacement", confirms)
 }
 
-// Without pane metadata or a session report there is nothing to mark, so a
-// Codex start neither discovers its session nor records more than the agent.
 func TestRemoteCodexStartWithoutPaneMetadataKeepsTheAgentSession(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-unmarked", unmarkedCaps)
@@ -617,8 +569,6 @@ func TestRemoteCodexStartWithoutPaneMetadataKeepsTheAgentSession(t *testing.T) {
 	testassert.False(t, len(confirms) != 1 || confirms[0].SessionAfter != "", "confirms=%+v, want one without a session replacement", confirms)
 }
 
-// A session-reporting launcher such as herdr already recorded the discovered
-// Codex session before this change; it still does.
 func TestRemoteCodexStartOnSessionReportRecordsTheDiscoveredSession(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-herdr", herdrCaps)
@@ -631,9 +581,6 @@ func TestRemoteCodexStartOnSessionReportRecordsTheDiscoveredSession(t *testing.T
 	testassert.False(t, !ok || reference == "" || facts.record != facts.card || facts.credential != facts.card || facts.journal != facts.card, "sessions=%+v, want all codex <id>", facts)
 }
 
-// A Codex execution started on a pane metadata launcher records the same
-// session on the card and the credential, so a native resume of the stopped
-// executor passes the identity check and resumes that Codex session.
 func TestRemoteNativeResumeContinuesTheConfirmedCodexSession(t *testing.T) {
 	skipOnWindows(t)
 	launcher := registerCapsLauncher(t, "caps-herdr-core", herdrCoreCaps)
@@ -741,7 +688,7 @@ func TestRollbackReasonExcludesScreen(t *testing.T) {
 	remoteFixtureMiddleware = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/execution") {
-				// Read through a tee so the service receives exactly the same request.
+
 				captureRollbackReason(r, &reason)
 			}
 			next.ServeHTTP(w, r)
@@ -750,7 +697,15 @@ func TestRollbackReasonExcludesScreen(t *testing.T) {
 	cfg, service, task, _, _ := remoteLifecycleFixture(t, "diagnostic-server-reason")
 	launcher := renameRetryAgent(t, cfg)
 	testassert.Err(t, testassert.ErrOf(StartRemote("claude", launcher, task.TaskID)), "expected failure")
-	record, found, err := board.CurrentExecution(service.Info.BoardPath, task.TaskID)
+	var (
+		record board.ExecutionRecord
+		found  bool
+	)
+	err := board.WithReadOnlySnapshot(service.Info.BoardPath, func(r *board.ReadTx) error {
+		var e error
+		record, found, e = r.CurrentExecutionFull(task.TaskID)
+		return e
+	})
 	testassert.False(t, err != nil || !found || record.Failure != reason || strings.Contains(record.Failure, "TRUST_DIALOG"), "server failure: %+v %t %v", record, found, err)
 	testassert.False(t, !strings.Contains(reason, "launch.pane_ready_blocked (rename-ready)") || strings.Contains(reason, "TRUST_DIALOG") || len(reason) > 300, "rollback reason: %s", reason)
 }

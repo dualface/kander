@@ -18,8 +18,6 @@ import (
 	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
-// DispatchIntegration is produced by the Git-aware launch layer. Board verifies
-// its structure and immutable copies, never interprets Git or claims integration.
 type DispatchIntegration struct {
 	IntegrationID         string    `json:"integration_id,omitempty"`
 	IntegrationExecution  string    `json:"integration_execution,omitempty"`
@@ -42,9 +40,6 @@ type DispatchWrapUpBinding struct {
 	Git      DispatchIntegration `json:"git"`
 }
 
-// mainlineTargetRef accepts the local or origin ref of either mainline branch
-// git.branch_mode can select. The structural check stays configuration-free;
-// the Git verifier in launch narrows it to the configured branch.
 func mainlineTargetRef(ref string) bool {
 	switch ref {
 	case "refs/heads/develop", "refs/remotes/origin/develop", "refs/heads/main", "refs/remotes/origin/main":
@@ -53,9 +48,6 @@ func mainlineTargetRef(ref string) bool {
 	return false
 }
 
-// integrationTargetRef accepts the local or origin ref of a card's integration
-// target. A card without a target field keeps the mainline rule. The Git
-// verifier in launch narrows both to the one branch this checkout allows.
 func integrationTargetRef(ref, target string) bool {
 	if target == "" {
 		return mainlineTargetRef(ref)
@@ -63,10 +55,6 @@ func integrationTargetRef(ref, target string) bool {
 	return ref == "refs/heads/"+target || ref == "refs/remotes/origin/"+target
 }
 
-// wrapUpCompletionError explains a refused wrap-up completion. The completion
-// binds the integration source recorded in the evidence, not the card's own
-// final commit, and the integration file is read-only evidence rather than a
-// disposition, so both mistakes name the commit the completion needs.
 func wrapUpCompletionError(source string, o MoveOptions) error {
 	if o.Disposition != nil {
 		return dispatchEvidenceError(fmt.Sprintf("wrap-up completion takes no --disposition (dispatches/<id>/integration.json is read-only evidence); complete with --delivery-commit %s and no --disposition", source))
@@ -77,9 +65,6 @@ func wrapUpCompletionError(source string, o MoveOptions) error {
 	return nil
 }
 
-// validateDispatchWrapUp checks the integration of a wrap-up. A completed round
-// (historical) was bound to the plan of its day: a batch appended later for
-// another member's rebound cycle moves the end of the plan, not this delivery.
 func validateDispatchWrapUp(tx *Transaction, in DispatchInput, published, historical bool) error {
 	w := in.Evidence.WrapUp
 	if w == nil {
@@ -147,8 +132,6 @@ func validateDispatchWrapUp(tx *Transaction, in DispatchInput, published, histor
 	return nil
 }
 
-// WrapUpExitEvidence carries a freshly verified observation, not an error code,
-// timeout or lease expiration. Reclaimed records additionally cite prior user authority.
 type WrapUpExitEvidence struct {
 	Outcome      string    `json:"outcome"`
 	Decision     string    `json:"decision,omitempty"`
@@ -169,19 +152,20 @@ type WrapUpAuthority struct {
 	ConfirmBy time.Time              `json:"confirm_by"`
 }
 
-// AuthorizeDispatchWrapUp reconciles the same dispatch under CAS, archives its
-// old epoch, and fences it before issuing a cleanup-and-records-only grant.
-// The caller owns the delivery lease and verifies the exit observation first.
 func AuthorizeDispatchWrapUpWithTransaction(root, task, id string, expected uint64, author, reason string, exit WrapUpExitEvidence, extensions ...TransactionExtension) (d Dispatch, err error) {
-	d, err = ReadDispatch(root, task, id)
+	return authorizeDispatchWrapUpWithRunner(fileTxRunner(root), task, id, expected, author, reason, exit, extensions...)
+}
+
+func authorizeDispatchWrapUpWithRunner(run txRunner, task, id string, expected uint64, author, reason string, exit WrapUpExitEvidence, extensions ...TransactionExtension) (d Dispatch, err error) {
+	d, err = readDispatchWithRunner(run, task, id)
 	if err != nil {
 		return
 	}
-	scope, err := dispatchEvidenceScope(root, d.Input)
+	scope, err := dispatchEvidenceScopeWithRunner(run, d.Input)
 	if err != nil {
 		return d, err
 	}
-	err = WithTransaction(root, scope, func(tx *Transaction) error {
+	err = run(nil, scope, func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(d) }()
 		var e error
 		d, e = readDispatch(tx, task, id)
@@ -192,9 +176,7 @@ func AuthorizeDispatchWrapUpWithTransaction(root, task, id string, expected uint
 		if e != nil {
 			return e
 		}
-		// The kernel decides the grant. The checks run in the order they have always
-		// run, each probe holding one group of facts with the others true: the
-		// conflict facts, the coordinator and the cycle, the exit, then the evidence.
+
 		v := projectDispatch(s, &d)
 		round, epoch := v.pair(d.Authorization)
 		authorize := dispatchkernel.AuthorizeWrapUp{AuthRound: round, AuthEpoch: epoch, Cas: d.Revision == expected,
@@ -292,7 +274,6 @@ func validateWrapUpAuthority(tx *Transaction, d Dispatch) error {
 	return nil
 }
 
-// kernelExitOutcome maps the outcome of an exit observation to the kernel's.
 func kernelExitOutcome(exit WrapUpExitEvidence) dispatchkernel.Exit {
 	switch exit.Outcome {
 	case "stopped":
@@ -303,10 +284,6 @@ func kernelExitOutcome(exit WrapUpExitEvidence) dispatchkernel.Exit {
 	return dispatchkernel.ExitOther
 }
 
-// requireFullExecution refuses a write that needs full execution (a start
-// rollback, an execution identity write, an author conclusion) while the card's
-// binding names a round that holds a wrap-up grant. The kernel decides; a card
-// without binding has no record to read.
 func (tx *Transaction) requireFullExecution(s Snapshot) error {
 	v := projectDispatch(s, nil)
 	if v.state.Bound {
@@ -322,11 +299,6 @@ func (tx *Transaction) requireFullExecution(s Snapshot) error {
 	return nil
 }
 
-// validateWrapUpUpdate limits a document write under a wrap-up grant to records:
-// no contract decision, and an append to spec.md or the dedicated record path.
-// The kernel decides; the facts it takes are computed in the order the checks
-// have always run, each probe holding one fact with the others true, and the
-// content of the record path is read only when the kernel needs it.
 func (tx *Transaction) validateWrapUpUpdate(s Snapshot, o UpdateOptions) error {
 	v := projectDispatch(s, nil)
 	if v.state.Bound {
@@ -341,7 +313,7 @@ func (tx *Transaction) validateWrapUpUpdate(s Snapshot, o UpdateOptions) error {
 		return dispatchEvidenceError("wrap-up cannot change contract")
 	}
 	write.Contract = false
-	// Dedicated append-only records keep predecessor text and authorship intact.
+
 	prefix := strings.TrimRight(s.Text, "\n") + "\n\n## WRAP_UP_RECORDS\n\n"
 	write.Appends = strings.HasPrefix(o.Text, prefix) && strings.TrimSpace(strings.TrimPrefix(o.Text, prefix)) != ""
 	if !v.allows(v.state, write) {
@@ -355,7 +327,7 @@ func (tx *Transaction) validateWrapUpUpdate(s Snapshot, o UpdateOptions) error {
 	if v.allows(v.state, write) {
 		return nil
 	}
-	// Do not overwrite a prior record even within the same authorization.
+
 	raw, err := tx.Read(s.Entry.TaskID, o.Document)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -381,19 +353,20 @@ func dispatchReviewRange(tx *Transaction, task string) (ReviewGitEdge, error) {
 	return ReviewGitEdge{Ancestor: span.base, Descendant: span.target()}, nil
 }
 
-// DispatchReviewRange identifies the closed plan range to bind into Git evidence.
 func DispatchReviewRange(root, task string) (reviewRange ReviewGitEdge, err error) {
-	scope, err := reviewGateScope(root, task, false)
+	return dispatchReviewRangeWithRunner(fileTxRunner(root), task)
+}
+
+func dispatchReviewRangeWithRunner(run txRunner, task string) (reviewRange ReviewGitEdge, err error) {
+	scope, err := reviewGateScopeWithRunner(run, task, false)
 	if err != nil {
 		return ReviewGitEdge{}, err
 	}
 	scope.ReadOnly = true
-	err = WithTransaction(root, scope, func(tx *Transaction) error { var e error; reviewRange, e = dispatchReviewRange(tx, task); return e })
+	err = run(nil, scope, func(tx *Transaction) error { var e error; reviewRange, e = dispatchReviewRange(tx, task); return e })
 	return
 }
 
-// validDispatchLocation retains historical machine paths while allowing new
-// service records to name their project without importing client storage.
 func validDispatchLocation(value string) bool {
 	if project, ok := strings.CutPrefix(value, "project:"); ok {
 		return ValidReviewID(project)
@@ -401,8 +374,6 @@ func validDispatchLocation(value string) bool {
 	return filepath.IsAbs(value)
 }
 
-// Portable targets require a service identity and a complete receipt binding.
-// The service independently checks the published immutable integration record.
 func validWrapUpTarget(g DispatchIntegration, target string) bool {
 	hasReceipt := workflow.CompletionAllows(completionevidence.HasReceipt{
 		Identity:   g.IntegrationID != "",

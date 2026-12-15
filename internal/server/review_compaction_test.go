@@ -2,43 +2,41 @@ package server_test
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// markCompacted gives a finalized run the receipt compaction writes and
-// removes the original and the inputs it lists, as a compaction of a settled
-// run would.
 func markCompacted(t *testing.T, u unpublished, name string) {
 	t.Helper()
 	root, err := u.f.srv.BoardRoot(u.p.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	control := filepath.Join(root, ".kander", "groups")
+	st, err := board.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
 	receipt := map[string]any{"schema": 1, "run_id": u.run.RunID, "task_ids": u.run.TaskIDs, "files": []map[string]any{{"location": "inputs", "name": "*", "bytes": 1}, {"location": "originals", "name": name, "bytes": 1}}, "compacted_at": "2026-11-27T00:00:00Z", "kander_version": "test"}
 	data, err := json.Marshal(receipt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(control, "00000000-prune-group", "compactions")
-	if err = os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(dir, u.run.RunID+".json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run := filepath.Join(control, "00000000-review-archive-group", "runs", u.run.RunID)
-	if err = os.Remove(filepath.Join(run, "originals", name)); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.RemoveAll(filepath.Join(run, "inputs")); err != nil {
+	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+		if err := tx.PutGroupDocument("00000000-prune-group", "compactions/"+u.run.RunID+".json", data); err != nil {
+			return err
+		}
+		if _, err := tx.DeleteGroupDocument("00000000-review-archive-group", "runs/"+u.run.RunID+"/originals/"+name); err != nil {
+			return err
+		}
+		_, _, err := tx.DeleteGroupPrefix("00000000-review-archive-group", "runs/"+u.run.RunID+"/inputs/")
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -67,12 +65,11 @@ func TestCompactedRunReadsAndPublicationsCarryTheState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Materials that name the run deeper: the conclusion of a joint close, and
-	// the predecessor of an incremental prepare.
+
 	nested := map[string]string{
 		"review-close:runtime-batch": `{"request":{"batch_id":"runtime-batch","roles":{"PMQA":{"run_id":"` + u.run.RunID + `","passed_at":"b","basis":"x"}}},"evidence":{}}`,
 		"review-prepare":             `{"input":{"run_id":"runtime-next","previous_run_id":"` + u.run.RunID + `"}}`,
-		// A failed run that a close resolves names the compacted run as its key.
+
 		"review-close:failed-batch": `{"request":{"batch_id":"failed-batch","resolved_failures":{"` + u.run.RunID + `":"runtime-replacement"}},"evidence":{}}`,
 	}
 	var nestedIDs []string
@@ -122,8 +119,6 @@ func TestCompactedRunReadsAndPublicationsCarryTheState(t *testing.T) {
 	}
 }
 
-// A receipt that cannot be validated never hides the run's metadata, and the
-// compaction state it cannot prove is reported as an error.
 func TestRunResourceKeepsMetadataWhenTheReceiptIsInvalid(t *testing.T) {
 	u := finalizedUnpublished(t)
 	markCompacted(t, u, "error.log")
@@ -131,20 +126,27 @@ func TestRunResourceKeepsMetadataWhenTheReceiptIsInvalid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, ".kander", "groups", "00000000-prune-group", "compactions", u.run.RunID+".json")
-	data, err := os.ReadFile(path)
+	st, err := board.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var receipt map[string]any
-	if err = json.Unmarshal(data, &receipt); err != nil {
-		t.Fatal(err)
-	}
-	receipt["task_ids"] = []string{"20990101-other-task"}
-	if data, err = json.Marshal(receipt); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(path, data, 0o600); err != nil {
+	defer st.Close()
+	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+		data, found, err := tx.ReadGroupDocument("00000000-prune-group", "compactions/"+u.run.RunID+".json")
+		if err != nil || !found {
+			t.Fatalf("compaction receipt: found=%v err=%v", found, err)
+		}
+		var receipt map[string]any
+		if err := json.Unmarshal(data, &receipt); err != nil {
+			return err
+		}
+		receipt["task_ids"] = []string{"20990101-other-task"}
+		updated, err := json.Marshal(receipt)
+		if err != nil {
+			return err
+		}
+		return tx.PutGroupDocument("00000000-prune-group", "compactions/"+u.run.RunID+".json", updated)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := u.p.ReviewResource(t.Context(), "runs", u.run.RunID)
@@ -158,7 +160,7 @@ func TestRunResourceKeepsMetadataWhenTheReceiptIsInvalid(t *testing.T) {
 	if value.Compacted || !strings.Contains(value.CompactionError, "invalid compaction receipt") {
 		t.Fatalf("compaction state: compacted=%v error=%q", value.Compacted, value.CompactionError)
 	}
-	// A close material that resolves the failed run keeps its material too.
+
 	material := `{"request":{"batch_id":"failed-batch","resolved_failures":{"` + u.run.RunID + `":"runtime-replacement"}},"evidence":{}}`
 	members := []api.PublicationMember{{TaskID: u.grant.Task.TaskID, Revision: u.grant.Task.Revision, Generation: u.grant.Claim.Generation}}
 	prepared, err := u.p.PreparePublication(t.Context(), api.PublicationPrepare{ID: "compaction-invalid-close", Operation: "review-close:failed-batch", Payload: json.RawMessage(material), Members: members})

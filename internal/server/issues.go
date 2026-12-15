@@ -12,14 +12,14 @@ import (
 func (s *Server) issueRoutes(mux *routeTable) {
 	const base = "/api/v1/projects/{project}/issues"
 	s.projectRoute(mux, "GET "+base+"/index", func(p *project, r *http.Request) outcome {
-		index, err := issue.LoadIndex(p.board)
+		index, err := issue.LoadIndexStore(r.Context(), p.store)
 		if err != nil {
 			return outcome{err: err}
 		}
 		for key, card := range index {
 			if card.WorkReady {
 				query := api.IssueResultQuery{SourceKey: key, TaskID: card.TaskID}
-				repository, number, work, err := p.issueResultInputs(query)
+				repository, number, work, err := p.issueResultInputs(r.Context(), query)
 				if err != nil {
 					return outcome{err: err}
 				}
@@ -60,25 +60,21 @@ func (s *Server) issueRoutes(mux *routeTable) {
 		}
 		scope := scopeOf(r)
 		run := func() outcome {
-			imported, err := issue.PublishImport(p.board, record, issue.ImportOptions{
+			imported, err := issue.PublishImportStore(r.Context(), p.store, record, issue.ImportOptions{
 				Type: request.Type, Language: request.Language, Large: request.Large, Submitter: submitter, Assessment: assessment,
-			}, board.TransactionExtension{
-				Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault,
-				After: func(tx *board.Transaction) error {
-					changed := tx.ChangedTaskIDs()
-					if len(changed) == 0 {
-						return nil
-					}
-					snap, err := tx.StagedSnapshot(changed[0])
-					if err != nil {
-						return err
-					}
-					ev, err := newTaskCreatedEvent(p.info, snap, record.SourceKey, scope.origin, scope.eventActor(submitter), p.server.now())
-					if err != nil {
-						return err
-					}
-					return p.stageOutboxBatch(tx, []api.Event{ev})
-				},
+			}, func(tx *board.Tx, res issue.ImportResult) error {
+				if res.Existing {
+					return nil
+				}
+				snap, err := tx.Snapshot(res.TaskID)
+				if err != nil {
+					return err
+				}
+				ev, err := newTaskCreatedEvent(p.info, snap, record.SourceKey, scope.origin, scope.eventActor(submitter), p.server.now())
+				if err != nil {
+					return err
+				}
+				return p.stageOutboxBatch(tx, []api.Event{ev})
 			})
 			if err != nil {
 				return outcome{err: err}
@@ -86,8 +82,6 @@ func (s *Server) issueRoutes(mux *routeTable) {
 			imported.Path = "kander-server:" + p.info.Name + "/" + imported.TaskID
 			return outcome{status: http.StatusOK, body: imported}
 		}
-		// The importer rechecks source-key uniqueness inside its exclusive board
-		// transaction, including after a crash before the HTTP receipt was saved.
 		return p.idempotent(scope, "issue-import", request, run, func() (outcome, bool) { return outcome{}, false })
 	})
 }

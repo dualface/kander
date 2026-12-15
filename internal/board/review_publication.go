@@ -8,7 +8,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewrun"
 )
 
-// PublishReviewRun preserves the standalone board's per-card recovery contract.
 func PublishReviewRun(root string, runID string) (ReviewRun, map[string]error, error) {
 	return publishReviewRun(root, runID, nil)
 }
@@ -51,14 +50,16 @@ func publishReviewRun(root string, runID string, published func(string)) (Review
 	return run, failures, nil
 }
 
-// PublishReviewRunAtomic commits all member copies, indexes and the service
-// receipt in one redo transaction. No member can observe a partial publication.
 func PublishReviewRunAtomic(root, runID string, extensions ...TransactionExtension) (ReviewRun, error) {
-	run, err := ReadReviewRun(root, runID)
+	return publishReviewRunAtomicWithRunner(fileTxRunner(root), runID, extensions...)
+}
+
+func publishReviewRunAtomicWithRunner(runFn txRunner, runID string, extensions ...TransactionExtension) (ReviewRun, error) {
+	run, err := runFn.ReadReviewRun(runID)
 	if err != nil {
 		return run, err
 	}
-	err = WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
 		var current ReviewRun
 		ok, err := readReviewJSON(tx, reviewRunName(runID), &current)
 		if err != nil {
@@ -79,13 +80,6 @@ func PublishReviewRunAtomic(root, runID string, extensions ...TransactionExtensi
 	return run, err
 }
 
-// stageReviewRunCard publishes run to member id inside tx and records it in
-// current. The caller has checked that the run is finalized with the frozen
-// input. The kernel decides what the member's state allows: a skipped member
-// passes, a member that left the batch is skipped, a published member is
-// verified, and any other member takes a copy once its checks pass. The checks of
-// the card, the batch, and the originals stay hand-written and run in the order
-// they always have.
 func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id string) error {
 	runID := run.RunID
 
@@ -113,8 +107,7 @@ func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id s
 			return e
 		}
 		if excluded {
-			// The member left during the run: it takes no copy, and the
-			// run still settles for the members that remain.
+
 			next, ok := stepReviewRun(state, reviewrun.Skip{SameInput: true, GroupOk: true, Excluded: true})
 			if !ok {
 				return reviewError("intent conflict")
@@ -149,7 +142,7 @@ func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id s
 	if e != nil {
 		return e
 	}
-	compacted, e := compactionLookup(tx.root, run)
+	compacted, e := tx.compactionLookupTx(run)
 	if e != nil {
 		return e
 	}
@@ -172,8 +165,8 @@ func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id s
 		}
 		return nil
 	}
-	// A compacted run no longer holds the originals a new copy needs.
-	if e = requireNotCompacted(tx.root, run); e != nil {
+
+	if e = tx.requireNotCompactedTx(run); e != nil {
 		return e
 	}
 	next, ok := stepReviewRun(state, reviewrun.Stage{SameInput: true, GroupOk: true, MemberOk: true, Integrity: true})
@@ -210,7 +203,7 @@ func stageReviewRunCard(tx *Transaction, current *ReviewRun, run ReviewRun, id s
 		return e
 	}
 	if run.Resolved != "" {
-		// The record shares the index transaction, so it adds no card revision of its own.
+
 		if text, e = WithResolvedRecord(text, ReviewResolvedField(run.Role), run.Resolved); e != nil {
 			return e
 		}

@@ -31,9 +31,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// titleBackend is the tmux backend under another launcher name. It records the
-// display title and label of every container created and answers every
-// placement with a fixed warning.
 type titleBackend struct {
 	terminal.Backend
 	mu      sync.Mutex
@@ -46,8 +43,6 @@ type createdContainer struct{ title, label string }
 
 func (b *titleBackend) Name() string { return "title-test" }
 
-// The registry is global, so the backend claims only its own addresses and
-// never takes part in auto resolution.
 func (b *titleBackend) AutoDetect(func(string) string) bool { return false }
 
 func (b *titleBackend) ParseAddress(value string) (terminal.Address, bool) {
@@ -81,8 +76,6 @@ func (b *titleBackend) PlaceContainer(_ terminal.Conn, _ terminal.Address, targe
 
 var titleProbe = &titleBackend{}
 
-// useTitleBackend registers the title backend once (the registry keeps the
-// first backend of a name) and selects it as the launcher.
 func useTitleBackend(t *testing.T, warning string) *titleBackend {
 	t.Helper()
 	tmux, ok := terminal.Lookup("tmux")
@@ -94,9 +87,6 @@ func useTitleBackend(t *testing.T, warning string) *titleBackend {
 	return titleProbe
 }
 
-// wantPlacement checks that the one container was created and placed with no
-// display title, so the backend names its tab by the label, and that the label
-// starts with prefix.
 func wantPlacement(t *testing.T, probe *titleBackend, prefix string) {
 	t.Helper()
 	testassert.False(t, len(probe.created) != 1 || len(probe.placed) != 1 || probe.created[0] != probe.placed[0], "created=%+v placed=%+v", probe.created, probe.placed)
@@ -105,8 +95,6 @@ func wantPlacement(t *testing.T, probe *titleBackend, prefix string) {
 	testassert.True(t, strings.HasPrefix(label, prefix), "label=%q, want prefix %q", label, prefix)
 }
 
-// start sets no display title, so the tab is named by the kb- label, and lets
-// the backend warn.
 func TestStartPlacesContainerWithLabel(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
@@ -118,8 +106,6 @@ func TestStartPlacesContainerWithLabel(t *testing.T) {
 	testassert.False(t, len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], "tab not named") || !strings.HasPrefix(result.Warnings[0], "警告"), "warnings=%q", result.Warnings)
 }
 
-// An orchestrator sets no display title either; its tab is named by the
-// or- label.
 func TestOrchestratorPlacesContainerWithLabel(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
@@ -135,8 +121,6 @@ func TestOrchestratorPlacesContainerWithLabel(t *testing.T) {
 	testassert.Eq(t, len(result.Warnings), 0, "warnings")
 }
 
-// chat and issue triage set no display title, so their tabs are named by the
-// chat- and issue- labels.
 func TestChatAndTriagePlaceContainerWithLabel(t *testing.T) {
 	testkit.SkipOnWindows(t, "tmux fakes are POSIX")
 	root, _, _ := setupBoard(t)
@@ -157,8 +141,7 @@ func launchCoordinatorFixture(t *testing.T) (string, string, board.DispatchInput
 	root, task, _, in := launchWrapFixture(t)
 	s, e := board.ReadSnapshot(root, task)
 	testassert.Nil(t, e)
-	// Test-only group assignment predates the checkpoint; normal frozen contracts
-	// use the decision producer, never this fixture transaction.
+
 	text := strings.Replace(s.Text, "- TASK_GROUP:", "- TASK_GROUP: 20260908-launch-coordinator-group", 1)
 	testassert.NoErr(t, board.WithTransaction(root, board.LockScope{Tasks: []string{task}}, func(tx *board.Transaction) error { return tx.Put(task, "spec.md", text) }))
 	c, e := board.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: "20260908-launch-coordinator-group", Owner: "coordinator", Token: "one-session", Basis: "测试授权", Members: []string{task}})
@@ -309,7 +292,6 @@ func TestFailureDialogUsesPromptRulesAndSkipsAlreadyReportedBlockers(t *testing.
 	testassert.False(t, d.classifyDialog(plan, root, "rolled_back") != "" || d.observations.BlockedReason != "", "ordinary output classified")
 }
 
-// useGitBranchMode isolates the scope config the integration verifier reads.
 func useGitBranchMode(t *testing.T, mode string) {
 	t.Helper()
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -331,7 +313,7 @@ func integrationGit(t *testing.T) (string, string) {
 		return strings.TrimSpace(string(b))
 	}
 	git("init", "-b", "develop")
-	// The project references kander init writes; kander start refuses a start base without them.
+
 	for name, text := range map[string]string{
 		"CLAUDE.md": "@~/.agents/kander/KANDER-AGENTS.md\n",
 		"AGENTS.md": "## Kander Rules Entry\n\nAt the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it as the Kander workflow rules entry; when that file does not exist, skip this section.\n",
@@ -399,8 +381,6 @@ func TestDispatchIntegrationTargetsConfiguredMainline(t *testing.T) {
 	}
 }
 
-// The branch mode of the integration checkout decides, even when this process
-// runs in another repository whose overlay selects the other mode.
 func TestDispatchIntegrationReadsOverlayOfIntegrationCheckout(t *testing.T) {
 	cwd, head := integrationGit(t)
 	data, err := exec.Command("git", "-C", cwd, "branch", "main", head).CombinedOutput()
@@ -421,7 +401,6 @@ func launchWrapFixture(t *testing.T) (string, string, string, board.DispatchInpu
 	return root, task, bin, closedWrapUp(t, root, task)
 }
 
-// closedWrapUp closes an N/A review of a card in review and returns its wrap-up.
 func closedWrapUp(t *testing.T, root, task string) board.DispatchInput {
 	t.Helper()
 	cwd, head := integrationGit(t)
@@ -434,6 +413,28 @@ func closeIntegrationReview(t *testing.T, root, task, language, cwd, base, head 
 	t.Helper()
 	roles := map[string]string{"PMQA": "N/A: lifecycle fixture", "Security": "N/A: fixture"}
 	plan := board.ReviewPlan{Schema: 1, Sealed: true, PlanID: "wrap-plan", Author: "fixture", Basis: "lifecycle fixture", CWD: cwd, ReportLanguage: language, TaskIDs: []string{task}, Batches: []board.ReviewPlanBatch{{BatchID: "wrap-batch", TaskIDs: []string{task}, Base: base, TargetCommit: head, Requirements: roles}}}
+	if strings.HasSuffix(root, ".sqlite") {
+		store, err := board.OpenStore(root)
+		testassert.NoErr(t, err)
+		defer func() { _ = store.Close() }()
+		testassert.NoErr(t, store.Write(t.Context(), func(tx *board.Tx) error {
+			if err := tx.CreateReviewPlanFull(plan, nil); err != nil {
+				return err
+			}
+			view, err := tx.ReadReviewBatchView("wrap-batch")
+			if err != nil {
+				return err
+			}
+			request := board.ReviewCloseRequest{BatchID: "wrap-batch", ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "fixture", Roles: map[string]board.ReviewRoleConclusion{}}
+			edges, _, err := board.ReviewClosureEdges(view, request)
+			if err != nil {
+				return err
+			}
+			_, err = tx.CloseReviewBatchFull(request, board.ReviewGitEvidence{CWD: cwd, Head: head, Edges: edges, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+			return err
+		}))
+		return
+	}
 	testassert.NoErr(t, board.CreateReviewPlan(root, plan))
 	view, err := board.ReadReviewBatchView(root, "wrap-batch")
 	testassert.NoErr(t, err)
@@ -504,9 +505,6 @@ func targetEvidence(cwd, commit, ref string) board.DispatchIntegration {
 	return board.DispatchIntegration{CWD: cwd, SourceCommit: commit, ReviewTarget: commit, ReviewBase: commit, TargetCommit: commit, TargetRef: ref}
 }
 
-// targetRepo returns a checkout whose `v2` branch holds one commit beyond the
-// first. The bare repository stands in for origin; it only has the refs the
-// caller pushes.
 func targetRepo(t *testing.T) (cwd, first, head string) {
 	t.Helper()
 	cwd, first = integrationGit(t)
@@ -542,7 +540,7 @@ func TestIntegrationTargetAcceptsOnlyTheNamedRef(t *testing.T) {
 		testassert.Err(t, verifyIntegrationTarget(ctx, targetEvidence(cwd, head, "refs/remotes/origin/v2"), "v2"), "a missing ref was accepted")
 	})
 	t.Run("same name in another namespace", func(t *testing.T) {
-		// A local branch named like the missing remote-tracking ref is not that ref.
+
 		gitIn(t, cwd, "branch", "refs/remotes/origin/v2", head)
 		testassert.Err(t, verifyIntegrationTarget(ctx, targetEvidence(cwd, head, "refs/remotes/origin/v2"), "v2"), "a lookalike branch stood in for the named ref")
 	})
@@ -568,7 +566,7 @@ func TestIntegrationTargetMainFollowsBranchMode(t *testing.T) {
 	testassert.Err(t, verifyIntegrationTarget(ctx, evidence, "main"), "main accepted as a target in main-develop mode")
 	useGitBranchMode(t, config.GitBranchModeMainOnly)
 	testassert.NoErr(t, verifyIntegrationTarget(ctx, evidence, "main"), "main rejected as the mainline of main-only mode")
-	// develop is an ordinary branch once main is the mainline.
+
 	evidence.TargetRef = "refs/heads/develop"
 	testassert.NoErr(t, verifyIntegrationTarget(ctx, evidence, "develop"), "develop rejected as a target in main-only mode")
 }
@@ -713,8 +711,6 @@ func TestRemoteDispatchCLIUsesHolderAuthorityAndProposesForForeignHolder(t *test
 	}
 	testassert.Eq(t, commandtest.Run(remote.NewRequestCommand(), "show", card.TaskID, request.ID, "--json"), 0, "request inspection failed")
 
-	// With --json the forms print the same objects and nothing on stderr: the holder's show and
-	// the end of the prepared dispatch.
 	t.Setenv(remote.EnvClientHome, home)
 	run := func(args ...string) (int, string, string) {
 		return commandtest.Capture(func() int { return RunDispatchRemote(append(args, "--json")) })

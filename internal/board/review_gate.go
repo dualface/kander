@@ -26,35 +26,30 @@ type ReviewProgress struct {
 	BatchID         string                  `json:"batch_id,omitempty"`
 	NextActions     []ReviewNextAction      `json:"next_actions,omitempty"`
 	ResolvedBatches []ReviewBatchResolution `json:"resolved_batches,omitempty"`
-	// BatchPolicies maps each planned batch the server checked against the
-	// project policy to what it recorded then; batches without a record are
-	// left out, and so is the field when none has one.
+
 	BatchPolicies map[string]ReviewBatchPolicy `json:"batch_policies,omitempty"`
-	// EmptyRange reports that every batch of the plan up to the last non-void
-	// batch is a no-delivery batch on the same full SHA. Populated by
-	// IntegrationReview and omitted from review progress JSON.
+
 	EmptyRange bool `json:"-"`
-	// PlanMembers holds the task IDs listed on the member's review plan.
-	// Populated by IntegrationReview for delivery diagnostics and omitted from
-	// review progress JSON.
+
 	PlanMembers []string `json:"-"`
-	// PlanSealed reports whether the member's review plan is already sealed.
-	// Populated by IntegrationReview for delivery diagnostics and omitted from
-	// review progress JSON.
+
 	PlanSealed bool `json:"-"`
 }
 
-// ReviewBatchPolicy is the policy record of one batch in review progress.
 type ReviewBatchPolicy struct {
 	PolicyRevision       uint64            `json:"policy_revision,omitzero"`
 	RequirementDecisions map[string]string `json:"requirement_decisions,omitempty"`
 }
 
 func reviewGateScope(root, id string, exclusive bool, warnings ...*WarningLog) (LockScope, error) {
+	return reviewGateScopeWithRunner(fileTxRunner(root), id, exclusive, warnings...)
+}
+
+func reviewGateScopeWithRunner(runFn txRunner, id string, exclusive bool, warnings ...*WarningLog) (LockScope, error) {
 	ids := []string{id}
 	readScope := reviewScope(nil, true)
 	readScope.warnings = journalWarningLog(warnings)
-	err := WithTransaction(root, readScope, func(tx *Transaction) error {
+	err := runFn(nil, readScope, func(tx *Transaction) error {
 		p, exists, e := readTaskPlan(tx, id)
 		if e != nil {
 			return e
@@ -70,8 +65,6 @@ func reviewGateScope(root, id string, exclusive bool, warnings ...*WarningLog) (
 	return scope, err
 }
 
-// validateTaskReview is shared by completion and check. Pending work is legitimate
-// during execution; completion demands all planned batches and immutable copies.
 func validateTaskReview(tx *Transaction, id string, completion bool) (progress ReviewProgress, err error) {
 	return validateTaskReviewMode(tx, id, completion, false)
 }
@@ -79,9 +72,6 @@ func validateTaskReviewMode(tx *Transaction, id string, completion, importHistor
 	return validateReviewMember(tx, id, completion, importHistory, nil)
 }
 
-// A group delivery reads one locked board snapshot. A closed, nonhistorical
-// member establishes the plan-wide evidence for the remaining current members.
-// Each member must still enter the gate, be assigned and pass its own Done step.
 func validateReviewMember(tx *Transaction, id string, completion, importHistory bool, closedPlans map[string]ReviewProgress) (progress ReviewProgress, err error) {
 	tx = tx.reviewReadView()
 	progress.TaskID = id
@@ -257,7 +247,7 @@ func validateReviewMember(tx *Transaction, id string, completion, importHistory 
 			if e != nil {
 				return progress, e
 			}
-			// A later batch of other members leaves a delivered card as it was.
+
 			delivered := allowsPlanEvidence(planevidence.IgnorePeerBatch{Historical: historical, Listed: containsID(b.TaskIDs, id)})
 			if !delivered {
 				owed, e := withdrawalsOwed(tx, b)
@@ -374,15 +364,13 @@ func finishReviewMember(progress ReviewProgress, own *memberKernel, completion, 
 			return progress, reviewError(unclosedReviewError(progress.Pending))
 		}
 	}
-	// A card that already took no obligation has no completion to enter.
+
 	if completion && reviewobligation.TakesObligations(own.state, own.params) && !own.step(reviewobligation.Done{PlanClear: true}) {
 		return progress, reviewError("review obligations refuse completion: " + own.id)
 	}
 	return progress, nil
 }
 
-// memberObligationsOpen reports whether the member still binds the subject of the gate. A delivered card answers for nobody else. A member that left owes nothing,
-// and a member that reached done passed this gate itself and can take no new batch.
 func memberObligationsOpen(tx *Transaction, historical bool, member string) (bool, error) {
 	if historical {
 		return false, nil
@@ -418,8 +406,6 @@ func unclosedReviewError(pending []string) string {
 	return text
 }
 
-// excludedProgress answers for a member that left the plan: no gate binds it, and
-// the open batches still wait for the withdrawal of its assigned findings.
 func excludedProgress(tx *Transaction, progress ReviewProgress, p ReviewPlan, e ReviewExclusion) (ReviewProgress, error) {
 	progress.Status, progress.Exclusion = "excluded", &e
 	for _, pb := range p.Batches {
@@ -481,17 +467,19 @@ func checkPendingDispositions(tx *Transaction, b ReviewBatch) (pending []string,
 	return pending, nil
 }
 func ReviewTaskProgress(root, id string) (p ReviewProgress, err error) {
-	scope, err := reviewGateScope(root, id, false)
+	return reviewTaskProgressWithRunner(fileTxRunner(root), id)
+}
+
+func reviewTaskProgressWithRunner(runFn txRunner, id string) (p ReviewProgress, err error) {
+	scope, err := reviewGateScopeWithRunner(runFn, id, false)
 	if err != nil {
 		return p, err
 	}
 	scope.ReadOnly = true
-	err = WithTransaction(root, scope, func(tx *Transaction) error { var e error; p, e = validateTaskReview(tx, id, false); return e })
+	err = runFn(nil, scope, func(tx *Transaction) error { var e error; p, e = validateTaskReview(tx, id, false); return e })
 	return
 }
 
-// CheckReviewGate reports structural damage, while pending conclusions remain
-// ordinary execution progress. The exact same validator enforces move done.
 func CheckReviewGate(root string, ids []string) []Problem {
 	return reviewGateProblems(root, ids, false, func(id string) *Problem {
 		if _, err := ReviewTaskProgress(root, id); err != nil {
@@ -501,8 +489,6 @@ func CheckReviewGate(root string, ids []string) []Problem {
 	})
 }
 
-// checkUnplannedReviewRuns is the admission of a new plan: every run record of a
-// member counts, an abandoned one too.
 func checkUnplannedReviewRuns(tx *Transaction, p ReviewPlan) error {
 	return checkUnplannedReviewRunsGate(tx, p, false, false)
 }
@@ -510,12 +496,6 @@ func checkUnplannedReviewRunsMode(tx *Transaction, p ReviewPlan, importHistory b
 	return checkUnplannedReviewRunsGate(tx, p, importHistory, true)
 }
 
-// checkUnplannedReviewRunsGate serves two callers, and skipAbandoned tells them
-// apart. The check and the completion gate of an existing plan pass true: an
-// abandoned run left its batch, so a batch that only an abandoned run named is no
-// unplanned batch any more. The admission of a new plan passes false (through
-// checkUnplannedReviewRuns), and add_members does the same through
-// unplannedReviewRun, so every run record of a card still counts there.
 func checkUnplannedReviewRunsGate(tx *Transaction, p ReviewPlan, importHistory, skipAbandoned bool) error {
 	batch, listed, err := unplannedReviewRun(tx, p, p.TaskIDs, !importHistory, skipAbandoned)
 	if err != nil {
@@ -535,18 +515,11 @@ func checkUnplannedReviewRunsGate(tx *Transaction, p ReviewPlan, importHistory, 
 	return nil
 }
 
-// unplannedReviewRun finds the first run of one of ids in a batch that no batch of
-// p names and no resolution of p covers. listed is false when no run exists at
-// all. With enforce false every run record is still read and validated, but none
-// counts as unplanned; with skipAbandoned an abandoned run does not count either.
 func unplannedReviewRun(tx *Transaction, p ReviewPlan, ids []string, enforce, skipAbandoned bool) (batch string, listed bool, err error) {
 	batch, _, listed, err = unplannedReviewRunMember(tx, p, ids, enforce, skipAbandoned)
 	return batch, listed, err
 }
 
-// unplannedReviewRunMember is unplannedReviewRun, also returning the member ID
-// from ids whose run matched. It reuses the cached tx.reviewRuns() index under
-// the review control lock.
 func unplannedReviewRunMember(tx *Transaction, p ReviewPlan, ids []string, enforce, skipAbandoned bool) (batch, memberID string, listed bool, err error) {
 	planned := map[string]bool{}
 	for _, b := range p.Batches {

@@ -11,9 +11,6 @@ func terminalCardState(state string) bool {
 	return allowsPlanEvidence(planevidence.Terminal{Done: state == "done", Archived: state == "archived", Trash: state == "trash"})
 }
 
-// reviewPlanGroup returns the common non-empty TASK_GROUP shared by every member
-// of p. Excluded members read the group recorded in their exclusion record so
-// sealing still identifies the group even if a trashed card was later removed.
 func reviewPlanGroup(tx *Transaction, p ReviewPlan) (string, error) {
 	group := ""
 	for i, id := range p.TaskIDs {
@@ -38,14 +35,6 @@ func reviewPlanGroup(tx *Transaction, p ReviewPlan) (string, error) {
 	return group, nil
 }
 
-// groupPlanFacts evaluates the two group-plan invariants for plan p:
-//   - free: no other unsealed plan of p's task group still has a non-terminal,
-//     non-excluded member (parallel lists any such plan IDs, sorted).
-//   - covered: no non-terminal, non-excluded card of p's task group outside
-//     p.TaskIDs lacks a task-plans/<id>.json pointer (unplanned lists any such
-//     card IDs, sorted).
-//
-// Plans whose members do not share a non-empty TASK_GROUP always satisfy both.
 func groupPlanFacts(tx *Transaction, p ReviewPlan) (group string, free, covered bool, parallel, unplanned []string, err error) {
 	group, err = reviewPlanGroup(tx, p)
 	if err != nil {
@@ -54,7 +43,7 @@ func groupPlanFacts(tx *Transaction, p ReviewPlan) (group string, free, covered 
 	if group == "" {
 		return "", true, true, nil, nil, nil
 	}
-	b, err := scan(tx.root)
+	b, err := tx.scanBoard()
 	if err != nil {
 		return "", false, false, nil, nil, err
 	}
@@ -63,7 +52,7 @@ func groupPlanFacts(tx *Transaction, p ReviewPlan) (group string, free, covered 
 	}
 	groupIDs := []string{}
 	for id, entry := range b.Entries {
-		text, e := readCardText(entry)
+		text, e := tx.readScannedCardText(b, id, entry)
 		if e != nil {
 			return "", false, false, nil, nil, e
 		}
@@ -120,8 +109,6 @@ func groupPlanFacts(tx *Transaction, p ReviewPlan) (group string, free, covered 
 	return group, len(parallel) == 0, len(unplanned) == 0, parallel, unplanned, nil
 }
 
-// planHasActiveMember reports whether p names at least one card that is neither
-// in a terminal state (done, archived, trash) nor excluded.
 func planHasActiveMember(tx *Transaction, b Board, p ReviewPlan) (bool, error) {
 	for _, id := range p.TaskIDs {
 		entry, ok := b.Entries[id]

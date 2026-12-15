@@ -7,25 +7,17 @@ import (
 	"strings"
 )
 
-// TransactionExtension lets a domain service validate its authority and stage
-// its control records in the same redo transaction as a board mutation. Both
-// staging callbacks run under the declared board, group and task locks. They
-// must use tx methods and must never call a locking board API.
 type TransactionExtension struct {
 	Groups []string
 	Tasks  []string
 	Before func(*Transaction) error
 	After  func(*Transaction) error
-	// Published runs after the publication attempt and release of board locks.
-	// It cannot roll back the journal. An error means the outcome is uncertain.
+
 	Published func(TransactionChanges, error)
-	// Checkpoint interrupts publication at a named stage in tests. It runs
-	// under the transaction locks and must not reenter the board.
+
 	Checkpoint func(stage string) error
 }
 
-// TransactionChanges identifies card revisions and board-relative files in a
-// publication without exposing document or control-record contents.
 type TransactionChanges struct {
 	Tasks []string
 	Files []string
@@ -48,10 +40,25 @@ func (tx *Transaction) notifyPublication(extensions []TransactionExtension, err 
 	}
 }
 
-// StagedSnapshot returns the document, location and version this transaction
-// will publish. A service can bind a durable operation receipt to that exact
-// result without reading the board again after releasing its locks.
 func (tx *Transaction) StagedSnapshot(id string) (Snapshot, error) {
+	if tx.sqliteRead != nil {
+		s, err := tx.Snapshot(id)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if data, ok := tx.sqliteStagedDocs[sqliteDocKey{taskID: s.Entry.TaskID, path: "spec.md"}]; ok {
+			s.Text = string(data)
+		}
+		if nextState, ok := tx.sqliteStagedMoves[s.Entry.TaskID]; ok {
+			s.Entry.State = nextState
+			s.Entry.Path = nextState + "/" + s.Entry.TaskID
+			s.Entry.Document = s.Entry.Path + "/spec.md"
+		}
+		if rev, ok := tx.record.Revisions[s.Entry.TaskID]; ok {
+			s.Revision, s.OperationID = rev, tx.record.ID
+		}
+		return s, nil
+	}
 	s, err := tx.Snapshot(id)
 	if err != nil {
 		for _, entry := range tx.record.Entries {
@@ -105,18 +112,12 @@ func (tx *Transaction) StagedSnapshot(id string) (Snapshot, error) {
 	return s, nil
 }
 
-// ChangedTaskIDs names the cards staged by the producer. A service uses it to
-// verify authority for every written card, including copies outside the direct
-// command member set. The set is stable after the producer callback returns.
 func (tx *Transaction) ChangedTaskIDs() []string {
 	return slices.Sorted(maps.Keys(tx.record.Revisions))
 }
 
-// SetOperationResult makes the producer's typed result available to a service
-// extension before the redo intent is persisted. It is not a stored field.
 func (tx *Transaction) SetOperationResult(value any) { tx.result = value }
 
-// OperationResult returns the result staged by a domain producer.
 func (tx *Transaction) OperationResult() any { return tx.result }
 
 func combineExtensions(extensions []TransactionExtension) TransactionExtension {
@@ -198,9 +199,15 @@ func extendTransaction(scope LockScope, fn func(*Transaction) error, extensions 
 	}
 }
 
-// StagedGroup reads a producer's pending bytes before falling back to committed
-// control data. It lets finalization hash the exact upload in the same redo.
 func (tx *Transaction) StagedGroup(group, name string) ([]byte, bool, error) {
+	if tx.sqliteRead != nil {
+		for k, data := range tx.sqliteStagedGroups {
+			if k.groupID == group && strings.EqualFold(k.path, name) {
+				return append([]byte(nil), data...), true, nil
+			}
+		}
+		return tx.ReadGroup(group, name)
+	}
 	path, err := tx.groupPath(group, name)
 	if err != nil {
 		return nil, false, err

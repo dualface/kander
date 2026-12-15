@@ -12,24 +12,38 @@ import (
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-func (p *project) groupWrite(scope receiptScope, operation, group string, request any, h holder, apply func(board.TransactionExtension) (board.CoordinatorCheckpoint, error)) outcome {
+func (p *project) groupWrite(ctx context.Context, scope receiptScope, operation, group string, request any, h holder, apply func(*board.Tx) (board.CoordinatorCheckpoint, error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
 	return p.idempotent(scope, operation, request, func() outcome {
-		if _, err := p.requireGroup(group, h); err != nil {
-			return outcome{err: err}
-		}
-		guard := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Before: func(*board.Transaction) error { _, err := p.requireGroup(group, h); return err }, After: func(tx *board.Transaction) error {
-			c, err := p.groupLease(group, h)
+		var checkpoint board.CoordinatorCheckpoint
+		err := p.writeTx(ctx, func(tx *board.Tx) error {
+			if _, err := p.requireGroupTx(&tx.ReadTx, group, h); err != nil {
+				return err
+			}
+			preView, err := tx.BoardView()
 			if err != nil {
 				return err
 			}
-			// The group holder is checked before the member cards, as before.
+			preClaimed := map[string]bool{}
+			for id, e := range preView.Entries {
+				if claimedState(e.State) {
+					preClaimed[id] = true
+				}
+			}
+			checkpoint, err = apply(tx)
+			if err != nil {
+				return err
+			}
+			c, err := p.groupLeaseTx(&tx.ReadTx, group, h)
+			if err != nil {
+				return err
+			}
 			var memberErr error
 			if c.accepts(requireGroupEvent) {
-				memberErr = p.changedMembersHold(tx, h)
+				memberErr = p.changedMembersHold(tx, preClaimed, h)
 			}
 			if !c.step(writeAfterEvent(memberErr == nil)) {
 				if memberErr != nil {
@@ -37,50 +51,39 @@ func (p *project) groupWrite(scope receiptScope, operation, group string, reques
 				}
 				return c.holderError()
 			}
-			value, ok := tx.OperationResult().(board.CoordinatorCheckpoint)
-			if !ok {
-				return apiError(api.CodeInternal, "coordinator producer omitted its transaction result")
-			}
-			if err := p.stageGroupWriteEvent(tx, scope, operation, group, h.generation, request, value, h.clientID); err != nil {
+			if err := p.stageGroupWriteEvent(tx, scope, operation, group, h.generation, request, checkpoint, h.clientID); err != nil {
 				return err
 			}
-			return p.stageOperationReceipt(tx, scope, operation, request, value)
-		}}
-		checkpoint, err := apply(guard)
+			return p.stageOperationReceiptTx(tx, scope, operation, request, checkpoint)
+		})
 		return result(http.StatusOK, checkpoint, err)
 	}, func() (outcome, bool) { return outcome{}, false })
 }
 
-// memberUnclaimed refuses a removal of a member the service holds a claim record
-// for: the record outlives a release, and a card that was ever claimed has
-// started. It runs inside the transaction, under the project lock.
-func (p *project) memberUnclaimed(member string) board.TransactionExtension {
-	return board.TransactionExtension{Before: func(*board.Transaction) error {
-		if _, found, err := p.readClaim(member); err != nil {
-			return err
-		} else if !workflow.CoordinatorAllows(coordinatorevidence.Unclaimed{Found: found}) {
-			return apiError(api.CodeBoardRejected, member+" has a server claim record, so it has started and cannot leave the group; archive or trash it, or use kander coordinator recover for a blocked member")
-		}
-		return nil
-	}}
+func (p *project) memberUnclaimedTx(r *board.ReadTx, member string) error {
+	if _, found, err := p.readClaimTx(r, member); err != nil {
+		return err
+	} else if !workflow.CoordinatorAllows(coordinatorevidence.Unclaimed{Found: found}) {
+		return apiError(api.CodeBoardRejected, member+" has a server claim record, so it has started and cannot leave the group; archive or trash it, or use kander coordinator recover for a blocked member")
+	}
+	return nil
 }
 
-// changedMembersHold checks that h holds every card the transaction changed
-// that was in working or review before it.
-func (p *project) changedMembersHold(tx *board.Transaction, h holder) error {
+func (p *project) changedMembersHold(tx *board.Tx, preClaimed map[string]bool, h holder) error {
 	for _, id := range tx.ChangedTaskIDs() {
 		snapshot, err := tx.Snapshot(id)
 		if err != nil {
 			return err
 		}
-		if claimedState(snapshot.Entry.State) {
-			if _, err := p.requireHolder(id, h); err != nil {
+		if preClaimed[id] || claimedState(snapshot.Entry.State) {
+			if _, err := p.requireHolderTx(&tx.ReadTx, id, h); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
 }
+
 func (s *Server) groupRoutes(mux *routeTable) {
 	const base = "/api/v1/projects/{project}/groups/{group}"
 	route := func(pattern string, handler func(*project, *http.Request) outcome) {
@@ -117,11 +120,12 @@ func (s *Server) groupRoutes(mux *routeTable) {
 			return outcome{err: apiError(api.CodeInvalidRequest, "group mismatch")}
 		}
 		request.CWD = "project:" + p.info.ID
-		if err := p.lockBoard(); err != nil {
-			return outcome{err: err}
-		}
-		defer p.unlockBoard()
-		facts, err := board.CollectCoordinatorGitFacts(r.Context(), p.board, request)
+		var facts []board.CoordinatorGitFacts
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			facts, e = rd.CollectCoordinatorGitFacts(request)
+			return e
+		})
 		return result(http.StatusOK, facts, err)
 	})
 	route("POST "+base+"/reconcile", func(p *project, r *http.Request) outcome {
@@ -144,8 +148,8 @@ func (s *Server) groupRoutes(mux *routeTable) {
 			}
 			checks[digest] = check
 		}
-		return p.groupWrite(scopeOf(r), "group-reconcile:"+input.Request.GroupID, input.Request.GroupID, input, holderOf(r), func(extension board.TransactionExtension) (board.CoordinatorCheckpoint, error) {
-			return board.ReconcileCoordinatorWithTransaction(r.Context(), p.board, input.Request, func(_ context.Context, facts board.CoordinatorGitFacts) error {
+		return p.groupWrite(r.Context(), scopeOf(r), "group-reconcile:"+input.Request.GroupID, input.Request.GroupID, input, holderOf(r), func(tx *board.Tx) (board.CoordinatorCheckpoint, error) {
+			return tx.ReconcileCoordinatorFull(input.Request, func(_ context.Context, facts board.CoordinatorGitFacts) error {
 				if check, found := checks[requestDigest("coordinator-fact", facts)]; found && reflect.DeepEqual(check.Facts, facts) {
 					if check.Error != "" {
 						return errors.New(check.Error)
@@ -153,7 +157,7 @@ func (s *Server) groupRoutes(mux *routeTable) {
 					return nil
 				}
 				return apiError(api.CodeEvidenceIncomplete, "coordinator Git facts changed or lack a client verdict")
-			}, extension)
+			})
 		})
 	})
 	route("POST "+base+"/remove-member", func(p *project, r *http.Request) outcome {
@@ -164,8 +168,11 @@ func (s *Server) groupRoutes(mux *routeTable) {
 		if input.GroupID != r.PathValue("group") {
 			return outcome{err: apiError(api.CodeInvalidRequest, "removal group differs from its route")}
 		}
-		return p.groupWrite(scopeOf(r), "group-remove-member:"+input.GroupID, input.GroupID, input, holderOf(r), func(extension board.TransactionExtension) (board.CoordinatorCheckpoint, error) {
-			return board.RemoveCoordinatorMemberWithTransaction(r.Context(), p.board, input, extension, p.memberUnclaimed(input.Member))
+		return p.groupWrite(r.Context(), scopeOf(r), "group-remove-member:"+input.GroupID, input.GroupID, input, holderOf(r), func(tx *board.Tx) (board.CoordinatorCheckpoint, error) {
+			if err := p.memberUnclaimedTx(&tx.ReadTx, input.Member); err != nil {
+				return board.CoordinatorCheckpoint{}, err
+			}
+			return tx.RemoveCoordinatorMemberFull(input)
 		})
 	})
 	route("POST "+base+"/recover", func(p *project, r *http.Request) outcome {
@@ -183,11 +190,11 @@ func (s *Server) groupRoutes(mux *routeTable) {
 		if input.Observation.Status != "stopped" {
 			return outcome{err: errOwnedRecoveryNotStopped()}
 		}
-		return p.groupWrite(scopeOf(r), "group-recover:"+input.Request.GroupID, input.Request.GroupID, input, h, func(extension board.TransactionExtension) (board.CoordinatorCheckpoint, error) {
-			readiness := board.TransactionExtension{Before: func(tx *board.Transaction) error {
-				return p.ownedRecoveryReady(tx, input, h)
-			}}
-			return board.RecoverCoordinatorWithTransaction(r.Context(), p.board, input.Request, input.ObservedRevision, extension, readiness)
+		return p.groupWrite(r.Context(), scopeOf(r), "group-recover:"+input.Request.GroupID, input.Request.GroupID, input, h, func(tx *board.Tx) (board.CoordinatorCheckpoint, error) {
+			if err := p.ownedRecoveryReady(tx, input, h); err != nil {
+				return board.CoordinatorCheckpoint{}, err
+			}
+			return tx.RecoverCoordinatorFull(input.Request, input.ObservedRevision)
 		})
 	})
 }

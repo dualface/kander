@@ -7,8 +7,6 @@ import (
 	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
 )
 
-// DispatchSettlement ends a completed binding. The dispatch stays completed and
-// keeps its delivery commit; only the authorization goes away.
 type DispatchSettlement struct {
 	Authorization ExecutionAuthorization `json:"authorization"`
 	Cycle         string                 `json:"cycle"`
@@ -17,12 +15,12 @@ type DispatchSettlement struct {
 	At            string                 `json:"at"`
 }
 
-// SettleDispatch gives a completed binding of the current cycle a direct exit.
-// Without it the only way out was to prepare another dispatch and end it. The
-// kernel decides: the revision, the binding, the completed phase, no earlier
-// settlement, and the column, then the cycle.
 func SettleDispatchWithTransaction(root, task, id string, expected uint64, extensions ...TransactionExtension) error {
-	return WithTransaction(root, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
+	return settleDispatchWithRunner(fileTxRunner(root), task, id, expected, extensions...)
+}
+
+func settleDispatchWithRunner(run txRunner, task, id string, expected uint64, extensions ...TransactionExtension) error {
+	return run(nil, LockScope{Tasks: []string{task}}, func(tx *Transaction) error {
 		d, err := readDispatch(tx, task, id)
 		if err != nil {
 			return err
@@ -53,8 +51,6 @@ func SettleDispatchWithTransaction(root, task, id string, expected uint64, exten
 	}, extensions...)
 }
 
-// stageDispatchSettlement writes the immutable original beside the dispatch. The
-// caller clears the card's binding in the same transaction.
 func stageDispatchSettlement(tx *Transaction, s Snapshot, d Dispatch, decision string) error {
 	settlement := DispatchSettlement{Authorization: d.Authorization, Cycle: planCycle(s), CardRevision: s.Revision + 1, Decision: decision, At: time.Now().UTC().Format(time.RFC3339Nano)}
 	d.Settlement = &settlement

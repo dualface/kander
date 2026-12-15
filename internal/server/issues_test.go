@@ -3,7 +3,6 @@ package server_test
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -110,19 +110,23 @@ func TestRemoteIssueImportReusesFutureSchemaVersionCard(t *testing.T) {
 		t.Fatalf("first import reported existing: %+v", first)
 	}
 
-	// Simulate a card written by a newer Kander version (schema_version=2).
 	v2 := snapshot
 	v2.SchemaVersion = issue.ImportSchema + 1
 	rawV2, err := json.Marshal(v2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourcePath := filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), "board", "backlog", first.TaskID, "source", "github-issue.json")
-	if err := os.WriteFile(sourcePath, rawV2, 0o600); err != nil {
+	st, err := board.OpenStore(filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+		return tx.PutDocumentNoBump(first.TaskID, "source/github-issue.json", rawV2)
+	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Read-only index skips unknown schema versions.
 	indexRaw, err := proj.IssueIndex(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +139,6 @@ func TestRemoteIssueImportReusesFutureSchemaVersionCard(t *testing.T) {
 		t.Fatalf("index included unknown schema version: %+v", idx)
 	}
 
-	// Importing the same issue again still reuses the v2 card with zero new cards.
 	secondRaw, err := proj.ImportIssue(t.Context(), "import-v2-retry", api.IssueImport{Snapshot: raw, Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -216,20 +219,24 @@ func TestRemoteIssueImportRefusesCorruptAttachmentAndIdentityMismatch(t *testing
 			t.Fatal(err)
 		}
 
-		// Corrupt the stored source attachment on disk.
-		sourcePath := filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), "board", "backlog", first.TaskID, "source", "github-issue.json")
-		if err := os.WriteFile(sourcePath, []byte("{broken"), 0o600); err != nil {
+		st, err := board.OpenStore(filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename))
+		if err != nil {
 			t.Fatal(err)
 		}
+		defer st.Close()
+		writeSource := func(data []byte) {
+			if err := st.Write(t.Context(), func(tx *board.Tx) error {
+				return tx.PutDocumentNoBump(first.TaskID, "source/github-issue.json", data)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeSource([]byte("{broken"))
 
-		// Both retrying the same issue and importing another issue fail closed with zero new cards.
 		if _, err := proj.ImportIssue(t.Context(), "retry-42-corrupt", api.IssueImport{Snapshot: raw42, Language: "en"}); !api.IsCode(err, api.CodeInvalidRequest) {
 			t.Fatalf("expected CodeInvalidRequest on corrupt board, got %v", err)
 		}
-		// Valid JSON lacking source_key also fails closed with zero new cards.
-		if err := os.WriteFile(sourcePath, []byte(`{"schema_version":2}`+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeSource([]byte(`{"schema_version":2}` + "\n"))
 		if _, err := proj.ImportIssue(t.Context(), "retry-42-missing-key", api.IssueImport{Snapshot: raw42, Language: "en"}); !api.IsCode(err, api.CodeInvalidRequest) {
 			t.Fatalf("expected CodeInvalidRequest on missing source_key, got %v", err)
 		}
@@ -273,7 +280,6 @@ func TestRemoteIssueImportFastPathAndServerFallback(t *testing.T) {
 		},
 	}
 
-	// 1. Index miss falls through FastPathReuse{false} to provider + server publish.
 	first, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +288,6 @@ func TestRemoteIssueImportFastPathAndServerFallback(t *testing.T) {
 		t.Fatalf("first ImportRemote = %+v, calls=%d", first, provider.calls)
 	}
 
-	// 2. Known schema v1 hit uses FastPathReuse{true} with zero provider calls.
 	second, err := issue.ImportRemote(t.Context(), session, provider, repository, 42, issue.ImportOptions{Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -291,12 +296,21 @@ func TestRemoteIssueImportFastPathAndServerFallback(t *testing.T) {
 		t.Fatalf("fast-path ImportRemote = %+v, calls=%d, want existing %s with 1 call", second, provider.calls, first.TaskID)
 	}
 
-	// 3. Upgrade stored attachment to future schema_version=2: remote index skips it
-	//    (FastPathReuse{false}), ImportRemote calls provider and publishes to server,
-	//    and server cross-schema scan still reuses the existing card with zero new cards.
-	sourcePath := filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), "board", "backlog", first.TaskID, "source", "github-issue.json")
-	rawV1, err := os.ReadFile(sourcePath)
+	st, err := board.OpenStore(filepath.Join(fixture.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename))
 	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var rawV1 []byte
+	if err := st.Read(t.Context(), func(r *board.ReadTx) error {
+		var found bool
+		var e error
+		rawV1, found, e = r.ReadDocument(first.TaskID, "source/github-issue.json")
+		if !found {
+			t.Fatal("source/github-issue.json missing")
+		}
+		return e
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var snap issue.ImportSnapshot
@@ -308,7 +322,9 @@ func TestRemoteIssueImportFastPathAndServerFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(sourcePath, rawV2, 0o600); err != nil {
+	if err := st.Write(t.Context(), func(tx *board.Tx) error {
+		return tx.PutDocumentNoBump(first.TaskID, "source/github-issue.json", rawV2)
+	}); err != nil {
 		t.Fatal(err)
 	}
 

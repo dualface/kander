@@ -394,6 +394,29 @@ func (r *ReadTx) GetReceipt(receiptKey string) (StoredReceipt, bool, error) {
 	return out, true, nil
 }
 
+func (r *ReadTx) ListReceipts() ([]StoredReceipt, error) {
+	rows, err := r.q.QueryContext(
+		r.ctx,
+		`SELECT receipt_key, idempotency_key, operation, digest, status, is_live, http_status, body, payload, created_at
+		 FROM receipts ORDER BY receipt_key`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredReceipt
+	for rows.Next() {
+		var item StoredReceipt
+		var liveInt int
+		if err := rows.Scan(&item.ReceiptKey, &item.IdempotencyKey, &item.Operation, &item.Digest, &item.Status, &liveInt, &item.HTTPStatus, &item.Body, &item.Payload, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		item.IsLive = liveInt != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (tx *Tx) PutReceipt(rec StoredReceipt) error {
 	createdAt := rec.CreatedAt
 	if createdAt == "" {
@@ -497,6 +520,36 @@ func (r *ReadTx) ListRosterParts(kind, subjectKey string) ([]StoredRosterPart, e
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (r *ReadTx) ListAllRosterParts() ([]StoredRosterPart, error) {
+	rows, err := r.q.QueryContext(
+		r.ctx,
+		`SELECT kind, subject_key, part_index, payload, created_at
+		 FROM roster_parts ORDER BY kind, subject_key, part_index`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredRosterPart
+	for rows.Next() {
+		var item StoredRosterPart
+		if err := rows.Scan(&item.Kind, &item.SubjectKey, &item.PartIndex, &item.Payload, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (tx *Tx) DeleteRosterPart(kind, subjectKey string, partIndex int) (bool, error) {
+	res, err := tx.exec.ExecContext(tx.ctx, `DELETE FROM roster_parts WHERE kind = ? AND subject_key = ? AND part_index = ?`, kind, subjectKey, partIndex)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (tx *Tx) PutRosterPart(kind, subjectKey string, partIndex int, payload []byte) error {

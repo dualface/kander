@@ -22,18 +22,12 @@ type ReviewPlanBatch struct {
 	Base            string            `json:"base"`
 	TargetCommit    string            `json:"target_commit"`
 	Requirements    map[string]string `json:"requirements"`
-	// RequirementDecisions names, per role, the decision record of a batch
-	// member that justifies marking N/A a role the project policy requires.
-	// The server checks it when the plan creates the batch.
+
 	RequirementDecisions map[string]string `json:"requirement_decisions,omitempty"`
-	// DeliveryStats is the client-measured delivery size for this batch. The
-	// server validates its shape and stores it only on the batch record, never
-	// on the plan record.
+
 	DeliveryStats *ReviewDeliveryStats `json:"delivery_stats,omitempty"`
 }
 
-// ReviewPlan freezes the execution cycle and every intended batch before closure.
-// Each requirement is required or N/A with its reason and applicable rule basis.
 type ReviewPlan struct {
 	Revision       uint64            `json:"revision"`
 	Sealed         bool              `json:"sealed"`
@@ -46,24 +40,16 @@ type ReviewPlan struct {
 	TaskIDs        []string          `json:"task_ids"`
 	Cycles         map[string]string `json:"cycles"`
 	Batches        []ReviewPlanBatch `json:"batches"`
-	// CycleBatchFrom maps a rebound member to the position of the first batch that
-	// can review its new cycle. That cycle needs a batch from there on.
+
 	CycleBatchFrom map[string]int `json:"cycle_batch_from,omitempty"`
-	// DropObligations keeps the review a drop of required batches still owes.
-	// omitempty keeps plans without one byte-identical on re-encode.
+
 	DropObligations []ReviewDropObligation `json:"drop_obligations,omitempty"`
-	// DroppedRoles maps a member to the roles dropped batches required of it. Unlike
-	// an obligation it stays after a decision or a release: a later reset voids the
-	// review evidence, so it owes these roles again. omitempty keeps plans without
-	// one byte-identical on re-encode.
+
 	DroppedRoles map[string][]string `json:"dropped_roles,omitempty"`
-	// ResolvedBatches accepts unplanned batches; see ResolveReviewBatch. omitempty
-	// keeps plans without one byte-identical on re-encode.
+
 	ResolvedBatches []ReviewBatchResolution `json:"resolved_batches,omitempty"`
 	RecordedAt      string                  `json:"recorded_at"`
-	// PolicyRevision is the project policy revision of the request that
-	// creates the plan; the client fills it in. It is checked and never
-	// stored, so the plan record does not change with the policy.
+
 	PolicyRevision uint64 `json:"policy_revision,omitzero"`
 }
 
@@ -97,7 +83,6 @@ func validateNewRequirements(r map[string]string) error {
 	return nil
 }
 
-// Keep the historical four-role and six-role orders so old closure hashes remain stable.
 func reviewRequirementRoles(requirements map[string]string) []string {
 	switch len(requirements) {
 	case 2:
@@ -122,18 +107,15 @@ func CreateReviewPlan(root string, p ReviewPlan) error {
 	return createReviewPlan(root, p, true, nil)
 }
 
-// CreateHistoricalReviewPlan records a plan using the read-compatible 2/4/6-key
-// requirement shapes. Production `kander review plan` uses CreateReviewPlan.
 func CreateHistoricalReviewPlan(root string, p ReviewPlan) error {
 	return createReviewPlan(root, p, false, nil)
 }
 
-// createReviewPlan records p; attest is recorded on each batch the plan
-// creates.
 func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest BatchAttestations, extensions ...TransactionExtension) error {
-	// p.Batches shares its array with the caller, which may still digest the
-	// request it sent (the service receipt does); the member sort below writes
-	// into the batches, so it works on a copy.
+	return createReviewPlanWithRunner(fileTxRunner(root), p, restrictNewShape, attest, extensions...)
+}
+
+func createReviewPlanWithRunner(runFn txRunner, p ReviewPlan, restrictNewShape bool, attest BatchAttestations, extensions ...TransactionExtension) error {
 	p.Batches = slices.Clone(p.Batches)
 	p.PolicyRevision = 0
 	if p.Schema != 1 || !ValidReviewID(p.PlanID) || strings.TrimSpace(p.Author) == "" || strings.TrimSpace(p.Basis) == "" || p.CWD == "" || len(p.Batches) == 0 {
@@ -144,7 +126,7 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 		return err
 	}
 	p.TaskIDs = ids
-	return WithTransaction(root, reviewScope(ids, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(ids, false), func(tx *Transaction) error {
 		language, err := reviewCards(tx, ids, p.ReportLanguage, "")
 		if err != nil {
 			return err
@@ -287,8 +269,7 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 			} else if p.Sealed && !groupCovered {
 				refusal = unplannedGroupMembersRefusal(group, unplanned)
 			} else if len(unplanned) > 0 {
-				// Any review run on an unplanned active sibling outside p.TaskIDs is
-				// off-plan for that sibling even if p names the same batch ID.
+
 				unplannedBatch, memberID, _, err := unplannedReviewRunMember(tx, ReviewPlan{}, unplanned, true, false)
 				if err != nil {
 					return err
@@ -355,14 +336,10 @@ func createReviewPlan(root string, p ReviewPlan, restrictNewShape bool, attest B
 	}, extensions...)
 }
 
-// planIDConflict refuses a plan whose batch or plan ID an earlier record holds.
-// The prefix stays the English text of the refusal; the detail names only IDs and
-// field names, never a requirement value, an author, a basis, or a path.
 func planIDConflict(prefix, detail string) error {
 	return reviewError(prefix + ": " + detail + " " + t("board.review_plan_id_hint"))
 }
 
-// batchHolder says what holds a batch ID: a plan, or a review run outside any plan.
 func batchHolder(b ReviewBatch) string {
 	members := strings.Join(b.TaskIDs, ", ")
 	if b.PlanID == "" {
@@ -371,8 +348,6 @@ func batchHolder(b ReviewBatch) string {
 	return t("board.review_plan_holder_plan", b.PlanID, members)
 }
 
-// differingBatchFields names, in a fixed order, the binding fields of the stored
-// batch that the new plan batch does not repeat.
 func differingBatchFields(existing ReviewBatch, b ReviewPlanBatch, reportLanguage string) []string {
 	var fields []string
 	for _, f := range []struct {
@@ -392,8 +367,6 @@ func differingBatchFields(existing ReviewBatch, b ReviewPlanBatch, reportLanguag
 	return fields
 }
 
-// differingPlanFields names the top-level keys of the stored plan record whose
-// value differs from the new plan, in sorted order.
 func differingPlanFields(old, p ReviewPlan) ([]string, error) {
 	oldKeys, err := planRecordKeys(old)
 	if err != nil {
@@ -430,8 +403,6 @@ func planRecordKeys(p ReviewPlan) (map[string]json.RawMessage, error) {
 	return keys, nil
 }
 
-// The same plan ID may be allocated again after cleanup. A well-formed
-// replacement has neither the archived card nor an entry for its cycle.
 func retiredPlanInstance(p ReviewPlan, found bool, id, planID string) bool {
 	_, cycle := p.Cycles[id]
 	return workflow.Allows(memberdelivery.RetiredInstance{Found: found,
@@ -467,8 +438,7 @@ func readTaskPlan(tx *Transaction, id string) (p ReviewPlan, exists bool, err er
 			return p, true, err
 		}
 		if workflow.Allows(memberdelivery.RetiredPointer{Retired: ok && e.retiredPlan, Matches: pointer.PlanID == e.PlanID, Missing: retired}) {
-			// The receipt was durable before cleanup removed the plan.
-			// Its task pointer may outlive the removal or reuse of that ID.
+
 			return ReviewPlan{}, false, nil
 		}
 	}
@@ -517,7 +487,7 @@ func verifyPlanCopiesFor(tx *Transaction, p ReviewPlan, currentCycle bool) error
 		if currentCycle && p.Cycles[id] != planCycle(s) {
 			return reviewError("plan execution cycle mismatch")
 		}
-		// An archived card is final, so plan writes leave its copy behind.
+
 		if allowsPlanEvidence(planevidence.CopyMember{Excluded: excluded, Archived: s.Entry.State == "archived"}) {
 			text, err := tx.Read(id, "reviews/plan.json")
 			if err != nil {
@@ -542,7 +512,6 @@ func verifyPlanCopiesFor(tx *Transaction, p ReviewPlan, currentCycle bool) error
 	return nil
 }
 
-// LookupReviewBatch reads a batch record and reports whether it exists.
 func LookupReviewBatch(root, id string) (b ReviewBatch, found bool, err error) {
 	if !ValidReviewID(id) {
 		return b, false, reviewError("batch_id")
@@ -556,10 +525,14 @@ func LookupReviewBatch(root, id string) (b ReviewBatch, found bool, err error) {
 }
 
 func ReadReviewBatch(root, id string) (b ReviewBatch, err error) {
+	return readReviewBatchWithRunner(fileTxRunner(root), id)
+}
+
+func readReviewBatchWithRunner(runFn txRunner, id string) (b ReviewBatch, err error) {
 	if !ValidReviewID(id) {
 		return b, reviewError("batch_id")
 	}
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		ok, e := readReviewJSON(tx, reviewBatchName(id), &b)
 		if e != nil {
 			return e
@@ -681,21 +654,14 @@ func validReviewTargets(base, target string, requirements map[string]string) boo
 	})
 }
 
-// ReviewNeedsGit separates explicit non-Git N/A plans from commit-bound batches.
 func ReviewNeedsGit(b ReviewPlanBatch) bool {
 	return !noGitReviewBatch(b.Base, b.TargetCommit, b.Requirements)
 }
 
-// CreateReviewPlanWithTransaction binds service authority to plan publication.
-// attest is recorded on each batch the plan creates.
 func CreateReviewPlanWithTransaction(root string, plan ReviewPlan, attest BatchAttestations, extensions ...TransactionExtension) error {
 	return createReviewPlan(root, plan, true, attest, extensions...)
 }
 
-// ReviewNoDelivery reports a batch with no delivery commit: one full SHA as both
-// base and target, and no role that needs a run. Review has nothing to cover, so
-// closing it needs only a target that the client repository still holds, not a
-// HEAD that equals it. The explicit non-Git N/A batch is no such batch.
 func ReviewNoDelivery(b ReviewPlanBatch) bool {
 	return workflow.CompletionAllows(completionevidence.NoDeliveryBatch{
 		Commit:       validCommit(b.Base),

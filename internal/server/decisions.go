@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -15,10 +16,14 @@ func (s *Server) registerDecisionRoutes(mux *routeTable, task string) {
 		if err != nil {
 			return outcome{err: err}
 		}
-		records, err := board.Decisions(p.board, id)
+		var records []board.DecisionRecord
+		err = p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			records, e = rd.Decisions(id)
+			return e
+		})
 		return result(http.StatusOK, api.DecisionList{Decisions: records}, err)
 	})
-	// The two route patterns let the host authorize human answers separately.
 	for _, kind := range []api.DecisionKind{api.DecisionHuman, api.DecisionLeader} {
 		s.projectRoute(mux, "POST "+task+"/decisions/"+string(kind), func(p *project, r *http.Request) outcome {
 			var input api.DecisionInput
@@ -34,7 +39,7 @@ func (s *Server) registerDecisionRoutes(mux *routeTable, task string) {
 			}
 			input.RecordedBy = actor
 			id, scope := r.PathValue("task"), scopeOf(r)
-			return p.writeDecision(id, scope, "decision-"+string(kind), input, http.StatusCreated, func(tx *board.Transaction) (any, error) {
+			return p.writeDecision(id, scope, "decision-"+string(kind), input, http.StatusCreated, func(tx *board.Tx) (any, error) {
 				return tx.RecordDecision(id, kind, input, s.now())
 			})
 		})
@@ -45,12 +50,12 @@ func (s *Server) registerDecisionRoutes(mux *routeTable, task string) {
 			return outcome{err: err}
 		}
 		id, scope := r.PathValue("task"), scopeOf(r)
-		return p.writeDecision(id, scope, "decision-mode", input, http.StatusOK, func(tx *board.Transaction) (any, error) {
-			if err := tx.SetDecisionMode(id, input.Mode); err != nil {
+		return p.writeDecision(id, scope, "decision-mode", input, http.StatusOK, func(tx *board.Tx) (any, error) {
+			staged, err := tx.SetDecisionMode(id, input.Mode)
+			if err != nil {
 				return nil, err
 			}
-			staged, err := tx.StagedSnapshot(id)
-			return api.DecisionModeResult{TaskID: id, Mode: input.Mode, Revision: staged.Revision}, err
+			return api.DecisionModeResult{TaskID: id, Mode: input.Mode, Revision: staged.Revision}, nil
 		})
 	})
 }
@@ -60,14 +65,13 @@ func canonicalTaskID(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Authorize and apply the same resource name, without file aliases.
 	if canonical != id {
 		return "", apiError(api.CodeInvalidRequest, config.Text("board.invalid_task_id", id))
 	}
 	return canonical, nil
 }
 
-func (p *project) writeDecision(id string, scope receiptScope, action string, input any, status int, apply func(*board.Transaction) (any, error)) outcome {
+func (p *project) writeDecision(id string, scope receiptScope, action string, input any, status int, apply func(*board.Tx) (any, error)) outcome {
 	_, err := canonicalTaskID(id)
 	if action == "decision-mode" {
 		if !checkDecisionModeHTTPGuard(err == nil) {
@@ -82,25 +86,23 @@ func (p *project) writeDecision(id string, scope receiptScope, action string, in
 	defer p.unlockBoard()
 	operation := action + ":" + id
 	run := func() outcome {
-		claim, _, err := p.readClaim(id)
-		if err != nil {
-			return outcome{err: err}
-		}
 		var body any
-		lock := board.LockScope{Tasks: []string{id}, Groups: []string{serviceGroup}}
-		err = p.boardTransaction(lock, func(tx *board.Transaction) error {
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			claim, _, err := p.readClaimTx(&tx.ReadTx, id)
+			if err != nil {
+				return err
+			}
 			var prevMode api.DecisionMode
 			if action == "decision-mode" {
 				if snap, snapErr := tx.Snapshot(id); snapErr == nil {
 					prevMode = board.DecisionModeOf(snap.Text)
 				}
 			}
-			var err error
 			body, err = apply(tx)
 			if err != nil {
 				return err
 			}
-			if staged, snapErr := tx.StagedSnapshot(id); snapErr == nil {
+			if staged, snapErr := tx.Snapshot(id); snapErr == nil {
 				now := p.server.now()
 				var ev api.Event
 				switch res := body.(type) {
@@ -118,14 +120,12 @@ func (p *project) writeDecision(id string, scope receiptScope, action string, in
 					}
 				}
 			}
-			return p.stageOperationReceiptStatus(tx, scope, operation, input, status, body)
+			return p.stageOperationReceiptStatusTx(tx, scope, operation, input, status, body)
 		})
 		if err != nil {
 			return outcome{err: err}
 		}
 		return outcome{status: status, body: body}
 	}
-	// The completed receipt is inseparable from the board write. A recovered
-	// pending receipt has no mutation to infer from a later card revision.
 	return p.idempotent(scope, operation, input, run, func() (outcome, bool) { return outcome{}, false })
 }

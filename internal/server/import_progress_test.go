@@ -21,7 +21,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// editSpec rewrites one card document of a fixture source board directly.
 func editSpec(t *testing.T, source, state, id string, edit func(string) string) {
 	t.Helper()
 	path := filepath.Join(source, state, id, "spec.md")
@@ -34,8 +33,6 @@ func editSpec(t *testing.T, source, state, id string, edit func(string) string) 
 	}
 }
 
-// stripSize removes the SIZE line of every card of a fixture and returns the
-// card IDs in order.
 func stripSize(t *testing.T, source string) []string {
 	t.Helper()
 	var ids []string
@@ -61,15 +58,11 @@ func stripSize(t *testing.T, source string) []string {
 	return ids
 }
 
-// badPrerequisites makes a card fail the dependency check: a group member
-// whose PREREQUISITES line is outside the opening code block.
 func badPrerequisites(text string) string {
 	text = strings.Replace(text, "- TASK_GROUP:\n", "- TASK_GROUP: 20261117-fixture-group\n", 1)
 	return strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nPREREQUISITES: N/A\n", 1)
 }
 
-// addClosedCard adds a card to the closed state of a fixture, with the
-// dependency problem of badPrerequisites when bad is set.
 func addClosedCard(t *testing.T, source, state, slug string, bad bool) string {
 	t.Helper()
 	target, err := board.NewTask(source, "feature", slug, "Closed "+slug, "en", false)
@@ -138,7 +131,7 @@ func TestImportReportsEveryPhaseInOrder(t *testing.T) {
 			t.Fatalf("copy counts went back: %+v then %+v", copying[i-1], copying[i])
 		}
 	}
-	// A repeated import answers from the record after its scan.
+
 	again, got2 := collectProgress()
 	if r, err := s.ImportWithProgress(t.Context(), "demo", "", source, again); err != nil || !r.Existing {
 		t.Fatalf("repeat: %+v %v", r, err)
@@ -178,9 +171,9 @@ func TestImportDefaultsAMissingSizeAndKeepsTheSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		published, err := os.ReadFile(filepath.Join(p.board, state, id, "spec.md"))
-		if err != nil {
-			t.Fatal(err)
+		published, found := readProjectDoc(t, p, id, "spec.md")
+		if !found {
+			t.Fatalf("%s: spec.md missing", id)
 		}
 		if string(published) != board.DefaultedSizeText(string(original)) || strings.Count(string(published), "- SIZE: large\n") != 1 || len(published) != len(original)+len("- SIZE: large\n") {
 			t.Fatalf("%s: published text differs from the source by more than one SIZE line", id)
@@ -190,7 +183,7 @@ func TestImportDefaultsAMissingSizeAndKeepsTheSource(t *testing.T) {
 	if err != nil || !again.Existing || !slices.Equal(again.DefaultedSize, ids) || again.Snapshot != result.Snapshot {
 		t.Fatalf("the same snapshot answers with the same defaults: %+v %v", again, err)
 	}
-	// The record, not the published tree, answers from the precheck of a project with tasks.
+
 	moved := filepath.Join(t.TempDir(), "kanban")
 	if err := os.CopyFS(moved, os.DirFS(source)); err != nil {
 		t.Fatal(err)
@@ -230,10 +223,10 @@ func TestImportAcceptsProblemsOfClosedCardsAsWarnings(t *testing.T) {
 				t.Fatalf("the same snapshot answers with the same warnings: %+v %v", again, err)
 			}
 			p, _ := s.project(result.Project.ID)
-			published, err := os.ReadFile(filepath.Join(p.board, state, closed, "spec.md"))
-			original, _ := os.ReadFile(filepath.Join(source, state, closed, "spec.md"))
-			if err != nil || !bytes.Equal(published, original) {
-				t.Fatalf("a warned card is imported as it is: %v", err)
+			published, found := readProjectDoc(t, p, closed, "spec.md")
+			original, err := os.ReadFile(filepath.Join(source, state, closed, "spec.md"))
+			if err != nil || !found || !bytes.Equal(published, original) {
+				t.Fatalf("a warned card is imported as it is: found=%v err=%v", found, err)
 			}
 		})
 	}
@@ -257,9 +250,8 @@ func TestImportRejectsTheSameProblemOnAnActiveCard(t *testing.T) {
 				t.Fatalf("the refusal lists only blocking problems: %v", err)
 			}
 			p, _ := s.project(mustProject(t, s, "demo"))
-			view, err := board.LoadBoard(p.board)
-			if err != nil || len(view.Entries) != 0 {
-				t.Fatalf("nothing is published: %+v %v", view.Entries, err)
+			if view := loadProjectBoard(t, p); len(view.Entries) != 0 {
+				t.Fatalf("nothing is published: %+v", view.Entries)
 			}
 			if _, err := os.Lstat(filepath.Join(p.root, "control", "import.json")); !os.IsNotExist(err) {
 				t.Fatalf("no import record: %v", err)
@@ -277,108 +269,43 @@ func mustProject(t *testing.T, s *Server, name string) string {
 	return info.ID
 }
 
-func TestImportOfDefaultedSizeRecoversAfterEveryBoundary(t *testing.T) {
-	for _, step := range []string{"prepared", "backup-renamed", "published", "recorded"} {
+func TestImportFaultRollsBackSQLiteTransactionCleanly(t *testing.T) {
+	for _, step := range []string{"copying", "copied", "prepared"} {
 		t.Run(step, func(t *testing.T) {
 			source := v1Board(t)
-			ids := stripSize(t, source)
+			stripSize(t, source)
 			data := t.TempDir()
 			srv, err := Open(Options{DataDir: data})
 			if err != nil {
 				t.Fatal(err)
 			}
-			interrupted := fmt.Errorf("interrupted at %s: %w", step, errImportCrash)
+			interrupted := fmt.Errorf("interrupted at %s", step)
 			srv.importFault = func(current string) error {
 				if current == step {
 					return interrupted
 				}
 				return nil
 			}
-			if _, err := srv.Import("recovered", "", source); !errors.Is(err, interrupted) {
+			if _, err := srv.Import("rolledback", "", source); !errors.Is(err, interrupted) {
 				t.Fatalf("boundary %s: %v", step, err)
 			}
-			if err := srv.Close(); err != nil {
-				t.Fatal(err)
-			}
-			reopened, err := Open(Options{DataDir: data})
+			p, err := srv.project(mustProject(t, srv, "rolledback"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer reopened.Close()
-			again, err := reopened.Import("recovered", "", source)
-			if err != nil || !again.Existing || !slices.Equal(again.DefaultedSize, ids) {
-				t.Fatalf("recovered import: %+v %v", again, err)
+			if view := loadProjectBoard(t, p); len(view.Entries) != 0 {
+				t.Fatalf("rolled back import left tasks: %+v", view.Entries)
 			}
-			p, err := reopened.project(again.Project.ID)
-			if err != nil {
-				t.Fatal(err)
+			srv.importFault = nil
+			res, err := srv.Import("rolledback", "", source)
+			if err != nil || res.Existing || res.Tasks != 2 || len(res.DefaultedSize) != 2 {
+				t.Fatalf("retry after rollback: %+v %v", res, err)
 			}
-			for _, id := range ids {
-				published, err := os.ReadFile(mustFind(t, p.board, id))
-				if err != nil || strings.Count(string(published), "- SIZE: large\n") != 1 {
-					t.Fatalf("%s lost its default SIZE: %v", id, err)
-				}
-			}
-			for _, name := range []string{"board.import", "board.before-import", filepath.Join("control", "import-pending.json")} {
-				if _, err := os.Lstat(filepath.Join(p.root, name)); !os.IsNotExist(err) {
-					t.Fatalf("recovery artifact %s: %v", name, err)
-				}
-			}
+			_ = srv.Close()
 		})
 	}
 }
 
-func TestImportRecoversAnIntentWithoutAStagedDigest(t *testing.T) {
-	source := v1Board(t)
-	data := t.TempDir()
-	srv, err := Open(Options{DataDir: data})
-	if err != nil {
-		t.Fatal(err)
-	}
-	interrupted := fmt.Errorf("interrupted: %w", errImportCrash)
-	srv.importFault = func(current string) error {
-		if current == "prepared" {
-			return interrupted
-		}
-		return nil
-	}
-	if _, err := srv.Import("legacy-intent", "", source); !errors.Is(err, interrupted) {
-		t.Fatal(err)
-	}
-	p, err := srv.project(mustProject(t, srv, "legacy-intent"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pending map[string]any
-	if found, err := readJSON(p.root, filepath.Join("control", "import-pending.json"), &pending); err != nil || !found {
-		t.Fatalf("pending intent: %v %v", found, err)
-	}
-	if pending["staged_digest"] != pending["record"].(map[string]any)["snapshot"] {
-		t.Fatal("without defaults the staged board equals the source snapshot")
-	}
-	// Schema 1 used empty_digest and its earliest form omitted staged_digest.
-	pending["schema"] = 1
-	pending["empty_digest"] = pending["target_digest"]
-	delete(pending, "target_digest")
-	delete(pending, "staged_digest")
-	if err := writeJSON(p.root, filepath.Join("control", "import-pending.json"), pending); err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(Options{DataDir: data})
-	if err != nil {
-		t.Fatalf("an old intent is recovered at startup: %v", err)
-	}
-	defer reopened.Close()
-	if again, err := reopened.Import("legacy-intent", "", source); err != nil || !again.Existing || again.Tasks != 2 {
-		t.Fatalf("recovered: %+v %v", again, err)
-	}
-}
-
-// streamImport posts an import with Accept set to the stream type and returns
-// the status, content type, and decoded lines.
 func streamImport(t *testing.T, url, token, body string) (int, string, []api.ImportStreamLine, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/api/v1/server/import", strings.NewReader(body))
@@ -502,68 +429,6 @@ func TestImportRouteWithoutAcceptAnswersWithOneJSON(t *testing.T) {
 	}
 }
 
-func TestVerifyDefaultedTreeAcceptsOnlyTheInsertedLine(t *testing.T) {
-	source := t.TempDir()
-	card := "backlog/a-task/spec.md"
-	other := "backlog/a-task/notes.md"
-	for rel, text := range map[string]string{card: "# A\n\n- TYPE: Feature\n", other: "notes\n"} {
-		path := filepath.Join(source, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	src, err := scanTree(source, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defaults := []board.SizeDefault{{TaskID: "a-task", Document: card}}
-	stage := func(edit func(root string)) treeScan {
-		root := t.TempDir()
-		if err := os.CopyFS(root, os.DirFS(source)); err != nil {
-			t.Fatal(err)
-		}
-		edit(root)
-		scan, err := scanTree(root, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return scan
-	}
-	write := func(root, rel, text string) {
-		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(rel)), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	good := stage(func(root string) { write(root, card, "# A\n\n- TYPE: Feature\n- SIZE: large\n") })
-	if err := verifyDefaultedTree(source, src, good, defaults); err != nil {
-		t.Fatalf("the expected difference: %v", err)
-	}
-	for name, edit := range map[string]func(string){
-		"another size":    func(root string) { write(root, card, "# A\n\n- TYPE: Feature\n- SIZE: small\n") },
-		"a second change": func(root string) { write(root, card, "# A\n\n- TYPE: Feature\n- SIZE: large\n\nmore\n") },
-		"another file": func(root string) {
-			write(root, card, "# A\n\n- TYPE: Feature\n- SIZE: large\n")
-			write(root, other, "changed\n")
-		},
-		"no change": func(root string) {},
-		"an extra file": func(root string) {
-			write(root, card, "# A\n\n- TYPE: Feature\n- SIZE: large\n")
-			write(root, "backlog/extra.md", "x")
-		},
-		"a removed record": func(root string) {
-			write(root, card, "# A\n\n- TYPE: Feature\n- SIZE: large\n")
-			_ = os.Remove(filepath.Join(root, other))
-		},
-	} {
-		if err := verifyDefaultedTree(source, src, stage(edit), defaults); !api.IsCode(err, api.CodeBoardRejected) {
-			t.Fatalf("%s: a staged tree that differs beyond the SIZE line must be a board rejection: %v", name, err)
-		}
-	}
-}
-
 func TestImportRepeatsTheLatestReportWhileOneStepRunsLong(t *testing.T) {
 	previous := importProgressInterval
 	importProgressInterval = 20 * time.Millisecond
@@ -592,7 +457,7 @@ func TestImportRepeatsTheLatestReportWhileOneStepRunsLong(t *testing.T) {
 			return nil
 		}
 		fired = true
-		// The first file is held: only the timer can report now.
+
 		before := copied()
 		deadline := time.Now().Add(10 * time.Second)
 		for copied() < before+3 {
@@ -655,8 +520,7 @@ func TestImportRepeatsTheNewestCountsWhileTheNextFileRunsLong(t *testing.T) {
 		if files != 2 {
 			return nil
 		}
-		// One file is done, which the throttle held back from the report, and the next one is held:
-		// the timer must repeat the count of one file.
+
 		deadline := time.Now().Add(10 * time.Second)
 		for repeats(1) < 3 {
 			if time.Now().After(deadline) {

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	"net/http"
 	"reflect"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/issue"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 )
 
 type issueResultRecord struct {
@@ -24,8 +24,9 @@ func issueResultName(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return "issue-results/" + hex.EncodeToString(sum[:]) + ".json"
 }
-func (p *project) issueResultInputs(query api.IssueResultQuery) (issue.Repository, int, issue.ResultWork, error) {
-	index, err := issue.LoadIndex(p.board)
+
+func (p *project) issueResultInputs(ctx context.Context, query api.IssueResultQuery) (issue.Repository, int, issue.ResultWork, error) {
+	index, err := issue.LoadIndexStore(ctx, p.store)
 	if err != nil {
 		return issue.Repository{}, 0, issue.ResultWork{}, err
 	}
@@ -39,11 +40,12 @@ func (p *project) issueResultInputs(query api.IssueResultQuery) (issue.Repositor
 	}
 	r := anchor.Repository
 	repository := issue.Repository{Host: r.Host, Owner: r.Owner, Name: r.Name, URL: r.URL, Private: r.Private}
-	work, err := issue.ReadResultWork(p.board, repository, anchor.Number, query.TaskID)
+	work, err := issue.ReadResultWorkStore(ctx, p.store, repository, anchor.Number, query.TaskID)
 	return repository, anchor.Number, work, err
 }
+
 func (p *project) readIssueResult(ctx context.Context, query api.IssueResultQuery, repository issue.Repository, number int) (value issueResultRecord, err error) {
-	found, err := readJSON(p.root, servicePath(issueResultName(query.SourceKey)), &value)
+	found, err := p.readServiceJSONOnce(issueResultName(query.SourceKey), &value)
 	if err != nil {
 		return value, err
 	}
@@ -51,13 +53,14 @@ func (p *project) readIssueResult(ctx context.Context, query api.IssueResultQuer
 		return value, apiError(api.CodeEvidenceIncomplete, "central result record has no resource version")
 	}
 	if !found {
-		value.Store, err = issue.ReadResultStore(ctx, p.board, repository, number, query.TaskID)
+		value.Store, err = issue.ReadResultStoreFromStore(ctx, p.store, repository, number, query.TaskID)
 	}
 	if err == nil {
 		err = issue.ValidateResultStore(value.Store, query.SourceKey, query.TaskID)
 	}
 	return value, err
 }
+
 func issueResultState(value issueResultRecord, work issue.ResultWork) (api.IssueResultState, error) {
 	rawWork, err := json.Marshal(work)
 	if err != nil {
@@ -69,12 +72,13 @@ func issueResultState(value issueResultRecord, work issue.ResultWork) (api.Issue
 	}
 	return api.IssueResultState{Revision: value.Revision, Work: rawWork, Store: rawStore}, nil
 }
+
 func (p *project) issueResultView(ctx context.Context, query api.IssueResultQuery) (api.IssueResultState, error) {
 	if err := p.lockBoard(); err != nil {
 		return api.IssueResultState{}, err
 	}
 	defer p.unlockBoard()
-	repository, number, work, err := p.issueResultInputs(query)
+	repository, number, work, err := p.issueResultInputs(ctx, query)
 	if err != nil {
 		return api.IssueResultState{}, err
 	}
@@ -84,6 +88,7 @@ func (p *project) issueResultView(ctx context.Context, query api.IssueResultQuer
 	}
 	return issueResultState(value, work)
 }
+
 func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input api.IssueResultWrite) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
@@ -91,14 +96,10 @@ func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input
 	defer p.unlockBoard()
 	operation := "issue-result-save:" + input.Query.SourceKey
 	return p.idempotent(scope, operation, input, func() outcome {
-		repository, number, work, err := p.issueResultInputs(input.Query)
+		repository, number, work, err := p.issueResultInputs(ctx, input.Query)
 		if err != nil {
 			return outcome{err: err}
 		}
-		// The issue result kernel decides the work digest, the revision compare-and-swap,
-		// the room for the next revision, both store relations, and the transaction
-		// guard; each check asks it with every other fact holding, in the order the
-		// save has always made them.
 		workCurrent := input.WorkDigest != "" && input.WorkDigest == work.Digest
 		if _, ok := newIssueRevision(0).save(0, workCurrent, true, true); !ok {
 			return outcome{err: apiError(api.CodeRevisionConflict, "issue result work changed since inspection")}
@@ -137,21 +138,26 @@ func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input
 			ids = append(ids, card.TaskID)
 		}
 		ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-		for _, id := range ids {
-			snapshot, err := board.ReadSnapshot(p.board, id)
-			if err != nil {
-				return outcome{err: err}
-			}
-			versions[id] = snapshot.Revision
-		}
-		held := func(tx *board.Transaction) error {
-			reader := tx.ReadOnly()
+		err = p.readTx(ctx, func(r *board.ReadTx) error {
 			for _, id := range ids {
-				if _, err := reader.Expect(id, "", versions[id]); err != nil {
+				snapshot, err := r.Snapshot(id)
+				if err != nil {
+					return err
+				}
+				versions[id] = snapshot.Revision
+			}
+			return nil
+		})
+		if err != nil {
+			return outcome{err: err}
+		}
+		held := func(tx *board.Tx) error {
+			for _, id := range ids {
+				if _, err := tx.Expect(id, "", versions[id]); err != nil {
 					return err
 				}
 			}
-			current, err := issue.ReadResultWorkInTransaction(tx, repository, number, input.Query.TaskID)
+			current, err := issue.ReadResultWorkInTx(tx, repository, number, input.Query.TaskID)
 			if err != nil {
 				return err
 			}
@@ -163,20 +169,18 @@ func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input
 			}
 			return nil
 		}
-		// The guard runs before the write and again after it; the kernel accepts the
-		// save only while it holds.
-		guard := func(tx *board.Transaction) error {
+		guard := func(tx *board.Tx) error {
 			err := held(tx)
 			if _, ok := revision.save(input.ExpectedRevision, true, true, err == nil); !ok {
 				return err
 			}
 			return nil
 		}
-		err = p.boardTransactionContext(ctx, board.LockScope{Tasks: ids, Groups: []string{serviceGroup}, ExclusiveBoard: true}, func(tx *board.Transaction) error {
+		err = p.writeTx(ctx, func(tx *board.Tx) error {
 			if err := guard(tx); err != nil {
 				return err
 			}
-			if err := stageJSON(tx, issueResultName(input.Query.SourceKey), next); err != nil {
+			if err := p.putServiceJSON(tx, issueResultName(input.Query.SourceKey), next); err != nil {
 				return err
 			}
 			ev, err := newIssueResultSavedEvent(p.info, input.Query.SourceKey, input.Query.TaskID, next.Revision, work, store, scope.origin, scope.eventActor(""), p.server.now())
@@ -186,11 +190,15 @@ func (p *project) saveIssueResult(ctx context.Context, scope receiptScope, input
 			if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
-			return p.stageOperationReceipt(tx, scope, operation, input, resultState)
-		}, board.TransactionExtension{After: guard})
+			if err := p.stageOperationReceiptTx(tx, scope, operation, input, resultState); err != nil {
+				return err
+			}
+			return guard(tx)
+		})
 		return result(http.StatusOK, resultState, err)
 	}, func() (outcome, bool) { return outcome{}, false })
 }
+
 func (s *Server) issueResultRoutes(mux *routeTable) {
 	const base = "/api/v1/projects/{project}/issues/results"
 	s.projectRoute(mux, "POST "+base+"/view", func(p *project, r *http.Request) outcome {

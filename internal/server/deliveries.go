@@ -2,59 +2,59 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/statemachine/serverdelivery"
 	"github.com/dualface/kander/v2/internal/workflow"
 )
 
-func deliveryPath(task, commit string) string {
-	return filepath.Join("deliveries", task, commit+".json")
-}
-
-func deliveredPath(task string) string {
-	return filepath.Join("delivered", task+".json")
-}
-
+func deliveryPath(task, commit string) string { return "deliveries/" + task + "/" + commit + ".json" }
+func deliveredPath(task string) string        { return "delivered/" + task + ".json" }
 func validDeliveryPurpose(purpose string) bool {
 	return purpose == "" || purpose == "delivery" || purpose == "baseline"
 }
 
+func (p *project) deliverySubject(task string, value api.DeliveryEvidence) completionevidence.PublicationSubject {
+	return completionevidence.PublicationSubject{
+		Task: value.TaskID == task, Commit: api.CommitSHA(value.Commit), Generation: value.Generation != 0,
+		Repository: value.Remote != "", Ref: value.Ref == api.DeliveryRef(p.info.ID, task, value.Generation, value.Commit),
+	}
+}
+
 func (p *project) validateDeliveryEvidence(task string, value api.DeliveryEvidence, requireDelivery bool) error {
-	if !workflow.CompletionAllows(completionevidence.PublicationSubject{
-		Task:       value.TaskID == task,
-		Commit:     api.CommitSHA(value.Commit),
-		Generation: value.Generation != 0,
-		Repository: value.Remote != "",
-		Ref:        value.Ref == api.DeliveryRef(p.info.ID, task, value.Generation, value.Commit),
-	}) || !workflow.CompletionAllows(completionevidence.PublicationOriginal{
-		ValidPurpose:     validDeliveryPurpose(value.Purpose),
-		DeliveryRequired: requireDelivery,
-		Baseline:         value.Purpose == "baseline",
-		Repository:       value.Remote == p.info.Remote,
+	if !workflow.CompletionAllows(p.deliverySubject(task, value)) || !workflow.CompletionAllows(completionevidence.PublicationOriginal{
+		ValidPurpose: validDeliveryPurpose(value.Purpose), DeliveryRequired: requireDelivery,
+		Baseline: value.Purpose == "baseline", Repository: value.Remote == p.info.Remote,
 	}) {
 		return apiError(api.CodeEvidenceIncomplete, "delivery evidence does not match its project, task, and purpose")
 	}
 	return nil
 }
 
-func (p *project) readDelivery(task, commit string) (api.DeliveryEvidence, error) {
+func (p *project) readDeliveryTx(r *board.ReadTx, task, commit string) (api.DeliveryEvidence, error) {
 	var value api.DeliveryEvidence
 	if _, err := board.NormalizeTaskID(task); err != nil || !api.CommitSHA(commit) {
 		return value, apiError(api.CodeInvalidRequest, "delivery requires a task and full commit SHA")
 	}
-	found, err := readJSON(p.root, servicePath(deliveryPath(task, commit)), &value)
+	found, err := p.readServiceJSON(r, deliveryPath(task, commit), &value)
 	if err == nil && !found {
 		err = apiError(api.CodeEvidenceIncomplete, "commit has no published delivery")
 	}
+	return value, err
+}
+
+func (p *project) readDelivery(task, commit string) (value api.DeliveryEvidence, err error) {
+	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		value, err = p.readDeliveryTx(r, task, commit)
+		return err
+	})
 	return value, err
 }
 
@@ -62,41 +62,29 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 	if _, err := canonicalTaskID(task); err != nil {
 		return outcome{err: err}
 	}
-	if !workflow.CompletionAllows(completionevidence.PublicationSubject{
-		Task:       input.TaskID == task,
-		Commit:     api.CommitSHA(input.Commit),
-		Generation: input.Generation != 0,
-		Repository: input.Remote != "",
-		Ref:        input.Ref == api.DeliveryRef(p.info.ID, task, input.Generation, input.Commit),
-	}) || !workflow.CompletionAllows(completionevidence.PublicationInput{
-		Purpose:   validDeliveryPurpose(input.Purpose),
-		Execution: api.ValidIdentity(input.ExecutionID),
-		Revision:  input.CardRevision != 0,
-		Dated:     !input.ObservedAt.IsZero(),
+	const badMsg = "delivery must bind the registered remote, exact commit, card version and generation"
+	if !workflow.CompletionAllows(p.deliverySubject(task, input)) || !workflow.CompletionAllows(completionevidence.PublicationInput{
+		Purpose: validDeliveryPurpose(input.Purpose), Execution: api.ValidIdentity(input.ExecutionID),
+		Revision: input.CardRevision != 0, Dated: !input.ObservedAt.IsZero(),
 	}) {
-		return outcome{err: apiError(api.CodeEvidenceIncomplete, "delivery must bind the registered remote, exact commit, card version and generation")}
+		return outcome{err: apiError(api.CodeEvidenceIncomplete, badMsg)}
 	}
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
 	defer p.unlockBoard()
-	// The registered remote can be bound late (bindRepository), so read it under the lock.
 	if input.Remote != p.info.Remote {
-		return outcome{err: apiError(api.CodeEvidenceIncomplete, "delivery must bind the registered remote, exact commit, card version and generation")}
+		return outcome{err: apiError(api.CodeEvidenceIncomplete, badMsg)}
 	}
 	operation := "delivery:" + task
 	return p.idempotent(scope, operation, input, func() outcome {
-		err := p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}, Tasks: []string{task}}, func(tx *board.Transaction) error {
-			claim, err := p.requireHolder(task, h)
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			claim, err := p.requireHolderTx(&tx.ReadTx, task, h)
 			if err != nil {
 				return err
 			}
-			// A later generation or content revision may attest the same SHA;
-			// the previous immutable version remains available in history. A
-			// previous record that cannot be read is an error only once the
-			// publication itself is allowed.
 			name := deliveryPath(task, input.Commit)
-			previous, found, readErr := tx.ReadGroup(serviceGroup, filepath.ToSlash(name))
+			previous, found, readErr := tx.ReadGroupDocument(serviceGroup, name)
 			var old *api.DeliveryEvidence
 			if readErr == nil && found {
 				var value api.DeliveryEvidence
@@ -104,8 +92,7 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 					old = &value
 				}
 			}
-			exec := claim.ExecutionID == input.ExecutionID
-			card := input.CardRevision
+			exec, card := claim.ExecutionID == input.ExecutionID, input.CardRevision
 			if exec && claim.Generation == input.Generation {
 				snapshot, err := tx.Snapshot(task)
 				if err != nil {
@@ -128,18 +115,18 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 				return readErr
 			}
 			if serverdelivery.Keeps(kernel, deliveryParams) {
-				if err := tx.PutGroup(serviceGroup, filepath.ToSlash(filepath.Join("delivery-history", task, digest(string(previous))+".json")), string(previous)); err != nil {
+				if err := tx.PutGroupDocument(serviceGroup, "delivery-history/"+task+"/"+digest(string(previous))+".json", previous); err != nil {
 					return err
 				}
 			}
-			if err := stageJSON(tx, name, input); err != nil {
+			if err := p.putServiceJSON(tx, name, input); err != nil {
 				return err
 			}
-			if err := stageJSON(tx, deliveryPath(task, "latest"), input); err != nil {
+			if err := p.putServiceJSON(tx, deliveryPath(task, "latest"), input); err != nil {
 				return err
 			}
 			if input.Purpose != "baseline" {
-				if err := stageJSON(tx, deliveredPath(task), input); err != nil {
+				if err := p.putServiceJSON(tx, deliveredPath(task), input); err != nil {
 					return err
 				}
 			}
@@ -150,15 +137,15 @@ func (p *project) publishDelivery(scope receiptScope, task string, input api.Del
 			if err := p.stageOutboxBatch(tx, []api.Event{ev}); err != nil {
 				return err
 			}
-			return p.stageOperationReceipt(tx, scope, operation, input, input)
+			return p.stageOperationReceiptTx(tx, scope, operation, input, input)
 		})
 		return result(http.StatusOK, input, err)
 	}, func() (outcome, bool) { return outcome{}, false })
 }
 
-func (p *project) latestDelivery(task string) (*api.DeliveryEvidence, error) {
+func (p *project) latestDeliveryTx(r *board.ReadTx, task string) (*api.DeliveryEvidence, error) {
 	var value api.DeliveryEvidence
-	found, err := readJSON(p.root, servicePath(deliveryPath(task, "latest")), &value)
+	found, err := p.readServiceJSON(r, deliveryPath(task, "latest"), &value)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -168,16 +155,13 @@ func (p *project) latestDelivery(task string) (*api.DeliveryEvidence, error) {
 	return &value, nil
 }
 
-func (p *project) readDeliveryEvidence(rel string) (api.DeliveryEvidence, bool, error) {
-	data, ok, err := fs.ReadRegularFileIfExists(p.root, filepath.Join(p.root, rel))
+func (p *project) readDeliveryEvidenceTx(r *board.ReadTx, name string) (api.DeliveryEvidence, bool, error) {
+	data, ok, err := r.ReadGroupDocument(serviceGroup, name)
 	if err != nil || !ok {
 		return api.DeliveryEvidence{}, false, err
 	}
-	value, err := decodeDeliveryEvidence(rel, data)
-	if err != nil {
-		return api.DeliveryEvidence{}, true, err
-	}
-	return value, true, nil
+	value, err := decodeDeliveryEvidence(name, data)
+	return value, true, err
 }
 
 type strictDeliveryPurpose struct {
@@ -199,15 +183,10 @@ func (p *strictDeliveryPurpose) UnmarshalJSON(data []byte) error {
 	if !validDeliveryPurpose(s) {
 		return apiError(api.CodeEvidenceIncomplete, "delivery evidence purpose is invalid")
 	}
-	p.value = s
-	p.seen = true
+	p.value, p.seen = s, true
 	return nil
 }
 
-// decodeDeliveryEvidence validates every occurrence of purpose during JSON
-// decoding so an explicit null, duplicate purpose field, or invalid value
-// cannot be masked by a later valid value, while keeping omitted purpose and
-// empty string compatible for historical records.
 func decodeDeliveryEvidence(rel string, data []byte) (api.DeliveryEvidence, error) {
 	var raw struct {
 		api.DeliveryEvidence
@@ -225,66 +204,42 @@ func decodeDeliveryEvidence(rel string, data []byte) (api.DeliveryEvidence, erro
 	return value, nil
 }
 
-// hasPublishedDelivery reports whether task has ever published a non-baseline
-// delivery. It checks the monotonic index first, then falls back to latest,
-// per-commit deliveries, and delivery-history for pre-upgrade disks. Any
-// damaged, unreadable, invalid, or non-regular JSON entry fails closed.
-func (p *project) hasPublishedDelivery(task string) (bool, error) {
-	value, found, err := p.readDeliveryEvidence(servicePath(deliveredPath(task)))
-	if err != nil {
-		return false, err
-	}
-	if found {
-		if err := p.validateDeliveryEvidence(task, value, true); err != nil {
+func (p *project) hasPublishedDeliveryTx(r *board.ReadTx, task string) (bool, error) {
+	if value, found, err := p.readDeliveryEvidenceTx(r, deliveredPath(task)); err != nil || found {
+		if err != nil {
 			return false, err
 		}
-		return true, nil
+		return true, p.validateDeliveryEvidence(task, value, true)
 	}
-	latest, found, err := p.readDeliveryEvidence(servicePath(deliveryPath(task, "latest")))
-	if err != nil {
+	if latest, found, err := p.readDeliveryEvidenceTx(r, deliveryPath(task, "latest")); err != nil {
 		return false, err
-	}
-	if found {
+	} else if found {
 		if err := p.validateDeliveryEvidence(task, latest, false); err != nil {
 			return false, err
 		}
-		if workflow.CompletionAllows(completionevidence.RealDelivery{Found: found, Baseline: latest.Purpose == "baseline"}) {
+		if workflow.CompletionAllows(completionevidence.RealDelivery{Found: true, Baseline: latest.Purpose == "baseline"}) {
 			return true, nil
 		}
 	}
-	for _, scan := range []struct {
-		dir      string
-		skipName string
-	}{
-		{dir: servicePath("deliveries", task), skipName: "latest.json"},
-		{dir: servicePath("delivery-history", task)},
-	} {
-		delivered, err := p.scanDeliveryDir(task, scan.dir, scan.skipName)
-		if err != nil || delivered {
+	for _, scan := range [][2]string{{"deliveries/" + task + "/", "latest.json"}, {"delivery-history/" + task + "/", ""}} {
+		if delivered, err := p.scanDeliveryPrefixTx(r, task, scan[0], scan[1]); err != nil || delivered {
 			return delivered, err
 		}
 	}
 	return false, nil
 }
 
-func (p *project) scanDeliveryDir(task, relDir, skipName string) (bool, error) {
-	dir := filepath.Join(p.root, relDir)
-	exists, err := fs.DirectoryExists(p.root, dir)
-	if err != nil || !exists {
-		return false, err
-	}
-	entries, err := fs.ListDirectory(p.root, dir)
+func (p *project) scanDeliveryPrefixTx(r *board.ReadTx, task, prefix, skipName string) (bool, error) {
+	docs, err := r.ListGroupDocuments(serviceGroup, prefix)
 	if err != nil {
 		return false, err
 	}
-	for _, entry := range entries {
-		if entry.Name == skipName || !strings.HasSuffix(entry.Name, ".json") {
+	for _, doc := range docs {
+		name := strings.TrimPrefix(doc, prefix)
+		if strings.Contains(name, "/") || name == skipName || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		if entry.Kind != fs.KindFile {
-			return false, apiError(api.CodeEvidenceIncomplete, "delivery directory contains a non-file json entry")
-		}
-		value, found, err := p.readDeliveryEvidence(filepath.Join(relDir, entry.Name))
+		value, found, err := p.readDeliveryEvidenceTx(r, doc)
 		if err != nil {
 			return false, err
 		}
@@ -294,35 +249,31 @@ func (p *project) scanDeliveryDir(task, relDir, skipName string) (bool, error) {
 		if err := p.validateDeliveryEvidence(task, value, false); err != nil {
 			return false, err
 		}
-		if workflow.CompletionAllows(completionevidence.RealDelivery{Found: found, Baseline: value.Purpose == "baseline"}) {
+		if workflow.CompletionAllows(completionevidence.RealDelivery{Found: true, Baseline: value.Purpose == "baseline"}) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// deliveryGuard runs in the state-changing transaction, including its final
-// validation pass. A prior version's upload cannot authorize later content.
-func (p *project) deliveryGuard(task, commit string, h holder) func(*board.Transaction) error {
-	return func(tx *board.Transaction) error {
-		claim, err := p.requireHolder(task, h)
-		if err != nil {
-			return err
-		}
-		snapshot, err := tx.Snapshot(task)
-		if err != nil {
-			return err
-		}
-		value, err := p.readDelivery(task, commit)
-		if err != nil {
-			return err
-		}
-		frame := deliveryFrame{gen: claim.Generation, card: snapshot.Revision}
-		if !kernelAccepts(frame.project(&value), frame.guardEvent(value, claim, snapshot.Revision)) {
-			return apiError(api.CodeEvidenceIncomplete, "delivery belongs to another content version or execution")
-		}
-		return nil
+func (p *project) deliveryGuard(tx *board.Tx, task, commit string, h holder) error {
+	claim, err := p.requireHolderTx(&tx.ReadTx, task, h)
+	if err != nil {
+		return err
 	}
+	snapshot, err := tx.Snapshot(task)
+	if err != nil {
+		return err
+	}
+	value, err := p.readDeliveryTx(&tx.ReadTx, task, commit)
+	if err != nil {
+		return err
+	}
+	frame := deliveryFrame{gen: claim.Generation, card: snapshot.Revision}
+	if !kernelAccepts(frame.project(&value), frame.guardEvent(value, claim, snapshot.Revision)) {
+		return apiError(api.CodeEvidenceIncomplete, "delivery belongs to another content version or execution")
+	}
+	return nil
 }
 
 func (s *Server) deliveryRoutes(mux *routeTable) {

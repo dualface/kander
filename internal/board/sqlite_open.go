@@ -151,6 +151,37 @@ func OpenMemory() (*Store, error) {
 	}, nil
 }
 
+func (s *Store) IntegrityCheck(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.closed.Load() {
+		return ErrStoreClosed
+	}
+	rows, err := s.writer.QueryContext(ctx, `PRAGMA integrity_check`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var problems []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return err
+		}
+		if line != "ok" {
+			problems = append(problems, line)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("sqlite integrity_check failed: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
 func (s *Store) Path() string {
 	return s.path
 }
@@ -234,9 +265,10 @@ func (s *Store) Write(ctx context.Context, fn func(*Tx) error) error {
 			ctx: ctx,
 			q:   conn,
 		},
-		exec: conn,
-		opID: opID,
-		now:  s.nowUTC(),
+		exec:         conn,
+		opID:         opID,
+		now:          s.nowUTC(),
+		changedTasks: map[string]bool{},
 	}
 	if err := fn(tx); err != nil {
 		return err

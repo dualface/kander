@@ -37,8 +37,6 @@ func validateReviewAdvanceAttribution(advance ReviewAdvance, taskIDs []string) e
 	return nil
 }
 
-// reviewPlanTargetSyncRequest records why a plan batch target was rewritten.
-// Advance paths and extend-plan SyncTargets share this history shape.
 type reviewPlanTargetSyncRequest struct {
 	Kind            string `json:"kind"`
 	BatchID         string `json:"batch_id"`
@@ -49,8 +47,6 @@ type reviewPlanTargetSyncRequest struct {
 	ExpectedPlanRev uint64 `json:"expected_revision,omitempty"`
 }
 
-// requireAuthorDispositions keeps a target move from overtaking an open fix
-// round: an assigned finding without an author record is a round not finished.
 func requireAuthorDispositions(tx *Transaction, b ReviewBatch) error {
 	runs, err := batchRuns(tx, b)
 	if err != nil {
@@ -80,8 +76,6 @@ func requireAuthorDispositions(tx *Transaction, b ReviewBatch) error {
 	return nil
 }
 
-// targetAccepted checks an advance against the observed batch head. A standalone
-// command validates its supplied commit; a review run binds it to the run input.
 func (a ReviewAdvance) targetAccepted(head string, targetOK bool) bool {
 	return allowsReviewAdvance(reviewadvance.AdvanceTarget{
 		Previous: a.PreviousTarget == head, Unchanged: a.Target == a.PreviousTarget,
@@ -116,15 +110,16 @@ func (b *ReviewBatch) recordAdvance(a ReviewAdvance) error {
 	return nil
 }
 
-// AdvanceReviewBatch receives a verified in-batch delivery without starting a
-// reviewer. Mechanical-only fixes need this same CAS to close at their new HEAD.
-// Planned batches also rewrite the plan's recorded target in the same transaction.
 func AdvanceReviewBatchWithTransaction(root string, x ReviewBatchAdvance, extensions ...TransactionExtension) error {
+	return advanceReviewBatchWithRunner(fileTxRunner(root), x, extensions...)
+}
+
+func advanceReviewBatchWithRunner(runFn txRunner, x ReviewBatchAdvance, extensions ...TransactionExtension) error {
 	if !ValidReviewID(x.BatchID) {
 		return reviewError("batch_id")
 	}
 	var scopeIDs []string
-	err := WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
+	err := runFn(nil, reviewScope(nil, true), func(tx *Transaction) error {
 		var b ReviewBatch
 		ok, e := readReviewJSON(tx, reviewBatchName(x.BatchID), &b)
 		if e != nil {
@@ -151,7 +146,7 @@ func AdvanceReviewBatchWithTransaction(root string, x ReviewBatchAdvance, extens
 	if err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(scopeIDs, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(scopeIDs, false), func(tx *Transaction) error {
 		var b ReviewBatch
 		ok, err := readReviewJSON(tx, reviewBatchName(x.BatchID), &b)
 		if err != nil {
@@ -198,11 +193,6 @@ func AdvanceReviewBatchWithTransaction(root string, x ReviewBatchAdvance, extens
 	}, extensions...)
 }
 
-// syncPlannedBatchTarget rewrites one plan batch's recorded target to match the
-// runtime batch. Unplanned batches are left unchanged. History keeps the prior
-// plan so an old recorded target remains auditable. Callers must pass the
-// pre-advance batch target as PreviousTarget so drifted legacy plans are refused
-// instead of silently repaired.
 func syncPlannedBatchTarget(tx *Transaction, batch ReviewBatch, request reviewPlanTargetSyncRequest) error {
 	if batch.PlanID == "" {
 		return nil

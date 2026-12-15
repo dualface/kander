@@ -44,9 +44,8 @@ const (
 type Options struct {
 	offlineImportProject   string
 	maintenance            *maintenanceRequest
-	indexFault             func(*project, string) error
-	indexRetryDelay        func(attempt int) time.Duration
 	openRetryDelay         func(attempt int, computed time.Duration) time.Duration
+	openFault              func(*project) error
 	eventRetentionInterval time.Duration
 	DataDir                string
 	TTL                    time.Duration
@@ -68,6 +67,7 @@ type Options struct {
 type Server struct {
 	offlineImportProject   string
 	openRetryDelay         func(attempt int, computed time.Duration) time.Duration
+	openFault              func(*project) error
 	openWorkers            sync.WaitGroup
 	maintenance            *maintenanceRequest
 	maintenanceChanged     int
@@ -75,16 +75,13 @@ type Server struct {
 	documentLockWait       func()
 	importLockWait         time.Duration
 	removeUploadStage      func(*fs.TempDir) error
-	syncImportStage        func(root, dir string, files, dirs []string) error
 	upload                 uploadLimits
 	createFault            func(api.Task)
 	registryFault          func() error
 	publicationObserver    func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
 	policyObserver         func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
 	bindingObserver        func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
-	indexFault             func(*project, string) error
 	publicationFault       func(stage string) error
-	indexRetryDelay        func(attempt int) time.Duration
 	data                   string
 	ttl                    time.Duration
 	renew                  time.Duration
@@ -111,7 +108,6 @@ type Server struct {
 	servingWorkers         sync.WaitGroup
 	closing                atomic.Bool
 	closeOnce              func() error
-	indexWorkers           sync.WaitGroup
 	uploadWorkers          sync.WaitGroup
 	uploadSlots            chan struct{}
 	gcBusy                 atomic.Bool
@@ -152,17 +148,16 @@ func Open(o Options) (*Server, error) {
 		}
 	}()
 	s := &Server{
-		maintenance: o.maintenance, indexFault: o.indexFault, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks, hooksPolicy: o.HooksPolicy,
+		maintenance: o.maintenance, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks, hooksPolicy: o.HooksPolicy,
 		projects: map[string]*project{}, byName: map[string]string{}, shutdown: shutdown, shutdownCancel: shutdownCancel, startedAt: time.Now().UTC(),
-		indexRetryDelay:      o.indexRetryDelay,
 		openRetryDelay:       o.openRetryDelay,
+		openFault:            o.openFault,
 		offlineImportProject: o.offlineImportProject,
 		unopened:             map[string]*unopenedProject{},
 		remarks:              o.Remarks,
 		uploadSlots:          make(chan struct{}, maxImportUploads),
 		importLockWait:       ImportTimeout,
 		removeUploadStage:    removeUploadStaging,
-		syncImportStage:      fs.SyncTree,
 	}
 	s.closeOnce = sync.OnceValue(s.close)
 	upload := api.DefaultImportUploadLimits()
@@ -316,14 +311,11 @@ func (s *Server) close() error {
 	s.sweepWorkers.Wait()
 	for _, p := range projects {
 		p.mu.Lock()
-		if p.index != nil {
-			err = errors.Join(err, p.index.Close())
-			p.index = nil
+		if p.store != nil {
+			err = errors.Join(err, p.store.Close())
+			p.store = nil
 		}
 		p.mu.Unlock()
-	}
-	s.indexWorkers.Wait()
-	for _, p := range projects {
 		p.releaseRemarks()
 	}
 	if s.events != nil {
@@ -413,7 +405,7 @@ func (s *Server) load() error {
 		openState := boardrecovery.Initial(boardrecovery.Params{})
 		if err := s.attach(info, true); err != nil {
 			offlineTarget := (s.maintenance != nil && s.maintenance.Project == info.Name) || s.offlineImportProject == info.Name
-			next, ok := boardRecoveryStep(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
+			next, ok := boardrecovery.Step(openState, boardrecovery.OpenFail{OfflineTarget: offlineTarget}, boardrecovery.Params{})
 			if !ok || next.Phase != boardrecovery.ProjectPhaseUnopened {
 				return err
 			}
@@ -422,7 +414,7 @@ func (s *Server) load() error {
 			s.logOpenFailure(u)
 		} else {
 			params := boardrecovery.Params{}
-			next, ok := boardRecoveryStep(openState, boardrecovery.OpenSucceed{}, params)
+			next, ok := boardrecovery.Step(openState, boardrecovery.OpenSucceed{}, params)
 			if !ok || !boardrecovery.ServesRequests(next, params) || !next.IndexValid || !boardrecovery.LeasesReady(next, params) {
 				return fmt.Errorf("board recovery kernel refused opening project %s", info.Name)
 			}
@@ -453,7 +445,7 @@ func projectRoot(data, name string) string {
 }
 
 func projectBoardPath(data, name string) string {
-	return filepath.Join(projectRoot(data, name), "board")
+	return filepath.Join(projectRoot(data, name), board.ProjectStoreFilename)
 }
 
 func (s *Server) attach(info api.Project, persisted bool) error {
@@ -471,13 +463,21 @@ func (s *Server) openProject(info api.Project, bindingRevision uint64, persisted
 	if err := ensureDir(s.data, filepath.Join("projects", api.ProjectDirName(info.Name))); err != nil {
 		return nil, err
 	}
-	info.BoardPath = filepath.Join(root, "board")
-	p := &project{server: s, info: info, root: root, board: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
+	info.BoardPath = projectBoardPath(s.data, info.Name)
+	p := &project{server: s, info: info, root: root, dbPath: info.BoardPath, bindingRevision: bindingRevision, releaseRemarks: s.routeBoardRemarks(info.BoardPath)}
 	p.committedBindingRev.Store(bindingRevision)
 	p.committedBound.Store(persisted && info.Remote != "")
 	if persisted {
 		p.registeredCreatedAt.Store(info.CreatedAt.UTC().UnixNano())
 		p.registeredCommitted.Store(true)
+	}
+	if s.openFault != nil {
+		if err := s.openFault(p); err != nil {
+			if closeErr := p.discardOpen(); closeErr != nil {
+				return nil, errors.Join(err, closeErr)
+			}
+			return nil, err
+		}
 	}
 	if err := p.open(); err != nil {
 		if closeErr := p.discardOpen(); closeErr != nil {
@@ -490,9 +490,9 @@ func (s *Server) openProject(info api.Project, bindingRevision uint64, persisted
 
 func (p *project) discardOpen() error {
 	p.releaseRemarks()
-	if idx := p.index; idx != nil {
-		p.index = nil
-		return idx.Close()
+	if st := p.store; st != nil {
+		p.store = nil
+		return st.Close()
 	}
 	return nil
 }
@@ -582,18 +582,16 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 	}
 	p := s.projects[info.ID]
 	info = p.view()
-	pendingRel, err := p.stageRegisterEvent(meta, info)
+	pendingKey, err := p.stageRegisterEvent(meta, info)
 	if err != nil {
-		err = errors.Join(err, p.index.Close())
-		p.releaseRemarks()
+		err = errors.Join(err, p.discardOpen())
 		delete(s.projects, info.ID)
 		delete(s.byName, info.Name)
 		return api.Project{}, false, err
 	}
 	if err := s.writeRegistry(); err != nil {
-		p.discardPendingControlEvent(pendingRel)
-		err = errors.Join(err, p.index.Close())
-		p.releaseRemarks()
+		p.discardPendingControlEvent(pendingKey)
+		err = errors.Join(err, p.discardOpen())
 		delete(s.projects, info.ID)
 		delete(s.byName, info.Name)
 		return api.Project{}, false, err
@@ -638,6 +636,23 @@ func refuseOccupiedProjectDir(data, name string) error {
 		return nil
 	} else if err != nil {
 		return err
+	}
+	dbPath := filepath.Join(root, board.ProjectStoreFilename)
+	if exists, err := fs.RegularFileExists(root, dbPath); err != nil {
+		return err
+	} else if exists {
+		var hasTasks bool
+		err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+			var e error
+			hasTasks, e = r.HasTasks()
+			return e
+		})
+		if err != nil {
+			return err
+		}
+		if hasTasks {
+			return apiError(api.CodeProjectNotEmpty, "project directory "+root+" already holds tasks of an unregistered project; remove it before registering "+name)
+		}
 	}
 	occupied, err := board.HasTaskEntries(filepath.Join(root, "board"))
 	if err != nil {

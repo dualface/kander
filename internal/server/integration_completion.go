@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -12,19 +13,14 @@ import (
 )
 
 func taskIntegrationName(task string, generation uint64) string {
-	return servicePath("task-integrations", task, strconv.FormatUint(generation, 10)+".json")
+	return "task-integrations/" + task + "/" + strconv.FormatUint(generation, 10) + ".json"
 }
 
-// completionNotApplicable checks through the integration kernel whether task
-// needs no final integration receipt: the review is closed, the plan is either
-// an explicit N/A plan or a same-SHA no-delivery plan, and no delivery beyond
-// baseline records was ever published.
-func (p *project) completionNotApplicable(task string, progress board.ReviewProgress) (bool, error) {
+func (p *project) completionNotApplicableTx(r *board.ReadTx, task string, progress board.ReviewProgress) (bool, error) {
 	empty, err := p.projectIntegration(api.Integration{}, false, nil)
 	if err != nil {
 		return false, err
 	}
-	// Probe with an empty delivery history before scanning publications.
 	event := serverintegration.Completion{
 		Closed: progress.Status == "closed", PlanNA: progress.PlanTarget == "N/A",
 		EmptyRange: progress.EmptyRange, NoDelivery: true,
@@ -32,7 +28,7 @@ func (p *project) completionNotApplicable(task string, progress board.ReviewProg
 	if !empty.accepts(event) {
 		return false, nil
 	}
-	delivered, err := p.hasPublishedDelivery(task)
+	delivered, err := p.hasPublishedDeliveryTx(r, task)
 	if err != nil {
 		return false, err
 	}
@@ -45,27 +41,34 @@ func (p *project) taskIntegration(task string) (api.Integration, error) {
 	if err != nil {
 		return api.Integration{}, err
 	}
-	claim, found, err := p.readClaim(id)
-	if err != nil {
-		return api.Integration{}, err
-	}
-	if !found {
-		return api.Integration{}, apiError(api.CodeNotFound, "task has no execution integration")
-	}
-	value, found, err := p.readMemberReceipt(id, claim.Generation)
-	if err != nil {
-		return value, err
-	}
-	if !found {
-		if progress, reviewErr := board.IntegrationReviewProgress(p.board, id); reviewErr == nil {
-			if ok, err := p.completionNotApplicable(id, progress); err == nil && ok {
-				return api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: "N/A", Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}, nil
-			}
+	var out api.Integration
+	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		claim, found, err := p.readClaimTx(r, id)
+		if err != nil {
+			return err
 		}
-		return value, apiError(api.CodeNotFound, "task generation has no published final integration")
-	}
-	return value, nil
+		if !found {
+			return apiError(api.CodeNotFound, "task has no execution integration")
+		}
+		value, found, err := p.readMemberReceiptTx(r, id, claim.Generation)
+		if err != nil {
+			return err
+		}
+		if !found {
+			if progress, reviewErr := r.IntegrationReview(id); reviewErr == nil {
+				if ok, err := p.completionNotApplicableTx(r, id, progress); err == nil && ok {
+					out = api.Integration{Phase: "not-applicable", Request: api.IntegrationRequest{Purpose: "deliver", Commit: "N/A", Members: []api.IntegrationMember{{TaskID: id, Generation: claim.Generation}}}}
+					return nil
+				}
+			}
+			return apiError(api.CodeNotFound, "task generation has no published final integration")
+		}
+		out = value
+		return nil
+	})
+	return out, err
 }
+
 func hasReceiptMember(members []api.IntegrationMember, task string, generation uint64) bool {
 	for _, m := range members {
 		if workflow.CompletionAllows(completionevidence.ReceiptMember{
@@ -77,19 +80,19 @@ func hasReceiptMember(members []api.IntegrationMember, task string, generation u
 	return false
 }
 
-func (p *project) completionIntegration(tx *board.Transaction, task string, generation uint64) (api.Integration, error) {
-	progress, err := board.IntegrationReview(tx, task)
+func (p *project) completionIntegration(tx *board.Tx, task string, generation uint64) (api.Integration, error) {
+	progress, err := tx.IntegrationReview(task)
 	if err != nil {
 		return api.Integration{}, err
 	}
-	notApplicable, err := p.completionNotApplicable(task, progress)
+	notApplicable, err := p.completionNotApplicableTx(&tx.ReadTx, task, progress)
 	if err != nil {
 		return api.Integration{}, err
 	}
 	if notApplicable {
 		return api.Integration{Phase: "not-applicable"}, nil
 	}
-	value, found, err := p.readMemberReceipt(task, generation)
+	value, found, err := p.readMemberReceiptTx(&tx.ReadTx, task, generation)
 	if err == nil && !found {
 		err = apiError(api.CodeNotFound, "task generation has no published final integration")
 	}
@@ -105,7 +108,6 @@ func (p *project) completionIntegration(tx *board.Transaction, task string, gene
 		Closed: progress.Status == "closed", Member: member, PlanIsCommit: progress.PlanTarget == value.Request.Commit,
 	}
 	if !k.accepts(event) {
-		// Probe just the receipt to select the original refusal reason.
 		receipt := k.accepts(serverintegration.Completion{Closed: true, Member: true, PlanIsCommit: true})
 		switch {
 		case !receipt:
@@ -117,7 +119,8 @@ func (p *project) completionIntegration(tx *board.Transaction, task string, gene
 	}
 	return value, nil
 }
-func (p *project) wrapUpIntegration(tx *board.Transaction, task string, generation uint64, g board.DispatchIntegration) error {
+
+func (p *project) wrapUpIntegration(tx *board.Tx, task string, generation uint64, g board.DispatchIntegration) error {
 	notRequired := workflow.CompletionAllows(completionevidence.LocalWrap{Local: p.info.Remote == "", Identity: g.IntegrationID != ""})
 	if !workflow.CompletionAllows(completionevidence.WrapIdentity{
 		Local:      notRequired,
@@ -132,7 +135,7 @@ func (p *project) wrapUpIntegration(tx *board.Transaction, task string, generati
 	var err error
 	if notRequired {
 		k, err = p.projectIntegration(api.Integration{}, false, nil)
-	} else if value, err = p.integrationExecution(g.IntegrationID, g.IntegrationExecution); err == nil {
+	} else if value, err = p.integrationExecutionTx(&tx.ReadTx, g.IntegrationID, g.IntegrationExecution); err == nil {
 		k, err = p.projectIntegration(value, true, nil)
 	}
 	if err != nil {
@@ -143,13 +146,11 @@ func (p *project) wrapUpIntegration(tx *board.Transaction, task string, generati
 		NotRequired: notRequired, IdGiven: g.IntegrationID != "" && g.IntegrationExecution != "", IdMatch: value.ID == api.IntegrationID(g.TargetRef), Igen: k.generation(g.IntegrationGeneration, value.Generation),
 		SrcMatch: value.Request.Commit == g.SourceCommit, TgtMatch: value.ObservedTarget == g.TargetCommit, CwdMatch: g.CWD == "project:"+p.info.ID, Member: member,
 	}
-	// The published execution must match before the review is read, and the
-	// member after it, so a refused execution answers its own error first.
 	probe := event
 	probe.Member, probe.Closed, probe.PlanIsSrc, probe.ReviewIsSrc = true, true, true, true
 	matches := k.accepts(probe)
 	if workflow.CompletionAllows(completionevidence.ReadWrapReview{Matches: matches, Member: member, Local: notRequired}) {
-		progress, err := board.IntegrationReview(tx, task)
+		progress, err := tx.IntegrationReview(task)
 		if err != nil {
 			return err
 		}
@@ -166,6 +167,7 @@ func (p *project) wrapUpIntegration(tx *board.Transaction, task string, generati
 	}
 	return apiError(api.CodeEvidenceIncomplete, "wrap-up integration no longer matches the final review target")
 }
+
 func (s *Server) taskIntegrationRoutes(mux *routeTable) {
 	s.projectRoute(mux, "GET /api/v1/projects/{project}/tasks/{task}/integration", func(p *project, r *http.Request) outcome {
 		value, err := p.taskIntegration(r.PathValue("task"))

@@ -109,8 +109,8 @@ func TestConfirmPublishesOnceWhenReceiptReadFails(t *testing.T) {
 	if !injected || first.Code != http.StatusInternalServerError || json.Unmarshal(first.Body.Bytes(), &failure) != nil || failure.Code != api.CodeInternal {
 		t.Fatalf("fault=%t, confirmation returned HTTP %d: %.200s, want 500 internal", injected, first.Code, first.Body.String())
 	}
-	var saved receipt
-	if found, err := readJSON(proj.root, rel, &saved); err != nil || !found || saved.Status != receiptDone || saved.HTTP != http.StatusOK {
+	saved, found, err := proj.readReceipt(rel)
+	if err != nil || !found || saved.Status != receiptDone || saved.HTTP != http.StatusOK {
 		t.Fatalf("confirmation must have committed its success receipt: status=%q, HTTP=%d, found=%t, err=%v", saved.Status, saved.HTTP, found, err)
 	}
 	checkEvent := func(phase string) {

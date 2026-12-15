@@ -1,15 +1,16 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 )
 
-// todo creates a ready card through the client and returns its ID.
 func (f *policyFixture) todo(slug string) string {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -30,10 +31,6 @@ func (f *policyFixture) todo(slug string) string {
 	return task.TaskID
 }
 
-// A claim that crashed after its pending receipt is resent with the same key
-// and a newer policy revision: the revision is not part of the receipt
-// digest, so the resend is the same claim, not an idempotency mismatch. A
-// stale resend is refused first and leaves the receipt pending.
 func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	if _, err := f.put("policy-1", 0, policyValues("main-only")); err != nil {
@@ -49,7 +46,7 @@ func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T)
 	operation := "claim:" + id
 	at := receiptScope{key: key}.receipt(operation)
 	pending := receipt{Schema: receiptSchema, Key: key, Operation: operation, Digest: requestDigest(operation, request), Status: receiptPending, CreatedAt: time.Now().UTC()}
-	if err := writeJSON(p.root, at.rel(), pending); err != nil {
+	if err := p.writeReceipt(at, pending); err != nil {
 		t.Fatal(err)
 	}
 
@@ -57,8 +54,7 @@ func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T)
 	stale.PolicyRevision, stale.BranchMode = 1, "main-develop"
 	out := p.claim(receiptScope{key: key}, id, stale)
 	requireAPICode(t, out.err, api.CodePolicyRevisionStale, http.StatusConflict)
-	var still receipt
-	if found, err := readJSON(p.root, at.rel(), &still); err != nil || !found || still.Status != receiptPending {
+	if still, found, err := p.readReceipt(at.key()); err != nil || !found || still.Status != receiptPending {
 		t.Fatalf("stale resend touched the receipt: %+v %v", still, err)
 	}
 
@@ -74,9 +70,6 @@ func TestPendingClaimReceiptAcceptsAResendWithANewerPolicyRevision(t *testing.T)
 	}
 }
 
-// A card that has a claim record from before snapshots, and a group with a
-// group claim record from before them, keep having none: their claims check
-// no policy revision and create no snapshot.
 func TestClaimsOfCardsAndGroupsClaimedBeforeSnapshotsCreateNone(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	if _, err := f.put("policy-1", 0, policyValues("main-only")); err != nil {
@@ -119,12 +112,11 @@ func TestClaimsOfCardsAndGroupsClaimedBeforeSnapshotsCreateNone(t *testing.T) {
 }
 
 func stageGroupClaimFile(p *project, r claimRecord) error {
-	return writeJSON(p.root, servicePath(groupClaimName(r.TaskID)), r)
+	return p.writeTx(context.Background(), func(tx *board.Tx) error {
+		return p.writeGroupClaimTx(tx, r.TaskID, r)
+	})
 }
 
-// A batch whose members differ in SIZE takes the large stages: the policy
-// requires PMQA for large tasks only, so a batch of two small cards may mark
-// it N/A, and the same batch with a large member may not.
 func TestMixedSizeBatchUsesTheLargeStages(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	written, err := f.put("policy-1", 0, policyValues("main-develop"))

@@ -14,12 +14,10 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// syncBuffer is a writer the command and the test goroutine share.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -37,7 +35,6 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// waitContains waits until the buffer holds text.
 func (b *syncBuffer) waitContains(t *testing.T, text string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -114,7 +111,6 @@ func TestFormatImportBytes(t *testing.T) {
 	}
 }
 
-// runImportCommand runs `kander server import` offline or online against dir.
 func runImportCommand(t *testing.T, dir, source string, signals chan os.Signal) (code int, stdout, stderr *syncBuffer) {
 	t.Helper()
 	stdout, stderr = &syncBuffer{}, &syncBuffer{}
@@ -149,8 +145,6 @@ func TestImportCommandPrintsProgressOnStderrAndOnlyTheResultOnStdout(t *testing.
 	}
 }
 
-// pauseOffline makes the offline command stop at step until release is called,
-// and says when it got there.
 func pauseOffline(t *testing.T, step string, onReach func()) {
 	t.Helper()
 	previous := importOpen
@@ -196,8 +190,8 @@ func TestImportCommandCancelsAnOfflineImportBeforeTheCopyEnds(t *testing.T) {
 	defer s.Close()
 	if info, err := s.projectByName("demo"); err == nil {
 		p, _ := s.project(info.ID)
-		if view, err := board.LoadBoard(p.board); err != nil || len(view.Entries) != 0 {
-			t.Fatalf("a cancelled import published: %+v %v", view.Entries, err)
+		if view := loadProjectBoard(t, p); len(view.Entries) != 0 {
+			t.Fatalf("a cancelled import published: %+v", view.Entries)
 		}
 	}
 }
@@ -221,7 +215,6 @@ func TestImportCommandFinishesAnOfflineImportInterruptedAfterTheCopy(t *testing.
 	}
 }
 
-// onlineServer serves dir and records the context of the import request.
 func onlineServer(t *testing.T, dir string) (*Server, *httptest.Server, func() context.Context) {
 	t.Helper()
 	s, err := Open(Options{DataDir: dir})
@@ -257,7 +250,7 @@ func TestImportCommandCancelsAnOnlineImportBeforeTheCopyEnds(t *testing.T) {
 		if step == "copying" && !fired {
 			fired = true
 			close(reached)
-			// Hold the copy until the client has gone, so the next file sees the cancellation.
+
 			<-requestContext().Done()
 		}
 		return nil
@@ -274,12 +267,11 @@ func TestImportCommandCancelsAnOnlineImportBeforeTheCopyEnds(t *testing.T) {
 	}
 	p, _ := s.project(mustProject(t, s, "demo"))
 	waitFor(t, importSettled(p), "the server to end the cancelled import")
-	if view, err := board.LoadBoard(p.board); err != nil || len(view.Entries) != 0 {
-		t.Fatalf("a cancelled import published: %+v %v", view.Entries, err)
+	if view := loadProjectBoard(t, p); len(view.Entries) != 0 {
+		t.Fatalf("a cancelled import published: %+v", view.Entries)
 	}
 }
 
-// importSettled is closed once the project lock is free again.
 func importSettled(p *project) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -310,7 +302,7 @@ func TestImportCommandTellsAnInterruptedOnlineImportToCheckTheResult(t *testing.
 	release()
 	p, _ := s.project(mustProject(t, s, "demo"))
 	waitFor(t, importSettled(p), "the server to finish the import")
-	// The server finishes what it was past: the same command now finds it imported.
+
 	again, err := s.Import("demo", "", source)
 	if err != nil || !again.Existing || again.Tasks != 2 {
 		t.Fatalf("rerun: %+v %v", again, err)
@@ -343,13 +335,13 @@ func TestImportCommandTreatsAnOnlineCancelWithoutProgressAsUnknown(t *testing.T)
 	defer holder.Close()
 	reached := make(chan struct{})
 	var once sync.Once
-	// A server that predates the stream answers once, at the end, and never reports progress.
+
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/server/import" {
 			writeJSONResponse(w, http.StatusOK, api.ServerInfo{DataDir: dir})
 			return
 		}
-		// The server notices a closed connection only after it read the request.
+
 		_, _ = io.Copy(io.Discard, r.Body)
 		once.Do(func() { close(reached) })
 		<-r.Context().Done()
@@ -376,8 +368,6 @@ func runImportCommandForTest(o importOptions, stdout, stderr io.Writer, tty bool
 	return importCommand(o, target, stdout, stderr, tty, signals)
 }
 
-// TestImportCommandSendsTheGitRemoteFlagAsTheRequestRemote parses a real command line, so
-// the flag name `--git-remote` reaches api.ImportRequest.Remote and binds the project.
 func TestImportCommandSendsTheGitRemoteFlagAsTheRequestRemote(t *testing.T) {
 	source := v1Board(t)
 	useImportTarget(t, "http://127.0.0.1:1")

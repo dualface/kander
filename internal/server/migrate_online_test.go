@@ -20,8 +20,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// onlineImport sends an import through the administration route, as the
-// command does when a serving instance holds the data directory lock.
 func onlineImport(t *testing.T, s *Server, url string, req api.ImportRequest) (api.ImportResult, error) {
 	t.Helper()
 	c, err := client.New(url, "host-admin")
@@ -31,7 +29,6 @@ func onlineImport(t *testing.T, s *Server, url string, req api.ImportRequest) (a
 	return c.Import(t.Context(), s.adminToken, req)
 }
 
-// pauseImport blocks the import at step until the returned release runs.
 func pauseImport(t *testing.T, s *Server, step string) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	at, gate := make(chan struct{}), make(chan struct{})
@@ -65,8 +62,6 @@ func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
-// rawRead sends a read the client has no method for (HEAD, or a document
-// named events) and returns its status.
 func rawRead(t *testing.T, method, url string) int {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, url, nil)
@@ -101,7 +96,7 @@ func TestOnlineImportKeepsOtherProjectsServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	reached, release := pauseImport(t, s, "copied")
-	// Deferred after the server close, so it runs first even on a failure.
+
 	defer release()
 	done := make(chan error, 1)
 	var result api.ImportResult
@@ -166,10 +161,9 @@ func TestOnlineImportReadsWaitForPublicationAndEventsReset(t *testing.T) {
 		page, _ := p.Events(t.Context(), before.Cursor, 50*time.Second)
 		polled <- page
 	}()
-	// The long poll must be waiting before the publication wakes it.
+
 	time.Sleep(200 * time.Millisecond)
-	reached, release := pauseImport(t, s, "backup-renamed")
-	// Deferred after the server close, so it runs first even on a failure.
+	reached, release := pauseImport(t, s, "prepared")
 	defer release()
 	done := make(chan error, 1)
 	go func() {
@@ -180,9 +174,6 @@ func TestOnlineImportReadsWaitForPublicationAndEventsReset(t *testing.T) {
 	project, err := s.project(info.ID)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := os.Lstat(project.board); !os.IsNotExist(err) {
-		t.Fatalf("the window must have no board: %v", err)
 	}
 	read := make(chan api.TaskList, 1)
 	go func() {
@@ -225,14 +216,14 @@ func TestOnlineImportReadsWaitForPublicationAndEventsReset(t *testing.T) {
 	}
 }
 
-func TestOnlineImportRecoversAFailedPublicationInProcess(t *testing.T) {
+func TestOnlineImportFailureRollsBackAndKeepsProjectServing(t *testing.T) {
 	source := v1Board(t)
 	s, h := openTest(t, t.TempDir(), nil)
 	defer h.Close()
 	defer s.Close()
 	failed := false
 	s.importFault = func(step string) error {
-		if step == "published" && !failed {
+		if step == "prepared" && !failed {
 			failed = true
 			return errors.New("publication step failed")
 		}
@@ -242,79 +233,12 @@ func TestOnlineImportRecoversAFailedPublicationInProcess(t *testing.T) {
 		t.Fatal("the failure must still be reported")
 	}
 	again, err := onlineImport(t, s, h.URL, api.ImportRequest{Project: "demo", From: source})
-	if err != nil || !again.Existing || again.Tasks != 2 {
-		t.Fatalf("recovered publication: %+v %v", again, err)
-	}
-	p, err := s.project(again.Project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filepath.Join(p.root, "control", "import-pending.json")); !os.IsNotExist(err) {
-		t.Fatalf("intent left after in-process recovery: %v", err)
+	if err != nil || again.Existing || again.Tasks != 2 {
+		t.Fatalf("retry after rollback: %+v %v", again, err)
 	}
 }
 
-func TestOnlineImportFailureClosesTheProjectWithoutTouchingItsBoard(t *testing.T) {
-	source := v1Board(t)
-	s, h := openTest(t, t.TempDir(), nil)
-	defer h.Close()
-	defer s.Close()
-	c, _ := client.New(h.URL, "host-a")
-	c.Retries = 0
-	info, err := c.Register(t.Context(), "demo", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := c.Project(info.ID)
-	project, err := s.project(info.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	queuedRead, queuedWrite := make(chan error, 1), make(chan error, 1)
-	s.importFault = func(step string) error {
-		if step != "backup-renamed" {
-			return nil
-		}
-		// Requests queue behind the import, which holds the project lock.
-		go func() { _, err := p.List(t.Context(), ""); queuedRead <- err }()
-		go func() {
-			_, err := p.NewTask(t.Context(), "", api.NewTask{Type: "feature", Slug: "late", Title: "Late", Language: "en"})
-			queuedWrite <- err
-		}()
-		time.Sleep(200 * time.Millisecond)
-		// A changed staging tree makes in-process recovery refuse too.
-		if err := os.WriteFile(filepath.Join(project.root, "board.import", "tampered.md"), []byte("x\n"), 0o600); err != nil {
-			t.Error(err)
-		}
-		return errors.New("publication step failed")
-	}
-	if _, err := onlineImport(t, s, h.URL, api.ImportRequest{Project: "demo", From: source}); err == nil {
-		t.Fatal("failed publication reported success")
-	}
-	for name, ch := range map[string]chan error{"queued read": queuedRead, "queued write": queuedWrite} {
-		if err := waitFor(t, ch, name); !api.IsCode(err, api.CodeNotReady) {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if _, err := p.List(t.Context(), ""); !api.IsCode(err, api.CodeNotReady) {
-		t.Fatalf("later read: %v", err)
-	}
-	tasks := h.URL + "/api/v1/projects/" + info.ID + "/tasks"
-	if status := rawRead(t, http.MethodHead, tasks); status != http.StatusServiceUnavailable {
-		t.Fatalf("later HEAD: %d", status)
-	}
-	if status := rawRead(t, http.MethodGet, tasks+"/20261116-demo-task/documents/events"); status != http.StatusServiceUnavailable {
-		t.Fatalf("later document named events: %d", status)
-	}
-	if _, err := onlineImport(t, s, h.URL, api.ImportRequest{Project: "demo", From: source}); !api.IsCode(err, api.CodeNotReady) {
-		t.Fatalf("later import: %v", err)
-	}
-	if _, err := os.Lstat(project.board); !os.IsNotExist(err) {
-		t.Fatalf("a request created the board path: %v", err)
-	}
-}
-
-func TestImportRecognizesALegacyReceiptAfterANewerMerge(t *testing.T) {
+func TestImportRecognizesMultipleSnapshotReceiptsInSQLite(t *testing.T) {
 	source := v1Board(t)
 	s, err := Open(Options{DataDir: t.TempDir()})
 	if err != nil {
@@ -323,13 +247,6 @@ func TestImportRecognizesALegacyReceiptAfterANewerMerge(t *testing.T) {
 	defer s.Close()
 	first, err := s.Import("demo", "", source)
 	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := s.project(first.Project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(filepath.Join(p.root, importRecordPath(first.Snapshot)), filepath.Join(p.root, "control", "import.json")); err != nil {
 		t.Fatal(err)
 	}
 	moved := filepath.Join(t.TempDir(), "kanban")
@@ -349,7 +266,7 @@ func TestImportRecognizesALegacyReceiptAfterANewerMerge(t *testing.T) {
 	}
 	again, err := s.Import("demo", "", otherPath)
 	if err != nil || !again.Existing || again.Source != otherPath || again.Snapshot != first.Snapshot {
-		t.Fatalf("legacy snapshot elsewhere: %+v %v", again, err)
+		t.Fatalf("earlier snapshot elsewhere: %+v %v", again, err)
 	}
 }
 
@@ -535,22 +452,16 @@ func TestImportSourceLocation(t *testing.T) {
 	}
 }
 
-// A retry admitted while publication holds the project lock observes the
-// outcome of settlement in that same HTTP exchange. Disable client retries
-// so a premature 503 cannot be hidden by a second request.
 func TestDocumentReplayDuringOnlineImport(t *testing.T) {
-	for _, mode := range []string{"success", "broken", "shutdown"} {
+	for _, mode := range []string{"success", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
-			broken := mode == "broken"
 			closing := mode == "shutdown"
 			s, err := Open(Options{DataDir: t.TempDir(), Logger: quietIndexLogger()})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			// Only observe contention during publication. The original PUT
-			// might also have waited for an unrelated board operation.
 			contended := make(chan struct{}, 1)
 			publishing := make(chan struct{})
 			s.documentLockWait = func() {
@@ -571,10 +482,6 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			project, err := s.project(info.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
 			p := c.Project(info.ID)
 			task, err := p.NewTask(ctx, "", api.NewTask{Type: "feature", Slug: "receipt", Title: "Receipt", Language: "en"})
 			if err != nil {
@@ -588,20 +495,8 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			}
 
 			source := v1Board(t)
-			paused, release := pauseImport(t, s, "backup-renamed")
+			paused, release := pauseImport(t, s, "prepared")
 			defer release()
-			if broken {
-				pause := s.importFault
-				s.importFault = func(step string) error {
-					if err := pause(step); err != nil {
-						return err
-					}
-					if step == "backup-renamed" {
-						return errors.New("publication failed")
-					}
-					return nil
-				}
-			}
 			imported := make(chan error, 1)
 			go func() {
 				_, err := c.Import(ctx, s.adminToken, api.ImportRequest{Project: "demo", From: source})
@@ -623,16 +518,9 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			if closing {
 				go func() { _ = s.Close() }()
 				waitFor(t, s.shutdown.Done(), "shutdown while import holds the lock")
-				// A later arrival is refused before reaching the same mutex.
 				late := make(chan error, 1)
 				go func() { _, err := put(); late <- err }()
 				requireImportUnavailable(t, waitFor(t, late, "new PUT during shutdown"))
-			}
-			if broken {
-				// Prevent in-process recovery from completing the failed publication.
-				if err := os.WriteFile(filepath.Join(project.root, "board.import", "tampered.md"), []byte("x\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
 			}
 
 			select {
@@ -641,12 +529,12 @@ func TestDocumentReplayDuringOnlineImport(t *testing.T) {
 			default:
 			}
 			release()
-			if err := waitFor(t, imported, "import completion"); (err != nil) != broken {
-				t.Fatalf("import error = %v, broken = %v", err, broken)
+			if err := waitFor(t, imported, "import completion"); (err != nil) != closing {
+				t.Fatalf("import error = %v, closing = %v", err, closing)
 			}
 
 			got := waitFor(t, done, "queued PUT")
-			if broken || closing {
+			if closing {
 				requireImportUnavailable(t, got.err)
 			} else if got.err != nil || got.task.Revision != first.Revision || got.task.Text != first.Text {
 				t.Fatalf("want original revision %d, got %d, err=%v", first.Revision, got.task.Revision, got.err)

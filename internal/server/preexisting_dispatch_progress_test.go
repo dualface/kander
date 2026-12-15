@@ -2,8 +2,6 @@ package server_test
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +11,13 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-func patchDispatchFiles(t *testing.T, f *fixture, projectID, taskID, column, dispatchID string, includeIntent bool, mutate func(*board.Dispatch)) {
+func patchDispatchFiles(t *testing.T, f *fixture, projectID, taskID, _ string, dispatchID string, includeIntent bool, mutate func(*board.Dispatch)) {
 	t.Helper()
 	root, err := f.srv.BoardRoot(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,24 +25,33 @@ func patchDispatchFiles(t *testing.T, f *fixture, projectID, taskID, column, dis
 	if includeIntent {
 		names = append(names, "intent.json")
 	}
-	for _, name := range names {
-		path := filepath.Join(root, column, taskID, "dispatches", dispatchID, name)
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read dispatch file %s: %v", path, err)
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		for _, name := range names {
+			docPath := "dispatches/" + dispatchID + "/" + name
+			raw, ok, err := tx.ReadDocument(taskID, docPath)
+			if err != nil || !ok {
+				t.Fatalf("read dispatch doc %s: ok=%v err=%v", docPath, ok, err)
+			}
+			var d board.Dispatch
+			if err := json.Unmarshal(raw, &d); err != nil {
+				return err
+			}
+			mutate(&d)
+			out, err := json.MarshalIndent(d, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := tx.PutDocumentNoBump(taskID, docPath, out); err != nil {
+				return err
+			}
 		}
-		var d board.Dispatch
-		if err := json.Unmarshal(raw, &d); err != nil {
-			t.Fatal(err)
-		}
-		mutate(&d)
-		out, err := json.MarshalIndent(d, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, out, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		return nil
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -58,7 +69,7 @@ func requireUnboundAndReusable(t *testing.T, p *client.Project, taskID string, p
 			}
 		}
 	}
-	// Verify a fresh sync round can now be prepared after cleanup.
+
 	fresh := board.DispatchInput{
 		ID:      "post-cleanup-sync",
 		TaskID:  taskID,
@@ -81,7 +92,6 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			t.Fatalf("prepare: %+v %v", round, err)
 		}
 
-		// Negative control 1: open bound round refuses preparing a second round.
 		cur, err := m.holder.Show(t.Context(), m.task)
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +100,6 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		_, err = m.holder.DispatchAction(t.Context(), "prep-2", m.task, "prepare", api.DispatchCommand{Input: &second, CardRevision: cur.Revision}, m.proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		// Unbind via end without needing a decision (pending phase).
 		ended, err := m.holder.DispatchAction(t.Context(), "end-prep", m.task, "end", api.DispatchCommand{
 			DispatchID: round.Input.ID, Revision: round.Revision, State: board.DispatchFailed, Reason: "cleanup pre-existing prepared round",
 		}, m.proof)
@@ -115,18 +124,16 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		if err != nil || round.State != board.DispatchUnknown {
 			t.Fatalf("attempt: %+v %v", round, err)
 		}
-		// Expire the round's ConfirmBy deadline while keeping CreatedAt < ConfirmBy < now.
+
 		now := time.Now().UTC()
 		patchDispatchFiles(t, m.f, m.holder.ID(), m.task, "review", round.Input.ID, true, func(d *board.Dispatch) {
 			d.Input.CreatedAt = now.Add(-2 * time.Minute)
 			d.Input.ConfirmBy = now.Add(-time.Minute)
 		})
 
-		// Negative control 4: expired pending round refuses accept.
 		_, err = m.holder.Move(t.Context(), "accept-expired", m.task, api.Move{State: "working", Authorization: round.Authorization}, &m.proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		// Ending the expired pending round without a decision succeeds and unbinds.
 		ended, err := m.holder.DispatchAction(t.Context(), "end-expired", m.task, "end", api.DispatchCommand{
 			DispatchID: round.Input.ID, Revision: round.Revision, State: board.DispatchFailed, Reason: "expired pending round",
 		}, m.proof)
@@ -137,7 +144,7 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 	})
 
 	t.Run("accepted_requires_decision_for_end_or_completes_and_settles", func(t *testing.T) {
-		// Path B: accepted end requires explicit decision.
+
 		m := newReviewMember(t, "pre-acc-end", "20261211-d1-acc")
 		in := board.DispatchInput{ID: "pre-acc-1", TaskID: m.task, Kind: "sync", Message: "Accepted round", Base: strings.Repeat("a", 40)}
 		round, err := m.holder.DispatchAction(t.Context(), "prep-acc", m.task, "prepare", api.DispatchCommand{Input: &in, CardRevision: m.card.Revision}, m.proof)
@@ -152,13 +159,11 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			t.Fatalf("accepted: %+v %v", accepted, err)
 		}
 
-		// Negative control 2: accepted end without decision is refused.
 		_, err = m.holder.DispatchAction(t.Context(), "end-no-dec", m.task, "end", api.DispatchCommand{
 			DispatchID: in.ID, Revision: accepted.Revision, State: board.DispatchFailed, Reason: "missing decision",
 		}, m.proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		// With decision, end releases the binding cleanly.
 		ended, err := m.holder.DispatchAction(t.Context(), "end-with-dec", m.task, "end", api.DispatchCommand{
 			DispatchID: in.ID, Revision: accepted.Revision, State: board.DispatchFailed, Reason: "authorized reset", Decision: "user-decision-acc",
 		}, m.proof)
@@ -167,7 +172,6 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		}
 		requireUnboundAndReusable(t, m.holder, m.task, m.proof)
 
-		// Path A + Negative control 3: completed round refuses end and unbinds via settle.
 		m2 := newReviewMember(t, "pre-cmp-settle", "20261211-d1-cmp")
 		in2 := board.DispatchInput{ID: "pre-cmp-1", TaskID: m2.task, Kind: "sync", Message: "Complete then settle", Base: strings.Repeat("a", 40)}
 		r2, err := m2.holder.DispatchAction(t.Context(), "prep-cmp", m2.task, "prepare", api.DispatchCommand{Input: &in2, CardRevision: m2.card.Revision}, m2.proof)
@@ -194,13 +198,11 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			t.Fatalf("completed: %+v %v", completed, err)
 		}
 
-		// Negative control 3: completed round refuses end even with decision.
 		_, err = m2.holder.DispatchAction(t.Context(), "end-completed", m2.task, "end", api.DispatchCommand{
 			DispatchID: in2.ID, Revision: completed.Revision, State: board.DispatchFailed, Reason: "cannot end completed", Decision: "user-decision-cmp",
 		}, m2.proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		// Settle unbinds cleanly.
 		settled, err := m2.holder.DispatchAction(t.Context(), "settle-cmp", m2.task, "settle", api.DispatchCommand{
 			DispatchID: in2.ID, Revision: completed.Revision,
 		}, m2.proof)
@@ -238,7 +240,7 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		if err != nil || granted.WrapUpAuthority == nil {
 			t.Fatalf("authorize-wrap-up: %+v %v", granted, err)
 		}
-		// Accept the wrap-up round into working.
+
 		working, err := p.Move(t.Context(), "acc-wrap", member.TaskID, api.Move{State: "working", Authorization: granted.Authorization}, &proof)
 		if err != nil {
 			t.Fatal(err)
@@ -248,7 +250,6 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			t.Fatalf("accepted wrap-up: %+v %v", accepted, err)
 		}
 
-		// Negative control 5: wrap-up round refuses completing into review.
 		commit3 := strings.Repeat("d", 40)
 		if _, err := p.PublishDelivery(t.Context(), "del-wrap", api.DeliveryEvidence{
 			Purpose: "delivery", TaskID: member.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation,
@@ -260,7 +261,6 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 		_, err = p.Move(t.Context(), "wrap-to-review", member.TaskID, api.Move{State: "review", DeliveryCommit: commit3, Authorization: granted.Authorization}, &proof)
 		expectCode(t, err, api.CodeBoardRejected)
 
-		// Decided end releases the wrap-up binding cleanly.
 		ended, err := p.DispatchAction(t.Context(), "end-wrap", member.TaskID, "end", api.DispatchCommand{
 			DispatchID: input.ID, Revision: accepted.Revision, State: board.DispatchCancelled, Reason: "reopen before wrap-up", Decision: "user-decision-wrap",
 		}, proof)
@@ -278,12 +278,12 @@ func TestPreExistingDispatchAllSixPhasesUnbindAndNegativeControls(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Simulate legacy state where state.json reached failed/cancelled while card remained bound.
+
 			patchDispatchFiles(t, m.f, m.holder.ID(), m.task, "review", in.ID, false, func(d *board.Dispatch) {
 				d.State = legacyState
 				d.Release = nil
 			})
-			// Decided end matching the legacy phase releases the binding while preserving the phase.
+
 			ended, err := m.holder.DispatchAction(t.Context(), "end-leg", m.task, "end", api.DispatchCommand{
 				DispatchID: in.ID, Revision: round.Revision, State: legacyState, Reason: "release legacy bound dispatch", Decision: "user-decision-legacy",
 			}, m.proof)
@@ -325,16 +325,13 @@ func TestBlockingProposalsMultiAndInvalidIDUnblockAndStageCompleted(t *testing.T
 		good := m.propose(t, api.RequestSync, "good-prop", "good-sync-prop")
 		m.answer(t, "accept-good", good.ID, api.RequestAccepted)
 
-		// Bare move is refused while both proposals (invalid-ID open + accepted) block.
 		_, err := m.bareMove("blocked-move")
 		expectCode(t, err, api.CodeEvidenceIncomplete)
 
-		// Reject only one: still blocked by the remaining proposal.
 		m.answer(t, "reject-good", good.ID, api.RequestRejected)
 		_, err = m.bareMove("still-blocked")
 		expectCode(t, err, api.CodeEvidenceIncomplete)
 
-		// Reject the invalid-ID proposal too: bare move now succeeds without changing cardRev beforehand.
 		m.answer(t, "reject-bad", bad.ID, api.RequestRejected)
 		moved, err := m.bareMove("unblocked-move")
 		if err != nil || moved.State != "working" {
@@ -360,7 +357,6 @@ func TestBlockingProposalsMultiAndInvalidIDUnblockAndStageCompleted(t *testing.T
 			t.Fatal(err)
 		}
 
-		// Submit two open wrap-up proposals on the current card revision.
 		wrap1 := wrapUpRound(t, holder, member, integ, "prop-wrap-1")
 		first, err := sender.CreateRequest(t.Context(), "first-prop", revCard.TaskID, api.NewCollabRequest{
 			Kind: api.RequestWrapUp, Message: wrap1.Message, Dispatch: &wrap1, CardRevision: revCard.Revision,
@@ -377,8 +373,7 @@ func TestBlockingProposalsMultiAndInvalidIDUnblockAndStageCompleted(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Preparing the usable proposal bumps card revision, invalidating the sibling proposal,
-		// and accepting enters working under the dispatch fence.
+
 		input := *first.Dispatch
 		prepared, err := holder.DispatchAction(t.Context(), "prep-prop", revCard.TaskID, "prepare", api.DispatchCommand{
 			Input: &input, CardRevision: revCard.Revision,
@@ -411,7 +406,6 @@ func TestBlockingProposalsMultiAndInvalidIDUnblockAndStageCompleted(t *testing.T
 			t.Fatalf("accept prepared proposal: %+v %v", working, err)
 		}
 
-		// Completing the wrap-up dispatch into done settles the accepted proposal atomically to done (stageCompletedProposal).
 		doneCard, err := holder.Move(t.Context(), "complete-prop", revCard.TaskID, api.Move{
 			State: "done", Result: "completed", DeliveryCommit: member.DeliveryCommit, Authorization: prepared.Authorization,
 		}, &proof)

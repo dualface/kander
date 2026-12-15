@@ -13,45 +13,35 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/cardmanagement"
 )
 
-// Version is an operation-local cursor. Copies of an Entry share the cursor only
-// within that operation; a new snapshot always receives a separate cursor.
 type Version struct {
 	warnings      *WarningLog
 	mu            sync.Mutex
 	revision      uint64
 	authorization ExecutionAuthorization
-	// fence names the execution record this operation acts for.
+
 	fence ExecutionFence
-	// advanced stays true once an entrance saw the card ahead of this cursor.
+
 	advanced bool
-	// pinned is set when the cursor recorded record: the current execution
-	// record ID at the moment the cursor read the card, "" for no stored record.
+
 	pinned bool
 	record string
 }
 
-// Snapshot is a committed, consistent task document and its optimistic version.
 type Snapshot struct {
 	Entry       Entry  `json:"entry"`
 	Revision    uint64 `json:"revision"`
 	Text        string `json:"text"`
 	OperationID string `json:"operation_id"`
 
-	// legacy records that the card on disk uses the legacy Chinese schema names
-	// while Text carries the English ones; a controlled write that changes the
-	// text then puts the English names on disk.
 	legacy bool
 }
 
-// FileChange is a redo step. Paths are board-relative, never cached absolute paths.
-// Before=nil means create-only; non-nil requires an existing regular file.
 type FileChange struct {
 	Path   string  `json:"path"`
 	Before *string `json:"before,omitempty"`
 	After  string  `json:"after"`
 }
 
-// EntryChange creates or renames an entry under an exclusive board lock.
 type EntryChange struct {
 	From string `json:"from,omitempty"`
 	To   string `json:"to"`
@@ -59,8 +49,6 @@ type EntryChange struct {
 	Text string `json:"text,omitempty"`
 }
 
-// OperationRecord is the versioned recovery format. A prepared record always
-// rolls forward on init. Readers reject prepared records without repairing them.
 type OperationRecord struct {
 	LinkRelocation bool              `json:"link_relocation,omitempty"`
 	Purpose        string            `json:"purpose,omitempty"`
@@ -75,31 +63,27 @@ type OperationRecord struct {
 	Migrations     []FormMigration   `json:"migrations,omitempty"`
 }
 
-// Transaction stages multi-file publications under a fixed lock set. Callers
-// must use its Snapshot and Put methods, never call locking board APIs inside it.
 type Transaction struct {
-	result any
-	root   string
-	scope  LockScope
-	record OperationRecord
+	result             any
+	root               string
+	scope              LockScope
+	record             OperationRecord
+	sqliteTx           *Tx
+	sqliteRead         *ReadTx
+	sqliteStagedDocs   map[sqliteDocKey][]byte
+	sqliteStagedGroups map[sqliteGroupKey][]byte
+	sqliteStagedMoves  map[string]string
 
-	// runs belongs to this locked transaction and its read-only views.
 	runs        *reviewRunIndex
 	reviewReads *lockedReviewReads
 }
 
-// OperationID returns the unique journal operation identifier of this transaction.
 func (tx *Transaction) OperationID() string { return tx.record.ID }
 
-// WithTransaction commits all staged writes, or leaves a prepared recovery record
-// on publication failure. No user callback runs during recovery.
 func WithTransaction(root string, scope LockScope, fn func(*Transaction) error, extensions ...TransactionExtension) (err error) {
 	return withTransaction(nil, root, scope, fn, extensions...)
 }
 
-// WithTransactionContext bounds lock contention and preparation. Once a redo
-// intent is published, completion follows the existing non-cancellable journal
-// protocol; OS file operations and crash recovery retain their existing limits.
 func WithTransactionContext(ctx context.Context, root string, scope LockScope, fn func(*Transaction) error, extensions ...TransactionExtension) error {
 	return withTransaction(ctx, root, scope, fn, extensions...)
 }
@@ -108,9 +92,6 @@ func withTransaction(ctx context.Context, root string, scope LockScope, fn func(
 	return withTransactionCheckpoint(ctx, root, scope, nil, fn, extensions...)
 }
 
-// withTransactionCheckpoint is withTransaction with an optional publication
-// checkpoint. A nil checkpoint is the production path; interruption tests use it
-// to stop between the journal write and the commit.
 func withTransactionCheckpoint(ctx context.Context, root string, scope LockScope, checkpoint func(string) error, fn func(*Transaction) error, extensions ...TransactionExtension) (err error) {
 	scope, fn = extendTransaction(scope, fn, extensions)
 	if err = ensureLayout(root); err != nil {
@@ -154,8 +135,7 @@ func withTransactionCheckpoint(ctx context.Context, root string, scope LockScope
 	if scope.ReadOnly {
 		return kanbanError("board.transaction_invalid", "read-only")
 	}
-	// Finalize moved document identity after all producer staging, regardless of
-	// whether Put or Relocate was called first.
+
 	for i := range tx.record.Entries {
 		entry := &tx.record.Entries[i]
 		if entry.From == "" {
@@ -188,6 +168,9 @@ func withTransactionCheckpoint(ctx context.Context, root string, scope LockScope
 	return applyRecord(root, path, &tx.record, scope.warnings)
 }
 func (tx *Transaction) owns(id string) bool {
+	if tx.sqliteRead != nil {
+		return true
+	}
 	for _, v := range tx.scope.Tasks {
 		if v == id {
 			return true
@@ -200,7 +183,18 @@ func (tx *Transaction) touch(id string) error {
 		return kanbanError("board.transaction_invalid", id)
 	}
 	if _, ok := tx.record.Revisions[id]; !ok {
-		v, err := revision(tx.root, id)
+		var v uint64
+		var err error
+		if tx.sqliteRead != nil {
+			var row TaskRow
+			var found bool
+			row, found, err = tx.sqliteRead.GetTaskRow(id)
+			if err == nil && found {
+				v = row.Revision
+			}
+		} else {
+			v, err = revision(tx.root, id)
+		}
 		if err != nil {
 			return err
 		}
@@ -212,8 +206,10 @@ func (tx *Transaction) touch(id string) error {
 	return nil
 }
 
-// Snapshot relocates a task while its shared or exclusive task lock is held.
 func (tx *Transaction) Snapshot(id string) (Snapshot, error) {
+	if tx.sqliteRead != nil {
+		return tx.sqliteReadSnapshot(id)
+	}
 	if !tx.owns(id) {
 		return Snapshot{}, kanbanError("board.transaction_invalid", id)
 	}
@@ -253,7 +249,6 @@ func (tx *Transaction) Snapshot(id string) (Snapshot, error) {
 	return snapshot, nil
 }
 
-// Expect rejects stale revisions and states before staging a mutation.
 func (tx *Transaction) Expect(id, state string, expected uint64) (Snapshot, error) {
 	s, err := tx.Snapshot(id)
 	if err != nil {
@@ -285,8 +280,24 @@ func documentPath(e Entry, name string) (string, error) {
 	return filepath.Join(e.Path, filepath.FromSlash(name)), nil
 }
 
-// Read returns an attachment from the same committed task snapshot.
 func (tx *Transaction) Read(id, name string) (string, error) {
+	if tx.sqliteRead != nil {
+		s, err := tx.Snapshot(id)
+		if err != nil {
+			return "", err
+		}
+		if _, err := documentPath(s.Entry, name); err != nil {
+			return "", err
+		}
+		b, found, err := tx.sqliteRead.ReadDocument(s.Entry.TaskID, name)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			return "", os.ErrNotExist
+		}
+		return string(b), nil
+	}
 	s, err := tx.Snapshot(id)
 	if err != nil {
 		return "", err
@@ -299,8 +310,6 @@ func (tx *Transaction) Read(id, name string) (string, error) {
 	return string(b), err
 }
 
-// Put stages a file replacement or an attachment creation under an existing card.
-// Dedicated producers may publish managed files; CLI Update applies its own gate.
 func (tx *Transaction) Put(id, name, text string) error {
 	if !utf8.ValidString(text) {
 		return kanbanError("board.task_document_is_not_valid_utf_8", name)
@@ -308,7 +317,6 @@ func (tx *Transaction) Put(id, name, text string) error {
 	return tx.putBytes(id, name, []byte(text))
 }
 
-// PutBytes preserves arbitrary attachment bytes through the redo journal.
 func (tx *Transaction) PutBytes(id, name string, data []byte) error {
 	if name == "spec.md" {
 		return tx.Put(id, name, string(data))
@@ -332,6 +340,19 @@ func (tx *Transaction) putBytes(id, name string, data []byte) error {
 	p, err := documentPath(s.Entry, name)
 	if err != nil {
 		return err
+	}
+	if tx.sqliteTx != nil {
+		key := sqliteDocKey{taskID: s.Entry.TaskID, path: name}
+		for existing := range tx.sqliteStagedDocs {
+			if existing.taskID == key.taskID && strings.EqualFold(existing.path, key.path) {
+				return kanbanError("board.transaction_invalid", "duplicate file")
+			}
+		}
+		if err = tx.touch(s.Entry.TaskID); err != nil {
+			return err
+		}
+		tx.sqliteStagedDocs[key] = append([]byte(nil), data...)
+		return nil
 	}
 	if s.Entry.IsDirectory() {
 		if err = tx.stageParents(s.Entry.Path, filepath.Dir(p)); err != nil {
@@ -369,10 +390,6 @@ func (tx *Transaction) putBytes(id, name string, data []byte) error {
 	return nil
 }
 
-// requireNotArchived keeps archived cards final. Every card write is staged by
-// putBytes or Relocate, so checking the committed state there covers update,
-// moves, review publication, dispositions and dispatch records at once, while
-// the move into archived itself still sees the previous state.
 func requireNotArchived(s Snapshot) error {
 	if ks, ok := projectCardManagement(s); ok {
 		if cardmanagement.IsArchived(ks, cardManagementParams(ks)) {
@@ -386,8 +403,6 @@ func requireNotArchived(s Snapshot) error {
 	return nil
 }
 
-// Relocate stages a state move. Form migrations can extend EntryChange without
-// changing the lock, version, visibility or recovery protocol.
 func (tx *Transaction) Relocate(id, state string) error {
 	if !tx.scope.ExclusiveBoard {
 		return kanbanError("board.transaction_invalid", "exclusive board lock required")
@@ -405,6 +420,15 @@ func (tx *Transaction) Relocate(id, state string) error {
 	if err = tx.touch(id); err != nil {
 		return err
 	}
+	if tx.sqliteTx != nil {
+		if s.Entry.State != state {
+			if _, dup := tx.sqliteStagedMoves[s.Entry.TaskID]; dup {
+				return kanbanError("board.transaction_invalid", "duplicate move")
+			}
+			tx.sqliteStagedMoves[s.Entry.TaskID] = state
+		}
+		return nil
+	}
 	from, _ := filepath.Rel(tx.root, s.Entry.Path)
 	to := filepath.Join(state, filepath.Base(s.Entry.Path))
 	if from != to {
@@ -413,9 +437,7 @@ func (tx *Transaction) Relocate(id, state string) error {
 				return kanbanError("board.transaction_invalid", "duplicate move")
 			}
 		}
-		// Recovery compares this text with the bytes at the target, so it is the
-		// text on disk: a legacy card read as English still sits there in Chinese
-		// unless this transaction stages a write of it.
+
 		text, err := readDocument(s.Entry)
 		if err != nil {
 			return err
@@ -430,14 +452,10 @@ func (tx *Transaction) Relocate(id, state string) error {
 	return nil
 }
 
-// ReadSnapshot provides show/update clients an atomic body, location and revision.
 func ReadSnapshot(root, id string) (Snapshot, error) {
 	return ReadSnapshotWithWarnings(root, id, nil)
 }
 
-// ReadSnapshotWithWarnings routes journal advisories to the operation log.
-// The returned Entry retains the log for subsequent reads, moves and writes.
-// A nil log preserves the CLI's stderr presentation.
 func ReadSnapshotWithWarnings(root, id string, warnings *WarningLog) (s Snapshot, err error) {
 	id, err = NormalizeTaskID(id)
 	if err != nil {
@@ -489,8 +507,13 @@ func (tx *Transaction) stageParents(boundary, parent string) error {
 	return nil
 }
 
-// ReadGroup reads a producer-owned control document under the declared group lock.
 func (tx *Transaction) ReadGroup(group, name string) ([]byte, bool, error) {
+	if tx.sqliteRead != nil {
+		if err := validStoreDocumentPath(name); err != nil {
+			return nil, false, err
+		}
+		return tx.sqliteRead.ReadGroupDocument(group, name)
+	}
 	p, err := tx.groupPath(group, name)
 	if err != nil {
 		return nil, false, err
@@ -498,15 +521,13 @@ func (tx *Transaction) ReadGroup(group, name string) ([]byte, bool, error) {
 	return fs.ReadRegularFileIfExists(tx.root, p)
 }
 func (tx *Transaction) groupPath(group, name string) (string, error) {
-	if !containsID(tx.scope.Groups, group) {
+	if tx.sqliteRead == nil && !containsID(tx.scope.Groups, group) {
 		return "", kanbanError("board.transaction_invalid", group)
 	}
 	entry := Entry{Path: control(tx.root, "groups", group), Kind: "large"}
 	return documentPath(entry, name)
 }
 
-// PutGroup publishes a producer-owned checkpoint with task files under the same
-// redo record. The producer validates its schema and expected document version.
 func (tx *Transaction) PutGroup(group, name, text string) error {
 	if !utf8.ValidString(text) {
 		return kanbanError("board.task_document_is_not_valid_utf_8", name)
@@ -517,6 +538,24 @@ func (tx *Transaction) putGroupBytes(group, name string, data []byte) error {
 	text := string(data)
 	if tx.scope.ReadOnly {
 		return kanbanError("board.transaction_invalid", "read-only")
+	}
+	if tx.sqliteTx != nil {
+		if err := validStoreGroupID(group); err != nil {
+			return err
+		}
+		if err := validStoreDocumentPath(name); err != nil {
+			return err
+		}
+		key := sqliteGroupKey{groupID: group, path: name}
+		for existing := range tx.sqliteStagedGroups {
+			if existing.groupID == key.groupID && strings.EqualFold(existing.path, key.path) {
+				return kanbanError("board.transaction_invalid", "duplicate file")
+			}
+		}
+		copied := make([]byte, len(data))
+		copy(copied, data)
+		tx.sqliteStagedGroups[key] = copied
+		return nil
 	}
 	p, err := tx.groupPath(group, name)
 	if err != nil {

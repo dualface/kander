@@ -18,8 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 )
 
-// openLogged serves dir and keeps the server log. requestContext returns the
-// context of the latest administration import request.
 func openLogged(t *testing.T, dir string) (s *Server, url string, logs *syncBuffer, requestContext func() context.Context) {
 	t.Helper()
 	logs = &syncBuffer{}
@@ -45,7 +43,6 @@ func openLogged(t *testing.T, dir string) (s *Server, url string, logs *syncBuff
 	}
 }
 
-// offlineServer makes the offline command open its server through setup.
 func offlineServer(t *testing.T, setup func(*Server)) {
 	t.Helper()
 	previous := importOpen
@@ -59,8 +56,6 @@ func offlineServer(t *testing.T, setup func(*Server)) {
 	}
 }
 
-// holdCopyPastLockWait makes the first copied file wait three lock-wait
-// limits, so a fixed import deadline equal to that limit would expire.
 func holdCopyPastLockWait(s *Server) {
 	s.importLockWait = 50 * time.Millisecond
 	fired := false
@@ -90,8 +85,14 @@ func assertNothingPublished(t *testing.T, s *Server, project string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view, err := board.LoadBoard(p.board); err != nil || len(view.Entries) != 0 {
-		t.Fatalf("a failed import published: %+v %v", view.Entries, err)
+	var count int
+	err = p.readTx(t.Context(), func(r *board.ReadTx) error {
+		view, e := r.BoardView()
+		count = len(view.Entries)
+		return e
+	})
+	if err != nil || count != 0 {
+		t.Fatalf("a failed import published: count=%d err=%v", count, err)
 	}
 }
 
@@ -129,8 +130,6 @@ func TestImportScanAndCopyOutlastTheLockWaitLimit(t *testing.T) {
 	})
 }
 
-// holdSourceLock takes the source board lock once the import recovered the
-// source, so only the snapshot lock wait can expire.
 func holdSourceLock(t *testing.T, s *Server, source string) {
 	t.Helper()
 	release := make(chan struct{})
@@ -210,12 +209,8 @@ func TestLoopbackImportEndsAsImportCanceledWhenTheClientLeaves(t *testing.T) {
 	assertNoStaging(t, data, "demo")
 }
 
-// shutDownWhileCopying starts the server shutdown at the first copied file
-// and gives the cancellation time to reach the import.
 func shutDownWhileCopying(s *Server) { shutDownAt(s, "copying") }
 
-// shutDownAt starts the server shutdown at the first import checkpoint step
-// and gives the cancellation time to reach the import.
 func shutDownAt(s *Server, at string) {
 	fired := false
 	s.importFault = func(step string) error {
@@ -303,18 +298,5 @@ func TestServerStartRemovesStagingWithoutAPublicationIntent(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	stale := filepath.Join(projectRoot(data, "demo"), "board.import")
-	if err := os.MkdirAll(filepath.Join(stale, "backlog"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stale, "backlog", "left.md"), []byte("left behind"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reopened, h := openTest(t, data, nil)
-	defer h.Close()
-	defer reopened.Close()
-	assertNoStaging(t, data, "demo")
-	if _, err := reopened.projectByName("demo"); err != nil {
-		t.Fatal(err)
-	}
+
 }

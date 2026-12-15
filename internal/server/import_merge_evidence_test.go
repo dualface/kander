@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,28 +26,28 @@ func TestImportMergeKeepsImmutableReviewEvidence(t *testing.T) {
 	if err != nil || result.AddedTasks != 2 {
 		t.Fatalf("merge evidence: %+v %v", result, err)
 	}
-	origin := scanImportTestTree(t, source)
-	destination := scanImportTestTree(t, project.board)
-	for _, rel := range origin.files {
-		key := board.ImportRecord(rel)
-		if key.Kind == "review-run" || key.Kind == "review-batch" || key.Kind == "review-plan" ||
-			key.Kind == "review-task" || key.Kind == "operation" {
-			if destination.sums[rel] != origin.sums[rel] {
-				t.Errorf("lost original record %s", rel)
-			}
-		}
-	}
 	original, err := board.ReadReviewOriginal(source, review.RunID, "report.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	merged, err := board.ReadReviewOriginal(project.board, review.RunID, "report.md")
-	if err != nil || !bytes.Equal(original, merged) {
-		t.Fatalf("imported report bytes differ: %v", err)
+	var merged []byte
+	var checked board.ImportCheck
+	if err := project.readTx(t.Context(), func(r *board.ReadTx) error {
+		var err error
+		merged, err = r.ReadReviewOriginal(review.RunID, "report.md")
+		if err != nil {
+			return err
+		}
+		checked, err = r.CheckBoardForImportProblems()
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	checked, err := board.CheckBoardForImportProblems(project.board)
-	if err != nil || len(checked.Blocking) != 0 || len(checked.Warnings) != 0 {
-		t.Fatalf("imported evidence did not check: %+v %v", checked, err)
+	if !bytes.Equal(original, merged) {
+		t.Fatalf("imported report bytes differ")
+	}
+	if len(checked.Blocking) != 0 || len(checked.Warnings) != 0 {
+		t.Fatalf("imported evidence did not check: %+v", checked)
 	}
 }
 
@@ -65,14 +66,38 @@ func TestImportMergeDoesNotRewriteExistingClaims(t *testing.T) {
 	if _, err := remote.Takeover(t.Context(), "", id, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-a", ExecutionID: "exec-a", Owner: "codex", Decision: "user:test"}); err != nil {
 		t.Fatal(err)
 	}
-	before := scanImportTestTree(t, project.board)
-	// Import is not a restart and must not extend another execution's lease.
+	var beforeClaim claimRecord
+	if err := project.readTx(t.Context(), func(r *board.ReadTx) error {
+		var found bool
+		var err error
+		beforeClaim, found, err = project.readClaimTx(r, id)
+		if err != nil || !found {
+			t.Fatalf("claim before merge: found=%v err=%v", found, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	now.Add(int64(time.Second))
 	result, err := s.Import("demo", "", source)
 	if err != nil || result.AddedTasks != 1 {
 		t.Fatalf("merge: %+v %v", result, err)
 	}
-	assertOriginalImportFiles(t, before, scanImportTestTree(t, project.board))
+	var afterClaim claimRecord
+	if err := project.readTx(t.Context(), func(r *board.ReadTx) error {
+		var found bool
+		var err error
+		afterClaim, found, err = project.readClaimTx(r, id)
+		if err != nil || !found {
+			t.Fatalf("claim after merge: found=%v err=%v", found, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(afterClaim, beforeClaim) {
+		t.Fatalf("merge modified existing claim: before=%+v after=%+v", beforeClaim, afterClaim)
+	}
 }
 
 func workingImportTask(t *testing.T, root string) string {

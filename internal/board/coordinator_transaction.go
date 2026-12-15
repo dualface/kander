@@ -27,10 +27,11 @@ func LookupCoordinatorCheckpoint(ctx context.Context, root, group string) (check
 	return
 }
 
-// CollectCoordinatorGitFacts captures the producer facts a Git-capable client
-// must verify. Reconciliation repeats the pass before accepting those verdicts.
-// It writes no checkpoint and executes no Git or terminal command.
 func CollectCoordinatorGitFacts(ctx context.Context, root string, r CoordinatorReconcile) (facts []CoordinatorGitFacts, err error) {
+	return collectCoordinatorGitFactsWithRunner(ctx, fileTxRunner(root), r)
+}
+
+func collectCoordinatorGitFactsWithRunner(ctx context.Context, runFn txRunner, r CoordinatorReconcile) (facts []CoordinatorGitFacts, err error) {
 	ids := make([]string, 0, len(r.Members))
 	for id := range r.Members {
 		ids = append(ids, id)
@@ -40,15 +41,13 @@ func CollectCoordinatorGitFacts(ctx context.Context, root string, r CoordinatorR
 		return nil, coordinatorError("members required")
 	}
 	scope := LockScope{Groups: []string{r.GroupID, reviewControlGroup, dispatchRegistry, taskStartGroup}, Tasks: ids, ReadOnly: true, validateMutable: true}
-	err = WithTransactionContext(ctx, root, scope, func(tx *Transaction) error {
+	err = runFn(ctx, scope, func(tx *Transaction) error {
 		_, _, err := reconcileCheckpoint(ctx, tx, r, ids, &coordinatorPass{group: r.GroupID, verify: func(_ context.Context, value CoordinatorGitFacts) error { facts = append(facts, value); return nil }})
 		return err
 	})
 	return
 }
 
-// CurrentExecutionInTransaction reads the producer's ledger while its start
-// group and task locks are held. Service gates never call a nested board API.
 func (tx *Transaction) CurrentExecutionInTransaction(id string) (ExecutionView, error) {
 	s, err := tx.Snapshot(id)
 	if err != nil {

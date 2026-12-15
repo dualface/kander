@@ -36,8 +36,8 @@ func TestStandaloneReviewReclaimEndToEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		launcherStart bool
-		priorLease    string // api.ClaimLapsed, api.ClaimLost, or api.ClaimReleased
-		borrowExecID  bool   // true: carry another task's KANDER_EXECUTION_ID with a locked receipt
+		priorLease    string
+		borrowExecID  bool
 	}{
 		{"launcher-started-lapsed", true, api.ClaimLapsed, false},
 		{"launcher-started-lost-with-borrowed-exec", true, api.ClaimLost, true},
@@ -75,18 +75,30 @@ func TestStandaloneReviewReclaimEndToEnd(t *testing.T) {
 				testassert.NoErr(t, err)
 				testassert.NoErr(t, testassert.ErrOf(otherProj.Execution(t.Context(), "", f.card.TaskID, api.ExecutionUpdate{Action: api.ExecutionRelease, Decision: "user: release prior holder", ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &api.AgentObservation{Status: "stopped", ObservedAt: time.Now().UTC()}}, proof1)))
 			case api.ClaimReleased:
-				// Seed the prior server claim record into released (matching server-side
-				// released status before CLI reclaim).
-				claimFile := filepath.Join(f.session.Info.BoardPath, ".kander", "groups", "00000000-service-group", "claims", f.card.TaskID+".json")
-				raw, err := os.ReadFile(claimFile)
-				testassert.NoErr(t, err, "read claim record")
-				var stored map[string]any
-				testassert.NoErr(t, json.Unmarshal(raw, &stored), "unmarshal claim record")
-				stored["status"] = api.ClaimReleased
-				stored["expires_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-				updated, err := json.MarshalIndent(stored, "", "  ")
-				testassert.NoErr(t, err, "marshal claim record")
-				testassert.NoErr(t, os.WriteFile(claimFile, updated, 0o600), "write released claim record")
+				store, err := board.OpenStore(f.session.Info.BoardPath)
+				testassert.NoErr(t, err, "open project store")
+				nowText := time.Now().UTC().Format(time.RFC3339Nano)
+				testassert.NoErr(t, store.Write(t.Context(), func(tx *board.Tx) error {
+					sc, found, err := tx.GetClaim(f.card.TaskID)
+					if err != nil || !found {
+						return fmt.Errorf("read claim record: found=%t err=%v", found, err)
+					}
+					var stored map[string]any
+					if err := json.Unmarshal(sc.Payload, &stored); err != nil {
+						return err
+					}
+					stored["status"] = api.ClaimReleased
+					stored["expires_at"] = nowText
+					updated, err := json.Marshal(stored)
+					if err != nil {
+						return err
+					}
+					sc.Status = api.ClaimReleased
+					sc.ExpiresAt = nowText
+					sc.Payload = updated
+					return tx.PutClaim(sc)
+				}))
+				testassert.NoErr(t, store.Close())
 			default:
 				offset.Store(int64(api.DefaultTTL + time.Minute))
 			}
@@ -107,7 +119,7 @@ func TestStandaloneReviewReclaimEndToEnd(t *testing.T) {
 				testassert.NoErr(t, journal.Save())
 				receiptPath := journal.Path
 				testassert.NoErr(t, journal.Close())
-				// Hold the other task's lock to prove reclaim + self-claim release never touch it.
+
 				lockFile, err := fs.OpenLockFile(f.session.Home, receiptPath+".lock")
 				testassert.NoErr(t, err)
 				defer lockFile.Close()
@@ -132,19 +144,16 @@ func TestStandaloneReviewReclaimEndToEnd(t *testing.T) {
 			cred, found, err := f.session.Credential(f.card.TaskID)
 			testassert.False(t, err != nil || !found || cred.Session != "" || cred.Window != "" || cred.AgentPID != 0, "unexpected credential after reclaim: found=%t err=%v %+v", found, err, cred)
 
-			// notify and plain resume hit the self-claim path (NOT unfinished-start takeover/pending).
 			want := config.Text("launch.self_claim_has_no_session", f.card.TaskID, board.ExecutionReclaim)
 			probe := stubProbe(t, observedAs("unknown", false))
 			f.refusedNotify(t, want)
 			f.refusedResume(t, want)
 			testassert.Eq(t, probe.calls.Load(), 0, "notify/resume ran")
 
-			// resume --agent on holding host directs the user to release first via self-claim path.
 			wantReleaseFirst := config.Text("remote.self_claim_release_first", f.card.TaskID, board.ExecutionReclaim)
 			code, stdout, stderr = f.resume("--agent", "claude", "--decision", reclaimDecision, "--message", "Take over")
 			testassert.False(t, code != 1 || strings.TrimSpace(stderr) != "kander: "+wantReleaseFirst, "resume --agent before release: exit %d\nstdout=%s\nstderr=%s\nwant %s", code, stdout, stderr, wantReleaseFirst)
 
-			// resume --release --decision succeeds via declaredSelfClaimStop without probing.
 			f.release(t)
 		})
 	}
@@ -214,7 +223,6 @@ func TestGroupMemberReviewReclaimAndCoordinatorReconcileEndToEnd(t *testing.T) {
 	}, groupProof)
 	testassert.NoErr(t, err)
 
-	// Prepare and cancel a dispatch on the review member so it has a released binding.
 	disp, err := otherProj.DispatchAction(t.Context(), "", f.card.TaskID, "prepare", api.DispatchCommand{
 		CardRevision: reviewed.Revision,
 		Input: &board.DispatchInput{
@@ -293,11 +301,11 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 		testassert.CheckNotContains(t, prompt, forbidden)
 	}
 	testassert.Eq(t, mustRead(t, filepath.Join(imported.Path, "spec.md")), before, "launch changed card")
-	// Missing CardSnapshot must be rejected without touching a local board.
+
 	missingSnapshot := request
 	missingSnapshot.CardSnapshot = nil
 	testassert.Err(t, testassert.ErrOf(StartTriage(missingSnapshot)), "nil CardSnapshot accepted")
-	// The launch layer also refuses terminal handover, even outside the TUI.
+
 	fgRequest := request
 	fgRequest.Launcher = "foreground"
 	testassert.Err(t, testassert.ErrOf(StartTriage(fgRequest)), "foreground accepted")
@@ -306,8 +314,6 @@ func TestRefinementLaunchUsesCardLanguageAndLimitedAuthority(t *testing.T) {
 	}
 }
 
-// A program-status backend identifies the live agent independently of the
-// session marker. Wrap the tmux fake's marker storage to model that distinction.
 type adoptionProgramBackend struct{ capsBackend }
 
 func (b adoptionProgramBackend) PaneFacts(ctx context.Context, conn terminal.Conn, pane string) (terminal.PaneFacts, error) {
@@ -422,55 +428,57 @@ func requireRepairedAdoption(t *testing.T, service *remote.Session, state api.Ex
 	testassert.False(t, repairs != 1 || repairSeq >= adoptSeq, "repairs = %d, transition sequence repair = %d, adopt = %d", repairs, repairSeq, adoptSeq)
 }
 
-// Read transition originals from this test's in-process service, not from the
-// caller's checkout or client board path.
 func adoptionTransitions(t *testing.T, service *remote.Session, task string) []board.ExecutionTransition {
 	t.Helper()
-	dir := filepath.Join(service.Info.BoardPath, ".kander", "groups", "00000000-start-group", task, "transitions")
-	files, err := os.ReadDir(dir)
+	var transitions []board.ExecutionTransition
+	err := board.WithReadOnlySnapshot(service.Info.BoardPath, func(r *board.ReadTx) error {
+		prefix := task + "/transitions/"
+		docs, err := r.ListGroupDocuments("00000000-start-group", prefix)
+		if err != nil {
+			return err
+		}
+		for _, doc := range docs {
+			data, found, err := r.ReadGroupDocument("00000000-start-group", doc)
+			if err != nil || !found {
+				return err
+			}
+			var tr board.ExecutionTransition
+			if err := json.Unmarshal(data, &tr); err != nil {
+				return err
+			}
+			transitions = append(transitions, tr)
+		}
+		return nil
+	})
 	testassert.NoErr(t, err)
-	transitions := make([]board.ExecutionTransition, 0, len(files))
-	for _, file := range files {
-		transition := testkit.ReadJSON[board.ExecutionTransition](t, filepath.Join(dir, file.Name()))
-		transitions = append(transitions, transition)
-	}
 	return transitions
 }
 
-// verbWrapper formats its cause with %v and still exposes it through Unwrap.
 type verbWrapper struct{ err error }
 
 func (w verbWrapper) Error() string { return fmt.Sprintf("verify delivery: %v", w.err) }
 func (w verbWrapper) Unwrap() error { return w.err }
 
-// rewordedError replaces the text of its cause, so the cause text is not a
-// substring of the outer text.
 type rewordedError struct{ err error }
 
 func (w rewordedError) Error() string { return "the delivery cannot be used" }
 func (w rewordedError) Unwrap() error { return w.err }
 
-// TestCoordinatorGitCheckCarriesNoGitDiagnostic proves the verdict that leaves
-// this machine in a reconcile request has the text of an error without Git
-// diagnostics, for every way a caller can wrap a Git error.
 func TestCoordinatorGitCheckCarriesNoGitDiagnostic(t *testing.T) {
 	t.Setenv(config.EnvLang, "en")
 	t.Setenv(config.EnvLangCLI, "1")
-	// Git translates its messages, and the diagnostic below is matched by its
-	// English wording.
+
 	t.Setenv("LC_ALL", "C")
 	t.Setenv("LANGUAGE", "C")
 	dir := t.TempDir()
 	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
 		t.Skipf("git init: %v: %s", err, out)
 	}
-	// The repository has no origin, so the first Git call of FetchCommit fails
-	// with a message that names the missing remote.
+
 	gitErr := (&remote.Session{}).FetchCommit(t.Context(), dir, strings.Repeat("a", 40))
 	testassert.Err(t, gitErr, "FetchCommit succeeded without a remote")
 	plain := config.Text("remote.git_unverified")
-	// The language of the catalog is process-wide state another test may have
-	// fixed, so the diagnostic is identified by Git's own wording.
+
 	const diagnostic = "No such remote 'origin'"
 	testassert.False(t, !strings.HasPrefix(gitErr.Error(), plain) || !strings.Contains(gitErr.Error(), diagnostic), "local error %q lacks the diagnostic %q after %q", gitErr, diagnostic, plain)
 
@@ -499,14 +507,12 @@ func TestCoordinatorGitCheckCarriesNoGitDiagnostic(t *testing.T) {
 	}
 }
 
-// TestCoordinatorGitCheckCarriesNoTransportCause proves a Git process that did
-// not run to its end is local text with its cause and server text without it.
 func TestCoordinatorGitCheckCarriesNoTransportCause(t *testing.T) {
 	t.Setenv(config.EnvLang, "en")
 	t.Setenv(config.EnvLangCLI, "1")
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	// A valid SHA makes the first Git call of FetchCommit run under ctx.
+
 	err := (&remote.Session{}).FetchCommit(ctx, t.TempDir(), strings.Repeat("a", 40))
 	testassert.ErrIs(t, err, context.DeadlineExceeded, "FetchCommit")
 	plain := config.Text("remote.git_interrupted")
@@ -515,9 +521,6 @@ func TestCoordinatorGitCheckCarriesNoTransportCause(t *testing.T) {
 	testassert.False(t, check.Error != plain, "Error = %q, want %q", check.Error, plain)
 }
 
-// wrapUpFixture is a wrap-up fact of a two-member group integrated into v2,
-// with the service records served by a stub and the Git facts held by a real
-// origin. The checkout runs the verification.
 type wrapUpFixture struct {
 	t                  *testing.T
 	bare, checkout     string
@@ -607,9 +610,6 @@ func (f *wrapUpFixture) noUnexpectedRequests() {
 	testassert.Eq(f.t, len(f.unexpectedRequests), 0, "unexpected service requests")
 }
 
-// A wrap-up fact is verified in full once: one read of the integration
-// execution, one read of each member delivery, no fetch repeated with the
-// same arguments, and one more observation of the target ref.
 func TestReconcileVerifiesAWrapUpFactOnce(t *testing.T) {
 	f := newWrapUpFixture(t)
 	log := installFakeGit(t)
@@ -638,8 +638,6 @@ func TestReconcileVerifiesAWrapUpFactOnce(t *testing.T) {
 	testassert.CheckEq(t, targetObservations, 2, "target observations")
 }
 
-// A target that was rewound after the full verification fails the fact, as
-// the second full verification did before.
 func TestReconcileWrapUpRecheckFindsARewoundTarget(t *testing.T) {
 	f := newWrapUpFixture(t)
 	installFakeGit(t)
@@ -651,8 +649,6 @@ func TestReconcileWrapUpRecheckFindsARewoundTarget(t *testing.T) {
 	f.noUnexpectedRequests()
 }
 
-// An observation of the target ref that exceeds its own deadline is no
-// verdict: the verification fails before any reconcile request.
 func TestReconcileWrapUpTargetDeadlineIsNoVerdict(t *testing.T) {
 	f := newWrapUpFixture(t)
 	installFakeGit(t)

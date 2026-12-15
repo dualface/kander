@@ -598,7 +598,7 @@ func (tx *Tx) PrepareDispatch(input DispatchInput) (Dispatch, error) {
 	if err := tx.putDispatchTx(d); err != nil {
 		return Dispatch{}, err
 	}
-	intentBytes, err := json.MarshalIndent(input, "", "  ")
+	intentBytes, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
 		return Dispatch{}, err
 	}
@@ -761,7 +761,7 @@ func (tx *Tx) requireExecutionTx(s Snapshot, auth ExecutionAuthorization, author
 	if !v.state.Bound {
 		return nil
 	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, auth.DispatchID)
+	d, err := tx.ReadDispatchFull(s.Entry.TaskID, auth.DispatchID)
 	if err != nil {
 		return err
 	}
@@ -777,7 +777,7 @@ func (tx *Tx) validateWrapUpUpdateTx(s Snapshot, o UpdateOptions) error {
 	if !v.state.Bound {
 		return nil
 	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, v.binding.DispatchID)
+	d, err := tx.ReadDispatchFull(s.Entry.TaskID, v.binding.DispatchID)
 	if err != nil {
 		return err
 	}
@@ -798,7 +798,7 @@ func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions
 		}
 		return false, false, nil
 	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, v.binding.DispatchID)
+	d, err := tx.ReadDispatchFull(s.Entry.TaskID, v.binding.DispatchID)
 	if err != nil {
 		return false, false, err
 	}
@@ -826,6 +826,11 @@ func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions
 		d.State = DispatchAccepted
 		d.Accepted = &DispatchReceipt{At: tx.now, CardRevision: s.Revision + 1, State: "working"}
 		d.Revision++
+		if raw, err := json.MarshalIndent(*d.Accepted, "", "  "); err != nil {
+			return false, false, err
+		} else if err := tx.PutDocumentNoBump(d.Input.TaskID, dispatchPath(d.Input.ID, "accepted-"+strconv.FormatUint(d.Authorization.Epoch, 10)), append(raw, '\n')); err != nil {
+			return false, false, err
+		}
 		return false, false, tx.putDispatchTx(d)
 	case (target == "review" || target == "done") && s.Entry.State == "working":
 		if d.State == DispatchCompleted {
@@ -843,6 +848,11 @@ func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions
 			Disposition:    options.Disposition,
 		}
 		d.Revision++
+		if raw, err := json.MarshalIndent(*d.Completed, "", "  "); err != nil {
+			return false, false, err
+		} else if err := tx.PutDocumentNoBump(d.Input.TaskID, dispatchPath(d.Input.ID, "completed-"+strconv.FormatUint(d.Authorization.Epoch, 10)), append(raw, '\n')); err != nil {
+			return false, false, err
+		}
 		return false, true, tx.putDispatchTx(d)
 	default:
 		return false, false, dispatchError(d.Input.ID)

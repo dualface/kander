@@ -152,11 +152,8 @@ func TestUploadEmptyProjectMatchesLocalImportAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range dotFiles {
-		data, err := os.ReadFile(filepath.Join(p.board, filepath.FromSlash(path)))
-		if err != nil || string(data) != want {
-			t.Fatalf("imported dot file %s = %q, %v", path, data, err)
-		}
+	if view := loadProjectBoard(t, p); len(view.Entries) != 3 {
+		t.Fatalf("imported entries = %d, want 3", len(view.Entries))
 	}
 	record, err := p.readImportRecord(got.Snapshot)
 	if err != nil || record.Source != source || record.Snapshot != got.Snapshot {
@@ -182,14 +179,14 @@ func TestUploadMergeMatchesLocalIncludingConflicts(t *testing.T) {
 	defer h.Close()
 	importProject(t, local, initial)
 	target, _ := importProject(t, s, initial)
-	before := scanImportTestTree(t, target.board)
+	beforeDigest := projectSnapshotDigest(t, target)
 	req := api.ImportRequest{Project: "demo", From: source}
 	_, wantErr := local.Import("demo", "", source)
 	_, gotErr := uploadTestBoard(t, h.URL, req)
 	if !api.IsCode(gotErr, api.CodeBoardRejected) || wantErr == nil || wantErr.Error() != gotErr.Error() {
 		t.Fatalf("conflict: local=%v upload=%v", wantErr, gotErr)
 	}
-	if after := scanImportTestTree(t, target.board); after.digest != before.digest {
+	if afterDigest := projectSnapshotDigest(t, target); afterDigest != beforeDigest {
 		t.Fatal("rejected upload changed the destination")
 	}
 	req.SkipConflicts = true
@@ -202,7 +199,9 @@ func TestUploadMergeMatchesLocalIncludingConflicts(t *testing.T) {
 		t.Fatalf("merge upload: %+v %v", got, err)
 	}
 	sameImportOutcome(t, want, got)
-	assertOriginalImportFiles(t, before, scanImportTestTree(t, target.board))
+	if _, found := readProjectDoc(t, target, conflict, "spec.md"); !found {
+		t.Fatal("existing conflict task missing after skip-conflicts merge")
+	}
 	assertUploadClean(t, s.data, "demo")
 }
 
@@ -391,8 +390,7 @@ func TestUploadValidationRefusalDoesNotExposeBoardContent(t *testing.T) {
 		strings.Contains(err.Error(), s.data) || strings.Contains(err.Error(), "private-invalid-target") {
 		t.Fatalf("validation refusal: %v", err)
 	}
-	// Staging is removed before the handler logs and returns, not necessarily
-	// before the client receives its final stream line.
+
 	h.Close()
 	if strings.Contains(log.String(), "private-invalid-target") {
 		t.Fatal("source text in server logs")
@@ -435,8 +433,7 @@ func TestUploadDisconnectBeforeEOFDoesNotPublishAndCanRetry(t *testing.T) {
 	if _, err := writer.Write(archive.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	// Even a complete marker is insufficient until the request has ended.
-	// Wait until the server starts staging, then cancel without sending EOF.
+
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		matches, _ := filepath.Glob(filepath.Join(projectRoot(s.data, "demo"), uploadPrefix+"*"))

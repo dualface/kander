@@ -24,7 +24,6 @@ import (
 	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
-// gcClock is a test clock the server consults for receipts and the gc.
 type gcClock struct{ at atomic.Int64 }
 
 func (c *gcClock) now() time.Time          { return time.Unix(0, c.at.Load()) }
@@ -64,7 +63,6 @@ func (f *gcFixture) project(name string) *client.Project {
 	return c.Project(p.ID)
 }
 
-// gc sends one gc request through the client with the administration token.
 func (f *gcFixture) gc(req api.ServerGCRequest) (api.ServerGCReport, error) {
 	c, err := client.New(f.http.URL, "gc-host")
 	if err != nil {
@@ -97,8 +95,6 @@ func gcTodoTask(t *testing.T, p *client.Project, slug, group string) api.Task {
 	return task
 }
 
-// receiptFiles maps each receipt file of the project, the liveness slots as
-// live/<name>, to its operation and status.
 func receiptFiles(t *testing.T, s *Server, name string) map[string]string {
 	t.Helper()
 	info, err := s.projectByName(name)
@@ -106,22 +102,22 @@ func receiptFiles(t *testing.T, s *Server, name string) map[string]string {
 		t.Fatal(err)
 	}
 	p, _ := s.project(info.ID)
-	dir := filepath.Join(p.root, servicePath("receipts"))
-	names, err := receiptNames(p.root, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	out := map[string]string{}
-	for _, name := range names {
-		data, err := os.ReadFile(receiptNamePath(p.root, name))
+	if err := p.readTx(t.Context(), func(rd *board.ReadTx) error {
+		rows, err := rd.ListReceipts()
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		var r receipt
-		if err := json.Unmarshal(data, &r); err != nil {
-			t.Fatal(err)
+		for _, row := range rows {
+			var r receipt
+			if err := json.Unmarshal(row.Payload, &r); err != nil {
+				return err
+			}
+			out[strings.TrimPrefix(row.ReceiptKey, "receipts/")] = r.Status + " " + r.Operation
 		}
-		out[name] = r.Status + " " + r.Operation
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }
@@ -137,10 +133,6 @@ func notServerError(t *testing.T, label string, err error) {
 	}
 }
 
-// dataFiles snapshots the contents of every file below dir, except the data
-// directory lock. A running server holds a byte-range lock on that file, and on
-// Windows a read through another handle fails with a lock violation; the lock
-// file holds no data, so leaving it out loses nothing.
 func dataFiles(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	lock := filepath.Join(dir, servicectl.DataLockName)
@@ -216,11 +208,6 @@ func mapsEqual(a, b map[string]string) bool {
 	return true
 }
 
-// A client sends the next gc as soon as the previous one answered (the dry
-// run, then the run), so the server must have released its one-gc slot by
-// the time it answers. The hook holds the first gc goroutine after it handed
-// over its report until the second request returned, so a release that
-// happens only when the goroutine exits refuses the second request every time.
 func TestServerGCAcceptsTheNextGCAfterAnAnswer(t *testing.T) {
 	f := newGCFixture(t)
 	f.project("demo")
@@ -346,23 +333,22 @@ func TestReceiptBindings(t *testing.T) {
 	}
 }
 
-// writeReceipt stores a receipt at the legacy path of its key; gc treats
-// every receipt file alike.
 func writeReceipt(t *testing.T, s *Server, name string, r receipt) string {
 	t.Helper()
 	info, _ := s.projectByName(name)
 	p, _ := s.project(info.ID)
-	if err := writeJSON(p.root, legacyReceiptPath(r.Key), r); err != nil {
+	at := legacyReceipt(r.Key)
+	if err := p.writeReceipt(at, r); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Base(legacyReceiptPath(r.Key))
+	return filepath.Base(at.key())
 }
 
 func TestServerGCExpiresReceipts(t *testing.T) {
 	f := newGCFixture(t)
 	p := f.project("demo")
 	ctx := t.Context()
-	// A: claimed, observed, then archived. C: claimed and observed, still working. B: open in todo.
+
 	a := gcTodoTask(t, p, "alpha", "20261101-closed-group")
 	grantA, err := p.Claim(ctx, "", a.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "gc-host", ExecutionID: "exec-a", Owner: "claude"})
 	if err != nil {
@@ -412,14 +398,12 @@ func TestServerGCExpiresReceipts(t *testing.T) {
 	}
 	request := api.ServerGCRequest{OlderThan: "48h", LogKeep: 1 << 20}
 
-	// 23 hours: no liveness receipt is due yet, and nothing else is.
 	f.clock.advance(23 * time.Hour)
 	report, err := f.gc(request)
 	if err != nil || report.Projects[0].Receipts.Files != 0 || !mapsEqual(initial, receiptFiles(t, f.s, "demo")) {
 		t.Fatalf("23h: %+v %v", report, err)
 	}
 
-	// 25 hours: both liveness receipts go; the dry run plans exactly what the run removes.
 	f.clock.advance(2 * time.Hour)
 	request.DryRun = true
 	plan, err := f.gc(request)
@@ -439,12 +423,9 @@ func TestServerGCExpiresReceipts(t *testing.T) {
 	_, err = p.ObserveAgent(ctx, "observe-c", c.TaskID, observeC, proofC)
 	notServerError(t, "replayed liveness receipt", err)
 
-	// 49 hours: the receipts bound to the archived card go; the open card, the pending
-	// receipt, and unbound creation receipts stay.
 	f.clock.advance(24 * time.Hour)
 	report, err = f.gc(request)
-	// The replayed observation wrote a new liveness receipt at 25 hours; it is due as
-	// well. Group receipts stay even when every member is archived.
+
 	if err != nil || report.Projects[0].Receipts.Files != boundA+1 || report.Incomplete() {
 		t.Fatalf("49h: %+v %v (want %d)", report, err, boundA+1)
 	}
@@ -476,8 +457,132 @@ func TestServerGCExpiresReceipts(t *testing.T) {
 
 	info, _ := f.s.projectByName("demo")
 	project, _ := f.s.project(info.ID)
-	if code, _, problems, err := board.CheckBoardForImport(project.board); err != nil || code != 0 {
-		t.Fatalf("check after gc: %d %v %v", code, problems, err)
+	if err := project.readTx(t.Context(), func(rd *board.ReadTx) error {
+		if code, _, problems, err := rd.CheckBoardForImport(); err != nil || code != 0 {
+			t.Fatalf("check after gc: %d %v %v", code, problems, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerGCReceiptRetentionAllFiveBranches(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	olderThan := 24 * time.Hour
+	const (
+		todoID     = "20261215-todo-task"
+		doneID     = "20261215-done-task"
+		trashID    = "20261215-trash-task"
+		archivedID = "20261215-archived-task"
+		endedGrp   = "20261215-ended-group"
+		openGrp    = "20261215-open-group"
+	)
+	store, err := board.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		spec := func(title, group string) string {
+			line := ""
+			if group != "" {
+				line = "- TASK_GROUP: " + group + "\n"
+			}
+			return "# " + title + "\n\n- TYPE: Chore\n- SIZE: small\n" + line
+		}
+		if err := tx.PutTaskRaw(todoID, "todo", 1, "", false, spec("Todo", openGrp), "null"); err != nil {
+			return err
+		}
+		if err := tx.PutTaskRaw(doneID, "done", 1, "", false, spec("Done", ""), "null"); err != nil {
+			return err
+		}
+		if err := tx.PutTaskRaw(trashID, "trash", 1, "", false, spec("Trash", endedGrp), "null"); err != nil {
+			return err
+		}
+		return tx.PutTaskRaw(archivedID, "archived", 1, "", false, spec("Archived", endedGrp), "null")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	old := now.Add(-48 * time.Hour)
+	young := now.Add(-1 * time.Hour)
+	cases := []struct {
+		name string
+		rec  receipt
+		want bool
+	}{
+		{"branch1 pending kept", receipt{Status: receiptPending, Operation: "observation:" + todoID, CreatedAt: old}, false},
+		{"branch1 zero timestamp kept", receipt{Status: receiptDone, Operation: "observation:" + todoID}, false},
+		{"branch2 liveness young kept", receipt{Status: receiptDone, Operation: "observation:" + todoID, CreatedAt: young}, false},
+		{"branch2 liveness 24h expired", receipt{Status: receiptDone, Operation: "observation:" + todoID, CreatedAt: old}, true},
+		{"branch2 group-observation 24h expired", receipt{Status: receiptDone, Operation: "group-observation:" + openGrp, CreatedAt: old}, true},
+		{"branch3 claim on todo kept", receipt{Status: receiptDone, Operation: "claim:" + todoID, CreatedAt: old}, false},
+		{"branch3 claim on done expired", receipt{Status: receiptDone, Operation: "claim:" + doneID, CreatedAt: old}, true},
+		{"branch3 takeover on trash expired", receipt{Status: receiptDone, Operation: "takeover:" + trashID, CreatedAt: old}, true},
+		{"branch3 reclaim on archived expired", receipt{Status: receiptDone, Operation: "reclaim:" + archivedID, CreatedAt: old}, true},
+		{"branch3 confirm on done expired", receipt{Status: receiptDone, Operation: "confirm:" + doneID, CreatedAt: old}, true},
+		{"branch3 claim young kept", receipt{Status: receiptDone, Operation: "claim:" + doneID, CreatedAt: young}, false},
+		{"branch4 move on done kept", receipt{Status: receiptDone, Operation: "move:" + doneID, CreatedAt: old}, false},
+		{"branch4 move on trash kept", receipt{Status: receiptDone, Operation: "move:" + trashID, CreatedAt: old}, false},
+		{"branch4 move on archived expired", receipt{Status: receiptDone, Operation: "move:" + archivedID, CreatedAt: old}, true},
+		{"branch4 assign on archived expired", receipt{Status: receiptDone, Operation: "assign:" + archivedID, CreatedAt: old}, true},
+		{"branch5 group-release ended 200 expired", receipt{Status: receiptDone, Operation: "group-release:" + endedGrp, HTTP: http.StatusOK, CreatedAt: old}, true},
+		{"branch5 group-release ended non-200 kept", receipt{Status: receiptDone, Operation: "group-release:" + endedGrp, HTTP: http.StatusConflict, CreatedAt: old}, false},
+		{"branch5 group-release open kept", receipt{Status: receiptDone, Operation: "group-release:" + openGrp, HTTP: http.StatusOK, CreatedAt: old}, false},
+		{"branch5 unbound op kept", receipt{Status: receiptDone, Operation: "new", HTTP: http.StatusCreated, CreatedAt: old}, false},
+	}
+	if err := store.Read(t.Context(), func(r *board.ReadTx) error {
+		facts := &receiptBindingFacts{r: r}
+		for _, tc := range cases {
+			got, err := receiptDueSQLite(tc.rec, now, olderThan, facts)
+			if err != nil || got != tc.want {
+				t.Errorf("%s: got (%t, %v), want (%t, nil)", tc.name, got, err, tc.want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerGCSQLiteRosterExpiry(t *testing.T) {
+	f := newGCFixture(t)
+	f.project("demo")
+	stubCompaction(t, noCompaction)
+	p := gcProject(t, f, "demo")
+	expiredSubj, err := publicationRosterDir("pub-old", "host-a", api.PublicationRosterBinding{Digest: rosterDigestHex('1'), Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeSubj, err := publicationRosterDir("pub-active", "host-a", api.PublicationRosterBinding{Digest: rosterDigestHex('2'), Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		if err := tx.PutRosterPart(rosterKindPublication, expiredSubj, 0, []byte(`{"digest":"`+rosterDigestHex('1')+`"}`)); err != nil {
+			return err
+		}
+		if err := tx.PutRosterPart(rosterKindPublication, activeSubj, 0, []byte(`{"digest":"`+rosterDigestHex('2')+`"}`)); err != nil {
+			return err
+		}
+		return p.putServiceJSON(tx, publicationName("pub-active"), api.Publication{PublicationPrepare: api.PublicationPrepare{ID: "pub-active"}, Status: "prepared"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.advance(48 * time.Hour)
+	report, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
+	if err != nil || report.Incomplete() || report.Projects[0].Rosters.Rosters != 1 || report.Projects[0].Rosters.Files != 1 {
+		t.Fatalf("sqlite roster gc = %+v err=%v", report.Projects[0].Rosters, err)
+	}
+	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+		parts, err := r.ListAllRosterParts()
+		if err != nil || len(parts) != 1 || parts[0].SubjectKey != activeSubj {
+			t.Fatalf("remaining rosters = %+v err=%v", parts, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -573,7 +678,6 @@ func TestServerGCExpiresReclaimReceiptForTerminalCard(t *testing.T) {
 		t.Fatalf("expected reclaim receipt after reclaim, got %v", receiptFiles(t, f.s, "demo"))
 	}
 
-	// While the card is still working, server gc keeps the reclaim receipt even after retention.
 	f.clock.advance(49 * time.Hour)
 	if _, err := f.gc(api.ServerGCRequest{OlderThan: "48h", LogKeep: 1 << 20}); err != nil {
 		t.Fatal(err)
@@ -582,7 +686,6 @@ func TestServerGCExpiresReclaimReceiptForTerminalCard(t *testing.T) {
 		t.Fatal("gc removed reclaim receipt while card was still working")
 	}
 
-	// Once the card enters a terminal state (trash), server gc removes the expired reclaim receipt.
 	if _, err := p.Renew(ctx, card.TaskID, proof2); err != nil {
 		t.Fatal(err)
 	}

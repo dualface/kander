@@ -5,12 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,7 +21,6 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 )
 
-// lockedBuffer collects the server log of a test fixture.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -42,7 +38,6 @@ func (l *lockedBuffer) String() string {
 	return l.buf.String()
 }
 
-// startLogged is start with a server log the test can read.
 func startLogged(t *testing.T, c *clock) (*fixture, *lockedBuffer) {
 	t.Helper()
 	logs := &lockedBuffer{}
@@ -66,18 +61,14 @@ const (
 	coordTarget     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-// worldSpec shapes the two members of a coordinated group.
 type worldSpec struct {
-	// groups is the TASK_GROUP of each member; empty means none.
 	groups [2]string
-	// working keeps a member in working instead of moving it to review.
+
 	working [2]bool
-	// additionalMember creates a group member outside the two-card review plan.
+
 	additionalMember func(*client.Project) string
 }
 
-// coordWorld is a group of two members, each claimed by its own host and moved
-// to review, and a coordinator that holds the group lease and no card claim.
 type coordWorld struct {
 	t           *testing.T
 	f           *fixture
@@ -141,7 +132,6 @@ func (w *coordWorld) holder(i int) client.Claim {
 	return client.Claim{Token: w.grants[i].Token, Generation: w.grants[i].Claim.Generation}
 }
 
-// toReview delivers member i and moves it to review.
 func (w *coordWorld) toReview(i int) api.Task {
 	w.t.Helper()
 	commit := strings.Repeat([]string{"c", "d"}[i], 40)
@@ -163,7 +153,6 @@ func (w *coordWorld) show(id string) api.Task {
 	return card
 }
 
-// basis declares the current revision and claim generation of each task.
 func (w *coordWorld) basis(ids ...string) api.CoordinatorBasis {
 	w.t.Helper()
 	if len(ids) == 0 {
@@ -177,8 +166,6 @@ func (w *coordWorld) basis(ids ...string) api.CoordinatorBasis {
 	return basis
 }
 
-// proof is the group lease of the coordinator with a basis of the current
-// version of ids, or of both members.
 func (w *coordWorld) proof(ids ...string) *client.Claim {
 	w.t.Helper()
 	return &client.Claim{Token: w.lease.Token, Generation: w.lease.Claim.Generation, CoordinatorBasis: w.basis(ids...)}
@@ -193,7 +180,6 @@ func (w *coordWorld) revisions() map[string]uint64 {
 	return out
 }
 
-// plan is a sealed review plan with one batch over ids, or over both members.
 func (w *coordWorld) plan(id string, requirements map[string]string, base, target string, ids ...string) board.ReviewPlan {
 	if len(ids) == 0 {
 		ids = w.tasks[:]
@@ -211,7 +197,6 @@ func (w *coordWorld) writePlan(plan board.ReviewPlan, key string, proof *client.
 	return err
 }
 
-// requests counts the collaboration requests of both members.
 func (w *coordWorld) requests() int {
 	w.t.Helper()
 	total := 0
@@ -225,8 +210,6 @@ func (w *coordWorld) requests() int {
 	return total
 }
 
-// refused runs a plan write with proof and asserts that it is refused with code
-// and leaves every member and the plan as they were.
 func (w *coordWorld) refused(code string, proof *client.Claim) {
 	w.t.Helper()
 	before := w.revisions()
@@ -267,10 +250,6 @@ func TestCoordinatorReviewWritesPlanWithoutConfirmation(t *testing.T) {
 	}
 }
 
-// dispatchTo drives the dispatch of member i to state: prepared, unknown (the
-// delivery attempt was made), or completed (accepted, then handed back to
-// review). The member stays in review in each case, because a card is never in
-// review with an accepted dispatch: accepting moves it to working.
 func (w *coordWorld) dispatchTo(i int, state board.DispatchState) {
 	w.t.Helper()
 	ctx, holder := w.t.Context(), w.holder(i)
@@ -300,7 +279,6 @@ func (w *coordWorld) dispatchTo(i int, state board.DispatchState) {
 	}
 }
 
-// otherLease is the group lease of another group, held by another client.
 func (w *coordWorld) otherLease() api.GroupGrant {
 	w.t.Helper()
 	one := todoTask(w.t, w.hosts[0], "coord-other-one", coordOtherGroup)
@@ -313,8 +291,6 @@ func (w *coordWorld) otherLease() api.GroupGrant {
 	return grant
 }
 
-// takeOverLease lets another client take the group lease over after it lapsed
-// and returns the new grant.
 func (w *coordWorld) takeOverLease() api.GroupGrant {
 	w.t.Helper()
 	view, err := w.coordinator.Group(w.t.Context(), coordGroup)
@@ -355,7 +331,7 @@ func TestCoordinatorReviewRefusesWithoutAuthority(t *testing.T) {
 		old := w.proof()
 		successor := w.takeOverLease()
 		w.refused(api.CodeTakenOver, old)
-		// The successor holds the lease and writes.
+
 		fresh := &client.Claim{Token: successor.Token, Generation: successor.Claim.Generation, CoordinatorBasis: w.basis()}
 		if err := w.writePlan(w.plan("successor-plan", notApplicable(), "N/A", "N/A"), "successor", fresh); err != nil {
 			t.Fatalf("the successor was refused: %v", err)
@@ -403,8 +379,7 @@ func TestCoordinatorReviewRefusesMembersThatDoNotQualify(t *testing.T) {
 			w.refused(api.CodeHeldByOther, w.proof())
 		})
 	}
-	// An accepted dispatch keeps its card in working, so the state condition
-	// refuses it; the dispatch condition is checked on its own below.
+
 	t.Run("a member with an accepted dispatch", func(t *testing.T) {
 		w := newCoordWorld(t)
 		w.dispatchTo(1, board.DispatchUnknown)
@@ -466,7 +441,7 @@ func TestCoordinatorReviewRefusesAStaleBasis(t *testing.T) {
 		if _, err := w.f.project("host-c").Takeover(t.Context(), "", w.tasks[0], api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "successor", Owner: "codex", Decision: "explicit takeover fixture", ExpectedGeneration: w.grants[0].Claim.Generation}); err != nil {
 			t.Fatal(err)
 		}
-		// The coordinator learned the new revision but not the new generation.
+
 		basis := w.basis()
 		basis[0].Generation = old.CoordinatorBasis[0].Generation
 		w.refused(api.CodeLeaseInvalid, &client.Claim{Token: w.lease.Token, Generation: w.lease.Claim.Generation, CoordinatorBasis: basis})
@@ -486,8 +461,6 @@ func TestCoordinatorReviewRefusesAStaleBasis(t *testing.T) {
 	})
 }
 
-// mixedProofs builds the coordinator proofs that must be refused as invalid
-// requests: another proof next to the declaration, or a malformed declaration.
 func mixedProofs() map[string]func(w *coordWorld) *client.Claim {
 	return map[string]func(w *coordWorld) *client.Claim{
 		"a joint publication": func(w *coordWorld) *client.Claim {
@@ -573,7 +546,7 @@ func TestCoordinatorReviewWriteReplaysItsReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := w.revisions()
-	// The same key answers from the receipt, whatever the declaration says.
+
 	if err := w.writePlan(plan, "replayed", w.proof()); err != nil {
 		t.Fatalf("the retry was refused: %v", err)
 	}
@@ -644,7 +617,7 @@ func TestCoordinatorReviewWriteLogsOneRecordWithoutTokens(t *testing.T) {
 			t.Fatal("the server log holds a token")
 		}
 	}
-	// A refused write leaves no such record.
+
 	count := strings.Count(w.logs.String(), "review write by group coordinator")
 	w.refused(api.CodeRevisionConflict, func() *client.Claim { p := w.proof(); p.CoordinatorBasis[0].Revision--; return p }())
 	if strings.Count(w.logs.String(), "review write by group coordinator") != count {
@@ -654,8 +627,6 @@ func TestCoordinatorReviewWriteLogsOneRecordWithoutTokens(t *testing.T) {
 
 const coordWriter = "coordinator-review-writer-secret-0123456789abcdef0123456789abcdef0123"
 
-// writerProof is the coordinator proof plus the private writer secret of a
-// review run. The writer secret stays with the client that started the run.
 func (w *coordWorld) writerProof() *client.Claim {
 	proof := w.proof()
 	proof.ReviewWriter = coordWriter[:64]
@@ -672,14 +643,11 @@ func (w *coordWorld) prepareRequest(runID, batchID string, schema int, requireme
 	}
 }
 
-// prepareRun prepares a review run of both members; the batch is planned when
-// a plan holds batchID.
 func (w *coordWorld) prepareRun(runID, batchID string, schema int, requirements map[string]string) board.ReviewRun {
 	w.t.Helper()
 	return w.prepare(w.prepareRequest(runID, batchID, schema, requirements))
 }
 
-// finalize uploads the collected output of a prepared run with the given report.
 func (w *coordWorld) finalize(run board.ReviewRun, report string) board.ReviewRun {
 	w.t.Helper()
 	finalization := runtimeFinalization(run)
@@ -716,11 +684,8 @@ func required() map[string]string {
 	return map[string]string{"PMQA": "required", "Security": "N/A: repository policy"}
 }
 
-// A coordinator writes every kind of review evidence in one command, without a
-// joint publication and without a collaboration request.
 func TestCoordinatorReviewWritesEveryOperation(t *testing.T) {
-	// ok fails the test when the coordinator write was refused, and checks that
-	// no joint publication or request came with it.
+
 	ok := func(t *testing.T, w *coordWorld, what string, err error) {
 		t.Helper()
 		if err != nil {
@@ -832,8 +797,6 @@ func TestCoordinatorReviewWritesEveryOperation(t *testing.T) {
 	})
 }
 
-// closeBatch aggregates and closes a not-applicable batch with the coordinator
-// write.
 func (w *coordWorld) closeBatch(batch string, roles map[string]board.ReviewRoleConclusion) {
 	w.t.Helper()
 	if _, err := w.coordinator.ReviewAggregate(w.t.Context(), "aggregate-"+batch, batch, w.proof()); err != nil {
@@ -852,42 +815,63 @@ func (w *coordWorld) closeBatch(batch string, roles map[string]board.ReviewRoleC
 	}
 }
 
-// hidePlanPointers moves the plan pointers of both members aside while fn
-// runs. A v1 board once let a run outside the plan exist; no public entrance
-// writes one now, so the fixture builds it the way the board package tests do.
 func (w *coordWorld) hidePlanPointers(fn func()) {
 	w.t.Helper()
 	root, err := w.f.srv.BoardRoot(w.coordinator.ID())
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	var moved []string
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && filepath.Base(filepath.Dir(path)) == "task-plans" && slices.Contains(w.tasks[:], strings.TrimSuffix(d.Name(), ".json")) {
-			moved = append(moved, path)
-		}
-		return err
-	})
-	if err != nil || len(moved) != 2 {
-		w.t.Fatalf("plan pointers: %v %v", moved, err)
+	saved := map[string][]byte{}
+	store, err := board.OpenStore(root)
+	if err != nil {
+		w.t.Fatal(err)
 	}
-	for _, path := range moved {
-		if err := os.Rename(path, path+".moved"); err != nil {
-			w.t.Fatal(err)
+	if err := store.Write(w.t.Context(), func(tx *board.Tx) error {
+		for _, id := range w.tasks {
+			docPath := "task-plans/" + id + ".json"
+			data, ok, err := tx.ReadGroupDocument("00000000-review-archive-group", docPath)
+			if err != nil {
+				return err
+			}
+			if ok {
+				saved[docPath] = data
+				if _, err := tx.DeleteGroupDocument("00000000-review-archive-group", docPath); err != nil {
+					return err
+				}
+			}
 		}
+		return nil
+	}); err != nil {
+		_ = store.Close()
+		w.t.Fatal(err)
+	}
+	_ = store.Close()
+	if len(saved) != 2 {
+		w.t.Fatalf("plan pointers: %d", len(saved))
 	}
 	defer func() {
-		for _, path := range moved {
-			if err := os.Rename(path+".moved", path); err != nil {
-				w.t.Fatal(err)
+		st, err := board.OpenStore(root)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if err := st.Write(w.t.Context(), func(tx *board.Tx) error {
+			for docPath, data := range saved {
+				if err := tx.PutGroupDocument("00000000-review-archive-group", docPath, data); err != nil {
+					return err
+				}
 			}
+			return nil
+		}); err != nil {
+			_ = st.Close()
+			w.t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			w.t.Fatal(err)
 		}
 	}()
 	fn()
 }
 
-// A coordinator accepts an unplanned batch through the separate resolve-batch
-// operation, which the extend-plan command sends when it carries resolve_batch.
 func TestCoordinatorReviewResolvesAnUnplannedBatch(t *testing.T) {
 	w := newCoordWorld(t)
 	clean := "PASS\n```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n"
@@ -934,9 +918,6 @@ func TestCoordinatorReviewResolvesAnUnplannedBatch(t *testing.T) {
 	}
 }
 
-// The recovery of a prepared run returns the existing run before any write, and
-// still answers a malformed or mixed coordinator declaration as an invalid
-// request: the same four refusals as a write.
 func TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun(t *testing.T) {
 	for name, build := range mixedProofs() {
 		t.Run(name, func(t *testing.T) {
@@ -955,7 +936,6 @@ func TestCoordinatorReviewRefusesMixedProofsWhenRecoveringAPreparedRun(t *testin
 	}
 }
 
-// statusRecorder records the status of every plan write it carries.
 type statusRecorder struct {
 	mu       sync.Mutex
 	statuses []int
@@ -971,9 +951,6 @@ func (r *statusRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// TestReviewPlanWithUnorderedMembersReplays writes a plan whose batch lists its members in
-// reverse order. The board records them sorted; the receipt still binds the request as sent, so
-// the write answers 200 once and the same key replays that answer.
 func TestReviewPlanWithUnorderedMembersReplays(t *testing.T) {
 	w := newCoordWorld(t)
 	recorder := &statusRecorder{}

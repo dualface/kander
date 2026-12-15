@@ -1,8 +1,5 @@
 package board
 
-// ReviewResolutionFacts freezes the historical originals and ancestry claims
-// a client inspects before an audited resolution. CWD is the evidence identity,
-// including a migrated legacy value; it is never a server filesystem path.
 type ReviewResolutionFacts struct {
 	TaskIDs       []string            `json:"task_ids"`
 	PlanID        string              `json:"plan_id"`
@@ -15,11 +12,15 @@ type ReviewResolutionFacts struct {
 }
 
 func ReviewBatchResolutionFacts(root string, x ReviewPlanExtension) (value ReviewResolutionFacts, err error) {
-	ids, err := resolutionScope(root, x)
+	return reviewBatchResolutionFactsWithRunner(fileTxRunner(root), x)
+}
+
+func reviewBatchResolutionFactsWithRunner(runFn txRunner, x ReviewPlanExtension) (value ReviewResolutionFacts, err error) {
+	ids, err := resolutionScopeWithRunner(runFn, x)
 	if err != nil {
 		return value, err
 	}
-	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(ids, true), func(tx *Transaction) error {
 		var err error
 		value, err = ReviewBatchResolutionFactsInTransaction(tx, x)
 		value.TaskIDs = ids
@@ -28,8 +29,6 @@ func ReviewBatchResolutionFacts(root string, x ReviewPlanExtension) (value Revie
 	return value, err
 }
 
-// ReviewBatchResolutionFactsInTransaction reads only the locked plan/batch
-// originals, allowing a service to recheck the client's exact inspected facts.
 func ReviewBatchResolutionFactsInTransaction(tx *Transaction, x ReviewPlanExtension) (value ReviewResolutionFacts, err error) {
 	plan, facts, err := resolutionEntry(tx, x, previewGit)
 	if err != nil {

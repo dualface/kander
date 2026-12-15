@@ -18,9 +18,24 @@ type ReadTx struct {
 
 type Tx struct {
 	ReadTx
-	exec storeExecRunner
-	opID string
-	now  time.Time
+	exec         storeExecRunner
+	opID         string
+	now          time.Time
+	changedTasks map[string]bool
+}
+
+func (tx *Tx) markTaskChanged(id string) {
+	if id == "" {
+		return
+	}
+	if tx.changedTasks == nil {
+		tx.changedTasks = map[string]bool{}
+	}
+	tx.changedTasks[id] = true
+}
+
+func (tx *Tx) ChangedTaskIDs() []string {
+	return sortedMapKeys(tx.changedTasks)
 }
 
 func (tx *Tx) OperationID() string {
@@ -300,6 +315,11 @@ func (r *ReadTx) Snapshot(taskID string) (Snapshot, error) {
 		Version:  &Version{revision: row.Revision, authorization: authFrom(text)},
 	}
 	entry = attachSize(entry, text)
+	record, err := r.storedRecordID(id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	entry.Version.record, entry.Version.pinned = record, true
 	return Snapshot{
 		Entry:       entry,
 		Revision:    row.Revision,
@@ -325,7 +345,7 @@ func (r *ReadTx) ReadDocument(taskID, docPath string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if err := validStoreDocumentPath(docPath); err != nil {
+	if err := validStoreImportDocumentPath(docPath); err != nil {
 		return nil, false, err
 	}
 	var content []byte
@@ -475,6 +495,9 @@ func (tx *Tx) PutTaskRaw(taskID, state string, revision uint64, opID string, con
 		 ON CONFLICT(task_id, path) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
 		id, []byte(specText), tx.nowText(),
 	)
+	if err == nil {
+		tx.markTaskChanged(id)
+	}
 	return err
 }
 
@@ -526,6 +549,9 @@ func (tx *Tx) PutDocument(taskID, docPath string, content []byte) error {
 		`UPDATE tasks SET revision = ?, operation_id = ? WHERE task_id = ?`,
 		formatUint64(nextRev), tx.opID, id,
 	)
+	if err == nil {
+		tx.markTaskChanged(id)
+	}
 	return err
 }
 
@@ -534,8 +560,11 @@ func (tx *Tx) PutDocumentNoBump(taskID, docPath string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := validStoreDocumentPath(docPath); err != nil {
+	if err := validStoreImportDocumentPath(docPath); err != nil {
 		return err
+	}
+	if content == nil {
+		content = []byte{}
 	}
 	_, err = tx.exec.ExecContext(
 		tx.ctx,
@@ -543,6 +572,9 @@ func (tx *Tx) PutDocumentNoBump(taskID, docPath string, content []byte) error {
 		 ON CONFLICT(task_id, path) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
 		id, docPath, content, tx.nowText(),
 	)
+	if err == nil {
+		tx.markTaskChanged(id)
+	}
 	return err
 }
 
@@ -609,6 +641,9 @@ func (tx *Tx) SetTaskClaimJSON(taskID, claimJSON string) error {
 		claimJSON = "null"
 	}
 	_, err = tx.exec.ExecContext(tx.ctx, `UPDATE tasks SET claim_json = ? WHERE task_id = ?`, claimJSON, id)
+	if err == nil {
+		tx.markTaskChanged(id)
+	}
 	return err
 }
 
@@ -647,6 +682,7 @@ func (r *ReadTx) BoardView() (Board, error) {
 			Path:     state + "/" + id,
 			Document: state + "/" + id + "/spec.md",
 			Kind:     kind,
+			Version:  &Version{revision: rev},
 		}
 		if content == nil {
 			b.documentErrors[id] = kanbanError("board.task_does_not_exist", id)
@@ -655,6 +691,7 @@ func (r *ReadTx) BoardView() (Board, error) {
 		} else {
 			text, _ := normalizeLegacyCard(string(content))
 			entry = attachSize(entry, text)
+			entry.Version.authorization = authFrom(text)
 			b.documents[id] = text
 		}
 		b.revisions[id] = rev
@@ -667,7 +704,7 @@ func (r *ReadTx) ReadGroupDocument(groupID, docPath string) ([]byte, bool, error
 	if err := validStoreGroupID(groupID); err != nil {
 		return nil, false, err
 	}
-	if err := validStoreDocumentPath(docPath); err != nil {
+	if err := validStoreImportDocumentPath(docPath); err != nil {
 		return nil, false, err
 	}
 	var content []byte
@@ -691,6 +728,9 @@ func (tx *Tx) PutGroupDocument(groupID, docPath string, content []byte) error {
 	}
 	if err := validStoreDocumentPath(docPath); err != nil {
 		return err
+	}
+	if content == nil {
+		content = []byte{}
 	}
 	_, err := tx.exec.ExecContext(
 		tx.ctx,

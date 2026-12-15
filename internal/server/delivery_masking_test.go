@@ -3,9 +3,7 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,13 +15,80 @@ import (
 
 const testServiceGroup = "00000000-service-group"
 
-func serviceGroupDir(t *testing.T, f *fixture, projectID string) string {
+func serviceStorePath(t *testing.T, f *fixture, projectID string) string {
 	t.Helper()
 	boardRoot, err := f.srv.BoardRoot(projectID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(boardRoot, ".kander", "groups", testServiceGroup)
+	return boardRoot
+}
+
+func readServiceDoc(t *testing.T, dbPath, docPath string) ([]byte, bool) {
+	t.Helper()
+	var data []byte
+	var ok bool
+	if err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+		var e error
+		data, ok, e = r.ReadGroupDocument(testServiceGroup, docPath)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return data, ok
+}
+
+func writeServiceDoc(t *testing.T, dbPath, docPath string, data []byte) {
+	t.Helper()
+	store, err := board.OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		return tx.PutGroupDocument(testServiceGroup, docPath, data)
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deleteServiceDoc(t *testing.T, dbPath, docPath string) {
+	t.Helper()
+	store, err := board.OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var existed bool
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		var e error
+		existed, e = tx.DeleteGroupDocument(testServiceGroup, docPath)
+		return e
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !existed {
+		t.Fatalf("expected service doc %s to exist before delete", docPath)
+	}
+}
+
+func listServiceDocs(t *testing.T, dbPath, prefix string) []string {
+	t.Helper()
+	var docs []string
+	if err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+		var e error
+		docs, e = r.ListGroupDocuments(testServiceGroup, prefix)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return docs
 }
 
 func publishEvidence(t *testing.T, p *client.Project, grant api.ClaimGrant, commit, purpose, key string) api.DeliveryEvidence {
@@ -144,12 +209,12 @@ func TestPublishDeliveryMaintainsMonotonicDeliveredIndex(t *testing.T) {
 	}
 	commitA := strings.Repeat("a", 40)
 	commitB := strings.Repeat("b", 40)
-	deliveredFile := filepath.Join(serviceGroupDir(t, f, a.ID()), "delivered", card.TaskID+".json")
+	dbPath := serviceStorePath(t, f, a.ID())
+	deliveredDoc := "delivered/" + card.TaskID + ".json"
 
-	// Publishing a baseline must not create delivered/<task>.json while still updating latest.json.
 	publishEvidence(t, a, g1, commitA, "baseline", "g1-base")
-	if _, err := os.Stat(deliveredFile); !os.IsNotExist(err) {
-		t.Fatalf("baseline publish created delivered index: %v", err)
+	if _, ok := readServiceDoc(t, dbPath, deliveredDoc); ok {
+		t.Fatalf("baseline publish created delivered index")
 	}
 	shown, err := a.Show(t.Context(), card.TaskID)
 	if err != nil {
@@ -159,21 +224,19 @@ func TestPublishDeliveryMaintainsMonotonicDeliveredIndex(t *testing.T) {
 		t.Fatalf("task delivery after baseline: %+v", shown.Delivery)
 	}
 
-	// Publishing a real delivery creates delivered/<task>.json.
 	publishEvidence(t, a, g1, commitA, "delivery", "g1-deliv")
-	deliveredBytes, err := os.ReadFile(deliveredFile)
-	if err != nil {
-		t.Fatalf("real delivery did not write delivered index: %v", err)
+	deliveredBytes, ok := readServiceDoc(t, dbPath, deliveredDoc)
+	if !ok {
+		t.Fatalf("real delivery did not write delivered index")
 	}
 
-	// Later baselines on different and same SHAs update latest.json without touching delivered/<task>.json.
 	g2 := takeoverTask(t, f, b, card.TaskID, g1.Claim.Generation, "exec-g2")
 	publishEvidence(t, b, g2, commitB, "baseline", "g2-base-diff")
 	publishEvidence(t, b, g2, commitA, "baseline", "g2-base-same")
 
-	afterBytes, err := os.ReadFile(deliveredFile)
-	if err != nil {
-		t.Fatal(err)
+	afterBytes, ok := readServiceDoc(t, dbPath, deliveredDoc)
+	if !ok {
+		t.Fatal("delivered index disappeared")
 	}
 	if !bytes.Equal(afterBytes, deliveredBytes) {
 		t.Fatalf("baseline publish modified delivered index:\nbefore:\n%s\nafter:\n%s", deliveredBytes, afterBytes)
@@ -286,22 +349,15 @@ func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T)
 			prepareCompletableCard(t, activeProject, activeGrant)
 			closeNoDeliveryPlan(t, activeProject, activeGrant, tc.sameSHABase)
 
-			groupDir := serviceGroupDir(t, f, a.ID())
-			// Simulate a pre-upgrade server disk by removing delivered/<task>.json.
-			deliveredFile := filepath.Join(groupDir, "delivered", card.TaskID+".json")
-			if err := os.Remove(deliveredFile); err != nil {
-				t.Fatal(err)
-			}
+			dbPath := serviceStorePath(t, f, a.ID())
+			deleteServiceDoc(t, dbPath, "delivered/"+card.TaskID+".json")
 			if tc.isolateLatestOnly {
-				// Remove the per-commit copy so latest.json is the sole real-delivery source on disk.
-				if err := os.Remove(filepath.Join(groupDir, "deliveries", card.TaskID, commitA+".json")); err != nil {
-					t.Fatal(err)
-				}
+				deleteServiceDoc(t, dbPath, "deliveries/"+card.TaskID+"/"+commitA+".json")
 				if tc.explicitEmptyField {
-					latestPath := filepath.Join(groupDir, "deliveries", card.TaskID, "latest.json")
-					raw, err := os.ReadFile(latestPath)
-					if err != nil {
-						t.Fatal(err)
+					latestDoc := "deliveries/" + card.TaskID + "/latest.json"
+					raw, ok := readServiceDoc(t, dbPath, latestDoc)
+					if !ok {
+						t.Fatal("missing latest.json")
 					}
 					var obj map[string]any
 					if err := json.Unmarshal(raw, &obj); err != nil {
@@ -312,19 +368,14 @@ func TestLegacyDiskWithoutDeliveredIndexBlocksNoDeliveryCompletion(t *testing.T)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := os.WriteFile(latestPath, append(updated, '\n'), 0o600); err != nil {
-						t.Fatal(err)
-					}
+					writeServiceDoc(t, dbPath, latestDoc, append(updated, '\n'))
 				}
-				entries, err := os.ReadDir(filepath.Join(groupDir, "deliveries", card.TaskID))
-				if err != nil {
-					t.Fatal(err)
+				entries := listServiceDocs(t, dbPath, "deliveries/"+card.TaskID+"/")
+				if len(entries) != 1 || entries[0] != "deliveries/"+card.TaskID+"/latest.json" {
+					t.Fatalf("expected latest.json as sole doc in deliveries/%s, got %v", card.TaskID, entries)
 				}
-				if len(entries) != 1 || entries[0].Name() != "latest.json" {
-					t.Fatalf("expected latest.json as sole file in deliveries/%s, got %d entries", card.TaskID, len(entries))
-				}
-				if _, err := os.Stat(filepath.Join(groupDir, "delivery-history", card.TaskID)); !os.IsNotExist(err) {
-					t.Fatalf("expected no delivery-history for latest-only isolation, got %v", err)
+				if hist := listServiceDocs(t, dbPath, "delivery-history/"+card.TaskID+"/"); len(hist) != 0 {
+					t.Fatalf("expected no delivery-history for latest-only isolation, got %v", hist)
 				}
 			}
 
@@ -357,14 +408,13 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 			ObservedAt:   time.Now().UTC(),
 		}
 	}
-	writeRaw := func(t *testing.T, path string, data []byte) {
+	writeRaw := func(t *testing.T, fullPath string, data []byte) {
 		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
+		dbPath, docPath, ok := strings.Cut(filepath.ToSlash(fullPath), "::")
+		if !ok {
+			t.Fatalf("invalid sqlite service doc key %q", fullPath)
 		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeServiceDoc(t, dbPath, strings.TrimPrefix(docPath, "/"), data)
 	}
 	marshalJSON := func(t *testing.T, v api.DeliveryEvidence) []byte {
 		t.Helper()
@@ -388,8 +438,7 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 		}
 		return out
 	}
-	// injectRawFields inserts raw JSON key/value fragments at the start of the
-	// serialized object (used to construct duplicate-key JSON payloads).
+
 	injectRawFields := func(t *testing.T, v api.DeliveryEvidence, prefix string) []byte {
 		t.Helper()
 		v.Purpose = ""
@@ -560,15 +609,6 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 			},
 		},
 		{
-			name:     "deliveries_non_regular_json_dir",
-			wantCode: api.CodeEvidenceIncomplete,
-			corrupt: func(t *testing.T, groupDir, _, taskID string) {
-				if err := os.MkdirAll(filepath.Join(groupDir, "deliveries", taskID, "dir-entry.json"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
 			name: "history_corrupt_json",
 			corrupt: func(t *testing.T, groupDir, _, taskID string) {
 				writeRaw(t, filepath.Join(groupDir, "delivery-history", taskID, "bad.json"), []byte("not-json"))
@@ -591,42 +631,6 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 				writeRaw(t, filepath.Join(groupDir, "delivery-history", taskID, "null-purpose.json"), marshalNullPurpose(t, v))
 			},
 		},
-		{
-			name:     "history_non_regular_json_dir",
-			wantCode: api.CodeEvidenceIncomplete,
-			corrupt: func(t *testing.T, groupDir, _, taskID string) {
-				if err := os.MkdirAll(filepath.Join(groupDir, "delivery-history", taskID, "nested.json"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "deliveries_symlink_json",
-			corrupt: func(t *testing.T, groupDir, _, taskID string) {
-				target := filepath.Join(t.TempDir(), "outside.json")
-				writeRaw(t, target, []byte("{}"))
-				link := filepath.Join(groupDir, "deliveries", taskID, "link.json")
-				if err := os.Symlink(target, link); err != nil {
-					t.Skipf("symlinks unavailable on this host: %v", err)
-				}
-			},
-		},
-		{
-			name: "delivered_unreadable_file",
-			corrupt: func(t *testing.T, groupDir, projectID, taskID string) {
-				if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-					t.Skip("chmod 000 readability check requires non-root POSIX")
-				}
-				v := validBaseline(projectID, taskID, commitA, 1)
-				v.Purpose = "delivery"
-				path := filepath.Join(groupDir, "delivered", taskID+".json")
-				writeRaw(t, path, marshalJSON(t, v))
-				if err := os.Chmod(path, 0o000); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-			},
-		},
 	}
 
 	for _, tc := range cases {
@@ -638,12 +642,11 @@ func TestHasPublishedDeliveryFailsClosedOnInvalidOrDamagedRecords(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Seed a legitimate baseline so fallback scans execute when delivered/<task>.json is absent.
 			publishEvidence(t, a, g1, commitA, "baseline", "g1-base")
 			prepareCompletableCard(t, a, g1)
 			closeNoDeliveryPlan(t, a, g1, commitA)
 
-			groupDir := serviceGroupDir(t, f, a.ID())
+			groupDir := serviceStorePath(t, f, a.ID()) + "::"
 			tc.corrupt(t, groupDir, a.ID(), card.TaskID)
 
 			ctx := t.Context()

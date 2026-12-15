@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -44,26 +45,29 @@ func (p *project) confirm(scope receiptScope, id string, req api.Confirm, actor 
 	}
 	defer p.unlockBoard()
 	operation := confirmOperation + id
-	// A retry must match both what the client sent and who the host attributed it to.
 	request := struct {
 		Input api.Confirm
 		Actor string
 	}{req, actor}
 	run := func() outcome {
 		var task api.Task
-		extension := p.taskTransaction(scope, operation, request, id, nil, nil, false, func(tx *board.Transaction, staged *api.Task) error {
-			task = *staged
-			ev, err := newTaskConfirmedEvent(p.info, *staged, scope.origin, scope.eventActor(actor), p.server.now())
-			if err != nil {
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			input := board.ConfirmInput{ExpectedRevision: req.ExpectedRevision, ConfirmedBy: actor, At: p.server.now()}
+			if _, err := tx.ConfirmRequest(id, input); err != nil {
 				return err
 			}
-			return p.stageOutboxBatch(tx, []api.Event{ev})
+			var err error
+			task, err = p.commitTaskWrite(tx, scope, operation, request, id, nil, false, func(tx *board.Tx, staged *api.Task) error {
+				ev, err := newTaskConfirmedEvent(p.info, *staged, scope.origin, scope.eventActor(actor), p.server.now())
+				if err != nil {
+					return err
+				}
+				return p.stageOutboxBatch(tx, []api.Event{ev})
+			})
+			return err
 		})
-		input := board.ConfirmInput{ExpectedRevision: req.ExpectedRevision, ConfirmedBy: actor, At: p.server.now()}
-		err := board.ConfirmRequest(p.board, id, input, extension)
 		return result(http.StatusOK, task, err)
 	}
-	// A successful board transaction already contains the exact completed receipt.
 	return p.idempotent(scope, operation, request, run, func() (outcome, bool) { return outcome{}, false })
 }
 
@@ -75,5 +79,14 @@ func (p *project) requirePublishedConfirmation(id string, body json.RawMessage) 
 	if task.TaskID != id || task.OperationID == "" {
 		return errors.New("confirmation receipt does not identify its board operation")
 	}
-	return board.RequirePublishedOperation(p.board, task.OperationID)
+	return p.readTx(context.Background(), func(r *board.ReadTx) error {
+		row, found, err := r.GetTaskRow(id)
+		if err != nil {
+			return err
+		}
+		if !found || row.Revision < task.Revision {
+			return errors.New("confirmation operation is not published")
+		}
+		return nil
+	})
 }

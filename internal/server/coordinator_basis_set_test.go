@@ -32,7 +32,7 @@ func TestCoordinatorAuthorityRequiresAnExactDistinctLiveSet(t *testing.T) {
 				reads++
 				return board.Snapshot{}, stop
 			}
-			_, err := new(project).coordinatorAuthority("review-plan", tc.live, basis, read, nil)
+			_, err := new(project).coordinatorAuthority(nil, "review-plan", tc.live, basis, read, nil)
 			if reads != tc.reads {
 				t.Fatalf("read %d cards, want %d", reads, tc.reads)
 			}

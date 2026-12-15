@@ -16,8 +16,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewadvance"
 )
 
-// CheckReviewEvidence checks both indexes and intents, so a run that failed
-// before the first card publication cannot disappear from check's view.
 func CheckReviewEvidence(root string, ids []string) (problems []Problem, err error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -66,7 +64,7 @@ func CheckReviewEvidence(root string, ids []string) (problems []Problem, err err
 				add(id, e)
 				continue
 			}
-			// Evidence an archive cleanup removed is recorded, not damaged.
+
 			receipt, e := readPruneReceipt(root, id)
 			if e != nil {
 				add(id, e)
@@ -106,8 +104,7 @@ func CheckReviewEvidence(root string, ids []string) (problems []Problem, err err
 				if !containsID(run.TaskIDs, id) || pruned[runID] {
 					continue
 				}
-				// A compaction receipt binds the run even when no member holds
-				// a copy, so it is validated before any branch skips the run.
+
 				if _, _, e = runCompaction(root, runID, run.TaskIDs); e != nil {
 					add(id, e)
 					continue
@@ -157,8 +154,7 @@ func CheckReviewEvidence(root string, ids []string) (problems []Problem, err err
 		}
 		return nil
 	})
-	// A targeted check may hold only one card lock. Interpretation copies need
-	// every member lock, so validate them in their own bounded transaction.
+
 	if err == nil {
 		for _, run := range receiverRuns {
 			if _, e := ReviewNeedsInterpretation(root, run.RunID); e != nil {
@@ -272,7 +268,7 @@ func checkRunStructure(tx *Transaction, run ReviewRun, runs map[string]ReviewRun
 	if e != nil {
 		return e
 	}
-	compacted, e := compactionLookup(tx.root, run)
+	compacted, e := tx.compactionLookupTx(run)
 	if e != nil {
 		return e
 	}
@@ -308,8 +304,6 @@ func reviewAncestors(tx *Transaction, run ReviewRun) (map[string]ReviewRun, erro
 	return result, nil
 }
 
-// reviewBatchTargets lists the batch's recorded targets, oldest first. It reads
-// batch records only, so no Git or worktree state can extend the chain.
 func reviewBatchTargets(batch ReviewBatch) ([]string, error) {
 	target := batch.TargetCommit
 	targets := []string{target}
@@ -328,7 +322,7 @@ func reviewBatchTargets(batch ReviewBatch) ([]string, error) {
 }
 
 func settledReviewBatch(tx *Transaction, batchID string) error {
-	entries, err := fs.ListDirectory(tx.root, control(tx.root, "groups", reviewControlGroup, "runs"))
+	entries, err := tx.listGroupSubdir(reviewControlGroup, "runs")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -351,15 +345,12 @@ func settledReviewBatch(tx *Transaction, batchID string) error {
 	return nil
 }
 
-// The caller holds every member's shared or exclusive lock. Predecessors share
-// the same fixed batch membership; validate their archives, not only receipts.
 func verifyPublishedReview(tx *Transaction, run ReviewRun) error {
 	ancestors, err := reviewAncestors(tx, run)
 	if err != nil {
 		return err
 	}
-	// The first failure is the one reported: walk the chain in a fixed order so
-	// one board state names one run.
+
 	for _, id := range slices.Sorted(maps.Keys(ancestors)) {
 		ancestor := ancestors[id]
 		if reviewRunAbandoned(ancestor) {
@@ -380,7 +371,7 @@ func verifyPublishedReview(tx *Transaction, run ReviewRun) error {
 		}
 		manifest := ReviewManifest{Schema: 1, Input: ancestor.ReviewInput, SidecarHash: ReviewDigest(sidecar), Hashes: ancestor.Hashes}
 		for _, id := range ancestor.TaskIDs {
-			// An archived member keeps its copies, and damage to them still counts.
+
 			excluded, err := memberExcluded(tx, id)
 			if err != nil {
 				return err

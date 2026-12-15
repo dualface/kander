@@ -12,23 +12,8 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
-// Project policy CAS writes, uint64 revision ceiling protection, write-ahead
-// audit crash recovery, broken-latch gating, pending-receipt applied checks,
-// and server-side policy enforcement (claim branch snapshots and review batch
-// role decisions) are decided by the generated kernel in
-// internal/statemachine/projectpolicy
-// (formal/KanderFormal/Machines/ProjectPolicy.lean). This file projects
-// persisted uint64 revisions into the bounded kernel parameter while preserving
-// exact ordering, ceiling refusal, HTTP status codes, and api.Code* priorities.
-// See docs/formal-verification.md.
-
 const maxDirectKernelRev uint64 = 1<<31 - 1
 
-// projectUint64Rev maps (current, other) onto a bounded kernel parameter
-// maxRev while preserving exact zero, equality, strict order, and headroom
-// (projCurrent + 1 <= maxRev) across the full uint64 range. Callers pass an
-// explicit Room: current != math.MaxUint64 flag to enforce the true uint64
-// ceiling inside the kernel without overflow.
 func projectUint64Rev(current, other uint64) (projCurrent, projOther uint64, maxRev uint32) {
 	if current <= maxDirectKernelRev {
 		maxRev = uint32(current + 1)
@@ -75,11 +60,6 @@ func (p *project) stepPolicy(st projectpolicy.State, ev projectpolicy.Event, par
 	return next, ok
 }
 
-func (p *project) policyIsBroken() bool {
-	st, _, params := projectPolicyState(p.policyView(), p.policyBroken, 0)
-	return projectpolicy.IsBroken(st, params)
-}
-
 func (p *project) decideOpenPolicy(found bool, current api.ProjectPolicy) error {
 	st, _, params := projectPolicyState(current, false, 0)
 	_, ok := p.stepPolicy(st, projectpolicy.RecoverOpen{
@@ -89,14 +69,11 @@ func (p *project) decideOpenPolicy(found bool, current api.ProjectPolicy) error 
 		DiskHasValues:   len(current.Values) > 0,
 	}, params)
 	if !ok {
-		return errors.New("control record " + policyFile + " of project " + p.info.Name + " is damaged")
+		return errors.New("project policy of project " + p.info.Name + " is damaged")
 	}
 	return nil
 }
 
-// decidePolicyAuditVoid asks RecoverOpen whether an unvoided audit write record
-// is unapplied relative to current and therefore must be cancelled by a void
-// line at startup recovery.
 func (p *project) decidePolicyAuditVoid(current api.ProjectPolicy, r policyAuditWrite) bool {
 	st, projAttemptRev, params := projectPolicyState(current, false, r.Revision)
 	st.Attempt = projectpolicy.AttemptStatusUnapplied
@@ -112,7 +89,7 @@ func (p *project) decidePolicyAuditVoid(current api.ProjectPolicy, r policyAudit
 }
 
 func (p *project) decidePolicyApplied(current api.ProjectPolicy, r policyAuditWrite, voided, keyMatch bool) bool {
-	st, projAttemptRev, params := projectPolicyState(current, p.policyBroken, r.Revision)
+	st, projAttemptRev, params := projectPolicyState(current, false, r.Revision)
 	st.AttemptRev = projAttemptRev
 	st.AttemptSameEpoch = current.Revision > 0 && r.Epoch == current.Epoch
 	switch {
@@ -139,7 +116,7 @@ func (p *project) decideAdmitPut(broken, clientValid, valuesValid, receiptExists
 }
 
 func (p *project) decidePolicyWriteBegin(current api.ProjectPolicy, expected uint64) (projectpolicy.State, projectpolicy.Params, error) {
-	st, projExp, params := projectPolicyState(current, p.policyBroken, expected)
+	st, projExp, params := projectPolicyState(current, false, expected)
 	next, ok := p.stepPolicy(st, projectpolicy.WriteBegin{
 		Expected:       projExp,
 		Room:           current.Revision != math.MaxUint64,
@@ -149,8 +126,6 @@ func (p *project) decidePolicyWriteBegin(current api.ProjectPolicy, expected uin
 	}, params)
 	if !ok {
 		switch {
-		case p.policyBroken:
-			return st, params, apiError(api.CodeNotReady, "project "+p.info.Name+" has a project policy write that could not be settled; restart the server to recover it")
 		case expected != current.Revision:
 			return st, params, apiError(api.CodePolicyRevisionConflict, "the project policy is at revision "+strconv.FormatUint(current.Revision, 10)+", not "+strconv.FormatUint(expected, 10))
 		case current.Revision == math.MaxUint64:

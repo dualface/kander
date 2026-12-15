@@ -2,15 +2,13 @@ package server
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strconv"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/rosterassembly"
 )
 
-// A large roster is stored once per confirmed revision. The execution's
-// mutable view may later advance or be replaced by a new generation.
 type integrationReceiptRef struct {
 	Digest      string `json:"digest"`
 	TargetRef   string `json:"target_ref"`
@@ -25,16 +23,15 @@ type memberReceiptLink struct {
 
 func (r integrationReceiptRef) name() string {
 	file := strconv.FormatUint(r.Generation, 10) + "-" + strconv.FormatUint(r.Revision, 10) + ".json"
-	return filepath.Join("integrations", api.IntegrationID(r.TargetRef), "receipts", file)
+	return "integrations/" + api.IntegrationID(r.TargetRef) + "/receipts/" + file
 }
 
-func (p *project) readMemberReceipt(id string, generation uint64) (api.Integration, bool, error) {
-	// Existing member records contain the full integration inline.
+func (p *project) readMemberReceiptTx(rd *board.ReadTx, id string, generation uint64) (api.Integration, bool, error) {
 	var stored struct {
 		api.Integration
 		Receipt json.RawMessage `json:"receipt_ref"`
 	}
-	found, err := readJSON(p.root, taskIntegrationName(id, generation), &stored)
+	found, err := p.readServiceJSON(rd, taskIntegrationName(id, generation), &stored)
 	if err != nil || !found || stored.Receipt == nil {
 		return stored.Integration, found, err
 	}
@@ -46,7 +43,7 @@ func (p *project) readMemberReceipt(id string, generation uint64) (api.Integrati
 		return api.Integration{}, true, apiError(api.CodeEvidenceIncomplete, "invalid member integration receipt reference")
 	}
 	var value api.Integration
-	present, err := readJSON(p.root, servicePath(ref.name()), &value)
+	present, err := p.readServiceJSON(rd, ref.name(), &value)
 	if err != nil {
 		return api.Integration{}, true, err
 	}

@@ -1,12 +1,9 @@
 package server
 
 import (
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +23,6 @@ func openTest(t *testing.T, dir string, now func() time.Time) (*Server, *httptes
 	return s, h
 }
 
-// prepareTodo registers the project and publishes one todo task.
 func prepareTodo(t *testing.T, url string) (*client.Project, string) {
 	t.Helper()
 	c, _ := client.New(url, "host-a")
@@ -52,10 +48,6 @@ func prepareTodo(t *testing.T, url string) (*client.Project, string) {
 	return p, task.TaskID
 }
 
-// A crash after the board move of a claim but before its activation leaves a
-// pending claim and a pending receipt. Startup activates the claim from the
-// card state, and the client's retry with the same key returns the grant
-// instead of a second claim or a conflict.
 func TestClaimInterruptedAfterTheMoveRecovers(t *testing.T) {
 	dir := t.TempDir()
 	s, h := openTest(t, dir, nil)
@@ -67,12 +59,21 @@ func TestClaimInterruptedAfterTheMoveRecovers(t *testing.T) {
 	if err := proj.writeClaim(r); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSON(proj.root, scopedReceiptPath("claim:"+id, "key-crash", ""), receipt{Key: "key-crash", Operation: "claim:" + id, Digest: requestDigest("claim:"+id, claimIdentity(req)), Status: receiptPending}); err != nil {
+	if err := proj.writeReceipt(receiptScope{key: "key-crash"}.receipt("claim:"+id), receipt{Key: "key-crash", Operation: "claim:" + id, Digest: requestDigest("claim:"+id, claimIdentity(req)), Status: receiptPending}); err != nil {
 		t.Fatal(err)
 	}
-	view, _ := board.LoadBoard(proj.board)
-	entry, _ := board.Locate(view, id)
-	if _, err := board.MoveWithOptions(entry, proj.board, "working", board.MoveOptions{Owner: "claude"}); err != nil {
+	if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+		view, err := tx.BoardView()
+		if err != nil {
+			return err
+		}
+		entry, err := board.Locate(view, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.MoveEntry(entry, "working", board.MoveOptions{Owner: "claude"})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	h.Close()
@@ -93,8 +94,6 @@ func TestClaimInterruptedAfterTheMoveRecovers(t *testing.T) {
 	}
 }
 
-// A crash before the board move leaves a pending claim of a todo card; startup
-// releases it, so the task stays claimable.
 func TestClaimInterruptedBeforeTheMoveIsReleased(t *testing.T) {
 	dir := t.TempDir()
 	s, h := openTest(t, dir, nil)
@@ -120,8 +119,6 @@ func TestClaimInterruptedBeforeTheMoveIsReleased(t *testing.T) {
 	}
 }
 
-// A move that committed before its receipt was finished is answered from the
-// card state on retry, not refused as a revision conflict.
 func TestMoveRetryAfterLostAnswer(t *testing.T) {
 	dir := t.TempDir()
 	s, h := openTest(t, dir, nil)
@@ -132,12 +129,21 @@ func TestMoveRetryAfterLostAnswer(t *testing.T) {
 	shown, _ := p.Show(t.Context(), id)
 	rev := shown.Revision
 	req := api.Move{State: "backlog", ExpectedRevision: &rev}
-	if err := writeJSON(proj.root, scopedReceiptPath("move:"+id, "key-move", ""), receipt{Key: "key-move", Operation: "move:" + id, Digest: requestDigest("move:"+id, req), Status: receiptPending}); err != nil {
+	if err := proj.writeReceipt(receiptScope{key: "key-move"}.receipt("move:"+id), receipt{Key: "key-move", Operation: "move:" + id, Digest: requestDigest("move:"+id, req), Status: receiptPending}); err != nil {
 		t.Fatal(err)
 	}
-	view, _ := board.LoadBoard(proj.board)
-	entry, _ := board.Locate(view, id)
-	if _, err := board.MoveWithOptions(entry, proj.board, "backlog", board.MoveOptions{}); err != nil {
+	if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+		view, err := tx.BoardView()
+		if err != nil {
+			return err
+		}
+		entry, err := board.Locate(view, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.MoveEntry(entry, "backlog", board.MoveOptions{})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	moved, err := p.Move(t.Context(), "key-move", id, req, nil)
@@ -146,7 +152,6 @@ func TestMoveRetryAfterLostAnswer(t *testing.T) {
 	}
 }
 
-// A committed termination whose claim release was lost is settled at startup.
 func TestStartupReleasesClaimsOfFinishedCards(t *testing.T) {
 	dir := t.TempDir()
 	s, h := openTest(t, dir, nil)
@@ -155,9 +160,18 @@ func TestStartupReleasesClaimsOfFinishedCards(t *testing.T) {
 		t.Fatal(err)
 	}
 	proj, _ := s.project(p.ID())
-	view, _ := board.LoadBoard(proj.board)
-	entry, _ := board.Locate(view, id)
-	if _, err := board.MoveWithOptions(entry, proj.board, "trash", board.MoveOptions{Result: "trashed", Reason: "test", Decision: "test"}); err != nil {
+	if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+		view, err := tx.BoardView()
+		if err != nil {
+			return err
+		}
+		entry, err := board.Locate(view, id)
+		if err != nil {
+			return err
+		}
+		_, err = tx.MoveEntry(entry, "trash", board.MoveOptions{Result: "trashed", Reason: "test", Decision: "test"})
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	h.Close()
@@ -172,8 +186,6 @@ func TestStartupReleasesClaimsOfFinishedCards(t *testing.T) {
 	}
 }
 
-// The lease and receipt must belong to the board transaction, rather than
-// depending on a later best-effort write by the HTTP handler.
 func TestClaimAndTakeoverPersistInTheCardJournal(t *testing.T) {
 	dir := t.TempDir()
 	at := time.Now().UTC()
@@ -189,26 +201,33 @@ func TestClaimAndTakeoverPersistInTheCardJournal(t *testing.T) {
 	}
 	assertTransaction := func(key, operation string) {
 		t.Helper()
-		execution, _, err := board.CurrentExecution(proj.board, id)
-		if err != nil {
+		var (
+			hasExec    bool
+			hasClaim   bool
+			hasReceipt bool
+		)
+		if err := proj.readTx(t.Context(), func(rd *board.ReadTx) error {
+			if _, found, err := rd.CurrentExecutionFull(id); err != nil {
+				return err
+			} else {
+				hasExec = found
+			}
+			if _, found, err := rd.GetClaim(id); err != nil {
+				return err
+			} else {
+				hasClaim = found
+			}
+			if _, found, err := rd.GetReceipt(receiptScope{key: key}.receipt(operation).key()); err != nil {
+				return err
+			} else {
+				hasReceipt = found
+			}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(proj.board, ".kander", "operations", "committed", execution.ID+".json")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var record board.OperationRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			t.Fatal(err)
-		}
-		claim, receipt := false, false
-		for _, change := range record.Files {
-			claim = claim || filepath.Base(change.Path) == id+".json" && strings.Contains(change.Path, "claims")
-			receipt = receipt || filepath.Base(change.Path) == filepath.Base(scopedReceiptPath(operation, key, "")) && strings.Contains(change.Path, "receipts")
-		}
-		if !claim || !receipt {
-			t.Fatalf("card transaction omitted claim or receipt: %+v", record.Files)
+		if !hasExec || !hasClaim || !hasReceipt {
+			t.Fatalf("card transaction omitted exec=%t claim=%t receipt=%t", hasExec, hasClaim, hasReceipt)
 		}
 	}
 	assertTransaction("atomic-claim", "claim:"+id)
@@ -246,8 +265,6 @@ func TestReleasedExecutionCannotModifyUnclaimedCard(t *testing.T) {
 	}
 }
 
-// claimIdentity is the part of a claim request its receipt digest covers: the
-// policy context is checked, never part of the identity.
 func claimIdentity(req api.ClaimRequest) api.ClaimRequest {
 	req.PolicyRevision, req.BranchMode = 0, ""
 	return req

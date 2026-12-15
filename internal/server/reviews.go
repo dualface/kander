@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -9,28 +10,19 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-// The review routes carry the evidence commands of the v1 review gate. The
-// client runs every Git check against its own repository and sends the facts;
-// the server revalidates structure and bindings with the board package, as
-// the v1 board layer does, and never runs Git.
-
-// ReviewClose is POST .../reviews/close: the closure request and the Git
-// evidence the client verified.
 type ReviewClose struct {
 	Request  board.ReviewCloseRequest `json:"request"`
 	Evidence board.ReviewGitEvidence  `json:"evidence"`
 }
 
-// requireHolders checks direct credential authority for each claimed card.
-// reviewWrite handles version-bound joint publication confirmations separately.
-func (p *project) requireHolders(tasks []string, h holder) error {
+func (p *project) requireHoldersTx(r *board.ReadTx, tasks []string, h holder) error {
 	for _, id := range tasks {
-		s, err := board.ReadSnapshot(p.board, id)
+		s, err := r.Snapshot(id)
 		if err != nil {
 			return err
 		}
 		if claimedState(s.Entry.State) {
-			if _, err := p.requireHolder(s.Entry.TaskID, h); err != nil {
+			if _, err := p.requireHolderTx(r, s.Entry.TaskID, h); err != nil {
 				return err
 			}
 		}
@@ -38,14 +30,11 @@ func (p *project) requireHolders(tasks []string, h holder) error {
 	return nil
 }
 
-func (p *project) reviewWrite(scope receiptScope, operation string, request any, tasks func() ([]string, error), h holder, apply func(board.TransactionExtension) (any, error)) outcome {
+func (p *project) reviewWrite(scope receiptScope, operation string, request any, tasks func(*board.ReadTx) ([]string, error), h holder, apply func(*board.Tx) (any, error)) outcome {
 	return p.reviewWriteChecked(scope, operation, request, tasks, h, nil, apply)
 }
 
-// reviewWriteChecked is reviewWrite with a check that runs under the project
-// lock before the write would run (see idempotentChecked): a refusal writes
-// nothing, not even a receipt.
-func (p *project) reviewWriteChecked(scope receiptScope, operation string, request any, tasks func() ([]string, error), h holder, check func() error, apply func(board.TransactionExtension) (any, error)) outcome {
+func (p *project) reviewWriteChecked(scope receiptScope, operation string, request any, tasks func(*board.ReadTx) ([]string, error), h holder, check func() error, apply func(*board.Tx) (any, error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
 	}
@@ -53,92 +42,79 @@ func (p *project) reviewWriteChecked(scope receiptScope, operation string, reque
 	return p.reviewWriteCheckedLocked(scope, operation, request, tasks, h, check, apply)
 }
 
-// The caller holds the project lock across any read preceding admission.
-func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string, request any, tasks func() ([]string, error), h holder, check func() error, apply func(board.TransactionExtension) (any, error)) outcome {
-	coordinatorGroup := ""
+func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string, request any, tasks func(*board.ReadTx) ([]string, error), h holder, check func() error, apply func(*board.Tx) (any, error)) outcome {
 	run := func() outcome {
 		if err := h.coordinatorConflict(); err != nil {
 			return outcome{err: err}
 		}
-		if h.publication != "" {
-			existing, err := p.readPublication(h.publication)
-			if err != nil {
-				return outcome{err: err}
-			}
-			if publicationIsPublished(&existing) {
-				value, err := p.publicationBinding(h.publication, operation, request, nil)
+		var body any
+		var coordinatorGroup string
+		var authorityIDs []string
+		var replayedResult json.RawMessage
+		replayedPublished := false
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			if h.publication != "" {
+				existing, err := p.readPublicationTx(&tx.ReadTx, h.publication)
 				if err != nil {
-					return outcome{err: err}
+					return err
 				}
-				return outcome{status: http.StatusOK, body: value.Result}
+				if publicationIsPublished(&existing) {
+					value, err := p.publicationBindingTx(&tx.ReadTx, h.publication, operation, request, nil)
+					if err != nil {
+						return err
+					}
+					replayedResult = value.Result
+					replayedPublished = true
+					return nil
+				}
 			}
-		}
-		ids, err := tasks()
-		if err != nil {
-			return outcome{err: err}
-		}
-		authorityIDs := make([]string, 0, len(ids))
-		for _, id := range ids {
-			snapshot, err := board.ReadSnapshot(p.board, id)
+			ids, err := tasks(&tx.ReadTx)
 			if err != nil {
-				return outcome{err: err}
-			}
-			if claimedState(snapshot.Entry.State) {
-				authorityIDs = append(authorityIDs, id)
-			}
-		}
-		var publication *api.Publication
-		if h.publication != "" {
-			value, err := p.publicationBinding(h.publication, operation, request, authorityIDs)
-			if err != nil {
-				return outcome{err: err}
-			}
-			if publicationIsPublished(&value) {
-				return outcome{status: http.StatusOK, body: value.Result}
-			}
-			publication = &value
-		} else if h.basis != nil {
-			group, err := p.coordinatorAuthority(operation, authorityIDs, h, func(id string) (board.Snapshot, error) { return board.ReadSnapshot(p.board, id) }, func(task, id string) (board.Dispatch, error) { return board.ReadDispatch(p.board, task, id) })
-			if err != nil {
-				return outcome{err: err}
-			}
-			coordinatorGroup = group
-		} else {
-			if err := p.requireHolders(authorityIDs, h); err != nil {
-				return outcome{err: err}
-			}
-			if len(authorityIDs) > 1 {
-				return outcome{err: apiError(api.CodeEvidenceIncomplete, "joint review needs each holder's version-bound publication confirmation")}
-			}
-		}
-
-		meta := p.preloadReviewEventMeta(operation, request)
-		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Checkpoint: p.server.publicationFault, Tasks: ids, Before: func(tx *board.Transaction) error {
-			if publication != nil {
-				return p.validatePublication(tx, *publication)
-			}
-			if h.basis != nil {
-				_, err := p.coordinatorAuthority(operation, authorityIDs, h, tx.Snapshot, nil)
 				return err
 			}
-			for _, id := range authorityIDs {
+			authorityIDs = make([]string, 0, len(ids))
+			for _, id := range ids {
 				snapshot, err := tx.Snapshot(id)
 				if err != nil {
 					return err
 				}
 				if claimedState(snapshot.Entry.State) {
-					if _, err := p.requireHolder(id, h); err != nil {
-						return err
-					}
+					authorityIDs = append(authorityIDs, id)
 				}
 			}
-			return nil
-		}}
-		extension.After = func(tx *board.Transaction) error {
-			if publication != nil {
+			var publication *api.Publication
+			if h.publication != "" {
+				value, err := p.publicationBindingTx(&tx.ReadTx, h.publication, operation, request, authorityIDs)
+				if err != nil {
+					return err
+				}
+				if publicationIsPublished(&value) {
+					replayedResult = value.Result
+					replayedPublished = true
+					return nil
+				}
+				publication = &value
 				if err := p.validatePublication(tx, *publication); err != nil {
 					return err
 				}
+			} else if h.basis != nil {
+				group, err := p.coordinatorAuthority(&tx.ReadTx, operation, authorityIDs, h, tx.Snapshot, tx.ReadDispatchFull)
+				if err != nil {
+					return err
+				}
+				coordinatorGroup = group
+			} else {
+				if err := p.requireHoldersTx(&tx.ReadTx, authorityIDs, h); err != nil {
+					return err
+				}
+				if len(authorityIDs) > 1 {
+					return apiError(api.CodeEvidenceIncomplete, "joint review needs each holder's version-bound publication confirmation")
+				}
+			}
+			meta := p.preloadReviewEventMetaTx(&tx.ReadTx, operation, request)
+			body, err = apply(tx)
+			if err != nil {
+				return err
 			}
 			scopeOk := true
 			for _, id := range tx.ChangedTaskIDs() {
@@ -159,7 +135,7 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 						return apiError(api.CodeEvidenceIncomplete, "producer writes a card outside the declared coordinator basis")
 					}
 				} else if claimedState(snapshot.Entry.State) {
-					if _, err := p.requireHolder(id, h); err != nil {
+					if _, err := p.requireHolderTx(&tx.ReadTx, id, h); err != nil {
 						return err
 					}
 				}
@@ -167,13 +143,12 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 			var raw []byte
 			hasResult := false
 			if scopeOk {
-				body := tx.OperationResult()
-				if body == nil {
-					body = reviewStaticResult(request)
+				resBody := body
+				if resBody == nil {
+					resBody = reviewStaticResult(request)
 				}
-				if body != nil {
-					var err error
-					raw, err = json.Marshal(body)
+				if resBody != nil {
+					raw, err = json.Marshal(resBody)
 					if err != nil {
 						return err
 					}
@@ -188,7 +163,7 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 					return err
 				}
 				publication.Status, publication.PublishedAt, publication.Result = status, p.server.now(), raw
-				if err := stageJSON(tx, publicationName(publication.ID), publication); err != nil {
+				if err := p.putServiceJSON(tx, publicationName(publication.ID), publication); err != nil {
 					return err
 				}
 			}
@@ -199,26 +174,25 @@ func (p *project) reviewWriteCheckedLocked(scope receiptScope, operation string,
 					return err
 				}
 			}
-			return p.stageOperationReceipt(tx, scope, operation, request, json.RawMessage(raw))
-		}
-		body, err := apply(extension)
+			return p.stageOperationReceiptTx(tx, scope, operation, request, json.RawMessage(raw))
+		})
 		if err != nil {
 			return outcome{err: err}
+		}
+		if replayedPublished {
+			return outcome{status: http.StatusOK, body: replayedResult}
 		}
 		if h.basis != nil {
 			p.log().Info("review write by group coordinator", "operation", operation, "group", coordinatorGroup, "generation", h.generation, "tasks", authorityIDs)
 		}
 		return outcome{status: http.StatusOK, body: body}
 	}
-	// Review publications are content-addressed by the board (plan and batch
-	// IDs, view hashes); a replay of an applied one is refused by the board as
-	// a duplicate, so the receipt is the only replay path.
 	return p.idempotentChecked(scope, operation, request, check, run, func() (outcome, bool) { return outcome{}, false })
 }
 
-func (p *project) batchTasks(id string) func() ([]string, error) {
-	return func() ([]string, error) {
-		b, err := board.ReadReviewBatch(p.board, id)
+func (p *project) batchTasks(id string) func(*board.ReadTx) ([]string, error) {
+	return func(r *board.ReadTx) ([]string, error) {
+		b, err := r.ReadReviewBatch(id)
 		return b.TaskIDs, err
 	}
 }
@@ -234,7 +208,6 @@ func (s *Server) reviewRoutes(mux *routeTable) {
 			return outcome{err: err}
 		}
 		plan.CWD = "project:" + p.info.ID
-		// The policy revision is checked, never part of the request identity.
 		revision := plan.PolicyRevision
 		plan.PolicyRevision = 0
 		var attest board.BatchAttestations
@@ -246,20 +219,25 @@ func (s *Server) reviewRoutes(mux *routeTable) {
 			return err
 		}
 		return p.reviewWriteChecked(scopeOf(r), "review-plan", plan,
-			func() ([]string, error) { return plan.TaskIDs, nil }, holderOf(r), check,
-			func(extension board.TransactionExtension) (any, error) {
-				return map[string]string{"plan_id": plan.PlanID}, board.CreateReviewPlanWithTransaction(p.board, plan, attest, extension)
+			func(*board.ReadTx) ([]string, error) { return plan.TaskIDs, nil }, holderOf(r), check,
+			func(tx *board.Tx) (any, error) {
+				return map[string]string{"plan_id": plan.PlanID}, tx.CreateReviewPlanFull(plan, attest)
 			})
 	})
 	s.projectRoute(mux, "POST "+base+"/batches/{batch}/aggregate", func(p *project, r *http.Request) outcome {
 		id := r.PathValue("batch")
 		return p.reviewWrite(scopeOf(r), "review-aggregate:"+id, id, p.batchTasks(id), holderOf(r),
-			func(extension board.TransactionExtension) (any, error) {
-				return board.PublishReviewDispositionWithTransaction(p.board, id, extension)
+			func(tx *board.Tx) (any, error) {
+				return tx.PublishReviewDisposition(id)
 			})
 	})
 	s.projectRoute(mux, "GET "+base+"/batches/{batch}/view", func(p *project, r *http.Request) outcome {
-		v, err := board.ReadReviewBatchView(p.board, r.PathValue("batch"))
+		var v board.ReviewBatchView
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			v, e = rd.ReadReviewBatchView(r.PathValue("batch"))
+			return e
+		})
 		return result(http.StatusOK, v, err)
 	})
 	s.projectRoute(mux, "POST "+base+"/close", func(p *project, r *http.Request) outcome {
@@ -269,14 +247,18 @@ func (s *Server) reviewRoutes(mux *routeTable) {
 		}
 		req.Evidence.CWD = "project:" + p.info.ID
 		return p.reviewWrite(scopeOf(r), "review-close:"+req.Request.BatchID, req, p.batchTasks(req.Request.BatchID), holderOf(r),
-			func(extension board.TransactionExtension) (any, error) {
-				return board.CloseReviewBatchWithTransaction(p.board, req.Request, req.Evidence, extension)
+			func(tx *board.Tx) (any, error) {
+				return tx.CloseReviewBatchFull(req.Request, req.Evidence)
 			})
 	})
 	s.projectRoute(mux, "GET "+base+"/progress/{task}", func(p *project, r *http.Request) outcome {
-		progress, err := board.ReviewTaskProgress(p.board, r.PathValue("task"))
+		var progress board.ReviewProgress
+		err := p.readTx(r.Context(), func(rd *board.ReadTx) error {
+			var e error
+			progress, e = rd.ReviewTaskProgress(r.PathValue("task"))
+			return e
+		})
 		if err != nil {
-			// The progress body explains what the gate still needs; keep it.
 			e := asAPIError(err)
 			return outcome{status: e.Status, body: map[string]any{"code": e.Code, "message": e.Message, "board_code": e.BoardCode, "progress": progress}}
 		}

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
 	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
 	"github.com/dualface/kander/v2/internal/workflow"
@@ -43,8 +42,6 @@ func setMetadata(text, field, value string) (string, error) {
 	return text[:at] + ending + line + ending + text[at:], nil
 }
 
-// Unknown and absent strings project to Other. A missing result preserves the
-// existing metadata, which is checked after any explicit result is written.
 var moveTargets = map[string]completionevidence.MoveTarget{
 	"working":  completionevidence.MoveTargetWorking,
 	"done":     completionevidence.MoveTargetDone,
@@ -74,8 +71,7 @@ func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// Manual claim/reclaim starts no launcher session; clear stale SESSION/WINDOW
-		// only when non-empty so minimal cards without those header lines stay untouched.
+
 		if MetadataFrom(text, FieldSession) != "" {
 			text, err = setMetadata(text, FieldSession, "")
 			if err != nil {
@@ -131,7 +127,6 @@ func moveMetadata(text, from, to string, o MoveOptions) (string, error) {
 	return text, nil
 }
 
-// UpdateOptions constrains an agent-authored replacement to one expected revision.
 type UpdateOptions struct {
 	Transaction      TransactionExtension
 	Document         string
@@ -151,8 +146,7 @@ func frozenContract(text string) map[string]string {
 		fields[FieldRisk] = a.Risk
 		fields[FieldScale] = a.Scale
 	}
-	// Like the pin fields, the target joins the frozen record only when set, so
-	// cards without it keep the exact shape of their contract decisions.
+
 	if target := MetadataFrom(text, FieldIntegrationTarget); target != "" {
 		fields[FieldIntegrationTarget] = target
 	}
@@ -165,7 +159,7 @@ func frozenContract(text string) map[string]string {
 			fields[h] = body
 		}
 	}
-	// Keep dependency records frozen even when the rest of DISCUSSION is edited.
+
 	discussion, _ := SectionBody(text, SectionDiscussion)
 	for _, line := range strings.Split(discussion, "\n") {
 		if HasMarkerPrefix(line, MarkerPrerequisites) {
@@ -175,16 +169,13 @@ func frozenContract(text string) map[string]string {
 	return fields
 }
 
-// acceptanceTickRe matches the top-level acceptance checkbox markers the
-// executing agent may toggle; indented and uppercase markers stay frozen.
 var acceptanceTickRe = regexp.MustCompile(`(?m)^- \[x\] `)
 
-// fieldLines returns the header lines of one metadata field.
 func fieldLines(text, name string) []string {
 	return FieldLineRe(name).FindAllString(CardHeader(text), -1)
 }
 func validSpecUpdate(id, old, next, state, decision string) (string, error) {
-	// Duplicate headings and metadata create ambiguous contracts across readers.
+
 	for _, field := range append(append([]string(nil), managedFields...), FieldTaskGroup, "SIZE", FieldDifficulty, FieldRisk, FieldScale, FieldType, FieldTaskBranch, FieldIntegrationTarget) {
 		if len(fieldLines(next, field)) > 1 {
 			return "", withUpdateHint(kanbanError("board.transaction_invalid", field), "board.update_hint_duplicate")
@@ -240,22 +231,17 @@ func validSpecUpdate(id, old, next, state, decision string) (string, error) {
 		return "", kanbanError("board.archived_final", id)
 	}
 	if updated.Decisions > k.Decisions {
-		// Store the authoritative authorization and diff in the operation's staged
-		// body; this section is protected on subsequent agent updates.
+
 		next = appendRecordSection(next, "CONTRACT_DECISIONS", contractDecisionRecord(decision, before, after))
 	}
 	return next, nil
 }
 
-// withUpdateHint appends the recovery step for an update rejection. The code and
-// the shared message stay unchanged, so move and other callers of the same key
-// keep their exact text.
 func withUpdateHint(err *Error, hint string) *Error {
 	err.Message += "\n" + t(hint)
 	return err
 }
 
-// managedFieldHint names the command that owns a managed metadata line.
 func managedFieldHint(field string) string {
 	switch field {
 	case FieldOwner, FieldStartedAt:
@@ -290,7 +276,6 @@ var managedSectionHints = map[string]string{
 	SectionConfirmations:  "board.update_hint_confirmations_section",
 }
 
-// Producer-owned paths are excluded from ordinary updates and migration edits.
 func managedDocumentPart(part string) bool {
 	switch strings.ToLower(part) {
 	case "reviews", "decisions", "dispatches", "manifest.json", "checkpoint.json", "index.json":
@@ -299,9 +284,11 @@ func managedDocumentPart(part string) bool {
 	return false
 }
 
-// UpdateDocument accepts only ordinary documents; lifecycle fields and producer
-// records require their dedicated APIs, including on backlog cards.
 func UpdateDocument(root, id string, o UpdateOptions) error {
+	return updateDocumentWithRunner(fileTxRunner(root), id, o)
+}
+
+func updateDocumentWithRunner(run txRunner, id string, o UpdateOptions) error {
 	id, err := NormalizeTaskID(id)
 	if err != nil {
 		return err
@@ -313,23 +300,16 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 	if o.Document == "spec.md" {
 		scope.Groups = []string{reviewControlGroup}
 	}
-	return WithTransaction(root, scope, func(tx *Transaction) error {
+	return run(nil, scope, func(tx *Transaction) error {
 		s, err := tx.Expect(id, "", o.ExpectedRevision)
 		if err != nil {
 			return err
 		}
-		// Every check of the body compares lines byte for byte, so both sides use
-		// LF: a card or a submission may carry CRLF from a Windows editor or from
-		// a template a CRLF build embedded. The stored body then takes the line
-		// ending of the card, as the other producers of a CRLF card do.
 		crlfCard := false
 		if o.Document == "spec.md" {
 			crlfCard = strings.Contains(s.Text, "\r\n")
 			s.Text = lfLineEndings(s.Text)
 			o.Text = lfLineEndings(o.Text)
-			// The snapshot text already carries English schema names. A submission
-			// for a legacy card, or one that is itself a legacy card, is read the
-			// same way, so both sides of every comparison below agree.
 			o.Text = normalizeLegacyInput(o.Text, s.legacy)
 		}
 		execErr := tx.requireExecution(s, o.Authorization, true)
@@ -347,7 +327,7 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 		var specErr error
 		if o.Document == "spec.md" {
 			state := s.Entry.State
-			version, err := readVersion(root, id)
+			version, err := tx.readVersionRecord(id)
 			if err != nil {
 				return err
 			}
@@ -377,9 +357,7 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 			}
 			if specErr == nil {
 				if s.legacy && text == s.Text {
-					// Nothing changed, so the card keeps the bytes it has; the write
-					// still publishes a new revision.
-					if text, err = readDocument(s.Entry); err != nil {
+					if text, err = tx.readRawCardDocument(s); err != nil {
 						return err
 					}
 				} else if crlfCard {
@@ -394,15 +372,10 @@ func UpdateDocument(root, id string, o UpdateOptions) error {
 	}, o.Transaction)
 }
 
-// lfLineEndings replaces each CRLF line ending with LF. A lone CR is content,
-// not a line ending, and stays.
 func lfLineEndings(text string) string {
 	return strings.ReplaceAll(text, "\r\n", "\n")
 }
 
-// rejectCheckpointedRegroup keeps the member set a coordinator froze: a card can
-// neither leave nor enter a group that has a checkpoint. The check reads the
-// checkpoint file under the shared board lock, which excludes a concurrent claim.
 func rejectCheckpointedRegroup(tx *Transaction, before, after string) error {
 	old, next := TaskGroupFrom(before), TaskGroupFrom(after)
 	if old == next {
@@ -412,7 +385,7 @@ func rejectCheckpointedRegroup(tx *Transaction, before, after string) error {
 		if !validDispatchID(group) {
 			continue
 		}
-		exists, err := fs.RegularFileExists(tx.root, control(tx.root, "groups", group, "checkpoint.json"))
+		exists, err := tx.hasGroupFile(group, "checkpoint.json")
 		if err != nil {
 			return err
 		}
@@ -423,9 +396,6 @@ func rejectCheckpointedRegroup(tx *Transaction, before, after string) error {
 	return nil
 }
 
-// rejectReviewedRegroup keeps review runs and review plan membership bound to
-// the card's task group: a card that already holds a plan pointer or any review
-// run record cannot change TASK_GROUP through an ordinary update.
 func rejectReviewedRegroup(tx *Transaction, s Snapshot, after string) error {
 	if s.Entry.State == "archived" || TaskGroupFrom(s.Text) == TaskGroupFrom(after) {
 		return nil

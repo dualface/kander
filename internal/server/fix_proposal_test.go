@@ -14,8 +14,6 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 )
 
-// reviewedHolder is a prepared holder whose card has real review evidence on
-// the board of the server: one batch, one run, one finding assigned to the card.
 type reviewedHolder struct {
 	*preparedHolder
 	evidence boardtest.Reviewed
@@ -33,14 +31,13 @@ func newReviewedHolder(t *testing.T, slug string) *reviewedHolder {
 	if err := h.f.srv.ReconcileIndexForSeed(h.holder.ID()); err != nil {
 		t.Fatal(err)
 	}
-	// Publishing the run touched the card; a proposal binds the version it sees.
+
 	if h.card, err = h.holder.Show(t.Context(), h.task); err != nil {
 		t.Fatal(err)
 	}
 	return &reviewedHolder{preparedHolder: h, evidence: evidence}
 }
 
-// fixInput is a fix dispatch on the evidence; change adjusts the binding.
 func (h *reviewedHolder) fixInput(id string, change ...func(*board.DispatchFixBinding)) board.DispatchInput {
 	in := h.input(id)
 	in.Kind, in.Base, in.Message = "fix", h.evidence.Commit, "Fix the reviewed finding"
@@ -64,7 +61,6 @@ func (h *reviewedHolder) requestCount(t *testing.T) int {
 	return len(requests)
 }
 
-// apiError unwraps the refusal the client returned.
 func apiError(t *testing.T, err error) *api.Error {
 	t.Helper()
 	var e *api.Error
@@ -91,13 +87,12 @@ func TestFixProposalEvidenceIsCheckedWhenTheProposalIsCreated(t *testing.T) {
 	if n := h.requestCount(t); n != 0 {
 		t.Fatalf("a refused proposal left %d request(s)", n)
 	}
-	// The same key and the same content replay the stored refusal.
+
 	_, err = h.sendFix("refused", h.fixInput("fix-first", late))
 	if replay := apiError(t, err); replay.Message != refusal.Message || replay.BoardCode != refusal.BoardCode {
 		t.Fatalf("replay %+v, want %+v", replay, refusal)
 	}
-	// The sender corrects the evidence and sends again under a new key. A
-	// non-holder's dispatch prepare may keep the dispatch ID: nothing took it.
+
 	created, err := h.sendFix("corrected", h.fixInput("fix-first"))
 	if err != nil || created.Status != api.RequestOpen || created.Dispatch == nil || created.Dispatch.Kind != "fix" {
 		t.Fatalf("corrected proposal: %+v %v", created, err)
@@ -105,8 +100,7 @@ func TestFixProposalEvidenceIsCheckedWhenTheProposalIsCreated(t *testing.T) {
 	if n := h.requestCount(t); n != 1 {
 		t.Fatalf("%d request(s) after the corrected proposal", n)
 	}
-	// The holder prepares exactly what was proposed: the check at creation and
-	// the check at preparation agree on valid evidence.
+
 	if err := h.prepare("fix-prepare", *created.Dispatch); err != nil {
 		t.Fatalf("prepare of the proposal: %v", err)
 	}
@@ -115,30 +109,28 @@ func TestFixProposalEvidenceIsCheckedWhenTheProposalIsCreated(t *testing.T) {
 func TestFixProposalCheckRunsOnlyForANewFixProposal(t *testing.T) {
 	h := newReviewedHolder(t, "fix-proposal-once")
 	checked := 0
-	t.Cleanup(server.SetFixProposalCheck(func(tx *board.Transaction, in board.DispatchInput) error {
+	t.Cleanup(server.SetFixProposalCheck(func(tx *board.Tx, in board.DispatchInput) error {
 		checked++
-		return board.CheckDispatchFixProposal(tx, in)
+		return tx.CheckDispatchFixProposal(in)
 	}))
 	first, err := h.sendFix("fix-key", h.fixInput("fix-once"))
 	if err != nil || checked != 1 {
 		t.Fatalf("first proposal: %+v %v after %d check(s)", first, err, checked)
 	}
-	// The stored receipt answers a replay, and the slot of the dispatch ID
-	// answers another key with the same material; neither checks again.
+
 	if again, err := h.sendFix("fix-key", h.fixInput("fix-once")); err != nil || again.ID != first.ID || checked != 1 {
 		t.Fatalf("replay: %+v %v after %d check(s)", again, err, checked)
 	}
 	if again, err := h.sendFix("fix-other-key", h.fixInput("fix-once")); err != nil || again.ID != first.ID || checked != 1 {
 		t.Fatalf("second creation: %+v %v after %d check(s)", again, err, checked)
 	}
-	// Other material under the taken ID is an idempotency mismatch, whatever the
-	// evidence says.
+
 	_, err = h.sendFix("fix-mismatch", h.fixInput("fix-once", func(f *board.DispatchFixBinding) { f.BatchID = "no-such-batch" }))
 	expectCode(t, err, api.CodeIdempotencyMismatch)
 	if checked != 1 || h.requestCount(t) != 1 {
 		t.Fatalf("%d check(s), %d request(s)", checked, h.requestCount(t))
 	}
-	// Sync proposals and plain requests carry no fix evidence.
+
 	h.propose(t, "sync-key", h.input("sync-proposal"), 120*time.Second)
 	h.create(t, "plain-key", api.NewCollabRequest{Kind: api.RequestFix, Message: "fix", TargetGeneration: h.grant.Claim.Generation})
 	if checked != 1 {
@@ -146,11 +138,9 @@ func TestFixProposalCheckRunsOnlyForANewFixProposal(t *testing.T) {
 	}
 }
 
-// A failure that says nothing about the evidence is an internal error: the
-// receipt stays pending, so the same key retries instead of replaying it.
 func TestFixProposalCheckFailureIsRetried(t *testing.T) {
 	h := newReviewedHolder(t, "fix-proposal-retry")
-	restore := server.SetFixProposalCheck(func(*board.Transaction, board.DispatchInput) error { return errors.New("read: input/output error") })
+	restore := server.SetFixProposalCheck(func(*board.Tx, board.DispatchInput) error { return errors.New("read: input/output error") })
 	t.Cleanup(restore)
 	_, err := h.sendFix("retried", h.fixInput("fix-retried"))
 	expectCode(t, err, api.CodeInternal)
@@ -172,10 +162,6 @@ func TestFixProposalWithoutABatchNamesTheBatchID(t *testing.T) {
 	}
 }
 
-// A later review round makes the first round obsolete. The holder that prepares
-// its own fix dispatch is told which run came after; a proposal made before the
-// round names the card version the publication of that round changed, so its
-// preparation is refused as stale and its sender proposes again.
 func TestFixOnASupersededRoundNamesTheLaterRun(t *testing.T) {
 	h := newReviewedHolder(t, "fix-proposal-superseded")
 	proposed, err := h.sendFix("before-successor", h.fixInput("fix-before"))
@@ -203,7 +189,7 @@ func TestFixOnASupersededRoundNamesTheLaterRun(t *testing.T) {
 	if e := apiError(t, err); e.BoardCode != "board.dispatch_evidence_invalid" || !strings.Contains(e.Message, h.evidence.RunID+"/"+h.evidence.FindingID+": superseded review round; later run(s): "+next.RunID) || strings.Contains(e.Message, "Next step") {
 		t.Fatalf("prepare of a superseded round: %+v", e)
 	}
-	// The sender proposes again on the new version and learns it at once.
+
 	_, err = h.sendFix("after-successor", h.fixInput("fix-after"))
 	if e := apiError(t, err); !strings.Contains(e.Message, "later run(s): "+next.RunID) || !strings.Contains(e.Message, "Next step") {
 		t.Fatalf("proposal of a superseded round: %+v", e)

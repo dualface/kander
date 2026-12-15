@@ -14,8 +14,6 @@ import (
 
 var legacyCreatedLineRe = regexp.MustCompile(`(?m)^- CREATED_AT:.*$`)
 
-// legacyForm rewrites a card into the form of one created before the schema
-// rename: Chinese schema names, a creation time before the cutoff, no SIZE line.
 func legacyForm(text string) string {
 	text = legacyCreatedLineRe.ReplaceAllString(text, "- 创建时间: 2026-09-06 23:30")
 	text = strings.Replace(text, "- SIZE: small\n", "", 1)
@@ -32,8 +30,6 @@ func legacyForm(text string) string {
 	return text
 }
 
-// A v1 board that holds a card of the old schema imports unchanged, and every
-// way the server shows the card afterwards reads it with English names.
 func TestImportedLegacyCardIsReadWithEnglishNames(t *testing.T) {
 	source := v1Board(t)
 	matches, err := filepath.Glob(filepath.Join(source, "backlog", "*", "spec.md"))
@@ -65,9 +61,9 @@ func TestImportedLegacyCardIsReadWithEnglishNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	published, err := os.ReadFile(filepath.Join(proj.board, "backlog", id, "spec.md"))
-	if err != nil {
-		t.Fatal(err)
+	published, found := readProjectDoc(t, proj, id, "spec.md")
+	if !found {
+		t.Fatal("spec.md not found in project store")
 	}
 	want := board.DefaultedSizeText(string(original))
 	if string(published) != want || len(published) != len(original)+len("- SIZE: large\n") {
@@ -103,23 +99,20 @@ func TestImportedLegacyCardIsReadWithEnglishNames(t *testing.T) {
 	if text, err := restored.Document(id); err != nil || text != shown.Text {
 		t.Fatalf("the restored view differs from show: %v\n%s", err, text)
 	}
-	if disk, err := os.ReadFile(filepath.Join(proj.board, "backlog", id, "spec.md")); err != nil || string(disk) != want {
-		t.Fatalf("reading a legacy card must not write it: %v", err)
+	if disk, found := readProjectDoc(t, proj, id, "spec.md"); !found || string(disk) != want {
+		t.Fatalf("reading a legacy card must not write it: found=%v", found)
 	}
 
-	// The next write that changes the text stores English names; a result-like
-	// line in the body stays text.
 	text := strings.Replace(shown.Text, "## DISCUSSION\n", "## DISCUSSION\n\n- 结果: x\n", 1)
 	if _, err = p.PutDocument(t.Context(), "", id, api.Document{Path: "spec.md", Text: text, ExpectedRevision: shown.Revision}, nil); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	disk, err := os.ReadFile(filepath.Join(proj.board, "backlog", id, "spec.md"))
-	if err != nil || !strings.Contains(string(disk), "## GOAL") || strings.Contains(string(disk), "## 任务目标") || strings.Count(string(disk), "- 结果: x") != 1 {
-		t.Fatalf("the update must store English schema names: %v\n%s", err, disk)
+	disk, found := readProjectDoc(t, proj, id, "spec.md")
+	if !found || !strings.Contains(string(disk), "## GOAL") || strings.Contains(string(disk), "## 任务目标") || strings.Count(string(disk), "- 结果: x") != 1 {
+		t.Fatalf("the update must store English schema names: found=%v\n%s", found, disk)
 	}
 }
 
-// Metadata names in the body of a new card are ordinary text for the server.
 func TestBodyFieldLinesDoNotChangeCardMetadataOnTheServer(t *testing.T) {
 	s, h := openTest(t, t.TempDir(), nil)
 	defer h.Close()

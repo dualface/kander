@@ -6,11 +6,19 @@ import (
 	"strings"
 )
 
-// StagedDispatch reads the validated dispatch and the producer's staged state
-// under the existing task lock, so the move receipt needs no post-unlock read.
 func (tx *Transaction) StagedDispatch(task, id string) (Dispatch, error) {
 	value, err := readDispatch(tx, task, id)
 	if err != nil {
+		return value, err
+	}
+	if tx.sqliteRead != nil {
+		path := dispatchPath(id, "state")
+		for k, data := range tx.sqliteStagedDocs {
+			if k.taskID == task && strings.EqualFold(k.path, path) {
+				err = json.Unmarshal(data, &value)
+				break
+			}
+		}
 		return value, err
 	}
 	snapshot, err := tx.Snapshot(task)

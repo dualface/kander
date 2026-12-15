@@ -18,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
@@ -80,10 +81,14 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 			return false, pathErr
 		}
 		unavailable := command.Coded(CodeUnreachable, errors.New(config.Text("remote.server_not_running", target, dir)))
-		board := filepath.Join(dir, "projects", api.ProjectDirName(cfg.Project.Name), "board")
+		projectDir := filepath.Join(dir, "projects", api.ProjectDirName(cfg.Project.Name))
+		storePath := filepath.Join(projectDir, board.ProjectStoreFilename)
+		legacyBoard := filepath.Join(projectDir, "board")
 
 		selfStart, awaited := false, false
-		if exists, existsErr := fs.DirectoryExists(dir, board); existsErr == nil && exists {
+		hasStore, storeErr := fs.RegularFileExists(dir, storePath)
+		hasLegacy, legacyErr := fs.DirectoryExists(dir, legacyBoard)
+		if (storeErr == nil && hasStore) || (legacyErr == nil && hasLegacy) {
 			selfStart = true
 			if !serverStartAllowed() {
 				return false, unavailable
@@ -104,7 +109,7 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 			if !serverInteractive() || !serverStartAllowed() {
 				return false, unavailable
 			}
-			if !confirmServer(config.Text("remote.server_start_prompt", target, dir, board, filepath.Join(dir, "server.log"))) {
+			if !confirmServer(config.Text("remote.server_start_prompt", target, dir, storePath, filepath.Join(dir, "server.log"))) {
 				return true, unavailable
 			}
 		}

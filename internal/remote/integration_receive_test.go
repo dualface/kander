@@ -34,8 +34,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Git runs pre-receive inside the bare repository, after it has received the
-// proposed update and before it locks the ref. Poll only for explicit signals.
 const holdDeliveryPush = `#!/bin/sh
 set -eu
 while read -r old new ref; do
@@ -128,8 +126,6 @@ func (g *receiveGate) result(t *testing.T, reply <-chan deliveryReply) deliveryR
 	}
 }
 
-// Inspect the receiving Git process's report-status packets. Each target
-// command must have exactly one reply; evidence-ref packets are unrelated.
 func (g *receiveGate) checkStatus(t *testing.T, writer, ref, want string) {
 	t.Helper()
 	data := []byte(testkit.ReadFile(t, filepath.Join(g.f.bare, writer+".packets")))
@@ -237,8 +233,6 @@ exit "$integration_status"
 	testassert.False(t, err != nil || string(data) != "pushed\n", "unexpected physical push count: %q %v", data, err)
 }
 
-// A group with one reviewed commit still freezes the entire roster. Run the
-// normal coordinator command path against both supported Git transports.
 func TestPagedGroupDeliveryThroughGitTransports(t *testing.T) {
 	for _, transport := range []string{"origin", "local"} {
 		t.Run(transport, func(t *testing.T) {
@@ -372,7 +366,6 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 	}
 }
 
-// serviceClient is one host against a real server: its own client home and scope configuration.
 type serviceClient struct {
 	home, config string
 }
@@ -405,8 +398,6 @@ func runService(build func() *cobra.Command, args ...string) (int, string, strin
 
 func serviceList() *cobra.Command { return remote.NewListCommand(nil) }
 
-// policyServer is a real server in this process on a fixed loopback address, so a restart
-// keeps the URL and the cache key of the clients.
 type policyServer struct {
 	t      *testing.T
 	data   string
@@ -464,8 +455,6 @@ func (s *policyServer) restart() {
 
 func (s *policyServer) url() string { return "http://" + s.addr }
 
-// loadedConfig reads the configuration the way a later command does, which starts without the
-// policy answers of the commands before it.
 func loadedConfig(t *testing.T) *config.Config {
 	t.Helper()
 	config.ForgetServerPolicies()
@@ -492,13 +481,11 @@ func openSession(t *testing.T) *remote.Session {
 	return session
 }
 
-// The scenario of the card: two clients with different local review stages share one policy.
 func TestPolicyIsSharedByTwoClients(t *testing.T) {
 	srv := startPolicyServer(t, nil)
 	a := newServiceClient(t, srv.url(), func(cfg *config.Config) { cfg.ReviewStages["large"]["PMQA"] = "required" })
 	b := newServiceClient(t, srv.url(), func(cfg *config.Config) { cfg.ReviewStages["large"]["PMQA"] = "skip" })
 
-	// 1. Unset: each client keeps its own values and is told so.
 	for _, c := range []struct {
 		client serviceClient
 		mode   string
@@ -510,7 +497,6 @@ func TestPolicyIsSharedByTwoClients(t *testing.T) {
 		testassert.False(t, cfg.ReviewStages["large"]["PMQA"] != c.mode || cfg.Policy.Status().Source != config.PolicySourceLocal || !hasNotice(cfg, config.NoticePolicyUnset), "unset client: stages %v policy %+v", cfg.ReviewStages, cfg.Policy)
 	}
 
-	// 2. A uploads its values; B takes them with its next command that opens the project.
 	a.use(t)
 	if code, out, errOut := runService(remote.NewPolicyCommand, "init", "--yes"); code != 0 || !strings.Contains(out, "revision 1") {
 		t.Fatalf("init: code=%d out=%q err=%q", code, out, errOut)
@@ -527,7 +513,6 @@ func TestPolicyIsSharedByTwoClients(t *testing.T) {
 	data, err := os.ReadFile(b.config)
 	testassert.False(t, err != nil || !strings.Contains(string(data), `"skip"`), "B's config.json changed: %s %v", data, err)
 
-	// 3. Two writers that read the same revision: one wins, the other gets the conflict.
 	writeFrom := func(s *remote.Session, read api.ProjectPolicy, mode string) error {
 		values := testkit.UnmarshalJSON[map[string]any](t, read.Values)
 		values["git"] = map[string]any{"branch_mode": mode}
@@ -549,7 +534,6 @@ func TestPolicyIsSharedByTwoClients(t *testing.T) {
 		t.Fatalf("the second writer got %v", err)
 	}
 
-	// 4. A restart keeps the policy.
 	a.use(t)
 	_, before, _ := runService(remote.NewPolicyCommand, "show", "--json")
 	srv.restart()
@@ -581,13 +565,11 @@ func TestOpenAppliesTheRegistrationPolicyWithoutAnotherRequest(t *testing.T) {
 	testassert.Eq(t, policyRequests.Load(), before, "Open sent a separate policy request")
 	cache := config.ReadPolicyCache(session.Home, session.ServerURL, session.Info.ID)
 	testassert.False(t, cache.Status != config.PolicyCacheSet || cache.Snapshot.Revision != 1, "cache %+v", cache)
-	// The worker reads the same cache through an execution credential's project ID.
+
 	got := remote.CredentialPolicy(session.Home, remote.Credential{ServerURL: session.ServerURL, ProjectID: session.Info.ID})
 	testassert.False(t, got.Status != config.PolicyCacheSet, "credential cache %+v", got)
 }
 
-// preparedElsewhere is a review run prepared by a client of version v-a
-// through a joint publication that another client confirmed.
 type preparedElsewhere struct {
 	t       *testing.T
 	a, b    *remote.Session
@@ -626,7 +608,6 @@ func newPreparedElsewhere(t *testing.T) *preparedElsewhere {
 	return p
 }
 
-// send runs the prepare write with a proof and checks whether it launched.
 func (p *preparedElsewhere) send(proof *client.Claim, request api.ReviewPrepare, fresh bool) {
 	p.t.Helper()
 	proof.ReviewWriter = p.secret
@@ -642,10 +623,21 @@ func (p *preparedElsewhere) publications() int {
 	p.t.Helper()
 	count := 0
 	err := filepath.WalkDir(p.dataDir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && filepath.Base(filepath.Dir(path)) == "publications" && strings.HasSuffix(path, ".json") {
-			count++
+		if err != nil || d.IsDir() || filepath.Base(path) != "project.sqlite" {
+			return err
 		}
-		return err
+		return board.WithReadOnlySnapshot(path, func(r *board.ReadTx) error {
+			docs, err := r.ListGroupDocuments("00000000-service-group", "publications/")
+			if err != nil {
+				return err
+			}
+			for _, doc := range docs {
+				if strings.HasSuffix(doc, ".json") && !strings.Contains(strings.TrimPrefix(doc, "publications/"), "/") {
+					count++
+				}
+			}
+			return nil
+		})
 	})
 	testassert.NoErr(p.t, err)
 	return count
@@ -658,8 +650,6 @@ func (p *preparedElsewhere) requests() int {
 	return len(requests)
 }
 
-// retryAs prepares the same run again as a client of another version and
-// expects the completed publication back, with nothing new on the server.
 func (p *preparedElsewhere) retryAs(version, recorded string) {
 	p.t.Helper()
 	publications, requests := p.publications(), p.requests()
@@ -669,8 +659,7 @@ func (p *preparedElsewhere) retryAs(version, recorded string) {
 	if p.publications() != publications || p.requests() != requests {
 		p.t.Fatalf("retry as %s created publications %d -> %d or requests %d -> %d", version, publications, p.publications(), requests, p.requests())
 	}
-	// The write carries the frozen material of the first prepare, so the run
-	// keeps the version it was created with.
+
 	p.send(proof, request, false)
 }
 
@@ -689,8 +678,6 @@ func TestNewPrepareKeepsRequestVersionInPublication(t *testing.T) {
 		t.Fatalf("publication material lost the request version: %+v %v", payload, err)
 	}
 
-	// Another run is a new identity: its material names the new version and
-	// gets a publication of its own.
 	publications := p.publications()
 	other := p.prepareRequest("v-b")
 	other.Input.RunID = "replay-run-two"

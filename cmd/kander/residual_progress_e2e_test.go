@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
 	"github.com/dualface/kander/v2/internal/worker"
+	_ "modernc.org/sqlite"
 )
 
 func setResidualCLIFixtureAuthor(t *testing.T) {
@@ -102,24 +104,11 @@ func decodeCLIResult[T any](t *testing.T, raw string) T {
 	return out
 }
 
-// TestServiceCLIResidualProgressLifecycle exercises the end-to-end residual
-// ledger workflow through normal CLI commands on an isolated service fixture:
-//   - missing completion record blocks move done;
-//   - --none completion record lets a card reach done;
-//   - a card with recorded open residuals AND a waiting agent proposal still
-//     reaches done without prior human/leader decision;
-//   - ordinary replacement marks old items superseded while keeping them
-//     readable via `kander residual show`;
-//   - cross-card stale duplicate refusal writes zero decisions, then recovery
-//     with a fresh proposal lets `--accept-proposed` succeed and repeat accept
-//     returns 0 records;
-//   - explicit cancellation archives a card with result=cancelled and decision.
 func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 	setResidualCLIFixtureAuthor(t)
 	session, _ := moveServiceFixture(t)
 	ctx := t.Context()
 
-	// 1. Card A: missing record blocks done, --none unblocks done.
 	cardA, err := session.Project.NewTask(ctx, "", api.NewTask{Type: "chore", Slug: "cli-res-none", Title: "CLI residual none", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -141,8 +130,6 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 		t.Fatalf("card A after done = %+v, %v", shownA, err)
 	}
 
-	// 2. Card B: record items, replace items (keeping old readable), agent proposes
-	// triage, yet Card B still completes to done without human triage beforehand.
 	cardB, err := session.Project.NewTask(ctx, "", api.NewTask{Type: "chore", Slug: "cli-res-open", Title: "CLI residual open", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -168,14 +155,13 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 	if len(bRes.Items) != 2 || bRes.Items[0].ItemID != cardB.TaskID+".002" || bRes.Items[1].ItemID != cardB.TaskID+".003" {
 		t.Fatalf("replaced items = %+v", bRes)
 	}
-	// Superseded item .001 remains readable via `kander residual show`.
+
 	oldShow := runKander(t, "residual", "show", "--json", cardB.TaskID+".001").require(t, "show superseded")
 	oldDetail := decodeCLIResult[api.ResidualDetail](t, oldShow.stdout)
 	if !oldDetail.Item.Superseded || oldDetail.Item.Text != "initial item to be replaced" {
 		t.Fatalf("superseded detail = %+v", oldDetail)
 	}
 
-	// Card C holds an item that Card B's agent proposal points to via duplicate.
 	cardC, err := session.Project.NewTask(ctx, "", api.NewTask{Type: "chore", Slug: "cli-res-peer", Title: "CLI residual peer", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +178,6 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 	})
 	runKander(t, "residual", "triage", "--json", "--file", propFile, "--proposal").require(t, "agent proposal")
 
-	// Card B completes to done while its items remain open with pending proposals.
 	runKander(t, "move", cardB.TaskID, "done", "--result", "completed").require(t, "move B done")
 	shownB, err := session.Project.Show(ctx, cardB.TaskID)
 	if err != nil || shownB.State != "done" {
@@ -203,10 +188,8 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 		t.Fatalf("B items after done = %+v", listBefore)
 	}
 
-	// 3. Card C replaces its record with --none, making B.002's duplicate proposal stale.
 	runKander(t, "residual", "record", "--json", cardC.TaskID, "--none").require(t, "replace C with --none")
 
-	// Accept-proposed must refuse atomically and leave both B.002 and B.003 undecided.
 	refusedAcc := runKander(t, "residual", "triage", "--accept-proposed", "--kind", "human")
 	if refusedAcc.code == 0 {
 		t.Fatalf("stale --accept-proposed succeeded: stdout=%q stderr=%q", refusedAcc.stdout, refusedAcc.stderr)
@@ -216,7 +199,6 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 		t.Fatalf("refused accept wrote partial decisions: %+v", listAfterRefusal)
 	}
 
-	// Refusal checks on bad CLI triage inputs: leader without --decision, agent with --accept-proposed.
 	if res := runKander(t, "residual", "triage", "--accept-proposed", "--kind", "leader"); res.code == 0 {
 		t.Fatal("leader --accept-proposed without --decision succeeded")
 	}
@@ -224,7 +206,6 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 		t.Fatal("agent --accept-proposed succeeded")
 	}
 
-	// 4. Recovery: submit a fresh valid proposal for B.002, then leader accepts with --decision.
 	freshPropFile := writeTempJSON(t, "fresh-prop.json", []map[string]any{
 		{"item_id": cardB.TaskID + ".002", "state": "no-action", "reason": "peer item superseded"},
 	})
@@ -234,14 +215,13 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 	if len(accRes.Records) != 2 {
 		t.Fatalf("expected 2 accepted records, got %+v", accRes)
 	}
-	// Repeating accept returns 0 records cleanly.
+
 	repOut := runKander(t, "residual", "triage", "--json", "--accept-proposed", "--kind", "human").require(t, "repeat accept")
 	repRes := decodeCLIResult[api.ResidualTriageResult](t, repOut.stdout)
 	if len(repRes.Records) != 0 {
 		t.Fatalf("repeat accept = %+v, want 0 records", repRes)
 	}
 
-	// 5. Explicit cancellation of Card C from working into archived with result=cancelled and decision.
 	runKander(t, "move", cardC.TaskID, "archived", "--result", "cancelled", "--reason", "scope withdrawn", "--decision", "user 2026-12-10: cancel peer").require(t, "cancel C")
 	shownC, err := session.Project.Show(ctx, cardC.TaskID)
 	if err != nil || shownC.State != "archived" || !strings.Contains(shownC.Text, "- RESULT: cancelled") ||
@@ -253,24 +233,26 @@ func TestServiceCLIResidualProgressLifecycle(t *testing.T) {
 
 func snapshotCLILedgerFiles(t *testing.T, dataDir string) []string {
 	t.Helper()
-	roots, err := filepath.Glob(filepath.Join(dataDir, "projects", "*", "board", ".kander", "groups", board.ResidualControlGroup))
+	dbs, err := filepath.Glob(filepath.Join(dataDir, "projects", "*", board.ProjectStoreFilename))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []string
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if d.IsDir() {
-				return nil
-			}
-			b, err := os.ReadFile(path)
+	for _, dbPath := range dbs {
+		err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+			docs, err := r.ListGroupDocuments(board.ResidualControlGroup, "")
 			if err != nil {
 				return err
 			}
-			out = append(out, path+"\n"+string(b))
+			for _, doc := range docs {
+				b, found, err := r.ReadGroupDocument(board.ResidualControlGroup, doc)
+				if err != nil {
+					return err
+				}
+				if found {
+					out = append(out, dbPath+"/"+doc+"\n"+string(b))
+				}
+			}
 			return nil
 		})
 		if err != nil {
@@ -323,14 +305,6 @@ func startIsolatedCLIServer(t *testing.T, dataDir string, cfg *config.Config, re
 	return srv, httpServer, session
 }
 
-// TestServiceCLIResidualWrapUpGrantAndTargetDeletion exercises the two CLI
-// paths highlighted in PMQA-006 on an isolated service fixture:
-//  1. Wrap-up grant recording via `kander residual record --dispatch-id --execution-epoch`
-//     for both `--none` (preserving existing items) and `--file` (appending without
-//     superseding), plus refusal on missing/invalid authorization;
-//  2. Target-card deletion invalidating an existing `covered` proposal, causing
-//     `kander residual triage --accept-proposed` to refuse atomically with zero
-//     ledger writes, followed by recovery with a fresh valid proposal.
 func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 	setResidualCLIFixtureAuthor(t)
 	t.Chdir(t.TempDir())
@@ -354,7 +328,7 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 
 	const fixtureRemote = "git@example.invalid:demo.git"
 	srv, httpServer, session := startIsolatedCLIServer(t, dataDir, cfg, fixtureRemote)
-	// Hold the worker lock in-process so CLI calls do not spawn a detached worker.
+
 	wCtx, wCancel := context.WithCancel(t.Context())
 	wDone := make(chan error, 1)
 	go func() {
@@ -379,7 +353,6 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 
 	ctx := t.Context()
 
-	// Part 1: Wrap-up grant `--none` preservation and append via normal CLI.
 	cardW, err := session.Project.NewTask(ctx, "", api.NewTask{Type: "chore", Slug: "cli-wrap-grant", Title: "CLI wrap-up grant residual", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -421,7 +394,7 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 	}, proof); err != nil {
 		t.Fatal(err)
 	}
-	// Record initial pre-wrap item via normal CLI before entering review.
+
 	preWrapFile := writeTempJSON(t, "pre-wrap.json", map[string]any{
 		"items": []map[string]any{{"category": "environment", "text": "pre-wrap item to preserve"}},
 	})
@@ -436,7 +409,7 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Close sealed review plan on delivCommit.
+
 	policy, err := session.Project.Policy(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -478,7 +451,7 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 	}, &proof); err != nil {
 		t.Fatal(err)
 	}
-	// Complete integration and authorize a wrap-up grant on cardW.
+
 	cardW, err = session.Project.Show(ctx, cardW.TaskID)
 	if err != nil {
 		t.Fatal(err)
@@ -564,7 +537,6 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 	}
 	epochStr := strconv.FormatUint(restricted.Authorization.Epoch, 10)
 
-	// CLI must refuse partial or mismatched wrap-up authorization flags.
 	if badFlags := runKander(t, "residual", "record", cardW.TaskID, "--none", "--dispatch-id", dispatchID); badFlags.code == 0 {
 		t.Fatal("CLI accepted --dispatch-id without --execution-epoch")
 	}
@@ -572,14 +544,12 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 		t.Fatal("CLI accepted wrong wrap-up --execution-epoch")
 	}
 
-	// Normal CLI `--none` with wrap-up authorization preserves pre-wrap item1 unsuperseded.
 	noneOut := decodeCLIResult[api.ResidualRecordResult](t,
 		runKander(t, "residual", "record", "--json", cardW.TaskID, "--none", "--dispatch-id", dispatchID, "--execution-epoch", epochStr).require(t, "CLI wrap-up --none").stdout)
 	if len(noneOut.Items) != 1 || noneOut.Items[0].ItemID != item1 {
 		t.Fatalf("CLI wrap-up --none = %+v, want [%s]", noneOut, item1)
 	}
 
-	// Normal CLI `--file` with wrap-up authorization appends item2 without superseding item1.
 	appendFile := writeTempJSON(t, "wrap-append.json", map[string]any{
 		"items": []map[string]any{{"category": "scope", "text": "wrap-up appended item via CLI"}},
 	})
@@ -604,8 +574,6 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 		t.Fatalf("CLI list cardW after wrap-up done = %+v", listW)
 	}
 
-	// Part 2: Target-card disappearance invalidates a covered proposal -> CLI
-	// `--accept-proposed` refuses atomically with zero writes -> fresh proposal recovers.
 	cardD, err := session.Project.NewTask(ctx, "", api.NewTask{Type: "chore", Slug: "cli-del-src", Title: "CLI target delete source", Language: "en"})
 	if err != nil {
 		t.Fatal(err)
@@ -630,23 +598,26 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 	})
 	runKander(t, "residual", "triage", "--json", "--file", propD, "--proposal").require(t, "CLI propose covered cardE")
 
-	// Remove target cardE on disk while server is stopped, drop rebuildable index, and restart.
 	activeHTTP.Close()
 	activeHTTP = nil
 	if err := activeSrv.Close(); err != nil {
 		t.Fatal(err)
 	}
 	activeSrv = nil
-	cardEDirs, err := filepath.Glob(filepath.Join(dataDir, "projects", "*", "board", "todo", cardE.TaskID))
-	if err != nil || len(cardEDirs) != 1 {
-		t.Fatalf("locate cardE dir: %v, %v", cardEDirs, err)
+	dbPaths, err := filepath.Glob(filepath.Join(dataDir, "projects", "*", board.ProjectStoreFilename))
+	if err != nil || len(dbPaths) != 1 {
+		t.Fatalf("locate project sqlite: %v, %v", dbPaths, err)
 	}
-	if err := os.RemoveAll(cardEDirs[0]); err != nil {
+	rawDB, err := sql.Open("sqlite", dbPaths[0]+"?_pragma=foreign_keys(1)")
+	if err != nil {
 		t.Fatal(err)
 	}
-	indexFiles, _ := filepath.Glob(filepath.Join(dataDir, "projects", "*", "index.sqlite*"))
-	for _, idx := range indexFiles {
-		_ = os.Remove(idx)
+	if _, err := rawDB.ExecContext(t.Context(), `DELETE FROM tasks WHERE task_id = ?`, cardE.TaskID); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
 	}
 	activeSrv, activeHTTP, session = startIsolatedCLIServer(t, dataDir, cfg, "")
 
@@ -663,7 +634,6 @@ func TestServiceCLIResidualWrapUpGrantAndTargetDeletion(t *testing.T) {
 		t.Fatalf("refused CLI --accept-proposed wrote partial decisions: %+v", listD)
 	}
 
-	// Replace stale covered proposal with a fresh valid proposal and recover cleanly via CLI.
 	freshD := writeTempJSON(t, "fresh-d.json", []map[string]any{
 		{"item_id": cardD.TaskID + ".001", "state": "no-action", "reason": "target card removed"},
 	})

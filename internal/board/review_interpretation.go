@@ -11,21 +11,16 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewfindings"
 )
 
-// FindingsSchemaReceiver keeps report formatting separate from execution facts.
-// Older runs retain their original validation and closure representation.
 const FindingsSchemaReceiver = 2
 
 var errInterpretationPending = errors.New("review interpretation pending")
 
-// ReviewReportQuote binds an interpretation to exact, one-based report lines.
 type ReviewReportQuote struct {
 	StartLine int    `json:"start_line"`
 	EndLine   int    `json:"end_line"`
 	Quote     string `json:"quote"`
 }
 
-// ReviewInterpretation is an accountable reading of the complete report, not
-// a proof that natural-language findings were exhaustively identified.
 type ReviewInterpretation struct {
 	RunID      string                  `json:"run_id"`
 	ReportHash string                  `json:"report_hash"`
@@ -80,8 +75,6 @@ func validateInterpretation(m ReviewInterpretation, run ReviewRun, report []byte
 	return nil
 }
 
-// readInterpretation verifies all copies, including orphaned card copies when
-// the control record is absent. Missing evidence must not become a new mapping.
 func readInterpretation(tx *Transaction, run ReviewRun, report []byte) (ReviewInterpretation, bool, error) {
 	var m ReviewInterpretation
 	exists, err := readReviewJSON(tx, interpretationName(run.RunID), &m)
@@ -115,14 +108,16 @@ func readInterpretation(tx *Transaction, run ReviewRun, report []byte) (ReviewIn
 	return m, exists, nil
 }
 
-// InterpretReview publishes one immutable interpretation atomically to every
-// member. It never changes the original run, report, manifest, or execution exit.
 func InterpretReviewWithTransaction(root string, m ReviewInterpretation, extensions ...TransactionExtension) error {
-	run, err := ReadReviewRun(root, m.RunID)
+	return interpretReviewWithRunner(fileTxRunner(root), m, extensions...)
+}
+
+func interpretReviewWithRunner(runFn txRunner, m ReviewInterpretation, extensions ...TransactionExtension) error {
+	run, err := runFn.ReadReviewRun(m.RunID)
 	if err != nil {
 		return err
 	}
-	return WithTransaction(root, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
+	return runFn(nil, reviewScope(run.TaskIDs, false), func(tx *Transaction) error {
 		run, err := reviewRunForConsumption(tx, m.RunID)
 		if err != nil {
 			return err
@@ -144,7 +139,7 @@ func InterpretReviewWithTransaction(root string, m ReviewInterpretation, extensi
 		facts, _, _ := reportFindingsFacts(report)
 		facts.interp = exists
 		if exists {
-			// A stored interpretation is replayed whether or not the batch is closed.
+
 			m.RecordedAt = old.RecordedAt
 			st := projectReviewFindings(run, facts)
 			if _, ok := stepFindings(st, reviewfindings.Interpret{Valid: true, Same: reflect.DeepEqual(old, m), Lineage: true}); !ok {
@@ -181,14 +176,16 @@ func InterpretReviewWithTransaction(root string, m ReviewInterpretation, extensi
 	}, extensions...)
 }
 
-// ReviewNeedsInterpretation reports a normal pending state, while archive damage
-// remains an error. Callers can show an actionable receipt after publication.
 func ReviewNeedsInterpretation(root, runID string) (pending bool, err error) {
-	run, err := ReadReviewRun(root, runID)
+	return reviewNeedsInterpretationWithRunner(fileTxRunner(root), runID)
+}
+
+func reviewNeedsInterpretationWithRunner(runFn txRunner, runID string) (pending bool, err error) {
+	run, err := runFn.ReadReviewRun(runID)
 	if err != nil || run.FindingsSchema != FindingsSchemaReceiver || run.ExecutionStatus != "ok" {
 		return false, err
 	}
-	err = WithTransaction(root, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(run.TaskIDs, true), func(tx *Transaction) error {
 		if err := verifyPublishedReview(tx, run); err != nil {
 			return err
 		}

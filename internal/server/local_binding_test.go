@@ -54,12 +54,17 @@ func TestLocalRegistrationRules(t *testing.T) {
 			}
 			if tc.busy {
 				p := s.projects[api.ProjectID("golf")]
-				path, err := board.NewTask(p.board, "chore", "busy", "Busy", "en", false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// A stored open order isolates the registration decision from card claims.
-				if err := writeJSON(p.root, servicePath(startOrderName("so-busy")), api.StartOrder{ID: "so-busy", TaskID: filepath.Base(path), State: api.StartOrderPending}); err != nil {
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					snap, err := tx.NewTask(board.NewTaskInput{Kind: "chore", Slug: "busy", Title: "Busy", Language: "en"})
+					if err != nil {
+						return err
+					}
+					so, err := storedStartOrderFromAPI(api.StartOrder{ID: "so-busy", TaskID: snap.Entry.TaskID, State: api.StartOrderPending})
+					if err != nil {
+						return err
+					}
+					return tx.PutStartOrder(so)
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -118,20 +123,27 @@ func TestLocalBindingBlockerCategories(t *testing.T) {
 				selectIDs = func(b BindingBlockers) []string { return b.Cards }
 			case "integration":
 				want = "i-" + strings.Repeat("a", 64)
-				if err := writeJSON(p.root, servicePath(integrationName(want)), integrationRecord{Value: api.Integration{ID: want, Status: api.ClaimActive, Phase: "pushing"}}); err != nil {
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					return p.putServiceJSON(tx, integrationName(want), integrationRecord{Value: api.Integration{ID: want, Status: api.ClaimActive, Phase: "pushing"}})
+				}); err != nil {
 					t.Fatal(err)
 				}
 				selectIDs = func(b BindingBlockers) []string { return b.Integrations }
 			case "lease":
 				want = "20261130-local-group"
-				// Standing ignores expiry; an idle but unreleased coordinator still owns work.
 				if err := stageGroupClaimFile(p, claimRecord{TaskID: want, Generation: 1, Status: api.ClaimActive, ExpiresAt: p.server.now().Add(-time.Hour)}); err != nil {
 					t.Fatal(err)
 				}
 				selectIDs = func(b BindingBlockers) []string { return b.GroupLeases }
 			case "order":
 				want = "so-active"
-				if err := writeJSON(p.root, servicePath(startOrderName(want)), api.StartOrder{ID: want, State: api.StartOrderAccepted}); err != nil {
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					so, err := storedStartOrderFromAPI(api.StartOrder{ID: want, State: api.StartOrderAccepted})
+					if err != nil {
+						return err
+					}
+					return tx.PutStartOrder(so)
+				}); err != nil {
 					t.Fatal(err)
 				}
 				selectIDs = func(b BindingBlockers) []string { return b.StartOrders }
@@ -145,7 +157,10 @@ func TestLocalBindingBlockerCategories(t *testing.T) {
 				if _, err := f.project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := board.ClaimCoordinator(t.Context(), p.board, board.CoordinatorClaim{GroupID: want, Owner: "codex", Token: "coordinator-test", Basis: "test", Members: []string{task.TaskID}}); err != nil {
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					_, err := tx.ClaimCoordinator(board.CoordinatorClaim{GroupID: want, Owner: "codex", Token: "coordinator-test", Basis: "test", Members: []string{task.TaskID}})
+					return err
+				}); err != nil {
 					t.Fatal(err)
 				}
 				selectIDs = func(b BindingBlockers) []string { return b.Groups }

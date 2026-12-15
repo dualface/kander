@@ -13,13 +13,9 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 )
 
-// ReviewExclusion is the producer record of a plan or task group member that left
-// the flow. Only a move into archived or trash writes it, in the transaction of
-// the move, and neither state has a way back, so it cannot be forged to escape a
-// review. A card that reached done is not excluded when it is archived later.
 type ReviewExclusion struct {
-	compacted   bool   // The prune receipt now supplies the withdrawal original.
-	retiredPlan bool   // Set only by a prune receipt naming this exact former plan.
+	compacted   bool
+	retiredPlan bool
 	Schema      int    `json:"schema"`
 	ExclusionID string `json:"exclusion_id"`
 	TaskID      string `json:"task_id"`
@@ -41,23 +37,21 @@ func readMemberExclusion(tx *Transaction, id string) (e ReviewExclusion, exists 
 	if err != nil {
 		return e, exists, err
 	}
-	// Cleanup may have written its receipt before removing the original.
-	// Both copies must attest the same withdrawal throughout that interval.
+
 	if !exists || e.TaskGroup != "" && e.State == "archived" {
-		receipt, err := readPruneReceipt(tx.root, id)
+		receipt, err := tx.readPruneReceiptTx(id)
 		if err != nil {
 			return e, exists, err
 		}
 		if exists && receipt.Withdrawal == nil && len(receipt.Plans) > 0 {
-			// Startup promotes a matching legacy original before opening the
-			// project. A surviving unverified pair cannot authorize a skip.
+
 			return e, true, reviewError(id + ": unverified original for a retired review plan")
 		}
 		if receipt.Withdrawal != nil {
 			if exists && e != *receipt.Withdrawal {
 				return e, true, reviewError(id + ": conflicting archived withdrawal evidence")
 			}
-			version, err := readVersion(tx.root, id)
+			version, err := tx.readVersionRecord(id)
 			if err != nil {
 				return e, true, err
 			}
@@ -83,15 +77,13 @@ func memberExcluded(tx *Transaction, id string) (bool, error) {
 	return exists, err
 }
 
-// stageMemberExclusion writes the record of a member that ends without done. The
-// done-to-trash path writes one too: the card no longer counts as delivered.
 func stageMemberExclusion(tx *Transaction, s Snapshot, target, text string, o MoveOptions) error {
 	k, known := columnState(s.Entry.State)
 	to, ok := kernelColumn(target)
 	if !known || !ok {
 		return nil
 	}
-	// A move the kernel never excludes on needs no plan read.
+
 	if probe, _ := lifecycleStep(k, cardlifecycle.Move{To: to, Member: true}); !probe.Excluded {
 		return nil
 	}
@@ -112,11 +104,6 @@ func stageMemberExclusion(tx *Transaction, s Snapshot, target, text string, o Mo
 	}))
 }
 
-// reviewCopyTargets lists the members that still take a card copy. An archived
-// card is final, so it takes none even when it was never excluded; an excluded
-// card takes none in trash either. Skipping a copy exempts a card from no gate.
-// A later run names fewer members than its predecessor, so a caller may not hold
-// the lock of an excluded member: the record is read first, from the control group.
 func reviewCopyTargets(tx *Transaction, ids []string) ([]string, error) {
 	targets := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -138,9 +125,6 @@ func reviewCopyTargets(tx *Transaction, ids []string) ([]string, error) {
 	return targets, nil
 }
 
-// voidReviewBatch reports a batch with no member left. No run can reach it, so it
-// never closes and the chain continues over it. Only the withdrawn records it owes
-// still bind the members that remain.
 func voidReviewBatch(tx *Transaction, ids []string) (bool, error) {
 	allExcluded := true
 	for _, id := range ids {
@@ -156,9 +140,12 @@ func voidReviewBatch(tx *Transaction, ids []string) (bool, error) {
 	return allowsPlanEvidence(planevidence.VoidBatch{Nonempty: len(ids) > 0, AllExcluded: allExcluded}), nil
 }
 
-// ReviewRemainingMembers returns ids without the members that left.
 func ReviewRemainingMembers(root string, ids []string) (remaining []string, err error) {
-	err = WithTransaction(root, reviewScope(ids, true), func(tx *Transaction) error {
+	return reviewRemainingMembersWithRunner(fileTxRunner(root), ids)
+}
+
+func reviewRemainingMembersWithRunner(runFn txRunner, ids []string) (remaining []string, err error) {
+	err = runFn(nil, reviewScope(ids, true), func(tx *Transaction) error {
 		var e error
 		remaining, e = ReviewRemainingMembersInTransaction(tx, ids)
 		return e
@@ -166,8 +153,6 @@ func ReviewRemainingMembers(root string, ids []string) (remaining []string, err 
 	return remaining, err
 }
 
-// ReviewRemainingMembersInTransaction applies the audited exclusion records
-// while the caller already holds the review control group and member locks.
 func ReviewRemainingMembersInTransaction(tx *Transaction, ids []string) ([]string, error) {
 	remaining := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -181,7 +166,7 @@ func ReviewRemainingMembersInTransaction(tx *Transaction, ids []string) ([]strin
 		}
 		s, err := tx.Snapshot(id)
 		if err != nil {
-			// A removed trash card can still have an original bound to a review run.
+
 			var missing *Error
 			if errors.As(err, &missing) && missing.Code == "board.task_does_not_exist" && e.State == "trash" {
 				continue
@@ -199,8 +184,6 @@ func ReviewRemainingMembersInTransaction(tx *Transaction, ids []string) ([]strin
 	return remaining, nil
 }
 
-// requireRunMembers keeps the batch member set fixed: a run names every member
-// except the excluded ones, which can no longer take a review.
 func requireRunMembers(tx *Transaction, batch ReviewBatch, ids []string) error {
 	for _, id := range ids {
 		if !containsID(batch.TaskIDs, id) {
@@ -222,10 +205,6 @@ func requireRunMembers(tx *Transaction, batch ReviewBatch, ids []string) error {
 	return nil
 }
 
-// requireNoStrayBatch refuses a batch outside the plan of a member before the batch
-// exists. It also refuses creating or running an off-plan batch for unplanned
-// members of a task group that already has an unsealed active plan, directing
-// them to join that plan with add_members instead.
 func requireNoStrayBatch(tx *Transaction, ids []string, batchID string) error {
 	for _, id := range ids {
 		p, exists, err := readTaskPlan(tx, id)
@@ -246,9 +225,6 @@ func requireNoStrayBatch(tx *Transaction, ids []string, batchID string) error {
 	return nil
 }
 
-// requireNoSuccessorBatch refuses an advance that a planned successor cannot
-// follow: the base of a batch is immutable and must equal the closed target of its
-// predecessor.
 func requireNoSuccessorBatch(tx *Transaction, b ReviewBatch) error {
 	if b.PlanID == "" {
 		return nil
@@ -272,10 +248,6 @@ func requireNoSuccessorBatch(tx *Transaction, b ReviewBatch) error {
 	return reviewError(t("board.review_advance_has_successor", b.BatchID, strings.Join(successors, ", ")))
 }
 
-// withdrawalsOwed lists the assigned findings of a batch that wait for a withdrawn
-// record of an excluded member, as `withdrawal:<run>/<finding>/<task>`. A finding
-// whose latest record is confirmed or unverifiable waits too: closure refuses both
-// statuses, and the member that left can no longer settle them.
 func withdrawalsOwed(tx *Transaction, b ReviewBatch) ([]string, error) {
 	runs, err := batchRuns(tx, b)
 	if err != nil {
@@ -316,8 +288,6 @@ func withdrawalsOwed(tx *Transaction, b ReviewBatch) ([]string, error) {
 	return owed, nil
 }
 
-// withdrawnRecords returns the latest records that withdrew a finding. The view
-// shows them apart from the author dispositions: a withdrawal is not a fix.
 func withdrawnRecords(l dispositionLedger) []ReviewDisposition {
 	var out []ReviewDisposition
 	for _, d := range latestDispositions(l) {
@@ -328,9 +298,6 @@ func withdrawnRecords(l dispositionLedger) []ReviewDisposition {
 	return out
 }
 
-// cycleBatchOwed reports a batch a sealed plan must still take: one of ids has a
-// rebound cycle with no batch, or a recovery that needs an actual review
-// (`cycleBatchOwed`).
 func cycleBatchOwed(tx *Transaction, p ReviewPlan, ids []string) (bool, error) {
 	for _, id := range ids {
 		k, err := loadMemberKernel(tx, p, true, id, kernelBound(p))
@@ -345,9 +312,6 @@ func cycleBatchOwed(tx *Transaction, p ReviewPlan, ids []string) (bool, error) {
 	return false, nil
 }
 
-// cycleBatchMissing reports a member whose rebound cycle has no batch
-// (`cycleMissing`). A batch from the recorded position on covers the cycle, so
-// dropping it owes the batch again.
 func cycleBatchMissing(tx *Transaction, p ReviewPlan, id string) (bool, error) {
 	k, err := loadMemberKernel(tx, p, true, id, kernelBound(p))
 	if err != nil {
@@ -356,7 +320,6 @@ func cycleBatchMissing(tx *Transaction, p ReviewPlan, id string) (bool, error) {
 	return queryKernel(k, reviewobligation.CycleMissing)
 }
 
-// putPlanCopies publishes the plan to every member that still takes a copy.
 func putPlanCopies(tx *Transaction, p ReviewPlan) error {
 	targets, err := reviewCopyTargets(tx, p.TaskIDs)
 	if err != nil {
@@ -370,11 +333,6 @@ func putPlanCopies(tx *Transaction, p ReviewPlan) error {
 	return nil
 }
 
-// dropPlanBatches removes a trailing run of batches no run has reached, so a
-// predecessor can advance. The batch records stay, so a dropped ID cannot come
-// back with another base, and the plan reopens: only a later seal ends it. The
-// plan kernel decides the drop; each member's kernel decides what it leaves on
-// the member. Replanning an advanced tail always retains its required roles.
 func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []string, decision string) error {
 	n := len(ids)
 	trailing := n < len(p.Batches)
@@ -406,7 +364,7 @@ func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []strin
 			}
 			at := keep + i
 			if pk.state.Touched[at] && !pk.state.Closed[at] {
-				// On this recovery path an advance is evidence, but carries no verdict.
+
 				if len(b.Advances) == 0 {
 					reviewed = true
 				} else {
@@ -434,8 +392,7 @@ func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []strin
 			groupFree = false
 			reopenRefusal = parallelGroupPlanRefusal(group, parallel)
 		} else if len(unplanned) > 0 {
-			// Any review run on an unplanned active sibling outside p.TaskIDs is
-			// off-plan for that sibling regardless of p's own batches or resolutions.
+
 			batch, memberID, _, err := unplannedReviewRunMember(tx, ReviewPlan{}, unplanned, true, false)
 			if err != nil {
 				return err
@@ -470,7 +427,7 @@ func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []strin
 			return err
 		}
 		pre := *k
-		// Accepted when the drop leaves obligations on this member; it changes nothing.
+
 		_, takes[id] = reviewobligation.Step(pre.state, reviewobligation.DropTakes{Decision: decision != ""}, pre.params)
 		if !k.step(reviewobligation.Drop{Keep: uint64(keep), Decision: decision != ""}) {
 			return errKernelState(id)
@@ -481,11 +438,6 @@ func dropPlanBatches(tx *Transaction, pk *planKernel, p *ReviewPlan, ids []strin
 	return persistDrop(tx, p, tail, keep, takes, before, after)
 }
 
-// persistDrop writes what the kernels decided for a drop in the plan and the
-// recovery records: every obligation moves to the new end of the plan, each
-// dropped required batch leaves an obligation record naming the members whose
-// kernel took obligations, and the members' remembered roles, rebound positions,
-// and recovery records follow their kernels.
 func persistDrop(tx *Transaction, p *ReviewPlan, tail []ReviewPlanBatch, keep int, takes map[string]bool, before, after []*memberKernel) error {
 	kept := slices.Clone(p.DropObligations)
 	for i := range kept {
@@ -495,7 +447,7 @@ func persistDrop(tx *Transaction, p *ReviewPlan, tail []ReviewPlanBatch, keep in
 	for _, b := range tail {
 		roles := planRequiredRoles(ReviewPlan{Batches: []ReviewPlanBatch{b}})
 		members := slices.DeleteFunc(slices.Clone(b.TaskIDs), func(id string) bool { return !takes[id] })
-		// An obligation record with no role or no member would discharge nothing.
+
 		if len(roles) > 0 && len(members) > 0 {
 			p.DropObligations = append(p.DropObligations, ReviewDropObligation{BatchID: b.BatchID, FromBatch: keep, Roles: roles, TaskIDs: members})
 		}

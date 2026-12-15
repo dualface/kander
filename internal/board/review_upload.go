@@ -1,9 +1,10 @@
 package board
 
-// FinalizeUploadedReview freezes verified runtime bytes and formal originals
-// together. The caller validates upload digests and execution authority; this
-// producer limits the writable paths and shares its transaction with finalization.
 func FinalizeUploadedReview(root string, run ReviewRun, report []byte, files map[string][]byte, extensions ...TransactionExtension) (ReviewRun, error) {
+	return finalizeUploadedReviewWithRunner(fileTxRunner(root), run, report, files, extensions...)
+}
+
+func finalizeUploadedReviewWithRunner(runFn txRunner, run ReviewRun, report []byte, files map[string][]byte, extensions ...TransactionExtension) (ReviewRun, error) {
 	upload := TransactionExtension{Before: func(tx *Transaction) error {
 		for name, data := range files {
 			if name != "output.raw" && name != "stdout.log" && name != "error.log" && name != ReviewProcessEvidence {
@@ -15,6 +16,5 @@ func FinalizeUploadedReview(root string, run ReviewRun, report []byte, files map
 		}
 		return nil
 	}}
-	// The authority extension runs first. Originals then read the staged bytes.
-	return FinalizeReviewRunWithTransaction(root, run, report, append(extensions, upload)...)
+	return finalizeReviewRunWithRunner(runFn, run, report, append(extensions, upload)...)
 }

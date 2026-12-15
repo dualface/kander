@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,25 +17,32 @@ import (
 	"unicode/utf8"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
 func pendingControlFiles(t *testing.T, p *project) []string {
 	t.Helper()
-	dir := filepath.Join(p.root, pendingControlDirRel())
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
 	var names []string
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
-			names = append(names, entry.Name())
+	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+		ctrl, err := r.ListPendingControlEvents()
+		if err != nil {
+			return err
 		}
+		for _, c := range ctrl {
+			names = append(names, c.EventKey)
+		}
+		ob, err := r.ListOutbox(0)
+		if err != nil {
+			return err
+		}
+		for _, o := range ob {
+			names = append(names, o.OpID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	slices.Sort(names)
 	return names
@@ -117,34 +122,35 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 		}
 		cursorBefore := mustHeadCursor(t, s.events)
 
-		crashErr := fmt.Errorf("crash after receipt before reset: %w", errImportCrash)
-		s.importFault = func(step string) error {
-			if step == "recorded" {
-				return crashErr
+		s.publicationFault = func(stage string) error {
+			if stage == "outbox-before-drain" {
+				return errors.New("crash before outbox drain")
 			}
 			return nil
 		}
-		if _, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "proj-a", From: source}); err == nil {
-			t.Fatal("expected upload import to fail at recorded checkpoint")
+		if _, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "proj-a", From: source}); err != nil {
+			t.Fatalf("upload import failed: %v", err)
 		}
 		projA, err := s.project(infoA.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		pendingPath := filepath.Join(projA.root, "control", "import-pending.json")
-		if _, err := os.Stat(pendingPath); err != nil {
-			t.Fatalf("import-pending.json must remain on disk until reset is recorded: %v", err)
+		if left := outboxFiles(t, projA); len(left) == 0 {
+			t.Fatalf("expected undrained import outbox row in SQLite")
 		}
 		h.Close()
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
 
-		// Restart recovers the pending intent, records project reset, and removes intent.
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
-		if _, err := os.Stat(pendingPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("import-pending.json should be removed after recovery, stat err = %v", err)
+		projA2, err := s2.project(infoA.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left := outboxFiles(t, projA2); len(left) != 0 {
+			t.Fatalf("outbox not drained after restart: %v", left)
 		}
 		pageA := readProjectEventsHTTP(t, h2.URL, infoA.ID, cursorBefore)
 		if !pageA.Reset {
@@ -168,7 +174,6 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 			t.Fatalf("recovered project.imported actor = %q, want import-admin", imported[0].Actor)
 		}
 
-		// Replaying the same snapshot must stay idempotent with zero duplicate events.
 		if _, err := s2.Import("proj-a", "", source); err != nil {
 			t.Fatal(err)
 		}
@@ -198,23 +203,21 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 		}
 		cursorBefore := mustHeadCursor(t, s.events)
 
-		crashErr := fmt.Errorf("crash after reset before unlink: %w", errImportCrash)
-		s.importFault = func(step string) error {
-			if step == "event-recorded" {
-				return crashErr
+		s.publicationFault = func(stage string) error {
+			if stage == "outbox-before-drain" {
+				return errors.New("crash before outbox drain")
 			}
 			return nil
 		}
-		if _, err := s.Import("proj-evrec", "", source); !errors.Is(err, crashErr) {
-			t.Fatalf("expected crash at event-recorded, got %v", err)
+		if _, err := s.Import("proj-evrec", "", source); err != nil {
+			t.Fatalf("import failed: %v", err)
 		}
 		projA, err := s.project(infoA.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		pendingPath := filepath.Join(projA.root, "control", "import-pending.json")
-		if _, err := os.Stat(pendingPath); err != nil {
-			t.Fatalf("import-pending.json should still exist after event-recorded crash: %v", err)
+		if left := outboxFiles(t, projA); len(left) == 0 {
+			t.Fatalf("expected undrained import outbox row in SQLite")
 		}
 		h.Close()
 		if err := s.Close(); err != nil {
@@ -223,8 +226,12 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
-		if _, err := os.Stat(pendingPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("import-pending.json not cleaned on restart: %v", err)
+		projA2, err := s2.project(infoA.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left := outboxFiles(t, projA2); len(left) != 0 {
+			t.Fatalf("outbox not drained on restart: %v", left)
 		}
 		pageA := readProjectEventsHTTP(t, h2.URL, infoA.ID, cursorBefore)
 		if !pageA.Reset {
@@ -256,31 +263,33 @@ func TestPMQA001ImportPendingRetainedUntilResetRecorded(t *testing.T) {
 		}
 		cursorBefore := mustHeadCursor(t, s.events)
 
-		// Close the event store right when "recorded" runs so RecordProjectReset fails.
 		s.importFault = func(step string) error {
-			if step == "recorded" {
+			if step == "prepared" {
 				_ = s.events.store.Close()
 			}
 			return nil
 		}
-		if _, err := s.Import("proj-sqlerr", "", source); err == nil {
-			t.Fatal("expected import to fail when RecordProjectReset fails")
+		if _, err := s.Import("proj-sqlerr", "", source); err != nil {
+			t.Fatalf("import commit failed: %v", err)
 		}
 		projA, err := s.project(infoA.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		pendingPath := filepath.Join(projA.root, "control", "import-pending.json")
-		if _, err := os.Stat(pendingPath); err != nil {
-			t.Fatalf("import-pending.json was deleted despite RecordProjectReset failure: %v", err)
+		if left := outboxFiles(t, projA); len(left) == 0 {
+			t.Fatal("import outbox row was deleted despite RecordProjectReset failure")
 		}
 		h.Close()
 		_ = s.Close()
 
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
-		if _, err := os.Stat(pendingPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("import-pending.json not cleaned after restart recovery: %v", err)
+		projA2, err := s2.project(infoA.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if left := outboxFiles(t, projA2); len(left) != 0 {
+			t.Fatalf("import outbox row not cleaned after restart recovery: %v", left)
 		}
 		pageA := readProjectEventsHTTP(t, h2.URL, infoA.ID, cursorBefore)
 		if !pageA.Reset {
@@ -294,18 +303,17 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		cursor := mustHeadCursor(t, f.srv.events)
 
-		// Crash AFTER pending policy intent is written and BEFORE policy.json is replaced.
 		p := f.policyProject()
 		f.client.Retries = 0
-		f.srv.controlStageHook = func(kind string) {
-			if kind == "policy" {
-				panic("simulated crash after staging policy intent")
+		p.policyFaultHook = func(stage string) {
+			if stage == "audit-appended" {
+				panic("simulated crash before policy commit")
 			}
 		}
 		_, _ = f.put("pol-abort", 0, policyValues("main-only"))
 		f.http.Close()
-		if staged := pendingControlFiles(t, p); len(staged) != 1 {
-			t.Fatalf("expected 1 staged policy intent before restart, got %v", staged)
+		if staged := pendingControlFiles(t, p); len(staged) != 0 {
+			t.Fatalf("aborted policy attempt staged unexpected outbox rows: %v", staged)
 		}
 		f.restart()
 		page := mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
@@ -318,7 +326,6 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 			t.Fatalf("aborted pending control files not discarded on startup: %v", left)
 		}
 
-		// Crash at policy-replaced (after policy.json replaced, before drain): must recover event.
 		p = f.policyProject()
 		p.policyFaultHook = func(stage string) {
 			if stage == "policy-replaced" {
@@ -340,7 +347,7 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		if len(policyEvs) != 1 || policyEvs[0].Revision != 1 {
 			t.Fatalf("policy events after policy-replaced crash = %+v, want 1 rev=1", policyEvs)
 		}
-		// Idempotent retry must emit zero duplicates.
+
 		if _, err := f.put("pol-commit", 0, policyValues("main-only")); err != nil {
 			t.Fatal(err)
 		}
@@ -379,7 +386,6 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 			t.Fatalf("expected 0 drained events during outage, got %+v", page.Events)
 		}
 
-		// Clear fault and restart: both events drain in order rev=1, rev=2.
 		f.restart()
 		page := mustReadEvents(t, f.srv.events, f.info.ID, cursor, 0)
 		var revs []uint64
@@ -400,7 +406,6 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 		f := newRebindFixture(t)
 		cursor := mustHeadCursor(t, f.srv.events)
 
-		// Crash AFTER pending binding intent is written and BEFORE projects.json is replaced.
 		p := f.policyProject()
 		f.client.Retries = 0
 		f.srv.controlStageHook = func(kind string) {
@@ -427,7 +432,6 @@ func TestPMQA002ControlEventsWriteAheadAndMultiOpQueue(t *testing.T) {
 			t.Fatalf("aborted binding intent not discarded on startup: %v", left)
 		}
 
-		// Crash at registry-replaced: must emit project.rebound rev=1 on restart.
 		p = f.policyProject()
 		p.bindingFaultHook = func(stage string) {
 			if stage == "registry-replaced" {
@@ -610,7 +614,6 @@ func TestPMQA005OutboxBacklogDrainsInCommitOrder(t *testing.T) {
 	}
 	cursor := mustHeadCursor(t, s.events)
 
-	// Block outbox draining across 6 sequential writes to the same card.
 	s.publicationFault = func(stage string) error {
 		if stage == "outbox-before-drain" {
 			return errors.New("temporary sqlite failure")
@@ -634,17 +637,9 @@ func TestPMQA005OutboxBacklogDrainsInCommitOrder(t *testing.T) {
 
 	files := outboxFiles(t, proj)
 	if len(files) != 6 {
-		t.Fatalf("backlogged outbox files = %v, want 6", files)
-	}
-	for i, name := range files {
-		if seq := parseSeqPrefix(name); seq == 0 {
-			t.Fatalf("outbox file %q missing monotonic sequence prefix", name)
-		} else if i > 0 && seq <= parseSeqPrefix(files[i-1]) {
-			t.Fatalf("outbox files not strictly ordered by sequence: %v", files)
-		}
+		t.Fatalf("backlogged outbox rows = %v, want 6", files)
 	}
 
-	// Unblock and drain: events must land in strictly ascending commit revision order.
 	s.publicationFault = nil
 	proj.mu.Lock()
 	proj.drainOutbox()
@@ -677,7 +672,7 @@ func TestPMQA006LongMoveReasonBoundedUTF8AndSucceeds(t *testing.T) {
 	p, id := prepareTodo(t, h.URL)
 	cursor := mustHeadCursor(t, s.events)
 
-	longReason := strings.Repeat("排查记录<detail>&\"说明\" ", 800) // > 20 KiB UTF-8 + JSON-escaped chars
+	longReason := strings.Repeat("排查记录<detail>&\"说明\" ", 800)
 	moved, err := p.Move(t.Context(), "archive-long-reason", id, api.Move{
 		State:    "archived",
 		Result:   "cancelled",
@@ -856,7 +851,6 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 		}
 		cursor := mustHeadCursor(t, s.events)
 
-		// Advance past HostOnlineWindow WITHOUT running sweepOfflineHosts.
 		clockMu.Lock()
 		now = now.Add(api.HostOnlineWindow + 5*time.Second)
 		clockMu.Unlock()
@@ -932,7 +926,6 @@ func TestPMQA009HostOfflineOnlineSerializedAndNoDroppedOffline(t *testing.T) {
 			hbDone <- err
 		}()
 
-		// Confirm heartbeat is serialized behind sweep while sweep holds s.hosts.mu.
 		select {
 		case err := <-hbDone:
 			t.Fatalf("returning heartbeat bypassed sweep lock: err=%v", err)

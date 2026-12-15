@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/dualface/kander/v2/api"
@@ -26,14 +27,12 @@ func (s *Server) observationRoutes(mux *routeTable) {
 		defer p.unlockBoard()
 		h := holderOf(r)
 		scope, operation := scopeOf(r), "observation:"+id
-		// An observation keeps one receipt slot per execution, not one
-		// receipt per key: the agents of every execution send one each round.
 		presented, _ := h.forTask(id)
 		slot := liveReceipt(operation, presented.token)
 		return p.idempotentAt(slot, scope, operation, input, nil, func() outcome {
 			var view api.ClaimView
-			err := p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}, Tasks: []string{id}}, func(tx *board.Transaction) error {
-				claim, err := p.requireHolder(id, h)
+			err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+				claim, err := p.requireHolderTx(&tx.ReadTx, id, h)
 				if err != nil {
 					return err
 				}
@@ -49,7 +48,7 @@ func (s *Server) observationRoutes(mux *routeTable) {
 				observation := input
 				observation.ObservedAt = now
 				claim.Observation = &observation
-				if err := stageJSON(tx, "claims/"+id+".json", claim); err != nil {
+				if err := p.writeClaimTx(tx, claim); err != nil {
 					return err
 				}
 				if ev, emit, err := newClaimObservationChangedEvent(p.info, id, board.TaskGroupFrom(snapshot.Text), claim.Generation, prev, observation, scope.origin, scope.eventActor(claim.Owner), now); err != nil {
@@ -60,7 +59,7 @@ func (s *Server) observationRoutes(mux *routeTable) {
 					}
 				}
 				view = *claim.view(now)
-				return p.stageReceiptAt(tx, slot, scope, operation, input, http.StatusOK, view)
+				return p.stageReceiptAtTx(tx, slot, scope, operation, input, http.StatusOK, view)
 			})
 			return result(http.StatusOK, view, err)
 		}, func() (outcome, bool) { return outcome{}, false })

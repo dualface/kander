@@ -12,7 +12,7 @@ import (
 )
 
 func TestExecutionRollbackReasonIsOptionalSanitizedAndBounded(t *testing.T) {
-	// A client-bounded reason cut right after a short bearer value: the service redacts it again.
+
 	cut := " bearer example123"
 	prefix := "launch.example (prompt): "
 	bounded := issue.SanitizeWithin(prefix+strings.Repeat("x", 297-len(prefix)-len(cut))+cut+" rejected", 300)
@@ -33,7 +33,13 @@ func TestExecutionRollbackReasonIsOptionalSanitizedAndBounded(t *testing.T) {
 			if _, err := p.Execution(t.Context(), "rollback", card.TaskID, api.ExecutionUpdate{Action: api.ExecutionRollback, Reason: reason}, proof); err != nil {
 				t.Fatal(err)
 			}
-			record, found, err := board.CurrentExecution(info.BoardPath, card.TaskID)
+			var record board.ExecutionRecord
+			var found bool
+			err = board.WithReadOnlySnapshot(info.BoardPath, func(r *board.ReadTx) error {
+				var e error
+				record, found, e = r.CurrentExecutionFull(card.TaskID)
+				return e
+			})
 			if err != nil || !found || record.Status != board.ExecutionRolledBack {
 				t.Fatalf("rolled record: %+v %t %v", record, found, err)
 			}

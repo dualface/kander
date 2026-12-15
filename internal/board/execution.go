@@ -3,24 +3,19 @@ package board
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/executionledger"
 )
 
-// taskStartGroup keeps its historical name: the execution ledger extends the
-// start attempt control group, so old boards need no migration.
 const (
 	taskStartGroup   = "00000000-start-group"
 	executionSchema  = 2
 	transitionSchema = 1
 )
 
-// Execution record kinds and statuses. A record never changes kind.
 const (
 	ExecutionStart    = "start"
 	ExecutionClaim    = "claim"
@@ -35,7 +30,6 @@ const (
 	ExecutionHandedOff  = "handed-off"
 )
 
-// Execution transition kinds.
 const (
 	TransitionStart           = "start"
 	TransitionConfirm         = "confirm"
@@ -51,7 +45,6 @@ const (
 	TransitionProcessIdentity = "process-identity"
 )
 
-// ExecutionProcess is the one-time process identity of a record without a pane.
 type ExecutionProcess struct {
 	Launcher    string `json:"launcher"`
 	KanderPID   int    `json:"kander_pid"`
@@ -63,9 +56,6 @@ type ExecutionProcess struct {
 	RecordedAt  string `json:"recorded_at"`
 }
 
-// ExecutionRecord is one execution of a card. current.json points at the latest
-// record; the originals below its record directory stay immutable. A schema 1
-// start attempt reads as a record of kind start.
 type ExecutionRecord struct {
 	Schema           int               `json:"schema,omitzero"`
 	ID               string            `json:"id"`
@@ -83,8 +73,6 @@ type ExecutionRecord struct {
 	Failure          string            `json:"failure,omitempty"`
 }
 
-// ExecutionTransition is one immutable link of a card's execution chain. Seq is
-// gapless. Every OWNER, SESSION, WINDOW and cycle change of a card has one link.
 type ExecutionTransition struct {
 	Schema       int    `json:"schema"`
 	Seq          uint64 `json:"seq"`
@@ -104,23 +92,18 @@ type ExecutionTransition struct {
 	CardRevision uint64 `json:"card_revision"`
 	DispatchID   string `json:"dispatch_id,omitempty"`
 	Decision     string `json:"decision_reference,omitempty"`
-	// Unrecorded marks a synthesized reclaim that no handoff records. It stays in
-	// memory, so a stored link can never carry it.
+
 	Unrecorded bool `json:"-"`
 }
 
-// ExecutionTerminal reports a record that no longer owns the card.
 func (r ExecutionRecord) ExecutionTerminal() bool {
 	return r.Status == ExecutionRolledBack || r.Status == ExecutionHandedOff
 }
 
-// StartUnfinished reports a start attempt that no launcher, adoption or takeover
-// ended yet. Only those three may change the execution until one of them does.
 func (r ExecutionRecord) StartUnfinished() bool {
 	return r.Status == ExecutionPending || r.Status == ExecutionUnresolved
 }
 
-// SelfClaimed reports a record no launcher started, so no session exists.
 func (r ExecutionRecord) SelfClaimed() bool {
 	return r.Kind == ExecutionClaim || r.Kind == ExecutionReclaim || r.Kind == ExecutionRecover
 }
@@ -131,8 +114,6 @@ func transitionPath(task string, seq uint64) string {
 }
 func emptyCycle(task string) string { return ReviewDigest([]byte(task + "\n")) }
 
-// statusOriginal names the immutable original of a status. Running and
-// rolled-back exclude each other, so one record holds at most one result.
 func statusOriginal(status string) string {
 	switch status {
 	case ExecutionPending:
@@ -143,7 +124,6 @@ func statusOriginal(status string) string {
 	return status
 }
 
-// firstOriginal is the original a record's identity is checked against.
 func firstOriginal(kind string) string {
 	if kind == ExecutionClaim || kind == ExecutionReclaim || kind == ExecutionRecover {
 		return "result"
@@ -161,8 +141,6 @@ func readRecordJSON(tx *Transaction, path string) (r ExecutionRecord, exists boo
 	return
 }
 
-// normalizeRecord reads a schema 1 start attempt as a schema 2 record. An
-// unknown schema fails closed: the reader cannot know what the record binds.
 func normalizeRecord(r *ExecutionRecord) error {
 	switch r.Schema {
 	case executionSchema:
@@ -199,15 +177,13 @@ func validRecord(a ExecutionRecord, task string) bool {
 	return a.TaskID == task && validDispatchID(a.ID) && a.Revision != 0 && a.Cycle != ""
 }
 
-// readExecutionRecord returns the verified current record of a task. A pointer
-// missing beside retained originals is damage, never an unstarted card.
 func readExecutionRecord(tx *Transaction, task string) (a ExecutionRecord, exists bool, err error) {
 	a, exists, err = readRecordJSON(tx, task+"/current.json")
 	if err != nil {
 		return a, exists, err
 	}
 	if !exists {
-		entries, e := fs.ListDirectory(tx.root, control(tx.root, "groups", taskStartGroup, task))
+		entries, e := tx.listGroupSubdir(taskStartGroup, task)
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
 			return a, false, e
 		}
@@ -250,8 +226,6 @@ func readExecutionRecord(tx *Transaction, task string) (a ExecutionRecord, exist
 	return a, true, nil
 }
 
-// putRecordOriginal publishes one immutable original and moves the pointer. An
-// existing original is never overwritten, so an old record cannot be replayed.
 func putRecordOriginal(tx *Transaction, a ExecutionRecord, name string) error {
 	path := executionPath(a.TaskID, a.ID, name)
 	if _, ok, err := tx.ReadGroup(taskStartGroup, path); err != nil {
@@ -265,7 +239,6 @@ func putRecordOriginal(tx *Transaction, a ExecutionRecord, name string) error {
 	return tx.PutGroup(taskStartGroup, a.TaskID+"/current.json", reviewJSON(a))
 }
 
-// putRetiredOriginal records the end of a record its successor replaces.
 func putRetiredOriginal(tx *Transaction, a ExecutionRecord, name string) error {
 	path := executionPath(a.TaskID, a.ID, name)
 	if _, ok, err := tx.ReadGroup(taskStartGroup, path); err != nil {
@@ -276,9 +249,6 @@ func putRetiredOriginal(tx *Transaction, a ExecutionRecord, name string) error {
 	return tx.PutGroup(taskStartGroup, path, reviewJSON(a))
 }
 
-// putCurrentRecord replaces the pointer without a new status. A record that was
-// only synthesized gets its originals here: the first write on a legacy card
-// makes it a stored record.
 func putCurrentRecord(tx *Transaction, s Snapshot, l *executionLedger, a ExecutionRecord) error {
 	if l.legacyTakeover() {
 		if err := storeLegacyTakeover(tx, s, l); err != nil {
@@ -292,8 +262,6 @@ func putCurrentRecord(tx *Transaction, s Snapshot, l *executionLedger, a Executi
 	return tx.PutGroup(taskStartGroup, a.TaskID+"/current.json", reviewJSON(a))
 }
 
-// putRecordOriginals writes the originals the reader of a settled record requires
-// and returns the record its pointer may name.
 func putRecordOriginals(tx *Transaction, a ExecutionRecord) (ExecutionRecord, error) {
 	if err := tx.PutGroup(taskStartGroup, executionPath(a.TaskID, a.ID, firstOriginal(a.Kind)), reviewJSON(a)); err != nil {
 		return a, err
@@ -307,8 +275,6 @@ func putRecordOriginals(tx *Transaction, a ExecutionRecord) (ExecutionRecord, er
 	return a, nil
 }
 
-// publishRecord writes a record that starts in a settled status and moves the
-// pointer to it.
 func publishRecord(tx *Transaction, a ExecutionRecord) error {
 	a, err := putRecordOriginals(tx, a)
 	if err != nil {
@@ -317,10 +283,8 @@ func publishRecord(tx *Transaction, a ExecutionRecord) error {
 	return tx.PutGroup(taskStartGroup, a.TaskID+"/current.json", reviewJSON(a))
 }
 
-// readTransitions returns the stored transitions in order. It requires a gapless
-// sequence, so a removed record reads as damage.
 func readTransitions(tx *Transaction, task string) ([]ExecutionTransition, error) {
-	entries, err := fs.ListDirectory(tx.root, filepath.Join(control(tx.root, "groups", taskStartGroup, task), "transitions"))
+	entries, err := tx.listGroupSubdir(taskStartGroup, task+"/transitions")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -366,8 +330,6 @@ func validTransitionKind(kind string) bool {
 	return false
 }
 
-// putTransition appends one link. The caller fills the facts of the change; this
-// function stamps the sequence and refuses to rewrite an existing record.
 func putTransition(tx *Transaction, l *executionLedger, t ExecutionTransition) error {
 	t.Schema, t.TaskID = transitionSchema, l.task
 	t.Seq = uint64(len(l.chain)) + 1
@@ -384,8 +346,6 @@ func putTransition(tx *Transaction, l *executionLedger, t ExecutionTransition) e
 	return nil
 }
 
-// executionLedger is the read view of one card: the current record, stored or
-// synthesized, and the chain whose first synthesized links stay in memory.
 type executionLedger struct {
 	task        string
 	current     *ExecutionRecord
@@ -395,14 +355,10 @@ type executionLedger struct {
 
 func (l executionLedger) end() uint64 { return uint64(len(l.chain)) }
 
-// legacyTakeover reports a current record that only reads an old takeover from the
-// card. A stored takeover always has a stored link.
 func (l executionLedger) legacyTakeover() bool {
 	return l.current != nil && l.current.Kind == ExecutionTakeover && len(l.chain) == l.synthesized
 }
 
-// unrecordedReclaims returns the marked links of the synthesized prefix. A link
-// after the prefix never counts: a stored cycle change needs its handoff.
 func (l executionLedger) unrecordedReclaims() []ExecutionTransition {
 	var links []ExecutionTransition
 	for _, t := range l.chain[:l.synthesized] {
@@ -413,15 +369,12 @@ func (l executionLedger) unrecordedReclaims() []ExecutionTransition {
 	return links
 }
 
-// supersedes reports that a handoff, an adoption, a reclaim or a recovery ended the record a
-// launcher fenced. The launcher no longer speaks for the execution.
 func (l executionLedger) supersedes(f ExecutionFence) bool {
 	return f.launcher && slices.ContainsFunc(l.chain, func(t ExecutionTransition) bool {
 		return t.FromRecord == f.RecordID && (t.Kind == TransitionHandoff || t.Kind == TransitionAdopt || t.Kind == TransitionReclaim || t.Kind == TransitionRecover)
 	})
 }
 
-// tail returns the facts the last link leaves behind.
 func (l executionLedger) tail() (ExecutionTransition, bool) {
 	if len(l.chain) == 0 {
 		return ExecutionTransition{}, false
@@ -429,9 +382,6 @@ func (l executionLedger) tail() (ExecutionTransition, bool) {
 	return l.chain[len(l.chain)-1], true
 }
 
-// readExecutionLedger builds the view of one card. A card with stored
-// transitions continues the synthesized prefix of its legacy history; a card
-// without any is read entirely from legacy facts and nothing is written back.
 func readExecutionLedger(tx *Transaction, s Snapshot) (executionLedger, error) {
 	task := s.Entry.TaskID
 	l := executionLedger{task: task}
@@ -465,8 +415,6 @@ func readExecutionLedger(tx *Transaction, s Snapshot) (executionLedger, error) {
 	return l, verifyChain(l)
 }
 
-// verifyChain requires each link to continue the previous one. Legacy links carry
-// no session or window, so identity is checked from the first stored link on.
 func verifyChain(l executionLedger) error {
 	for i, t := range l.chain {
 		if i == 0 {
@@ -483,8 +431,6 @@ func verifyChain(l executionLedger) error {
 	return nil
 }
 
-// assertCard is the consistency assertion the snapshot comparison became: the
-// chain ends exactly at the card, so a change no link records is an error.
 func (l executionLedger) assertCard(s Snapshot) error {
 	t, ok := l.tail()
 	cycle := planCycle(s)
@@ -517,7 +463,6 @@ func cardExecutionFacts(s Snapshot) (owner, session, window string) {
 	return MetadataFrom(s.Text, FieldOwner), MetadataFrom(s.Text, FieldSession), MetadataFrom(s.Text, FieldWindow)
 }
 
-// transitionFrom fills the from side of a link from the card before the change.
 func transitionFrom(kind string, s Snapshot, cur *ExecutionRecord) ExecutionTransition {
 	t := ExecutionTransition{Kind: kind, FromCycle: planCycle(s)}
 	t.OldOwner, t.OldSession, t.OldWindow = cardExecutionFacts(s)
@@ -529,9 +474,6 @@ func transitionFrom(kind string, s Snapshot, cur *ExecutionRecord) ExecutionTran
 	return t
 }
 
-// onChain makes a link continue the chain even when the card left it. A change no
-// record carries, such as a reclaim of an old binary, is a gap in the history; this
-// link records the gap, because a link from the card would break the chain for good.
 func (t ExecutionTransition) onChain(l executionLedger) ExecutionTransition {
 	tail, ok := l.tail()
 	if !ok {
@@ -544,7 +486,6 @@ func (t ExecutionTransition) onChain(l executionLedger) ExecutionTransition {
 	return t
 }
 
-// withCard fills the to side of a link from the card after the change.
 func (t ExecutionTransition) withCard(s Snapshot, text string, revision uint64) ExecutionTransition {
 	next := Snapshot{Entry: s.Entry, Text: text}
 	t.ToCycle = planCycle(next)
@@ -553,8 +494,6 @@ func (t ExecutionTransition) withCard(s Snapshot, text string, revision uint64) 
 	return t
 }
 
-// stageExecutionMove writes the record of a claim, a reclaim or a start in the
-// transaction of the move. handoff is the protected reclaim record, if any.
 func stageExecutionMove(tx *Transaction, s Snapshot, target, text string, o MoveOptions, handoff *lifecycleHandoff) error {
 	if target != "working" || s.Entry.State == "working" || s.Entry.State == "review" && o.Owner == "" {
 		return nil
@@ -625,9 +564,6 @@ func stageExecutionMove(tx *Transaction, s Snapshot, target, text string, o Move
 	return putTransition(tx, &l, t.withCard(s, text, s.Revision+1))
 }
 
-// stageExecutionRollback records a failed launch. The launcher that owns the
-// pending record ends it; a takeover also reinstates the record it replaced, so
-// the card keeps one current record. Any other caller restores WINDOW only.
 func stageExecutionRollback(tx *Transaction, s Snapshot, text, state, reason string, fence ExecutionFence) error {
 	l, err := readExecutionLedger(tx, s)
 	if err != nil {
@@ -693,8 +629,6 @@ func stageExecutionRollback(tx *Transaction, s Snapshot, text, state, reason str
 	return putTransition(tx, &l, t)
 }
 
-// stageWindowRestore lets a failed relaunch restore WINDOW; it never moves
-// ownership, because no record of this caller changed ownership.
 func stageWindowRestore(tx *Transaction, s Snapshot, text string, l *executionLedger) error {
 	same := MetadataFrom(text, FieldOwner) == MetadataFrom(s.Text, FieldOwner) && MetadataFrom(text, FieldSession) == MetadataFrom(s.Text, FieldSession) && planCycle(Snapshot{Entry: s.Entry, Text: text}) == planCycle(s)
 	before, after := MetadataFrom(s.Text, FieldWindow), MetadataFrom(text, FieldWindow)

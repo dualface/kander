@@ -101,8 +101,13 @@ func TestCompletionSkipsVoidPredecessorInNoDeliverySpan(t *testing.T) {
 	if err != nil || viewReceipt.Phase != "not-applicable" || len(viewReceipt.Request.Members) != 1 || viewReceipt.Request.Members[0].Generation != two.Claim.Generation {
 		t.Fatalf("receipt view: %+v, %v", viewReceipt, err)
 	}
-	root := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), "board")
-	reviewRange, err := board.DispatchReviewRange(root, live.TaskID)
+	dbPath := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename)
+	var reviewRange board.ReviewGitEdge
+	err = board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+		var e error
+		reviewRange, e = r.DispatchReviewRange(live.TaskID)
+		return e
+	})
 	if err != nil || reviewRange.Ancestor != anchor || reviewRange.Descendant != sha {
 		t.Fatalf("review range lost the original Git anchor: %+v, %v", reviewRange, err)
 	}

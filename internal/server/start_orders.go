@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,50 +16,69 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/startorder"
 )
 
-// Start orders live in the service group of the project (start-orders/<id>.json),
-// so a claim, a start confirmation, a rollback, a takeover, or a release stages
-// the change of its order in its own board transaction. Every decision goes
-// through the start order kernel (start_order_kernel.go).
-
-// startOrderSweepInterval is how often the server expires orders and fails the
-// orders of lost hosts; tests shorten it.
 var startOrderSweepInterval = 10 * time.Second
 
-// maxOrderReason bounds the message of a failure the target host reports.
 const maxOrderReason = 2000
 
-func startOrderName(id string) string { return "start-orders/" + id + ".json" }
+func storedStartOrderFromAPI(o api.StartOrder) (board.StoredStartOrder, error) {
+	payload, err := json.Marshal(o)
+	if err != nil {
+		return board.StoredStartOrder{}, err
+	}
+	return board.StoredStartOrder{
+		OrderID: o.ID, TaskID: o.TaskID, TargetClientID: o.TargetClientID, Status: o.State, Payload: payload, UpdatedAt: formatOptionalTime(o.UpdatedAt),
+	}, nil
+}
+
+func startOrderFromStored(so board.StoredStartOrder) (api.StartOrder, error) {
+	var o api.StartOrder
+	if err := json.Unmarshal(so.Payload, &o); err != nil {
+		return api.StartOrder{}, errors.Join(errors.New("control record start-orders/"+so.OrderID+".json is damaged"), err)
+	}
+	return o, nil
+}
+
+func (p *project) readOrderTx(r *board.ReadTx, id string) (api.StartOrder, bool, error) {
+	if !api.ValidIdentity(id) {
+		return api.StartOrder{}, false, nil
+	}
+	so, found, err := r.GetStartOrder(id)
+	if err != nil || !found {
+		return api.StartOrder{}, false, err
+	}
+	o, err := startOrderFromStored(so)
+	return o, true, err
+}
 
 func (p *project) readOrder(id string) (api.StartOrder, bool, error) {
 	var o api.StartOrder
-	if !api.ValidIdentity(id) {
-		return o, false, nil
-	}
-	found, err := readJSON(p.root, servicePath(filepath.FromSlash(startOrderName(id))), &o)
+	var found bool
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		o, found, e = p.readOrderTx(r, id)
+		return e
+	})
 	return o, found, err
 }
 
-// openOrdersLocked returns the cached open orders of the project, reading the
-// stored orders when the cache is empty. The caller holds the board lock.
-func (p *project) openOrdersLocked() (map[string]api.StartOrder, error) {
+func (p *project) openOrdersTx(r *board.ReadTx) (map[string]api.StartOrder, error) {
 	if p.openOrders != nil {
 		return p.openOrders, nil
 	}
-	names, err := p.serviceNames("start-orders", ".json", fs.KindFile)
+	stored, err := r.ListStartOrders("", "")
 	if err != nil {
 		return nil, err
 	}
 	open := map[string]api.StartOrder{}
-	for _, id := range names {
-		o, found, err := p.readOrder(id)
+	for _, so := range stored {
+		o, err := startOrderFromStored(so)
 		if err != nil {
 			return nil, err
 		}
-		if found && orderOpen(o) {
+		if orderOpen(o) {
 			open[o.ID] = o
 		}
 	}
@@ -65,7 +86,19 @@ func (p *project) openOrdersLocked() (map[string]api.StartOrder, error) {
 	return open, nil
 }
 
-// openOrdersOf lists the open orders of the project that target a client.
+func (p *project) openOrdersLocked() (map[string]api.StartOrder, error) {
+	if p.openOrders != nil {
+		return p.openOrders, nil
+	}
+	var open map[string]api.StartOrder
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		open, e = p.openOrdersTx(r)
+		return e
+	})
+	return open, err
+}
+
 func (p *project) openOrdersOf(clientID string) ([]api.StartOrder, error) {
 	if err := p.lockBoard(); err != nil {
 		return nil, err
@@ -84,18 +117,20 @@ func (p *project) openOrdersOf(clientID string) ([]api.StartOrder, error) {
 	return out, nil
 }
 
-// orderChange pairs an updated start order with its prior state ("" for creation).
 type orderChange struct {
 	prevState string
 	order     api.StartOrder
 }
 
-// orderChanges are the orders one board transaction writes.
 type orderChanges []orderChange
 
-func (c orderChanges) stage(tx *board.Transaction) error {
+func (c orderChanges) stage(tx *board.Tx) error {
 	for _, item := range c {
-		if err := stageJSON(tx, startOrderName(item.order.ID), item.order); err != nil {
+		so, err := storedStartOrderFromAPI(item.order)
+		if err != nil {
+			return err
+		}
+		if err := tx.PutStartOrder(so); err != nil {
 			return err
 		}
 	}
@@ -108,10 +143,8 @@ func (c orderChanges) events(info api.Project, origin eventOrigin, actor string,
 	}
 	events := make([]api.Event, 0, len(c))
 	for _, item := range c {
-		var (
-			ev  api.Event
-			err error
-		)
+		var ev api.Event
+		var err error
 		if item.prevState == "" {
 			ev, err = newStartOrderCreatedEvent(info, item.order, origin, actor, at)
 		} else {
@@ -125,9 +158,6 @@ func (c orderChanges) events(info api.Project, origin eventOrigin, actor string,
 	return events, nil
 }
 
-// orderPublished updates the open order cache, logs each changed order, and
-// wakes the waiting heartbeats. Domain events were already staged atomically
-// into the transaction outbox and are drained on unlockBoard.
 func (p *project) orderPublished(changes orderChanges) {
 	for _, item := range changes {
 		o := item.order
@@ -149,9 +179,8 @@ func (p *project) orderPublished(changes orderChanges) {
 	}
 }
 
-// commitOrders writes changes and their outbox events in a transaction of their own.
-func (p *project) commitOrders(changes orderChanges, origin eventOrigin, actor string, after func(*board.Transaction) error) error {
-	err := p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
+func (p *project) commitOrders(changes orderChanges, origin eventOrigin, actor string, after func(*board.Tx) error) error {
+	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
 		if err := changes.stage(tx); err != nil {
 			return err
 		}
@@ -185,8 +214,6 @@ func refused(o api.StartOrder, message string) *api.Error {
 	return apiError(api.CodeStartOrderRefused, "start order "+o.ID+" is "+o.State+": "+message)
 }
 
-// orderTarget validates the project, card, and target identity without writing.
-// The caller holds the project lock; local bindings check this before a receipt.
 func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, error) {
 	if !api.ValidHostName(req.Host) {
 		return api.Task{}, hostRecord{}, apiError(api.CodeInvalidRequest, "invalid host name")
@@ -208,14 +235,9 @@ func (p *project) orderTarget(req api.NewStartOrder) (api.Task, hostRecord, erro
 	if !found {
 		return api.Task{}, hostRecord{}, apiError(api.CodeHostUnknown, "no host named "+req.Host+" has sent a heartbeat to this server")
 	}
-	if err := p.decideAllowStartHost(host); err != nil {
-		return api.Task{}, hostRecord{}, err
-	}
-	return task, host, nil
+	return task, host, p.decideAllowStartHost(host)
 }
 
-// createOrder checks a new order against the project, the card, and the
-// target host, and records it pending.
 func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, requester string) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
@@ -264,8 +286,8 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 		if !stepOrder(&o, startorder.Create{}, 0) {
 			return outcome{err: apiError(api.CodeInternal, "the start order kernel refused a new order")}
 		}
-		err = p.commitOrders(orderChanges{{order: o}}, scope.origin, scope.eventActor(requester), func(tx *board.Transaction) error {
-			return p.stageOperationReceiptStatus(tx, scope, "start-order", req, http.StatusCreated, o)
+		err = p.commitOrders(orderChanges{{order: o}}, scope.origin, scope.eventActor(requester), func(tx *board.Tx) error {
+			return p.stageOperationReceiptStatusTx(tx, scope, "start-order", req, http.StatusCreated, o)
 		})
 		return result(http.StatusCreated, o, err)
 	}
@@ -279,9 +301,6 @@ func (p *project) createOrder(scope receiptScope, req api.NewStartOrder, request
 	return p.idempotentChecked(scope, "start-order", req, check, run, func() (outcome, bool) { return outcome{}, false })
 }
 
-// orderTransition applies one kernel event of a request to a stored order.
-// applied reports an order that already is in the state the request asks for,
-// which answers a retry without a change.
 func (p *project) orderTransition(scope receiptScope, operation, id, fallbackActor string, request any, decide func(o *api.StartOrder) (event startorder.Event, applied bool, err error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
@@ -310,8 +329,8 @@ func (p *project) orderTransition(scope receiptScope, operation, id, fallbackAct
 			return outcome{err: refused(before, "the request does not apply")}
 		}
 		o.UpdatedAt = p.server.now()
-		err = p.commitOrders(orderChanges{{prevState: before.State, order: o}}, scope.origin, scope.eventActor(fallbackActor), func(tx *board.Transaction) error {
-			return p.stageOperationReceipt(tx, scope, operation, request, o)
+		err = p.commitOrders(orderChanges{{prevState: before.State, order: o}}, scope.origin, scope.eventActor(fallbackActor), func(tx *board.Tx) error {
+			return p.stageOperationReceiptTx(tx, scope, operation, request, o)
 		})
 		return result(http.StatusOK, o, err)
 	}
@@ -354,7 +373,6 @@ func (p *project) cancelOrder(scope receiptScope, id, clientID string) outcome {
 	})
 }
 
-// singleLine keeps a reported message on one line without control characters.
 func singleLine(text string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -364,16 +382,11 @@ func singleLine(text string) string {
 	}, text)
 }
 
-// claimOrders decides the orders a claim of task for generation gen changes:
-// the order the claim names binds gen, and every other open order of the task
-// fails as already claimed. A claim the named order does not allow is refused.
-// The caller holds the board lock and stages the changes in the claim's
-// transaction.
-func (p *project) claimOrders(task string, req api.ClaimRequest, gen uint64) (orderChanges, error) {
+func (p *project) claimOrdersTx(r *board.ReadTx, task string, req api.ClaimRequest, gen uint64) (orderChanges, error) {
 	now := p.server.now()
 	var changes orderChanges
 	if req.StartOrderID != "" {
-		o, found, err := p.readOrder(req.StartOrderID)
+		o, found, err := p.readOrderTx(r, req.StartOrderID)
 		if err != nil {
 			return nil, err
 		}
@@ -387,7 +400,7 @@ func (p *project) claimOrders(task string, req api.ClaimRequest, gen uint64) (or
 		o.UpdatedAt = now
 		changes = append(changes, orderChange{prevState: before.State, order: o})
 	}
-	open, err := p.openOrdersLocked()
+	open, err := p.openOrdersTx(r)
 	if err != nil {
 		return nil, err
 	}
@@ -406,15 +419,11 @@ func (p *project) claimOrders(task string, req api.ClaimRequest, gen uint64) (or
 	return changes, nil
 }
 
-// generationOrders decides how the end of a start of generation gen changes
-// the order bound to it: a confirmation starts it, a rollback fails it, and a
-// takeover, a release, or a termination supersedes it. An order the event does
-// not apply to (none, another generation, already final) is left as it is.
-func (p *project) generationOrders(orderID string, gen uint64, event startorder.Event, reason *api.OrderReason) (orderChanges, error) {
+func (p *project) generationOrdersTx(r *board.ReadTx, orderID string, gen uint64, event startorder.Event, reason *api.OrderReason) (orderChanges, error) {
 	if orderID == "" {
 		return nil, nil
 	}
-	o, found, err := p.readOrder(orderID)
+	o, found, err := p.readOrderTx(r, orderID)
 	if err != nil || !found {
 		return nil, err
 	}
@@ -426,25 +435,20 @@ func (p *project) generationOrders(orderID string, gen uint64, event startorder.
 	return orderChanges{{prevState: prevState, order: o}}, nil
 }
 
-func (p *project) confirmOrders(claim claimRecord) (orderChanges, error) {
-	return p.generationOrders(claim.StartOrderID, claim.Generation, startorder.Confirm{Gen: 1}, nil)
+func (p *project) confirmOrdersTx(r *board.ReadTx, claim claimRecord) (orderChanges, error) {
+	return p.generationOrdersTx(r, claim.StartOrderID, claim.Generation, startorder.Confirm{Gen: 1}, nil)
 }
 
-func (p *project) rollbackOrders(claim claimRecord) (orderChanges, error) {
-	return p.generationOrders(claim.StartOrderID, claim.Generation, startorder.Rollback{Gen: 1}, &api.OrderReason{Code: api.OrderReasonRolledBack, Message: "the start of generation " + strconv.FormatUint(claim.Generation, 10) + " failed and returned the card to todo"})
+func (p *project) rollbackOrdersTx(r *board.ReadTx, claim claimRecord) (orderChanges, error) {
+	return p.generationOrdersTx(r, claim.StartOrderID, claim.Generation, startorder.Rollback{Gen: 1}, &api.OrderReason{Code: api.OrderReasonRolledBack, Message: "the start of generation " + strconv.FormatUint(claim.Generation, 10) + " failed and returned the card to todo"})
 }
 
-// supersedeOrders ends the order of a claim whose generation ended before its
-// start was confirmed.
-func (p *project) supersedeOrders(claim claimRecord, how string) (orderChanges, error) {
-	return p.generationOrders(claim.StartOrderID, claim.Generation, startorder.Supersede{Gen: 1}, &api.OrderReason{Code: api.OrderReasonSuperseded, Message: "the claim of generation " + strconv.FormatUint(claim.Generation, 10) + " ended by " + how + " before its start was confirmed"})
+func (p *project) supersedeOrdersTx(r *board.ReadTx, claim claimRecord, how string) (orderChanges, error) {
+	return p.generationOrdersTx(r, claim.StartOrderID, claim.Generation, startorder.Supersede{Gen: 1}, &api.OrderReason{Code: api.OrderReasonSuperseded, Message: "the claim of generation " + strconv.FormatUint(claim.Generation, 10) + " ended by " + how + " before its start was confirmed"})
 }
 
-// orderDecorator stages changes in a task transaction; a confirmation records
-// the WINDOW the start wrote. When collector is non-nil, start_order.changed
-// events are appended into the transaction's outbox batch.
-func (p *project) orderDecorator(changes orderChanges, collector *outboxCollector, origin eventOrigin, actor string) func(*board.Transaction, *api.Task) error {
-	return func(tx *board.Transaction, task *api.Task) error {
+func (p *project) orderDecorator(changes orderChanges, collector *outboxCollector, origin eventOrigin, actor string) func(*board.Tx, *api.Task) error {
+	return func(tx *board.Tx, task *api.Task) error {
 		for i := range changes {
 			if changes[i].order.State == api.StartOrderStarted {
 				changes[i].order.Window = board.MetadataFrom(task.Text, board.FieldWindow)
@@ -464,9 +468,6 @@ func (p *project) orderDecorator(changes orderChanges, collector *outboxCollecto
 	}
 }
 
-// sweepOrders expires the orders no host took in time and fails the accepted
-// orders whose host went silent before any claim, on the server clock. The
-// check of the claim transaction keeps a late claim of such an order refused.
 func (p *project) sweepOrders() error {
 	if err := p.lockBoard(); err != nil {
 		return err
@@ -504,14 +505,10 @@ func (p *project) hostLost(clientID string, now time.Time) bool {
 	return !found || now.Sub(host.LastHeartbeat) >= api.HostOnlineWindow
 }
 
-// sweepStartOrders runs one sweep over every project and detects expired hosts.
 func (s *Server) sweepStartOrders() {
 	s.sweepOfflineHosts()
 	s.mu.Lock()
-	projects := make([]*project, 0, len(s.projects))
-	for _, p := range s.projects {
-		projects = append(projects, p)
-	}
+	projects := slices.Collect(maps.Values(s.projects))
 	s.mu.Unlock()
 	for _, p := range projects {
 		if err := p.sweepOrders(); err != nil && !s.closing.Load() {
@@ -520,7 +517,6 @@ func (s *Server) sweepStartOrders() {
 	}
 }
 
-// runStartOrderSweeps sweeps until the server shuts down.
 func (s *Server) runStartOrderSweeps() {
 	defer s.sweepWorkers.Done()
 	ticker := time.NewTicker(startOrderSweepInterval)

@@ -39,26 +39,24 @@ func countEventRows(t *testing.T, s *Server) uint64 {
 
 func outboxFiles(t *testing.T, p *project) []string {
 	t.Helper()
-	dir := filepath.Join(p.root, servicePath("outbox"))
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
+	var names []string
+	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+		rows, err := r.ListOutbox(0)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			names = append(names, row.OpID)
+		}
 		return nil
-	}
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
-			names = append(names, entry.Name())
-		}
-	}
-	slices.Sort(names)
 	return names
 }
 
 func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
-	t.Run("fault before commit emits zero events until restart recovery", func(t *testing.T) {
+	t.Run("fault before outbox drain replays on restart", func(t *testing.T) {
 		dir := t.TempDir()
 		s, h := openTest(t, dir, nil)
 		p, id := prepareTodo(t, h.URL)
@@ -72,26 +70,29 @@ func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
 		}
 		cursor := mustHeadCursor(t, s.events)
 
-		// Block background index recovery so the prepared tx stays uncommitted until restart.
-		s.InterruptBoardPublication("prepared")
+		s.publicationFault = func(stage string) error {
+			if stage == "outbox-before-drain" {
+				return errors.New("simulated crash before drain")
+			}
+			return nil
+		}
 		c, err := client.New(h.URL, "host-a")
 		if err != nil {
 			t.Fatal(err)
 		}
 		c.Retries = 0
-		doc := api.Document{Path: "notes.md", Text: "crash before commit\n", ExpectedRevision: shown.Revision}
-		if _, err := c.Project(p.ID()).PutDocument(t.Context(), "crash-pre-commit", id, doc, nil); !api.IsCode(err, api.CodeInternal) {
-			t.Fatalf("expected 500 on injected prepared fault, got %v", err)
+		doc := api.Document{Path: "notes.md", Text: "crash before drain\n", ExpectedRevision: shown.Revision}
+		if _, err := c.Project(p.ID()).PutDocument(t.Context(), "crash-pre-drain", id, doc, nil); err != nil {
+			t.Fatalf("put document failed: %v", err)
 		}
 		if page := mustReadEvents(t, s.events, proj.info.ID, cursor, 0); page.Reset || len(page.Events) != 0 {
-			t.Fatalf("uncommitted transaction leaked events: %+v", page)
+			t.Fatalf("undrained transaction leaked events: %+v", page)
 		}
 		h.Close()
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
 
-		// Restart recovers the prepared board transaction and drains the outbox once.
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		proj2, err := s2.project(p.ID())
@@ -195,7 +196,6 @@ func TestOutboxCrashZeroLossAndIdempotency(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Restart retries draining the same outbox file; INSERT OR IGNORE deduplicates it and unlinks the file.
 		s2, h2 := openTest(t, dir, nil)
 		defer func() { h2.Close(); _ = s2.Close() }()
 		proj2, err := s2.project(p.ID())
@@ -240,23 +240,20 @@ func TestImportCrashRecoveryResetsOnlyImportedProject(t *testing.T) {
 	cursorB := cursorA
 	epochBefore := s.events.epoch()
 
-	// Crash after directory swap ("published") before importPublished runs.
-	crashErr := fmt.Errorf("crash after swap: %w", errImportCrash)
-	s.importFault = func(step string) error {
-		if step == "published" {
-			return crashErr
+	s.publicationFault = func(stage string) error {
+		if stage == "outbox-before-drain" {
+			return errors.New("crash before import outbox drain")
 		}
 		return nil
 	}
-	if _, err := s.Import("proj-a", "", source); !errors.Is(err, crashErr) {
-		t.Fatalf("expected crash error on import, got %v", err)
+	if _, err := s.Import("proj-a", "", source); err != nil {
+		t.Fatalf("import failed: %v", err)
 	}
 	h.Close()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	// Restart triggers p.recoverImport() on proj-a, emitting project.imported and advancing only proj-a's reset watermark.
 	s2, h2 := openTest(t, dir, nil)
 	defer func() { h2.Close(); _ = s2.Close() }()
 	if s2.events.epoch() != epochBefore {
@@ -269,12 +266,11 @@ func TestImportCrashRecoveryResetsOnlyImportedProject(t *testing.T) {
 	pA2 := c2.Project(infoA.ID)
 	pB2 := c2.Project(infoB.ID)
 
-	// Project A's pre-crash cursor MUST reset.
 	pageA, err := pA2.Events(t.Context(), cursorA, 0)
 	if err != nil || !pageA.Reset {
 		t.Fatalf("project A pre-import cursor did not reset: %+v, err=%v", pageA, err)
 	}
-	// Verify project.imported was actually recorded in events.sqlite.
+
 	allAfter, err := s2.events.store.ReadPage(t.Context(), eventstore.ReadPageRequest{Cursor: cursorA, ProjectID: ""})
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +285,6 @@ func TestImportCrashRecoveryResetsOnlyImportedProject(t *testing.T) {
 		t.Fatalf("project.imported marker missing from events.sqlite: %+v", allAfter.Events)
 	}
 
-	// Project B's cursor MUST NOT reset and continues receiving new events seamlessly.
 	if _, err := pB2.NewTask(t.Context(), "after-import-b", api.NewTask{Type: "feature", Slug: "after-b", Title: "After B"}); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +326,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		}
 	}
 
-	// 1. Binding (before creating in-flight work)
 	assertReplaySilent("Rebind", func() error {
 		_, err := p.Rebind(ctx, "idem-rebind", api.ProjectBindingUpdate{
 			ExpectedRemote: "https://example.invalid/idem.git",
@@ -340,7 +334,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		return err
 	})
 
-	// 2. NewTask
 	var card api.Task
 	assertReplaySilent("NewTask", func() error {
 		var err error
@@ -349,7 +342,7 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		})
 		return err
 	})
-	// Fill required sections so move to todo succeeds.
+
 	text := strings.ReplaceAll(card.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n\nCARD_REVIEW: PASS\n", 1)
@@ -358,7 +351,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Move
 	var moved api.Task
 	assertReplaySilent("Move", func() error {
 		var err error
@@ -366,7 +358,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		return err
 	})
 
-	// 3. Claim
 	var grant api.ClaimGrant
 	assertReplaySilent("Claim", func() error {
 		var err error
@@ -377,7 +368,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 	})
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 
-	// 4. Decision
 	assertReplaySilent("Decision", func() error {
 		_, err := p.RecordDecision(ctx, "idem-decision", moved.TaskID, board.DecisionHuman, api.DecisionInput{
 			Question:   "Proceed with deployment?",
@@ -389,7 +379,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		return err
 	})
 
-	// 5. Residual
 	assertReplaySilent("Residual", func() error {
 		_, err := p.RecordResiduals(ctx, "idem-residual", moved.TaskID, api.ResidualRecord{
 			None:       true,
@@ -398,7 +387,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		return err
 	})
 
-	// 6. ReviewPlan (before policy revision changes)
 	plan := board.ReviewPlan{
 		Schema:         1,
 		Sealed:         true,
@@ -421,7 +409,6 @@ func TestIdempotencyReplayEmitsZeroDuplicateEvents(t *testing.T) {
 		return err
 	})
 
-	// 7. Policy
 	pol, err := p.Policy(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -463,7 +450,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		}
 	}
 
-	// Create and claim a task + group.
 	card, err := p.NewTask(ctx, "s-new", api.NewTask{Type: "feature", Slug: "silent", Title: "Silent task"})
 	if err != nil {
 		t.Fatal(err)
@@ -487,13 +473,11 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 	}
 	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 
-	// 1. Task renew
 	assertZeroEvents("task renew", func() error {
 		_, err := p.Renew(ctx, card.TaskID, proof)
 		return err
 	})
 
-	// 2. Unchanged task observation (first emits, identical repeat is silent)
 	obs := api.AgentObservation{Status: "alive", RuntimeState: "running", Reason: "ok", ObservedAt: clock.now()}
 	if _, err := p.ObserveAgent(ctx, "obs-1", card.TaskID, obs, proof); err != nil {
 		t.Fatal(err)
@@ -503,7 +487,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	// 3. Group renew & unchanged group observation
 	const groupID = "20261215-silent-group"
 	gCard, err := p.NewTask(ctx, "g-member-new", api.NewTask{Type: "feature", Slug: "g-member", Title: "Group member"})
 	if err != nil {
@@ -541,7 +524,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	// 4. Steady host heartbeat (first online emits, subsequent heartbeat is silent)
 	hb := api.HostHeartbeat{
 		ClientID: "host-silent", Name: "silent-box", WorkerID: "worker-silent", Version: "v2.0.0-test",
 		Accepting: true, OrderProtocol: api.StartOrderProtocol,
@@ -555,7 +537,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	// 5. Same-target no-op binding
 	assertZeroEvents("no-op rebind", func() error {
 		_, err := p.Rebind(ctx, "noop-rebind", api.ProjectBindingUpdate{
 			ExpectedRemote: "https://example.invalid/silent.git",
@@ -564,7 +545,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	// 6. 0-record residuals/accept
 	assertZeroEvents("0-record residuals accept", func() error {
 		_, err := p.AcceptResidualProposals(ctx, "accept-empty", api.ResidualAuthorHuman, api.ResidualAcceptRequest{
 			RecordedBy: "alice",
@@ -572,7 +552,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	// 7. Re-imported issue (reuse path)
 	repo := issue.Repository{Host: "github.com", Owner: "test", Name: "silent", URL: "https://github.com/test/silent"}
 	snap, err := issue.BuildImportSnapshot(issue.IssueSnapshot{
 		Repository: repo, Number: 9, Title: "Silent issue",
@@ -594,7 +573,6 @@ func TestSilentWriteRoutesEmitZeroEvents(t *testing.T) {
 		return err
 	})
 
-	// 8. Admin server/gc
 	assertZeroEvents("server gc", func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL+"/api/v1/server/gc", bytes.NewReader([]byte(`{"dry_run":true,"older_than":"24h","log_keep":1048576}`)))
 		if err != nil {
@@ -656,7 +634,6 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 		return resp, raw
 	}
 
-	// Register project with default origin.
 	resp, raw := post("/api/v1/projects", `{"name":"prov-proj"}`, nil)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register = %d %s", resp.StatusCode, raw)
@@ -667,7 +644,6 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 	}
 	tasksPath := "/api/v1/projects/" + proj.ID + "/tasks"
 
-	// 1. Invalid Kander-Event-Source -> 400 invalid_request.
 	for _, badSource := range []string{"bad source!", "../escape", "has/slash"} {
 		r, b := post(tasksPath, `{"type":"feature","slug":"bad-src","title":"Bad"}`, map[string]string{
 			api.HeaderEventSource: badSource,
@@ -678,7 +654,6 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 		}
 	}
 
-	// 2. Invalid Kander-Event-Hop -> 400 invalid_request.
 	for _, badHop := range []string{"-1", "01", "abc", "+2"} {
 		r, b := post(tasksPath, `{"type":"feature","slug":"bad-hop","title":"Bad"}`, map[string]string{
 			api.HeaderEventHop: badHop,
@@ -689,7 +664,6 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 		}
 	}
 
-	// 3. Hop = 17 -> 400 event_hop_limit with zero board mutation and zero event.
 	seqBefore := countEventRows(t, s)
 	r17, b17 := post(tasksPath, `{"type":"feature","slug":"hop17","title":"Hop 17"}`, map[string]string{
 		api.HeaderEventSource: "webhook-loop",
@@ -703,7 +677,6 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 		t.Fatal("hop=17 mutated events.sqlite")
 	}
 
-	// 4. Hop = 16 allowed, records source/hop AND Hooks.Attribution overrides Submitter in Actor.
 	cursor := mustHeadCursor(t, s.events)
 	r16, b16 := post(tasksPath, `{"type":"feature","slug":"hop16","title":"Hop 16","submitter":"spoofed-bob"}`, map[string]string{
 		api.HeaderIdempotencyKey: "hop16-create-key",
@@ -726,7 +699,6 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 		t.Fatalf("provenance/actor mismatch: source=%q hop=%d actor=%q (want automation-bot/16/%s)", ev.Source, ev.Hop, ev.Actor, attributedCaller)
 	}
 
-	// 5. Hooks.Attribution also overrides RecordedBy on decision routes.
 	cursor = mustHeadCursor(t, s.events)
 	decResp, decBody := post("/api/v1/projects/"+proj.ID+"/tasks/"+created.TaskID+"/decisions/human",
 		`{"question":"Approve?","options":[{"key":"A","label":"Yes"},{"key":"B","label":"No"}],"answer":"A","recorded_by":"spoofed-charlie","channel":"cli"}`,
@@ -739,7 +711,6 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 		t.Fatalf("decision actor was spoofed: %+v", decPage.Events)
 	}
 
-	// 6. Read-only POST queries, resolution-facts, and admin routes are NOT gated by hop header.
 	highHop := map[string]string{api.HeaderEventHop: "99"}
 	for _, tc := range []struct {
 		name    string
@@ -764,7 +735,7 @@ func TestEventProvenanceHopCircuitBreakerAndActorAttribution(t *testing.T) {
 func TestLargeGroupReviewEventTruncatesMemberIDsAt64(t *testing.T) {
 	ids := make([]string, 70)
 	for i := range 70 {
-		ids[i] = fmt.Sprintf("20261215-member-%03d-task", 70-i) // intentionally unsorted
+		ids[i] = fmt.Sprintf("20261215-member-%03d-task", 70-i)
 	}
 	info := api.Project{ID: "p-large", Name: "large"}
 	ev, err := newReviewPlanUpdatedEvent(info, "plan", "plan-70", "batch-70", true, "20261215-big-group", ids, 0, defaultAPIOrigin, "coordinator", time.Now().UTC())
@@ -804,7 +775,6 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 	}
 	ctx := t.Context()
 
-	// 1. Register unbound project -> project.registered.
 	cursor := mustHeadCursor(t, s.events)
 	info, err := c.Register(ctx, "late-bind", "")
 	if err != nil {
@@ -815,7 +785,6 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 		t.Fatalf("register events = %+v, want 1 project.registered", page.Events)
 	}
 
-	// 2. Late first-binding via POST /api/v1/projects -> project.rebound.
 	cursor = mustHeadCursor(t, s.events)
 	bound, err := c.Register(ctx, "late-bind", "https://example.invalid/late-bind.git")
 	if err != nil || bound.Remote != "https://example.invalid/late-bind.git" {
@@ -833,7 +802,6 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 		t.Fatalf("unexpected late first-binding data: %v", bindData)
 	}
 
-	// 3. Host online -> steady (silent) -> sweepStartOrders offline -> online again.
 	cursor = mustHeadCursor(t, s.events)
 	hb := api.HostHeartbeat{
 		ClientID: "host-life", Name: "life-box", WorkerID: "worker-life", Version: "v2.0.0-test",
@@ -848,7 +816,6 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 		t.Fatalf("host online events = %+v, err=%v", onlinePage, err)
 	}
 
-	// Steady heartbeat within online window emits 0 events.
 	cursor = onlinePage.Cursor
 	clock.seconds.Add(5)
 	if _, err := c.Heartbeat(ctx, hb, 0); err != nil {
@@ -858,7 +825,6 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 		t.Fatalf("steady heartbeat emitted events: %+v, err=%v", steady, err)
 	}
 
-	// Advance clock past online window and run sweepStartOrders -> host.offline (reason: expired).
 	clock.seconds.Add(int64(api.HostOnlineWindow/time.Second) + 10)
 	s.sweepStartOrders()
 	offlinePage, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor})
@@ -870,14 +836,12 @@ func TestHostOnlineOfflineTransitionsAndLateFirstBindingEvent(t *testing.T) {
 		t.Fatalf("host offline data = %s (err=%v), want reason=expired", offlinePage.Events[0].Data, err)
 	}
 
-	// Second sweep while already offline emits 0 events.
 	cursor = offlinePage.Cursor
 	s.sweepStartOrders()
 	if again, err := s.events.store.ReadPage(ctx, eventstore.ReadPageRequest{Cursor: cursor}); err != nil || len(again.Events) != 0 {
 		t.Fatalf("repeated offline sweep emitted duplicate events: %+v, err=%v", again, err)
 	}
 
-	// Returning heartbeat emits host.online again.
 	if _, err := c.Heartbeat(ctx, hb, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -958,7 +922,6 @@ func TestEventStoreFailFastAndServerCloseSubscriberRace(t *testing.T) {
 			})
 		}
 
-		// Interleave concurrent writes, half subscriber cancellations, and Server.Close.
 		var writers sync.WaitGroup
 		for i := range 8 {
 			idx := i

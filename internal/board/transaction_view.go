@@ -1,8 +1,5 @@
 package board
 
-// ReadOnly returns a view with the same declared lock scope and no write
-// capability. Service control producers can inspect legacy cards without
-// pretending to update them or bypassing any task ownership declaration.
 func (tx *Transaction) ReadOnly() *Transaction {
 	view := *tx
 	view.scope.ReadOnly = true
@@ -10,9 +7,10 @@ func (tx *Transaction) ReadOnly() *Transaction {
 	return &view
 }
 
-// CommittedView captures all documents under the caller's existing exclusive
-// board lock. It never acquires another lock or exposes a write cursor.
 func (tx *Transaction) CommittedView() (Board, error) {
+	if tx.sqliteRead != nil {
+		return tx.sqliteRead.BoardView()
+	}
 	if !tx.scope.ExclusiveBoard {
 		return Board{}, kanbanError("board.transaction_invalid", "exclusive board view required")
 	}

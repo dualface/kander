@@ -21,20 +21,15 @@ type ReviewRunView struct {
 	Findings       *ReviewFindings       `json:"findings,omitempty"`
 	Assignment     *ReviewAssignment     `json:"assignment,omitempty"`
 	Records        []ReviewDisposition   `json:"records"`
-	// Withdrawn repeats the records whose finding was withdrawn with its member.
-	// omitempty keeps views written before the field byte-identical on re-encode.
+
 	Withdrawn []ReviewDisposition `json:"withdrawn,omitempty"`
 }
 
-// ReviewBatchView is generated from originals; it never substitutes an orchestrator's
-// wording for author records. Members without findings need no author submission.
 type ReviewBatchView struct {
 	Schema int             `json:"schema"`
 	Batch  ReviewBatch     `json:"batch"`
 	Runs   []ReviewRunView `json:"runs"`
-	// AbandonedRuns lists the runs of the batch that were abandoned: they are no
-	// longer runs of the batch, so Runs holds neither them nor their findings.
-	// omitempty keeps views of batches without one byte-identical.
+
 	AbandonedRuns []ReviewAbandonedRun `json:"abandoned_runs,omitempty"`
 }
 type ReviewRoleConclusion struct {
@@ -59,11 +54,6 @@ type ReviewCloseRequest struct {
 	Opinions         []ReviewOpinion                 `json:"opinions"`
 }
 
-// ReviewSupersededRun retires a parallel duplicate of a conclusion-chain run. With
-// a user decision reference it also retires a root run that cannot join the chain,
-// and the chain that grew from it. Findings and failures of a retired run stay
-// binding, and the entry stays in the closure. omitempty keeps closures written
-// before the field byte-identical on re-encode.
 type ReviewSupersededRun struct {
 	Replacement string `json:"replacement"`
 	Basis       string `json:"basis"`
@@ -80,10 +70,7 @@ type ReviewGitEvidence struct {
 	Head          string                `json:"head"`
 	VerifiedAt    string                `json:"verified_at"`
 	Edges         []ReviewGitEdge       `json:"edges"`
-	// NoDelivery marks the closure of a batch with no delivery commit, and
-	// ObservedHead is the HEAD of the repository the client closed from: Head stays
-	// the batch target, which needs to be only an ancestor of that HEAD. omitempty
-	// keeps closures written before the fields byte-identical on re-encode.
+
 	NoDelivery   bool   `json:"no_delivery,omitempty"`
 	ObservedHead string `json:"observed_head,omitempty"`
 }
@@ -122,7 +109,7 @@ func batchRuns(tx *Transaction, b ReviewBatch) ([]ReviewRun, error) {
 			return nil, reviewError("invalid run identity")
 		}
 		if entry.run.BatchID == b.BatchID {
-			// Callers own their returned runs, including maps, slices and pointers.
+
 			var run ReviewRun
 			if err := decodeReviewDocument(reviewRunName(entry.name), entry.data, &run); err != nil {
 				return nil, err
@@ -134,13 +121,8 @@ func batchRuns(tx *Transaction, b ReviewBatch) ([]ReviewRun, error) {
 	return result, nil
 }
 
-// aggregateReviewBatch builds the view of b from its originals. The plan kernel
-// accepts the view only when every run's publication verifies, every finding
-// lineage holds, and every disposition ledger reads; the first that failed names
-// the refusal. The view reads no plan state, so the batch is projected alone.
 func aggregateReviewBatch(tx *Transaction, b ReviewBatch) (ReviewBatchView, error) {
-	// Exclude delivery_stats from the view so protocol 5-7 clients that ignore
-	// unknown fields still compute the same view_hash as a protocol 8 server.
+
 	b.DeliveryStats = nil
 	view := ReviewBatchView{Schema: 1, Batch: b, Runs: []ReviewRunView{}}
 	runs, err := batchRuns(tx, b)
@@ -263,11 +245,15 @@ func validateFindingLineage(tx *Transaction, run ReviewRun, f ReviewFindings) er
 	return nil
 }
 func ReadReviewBatchView(root, id string) (v ReviewBatchView, err error) {
-	b, err := ReadReviewBatch(root, id)
+	return readReviewBatchViewWithRunner(fileTxRunner(root), id)
+}
+
+func readReviewBatchViewWithRunner(runFn txRunner, id string) (v ReviewBatchView, err error) {
+	b, err := readReviewBatchWithRunner(runFn, id)
 	if err != nil {
 		return v, err
 	}
-	err = WithTransaction(root, reviewScope(b.TaskIDs, true), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(b.TaskIDs, true), func(tx *Transaction) error {
 		ok, e := readReviewJSON(tx, reviewBatchName(id), &b)
 		if e != nil {
 			return e
@@ -281,11 +267,15 @@ func ReadReviewBatchView(root, id string) (v ReviewBatchView, err error) {
 	return
 }
 func PublishReviewDispositionWithTransaction(root, id string, extensions ...TransactionExtension) (v ReviewBatchView, err error) {
-	b, err := ReadReviewBatch(root, id)
+	return publishReviewDispositionWithRunner(fileTxRunner(root), id, extensions...)
+}
+
+func publishReviewDispositionWithRunner(runFn txRunner, id string, extensions ...TransactionExtension) (v ReviewBatchView, err error) {
+	b, err := readReviewBatchWithRunner(runFn, id)
 	if err != nil {
 		return v, err
 	}
-	err = WithTransaction(root, reviewScope(b.TaskIDs, false), func(tx *Transaction) error {
+	err = runFn(nil, reviewScope(b.TaskIDs, false), func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(v) }()
 		ok, e := readReviewJSON(tx, reviewBatchName(id), &b)
 		if e != nil {
@@ -317,13 +307,6 @@ func allowsReviewConclusion(event reviewconclusion.Event) bool {
 	return ok
 }
 
-// supersededReplacement admits a successful run outside the conclusion chain
-// as a parallel duplicate: a chain run with the same commit and reviewer shares
-// its predecessor, or its predecessor is itself superseded and it matches the
-// conclusion's commit and reviewer. Anything else needs a user decision
-// reference, and then only a root run or a run on a retired chain qualifies:
-// without one, a full re-run could bypass the incremental fix round or switch
-// reviewers mid-batch.
 func supersededReplacement(runs map[string]ReviewRunView, chain map[string]bool, conclusion, run ReviewRun, superseded map[string]ReviewSupersededRun) (string, error) {
 	s, ok := superseded[run.RunID]
 	if !ok {
@@ -362,16 +345,13 @@ func latestViewRecords(rv ReviewRunView) []ReviewDisposition {
 	return latestDispositions(dispositionLedger{Records: rv.Records})
 }
 
-// ReviewFixCommitClaim is one latest fixed record that closure binds to Git: the
-// record and the edges its fix commit must satisfy. A review layer that finds an
-// edge unsatisfied can then name the record instead of only the two commits.
 type ReviewFixCommitClaim struct {
 	TaskID    string
 	RunID     string
 	FindingID string
 	RecordID  string
 	FixCommit string
-	// Reviewed is the reviewed commit of the run. A fix commit equal to it is no fix: the fix must follow it.
+
 	Reviewed string
 	Edges    []ReviewGitEdge
 }
@@ -381,10 +361,6 @@ var closureRecordStatuses = map[string]reviewconclusion.Status{
 	"waived": reviewconclusion.StatusWaived, "fixed": reviewconclusion.StatusFixed,
 }
 
-// fixedRecordEdges lists the Git edges one latest fixed record adds to a closure:
-// the fix follows the reviewed commit and precedes the batch target. A must-fix
-// finding of the conclusion run is a mechanical fix and precedes passed_at; one of
-// an earlier run precedes the conclusion run's commit.
 func fixedRecordEdges(prior ReviewRunView, d ReviewDisposition, action reviewconclusion.RecordAction, conclusion ReviewRunView, passedAt, target string) []ReviewGitEdge {
 	edges := []ReviewGitEdge{{prior.Run.Commit, d.FixCommit}, {d.FixCommit, target}}
 	switch action {
@@ -396,25 +372,16 @@ func fixedRecordEdges(prior ReviewRunView, d ReviewDisposition, action reviewcon
 	return edges
 }
 
-// ReviewFixCommitClaims returns the fixed records a closure request binds to Git,
-// each with the edges it adds. It covers the same records and edges as
-// ReviewClosureEdges and fails with the same errors, with one exception: a fix
-// commit equal to the reviewed commit of its run is kept as a claim here, because
-// ReviewClosureEdges refuses it as one error and the review layer lists it per record.
 func ReviewFixCommitClaims(v ReviewBatchView, r ReviewCloseRequest) ([]ReviewFixCommitClaim, error) {
 	_, _, claims, err := reviewClosureEdges(v, r, true)
 	return claims, err
 }
 
-// ReviewClosureEdges validates semantic coverage and returns the exact Git claims
-// which the review layer must verify. Structural validation makes no Git calls.
 func ReviewClosureEdges(v ReviewBatchView, r ReviewCloseRequest) ([]ReviewGitEdge, map[string]string, error) {
 	edges, statuses, _, err := reviewClosureEdges(v, r, false)
 	return edges, statuses, err
 }
 
-// reviewClosureEdges also collects the fixed-record claims. With keepEqualFix, a fix commit equal to
-// the reviewed commit stays in the claims instead of failing here, so the claim check lists it.
 func reviewClosureEdges(v ReviewBatchView, r ReviewCloseRequest, keepEqualFix bool) ([]ReviewGitEdge, map[string]string, []ReviewFixCommitClaim, error) {
 	b := v.Batch
 	for _, run := range v.Runs {
@@ -600,16 +567,20 @@ func reviewClosureEdges(v ReviewBatchView, r ReviewCloseRequest, keepEqualFix bo
 	return edges, statuses, claims, nil
 }
 func CloseReviewBatchWithTransaction(root string, r ReviewCloseRequest, evidence ReviewGitEvidence, extensions ...TransactionExtension) (c ReviewClosure, err error) {
-	b, err := ReadReviewBatch(root, r.BatchID)
+	return closeReviewBatchWithRunner(fileTxRunner(root), r, evidence, extensions...)
+}
+
+func closeReviewBatchWithRunner(runFn txRunner, r ReviewCloseRequest, evidence ReviewGitEvidence, extensions ...TransactionExtension) (c ReviewClosure, err error) {
+	b, err := readReviewBatchWithRunner(runFn, r.BatchID)
 	if err != nil {
 		return c, err
 	}
 	var plan ReviewPlan
-	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error { var e error; plan, e = batchPlan(tx, b); return e })
+	err = runFn(nil, reviewScope(nil, true), func(tx *Transaction) error { var e error; plan, e = batchPlan(tx, b); return e })
 	if err != nil {
 		return c, err
 	}
-	err = WithTransaction(root, reviewLedgerScope(plan.TaskIDs, false), func(tx *Transaction) error {
+	err = runFn(nil, reviewLedgerScope(plan.TaskIDs, false), func(tx *Transaction) error {
 		defer func() { tx.SetOperationResult(c) }()
 		ok, e := readReviewJSON(tx, reviewBatchName(r.BatchID), &b)
 		if e != nil {
@@ -640,7 +611,7 @@ func CloseReviewBatchWithTransaction(root string, r ReviewCloseRequest, evidence
 		}
 		var v ReviewBatchView
 		if refusal == nil {
-			// The view is its own kernel event; a refused view refuses the close.
+
 			if v, e = aggregateReviewBatch(tx, b); e != nil {
 				return e
 			}
@@ -698,9 +669,6 @@ func CloseReviewBatchWithTransaction(root string, r ReviewCloseRequest, evidence
 	return
 }
 
-// closeGitEvidence checks the Git evidence of a close: the N/A binding, the
-// no-delivery marker, the mechanical fixes, the checkout, head and edges, and
-// the verification time.
 func closeGitEvidence(v ReviewBatchView, b ReviewBatch, p ReviewPlan, r ReviewCloseRequest, evidence ReviewGitEvidence, edges []ReviewGitEdge) error {
 	if noGitReviewBatch(b.Base, b.TargetCommit, b.Requirements) != (strings.TrimSpace(evidence.NotApplicable) != "") {
 		return reviewError("Git N/A evidence binding")
@@ -720,8 +688,6 @@ func closeGitEvidence(v ReviewBatchView, b ReviewBatch, p ReviewPlan, r ReviewCl
 	return nil
 }
 
-// coveringRoles lists the required roles of batch b whose conclusion run in
-// closure c covers the current cycle of member id (`runCoversCycle`).
 func coveringRoles(tx *Transaction, b ReviewPlanBatch, c ReviewClosure, id string) (reviewobligation.RoleSet, error) {
 	var set reviewobligation.RoleSet
 	for role, requirement := range b.Requirements {
@@ -749,9 +715,6 @@ func coveringRoles(tx *Transaction, b ReviewPlanBatch, c ReviewClosure, id strin
 	return set, nil
 }
 
-// closeMemberKernels runs the close of the batch at position at through the
-// kernel of every member that stayed in the plan, with the roles whose
-// conclusion run reviewed the member's current cycle.
 func closeMemberKernels(tx *Transaction, p ReviewPlan, at int, c ReviewClosure) error {
 	for _, id := range p.TaskIDs {
 		excluded, err := memberExcluded(tx, id)
@@ -784,10 +747,6 @@ func closeMemberKernels(tx *Transaction, p ReviewPlan, at int, c ReviewClosure) 
 	return nil
 }
 
-// verifyNoDeliveryEvidence binds the no-delivery marker to a batch with no
-// delivery commit, so a client cannot claim the relaxed closure for a batch that
-// carries one. A closure without the marker is valid for every batch, so
-// closures written before the marker keep their meaning.
 func verifyNoDeliveryEvidence(b ReviewBatch, g ReviewGitEvidence) error {
 	if !g.NoDelivery {
 		if g.ObservedHead != "" {
@@ -805,8 +764,7 @@ func verifyNoDeliveryEvidence(b ReviewBatch, g ReviewGitEvidence) error {
 }
 
 func verifyClosureCopies(tx *Transaction, c ReviewClosure) error {
-	// A member that left after the closure keeps its copies, and one that left
-	// before it never took them. Neither is damage.
+
 	targets, err := reviewCopyTargets(tx, c.View.Batch.TaskIDs)
 	if err != nil {
 		return err

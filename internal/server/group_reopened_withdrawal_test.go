@@ -2,8 +2,6 @@ package server_test
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +25,7 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 	const group = "20261209-reopened-group"
 	var oldID string
 	var claim *client.Claim
-	interruptedFiles := map[string][]byte{}
+	interruptedDocs := map[string][]byte{}
 	if cut == "unplanned" {
 		oldID = backlogTask(t, p, "old-member", group).TaskID
 	} else {
@@ -52,13 +50,23 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 		if cut == "retired plan pointer and marker" || cut == "legacy partial cleanup" || cut == "reuse with retired pointer" || parallel {
 			dirs = append(dirs, "task-plans")
 		}
-		for _, dir := range dirs {
-			path := filepath.Join(root, ".kander", "groups", "00000000-review-archive-group", dir, oldID+".json")
-			data, err := os.ReadFile(path)
-			if err != nil {
+		if len(dirs) > 0 {
+			if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+				for _, dir := range dirs {
+					docPath := dir + "/" + oldID + ".json"
+					data, ok, err := r.ReadGroupDocument("00000000-review-archive-group", docPath)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						t.Fatalf("missing group doc %s", docPath)
+					}
+					interruptedDocs[docPath] = data
+				}
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
-			interruptedFiles[path] = data
 		}
 	}
 	exit, err := p.Move(ctx, "", oldID, api.Move{State: "archived", Result: "cancelled", Reason: "withdraw scope", Decision: "withdraw-old"}, claim)
@@ -71,41 +79,49 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 		t.Fatal(err)
 	}
 	f.stop()
-	if cut == "legacy partial cleanup" {
-		// An older release wrote the removed plan names before unlinking
-		// the pointer, marker and exclusion. Restore that exact disk shape.
-		groups := filepath.Join(root, ".kander", "groups")
-		path := filepath.Join(groups, "00000000-prune-group", "receipts", oldID+".json")
-		raw, err := os.ReadFile(path)
+	if cut == "legacy partial cleanup" || len(interruptedDocs) > 0 {
+		store, err := board.OpenStore(root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var receipt map[string]json.RawMessage
-		if err = json.Unmarshal(raw, &receipt); err != nil {
+		if err := store.Write(ctx, func(tx *board.Tx) error {
+			if cut == "legacy partial cleanup" {
+				raw, ok, err := tx.ReadGroupDocument("00000000-prune-group", "receipts/"+oldID+".json")
+				if err != nil || !ok {
+					t.Fatalf("read prune receipt: %v %v", ok, err)
+				}
+				var receipt map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &receipt); err != nil {
+					return err
+				}
+				withdrawal, ok := receipt["withdrawal"]
+				if !ok {
+					t.Fatal("fixture has no original withdrawal")
+				}
+				delete(receipt, "withdrawal")
+				legacy, err := json.Marshal(receipt)
+				if err != nil {
+					return err
+				}
+				if err := tx.PutGroupDocument("00000000-prune-group", "receipts/"+oldID+".json", legacy); err != nil {
+					return err
+				}
+				interruptedDocs["exclusions/"+oldID+".json"] = withdrawal
+			}
+			for docPath, data := range interruptedDocs {
+				if _, exists, err := tx.ReadGroupDocument("00000000-review-archive-group", docPath); err != nil || exists {
+					t.Fatalf("doc survived ordinary cleanup: %s exists=%v err=%v", docPath, exists, err)
+				}
+				if err := tx.PutGroupDocument("00000000-review-archive-group", docPath, data); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			_ = store.Close()
 			t.Fatal(err)
 		}
-		withdrawal, ok := receipt["withdrawal"]
-		if !ok {
-			t.Fatal("fixture has no original withdrawal")
-		}
-		delete(receipt, "withdrawal")
-		legacy, err := json.Marshal(receipt)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = os.WriteFile(path, legacy, 0600); err != nil {
-			t.Fatal(err)
-		}
-		interruptedFiles[filepath.Join(groups, "00000000-review-archive-group", "exclusions", oldID+".json")] = withdrawal
-	}
-	for path, data := range interruptedFiles {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("file survived ordinary cleanup: %s %v", path, err)
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
+		if err := store.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -148,11 +164,15 @@ func checkReopenedGroupDelivery(t *testing.T, cut string) {
 		if _, err = p.ReviewPlan(ctx, "", plan, &c); err == nil || !strings.Contains(err.Error(), "retired-plan") {
 			t.Fatalf("expected refusal naming the live unsealed plan, got %v", err)
 		}
-		for _, name := range []string{"plans/parallel-plan", "batches/parallel-batch", "task-plans/" + next.taskID} {
-			path := filepath.Join(root, ".kander", "groups", "00000000-review-archive-group", name+".json")
-			if _, err := os.Stat(path); !os.IsNotExist(err) {
-				t.Fatalf("refused plan left %s: %v", name, err)
+		if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+			for _, name := range []string{"plans/parallel-plan", "batches/parallel-batch", "task-plans/" + next.taskID} {
+				if _, exists, err := r.ReadGroupDocument("00000000-review-archive-group", name+".json"); err != nil || exists {
+					t.Fatalf("refused plan left %s: exists=%v err=%v", name, exists, err)
+				}
 			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 		return
 	}

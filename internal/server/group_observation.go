@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -8,8 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-// updateGroupLease applies one holder write to a group lease. Its receipt is
-// kept at at.
 func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, operation string, input any, h holder, event groupEvent, update func(*claimRecord) (api.Event, bool, error)) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
@@ -17,8 +16,8 @@ func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, oper
 	defer p.unlockBoard()
 	return p.idempotentAt(at, scope, operation, input, nil, func() outcome {
 		var view api.ClaimView
-		err := p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
-			c, err := p.groupLease(group, h)
+		err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+			c, err := p.groupLeaseTx(&tx.ReadTx, group, h)
 			if err != nil {
 				return err
 			}
@@ -30,7 +29,7 @@ func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, oper
 			if err != nil {
 				return err
 			}
-			if err := stageJSON(tx, groupClaimName(group), claim); err != nil {
+			if err := p.writeGroupClaimTx(tx, group, claim); err != nil {
 				return err
 			}
 			if emit {
@@ -39,11 +38,12 @@ func (p *project) updateGroupLease(at receiptAt, scope receiptScope, group, oper
 				}
 			}
 			view = *p.groupClaimView(claim)
-			return p.stageReceiptAt(tx, at, scope, operation, input, http.StatusOK, api.Renewal{Claim: view})
+			return p.stageReceiptAtTx(tx, at, scope, operation, input, http.StatusOK, api.Renewal{Claim: view})
 		})
 		return result(http.StatusOK, api.Renewal{Claim: view}, err)
 	}, func() (outcome, bool) { return outcome{}, false })
 }
+
 func (p *project) observeGroup(r *http.Request) outcome {
 	var observation api.AgentObservation
 	if err := decode(r, &observation); err != nil {
@@ -53,7 +53,6 @@ func (p *project) observeGroup(r *http.Request) outcome {
 		return outcome{err: apiError(api.CodeInvalidRequest, "invalid coordinator observation")}
 	}
 	group, h := r.PathValue("group"), holderOf(r)
-	// Like a task observation, one receipt slot per coordinator execution.
 	scope, operation := scopeOf(r), "group-observation:"+group
 	return p.updateGroupLease(liveReceipt(operation, h.token), scope, group, operation, observation, h, observeGroupEvent(observation.Status == "stopped"), func(claim *claimRecord) (api.Event, bool, error) {
 		prev := claim.Observation
@@ -67,6 +66,7 @@ func (p *project) observeGroup(r *http.Request) outcome {
 		return newGroupObservationChangedEvent(p.info, group, claim.Generation, prev, observation, scope.origin, scope.eventActor(claim.Owner), now)
 	})
 }
+
 func (p *project) releaseGroup(r *http.Request) outcome {
 	var input api.GroupRelease
 	if err := decode(r, &input); err != nil {

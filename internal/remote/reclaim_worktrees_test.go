@@ -37,8 +37,6 @@ func stoppedProbe(status string) ExecutorProbe {
 	}
 }
 
-// reclaim runs the reclaim of the fixture card with a stopped-executor probe,
-// as a command run outside every worktree does.
 func (f *gcFixture) reclaim(change ...func(*TaskWorktreeOptions)) TaskWorktreeReport {
 	f.t.Helper()
 	opts := TaskWorktreeOptions{Probe: stoppedProbe("stopped"), Mainline: "v2", Checkout: f.checkout}
@@ -62,7 +60,7 @@ func (f *gcFixture) requireRemoved(report TaskWorktreeReport, w ExecutionWorktre
 func TestReclaimRemovesEveryGenerationWithoutRetention(t *testing.T) {
 	f := newGCFixture(t)
 	card := f.card(gcTask, "done")
-	// A card that finished this minute is within every retention period.
+
 	card.finished = "2099-01-02 03:04"
 	first, second := f.worktree(gcTask, 1), f.worktree(gcTask, 2)
 	report := f.reclaim()
@@ -78,7 +76,6 @@ func TestReclaimRemovesEveryGenerationWithoutRetention(t *testing.T) {
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(f.root, "worktree-intents", gcTask)))), "the emptied intent directory stayed")
 }
 
-// Ignored files, such as a build cache, never keep a worktree.
 func TestReclaimRemovesAWorktreeThatHoldsOnlyIgnoredFiles(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -88,7 +85,6 @@ func TestReclaimRemovesAWorktreeThatHoldsOnlyIgnoredFiles(t *testing.T) {
 	f.requireRemoved(f.reclaim(), w)
 }
 
-// The reclaim keeps what each protection of the client gc keeps.
 func TestReclaimKeepsWorktreeForEachProtectingCondition(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -155,7 +151,6 @@ func TestReclaimKeepsWorktreeForEachProtectingCondition(t *testing.T) {
 	}
 }
 
-// A nil probe in the options uses the probe the program registered.
 func TestReclaimUsesTheRegisteredProbe(t *testing.T) {
 	previous := RegisteredExecutorProbe()
 	RegisterExecutorProbe(stoppedProbe("stopped"))
@@ -177,8 +172,6 @@ func TestReclaimLeavesCardsThatAreNotTerminal(t *testing.T) {
 	testassert.False(t, err != nil || !f.branchExists(w.Branch), "a card in review lost its worktree: %v", err)
 }
 
-// The reclaim only touches worktrees: review runtime, journal and evidence
-// refs of the card stay for kander gc.
 func TestReclaimLeavesTheOtherCategoriesOfTheClientGC(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -194,7 +187,6 @@ func TestReclaimLeavesTheOtherCategoriesOfTheClientGC(t *testing.T) {
 	testassert.True(t, f.remoteHas(ref), "the evidence ref is gone")
 }
 
-// A removal that a killed run recorded is finished first.
 func TestReclaimFinishesAnInterruptedRemoval(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -251,7 +243,6 @@ func TestForgetReleasedCredentialRemovesOnlyTheReleasedExecution(t *testing.T) {
 	}
 }
 
-// The client gc keeps and names a task worktree no intent records.
 func TestGCKeepsTaskWorktreesWithoutAnIntent(t *testing.T) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -266,7 +257,7 @@ func TestGCKeepsTaskWorktreesWithoutAnIntent(t *testing.T) {
 	}
 	_, err := os.Stat(w.Path)
 	testassert.False(t, err != nil || !f.branchExists(w.Branch), "an unrecorded worktree was removed: %v", err)
-	// A card that is not terminal, and a checkout that is no repository, name nothing.
+
 	f.svc.cards[gcTask].task.State = "working"
 	opts := f.options(true)
 	opts.ScanCheckout = f.checkout
@@ -279,14 +270,11 @@ func TestGCKeepsTaskWorktreesWithoutAnIntent(t *testing.T) {
 	}
 }
 
-// The wait of a kept entry is for the reclaim alone; kander gc --json keeps its
-// shape.
 func TestGCEntryJSONHasNoWait(t *testing.T) {
 	data, err := json.Marshal(GCEntry{ID: "a/g1", Reason: "r", Wait: WorktreeWaitExecutor})
 	testassert.False(t, err != nil || string(data) != `{"id":"a/g1","reason":"r"}`, "entry: %s %v", data, err)
 }
 
-// forbiddenInput fails the test when anything reads a question answer.
 type forbiddenInput struct{ t *testing.T }
 
 func (r forbiddenInput) Read([]byte) (int, error) {
@@ -295,7 +283,6 @@ func (r forbiddenInput) Read([]byte) (int, error) {
 	return 0, errors.New("no input")
 }
 
-// countStarts counts the calls of the server starter the fixture installed.
 func countStarts() *atomic.Int32 {
 	var calls atomic.Int32
 	next := startLocalServer
@@ -306,8 +293,6 @@ func countStarts() *atomic.Int32 {
 	return &calls
 }
 
-// createBoard makes the project board directory of the default data
-// directory, the sign that the default server is the project's server.
 func createBoard(t *testing.T, cfg *config.Config) string {
 	t.Helper()
 	dir, err := servicectl.DataDir("")
@@ -402,7 +387,6 @@ func TestSelfStartSkipsAHeldDataLock(t *testing.T) {
 	var failure *command.Failure
 	testassert.False(t, err == nil || !errors.As(err, &failure) || failure.Code != CodeUnreachable || !strings.Contains(err.Error(), lockPath) || !strings.Contains(err.Error(), "kander server start"), "err=%v", err)
 	testassert.
-		// The lock being free again lets the next call start the server.
 		NoErr(t, lock.Unlock())
 	if _, err := prepareServer(t.Context(), gateClient(t, cfg), cfg); err != nil || starts.Load() != 1 {
 		t.Fatalf("after release err=%v starts=%d", err, starts.Load())
@@ -442,8 +426,6 @@ func TestRemoteURLNeverSelfStarts(t *testing.T) {
 	}
 }
 
-// A test binary started on its own would run every test again, so without a
-// starter the test injected nothing is started, whatever the conditions say.
 func TestNoSelfStartFromATestBinaryWithoutInjection(t *testing.T) {
 	cfg, available, _, _ := serverGateFixture(t)
 	dir := createBoard(t, cfg)
@@ -454,19 +436,16 @@ func TestNoSelfStartFromATestBinaryWithoutInjection(t *testing.T) {
 	writeCredential(t, home, renewable("e1"))
 	_, err := Open(t.Context(), cfg, t.TempDir())
 	testassert.False(t, err == nil || available.Load(), "Open started a server: %v", err)
-	// Both starters open their log before they run a command, so an absent log
-	// means no start was tried.
+
 	for _, log := range []string{filepath.Join(dir, "server.log"), filepath.Join(home, "worker.log")} {
 		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(log))), "a process start was tried: %s", log)
 	}
-	// Without a server the worker is no concern, so check it with a server up.
+
 	available.Store(true)
 	testassert.NoErr(t, testassert.ErrOf(Open(t.Context(), cfg, t.TempDir())))
 	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(home, "worker.log")))), "the worker start was tried")
 }
 
-// A server a concurrent client is starting holds the data lock before it
-// listens: the lock alone must not fail this client.
 func TestSelfStartWaitsForAServerThatHoldsTheLockWhileStarting(t *testing.T) {
 	cfg, available, _, out := serverGateFixture(t)
 	dir := createBoard(t, cfg)
@@ -581,7 +560,7 @@ func TestLocalServerStartPromptDecisions(t *testing.T) {
 				t.Fatalf("input=%q available=%v err=%v", input, available.Load(), err)
 			}
 			dir, _ := servicectl.DataDir("")
-			for _, part := range []string{cfg.Server.URL, dir, filepath.Join(dir, "projects", api.ProjectDirName("gate"), "board"), filepath.Join(dir, "server.log"), "[Y/n]"} {
+			for _, part := range []string{cfg.Server.URL, dir, filepath.Join(dir, "projects", api.ProjectDirName("gate"), "project.sqlite"), filepath.Join(dir, "server.log"), "[Y/n]"} {
 				testassert.Contains(t, out.String(), part, "prompt missing")
 			}
 		})
@@ -663,8 +642,7 @@ func TestServerPromptOutlivesCallerDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	serverPromptInput = delayedServerAnswer{cancel: cancel}
-	// Cancellation during the question models spending more than 15 seconds
-	// there; neither startup nor the subsequent handshake uses that deadline.
+
 	prompted, err := prepareServer(ctx, gateClient(t, cfg), cfg)
 	testassert.False(t, err != nil || !prompted || !errors.Is(ctx.Err(), context.Canceled), "prompt=%v %v", prompted, err)
 }
@@ -682,7 +660,6 @@ func TestDefaultServerURLOpensSession(t *testing.T) {
 	testassert.ErrContains(t, RequireBinding(&config.Config{}), "kander init --project <name>", "binding")
 }
 
-// deadlineServerAnswer consumes the real command deadline at its question.
 type deadlineServerAnswer struct{ ctx context.Context }
 
 func (r deadlineServerAnswer) Read(p []byte) (int, error) { <-r.ctx.Done(); return copy(p, "y\n"), nil }
@@ -710,7 +687,7 @@ func TestListAfterStartupOrRestartQuestionRenewsOperationBudget(t *testing.T) {
 				serverPromptInput = deadlineServerAnswer{ctx: ctx}
 				return ctx, cancel
 			}
-			// The question is asked only without --json.
+
 			if code := commandtest.Run(NewListCommand(nil)); code != 0 {
 				t.Fatalf("list after question exit=%d output=%q", code, output.String())
 			}
@@ -735,8 +712,6 @@ func TestRenewedOperationStillHonorsExplicitCancellation(t *testing.T) {
 
 var errSharedBusy = errors.New("sharing violation")
 
-// stubSharedRead makes errSharedBusy the only busy error and records the sleeps.
-// It restores the package hooks, so tests using it must not run in parallel.
 func stubSharedRead(t *testing.T) *[]time.Duration {
 	t.Helper()
 	busy, sleep := sharedReadBusy, sharedReadSleep

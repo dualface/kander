@@ -23,10 +23,7 @@ import (
 const (
 	maxImportUploads = 2
 	uploadPrefix     = "upload."
-	// uploadBoardDir is the directory below the upload staging that receives
-	// the board tree. The import renames it into the import staging, so the
-	// renamed directory is never the root the staging cleanup pins.
-	uploadBoardDir = "board"
+	uploadBoardDir   = "board"
 )
 
 func (s *Server) importUploadRoute(r *http.Request) outcome {
@@ -46,7 +43,6 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 	received := false
 	reject := func(err error) int {
 		if !received && r.ProtoMajor == 1 {
-			// Do not drain untrusted bytes before returning an early refusal.
 			w.Header().Set("Connection", "close")
 		}
 		var refused *uploadReceiveError
@@ -78,8 +74,6 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 		s.uploadWorkers.Done()
 	}()
 
-	// The receive deadline starts with the fixed part, which covers the
-	// manifest, and grows with the bytes the manifest declares.
 	started := time.Now()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -137,8 +131,6 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 	if err := receiveUpload(ctx, r.Body, tree, m, receive, limits.idle); err != nil {
 		return reject(err)
 	}
-	// The request is completely consumed before starting a response. This
-	// works with HTTP/1 without full duplex and treats truncation as refusal.
 	received = true
 	receive.finish()
 	if err := checkImportRecordLayout(uploadPaths(m)); err != nil {
@@ -151,10 +143,6 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 	if err != nil {
 		return reject(err)
 	}
-	// The archive is complete and owned by the server. Its import follows
-	// the rules of a local import: it is not bound by the receive deadline
-	// and stops only when the client goes away or the server shuts down
-	// before the received tree is moved into the import staging.
 	importCtx, finish := context.WithCancel(r.Context())
 	stopImportShutdown := context.AfterFunc(s.shutdown, finish)
 	defer func() {
@@ -164,11 +152,19 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 	run := func(report func(api.ImportProgress)) (api.ImportResult, error) {
 		progress := newImportEmitter(report)
 		defer progress.stop()
+		if err := s.importCheckpoint("received"); err != nil {
+			cleanStage()
+			return api.ImportResult{}, s.classifyImportCancel(err, importCtx, nil)
+		}
+		if err := importCtx.Err(); err != nil {
+			cleanStage()
+			err = s.classifyImportCancel(err, importCtx, nil)
+			s.logImportFailure(name, err)
+			return api.ImportResult{}, err
+		}
 		progress.phase(api.ImportPhaseLock)
 		value, err := s.importPreparedSource(importCtx, m.ImportRequest, tree, m.From, &src, progress)
 		if err != nil {
-			// Log the original error first: the client conversion below
-			// drops the text of an unclassified failure.
 			s.logImportFailure(name, err)
 		}
 		cleanStage()
@@ -189,11 +185,6 @@ func (s *Server) handleImportUpload(w http.ResponseWriter, r *http.Request, name
 	return http.StatusOK
 }
 
-// removeUploadStaging deletes an upload staging directory whatever the
-// number of its entries. The private temporary directory cleanup has an entry
-// budget that a board upload exceeds, so the server-created contents are
-// removed first with os.RemoveAll, which does not follow links, and the
-// TempDir then removes its empty root.
 func removeUploadStaging(stage *fs.TempDir) error {
 	entries, err := os.ReadDir(stage.Path)
 	for _, entry := range entries {
@@ -210,11 +201,6 @@ func uploadPaths(m api.ImportUploadManifest) []string {
 	return paths
 }
 
-// receiveUpload writes the file bodies into staging, the directory the
-// import later moves into the import staging. While they arrive, a
-// stall longer than idle ends the request; after the last one, the client
-// scans its source again before the marker, so only the absolute deadline
-// applies to the marker and the end of the request.
 func receiveUpload(ctx context.Context, body io.Reader, staging string, m api.ImportUploadManifest, receive *uploadReceive, idle time.Duration) error {
 	for _, rel := range m.Directories {
 		if err := ctx.Err(); err != nil {
@@ -239,8 +225,6 @@ func receiveUpload(ctx context.Context, body io.Reader, staging string, m api.Im
 		}
 	}
 	receive.watchIdle(0)
-	// Demand a successful request EOF, not merely the declared file bytes.
-	// The sender emits this marker only after its final source snapshot.
 	var marker [len(api.ImportUploadComplete)]byte
 	if _, err := io.ReadFull(body, marker[:]); err != nil {
 		return uploadReceiveFailed("completion marker", err)
@@ -260,10 +244,6 @@ func receiveUpload(ctx context.Context, body io.Reader, staging string, m api.Im
 	return nil
 }
 
-// receiveUploadFile creates each file once, with the inherited permissions
-// that copyImport gives a staged file: the file is published as it was
-// received. The private directories it is created in keep it private
-// until then.
 func receiveUploadFile(root string, body io.Reader, file api.ImportUploadFile, buf []byte) error {
 	f, err := fs.CreateInheritedRegularFile(root, filepath.Join(root, filepath.FromSlash(file.Path)))
 	if err != nil {
@@ -290,8 +270,6 @@ func receiveUploadFile(root string, body io.Reader, file api.ImportUploadFile, b
 	return nil
 }
 
-// uploadReceiveError is a refused upload body. The client receives the
-// generic board_rejected answer; the server log keeps the stage and cause.
 type uploadReceiveError struct {
 	stage string
 	cause error
@@ -315,15 +293,10 @@ func (e *uploadReceiveError) As(target any) bool {
 	return false
 }
 
-// safeUploadImportError hides the server paths of an import of the tree
-// received below the upload staging: received names the source, and the
-// staging and its project directory name the destination project.
 func safeUploadImportError(err error, data, received, source string) error {
 	e := *asAPIError(err)
 	stage := filepath.Dir(received)
 	project := filepath.Dir(stage)
-	// A target or registry diagnostic may contain a server-side path.
-	// Replace both raw and quoted spellings before returning anything.
 	e.Message = strings.NewReplacer(
 		quotedPath(received), quotedPath(source), received, source,
 		quotedPath(stage), "<destination project>", stage, "<destination project>",
@@ -333,8 +306,6 @@ func safeUploadImportError(err error, data, received, source string) error {
 	return &e
 }
 
-// cleanupUploads runs under the exclusive data directory lock before ready.
-// Include unregistered project roots left by a client that never reached import.
 func (s *Server) cleanupUploads() error {
 	projects := filepath.Join(s.data, "projects")
 	exists, err := fs.DirectoryExists(s.data, projects)
@@ -356,7 +327,7 @@ func (s *Server) cleanupUploads() error {
 		}
 		for _, child := range children {
 			if strings.HasPrefix(child.Name, uploadPrefix) {
-				if err := removeImportDirectory(project, filepath.Join(project, child.Name)); err != nil {
+				if err := os.RemoveAll(filepath.Join(project, child.Name)); err != nil {
 					return err
 				}
 			}

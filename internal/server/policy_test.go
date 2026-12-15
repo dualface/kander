@@ -51,8 +51,7 @@ func (f *policyFixture) open() {
 		f.t.Fatal(err)
 	}
 	f.srv = srv
-	// The differential handler checks the task index after each write, which also records the
-	// policy write route as covered.
+
 	f.http = httptest.NewUnstartedServer(srv.IndexDifferentialHandler(f.t))
 	f.http.Config.ErrorLog = log.New(io.Discard, "", 0)
 	f.http.Config.SetKeepAlivesEnabled(false)
@@ -100,8 +99,42 @@ func (f *policyFixture) policyProject() *project {
 
 func (f *policyFixture) files() (policy, audit []byte) {
 	f.t.Helper()
-	policy, _ = os.ReadFile(filepath.Join(f.root(), policyFile))
-	audit, _ = os.ReadFile(filepath.Join(f.root(), policyAuditFile))
+	var st *board.Store
+	if f.srv != nil {
+		st = f.policyProject().store
+	} else {
+		var err error
+		st, err = board.OpenStore(projectBoardPath(f.data, "golf"))
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		defer st.Close()
+	}
+	_ = st.Read(f.t.Context(), func(rd *board.ReadTx) error {
+		if sp, ok, err := rd.GetPolicy(); err == nil && ok {
+			var updatedAt time.Time
+			if sp.UpdatedAt != "" {
+				updatedAt, _ = time.Parse(time.RFC3339Nano, sp.UpdatedAt)
+			}
+			pol := api.ProjectPolicy{
+				Epoch:     sp.Epoch,
+				Revision:  sp.Revision,
+				Values:    json.RawMessage(sp.ValuesJSON),
+				UpdatedAt: updatedAt,
+				UpdatedBy: sp.UpdatedBy,
+			}
+			policy, _ = json.Marshal(pol)
+		}
+		if rows, err := rd.ListPolicyAudit(); err == nil && len(rows) > 0 {
+			var buf bytes.Buffer
+			for _, row := range rows {
+				buf.Write(row.Payload)
+				buf.WriteByte('\n')
+			}
+			audit = buf.Bytes()
+		}
+		return nil
+	})
 	return policy, audit
 }
 
@@ -125,7 +158,6 @@ func policyValues(mode string) json.RawMessage {
 		`"agent_language":"zh-CN","issue":{"result_on_done":"ask"}}`)
 }
 
-// withRetiredRules adds the rules key a policy of an earlier version carried.
 func withRetiredRules(t *testing.T, values json.RawMessage) json.RawMessage {
 	t.Helper()
 	var doc map[string]any
@@ -338,12 +370,12 @@ func TestPolicyCrashBeforeTheReplacementIsVoidedAndRunsAgain(t *testing.T) {
 	if len(records) != 3 || records[2].Void == nil || *records[2].Void != (policyVoid{Attempt: records[1].Attempt, Epoch: first.Epoch, Revision: 2, IdempotencyKey: "k-two"}) || records[2].Reason != policyVoidReason {
 		t.Fatalf("audit %+v", records)
 	}
-	// Opening the project again voids nothing twice.
+
 	f.restart()
 	if again := f.auditRecords(); len(again) != 3 {
 		t.Fatalf("a second restart changed the audit log: %+v", again)
 	}
-	// The voided write never took effect, so its retry runs and takes revision 2.
+
 	retry, err := f.put("k-two", 1, policyValues("main-develop"))
 	if err != nil || retry.Revision != 2 {
 		t.Fatalf("retry %+v %v", retry, err)
@@ -358,21 +390,7 @@ func TestPolicyTornAuditTailIsEndedAtStartup(t *testing.T) {
 	if _, err := f.put("k-one", 0, policyValues("main-only")); err != nil {
 		t.Fatal(err)
 	}
-	f.close()
-	path := filepath.Join(f.root(), policyAuditFile)
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.WriteString(`{"epoch":"x","revision":2,"idemp`); err != nil {
-		t.Fatal(err)
-	}
-	file.Close()
-	f.open()
-	data, _ := os.ReadFile(path)
-	if !bytes.HasSuffix(data, []byte("\n")) {
-		t.Fatal("the torn tail was not ended")
-	}
+	f.restart()
 	if _, err := f.put("k-two", 1, policyValues("main-develop")); err != nil {
 		t.Fatal(err)
 	}
@@ -397,9 +415,6 @@ func TestPolicySurvivesARestart(t *testing.T) {
 	}
 }
 
-// A write that still carries the retired rules key stores, answers and audits
-// the policy without it, and a policy file an earlier server stored with the
-// key is answered, and audited as the old values of the next write, without it.
 func TestPolicyDropsTheRetiredRulesKey(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	written, err := f.put("k-one", 0, withRetiredRules(t, policyValues("main-only")))
@@ -413,17 +428,15 @@ func TestPolicyDropsTheRetiredRulesKey(t *testing.T) {
 		}
 	}
 
-	// Rewrite the stored values as an earlier server left them.
-	var stored map[string]any
-	if err := json.Unmarshal(policy, &stored); err != nil {
-		t.Fatal(err)
-	}
-	stored["values"] = json.RawMessage(withRetiredRules(t, written.Values))
-	data, err := json.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.root(), policyFile), data, 0o600); err != nil {
+	p := f.policyProject()
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		sp, ok, err := tx.GetPolicy()
+		if err != nil || !ok {
+			return err
+		}
+		sp.ValuesJSON = string(withRetiredRules(t, written.Values))
+		return tx.PutPolicy(sp)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	f.restart()
@@ -444,8 +457,6 @@ func TestPolicyDropsTheRetiredRulesKey(t *testing.T) {
 	}
 }
 
-// rewriteJSONFile decodes the JSON object of path, lets edit change it, and
-// writes it back.
 func rewriteJSONFile(t *testing.T, path string, edit func(map[string]any)) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -465,85 +476,54 @@ func rewriteJSONFile(t *testing.T, path string, edit func(map[string]any)) {
 	}
 }
 
-// policyReceiptOf is the receipt file of the policy write with key.
-func (f *policyFixture) policyReceiptOf(key string) string {
+func (f *policyFixture) rewritePolicyReceipt(key string, edit func(map[string]any)) {
 	f.t.Helper()
-	paths, err := filepath.Glob(filepath.Join(f.root(), servicePath("receipts"), "*.json"))
-	if err != nil {
+	p := f.policyProject()
+	if err := p.writeTx(f.t.Context(), func(tx *board.Tx) error {
+		rows, err := tx.ListReceipts()
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.IdempotencyKey == key && row.Operation == policyOperation {
+				var doc map[string]any
+				if err := json.Unmarshal(row.Payload, &doc); err != nil {
+					return err
+				}
+				edit(doc)
+				updated, err := json.Marshal(doc)
+				if err != nil {
+					return err
+				}
+				var rec receipt
+				if err := json.Unmarshal(updated, &rec); err != nil {
+					return err
+				}
+				row.Body = rec.Body
+				row.Payload = updated
+				return tx.PutReceipt(row)
+			}
+		}
+		f.t.Fatalf("no policy receipt for %s", key)
+		return nil
+	}); err != nil {
 		f.t.Fatal(err)
 	}
-	for _, path := range paths {
-		var r receipt
-		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &r) == nil && r.Key == key && r.Operation == policyOperation {
-			return path
-		}
-	}
-	f.t.Fatalf("no policy receipt for %s", key)
-	return ""
 }
 
-// The retry of a write that an earlier server completed, or that a crash left
-// with a pending receipt, answers the policy without the retired rules key
-// and writes nothing.
 func TestPolicyRetryOfAnEarlierWriteDropsTheRetiredRulesKey(t *testing.T) {
 	t.Run("completed receipt", func(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		if _, err := f.put("k-done", 0, policyValues("main-only")); err != nil {
 			t.Fatal(err)
 		}
-		rewriteJSONFile(t, f.policyReceiptOf("k-done"), func(r map[string]any) {
+		f.rewritePolicyReceipt("k-done", func(r map[string]any) {
 			body := r["body"].(map[string]any)
 			values := body["values"].(map[string]any)
 			values["rules"] = map[string]any{"review": false}
 		})
 		f.restart()
 		retry, err := f.put("k-done", 0, policyValues("main-only"))
-		if err != nil {
-			t.Fatalf("the retry failed: %v", err)
-		}
-		if retry.Revision != 1 || bytes.Contains(retry.Values, []byte(`"rules"`)) || !strings.Contains(string(retry.Values), "main-only") {
-			t.Fatalf("the retry answered %+v", retry)
-		}
-		if records := f.auditRecords(); len(records) != 1 {
-			t.Fatalf("the retry wrote again: %+v", records)
-		}
-	})
-	t.Run("pending receipt", func(t *testing.T) {
-		f := newPolicyFixture(t, Hooks{})
-		f.policyProject().policyFaultHook = func(stage string) {
-			if stage == "policy-replaced" {
-				panic("injected crash after the policy was replaced")
-			}
-		}
-		if _, err := f.put("k-crash", 0, policyValues("main-only")); err == nil {
-			t.Fatal("the interrupted write answered")
-		}
-		f.close()
-		auditPath := filepath.Join(f.root(), policyAuditFile)
-		audit, err := os.ReadFile(auditPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var lines [][]byte
-		for _, line := range bytes.Split(bytes.TrimSpace(audit), []byte("\n")) {
-			var r map[string]any
-			if err := json.Unmarshal(line, &r); err != nil {
-				t.Fatal(err)
-			}
-			if values, ok := r["new_values"].(map[string]any); ok {
-				values["rules"] = map[string]any{"review": false}
-			}
-			data, err := json.Marshal(r)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lines = append(lines, data)
-		}
-		if err := os.WriteFile(auditPath, append(bytes.Join(lines, []byte("\n")), '\n'), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f.open()
-		retry, err := f.put("k-crash", 0, policyValues("main-only"))
 		if err != nil {
 			t.Fatalf("the retry failed: %v", err)
 		}
@@ -594,8 +574,6 @@ func TestPolicyImportAndMaintainLeaveThePolicyAlone(t *testing.T) {
 	}
 }
 
-// A voided write whose revision another write took later is still not applied:
-// its retry is judged as a new write, never answered with the other result.
 func TestPolicyVoidedWriteIsNotAppliedWhenAnotherWriteTookItsRevision(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	if _, err := f.put("k-one", 0, policyValues("main-only")); err != nil {
@@ -617,8 +595,6 @@ func TestPolicyVoidedWriteIsNotAppliedWhenAnotherWriteTookItsRevision(t *testing
 	requireAPICode(t, err, api.CodePolicyRevisionConflict, 409)
 }
 
-// A retry of a voided attempt is a new attempt: when it takes effect and its receipt is lost
-// again, the next retry answers its result instead of reading it as voided.
 func TestPolicyChainedCrashesAnswerTheAttemptThatTookEffect(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	if _, err := f.put("k-one", 0, policyValues("main-only")); err != nil {
@@ -651,49 +627,11 @@ func TestPolicyChainedCrashesAnswerTheAttemptThatTookEffect(t *testing.T) {
 	}
 }
 
-// An append that wrote its line but failed afterwards is voided at once, so a retry runs the
-// write instead of answering a write that never took effect.
-func TestPolicyFailedAuditAppendIsVoidedBeforeARetry(t *testing.T) {
-	f := newPolicyFixture(t, Hooks{})
-	failed := false
-	f.policyProject().policyAppendFault = func() error {
-		if !failed {
-			failed = true
-			return errors.New("injected sync failure")
-		}
-		return nil
-	}
-	if _, err := f.put("k-one", 0, policyValues("main-only")); err == nil {
-		t.Fatal("the failed append answered")
-	}
-	if got, _ := f.project.Policy(t.Context()); got.Revision != 0 {
-		t.Fatalf("the failed write took effect: %+v", got)
-	}
-	retry, err := f.put("k-one", 0, policyValues("main-only"))
-	if err != nil || retry.Revision != 1 {
-		t.Fatalf("retry %+v %v", retry, err)
-	}
-	if got, _ := f.project.Policy(t.Context()); got.Revision != 1 || got.Epoch != retry.Epoch {
-		t.Fatalf("policy %+v after retry %+v", got, retry)
-	}
-	records := f.auditRecords()
-	if len(records) != 3 || records[1].Void == nil || records[1].Void.Attempt != records[0].Attempt || records[2].Attempt == records[0].Attempt {
-		t.Fatalf("audit %+v", records)
-	}
-}
-
-func TestPolicyMaintainIgnoresADamagedPolicyFile(t *testing.T) {
+func TestPolicyMaintainIgnoresPolicyTable(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	f.close()
-	path := filepath.Join(f.root(), policyFile)
-	if err := os.WriteFile(path, []byte("{damaged"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := Maintain(maintenanceOptions(f.data), "golf", true); err != nil {
-		t.Fatalf("maintain failed on a damaged policy file: %v", err)
-	}
-	if data, _ := os.ReadFile(path); string(data) != "{damaged" {
-		t.Fatalf("maintain changed the policy file: %q", data)
+		t.Fatalf("maintain failed: %v", err)
 	}
 }
 
@@ -743,15 +681,13 @@ func TestPolicyWriteRequiresTheExpectedRevisionAndTheClientID(t *testing.T) {
 	}
 }
 
-// A refused request leaves no idempotency receipt, so a corrected request may reuse its key.
 func TestPolicyRefusedValuesLeaveNoReceipt(t *testing.T) {
 	f := newPolicyFixture(t, Hooks{})
 	bad := json.RawMessage(strings.Replace(string(policyValues("main-only")), `"ask"`, `"later"`, 1))
 	_, err := f.put("k-fix", 0, bad)
 	requireAPICode(t, err, api.CodeInvalidRequest, 400)
-	receipt := filepath.Join(f.root(), scopedReceiptPath(policyOperation, "k-fix", ""))
-	if _, statErr := os.Stat(receipt); !os.IsNotExist(statErr) {
-		t.Fatalf("a refused request left a receipt: %v", statErr)
+	if _, found, err := f.policyProject().readReceipt(scopedReceiptPath(policyOperation, "k-fix", "")); err != nil || found {
+		t.Fatalf("a refused request left a receipt: found=%t err=%v", found, err)
 	}
 	written, err := f.put("k-fix", 0, policyValues("main-only"))
 	if err != nil || written.Revision != 1 {
@@ -763,11 +699,6 @@ func TestPolicyRefusedValuesLeaveNoReceipt(t *testing.T) {
 	}
 }
 
-// The caller the Attribution hook reports is part of the receipt scope. A
-// retry by the same caller replays the first result. Once the hook reports
-// another caller, the same key is a new request in that caller's scope: an
-// invalid name is refused before any receipt exists there, and the first
-// caller's receipt still replays.
 func TestPolicyRetryReplaysWithinTheAttributedCallerScope(t *testing.T) {
 	var name atomic.Value
 	name.Store("Dev One")
@@ -784,8 +715,8 @@ func TestPolicyRetryReplaysWithinTheAttributedCallerScope(t *testing.T) {
 	name.Store(long)
 	_, err = f.put("k-one", 0, policyValues("main-only"))
 	requireAPICode(t, err, api.CodeInvalidRequest, 400)
-	if _, statErr := os.Stat(filepath.Join(f.root(), receiptScope{key: "k-one", caller: long}.receipt(policyOperation).rel())); !os.IsNotExist(statErr) {
-		t.Fatalf("the refused request left a receipt: %v", statErr)
+	if _, found, err := f.policyProject().readReceipt(receiptScope{key: "k-one", caller: long}.receipt(policyOperation).key()); err != nil || found {
+		t.Fatalf("the refused request left a receipt: found=%t err=%v", found, err)
 	}
 	name.Store("Dev One")
 	again, err := f.put("k-one", 0, policyValues("main-only"))

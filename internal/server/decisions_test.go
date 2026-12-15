@@ -261,10 +261,20 @@ func TestDecisionModeOnFrozenCardAndArchivedDecisionRetention(t *testing.T) {
 	if err != nil || archived.State != "archived" {
 		t.Fatalf("archive: %+v, %v", archived, err)
 	}
-	// Re-run cleanup explicitly so this also covers subsequent archive sweeps.
-	root := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), "board")
-	if report, err := board.PruneArchived(root); err != nil || report.Err != nil {
-		t.Fatalf("archive cleanup: %+v, %v", report, err)
+	dbPath := filepath.Join(f.dir, "projects", api.ProjectDirName("demo"), board.ProjectStoreFilename)
+	store, err := board.OpenStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		_, err := tx.PruneArchived()
+		return err
+	}); err != nil {
+		_ = store.Close()
+		t.Fatalf("archive cleanup: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
 	}
 	readDecisionDocument(t, p, human)
 	list, err := p.Decisions(ctx, id)

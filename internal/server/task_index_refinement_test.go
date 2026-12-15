@@ -2,20 +2,15 @@ package server
 
 import (
 	"cmp"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
@@ -78,10 +73,6 @@ func independentDisplayTime(state string, fields map[string]string) string {
 	return fields["CREATED_AT"]
 }
 
-// independentScanTasks performs a completely independent disk-level scan of
-// board/<state>/<taskID>/spec.md, board/.kander/versions/<taskID>.json, and
-// board/.kander/groups/<service>/claims/<taskID>.json without calling
-// p.scanIndex, board.ScanContext, or production visibleClaim.
 func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, now time.Time) []api.TaskSummary {
 	t.Helper()
 	type row struct {
@@ -89,35 +80,25 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 		summary   api.TaskSummary
 	}
 	var rows []row
-	for rank, state := range independentStates {
-		stateDir := filepath.Join(p.board, state)
-		entries, err := os.ReadDir(stateDir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+	stateRankMap := map[string]int{}
+	for i, s := range independentStates {
+		stateRankMap[s] = i
+	}
+	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+		view, err := r.BoardView()
 		if err != nil {
-			t.Fatalf("independent ReadDir(%s): %v", stateDir, err)
+			return err
 		}
-		for _, ent := range entries {
-			if !ent.IsDir() {
+		for taskID, entry := range view.Entries {
+			rank, ok := stateRankMap[entry.State]
+			if !ok {
 				continue
 			}
-			taskID := ent.Name()
-			specBytes, err := os.ReadFile(filepath.Join(stateDir, taskID, "spec.md"))
-			if err != nil {
-				t.Fatalf("independent read spec.md (%s/%s): %v", state, taskID, err)
+			specBytes, found, err := r.ReadDocument(taskID, "spec.md")
+			if err != nil || !found {
+				t.Fatalf("independent read spec.md (%s/%s): found=%v err=%v", entry.State, taskID, found, err)
 			}
 			title, fields := parseSpecMarkdown(string(specBytes))
-
-			var ver diskVersionRecord
-			verBytes, err := os.ReadFile(filepath.Join(p.board, ".kander", "versions", taskID+".json"))
-			if err != nil {
-				t.Fatalf("independent read version (%s): %v", taskID, err)
-			}
-			if err := json.Unmarshal(verBytes, &ver); err != nil {
-				t.Fatalf("independent unmarshal version (%s): %v", taskID, err)
-			}
-
 			kind := strings.ToLower(fields["SIZE"])
 			if kind == "" {
 				kind = "small"
@@ -130,11 +111,15 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 			if mode == "" {
 				mode = api.DecisionModeLeader
 			}
+			taskRow, _, err := r.GetTaskRow(taskID)
+			if err != nil {
+				t.Fatalf("independent GetTaskRow (%s): %v", taskID, err)
+			}
 			summary := api.TaskSummary{
 				TaskID:       taskID,
-				Revision:     ver.Revision,
+				Revision:     taskRow.Revision,
 				Title:        title,
-				State:        state,
+				State:        entry.State,
 				Kind:         kind,
 				Difficulty:   fields["DIFFICULTY"],
 				Risk:         fields["RISK"],
@@ -151,17 +136,12 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 				CreatedAt:    fields["CREATED_AT"],
 				StartedAt:    fields["STARTED_AT"],
 				CompletedAt:  fields["FINISHED_AT"],
-				Time:         independentDisplayTime(state, fields),
+				Time:         independentDisplayTime(entry.State, fields),
 				Result:       fields["RESULT"],
 			}
-
-			// Independently read persisted claim record and compute clock-driven status.
-			claimFile := filepath.Join(p.root, "board", ".kander", "groups", serviceGroup, "claims", taskID+".json")
-			if claimBytes, err := os.ReadFile(claimFile); err == nil {
-				var rec diskClaimRecord
-				if err := json.Unmarshal(claimBytes, &rec); err != nil {
-					t.Fatalf("independent unmarshal claim (%s): %v", taskID, err)
-				}
+			if rec, hasClaim, err := p.readClaimTx(r, taskID); err != nil {
+				return err
+			} else if hasClaim {
 				status := rec.Status
 				if status == api.ClaimActive && !now.Before(rec.ExpiresAt) {
 					status = api.ClaimLapsed
@@ -177,10 +157,7 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 					RenewedAt:      rec.RenewedAt,
 					BranchSnapshot: rec.BranchSnapshot,
 				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("independent read claim (%s): %v", taskID, err)
 			}
-
 			if opts.State != "" && summary.State != opts.State {
 				continue
 			}
@@ -201,6 +178,9 @@ func independentScanTasks(t *testing.T, p *project, opts api.TaskListOptions, no
 			}
 			rows = append(rows, row{stateRank: rank, summary: summary})
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	slices.SortFunc(rows, func(a, b row) int {
@@ -233,15 +213,6 @@ func assertListMatchesFileScan(t *testing.T, label string, projClient *client.Pr
 	return got
 }
 
-// TestTaskIndexRefinementFiltersSearchPaginationAndClock verifies that SQLite
-// taskindex agrees 1-to-1 with independent disk-level file scans across:
-//   - all 5 exact filters (state, assignee, submitter, group, decision_mode)
-//     and multi-filter combinations, each asserting non-zero exact cardinality;
-//   - <3-rune LIKE escaping (%, _, \) without wildcard leakage;
-//   - >=3-rune FTS5 trigram search with quotes and Unicode/Chinese titles;
-//   - multi-page keyset cursor pagination and cross-scope cursor refusal;
-//   - clock crossing ExpiresAt rendering ClaimLapsed without mutating board files;
-//   - embedded server.TaskAccess agreement.
 func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	var clock indexTestClock
 	clock.seconds.Store(time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC).Unix())
@@ -287,7 +258,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	createdIDs := make([]string, 0, len(seeds))
 
 	for i, sp := range seeds {
-		// Advance clock slightly so display_time ordering is strictly deterministic.
+
 		clock.seconds.Add(5)
 		task, err := pc.NewTask(t.Context(), "", api.NewTask{
 			Type:      "chore",
@@ -361,7 +332,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		t.Fatalf("initial checkIndex: %v", err)
 	}
 
-	// 1. All 5 exact filters + combinations, EVERY case asserting exact non-zero cardinality!
 	filterCases := []struct {
 		name    string
 		opts    api.TaskListOptions
@@ -390,7 +360,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 	}
 
-	// 2. < 3 rune LIKE escaping (%, _, \) must NOT act as SQL wildcards.
 	likeCases := []struct {
 		query   string
 		wantLen int
@@ -409,7 +378,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 	}
 
-	// 3. >= 3 rune FTS5 trigram search: quotes, Unicode/Chinese, case-insensitive ASCII.
 	ftsCases := []struct {
 		query   string
 		wantLen int
@@ -429,7 +397,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 	}
 
-	// 4. Multi-page keyset cursor pagination + cross-scope cursor refusal.
 	var paged []api.TaskSummary
 	var firstCursor string
 	cursor := ""
@@ -460,7 +427,7 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	if firstCursor == "" {
 		t.Fatal("expected non-empty first page cursor for 7 tasks with limit=2")
 	}
-	// Cross-scope cursor reuse MUST fail closed with CodeInvalidRequest.
+
 	for name, wrongOpts := range map[string]api.TaskListOptions{
 		"different state":   {State: "todo", Limit: 2, Cursor: firstCursor},
 		"different group":   {Group: "20261211-alpha-group", Limit: 2, Cursor: firstCursor},
@@ -473,7 +440,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 	}
 
-	// 5. Embedded server.TaskAccess agrees with independent disk scan for every seeded card.
 	byID := make(map[string]api.TaskSummary, len(wantAll))
 	for _, s := range wantAll {
 		byID[s.TaskID] = s
@@ -497,8 +463,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 		}
 	}
 
-	// 6. Controlled clock crossing ExpiresAt renders ClaimLapsed on GET .../tasks
-	//    while agreeing 1-to-1 with independent disk scan.
 	beforeExpiry := assertListMatchesFileScan(t, "before expiry", pc, proj, api.TaskListOptions{State: "working"}, clock.now())
 	if len(beforeExpiry.Tasks) != 1 || beforeExpiry.Tasks[0].TaskID != claimedID || beforeExpiry.Tasks[0].Claim == nil || beforeExpiry.Tasks[0].Claim.Status != api.ClaimActive {
 		t.Fatalf("expected active claim before expiry: %+v", beforeExpiry.Tasks)
@@ -510,173 +474,6 @@ func TestTaskIndexRefinementFiltersSearchPaginationAndClock(t *testing.T) {
 	}
 }
 
-// TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair verifies:
-//   - indexRebuilding=true via injected s.indexFault refuses BOTH GET .../tasks
-//     (unfiltered, filtered, search, AND cursor-paginated queries) and embedded
-//     server.TaskAccess with CodeIndexRebuilding;
-//   - after rebuild completes, both views match the independent disk scan;
-//   - truncating/corrupting index.sqlite and reopening repairs automatically
-//     and restores exact SQLite-vs-disk-scan agreement.
-func TestTaskIndexRefinementRebuildingFailClosedAndCorruptStartupRepair(t *testing.T) {
-	dir := t.TempDir()
-	var clock indexTestClock
-	clock.seconds.Store(time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC).Unix())
-
-	s, h := openTest(t, dir, clock.now)
-	closed := false
-	t.Cleanup(func() {
-		if !closed {
-			h.Close()
-			_ = s.Close()
-		}
-	})
-	c, err := client.New(h.URL, "host-fault")
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := c.Register(t.Context(), "demo-corrupt", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pc := c.Project(info.ID)
-	t1, err := pc.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "c1", Title: "故障注入与索引重建", Submitter: "alice"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clock.seconds.Add(5)
-	t2, err := pc.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "c2", Title: "Second card 100% safe", Submitter: "bob"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Capture a valid cursor BEFORE entering indexRebuilding=true so cursor pagination
-	// fail-closed is genuinely exercised with a real cursor token.
-	firstPage, err := pc.ListWithOptions(t.Context(), api.TaskListOptions{Limit: 1})
-	if err != nil || firstPage.NextCursor == "" {
-		t.Fatalf("expected valid cursor before fault injection: %+v %v", firstPage, err)
-	}
-	validCursor := firstPage.NextCursor
-
-	reached, release := make(chan struct{}), make(chan struct{})
-	releaseOnce := sync.OnceFunc(func() { close(release) })
-	defer releaseOnce()
-	var failed atomic.Bool
-	var once sync.Once
-	s.indexRetryDelay = func(int) time.Duration { return 5 * time.Millisecond }
-	s.indexFault = func(_ *project, phase string) error {
-		switch phase {
-		case "update":
-			if !failed.Swap(true) {
-				return errors.New("injected SQLite update error")
-			}
-		case "reconcile":
-			once.Do(func() { close(reached); <-release })
-		}
-		return nil
-	}
-
-	updated, err := pc.Assign(t.Context(), "inject-fault", t1.TaskID, api.Assign{Assignee: "carol", ExpectedRevision: &t1.Revision})
-	if err != nil {
-		t.Fatalf("assign during injected index fault should still commit to files: %v", err)
-	}
-	waitFor(t, reached, "rebuild worker reached reconcile")
-
-	// While indexRebuilding=true, unfiltered, filtered, search, cursor-paginated
-	// GET .../tasks AND server.TaskAccess MUST fail closed with CodeIndexRebuilding.
-	for name, opts := range map[string]api.TaskListOptions{
-		"unfiltered": {},
-		"filtered":   {Assignee: "carol"},
-		"search":     {Search: "索引重建"},
-		"paginated":  {Limit: 1, Cursor: validCursor},
-	} {
-		errCh := make(chan error, 1)
-		go func(o api.TaskListOptions) {
-			_, err := pc.ListWithOptions(t.Context(), o)
-			errCh <- err
-		}(opts)
-		if err := waitFor(t, errCh, "fail-closed "+name); !api.IsCode(err, api.CodeIndexRebuilding) {
-			t.Fatalf("list (%s) during indexRebuilding = %v, want %s", name, err, api.CodeIndexRebuilding)
-		}
-	}
-	accCh := make(chan error, 1)
-	go func() {
-		_, err := s.TaskAccess(t.Context(), info.ID, t1.TaskID)
-		accCh <- err
-	}()
-	if err := waitFor(t, accCh, "TaskAccess fail-closed"); !api.IsCode(err, api.CodeIndexRebuilding) {
-		t.Fatalf("TaskAccess during indexRebuilding = %v, want %s", err, api.CodeIndexRebuilding)
-	}
-
-	releaseOnce()
-	s.indexWorkers.Wait()
-	proj, err := s.project(info.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := proj.checkIndex(t.Context()); err != nil {
-		t.Fatalf("checkIndex after rebuild: %v", err)
-	}
-	gotAfter := assertListMatchesFileScan(t, "after rebuild", pc, proj, api.TaskListOptions{Assignee: "carol"}, clock.now())
-	if len(gotAfter.Tasks) != 1 || gotAfter.Tasks[0].TaskID != t1.TaskID {
-		t.Fatalf("after rebuild filtered list = %+v", gotAfter.Tasks)
-	}
-	acc, err := s.TaskAccess(t.Context(), info.ID, t1.TaskID)
-	if err != nil || acc.Assignee != "carol" || acc.Revision != updated.Revision {
-		t.Fatalf("TaskAccess after rebuild: %+v %v", acc, err)
-	}
-
-	// Corrupt index.sqlite with garbage bytes and reopen the server to verify startup repair.
-	indexPath := filepath.Join(proj.root, "index.sqlite")
-	h.Close()
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	closed = true
-	if err := os.WriteFile(indexPath, []byte("corrupted-non-sqlite-header-payload"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	s2, h2 := openTest(t, dir, clock.now)
-	t.Cleanup(func() { h2.Close(); _ = s2.Close() })
-	c2, err := client.New(h2.URL, "host-fault")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pc2 := c2.Project(info.ID)
-	proj2, err := s2.project(info.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := proj2.checkIndex(t.Context()); err != nil {
-		t.Fatalf("checkIndex after corrupt startup repair: %v", err)
-	}
-	got := assertListMatchesFileScan(t, "repaired all", pc2, proj2, api.TaskListOptions{}, clock.now())
-	if len(got.Tasks) != 2 {
-		t.Fatalf("repaired task count = %d, want 2", len(got.Tasks))
-	}
-	gotSearch := assertListMatchesFileScan(t, "repaired chinese search", pc2, proj2, api.TaskListOptions{Search: "索引重建"}, clock.now())
-	if len(gotSearch.Tasks) != 1 || gotSearch.Tasks[0].TaskID != t1.TaskID {
-		t.Fatalf("repaired chinese search: %+v", gotSearch.Tasks)
-	}
-	gotPct := assertListMatchesFileScan(t, "repaired like escape", pc2, proj2, api.TaskListOptions{Search: "%"}, clock.now())
-	if len(gotPct.Tasks) != 1 || gotPct.Tasks[0].TaskID != t2.TaskID {
-		t.Fatalf("repaired LIKE escape: %+v", gotPct.Tasks)
-	}
-	acc2, err := s2.TaskAccess(t.Context(), info.ID, t1.TaskID)
-	if err != nil || acc2.Assignee != "carol" || acc2.Revision != updated.Revision {
-		t.Fatalf("TaskAccess after corrupt repair: %+v %v", acc2, err)
-	}
-}
-
-// TestWorkflowReadWriteEventRetentionOverflowAndSubscribe tests the exact
-// in-epoch eventRetention (4096) ring-buffer aging boundary directly across
-// BOTH HTTP GET .../events and Subscribe:
-//   - a valid pre-overflow `epoch:seq` cursor in the SAME epoch whose seq aged
-//     beyond eventRetention MUST return Reset=true with EQUAL tip Cursor on
-//     both HTTP GET .../events and Subscribe;
-//   - a valid near-tip `epoch:seq` cursor 5 events behind tip MUST return
-//     Reset=false with DeepEqual events in strictly ascending Seq/Revision
-//     order on both HTTP GET .../events and Subscribe!
 func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 	ctx := t.Context()
 	var clock indexTestClock
@@ -701,8 +498,6 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 	validBeforeOverflow := page0.Cursor
 	initialEpoch, _, _ := strings.Cut(validBeforeOverflow, ":")
 
-	// Append same-epoch policy events and prune the store so validBeforeOverflow
-	// ages out of retained history while keeping the exact same epoch.
 	const total = 40
 	var nearTipCursor string
 	for i := 1; i <= total; i++ {
@@ -726,8 +521,6 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 		t.Fatalf("prune events: %v", err)
 	}
 
-	// Verify epoch did NOT change — Reset below is strictly caused by pruning
-	// aging out validBeforeOverflow, NOT by malformed cursor or epoch change!
 	tipCursor := mustHeadCursor(t, s.events)
 	tipEpoch, _, _ := strings.Cut(tipCursor, ":")
 	if tipEpoch != initialEpoch {
@@ -749,7 +542,6 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 		return ch
 	}
 
-	// 1. Aged valid same-epoch cursor -> Reset=true & EQUAL Cursor on HTTP + Subscribe!
 	agedPage, err := pc.Events(ctx, validBeforeOverflow, 0)
 	if err != nil || !agedPage.Reset || agedPage.Cursor != tipCursor {
 		t.Fatalf("aged same-epoch cursor %q HTTP GET /events = %+v (want Reset=true, cursor=%q) err=%v",
@@ -766,7 +558,6 @@ func TestWorkflowReadWriteEventRetentionOverflowAndSubscribe(t *testing.T) {
 		t.Fatal("aged same-epoch Subscribe did not emit reset")
 	}
 
-	// 2. Near-tip valid same-epoch cursor (5 events behind tip) -> Reset=false & DeepEqual!
 	tailPage, err := pc.Events(ctx, nearTipCursor, 0)
 	if err != nil || tailPage.Reset || len(tailPage.Events) != 5 || tailPage.Cursor != agedPage.Cursor {
 		t.Fatalf("near-tip cursor %q HTTP GET /events = %+v (want Reset=false, 5 events, cursor=%q) err=%v",

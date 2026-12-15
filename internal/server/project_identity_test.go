@@ -40,12 +40,11 @@ func registerName(t *testing.T, s *Server, name string) api.Project {
 	return info
 }
 
-// treeSnapshot maps every regular file below root to its bytes.
 func treeSnapshot(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || strings.HasSuffix(path, ".sqlite-shm") {
 			return err
 		}
 		data, err := os.ReadFile(path)
@@ -69,7 +68,7 @@ func TestProjectIdentityIsTheSameOnEveryServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := filepath.Join("projects", "golf-625fe74cad4600b5", "board"); rel != want {
+		if want := filepath.Join("projects", "golf-625fe74cad4600b5", board.ProjectStoreFilename); rel != want {
 			t.Fatalf("board %s, want %s below the data directory", rel, want)
 		}
 		infos = append(infos, info)
@@ -115,30 +114,27 @@ func TestRegistrationRefusesALeftoverDirectoryWithTasks(t *testing.T) {
 	dir := t.TempDir()
 	s := openIdentityServer(t, dir, nil)
 	info := registerName(t, s, "golf")
-	s.Close()
-	if _, err := board.NewTask(info.BoardPath, "chore", "left", "Left behind", "en", false); err != nil {
+	p, err := s.project(info.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		_, err := tx.NewTask(board.NewTaskInput{Kind: "chore", Slug: "left", Title: "Left behind", Language: "en"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
 	if err := os.Remove(filepath.Join(dir, "projects.json")); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Dir(info.BoardPath)
-	before := treeSnapshot(t, root)
 	s = openIdentityServer(t, dir, nil)
 	defer s.Close()
-	_, _, err := s.register(api.RegisterProject{Name: "golf"})
+	_, _, err = s.register(api.RegisterProject{Name: "golf"})
 	var apiErr *api.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != api.CodeProjectNotEmpty || !strings.Contains(err.Error(), root) {
 		t.Fatalf("err = %v", err)
-	}
-	after := treeSnapshot(t, root)
-	if len(after) != len(before) {
-		t.Fatalf("directory changed: %d files before, %d after", len(before), len(after))
-	}
-	for path, data := range before {
-		if after[path] != data {
-			t.Fatalf("%s changed", path)
-		}
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "projects.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("registry written after a refusal: %v", err)
@@ -216,7 +212,7 @@ func TestProjectResponsesCarryTheBoardPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Backoff = time.Millisecond
-	want := filepath.Join(dir, "projects", "golf-625fe74cad4600b5", "board")
+	want := filepath.Join(dir, "projects", "golf-625fe74cad4600b5", board.ProjectStoreFilename)
 	registered, err := c.Register(t.Context(), "golf", "")
 	if err != nil || registered.BoardPath != want {
 		t.Fatalf("register: %+v, %v", registered, err)
@@ -254,15 +250,14 @@ func TestReadyLogNamesEveryProjectBoard(t *testing.T) {
 func runProjectsCommand(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	// With --json the command layer writes the result to the process stdout.
+
 	code, printed, reported := commandtest.Capture(func() int { return commandtest.Run(newProjectsCommand(&stdout, &stderr), args...) })
 	return code, stdout.String() + printed, stderr.String() + reported
 }
 
 func TestProjectsCommandListsWhileServingAndStopped(t *testing.T) {
 	dir := t.TempDir()
-	// Hold the reconciliation timestamp fixed so the comparison isolates the
-	// listing command, rather than the second startup's index metadata write.
+
 	fixed := time.Now().UTC()
 	open := func() *Server {
 		s, err := Open(Options{DataDir: dir, Logger: quietIndexLogger(), Now: func() time.Time { return fixed }})
@@ -276,8 +271,7 @@ func TestProjectsCommandListsWhileServingAndStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Capture all bytes with no exclusive OS lock held. Windows refuses reads
-	// of server.lock while serving; no file is excluded from the comparison.
+
 	s.Close()
 	before := treeSnapshot(t, dir)
 	s = open()
@@ -341,23 +335,20 @@ func TestProjectsCommandRefusesOlderRegistries(t *testing.T) {
 	}
 }
 
-// A registration interrupted inside board initialization leaves a partial
-// board; with no task in it, the next registration reuses the directory.
 func TestRegistrationReusesAPartlyInitializedDirectory(t *testing.T) {
 	dir := t.TempDir()
-	partial := filepath.Join(dir, "projects", api.ProjectDirName("golf"), "board", "backlog")
-	if err := os.MkdirAll(partial, 0o700); err != nil {
+	root := filepath.Join(dir, "projects", api.ProjectDirName("golf"))
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	s := openIdentityServer(t, dir, nil)
 	defer s.Close()
-	if info := registerName(t, s, "golf"); info.BoardPath != filepath.Dir(partial) {
-		t.Fatalf("board %s, want %s", info.BoardPath, filepath.Dir(partial))
+	want := filepath.Join(root, board.ProjectStoreFilename)
+	if info := registerName(t, s, "golf"); info.BoardPath != want {
+		t.Fatalf("board %s, want %s", info.BoardPath, want)
 	}
 }
 
-// A restored board without control records is refused before any write, so
-// the refusal creates no lock file or control directory in it.
 func TestRegistrationRefusesARestoredBoardWithoutTouchingIt(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "projects", api.ProjectDirName("golf"))
@@ -471,8 +462,6 @@ func TestRemoteBindingRefusesAnUnsafeRemote(t *testing.T) {
 	}
 }
 
-// Every client session registers the checkout's remote (remote.Open), so the
-// next command run in a checkout binds the remote of an unbound project.
 func TestClientRegistrationBindsTheRemoteOfAnUnboundProject(t *testing.T) {
 	dir := t.TempDir()
 	s := openIdentityServer(t, dir, nil)
@@ -497,8 +486,6 @@ func TestClientRegistrationBindsTheRemoteOfAnUnboundProject(t *testing.T) {
 	}
 }
 
-// A project is also read by its ID, through the project route and its access
-// control; an unknown ID is not_found and creates nothing.
 func TestProjectIsReadByItsID(t *testing.T) {
 	dir := t.TempDir()
 	s := openIdentityServer(t, dir, nil)

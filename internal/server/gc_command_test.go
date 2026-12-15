@@ -18,8 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// gcCommandEnv points the command at target and gives it a terminal answering
-// answer; an empty answer means no terminal.
 func gcCommandEnv(t *testing.T, target, answer string) *bytes.Buffer {
 	t.Helper()
 	prompt := &bytes.Buffer{}
@@ -33,8 +31,6 @@ func gcCommandEnv(t *testing.T, target, answer string) *bytes.Buffer {
 	return prompt
 }
 
-// offlineData creates a stopped server's data directory with one project and a log
-// larger than 1 MiB.
 func offlineData(t *testing.T) (dir string, log []byte) {
 	t.Helper()
 	dir = t.TempDir()
@@ -55,7 +51,6 @@ func offlineData(t *testing.T) (dir string, log []byte) {
 	return dir, log
 }
 
-// unusedTarget is a loopback URL nothing listens on.
 const unusedTarget = "http://127.0.0.1:1"
 
 func runGCCommand(args ...string) (int, string, string) {
@@ -177,21 +172,29 @@ func TestServerGCCommandRendersRostersAndKeptExitCode(t *testing.T) {
 	f.project("demo")
 	stubCompaction(t, noCompaction)
 	p := gcProject(t, f, "demo")
-	old := f.clock.now().UTC().Add(-48 * time.Hour)
-
-	// Seed one expired healthy publication roster and one damaged publication leaf.
-	_, _, _ = seedPublicationRoster(t, p.root, "pub-cli-ok", "host-a", rosterDigestHex('1'), []time.Time{old})
-	badRel, badAbs, _ := seedPublicationRoster(t, p.root, "pub-cli-bad", "host-a", rosterDigestHex('2'), []time.Time{old})
-	writeTimedFile(t, filepath.Join(badAbs, "stray.txt"), []byte("bad"), old)
+	okSubj, err := publicationRosterDir("pub-cli-ok", "host-a", api.PublicationRosterBinding{Digest: rosterDigestHex('1'), Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badRel := "invalid-roster-subject"
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		if err := tx.PutRosterPart(rosterKindPublication, okSubj, 0, []byte(`{"ok":true}`)); err != nil {
+			return err
+		}
+		return tx.PutRosterPart(rosterKindPublication, badRel, 0, []byte(`{"bad":true}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.advance(48 * time.Hour)
 
 	gcCommandEnv(t, f.http.URL, "")
-	// JSON output always includes the non-omitempty "rosters" field and exits 1 when Rosters.Kept is non-empty.
+
 	code, stdout, stderr := runGCCommand("--data", f.s.data, "--dry-run", "--json", "--older-than", "1h")
 	var plan api.ServerGCReport
 	if code != 1 || json.Unmarshal([]byte(stdout), &plan) != nil || !strings.Contains(stdout, `"rosters"`) || len(plan.Projects[0].Rosters.Kept) != 1 {
 		t.Fatalf("dry-run json with kept roster: exit=%d stdout=%s stderr=%s", code, stdout, stderr)
 	}
-	// Verify text rendering in all three locales produces no broken placeholders and shows the kept roster.
+
 	t.Setenv(config.EnvLang, os.Getenv(config.EnvLang))
 	t.Setenv(config.EnvLangCLI, os.Getenv(config.EnvLangCLI))
 	t.Cleanup(func() { config.ApplyLanguageArgument(nil) })

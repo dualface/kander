@@ -13,18 +13,12 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/boardimport"
 )
 
-// TestBoardImportShellRefinesKernel checks that checkImportRecordLayout,
-// empty-vs-merge mode selection, and planImportMerge match the generated
-// boardimport kernel across accepted and refused transitions.
 func TestBoardImportShellRefinesKernel(t *testing.T) {
 	p := boardimport.Params{}
 	initState := boardimport.Initial(p)
 
 	t.Run("record-layout", func(t *testing.T) {
-		serviceClaim, err := filepath.Rel("board", servicePath("claims", "20261210-a-task.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		serviceClaim := ".kander/groups/00000000-service-group/claims/20261210-a-task.json"
 		cases := []struct {
 			name    string
 			rel     string
@@ -36,7 +30,7 @@ func TestBoardImportShellRefinesKernel(t *testing.T) {
 			{"known dispatch record", ".kander/groups/00000000-dispatch-group/d1.json", false, true, true},
 			{"atomic remnant under .kander", ".kander/groups/00000000-dispatch-group/.d1.json.42.123456789.tmp", true, true, false},
 			{"unknown .kander file", ".kander/groups/00000000-unknown-group/x.json", false, true, false},
-			{"v2 service claim", filepath.ToSlash(serviceClaim), false, true, false},
+			{"v2 service claim", serviceClaim, false, true, false},
 		}
 		for _, tc := range cases {
 			want, ok := boardimport.Step(initState, boardimport.CheckRecordLayout{
@@ -74,44 +68,64 @@ func TestBoardImportShellRefinesKernel(t *testing.T) {
 			return s, proj
 		}
 		source, _ := newImportFixture(t, "incoming")
-		src := scanImportTestTree(t, source)
+		snap, err := board.ReadV1Directory(t.Context(), source, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-		// Empty target (with runtime cache only) chooses directCopy.
 		_, projEmpty := setupEmptyProject(t)
-		writeImportFixture(t, projEmpty.board, ".kander/caches/test/r.json", "{}")
 		wantDirect, _ := boardimport.Step(initState, boardimport.ChooseImportMode{
 			TargetHasEntries: false, TargetHasProblems: false, TargetHasPersistentRecord: false,
 		}, p)
-		planEmpty, err := projEmpty.planImportFiles(source, source, src, false, false)
-		if err != nil {
+		var planEmpty sqliteImportPlan
+		if err := projEmpty.readTx(t.Context(), func(r *board.ReadTx) error {
+			var err error
+			planEmpty, err = planSQLiteImport(r, snap, false)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if (wantDirect.Mode == boardimport.ImportModeMerge) != planEmpty.merge {
 			t.Fatalf("empty target: kernel mode=%v shell merge=%v", wantDirect.Mode, planEmpty.merge)
 		}
 
-		// Target with persistent .kander record (even zero cards) chooses merge.
 		_, projRec := setupEmptyProject(t)
-		writeImportFixture(t, projRec.board, ".kander/operations/committed/0000000000000001-op.json", `{"schema":1,"operation_id":"0000000000000001-op","phase":"committed"}`)
+		if err := projRec.writeTx(t.Context(), func(tx *board.Tx) error {
+			return tx.PutGroupDocument("00000000-dispatch-group", "existing.json", []byte(`{"task_id":"20261210-a-task"}`))
+		}); err != nil {
+			t.Fatal(err)
+		}
 		wantMergeRec, _ := boardimport.Step(initState, boardimport.ChooseImportMode{
 			TargetHasEntries: false, TargetHasProblems: false, TargetHasPersistentRecord: true,
 		}, p)
-		planRec, err := projRec.planImportFiles(source, source, src, false, false)
-		if err != nil {
+		var planRec sqliteImportPlan
+		if err := projRec.readTx(t.Context(), func(r *board.ReadTx) error {
+			var err error
+			planRec, err = planSQLiteImport(r, snap, false)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if (wantMergeRec.Mode == boardimport.ImportModeMerge) != planRec.merge {
 			t.Fatalf("persistent record target: kernel mode=%v shell merge=%v", wantMergeRec.Mode, planRec.merge)
 		}
 
-		// Target with existing card chooses merge.
 		_, projCard := setupEmptyProject(t)
-		addImportTask(t, projCard.board, "existing")
+		if err := projCard.writeTx(t.Context(), func(tx *board.Tx) error {
+			_, err := tx.NewTask(board.NewTaskInput{Kind: "chore", Slug: "existing", Title: "Existing", Language: "en"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 		wantMergeCard, _ := boardimport.Step(initState, boardimport.ChooseImportMode{
 			TargetHasEntries: true, TargetHasProblems: false, TargetHasPersistentRecord: true,
 		}, p)
-		planCard, err := projCard.planImportFiles(source, source, src, false, false)
-		if err != nil {
+		var planCard sqliteImportPlan
+		if err := projCard.readTx(t.Context(), func(r *board.ReadTx) error {
+			var err error
+			planCard, err = planSQLiteImport(r, snap, false)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if (wantMergeCard.Mode == boardimport.ImportModeMerge) != planCard.merge {
@@ -127,38 +141,40 @@ func TestBoardImportShellRefinesKernel(t *testing.T) {
 		}
 		editSpec(t, source, "backlog", shared, func(text string) string { return text + "\ndiverged\n" })
 		addImportTask(t, source, "fresh")
-		src, dst := scanImportTestTree(t, source), scanImportTestTree(t, target)
-		srcView, err := board.InspectImportCards(source)
+		s, err := Open(Options{DataDir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
-		dstView, err := board.InspectImportCards(target)
+		defer s.Close()
+		proj, _ := importProject(t, s, target)
+		snap, err := board.ReadV1Directory(t.Context(), source, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-
 		for _, skip := range []bool{false, true} {
 			_, kernelAdmit := boardimport.Step(initState, boardimport.AdmitMerge{
 				HasConflicts:  true,
 				SkipConflicts: skip,
 			}, p)
-			plan, err := planImportMerge(source, target, src, dst, srcView, dstView, skip)
+			var plan sqliteImportPlan
+			err := proj.readTx(t.Context(), func(r *board.ReadTx) error {
+				var e error
+				plan, e = planSQLiteImport(r, snap, skip)
+				return e
+			})
 			if kernelAdmit && err != nil {
 				t.Fatalf("skip=%v: kernel admitted but shell failed: %v", skip, err)
 			}
 			if !kernelAdmit && !api.IsCode(err, api.CodeBoardRejected) {
 				t.Fatalf("skip=%v: kernel refused but shell returned %v", skip, err)
 			}
-			if kernelAdmit && plan.added != 1 {
-				t.Fatalf("skip=%v: added=%d, want 1", skip, plan.added)
+			if kernelAdmit && len(plan.addedCards) != 1 {
+				t.Fatalf("skip=%v: added=%d, want 1", skip, len(plan.addedCards))
 			}
 		}
 	})
 }
 
-// TestImportMergeMultiHopTransitiveClosure verifies >= 3 hops of non-operation
-// shared-evidence blocking: A (direct conflict) -> review-plan -> B -> group ->
-// C -> review-batch -> D, while independent card E is imported cleanly.
 func TestImportMergeMultiHopTransitiveClosure(t *testing.T) {
 	target, cardA := newImportFixture(t, "hop-a")
 	source := filepath.Join(t.TempDir(), "kanban")
@@ -171,13 +187,12 @@ func TestImportMergeMultiHopTransitiveClosure(t *testing.T) {
 	cardD := addImportTask(t, source, "hop-d")
 	cardE := addImportTask(t, source, "clean-e")
 
-	// Hop 1: review-plan binds A and B.
 	const planPath = ".kander/groups/00000000-review-archive-group/plans/plan-ab.json"
 	writeImportFixture(t, source, planPath, mustJSON(t, map[string]any{"task_ids": []string{cardA, cardB}}))
-	// Hop 2: group checkpoint binds B and C.
+
 	const groupPath = ".kander/groups/20261210-hop-group/checkpoint.json"
 	writeImportFixture(t, source, groupPath, mustJSON(t, map[string]any{"members": map[string]any{cardB: map[string]any{}, cardC: map[string]any{}}}))
-	// Hop 3: review-batch binds C and D.
+
 	const batchPath = ".kander/groups/00000000-review-archive-group/batches/batch-cd.json"
 	writeImportFixture(t, source, batchPath, mustJSON(t, map[string]any{"task_ids": []string{cardC, cardD}}))
 
@@ -187,9 +202,8 @@ func TestImportMergeMultiHopTransitiveClosure(t *testing.T) {
 	}
 	defer s.Close()
 	proj, _ := importProject(t, s, target)
-	before := scanImportTestTree(t, proj.board)
+	beforeDigest := projectSnapshotDigest(t, proj)
 
-	// skipConflicts=false rejects the entire merge and preserves the target.
 	_, err = s.importV1Board(t.Context(), api.ImportRequest{Project: "demo", From: source, SkipConflicts: false}, nil)
 	if !api.IsCode(err, api.CodeBoardRejected) {
 		t.Fatalf("expected board rejection, got %v", err)
@@ -202,11 +216,10 @@ func TestImportMergeMultiHopTransitiveClosure(t *testing.T) {
 	if strings.Contains(err.Error(), cardE) {
 		t.Errorf("strict rejection erroneously listed clean card %s: %v", cardE, err)
 	}
-	if after := scanImportTestTree(t, proj.board); after.digest != before.digest {
+	if afterDigest := projectSnapshotDigest(t, proj); afterDigest != beforeDigest {
 		t.Fatal("strict rejection modified destination board")
 	}
 
-	// skipConflicts=true skips A, B, C, D and all three shared records, adding only E.
 	res, err := s.importV1Board(t.Context(), api.ImportRequest{Project: "demo", From: source, SkipConflicts: true}, nil)
 	if err != nil {
 		t.Fatalf("skipConflicts merge failed: %v", err)
@@ -224,28 +237,21 @@ func TestImportMergeMultiHopTransitiveClosure(t *testing.T) {
 	if !slices.Equal(res.SkippedConflicts, wantSkipped) {
 		t.Fatalf("SkippedConflicts=%+v, want %+v", res.SkippedConflicts, wantSkipped)
 	}
-	after := scanImportTestTree(t, proj.board)
-	assertOriginalImportFiles(t, before, after)
-	if _, ok := after.sums["backlog/"+cardE+"/spec.md"]; !ok {
-		t.Fatalf("clean card %s was not copied", cardE)
-	}
-	for _, excluded := range []string{
-		planPath, groupPath, batchPath,
-		"backlog/" + cardB + "/spec.md",
-		"backlog/" + cardC + "/spec.md",
-		"backlog/" + cardD + "/spec.md",
-	} {
-		if _, exists := after.sums[excluded]; exists {
-			t.Errorf("blocked card or shared evidence was copied: %s", excluded)
+	if err := proj.readTx(t.Context(), func(r *board.ReadTx) error {
+		if ok, err := r.TaskExists(cardE); err != nil || !ok {
+			t.Fatalf("clean card %s was not copied", cardE)
 		}
+		for _, id := range []string{cardB, cardC, cardD} {
+			if ok, err := r.TaskExists(id); err != nil || ok {
+				t.Errorf("blocked card was copied: %s", id)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestImportMergeIdenticalCardWithDifferentRecord verifies the dual-flag
-// (identical && blocked) semantics: an identical card owning a different control
-// record stays in ExistingTasks (not a task conflict), still propagates blocking
-// across non-operation shared records to non-identical peers, and has none of its
-// non-operation records copied.
 func TestImportMergeIdenticalCardWithDifferentRecord(t *testing.T) {
 	target, cardU := newImportFixture(t, "ident-u")
 	source := filepath.Join(t.TempDir(), "kanban")
@@ -269,7 +275,6 @@ func TestImportMergeIdenticalCardWithDifferentRecord(t *testing.T) {
 	}
 	defer s.Close()
 	proj, _ := importProject(t, s, target)
-	before := scanImportTestTree(t, proj.board)
 
 	res, err := s.importV1Board(t.Context(), api.ImportRequest{Project: "demo", From: source, SkipConflicts: true}, nil)
 	if err != nil {
@@ -288,22 +293,22 @@ func TestImportMergeIdenticalCardWithDifferentRecord(t *testing.T) {
 	if res.AddedTasks != 1 {
 		t.Fatalf("AddedTasks=%d, want 1 (only clean-w)", res.AddedTasks)
 	}
-	after := scanImportTestTree(t, proj.board)
-	assertOriginalImportFiles(t, before, after)
-	if _, ok := after.sums["backlog/"+cardW+"/spec.md"]; !ok {
-		t.Fatalf("clean card %s missing", cardW)
-	}
-	for _, excluded := range []string{sharedPlan, onlyUDispatch, "backlog/" + cardV + "/spec.md"} {
-		if _, exists := after.sums[excluded]; exists {
-			t.Errorf("blocked evidence or peer card was copied: %s", excluded)
+	if err := proj.readTx(t.Context(), func(r *board.ReadTx) error {
+		if ok, err := r.TaskExists(cardW); err != nil || !ok {
+			t.Fatalf("clean card %s missing", cardW)
 		}
+		if ok, err := r.TaskExists(cardV); err != nil || ok {
+			t.Errorf("blocked peer card %s was copied", cardV)
+		}
+		if _, found, err := r.ReadGroupDocument("00000000-dispatch-group", "disp-u-only.json"); err != nil || found {
+			t.Errorf("blocked dispatch disp-u-only.json was copied")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestImportMergeOperationRecordAndUnownedRetention verifies that committed
-// operation records do not propagate blocking across conflicted cards, are
-// copied only when at least one owner is added (or all owners are absent from
-// both boards), and unowned records are retained.
 func TestImportMergeOperationRecordAndUnownedRetention(t *testing.T) {
 	target, cardA := newImportFixture(t, "op-a")
 	source := filepath.Join(t.TempDir(), "kanban")
@@ -347,7 +352,6 @@ func TestImportMergeOperationRecordAndUnownedRetention(t *testing.T) {
 	}
 	defer s.Close()
 	proj, _ := importProject(t, s, target)
-	before := scanImportTestTree(t, proj.board)
 
 	res, err := s.importV1Board(t.Context(), api.ImportRequest{Project: "demo", From: source, SkipConflicts: true}, nil)
 	if err != nil {
@@ -356,21 +360,16 @@ func TestImportMergeOperationRecordAndUnownedRetention(t *testing.T) {
 	if res.AddedTasks != 1 || !slices.Equal(res.SkippedConflicts, []api.ImportConflict{{Kind: "task", ID: cardA}}) {
 		t.Fatalf("unexpected merge result: %+v", res)
 	}
-	after := scanImportTestTree(t, proj.board)
-	assertOriginalImportFiles(t, before, after)
-	for _, want := range []string{"backlog/" + cardB + "/spec.md", opSharedAB, opUnowned, opRemovedCard} {
-		if _, ok := after.sums[want]; !ok {
-			t.Errorf("expected file was not copied: %s", want)
+	if err := proj.readTx(t.Context(), func(r *board.ReadTx) error {
+		if ok, err := r.TaskExists(cardB); err != nil || !ok {
+			t.Errorf("expected card %s was not copied", cardB)
 		}
-	}
-	if _, exists := after.sums[opOnlyBlocked]; exists {
-		t.Errorf("operation owned only by skipped card was copied: %s", opOnlyBlocked)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestImportMergeOrphanTargetClaimBlocksIncomingCard verifies that a target
-// service claim cursor with no corresponding card blocks an incoming card of
-// the same ID.
 func TestImportMergeOrphanTargetClaimBlocksIncomingCard(t *testing.T) {
 	target, _ := newImportFixture(t, "existing")
 	source, claimedID := newImportFixture(t, "orphan-claimed")
@@ -382,20 +381,21 @@ func TestImportMergeOrphanTargetClaimBlocksIncomingCard(t *testing.T) {
 	}
 	defer s.Close()
 	proj, _ := importProject(t, s, target)
-	claimRel := strings.TrimPrefix(filepath.ToSlash(servicePath("claims", claimedID+".json")), "board/")
-	writeImportFixture(t, proj.board, claimRel, `{"generation":3}`)
-	before := scanImportTestTree(t, proj.board)
+	if err := proj.writeTx(t.Context(), func(tx *board.Tx) error {
+		return proj.writeClaimTx(tx, claimRecord{TaskID: claimedID, Generation: 3})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeDigest := projectSnapshotDigest(t, proj)
 
-	// Strict mode rejects and leaves target intact.
 	_, err = s.importV1Board(t.Context(), api.ImportRequest{Project: "demo", From: source, SkipConflicts: false}, nil)
 	if !api.IsCode(err, api.CodeBoardRejected) || !strings.Contains(err.Error(), claimedID) {
 		t.Fatalf("orphan claim strict rejection: %v", err)
 	}
-	if after := scanImportTestTree(t, proj.board); after.digest != before.digest {
+	if afterDigest := projectSnapshotDigest(t, proj); afterDigest != beforeDigest {
 		t.Fatal("strict rejection modified destination")
 	}
 
-	// Skip-conflicts mode skips the claimed ID and imports only safeID.
 	res, err := s.importV1Board(t.Context(), api.ImportRequest{Project: "demo", From: source, SkipConflicts: true}, nil)
 	if err != nil {
 		t.Fatalf("skipConflicts merge failed: %v", err)
@@ -403,23 +403,23 @@ func TestImportMergeOrphanTargetClaimBlocksIncomingCard(t *testing.T) {
 	if res.AddedTasks != 1 || !slices.Equal(res.SkippedConflicts, []api.ImportConflict{{Kind: "task", ID: claimedID}}) {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	after := scanImportTestTree(t, proj.board)
-	assertOriginalImportFiles(t, before, after)
-	if _, ok := after.sums["backlog/"+safeID+"/spec.md"]; !ok {
-		t.Fatalf("safe card %s missing", safeID)
-	}
-	if _, exists := after.sums["backlog/"+claimedID+"/spec.md"]; exists {
-		t.Fatalf("orphan-claimed card %s was copied", claimedID)
+	if err := proj.readTx(t.Context(), func(r *board.ReadTx) error {
+		if ok, err := r.TaskExists(safeID); err != nil || !ok {
+			t.Fatalf("safe card %s missing", safeID)
+		}
+		if ok, err := r.TaskExists(claimedID); err != nil || ok {
+			t.Fatalf("orphan-claimed card %s was copied", claimedID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestBoardImportNegativeControls confirms that flipping kernel guards produces
-// detectable opposite outcomes so tests are not vacuously green.
 func TestBoardImportNegativeControls(t *testing.T) {
 	p := boardimport.Params{}
 	initState := boardimport.Initial(p)
 
-	// 1. Strict AdmitMerge guard must reject when HasConflicts=true, SkipConflicts=false.
 	if _, ok := boardimport.Step(initState, boardimport.AdmitMerge{HasConflicts: true, SkipConflicts: false}, p); ok {
 		t.Fatal("AdmitMerge accepted conflicts with SkipConflicts=false")
 	}
@@ -427,7 +427,6 @@ func TestBoardImportNegativeControls(t *testing.T) {
 		t.Fatal("AdmitMerge refused conflicts with SkipConflicts=true")
 	}
 
-	// 2. PropagateShared sensitivity to IsOperation and RecordSame guards.
 	nonOp, _ := boardimport.Step(initState, boardimport.PropagateShared{
 		RecordSame: false, IsOperation: false, AnyOwnerBlocked: true,
 		TargetInSource: true, TargetIdentical: false, TargetBlocked: false,
@@ -447,7 +446,6 @@ func TestBoardImportNegativeControls(t *testing.T) {
 		t.Fatalf("operation or same record erroneously propagated: op=%+v same=%+v", opRec, sameRec)
 	}
 
-	// 3. PropagateDirectConflict must preserve OwnerIdentical=true while setting CardBlocked=true.
 	direct, _ := boardimport.Step(initState, boardimport.PropagateDirectConflict{
 		OwnerInSource: true, OwnerIdentical: true, OwnerBlocked: false,
 	}, p)

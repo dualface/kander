@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,20 +11,10 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// This file enforces the project policy on the writes that depend on it: a
-// request that creates a review batch is checked against the review stages of
-// the policy, and the first claim of a card or of a task group fixes the
-// branch model the card or group delivers to. Both carry the policy revision
-// the client worked with, and a set policy refuses a stale one.
-
-// requireCurrentPolicy refuses a request whose policy revision is not the
-// current one while the project has a policy.
 func (p *project) requireCurrentPolicy(revision uint64) error {
 	return p.decideRequireCurrentPolicy(p.policyView(), revision)
 }
 
-// currentPolicyValues decodes the values of the current policy. ok is false
-// while the project has none.
 func (p *project) currentPolicyValues() (api.ProjectPolicy, config.PolicyValues, bool, error) {
 	current := p.policyView()
 	if current.Revision == 0 {
@@ -36,9 +27,6 @@ func (p *project) currentPolicyValues() (api.ProjectPolicy, config.PolicyValues,
 	return current, values, true, nil
 }
 
-// validReportedBranchMode refuses a branch mode a client reported that is not
-// a git.branch_mode value. An empty one passes here; only a claim that
-// creates a snapshot needs it.
 func validReportedBranchMode(mode string) error {
 	if mode == "" || slices.Contains(config.GitBranchModes, mode) {
 		return nil
@@ -46,9 +34,6 @@ func validReportedBranchMode(mode string) error {
 	return apiError(api.CodeInvalidRequest, "invalid branch_mode "+strconv.Quote(mode))
 }
 
-// newBranchSnapshot is the snapshot a first claim records: the branch mode of
-// the policy and its revision, or, while the project has no policy, the branch
-// mode the client reported with revision 0.
 func (p *project) newBranchSnapshot(scope, reported string) (*api.BranchSnapshot, error) {
 	current, values, _, err := p.currentPolicyValues()
 	if err != nil {
@@ -64,37 +49,30 @@ func (p *project) newBranchSnapshot(scope, reported string) (*api.BranchSnapshot
 	return &api.BranchSnapshot{BranchMode: reported, PolicyRevision: 0, Scope: scope}, nil
 }
 
-// checkSnapshotClaim is the check of a claim request that runs before its
-// receipt is written. Only a claim that will create a snapshot depends on the
-// policy: it needs a valid branch mode, also when the policy supplies the
-// snapshot's, and a current policy revision.
 func (p *project) checkSnapshotClaim(creates bool, revision uint64, branchMode string) error {
 	return p.decideCheckSnapshotClaim(p.policyView(), creates, revision, branchMode)
 }
 
-// taskClaimCreatesSnapshot reports whether a claim of task id creates its
-// branch snapshot: the card is no task group member and has no claim record,
-// so this is its first claim. A card that cannot be read answers false; the
-// claim itself reports that.
 func (p *project) taskClaimCreatesSnapshot(id string) bool {
-	s, err := board.ReadSnapshot(p.board, id)
-	if err != nil || board.TaskGroupFrom(s.Text) != "" {
-		return false
-	}
-	_, found, err := p.readClaim(s.Entry.TaskID)
-	return err == nil && !found
+	var creates bool
+	_ = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		s, err := r.Snapshot(id)
+		if err != nil || board.TaskGroupFrom(s.Text) != "" {
+			return nil
+		}
+		_, found, err := p.readClaimTx(r, s.Entry.TaskID)
+		creates = err == nil && !found
+		return nil
+	})
+	return creates
 }
 
-// groupClaimCreatesSnapshot reports whether a group claim creates the branch
-// snapshot of the group: the group has no group claim record yet.
 func (p *project) groupClaimCreatesSnapshot(group string) bool {
 	_, found, err := p.readGroupClaim(group)
 	return err == nil && !found
 }
 
-// effectiveSnapshot is the branch snapshot a card delivers under: its own,
-// or for a task group member that of its group. nil when neither has one.
-func (p *project) effectiveSnapshot(own *api.BranchSnapshot, text string) *api.BranchSnapshot {
+func (p *project) effectiveSnapshotTx(r *board.ReadTx, own *api.BranchSnapshot, text string) *api.BranchSnapshot {
 	if own != nil {
 		return own
 	}
@@ -102,24 +80,39 @@ func (p *project) effectiveSnapshot(own *api.BranchSnapshot, text string) *api.B
 	if group == "" || !board.ValidTaskGroup(group) {
 		return nil
 	}
-	claim, found, err := p.readGroupClaim(group)
+	claim, found, err := p.readGroupClaimTx(r, group)
 	if err != nil || !found {
 		return nil
 	}
 	return claim.BranchSnapshot
 }
 
-// claimView is the public claim of a card with its effective snapshot.
+func (p *project) effectiveSnapshot(own *api.BranchSnapshot, text string) *api.BranchSnapshot {
+	if own != nil {
+		return own
+	}
+	var snap *api.BranchSnapshot
+	_ = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		snap = p.effectiveSnapshotTx(r, own, text)
+		return nil
+	})
+	return snap
+}
+
+func (p *project) claimViewTx(r *board.ReadTx, rec claimRecord, text string) *api.ClaimView {
+	view := rec.view(p.server.now())
+	view.BranchSnapshot = p.effectiveSnapshotTx(r, view.BranchSnapshot, text)
+	return view
+}
+
 func (p *project) claimView(r claimRecord, text string) *api.ClaimView {
 	view := r.view(p.server.now())
 	view.BranchSnapshot = p.effectiveSnapshot(view.BranchSnapshot, text)
 	return view
 }
 
-// reviewRoles are the roles a new batch requires a decision for.
 var reviewRoles = []string{"PMQA", "Security"}
 
-// newReviewBatch is one batch a request creates, as the policy check needs it.
 type newReviewBatch struct {
 	id           string
 	taskIDs      []string
@@ -127,12 +120,6 @@ type newReviewBatch struct {
 	decisions    map[string]string
 }
 
-// checkNewReviewBatches checks the batches a request creates against the
-// project policy and returns the attestation each one records. With none it
-// checks nothing. A set policy refuses a stale revision, and a role it
-// requires for the batch scale that the request marks N/A needs a decision
-// record of a batch member; any other combination passes.
-// The decisions recorded are those such a role used.
 func (p *project) checkNewReviewBatches(revision uint64, batches []newReviewBatch) (board.BatchAttestations, error) {
 	if len(batches) == 0 {
 		return nil, nil
@@ -164,8 +151,6 @@ func (p *project) checkNewReviewBatches(revision uint64, batches []newReviewBatc
 	return attest, nil
 }
 
-// checkBatchRoles checks the roles of one batch. It returns the decisions the
-// batch uses and a description of each role that fails.
 func (p *project) checkBatchRoles(b newReviewBatch, stages map[string]map[string]string) (map[string]string, []string, error) {
 	scale, known, err := p.batchScaleAndDecisions(b.taskIDs)
 	if err != nil {
@@ -190,42 +175,45 @@ func (p *project) checkBatchRoles(b newReviewBatch, stages map[string]map[string
 	return used, problems, nil
 }
 
-// batchScaleAndDecisions is the review scale of a batch, large when any member
-// is large, and the IDs of the decision records of its members.
 func (p *project) batchScaleAndDecisions(ids []string) (string, map[string]bool, error) {
 	scale := "small"
 	known := map[string]bool{}
-	for _, id := range ids {
-		s, err := board.ReadSnapshot(p.board, id)
-		if err != nil {
-			return "", nil, err
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		for _, id := range ids {
+			s, err := r.Snapshot(id)
+			if err != nil {
+				return err
+			}
+			size, err := board.TaskSize(s.Entry, s.Text)
+			if err != nil {
+				return err
+			}
+			if size == "large" {
+				scale = "large"
+			}
+			records, err := r.Decisions(s.Entry.TaskID)
+			if err != nil {
+				return err
+			}
+			for _, record := range records {
+				known[record.ID] = true
+			}
 		}
-		size, err := board.TaskSize(s.Entry, s.Text)
-		if err != nil {
-			return "", nil, err
-		}
-		if size == "large" {
-			scale = "large"
-		}
-		records, err := board.Decisions(p.board, s.Entry.TaskID)
-		if err != nil {
-			return "", nil, err
-		}
-		for _, record := range records {
-			known[record.ID] = true
-		}
-	}
-	return scale, known, nil
+		return nil
+	})
+	return scale, known, err
 }
 
-// reviewBatchExists reports whether a batch record already exists.
 func (p *project) reviewBatchExists(id string) (bool, error) {
-	_, found, err := board.LookupReviewBatch(p.board, id)
+	var found bool
+	err := p.readTx(context.Background(), func(r *board.ReadTx) error {
+		var e error
+		_, found, e = r.LookupReviewBatch(id)
+		return e
+	})
 	return found, err
 }
 
-// planNewBatches lists the batches of a plan request that do not exist yet,
-// in plan order.
 func (p *project) planNewBatches(batches []board.ReviewPlanBatch) ([]newReviewBatch, error) {
 	var created []newReviewBatch
 	for _, b := range batches {

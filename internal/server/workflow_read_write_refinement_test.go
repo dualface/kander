@@ -40,12 +40,6 @@ func rawGET(t *testing.T, baseURL, clientID, path string) (int, []byte) {
 	return resp.StatusCode, body
 }
 
-// TestWorkflowReadWriteRefinement verifies HTTP/disk read-write refinement
-// across the 36 state-sensitive GET routes, 5 read-only POST queries, and
-// embedded server.Subscribe (alongside SQLite taskindex & eventRetention=4096
-// overflow checks in task_index_refinement_test.go), including authoritative
-// disk/board DeepEqual checks, refusal full-view snapshot preservation, and
-// real stale-GET fencing with fresh-GET recovery.
 func TestWorkflowReadWriteRefinement(t *testing.T) {
 	t.Run("ProjectPolicyHostsStartOrdersAndSubscribe", testRWProjectPolicyHostsStartOrdersAndSubscribe)
 	t.Run("TaskClaimViewVsVisibleClaimAndExecutionState", testRWTaskClaimViewVsVisibleClaimAndExecutionState)
@@ -113,7 +107,6 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 	}
 	p := cli.Project(proj.ID)
 
-	// 1-2. GET /api/v1/projects and GET /api/v1/projects/{project}.
 	byName, err := cli.ProjectByName(ctx, "demo")
 	if err != nil || byName.ID != proj.ID || byName.Name != "demo" {
 		t.Fatalf("GET /projects?name=demo: %+v %v", byName, err)
@@ -123,8 +116,6 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatalf("GET /projects/{project} != GET /projects?name=demo: %+v vs %+v (%v)", info, byName, err)
 	}
 
-	// 3. GET /api/v1/projects/{project}/policy: immediate post-write agreement,
-	// zero lag, and refused stale-revision write preserves FULL multi-view snapshot!
 	pol0, err := p.Policy(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +138,6 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatalf("refused PUT /policy mutated project views:\nbefore: %+v\nafter:  %+v", snapBeforeRefusal, snapAfterRefusal)
 	}
 
-	// 4. GET /api/v1/hosts reflects persisted hosts.json with full DeepEqual!
 	if _, err := cli.Heartbeat(ctx, api.HostHeartbeat{
 		ClientID:      "rw-host-a",
 		Name:          "rw-box",
@@ -194,7 +184,6 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatalf("GET /hosts != persisted hosts.json projection:\n got: %+v\nwant: %+v", hosts, api.HostList{Hosts: []api.Host{wantHost}})
 	}
 
-	// 5. GET /api/v1/projects/{project}/start-orders/{order} reflects create & cancel.
 	orderTask := todoTask(t, p, "rw-order-task")
 	ord, err := p.CreateStartOrder(ctx, "rw-create-order", api.NewStartOrder{
 		TaskID: orderTask.TaskID,
@@ -217,23 +206,12 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatalf("GET /start-orders/{order} after cancel: %+v vs %+v (%v)", canceledOrd, canceledResp, err)
 	}
 
-	// 6. GET /api/v1/projects/{project}/events and embedded server.Subscribe share
-	// the exact eventLog: verify (a) live notification matches exact task event,
-	// (b) un-aged valid epoch:seq cursor returns Reset=false with DeepEqual event
-	// sequence and strictly ascending policy revisions on both HTTP & Subscribe,
-	// (c) valid pre-restart epoch:seq cursor returns Reset=true with EQUAL tip
-	// Cursor and non-lagging PolicyRevision on both HTTP & Subscribe after server
-	// restart (same-epoch eventRetention=4096 overflow is verified in
-	// TestWorkflowReadWriteEventRetentionOverflowAndSubscribe), and
-	// (d) resuming from the fresh post-restart cursor returns Reset=false with
-	// exact trailing policy events on both HTTP & Subscribe!
 	page0, err := p.Events(ctx, "", 0)
 	if err != nil || !strings.Contains(page0.Cursor, ":") {
 		t.Fatalf("initial GET /events did not return valid epoch:seq cursor: %+v %v", page0, err)
 	}
 	validBeforeOverflow := page0.Cursor
 
-	// (a) Live Subscribe vs HTTP GET /events for a concrete task creation + move.
 	subLive, err := pub.Subscribe(ctx, proj.ID, validBeforeOverflow)
 	if err != nil {
 		t.Fatal(err)
@@ -273,8 +251,6 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatalf("live events did not include created task %s: %+v", subTask.TaskID, pageLive.Events)
 	}
 
-	// (b) Un-aged valid epoch:seq cursor across 3 PutPolicy writes: exact DeepEqual
-	// events, non-reset, equal tip cursor, and strictly ascending policy revision order!
 	curBefore3 := pageLive.Cursor
 	if !strings.Contains(curBefore3, ":") {
 		t.Fatalf("expected valid epoch:seq cursor, got %q", curBefore3)
@@ -329,10 +305,6 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		}
 	}
 
-	// (c) Restart server and verify that the REAL valid pre-restart epoch:seq
-	// cursor resumes seamlessly across restart (durable SQLite epoch preserved)
-	// while a stale-epoch cursor triggers Reset=true with IDENTICAL tip Cursor
-	// and non-lagging PolicyRevision on BOTH HTTP GET /events AND embedded Subscribe!
 	validBeforeRestart := page3.Cursor
 	httpSrv.Close()
 	if err := pub.Close(); err != nil {
@@ -380,8 +352,6 @@ func testRWProjectPolicyHostsStartOrdersAndSubscribe(t *testing.T) {
 		t.Fatal("stale-epoch embedded Subscribe did not emit reset notification")
 	}
 
-	// (d) Contrast: resuming from the pre-restart epoch:seq cursor MUST NOT
-	// reset and streams the next PutPolicy event identically on HTTP & Subscribe!
 	freshCursor := validBeforeRestart
 	nextPol, err := p2.PutPolicy(ctx, "rw-post-restart-pol", api.PolicyWrite{
 		ExpectedRevision: curRev,
@@ -489,7 +459,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	p := f.project("host-a")
 	other := f.project("host-b")
 
-	// Set policy and create a task group so group BranchSnapshot is fixed on the group.
 	polRev := putPolicy(t, p, branchPolicy("main-develop"))
 	req := groupRequest(t, p)
 	req.PolicyRevision, req.BranchMode = polRev, "main-only"
@@ -497,7 +466,7 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		t.Fatal(err)
 	}
 	memberID := req.Request.Members[0]
-	// Change project policy AFTER group claim to prove claimView resolves the group's frozen snapshot.
+
 	_ = putPolicy(t, p, branchPolicy("main-only"))
 	grant, err := p.Claim(ctx, "rw-claim-member", memberID, api.ClaimRequest{
 		BranchMode:     "main-only",
@@ -512,9 +481,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	}
 	own := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 
-	// Contrast GET .../tasks/{task} (claimView) vs GET .../tasks (visibleClaim):
-	// claimView resolves group BranchSnapshot; visibleClaim omits claimPending and
-	// does NOT inherit group BranchSnapshot!
 	shown, err := p.Show(ctx, memberID)
 	if err != nil || shown.Claim == nil || shown.Claim.BranchSnapshot == nil ||
 		shown.Claim.BranchSnapshot.Scope != api.BranchSnapshotGroup ||
@@ -536,9 +502,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		t.Fatalf("GET /tasks visibleClaim unexpectedly inherited group BranchSnapshot: %+v", listedMember)
 	}
 
-	// GET .../tasks/{task}/execution/record & GET .../tasks/{task}/execution:
-	// monotonic Standing.Evidence & 30s ObservationTicket (forged/expired refused
-	// with exact CodeEvidenceIncomplete; fresh accepted!).
 	execRec, err := p.ExecutionRecord(ctx, memberID)
 	if err != nil || execRec.TaskID != memberID || execRec.Session != "claude rw-session" || execRec.Status != board.ExecutionPending {
 		t.Fatalf("GET /execution/record: %+v %v", execRec, err)
@@ -547,14 +510,14 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	if err != nil || execState.ObservationTicket == "" {
 		t.Fatalf("GET /execution: %+v %v", execState, err)
 	}
-	// Forged ticket MUST fail with exact api.CodeEvidenceIncomplete!
+
 	_, err = p.Execution(ctx, "rw-forged-adopt", memberID, api.ExecutionUpdate{
 		Action: api.ExecutionAdopt, Decision: "forged-ticket",
 		ExpectedRevision: execState.Task.Revision, ObservationTicket: execState.ObservationTicket + "-bad",
 		Presence: &api.AgentObservation{Status: "alive", ObservedAt: f.clock.now()},
 	}, own)
 	expectCode(t, err, api.CodeEvidenceIncomplete)
-	// Advance 31s (past 30s observation window) -> expired ticket MUST fail with exact api.CodeEvidenceIncomplete!
+
 	f.clock.advance(31 * time.Second)
 	_, err = p.Execution(ctx, "rw-expired-adopt", memberID, api.ExecutionUpdate{
 		Action: api.ExecutionAdopt, Decision: "expired-ticket",
@@ -562,7 +525,7 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		Presence: &api.AgentObservation{Status: "alive", ObservedAt: f.clock.now()},
 	}, own)
 	expectCode(t, err, api.CodeEvidenceIncomplete)
-	// Refresh GET .../execution and adopt cleanly!
+
 	freshExec, err := p.ExecutionState(ctx, memberID, own)
 	if err != nil {
 		t.Fatal(err)
@@ -575,12 +538,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		t.Fatalf("fresh observation ticket refused: %v", err)
 	}
 
-	// Real stale-GET write refusal:
-	// 1. Read REAL `staleShow` and `staleDoc` via GET;
-	// 2. Perform a REAL intervening write advancing Revision by 1;
-	// 3. Snapshot ALL 12 task/project GET + read-only POST views BEFORE stale write;
-	// 4. Attempt PutDocument with REAL `staleShow.Revision` -> CodeRevisionConflict;
-	// 5. Re-snapshot ALL 12 views AFTER refusal and assert exact DeepEqual!
 	staleShow, err := p.Show(ctx, memberID)
 	if err != nil {
 		t.Fatal(err)
@@ -605,7 +562,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 			fullBeforeRefusal, fullAfterRefusal)
 	}
 
-	// Refresh from GET and succeed!
 	if _, err := p.PutDocument(ctx, "rw-fresh-doc", memberID, api.Document{
 		Path: "spec.md", Text: fullAfterRefusal.doc.Text + "\n<!-- rw-refreshed -->\n", ExpectedRevision: fullAfterRefusal.show.Revision,
 	}, &own); err != nil {
@@ -620,7 +576,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		t.Fatalf("GET /documents after fresh PUT: err=%v", err)
 	}
 
-	// Verify GET .../tasks/{task}/execution preserves monotonic Standing.Evidence across server restart.
 	esBeforeRestart, err := p.ExecutionState(ctx, memberID, own)
 	if err != nil || !esBeforeRestart.Standing.Evidence {
 		t.Fatalf("expected Standing.Evidence=true after document write before restart: %+v %v", esBeforeRestart.Standing, err)
@@ -634,7 +589,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		t.Fatalf("Standing.Evidence regressed across server restart: %+v %v", esAfterRestart.Standing, err)
 	}
 
-	// GET .../tasks/{task}/decisions reflects RecordDecision & SetDecisionMode.
 	if _, err := p.RecordDecision(ctx, "rw-dec-1", memberID, api.DecisionHuman, api.DecisionInput{
 		Question:   "Proceed with refinement check?",
 		Options:    []api.DecisionOption{{Key: "A", Label: "proceed"}},
@@ -657,8 +611,17 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /decisions: %v", err)
 	}
-	wantDecs, err := board.Decisions(boardRoot, memberID)
+	st, err := board.OpenStore(boardRoot)
 	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var wantDecs []board.DecisionRecord
+	if err := st.Read(ctx, func(r *board.ReadTx) error {
+		var e error
+		wantDecs, e = r.Decisions(memberID)
+		return e
+	}); err != nil {
 		t.Fatalf("authoritative board.Decisions: %v", err)
 	}
 	if len(wantDecs) != 1 || !reflect.DeepEqual(decs.Decisions, wantDecs) {
@@ -666,7 +629,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 			decs.Decisions, wantDecs)
 	}
 
-	// GET .../tasks/{task}/requests reflects CreateRequest & AnswerRequest.
 	cr, err := other.CreateRequest(ctx, "rw-req-1", memberID, api.NewCollabRequest{
 		Kind: "note", Message: "please confirm refinement", TargetGeneration: grant.Claim.Generation,
 	})
@@ -687,14 +649,29 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 		t.Fatalf("GET /requests after answer: %+v %v", reqsAfter, err)
 	}
 
-	// Authoritative comparison for read-only POST /check AND POST /snapshot!
 	chk, err := p.Check(ctx, api.CheckQuery{})
 	if err != nil {
 		t.Fatalf("POST /check: %v", err)
 	}
-	wantCode, wantOut, wantErrs, err := board.CheckBoard(boardRoot, nil, false)
-	if err != nil {
-		t.Fatalf("authoritative board.CheckBoard: %v", err)
+	var wantCode int
+	var wantOut string
+	var wantErrs []string
+	var scannedAuth board.Board
+	var storedClaims []board.StoredClaim
+	if err := st.Read(ctx, func(r *board.ReadTx) error {
+		var e error
+		wantCode, wantOut, wantErrs, e = r.CheckBoard(nil, false)
+		if e != nil {
+			return e
+		}
+		scannedAuth, e = r.ScanDispatches(nil)
+		if e != nil {
+			return e
+		}
+		storedClaims, e = r.ListClaims()
+		return e
+	}); err != nil {
+		t.Fatalf("authoritative sqlite read: %v", err)
 	}
 	if chk.Code != wantCode || chk.Output != wantOut || !slices.Equal(chk.Diagnostics, wantErrs) {
 		t.Fatalf("POST /check != authoritative board.CheckBoard:\n got: code=%d output=%q diagnostics=%v\nwant: code=%d output=%q diagnostics=%v",
@@ -704,10 +681,6 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST /snapshot: %v", err)
 	}
-	scannedAuth, err := board.ScanDispatchesContext(ctx, boardRoot, nil)
-	if err != nil {
-		t.Fatalf("authoritative board.ScanDispatchesContext: %v", err)
-	}
 	wantView, err := board.CaptureView(scannedAuth, "project:"+p.ID())
 	if err != nil {
 		t.Fatalf("authoritative board.CaptureView: %v", err)
@@ -715,16 +688,10 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 	if !reflect.DeepEqual(snap.View, wantView) {
 		t.Fatalf("POST /snapshot View != authoritative board.CaptureView:\n got: %+v\nwant: %+v", snap.View, wantView)
 	}
-	// Verify snap.Claims directly against persisted service claim files on disk!
-	claimDir := filepath.Join(boardRoot, ".kander", "groups", "00000000-service-group", "claims")
 	wantClaims := map[string]*api.ClaimView{}
-	for id := range scannedAuth.Entries {
-		rawClaim, readErr := os.ReadFile(filepath.Join(claimDir, id+".json"))
-		if os.IsNotExist(readErr) {
+	for _, sc := range storedClaims {
+		if _, ok := scannedAuth.Entries[sc.TaskID]; !ok {
 			continue
-		}
-		if readErr != nil {
-			t.Fatalf("read persisted claim %s: %v", id, readErr)
 		}
 		var diskClaim struct {
 			Observation    *api.AgentObservation `json:"observation,omitempty"`
@@ -737,14 +704,14 @@ func testRWTaskClaimViewVsVisibleClaimAndExecutionState(t *testing.T) {
 			RenewedAt      time.Time             `json:"renewed_at"`
 			BranchSnapshot *api.BranchSnapshot   `json:"branch_snapshot,omitempty"`
 		}
-		if err := json.Unmarshal(rawClaim, &diskClaim); err != nil {
-			t.Fatalf("decode persisted claim %s: %v", id, err)
+		if err := json.Unmarshal(sc.Payload, &diskClaim); err != nil {
+			t.Fatalf("decode persisted claim %s: %v", sc.TaskID, err)
 		}
 		status := diskClaim.Status
 		if status == "active" && !f.clock.now().Before(diskClaim.ExpiresAt) {
 			status = "lapsed"
 		}
-		wantClaims[id] = &api.ClaimView{
+		wantClaims[sc.TaskID] = &api.ClaimView{
 			Observation:    diskClaim.Observation,
 			ClientID:       diskClaim.ClientID,
 			ExecutionID:    diskClaim.ExecutionID,

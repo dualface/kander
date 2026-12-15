@@ -17,17 +17,12 @@ func errOwnedRecoveryNotStopped() error {
 	return apiError(api.CodeEvidenceIncomplete, "owned recovery needs a confirmed stopped execution")
 }
 
-// ownedRecoveryReady is the readiness of an owned recovery, the group kernel's
-// recoverOwned event on the facts of the member card: its holder and its
-// observation ticket when it is claimed, and no unfinished start. The facts
-// are read in the order the server has always checked them, so a refused
-// recovery answers the error of the first one that fails.
-func (p *project) ownedRecoveryReady(tx *board.Transaction, input api.GroupRecover, h holder) error {
+func (p *project) ownedRecoveryReady(tx *board.Tx, input api.GroupRecover, h holder) error {
 	snapshot, err := tx.Snapshot(input.Request.Member)
 	if err != nil {
 		return err
 	}
-	c, err := p.groupLease(input.Request.GroupID, h)
+	c, err := p.groupLeaseTx(&tx.ReadTx, input.Request.GroupID, h)
 	if err != nil {
 		return err
 	}
@@ -35,7 +30,7 @@ func (p *project) ownedRecoveryReady(tx *board.Transaction, input api.GroupRecov
 	var failure error
 	if c.accepts(requireGroupEvent) {
 		if facts.Claimed {
-			claim, err := p.requireHolder(snapshot.Entry.TaskID, h)
+			claim, err := p.requireHolderTx(&tx.ReadTx, snapshot.Entry.TaskID, h)
 			if err != nil {
 				failure, facts.Member = err, false
 			} else if !p.validObservationTicket(snapshot.Entry.TaskID, input.ObservedRevision, claim.Generation, input.ObservationTicket) {
@@ -43,11 +38,11 @@ func (p *project) ownedRecoveryReady(tx *board.Transaction, input api.GroupRecov
 			}
 		}
 		if failure == nil {
-			view, err := tx.CurrentExecutionInTransaction(input.Request.Member)
+			record, exists, err := tx.CurrentExecutionFull(input.Request.Member)
 			if err != nil {
 				return err
 			}
-			if facts.Pending = view.Exists && view.Record.Status == board.ExecutionPending; facts.Pending {
+			if facts.Pending = exists && record.Status == board.ExecutionPending; facts.Pending {
 				failure = apiError(api.CodeEvidenceIncomplete, "a pending start must be reconciled before coordinator recovery")
 			}
 		}
@@ -67,14 +62,7 @@ func (p *project) ownedRecoveryReady(tx *board.Transaction, input api.GroupRecov
 	return c.holderError()
 }
 
-// auditMemberClaim asks the claim kernel to give the member's claim record an
-// audit generation: the card is claimed, the request observed the record's
-// generation and names a fresh execution identity, no valid lease exists, and
-// the record is not pending. A refused request answers the first failing check
-// in the order the server has always made them.
 func (p *project) auditMemberClaim(current claimRecord, found bool, lost *api.RecoveryLease) error {
-	// A status the server never writes cannot be audited: the kernel refuses
-	// it like a pending record.
 	projected := current
 	if _, known := claimStatuses[current.Status]; !known {
 		projected.Status = claimPending
@@ -97,8 +85,6 @@ func (p *project) auditMemberClaim(current claimRecord, found bool, lost *api.Re
 	return apiError(api.CodeLeaseInvalid, "lost recovery requires a fresh generation and execution identity")
 }
 
-// recoverLostMember is an explicit user-directed reset, not an ordinary group
-// write. It allocates a released audit generation, never a runnable task claim.
 func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, input api.GroupRecover, h holder) outcome {
 	if err := p.lockBoard(); err != nil {
 		return outcome{err: err}
@@ -106,80 +92,63 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 	defer p.unlockBoard()
 	operation := "group-recover:" + input.Request.GroupID
 	return p.idempotentChecked(scope, operation, input, p.requireRecoveryLeasesReady, func() outcome {
-		c, err := p.groupLease(input.Request.GroupID, h)
-		if err != nil {
-			return outcome{err: err}
-		}
-		request := servergrouplease.RecoverLost{
-			Decision: strings.TrimSpace(input.Request.Decision) != "", Unknown: input.Observation.Status == "unknown",
-			ExecOk: input.Lost != nil && api.ValidIdentity(input.Lost.ExecutionID),
-		}
-		if !c.step(func(hdr bool, g, tg uint64) servergrouplease.Event {
-			request.Hdr, request.G, request.Tg = hdr, g, tg
-			return request
-		}) {
-			if !request.Decision || !request.Unknown || !request.ExecOk {
-				return outcome{err: apiError(api.CodeInvalidRequest, "lost recovery needs a fresh audit execution, explicit decision and an honest unknown predecessor observation")}
-			}
-			return outcome{err: c.holderError()}
-		}
-		snapshot, err := board.ReadSnapshot(p.board, input.Request.Member)
-		if err != nil {
-			return outcome{err: err}
-		}
-		if !claimedState(snapshot.Entry.State) || snapshot.Revision != input.ObservedRevision {
-			return outcome{err: apiError(api.CodeRevisionConflict, "lost recovery member state or version changed")}
-		}
-		previous, previousFound, err := p.readClaim(snapshot.Entry.TaskID)
-		if err != nil {
-			return outcome{err: err}
-		}
-		validate := func(tx *board.Transaction) error {
-			if _, err := p.requireGroup(input.Request.GroupID, h); err != nil {
-				return err
-			}
-			current, currentFound, err := p.readClaim(snapshot.Entry.TaskID)
+		var checkpoint board.CoordinatorCheckpoint
+		var orders orderChanges
+		err := p.writeTx(ctx, func(tx *board.Tx) error {
+			c, err := p.groupLeaseTx(&tx.ReadTx, input.Request.GroupID, h)
 			if err != nil {
 				return err
 			}
-			if currentFound != previousFound || currentFound && current.TaskID != snapshot.Entry.TaskID {
-				return apiError(api.CodeLeaseInvalid, "lost member claim identity changed")
+			request := servergrouplease.RecoverLost{
+				Decision: strings.TrimSpace(input.Request.Decision) != "", Unknown: input.Observation.Status == "unknown",
+				ExecOk: input.Lost != nil && api.ValidIdentity(input.Lost.ExecutionID),
 			}
-			if current.Generation != previous.Generation || current.ExecutionID != previous.ExecutionID {
-				return apiError(api.CodeLeaseInvalid, "lost recovery generation changed")
+			if !c.step(func(hdr bool, g, tg uint64) servergrouplease.Event {
+				request.Hdr, request.G, request.Tg = hdr, g, tg
+				return request
+			}) {
+				if !request.Decision || !request.Unknown || !request.ExecOk {
+					return apiError(api.CodeInvalidRequest, "lost recovery needs a fresh audit execution, explicit decision and an honest unknown predecessor observation")
+				}
+				return c.holderError()
 			}
-			if err := p.auditMemberClaim(current, currentFound, input.Lost); err != nil {
+			snapshot, err := tx.Snapshot(input.Request.Member)
+			if err != nil {
+				return err
+			}
+			if !claimedState(snapshot.Entry.State) || snapshot.Revision != input.ObservedRevision {
+				return apiError(api.CodeRevisionConflict, "lost recovery member state or version changed")
+			}
+			previous, previousFound, err := p.readClaimTx(&tx.ReadTx, snapshot.Entry.TaskID)
+			if err != nil {
+				return err
+			}
+			if err := p.auditMemberClaim(previous, previousFound, input.Lost); err != nil {
 				return err
 			}
 			if _, err := tx.Expect(snapshot.Entry.TaskID, snapshot.Entry.State, input.ObservedRevision); err != nil {
 				return err
 			}
-			view, err := tx.CurrentExecutionInTransaction(snapshot.Entry.TaskID)
+			record, exists, err := tx.CurrentExecutionFull(snapshot.Entry.TaskID)
 			if err != nil {
 				return err
 			}
-			if view.Exists && view.Record.Status == board.ExecutionPending {
+			if exists && record.Status == board.ExecutionPending {
 				return apiError(api.CodeEvidenceIncomplete, "a pending start must be reconciled before recovery")
 			}
-			return nil
-		}
-		now := p.server.now()
-		next := claimRecord{TaskID: snapshot.Entry.TaskID, ClientID: h.clientID, ExecutionID: input.Lost.ExecutionID, Owner: cmp.Or(previous.Owner, board.MetadataFrom(snapshot.Text, board.FieldOwner), "recovery"), Generation: previous.Generation + 1, Status: api.ClaimReleased, RenewedAt: now, ExpiresAt: now, Handoffs: slices.Clone(previous.Handoffs), BranchSnapshot: previous.BranchSnapshot}
-		next.Handoffs = append(next.Handoffs, api.Handoff{At: now, FromGeneration: previous.Generation, ToGeneration: next.Generation, FromClient: previous.ClientID, ToClient: h.clientID, Owner: next.Owner, Decision: input.Request.Decision})
-		next.TokenHash = tokenHash(p.server.token(p.info.ID, next.TaskID, next.ExecutionID, next.Generation))
-		orders, err := p.supersedeOrders(previous, "a coordinator recovery")
-		if err != nil {
-			return outcome{err: err}
-		}
-		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Before: validate, After: func(tx *board.Transaction) error {
-			if err := validate(tx); err != nil {
+			now := p.server.now()
+			next := claimRecord{TaskID: snapshot.Entry.TaskID, ClientID: h.clientID, ExecutionID: input.Lost.ExecutionID, Owner: cmp.Or(previous.Owner, board.MetadataFrom(snapshot.Text, board.FieldOwner), "recovery"), Generation: previous.Generation + 1, Status: api.ClaimReleased, RenewedAt: now, ExpiresAt: now, Handoffs: slices.Clone(previous.Handoffs), BranchSnapshot: previous.BranchSnapshot}
+			next.Handoffs = append(next.Handoffs, api.Handoff{At: now, FromGeneration: previous.Generation, ToGeneration: next.Generation, FromClient: previous.ClientID, ToClient: h.clientID, Owner: next.Owner, Decision: input.Request.Decision})
+			next.TokenHash = tokenHash(p.server.token(p.info.ID, next.TaskID, next.ExecutionID, next.Generation))
+			orders, err = p.supersedeOrdersTx(&tx.ReadTx, previous, "a coordinator recovery")
+			if err != nil {
 				return err
 			}
-			checkpoint, ok := tx.OperationResult().(board.CoordinatorCheckpoint)
-			if !ok {
-				return apiError(api.CodeInternal, "recovery producer omitted its checkpoint result")
+			checkpoint, err = tx.RecoverCoordinatorFull(input.Request, input.ObservedRevision)
+			if err != nil {
+				return err
 			}
-			after, err := tx.StagedSnapshot(next.TaskID)
+			after, err := tx.Snapshot(next.TaskID)
 			if err != nil {
 				return err
 			}
@@ -187,7 +156,7 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 				return apiError(api.CodeInternal, "lost recovery did not reset its member")
 			}
 			next.LaunchRevision = after.Revision
-			if err := stageJSON(tx, "claims/"+next.TaskID+".json", next); err != nil {
+			if err := p.writeClaimTx(tx, next); err != nil {
 				return err
 			}
 			recoverActor := scope.eventActor("")
@@ -224,9 +193,8 @@ func (p *project) recoverLostMember(ctx context.Context, scope receiptScope, inp
 			if err := outbox.stage(p, tx); err != nil {
 				return err
 			}
-			return p.stageOperationReceipt(tx, scope, operation, input, checkpoint)
-		}}
-		checkpoint, err := board.RecoverCoordinatorWithTransaction(ctx, p.board, input.Request, input.ObservedRevision, extension)
+			return p.stageOperationReceiptTx(tx, scope, operation, input, checkpoint)
+		})
 		if err == nil {
 			p.orderPublished(orders)
 		}

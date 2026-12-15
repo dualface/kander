@@ -11,15 +11,17 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-func groupClaimName(group string) string { return "group-claims/" + group + ".json" }
-func (p *project) readGroupClaim(group string) (claimRecord, bool, error) {
-	var claim claimRecord
-	found, err := readJSON(p.root, servicePath(groupClaimName(group)), &claim)
-	return claim, found, err
+func (p *project) requireGroupTx(r *board.ReadTx, group string, h holder) (claimRecord, error) {
+	c, err := p.groupLeaseTx(r, group, h)
+	if err != nil {
+		return claimRecord{}, err
+	}
+	if !c.step(requireGroupEvent) {
+		return c.record, c.holderError()
+	}
+	return c.record, nil
 }
 
-// requireGroup checks that h is the current holder of the group lease. The
-// decision is the group kernel's require event (group_lease_kernel.go).
 func (p *project) requireGroup(group string, h holder) (claimRecord, error) {
 	c, err := p.groupLease(group, h)
 	if err != nil {
@@ -30,27 +32,37 @@ func (p *project) requireGroup(group string, h holder) (claimRecord, error) {
 	}
 	return c.record, nil
 }
-func (p *project) groupView(ctx context.Context, group string) (api.GroupView, error) {
+
+func (p *project) groupViewTx(r *board.ReadTx, group string) (api.GroupView, error) {
 	value := api.GroupView{GroupID: group}
-	checkpoint, found, err := board.LookupCoordinatorCheckpoint(ctx, p.board, group)
+	checkpoint, found, err := r.LookupCoordinatorCheckpoint(group)
 	if err != nil {
 		return value, err
 	}
 	if found {
 		value.Checkpoint = &checkpoint
 	}
-	claim, found, err := p.readGroupClaim(group)
+	claim, found, err := p.readGroupClaimTx(r, group)
 	if err == nil && found {
 		value.Claim = p.groupClaimView(claim)
 	}
 	return value, err
 }
+
+func (p *project) groupView(ctx context.Context, group string) (api.GroupView, error) {
+	var value api.GroupView
+	err := p.readTx(ctx, func(r *board.ReadTx) error {
+		var e error
+		value, e = p.groupViewTx(r, group)
+		return e
+	})
+	return value, err
+}
+
 func (p *project) claimGroup(ctx context.Context, scope receiptScope, group, client string, input api.GroupClaim, h holder) outcome {
 	if !api.ValidIdentity(input.ExecutionID) || !api.ValidIdentity(client) || input.Request.GroupID != group {
 		return outcome{err: apiError(api.CodeInvalidRequest, "invalid coordinator execution identity")}
 	}
-	// The policy context is checked, never part of the claim identity: a
-	// resend of the same key after a policy refresh is the same group claim.
 	revision, branchMode := input.PolicyRevision, input.BranchMode
 	input.PolicyRevision, input.BranchMode = 0, ""
 	if err := p.lockBoard(); err != nil {
@@ -65,62 +77,44 @@ func (p *project) claimGroup(ctx context.Context, scope receiptScope, group, cli
 		return p.checkSnapshotClaim(p.groupClaimCreatesSnapshot(group), revision, branchMode)
 	}
 	out := p.idempotentChecked(scope, operation, input, check, func() outcome {
-		previous, found, err := p.readGroupClaim(group)
-		if err != nil {
-			return outcome{err: err}
-		}
-		// The first group claim of a group fixes its branch model; every later
-		// generation carries it on.
-		snapshot := previous.BranchSnapshot
-		if !found {
-			if snapshot, err = p.newBranchSnapshot(api.BranchSnapshotGroup, branchMode); err != nil {
-				return outcome{err: err}
-			}
-		}
-		reuse, err := p.groupClaim(previous, found, client, input, h, "the coordinator lease is still active")
-		if err != nil {
-			return outcome{err: err}
-		}
-		claim := previous
-		if !reuse {
-			now := p.server.now()
-			claim = claimRecord{TaskID: group, ClientID: client, ExecutionID: input.ExecutionID, Owner: input.Request.Owner, Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl), Handoffs: previous.Handoffs, BranchSnapshot: snapshot}
-			if found {
-				claim.Handoffs = append(claim.Handoffs, api.Handoff{At: now, FromGeneration: previous.Generation, ToGeneration: claim.Generation, FromClient: previous.ClientID, ToClient: client, Owner: claim.Owner, Decision: input.Decision})
-			}
-			claim.TokenHash = tokenHash(p.server.token(p.info.ID, "group:"+group, claim.ExecutionID, claim.Generation))
-		}
-		request := input.Request
-		request.Token = "coordinator-" + tokenHash(claim.ExecutionID+":"+strconv.FormatUint(claim.Generation, 10))
-		extension := board.TransactionExtension{Groups: []string{serviceGroup}, Published: p.indexPublication, Before: func(*board.Transaction) error {
-			current, exists, err := p.readGroupClaim(group)
+		var grant api.GroupGrant
+		err := p.writeTx(ctx, func(tx *board.Tx) error {
+			previous, found, err := p.readGroupClaimTx(&tx.ReadTx, group)
 			if err != nil {
 				return err
 			}
-			if exists != found || current.Generation != previous.Generation {
-				return apiError(api.CodeLeaseInvalid, "coordinator changed before claim transaction")
+			snapshot := previous.BranchSnapshot
+			if !found {
+				if snapshot, err = p.newBranchSnapshot(api.BranchSnapshotGroup, branchMode); err != nil {
+					return err
+				}
 			}
-			if _, err := p.groupClaim(current, exists, client, input, h, "coordinator lease became active before takeover"); err != nil {
+			reuse, err := p.groupClaim(previous, found, client, input, h, "the coordinator lease is still active")
+			if err != nil {
 				return err
 			}
-			// A reuse refreshes the lease like a renewal, also after it lapsed.
 			now := p.server.now()
-			claim.RenewedAt, claim.ExpiresAt = now, now.Add(p.server.ttl)
-			if !reuse && found {
-				claim.Handoffs[len(claim.Handoffs)-1].At = now
+			claim := previous
+			if !reuse {
+				claim = claimRecord{TaskID: group, ClientID: client, ExecutionID: input.ExecutionID, Owner: input.Request.Owner, Generation: previous.Generation + 1, Status: api.ClaimActive, RenewedAt: now, ExpiresAt: now.Add(p.server.ttl), Handoffs: previous.Handoffs, BranchSnapshot: snapshot}
+				if found {
+					claim.Handoffs = append(claim.Handoffs, api.Handoff{At: now, FromGeneration: previous.Generation, ToGeneration: claim.Generation, FromClient: previous.ClientID, ToClient: client, Owner: claim.Owner, Decision: input.Decision})
+				}
+				claim.TokenHash = tokenHash(p.server.token(p.info.ID, "group:"+group, claim.ExecutionID, claim.Generation))
+			} else {
+				claim.RenewedAt, claim.ExpiresAt = now, now.Add(p.server.ttl)
 			}
-
-			return nil
-		}, After: func(tx *board.Transaction) error {
-			checkpoint, ok := tx.OperationResult().(board.CoordinatorCheckpoint)
-			if !ok {
-				return apiError(api.CodeInternal, "coordinator producer omitted its result")
+			request := input.Request
+			request.Token = "coordinator-" + tokenHash(claim.ExecutionID+":"+strconv.FormatUint(claim.Generation, 10))
+			checkpoint, err := tx.ClaimCoordinatorFull(request)
+			if err != nil {
+				return err
 			}
-			if err := stageJSON(tx, groupClaimName(group), claim); err != nil {
+			if err := p.writeGroupClaimTx(tx, group, claim); err != nil {
 				return err
 			}
 			if !reuse {
-				ev, err := newGroupClaimedEvent(p.info, group, claim, p.policyView().Revision, found, scope.origin, scope.eventActor(cmp.Or(claim.Owner, client)), p.server.now())
+				ev, err := newGroupClaimedEvent(p.info, group, claim, p.policyView().Revision, found, scope.origin, scope.eventActor(cmp.Or(claim.Owner, client)), now)
 				if err != nil {
 					return err
 				}
@@ -128,13 +122,13 @@ func (p *project) claimGroup(ctx context.Context, scope receiptScope, group, cli
 					return err
 				}
 			}
-			return p.stageOperationReceipt(tx, scope, operation, input, api.GroupGrant{GroupID: group, Checkpoint: checkpoint, Claim: *p.groupClaimView(claim), RenewInterval: api.DurationOf(p.server.renew), TTL: api.DurationOf(p.server.ttl)})
-		}}
-		checkpoint, err := board.ClaimCoordinatorWithTransaction(ctx, p.board, request, extension)
+			grant = api.GroupGrant{GroupID: group, Checkpoint: checkpoint, Claim: *p.groupClaimView(claim), RenewInterval: api.DurationOf(p.server.renew), TTL: api.DurationOf(p.server.ttl)}
+			return p.stageOperationReceiptTx(tx, scope, operation, input, grant)
+		})
 		if err != nil {
 			return outcome{err: err}
 		}
-		return outcome{status: http.StatusOK, body: api.GroupGrant{GroupID: group, Checkpoint: checkpoint, Claim: *p.groupClaimView(claim), RenewInterval: api.DurationOf(p.server.renew), TTL: api.DurationOf(p.server.ttl)}}
+		return outcome{status: http.StatusOK, body: grant}
 	}, func() (outcome, bool) { return outcome{}, false })
 	if out.err == nil && out.status == http.StatusOK {
 		raw, err := json.Marshal(out.body)
@@ -150,14 +144,15 @@ func (p *project) claimGroup(ctx context.Context, scope receiptScope, group, cli
 	}
 	return out
 }
+
 func (p *project) renewGroup(group string, h holder) (api.Renewal, error) {
 	if err := p.lockBoard(); err != nil {
 		return api.Renewal{}, err
 	}
 	defer p.unlockBoard()
 	var claim claimRecord
-	err := p.boardTransaction(board.LockScope{Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
-		c, err := p.groupLease(group, h)
+	err := p.writeTx(context.Background(), func(tx *board.Tx) error {
+		c, err := p.groupLeaseTx(&tx.ReadTx, group, h)
 		if err != nil {
 			return err
 		}
@@ -167,7 +162,7 @@ func (p *project) renewGroup(group string, h holder) (api.Renewal, error) {
 		claim = c.record
 		claim.RenewedAt = p.server.now()
 		claim.ExpiresAt = claim.RenewedAt.Add(p.server.ttl)
-		return stageJSON(tx, groupClaimName(group), claim)
+		return p.writeGroupClaimTx(tx, group, claim)
 	})
 	if err != nil {
 		return api.Renewal{}, err

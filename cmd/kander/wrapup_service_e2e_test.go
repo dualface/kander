@@ -29,9 +29,6 @@ func wrapUpGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// startGitlessServer runs the complete binary's server command as a child
-// whose working directory is no checkout and whose PATH holds no Git, so any
-// server-side Git call fails the scenario.
 func startGitlessServer(t *testing.T) (string, string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -100,8 +97,6 @@ func openWrapUpSession(t *testing.T, cfg *config.Config, home, dir string) *remo
 	return session
 }
 
-// newWrapUpScenario delivers one group member through the gitless service:
-// a published delivery, a closed joint review and a final integration.
 func newWrapUpScenario(t *testing.T, targetBranch string) *wrapUpScenario {
 	t.Helper()
 	target, data := startGitlessServer(t)
@@ -185,7 +180,7 @@ func newWrapUpScenario(t *testing.T, targetBranch string) *wrapUpScenario {
 	if err := s.holder.SaveCredential(s.credential); err != nil {
 		t.Fatal(err)
 	}
-	// A wrap-up notify reaches only an executor a launcher started whose start ended.
+
 	if _, err := s.holder.Project.Execution(ctx, "", s.task, api.ExecutionUpdate{Action: api.ExecutionConfirm}, *s.credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +240,6 @@ func (s *wrapUpScenario) closeReview() {
 	}
 }
 
-// notify runs the coordinator's real CLI entrance with one evidence file.
 func (s *wrapUpScenario) notify(id string, git map[string]any) commandResult {
 	t := s.t
 	t.Setenv(remote.EnvClientHome, s.coordinatorClientDir)
@@ -271,7 +265,7 @@ func (s *wrapUpScenario) requests() []api.CollabRequest {
 func TestGitlessServiceCompletesDistributedWrapUpFromAnotherCheckout(t *testing.T) {
 	s := newWrapUpScenario(t, "v2")
 	ctx := t.Context()
-	// The pre-fix documented shape: no published integration identity.
+
 	legacy := map[string]any{"cwd": s.first, "source_commit": s.commit, "target_commit": s.final.ObservedTarget, "target_ref": "refs/heads/v2", "author": "coordinator", "basis": "verified final integration"}
 	out := s.notify("legacy-shape-wrap", legacy)
 	if out.code == 0 || !strings.Contains(out.stderr, "integration_id, integration_execution, integration_generation") || !strings.Contains(out.stderr, "integration-show refs/heads/v2") || strings.Contains(out.stderr, "Integration remains unresolved") {
@@ -339,12 +333,11 @@ func TestGitlessServiceCompletesDistributedWrapUpFromAnotherCheckout(t *testing.
 	if _, err := s.holder.Project.PutDocument(ctx, "wrap-report", s.task, api.Document{Path: "report.md", Text: "Integrated through the published receipt; the execution worktree was removed before completion.", ExpectedRevision: accepted.Revision, Authorization: prepared.Authorization}, s.credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
-	// The holder records that nothing stays unresolved; a card started after the
-	// residual ledger's activation needs it before done.
+
 	if _, err := s.holder.Client.Project(s.holder.Info.ID).RecordResiduals(ctx, "wrap-residuals", s.task, api.ResidualRecord{None: true, Authorization: prepared.Authorization}, s.credential.Claim()); err != nil {
 		t.Fatal(err)
 	}
-	// Cleanup removes the recorded execution worktree before completion.
+
 	if err := os.RemoveAll(s.exec); err != nil {
 		t.Fatal(err)
 	}
@@ -374,9 +367,7 @@ func TestGitlessServiceCompletesDistributedWrapUpFromAnotherCheckout(t *testing.
 	if again := s.requests(); again[0].Revision != settled[0].Revision {
 		t.Fatalf("replay rewrote the settled request: %+v", again)
 	}
-	// A server before this fix left the request accepted after completion. The
-	// exact completed receipt settles it without a takeover of the done card,
-	// from any client; another payload neither replays nor settles.
+
 	s.rewindRequest(settled[0])
 	if _, err := s.coordinator.Project.Move(ctx, "forged-replay", s.task, api.Move{State: "done", Result: "completed", Authorization: prepared.Authorization, DeliveryCommit: s.base}, nil); err == nil {
 		t.Fatal("replay with another delivery commit accepted")
@@ -392,32 +383,30 @@ func TestGitlessServiceCompletesDistributedWrapUpFromAnotherCheckout(t *testing.
 	}
 }
 
-// rewindRequest restores the bytes an earlier server left: the settled
-// request back in accepted.
 func (s *wrapUpScenario) rewindRequest(request api.CollabRequest) {
 	t := s.t
-	var path string
-	err := filepath.WalkDir(s.data, func(name string, entry os.DirEntry, err error) error {
-		if err == nil && entry.Name() == request.ID+".json" && filepath.Base(filepath.Dir(filepath.Dir(name))) == "requests" {
-			path = name
-		}
-		return err
-	})
-	if err != nil || path == "" {
-		t.Fatalf("request file: %q %v", path, err)
+	dbPaths, err := filepath.Glob(filepath.Join(s.data, "projects", "*", board.ProjectStoreFilename))
+	if err != nil || len(dbPaths) != 1 {
+		t.Fatalf("project sqlite: %v %v", dbPaths, err)
 	}
+	store, err := board.OpenStore(dbPaths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
 	request.Status, request.Note, request.Revision = api.RequestAccepted, "holder prepared the proposed dispatch; business acceptance still requires its receipt", request.Revision-1
 	data, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	docPath := "requests/" + request.TaskID + "/" + request.ID + ".json"
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
+		return tx.PutGroupDocument("00000000-service-group", docPath, append(data, '\n'))
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// A published integration can target any valid non-group head. A wrap-up
-// using its receipt must still match the member's frozen card contract.
 func TestDistributedWrapUpRejectsReceiptForAnotherIntegrationTarget(t *testing.T) {
 	s := newWrapUpScenario(t, "release/v2")
 	git := map[string]any{

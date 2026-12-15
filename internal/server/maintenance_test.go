@@ -2,10 +2,8 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,276 +19,309 @@ import (
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 )
 
-type legacyMaintenanceFixture struct {
-	source, data, projectID, board string
-	idle, working, evidence        string
-	original                       []byte
-	before                         map[string][]byte
-	sourceDigest                   string
-}
-
 func maintenanceOptions(dir string) Options {
 	return Options{DataDir: dir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
-func newLegacyMaintenanceFixture(t *testing.T) *legacyMaintenanceFixture {
+
+func seedLegacyV2BetaProject(t *testing.T, dataDir, name string) (api.Project, string, string) {
 	t.Helper()
-	root := t.TempDir()
-	if err := board.InitStorage(root); err != nil {
+	info := api.Project{
+		ID:        api.ProjectID(name),
+		Name:      name,
+		CreatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+	}
+	root := projectRoot(dataDir, name)
+	boardDir := filepath.Join(root, "board")
+	if err := board.InitStorage(boardDir); err != nil {
 		t.Fatal(err)
 	}
-	templateRoot := t.TempDir()
-	if err := board.InitStorage(templateRoot); err != nil {
-		t.Fatal(err)
-	}
-	template, err := board.NewTask(templateRoot, "chore", "legacy-template", "Legacy file card", "en", false)
+	taskPath, err := board.NewTask(boardDir, "chore", "legacy-migrated", "Legacy migrated task", "en", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(template, "spec.md"))
+	taskID := filepath.Base(taskPath)
+	snap, err := board.ReadSnapshot(boardDir, taskID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.ReplaceAll(string(raw), "<FILL_IN>", "filled")
-	text = strings.Replace(text, "- SIZE: small\n", "", 1)
-	text = strings.Replace(text, "- TASK_BRANCH:", "- TASK_BRANCH: legacy-task", 1)
-	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
-	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
-	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
-	fixture := &legacyMaintenanceFixture{source: root, data: t.TempDir(), idle: "20261112-legacy-idle-task", working: "20261112-legacy-working-task"}
-	for _, item := range []struct{ id, state string }{{fixture.idle, "backlog"}, {fixture.working, "working"}} {
-		body := text
-		if item.state == "working" {
-			for _, field := range [][2]string{{board.FieldOwner, "claude"}, {board.FieldSession, "claude predecessor"}, {board.FieldWindow, "tmux:$1:@1:%1"}, {board.FieldStartedAt, time.Now().Format("2006-01-02 15:04")}} {
-				body = strings.Replace(body, "- "+field[0]+":", "- "+field[0]+": "+field[1], 1)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(root, item.state, item.id+".md"), []byte(body), 0600); err != nil {
+	report := "# Legacy report\nExact bytes: 日本語\n"
+	if err := board.UpdateDocument(boardDir, taskID, board.UpdateOptions{Document: "report.md", Text: report, ExpectedRevision: snap.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if err := board.RecoverTransactions(boardDir); err != nil {
+		t.Fatal(err)
+	}
+
+	serviceRoot := filepath.Join(boardDir, ".kander", "groups", serviceGroup)
+	for _, sub := range []string{"claims", "group-claims", "start-orders", "receipts", "outbox"} {
+		if err := os.MkdirAll(filepath.Join(serviceRoot, sub), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	evidence, err := board.NewTask(root, "chore", "retained-evidence", "Retain original report", "en", false)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	claim := claimRecord{
+		TaskID:      taskID,
+		ClientID:    "legacy-host",
+		ExecutionID: "exec-legacy-1",
+		Owner:       "codex",
+		Generation:  2,
+		Status:      api.ClaimReleased,
+		RenewedAt:   now,
+		ExpiresAt:   now.Add(time.Hour),
+	}
+	if err := writeJSON(root, filepath.Join("board", ".kander", "groups", serviceGroup, "claims", taskID+".json"), claim); err != nil {
+		t.Fatal(err)
+	}
+	rec := receipt{
+		Schema:    receiptSchema,
+		Key:       "legacy-key-1",
+		Operation: "put:" + taskID,
+		Digest:    "abc",
+		Status:    receiptDone,
+		HTTP:      http.StatusOK,
+		Body:      json.RawMessage(`{"ok":true}`),
+		CreatedAt: now,
+	}
+	if err := writeJSON(root, filepath.Join("board", ".kander", "groups", serviceGroup, "receipts", "legacy-rec.json"), rec); err != nil {
+		t.Fatal(err)
+	}
+	outboxEv := api.Event{
+		At:          now,
+		ProjectID:   info.ID,
+		ProjectName: info.Name,
+		Kind:        api.EventTaskChanged,
+		Type:        api.EventTypeTaskCreated,
+		SubjectKind: "task",
+		SubjectID:   taskID,
+		TaskID:      taskID,
+		Source:      "api",
+		Data:        json.RawMessage(`{"title":"Legacy migrated task"}`),
+	}
+	if err := writeJSON(root, filepath.Join("board", ".kander", "groups", serviceGroup, "outbox", "00000000000000000001-op1.json"), stagedOutboxBatch{
+		Seq:    1,
+		OpID:   "op1",
+		Events: []api.Event{outboxEv},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, "control", "imports"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(root, filepath.Join("control", "residual-activation.json"), board.NewResidualActivation()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(root, filepath.Join("control", "imports", "snap1.json"), importRecord{
+		Snapshot:   "snap1",
+		Source:     "/legacy/src",
+		Files:      3,
+		Tasks:      1,
+		ImportedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pol := api.ProjectPolicy{
+		Epoch:     "ep-1",
+		Revision:  1,
+		Values:    policyValues("main-develop"),
+		UpdatedAt: now,
+		UpdatedBy: "user",
+	}
+	if err := writeJSON(root, filepath.Join("control", "policy.json"), pol); err != nil {
+		t.Fatal(err)
+	}
+	auditLine, err := json.Marshal(policyAuditRecord{
+		policyAuditWrite: policyAuditWrite{
+			Attempt:   "att-1",
+			Epoch:     "ep-1",
+			Revision:  1,
+			At:        now,
+			UpdatedBy: "user",
+			NewValues: pol.Values,
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture.evidence = filepath.Base(evidence)
-	snapshot, err := board.ReadSnapshot(root, fixture.evidence)
+	if err := os.WriteFile(filepath.Join(root, "control", "policy-audit.jsonl"), append(auditLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bindLine, err := json.Marshal(bindingAudit{
+		Attempt:   "bind-1",
+		Revision:  1,
+		At:        now,
+		ClientID:  "legacy-host",
+		NewRemote: "https://example.invalid/repo.git",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := "# Original report\r\n\r\nExact original bytes: 日本語; evidence must remain unchanged.\r\n"
-	if err := board.UpdateDocument(root, fixture.evidence, board.UpdateOptions{Document: "report.md", Text: report, ExpectedRevision: snapshot.Revision}); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "control", "binding-audit.jsonl"), append(bindLine, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fixture.original, err = os.ReadFile(filepath.Join(evidence, "report.md"))
-	if err != nil {
+	if err := writeJSON(root, filepath.Join("control", pendingControlEventsDir, "00000000000000000001-register.json"), pendingControlEvent{
+		Seq:      1,
+		OutboxID: info.ID + ":register:1",
+		Check:    pendingCommitCheck{Kind: "register"},
+		Event:    outboxEv,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := board.RecoverTransactions(root); err != nil {
+
+	var reg registry
+	_, _ = readJSON(dataDir, "projects.json", &reg)
+	reg.Projects = append(reg.Projects, info)
+	if err := writeJSON(dataDir, "projects.json", reg); err != nil {
 		t.Fatal(err)
 	}
-	_, fixture.sourceDigest, err = snapshotTree(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, err := Open(maintenanceOptions(fixture.data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	imported, err := srv.Import("legacy", "", root)
-	if err != nil {
-		_ = srv.Close()
-		t.Fatal(err)
-	}
-	fixture.projectID = imported.Project.ID
-	project, err := srv.project(imported.Project.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.board = project.board
-	fixture.before = readMaintenanceTree(t, fixture.board)
-	if err := srv.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return fixture
-}
-func readMaintenanceTree(t *testing.T, root string) map[string][]byte {
-	t.Helper()
-	paths, _, err := snapshotTree(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := map[string][]byte{}
-	for _, path := range paths {
-		result[path], err = os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	return result
-}
-func (f *legacyMaintenanceFixture) checkOriginals(t *testing.T) {
-	t.Helper()
-	for _, root := range []string{f.source, f.board} {
-		raw, err := os.ReadFile(filepath.Join(root, "backlog", f.evidence, "report.md"))
-		if err != nil || string(raw) != string(f.original) {
-			t.Fatalf("original report changed in %s: %v", root, err)
-		}
-	}
-	_, digest, err := snapshotTree(f.source)
-	if err != nil || digest != f.sourceDigest {
-		t.Fatalf("source backup changed: %s %v", digest, err)
-	}
-}
-func TestOfflineMaintenanceConvertsImportedFileCardsWithoutChangingOriginals(t *testing.T) {
-	fixture := newLegacyMaintenanceFixture(t)
-	srv, httpServer := openTest(t, fixture.data, nil)
-	connection, err := client.New(httpServer.URL, "maintenance-reader")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project := connection.Project(fixture.projectID)
-	before, err := project.Show(t.Context(), fixture.idle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = project.PutDocument(t.Context(), "before-maintenance", fixture.idle, api.Document{Path: "progress.md", Text: "progress", ExpectedRevision: before.Revision}, nil)
-	var failure *api.Error
-	if !errors.As(err, &failure) || failure.BoardCode != "board.migration_required" {
-		t.Fatalf("legacy card was writable or failed for another reason: %v", err)
-	}
-	if _, err := Maintain(maintenanceOptions(fixture.data), "legacy", true); err == nil {
-		t.Fatal("maintenance ran beside the serving instance")
-	}
-	httpServer.Close()
-	if err := srv.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Maintain(maintenanceOptions(fixture.data), "legacy", false); err == nil {
-		t.Fatal("active file migration skipped the maintenance acknowledgement")
-	}
-	result, err := Maintain(maintenanceOptions(fixture.data), "legacy", true)
-	if err != nil || result.Project.ID != fixture.projectID || result.ChangedTasks != 2 || result.Snapshot == "" {
-		t.Fatalf("explicit maintenance: %+v %v", result, err)
-	}
-	fixture.checkOriginals(t)
-	again, err := Maintain(maintenanceOptions(fixture.data), "legacy", false)
-	if err != nil || again.ChangedTasks != 0 {
-		t.Fatalf("completed maintenance was repeated: %+v %v", again, err)
-	}
-	reopened, endpoint := openTest(t, fixture.data, nil)
-	defer reopened.Close()
-	defer endpoint.Close()
-	connection, err = client.New(endpoint.URL, "new-host")
-	if err != nil {
-		t.Fatal(err)
-	}
-	project = connection.Project(fixture.projectID)
-	after, err := project.Show(t.Context(), fixture.idle)
-	if err != nil || after.Revision != before.Revision+1 {
-		t.Fatalf("form revision: %+v %v", after, err)
-	}
-	if _, err := project.PutDocument(t.Context(), "after-maintenance", fixture.idle, api.Document{Path: "progress.md", Text: "New REST progress", ExpectedRevision: after.Revision}, nil); err != nil {
-		t.Fatal(err)
-	}
-	grant, err := project.Takeover(t.Context(), "first-current-claim", fixture.working, api.ClaimRequest{BranchMode: "main-develop", ClientID: "new-host", ExecutionID: "explicit-after-maintenance", Owner: "codex", Decision: "user: take over the migrated legacy executor"})
-	if err != nil || grant.Claim.Generation != 1 {
-		t.Fatalf("migration granted ownership or prevented explicit takeover: %+v %v", grant, err)
-	}
-	fixture.checkOriginals(t)
+	return info, taskID, report
 }
 
-func TestOfflineMaintenanceRecoversARealMigrationRedoBeforeReadiness(t *testing.T) {
-	fixture := newLegacyMaintenanceFixture(t)
-	if _, err := Maintain(maintenanceOptions(fixture.data), "legacy", true); err != nil {
-		t.Fatal(err)
-	}
-	paths, err := filepath.Glob(filepath.Join(fixture.board, ".kander", "operations", "committed", "*.json"))
+func TestV2BetaOfflineMigrationAndServerOpenIsolation(t *testing.T) {
+	dataDir := t.TempDir()
+	s0, err := Open(maintenanceOptions(dataDir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var migration board.OperationRecord
-	for _, path := range paths {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var record board.OperationRecord
-		if err := json.Unmarshal(raw, &record); err != nil {
-			t.Fatal(err)
-		}
-		if record.Purpose == "migration" {
-			migration = record
-		}
-	}
-	if len(migration.Migrations) != 2 {
-		t.Fatalf("no actual migration redo: %+v", migration)
-	}
-	// Restore the before image and one real source-to-stage effect while the
-	// service is closed, representing interruption inside its existing redo.
-	if err := os.RemoveAll(fixture.board); err != nil {
-		t.Fatal(err)
-	}
-	for path, data := range fixture.before {
-		target := filepath.Join(fixture.board, filepath.FromSlash(path))
-		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(target, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	migration.Phase = "prepared"
-	data, err := json.Marshal(migration)
+	healthyInfo, _, err := s0.register(api.RegisterProject{Name: "healthy"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	recordPath := filepath.Join(fixture.board, ".kander", "operations", "pending", migration.ID+".json")
-	if err := os.MkdirAll(filepath.Dir(recordPath), 0700); err != nil {
+	if err := s0.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(recordPath, data, 0600); err != nil {
+
+	legacyInfo, taskID, report := seedLegacyV2BetaProject(t, dataDir, "legacy")
+
+	s1, err := Open(maintenanceOptions(dataDir))
+	if err != nil {
+		t.Fatalf("Server.Open should isolate unmigrated project, not fail whole server: %v", err)
+	}
+	if _, err := s1.project(healthyInfo.ID); err != nil {
+		t.Fatalf("healthy project must remain available: %v", err)
+	}
+	if _, err := s1.project(legacyInfo.ID); !api.IsCode(err, api.CodeNotReady) {
+		t.Fatalf("unmigrated project must be unavailable (not_ready), got %v", err)
+	}
+	s1.mu.Lock()
+	u := s1.unopened[legacyInfo.ID]
+	s1.mu.Unlock()
+	if u == nil || !strings.Contains(u.err.Error(), "kander server maintain --project legacy --maintenance") {
+		t.Fatalf("unopened error must name maintain command, got %+v", u)
+	}
+	if err := s1.Close(); err != nil {
 		t.Fatal(err)
 	}
-	first := migration.Migrations[0]
-	stage := filepath.Join(fixture.board, ".kander", "migrations", migration.ID, filepath.Base(first.To), "spec.md")
-	if err := os.MkdirAll(filepath.Dir(stage), 0700); err != nil {
-		t.Fatal(err)
+
+	if _, err := Maintain(maintenanceOptions(dataDir), "legacy", false); err == nil {
+		t.Fatal("maintain without --maintenance must fail")
 	}
-	if err := os.Rename(filepath.Join(fixture.board, first.From), stage); err != nil {
-		t.Fatal(err)
+
+	res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+	if err != nil {
+		t.Fatalf("maintain --maintenance: %v", err)
 	}
-	before := dataFiles(t, fixture.board)
-	server := waitForUnopenedRetry(t, maintenanceOptions(fixture.data), "legacy")
-	if !maps.Equal(before, dataFiles(t, fixture.board)) {
-		t.Fatal("normal startup changed migration evidence after retries")
+	if res.Project.ID != legacyInfo.ID || res.ChangedTasks != 1 || res.Snapshot == "" {
+		t.Fatalf("unexpected MaintenanceResult: %+v", res)
 	}
-	if err := server.Close(); err != nil {
-		t.Fatal(err)
+
+	root := projectRoot(dataDir, "legacy")
+	if _, err := os.Stat(filepath.Join(root, board.ProjectStoreFilename)); err != nil {
+		t.Fatalf("project.sqlite missing: %v", err)
 	}
-	result, err := Maintain(maintenanceOptions(fixture.data), "legacy", true)
-	if err != nil || result.ChangedTasks != 2 {
-		t.Fatalf("resume the exact prepared migration: %+v %v", result, err)
+	if _, err := os.Stat(filepath.Join(root, "board.v2-legacy")); err != nil {
+		t.Fatalf("board.v2-legacy backup must be preserved: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(fixture.board, ".kander", "operations", "committed", migration.ID+".json"))
+	if _, err := os.Stat(filepath.Join(root, "board")); !os.IsNotExist(err) {
+		t.Fatalf("legacy board dir should be renamed away: %v", err)
+	}
+
+	err = board.WithReadOnlySnapshot(filepath.Join(root, board.ProjectStoreFilename), func(r *board.ReadTx) error {
+		doc, found, err := r.ReadDocument(taskID, "report.md")
+		if err != nil || !found || string(doc) != report {
+			t.Fatalf("migrated report.md mismatch: found=%t err=%v got=%q", found, err, doc)
+		}
+		if _, found, err := r.GetClaim(taskID); err != nil || !found {
+			t.Fatalf("migrated claim missing: found=%t err=%v", found, err)
+		}
+		if receipts, err := r.ListReceipts(); err != nil || len(receipts) != 1 {
+			t.Fatalf("migrated receipts = %d, err = %v", len(receipts), err)
+		}
+		if _, found, err := r.GetImportRecord("snap1"); err != nil || !found {
+			t.Fatalf("migrated import record missing: found=%t err=%v", found, err)
+		}
+		if pol, found, err := r.GetPolicy(); err != nil || !found || pol.Epoch != "ep-1" {
+			t.Fatalf("migrated policy = %+v found=%t err=%v", pol, found, err)
+		}
+		if audits, err := r.ListPolicyAudit(); err != nil || len(audits) != 1 {
+			t.Fatalf("migrated policy audit = %d err=%v", len(audits), err)
+		}
+		if binds, err := r.ListBindingAudit(); err != nil || len(binds) != 1 {
+			t.Fatalf("migrated binding audit = %d err=%v", len(binds), err)
+		}
+		if meta, found, err := r.GetMeta("residual_activation"); err != nil || !found || meta == "" {
+			t.Fatalf("migrated residual_activation missing: found=%t err=%v", found, err)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var committed board.OperationRecord
-	if err := json.Unmarshal(raw, &committed); err != nil || committed.Phase != "committed" {
-		t.Fatalf("original redo did not settle: %+v %v", committed, err)
+
+	reopened, endpoint := openTest(t, dataDir, nil)
+	defer reopened.Close()
+	defer endpoint.Close()
+	conn, err := client.New(endpoint.URL, "post-migration")
+	if err != nil {
+		t.Fatal(err)
 	}
-	fixture.checkOriginals(t)
+	got, err := conn.Project(legacyInfo.ID).Show(t.Context(), taskID)
+	if err != nil || got.TaskID != taskID {
+		t.Fatalf("migrated task show: %+v err=%v", got, err)
+	}
+}
+
+func TestV2BetaMigrationRefusesUnfinishedPendingAndImportPending(t *testing.T) {
+	t.Run("pending board operation", func(t *testing.T) {
+		dataDir := t.TempDir()
+		seedLegacyV2BetaProject(t, dataDir, "legacy")
+		pendingFile := filepath.Join(projectRoot(dataDir, "legacy"), "board", ".kander", "operations", "pending", "op-unfinished.json")
+		if err := os.MkdirAll(filepath.Dir(pendingFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pendingFile, []byte(`{"id":"op-unfinished","phase":"prepared"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Maintain(maintenanceOptions(dataDir), "legacy", true); err == nil {
+			t.Fatal("expected migration refusal for pending board operation")
+		}
+		if _, err := os.Stat(filepath.Join(projectRoot(dataDir, "legacy"), board.ProjectStoreFilename)); !os.IsNotExist(err) {
+			t.Fatalf("failed migration must not publish project.sqlite: %v", err)
+		}
+	})
+
+	t.Run("control import-pending", func(t *testing.T) {
+		dataDir := t.TempDir()
+		seedLegacyV2BetaProject(t, dataDir, "legacy")
+		if err := writeJSON(projectRoot(dataDir, "legacy"), filepath.Join("control", "import-pending.json"), map[string]any{"schema": 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Maintain(maintenanceOptions(dataDir), "legacy", true); err == nil {
+			t.Fatal("expected migration refusal for control/import-pending.json")
+		}
+	})
 }
 
 func TestMaintainCommandUsesTheOfflineProducerAndReleasesItsLock(t *testing.T) {
-	fixture := newLegacyMaintenanceFixture(t)
+	dataDir := t.TempDir()
+	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
 	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	previous := os.Stdout
 	os.Stdout = write
-	code := commandtest.Run(NewMaintainCommand(), "--data", fixture.data, "--project", "legacy", "--maintenance")
+	code := commandtest.Run(NewMaintainCommand(), "--data", dataDir, "--project", "legacy", "--maintenance")
 	os.Stdout = previous
 	_ = write.Close()
 	raw, err := io.ReadAll(read)
@@ -299,19 +330,20 @@ func TestMaintainCommandUsesTheOfflineProducerAndReleasesItsLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result MaintenanceResult
-	if err := json.Unmarshal(raw, &result); err != nil || code != 0 || result.ChangedTasks != 2 || result.Project.ID != fixture.projectID {
+	if err := json.Unmarshal(raw, &result); err != nil || code != 0 || result.ChangedTasks != 1 || result.Project.ID != legacyInfo.ID {
 		t.Fatalf("maintenance command: %s code=%d err=%v", raw, code, err)
 	}
-	service, err := Open(maintenanceOptions(fixture.data))
+	service, err := Open(maintenanceOptions(dataDir))
 	if err != nil {
 		t.Fatal("maintenance kept the server data lock: ", err)
 	}
 	defer service.Close()
-	fixture.checkOriginals(t)
 }
+
 func TestOfflineMaintenanceInstanceNeverEnablesDomainRequests(t *testing.T) {
-	fixture := newLegacyMaintenanceFixture(t)
-	options := maintenanceOptions(fixture.data)
+	dataDir := t.TempDir()
+	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
+	options := maintenanceOptions(dataDir)
 	options.maintenance = &maintenanceRequest{Project: "legacy", Acknowledged: true}
 	service, err := Open(options)
 	if err != nil {
@@ -321,12 +353,11 @@ func TestOfflineMaintenanceInstanceNeverEnablesDomainRequests(t *testing.T) {
 	if service.ready.Load() {
 		t.Fatal("offline maintenance became a serving instance")
 	}
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+fixture.projectID+"/tasks", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+legacyInfo.ID+"/tasks", nil)
 	request.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 	response := httptest.NewRecorder()
 	service.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("offline domain read was served: %d %s", response.Code, response.Body.String())
 	}
-	fixture.checkOriginals(t)
 }

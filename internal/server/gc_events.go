@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
@@ -38,13 +38,11 @@ func writeEventRetentionPolicy(dataDir string, policy eventRetentionPolicy) erro
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	return fs.WriteTextAtomicPrivate(dataDir, filepath.Join(dataDir, eventRetentionPolicyFile), string(data), true)
+	return fs.WriteTextAtomicPrivate(dataDir, filepath.Join(dataDir, eventRetentionPolicyFile), string(append(data, '\n')), true)
 }
 
 func loadOfflineEventRetention(ctx context.Context, dataDir string, now time.Time) (maxRows int64, pinnedSeq uint64, err error) {
-	path := filepath.Join(dataDir, eventRetentionPolicyFile)
-	data, found, err := fs.ReadRegularFileIfExists(dataDir, path)
+	data, found, err := fs.ReadRegularFileIfExists(dataDir, filepath.Join(dataDir, eventRetentionPolicyFile))
 	if err != nil {
 		return 0, 0, fmt.Errorf("read %s: %w", eventRetentionPolicyFile, err)
 	}
@@ -78,18 +76,14 @@ func loadOfflineEventRetention(ctx context.Context, dataDir string, now time.Tim
 }
 
 func resolveOfflineHookPinnedSeq(ctx context.Context, dataDir string, policy eventRetentionPolicy, now time.Time) (uint64, error) {
-	hooksRoot := dataDir
-	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
+	hooksRoot, hooksDir := dataDir, filepath.Join(dataDir, hooks.HooksDirName)
 	if custom := strings.TrimSpace(policy.HooksDir); custom != "" {
 		hooksDir = filepath.Clean(custom)
 		hooksRoot = hooksDir
 	}
-	reg := hooks.NewRegistry(hooksRoot, hooksDir, hooks.LoadOptions{
-		Role:           hooks.HostRoleServer,
-		AllowExecHooks: policy.HooksAllowExec,
-	})
+	reg := hooks.NewRegistry(hooksRoot, hooksDir, hooks.LoadOptions{Role: hooks.HostRoleServer, AllowExecHooks: policy.HooksAllowExec})
 	reg.Load()
-	enabled := make(map[string]struct{})
+	enabled := map[string]struct{}{}
 	for _, def := range reg.Active() {
 		if def.IsEnabled() {
 			enabled[def.Name] = struct{}{}
@@ -98,62 +92,39 @@ func resolveOfflineHookPinnedSeq(ctx context.Context, dataDir string, policy eve
 	if len(enabled) == 0 {
 		return 0, nil
 	}
-
 	epoch, hasEvents, err := eventstore.ReadEpochReadOnly(ctx, dataDir)
-	if err != nil {
+	if err != nil || !hasEvents || epoch == "" {
 		return 0, err
 	}
-	if !hasEvents || epoch == "" {
-		return 0, nil
-	}
-
-	snap, err := hooks.InspectReadOnly(ctx, filepath.Join(dataDir, hooks.DispatchDBName), hooks.InspectOptions{
-		ServerKey: serverHookKey,
-	})
-	if err != nil {
+	snap, err := hooks.InspectReadOnly(ctx, filepath.Join(dataDir, hooks.DispatchDBName), hooks.InspectOptions{ServerKey: serverHookKey})
+	if err != nil || !snap.Exists {
 		return 0, err
 	}
-	if !snap.Exists {
-		return 0, nil
-	}
-
 	if now.IsZero() {
-		now = time.Now().UTC()
-	} else {
-		now = now.UTC()
+		now = time.Now()
 	}
 	pinMaxAge := hooks.DefaultPinMaxAge
 	if policy.HookPinMaxAgeNS > 0 {
 		pinMaxAge = time.Duration(policy.HookPinMaxAgeNS)
 	}
-	cutoffNS := now.Add(-pinMaxAge).UnixNano()
-
-	var (
-		minSeq uint64
-		hasAny bool
-	)
+	cutoffNS := now.UTC().Add(-pinMaxAge).UnixNano()
+	var minSeq uint64
+	var hasAny bool
 	for _, cur := range snap.Cursors {
-		if cur.ServerKey != serverHookKey || cur.Epoch != epoch {
+		if cur.ServerKey != serverHookKey || cur.Epoch != epoch || cur.UpdatedAt.UnixNano() < cutoffNS {
 			continue
 		}
 		if _, ok := enabled[cur.HookName]; !ok {
 			continue
 		}
-		if cur.UpdatedAt.UnixNano() < cutoffNS {
-			continue
-		}
 		if !hasAny || cur.LastSeq < minSeq {
-			minSeq = cur.LastSeq
-			hasAny = true
+			minSeq, hasAny = cur.LastSeq, true
 		}
 	}
 	if !hasAny {
 		return 0, nil
 	}
-	if minSeq == 0 {
-		return 1, nil
-	}
-	return minSeq, nil
+	return max(minSeq, 1), nil
 }
 
 func collectPendingReplayOutboxIDs(dataDir string) ([]string, error) {
@@ -164,11 +135,9 @@ func collectPendingReplayOutboxIDs(dataDir string) ([]string, error) {
 	var ids []string
 	for _, info := range projects {
 		root := projectRoot(dataDir, info.Name)
-		exists, err := fs.DirectoryExists(dataDir, root)
-		if err != nil {
+		if exists, err := fs.DirectoryExists(dataDir, root); err != nil {
 			return nil, err
-		}
-		if !exists {
+		} else if !exists {
 			continue
 		}
 		projIDs, err := collectProjectPendingOutboxIDs(root, info.ID)
@@ -182,118 +151,69 @@ func collectPendingReplayOutboxIDs(dataDir string) ([]string, error) {
 
 func listDirectoryIfExists(root, dir string) ([]fs.DirEntry, error) {
 	entries, err := fs.ListDirectory(root, dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && !errors.Is(err, fs.ErrUnsafe) {
-			return nil, nil
-		}
-		return nil, err
+	if err != nil && errors.Is(err, os.ErrNotExist) && !errors.Is(err, fs.ErrUnsafe) {
+		return nil, nil
 	}
-	return entries, nil
+	return entries, err
 }
 
 func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
-	var ids []string
-
-	outboxDir := filepath.Join(root, servicePath("outbox"))
-	if entries, err := listDirectoryIfExists(root, outboxDir); err != nil {
+	dbPath := filepath.Join(root, board.ProjectStoreFilename)
+	if hasDB, err := fs.RegularFileExists(root, dbPath); err != nil || !hasDB {
 		return nil, err
-	} else if len(entries) > 0 {
-		var names []string
-		for _, entry := range entries {
-			if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
-				names = append(names, entry.Name)
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			var batch stagedOutboxBatch
-			found, err := readJSON(root, servicePath("outbox", name), &batch)
-			if err != nil {
-				return nil, fmt.Errorf("read outbox %s: %w", name, err)
-			}
-			if !found {
-				continue
-			}
-			opID := cmp.Or(batch.OpID, strings.TrimSuffix(name, ".json"))
-			for i := range batch.Events {
-				ids = append(ids, fmt.Sprintf("%s:%s:%d", projectID, opID, i))
-			}
-		}
 	}
-
-	ctrlDir := filepath.Join(root, pendingControlDirRel())
-	if entries, err := listDirectoryIfExists(root, ctrlDir); err != nil {
-		return nil, err
-	} else if len(entries) > 0 {
-		var names []string
-		for _, entry := range entries {
-			if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
-				names = append(names, entry.Name)
+	var ids []string
+	err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+		rows, err := r.ListOutbox(0)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var batch stagedOutboxBatch
+			if err := json.Unmarshal(row.Payload, &batch); err != nil {
+				return fmt.Errorf("read outbox %d: %w", row.Seq, err)
+			}
+			opID := cmp.Or(batch.OpID, row.OpID)
+			for i := range batch.Events {
+				ids = append(ids, outboxRecordID(projectID, opID, i, batch.ResetProject))
 			}
 		}
-		slices.Sort(names)
-		for _, name := range names {
+		ctrlRows, err := r.ListPendingControlEvents()
+		if err != nil {
+			return err
+		}
+		for _, row := range ctrlRows {
 			var ev pendingControlEvent
-			found, err := readJSON(root, filepath.Join(pendingControlDirRel(), name), &ev)
-			if err != nil {
-				return nil, fmt.Errorf("read pending control event %s: %w", name, err)
+			if err := json.Unmarshal(row.Payload, &ev); err != nil {
+				return fmt.Errorf("read pending control event %s: %w", row.EventKey, err)
 			}
-			if found && ev.OutboxID != "" {
+			if ev.OutboxID != "" {
 				ids = append(ids, ev.OutboxID)
 			}
 		}
-	}
-
-	importPendingRel := filepath.Join("control", "import-pending.json")
-	var importPending struct {
-		Record struct {
-			Snapshot string `json:"snapshot"`
-		} `json:"record"`
-	}
-	if found, err := readJSON(root, importPendingRel, &importPending); err != nil {
-		return nil, fmt.Errorf("read %s: %w", importPendingRel, err)
-	} else if found && importPending.Record.Snapshot != "" {
-		ids = append(ids, fmt.Sprintf("%s:import:%s", projectID, importPending.Record.Snapshot))
-	}
-
-	return ids, nil
+		return nil
+	})
+	return ids, err
 }
 
 func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerGCReport) {
-	var (
-		maxRows = cmp.Or(g.eventMaxRows, DefaultEventMaxRows)
-		pinned  uint64
-		err     error
-	)
-	now := g.now()
+	maxRows, pinned, now := cmp.Or(g.eventMaxRows, DefaultEventMaxRows), uint64(0), g.now()
+	var err error
 	if g.events == nil {
-		maxRows, pinned, err = loadOfflineEventRetention(ctx, g.data, now)
-		if err != nil {
-			report.Events = &api.ServerGCEvents{
-				Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}},
-			}
+		if maxRows, pinned, err = loadOfflineEventRetention(ctx, g.data, now); err != nil {
+			report.Events = &api.ServerGCEvents{Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}}}
 			return
 		}
 	}
 	protectedIDs, err := collectPendingReplayOutboxIDs(g.data)
 	if err != nil {
-		report.Events = &api.ServerGCEvents{
-			Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}},
-		}
+		report.Events = &api.ServerGCEvents{Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}}}
 		return
 	}
 	if g.events != nil && g.minPinnedEventSeq != nil {
 		pinned = g.minPinnedEventSeq()
 	}
-
-	req := eventstore.PruneRequest{
-		MaxAge:             o.olderThan,
-		MaxRows:            maxRows,
-		MinPinnedSeq:       pinned,
-		ProtectedOutboxIDs: protectedIDs,
-		DryRun:             o.dryRun,
-		Now:                now,
-	}
+	req := eventstore.PruneRequest{MaxAge: o.olderThan, MaxRows: maxRows, MinPinnedSeq: pinned, ProtectedOutboxIDs: protectedIDs, DryRun: o.dryRun, Now: now}
 	var res eventstore.PruneResult
 	switch {
 	case g.events != nil:
@@ -306,10 +226,7 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 	default:
 		res, err = pruneOfflineEvents(ctx, g.data, g.now, req)
 	}
-	ev := &api.ServerGCEvents{
-		Pruned:        res.Pruned,
-		PrunedThrough: res.PrunedThrough,
-	}
+	ev := &api.ServerGCEvents{Pruned: res.Pruned, PrunedThrough: res.PrunedThrough}
 	if err != nil {
 		ev.Kept = append(ev.Kept, api.ServerGCKept{ID: "events.sqlite", Reason: err.Error()})
 	}
@@ -318,25 +235,19 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 
 func pruneOfflineEvents(ctx context.Context, dataDir string, now func() time.Time, req eventstore.PruneRequest) (eventstore.PruneResult, error) {
 	path := filepath.Join(dataDir, "events.sqlite")
-	mainExists, err := fs.RegularFileExists(dataDir, path)
-	if err != nil {
-		return eventstore.PruneResult{}, err
+	exists := false
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		found, err := fs.RegularFileExists(dataDir, path+suffix)
+		if err != nil {
+			return eventstore.PruneResult{}, err
+		}
+		if found {
+			exists = true
+			break
+		}
 	}
-	if !mainExists {
-		sidecarFound := false
-		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-			found, checkErr := fs.RegularFileExists(dataDir, path+suffix)
-			if checkErr != nil {
-				return eventstore.PruneResult{}, checkErr
-			}
-			if found {
-				sidecarFound = true
-				break
-			}
-		}
-		if !sidecarFound {
-			return eventstore.PruneResult{}, nil
-		}
+	if !exists {
+		return eventstore.PruneResult{}, nil
 	}
 	store, err := eventstore.Open(dataDir, now)
 	if err != nil {

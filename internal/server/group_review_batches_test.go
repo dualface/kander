@@ -3,8 +3,6 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -69,10 +67,6 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	checkOpen(next.Input.Commit)
 	changeGroupHolderDuringReview(t, w)
 
-	// Publish round-2 finding PM-02 on member 1 in member 0's original cycle,
-	// then settle member 0's completed fix dispatch, reclaim member 0 into a new
-	// execution cycle, rebind its cycle on the plan, and confirm member 1's
-	// unresolved PM-02 obligation is preserved across member 0's handoff.
 	nextReport := strings.Replace(findingReport, "PM-01", "PM-02", 1)
 	nextRun := w.finalize(w.prepare(next), nextReport)
 	publishAssigned(t, w, nextRun, map[string][]string{"PM-02": {w.tasks[1]}})
@@ -135,7 +129,7 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	}, w.proof()); err != nil {
 		t.Fatal(err)
 	}
-	// Member 1 still owes PM-02 disposition in round 2; advancing without it must fail.
+
 	rawBatchAfterRebind, err := w.coordinator.ReviewResource(ctx, "batches", batch.BatchID)
 	if err != nil {
 		t.Fatal(err)
@@ -176,24 +170,43 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	}
 	checkOpen(clean.Commit)
 
-	// Corrupting a key fact (the first batch's stored closure) must cause both
-	// ReviewClose and server check to fail without mutating member revisions.
 	boardRoot, err := w.f.srv.BoardRoot(w.coordinator.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	closurePath := filepath.Join(boardRoot, ".kander", "groups", "00000000-review-archive-group", "closures", first+".json")
-	intactClosure, err := os.ReadFile(closurePath)
-	if err != nil {
+	closureDoc := "closures/" + first + ".json"
+	var intactClosure []byte
+	if err := board.WithReadOnlySnapshot(boardRoot, func(r *board.ReadTx) error {
+		var ok bool
+		var e error
+		intactClosure, ok, e = r.ReadGroupDocument("00000000-review-archive-group", closureDoc)
+		if e == nil && !ok {
+			t.Fatalf("missing first batch closure %s", closureDoc)
+		}
+		return e
+	}); err != nil {
 		t.Fatalf("read first batch closure: %v", err)
 	}
 	corrupted := bytes.Replace(intactClosure, []byte(first), []byte("corrupted-batch"), 1)
 	if bytes.Equal(corrupted, intactClosure) {
 		t.Fatal("failed to perturb first batch closure")
 	}
-	if err := os.WriteFile(closurePath, corrupted, 0o600); err != nil {
-		t.Fatal(err)
+	writeClosure := func(data []byte) {
+		store, err := board.OpenStore(boardRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Write(ctx, func(tx *board.Tx) error {
+			return tx.PutGroupDocument("00000000-review-archive-group", closureDoc, data)
+		}); err != nil {
+			_ = store.Close()
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
+	writeClosure(corrupted)
 	revsBeforeCorrupt := w.revisions()
 	request.Roles = roles
 	if _, err := w.coordinator.ReviewClose(ctx, "", map[string]any{"request": request, "evidence": evidence}, w.proof()); err == nil {
@@ -209,17 +222,14 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	if checkRes.Code == 0 {
 		t.Fatalf("server check passed with corrupted predecessor closure: %+v", checkRes)
 	}
-	if err := os.WriteFile(closurePath, intactClosure, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeClosure(intactClosure)
 
 	w.closeBatch(batch.BatchID, roles)
 	seal := board.ReviewPlanExtension{PlanID: plan.PlanID, ExpectedRevision: readPlan(t, w.coordinator, plan.PlanID).Revision, Seal: true, Author: "coordinator", Basis: "all batches passed"}
 	if _, err := w.coordinator.ReviewAction(ctx, "", "extend-plan", seal, w.proof()); err != nil {
 		t.Fatal(err)
 	}
-	// Attempting delivery against a superseded target commit must be refused
-	// and must leave no integration receipt on either member.
+
 	_, err = w.coordinator.ClaimIntegration(ctx, "", reviewDelivery(t, w, shared.Commit), *w.proof())
 	requireMessageParts(t, err, api.CodeEvidenceIncomplete, []string{"closed review target", clean.Commit, shared.Commit}, nil)
 	for _, id := range w.tasks {
@@ -230,8 +240,6 @@ func TestGroupDeliveryAfterTwoBatchesAndTwoReworkRounds(t *testing.T) {
 	final := integrate(t, w.coordinator, reviewDelivery(t, w, clean.Commit), "twice-reviewed", *w.proof())
 	finishGroupMembers(t, w, final)
 
-	// Confirm the whole group shares exactly one final receipt ID and no second
-	// final delivery can be claimed after completion.
 	r0, err := w.hosts[0].TaskIntegration(ctx, w.tasks[0])
 	if err != nil {
 		t.Fatal(err)
@@ -288,9 +296,6 @@ func changeGroupHolderDuringReview(t *testing.T, w *coordWorld) {
 	w.coordinator, w.lease, w.request = successor, grant, next
 }
 
-// A target-only advance on the last batch is a service write, even while the
-// first batch is open. Its advance record survives replanning and the replacement
-// batch must discharge the original obligations before the members can finish.
 func TestReviewAdvanceBeforePredecessorClosure(t *testing.T) {
 	w := newCoordWorld(t, func(spec *worldSpec) { spec.working = [2]bool{true, true} })
 	for i, id := range w.tasks {

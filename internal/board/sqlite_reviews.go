@@ -17,7 +17,7 @@ func (r *ReadTx) ReadReviewPlan(planID string) (ReviewPlan, error) {
 		return ReviewPlan{}, err
 	}
 	if !found {
-		return ReviewPlan{}, reviewError("review plan not found: " + planID)
+		return ReviewPlan{}, reviewError("missing plan: " + planID)
 	}
 	return p, nil
 }
@@ -52,7 +52,7 @@ func (r *ReadTx) ReadReviewBatch(batchID string) (ReviewBatch, error) {
 		return ReviewBatch{}, err
 	}
 	if !found {
-		return ReviewBatch{}, reviewError("review batch not found: " + batchID)
+		return ReviewBatch{}, reviewError("missing batch: " + batchID)
 	}
 	return b, nil
 }
@@ -72,7 +72,7 @@ func (r *ReadTx) ReadReviewRun(runID string) (ReviewRun, error) {
 		return ReviewRun{}, err
 	}
 	if !found {
-		return ReviewRun{}, reviewError("review run not found: " + runID)
+		return ReviewRun{}, reviewError("missing run: " + runID)
 	}
 	return run, nil
 }
@@ -114,7 +114,10 @@ func (r *ReadTx) ReviewRunCompacted(runID string) (bool, error) {
 		return false, err
 	}
 	_, ok, err := r.readCompactionReceiptTx(runID, run.TaskIDs)
-	return ok, err
+	if err != nil {
+		return false, err
+	}
+	return ok, nil
 }
 
 func (r *ReadTx) readCompactionReceiptTx(runID string, taskIDs []string) (compactionReceipt, bool, error) {

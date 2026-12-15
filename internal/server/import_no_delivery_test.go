@@ -1,7 +1,6 @@
 package server
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,9 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-// A v1 board whose unfinished card holds the closure of a no-delivery batch
-// imports into a project, and the imported board checks clean: the closure
-// keeps its no_delivery marker and its observed HEAD through the import.
 func TestImportKeepsANoDeliveryClosureOfAnUnfinishedCard(t *testing.T) {
 	source := v1Board(t)
 	matches, err := filepath.Glob(filepath.Join(source, "working", "*"))
@@ -54,15 +50,20 @@ func TestImportKeepsANoDeliveryClosureOfAnUnfinishedCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, _, problems, err := board.CheckBoard(proj.board, []string{id}, false); err != nil || code != 0 {
-		t.Fatalf("the imported board does not check: %d %v %v", code, problems, err)
-	}
-	progress, err := board.ReviewTaskProgress(proj.board, id)
-	if err != nil || progress.Status != "closed" {
-		t.Fatalf("progress: %+v %v", progress, err)
-	}
-	closed, err := os.ReadFile(filepath.Join(proj.board, "working", id, "reviews", "batches", "batch", "closed.json"))
-	if err != nil || !strings.Contains(string(closed), `"no_delivery": true`) || !strings.Contains(string(closed), `"observed_head": "`+observed+`"`) {
-		t.Fatalf("the imported closure lost its marker: %v\n%s", err, closed)
+	if err := proj.readTx(t.Context(), func(r *board.ReadTx) error {
+		if code, _, problems, err := r.CheckBoard([]string{id}, false); err != nil || code != 0 {
+			t.Fatalf("the imported board does not check: %d %v %v", code, problems, err)
+		}
+		progress, err := r.ReviewTaskProgress(id)
+		if err != nil || progress.Status != "closed" {
+			t.Fatalf("progress: %+v %v", progress, err)
+		}
+		closed, found, err := r.ReadDocument(id, "reviews/batches/batch/closed.json")
+		if err != nil || !found || !strings.Contains(string(closed), `"no_delivery": true`) || !strings.Contains(string(closed), `"observed_head": "`+observed+`"`) {
+			t.Fatalf("the imported closure lost its marker: found=%v err=%v\n%s", found, err, closed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

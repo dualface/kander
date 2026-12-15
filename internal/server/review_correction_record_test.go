@@ -9,17 +9,18 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 )
 
-// The holder appends a correction record through the service under the authorization of an
-// accepted sync round, the round that carries a correction after a rebase rewrote a fix commit.
-// Without the authorization the bound card refuses the record.
 func TestHolderAppendsACorrectionRecordUnderAnAcceptedSyncRound(t *testing.T) {
 	h := newReviewedHolder(t, "correction-record")
 	root, err := h.f.srv.BoardRoot(h.holder.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := board.ReadReviewRun(root, h.evidence.RunID)
-	if err != nil {
+	var run board.ReviewRun
+	if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+		var e error
+		run, e = r.ReadReviewRun(h.evidence.RunID)
+		return e
+	}); err != nil {
 		t.Fatal(err)
 	}
 	record := func(recordID, previous, fix string, a *board.ExecutionAuthorization) board.ReviewDisposition {
@@ -60,8 +61,12 @@ func TestHolderAppendsACorrectionRecordUnderAnAcceptedSyncRound(t *testing.T) {
 	if err := submit("correction", record("fix-rebased", "fix", after, &prepared.Authorization)); err != nil {
 		t.Fatalf("the accepted sync round refused its correction record: %v", err)
 	}
-	v, err := board.ReadReviewBatchView(root, run.BatchID)
-	if err != nil {
+	var v board.ReviewBatchView
+	if err := board.WithReadOnlySnapshot(root, func(r *board.ReadTx) error {
+		var e error
+		v, e = r.ReadReviewBatchView(run.BatchID)
+		return e
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var fixCommit string

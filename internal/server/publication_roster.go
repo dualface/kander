@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -15,7 +17,7 @@ func publicationRosterDir(id, client string, binding api.PublicationRosterBindin
 	if !api.ValidIdentity(id) || !api.ValidIdentity(client) || !validRosterDigest(binding.Digest) || binding.Count == 0 {
 		return "", apiError(api.CodeInvalidRequest, "invalid publication roster subject")
 	}
-	return filepath.Join("publication-rosters", tokenHash(id), tokenHash(client), binding.Digest), nil
+	return "publication-rosters/" + tokenHash(id) + "/" + tokenHash(client) + "/" + binding.Digest, nil
 }
 
 func (s *Server) publicationRosterRoute(mux *routeTable, base string) {
@@ -34,7 +36,7 @@ func (s *Server) publicationRosterRoute(mux *routeTable, base string) {
 }
 
 func (p *project) storePublicationPart(id, client string, part api.PublicationRosterPart) error {
-	dir, err := publicationRosterDir(id, client, part.PublicationRosterBinding)
+	subject, err := publicationRosterDir(id, client, part.PublicationRosterBinding)
 	if err != nil {
 		return err
 	}
@@ -49,38 +51,38 @@ func (p *project) storePublicationPart(id, client string, part api.PublicationRo
 		return err
 	}
 	defer p.unlockBoard()
-	path := rosterPartName(dir, part.Index)
-	var old api.PublicationRosterPart
-	found, err := readJSON(p.root, servicePath(path), &old)
-	if err != nil {
-		return err
-	}
-	if found {
-		if !rosterAllows(rosterassembly.Repeat{Stored: found, Identical: old.PublicationRosterBinding == part.PublicationRosterBinding && old.Index == part.Index && slices.Equal(old.Members, part.Members)}) {
-			return apiError(api.CodeIdempotencyMismatch, "publication roster part changed")
+	return p.writeTx(context.Background(), func(tx *board.Tx) error {
+		stored, found, err := tx.GetRosterPart(rosterKindPublication, subject, int(part.Index))
+		if err != nil {
+			return err
 		}
-		return nil
-	}
-	ids := make([]string, 0, len(part.Members))
-	for _, m := range part.Members {
-		if !api.ValidIdentity(m.TaskID) || m.Generation == 0 || m.Revision == 0 {
-			return apiError(api.CodeInvalidRequest, "invalid publication member version")
+		if found {
+			var old api.PublicationRosterPart
+			if err := json.Unmarshal(stored.Payload, &old); err != nil {
+				return errors.Join(errors.New("control record "+subject+"/parts/"+strconv.FormatUint(part.Index, 10)+".json is damaged"), err)
+			}
+			if !rosterAllows(rosterassembly.Repeat{Stored: found, Identical: old.PublicationRosterBinding == part.PublicationRosterBinding && old.Index == part.Index && slices.Equal(old.Members, part.Members)}) {
+				return apiError(api.CodeIdempotencyMismatch, "publication roster part changed")
+			}
+			return nil
 		}
-		ids = append(ids, m.TaskID)
-	}
-	partBytes, err := stagedJSONSize(part)
-	if err != nil {
-		return err
-	}
-	if err := p.checkRosterProjectQuota(dir, part.Count, partBytes, 0); err != nil {
-		return err
-	}
-	return p.boardTransaction(board.LockScope{Tasks: ids, Groups: []string{serviceGroup}}, func(tx *board.Transaction) error {
+		for _, m := range part.Members {
+			if !api.ValidIdentity(m.TaskID) || m.Generation == 0 || m.Revision == 0 {
+				return apiError(api.CodeInvalidRequest, "invalid publication member version")
+			}
+		}
+		partPayload, err := marshalRosterJSON(part)
+		if err != nil {
+			return err
+		}
+		if err := p.checkRosterProjectQuotaTx(&tx.ReadTx, rosterKindPublication, subject, part.Count, int64(len(partPayload)), 0); err != nil {
+			return err
+		}
 		for _, m := range part.Members {
 			if _, err := tx.Expect(m.TaskID, "", m.Revision); err != nil {
 				return err
 			}
-			c, found, err := p.readClaim(m.TaskID)
+			c, found, err := p.readClaimTx(&tx.ReadTx, m.TaskID)
 			if err != nil {
 				return err
 			}
@@ -92,37 +94,43 @@ func (p *project) storePublicationPart(id, client string, part api.PublicationRo
 				return apiError(api.CodeLeaseInvalid, "publication member execution changed")
 			}
 		}
-		return stageJSON(tx, path, part)
+		return tx.PutRosterPart(rosterKindPublication, subject, int(part.Index), partPayload)
 	})
 }
 
 func (p *project) readPublicationRoster(in api.PublicationPrepare, client string) (api.PublicationPrepare, error) {
 	binding := *in.Roster
-	dir, err := publicationRosterDir(in.ID, client, binding)
+	subject, err := publicationRosterDir(in.ID, client, binding)
 	if err != nil {
 		return in, err
 	}
 	in.Roster = nil
-	for i := range binding.Count {
-		var part api.PublicationRosterPart
-		found, err := readJSON(p.root, servicePath(rosterPartName(dir, i)), &part)
+	err = p.readTx(context.Background(), func(r *board.ReadTx) error {
+		for i := range binding.Count {
+			stored, found, err := r.GetRosterPart(rosterKindPublication, subject, int(i))
+			if err != nil {
+				return err
+			}
+			if !found {
+				return apiError(api.CodeRosterIncomplete, "publication roster has missing parts")
+			}
+			var part api.PublicationRosterPart
+			if err := json.Unmarshal(stored.Payload, &part); err != nil {
+				return errors.Join(errors.New("control record "+subject+"/parts/"+strconv.FormatUint(i, 10)+".json is damaged"), err)
+			}
+			if !rosterAllows(rosterassembly.PartBinding{Index: part.Index == i, Count: part.Count == binding.Count, Subject: part.Digest == binding.Digest}) {
+				return apiError(api.CodeEvidenceIncomplete, "publication roster part does not bind this request")
+			}
+			in.Members = append(in.Members, part.Members...)
+		}
+		digest, err := api.PublicationRosterDigest(in)
 		if err != nil {
-			return in, err
+			return err
 		}
-		if !found {
-			return in, apiError(api.CodeRosterIncomplete, "publication roster has missing parts")
+		if !rosterAllows(rosterassembly.Material{Digest: digest == binding.Digest}) {
+			return apiError(api.CodeEvidenceIncomplete, "publication roster does not bind the requested operation and material")
 		}
-		if !rosterAllows(rosterassembly.PartBinding{Index: part.Index == i, Count: part.Count == binding.Count, Subject: part.Digest == binding.Digest}) {
-			return in, apiError(api.CodeEvidenceIncomplete, "publication roster part does not bind this request")
-		}
-		in.Members = append(in.Members, part.Members...)
-	}
-	digest, err := api.PublicationRosterDigest(in)
-	if err != nil {
-		return in, err
-	}
-	if !rosterAllows(rosterassembly.Material{Digest: digest == binding.Digest}) {
-		return in, apiError(api.CodeEvidenceIncomplete, "publication roster does not bind the requested operation and material")
-	}
-	return in, nil
+		return nil
+	})
+	return in, err
 }

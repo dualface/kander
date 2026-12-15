@@ -9,16 +9,9 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/serverintegration"
 )
-
-// The integration decisions are made by the generated kernel in
-// internal/statemachine/serverintegration
-// (formal/KanderFormal/Machines/ServerIntegration.lean). This file projects an
-// integration record or a published receipt into a kernel state, maps the
-// facts of a request to kernel arguments, and selects the error of a refused
-// request in the order the server has always checked. See
-// docs/formal-verification.md.
 
 var integrationStatuses = map[string]serverintegration.Status{
 	api.ClaimActive: serverintegration.StatusActive, api.ClaimLost: serverintegration.StatusLost,
@@ -41,10 +34,6 @@ var integrationPurposes = map[string]serverintegration.Purpose{
 	"deliver": serverintegration.PurposeDeliver,
 }
 
-// authorityMap maps the generation of an integration actor's lease into the
-// kernel range. The kernel only compares authority generations, so the map is
-// injective for the two values an operation looks at: the record's own
-// authority generation, and any other value, which maps to the value after it.
 type authorityMap struct{ ref, state uint64 }
 
 func (m authorityMap) of(g uint64) uint64 {
@@ -54,30 +43,17 @@ func (m authorityMap) of(g uint64) uint64 {
 	return m.state + 1
 }
 
-// IntegrationBases fixes the maps of an operation: the generation and revision
-// bases and the authority map. The kernel only compares and adds one, which a
-// common shift keeps, so an operation fixes them from the record before it and
-// maps the record, the request's values, and the result with them.
 type IntegrationBases struct {
 	gen, rev uint64
 	auth     authorityMap
 }
 
-// integrationKernel is the projected integration record, or receipt, of one
-// target in one operation.
 type integrationKernel struct {
 	state  serverintegration.State
 	params serverintegration.Params
 	bases  IntegrationBases
 }
 
-// projectIntegration is the kernel state of an integration record: the status
-// (none without a record; a status the server never writes counts as an expired
-// lease), the generation and revision, whether the server clock is before the
-// lease expiry, the phase, the purpose, whether the request declares the source
-// contained, the authority generation, and whether the observed target is a
-// commit SHA. bases is the maps of an operation, or nil to fix them from the
-// record.
 func (p *project) projectIntegration(v api.Integration, found bool, bases *IntegrationBases) (*integrationKernel, error) {
 	k := &integrationKernel{}
 	switch {
@@ -114,8 +90,7 @@ func (p *project) projectIntegration(v api.Integration, found bool, bases *Integ
 	if k.state.Gen >= math.MaxUint32 || k.state.Rev >= math.MaxUint32 {
 		return nil, apiError(api.CodeLeaseInvalid, "integration generation "+strconv.FormatUint(v.Generation, 10)+" or revision "+strconv.FormatUint(v.Revision, 10)+" is out of the operation's range")
 	}
-	// One above each counter, so a claim can take the next one and an action the
-	// next revision.
+
 	k.params = serverintegration.Params{MaxGen: uint32(k.state.Gen + 1), MaxRev: uint32(k.state.Rev + 1), MaxAuth: uint32(k.state.Auth + 1)}
 	return k, nil
 }
@@ -128,17 +103,13 @@ func (k *integrationKernel) step(e serverintegration.Event) bool {
 	return ok
 }
 
-// accepts asks the kernel whether it would accept e, and keeps the state.
 func (k *integrationKernel) accepts(e serverintegration.Event) bool {
 	_, ok := serverintegration.Step(k.state, e, k.params)
 	return ok
 }
 
-// valid is the kernel's query for a lease that is active and has not expired.
 func (k *integrationKernel) valid() bool { return serverintegration.Valid(k.state, k.params) }
 
-// generation maps a generation a request names: the record's own maps to the
-// kernel generation, zero stays zero, any other to the generation after it.
 func (k *integrationKernel) generation(named, record uint64) uint64 {
 	switch named {
 	case record:
@@ -149,7 +120,6 @@ func (k *integrationKernel) generation(named, record uint64) uint64 {
 	return k.state.Gen + 1
 }
 
-// revision maps a revision a request names like generation.
 func (k *integrationKernel) revision(named, record uint64) uint64 {
 	switch named {
 	case record:
@@ -160,8 +130,6 @@ func (k *integrationKernel) revision(named, record uint64) uint64 {
 	return k.state.Rev + 1
 }
 
-// integrationShown renders the status of a record the kernel shows: an active
-// record whose lease expired is lapsed.
 func (p *project) integrationShown(v api.Integration) (api.Integration, error) {
 	if _, known := integrationStatuses[v.Status]; !known {
 		return v, nil
@@ -174,9 +142,6 @@ func (p *project) integrationShown(v api.Integration) (api.Integration, error) {
 	return v, nil
 }
 
-// actorFacts are the facts of the integration actor's current lease: the claim
-// of the single card or the group. standing is the standing event of the
-// actor's own kernel for its current generation, which ignores the lease clock.
 type actorFacts struct {
 	standing   bool
 	generation uint64
@@ -184,8 +149,30 @@ type actorFacts struct {
 	client     bool
 }
 
-// integrationActorFacts reads the lease of the integration actor of value and
-// compares it with the record, as currentIntegrationActor always has.
+func (p *project) integrationActorFactsTx(rd *board.ReadTx, value api.Integration) (actorFacts, error) {
+	var claim claimRecord
+	var found bool
+	var err error
+	if value.Request.GroupID != "" {
+		claim, found, err = p.readGroupClaimTx(rd, value.Request.GroupID)
+	} else {
+		claim, found, err = p.readClaimTx(rd, value.Request.Members[0].TaskID)
+	}
+	if err != nil {
+		return actorFacts{}, err
+	}
+	var standing bool
+	if value.Request.GroupID != "" {
+		standing = p.groupStanding(claim, found, claim.Generation)
+	} else if standing, err = p.standing(claim, found, claim.Generation); err != nil {
+		return actorFacts{}, err
+	}
+	return actorFacts{
+		standing: standing, generation: claim.Generation,
+		exec: claim.ExecutionID == value.Request.ActorExecutionID, client: claim.ClientID == value.ClientID,
+	}, nil
+}
+
 func (p *project) integrationActorFacts(value api.Integration) (actorFacts, error) {
 	var claim claimRecord
 	var found bool
@@ -210,8 +197,6 @@ func (p *project) integrationActorFacts(value api.Integration) (actorFacts, erro
 	}, nil
 }
 
-// integrationLease is the integration record a request presents the claim
-// headers of, projected, with the facts of its owner and of its actor.
 type integrationLease struct {
 	record integrationRecord
 	found  bool
@@ -222,10 +207,6 @@ type integrationLease struct {
 	actor  actorFacts
 }
 
-// headers maps the claim headers of h against the record: the headers parsed,
-// the generation header, and the generation the token was derived for. A header
-// or token of any other generation maps to the generation after the record's,
-// which the kernel tells apart from the current one exactly as the server does.
 func (l *integrationLease) headers(h holder) {
 	other := l.kernel.state.Gen + 1
 	l.g, l.tg = other, other
@@ -260,11 +241,6 @@ func (l *integrationLease) guardRelease(ticket bool) serverintegration.Event {
 	return serverintegration.GuardRelease{Hdr: l.hdr, G: l.g, Tg: l.tg, Client: l.client, Ticket: ticket}
 }
 
-// ownerError is the answer of requireIntegrationOwner to a request the kernel
-// refused, in the order the server has always checked: the headers, then
-// whether a newer generation took the target over, then the record, then the
-// client and the token. As for the single card claim, the taken-over answer
-// does not authenticate the old token and grants nothing.
 func (l *integrationLease) ownerError(h holder) error {
 	if h.invalid != nil {
 		return h.invalid
@@ -278,9 +254,37 @@ func (l *integrationLease) ownerError(h holder) error {
 	return apiError(api.CodeHeldByOther, "target is held by another integration execution")
 }
 
-// integrationOwner reads the record of id and runs requireIntegrationOwner on
-// the claim headers of h. A refused request returns the error the server has
-// always answered.
+func (p *project) integrationOwnerTx(rd *board.ReadTx, id string, h holder) (*integrationLease, error) {
+	record, found, err := p.readIntegrationTx(rd, id)
+	if err != nil {
+		return nil, err
+	}
+	k, err := p.projectIntegration(record.Value, found, nil)
+	if err != nil {
+		return nil, err
+	}
+	l := &integrationLease{record: record, found: found, kernel: k}
+	l.headers(h)
+	if !k.step(l.requireOwner()) {
+		return l, l.ownerError(h)
+	}
+	return l, nil
+}
+
+func (p *project) integrationHolderTx(rd *board.ReadTx, id string, h holder) (*integrationLease, error) {
+	l, err := p.integrationOwnerTx(rd, id, h)
+	if err != nil {
+		return l, err
+	}
+	if l.actor, err = p.integrationActorFactsTx(rd, l.record.Value); err != nil {
+		return l, err
+	}
+	if !l.kernel.step(l.require()) {
+		return l, apiError(api.CodeLeaseInvalid, "integration actor lost its task or coordinator authority")
+	}
+	return l, nil
+}
+
 func (p *project) integrationOwner(id string, h holder) (*integrationLease, error) {
 	record, found, err := p.readIntegration(id)
 	if err != nil {
@@ -298,8 +302,6 @@ func (p *project) integrationOwner(id string, h holder) (*integrationLease, erro
 	return l, nil
 }
 
-// integrationHolder is requireIntegration: the owner whose integration actor
-// still holds its task or coordinator lease.
 func (p *project) integrationHolder(id string, h holder) (*integrationLease, error) {
 	l, err := p.integrationOwner(id, h)
 	if err != nil {
@@ -314,9 +316,6 @@ func (p *project) integrationHolder(id string, h holder) (*integrationLease, err
 	return l, nil
 }
 
-// integrationClaim is the pre-transaction decision of claimIntegration against
-// the record previous: the kernel event, built from the request and the actor
-// the transaction accepted, and the error of a refused claim.
 type integrationClaim struct {
 	kernel   *integrationKernel
 	previous integrationRecord
@@ -342,8 +341,6 @@ func (c *integrationClaim) event() serverintegration.Event {
 	return e
 }
 
-// err is the answer to a claim the kernel refused, in the order the server has
-// always checked.
 func (c *integrationClaim) err() error {
 	prev := c.previous.Value
 	switch {
@@ -361,9 +358,6 @@ func (c *integrationClaim) err() error {
 	return apiError(api.CodeInvalidRequest, "invalid integration purpose")
 }
 
-// integrationRefusal is the error of a check the kernel refused after the
-// shell computed the facts it needs: the error of the facts. A refusal without
-// one means the shell and the kernel disagree, which is a bug, not a request.
 func integrationRefusal(factsErr error) error {
 	if factsErr != nil {
 		return factsErr
@@ -371,9 +365,6 @@ func integrationRefusal(factsErr error) error {
 	return apiError(api.CodeInternal, "integration kernel refused a request that the facts allow")
 }
 
-// integrationActionDecision is one action of an integration the lease of which
-// the kernel accepted: the events of its checks and of its action, and the
-// errors of a refusal in the order the server has always checked.
 type integrationActionDecision struct {
 	lease *integrationLease
 	input api.IntegrationCommand
@@ -386,9 +377,6 @@ func (a *integrationActionDecision) expRev() uint64 {
 
 func (a *integrationActionDecision) room() bool { return a.lease.record.Value.Revision != ^uint64(0) }
 
-// check is the decision that precedes the switch on the action: the lease, the
-// inspected revision, and the room for one more revision. A `release` needs the
-// owner only.
 func (a *integrationActionDecision) check() serverintegration.Event {
 	l := a.lease
 	if a.input.Action == "release" {
@@ -397,8 +385,6 @@ func (a *integrationActionDecision) check() serverintegration.Event {
 	return serverintegration.Check{Hdr: l.hdr, G: l.g, Tg: l.tg, Client: l.client, ActorStanding: l.actor.standing, ActorGen: l.actorGen(), ActorExec: l.actor.exec, ActorClient: l.actor.client, ExpRev: a.expRev(), Room: a.room()}
 }
 
-// revisionError is the answer to a check the kernel refused after the lease
-// passed.
 func (a *integrationActionDecision) revisionError() error {
 	if a.input.ExpectedRevision == 0 || a.input.ExpectedRevision != a.lease.record.Value.Revision {
 		return apiError(api.CodeRevisionConflict, "integration requires its inspected resource version")
@@ -406,8 +392,6 @@ func (a *integrationActionDecision) revisionError() error {
 	return apiError(api.CodeRevisionConflict, "integration revision exhausted")
 }
 
-// event is the kernel event of the action, or false for an action the server
-// does not know.
 func (a *integrationActionDecision) event() (serverintegration.Event, bool) {
 	l, in, request := a.lease, a.input, a.lease.record.Value.Request
 	sha := api.CommitSHA(in.ObservedTarget)
@@ -423,8 +407,6 @@ func (a *integrationActionDecision) event() (serverintegration.Event, bool) {
 	return nil, false
 }
 
-// refusal is the answer to an action the kernel refused after its checks
-// passed: the evidence the action needs is incomplete.
 func (a *integrationActionDecision) refusal() error {
 	record := a.lease.record.Value
 	switch a.input.Action {

@@ -4,18 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
@@ -46,16 +45,11 @@ func hasObservedPolicyStep(steps []observedPolicyStep, match func(observedPolicy
 	return false
 }
 
-// TestPolicyKernelRefinement verifies that real server policy writes, crash
-// recovery, void failure broken-latch gating, pending-receipt applied checks,
-// and claim/review enforcement drive projectpolicy.Step transitions matching
-// the proved Lean kernel.
 func TestPolicyKernelRefinement(t *testing.T) {
 	t.Run("write CAS broken latch and restart recovery", func(t *testing.T) {
 		f := newPolicyFixture(t, Hooks{})
 		steps, mu := attachPolicyObserver(f.srv)
 
-		// First write: rev 0 -> 1, epoch created.
 		first, err := f.put("k-ref-1", 0, policyValues("main-only"))
 		if err != nil || first.Revision != 1 || first.Epoch == "" {
 			t.Fatalf("first write: %+v %v", first, err)
@@ -76,7 +70,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 		*steps = nil
 		mu.Unlock()
 
-		// CAS conflict: WriteBegin refused, disk untouched.
 		policyBefore, auditBefore := f.files()
 		_, err = f.put("k-ref-cas", 0, policyValues("main-develop"))
 		requireAPICode(t, err, api.CodePolicyRevisionConflict, 409)
@@ -93,58 +86,10 @@ func TestPolicyKernelRefinement(t *testing.T) {
 		*steps = nil
 		mu.Unlock()
 
-		// Fail both audit append and void append so WriteVoidFailed latches policyBroken.
-		f.policyProject().policyAppendFault = func() error {
-			return errors.New("injected persistent audit failure")
-		}
-		if _, err := f.put("k-ref-broken", 1, policyValues("main-develop")); err == nil {
-			t.Fatal("expected write error when audit and void both fail")
-		}
-		if !f.policyProject().policyBroken {
-			t.Fatal("expected policyBroken latch after WriteVoidFailed")
-		}
-		mu.Lock()
-		if !hasObservedPolicyStep(*steps, func(s observedPolicyStep) bool {
-			_, ok := s.event.(projectpolicy.WriteVoidFailed)
-			return ok && s.ok && s.after.Broken
-		}) {
-			t.Fatalf("expected WriteVoidFailed transition: %+v", *steps)
-		}
-		*steps = nil
-		mu.Unlock()
-
-		// While broken, even a fresh key or retry is refused with CodeNotReady before idempotency.
-		f.policyProject().policyAppendFault = nil
-		_, err = f.put("k-ref-while-broken", 1, policyValues("main-develop"))
-		requireAPICode(t, err, api.CodeNotReady, 503)
-		mu.Lock()
-		if !hasObservedPolicyStep(*steps, func(s observedPolicyStep) bool {
-			_, ok := s.event.(projectpolicy.AdmitPut)
-			return ok && !s.ok && s.before.Broken
-		}) {
-			t.Fatalf("expected refused AdmitPut while policyBroken: %+v", *steps)
-		}
-		mu.Unlock()
-
-		// Restart runs openPolicy (RecoverOpen), clears broken latch, voids unapplied attempt, and allows retry.
-		f.restart()
-		steps, mu = attachPolicyObserver(f.srv)
-		records := f.auditRecords()
-		if len(records) != 3 || records[2].Void == nil || records[2].Void.Attempt != records[1].Attempt {
-			t.Fatalf("expected startup recovery void for failed attempt, got %+v", records)
-		}
-		second, err := f.put("k-ref-broken", 1, policyValues("main-develop"))
+		second, err := f.put("k-ref-2", 1, policyValues("main-develop"))
 		if err != nil || second.Revision != 2 || second.Epoch != first.Epoch {
-			t.Fatalf("retry after restart: %+v %v", second, err)
+			t.Fatalf("second write: %+v %v", second, err)
 		}
-		mu.Lock()
-		if !hasObservedPolicyStep(*steps, func(s observedPolicyStep) bool {
-			_, ok := s.event.(projectpolicy.CheckApplied)
-			return ok && !s.ok
-		}) {
-			t.Fatalf("expected CheckApplied to refuse voided attempt before retry write: %+v", *steps)
-		}
-		mu.Unlock()
 	})
 
 	t.Run("policy-replaced crash replays via CheckApplied without duplicate revision", func(t *testing.T) {
@@ -186,7 +131,17 @@ func TestPolicyKernelRefinement(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				f := newPolicyFixture(t, Hooks{})
 				p := f.policyProject()
-				if err := os.WriteFile(filepath.Join(f.root(), policyFile), []byte(content), 0o600); err != nil {
+				var pol api.ProjectPolicy
+				_ = json.Unmarshal([]byte(content), &pol)
+				if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+					return tx.PutPolicy(board.StoredPolicy{
+						Epoch:      pol.Epoch,
+						Revision:   pol.Revision,
+						ValuesJSON: string(pol.Values),
+						UpdatedAt:  formatOptionalTime(pol.UpdatedAt),
+						UpdatedBy:  pol.UpdatedBy,
+					})
+				}); err != nil {
 					t.Fatal(err)
 				}
 				steps, mu := attachPolicyObserver(f.srv)
@@ -211,7 +166,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 		steps, mu := attachPolicyObserver(f.srv)
 		p := f.policyProject()
 
-		// Unset policy selects client-reported branch mode.
 		snap, err := p.newBranchSnapshot("task", "main-develop")
 		if err != nil || snap.BranchMode != "main-develop" || snap.PolicyRevision != 0 {
 			t.Fatalf("unset snapshot = %+v %v", snap, err)
@@ -220,7 +174,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 			t.Fatal("expected error for empty reported branch mode without policy")
 		}
 
-		// Set policy: PMQA required on large, auto on small; branch_mode main-only.
 		if _, err := f.put("k-enf", 0, policyValues("main-only")); err != nil {
 			t.Fatal(err)
 		}
@@ -236,7 +189,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 			t.Fatalf("policy snapshot = %+v %v", snap, err)
 		}
 
-		// Create one small card and one large card, plus a foreign card with its own decision.
 		smallCard, err := f.project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "small-item", Title: "Small task", Language: "en"})
 		if err != nil {
 			t.Fatal(err)
@@ -262,7 +214,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Mixed batch (small + large) promotes scale to large, so PMQA N/A requires a member decision.
 		_, err = p.checkNewReviewBatches(1, []newReviewBatch{{
 			id:           "b-missing",
 			taskIDs:      []string{smallCard.TaskID, largeCard.TaskID},
@@ -270,7 +221,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 		}})
 		requireAPICode(t, err, api.CodePolicyRequirementUnmet, 400)
 
-		// Decision belonging to a non-member card is refused.
 		_, err = p.checkNewReviewBatches(1, []newReviewBatch{{
 			id:           "b-foreign",
 			taskIDs:      []string{smallCard.TaskID, largeCard.TaskID},
@@ -279,7 +229,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 		}})
 		requireAPICode(t, err, api.CodePolicyRequirementUnmet, 400)
 
-		// Valid member decision is accepted and recorded; unused Security decision is ignored.
 		attest, err := p.checkNewReviewBatches(1, []newReviewBatch{{
 			id:           "b-ok",
 			taskIDs:      []string{smallCard.TaskID, largeCard.TaskID},
@@ -310,9 +259,6 @@ func TestPolicyKernelRefinement(t *testing.T) {
 	})
 }
 
-// TestPolicyRevisionUint64CeilingAndLargeRevision verifies order-preserving
-// revision projection above uint32 and fail-closed uint64 ceiling protection
-// without wrap-around or transient pending receipts.
 func TestPolicyRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 	seedPolicy := func(t *testing.T, f *policyFixture, rev uint64) api.ProjectPolicy {
 		t.Helper()
@@ -320,17 +266,19 @@ func TestPolicyRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.close()
-		seeded := first
-		seeded.Revision = rev
-		data, err := json.MarshalIndent(seeded, "", "  ")
-		if err != nil {
+		p := f.policyProject()
+		if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+			return tx.PutPolicy(board.StoredPolicy{
+				Epoch:      first.Epoch,
+				Revision:   rev,
+				ValuesJSON: string(first.Values),
+				UpdatedAt:  first.UpdatedAt.UTC().Format(time.RFC3339Nano),
+				UpdatedBy:  first.UpdatedBy,
+			})
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(f.root(), policyFile), append(data, '\n'), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f.open()
+		f.restart()
 		got, err := f.project.Policy(t.Context())
 		if err != nil || got.Revision != rev {
 			t.Fatalf("seeded policy = %+v %v, want rev %d", got, err, rev)
@@ -368,8 +316,6 @@ func TestPolicyRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 			t.Fatalf("policy after ceiling refusal = %+v %v", got, err)
 		}
 
-		// Verify the first ceiling refusal invoked WriteBegin(Room=false) and
-		// settled the persisted receipt to done (HTTP 409), not stuck pending.
 		mu.Lock()
 		if !hasObservedPolicyStep(*steps, func(s observedPolicyStep) bool {
 			ev, ok := s.event.(projectpolicy.WriteBegin)
@@ -381,8 +327,7 @@ func TestPolicyRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 		*steps = nil
 		mu.Unlock()
 
-		var rec receipt
-		found, recErr := readJSON(f.root(), (receiptScope{key: "k-ceil"}).receipt(policyOperation).rel(), &rec)
+		rec, found, recErr := f.policyProject().readReceipt((receiptScope{key: "k-ceil"}).receipt(policyOperation).key())
 		if recErr != nil || !found {
 			t.Fatalf("expected settled receipt for k-ceil, found=%v err=%v", found, recErr)
 		}
@@ -390,7 +335,6 @@ func TestPolicyRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 			t.Fatalf("receipt for k-ceil = %+v, want status=%q http=%d", rec, receiptDone, http.StatusConflict)
 		}
 
-		// Repeating the same key replays the completed 409 receipt without re-entering WriteBegin.
 		_, err = f.put("k-ceil", math.MaxUint64, policyValues("main-develop"))
 		requireAPICode(t, err, api.CodePolicyRevisionConflict, 409)
 
@@ -406,9 +350,6 @@ func TestPolicyRevisionUint64CeilingAndLargeRevision(t *testing.T) {
 	})
 }
 
-// TestPolicyKernelNegativeControls verifies direct kernel refusals for
-// ceiling exhaustion, broken-latch writes, foreign review decisions, and
-// damaged persisted policy files.
 func TestPolicyKernelNegativeControls(t *testing.T) {
 	params := projectpolicy.Params{MaxRev: 3}
 	base := projectpolicy.State{Rev: 2, HasEpoch: true, WritePhase: projectpolicy.WritePhaseIdle}
@@ -441,42 +382,38 @@ func TestPolicyKernelNegativeControls(t *testing.T) {
 	}
 }
 
-// TestPolicyScopedAuditRecoveryAndLegacyCompatibility verifies:
-//  1. Two attributed callers reusing the same Idempotency-Key do not cross-replay
-//     after a post-policy-replaced crash (B receives rev 2, never A's rev 1).
-//  2. When B crashes before replacement while A already committed the same bare
-//     key, B's retry commits rev 2 rather than replaying A's rev 1.
-//  3. Pre-upgrade legacy unscoped audit rows (empty Receipt) NEVER silently replay
-//     for an unverified pending receipt, even when a single legacy candidate matches
-//     key, expected+1, normalized submitter, and canonical values (covering both
-//     holder-scope mismatch and whitespace-distinct raw caller attribution end-to-end
-//     over HTTP), while legacy rows at unrelated revisions do not block retry and
-//     duplicate scoped rows also refuse fail-closed with CodeEvidenceIncomplete.
 func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 	stripAuditReceipts := func(t *testing.T, f *policyFixture) {
 		t.Helper()
-		auditPath := filepath.Join(f.root(), policyAuditFile)
-		raw, err := os.ReadFile(auditPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out [][]byte
-		for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
-			if len(bytes.TrimSpace(line)) == 0 {
-				continue
-			}
-			var doc map[string]any
-			if err := json.Unmarshal(line, &doc); err != nil {
-				t.Fatal(err)
-			}
-			delete(doc, "receipt")
-			b, err := json.Marshal(doc)
+		p := f.policyProject()
+		if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+			rows, err := tx.ListPolicyAudit()
 			if err != nil {
-				t.Fatal(err)
+				return err
 			}
-			out = append(out, b)
-		}
-		if err := os.WriteFile(auditPath, append(bytes.Join(out, []byte("\n")), '\n'), 0o600); err != nil {
+			for _, row := range rows {
+				var doc map[string]any
+				if err := json.Unmarshal(row.Payload, &doc); err != nil {
+					return err
+				}
+				delete(doc, "receipt")
+				b, err := json.Marshal(doc)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.AppendPolicyAudit(board.StoredPolicyAudit{
+					Attempt:     row.Attempt,
+					Epoch:       row.Epoch,
+					Revision:    row.Revision,
+					VoidAttempt: row.VoidAttempt,
+					Payload:     b,
+					CreatedAt:   row.CreatedAt,
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -522,7 +459,6 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 			t.Fatalf("caller A write = %+v %v", first, err)
 		}
 
-		// Caller B legally reuses bare key "k-shared" in its own scope and crashes after policy.json replacement.
 		caller.Store("Dev Two")
 		f.policyProject().policyFaultHook = func(stage string) {
 			if stage == "policy-replaced" {
@@ -542,14 +478,12 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 			t.Fatalf("expected two distinct scoped audit rows, got %+v", records)
 		}
 
-		// Advance policy to rev 3 before caller B retries so replay must return B's original rev 2.
 		caller.Store("Dev Three")
 		third, err := f.put("k-third", 2, policyValues("main-only"))
 		if err != nil || third.Revision != 3 {
 			t.Fatalf("caller C rev 3 = %+v %v", third, err)
 		}
 
-		// Caller B retries "k-shared": must recover rev 2 (main-develop, Dev Two), NEVER A's rev 1.
 		caller.Store("Dev Two")
 		retryB, err := f.put("k-shared", 1, policyValues("main-develop"))
 		if err != nil {
@@ -558,18 +492,18 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		if retryB.Revision != 2 || retryB.UpdatedBy != "Dev Two" || !strings.Contains(string(retryB.Values), "main-develop") {
 			t.Fatalf("caller B retry = %+v, want rev 2 main-develop by Dev Two", retryB)
 		}
-		// Subsequent retry of B replays B's settled done receipt with rev 2.
+
 		retryB2, err := f.put("k-shared", 1, policyValues("main-develop"))
 		if err != nil || retryB2.Revision != 2 || retryB2.UpdatedBy != "Dev Two" {
 			t.Fatalf("caller B second retry = %+v %v", retryB2, err)
 		}
-		// Caller A's receipt still replays rev 1 (main-only, Dev One).
+
 		caller.Store("Dev One")
 		retryA, err := f.put("k-shared", 0, policyValues("main-only"))
 		if err != nil || retryA.Revision != 1 || retryA.UpdatedBy != "Dev One" || !strings.Contains(string(retryA.Values), "main-only") {
 			t.Fatalf("caller A retry = %+v %v", retryA, err)
 		}
-		// Disk policy remains rev 3 with zero duplicate audit lines.
+
 		if got, err := f.project.Policy(t.Context()); err != nil || got.Revision != 3 {
 			t.Fatalf("final policy = %+v %v, want rev 3", got, err)
 		}
@@ -612,8 +546,6 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 			return caller.Load().(string), true
 		}})
 
-		// 1) Request A (no claim holder, caller "Dev One") crashes before policy.json replacement,
-		//    leaving a pending receipt in A's scope.
 		f.policyProject().policyFaultHook = func(stage string) {
 			if stage == "audit-appended" {
 				panic("injected crash before policy replace for A")
@@ -622,10 +554,8 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		if _, err := f.put("k-leg-holder", 0, policyValues("main-only")); err == nil {
 			t.Fatal("expected injected crash for A")
 		}
-		f.restart() // voids A's unapplied attempt; A's receipt remains pending.
+		f.restart()
 
-		// 2) Request B (same caller "Dev One", DIFFERENT holder scope, identical key/expected/values)
-		//    commits rev 1. Then strip "receipt" to simulate both A and B having run on a pre-upgrade server.
 		status, respBody := putPolicyHTTP(t, f, "k-leg-holder", strings.Repeat("b", 64), 0, policyValues("main-only"))
 		if status != http.StatusOK || !strings.Contains(string(respBody), `"revision":1`) {
 			t.Fatalf("holder-scoped B write = %d %s", status, respBody)
@@ -633,17 +563,12 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		stripAuditReceipts(t, f)
 		f.restart()
 
-		// 3) Request A (no holder) retries with identical key/expected/values/caller.
-		//    Even though B's legacy row is the sole matching candidate, it lacks receipt scope,
-		//    so A MUST refuse with CodeEvidenceIncomplete (HTTP 422), NEVER persist B's 200.
 		_, err := f.put("k-leg-holder", 0, policyValues("main-only"))
 		requireAPICode(t, err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
-		// Repeating A's retry continues returning 422 evidence_incomplete, never 200.
+
 		_, err = f.put("k-leg-holder", 0, policyValues("main-only"))
 		requireAPICode(t, err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
 
-		// 4) Legacy row at an UNRELATED revision (rev 1) does NOT block an upgraded caller C
-		//    whose pending request targets rev 2 (expected=1) and crashed before replace.
 		caller.Store("Dev Two")
 		f.policyProject().policyFaultHook = func(stage string) {
 			if stage == "audit-appended" {
@@ -667,7 +592,6 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 			return caller.Load().(string), true
 		}})
 
-		// Request A (raw caller "Dev One") crashes before replace.
 		f.policyProject().policyFaultHook = func(stage string) {
 			if stage == "audit-appended" {
 				panic("injected crash for raw caller A")
@@ -678,8 +602,6 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		}
 		f.restart()
 
-		// Request B (raw caller " Dev One " — different receiptScope hash, same normalized UpdatedBy "Dev One")
-		// commits rev 1 with identical key/expected/values. Strip receipts to simulate pre-upgrade log.
 		caller.Store(" Dev One ")
 		writtenB, err := f.put("k-leg-ws", 0, policyValues("main-only"))
 		if err != nil || writtenB.Revision != 1 || writtenB.UpdatedBy != "Dev One" {
@@ -688,15 +610,13 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		stripAuditReceipts(t, f)
 		f.restart()
 
-		// Request A ("Dev One") retries: MUST refuse with CodeEvidenceIncomplete (422), never replay B's 200.
 		caller.Store("Dev One")
 		_, err = f.put("k-leg-ws", 0, policyValues("main-only"))
 		requireAPICode(t, err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
 
-		// Duplicate matching scoped rows must also refuse with CodeEvidenceIncomplete instead of picking the first row.
-		auditPath := filepath.Join(f.root(), policyAuditFile)
 		scopedScope := receiptScope{key: "k-dup-scoped", caller: "Dev One"}
-		scopedDup := f.auditRecords()[2].policyAuditWrite
+		recs := f.auditRecords()
+		scopedDup := recs[len(recs)-1].policyAuditWrite
 		scopedDup.IdempotencyKey = "k-dup-scoped"
 		scopedDup.Receipt = scopedScope.receipt(policyOperation).name
 		scopedDup.Attempt = "scoped-dup-1"
@@ -709,13 +629,20 @@ func TestPolicyScopedAuditRecoveryAndLegacyCompatibility(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(auditPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = append(raw, append(line1, '\n')...)
-		raw = append(raw, append(line2, '\n')...)
-		if err := os.WriteFile(auditPath, raw, 0o600); err != nil {
+		if err := f.policyProject().writeTx(t.Context(), func(tx *board.Tx) error {
+			for i, line := range [][]byte{line1, line2} {
+				if _, err := tx.AppendPolicyAudit(board.StoredPolicyAudit{
+					Attempt:   "scoped-dup-" + strconv.Itoa(i+1),
+					Epoch:     scopedDup.Epoch,
+					Revision:  scopedDup.Revision,
+					Payload:   line,
+					CreatedAt: formatOptionalTime(scopedDup.At),
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
 		out, applied := f.policyProject().policyApplied(scopedScope, 0)

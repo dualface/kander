@@ -367,6 +367,21 @@ func validStoreDocumentPath(name string) error {
 	return nil
 }
 
+func validStoreImportDocumentPath(name string) error {
+	if name == "" || strings.ContainsAny(name, "\\:\x00") || filepath.IsAbs(name) || filepath.ToSlash(filepath.Clean(name)) != name {
+		return kanbanError("board.transaction_invalid", name)
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".." || part == "." || part == "" || strings.TrimRight(part, " .") != part {
+			return kanbanError("board.transaction_invalid", name)
+		}
+	}
+	if strings.EqualFold(name, "spec.md") && name != "spec.md" {
+		return kanbanError("board.transaction_invalid", name)
+	}
+	return nil
+}
+
 func validStoreGroupID(groupID string) error {
 	if ValidTaskGroup(groupID) || reservedGroupIDRe.MatchString(groupID) {
 		return nil

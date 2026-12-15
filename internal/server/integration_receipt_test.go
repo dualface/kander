@@ -1,15 +1,22 @@
 package server
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 )
 
 func TestMemberReceiptReferencesItsImmutableConfirmation(t *testing.T) {
-	p := &project{root: t.TempDir()}
+	st, err := board.OpenStore(filepath.Join(t.TempDir(), board.ProjectStoreFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	p := &project{store: st}
 	const id, generation = "20261209-saved-receipt-task", 4
 	const target = "refs/heads/v2"
 	member := api.IntegrationMember{TaskID: id, Revision: 2, Generation: generation, DeliveryCommit: strings.Repeat("a", 40)}
@@ -21,29 +28,39 @@ func TestMemberReceiptReferencesItsImmutableConfirmation(t *testing.T) {
 	}
 	ref := integrationReceiptRef{Digest: hash, TargetRef: target, ExecutionID: original.Request.ExecutionID, Generation: original.Generation, Revision: original.Revision}
 	link := memberReceiptLink{Receipt: &ref}
-	store := func(path string, v any) {
+	store := func(name string, v any) {
 		t.Helper()
-		if err := writeJSON(p.root, path, v); err != nil {
+		if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+			return p.putServiceJSON(tx, name, v)
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	receipt := taskIntegrationName(id, generation)
 	check := func(valid bool) {
 		t.Helper()
-		got, found, err := p.readMemberReceipt(id, generation)
-		if !found || valid && (err != nil || !reflect.DeepEqual(got, original)) || !valid && !api.IsCode(err, api.CodeEvidenceIncomplete) {
-			t.Fatalf("unexpected receipt: found %t, got %+v, error %v", found, got, err)
+		var got api.Integration
+		var found bool
+		var readErr error
+		if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+			got, found, readErr = p.readMemberReceiptTx(r, id, generation)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !found || valid && (readErr != nil || !reflect.DeepEqual(got, original)) || !valid && !api.IsCode(readErr, api.CodeEvidenceIncomplete) {
+			t.Fatalf("unexpected receipt: found %t, got %+v, error %v", found, got, readErr)
 		}
 	}
 	store(receipt, original)
 	check(true)
 	store(receipt, link)
 	check(false)
-	store(servicePath(ref.name()), original)
+	store(ref.name(), original)
 	next := original
 	next.Request.ExecutionID = "replacement"
 	next.Generation++
-	store(servicePath(integrationName(original.ID)), integrationRecord{Value: next})
+	store(integrationName(original.ID), integrationRecord{Value: next})
 	check(true)
 	for _, change := range []func(*api.Integration){
 		func(v *api.Integration) { v.Request.ExecutionID = "replacement" },
@@ -55,12 +72,12 @@ func TestMemberReceiptReferencesItsImmutableConfirmation(t *testing.T) {
 	} {
 		changed := original
 		change(&changed)
-		store(servicePath(ref.name()), changed)
+		store(ref.name(), changed)
 		check(false)
 	}
 	store(receipt, memberReceiptLink{})
 	check(false)
 	store(receipt, link)
-	store(servicePath(ref.name()), original)
+	store(ref.name(), original)
 	check(true)
 }

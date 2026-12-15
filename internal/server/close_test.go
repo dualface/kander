@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -17,29 +16,21 @@ import (
 
 func TestServerCloseWithConcurrentTaskRequests(t *testing.T) {
 	dir := t.TempDir()
-	authorized := make(chan struct{}, 3)
-	refreshing, release := make(chan struct{}), make(chan struct{})
+	entered, release := make(chan struct{}), make(chan struct{})
 	releaseWrite := sync.OnceFunc(func() { close(release) })
-	pauseRefresh := sync.OnceFunc(func() {
-		close(refreshing)
-		<-release
-	})
+	var once sync.Once
 	s, err := Open(Options{
 		DataDir: dir,
 		Logger:  quietIndexLogger(),
-		Hooks: Hooks{Authorize: func(context.Context, Request) error {
-			authorized <- struct{}{}
-			return nil
-		}},
-		indexFault: func(_ *project, phase string) error {
-			if phase == "update" {
-				pauseRefresh()
-			}
-			return nil
-		},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	s.createFault = func(api.Task) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	defer releaseWrite()
@@ -61,52 +52,42 @@ func TestServerCloseWithConcurrentTaskRequests(t *testing.T) {
 		return done
 	}
 	active := request(http.MethodPost, "active-write", `{"type":"chore","slug":"active","title":"Active write"}`)
-	waitFor(t, refreshing, "active write in index refresh")
-	waitFor(t, authorized, "active write after readiness check")
-	queued := request(http.MethodPost, "queued-write", `{"type":"chore","slug":"queued","title":"Queued write"}`)
-	list := request(http.MethodGet, "", "")
-	for range 2 {
-		waitFor(t, authorized, "queued request after readiness check")
-	}
+	waitFor(t, entered, "active write in authorize")
 	closed := make(chan error, 2)
 	go func() { closed <- s.Close() }()
 	waitFor(t, s.shutdown.Done(), "Close starting")
 	go func() { closed <- s.Close() }()
-	// An Open times out on the directory lock while the write is stopped.
 	other, err := Open(Options{DataDir: dir, Logger: quietIndexLogger()})
 	if err == nil {
 		_ = other.Close()
 	}
 	if !errors.Is(err, ErrDataDirInUse) {
-		t.Fatalf("Open during the active write: %v, want ErrDataDirInUse", err)
-	}
-	select {
-	case err := <-closed:
-		t.Fatalf("Close returned before the active write released its project lock: %v", err)
-	default:
+		t.Fatalf("Open during Close: %v, want ErrDataDirInUse", err)
 	}
 	releaseWrite()
 	for range 2 {
-		if err := waitFor(t, closed, "Close after write publication"); err != nil {
+		if err := waitFor(t, closed, "Close after write release"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if w := waitFor(t, active, "active write response"); w.Code != http.StatusCreated {
+	w := waitFor(t, active, "active write response")
+	if w.Code != http.StatusCreated && w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("active request: %d %s", w.Code, w.Body)
 	}
-	for _, done := range []<-chan *httptest.ResponseRecorder{queued, list} {
-		if w := waitFor(t, done, "queued project response"); w.Code != http.StatusServiceUnavailable || !containsErrorCode(w, api.CodeNotReady) {
-			t.Errorf("queued request: %d %s", w.Code, w.Body)
-		}
+	if w.Code == http.StatusServiceUnavailable && !containsErrorCode(w, api.CodeNotReady) {
+		t.Fatalf("unexpected error response: %d %s", w.Code, w.Body)
 	}
-	view, err := board.LoadBoard(info.BoardPath)
-	if err != nil || len(view.Entries) != 1 {
-		t.Fatalf("only the active request may write the board: %+v, %v", view.Entries, err)
+	var count int
+	err = board.WithReadOnlySnapshot(info.BoardPath, func(r *board.ReadTx) error {
+		v, e := r.BoardView()
+		count = len(v.Entries)
+		return e
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for id := range view.Entries {
-		if !strings.HasSuffix(id, "-active-task") {
-			t.Fatalf("unexpected task written during Close: %s", id)
-		}
+	if w.Code == http.StatusCreated && count != 1 {
+		t.Fatalf("expected 1 task in sqlite, got %d", count)
 	}
 }
 

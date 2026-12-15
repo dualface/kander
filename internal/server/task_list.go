@@ -13,7 +13,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/i18n"
-	"github.com/dualface/kander/v2/internal/server/taskindex"
 )
 
 const taskListRoute = "GET /api/v1/projects/{project}/tasks"
@@ -54,13 +53,11 @@ func parseTaskList(raw string) (api.TaskListOptions, error) {
 
 type taskListCursor struct {
 	Scope    string
-	Position taskindex.Position
+	Position board.TaskPosition
 }
 
 func (p *project) pageScope(query api.TaskListOptions) string {
 	values := []string{p.info.ID, query.State, query.Assignee, query.Submitter, query.Group, query.Search}
-	// Existing unfiltered cursors keep their scope, while a mode filter binds
-	// the cursor to that mode.
 	if query.DecisionMode != "" {
 		values = append(values, string(query.DecisionMode))
 	}
@@ -68,7 +65,7 @@ func (p *project) pageScope(query api.TaskListOptions) string {
 	return digest(string(raw))
 }
 
-func (p *project) pagePosition(query api.TaskListOptions) (*taskindex.Position, error) {
+func (p *project) pagePosition(query api.TaskListOptions) (*board.TaskPosition, error) {
 	if query.Cursor == "" {
 		return nil, nil
 	}
@@ -92,7 +89,7 @@ func listQueryError(key string, args ...any) *api.Error {
 }
 
 func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.TaskList, error) {
-	if err := p.lockIndex(); err != nil {
+	if err := p.lockBoard(); err != nil {
 		return api.TaskList{}, err
 	}
 	defer p.unlockBoard()
@@ -100,20 +97,29 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	if err != nil {
 		return api.TaskList{}, err
 	}
-	// Capture the stream cursor under the same project lock, before SQL.
 	cursor, _, err := p.server.events.headCursor(ctx)
 	if err != nil {
 		return api.TaskList{}, err
 	}
-	rows, more, err := p.index.List(ctx, query, after)
+	var rows []board.TaskRow
+	var more bool
+	err = p.readTx(ctx, func(r *board.ReadTx) error {
+		var e error
+		rows, more, e = r.ListTasks(board.TaskListQuery{
+			State:        query.State,
+			Assignee:     query.Assignee,
+			Submitter:    query.Submitter,
+			Group:        query.Group,
+			DecisionMode: query.DecisionMode,
+			Search:       query.Search,
+			Limit:        query.Limit,
+		}, after)
+		return e
+	})
 	if err != nil {
-		return api.TaskList{}, p.indexReadError(ctx, err)
+		return api.TaskList{}, err
 	}
-	warnings, err := p.index.Warnings(ctx)
-	if err != nil {
-		return api.TaskList{}, p.indexReadError(ctx, err)
-	}
-	out := makeTaskList(rows, warnings, cursor, p.server.now())
+	out := makeTaskList(rows, nil, cursor, p.server.now())
 	if more {
 		last := rows[len(rows)-1].Position()
 		raw, _ := json.Marshal(taskListCursor{Scope: p.pageScope(query), Position: last})
@@ -122,12 +128,39 @@ func (p *project) list(ctx context.Context, query api.TaskListOptions) (api.Task
 	return out, nil
 }
 
-func makeTaskList(rows []taskindex.Row, warnings []string, cursor string, now time.Time) api.TaskList {
+func makeTaskList(rows []board.TaskRow, warnings []string, cursor string, now time.Time) api.TaskList {
 	out := api.TaskList{ObservedAt: now, Cursor: cursor, Warnings: warnings, Tasks: make([]api.TaskSummary, 0, len(rows))}
 	for _, row := range rows {
-		task := row.Summary
-		if row.Claim != nil && row.Claim.Status != claimPending {
-			task.Claim = visibleClaim(*row.Claim, now)
+		t := row.Summary
+		task := api.TaskSummary{
+			Difficulty:   t.Difficulty,
+			Risk:         t.Risk,
+			Scale:        t.Scale,
+			TaskID:       t.TaskID,
+			Revision:     row.Revision,
+			Title:        t.Title,
+			State:        t.State,
+			Kind:         t.Kind,
+			Type:         t.Type,
+			Session:      t.Session,
+			Window:       t.Window,
+			TaskGroup:    t.TaskGroup,
+			Owner:        t.Owner,
+			Submitter:    t.Submitter,
+			Request:      t.Request,
+			Assignee:     t.Assignee,
+			DecisionMode: t.DecisionMode,
+			CreatedAt:    t.CreatedAt,
+			StartedAt:    t.StartedAt,
+			CompletedAt:  t.CompletedAt,
+			Time:         t.Time,
+			Result:       t.Result,
+		}
+		if row.ClaimJSON != "" && row.ClaimJSON != "null" {
+			var claim api.ClaimView
+			if json.Unmarshal([]byte(row.ClaimJSON), &claim) == nil && claim.Status != "" && claim.Status != claimPending {
+				task.Claim = visibleClaim(claim, now)
+			}
 		}
 		out.Tasks = append(out.Tasks, task)
 	}

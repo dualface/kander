@@ -3,8 +3,6 @@ package server_test
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,7 +12,6 @@ import (
 	"github.com/dualface/kander/v2/internal/server"
 )
 
-// residualCard returns a claimed card and the proof of its claim.
 func residualCard(t *testing.T, p *client.Project, slug, host string) (string, *client.Claim) {
 	t.Helper()
 	task := todoTask(t, p, slug)
@@ -25,8 +22,6 @@ func residualCard(t *testing.T, p *client.Project, slug, host string) (string, *
 	return task.TaskID, &client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
 }
 
-// recordNoResiduals writes the empty completion record a card started after
-// the residual ledger's activation needs before done.
 func recordNoResiduals(t *testing.T, p *client.Project, id string, proof client.Claim) {
 	t.Helper()
 	if _, err := p.RecordResiduals(t.Context(), "", id, api.ResidualRecord{None: true}, &proof); err != nil {
@@ -179,27 +174,36 @@ func TestResidualActivationIsWrittenOnceOnOpen(t *testing.T) {
 	if _, err := p.Residuals(t.Context(), client.ResidualFilter{}); err != nil {
 		t.Fatal(err)
 	}
-	matches, err := filepath.Glob(filepath.Join(f.dir, "projects", "*", "control", "residual-activation.json"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("activation after registration: %v %v", matches, err)
-	}
-	// The board of an empty project stays empty, so an import into it is not a merge.
-	if inBoard, _ := filepath.Glob(filepath.Join(f.dir, "projects", "*", "board", ".kander", "groups", board.ResidualControlGroup, "*")); len(inBoard) != 0 {
-		t.Fatalf("activation wrote into the board: %v", inBoard)
-	}
-	before, err := os.ReadFile(matches[0])
+	dbPath, err := f.srv.BoardRoot(p.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
+	readActivation := func() string {
+		st, err := board.OpenStore(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		var val string
+		var found bool
+		if err := st.Read(t.Context(), func(r *board.ReadTx) error {
+			var e error
+			val, found, e = r.GetMeta("residual_activation")
+			return e
+		}); err != nil || !found || val == "" {
+			t.Fatalf("residual_activation meta: found=%v val=%q err=%v", found, val, err)
+		}
+		return val
+	}
+	before := readActivation()
 	f.stop()
 	f.clock.at.Add(int64(48 * 3600 * 1e9))
 	again := start(t, f.dir, f.clock)
 	if _, err := again.project("host-a").Residuals(t.Context(), client.ResidualFilter{}); err != nil {
 		t.Fatal(err)
 	}
-	after, err := os.ReadFile(matches[0])
-	if err != nil || string(after) != string(before) {
-		t.Fatalf("activation changed on reopen: %s -> %s (%v)", before, after, err)
+	if after := readActivation(); after != before {
+		t.Fatalf("activation changed on reopen: %s -> %s", before, after)
 	}
 }
 
