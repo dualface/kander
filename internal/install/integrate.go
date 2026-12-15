@@ -13,10 +13,12 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
+const lintRuleArgs = `(?:=[A-Za-z0-9_@./-]+(?:,[A-Za-z0-9_@./-]+)*|\[[^\]\n]*\]|(?:[ \t]+(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+)(?:[ \t]*,[ \t]*(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+))*))?`
+
 var (
 	negationRE      = regexp.MustCompile(`(?i)(禁用|废弃|停用|不要遵守|勿遵守|不遵守|不要使用|不使用|请勿使用|未导入|尚未导入|不再生效|已失效|请忽略|\bdo not follow\b|\bdo not use\b|\bdisabled\b|\bdeprecated\b|\bignore\b)`)
-	lintTokenRE     = regexp.MustCompile(`(?i)(?:@ts|\b(?:prettier|eslint|stylelint|biome|oxlint|markdownlint|shellcheck|flake8|ruff|mypy|pylint|pyright|pyre|lint))-(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*`)
-	lintDirectiveRE = regexp.MustCompile(`(?i)(?:#\s*|//\s*)?\b(?:type|lint|pylint|mypy|ruff|flake8|pyright|pyre|eslint|stylelint|prettier|biome|oxlint|markdownlint|shellcheck)\s*:\s*(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*`)
+	lintTokenRE     = regexp.MustCompile(`(?i)(?:@ts|\b(?:prettier|eslint|stylelint|biome|oxlint|markdownlint|shellcheck|flake8|ruff|mypy|pylint|pyright|pyre|lint))-(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*` + lintRuleArgs)
+	lintDirectiveRE = regexp.MustCompile(`(?i)(?:#\s*|//\s*)?\b(?:type|lint|pylint|mypy|ruff|flake8|pyright|pyre|eslint|stylelint|prettier|biome|oxlint|markdownlint|shellcheck)\s*:\s*(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*` + lintRuleArgs)
 )
 
 const ProjectEntrySpelling = "~/.agents/kander/KANDER-AGENTS.md"

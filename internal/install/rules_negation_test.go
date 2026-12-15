@@ -71,6 +71,16 @@ func TestProjectReferenceStatusNegationScopeAndInlineCode(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name:  "same section lint directives with rule arguments",
+			agent: "codex",
+			file:  "AGENTS.md",
+			content: "## Kander Rules Entry\n\n" +
+				"At the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it.\n" +
+				"- eslint-disable-next-line @typescript-eslint/no-deprecated\n" +
+				"- pylint: disable=deprecated-module\n",
+			wantOK: true,
+		},
+		{
 			name:  "same section natural language negation english",
 			agent: "codex",
 			file:  "AGENTS.md",
