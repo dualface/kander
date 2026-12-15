@@ -26,8 +26,6 @@ func init() {
 	cli.Register(func() *cobra.Command { return NewServerCommand(server.RunForeground) })
 }
 
-// NewServerCommand builds kander server: the service lifecycle commands, which this package owns,
-// and the offline commands that hold the data directory lock, which internal/server owns.
 func NewServerCommand(runForeground func(context.Context, server.Options, string) error) *cobra.Command {
 	var start servicectl.StartOptions
 	var foreground bool
@@ -62,13 +60,11 @@ func NewServerCommand(runForeground func(context.Context, server.Options, string
 	)
 }
 
-// serverTarget loads the effective configuration and returns the server URL it names.
 func serverTarget() (string, error) {
 	_, target, err := serverTargetConfig()
 	return target, err
 }
 
-// serverTargetConfig is serverTarget that also returns the configuration it loaded.
 func serverTargetConfig() (*config.Config, string, error) {
 	cfg, err := config.Load(true)
 	if err != nil {
@@ -77,7 +73,6 @@ func serverTargetConfig() (*config.Config, string, error) {
 	return cfg, config.ServerURL(cfg), nil
 }
 
-// failServer reports a failure of a server command with its localized wrapper text.
 func failServer(err error) int {
 	if command.JSON() {
 		code, _ := command.Describe(err)
@@ -87,8 +82,6 @@ func failServer(err error) int {
 	return 1
 }
 
-// failServerUnreachable is failServer for a target that cannot be reached: the
-// text also names the server.url sources (config.WithServerURLSources).
 func failServerUnreachable(err error, target string) int {
 	text := config.WithServerURLSources(config.Text("server.command_failed", err), target, "")
 	if command.JSON() {
@@ -99,7 +92,6 @@ func failServerUnreachable(err error, target string) int {
 	return 1
 }
 
-// failText reports a failure that has a text of its own and a stable code.
 func failText(code, text string) int {
 	if command.JSON() {
 		return command.Fail(command.Coded(code, errors.New(text)))
@@ -116,8 +108,6 @@ func printInfo(info api.ServerInfo) int {
 	return 0
 }
 
-// foregroundReady is the object kander server start --foreground --json writes once the server
-// can serve.
 type foregroundReady struct {
 	Listen  string `json:"listen"`
 	DataDir string `json:"data_dir"`
@@ -125,10 +115,6 @@ type foregroundReady struct {
 	Version string `json:"version"`
 }
 
-// serverLog is the log writer of the foreground server. Before the server can serve, with --json,
-// every line is a remark of the command (the notice server_log), so that a failure before the
-// first line of stdout is one error object that holds them; afterwards, and without --json, the
-// lines go to stderr as they are.
 type serverLog struct{ served atomic.Bool }
 
 func (l *serverLog) ready() { l.served.Store(true) }
@@ -156,9 +142,18 @@ func runStart(o servicectl.StartOptions, foreground bool, runForeground func(con
 		dir, err := servicectl.DataDir(o.DataDir)
 		if err == nil {
 			logs := &serverLog{}
-			options := server.Options{DataDir: dir, TTL: o.TTL, RenewInterval: o.Renew, Version: version.String(), Logger: slog.New(slog.NewJSONHandler(logs, nil))}
-			// The background start runs this path in its child, so the warnings are written
-			// once, by the process that serves. With --json they are server_log notices.
+			options := server.Options{
+				DataDir:       dir,
+				TTL:           o.TTL,
+				RenewInterval: o.Renew,
+				Version:       version.String(),
+				Logger:        slog.New(slog.NewJSONHandler(logs, nil)),
+				HooksPolicy: server.ServerHooksPolicy{
+					Enabled:                    true,
+					AllowExecHooks:             true,
+					AllowPrivateWebhookTargets: true,
+				},
+			}
 			config.LogIgnored(options.Logger, cfg)
 			if command.JSON() {
 				options.Ready = func(listen string) {

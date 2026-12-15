@@ -1,8 +1,3 @@
-// Package server implements kander server: the single-instance board server of the
-// distributed architecture. It owns every board below its data directory,
-// decides task ownership with leases, and serves the /api/v1 contract of
-// the public api package. It runs no Git, stores no code, and offers no generic
-// file or command interface. See docs/distributed-server.md.
 package server
 
 import (
@@ -24,6 +19,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/statemachine/boardrecovery"
@@ -32,22 +28,19 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/reviewpublication"
 )
 
-// projectIDFor derives project IDs; tests replace it to force a collision.
 var projectIDFor = api.ProjectID
 
-// Defaults of the lease protocol; the server decides time.
 const (
 	DefaultTTL           = api.DefaultTTL
 	DefaultRenewInterval = api.DefaultRenewInterval
 
-	DefaultEventMaxAge            = 30 * 24 * time.Hour
-	MinEventMaxAge                = time.Hour
-	DefaultEventMaxRows     int64 = 200_000
-	MinEventMaxRows         int64 = 1000
-	defaultEventRetentionInterval = 15 * time.Minute
+	DefaultEventMaxAge                  = 30 * 24 * time.Hour
+	MinEventMaxAge                      = time.Hour
+	DefaultEventMaxRows           int64 = 200_000
+	MinEventMaxRows               int64 = 1000
+	defaultEventRetentionInterval       = 15 * time.Minute
 )
 
-// Options configure one server instance.
 type Options struct {
 	offlineImportProject   string
 	maintenance            *maintenanceRequest
@@ -60,83 +53,71 @@ type Options struct {
 	RenewInterval          time.Duration
 	Logger                 *slog.Logger
 	Hooks                  Hooks
-	// Remarks receives board remarks for this instance when set.
-	Remarks func(code, text string)
-	// Now overrides the clock in tests.
-	Now     func() time.Time
-	Version string
-	// Ready, when set, is called with the listen address once RunForeground can serve.
-	Ready func(listen string)
-	// ImportUploadLimits bound board uploads; nil uses
-	// api.DefaultImportUploadLimits.
-	ImportUploadLimits *api.ImportUploadLimits
-	// EventMaxAge caps event retention age; zero uses DefaultEventMaxAge (30d).
-	EventMaxAge time.Duration
-	// EventMaxRows caps retained rows in events.sqlite; zero uses DefaultEventMaxRows (200,000).
-	EventMaxRows int64
-	// MinPinnedEventSeq, when set, protects events with seq >= returned value from pruning.
-	MinPinnedEventSeq func() uint64
-	// resetEventsFault injects deterministic mid-drain failures in ResetEvents tests.
-	resetEventsFault func(stage, name string) error
+	HooksPolicy            ServerHooksPolicy
+	Remarks                func(code, text string)
+	Now                    func() time.Time
+	Version                string
+	Ready                  func(listen string)
+	ImportUploadLimits     *api.ImportUploadLimits
+	EventMaxAge            time.Duration
+	EventMaxRows           int64
+	MinPinnedEventSeq      func() uint64
+	resetEventsFault       func(stage, name string) error
 }
 
-// Server is one opened data directory. Open takes its exclusive lock; Close
-// releases it.
 type Server struct {
-	offlineImportProject string
-	openRetryDelay       func(attempt int, computed time.Duration) time.Duration
-	openWorkers          sync.WaitGroup
-	maintenance          *maintenanceRequest
-	maintenanceChanged   int
-	importFault          func(string) error
-	documentLockWait     func()        // Reports a contended document PUT in tests.
-	importLockWait       time.Duration // ImportTimeout; tests shorten it
-	removeUploadStage    func(*fs.TempDir) error
-	syncImportStage      func(root, dir string, files, dirs []string) error
-	upload               uploadLimits
-	createFault          func(api.Task)
-	registryFault        func() error
-	publicationObserver  func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
-	policyObserver       func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
-	bindingObserver      func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
-	indexFault           func(*project, string) error
-	publicationFault     func(stage string) error // Interrupts a board publication in tests.
-	indexRetryDelay      func(attempt int) time.Duration
-	data                 string
-	ttl                  time.Duration
-	renew                time.Duration
-	log                  *slog.Logger
-	remarks              func(code, text string)
-	clock                func() time.Time
-	version              string
-	hooks                Hooks
-	listen               string
-	startedAt            time.Time
-	adminToken           string
-	shutdown             context.Context
-	shutdownCancel       context.CancelFunc
-	secret               []byte
-	lock                 *fs.ExclusiveLock
-	lockFile             *os.File
-	ready                atomic.Bool
-	servingOnce          sync.Once
-	servingWorkers       sync.WaitGroup
-	closing              atomic.Bool
-	closeOnce            func() error
-	indexWorkers         sync.WaitGroup
-	uploadWorkers        sync.WaitGroup
-	uploadSlots          chan struct{}
-	// gcBusy admits one gc at a time; gcWorkers lets Close wait for it.
-	gcBusy    atomic.Bool
-	gcWorkers sync.WaitGroup
-	// gcReported is a test hook: when set, the gc goroutine calls it after
-	// it hands the report to the waiting request and before it exits.
-	gcReported func()
-	// hosts holds the hosts that sent heartbeats (hosts.go); sweepWorkers
-	// lets Close wait for the start order sweeps (start_orders.go).
-	hosts        hostBook
-	sweepWorkers sync.WaitGroup
-	// events is the server-level authoritative SQLite event hub.
+	offlineImportProject   string
+	openRetryDelay         func(attempt int, computed time.Duration) time.Duration
+	openWorkers            sync.WaitGroup
+	maintenance            *maintenanceRequest
+	maintenanceChanged     int
+	importFault            func(string) error
+	documentLockWait       func()
+	importLockWait         time.Duration
+	removeUploadStage      func(*fs.TempDir) error
+	syncImportStage        func(root, dir string, files, dirs []string) error
+	upload                 uploadLimits
+	createFault            func(api.Task)
+	registryFault          func() error
+	publicationObserver    func(reviewpublication.State, reviewpublication.Event, reviewpublication.State, bool)
+	policyObserver         func(projectpolicy.State, projectpolicy.Event, projectpolicy.State, bool)
+	bindingObserver        func(projectbinding.State, projectbinding.Event, projectbinding.State, bool)
+	indexFault             func(*project, string) error
+	publicationFault       func(stage string) error
+	indexRetryDelay        func(attempt int) time.Duration
+	data                   string
+	ttl                    time.Duration
+	renew                  time.Duration
+	log                    *slog.Logger
+	remarks                func(code, text string)
+	clock                  func() time.Time
+	version                string
+	hooks                  Hooks
+	hooksPolicy            ServerHooksPolicy
+	eventHooks             *hooks.Dispatcher
+	hookWorkers            sync.WaitGroup
+	finalHookPinnedSeq     atomic.Uint64
+	listen                 string
+	startedAt              time.Time
+	adminToken             string
+	shutdown               context.Context
+	shutdownCancel         context.CancelFunc
+	secret                 []byte
+	lock                   *fs.ExclusiveLock
+	lockFile               *os.File
+	ready                  atomic.Bool
+	servingOnce            sync.Once
+	servingWorkers         sync.WaitGroup
+	closing                atomic.Bool
+	closeOnce              func() error
+	indexWorkers           sync.WaitGroup
+	uploadWorkers          sync.WaitGroup
+	uploadSlots            chan struct{}
+	gcBusy                 atomic.Bool
+	gcWorkers              sync.WaitGroup
+	gcReported             func()
+	hosts                  hostBook
+	sweepWorkers           sync.WaitGroup
 	events                 *eventHub
 	eventWorkers           sync.WaitGroup
 	eventMaxAge            time.Duration
@@ -144,9 +125,7 @@ type Server struct {
 	minPinnedEventSeq      func() uint64
 	eventRetentionInterval time.Duration
 	opened                 atomic.Bool
-	// controlStageHook is a test hook invoked after persisting a pending control
-	// event intent and before committing the business state.
-	controlStageHook func(kind string)
+	controlStageHook       func(kind string)
 
 	mu               sync.Mutex
 	bindingRevisions map[string]uint64
@@ -157,13 +136,8 @@ type Server struct {
 
 func (s *Server) now() time.Time { return s.clock().UTC() }
 
-// ErrDataDirInUse reports that another process holds the data directory lock:
-// a serving instance or another offline command.
 var ErrDataDirInUse = errors.New("data directory lock is held")
 
-// Open locks the data directory against a second instance, then recovers
-// registered projects before reporting ready. A project that fails to open
-// remains unavailable with not_ready while the server retries it in the background.
 func Open(o Options) (*Server, error) {
 	if !filepath.IsAbs(o.DataDir) {
 		return nil, errors.New("server data directory must be an absolute path")
@@ -176,7 +150,7 @@ func Open(o Options) (*Server, error) {
 		}
 	}()
 	s := &Server{
-		maintenance: o.maintenance, indexFault: o.indexFault, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks,
+		maintenance: o.maintenance, indexFault: o.indexFault, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks, hooksPolicy: o.HooksPolicy,
 		projects: map[string]*project{}, byName: map[string]string{}, shutdown: shutdown, shutdownCancel: shutdownCancel, startedAt: time.Now().UTC(),
 		indexRetryDelay:      o.indexRetryDelay,
 		openRetryDelay:       o.openRetryDelay,
@@ -261,6 +235,12 @@ func Open(o Options) (*Server, error) {
 		return nil, err
 	}
 	s.events = newEventHub(store)
+	if s.maintenance == nil && s.offlineImportProject == "" && s.hooksPolicy.Enabled {
+		if err := s.initEventHooks(); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	if s.maintenance == nil && s.offlineImportProject == "" {
 		if err := s.saveEventRetentionPolicy(false); err != nil {
 			s.Close()
@@ -288,6 +268,9 @@ func Open(o Options) (*Server, error) {
 		s.log.Info("server ready", "data", s.data, "projects", len(s.projects)+len(s.unopened), "unavailable", len(s.unopened))
 		if s.offlineImportProject == "" {
 			s.eventWorkers.Go(s.runEventRetention)
+			if s.eventHooks != nil {
+				s.hookWorkers.Go(s.runHookDispatcher)
+			}
 			s.mu.Lock()
 			for _, u := range s.unopened {
 				s.openWorkers.Go(func() { s.reopenProject(u) })
@@ -300,8 +283,6 @@ func Open(o Options) (*Server, error) {
 	return s, nil
 }
 
-// Close waits for operations holding a project lock and rejects later project
-// operations with not_ready before releasing the data directory lock.
 func (s *Server) Close() error { return s.closeOnce() }
 
 func (s *Server) close() error {
@@ -310,13 +291,8 @@ func (s *Server) close() error {
 	s.ready.Store(false)
 	s.mu.Unlock()
 	s.shutdownCancel()
-	// Wait for any in-flight serving-activation lease barrier before waiting
-	// for openWorkers, closing indexes, or releasing server.lock.
 	s.servingWorkers.Wait()
-	// An opener either published before closing or discards its private project.
 	s.openWorkers.Wait()
-	// Registration holds mu through publication. Snapshot its projects, then
-	// release mu before taking project locks because bindRepository takes them first.
 	s.mu.Lock()
 	projects := make([]*project, 0, len(s.projects))
 	for _, p := range s.projects {
@@ -324,11 +300,17 @@ func (s *Server) close() error {
 	}
 	s.mu.Unlock()
 	s.uploadWorkers.Wait()
-	// A gc stops at its next batch once shutdown is cancelled above.
 	s.gcWorkers.Wait()
 	s.eventWorkers.Wait()
-	s.sweepWorkers.Wait()
+	s.hookWorkers.Wait()
 	var err error
+	if s.eventHooks != nil {
+		drainCtx, cancel := context.WithTimeout(context.Background(), defaultHookShutdownTimeout)
+		err = errors.Join(err, s.eventHooks.Shutdown(drainCtx))
+		cancel()
+		err = errors.Join(err, s.eventHooks.Store().Close())
+	}
+	s.sweepWorkers.Wait()
 	for _, p := range projects {
 		p.mu.Lock()
 		if p.index != nil {
@@ -337,7 +319,6 @@ func (s *Server) close() error {
 		}
 		p.mu.Unlock()
 	}
-	// A publisher can start a worker only before this project-lock barrier.
 	s.indexWorkers.Wait()
 	for _, p := range projects {
 		p.releaseRemarks()
@@ -437,17 +418,12 @@ func (s *Server) load() error {
 			}
 		}
 	}
-	// Enforce the startup lease publication barrier across all opened projects
-	// before Server.load returns and HTTP serving starts.
 	if s.maintenance == nil && s.offlineImportProject == "" {
 		enforceStartupLeaseBarrier(s, projects)
 	}
 	return nil
 }
 
-// readRegistry reads projects.json and refuses entries whose name breaks the
-// project name rule or whose ID is not derived from the name. Such entries
-// come from an older development build, whose data is not migrated.
 func readRegistry(data string) ([]api.Project, error) {
 	var reg registry
 	if _, err := readJSON(data, "projects.json", &reg); err != nil {
@@ -462,7 +438,6 @@ func readRegistry(data string) ([]api.Project, error) {
 	return reg.Projects, nil
 }
 
-// projectRoot is the directory of one project below the data directory.
 func projectRoot(data, name string) string {
 	return filepath.Join(data, "projects", api.ProjectDirName(name))
 }
@@ -481,10 +456,6 @@ func (s *Server) attach(info api.Project, persisted bool) error {
 	return nil
 }
 
-// openProject owns an unpublished project until it succeeds. The caller reads
-// bindingRevision under s.mu, or during the single-threaded initial load.
-// persisted is true when info was read from projects.json and false during a
-// brand-new registration before writeRegistry commits.
 func (s *Server) openProject(info api.Project, bindingRevision uint64, persisted bool) (*project, error) {
 	root := projectRoot(s.data, info.Name)
 	if err := ensureDir(s.data, filepath.Join("projects", api.ProjectDirName(info.Name))); err != nil {
@@ -523,8 +494,6 @@ func (s *Server) routeBoardRemarks(root string) func() {
 	return board.RouteRemarks(root, s.remarks)
 }
 
-// register returns the project of name, creating it on first use. The remote
-// of the first registration binds the name; a different remote is refused.
 func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Project, bool, error) {
 	remoteValid := req.Remote == "" || api.SafeGitRemote(req.Remote)
 	localValid := req.Local == "" || api.IsLocalRemote(req.Local)
@@ -627,8 +596,6 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 	return info, true, nil
 }
 
-// writeRegistry replaces projects.json with the registered projects. The
-// caller holds s.mu.
 func (s *Server) writeRegistry() error {
 	if s.registryFault != nil {
 		if err := s.registryFault(); err != nil {
@@ -655,9 +622,6 @@ func (s *Server) writeRegistry() error {
 	return writeJSON(s.data, "projects.json", reg)
 }
 
-// refuseOccupiedProjectDir lets a new registration reuse an existing project
-// directory only while its board holds no task. Such a directory is left when
-// a registration attached it but failed to write projects.json.
 func refuseOccupiedProjectDir(data, name string) error {
 	root := projectRoot(data, name)
 	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
@@ -675,7 +639,6 @@ func refuseOccupiedProjectDir(data, name string) error {
 	return nil
 }
 
-// projectInfos lists the registered projects in creation order.
 func (s *Server) projectInfos() []api.Project {
 	s.mu.Lock()
 	defer s.mu.Unlock()

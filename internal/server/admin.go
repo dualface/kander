@@ -55,17 +55,14 @@ func (s *Server) adminRoutes(mux *routeTable) {
 		writeJSONResponse(w, http.StatusAccepted, map[string]string{"status": "stopping"})
 		s.shutdownCancel()
 	}))
-	// Import changes board data, so unlike shutdown it passes the protocol
-	// handshake and the readiness gate of domain().
 	mux.HandleFunc("POST /api/v1/server/import", s.domain(s.importRoute))
-	// gc removes board data, so like import it passes the handshake and the
-	// readiness gate. Only a loopback administrator gets that far: any other
-	// request is refused with 403 first, whatever its headers.
 	mux.HandleFunc("POST /api/v1/server/gc", s.administratorFirst("server gc refused", s.domain(s.gcRoute)))
+	mux.HandleFunc("GET "+api.ServerHooksRoute, s.administratorFirst("server hooks refused", s.authorizedAdmin(s.serverHooksListRoute)))
+	mux.HandleFunc("GET "+api.ServerHookDeliveriesRoute, s.administratorFirst("server hooks refused", s.authorizedAdmin(s.serverHookDeliveriesRoute)))
+	mux.HandleFunc("POST "+api.ServerHookRetryRoute, s.administratorFirst("server hooks refused", s.authorizedAdmin(s.serverHookRetryRoute)))
+	mux.HandleFunc("POST "+api.ServerHookReloadRoute, s.administratorFirst("server hooks refused", s.authorizedAdmin(s.serverHookReloadRoute)))
 }
 
-// administratorFirst answers 403 to every request that administrator does
-// not accept, before fn and its protocol and readiness checks run.
 func (s *Server) administratorFirst(refusal string, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.administrator(r) {
@@ -87,8 +84,6 @@ func (s *Server) authorizedAdmin(fn http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// administrator accepts only a loopback peer that presents the private
-// administration token. The comparison takes constant time.
 func (s *Server) administrator(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
