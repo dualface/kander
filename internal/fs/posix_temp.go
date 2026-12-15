@@ -3,8 +3,6 @@
 package fs
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"path/filepath"
 
@@ -49,35 +47,6 @@ func (d *posixTempDir) close() error {
 		}
 	}
 	return nil
-}
-
-func directoryNames(directoryFD int, directory string, remaining int) ([]string, error) {
-	if _, err := unix.Seek(directoryFD, 0, 0); err != nil {
-		return nil, wrap("seek", directory, err)
-	}
-	buf := make([]byte, 8192)
-	var names []string
-	for {
-		n, err := unix.ReadDirent(directoryFD, buf)
-		if err != nil {
-			return nil, wrap("getdents", directory, err)
-		}
-		if n == 0 {
-			break
-		}
-		_, _, names = unix.ParseDirent(buf[:n], -1, names)
-	}
-	filtered := names[:0]
-	for _, name := range names {
-		if name == "." || name == ".." {
-			continue
-		}
-		filtered = append(filtered, name)
-		if len(filtered) > remaining {
-			return nil, failClosed("cleanup", directory, "private temporary directory cleanup entry budget exceeded")
-		}
-	}
-	return filtered, nil
 }
 
 func removeContents(directoryFD int, directory string, depth int, seen *int) error {
@@ -154,14 +123,6 @@ func removeContents(directoryFD int, directory string, depth int, seen *int) err
 		}
 	}
 	return failClosed("cleanup", directory, "private temporary directory cleanup did not become stable")
-}
-
-func randomHex(n int) string {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("%d", unixNano())
-	}
-	return hex.EncodeToString(buf)
 }
 
 // CreatePrivateTempDir creates a 0700 private temporary directory through pinned parent/root fds.

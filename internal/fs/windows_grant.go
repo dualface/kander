@@ -104,28 +104,10 @@ func grantReadWin(handle windows.Handle, path string, sids []*windows.SID, isDir
 		return err
 	}
 	*seen += len(names)
+	const grantAccess = windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_READ_ATTRIBUTES
 	for _, name := range names {
 		child := filepath.Join(path, name)
-		probe, err := tryOpenLeaf(handle, name, child, windows.FILE_READ_ATTRIBUTES, kindAny, true, false)
-		if err != nil {
-			return err
-		}
-		if probe == 0 {
-			continue
-		}
-		info, err := attributeInfo(probe, child)
-		closeHandle(probe)
-		if err != nil {
-			return err
-		}
-		childIsDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
-		access := uint32(windows.READ_CONTROL | windows.WRITE_DAC | windows.FILE_READ_ATTRIBUTES)
-		expected := kindFile
-		if childIsDir {
-			access |= windows.FILE_LIST_DIRECTORY
-			expected = kindDirectory
-		}
-		h, err := tryOpenLeaf(handle, name, child, access, expected, true, false)
+		h, childIsDir, err := probeAndOpenChild(handle, name, child, grantAccess, true, false)
 		if err != nil {
 			return err
 		}

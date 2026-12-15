@@ -10,20 +10,12 @@ import "golang.org/x/sys/unix"
 // parallel.
 func SyncTree(root, dir string, files, dirs []string) error {
 	err := eachParallel(treePaths(dir, files), func(path string) error {
-		parent, err := openPosixParent(root, path)
+		fd, _, err := openPosixRegular(root, path, "open", unix.O_RDONLY, false)
 		if err != nil {
 			return err
-		}
-		defer parent.close()
-		fd, err := openat(parent.parentFD, parent.name, unix.O_RDONLY, 0)
-		if err != nil {
-			return mapOpenErr("open", path, err)
 		}
 		defer unix.Close(fd)
-		if err := requireRegular(fd, path); err != nil {
-			return err
-		}
-		return wrapNil("fsync", path, unix.Fsync(fd))
+		return wrap("fsync", path, unix.Fsync(fd))
 	})
 	if err != nil {
 		return err
@@ -34,13 +26,6 @@ func SyncTree(root, dir string, files, dirs []string) error {
 			return err
 		}
 		defer d.close()
-		return wrapNil("fsync", path, unix.Fsync(d.fd))
+		return wrap("fsync", path, unix.Fsync(d.fd))
 	})
-}
-
-func wrapNil(op, path string, err error) error {
-	if err == nil {
-		return nil
-	}
-	return wrap(op, path, err)
 }

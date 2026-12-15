@@ -24,9 +24,6 @@ func pathAnchor(abs string) (string, error) {
 		if vol == "" {
 			return "", failClosed("anchor", abs, "protected path has no absolute anchor")
 		}
-		if strings.HasPrefix(abs, `\\`) {
-			return vol + `\`, nil
-		}
 		return vol + `\`, nil
 	}
 	if !strings.HasPrefix(abs, string(os.PathSeparator)) {

@@ -71,6 +71,42 @@ func releaseAndDeleteTempDir(lease windows.Handle, anchor, path string) error {
 	return deleteHandle(handle, path, true)
 }
 
+// probeAndOpenChild probes a direct child of dir without following reparse points,
+// determines whether it is a directory, and reopens it with baseAccess (plus
+// FILE_LIST_DIRECTORY for directories). Returns (0, false, nil) when the child vanished.
+func probeAndOpenChild(dir windows.Handle, name, child string, baseAccess uint32, shareWrite, ignoreMissing bool) (windows.Handle, bool, error) {
+	probe, err := tryOpenLeaf(dir, name, child, windows.FILE_READ_ATTRIBUTES, kindAny, shareWrite, false)
+	if err != nil {
+		if ignoreMissing && (isMissingWin(err) || isNotExist(err)) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	if probe == 0 {
+		return 0, false, nil
+	}
+	info, err := attributeInfo(probe, child)
+	closeHandle(probe)
+	if err != nil {
+		return 0, false, err
+	}
+	isDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	access := baseAccess
+	expected := kindFile
+	if isDir {
+		access |= windows.FILE_LIST_DIRECTORY
+		expected = kindDirectory
+	}
+	h, err := tryOpenLeaf(dir, name, child, access, expected, shareWrite, false)
+	if err != nil {
+		if ignoreMissing && (isMissingWin(err) || isNotExist(err)) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return h, isDir, nil
+}
+
 func removeContentsWin(directory windows.Handle, path string, depth int, seen *int) error {
 	if depth > tempCleanupMaxDepth {
 		return failClosed("cleanup", path, "private temporary directory cleanup depth exceeded")
@@ -90,33 +126,8 @@ func removeContentsWin(directory windows.Handle, path string, depth int, seen *i
 		*seen += len(names)
 		for _, name := range names {
 			child := filepath.Join(path, name)
-			probe, err := tryOpenLeaf(directory, name, child, windows.FILE_READ_ATTRIBUTES, kindAny, false, false)
+			h, isDir, err := probeAndOpenChild(directory, name, child, windows.DELETE|windows.FILE_READ_ATTRIBUTES, false, true)
 			if err != nil {
-				if isMissingWin(err) || isNotExist(err) {
-					continue
-				}
-				return err
-			}
-			if probe == 0 {
-				continue
-			}
-			info, err := attributeInfo(probe, child)
-			closeHandle(probe)
-			if err != nil {
-				return err
-			}
-			isDir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
-			access := uint32(windows.DELETE | windows.FILE_READ_ATTRIBUTES)
-			expected := kindFile
-			if isDir {
-				access |= windows.FILE_LIST_DIRECTORY
-				expected = kindDirectory
-			}
-			h, err := tryOpenLeaf(directory, name, child, access, expected, false, false)
-			if err != nil {
-				if isMissingWin(err) || isNotExist(err) {
-					continue
-				}
 				return err
 			}
 			if h == 0 {

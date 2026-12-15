@@ -9,29 +9,27 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// LockExclusive takes a blocking cross-process exclusive lock on the whole file.
-func LockExclusive(file *os.File) (*ExclusiveLock, error) {
+func lockFlock(file *os.File, how int) (*ExclusiveLock, error) {
 	if file == nil {
 		return nil, wrap("lock", "", os.ErrInvalid)
 	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
+	if err := unix.Flock(int(file.Fd()), how); err != nil {
 		return nil, wrap("lock", file.Name(), err)
 	}
 	return &ExclusiveLock{file: file}, nil
+}
+
+// LockExclusive takes a blocking cross-process exclusive lock on the whole file.
+func LockExclusive(file *os.File) (*ExclusiveLock, error) {
+	return lockFlock(file, unix.LOCK_EX)
 }
 
 // LockShared takes a blocking cross-process shared lock on the whole file.
 func LockShared(file *os.File) (*ExclusiveLock, error) {
-	if file == nil {
-		return nil, wrap("lock", "", os.ErrInvalid)
-	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_SH); err != nil {
-		return nil, wrap("lock", file.Name(), err)
-	}
-	return &ExclusiveLock{file: file}, nil
+	return lockFlock(file, unix.LOCK_SH)
 }
 
-// Unlock releases the exclusive lock.
+// Unlock releases the lock.
 func (l *ExclusiveLock) Unlock() error {
 	if l == nil || l.file == nil {
 		return nil
@@ -42,6 +40,18 @@ func (l *ExclusiveLock) Unlock() error {
 		return wrap("unlock", "", err)
 	}
 	return nil
+}
+
+func tryContextLock(file *os.File, shared bool) (bool, error) {
+	mode := unix.LOCK_EX
+	if shared {
+		mode = unix.LOCK_SH
+	}
+	err := unix.Flock(int(file.Fd()), mode|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // OpenLockFile creates a stable private inode or opens the existing one without
@@ -66,6 +76,17 @@ func OpenLockFile(root, path string) (*os.File, error) {
 	}
 	if err = requireRegular(fd, path); err != nil {
 		unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// OpenExistingLockFile opens an existing lock file with the access of the
+// handle OpenLockFile returns, and never creates it. A missing file or parent
+// directory returns (nil, nil).
+func OpenExistingLockFile(root, path string) (*os.File, error) {
+	fd, _, err := openPosixRegular(root, path, "lock-open", unix.O_RDWR, true)
+	if err != nil || fd < 0 {
 		return nil, err
 	}
 	return os.NewFile(uintptr(fd), path), nil
