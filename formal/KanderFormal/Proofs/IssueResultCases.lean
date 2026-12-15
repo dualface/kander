@@ -1,24 +1,9 @@
 import KanderFormal.Proofs.IssueResultSteps
 
-/-
-The events an accepted step of the issue result machine ran, as one inductive
-type, so that a proof can case on the event and get its arguments by name.
--/
 namespace KanderFormal.Proofs.IssueResult
 
-open KanderFormal KanderFormal.Machines.IssueResult KanderFormal.Proofs.Scalar
+open KanderFormal KanderFormal.Machines.IssueResult KanderFormal.Proofs.Scalar KanderFormal.Proofs.ProofKit
 
-theorem ite_some_enc {c : Prop} [Decidable c] {z : Rq} {s' : State}
-    (h : (if c then some (enc z) else none) = some s') : c ∧ s' = enc z := by
-  split at h
-  · cases h; exact ⟨‹_›, rfl⟩
-  · cases h
-
-theorem ite_none {c : Prop} [Decidable c] {α : Type} {v : α} (h : ¬c) : (if c then some v else none) = none := by
-  simp [h]
-
-/-- An event of the machine with its arguments: statuses are the indices of
-`rstat`, scan classes the indices of `scan`. -/
 inductive Ev where
   | read (remoteOk same : Bool) (nw : Nat)
   | reconcile (found : Bool) (ncid : Nat)
@@ -58,9 +43,6 @@ def Ev.toEvent : Ev → Event
   | .valid vs ap cp oo nf nm => ⟨"valid", [enumV vs, boolV ap, boolV cp, boolV oo, boolV nf, boolV nm]⟩
   | .issueNeeded hr ip => ⟨"issueNeeded", [boolV hr, boolV ip]⟩
 
-/-- The events a client entrance (`InspectResult`, `ApplyResult`,
-`DecideResult`, and `readResult` in front of them) runs. The other events are
-environment events of other records and the checks of the update relations. -/
 def Ev.client : Ev → Bool
   | .read .. | .reconcile .. | .reassess | .intent .. | .equivalent .. | .publish .. | .reject .. | .decide ..
   | .keep .. | .failClose .. => true
@@ -73,43 +55,6 @@ theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
       ev = validEvent ∨ ev = issueNeededEvent := by
   simpa [issueResultMachine] using h
 
-theorem bool_cons {p : Params} {n : String} {ds : List ArgDecl} {vs : List Val} {args : List (String × Val)}
-    (h : bindArgs M p (boolArg n :: ds) vs = some args) :
-    ∃ b vs' args', vs = boolV b :: vs' ∧ bindArgs M p ds vs' = some args' := by
-  obtain ⟨v, vs', a, rfl, c, h', -⟩ := bindArgs_cons h
-  obtain ⟨b, rfl⟩ := conforms_bool c
-  exact ⟨b, vs', a, rfl, h'⟩
-
-theorem num_cons {p : Params} {n : String} {ds : List ArgDecl} {vs : List Val} {args : List (String × Val)}
-    (h : bindArgs M p (numArg n :: ds) vs = some args) :
-    ∃ g vs' args', vs = natV g :: vs' ∧ bindArgs M p ds vs' = some args' := by
-  obtain ⟨v, vs', a, rfl, c, h', -⟩ := bindArgs_cons h
-  obtain ⟨g, rfl, -⟩ := conforms_nat c
-  exact ⟨g, vs', a, rfl, h'⟩
-
-theorem id_cons {p : Params} {n : String} {ds : List ArgDecl} {vs : List Val} {args : List (String × Val)}
-    (h : bindArgs M p (idArg n :: ds) vs = some args) :
-    ∃ g vs' args', vs = natV g :: vs' ∧ bindArgs M p ds vs' = some args' := by
-  obtain ⟨v, vs', a, rfl, c, h', -⟩ := bindArgs_cons h
-  obtain ⟨g, rfl, -⟩ := conforms_nat c
-  exact ⟨g, vs', a, rfl, h'⟩
-
-theorem rstat_cons {p : Params} {n : String} {ds : List ArgDecl} {vs : List Val} {args : List (String × Val)}
-    (h : bindArgs M p (rstatArg n :: ds) vs = some args) :
-    ∃ i vs' args', vs = enumV i :: vs' ∧ bindArgs M p ds vs' = some args' := by
-  obtain ⟨v, vs', a, rfl, c, h', -⟩ := bindArgs_cons h
-  obtain ⟨i, rfl, -⟩ := conforms_enum (rfl : M.enumSize "rstat" = some 6) c
-  exact ⟨i, vs', a, rfl, h'⟩
-
-theorem scan_cons {p : Params} {n : String} {ds : List ArgDecl} {vs : List Val} {args : List (String × Val)}
-    (h : bindArgs M p (scanArg n :: ds) vs = some args) :
-    ∃ i vs' args', vs = enumV i :: vs' ∧ bindArgs M p ds vs' = some args' := by
-  obtain ⟨v, vs', a, rfl, c, h', -⟩ := bindArgs_cons h
-  obtain ⟨i, rfl, -⟩ := conforms_enum (rfl : M.enumSize "scan" = some 5) c
-  exact ⟨i, vs', a, rfl, h'⟩
-
-/-- Every accepted event is one of the seventeen, with arguments of its
-declared types. -/
 theorem accepted_ev {p : Params} {s s' : State} {e : Event} (h : step M p s e = some s') :
     ∃ ev : Ev, e = ev.toEvent := by
   obtain ⟨ev, args, hmem, hname, hb⟩ := accepted_event h
@@ -118,89 +63,22 @@ theorem accepted_ev {p : Params} {s s' : State} {e : Event} (h : step M p s e = 
   subst hname
   rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := id_cons h2
-    obtain ⟨rfl, -⟩ := bindArgs_nil h3
-    exact ⟨.read a1 a2 a3, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := id_cons h1
-    obtain ⟨rfl, -⟩ := bindArgs_nil h2
-    exact ⟨.reconcile a1 a2, rfl⟩
-  · obtain ⟨rfl, -⟩ := bindArgs_nil hb
-    exact ⟨.reassess, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := bool_cons h2
-    obtain ⟨a4, vs4, r4, rfl, h4⟩ := bool_cons h3
-    obtain ⟨a5, vs5, r5, rfl, h5⟩ := id_cons h4
-    obtain ⟨a6, vs6, r6, rfl, h6⟩ := id_cons h5
-    obtain ⟨a7, vs7, r7, rfl, h7⟩ := bool_cons h6
-    obtain ⟨rfl, -⟩ := bindArgs_nil h7
-    exact ⟨.intent a1 a2 a3 a4 a5 a6 a7, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := bool_cons h2
-    obtain ⟨a4, vs4, r4, rfl, h4⟩ := id_cons h3
-    obtain ⟨a5, vs5, r5, rfl, h5⟩ := id_cons h4
-    obtain ⟨a6, vs6, r6, rfl, h6⟩ := id_cons h5
-    obtain ⟨a7, vs7, r7, rfl, h7⟩ := bool_cons h6
-    obtain ⟨rfl, -⟩ := bindArgs_nil h7
-    exact ⟨.equivalent a1 a2 a3 a4 a5 a6 a7, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := id_cons h1
-    obtain ⟨rfl, -⟩ := bindArgs_nil h2
-    exact ⟨.publish a1 a2, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := id_cons hb
-    obtain ⟨rfl, -⟩ := bindArgs_nil h1
-    exact ⟨.reject a1, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := scan_cons h2
-    obtain ⟨a4, vs4, r4, rfl, h4⟩ := bool_cons h3
-    obtain ⟨rfl, -⟩ := bindArgs_nil h4
-    exact ⟨.decide a1 a2 a3 a4, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := scan_cons h2
-    obtain ⟨rfl, -⟩ := bindArgs_nil h3
-    exact ⟨.keep a1 a2 a3, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := id_cons hb
-    obtain ⟨rfl, -⟩ := bindArgs_nil h1
-    exact ⟨.failClose a1, rfl⟩
-  · obtain ⟨rfl, -⟩ := bindArgs_nil hb
-    exact ⟨.otherIntent, rfl⟩
-  · obtain ⟨rfl, -⟩ := bindArgs_nil hb
-    exact ⟨.otherSettle, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := rstat_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := bool_cons h2
-    obtain ⟨a4, vs4, r4, rfl, h4⟩ := num_cons h3
-    obtain ⟨a5, vs5, r5, rfl, h5⟩ := bool_cons h4
-    obtain ⟨a6, vs6, r6, rfl, h6⟩ := num_cons h5
-    obtain ⟨rfl, -⟩ := bindArgs_nil h6
-    exact ⟨.update a1 a2 a3 a4 a5 a6, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := rstat_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := bool_cons h2
-    obtain ⟨a4, vs4, r4, rfl, h4⟩ := bool_cons h3
-    obtain ⟨a5, vs5, r5, rfl, h5⟩ := bool_cons h4
-    obtain ⟨rfl, -⟩ := bindArgs_nil h5
-    exact ⟨.work a1 a2 a3 a4 a5, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨rfl, -⟩ := bindArgs_nil h1
-    exact ⟨.idKeep a1, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := rstat_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨a3, vs3, r3, rfl, h3⟩ := bool_cons h2
-    obtain ⟨a4, vs4, r4, rfl, h4⟩ := bool_cons h3
-    obtain ⟨a5, vs5, r5, rfl, h5⟩ := bool_cons h4
-    obtain ⟨a6, vs6, r6, rfl, h6⟩ := bool_cons h5
-    obtain ⟨rfl, -⟩ := bindArgs_nil h6
-    exact ⟨.valid a1 a2 a3 a4 a5 a6, rfl⟩
-  · obtain ⟨a1, vs1, r1, rfl, h1⟩ := bool_cons hb
-    obtain ⟨a2, vs2, r2, rfl, h2⟩ := bool_cons h1
-    obtain ⟨rfl, -⟩ := bindArgs_nil h2
-    exact ⟨.issueNeeded a1 a2, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.read _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.reconcile _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.reassess, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.intent _ _ _ _ _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.equivalent _ _ _ _ _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.publish _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.reject _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.decide _ _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.keep _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.failClose _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.otherIntent, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.otherSettle, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.update _ _ _ _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.work _ _ _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.idKeep _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.valid _ _ _ _ _ _, rfl⟩
+  · unpack_bindArgs hb; exact ⟨.issueNeeded _ _, rfl⟩
 
 end KanderFormal.Proofs.IssueResult

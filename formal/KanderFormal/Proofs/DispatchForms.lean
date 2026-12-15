@@ -1,16 +1,8 @@
 import KanderFormal.Proofs.Dispatch
 
-/-
-The forms of an accepted step of the dispatch round machine: which of the
-sixteen events an accepted step ran, and what it did to the components of the
-state. The proof obligations are in `Proofs/DispatchSafety.lean` and
-`Proofs/DispatchGrant.lean`.
--/
 namespace KanderFormal.Proofs.Dispatch
 
-open KanderFormal KanderFormal.Machines.Dispatch KanderFormal.Proofs.Scalar
-
-/-! ## The events an accepted step ran -/
+open KanderFormal KanderFormal.Machines.Dispatch KanderFormal.Proofs.Scalar KanderFormal.Proofs.ProofKit
 
 theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
     ev = prepareEvent ∨ ev = retryEvent ∨ ev = attemptEvent ∨ ev = reauthorizeEvent ∨ ev = acceptEvent ∨
@@ -19,11 +11,6 @@ theorem events_cases {ev : EventDecl} (h : ev ∈ M.events) :
       ev = takeoverSettleEvent := by
   simpa [dispatchMachine] using h
 
-theorem nat_arg {p : Params} {b : String} {v : Val} (h : Ty.conforms M p (.scalar (.nat b)) v = true) :
-    ∃ n, v = natV n := by
-  obtain ⟨n, rfl, -⟩ := conforms_nat h; exact ⟨n, rfl⟩
-
-/-- Every accepted event is one of the sixteen, with arguments of its declared types. -/
 theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e = some s') :
       (∃ kd cl fr rm, e = ⟨"prepare", [enumV kd, enumV cl, boolV fr, boolV rm]⟩) ∨
       (∃ sm, e = ⟨"retry", [boolV sm]⟩) ∨
@@ -45,227 +32,9 @@ theorem accepted_cases {p : Params} {s s' : State} {e : Event} (h : step M p s e
   obtain ⟨n, vs⟩ := e
   simp only at hname hb
   subst hname
-  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · -- prepare
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨rfl, -⟩ := bindArgs_nil h3
-    obtain ⟨kd, rfl, -⟩ := conforms_enum size_kind c0
-    obtain ⟨cl, rfl, -⟩ := conforms_enum size_col c1
-    obtain ⟨fr, rfl⟩ := conforms_bool c2
-    obtain ⟨rm, rfl⟩ := conforms_bool c3
-    exact .inl ⟨kd, cl, fr, rm, rfl⟩
-  · -- retry
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨rfl, -⟩ := bindArgs_nil h0
-    obtain ⟨sm, rfl⟩ := conforms_bool c0
-    exact .inr (.inl ⟨sm, rfl⟩)
-  · -- attempt
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨v5, vs5, _, rfl, c5, h5, -⟩ := bindArgs_cons h4
-    obtain ⟨rfl, -⟩ := bindArgs_nil h5
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨cs, rfl⟩ := conforms_bool c2
-    obtain ⟨cy, rfl⟩ := conforms_bool c3
-    obtain ⟨ev, rfl⟩ := conforms_bool c4
-    obtain ⟨bf, rfl⟩ := conforms_bool c5
-    exact .inr (.inr (.inl ⟨ar, ae, cs, cy, ev, bf, rfl⟩))
-  · -- reauthorize
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨v5, vs5, _, rfl, c5, h5, -⟩ := bindArgs_cons h4
-    obtain ⟨v6, vs6, _, rfl, c6, h6, -⟩ := bindArgs_cons h5
-    obtain ⟨rfl, -⟩ := bindArgs_nil h6
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨cs, rfl⟩ := conforms_bool c2
-    obtain ⟨rm, rfl⟩ := conforms_bool c3
-    obtain ⟨cy, rfl⟩ := conforms_bool c4
-    obtain ⟨fr, rfl⟩ := conforms_bool c5
-    obtain ⟨bf, rfl⟩ := conforms_bool c6
-    exact .inr (.inr (.inr (.inl ⟨ar, ae, cs, rm, cy, fr, bf, rfl⟩)))
-  · -- accept
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨rfl, -⟩ := bindArgs_nil h4
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨rc, rfl⟩ := conforms_bool c2
-    obtain ⟨cy, rfl⟩ := conforms_bool c3
-    obtain ⟨bf, rfl⟩ := conforms_bool c4
-    exact .inr (.inr (.inr (.inr (.inl ⟨ar, ae, rc, cy, bf, rfl⟩))))
-  · -- complete
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨v5, vs5, _, rfl, c5, h5, -⟩ := bindArgs_cons h4
-    obtain ⟨v6, vs6, _, rfl, c6, h6, -⟩ := bindArgs_cons h5
-    obtain ⟨v7, vs7, _, rfl, c7, h7, -⟩ := bindArgs_cons h6
-    obtain ⟨v8, vs8, _, rfl, c8, h8, -⟩ := bindArgs_cons h7
-    obtain ⟨v9, vs9, _, rfl, c9, h9, -⟩ := bindArgs_cons h8
-    obtain ⟨rfl, -⟩ := bindArgs_nil h9
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨rc, rfl⟩ := conforms_bool c2
-    obtain ⟨cy, rfl⟩ := conforms_bool c3
-    obtain ⟨td, rfl⟩ := conforms_bool c4
-    obtain ⟨cm, rfl⟩ := conforms_bool c5
-    obtain ⟨ev, rfl⟩ := conforms_bool c6
-    obtain ⟨dp, rfl⟩ := conforms_bool c7
-    obtain ⟨sm, rfl⟩ := conforms_bool c8
-    obtain ⟨cl, rfl, -⟩ := conforms_enum size_col c9
-    exact .inr (.inr (.inr (.inr (.inr (.inl ⟨ar, ae, rc, cy, td, cm, ev, dp, sm, cl, rfl⟩)))))
-  · -- end
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨v5, vs5, _, rfl, c5, h5, -⟩ := bindArgs_cons h4
-    obtain ⟨v6, vs6, _, rfl, c6, h6, -⟩ := bindArgs_cons h5
-    obtain ⟨rfl, -⟩ := bindArgs_nil h6
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨cs, rfl⟩ := conforms_bool c2
-    obtain ⟨rm, rfl⟩ := conforms_bool c3
-    obtain ⟨cy, rfl⟩ := conforms_bool c4
-    obtain ⟨dc, rfl⟩ := conforms_bool c5
-    obtain ⟨tf, rfl⟩ := conforms_bool c6
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ar, ae, cs, rm, cy, dc, tf, rfl⟩))))))
-  · -- cancel
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨rfl, -⟩ := bindArgs_nil h2
-    obtain ⟨rs, rfl⟩ := conforms_bool c0
-    obtain ⟨ao, rfl⟩ := conforms_bool c1
-    obtain ⟨cy, rfl⟩ := conforms_bool c2
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rs, ao, cy, rfl⟩)))))))
-  · -- retain
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨v5, vs5, _, rfl, c5, h5, -⟩ := bindArgs_cons h4
-    obtain ⟨rfl, -⟩ := bindArgs_nil h5
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨dc, rfl⟩ := conforms_bool c2
-    obtain ⟨rv, rfl⟩ := conforms_bool c3
-    obtain ⟨rc, rfl⟩ := conforms_bool c4
-    obtain ⟨cy, rfl⟩ := conforms_bool c5
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ar, ae, dc, rv, rc, cy, rfl⟩))))))))
-  · -- exec
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨rfl, -⟩ := bindArgs_nil h4
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨rc, rfl⟩ := conforms_bool c2
-    obtain ⟨bf, rfl⟩ := conforms_bool c3
-    obtain ⟨au, rfl⟩ := conforms_bool c4
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ar, ae, rc, bf, au, rfl⟩)))))))))
-  · -- authorizeWrapUp
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨v5, vs5, _, rfl, c5, h5, -⟩ := bindArgs_cons h4
-    obtain ⟨v6, vs6, _, rfl, c6, h6, -⟩ := bindArgs_cons h5
-    obtain ⟨v7, vs7, _, rfl, c7, h7, -⟩ := bindArgs_cons h6
-    obtain ⟨v8, vs8, _, rfl, c8, h8, -⟩ := bindArgs_cons h7
-    obtain ⟨v9, vs9, _, rfl, c9, h9, -⟩ := bindArgs_cons h8
-    obtain ⟨v10, vs10, _, rfl, c10, h10, -⟩ := bindArgs_cons h9
-    obtain ⟨rfl, -⟩ := bindArgs_nil h10
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨cs, rfl⟩ := conforms_bool c2
-    obtain ⟨rm, rfl⟩ := conforms_bool c3
-    obtain ⟨cl, rfl, -⟩ := conforms_enum size_col c4
-    obtain ⟨nm, rfl⟩ := conforms_bool c5
-    obtain ⟨cy, rfl⟩ := conforms_bool c6
-    obtain ⟨ot, rfl, -⟩ := conforms_enum size_exit c7
-    obtain ⟨dc, rfl⟩ := conforms_bool c8
-    obtain ⟨fr, rfl⟩ := conforms_bool c9
-    obtain ⟨ev, rfl⟩ := conforms_bool c10
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ar, ae, cs, rm, cl, nm, cy, ot, dc, fr, ev, rfl⟩))))))))))
-  · -- full
-    obtain ⟨rfl, -⟩ := bindArgs_nil hb
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl rfl)))))))))))
-  · -- wrapUpWrite
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨rfl, -⟩ := bindArgs_nil h4
-    obtain ⟨ct, rfl⟩ := conforms_bool c0
-    obtain ⟨sp, rfl⟩ := conforms_bool c1
-    obtain ⟨ap, rfl⟩ := conforms_bool c2
-    obtain ⟨pa, rfl⟩ := conforms_bool c3
-    obtain ⟨sm, rfl⟩ := conforms_bool c4
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ct, sp, ap, pa, sm, rfl⟩))))))))))))
-  · -- settle
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨rfl, -⟩ := bindArgs_nil h4
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨cs, rfl⟩ := conforms_bool c2
-    obtain ⟨cl, rfl, -⟩ := conforms_enum size_col c3
-    obtain ⟨cy, rfl⟩ := conforms_bool c4
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ar, ae, cs, cl, cy, rfl⟩)))))))))))))
-  · -- terminateSettle
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨rfl, -⟩ := bindArgs_nil h2
-    obtain ⟨rs, rfl⟩ := conforms_bool c0
-    obtain ⟨ao, rfl⟩ := conforms_bool c1
-    obtain ⟨cy, rfl⟩ := conforms_bool c2
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨rs, ao, cy, rfl⟩))))))))))))))
-  · -- takeoverSettle
-    obtain ⟨v0, vs0, _, rfl, c0, h0, -⟩ := bindArgs_cons hb
-    obtain ⟨v1, vs1, _, rfl, c1, h1, -⟩ := bindArgs_cons h0
-    obtain ⟨v2, vs2, _, rfl, c2, h2, -⟩ := bindArgs_cons h1
-    obtain ⟨v3, vs3, _, rfl, c3, h3, -⟩ := bindArgs_cons h2
-    obtain ⟨v4, vs4, _, rfl, c4, h4, -⟩ := bindArgs_cons h3
-    obtain ⟨v5, vs5, _, rfl, c5, h5, -⟩ := bindArgs_cons h4
-    obtain ⟨rfl, -⟩ := bindArgs_nil h5
-    obtain ⟨ar, rfl⟩ := nat_arg c0
-    obtain ⟨ae, rfl⟩ := nat_arg c1
-    obtain ⟨dc, rfl⟩ := conforms_bool c2
-    obtain ⟨rv, rfl⟩ := conforms_bool c3
-    obtain ⟨rc, rfl⟩ := conforms_bool c4
-    obtain ⟨cy, rfl⟩ := conforms_bool c5
-    exact .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (⟨ar, ae, dc, rv, rc, cy, rfl⟩)))))))))))))))
+  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    (unpack_bindArgs hb; close_accepted)
 
-/-! ## The forms of an accepted step -/
-
-/-- What an accepted event does to the components, event by event. -/
 def Forms (x y : Dp) : Prop :=
   y = x ∨
   (y.round = x.round + 1 ∧ y.bound = true ∧ y.ph = 1 ∧ y.rel = false ∧ (x.bound = false ∨ Term x) ∧
@@ -285,51 +54,40 @@ def Forms (x y : Dp) : Prop :=
       x.kd = 2 ∧ x.grant = false) ∨
   (y = { x with bound := false, settled := true } ∧ x.bound = true ∧ x.ph = 4)
 
-theorem ite_some_inv {c : Prop} [Decidable c] {a b : State} (h : (if c then some a else none) = some b) :
-    c ∧ a = b := by
-  by_cases hc : c <;> simp [hc] at h <;> exact ⟨hc, h⟩
-
 theorem forms {p : Params} {x y : Dp} {s' : State} {e : Event} (h : step M p (enc x) e = some s')
     (hy : s' = enc y) : Forms x y := by
+  subst hy
   rcases accepted_cases h with ⟨kd, cl, fr, rm, rfl⟩ | ⟨sm, rfl⟩ | ⟨ar, ae, cs, cy, ev, bf, rfl⟩ |
     ⟨ar, ae, cs, rm, cy, fr, bf, rfl⟩ | ⟨ar, ae, rc, cy, bf, rfl⟩ |
     ⟨ar, ae, rc, cy, td, cm, ev, dp, sm, cl, rfl⟩ | ⟨ar, ae, cs, rm, cy, dc, tf, rfl⟩ | ⟨rs, ao, cy, rfl⟩ |
     ⟨ar, ae, dc, rv, rc, cy, rfl⟩ | ⟨ar, ae, rc, bf, au, rfl⟩ |
     ⟨ar, ae, cs, rm, cl, nm, cy, ot, dc, fr, ev, rfl⟩ | rfl | ⟨ct, sp, ap, pa, sm, rfl⟩ |
     ⟨ar, ae, cs, cl, cy, rfl⟩ | ⟨rs, ao, cy, rfl⟩ | ⟨ar, ae, dc, rv, rc, cy, rfl⟩
-  · rw [step_prepare] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; left; cases hb : x.bound <;> simp_all
-  · rw [step_retry] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this; left; rfl
-  · rw [step_attempt] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; left; simp_all [Fenced] <;> omega
-  · rw [step_reauthorize] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; left; simp_all [Fenced] <;> omega
-  · rw [step_accept] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
+  · unpack_step step_prepare at h with hc; right; left; simp_all
+  · unpack_step step_retry at h; left; rfl
+  · unpack_step step_attempt at h with hc; right; right; left; simp_all [Fenced] <;> omega
+  · unpack_step step_reauthorize at h with hc; right; right; right; left; simp_all [Fenced] <;> omega
+  · unpack_step step_accept at h with hc
     right; right; right; right; left; simp_all [Fenced]
-    obtain ⟨-, -, -, -, -, h3⟩ := hc
+    obtain ⟨-, -, hf, -, -, h3⟩ := hc
+    refine ⟨by omega, ?_⟩
     rcases h3 with h3 | h3 | ⟨h3, -⟩ <;> simp [h3]
-  · rw [step_complete] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; right; right; left; simp_all [Fenced] <;> omega
-  · rw [step_end] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; right; right; right; left; simp_all [Fenced]
-    intro hleg
-    obtain ⟨-, -, -, -, -, -, -, -, -, hl⟩ := hc
+  · unpack_step step_complete at h with hc; right; right; right; right; right; left; simp_all [Fenced] <;> omega
+  · unpack_step step_end at h with hc
+    right; right; right; right; right; right; left
+    have ⟨_, _, _, hf, h4, hrel, _, _, _, hl⟩ := hc
+    refine ⟨rfl, rfl, rfl, rfl, by cases tf <;> simp, rfl, hf.1, by unfold Fenced at hf; omega, h4, hrel, fun hleg => ?_, rfl, rfl, rfl, rfl⟩
     rcases hl with hl | ⟨-, hl⟩
     · exact absurd hleg hl
     · unfold Leg at hleg; cases tf <;> simp at hl ⊢ <;> omega
-  · rw [step_cancel] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; right; right; right; right; simp_all
-  · rw [step_retain] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this; left; rfl
-  · rw [step_exec] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this; left; rfl
-  · rw [step_authorize] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; right; right; right; right; right; left; simp_all [Fenced] <;> omega
-  · rw [step_full] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this; left; rfl
-  · rw [step_wrapUpWrite] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this; left; rfl
-  · rw [step_settle] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; right; right; right; right; right; right; simp_all [Fenced] <;> omega
-  · rw [step_terminateSettle] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; right; right; right; right; right; right; simp_all
-  · rw [step_takeoverSettle] at h; obtain ⟨hc, rfl⟩ := ite_some_inv h; have := enc_inj hy; subst this
-    right; right; right; right; right; right; right; right; right; simp_all [Fenced] <;> omega
+  · unpack_step step_cancel at h with hc; right; right; right; right; right; right; right; simp_all
+  · unpack_step step_retain at h; left; rfl
+  · unpack_step step_exec at h; left; rfl
+  · unpack_step step_authorize at h with hc; right; right; right; right; right; right; right; right; left; simp_all [Fenced] <;> omega
+  · unpack_step step_full at h; left; rfl
+  · unpack_step step_wrapUpWrite at h; left; rfl
+  · unpack_step step_settle at h with hc; right; right; right; right; right; right; right; right; right; simp_all [Fenced] <;> omega
+  · unpack_step step_terminateSettle at h with hc; right; right; right; right; right; right; right; right; right; simp_all
+  · unpack_step step_takeoverSettle at h with hc; right; right; right; right; right; right; right; right; right; simp_all [Fenced] <;> omega
 
 end KanderFormal.Proofs.Dispatch
