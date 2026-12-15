@@ -359,7 +359,7 @@ func (s *Server) close() error {
 
 func (s *Server) saveEventRetentionPolicy(cleanShutdown bool) error {
 	var pinned uint64
-	if s.minPinnedEventSeq != nil {
+	if cleanShutdown && s.minPinnedEventSeq != nil {
 		pinned = s.minPinnedEventSeq()
 	}
 	return writeEventRetentionPolicy(s.data, eventRetentionPolicy{

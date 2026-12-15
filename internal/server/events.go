@@ -228,21 +228,22 @@ func (s *Server) pruneEventsOnce(ctx context.Context) {
 	if s.events == nil {
 		return
 	}
-	var pinned uint64
-	if s.minPinnedEventSeq != nil {
-		pinned = s.minPinnedEventSeq()
-	}
+	now := s.now()
 	protectedIDs, err := collectPendingReplayOutboxIDs(s.data)
 	if err != nil {
 		s.log.Error("event retention outbox scan failed", "error", err)
 		return
+	}
+	var pinned uint64
+	if s.minPinnedEventSeq != nil {
+		pinned = s.minPinnedEventSeq()
 	}
 	res, err := s.events.prune(ctx, eventstore.PruneRequest{
 		MaxAge:             s.eventMaxAge,
 		MaxRows:            s.eventMaxRows,
 		MinPinnedSeq:       pinned,
 		ProtectedOutboxIDs: protectedIDs,
-		Now:                s.now(),
+		Now:                now,
 	})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, eventstore.ErrClosed) {

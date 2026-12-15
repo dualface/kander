@@ -159,17 +159,23 @@ func ResetEvents(options Options) (result ResetEventsResult, err error) {
 	}
 
 	var store *eventstore.Store
-	if progress, found, readErr := readEventResetProgress(dir); found && readErr == nil {
-		if opened, openErr := eventstore.Open(dir, now); openErr == nil {
-			if opened.Epoch() == progress.Epoch {
-				store = opened
-				result = ResetEventsResult{BackupPath: progress.BackupPath, Epoch: progress.Epoch}
-			} else {
-				_ = opened.Close()
-			}
-		}
+	progress, found, readErr := readEventResetProgress(dir)
+	if readErr != nil {
+		return result, fmt.Errorf("read %s: %w (preserving active event store and reset progress)", eventResetStateFile, readErr)
 	}
-	if store == nil {
+	if found {
+		opened, openErr := eventstore.Open(dir, now)
+		if openErr != nil {
+			return result, fmt.Errorf("resume event store reset for epoch %s: %w (preserving active event store and reset progress)", progress.Epoch, openErr)
+		}
+		if opened.Epoch() != progress.Epoch {
+			activeEpoch := opened.Epoch()
+			_ = opened.Close()
+			return result, fmt.Errorf("resume event store reset: active epoch %q does not match recorded progress epoch %q (preserving active event store and reset progress)", activeEpoch, progress.Epoch)
+		}
+		store = opened
+		result = ResetEventsResult{BackupPath: progress.BackupPath, Epoch: progress.Epoch}
+	} else {
 		backupPath, freshEpoch, resetErr := eventstore.ResetCorrupt(dir, now().UTC())
 		if resetErr != nil {
 			return result, resetErr

@@ -8,7 +8,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -546,4 +549,89 @@ func TestOfflineGCHonorsCustomEventMaxRowsAndPinnedSeq(t *testing.T) {
 	if crashRep.Events == nil || crashRep.Events.Pruned != 0 || len(crashRep.Events.Kept) == 0 || !crashRep.Incomplete() {
 		t.Fatalf("unclean shutdown offline GC must refuse event prune, got %+v", crashRep)
 	}
+}
+
+func TestOpenDoesNotInvokeMinPinnedEventSeqCallback(t *testing.T) {
+	// Simulate an embedded host holding its own lifecycle mutex across server.Open()
+	// while MinPinnedEventSeq acquires that same mutex.
+	var hostMu sync.Mutex
+	var calls atomic.Int32
+	var pin atomic.Uint64
+	pin.Store(42)
+
+	hostMu.Lock()
+	s, err := Open(Options{
+		DataDir: t.TempDir(),
+		Version: "test",
+		MinPinnedEventSeq: func() uint64 {
+			calls.Add(1)
+			hostMu.Lock()
+			defer hostMu.Unlock()
+			return pin.Load()
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	openCalls := calls.Load()
+	hostMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if openCalls != 0 {
+		_ = s.Close()
+		t.Fatalf("MinPinnedEventSeq called %d times during Open, want 0", openCalls)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() < 1 {
+		t.Fatalf("MinPinnedEventSeq was not persisted on clean Close: calls=%d", calls.Load())
+	}
+}
+
+func TestCollectPendingReplayOutboxIDsToleratesConcurrentControlDirRemoval(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(Options{
+		DataDir: dir,
+		Version: "test",
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := httptest.NewServer(s.Handler())
+	c, err := client.New(h.URL, "dir-race-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Register(t.Context(), "alpha", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrlDir := filepath.Join(projectRoot(dir, "alpha"), pendingControlDirRel())
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = os.MkdirAll(ctrlDir, 0o700)
+				_ = os.Remove(ctrlDir)
+			}
+		}
+	})
+	for range 200 {
+		if _, err := collectPendingReplayOutboxIDs(dir); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("collectPendingReplayOutboxIDs failed during concurrent dir removal: %v", err)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

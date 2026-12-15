@@ -396,3 +396,162 @@ func TestResetEventsReturnsErrorOnCorruptJournal(t *testing.T) {
 		t.Fatalf("error should include outbox file context, got: %v", err)
 	}
 }
+
+func TestResetEventsResumeErrorsPreserveActiveStoreAndProgress(t *testing.T) {
+	countCorruptBackups := func(t *testing.T, dir string) int {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "events.sqlite.corrupt-") {
+				n++
+			}
+		}
+		return n
+	}
+
+	setupInProgress := func(t *testing.T) (dir, epoch, backupPath string) {
+		t.Helper()
+		dir = t.TempDir()
+		s, err := Open(Options{
+			DataDir: dir,
+			Version: "test",
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := httptest.NewServer(s.Handler())
+		c, err := client.New(h.URL, "resume-err-host")
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := c.Register(t.Context(), "alpha", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.publicationFault = func(stage string) error {
+			if stage == "outbox-before-drain" {
+				return errors.New("pause before drain")
+			}
+			return nil
+		}
+		if _, err := c.Project(info.ID).NewTask(t.Context(), "k1", api.NewTask{Type: "feature", Slug: "first-batch", Title: "First"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Project(info.ID).NewTask(t.Context(), "k2", api.NewTask{Type: "feature", Slug: "second-batch", Title: "Second"}); err != nil {
+			t.Fatal(err)
+		}
+		s.publicationFault = nil
+		h.Close()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "events.sqlite"), []byte("corrupt-initial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		failedOnce := false
+		res, err := ResetEvents(Options{
+			DataDir: dir,
+			resetEventsFault: func(stage, _ string) error {
+				if stage == "after-unlink" && !failedOnce {
+					failedOnce = true
+					return errors.New("interrupt after first batch")
+				}
+				return nil
+			},
+		})
+		if err == nil || res.Epoch == "" || res.BackupPath == "" {
+			t.Fatalf("expected mid-drain failure with recorded progress, got (%+v, %v)", res, err)
+		}
+		return dir, res.Epoch, res.BackupPath
+	}
+
+	t.Run("invalid progress file fails closed without re-archiving active store", func(t *testing.T) {
+		dir, epoch, backupPath := setupInProgress(t)
+		progPath := filepath.Join(dir, eventResetStateFile)
+		origProgress, err := os.ReadFile(progPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(progPath, []byte("{corrupt progress"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ResetEvents(Options{DataDir: dir}); err == nil {
+			t.Fatal("expected error on unreadable progress file")
+		}
+		if got := countCorruptBackups(t, dir); got != 1 {
+			t.Fatalf("corrupt backups = %d, want 1 (active DB must not be re-archived)", got)
+		}
+		// Restore valid progress and verify full recovery succeeds on the original epoch.
+		if err := os.WriteFile(progPath, origProgress, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res, err := ResetEvents(Options{DataDir: dir})
+		if err != nil || res.Epoch != epoch || res.BackupPath != backupPath {
+			t.Fatalf("resume after progress repair = (%+v, %v), want epoch=%q backup=%q", res, err, epoch, backupPath)
+		}
+	})
+
+	t.Run("epoch mismatch fails closed and preserves active store and progress", func(t *testing.T) {
+		dir, epoch, _ := setupInProgress(t)
+		progPath := filepath.Join(dir, eventResetStateFile)
+		if err := writeEventResetProgress(dir, eventResetProgress{
+			Schema:     1,
+			BackupPath: filepath.Join(dir, "events.sqlite.corrupt-orig"),
+			Epoch:      "wrong-epoch",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ResetEvents(Options{DataDir: dir}); err == nil || !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("expected epoch mismatch error, got %v", err)
+		}
+		if got := countCorruptBackups(t, dir); got != 1 {
+			t.Fatalf("corrupt backups = %d, want 1", got)
+		}
+		if _, err := os.Stat(progPath); err != nil {
+			t.Fatalf("progress file must be preserved on resume error: %v", err)
+		}
+		// Active store still holds the original epoch and batch #1.
+		st, err := eventstore.Open(dir, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if st.Epoch() != epoch {
+			t.Fatalf("active epoch = %q, want %q", st.Epoch(), epoch)
+		}
+	})
+
+	t.Run("open failure while resuming fails closed without re-archiving active store", func(t *testing.T) {
+		dir, _, _ := setupInProgress(t)
+		dbPath := filepath.Join(dir, "events.sqlite")
+		origDB, err := os.ReadFile(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Simulate unreadable/damaged active DB during resume probe.
+		if err := os.WriteFile(dbPath, []byte("transient-corrupt-read"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ResetEvents(Options{DataDir: dir}); err == nil {
+			t.Fatal("expected resume failure when active store fails to open")
+		}
+		if got := countCorruptBackups(t, dir); got != 1 {
+			t.Fatalf("corrupt backups = %d, want 1 (must not re-archive on resume open error)", got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, eventResetStateFile)); err != nil {
+			t.Fatalf("progress file must remain on resume open failure: %v", err)
+		}
+		// Restore original DB bytes and verify resume still completes cleanly.
+		if err := os.WriteFile(dbPath, origDB, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ResetEvents(Options{DataDir: dir}); err != nil {
+			t.Fatalf("resume after restoring active DB failed: %v", err)
+		}
+	})
+}

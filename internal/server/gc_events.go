@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -89,18 +90,25 @@ func collectPendingReplayOutboxIDs(dataDir string) ([]string, error) {
 	return ids, nil
 }
 
+func listDirectoryIfExists(root, dir string) ([]fs.DirEntry, error) {
+	entries, err := fs.ListDirectory(root, dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !errors.Is(err, fs.ErrUnsafe) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return entries, nil
+}
+
 func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 	var ids []string
 
 	// 1. Board transaction outbox files under serviceGroup/outbox/*.json.
 	outboxDir := filepath.Join(root, servicePath("outbox"))
-	if exists, err := fs.DirectoryExists(root, outboxDir); err != nil {
+	if entries, err := listDirectoryIfExists(root, outboxDir); err != nil {
 		return nil, err
-	} else if exists {
-		entries, err := fs.ListDirectory(root, outboxDir)
-		if err != nil {
-			return nil, err
-		}
+	} else if len(entries) > 0 {
 		var names []string
 		for _, entry := range entries {
 			if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
@@ -126,13 +134,9 @@ func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 
 	// 2. Non-board pending control events under control/pending-control-events/*.json.
 	ctrlDir := filepath.Join(root, pendingControlDirRel())
-	if exists, err := fs.DirectoryExists(root, ctrlDir); err != nil {
+	if entries, err := listDirectoryIfExists(root, ctrlDir); err != nil {
 		return nil, err
-	} else if exists {
-		entries, err := fs.ListDirectory(root, ctrlDir)
-		if err != nil {
-			return nil, err
-		}
+	} else if len(entries) > 0 {
 		var names []string
 		for _, entry := range entries {
 			if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
@@ -174,11 +178,8 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 		pinned  uint64
 		err     error
 	)
-	if g.events != nil {
-		if g.minPinnedEventSeq != nil {
-			pinned = g.minPinnedEventSeq()
-		}
-	} else {
+	now := g.now()
+	if g.events == nil {
 		maxRows, pinned, err = loadOfflineEventRetention(g.data)
 		if err != nil {
 			report.Events = &api.ServerGCEvents{
@@ -194,6 +195,9 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 		}
 		return
 	}
+	if g.events != nil && g.minPinnedEventSeq != nil {
+		pinned = g.minPinnedEventSeq()
+	}
 
 	req := eventstore.PruneRequest{
 		MaxAge:             o.olderThan,
@@ -201,7 +205,7 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 		MinPinnedSeq:       pinned,
 		ProtectedOutboxIDs: protectedIDs,
 		DryRun:             o.dryRun,
-		Now:                g.now(),
+		Now:                now,
 	}
 	var res eventstore.PruneResult
 	switch {
