@@ -37,117 +37,131 @@ def Good (x : CGR) : Prop :=
 def Inv (p : Params) (s : State) : Prop :=
   M.StateConforms p s ∧ ∃ x : CGR, s = enc x ∧ Good x
 
-theorem step_writeRecord (p : Params) (x : CGR) (_hd : x.dir < 2) (lockHeld dryRun : Bool) :
+theorem step_writeRecord (p : Params) (x : CGR) (hd : x.dir < 2) (lockHeld dryRun : Bool) :
     step M p (enc x) ⟨"writeRecord", [boolV lockHeld, boolV dryRun]⟩ =
       if x.recordPresent = false ∧ x.dir = 0 ∧ x.intentPresent = true ∧
          lockHeld = true ∧ dryRun = false then
         some (enc { x with recordPresent := true })
       else none := by
+  let _ := hd
   kander_step_simp [enc]
 
-theorem step_removeWorktreeDir (p : Params) (x : CGR) (_hd : x.dir < 2)
+theorem step_removeWorktreeDir (p : Params) (x : CGR) (hd : x.dir < 2)
     (unregNow lockHeld dryRun : Bool) :
     step M p (enc x) ⟨"removeWorktreeDir", [boolV unregNow, boolV lockHeld, boolV dryRun]⟩ =
       if x.recordPresent = true ∧ x.dir = 0 ∧ lockHeld = true ∧ dryRun = false then
         some (enc { x with dir := 1, reg := if unregNow then 3 else 1 })
       else none := by
+  let _ := hd
   kander_step_simp [enc]
   ite_close
 
-theorem step_dropStaleRecord (p : Params) (x : CGR) (_hd : x.dir < 2) (lockHeld dryRun : Bool) :
+theorem step_dropStaleRecord (p : Params) (x : CGR) (hd : x.dir < 2) (lockHeld dryRun : Bool) :
     step M p (enc x) ⟨"dropStaleRecord", [boolV lockHeld, boolV dryRun]⟩ =
       if x.recordPresent = true ∧ x.dir = 0 ∧ lockHeld = true ∧ dryRun = false then
         some (enc { x with recordPresent := false })
       else none := by
+  let _ := hd
   kander_step_simp [enc]
 
-theorem step_pruneRegistration (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4)
+theorem step_pruneRegistration (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4)
     (lockHeld dryRun stillRegistered stillPrunable : Bool) :
     step M p (enc x) ⟨"pruneRegistration", [boolV lockHeld, boolV dryRun, boolV stillRegistered, boolV stillPrunable]⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 1 ∧
          lockHeld = true ∧ dryRun = false then
         some (enc { x with reg := if !stillRegistered then 3 else if stillPrunable then 1 else 2 })
       else none := by
+  have _ := hd; have _ := hr
   kander_step_simp [enc]
   ite_close
 
-theorem step_observePinned (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) :
+theorem step_observePinned (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) :
     step M p (enc x) ⟨"observePinned", []⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 1 then
         some (enc { x with reg := 2 })
       else none := by
+  have _ := hd; have _ := hr
   kander_step_simp [enc]
 
-theorem step_unlockRegistration (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) :
+theorem step_unlockRegistration (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) :
     step M p (enc x) ⟨"unlockRegistration", []⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 2 then
         some (enc { x with reg := 1 })
       else none := by
+  have _ := hd; have _ := hr
   kander_step_simp [enc]
 
-theorem step_unregisterDryRunCheck (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) :
+theorem step_unregisterDryRunCheck (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) :
     step M p (enc x) ⟨"unregisterDryRunCheck", []⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ (x.reg = 3 ∨ x.reg = 1) then
         some (enc x)
       else none := by
+  have _ := hd; have _ := hr
   kander_step_simp [enc]
 
-theorem step_branchMoved (p : Params) (x : CGR) (_hb : x.branch < 3) :
+theorem step_branchMoved (p : Params) (x : CGR) (hb : x.branch < 3) :
     step M p (enc x) ⟨"branchMoved", []⟩ =
       if x.recordPresent = true ∧ x.branch = 0 then
         some (enc { x with branch := 1 })
       else none := by
+  let _ := hb
   kander_step_simp [enc]
 
-theorem step_observeBranchGone (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) (_hb : x.branch < 3) :
+theorem step_observeBranchGone (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) (hb : x.branch < 3) :
     step M p (enc x) ⟨"observeBranchGone", []⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 3 ∧ x.branch = 0 then
         some (enc { x with branch := 2 })
       else none := by
+  have _ := hd; have _ := hr; have _ := hb
   kander_step_simp [enc]
 
-theorem step_observeIntentGone (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) (_hb : x.branch < 3) :
+theorem step_observeIntentGone (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) (hb : x.branch < 3) :
     step M p (enc x) ⟨"observeIntentGone", []⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 3 ∧ (x.branch = 2 ∨ x.branch = 1) ∧
          x.intentPresent = true then
         some (enc { x with intentPresent := false })
       else none := by
+  have _ := hd; have _ := hr; have _ := hb
   kander_step_simp [enc]
 
-theorem step_deleteBranch (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) (_hb : x.branch < 3)
+theorem step_deleteBranch (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) (hb : x.branch < 3)
     (lockHeld dryRun : Bool) :
     step M p (enc x) ⟨"deleteBranch", [boolV lockHeld, boolV dryRun]⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 3 ∧ x.branch = 0 ∧
          lockHeld = true ∧ dryRun = false then
         some (enc { x with branch := 2 })
       else none := by
+  have _ := hd; have _ := hr; have _ := hb
   kander_step_simp [enc]
 
-theorem step_removeIntent (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) (_hb : x.branch < 3)
+theorem step_removeIntent (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) (hb : x.branch < 3)
     (lockHeld dryRun : Bool) :
     step M p (enc x) ⟨"removeIntent", [boolV lockHeld, boolV dryRun]⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 3 ∧ (x.branch = 2 ∨ x.branch = 1) ∧
          x.intentPresent = true ∧ lockHeld = true ∧ dryRun = false then
         some (enc { x with intentPresent := false })
       else none := by
+  have _ := hd; have _ := hr; have _ := hb
   kander_step_simp [enc]
 
-theorem step_removeRecord (p : Params) (x : CGR) (_hd : x.dir < 2) (_hr : x.reg < 4) (_hb : x.branch < 3)
+theorem step_removeRecord (p : Params) (x : CGR) (hd : x.dir < 2) (hr : x.reg < 4) (hb : x.branch < 3)
     (lockHeld dryRun : Bool) :
     step M p (enc x) ⟨"removeRecord", [boolV lockHeld, boolV dryRun]⟩ =
       if x.recordPresent = true ∧ x.dir = 1 ∧ x.reg = 3 ∧ (x.branch = 2 ∨ x.branch = 1) ∧
          x.intentPresent = false ∧ lockHeld = true ∧ dryRun = false then
         some (enc { x with recordPresent := false })
       else none := by
+  have _ := hd; have _ := hr; have _ := hb
   kander_step_simp [enc]
 
-theorem step_preflightResume (p : Params) (x : CGR) (_hd : x.dir < 2)
+theorem step_preflightResume (p : Params) (x : CGR) (hd : x.dir < 2)
     (recordValid lockHeld repoOk : Bool) :
     step M p (enc x) ⟨"preflightResume", [boolV recordValid, boolV lockHeld, boolV repoOk]⟩ =
       if x.recordPresent = true ∧ recordValid = true ∧ lockHeld = true ∧
          (x.dir = 0 ∨ repoOk = true) then
         some (enc x)
       else none := by
+  let _ := hd
   kander_step_simp [enc]
 
 theorem init (p : Params) : Inv p (initial M p) := by

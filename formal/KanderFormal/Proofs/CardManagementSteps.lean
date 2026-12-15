@@ -49,6 +49,15 @@ theorem enc_inj {x y : CS} (h : enc x = enc y) : x = y := by prove_enc_inj enc
 theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
     ∃ x : CS, s = enc x ∧ Bounds p x := by prove_shape
 
+theorem eval_and_bool {env : Env} {e1 e2 : Expr} {b1 b2 : Bool}
+    (h1 : eval env e1 = some (boolV b1)) (h2 : eval env e2 = some (boolV b2)) :
+    eval env (andE e1 e2) = some (boolV (b1 && b2)) := by
+  simp [andE, eval, h1, h2, boolAnd, boolV]
+
+theorem eval_notFinal {p : Params} {x : CS} {args : List (String × Val)} :
+    eval ⟨M, p, enc x, args, []⟩ notFinal = some (boolV ((x.column != 5) && (x.column != 6))) := by
+  kander_step_simp [enc]; grind
+
 def inTableFn (c to : Nat) : Bool :=
   ((c == 0) && ((to == 1) || ((to == 5) || (to == 6)))) ||
   (((c == 1) && ((to == 0) || ((to == 2) || ((to == 5) || (to == 6))))) ||

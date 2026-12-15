@@ -456,7 +456,7 @@ private theorem beginHeartbeat_implies_rc_le (pr : Params) (x : HSt)
       (ev := Machines.HostRegistry.beginHeartbeatEvent) (args := args)
       (f := "prevRecentCount") (x := .field "recentCount") (v := natV x.recentCount)
       (t := .scalar (.nat "maxRecent"))
-      hev0 hargs (by simp [Machines.HostRegistry.f])
+      hev0 hargs (by simp [Machines.HostRegistry.beginHeartbeatEvent, Machines.HostRegistry.f])
       (by rfl) (by decide) (by simp [Ty.conforms, STy.conforms, natV, hle])
     rw [hnone] at hs; cases hs
 
