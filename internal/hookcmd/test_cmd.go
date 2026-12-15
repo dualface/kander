@@ -112,7 +112,7 @@ func resolveWorkerTarget(def hooks.Definition, ev api.Event) (serverURL string, 
 	}
 
 	selectedURL := fallback
-	if len(def.Match.Servers) > 0 && !matchesServerFilter(def.Match.Servers, selectedURL) {
+	if selectedURL == "" && len(def.Match.Servers) > 0 {
 		selectedURL = def.Match.Servers[0]
 	}
 	if def.Mode == hooks.ModeExec && def.Exec != nil && def.Exec.EffectiveCWD() == hooks.CWDProject {

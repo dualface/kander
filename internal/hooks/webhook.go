@@ -211,7 +211,7 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 		return DeliveryResult{
 			Retryable: false,
 			Duration:  d.now().Sub(start),
-			Error:     fmt.Sprintf("expanded webhook.url %q is not a valid http/https URL", SanitizeEnvTemplate(def.Webhook.URL)),
+			Error:     fmt.Sprintf("expanded webhook.url %q is not a valid http/https URL", SanitizeWebhookURL(def.Webhook.URL)),
 		}
 	}
 

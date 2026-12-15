@@ -542,3 +542,133 @@ func TestHookWorkerReplayMultiServerAtomicOnFailure(t *testing.T) {
 		t.Fatalf("partial replay wrote dispatch.sqlite despite second server failure: %v", err)
 	}
 }
+
+func TestHookInvalidURLErrorRedactionInFireShowAndCheck(t *testing.T) {
+	_, dataDir, _ := setupHookDirs(t)
+	writeHookFile(t, filepath.Join(dataDir, hooks.HooksDirName), "bad-expand", `{
+  "schema_version": 1,
+  "name": "bad-expand",
+  "mode": "webhook",
+  "match": {"events": ["task.moved"]},
+  "webhook": {"url": "https://${BAD_HOST}:lit-fire-secret@hooks.example.com/p?token=lit-fire-q"}
+}`)
+	t.Setenv("BAD_HOST", "bad host\x7f")
+
+	for _, args := range [][]string{
+		{"test", "bad-expand", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--fire"},
+		{"test", "bad-expand", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--fire", "--json"},
+	} {
+		code, stdout, stderr := runHookCmd(t, args...)
+		if code != 1 {
+			t.Fatalf("hook %v: expected exit 1, got %d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+		for _, secret := range []string{"lit-fire-secret", "lit-fire-q"} {
+			if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+				t.Fatalf("hook %v leaked %q in stdout=%q stderr=%q", args, secret, stdout, stderr)
+			}
+		}
+	}
+
+	writeHookFile(t, filepath.Join(dataDir, hooks.HooksDirName), "bad-schema-url", `{
+  "schema_version": 1,
+  "name": "bad-schema-url",
+  "mode": "webhook",
+  "match": {"events": ["task.moved"]},
+  "webhook": {"url": "ftp://alice:lit-schema-secret@hooks.example.com/p?token=lit-schema-q"}
+}`)
+	for _, args := range [][]string{
+		{"show", "bad-schema-url", "--scope", "server", "--data", dataDir},
+		{"show", "bad-schema-url", "--scope", "server", "--data", dataDir, "--json"},
+		{"check", "bad-schema-url", "--scope", "server", "--data", dataDir},
+		{"check", "bad-schema-url", "--scope", "server", "--data", dataDir, "--json"},
+	} {
+		_, stdout, stderr := runHookCmd(t, args...)
+		for _, secret := range []string{"lit-schema-secret", "lit-schema-q"} {
+			if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+				t.Fatalf("hook %v leaked %q in stdout=%q stderr=%q", args, secret, stdout, stderr)
+			}
+		}
+	}
+}
+
+func TestHookReplayOmittedScopeDetectsCustomServerHooksDirConflict(t *testing.T) {
+	userDir, dataDir, clientHome := setupHookDirs(t)
+	customDir := filepath.Join(t.TempDir(), "custom-hooks")
+	if err := os.MkdirAll(customDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeHookFile(t, userDir, "shared-name", `{
+  "schema_version": 1,
+  "name": "shared-name",
+  "mode": "exec",
+  "match": {"events": ["task.moved"]},
+  "exec": {"command": [`+testExecPathJSON(t)+`]}
+}`)
+	customPath := writeHookFile(t, customDir, "shared-name", `{
+  "schema_version": 1,
+  "name": "shared-name",
+  "mode": "webhook",
+  "match": {"events": ["task.moved"]},
+  "webhook": {"url": "https://hooks.example.com/shared"}
+}`)
+
+	token := strings.Repeat("c", 64)
+	if err := os.WriteFile(filepath.Join(dataDir, api.AdminTokenFile), []byte(`{"token":"`+token+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+		switch r.URL.Path {
+		case "/api/v1/server":
+			_ = json.NewEncoder(w).Encode(api.ServerInfo{URL: srvURL, DataDir: dataDir, Version: "test"})
+		case api.ServerHooksRoute:
+			_ = json.NewEncoder(w).Encode(api.ServerHookList{
+				Hooks: []api.ServerHookSummary{{Name: "shared-name", Path: customPath, Mode: "webhook", Enabled: true, Active: true}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+	recBytes, _ := json.Marshal(servicectl.ListenRecord{Listen: strings.TrimPrefix(srv.URL, "http://"), PID: os.Getpid()})
+	if err := os.WriteFile(filepath.Join(dataDir, servicectl.ListenRecordName), recBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := runHookCmd(t, "replay", "shared-name", "--since", "2026-12-14T00:00:00Z", "--data", dataDir, "--json")
+	if code != 2 {
+		t.Fatalf("expected exit 2 on custom HooksDir ambiguity: code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
+		t.Fatalf("ambiguous replay wrote worker dispatch.sqlite: %v", err)
+	}
+}
+
+func TestHookTestWorkerPreservesCallingServerContextOnMismatch(t *testing.T) {
+	userDir, dataDir, _ := setupHookDirs(t)
+	writeHookFile(t, userDir, "prod-only", `{
+  "schema_version": 1,
+  "name": "prod-only",
+  "mode": "exec",
+  "match": {"events": ["task.moved"], "servers": ["https://prod.example.com"]},
+  "exec": {"command": [`+testExecPathJSON(t)+`]}
+}`)
+
+	code, stdout, stderr := runHookCmd(t, "test", "prod-only", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--json")
+	if code != 0 {
+		t.Fatalf("prod-only test exit=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	var res testResult
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("unmarshal testResult: %v", err)
+	}
+	if res.Matched {
+		t.Fatalf("expected matched=false when calling server does not match match.servers, got %+v", res)
+	}
+	if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] == "https://prod.example.com" {
+		t.Fatalf("unexpectedly fabricated prod server URL in KANDER_SERVER_URL: %+v", res.Exec.InjectedEnv)
+	}
+}

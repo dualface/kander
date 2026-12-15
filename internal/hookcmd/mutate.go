@@ -259,7 +259,7 @@ type replayResult struct {
 	DeliveryIDs []int64 `json:"delivery_ids"`
 }
 
-func resolveReplayScopeOffline(name, scope, dataDir string) (string, hooks.LoadReport, error) {
+func resolveReplayScope(ctx context.Context, name, scope, dataDir string) (string, hooks.LoadReport, error) {
 	switch scope {
 	case scopeWorker:
 		reps, _, err := loadWorkerReports()
@@ -278,9 +278,19 @@ func resolveReplayScopeOffline(name, scope, dataDir string) (string, hooks.LoadR
 		if err != nil {
 			return "", hooks.LoadReport{}, err
 		}
-		serverReps, _ := loadServerReports(dataDir)
 		wRep, wOK := findReport(workerReps, name)
-		_, sOK := findReport(serverReps, name)
+
+		var sOK bool
+		_, online, foundOnline, onlineErr := loadOnlineServerHook(ctx, dataDir, name)
+		if onlineErr != nil {
+			return "", hooks.LoadReport{}, usageErrorf("hook.replay_scope_ambiguous_server_unknown", name)
+		}
+		if online {
+			sOK = foundOnline
+		} else {
+			serverReps, _ := loadServerReports(dataDir)
+			_, sOK = findReport(serverReps, name)
+		}
 		switch {
 		case wOK && sOK:
 			return "", hooks.LoadReport{}, usageErrorf("hook.ambiguous_scope", name)
@@ -302,7 +312,7 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
 	defer cancel()
 
-	resolvedScope, rep, err := resolveReplayScopeOffline(opts.name, opts.scope, dataDir)
+	resolvedScope, rep, err := resolveReplayScope(ctx, opts.name, opts.scope, dataDir)
 	if err != nil {
 		var ue *command.UsageError
 		if errors.As(err, &ue) {
