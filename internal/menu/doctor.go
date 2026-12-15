@@ -15,44 +15,34 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
-// doctorRun selects one doctor run.
 type doctorRun struct {
 	Source SetupSource
-	// Language and Server are what install chose; a direct run uses the configured ones.
+
 	Language string
 	Server   ServerChoice
-	// Interactive allows the questions doctor keeps.
+
 	Interactive bool
-	// ExpandKept lists every unchanged file in the report.
+
 	ExpandKept bool
 	Tools      TerminalTools
 	Binaries   []install.PathKanderBinary
-	// ReadOnly runs only the checks that read: another binary beside a Homebrew kander runs no
-	// install step, no repair, and asks nothing.
+
 	ReadOnly bool
 }
 
-// doctorOutcome is a finished doctor run: the health, what the install steps did, and the
-// report, laid out for the terminal or the TUI.
 type doctorOutcome struct {
 	Healthy bool
 	Steps   SetupResult
-	// Checks are the check lines before the layout, in the order the checks produced them;
-	// Report the laid-out lines, as they were shown.
+
 	Checks []ReportLine
 	Report []ReportLine
 }
 
-// directDoctorRun is kander doctor run by the person: the configured language and server.
 func directDoctorRun(tools TerminalTools, binaries []install.PathKanderBinary, interactive bool) doctorRun {
 	return doctorRun{Source: SetupDoctor, Language: config.ResolveScopeLanguage(), Server: ConfiguredServer(),
 		Interactive: interactive, Tools: tools, Binaries: binaries}
 }
 
-// runDoctor runs the version guard, the install steps, and the checks, and lays the report out
-// in style while they run: show, when set, receives each laid-out line at once. The version
-// guard stops an older binary before any question or step. Another binary beside a Homebrew
-// kander is warned about first, before the version guard, and then only reads.
 func runDoctor(run doctorRun, style reportStyle, show func(ReportLine)) doctorOutcome {
 	var outcome doctorOutcome
 	out := func(line ReportLine) {
@@ -81,7 +71,7 @@ func runDoctor(run doctorRun, style reportStyle, show func(ReportLine)) doctorOu
 	}
 	cfgPath, _ := config.ConfigPath()
 	view := doctorView{Source: run.Source, Language: run.Language, ConfigPath: cfgPath, ExpandKept: run.ExpandKept}
-	// A read-only run names the host only from an identity that exists: HostName creates one.
+
 	if home, err := remote.Home(); err == nil && (!run.ReadOnly || clientIdentityExists(home)) {
 		view.HostName, _ = remote.HostName(home)
 	}
@@ -104,7 +94,6 @@ func runDoctor(run doctorRun, style reportStyle, show func(ReportLine)) doctorOu
 	return outcome
 }
 
-// printReportLine writes one laid-out report line to stderr, colored by its level.
 func printReportLine(line ReportLine) {
 	text := line.Text
 	switch line.Level {
@@ -120,12 +109,6 @@ func printReportLine(line ReportLine) {
 	os.Stderr.WriteString(text + "\n")
 }
 
-// doctorChecks runs the install steps and the environment checks, entering the sections in
-// report order (services, host, environment, agents) so a streamed report shows each line at
-// once; the file steps' lines wait for the end of the report. It returns the health, whether
-// the result suggests kander init, and the registered projects whose rules files lack the
-// reference. A read-only run skips the install steps, the configuration repair, and every
-// question, and reports the background worker for the services.
 func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, initProjects []string) {
 	tools := run.Tools
 	interactive := run.Interactive && !run.ReadOnly
@@ -157,7 +140,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 		*steps = RunInstallSteps(SetupOptions{Language: run.Language, Server: run.Server, Source: run.Source,
 			Interactive: interactive, AdjustConfig: adjust, ReportServices: reportServices})
 		if !servicesReported {
-			// A step failed before the services; the section still says what runs.
+
 			reportServices(steps.Services)
 		}
 		healthy = servicesHealthy && healthy
@@ -171,8 +154,7 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	if !reportLegacyProjectInstall(!run.ReadOnly) {
 		healthy = false
 	}
-	// Loaded after the legacy repair, which can rewrite the project overlay, and kept for every
-	// later check: none of them writes the configuration.
+
 	loaded, loadErr := config.Load(false)
 	if loadErr == nil {
 		if loaded.WelcomeComplete && !reportProjectReferences(paths, loaded) {
@@ -215,6 +197,9 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	if !reportAgentDefinitions() {
 		healthy = false
 	}
+	if !reportHookDefinitions() {
+		healthy = false
+	}
 	reportGitHubCLI()
 	healthy = reportLauncherHints(tools) && healthy
 	reportOverlayScopeOnlyFields()
@@ -242,7 +227,6 @@ func doctorChecks(run doctorRun, steps *SetupResult) (healthy bool, init bool, i
 	return healthy, init, initProjects
 }
 
-// reportLauncherHints names how the configured launcher behaves in this environment.
 func reportLauncherHints(tools TerminalTools) bool {
 	var configuredLauncher string
 	if loaded, loadErr := config.Load(false); loadErr == nil {
@@ -261,7 +245,7 @@ func reportLauncherHints(tools TerminalTools) bool {
 			"menu.tmux_unavailable_welcome_can_select_foreground_mode",
 		))
 	}
-	// herdr works on Windows too, so these hints are not platform-specific.
+
 	if tools.Herdr.Available() {
 		if os.Getenv("HERDR_ENV") != "1" && configuredLauncher == builtin.Herdr {
 			hint(config.Text(
@@ -276,8 +260,6 @@ func reportLauncherHints(tools TerminalTools) bool {
 	return true
 }
 
-// reportAgentTable lists the agents one per line: name, version, and in parentheses whether the
-// agent can execute and review, with one line after the list that login states were not verified.
 func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) bool {
 	healthy := true
 	labels := agentLabels()
@@ -312,8 +294,6 @@ func reportAgentTable(agentConfig *config.Config, agents map[string]agentState) 
 	return healthy
 }
 
-// agentCapabilities is what an executable agent can do, in parentheses: execute, and review when
-// it can.
 func agentCapabilities(review bool) string {
 	text := config.Text("menu.execution")
 	if review {
@@ -322,17 +302,12 @@ func agentCapabilities(review bool) string {
 	return noteText(text)
 }
 
-// reportIgnoredConfig lists what this version ignores in the configuration: keys it
-// does not define, agents entries it cannot use, keys on an agent entry they do not
-// apply to, and roles that name an agent it does not know. Such content is kept on
-// save, so it is only reported and never counts as a problem to repair.
 func reportIgnoredConfig(cfg *config.Config) {
 	var ignored []string
 	var unusable []string
 	legacyAgentsSeen := map[string]struct{}{}
 	for _, item := range cfg.Ignored {
-		// A misplaced key is a mistake in this version's own schema, not content of a
-		// newer version, so it is a warning.
+
 		if item.Kind == config.IgnoredMisplacedField {
 			unusable = append(unusable, config.IgnoredNotice(item))
 			continue
@@ -360,9 +335,6 @@ func reportIgnoredConfig(cfg *config.Config) {
 	}
 }
 
-// reportPolicyOverrides lists the configuration file values the cached project policy replaces,
-// one hint line each. The files stay as they are and the line does not make doctor unhealthy:
-// the policy is the value in force.
 func reportPolicyOverrides(cfg *config.Config) {
 	if len(cfg.Policy.Overrides) == 0 {
 		return
@@ -370,25 +342,19 @@ func reportPolicyOverrides(cfg *config.Config) {
 	hint(config.Text("policy.doctor_heading", cfg.Policy.Revision))
 	for _, override := range cfg.Policy.Overrides {
 		hint(config.PolicyOverrideText(override))
-		// With --json the same items are also project_policy_override notices, as in
-		// kander config, so a reader of notices sees them too.
+
 		if command.JSON() {
 			command.Notify(config.NoticePolicyOverride, config.PolicyOverrideText(override))
 		}
 	}
 }
 
-// reportOverlayScopeOnlyFields warns about the host settings in the project
-// overlay that only the scope config file sets: agents.<name>.config_dir, so a
-// checked-out repository cannot redirect writes to global agent files, and
-// agents.<name>.executor_code_mode, so it cannot decide Code Mode for every
-// host that checks it out.
 func reportOverlayScopeOnlyFields() {
 	messages := map[string]string{"config_dir": "menu.overlay_config_dir_ignored", "executor_code_mode": "menu.overlay_executor_code_mode_ignored"}
 	for _, field := range config.ScopeOnlyAgentFields {
 		file, names, err := config.OverlayAgentFieldOwners(field)
 		if err != nil {
-			// config.Load reads the same overlay next and reports this error.
+
 			return
 		}
 		for _, name := range names {
@@ -418,7 +384,7 @@ func validateConfiguredResources(cfg *config.Config, agents map[string]agentStat
 		return false
 	}
 	for _, selected := range config.ExecutionAgentsInUse(effective) {
-		// An agent this version does not know is listed by reportIgnoredConfig, not as a missing install.
+
 		if config.HasAgent(selected) && !agentUsable(agents[selected]) {
 			healthy = false
 			warning(config.Text(
@@ -529,11 +495,10 @@ func validateConfiguredResources(cfg *config.Config, agents map[string]agentStat
 		if !tools.Tmux.Available() && !tools.Herdr.Available() && !tools.Luvus.Available() && !tools.HerdrCore.Available() {
 			healthy = false
 			if tools.Herdr.OffPath != "" {
-				// herdr is installed but the current PATH cannot see it; pointing at
-				// the path beats telling the user to install what they already have.
+
 				warning(config.Text("menu.herdr_installed_at_reopen_terminal", tools.Herdr.OffPath))
 			} else {
-				// Native Windows never probes tmux or luvus and auto lands only on herdr-core or herdr, so the hint must not mention them.
+
 				key := "menu.the_configured_launcher_is_auto_but_neither_herdr_nor"
 				if isWindowsOS() {
 					key = "menu.the_configured_launcher_is_auto_but_herdr_is_not_available"
