@@ -841,3 +841,132 @@ func TestStoreQuarantinesPreMigratedUnknownModeDeliveriesOnOpen(t *testing.T) {
 		t.Fatalf("cursor after two-step quarantine = (%+v, found=%v, err=%v), want last_seq=10", cur, found, err)
 	}
 }
+
+func TestStoreLegacyMigrationBackfillsInitialSeqFromLastSeq(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, DispatchDBName)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	nowStr := now.Format(time.RFC3339Nano)
+	nowNS := now.UnixNano()
+
+	legacyDB, err := sql.Open("sqlite", dispatchSQLiteURI(dbPath, "mode=rwc&_pragma=journal_mode(WAL)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDDL := `
+CREATE TABLE dispatch_meta (
+	id             INTEGER PRIMARY KEY CHECK (id = 1),
+	schema_version INTEGER NOT NULL,
+	created_at     TEXT    NOT NULL
+);
+CREATE TABLE hook_cursors (
+	server_key    TEXT    NOT NULL,
+	hook_name     TEXT    NOT NULL,
+	epoch         TEXT    NOT NULL,
+	last_seq      INTEGER NOT NULL,
+	reset_count   INTEGER NOT NULL DEFAULT 0,
+	last_reset_at TEXT    NOT NULL DEFAULT '',
+	updated_at    TEXT    NOT NULL,
+	updated_at_ns INTEGER NOT NULL,
+	PRIMARY KEY (server_key, hook_name)
+);
+CREATE TABLE deliveries (
+	id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	server_key         TEXT    NOT NULL,
+	hook_name          TEXT    NOT NULL,
+	mode               TEXT    NOT NULL DEFAULT '',
+	dedupe_key         TEXT    NOT NULL,
+	event_id           TEXT    NOT NULL,
+	seq                INTEGER NOT NULL,
+	event_type         TEXT    NOT NULL,
+	project_id         TEXT    NOT NULL DEFAULT '',
+	payload            TEXT    NOT NULL,
+	status             TEXT    NOT NULL,
+	attempts           INTEGER NOT NULL DEFAULT 0,
+	max_attempts       INTEGER NOT NULL,
+	next_attempt_at_ns INTEGER NOT NULL DEFAULT 0,
+	last_status_code   INTEGER NOT NULL DEFAULT 0,
+	last_error         TEXT    NOT NULL DEFAULT '',
+	created_at_ns      INTEGER NOT NULL,
+	updated_at_ns      INTEGER NOT NULL,
+	UNIQUE (server_key, hook_name, dedupe_key)
+);`
+	if _, err := legacyDB.ExecContext(ctx, legacyDDL); err != nil {
+		_ = legacyDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := legacyDB.ExecContext(ctx, "INSERT INTO dispatch_meta (id, schema_version, created_at) VALUES (1, 1, ?)", nowStr); err != nil {
+		_ = legacyDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := legacyDB.ExecContext(ctx,
+		`INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, reset_count, last_reset_at, updated_at, updated_at_ns)
+		 VALUES ('local', 'hook-old', 'ep1', 70, 0, '', ?, ?),
+		        ('local', 'hook-new', 'ep1', 100, 0, '', ?, ?)`,
+		nowStr, nowNS, nowStr, nowNS,
+	); err != nil {
+		_ = legacyDB.Close()
+		t.Fatal(err)
+	}
+	if err := legacyDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dbPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenStore(dbPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("OpenStore migrated legacy DB: %v", err)
+	}
+	defer store.Close()
+
+	oldCur, found, err := store.GetCursor(ctx, "local", "hook-old")
+	if err != nil || !found || oldCur.InitialSeq != 70 || oldCur.LastSeq != 70 {
+		t.Fatalf("hook-old after migration = (%+v, found=%v, err=%v), want initial_seq=70 last_seq=70", oldCur, found, err)
+	}
+	newCur, found, err := store.GetCursor(ctx, "local", "hook-new")
+	if err != nil || !found || newCur.InitialSeq != 100 || newCur.LastSeq != 100 {
+		t.Fatalf("hook-new after migration = (%+v, found=%v, err=%v), want initial_seq=100 last_seq=100", newCur, found, err)
+	}
+
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"hook-old", "hook-new"} {
+		body := `{"schema_version":1,"name":"` + name + `","mode":"exec","match":{"events":["task.created"]},"exec":{"command":["true"]}}`
+		if err := os.WriteFile(filepath.Join(hooksDir, name+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := NewRegistry(hooksDir, hooksDir, LoadOptions{Role: HostRoleWorker, AllowExecHooks: true})
+	disp, err := NewDispatcher(DispatcherOptions{
+		Store:    store,
+		Registry: reg,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inserted, err := disp.IngestBackfill(ctx, "local", "ep1", []api.Event{{
+		EventID: "ep1:80",
+		Seq:     80,
+		Type:    api.EventTypeTaskCreated,
+		At:      now,
+	}})
+	if err != nil || inserted != 1 {
+		t.Fatalf("IngestBackfill(#80) = (%d, %v), want (1, nil)", inserted, err)
+	}
+
+	oldDels, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "hook-old", Limit: 10})
+	if err != nil || len(oldDels) != 1 || oldDels[0].Seq != 80 {
+		t.Fatalf("hook-old deliveries = (%+v, %v), want 1 delivery for seq 80", oldDels, err)
+	}
+	newDels, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "hook-new", Limit: 10})
+	if err != nil || len(newDels) != 0 {
+		t.Fatalf("hook-new deliveries = (%+v, %v), want 0 (pre-activation #80 skipped)", newDels, err)
+	}
+}

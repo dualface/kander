@@ -71,6 +71,9 @@ func ensureHookRecoveryExtensions(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, "ALTER TABLE hook_cursors ADD COLUMN initial_seq INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "UPDATE hook_cursors SET initial_seq = last_seq"); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, projectRecoveryCursorsDDL); err != nil {
 		return err
