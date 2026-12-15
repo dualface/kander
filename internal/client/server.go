@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -29,8 +30,6 @@ func (c *Client) ServerInfo(ctx context.Context) (api.ServerInfo, error) {
 	return out, err
 }
 
-// Shutdown never follows redirects: the local administration secret must not
-// be forwarded to another endpoint. Error responses cannot echo the secret.
 func (c *Client) Shutdown(ctx context.Context, token string) error {
 	u := *c.base
 	u.Path += "/api/v1/server/shutdown"
@@ -52,29 +51,16 @@ func (c *Client) Shutdown(ctx context.Context, token string) error {
 	return nil
 }
 
-// importTimeout bounds an import answered with a single JSON, and the wait
-// for the response headers of a streamed one. It outlasts the server's
-// 5-minute bound on the snapshot lock wait. The scan, the copy, validation
-// and publication are not bounded, so a timeout here does not tell whether
-// the import was published. Tests shorten it.
 var importTimeout = 6 * time.Minute
 
-// ErrImportUnsupported reports a running server that predates online import.
 var ErrImportUnsupported = errors.New("the running server does not support online import")
 
-// importLineLimit bounds one line of a streamed import.
 const importLineLimit = 1 << 20
 
-// Import asks a local server to import a v1 board and waits for the single
-// JSON answer. Like Shutdown it never follows redirects, so the administration
-// token reaches only this endpoint.
 func (c *Client) Import(ctx context.Context, token string, in api.ImportRequest) (api.ImportResult, error) {
 	return c.ImportWithProgress(ctx, token, in, nil)
 }
 
-// ImportWithProgress is Import that asks the server to stream its progress to
-// progress. A server that predates the stream answers with the single JSON,
-// and progress is then never called.
 func (c *Client) ImportWithProgress(ctx context.Context, token string, in api.ImportRequest, progress func(api.ImportProgress)) (api.ImportResult, error) {
 	var out api.ImportResult
 	payload, err := json.Marshal(in)
@@ -83,7 +69,6 @@ func (c *Client) ImportWithProgress(ctx context.Context, token string, in api.Im
 	}
 	u := *c.base
 	u.Path += "/api/v1/server/import"
-	// A streamed import runs as long as its lines keep arriving.
 	ctx, watch := newImportWatch(ctx, importTimeout)
 	defer watch.stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
@@ -98,7 +83,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, token string, in api.Im
 		req.Header.Set("Accept", api.ImportStreamType)
 	}
 	h := *c.http
-	h.Timeout = 0 // The watch bounds the request instead.
+	h.Timeout = 0
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := h.Do(req)
 	if err != nil {
@@ -119,7 +104,6 @@ func (c *Client) ImportWithProgress(ctx context.Context, token string, in api.Im
 		if json.Unmarshal(data, e) == nil && e.Code != "" {
 			return out, e
 		}
-		// An older server has no such route; its mux answers in plain text.
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
 			return out, ErrImportUnsupported
 		}
@@ -137,10 +121,6 @@ func importStreamed(resp *http.Response) bool {
 	return err == nil && mediaType == api.ImportStreamType
 }
 
-// readImportStream reads the lines of a streamed import up to its last line.
-// A stream that ends without a result or an error is a transport failure: the
-// server went away, and the import may or may not have been published.
-// alive, when set, is called after every line.
 func readImportStream(body io.Reader, progress func(api.ImportProgress), alive func()) (api.ImportResult, error) {
 	var out api.ImportResult
 	lines := bufio.NewScanner(body)
@@ -172,58 +152,113 @@ func readImportStream(body io.Reader, progress func(api.ImportProgress), alive f
 	return out, &TransportError{Err: err}
 }
 
-// gcTimeout bounds one gc call. A gc of a large data directory runs far longer
-// than the default 90-second client timeout; the server finishes a gc whose
-// client went away, so a timeout here does not tell how far it got.
 var gcTimeout = 30 * time.Minute
 
-// ErrGCUnsupported reports a running server that predates server gc.
 var ErrGCUnsupported = errors.New("the running server does not support server gc")
 
-// ServerGC asks a local server to plan (DryRun) or run a gc. Like Shutdown it
-// never follows redirects, so the administration token reaches only this
-// endpoint.
+var ErrHooksUnsupported = errors.New("the running server does not support server hooks")
+
+type ServerHookDeliveriesOptions struct {
+	Hook     string
+	Status   string
+	BeforeID int64
+	Limit    int
+}
+
 func (c *Client) ServerGC(ctx context.Context, token string, in api.ServerGCRequest) (api.ServerGCReport, error) {
 	var out api.ServerGCReport
-	payload, err := json.Marshal(in)
-	if err != nil {
-		return out, err
+	err := c.doServerAdminJSON(ctx, http.MethodPost, "/api/v1/server/gc", nil, token, in, &out, gcTimeout, 64<<20, ErrGCUnsupported)
+	return out, err
+}
+
+func (c *Client) ServerHooks(ctx context.Context, token string) (api.ServerHookList, error) {
+	var out api.ServerHookList
+	err := c.doServerAdminJSON(ctx, http.MethodGet, api.ServerHooksRoute, nil, token, nil, &out, 0, 16<<20, ErrHooksUnsupported)
+	return out, err
+}
+
+func (c *Client) ServerHookDeliveries(ctx context.Context, token string, opts ServerHookDeliveriesOptions) (api.ServerHookDeliveryPage, error) {
+	var out api.ServerHookDeliveryPage
+	q := url.Values{}
+	if strings.TrimSpace(opts.Hook) != "" {
+		q.Set("hook", opts.Hook)
+	}
+	if strings.TrimSpace(opts.Status) != "" {
+		q.Set("status", opts.Status)
+	}
+	if opts.BeforeID > 0 {
+		q.Set("before_id", strconv.FormatInt(opts.BeforeID, 10))
+	}
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	err := c.doServerAdminJSON(ctx, http.MethodGet, api.ServerHookDeliveriesRoute, q, token, nil, &out, 0, 16<<20, ErrHooksUnsupported)
+	return out, err
+}
+
+func (c *Client) ServerHookRetry(ctx context.Context, token string, in api.ServerHookRetryRequest) (api.ServerHookRetryResult, error) {
+	var out api.ServerHookRetryResult
+	err := c.doServerAdminJSON(ctx, http.MethodPost, api.ServerHookRetryRoute, nil, token, in, &out, 0, 16<<20, ErrHooksUnsupported)
+	return out, err
+}
+
+func (c *Client) ServerHookReload(ctx context.Context, token string) (api.ServerHookReloadResult, error) {
+	var out api.ServerHookReloadResult
+	err := c.doServerAdminJSON(ctx, http.MethodPost, api.ServerHookReloadRoute, nil, token, nil, &out, 0, 16<<20, ErrHooksUnsupported)
+	return out, err
+}
+
+func (c *Client) doServerAdminJSON(ctx context.Context, method, route string, query url.Values, token string, in any, out any, timeout time.Duration, maxBytes int64, unsupportedErr error) error {
+	var body io.Reader
+	if in != nil {
+		payload, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(payload)
 	}
 	u := *c.base
-	u.Path += "/api/v1/server/gc"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(payload))
+	u.Path += route
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
-		return out, err
+		return err
 	}
 	req.Header.Set(api.HeaderProtocol, strconv.Itoa(c.requestProtocol()))
 	req.Header.Set(api.HeaderClientID, c.clientID)
 	req.Header.Set(api.HeaderAdminToken, token)
-	req.Header.Set("Content-Type", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	h := *c.http
-	h.Timeout = gcTimeout
+	if timeout > 0 {
+		h.Timeout = timeout
+	}
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := h.Do(req)
 	if err != nil {
-		return out, &TransportError{Err: err}
+		return &TransportError{Err: err}
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
-		return out, &TransportError{Err: err}
+		return &TransportError{Err: err}
 	}
 	if resp.StatusCode != http.StatusOK {
 		e := &api.Error{Status: resp.StatusCode}
 		if json.Unmarshal(data, e) == nil && e.Code != "" {
-			return out, e
+			return e
 		}
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-			return out, ErrGCUnsupported
+			return unsupportedErr
 		}
 		e.Code, e.Message = api.CodeInternal, strings.TrimSpace(string(data))
-		return out, e
+		return e
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return out, fmt.Errorf("server answer is malformed: %w", err)
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("server answer is malformed: %w", err)
 	}
-	return out, nil
+	return nil
 }
