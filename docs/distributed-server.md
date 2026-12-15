@@ -1026,3 +1026,7 @@ When the resolution fails, the scanned `PATH` alone leaves out every other varia
 - Flapping: with several terminals, the last recording wins, so the snapshot can switch between their environments. It is used only while the resolution fails, and doctor reports its time and command.
 - Project environment becomes global: a doctor or bare `kander` run in a project directory with an active virtual environment, conda, or direnv records the project variables and `PATH` entries, which the fallback then uses for every project. The exclusion table covers only known names, and `PATH` stays as recorded. Doctor lists the extra `PATH` entries in the comparison and hints when the snapshot was recorded outside the home directory.
 - Staleness: the snapshot changes only at the next recording.
+
+## Event Hooks
+
+Both `kander server` and `kander worker` integrate the shared event hook dispatcher (`internal/hooks`). The server dispatches `<data-dir>/hooks/*.json` directly from its in-process `events.sqlite` stream, pins `MinPinnedEventSeq` for active server hook cursors, and exposes four loopback + `admin-token.json` administration routes (`GET /api/v1/server/hooks`, `GET /api/v1/server/hooks/deliveries`, `POST /api/v1/server/hooks/retry`, `POST /api/v1/server/hooks/reload`). The worker subscribes to registered servers' event streams and runs workstation exec hooks from `~/.local/share/kander/hooks/*.json` using its resolved base environment. Operators inspect, test, retry, replay, and reload both scopes with `kander hook`. See [Event hooks](event-hooks.md).
