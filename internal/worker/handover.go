@@ -19,38 +19,23 @@ import (
 )
 
 const (
-	// probeTimeout bounds the `version` probe of a replaced binary.
-	probeTimeout = 10 * time.Second
-	// confirmTimeout bounds the wait for a started worker to take the lock.
-	// Renewals pause between the stop of the renewal loop and the confirmation,
-	// not during the probe; confirmation alone stays far below the default
-	// lease TTL of 90 s.
-	confirmTimeout = 10 * time.Second
-	// confirmPoll is the interval of the lock check. It is longer than the
-	// time WorkerHeld holds the lock, so polling never starves the new worker.
-	confirmPoll = 250 * time.Millisecond
-	// handoverBackoff is how long a file identity that failed the probe or the
-	// handover is left alone.
+	probeTimeout    = 10 * time.Second
+	confirmTimeout  = 10 * time.Second
+	confirmPoll     = 250 * time.Millisecond
 	handoverBackoff = time.Minute
 )
 
-// Successor is a worker process started by a handover.
 type Successor interface {
 	PID() int
-	// Exited reports whether the process has ended.
 	Exited() bool
 }
 
-// workerLock is the exclusive worker.lock of one client home. It can be
-// released and taken again, which a handover needs.
 type workerLock struct {
 	home string
 	file *os.File
 	lock *fs.ExclusiveLock
 }
 
-// acquire takes the lock, waiting at most 100 ms; it returns ErrRunning when
-// another process holds it.
 func (l *workerLock) acquire(ctx context.Context) error {
 	file, err := fs.OpenLockFile(l.home, filepath.Join(l.home, remote.WorkerLockName))
 	if err != nil {
@@ -67,7 +52,6 @@ func (l *workerLock) acquire(ctx context.Context) error {
 	return nil
 }
 
-// release unlocks and closes the lock file; calling it again does nothing.
 func (l *workerLock) release() {
 	if l.file == nil {
 		return
@@ -77,8 +61,6 @@ func (l *workerLock) release() {
 	l.file, l.lock = nil, nil
 }
 
-// handover tracks the executable this worker started from and the file
-// identities that were already tried without success.
 type handover struct {
 	executable string
 	identity   os.FileInfo
@@ -86,7 +68,6 @@ type handover struct {
 	failedAt   time.Time
 }
 
-// defaultHandover fills the handover fields that tests leave unset.
 func (o *Options) defaultHandover() {
 	if o.Executable == nil {
 		o.Executable = os.Executable
@@ -114,8 +95,6 @@ func (o *Options) defaultHandover() {
 	}
 }
 
-// newHandover records the executable and its identity. A worker that cannot
-// read either runs without handover.
 func newHandover(o Options) (*handover, error) {
 	executable, err := o.Executable()
 	if err != nil {
@@ -128,9 +107,6 @@ func newHandover(o Options) (*handover, error) {
 	return &handover{executable: executable, identity: identity}, nil
 }
 
-// fileIdentity reads the identity of path through an open handle. A handle
-// pins the file ID when it is read; on Windows a path-only FileInfo reads it at
-// the first comparison, by when the path may already name the new file.
 func fileIdentity(path string) (os.FileInfo, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -140,9 +116,6 @@ func fileIdentity(path string) (os.FileInfo, error) {
 	return file.Stat()
 }
 
-// probeExecutable runs `<executable> version` within timeout and requires
-// exit code 0 and an output that starts with "kander ". The process tree is
-// reaped before it returns.
 func probeExecutable(ctx context.Context, executable string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -159,8 +132,6 @@ func probeExecutable(ctx context.Context, executable string, timeout time.Durati
 	return nil
 }
 
-// startSuccessor starts the worker of the replaced binary. The successor of a managed worker
-// stays managed: the detached start drops KANDER_MANAGED, so it is passed on explicitly.
 func startSuccessor(home, executable string, managed bool) (Successor, error) {
 	var env []string
 	if managed {
@@ -173,8 +144,6 @@ func startSuccessor(home, executable string, managed bool) (Successor, error) {
 	return p, nil
 }
 
-// due reports the current identity of the executable when it differs from the
-// recorded one and is not inside the backoff of a failed attempt.
 func (h *handover) due(o Options) (os.FileInfo, bool) {
 	if !h.enabled() {
 		return nil, false
@@ -189,7 +158,6 @@ func (h *handover) due(o Options) (os.FileInfo, bool) {
 	return current, true
 }
 
-// path is the recorded executable, empty when it could not be read.
 func (h *handover) path() string {
 	if h == nil {
 		return ""
@@ -197,8 +165,6 @@ func (h *handover) path() string {
 	return h.executable
 }
 
-// enabled reports whether this worker watches its executable for a
-// replacement, which needs the identity of the file.
 func (h *handover) enabled() bool {
 	return h != nil && h.identity != nil
 }
@@ -207,13 +173,12 @@ func (h *handover) fail(o Options, current os.FileInfo) {
 	h.failed, h.failedAt = current, o.Now()
 }
 
-// handoverResult tells Serve what to do after a handover attempt.
 type handoverResult int
 
 const (
-	handoverNone  handoverResult = iota // keep serving; this worker holds the lock
-	handoverDone                        // a new worker took over; exit
-	handoverTaken                       // another worker holds the lock now; exit
+	handoverNone handoverResult = iota
+	handoverDone
+	handoverTaken
 )
 
 type handoverFlow struct {
@@ -234,8 +199,6 @@ func (f *handoverFlow) advance(event workerhandover.Event) bool {
 	return ok
 }
 
-// Each synchronous effect must complete before the next transition. A
-// rejected transition cannot release the lock or start a background loop.
 func (f *handoverFlow) apply(steps ...handoverStep) error {
 	for _, step := range steps {
 		if !f.advance(step.event) {
@@ -246,9 +209,6 @@ func (f *handoverFlow) apply(steps ...handoverStep) error {
 	return nil
 }
 
-// tryHandover hands the work to the replaced binary once. The order is fixed:
-// probe with renewals running, stop background work, release the lock,
-// start and confirm. Resume work only after taking the lock back.
 func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (handoverResult, error) {
 	current, ok := h.due(w.o)
 	if !ok {
@@ -281,10 +241,11 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 		log.Warn("a lost lease could not be stopped yet; handover postponed")
 		return handoverNone, nil
 	}
-	// The refresh supervisor writes worker.json: paused before the release, it cannot overwrite
-	// the record of the successor with this worker's pid, version, and managed flag.
 	if err := flow.apply(
-		handoverStep{workerhandover.StopHost{}, w.stopHost},
+		handoverStep{workerhandover.StopHost{}, func() {
+			w.stopHost()
+			w.stopHooks()
+		}},
 		handoverStep{workerhandover.StopPolicy{}, w.stopPolicyRefresh},
 		handoverStep{workerhandover.StopObservers{}, w.stopAckObservers},
 		handoverStep{workerhandover.StopReclaim{}, w.stopReclaim},
@@ -295,7 +256,6 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 		return handoverNone, err
 	}
 	if w.o.ExitOnHandover {
-		// The service manager starts the replaced binary once this process exits.
 		if err := flow.apply(handoverStep{workerhandover.Retire{}, w.closeRequestFiles}); err != nil {
 			return handoverNone, err
 		}
@@ -318,7 +278,6 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 	acquireErr := lock.acquire(ctx)
 	if !flow.advance(workerhandover.RetakeLock{Acquired: acquireErr == nil}) {
 		if errors.Is(acquireErr, ErrRunning) {
-			// Another worker took the lock meanwhile; it serves this home now.
 			return handoverTaken, flow.apply(handoverStep{workerhandover.Retire{}, w.closeRequestFiles})
 		}
 		if acquireErr != nil {
@@ -332,20 +291,14 @@ func (w *loop) tryHandover(ctx context.Context, h *handover, lock *workerLock) (
 		handoverStep{workerhandover.StartPolicy{}, func() { w.startPolicyRefresh(ctx) }},
 		handoverStep{workerhandover.StartEnvironment{}, func() { w.env.startRefresh(ctx) }},
 		handoverStep{workerhandover.StartReclaim{}, func() { w.startReclaim(ctx) }},
-		handoverStep{workerhandover.StartHost{}, func() { w.startHost(ctx) }},
+		handoverStep{workerhandover.StartHost{}, func() {
+			w.startHost(ctx)
+			w.startHooks(ctx)
+		}},
 		handoverStep{workerhandover.ResumeObservers{}, w.resumeAckObservers},
 	)
 }
 
-// settleLostMarks stops the agents of the leases marked lost before the
-// renewals pause for a handover, so that no stop attempt delays a renewal while
-// they are paused. The stops run while the renewal loop runs, until no mark is
-// left. Then the loop is stopped, and a mark that came in that last moment sends
-// the worker around again with the renewals running: a renewal loop that has
-// exited marks nothing more. It reports whether the handover can go on, with
-// the renewals stopped. After a few rounds with a mark still left, for example
-// because the credentials cannot be read, it reports false and the renewals
-// run: the handover waits for the next tick.
 func (w *loop) settleLostMarks(ctx context.Context) bool {
 	stopped := map[credentialKey]struct{}{}
 	for range 3 {
@@ -360,9 +313,6 @@ func (w *loop) settleLostMarks(ctx context.Context) bool {
 	return false
 }
 
-// confirm waits until another process holds worker.lock. A started process
-// that already exited cannot take it, for example a build of the same path
-// that has no worker command.
 func (w *loop) confirm(ctx context.Context, next Successor) error {
 	timer := time.NewTimer(w.o.ConfirmTimeout)
 	defer timer.Stop()
