@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -450,5 +451,61 @@ func TestMatcherAndLoopGuards(t *testing.T) {
 	// Server mismatch.
 	if ok, _ := Matches(baseDef, "http://127.0.0.1:9999", baseEvent); ok {
 		t.Fatal("non-matching server must be rejected")
+	}
+}
+
+func TestRegistryPerHookVersionsAcrossReloads(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "hooks")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, url string, enabled bool) {
+		t.Helper()
+		body := fmt.Sprintf(`{
+			"schema_version": 1, "name": %q, "enabled": %t, "mode": "webhook",
+			"match": {"events": ["task.moved"]},
+			"webhook": {"url": %q}
+		}`, name, enabled, url)
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("hook-a", "https://example.com/a1", true)
+	write("hook-off", "https://example.com/off", false)
+
+	reg := NewRegistry(root, dir, LoadOptions{Role: HostRoleServer})
+	v1 := reg.ActiveEnabledVersions()
+	if len(v1) != 1 || v1["hook-a"] != 1 {
+		t.Fatalf("v1 ActiveEnabledVersions = %v, want {hook-a:1}", v1)
+	}
+
+	write("hook-b", "https://example.com/b1", true)
+	reg.Load()
+	v2 := reg.ActiveEnabledVersions()
+	if v2["hook-a"] != v1["hook-a"] || v2["hook-b"] <= v1["hook-a"] {
+		t.Fatalf("v2 ActiveEnabledVersions = %v, want hook-a unchanged (%d) and hook-b newer", v2, v1["hook-a"])
+	}
+
+	write("hook-a", "https://example.com/a2", true)
+	reg.Load()
+	v3 := reg.ActiveEnabledVersions()
+	if v3["hook-a"] <= v2["hook-a"] || v3["hook-b"] != v2["hook-b"] {
+		t.Fatalf("v3 ActiveEnabledVersions = %v, want hook-a bumped and hook-b unchanged (%d)", v3, v2["hook-b"])
+	}
+
+	if err := os.Remove(filepath.Join(dir, "hook-a.json")); err != nil {
+		t.Fatal(err)
+	}
+	reg.Load()
+	if _, ok := reg.ActiveEnabledVersions()["hook-a"]; ok {
+		t.Fatal("removed hook-a still present in ActiveEnabledVersions")
+	}
+	write("hook-a", "https://example.com/a2", true)
+	reg.Load()
+	v5 := reg.ActiveEnabledVersions()
+	if v5["hook-a"] <= v3["hook-a"] || v5["hook-b"] != v2["hook-b"] {
+		t.Fatalf("v5 ActiveEnabledVersions = %v, want re-added hook-a > %d and hook-b=%d", v5, v3["hook-a"], v2["hook-b"])
 	}
 }

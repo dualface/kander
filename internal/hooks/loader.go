@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,16 +44,18 @@ type hookDirFingerprint struct {
 // Registry loads and caches declarative hook definitions from one directory
 // with fault isolation and fingerprint-based hot reload.
 type Registry struct {
-	mu          sync.Mutex
-	root        string
-	dir         string
-	opts        LoadOptions
-	loaded      bool
-	version     uint64
-	fingerprint hookDirFingerprint
-	active      []Definition
-	activeBy    map[string]Definition
-	reports     []LoadReport
+	mu           sync.Mutex
+	root         string
+	dir          string
+	opts         LoadOptions
+	loaded       bool
+	version      uint64
+	fingerprint  hookDirFingerprint
+	active       []Definition
+	activeBy     map[string]Definition
+	activeHashes map[string][32]byte
+	hookVersions map[string]uint64
+	reports      []LoadReport
 }
 
 // NewRegistry creates a hook definition registry for dir. When root is empty,
@@ -64,10 +67,12 @@ func NewRegistry(root, dir string, opts LoadOptions) *Registry {
 		cleanedRoot = filepath.Clean(root)
 	}
 	return &Registry{
-		root:     cleanedRoot,
-		dir:      cleanedDir,
-		opts:     opts,
-		activeBy: make(map[string]Definition),
+		root:         cleanedRoot,
+		dir:          cleanedDir,
+		opts:         opts,
+		activeBy:     make(map[string]Definition),
+		activeHashes: make(map[string][32]byte),
+		hookVersions: make(map[string]uint64),
 	}
 }
 
@@ -141,6 +146,23 @@ func (r *Registry) Version() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.version
+}
+
+func (r *Registry) ActiveEnabledVersions() map[string]uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.loaded {
+		fp, listed := scanHookDirFingerprint(r.root, r.dir)
+		r.applyScanLocked(fp, listed)
+	}
+	out := make(map[string]uint64, len(r.active))
+	for _, def := range r.active {
+		if !def.IsEnabled() {
+			continue
+		}
+		out[def.Name] = r.hookVersions[def.Name]
+	}
+	return out
 }
 
 // Lookup returns a detached copy of the active hook definition for name.
@@ -219,22 +241,33 @@ func hookFingerprintMatches(a, b hookDirFingerprint) bool {
 }
 
 func (r *Registry) applyScanLocked(fp hookDirFingerprint, listed listedHookDir) {
-	active, byName, reports := loadHookDefinitions(r.root, r.dir, listed, r.opts)
+	active, byName, hashes, reports := loadHookDefinitions(r.root, r.dir, listed, r.opts)
+	r.version++
+	nextHookVersions := make(map[string]uint64, len(byName))
+	for name, digest := range hashes {
+		if prevDigest, existed := r.activeHashes[name]; existed && prevDigest == digest {
+			nextHookVersions[name] = r.hookVersions[name]
+		} else {
+			nextHookVersions[name] = r.version
+		}
+	}
 	r.active = active
 	r.activeBy = byName
+	r.activeHashes = hashes
+	r.hookVersions = nextHookVersions
 	r.reports = reports
 	r.fingerprint = fp
 	r.loaded = true
-	r.version++
 }
 
-func loadHookDefinitions(root, dir string, listed listedHookDir, opts LoadOptions) ([]Definition, map[string]Definition, []LoadReport) {
+func loadHookDefinitions(root, dir string, listed listedHookDir, opts LoadOptions) ([]Definition, map[string]Definition, map[string][32]byte, []LoadReport) {
 	byName := make(map[string]Definition)
+	hashes := make(map[string][32]byte)
 	if listed.missing {
-		return nil, byName, nil
+		return nil, byName, hashes, nil
 	}
 	if listed.err != nil {
-		return nil, byName, []LoadReport{{
+		return nil, byName, hashes, []LoadReport{{
 			Path: dir,
 			Err:  listed.err,
 		}}
@@ -292,8 +325,9 @@ func loadHookDefinitions(root, dir string, listed listedHookDir, opts LoadOption
 		reports = append(reports, report)
 		active = append(active, def)
 		byName[def.Name] = def
+		hashes[def.Name] = sha256.Sum256(data)
 	}
-	return active, byName, reports
+	return active, byName, hashes, reports
 }
 
 func cloneReports(src []LoadReport) []LoadReport {

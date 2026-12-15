@@ -79,8 +79,27 @@ func TestDispatcherRescanReloadAndIngestInterleavingNeverKillsValidExecDelivery(
 	if err := disp.EnsureTail(ctx, "local", "ep1", 0); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"race-hook": 1}, []IngestEntry{{
+		HookName:    "race-hook",
+		Mode:        ModeWebhook,
+		Event:       api.Event{EventID: "ep1:1", Seq: 1, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
+		MaxAttempts: 5,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := store.ClaimDue(ctx, ClaimDueOptions{
+		Limit:        1,
+		Now:          time.Now().UTC(),
+		AllowedHooks: map[string]int{"race-hook": 1},
+		HookModes:    map[string]string{"race-hook": ModeWebhook},
+	})
+	if err != nil || len(seeded) != 1 {
+		t.Fatalf("ClaimDue seeded webhook row = (%+v, %v)", seeded, err)
+	}
+	if err := store.MarkRetry(ctx, seeded[0].ID, time.Now().UTC().Add(10*time.Minute), 503, "seeded retry"); err != nil {
+		t.Fatal(err)
+	}
 
-	// Register the hook BEFORE Start so there is no data race with loop().
 	var armed atomic.Bool
 	cleanupPaused := make(chan struct{})
 	releaseCleanup := make(chan struct{})
@@ -121,10 +140,6 @@ func TestDispatcherRescanReloadAndIngestInterleavingNeverKillsValidExecDelivery(
 		t.Fatal("automatic rescan did not reach mode cleanup in time")
 	}
 
-	// While rescan holds defMu during webhookV2 cleanup, write execV3 and start
-	// concurrent manual Reload() + Ingest(). Because defMu serializes definition
-	// publication, cleanup, and Ingest, manual Reload() + Ingest() cannot slip in
-	// ahead of webhookV2's cleanup and get killed by it.
 	if err := os.WriteFile(hookPath, []byte(execV3), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -132,48 +147,86 @@ func TestDispatcherRescanReloadAndIngestInterleavingNeverKillsValidExecDelivery(
 	go func() {
 		defer close(reloadDone)
 		disp.Reload()
-		if _, err := disp.Ingest(ctx, "local", "ep1", []api.Event{{
-			EventID: "ep1:1",
-			Seq:     1,
-			Type:    api.EventTypeTaskMoved,
-			At:      time.Now().UTC(),
-		}}); err != nil {
-			t.Errorf("concurrent Ingest failed: %v", err)
-		}
 	}()
 
-	time.Sleep(30 * time.Millisecond)
+	ingestDone := make(chan struct{})
+	go func() {
+		defer close(ingestDone)
+		waitDeadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			if def, ok := reg.Lookup("race-hook"); ok && def.Mode == ModeExec {
+				if _, err := disp.Ingest(ctx, "local", "ep1", []api.Event{{
+					EventID: "ep1:2",
+					Seq:     2,
+					Type:    api.EventTypeTaskMoved,
+					At:      time.Now().UTC(),
+				}}); err != nil {
+					t.Errorf("concurrent Ingest failed: %v", err)
+				}
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		t.Errorf("registry never published execV3 for concurrent Ingest")
+	}()
+
+	select {
+	case <-ingestDone:
+	case <-time.After(150 * time.Millisecond):
+	}
 	close(releaseCleanup)
 
 	select {
 	case <-reloadDone:
 	case <-time.After(5 * time.Second):
-		t.Fatal("concurrent Reload+Ingest did not complete in time")
+		t.Fatal("concurrent Reload did not complete in time")
+	}
+	select {
+	case <-ingestDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent Ingest did not complete in time")
 	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "race-hook", Status: DeliveryStatusSucceeded})
+		list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "race-hook", Limit: 10})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(list) == 1 {
+		var ep2 *Delivery
+		for i := range list {
+			if list[i].EventID == "ep1:2" {
+				ep2 = &list[i]
+				break
+			}
+		}
+		if ep2 != nil && (ep2.Status == DeliveryStatusSucceeded || ep2.Status == DeliveryStatusDead) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 
 	list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "race-hook", Limit: 10})
-	if err != nil || len(list) != 1 || list[0].Status != DeliveryStatusSucceeded || list[0].Mode != ModeExec {
-		t.Fatalf("exec delivery after rescan/reload/ingest interleaving = (%+v, %v), want 1 succeeded exec row", list, err)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("deliveries after rescan/reload/ingest interleaving = (%+v, %v), want 2 rows", list, err)
+	}
+	byEv := map[string]Delivery{}
+	for _, d := range list {
+		byEv[d.EventID] = d
+	}
+	if byEv["ep1:1"].Status != DeliveryStatusDead || byEv["ep1:1"].Mode != ModeWebhook {
+		t.Fatalf("old webhook row ep1:1 = %+v, want dead", byEv["ep1:1"])
+	}
+	if byEv["ep1:2"].Status != DeliveryStatusSucceeded || byEv["ep1:2"].Mode != ModeExec {
+		t.Fatalf("exec delivery ep1:2 after rescan/reload/ingest interleaving = %+v, want succeeded exec row", byEv["ep1:2"])
 	}
 	raw, err := os.ReadFile(captureFile)
 	if err != nil {
 		t.Fatalf("read exec capture file: %v", err)
 	}
 	var capData execHelperCapture
-	if err := json.Unmarshal(raw, &capData); err != nil || !slices.Equal(capData.Args, []string{"ep1:1"}) {
-		t.Fatalf("exec capture = (%+v, %v), want args=[ep1:1]", capData, err)
+	if err := json.Unmarshal(raw, &capData); err != nil || !slices.Equal(capData.Args, []string{"ep1:2"}) {
+		t.Fatalf("exec capture = (%+v, %v), want args=[ep1:2]", capData, err)
 	}
 }
 
@@ -333,14 +386,18 @@ func TestDispatcherInFlightStreamHeadsDoesNotAssignStaleCursorToNewHook(t *testi
 
 	var (
 		mu       sync.Mutex
+		hookAGot []string
 		hookBGot []string
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/hook-b" {
-			mu.Lock()
+		mu.Lock()
+		switch r.URL.Path {
+		case "/hook-a":
+			hookAGot = append(hookAGot, r.Header.Get(HeaderHookEventID))
+		case "/hook-b":
 			hookBGot = append(hookBGot, r.Header.Get(HeaderHookEventID))
-			mu.Unlock()
 		}
+		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -418,26 +475,35 @@ func TestDispatcherInFlightStreamHeadsDoesNotAssignStaleCursorToNewHook(t *testi
 	writeHook("hook-b")
 	disp.Reload()
 
-	// Release stale call #1 (returning headSeq=100). Stale result MUST be rejected
-	// so hook-b receives cursor 110 from call #2, never 100.
 	close(releaseCall1)
 
 	curDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(curDeadline) {
-		if cur, found, err := store.GetCursor(ctx, "local", "hook-b"); err == nil && found {
-			if cur.LastSeq != 110 {
-				t.Fatalf("hook-b received stale cursor last_seq=%d, want 110", cur.LastSeq)
+		curA, foundA, errA := store.GetCursor(ctx, "local", "hook-a")
+		curB, foundB, errB := store.GetCursor(ctx, "local", "hook-b")
+		if errA == nil && foundA && errB == nil && foundB {
+			if curA.LastSeq != 100 {
+				t.Fatalf("hook-a lost initial stream head: last_seq=%d, want 100", curA.LastSeq)
+			}
+			if curB.LastSeq != 110 {
+				t.Fatalf("hook-b received stale cursor last_seq=%d, want 110", curB.LastSeq)
 			}
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	cur, found, err := store.GetCursor(ctx, "local", "hook-b")
-	if err != nil || !found || cur.LastSeq != 110 {
-		t.Fatalf("hook-b cursor = (%+v, found=%v, err=%v), want last_seq=110", cur, found, err)
+	curA, foundA, err := store.GetCursor(ctx, "local", "hook-a")
+	if err != nil || !foundA || curA.LastSeq != 100 {
+		t.Fatalf("hook-a cursor = (%+v, found=%v, err=%v), want last_seq=100", curA, foundA, err)
+	}
+	curB, foundB, err := store.GetCursor(ctx, "local", "hook-b")
+	if err != nil || !foundB || curB.LastSeq != 110 {
+		t.Fatalf("hook-b cursor = (%+v, found=%v, err=%v), want last_seq=110", curB, foundB, err)
+	}
+	if calls := callNum.Load(); calls != 2 {
+		t.Fatalf("StreamHeads call count = %d, want 2", calls)
 	}
 
-	// Ingest catch-up 101..110 + live 111: hook-b MUST receive ONLY ep1:111.
 	if _, err := disp.Ingest(ctx, "local", "ep1", []api.Event{
 		{EventID: "ep1:101", Seq: 101, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
 		{EventID: "ep1:110", Seq: 110, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
@@ -449,16 +515,20 @@ func TestDispatcherInFlightStreamHeadsDoesNotAssignStaleCursorToNewHook(t *testi
 	deliverDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deliverDeadline) {
 		mu.Lock()
-		n := len(hookBGot)
+		nA, nB := len(hookAGot), len(hookBGot)
 		mu.Unlock()
-		if n >= 1 {
+		if nA >= 3 && nB >= 1 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	mu.Lock()
+	gotA := slices.Clone(hookAGot)
 	gotB := slices.Clone(hookBGot)
 	mu.Unlock()
+	if !slices.Equal(gotA, []string{"ep1:101", "ep1:110", "ep1:111"}) {
+		t.Fatalf("hook-a delivered = %v, want [ep1:101 ep1:110 ep1:111]", gotA)
+	}
 	if !slices.Equal(gotB, []string{"ep1:111"}) {
 		t.Fatalf("hook-b delivered = %v, want ONLY [ep1:111]", gotB)
 	}

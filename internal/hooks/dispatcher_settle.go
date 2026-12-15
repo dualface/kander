@@ -253,10 +253,10 @@ func (d *Dispatcher) syncTailCursors(ctx context.Context) error {
 	if d.streamHeads == nil {
 		return nil
 	}
-	// Capture the active definitions and version BEFORE querying StreamHeads so
-	// a slow query can never apply an older head_seq to hooks loaded after the
-	// query started.
-	defs, snapVer := d.registry.ActiveSnapshot()
+	snapHookVersions := d.registry.ActiveEnabledVersions()
+	if len(snapHookVersions) == 0 {
+		return nil
+	}
 	heads, err := d.streamHeads(ctx)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
@@ -268,9 +268,17 @@ func (d *Dispatcher) syncTailCursors(ctx context.Context) error {
 	d.defMu.RLock()
 	defer d.defMu.RUnlock()
 
-	if d.registry.Version() != snapVer {
-		return errStaleTailSync
+	curHookVersions := d.registry.ActiveEnabledVersions()
+	var eligible []string
+	needResync := false
+	for name, curVer := range curHookVersions {
+		if snapVer, ok := snapHookVersions[name]; ok && snapVer == curVer {
+			eligible = append(eligible, name)
+		} else {
+			needResync = true
+		}
 	}
+	slices.Sort(eligible)
 
 	var firstErr error
 	for _, h := range heads {
@@ -278,13 +286,10 @@ func (d *Dispatcher) syncTailCursors(ctx context.Context) error {
 			continue
 		}
 		serverKey := NormalizeServerKey(h.ServerKey)
-		for _, def := range defs {
-			if !def.IsEnabled() {
-				continue
-			}
-			if _, _, err := d.store.EnsureCursorTail(ctx, serverKey, def.Name, h.Epoch, h.HeadSeq); err != nil {
+		for _, hookName := range eligible {
+			if _, _, err := d.store.EnsureCursorTail(ctx, serverKey, hookName, h.Epoch, h.HeadSeq); err != nil {
 				if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
-					d.logger.Warn("initialize hook tail cursor failed", "server_key", serverKey, "hook", def.Name, "error", err)
+					d.logger.Warn("initialize hook tail cursor failed", "server_key", serverKey, "hook", hookName, "error", err)
 				}
 				if firstErr == nil {
 					firstErr = err
@@ -292,7 +297,13 @@ func (d *Dispatcher) syncTailCursors(ctx context.Context) error {
 			}
 		}
 	}
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	if needResync {
+		return errStaleTailSync
+	}
+	return nil
 }
 
 func (d *Dispatcher) releaseClaimedDeliveries(claimed []Delivery) {
@@ -387,9 +398,6 @@ func (d *Dispatcher) failMismatchedModeDeliveries(ctx context.Context) bool {
 }
 
 func (d *Dispatcher) failMismatchedModeDeliveriesLocked(ctx context.Context) bool {
-	if d.beforeModeCleanupHook != nil {
-		d.beforeModeCleanupHook()
-	}
 	defs, ver := d.registry.ActiveSnapshot()
 	if len(defs) == 0 {
 		if d.registry.Version() == ver {
@@ -400,6 +408,9 @@ func (d *Dispatcher) failMismatchedModeDeliveriesLocked(ctx context.Context) boo
 	activeModes := make(map[string]string, len(defs))
 	for _, def := range defs {
 		activeModes[def.Name] = def.Mode
+	}
+	if d.beforeModeCleanupHook != nil {
+		d.beforeModeCleanupHook()
 	}
 	stopped, err := d.store.FailMismatchedModeDeliveries(ctx, activeModes)
 	if err != nil {
