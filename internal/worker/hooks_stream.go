@@ -406,6 +406,20 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 						break
 					}
 					if ok {
+						if backfillProject[pid] {
+							if curEp, curSeq, curOK := parseEventCursor(projectCursors[pid]); curOK && curEp == pageEpoch {
+								if sharedCur, minErr := h.minHookCursor(ctx, serverKey, pageEpoch, pageSeq); minErr == nil {
+									if sharedEp, sharedSeq, sharedOK := parseEventCursor(sharedCur); sharedOK && sharedEp == pageEpoch && sharedSeq > curSeq && sharedSeq < pageSeq {
+										projectCursors[pid] = sharedCur
+										if currentEpoch == "" {
+											currentEpoch = pageEpoch
+										}
+										callWait = 0
+										continue
+									}
+								}
+							}
+						}
 						projectSeqs[pid] = pageSeq
 						if pageSeq > resetTargetSeq {
 							resetTargetSeq = pageSeq

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -206,13 +207,22 @@ func TestWorkerHooksIsolatedRecoveryPersistsAcrossWorkerRestart(t *testing.T) {
 
 func TestWorkerHooksSameRoundBackfillAndHealthyEventBothDelivered(t *testing.T) {
 	var (
-		aRevoked   atomic.Bool
-		projAPath  atomic.Value
-		projBPath  atomic.Value
-		revokedHit atomic.Int32
-		gateMu     sync.Mutex
-		bPaused    bool
-		bRelease   = make(chan struct{})
+		aRevoked      atomic.Bool
+		projAPath     atomic.Value
+		projBPath     atomic.Value
+		revokedHit    atomic.Int32
+		gateMu        sync.Mutex
+		bPaused       bool
+		bBlocked      = make(chan struct{})
+		bBlockedOnce  sync.Once
+		bRelease      = make(chan struct{})
+		aPaused       bool
+		aBlocked      = make(chan struct{})
+		aBlockedOnce  sync.Once
+		aRelease      = make(chan struct{})
+		pollOrderMu   sync.Mutex
+		afterARelease bool
+		pollSequence  []string
 	)
 	_, srv := startHookTestServer(t, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -222,25 +232,55 @@ func TestWorkerHooksSameRoundBackfillAndHealthyEventBothDelivered(t *testing.T) 
 				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "forbidden"})
 				return
 			}
-			if pA, _ := projAPath.Load().(string); pA != "" && r.Method == http.MethodGet && r.URL.Path == pA && aRevoked.Load() {
-				revokedHit.Add(1)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "revoked"})
-				return
+			if pA, _ := projAPath.Load().(string); pA != "" && r.Method == http.MethodGet && r.URL.Path == pA {
+				if aRevoked.Load() {
+					revokedHit.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "revoked"})
+					return
+				}
+				gateMu.Lock()
+				pausedA := aPaused
+				chA := aRelease
+				gateMu.Unlock()
+				if pausedA && r.URL.Query().Get("cursor") != "" {
+					aBlockedOnce.Do(func() { close(aBlocked) })
+					select {
+					case <-chA:
+					case <-r.Context().Done():
+						return
+					}
+					pollOrderMu.Lock()
+					afterARelease = true
+					pollSequence = append(pollSequence, "A")
+					pollOrderMu.Unlock()
+				} else {
+					pollOrderMu.Lock()
+					if afterARelease {
+						pollSequence = append(pollSequence, "A")
+					}
+					pollOrderMu.Unlock()
+				}
 			}
 			if pB, _ := projBPath.Load().(string); pB != "" && r.Method == http.MethodGet && r.URL.Path == pB && r.URL.Query().Get("cursor") != "" {
 				gateMu.Lock()
-				paused := bPaused
-				ch := bRelease
+				pausedB := bPaused
+				chB := bRelease
 				gateMu.Unlock()
-				if paused {
+				if pausedB {
+					bBlockedOnce.Do(func() { close(bBlocked) })
 					select {
-					case <-ch:
+					case <-chB:
 					case <-r.Context().Done():
 						return
 					}
 				}
+				pollOrderMu.Lock()
+				if afterARelease {
+					pollSequence = append(pollSequence, "B")
+				}
+				pollOrderMu.Unlock()
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -303,6 +343,25 @@ func TestWorkerHooksSameRoundBackfillAndHealthyEventBothDelivered(t *testing.T) 
 	gateMu.Lock()
 	bPaused = true
 	gateMu.Unlock()
+	select {
+	case <-bBlocked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for proj-b poll barrier")
+	}
+
+	time.Sleep(120 * time.Millisecond)
+	gateMu.Lock()
+	aPaused = true
+	aRevoked.Store(false)
+	bPaused = false
+	close(bRelease)
+	gateMu.Unlock()
+
+	select {
+	case <-aBlocked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for proj-a recovery poll barrier at start of same round")
+	}
 
 	taskB11, err := cl.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
 		Type: "feature", Slug: "sr-b11", Title: "B11 earlier",
@@ -317,11 +376,9 @@ func TestWorkerHooksSameRoundBackfillAndHealthyEventBothDelivered(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	time.Sleep(120 * time.Millisecond)
-	aRevoked.Store(false)
 	gateMu.Lock()
-	bPaused = false
-	close(bRelease)
+	aPaused = false
+	close(aRelease)
 	gateMu.Unlock()
 
 	waitForWorkerCondition(t, 10*time.Second, "both same-round B11 and A12 delivered", func() bool {
@@ -339,6 +396,13 @@ func TestWorkerHooksSameRoundBackfillAndHealthyEventBothDelivered(t *testing.T) 
 		}
 		return sawB && sawA
 	})
+
+	pollOrderMu.Lock()
+	firstTwo := append([]string(nil), pollSequence...)
+	pollOrderMu.Unlock()
+	if len(firstTwo) < 2 || firstTwo[0] != "A" || firstTwo[1] != "B" {
+		t.Fatalf("expected same-round poll sequence starting with [A, B], got %v", firstTwo)
+	}
 
 	time.Sleep(150 * time.Millisecond)
 	snap, err := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{
@@ -360,6 +424,168 @@ func TestWorkerHooksSameRoundBackfillAndHealthyEventBothDelivered(t *testing.T) 
 		if counts[id] != 1 {
 			t.Fatalf("delivery count for %s = %d, want 1 (all counts=%v)", id, counts[id], counts)
 		}
+	}
+
+	cancel()
+	if err := <-serveDone; err != nil {
+		t.Fatalf("Serve exit: %v", err)
+	}
+}
+
+func TestWorkerHooksStaleRecoveryCursorFallsBackToSharedCursorBeforeHeadReset(t *testing.T) {
+	var (
+		projAPath      atomic.Value
+		staleCursor    atomic.Value
+		sharedCursor   atomic.Value
+		headCursor     atomic.Value
+		sawStaleReset  atomic.Bool
+		sawSharedRetry atomic.Bool
+	)
+	_, srv := startHookTestServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/events" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "forbidden"})
+				return
+			}
+			if pA, _ := projAPath.Load().(string); pA != "" && r.Method == http.MethodGet && r.URL.Path == pA {
+				cur := r.URL.Query().Get("cursor")
+				if sc, _ := staleCursor.Load().(string); sc != "" && cur == sc {
+					sawStaleReset.Store(true)
+					hc, _ := headCursor.Load().(string)
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(api.EventPage{
+						Cursor: hc,
+						Reset:  true,
+					})
+					return
+				}
+				if sh, _ := sharedCursor.Load().(string); sh != "" && cur == sh {
+					sawSharedRetry.Store(true)
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	cl, err := client.New(srv.URL, "c-test-stale-rec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projA, err := cl.Register(t.Context(), "stale-a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projB, err := cl.Register(t.Context(), "stale-b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
+
+	oldPage, err := cl.Project(projA.ID).EventsWithOptions(t.Context(), api.EventStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep, oldSeq, ok := parseEventCursor(oldPage.Cursor)
+	if !ok {
+		t.Fatalf("parse old cursor %q failed", oldPage.Cursor)
+	}
+
+	if _, err := cl.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "b-before-shared", Title: "B before shared",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sharedPage, err := cl.Project(projB.ID).EventsWithOptions(t.Context(), api.EventStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sharedSeq, ok := parseEventCursor(sharedPage.Cursor)
+	if !ok || sharedSeq <= oldSeq {
+		t.Fatalf("expected sharedSeq > oldSeq, got shared=%q old=%q", sharedPage.Cursor, oldPage.Cursor)
+	}
+
+	taskA101, err := cl.Project(projA.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "a-101-retained", Title: "A101 retained after shared",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "b-110-head", Title: "B110 head",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finalHeadPage, err := cl.Project(projB.ID).EventsWithOptions(t.Context(), api.EventStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	staleCursor.Store(fmt.Sprintf("%s:%d", ep, oldSeq))
+	sharedCursor.Store(fmt.Sprintf("%s:%d", ep, sharedSeq))
+	headCursor.Store(finalHeadPage.Cursor)
+
+	home := t.TempDir()
+	if _, err := remote.RegisterProject(home, srv.URL, "stale-a", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.RegisterProject(home, srv.URL, "stale-b", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	outDir := t.TempDir()
+	writeWorkerExecHookFile(t, hooksDir, "stale-exec", outDir, "project", nil)
+
+	serverKey := hooks.NormalizeServerKey(srv.URL)
+	st, err := hooks.OpenStore(filepath.Join(home, hooks.DispatchDBName), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.EnsureCursorTail(t.Context(), serverKey, "stale-exec", ep, sharedSeq); err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	if err := st.EnsureProjectRecoveryCursor(t.Context(), serverKey, projA.ID, ep, oldSeq); err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- Serve(ctx, Options{
+			Home:              home,
+			HooksDir:          hooksDir,
+			HookEventWait:     50 * time.Millisecond,
+			HookRetryInterval: 80 * time.Millisecond,
+			HostRescan:        50 * time.Millisecond,
+			Tick:              50 * time.Millisecond,
+			Managed:           true,
+			Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+	}()
+
+	waitForWorkerCondition(t, 10*time.Second, "taskA101 delivered via shared cursor fallback", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.TaskID == taskA101.TaskID {
+				return true
+			}
+		}
+		return false
+	})
+
+	if !sawStaleReset.Load() {
+		t.Fatal("expected initial stale recovery cursor to receive reset")
+	}
+	if !sawSharedRetry.Load() {
+		t.Fatal("expected recovery path to retry with shared cursor before accepting head reset")
 	}
 
 	cancel()
