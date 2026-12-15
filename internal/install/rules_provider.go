@@ -176,7 +176,7 @@ func (claudeImport) Present(text, entry, baseDir string) bool {
 		if !referenceResolves(ref, candidates, entry, baseDir) {
 			continue
 		}
-		if !negationRE.MatchString(candidateContext(body, lineStart, offset, true)) {
+		if !hasNegation(candidateContext(body, lineStart, offset, true)) {
 			return true
 		}
 	}
