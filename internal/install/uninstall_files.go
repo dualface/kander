@@ -105,7 +105,7 @@ func linksToRulesEntry(target string, paths config.InstallPaths) bool {
 		entries = append(entries, legacy)
 	}
 	for _, entry := range entries {
-		if link == filepath.Clean(entry) || sameResolved(target, entry) {
+		if link == filepath.Clean(entry) || sameResolvedFile(target, entry) {
 			return true
 		}
 	}
@@ -257,21 +257,13 @@ func applyUninstallItems(items []UninstallItem, out io.Writer) (int, []string, e
 }
 
 func writeUninstallEdit(item UninstallItem) error {
-	anchor, err := fileAnchor(item.Path)
-	if err != nil {
-		return err
-	}
 	observeUninstallWrite(item.Path)
-	return kfs.WriteBytesAtomicInherited(anchor, item.Path, item.content, true)
+	return writeAnchored(item.Path, item.content, true)
 }
 
 func removeUninstallFile(path string) error {
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return err
-	}
 	observeUninstallWrite(path)
-	_, err = kfs.RemoveNonDirectoryIfExists(anchor, path)
+	_, err := removeAnchored(path)
 	return err
 }
 

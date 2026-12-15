@@ -55,12 +55,7 @@ type RulesReport struct {
 
 func loadRulesState(paths config.InstallPaths) (rulesState, error) {
 	state := rulesState{Files: map[string]string{}}
-	path := filepath.Join(paths.RulesDir, stateFileName)
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return state, err
-	}
-	data, ok, err := fs.ReadRegularFileIfExists(anchor, path)
+	data, ok, err := readAnchoredIfExists(filepath.Join(paths.RulesDir, stateFileName))
 	if err != nil || !ok {
 		return state, err
 	}
@@ -81,12 +76,7 @@ func saveRulesState(paths config.InstallPaths, state rulesState) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(paths.RulesDir, stateFileName)
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return err
-	}
-	return fs.WriteBytesAtomicInherited(anchor, path, append(payload, '\n'), true)
+	return writeAnchored(filepath.Join(paths.RulesDir, stateFileName), append(payload, '\n'), true)
 }
 
 func fileHash(data []byte) string {
@@ -96,21 +86,14 @@ func fileHash(data []byte) string {
 
 func readInstalledRule(paths config.InstallPaths, name string) ([]byte, bool, error) {
 	path := filepath.Join(paths.RulesDir, filepath.FromSlash(name))
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return nil, false, err
-	}
 	if fs.IsReparsePoint(path) {
 		data, err := os.ReadFile(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, false, nil
-			}
-			return nil, false, err
+		if os.IsNotExist(err) {
+			return nil, false, nil
 		}
-		return data, true, nil
+		return data, err == nil, err
 	}
-	return fs.ReadRegularFileIfExists(anchor, path)
+	return readAnchoredIfExists(path)
 }
 
 // InspectRules compares installed markdown rules with the embedded copies.
@@ -143,25 +126,21 @@ func InspectRules(paths config.InstallPaths) (RulesReport, error) {
 			}
 			continue
 		}
-		stamped := state.Files[name]
-		if stamped != "" {
+		if stamped := state.Files[name]; stamped != "" {
 			if got != stamped {
 				report.Modified = append(report.Modified, name)
-				continue
-			}
-			if got != want {
+			} else if got != want {
 				report.Outdated = append(report.Outdated, name)
 			}
 			continue
 		}
-		if got == want {
-			continue
+		if got != want {
+			if isPreviousOfficial(name, got) {
+				report.Outdated = append(report.Outdated, name)
+			} else {
+				report.Modified = append(report.Modified, name)
+			}
 		}
-		if isPreviousOfficial(name, got) {
-			report.Outdated = append(report.Outdated, name)
-			continue
-		}
-		report.Modified = append(report.Modified, name)
 	}
 	return report, nil
 }
@@ -175,10 +154,7 @@ func stampDigest(paths config.InstallPaths, name string, embedded []byte, wrote 
 		return "", false
 	}
 	digest := fileHash(installed)
-	if digest != fileHash(embedded) {
-		return "", false
-	}
-	return digest, true
+	return digest, digest == fileHash(embedded)
 }
 
 func writeRule(paths config.InstallPaths, name string, data []byte) (bool, error) {
@@ -194,11 +170,7 @@ func writeRule(paths config.InstallPaths, name string, data []byte) (bool, error
 	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(dest)); err != nil {
 		return false, err
 	}
-	anchor, err := fileAnchor(dest)
-	if err != nil {
-		return false, err
-	}
-	if err := fs.WriteBytesAtomicInherited(anchor, dest, data, true); err != nil {
+	if err := writeAnchored(dest, data, true); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -215,15 +187,9 @@ type RulesRepair struct {
 }
 
 // RepairRules restores missing and outdated rule files below the rules root and reports
-// every file it rewrote. Locally edited files are left untouched.
+// every file it rewrote, in InspectRules order. Locally edited files and global reparse
+// points are left untouched.
 func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
-	return repairRuleFiles(paths)
-}
-
-// repairRuleFiles rewrites every Missing or Outdated rule file from the embedded copy and
-// reports the names actually written, in InspectRules order. Files the write gate skipped
-// (a global reparse point) are not reported.
-func repairRuleFiles(paths config.InstallPaths) (RulesRepair, error) {
 	var result RulesRepair
 	report, err := InspectRules(paths)
 	if err != nil {
@@ -301,16 +267,9 @@ func RulesStatePath(paths config.InstallPaths) string {
 	return filepath.Join(paths.RulesDir, stateFileName)
 }
 
-// cleanupAgentsEntryLink removes the AGENTS.md entry earlier installers placed next to
-// KANDER-AGENTS.md: a symlink pointing at it, or a copy of an official KANDER-AGENTS.md
-// (the Windows hard-link fallback, which every rules upgrade left stale). Agents now reach
-// the entry through references in their own rules files, so the extra entry only risks
-// serving outdated content. User-authored files are kept. Best effort: never fails install.
-func cleanupAgentsEntryLink(paths config.InstallPaths) string {
-	return cleanupAgentsEntryLinkIn(paths.RulesDir)
-}
-
-// cleanupAgentsEntryLinkIn returns the path it removed, or "" when it removed nothing.
+// cleanupAgentsEntryLinkIn removes the AGENTS.md entry earlier installers placed next to
+// KANDER-AGENTS.md (a symlink pointing at it, or a copy of an official KANDER-AGENTS.md).
+// User-authored files are kept. Returns the removed path, or "" when nothing was removed.
 func cleanupAgentsEntryLinkIn(dir string) string {
 	link := filepath.Join(dir, "AGENTS.md")
 	info, err := os.Lstat(link)
@@ -336,10 +295,8 @@ func cleanupAgentsEntryLinkIn(dir string) string {
 	if !remove {
 		return ""
 	}
-	if anchor, err := fileAnchor(link); err == nil {
-		if removed, _ := fs.RemoveNonDirectoryIfExists(anchor, link); removed {
-			return link
-		}
+	if removed, _ := removeAnchored(link); removed {
+		return link
 	}
 	return ""
 }
@@ -426,13 +383,9 @@ func replaceModifiedRule(paths config.InstallPaths, name string) (*RuleReplaceme
 	if err != nil {
 		return fail(err)
 	}
-	anchor, err := fileAnchor(backup)
-	if err != nil {
-		return fail(err)
-	}
 	// replace=false publishes exclusively: a backup path taken between the uniqueness
 	// check and the write fails instead of overwriting somebody else's file.
-	if err := fs.WriteBytesAtomicInherited(anchor, backup, data, false); err != nil {
+	if err := writeAnchored(backup, data, false); err != nil {
 		return fail(err)
 	}
 	embedded, err := rules.File(name)

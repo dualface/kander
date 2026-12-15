@@ -156,11 +156,7 @@ func planLeaderRemoval(dir string, paths config.InstallPaths) ([]UninstallItem, 
 }
 
 func verifySkillRemoval(item UninstallItem) error {
-	anchor, err := fileAnchor(item.Path)
-	if err != nil {
-		return err
-	}
-	current, err := fs.ReadRegularFile(anchor, item.Path)
+	current, err := readAnchored(item.Path)
 	if err != nil {
 		return err
 	}

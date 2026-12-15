@@ -402,9 +402,6 @@ func migrateLegacyConfig(plan LegacyProjectConfig) ([]string, bool, error) {
 	if !plan.Removable() {
 		return plan.Migrate, false, nil
 	}
-	anchor, err := fileAnchor(plan.Path)
-	if err == nil {
-		_, err = kfs.RemoveNonDirectoryIfExists(anchor, plan.Path)
-	}
+	_, err := removeAnchored(plan.Path)
 	return plan.Migrate, err == nil, err
 }

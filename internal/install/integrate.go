@@ -228,27 +228,21 @@ func ProjectReferenceAgents(cfg *config.Config) []string {
 	}
 	if cfg != nil {
 		addSelected := func(agent string) {
-			if agent == "" {
+			if agent == "" || !config.HasAgent(agent) {
 				return
 			}
-			if _, ok := seen[agent]; ok {
-				return
+			if _, ok := seen[agent]; !ok {
+				seen[agent] = struct{}{}
+				candidates = append(candidates, agent)
 			}
-			if !config.HasAgent(agent) {
-				return
-			}
-			seen[agent] = struct{}{}
-			candidates = append(candidates, agent)
 		}
 		for _, scale := range config.TaskScales {
 			addSelected(cfg.KanbanAgents[scale])
-		}
-		addSelected(config.ChatAgentFor(cfg))
-		for _, scale := range config.TaskScales {
 			for _, role := range config.ReviewRoles {
 				addSelected(config.ReviewerFor(cfg, scale, role))
 			}
 		}
+		addSelected(config.ChatAgentFor(cfg))
 	}
 	var importFirst, rest []string
 	for _, agent := range candidates {
@@ -441,7 +435,7 @@ type targetEdit struct {
 // aim the write at a file outside the project, such as the user's dotfiles.
 func planTargetIntegration(agent, target string, create bool, project ProjectRules) (targetEdit, error) {
 	edit := targetEdit{outcome: IntegrationOutcome{Agent: agent, Target: target}}
-	block := referenceBlock(agent)
+	block := referenceStyleFor(agent).Block(ProjectEntrySpelling)
 	format := fileFormatFor(target)
 	info, err := os.Lstat(target)
 	if os.IsNotExist(err) {
@@ -531,34 +525,25 @@ func referenceActive(agent, target string, project ProjectRules) bool {
 	return active
 }
 
-func referenceBlock(agent string) string {
-	return referenceStyleFor(agent).Block(ProjectEntrySpelling)
-}
+func referenceBlock(agent string) string { return referenceStyleFor(agent).Block(ProjectEntrySpelling) }
 
 func candidateContext(text string, start, end int, includeMatch bool) string {
-	before := strings.LastIndex(text[:start], "\n\n")
-	after := strings.Index(text[end:], "\n\n")
-	left := 0
-	if before >= 0 {
+	left, right := 0, len(text)
+	if before := strings.LastIndex(text[:start], "\n\n"); before >= 0 {
 		left = before + 2
 	}
-	right := len(text)
-	if after >= 0 {
+	if after := strings.Index(text[end:], "\n\n"); after >= 0 {
 		right = end + after
 	}
-	headingBefore := strings.LastIndex(text[left:start], "\n#")
-	if headingBefore >= 0 {
-		left = left + headingBefore + 1
+	if headingBefore := strings.LastIndex(text[left:start], "\n#"); headingBefore >= 0 {
+		left += headingBefore + 1
 	}
-	headingAfter := strings.Index(text[end:right], "\n#")
-	if headingAfter >= 0 {
+	if headingAfter := strings.Index(text[end:right], "\n#"); headingAfter >= 0 {
 		right = end + headingAfter
 	}
-	var section string
+	section := text[left:start] + text[end:right]
 	if includeMatch {
 		section = text[left:right]
-	} else {
-		section = text[left:start] + text[end:right]
 	}
 	prior := strings.Split(text[:start], "\n")
 	if len(prior) > 40 {
@@ -568,36 +553,31 @@ func candidateContext(text string, start, end int, includeMatch bool) string {
 	if len(following) > 40 {
 		following = following[:40]
 	}
-	parts := append([]string{section}, prior...)
-	parts = append(parts, following...)
-	return strings.Join(parts, "\n")
+	return strings.Join(append(append([]string{section}, prior...), following...), "\n")
 }
 
 func ruleEntryCandidates(entry string) map[string]struct{} {
 	candidates := map[string]struct{}{entry: {}}
+	home, homeErr := os.UserHomeDir()
 	expanded := entry
-	if strings.HasPrefix(entry, "~") {
-		if home, err := os.UserHomeDir(); err == nil {
-			expanded = home + entry[1:]
-		}
+	if strings.HasPrefix(entry, "~") && homeErr == nil {
+		expanded = home + entry[1:]
 	}
 	resolved, err := filepath.EvalSymlinks(expanded)
 	if err != nil {
 		resolved = expanded
 	}
-	candidates[expanded] = struct{}{}
-	candidates[resolved] = struct{}{}
-	homes := map[string]struct{}{}
-	if home, err := os.UserHomeDir(); err == nil {
-		homes[home] = struct{}{}
-		if rh, err := filepath.EvalSymlinks(home); err == nil {
-			homes[rh] = struct{}{}
+	candidates[expanded], candidates[resolved] = struct{}{}, struct{}{}
+	if homeErr == nil {
+		homes := []string{home}
+		if rh, err := filepath.EvalSymlinks(home); err == nil && rh != home {
+			homes = append(homes, rh)
 		}
-	}
-	for path := range map[string]struct{}{expanded: {}, resolved: {}} {
-		for home := range homes {
-			if path == home || strings.HasPrefix(path, home+string(os.PathSeparator)) {
-				candidates["~"+path[len(home):]] = struct{}{}
+		for _, path := range []string{expanded, resolved} {
+			for _, h := range homes {
+				if path == h || strings.HasPrefix(path, h+string(os.PathSeparator)) {
+					candidates["~"+path[len(h):]] = struct{}{}
+				}
 			}
 		}
 	}

@@ -164,11 +164,7 @@ func readSource(path string) ([]byte, error) {
 	if err := rejectSource(path); err != nil {
 		return nil, err
 	}
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return nil, err
-	}
-	return fs.ReadRegularFile(anchor, path)
+	return readAnchored(path)
 }
 
 var (
@@ -284,11 +280,7 @@ func CleanupStaleBinary(paths config.InstallPaths) []string {
 	var removed []string
 	for _, name := range []string{binaryName(), componentBinaryName("kander-server")} {
 		aside := filepath.Join(paths.BinDir, name+".old")
-		anchor, err := fileAnchor(aside)
-		if err != nil {
-			continue
-		}
-		if gone, _ := fs.RemoveNonDirectoryIfExists(anchor, aside); gone {
+		if gone, _ := removeAnchored(aside); gone {
 			removed = append(removed, aside)
 		}
 	}
@@ -352,10 +344,6 @@ func InstallRequest() Request {
 
 // WarnPath warns when current is not the first kander on PATH.
 func WarnPath(current string) {
-	warnPath(current)
-}
-
-func warnPath(current string) {
 	check := inspectPath(current)
 	if check.Matches {
 		return
@@ -412,23 +400,26 @@ func copyForStartup(paths config.InstallPaths) (bool, int) {
 	if !copy {
 		return false, 0
 	}
-	source, err := resolveSource("", true)
-	if err == nil {
-		err = rejectDest(dest)
-		if err == nil {
-			err = fs.EnsureInheritedDirectoryPath(paths.BinDir)
+	copyErr := func() error {
+		source, err := resolveSource("", true)
+		if err != nil {
+			return err
 		}
-		if err == nil {
-			_, err = installBinary(source, dest)
+		if err := rejectDest(dest); err != nil {
+			return err
 		}
-		if err == nil {
-			CleanupStaleBinary(paths)
-			warnPath(dest)
-			err = launchInstalled(dest, config.ResolveLanguage())
+		if err := fs.EnsureInheritedDirectoryPath(paths.BinDir); err != nil {
+			return err
 		}
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, config.Text("install.copy_failed", err.Error()))
+		if _, err := installBinary(source, dest); err != nil {
+			return err
+		}
+		CleanupStaleBinary(paths)
+		WarnPath(dest)
+		return launchInstalled(dest, config.ResolveLanguage())
+	}()
+	if copyErr != nil {
+		fmt.Fprintln(os.Stderr, config.Text("install.copy_failed", copyErr.Error()))
 		return true, 1
 	}
 	return true, 0

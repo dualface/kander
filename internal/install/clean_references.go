@@ -159,11 +159,7 @@ func isEntryPathToken(s string) bool {
 }
 
 func isPathChar(c byte) bool {
-	switch {
-	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		return true
-	}
-	return strings.IndexByte("._-/\\~:", c) >= 0
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.IndexByte("._-/\\~:", c) >= 0
 }
 
 // referenceResolves reports whether ref names the current rules entry, by exact accepted
@@ -184,7 +180,7 @@ func referenceResolves(ref string, spellings map[string]struct{}, entry, baseDir
 	if !filepath.IsAbs(expanded) {
 		expanded = filepath.Join(baseDir, expanded)
 	}
-	return sameResolved(expanded, entry)
+	return sameResolvedFile(expanded, entry)
 }
 
 // scanMarkdownLines scans text in one pass over HTML comments and fenced code blocks.
@@ -216,30 +212,18 @@ func scanMarkdownLines(text string) (live, comments []string, fenced []bool) {
 		active := lb.String()
 		stripped := strings.TrimLeft(active, " \t")
 		if !inFence {
-			opened := false
-			for _, marker := range []string{"```", "~~~"} {
-				if strings.HasPrefix(stripped, marker) {
-					fence = marker[0]
-					inFence = true
-					fenceLen = len(stripped) - len(strings.TrimLeft(stripped, string(fence)))
-					opened = true
-					break
-				}
-			}
-			if opened {
-				fenced[i] = true
+			if strings.HasPrefix(stripped, "```") || strings.HasPrefix(stripped, "~~~") {
+				fence = stripped[0]
+				inFence, fenced[i] = true, true
+				fenceLen = len(stripped) - len(strings.TrimLeft(stripped, string(fence)))
 				continue
 			}
 			live[i] = active
 			continue
 		}
 		fenced[i] = true
-		if len(stripped) >= 3 && stripped[0] == fence && stripped[1] == fence && stripped[2] == fence {
-			closing := len(stripped) - len(strings.TrimLeft(stripped, string(fence)))
-			if closing >= fenceLen {
-				inFence = false
-				fenceLen = 0
-			}
+		if len(stripped) >= fenceLen && stripped[0] == fence && len(stripped)-len(strings.TrimLeft(stripped, string(fence))) >= fenceLen {
+			inFence, fenceLen = false, 0
 		}
 	}
 	return live, comments, fenced

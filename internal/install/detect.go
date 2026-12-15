@@ -96,6 +96,38 @@ func binaryName() string {
 	return componentBinaryName("kander")
 }
 
+func readAnchored(path string) ([]byte, error) {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return nil, err
+	}
+	return fs.ReadRegularFile(anchor, path)
+}
+
+func readAnchoredIfExists(path string) ([]byte, bool, error) {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return nil, false, err
+	}
+	return fs.ReadRegularFileIfExists(anchor, path)
+}
+
+func writeAnchored(path string, data []byte, replace bool) error {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return err
+	}
+	return fs.WriteBytesAtomicInherited(anchor, path, data, replace)
+}
+
+func removeAnchored(path string) (bool, error) {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return false, err
+	}
+	return fs.RemoveNonDirectoryIfExists(anchor, path)
+}
+
 func fileAnchor(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -141,10 +173,6 @@ func sameResolvedFile(left, right string) bool {
 	}
 	b, err := os.Stat(right)
 	return err == nil && os.SameFile(a, b)
-}
-
-func sameResolved(a, b string) bool {
-	return sameResolvedFile(a, b)
 }
 
 // within reports whether path is dir or lies lexically below it.
@@ -249,11 +277,7 @@ func resolveSource(source string, copying bool) (string, error) {
 // when it existed. A missing file is not an error.
 func removeRuleMetaFile(paths config.InstallPaths, name string) (string, error) {
 	path := filepath.Join(paths.RulesDir, name)
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return "", err
-	}
-	removed, err := fs.RemoveNonDirectoryIfExists(anchor, path)
+	removed, err := removeAnchored(path)
 	if err != nil || !removed {
 		return "", err
 	}
@@ -267,12 +291,8 @@ func RemoveStartupState(paths config.InstallPaths) (string, error) {
 }
 
 func parseCopyAnswer(line string) bool {
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return true
-	default:
-		return false
-	}
+	s := strings.ToLower(strings.TrimSpace(line))
+	return s == "y" || s == "yes"
 }
 
 func readYesNo(in io.Reader, out io.Writer, prompt string) (bool, error) {

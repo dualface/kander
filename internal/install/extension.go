@@ -200,11 +200,7 @@ func inspectPiExtension(paths config.InstallPaths) (ExtensionOutcome, error) {
 	if err := rejectReparseChain(base, target); err != nil {
 		return outcome, err
 	}
-	anchor, err := fileAnchor(target)
-	if err != nil {
-		return outcome, err
-	}
-	data, found, err := fs.ReadRegularFileIfExists(anchor, target)
+	data, found, err := readAnchoredIfExists(target)
 	if err != nil {
 		return outcome, err
 	}

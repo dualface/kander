@@ -83,12 +83,7 @@ func migrateLegacyRules(paths config.InstallPaths) LegacyRulesMigration {
 			out.Kept = append(out.Kept, path)
 			continue
 		}
-		anchor, err := fileAnchor(path)
-		if err != nil {
-			out.Kept = append(out.Kept, path)
-			continue
-		}
-		if _, err := fs.RemoveNonDirectoryIfExists(anchor, path); err != nil {
+		if _, err := removeAnchored(path); err != nil {
 			out.Kept = append(out.Kept, path)
 			continue
 		}
@@ -284,51 +279,40 @@ func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 			result.Kept = append(result.Kept, item)
 		}
 	}
+	apply := func(items []UninstallItem) ([]string, error) {
+		_, changed, err := applyUninstallItems(items, io.Discard)
+		result.Err = errors.Join(result.Err, err)
+		result.Removed = append(result.Removed, changed...)
+		return changed, err
+	}
 	// 1. Global rules files first, so a symlink to the previous flat entry is removed as a link
 	// before migrateLegacyRules deletes that entry.
-	_, changed, applyErr := applyUninstallItems(plan.GlobalItems, io.Discard)
-	result.Err = errors.Join(result.Err, applyErr)
-	result.Removed = append(result.Removed, changed...)
+	changed, _ := apply(plan.GlobalItems)
 	result.GlobalRulesChanged = len(changed) > 0
 	for _, item := range plan.GlobalItems {
 		if item.Action == UninstallEdit && slices.Contains(changed, item.Path) {
 			result.Edited = append(result.Edited, item.Path)
 		}
 	}
-
-	// 2. Old AGENTS.md entry next to KANDER-AGENTS.md.
-	if removed := cleanupAgentsEntryLink(paths); removed != "" {
+	// 2. Old AGENTS.md entry next to KANDER-AGENTS.md and retired startup cleanup marker.
+	if removed := cleanupAgentsEntryLinkIn(paths.RulesDir); removed != "" {
 		result.Removed = append(result.Removed, removed)
 	}
-
-	// 2b. The startup cleanup marker earlier releases wrote.
-	if removed, err := removeCleanupMarker(paths); err != nil {
+	if removed, err := removeRuleMetaFile(paths, globalCleanupFileName); err != nil {
 		result.Err = errors.Join(result.Err, err)
 	} else if removed != "" {
 		result.Removed = append(result.Removed, removed)
 	}
-
 	// 3. Flat legacy rules directory (~/.agents/KANDER-*.md).
 	result.LegacyRules = migrateLegacyRules(paths)
-
 	// 4. Retired pi rules extension (released digests only).
-	_, extChanged, extErr := applyUninstallItems(plan.ExtensionItems, io.Discard)
-	result.Err = errors.Join(result.Err, extErr)
-	result.Removed = append(result.Removed, extChanged...)
-
+	apply(plan.ExtensionItems)
 	// 5. Retired bundled kander-leader skills (re-verify every digest before deleting).
-	skillErr := verifySkillItems(plan.SkillItems)
-	if skillErr != nil {
+	if skillErr := verifySkillItems(plan.SkillItems); skillErr != nil {
 		result.Err = errors.Join(result.Err, skillErr)
-	} else {
-		_, skillChanged, removeErr := applyUninstallItems(plan.SkillItems, io.Discard)
-		result.Err = errors.Join(result.Err, removeErr)
-		result.Removed = append(result.Removed, skillChanged...)
-		if removeErr == nil {
-			result.Err = errors.Join(result.Err, removeEmptyDirs(plan.SkillDirs))
-		}
+	} else if _, removeErr := apply(plan.SkillItems); removeErr == nil {
+		result.Err = errors.Join(result.Err, removeEmptyDirs(plan.SkillDirs))
 	}
-
 	return result
 }
 
@@ -343,10 +327,4 @@ func verifySkillItems(items []UninstallItem) error {
 		}
 	}
 	return nil
-}
-
-// removeCleanupMarker deletes the marker earlier releases wrote to skip the cleanup at startup.
-// It returns the removed path, or "" when there was none.
-func removeCleanupMarker(paths config.InstallPaths) (string, error) {
-	return removeRuleMetaFile(paths, globalCleanupFileName)
 }

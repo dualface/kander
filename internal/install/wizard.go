@@ -302,16 +302,22 @@ func ListensOnEveryInterface(listen string) bool {
 	return ip != nil && ip.IsUnspecified()
 }
 
-// testConfiguredServer tests the configured server address first; only a failed test asks for
-// another try, which may edit the address.
-func testConfiguredServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
-	address := strings.TrimRight(strings.TrimSpace(in.ServerURL), "/")
+// tryServer tests address against in.TestServer; on success it records the server on choice
+// and returns (true, nil). On failure it prompts for retry and returns (false, err).
+func tryServer(ui WizardUI, in WizardInput, address string, choice *WizardChoice) (bool, error) {
+	address = strings.TrimRight(strings.TrimSpace(address), "/")
 	probe, testErr := in.TestServer(address)
 	if testErr == nil {
 		choice.URL, choice.Server = address, probe
-		return nil
+		return true, nil
 	}
-	if err := offerRetry(ui, in, testErr); err != nil {
+	return false, offerRetry(ui, in, testErr)
+}
+
+// testConfiguredServer tests the configured server address first; only a failed test asks for
+// another try, which may edit the address.
+func testConfiguredServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
+	if ok, err := tryServer(ui, in, in.ServerURL, choice); ok || err != nil {
 		return err
 	}
 	return askServer(ui, in, choice)
@@ -323,17 +329,10 @@ func askServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
 	address := in.ServerURL
 	for {
 		var err error
-		address, err = ui.Input(config.Text("setup.wizard_server_url"), "", address, validServerURL)
-		if err != nil {
+		if address, err = ui.Input(config.Text("setup.wizard_server_url"), "", address, validServerURL); err != nil {
 			return err
 		}
-		address = strings.TrimRight(strings.TrimSpace(address), "/")
-		probe, testErr := in.TestServer(address)
-		if testErr == nil {
-			choice.URL, choice.Server = address, probe
-			return nil
-		}
-		if err := offerRetry(ui, in, testErr); err != nil {
+		if ok, err := tryServer(ui, in, address, choice); ok || err != nil {
 			return err
 		}
 	}
@@ -475,10 +474,7 @@ func LocalServerURL(listen string) string {
 		return config.DefaultServerURL
 	}
 	ip := net.ParseIP(host)
-	switch {
-	case strings.EqualFold(host, "localhost"):
-		host = "127.0.0.1"
-	case ip == nil || !ip.IsLoopback():
+	if strings.EqualFold(host, "localhost") || ip == nil || !ip.IsLoopback() {
 		host = "127.0.0.1"
 	}
 	return "http://" + net.JoinHostPort(host, port)

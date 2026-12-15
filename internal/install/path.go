@@ -7,8 +7,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-
-	"github.com/dualface/kander/v2/internal/fs"
 )
 
 type pathCheck struct {
@@ -205,11 +203,7 @@ func probeKanderVersion(path string) string {
 // RemoveKanderBinary deletes one non-directory executable through the anchored fs layer.
 // Deleting the running binary fails on Windows; the caller reports the error.
 func RemoveKanderBinary(path string) error {
-	anchor, err := fileAnchor(path)
-	if err != nil {
-		return err
-	}
-	removed, err := fs.RemoveNonDirectoryIfExists(anchor, path)
+	removed, err := removeAnchored(path)
 	if err != nil {
 		return err
 	}

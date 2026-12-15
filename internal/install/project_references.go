@@ -348,7 +348,7 @@ func sameProjectFile(candidate, target string) bool {
 	if _, err := os.Lstat(target); err != nil {
 		return os.IsNotExist(err) && filepath.Clean(candidate) == filepath.Clean(target)
 	}
-	return sameResolved(candidate, target)
+	return sameResolvedFile(candidate, target)
 }
 
 // readProjectRulesFile reads an existing project rules file, following a symlink only when its
@@ -408,10 +408,7 @@ type TreeReader func(rel string) (TreeFile, error)
 // a project rules file are applicable.
 func ProjectRulesApplicable(agent string) (string, bool) {
 	rel := ProjectRulesRelative(agent)
-	if rel == "" {
-		return "", false
-	}
-	return rel, true
+	return rel, rel != ""
 }
 
 // TreeReferenceGap is the result of MissingProjectReferenceInTree. File is the file, relative
@@ -457,15 +454,12 @@ func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, base
 	if !hasOverride {
 		return TreeReferenceGap{}, nil
 	}
-	file, err := read(override)
-	if err != nil {
+	if file, err := read(override); err != nil {
 		return TreeReferenceGap{File: override}, err
-	}
-	if !file.Found {
+	} else if !file.Found {
 		return TreeReferenceGap{}, nil
 	}
-	_, text, found, err := src.read(override)
-	if err != nil || !found || !referenceStyleFor(agent).Present(text, src.entry, src.baseDir) {
+	if _, text, found, err := src.read(override); err != nil || !found || !referenceStyleFor(agent).Present(text, src.entry, src.baseDir) {
 		return TreeReferenceGap{File: override}, err
 	}
 	return TreeReferenceGap{}, nil
@@ -476,15 +470,12 @@ func MissingProjectReferenceInTree(agent string, paths config.InstallPaths, base
 // set only when the fallback path holds no entry at all; a directory or submodule there is a
 // fallback without the reference.
 func fallbackTreeReference(rel, fallback, native string, src projectRulesSource) (TreeReferenceGap, error) {
-	exists, err := src.exists(fallback)
-	if err != nil {
+	if exists, err := src.exists(fallback); err != nil {
 		return TreeReferenceGap{File: fallback, Fallback: fallback}, err
-	}
-	if !exists {
+	} else if !exists {
 		return TreeReferenceGap{File: rel, Fallback: fallback, Absent: true}, nil
 	}
-	_, text, found, err := src.read(fallback)
-	if err != nil || !found || !referenceStyleFor(native).Present(text, src.entry, src.baseDir) {
+	if _, text, found, err := src.read(fallback); err != nil || !found || !referenceStyleFor(native).Present(text, src.entry, src.baseDir) {
 		return TreeReferenceGap{File: fallback, Fallback: fallback}, err
 	}
 	return TreeReferenceGap{}, nil
