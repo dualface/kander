@@ -135,7 +135,6 @@ theorem fix_original (p : Params) (known prev member : Bool) (rh rl bh bl : Nat)
       boolNot, boolAnd, boolOr, indexOf, boolV, enumV, natV, applyUpdates, chain_size,
       hrh, hrl, hbh, hbl, ← Bool.decide_and, ← Bool.decide_or, z, o]
 
-/-- First and last occurrences decide whether any matching run precedes or coincides with a base. -/
 theorem fix_occurrence_order (runs bases : List Nat) (first last : Nat)
     (hr : first ∈ runs) (hb : last ∈ bases)
     (lo : ∀ r ∈ runs, first ≤ r) (hi : ∀ b ∈ bases, b ≤ last) :
