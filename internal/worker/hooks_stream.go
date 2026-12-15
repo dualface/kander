@@ -23,6 +23,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 	log := h.log.With("server", serverKey)
 	projectNames := make([]string, 0, len(entry.projects))
 	projectIDs := make([]string, 0, len(entry.projects))
+	projectIDSet := make(map[string]struct{}, len(entry.projects))
 	seenName := make(map[string]struct{}, len(entry.projects))
 	for _, reg := range entry.projects {
 		if reg.Project == "" {
@@ -32,8 +33,10 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			continue
 		}
 		seenName[reg.Project] = struct{}{}
+		pid := api.ProjectID(reg.Project)
 		projectNames = append(projectNames, reg.Project)
-		projectIDs = append(projectIDs, api.ProjectID(reg.Project))
+		projectIDs = append(projectIDs, pid)
+		projectIDSet[pid] = struct{}{}
 	}
 	if len(projectNames) == 0 {
 		return
@@ -42,6 +45,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 	var (
 		cl                     *client.Client
 		perProject             = len(projectNames) > api.MaxEventProjectFilters
+		loadedRecovery         bool
 		cursor                 string
 		currentEpoch           string
 		initialRecoveryCursor  string
@@ -57,6 +61,16 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 		backfillPending        = map[uint64]api.Event{}
 	)
 
+	persistProjectRecovery := func(pid, rawCursor string) {
+		ep, seq, ok := parseEventCursor(rawCursor)
+		if !ok {
+			return
+		}
+		if err := h.dispatcher.Store().EnsureProjectRecoveryCursor(ctx, serverKey, pid, ep, seq); err != nil {
+			log.Warn("persist project recovery cursor failed", "project", pid, "error", err)
+		}
+	}
+
 	seedMissingRecoveryCursors := func(minCur string) {
 		if initialRecoveryCursor == "" && minCur != "" {
 			initialRecoveryCursor = minCur
@@ -67,6 +81,9 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 		for _, id := range projectIDs {
 			if projectCursors[id] == "" {
 				projectCursors[id] = initialRecoveryCursor
+				if _, iso := isolatedAt[id]; iso {
+					persistProjectRecovery(id, initialRecoveryCursor)
+				}
 			}
 		}
 	}
@@ -74,6 +91,26 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 	for ctx.Err() == nil {
 		if !h.waitBackoff(ctx, backoff) {
 			return
+		}
+		if !loadedRecovery {
+			saved, err := h.dispatcher.Store().ListProjectRecoveryCursors(ctx, serverKey)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				backoff = nextHookBackoff(backoff)
+				log.Warn("load persisted project recovery cursors failed", "error", err)
+				continue
+			}
+			for pid, rc := range saved {
+				if _, known := projectIDSet[pid]; !known {
+					continue
+				}
+				projectCursors[pid] = fmt.Sprintf("%s:%d", rc.Epoch, rc.LastSeq)
+				backfillProject[pid] = true
+				perProject = true
+			}
+			loadedRecovery = true
 		}
 		if cl == nil {
 			clientID, err := remote.ClientID(h.o.Home)
@@ -202,6 +239,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 						isolatedAt[pid] = now
 						backfillProject[pid] = true
 						delete(projectSeqs, pid)
+						persistProjectRecovery(pid, projectCursors[pid])
 						log.Debug("isolated unavailable project during hook tail init", "project", pid, "error", err)
 					}
 					continue
@@ -229,7 +267,11 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 						}
 						if minOK {
 							if _, hasSeq := projectSeqs[id]; !hasSeq {
-								projectSeqs[id] = minSeq
+								if _, parsedSeq, parsedOK := parseEventCursor(projectCursors[id]); parsedOK {
+									projectSeqs[id] = parsedSeq
+								} else {
+									projectSeqs[id] = minSeq
+								}
 							}
 						}
 					}
@@ -252,6 +294,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			gotEvents         bool
 			epochRotated      bool
 			finishedBackfills []string
+			backfillPageSeqs  = map[string]uint64{}
 		)
 		nonIsolated := len(projectIDs) - len(isolatedAt)
 		for _, pid := range projectIDs {
@@ -275,6 +318,12 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 						isolatedAt[pid] = h.o.Now()
 						backfillProject[pid] = true
 						delete(projectSeqs, pid)
+						if projectCursors[pid] != "" {
+							persistProjectRecovery(pid, projectCursors[pid])
+						} else if initialRecoveryCursor != "" {
+							projectCursors[pid] = initialRecoveryCursor
+							persistProjectRecovery(pid, initialRecoveryCursor)
+						}
 						log.Debug("isolated unavailable project from per-project hook stream", "project", pid, "error", err)
 					} else {
 						log.Debug("per-project event poll failed", "project", pid, "error", err)
@@ -298,6 +347,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 								resetTargetSeq = 0
 								resetDiagnosticPending = false
 								initialRecoveryCursor = page.Cursor
+								_ = h.dispatcher.Store().ClearProjectRecoveryCursors(ctx, serverKey)
 								if err := h.dispatcher.HandleReset(ctx, serverKey, pageEpoch, pageSeq); err != nil {
 									log.Warn("record per-project epoch reset failed", "project", pid, "error", err)
 								}
@@ -341,6 +391,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 						resetTargetSeq = 0
 						resetDiagnosticPending = false
 						initialRecoveryCursor = page.Cursor
+						_ = h.dispatcher.Store().ClearProjectRecoveryCursors(ctx, serverKey)
 						if err := h.dispatcher.HandleReset(ctx, serverKey, pageEpoch, pageSeq); err != nil {
 							log.Warn("record per-project epoch reset failed", "project", pid, "error", err)
 						}
@@ -374,6 +425,9 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 					for _, ev := range page.Events {
 						backfillPending[ev.Seq] = ev
 						gotEvents = true
+					}
+					if ok {
+						backfillPageSeqs[pid] = pageSeq
 					}
 				} else {
 					for _, ev := range page.Events {
@@ -430,6 +484,17 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 		}
 		for _, pid := range finishedBackfills {
 			delete(backfillProject, pid)
+			delete(backfillPageSeqs, pid)
+			if err := h.dispatcher.Store().DeleteProjectRecoveryCursor(ctx, serverKey, pid); err != nil {
+				log.Warn("delete project recovery cursor failed", "project", pid, "error", err)
+			}
+		}
+		if currentEpoch != "" {
+			for pid, seq := range backfillPageSeqs {
+				if err := h.dispatcher.Store().AdvanceProjectRecoveryCursor(ctx, serverKey, pid, currentEpoch, seq); err != nil {
+					log.Warn("advance project recovery cursor failed", "project", pid, "error", err)
+				}
+			}
 		}
 
 		var (
@@ -489,6 +554,12 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 				if reachedTarget {
 					resetTargetSeq = 0
 					resetDiagnosticPending = false
+				}
+			} else if len(finishedBackfills) > 0 {
+				if err := h.advanceCursorsToWatermark(ctx, serverKey, currentEpoch, minSafeSeq, false); err != nil {
+					backoff = nextHookBackoff(backoff)
+					log.Warn("advance workstation hook cursors after backfill failed", "error", err)
+					continue
 				}
 			}
 		}
