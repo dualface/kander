@@ -259,6 +259,41 @@ type replayResult struct {
 	DeliveryIDs []int64 `json:"delivery_ids"`
 }
 
+func resolveReplayScopeOffline(name, scope, dataDir string) (string, hooks.LoadReport, error) {
+	switch scope {
+	case scopeWorker:
+		reps, _, err := loadWorkerReports()
+		if err != nil {
+			return "", hooks.LoadReport{}, err
+		}
+		found, ok := findReport(reps, name)
+		if !ok {
+			return "", hooks.LoadReport{}, errors.New(config.Text("hook.not_found_in_scope", name, scopeWorker))
+		}
+		return scopeWorker, found, nil
+	case scopeServer:
+		return scopeServer, hooks.LoadReport{}, nil
+	default:
+		workerReps, _, err := loadWorkerReports()
+		if err != nil {
+			return "", hooks.LoadReport{}, err
+		}
+		serverReps, _ := loadServerReports(dataDir)
+		wRep, wOK := findReport(workerReps, name)
+		_, sOK := findReport(serverReps, name)
+		switch {
+		case wOK && sOK:
+			return "", hooks.LoadReport{}, usageErrorf("hook.ambiguous_scope", name)
+		case wOK:
+			return scopeWorker, wRep, nil
+		case sOK:
+			return scopeServer, hooks.LoadReport{}, nil
+		default:
+			return "", hooks.LoadReport{}, errors.New(config.Text("hook.not_found", name))
+		}
+	}
+}
+
 func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 	dataDir, err := resolveDataDir(opts.dataDir)
 	if err != nil {
@@ -267,7 +302,7 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
 	defer cancel()
 
-	resolved, err := resolveNamedHook(ctx, opts.name, opts.scope, dataDir)
+	resolvedScope, rep, err := resolveReplayScopeOffline(opts.name, opts.scope, dataDir)
 	if err != nil {
 		var ue *command.UsageError
 		if errors.As(err, &ue) {
@@ -275,21 +310,18 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 		}
 		return fail(diagnostics, err)
 	}
-	resolvedScope := resolved.scope
-	rep := resolved.report
 	if resolvedScope == scopeServer && opts.hasServer {
 		return usageErrorf("hook.replay_server_flag_worker_only")
 	}
-	if rep.Err != nil || rep.Def == nil {
-		return fail(diagnostics, fmt.Errorf("%s", config.Text("hook.invalid_definition", opts.name, rep.Err)))
-	}
-	def := *rep.Def
 
 	var ids []int64
 	if resolvedScope == scopeServer {
-		ids, err = runServerOfflineReplay(ctx, dataDir, def, opts)
+		ids, err = runServerOfflineReplay(ctx, dataDir, opts)
 	} else {
-		ids, err = runWorkerReplay(ctx, def, opts)
+		if rep.Err != nil || rep.Def == nil {
+			return fail(diagnostics, fmt.Errorf("%s", config.Text("hook.invalid_definition", opts.name, rep.Err)))
+		}
+		ids, err = runWorkerReplay(ctx, *rep.Def, opts)
 	}
 	if err != nil {
 		var f *command.Failure
@@ -303,7 +335,7 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 	}
 	res := replayResult{
 		Scope:       resolvedScope,
-		Hook:        def.Name,
+		Hook:        opts.name,
 		Enqueued:    len(ids),
 		DeliveryIDs: ids,
 	}
@@ -314,7 +346,7 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 	return nil
 }
 
-func runServerOfflineReplay(ctx context.Context, dataDir string, def hooks.Definition, opts replayOptions) ([]int64, error) {
+func runServerOfflineReplay(ctx context.Context, dataDir string, opts replayOptions) ([]int64, error) {
 	unlock, held, err := acquireServerLockNoWait(dataDir)
 	if err != nil {
 		return nil, err
@@ -323,6 +355,16 @@ func runServerOfflineReplay(ctx context.Context, dataDir string, def hooks.Defin
 		return nil, command.Coded("server_in_use", errors.New(config.Text("hook.replay_server_running", dataDir)))
 	}
 	defer func() { _ = unlock() }()
+
+	serverReps, _ := loadServerReports(dataDir)
+	rep, ok := findReport(serverReps, opts.name)
+	if !ok {
+		return nil, errors.New(config.Text("hook.not_found_in_scope", opts.name, scopeServer))
+	}
+	if rep.Err != nil || rep.Def == nil {
+		return nil, fmt.Errorf("%s", config.Text("hook.invalid_definition", opts.name, rep.Err))
+	}
+	def := *rep.Def
 
 	evStore, err := eventstore.Open(dataDir, nowFunc)
 	if err != nil {

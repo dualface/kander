@@ -398,16 +398,20 @@ func reportFromOnlineSummary(item api.ServerHookSummary) hooks.LoadReport {
 	if item.Path != "" {
 		defDir := filepath.Dir(item.Path)
 		data, err := fs.ReadRegularFile(defDir, item.Path)
-		if err == nil {
-			def, parseErr := hooks.ParseDefinition(item.Path, item.Name, defDir, data, hooks.LoadOptions{
-				Role:           hooks.HostRoleServer,
-				AllowExecHooks: item.Mode == hooks.ModeExec && item.Active,
-			})
-			if parseErr == nil {
-				cloned := def.Clone()
-				rep.Def = &cloned
-			}
+		if err != nil {
+			rep.Err = err
+			return rep
 		}
+		def, parseErr := hooks.ParseDefinition(item.Path, item.Name, defDir, data, hooks.LoadOptions{
+			Role:           hooks.HostRoleServer,
+			AllowExecHooks: item.Mode == hooks.ModeExec && item.Active,
+		})
+		if parseErr != nil {
+			rep.Err = parseErr
+			return rep
+		}
+		cloned := def.Clone()
+		rep.Def = &cloned
 	}
 	return rep
 }

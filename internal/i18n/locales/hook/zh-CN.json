@@ -53,5 +53,6 @@
   "hook.replay_done": "[{{.V0}}] 已为 Hook {{.V1}} 入队 {{.V2}} 条重放投递。",
   "hook.invalid_event_id": "无效的 --event-id 值 {{.V0}}：需要 <epoch>:<正整数序号> 格式。",
   "hook.test_project_root_missing": "在 host.json 中未找到服务端 {{.V1}} 上项目 {{.V0}} 的已注册根目录（exec.cwd 为 \"project\" 时必需）。",
+  "hook.test_project_root_ambiguous": "项目 {{.V0}} 在 host.json 中匹配到多个服务端注册记录；请收窄 match.servers 或在已绑定的项目目录中运行。",
   "hook.test_kv_entry": "  {{.V0}} {{.V1}}={{.V2}}"
 }

@@ -53,5 +53,6 @@
   "hook.replay_done": "[{{.V0}}] Enqueued {{.V2}} replay delivery(s) for hook {{.V1}}.",
   "hook.invalid_event_id": "Invalid --event-id {{.V0}}: expected <epoch>:<positive-seq>.",
   "hook.test_project_root_missing": "No registered project root found in host.json for project {{.V0}} on server {{.V1}} (required by exec.cwd \"project\").",
+  "hook.test_project_root_ambiguous": "Project {{.V0}} is registered on multiple matching servers in host.json; narrow match.servers or run from a bound project checkout.",
   "hook.test_kv_entry": "  {{.V0}} {{.V1}}={{.V2}}"
 }

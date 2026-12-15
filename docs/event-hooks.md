@@ -193,7 +193,8 @@ kander hook deliveries slack-notify --scope server --status dead --limit 20
 kander hook retry --hook slack-notify --dead --scope server
 
 # 5. Replay a specific historical event after stopping kander server (server scope) or live (worker scope)
-kander hook replay desktop-alert --scope worker --event-id <epoch>:<seq>
+#    Replace 'ep-example:42' with the actual historical event ID (<epoch>:<seq>).
+kander hook replay desktop-alert --scope worker --event-id 'ep-example:42'
 
 # 6. Reload edited server hook files without restarting kander server
 kander hook reload --scope server

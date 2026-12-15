@@ -53,5 +53,6 @@
   "hook.replay_done": "[{{.V0}}] Hook {{.V1}} に {{.V2}} 件のリプレイ配信をキューしました。",
   "hook.invalid_event_id": "無効な --event-id {{.V0}}: <epoch>:<正の連番> 形式で指定してください。",
   "hook.test_project_root_missing": "サーバー {{.V1}} 上のプロジェクト {{.V0}} に対する登録済みルートが host.json に見つかりません（exec.cwd \"project\" に必要です）。",
+  "hook.test_project_root_ambiguous": "プロジェクト {{.V0}} は host.json で複数のサーバー登録に一致します。match.servers を絞るか、バインド済みプロジェクトで実行してください。",
   "hook.test_kv_entry": "  {{.V0}} {{.V1}}={{.V2}}"
 }

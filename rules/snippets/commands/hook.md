@@ -86,7 +86,7 @@ kander hook reload --scope server
 
 ## Effects
 
-- `list`, `show`, `check`, `deliveries`, and `test` without `--fire` are strictly read-only: they never trigger version refresh, never create or modify `dispatch.sqlite`, and never expand or print secret values.
+- `list`, `show`, `check`, `deliveries`, and `test` without `--fire` are strictly read-only: they never trigger version refresh, never create or modify `dispatch.sqlite`, and never print secret values (matched dry-runs validate env/URL/signing preparation in memory and redact all secrets in output).
 - `test --fire` sends one live HTTP webhook request or executes one local command without writing to `dispatch.sqlite`.
 - `retry` and `replay` enqueue deliveries in the target scope's `dispatch.sqlite` (online via loopback admin API for running server `retry`, or under exclusive `server.lock` offline).
 - `reload` reloads running server hook definitions online or validates hook files offline.

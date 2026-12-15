@@ -52,11 +52,13 @@ func SanitizeEnvValue(name, raw string) string {
 	return SanitizeEnvTemplate(raw)
 }
 
+const urlRedactSentinel = "kander-redacted-placeholder"
+
 func SanitizeWebhookURL(raw string) string {
-	sanitized := SanitizeEnvTemplate(raw)
-	u, err := url.Parse(sanitized)
+	safe := replaceEnvTemplates(raw, urlRedactSentinel)
+	u, err := url.Parse(safe)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return sanitized
+		return "<redacted>"
 	}
 	var b strings.Builder
 	b.WriteString(u.Scheme)
@@ -64,8 +66,8 @@ func SanitizeWebhookURL(raw string) string {
 	if u.User != nil {
 		b.WriteString("<redacted>@")
 	}
-	b.WriteString(u.Host)
-	b.WriteString(u.Path)
+	b.WriteString(strings.ReplaceAll(u.Host, urlRedactSentinel, "<redacted>"))
+	b.WriteString(strings.ReplaceAll(u.EscapedPath(), urlRedactSentinel, "<redacted>"))
 	if u.RawQuery != "" {
 		b.WriteByte('?')
 		parts := strings.Split(u.RawQuery, "&")
@@ -75,7 +77,7 @@ func SanitizeWebhookURL(raw string) string {
 			}
 			k, _, hasEq := strings.Cut(part, "=")
 			if hasEq {
-				b.WriteString(k)
+				b.WriteString(strings.ReplaceAll(k, urlRedactSentinel, "<redacted>"))
 				b.WriteString("=<redacted>")
 			} else {
 				b.WriteString("<redacted>")

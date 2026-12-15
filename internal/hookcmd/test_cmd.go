@@ -68,38 +68,61 @@ type testResult struct {
 	Delivery *testFireResult       `json:"delivery,omitempty"`
 }
 
-func resolveRegisteredProjectRoot(serverURL, projectID, projectName string) (string, error) {
+func resolveWorkerTarget(def hooks.Definition, ev api.Event) (serverURL string, projectRoot string, err error) {
+	fallback := fallbackServerURL()
 	home, err := clientHomeDir()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	rec, err := remote.ReadHostRecord(home)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	normTarget := hooks.NormalizeServerKey(serverURL)
-	var candidates []remote.ProjectRegistration
+
+	var matched []remote.ProjectRegistration
 	for _, reg := range rec.Projects {
-		if normTarget != "" && hooks.NormalizeServerKey(reg.ServerURL) != normTarget {
+		if len(def.Match.Servers) > 0 && !matchesServerFilter(def.Match.Servers, reg.ServerURL) {
 			continue
 		}
-		candidates = append(candidates, reg)
-	}
-	if projectName != "" {
-		for _, reg := range candidates {
-			if reg.Project == projectName {
-				return reg.Root, nil
-			}
+		if (ev.ProjectName != "" && reg.Project == ev.ProjectName) ||
+			(ev.ProjectID != "" && api.ProjectID(reg.Project) == ev.ProjectID) {
+			matched = append(matched, reg)
 		}
 	}
-	if projectID != "" {
-		for _, reg := range candidates {
-			if api.ProjectID(reg.Project) == projectID {
-				return reg.Root, nil
+
+	if len(matched) == 1 {
+		return matched[0].ServerURL, matched[0].Root, nil
+	}
+	if len(matched) > 1 {
+		normFallback := hooks.NormalizeServerKey(fallback)
+		var fallbackMatched []remote.ProjectRegistration
+		for _, reg := range matched {
+			if normFallback != "" && hooks.NormalizeServerKey(reg.ServerURL) == normFallback {
+				fallbackMatched = append(fallbackMatched, reg)
 			}
 		}
+		if len(fallbackMatched) == 1 {
+			return fallbackMatched[0].ServerURL, fallbackMatched[0].Root, nil
+		}
+		projLabel := ev.ProjectName
+		if projLabel == "" {
+			projLabel = ev.ProjectID
+		}
+		return "", "", errors.New(config.Text("hook.test_project_root_ambiguous", projLabel))
 	}
-	return "", nil
+
+	selectedURL := fallback
+	if len(def.Match.Servers) > 0 && !matchesServerFilter(def.Match.Servers, selectedURL) {
+		selectedURL = def.Match.Servers[0]
+	}
+	if def.Mode == hooks.ModeExec && def.Exec != nil && def.Exec.EffectiveCWD() == hooks.CWDProject {
+		projLabel := ev.ProjectName
+		if projLabel == "" {
+			projLabel = ev.ProjectID
+		}
+		return "", "", errors.New(config.Text("hook.test_project_root_missing", projLabel, selectedURL))
+	}
+	return selectedURL, "", nil
 }
 
 func runTest(opts testOptions, out, diagnostics io.Writer) error {
@@ -133,23 +156,13 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 	serverURL := ""
 	projectRoot := ""
 	if resolved.scope == scopeWorker {
-		serverURL = fallbackServerURL()
-		if serverURL == "" && len(def.Match.Servers) > 0 {
-			serverURL = def.Match.Servers[0]
+		resolvedURL, resolvedRoot, targetErr := resolveWorkerTarget(def, ev)
+		if targetErr != nil {
+			return fail(diagnostics, targetErr)
 		}
+		serverURL = resolvedURL
+		projectRoot = resolvedRoot
 		serverKey = hooks.NormalizeServerKey(serverURL)
-		root, rootErr := resolveRegisteredProjectRoot(serverURL, ev.ProjectID, ev.ProjectName)
-		if rootErr != nil {
-			return fail(diagnostics, rootErr)
-		}
-		projectRoot = root
-		if def.Mode == hooks.ModeExec && def.Exec != nil && def.Exec.EffectiveCWD() == hooks.CWDProject && strings.TrimSpace(projectRoot) == "" {
-			projLabel := ev.ProjectName
-			if projLabel == "" {
-				projLabel = ev.ProjectID
-			}
-			return fail(diagnostics, errors.New(config.Text("hook.test_project_root_missing", projLabel, serverURL)))
-		}
 	}
 
 	matched, reason := hooks.Matches(def, serverKey, ev)
@@ -189,17 +202,28 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 
 	switch def.Mode {
 	case hooks.ModeWebhook:
-		preview, previewErr := webhookDriver.PrepareWebhookPreview(def, input)
-		if previewErr != nil {
-			return fail(diagnostics, previewErr)
+		if opts.fire || !matched {
+			preview := webhookDriver.PreviewWebhook(def, input)
+			res.Webhook = &preview
+		} else {
+			preview, previewErr := webhookDriver.PrepareWebhookPreview(def, input)
+			if previewErr != nil {
+				return fail(diagnostics, previewErr)
+			}
+			res.Webhook = &preview
 		}
-		res.Webhook = &preview
 	case hooks.ModeExec:
-		preview, previewErr := execDriver.PrepareExecPreview(def, input)
-		if previewErr != nil {
-			return fail(diagnostics, previewErr)
+		if opts.fire || !matched {
+			if preview, previewErr := execDriver.PreviewExec(def, input); previewErr == nil {
+				res.Exec = &preview
+			}
+		} else {
+			preview, previewErr := execDriver.PrepareExecPreview(def, input)
+			if previewErr != nil {
+				return fail(diagnostics, previewErr)
+			}
+			res.Exec = &preview
 		}
-		res.Exec = &preview
 	}
 
 	exitCode := 0
