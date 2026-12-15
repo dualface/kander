@@ -193,10 +193,7 @@ func askYesNo(ctx context.Context, in io.Reader, out io.Writer, prompt string, n
 		return false, nil
 	case a = <-read:
 	}
-	if a.err != nil && strings.TrimSpace(a.line) == "" {
-		if errors.Is(a.err, io.EOF) {
-			return false, nil
-		}
+	if a.err != nil && !errors.Is(a.err, io.EOF) {
 		return false, a.err
 	}
 	reply := strings.ToLower(strings.TrimSpace(a.line))

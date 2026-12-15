@@ -255,17 +255,17 @@ func RemoveCredential(home string, c Credential, options ...CredentialRemovalOpt
 	return withCredentialLock(home, c, "registry", func() error {
 		return withCredentialLock(home, c, c.ExecutionID, func() error {
 			dir := credentialDir(home, c.ServerURL, c.ProjectID, c.TaskID)
-			previous, found, err := readJSONIfExists[Credential](home, filepath.Join(dir, c.ExecutionID+".json"))
-			if err != nil && !isJSONDecodeError(err) {
+			previous, found, err := fs.ReadRegularFileIfExists(home, filepath.Join(dir, c.ExecutionID+".json"))
+			if err != nil {
 				return err
 			}
-			released, rerr := fs.RegularFileExists(home, filepath.Join(dir, c.ExecutionID+".released"))
-			if rerr != nil {
-				return rerr
+			released, err := fs.RegularFileExists(home, filepath.Join(dir, c.ExecutionID+".released"))
+			if err != nil {
+				return err
 			}
-			latest, latestFound, lerr := fs.ReadRegularFileIfExists(home, filepath.Join(dir, "latest"))
-			if lerr != nil {
-				return lerr
+			latest, latestFound, err := fs.ReadRegularFileIfExists(home, filepath.Join(dir, "latest"))
+			if err != nil {
+				return err
 			}
 			latestPointsHere := latestFound && strings.TrimSpace(string(latest)) == c.ExecutionID
 			head, headFound, headErr := readCredentialHead(home, dir)
@@ -273,10 +273,9 @@ func RemoveCredential(home string, c Credential, options ...CredentialRemovalOpt
 			remState := projectCredentialFileState(found, released && !found)
 			remState.LatestPointsHere = latestPointsHere
 			if found {
-				if err != nil {
+				if err := json.Unmarshal(previous, &retained); err != nil {
 					return err
 				}
-				retained = previous
 				remState.Lost = retained.Lost
 				remState.Delivered = len(retained.Delivered) > 0
 				remState.StopAttempted = len(retained.StopAttempts) > 0
