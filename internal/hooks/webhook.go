@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,7 +17,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -180,21 +181,12 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 		}
 	}
 
-	var secrets []string
-	recordLookup := func(name string) (string, bool) {
-		val, ok := d.lookupEnv(name)
-		if ok && val != "" {
-			secrets = append(secrets, val)
-		}
-		return val, ok
-	}
-
-	expandedURL, err := ExpandEnvTemplate(def.Webhook.URL, recordLookup)
+	expandedURL, err := ExpandEnvTemplate(def.Webhook.URL, d.lookupEnv)
 	if err != nil {
 		return DeliveryResult{
 			Retryable: true,
 			Duration:  d.now().Sub(start),
-			Error:     redactSecrets(fmt.Sprintf("expand webhook.url: %v", err), secrets),
+			Error:     fmt.Sprintf("expand webhook.url: %v", err),
 		}
 	}
 	parsedURL, err := url.Parse(expandedURL)
@@ -208,12 +200,12 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 
 	customHeaders := make(map[string]string, len(def.Webhook.Headers))
 	for k, rawVal := range def.Webhook.Headers {
-		val, err := ExpandEnvTemplate(rawVal, recordLookup)
+		val, err := ExpandEnvTemplate(rawVal, d.lookupEnv)
 		if err != nil {
 			return DeliveryResult{
 				Retryable: true,
 				Duration:  d.now().Sub(start),
-				Error:     redactSecrets(fmt.Sprintf("expand webhook.headers[%q]: %v", k, err), secrets),
+				Error:     fmt.Sprintf("expand webhook.headers[%q]: %v", k, err),
 			}
 		}
 		customHeaders[k] = val
@@ -230,15 +222,14 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 
 	var signTS, signHeader string
 	if def.Webhook.Signing != nil {
-		secret, err := d.resolveSigningSecret(def.DefinitionDir, def.Webhook.Signing, recordLookup)
+		secret, err := d.resolveSigningSecret(def.DefinitionDir, def.Webhook.Signing, d.lookupEnv)
 		if err != nil {
 			return DeliveryResult{
 				Retryable: false,
 				Duration:  d.now().Sub(start),
-				Error:     redactSecrets(fmt.Sprintf("resolve webhook signing secret: %v", err), secrets),
+				Error:     fmt.Sprintf("resolve webhook signing secret: %v", err),
 			}
 		}
-		secrets = append(secrets, secret)
 		ts := d.now().UTC().Unix()
 		signTS = strconv.FormatInt(ts, 10)
 		signHeader = ComputeWebhookSignature(secret, ts, payload)
@@ -252,7 +243,7 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 		return DeliveryResult{
 			Retryable: false,
 			Duration:  d.now().Sub(start),
-			Error:     redactSecrets(fmt.Sprintf("build webhook request: %v", sanitizeURLError(err, def.Webhook.URL)), secrets),
+			Error:     fmt.Sprintf("build webhook request for %q failed: invalid request", SanitizeEnvTemplate(def.Webhook.URL)),
 		}
 	}
 	for k, v := range customHeaders {
@@ -279,19 +270,20 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 			return DeliveryResult{
 				Retryable: false,
 				Duration:  duration,
-				Error:     redactSecrets(errPrivateWebhookTarget.Error(), secrets),
+				Error:     errPrivateWebhookTarget.Error(),
 			}
 		}
 		return DeliveryResult{
 			Retryable: true,
 			Duration:  duration,
-			Error:     truncateErrorText(redactSecrets(sanitizeURLError(err, def.Webhook.URL), secrets), MaxErrorBodyBytes),
+			Error:     classifyWebhookTransportError(err),
 		}
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, MaxErrorBodyBytes))
-	bodySummary := strings.TrimSpace(redactSecrets(string(bodyBytes), secrets))
+	// Drain up to MaxErrorBodyBytes to allow HTTP keep-alive connection reuse
+	// without retaining or persisting any untrusted remote response body bytes.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxErrorBodyBytes))
 
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		return DeliveryResult{
@@ -301,11 +293,7 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 		}
 	}
 
-	errMsg := fmt.Sprintf("HTTP %d", resp.StatusCode)
-	if bodySummary != "" {
-		errMsg = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, bodySummary)
-	}
-	errMsg = truncateErrorText(errMsg, MaxErrorBodyBytes)
+	errMsg := formatWebhookStatusError(resp.StatusCode)
 
 	retryable := resp.StatusCode == http.StatusRequestTimeout ||
 		resp.StatusCode == http.StatusTooManyRequests ||
@@ -400,32 +388,73 @@ func parseRetryAfter(raw string, now time.Time, maxBackoff time.Duration) time.D
 	return 0
 }
 
-func sanitizeURLError(err error, templateURL string) string {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return fmt.Sprintf("%s %q: %v", ue.Op, SanitizeEnvTemplate(templateURL), ue.Err)
+// formatWebhookStatusError builds a persisted diagnostic summary strictly from
+// the local HTTP status code, RFC status text, and error category so untrusted
+// remote response bodies or status lines can never leak expanded credentials.
+func formatWebhookStatusError(statusCode int) string {
+	var category string
+	switch {
+	case statusCode >= 300 && statusCode <= 399:
+		category = "redirects disabled"
+	case statusCode == http.StatusRequestTimeout:
+		category = "request timeout"
+	case statusCode == http.StatusTooManyRequests:
+		category = "rate limited"
+	case statusCode >= 400 && statusCode <= 499:
+		category = "client error"
+	case statusCode >= 500 && statusCode <= 599:
+		category = "server error"
+	default:
+		category = "unexpected status"
 	}
-	return err.Error()
+	if text := http.StatusText(statusCode); text != "" {
+		return fmt.Sprintf("HTTP %d %s (%s)", statusCode, text, category)
+	}
+	return fmt.Sprintf("HTTP %d (%s)", statusCode, category)
 }
 
-func redactSecrets(text string, secrets []string) string {
-	if text == "" || len(secrets) == 0 {
-		return text
+// classifyWebhookTransportError maps a transport failure to a fixed local
+// diagnostic category without interpolating expanded URLs, hostnames, TLS
+// certificates, or proxy responses.
+func classifyWebhookTransportError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "webhook request timed out"
 	}
-	// Replace longer secrets first so substrings cannot partially unmask a longer secret.
-	ordered := slices.Clone(secrets)
-	slices.SortFunc(ordered, func(a, b string) int {
-		return len(b) - len(a)
-	})
-	ordered = slices.Compact(ordered)
-	out := text
-	for _, secret := range ordered {
-		if secret == "" {
-			continue
+	if errors.Is(err, context.Canceled) {
+		return "webhook request canceled"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "webhook transport timeout"
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return "webhook DNS lookup failed"
+	}
+	var (
+		unknownAuth x509.UnknownAuthorityError
+		hostErr     x509.HostnameError
+		certErr     x509.CertificateInvalidError
+		recErr      tls.RecordHeaderError
+		alertErr    tls.AlertError
+	)
+	if errors.As(err, &unknownAuth) || errors.As(err, &hostErr) || errors.As(err, &certErr) ||
+		errors.As(err, &recErr) || errors.As(err, &alertErr) {
+		return "webhook TLS handshake failed"
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "webhook connection closed unexpectedly"
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		switch opErr.Op {
+		case "dial", "read", "write":
+			return "webhook network " + opErr.Op + " failed"
+		default:
+			return "webhook network error"
 		}
-		out = strings.ReplaceAll(out, secret, "<redacted>")
 	}
-	return out
+	return "webhook transport error"
 }
 
 // --- SSRF IP classification & net.Dialer.Control ---

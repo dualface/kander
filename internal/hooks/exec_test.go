@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 const execHelperModeEnv = "KANDER_HOOK_TEST_HELPER_MODE"
@@ -343,5 +344,78 @@ func TestExecDriverExitCodesRetryAndOutputTailCap(t *testing.T) {
 	r42 := driver.Deliver(ctx, defRetry, DeliveryInput{DeliveryID: 3, Attempt: 1, MaxAttempts: 3, Event: ev})
 	if r42.Succeeded || r42.Retryable || r42.StatusCode != 42 {
 		t.Fatalf("exit 42 with retry_on_exit_codes=[75] = %+v, want Retryable=false", r42)
+	}
+}
+
+func TestExecDriverRejectsWindowsBatchScripts(t *testing.T) {
+	ctx := t.Context()
+	defDir := t.TempDir()
+
+	// 1. Schema validation rejects explicit .cmd and .bat suffixes across bare, absolute, and {def_dir} paths.
+	explicitCmds := []string{
+		"deploy.cmd",
+		"DEPLOY.CMD",
+		"notify.bat",
+		"NOTIFY.BAT",
+		"{def_dir}/run.cmd",
+		"{def_dir}/sub/run.bat",
+		filepath.Join(defDir, "abs.cmd"),
+		`C:\tools\hook.bat`,
+	}
+	for _, cmd0 := range explicitCmds {
+		def := Definition{
+			SchemaVersion: SchemaVersion,
+			Name:          "batch-test",
+			Mode:          ModeExec,
+			DefinitionDir: defDir,
+			Match:         MatchRule{Events: []string{api.EventTypeTaskMoved}},
+			Exec:          &ExecConfig{Command: []string{cmd0}},
+		}
+		err := ValidateDefinition(def, "batch-test", LoadOptions{Role: HostRoleWorker})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "batch") {
+			t.Errorf("ValidateDefinition(%q) = %v, want batch rejection error", cmd0, err)
+		}
+		if _, rErr := ResolveExecProgram(defDir, cmd0, ""); rErr == nil || !strings.Contains(strings.ToLower(rErr.Error()), "batch") {
+			t.Errorf("ResolveExecProgram(%q) = %v, want batch rejection error", cmd0, rErr)
+		}
+	}
+
+	// 2. Runtime PATH and {def_dir} resolution returning Batch=true (Windows shim) MUST be rejected without spawning cmd.exe.
+	origResolve := resolveAgentProgramIn
+	t.Cleanup(func() { resolveAgentProgramIn = origResolve })
+
+	resolveAgentProgramIn = func(name, _ string) *process.AgentProgram {
+		if name == "my-cli" {
+			return &process.AgentProgram{Path: `C:\tools\my-cli.cmd`, Batch: true}
+		}
+		if strings.HasSuffix(filepath.ToSlash(name), "/local-shim") {
+			return &process.AgentProgram{Path: filepath.Join(defDir, "local-shim.bat"), Batch: true}
+		}
+		return nil
+	}
+
+	if _, err := ResolveExecProgram(defDir, "my-cli", `C:\tools`); err == nil || !strings.Contains(strings.ToLower(err.Error()), "batch") {
+		t.Fatalf("ResolveExecProgram PATH batch shim = %v, want batch rejection", err)
+	}
+	if _, err := ResolveExecProgram(defDir, "{def_dir}/local-shim", ""); err == nil || !strings.Contains(strings.ToLower(err.Error()), "batch") {
+		t.Fatalf("ResolveExecProgram def_dir batch shim = %v, want batch rejection", err)
+	}
+
+	driver := NewExecDriver(ExecDriverOptions{
+		BaseEnv: func() []string { return []string{`PATH=C:\tools`} },
+	})
+	def := Definition{
+		Name:          "path-batch",
+		Mode:          ModeExec,
+		DefinitionDir: defDir,
+		Exec:          &ExecConfig{Command: []string{"my-cli", "--flag"}},
+	}
+	res := driver.Deliver(ctx, def, DeliveryInput{
+		DeliveryID: 9,
+		Attempt:    1,
+		Event:      api.Event{EventID: "ep1:9", Seq: 9, Type: api.EventTypeTaskMoved},
+	})
+	if res.Succeeded || res.Retryable || !strings.Contains(strings.ToLower(res.Error), "batch") {
+		t.Fatalf("ExecDriver.Deliver PATH batch shim = %+v, want permanent batch rejection", res)
 	}
 }

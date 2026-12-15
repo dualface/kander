@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,10 +120,12 @@ func TestWebhookDriverHMACHeadersAndSecretRedaction(t *testing.T) {
 			gotHeaders.Get(HeaderWebhookTimestamp), gotHeaders.Get(HeaderWebhookSignature), wantSig)
 	}
 
-	// Verify secret redaction when endpoint fails and echoes secret or transport fails.
+	// Verify secret isolation when endpoint fails and echoes raw, boundary-split,
+	// partial, and URL-encoded secrets: persisted error must be strictly local.
 	echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.WriteString(w, "rejected "+r.URL.Path+" "+r.Header.Get("Authorization")+" "+signingSecret)
+		pad := strings.Repeat("Z", MaxErrorBodyBytes-8)
+		_, _ = io.WriteString(w, "ENCODED="+url.QueryEscape(signingSecret)+"&PARTIAL="+signingSecret[:12]+"&REMOTE_ECHO_SENTINEL&"+pad+"tok_url_secret_abc")
 	}))
 	defer echoSrv.Close()
 	def.Webhook.URL = echoSrv.URL + "/hooks/${PATH_TOKEN}"
@@ -130,20 +133,145 @@ func TestWebhookDriverHMACHeadersAndSecretRedaction(t *testing.T) {
 	if echoRes.Succeeded || echoRes.Retryable || echoRes.StatusCode != http.StatusBadRequest {
 		t.Fatalf("400 response classification = %+v", echoRes)
 	}
-	for _, secret := range []string{"tok_url_secret_abc", "bearer_secret_xyz", signingSecret} {
-		if strings.Contains(echoRes.Error, secret) {
-			t.Fatalf("error leaked secret %q: %q", secret, echoRes.Error)
+	if echoRes.Error != "HTTP 400 Bad Request (client error)" {
+		t.Fatalf("expected strictly local status diagnostic, got %q", echoRes.Error)
+	}
+	for _, forbidden := range []string{"tok_url_secret_abc", "tok_url_", "bearer_secret_xyz", signingSecret, signingSecret[:12], url.QueryEscape(signingSecret), "REMOTE_ECHO_SENTINEL"} {
+		if strings.Contains(echoRes.Error, forbidden) {
+			t.Fatalf("error leaked untrusted or secret fragment %q: %q", forbidden, echoRes.Error)
 		}
 	}
 
-	// Closed server transport error must also never leak expanded URL token.
+	// Closed server transport error must also use only local category text and never leak expanded URL token.
 	echoSrv.Close()
 	netRes := driver.Deliver(ctx, def, input)
 	if netRes.Succeeded || !netRes.Retryable {
 		t.Fatalf("closed server should be retryable transport failure: %+v", netRes)
 	}
-	if strings.Contains(netRes.Error, "tok_url_secret_abc") {
-		t.Fatalf("transport error leaked URL token: %q", netRes.Error)
+	if strings.Contains(netRes.Error, "tok_url_secret_abc") || strings.Contains(netRes.Error, echoSrv.URL) {
+		t.Fatalf("transport error leaked URL/token: %q", netRes.Error)
+	}
+	if !strings.HasPrefix(netRes.Error, "webhook ") {
+		t.Fatalf("expected local transport category, got %q", netRes.Error)
+	}
+}
+
+func TestWebhookDriverPersistedErrorNeverLeaksEncodedOrSplitSecrets(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	hooksDir := filepath.Join(root, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		urlToken      = "tok+secret/part=1234567890"
+		bearerSecret  = "bearer+secret/xyz=9876543210"
+		signingSecret = "whsec+signing/key=abcdef123456"
+	)
+	secretFile := filepath.Join(hooksDir, "sign.secret")
+	if err := os.WriteFile(secretFile, []byte(signingSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Echo raw, URL-encoded, partial, and 8 KiB boundary-straddling secret fragments in 400 response body.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		encodedURL := url.QueryEscape(urlToken)
+		encodedBearer := url.QueryEscape(bearerSecret)
+		encodedSign := url.QueryEscape(signingSecret)
+		boundaryPrefix := strings.Repeat("P", MaxErrorBodyBytes-len(encodedURL)-len(encodedBearer)-len(encodedSign)-32)
+		_, _ = io.WriteString(w, "err="+encodedURL+"|"+encodedBearer+"|"+encodedSign+"|"+boundaryPrefix+bearerSecret)
+	}))
+	defer srv.Close()
+
+	hookJSON := `{
+		"schema_version": 1,
+		"name": "secret-leak-check",
+		"mode": "webhook",
+		"match": {"events": ["task.moved"]},
+		"webhook": {
+			"url": "` + srv.URL + `/hooks/${HOOK_URL_TOK}",
+			"headers": {"Authorization": "Bearer ${HOOK_AUTH_TOK}"},
+			"signing": {"secret_file": "{def_dir}/sign.secret"}
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(hooksDir, "secret-leak-check.json"), []byte(hookJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := map[string]string{
+		"HOOK_URL_TOK":  urlToken,
+		"HOOK_AUTH_TOK": bearerSecret,
+	}
+	store, err := OpenStore(filepath.Join(root, DispatchDBName), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(root, hooksDir, LoadOptions{Role: HostRoleServer})
+	disp, err := NewDispatcher(DispatcherOptions{
+		Store:    store,
+		Registry: reg,
+		Webhook: NewWebhookDriver(WebhookDriverOptions{
+			AllowPrivateWebhookTargets: true,
+			LookupEnv:                  func(k string) (string, bool) { v, ok := env[k]; return v, ok },
+		}),
+		PollInterval:         25 * time.Millisecond,
+		RescanInterval:       time.Hour,
+		PruneInterval:        time.Hour,
+		CloseStoreOnShutdown: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := disp.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer disp.Shutdown(ctx)
+
+	if err := disp.EnsureTail(ctx, "local", "ep1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := disp.Ingest(ctx, "local", "ep1", []api.Event{{
+		EventID: "ep1:1",
+		Seq:     1,
+		Type:    api.EventTypeTaskMoved,
+		At:      time.Now().UTC(),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var deadDelivery Delivery
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "secret-leak-check", Status: DeliveryStatusDead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) == 1 {
+			deadDelivery = list[0]
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if deadDelivery.ID == 0 {
+		t.Fatal("delivery did not settle to dead in time")
+	}
+
+	dto := deadDelivery.ToAPI()
+	if dto.LastError != "HTTP 400 Bad Request (client error)" {
+		t.Fatalf("persisted DTO LastError = %q, want strictly local status text", dto.LastError)
+	}
+	forbidden := []string{
+		urlToken, urlToken[:10], url.QueryEscape(urlToken),
+		bearerSecret, bearerSecret[:10], url.QueryEscape(bearerSecret),
+		signingSecret, signingSecret[:10], url.QueryEscape(signingSecret),
+		"err=",
+	}
+	for _, s := range forbidden {
+		if strings.Contains(deadDelivery.LastError, s) || strings.Contains(dto.LastError, s) {
+			t.Fatalf("persisted delivery or DTO leaked %q: db=%q dto=%q", s, deadDelivery.LastError, dto.LastError)
+		}
 	}
 }
 

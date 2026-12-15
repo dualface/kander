@@ -19,6 +19,10 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
+// resolveAgentProgramIn is replaced only in tests to simulate platform-specific
+// program resolution (for example Windows PATH resolving a .cmd/.bat shim).
+var resolveAgentProgramIn = process.ResolveAgentProgramIn
+
 // ExecDriverOptions configures the direct OS exec delivery driver.
 type ExecDriverOptions struct {
 	// BaseEnv supplies the host base environment (for example process.Environ
@@ -73,6 +77,9 @@ func (d *ExecDriver) PreviewExec(def Definition, input DeliveryInput) (ExecPrevi
 		return ExecPreview{}, err
 	}
 	cmd0 := def.Exec.Command[0]
+	if isWindowsBatchPath(cmd0) {
+		return ExecPreview{}, fmt.Errorf("exec.command[0] %q is a Windows batch script; exec hooks require direct OS executables without a shell", cmd0)
+	}
 	if strings.Contains(cmd0, defDirPlaceholder) {
 		expanded, err := ExpandHookDefDirPath(def.DefinitionDir, cmd0)
 		if err != nil {
@@ -124,6 +131,13 @@ func (d *ExecDriver) Deliver(ctx context.Context, def Definition, input Delivery
 			Error:     fmt.Sprintf("executable %q not found", def.Exec.Command[0]),
 		}
 	}
+	if _, err := rejectBatchProgram(def.Exec.Command[0], prog); err != nil {
+		return DeliveryResult{
+			Retryable: false,
+			Duration:  d.now().Sub(start),
+			Error:     err.Error(),
+		}
+	}
 
 	cwd, err := resolveExecCWD(def, input.ProjectRoot, true)
 	if err != nil {
@@ -168,6 +182,13 @@ func (d *ExecDriver) Deliver(ctx context.Context, def Definition, input Delivery
 			Retryable: false,
 			Duration:  d.now().Sub(start),
 			Error:     fmt.Sprintf("build process invocation: %v", err),
+		}
+	}
+	if len(inv.ShellEnv) > 0 {
+		return DeliveryResult{
+			Retryable: false,
+			Duration:  d.now().Sub(start),
+			Error:     "refusing shell-wrapped process invocation for exec hook",
 		}
 	}
 
@@ -245,9 +266,13 @@ func (d *ExecDriver) Deliver(ctx context.Context, def Definition, input Delivery
 }
 
 // ResolveExecProgram resolves exec.command[0] against defDir (for "{def_dir}/...")
-// or pathList, refusing symlinks/reparse points and directory escapes for
-// "{def_dir}/..." paths.
+// or pathList, refusing symlinks/reparse points, directory escapes for
+// "{def_dir}/..." paths, and Windows batch (.cmd/.bat) scripts that would
+// require a shell interpreter.
 func ResolveExecProgram(defDir, cmd0, pathList string) (*process.AgentProgram, error) {
+	if isWindowsBatchPath(cmd0) {
+		return nil, fmt.Errorf("exec.command[0] %q is a Windows batch script; exec hooks require direct OS executables without a shell", cmd0)
+	}
 	if strings.Contains(cmd0, defDirPlaceholder) {
 		expanded, err := ExpandHookDefDirPath(defDir, cmd0)
 		if err != nil {
@@ -260,9 +285,9 @@ func ResolveExecProgram(defDir, cmd0, pathList string) (*process.AgentProgram, e
 		}
 		if file != nil {
 			_ = file.Close()
-			prog := process.ResolveAgentProgramIn(expanded, pathList)
-			if prog == nil {
-				return nil, nil
+			prog, err := rejectBatchProgram(cmd0, resolveAgentProgramIn(expanded, pathList))
+			if err != nil || prog == nil {
+				return nil, err
 			}
 			if prog.Path != expanded {
 				if err := verifyHookDefDirRegularFile(base, prog.Path); err != nil {
@@ -271,18 +296,28 @@ func ResolveExecProgram(defDir, cmd0, pathList string) (*process.AgentProgram, e
 			}
 			return prog, nil
 		}
-		// On Windows, a hook definition may omit .exe/.cmd/.bat; resolve and
-		// still verify the resolved file stays inside defDir and is regular.
-		prog := process.ResolveAgentProgramIn(expanded, pathList)
-		if prog == nil {
-			return nil, nil
+		// On Windows, a hook definition may omit .exe; resolve and still verify
+		// the resolved file stays inside defDir, is regular, and is not a batch script.
+		prog, err := rejectBatchProgram(cmd0, resolveAgentProgramIn(expanded, pathList))
+		if err != nil || prog == nil {
+			return nil, err
 		}
 		if err := verifyHookDefDirRegularFile(base, prog.Path); err != nil {
 			return nil, err
 		}
 		return prog, nil
 	}
-	return process.ResolveAgentProgramIn(cmd0, pathList), nil
+	return rejectBatchProgram(cmd0, resolveAgentProgramIn(cmd0, pathList))
+}
+
+func rejectBatchProgram(cmd0 string, prog *process.AgentProgram) (*process.AgentProgram, error) {
+	if prog == nil {
+		return nil, nil
+	}
+	if prog.Batch || isWindowsBatchPath(prog.Path) {
+		return nil, fmt.Errorf("exec.command[0] %q resolved to batch script %q; exec hooks require direct OS executables without a shell", cmd0, prog.Path)
+	}
+	return prog, nil
 }
 
 func verifyHookDefDirRegularFile(base, target string) error {
@@ -479,4 +514,24 @@ func formatTailError(prefix, tail string, limit int) string {
 		tail = raw
 	}
 	return sep + tail
+}
+
+func redactSecrets(text string, secrets []string) string {
+	if text == "" || len(secrets) == 0 {
+		return text
+	}
+	// Replace longer secrets first so substrings cannot partially unmask a longer secret.
+	ordered := slices.Clone(secrets)
+	slices.SortFunc(ordered, func(a, b string) int {
+		return len(b) - len(a)
+	})
+	ordered = slices.Compact(ordered)
+	out := text
+	for _, secret := range ordered {
+		if secret == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, secret, "<redacted>")
+	}
+	return out
 }

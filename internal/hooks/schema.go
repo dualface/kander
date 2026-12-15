@@ -555,6 +555,9 @@ func validateExecConfig(defDir string, e *ExecConfig, role HostRole) error {
 	if strings.TrimSpace(cmd0) == "" || !utf8.ValidString(cmd0) || strings.IndexFunc(cmd0, unicode.IsControl) >= 0 {
 		return errors.New("exec.command[0] must be a non-empty valid path or executable name")
 	}
+	if isWindowsBatchPath(cmd0) {
+		return fmt.Errorf("exec.command[0] %q is a Windows batch script; exec hooks require direct OS executables without a shell", cmd0)
+	}
 	if strings.Contains(cmd0, defDirPlaceholder) {
 		if _, err := ExpandHookDefDirPath(defDir, cmd0); err != nil {
 			return fmt.Errorf("exec.command[0]: %w", err)
@@ -661,6 +664,19 @@ func validateRetryConfig(mode string, r *RetryConfig) error {
 		}
 	}
 	return nil
+}
+
+func isWindowsBatchPath(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	base := trimmed
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
+	ext := strings.ToLower(filepath.Ext(base))
+	return ext == ".cmd" || ext == ".bat"
 }
 
 func isReservedWebhookHeader(name string) bool {
