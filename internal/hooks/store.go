@@ -266,6 +266,9 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 		if err := verifyDispatchSchema(context.Background(), writer, absPath); err != nil {
 			return nil, errors.Join(err, writer.Close())
 		}
+		if err := ensureDeliveriesModeColumn(context.Background(), writer); err != nil {
+			return nil, errors.Join(err, writer.Close())
+		}
 	}
 
 	reader, err := openDispatchReaderDB(absPath, false)
@@ -700,7 +703,67 @@ func verifyDispatchSchema(ctx context.Context, q sqlQueryRunner, path string) er
 			return err
 		}
 	}
+	cols, err := inspectDeliveriesColumns(ctx, q)
+	if err != nil {
+		if isSQLiteCorrupt(err) {
+			return corruptDBError(path, err.Error())
+		}
+		return err
+	}
+	for _, col := range []string{
+		"id", "server_key", "hook_name", "dedupe_key", "event_id", "seq",
+		"event_type", "project_id", "payload", "status", "attempts",
+		"max_attempts", "next_attempt_at_ns", "last_status_code",
+		"last_error", "created_at_ns", "updated_at_ns",
+	} {
+		if !cols[col] {
+			return corruptDBError(path, fmt.Sprintf("deliveries column %s is missing", col))
+		}
+	}
 	return nil
+}
+
+func inspectDeliveriesColumns(ctx context.Context, q sqlQueryRunner) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, "PRAGMA table_info(deliveries)")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return cols, nil
+}
+
+// ensureDeliveriesModeColumn adds the deliveries.mode column in place when
+// opening an older Schema v1 database created prior to per-delivery mode
+// binding, preserving all existing cursors and delivery history.
+func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB) error {
+	cols, err := inspectDeliveriesColumns(ctx, db)
+	if err != nil {
+		return err
+	}
+	if cols["mode"] {
+		return nil
+	}
+	_, err = db.ExecContext(ctx, "ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT ''")
+	return err
 }
 
 func initDispatchSchema(ctx context.Context, db *sql.DB, now time.Time) error {

@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -609,4 +610,111 @@ func TestOpenStoreRejectsOverlyPermissiveExistingDBOnUnix(t *testing.T) {
 		t.Fatalf("OpenStore after chmod 0600: %v", err)
 	}
 	_ = reopened.Close()
+}
+
+func TestStoreMigratesLegacySchemaV1MissingModeColumn(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), DispatchDBName)
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+
+	// Construct a legacy Round-1 Schema v1 dispatch.sqlite without the deliveries.mode column.
+	if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sql.Open("sqlite", dispatchSQLiteURI(dbPath, "mode=rw&_pragma=journal_mode(WAL)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacyDDL = `
+CREATE TABLE dispatch_meta (
+	id             INTEGER PRIMARY KEY CHECK (id = 1),
+	schema_version INTEGER NOT NULL,
+	created_at     TEXT    NOT NULL
+);
+CREATE TABLE hook_cursors (
+	server_key    TEXT    NOT NULL,
+	hook_name     TEXT    NOT NULL,
+	epoch         TEXT    NOT NULL,
+	last_seq      INTEGER NOT NULL,
+	reset_count   INTEGER NOT NULL DEFAULT 0,
+	last_reset_at TEXT    NOT NULL DEFAULT '',
+	updated_at    TEXT    NOT NULL,
+	updated_at_ns INTEGER NOT NULL,
+	PRIMARY KEY (server_key, hook_name)
+);
+CREATE TABLE deliveries (
+	id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	server_key         TEXT    NOT NULL,
+	hook_name          TEXT    NOT NULL,
+	dedupe_key         TEXT    NOT NULL,
+	event_id           TEXT    NOT NULL,
+	seq                INTEGER NOT NULL,
+	event_type         TEXT    NOT NULL,
+	project_id         TEXT    NOT NULL DEFAULT '',
+	payload            TEXT    NOT NULL,
+	status             TEXT    NOT NULL,
+	attempts           INTEGER NOT NULL DEFAULT 0,
+	max_attempts       INTEGER NOT NULL,
+	next_attempt_at_ns INTEGER NOT NULL DEFAULT 0,
+	last_status_code   INTEGER NOT NULL DEFAULT 0,
+	last_error         TEXT    NOT NULL DEFAULT '',
+	created_at_ns      INTEGER NOT NULL,
+	updated_at_ns      INTEGER NOT NULL,
+	UNIQUE (server_key, hook_name, dedupe_key)
+);`
+	if _, err := rawDB.ExecContext(ctx, legacyDDL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "INSERT INTO dispatch_meta (id, schema_version, created_at) VALUES (1, 1, ?)", now.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, updated_at, updated_at_ns) VALUES ('local', 'legacy-hook', 'ep1', 5, ?, ?)", now.Format(time.RFC3339Nano), now.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "INSERT INTO deliveries (server_key, hook_name, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, created_at_ns, updated_at_ns) VALUES ('local', 'legacy-hook', 'ep1:5', 'ep1:5', 5, 'task.moved', '{}', 'succeeded', 1, 5, ?, ?)", now.UnixNano(), now.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. InspectReadOnly must read the legacy Schema v1 database cleanly with zero writes.
+	beforeBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := InspectReadOnly(ctx, dbPath, InspectOptions{ServerKey: "local"})
+	if err != nil || !snap.Exists || len(snap.Cursors) != 1 || len(snap.Deliveries) != 1 || snap.Deliveries[0].EventID != "ep1:5" {
+		t.Fatalf("InspectReadOnly legacy schema v1 = (%+v, %v)", snap, err)
+	}
+	afterBytes, _ := os.ReadFile(dbPath)
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatal("InspectReadOnly modified legacy schema v1 database bytes")
+	}
+
+	// 2. OpenStore migrates the missing mode column in place while preserving history.
+	store, err := OpenStore(dbPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("OpenStore legacy schema v1 migration failed: %v", err)
+	}
+	defer store.Close()
+
+	if _, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"legacy-hook": 6}, []IngestEntry{{
+		HookName:    "legacy-hook",
+		Mode:        ModeWebhook,
+		Event:       api.Event{EventID: "ep1:6", Seq: 6, Type: api.EventTypeTaskMoved, At: now},
+		MaxAttempts: 5,
+	}}); err != nil {
+		t.Fatalf("IngestBatch after migration failed: %v", err)
+	}
+	list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "legacy-hook", Limit: 10})
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListDeliveries after migration = (%+v, %v), want 2 preserved+new rows", list, err)
+	}
+	if list[0].EventID != "ep1:6" || list[0].Mode != ModeWebhook || list[1].EventID != "ep1:5" || list[1].Mode != "" {
+		t.Fatalf("unexpected rows after migration: %+v", list)
+	}
 }

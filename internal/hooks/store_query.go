@@ -140,6 +140,10 @@ func InspectReadOnly(ctx context.Context, dbPath string, opts InspectOptions) (R
 		if err := verifyDispatchSchema(ctx, q, absPath); err != nil {
 			return err
 		}
+		cols, err := inspectDeliveriesColumns(ctx, q)
+		if err != nil {
+			return err
+		}
 
 		cursors, err := queryCursors(ctx, q, opts.ServerKey)
 		if err != nil {
@@ -149,13 +153,13 @@ func InspectReadOnly(ctx context.Context, dbPath string, opts InspectOptions) (R
 		if err != nil {
 			return err
 		}
-		deliveries, hasMore, nextBeforeID, err := queryDeliveries(ctx, q, DeliveryFilter{
+		deliveries, hasMore, nextBeforeID, err := queryDeliveriesWithMode(ctx, q, DeliveryFilter{
 			ServerKey: opts.ServerKey,
 			HookName:  opts.HookName,
 			Status:    opts.Status,
 			BeforeID:  opts.BeforeID,
 			Limit:     opts.Limit,
-		})
+		}, cols["mode"])
 		if err != nil {
 			return err
 		}
@@ -345,6 +349,10 @@ func (s *Store) pruneExcessBatch(ctx context.Context, status string, maxRows int
 }
 
 func queryDeliveries(ctx context.Context, q sqlQueryRunner, filter DeliveryFilter) ([]Delivery, bool, int64, error) {
+	return queryDeliveriesWithMode(ctx, q, filter, true)
+}
+
+func queryDeliveriesWithMode(ctx context.Context, q sqlQueryRunner, filter DeliveryFilter, hasModeCol bool) ([]Delivery, bool, int64, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = DefaultDeliveryListLimit
@@ -377,7 +385,11 @@ func queryDeliveries(ctx context.Context, q sqlQueryRunner, filter DeliveryFilte
 		args = append(args, filter.BeforeID)
 	}
 
-	query := `SELECT id, server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
+	modeExpr := "mode"
+	if !hasModeCol {
+		modeExpr = "''"
+	}
+	query := `SELECT id, server_key, hook_name, ` + modeExpr + `, dedupe_key, event_id, seq, event_type, project_id,
 	                 payload, status, attempts, max_attempts, next_attempt_at_ns,
 	                 last_status_code, last_error, created_at_ns, updated_at_ns
 	          FROM deliveries`
