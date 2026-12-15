@@ -427,9 +427,17 @@ func TestDispatcherHotReloadDuringBacklogStartsFromHeadSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Now trigger Reload (which runs syncTailCursors using headSeq=100) and ingest
-	// more historical catch-up seq=13..100; hot-uninitialized MUST still skip them!
+	// Now trigger Reload (which schedules async tail sync using headSeq=100) and
+	// wait for the cursor to initialize, then ingest more historical catch-up
+	// seq=13..100; hot-uninitialized MUST still skip them!
 	disp.Reload()
+	reloadDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(reloadDeadline) {
+		if cur, found, err := store.GetCursor(ctx, "local", "hot-uninitialized"); err == nil && found && cur.LastSeq == 100 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	cur, found, err := store.GetCursor(ctx, "local", "hot-uninitialized")
 	if err != nil || !found || cur.LastSeq != 100 {
 		t.Fatalf("hot-uninitialized cursor = (%+v, found=%v, err=%v), want last_seq=100", cur, found, err)

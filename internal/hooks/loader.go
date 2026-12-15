@@ -48,6 +48,7 @@ type Registry struct {
 	dir         string
 	opts        LoadOptions
 	loaded      bool
+	version     uint64
 	fingerprint hookDirFingerprint
 	active      []Definition
 	activeBy    map[string]Definition
@@ -114,6 +115,13 @@ func (r *Registry) Reports() []LoadReport {
 // Active returns detached copies of all active valid hook definitions in
 // sorted name order, performing an initial load if needed.
 func (r *Registry) Active() []Definition {
+	defs, _ := r.ActiveSnapshot()
+	return defs
+}
+
+// ActiveSnapshot returns detached copies of all active valid hook definitions
+// along with the monotonic registry version that produced them.
+func (r *Registry) ActiveSnapshot() ([]Definition, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.loaded {
@@ -124,7 +132,15 @@ func (r *Registry) Active() []Definition {
 	for i, def := range r.active {
 		out[i] = def.Clone()
 	}
-	return out
+	return out, r.version
+}
+
+// Version returns the monotonic version counter incremented on every registry
+// load or reload.
+func (r *Registry) Version() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.version
 }
 
 // Lookup returns a detached copy of the active hook definition for name.
@@ -209,6 +225,7 @@ func (r *Registry) applyScanLocked(fp hookDirFingerprint, listed listedHookDir) 
 	r.reports = reports
 	r.fingerprint = fp
 	r.loaded = true
+	r.version++
 }
 
 func loadHookDefinitions(root, dir string, listed listedHookDir, opts LoadOptions) ([]Definition, map[string]Definition, []LoadReport) {

@@ -11,6 +11,9 @@ import (
 const (
 	settlementRetryInitial = 50 * time.Millisecond
 	settlementRetryMax     = 2 * time.Second
+
+	tailSyncRetryInitial = 50 * time.Millisecond
+	tailSyncRetryMax     = 5 * time.Second
 )
 
 type deliverySettlementKind int
@@ -19,6 +22,7 @@ const (
 	settlementSucceeded deliverySettlementKind = iota
 	settlementRetry
 	settlementDead
+	settlementRelease
 )
 
 type pendingSettlement struct {
@@ -136,35 +140,139 @@ func (d *Dispatcher) applySettlement(ctx context.Context, s pendingSettlement) e
 		return d.store.MarkSucceeded(ctx, s.deliveryID, s.statusCode)
 	case settlementRetry:
 		return d.store.MarkRetry(ctx, s.deliveryID, s.nextAttempt, s.statusCode, s.lastErr)
+	case settlementRelease:
+		return d.store.ReleaseClaimed(ctx, s.deliveryID)
 	default:
 		return d.store.MarkDead(ctx, s.deliveryID, s.statusCode, s.lastErr)
 	}
 }
 
-func (d *Dispatcher) syncTailCursors(ctx context.Context) {
+func (d *Dispatcher) requestTailSync(immediate bool) {
 	if d.streamHeads == nil {
 		return
+	}
+	d.stateMu.Lock()
+	if immediate {
+		d.tailSyncPending = true
+		d.tailSyncAttempts = 0
+		d.tailSyncNextRetryAt = time.Time{}
+		if d.tailSyncInFlight {
+			d.tailSyncDirty = true
+		}
+	} else if !d.tailSyncPending {
+		d.tailSyncPending = true
+		d.tailSyncNextRetryAt = time.Time{}
+		if d.tailSyncInFlight {
+			d.tailSyncDirty = true
+		}
+	}
+	d.stateMu.Unlock()
+	if !d.shuttingDown.Load() {
+		d.Wake()
+	}
+}
+
+func (d *Dispatcher) maybeLaunchTailSync(claimCtx context.Context) {
+	if d.streamHeads == nil || claimCtx.Err() != nil {
+		return
+	}
+	now := d.now().UTC()
+	d.stateMu.Lock()
+	if !d.tailSyncPending || d.tailSyncInFlight {
+		d.stateMu.Unlock()
+		return
+	}
+	if !d.tailSyncNextRetryAt.IsZero() && d.tailSyncNextRetryAt.After(now) {
+		d.stateMu.Unlock()
+		return
+	}
+	d.tailSyncInFlight = true
+	d.tailSyncDirty = false
+	d.stateMu.Unlock()
+
+	d.tailSyncWG.Go(func() {
+		d.runTailSyncPass(claimCtx)
+	})
+}
+
+func (d *Dispatcher) runTailSyncPass(claimCtx context.Context) {
+	syncCtx, cancel := context.WithTimeout(claimCtx, d.streamHeadTimeout)
+	err := d.syncTailCursors(syncCtx)
+	cancel()
+
+	d.stateMu.Lock()
+	d.tailSyncInFlight = false
+	if claimCtx.Err() != nil || errors.Is(err, ErrStoreClosed) {
+		d.stateMu.Unlock()
+		return
+	}
+	if err != nil {
+		d.tailSyncPending = true
+		d.tailSyncAttempts++
+		shift := min(d.tailSyncAttempts-1, 7)
+		backoff := min(tailSyncRetryInitial<<shift, tailSyncRetryMax)
+		d.tailSyncNextRetryAt = d.now().UTC().Add(backoff)
+		d.tailSyncDirty = false
+	} else if d.tailSyncDirty {
+		d.tailSyncPending = true
+		d.tailSyncAttempts = 0
+		d.tailSyncNextRetryAt = time.Time{}
+		d.tailSyncDirty = false
+	} else {
+		d.tailSyncPending = false
+		d.tailSyncAttempts = 0
+		d.tailSyncNextRetryAt = time.Time{}
+	}
+	d.stateMu.Unlock()
+
+	if !d.shuttingDown.Load() {
+		d.Wake()
+	}
+}
+
+func (d *Dispatcher) syncTailCursors(ctx context.Context) error {
+	if d.streamHeads == nil {
+		return nil
 	}
 	heads, err := d.streamHeads(ctx)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
 			d.logger.Warn("query stream heads for hook tail cursor initialization failed", "error", err)
 		}
-		return
+		return err
 	}
+	var firstErr error
 	for _, h := range heads {
 		if strings.TrimSpace(h.Epoch) == "" {
 			continue
 		}
-		if err := d.EnsureTail(ctx, h.ServerKey, h.Epoch, h.HeadSeq); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
-			d.logger.Warn("initialize hook tail cursor failed", "server_key", h.ServerKey, "error", err)
+		if err := d.EnsureTail(ctx, h.ServerKey, h.Epoch, h.HeadSeq); err != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
+				d.logger.Warn("initialize hook tail cursor failed", "server_key", h.ServerKey, "error", err)
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
+	return firstErr
+}
+
+func (d *Dispatcher) syncedModeVersion() uint64 {
+	d.modeSyncMu.Lock()
+	defer d.modeSyncMu.Unlock()
+	return d.lastModeSyncVer
 }
 
 func (d *Dispatcher) failMismatchedModeDeliveries(ctx context.Context) {
-	defs := d.registry.Active()
+	d.modeSyncMu.Lock()
+	defer d.modeSyncMu.Unlock()
+
+	defs, ver := d.registry.ActiveSnapshot()
 	if len(defs) == 0 {
+		if d.registry.Version() == ver {
+			d.lastModeSyncVer = ver
+		}
 		return
 	}
 	activeModes := make(map[string]string, len(defs))
@@ -177,6 +285,9 @@ func (d *Dispatcher) failMismatchedModeDeliveries(ctx context.Context) {
 			d.logger.Warn("stop mode-mismatched hook deliveries failed", "error", err)
 		}
 		return
+	}
+	if d.registry.Version() == ver {
+		d.lastModeSyncVer = ver
 	}
 	if stopped > 0 {
 		d.logger.Warn("marked queued hook deliveries dead after hook mode change", "count", stopped)

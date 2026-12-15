@@ -26,6 +26,10 @@ const (
 	DefaultPruneInterval = 15 * time.Minute
 	// DefaultPollInterval is the fallback polling interval for due retry_wait rows.
 	DefaultPollInterval = 1 * time.Second
+	// DefaultStreamHeadTimeout bounds each asynchronous StreamHeads tail-sync call.
+	DefaultStreamHeadTimeout = 5 * time.Second
+
+	maxClaimSnapshotRetries = 3
 )
 
 // StreamHead identifies the authoritative head sequence of one event stream so
@@ -55,6 +59,7 @@ type DispatcherOptions struct {
 	ProjectRoot             ProjectRootResolver
 	ServerURL               func(serverKey string) string
 	StreamHeads             func(ctx context.Context) ([]StreamHead, error)
+	StreamHeadTimeout       time.Duration
 	Logger                  *slog.Logger
 	Now                     func() time.Time
 	JitterSource            func() float64
@@ -77,6 +82,7 @@ type Dispatcher struct {
 	projectRoot          ProjectRootResolver
 	serverURL            func(string) string
 	streamHeads          func(context.Context) ([]StreamHead, error)
+	streamHeadTimeout    time.Duration
 	logger               *slog.Logger
 	now                  func() time.Time
 	jitter               func() float64
@@ -91,12 +97,23 @@ type Dispatcher struct {
 	deliveryCancel context.CancelFunc
 	loopWG         sync.WaitGroup
 	workerWG       sync.WaitGroup
+	tailSyncWG     sync.WaitGroup
 
-	stateMu            sync.Mutex
-	inFlightTotal      int
-	inFlightByHook     map[string]int
-	pendingSettlements map[int64]pendingSettlementEntry
-	shuttingDown       atomic.Bool
+	modeSyncMu      sync.Mutex
+	lastModeSyncVer uint64
+
+	stateMu             sync.Mutex
+	inFlightTotal       int
+	inFlightByHook      map[string]int
+	pendingSettlements  map[int64]pendingSettlementEntry
+	tailSyncPending     bool
+	tailSyncInFlight    bool
+	tailSyncDirty       bool
+	tailSyncNextRetryAt time.Time
+	tailSyncAttempts    int
+	shuttingDown        atomic.Bool
+
+	beforeClaimHook func() // test-only interleaving seam before ClaimDue
 }
 
 // NewDispatcher validates opts, performs an initial hook registry load, and
@@ -144,6 +161,7 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 		projectRoot:          opts.ProjectRoot,
 		serverURL:            opts.ServerURL,
 		streamHeads:          opts.StreamHeads,
+		streamHeadTimeout:    cmp.Or(opts.StreamHeadTimeout, DefaultStreamHeadTimeout),
 		logger:               logger,
 		now:                  now,
 		jitter:               jitter,
@@ -190,7 +208,7 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 		)
 	}
 	d.failMismatchedModeDeliveries(ctx)
-	d.syncTailCursors(ctx)
+	d.requestTailSync(true)
 
 	claimCtx, claimCancel := context.WithCancel(ctx)
 	deliveryCtx, deliveryCancel := context.WithCancel(context.Background())
@@ -240,6 +258,16 @@ func (d *Dispatcher) Shutdown(ctx context.Context) error {
 				deliveryCancel()
 			}
 			<-workersDone
+		}
+
+		tailDone := make(chan struct{})
+		go func() {
+			d.tailSyncWG.Wait()
+			close(tailDone)
+		}()
+		select {
+		case <-tailDone:
+		case <-ctx.Done():
 		}
 	}
 	if deliveryCancel != nil {
@@ -320,6 +348,7 @@ func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events
 
 	cursorUpdates := make(map[string]uint64, len(defs))
 	var entries []IngestEntry
+	sawUninitialized := false
 	for _, def := range defs {
 		if !def.IsEnabled() {
 			continue
@@ -328,6 +357,7 @@ func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events
 		if !hasCur {
 			// Require explicit tail initialization before matching any batch so
 			// a hook hot-loaded during backlog catch-up never receives old events.
+			sawUninitialized = true
 			continue
 		}
 		hookMaxSeq := maxSeq
@@ -349,6 +379,10 @@ func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events
 				})
 			}
 		}
+	}
+
+	if sawUninitialized {
+		d.requestTailSync(false)
 	}
 
 	if len(cursorUpdates) == 0 && len(entries) == 0 {
@@ -400,9 +434,9 @@ func (d *Dispatcher) MinPinnedSeq(ctx context.Context, serverKey, epoch string, 
 }
 
 // Reload forces an immediate full reload of the hooks directory, stops queued
-// deliveries incompatible with changed hook modes, initializes tail cursors
-// for newly added hooks when StreamHeads is configured, wakes the scheduler,
-// and returns (loadedCount, failedCount, reports).
+// deliveries incompatible with changed hook modes, schedules asynchronous tail
+// cursor initialization for newly added hooks when StreamHeads is configured,
+// wakes the scheduler, and returns (loadedCount, failedCount, reports).
 func (d *Dispatcher) Reload() (loaded int, failed int, reports []LoadReport) {
 	reports = d.registry.Load()
 	for _, rep := range reports {
@@ -415,7 +449,7 @@ func (d *Dispatcher) Reload() (loaded int, failed int, reports []LoadReport) {
 	opCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	d.failMismatchedModeDeliveries(opCtx)
-	d.syncTailCursors(opCtx)
+	d.requestTailSync(true)
 	d.Wake()
 	return loaded, failed, reports
 }
@@ -554,9 +588,11 @@ func (d *Dispatcher) loop(claimCtx, deliveryCtx context.Context) {
 		case <-claimCtx.Done():
 			return
 		case <-d.wakeCh:
+			d.maybeLaunchTailSync(claimCtx)
 			d.dispatchAvailable(claimCtx, deliveryCtx)
 			resetPoll()
 		case <-pollTimer.C:
+			d.maybeLaunchTailSync(claimCtx)
 			d.dispatchAvailable(claimCtx, deliveryCtx)
 			resetPoll()
 		case <-rescanTicker.C:
@@ -568,7 +604,8 @@ func (d *Dispatcher) loop(claimCtx, deliveryCtx context.Context) {
 					}
 				}
 				d.failMismatchedModeDeliveries(claimCtx)
-				d.syncTailCursors(claimCtx)
+				d.requestTailSync(true)
+				d.maybeLaunchTailSync(claimCtx)
 				d.dispatchAvailable(claimCtx, deliveryCtx)
 				resetPoll()
 			}
@@ -595,6 +632,18 @@ func (d *Dispatcher) nextPollDelay(ctx context.Context) time.Duration {
 			wait = min(wait, until)
 		}
 	}
+	if d.streamHeads != nil && d.tailSyncPending && !d.tailSyncInFlight {
+		if d.tailSyncNextRetryAt.IsZero() {
+			wait = min(wait, 10*time.Millisecond)
+		} else {
+			until := d.tailSyncNextRetryAt.Sub(now)
+			if until <= 0 {
+				wait = min(wait, 10*time.Millisecond)
+			} else {
+				wait = min(wait, until)
+			}
+		}
+	}
 	d.stateMu.Unlock()
 
 	dueAt, hasDue, err := d.store.NextDueAt(ctx)
@@ -614,75 +663,135 @@ func (d *Dispatcher) dispatchAvailable(claimCtx, deliveryCtx context.Context) {
 	}
 	d.flushPendingSettlements(claimCtx, false)
 
-	defs := d.registry.Active()
-	if len(defs) == 0 {
-		return
-	}
+	for range maxClaimSnapshotRetries {
+		if claimCtx.Err() != nil {
+			return
+		}
+		defs, snapVer := d.registry.ActiveSnapshot()
+		if snapVer != d.syncedModeVersion() {
+			d.failMismatchedModeDeliveries(claimCtx)
+			defs, snapVer = d.registry.ActiveSnapshot()
+		}
+		if len(defs) == 0 {
+			return
+		}
 
-	defByName := make(map[string]Definition, len(defs))
-	allowed := make(map[string]int, len(defs))
-	strictOrder := make(map[string]bool)
+		defByName := make(map[string]Definition, len(defs))
+		allowed := make(map[string]int, len(defs))
+		strictOrder := make(map[string]bool)
+		hookModes := make(map[string]string, len(defs))
 
-	d.stateMu.Lock()
-	globalAvail := d.maxConcurrent - d.inFlightTotal
-	if globalAvail <= 0 {
+		d.stateMu.Lock()
+		globalAvail := d.maxConcurrent - d.inFlightTotal
+		if globalAvail <= 0 {
+			d.stateMu.Unlock()
+			return
+		}
+		for _, def := range defs {
+			if !def.IsEnabled() {
+				continue
+			}
+			defByName[def.Name] = def
+			hookModes[def.Name] = def.Mode
+			conc := def.EffectiveConcurrency()
+			avail := conc - d.inFlightByHook[def.Name]
+			if avail > 0 {
+				allowed[def.Name] = avail
+			}
+			if conc == 1 {
+				strictOrder[def.Name] = true
+			}
+		}
 		d.stateMu.Unlock()
-		return
-	}
-	for _, def := range defs {
-		if !def.IsEnabled() {
-			continue
-		}
-		defByName[def.Name] = def
-		conc := def.EffectiveConcurrency()
-		avail := conc - d.inFlightByHook[def.Name]
-		if avail > 0 {
-			allowed[def.Name] = avail
-		}
-		if conc == 1 {
-			strictOrder[def.Name] = true
-		}
-	}
-	d.stateMu.Unlock()
 
-	if len(allowed) == 0 {
-		return
-	}
-
-	claimed, err := d.store.ClaimDue(claimCtx, ClaimDueOptions{
-		Limit:            globalAvail,
-		Now:              d.now().UTC(),
-		AllowedHooks:     allowed,
-		StrictOrderHooks: strictOrder,
-	})
-	if err != nil {
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
-			d.logger.Warn("claim due hook deliveries failed", "error", err)
+		if len(allowed) == 0 {
+			return
 		}
-		return
-	}
-	if len(claimed) == 0 {
-		return
-	}
 
+		if d.beforeClaimHook != nil {
+			d.beforeClaimHook()
+		}
+
+		claimed, err := d.store.ClaimDue(claimCtx, ClaimDueOptions{
+			Limit:            globalAvail,
+			Now:              d.now().UTC(),
+			AllowedHooks:     allowed,
+			StrictOrderHooks: strictOrder,
+			HookModes:        hookModes,
+		})
+		if err != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
+				d.logger.Warn("claim due hook deliveries failed", "error", err)
+			}
+			return
+		}
+
+		if d.registry.Version() != snapVer {
+			if len(claimed) == 0 {
+				// Reload happened while holding a stale snapshot; retry immediately
+				// with the fresh definition snapshot so valid new deliveries claim.
+				continue
+			}
+			freshDefs, freshVer := d.registry.ActiveSnapshot()
+			freshByName := make(map[string]Definition, len(freshDefs))
+			for _, def := range freshDefs {
+				if def.IsEnabled() {
+					freshByName[def.Name] = def
+				}
+			}
+			d.dispatchClaimed(deliveryCtx, claimed, freshByName, freshVer)
+			if !d.shuttingDown.Load() {
+				d.Wake()
+			}
+			return
+		}
+
+		if len(claimed) == 0 {
+			return
+		}
+		d.dispatchClaimed(deliveryCtx, claimed, defByName, snapVer)
+		return
+	}
+	if !d.shuttingDown.Load() {
+		d.Wake()
+	}
+}
+
+func (d *Dispatcher) dispatchClaimed(deliveryCtx context.Context, claimed []Delivery, defByName map[string]Definition, snapVer uint64) {
 	for _, del := range claimed {
 		def, ok := defByName[del.HookName]
 		if !ok {
-			d.settleDelivery(pendingSettlement{
-				deliveryID: del.ID,
-				hookName:   del.HookName,
-				kind:       settlementDead,
-				lastErr:    "hook definition is no longer active",
-			})
+			if d.registry.Version() != snapVer {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementRelease,
+				})
+			} else {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementDead,
+					lastErr:    "hook definition is no longer active",
+				})
+			}
 			continue
 		}
 		if del.Mode != "" && del.Mode != def.Mode {
-			d.settleDelivery(pendingSettlement{
-				deliveryID: del.ID,
-				hookName:   del.HookName,
-				kind:       settlementDead,
-				lastErr:    fmt.Sprintf("hook mode changed from %q to %q since enqueue", del.Mode, def.Mode),
-			})
+			if d.registry.Version() != snapVer {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementRelease,
+				})
+			} else {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementDead,
+					lastErr:    fmt.Sprintf("hook mode changed from %q to %q since enqueue", del.Mode, def.Mode),
+				})
+			}
 			continue
 		}
 		d.stateMu.Lock()

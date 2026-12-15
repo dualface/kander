@@ -27,6 +27,11 @@ type ClaimDueOptions struct {
 	Now              time.Time
 	AllowedHooks     map[string]int
 	StrictOrderHooks map[string]bool
+	// HookModes optionally constrains claiming for each hook_name to deliveries
+	// whose persisted mode is empty or equals the expected active mode, so a
+	// stale scheduler snapshot never claims or kills valid deliveries enqueued
+	// under a newly reloaded driver mode.
+	HookModes map[string]string
 }
 
 // DeliveryFilter filters ListDeliveries and InspectReadOnly delivery queries.
@@ -427,12 +432,14 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	remainingPerHook := maps.Clone(opts.AllowedHooks)
 	perPairCandidates := make([][]Delivery, len(pairs))
 	for i, p := range pairs {
+		expectedMode := opts.HookModes[p.hookName]
 		if opts.StrictOrderHooks[p.hookName] {
 			row, found, err := queryEarliestActiveDelivery(ctx, tx, p.serverKey, p.hookName)
 			if err != nil {
 				return nil, err
 			}
-			if found && row.Status != DeliveryStatusRunning && (row.NextAttemptAt.IsZero() || !row.NextAttemptAt.After(now)) {
+			modeOK := expectedMode == "" || row.Mode == "" || row.Mode == expectedMode
+			if found && modeOK && row.Status != DeliveryStatusRunning && (row.NextAttemptAt.IsZero() || !row.NextAttemptAt.After(now)) {
 				perPairCandidates[i] = []Delivery{row}
 			}
 			continue
@@ -451,9 +458,10 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 			        last_status_code, last_error, created_at_ns, updated_at_ns
 			 FROM deliveries
 			 WHERE server_key = ? AND hook_name = ? AND status IN (?, ?) AND next_attempt_at_ns <= ?
+			   AND (? = '' OR mode = '' OR mode = ?)
 			 ORDER BY next_attempt_at_ns ASC, seq ASC, id ASC
 			 LIMIT ?`,
-			p.serverKey, p.hookName, DeliveryStatusPending, DeliveryStatusRetryWait, nowNS, pairCap,
+			p.serverKey, p.hookName, DeliveryStatusPending, DeliveryStatusRetryWait, nowNS, expectedMode, expectedMode, pairCap,
 		)
 		if err != nil {
 			return nil, err
@@ -510,11 +518,12 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 
 	claimed := make([]Delivery, 0, len(selected))
 	for _, d := range selected {
+		expectedMode := opts.HookModes[d.HookName]
 		res, err := tx.ExecContext(ctx,
 			`UPDATE deliveries
 			 SET status = ?, attempts = attempts + 1, updated_at_ns = ?
-			 WHERE id = ? AND status IN (?, ?)`,
-			DeliveryStatusRunning, nowNS, d.ID, DeliveryStatusPending, DeliveryStatusRetryWait,
+			 WHERE id = ? AND status IN (?, ?) AND (? = '' OR mode = '' OR mode = ?)`,
+			DeliveryStatusRunning, nowNS, d.ID, DeliveryStatusPending, DeliveryStatusRetryWait, expectedMode, expectedMode,
 		)
 		if err != nil {
 			return nil, err
@@ -632,6 +641,30 @@ func (s *Store) MarkDead(ctx context.Context, id int64, statusCode int, lastErr 
 		 SET status = ?, next_attempt_at_ns = 0, last_status_code = ?, last_error = ?, updated_at_ns = ?
 		 WHERE id = ?`,
 		DeliveryStatusDead, statusCode, truncateErrorText(lastErr, MaxErrorBodyBytes), nowNS, id,
+	)
+	return err
+}
+
+// ReleaseClaimed returns a claimed running delivery back to pending without
+// consuming an attempt, used when a definition snapshot became stale before
+// execution began.
+func (s *Store) ReleaseClaimed(ctx context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return ErrStoreClosed
+	}
+	if s.beforeMarkHook != nil {
+		if err := s.beforeMarkHook(DeliveryStatusPending, id); err != nil {
+			return err
+		}
+	}
+	nowNS := s.now().UTC().UnixNano()
+	_, err := s.writer.ExecContext(ctx,
+		`UPDATE deliveries
+		 SET status = ?, attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END, updated_at_ns = ?
+		 WHERE id = ? AND status = ?`,
+		DeliveryStatusPending, nowNS, id, DeliveryStatusRunning,
 	)
 	return err
 }
