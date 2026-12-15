@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -618,6 +619,10 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 	})
 	if err != nil {
 		return "", err
+	}
+	if overlay != nil {
+		clear(overlay)
+		maps.Copy(overlay, overlayTree.objectMap())
 	}
 	return abs, nil
 }

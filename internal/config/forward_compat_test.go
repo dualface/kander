@@ -825,4 +825,29 @@ func TestDisplayAndTreeDirectConversion(t *testing.T) {
 		_, hasGhost := layered.Display.Agents["ghost"]
 		testassert.False(t, hasGhost)
 	})
+
+	t.Run("SaveOverlayIfUnchanged syncs normalized overlay back on success and leaves caller untouched on failure", func(t *testing.T) {
+		r := setupRepoScope(t)
+		draft := map[string]any{
+			"review_stages": map[string]any{"PM": "skip"},
+			"install_rules": true,
+		}
+		_, err := SaveOverlayIfUnchanged(r.overlay, draft, map[string]any{})
+		testassert.NoErr(t, err, "first SaveOverlayIfUnchanged")
+		testassert.False(t, OverlayHas(draft, "install_rules"), "retired key must be dropped from caller overlay")
+		testassert.False(t, OverlayHas(draft, "review_stages", "PM"), "legacy role must be folded in caller overlay")
+		pmqa, ok := OverlayGet(draft, "review_stages", "PMQA")
+		testassert.True(t, ok)
+		testassert.Eq(t, pmqa, any("skip"))
+
+		baseline := CloneOverlay(draft)
+		OverlaySet(draft, "foreground", "launcher")
+		_, err = SaveOverlayIfUnchanged(r.overlay, draft, baseline)
+		testassert.NoErr(t, err, "second SaveOverlayIfUnchanged using synced baseline must not conflict")
+
+		staleDraft := map[string]any{"review_stages": map[string]any{"PM": "required"}}
+		_, err = SaveOverlayIfUnchanged(r.overlay, staleDraft, map[string]any{})
+		testassert.Err(t, err, "stale baseline must fail")
+		testassert.True(t, OverlayHas(staleDraft, "review_stages", "PM"), "failed save must not mutate caller overlay")
+	})
 }
