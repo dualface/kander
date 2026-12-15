@@ -1,4 +1,3 @@
-// Package herdr contains only the socket protocols used by the herdr definition.
 package herdr
 
 import (
@@ -20,7 +19,6 @@ import (
 
 var reportSeq atomic.Int64
 
-// ReportSession performs the socket handshake and verifies the reported identity.
 func ReportSession(ctx context.Context, call terminal.HookCall) terminal.HookResult {
 	if call.Report == nil {
 		return terminal.HookResult{Status: terminal.HookFailed, Err: errors.New("herdr session hook requires a report")}
@@ -35,7 +33,6 @@ func ReportSession(ctx context.Context, call terminal.HookCall) terminal.HookRes
 	return terminal.HookResult{Status: terminal.HookOK}
 }
 
-// FocusPane preserves tab-only success when the socket cannot focus the pane.
 func FocusPane(ctx context.Context, call terminal.HookCall) terminal.HookResult {
 	if err := focusPane(ctx, call.Getenv("HERDR_SOCKET_PATH"), call.Values["pane"]); err != nil {
 		return terminal.HookResult{Status: terminal.HookDegraded, Note: probe.FailureDetail(err)}
@@ -111,9 +108,6 @@ func sendPaneFocus(parent context.Context, conn net.Conn, pane string) error {
 	})
 }
 
-// reportSession reports the session identity once through the herdr socket
-// and reads it back from the pane. It returns ErrNoReportChannel when
-// HERDR_SOCKET_PATH is not set.
 func reportSession(ctx context.Context, call terminal.HookCall) error {
 	report := *call.Report
 	socketPath := strings.TrimSpace(call.Getenv("HERDR_SOCKET_PATH"))

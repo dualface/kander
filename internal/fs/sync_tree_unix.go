@@ -4,10 +4,6 @@ package fs
 
 import "golang.org/x/sys/unix"
 
-// SyncTree makes the tree below dir durable: its files, listed in files, and
-// its directories, listed in dirs, both slash-separated and relative to dir.
-// Without a file system wide flush, every file and directory is flushed, in
-// parallel.
 func SyncTree(root, dir string, files, dirs []string) error {
 	err := eachParallel(treePaths(dir, files), func(path string) error {
 		fd, _, err := openPosixRegular(root, path, "open", unix.O_RDONLY, false)

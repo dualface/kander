@@ -1,5 +1,3 @@
-// Package config resolves the Kander install scope, merges an optional project overlay,
-// and reads/writes the schema-validated scope config.json plus sparse overlay edits.
 package config
 
 import (
@@ -17,11 +15,9 @@ import (
 
 const (
 	SchemaVersion = 1
-	// LegacyProjectInstallDirname is the directory a retired project install wrote into the
-	// Git main worktree; doctor reports and removes what is left of it.
+
 	LegacyProjectInstallDirname = ".kander"
-	// LegacyProjectGitExcludePattern is the line a retired project install appended to the
-	// repository's info/exclude.
+
 	LegacyProjectGitExcludePattern = "/.kander/"
 	EnvConfig                      = "KANDER_CONFIG"
 	EnvLang                        = "KANDER_LANG"
@@ -51,9 +47,6 @@ const (
 	MinTUIRefresh            = 1
 	MaxTUIRefresh            = 3600
 
-	// ExtendedLaunchTimeout is the floor extended_launch_timeouts applies to the
-	// launch-time waits: the launcher pane readiness, session discovery, and the
-	// pane prompt-delivery readiness.
 	ExtendedLaunchTimeout = 120 * time.Second
 )
 
@@ -73,7 +66,6 @@ var languageLabels = map[string]string{
 	"ja": "config.languageLabels.ja",
 }
 
-// Error means the config is unreadable or violates the schema.
 type Error struct {
 	Msg string
 	Err error
@@ -106,8 +98,6 @@ func IsError(err error) bool {
 	return errors.As(err, &target)
 }
 
-// InstallPaths holds the shared paths of the install, which always lives under the user's
-// HOME: there is one global kander per user, whatever directory the binary runs from.
 type InstallPaths struct {
 	ConfigPath string
 	RulesDir   string
@@ -115,11 +105,6 @@ type InstallPaths struct {
 	ShareDir   string
 }
 
-// Models matches the models section of the onevoke schema.
-// ReviewRoles holds per-role overrides. Empty values inherit the selected reviewer's
-// models.review entry. Prefer large_*/small_* when set; otherwise fall back to the
-// shared model/effort keys for legacy entries. A large_agent/small_agent binding
-// restricts that scale's overrides to its reviewer and disables legacy fallback.
 type Models struct {
 	Kanban      map[string]map[string]string `json:"kanban"`
 	Review      map[string]map[string]string `json:"review"`
@@ -127,7 +112,6 @@ type Models struct {
 	Chat        map[string]map[string]string `json:"chat"`
 }
 
-// TUI holds the persistent terminal UI preferences. Command-line flags only affect the current run and never change these values.
 type TUI struct {
 	Compact        bool   `json:"compact"`
 	Columns        int    `json:"columns"`
@@ -135,13 +119,11 @@ type TUI struct {
 	Refresh        int    `json:"refresh"`
 	Single         bool   `json:"single"`
 	Theme          string `json:"theme"`
-	// ThemeLight and ThemeDark are the named themes "auto" picks for a light
-	// or dark terminal background. They never take "auto" themselves.
+
 	ThemeLight string `json:"theme_light"`
 	ThemeDark  string `json:"theme_dark"`
 }
 
-// Config is the schema-validated configuration.
 type Config struct {
 	SchemaVersion   int                          `json:"schema_version"`
 	WelcomeComplete bool                         `json:"welcome_complete"`
@@ -164,27 +146,17 @@ type Config struct {
 	AgentLanguage   string                       `json:"agent_language"`
 	Agents          map[string]AgentHostSettings `json:"agents,omitempty"`
 
-	// ExtendedLaunchTimeouts raises the launch-time waits to
-	// ExtendedLaunchTimeout; see LaunchTimeout.
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
 
-	// Ignored lists what this version skipped while loading: keys it does not
-	// define, models entries of unknown agents, and misplaced host settings.
-	// Save writes them back unchanged. It is never serialized from the struct.
 	Ignored []Ignored `json:"-"`
-	// Policy says where the project policy values (git, review_stages, rules,
-	// agent_language, issue) come from; Load replaces them with the cached
-	// server policy of the bound project. It is never serialized from the struct.
+
 	Policy PolicyState `json:"-"`
-	// policyLocal are the file values a policy replaced; nil while none did.
+
 	policyLocal *PolicyValues
-	// layered marks a configuration that holds more than the scope file: a project
-	// overlay or a project policy merged by Load, or the display of kander config.
-	// Save refuses it, so neither ever lands in config.json.
+
 	layered bool
 }
 
-// Clone deep-copies the config so a long-lived editing session can keep its baseline.
 func Clone(src *Config) *Config {
 	if src == nil {
 		return nil
@@ -228,7 +200,7 @@ func cloneNested(src map[string]map[string]string) map[string]map[string]string 
 func defaultReviewRoles() map[string]map[string]string {
 	out := make(map[string]map[string]string, len(ReviewRoles))
 	for _, role := range ReviewRoles {
-		// Empty by default: the role inherits the value of its reviewer.
+
 		fields := make(map[string]string, len(reviewRoleModelFields))
 		for _, field := range reviewRoleModelFields {
 			fields[field] = ""
@@ -290,9 +262,6 @@ func DefaultConfig() *Config {
 	}
 }
 
-// LaunchTimeout returns the budget of one launch-time wait. With extended on,
-// a base below ExtendedLaunchTimeout is raised to it; a longer base is kept,
-// so the switch never shortens a wait.
 func LaunchTimeout(extended bool, base time.Duration) time.Duration {
 	if extended && base < ExtendedLaunchTimeout {
 		return ExtendedLaunchTimeout
@@ -300,8 +269,6 @@ func LaunchTimeout(extended bool, base time.Duration) time.Duration {
 	return base
 }
 
-// validateExtendedLaunchTimeouts accepts a missing key as off, so configs
-// written before the key existed keep the original waits.
 func validateExtendedLaunchTimeouts(obj map[string]any) (bool, error) {
 	raw, exists := obj["extended_launch_timeouts"]
 	if !exists {
@@ -314,7 +281,6 @@ func validateExtendedLaunchTimeouts(obj map[string]any) (bool, error) {
 	return value, nil
 }
 
-// FormatSwitch is the localized on/off label of a boolean setting.
 func FormatSwitch(on bool) string {
 	if on {
 		return Text("config.switch_on")
@@ -322,15 +288,12 @@ func FormatSwitch(on bool) string {
 	return Text("config.switch_off")
 }
 
-// agentLanguageDefaults maps an interface language to the agent communication language a config
-// without agent_language falls back to.
 var agentLanguageDefaults = map[string]string{
 	"cn": "zh-CN",
 	"en": "en",
 	"ja": "ja",
 }
 
-// DefaultAgentLanguage returns the agent communication language derived from an interface language.
 func DefaultAgentLanguage(language string) string {
 	if value, ok := agentLanguageDefaults[language]; ok {
 		return value
@@ -338,24 +301,20 @@ func DefaultAgentLanguage(language string) string {
 	return agentLanguageDefaults["en"]
 }
 
-// agentLanguageMaxRunes bounds agent_language so it stays a language name rather than a prompt.
 const agentLanguageMaxRunes = 64
 
-// ValidateAgentLanguage normalizes an agent communication language given outside config.json, such as the
-// LANGUAGE of a new task card, under the same rule as the agent_language key.
 func ValidateAgentLanguage(value string) (string, error) {
 	return validateAgentLanguage(value)
 }
 
-// validateAgentLanguage accepts any non-empty single-line language name of at most 64 characters, such as en, zh-CN, or ja.
 func validateAgentLanguage(value any) (string, error) {
 	text, ok := value.(string)
 	if !ok {
 		return "", configErrorf("config.agent_language_invalid")
 	}
-	// Scan before trimming: TrimSpace would silently swallow a line separator at either end.
+
 	for _, r := range text {
-		// Control characters cover CR, LF, NEL and DEL; the two Unicode separators are category Z, so they are named explicitly.
+
 		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return "", configErrorf("config.agent_language_invalid")
 		}
@@ -381,9 +340,6 @@ func validateChoice(value any, choices []string, name string) (string, error) {
 	return text, nil
 }
 
-// validateAgentRef accepts a role's agent name: a known agent, or a well-formed name
-// this version does not know, which a newer version may have written. The unknown
-// name stays in the configuration and only fails when the role is used.
 func validateAgentRef(value any, names []string, field string) (string, error) {
 	text, ok := value.(string)
 	if !ok || (!contains(names, text) && !ValidAgentName(text)) {
@@ -396,8 +352,6 @@ func validateLauncher(value any) (string, error) {
 	return validateLauncherIn(value, LauncherNames)
 }
 
-// validateLauncherIn is validateLauncher against the launcher names that
-// names returns.
 func validateLauncherIn(value any, names func() []string) (string, error) {
 	launcher, err := validateChoice(value, names(), "launcher")
 	if err != nil {
@@ -409,9 +363,6 @@ func validateLauncherIn(value any, names func() []string) (string, error) {
 	return launcher, nil
 }
 
-// CheckLauncherPlatform validates the launcher against the current OS.
-// herdr has shipped a native Windows build since 0.8, so auto/herdr are no
-// longer POSIX-only; tmux still needs POSIX, but launch reports that at start.
 func CheckLauncherPlatform(launcher string) error {
 	if launcher == "console" && runtime.GOOS != "windows" {
 		return configErrorf("config.console_is_windows_only")
@@ -453,7 +404,6 @@ func validateKanbanAgents(raw any, defaultAgent string, choices ...[]string) (ma
 	return agents, nil
 }
 
-// KanbanAgentFor picks the execution agent for an execution tier; an unknown tier is rejected.
 func KanbanAgentFor(cfg *Config, tier string) (string, error) {
 	if cfg == nil || cfg.KanbanAgents == nil || !slices.Contains(ExecutionTiers, tier) {
 		return "", configErrorf("tiers.unknown_execution_tier", tier)
@@ -461,10 +411,6 @@ func KanbanAgentFor(cfg *Config, tier string) (string, error) {
 	return cfg.KanbanAgents[tier], nil
 }
 
-// KanbanAgentsInUse lists the execution agents bound to execution tiers,
-// deduplicated in display order (frontier, hard, standard, routine).
-// kander config kanban-model lines and the Options summary use this set so a
-// Chat-only agent is not labeled as a kanban model.
 func KanbanAgentsInUse(cfg *Config) []string {
 	seen := map[string]struct{}{}
 	var out []string
@@ -479,11 +425,6 @@ func KanbanAgentsInUse(cfg *Config) []string {
 	return out
 }
 
-// ExecutionAgentsInUse lists the execution agents that will actually be launched,
-// deduplicated in execution tier display order, then the Chat Agent when it is
-// not already in that set. Doctor uses this inventory only for configured-agent
-// availability checks; the rules integration coverage set lives in
-// internal/install (IntegrationAgents).
 func ExecutionAgentsInUse(cfg *Config) []string {
 	out := KanbanAgentsInUse(cfg)
 	if chat := ChatAgentFor(cfg); chat != "" && !slices.Contains(out, chat) {
@@ -492,10 +433,6 @@ func ExecutionAgentsInUse(cfg *Config) []string {
 	return out
 }
 
-// sharedOnlyModelKeys names the tier models that a saved kanban entry leaves out
-// (with no adjacent tier providing one) while it writes the legacy shared model.
-// Their built-in defaults must stay empty, so that KanbanModelFor falls back to
-// the shared value.
 func sharedOnlyModelKeys(saved map[string]any) []string {
 	if shared, _ := saved["model"].(string); shared == "" {
 		return nil
@@ -553,7 +490,7 @@ func validateModels(raw any) (Models, error) {
 						fields["frontier"+suffix] = fields["hard"+suffix]
 					}
 				}
-				// An agent without a shared model field ignores the saved key.
+
 				if _, shared := fields["model"]; shared {
 					for _, key := range sharedOnlyModelKeys(entry) {
 						fields[key] = ""
@@ -630,9 +567,7 @@ func validateTUI(raw any) (TUI, error) {
 	if !ok {
 		return TUI{}, configErrorf("config.tui_must_be_a_json_object")
 	}
-	// A section that holds only keys this version does not know, such as a project
-	// overlay that sets a newer tui key over a scope file without a tui section, is
-	// the same as no section: it must not fail on the missing required keys.
+
 	if len(obj) > 0 && !hasKnownKey(obj, tuiKnownKeys) {
 		return DefaultTUI(), nil
 	}
@@ -676,10 +611,6 @@ func validateTUI(raw any) (TUI, error) {
 	}, nil
 }
 
-// validateAutoVariantTheme reads an optional "auto" variant key: a missing key
-// keeps the built-in default so older configs stay valid, while a present key
-// must name a concrete theme. The light/dark family is not checked here, so a
-// hand-edited cross-family choice is honored.
 func validateAutoVariantTheme(obj map[string]any, key, fallback string) (string, error) {
 	raw, exists := obj[key]
 	if !exists {
@@ -688,7 +619,6 @@ func validateAutoVariantTheme(obj map[string]any, key, fallback string) (string,
 	return validateChoice(raw, NamedTUIThemes(), "tui."+key)
 }
 
-// NamedTUIThemes lists the concrete themes, that is TUIThemes without "auto".
 func NamedTUIThemes() []string {
 	return slices.DeleteFunc(slices.Clone(TUIThemes), func(name string) bool { return name == "auto" })
 }
@@ -711,21 +641,18 @@ func optionalSection[T any](obj map[string]any, key string, fallback T, validate
 	return validate(raw)
 }
 
-// Validate checks and completes the schema; an unknown scale or an illegal agent is rejected.
 func Validate(raw any) (*Config, error) {
 	return validateWithLaunchers(raw, LauncherNames)
 }
 
-// validateWithLaunchers is Validate with the launcher checked against the
-// names that launchers returns.
 func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
 	}
-	// Accept and drop retired keys (install_rules, rules) without failing or reporting them as ignored.
+
 	obj = withoutRetiredKeys(obj)
-	// Fold legacy large/small execution tier keys into the four difficulty tiers.
+
 	obj = withoutLegacyExecutionTierKeys(obj)
 	if schemaVersionOf(obj["schema_version"]) != SchemaVersion {
 		return nil, configErrorf("config.unsupported_schema_version_only_is_supported", obj["schema_version"], SchemaVersion)

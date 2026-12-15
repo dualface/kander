@@ -30,9 +30,6 @@ func pathWithinDir(base, cleaned string) bool {
 	return err == nil && r != "." && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) && !filepath.IsAbs(r)
 }
 
-// ExpandDefDirPath expands an executable path starting with "{def_dir}/" against
-// defDir and verifies the cleaned path stays strictly inside defDir without
-// traversal or backslashes.
 func ExpandDefDirPath(defDir, raw string) (string, error) {
 	if strings.TrimSpace(defDir) == "" {
 		return "", fmt.Errorf("{def_dir} is not allowed in built-in agent definitions")
@@ -55,8 +52,6 @@ func ExpandDefDirPath(defDir, raw string) (string, error) {
 	return cleaned, nil
 }
 
-// validateAgentProgramForDef checks the syntax of an executable field (path,
-// review.path, session.allocate.command[0], session.discovery.command[0]).
 func validateAgentProgramForDef(raw, defDir string, allowPathPlaceholder bool) bool {
 	if allowPathPlaceholder && raw == pathPlaceholder {
 		return true
@@ -74,11 +69,6 @@ func validateAgentProgramForDef(raw, defDir string, allowPathPlaceholder bool) b
 	return !strings.ContainsAny(raw, `/\`) || filepath.IsAbs(raw)
 }
 
-// ResolveExecutablePath resolves an executable field from def at runtime
-// without mutating def. When raw uses "{def_dir}", the target is verified
-// against symlinks, reparse points, and non-regular files through internal/fs.
-// Missing programs return (nil, nil); safety or validation failures return a
-// non-nil error.
 func ResolveExecutablePath(def AgentDefinition, raw string, agentPathResolved *process.AgentProgram) (*process.AgentProgram, error) {
 	return resolveExecutablePathWith(def, raw, agentPathResolved, process.ResolveAgentProgram)
 }
@@ -106,8 +96,7 @@ func resolveExecutablePathWith(def AgentDefinition, raw string, agentPathResolve
 		if file != nil {
 			_ = file.Close()
 		}
-		// On Windows, a definition may omit .exe/.cmd/.bat; resolve and still
-		// verify the resolved file stays inside defDir and is a regular file.
+
 		prog := resolve(expanded)
 		if prog == nil {
 			return nil, nil
@@ -138,25 +127,20 @@ func verifyDefDirRegularFile(base, target string) error {
 	return nil
 }
 
-// ResolveAgentProgram resolves def.Path using the current process PATH.
 func ResolveAgentProgram(def AgentDefinition) (*process.AgentProgram, error) {
 	return resolveExecutablePathWith(def, def.Path, nil, process.ResolveAgentProgram)
 }
 
-// ResolveAgentProgramIn resolves def.Path using pathList instead of os.Getenv("PATH").
 func ResolveAgentProgramIn(def AgentDefinition, pathList string) (*process.AgentProgram, error) {
 	return resolveExecutablePathWith(def, def.Path, nil, func(name string) *process.AgentProgram {
 		return process.ResolveAgentProgramIn(name, pathList)
 	})
 }
 
-// ResolveReviewProgram resolves the review executable for def using the
-// precedence: <NAME>_REVIEW_BIN env > def.Review.Path > def.Path.
 func ResolveReviewProgram(def AgentDefinition) (*process.AgentProgram, error) {
 	return resolveReviewProgramWith(def, process.ResolveAgentProgram)
 }
 
-// ResolveReviewProgramIn resolves the review executable for def using pathList.
 func ResolveReviewProgramIn(def AgentDefinition, pathList string) (*process.AgentProgram, error) {
 	return resolveReviewProgramWith(def, func(name string) *process.AgentProgram {
 		return process.ResolveAgentProgramIn(name, pathList)
@@ -173,13 +157,10 @@ func resolveReviewProgramWith(def AgentDefinition, resolve func(string) *process
 	return resolveExecutablePathWith(def, def.Path, nil, resolve)
 }
 
-// ResolveHelperProgram resolves session.allocate.command[0] or
-// session.discovery.command[0], supporting "{path}" and "{def_dir}/...".
 func ResolveHelperProgram(def AgentDefinition, rawCmd0 string, agentBin *process.AgentProgram) (*process.AgentProgram, error) {
 	return resolveExecutablePathWith(def, rawCmd0, agentBin, process.ResolveAgentProgram)
 }
 
-// AgentEnvValues holds placeholder values for AgentDefinition.Env expansion.
 type AgentEnvValues struct {
 	Model           string
 	Effort          string
@@ -208,9 +189,6 @@ func validateAgentEnv(filePath, defDir string, env map[string]string) error {
 	return nil
 }
 
-// ExpandAgentEnv expands placeholders in def.Env in a single non-recursive
-// pass. Any entry referencing a placeholder whose value is empty (other than
-// "{session=}") is omitted from the result.
 func ExpandAgentEnv(template map[string]string, values AgentEnvValues) map[string]string {
 	if len(template) == 0 {
 		return nil
@@ -250,10 +228,6 @@ func ExpandAgentEnv(template map[string]string, values AgentEnvValues) map[strin
 	return out
 }
 
-// ExpandHelperArgs expands placeholders in session.allocate or
-// session.discovery command arguments (command[1:]) in a single non-recursive
-// pass. An element referencing an empty placeholder is omitted along with its
-// immediately preceding literal flag.
 func ExpandHelperArgs(template []string, values map[string]string) []string {
 	pairs := make([]templatePair, 0, len(values))
 	for k, v := range values {
@@ -262,27 +236,18 @@ func ExpandHelperArgs(template []string, values map[string]string) []string {
 	return expandArgvTemplate(template, pairs)
 }
 
-// AgentConfigEnv is one environment variable an agent itself reads to relocate
-// its global config directory.
 type AgentConfigEnv struct {
 	Name string `json:"name"`
-	// Join is the subdirectory below the variable's directory, such as
-	// "opencode" under XDG_CONFIG_HOME; empty means the variable names the
-	// config directory itself.
+
 	Join string `json:"join,omitempty"`
-	// AbsoluteOnly ignores relative values, as the XDG base directory
-	// specification requires.
+
 	AbsoluteOnly bool `json:"absolute_only,omitzero"`
 }
 
-// AgentConfigHome declares an agent's default global config directory relative
-// to the home directory and the environment sources that relocate it, highest
-// precedence first.
 type AgentConfigHome struct {
 	Default string           `json:"default,omitempty"`
 	Env     []AgentConfigEnv `json:"env,omitempty"`
-	// Fixed marks a directory the agent only reads at its default place, so
-	// neither variables nor agents.<name>.config_dir may relocate it.
+
 	Fixed bool `json:"fixed,omitzero"`
 }
 
@@ -312,8 +277,6 @@ func cleanRelativeSlashPath(p string) bool {
 		path.Clean(p) == p && p != "." && p != ".." && !strings.HasPrefix(p, "../")
 }
 
-// validConfigDirValue accepts an absolute path or a ~ / ~/ path; a relative
-// value would depend on the directory kander happens to run from.
 func validConfigDirValue(value string) bool {
 	if !validAgentText(value) {
 		return false
@@ -321,8 +284,6 @@ func validConfigDirValue(value string) bool {
 	return value == "~" || strings.HasPrefix(value, "~/") || filepath.IsAbs(value)
 }
 
-// ExpandConfigDir expands a leading ~ or ~/ to the home directory and resolves
-// any other relative value from the current working directory.
 func ExpandConfigDir(value string) (string, error) {
 	if value == "~" || strings.HasPrefix(value, "~/") {
 		home, err := os.UserHomeDir()
@@ -334,8 +295,6 @@ func ExpandConfigDir(value string) (string, error) {
 	return filepath.Abs(value)
 }
 
-// ScopeConfigFile is the config file that holds the scope-only keys of paths:
-// KANDER_CONFIG when set, otherwise the scope's config.json.
 func ScopeConfigFile(paths InstallPaths) string {
 	if override := os.Getenv(EnvConfig); override != "" {
 		return expandUser(override)
@@ -343,10 +302,6 @@ func ScopeConfigFile(paths InstallPaths) string {
 	return paths.ConfigPath
 }
 
-// ScopeAgentConfigDir returns agents.<name>.config_dir from the scope config
-// file of paths (KANDER_CONFIG when set). A project overlay is never read: it
-// ships with a repository and must not redirect writes to the user's global
-// agent files. Paths without a config file yield no override.
 func ScopeAgentConfigDir(paths InstallPaths, name string) (string, error) {
 	file := ScopeConfigFile(paths)
 	if file == "" {
@@ -359,29 +314,16 @@ func ScopeAgentConfigDir(paths InstallPaths, name string) (string, error) {
 	return cfg.Agents[name].ConfigDir, nil
 }
 
-// dropOverlayScopeOnlyFields removes agents.<name>.config_dir and
-// agents.<name>.executor_code_mode from an overlay copy before the merge: the
-// effective config never carries an overlay value of a host setting, and an
-// invalid one cannot fail Load while doctor reports it as ignored.
 func dropOverlayScopeOnlyFields(overlay map[string]any) {
 	for _, field := range ScopeOnlyAgentFields {
 		dropOverlayAgentField(overlay, field)
 	}
 }
 
-// ScopeOnlyAgentFields are the agents.<name> keys only the scope config file
-// sets; a project overlay value is dropped before the merge.
 var ScopeOnlyAgentFields = []string{"config_dir", executorCodeModeKey}
 
-// retiredTopLevelKeys are top-level keys that earlier versions wrote and this
-// version accepts with any value and drops: install_rules, the switch for
-// writing rules into agent directories, and rules, the rule module switches
-// (every rule module now applies).
 var retiredTopLevelKeys = []string{"install_rules", "rules"}
 
-// DropRetiredKeys removes the retired top-level keys and the retired
-// agents.<name>.install_rules keys from a raw configuration document. An agent
-// entry or agents map left empty solely by dropping install_rules is removed too.
 func DropRetiredKeys(doc map[string]any) {
 	if doc == nil {
 		return
@@ -392,8 +334,6 @@ func DropRetiredKeys(doc map[string]any) {
 	dropOverlayAgentField(doc, "install_rules")
 }
 
-// withoutRetiredKeys returns doc unchanged when it carries no retired keys, or
-// a deep copy with them removed so callers' maps stay untouched.
 func withoutRetiredKeys(doc map[string]any) map[string]any {
 	if !hasRetiredKeys(doc) {
 		return doc
@@ -426,8 +366,6 @@ func hasRetiredKeys(doc map[string]any) bool {
 	return false
 }
 
-// dropOverlayAgentField removes one scope-only field from every agent entry of
-// an overlay copy. An agent entry left empty by the removal goes too.
 func dropOverlayAgentField(overlay map[string]any, field string) {
 	agents, ok := asObject(overlay["agents"])
 	if !ok {
@@ -451,9 +389,6 @@ func dropOverlayAgentField(overlay map[string]any, field string) {
 	}
 }
 
-// OverlayAgentFieldOwners returns the project overlay path and the agents whose
-// entry there declares field, one of ScopeOnlyAgentFields; the merge drops
-// those values.
 func OverlayAgentFieldOwners(field string) (string, []string, error) {
 	file, raw, err := readOverlay("")
 	if err != nil || raw == nil {

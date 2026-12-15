@@ -17,70 +17,43 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// UninstallAction is what kander uninstall does with one path or process.
 type UninstallAction int
 
 const (
-	// UninstallEdit rewrites an agent rules file without its Kander load commands.
 	UninstallEdit UninstallAction = iota
-	// UninstallRemove deletes a file Kander owns.
 	UninstallRemove
-	// UninstallKeep leaves a path in place and reports why.
 	UninstallKeep
-	// UninstallStop stops a local background process.
 	UninstallStop
-	// UninstallSkip leaves an object to its owner: a binary a package manager installed, or a
-	// process uninstall cannot stop. The reason says what to do instead.
 	UninstallSkip
-	// UninstallUnregister stops a managed service and removes its definition.
 	UninstallUnregister
 )
 
-// uninstallActionNames are the action values of the --json result.
 var uninstallActionNames = map[UninstallAction]string{
 	UninstallEdit: "edit", UninstallRemove: "remove", UninstallKeep: "keep", UninstallStop: "stop", UninstallSkip: "skip",
 	UninstallUnregister: "unregister",
 }
 
-// UninstallItem is one planned path of kander uninstall.
 type UninstallItem struct {
-	Action UninstallAction
-	// Path is the file, or the description of a process.
-	Path string
-	// Reason explains a kept or skipped object.
-	Reason  string
-	content []byte
-	// rules marks a file of the rules directory, which the plan lists as one count.
+	Action      UninstallAction
+	Path        string
+	Reason      string
+	content     []byte
 	rules       bool
 	skillDigest string
-	// failed marks a kept path whose inspection failed, so the global injection cleanup
-	// cannot tell whether Kander content remains there.
-	failed bool
-	// process is the process an UninstallStop item stops.
-	process *UninstallProcess
-	// service is the service an UninstallUnregister item unregisters.
-	service *UninstallService
+	failed      bool
+	process     *UninstallProcess
+	service     *UninstallService
 }
 
-// UninstallPlan is everything kander uninstall stops, removes, edits, and keeps, computed before
-// anything changes.
 type UninstallPlan struct {
-	Paths config.InstallPaths
-	// Services are the managed services, unregistered first so that no service manager starts
-	// a process again.
-	Services []UninstallItem
-	// Processes are the local server and worker, stopped next.
+	Paths     config.InstallPaths
+	Services  []UninstallItem
 	Processes []UninstallItem
-	// Items are the agent files and the rules directory.
-	Items []UninstallItem
-	// Dirs lists rules and managed skill directories, children before parents, to remove if empty.
-	Dirs []string
-	// Binary is the global entry, removed last, or why it stays.
-	Binary []UninstallItem
-	// Kept are the data directories uninstall never deletes.
-	Kept []UninstallItem
-	// Leases are the unreleased execution credentials of this host.
-	Leases []UninstallLease
+	Items     []UninstallItem
+	Dirs      []string
+	Binary    []UninstallItem
+	Kept      []UninstallItem
+	Leases    []UninstallLease
 
 	clientHome, serverDataDir string
 }
@@ -91,7 +64,6 @@ var (
 	uninstallTerminal            = func() bool { return isTTY(os.Stdin) && isTTY(os.Stderr) }
 )
 
-// NewUninstallCommand builds kander uninstall.
 func NewUninstallCommand() *cobra.Command {
 	var yes bool
 	c := &cobra.Command{
@@ -141,7 +113,6 @@ func runUninstall(yes bool) int {
 	return 0
 }
 
-// uninstallItem is one planned object in the result of kander uninstall.
 type uninstallItem struct {
 	Action  string `json:"action"`
 	Path    string `json:"path,omitempty"`
@@ -151,8 +122,6 @@ type uninstallItem struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-// uninstallJSON applies the plan without a prompt, which --yes already answered, and returns
-// what it covered. A failed step still returns the result, with exit status 1.
 func uninstallJSON(ctx context.Context, plan *UninstallPlan) int {
 	outcomes, failed := applyUninstall(ctx, *plan, io.Discard)
 	var items []uninstallItem
@@ -189,9 +158,6 @@ func nonNil[T any](values []T) []T {
 	return values
 }
 
-// PlanUninstall lists what kander uninstall would change, without writing. It reuses
-// planLegacyAgentCleanup for the global rules files, retired pi rules extension, and
-// bundled kander-leader skills, then adds the rules root and the global binary.
 func PlanUninstall(ctx context.Context, paths config.InstallPaths) UninstallPlan {
 	plan := UninstallPlan{Paths: paths}
 	plan.planServices(ctx)
@@ -209,8 +175,6 @@ func PlanUninstall(ctx context.Context, paths config.InstallPaths) UninstallPlan
 	return plan
 }
 
-// keptDirectories lists the data directories uninstall keeps: the configuration directory, the
-// share directory, the client home when it lives elsewhere, and the server data directory.
 func (plan UninstallPlan) keptDirectories() []UninstallItem {
 	var kept []UninstallItem
 	add := func(path, key string) {
@@ -229,23 +193,14 @@ func (plan UninstallPlan) keptDirectories() []UninstallItem {
 	return kept
 }
 
-// uninstallStopBudget bounds the stop of every process together.
 const uninstallStopBudget = 2 * time.Minute
 
-// ApplyUninstall stops the local processes, then edits and removes the agent files and the rules
-// directory, removes empty managed directories, and deletes the global entry last. A failed step
-// is reported and the others go on; the joined failures are returned. A failed skill removal
-// keeps the binary, so a later run can finish the skill bundle.
 func ApplyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) error {
 	_, err := applyUninstall(ctx, plan, out)
 	return err
 }
 
-// applyUninstall is ApplyUninstall that also returns the outcomes the plan could not name in
-// advance: the global entry renamed aside on Windows, deleted by a helper or left behind.
 func applyUninstall(ctx context.Context, plan UninstallPlan, out io.Writer) ([]UninstallItem, error) {
-	// A user can edit a skill while the confirmation prompt is open. Recheck
-	// the whole preview before removing any of its interdependent documents.
 	if err := verifySkillItems(plan.Items); err != nil {
 		return nil, err
 	}
@@ -320,8 +275,6 @@ func printUninstallPlan(out io.Writer, plan UninstallPlan) {
 	fmt.Fprintln(out, config.Text("install.uninstall_kept_repositories"))
 }
 
-// printUninstallKept ends the output with what stays: the data directories, and what kander
-// init and the task flow committed or created in the repositories.
 func printUninstallKept(out io.Writer, plan UninstallPlan) {
 	fmt.Fprintln(out, config.Text("install.uninstall_kept"))
 	for _, item := range plan.Kept {
@@ -330,61 +283,41 @@ func printUninstallKept(out io.Writer, plan UninstallPlan) {
 	fmt.Fprintln(out, config.Text("install.uninstall_kept_repositories"))
 }
 
-// UninstallProcess is one local background process of this host that kander uninstall stops.
 type UninstallProcess struct {
-	// Kind is UninstallServer or UninstallWorker.
-	Kind string
-	// PID is the operating system process ID; 0 when it is not known.
-	PID int
-	// Where is the URL of a server, or the client home of a worker.
-	Where string
-	// Stop stops the process. Nil means it cannot be stopped; Reason says why.
+	Kind   string
+	PID    int
+	Where  string
 	Stop   func(ctx context.Context) error
 	Reason string
 }
 
-// The kinds of UninstallProcess.
 const (
 	UninstallServer = "server"
 	UninstallWorker = "worker"
 )
 
-// UninstallLease is one execution credential of this host that is neither released nor lost.
-// Its lease is not renewed while no worker runs.
 type UninstallLease struct {
-	ProjectID string `json:"project_id"`
-	TaskID    string `json:"task_id"`
-	// Kind is the resource of the claim: task, group, or integration.
+	ProjectID  string `json:"project_id"`
+	TaskID     string `json:"task_id"`
 	Kind       string `json:"kind"`
 	Generation uint64 `json:"generation"`
-	// AgentPID is the managed agent of the execution; 0 when the claim was taken by hand.
-	AgentPID int `json:"agent_pid,omitzero"`
+	AgentPID   int    `json:"agent_pid,omitzero"`
 }
 
-// UninstallBackground is what a read-only look at the local server and worker found.
 type UninstallBackground struct {
-	Processes []UninstallProcess
-	Leases    []UninstallLease
-	// ClientHome and ServerDataDir are data directories uninstall keeps.
+	Processes     []UninstallProcess
+	Leases        []UninstallLease
 	ClientHome    string
 	ServerDataDir string
-	// Err joins the inspections that failed; each is reported and nothing is stopped for it.
-	Err error
+	Err           error
 }
 
-// inspectUninstallBackground is the inspection of the local background processes. The remote
-// package registers it, because it owns the client home and this package cannot import it; a
-// binary without it stops nothing.
 var inspectUninstallBackground func(ctx context.Context) UninstallBackground
 
-// RegisterUninstallBackground sets the inspection kander uninstall uses to find the local server,
-// the worker, and the leases of this host. The inspection never changes anything; only the Stop
-// functions it returns do.
 func RegisterUninstallBackground(inspect func(ctx context.Context) UninstallBackground) {
 	inspectUninstallBackground = inspect
 }
 
-// planBackground adds the processes to stop and the leases to report to the plan.
 func (plan *UninstallPlan) planBackground(ctx context.Context) {
 	if inspectUninstallBackground == nil {
 		return
@@ -404,7 +337,6 @@ func (plan *UninstallPlan) planBackground(ctx context.Context) {
 	}
 }
 
-// processText describes a process for the plan and the result.
 func processText(p UninstallProcess) string {
 	pid := config.Text("install.uninstall_pid_unknown")
 	if p.PID > 0 {
@@ -416,7 +348,6 @@ func processText(p UninstallProcess) string {
 	return config.Text("install.uninstall_process_worker", p.Where, pid)
 }
 
-// runUninstallAction invokes fn on each item matching action, printing okKey/failKey and joining errors.
 func runUninstallAction(items []UninstallItem, action UninstallAction, out io.Writer, run func(UninstallItem) (okText, failText string, err error)) error {
 	var failed error
 	for _, item := range items {
@@ -434,7 +365,6 @@ func runUninstallAction(items []UninstallItem, action UninstallAction, out io.Wr
 	return failed
 }
 
-// stopProcesses stops every planned process in order. A failure is reported and the rest go on.
 func stopProcesses(ctx context.Context, items []UninstallItem, out io.Writer) error {
 	return runUninstallAction(items, UninstallStop, out, func(item UninstallItem) (string, string, error) {
 		if err := item.process.Stop(ctx); err != nil {
@@ -444,7 +374,6 @@ func stopProcesses(ctx context.Context, items []UninstallItem, out io.Writer) er
 	})
 }
 
-// printLeases lists the leases of this host and what uninstalling means for them.
 func printLeases(out io.Writer, leases []UninstallLease) {
 	if len(leases) == 0 {
 		return
@@ -460,28 +389,18 @@ func printLeases(out io.Writer, leases []UninstallLease) {
 	fmt.Fprintln(out, config.Text("install.uninstall_lease_impact"))
 }
 
-// UninstallService is one managed service of this host: a definition kander service install
-// registered with the service manager.
 type UninstallService struct {
-	// Kind is UninstallServer or UninstallWorker.
-	Kind string
-	// Location is the definition file, or the name of the scheduled task.
-	Location string
-	// Unregister stops the service and removes its definition.
+	Kind       string
+	Location   string
 	Unregister func(ctx context.Context) error
 }
 
-// inspectUninstallServices finds the managed services. The package that owns kander service
-// registers it; a binary without it unregisters nothing.
 var inspectUninstallServices func(ctx context.Context) ([]UninstallService, error)
 
-// RegisterUninstallServices sets the inspection kander uninstall uses to find the managed
-// services. The inspection never changes anything; only the Unregister functions do.
 func RegisterUninstallServices(inspect func(ctx context.Context) ([]UninstallService, error)) {
 	inspectUninstallServices = inspect
 }
 
-// planServices adds the managed services to unregister to the plan.
 func (plan *UninstallPlan) planServices(ctx context.Context) {
 	if inspectUninstallServices == nil {
 		return
@@ -495,7 +414,6 @@ func (plan *UninstallPlan) planServices(ctx context.Context) {
 	}
 }
 
-// unregisterServices unregisters every planned service. A failure is reported and the rest go on.
 func unregisterServices(ctx context.Context, items []UninstallItem, out io.Writer) error {
 	return runUninstallAction(items, UninstallUnregister, out, func(item UninstallItem) (string, string, error) {
 		if err := item.service.Unregister(ctx); err != nil {

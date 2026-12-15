@@ -11,8 +11,6 @@ import (
 
 var detectDarkBackground = lipgloss.HasDarkBackground
 
-// palette is one resolved theme. Light and dark both fill the whole screen background
-// instead of leaving it to the terminal, so a light theme is not reduced to black text in a dark terminal.
 type palette struct {
 	Base      lipgloss.Color
 	Bg        lipgloss.Color
@@ -26,14 +24,12 @@ type palette struct {
 	PopupEdge lipgloss.Color
 	Warn      lipgloss.Color
 	OK        lipgloss.Color
-	// Optional surface colors keep legacy themes using their inverted selection.
+
 	SelectionBg lipgloss.Color
 	PanelEdge   lipgloss.Color
 	Headings    map[string]lipgloss.Color
 }
 
-// themeDef is one named theme. Adding a theme means adding a table row;
-// themePalette and the light/dark classifiers only look this table up.
 type themeDef struct {
 	name    string
 	dark    bool
@@ -43,9 +39,9 @@ type themeDef struct {
 type themeSpec struct {
 	name string
 	dark bool
-	// base, bg, dim, sep, accent, bar, chromeFg, chromeBg, warn, ok, selBg, panelEdge
+
 	c [12]string
-	// backlog, todo, working, review, done, archived, trash
+
 	h [7]string
 }
 
@@ -149,19 +145,13 @@ func themePalette(name string) palette {
 	return def.palette
 }
 
-// themeIsDark reports the light/dark family of a theme from the table.
-// auto and unknown names go through resolveTheme first.
 func themeIsDark(name string) bool {
 	def, _ := themeDefByName(resolveTheme(name))
 	return def.dark
 }
 
-// groupRailSlots is the fixed rail palette size. A column does not promise
-// a unique color per group: a cluster only moves off the previous cluster's slot.
 const groupRailSlots = 8
 
-// groupRailLight is for themes with dark == false. groupRailDark is for dark == true.
-// Each color clears 3:1 against every background in that family.
 var groupRailLight = [groupRailSlots]lipgloss.Color{
 	"#9b1c3a", "#0b5f4e", "#1d4e89", "#6b3fa0",
 	"#8a4b08", "#0e6b78", "#7a2f6e", "#3f6212",
@@ -172,9 +162,6 @@ var groupRailDark = [groupRailSlots]lipgloss.Color{
 	"#ffc36b", "#7ee0ea", "#ff9ad5", "#c6e37a",
 }
 
-// groupRail is the indented rail paint for one card in clustered column order.
-// Member is false for an ungrouped card and for a group with one visible card.
-// ContinueAfter is the gap under this card when the next card is the same cluster.
 type groupRail struct {
 	color         lipgloss.Color
 	member        bool
@@ -188,18 +175,12 @@ func groupRailPalette(dark bool) [groupRailSlots]lipgloss.Color {
 	return groupRailLight
 }
 
-// groupRailSlot is FNV-1a 32-bit of the raw group ID, modulo the palette size.
 func groupRailSlot(group string) int {
 	hash := fnv.New32a()
 	_, _ = hash.Write([]byte(group))
 	return int(hash.Sum32() % uint32(groupRailSlots))
 }
 
-// columnGroupRails assigns slots on already clustered column order.
-// A run of two or more cards with the same non-empty group is one cluster.
-// The displayed slot is the base slot unless that equals the previous cluster's
-// displayed slot, in which case it is the next slot. Three base-0 clusters
-// therefore use slots 0, 1, 0.
 func columnGroupRails(tasks []Task, dark bool) []groupRail {
 	out := make([]groupRail, len(tasks))
 	palette := groupRailPalette(dark)
@@ -260,7 +241,6 @@ func (p palette) paint(style lipgloss.Style) lipgloss.Style {
 	return style.Background(p.Bg)
 }
 
-// paintScreen lays the content on a canvas of fixed width and height, with line ends and blank lines carrying the theme background too.
 func paintScreen(content string, width, height int, p palette) string {
 	if width < 1 {
 		width = 1
@@ -280,7 +260,6 @@ func paintScreen(content string, width, height int, p palette) string {
 	return strings.Join(out, "\n")
 }
 
-// styleFor maps a screenBuffer cell tag to a lipgloss style.
 func styleFor(tag string, p palette) lipgloss.Style {
 	style := p.ink(p.Base)
 	switch {
@@ -326,8 +305,6 @@ func styleFor(tag string, p palette) lipgloss.Style {
 	return style
 }
 
-// selection keeps text light on dark surface themes and dark on light ones.
-// An empty SelectionBg preserves the original inverted-color behavior.
 func (p palette) selection(legacyColor lipgloss.Color) lipgloss.Style {
 	if p.SelectionBg != "" {
 		return lipgloss.NewStyle().Foreground(p.Base).Background(p.SelectionBg)
@@ -335,8 +312,6 @@ func (p palette) selection(legacyColor lipgloss.Color) lipgloss.Style {
 	return p.ink(legacyColor).Reverse(true)
 }
 
-// headingStyle marks focus even when the column has no selected card.
-// Surface themes use the shared accent; legacy themes invert their state color.
 func headingStyle(p palette, state string, focused bool) lipgloss.Style {
 	style := styleFor("heading-"+state, p)
 	if focused {
@@ -348,7 +323,6 @@ func headingStyle(p palette, state string, focused bool) lipgloss.Style {
 	return style
 }
 
-// columnStripStyle paints the selected tab in the column's color. Idle tabs stay unfilled.
 func columnStripStyle(p palette, state string, focused bool) lipgloss.Style {
 	if focused {
 		return headingStyle(p, state, true)
@@ -356,8 +330,6 @@ func columnStripStyle(p palette, state string, focused bool) lipgloss.Style {
 	return styleFor("dim", p)
 }
 
-// headingRuleStyle is the rule below the title. The selected column uses its column color as a focus hint,
-// while the others take the same low-contrast separator as the vertical dividers and do not compete with the content.
 func headingRuleStyle(p palette, state string, focused bool) lipgloss.Style {
 	if focused {
 		return styleFor("heading-"+state, p)
@@ -365,7 +337,6 @@ func headingRuleStyle(p palette, state string, focused bool) lipgloss.Style {
 	return styleFor("separator", p)
 }
 
-// stateColor is the theme color of one column, falling back to the base foreground for an unknown column.
 func stateColor(p palette, state string) lipgloss.Color {
 	if color, ok := p.Headings[state]; ok {
 		return color
@@ -373,9 +344,6 @@ func stateColor(p palette, state string) lipgloss.Color {
 	return p.Base
 }
 
-// cardStyle is the style of one line of a task card. Line 0 is the title and takes the color of its column,
-// staying in the same family as the column title; the remaining lines are the task ID and metadata and keep the base color.
-// A selected card uses the theme selection surface, or the legacy inverted state color.
 func cardStyle(p palette, state string, line int, selected bool) lipgloss.Style {
 	color := stateColor(p, state)
 	if selected {
@@ -391,8 +359,6 @@ func cardStyle(p palette, state string, line int, selected bool) lipgloss.Style 
 	return p.ink(p.Base)
 }
 
-// panelBorderStyle uses quiet panel edges and a shared focus accent for surface
-// themes; legacy themes retain their separator and state colors.
 func panelBorderStyle(p palette, state string, focused bool) lipgloss.Style {
 	if focused {
 		if p.SelectionBg != "" {
@@ -406,8 +372,6 @@ func panelBorderStyle(p palette, state string, focused bool) lipgloss.Style {
 	return styleFor("separator", p)
 }
 
-// badgeStyle is the task count badge after a column title. It is an inverted little block rather than a bare number:
-// the selected count joins its title; unfocused counts stay subdued.
 func badgeStyle(p palette, state string, focused bool) lipgloss.Style {
 	if focused {
 		return headingStyle(p, state, true)
@@ -415,8 +379,6 @@ func badgeStyle(p palette, state string, focused bool) lipgloss.Style {
 	return p.ink(p.Dim).Reverse(true)
 }
 
-// autoThemes names the concrete themes "auto" uses for each terminal
-// background family; it mirrors tui.theme_light and tui.theme_dark.
 type autoThemes struct {
 	Light string
 	Dark  string
@@ -426,17 +388,10 @@ func defaultAutoThemes() autoThemes {
 	return autoThemes{Light: config.DefaultTUIThemeLight, Dark: config.DefaultTUIThemeDark}
 }
 
-// resolveTheme resolves with the built-in auto variants. App code resolves
-// through App.themeName so the configured variants apply.
 func resolveTheme(name string) string {
 	return resolveThemeWith(name, defaultAutoThemes())
 }
 
-// resolveThemeWith only normalizes auto: a named theme is returned as itself.
-// auto (or any name not in the table) picks the variant for the latest runtime
-// background classification once the TUI probe has applied one, and the
-// one-time startup probe before that or when probing is unsupported. A variant
-// that is not a known theme falls back to the built-in one for its family.
 func resolveThemeWith(name string, variants autoThemes) string {
 	if _, ok := themeDefByName(name); ok {
 		return name
@@ -455,14 +410,10 @@ func resolveThemeWith(name string, variants autoThemes) string {
 	return fallback
 }
 
-// themeName is the concrete theme this App renders with: tui.theme, or for
-// auto the configured variant of the current background family.
 func (a *App) themeName() string {
 	return resolveThemeWith(a.Theme, a.AutoThemes)
 }
 
-// familyThemeNames lists the named themes of one background family, in table
-// order, for the auto variant selectors.
 func familyThemeNames(dark bool) []string {
 	var out []string
 	for _, def := range themeTable {

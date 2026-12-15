@@ -1,4 +1,3 @@
-// Package terminalcheck runs observable conformance checks through Backend.
 package terminalcheck
 
 import (
@@ -20,15 +19,11 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// Options controls only destructive cleanup and optional focus. Each command
-// and polling operation has a deadline; cleanup gets a fresh independent one.
 type Options struct {
 	Keep      bool
 	SkipFocus bool
-	// Step and Note, when set, receive every step result and every other report line instead
-	// of the text lines going to the output writer.
-	Step func(name, status, detail string)
-	Note func(line string)
+	Step      func(name, status, detail string)
+	Note      func(line string)
 }
 
 type checker struct {
@@ -61,8 +56,6 @@ func (s step) execute(c *checker) (string, error) {
 	return s.check(c, supported)
 }
 
-// supports evaluates the inventory's OR-of-AND capability requirements.
-// An empty requirement is unconditional; an unknown name is a checker error.
 func supports(c terminal.Capabilities, expression string) (bool, error) {
 	if expression == "" {
 		return true, nil
@@ -88,15 +81,6 @@ func supports(c terminal.Capabilities, expression string) (bool, error) {
 	return any, nil
 }
 
-// methodSteps is also checked against the Backend interface by reflection.
-// Checks with the same method (metadata/foreground and post-close facts) are
-// supplemental assertions, rather than a second interface inventory. Optional
-// capability expressions select success versus unsupported assertions in wait,
-// metadata, report, facts, reverse and focus. Container is instead a prerequisite
-// enforced by the Capabilities step: if absent, that step fails and later steps
-// are not executed. Container checks therefore ignore their evaluated boolean;
-// empty expressions impose no capability requirement. Metadata readback belongs
-// to SetSessionMarker, not the PaneFacts step.
 var methodSteps = []step{
 	{"Name", "", func(c *checker, _ bool) (string, error) {
 		if err := c.require(c.backend.Name() != "", "name", ""); err != nil {
@@ -211,8 +195,6 @@ var methodSteps = []step{
 	}},
 }
 
-// Check runs one prepared definition launcher. It stops at the first failure,
-// reports unexecuted steps, and always attempts cleanup unless Keep is set.
 func Check(backend terminal.Backend, options Options, out io.Writer) (result error) {
 	var token [12]byte
 	if _, err := rand.Read(token[:]); err != nil {
@@ -387,8 +369,6 @@ func (c *checker) create(_ bool) (string, error) {
 	if err == nil && (c.address.Container == "" || c.address.Pane == "") {
 		err = c.mismatch("container/pane", c.address)
 	}
-	// Launches place the container right after creating it, so the check does
-	// too; a placement problem is a warning, as it is for a launch.
 	if placer, ok := c.backend.(terminal.ContainerPlacer); ok && err == nil {
 		if warning := placer.PlaceContainer(c.conn, c.address, c.target, label); warning != "" {
 			c.print("warning: " + warning)
@@ -397,8 +377,6 @@ func (c *checker) create(_ bool) (string, error) {
 	return "", err
 }
 
-// The marker is assembled inside the pane so a shell echo of RunCommand
-// cannot satisfy the output check. The shell stays alive to acknowledge input.
 func (c *checker) run(_ bool) (string, error) {
 	shell, err := exec.LookPath("sh")
 	if err != nil {
@@ -496,7 +474,6 @@ func (c *checker) facts(supported bool) (string, error) {
 	return "", c.paneDirectory()
 }
 
-// paneDirectory confirms pane_directory reports the directory RunCommand entered.
 func (c *checker) paneDirectory() error {
 	reader, ok := c.backend.(terminal.PaneDirectoryReader)
 	if !ok {
@@ -522,7 +499,6 @@ func (c *checker) paneDirectory() error {
 func (c *checker) reverse(supported bool) (string, error) {
 	address, err := c.backend.ReverseLookup(context.Background(), c.conn, terminal.Identity{Agent: "codex", Reference: c.nonce, ProcessName: func() (string, error) { return c.process, nil }})
 	if !supported {
-		// Without a writable identity the lookup must complete with zero matches.
 		var match *terminal.MatchError
 		if !errors.As(err, &match) || match.Matches != 0 {
 			return "", c.mismatch("zero matches", err)
@@ -550,8 +526,6 @@ func (c *checker) focus(supported bool) (string, error) {
 	if result.Success {
 		return "", nil
 	}
-	// FocusResult has no error kind. Only the backend's explicit outside-tmux
-	// result and tmux's exact no-client diagnostic establish this environment skip.
 	if result.ID == "focus.outside_tmux" || c.lastStderr == "no current client" || c.lastStderr == "no clients" {
 		return config.Text("terminal.test_no_client"), nil
 	}

@@ -21,10 +21,8 @@ var (
 	envNamePattern        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-// implicitStoreFields are set on every stored step result.
 var implicitStoreFields = []string{"ok", "detail", "text"}
 
-// stepMessageNames are available only while a failed step renders its message.
 var stepMessageNames = []string{"detail", "error", "output"}
 
 type opFlag uint8
@@ -39,7 +37,6 @@ const (
 	opRequireRows
 )
 
-// opSpec declares the validation schema of one Backend operation.
 type opSpec struct {
 	inputs     []string
 	results    []string
@@ -76,8 +73,6 @@ var paneFactNames = []string{
 	"facts.agent", "facts.agent_app", "facts.agent_status", "facts.agent_session", "facts.agent_session_kind", "facts.container",
 }
 
-// ValidateDefinition checks a decoded definition. Hooks named by the
-// definition must already be registered.
 func ValidateDefinition(source string, def *Definition) error {
 	v := validator{source: source}
 	if def.SchemaVersion != DefinitionSchemaVersion {
@@ -159,7 +154,6 @@ func (v validator) fieldErr(field, format string, args ...any) error {
 func (v validator) inOp(op string) validator      { v.opLabel, v.stepLabel = op, ""; return v }
 func (v validator) atStep(label string) validator { v.stepLabel = label; return v }
 
-// scope is the set of names a template or condition may reference.
 type scope map[string]bool
 
 func newScope(names ...string) scope { return (scope(nil)).with(names...) }
@@ -214,8 +208,6 @@ func (v validator) template(field, template string, names scope, kind process.Te
 			return v.fieldErr(field, "unknown placeholder {%s}", name)
 		}
 	}
-	// The title comes from card text, so it never joins other text in a
-	// template: a definition passes it as one whole argv element.
 	if template != "{title}" && slices.Contains(placeholders, "title") {
 		return v.fieldErr(field, "{title} must be the whole template, not part of other text")
 	}
@@ -497,8 +489,6 @@ func (v validator) requiredOps(def *Definition, name string, launcher LauncherDe
 			return v.fieldErr("launchers."+name+".ops", "operation %s is declared but its capability is false", entry.op)
 		}
 	}
-	// agent_list is optional, but it reports agent identity facts only an
-	// AgentIdentity backend has.
 	if has(OpAgentList) && !def.Capabilities.AgentIdentity {
 		return v.fieldErr("launchers."+name+".ops", "operation %s is declared but agent_identity is false", OpAgentList)
 	}
@@ -511,8 +501,6 @@ func (v validator) requiredOps(def *Definition, name string, launcher LauncherDe
 	return nil
 }
 
-// op validates one operation; label names it in errors, including the
-// launcher for an override.
 func (v validator) op(label, name string, op Op) error {
 	v = v.inOp(label)
 	spec := opSpecs[name]
@@ -558,8 +546,6 @@ func (v validator) op(label, name string, op Op) error {
 	return nil
 }
 
-// steps validates a step list in order and returns the scope extended with
-// the stores the steps define.
 func (v validator) steps(field, op string, steps []Step, names scope) (scope, error) {
 	for index := range steps {
 		next, err := v.atStep(field+"["+strconv.Itoa(index)+"]").step(op, &steps[index], names)
@@ -571,11 +557,8 @@ func (v validator) steps(field, op string, steps []Step, names scope) (scope, er
 	return names, nil
 }
 
-// maxUnsetEnv bounds the unset_env list of one step.
 const maxUnsetEnv = 16
 
-// unsetEnv checks a step's unset_env: portable variable names, no duplicates,
-// a bounded count, and no stdin (RunEnv carries no input).
 func (v validator) unsetEnv(step *Step) error {
 	if step.UnsetEnv == nil {
 		return nil
@@ -762,8 +745,6 @@ func (v validator) candidates(op string, candidates *Candidates, names scope, re
 			return nil, err
 		}
 	}
-	// Candidate stores are discarded when no candidate is picked, so the
-	// fallback sees only the stores of the operation steps.
 	return v.steps("candidates.fallback", op, candidates.Fallback, names)
 }
 
@@ -833,8 +814,6 @@ func positiveDuration(text string) (time.Duration, error) {
 	return duration, nil
 }
 
-// MaxStepDelay bounds a step delay, so a definition cannot stall an
-// operation whose caller passes no deadline.
 const MaxStepDelay = 5 * time.Second
 
 func stepDelay(text string) error {

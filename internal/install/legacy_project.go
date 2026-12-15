@@ -18,13 +18,8 @@ import (
 	"github.com/dualface/kander/v2/rules"
 )
 
-// binaryProbeTimeout bounds the `version` call that confirms a leftover binary is kander.
 const binaryProbeTimeout = 10 * time.Second
 
-// LegacyProjectInstall is what a retired project install left in one main worktree, planned
-// before anything changes: the .kander/ payload, the project-level leader skill and pi
-// extension, and the info/exclude line. Items carry the planned action of every path; Dirs
-// lists the directories to remove once empty, deepest first.
 type LegacyProjectInstall struct {
 	Root   string
 	Items  []UninstallItem
@@ -32,35 +27,24 @@ type LegacyProjectInstall struct {
 	Config *LegacyProjectConfig
 }
 
-// Found reports whether the checkout has anything of a project install.
 func (l LegacyProjectInstall) Found() bool { return len(l.Items) > 0 || l.Config != nil }
 
-// LegacyProjectConfig is the migration plan of .kander/config.json into the project overlay.
 type LegacyProjectConfig struct {
-	Path    string
-	Overlay string
-	// Migrate lists the top-level keys the overlay allows and does not set yet.
-	Migrate []string
-	// Conflicts lists the keys the overlay already sets; its value stays.
+	Path      string
+	Overlay   string
+	Migrate   []string
 	Conflicts []string
-	// Retained lists the settings the overlay does not allow and whose value differs from the
-	// default, so the file stays for the user to decide.
-	Retained []string
-	// Err is a file that cannot be read as a configuration object; nothing is migrated.
-	Err    error
-	values map[string]any
+	Retained  []string
+	Err       error
+	values    map[string]any
 }
 
-// Removable reports whether the file goes once the migration is written.
 func (c LegacyProjectConfig) Removable() bool {
 	return c.Err == nil && len(c.Conflicts) == 0 && len(c.Retained) == 0
 }
 
-// legacyBinaryCheck marks a planned binary removal that still needs the version check.
 const legacyBinaryCheck = "binary"
 
-// InspectLegacyProjectInstall plans the cleanup of a retired project install in the main
-// worktree root without writing. Nothing below a symlink or another reparse point is read.
 func InspectLegacyProjectInstall(root string) LegacyProjectInstall {
 	plan := LegacyProjectInstall{Root: root}
 	install := filepath.Join(root, config.LegacyProjectInstallDirname)
@@ -85,7 +69,6 @@ func InspectLegacyProjectInstall(root string) LegacyProjectInstall {
 		plan.Items = append(plan.Items, items...)
 		plan.Dirs = append(plan.Dirs, dirs...)
 		if len(dirs) > 0 {
-			// skills/ and its parent go too once nothing else is left in them.
 			plan.Dirs = append(plan.Dirs, filepath.Dir(dir), filepath.Dir(filepath.Dir(dir)))
 		}
 	}
@@ -103,8 +86,6 @@ func (l *LegacyProjectInstall) remove(path string) {
 	l.Items = append(l.Items, UninstallItem{Action: UninstallRemove, Path: path})
 }
 
-// entries lists a directory of the payload; a missing one is empty, and one that is a link is
-// kept and not read.
 func (l *LegacyProjectInstall) entries(dir string) []os.DirEntry {
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
@@ -125,8 +106,6 @@ func (l *LegacyProjectInstall) entries(dir string) []os.DirEntry {
 	return entries
 }
 
-// planBinaries plans the kander binary of .kander/bin/; the repair runs it with `version`
-// before removing it, and keeps it unless the output starts with "kander ".
 func (l *LegacyProjectInstall) planBinaries(dir string) {
 	entries := l.entries(dir)
 	for _, entry := range entries {
@@ -142,8 +121,6 @@ func (l *LegacyProjectInstall) planBinaries(dir string) {
 	}
 }
 
-// planRules plans the rule files whose digest is a released one and Kander's state files of
-// .kander/rules/; every other file stays.
 func (l *LegacyProjectInstall) planRules(dir string) {
 	state := map[string]struct{}{stateFileName: {}, startupStateFileName: {}}
 	items, dirs := walkManagedDir(dir, func(path, name string, entry fs.DirEntry) UninstallItem {
@@ -159,7 +136,6 @@ func (l *LegacyProjectInstall) planRules(dir string) {
 	l.Dirs = append(l.Dirs, dirs...)
 }
 
-// releasedRule reports whether the file at path holds a released version of the rule name.
 func releasedRule(name, path string) bool {
 	want, err := rules.Hash(name)
 	if err != nil {
@@ -173,8 +149,6 @@ func releasedRule(name, path string) bool {
 	return digest == want || isPreviousOfficial(name, digest)
 }
 
-// planShare keeps every terminal definition of .kander/share/: Kander no longer reads it, and
-// the definitions belong in the global share.
 func (l *LegacyProjectInstall) planShare(dir string) {
 	if l.entries(dir) == nil {
 		return
@@ -191,7 +165,6 @@ func (l *LegacyProjectInstall) planShare(dir string) {
 	})
 }
 
-// planOther keeps every other entry of .kander/.
 func (l *LegacyProjectInstall) planOther(install string) {
 	for _, entry := range l.entries(install) {
 		switch entry.Name() {
@@ -202,7 +175,6 @@ func (l *LegacyProjectInstall) planOther(install string) {
 	}
 }
 
-// planExtension plans the project-level pi extension when its digest is a released version.
 func (l *LegacyProjectInstall) planExtension(root string) {
 	target := filepath.Join(root, filepath.FromSlash(piProjectExtensionRelative))
 	if err := rejectReparseChain(root, target); err != nil {
@@ -222,7 +194,6 @@ func (l *LegacyProjectInstall) planExtension(root string) {
 	}
 }
 
-// planExclude plans dropping the /.kander/ line a project install appended to info/exclude.
 func (l *LegacyProjectInstall) planExclude(root string) {
 	exclude, err := config.GitInfoExcludePath(root)
 	if err != nil {
@@ -246,11 +217,8 @@ func (l *LegacyProjectInstall) planExclude(root string) {
 	l.Items = append(l.Items, UninstallItem{Action: UninstallEdit, Path: exclude, content: []byte(strings.Join(kept, ""))})
 }
 
-// overlayScopeOnly lists the top-level keys dropped when migrating .kander/config.json:
-// bookkeeping keys and the retired install_rules and rules keys.
 var overlayScopeOnly = []string{"schema_version", "welcome_complete", "install_rules", "rules"}
 
-// planConfig plans the migration of .kander/config.json into the project overlay.
 func (l *LegacyProjectInstall) planConfig(path string) {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
 		return
@@ -298,8 +266,6 @@ func (l *LegacyProjectInstall) planConfig(path string) {
 	slices.Sort(plan.Retained)
 }
 
-// stripAgentScopeKeys drops retired agents.<name>.install_rules silently and drops
-// agents.<name>.config_dir, retaining the file when config_dir is set for the user to decide.
 func (c *LegacyProjectConfig) stripAgentScopeKeys(value any) any {
 	agents, ok := value.(map[string]any)
 	if !ok {
@@ -316,7 +282,6 @@ func (c *LegacyProjectConfig) stripAgentScopeKeys(value any) any {
 		for key, field := range entry {
 			switch {
 			case key == "install_rules":
-				// Retired key: drop without retaining the legacy config file.
 			case key == "config_dir":
 				if field != "" {
 					c.Retained = append(c.Retained, "agents."+name+"."+key)
@@ -332,21 +297,13 @@ func (c *LegacyProjectConfig) stripAgentScopeKeys(value any) any {
 	return out
 }
 
-// LegacyProjectRepair is what RepairLegacyProjectInstall changed.
 type LegacyProjectRepair struct {
-	// Removed lists the files removed or edited.
-	Removed []string
-	// Kept lists the binaries the version check did not confirm, with the reason.
-	Kept []UninstallItem
-	// Migrated lists the keys written into the project overlay.
-	Migrated []string
-	// ConfigRemoved reports that .kander/config.json was removed after its migration.
+	Removed       []string
+	Kept          []UninstallItem
+	Migrated      []string
 	ConfigRemoved bool
 }
 
-// RepairLegacyProjectInstall applies the plan: it confirms each binary with `version`,
-// migrates the configuration, removes and edits the planned files without following links,
-// and removes the directories left empty.
 func RepairLegacyProjectInstall(plan LegacyProjectInstall) (LegacyProjectRepair, error) {
 	var out LegacyProjectRepair
 	var failed error
@@ -373,8 +330,6 @@ func RepairLegacyProjectInstall(plan LegacyProjectInstall) (LegacyProjectRepair,
 	return out, failed
 }
 
-// confirmKanderBinary runs path with `version` and returns "" when the output starts with
-// "kander ", otherwise the reason to keep it.
 func confirmKanderBinary(path string) string {
 	line, err := probeVersionLineTimeout(path, binaryProbeTimeout)
 	if err != nil || !strings.HasPrefix(line, "kander ") {
@@ -383,8 +338,6 @@ func confirmKanderBinary(path string) string {
 	return ""
 }
 
-// migrateLegacyConfig writes the migrated keys into the project overlay, refusing a concurrent
-// overlay change, and removes .kander/config.json when nothing stays in it.
 func migrateLegacyConfig(plan LegacyProjectConfig) ([]string, bool, error) {
 	if len(plan.Migrate) > 0 {
 		baseline, err := config.ReadOverlayFile(plan.Overlay)

@@ -28,9 +28,6 @@ func orUnassigned(value, fallback string) string {
 	return value
 }
 
-// executionLabel is the owner part of the card and detail metadata lines.
-// While a server claim holds or was lost, it adds the host of the claiming
-// client, so a distributed board shows where each card runs.
 func (a *App) executionLabel(task Task) string {
 	owner := orUnassigned(task.Owner, a.Context.Unassigned)
 	if task.ClaimClientID == "" {
@@ -48,14 +45,12 @@ func (a *App) executionLabel(task Task) string {
 	return owner + "@" + host
 }
 
-// Journal advisories use the existing notice renderer, never terminal streams.
 func (a *App) showJournalWarnings(warnings []string) {
 	if len(warnings) > 0 {
 		a.showFocusNotice(strings.Join(warnings, " "))
 	}
 }
 
-// statusAction names the board action a status bar entry opens.
 type statusAction int
 
 const (
@@ -69,7 +64,6 @@ type statusActionHit struct {
 	action   statusAction
 }
 
-// popupClick activates once on release, at the position where the press began.
 func (a *App) popupClick(x, y, bstate int) bool {
 	if mouseLeftClicked(bstate) {
 		return true

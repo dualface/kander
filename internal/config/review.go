@@ -6,22 +6,15 @@ import (
 	"strings"
 )
 
-// Review modes per task scale. A separate review runs PMQA and Security as two reviewer
-// invocations; a combined review runs both roles in one (`kander review ... PMQA+Security`).
-// The mode guides the agent that runs the review; kander review itself never reads it.
 const (
 	ReviewModeSeparate = "separate"
 	ReviewModeCombined = "combined"
-	// CombinedReviewRole is the selector for one first-round reviewer covering both
-	// roles. It has no stage policy or card pin of its own.
+
 	CombinedReviewRole = "PMQA+Security"
 )
 
-// ReviewModes lists the accepted review_mode values.
 var ReviewModes = []string{ReviewModeSeparate, ReviewModeCombined}
 
-// Historical four-role names remain readable in old documents. They fold into
-// the two current roles before validation materializes a Config.
 var historicalReviewRoles = []string{"PM", "QA", "CSA", "Hacker", "PMQA", "Security"}
 
 var reviewRoleSources = map[string][]string{
@@ -36,9 +29,6 @@ var reviewRoleModelFields = []string{
 	"large_agent", "small_agent",
 }
 
-// reviewSectionSpec unifies normalization, validation, role folding, and
-// missing-scale repair filling for the two scale->role sections (reviewers and
-// review_stages).
 type reviewSectionSpec struct {
 	key            string
 	notObjMsg      string
@@ -94,8 +84,7 @@ func (s reviewSectionSpec) normalize(raw any) (map[string]any, error) {
 		slices.Sort(conflict)
 		return nil, configErrorf(s.mixesMsg, strings.Join(conflict, ", "))
 	}
-	// Keys that are neither a scale nor a role are kept as they are; they stay out
-	// of the validated values and scanIgnored reports them.
+
 	if len(roles) > 0 || (len(scales) == 0 && reviewSectionLooksFlat(obj)) {
 		return expandFlatRoles(obj), nil
 	}
@@ -151,9 +140,6 @@ func (s reviewSectionSpec) validate(raw any, validateVal func(any, string) (stri
 	return section, nil
 }
 
-// fillMissingScales copies the present scale onto a missing one so doctor
-// preserves a one-sided section instead of replacing the gap with defaults.
-// Both missing keeps the encoded defaults.
 func (s reviewSectionSpec) fillMissingScales(provided map[string]any) {
 	raw, exists := provided[s.key]
 	if !exists {
@@ -253,9 +239,6 @@ func classifyReviewSection(obj map[string]any) (scales, roles, unknown []string)
 	return scales, roles, unknown
 }
 
-// expandFlatRoles rewrites a legacy flat {role: value} object into the two-scale
-// form. Only the known roles move into the scales; a key this version does not know
-// stays where it was written, so its path and its source stay true.
 func expandFlatRoles(obj map[string]any) map[string]any {
 	flat := map[string]any{}
 	out := make(map[string]any, len(TaskScales))
@@ -292,14 +275,10 @@ func defaultReviewerRoles(agent string) map[string]string {
 	return out
 }
 
-// DefaultReviewers returns both task scales with every role pointing at the default agent.
 func DefaultReviewers() map[string]map[string]string {
 	return reviewersSpec.defaultSection()
 }
 
-// NormalizeReviewers rewrites a raw reviewers JSON value into the two-scale object form.
-// A legacy flat {role: agent} object is copied onto both scales so a later deep-merge
-// cannot mix the two shapes. Mixed scale and role keys at the same level are rejected.
 func NormalizeReviewers(raw any) (map[string]any, error) {
 	return reviewersSpec.normalize(raw)
 }
@@ -322,10 +301,6 @@ func DefaultReviewStages() map[string]map[string]string {
 	return reviewStagesSpec.defaultSection()
 }
 
-// NormalizeReviewStages rewrites a raw review_stages JSON value into the two-scale
-// object form. A legacy flat {role: mode} object is copied onto both scales so a
-// later deep-merge cannot mix the two shapes. Mixed scale and role keys at the
-// same level are rejected with the conflicting names.
 func NormalizeReviewStages(raw any) (map[string]any, error) {
 	return reviewStagesSpec.normalize(raw)
 }
@@ -336,8 +311,6 @@ func validateReviewStages(raw any) (map[string]map[string]string, error) {
 	})
 }
 
-// ReviewerFor picks the configured reviewer agent for one role at one task scale.
-// A missing scale or role falls back to the default agent name.
 func ReviewerFor(cfg *Config, scale, role string) string {
 	fallback := defaultAgentName()
 	if cfg == nil {
@@ -355,9 +328,6 @@ func ReviewerFor(cfg *Config, scale, role string) string {
 	return cmp.Or(cfg.Reviewers[scale][role], fallback)
 }
 
-// ReviewModelFor resolves overrides only for their owning reviewer. Bound entries
-// inherit empty values directly from that agent, never from legacy role keys.
-// Unbound legacy entries belong to the configured reviewer at the requested scale.
 func ReviewModelFor(cfg *Config, agent, role, scale string) (model, effort string) {
 	if cfg == nil {
 		return "", ""
@@ -384,7 +354,6 @@ func ReviewModelFor(cfg *Config, agent, role, scale string) (model, effort strin
 	return model, effort
 }
 
-// ReviewStageFor picks the stage policy of one review role for one task scale.
 func ReviewStageFor(cfg *Config, scale, role string) (string, error) {
 	if cfg == nil || cfg.ReviewStages == nil || !contains(TaskScales, scale) {
 		return "", configErrorf("config.unknown_task_scale", scale)
@@ -398,7 +367,6 @@ func ReviewStageFor(cfg *Config, scale, role string) (string, error) {
 	return cmp.Or(cfg.ReviewStages[scale][role], "auto"), nil
 }
 
-// DefaultReviewMode is separate for every task scale.
 func DefaultReviewMode() map[string]string {
 	mode := make(map[string]string, len(TaskScales))
 	for _, scale := range TaskScales {
@@ -407,8 +375,6 @@ func DefaultReviewMode() map[string]string {
 	return mode
 }
 
-// validateReviewMode reads the review_mode object. A missing scale is separate; a scale key
-// this version does not know is ignored and reported by the ignored-key scan.
 func validateReviewMode(raw any) (map[string]string, error) {
 	obj, ok := asObject(raw)
 	if !ok {
@@ -429,7 +395,6 @@ func validateReviewMode(raw any) (map[string]string, error) {
 	return mode, nil
 }
 
-// ReviewModeFor returns the review mode of a task scale; anything unset is separate.
 func ReviewModeFor(cfg *Config, scale string) string {
 	if cfg == nil || cfg.ReviewMode[scale] == "" {
 		return ReviewModeSeparate
@@ -437,8 +402,6 @@ func ReviewModeFor(cfg *Config, scale string) string {
 	return cfg.ReviewMode[scale]
 }
 
-// FormatReviewModeSummary returns one line when both scales match, or one line per scale
-// (large then small) when they differ.
 func FormatReviewModeSummary(cfg *Config) []string {
 	large, small := ReviewModeFor(cfg, "large"), ReviewModeFor(cfg, "small")
 	if large == small {
@@ -508,8 +471,6 @@ func combinedReviewModel(cfg *Config, agent, scale string) (string, string) {
 	return cmp.Or(entry["model"], defaults["model"]), cmp.Or(entry["effort"], defaults["effort"])
 }
 
-// mergeCombinedReviewOwners keeps inherited model and effort only when the
-// overlay selects the same owner. A project may still override either field.
 func mergeCombinedReviewOwners(scope, overlay, merged map[string]any) {
 	for _, scale := range TaskScales {
 		rawAgent, _ := OverlayGet(overlay, "combined_review", scale, "agent")
@@ -531,10 +492,6 @@ func mergeCombinedReviewOwners(scope, overlay, merged map[string]any) {
 	}
 }
 
-// mergeReviewModelOwners keeps a role's inherited values with their source
-// reviewer. A project binding to another reviewer starts from that agent's
-// defaults; deleting one project field must not expose another agent's value.
-// Inputs have normalized reviewer shapes but still need ordinary validation.
 func mergeReviewModelOwners(scope, overlay, merged map[string]any) {
 	for _, role := range ReviewRoles {
 		entry, _ := OverlayGet(merged, "models", "review_roles", role)
@@ -556,8 +513,7 @@ func mergeReviewModelOwners(scope, overlay, merged map[string]any) {
 				}
 			}
 			if owner == baseOwner && owner == rawReviewer(merged, scale, role) {
-				// Preserve compatible legacy fallback in either direction without
-				// replacing a nonempty scale value or an explicit Project scale key.
+
 				var legacy map[string]any
 				projectBound := rawReviewModelString(overlay, role, ownerKey) != ""
 				scopeBound := rawReviewModelString(scope, role, ownerKey) != ""
@@ -576,7 +532,7 @@ func mergeReviewModelOwners(scope, overlay, merged map[string]any) {
 				}
 				continue
 			}
-			// Do not replace malformed explicit values: validation must reject them.
+
 			if !OverlayHas(overlay, append(path, ownerKey)...) {
 				OverlaySet(merged, owner, append(path, ownerKey)...)
 			}
@@ -611,8 +567,6 @@ func rawReviewer(raw map[string]any, scale, role string) string {
 	return defaultAgentName()
 }
 
-// ReviewRoleSourceNames is the fold order for one current role: itself, then
-// the first constituent, then the second. Unknown names return only themselves.
 func ReviewRoleSourceNames(role string) []string {
 	if sources, ok := reviewRoleSources[role]; ok {
 		return slices.Clone(sources)
@@ -717,7 +671,7 @@ func foldRawReviewRoleModels(doc map[string]any) {
 	}
 	parsed := map[string]map[string]string{}
 	unknownRoles := map[string]any{}
-	// Fields this version does not know stay with the role they were written for.
+
 	extras := map[string]map[string]any{}
 	for role, entryRaw := range rolesRaw {
 		if !containsKey(historicalReviewRoleSetMap, role) {
@@ -754,9 +708,7 @@ func foldRawReviewRoleModels(doc map[string]any) {
 		}
 		out[role] = fields
 	}
-	// A role keeps the fields this version does not know under its own name. A legacy
-	// role key is folded into its current role, and what is left of it is an object of
-	// only those fields, so their path stays what the file has.
+
 	for role, fields := range extras {
 		entry, _ := out[role].(map[string]any)
 		if entry == nil {
@@ -773,11 +725,6 @@ func foldRawReviewRoleModels(doc map[string]any) {
 	modelsRaw["review_roles"] = out
 }
 
-// FoldLegacyReviewRoleKeys rewrites review_stages, reviewers, and
-// models.review_roles in a raw document: the known settings of a legacy role move
-// into its current role. A legacy role object that still holds fields this version
-// does not know stays, with only those fields, at its own path.
-// Mixed scale/role objects and invalid stage values are left for Validate.
 func FoldLegacyReviewRoleKeys(doc map[string]any) {
 	if doc == nil {
 		return
@@ -790,7 +737,7 @@ func FoldLegacyReviewRoleKeys(doc map[string]any) {
 func validateAndFoldReviewRoleModels(provided map[string]any) (map[string]map[string]string, error) {
 	parsed := make(map[string]map[string]string, len(provided))
 	for role, entryRaw := range provided {
-		// A role this version does not know is ignored; see scanIgnored.
+
 		if !containsKey(historicalReviewRoleSetMap, role) {
 			continue
 		}
@@ -820,8 +767,6 @@ func validateAndFoldReviewRoleModels(provided map[string]any) (map[string]map[st
 	return foldReviewRoleModelEntries(parsed), nil
 }
 
-// OverlayHasReviewPath reports overlay presence for a current review role,
-// including historical constituent keys on the original document.
 func OverlayHasReviewPath(overlay map[string]any, path ...string) bool {
 	if OverlayHas(overlay, path...) {
 		return true
@@ -846,8 +791,6 @@ func OverlayHasReviewPath(overlay map[string]any, path ...string) bool {
 	return false
 }
 
-// OverlayDeleteReviewRole removes a current role and its historical sources
-// from a section, both the scaled path and a flat role key.
 func OverlayDeleteReviewRole(overlay map[string]any, section, scale, role string) {
 	for _, src := range ReviewRoleSourceNames(role) {
 		OverlayDelete(overlay, section, scale, src)
@@ -855,8 +798,6 @@ func OverlayDeleteReviewRole(overlay map[string]any, section, scale, role string
 	}
 }
 
-// OverlayDeleteReviewRoleModel removes a current role's model fields and the
-// same fields on historical sources.
 func OverlayDeleteReviewRoleModel(overlay map[string]any, role, field string) {
 	for _, src := range ReviewRoleSourceNames(role) {
 		if field == "" {

@@ -13,35 +13,17 @@ import (
 	"github.com/dualface/kander/v2/rules"
 )
 
-// Kander writes no files into agent configuration directories; ~/.agents/kander/ is the only
-// global rules location. Earlier releases wrote load commands, reference blocks, symlinks, or
-// ~/.cursor/rules/kander.mdc into global agent rules files, an AGENTS.md link next to
-// KANDER-AGENTS.md, flat rule files in ~/.agents/, the pi rules extension, and the bundled
-// kander-leader skill. CleanLegacy removes all of those in one shared entry point, which install
-// and doctor run every time, and serializes concurrent runs with a lock file below the rules root.
 const (
-	// globalCleanupFileName is the marker earlier releases wrote to skip the cleanup at startup;
-	// uninstall still removes it.
 	globalCleanupFileName = "kander-global-cleanup.json"
-	// globalCleanupLockName serializes the cleanup between kander processes.
 	globalCleanupLockName = "kander-global-cleanup.lock"
-	// legacyRulesDirname is the last element of the current global rules root; earlier releases
-	// wrote the rule files one level up, directly into the agents directory.
-	legacyRulesDirname = "kander"
+	legacyRulesDirname    = "kander"
 )
 
-// LegacyRulesMigration records what the installer did with rule files found at the previous
-// global rules location.
 type LegacyRulesMigration struct {
-	// Removed lists the files deleted from the old root.
 	Removed []string
-	// Kept lists paths left in place because they could not be removed: directories and
-	// files whose removal failed.
-	Kept []string
+	Kept    []string
 }
 
-// legacyRulesDir returns the flat rules root earlier global installs used, or "" when the
-// scope has no previous location to migrate from.
 func legacyRulesDir(paths config.InstallPaths) string {
 	if filepath.Base(paths.RulesDir) != legacyRulesDirname {
 		return ""
@@ -49,7 +31,6 @@ func legacyRulesDir(paths config.InstallPaths) string {
 	return filepath.Dir(paths.RulesDir)
 }
 
-// legacyRulesEntry returns the previous location of the rules entry, or "" when there is none.
 func legacyRulesEntry(paths config.InstallPaths) string {
 	dir := legacyRulesDir(paths)
 	if dir == "" {
@@ -58,14 +39,6 @@ func legacyRulesEntry(paths config.InstallPaths) string {
 	return filepath.Join(dir, "KANDER-AGENTS.md")
 }
 
-// migrateLegacyRules deletes the rule files and the installer state file from the previous
-// global rules root after the current root has been written. Every file with a rule name goes,
-// whatever its content or link status: the old location is retired, and a stale copy there
-// would only be read by mistake. Directories are left alone. It never fails the install and
-// is silent by design; the result exists for tests and diagnostics. While any agent's global
-// rules target cannot be resolved, the migration waits: the global injection cleanup could not
-// remove a link aimed at the previous entry there, and deleting the entry would leave the link
-// dangling. The cleanup reports the resolution error, and the next successful run migrates.
 func migrateLegacyRules(paths config.InstallPaths) LegacyRulesMigration {
 	var out LegacyRulesMigration
 	dir := legacyRulesDir(paths)
@@ -95,7 +68,6 @@ func migrateLegacyRules(paths config.InstallPaths) LegacyRulesMigration {
 	return out
 }
 
-// agentRulesTargetsResolve reports whether every embedded agent's global rules target resolves.
 func agentRulesTargetsResolve(paths config.InstallPaths) bool {
 	for _, agent := range config.EmbeddedAgentNames() {
 		if _, err := GlobalRulesTarget(agent, paths); err != nil {
@@ -105,40 +77,24 @@ func agentRulesTargetsResolve(paths config.InstallPaths) bool {
 	return true
 }
 
-// LegacyCleanup is the result of one shared legacy cleanup run.
 type LegacyCleanup struct {
-	// Ran is false when the cleanup was not attempted: another kander process held the lock.
-	Ran bool
-	// Removed lists the agent-side files Kander removed or rewrote without its content
-	// (global rules files, released pi extensions, unmodified managed leader skill files).
-	Removed []string
-	// Edited lists the files of Removed that were rewritten without the Kander content
-	// rather than deleted.
-	Edited []string
-	// GlobalRulesChanged reports that a global agent rules file lost its Kander reference, so
-	// projects now need their own reference (kander init).
+	Ran                bool
+	Removed            []string
+	Edited             []string
 	GlobalRulesChanged bool
-	// Kept lists the files that stayed by design, with the reason: a modified .mdc rule,
-	// a locally edited pi extension, a locally edited or unmanaged leader skill, or a symlink.
-	Kept []UninstallItem
-	// LegacyRules records rule files removed from or kept at the previous flat rules root.
-	LegacyRules LegacyRulesMigration
-	// Err joins the failures; the next doctor run tries again.
-	Err error
+	Kept               []UninstallItem
+	LegacyRules        LegacyRulesMigration
+	Err                error
 }
 
-// Changed reports whether the cleanup removed or edited any agent-side file.
 func (c LegacyCleanup) Changed() bool { return len(c.Removed) > 0 }
 
-// legacyCleanupPlan is everything the shared agent-side cleanup (and uninstall) would change.
 type legacyCleanupPlan struct {
 	GlobalItems    []UninstallItem
 	ExtensionItems []UninstallItem
 	SkillItems     []UninstallItem
 	SkillDirs      []string
-	// Err joins the paths whose inspection failed, including an agent whose configuration
-	// directory or rules file could not be resolved.
-	Err error
+	Err            error
 }
 
 func (p legacyCleanupPlan) allItems() []UninstallItem {
@@ -149,9 +105,6 @@ func (p legacyCleanupPlan) allItems() []UninstallItem {
 	return out
 }
 
-// planLegacyAgentCleanup plans removing everything earlier releases wrote into agent directories:
-// global rules files (and AGENTS.override.md), the retired pi rules extension, and the bundled
-// kander-leader skills. CleanLegacy and PlanUninstall share this planner.
 func planLegacyAgentCleanup(paths config.InstallPaths) legacyCleanupPlan {
 	plan := planGlobalInjectionCleanup(paths)
 	if item, ok := planPiExtensionRemoval(paths); ok {
@@ -168,9 +121,6 @@ func planLegacyAgentCleanup(paths config.InstallPaths) legacyCleanupPlan {
 	return plan
 }
 
-// planGlobalInjectionCleanup plans removing the Kander content from the global rules file of
-// every embedded agent, and its existing AGENTS.override.md sibling. A file reached from two
-// configuration directories (one rules file linked to another) is planned once.
 func planGlobalInjectionCleanup(paths config.InstallPaths) legacyCleanupPlan {
 	var plan legacyCleanupPlan
 	seen := map[string]struct{}{}
@@ -214,9 +164,6 @@ func planGlobalInjectionCleanup(paths config.InstallPaths) legacyCleanupPlan {
 	return plan
 }
 
-// planLeaderSkillsRemoval plans deleting the bundled kander-leader skills that earlier
-// releases installed for codex (~/.agents/skills/kander-leader) and claude
-// (<claude config dir>/skills/kander-leader).
 func planLeaderSkillsRemoval(paths config.InstallPaths) ([]UninstallItem, []string) {
 	var allItems []UninstallItem
 	var allDirs []string
@@ -238,11 +185,6 @@ func planLeaderSkillsRemoval(paths config.InstallPaths) ([]UninstallItem, []stri
 	return allItems, allDirs
 }
 
-// CleanLegacy is the single legacy cleanup entry; only install and doctor call it, through the
-// install steps, and report what it did in the doctor report.
-// Order: global rules cleanup, ~/.agents/kander/AGENTS.md entry link, flat legacy rules
-// migration, pi rules extension cleanup, and bundled kander-leader skill cleanup (with digest
-// re-verification and empty directory pruning).
 func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 	var result LegacyCleanup
 	if err := fs.EnsureInheritedDirectoryPath(paths.RulesDir); err != nil {
@@ -270,7 +212,6 @@ func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 		return result
 	}
 	defer lock.Unlock()
-	// Plan under the lock, so a concurrent run's changes are seen.
 	plan := planLegacyAgentCleanup(paths)
 	result.Ran = true
 	result.Err = plan.Err
@@ -285,8 +226,6 @@ func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 		result.Removed = append(result.Removed, changed...)
 		return changed, err
 	}
-	// 1. Global rules files first, so a symlink to the previous flat entry is removed as a link
-	// before migrateLegacyRules deletes that entry.
 	changed, _ := apply(plan.GlobalItems)
 	result.GlobalRulesChanged = len(changed) > 0
 	for _, item := range plan.GlobalItems {
@@ -294,7 +233,6 @@ func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 			result.Edited = append(result.Edited, item.Path)
 		}
 	}
-	// 2. Old AGENTS.md entry next to KANDER-AGENTS.md and retired startup cleanup marker.
 	if removed := cleanupAgentsEntryLinkIn(paths.RulesDir); removed != "" {
 		result.Removed = append(result.Removed, removed)
 	}
@@ -303,11 +241,8 @@ func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 	} else if removed != "" {
 		result.Removed = append(result.Removed, removed)
 	}
-	// 3. Flat legacy rules directory (~/.agents/KANDER-*.md).
 	result.LegacyRules = migrateLegacyRules(paths)
-	// 4. Retired pi rules extension (released digests only).
 	apply(plan.ExtensionItems)
-	// 5. Retired bundled kander-leader skills (re-verify every digest before deleting).
 	if skillErr := verifySkillItems(plan.SkillItems); skillErr != nil {
 		result.Err = errors.Join(result.Err, skillErr)
 	} else if _, removeErr := apply(plan.SkillItems); removeErr == nil {
@@ -316,8 +251,6 @@ func CleanLegacy(paths config.InstallPaths) LegacyCleanup {
 	return result
 }
 
-// verifySkillItems rechecks every planned skill file against its recorded digest before any
-// file of the bundle is deleted, matching applyUninstall.
 func verifySkillItems(items []UninstallItem) error {
 	for _, item := range items {
 		if item.skillDigest != "" {

@@ -125,7 +125,6 @@ func removeContents(directoryFD int, directory string, depth int, seen *int) err
 	return failClosed("cleanup", directory, "private temporary directory cleanup did not become stable")
 }
 
-// CreatePrivateTempDir creates a 0700 private temporary directory through pinned parent/root fds.
 func CreatePrivateTempDir(parent, prefix string) (*TempDir, error) {
 	parentAbs, err := absolutePath(parent)
 	if err != nil {
@@ -176,5 +175,4 @@ func CreatePrivateTempDir(parent, prefix string) (*TempDir, error) {
 	return &TempDir{Path: candidate, impl: impl}, nil
 }
 
-// grantLocalGroupRead is a no-op: the local group exception exists only on Windows.
 func (d *posixTempDir) grantLocalGroupRead([]string) error { return nil }

@@ -17,11 +17,6 @@ import (
 
 const stateFileName = "kander-rules-state.json"
 
-// previousOfficialHashes are SHA-256 digests of rule files shipped by install.sh /
-// install.ps1 immediately before self-install, the final Chinese originals shipped
-// before the rules became English-only, and official versions replaced by later
-// updates. Doctor distinguishes outdated official copies from local edits with
-// these hashes when kander-rules-state.json is absent.
 var previousOfficialHashes = map[string][]string{
 	"KANDER-AGENTS.md":              {"2b4acbb0278eca67217ec1b8a7c0fc023f425992895b6594435becde4ee16656", "aa3bd6f2c4a48f8fe77262b5c0a60ece0edfcc7eccfa0a91341ef8f84337f235"},
 	"KANDER-BASE-RULES.md":          {"519b5b65e3c147b98185b0374e5c51365e3dfbe19be1d57b73694a78183e4935", "a31cefdcfd6530563354255eb18479045d487fc356757e593518c3c30209ed61", "1537fe76d6c3a59dc2b0c92ad97fade6497ec4630d763d5fa46e5046e297e504"},
@@ -40,13 +35,10 @@ func isPreviousOfficial(name, digest string) bool {
 	return slices.Contains(previousOfficialHashes[name], digest)
 }
 
-// rulesState stamps the digest of every rule file the installer wrote. Older state files also
-// carried a "language" key from the bilingual era; it is ignored on read and dropped on write.
 type rulesState struct {
 	Files map[string]string `json:"files"`
 }
 
-// RulesReport is doctor's view of installed rule files versus the embedded copies.
 type RulesReport struct {
 	Missing  []string
 	Outdated []string
@@ -96,7 +88,6 @@ func readInstalledRule(paths config.InstallPaths, name string) ([]byte, bool, er
 	return readAnchoredIfExists(path)
 }
 
-// InspectRules compares installed markdown rules with the embedded copies.
 func InspectRules(paths config.InstallPaths) (RulesReport, error) {
 	var report RulesReport
 	state, err := loadRulesState(paths)
@@ -118,8 +109,6 @@ func InspectRules(paths config.InstallPaths) (RulesReport, error) {
 			return report, err
 		}
 		dest := filepath.Join(paths.RulesDir, filepath.FromSlash(name))
-		// Rule symlinks are user-managed; doctor must not classify them as outdated because
-		// writeRule will not replace a reparse point.
 		if fs.IsReparsePoint(dest) {
 			if got != want {
 				report.Modified = append(report.Modified, name)
@@ -165,8 +154,6 @@ func writeRule(paths config.InstallPaths, name string, data []byte) (bool, error
 	if fs.IsReparsePoint(dest) {
 		return false, nil
 	}
-	// templates/ and snippets/ files live below the rules root; their directory may not
-	// exist yet on an installation made by an earlier release.
 	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(dest)); err != nil {
 		return false, err
 	}
@@ -176,9 +163,6 @@ func writeRule(paths config.InstallPaths, name string, data []byte) (bool, error
 	return true, nil
 }
 
-// RulesRepair reports what RepairRules changed: Rewritten names every rule file restored
-// from the embedded copy, Created the ones that were missing and Updated the outdated ones.
-// StateChanged reports a rewritten kander-rules-state.json.
 type RulesRepair struct {
 	Rewritten    []string
 	Created      []string
@@ -186,9 +170,6 @@ type RulesRepair struct {
 	StateChanged bool
 }
 
-// RepairRules restores missing and outdated rule files below the rules root and reports
-// every file it rewrote, in InspectRules order. Locally edited files and global reparse
-// points are left untouched.
 func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 	var result RulesRepair
 	report, err := InspectRules(paths)
@@ -262,14 +243,10 @@ func RepairRules(paths config.InstallPaths) (RulesRepair, error) {
 	return result, saveRulesState(paths, state)
 }
 
-// RulesStatePath is the stamp file the rules repair rewrites.
 func RulesStatePath(paths config.InstallPaths) string {
 	return filepath.Join(paths.RulesDir, stateFileName)
 }
 
-// cleanupAgentsEntryLinkIn removes the AGENTS.md entry earlier installers placed next to
-// KANDER-AGENTS.md (a symlink pointing at it, or a copy of an official KANDER-AGENTS.md).
-// User-authored files are kept. Returns the removed path, or "" when nothing was removed.
 func cleanupAgentsEntryLinkIn(dir string) string {
 	link := filepath.Join(dir, "AGENTS.md")
 	info, err := os.Lstat(link)
@@ -301,31 +278,21 @@ func cleanupAgentsEntryLinkIn(dir string) string {
 	return ""
 }
 
-// RuleReplacement records one modified rule file ReplaceModifiedRules restored: Backup is
-// the absolute path that now holds the exact pre-replacement content.
 type RuleReplacement struct {
 	Name   string
 	Backup string
 }
 
-// RuleReplaceFailure records one modified rule file that could not be restored. The file
-// and its rules-state stamp are left untouched, so InspectRules still reports it modified.
 type RuleReplaceFailure struct {
 	Name string
 	Err  error
 }
 
-// ModifiedRulesResult reports the per-file outcome of ReplaceModifiedRules.
 type ModifiedRulesResult struct {
 	Replaced []RuleReplacement
 	Failed   []RuleReplaceFailure
 }
 
-// ReplaceModifiedRules backs up every named locally modified rule file and then installs
-// the embedded copy, converging the file's rules-state stamp. Each file is independent: a
-// backup or replace failure is recorded under Failed and the remaining files still run. The
-// stamp file is saved once after the loop, so a save failure is the function error while the
-// per-file results stay returned for diagnosis. Names are processed in the given order.
 func ReplaceModifiedRules(paths config.InstallPaths, names []string) (ModifiedRulesResult, error) {
 	var result ModifiedRulesResult
 	state, err := loadRulesState(paths)
@@ -360,10 +327,6 @@ func ReplaceModifiedRules(paths config.InstallPaths, names []string) (ModifiedRu
 	return result, saveRulesState(paths, state)
 }
 
-// replaceModifiedRule backs up the installed copy of name and replaces it with the embedded
-// file. The backup must exist before the destination is touched, so a failed backup leaves
-// the local edit in place. A reparse point stays user-managed: the file is not
-// backed up or replaced and the failure names that boundary.
 func replaceModifiedRule(paths config.InstallPaths, name string) (*RuleReplacement, *RuleReplaceFailure) {
 	fail := func(err error) (*RuleReplacement, *RuleReplaceFailure) {
 		return nil, &RuleReplaceFailure{Name: name, Err: err}
@@ -383,8 +346,6 @@ func replaceModifiedRule(paths config.InstallPaths, name string) (*RuleReplaceme
 	if err != nil {
 		return fail(err)
 	}
-	// replace=false publishes exclusively: a backup path taken between the uniqueness
-	// check and the write fails instead of overwriting somebody else's file.
 	if err := writeAnchored(backup, data, false); err != nil {
 		return fail(err)
 	}
@@ -402,8 +363,6 @@ func replaceModifiedRule(paths config.InstallPaths, name string) (*RuleReplaceme
 	return &RuleReplacement{Name: name, Backup: backup}, nil
 }
 
-// uniqueRuleBackupPath picks a timestamped backup name for name inside dir that no existing
-// entry claims, including earlier backups from the same second.
 func uniqueRuleBackupPath(dir, name string) (string, error) {
 	stamp := time.Now().Format("20060102-150405")
 	base := name + ".backup-" + stamp

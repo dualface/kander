@@ -18,9 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// DeclarativeBackend is one launcher of a validated terminal definition. It
-// builds argv from the definition steps, runs, polls, parses and classifies
-// them; no terminal-specific Go code is involved.
 type DeclarativeBackend struct {
 	def         *Definition
 	launcher    string
@@ -33,8 +30,6 @@ type DeclarativeBackend struct {
 
 var _ Backend = (*DeclarativeBackend)(nil)
 
-// NewDeclarativeBackend returns the backend of one launcher the definition
-// provides. getenv reads the environment of env.<NAME> references.
 func NewDeclarativeBackend(def *Definition, launcher string, getenv func(string) string) (*DeclarativeBackend, error) {
 	spec, ok := def.Launchers[launcher]
 	if !ok {
@@ -65,11 +60,8 @@ func (b *DeclarativeBackend) Name() string          { return b.launcher }
 func (b *DeclarativeBackend) Executable() string    { return b.def.Binary }
 func (b *DeclarativeBackend) VersionArgs() []string { return append([]string{}, b.def.VersionArgs...) }
 
-// DefinitionName is the name of the definition that provides this launcher;
-// every launcher of one definition shares it.
 func (b *DeclarativeBackend) DefinitionName() string { return b.def.Name }
 
-// AutoPriority orders definition launchers during auto resolution.
 func (b *DeclarativeBackend) AutoPriority() int { return b.spec.AutoPriority }
 
 func (b *DeclarativeBackend) Capabilities() Capabilities {
@@ -137,8 +129,6 @@ func (b *DeclarativeBackend) ParseAddress(value string) (Address, bool) {
 	return b.paneContainer(address), true
 }
 
-// paneContainer makes the pane its own container when the address has no
-// container field: such a terminal holds exactly one program per container.
 func (b *DeclarativeBackend) paneContainer(address Address) Address {
 	if !slices.ContainsFunc(b.def.Address, func(f AddressField) bool { return f.Name == "container" }) {
 		address.Container = address.Pane
@@ -146,9 +136,6 @@ func (b *DeclarativeBackend) paneContainer(address Address) Address {
 	return address
 }
 
-// ParseFocusAddress accepts a strict WINDOW value, or, for the read-only focus
-// path, the same number of fields as the address with every field a plain
-// colon-free segment (legacy IDs without a prefix such as a workspace).
 func (b *DeclarativeBackend) ParseFocusAddress(fields []string) (Address, bool) {
 	if address, ok := b.ParseAddress(strings.Join(fields, ":")); ok {
 		return address, true
@@ -172,8 +159,6 @@ var (
 	multiHyphenPattern = regexp.MustCompile(`-{2,}`)
 )
 
-// AutoDetect selects a launcher that runs inside an existing session when its
-// platform and environment requirements hold.
 func (b *DeclarativeBackend) AutoDetect(getenv func(string) string) bool {
 	requires := b.spec.Requires
 	if b.spec.AutoPriority <= 0 || !requires.InsideSession {
@@ -198,8 +183,6 @@ func (r EnvRequirement) satisfied(getenv func(string) string) bool {
 	return value != "" && (r.Value == nil || value == *r.Value)
 }
 
-// launcherGetenv trims the variables the launcher requires with trim, so
-// {env.<NAME>} sees the same value the precondition accepted.
 func (b *DeclarativeBackend) launcherGetenv(getenv func(string) string) func(string) string {
 	trimmed := map[string]bool{}
 	for _, requirement := range b.spec.Requires.Env {
@@ -218,8 +201,6 @@ func (b *DeclarativeBackend) launcherGetenv(getenv func(string) string) func(str
 	}
 }
 
-// ProjectKey derives the stable project token of a project path: a printable
-// label from the directory name plus an eight-digit digest of the full path.
 func ProjectKey(project string) string {
 	base := project
 	if normalized := strings.ReplaceAll(project, `\`, "/"); strings.Contains(normalized, "/") {
@@ -249,9 +230,6 @@ func ProjectKey(project string) string {
 	return text + "-" + digest
 }
 
-// requireMessage renders a declared precondition message, or the catalog
-// default with its arguments. cause, when not nil, is the error the failure
-// wraps; it never changes the message.
 func (b *DeclarativeBackend) requireMessage(message *Message, names map[string]string, cause error, id string, args ...any) error {
 	if message == nil {
 		return &probe.Error{Message: config.Text(id, args...), Err: cause}
@@ -264,8 +242,6 @@ func (b *DeclarativeBackend) Prepare(request PrepareRequest) (Target, error) {
 	return b.PrepareWithRunner(request, SpawnRunner)
 }
 
-// backgroundReady reports whether a process without a terminal can start the
-// launcher here; see BackgroundLaunchers.
 func (b *DeclarativeBackend) backgroundReady(windows bool, getenv func(string) string, lookPath func(string) (string, error)) bool {
 	requires := b.spec.Requires
 	if !b.spec.Background || !b.Capabilities().Container || !b.supportsPlatform(windows) {
@@ -289,8 +265,6 @@ func (b *DeclarativeBackend) supportsPlatform(windows bool) bool {
 	return p == "any" || (p == "windows") == windows
 }
 
-// PrepareWithRunner keeps preflight commands observable and bounded for the
-// conformance checker. Ordinary launch preparation retains SpawnRunner.
 func (b *DeclarativeBackend) PrepareWithRunner(request PrepareRequest, runner Runner) (Target, error) {
 	requires := b.spec.Requires
 	names := map[string]string{"launcher": b.launcher, "binary": b.def.Binary, "platform": requires.Platform}
@@ -319,8 +293,6 @@ func (b *DeclarativeBackend) PrepareWithRunner(request PrepareRequest, runner Ru
 	if requires.Binary {
 		path, err := request.LookPath(b.def.Binary)
 		if err != nil {
-			// Only a program missing from PATH wraps the sentinel; a missing
-			// environment variable above stays a plain precondition failure.
 			return Target{}, b.requireMessage(requires.Messages.Binary, names, process.ErrExecutableNotFound, "terminal.binary_not_found", b.def.Binary, b.launcher)
 		}
 		program = path
@@ -362,8 +334,6 @@ func (b *DeclarativeBackend) StartedLines(head string, target Target, address Ad
 	return lines
 }
 
-// launchOp runs a launch-time operation without a deadline, like the other
-// start steps.
 func (b *DeclarativeBackend) launchOp(name string, conn Conn, inputs map[string]string) (map[string]string, error) {
 	op, _ := b.op(name)
 	return b.newExecution(context.Background(), conn, b.getenv, inputs).runOp(op)
@@ -386,9 +356,6 @@ func (b *DeclarativeBackend) CreateContainer(conn Conn, target Target, cwd, labe
 	return address, nil
 }
 
-// resolvedPath is cwd with symbolic links resolved, so a definition can accept
-// a terminal that reports the canonical directory. It falls back to cwd when
-// the path cannot be resolved.
 func resolvedPath(cwd string) string {
 	if resolved, err := filepath.EvalSymlinks(cwd); cwd != "" && err == nil {
 		return resolved
@@ -423,8 +390,6 @@ func (b *DeclarativeBackend) SetSessionMarker(conn Conn, pane, value string) err
 	return err
 }
 
-// ReportSession calls the report_session hook once; a degraded hook means the
-// report has no channel.
 func (b *DeclarativeBackend) ReportSession(report SessionReport) error {
 	hook, ok := b.hook(HookPointReportSession)
 	if !ok {
@@ -468,8 +433,6 @@ func (b *DeclarativeBackend) probeOp(ctx context.Context, name string, conn Conn
 	return e.runOp(op)
 }
 
-// PaneFacts runs the pane_facts operation within the default probe budget; a
-// failure classified as gone yields the gone fact.
 func (b *DeclarativeBackend) PaneFacts(ctx context.Context, conn Conn, pane string) (PaneFacts, error) {
 	ctx, cancel := probe.WithDefaultTimeout(ctx)
 	defer cancel()
@@ -503,9 +466,6 @@ func (b *DeclarativeBackend) WaitOutput(ctx context.Context, conn Conn, pane, ma
 	if _, ok := b.op(OpWaitOutput); !ok {
 		return ErrUnsupported
 	}
-	// marker_literal and marker_regex split the Backend match contract (a
-	// literal, or a "regex:"-prefixed expression) so a definition can pass
-	// each to its own flag; the empty one drops together with its flag.
 	literal, regex := match, ""
 	if pattern, ok := strings.CutPrefix(match, "regex:"); ok {
 		literal, regex = "", pattern
@@ -547,7 +507,6 @@ func (b *DeclarativeBackend) Topology(ctx context.Context, conn Conn, address Ad
 	return topology, nil
 }
 
-// ContainerExists reports false when the probe failure is classified as gone.
 func (b *DeclarativeBackend) ContainerExists(ctx context.Context, conn Conn, address Address) (bool, error) {
 	_, err := b.probeOp(ctx, OpContainerExists, conn, addressInputs(address), true)
 	if _, ok := isGone(err); ok {
@@ -556,8 +515,6 @@ func (b *DeclarativeBackend) ContainerExists(ctx context.Context, conn Conn, add
 	return err == nil, err
 }
 
-// ReverseLookup runs the collection steps, resolves the expected process name
-// only after they succeed, then requires exactly one matching row.
 func (b *DeclarativeBackend) ReverseLookup(ctx context.Context, conn Conn, identity Identity) (Address, error) {
 	ctx, cancel := probe.WithDefaultTimeout(ctx)
 	defer cancel()
@@ -566,8 +523,6 @@ func (b *DeclarativeBackend) ReverseLookup(ctx context.Context, conn Conn, ident
 	if err := e.runSteps(op.Steps); err != nil {
 		return Address{}, err
 	}
-	// The expected process name loads the agent definition; resolve it only
-	// when the rows reference it.
 	if identity.ProcessName != nil && rowsReference(op.Rows, "process_name") {
 		name, err := identity.ProcessName()
 		if err != nil {
@@ -589,12 +544,6 @@ func (b *DeclarativeBackend) ReverseLookup(ctx context.Context, conn Conn, ident
 	return Address{Session: result["session"], Container: result["container"], Pane: result["pane"]}, nil
 }
 
-// sessionRow is the reverse lookup of a definition whose rows declare a
-// session identity: rows passing expect, checks and the match conditions are
-// the same-agent candidates, each decided by resolving its reported session
-// kind and value against the recorded reference. Exactly one resolved match
-// is the answer; undecidable candidates make the lookup incomplete instead
-// of fabricating a unique match or a proven absence.
 func (b *DeclarativeBackend) sessionRow(e *execution, rows *Rows, identity Identity) (Address, error) {
 	var uncertain []string
 	matches, err := e.scanRows(rows, func(fields map[string]string) bool {
@@ -624,14 +573,9 @@ func (b *DeclarativeBackend) sessionRow(e *execution, rows *Rows, identity Ident
 	return Address{Session: result["session"], Container: result["container"], Pane: result["pane"]}, nil
 }
 
-// Focus checks availability, probes the pane, runs the container switch steps
-// and then an optional focus_pane hook whose degraded result still counts as
-// switched.
 func (b *DeclarativeBackend) Focus(ctx context.Context, conn Conn, address Address) FocusResult {
 	op, ok := b.op(OpFocus)
 	if !ok {
-		// Validation ties the focus operation to the focus capability, so a
-		// definition without it cannot focus; report that before any probe.
 		return FocusResult{ID: "focus.unsupported"}
 	}
 	e := b.newExecution(ctx, conn, b.getenv, addressInputs(address))
@@ -654,9 +598,6 @@ func (b *DeclarativeBackend) Focus(ctx context.Context, conn Conn, address Addre
 	if facts.Gone || (op.ClosedWhen != nil && e.holds(op.ClosedWhen)) {
 		return FocusResult{ID: "focus.closed"}
 	}
-	// The switch steps run with the full step machinery; a failure without
-	// its own message keeps the focus step diagnostic, and a failure an
-	// on_error policy continued past degrades the result.
 	e.focus = true
 	if err := e.runSteps(op.Steps); err != nil {
 		detail := probe.FailureDetail(err)
@@ -680,9 +621,6 @@ func (b *DeclarativeBackend) Focus(ctx context.Context, conn Conn, address Addre
 	return FocusResult{Success: true, ID: "focus.success"}
 }
 
-// textResult turns a definition message into a focus notice: a catalog
-// message keeps its ID, a template renders through an ID that prints its
-// single argument verbatim.
 func textResult(success bool, message Message, e *execution) FocusResult {
 	if message.ID != "" {
 		args := make([]any, len(message.Args))
@@ -699,7 +637,6 @@ func (b *DeclarativeBackend) CloseContainer(ctx context.Context, conn Conn, addr
 	return err
 }
 
-// rowsReference reports whether the row conditions or results use a name.
 func rowsReference(rows *Rows, name string) bool {
 	uses := func(set Conditions) bool {
 		return slices.ContainsFunc(set, func(group []string) bool {
@@ -724,8 +661,6 @@ func rowsReference(rows *Rows, name string) bool {
 	})
 }
 
-// messageUses reports whether a message template, argument or alternative
-// uses a placeholder name.
 func messageUses(message *Message, name string) bool {
 	if strings.Contains(message.Template, "{"+name+"}") {
 		return true

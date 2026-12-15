@@ -15,8 +15,6 @@ import (
 	_ "github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
-// NewCommand builds kander terminal, whose list and test subcommands never require or create
-// a board.
 func NewCommand() *cobra.Command { return newCommand(os.Stdout, os.Stderr) }
 
 func newCommand(out, diagnostics io.Writer) *cobra.Command {
@@ -53,8 +51,6 @@ func newCommand(out, diagnostics io.Writer) *cobra.Command {
 	return command.Group("terminal", list, test)
 }
 
-// fail reports a failure of terminal test: on diagnostics without --json, as the error object
-// with it.
 func fail(diagnostics io.Writer, err error) error {
 	if command.JSON() {
 		return command.Exit(command.Fail(err))
@@ -63,7 +59,6 @@ func fail(diagnostics io.Writer, err error) error {
 	return command.Exit(1)
 }
 
-// definitionEntry is one terminal definition of the result of kander terminal list.
 type definitionEntry struct {
 	Status  string `json:"status"`
 	Source  string `json:"source"`
@@ -101,8 +96,6 @@ func list(out io.Writer) int {
 	return code
 }
 
-// listJSON is list with --json: every definition with its status; the exit status is 1 when a
-// definition is invalid.
 func listJSON() int {
 	entries, code := buildDefinitionEntries()
 	return command.ResultStatus(struct {
@@ -112,9 +105,6 @@ func listJSON() int {
 
 func selectBackend(name string) (terminal.Backend, error) {
 	reports := terminal.DefinitionInventory()
-	// Unlike runtime fallback, a conformance run requires a valid inventory.
-	// A malformed file may not expose its name or launchers, so guessing which
-	// fallback it could override would risk testing a different definition.
 	for _, report := range reports {
 		if report.Err != nil {
 			return nil, report.Err
@@ -136,15 +126,12 @@ func selectBackend(name string) (terminal.Backend, error) {
 	return nil, fmt.Errorf("%s", config.Text("terminal.test_unknown", name))
 }
 
-// testStep is one step of the result of kander terminal test.
 type testStep struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
 }
 
-// testJSON is the conformance run of one launcher with --json. A failed step is the result of
-// the run, not a failure of the command: passed is false and the exit status is 1.
 func testJSON(name string, backend terminal.Backend, options Options) int {
 	steps := []testStep{}
 	notes := []string{}

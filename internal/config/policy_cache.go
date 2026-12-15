@@ -17,12 +17,8 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
 )
 
-// EnvClientHome relocates the private client directory (tests, several
-// identities on one machine). internal/remote names the same variable.
 const EnvClientHome = "KANDER_CLIENT_HOME"
 
-// ClientHome returns the private client directory of this user: the
-// KANDER_CLIENT_HOME directory, or client/ below the global share directory.
 func ClientHome() (string, error) {
 	if dir := os.Getenv(EnvClientHome); dir != "" {
 		if !filepath.IsAbs(dir) {
@@ -37,16 +33,11 @@ func ClientHome() (string, error) {
 	return filepath.Join(paths.ShareDir, "client"), nil
 }
 
-// ProjectIDForName derives the service project ID of a project name. It copies
-// api.ProjectID, which this package cannot import; an api test pins the two.
 func ProjectIDForName(name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return "p-" + hex.EncodeToString(sum[:8])
 }
 
-// PolicyOrigin is the canonical server origin a policy cache is keyed by: the
-// scheme and host in lower case, with the path of the URL and no trailing
-// slash, so two spellings of one server URL share one cache.
 func PolicyOrigin(serverURL string) string {
 	u, err := url.Parse(strings.TrimRight(serverURL, "/"))
 	if err != nil || u.Host == "" {
@@ -61,15 +52,11 @@ const (
 	policyCacheSchema = 1
 )
 
-// PolicyCachePath is the cache file of one project of one server below the
-// client directory home.
 func PolicyCachePath(home, serverURL, projectID string) string {
 	sum := sha256.Sum256([]byte(PolicyOrigin(serverURL) + "\x00" + projectID))
 	return filepath.Join(home, policyCacheDir, hex.EncodeToString(sum[:])+".json")
 }
 
-// PolicySnapshot is one project policy as a server answered it. Revision 0
-// means the project has no policy; Values is then empty.
 type PolicySnapshot struct {
 	Epoch     string          `json:"epoch,omitempty"`
 	Revision  uint64          `json:"revision"`
@@ -78,8 +65,6 @@ type PolicySnapshot struct {
 	UpdatedBy string          `json:"updated_by,omitempty"`
 }
 
-// policyCacheRecord is the cache file: the snapshot and the server and project
-// it belongs to, so a file found under another name is never applied.
 type policyCacheRecord struct {
 	Schema    int    `json:"schema"`
 	Origin    string `json:"origin"`
@@ -88,29 +73,25 @@ type policyCacheRecord struct {
 	StoredAt time.Time `json:"stored_at"`
 }
 
-// PolicyCacheStatus says what a read of the policy cache found.
 type PolicyCacheStatus int
 
 const (
-	// PolicyCacheMissing: there is no cache file.
 	PolicyCacheMissing PolicyCacheStatus = iota
-	// PolicyCacheInvalid: the file cannot be read, decoded, or validated.
+
 	PolicyCacheInvalid
-	// PolicyCacheUnset: the server answered that the project has no policy.
+
 	PolicyCacheUnset
-	// PolicyCacheSet: the cache holds a policy.
+
 	PolicyCacheSet
 )
 
-// PolicyCache is the result of a cache read.
 type PolicyCache struct {
 	Status   PolicyCacheStatus
 	Snapshot PolicySnapshot
-	// Values are the decoded values of a set policy, and Ignored the keys
-	// of the values this version does not know.
+
 	Values  PolicyValues
 	Ignored []string
-	// Err is why an invalid cache was refused.
+
 	Err error
 }
 
@@ -129,8 +110,6 @@ func kernelCacheStatus(status PolicyCacheStatus) projectpolicy.CacheStatus {
 	}
 }
 
-// Accepts reports whether the generated cache rule admits a new snapshot.
-// Reimporting a project changes the epoch and restarts its revision counter.
 func (current PolicyCache) Accepts(snapshot PolicySnapshot) bool {
 	_, shouldWrite := projectpolicy.Step(
 		projectpolicy.Initial(projectpolicy.Params{}),
@@ -144,7 +123,6 @@ func (current PolicyCache) Accepts(snapshot PolicySnapshot) bool {
 	return shouldWrite
 }
 
-// KnownPolicy represents a previously accepted server answer, including an unset policy.
 func KnownPolicy(snapshot PolicySnapshot) PolicyCache {
 	status := PolicyCacheSet
 	if snapshot.Revision == 0 {
@@ -153,9 +131,6 @@ func KnownPolicy(snapshot PolicySnapshot) PolicyCache {
 	return PolicyCache{Status: status, Snapshot: snapshot}
 }
 
-// Behind reports whether a policy version a server announced (an event or a
-// lease renewal) is newer than this cache, so the policy should be read
-// again. A missing or unusable cache is behind every set policy.
 func (c PolicyCache) Behind(epoch string, revision uint64) bool {
 	_, ok := projectpolicy.Step(
 		projectpolicy.Initial(projectpolicy.Params{}),
@@ -170,9 +145,6 @@ func (c PolicyCache) Behind(epoch string, revision uint64) bool {
 	return ok
 }
 
-// ReadPolicyCache reads the cache of one project of one server. It never
-// fails: a file that cannot be read or does not validate is PolicyCacheInvalid
-// with the reason, and the next refresh replaces it.
 func ReadPolicyCache(home, serverURL, projectID string) PolicyCache {
 	path := PolicyCachePath(home, serverURL, projectID)
 	data, found, err := readPolicyCacheFile(home, path)
@@ -220,19 +192,12 @@ func decodePolicyCache(data []byte, serverURL, projectID string) (policyCacheRec
 	return record, nil
 }
 
-// PolicyRefresh holds the lock of the policy cache of one project from before a request to the
-// server until its answer is stored, so the refreshes of one cache key run one at a time: a
-// request starts only after every earlier refresh stored its answer, and its answer, read from a
-// later state of the server, is the newest this key has seen. That orders answers of different
-// epochs and unset answers, which the policy version alone cannot.
 type PolicyRefresh struct {
 	home, serverURL, projectID string
 	file                       *fs.AppendFile
 	lock                       *fs.ExclusiveLock
 }
 
-// BeginPolicyRefresh takes the lock of the policy cache of one project, waiting until ctx ends.
-// The caller sends its request, stores the answer with Store, and calls End.
 func BeginPolicyRefresh(ctx context.Context, home, serverURL, projectID string) (*PolicyRefresh, error) {
 	path := PolicyCachePath(home, serverURL, projectID)
 	if err := ensurePrivateDir(home, filepath.Dir(path)); err != nil {
@@ -250,10 +215,6 @@ func BeginPolicyRefresh(ctx context.Context, home, serverURL, projectID string) 
 	return &PolicyRefresh{home: home, serverURL: serverURL, projectID: projectID, file: file, lock: lock}, nil
 }
 
-// Store writes the answer of the request sent under this refresh. A cache that cannot be read
-// counts as no cache; an answer with the cached policy version changes nothing. A snapshot of
-// revision 0 replaces a cached policy with the unset record, so the values of a project that was
-// removed and imported again are not kept. It reports whether it wrote.
 func (r *PolicyRefresh) Store(snapshot PolicySnapshot) (bool, error) {
 	current := ReadPolicyCache(r.home, r.serverURL, r.projectID)
 	if !current.Accepts(snapshot) {
@@ -273,16 +234,11 @@ func (r *PolicyRefresh) Store(snapshot PolicySnapshot) (bool, error) {
 	return true, nil
 }
 
-// End releases the lock of the refresh.
 func (r *PolicyRefresh) End() {
 	_ = r.lock.Unlock()
 	_ = r.file.Close()
 }
 
-// StorePolicy stores a snapshot that no request of this process produced under the lock, such as
-// a test fixture: it takes the lock, writes the snapshot when its policy version is newer than
-// the cached one (another epoch, or the same epoch with a larger revision), and releases it.
-// Answers of the server go through BeginPolicyRefresh instead.
 func StorePolicy(home, serverURL, projectID string, snapshot PolicySnapshot) (bool, error) {
 	refresh, err := BeginPolicyRefresh(context.Background(), home, serverURL, projectID)
 	if err != nil {
@@ -292,7 +248,6 @@ func StorePolicy(home, serverURL, projectID string, snapshot PolicySnapshot) (bo
 	return refresh.Store(snapshot)
 }
 
-// ensurePrivateDir creates dir below home, both private to the current user.
 func ensurePrivateDir(home, dir string) error {
 	if err := os.MkdirAll(filepath.Dir(home), 0o700); err != nil {
 		return err
@@ -303,17 +258,14 @@ func ensurePrivateDir(home, dir string) error {
 	return fs.EnsurePrivateDirectory(home, dir, true)
 }
 
-// Sources of the project policy values of a loaded configuration.
 const (
-	// PolicySourceLocal: the values come from the configuration files.
 	PolicySourceLocal = "local"
-	// PolicySourceServerCache: the values come from the policy cache.
+
 	PolicySourceServerCache = "server_cache"
-	// PolicySourceServer: the values come from the server answer of this run.
+
 	PolicySourceServer = "server"
 )
 
-// Notice codes of the project policy.
 const (
 	NoticePolicyUnset        = "project_policy_unset"
 	NoticePolicyCacheMissing = "project_policy_cache_missing"
@@ -322,8 +274,6 @@ const (
 	NoticePolicyOverride     = "project_policy_override"
 )
 
-// PolicyState says where the project policy values of a loaded configuration
-// come from. It is not part of the configuration file.
 type PolicyState struct {
 	Source    string
 	Epoch     string
@@ -332,20 +282,17 @@ type PolicyState struct {
 	Overrides []PolicyOverride
 }
 
-// PolicyNotice is one remark about the project policy of a configuration.
 type PolicyNotice struct {
 	Code    string
 	Message string
 }
 
-// PolicyStatus is the project_policy object of kander config --json.
 type PolicyStatus struct {
 	Epoch    string `json:"epoch,omitempty"`
 	Revision uint64 `json:"revision"`
 	Source   string `json:"source"`
 }
 
-// Status returns the project_policy object of the state.
 func (s PolicyState) Status() PolicyStatus {
 	source := s.Source
 	if source == "" {
@@ -354,16 +301,10 @@ func (s PolicyState) Status() PolicyStatus {
 	return PolicyStatus{Epoch: s.Epoch, Revision: s.Revision, Source: source}
 }
 
-// Applied reports whether the policy values of the configuration come from a
-// server policy.
 func (s PolicyState) Applied() bool {
 	return s.Source == PolicySourceServerCache || s.Source == PolicySourceServer
 }
 
-// applyPolicyCache replaces the policy values of cfg with the cached policy of
-// its project, when it has one, and records the state in cfg.Policy with the
-// values of the layers (the configuration files) that the policy replaces. A
-// configuration without a project binding has no policy and no remark.
 func applyPolicyCache(cfg *Config, layers []policyLayer) {
 	if cfg.Project.Name == "" {
 		return
@@ -375,9 +316,7 @@ func applyPolicyCache(cfg *Config, layers []policyLayer) {
 	}
 	serverURL, projectID := ServerURL(cfg), ProjectIDForName(cfg.Project.Name)
 	if snapshot, ok := rememberedPolicy(home, serverURL, projectID); ok {
-		// This command already read the policy from the server: use that answer, whatever
-		// the cache holds, so every consumer of one command sees the same values even when
-		// the cache could not be written.
+
 		ApplyServerPolicy(cfg, snapshot)
 		if cfg.Policy.Source == PolicySourceServer {
 			values, _, _ := ReadPolicyValues(snapshot.Values)
@@ -392,7 +331,6 @@ func applyPolicyCache(cfg *Config, layers []policyLayer) {
 	}
 }
 
-// addPolicyOverrides lists the file values the applied policy values replace.
 func addPolicyOverrides(cfg *Config, values PolicyValues, layers []policyLayer) {
 	cfg.Policy.Overrides = policyOverrides(values, layers)
 	for _, override := range cfg.Policy.Overrides {
@@ -400,22 +338,17 @@ func addPolicyOverrides(cfg *Config, values PolicyValues, layers []policyLayer) 
 	}
 }
 
-// rememberedPolicies holds, per cache file, the last policy a server answered in the running
-// command. command.Execute forgets them when a command starts.
 var (
 	rememberedMu       sync.Mutex
 	rememberedPolicies = make(map[string]PolicySnapshot)
 )
 
-// ForgetServerPolicies drops the policies RememberServerPolicy recorded.
 func ForgetServerPolicies() {
 	rememberedMu.Lock()
 	defer rememberedMu.Unlock()
 	clear(rememberedPolicies)
 }
 
-// RememberServerPolicy records the newest policy per project in this command.
-// The comparison and the replacement share a lock across concurrent refreshes.
 func RememberServerPolicy(home, serverURL, projectID string, snapshot PolicySnapshot) {
 	key := PolicyCachePath(home, serverURL, projectID)
 	rememberedMu.Lock()
@@ -434,10 +367,6 @@ func rememberedPolicy(home, serverURL, projectID string) (PolicySnapshot, bool) 
 	return value, ok
 }
 
-// ApplyPolicyCache applies the result of a cache read to cfg the way Load
-// does. A caller that holds the project ID instead of the project name, such
-// as the background worker with an execution credential, reads the cache with
-// ReadPolicyCache and applies it here.
 func ApplyPolicyCache(cfg *Config, cache PolicyCache) {
 	switch cache.Status {
 	case PolicyCacheMissing:
@@ -451,11 +380,6 @@ func ApplyPolicyCache(cfg *Config, cache PolicyCache) {
 	}
 }
 
-// ApplyServerPolicy applies a policy a server just answered to cfg and
-// records the server as the source; it replaces the values of an earlier cache
-// read. An unset policy, or values this version cannot read, put the file
-// values back with a remark: the cache read may have replaced them with the
-// values of a policy the server no longer has.
 func ApplyServerPolicy(cfg *Config, snapshot PolicySnapshot) {
 	if snapshot.Revision == 0 {
 		LocalPolicyValues(cfg).ApplyTo(cfg)
@@ -471,8 +395,6 @@ func ApplyServerPolicy(cfg *Config, snapshot PolicySnapshot) {
 	applyPolicyValues(cfg, PolicySourceServer, snapshot, values, ignored)
 }
 
-// LocalPolicyValues are the policy values of the configuration files and the
-// defaults, before any policy replaced them: what kander policy init uploads.
 func LocalPolicyValues(cfg *Config) PolicyValues {
 	if cfg.policyLocal != nil {
 		return *cfg.policyLocal
@@ -498,18 +420,14 @@ func applyPolicyValues(cfg *Config, source string, snapshot PolicySnapshot, valu
 	cfg.Policy = state
 }
 
-// PolicyOverrideText is the one-line remark about a replaced file value.
 func PolicyOverrideText(o PolicyOverride) string {
 	return Text("policy.override", o.Path, o.Source, o.Local, o.Policy)
 }
 
-// PolicyCacheFile describes a cache's ownership without exposing its policy values.
-// DecodeError is nonempty for a damaged or unsupported record; Path always names the file.
 type PolicyCacheFile struct {
 	Path, Origin, ProjectID, DecodeError string
 }
 
-// ListPolicyCacheFiles lists regular policy records without creating or changing files.
 func ListPolicyCacheFiles(home string) ([]PolicyCacheFile, error) {
 	dir := filepath.Join(home, policyCacheDir)
 	entries, err := fs.ListDirectory(home, dir)
@@ -546,8 +464,6 @@ func ListPolicyCacheFiles(home string) ([]PolicyCacheFile, error) {
 	return out, nil
 }
 
-// RemovePolicyCache serializes deletion with refreshes and retains the cache lock file.
-// A damaged record or a record whose ownership differs from its cache key is never removed.
 func RemovePolicyCache(ctx context.Context, home, serverURL, projectID string) error {
 	refresh, err := BeginPolicyRefresh(ctx, home, serverURL, projectID)
 	if err != nil {

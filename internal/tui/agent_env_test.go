@@ -32,8 +32,6 @@ const (
 	agentWindowTwo = "herdr:w1:t2:w1:p2"
 )
 
-// agentObserver is a fake ObserveAgents that records every call and answers
-// with the reports its reply function builds.
 type agentObserver struct {
 	mu    sync.Mutex
 	calls [][]liveness.AgentStatusInput
@@ -61,7 +59,6 @@ func aliveReport(runtime string) liveness.Report {
 	return liveness.Report{Status: liveness.Alive, RuntimeState: runtime, Detail: "Agent status=" + runtime, ObservedAt: time.Unix(1_700_000_000, 0)}
 }
 
-// agentTestApp shows the given cards and observes them with fake reports.
 func agentTestApp(tasks []Task, reply func(liveness.AgentStatusInput) liveness.Report) (*App, *agentObserver, *time.Time) {
 	app := refreshTestApp(func() (BoardPayload, error) { return BoardPayload{Tasks: tasks}, nil }, nil)
 	app.Model.SetBoard(BoardPayload{Tasks: tasks})
@@ -73,7 +70,6 @@ func agentTestApp(tasks []Task, reply func(liveness.AgentStatusInput) liveness.R
 	return app, observer, &now
 }
 
-// working answers every input with a working agent.
 func working(liveness.AgentStatusInput) liveness.Report { return aliveReport("working") }
 
 func inFlightTasks() []Task {
@@ -224,8 +220,6 @@ func TestAgentStatusMarkFollowsWindowAndKeepsGeometry(t *testing.T) {
 	testassert.False(t, displayWidth(narrow) > 1, "narrow card overflowed: %q", narrow)
 }
 
-// An agent that does not report OSC 7501 shows its own mark on the title and
-// in the detail line, not the unknown mark.
 func TestAgentStatusShowsUnreportedMark(t *testing.T) {
 	app, _, _ := agentTestApp(inFlightTasks(), func(liveness.AgentStatusInput) liveness.Report {
 		return aliveReport(liveness.RuntimeUnreported)
@@ -320,7 +314,6 @@ func TestCardMetaLineShowsExecutionHost(t *testing.T) {
 	testassert.False(t, !strings.Contains(plain, " claude ") || strings.Contains(plain, "@"), "card meta line without claim changed: %q", plain)
 }
 
-// detailMetaLine renders the detail view of task and returns its metadata row.
 func detailMetaLine(t *testing.T, app *App, task Task) string {
 	t.Helper()
 	app.Detail = &task
@@ -336,8 +329,6 @@ func TestDetailMetaShowsExecutionHost(t *testing.T) {
 	testassert.False(t, !strings.Contains(line, " claude") || strings.Contains(line, "@"), "detail metadata row of a released claim changed: %q", line)
 }
 
-// A herdr-core card is observed like a herdr or luvus card: its terminal
-// reports the agent identity and status.
 func TestAgentObservableHerdrCoreCard(t *testing.T) {
 	for _, state := range []string{"working", "review"} {
 		testassert.True(t, agentObservable(Task{State: state, Window: "herdr-core:t8"}), "%s herdr-core card is not observed", state)
@@ -363,8 +354,7 @@ func TestOptionsLauncherOffersHerdrCore(t *testing.T) {
 		}
 		return "", false
 	}
-	// Another launcher is configured, so only detection can offer herdr-core:
-	// a configured launcher stays listed whether it is installed or not.
+
 	cfg := welcomeConfig(func(c *config.Config) { c.Launcher = "foreground" })
 	_, panel := openPanel(t, cfg)
 	label, ok := offered(panel)
@@ -381,8 +371,6 @@ func TestOptionsLauncherOffersHerdrCore(t *testing.T) {
 	testassert.Contains(t, panelText(panel), uiText("herdr_core.menu_choice"), "launcher field does not show herdr-core")
 }
 
-// snapshotTerminal makes the test process a terminal without the execution variables of an
-// agent session, with its own client home, and returns that home.
 func snapshotTerminal(t *testing.T) string {
 	t.Helper()
 	for _, name := range []string{"KANDER_EXECUTION_ID", "KANDER_COORDINATOR_EXECUTION_ID", "KANDER_START_ORDER"} {
@@ -395,8 +383,6 @@ func snapshotTerminal(t *testing.T) string {
 	return home
 }
 
-// Bare kander records the interactive snapshot at its startup check, as the last entry of the
-// run: after the install flow that may record one too.
 func TestBareKanderRecordsTheSnapshot(t *testing.T) {
 	startupGateTestEnv(t)
 	home := snapshotTerminal(t)
@@ -407,8 +393,6 @@ func TestBareKanderRecordsTheSnapshot(t *testing.T) {
 	testassert.False(t, !ok || err != nil || snapshot.Command != remote.InteractiveEnvTUI, "snapshot %+v ok=%v err=%v", snapshot, ok, err)
 }
 
-// A start that skips the startup check (right after install) records nothing, and neither does
-// a process without a terminal.
 func TestBareKanderSkipsTheSnapshot(t *testing.T) {
 	t.Run("post install", func(t *testing.T) {
 		startupGateTestEnv(t)
@@ -429,7 +413,6 @@ func TestBareKanderSkipsTheSnapshot(t *testing.T) {
 	})
 }
 
-// stubRunningOtherBinary makes the running binary another binary beside a Homebrew kander.
 func stubRunningOtherBinary(t *testing.T, inSourceTree bool) install.OtherBinary {
 	t.Helper()
 	other := install.OtherBinary{
@@ -442,7 +425,6 @@ func stubRunningOtherBinary(t *testing.T, inSourceTree bool) install.OtherBinary
 	return other
 }
 
-// enterReader records whether Run waited for Enter.
 type enterReader struct{ read bool }
 
 func (r *enterReader) Read(p []byte) (int, error) {
@@ -453,8 +435,6 @@ func (r *enterReader) Read(p []byte) (int, error) {
 	return copy(p, "\n"), nil
 }
 
-// startupMustNotRun fails the test when Run reaches the copy question, the startup install
-// check, or the version refresh.
 func startupMustNotRun(t *testing.T) {
 	t.Helper()
 	oldCopy, oldCheck, oldRefresh := checkStartupCopy, checkStartupInstall, refreshForVersion
@@ -473,8 +453,6 @@ func captureAck(t *testing.T, in io.Reader) *bytes.Buffer {
 	return out
 }
 
-// Another binary beside a Homebrew kander warns, waits for Enter, and opens the board without
-// the install flow, the version refresh, or the copy question.
 func TestOtherBinaryWarnsAndOpensTheBoard(t *testing.T) {
 	startupGateTestEnv(t)
 	other := stubRunningOtherBinary(t, false)
@@ -487,8 +465,6 @@ func TestOtherBinaryWarnsAndOpensTheBoard(t *testing.T) {
 	testassert.False(t, !enter.read || !strings.HasPrefix(text, other.StartupWarning()) || !strings.HasSuffix(text, config.Text("install.brew_press_enter")), "waited=%v output:\n%s", enter.read, text)
 }
 
-// A development build in a source tree only prints the warning; a missing configuration does
-// not bring the first-launch doctor back either.
 func TestOtherBinaryInSourceTreeDoesNotWait(t *testing.T) {
 	doctorRan, _ := startupGateTestEnv(t)
 	testassert.NoErr(t, os.Remove(os.Getenv(config.EnvConfig)))

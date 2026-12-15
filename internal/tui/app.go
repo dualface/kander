@@ -66,31 +66,23 @@ type App struct {
 	focusRunning      bool
 	PersistColumns    persistFn
 	Now               func() time.Time
-	// PrepareTriage resolves the configured agent and launcher of an unstarted
-	// takeover session; TriageIssue prepares the evidence and starts it through
-	// the shared issue.StartTriage path, the same one `kander issue triage`
-	// uses. RefineIssue completes an existing backlog contract from its saved
-	// attachments. cmd.go binds these callbacks and tests inject fakes.
+
 	PrepareTriage func() (launch.TriagePreview, error)
 	ResultIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
 	RefineIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
 	TriageIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
-	// PrepareChat resolves the agent and launcher of the chat box; StartChat
-	// starts one card-less session for a typed message.
+
 	PrepareChat func() (launch.ChatPreview, error)
 	StartChat   func(message string) (launch.ChatResult, error)
-	// ObserveAgents classifies the executing agents of in-flight cards; Run
-	// binds liveness.ObserveAgentStatus and tests inject fakes. Nil disables
-	// the observation.
+
 	ObserveAgents func(context.Context, []liveness.AgentStatusInput) []liveness.Report
 	agents        agentStatusTracker
 	boardRoot     string
-	// While Chat is non-nil the chat box covers the board and owns the input;
-	// chatDraft keeps the text of a closed chat box for the next open.
+
 	Chat      *chatBox
 	chatSeq   uint64
 	chatDraft string
-	// While Takeover is non-nil it covers the issues overlay and owns the input.
+
 	Takeover    *takeoverState
 	takeoverSeq uint64
 
@@ -125,52 +117,43 @@ type App struct {
 	ShowCursor       bool
 	mouse            mouseTracker
 
-	// While Options is non-nil the options popup covers the board and takes over input.
 	Options *optionsPanel
-	// Session is the editable options config session, replaced from disk each time Options opens.
+
 	Session *menu.Session
-	// While Help is true the key reference overlay covers the board.
+
 	Help       bool
 	helpView   viewport.Model
 	helpBox    popupBox
 	statusHits []statusActionHit
-	// welcomeDismissed hides the empty-board welcome overlay for this process.
+
 	welcomeDismissed bool
-	// While Issues is non-nil the GitHub issues overlay covers the board; it
-	// owns its own filters, selection and scrolling and never touches the board
-	// model, so closing it leaves the board exactly as it was.
+
 	Issues *issuesState
-	// IssueProvider builds the read-only issue provider; cmd.go binds it from
-	// internal/cli, while tests inject a fake.
+
 	IssueProvider func() issue.IssueProvider
-	// ImportIssue runs one issue import through the shared service; cmd.go
-	// binds it from internal/cli and tests inject a fake.
+
 	ImportIssue func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error)
-	// ImportIndex reads the board cards that already carry an imported source.
+
 	ImportIndex func() (issue.Index, error)
-	// LoadIssueCache returns the cached snapshot of one issue; ok=false is a
-	// miss. cmd.go binds it to the machine-local cache below the board.
+
 	LoadIssueCache func(repository issue.Repository, number int) (issue.IssueSnapshot, bool)
-	// SaveIssueCache stores one fetched snapshot in the machine-local cache. The
-	// cache is best effort; a failed write never blocks the view.
+
 	SaveIssueCache func(snapshot issue.IssueSnapshot) error
-	// OpenBrowser hands one validated issue URL to the platform opener.
+
 	OpenBrowser     func(string) error
 	issuesRepo      *issue.Repository
 	issuesListSeq   uint64
 	issuesDetailSeq uint64
 	issuesImportSeq uint64
-	// Survives closing the overlay until import and launch have both settled.
+
 	issuesImporting bool
 	issuesIndexSeq  uint64
-	// pendingShell is an action that must hand the terminal back; pendingWork is a background task.
+
 	pendingShell func()
 	pendingWork  func() any
-	// pendingCmd is a command to start with the next pending batch, such as the wait for the
-	// next lines of a running environment check.
+
 	pendingCmd tea.Cmd
-	// board/detail snapshot reads use a dedicated scheduler so they do not occupy
-	// pendingWork (start, Issues, chat, task actions) and cannot block Update.
+
 	boardReadSeq      uint64
 	boardInFlightSeq  uint64
 	boardReadQueued   bool
@@ -179,20 +162,16 @@ type App struct {
 	detailInFlightSeq uint64
 	detailQueuedID    string
 	detailReadCancel  context.CancelFunc
-	// optionsLoadSeq identifies the in-flight Options config reload so a stale result cannot land on a newer panel.
+
 	optionsLoadSeq uint64
 
 	detailView  viewport.Model
 	detailCache detailRender
 
-	// probe drives the runtime terminal background query behind the "auto"
-	// theme; nil outside runTUI. resolvedTheme is the last theme name
-	// themeName produced, so probeTick can spot a palette switch.
 	probe         *backgroundProbe
 	resolvedTheme string
 }
 
-// Update routes messages to the active popup, board, or detail view.
 func (a *App) Update(msg tea.Msg) tea.Cmd {
 	if event, ok := msg.(tea.KeyMsg); ok && mapKey(event) == "ctrl-c" && !a.confirmCapturesKeys() && (a.TaskActions == nil || !a.TaskActions.running) && (a.Chat == nil || a.Chat.phase != chatRunning) {
 		a.requestQuit()
@@ -225,7 +204,6 @@ func (a *App) Update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// View renders the board or detail view with the active popup on top.
 func (a *App) View() string {
 	var base string
 	switch {
@@ -382,7 +360,7 @@ func (c pageContext) assessmentLabel(task Task) string {
 	if !board.ValidDifficulty(task.Difficulty) || !board.ValidRisk(task.Risk) || !board.ValidScale(task.Scale) {
 		return c.sizeLabel(task.Kind)
 	}
-	// The validated wire values are ASCII identifiers in every locale.
+
 	title := func(value string) string { return strings.ToUpper(value[:1]) + value[1:] }
 	return t("tui.assessment", title(task.Difficulty), title(task.Risk), task.Scale)
 }
@@ -405,8 +383,7 @@ func (a *App) cardMetaLine(task Task, width int) string {
 	if displayWidth(full) <= width {
 		return full
 	}
-	// Keep the assessment intact before spending space on variable-width names.
-	// Clipped names need one character and an ellipsis. Short names can fit as-is.
+
 	minName := 4
 	if group != "" {
 		minName = min(minName, displayWidth(group))
@@ -518,10 +495,6 @@ func (a *App) visibleColumnLayout() []boardLayout {
 		return a.buildColumnLayout(visible, visualCount, false)
 	}
 
-	// Start at the leftmost state whose stacked layout still shows the
-	// focused panel. Reusing the previous offset would keep states on the
-	// left hidden after the focus moves back, although they fit beside it.
-	// Starting at the focused state always shows it, so the loop returns.
 	current := a.Model.CurrentState()
 	currentIndex := max(0, slices.Index(states, current))
 	for offset := 0; ; offset++ {
@@ -605,8 +578,6 @@ func (a *App) buildColumnLayout(states []string, visualCount int, compact bool) 
 	return layout
 }
 
-// adjustColumns changes how many columns the user wants on screen. How many are actually shown also depends on the terminal width
-// and is settled by visibleColumnCount.
 func (a *App) adjustColumns(delta int) {
 	next := clampColumns(a.Columns + delta)
 	if next == a.Columns {
@@ -622,7 +593,7 @@ func (a *App) adjustColumns(delta int) {
 		a.PrefsError = err.Error()
 		return
 	}
-	// The preference already reached disk, so the cached baseline of the options session is synced, otherwise the next save would blame another process for the change.
+
 	if a.Session != nil {
 		a.Session.SyncTUI(written, true)
 	}
@@ -695,10 +666,6 @@ func (a *App) handleBoardKey(key string) {
 	}
 }
 
-// moveTask moves the focus one stop. In compact mode, once the focused panel
-// has no stop left in that direction, the focus continues into the nearest
-// non-empty panel stacked in the same visual column, never into another
-// column and never wrapping around.
 func (a *App) moveTask(delta int) {
 	state := a.Model.CurrentState()
 	if a.atPanelEdge(state, delta) {
@@ -711,7 +678,6 @@ func (a *App) moveTask(delta int) {
 	a.Model.MoveTask(delta)
 }
 
-// atPanelEdge reports whether moving delta stops would leave the panel.
 func (a *App) atPanelEdge(state string, delta int) bool {
 	lines := columnRows(a.Model, state)
 	stops := focusStops(lines)
@@ -723,8 +689,6 @@ func (a *App) atPanelEdge(state string, delta int) bool {
 	return next < 0 || next >= len(stops)
 }
 
-// stackedNeighbor returns the nearest panel in the delta direction that is
-// stacked in the same visual column as state and has a focus stop.
 func (a *App) stackedNeighbor(state string, delta int) string {
 	layout := a.visibleColumnLayout()
 	current := slices.IndexFunc(layout, func(panel boardLayout) bool {

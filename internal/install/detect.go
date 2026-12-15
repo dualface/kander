@@ -1,8 +1,3 @@
-// Package install initializes rules and agent integrations and runs the
-// first-run wizard. kander install copies the global binary and deletes
-// legacy entries when PATH identity does not match. Bare kander asks a
-// stderr Y/N question (default no) for the same copy before the board opens.
-// A Microsoft Store install (see Packaged) skips both copies.
 package install
 
 import (
@@ -26,30 +21,16 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// EnvSkipInstall skips the optional PATH binary-copy prompt when a scope
-// config already exists. Missing-config bare launches never offer that prompt;
-// the interactive wizard is reached only through `kander install`.
 const EnvSkipInstall = "KANDER_SKIP_INSTALL"
 
-// startupStateFileName is the file in which earlier releases recorded the binary version that
-// passed the startup doctor gate of bare kander. host.json records the version now; the version
-// refresh removes this file, and uninstall removes a leftover one.
 const startupStateFileName = "kander-startup-state.json"
 
 var lookupExecutable = os.Executable
 
-// packaged reports MSIX package identity; tests replace it to exercise the
-// Microsoft Store paths on any platform.
 var packaged = detectPackaged
 
-// Packaged reports whether this process runs with MSIX package identity, that
-// is, it was installed from Microsoft Store. The package directory is
-// read-only and versioned and the Store owns updates, so a packaged kander
-// never replaces its own binary or copies itself onto PATH.
 func Packaged() bool { return packaged() }
 
-// HostInstallPolicy limits the install behavior owned by an embedding host.
-// Production code only enables fields, before executing commands.
 type HostInstallPolicy struct {
 	IgnoreHomebrewKander bool
 	NoServer             bool
@@ -58,7 +39,6 @@ type HostInstallPolicy struct {
 
 var hostInstallPolicy atomic.Pointer[HostInstallPolicy]
 
-// CurrentHostInstallPolicy returns a copy of the process-wide install policy.
 func CurrentHostInstallPolicy() HostInstallPolicy {
 	if p := hostInstallPolicy.Load(); p != nil {
 		return *p
@@ -66,9 +46,6 @@ func CurrentHostInstallPolicy() HostInstallPolicy {
 	return HostInstallPolicy{}
 }
 
-// SetHostInstallPolicy enables the true fields of p for the rest of the process.
-// False fields leave the existing policy unchanged. Only cli.NewRoot calls it
-// in production, after validating the host's commands.
 func SetHostInstallPolicy(p HostInstallPolicy) {
 	for {
 		previous := hostInstallPolicy.Load()
@@ -84,8 +61,6 @@ func SetHostInstallPolicy(p HostInstallPolicy) {
 	}
 }
 
-// RestoreHostInstallPolicyForTest restores the current policy when t finishes.
-// Tests that change the process policy must not run in parallel.
 func RestoreHostInstallPolicyForTest(t testing.TB) {
 	t.Helper()
 	previous := hostInstallPolicy.Load()
@@ -165,7 +140,6 @@ func equalFoldPath(left, right string) bool {
 		(runtime.GOOS == "windows" && strings.EqualFold(left, right))
 }
 
-// sameResolvedFile reports whether two paths name the same file after following links.
 func sameResolvedFile(left, right string) bool {
 	a, err := os.Stat(left)
 	if err != nil {
@@ -175,7 +149,6 @@ func sameResolvedFile(left, right string) bool {
 	return err == nil && os.SameFile(a, b)
 }
 
-// within reports whether path is dir or lies lexically below it.
 func within(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
@@ -245,8 +218,6 @@ func resolveSource(source string, copying bool) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s", config.Text("install.cannot_resolve_executable"))
 		}
-		// Resolve package-manager links only for the running POSIX binary.
-		// Copying still uses the no-follow reads in internal/fs.
 		if runtime.GOOS != "windows" {
 			source, err = filepath.EvalSymlinks(source)
 			if err != nil {
@@ -273,8 +244,6 @@ func resolveSource(source string, copying bool) (string, error) {
 	return source, nil
 }
 
-// removeRuleMetaFile removes a non-directory file inside paths.RulesDir and returns its path
-// when it existed. A missing file is not an error.
 func removeRuleMetaFile(paths config.InstallPaths, name string) (string, error) {
 	path := filepath.Join(paths.RulesDir, name)
 	removed, err := removeAnchored(path)
@@ -284,8 +253,6 @@ func removeRuleMetaFile(paths config.InstallPaths, name string) (string, error) 
 	return path, nil
 }
 
-// RemoveStartupState removes the startup version file earlier releases wrote into the rules
-// directory and returns its path when it existed. A missing file is not an error.
 func RemoveStartupState(paths config.InstallPaths) (string, error) {
 	return removeRuleMetaFile(paths, startupStateFileName)
 }
@@ -307,7 +274,6 @@ func readYesNo(in io.Reader, out io.Writer, prompt string) (bool, error) {
 	return parseCopyAnswer(line), nil
 }
 
-// probeVersionLine runs `<path> version` with a short deadline and returns its first line.
 func probeVersionLine(path string) (string, error) {
 	return probeVersionLineTimeout(path, 5*time.Second)
 }

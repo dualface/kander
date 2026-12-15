@@ -9,8 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/probe"
 )
 
-// AgentPane is one agent pane reported by an agent list, with the same
-// meaning as the AgentIdentity fields of PaneFacts.
 type AgentPane struct {
 	Pane             string
 	Agent            string
@@ -22,7 +20,6 @@ type AgentPane struct {
 	ProgramStatus    bool
 }
 
-// Facts returns the pane facts the agent list reported for this pane.
 func (p AgentPane) Facts() PaneFacts {
 	facts := PaneFacts{Agent: p.Agent, AgentStatus: p.AgentStatus, AgentSession: p.AgentSession, AgentSessionKind: p.AgentSessionKind, SessionMarker: p.SessionMarker}
 	if p.ProgramStatus {
@@ -31,16 +28,10 @@ func (p AgentPane) Facts() PaneFacts {
 	return facts
 }
 
-// AgentLister is an optional Backend extension of AgentIdentity backends: one
-// call reports every agent pane, so observing many cards costs one process
-// instead of one PaneFacts call per card. A pane missing from the list is not
-// proof that it is gone; callers confirm it with PaneFacts.
 type AgentLister interface {
 	AgentList(context.Context, Conn) ([]AgentPane, error)
 }
 
-// AgentList runs the agent_list operation within the default probe budget.
-// A definition that does not declare it returns ErrUnsupported.
 func (b *DeclarativeBackend) AgentList(ctx context.Context, conn Conn) ([]AgentPane, error) {
 	op, ok := b.op(OpAgentList)
 	if !ok {
@@ -72,13 +63,7 @@ func (b *DeclarativeBackend) AgentList(ctx context.Context, conn Conn) ([]AgentP
 	return panes, nil
 }
 
-// PaneDirectoryReader is an optional Backend extension: the working directory
-// of the pane's foreground process. A launch uses it to prove that the pane
-// entered the startup directory. Definitions without pane_directory stay valid
-// and answer ErrUnsupported.
 type PaneDirectoryReader interface {
-	// PaneDirectory returns an empty directory while the pane has no process
-	// to report yet.
 	PaneDirectory(ctx context.Context, conn Conn, pane string) (string, error)
 }
 
@@ -93,18 +78,10 @@ func (b *DeclarativeBackend) PaneDirectory(ctx context.Context, conn Conn, pane 
 	return result["directory"], nil
 }
 
-// ContainerPlacer is an optional Backend extension. It places a container
-// that CreateContainer just made in the caller's layout and names it, and it
-// reports a problem as a warning because placement never fails a launch. A
-// backend whose definition declares no place_container hook returns an empty
-// warning without doing anything.
 type ContainerPlacer interface {
 	PlaceContainer(conn Conn, address Address, target Target, label string) (warning string)
 }
 
-// PlaceContainer calls the place_container hook once. A degraded result is the
-// warning; a failed result cannot stop the launch, so its error is the warning
-// too. An empty target title falls back to the container label.
 func (b *DeclarativeBackend) PlaceContainer(conn Conn, address Address, target Target, label string) string {
 	hook, ok := b.hook(HookPointPlaceContainer)
 	if !ok {
@@ -125,7 +102,6 @@ func (b *DeclarativeBackend) PlaceContainer(conn Conn, address Address, target T
 	return ""
 }
 
-// containerTitle is the display title of a new container.
 func containerTitle(target Target, label string) string {
 	if target.Title != "" {
 		return target.Title
@@ -133,14 +109,11 @@ func containerTitle(target Target, label string) string {
 	return label
 }
 
-// ForegroundProcess identifies a process the backend observes in a pane's job.
 type ForegroundProcess struct {
 	PID  int    `json:"pid"`
 	Name string `json:"name"`
 }
 
-// ProcessInspector is an optional Backend extension. Older definitions and
-// backends remain valid; without evidence they cannot repair missing identity.
 type ProcessInspector interface {
 	ProcessFacts(context.Context, Conn, string) ([]ForegroundProcess, error)
 }

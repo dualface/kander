@@ -9,7 +9,6 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// RepairResult records what doctor changed in the on-disk config, without holding any config value.
 type RepairResult struct {
 	Path       string
 	BackupPath string
@@ -17,8 +16,6 @@ type RepairResult struct {
 	Changed    bool
 }
 
-// Repair fixes the schema, then calls adjust for environment-dependent choices, and backs up and atomically saves once validation passes.
-// A plain Load never repairs; a read failure leaves the file untouched, and a config that is already valid and needs no adjustment is not rewritten.
 func Repair(adjust func(*Config)) (*Config, RepairResult, error) {
 	path, err := ConfigPath()
 	result := RepairResult{Path: path}
@@ -45,12 +42,11 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 		return nil, result, err
 	}
 	raw, _ := decodeJSON(data)
-	// Broken JSON is never guessed at; a parseable object keeps every legal setting field by field.
+
 	if !json.Valid(data) {
 		raw = nil
 	}
-	// Repair works on the settings this version knows. What it ignores stays in the
-	// file: encodeConfigKeeping writes it back, and the comparison below counts it as kept.
+
 	var kept []Ignored
 	var foldedProvided map[string]any
 	if obj, ok := raw.(map[string]any); ok {
@@ -102,7 +98,7 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 		}
 		result.BackupPath = backup
 	}
-	// Directory creation and permission behavior follow Save; no legacy config migration or private permission check is introduced.
+
 	if err := writeTextAtomicAt(path, string(payload), true); err != nil {
 		return nil, result, err
 	}
@@ -113,20 +109,18 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 
 func repairValues(raw any) (*Config, error) {
 	defaults := DefaultConfig()
-	// doctor defaults to English when the config names no valid language.
+
 	defaults.Language = "en"
 	if lang := CLILanguage(); contains(Languages, lang) {
 		defaults.Language = lang
 	}
 	provided, ok := asObject(raw)
 	if ok {
-		// Clone so later review_stages backfill cannot alias the raw map that
-		// repairAt compares against the encoded result to decide whether to write.
+
 		provided = cloneRawObjectDeep(provided)
 		DropRetiredKeys(provided)
 	}
-	// A missing agent_language follows the interface language the config will end up with, so a Chinese
-	// config repaired by doctor keeps talking Chinese instead of picking up doctor's English default.
+
 	if lang, err := validateChoice(provided["language"], Languages, "language"); err == nil {
 		defaults.AgentLanguage = DefaultAgentLanguage(lang)
 	} else {
@@ -142,7 +136,7 @@ func repairValues(raw any) (*Config, error) {
 	if rawReviewers, ok := asObject(provided["reviewers"]); ok {
 		normalized, normErr := NormalizeReviewers(rawReviewers)
 		if normErr != nil {
-			// Fall back to the raw object so a flat legacy map is still scanned.
+
 			normalized = rawReviewers
 		}
 		for _, scale := range TaskScales {
@@ -186,8 +180,6 @@ func repairValues(raw any) (*Config, error) {
 	return Validate(root)
 }
 
-// keepSharedKanbanModels clears the default size models that recovery left beside
-// a saved legacy shared model; see sharedOnlyModelKeys.
 func keepSharedKanbanModels(root, provided map[string]any) {
 	models, _ := asObject(provided["models"])
 	saved, _ := asObject(models["kanban"])
@@ -197,8 +189,7 @@ func keepSharedKanbanModels(root, provided map[string]any) {
 	for agent, raw := range saved {
 		entry, _ := asObject(raw)
 		target, ok := asObject(repaired[agent])
-		// An agent without a shared model field ignores the saved key. Only the
-		// defaults tell: recovery copies the saved key into root either way.
+
 		if _, shared := defaults[agent]["model"]; !ok || !shared {
 			continue
 		}
@@ -208,12 +199,6 @@ func keepSharedKanbanModels(root, provided map[string]any) {
 	}
 }
 
-// seedOmittedSections gives root an empty object for each omitted section that the
-// file holds as an object. recoverConfigFields only revisits keys root already has,
-// so without the seed a valid server or project binding is dropped. With the seed
-// it first tries the file's whole section; when that fails validation the section
-// falls back to the empty object, which the encoding omits. A section with several
-// known keys therefore keeps its valid keys only if every key is valid.
 func seedOmittedSections(root, provided map[string]any) {
 	for _, name := range omittedConfigSections {
 		if _, present := root[name]; present {
@@ -222,7 +207,7 @@ func seedOmittedSections(root, provided map[string]any) {
 		if _, ok := asObject(provided[name]); ok {
 			section := map[string]any{}
 			if name == "combined_review" {
-				// Recover either valid scale even when the other fails validation.
+
 				for _, scale := range TaskScales {
 					section[scale] = map[string]any{}
 				}
@@ -232,7 +217,6 @@ func seedOmittedSections(root, provided map[string]any) {
 	}
 }
 
-// A wholly valid section is accepted as is; otherwise it is restored key by key from the default schema, and validation always goes through Validate.
 func recoverConfigFields(target, provided, root map[string]any) {
 	for _, key := range slices.Sorted(maps.Keys(target)) {
 		value, exists := provided[key]
@@ -253,12 +237,6 @@ func recoverConfigFields(target, provided, root map[string]any) {
 	}
 }
 
-// preserveExplicitExecutionKeysTree keeps repaired execution tier keys explicit
-// only where the folded input already declared them or an adjust callback
-// changed them, mutating the jsonTree directly to preserve key order without
-// re-decoding. Materializing default-only tier keys in global config.json would
-// block adjacent tier fallbacks from sparse project overlays after version
-// refresh or doctor repair.
 func preserveExplicitExecutionKeysTree(
 	tree *jsonTree,
 	foldedProvided map[string]any,

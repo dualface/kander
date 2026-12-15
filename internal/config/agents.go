@@ -15,23 +15,15 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// AgentSchemaVersion is the current schema_version for standalone agent
-// definition files (both embedded and global).
 const AgentSchemaVersion = 2
 
-// CodeModeAgent is the one agent whose entry agents.<name>.executor_code_mode
-// applies to: the built-in claude.
 const (
 	CodeModeAgent       = "claude"
 	executorCodeModeKey = "executor_code_mode"
 )
 
-// AgentLookup reads the definition of an agent by name. The zero value reads
-// it from the global agent registry via LoadAgent.
 type AgentLookup func(name string) (AgentDefinition, error)
 
-// Agent reads the definition of name through l, or through LoadAgent when l
-// is nil.
 func (l AgentLookup) Agent(name string) (AgentDefinition, error) {
 	if l == nil {
 		return LoadAgent(name)
@@ -39,8 +31,6 @@ func (l AgentLookup) Agent(name string) (AgentDefinition, error) {
 	return l(name)
 }
 
-// AgentDefinition is the unified Schema v2 definition of an execution/review
-// agent loaded from embedded agents/*.json or ~/.local/share/kander/agents/<name>.json.
 type AgentDefinition struct {
 	SchemaVersion   int                    `json:"schema_version"`
 	Name            string                 `json:"name"`
@@ -60,13 +50,10 @@ type AgentDefinition struct {
 	Models          *AgentModels           `json:"models,omitempty"`
 	Rules           *AgentRules            `json:"rules,omitempty"`
 	ConfigHome      *AgentConfigHome       `json:"config_home,omitempty"`
-	// DefinitionDir is runtime-only (json:"-"): populated for global files as
-	// the canonical absolute directory of the JSON file, empty for embedded.
+
 	DefinitionDir string `json:"-"`
 }
 
-// AgentModels declares an agent's effort capability, default model/effort values,
-// and predefined selector choices.
 type AgentModels struct {
 	SupportsEffort *bool              `json:"supports_effort,omitempty"`
 	Defaults       AgentModelDefaults `json:"defaults,omitzero"`
@@ -74,15 +61,11 @@ type AgentModels struct {
 	EffortChoices  []string           `json:"effort_choices,omitempty"`
 }
 
-// ModelChoice is one predefined model of an agent definition. Efforts lists the
-// reasoning efforts that model accepts; empty means the agent's general effort
-// list applies.
 type ModelChoice struct {
 	ID      string   `json:"id"`
 	Efforts []string `json:"efforts,omitempty"`
 }
 
-// AgentModelDefaults holds default model and effort strings for kanban and review.
 type AgentModelDefaults struct {
 	LargeModel   string `json:"large_model,omitempty"`
 	SmallModel   string `json:"small_model,omitempty"`
@@ -92,22 +75,15 @@ type AgentModelDefaults struct {
 	ReviewEffort string `json:"review_effort,omitempty"`
 }
 
-// AgentRules declares project-level rules file targets for an agent.
 type AgentRules struct {
 	Project         string `json:"project,omitempty"`
 	ProjectFallback string `json:"project_fallback,omitempty"`
 	Integration     string `json:"integration,omitempty"`
 }
 
-// AgentHostSettings holds the host-local switches permitted under
-// config.json's agents.<name>. Protocol definitions live in standalone JSON
-// files under ~/.local/share/kander/agents/<name>.json.
 type AgentHostSettings struct {
-	// ConfigDir relocates a built-in agent's global config directory for legacy
-	// cleanup; only the scope config file's value takes effect.
 	ConfigDir string `json:"config_dir,omitempty"`
-	// ExecutorCodeMode turns Claude Code's Code Mode on for the executions of
-	// the built-in claude agent that this host starts; see ExecutorCodeMode.
+
 	ExecutorCodeMode bool `json:"executor_code_mode,omitzero"`
 }
 
@@ -121,8 +97,6 @@ type AgentArgs struct {
 	Review []string `json:"review,omitzero"`
 }
 
-// SessionAllocate declares the command and output parser used to allocate a
-// session ID before launch when session.mode is "allocated".
 type SessionAllocate struct {
 	Command   []string            `json:"command"`
 	Output    *process.OutputSpec `json:"output,omitempty"`
@@ -135,7 +109,6 @@ const (
 	sessionAllocateMaxTimeoutMS     = 120000
 )
 
-// Timeout returns the command budget for session allocation.
 func (a *SessionAllocate) Timeout() time.Duration {
 	if a == nil || a.TimeoutMS <= 0 {
 		return time.Duration(sessionAllocateDefaultTimeoutMS) * time.Millisecond
@@ -143,7 +116,6 @@ func (a *SessionAllocate) Timeout() time.Duration {
 	return time.Duration(a.TimeoutMS) * time.Millisecond
 }
 
-// AgentSessionDefinition declares how an agent manages session identities.
 type AgentSessionDefinition struct {
 	Mode      string            `json:"mode"`
 	Allocate  *SessionAllocate  `json:"allocate,omitempty"`
@@ -151,9 +123,6 @@ type AgentSessionDefinition struct {
 	File      *SessionFile      `json:"file,omitempty"`
 }
 
-// SessionFile declares the format of the on-disk session file an agent
-// writes, letting a reported path-kind session identity resolve to the real
-// session id inside it.
 type SessionFile struct {
 	Format    string `json:"format"`
 	IDField   string `json:"id_field"`
@@ -163,33 +132,19 @@ type SessionFile struct {
 }
 
 const (
-	// DefaultSessionFileMaxBytes bounds a session header read when the
-	// declaration omits max_bytes.
 	DefaultSessionFileMaxBytes = 8 * 1024
-	// MaxSessionFileMaxBytes caps the declared bound of a session header read.
+
 	MaxSessionFileMaxBytes = 1024 * 1024
 )
 
-// SessionFileFormats are the file layouts a session.file declaration may
-// name; "jsonl_header" reads the first JSON line as the session header.
 var SessionFileFormats = []string{"jsonl_header"}
 
-// ProgramStatus is an agent's OSC 7501 (Program Status Protocol) declaration:
-// whether the agent reports its status to the terminal, and the status.app
-// value it reports. A terminal that identifies agents by these reports (the
-// herdr-core launcher) runs only agents that declare Reports.
 type ProgramStatus struct {
 	Reports bool   `json:"reports"`
 	App     string `json:"app,omitempty"`
 }
 
-// RenameDelivery describes the screens around an interactive client's rename
-// command. It is separate from baseline prompt delivery so that disabling
-// rename restores the original launch policy without changing any arguments.
 type RenameDelivery struct {
-	// Ready is still validated so older definitions keep loading, but no
-	// launch reads it: readiness for a rename comes from the agent state the
-	// terminal reports, never from composer text.
 	Ready     *PromptReady    `json:"ready,omitempty"`
 	Blocked   []PromptBlocked `json:"blocked,omitempty"`
 	Complete  string          `json:"complete,omitempty"`
@@ -206,12 +161,10 @@ func argsContainPlaceholder(args []string, placeholder string) bool {
 	})
 }
 
-// TemplateUsesPrompt reports whether any element in template references {prompt}.
 func TemplateUsesPrompt(template []string) bool {
 	return argsContainPlaceholder(template, "{prompt}")
 }
 
-// TemplateUsesPromptFile reports whether any element in template references {prompt_file}.
 func TemplateUsesPromptFile(template []string) bool {
 	return argsContainPlaceholder(template, "{prompt_file}")
 }
@@ -235,9 +188,6 @@ func normalizeAgentDefaults(d AgentDefinition) AgentDefinition {
 	return d
 }
 
-// AgentFor returns a detached definition for name from the active registry
-// with runtime defaults resolved. When name is not in the registry, it returns
-// a fallback skeleton carrying Name, Path, and ProcessName equal to name.
 func AgentFor(name string) AgentDefinition {
 	if def, ok := LookupAgent(name); ok {
 		return normalizeAgentDefaults(def)
@@ -254,7 +204,6 @@ func AgentFor(name string) AgentDefinition {
 func AgentPath(name string) string        { return AgentFor(name).Path }
 func AgentProcessName(name string) string { return AgentFor(name).ProcessName }
 
-// LoadAgent resolves the active definition of name from the agent registry.
 func LoadAgent(name string) (AgentDefinition, error) {
 	if def, ok := LookupAgent(name); ok {
 		return normalizeAgentDefaults(def), nil
@@ -362,8 +311,6 @@ func validExitCommandText(s string) bool {
 	return strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-// hasUnknownPlaceholder reports whether s contains any '{' or '}' outside the
-// allowed placeholder tokens.
 func hasUnknownPlaceholder(s string, allowed ...string) bool {
 	pairs := make([]string, 0, len(allowed)*2)
 	for _, p := range allowed {
@@ -379,8 +326,6 @@ var (
 	discoveryArgPlaceholders = []string{"{cwd}", "{task_id}", "{agent}", "{phase}", "{launch_start}", "{prompt_file}", "{def_dir}"}
 )
 
-// validateHelperCommand validates command[0] (allowing {path} and {def_dir}/...)
-// and command[1:] placeholders for session.allocate and session.discovery.
 func validateHelperCommand(cmd []string, defDir string, allowedPlaceholders []string) bool {
 	if len(cmd) == 0 || !validateAgentProgramForDef(cmd[0], defDir, true) {
 		return false
@@ -396,15 +341,10 @@ func validateHelperCommand(cmd []string, defDir string, allowedPlaceholders []st
 	return true
 }
 
-// parseAgentDefinitionFile decodes and strictly validates one Schema v2 agent
-// definition file (embedded, with no DefinitionDir).
 func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (AgentDefinition, error) {
 	return parseAgentDefinitionFileWithDir(filePath, expectedName, "", data)
 }
 
-// parseAgentDefinitionFileWithDir decodes and strictly validates one Schema v2
-// agent definition file. defDir is non-empty for global files and empty for
-// embedded definitions.
 func parseAgentDefinitionFileWithDir(filePath, expectedName, defDir string, data []byte) (AgentDefinition, error) {
 	var def AgentDefinition
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -556,8 +496,6 @@ func validChoiceList(values []string) bool {
 	return true
 }
 
-// ModelChoices returns the predefined models of the active agent definition
-// named name, in definition order.
 func ModelChoices(name string) []ModelChoice {
 	def, ok := LookupAgent(name)
 	if !ok || def.Models == nil {
@@ -570,9 +508,6 @@ func ModelChoices(name string) []ModelChoice {
 	return out
 }
 
-// EffortChoices returns the predefined reasoning efforts of the active agent
-// named name for model: the model's own list when the definition lists the
-// model with efforts, otherwise the agent's general effort list.
 func EffortChoices(name, model string) []string {
 	def, ok := LookupAgent(name)
 	if !ok || def.Models == nil {
@@ -628,7 +563,6 @@ func validateSessionAllocate(name, defDir string, s *AgentSessionDefinition) err
 	return nil
 }
 
-// validProgramStatus requires an app exactly when the agent reports.
 func validProgramStatus(status *ProgramStatus) bool {
 	if status == nil {
 		return true
@@ -639,8 +573,6 @@ func validProgramStatus(status *ProgramStatus) bool {
 	return status.App == ""
 }
 
-// ProgramStatusApp returns the status.app an agent declares it reports, or
-// false when the agent has no declaration or declares that it does not report.
 func ProgramStatusApp(definition AgentDefinition) (string, bool) {
 	if definition.ProgramStatus == nil || !definition.ProgramStatus.Reports {
 		return "", false
@@ -671,19 +603,10 @@ func validateRenameDelivery(name string, delivery *RenameDelivery) error {
 	return nil
 }
 
-// ExecutorCodeMode reports agents.claude.executor_code_mode: whether the claude
-// executions this host starts run with Claude Code's Code Mode. A missing key
-// is false. The value is a host setting: Load drops it from the project
-// overlay before the merge (see dropOverlayScopeOnlyFields), so only the scope
-// config file decides it.
 func ExecutorCodeMode(cfg *Config) bool {
 	return cfg != nil && cfg.Agents[CodeModeAgent].ExecutorCodeMode
 }
 
-// SetExecutorCodeMode writes agents.claude.executor_code_mode and nothing else
-// of the agents section: the rest of the claude entry stays as it is, a
-// configuration without that entry gets one that holds only this key, and an
-// entry left empty by turning the switch off goes.
 func SetExecutorCodeMode(cfg *Config, on bool) {
 	if cfg.Agents == nil {
 		cfg.Agents = map[string]AgentHostSettings{}
@@ -697,11 +620,6 @@ func SetExecutorCodeMode(cfg *Config, on bool) {
 	cfg.Agents[CodeModeAgent] = entry
 }
 
-// agentHostEntries validates the agents section of config.json, which only
-// accepts AgentHostSettings (config_dir and executor_code_mode). Retired inline
-// agent definition keys are reported as IgnoredLegacyAgentField and other unknown
-// keys as IgnoredField by scanIgnored; well-formed config_dir or executor_code_mode
-// placed on an inapplicable agent are cleared here and reported as IgnoredMisplacedField.
 func agentHostEntries(raw any) (map[string]AgentHostSettings, error) {
 	obj, ok := asObject(raw)
 	if !ok {
@@ -742,7 +660,6 @@ func agentHostEntries(raw any) (map[string]AgentHostSettings, error) {
 	return out, nil
 }
 
-// AgentArgValues holds the placeholder values for args.start and args.resume.
 type AgentArgValues struct {
 	Model           string
 	Effort          string
@@ -761,10 +678,6 @@ type templatePair struct {
 	keepEmpty bool
 }
 
-// expandArgvTemplate replaces placeholders within individual argv elements in a
-// single non-recursive pass. An element referencing an empty placeholder (other
-// than a keepEmpty pair such as {session=}) is omitted along with its
-// immediately preceding literal flag.
 func expandArgvTemplate(template []string, pairs []templatePair) []string {
 	if len(template) == 0 {
 		return nil
@@ -801,11 +714,6 @@ func expandArgvTemplate(template []string, pairs []templatePair) []string {
 	return out
 }
 
-// ExpandAgentArgs replaces text within individual argv elements in a single
-// non-recursive pass, never shell text. An empty placeholder (other than
-// {session=}) removes its element and its immediately preceding literal flag.
-// {session=} always substitutes, including an empty value, so a session flag
-// can stay present when the id is not yet known.
 func ExpandAgentArgs(template []string, values AgentArgValues) []string {
 	return expandArgvTemplate(template, []templatePair{
 		{key: "{session=}", value: values.Session, keepEmpty: true},
@@ -832,7 +740,6 @@ func RewriteKeepSession(template []string, dropEmpty bool) []string {
 	return out
 }
 
-// AgentWarnings makes intentional loss of resume/direct-notify support visible.
 func AgentWarnings() []string {
 	var out []string
 	for _, name := range AgentNames() {

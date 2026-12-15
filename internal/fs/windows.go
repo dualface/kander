@@ -21,8 +21,7 @@ const (
 	statusStoppedOnSymlink        windows.NTStatus = 0x8000002D
 	errorCantResolveFilename                       = syscall.Errno(1921)
 	fileNamesInformation                           = 12
-	// The x/sys release in use has no FileRenameInformationEx class for NtSetInformationFile.
-	fileRenameInformationExClass = 65
+	fileRenameInformationExClass                   = 65
 )
 
 type fileAttributeTagInfo struct {
@@ -34,8 +33,6 @@ type fileDispositionInfo struct {
 	DeleteFile uint8
 }
 
-// fileRenameInformationEx is FILE_RENAME_INFORMATION_EX (and shares the same
-// 64-bit layout as FILE_RENAME_INFORMATION, with RootDirectory at offset 8).
 type fileRenameInformationEx struct {
 	Flags          uint32
 	_              [4]byte
@@ -44,9 +41,6 @@ type fileRenameInformationEx struct {
 	FileName       [1]uint16
 }
 
-// renameStats counts what renameHandle does so that tests can tell which path a replacement took. exCalls counts the
-// system calls that carry the Ex information class, classicFallbacks the replacements that fell back to the classic
-// call, and busyRetries the waits taken after a busy failure.
 var renameStats struct {
 	exCalls          atomic.Int64
 	classicFallbacks atomic.Int64
@@ -80,7 +74,6 @@ func isExistWin(err error) bool {
 	return isExist(err) || hasWinErrno(err, windows.ERROR_ALREADY_EXISTS, windows.ERROR_FILE_EXISTS)
 }
 
-// isReparseNTError reports whether err is an NT status that means the path crossed a reparse point.
 func isReparseNTError(err error) bool {
 	var st windows.NTStatus
 	if !errors.As(err, &st) {
@@ -317,25 +310,13 @@ func openRelative(
 	return handle, nil
 }
 
-// leafOpenHook runs for every leaf open that is not attribute-only, just before the open that returns the handle:
-// between the probe and the reopen when the leaf open still probes, and before the single open of a read-only leaf
-// open. Tests use it to change the leaf inside that window; production leaves it nil.
 var leafOpenHook func(path string, access uint32)
 
-// readOnlyLeafAccess reports whether access asks for nothing but reading file data. It is a whitelist: only
-// GENERIC_READ, FILE_READ_ATTRIBUTES and SYNCHRONIZE may be set, and GENERIC_READ must be. A write, delete, ACL,
-// directory listing or traversal right, or any bit this function does not know, makes the access not read-only.
 func readOnlyLeafAccess(access uint32) bool {
 	const allowed = windows.GENERIC_READ | windows.FILE_READ_ATTRIBUTES | windows.SYNCHRONIZE
 	return access&windows.GENERIC_READ != 0 && access&^allowed == 0
 }
 
-// openReadOnlyLeaf opens a regular file for reading with one by-name open. A read-only caller observes the file
-// through the returned handle only, so comparing it with a separately probed object adds no protection: an atomic
-// replacement between the probe and the reopen can only turn a valid read into an identity error. The open keeps
-// the guarantees of the probe: it is relative to the pinned parent, it carries FILE_OPEN_REPARSE_POINT so a
-// reparse point is opened as itself and rejected, and it does not ask for a non-directory so that a junction is
-// reported as a reparse point rather than as a directory. The returned handle is then validated as a regular file.
 func openReadOnlyLeaf(
 	parent windows.Handle,
 	name, path string,
@@ -453,9 +434,6 @@ func openChain(root, path string, finalAccess uint32, finalExpected objectKind) 
 		expected := kindDirectory
 		if final {
 			expected = finalExpected
-			// The directory leaf is opened with shared delete so that it never conflicts with another handle holding DELETE on
-			// the same directory, such as the removal handle of a private temporary directory.
-			// File leaves keep the narrow sharing, governed by the caller's own DELETE access.
 			leaf, err := tryOpenLeaf(handles[len(handles)-1], part, current, finalAccess, expected, true, expected == kindDirectory)
 			if err != nil {
 				cleanup()
@@ -468,7 +446,6 @@ func openChain(root, path string, finalAccess uint32, finalExpected objectKind) 
 			handles = append(handles, leaf)
 			continue
 		}
-		// Same as above: any component of the chain may be held open by another handle with DELETE access.
 		next, err := openRelative(handles[len(handles)-1], part, current, windows.FILE_READ_ATTRIBUTES, false, kindDirectory, true, true, kindAny)
 		if err != nil {
 			cleanup()
@@ -499,8 +476,6 @@ func readHandle(handle windows.Handle, path string) ([]byte, error) {
 		return nil, wrap("stat", path, err)
 	}
 	size := int64(uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow))
-	// A zero-length regular file has no bytes to read. Windows rejects even an
-	// EOF read through another handle when an exclusive byte-range lock is held.
 	if size == 0 {
 		return nil, nil
 	}
@@ -531,7 +506,6 @@ func writeHandle(handle windows.Handle, path string, data []byte) error {
 	return nil
 }
 
-// writeAllHandle writes data without flushing it to stable storage.
 func writeAllHandle(handle windows.Handle, path string, data []byte) error {
 	for len(data) > 0 {
 		var done uint32
@@ -550,13 +524,6 @@ func writeAllHandle(handle windows.Handle, path string, data []byte) error {
 	return nil
 }
 
-// renameHandle renames the open handle to the name of targetPath inside targetParent. Only the two pinned handles take
-// part, so the retries below never resolve a path again.
-//
-// A replacement first asks for POSIX rename semantics, which let the rename succeed while another handle that shares
-// DELETE is still open on the target; the classic call fails in that case. A handle that does not share DELETE, such as
-// the scan of an antivirus product, still makes the rename fail with a busy error. Such handles are usually short lived,
-// so a busy error is retried with a bounded backoff before it is returned.
 func renameHandle(handle, targetParent windows.Handle, targetPath string, replace bool) error {
 	name := filepath.Base(targetPath)
 	if err := validateComponent(name, targetPath); err != nil {
@@ -572,7 +539,6 @@ func renameHandle(handle, targetParent windows.Handle, targetPath string, replac
 		if err == nil {
 			return nil
 		}
-		// Reparse statuses come first so that a status which also maps to a busy errno is never retried.
 		if isReparseNTError(err) {
 			return mapNTError("rename", targetPath, err)
 		}
@@ -588,7 +554,6 @@ func renameHandle(handle, targetParent windows.Handle, targetPath string, replac
 	}
 }
 
-// isBusyRename reports whether err says that another handle on the target blocks the rename.
 func isBusyRename(err error) bool {
 	if isReparseNTError(err) {
 		return false
@@ -601,7 +566,6 @@ func isBusyRename(err error) bool {
 	return errno == windows.ERROR_ACCESS_DENIED || errno == windows.ERROR_SHARING_VIOLATION
 }
 
-// isRenameExUnsupported reports whether err says the system does not know the Ex information class or one of its flags.
 func isRenameExUnsupported(err error) bool {
 	var st windows.NTStatus
 	if !errors.As(err, &st) {
@@ -614,8 +578,6 @@ func isRenameExUnsupported(err error) bool {
 	return false
 }
 
-// renameOnce makes one rename attempt on the handle. A replacement tries the POSIX semantics first and falls back to
-// the classic call on the same handle when the system does not support them. Nothing is cached between attempts.
 func renameOnce(handle, targetParent windows.Handle, name []uint16, replace bool) error {
 	if replace {
 		err := setRenameInformationEx(handle, targetParent, name)
@@ -627,9 +589,6 @@ func renameOnce(handle, targetParent windows.Handle, name []uint16, replace bool
 	return setRenameInformation(handle, targetParent, name, replace)
 }
 
-// setRenameRequest packs a FILE_RENAME_INFORMATION / FILE_RENAME_INFORMATION_EX
-// buffer (both 64-bit layouts place RootDirectory at offset 8, FileNameLength at
-// offset 16, and FileName at offset 20) and issues NtSetInformationFile.
 func setRenameRequest(handle, targetParent windows.Handle, name []uint16, class, flags uint32) error {
 	var dummy fileRenameInformationEx
 	nameLen := len(name) * 2
@@ -655,8 +614,6 @@ func setRenameInformationEx(handle, targetParent windows.Handle, name []uint16) 
 		windows.FILE_RENAME_REPLACE_IF_EXISTS|windows.FILE_RENAME_POSIX_SEMANTICS)
 }
 
-// ntSetRename is the only place that hands a rename request to the system, so renameStats.exCalls counts the information
-// class that was actually passed.
 func ntSetRename(handle windows.Handle, class uint32, buffer []byte) error {
 	if class == fileRenameInformationExClass {
 		renameStats.exCalls.Add(1)

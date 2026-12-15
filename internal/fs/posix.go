@@ -24,7 +24,6 @@ func openRootDir(path string) (int, error) {
 	return fd, nil
 }
 
-// appendOpenat opens the leaf of OpenAppendFile. Only tests replace it.
 var appendOpenat = openat
 
 func openat(dirfd int, name string, flags int, mode uint32) (int, error) {
@@ -174,7 +173,6 @@ func writeFD(fd int, data []byte) error {
 	return unix.Fsync(fd)
 }
 
-// writeAllFD writes data without flushing it to stable storage.
 func writeAllFD(fd int, data []byte) error {
 	for len(data) > 0 {
 		n, err := unix.Write(fd, data)
@@ -191,10 +189,6 @@ func writeAllFD(fd int, data []byte) error {
 	return nil
 }
 
-// openPosixRegular pins the parent chain, opens the leaf with flags (preserving
-// O_NONBLOCK when requested so writerless FIFOs fail requireRegular immediately),
-// and validates that the leaf is a regular file. When optional is true, a missing
-// parent or leaf returns (-1, "", nil).
 func openPosixRegular(root, path, op string, flags int, optional bool) (int, string, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
@@ -218,10 +212,6 @@ func openPosixRegular(root, path, op string, flags int, optional bool) (int, str
 	return fd, parent.path, nil
 }
 
-// ReadRegularFile reads a regular file relative to a protected root without following links.
-// The leaf opens non-blocking so a FIFO or another special file fails
-// requireRegular instead of hanging the caller; O_NONBLOCK is a no-op on
-// regular files.
 func ReadRegularFile(root, path string) ([]byte, error) {
 	fd, resolved, err := openPosixRegular(root, path, "read", unix.O_RDONLY|unix.O_NONBLOCK, false)
 	if err != nil {
@@ -235,7 +225,6 @@ func ReadRegularFile(root, path string) ([]byte, error) {
 	return data, nil
 }
 
-// RegularFileExists detects a regular file with a non-blocking no-follow open, so a FIFO cannot hang it.
 func RegularFileExists(root, path string) (bool, error) {
 	fd, _, err := openPosixRegular(root, path, "exists", unix.O_RDONLY|unix.O_NONBLOCK, true)
 	if err != nil || fd < 0 {
@@ -245,10 +234,6 @@ func RegularFileExists(root, path string) (bool, error) {
 	return true, nil
 }
 
-// OpenRegularFileIfExists safely opens an optional regular file. Absence returns (nil, nil).
-// The leaf opens non-blocking so a FIFO or another special file fails
-// requireRegular instead of hanging the caller; O_NONBLOCK is a no-op on the
-// regular files this function returns.
 func OpenRegularFileIfExists(root, path string) (*os.File, error) {
 	fd, resolved, err := openPosixRegular(root, path, "open", unix.O_RDONLY|unix.O_NONBLOCK, true)
 	if err != nil || fd < 0 {
@@ -257,7 +242,6 @@ func OpenRegularFileIfExists(root, path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), resolved), nil
 }
 
-// OpenWritableRegularFile opens an existing regular file for overwriting relative to a protected root, without following links.
 func OpenWritableRegularFile(root, path string) (*os.File, error) {
 	fd, resolved, err := openPosixRegular(root, path, "open", unix.O_WRONLY, false)
 	if err != nil {
@@ -266,20 +250,14 @@ func OpenWritableRegularFile(root, path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), resolved), nil
 }
 
-// OpenSharedRegularFileIfExists is OpenRegularFileIfExists for a file that
-// other handles keep open for writing. POSIX has no share modes, so the two are
-// the same; on Windows the handle shares write access.
 func OpenSharedRegularFileIfExists(root, path string) (*os.File, error) {
 	return OpenRegularFileIfExists(root, path)
 }
 
-// OpenSharedWritableRegularFile is OpenWritableRegularFile for a file that
-// other handles keep open for writing; see OpenSharedRegularFileIfExists.
 func OpenSharedWritableRegularFile(root, path string) (*os.File, error) {
 	return OpenWritableRegularFile(root, path)
 }
 
-// MakeRegularFileReadOnly sets a regular file to 0400 through an already validated handle.
 func MakeRegularFileReadOnly(root, path string) error {
 	fd, resolved, err := openPosixRegular(root, path, "open", unix.O_RDONLY, false)
 	if err != nil {
@@ -292,7 +270,6 @@ func MakeRegularFileReadOnly(root, path string) error {
 	return nil
 }
 
-// CopyRegularFile copies at most limit bytes without following links.
 func CopyRegularFile(dst io.Writer, root, path string, limit int64) (int64, error) {
 	fd, resolved, err := openPosixRegular(root, path, "read", unix.O_RDONLY|unix.O_NONBLOCK, false)
 	if err != nil {
@@ -326,22 +303,14 @@ func createRegularFile(root, path string, mode uint32, private bool) (*os.File, 
 	return os.NewFile(uintptr(fd), parent.path), nil
 }
 
-// CreatePrivateRegularFile opens a new writable 0600 file through a pinned
-// parent. It never replaces an entry. The caller owns the returned file.
 func CreatePrivateRegularFile(root, path string) (*os.File, error) {
 	return createRegularFile(root, path, uint32(privateFileMode), true)
 }
 
-// CreateInheritedRegularFile is CreatePrivateRegularFile for a file that
-// takes the inherited permissions of DirectoryWriter.CreateInherited: mode
-// 0666 less the umask. The caller owns the returned file.
 func CreateInheritedRegularFile(root, path string) (*os.File, error) {
 	return createRegularFile(root, path, 0o666, false)
 }
 
-// RemoveRegularFileIfExists removes one regular file without following links.
-// The type probe opens non-blocking, so a FIFO or another special file fails
-// requireRegular and stays in place instead of hanging the caller.
 func RemoveRegularFileIfExists(root, path string) (bool, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
@@ -371,7 +340,6 @@ func RemoveRegularFileIfExists(root, path string) (bool, error) {
 	return true, nil
 }
 
-// RemoveNonDirectoryIfExists unlinks a regular file or symlink. Directories are rejected.
 func RemoveNonDirectoryIfExists(root, path string) (bool, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
@@ -398,9 +366,6 @@ func RemoveNonDirectoryIfExists(root, path string) (bool, error) {
 	return true, nil
 }
 
-// SyncFile makes the regular file at path and its entry in the parent directory durable: it
-// flushes the file and then the directory, and reports an error of either flush. Unlike SyncTree
-// on Linux, it never relies on syncfs, which does not report writeback errors before Linux 5.8.
 func SyncFile(root, path string) error {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
@@ -424,14 +389,12 @@ func SyncFile(root, path string) error {
 	return nil
 }
 
-// OpenAppendFile pins a regular file descriptor for reading and appending, leaving the existing mode untouched.
 func OpenAppendFile(root, path string) (*AppendFile, error) {
 	parent, err := openPosixParent(root, path)
 	if err != nil {
 		return nil, err
 	}
 	defer parent.close()
-	// The parent stays pinned across the attempts and O_NOFOLLOW stays set, so a retry never resolves the path again.
 	var fd int
 	for attempt := 0; ; attempt++ {
 		fd, err = appendOpenat(parent.parentFD, parent.name, unix.O_RDWR|unix.O_CREAT|unix.O_APPEND, 0o666)
@@ -451,15 +414,10 @@ func OpenAppendFile(root, path string) (*AppendFile, error) {
 	return &AppendFile{File: os.NewFile(uintptr(fd), parent.path)}, nil
 }
 
-// IsBusyFile reports whether err means a target file is occupied and cannot be replaced in place.
-// POSIX always returns false: in-place replacement of a running binary is allowed.
 func IsBusyFile(err error) bool { return false }
 
-// IsSharingViolation reports whether err means another open handle blocked this open through its share mode.
-// POSIX has no share modes, so it always returns false.
 func IsSharingViolation(err error) bool { return false }
 
-// IsReparsePoint reports whether the path is a symlink, without following it.
 func IsReparsePoint(path string) bool {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -468,19 +426,13 @@ func IsReparsePoint(path string) bool {
 	return info.Mode()&os.ModeSymlink != 0
 }
 
-// beforePublish, when set by a test, sees the written temporary file just before it is renamed
-// into place.
 var beforePublish func(parentFD int, tempName string)
 
-// modeRule says which mode the replacement of an existing file gets.
 type modeRule int
 
 const (
-	// keepMode keeps the mode of the file it replaces.
 	keepMode modeRule = iota
-	// keepModeExecutable keeps that mode with the execute bits added.
 	keepModeExecutable
-	// forceCreateMode gives it the create mode, which the umask does not narrow.
 	forceCreateMode
 )
 
@@ -503,9 +455,6 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, style writeS
 	}
 	defer parent.close()
 	var mode *uint32
-	// The probe of an existing target opens non-blocking: a FIFO or another
-	// special file then fails requireRegular instead of hanging the writer,
-	// which may hold a board lock. O_NONBLOCK is a no-op on a regular file.
 	existing, err := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil && err != unix.ENOENT {
 		return mapOpenErr("write", parent.path, err)

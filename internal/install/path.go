@@ -16,8 +16,6 @@ type pathCheck struct {
 	Err     error
 }
 
-// inspectPath compares file identities, following links for this read-only check.
-// It never executes a candidate or treats equal binary contents as identity.
 func inspectPath(current string) pathCheck {
 	check := pathCheck{Current: current}
 	if current == "" {
@@ -60,9 +58,6 @@ func pathNames() []string {
 	return names
 }
 
-// walkPathCandidates iterates over executable regular files matching names across pathList,
-// excluding Windows' implicit current-directory lookup. When stopOnErr is true, filepath.Abs
-// and non-ENOENT os.Stat errors abort the walk.
 func walkPathCandidates(pathList string, names []string, stopOnErr bool, visit func(candidate string, info os.FileInfo) (bool, error)) error {
 	if pathList == "" {
 		return nil
@@ -101,8 +96,6 @@ func walkPathCandidates(pathList string, names []string, stopOnErr bool, visit f
 	return nil
 }
 
-// firstPathBinary searches PATH only, excluding Windows' implicit current-directory
-// lookup. Unknown inspection failures stop the search instead of claiming a match.
 func firstPathBinary(path string, names []string) (string, error) {
 	var found string
 	err := walkPathCandidates(path, names, true, func(candidate string, _ os.FileInfo) (bool, error) {
@@ -117,27 +110,19 @@ func firstPathBinary(path string, names []string) (string, error) {
 	return found, err
 }
 
-// PathKanderBinary is one distinct kander executable reachable through PATH.
 type PathKanderBinary struct {
-	Path     string // absolute path as found in a PATH directory
-	Resolved string // symlink-resolved path when known
-	Version  string // version reported by `kander version`, "" when probing failed
-	Brew     bool   // managed by Homebrew (resolves into a Cellar path)
+	Path     string
+	Resolved string
+	Version  string
+	Brew     bool
 }
 
-// pathKanderVersion runs `kander version` for one candidate and returns the raw version
-// string; tests replace it to avoid executing binaries.
 var pathKanderVersion = probeKanderVersion
 
-// PathKanderBinaries lists every distinct kander executable reachable through PATH,
-// deduplicated by file identity, in PATH precedence order. Version probing failures
-// leave Version empty instead of dropping the entry.
 func PathKanderBinaries() []PathKanderBinary {
 	return pathKanderBinaries(os.Getenv("PATH"), true)
 }
 
-// PathKanderExecutables is PathKanderBinaries for pathList without the version probe: no
-// candidate is executed, and Version stays empty.
 func PathKanderExecutables(pathList string) []PathKanderBinary {
 	return pathKanderBinaries(pathList, false)
 }
@@ -165,21 +150,14 @@ func pathKanderBinaries(pathList string, probe bool) []PathKanderBinary {
 }
 
 const (
-	// BrewFormulaStable is the Homebrew formula name for stable releases.
 	BrewFormulaStable = "kander"
-	// BrewFormulaBeta is the Homebrew formula name for v2 prereleases.
-	BrewFormulaBeta = "kander-beta"
+	BrewFormulaBeta   = "kander-beta"
 )
 
-// isBrewManaged reports whether the resolved binary lives in a Homebrew Cellar,
-// which covers cellar symlinks and direct cellar paths on macOS and Linux.
 func isBrewManaged(resolved string) bool {
 	return strings.Contains(filepath.ToSlash(resolved), "/Cellar/")
 }
 
-// BrewFormulaName returns the Homebrew formula name inferred from a resolved
-// binary path inside a Cellar: "kander-beta" for .../Cellar/kander-beta/...,
-// "kander" for .../Cellar/kander/... or any other Cellar name or path.
 func BrewFormulaName(resolved string) string {
 	slash := filepath.ToSlash(resolved)
 	if idx := strings.LastIndex(slash, "/Cellar/"); idx >= 0 {
@@ -190,8 +168,6 @@ func BrewFormulaName(resolved string) string {
 	return BrewFormulaStable
 }
 
-// probeKanderVersion runs `kander version` with a short deadline and returns the
-// reported version, e.g. "1.2.3"; empty when the binary cannot report one.
 func probeKanderVersion(path string) string {
 	line, err := probeVersionLine(path)
 	if err != nil {
@@ -200,8 +176,6 @@ func probeKanderVersion(path string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "kander"))
 }
 
-// RemoveKanderBinary deletes one non-directory executable through the anchored fs layer.
-// Deleting the running binary fails on Windows; the caller reports the error.
 func RemoveKanderBinary(path string) error {
 	removed, err := removeAnchored(path)
 	if err != nil {

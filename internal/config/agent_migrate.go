@@ -18,7 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// Status values for legacy inline agent migration items.
 const (
 	AgentMigrationStatusMigrate   = "migrate"
 	AgentMigrationStatusCleanOnly = "clean_only"
@@ -26,8 +25,6 @@ const (
 	AgentMigrationStatusError     = "error"
 )
 
-// LegacyAgentMigrationPlan is the read-only migration plan computed from the
-// global config.json and the global agents directory.
 type LegacyAgentMigrationPlan struct {
 	ConfigPath string                     `json:"config_path"`
 	TargetDir  string                     `json:"target_dir"`
@@ -35,8 +32,6 @@ type LegacyAgentMigrationPlan struct {
 	Items      []LegacyAgentMigrationItem `json:"items"`
 }
 
-// LegacyAgentMigrationItem describes one legacy agents.<name> entry in
-// config.json and its migration outcome.
 type LegacyAgentMigrationItem struct {
 	Name               string   `json:"name"`
 	Status             string   `json:"status"`
@@ -57,7 +52,6 @@ type LegacyAgentMigrationItem struct {
 	legacySnapshot  map[string]any
 }
 
-// LegacyAgentMigrationResult records the outcome of applying a migration plan.
 type LegacyAgentMigrationResult struct {
 	ConfigPath         string                     `json:"config_path"`
 	TargetDir          string                     `json:"target_dir"`
@@ -67,23 +61,18 @@ type LegacyAgentMigrationResult struct {
 	SkippedCleanAgents []string                   `json:"skipped_clean_agents,omitempty"`
 }
 
-// HasFailures reports whether any item failed validation, conflicted with an
-// existing file, or could not be cleaned due to concurrent modification.
 func (r LegacyAgentMigrationResult) HasFailures() bool {
 	return slices.ContainsFunc(r.Items, func(item LegacyAgentMigrationItem) bool {
 		return item.Status == AgentMigrationStatusConflict || item.Status == AgentMigrationStatusError || item.CleanSkippedReason != ""
 	})
 }
 
-// HasFailures reports whether any planned item is in conflict or error state.
 func (p LegacyAgentMigrationPlan) HasFailures() bool {
 	return slices.ContainsFunc(p.Items, func(item LegacyAgentMigrationItem) bool {
 		return item.Status == AgentMigrationStatusConflict || item.Status == AgentMigrationStatusError
 	})
 }
 
-// HasActionable reports whether applying the plan with cleanConfig would write
-// at least one external agent file or clean at least one config.json entry.
 func (p LegacyAgentMigrationPlan) HasActionable(cleanConfig bool) bool {
 	return slices.ContainsFunc(p.Items, func(item LegacyAgentMigrationItem) bool {
 		return item.Status == AgentMigrationStatusMigrate || (cleanConfig && item.Status == AgentMigrationStatusCleanOnly)
@@ -102,12 +91,6 @@ func globalAgentDefinitionDir() (AgentDefinitionDir, error) {
 	return AgentDefinitionDir{}, configErrorf("agent.migrate_no_target_dir")
 }
 
-// PlanLegacyAgentMigration inspects the global scope config.json (never a
-// project overlay) for retired Schema v1 inline agent definition fields under
-// agents.<name>, converts and strictly validates each matching entry as Schema
-// v2, and checks target directory/file safety and conflicts without writing to
-// disk. When filterByName is true, only onlyName is planned (an empty onlyName
-// is rejected immediately).
 func PlanLegacyAgentMigration(onlyName string, filterByName, cleanConfig bool) (LegacyAgentMigrationPlan, error) {
 	if filterByName && onlyName == "" {
 		return LegacyAgentMigrationPlan{}, agentDefinitionError("", Text("config.agent_name"))
@@ -235,9 +218,6 @@ func planLegacyAgentEntry(name string, legacyMap map[string]any, targetRoot, tar
 	}
 	item.Valid = true
 
-	// Check target directory enumerability (matching agent_registry.go) and
-	// existing target files before classifying as clean_only so unsafe paths or
-	// user-managed global overrides are never bypassed into cleanup.
 	dirExists, err := checkMigrationTargetDir(targetRoot, targetDir)
 	if err != nil {
 		return fail(err.Error())
@@ -254,9 +234,6 @@ func planLegacyAgentEntry(name string, legacyMap map[string]any, targetRoot, tar
 		}
 	}
 
-	// Classify built-in entries whose migrated Schema v2 definition is
-	// semantically identical to the embedded built-in as clean_only so we do not
-	// shadow future built-in upgrades with a redundant global file.
 	if (dialect == "" || dialect == name) && IsBuiltinAgent(name) {
 		if builtinDef, _, ok := LookupBuiltinAgent(name); ok && agentDefinitionsEquivalent(parsedDef, builtinDef) {
 			item.Status = AgentMigrationStatusCleanOnly
@@ -349,10 +326,7 @@ func convertLegacyAgentEntry(name string, legacy map[string]any) (AgentDefinitio
 		baseBuiltin = dialect
 		if dialect != name {
 			def.DisplayName = ""
-			// Legacy AgentFor resolved an omitted path via AgentExecutableName(name):
-			// a built-in name keeps its own built-in executable (e.g. agents.agy with
-			// dialect "claude" still runs "agy"), and a non-built-in alias uses its
-			// own name on PATH, while process_name stays inherited from the dialect.
+
 			if ownBuiltin, _, ok := LookupBuiltinAgent(name); ok {
 				def.Path = ownBuiltin.Path
 			} else {
@@ -667,11 +641,6 @@ func agentDefinitionsEquivalent(a, b AgentDefinition) bool {
 	return errA == nil && errB == nil && ea == eb
 }
 
-// ApplyLegacyAgentMigration executes a previously computed migration plan.
-// External agent JSON files are written atomically with replace=false to
-// prevent TOCTOU overwrites. When cleanConfig is true, retired keys of written
-// and clean_only entries are removed from config.json under withConfigLock
-// after verifying the keys did not drift since planning, writing a backup first.
 func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) (LegacyAgentMigrationResult, error) {
 	result := LegacyAgentMigrationResult{
 		ConfigPath: plan.ConfigPath,
@@ -715,9 +684,7 @@ func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) 
 	}
 	if wroteAny {
 		ReloadAgentDefinitions()
-		// Confirm each written definition actually loads from the global layer
-		// before marking it eligible for config.json cleanup (e.g. a sibling
-		// symlink added concurrently would make the registry reject the whole dir).
+
 		for i := range result.Items {
 			if !result.Items[i].Written {
 				continue
@@ -733,8 +700,6 @@ func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) 
 		return result, nil
 	}
 
-	// Re-verify clean_only entries right before cleanup in case a target file
-	// or unsafe directory entry appeared between planning and apply.
 	hasCleanOnly := slices.ContainsFunc(result.Items, func(item LegacyAgentMigrationItem) bool {
 		return item.Status == AgentMigrationStatusCleanOnly
 	})

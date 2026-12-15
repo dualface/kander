@@ -10,8 +10,6 @@ import (
 	"github.com/dualface/kander/v2/internal/issue"
 )
 
-// issuesLayout is the shared geometry of the issues overlay. Rendering, list
-// capacity and mouse hit testing all read the same computation.
 type issuesLayout struct {
 	box         popupBox
 	body        popupBox
@@ -53,9 +51,6 @@ func (a *App) issuesFrame() popup {
 	}
 }
 
-// issuesActionHint is the overlay footer for the current selection. Bound and
-// unbound issues advertise different keys so a jump cannot look like a failed
-// import; with no selection the card-action keys stay hidden.
 func (a *App) issuesActionHint() string {
 	if a.issuesSelectedNumber() <= 0 {
 		return t("tui.issues_hint_none")
@@ -107,8 +102,6 @@ func padPaneLines(lines []string, width, height int, p palette) string {
 	return strings.Join(lines, "\n")
 }
 
-// renderIssues paints the overlay and returns its geometry for mouse hit
-// testing.
 func (a *App) renderIssues() (popupBox, string) {
 	p := themePalette(a.themeName())
 	h, w := a.size()
@@ -230,25 +223,17 @@ func (a *App) issuesItemPaneLines(item issue.IssueSummary, selected bool, width 
 	return out
 }
 
-// issuesBoundMarkerStyle emphasizes the local-card marker. Unselected rows use
-// the theme accent; selected rows keep the same selection surface as the rest
-// of the line (Accent on SelectionBg, or an underline on legacy reverse rows)
-// so the marker stays distinct without splitting the selection background.
 func issuesBoundMarkerStyle(p palette, selected bool) lipgloss.Style {
 	if selected {
 		if p.SelectionBg != "" {
 			return lipgloss.NewStyle().Foreground(p.Accent).Background(p.SelectionBg).Bold(true)
 		}
-		// Legacy themes reverse PopupFg for selection; Accent-on-reversed-PopupFg
-		// contrast is too low, and Reverse(Accent) would paint an Accent chip.
+
 		return styleFor("popup-sel", p).Underline(true)
 	}
 	return styleFor("popup-group", p)
 }
 
-// paintIssuesBoundLabelsLine clips labels and the bound-card marker as plain
-// text, then colors only the visible marker fragment. Truncation ellipsis and
-// trailing padding keep the row base style so ANSI never drives width.
 func paintIssuesBoundLabelsLine(labels, marker string, selected bool, width int, p palette) string {
 	prefix := labels
 	if strings.TrimSpace(labels) != "" {
@@ -263,8 +248,6 @@ func paintIssuesBoundLabelsLine(labels, marker string, selected bool, width int,
 	}
 	accent := issuesBoundMarkerStyle(p, selected)
 
-	// Count against the same printable text clipText uses so tabs do not shift
-	// the colored marker window.
 	normalizedPrefix := printableText(strings.ReplaceAll(strings.ReplaceAll(prefix, "\t", "    "), "\n", " "))
 	markerStart := runeCount(normalizedPrefix)
 	keptEnd := runeCount(clipped)
@@ -284,8 +267,6 @@ func paintIssuesBoundLabelsLine(labels, marker string, selected bool, width int,
 	return base.Render(left) + accent.Render(mid) + base.Render(right)
 }
 
-// issuesMessageLines wraps one message into the available width. The pane
-// truncates the block, so a message can never push the layout around.
 func (a *App) issuesMessageLines(message string, width int, tag string, p palette) []string {
 	wrapped := wrapText(issue.SanitizeRemoteText(message), width)
 	out := make([]string, 0, len(wrapped))
@@ -340,9 +321,6 @@ func (a *App) issuesDetailPane(width, height int, p palette) string {
 	return padPaneLines(lines, width, height, p)
 }
 
-// issuesDetailView prepares the detail viewport for the current layout and
-// content, then reads the scroll position back: the viewport clamps it against
-// the rendered body height, which is the only place that number is known.
 func (a *App) issuesDetailView() *viewport.Model {
 	st := a.Issues
 	if st == nil {
@@ -418,8 +396,6 @@ func formatIssueTime(value time.Time) string {
 	return value.Local().Format("2006-01-02 15:04")
 }
 
-// issuesWorkMarker shows the work set progress of an issue split across
-// several cards, and flags a ready work set whose result is not replied yet.
 func issuesWorkMarker(local issue.LocalCard) string {
 	marker := ""
 	if local.WorkTotal > 1 {
