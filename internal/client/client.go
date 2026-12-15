@@ -22,6 +22,25 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
+type transportValue struct{ transport http.RoundTripper }
+
+var defaultTransport atomic.Pointer[transportValue]
+
+func SetDefaultTransport(transport http.RoundTripper) {
+	if transport == nil {
+		defaultTransport.Store(nil)
+		return
+	}
+	defaultTransport.Store(&transportValue{transport: transport})
+}
+
+func configuredTransport() http.RoundTripper {
+	if current := defaultTransport.Load(); current != nil {
+		return current.transport
+	}
+	return nil
+}
+
 type Client struct {
 	base     *url.URL
 	http     *http.Client
@@ -47,6 +66,22 @@ func (c *Client) ClientID() string { return c.clientID }
 
 func (c *Client) ServerURL() string { return c.base.String() }
 
+func (c *Client) ProxyConfigured() (bool, error) {
+	transport := c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	direct, ok := transport.(*http.Transport)
+	if !ok {
+		return true, nil
+	}
+	if direct.Proxy == nil {
+		return false, nil
+	}
+	proxy, err := direct.Proxy(&http.Request{URL: c.base})
+	return proxy != nil, err
+}
+
 type Claim struct {
 	ReviewWriter       string
 	PublicationPayload json.RawMessage
@@ -58,6 +93,24 @@ type Claim struct {
 	CoordinatorBasis api.CoordinatorBasis
 
 	CoordinatorNote string
+}
+
+func (c *Claim) WithPolicyRevision(revision uint64) (*Claim, error) {
+	if c == nil || len(c.PublicationPayload) == 0 || revision == 0 {
+		return c, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(c.PublicationPayload, &fields); err != nil || fields == nil {
+		return nil, errors.New("frozen publication payload is not a JSON object")
+	}
+	fields["policy_revision"] = json.RawMessage(strconv.FormatUint(revision, 10))
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	copied := *c
+	copied.PublicationPayload = payload
+	return &copied, nil
 }
 
 func NewKey() string {
@@ -76,6 +129,12 @@ type call struct {
 	key     string
 	claim   *Claim
 	headers http.Header
+}
+
+func doJSON[T any](ctx context.Context, c *Client, in call) (T, error) {
+	var out T
+	err := c.do(ctx, in, &out)
+	return out, err
 }
 
 func (c *Client) do(ctx context.Context, in call, out any) error {
@@ -267,9 +326,7 @@ func IsUnreachable(err error) bool {
 }
 
 func (c *Client) Version(ctx context.Context) (api.VersionInfo, error) {
-	var v api.VersionInfo
-	err := c.do(ctx, call{method: http.MethodGet, path: "/api/v1/version"}, &v)
-	return v, err
+	return doJSON[api.VersionInfo](ctx, c, call{method: http.MethodGet, path: "/api/v1/version"})
 }
 
 func (c *Client) CheckCompatible(ctx context.Context) (api.VersionInfo, error) {
@@ -294,9 +351,7 @@ func (c *Client) requestProtocol() int {
 }
 
 func (c *Client) Ready(ctx context.Context) (api.Health, error) {
-	var h api.Health
-	err := c.do(ctx, call{method: http.MethodGet, path: "/api/v1/ready"}, &h)
-	return h, err
+	return doJSON[api.Health](ctx, c, call{method: http.MethodGet, path: "/api/v1/ready"})
 }
 
 func (c *Client) Register(ctx context.Context, name, remote string) (api.Project, error) {
@@ -319,15 +374,11 @@ func (c *Client) RegisterBinding(ctx context.Context, request api.RegisterProjec
 }
 
 func (c *Client) register(ctx context.Context, request api.RegisterProject) (api.Project, error) {
-	var p api.Project
-	err := c.do(ctx, call{method: http.MethodPost, path: "/api/v1/projects", body: request}, &p)
-	return p, err
+	return doJSON[api.Project](ctx, c, call{method: http.MethodPost, path: "/api/v1/projects", body: request})
 }
 
 func (c *Client) ProjectByName(ctx context.Context, name string) (api.Project, error) {
-	var p api.Project
-	err := c.do(ctx, call{method: http.MethodGet, path: "/api/v1/projects", query: url.Values{"name": {name}}}, &p)
-	return p, err
+	return doJSON[api.Project](ctx, c, call{method: http.MethodGet, path: "/api/v1/projects", query: url.Values{"name": {name}}})
 }
 
 func (c *Client) Project(id string) *Project { return &Project{c: c, id: id} }
@@ -410,284 +461,21 @@ func (c *Client) Events(ctx context.Context, opts api.EventStreamOptions) (api.E
 	if err := c.requireEventProtocol(ctx); err != nil {
 		return api.EventPage{}, err
 	}
-	var page api.EventPage
-	err := c.do(ctx, call{method: http.MethodGet, path: "/api/v1/events", query: encodeEventStreamQuery(opts, true)}, &page)
-	return page, err
+	return doJSON[api.EventPage](ctx, c, call{method: http.MethodGet, path: "/api/v1/events", query: encodeEventStreamQuery(opts, true)})
 }
 
 func (c *Client) EventsHistory(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
 	if err := c.requireEventProtocol(ctx); err != nil {
 		return api.EventHistoryPage{}, err
 	}
-	var page api.EventHistoryPage
-	err := c.do(ctx, call{method: http.MethodGet, path: "/api/v1/events/history", query: encodeEventHistoryQuery(opts, true)}, &page)
-	return page, err
+	return doJSON[api.EventHistoryPage](ctx, c, call{method: http.MethodGet, path: "/api/v1/events/history", query: encodeEventHistoryQuery(opts, true)})
 }
 
-type Project struct {
-	c  *Client
-	id string
+func (c *Client) Heartbeat(ctx context.Context, hb api.HostHeartbeat, wait time.Duration) (api.HostHeartbeatResult, error) {
+	q := url.Values{"wait": {strconv.Itoa(int(wait / time.Second))}}
+	return doJSON[api.HostHeartbeatResult](ctx, c, call{method: http.MethodPost, path: api.HostHeartbeatRoute, query: q, body: hb})
 }
 
-func (p *Project) ID() string { return p.id }
-
-func (p *Project) path(parts ...string) string {
-	escaped := make([]string, 0, len(parts)+2)
-	escaped = append(escaped, "/api/v1/projects", url.PathEscape(p.id))
-	escaped = append(escaped, parts...)
-	return strings.Join(escaped, "/")
-}
-
-func taskPath(id string, rest ...string) []string {
-	return append([]string{"tasks", url.PathEscape(id)}, rest...)
-}
-
-func (p *Project) Info(ctx context.Context) (api.Project, error) {
-	var info api.Project
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path()}, &info)
-	return info, err
-}
-
-func (p *Project) List(ctx context.Context, state string) (api.TaskList, error) {
-	return p.ListWithOptions(ctx, api.TaskListOptions{State: state})
-}
-
-func (p *Project) ListWithOptions(ctx context.Context, options api.TaskListOptions) (api.TaskList, error) {
-	var l api.TaskList
-	q := url.Values{}
-	for name, value := range map[string]string{
-		"state": options.State, "assignee": options.Assignee, "submitter": options.Submitter,
-		"group": options.Group, "q": options.Search, "cursor": options.Cursor, "decision_mode": string(options.DecisionMode),
-	} {
-		if value != "" {
-			q.Set(name, value)
-		}
-	}
-	if options.Limit != 0 {
-		q.Set("limit", strconv.Itoa(options.Limit))
-	}
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("tasks"), query: q}, &l)
-	return l, err
-}
-
-func (p *Project) Show(ctx context.Context, id string) (api.Task, error) {
-	var t api.Task
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path(taskPath(id)...)}, &t)
-	return t, err
-}
-
-func (p *Project) NewTask(ctx context.Context, key string, req api.NewTask) (api.Task, error) {
-	var t api.Task
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("tasks"), body: req, key: key}, &t)
-	return t, err
-}
-
-func (p *Project) Assign(ctx context.Context, key, id string, req api.Assign) (api.Task, error) {
-	var t api.Task
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "assignee")...), body: req, key: key}, &t)
-	return t, err
-}
-
-func (p *Project) Confirm(ctx context.Context, key, id string, req api.Confirm) (api.Task, error) {
-	var t api.Task
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "confirm")...), body: req, key: key}, &t)
-	return t, err
-}
-
-func documentPath(path string) string {
-	parts := strings.Split(path, "/")
-	for i, part := range parts {
-		parts[i] = url.PathEscape(part)
-	}
-	return strings.Join(parts, "/")
-}
-
-func (p *Project) Document(ctx context.Context, id, path string) (api.Document, error) {
-	var d api.Document
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path(taskPath(id, "documents", documentPath(path))...)}, &d)
-	return d, err
-}
-
-func (p *Project) PutDocument(ctx context.Context, key, id string, doc api.Document, claim *Claim) (api.Task, error) {
-	sum := sha256.Sum256([]byte(doc.Text))
-	doc.SHA256 = hex.EncodeToString(sum[:])
-	var t api.Task
-	err := p.c.do(ctx, call{method: http.MethodPut, path: p.path(taskPath(id, "documents", documentPath(doc.Path))...), body: doc, key: key, claim: claim}, &t)
-	return t, err
-}
-
-func (p *Project) Move(ctx context.Context, key, id string, req api.Move, claim *Claim) (api.Task, error) {
-	var t api.Task
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "move")...), body: req, key: key, claim: claim}, &t)
-	return t, err
-}
-
-func (p *Project) Claim(ctx context.Context, key, id string, req api.ClaimRequest) (api.ClaimGrant, error) {
-	var g api.ClaimGrant
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "claim")...), body: req, key: key}, &g)
-	return g, err
-}
-
-func (p *Project) Takeover(ctx context.Context, key, id string, req api.ClaimRequest) (api.ClaimGrant, error) {
-	if req.ExpectedRevision == 0 {
-		observed, err := p.Show(ctx, id)
-		if err != nil {
-			return api.ClaimGrant{}, err
-		}
-		req.ExpectedRevision = observed.Revision
-	}
-	var g api.ClaimGrant
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "takeover")...), body: req, key: key}, &g)
-	return g, err
-}
-
-func (p *Project) Reclaim(ctx context.Context, key, id string, req api.ClaimRequest) (api.ClaimGrant, error) {
-	var g api.ClaimGrant
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "reclaim")...), body: req, key: key}, &g)
-	return g, err
-}
-
-func (p *Project) Execution(ctx context.Context, key, id string, update api.ExecutionUpdate, claim Claim) (api.Task, error) {
-	var t api.Task
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "execution")...), body: update, key: key, claim: &claim}, &t)
-	return t, err
-}
-
-func (p *Project) Renew(ctx context.Context, id string, claim Claim) (api.Renewal, error) {
-	var r api.Renewal
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "renew")...), claim: &claim, key: NewKey()}, &r)
-	return r, err
-}
-
-func (p *Project) Requests(ctx context.Context, id string) ([]api.CollabRequest, error) {
-	var out []api.CollabRequest
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path(taskPath(id, "requests")...)}, &out)
-	return out, err
-}
-
-func (p *Project) CreateRequest(ctx context.Context, key, id string, req api.NewCollabRequest) (api.CollabRequest, error) {
-	if req.FromClient == "" {
-		req.FromClient = p.c.clientID
-	}
-	var r api.CollabRequest
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "requests")...), body: req, key: key}, &r)
-	return r, err
-}
-
-func (p *Project) AnswerRequest(ctx context.Context, key, id, requestID string, answer api.CollabAnswer, claim Claim) (api.CollabRequest, error) {
-	var r api.CollabRequest
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path(taskPath(id, "requests", url.PathEscape(requestID), "answer")...), body: answer, key: key, claim: &claim}, &r)
-	return r, err
-}
-
-func (p *Project) Events(ctx context.Context, cursor string, wait time.Duration) (api.EventPage, error) {
-	var page api.EventPage
-	q := url.Values{"cursor": {cursor}, "wait": {strconv.Itoa(int(wait / time.Second))}}
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("events"), query: q}, &page)
-	return page, err
-}
-
-func (p *Project) EventsWithOptions(ctx context.Context, opts api.EventStreamOptions) (api.EventPage, error) {
-	if err := p.c.requireEventProtocol(ctx); err != nil {
-		return api.EventPage{}, err
-	}
-	var page api.EventPage
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("events"), query: encodeEventStreamQuery(opts, false)}, &page)
-	return page, err
-}
-
-func (p *Project) EventsHistory(ctx context.Context, opts api.EventHistoryOptions) (api.EventHistoryPage, error) {
-	if err := p.c.requireEventProtocol(ctx); err != nil {
-		return api.EventHistoryPage{}, err
-	}
-	var page api.EventHistoryPage
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("events", "history"), query: encodeEventHistoryQuery(opts, false)}, &page)
-	return page, err
-}
-
-func (p *Project) ReviewPlan(ctx context.Context, key string, plan any, claim *Claim) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("reviews", "plan"), body: plan, key: key, claim: claim}, &out)
-	return out, err
-}
-
-func (p *Project) ReviewAggregate(ctx context.Context, key, batch string, claim *Claim) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("reviews", "batches", url.PathEscape(batch), "aggregate"), key: key, claim: claim}, &out)
-	return out, err
-}
-
-func (p *Project) ReviewBatchView(ctx context.Context, batch string) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("reviews", "batches", url.PathEscape(batch), "view")}, &out)
-	return out, err
-}
-
-func (p *Project) ReviewClose(ctx context.Context, key string, request any, claim *Claim) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("reviews", "close"), body: request, key: key, claim: claim}, &out)
-	return out, err
-}
-
-func (p *Project) ReviewProgress(ctx context.Context, task string) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("reviews", "progress", url.PathEscape(task))}, &out)
-	return out, err
-}
-
-func (p *Project) ImportIssue(ctx context.Context, key string, request api.IssueImport) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("issues", "import"), body: request, key: key}, &out)
-	return out, err
-}
-
-func (p *Project) IssueIndex(ctx context.Context) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("issues", "index")}, &out)
-	return out, err
-}
-
-func (p *Project) ReviewAction(ctx context.Context, key, action string, payload any, claim *Claim) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("reviews", "actions", url.PathEscape(action)), body: payload, key: key, claim: claim}, &out)
-	return out, err
-}
-
-func (p *Project) ReviewResource(ctx context.Context, kind, id string) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("reviews", kind, url.PathEscape(id))}, &out)
-	return out, err
-}
-
-func (p *Project) PreparePublication(ctx context.Context, request api.PublicationPrepare) (api.Publication, error) {
-	if len(request.Members) > api.RosterPartLimit && request.Roster == nil {
-		return p.preparePublicationRoster(ctx, request)
-	}
-	var out api.Publication
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("publications"), body: request}, &out)
-	return out, err
-}
-
-func (p *Project) Publication(ctx context.Context, id string) (api.Publication, error) {
-	var out api.Publication
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("publications", url.PathEscape(id))}, &out)
-	return out, err
-}
-
-func (p *Project) ConfirmPublication(ctx context.Context, id string, approval api.PublicationApproval, proof Claim) (api.Publication, error) {
-	var out api.Publication
-	err := p.c.do(ctx, call{method: http.MethodPost, path: p.path("publications", url.PathEscape(id), "confirm"), body: approval, claim: &proof}, &out)
-	return out, err
-}
-
-func (p *Project) Policy(ctx context.Context) (api.ProjectPolicy, error) {
-	var policy api.ProjectPolicy
-	err := p.c.do(ctx, call{method: http.MethodGet, path: p.path("policy")}, &policy)
-	return policy, err
-}
-
-func (p *Project) PutPolicy(ctx context.Context, key string, write api.PolicyWrite) (api.ProjectPolicy, error) {
-	var policy api.ProjectPolicy
-	err := p.c.do(ctx, call{method: http.MethodPut, path: p.path("policy"), body: write, key: key}, &policy)
-	return policy, err
+func (c *Client) Hosts(ctx context.Context) (api.HostList, error) {
+	return doJSON[api.HostList](ctx, c, call{method: http.MethodGet, path: api.HostsRoute})
 }
