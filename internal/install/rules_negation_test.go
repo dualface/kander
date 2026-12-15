@@ -129,6 +129,33 @@ func TestProjectReferenceStatusNegationScopeAndInlineCode(t *testing.T) {
 				"Do not follow `~/.agents/kander/KANDER-AGENTS.md`.\n",
 			wantOK: false,
 		},
+		{
+			name:  "escaped backtick does not swallow following negation in same paragraph",
+			agent: "codex",
+			file:  "AGENTS.md",
+			content: "## Kander Rules Entry\n\n" +
+				"Literal \\` backtick explanation.\n" +
+				"Do not follow `~/.agents/kander/KANDER-AGENTS.md`.\n",
+			wantOK: false,
+		},
+		{
+			name:  "claude import under slash-separated disabled heading",
+			agent: "claude",
+			file:  "CLAUDE.md",
+			content: "# Notes\n\nKeep active.\n\n" +
+				"## Disabled/Archived\n\n" +
+				"@~/.agents/kander/KANDER-AGENTS.md\n",
+			wantOK: false,
+		},
+		{
+			name:  "utf8 bom before preceding independent section heading",
+			agent: "codex",
+			file:  "AGENTS.md",
+			content: "\uFEFF# Notes\n\n" +
+				"The old API is deprecated; ignore lint warnings there.\n\n" +
+				markdownProjectBlock,
+			wantOK: true,
+		},
 	}
 
 	for _, tt := range tests {
