@@ -357,8 +357,13 @@ func (s *Store) FailMismatchedModeDeliveries(ctx context.Context, activeModes ma
 // preserve strict (seq, id) head-of-line ordering per (server_key, hook_name)
 // without blocking unrelated hooks.
 func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery, error) {
+	claimed, _, err := s.claimDue(ctx, opts)
+	return claimed, err
+}
+
+func (s *Store) claimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery, bool, error) {
 	if opts.Limit <= 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	now := opts.Now
 	if now.IsZero() {
@@ -371,12 +376,12 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {
-		return nil, ErrStoreClosed
+		return nil, false, ErrStoreClosed
 	}
 
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer tx.Rollback()
 
@@ -387,14 +392,14 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 		DeliveryStatusPending, DeliveryStatusRetryWait, nowNS,
 	)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var pairs []claimPairKey
 	for pairRows.Next() {
 		var p claimPairKey
 		if err := pairRows.Scan(&p.serverKey, &p.hookName); err != nil {
 			pairRows.Close()
-			return nil, err
+			return nil, false, err
 		}
 		if opts.AllowedHooks != nil && opts.AllowedHooks[p.hookName] <= 0 {
 			continue
@@ -403,11 +408,11 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	}
 	if err := pairRows.Err(); err != nil {
 		pairRows.Close()
-		return nil, err
+		return nil, false, err
 	}
 	pairRows.Close()
 	if len(pairs) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 
 	// Rotate the starting pair past the last claimed (server_key, hook_name)
@@ -431,15 +436,19 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 
 	remainingPerHook := maps.Clone(opts.AllowedHooks)
 	perPairCandidates := make([][]Delivery, len(pairs))
+	sawModeMismatch := false
 	for i, p := range pairs {
 		expectedMode := opts.HookModes[p.hookName]
 		if opts.StrictOrderHooks[p.hookName] {
 			row, found, err := queryEarliestActiveDelivery(ctx, tx, p.serverKey, p.hookName)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			modeOK := expectedMode == "" || row.Mode == "" || row.Mode == expectedMode
-			if found && modeOK && row.Status != DeliveryStatusRunning && (row.NextAttemptAt.IsZero() || !row.NextAttemptAt.After(now)) {
+			if found && row.Status != DeliveryStatusRunning && expectedMode != "" && row.Mode != "" && row.Mode != expectedMode {
+				sawModeMismatch = true
+				continue
+			}
+			if found && row.Status != DeliveryStatusRunning && (row.NextAttemptAt.IsZero() || !row.NextAttemptAt.After(now)) {
 				perPairCandidates[i] = []Delivery{row}
 			}
 			continue
@@ -464,22 +473,34 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 			p.serverKey, p.hookName, DeliveryStatusPending, DeliveryStatusRetryWait, nowNS, expectedMode, expectedMode, pairCap,
 		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var list []Delivery
 		for rows.Next() {
 			d, err := scanDelivery(rows)
 			if err != nil {
 				rows.Close()
-				return nil, err
+				return nil, false, err
 			}
 			list = append(list, d)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, false, err
 		}
 		rows.Close()
+		if len(list) == 0 && expectedMode != "" {
+			var hasMismatch int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT 1 FROM deliveries
+				 WHERE server_key = ? AND hook_name = ? AND status IN (?, ?) AND next_attempt_at_ns <= ?
+				   AND mode != '' AND mode != ?
+				 LIMIT 1`,
+				p.serverKey, p.hookName, DeliveryStatusPending, DeliveryStatusRetryWait, nowNS, expectedMode,
+			).Scan(&hasMismatch); err == nil {
+				sawModeMismatch = true
+			}
+		}
 		perPairCandidates[i] = list
 	}
 
@@ -513,7 +534,7 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 		}
 	}
 	if len(selected) == 0 {
-		return nil, nil
+		return nil, sawModeMismatch, nil
 	}
 
 	claimed := make([]Delivery, 0, len(selected))
@@ -526,11 +547,11 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 			DeliveryStatusRunning, nowNS, d.ID, DeliveryStatusPending, DeliveryStatusRetryWait, expectedMode, expectedMode,
 		)
 		if err != nil {
-			return nil, err
+			return nil, sawModeMismatch, err
 		}
 		affected, err := res.RowsAffected()
 		if err != nil {
-			return nil, err
+			return nil, sawModeMismatch, err
 		}
 		if affected == 1 {
 			d.Status = DeliveryStatusRunning
@@ -540,14 +561,14 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, sawModeMismatch, err
 	}
 	if len(claimed) > 0 {
 		last := claimed[len(claimed)-1]
 		s.lastClaimPair = claimPairKey{serverKey: last.ServerKey, hookName: last.HookName}
 		s.hasClaimPair = true
 	}
-	return claimed, nil
+	return claimed, sawModeMismatch, nil
 }
 
 // NextDueAt returns the earliest scheduled next_attempt_at among retry_wait
@@ -645,9 +666,9 @@ func (s *Store) MarkDead(ctx context.Context, id int64, statusCode int, lastErr 
 	return err
 }
 
-// ReleaseClaimed returns a claimed running delivery back to pending without
-// consuming an attempt, used when a definition snapshot became stale before
-// execution began.
+// ReleaseClaimed returns a claimed running delivery back to its pre-claim
+// queued state (pending or retry_wait) without consuming an attempt, used when
+// a definition snapshot became stale before execution began.
 func (s *Store) ReleaseClaimed(ctx context.Context, id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -662,9 +683,11 @@ func (s *Store) ReleaseClaimed(ctx context.Context, id int64) error {
 	nowNS := s.now().UTC().UnixNano()
 	_, err := s.writer.ExecContext(ctx,
 		`UPDATE deliveries
-		 SET status = ?, attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END, updated_at_ns = ?
+		 SET status = CASE WHEN attempts <= 1 THEN ? ELSE ? END,
+		     attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+		     updated_at_ns = ?
 		 WHERE id = ? AND status = ?`,
-		DeliveryStatusPending, nowNS, id, DeliveryStatusRunning,
+		DeliveryStatusPending, DeliveryStatusRetryWait, nowNS, id, DeliveryStatusRunning,
 	)
 	return err
 }

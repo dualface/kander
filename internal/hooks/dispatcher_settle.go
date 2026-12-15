@@ -3,10 +3,13 @@ package hooks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
+
+var errStaleTailSync = errors.New("hook definitions changed during stream head query")
 
 const (
 	settlementRetryInitial = 50 * time.Millisecond
@@ -28,6 +31,7 @@ const (
 type pendingSettlement struct {
 	deliveryID  int64
 	hookName    string
+	mode        string
 	kind        deliverySettlementKind
 	nextAttempt time.Time
 	statusCode  int
@@ -139,6 +143,14 @@ func (d *Dispatcher) applySettlement(ctx context.Context, s pendingSettlement) e
 	case settlementSucceeded:
 		return d.store.MarkSucceeded(ctx, s.deliveryID, s.statusCode)
 	case settlementRetry:
+		// Serialize retry persistence against Reload's mode-mismatch cleanup so
+		// an in-flight old-mode failure either lands before Reload cleans it up
+		// or observes the swapped mode here and settles directly to dead.
+		d.defMu.RLock()
+		defer d.defMu.RUnlock()
+		if reason, mismatched := d.modeMismatchReasonFor(s.hookName, s.mode); mismatched {
+			return d.store.MarkDead(ctx, s.deliveryID, s.statusCode, reason)
+		}
 		return d.store.MarkRetry(ctx, s.deliveryID, s.nextAttempt, s.statusCode, s.lastErr)
 	case settlementRelease:
 		return d.store.ReleaseClaimed(ctx, s.deliveryID)
@@ -206,7 +218,14 @@ func (d *Dispatcher) runTailSyncPass(claimCtx context.Context) {
 		d.stateMu.Unlock()
 		return
 	}
-	if err != nil {
+	if errors.Is(err, errStaleTailSync) {
+		// Definitions changed while StreamHeads was in flight: discard the
+		// stale head snapshot without writing cursors and immediately re-run.
+		d.tailSyncPending = true
+		d.tailSyncAttempts = 0
+		d.tailSyncNextRetryAt = time.Time{}
+		d.tailSyncDirty = false
+	} else if err != nil {
 		d.tailSyncPending = true
 		d.tailSyncAttempts++
 		shift := min(d.tailSyncAttempts-1, 7)
@@ -234,6 +253,10 @@ func (d *Dispatcher) syncTailCursors(ctx context.Context) error {
 	if d.streamHeads == nil {
 		return nil
 	}
+	// Capture the active definitions and version BEFORE querying StreamHeads so
+	// a slow query can never apply an older head_seq to hooks loaded after the
+	// query started.
+	defs, snapVer := d.registry.ActiveSnapshot()
 	heads, err := d.streamHeads(ctx)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
@@ -241,39 +264,138 @@ func (d *Dispatcher) syncTailCursors(ctx context.Context) error {
 		}
 		return err
 	}
+
+	d.defMu.RLock()
+	defer d.defMu.RUnlock()
+
+	if d.registry.Version() != snapVer {
+		return errStaleTailSync
+	}
+
 	var firstErr error
 	for _, h := range heads {
 		if strings.TrimSpace(h.Epoch) == "" {
 			continue
 		}
-		if err := d.EnsureTail(ctx, h.ServerKey, h.Epoch, h.HeadSeq); err != nil {
-			if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
-				d.logger.Warn("initialize hook tail cursor failed", "server_key", h.ServerKey, "error", err)
+		serverKey := NormalizeServerKey(h.ServerKey)
+		for _, def := range defs {
+			if !def.IsEnabled() {
+				continue
 			}
-			if firstErr == nil {
-				firstErr = err
+			if _, _, err := d.store.EnsureCursorTail(ctx, serverKey, def.Name, h.Epoch, h.HeadSeq); err != nil {
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
+					d.logger.Warn("initialize hook tail cursor failed", "server_key", serverKey, "hook", def.Name, "error", err)
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
 	return firstErr
 }
 
-func (d *Dispatcher) syncedModeVersion() uint64 {
-	d.modeSyncMu.Lock()
-	defer d.modeSyncMu.Unlock()
-	return d.lastModeSyncVer
+func (d *Dispatcher) releaseClaimedDeliveries(claimed []Delivery) {
+	for _, del := range claimed {
+		d.settleDelivery(pendingSettlement{
+			deliveryID: del.ID,
+			hookName:   del.HookName,
+			kind:       settlementRelease,
+		})
+	}
 }
 
-func (d *Dispatcher) failMismatchedModeDeliveries(ctx context.Context) {
-	d.modeSyncMu.Lock()
-	defer d.modeSyncMu.Unlock()
+func (d *Dispatcher) dispatchClaimed(deliveryCtx context.Context, claimed []Delivery, defByName map[string]Definition, snapVer uint64) {
+	for _, del := range claimed {
+		def, ok := defByName[del.HookName]
+		if !ok {
+			if d.registry.Version() != snapVer {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementRelease,
+				})
+			} else {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementDead,
+					lastErr:    "hook definition is no longer active",
+				})
+			}
+			continue
+		}
+		if del.Mode != "" && del.Mode != def.Mode {
+			if d.registry.Version() != snapVer {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementRelease,
+				})
+			} else {
+				d.settleDelivery(pendingSettlement{
+					deliveryID: del.ID,
+					hookName:   del.HookName,
+					kind:       settlementDead,
+					lastErr:    fmt.Sprintf("hook mode changed from %q to %q since enqueue", del.Mode, def.Mode),
+				})
+			}
+			continue
+		}
+		d.stateMu.Lock()
+		d.inFlightTotal++
+		d.inFlightByHook[del.HookName]++
+		d.stateMu.Unlock()
 
+		d.workerWG.Go(func() {
+			defer func() {
+				d.stateMu.Lock()
+				d.inFlightTotal--
+				d.inFlightByHook[del.HookName]--
+				if d.inFlightByHook[del.HookName] <= 0 {
+					delete(d.inFlightByHook, del.HookName)
+				}
+				d.stateMu.Unlock()
+				if !d.shuttingDown.Load() {
+					d.Wake()
+				}
+			}()
+			d.executeDelivery(deliveryCtx, def, del)
+		})
+	}
+}
+
+func (d *Dispatcher) modeMismatchReasonFor(hookName, mode string) (string, bool) {
+	if mode == "" {
+		return "", false
+	}
+	curDef, ok := d.registry.Lookup(hookName)
+	if !ok || curDef.Mode == mode {
+		return "", false
+	}
+	return fmt.Sprintf("hook mode changed from %q to %q since enqueue", mode, curDef.Mode), true
+}
+
+func (d *Dispatcher) syncedModeVersion() uint64 {
+	return d.lastModeSyncVer.Load()
+}
+
+func (d *Dispatcher) failMismatchedModeDeliveries(ctx context.Context) bool {
+	d.defMu.Lock()
+	defer d.defMu.Unlock()
+	return d.failMismatchedModeDeliveriesLocked(ctx)
+}
+
+func (d *Dispatcher) failMismatchedModeDeliveriesLocked(ctx context.Context) bool {
+	if d.beforeModeCleanupHook != nil {
+		d.beforeModeCleanupHook()
+	}
 	defs, ver := d.registry.ActiveSnapshot()
 	if len(defs) == 0 {
 		if d.registry.Version() == ver {
-			d.lastModeSyncVer = ver
+			d.lastModeSyncVer.Store(ver)
 		}
-		return
+		return true
 	}
 	activeModes := make(map[string]string, len(defs))
 	for _, def := range defs {
@@ -284,12 +406,13 @@ func (d *Dispatcher) failMismatchedModeDeliveries(ctx context.Context) {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrStoreClosed) {
 			d.logger.Warn("stop mode-mismatched hook deliveries failed", "error", err)
 		}
-		return
+		return false
 	}
 	if d.registry.Version() == ver {
-		d.lastModeSyncVer = ver
+		d.lastModeSyncVer.Store(ver)
 	}
 	if stopped > 0 {
 		d.logger.Warn("marked queued hook deliveries dead after hook mode change", "count", stopped)
 	}
+	return true
 }
