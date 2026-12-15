@@ -13,7 +13,10 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-const lintRuleArgs = `(?:=[A-Za-z0-9_@./-]+(?:,[A-Za-z0-9_@./-]+)*|\[[^\]\n]*\]|(?:[ \t]+(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+)(?:[ \t]*,[ \t]*(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+))*))?`
+const (
+	lintRuleID   = `(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+)`
+	lintRuleArgs = `(?:[ \t]*=[ \t]*[A-Za-z0-9_@./-]+(?:,[A-Za-z0-9_@./-]+|[ \t]*,[ \t]*` + lintRuleID + `)*|\[[^\]\n]*\]|(?:[ \t]+` + lintRuleID + `(?:[ \t]*,[ \t]*` + lintRuleID + `)*))?`
+)
 
 var (
 	negationRE      = regexp.MustCompile(`(?i)(禁用|废弃|停用|不要遵守|勿遵守|不遵守|不要使用|不使用|请勿使用|未导入|尚未导入|不再生效|已失效|请忽略|\bdo not follow\b|\bdo not use\b|\bdisabled\b|\bdeprecated\b|\bignore\b)`)
