@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -15,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/issue"
@@ -89,13 +93,7 @@ func newIssueResultFixture(t *testing.T, legacy ...bool) *issueResultFixture {
 	}
 	f.provider = &issueResultProvider{repository: f.repo, value: issue.ResultRemote{SourceKey: f.sourceKey, IssueID: 42, ActorID: 7, State: "open", StateVersion: "42:initial", Revision: "first", Comments: []issue.ResultComment{}}}
 	if len(legacy) > 0 && legacy[0] {
-		inspection, err := issue.InspectResult(t.Context(), f.provider, source, f.repo, 42, f.cardID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := issue.ApplyResult(t.Context(), f.provider, source, f.repo, 42, f.cardID, resultFixtureProposal(inspection)); err != nil {
-			t.Fatal(err)
-		}
+		seedLegacyIssueResult(t, source, f)
 	}
 	srv, err := Open(Options{DataDir: filepath.Join(t.TempDir(), "server"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
@@ -201,4 +199,56 @@ func (p *issueResultProvider) ListIssues(context.Context, issue.Repository, issu
 }
 func (p *issueResultProvider) GetIssue(context.Context, issue.Repository, int, bool) (issue.IssueSnapshot, error) {
 	return issue.IssueSnapshot{}, errors.New("unexpected issue read")
+}
+
+func seedLegacyIssueResult(t *testing.T, source string, f *issueResultFixture) {
+	t.Helper()
+	seedSrv, err := Open(Options{DataDir: filepath.Join(t.TempDir(), "legacy-seed"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = seedSrv.Close() }()
+	imported, err := seedSrv.Import("legacy-seed", "", source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedHTTP := httptest.NewServer(seedSrv.Handler())
+	defer seedHTTP.Close()
+	c, err := client.New(seedHTTP.URL, "legacy-seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Retries = 0
+	sess := &remote.Session{Client: c, Project: c.Project(imported.Project.ID), Info: imported.Project, ServerURL: seedHTTP.URL, Home: filepath.Join(t.TempDir(), "legacy-home")}
+	if err := os.MkdirAll(sess.Home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := sess.LocalDataRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := issue.WithRemoteResult(t.Context(), sess, t.TempDir())
+	inspection, err := issue.InspectResult(ctx, f.provider, root, f.repo, 42, f.cardID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := issue.ApplyResult(ctx, f.provider, root, f.repo, 42, f.cardID, resultFixtureProposal(inspection)); err != nil {
+		t.Fatal(err)
+	}
+	state, err := sess.Project.IssueResult(t.Context(), api.IssueResultQuery{SourceKey: f.sourceKey, TaskID: f.cardID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyJSON, err := json.Marshal(f.sourceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(keyJSON)
+	dst := filepath.Join(source, ".kander", "issue-results", "v1", hex.EncodeToString(sum[:]), "state.json")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, append([]byte(state.Store), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

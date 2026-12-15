@@ -182,7 +182,7 @@ func (tx *Tx) AuthorizeDispatchWrapUpFull(task, id string, expected uint64, auth
 			return cycleErr
 		}
 		authorize.Outcome, authorize.Decided = kernelExitOutcome(exit), strings.TrimSpace(exit.Decision) != ""
-		authorize.Fresh = validDispatchExit(s, exit, tx.nowTime())
+		authorize.Fresh = validDispatchExit(s, exit, time.Now())
 		if !v.allows(v.state, authorize) {
 			return dispatchEvidenceError("fresh confirmed exit required")
 		}
@@ -195,7 +195,7 @@ func (tx *Tx) AuthorizeDispatchWrapUpFull(task, id string, expected uint64, auth
 		if e = tx.Put(task, dispatchPath(id, "execution-"+strconv.FormatUint(d.Authorization.Epoch, 10)), reviewJSON(d)); e != nil {
 			return e
 		}
-		now := tx.nowTime()
+		now := time.Now().UTC()
 		grant := WrapUpAuthority{Epoch: v.real(next.Epoch), Previous: d.Authorization, Author: author, Reason: reason, Exit: exit, IssuedAt: now, ConfirmBy: now.Add(120 * time.Second)}
 		d.Authorization.Epoch = grant.Epoch
 		d.Revision++

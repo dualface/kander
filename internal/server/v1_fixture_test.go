@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,31 @@ func v1WriteFromStore(t *testing.T, store *board.Store, dir string) {
 					return err
 				}
 			}
+			ver := map[string]any{
+				"schema":          1,
+				"task_id":         id,
+				"revision":        row.Revision,
+				"operation_id":    row.OperationID,
+				"contract_frozen": row.ContractFrozen,
+			}
+			verBytes, err := json.MarshalIndent(ver, "", "  ")
+			if err != nil {
+				return err
+			}
+			verDst := filepath.Join(dir, ".kander", "versions", id+".json")
+			if err := os.MkdirAll(filepath.Dir(verDst), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(verDst, append(verBytes, '\n'), 0o600); err != nil {
+				return err
+			}
+		}
+		lockDst := filepath.Join(dir, ".kander", "locks", "board.lock")
+		if err := os.MkdirAll(filepath.Dir(lockDst), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(lockDst, nil, 0o600); err != nil {
+			return err
 		}
 		groups, err := r.ListGroupIDs()
 		if err != nil {
@@ -143,15 +169,24 @@ func v1WithStore(t *testing.T, dir string, fn func(*board.Tx) error) {
 
 func v1NewTask(t *testing.T, dir, kind, slug, title, lang string, large bool) string {
 	t.Helper()
+	v1InitDir(t, dir)
+	store, err := board.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
 	var id string
-	v1WithStore(t, dir, func(tx *board.Tx) error {
+	if err := store.Write(t.Context(), func(tx *board.Tx) error {
 		s, err := tx.NewTask(board.NewTaskInput{Kind: kind, Slug: slug, Title: title, Language: lang, Large: large})
 		if err != nil {
 			return err
 		}
 		id = s.Entry.TaskID
 		return nil
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v1WriteFromStore(t, store, dir)
 	return id
 }
 
