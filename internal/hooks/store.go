@@ -266,7 +266,7 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 		if err := verifyDispatchSchema(context.Background(), writer, absPath); err != nil {
 			return nil, errors.Join(err, writer.Close())
 		}
-		if err := ensureDeliveriesModeColumn(context.Background(), writer); err != nil {
+		if err := ensureDeliveriesModeColumn(context.Background(), writer, now().UTC()); err != nil {
 			return nil, errors.Join(err, writer.Close())
 		}
 	}
@@ -751,10 +751,13 @@ func inspectDeliveriesColumns(ctx context.Context, q sqlQueryRunner) (map[string
 	return cols, nil
 }
 
+const legacyUnknownModeError = "legacy delivery predates driver mode tracking; inspect and replay manually if still needed"
+
 // ensureDeliveriesModeColumn adds the deliveries.mode column in place when
 // opening an older Schema v1 database created prior to per-delivery mode
-// binding, preserving all existing cursors and delivery history.
-func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB) error {
+// binding, preserving all cursors and terminal history while moving unfinished
+// rows with unknown driver provenance to dead for explicit operator review.
+func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB, now time.Time) error {
 	cols, err := inspectDeliveriesColumns(ctx, db)
 	if err != nil {
 		return err
@@ -762,8 +765,25 @@ func ensureDeliveriesModeColumn(ctx context.Context, db *sql.DB) error {
 	if cols["mode"] {
 		return nil
 	}
-	_, err = db.ExecContext(ctx, "ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT ''")
-	return err
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE deliveries
+		 SET status = ?, next_attempt_at_ns = 0, last_error = ?, updated_at_ns = ?
+		 WHERE status IN (?, ?, ?) AND mode = ''`,
+		DeliveryStatusDead, legacyUnknownModeError, now.UTC().UnixNano(),
+		DeliveryStatusPending, DeliveryStatusRunning, DeliveryStatusRetryWait,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func initDispatchSchema(ctx context.Context, db *sql.DB, now time.Time) error {

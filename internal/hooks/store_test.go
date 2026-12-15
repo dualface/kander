@@ -671,6 +671,12 @@ CREATE TABLE deliveries (
 	if _, err := rawDB.ExecContext(ctx, "INSERT INTO hook_cursors (server_key, hook_name, epoch, last_seq, updated_at, updated_at_ns) VALUES ('local', 'legacy-hook', 'ep1', 5, ?, ?)", now.Format(time.RFC3339Nano), now.UnixNano()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := rawDB.ExecContext(ctx, "INSERT INTO deliveries (server_key, hook_name, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, created_at_ns, updated_at_ns) VALUES ('local', 'legacy-hook', 'ep1:3', 'ep1:3', 3, 'task.moved', '{}', 'retry_wait', 1, 5, ?, ?)", now.UnixNano(), now.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "INSERT INTO deliveries (server_key, hook_name, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, created_at_ns, updated_at_ns) VALUES ('local', 'legacy-hook', 'ep1:4', 'ep1:4', 4, 'task.moved', '{}', 'pending', 0, 5, ?, ?)", now.UnixNano(), now.UnixNano()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := rawDB.ExecContext(ctx, "INSERT INTO deliveries (server_key, hook_name, dedupe_key, event_id, seq, event_type, payload, status, attempts, max_attempts, created_at_ns, updated_at_ns) VALUES ('local', 'legacy-hook', 'ep1:5', 'ep1:5', 5, 'task.moved', '{}', 'succeeded', 1, 5, ?, ?)", now.UnixNano(), now.UnixNano()); err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +693,7 @@ CREATE TABLE deliveries (
 		t.Fatal(err)
 	}
 	snap, err := InspectReadOnly(ctx, dbPath, InspectOptions{ServerKey: "local"})
-	if err != nil || !snap.Exists || len(snap.Cursors) != 1 || len(snap.Deliveries) != 1 || snap.Deliveries[0].EventID != "ep1:5" {
+	if err != nil || !snap.Exists || len(snap.Cursors) != 1 || len(snap.Deliveries) != 3 {
 		t.Fatalf("InspectReadOnly legacy schema v1 = (%+v, %v)", snap, err)
 	}
 	afterBytes, _ := os.ReadFile(dbPath)
@@ -695,7 +701,9 @@ CREATE TABLE deliveries (
 		t.Fatal("InspectReadOnly modified legacy schema v1 database bytes")
 	}
 
-	// 2. OpenStore migrates the missing mode column in place while preserving history.
+	// 2. OpenStore migrates the missing mode column in place, preserves terminal
+	// history and cursors, and moves unfinished unknown-mode rows to dead so
+	// they cannot auto-execute under a switched driver.
 	store, err := OpenStore(dbPath, func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("OpenStore legacy schema v1 migration failed: %v", err)
@@ -704,17 +712,29 @@ CREATE TABLE deliveries (
 
 	if _, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"legacy-hook": 6}, []IngestEntry{{
 		HookName:    "legacy-hook",
-		Mode:        ModeWebhook,
+		Mode:        ModeExec,
 		Event:       api.Event{EventID: "ep1:6", Seq: 6, Type: api.EventTypeTaskMoved, At: now},
-		MaxAttempts: 5,
+		MaxAttempts: 1,
 	}}); err != nil {
 		t.Fatalf("IngestBatch after migration failed: %v", err)
 	}
 	list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "legacy-hook", Limit: 10})
-	if err != nil || len(list) != 2 {
-		t.Fatalf("ListDeliveries after migration = (%+v, %v), want 2 preserved+new rows", list, err)
+	if err != nil || len(list) != 4 {
+		t.Fatalf("ListDeliveries after migration = (%+v, %v), want 4 rows", list, err)
 	}
-	if list[0].EventID != "ep1:6" || list[0].Mode != ModeWebhook || list[1].EventID != "ep1:5" || list[1].Mode != "" {
-		t.Fatalf("unexpected rows after migration: %+v", list)
+	byEv := map[string]Delivery{}
+	for _, d := range list {
+		byEv[d.EventID] = d
+	}
+	if byEv["ep1:5"].Status != DeliveryStatusSucceeded || byEv["ep1:5"].Mode != "" {
+		t.Fatalf("terminal legacy row ep1:5 = %+v, want succeeded preserved", byEv["ep1:5"])
+	}
+	for _, id := range []string{"ep1:3", "ep1:4"} {
+		if byEv[id].Status != DeliveryStatusDead || byEv[id].LastError != legacyUnknownModeError {
+			t.Fatalf("unfinished legacy row %s = %+v, want dead with unknown-mode notice", id, byEv[id])
+		}
+	}
+	if byEv["ep1:6"].Status != DeliveryStatusPending || byEv["ep1:6"].Mode != ModeExec {
+		t.Fatalf("new row ep1:6 = %+v, want pending with mode=exec", byEv["ep1:6"])
 	}
 }
