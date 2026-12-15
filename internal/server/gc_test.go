@@ -699,3 +699,210 @@ func TestServerGCExpiresReclaimReceiptForTerminalCard(t *testing.T) {
 		t.Fatalf("gc kept expired reclaim receipt of terminal card: %v", receiptFiles(t, f.s, "demo"))
 	}
 }
+
+func TestServerGCProjectStoreRollsBackAtomically(t *testing.T) {
+	f := newGCFixture(t)
+	f.project("demo")
+	p := gcProject(t, f, "demo")
+	ctx := t.Context()
+	baseNow := f.clock.now()
+	expiredSubj, err := publicationRosterDir("pub-atomic", "host-a", api.PublicationRosterBinding{Digest: rosterDigestHex('a'), Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taskID string
+	runID := "run-atomic-1"
+	batchID := "batch-atomic-1"
+	if err := p.writeTx(ctx, func(tx *board.Tx) error {
+		created, err := tx.NewTask(board.NewTaskInput{Kind: "chore", Slug: "atomic-gc", Title: "Atomic GC task", Language: "en", Large: true})
+		if err != nil {
+			return err
+		}
+		taskID = created.Entry.TaskID
+		snap, err := tx.Snapshot(taskID)
+		if err != nil {
+			return err
+		}
+		filled := strings.ReplaceAll(snap.Text, "<FILL_IN>", "filled for atomic gc test")
+		filled = strings.Replace(filled, "- TASK_BRANCH:", "- TASK_BRANCH: kander-task/demo/"+taskID+"/g1", 1)
+		filled = strings.Replace(filled, "## DISCUSSION", "## DISCUSSION\n\nSELF_REVIEW: looks good\nCARD_REVIEW: approved", 1)
+		if _, err := tx.UpdateDocument(taskID, board.UpdateOptions{
+			Document:         "spec.md",
+			Text:             filled,
+			ExpectedRevision: snap.Revision,
+		}); err != nil {
+			return err
+		}
+		snap, err = tx.Snapshot(taskID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.UpdateDocument(taskID, board.UpdateOptions{
+			Document:         "report.md",
+			Text:             "# Report\n\nDone.\n",
+			ExpectedRevision: snap.Revision,
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "todo", board.MoveOptions{}); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "working", board.MoveOptions{Owner: "codex"}); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "review", board.MoveOptions{}); err != nil {
+			return err
+		}
+		plan := board.ReviewPlan{
+			Schema:  1,
+			PlanID:  "plan-atomic",
+			Author:  "agent-1",
+			Basis:   "test",
+			CWD:     "/repo",
+			TaskIDs: []string{taskID},
+			Batches: []board.ReviewPlanBatch{{
+				BatchID:      batchID,
+				TaskIDs:      []string{taskID},
+				Base:         strings.Repeat("a", 40),
+				TargetCommit: strings.Repeat("b", 40),
+				Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"},
+			}},
+		}
+		if _, err := tx.CreateReviewPlan(plan, nil); err != nil {
+			return err
+		}
+		cleanReport := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
+		run, _, err := tx.PrepareReviewRun(board.ReviewInput{
+			RunID:          runID,
+			BatchID:        batchID,
+			TaskIDs:        []string{taskID},
+			Role:           "PMQA",
+			ReportLanguage: "en",
+			Base:           strings.Repeat("a", 40),
+			Commit:         strings.Repeat("b", 40),
+		}, map[string][]byte{"prompt.txt": []byte("large prompt payload")}, "2.0.0")
+		if err != nil {
+			return err
+		}
+		run.ExecutionStatus = "ok"
+		run.FinishedAt = baseNow.Format(time.RFC3339Nano)
+		if _, err := tx.FinalizeReviewRun(run, cleanReport, map[string][]byte{"evidence.txt": []byte("large evidence payload")}); err != nil {
+			return err
+		}
+		if _, err := tx.PublishReviewRun(runID); err != nil {
+			return err
+		}
+		view, err := tx.AggregateReviewBatch(batchID)
+		if err != nil {
+			return err
+		}
+		closeReq := board.ReviewCloseRequest{
+			BatchID:          batchID,
+			ExpectedRevision: 1,
+			ViewHash:         board.ReviewViewDigest(view),
+			Author:           "agent-1",
+			Roles: map[string]board.ReviewRoleConclusion{
+				"PMQA": {RunID: runID, PassedAt: strings.Repeat("b", 40), Basis: "zero findings"},
+			},
+		}
+		edges, _, err := board.ReviewClosureEdges(view, closeReq)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.CloseReviewBatch(closeReq, board.ReviewGitEvidence{
+			CWD:        "/repo",
+			Head:       strings.Repeat("b", 40),
+			VerifiedAt: baseNow.Format(time.RFC3339Nano),
+			Edges:      edges,
+		}); err != nil {
+			return err
+		}
+		if _, err := tx.ExtendReviewPlan(board.ReviewPlanExtension{
+			PlanID:           "plan-atomic",
+			ExpectedRevision: 1,
+			Author:           "agent-1",
+			Basis:            "seal plan",
+			Seal:             true,
+		}, nil); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "done", board.MoveOptions{Result: "completed"}); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "archived", board.MoveOptions{Decision: "user", Reason: "archived for gc"}); err != nil {
+			return err
+		}
+		recBytes, err := json.Marshal(receipt{
+			Schema:    receiptSchema,
+			Key:       "atomic-rec",
+			Operation: "put:" + taskID,
+			Digest:    "abc",
+			Status:    receiptDone,
+			HTTP:      http.StatusOK,
+			Body:      json.RawMessage(`{"ok":true}`),
+			CreatedAt: baseNow,
+		})
+		if err != nil {
+			return err
+		}
+		if err := tx.PutReceipt(board.StoredReceipt{
+			ReceiptKey:     "atomic-rec.json",
+			IdempotencyKey: "atomic-rec",
+			Operation:      "put:" + taskID,
+			Digest:         "abc",
+			Status:         receiptDone,
+			HTTPStatus:     http.StatusOK,
+			Body:           []byte(`{"ok":true}`),
+			Payload:        recBytes,
+			CreatedAt:      baseNow.Format(time.RFC3339Nano),
+		}); err != nil {
+			return err
+		}
+		return tx.PutRosterPart(rosterKindPublication, expiredSubj, 0, []byte(`{"digest":"`+rosterDigestHex('a')+`"}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.clock.advance(48 * time.Hour)
+	dry, err := f.gc(api.ServerGCRequest{Project: "demo", DryRun: true, OlderThan: "1h", LogKeep: 1 << 20})
+	if err != nil || dry.Incomplete() || len(dry.Projects) != 1 ||
+		dry.Projects[0].Compaction.Runs != 1 || dry.Projects[0].Receipts.Files != 1 || dry.Projects[0].Rosters.Rosters != 1 {
+		t.Fatalf("dry-run must find all three eligible GC targets: %+v err=%v", dry, err)
+	}
+
+	prevHook := gcBeforeCommit
+	t.Cleanup(func() { gcBeforeCommit = prevHook })
+	gcBeforeCommit = func() error { return errors.New("injected commit failure") }
+
+	failed, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
+	if err != nil || !failed.Incomplete() || len(failed.Projects) != 1 ||
+		!slices.Contains(failed.Projects[0].Errors, "injected commit failure") ||
+		failed.Projects[0].Compaction.Runs != 0 || failed.Projects[0].Receipts.Files != 0 || failed.Projects[0].Rosters.Rosters != 0 {
+		t.Fatalf("failed single-tx GC must report error without staged counts: %+v err=%v", failed, err)
+	}
+
+	if err := p.readTx(ctx, func(r *board.ReadTx) error {
+		receipts, err := r.ListReceipts()
+		if err != nil || len(receipts) != 1 {
+			t.Fatalf("receipts after rollback = %d err=%v, want 1", len(receipts), err)
+		}
+		parts, err := r.ListAllRosterParts()
+		if err != nil || len(parts) != 1 {
+			t.Fatalf("rosters after rollback = %d err=%v, want 1", len(parts), err)
+		}
+		dryAfterRollback, err := r.DryRunCompactReviewRuns(board.CompactionOptions{OlderThan: time.Hour, Now: f.clock.now(), DryRun: true})
+		if err != nil || len(dryAfterRollback.Runs) != 1 {
+			t.Fatalf("review run must still be uncompacted after rollback: %+v err=%v", dryAfterRollback, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gcBeforeCommit = nil
+	applied, err := f.gc(api.ServerGCRequest{Project: "demo", OlderThan: "1h", LogKeep: 1 << 20})
+	if err != nil || applied.Incomplete() || len(applied.Projects) != 1 ||
+		applied.Projects[0].Compaction.Runs != 1 || applied.Projects[0].Receipts.Files != 1 || applied.Projects[0].Rosters.Rosters != 1 {
+		t.Fatalf("clean single-tx GC must commit all three targets: %+v err=%v", applied, err)
+	}
+}

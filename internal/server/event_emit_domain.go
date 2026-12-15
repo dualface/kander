@@ -28,6 +28,14 @@ func applyMemberScope(ev *api.Event, groupID string, memberIDs []string) {
 	}
 }
 
+func newScopedMemberEvent(info api.Project, evType, subjectKind, subjectID, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, memberPayload) {
+	mp, limited := makeMemberPayload(memberIDs)
+	ev := baseEvent(info, api.EventTaskChanged, evType, subjectKind, subjectID, origin, actor, at)
+	applyMemberScope(&ev, groupID, limited)
+	ev.Generation = generation
+	return ev, mp
+}
+
 func newDeliveryRecordedEvent(info api.Project, input api.DeliveryEvidence, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeDeliveryRecorded, "delivery", input.Commit, origin, actor, at)
 	ev.TaskID, ev.Generation, ev.Revision = input.TaskID, input.Generation, input.CardRevision
@@ -39,10 +47,7 @@ func newDeliveryRecordedEvent(info api.Project, input api.DeliveryEvidence, orig
 }
 
 func newReviewPlanUpdatedEvent(info api.Project, action, planID, batchID string, sealed bool, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	mp, limited := makeMemberPayload(memberIDs)
-	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeReviewPlanUpdated, "review_plan", cmp.Or(planID, batchID), origin, actor, at)
-	applyMemberScope(&ev, groupID, limited)
-	ev.Generation = generation
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewPlanUpdated, "review_plan", cmp.Or(planID, batchID), groupID, memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		Action  string `json:"action"`
 		PlanID  string `json:"plan_id,omitempty"`
@@ -53,10 +58,7 @@ func newReviewPlanUpdatedEvent(info api.Project, action, planID, batchID string,
 }
 
 func newReviewRunChangedEvent(info api.Project, action, runID, role, batchID, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	mp, limited := makeMemberPayload(memberIDs)
-	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeReviewRunChanged, "review_run", runID, origin, actor, at)
-	applyMemberScope(&ev, groupID, limited)
-	ev.Generation = generation
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewRunChanged, "review_run", runID, groupID, memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		Action  string `json:"action"`
 		RunID   string `json:"run_id"`
@@ -67,10 +69,7 @@ func newReviewRunChangedEvent(info api.Project, action, runID, role, batchID, gr
 }
 
 func newReviewFindingUpdatedEvent(info api.Project, action, batchID, runID, groupID string, memberIDs []string, count int, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	mp, limited := makeMemberPayload(memberIDs)
-	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeReviewFindingUpdated, "review_batch", cmp.Or(batchID, runID), origin, actor, at)
-	applyMemberScope(&ev, groupID, limited)
-	ev.Generation = generation
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewFindingUpdated, "review_batch", cmp.Or(batchID, runID), groupID, memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		Action  string `json:"action"`
 		BatchID string `json:"batch_id,omitempty"`
@@ -81,10 +80,7 @@ func newReviewFindingUpdatedEvent(info api.Project, action, batchID, runID, grou
 }
 
 func newReviewClosedEvent(info api.Project, planID, batchID, groupID string, memberIDs []string, generation uint64, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	mp, limited := makeMemberPayload(memberIDs)
-	ev := baseEvent(info, api.EventTaskChanged, api.EventTypeReviewClosed, "review_plan", cmp.Or(planID, batchID), origin, actor, at)
-	applyMemberScope(&ev, groupID, limited)
-	ev.Generation = generation
+	ev, mp := newScopedMemberEvent(info, api.EventTypeReviewClosed, "review_plan", cmp.Or(planID, batchID), groupID, memberIDs, generation, origin, actor, at)
 	return buildEvent(ev, struct {
 		PlanID  string `json:"plan_id,omitempty"`
 		BatchID string `json:"batch_id"`
@@ -409,19 +405,19 @@ func (p *project) buildExecutionEvent(task api.Task, prevState string, u api.Exe
 
 func (p *project) stageIntegrationActionEvent(tx *board.Tx, scope receiptScope, action, prevPhase string, val api.Integration, clientID string) error {
 	actor, now := scope.eventActor(validClientID(clientID)), p.server.now()
+	var ev api.Event
+	var err error
 	switch action {
 	case "confirm":
-		ev, err := newIntegrationConfirmedEvent(p.info, prevPhase, val, scope.origin, actor, now)
-		return p.stageSingleEvent(tx, ev, err)
+		ev, err = newIntegrationConfirmedEvent(p.info, prevPhase, val, scope.origin, actor, now)
 	case "pushing":
-		ev, err := newIntegrationChangedEvent(p.info, "pushing", prevPhase, val, scope.origin, actor, now)
-		return p.stageSingleEvent(tx, ev, err)
+		ev, err = newIntegrationChangedEvent(p.info, "pushing", prevPhase, val, scope.origin, actor, now)
 	case "release":
-		ev, err := newIntegrationChangedEvent(p.info, "released", prevPhase, val, scope.origin, actor, now)
-		return p.stageSingleEvent(tx, ev, err)
+		ev, err = newIntegrationChangedEvent(p.info, "released", prevPhase, val, scope.origin, actor, now)
 	default:
 		return nil
 	}
+	return p.stageSingleEvent(tx, ev, err)
 }
 
 func (p *project) stageResidualLedgerEvent(tx *board.Tx, scope receiptScope, operation string, body any, input any) error {

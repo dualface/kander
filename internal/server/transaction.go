@@ -18,6 +18,8 @@ func (p *project) readTx(ctx context.Context, fn func(*board.ReadTx) error) erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	p.storeMu.RLock()
+	defer p.storeMu.RUnlock()
 	if p.store == nil {
 		return apiError(api.CodeNotReady, "project "+p.info.Name+" store is not open")
 	}
@@ -28,6 +30,8 @@ func (p *project) writeTx(ctx context.Context, fn func(*board.Tx) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	p.storeMu.RLock()
+	defer p.storeMu.RUnlock()
 	if p.store == nil {
 		return apiError(api.CodeNotReady, "project "+p.info.Name+" store is not open")
 	}

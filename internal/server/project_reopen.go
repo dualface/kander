@@ -15,8 +15,6 @@ const (
 	openRetryRepeatMax = 10 * time.Minute
 )
 
-// unopenedProject retains registry metadata without exposing a partial project.
-// Its mutable fields and membership in unopened are protected by Server.mu.
 type unopenedProject struct {
 	info       api.Project
 	err        error
@@ -30,8 +28,13 @@ func unopenedError(name string) *api.Error {
 	return apiError(api.CodeNotReady, "project "+name+" is not open: the server failed to open it and tries again; the service operator finds the cause in the server log")
 }
 
-// logOpenFailure uses the server clock. Open calls it before workers start;
-// retry workers call it under s.mu, so one failure owns each ERROR interval.
+func unopenedProjectError(u *unopenedProject) *api.Error {
+	if u != nil && errors.Is(u.err, errLegacyV2BetaLayout) {
+		return apiError(api.CodeNotReady, "project "+u.info.Name+" uses the legacy v2-beta file layout; stop the server and run `kander server maintain --project "+u.info.Name+" --maintenance` to migrate it to project.sqlite")
+	}
+	return unopenedError(u.info.Name)
+}
+
 func (s *Server) logOpenFailure(u *unopenedProject) {
 	now, text := s.now(), u.err.Error()
 	switch {
@@ -51,8 +54,14 @@ func (s *Server) logOpenFailure(u *unopenedProject) {
 	u.loggedAt, u.loggedText = now, text
 }
 
-// reopenProject makes a fresh project on every attempt and never holds s.mu
-// during board I/O. Close cancels waits and joins any in-flight attempt.
+func (s *Server) discardUnpublished(id string, p *project) {
+	if p != nil {
+		if err := p.discardOpen(); err != nil {
+			s.log.Error("closing unpublished project failed", "project", id, "error", err)
+		}
+	}
+}
+
 func (s *Server) reopenProject(u *unopenedProject) {
 	delay := openRetryInitial
 	for {
@@ -81,11 +90,7 @@ func (s *Server) reopenProject(u *unopenedProject) {
 			err = errors.New("startup lease reserve below threshold before project publication")
 		}
 		if err != nil {
-			if p != nil {
-				if closeErr := p.discardOpen(); closeErr != nil {
-					s.log.Error("closing unpublished project failed", "project", u.info.ID, "error", closeErr)
-				}
-			}
+			s.discardUnpublished(u.info.ID, p)
 			if s.closing.Load() {
 				s.mu.Unlock()
 				return
@@ -94,28 +99,18 @@ func (s *Server) reopenProject(u *unopenedProject) {
 			if err.Error() == u.err.Error() {
 				limit = openRetryRepeatMax
 			}
-			delay = min(2*delay, limit)
-			u.err = err
+			delay, u.err = min(2*delay, limit), err
 			s.logOpenFailure(u)
 			s.mu.Unlock()
 			continue
 		}
-		next, _ := boardrecovery.Step(
-			boardrecovery.Initial(boardrecovery.Params{}),
-			boardrecovery.ReopenPublish{Closing: s.closing.Load()},
-			boardrecovery.Params{},
-		)
+		next, _ := boardrecovery.Step(boardrecovery.Initial(boardrecovery.Params{}), boardrecovery.ReopenPublish{Closing: s.closing.Load()}, boardrecovery.Params{})
 		if !boardrecovery.ServesRequests(next, boardrecovery.Params{}) {
 			s.mu.Unlock()
-			if p != nil {
-				if closeErr := p.discardOpen(); closeErr != nil {
-					s.log.Error("closing unpublished project failed", "project", u.info.ID, "error", closeErr)
-				}
-			}
+			s.discardUnpublished(u.info.ID, p)
 			return
 		}
-		s.projects[u.info.ID] = p
-		s.byName[u.info.Name] = u.info.ID
+		s.projects[u.info.ID], s.byName[u.info.Name] = p, u.info.ID
 		delete(s.unopened, u.info.ID)
 		s.mu.Unlock()
 		s.hosts.notify()

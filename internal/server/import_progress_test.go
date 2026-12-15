@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -532,5 +533,75 @@ func TestImportRepeatsTheNewestCountsWhileTheNextFileRunsLong(t *testing.T) {
 	}
 	if result, err := s.ImportWithProgress(t.Context(), "demo", "", source, report); err != nil || result.Tasks != 2 {
 		t.Fatalf("import: %+v %v", result, err)
+	}
+	if files < 2 {
+		t.Fatalf("copying checkpoint hit %d times, want >= 2", files)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	sawNonZeroIntermediate := false
+	for _, p := range copies {
+		if p.Done > 0 && p.Done < p.Total && p.Bytes > 0 {
+			sawNonZeroIntermediate = true
+			break
+		}
+	}
+	if !sawNonZeroIntermediate {
+		t.Fatalf("expected non-zero intermediate byte progress during copying, got %+v", copies)
+	}
+}
+
+func TestImportCancelAtPreparedRollsBackEverything(t *testing.T) {
+	source := v1Board(t)
+	s, h := openTest(t, t.TempDir(), nil)
+	defer h.Close()
+	defer s.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	s.importFault = func(step string) error {
+		if step == "prepared" {
+			cancel()
+		}
+		return nil
+	}
+	if _, err := s.ImportWithProgress(ctx, "demo", "", source, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("import cancel at prepared = %v, want context.Canceled", err)
+	}
+	s.importFault = nil
+
+	p, err := s.project(mustProject(t, s, "demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.readTx(t.Context(), func(r *board.ReadTx) error {
+		v, err := r.BoardView()
+		if err != nil {
+			return err
+		}
+		if len(v.Entries) != 0 {
+			t.Fatalf("rolled back import left %d tasks", len(v.Entries))
+		}
+		recs, err := r.ListImportRecords()
+		if err != nil {
+			return err
+		}
+		if len(recs) != 0 {
+			t.Fatalf("rolled back import left %d import records", len(recs))
+		}
+		outbox, err := r.ListOutbox(10)
+		if err != nil {
+			return err
+		}
+		if len(outbox) != 0 {
+			t.Fatalf("rolled back import left %d outbox entries", len(outbox))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.Import("demo", "", source)
+	if err != nil || res.Existing || res.Tasks != 2 {
+		t.Fatalf("clean rerun after prepared rollback: %+v %v", res, err)
 	}
 }

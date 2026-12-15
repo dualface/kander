@@ -109,15 +109,6 @@ func (s *Server) importV1Board(ctx context.Context, req api.ImportRequest, repor
 	if err := checkV1StateDirectories(source); err != nil {
 		return api.ImportResult{}, err
 	}
-	if err := checkNoPendingV1Operations(source); err != nil {
-		return api.ImportResult{}, err
-	}
-	releaseSourceRemarks := s.routeBoardRemarks(source)
-	recoverErr := board.RecoverTransactionsContext(ctx, source)
-	releaseSourceRemarks()
-	if recoverErr != nil {
-		return api.ImportResult{}, fmt.Errorf("recover the source board first: %w", recoverErr)
-	}
 	if err := s.importCheckpoint("recovered"); err != nil {
 		return api.ImportResult{}, err
 	}
@@ -147,6 +138,9 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	var snap board.V1DirectorySnapshot
 	scanSource := func() error {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := checkNoPendingV1Operations(source); err != nil {
 			return err
 		}
 		progress.phase(api.ImportPhaseScan)
@@ -188,7 +182,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	}
 	actor := resolveEventActor(ctx, "server")
 
-	txErr := p.writeTx(context.Background(), func(tx *board.Tx) error {
+	txErr := p.writeTx(ctx, func(tx *board.Tx) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -213,10 +207,16 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 		}
 
 		progress.phaseCounts(api.ImportPhaseCopy, 0, snap.FileCount, 0, snap.TotalBytes)
-		if err := s.importCheckpoint("copying"); err != nil {
-			return err
-		}
 		doneFiles := 0
+		var doneBytes int64
+		stepCopy := func(n int64) error {
+			if err := s.importCheckpoint("copying"); err != nil {
+				return err
+			}
+			doneFiles++
+			doneBytes += n
+			return nil
+		}
 		for _, id := range plan.addedCards {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -226,20 +226,25 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 			if rev == 0 {
 				rev = 1
 			}
+			if err := stepCopy(int64(len(card.Spec))); err != nil {
+				return err
+			}
 			if err := tx.PutTaskRaw(id, card.State, rev, card.OperationID, card.ContractFrozen, card.Spec, "null"); err != nil {
 				return err
 			}
-			doneFiles++
+			progress.count(api.ImportPhaseCopy, doneFiles, snap.FileCount, doneBytes, snap.TotalBytes)
 			for _, docPath := range slices.Sorted(maps.Keys(card.Documents)) {
 				if docPath == "spec.md" {
 					continue
 				}
+				if err := stepCopy(int64(len(card.Documents[docPath]))); err != nil {
+					return err
+				}
 				if err := tx.PutDocumentNoBump(id, docPath, card.Documents[docPath]); err != nil {
 					return err
 				}
-				doneFiles++
+				progress.count(api.ImportPhaseCopy, doneFiles, snap.FileCount, doneBytes, snap.TotalBytes)
 			}
-			progress.count(api.ImportPhaseCopy, doneFiles, snap.FileCount, 0, snap.TotalBytes)
 		}
 		for _, rel := range slices.Sorted(maps.Keys(snap.SharedFiles)) {
 			if err := ctx.Err(); err != nil {
@@ -253,10 +258,13 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 			if !ok {
 				continue
 			}
+			if err := stepCopy(int64(len(snap.SharedFiles[rel]))); err != nil {
+				return err
+			}
 			if err := tx.PutGroupDocument(groupID, docPath, snap.SharedFiles[rel]); err != nil {
 				return err
 			}
-			doneFiles++
+			progress.count(api.ImportPhaseCopy, doneFiles, snap.FileCount, doneBytes, snap.TotalBytes)
 		}
 		progress.count(api.ImportPhaseCopy, snap.FileCount, snap.FileCount, snap.TotalBytes, snap.TotalBytes)
 		if err := s.importCheckpoint("copied"); err != nil {
@@ -295,6 +303,9 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 		}
 		progress.phase(api.ImportPhasePublish)
 		if err := s.importCheckpoint("prepared"); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if s.closing.Load() {

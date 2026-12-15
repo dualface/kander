@@ -42,10 +42,7 @@ func (p *project) startupLeases() error {
 			if err != nil {
 				return err
 			}
-			if !k.step(serverclaim.Startup{}) {
-				continue
-			}
-			if !r.ExpiresAt.Before(deadline) {
+			if !k.step(serverclaim.Startup{}) || !r.ExpiresAt.Before(deadline) {
 				continue
 			}
 			r.ExpiresAt = deadline
@@ -54,7 +51,6 @@ func (p *project) startupLeases() error {
 			}
 			taskCount++
 		}
-
 		groupClaims, err := tx.ListGroupClaims()
 		if err != nil {
 			return err
@@ -64,11 +60,7 @@ func (p *project) startupLeases() error {
 			if err != nil {
 				return err
 			}
-			k := p.projectGroup(r, true, nil)
-			if !k.step(servergrouplease.Startup{}) {
-				continue
-			}
-			if !r.ExpiresAt.Before(deadline) {
+			if !p.projectGroup(r, true, nil).step(servergrouplease.Startup{}) || !r.ExpiresAt.Before(deadline) {
 				continue
 			}
 			r.ExpiresAt = deadline
@@ -77,36 +69,29 @@ func (p *project) startupLeases() error {
 			}
 			groupCount++
 		}
-
 		docs, err := tx.ListGroupDocuments(serviceGroup, "integrations/")
 		if err != nil {
 			return err
 		}
 		for _, doc := range docs {
 			rest, ok := strings.CutPrefix(doc, "integrations/")
-			if !ok {
-				continue
-			}
-			id, ok := strings.CutSuffix(rest, "/current.json")
-			if !ok || strings.Contains(id, "/") {
+			id, ok2 := strings.CutSuffix(rest, "/current.json")
+			if !ok || !ok2 || strings.Contains(id, "/") {
 				continue
 			}
 			var r integrationRecord
 			found, err := p.readServiceJSON(&tx.ReadTx, doc, &r)
-			if err != nil || !found {
-				if err != nil {
-					return err
-				}
+			if err != nil {
+				return err
+			}
+			if !found {
 				continue
 			}
 			k, err := p.projectIntegration(r.Value, true, nil)
 			if err != nil {
 				return err
 			}
-			if !k.step(serverintegration.Startup{}) {
-				continue
-			}
-			if !r.Value.ExpiresAt.Before(deadline) {
+			if !k.step(serverintegration.Startup{}) || !r.Value.ExpiresAt.Before(deadline) {
 				continue
 			}
 			r.Value.ExpiresAt = deadline

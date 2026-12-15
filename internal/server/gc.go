@@ -23,6 +23,8 @@ const gcLivenessAge = 24 * time.Hour
 
 var gcCompact func(context.Context, string, board.CompactionOptions) (board.CompactionReport, error)
 
+var gcBeforeCommit func() error
+
 var errGCProjectBusy = errors.New("another maintenance operation of this project is running; the project was skipped")
 
 type gcOptions struct {
@@ -179,51 +181,60 @@ func (g gcRun) runProject(ctx context.Context, target gcTarget, o gcOptions, pro
 	g.runStore(ctx, store, o, project)
 }
 
+func (g gcRun) compactStore(ctx context.Context, dbPath string, r *board.ReadTx, tx *board.Tx, compOpts board.CompactionOptions) (board.CompactionReport, error) {
+	if gcCompact != nil {
+		return gcCompact(ctx, dbPath, compOpts)
+	}
+	if tx != nil {
+		return tx.CompactReviewRuns(compOpts)
+	}
+	return r.DryRunCompactReviewRuns(compOpts)
+}
+
 func (g gcRun) dryRunReadTx(ctx context.Context, dbPath string, r *board.ReadTx, o gcOptions, project *api.ServerGCProject) {
 	compOpts := board.CompactionOptions{OlderThan: o.olderThan, Now: g.now(), DryRun: true, KanderVersion: g.version}
-	var compRes board.CompactionReport
-	var compErr error
-	if gcCompact != nil {
-		compRes, compErr = gcCompact(ctx, dbPath, compOpts)
-	} else {
-		compRes, compErr = r.DryRunCompactReviewRuns(compOpts)
-	}
+	compRes, compErr := g.compactStore(ctx, dbPath, r, nil, compOpts)
 	applyCompactionReport(compRes, compErr, project)
-	g.runExpireReceipts(r, nil, o, project)
-	g.runExpireRosters(r, nil, o, project)
+	_ = g.runExpireReceipts(r, nil, o, project)
+	_ = g.runExpireRosters(r, nil, o, project)
 }
 
 func (g gcRun) runStore(ctx context.Context, store *board.Store, o gcOptions, project *api.ServerGCProject) {
 	if o.dryRun {
-		if err := store.Read(ctx, func(r *board.ReadTx) error {
-			g.dryRunReadTx(ctx, store.Path(), r, o, project)
-			return nil
-		}); err != nil {
+		if err := store.Read(ctx, func(r *board.ReadTx) error { g.dryRunReadTx(ctx, store.Path(), r, o, project); return nil }); err != nil {
 			project.Errors = append(project.Errors, err.Error())
 		}
 		return
 	}
 	compOpts := board.CompactionOptions{OlderThan: o.olderThan, Now: g.now(), KanderVersion: g.version}
-	var compRes board.CompactionReport
-	var compErr error
-	if gcCompact != nil {
-		compRes, compErr = gcCompact(ctx, store.Path(), compOpts)
-	} else {
-		compRes, compErr = store.CompactReviewRuns(ctx, compOpts)
-	}
-	applyCompactionReport(compRes, compErr, project)
-	if err := ctx.Err(); err != nil {
-		project.Errors = append(project.Errors, "gc stopped: "+err.Error())
-		return
-	}
+	staged := *project
 	if err := store.Write(ctx, func(tx *board.Tx) error {
-		g.runExpireReceipts(&tx.ReadTx, tx, o, project)
-		g.runExpireRosters(&tx.ReadTx, tx, o, project)
+		compRes, compErr := g.compactStore(ctx, store.Path(), nil, tx, compOpts)
+		applyCompactionReport(compRes, compErr, &staged)
+		if compErr != nil {
+			return errors.New("review run compaction: " + compErr.Error())
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.New("gc stopped: " + err.Error())
+		}
+		if err := g.runExpireReceipts(&tx.ReadTx, tx, o, &staged); err != nil {
+			return err
+		}
+		if err := g.runExpireRosters(&tx.ReadTx, tx, o, &staged); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.New("gc stopped: " + err.Error())
+		}
+		if gcBeforeCommit != nil {
+			return gcBeforeCommit()
+		}
 		return nil
 	}); err != nil {
 		project.Errors = append(project.Errors, err.Error())
 		return
 	}
+	*project = staged
 	if err := store.Checkpoint(ctx); err != nil {
 		project.Errors = append(project.Errors, "sqlite checkpoint: "+err.Error())
 	}
@@ -294,11 +305,14 @@ func (f *receiptBindingFacts) groupEnded(group string) (bool, error) {
 	return true, nil
 }
 
-func (g gcRun) runExpireReceipts(r *board.ReadTx, tx *board.Tx, o gcOptions, project *api.ServerGCProject) {
+func (g gcRun) runExpireReceipts(r *board.ReadTx, tx *board.Tx, o gcOptions, project *api.ServerGCProject) error {
 	rows, err := r.ListReceipts()
 	if err != nil {
+		if tx != nil {
+			return errors.New("idempotency receipts: " + err.Error())
+		}
 		project.Errors = append(project.Errors, "idempotency receipts: "+err.Error())
-		return
+		return nil
 	}
 	facts, now := &receiptBindingFacts{r: r}, g.now()
 	for _, row := range rows {
@@ -318,13 +332,13 @@ func (g gcRun) runExpireReceipts(r *board.ReadTx, tx *board.Tx, o gcOptions, pro
 		}
 		if tx != nil {
 			if _, err := tx.DeleteReceipt(row.ReceiptKey); err != nil {
-				project.Receipts.Kept = append(project.Receipts.Kept, api.ServerGCKept{ID: id, Reason: err.Error()})
-				continue
+				return errors.New("delete idempotency receipt " + id + ": " + err.Error())
 			}
 		}
 		project.Receipts.Files++
 		project.Receipts.Bytes += int64(len(row.Payload))
 	}
+	return nil
 }
 
 func livenessReceipt(operation string) bool {
@@ -394,14 +408,17 @@ func (b activeIntegrationBinding) matches(s []string) bool {
 	return b.active && len(s) == 5 && s[0] == b.target && s[1] == b.digest && s[2] == b.group && s[3] == b.clientHash && s[4] == b.genStr
 }
 
-func (g gcRun) runExpireRosters(r *board.ReadTx, tx *board.Tx, o gcOptions, project *api.ServerGCProject) {
+func (g gcRun) runExpireRosters(r *board.ReadTx, tx *board.Tx, o gcOptions, project *api.ServerGCProject) error {
 	parts, err := r.ListAllRosterParts()
 	if err != nil {
+		if tx != nil {
+			return errors.New("staged rosters: " + err.Error())
+		}
 		project.Errors = append(project.Errors, "staged rosters: "+err.Error())
-		return
+		return nil
 	}
 	if len(parts) == 0 {
-		return
+		return nil
 	}
 	type subjectKey struct{ kind, subject string }
 	type rosterGroup struct {
@@ -486,14 +503,14 @@ func (g gcRun) runExpireRosters(r *board.ReadTx, tx *board.Tx, o gcOptions, proj
 		}
 		if tx != nil {
 			if _, err := tx.DeleteRosterSubject(k.kind, k.subject); err != nil {
-				project.Rosters.Kept = append(project.Rosters.Kept, api.ServerGCKept{ID: k.subject, Reason: err.Error()})
-				continue
+				return errors.New("delete staged roster " + k.subject + ": " + err.Error())
 			}
 		}
 		project.Rosters.Rosters++
 		project.Rosters.Files += grp.count
 		project.Rosters.Bytes += grp.bytes
 	}
+	return nil
 }
 
 func loadActivePublicationHashesTx(r *board.ReadTx) (map[string]bool, error) {

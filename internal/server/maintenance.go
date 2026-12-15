@@ -80,9 +80,21 @@ func Maintain(options Options, project string, acknowledged bool) (result Mainte
 	return MaintenanceResult{Project: info, ChangedTasks: service.maintenanceChanged, Snapshot: digest}, err
 }
 
+const (
+	v2BetaMigrationMetaKey       = "v2_beta_migration_state"
+	v2BetaMigrationPendingBackup = "pending_backup"
+	v2BetaMigrationDone          = "done"
+)
+
+var errLegacyV2BetaLayout = errors.New("legacy v2-beta file layout")
+
+func legacyV2BetaError(name string) error {
+	return fmt.Errorf("%w: project %s uses the legacy v2-beta file layout; stop the server and run `kander server maintain --project %s --maintenance` to migrate to project.sqlite", errLegacyV2BetaLayout, name, name)
+}
+
 func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 	if !acknowledged {
-		return 0, fmt.Errorf("project %s uses the legacy v2-beta file layout; rerun with `kander server maintain --project %s --maintenance` to migrate to project.sqlite", p.info.Name, p.info.Name)
+		return 0, legacyV2BetaError(p.info.Name)
 	}
 	legacyBoardDir := filepath.Join(p.root, "board")
 	if err := checkNoPendingV1Operations(legacyBoardDir); err != nil {
@@ -100,15 +112,18 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 		return 0, fmt.Errorf("cannot migrate project %s: backup directory %s already exists", p.info.Name, backupDir)
 	}
 	tmpPath := p.dbPath + ".tmp"
-	cleanupTmp := func() {
-		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+	removeSQLiteSidecars := func(includeMain bool) {
+		if includeMain {
+			_ = os.Remove(tmpPath)
+		}
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 			_ = os.Remove(tmpPath + suffix)
 		}
 	}
-	cleanupTmp()
+	removeSQLiteSidecars(true)
 	tmpStore, err := board.OpenStore(tmpPath)
 	if err != nil {
-		cleanupTmp()
+		removeSQLiteSidecars(true)
 		return 0, fmt.Errorf("create temporary project database: %w", err)
 	}
 	tmpStore.WithClock(p.server.now)
@@ -116,7 +131,7 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 	defer func() {
 		if !closed {
 			_ = tmpStore.Close()
-			cleanupTmp()
+			removeSQLiteSidecars(true)
 		}
 	}()
 	var migratedTasks int
@@ -125,7 +140,10 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 		if migratedTasks, err = migrateLegacyBoardTreeTx(tx, legacyBoardDir); err != nil {
 			return err
 		}
-		return migrateLegacyControlDirTx(tx, p.root)
+		if err := migrateLegacyControlDirTx(tx, p.root); err != nil {
+			return err
+		}
+		return tx.SetMeta(v2BetaMigrationMetaKey, v2BetaMigrationPendingBackup)
 	}); err != nil {
 		return 0, fmt.Errorf("migrate legacy project %s: %w", p.info.Name, err)
 	}
@@ -137,20 +155,58 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 	}
 	closed = true
 	if err := tmpStore.Close(); err != nil {
-		cleanupTmp()
+		removeSQLiteSidecars(true)
 		return 0, fmt.Errorf("close migrated database: %w", err)
 	}
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		_ = os.Remove(tmpPath + suffix)
-	}
+	removeSQLiteSidecars(false)
 	if err := os.Rename(tmpPath, p.dbPath); err != nil {
-		cleanupTmp()
+		removeSQLiteSidecars(true)
 		return 0, fmt.Errorf("publish migrated database: %w", err)
 	}
-	if err := os.Rename(legacyBoardDir, backupDir); err != nil {
-		return migratedTasks, fmt.Errorf("migrated project.sqlite is published, but renaming legacy board to %s failed: %w", backupDir, err)
+	return migratedTasks, p.finishV2BetaBackup(acknowledged)
+}
+
+func (p *project) finishV2BetaBackup(acknowledged bool) error {
+	if !acknowledged {
+		return legacyV2BetaError(p.info.Name)
 	}
-	return migratedTasks, nil
+	legacyBoardDir := filepath.Join(p.root, "board")
+	backupDir := filepath.Join(p.root, "board.v2-legacy")
+	if exists, err := fs.DirectoryExists(p.root, backupDir); err != nil {
+		return err
+	} else if exists {
+		return fmt.Errorf("cannot finish migrating project %s: backup directory %s already exists", p.info.Name, backupDir)
+	}
+	if p.server.migrationFault != nil {
+		if err := p.server.migrationFault("before-backup-rename"); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(legacyBoardDir, backupDir); err != nil {
+		return fmt.Errorf("migrated project.sqlite is published, but renaming legacy board to %s failed: %w", backupDir, err)
+	}
+	store, err := board.OpenStore(p.dbPath)
+	if err != nil {
+		return fmt.Errorf("reopen migrated database to finalize backup state: %w", err)
+	}
+	defer func() { _ = store.Close() }()
+	store.WithClock(p.server.now)
+	return store.Write(context.Background(), func(tx *board.Tx) error {
+		return tx.SetMeta(v2BetaMigrationMetaKey, v2BetaMigrationDone)
+	})
+}
+
+func (p *project) hasPendingV2BetaBackup() (bool, error) {
+	var state string
+	err := board.WithReadOnlySnapshot(p.dbPath, func(r *board.ReadTx) error {
+		var found bool
+		var e error
+		if state, found, e = r.GetMeta(v2BetaMigrationMetaKey); !found {
+			state = ""
+		}
+		return e
+	})
+	return state == v2BetaMigrationPendingBackup, err
 }
 
 type legacyVersionRecord struct {
@@ -163,6 +219,33 @@ type legacyCard struct {
 	id, state, spec   string
 	docs              map[string][]byte
 	hasSpec, fromFile bool
+}
+
+func decodeLegacyJSON[T any](data []byte, what string) (T, error) {
+	var out T
+	if err := json.Unmarshal(data, &out); err != nil {
+		return out, fmt.Errorf("decode %s: %w", what, err)
+	}
+	return out, nil
+}
+
+func normalizeLegacySpec(id, state, path, doc string, data []byte) (string, error) {
+	if !utf8.Valid(data) {
+		return "", fmt.Errorf("legacy task %q is not valid UTF-8", id)
+	}
+	spec, err := board.EnsureEntrySize(board.Entry{TaskID: id, State: state, Path: path, Document: doc}, string(data))
+	if err != nil {
+		return "", fmt.Errorf("legacy task %q: %w", id, err)
+	}
+	return spec, nil
+}
+
+func readOptionalFile(root, path string, fn func([]byte) error) error {
+	data, found, err := fs.ReadRegularFileIfExists(root, path)
+	if err != nil || !found {
+		return err
+	}
+	return fn(data)
 }
 
 func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
@@ -208,9 +291,9 @@ func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
 				if err != nil {
 					return 0, err
 				}
-				var vr legacyVersionRecord
-				if err := json.Unmarshal(data, &vr); err != nil {
-					return 0, fmt.Errorf("decode version record %s: %w", rel, err)
+				vr, err := decodeLegacyJSON[legacyVersionRecord](data, "version record "+rel)
+				if err != nil {
+					return 0, err
 				}
 				versions[id] = vr
 			} else if gRest, ok := strings.CutPrefix(rel, ".kander/groups/"); ok {
@@ -245,12 +328,9 @@ func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			if !utf8.Valid(data) {
-				return 0, fmt.Errorf("legacy task %q is not valid UTF-8", id)
-			}
-			spec := string(data)
-			if _, defaulted := board.ImportCardDetails(board.Entry{TaskID: id, State: top, Kind: "small", Path: rel, Document: rel}, data); defaulted != "" {
-				spec = defaulted
+			spec, err := normalizeLegacySpec(id, top, rel, rel, data)
+			if err != nil {
+				return 0, err
 			}
 			cards[id] = &legacyCard{id: id, state: top, spec: spec, hasSpec: true, fromFile: true, docs: map[string][]byte{}}
 			continue
@@ -271,10 +351,11 @@ func migrateLegacyBoardTreeTx(tx *board.Tx, boardRoot string) (int, error) {
 			return 0, err
 		}
 		if subPath == "spec.md" {
-			if !utf8.Valid(data) {
-				return 0, fmt.Errorf("legacy task %q spec.md is not valid UTF-8", id)
+			spec, err := normalizeLegacySpec(id, top, top+"/"+name, rel, data)
+			if err != nil {
+				return 0, err
 			}
-			c.spec, c.hasSpec = string(data), true
+			c.spec, c.hasSpec = spec, true
 		} else {
 			c.docs[subPath] = data
 		}
@@ -326,9 +407,9 @@ func cutFlatJSON(docPath, prefix string) (string, bool) {
 
 func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards map[string]*legacyCard) error {
 	if id, ok := cutFlatJSON(docPath, "claims/"); ok {
-		var rec claimRecord
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("decode legacy claim %s: %w", docPath, err)
+		rec, err := decodeLegacyJSON[claimRecord](data, "legacy claim "+docPath)
+		if err != nil {
+			return err
 		}
 		rec.TaskID = cmp.Or(rec.TaskID, id)
 		sc, viewJSON, err := storedClaimFromRecord(rec)
@@ -344,9 +425,9 @@ func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards 
 		return nil
 	}
 	if groupID, ok := cutFlatJSON(docPath, "group-claims/"); ok {
-		var rec claimRecord
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("decode legacy group claim %s: %w", docPath, err)
+		rec, err := decodeLegacyJSON[claimRecord](data, "legacy group claim "+docPath)
+		if err != nil {
+			return err
 		}
 		sc, err := storedGroupClaimFromRecord(groupID, rec)
 		if err != nil {
@@ -355,9 +436,9 @@ func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards 
 		return tx.PutGroupClaim(sc)
 	}
 	if _, ok := cutFlatJSON(docPath, "start-orders/"); ok {
-		var order api.StartOrder
-		if err := json.Unmarshal(data, &order); err != nil {
-			return fmt.Errorf("decode legacy start order %s: %w", docPath, err)
+		order, err := decodeLegacyJSON[api.StartOrder](data, "legacy start order "+docPath)
+		if err != nil {
+			return err
 		}
 		so, err := storedStartOrderFromAPI(order)
 		if err != nil {
@@ -366,9 +447,9 @@ func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards 
 		return tx.PutStartOrder(so)
 	}
 	if strings.HasPrefix(docPath, "receipts/") && strings.HasSuffix(docPath, ".json") {
-		var rec receipt
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("decode legacy receipt %s: %w", docPath, err)
+		rec, err := decodeLegacyJSON[receipt](data, "legacy receipt "+docPath)
+		if err != nil {
+			return err
 		}
 		sr, err := storedReceiptFromRecord(receiptAt{name: docPath, slot: strings.HasPrefix(docPath, "receipts/"+liveReceiptDir+"/")}, rec)
 		if err != nil {
@@ -377,8 +458,7 @@ func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards 
 		return tx.PutReceipt(sr)
 	}
 	if strings.HasPrefix(docPath, "publication-rosters/") {
-		parts := strings.Split(docPath, "/")
-		if len(parts) == 6 && parts[4] == "parts" && strings.HasSuffix(parts[5], ".json") {
+		if parts := strings.Split(docPath, "/"); len(parts) == 6 && parts[4] == "parts" && strings.HasSuffix(parts[5], ".json") {
 			if idx, err := strconv.Atoi(strings.TrimSuffix(parts[5], ".json")); err == nil && idx >= 0 {
 				return tx.PutRosterPart(rosterKindPublication, strings.Join(parts[:4], "/"), idx, data)
 			}
@@ -386,11 +466,9 @@ func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards 
 		return nil
 	}
 	if strings.HasPrefix(docPath, "integration-rosters/") {
-		parts := strings.Split(docPath, "/")
-		if len(parts) == 7 && parts[6] == "head.json" {
+		if parts := strings.Split(docPath, "/"); len(parts) == 7 && parts[6] == "head.json" {
 			return tx.PutRosterPart(rosterKindIntegration, strings.Join(parts[:6], "/"), board.RosterHeadPartIndex, data)
-		}
-		if len(parts) == 8 && parts[6] == "parts" && strings.HasSuffix(parts[7], ".json") {
+		} else if len(parts) == 8 && parts[6] == "parts" && strings.HasSuffix(parts[7], ".json") {
 			if idx, err := strconv.Atoi(strings.TrimSuffix(parts[7], ".json")); err == nil && idx >= 0 {
 				return tx.PutRosterPart(rosterKindIntegration, strings.Join(parts[:6], "/"), idx, data)
 			}
@@ -398,11 +476,11 @@ func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards 
 		return nil
 	}
 	if name, ok := cutFlatJSON(docPath, "outbox/"); ok {
-		var batch stagedOutboxBatch
-		if err := json.Unmarshal(data, &batch); err != nil {
-			return fmt.Errorf("decode legacy outbox %s: %w", docPath, err)
+		batch, err := decodeLegacyJSON[stagedOutboxBatch](data, "legacy outbox "+docPath)
+		if err != nil {
+			return err
 		}
-		_, err := tx.EnqueueOutbox(cmp.Or(batch.OpID, name), data)
+		_, err = tx.EnqueueOutbox(cmp.Or(batch.OpID, name), data)
 		return err
 	}
 	return tx.PutGroupDocument(serviceGroup, docPath, data)
@@ -445,89 +523,63 @@ func migrateLegacyControlDirTx(tx *board.Tx, projectDir string) error {
 	if exists, err := fs.DirectoryExists(projectDir, controlDir); err != nil || !exists {
 		return err
 	}
-	if data, found, err := fs.ReadRegularFileIfExists(projectDir, filepath.Join(controlDir, "residual-activation.json")); err != nil {
+	if err := readOptionalFile(projectDir, filepath.Join(controlDir, "residual-activation.json"), func(data []byte) error {
+		return tx.SetMeta("residual_activation", string(data))
+	}); err != nil {
 		return err
-	} else if found {
-		if err := tx.SetMeta("residual_activation", string(data)); err != nil {
-			return err
-		}
 	}
-	migrateImportFile := func(path string) error {
-		data, found, err := fs.ReadRegularFileIfExists(projectDir, path)
-		if err != nil || !found {
+	putImport := func(name string, data []byte) error {
+		rec, err := decodeLegacyJSON[importRecord](data, "legacy import record "+name)
+		if err != nil || rec.Snapshot == "" {
 			return err
-		}
-		var rec importRecord
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("decode legacy import record %s: %w", filepath.Base(path), err)
-		}
-		if rec.Snapshot == "" {
-			return nil
 		}
 		return tx.PutImportRecord(board.StoredImportRecord{Snapshot: rec.Snapshot, Payload: data, ImportedAt: formatOptionalTime(rec.ImportedAt)})
 	}
-	if err := migrateImportFile(filepath.Join(controlDir, "import.json")); err != nil {
+	if err := readOptionalFile(projectDir, filepath.Join(controlDir, "import.json"), func(data []byte) error {
+		return putImport("import.json", data)
+	}); err != nil {
 		return err
 	}
-	importsDir := filepath.Join(controlDir, "imports")
-	names, err := listSortedJSONFiles(projectDir, importsDir)
-	if err != nil {
+	if err := forEachJSONFile(projectDir, filepath.Join(controlDir, "imports"), putImport); err != nil {
 		return err
 	}
-	for _, name := range names {
-		if err := migrateImportFile(filepath.Join(importsDir, name)); err != nil {
+	if err := readOptionalFile(projectDir, filepath.Join(controlDir, "policy.json"), func(data []byte) error {
+		pol, err := decodeLegacyJSON[api.ProjectPolicy](data, "legacy policy.json")
+		if err != nil {
 			return err
 		}
-	}
-	if data, found, err := fs.ReadRegularFileIfExists(projectDir, filepath.Join(controlDir, "policy.json")); err != nil {
+		return tx.PutPolicy(board.StoredPolicy{Epoch: pol.Epoch, Revision: pol.Revision, ValuesJSON: string(pol.Values), UpdatedAt: formatOptionalTime(pol.UpdatedAt), UpdatedBy: pol.UpdatedBy})
+	}); err != nil {
 		return err
-	} else if found {
-		var pol api.ProjectPolicy
-		if err := json.Unmarshal(data, &pol); err != nil {
-			return fmt.Errorf("decode legacy policy.json: %w", err)
-		}
-		if err := tx.PutPolicy(board.StoredPolicy{Epoch: pol.Epoch, Revision: pol.Revision, ValuesJSON: string(pol.Values), UpdatedAt: formatOptionalTime(pol.UpdatedAt), UpdatedBy: pol.UpdatedBy}); err != nil {
-			return err
-		}
 	}
 	if err := scanJSONLFile(projectDir, filepath.Join(controlDir, "policy-audit.jsonl"), func(line string) error {
-		var rec policyAuditRecord
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			return fmt.Errorf("decode legacy policy-audit.jsonl: %w", err)
+		rec, err := decodeLegacyJSON[policyAuditRecord]([]byte(line), "legacy policy-audit.jsonl")
+		if err != nil {
+			return err
 		}
 		stored := board.StoredPolicyAudit{Attempt: rec.Attempt, Epoch: rec.Epoch, Revision: rec.Revision, Payload: []byte(line), CreatedAt: formatOptionalTime(rec.At)}
 		if rec.Void != nil {
 			stored.Attempt, stored.Epoch, stored.Revision, stored.VoidAttempt = rec.Void.Attempt, rec.Void.Epoch, rec.Void.Revision, rec.Void.Attempt
 		}
-		_, err := tx.AppendPolicyAudit(stored)
+		_, err = tx.AppendPolicyAudit(stored)
 		return err
 	}); err != nil {
 		return err
 	}
 	if err := scanJSONLFile(projectDir, filepath.Join(controlDir, "binding-audit.jsonl"), func(line string) error {
-		var rec bindingAudit
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			return fmt.Errorf("decode legacy binding-audit.jsonl: %w", err)
+		rec, err := decodeLegacyJSON[bindingAudit]([]byte(line), "legacy binding-audit.jsonl")
+		if err != nil {
+			return err
 		}
-		_, err := tx.AppendBindingAudit(board.StoredBindingAudit{Attempt: rec.Attempt, Revision: rec.Revision, VoidAttempt: rec.Void, Payload: []byte(line), CreatedAt: formatOptionalTime(rec.At)})
+		_, err = tx.AppendBindingAudit(board.StoredBindingAudit{Attempt: rec.Attempt, Revision: rec.Revision, VoidAttempt: rec.Void, Payload: []byte(line), CreatedAt: formatOptionalTime(rec.At)})
 		return err
 	}); err != nil {
 		return err
 	}
-	pendingDir := filepath.Join(controlDir, pendingControlEventsDir)
-	if names, err = listSortedJSONFiles(projectDir, pendingDir); err != nil {
+	return forEachJSONFile(projectDir, filepath.Join(controlDir, pendingControlEventsDir), func(name string, data []byte) error {
+		_, err := tx.PutPendingControlEvent(strings.TrimSuffix(name, ".json"), data)
 		return err
-	}
-	for _, name := range names {
-		data, err := fs.ReadRegularFile(projectDir, filepath.Join(pendingDir, name))
-		if err != nil {
-			return err
-		}
-		if _, err := tx.PutPendingControlEvent(strings.TrimSuffix(name, ".json"), data); err != nil {
-			return err
-		}
-	}
-	return nil
+	})
 }
 
 const eventResetStateFile = "events-reset-in-progress.json"
@@ -543,8 +595,8 @@ func readEventResetProgress(dataDir string) (eventResetProgress, bool, error) {
 	if err != nil || !found {
 		return eventResetProgress{}, found, err
 	}
-	var p eventResetProgress
-	if err := json.Unmarshal(data, &p); err != nil {
+	p, err := decodeLegacyJSON[eventResetProgress](data, eventResetStateFile)
+	if err != nil {
 		return eventResetProgress{}, true, err
 	}
 	if p.Schema != 1 || p.Epoch == "" {
@@ -649,6 +701,13 @@ func ResetEvents(options Options) (result ResetEventsResult, err error) {
 	return result, err
 }
 
+func runFaultHook(fault func(stage, name string) error, stage, name string) error {
+	if fault != nil {
+		return fault(stage, name)
+	}
+	return nil
+}
+
 func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventstore.Store, fault func(stage, name string) error) (int, error) {
 	root, dbPath := projectRoot(dataDir, info.Name), projectBoardPath(dataDir, info.Name)
 	if hasDB, err := fs.RegularFileExists(root, dbPath); err != nil || !hasDB {
@@ -660,24 +719,19 @@ func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventsto
 	}
 	defer func() { _ = projStore.Close() }()
 	var rows []board.StoredOutboxEntry
-	if err := projStore.Read(context.Background(), func(r *board.ReadTx) error {
-		rows, err = r.ListOutbox(0)
-		return err
-	}); err != nil {
+	if err := projStore.Read(context.Background(), func(r *board.ReadTx) error { rows, err = r.ListOutbox(0); return err }); err != nil {
 		return 0, err
 	}
 	drained := 0
 	for _, row := range rows {
-		var batch stagedOutboxBatch
-		if err := json.Unmarshal(row.Payload, &batch); err != nil {
-			return drained, fmt.Errorf("read outbox batch %d: %w", row.Seq, err)
+		batch, err := decodeLegacyJSON[stagedOutboxBatch](row.Payload, fmt.Sprintf("outbox batch %d", row.Seq))
+		if err != nil {
+			return drained, err
 		}
 		opID := cmp.Or(batch.OpID, row.OpID, strconv.FormatInt(row.Seq, 10))
 		name := fmt.Sprintf("%020d-%s.json", row.Seq, opID)
-		if fault != nil {
-			if err := fault("before-append", name); err != nil {
-				return drained, err
-			}
+		if err := runFaultHook(fault, "before-append", name); err != nil {
+			return drained, err
 		}
 		if len(batch.Events) > 0 {
 			records := buildOutboxRecords(info, opID, batch)
@@ -695,10 +749,8 @@ func drainProjectOutboxOffline(dataDir string, info api.Project, store *eventsto
 		if err := projStore.Write(context.Background(), func(tx *board.Tx) error { return tx.DeleteOutbox([]int64{row.Seq}) }); err != nil {
 			return drained, fmt.Errorf("remove drained outbox batch %s: %w", name, err)
 		}
-		if fault != nil {
-			if err := fault("after-unlink", name); err != nil {
-				return drained, err
-			}
+		if err := runFaultHook(fault, "after-unlink", name); err != nil {
+			return drained, err
 		}
 	}
 	return drained, nil

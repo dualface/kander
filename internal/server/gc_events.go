@@ -157,25 +157,64 @@ func listDirectoryIfExists(root, dir string) ([]fs.DirEntry, error) {
 	return entries, err
 }
 
+func appendOutboxBatchIDs(ids []string, projectID, fallbackOpID string, payload []byte, label string) ([]string, error) {
+	var batch stagedOutboxBatch
+	if err := json.Unmarshal(payload, &batch); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", label, err)
+	}
+	opID := cmp.Or(batch.OpID, fallbackOpID)
+	for i := range batch.Events {
+		ids = append(ids, outboxRecordID(projectID, opID, i, batch.ResetProject))
+	}
+	return ids, nil
+}
+
+func appendPendingControlEventID(ids []string, payload []byte, label string) ([]string, error) {
+	var ev pendingControlEvent
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", label, err)
+	}
+	if ev.OutboxID != "" {
+		ids = append(ids, ev.OutboxID)
+	}
+	return ids, nil
+}
+
+func forEachJSONFile(root, dir string, fn func(name string, data []byte) error) error {
+	names, err := listSortedJSONFiles(root, dir)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		data, err := fs.ReadRegularFile(root, filepath.Join(dir, name))
+		if err != nil {
+			return fmt.Errorf("read %s: %w", name, err)
+		}
+		if err := fn(name, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 	dbPath := filepath.Join(root, board.ProjectStoreFilename)
-	if hasDB, err := fs.RegularFileExists(root, dbPath); err != nil || !hasDB {
+	hasDB, err := fs.RegularFileExists(root, dbPath)
+	if err != nil {
 		return nil, err
 	}
+	if !hasDB {
+		return collectLegacyPendingOutboxIDs(root, projectID)
+	}
 	var ids []string
-	err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+	err = board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
 		rows, err := r.ListOutbox(0)
 		if err != nil {
 			return err
 		}
 		for _, row := range rows {
-			var batch stagedOutboxBatch
-			if err := json.Unmarshal(row.Payload, &batch); err != nil {
-				return fmt.Errorf("read outbox %d: %w", row.Seq, err)
-			}
-			opID := cmp.Or(batch.OpID, row.OpID)
-			for i := range batch.Events {
-				ids = append(ids, outboxRecordID(projectID, opID, i, batch.ResetProject))
+			if ids, err = appendOutboxBatchIDs(ids, projectID, row.OpID, row.Payload, fmt.Sprintf("outbox %d", row.Seq)); err != nil {
+				return err
 			}
 		}
 		ctrlRows, err := r.ListPendingControlEvents()
@@ -183,12 +222,8 @@ func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 			return err
 		}
 		for _, row := range ctrlRows {
-			var ev pendingControlEvent
-			if err := json.Unmarshal(row.Payload, &ev); err != nil {
-				return fmt.Errorf("read pending control event %s: %w", row.EventKey, err)
-			}
-			if ev.OutboxID != "" {
-				ids = append(ids, ev.OutboxID)
+			if ids, err = appendPendingControlEventID(ids, row.Payload, "pending control event "+row.EventKey); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -196,18 +231,40 @@ func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 	return ids, err
 }
 
+func collectLegacyPendingOutboxIDs(root, projectID string) ([]string, error) {
+	var ids []string
+	if err := forEachJSONFile(root, filepath.Join(root, "board", ".kander", "groups", serviceGroup, "outbox"), func(name string, data []byte) error {
+		var err error
+		ids, err = appendOutboxBatchIDs(ids, projectID, strings.TrimSuffix(name, ".json"), data, "legacy outbox "+name)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if err := forEachJSONFile(root, filepath.Join(root, "control", pendingControlEventsDir), func(name string, data []byte) error {
+		var err error
+		ids, err = appendPendingControlEventID(ids, data, "legacy pending control event "+name)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerGCReport) {
+	fail := func(err error) {
+		report.Events = &api.ServerGCEvents{Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}}}
+	}
 	maxRows, pinned, now := cmp.Or(g.eventMaxRows, DefaultEventMaxRows), uint64(0), g.now()
 	var err error
 	if g.events == nil {
 		if maxRows, pinned, err = loadOfflineEventRetention(ctx, g.data, now); err != nil {
-			report.Events = &api.ServerGCEvents{Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}}}
+			fail(err)
 			return
 		}
 	}
 	protectedIDs, err := collectPendingReplayOutboxIDs(g.data)
 	if err != nil {
-		report.Events = &api.ServerGCEvents{Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}}}
+		fail(err)
 		return
 	}
 	if g.events != nil && g.minPinnedEventSeq != nil {
@@ -217,8 +274,7 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 	var res eventstore.PruneResult
 	switch {
 	case g.events != nil:
-		res, err = g.events.prune(ctx, req)
-		if err == nil && !o.dryRun && res.Pruned > 0 {
+		if res, err = g.events.prune(ctx, req); err == nil && !o.dryRun && res.Pruned > 0 {
 			err = g.events.checkpoint(ctx)
 		}
 	case o.dryRun:
@@ -234,8 +290,7 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 }
 
 func pruneOfflineEvents(ctx context.Context, dataDir string, now func() time.Time, req eventstore.PruneRequest) (eventstore.PruneResult, error) {
-	path := filepath.Join(dataDir, "events.sqlite")
-	exists := false
+	path, exists := filepath.Join(dataDir, "events.sqlite"), false
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		found, err := fs.RegularFileExists(dataDir, path+suffix)
 		if err != nil {
@@ -254,9 +309,5 @@ func pruneOfflineEvents(ctx context.Context, dataDir string, now func() time.Tim
 		return eventstore.PruneResult{}, err
 	}
 	res, pruneErr := store.Prune(ctx, req)
-	closeErr := store.Close()
-	if pruneErr != nil {
-		return res, pruneErr
-	}
-	return res, closeErr
+	return res, cmp.Or(pruneErr, store.Close())
 }

@@ -168,14 +168,19 @@ func (p *project) stageOutboxBatch(tx *board.Tx, events []api.Event) error {
 	return p.stageOutboxBatchWithOptions(tx, "", events, false)
 }
 
+func (p *project) checkPublicationFault(stage string) error {
+	if p.server != nil && p.server.publicationFault != nil {
+		return p.server.publicationFault(stage)
+	}
+	return nil
+}
+
 func (p *project) stageOutboxBatchWithOptions(tx *board.Tx, customOpID string, events []api.Event, resetProject bool) error {
 	if len(events) == 0 {
 		return nil
 	}
-	if p.server != nil && p.server.publicationFault != nil {
-		if err := p.server.publicationFault("outbox-stage"); err != nil {
-			return err
-		}
+	if err := p.checkPublicationFault("outbox-stage"); err != nil {
+		return err
 	}
 	for i := range events {
 		if err := validateStagedEvent(events[i]); err != nil {
@@ -305,11 +310,9 @@ func (p *project) drainOutbox() {
 		p.outboxPending = false
 		return
 	}
-	if fault := p.server.publicationFault; fault != nil {
-		if err := fault("outbox-before-drain"); err != nil {
-			p.log().Error("outbox drain interrupted before read", "error", err)
-			return
-		}
+	if err := p.checkPublicationFault("outbox-before-drain"); err != nil {
+		p.log().Error("outbox drain interrupted before read", "error", err)
+		return
 	}
 	var rows []board.StoredOutboxEntry
 	if err := p.readTx(context.Background(), func(r *board.ReadTx) error {
@@ -348,11 +351,9 @@ func (p *project) drainOutbox() {
 				return
 			}
 		}
-		if fault := p.server.publicationFault; fault != nil {
-			if err := fault("outbox-before-unlink"); err != nil {
-				p.log().Error("outbox drain interrupted before unlink", "seq", row.Seq, "error", err)
-				return
-			}
+		if err := p.checkPublicationFault("outbox-before-unlink"); err != nil {
+			p.log().Error("outbox drain interrupted before unlink", "seq", row.Seq, "error", err)
+			return
 		}
 		if err := p.writeTx(context.Background(), func(tx *board.Tx) error { return tx.DeleteOutbox([]int64{row.Seq}) }); err != nil {
 			p.log().Error("remove drained outbox batch", "seq", row.Seq, "error", err)
@@ -392,10 +393,8 @@ func (p *project) stagePendingControlEvent(kind string, check pendingCommitCheck
 	if err != nil {
 		return "", err
 	}
-	if p.server.publicationFault != nil {
-		if err := p.server.publicationFault("pending-control-stage"); err != nil {
-			return "", err
-		}
+	if err := p.checkPublicationFault("pending-control-stage"); err != nil {
+		return "", err
 	}
 	if err := p.writeTx(context.Background(), func(tx *board.Tx) error {
 		_, err := tx.PutPendingControlEvent(key, payload)
@@ -413,10 +412,7 @@ func (p *project) discardPendingControlEvent(key string) {
 	if key == "" || p.store == nil {
 		return
 	}
-	_ = p.writeTx(context.Background(), func(tx *board.Tx) error {
-		_, err := tx.DeletePendingControlEvent(key)
-		return err
-	})
+	_ = p.writeTx(context.Background(), func(tx *board.Tx) error { _, err := tx.DeletePendingControlEvent(key); return err })
 }
 
 func (p *project) stageRegisterEvent(meta []registerMeta, info api.Project) (string, error) {
@@ -526,11 +522,9 @@ func (p *project) drainPendingControlEvents(allowDiscard bool) {
 			}
 			continue
 		}
-		if fault := p.server.publicationFault; fault != nil {
-			if err := fault("outbox-before-drain"); err != nil {
-				p.log().Error("pending control event drain interrupted before append", "key", row.EventKey, "error", err)
-				return
-			}
+		if err := p.checkPublicationFault("outbox-before-drain"); err != nil {
+			p.log().Error("pending control event drain interrupted before append", "key", row.EventKey, "error", err)
+			return
 		}
 		pending.Event.Data = compactEventData(pending.Event.Data)
 		if _, err := p.server.events.appendBatch(context.Background(), []eventstore.Record{{OutboxID: pending.OutboxID, Event: pending.Event}}); err != nil {
@@ -539,16 +533,11 @@ func (p *project) drainPendingControlEvents(allowDiscard bool) {
 			}
 			return
 		}
-		if fault := p.server.publicationFault; fault != nil {
-			if err := fault("outbox-before-unlink"); err != nil {
-				p.log().Error("pending control event drain interrupted before unlink", "key", row.EventKey, "error", err)
-				return
-			}
+		if err := p.checkPublicationFault("outbox-before-unlink"); err != nil {
+			p.log().Error("pending control event drain interrupted before unlink", "key", row.EventKey, "error", err)
+			return
 		}
-		if err := p.writeTx(context.Background(), func(tx *board.Tx) error {
-			_, err := tx.DeletePendingControlEvent(row.EventKey)
-			return err
-		}); err != nil {
+		if err := p.writeTx(context.Background(), func(tx *board.Tx) error { _, err := tx.DeletePendingControlEvent(row.EventKey); return err }); err != nil {
 			p.log().Error("remove drained pending control event", "key", row.EventKey, "error", err)
 		}
 	}

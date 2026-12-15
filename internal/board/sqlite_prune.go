@@ -424,3 +424,55 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 	slices.Sort(report.Tasks)
 	return report, nil
 }
+
+func (tx *Tx) RecoverArchivedWithdrawals() error {
+	paths, err := tx.ListGroupDocuments(reviewControlGroup, "exclusions/")
+	if err != nil || len(paths) == 0 {
+		return err
+	}
+	for _, p := range paths {
+		if !strings.HasSuffix(p, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "exclusions/"), ".json")
+		if !taskIDRe.MatchString(id) {
+			continue
+		}
+		var receipt pruneReceipt
+		foundReceipt, err := tx.readGroupJSON(pruneControlGroup, pruneReceiptName(id), &receipt)
+		if err != nil || !foundReceipt || receipt.Withdrawal != nil || len(receipt.Plans) != 1 {
+			continue
+		}
+		var ex ReviewExclusion
+		foundEx, err := tx.readGroupJSON(reviewControlGroup, p, &ex)
+		if err != nil || !foundEx || ex.Schema != 1 || ex.TaskID != id || ex.PlanID != receipt.Plans[0] {
+			continue
+		}
+		if !workflow.Allows(memberdelivery.LegacyWithdrawal{Present: true, Receipt: true, SameOriginal: true}) ||
+			!workflow.Allows(memberdelivery.RetainWithdrawal{Grouped: ex.TaskGroup != "", Archived: ex.State == "archived"}) {
+			continue
+		}
+		s, err := tx.Snapshot(id)
+		if err != nil || s.Entry.State != "archived" {
+			continue
+		}
+		row, foundRow, err := tx.GetTaskRow(id)
+		if err != nil || !foundRow || ex.ExclusionID == "" || ex.ExclusionID != row.OperationID {
+			continue
+		}
+		if !archiveDecisionMatches(s.Text, ex) || !exclusionMatchesCard(s, ReviewPlan{PlanID: ex.PlanID}, ex) {
+			continue
+		}
+		receipt.Schema, receipt.TaskID, receipt.Withdrawal = 1, id, &ex
+		if !receiptBindsWithdrawal(receipt, row.OperationID) {
+			continue
+		}
+		if err := tx.putGroupJSON(pruneControlGroup, pruneReceiptName(id), receipt); err != nil {
+			return err
+		}
+		if _, err := tx.DeleteGroupDocument(reviewControlGroup, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}

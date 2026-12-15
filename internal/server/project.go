@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -29,6 +28,7 @@ type project struct {
 	info                                            api.Project
 	root                                            string
 	dbPath                                          string
+	storeMu                                         sync.RWMutex
 	store                                           *board.Store
 	outboxPending                                   bool
 	outboxSeq, controlEventSeq, committedBindingRev atomic.Uint64
@@ -72,7 +72,21 @@ func (p *project) open() error {
 			}
 			p.server.maintenanceChanged = changed
 		} else {
-			return fmt.Errorf("project %s uses legacy v2-beta board/ layout; stop the server and run `kander server maintain --project %s --maintenance` to migrate it to SQLite", p.info.Name, p.info.Name)
+			return legacyV2BetaError(p.info.Name)
+		}
+	} else if hasDB && hasLegacyBoard {
+		pendingBackup, err := p.hasPendingV2BetaBackup()
+		if err != nil {
+			return err
+		}
+		if pendingBackup {
+			if req := p.server.maintenance; req != nil && req.Project == p.info.Name {
+				if err := p.finishV2BetaBackup(req.Acknowledged); err != nil {
+					return err
+				}
+			} else {
+				return legacyV2BetaError(p.info.Name)
+			}
 		}
 	}
 	store, err := board.OpenStore(p.dbPath)
@@ -80,8 +94,13 @@ func (p *project) open() error {
 		return err
 	}
 	store.WithClock(p.server.now)
+	p.storeMu.Lock()
 	p.store = store
+	p.storeMu.Unlock()
 	if p.server.maintenance == nil {
+		if err := p.writeTx(context.Background(), func(tx *board.Tx) error { return tx.RecoverArchivedWithdrawals() }); err != nil {
+			return err
+		}
 		if err := p.openBindingAudit(); err != nil {
 			return err
 		}

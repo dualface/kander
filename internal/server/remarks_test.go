@@ -44,14 +44,24 @@ func TestOnlineImportRoutesSourceRemarks(t *testing.T) {
 	}
 	h.Close()
 	const partitioned = "board_journal_partitioned"
-	if got := output.String(); strings.Count(got, `msg="board remark" code=`+partitioned) != 1 || len(fallback) != 0 {
-		t.Fatalf("source remark not routed to its instance: fallback %v, log:\n%s", fallback, got)
+	if got := output.String(); strings.Contains(got, `code=`+partitioned) || len(fallback) != 0 {
+		t.Fatalf("read-only v1 import must not run writable recovery remarks: fallback %v, log:\n%s", fallback, got)
 	}
-	if err := board.RecoverTransactions(source); err != nil {
+	info, err := s.projectByName("online")
+	if err != nil {
 		t.Fatal(err)
 	}
+	output.Reset()
+	board.EmitRemark(info.BoardPath, partitioned, "routed remark\n")
+	if got := output.String(); strings.Count(got, `msg="board remark" code=`+partitioned) != 1 || len(fallback) != 0 {
+		t.Fatalf("project remark not routed to its instance: fallback %v, log:\n%s", fallback, got)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	board.EmitRemark(info.BoardPath, partitioned, "fallback remark\n")
 	if !slices.Equal(fallback, []string{partitioned}) {
-		t.Fatalf("source remark sink outlived import: fallback %v", fallback)
+		t.Fatalf("project remark sink outlived Close: fallback %v", fallback)
 	}
 }
 
@@ -87,7 +97,15 @@ func TestStandaloneProjectOpenAndOfflineImportUseBoardRemark(t *testing.T) {
 	if _, err := s.ImportWithProgress(t.Context(), "offline", "", source, func(api.ImportProgress) {}); err != nil {
 		t.Fatal(err)
 	}
+	if len(fallback) != 0 {
+		t.Fatalf("read-only offline v1 import must not run writable recovery remarks: %v", fallback)
+	}
+	info, err := s.projectByName("offline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	board.EmitRemark(info.BoardPath, partitioned, "standalone remark\n")
 	if !slices.Equal(fallback, []string{partitioned}) {
-		t.Fatalf("offline import bypassed board.Remark: %v", fallback)
+		t.Fatalf("standalone project without Options.Remarks bypassed board.Remark: %v", fallback)
 	}
 }

@@ -493,3 +493,47 @@ func TestUploadOldServerReportsUpgrade(t *testing.T) {
 		}
 	}
 }
+
+func TestImportDoesNotModifyV1SourceAndRejectsPendingInSnapshot(t *testing.T) {
+	for _, phase := range []string{"recording", "prepared"} {
+		t.Run(phase, func(t *testing.T) {
+			source := v1Board(t)
+			pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-pending.json")
+			if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			pendingBytes := []byte(`{"id":"op-pending","phase":"` + phase + `"}`)
+			if err := os.WriteFile(pendingPath, pendingBytes, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, beforeDigest, err := snapshotTree(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			s, h := openTest(t, t.TempDir(), nil)
+			defer h.Close()
+			defer s.Close()
+
+			if _, err := s.Import("demo-local", "", source); err == nil {
+				t.Fatalf("local import with %s pending op must fail closed", phase)
+			}
+			if raw, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(raw, pendingBytes) {
+				t.Fatalf("local import must not modify or recover v1 pending file: err=%v raw=%q", err, raw)
+			}
+			if _, afterDigest, err := snapshotTree(source); err != nil || afterDigest != beforeDigest {
+				t.Fatalf("local import mutated v1 source tree: err=%v", err)
+			}
+
+			if _, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "demo-upload", From: source}); err == nil {
+				t.Fatalf("upload import with %s pending op must fail closed", phase)
+			}
+			if raw, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(raw, pendingBytes) {
+				t.Fatalf("upload import must not modify or recover v1 pending file: err=%v raw=%q", err, raw)
+			}
+			if _, afterDigest, err := snapshotTree(source); err != nil || afterDigest != beforeDigest {
+				t.Fatalf("upload import mutated v1 source tree: err=%v", err)
+			}
+		})
+	}
+}

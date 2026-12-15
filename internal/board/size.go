@@ -7,10 +7,8 @@ import (
 	"strings"
 )
 
-// IsDirectory reports storage form; Kind is populated with task size when the document is attached.
 func (e Entry) IsDirectory() bool { return !strings.HasSuffix(e.Path, ".md") }
 
-// storageKind preserves schema-1 transaction entry form encoding.
 func (e Entry) storageKind() string {
 	if e.IsDirectory() {
 		return "large"
@@ -40,8 +38,6 @@ func attachSize(e Entry, text string) Entry {
 	return e
 }
 
-// ValidateMutable rejects legacy file mutations and ambiguous sizes before any
-// launch, delivery or write side effect. Readers retain legacy compatibility.
 func ValidateMutable(e Entry, text string) error {
 	if _, err := taskSize(e, text); err != nil {
 		return err
@@ -52,7 +48,6 @@ func ValidateMutable(e Entry, text string) error {
 	return nil
 }
 
-// addSize preserves every existing byte, inserting only one canonical line.
 func addSize(text, size string) string {
 	if len(fieldLines(text, FieldSize)) > 0 {
 		return text
@@ -71,8 +66,7 @@ func addSize(text, size string) string {
 		}
 		return text[:end] + line + text[end:]
 	}
-	// Only a top-level parsed ATX H1 can anchor missing-TYPE metadata.
-	// Text resembling a heading inside code, lists or quotes is not an anchor.
+
 	source := []byte(text)
 	document := goldmark.DefaultParser().Parse(markdowntext.NewReader(source))
 	for node := document.FirstChild(); node != nil; node = node.NextSibling() {
@@ -100,13 +94,16 @@ func addSize(text, size string) string {
 	return line + text
 }
 
-// TaskSize is the size of a card: its SIZE line, or for a card without one
-// small for the file form and large for the directory form.
 func TaskSize(e Entry, text string) (string, error) { return taskSize(e, text) }
 
-// CardTextSize is the size of a directory card from its body text: its SIZE
-// line, or "large" when the card has no SIZE line. Invalid or duplicate SIZE
-// lines return board.size_invalid.
 func CardTextSize(text string) (string, error) {
 	return taskSize(Entry{Path: "card"}, text)
+}
+
+func EnsureEntrySize(e Entry, text string) (string, error) {
+	size, err := taskSize(e, text)
+	if err != nil {
+		return "", err
+	}
+	return addSize(text, size), nil
 }

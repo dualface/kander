@@ -62,6 +62,7 @@ type Options struct {
 	EventMaxRows           int64
 	MinPinnedEventSeq      func() uint64
 	resetEventsFault       func(stage, name string) error
+	migrationFault         func(stage string) error
 }
 
 type Server struct {
@@ -71,6 +72,7 @@ type Server struct {
 	openWorkers            sync.WaitGroup
 	maintenance            *maintenanceRequest
 	maintenanceChanged     int
+	migrationFault         func(stage string) error
 	importFault            func(string) error
 	documentLockWait       func()
 	importLockWait         time.Duration
@@ -148,7 +150,7 @@ func Open(o Options) (*Server, error) {
 		}
 	}()
 	s := &Server{
-		maintenance: o.maintenance, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks, hooksPolicy: o.HooksPolicy,
+		maintenance: o.maintenance, migrationFault: o.migrationFault, data: o.DataDir, ttl: o.TTL, renew: o.RenewInterval, log: o.Logger, clock: o.Now, version: o.Version, hooks: o.Hooks, hooksPolicy: o.HooksPolicy,
 		projects: map[string]*project{}, byName: map[string]string{}, shutdown: shutdown, shutdownCancel: shutdownCancel, startedAt: time.Now().UTC(),
 		openRetryDelay:       o.openRetryDelay,
 		openFault:            o.openFault,
@@ -311,10 +313,12 @@ func (s *Server) close() error {
 	s.sweepWorkers.Wait()
 	for _, p := range projects {
 		p.mu.Lock()
+		p.storeMu.Lock()
 		if p.store != nil {
 			err = errors.Join(err, p.store.Close())
 			p.store = nil
 		}
+		p.storeMu.Unlock()
 		p.mu.Unlock()
 		p.releaseRemarks()
 	}
@@ -550,7 +554,7 @@ func (s *Server) register(req api.RegisterProject, meta ...registerMeta) (api.Pr
 	if u := s.unopened[api.ProjectID(req.Name)]; u != nil && u.info.Name == req.Name {
 		ev := baseEv
 		ev.Unopened = true
-		_, err := s.decideRegisterNew(ev, req, unopenedError(u.info.Name))
+		_, err := s.decideRegisterNew(ev, req, unopenedProjectError(u))
 		return api.Project{}, false, err
 	}
 	id := projectIDFor(req.Name)
@@ -684,7 +688,7 @@ func (s *Server) project(id string) (*project, error) {
 	p, ok := s.projects[id]
 	if !ok {
 		if u := s.unopened[id]; u != nil {
-			return nil, unopenedError(u.info.Name)
+			return nil, unopenedProjectError(u)
 		}
 		return nil, apiError(api.CodeNotFound, "project "+id+" does not exist")
 	}
@@ -697,7 +701,7 @@ func (s *Server) projectByName(name string) (api.Project, error) {
 	id, ok := s.byName[name]
 	if !ok {
 		if u := s.unopened[api.ProjectID(name)]; u != nil && u.info.Name == name {
-			return api.Project{}, unopenedError(name)
+			return api.Project{}, unopenedProjectError(u)
 		}
 		return api.Project{}, apiError(api.CodeNotFound, "project "+name+" is not registered")
 	}

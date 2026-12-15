@@ -155,13 +155,10 @@ func writeBoardUpload(ctx context.Context, dst io.Writer, req api.ImportRequest,
 	progress := newImportEmitter(report)
 	defer progress.stop()
 	progress.phase(api.ImportPhaseLock)
-	if err := checkNoPendingV1Operations(req.From); err != nil {
-		return err
-	}
-	if err := board.RecoverTransactionsContext(ctx, req.From); err != nil {
-		return fmt.Errorf("recover the source board first: %w", err)
-	}
 	return board.WithImportSnapshot(ctx, req.From, func() error {
+		if err := checkNoPendingV1Operations(req.From); err != nil {
+			return err
+		}
 		limits := clientUploadLimits()
 		progress.phase(api.ImportPhaseScan)
 		tree, err := scanImportTree(ctx, req.From, progress.counter(api.ImportPhaseScan, 0), true)

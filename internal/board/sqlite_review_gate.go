@@ -12,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewfindings"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 	"github.com/dualface/kander/v2/internal/workflow"
@@ -244,38 +245,49 @@ func (r *ReadTx) runFindingsTx(run ReviewRun) (ReviewFindings, error) {
 	if err != nil {
 		return ReviewFindings{}, err
 	}
-	switch run.FindingsSchema {
-	case FindingsSchemaReceiver:
-		var interp ReviewInterpretation
-		found, err := r.readGroupJSON(reviewControlGroup, interpretationName(run.RunID), &interp)
+	var interpretation ReviewInterpretation
+	var interpreted bool
+	if run.FindingsSchema == FindingsSchemaReceiver {
+		found, err := r.readGroupJSON(reviewControlGroup, interpretationName(run.RunID), &interpretation)
 		if err != nil {
 			return ReviewFindings{}, err
 		}
-		if !found {
-			return ReviewFindings{}, errInterpretationPending
-		}
-		if err := validateInterpretation(interp, run, report); err != nil {
-			return ReviewFindings{}, err
-		}
-		return interp.Findings, nil
-	default:
-		f, err := ParseReviewFindings(report)
-		if err != nil {
-			var interp ReviewInterpretation
-			found, iErr := r.readGroupJSON(reviewControlGroup, interpretationName(run.RunID), &interp)
-			if iErr != nil {
-				return ReviewFindings{}, iErr
+		if found {
+			if err := validateInterpretation(interpretation, run, report); err != nil {
+				return ReviewFindings{}, err
 			}
-			if found {
-				if err := validateInterpretation(interp, run, report); err != nil {
-					return ReviewFindings{}, err
-				}
-				return interp.Findings, nil
-			}
-			return ReviewFindings{}, errInterpretationPending
+			interpreted = true
 		}
-		return f, nil
 	}
+	facts, findings, parseErr := reportFindingsFacts(report)
+	facts.interp = interpreted
+	var mapping LegacyFindingMap
+	if findingsSchemaOf(run) == reviewfindings.SchemaLegacy && !facts.structured {
+		exists, err := r.readGroupJSON(reviewControlGroup, "runs/"+run.RunID+"/legacy-map.json", &mapping)
+		if err != nil {
+			return ReviewFindings{}, err
+		}
+		if exists {
+			if mapping.RunID != run.RunID {
+				return ReviewFindings{}, reviewError("legacy map run")
+			}
+			if err := validateLegacyMap(mapping, report); err != nil {
+				return ReviewFindings{}, err
+			}
+			facts.legacy = true
+		}
+	}
+	v := reviewFindingsView{state: projectReviewFindings(run, facts), findings: findings, parseErr: parseErr}
+	switch {
+	case facts.interp:
+		v.findings = interpretation.Findings
+	case facts.legacy:
+		v.findings = mapping.Findings
+	}
+	if !v.available() {
+		return ReviewFindings{}, v.unavailable()
+	}
+	return v.findings, nil
 }
 
 func (r *ReadTx) validateFindingLineageTx(run ReviewRun, f ReviewFindings) error {

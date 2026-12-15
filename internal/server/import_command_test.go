@@ -301,11 +301,11 @@ func TestImportCommandTellsAnInterruptedOnlineImportToCheckTheResult(t *testing.
 	}
 	release()
 	p, _ := s.project(mustProject(t, s, "demo"))
-	waitFor(t, importSettled(p), "the server to finish the import")
+	waitFor(t, importSettled(p), "the server to settle the canceled import")
 
 	again, err := s.Import("demo", "", source)
-	if err != nil || !again.Existing || again.Tasks != 2 {
-		t.Fatalf("rerun: %+v %v", again, err)
+	if err != nil || again.Existing || again.Tasks != 2 {
+		t.Fatalf("rerun after rollback: %+v %v", again, err)
 	}
 }
 

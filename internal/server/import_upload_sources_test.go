@@ -9,45 +9,21 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// A remote import target that cannot be reached names the server.url sources
-// through config.WithServerURLSources; the code stays.
 func TestRemoteImportUnreachableNamesServerURLSources(t *testing.T) {
 	t.Setenv(config.EnvLangCLI, "1")
 	t.Setenv(config.EnvLang, "en")
 	const target = "http://boards.example.invalid"
 	refused := errors.New("connect: connection refused")
-	previousRemark := board.Remark
-	t.Cleanup(func() { board.Remark = previousRemark })
-	// internal/cli, which this test binary does not link, routes board remarks this way.
-	board.Remark = command.Notify
-	// The connection fails only after the source board recovery made its remark, so that
-	// every run covers a remark made before the command reports the error object.
-	partitioned := make(chan struct{})
-	markPartitioned := sync.OnceFunc(func() { close(partitioned) })
-	route := board.Remark
-	board.Remark = func(code, text string) {
-		route(code, text)
-		if code == "board_journal_partitioned" {
-			markPartitioned()
-		}
-	}
 	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
-		select {
-		case <-partitioned:
-		case <-time.After(10 * time.Second):
-			t.Error("no board_journal_partitioned remark within 10s")
-		}
+		command.Notify("upload_probe", "unreachable target")
 		return nil, refused
 	}}
 	client.SetDefaultTransport(transport)
@@ -83,7 +59,10 @@ func TestRemoteImportUnreachableNamesServerURLSources(t *testing.T) {
 	if out.Error.Message != want || out.Error.Code != code {
 		t.Fatalf("code=%s want %s\nmessage:\n%s\nwant:\n%s", out.Error.Code, code, out.Error.Message, want)
 	}
-	if !slices.ContainsFunc(out.Notices, func(n command.Notice) bool { return n.Code == "board_journal_partitioned" }) {
+	if !slices.ContainsFunc(out.Notices, func(n command.Notice) bool { return n.Code == "upload_probe" }) {
 		t.Fatalf("notices=%+v", out.Notices)
+	}
+	if slices.ContainsFunc(out.Notices, func(n command.Notice) bool { return n.Code == "board_journal_partitioned" }) {
+		t.Fatalf("read-only upload import emitted writable recovery remark: notices=%+v", out.Notices)
 	}
 }

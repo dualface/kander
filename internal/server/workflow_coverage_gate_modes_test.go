@@ -740,7 +740,7 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"migrate.go", `importPreparedSource`, 24, 0, map[string][]string{
+	{"migrate.go", `importPreparedSource`, 29, 0, map[string][]string{
 		"import/stage": {
 			`errors.As(err, &be) && be.Code == "board.transaction_pending"`,
 			`ctx.Err() != nil`,

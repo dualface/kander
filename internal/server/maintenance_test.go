@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -360,4 +362,295 @@ func TestOfflineMaintenanceInstanceNeverEnablesDomainRequests(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("offline domain read was served: %d %s", response.Code, response.Body.String())
 	}
+}
+
+func TestV2BetaMigrationSingleFileSmallCardPreservesSizeAndCompletesWithSummary(t *testing.T) {
+	dataDir := t.TempDir()
+	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
+	boardDir := filepath.Join(projectRoot(dataDir, "legacy"), "board")
+	smallTarget, err := board.NewTask(boardDir, "chore", "legacy-small", "Legacy small single-file task", "en", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallID := filepath.Base(smallTarget)
+	snap, err := board.ReadSnapshot(boardDir, smallID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(snap.Text, "<FILL_IN>", "filled")
+	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\n", 1)
+	text = strings.Replace(text, "## SUMMARY\n", "## SUMMARY\n\nCompleted using SUMMARY without report.md.\n", 1)
+	if err := board.UpdateDocument(boardDir, smallID, board.UpdateOptions{Document: "spec.md", Text: text, ExpectedRevision: snap.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{"todo", "working"} {
+		view, err := board.LoadBoard(boardDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := board.Locate(view, smallID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := board.MoveOptions{}
+		if st == "working" {
+			opts.Owner = "codex"
+		}
+		if _, err := board.MoveWithOptions(entry, boardDir, st, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err = board.ReadSnapshot(boardDir, smallID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyNoSize := strings.Replace(snap.Text, "- SIZE: small\n", "", 1)
+	if strings.Contains(legacyNoSize, "- SIZE:") {
+		t.Fatalf("failed to strip SIZE line from legacy fixture:\n%s", legacyNoSize)
+	}
+	if err := os.RemoveAll(filepath.Join(boardDir, "working", smallID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(boardDir, "working", smallID+".md"), []byte(legacyNoSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+	if err != nil {
+		t.Fatalf("maintain --maintenance: %v", err)
+	}
+	if res.ChangedTasks != 2 {
+		t.Fatalf("ChangedTasks = %d, want 2", res.ChangedTasks)
+	}
+
+	dbPath := filepath.Join(projectRoot(dataDir, "legacy"), board.ProjectStoreFilename)
+	if err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+		snap, err := r.Snapshot(smallID)
+		if err != nil {
+			return err
+		}
+		if snap.Entry.Kind != "small" {
+			t.Fatalf("migrated single-file card Kind = %q, want small: %+v", snap.Entry.Kind, snap.Entry)
+		}
+		if !strings.Contains(snap.Text, "SIZE: small") {
+			t.Fatalf("migrated single-file spec missing SIZE: small:\n%s", snap.Text)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, endpoint := openTest(t, dataDir, nil)
+	defer reopened.Close()
+	defer endpoint.Close()
+	conn, err := client.New(endpoint.URL, "small-check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := conn.Project(legacyInfo.ID)
+	grant, err := proj.Takeover(t.Context(), "", smallID, api.ClaimRequest{
+		BranchMode: "main-develop", ClientID: "small-check", ExecutionID: "exec-small", Owner: "codex", Decision: "user:migration",
+	})
+	if err != nil {
+		t.Fatalf("takeover migrated single-file small card: %v", err)
+	}
+	proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+	cwd := t.TempDir()
+	plan := map[string]any{
+		"schema": 1, "sealed": true, "plan_id": "plan-" + smallID, "policy_revision": 1,
+		"author": "codex", "basis": "small card completion test", "cwd": cwd, "report_language": "en",
+		"task_ids": []string{smallID},
+		"batches": []map[string]any{{
+			"batch_id": "batch-" + smallID, "task_ids": []string{smallID},
+			"base": "N/A", "target_commit": "N/A",
+			"requirements": map[string]string{"PMQA": "N/A: test", "Security": "N/A: test"},
+		}},
+	}
+	if _, err := proj.ReviewPlan(t.Context(), "", plan, &proof); err != nil {
+		t.Fatal(err)
+	}
+	aggRaw, err := proj.ReviewAggregate(t.Context(), "", "batch-"+smallID, &proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view board.ReviewBatchView
+	if err := json.Unmarshal(aggRaw, &view); err != nil {
+		t.Fatal(err)
+	}
+	closeReq := board.ReviewCloseRequest{
+		BatchID: view.Batch.BatchID, ExpectedRevision: view.Batch.Revision,
+		ViewHash: board.ReviewViewDigest(view), Author: "codex",
+		Roles: map[string]board.ReviewRoleConclusion{}, ResolvedFailures: map[string]string{},
+		Opinions: []board.ReviewOpinion{},
+	}
+	edges, _, err := board.ReviewClosureEdges(view, closeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := board.ReviewGitEvidence{
+		CWD: cwd, Head: "N/A", NotApplicable: "test", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges,
+	}
+	if _, err := proj.ReviewClose(t.Context(), "", map[string]any{"request": closeReq, "evidence": evidence}, &proof); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proj.RecordResiduals(t.Context(), "", smallID, api.ResidualRecord{None: true, RecordedBy: "codex"}, &proof); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := proj.Move(t.Context(), "", smallID, api.Move{State: "done", Result: "completed"}, &proof)
+	if err != nil {
+		t.Fatalf("completing migrated single-file small card with SUMMARY must succeed without report.md: %v", err)
+	}
+	if moved.State != "done" || !strings.Contains(moved.Text, "SIZE: small") {
+		t.Fatalf("moved card = %+v, want state=done with SIZE: small", moved)
+	}
+}
+
+func TestV2BetaMigrationResumesInterruptedBackup(t *testing.T) {
+	dataDir := t.TempDir()
+	legacyInfo, taskID, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
+	opts := maintenanceOptions(dataDir)
+	opts.migrationFault = func(step string) error {
+		if step == "before-backup-rename" {
+			return errors.New("simulated crash before backup rename")
+		}
+		return nil
+	}
+	if _, err := Maintain(opts, "legacy", true); err == nil || !strings.Contains(err.Error(), "simulated crash before backup rename") {
+		t.Fatalf("expected simulated crash error, got %v", err)
+	}
+
+	root := projectRoot(dataDir, "legacy")
+	dbPath := filepath.Join(root, board.ProjectStoreFilename)
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("project.sqlite should exist after partial migration: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "board")); err != nil {
+		t.Fatalf("legacy board dir should still exist before backup rename: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "board.v2-legacy")); !os.IsNotExist(err) {
+		t.Fatalf("board.v2-legacy should not exist yet: %v", err)
+	}
+	if err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+		state, found, err := r.GetMeta(v2BetaMigrationMetaKey)
+		if err != nil || !found || state != v2BetaMigrationPendingBackup {
+			t.Fatalf("migration state = %q found=%t err=%v, want %q", state, found, err, v2BetaMigrationPendingBackup)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, err := Open(maintenanceOptions(dataDir))
+	if err != nil {
+		t.Fatalf("Server.Open must isolate pending-backup project: %v", err)
+	}
+	_, openErr := s1.project(legacyInfo.ID)
+	if !api.IsCode(openErr, api.CodeNotReady) || !strings.Contains(openErr.Error(), "kander server maintain --project legacy --maintenance") {
+		_ = s1.Close()
+		t.Fatalf("pending-backup project must fail closed with maintain command, got %v", openErr)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Maintain(maintenanceOptions(dataDir), "legacy", true)
+	if err != nil {
+		t.Fatalf("resuming maintain --maintenance must succeed: %v", err)
+	}
+	if res.Project.ID != legacyInfo.ID || res.ChangedTasks != 0 || res.Snapshot == "" {
+		t.Fatalf("resumed MaintenanceResult = %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(root, "board.v2-legacy")); err != nil {
+		t.Fatalf("board.v2-legacy must exist after resumed migration: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "board")); !os.IsNotExist(err) {
+		t.Fatalf("legacy board dir must be moved aside after resumed migration: %v", err)
+	}
+	if err := board.WithReadOnlySnapshot(dbPath, func(r *board.ReadTx) error {
+		state, found, err := r.GetMeta(v2BetaMigrationMetaKey)
+		if err != nil || !found || state != v2BetaMigrationDone {
+			t.Fatalf("migration state = %q found=%t err=%v, want %q", state, found, err, v2BetaMigrationDone)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, endpoint := openTest(t, dataDir, nil)
+	defer reopened.Close()
+	defer endpoint.Close()
+	conn, err := client.New(endpoint.URL, "post-resume")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := conn.Project(legacyInfo.ID).Show(t.Context(), taskID)
+	if err != nil || got.TaskID != taskID {
+		t.Fatalf("post-resume show: %+v err=%v", got, err)
+	}
+}
+
+func TestLegacyProjectHTTPNotReadyIncludesMaintainCommand(t *testing.T) {
+	dataDir := t.TempDir()
+	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dataDir, "legacy")
+	s, endpoint := openTest(t, dataDir, nil)
+	defer s.Close()
+	defer endpoint.Close()
+
+	conn, err := client.New(endpoint.URL, "http-caller")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCmd := "kander server maintain --project legacy --maintenance"
+	if _, err := conn.Project(legacyInfo.ID).List(t.Context(), ""); !api.IsCode(err, api.CodeNotReady) || !strings.Contains(err.Error(), wantCmd) {
+		t.Fatalf("HTTP list on legacy project = %v, want not_ready with %q", err, wantCmd)
+	}
+	if _, err := conn.Register(t.Context(), "legacy", ""); !api.IsCode(err, api.CodeNotReady) || !strings.Contains(err.Error(), wantCmd) {
+		t.Fatalf("HTTP register on legacy project = %v, want not_ready with %q", err, wantCmd)
+	}
+	if _, err := conn.ProjectByName(t.Context(), "legacy"); !api.IsCode(err, api.CodeNotReady) || !strings.Contains(err.Error(), wantCmd) {
+		t.Fatalf("HTTP project lookup on legacy project = %v, want not_ready with %q", err, wantCmd)
+	}
+}
+
+func TestConcurrentCloseWithTaskAccessAndCheck(t *testing.T) {
+	s, endpoint := openTest(t, t.TempDir(), nil)
+	defer endpoint.Close()
+	info, _, err := s.register(api.RegisterProject{Name: "race-demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := client.New(endpoint.URL, "race-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := conn.Project(info.ID).NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "race-task", Title: "Race task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			<-start
+			for range 50 {
+				_, _ = s.TaskAccess(t.Context(), info.ID, created.TaskID)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			for range 30 {
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+info.ID+"/check", nil)
+				req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+				rec := httptest.NewRecorder()
+				s.Handler().ServeHTTP(rec, req)
+			}
+		})
+	}
+	close(start)
+	time.Sleep(5 * time.Millisecond)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Server.Close failed under concurrent TaskAccess/check: %v", err)
+	}
+	wg.Wait()
 }

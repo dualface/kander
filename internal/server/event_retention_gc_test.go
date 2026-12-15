@@ -682,3 +682,118 @@ func TestCollectPendingReplayOutboxIDsToleratesConcurrentControlDirRemoval(t *te
 	close(stop)
 	wg.Wait()
 }
+
+func TestEventRetentionProtectsLegacyBoardOutboxAndFailsClosed(t *testing.T) {
+	f := newGCFixture(t)
+	dir := f.s.data
+	p := f.project("healthy")
+	if _, err := p.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "old-healthy", Title: "Old healthy"}); err != nil {
+		t.Fatal(err)
+	}
+	f.http.Close()
+	if err := f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyInfo, _, _ := seedLegacyV2BetaProject(t, dir, "legacy")
+	wantBoardOutboxID := legacyInfo.ID + ":op1:0"
+	wantControlOutboxID := legacyInfo.ID + ":register:1"
+
+	ids, err := collectPendingReplayOutboxIDs(dir)
+	if err != nil {
+		t.Fatalf("collectPendingReplayOutboxIDs(legacy): %v", err)
+	}
+	foundBoard, foundControl := false, false
+	for _, id := range ids {
+		if id == wantBoardOutboxID {
+			foundBoard = true
+		}
+		if id == wantControlOutboxID {
+			foundControl = true
+		}
+	}
+	if !foundBoard || !foundControl {
+		t.Fatalf("legacy pending outbox IDs = %v, want %q and %q", ids, wantBoardOutboxID, wantControlOutboxID)
+	}
+
+	es, err := eventstore.Open(dir, f.clock.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyEv := api.Event{
+		At:          f.clock.now(),
+		ProjectID:   legacyInfo.ID,
+		ProjectName: legacyInfo.Name,
+		Kind:        api.EventTaskChanged,
+		Type:        api.EventTypeTaskCreated,
+		SubjectKind: "task",
+		SubjectID:   "20261201-legacy-task",
+		TaskID:      "20261201-legacy-task",
+		Source:      "api",
+	}
+	if _, err := es.AppendBatch(t.Context(), []eventstore.Record{
+		{OutboxID: wantBoardOutboxID, Event: legacyEv},
+		{OutboxID: wantControlOutboxID, Event: legacyEv},
+	}); err != nil {
+		_ = es.Close()
+		t.Fatal(err)
+	}
+	if err := es.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	f.clock.advance(10 * 24 * time.Hour)
+	offline, err := OpenOfflineGC(dir, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline.run.now = f.clock.now
+	report, err := offline.Run(t.Context(), api.ServerGCRequest{
+		DryRun:    false,
+		OlderThan: (7 * 24 * time.Hour).String(),
+		LogKeep:   64 << 20,
+	})
+	if cerr := offline.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err != nil || report.Events == nil {
+		t.Fatalf("offline GC with legacy outbox: report=%+v err=%v", report, err)
+	}
+
+	es2, err := eventstore.Open(dir, f.clock.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hist, err := es2.QueryHistory(t.Context(), eventstore.HistoryRequest{ProjectID: legacyInfo.ID, Order: "asc", Limit: 20})
+	if cerr := es2.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err != nil || len(hist.Events) != 2 {
+		t.Fatalf("legacy pending outbox events must be retained by GC, got %d events (err=%v)", len(hist.Events), err)
+	}
+
+	badOutbox := filepath.Join(projectRoot(dir, "legacy"), "board", ".kander", "groups", serviceGroup, "outbox", "00000000000000000001-op1.json")
+	if err := os.WriteFile(badOutbox, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collectPendingReplayOutboxIDs(dir); err == nil {
+		t.Fatal("expected collectPendingReplayOutboxIDs to fail closed on damaged legacy outbox")
+	}
+
+	offline2, err := OpenOfflineGC(dir, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline2.run.now = f.clock.now
+	failClosed, err := offline2.Run(t.Context(), api.ServerGCRequest{
+		DryRun:    false,
+		OlderThan: (7 * 24 * time.Hour).String(),
+		LogKeep:   64 << 20,
+	})
+	if cerr := offline2.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err != nil || failClosed.Events == nil || failClosed.Events.Pruned != 0 || len(failClosed.Events.Kept) == 0 {
+		t.Fatalf("damaged legacy outbox must fail closed and prune 0 events, got %+v err=%v", failClosed.Events, err)
+	}
+}

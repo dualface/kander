@@ -164,7 +164,7 @@ var workflowEffectPaths = map[string][]string{
 		"call s.decideRegisterNew @ after 2 / if !nameValid / _, err := s.decideRegisterNew(baseEv, req, apiError(api.CodeInvalidRequest, \"invalid project name: \"+api.ProjectNameRule))",
 		"call s.decideRegisterNew @ after 3 / if s.closing.Load() / _, err := s.decideRegisterNew(ev, req, closingError())",
 		"call s.bindRepository @ after 4 / if ok / return s.bindRepository(p, req, meta...)",
-		"call s.decideRegisterNew @ after 5 / if u != nil && u.info.Name == req.Name / _, err := s.decideRegisterNew(ev, req, unopenedError(u.info.Name))",
+		"call s.decideRegisterNew @ after 5 / if u != nil && u.info.Name == req.Name / _, err := s.decideRegisterNew(ev, req, unopenedProjectError(u))",
 		"call s.decideRegisterNew @ after 6 / if ok / _, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, \"project \"+req.Name+\" derives ID \"+id+\", which project \"+other.info.Name+\" already uses\"))",
 		"call s.decideRegisterNew @ after 7 / if other != nil / _, err := s.decideRegisterNew(ev, req, apiError(api.CodeProjectMismatch, \"project \"+req.Name+\" derives ID \"+id+\", which project \"+other.info.Name+\" already uses\"))",
 		"call s.decideRegisterNew @ after 8 / if err != nil / _, err = s.decideRegisterNew(ev, req, err)",
@@ -211,7 +211,7 @@ var workflowEffectPaths = map[string][]string{
 		"call s.streamImport @ after 13 / if strings.Contains(r.Header.Get(\"Accept\"), api.ImportStreamType) / return s.streamImport(w, r, run)",
 	},
 	"migrate.go importPreparedSource": {
-		"call board.ReadV1Directory @ after 4 / after 1 / s, err := board.ReadV1Directory(ctx, source, progress.counter(api.ImportPhaseScan, 0))",
+		"call board.ReadV1Directory @ after 4 / after 2 / s, err := board.ReadV1Directory(ctx, source, progress.counter(api.ImportPhaseScan, 0))",
 		"call p.readImportRecordTx @ after 8 / callback p.writeTx / after 1 / previous, err := p.readImportRecordTx(&tx.ReadTx, snapshotKey)",
 		"call planSQLiteImport @ after 8 / callback p.writeTx / after 3 / plan, err := planSQLiteImport(&tx.ReadTx, snap, req.SkipConflicts)",
 	},

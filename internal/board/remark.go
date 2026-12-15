@@ -7,9 +7,6 @@ import (
 	"sync"
 )
 
-// Remark reports a note of a board operation that is not an error: text is ready to print, and
-// code names the kind for a caller that wants it structured. The default writes text to
-// stderr; the command layer replaces it so that --json carries the note as a notice.
 var Remark = func(_, text string) { _, _ = os.Stderr.WriteString(text) }
 
 type remarkRoute struct {
@@ -21,9 +18,6 @@ var (
 	remarkRoutes = make(map[string][]*remarkRoute)
 )
 
-// RouteRemarks sends remarks for a board to sink until the returned function
-// is called. The newest remaining registration wins. Calls already in flight
-// may finish after release.
 func RouteRemarks(root string, sink func(code, text string)) (release func()) {
 	root = filepath.Clean(root)
 	route := &remarkRoute{sink: sink}
@@ -43,6 +37,10 @@ func RouteRemarks(root string, sink func(code, text string)) (release func()) {
 			}
 		}
 	}
+}
+
+func EmitRemark(root, code, text string) {
+	remark(root, code, text)
 }
 
 func remark(root, code, text string) {
