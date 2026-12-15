@@ -20,7 +20,7 @@ func (s *subscription) readRemote(ctx context.Context) (subscriptionFacts, error
 		}
 	}
 	for _, reference := range s.opts.Watch {
-		if taskGroupRe.MatchString(reference) {
+		if board.ValidTaskGroup(reference) {
 			query.Groups = append(query.Groups, reference)
 		}
 	}
@@ -50,6 +50,7 @@ func (s *subscription) readRemote(ctx context.Context) (subscriptionFacts, error
 	s.cursor = snapshot.Cursor
 	return facts, nil
 }
+
 func remoteObservation(id string, facts subscriptionFacts) Report {
 	text, _ := facts.scanned.Document(id)
 	entry := facts.scanned.Entries[id]
@@ -59,6 +60,7 @@ func remoteObservation(id string, facts subscriptionFacts) Report {
 	result.ObservedAt, _ = time.Parse(time.RFC3339Nano, agent.ObservedAt)
 	return result
 }
+
 func changedClaims(previous, current subscriptionFacts) []string {
 	var changed []string
 	for _, id := range current.monitored {
