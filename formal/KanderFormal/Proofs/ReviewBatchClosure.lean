@@ -5,9 +5,6 @@ import KanderFormal.Proofs.ReviewObligationModel
 import KanderFormal.Proofs.NormalGroup
 import KanderFormal.EvalLemmas
 
-/-! Review batch closure in plan order. A batch view uses the service's
-single-slot aggregate kernel. Closing uses the slot of the batch in the full
-plan, with a separate spare slot in the service projection. -/
 namespace KanderFormal.Proofs.ReviewBatchClosure
 open KanderFormal Machines.ReviewPlan ReviewBatchDispositions
 
@@ -19,7 +16,6 @@ structure Batch where
   target : String
   revision : Nat
   members : List Nat
-  /-- Role names and requirements in canonical key order. -/
   requirements : List (ReviewCycle.Role × String)
   language : String
   deriving DecidableEq
@@ -32,8 +28,6 @@ structure Receipt where
   verified : Bool
   originals : ReviewCycle.Conclusions
 
-/-- Receipts are read starting with the immediate predecessor. Each verified
-closure contains the frozen batch that identifies the next predecessor. -/
 def predecessors (b : Batch) : List Receipt → Bool
   | [] => b.previous == ""
   | r :: rs => b.previous != "" &&
@@ -41,13 +35,12 @@ def predecessors (b : Batch) : List Receipt → Bool
         r.batch.plan == b.plan, r.batch.target == b.base] &&
       r.verified && predecessors r.batch rs
 
-/-- A damaged closure anywhere on the predecessor chain rejects the read. -/
 theorem damaged_history (bad : r ∈ rs) (damaged : r.verified = false) : predecessors b rs = false := by
   induction rs generalizing b with
   | nil => contradiction
   | cons head tail ih =>
-    rcases List.mem_cons.mp bad with eq | later
-    · subst head; simp [predecessors, damaged]
+    rcases List.mem_cons.mp bad with rfl | later
+    · simp [predecessors, damaged]
     · simp [predecessors, ih later (b := head.batch)]
 
 structure ViewRun where
@@ -87,8 +80,6 @@ structure Request where
   viewDigest : String
   author : String
 
-/-- Checks produced by the role, Git, current-cycle and plan-copy validators
-for this batch. Their correctness is independent of its position in the plan. -/
 structure Materials where
   runs : List ViewRun
   digest : String
@@ -132,16 +123,12 @@ theorem close_slot (p : Plan) (slot : Nat) (inCount : slot < p.count)
     f, a, lt, count, notE, tt, allArgs, bindArgs, Ty.conforms, STy.conforms, natV, boolV,
     Nat.le_of_lt inside, Plan.state, lookup, eval, evalCmp, arrGet, boolNot, boolAnd, inCount,
     evalAssigns, arrPut, inside, fieldClosed, applyUpdates, mark, List.map_set]
-  constructor
-  · simpa [inside] using unclosed
-  · intro v hv
-    change v ∈ (p.closed.map boolV).set slot (boolV true) at hv
-    rw [← List.map_set] at hv
-    obtain ⟨v, _, rfl⟩ := List.mem_map.mp hv
-    rfl
+  refine ⟨by simpa [inside] using unclosed, fun v hv => ?_⟩
+  change v ∈ (p.closed.map boolV).set slot (boolV true) at hv
+  rw [← List.map_set] at hv
+  obtain ⟨_, _, rfl⟩ := List.mem_map.mp hv
+  rfl
 
-/-- Slots outside the active count may remain open, including the spare slot
-in the board's kernel projection. Every actual batch must be closed. -/
 theorem closed_query (p : Plan) (sealed : p.sealed = true)
     (complete : ∀ i, i < p.count → p.closed[i]? = some true) :
     NormalGroup.closed p.state = true := by
@@ -149,15 +136,11 @@ theorem closed_query (p : Plan) (sealed : p.sealed = true)
   let env : Env := ⟨reviewPlanMachine, params, p.state, [], []⟩
   let body := notE (.aget (f "closed") (.bvar 0))
   have seen : eval env (.any (nat 0) count body) =
-      some (boolV ((indexRange 0 p.count).any fun _ => false)) := by
-    apply eval_any (g := fun _ => false) (by rfl) (by rfl)
-    intro i _ hi
-    have h := complete i hi
-    simp [env, body, notE, f, Plan.state, eval, lookup, arrGet, h, boolV, natV, boolNot]
+      some (boolV ((indexRange 0 p.count).any fun _ => false)) :=
+    eval_any (g := fun _ => false) (by rfl) (by rfl) fun i _ hi => by
+      simp [env, body, notE, f, Plan.state, eval, lookup, arrGet, complete i hi, boolV, natV, boolNot]
   have all : eval env (notE (.any (nat 0) count body)) = some (boolV true) := by
-    have none : ((indexRange 0 p.count).any fun _ => false) = false := by
-      apply Bool.eq_false_iff.mpr
-      simp
+    have none : ((indexRange 0 p.count).any fun _ => false) = false := Bool.eq_false_iff.mpr (by simp)
     simpa [notE, none] using eval_not seen
   have q : (((reviewPlanMachine.queries.find? (fun q => q.name == "allClosed")).bind
       (evalQuery reviewPlanMachine params p.state)) == some (boolV true)) = true := by
@@ -167,8 +150,7 @@ theorem closed_query (p : Plan) (sealed : p.sealed = true)
   change ((true && (lookup "sealed" p.state == some (boolV true))) &&
     (((reviewPlanMachine.queries.find? (fun q => q.name == "allClosed")).bind
       (evalQuery reviewPlanMachine params p.state)) == some (boolV true))) = true
-  rw [h, q]
-  rfl
+  rw [h, q]; rfl
 
 def sealPlan (p : Plan) (cas assigned noDrop covered : Bool) :=
   step reviewPlanMachine (fun _ => p.closed.length) p.state
@@ -181,8 +163,6 @@ theorem seal_open (p : Plan) (openPlan : p.sealed = false) :
     openPlan, evalAssigns]
   rfl
 
-/-- The next batch names the previous receipt in the same plan at the exact
-base commit. A root names no predecessor. IDs are unique on the path. -/
 def Linked (b : Batch) (history : List Receipt) : Prop :=
   b.id ≠ "" ∧ (∀ r ∈ history, r.batch.id ≠ b.id) ∧
     match history with
@@ -196,11 +176,10 @@ inductive History : List Receipt → Prop
 private theorem read_history (h : History rs) (link : Linked b rs) : predecessors b rs = true := by
   induction h generalizing b with
   | root => simp [predecessors, link.2.2]
-  | @record rs prev _ prevLink originals ih =>
+  | @record rs prev _ prevLink _ ih =>
     obtain ⟨id, plan, base⟩ := link.2.2
-    have nonempty := prevLink.1
     have bound : PlanEvidence.accepts "closedBinding" [true, true, true, true] = true := by decide
-    simp [predecessors, id, plan, base, bound, nonempty, ih prevLink]
+    simp [predecessors, id, plan, base, bound, prevLink.1, ih prevLink]
 
 structure Entry where
   batch : Batch
@@ -236,9 +215,6 @@ theorem capacity_preserved (path : Closures p rs es final) : final.closed.length
   | stop => rfl
   | record _ _ ih => simpa [mark] using ih
 
-/-- After any verified prefix, the remaining regular batches close in order.
-Their publications, per-assignment ledgers and local close validations must
-hold. Predecessor closure is derived from the receipts produced on the path. -/
 theorem close_remaining {rs : List Receipt} {es : List Entry} (history : History rs)
     (inputs : Inputs rs es) (p : Plan) (count : p.count = rs.length + es.length)
     (room : p.count < p.closed.length) (prefixSlots : ∀ i, i < p.count →
@@ -248,28 +224,25 @@ theorem close_remaining {rs : List Receipt} {es : List Entry} (history : History
       (∀ i, i < final.count → final.closed[i]? = some true) := by
   induction inputs generalizing p with
   | @nil rs =>
-    refine ⟨p, .stop, rfl, rfl, rfl, fun i hi => ?_⟩
-    simp only [List.length_nil, Nat.add_zero] at count
-    simpa [show i < rs.length by omega] using prefixSlots i hi
+    exact ⟨p, .stop, rfl, rfl, rfl, fun i hi => by
+      simp only [List.length_nil, Nat.add_zero] at count
+      simpa [show i < rs.length by omega] using prefixSlots i hi⟩
   | @cons rs es e link author valid tail ih =>
     have inside : rs.length < p.count := by simp at count; omega
-    have wasOpen : p.closed[rs.length]? = some false := by simpa using prefixSlots _ inside
-    have act := close_slot p rs.length inside (Nat.le_of_lt room) wasOpen
+    have act := close_slot p rs.length inside (Nat.le_of_lt room) (by simpa using prefixSlots _ inside)
     have view := (aggregate_iff e.view.runs).2 ⟨valid.published, valid.lineage, valid.assigned⟩
     have accepted : close p rs.length rs e.batch e.view e.request = some (mark p rs.length).state := by
-      simpa [close, closeWithPrevious, guard, Entry.request, view, ReviewConclusion.close_request, author, valid.conclusions, valid.git, Materials.current, ReviewCycle.accepted_iff.mpr valid.current, valid.bound,
-        read_history history link] using act
+      simpa [close, closeWithPrevious, guard, Entry.request, view, ReviewConclusion.close_request, author,
+        valid.conclusions, valid.git, Materials.current, ReviewCycle.accepted_iff.mpr valid.current,
+        valid.bound, read_history history link] using act
     obtain ⟨final, actions, sealed, size, touched, complete⟩ :=
       ih (.record history link e.view.originals) (mark p rs.length) (by simp only [mark, List.length_cons] at count ⊢; omega)
-        (by simpa [mark] using room) (by
-          intro i hi
+        (by simpa [mark] using room) fun i hi => by
           change i < p.count at hi
           change (p.closed.set rs.length true)[i]? = _
           by_cases eq : rs.length = i
-          · subst i
-            simp [Nat.lt_trans inside room]
-          · simp [eq, prefixSlots i hi]
-            omega)
+          · subst i; simp [Nat.lt_trans inside room]
+          · simp [eq, prefixSlots i hi]; omega
     exact ⟨final, .record accepted actions, sealed, size, touched, complete⟩
 
 structure Debt where
@@ -292,10 +265,6 @@ structure SealWindow where
   peers : List Peer
   copiesIntact : Bool
 
-/-- `sealFacts` ignores excluded members. The obligation model proves
-`assignedS` and `dropOwedR` equal to the generated queries. A persisted drop
-is tested alone using its own roles and floor. The peers are the scanned group
-members (empty when the plan has no common group). -/
 def assigned (w : SealWindow) :=
   w.memberIDs.all fun id => w.excluded id || ReviewObligation.assignedS (w.member id)
 
@@ -343,26 +312,20 @@ theorem finish_seal (p : Plan) (w : SealWindow) (ready : p.sealed = false → Ca
   | false =>
     have ok := ready h
     have shapeOK : shape.2 = true := by decide
-    have allAssigned : assigned w = true := by
-      apply List.all_eq_true.mpr
-      intro id included
+    have allAssigned : assigned w = true := List.all_eq_true.mpr fun id included => by
       cases ex : w.excluded id <;> simp_all [ok.memberAssigned]
-    have allPeers : w.peers.all (covered w) = true := by
-      apply List.all_eq_true.mpr
-      intro peer hp
+    have allPeers : w.peers.all (covered w) = true := List.all_eq_true.mpr fun peer hp => by
       rw [covered, PlanEvidence.active_uncovered]
       cases pt : peer.pointed <;> cases list : w.memberIDs.contains peer.id
       · rcases ok.peersCovered peer hp pt list with ht | hx <;> simp_all
       all_goals rfl
-    have cap := ok.capacity
     have room : ReviewAdvanceEvidence.revisionWritable w.revision = true := by
+      have cap := ok.capacity
       rw [ReviewAdvanceEvidence.revision_writable _ (by omega)]
       exact decide_eq_true cap
     simp [finishSeal, guard, h, shapeOK, ok.cas, admit_open p h, ok.copies, allAssigned,
       List.all_eq_true.mpr ok.debtsCovered, allPeers, seal_open p h, room]
 
-/-- The closed-plan condition used by group reservation follows from the
-ordered close commands and the standalone seal or an existing seal. -/
 theorem reach_closed_plan (history : History rs) (inputs : Inputs rs es) (p : Plan) (w : SealWindow)
     (count : p.count = rs.length + es.length) (room : p.count < p.closed.length)
     (slots : ∀ i, i < p.count → p.closed[i]? = some (decide (i < rs.length)))

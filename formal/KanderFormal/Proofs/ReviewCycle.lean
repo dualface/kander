@@ -12,8 +12,7 @@ def observeCycle (seen remember empty same : Bool) :=
 
 theorem wellTyped : machine.wellTyped = true := by decide
 theorem reachable_inv {p : Params} {s : State} (h : Reachable machine p s) : machine.StateConforms p s :=
-  (SafetyCert.mk _ (initial_conforms wellTyped)
-    (fun _ _ _ _ ok hs => step_preserves_conforms ok hs)).reachable h
+  (SafetyCert.mk _ (initial_conforms wellTyped) (fun _ _ _ _ ok hs => step_preserves_conforms ok hs)).reachable h
 
 theorem observe_cycle (seen remember empty same : Bool) :
     observeCycle seen remember empty same =
@@ -27,8 +26,6 @@ theorem coverage_rule (bound listed same legacy : Bool) :
     covers bound listed same legacy = (if bound then listed && same else legacy) := by
   cases bound <;> cases listed <;> cases same <;> cases legacy <;> decide
 
-/-- Fold raw cycle identities with the generated step. Keep empty sentinel
-identity separate from the empty string and from the absence of an anchor. -/
 def scan (empty : String) (anchor : Option String) (remember : Bool) : List String → Bool
   | [] => true
   | x :: rest =>
@@ -49,24 +46,22 @@ theorem scan_iff (empty : String) (anchor : Option String) (remember : Bool) (xs
     scan empty anchor remember xs = true ↔
       ∃ sample : String, (∀ a ∈ anchor, sample = a) ∧ ∀ x ∈ xs, x ≠ empty → x = sample := by
   induction xs generalizing anchor remember with
-  | nil =>
-    cases anchor with
+  | nil => cases anchor with
     | none => exact ⟨fun _ => ⟨empty, by simp⟩, fun _ => rfl⟩
     | some a => exact ⟨fun _ => ⟨a, by simp⟩, fun _ => rfl⟩
   | cons x xs ih =>
-    cases anchor with
-    | none =>
-      by_cases e : x = empty
-      · subst x
-        simpa [scan, observe_cycle, keeps, remembered] using ih none false
-      · simp [scan, observe_cycle, keeps, remembered, show (x == empty) = false from Bool.eq_false_iff.mpr (fun h => e (eq_of_beq h)), e, ih]
-    | some a =>
-      by_cases e : x = empty
-      · subst x
-        simpa [scan, observe_cycle, keeps, remembered] using ih (some a) false
-      · by_cases same : a = x
+    by_cases e : x = empty
+    · subst x
+      cases anchor with
+      | none => simpa [scan, observe_cycle, keeps, remembered] using ih none false
+      | some a => simpa [scan, observe_cycle, keeps, remembered] using ih (some a) false
+    · have hne : (x == empty) = false := Bool.eq_false_iff.mpr fun h => e (eq_of_beq h)
+      cases anchor with
+      | none => simp [scan, observe_cycle, keeps, remembered, hne, e, ih]
+      | some a =>
+        by_cases same : a = x
         · subst a
-          simp [scan, observe_cycle, keeps, show (x == empty) = false from Bool.eq_false_iff.mpr (fun h => e (eq_of_beq h)), e, ih]
+          simp [scan, observe_cycle, keeps, hne, e, ih]
         · simp [scan, observe_cycle, e, same, Ne.symm same]
 
 structure Snapshot where
@@ -79,8 +74,6 @@ def observations (s : Snapshot) :=
 
 inductive Role | pmqa | security | pm | qa | csa | hacker deriving DecidableEq
 
-/-- Historical reviewer roles remain distinct through closure. The member
-obligation projection folds them into the two production roles. -/
 def Role.index : Role → Nat
   | .pmqa | .pm | .qa => 0
   | .security | .csa | .hacker => 1
@@ -109,14 +102,11 @@ theorem legacy_iff (r : Run) (h : r.bindings = none) (id : Nat) (s : Snapshot) :
 
 theorem legacy_stale (r : Run) (h : r.bindings = none) (id : Nat) (s : Snapshot)
     (first : a ∈ observations s) (second : b ∈ observations s)
-    (ha : a ≠ s.empty) (hb : b ≠ s.empty) (different : a ≠ b) : runCovers r id s = false := by
-  apply Bool.eq_false_iff.mpr
-  intro ok
-  obtain ⟨sample, all⟩ := (legacy_iff r h id s).mp ok
-  exact different ((all _ first ha).trans (all _ second hb).symm)
+    (ha : a ≠ s.empty) (hb : b ≠ s.empty) (different : a ≠ b) : runCovers r id s = false :=
+  Bool.eq_false_iff.mpr fun ok =>
+    let ⟨_, all⟩ := (legacy_iff r h id s).mp ok
+    different ((all _ first ha).trans (all _ second hb).symm)
 
-/-- A new review reads the current cycle of every named task when it is
-prepared. Other tasks have no binding in that run. -/
 def capture (ids : List Nat) (snapshot : Nat → Snapshot) (id : Nat) :=
   if id ∈ ids then some (snapshot id).current else none
 
@@ -131,9 +121,6 @@ structure Conclusions where
 def Conclusions.source (c : Conclusions) (role : Role) :=
   c.runs.find? (fun r => r.id == c.selected role)
 
-/-- The current-cycle role set persisted by a closure needs an explicit
-per-member binding. Legacy eligibility at close consults the execution ledger
-and does not manufacture a binding to persist. -/
 def explicitCycle (c : Conclusions) (role : Role) (id : Nat) (cycle : String) :=
   let run := c.source role
   let binding := (run.bind Run.bindings).bind fun members => members id
@@ -150,9 +137,6 @@ def accepted (c : Conclusions) (batch : String) (roles : List Role) (members : L
     c.selected role != "" && r.batch == batch && r.role == role && r.successful &&
       members.all (fun id => excluded id || runCovers r id (snap id))
 
-/-- The role must name its own successful batch run. A bound run checks its
-original member entry. A legacy run checks the current card and both ends
-of every execution ledger link. -/
 def Current (c : Conclusions) (batch : String) (roles : List Role) (members : List Nat)
     (snap : Nat → Snapshot) (excluded : Nat → Bool) : Prop :=
   ∀ role ∈ roles, ∃ r, c.source role = some r ∧ c.selected role ≠ "" ∧
@@ -169,16 +153,14 @@ theorem accepted_iff : accepted c batch roles members snap excluded = true ↔
   constructor
   · intro all role hr
     obtain ⟨r, eq, ⟨⟨⟨named, same⟩, own⟩, ok⟩, checked⟩ := all role hr
-    refine ⟨r, eq, named, same, own, ok, ?_⟩
-    intro id hi ex
+    refine ⟨r, eq, named, same, own, ok, fun id hi ex => ?_⟩
     have covers := (checked id hi).resolve_left (by simp [ex])
     cases h : r.bindings with
     | none => exact (legacy_iff r h id _).mp covers
-    | some bindings => exact (bound_iff r h id _).mp covers
+    | some _ => exact (bound_iff r h id _).mp covers
   · intro all role hr
     obtain ⟨r, eq, named, same, own, ok, ids⟩ := all role hr
-    refine ⟨r, eq, ⟨⟨⟨named, same⟩, own⟩, ok⟩, ?_⟩
-    intro id hi
+    refine ⟨r, eq, ⟨⟨⟨named, same⟩, own⟩, ok⟩, fun id hi => ?_⟩
     cases ex : excluded id with
     | true => exact Or.inl rfl
     | false =>
@@ -186,9 +168,9 @@ theorem accepted_iff : accepted c batch roles members snap excluded = true ↔
       have original := ids id hi ex
       cases h : r.bindings with
       | none => exact (legacy_iff r h id _).2 (by simpa [h] using original)
-      | some bindings => exact (bound_iff r h id _).2 (by simpa [h] using original)
+      | some _ => exact (bound_iff r h id _).2 (by simpa [h] using original)
 
-def audited := [``accepted_iff, ``fresh_covers, ``legacy_has_no_explicit_role, ``wellTyped, ``reachable_inv, ``observe_cycle, ``coverage_rule, ``scan_iff,
-  ``bound_iff, ``legacy_iff, ``legacy_stale]
+def audited := [``accepted_iff, ``fresh_covers, ``legacy_has_no_explicit_role, ``wellTyped, ``reachable_inv,
+  ``observe_cycle, ``coverage_rule, ``scan_iff, ``bound_iff, ``legacy_iff, ``legacy_stale]
 
 end KanderFormal.Proofs.ReviewCycle

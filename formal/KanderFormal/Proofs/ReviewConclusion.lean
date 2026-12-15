@@ -12,16 +12,13 @@ def accepts (name : String) (facts : List Bool) := (run machine (fun _ => 0) (in
 
 theorem wellTyped : machine.wellTyped = true := by decide
 theorem reachable_inv {p : Params} {s : State} (h : Reachable machine p s) : machine.StateConforms p s :=
-  (SafetyCert.mk _ (initial_conforms wellTyped)
-    (fun _ _ _ _ ok hs => step_preserves_conforms ok hs)).reachable h
+  (SafetyCert.mk _ (initial_conforms wellTyped) (fun _ _ _ _ ok hs => step_preserves_conforms ok hs)).reachable h
 
 def classify (status : Nat) (equal keep must tip mechanical : Bool) :=
   let p : Params := fun _ => 0
   step machine p (initial machine p) ⟨"classifyRecord", enumV status ::
     [equal, keep, must, tip, mechanical].map boolV⟩
 
-/-- The generated step for all record categories, including conflicting fix
-facts. The equality refusal precedes a request for a new reviewer run. -/
 theorem classify_spec (status : Fin 5) (equal keep must tip mechanical : Bool) :
     classify status.val equal keep must tip mechanical = some [("action", enumV
       (match status.val with
@@ -31,9 +28,8 @@ theorem classify_spec (status : Fin 5) (equal keep must tip mechanical : Bool) :
           else if mechanical then 6 else 7
       | _ => 0))] := by
   obtain ⟨s, h⟩ := status
-  change classify s equal keep must tip mechanical = some [("action", enumV _)]
   have choices : s = 0 ∨ s = 1 ∨ s = 2 ∨ s = 3 ∨ s = 4 := by omega
-  rcases choices with h | h | h | h | h <;> subst s <;>
+  rcases choices with rfl | rfl | rfl | rfl | rfl <;>
     cases equal <;> cases keep <;> cases must <;> cases tip <;> cases mechanical <;> decide +revert
 
 theorem close_request (batch revision view author : Bool) :
@@ -58,22 +54,16 @@ def latestAction (s : Ledger) (k : Pair) (reviewed : String) (must tip : Bool) :
   let r ← latest s k
   classify (statusIndex r.status) (r.evidence.fixCommit == reviewed) false must tip (r.mechanical != "")
 
-/-- Each holder's latest record is consulted even when the same finding has
-other assigned holders. A missing record is distinct from a settled non-fix. -/
 theorem unresolved_blocks_closure (s : Ledger) (assigned : List Pair) (k : Pair) (reviewed : String)
     (must : Pair → Bool) (tip : Bool) (member : k ∈ assigned) (seen : latest s k = some r)
     (pending : r.status = .confirmed ∨ r.status = .unverifiable) :
     (assigned.any fun p => decide (latestAction s p reviewed (must p) tip =
-      some [("action", enumV 1)])) = true := by
-  apply List.any_eq_true.mpr
-  refine ⟨k, member, decide_eq_true ?_⟩
-  simp only [latestAction, seen, bind, Option.bind]
-  rw [classify_spec]
-  rcases pending with h | h <;> simp [h, statusIndex]
+      some [("action", enumV 1)])) = true :=
+  List.any_eq_true.mpr ⟨k, member, decide_eq_true (by
+    simp only [latestAction, seen, bind, Option.bind]
+    rw [classify_spec]
+    rcases pending with h | h <;> simp [h, statusIndex])⟩
 
-/-- From any existing author ledger, real submit steps can obtain fixed records
-for every assignment. Closing a prior run then checks the actual fix SHA of
-each latest record, including ones already fixed before these commands. -/
 theorem settle_prior_records (w : Window) (runInfo : ReviewReworkProgress.Run) (s : Ledger)
     (available : ∀ k ∈ runInfo.assigned, fixed s k = false → Ready w k) :
     ∃ t, Commands w runInfo s t ∧ ∀ k ∈ runInfo.assigned, ∃ r, latest t k = some r ∧
@@ -81,16 +71,13 @@ theorem settle_prior_records (w : Window) (runInfo : ReviewReworkProgress.Run) (
         some [("action", enumV (if r.evidence.fixCommit == reviewed then 3 else
           if runInfo.gate k.finding then 5 else 4))] := by
   obtain ⟨t, steps, settled⟩ := all_assignments_can_finish w runInfo s available
-  refine ⟨t, steps, ?_⟩
-  intro k hk
+  refine ⟨t, steps, fun k hk => ?_⟩
   have done := settled k hk
   cases h : latest t k with
   | none => simp [fixed, ReviewReworkProgress.settled, h] at done
   | some r =>
-    have st : r.status = .fixed := by
-      simpa [fixed, ReviewReworkProgress.settled, h, Record.fixed] using done
-    refine ⟨r, rfl, ?_⟩
-    intro reviewed
+    have st : r.status = .fixed := by simpa [fixed, ReviewReworkProgress.settled, h, Record.fixed] using done
+    refine ⟨r, rfl, fun reviewed => ?_⟩
     simp only [latestAction, h, bind, Option.bind]
     rw [classify_spec]
     cases e : r.evidence.fixCommit == reviewed <;> cases g : runInfo.gate k.finding <;> simp [st, statusIndex] <;> rfl
@@ -136,8 +123,6 @@ def candidate (nodes : List Node) (id role basis passedAt : String) : Bool :=
     row.any Node.success, ReviewAdvanceEvidence.nonblank basis] &&
     ReviewAdvanceEvidence.validCommit passedAt && accepts "tip" [referenced nodes id]
 
-/-- A linear history of distinct recorded runs, most recent first. The
-prepare checks bind each follow-up to its named parent and reviewed commit. -/
 inductive Chain : List Node → Prop
   | root (r : Node) (named : r.id ≠ "") (initial : r.previous = "" ∧ r.reviewed = "") : Chain [r]
   | extend (n r : Node) (tail : List Node) (older : Chain (r :: tail)) (named : n.id ≠ "")
@@ -149,34 +134,24 @@ inductive Chain : List Node → Prop
 private theorem references_member {id : String} (h : Chain nodes) (seen : referenced nodes id = true) :
     ∃ n ∈ nodes, n.id = id := by
   induction h with
-  | root r _ initial => simp [referenced, initial.1] at seen
-  | extend n r tail _ _ _ link _ ih =>
+  | root _ _ initial => simp [referenced, initial.1] at seen
+  | extend _ r tail _ _ _ link _ ih =>
     change ((_ && _) || referenced (r :: tail) id) = true at seen
-    simp only [Bool.or_eq_true, Bool.and_eq_true] at seen
-    rcases seen with here | later
-    · exact ⟨r, by simp, by simpa [link.1] using here.2⟩
+    rcases Bool.or_eq_true _ _ |>.mp seen with here | later
+    · exact ⟨r, by simp, by simpa [link.1] using (Bool.and_eq_true _ _ |>.mp here).2⟩
     · obtain ⟨old, member, found⟩ := ih later
       exact ⟨old, List.mem_cons_of_mem _ member, found⟩
 
 theorem tip_unreferenced {r : Node} {rs : List Node} (h : Chain (r :: rs)) :
     referenced (r :: rs) r.id = false := by
-  suffices all : ∀ {ns : List Node} (_ : Chain ns) (x : Node) (xs : List Node), ns = x :: xs →
-      referenced ns x.id = false from all h r rs rfl
-  intro ns hist
-  induction hist with
-  | root n _ init =>
-    intro x xs eq; cases eq; simp [referenced, init.1]
-  | extend n r tail older _ fresh link binding ih =>
-    intro x xs eq
-    cases eq
-    have ne := fresh r (by simp)
-    have rest : referenced (r :: tail) n.id = false := by
-      apply Bool.eq_false_iff.mpr
-      intro seen
-      obtain ⟨old, member, eq⟩ := references_member older seen
-      exact fresh old member eq
-    change ((_ && _) || referenced (r :: tail) n.id) = false
-    simp [link.1, ne, rest]
+  cases h with
+  | root _ _ init => simp [referenced, init.1]
+  | extend _ p tail older _ fresh link _ =>
+    have rest : referenced (p :: tail) r.id = false := Bool.eq_false_iff.mpr fun seen =>
+      let ⟨old, member, eq⟩ := references_member older seen
+      fresh old member eq
+    change ((_ && _) || referenced (p :: tail) r.id) = false
+    simp [link.1, fresh p (by simp), rest]
 
 private theorem named_tip {r : Node} (h : Chain (r :: rs)) : r.id ≠ "" := by
   cases h <;> assumption
@@ -185,8 +160,8 @@ theorem older_is_referenced {r : Node} (h : Chain (r :: rs)) (old : Node) (histo
     referenced (r :: rs) old.id = true := by
   generalize eq : r :: rs = nodes at h
   induction h generalizing r rs with
-  | root old _ _ => simp_all
-  | extend n p tail prior named fresh link binding ih =>
+  | root _ _ _ => simp_all
+  | extend _ p tail prior _ _ link _ ih =>
     cases eq
     rcases List.mem_cons.mp historical with rfl | later
     · simp [referenced, link.1, named_tip prior]
@@ -203,8 +178,6 @@ theorem old_conclusion_refused (h : Chain (r :: rs)) (historical : old ∈ rs) :
     candidate (r :: rs) old.id role reason passedAt = false := by
   simp [candidate, tip, older_is_referenced h _ historical]
 
-/-- The preparation transaction looks up the exact named predecessor before
-checking its batch, reviewer, role, base and reviewed commit. -/
 def predecessor (n : Node) (nodes : List Node) :=
   let prev := nodes.find? (fun r => r.id == n.previous)
   PlanEvidence.accepts "previousPair" [decide (n.previous ≠ ""), decide (n.reviewed ≠ "")] &&
@@ -212,9 +185,6 @@ def predecessor (n : Node) (nodes : List Node) :=
       prev.any (fun p => p.role == n.role), prev.any (fun p => p.reviewer == n.reviewer),
       prev.any (fun p => p.base == n.base), prev.any (fun p => p.commit == n.reviewed)]
 
-/-- The normal external reviewer execution, conditional on an intact,
-published predecessor and matching current context. A successful process
-can still return findings that require further work. -/
 def runMembers (named batch : List String) (excluded : String → Bool) :=
   named.all batch.contains && batch.all fun id => named.contains id || excluded id
 
@@ -229,9 +199,6 @@ def executeFollowup (n : Node) (nodes : List Node) (head : String) (batch : List
 def finalized : ReviewRun.Rn :=
   ⟨6, 2, 1, true, false, false, false, true, false, false, false⟩
 
-/-- From a completed parent review, construct its authorized successor,
-execute the reviewer and publish to every member. The member observations
-concern the actual supplied originals and group/eligibility evidence. -/
 theorem publish_successor (n r : Node) (rs : List Node) (history : Chain (r :: rs))
     (named : n.id ≠ "") (fresh : ∀ old ∈ r :: rs, old.id ≠ n.id)
     (link : n.previous = r.id ∧ n.reviewed = r.commit) (commit : r.commit ≠ "")
@@ -253,16 +220,16 @@ theorem publish_successor (n r : Node) (rs : List Node) (history : Chain (r :: r
   have bound : predecessor n (r :: rs) = true := by
     simp [predecessor, PlanEvidence.previous_pair, PlanEvidence.previous_run, link.1, link.2,
       named_tip history, commit, binding.1, binding.2.1, binding.2.2.1, binding.2.2.2]
-  refine ⟨?_, .extend n r rs history named fresh link binding, ?_⟩
-  · simp only [executeFollowup, bound, processed, current, beq_self_eq_true, roster, List.all_eq_true.mpr settled]
-    simp [oldNonempty]
-    decide
-  · obtain ⟨t, path, all, _⟩ := ReviewCopyProgress.finish_publication obs n.taskIDs (fun _ => finalized) unique ready
-    exact ⟨t, path, by simp [nonempty, List.all_eq_true.mpr all]⟩
+  obtain ⟨t, path, all, _⟩ := ReviewCopyProgress.finish_publication obs n.taskIDs (fun _ => finalized) unique ready
+  refine ⟨?_, .extend n r rs history named fresh link binding, t, path, by simp [nonempty, List.all_eq_true.mpr all]⟩
+  simp only [executeFollowup, bound, processed, current, beq_self_eq_true, roster, List.all_eq_true.mpr settled]
+  simp [oldNonempty]
+  decide
 
 theorem unpublished_parent_refused (n : Node) (nodes : List Node) (intact context : Bool) :
     executeFollowup n nodes head batch excluded false intact context = none := by simp [executeFollowup]
 
-def audited := [``close_request, ``unresolved_blocks_closure, ``settle_prior_records, ``classify_spec, ``pass_target, ``publish_successor, ``unpublished_parent_refused, ``wellTyped, ``reachable_inv, ``role_candidate, ``replacement, ``supersede,
-  ``tip_unreferenced, ``older_is_referenced, ``tip_can_be_selected, ``old_conclusion_refused]
+def audited := [``close_request, ``unresolved_blocks_closure, ``settle_prior_records, ``classify_spec, ``pass_target,
+  ``publish_successor, ``unpublished_parent_refused, ``wellTyped, ``reachable_inv, ``role_candidate, ``replacement,
+  ``supersede, ``tip_unreferenced, ``older_is_referenced, ``tip_can_be_selected, ``old_conclusion_refused]
 end KanderFormal.Proofs.ReviewConclusion

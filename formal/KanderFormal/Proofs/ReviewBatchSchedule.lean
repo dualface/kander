@@ -1,8 +1,5 @@
 import KanderFormal.Proofs.ReviewBatchClosure
 
-/-! An unclosed batch can lose every member. The board then follows the batch
-record, while its physical closure slot stays empty. Its latest withdrawal
-obligations still participate in the completion gate of a surviving member. -/
 namespace KanderFormal.Proofs.ReviewBatchSchedule
 open ReviewBatchClosure ReviewBatchDispositions
 open ReviewReworkProgress (Ledger Pair RecordStatus)
@@ -71,8 +68,6 @@ theorem usable_unclosed : (Slot.unclosed b raw as).usable gone = true ↔
     raw.members ≠ [] ∧ (∀ id ∈ raw.members, gone id = true) := by
   simp [Slot.usable, matchesPlan, voided, binding, copyRule, voidRule, and_assoc]
 
-/-- The link is checked with the requested predecessor as its lookup key.
-A present closure must verify even when every member has since withdrawn. -/
 def next (b : Batch) : List Slot → Bool
   | [] => b.previous == ""
   | s :: _ => b.previous != "" && PlanEvidence.accepts "closedBinding"
@@ -93,24 +88,23 @@ theorem read_history (hist : History gone ss) (unique : fresh b ss = true) (link
     walk gone b ss = true := by
   induction hist generalizing b with
   | root => exact link
-  | cons prev u l v ih => simp [walk, unique, link, v, ih u l]
+  | cons _ u l v ih => simp [walk, unique, link, v, ih u l]
 
 theorem unusable_blocks (bad : s ∈ ss) (invalid : s.usable gone = false) : walk gone b ss = false := by
   induction ss generalizing b with
   | nil => contradiction
   | cons x xs ih =>
-    rcases List.mem_cons.mp bad with eq | later
-    · subst x; simp [walk, invalid]
+    rcases List.mem_cons.mp bad with rfl | later
+    · simp [walk, invalid]
     · simp [walk, ih later]
 
 theorem assigned_slot_stored {s : Slot} {id : Nat} {gone : Nat → Bool} (valid : s.usable gone = true) (live : gone id = false)
     (listed : id ∈ s.batch.members) : s.stored = true := by
   cases s with
   | closed => rfl
-  | unclosed b raw as =>
+  | unclosed _ _ _ =>
     obtain ⟨_, same, _, all⟩ := usable_unclosed.mp valid
-    have member := same.1.1.1.2
-    have := all id (member ▸ listed)
+    have := all id (same.1.1.1.2 ▸ listed)
     simp_all
 
 theorem history_usable (h : History gone ss) : ∀ s ∈ ss, s.usable gone = true := by
@@ -126,7 +120,7 @@ def WithdrawalsSettled (gone : Nat → Bool) : Slot → Prop
 theorem clear_iff (gone : Nat → Bool) (s : Slot) : s.clear gone = true ↔ WithdrawalsSettled gone s := by
   cases s with
   | closed => simp [Slot.clear, WithdrawalsSettled]
-  | unclosed b raw assignments =>
+  | unclosed _ _ assignments =>
     simp only [Slot.clear, WithdrawalsSettled, List.all_eq_true, Bool.not_eq_true', List.any_eq_false]
     constructor
     · intro all a ha k hk g
@@ -136,10 +130,9 @@ theorem clear_iff (gone : Nat → Bool) (s : Slot) : s.clear gone = true ↔ Wit
       | some r =>
         refine ⟨r, rfl, ?_⟩
         cases st : r.status <;> simp_all [owes, PlanEvidence.withdrawal_still_owed]
-    · intro settled a ha k hk
-      intro bad
+    · intro settled a ha k hk bad
       obtain ⟨g, pending⟩ := owes_iff.mp bad
-      obtain ⟨r, h, hc, hu⟩ := settled a ha k hk g
+      obtain ⟨_, h, hc, hu⟩ := settled a ha k hk g
       simp [h, hc, hu] at pending
 
 inductive Action where
@@ -173,8 +166,6 @@ inductive Steps (gone : Nat → Bool) : Plan → List Slot → List Action → P
 
 def order (ss : List Slot) (as : List Action) := ss.reverse ++ as.map Action.slot
 
-/-- Already scanned slots retain their physical closure bits. Unprocessed
-slots have no closure. The last bit is the unused kernel capacity slot. -/
 def layout (ss : List Slot) (n : Nat) := ss.reverse.map Slot.stored ++ List.replicate n false ++ [false]
 
 private theorem layout_cons (ss : List Slot) (s : Slot) (n : Nat) :
@@ -197,28 +188,25 @@ theorem complete (hist : History gone ss) (requests : Inputs gone ss as) (p : Pl
   | nil => exact ⟨p, .stop, rfl, rfl, by simpa [layout, order] using start, by simpa [order] using hist⟩
   | @close ss as e unique link author checks _ tail ih =>
     let a := Action.close e
-    have h := advance_layout p ss a as start
     have inside : ss.length < p.count := by simp at count; omega
     have length : p.closed.length = p.count + 1 := by simp [start, layout, count, Nat.add_assoc]
-    have wasOpen : p.closed[ss.length]? = some false := by
-      simp [start, layout, List.replicate_succ, List.append_assoc]
-    have kernel := close_slot p ss.length inside (by omega) wasOpen
+    have kernel := close_slot p ss.length inside (by omega) (by simp [start, layout, List.replicate_succ, List.append_assoc])
     have view := (aggregate_iff e.view.runs).2 ⟨checks.published, checks.lineage, checks.assigned⟩
     have run : a.apply gone p ss = some (a.after p ss.length).state := by
       simpa [a, Action.apply, Action.after, Action.slot, Slot.stored, closeWithPrevious, guard, view, Entry.request,
         ReviewConclusion.close_request, author, checks.conclusions, checks.git, Materials.current,
         ReviewCycle.accepted_iff.mpr checks.current, checks.bound, read_history hist unique link] using kernel
     obtain ⟨f, steps, sealedEq, size, bits, valid⟩ :=
-      ih (.cons hist unique link rfl) (a.after p ss.length) (by simp [a, Action.after, Action.slot, Slot.stored, mark] at count ⊢; omega) h
+      ih (.cons hist unique link rfl) (a.after p ss.length)
+        (by simp [a, Action.after, Action.slot, Slot.stored, mark] at count ⊢; omega) (advance_layout p ss a as start)
     exact ⟨f, .cons run steps, sealedEq, size, by simpa [order, Action.slot, List.append_assoc] using bits,
       by simpa [order, Action.slot, List.append_assoc] using valid⟩
   | @skip b ss raw ledgers as unique link usable tail ih =>
     let a := Action.skip b raw ledgers
-    have run : a.apply gone p ss = some (a.after p ss.length).state := by
-      simp [a, Action.apply, Action.after, Action.slot, Slot.stored, usable]
     obtain ⟨f, steps, sealedEq, size, bits, valid⟩ :=
       ih (.cons hist unique link usable) p (by simp at count ⊢; omega) (advance_layout p ss a as start)
-    exact ⟨f, .cons run steps, sealedEq, size, by simpa [order, Action.slot, List.append_assoc] using bits,
+    exact ⟨f, .cons (by simp [Action.apply, Action.after, Action.slot, Slot.stored, usable]) steps,
+      sealedEq, size, by simpa [order, Action.slot, List.append_assoc] using bits,
       by simpa [order, Action.slot, List.append_assoc] using valid⟩
 
 end KanderFormal.Proofs.ReviewBatchSchedule

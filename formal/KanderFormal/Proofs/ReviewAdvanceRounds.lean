@@ -1,10 +1,6 @@
 import KanderFormal.Proofs.ReviewBatchDispositions
 import KanderFormal.Machines.ReviewRun
 
-/-! Repeated corrections of the last open business batch. Each round observes
-the additional published runs, supplies its own holder/evidence window, writes
-any missing dispositions and advances the batch against its actual head and
-revision. Publication and the later role conclusion are separate operations. -/
 namespace KanderFormal.Proofs.ReviewAdvanceRounds
 open KanderFormal ReviewReworkProgress ReviewBatchDispositions ReviewAdvanceEvidence
 
@@ -27,14 +23,11 @@ structure Correction where
   interveningWrites : Nat → Nat
   planCopies : List Nat
 
-/-- Committed card transactions since the previous advance, including the
-publication of a newly observed run or a change of execution. -/
 def observedBoard (b : Board) (c : Correction) : Board :=
   {b with revision := fun task => b.revision task + c.interveningWrites task}
 
 def copyWrites (c : Correction) (task : Nat) := if task ∈ c.planCopies then 1 else 0
 
-/-- A target sync writes one plan copy per eligible task under one transaction. -/
 def syncedBoard (board : Board) (c : Correction) : Board :=
   {board with revision := fun task => board.revision task + copyWrites c task}
 
@@ -57,12 +50,11 @@ def Correction.settled (c : Correction) (prior : List Run) : Bool :=
 
 theorem missing_copy_blocks (id : String) (c : Correction) (r : Run) (prior : List Run)
     (known : r ∈ c.published ++ prior) (listed : id ∈ c.taskIDs r.id)
-    (missing : completeCopy (c.memberCopy r.id id) = false) : c.settled prior = false := by
-  apply Bool.eq_false_iff.mpr
-  intro passed
-  have allCopies := List.all_eq_true.mp passed r known
-  simp only [Correction.complete, Bool.and_eq_true] at allCopies
-  simpa [missing] using List.all_eq_true.mp allCopies.2 id listed
+    (missing : completeCopy (c.memberCopy r.id id) = false) : c.settled prior = false :=
+  Bool.eq_false_iff.mpr fun passed => by
+    have allCopies := List.all_eq_true.mp passed r known
+    simp only [Correction.complete, Bool.and_eq_true] at allCopies
+    simpa [missing] using List.all_eq_true.mp allCopies.2 id listed
 
 def Correction.request (c : Correction) (b : Batch) (members : List String) : Attempt :=
   ⟨b.revision, b.revision, b.head, c.change.previous, c.change.target, c.change.reason,
@@ -72,8 +64,6 @@ def nextBatch (b : Batch) (c : Correction) (slot : Nat) (board : Board) : Batch 
   ⟨{b.plan with touched := b.plan.touched.set slot true}, syncedBoard board c, c.published ++ b.runs,
     c.change.target, b.revision + 1, b.planRevision + 1, c.change.target, c.change :: b.changes⟩
 
-/-- Replayable board operations. The numeric guard bounds the model to
-representable revision increments; exhaustion has no progress hypothesis. -/
 inductive Steps (members : List String) (slot : Nat) : Batch → List Correction → Batch → Prop
   | stop (b) : Steps members slot b [] b
   | advanceRound {b c cs t final} :
@@ -87,9 +77,6 @@ inductive Steps (members : List String) (slot : Nat) : Batch → List Correction
       Steps members slot (nextBatch b c slot t) cs final →
       Steps members slot b (c :: cs) final
 
-/-- External inputs for the next corrections, independent of future board
-states. The caller supplies available authors for newly observed assignments.
-Already-settled historical runs require no available author. -/
 def Available (members : List String) (head : String) (prior : List Run) : List Correction → Prop
   | [] => True
   | c :: cs =>
@@ -103,6 +90,10 @@ def Historical (b : Batch) (cs : List Correction) : Prop :=
   | [] => True
   | c :: _ => ∀ r ∈ b.runs, ∀ k ∈ r.assigned,
       latest (ledger b.board r.id) k = none → Ready (c.window r) k
+
+private theorem writable_of_lt {n : Nat} (h : n + 1 < 2^64) : revisionWritable n = true := by
+  rw [revision_writable _ (by omega)]
+  exact decide_eq_true (by omega)
 
 theorem finish_rounds (members : List String) (slot : Nat) (cs : List Correction) (b : Batch)
     (last : slot + 1 = b.plan.count) (limit : b.plan.count ≤ b.plan.closed.length)
@@ -120,50 +111,37 @@ theorem finish_rounds (members : List String) (slot : Nat) (cs : List Correction
   | cons c cs ih =>
     obtain ⟨previous, different, valid, reason, attributed, settledRounds, authors, remaining⟩ := available
     have w : ∀ r ∈ c.published ++ b.runs, ∀ k ∈ r.assigned,
-        latest (ledger (observedBoard b.board c) r.id) k = none → Ready (c.window r) k := by
-      intro r hr k hk absent
-      rcases List.mem_append.mp hr with h | h
-      · exact authors r h k hk
-      · exact priorAuthors r h k hk absent
+        latest (ledger (observedBoard b.board c) r.id) k = none → Ready (c.window r) k :=
+      fun r hr k hk absent => (List.mem_append.mp hr).elim (fun h => authors r h k hk) (fun h => priorAuthors r h k hk absent)
     obtain ⟨t, writes, accepted, covered, preserved, cost⟩ := finish_and_advance c.window _ (observedBoard b.board c) w b.plan slot
       last limit (c.request b members) rfl previous (by simpa [Correction.request, previous] using different) valid reason attributed
       settledRounds sizes unclosed
     let next := nextBatch b c slot t
-    have capacity (task) :
-        t.revision task + copyWrites c task + writeBudget task (c.published ++ b.runs) cs < 2^64 := by
-      have hi := cost task
-      have budget := cardRoom task
-      simp only [writeBudget, observedBoard] at budget hi
-      omega
-    have checked := (check_action_revisions writes (fun task => by have := capacity task; omega)).1
-    have copyRoom (task) (member : task ∈ c.planCopies) : revisionWritable (t.revision task) = true := by
-      have bound := capacity task
-      simp [copyWrites, member] at bound
-      rw [revision_writable _ (by omega)]
-      exact decide_eq_true (by omega)
+    have capacity (task) : t.revision task + copyWrites c task + writeBudget task (c.published ++ b.runs) cs < 2^64 := by
+      have hi := cost task; have budget := cardRoom task; simp only [writeBudget, observedBoard] at budget hi; omega
+    have checked := (check_action_revisions writes fun task => by have := capacity task; omega).1
+    have copyRoom (task) (member : task ∈ c.planCopies) : revisionWritable (t.revision task) = true :=
+      writable_of_lt (by have := capacity task; simp [copyWrites, member] at this; omega)
     have hist : Historical next cs := by
       cases cs with
       | nil => trivial
-      | cons j js =>
+      | cons _ _ =>
         intro r hr k hk absent
         have present := List.all_eq_true.mp (covered r hr) k hk
         change latest (ledger t r.id) k = none at absent
         simp [settled, absent] at present
-    have read := append_readback members c.change reason attributed (previous.symm ▸ readback)
     simp only [List.length_cons] at room planRoom
     obtain ⟨final, rest, rev, pr, target, obs, extensions⟩ := ih next last limit (by simpa [next, nextBatch] using sizes)
-      unclosed (by dsimp [next, nextBatch]; omega) (by dsimp [next, nextBatch]; omega) capacity rfl remaining hist read
-    refine ⟨final, .advanceRound (by rw [revision_writable _ (by omega)]; exact decide_eq_true (by omega))
-      (by rw [revision_writable _ (by omega)]; exact decide_eq_true (by omega))
-      (aligned.trans previous.symm) checked copyRoom accepted rest, ?_, ?_, target, ?_, ?_⟩
-    · simp [next, nextBatch, Nat.add_comm, Nat.add_left_comm] at rev ⊢
-      exact rev
-    · simpa [next, nextBatch, Nat.add_comm, Nat.add_left_comm] using pr
-    · simpa [List.append_assoc] using obs
-    · intro id
-      obtain ⟨xs, first⟩ := preserved id
-      obtain ⟨ys, more⟩ := extensions id
-      exact ⟨ys ++ xs, by simpa [next, nextBatch, syncedBoard, first, observedBoard, List.append_assoc] using more⟩
+      unclosed (by dsimp [next, nextBatch]; omega) (by dsimp [next, nextBatch]; omega) capacity rfl remaining hist
+      (append_readback members c.change reason attributed (previous.symm ▸ readback))
+    refine ⟨final, .advanceRound (writable_of_lt (by omega)) (writable_of_lt (by omega))
+        (aligned.trans previous.symm) checked copyRoom accepted rest,
+      by simpa [next, nextBatch, Nat.add_comm, Nat.add_left_comm] using rev,
+      by simpa [next, nextBatch, Nat.add_comm, Nat.add_left_comm] using pr,
+      target, by simpa [List.append_assoc] using obs, fun id => ?_⟩
+    obtain ⟨xs, first⟩ := preserved id
+    obtain ⟨ys, more⟩ := extensions id
+    exact ⟨ys ++ xs, by simpa [next, nextBatch, syncedBoard, first, observedBoard, List.append_assoc] using more⟩
 
 def audited := [``ReviewBatchDispositions.check_action_revisions, ``ReviewAdvanceEvidence.revision_writable,
   ``missing_copy_blocks, ``finish_rounds, ``ReviewAdvanceEvidence.append_readback,
