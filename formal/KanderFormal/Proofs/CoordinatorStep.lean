@@ -1,23 +1,16 @@
 import KanderFormal.Obligations
 import KanderFormal.Proofs.Scalar
+import KanderFormal.Proofs.ProofKit
 import KanderFormal.Machines.Coordinator
 
-/-
-The coordinator checkpoint machine on an encoded state: every event evaluates to
-an explicit `if` on the components of the state. The theorems of
-`Proofs/Coordinator.lean` are proved on these forms.
--/
 namespace KanderFormal.Proofs.Coordinator
 
-open KanderFormal KanderFormal.Machines.Coordinator KanderFormal.Proofs.Scalar
-
-set_option maxHeartbeats 4000000
+open KanderFormal KanderFormal.Machines.Coordinator KanderFormal.Proofs.Scalar KanderFormal.Proofs.ProofKit
 
 abbrev M := coordinatorMachine
 
 theorem wellTyped : M.wellTyped = true := by decide
 
-/-- The explicit components of a state. -/
 structure Gp where
   exists_ : Bool
   rev : Nat
@@ -30,63 +23,16 @@ def enc (x : Gp) : State :=
     ("blocked", natV x.blocked)]
 
 theorem enc_inj {x y : Gp} (h : enc x = enc y) : x = y := by
-  obtain ⟨_, _, _, _, _⟩ := x
-  obtain ⟨_, _, _, _, _⟩ := y
-  simp [enc, boolV, natV] at h
-  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
-  rfl
+  prove_enc_inj enc
 
 theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
     ∃ x, s = enc x ∧ x.rev ≤ p "maxRev" ∧ x.epoch ≤ p "maxEpoch" ∧ x.blocked ≤ p "members" := by
-  obtain ⟨hn, hc⟩ := h
-  match s, hn with
-  | [(_, v1), (_, v2), (_, v3), (_, v4), (_, v5)], hn =>
-    simp [coordinatorMachine] at hn
-    obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hn
-    obtain ⟨t1, ht1, c1⟩ := hc "exists" v1 (by simp [lookup])
-    obtain ⟨t2, ht2, c2⟩ := hc "rev" v2 (by simp [lookup])
-    obtain ⟨t3, ht3, c3⟩ := hc "epoch" v3 (by simp [lookup])
-    obtain ⟨t4, ht4, c4⟩ := hc "last" v4 (by simp [lookup])
-    obtain ⟨t5, ht5, c5⟩ := hc "blocked" v5 (by simp [lookup])
-    cases (rfl : M.fieldTy "exists" = some (.scalar .bool)).symm.trans ht1
-    cases (rfl : M.fieldTy "rev" = some (.scalar (.nat "maxRev"))).symm.trans ht2
-    cases (rfl : M.fieldTy "epoch" = some (.scalar (.nat "maxEpoch"))).symm.trans ht3
-    cases (rfl : M.fieldTy "last" = some (.scalar .bool)).symm.trans ht4
-    cases (rfl : M.fieldTy "blocked" = some (.scalar (.nat "members"))).symm.trans ht5
-    obtain ⟨b1, rfl⟩ := conforms_bool c1
-    obtain ⟨n2, rfl, h2⟩ := conforms_nat c2
-    obtain ⟨n3, rfl, h3⟩ := conforms_nat c3
-    obtain ⟨b4, rfl⟩ := conforms_bool c4
-    obtain ⟨n5, rfl, h5⟩ := conforms_nat c5
-    exact ⟨⟨b1, n2, n3, b4, n5⟩, rfl, h2, h3, h5⟩
+  prove_shape
 
-theorem find_claim : M.findEvent "claim" = some claimEvent := rfl
-theorem find_reconcile : M.findEvent "reconcile" = some reconcileEvent := rfl
-theorem find_recover : M.findEvent "recover" = some recoverEvent := rfl
-theorem find_removeMember : M.findEvent "removeMember" = some removeMemberEvent := rfl
-theorem ty_exists : M.fieldTy "exists" = some (.scalar .bool) := rfl
-theorem ty_rev : M.fieldTy "rev" = some (.scalar (.nat "maxRev")) := rfl
-theorem ty_epoch : M.fieldTy "epoch" = some (.scalar (.nat "maxEpoch")) := rfl
-theorem ty_last : M.fieldTy "last" = some (.scalar .bool) := rfl
-theorem ty_blocked : M.fieldTy "blocked" = some (.scalar (.nat "members")) := rfl
-
-macro "cp_simp" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| simp [step, find_claim, find_reconcile, find_recover, find_removeMember, ty_exists, ty_rev, ty_epoch, ty_last, ty_blocked,
-      lookup, claimEvent, reconcileEvent, recoverEvent, removeMemberEvent, replayE, boolArg, revArg, epochArg, countArg, eq, inc,
-      bindArgs, Ty.conforms, STy.conforms, eval, evalCmp, natAdd, natSub, boolAnd, boolOr, boolNot, indexOf, boolV, natV,
-      f, a, tt, ff, andE, orE, notE, evalAssigns, applyUpdates, enc, or_assoc, and_assoc, Bool.and_assoc,
-      Bool.or_assoc, map_ite, ite_and_self, ite_ite_none, $ts,*])
-
-macro "ite_close" : tactic =>
-  `(tactic| ((try split) <;> (try split) <;> first | rfl | (exfalso; simp_all; done) | (simp_all; done) |
-    (exfalso; simp_all; omega)))
-
-/-- A claim whose hash equals the stored one. -/
 def Replay (x : Gp) (sm : Bool) : Prop := x.exists_ = true ∧ sm = true
 
 instance (x : Gp) (sm : Bool) : Decidable (Replay x sm) := by unfold Replay; infer_instance
 
-/-- The conditions of a claim that is not a replay. -/
 def ClaimOk (x : Gp) (er ee : Nat) (ts rm mo mb : Bool) : Prop :=
   er = x.rev ∧ ee = x.epoch ∧ rm = true ∧ ¬(x.exists_ = true ∧ ts = true) ∧
     (x.exists_ = false ∨ mo = true) ∧ mb = true
@@ -101,13 +47,8 @@ theorem step_claim (p : Params) (x : Gp) (hr : x.rev ≤ p "maxRev") (he : x.epo
         else if ClaimOk x er ee ts rm mo mb ∧ x.rev + 1 ≤ p "maxRev" ∧ x.epoch + 1 ≤ p "maxEpoch" then
           some (enc ⟨true, x.rev + 1, x.epoch + 1, false, x.blocked⟩) else none)
       else none := by
-  obtain ⟨e, r, ep, l, b⟩ := x
-  simp only at hr he
-  by_cases h1 : er ≤ p "maxRev" <;> by_cases h2 : ee ≤ p "maxEpoch" <;> by_cases h3 : r + 1 ≤ p "maxRev" <;>
-    by_cases h4 : ep + 1 ≤ p "maxEpoch" <;> cases e <;> cases sm <;>
-    cp_simp [h1, h2, h3, h4, hr, he, Replay, ClaimOk] <;> ite_close
+  cases hxe : x.exists_ <;> cases sm <;> kander_step_simp [enc, hr, he, hxe, Replay, ClaimOk] <;> ite_close
 
-/-- The conditions of an accepted reconcile apart from the revision. -/
 def RecOk (x : Gp) (os ts : Bool) (ea : Nat) (mo mm rc rf : Bool) : Prop :=
   x.exists_ = true ∧ os = true ∧ ts = true ∧ ea = x.epoch ∧ mo = true ∧ mm = true ∧ rc = true ∧ rf = false
 
@@ -125,13 +66,8 @@ theorem step_reconcile (p : Params) (x : Gp) (hr : x.rev ≤ p "maxRev") (hb : x
           else some (enc x))
         else none)
       else none := by
-  obtain ⟨e, r, ep, l, b⟩ := x
-  simp only at hr hb
-  by_cases h1 : ea ≤ p "maxEpoch" <;> by_cases h2 : er ≤ p "maxRev" <;> by_cases h3 : ba ≤ p "members" <;>
-    by_cases h4 : r + 1 ≤ p "maxRev" <;> cases e <;> cases ch <;>
-    cp_simp [h1, h2, h3, h4, hr, hb, RecOk] <;> ite_close
+  cases ch <;> kander_step_simp [enc, hr, hb, RecOk] <;> ite_close
 
-/-- The conditions of an accepted recovery apart from the revision and epoch. -/
 def RecvOk (x : Gp) (rm kn mb ex mo : Bool) : Prop :=
   x.exists_ = true ∧ rm = true ∧ kn = true ∧ mb = true ∧ ex = true ∧ mo = true ∧ 1 ≤ x.blocked
 
@@ -143,14 +79,10 @@ theorem step_recover (p : Params) (x : Gp) (he : x.epoch ≤ p "maxEpoch") (hb :
       if er ≤ p "maxRev" ∧ ee ≤ p "maxEpoch" ∧ er = x.rev ∧ ee = x.epoch ∧ RecvOk x rm kn mb ex mo ∧
           x.rev + 1 ≤ p "maxRev" then
         some (enc ⟨x.exists_, x.rev + 1, x.epoch, false, x.blocked - 1⟩) else none := by
-  obtain ⟨e, r, ep, l, b⟩ := x
-  simp only at he hb
-  by_cases h1 : er ≤ p "maxRev" <;> by_cases h2 : ee ≤ p "maxEpoch" <;> by_cases h3 : r + 1 ≤ p "maxRev" <;>
-    by_cases h4 : 1 ≤ b <;> cases e <;>
-    cp_simp [h1, h2, h3, h4, he, hb, RecvOk] <;> ite_close
+  have _ := he
+  kander_step_simp [enc, hb, RecvOk]
+  ite_close
 
-/-- The conditions of an accepted removal apart from the revision, epoch, and
-counts. -/
 def RemOk (x : Gp) (rm kn un mb rem nd : Bool) : Prop :=
   x.exists_ = true ∧ rm = true ∧ kn = true ∧ un = true ∧ mb = true ∧ rem = true ∧ nd = true
 
@@ -164,10 +96,8 @@ theorem step_removeMember (p : Params) (x : Gp) (he : x.epoch ≤ p "maxEpoch") 
       if er ≤ p "maxRev" ∧ ee ≤ p "maxEpoch" ∧ ba ≤ p "members" ∧ er = x.rev ∧ ee = x.epoch ∧
           RemOk x rm kn un mb rem nd ∧ ba ≤ x.blocked ∧ x.rev + 1 ≤ p "maxRev" then
         some (enc ⟨x.exists_, x.rev + 1, x.epoch, false, ba⟩) else none := by
-  obtain ⟨e, r, ep, l, b⟩ := x
-  simp only at he hb
-  by_cases h1 : er ≤ p "maxRev" <;> by_cases h2 : ee ≤ p "maxEpoch" <;> by_cases h3 : r + 1 ≤ p "maxRev" <;>
-    by_cases h4 : ba ≤ p "members" <;> by_cases h5 : ba ≤ b <;> cases e <;>
-    cp_simp [h1, h2, h3, h4, h5, he, hb, RemOk] <;> ite_close
+  have _ := And.intro he hb
+  kander_step_simp [enc, RemOk]
+  ite_close
 
 end KanderFormal.Proofs.Coordinator

@@ -1,8 +1,9 @@
 import KanderFormal.Proofs.Scalar
+import KanderFormal.Proofs.ProofKit
 import KanderFormal.Machines.ClientResume
 
 namespace KanderFormal.Proofs.ClientResume
-open KanderFormal KanderFormal.Machines.ClientResume KanderFormal.Proofs.Scalar
+open KanderFormal KanderFormal.Machines.ClientResume KanderFormal.Proofs.Scalar KanderFormal.Proofs.ProofKit
 
 abbrev M := clientResumeMachine
 
@@ -22,235 +23,188 @@ theorem reachable_phase {pm : Params} {s : State} (h : Reachable M pm s) :
   | [(_, v)], hn =>
     simp [clientResumeMachine] at hn
     subst_vars
-    obtain ⟨t, ht, hv⟩ := hc "phase" v (by simp [lookup])
-    cases (rfl : M.fieldTy "phase" = some (.scalar (.enum "commandPhase"))).symm.trans ht
-    obtain ⟨n, rfl, hn⟩ := conforms_enum (rfl : M.enumSize "commandPhase" = some 3) hv
+    obtain ⟨n, rfl, hn⟩ := conforms_field_enum hc (f := "phase") (v := v) (by simp [lookup]) rfl rfl
     exact ⟨n, rfl, hn⟩
-
-private theorem ct : M.ctorsOf "commandPhase" = some phases := rfl
-private theorem sz : M.enumSize "commandPhase" = some 3 := rfl
-private theorem ft : M.fieldTy "phase" = some (.scalar (.enum "commandPhase")) := rfl
-
-macro "resume_simp" t:ident e:ident : tactic =>
-  `(tactic| simp [step, $t:ident, $e:ident, check, edge, ct, sz, ft, phases, enc,
-    bindArgs, Ty.conforms, STy.conforms, eval, evalCmp, lookup, indexOf, enumV, boolV,
-    boolAnd, boolOr, boolNot, evalAssigns, applyUpdates])
 
 theorem freeze_spec (pm : Params) (n : Nat) (sameTask sameDecision native confirmed : Bool) :
     step M pm (enc n) ⟨"freeze", [boolV sameTask, boolV sameDecision, boolV native, boolV confirmed]⟩ =
       if n = 0 ∧ (sameTask && (sameDecision && (native && confirmed))) then some (enc 1) else none := by
-  have hf : M.findEvent "freeze" = some freezeEvent := rfl
-  cases sameTask <;> cases sameDecision <;> cases native <;> cases confirmed <;> resume_simp hf freezeEvent
+  kander_step_simp [enc]
 
 theorem replay_spec (pm : Params) (n : Nat) (sameTask sameDecision handed childMatches : Bool) :
     step M pm (enc n) ⟨"replay", [boolV sameTask, boolV sameDecision, boolV handed, boolV childMatches]⟩ =
       if n = 1 ∧ (sameTask && (sameDecision && (handed && childMatches))) then some (enc 1) else none := by
-  have hf : M.findEvent "replay" = some replayEvent := rfl
-  cases sameTask <;> cases sameDecision <;> cases handed <;> cases childMatches <;> resume_simp hf replayEvent
+  kander_step_simp [enc]
 
 theorem redecide_spec (pm : Params) (n : Nat) (handed : Bool) :
     step M pm (enc n) ⟨"redecide", [boolV handed]⟩ =
       if n = 1 ∧ (!handed) then some (enc 0) else none := by
-  have hf : M.findEvent "redecide" = some redecideEvent := rfl
-  cases handed <;> resume_simp hf redecideEvent
+  kander_step_simp [enc]
 
 theorem finish_spec (pm : Params) (n : Nat) (sameInput childMatches executionKnown roundReady : Bool) :
     step M pm (enc n) ⟨"finish", [boolV sameInput, boolV childMatches, boolV executionKnown, boolV roundReady]⟩ =
       if n = 1 ∧ (sameInput && (childMatches && (executionKnown && roundReady))) then some (enc 2) else none := by
-  have hf : M.findEvent "finish" = some finishEvent := rfl
-  cases sameInput <;> cases childMatches <;> cases executionKnown <;> cases roundReady <;> resume_simp hf finishEvent
+  kander_step_simp [enc]
 
 theorem rotate_spec (pm : Params) (n : Nat) (sameExecution stopped : Bool) :
     step M pm (enc n) ⟨"rotate", [boolV sameExecution, boolV stopped]⟩ =
       if n = 2 ∧ (sameExecution && stopped) then some (enc 0) else none := by
-  have hf : M.findEvent "rotate" = some rotateEvent := rfl
-  cases sameExecution <;> cases stopped <;> resume_simp hf rotateEvent
+  kander_step_simp [enc]
 
 theorem notify_spec (pm : Params) (n : Nat) (continuing launcher : Bool) :
     step M pm (enc n) ⟨"notify", [boolV continuing, boolV launcher]⟩ =
       if n = 0 ∧ ((!continuing) && (!launcher)) then some (enc 0) else none := by
-  have hf : M.findEvent "notify" = some notifyEvent := rfl
-  cases continuing <;> cases launcher <;> resume_simp hf notifyEvent
+  kander_step_simp [enc]
 
 theorem beginLaunch_spec (pm : Params) (n : Nat) (absent prepared ready failed retry : Bool) :
     step M pm (enc n) ⟨"beginLaunch", [boolV absent, boolV prepared, boolV ready, boolV failed, boolV retry]⟩ =
       if (absent || (prepared || (ready || (failed && retry)))) then some (enc n) else none := by
-  have hf : M.findEvent "beginLaunch" = some beginLaunchEvent := rfl
-  cases absent <;> cases prepared <;> cases ready <;> cases failed <;> cases retry <;> resume_simp hf beginLaunchEvent
+  kander_step_simp [enc]
 
 theorem pendingLaunch_spec (pm : Params) (n : Nat) (handed continuing retryChild : Bool) :
     step M pm (enc n) ⟨"pendingLaunch", [boolV handed, boolV continuing, boolV retryChild]⟩ =
       if n = 1 ∧ (((!handed) && continuing) || (handed && retryChild)) then some (enc 1) else none := by
-  have hf : M.findEvent "pendingLaunch" = some pendingLaunchEvent := rfl
-  cases handed <;> cases continuing <;> cases retryChild <;> resume_simp hf pendingLaunchEvent
+  kander_step_simp [enc]
 
 theorem completedLaunch_spec (pm : Params) (n : Nat) (continuing sameExecution : Bool) :
     step M pm (enc n) ⟨"completedLaunch", [boolV continuing, boolV sameExecution]⟩ =
       if n = 2 ∧ (continuing && sameExecution) then some (enc 2) else none := by
-  have hf : M.findEvent "completedLaunch" = some completedLaunchEvent := rfl
-  cases continuing <;> cases sameExecution <;> resume_simp hf completedLaunchEvent
+  kander_step_simp [enc]
 
 theorem preparedLaunch_spec (pm : Params) (n : Nat) (continuing : Bool) :
     step M pm (enc n) ⟨"preparedLaunch", [boolV continuing]⟩ =
       if n = 0 ∧ continuing then some (enc 0) else none := by
-  have hf : M.findEvent "preparedLaunch" = some preparedLaunchEvent := rfl
-  cases continuing <;> resume_simp hf preparedLaunchEvent
+  kander_step_simp [enc]
 
 theorem implicit_spec (pm : Params) (n : Nat) (agent decision : Bool) :
     step M pm (enc n) ⟨"implicit", [boolV agent, boolV decision]⟩ =
       if ((!agent) && (!decision)) then some (enc n) else none := by
-  have hf : M.findEvent "implicit" = some implicitEvent := rfl
-  cases agent <;> cases decision <;> resume_simp hf implicitEvent
+  kander_step_simp [enc]
 
 theorem decision_spec (pm : Params) (n : Nat) (specified : Bool) :
     step M pm (enc n) ⟨"decision", [boolV specified]⟩ =
       if specified then some (enc n) else none := by
-  have hf : M.findEvent "decision" = some decisionEvent := rfl
-  cases specified <;> resume_simp hf decisionEvent
+  kander_step_simp [enc]
 
 theorem resumableState_spec (pm : Params) (n : Nat) (working review : Bool) :
     step M pm (enc n) ⟨"resumableState", [boolV working, boolV review]⟩ =
       if (working || review) then some (enc n) else none := by
-  have hf : M.findEvent "resumableState" = some resumableStateEvent := rfl
-  cases working <;> cases review <;> resume_simp hf resumableStateEvent
+  kander_step_simp [enc]
 
 theorem sameHolder_spec (pm : Params) (n : Nat) (found lost standing sameClient sameExecution : Bool) :
     step M pm (enc n) ⟨"sameHolder", [boolV found, boolV lost, boolV standing, boolV sameClient, boolV sameExecution]⟩ =
       if (found && ((!lost) && (standing && (sameClient && sameExecution)))) then some (enc n) else none := by
-  have hf : M.findEvent "sameHolder" = some sameHolderEvent := rfl
-  cases found <;> cases lost <;> cases standing <;> cases sameClient <;> cases sameExecution <;> resume_simp hf sameHolderEvent
+  kander_step_simp [enc]
 
 theorem selfClaim_spec (pm : Params) (n : Nat) (terminal claimKind blankRecord ungrouped : Bool) :
     step M pm (enc n) ⟨"selfClaim", [boolV terminal, boolV claimKind, boolV blankRecord, boolV ungrouped]⟩ =
       if ((!terminal) && (claimKind && (blankRecord && ungrouped))) then some (enc n) else none := by
-  have hf : M.findEvent "selfClaim" = some selfClaimEvent := rfl
-  cases terminal <;> cases claimKind <;> cases blankRecord <;> cases ungrouped <;> resume_simp hf selfClaimEvent
+  kander_step_simp [enc]
 
 theorem legacy_spec (pm : Params) (n : Nat) (takeover pending blankRecord blankCard ungrouped : Bool) :
     step M pm (enc n) ⟨"legacy", [boolV takeover, boolV pending, boolV blankRecord, boolV blankCard, boolV ungrouped]⟩ =
       if (takeover && (pending && (blankRecord && (blankCard && ungrouped)))) then some (enc n) else none := by
-  have hf : M.findEvent "legacy" = some legacyEvent := rfl
-  cases takeover <;> cases pending <;> cases blankRecord <;> cases blankCard <;> cases ungrouped <;> resume_simp hf legacyEvent
+  kander_step_simp [enc]
 
 theorem declare_spec (pm : Params) (n : Nat) (eligible noProcess noLocation : Bool) :
     step M pm (enc n) ⟨"declare", [boolV eligible, boolV noProcess, boolV noLocation]⟩ =
       if (eligible && (noProcess && noLocation)) then some (enc n) else none := by
-  have hf : M.findEvent "declare" = some declareEvent := rfl
-  cases eligible <;> cases noProcess <;> cases noLocation <;> resume_simp hf declareEvent
+  kander_step_simp [enc]
 
 theorem noLaunch_spec (pm : Params) (n : Nat) (readable missing otherTask : Bool) :
     step M pm (enc n) ⟨"noLaunch", [boolV readable, boolV missing, boolV otherTask]⟩ =
       if (readable && (missing || otherTask)) then some (enc n) else none := by
-  have hf : M.findEvent "noLaunch" = some noLaunchEvent := rfl
-  cases readable <;> cases missing <;> cases otherTask <;> resume_simp hf noLaunchEvent
+  kander_step_simp [enc]
 
 theorem release_spec (pm : Params) (n : Nat) (found lost stopped : Bool) :
     step M pm (enc n) ⟨"release", [boolV found, boolV lost, boolV stopped]⟩ =
       if (found && ((!lost) && stopped)) then some (enc n) else none := by
-  have hf : M.findEvent "release" = some releaseEvent := rfl
-  cases found <;> cases lost <;> cases stopped <;> resume_simp hf releaseEvent
+  kander_step_simp [enc]
 
 theorem continueNative_spec (pm : Params) (n : Nat) (ownedStopped readable unfinished claimed : Bool) :
     step M pm (enc n) ⟨"continueNative", [boolV ownedStopped, boolV readable, boolV unfinished, boolV claimed]⟩ =
       if (ownedStopped && (readable && ((!unfinished) && (!claimed)))) then some (enc n) else none := by
-  have hf : M.findEvent "continueNative" = some continueNativeEvent := rfl
-  cases ownedStopped <;> cases readable <;> cases unfinished <;> cases claimed <;> resume_simp hf continueNativeEvent
+  kander_step_simp [enc]
 
 theorem plainResume_spec (pm : Params) (n : Nat) (terminal claimed unfinished : Bool) :
     step M pm (enc n) ⟨"plainResume", [boolV terminal, boolV claimed, boolV unfinished]⟩ =
       if (terminal || ((!claimed) && (!unfinished))) then some (enc n) else none := by
-  have hf : M.findEvent "plainResume" = some plainResumeEvent := rfl
-  cases terminal <;> cases claimed <;> cases unfinished <;> resume_simp hf plainResumeEvent
+  kander_step_simp [enc]
 
 theorem restartLocal_spec (pm : Params) (n : Nat) (native localHolder : Bool) :
     step M pm (enc n) ⟨"restartLocal", [boolV native, boolV localHolder]⟩ =
       if ((!native) || localHolder) then some (enc n) else none := by
-  have hf : M.findEvent "restartLocal" = some restartLocalEvent := rfl
-  cases native <;> cases localHolder <;> resume_simp hf restartLocalEvent
+  kander_step_simp [enc]
 
 theorem activeHolder_spec (pm : Params) (n : Nat) (localHolder lost : Bool) :
     step M pm (enc n) ⟨"activeHolder", [boolV localHolder, boolV lost]⟩ =
       if (localHolder && (!lost)) then some (enc n) else none := by
-  have hf : M.findEvent "activeHolder" = some activeHolderEvent := rfl
-  cases localHolder <;> cases lost <;> resume_simp hf activeHolderEvent
+  kander_step_simp [enc]
 
 theorem stopProof_spec (pm : Params) (n : Nat) (stopped native receiptOnly : Bool) :
     step M pm (enc n) ⟨"stopProof", [boolV stopped, boolV native, boolV receiptOnly]⟩ =
       if (stopped && ((!native) || (!receiptOnly))) then some (enc n) else none := by
-  have hf : M.findEvent "stopProof" = some stopProofEvent := rfl
-  cases stopped <;> cases native <;> cases receiptOnly <;> resume_simp hf stopProofEvent
+  kander_step_simp [enc]
 
 theorem identity_spec (pm : Params) (n : Nat) (sameSession sameWindow : Bool) :
     step M pm (enc n) ⟨"identity", [boolV sameSession, boolV sameWindow]⟩ =
       if (sameSession && sameWindow) then some (enc n) else none := by
-  have hf : M.findEvent "identity" = some identityEvent := rfl
-  cases sameSession <;> cases sameWindow <;> resume_simp hf identityEvent
+  kander_step_simp [enc]
 
 theorem retryClaim_spec (pm : Params) (n : Nat) (found failed identified : Bool) :
     step M pm (enc n) ⟨"retryClaim", [boolV found, boolV failed, boolV identified]⟩ =
       if (found && ((!failed) && identified)) then some (enc n) else none := by
-  have hf : M.findEvent "retryClaim" = some retryClaimEvent := rfl
-  cases found <;> cases failed <;> cases identified <;> resume_simp hf retryClaimEvent
+  kander_step_simp [enc]
 
 theorem replayRound_spec (pm : Params) (n : Nat) (sameExecution sameGeneration : Bool) :
     step M pm (enc n) ⟨"replayRound", [boolV sameExecution, boolV sameGeneration]⟩ =
       if (sameExecution && sameGeneration) then some (enc n) else none := by
-  have hf : M.findEvent "replayRound" = some replayRoundEvent := rfl
-  cases sameExecution <;> cases sameGeneration <;> resume_simp hf replayRoundEvent
+  kander_step_simp [enc]
 
 theorem requestCurrent_spec (pm : Params) (n : Nat) (sameGeneration superseded rejected : Bool) :
     step M pm (enc n) ⟨"requestCurrent", [boolV sameGeneration, boolV superseded, boolV rejected]⟩ =
       if (sameGeneration && ((!superseded) && (!rejected))) then some (enc n) else none := by
-  have hf : M.findEvent "requestCurrent" = some requestCurrentEvent := rfl
-  cases sameGeneration <;> cases superseded <;> cases rejected <;> resume_simp hf requestCurrentEvent
+  kander_step_simp [enc]
 
 theorem proposal_spec (pm : Params) (n : Nat) (sameMessage sameKind sameBase : Bool) :
     step M pm (enc n) ⟨"proposal", [boolV sameMessage, boolV sameKind, boolV sameBase]⟩ =
       if (sameMessage && (sameKind && sameBase)) then some (enc n) else none := by
-  have hf : M.findEvent "proposal" = some proposalEvent := rfl
-  cases sameMessage <;> cases sameKind <;> cases sameBase <;> resume_simp hf proposalEvent
+  kander_step_simp [enc]
 
 theorem roundAllowed_spec (pm : Params) (n : Nat) (named sameDispatch replaying existsRequest : Bool) :
     step M pm (enc n) ⟨"roundAllowed", [boolV named, boolV sameDispatch, boolV replaying, boolV existsRequest]⟩ =
       if ((!named) || (sameDispatch || (replaying || (!existsRequest)))) then some (enc n) else none := by
-  have hf : M.findEvent "roundAllowed" = some roundAllowedEvent := rfl
-  cases named <;> cases sameDispatch <;> cases replaying <;> cases existsRequest <;> resume_simp hf roundAllowedEvent
+  kander_step_simp [enc]
 
 theorem dispatchAllowed_spec (pm : Params) (n : Nat) (sameDispatch completed : Bool) :
     step M pm (enc n) ⟨"dispatchAllowed", [boolV sameDispatch, boolV completed]⟩ =
       if (sameDispatch || completed) then some (enc n) else none := by
-  have hf : M.findEvent "dispatchAllowed" = some dispatchAllowedEvent := rfl
-  cases sameDispatch <;> cases completed <;> resume_simp hf dispatchAllowedEvent
+  kander_step_simp [enc]
 
 theorem reviewRound_spec (pm : Params) (n : Nat) (review grouped newRound bound : Bool) :
     step M pm (enc n) ⟨"reviewRound", [boolV review, boolV grouped, boolV newRound, boolV bound]⟩ =
       if (review && (grouped && ((!newRound) && (!bound)))) then some (enc n) else none := by
-  have hf : M.findEvent "reviewRound" = some reviewRoundEvent := rfl
-  cases review <;> cases grouped <;> cases newRound <;> cases bound <;> resume_simp hf reviewRoundEvent
+  kander_step_simp [enc]
 
 theorem nativeChild_spec (pm : Params) (n : Nat) (matchingTask matchingDecision native takeover : Bool) :
     step M pm (enc n) ⟨"nativeChild", [boolV matchingTask, boolV matchingDecision, boolV native, boolV takeover]⟩ =
       if (matchingTask && (matchingDecision && (native && takeover))) then some (enc n) else none := by
-  have hf : M.findEvent "nativeChild" = some nativeChildEvent := rfl
-  cases matchingTask <;> cases matchingDecision <;> cases native <;> cases takeover <;> resume_simp hf nativeChildEvent
+  kander_step_simp [enc]
 
 theorem validReceipt_spec (pm : Params) (n : Nat) (matchingTask matchingExecution : Bool) :
     step M pm (enc n) ⟨"validReceipt", [boolV matchingTask, boolV matchingExecution]⟩ =
       if (matchingTask && matchingExecution) then some (enc n) else none := by
-  have hf : M.findEvent "validReceipt" = some validReceiptEvent := rfl
-  cases matchingTask <;> cases matchingExecution <;> resume_simp hf validReceiptEvent
+  kander_step_simp [enc]
 
 theorem epoch_spec (pm : Params) (n : Nat) (parsed sameEpoch : Bool) :
     step M pm (enc n) ⟨"epoch", [boolV parsed, boolV sameEpoch]⟩ =
       if (parsed && sameEpoch) then some (enc n) else none := by
-  have hf : M.findEvent "epoch" = some epochEvent := rfl
-  cases parsed <;> cases sameEpoch <;> resume_simp hf epochEvent
+  kander_step_simp [enc]
 
 theorem base_spec (pm : Params) (n : Nat) (specified sameHead : Bool) :
     step M pm (enc n) ⟨"base", [boolV specified, boolV sameHead]⟩ =
       if ((!specified) || sameHead) then some (enc n) else none := by
-  have hf : M.findEvent "base" = some baseEvent := rfl
-  cases specified <;> cases sameHead <;> resume_simp hf baseEvent
+  kander_step_simp [enc]
 
 theorem no_unproven_release (pm : Params) (n : Nat) (found lost : Bool) :
     step M pm (enc n) ⟨"release", [boolV found, boolV lost, boolV false]⟩ = none := by
@@ -288,16 +242,13 @@ def freeze : Event := ⟨"freeze", List.replicate 4 (boolV true)⟩
 def replay : Event := ⟨"replay", List.replicate 4 (boolV true)⟩
 def finish : Event := ⟨"finish", List.replicate 4 (boolV true)⟩
 
-/-- Once failures end, a successful child and round allow every durable
-cut to settle. Pending replays the same child, complete needs no action. -/
 theorem finite_recovery {pm : Params} {s : State} (h : Reachable M pm s) :
     ∃ suffix : List Event, suffix.length ≤ 2 ∧ suffix.foldlM (step M pm) s = some (enc 2) := by
   obtain ⟨n, rfl, hn⟩ := reachable_phase h
-  match n with
-  | 0 => exact ⟨[freeze, finish], by decide, rfl⟩
-  | 1 => exact ⟨[replay, finish], by decide, rfl⟩
-  | 2 => exact ⟨[], by decide, rfl⟩
-  | k+3 => omega
+  split_fin hn
+  · exact ⟨[freeze, finish], by decide, rfl⟩
+  · exact ⟨[replay, finish], by decide, rfl⟩
+  · exact ⟨[], by decide, rfl⟩
 
 def audited : List Lean.Name := [
   ``wellTyped, ``reachable_phase, ``finite_recovery, ``no_unproven_release, ``no_unproven_restart,

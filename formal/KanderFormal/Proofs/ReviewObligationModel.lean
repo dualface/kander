@@ -2,20 +2,10 @@ import KanderFormal.Obligations
 import KanderFormal.EvalLemmas
 import KanderFormal.Machines.ReviewObligation
 
-/-
-The review obligation machine as Lean functions.
-
-`St` holds the state with arrays and role sets as functions; `enc` encodes it
-as a machine state. For every role list and parameter value, each event of the
-machine definition, evaluated on an encoded state, gives the encoding of the
-state `sstep` computes (`step_enc`), and no other result. The proofs about the
-machine work on `St` and carry over through `enc`.
--/
 namespace KanderFormal.Proofs.ReviewObligation
 
 open KanderFormal KanderFormal.Machines.ReviewObligation
 
-/-- The machine for the role list `roles`. -/
 abbrev Mr (roles : List String) : Machine := obligationMachine roles
 
 structure St where
@@ -24,7 +14,6 @@ structure St where
   done : Bool
   count : Nat
   has : Nat → Bool
-  /-- `req i r`: the batch at `i` requires role `r`. -/
   req : Nat → Nat → Bool
   closed : Nat → Bool
   cur : Nat → Nat → Bool
@@ -33,7 +22,6 @@ structure St where
   dropRec : Nat → Bool
   dropFloor : Nat → Nat
   droppedRoles : Nat → Bool
-  /-- 0 none, 1 written with no plan, 2 bound to the plan. -/
   recKind : Nat
   recRoles : Nat → Bool
   recFloor : Nat
@@ -41,7 +29,6 @@ structure St where
 
 def setV (n : Nat) (s : Nat → Bool) : Val := .set ((List.range n).map s)
 
-/-- The encoding for `n` roles and arrays of length `b`. -/
 def enc (n b : Nat) (st : St) : State := [
   ("planned", boolV st.planned), ("bound", boolV st.bound), ("done", boolV st.done),
   ("count", natV st.count),
@@ -56,8 +43,6 @@ def enc (n b : Nat) (st : St) : State := [
   ("rec", enumV st.recKind), ("recRoles", setV n st.recRoles),
   ("recFloor", natV st.recFloor), ("recReleased", boolV st.recReleased)]
 
-/-- Two states with the same entries within `n` roles and `b` positions have the
-same encoding. -/
 structure Same (n b : Nat) (s t : St) : Prop where
   planned : s.planned = t.planned
   bound : s.bound = t.bound
@@ -97,8 +82,6 @@ theorem enc_same {n b : Nat} {s t : St} (h : Same n b s t) : enc n b s = enc n b
   simp only [enc, h.planned, h.bound, h.done, h.count, h.cycNeed, h.cycFrom, h.recKind, h.recFloor, h.recReleased,
     set_eq h.dropRec, set_eq h.droppedRoles, set_eq h.recRoles, e1, e2, e3, e4, e5]
 
-/-- The well-formedness every reachable state keeps: every position and floor
-within the array length, the recovery kind in range. -/
 structure WF (b : Nat) (st : St) : Prop where
   count : st.count ≤ b
   cycFrom : st.cycFrom ≤ b
@@ -135,9 +118,6 @@ theorem initial_enc (roles : List String) (p : Params) :
     intro β x; apply List.ext_getElem <;> simp
   simp [replicate_eq_range_map, boolV, natV, enumV, hc]
 
-/-! ## Evaluation on an encoded state -/
-
-/-- The environment of an event or query on the encoded state `st`. -/
 def E (roles : List String) (p : Params) (st : St) (args : List (String × Val)) (bnd : List Val) : Env :=
   ⟨Mr roles, p, enc roles.length (p "maxBatch") st, args, bnd⟩
 
@@ -146,15 +126,11 @@ variable {roles : List String} {p : Params} {st : St} {args : List (String × Va
 
 theorem E_bound (v : Val) : { E roles p st args bnd with bound := v :: bnd } = E roles p st args (v :: bnd) := rfl
 
-theorem size_role : (Mr roles).enumSize "role" = some roles.length := rfl
-
 theorem setMem_setV {n r : Nat} {f : Nat → Bool} (h : r < n) :
     setMem (setV n f) (.scalar (.enum r)) = some (.scalar (.bool (f r))) := by
   simp [setMem, setV, h, boolV]
 
-/-- Evaluates the field reads, literals, and scalar operators of an expression on
-an encoded state. -/
-macro "ev" : tactic => `(tactic| simp [eval, E, enc, lookup, setMem_setV, arrGet, mapGet, evalCmp, natAdd, boolAnd, boolOr,
+local macro "ev" : tactic => `(tactic| simp [eval, E, enc, lookup, setMem_setV, arrGet, mapGet, evalCmp, natAdd, boolAnd, boolOr,
   boolNot, indexOf, Machine.ctorsOf, Mr, obligationMachine, f, a, nat, tt, ff, eq, ne, lt, le, andE, orE, notE, iteE,
   recC, count, atI, roleAtI, inSet, boolV, natV, enumV])
 
@@ -174,9 +150,6 @@ theorem ev_roleAtI_cur {i r : Nat} (hi : i < p "maxBatch") (hr : r < roles.lengt
 
 end
 
-/-! ## Helper expressions as Lean functions -/
-
-/-- Some batch from `lo` to the end of the plan satisfies `g`. -/
 def anyFrom (st : St) (lo : Nat) (g : Nat → Bool) : Bool := (indexRange lo st.count).any g
 
 def anyReq (st : St) (lo r : Nat) : Bool := anyFrom st lo fun i => st.req i r
@@ -191,7 +164,6 @@ def recReviewed (st : St) (r : Nat) : Bool :=
   if st.recKind = 2 then closedReq st st.recFloor r else closedCur st r
 def recMissing (st : St) (r : Nat) : Bool := recRoleIn st r && !recReviewed st r
 
-/-- A role set is empty within `n` roles. -/
 def noneOf (n : Nat) (g : Nat → Bool) : Bool := decide (∀ r, r < n → g r = false)
 
 def recOwed (n : Nat) (st : St) : Bool :=
@@ -227,10 +199,14 @@ variable {roles : List String} {p : Params} {st : St} {args : List (String × Va
 local notation "B" => p "maxBatch"
 local notation "n" => roles.length
 
+local macro "ev" : tactic => `(tactic| simp [eval, E, enc, lookup, setMem_setV, arrGet, mapGet, evalCmp, natAdd, boolAnd, boolOr,
+  boolNot, indexOf, Machine.ctorsOf, Mr, obligationMachine, f, a, nat, tt, ff, eq, ne, lt, le, andE, orE, notE, iteE,
+  recC, count, atI, roleAtI, inSet, boolV, natV, enumV])
+
 theorem ev_field_count : eval (E roles p st args bnd) count = some (natV st.count) := by ev
 theorem ev_noRoles : eval (E roles p st args bnd) noRoles = some (setV n fun _ => false) := by
   unfold noRoles
-  exact eval_setOf size_role fun i _ => by ev
+  exact eval_setOf rfl fun i _ => by ev
 
 theorem ev_anyFrom {lo body : Expr} {l : Nat} {g : Nat → Bool} (hc : st.count ≤ B)
     (hl : eval (E roles p st args bnd) lo = some (natV l))
@@ -294,19 +270,18 @@ theorem ev_recoveryReviewed {r : Nat} (hc : st.count ≤ B) (hr : r < n) :
 
 theorem ev_recoveryRoles (hc : st.count ≤ B) :
     eval (E roles p st args bnd) recoveryRoles = some (setV n (recRoleIn st)) :=
-  eval_setOf size_role fun _ hr => ev_recoveryRoleIn hc hr
+  eval_setOf rfl fun _ hr => ev_recoveryRoleIn hc hr
 
 theorem ev_recoveryMissing (hc : st.count ≤ B) :
     eval (E roles p st args bnd) recoveryMissing = some (setV n (recMissing st)) :=
-  eval_setOf size_role fun _ hr => eval_and (ev_recoveryRoleIn hc hr) (eval_not (ev_recoveryReviewed hc hr))
+  eval_setOf rfl fun _ hr => eval_and (ev_recoveryRoleIn hc hr) (eval_not (ev_recoveryReviewed hc hr))
 
 theorem ev_recoveryOwed (hc : st.count ≤ B) :
     eval (E roles p st args bnd) recoveryOwed = some (boolV (recOwed n st)) := by
   unfold recoveryOwed recOwed iteE
   have hrr := eval_eq (ev_recoveryRoles (roles := roles) (args := args) (bnd := bnd) hc) ev_noRoles
   have hmm := eval_ne (ev_recoveryMissing (roles := roles) (args := args) (bnd := bnd) hc) ev_noRoles
-  rw [decide_setV_none] at hrr
-  rw [decide_setV_none] at hmm
+  rw [decide_setV_none] at hrr hmm
   have hi : eval (E roles p st args bnd) (iteE (eq recoveryRoles noRoles) (notE (f "recReleased")) (ne recoveryMissing noRoles)) =
       some (boolV (if noneOf n (recRoleIn st) then !st.recReleased else !noneOf n (recMissing st))) := by
     refine (eval_ite hrr (eval_not (a := st.recReleased) (by ev)) hmm).trans ?_
@@ -317,7 +292,7 @@ theorem ev_recoveryOwed (hc : st.count ≤ B) :
 theorem ev_dropOwed (mc : Bool) (hc : st.count ≤ B) :
     eval (E roles p st args bnd) (dropOwed mc) = some (setV n (dropOwedR st mc)) := by
   unfold dropOwed
-  refine eval_setOf size_role fun r hr => ?_
+  refine eval_setOf rfl fun r hr => ?_
   cases mc
   · exact eval_and (ev_inSet_dropRec hr) (eval_not (ev_memberRequires hc hr (ev_dropFloor_r hr)))
   · exact eval_and (ev_inSet_dropRec hr) (eval_not (ev_closedRequires hc hr (ev_dropFloor_r hr)))
@@ -345,8 +320,6 @@ theorem ev_doneReady (hc : st.count ≤ B) :
 
 end
 
-/-! ## Accepted events -/
-
 theorem assigns_cons {env : Env} {f : String} {x : Expr} {as : List (String × Expr)} {us : List (String × Val)}
     (h : AssignsMatch env ((f, x) :: as) us) :
     ∃ v us', us = (f, v) :: us' ∧ eval env x = some v ∧ AssignsMatch env as us' := by
@@ -363,10 +336,8 @@ theorem set_of_list {bs : List Bool} {k : Nat} (h : bs.length = k) :
   apply List.ext_getElem <;> simp
   intro i hi; simp [List.getElem?_eq_getElem hi]
 
-/-- Function update at one position. -/
 def upd {α : Type} (g : Nat → α) (i : Nat) (x : α) : Nat → α := fun j => if j = i then x else g j
 
-/-- Function fill from one position on. -/
 def fillFn {α : Type} (g : Nat → α) (lo : Nat) (x : α) : Nat → α := fun j => if lo ≤ j then x else g j
 
 theorem arr_put {α : Type} {b i : Nat} {g : Nat → α} {e : α → Val} {x : α} (h : i < b) :
@@ -374,26 +345,24 @@ theorem arr_put {α : Type} {b i : Nat} {g : Nat → α} {e : α → Val} {x : �
       some (.arr ((List.range b).map fun j => e (upd g i x j))) := by
   simp only [arrPut, natV, List.length_map, List.length_range, h, ite_true, Option.some.injEq, Val.arr.injEq]
   rw [range_map_set]
-  apply range_map_congr
-  intro j _
-  simp only [upd]
-  split <;> rfl
+  exact range_map_congr fun j _ => by simp only [upd]; split <;> rfl
 
 theorem arr_fill {α : Type} {b lo : Nat} {g : Nat → α} {e : α → Val} {x : α} :
     fillFrom (.arr ((List.range b).map fun j => e (g j))) (natV lo) (e x) =
       some (.arr ((List.range b).map fun j => e (fillFn g lo x j))) := by
   simp only [fillFrom, natV, List.length_map, List.length_range, Option.some.injEq, Val.arr.injEq]
   rw [fill_range_map]
-  apply range_map_congr
-  intro j _
-  simp only [fillFn]
-  split <;> rfl
+  exact range_map_congr fun j _ => by simp only [fillFn]; split <;> rfl
 
 section
 variable {roles : List String} {p : Params} {st : St} {args : List (String × Val)} {us : List (String × Val)}
 
 local notation "B" => p "maxBatch"
 local notation "n" => roles.length
+
+local macro "ev" : tactic => `(tactic| simp [eval, E, enc, lookup, setMem_setV, arrGet, mapGet, evalCmp, natAdd, boolAnd, boolOr,
+  boolNot, indexOf, Machine.ctorsOf, Mr, obligationMachine, f, a, nat, tt, ff, eq, ne, lt, le, andE, orE, notE, iteE,
+  recC, count, atI, roleAtI, inSet, boolV, natV, enumV])
 
 theorem bool_true {x : Bool} (h : some (boolV x) = some (boolV true)) : x = true := by
   simpa [boolV] using h
@@ -415,15 +384,13 @@ theorem ev_aput {env : Env} {x i v : Expr} {α : Type} {b k : Nat} {g : Nat → 
     (hx : eval env x = some (.arr ((List.range b).map fun j => e (g j)))) (hi : eval env i = some (natV k))
     (hv : eval env v = some (e y)) (hk : k < b) :
     eval env (.aput x i v) = some (.arr ((List.range b).map fun j => e (upd g k y j))) := by
-  simp only [eval, hx, hi, hv, Option.bind_some]
-  exact arr_put hk
+  simp only [eval, hx, hi, hv, Option.bind_some]; exact arr_put hk
 
 theorem ev_afill {env : Env} {x lo v : Expr} {α : Type} {b k : Nat} {g : Nat → α} {e : α → Val} {y : α}
     (hx : eval env x = some (.arr ((List.range b).map fun j => e (g j)))) (hl : eval env lo = some (natV k))
     (hv : eval env v = some (e y)) :
     eval env (.afill x lo v) = some (.arr ((List.range b).map fun j => e (fillFn g k y j))) := by
-  simp only [eval, hx, hl, hv, Option.bind_some]
-  exact arr_fill
+  simp only [eval, hx, hl, hv, Option.bind_some]; exact arr_fill
 
 theorem ev_has : eval (E roles p st args []) (f "has") = some (.arr ((List.range B).map fun j => boolV (st.has j))) := by ev
 theorem ev_req : eval (E roles p st args []) (f "req") = some (.arr ((List.range B).map fun j => setV n (st.req j))) := by ev
@@ -433,9 +400,8 @@ theorem ev_noRoles0 : eval (E roles p st args []) noRoles = some (setV n fun _ =
 theorem ev_ff : eval (E roles p st args []) ff = some (boolV false) := rfl
 theorem ev_tt : eval (E roles p st args []) tt = some (boolV true) := rfl
 
-/-- `planned`, `bound`, `done` from a guard leaf. -/
 theorem leaf {x : Expr} {a : Bool} (h1 : eval (E roles p st args []) x = some (boolV true))
-    (h2 : eval (E roles p st args []) x = some (boolV a)) : a = true := (bool_eq_of h2 h1)
+    (h2 : eval (E roles p st args []) x = some (boolV a)) : a = true := bool_eq_of h2 h1
 
 theorem ev_planned : eval (E roles p st args []) (f "planned") = some (boolV st.planned) := by ev
 theorem ev_boundF : eval (E roles p st args []) (f "bound") = some (boolV st.bound) := by ev
@@ -514,15 +480,14 @@ theorem acc_close {k : Nat} {cs cv : Nat → Bool} (hw : WF B st)
   have hset : eval (E roles p st [("at", natV k), ("current", setV n cs), ("covered", setV n cv)] [])
       (.setOf "role" (andE (.mem (.aget (f "req") (a "at")) (.bvar 0)) (notE (.mem (a "covered") (.bvar 0))))) =
       some (setV n fun r => st.req k r && !cv r) :=
-    eval_setOf size_role fun r hr => by ev; simp [hkb, setMem_setV hr, boolNot, boolV]
+    eval_setOf rfl fun r hr => by ev; simp [hkb, setMem_setV hr, boolNot, boolV]
   have heq := eval_eq hset ev_noRoles0
   rw [decide_setV_none] at heq
   have hcov := leaf g5 (eval_or (eval_not (ev_aget ev_has (hk []) hkb)) heq)
   have hcov' : st.has k = true → ∀ r, r < n → st.req k r = true → cv r = true := by
     intro hh r hr hq
     simp only [hh, Bool.not_true, Bool.false_or, noneOf, decide_eq_true_eq] at hcov
-    have := hcov r hr
-    simpa [hq] using this
+    simpa [hq] using hcov r hr
   obtain ⟨v1, us1, rfl, h1, hm1⟩ := assigns_cons (evalAssigns_spec hu)
   obtain ⟨v2, us2, rfl, h2, hm2⟩ := assigns_cons hm1
   rw [assigns_nil hm2]
@@ -551,7 +516,6 @@ theorem acc_newCycle (hargs : args = [])
   subst e1 e2
   exact ⟨hd, by simp [applyUpdates, enc, lookup, newCycleS]⟩
 
-/-- The roles a reset owes under a plan. -/
 def resetRoleS (st : St) (r : Nat) : Bool := st.recRoles r || (anyReq st 0 r || st.droppedRoles r)
 def resetKeepsS (nr : Nat) (st : St) : Bool := st.planned && noneOf nr (resetRoleS st)
 
@@ -566,7 +530,7 @@ def resetS (nr : Nat) (st : St) : St :=
 
 theorem ev_resetRoles (hc : st.count ≤ B) :
     eval (E roles p st args []) resetRoles = some (setV n (resetRoleS st)) :=
-  eval_setOf size_role fun _ hr =>
+  eval_setOf rfl fun _ hr =>
     eval_or (ev_inSet_recRoles hr) (eval_or (ev_anyRequires hc hr (by ev)) (ev_inSet_droppedRoles hr))
 
 theorem ev_resetKeeps (hc : st.count ≤ B) :
@@ -604,7 +568,6 @@ theorem acc_reset (hw : WF B st) (hargs : args = [])
   cases hpl : st.planned <;> cases hks : resetKeepsS n st <;>
     simp [applyUpdates, enc, lookup, resetS, hpl, hks, enumV]
 
-/-- The first open batch of the member, or the end of the plan. -/
 def firstOpen (st : St) : Nat := ((indexRange 0 st.count).find? fun i => st.has i && !st.closed i).getD st.count
 
 def rebindS (st : St) : St :=
@@ -641,7 +604,6 @@ theorem acc_rebind (hw : WF B st) (hargs : args = [])
   refine ⟨hp, hb, hd, ?_⟩
   cases has : assignedS st <;> simp [applyUpdates, enc, lookup, rebindS, has]
 
-/-- The drop of the batches from `k` on, with a decision when `d`. -/
 def dropTakesS (st : St) (d : Bool) : Bool := !d && !st.done
 
 def dropS (st : St) (k : Nat) (d : Bool) : St :=
@@ -698,15 +660,15 @@ theorem acc_drop {k : Nat} {d : Bool} (hw : WF B st) (hargs : args = [("keep", n
   have q3 := eval_val_eq e3 (ev_afill (e := setV n) ev_req (hk []) ev_noRoles0)
   have q4 := eval_val_eq e4 (ev_afill ev_closed (hk []) ev_ff)
   have q5 := eval_val_eq e5 (ev_afill (e := setV n) ev_cur (hk []) ev_noRoles0)
-  have q6 := eval_val_eq e6 (eval_setOf size_role fun r hr => eval_or (ev_inSet_dropRec hr) (htakes r hr))
+  have q6 := eval_val_eq e6 (eval_setOf rfl fun r hr => eval_or (ev_inSet_dropRec hr) (htakes r hr))
   have q7 := eval_val_eq e7 (eval_mapOf (g := fun r => .nat (if (dropTakesS st d && memReq st k r) then k
-      else if decide (st.dropFloor r ≤ k) then st.dropFloor r else k)) size_role fun r hr => by
+      else if decide (st.dropFloor r ≤ k) then st.dropFloor r else k)) rfl fun r hr => by
     refine (eval_ite (htakes r hr) (hk _) (eval_ite (eval_le (ev_dropFloor_r hr) (hk _)) (ev_dropFloor_r hr) (hk _))).trans ?_
     cases dropTakesS st d && memReq st k r <;> cases decide (st.dropFloor r ≤ k) <;> rfl)
-  have q8 := eval_val_eq e8 (eval_setOf size_role fun r hr =>
+  have q8 := eval_val_eq e8 (eval_setOf rfl fun r hr =>
     eval_or (ev_inSet_droppedRoles hr) (ev_memberRequires hc hr (hk _)))
   have q9 := eval_val_eq e9 (eval_ite (eval_le (by ev : _ = some (natV st.cycFrom)) (hk [])) (by ev : _ = some (natV st.cycFrom)) (hk []))
-  have q10 := eval_val_eq e10 (eval_ite ev_rec_noPlan (eval_setOf size_role fun r hr =>
+  have q10 := eval_val_eq e10 (eval_ite ev_rec_noPlan (eval_setOf rfl fun r hr =>
     eval_or (ev_inSet_recRoles hr) (ev_anyRequires hc hr (hk _))) (by ev : _ = some (setV n st.recRoles)))
   have q11 := eval_val_eq e11 (eval_ite (eval_and ev_rec_planned (eval_lt (hk []) ev_field_recFloor)) (hk [])
     ev_field_recFloor)
@@ -805,9 +767,6 @@ theorem acc_done {c : Bool} (hw : WF B st) (hargs : args = [("planClear", boolV 
 
 end
 
-/-! ## Events as Lean values -/
-
-/-- The events of the machine with decoded arguments. -/
 inductive Ev where
   | create
   | addBatch (m : Bool) (rs : Nat → Bool)
@@ -821,7 +780,6 @@ inductive Ev where
   | releaseRecovery
   | done (c : Bool)
 
-/-- Reads an event of the machine from its name and arguments alone. -/
 def decodeEv (e : Event) : Option Ev :=
   match e.name, e.args with
   | "create", [] => some .create
@@ -838,7 +796,6 @@ def decodeEv (e : Event) : Option Ev :=
   | "done", [.scalar (.bool c)] => some (.done c)
   | _, _ => none
 
-/-- The guard of an event on a state, as the acceptance lemmas state it. -/
 def Guard (nr b : Nat) (st : St) : Ev → Prop
   | .create => st.planned = false ∧ st.done = false
   | .addBatch m _ => st.planned = true ∧ st.count < b ∧ (st.done && m) = false
@@ -853,7 +810,6 @@ def Guard (nr b : Nat) (st : St) : Ev → Prop
   | .releaseRecovery => st.planned = true ∧ st.recKind = 1 ∧ st.recReleased = false ∧ noneOf nr (recRoleIn st) = true
   | .done c => doneReadyS nr st = true ∧ c = true
 
-/-- The state after an accepted event. -/
 def post (nr : Nat) (st : St) : Ev → St
   | .create => { st with planned := true, bound := true }
   | .addBatch m rs => addBatchS st m rs
@@ -873,8 +829,6 @@ theorem events_cases {roles : List String} {ev : EventDecl} (h : ev ∈ (Mr role
       ev = doneEvent := by
   simpa [Mr, obligationMachine] using h
 
-theorem size_role' {roles : List String} : (Mr roles).enumSize "role" = some roles.length := rfl
-
 theorem bool_arg {roles : List String} {p : Params} {v : Val} (h : Ty.conforms (Mr roles) p (.scalar .bool) v = true) :
     ∃ b, v = boolV b := conforms_bool h
 
@@ -883,9 +837,7 @@ theorem nat_arg {roles : List String} {p : Params} {v : Val}
   conforms_nat h
 
 theorem set_arg {roles : List String} {p : Params} {v : Val} (h : Ty.conforms (Mr roles) p (.set "role") v = true) :
-    ∃ bs : List Bool, v = .set bs ∧ bs.length = roles.length := by
-  obtain ⟨bs, rfl, hl⟩ := conforms_set size_role' h
-  exact ⟨bs, rfl, hl⟩
+    ∃ bs : List Bool, v = .set bs ∧ bs.length = roles.length := conforms_set rfl h
 
 theorem findEvent_name {m : Machine} {n : String} {ev : EventDecl} (h : m.findEvent n = some ev) : ev.name = n := by
   unfold Machine.findEvent at h
@@ -898,8 +850,6 @@ theorem findEvent_name {m : Machine} {n : String} {ev : EventDecl} (h : m.findEv
     · cases h; rename_i hn; exact hn.symm
     · exact ih h
 
-/-- Every event the machine accepts on an encoded well-formed state decodes to
-an `Ev`, its guard holds, and the result is the encoding of `post`. -/
 theorem step_enc {roles : List String} {p : Params} {st : St} {e : Event} {s' : State}
     (hw : WF (p "maxBatch") st) (h : step (Mr roles) p (enc roles.length (p "maxBatch") st) e = some s') :
     ∃ ev, decodeEv e = some ev ∧ Guard roles.length (p "maxBatch") st ev ∧
@@ -909,8 +859,7 @@ theorem step_enc {roles : List String} {p : Params} {st : St} {e : Event} {s' : 
   obtain ⟨en, ea⟩ := e
   simp only at hname hargs
   subst hname
-  have hmem := lookup_map_mem hev
-  rcases events_cases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases events_cases (lookup_map_mem hev) with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · obtain ⟨rfl, rfl⟩ := bindArgs_nil hargs
     obtain ⟨h1, h2, h3⟩ := acc_create hg hu
     exact ⟨.create, rfl, ⟨h1, h2⟩, h3⟩

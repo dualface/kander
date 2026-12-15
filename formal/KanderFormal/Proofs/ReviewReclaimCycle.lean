@@ -2,20 +2,16 @@ import KanderFormal.Proofs.ReviewTailRecovery
 import KanderFormal.Proofs.ReviewObligation
 import KanderFormal.Proofs.ReviewPlan
 
-/-! A reclaimed member whose previous reviews have all closed needs a review
-at a new batch position. Sealing allows this extension when the actual member
-query reports that debt. -/
 namespace KanderFormal.Proofs.ReviewReclaimCycle
 open KanderFormal ReviewObligation
 
 theorem rebound_floor (s : St) (named : assignedS s = true)
     (closed : ∀ i < s.count, s.has i = true → s.closed i = true) :
     (rebindS s).cycFrom = s.count ∧ cycMissing (rebindS s) = true := by
-  have gone : ((indexRange 0 s.count).find? fun i => s.has i && !s.closed i) = none := by
-    apply List.find?_eq_none.mpr
-    intro i hi
-    have bound : i < s.count := by simpa [indexRange] using hi
-    by_cases member : s.has i = true <;> simp_all
+  have gone : ((indexRange 0 s.count).find? fun i => s.has i && !s.closed i) = none :=
+    List.find?_eq_none.mpr fun i hi => by
+      have bound : i < s.count := by simpa [indexRange] using hi
+      by_cases member : s.has i = true <;> simp_all
   have floor : firstOpen s = s.count := by rw [firstOpen, gone]; rfl
   simp [rebindS, named, floor, cycMissing, anyFrom, indexRange]
 
@@ -62,7 +58,7 @@ private def reviewNewCycle (current : Val) := rebound.bind fun (p, m) => do
   let member ← actM m (evAdd true role)
   let started ← actP appended "run" [natV 1]
   let member ← actM member ⟨"close", [natV 1, current, current]⟩
-  let closed ← actP started "close" (natV 1 :: facts [true, true, true, true, true, true, true])
+  let closed ← actP started "close" (natV 1 :: facts (List.replicate 7 true))
   let done ← actM member evDone
   return (closed, done)
 

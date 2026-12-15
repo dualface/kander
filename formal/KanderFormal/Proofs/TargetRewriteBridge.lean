@@ -2,21 +2,6 @@ import KanderFormal.Proofs.TargetRewriteInv
 import KanderFormal.Proofs.GroupPushRecovery
 import KanderFormal.Proofs.InFlightPush
 
-/-!
-Core safety theorems (`never_overwrites_foreign_commits`,
-`never_fabricates_containment`, `conflict_aborts_cleanly`,
-`auto_merge_ref_cleanup_and_adoption`) and path-projected semantic bridges
-connecting any reachable confirmed world (`w.srv.ph = 3`) to:
-1. `GroupPushRecovery` (server record + member completion projection), and
-2. `InFlightPush` (exact event projection with ZERO fabricated events:
-   separating normalized replay `[]`, initially contained `[.applyOld, .observe,
-   .confirm]`, pre-push direct-confirm after external FF `[.observe, .applyOld,
-   .reobserveDirect, .confirm]`, rejected CAS after external FF `[.observe,
-   .applyOld, .applyNew, .confirm]`, and winning client CAS with explicit
-   `settlePredecessorPush` — ALL non-replay settled paths yield
-   `InFlightPush.confirmedMode = some mode.isContained` directly on
-   `w.attemptTrace`).
--/
 namespace KanderFormal.Proofs.TargetRewriteProgress
 
 open KanderFormal
@@ -26,16 +11,12 @@ open KanderFormal.Proofs.IntegrationClientGuards
 open KanderFormal.Proofs.Containment
 open KanderFormal.Proofs.ServerIntegration
 
-/-! ## Core Theorem 1: Never Overwrites Foreign Commits -/
-
 theorem never_overwrites_foreign_commits {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
     {w : World Commit} (hReach : JointPath tcb b (initialWorld reviewed t0 budget) w) :
-    tcb.Anc t0 w.targetHead ∧ ∀ c ∈ w.foreignCommits, tcb.Anc c w.targetHead := by
-  obtain ⟨hInv, hMono⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
-  exact ⟨hMono, hInv.foreignPreserved⟩
-
-/-! ## Core Theorem 2: Never Fabricates Containment -/
+    tcb.Anc t0 w.targetHead ∧ ∀ c ∈ w.foreignCommits, tcb.Anc c w.targetHead :=
+  let ⟨hInv, hMono⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
+  ⟨hMono, hInv.foreignPreserved⟩
 
 theorem never_fabricates_containment {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
@@ -52,19 +33,15 @@ theorem never_fabricates_containment {Commit : Type}
         ⟨"stageCall", [enumV 1, boolV em, boolV false, boolV ts]⟩ = none) := by
   obtain ⟨hInv, _⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
   have hRevEq : w.reviewed = reviewed := jointPath_preserves_reviewed hReach
-  refine ⟨?_, fun em ts lt => confirmObserve_lazy_not_contained igP emptyIg em ts lt,
+  refine ⟨fun hDone => ?_, fun em ts lt => confirmObserve_lazy_not_contained igP emptyIg em ts lt,
     fun x em ts => stageCall_confirm_refused (iaParams b) x em false ts (.inr (.inl rfl))⟩
-  intro hDone
   have hPh3 : w.srv.ph = 3 := by
     rcases hDone with h3 | h1 | h2
     · exact h3
     · exact hInv.finishedNeedsReceipt (.inl h1)
     · exact hInv.finishedNeedsReceipt (.inr h2)
   obtain ⟨t, m, ht, hm, hv, ha, _, _⟩ := hInv.integratedVerified hPh3
-  rw [hRevEq] at hv
-  exact ⟨t, m, ht, hm, hv, ha⟩
-
-/-! ## Core Theorem 3: Content Conflict Aborts Cleanly -/
+  exact ⟨t, m, ht, hm, hRevEq ▸ hv, ha⟩
 
 theorem conflict_aborts_cleanly {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) {w : World Commit}
@@ -89,12 +66,8 @@ theorem conflict_aborts_cleanly {Commit : Type}
             containmentRoute 1 1 1 = some (enumV 8) ∧
             if adopt then w.carriedRef = some (t, m) else tcb.mergeCommit t w.reviewed = some m) →
       False) := by
-  have hCl : step IG igP (IntegrationClientGuards.enc emptyIg)
-      ⟨"mergeTreeClassify", [boolV false, enumV 1, boolV true, boolV true]⟩ =
-      some (IntegrationClientGuards.enc { emptyIg with mergeResult := 1 }) :=
-    mergeTreeClassify_spec igP emptyIg false 1 (by decide) true true
-  refine ⟨hCl, JointStep.prepConflictAbort hOpen (by decide) hCl hConflict, ?_⟩
-  intro mode adopt hAt hVal hRt
+  have hCl := mergeTreeClassify_spec igP emptyIg false 1 (by decide) true true
+  refine ⟨hCl, JointStep.prepConflictAbort hOpen (by decide) hCl hConflict, fun mode adopt hAt hVal hRt => ?_⟩
   cases mode with
   | contained t => dsimp [ContainmentMode.expectedTarget] at hAt; subst hAt; exact hNoDirect hVal
   | fastForward t => dsimp [ContainmentMode.expectedTarget] at hAt; subst hAt; exact hNoForward hVal.1
@@ -102,10 +75,8 @@ theorem conflict_aborts_cleanly {Commit : Type}
   | autoMerge t m =>
     dsimp [ContainmentMode.expectedTarget] at hAt; subst hAt
     cases adopt
-    · simp only [Bool.false_eq_true, ↓reduceIte] at hRt; rw [hConflict] at hRt; cases hRt.2
+    · simp only [Bool.false_eq_true, ↓reduceIte, hConflict] at hRt; cases hRt.2
     · simp only [↓reduceIte] at hRt; exact hNoCarriedMatch m hRt.2
-
-/-! ## Core Theorem 4: Auto-Merge Private Ref Ownership, Carry, Adoption, and Cleanup -/
 
 theorem auto_merge_ref_cleanup_and_adoption {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
@@ -124,21 +95,14 @@ theorem auto_merge_ref_cleanup_and_adoption {Commit : Type}
     (∀ pm x ct am, x.mergeRef ≠ 2 →
       step IC pm (IntegrationClient.enc x) ⟨"prepare", [boolV ct, boolV am, boolV true]⟩ = none) := by
   obtain ⟨hInv, _⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
-  refine ⟨fun r hr => keepMergeOnRetire_iff igP emptyIg r hr, hInv.cleanedNoRefs, ?_, ?_, ?_⟩
-  · intro hop1
-    let cClean : Ic := { w.client with op := 2, rel := false, mergeRef := 0 }
-    let wClean : World Commit := { w with
-      client := cClean, stagedPrepRef := none, pinnedRef := none, carriedRef := none,
-      knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0 }
-    refine ⟨wClean, ?_, rfl, rfl, rfl, rfl, rfl⟩
-    apply JointStep.cleanupDone
-    rw [step_cleanupDone]; simp [hop1, cClean]
-  · intro t m hSt
-    exact ⟨{ w with stagedPrepRef := none }, JointStep.abortStagedPrepRef t m hSt, rfl⟩
-  · intro pm x ct am hne
-    exact prepare_adopt_requires_carried_automerge pm x ct am (.inl hne)
-
-/-! ## Semantic Bridges to `GroupPushRecovery` and `InFlightPush` (`PMQA-003`) -/
+  refine ⟨fun r hr => keepMergeOnRetire_iff igP emptyIg r hr, hInv.cleanedNoRefs,
+    fun hop1 => ⟨{ w with
+      client := { w.client with op := 2, rel := false, mergeRef := 0 },
+      stagedPrepRef := none, pinnedRef := none, carriedRef := none,
+      knownClaim := false, credOk := false, scopeOk := true, pendingRetireReason := 0 },
+      JointStep.cleanupDone (by rw [step_cleanupDone]; simp [hop1]), rfl, rfl, rfl, rfl, rfl⟩,
+    fun t m hSt => ⟨{ w with stagedPrepRef := none }, JointStep.abortStagedPrepRef t m hSt, rfl⟩,
+    fun pm x ct am hne => prepare_adopt_requires_carried_automerge pm x ct am (.inl hne)⟩
 
 def toGroupPushSnapshot {Commit : Type} (w : World Commit) : GroupPushRecovery.Snapshot where
   phase := if w.srv.ph = 3 then .integrated else if w.srv.ph = 2 then .pushing else .reserved
@@ -172,54 +136,65 @@ theorem confirmed_world_refines_group_push_recovery {Commit : Type}
   obtain ⟨hInv, _⟩ := jointPath_preserves_inv (initialWorld_inv tcb b reviewed t0 budget) hReach
   have hRevEq : w.reviewed = reviewed := jointPath_preserves_reviewed hReach
   obtain ⟨t, mode, ht, hm, hv, ha, _, _⟩ := hInv.integratedVerified hInt
-  rw [hRevEq] at hv
   have hSiProps := hInv.siInv.2 w.srv rfl
   have hSt3 : w.srv.st = 3 := hSiProps.releasedPhase.2 (.inl hInt)
   have hOb : w.srv.ob = true := hSiProps.integratedObs hInt
-  refine ⟨⟨t, mode, ht, hm, hv, ha⟩, ⟨hSt3, hOb⟩, ?_, ?_⟩
+  refine ⟨⟨t, mode, ht, hm, hRevEq ▸ hv, ha⟩, ⟨hSt3, hOb⟩, ?_, ?_⟩
   · rw [hSt3, hInt, hOb]
     cases hr : GroupPushRecovery.record .integrated with
     | none => exact absurd hr (by decide +kernel)
     | some sRec =>
-      refine ⟨sRec, rfl, ?_, ?_, ?_⟩
-      · have : (GroupPushRecovery.record .integrated).bind (lookup "status") = some (enumV 3) := by decide +kernel
-        simpa [hr] using this
-      · have : (GroupPushRecovery.record .integrated).bind (lookup "phase") = some (enumV 3) := by decide +kernel
-        simpa [hr] using this
-      · have : (GroupPushRecovery.record .integrated).bind (lookup "obs") = some (boolV true) := by decide +kernel
-        simpa [hr] using this
-  · by_cases hop : w.client.op = 0
-    · have hSnap : toGroupPushSnapshot w = ⟨.integrated, true, true, .prepared, false, false⟩ := by
-        simp [toGroupPushSnapshot, hInt, hop]
-      simp only [hop, ↓reduceIte, hSnap]
-      exact ⟨⟨.integrated, true, true, .received, true, true⟩, by decide +kernel, rfl, rfl, rfl, rfl⟩
-    · have hSnap : toGroupPushSnapshot w = ⟨.integrated, true, true, .received, false, false⟩ := by
-        simp [toGroupPushSnapshot, hInt, hop]
-      simp only [hop, ↓reduceIte, hSnap]
+      exact ⟨sRec, rfl,
+        by simpa [hr] using (show (GroupPushRecovery.record .integrated).bind (lookup "status") = some (enumV 3) by decide +kernel),
+        by simpa [hr] using (show (GroupPushRecovery.record .integrated).bind (lookup "phase") = some (enumV 3) by decide +kernel),
+        by simpa [hr] using (show (GroupPushRecovery.record .integrated).bind (lookup "obs") = some (boolV true) by decide +kernel)⟩
+  · by_cases hop : w.client.op = 0 <;>
+    · simp only [hop, ↓reduceIte, toGroupPushSnapshot, hInt, decide_true]
       exact ⟨⟨.integrated, true, true, .received, true, true⟩, by decide +kernel, rfl, rfl, rfl, rfl⟩
 
-/-- Exact path-projected semantic bridge to `InFlightPush` (`PMQA-003`):
-every event in `w.attemptTrace` was emitted by a real transition along `hReach`,
-and ALL settled non-replay paths retain `InFlightPush.confirmedMode = some mode.isContained`:
-1. **Normalized patch replay (`mode = .replayed tExp`):** `w.attemptTrace = []`,
-   zero CAS, zero external FF, `w.srv.ct = true`, `tcb.replayVerified reviewed tExp`.
-2. **Initially contained (`mode = .contained _`):** `[.applyOld, .observe, .confirm]`,
-   `InFlightPush.confirmedMode (InFlightPush.replay w.attemptTrace) = some true`.
-3. **Non-contained (`mode = .fastForward _` or `.autoMerge _ _`):** exact
-   four-way correspondence retaining `confirmedMode = some false` on EVERY
-   settled branch:
-   - **Pre-push direct confirm without CAS (`prePushDirectConfirmObserve`):**
-     `[.observe, .applyOld, .reobserveDirect, .confirm]`, `clientCasExecuted = false`,
-     `directConfirmObserved = true`, `confirmedMode = some false`.
-   - **Submitted CAS rejected after external FF (`casPushRejectedContained`):**
-     `[.observe, .applyOld, .applyNew, .confirm]`, `clientCasExecuted = true`,
-     `externalPushLanded = true`, `confirmedMode = some false`.
-   - **Winning client CAS + settled predecessor (`settlePredecessorPush`):**
-     `[.observe, .applyNew, .applyOld, .confirm]` or
-     `[.observe, .applyNew, .confirm, .applyOld]`, `confirmedMode = some false`.
-   - **Winning client CAS, predecessor still in-flight:**
-     `[.observe, .applyNew, .confirm]` (`oldPending = true`) plus 1-step real
-     `settlePredecessorPush` reaching `confirmedMode = some false`. -/
+private theorem non_contained_inflight_match {Commit : Type}
+    (tcb : ExternalTCB Commit) (b : Bounds) {w : World Commit}
+    (hTr :
+      (w.clientCasExecuted = false ∧ w.externalPushLanded = true ∧ w.directConfirmObserved = true ∧
+        w.predecessorSettled = true ∧ w.attemptTrace = [.observe, .applyOld, .reobserveDirect, .confirm]) ∨
+      (w.clientCasExecuted = true ∧ w.externalPushLanded = true ∧ w.directConfirmObserved = false ∧
+        w.predecessorSettled = true ∧ w.attemptTrace = [.observe, .applyOld, .applyNew, .confirm]) ∨
+      (w.clientCasExecuted = true ∧ w.externalPushLanded = false ∧ w.directConfirmObserved = false ∧
+        w.predecessorSettled = false ∧ w.attemptTrace = [.observe, .applyNew, .confirm]) ∨
+      (w.clientCasExecuted = true ∧ w.externalPushLanded = false ∧ w.directConfirmObserved = false ∧
+        w.predecessorSettled = true ∧
+        (w.attemptTrace = [.observe, .applyNew, .applyOld, .confirm] ∨
+         w.attemptTrace = [.observe, .applyNew, .confirm, .applyOld]))) :
+    (w.clientCasExecuted = false ∧ w.externalPushLanded = true ∧
+      w.directConfirmObserved = true ∧ w.predecessorSettled = true ∧
+      w.attemptTrace = [.observe, .applyOld, .reobserveDirect, .confirm] ∧
+      InFlightPush.confirmedMode (InFlightPush.replay w.attemptTrace) = some false) ∨
+     (w.clientCasExecuted = true ∧ w.externalPushLanded = true ∧
+      w.directConfirmObserved = false ∧ w.predecessorSettled = true ∧
+      w.attemptTrace = [.observe, .applyOld, .applyNew, .confirm] ∧
+      InFlightPush.confirmedMode (InFlightPush.replay w.attemptTrace) = some false) ∨
+     (w.clientCasExecuted = true ∧ w.externalPushLanded = false ∧
+      w.directConfirmObserved = false ∧ w.predecessorSettled = true ∧
+      (w.attemptTrace = [.observe, .applyNew, .applyOld, .confirm] ∨
+       w.attemptTrace = [.observe, .applyNew, .confirm, .applyOld]) ∧
+      InFlightPush.confirmedMode (InFlightPush.replay w.attemptTrace) = some false) ∨
+     (w.clientCasExecuted = true ∧ w.externalPushLanded = false ∧
+      w.directConfirmObserved = false ∧ w.predecessorSettled = false ∧
+      w.attemptTrace = [.observe, .applyNew, .confirm] ∧
+      InFlightPush.replay w.attemptTrace = ⟨.confirmed false, true, 1, true⟩ ∧
+      ∃ wSettled, JointStep tcb b false w wSettled ∧
+        wSettled.predecessorSettled = true ∧
+        wSettled.attemptTrace = [.observe, .applyNew, .confirm, .applyOld] ∧
+        InFlightPush.confirmedMode (InFlightPush.replay wSettled.attemptTrace) = some false) := by
+  rcases hTr with ⟨hCas, hExt, hDir, hPred, hEq⟩ | ⟨hCas, hExt, hDir, hPred, hEq⟩ |
+    ⟨hCas, hExt, hDir, hPred, hEq⟩ | ⟨hCas, hExt, hDir, hPred, hOr⟩
+  · exact .inl ⟨hCas, hExt, hDir, hPred, hEq, by rw [hEq]; decide +kernel⟩
+  · exact .inr (.inl ⟨hCas, hExt, hDir, hPred, hEq, by rw [hEq]; decide +kernel⟩)
+  · exact .inr (.inr (.inr ⟨hCas, hExt, hDir, hPred, hEq, by rw [hEq]; decide +kernel,
+      _, JointStep.settlePredecessorPush hCas hPred, rfl, by simp [hEq], by simp [hEq]; decide +kernel⟩))
+  · exact .inr (.inr (.inl ⟨hCas, hExt, hDir, hPred, hOr,
+      by rcases hOr with h1 | h2; (rw [h1]; decide +kernel); (rw [h2]; decide +kernel)⟩))
+
 theorem confirmed_world_matches_inflight_push {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
     {w : World Commit} (hReach : JointPath tcb b (initialWorld reviewed t0 budget) w)
@@ -275,47 +250,10 @@ theorem confirmed_world_matches_inflight_push {Commit : Type}
     exact ⟨hCas, hExt, hDir, hPred, hEq, hCt, hv.1, tcb.anc_trans hv.2 ha⟩
   | contained _ =>
     obtain ⟨hCas, hExt, hDir, hPred, hEq⟩ := hTr
-    refine ⟨hCas, hExt, hDir, hPred, hEq, ?_, tcb.anc_trans hv.1 (tcb.anc_trans hv.2 ha)⟩
-    rw [hEq]; decide +kernel
-  | fastForward _ =>
-    refine ⟨?_, tcb.anc_trans hv ha⟩
-    rcases hTr with ⟨hCas, hExt, hDir, hPred, hEq⟩ | ⟨hCas, hExt, hDir, hPred, hEq⟩ |
-      ⟨hCas, hExt, hDir, hPred, hEq⟩ | ⟨hCas, hExt, hDir, hPred, hOr⟩
-    · left; refine ⟨hCas, hExt, hDir, hPred, hEq, ?_⟩; rw [hEq]; decide +kernel
-    · right; left; refine ⟨hCas, hExt, hDir, hPred, hEq, ?_⟩; rw [hEq]; decide +kernel
-    · right; right; right
-      refine ⟨hCas, hExt, hDir, hPred, hEq, ?_, ?_⟩
-      · rw [hEq]; decide +kernel
-      · let wS : World Commit := { w with predecessorSettled := true, attemptTrace := w.attemptTrace ++ [.applyOld] }
-        refine ⟨wS, JointStep.settlePredecessorPush hCas hPred, rfl, by simp [wS, hEq], ?_⟩
-        simp only [wS, hEq]; decide +kernel
-    · right; right; left
-      refine ⟨hCas, hExt, hDir, hPred, hOr, ?_⟩
-      rcases hOr with h1 | h2
-      · rw [h1]; decide +kernel
-      · rw [h2]; decide +kernel
-  | autoMerge _ _ =>
-    refine ⟨?_, tcb.anc_trans hv.2.2 ha⟩
-    rcases hTr with ⟨hCas, hExt, hDir, hPred, hEq⟩ | ⟨hCas, hExt, hDir, hPred, hEq⟩ |
-      ⟨hCas, hExt, hDir, hPred, hEq⟩ | ⟨hCas, hExt, hDir, hPred, hOr⟩
-    · left; refine ⟨hCas, hExt, hDir, hPred, hEq, ?_⟩; rw [hEq]; decide +kernel
-    · right; left; refine ⟨hCas, hExt, hDir, hPred, hEq, ?_⟩; rw [hEq]; decide +kernel
-    · right; right; right
-      refine ⟨hCas, hExt, hDir, hPred, hEq, ?_, ?_⟩
-      · rw [hEq]; decide +kernel
-      · let wS : World Commit := { w with predecessorSettled := true, attemptTrace := w.attemptTrace ++ [.applyOld] }
-        refine ⟨wS, JointStep.settlePredecessorPush hCas hPred, rfl, by simp [wS, hEq], ?_⟩
-        simp only [wS, hEq]; decide +kernel
-    · right; right; left
-      refine ⟨hCas, hExt, hDir, hPred, hOr, ?_⟩
-      rcases hOr with h1 | h2
-      · rw [h1]; decide +kernel
-      · rw [h2]; decide +kernel
+    exact ⟨hCas, hExt, hDir, hPred, hEq, by rw [hEq]; decide +kernel, tcb.anc_trans hv.1 (tcb.anc_trans hv.2 ha)⟩
+  | fastForward _ => exact ⟨non_contained_inflight_match tcb b hTr, tcb.anc_trans hv ha⟩
+  | autoMerge _ _ => exact ⟨non_contained_inflight_match tcb b hTr, tcb.anc_trans hv.2.2 ha⟩
 
-/-- Uniform corollary across ALL non-replay settled confirmed worlds
-(initially contained, direct-confirm without CAS, rejected CAS + `PostPushCheck`,
-and winning CAS + `settlePredecessorPush`): `InFlightPush.confirmedMode`
-evaluates directly to `some mode.isContained` on `w.attemptTrace`! -/
 theorem settled_non_replay_confirmed_mode {Commit : Type}
     (tcb : ExternalTCB Commit) (b : Bounds) (reviewed t0 : Commit) (budget : Nat)
     {w : World Commit} {mode : ContainmentMode Commit}

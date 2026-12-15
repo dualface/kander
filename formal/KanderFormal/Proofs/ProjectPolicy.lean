@@ -1,28 +1,9 @@
 import KanderFormal.Proofs.ProjectPolicySteps
 
-/-
-Safety invariant, certificate, enforcement guards, and negative controls for
-`Machines.ProjectPolicy` (E3).
--/
 namespace KanderFormal.Proofs.ProjectPolicy
 
-open KanderFormal KanderFormal.Machines.ProjectPolicy KanderFormal.Proofs.Scalar
+open KanderFormal KanderFormal.Machines.ProjectPolicy KanderFormal.Proofs.Scalar KanderFormal.Proofs.ProofKit
 
-/-! ## Safety invariant and certificate -/
-
-/-- Inductive safety properties of `ProjectPolicy`:
-- `epochIffRevPos`: `hasEpoch = true` iff `rev > 0` (first commit establishes
-  the epoch permanently).
-- `phaseAudit`: in `auditAppended` (1), not broken, attempt is `unapplied` at
-  `rev + 1` on the same epoch.
-- `phaseReplaced`: in `policyReplaced` (2), not broken, attempt is `applied` at
-  `rev > 0` on the same epoch.
-- `attemptUnapplied`: an `unapplied` attempt is strictly ahead of committed
-  `rev` (`attemptRev = rev + 1`) and exists only while in `auditAppended` or
-  while `broken = true` (waiting for startup recovery).
-- `attemptApplied`: an `applied` attempt satisfies `appliedTo(current)`:
-  `0 < rev ∧ attemptSameEpoch = true ∧ attemptRev ≤ rev`.
-- `brokenIdle`: `broken = true` only occurs in `writePhase = 0` (`idle`). -/
 structure Props (x : PP) : Prop where
   epochIffRevPos : x.hasEpoch = true ↔ 0 < x.rev
   phaseAudit : x.writePhase = 1 →
@@ -39,80 +20,59 @@ def Inv (p : Params) (s : State) : Prop :=
   M.StateConforms p s ∧ ∀ x, s = enc x → Props x
 
 theorem init (p : Params) : Inv p (initial M p) := by
-  refine ⟨initial_conforms wellTyped p, ?_⟩
-  intro x hx
+  refine ⟨initial_conforms wellTyped p, fun x hx => ?_⟩
   have : x = ⟨0, false, false, 0, 0, 0, false, false, false⟩ := enc_inj (hx.symm.trans rfl)
-  subst this
-  exact ⟨by simp, by simp, by simp, by simp, by simp, by simp⟩
+  subst this; props_close
 
 theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
     (h : KanderFormal.step M p s e = some s') : Inv p s' := by
   obtain ⟨hc, hp⟩ := hi
   refine ⟨step_preserves_conforms hc h, ?_⟩
   obtain ⟨x, rfl, hb⟩ := shape hc
-  obtain ⟨P1, P2, P3, P4, P5, P6⟩ := hp x rfl
-  intro y hy
+  have P := hp x rfl
+  intro y hy; subst hy
   rcases accepted_cases h with
-    ⟨cv, vv, re, sv, rfl⟩ |
-    ⟨exp, rm, cv, vv, sv, _, rfl⟩ |
-    rfl | rfl | rfl | rfl |
-    ⟨df, dr, de, dv, rfl⟩ |
-    ⟨km, rfl⟩ |
-    ⟨rr, _, rfl⟩ |
-    ⟨cr, rr, bmv, bme, _, rfl⟩ |
-    ⟨bmv, rfl⟩ |
-    ⟨aml, sr, lr, rl, na, hd, dom, rfl⟩ |
-    ⟨cs, se, ngb, nrp, _, rfl⟩ |
-    ⟨cs, se, ngb, _, rfl⟩
-  · rw [step_admitPut] at h; split at h <;> cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
-  · rw [step_writeBegin] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this
-    exact ⟨P1, fun _ => ⟨hg.2.2.1, rfl, rfl, rfl⟩, by simp,
-      fun _ => ⟨rfl, rfl, .inl rfl⟩, by simp, fun hbr => by simp [hg.2.2.1] at hbr⟩
-  · rw [step_writeCommit p x hb] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this
-    obtain ⟨_, _, _, hse⟩ := P2 hg.1
-    exact ⟨by simp [hg.2.2.2], by simp,
-      fun _ => ⟨hg.2.1, rfl, by dsimp; omega, rfl, hse⟩,
-      by simp, fun _ => ⟨by dsimp; omega, hse, by dsimp; omega⟩, fun hbr => by simp [hg.2.1] at hbr⟩
-  · rw [step_writeFinish] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this
-    obtain ⟨_, ha2, hpos, harev, hse⟩ := P3 hg.1
-    exact ⟨P1, by simp, by simp, fun h1 => by dsimp at h1; omega,
-      fun _ => ⟨hpos, hse, by dsimp; omega⟩, fun hbr => by simp [hg.2] at hbr⟩
-  · rw [step_writeVoid] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this
-    exact ⟨P1, by simp, by simp, by simp, by simp, fun hbr => by simp [hg.2.1] at hbr⟩
-  · rw [step_writeVoidFailed] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this
-    obtain ⟨_, ha1, harev, hse⟩ := P2 hg.1
-    exact ⟨P1, by simp, by simp, fun _ => ⟨harev, hse, .inr rfl⟩,
-      fun h2 => by dsimp at h2; omega, fun _ => ⟨rfl, ha1⟩⟩
-  · rw [step_recoverOpen p x hb] at h; split at h <;> cases h; have := enc_inj hy; subst this
-    refine ⟨P1, by simp, by simp, ?_, ?_, by simp⟩
-    · intro h1
-      exfalso
-      dsimp [recoverAttempt] at h1
-      by_cases ha1 : x.attempt = 1
-      · simp [ha1] at h1; split at h1 <;> omega
-      · simp [ha1] at h1
-    · intro h2
-      dsimp [recoverAttempt] at h2
-      by_cases ha1 : x.attempt = 1
-      · simp [ha1] at h2; exact h2
-      · simp [ha1] at h2; exact P5 h2
-  · rw [step_checkApplied] at h; split at h <;> cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
-  · rw [step_requireCurrent] at h; split at h <;> cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
-  · rw [step_checkSnapshotClaim] at h; split at h <;> cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
-  · rw [step_selectSnapshotSource] at h; split at h <;> cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
-  · rw [step_checkBatchRole] at h; split at h <;> cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
-  · rw [step_cacheBehind] at h; rw [Option.ite_none_right_eq_some] at h
-    obtain ⟨_, h⟩ := h; cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
-  · rw [step_cacheStore] at h; rw [Option.ite_none_right_eq_some] at h
-    obtain ⟨_, h⟩ := h; cases h; have := enc_inj hy; subst this
-    exact ⟨P1, P2, P3, P4, P5, P6⟩
+    ⟨cv, vv, re, sv, rfl⟩ | ⟨exp, rm, cv, vv, sv, _, rfl⟩ |
+    rfl | rfl | rfl | rfl | ⟨df, dr, de, dv, rfl⟩ | ⟨km, rfl⟩ |
+    ⟨rr, _, rfl⟩ | ⟨cr, rr, bmv, bme, _, rfl⟩ | ⟨bmv, rfl⟩ |
+    ⟨aml, sr, lr, rl, na, hd, dom, rfl⟩ | ⟨cs, se, ngb, nrp, _, rfl⟩ | ⟨cs, se, ngb, _, rfl⟩
+  · unpack_step step_admitPut at h; exact P
+  · unpack_step step_writeBegin at h with hg
+    have hbr := hg.2.2.1
+    preserve_inv { P with phaseAudit := fun _ => ⟨hbr, rfl, rfl, rfl⟩, attemptUnapplied := fun _ => ⟨rfl, rfl, .inl rfl⟩ }
+  · unpack_step (step_writeCommit p x hb) at h with hg
+    obtain ⟨_, _, _, hse⟩ := P.phaseAudit hg.1
+    have hbr := hg.2.1; have harev := hg.2.2.2
+    props_close
+  · unpack_step step_writeFinish at h with hg
+    obtain ⟨_, ha2, hpos, harev, hse⟩ := P.phaseReplaced hg.1
+    have hbr := hg.2
+    preserve_inv { P with attemptApplied := fun _ => ⟨hpos, hse, by dsimp; omega⟩ }
+  · unpack_step step_writeVoid at h with hg
+    have hbr := hg.2.1
+    preserve_inv P
+  · unpack_step step_writeVoidFailed at h with hg
+    obtain ⟨_, ha1, harev, hse⟩ := P.phaseAudit hg.1
+    preserve_inv { P with attemptUnapplied := fun _ => ⟨harev, hse, .inr rfl⟩, brokenIdle := fun _ => ⟨rfl, ha1⟩ }
+  · unpack_step (step_recoverOpen p x hb) at h
+    preserve_inv { P with
+      attemptUnapplied := fun h1 => by
+        dsimp [recoverAttempt] at h1
+        by_cases ha1 : x.attempt = 1
+        · simp [ha1] at h1; split at h1 <;> omega
+        · simp [ha1] at h1,
+      attemptApplied := fun h2 => by
+        dsimp [recoverAttempt] at h2
+        by_cases ha1 : x.attempt = 1
+        · simp [ha1] at h2; exact h2
+        · simp [ha1] at h2; exact P.attemptApplied h2 }
+  · unpack_step step_checkApplied at h; exact P
+  · unpack_step step_requireCurrent at h; exact P
+  · unpack_step step_checkSnapshotClaim at h; preserve_inv P
+  · unpack_step step_selectSnapshotSource at h; preserve_inv P
+  · unpack_step step_checkBatchRole at h; preserve_inv P
+  · unpack_step step_cacheBehind at h; exact P
+  · unpack_step step_cacheStore at h; exact P
 
 def cert : SafetyCert M where
   Inv := Inv
@@ -129,12 +89,6 @@ theorem bounds_of_reach {p : Params} {x : PP} (hr : Reachable M p (enc x)) : Bou
 theorem props_of_reach {p : Params} {x : PP} (hr : Reachable M p (enc x)) : Props x :=
   (reachable_inv hr).2 x rfl
 
-/-! ## Revision monotonicity, ceiling safety, and epoch immutability -/
-
-/-- Every accepted step keeps `rev` monotonically non-decreasing (`x.rev ≤ y.rev ≤ x.rev + 1`),
-never resets `hasEpoch` once set, and preserves `hasEpoch = true ↔ 0 < rev`.
-Furthermore, `writeBegin` refuses whenever the `uint64` ceiling guard `room = false`
-or `x.rev = p "maxRev"` (preventing overflow wraparound to `0`). -/
 theorem policy_revision_monotonic_and_ceiling_safe {p : Params} {x y : PP} {s' : State} {e : Event}
     (hr : Reachable M p (enc x)) (h : step M p (enc x) e = some s') (hy : s' = enc y) :
     x.rev ≤ y.rev ∧ y.rev ≤ x.rev + 1 ∧
@@ -148,48 +102,37 @@ theorem policy_revision_monotonic_and_ceiling_safe {p : Params} {x y : PP} {s' :
   have P := props_of_reach hr
   have hr' : Reachable M p (enc y) := hy ▸ .step e hr h
   have Py := props_of_reach hr'
-  have hceil_room : ∀ exp cv vv sv,
-      step M p (enc x) ⟨"writeBegin", [natV exp, boolV false, boolV cv, boolV vv, boolV sv]⟩ = none := by
-    intro exp cv vv sv; rw [step_writeBegin]; simp
-  have hceil_max : x.rev = p "maxRev" → ∀ exp rm cv vv sv,
-      step M p (enc x) ⟨"writeBegin", [natV exp, boolV rm, boolV cv, boolV vv, boolV sv]⟩ = none := by
-    intro hmax exp rm cv vv sv; rw [step_writeBegin]; simp [hmax]
+  subst hy
   have hmono : x.rev ≤ y.rev ∧ y.rev ≤ x.rev + 1 := by
     rcases accepted_cases h with
       ⟨cv, vv, re, sv, rfl⟩ | ⟨exp, rm, cv, vv, sv, _, rfl⟩ |
       rfl | rfl | rfl | rfl | ⟨df, dr, de, dv, rfl⟩ | ⟨km, rfl⟩ |
       ⟨rr, _, rfl⟩ | ⟨cr, rr, bmv, bme, _, rfl⟩ | ⟨bmv, rfl⟩ |
       ⟨aml, sr, lr, rl, na, hd, dom, rfl⟩ | ⟨cs, se, ngb, nrp, _, rfl⟩ | ⟨cs, se, ngb, _, rfl⟩
-    · rw [step_admitPut] at h; split at h <;> cases h; have := enc_inj hy; subst this; omega
-    · rw [step_writeBegin] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_writeCommit p x hb] at h; split at h <;> cases h; rename_i hg; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_writeFinish] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_writeVoid] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_writeVoidFailed] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_recoverOpen p x hb] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_checkApplied] at h; split at h <;> cases h; have := enc_inj hy; subst this; omega
-    · rw [step_requireCurrent] at h; split at h <;> cases h; have := enc_inj hy; subst this; omega
-    · rw [step_checkSnapshotClaim] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_selectSnapshotSource] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_checkBatchRole] at h; split at h <;> cases h; have := enc_inj hy; subst this; dsimp; omega
-    · rw [step_cacheBehind] at h; rw [Option.ite_none_right_eq_some] at h
-      obtain ⟨_, h⟩ := h; cases h; have := enc_inj hy; subst this; omega
-    · rw [step_cacheStore] at h; rw [Option.ite_none_right_eq_some] at h
-      obtain ⟨_, h⟩ := h; cases h; have := enc_inj hy; subst this; omega
-  refine ⟨hmono.1, hmono.2, fun hhe => Py.epochIffRevPos.mpr (by have := P.epochIffRevPos.mp hhe; omega),
-    Py.epochIffRevPos, hceil_room, hceil_max⟩
+    · unpack_step step_admitPut at h; omega
+    · unpack_step step_writeBegin at h; dsimp; omega
+    · unpack_step (step_writeCommit p x hb) at h with hg; have := hg.2.2.2; dsimp; omega
+    · unpack_step step_writeFinish at h; dsimp; omega
+    · unpack_step step_writeVoid at h; dsimp; omega
+    · unpack_step step_writeVoidFailed at h; dsimp; omega
+    · unpack_step (step_recoverOpen p x hb) at h; dsimp; omega
+    · unpack_step step_checkApplied at h; omega
+    · unpack_step step_requireCurrent at h; omega
+    · unpack_step step_checkSnapshotClaim at h; dsimp; omega
+    · unpack_step step_selectSnapshotSource at h; dsimp; omega
+    · unpack_step step_checkBatchRole at h; dsimp; omega
+    · unpack_step step_cacheBehind at h; omega
+    · unpack_step step_cacheStore at h; omega
+  exact ⟨hmono.1, hmono.2, fun hhe => Py.epochIffRevPos.mpr (by have := P.epochIffRevPos.mp hhe; omega),
+    Py.epochIffRevPos,
+    fun _ _ _ _ => by rw [step_writeBegin]; simp,
+    fun hmax _ _ _ _ _ => by rw [step_writeBegin]; simp [hmax]⟩
 
-/-- CAS mismatch always refuses `writeBegin`. -/
 theorem writeBegin_cas_mismatch_refused (p : Params) (x : PP) {exp : Nat} (hne : exp ≠ x.rev)
     (rm cv vv sv : Bool) :
     step M p (enc x) ⟨"writeBegin", [natV exp, boolV rm, boolV cv, boolV vv, boolV sv]⟩ = none := by
   rw [step_writeBegin]; simp [hne]
 
-/-! ## Broken latch blocks writes until startup recovery -/
-
-/-- When `policyBroken = true`, every policy write and pending-receipt inspection
-event is refused, and only `recoverOpen` (with valid persisted disk state) clears
-`broken` and voids any unapplied attempt. -/
 theorem policy_broken_blocks_writes_until_recovery {p : Params} {x : PP}
     (hr : Reachable M p (enc x)) (hbr : x.broken = true) :
     (∀ cv vv re sv, step M p (enc x) ⟨"admitPut", [boolV cv, boolV vv, boolV re, boolV sv]⟩ = none) ∧
@@ -204,45 +147,23 @@ theorem policy_broken_blocks_writes_until_recovery {p : Params} {x : PP}
        y.broken = false ∧ y.writePhase = 0 ∧ y.attempt ≠ 1) := by
   have hb := bounds_of_reach hr
   have P := props_of_reach hr
-  refine ⟨fun cv vv re sv => by rw [step_admitPut]; simp [hbr],
-    fun exp rm cv vv sv => by rw [step_writeBegin]; simp [hbr],
+  refine ⟨fun _ _ _ _ => by rw [step_admitPut]; simp [hbr],
+    fun _ _ _ _ _ => by rw [step_writeBegin]; simp [hbr],
     by rw [step_writeCommit p x hb]; simp [hbr],
     by rw [step_writeFinish]; simp [hbr],
     by rw [step_writeVoid]; simp [hbr],
     by rw [step_writeVoidFailed]; simp [hbr],
-    fun km => by rw [step_checkApplied]; simp [hbr], ?_⟩
+    fun _ => by rw [step_checkApplied]; simp [hbr], ?_⟩
   dsimp only
   let y := { x with broken := false, writePhase := 0, attempt := recoverAttempt x }
-  have hne1 : y.attempt ≠ 1 := by
-    dsimp [y, recoverAttempt]
-    by_cases ha1 : x.attempt = 1
-    · simp [ha1]; split <;> omega
-    · simp [ha1]
+  have hne1 : y.attempt ≠ 1 := by dsimp [y, recoverAttempt]; split <;> (try split) <;> omega
   by_cases hz : x.rev = 0
-  · have hhe : x.hasEpoch = false := by
-      cases h : x.hasEpoch
-      · rfl
-      · have := P.epochIffRevPos.mp h; omega
-    refine ⟨y, ?_, rfl, rfl, hne1⟩
-    rw [step_recoverOpen p x hb]; simp [hz, hhe, y]
+  · have hhe : x.hasEpoch = false := by cases h : x.hasEpoch with | false => rfl | true => have := P.epochIffRevPos.mp h; omega
+    exact ⟨y, by rw [step_recoverOpen p x hb]; simp [hz, hhe, y], rfl, rfl, hne1⟩
   · have hpos : 0 < x.rev := by omega
     have hhe : x.hasEpoch = true := P.epochIffRevPos.mpr hpos
-    refine ⟨y, ?_, rfl, rfl, hne1⟩
-    rw [step_recoverOpen p x hb]; simp [hpos, hhe, y]
+    exact ⟨y, by rw [step_recoverOpen p x hb]; simp [hpos, hhe, y], rfl, rfl, hne1⟩
 
-/-! ## Crash audit soundness and `policyApplied` recovery safety -/
-
-/-- Crash audit soundness:
-1. In any reachable idle, non-broken serving state, no unvoided unapplied audit
-   attempt exists (`attempt ≠ 1`).
-2. A crash at `auditAppended` (`writePhase = 1`) is voided by `recoverOpen`
-   (`attempt = 3`, `rev` unchanged), a second `recoverOpen` is idempotent, and
-   `checkApplied` refuses the voided attempt (even if a later write advances `rev`).
-3. A crash at `policyReplaced` (`writePhase = 2`) keeps `attempt = 2` (`applied`)
-   across `recoverOpen`, and `checkApplied(true)` recovers the original write
-   without re-running `writeBegin` (also for any later `rev' ≥ attemptRev`).
-4. Damaged persisted `policy.json` (`found = true` with missing revision, epoch,
-   or values) is always refused by `recoverOpen`. -/
 theorem policy_crash_audit_soundness {p : Params} {x : PP} (hr : Reachable M p (enc x)) :
     (x.writePhase = 0 → x.broken = false → x.attempt ≠ 1) ∧
     (x.writePhase = 1 →
@@ -263,64 +184,36 @@ theorem policy_crash_audit_soundness {p : Params} {x : PP} (hr : Reachable M p (
       step M p (enc z) ⟨"recoverOpen", [boolV true, boolV dr, boolV de, boolV dv]⟩ = none) := by
   have hb := bounds_of_reach hr
   have P := props_of_reach hr
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_,
+    fun _ hz _ => by rw [step_checkApplied]; simp [hz],
+    fun _ h0 hb0 ha2 hp hse hle => by rw [step_checkApplied]; simp [h0, hb0, ha2, hp, hse, hle],
+    fun z hbz dr de dv hbad => by rw [step_recoverOpen p z hbz]; rcases hbad with rfl | rfl | rfl <;> simp⟩
   · intro hwp0 hbr0 ha1
-    obtain ⟨_, _, hdisj⟩ := P.attemptUnapplied ha1
-    rcases hdisj with h1 | hbr1 <;> simp_all
+    rcases (P.attemptUnapplied ha1).2.2 with h1 | hbr1 <;> simp_all
   · intro hwp1
     obtain ⟨_, ha1, harev, _⟩ := P.phaseAudit hwp1
     dsimp only
     let y := { x with broken := false, writePhase := 0, attempt := 3 }
-    have hrec : recoverAttempt x = 3 := by
-      simp [recoverAttempt, ha1, harev]
+    have hrec : recoverAttempt x = 3 := by simp [recoverAttempt, ha1, harev]
     have hby : Bounds p y := ⟨hb.1, by simp [y], by simp [y], hb.2.2.2⟩
     by_cases hz : x.rev = 0
-    · have hhe : x.hasEpoch = false := by
-        cases h : x.hasEpoch
-        · rfl
-        · have := P.epochIffRevPos.mp h; omega
-      refine ⟨y, ?_, rfl, rfl, rfl, rfl, rfl, ?_, fun km => by rw [step_checkApplied]; simp [y]⟩
-      · rw [step_recoverOpen p x hb]; simp [hz, hhe, hrec, y]
-      · rw [step_recoverOpen p y hby]; simp [hz, hhe, y, recoverAttempt]
+    · have hhe : x.hasEpoch = false := by cases h : x.hasEpoch with | false => rfl | true => have := P.epochIffRevPos.mp h; omega
+      exact ⟨y, by rw [step_recoverOpen p x hb]; simp [hz, hhe, hrec, y], rfl, rfl, rfl, rfl, rfl,
+        by rw [step_recoverOpen p y hby]; simp [hz, hhe, y, recoverAttempt],
+        fun _ => by rw [step_checkApplied]; simp [y]⟩
     · have hpos : 0 < x.rev := by omega
       have hhe : x.hasEpoch = true := P.epochIffRevPos.mpr hpos
-      refine ⟨y, ?_, rfl, rfl, rfl, rfl, rfl, ?_, fun km => by rw [step_checkApplied]; simp [y]⟩
-      · rw [step_recoverOpen p x hb]; simp [hpos, hhe, hrec, y]
-      · rw [step_recoverOpen p y hby]; simp [hpos, hhe, y, recoverAttempt]
+      exact ⟨y, by rw [step_recoverOpen p x hb]; simp [hpos, hhe, hrec, y], rfl, rfl, rfl, rfl, rfl,
+        by rw [step_recoverOpen p y hby]; simp [hpos, hhe, y, recoverAttempt],
+        fun _ => by rw [step_checkApplied]; simp [y]⟩
   · intro hwp2
     obtain ⟨_, ha2, hpos, harev, hse⟩ := P.phaseReplaced hwp2
     have hhe : x.hasEpoch = true := P.epochIffRevPos.mpr hpos
     let y := { x with broken := false, writePhase := 0, attempt := 2 }
     have hrec : recoverAttempt x = 2 := by simp [recoverAttempt, ha2]
-    refine ⟨y, ?_, rfl, hhe, rfl, rfl, rfl, ?_⟩
-    · rw [step_recoverOpen p x hb]; simp [hpos, hhe, hrec, y]
-    · rw [step_checkApplied]; simp [y, hpos, hse, harev]
-  · intro z hz km; rw [step_checkApplied]; simp [hz]
-  · intro z hwp0 hbr0 ha2 hpos hse hle
-    rw [step_checkApplied]; simp [hwp0, hbr0, ha2, hpos, hse, hle]
-  · intro z hbz dr de dv hbad
-    rw [step_recoverOpen p z hbz]
-    rcases hbad with rfl | rfl | rfl <;> simp
+    exact ⟨y, by rw [step_recoverOpen p x hb]; simp [hpos, hhe, hrec, y], rfl, hhe, rfl, rfl, rfl,
+      by rw [step_checkApplied]; simp [y, hpos, hse, harev]⟩
 
-/-! ## Server enforcement and client cache monotonicity guards -/
-
-/-- Server policy enforcement and client cache monotonicity guarantees:
-1. `requireCurrent` refuses any `rr ≠ x.rev` when policy is set (`0 < x.rev`),
-   and accepts any bounded `rr` when unset (`x.rev = 0`).
-2. `checkSnapshotClaim`: first claim (`creates = true`) refuses empty or invalid
-   `branchMode`, and refuses stale `rr ≠ x.rev` when `0 < x.rev`; non-creating
-   claim (`creates = false`) permits empty `branchMode` and rejects invalid
-   non-empty `branchMode`.
-3. `selectSnapshotSource`: when `0 < x.rev`, sets `lastSnapshotFromPolicy = true`;
-   when `x.rev = 0`, refuses invalid `branchMode` and sets `lastSnapshotFromPolicy = false`.
-4. `checkBatchRole`: when `0 < x.rev`, a listed role marked `N/A` that is
-   `required` for the effective scale (including mixed-size promotion
-   `anyMemberLarge = true` upgrading `small` to `large`) MUST supply a decision
-   record belonging to a batch member (`hd = true ∧ dom = true`), and sets
-   `lastRecordDecision = true`; otherwise accepted with `lastRecordDecision = false`.
-5. Client cache monotonicity: `cacheBehind` and `cacheStore` agree on `unset`/`set`
-   (`!sameEpoch ∨ nextRevGtBase`), while on `missing`/`invalid` with `rev = 0`,
-   `cacheBehind` returns false and `cacheStore` returns true. -/
 theorem policy_enforcement_guards (p : Params) (x : PP) :
     (0 < x.rev → ∀ rr, rr ≠ x.rev → step M p (enc x) ⟨"requireCurrent", [natV rr]⟩ = none) ∧
     (x.rev = 0 → ∀ rr, rr ≤ p "maxRev" → step M p (enc x) ⟨"requireCurrent", [natV rr]⟩ = some (enc x)) ∧
@@ -365,59 +258,30 @@ theorem policy_enforcement_guards (p : Params) (x : PP) :
       step M p (enc x) ⟨"cacheBehind", [enumV cs, boolV true, boolV false, boolV false]⟩ = none ∧
       step M p (enc x) ⟨"cacheBehind", [enumV cs, boolV true, boolV false, boolV true]⟩ = some (enc x) ∧
       step M p (enc x) ⟨"cacheStore", [enumV cs, boolV true, boolV false]⟩ = some (enc x)) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro hpos rr hne; rw [step_requireCurrent]; simp [hne]; omega
-  · intro hz rr hrr; rw [step_requireCurrent]; simp [hz, hrr]
-  · intro rr bmv; rw [step_checkSnapshotClaim]; simp
-  · intro rr bme; rw [step_checkSnapshotClaim]; simp
-  · intro hpos rr hne; rw [step_checkSnapshotClaim]; simp [hne]; omega
-  · intro rr hrr; rw [step_checkSnapshotClaim]; simp [hrr]
-  · intro rr; rw [step_checkSnapshotClaim]; simp
-  · intro hpos bmv; rw [step_selectSnapshotSource]; simp [hpos]
-  · intro hz; constructor <;> (rw [step_selectSnapshotSource]; simp [hz])
-  · intro hpos aml sr lr hd dom hreq hbad
-    rw [step_checkBatchRole]
-    have hnd : roleNeedsDecision x.rev aml sr lr true true = true := by
-      simp [roleNeedsDecision, hpos, hreq]
-    rcases hbad with rfl | rfl <;> simp [hnd]
-  · intro hpos hd dom hbad
-    rw [step_checkBatchRole]
-    have hnd : roleNeedsDecision x.rev true false true true true = true := by
-      simp [roleNeedsDecision, hpos]
-    rcases hbad with rfl | rfl <;> simp [hnd]
-  · intro hpos aml sr lr hreq
-    rw [step_checkBatchRole]
-    have hnd : roleNeedsDecision x.rev aml sr lr true true = true := by
-      simp [roleNeedsDecision, hpos, hreq]
-    simp [hnd]
-  · intro aml sr lr rl na hd dom hno
-    rw [step_checkBatchRole]; simp [hno]
-  · intro cs hcs
-    rcases hcs with rfl | rfl <;>
-      refine ⟨by rw [step_cacheBehind]; simp, by rw [step_cacheStore]; simp,
-        by rw [step_cacheBehind]; simp, by rw [step_cacheStore]; simp,
-        by rw [step_cacheBehind]; simp, by rw [step_cacheStore]; simp⟩
-  · intro cs hcs
-    rcases hcs with rfl | rfl <;>
-      refine ⟨by rw [step_cacheBehind]; simp, by rw [step_cacheBehind]; simp,
-        by rw [step_cacheStore]; simp⟩
+  refine ⟨fun hpos _ hne => by rw [step_requireCurrent]; simp [hne]; omega,
+    fun hz _ hrr => by rw [step_requireCurrent]; simp [hz, hrr],
+    fun _ _ => by rw [step_checkSnapshotClaim]; simp,
+    fun _ _ => by rw [step_checkSnapshotClaim]; simp,
+    fun hpos _ hne => by rw [step_checkSnapshotClaim]; simp [hne]; omega,
+    fun _ hrr => by rw [step_checkSnapshotClaim]; simp [hrr],
+    fun _ => by rw [step_checkSnapshotClaim]; simp,
+    fun hpos _ => by rw [step_selectSnapshotSource]; simp [hpos],
+    fun hz => ⟨by rw [step_selectSnapshotSource]; simp [hz], by rw [step_selectSnapshotSource]; simp [hz]⟩,
+    fun hpos aml sr lr hd dom hreq hbad => by
+      rw [step_checkBatchRole]; rcases hbad with rfl | rfl <;> simp [roleNeedsDecision, hpos, hreq],
+    fun hpos hd dom hbad => by
+      rw [step_checkBatchRole]; rcases hbad with rfl | rfl <;> simp [roleNeedsDecision, hpos],
+    fun hpos aml sr lr hreq => by rw [step_checkBatchRole]; simp [roleNeedsDecision, hpos, hreq],
+    fun _ _ _ _ _ _ _ hno => by rw [step_checkBatchRole]; simp [hno],
+    fun _ hcs => by rcases hcs with rfl | rfl <;> simp [step_cacheBehind, step_cacheStore],
+    fun _ hcs => by rcases hcs with rfl | rfl <;> simp [step_cacheBehind, step_cacheStore]⟩
 
-/-! ## Concrete Epoch identity immutability refinement -/
-
-/-- Epoch-bearing refinement of `ProjectPolicy` mirroring
-`internal/server/policy.go:325-357`: `epoch` is `none` while unset (`rev = 0`),
-the first `writeBegin` stages `pendingEpoch = some fresh`, `writeCommit`
-atomically installs `pendingEpoch` into `epoch` (reusing `x.epoch` once set),
-and every other transition including `recoverOpen` preserves `epoch` verbatim. -/
 structure PolicyWithEpoch (Epoch : Type) where
   st : PP
   epoch : Option Epoch
   pendingEpoch : Option Epoch
   deriving DecidableEq, Repr
 
-/-- Epoch update rule synchronized with `internal/server/policy.go:325-357`.
-`fresh` is consulted only when `writeBegin` runs on an unset policy (`rev = 0`);
-once `0 < rev`, `writeBegin` reuses `x.epoch` and ignores `fresh`. -/
 def nextEpoch {Epoch : Type} (fresh : Epoch) (x : PolicyWithEpoch Epoch) (e : Event) :
     Option Epoch × Option Epoch :=
   if e.name = "writeBegin" then
@@ -430,20 +294,16 @@ def nextEpoch {Epoch : Type} (fresh : Epoch) (x : PolicyWithEpoch Epoch) (e : Ev
   else
     (x.epoch, x.pendingEpoch)
 
-/-- Single step of the epoch-bearing refinement synchronized with `step M`. -/
 def EpochStep {Epoch : Type} (p : Params) (fresh : Epoch)
     (x : PolicyWithEpoch Epoch) (e : Event) (y : PolicyWithEpoch Epoch) : Prop :=
   step M p (enc x.st) e = some (enc y.st) ∧
     (y.epoch, y.pendingEpoch) = nextEpoch fresh x e
 
-/-- Reachability of `PolicyWithEpoch` from initial unset policy state under
-arbitrary per-step fresh epoch candidates. -/
 inductive EpochReachable {Epoch : Type} (p : Params) : PolicyWithEpoch Epoch → Prop where
   | init : EpochReachable p ⟨⟨0, false, false, 0, 0, 0, false, false, false⟩, none, none⟩
   | step (fresh : Epoch) (e : Event) {x y : PolicyWithEpoch Epoch} :
       EpochReachable p x → EpochStep p fresh x e y → EpochReachable p y
 
-/-- Multi-step trace of `EpochStep` starting from any state `x`. -/
 inductive EpochTrace {Epoch : Type} (p : Params) :
     PolicyWithEpoch Epoch → PolicyWithEpoch Epoch → Prop where
   | refl (x : PolicyWithEpoch Epoch) : EpochTrace p x x
@@ -463,7 +323,6 @@ private theorem epoch_inv_step {Epoch : Type} {p : Params} {fresh : Epoch}
   obtain ⟨hstep, hne⟩ := hs
   have hb := bounds_of_reach hi.reach
   have P := props_of_reach hi.reach
-  have hr' : Reachable M p (enc y.st) := .step e hi.reach hstep
   have hcheck : y.st.hasEpoch = y.epoch.isSome ∧
       (y.st.writePhase = 1 →
         (y.st.rev = 0 → y.pendingEpoch.isSome = true) ∧
@@ -473,78 +332,43 @@ private theorem epoch_inv_step {Epoch : Type} {p : Params} {fresh : Epoch}
       rfl | rfl | rfl | rfl | ⟨df, dr, de, dv, rfl⟩ | ⟨km, rfl⟩ |
       ⟨rr, _, rfl⟩ | ⟨cr, rr, bmv, bme, _, rfl⟩ | ⟨bmv, rfl⟩ |
       ⟨aml, sr, lr, rl, na, hd, dom, rfl⟩ | ⟨cs, se, ngb, nrp, _, rfl⟩ | ⟨cs, se, ngb, _, rfl⟩
-    · rw [step_admitPut] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-      · cases hstep
-    · rw [step_writeBegin] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]
-        refine ⟨hi.epochMatches, fun _ => ⟨fun hz => by dsimp at hz; simp [hz], fun hpos => by
-          dsimp at hpos
-          have hne0 : x.st.rev ≠ 0 := by omega
-          simp [hne0]⟩⟩
-      · cases hstep
-    · rw [step_writeCommit p x.st hb] at hstep; split at hstep
-      · rename_i hg
-        have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1]
-        refine ⟨?_, fun h1 => by simp at h1⟩
-        by_cases hz : x.st.rev = 0
-        · exact ((hi.pendingAtAudit hg.1).1 hz).symm
-        · have hpos : 0 < x.st.rev := by omega
-          rw [(hi.pendingAtAudit hg.1).2 hpos, ← hi.epochMatches]
-          exact (P.epochIffRevPos.mpr hpos).symm
-      · cases hstep
-    · rw [step_writeFinish] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1]
-        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
-      · cases hstep
-    · rw [step_writeVoid] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1]
-        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
-      · cases hstep
-    · rw [step_writeVoidFailed] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1]
-        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
-      · cases hstep
-    · rw [step_recoverOpen p x.st hb] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1]
-        exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
-      · cases hstep
-    · rw [step_checkApplied] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-      · cases hstep
-    · rw [step_requireCurrent] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-      · cases hstep
-    · rw [step_checkSnapshotClaim] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-      · cases hstep
-    · rw [step_selectSnapshotSource] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-      · cases hstep
-    · rw [step_checkBatchRole] at hstep; split at hstep
-      · have hst := (enc_inj (Option.some.inj hstep)).symm
-        simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-      · cases hstep
-    · rw [step_cacheBehind] at hstep; rw [Option.ite_none_right_eq_some] at hstep
-      obtain ⟨_, hstep⟩ := hstep
-      have hst := (enc_inj (Option.some.inj hstep)).symm
-      simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-    · rw [step_cacheStore] at hstep; rw [Option.ite_none_right_eq_some] at hstep
-      obtain ⟨_, hstep⟩ := hstep
-      have hst := (enc_inj (Option.some.inj hstep)).symm
-      simp [nextEpoch] at hne; rw [hst, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
-  exact ⟨hr', hcheck.1, hcheck.2⟩
+    · unpack_step step_admitPut at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · unpack_step step_writeBegin at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]
+      exact ⟨hi.epochMatches, fun _ => ⟨fun hz => by dsimp at hz; simp [hz],
+        fun hpos => by dsimp at hpos; simp [show x.st.rev ≠ 0 by omega]⟩⟩
+    · unpack_step (step_writeCommit p x.st hb) at hstep with hg
+      simp [nextEpoch] at hne; rw [hstep, hne.1]
+      refine ⟨?_, fun h1 => by simp at h1⟩
+      by_cases hz : x.st.rev = 0
+      · exact ((hi.pendingAtAudit hg.1).1 hz).symm
+      · have hpos : 0 < x.st.rev := by omega
+        rw [(hi.pendingAtAudit hg.1).2 hpos, ← hi.epochMatches]
+        exact (P.epochIffRevPos.mpr hpos).symm
+    · unpack_step step_writeFinish at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1]; exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+    · unpack_step step_writeVoid at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1]; exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+    · unpack_step step_writeVoidFailed at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1]; exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+    · unpack_step (step_recoverOpen p x.st hb) at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1]; exact ⟨hi.epochMatches, fun h1 => by simp at h1⟩
+    · unpack_step step_checkApplied at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · unpack_step step_requireCurrent at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · unpack_step step_checkSnapshotClaim at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · unpack_step step_selectSnapshotSource at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · unpack_step step_checkBatchRole at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · unpack_step step_cacheBehind at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+    · unpack_step step_cacheStore at hstep
+      simp [nextEpoch] at hne; rw [hstep, hne.1, hne.2]; exact ⟨hi.epochMatches, hi.pendingAtAudit⟩
+  exact ⟨.step e hi.reach hstep, hcheck.1, hcheck.2⟩
 
 theorem epoch_reachable_inv {Epoch : Type} {p : Params} {x : PolicyWithEpoch Epoch}
     (hr : EpochReachable p x) : EpochInv p x := by
@@ -552,17 +376,12 @@ theorem epoch_reachable_inv {Epoch : Type} {p : Params} {x : PolicyWithEpoch Epo
   | init => exact ⟨Reachable.init, rfl, fun h => by simp at h⟩
   | step _ _ _ hs ih => exact epoch_inv_step ih hs
 
-/-- Concrete Epoch value immutability across a single step: once `x.epoch = some id`,
-EVERY accepted transition — including later `writeBegin`/`writeCommit` under any
-fresh candidate `fresh`, `writeVoid`, `writeVoidFailed`, and `recoverOpen` —
-preserves exact identifier equality `y.epoch = some id` (ruling out `e1 → e2`). -/
 theorem policy_epoch_value_immutable_step {Epoch : Type} {p : Params} {fresh : Epoch}
     {x y : PolicyWithEpoch Epoch} {e : Event} {id : Epoch}
     (hr : EpochReachable p x) (hs : EpochStep p fresh x e y) (heq : x.epoch = some id) :
     y.epoch = some id := by
   have hi := epoch_reachable_inv hr
-  have hhe : x.st.hasEpoch = true := by rw [hi.epochMatches, heq]; rfl
-  have hpos : 0 < x.st.rev := (props_of_reach hi.reach).epochIffRevPos.mp hhe
+  have hpos : 0 < x.st.rev := (props_of_reach hi.reach).epochIffRevPos.mp (by rw [hi.epochMatches, heq]; rfl)
   obtain ⟨hstep, hne⟩ := hs
   by_cases hwb : e.name = "writeBegin"
   · simp [nextEpoch, hwb] at hne; rw [hne.1, heq]
@@ -576,31 +395,20 @@ theorem policy_epoch_value_immutable_step {Epoch : Type} {p : Params} {fresh : E
           ⟨_, _, rfl⟩ | ⟨_, _, _, _, _, rfl⟩ | ⟨_, rfl⟩ |
           ⟨_, _, _, _, _, _, _, rfl⟩ | ⟨_, _, _, _, _, rfl⟩ | ⟨_, _, _, _, rfl⟩
         all_goals try simp at hwc
-        rw [step_writeCommit p x.st hb] at hstep
-        split at hstep
-        · rename_i hg; exact hg.1
-        · cases hstep
+        unpack_step (step_writeCommit p x.st hb) at hstep with hg; exact hg.1
       rw [hne.1, (hi.pendingAtAudit hphase).2 hpos, heq]
     · by_cases hclear : e.name = "writeFinish" ∨ e.name = "writeVoid" ∨
-          e.name = "writeVoidFailed" ∨ e.name = "recoverOpen"
-      · simp [nextEpoch, hwb, hwc, hclear] at hne; rw [hne.1, heq]
-      · simp [nextEpoch, hwb, hwc, hclear] at hne; rw [hne.1, heq]
+          e.name = "writeVoidFailed" ∨ e.name = "recoverOpen" <;>
+        (simp [nextEpoch, hwb, hwc, hclear] at hne; rw [hne.1, heq])
 
-/-- Concrete Epoch value immutability across any multi-step trace: once
-`x.epoch = some id`, every subsequent state along any `EpochTrace` retains the
-exact same identifier `z.epoch = some id`. -/
 theorem policy_epoch_value_immutable_trace {Epoch : Type} {p : Params}
     {x z : PolicyWithEpoch Epoch} {id : Epoch}
     (hr : EpochReachable p x) (ht : EpochTrace p x z) (heq : x.epoch = some id) :
     z.epoch = some id := by
   induction ht with
   | refl _ => exact heq
-  | cons fresh e hs _ ih =>
-    have hy := policy_epoch_value_immutable_step hr hs heq
-    exact ih (.step fresh e hr hs) hy
+  | cons fresh e hs _ ih => exact ih (.step fresh e hr hs) (policy_epoch_value_immutable_step hr hs heq)
 
-/-- First commit establishes the concrete `Epoch` identifier (`none → some fresh`),
-and every subsequent transition preserves `some fresh` verbatim. -/
 theorem policy_epoch_established_on_first_commit {Epoch : Type} {p : Params}
     {x : PolicyWithEpoch Epoch} (fresh : Epoch)
     (hr : EpochReachable p x) (hrev0 : x.st.rev = 0)
@@ -611,69 +419,42 @@ theorem policy_epoch_established_on_first_commit {Epoch : Type} {p : Params}
       ∀ w, EpochTrace p z w → w.epoch = some fresh := by
   have hi := epoch_reachable_inv hr
   have P := props_of_reach hi.reach
-  have hhe0 : x.st.hasEpoch = false := by
-    cases h : x.st.hasEpoch
-    · rfl
-    · have := P.epochIffRevPos.mp h; omega
-  have heqNone : x.epoch = none := by
-    cases hx : x.epoch
-    · rfl
-    · have := hi.epochMatches; simp [hhe0, hx] at this
+  have hhe0 : x.st.hasEpoch = false := by cases h : x.st.hasEpoch with | false => rfl | true => have := P.epochIffRevPos.mp h; omega
+  have heqNone : x.epoch = none := by cases hx : x.epoch with | none => rfl | some _ => have := hi.epochMatches; simp [hhe0, hx] at this
   let s1 : PP := { x.st with writePhase := 1, attempt := 1, attemptRev := 1, attemptSameEpoch := true }
   let y1 : PolicyWithEpoch Epoch := ⟨s1, x.epoch, some fresh⟩
   have hlt0 : 0 < p "maxRev" := by omega
   have hs1 : EpochStep p fresh x
-      ⟨"writeBegin", [natV 0, boolV true, boolV true, boolV true, boolV true]⟩ y1 := by
-    refine ⟨?_, ?_⟩
-    · rw [step_writeBegin]; simp [hidle, hnotbr, hrev0, hlt0, s1, y1]
-    · simp [nextEpoch, hrev0, y1]
+      ⟨"writeBegin", [natV 0, boolV true, boolV true, boolV true, boolV true]⟩ y1 :=
+    ⟨by rw [step_writeBegin]; simp [hidle, hnotbr, hrev0, hlt0, s1, y1], by simp [nextEpoch, hrev0, y1]⟩
   have hry1 : EpochReachable p y1 := .step fresh _ hr hs1
-  have hby1 := bounds_of_reach (epoch_reachable_inv hry1).reach
   let s2 : PP := { s1 with rev := 1, hasEpoch := true, writePhase := 2, attempt := 2 }
   let y2 : PolicyWithEpoch Epoch := ⟨s2, some fresh, some fresh⟩
-  have hs2 : EpochStep p fresh y1 ⟨"writeCommit", []⟩ y2 := by
-    refine ⟨?_, ?_⟩
-    · rw [step_writeCommit p s1 hby1]; simp [s1, s2, y2, hnotbr, hrev0]
-    · simp [nextEpoch, y1, y2]
+  have hs2 : EpochStep p fresh y1 ⟨"writeCommit", []⟩ y2 :=
+    ⟨by rw [step_writeCommit p s1 (bounds_of_reach (epoch_reachable_inv hry1).reach)]; simp [s1, s2, y2, hnotbr, hrev0],
+     by simp [nextEpoch, y1, y2]⟩
   have hry2 : EpochReachable p y2 := .step fresh _ hry1 hs2
-  refine ⟨heqNone, y2, .cons fresh _ hs1 (.cons fresh _ hs2 (.refl y2)), rfl, rfl, rfl, ?_⟩
-  intro w htw
-  exact policy_epoch_value_immutable_trace hry2 htw rfl
+  exact ⟨heqNone, y2, .cons fresh _ hs1 (.cons fresh _ hs2 (.refl y2)), rfl, rfl, rfl,
+    fun _ htw => policy_epoch_value_immutable_trace hry2 htw rfl⟩
 
-/-! ## Negative controls -/
-
-/-- Negative control 1: without the `uint64` ceiling guard, adding 1 to
-`2^64 - 1` wraps modulo `2^64` to `0`, destroying policy revision monotonicity
-and misclassifying a set policy as unset. -/
 theorem neg_control_drop_policy_ceiling_wraps_to_zero :
     let maxU64 : Nat := 2 ^ 64 - 1
     (maxU64 + 1) % (2 ^ 64) = 0 ∧ ¬(maxU64 ≤ (maxU64 + 1) % (2 ^ 64)) := by
   decide
 
-/-- Negative control 2: dropping the `broken = false` guard from `writeBegin`
-would admit a new policy write while `broken = true` and an unvoided unapplied
-audit row (`attempt = 1`) still sits on disk. -/
 theorem neg_control_drop_broken_guard :
     ∃ x : PP, x.broken = true ∧ x.writePhase = 0 ∧ x.attempt = 1 ∧
       step M (fun _ => 2) (enc x)
         ⟨"writeBegin", [natV x.rev, boolV true, boolV true, boolV true, boolV true]⟩ = none ∧
-      (x.writePhase = 0 ∧ x.rev < 2) := by
-  refine ⟨⟨1, true, true, 0, 1, 2, true, false, false⟩, rfl, rfl, rfl, ?_, rfl, by decide⟩
-  rw [step_writeBegin]; simp
+      (x.writePhase = 0 ∧ x.rev < 2) :=
+  ⟨⟨1, true, true, 0, 1, 2, true, false, false⟩, rfl, rfl, rfl, by rw [step_writeBegin]; simp, rfl, by decide⟩
 
-/-- Negative control 3: dropping `decisionOnMember` from `checkBatchRole` would
-accept a foreign/unknown decision ID for a policy-required role marked `N/A`,
-whereas `ProjectPolicy` refuses it. -/
 theorem neg_control_drop_member_decision_check :
     let x : PP := ⟨1, true, false, 0, 2, 1, true, false, false⟩
     step M (fun _ => 2) (enc x)
       ⟨"checkBatchRole", [boolV false, boolV true, boolV true, boolV true, boolV true, boolV true, boolV false]⟩ = none := by
   dsimp only; rw [step_checkBatchRole]; simp [roleNeedsDecision]
 
-/-- Negative control 4: rotating a non-empty Epoch (`some 1 → some 2`) on a
-second CAS write satisfies the boolean `hasEpoch = true` projection, yet is
-forbidden by `EpochStep` (which enforces `y.epoch = some 1 ≠ some 2` even when
-offered `fresh = 2`). -/
 theorem neg_control_epoch_rotation_violates_immutability :
     let p : Params := fun _ => 2
     ∃ x : PolicyWithEpoch Nat,
@@ -701,18 +482,15 @@ theorem neg_control_epoch_rotation_violates_immutability :
   have hst3 : EpochStep p 1 x2 ⟨"writeFinish", []⟩ x3 :=
     ⟨by rw [step_writeFinish]; simp [x2, x3, s2, s3, s1, s0], by simp [nextEpoch, x2, x3]⟩
   have hrx3 : EpochReachable p x3 := .step 1 _ hrx2 hst3
-  refine ⟨x3, hrx3, rfl, rfl, ?_⟩
-  intro y hy z hz
+  refine ⟨x3, hrx3, rfl, rfl, fun y hy z hz => ?_⟩
   have hyep : y.epoch = some 1 := policy_epoch_value_immutable_step hrx3 hy rfl
   have hzep : z.epoch = some 1 := policy_epoch_value_immutable_step (.step 2 _ hrx3 hy) hz hyep
   have hy_st : y.st = { s3 with writePhase := 1, attempt := 1, attemptRev := 2, attemptSameEpoch := true } := by
-    have hstep := hy.1; rw [step_writeBegin] at hstep; simp [x3, s3, s2, s1, s0] at hstep
-    exact (enc_inj hstep).symm
+    have hstep := hy.1; rw [step_writeBegin] at hstep; simp [x3, s3, s2, s1, s0] at hstep; exact (enc_inj hstep).symm
   have hz_st : z.st = ⟨2, true, false, 2, 2, 2, true, false, false⟩ := by
     have hstep := hz.1
     rw [step_writeCommit p y.st (bounds_of_reach (epoch_reachable_inv (.step 2 _ hrx3 hy)).reach)] at hstep
-    simp [hy_st, s3, s2, s1, s0] at hstep
-    exact (enc_inj hstep).symm
+    simp [hy_st, s3, s2, s1, s0] at hstep; exact (enc_inj hstep).symm
   exact ⟨by rw [hz_st], by rw [hz_st], hzep, by rw [hzep]; decide⟩
 
 def audited : List Lean.Name := [

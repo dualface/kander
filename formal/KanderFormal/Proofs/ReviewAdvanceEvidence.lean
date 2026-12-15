@@ -1,8 +1,6 @@
 import KanderFormal.Machines.ReviewAdvance
 import KanderFormal.Obligations
 
-/-! Values decoded from review JSON. A commit uses the board's lowercase
-40/64-digit grammar. Go strings.TrimSpace uses Unicode White_Space. -/
 namespace KanderFormal.Proofs.ReviewAdvanceEvidence
 
 open KanderFormal Machines.ReviewAdvance
@@ -67,8 +65,6 @@ def attributed (members : List String) (change : Change) : Bool :=
       accepts "foreignAttribution" [validCommit commit, nonblank reason] &&
       !change.deliveries.any (fun d => d.1 == commit))
 
-/-- Advances are read newest first, starting from the stored target.
-Each entry contributes its previous target only after attribution is checked. -/
 def readTargets (members : List String) (head : String) : List Change → Option (List String)
   | [] => some [head]
   | c :: cs => do

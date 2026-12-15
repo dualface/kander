@@ -43,7 +43,6 @@ theorem exact_binding (pm : Params) (size equal : Bool) :
     run pm "bindEvidence" [size,equal] = some [] ↔ size ∧ equal := by
   cases size <;> cases equal <;> close_guard
 
-/-- Git evidence must preserve the full ordered sequence, including multiplicity. -/
 theorem bound_claims {α : Type} [DecidableEq α] (pm : Params) (xs ys : List α) :
     run pm "bindEvidence" [decide (xs.length = ys.length), decide (xs = ys)] = some [] ↔ xs = ys := by
   rw [exact_binding]

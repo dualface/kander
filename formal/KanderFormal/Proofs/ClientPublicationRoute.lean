@@ -1,24 +1,16 @@
 import KanderFormal.Obligations
+import KanderFormal.Proofs.ProofKit
 import KanderFormal.Machines.ClientPublicationRoute
 
-/-! Exact state transitions and client observations. The indices below are
-the enum order of the two generated kernels. -/
 namespace KanderFormal.Proofs.ClientPublicationRoute
 
-open KanderFormal KanderFormal.Machines.ClientPublicationRoute
-
-set_option maxHeartbeats 2000000
-set_option maxRecDepth 4096
+open KanderFormal KanderFormal.Machines.ClientPublicationRoute KanderFormal.Proofs.ProofKit
 
 theorem route_typed : publicationRoute.wellTyped = true := by decide
 theorem checks_typed : checks.wellTyped = true := by decide
 
 def stage (i : Nat) : State := [("phase", enumV i)]
 def verdict (i : Nat) : State := [("result", enumV i)]
-
-private theorem ty_phase : publicationRoute.fieldTy "phase" = some (.scalar (.enum "phase")) := rfl
-private theorem size_phase : publicationRoute.enumSize "phase" = some 11 := rfl
-private theorem ctors_phase : publicationRoute.ctorsOf "phase" = some ["initial", "eligible", "direct", "denied", "replayed", "coordinator", "joint", "frozen", "recorded", "prepared", "waiting"] := rfl
 
 theorem route_shape {p : Params} {s : State} (h : Reachable publicationRoute p s) :
     ∃ i, s = stage i ∧ i < 11 := by
@@ -31,14 +23,8 @@ theorem route_shape {p : Params} {s : State} (h : Reachable publicationRoute p s
   | [(_, v)], hn =>
     simp [publicationRoute] at hn
     subst_vars
-    obtain ⟨t, ht, c⟩ := hc "phase" v (by simp [lookup])
-    cases ty_phase.symm.trans ht
-    obtain ⟨i, rfl, hi⟩ := conforms_enum size_phase c
+    obtain ⟨i, rfl, hi⟩ := conforms_field_enum hc (f := "phase") (v := v) (by simp [lookup]) rfl rfl
     exact ⟨i, rfl, hi⟩
-
-private theorem ty_result : checks.fieldTy "result" = some (.scalar (.enum "result")) := rfl
-private theorem size_result : checks.enumSize "result" = some 9 := rfl
-private theorem ctors_result : checks.ctorsOf "result" = some ["deny", "allow", "reuse", "append", "freeze", "replay", "skip", "confirm", "ask"] := rfl
 
 theorem checks_shape {p : Params} {s : State} (h : Reachable checks p s) :
     ∃ i, s = verdict i ∧ i < 9 := by
@@ -51,87 +37,63 @@ theorem checks_shape {p : Params} {s : State} (h : Reachable checks p s) :
   | [(_, v)], hn =>
     simp [checks] at hn
     subst_vars
-    obtain ⟨t, ht, c⟩ := hc "result" v (by simp [lookup])
-    cases ty_result.symm.trans ht
-    obtain ⟨i, rfl, hi⟩ := conforms_enum size_result c
+    obtain ⟨i, rfl, hi⟩ := conforms_field_enum hc (f := "result") (v := v) (by simp [lookup]) rfl rfl
     exact ⟨i, rfl, hi⟩
-
-macro "pub_simp" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| simp [step, ty_phase, size_phase, ctors_phase, ty_result, size_result, ctors_result,
-      route, flags, openRoute, stage, verdict, atPhase, phase, a, result, lookup,
-      bindArgs, Ty.conforms, STy.conforms, eval, evalCmp, boolAnd, boolOr, boolNot,
-      indexOf, enumV, boolV, natV, evalAssigns, applyUpdates, $ts,*])
-
-private theorem find_single : publicationRoute.findEvent "single" = some single := rfl
 
 theorem step_single (p : Params) (i : Nat) (direct coordinator stale disposition : Bool) :
     step publicationRoute p (stage i) ⟨"single", [boolV direct, boolV coordinator, boolV stale, boolV disposition]⟩ =
       if i = 0 ∨ i = 1 then some (stage (if direct then 2 else if coordinator && !disposition then 1 else if stale then 2 else 3)) else none := by
-  cases direct <;> cases coordinator <;> cases stale <;> cases disposition <;> pub_simp [find_single, single]
-
-private theorem find_replay : publicationRoute.findEvent "replay" = some replay := rfl
+  kander_step_simp [stage]
+  cases direct <;> cases coordinator <;> cases stale <;> cases disposition <;> simp
 
 theorem step_replay (p : Params) (i : Nat) :
     step publicationRoute p (stage i) ⟨"replay", []⟩ =
       if i = 0 ∨ i = 1 then some (stage (4)) else none := by
-  pub_simp [find_replay, replay]
-
-private theorem find_choose : publicationRoute.findEvent "choose" = some choose := rfl
+  kander_step_simp [stage]
 
 theorem step_choose (p : Params) (i : Nat) (coordinator : Bool) :
     step publicationRoute p (stage i) ⟨"choose", [boolV coordinator]⟩ =
       if i = 0 ∨ i = 1 then some (stage (if coordinator then 5 else 6)) else none := by
-  cases coordinator <;> pub_simp [find_choose, choose]
-
-private theorem find_freeze : publicationRoute.findEvent "freeze" = some freeze := rfl
+  kander_step_simp [stage]
+  cases coordinator <;> simp
 
 theorem step_freeze (p : Params) (i : Nat) :
     step publicationRoute p (stage i) ⟨"freeze", []⟩ =
       if i = 6 then some (stage (7)) else none := by
-  pub_simp [find_freeze, freeze]
-
-private theorem find_record : publicationRoute.findEvent "record" = some record := rfl
+  kander_step_simp [stage]
 
 theorem step_record (p : Params) (i : Nat) :
     step publicationRoute p (stage i) ⟨"record", []⟩ =
       if i = 7 then some (stage (8)) else none := by
-  pub_simp [find_record, record]
-
-private theorem find_prepare : publicationRoute.findEvent "prepare" = some prepare := rfl
+  kander_step_simp [stage]
 
 theorem step_prepare (p : Params) (i : Nat) (published : Bool) :
     step publicationRoute p (stage i) ⟨"prepare", [boolV published]⟩ =
       if i = 8 then some (stage (if published then 4 else 9)) else none := by
-  cases published <;> pub_simp [find_prepare, prepare]
-
-private theorem find_member : publicationRoute.findEvent "member" = some member := rfl
+  kander_step_simp [stage]
+  cases published <;> simp
 
 theorem step_member (p : Params) (i : Nat) (pending : Bool) :
     step publicationRoute p (stage i) ⟨"member", [boolV pending]⟩ =
       if i = 9 ∨ i = 10 then some (stage (if pending then 10 else i)) else none := by
-  cases pending <;> pub_simp [find_member, member]
-  split <;> simp_all <;> omega
+  kander_step_simp [stage]
+  cases pending <;> ite_close
 
 theorem can_submit (p : Params) (i : Nat) :
     evalQuery publicationRoute p (stage i) canSubmit = some (boolV (decide (i = 9))) := by
-  pub_simp [evalQuery, canSubmit]
-
-private theorem find_history : checks.findEvent "history" = some history := rfl
+  kander_step_simp [evalQuery, canSubmit, stage]
 
 def historyEvent (n : Nat) (locked valid add present : Bool) : Event :=
   ⟨"history", [natV n, boolV locked, boolV valid, boolV add, boolV present]⟩
 
-/-- Arbitrary ledger lengths and limits, including invalid overfull records,
-read-only calls and a repeated append at exactly the limit. -/
 theorem history_spec (p : Params) (i n : Nat) (locked valid add present : Bool) :
     step checks p (verdict i) (historyEvent n locked valid add present) =
       if n ≤ p "limit" ∧ locked ∧ valid then
         some (verdict (if add && !present then (if n < p "limit" then 3 else 0) else 2))
       else none := by
-  by_cases hl : n ≤ p "limit"
-  · cases locked <;> cases valid <;> cases add <;> cases present <;>
-      by_cases ht : n < p "limit" <;> pub_simp [historyEvent, find_history, history, hl, ht]
-  · pub_simp [historyEvent, find_history, history, hl]
+  kander_step_simp [historyEvent, verdict]
+  by_cases hl : n ≤ p "limit" <;> by_cases ht : n < p "limit" <;>
+    cases locked <;> cases valid <;> cases add <;> cases present <;> simp [hl, ht]
 
 theorem material_spec (p : Params) (i : Nat) (locked found same : Bool) :
     step checks p (verdict i) ⟨"material", [boolV locked, boolV found, boolV same]⟩ =

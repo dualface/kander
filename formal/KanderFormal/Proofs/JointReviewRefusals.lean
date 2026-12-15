@@ -1,7 +1,5 @@
 import KanderFormal.Proofs.JointReviewProgress
 
-/-! Reservation, paged-upload, and numeric-ceiling refusal theorems on the
-unified `JointStep` transition relation. -/
 namespace KanderFormal.Proofs.JointReviewRefusals
 
 open KanderFormal WorkflowProgress ReviewedDelivery ReviewBatchClosure ReviewBatchDispositions
@@ -24,6 +22,24 @@ private theorem not_ready_row_false
   | true => simp only [rowOK, live, Sum.isRight, included, hEq, actionT]; simp [enumV]
   | false => simp only [rowOK, live, Sum.isRight, included, hEq, actionF]; simp [enumV]
 
+private theorem reserve_none_of_row_false
+    (plan : Plan) (completed : List Slot) (sealedState : State)
+    (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow)
+    (o : ReviewedDelivery.Observation) (r : SourceRow) (hr : r ∈ rows)
+    (bad : rowOK (recordedWindow source completed.reverse cycle) o
+      (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse)
+      (progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse) r = false) :
+    ReviewedDelivery.reserve plan sealedState (recordedWindow source completed.reverse cycle)
+      o completed.reverse rows = none := by
+  have allFalse : rows.all (rowOK (recordedWindow source completed.reverse cycle) o
+      (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse)
+      (progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse)) = false :=
+    Bool.eq_false_iff.mpr fun h => Bool.false_ne_true (bad.symm.trans (List.all_eq_true.mp h r hr))
+  unfold ReviewedDelivery.reserve
+  cases (plan.count > 0 && plan.closed.length < 2^32) <;>
+    cases (rows.map (fun (r : SourceRow) => r.version.id) == (recordedWindow source completed.reverse cycle).peers.map Peer.id) <;>
+    simp [guard, allFalse]
+
 theorem stale_member_cannot_reserve
     (plan : Plan) (completed : List Slot) (sealedState : State)
     (source : SealWindow) (cycle : Nat → String) (rows : List SourceRow)
@@ -31,19 +47,9 @@ theorem stale_member_cannot_reserve
     (stale : o.revision r.version.id ≠ r.version.revision ∨
       o.generation r.version.id ≠ r.version.generation) :
     ReviewedDelivery.reserve plan sealedState (recordedWindow source completed.reverse cycle)
-      o completed.reverse rows = none := by
-  have bad := ReviewedDelivery.stale_member (recordedWindow source completed.reverse cycle) o
-    (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse)
-    (progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse) r stale
-  have allFalse : rows.all (rowOK (recordedWindow source completed.reverse cycle) o
-      (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse)
-      (progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse)) = false := by
-    apply Bool.eq_false_iff.mpr; intro h
-    exact Bool.false_ne_true (bad.symm.trans (List.all_eq_true.mp h r hr))
-  unfold ReviewedDelivery.reserve
-  cases h1 : (plan.count > 0 && plan.closed.length < 2^32) <;>
-    cases h2 : (rows.map (fun (r : SourceRow) => r.version.id) == (recordedWindow source completed.reverse cycle).peers.map Peer.id) <;>
-    simp [guard, allFalse]
+      o completed.reverse rows = none :=
+  reserve_none_of_row_false plan completed sealedState source cycle rows o r hr
+    (ReviewedDelivery.stale_member _ o _ _ r stale)
 
 theorem stale_member_cannot_claim_paged_upload
     (plan : Plan) (completed : List Slot) (sealedState : State)
@@ -75,17 +81,9 @@ theorem wrong_target_cannot_reserve
     (ready : progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse = true)
     (wrong : effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse ≠ some o.target) :
     ReviewedDelivery.reserve plan sealedState (recordedWindow source completed.reverse cycle)
-      o completed.reverse rows = none := by
-  have bad := ReviewedDelivery.wrong_target (recordedWindow source completed.reverse cycle) o r d live included wrong
-  have allFalse : rows.all (rowOK (recordedWindow source completed.reverse cycle) o
-      (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse)
-      (progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse)) = false := by
-    apply Bool.eq_false_iff.mpr; intro h; rw [ready] at h
-    exact Bool.false_ne_true (bad.symm.trans (List.all_eq_true.mp h r hr))
-  unfold ReviewedDelivery.reserve
-  cases h1 : (plan.count > 0 && plan.closed.length < 2^32) <;>
-    cases h2 : (rows.map (fun (r : SourceRow) => r.version.id) == (recordedWindow source completed.reverse cycle).peers.map Peer.id) <;>
-    simp [guard, allFalse]
+      o completed.reverse rows = none :=
+  reserve_none_of_row_false plan completed sealedState source cycle rows o r hr
+    (by rw [ready]; exact ReviewedDelivery.wrong_target _ o r d live included wrong)
 
 theorem pending_withdrawal_cannot_reserve
     (plan : Plan) (completed : List Slot) (sealedState : State)
@@ -94,21 +92,12 @@ theorem pending_withdrawal_cannot_reserve
     (pending : ¬ ReviewBatchSchedule.WithdrawalsSettled source.excluded s)
     (live : ∃ r ∈ rows, ∃ d, r.member = .inr d ∧ source.excluded r.version.id = false) :
     ReviewedDelivery.reserve plan sealedState (recordedWindow source completed.reverse cycle)
-      o completed.reverse rows = none := by
-  have notReady : progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse = false :=
-    ReviewedDelivery.pending_withdrawal_blocks s hs pending
-  obtain ⟨r, hr, d, hmem, hinc⟩ := live
-  have bad := not_ready_row_false (recordedWindow source completed.reverse cycle) o
-    (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse) r d hmem hinc
-  have allFalse : rows.all (rowOK (recordedWindow source completed.reverse cycle) o
-      (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse)
-      (progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse)) = false := by
-    apply Bool.eq_false_iff.mpr; intro h; rw [notReady] at h
-    exact Bool.false_ne_true (bad.symm.trans (List.all_eq_true.mp h r hr))
-  unfold ReviewedDelivery.reserve
-  cases h1 : (plan.count > 0 && plan.closed.length < 2^32) <;>
-    cases h2 : (rows.map (fun (r : SourceRow) => r.version.id) == (recordedWindow source completed.reverse cycle).peers.map Peer.id) <;>
-    simp [guard, allFalse]
+      o completed.reverse rows = none :=
+  let ⟨r, hr, d, hmem, hinc⟩ := live
+  reserve_none_of_row_false plan completed sealedState source cycle rows o r hr
+    (by
+      rw [ReviewedDelivery.pending_withdrawal_blocks (w := recordedWindow source completed.reverse cycle) s hs pending]
+      exact not_ready_row_false _ o _ r d hmem hinc)
 
 theorem old_conclusion_cannot_finish_rework
     (h : ReviewConclusion.Chain (r :: rs)) (old : ReviewConclusion.Node) (historical : old ∈ rs) :
@@ -121,23 +110,14 @@ theorem unclosed_or_unsealed_cannot_reserve
     (unsealed : lookup "sealed" sealedState ≠ some (boolV true))
     (live : ∃ r ∈ rows, ∃ d, r.member = .inr d ∧ source.excluded r.version.id = false) :
     ReviewedDelivery.reserve plan sealedState (recordedWindow source completed.reverse cycle)
-      o completed.reverse rows = none := by
-  have notSealed : (lookup "sealed" sealedState == some (boolV true)) = false :=
-    Bool.eq_false_iff.mpr (fun h => unsealed (eq_of_beq h))
-  have notReady : progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse = false := by
-    simp [progressReady, notSealed]
-  obtain ⟨r, hr, d, hmem, hinc⟩ := live
-  have bad := not_ready_row_false (recordedWindow source completed.reverse cycle) o
-    (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse) r d hmem hinc
-  have allFalse : rows.all (rowOK (recordedWindow source completed.reverse cycle) o
-      (effectiveTarget (recordedWindow source completed.reverse cycle) completed.reverse)
-      (progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse)) = false := by
-    apply Bool.eq_false_iff.mpr; intro h; rw [notReady] at h
-    exact Bool.false_ne_true (bad.symm.trans (List.all_eq_true.mp h r hr))
-  unfold ReviewedDelivery.reserve
-  cases h1 : (plan.count > 0 && plan.closed.length < 2^32) <;>
-    cases h2 : (rows.map (fun (r : SourceRow) => r.version.id) == (recordedWindow source completed.reverse cycle).peers.map Peer.id) <;>
-    simp [guard, allFalse]
+      o completed.reverse rows = none :=
+  let ⟨r, hr, d, hmem, hinc⟩ := live
+  reserve_none_of_row_false plan completed sealedState source cycle rows o r hr (by
+    have notSealed : (lookup "sealed" sealedState == some (boolV true)) = false :=
+      Bool.eq_false_iff.mpr fun h => unsealed (eq_of_beq h)
+    have notReady : progressReady sealedState (recordedWindow source completed.reverse cycle) completed.reverse = false := by
+      simp [progressReady, notSealed]
+    rw [notReady]; exact not_ready_row_false _ o _ r d hmem hinc)
 
 theorem revision_ceiling_refuses_disposition (active : ReviewAdvanceRounds.Batch)
     (orig : ReviewReworkProgress.Record) (atLimit : active.board.revision orig.pair.task = 2^64 - 1) :
@@ -151,7 +131,8 @@ theorem revision_ceiling_refuses_advance (n : Nat) (atLimit : n = 2^64 - 1) :
 theorem batch_slot_ceiling_refuses_reserve (p : Plan) (sealed : State) (w : SealWindow)
     (o : ReviewedDelivery.Observation) (slots : List Slot) (rows : List SourceRow) (atLimit : 2^32 ≤ p.closed.length) :
     ReviewedDelivery.reserve p sealed w o slots rows = none := by
-  have notLt : ¬ (p.closed.length < 2^32) := Nat.not_lt.mpr atLimit; simp [ReviewedDelivery.reserve, guard, notLt]
+  have notLt : ¬ (p.closed.length < 2^32) := Nat.not_lt.mpr atLimit
+  simp [ReviewedDelivery.reserve, guard, notLt]
 
 theorem mismatched_roster_cannot_claim_paged_upload
     (plan : Plan) (completed : List Slot) (sealedState : State)
@@ -161,8 +142,7 @@ theorem mismatched_roster_cannot_claim_paged_upload
     (mismatch : RosterAssembly.sameMembers
       (stored.flatMap (fun p => p.members.map DeliveredMember.version)) (rows.map SourceRow.version) = false) :
     ¬ JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored [] fresh)
-                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := by
-  intro h
+                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := fun h => by
   cases h with
   | claimPagedUpload _ _ _ _ _ _ _ snap _ _ => simp [RosterAssembly.acceptsSnapshot, mismatch] at snap
 
@@ -173,8 +153,7 @@ theorem stale_coordinator_cannot_claim_paged_upload
     (uReq : UploadRequest) (liveCoord : UploadActor) (stored : List DeliveryUploadPage) (fresh : Bool)
     (handedOff : liveCoord ≠ uReq.actor) :
     ¬ JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored [] fresh)
-                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := by
-  intro h
+                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := fun h => by
   cases h with
   | claimPagedUpload _ header reqActor _ leaseOK _ _ snap _ _ =>
     subst leaseOK
@@ -191,13 +170,11 @@ theorem tampered_page_delivery_commit_cannot_claim_paged_upload
     (uReq : UploadRequest) (liveCoord : UploadActor) (stored : List DeliveryUploadPage) (fresh : Bool)
     (tampered : stored.flatMap (fun p => p.members.map fun m => (m.version, m.deliveryCommit)) ≠ uReq.members) :
     ¬ JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored [] fresh)
-                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := by
-  intro h
+                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := fun h => by
   cases h with
   | claimPagedUpload _ header reqActor _ _ _ _ snap _ _ =>
-    have wrongReq : reassembleRequest header reqActor stored ≠ uReq := by
-      intro hEq; exact tampered (congrArg UploadRequest.members hEq)
-    have hFalse : decide (reassembleRequest header reqActor stored = uReq) = false := decide_eq_false wrongReq
+    have hFalse : decide (reassembleRequest header reqActor stored = uReq) = false :=
+      decide_eq_false fun hEq => tampered (congrArg UploadRequest.members hEq)
     have hClaim : RosterAssembly.claimReady true (!stored.isEmpty) true false (decide (reqActor = uReq.actor)) = false := by
       cases (!stored.isEmpty) <;> cases decide (reqActor = uReq.actor) <;> decide
     simp [RosterAssembly.acceptsSnapshot, hFalse, hClaim] at snap
@@ -212,11 +189,9 @@ theorem wrong_published_delivery_commit_cannot_reserve
     (rec : PublishedDeliveryRecord) (hPub : pubDeliveries m.version.id = some rec)
     (wrongCommit : m.deliveryCommit ≠ rec.deliveryCommit) :
     ¬ JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
-                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := by
-  intro h
+                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := fun h => by
   cases h with
-  | reserveDirect _ _ _ publishedOK _ _ =>
-    exact wrongCommit (publishedOK pg hPg m hM rec hPub).1
+  | reserveDirect _ _ _ publishedOK _ _ => exact wrongCommit (publishedOK pg hPg m hM rec hPub).1
 
 theorem empty_roster_cannot_reserve
     (plan : Plan) (completed : List Slot) (sealedState : State)
@@ -224,8 +199,7 @@ theorem empty_roster_cannot_reserve
     (pubDeliveries : Nat → Option PublishedDeliveryRecord)
     (rows : List SourceRow) :
     ¬ JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows [])
-                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := by
-  intro h
+                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := fun h => by
   cases h with
   | reserveDirect _ _ bound _ _ live =>
     have hRowsNil : rows = [] := by cases rows with | nil => rfl | cons _ _ => simp at bound
@@ -242,11 +216,9 @@ theorem wrong_published_delivery_commit_cannot_start_upload
     (rec : PublishedDeliveryRecord) (hPub : pubDeliveries m.version.id = some rec)
     (wrongCommit : m.deliveryCommit ≠ rec.deliveryCommit) :
     ¬ JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows pages)
-                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord [] pages true) := by
-  intro h
+                (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord [] pages true) := fun h => by
   cases h with
-  | startPagedUpload _ _ _ _ publishedOK _ _ =>
-    exact wrongCommit (publishedOK pg hPg m hM rec hPub).1
+  | startPagedUpload _ _ _ _ publishedOK _ _ => exact wrongCommit (publishedOK pg hPg m hM rec hPub).1
 
 theorem stale_delivery_roster_refused_then_fresh_succeeds
     (plan : Plan) (completed : List Slot) (sealedState : State)
@@ -272,12 +244,11 @@ theorem stale_delivery_roster_refused_then_fresh_succeeds
                 (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord [] stalePages true) ∧
     ∃ t, Path JointStep (.deliveryReady plan completed sealedState source cycle pubDeliveries rows stalePages) t ∧
       outcomes t = some (rows.map SourceRow.goal) := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro h; cases h with | reserveDirect _ _ bound _ _ _ => exact staleBound bound
-  · intro h; cases h with | startPagedUpload _ _ _ _ _ bound _ => exact staleBound bound
-  · obtain ⟨term, pDeliv, out⟩ := sealed_to_delivery plan completed sealedState source cycle pubDeliveries
-      rows freshPages o header actor headerCommit reserved live publishedOK freshFrozen freshOrdered
-    exact ⟨term, .cons .discardDeliveryRoster pDeliv, out⟩
+  obtain ⟨term, pDeliv, out⟩ := sealed_to_delivery plan completed sealedState source cycle pubDeliveries
+    rows freshPages o header actor headerCommit reserved live publishedOK freshFrozen freshOrdered
+  exact ⟨fun h => by cases h with | reserveDirect _ _ bound _ _ _ => exact staleBound bound,
+    fun h => by cases h with | startPagedUpload _ _ _ _ _ bound _ => exact staleBound bound,
+    term, .cons .discardDeliveryRoster pDeliv, out⟩
 
 theorem wrong_published_delivery_commit_cannot_claim_upload
     (plan : Plan) (completed : List Slot) (sealedState : State)
@@ -290,11 +261,9 @@ theorem wrong_published_delivery_commit_cannot_claim_upload
     (rec : PublishedDeliveryRecord) (hPub : pubDeliveries m.version.id = some rec)
     (wrongCommit : m.deliveryCommit ≠ rec.deliveryCommit) :
     ¬ JointStep (.pagedUpload plan completed sealedState source cycle pubDeliveries rows uReq liveCoord stored [] fresh)
-                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := by
-  intro h
+                (.delivery (.transfer (rows.map SourceRow.goal) GroupPushRecovery.start)) := fun h => by
   cases h with
-  | claimPagedUpload _ _ _ _ _ _ publishedOK _ _ _ =>
-    exact wrongCommit (publishedOK pg hPg m hM rec hPub).1
+  | claimPagedUpload _ _ _ _ _ _ publishedOK _ _ _ => exact wrongCommit (publishedOK pg hPg m hM rec hPub).1
 
 theorem wrong_predecessor_followup_refused
     (plan : Plan) (completed : List Slot) (later : List Action)
@@ -308,8 +277,7 @@ theorem wrong_predecessor_followup_refused
                 (.rework plan completed later {active with runs := runAssign :: active.runs}
                   (recordOriginal origs runAssign.id (n.id, n.commit))
                   (saveCopies copies runAssign.id nextTable)
-                  (n :: chain) source cycle execs rows pending) := by
-  intro h
+                  (n :: chain) source cycle execs rows pending) := fun h => by
   generalize hDst : JointState.rework plan completed later
       {active with runs := runAssign :: active.runs}
       (recordOriginal origs runAssign.id (n.id, n.commit))
@@ -317,18 +285,16 @@ theorem wrong_predecessor_followup_refused
       (n :: chain) source cycle execs rows pending = dst at h
   cases h with
   | followupRun n' _ _ _ _ _ _ _ _ _ ran _ =>
-    injection hDst.symm with _ _ _ _ _ _ hChain _ _ _ _ _
+    injection hDst.symm with _ _ _ _ _ _ hChain
     injection hChain with hNode _; subst hNode
-    have hFindNone : chain.find? (fun r => r.id == n'.previous) = none := by
-      apply List.find?_eq_none.mpr
-      intro old hOld
-      simp [missingPrev old hOld]
-    have hPredFalse : predecessor n' chain = false := by
-      have hPrev : PlanEvidence.accepts "previousRun" [false, false, false, false, false, false] = false := by decide
-      simp [predecessor, hFindNone, hPrev]
-    simp [executeFollowup, hPredFalse] at ran
-  | publishCopies | prepareFixDispatch | expireFixDispatch | acceptFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision =>
-    injection hDst.symm with _ _ _ _ _ _ hChain _ _ _ _ _
+    have hFindNone : chain.find? (fun r => r.id == n'.previous) = none :=
+      List.find?_eq_none.mpr fun old hOld => by simp [missingPrev old hOld]
+    have hPrev : PlanEvidence.accepts "previousRun" [false, false, false, false, false, false] = false := by decide
+    simp [executeFollowup, predecessor, hFindNone, hPrev] at ran
+  | publishCopies | prepareFixDispatch | expireFixDispatch | acceptFixDispatch | submitDisposition
+  | advanceBatch | reclaimDuringRework | rebindDuringRework | publishReclaimedDelivery
+  | refreshReworkMemberRevision =>
+    injection hDst.symm with _ _ _ _ _ _ hChain
     have hLen := congrArg List.length hChain; simp at hLen
   | _ => cases hDst
 
@@ -354,7 +320,7 @@ theorem changed_commit_cannot_claim_paged_upload
       (decide (actor = uReq.actor))
       (stored.flatMap (fun p => p.members.map DeliveredMember.version)) current = false :=
   wrong_req_cannot_claim_paged_upload uReq header actor stored current nonempty
-    (fun hEq => changedCommit (congrArg (fun r => r.header.commit) hEq))
+    fun hEq => changedCommit (congrArg (fun r => r.header.commit) hEq)
 
 theorem changed_expected_target_cannot_claim_paged_upload
     (uReq : UploadRequest) (header : UploadHeader) (actor : UploadActor)
@@ -365,7 +331,7 @@ theorem changed_expected_target_cannot_claim_paged_upload
       (decide (actor = uReq.actor))
       (stored.flatMap (fun p => p.members.map DeliveredMember.version)) current = false :=
   wrong_req_cannot_claim_paged_upload uReq header actor stored current nonempty
-    (fun hEq => changedTarget (congrArg (fun r => r.header.expectedTarget) hEq))
+    fun hEq => changedTarget (congrArg (fun r => r.header.expectedTarget) hEq)
 
 theorem changed_edges_cannot_claim_paged_upload
     (uReq : UploadRequest) (header : UploadHeader) (actor : UploadActor)
@@ -376,12 +342,8 @@ theorem changed_edges_cannot_claim_paged_upload
       (decide (actor = uReq.actor))
       (stored.flatMap (fun p => p.members.map DeliveredMember.version)) current = false :=
   wrong_req_cannot_claim_paged_upload uReq header actor stored current nonempty
-    (fun hEq => changedEdges (congrArg UploadRequest.edges hEq))
+    fun hEq => changedEdges (congrArg UploadRequest.edges hEq)
 
-
-/-- Direct `¬ JointStep` refusal: a bound card whose dispatch is still `prepared`
-(`ph = 1`, not yet `accepted`) cannot submit an author disposition, regardless
-of `dispatchFacts`. -/
 theorem prepared_dispatch_blocks_submit_step
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
@@ -392,10 +354,8 @@ theorem prepared_dispatch_blocks_submit_step
     (hPrep : (execs.dispatch orig.pair.task).ph = 1) :
     ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
       (.rework p rs later {active with board := store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig)}
-        origs copies chain source cycle execs rows pending) := by
-  intro hStep
-  have hDiffBoard : store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig) ≠ active.board := by
-    intro hEq
+        origs copies chain source cycle execs rows pending) := fun hStep => by
+  have hDiffBoard : store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig) ≠ active.board := fun hEq => by
     have hLen := congrArg List.length (congrFun (congrArg ReviewBatchDispositions.Board.records hEq) r.id)
     simp [store, ReviewReworkProgress.write, ledger] at hLen
   generalize hS : JointState.rework p rs later active origs copies chain source cycle execs rows pending = s1 at hStep
@@ -406,22 +366,16 @@ theorem prepared_dispatch_blocks_submit_step
   | publishCopies | prepareFixDispatch | expireFixDispatch | acceptFixDispatch
   | publishReclaimedDelivery | refreshReworkMemberRevision =>
     cases hS; injection hT with _ _ _ hActive; exact hDiffBoard (congrArg ReviewAdvanceRounds.Batch.board hActive)
-  | submitDisposition _ r' _ orig' params ar ae authOK _ _ =>
-    cases hS
-    injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+  | submitDisposition _ r' _ orig' _ _ _ authOK _ _ =>
+    cases hS; injection hT with _ _ _ hActive
     have hBoardEq : store active.board r'.id (ReviewReworkProgress.write (ledger active.board r'.id) orig') =
         store active.board r.id (ReviewReworkProgress.write (ledger active.board r.id) orig) := by
-      have := congrArg ReviewAdvanceRounds.Batch.board hActive; simpa using this.symm
+      simpa using (congrArg ReviewAdvanceRounds.Batch.board hActive).symm
     have hRecEq := congrFun (congrArg ReviewBatchDispositions.Board.records hBoardEq) r.id
-    have hSameId : r'.id = r.id := by
-      cases Decidable.em (r'.id = r.id) with
-      | inl h => exact h
-      | inr hNe =>
-        have hLen := congrArg List.length hRecEq
-        simp [store, ReviewReworkProgress.write, ledger, Ne.symm hNe] at hLen
-    have hOrigEq : orig' = orig := by
-      simp [store, ReviewReworkProgress.write, ledger, hSameId] at hRecEq
-      exact hRecEq
+    have hSameId : r'.id = r.id := Decidable.byContradiction fun hNe => by
+      have hLen := congrArg List.length hRecEq
+      simp [store, ReviewReworkProgress.write, ledger, Ne.symm hNe] at hLen
+    have hOrigEq : orig' = orig := by simpa [store, ReviewReworkProgress.write, ledger, hSameId] using hRecEq
     subst hOrigEq
     rw [Dispatch.step_exec] at authOK
     split at authOK
@@ -433,23 +387,18 @@ theorem prepared_dispatch_blocks_submit_step
         · omega
     · cases authOK
   | advanceBatch =>
-    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
-    have hRev := congrArg ReviewAdvanceRounds.Batch.revision hActive
-    simp [nextBatch] at hRev
+    cases hS; injection hT with _ _ _ hActive
+    have hRev := congrArg ReviewAdvanceRounds.Batch.revision hActive; simp [nextBatch] at hRev
   | reclaimDuringRework =>
     cases hS; injection hT with _ _ _ _ _ _ _ _ _ _ _ hPend
     have hLen := congrArg List.length hPend; simp at hLen
   | rebindDuringRework =>
-    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    cases hS; injection hT with _ _ _ hActive
     have hPR := congrArg ReviewAdvanceRounds.Batch.planRevision hActive; simp at hPR
   | followupRun =>
-    cases hS; injection hT with _ _ _ hActive _ _ _ _ _ _ _ _
+    cases hS; injection hT with _ _ _ hActive
     have hLen := congrArg (fun b => b.runs.length) hActive; simp at hLen
-  | finishRework | stepBatch | sealPlan | reclaimMember | rebindCycles | appendCycleBatch
-  | prepareDelivery | discardDeliveryRoster | reserveDirect | startPagedUpload
-  | storeUploadPart | repeatUploadPart | expireUpload | refreshUpload | handoffCoordinator
-  | claimPagedUpload | deliverStep =>
-    cases hS; try cases hT
+  | _ => cases hS; try cases hT
 
 private theorem pending_dispatch_blocks_accept_step_of
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
@@ -465,71 +414,50 @@ private theorem pending_dispatch_blocks_accept_step_of
       (execs.dispatchFacts memberID).beforeDeadline = false) :
     ¬ JointStep (.rework p rs later active origs copies chain source cycle execs rows pending)
       (.rework p rs later active origs copies chain source cycle
-        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) := by
-  intro hStep
-  have hDiffDp : execs.dispatch memberID ≠ dpAcc := by
-    intro hEq
-    have hPh := congrArg Dispatch.Dp.ph hEq
-    rcases hPend with h1 | h2 <;> omega
+        {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) := fun hStep => by
+  have hDiffDp : execs.dispatch memberID ≠ dpAcc := fun hEq => by
+    have hPh := congrArg Dispatch.Dp.ph hEq; rcases hPend with h1 | h2 <;> omega
   generalize hS : JointState.rework p rs later active origs copies chain source cycle execs rows pending = s1 at hStep
   generalize hT : JointState.rework p rs later active origs copies chain source cycle
     {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending = s2 at hStep
   cases hStep with
   | publishCopies | expireFixDispatch | submitDisposition | advanceBatch | reclaimDuringRework
   | rebindDuringRework | publishReclaimedDelivery | refreshReworkMemberRevision | followupRun =>
-    cases hS
-    injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
+    cases hS; injection hT with _ _ _ _ _ _ _ _ _ hExecs
     have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
-    simp only [updateDp, ↓reduceIte] at hAt
-    exact hDiffDp hAt.symm
+    simp only [updateDp, ↓reduceIte] at hAt; exact hDiffDp hAt.symm
   | prepareFixDispatch id' _ _ _ _ _ _ _ dpPrep _ _ _ _ _ prepOK =>
-    cases hS
-    injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
+    cases hS; injection hT with _ _ _ _ _ _ _ _ _ hExecs
     have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
     simp only [updateDp, ↓reduceIte] at hAt
     by_cases hId : memberID = id'
-    · subst hId
-      simp only [↓reduceIte] at hAt
+    · subst hId; simp only [↓reduceIte] at hAt
       rw [Dispatch.step_prepare] at prepOK
       cases hb : (execs.dispatch memberID).bound <;> simp [hb] at prepOK <;>
-        · have hEnc := Dispatch.enc_inj prepOK.2
-          have hPh1 : dpPrep.ph = 1 := by rw [← hEnc]
+        · have hPh1 : dpPrep.ph = 1 := by rw [← Dispatch.enc_inj prepOK.2]
           have hPh3 : dpPrep.ph = 3 := by rw [← hAt, hAccPh]
           omega
-    · simp only [hId, ↓reduceIte] at hAt
-      exact hDiffDp hAt.symm
-  | acceptFixDispatch id' params ar ae dpAcc' kindFix accOK =>
-    cases hS
-    injection hT with _ _ _ _ _ _ _ _ _ hExecs _ _
+    · simp only [hId, ↓reduceIte] at hAt; exact hDiffDp hAt.symm
+  | acceptFixDispatch id' _ _ _ _ kindFix accOK =>
+    cases hS; injection hT with _ _ _ _ _ _ _ _ _ hExecs
     have hAt := congrFun (congrArg ReworkExecState.dispatch hExecs) memberID
     simp only [updateDp, ↓reduceIte] at hAt
     by_cases hId : memberID = id'
-    · subst hId
-      rw [Dispatch.step_accept] at accOK
+    · subst hId; rw [Dispatch.step_accept] at accOK
       split at accOK
       · rename_i hCond
         rcases hBad with hNonFix | hRec | hCyc | hExp
         · exact hNonFix kindFix
         · rw [hRec] at hCond; exact Bool.false_ne_true hCond.2.2.2.1
-        · have hC := hCond.2.2.2.2.1
-          rw [decide_eq_true_iff] at hC
-          exact hCyc hC
+        · exact hCyc (decide_eq_true_iff.mp hCond.2.2.2.2.1)
         · rcases hCond.2.2.2.2.2 with h3 | h4 | ⟨_, hBef⟩
           · rcases hPend with h1 | h2 <;> omega
           · rcases hPend with h1 | h2 <;> omega
           · rw [hExp] at hBef; exact Bool.false_ne_true hBef
       · cases accOK
-    · simp only [hId, ↓reduceIte] at hAt
-      exact hDiffDp hAt.symm
-  | finishRework | stepBatch | sealPlan | reclaimMember | rebindCycles | appendCycleBatch
-  | prepareDelivery | discardDeliveryRoster | reserveDirect | startPagedUpload
-  | storeUploadPart | repeatUploadPart | expireUpload | refreshUpload | handoffCoordinator
-  | claimPagedUpload | deliverStep =>
-    cases hS; try cases hT
+    · simp only [hId, ↓reduceIte] at hAt; exact hDiffDp hAt.symm
+  | _ => cases hS; try cases hT
 
-/-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
-`ph = 1` or `ph = 2`) whose acceptance window has expired (`beforeDeadline = false`)
-cannot transition to an accepted phase (`ph = 3`). -/
 theorem expired_pending_dispatch_blocks_accept_step
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
@@ -545,9 +473,6 @@ theorem expired_pending_dispatch_blocks_accept_step
   pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
     rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inr (Or.inr hExpired)))
 
-/-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
-`ph = 1` or `ph = 2`) prepared for a different review cycle cannot transition to
-an accepted phase (`ph = 3`). -/
 theorem wrong_cycle_pending_dispatch_blocks_accept_step
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
@@ -563,9 +488,6 @@ theorem wrong_cycle_pending_dispatch_blocks_accept_step
   pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
     rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inr (Or.inl hWrongCycle)))
 
-/-- Direct `¬ JointStep` refusal: an unaccepted dispatch (`Dispatch.Pend`, i.e.
-`ph = 1` or `ph = 2`) whose persisted dispatch record does not match the card
-binding (`recordMatches = false`) cannot transition to an accepted phase (`ph = 3`). -/
 theorem mismatched_record_pending_dispatch_blocks_accept_step
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
@@ -581,9 +503,6 @@ theorem mismatched_record_pending_dispatch_blocks_accept_step
   pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
     rows pending memberID dpAcc hPend hAccPh (Or.inr (Or.inl hBadRec))
 
-/-- Direct `¬ JointStep` refusal: an unaccepted non-fix dispatch (`kd ≠ 0`, i.e.
-`sync` or `wrap-up`) cannot transition to an accepted phase (`ph = 3`) through
-`JointStep.acceptFixDispatch`, even when its record, cycle, and deadline match. -/
 theorem nonfix_pending_dispatch_blocks_accept_step
     (p : Plan) (rs : List Slot) (later : List Action) (active : ReviewAdvanceRounds.Batch)
     (origs : Nat → Option (String × String)) (copies : Copies) (chain : List ReviewConclusion.Node)
@@ -598,7 +517,6 @@ theorem nonfix_pending_dispatch_blocks_accept_step
         {execs with dispatch := updateDp execs.dispatch memberID dpAcc} rows pending) :=
   pending_dispatch_blocks_accept_step_of p rs later active origs copies chain source cycle execs
     rows pending memberID dpAcc hPend hAccPh (Or.inl hNonFix)
-
 
 def audited := [
   ``stale_member_cannot_reserve, ``stale_member_cannot_claim_paged_upload, ``pre_reclaim_rows_cannot_reserve,

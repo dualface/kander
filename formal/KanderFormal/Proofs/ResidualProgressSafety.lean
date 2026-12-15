@@ -1,33 +1,36 @@
 import KanderFormal.Proofs.ResidualProgress
 
-/-!
-Transition-level safety and refusal theorems for `ResidualProgress` (PMQA-001):
-- `missing_record_blocks_wrap_done_step`: missing completion record blocks
-  atomic `.accepted → .done` when the ledger is active;
-- `wrapup_grant_requires_wrap_window`: wrap-up grant authorization is refused
-  outside `.wrap` (`prepared`/`accepted`);
-- `prepared_wrap_blocks_residual_write`: from a real `.wrap` `prepared` state
-  (including immediately after `authorizeWrapUpGrant`), NO `UnifiedStep`
-  keeping `core` fixed can modify the card's `recorded` flag or residual items;
-- `prepared_rework_blocks_residual_write`: from a real `JointState.rework`
-  `prepared` fix-dispatch state (`dp.bound = true ∧ dp.ph = 1`), NO
-  `UnifiedStep` keeping `core` fixed can modify the card's `recorded` or items;
-- `stale_epoch_blocks_exec_write`: a stale `ExecAuth` (`auth.epoch ≠ dp.epoch`,
-  such as an old executor fenced by `authorizeWrapUpGrant` bumping `execEpoch`)
-  is refused by both `requireExecAuthor` and `requireAuthorizeWrapUp`;
-- `missing_withdrawal_decision_blocks_archive`: missing withdrawal grant, blank
-  `decisionRef`, false `reason`, or non-`.authorized` reference blocks every
-  `UnifiedStep` archive transition on `.intake`;
-- `unauthorized_withdrawal_refused`, `deliver_slot_cannot_archive`,
-  `agent_only_step_preserves_decision_view`, `not_joint_pre_delivery_step_refused`,
-  and `authorization_matrix_refines_steps`.
--/
 namespace KanderFormal.Proofs.ResidualProgressSafety
 
 open KanderFormal ResidualLedger ResidualEffective CompletionEvidence ResidualLedgerModel
 open WorkflowProgress WorkflowRecords JointReviewProgress ResidualProgress
 
-/-! ## Atomic done-gate and wrap-up grant window refusals -/
+private theorem wrap_core_eq_lists {core1 core2 : FlowCore}
+    {xs1 xs2 xs1' xs2' : List (Option WorkflowRecords.Wrap)}
+    (h1 : core1 = .singleBatch (.wrap xs1) ∨ core1 = .jointReview (.delivery (.wrap xs1)))
+    (h2 : core2 = .singleBatch (.wrap xs2) ∨ core2 = .jointReview (.delivery (.wrap xs2)))
+    (heq1 : core1 = core2)
+    (heq2 : withBoard core1 (.wrap xs1') = withBoard core2 (.wrap xs2')) :
+    xs1 = xs2 ∧ xs1' = xs2' := by
+  rcases h1 with rfl | rfl <;> rcases h2 with rfl | rfl
+  · simp only [withBoard, FlowCore.singleBatch.injEq, WorkflowProgress.Board.wrap.injEq] at heq1 heq2
+    exact ⟨heq1, heq2⟩
+  · cases heq1
+  · cases heq1
+  · simp only [withBoard, FlowCore.jointReview.injEq, JointReviewProgress.JointState.delivery.injEq,
+      WorkflowProgress.Board.wrap.injEq] at heq1 heq2
+    exact ⟨heq1, heq2⟩
+
+private theorem wrap_open_of_auth {tid : String} {w : WorkflowRecords.Wrap} {sl : MemberSlot}
+    {auth : ExecAuth} {col : Nat} {fact : WrapUpGrantFact}
+    (hAuth : requireAuthorizeWrapUp tid (wrapDpOf w sl) auth col fact) :
+    w = .prepared ∨ w = .accepted := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuth
+  cases w with
+  | prepared => exact Or.inl rfl
+  | accepted => exact Or.inr rfl
+  | expired => simp [wrapDpOf, Dispatch.Open] at hOp
+  | waiting | done => have hb := hF.1; simp [wrapDpOf] at hb
 
 private theorem wrap_accepted_to_done_requires_complete
     (core : FlowCore) (bs as : List (Option WorkflowRecords.Wrap))
@@ -64,25 +67,11 @@ private theorem wrap_accepted_to_done_requires_complete
     have hc1 := congrArg UnifiedState.core hU1
     rcases hCore with h | h <;> (rw [h] at hc1; cases hc1)
   | .advanceWrapMember _ hCoreS _ _ hNotDone _ =>
-    have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2
-    rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl
-    · simp only [withBoard, FlowCore.singleBatch.injEq, WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-      exact absurd (Option.some.inj (eq_at_idx_of_diff hc1 hc2 (by decide)).2.2) hNotDone
-    · cases hc1
-    · cases hc1
-    · simp only [withBoard, FlowCore.jointReview.injEq, JointReviewProgress.JointState.delivery.injEq,
-        WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-      exact absurd (Option.some.inj (eq_at_idx_of_diff hc1 hc2 (by decide)).2.2) hNotDone
+    obtain ⟨hc1, hc2⟩ := wrap_core_eq_lists hCore hCoreS (congrArg UnifiedState.core hU1) (congrArg UnifiedState.core hU2)
+    exact absurd (Option.some.inj (eq_at_idx_of_diff hc1 hc2 (by decide)).2.2) hNotDone
   | .authorizeWrapUpGrant _ _ hCoreS .. =>
-    have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2
-    rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl
-    · simp only [withBoard, FlowCore.singleBatch.injEq, WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-      cases (eq_at_idx_of_diff hc1 hc2 (by decide)).2.2
-    · cases hc1
-    · cases hc1
-    · simp only [withBoard, FlowCore.jointReview.injEq, JointReviewProgress.JointState.delivery.injEq,
-        WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-      cases (eq_at_idx_of_diff hc1 hc2 (by decide)).2.2
+    obtain ⟨hc1, hc2⟩ := wrap_core_eq_lists hCore hCoreS (congrArg UnifiedState.core hU1) (congrArg UnifiedState.core hU2)
+    cases (eq_at_idx_of_diff hc1 hc2 (by decide)).2.2
   | .completeReplacement0 hCoreS .. | .completeReplacement1 hCoreS .. =>
     have hc1 := congrArg UnifiedState.core hU1
     rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl <;> cases hc1
@@ -92,24 +81,14 @@ private theorem wrap_accepted_to_done_requires_complete
     exact absurd ((congrArg UnifiedState.core hU1).trans (congrArg UnifiedState.core hU2).symm) hDiff
   | .completeWrapMember (bs := bsS) (before := beforeS) (sl := slS) cfS hCoreS hIdxS _ _ _ hEqS hCardS hExS _ hStage =>
     have hc1 : core = _ := congrArg UnifiedState.core hU1
-    have hc2 : withBoard core _ = _ := congrArg UnifiedState.core hU2
     have hSlots : before ++ [sl] ++ after = _ := congrArg UnifiedState.slots hU1
-    have hLed : l = _ := congrArg UnifiedState.ledger hU1
-    subst hLed
-    have hLen : bsS.length = bs.length := by
-      rcases hCore with rfl | rfl <;> rcases hCoreS with rfl | rfl
-      · simp only [withBoard, FlowCore.singleBatch.injEq, WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-        exact (eq_at_idx_of_diff hc1 hc2 (by decide)).1.symm
-      · cases hc1
-      · cases hc1
-      · simp only [withBoard, FlowCore.jointReview.injEq, JointReviewProgress.JointState.delivery.injEq,
-          WorkflowProgress.Board.wrap.injEq] at hc1 hc2
-        exact (eq_at_idx_of_diff hc1 hc2 (by decide)).1.symm
+    have hLed : l = _ := congrArg UnifiedState.ledger hU1; subst hLed
+    obtain ⟨hl1, hl2⟩ := wrap_core_eq_lists hCore hCoreS hc1 (congrArg UnifiedState.core hU2)
+    have hLen : bsS.length = bs.length := (eq_at_idx_of_diff hl1 hl2 (by decide)).1.symm
     have hIdxEq : beforeS.length = before.length := by omega
     have hAt := congrArg (fun xs => xs[before.length]?) hSlots
     simp [← hIdxEq] at hAt; subst hAt
-    dsimp only at hc1
-    rw [← hc1, hIdxEq] at hExS
+    dsimp only at hc1; rw [← hc1, hIdxEq] at hExS
     exact ⟨cfS, _, hEqS, hCardS, hExS, hStage⟩
 
 theorem missing_record_blocks_wrap_done_step
@@ -144,30 +123,16 @@ theorem wrapup_grant_requires_wrap_window
   match hStep with
   | .authorizeWrapUpGrant (bs := bsS) (as := asS) (before := beforeS) (sl := slS) (w := wS) _ _ hCoreS hIdxS _ _ _ hAuthS =>
     have hc1 := congrArg UnifiedState.core hU1
-    have hS1 := congrArg UnifiedState.slots hU1
-    have hS2 := congrArg UnifiedState.slots hU2
-    have hE := eq_at_idx_of_diff hS1 hS2 hDiffSlot
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hF, _, hOp, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuthS
-    have hW : wS = .prepared ∨ wS = .accepted := by
-      cases wS with
-      | waiting => have hb := hF.1; simp [wrapDpOf] at hb
-      | prepared => exact Or.inl rfl
-      | accepted => exact Or.inr rfl
-      | expired => simp [wrapDpOf, Dispatch.Open] at hOp
-      | done => have hb := hF.1; simp [wrapDpOf] at hb
-    apply hNoWindow
-    dsimp only at hc1
-    rw [hc1]
+    have hE := eq_at_idx_of_diff (congrArg UnifiedState.slots hU1) (congrArg UnifiedState.slots hU2) hDiffSlot
+    have hW := wrap_open_of_auth hAuthS
+    apply hNoWindow; dsimp only at hc1; rw [hc1]
     rcases hCoreS with rfl | rfl <;>
       · unfold wrapGrantWindow
         have hAt : (bsS ++ [some wS] ++ asS)[before.length]? = some (some wS) := by
-          have : bsS.length = before.length := hIdxS.trans hE.1.symm
-          simp [← this]
+          have : bsS.length = before.length := hIdxS.trans hE.1.symm; simp [← this]
         rcases hW with rfl | rfl
         · exact Or.inl hAt
         · exact Or.inr hAt
-
-/-! ## Unaccepted `prepared` write refusals & stale-epoch fencing (PMQA-001) -/
 
 private theorem applyTriageList_preserves_rec_items_some
     (ak : Nat) (author decision : String) (tid : String)
@@ -178,14 +143,11 @@ private theorem applyTriageList_preserves_rec_items_some
   induction entries generalizing s with
   | nil => rfl
   | cons hd tl ih =>
-    rcases hd with ⟨e, af⟩
-    unfold applyTriageList; dsimp only
+    rcases hd with ⟨e, af⟩; unfold applyTriageList; dsimp only
     have hS1 : ((updateMap s.cards e.taskID (some { cardOrInit s e.taskID with
         triage := (cardOrInit s e.taskID).triage ++ [⟨"rec-" ++ toString (s.seq + 1), e.itemID,
           e.state, e.ref, e.reason, author, ak, decision, af, s.seq + 1⟩] })) tid).isSome = true := by
-      by_cases h : tid = e.taskID
-      · rw [h]; simp [updateMap]
-      · simp [updateMap, h, hS]
+      by_cases h : tid = e.taskID <;> simp [updateMap, h, hS]
     rw [ih _ hS1]
     by_cases h : tid = e.taskID
     · rw [h] at hS ⊢
@@ -203,17 +165,28 @@ private theorem triage_entries_all_valid_preserves_none {s : ProjectLedger}
   induction entries generalizing s with
   | nil => exact hNone
   | cons hd tl ih =>
-    rcases hd with ⟨e, af⟩
-    unfold applyTriageList; dsimp only
+    rcases hd with ⟨e, af⟩; unfold applyTriageList; dsimp only
     have hNe : tid ≠ e.taskID := (hNotTarget (e, af) List.mem_cons_self).symm
     exact ih (by simp [updateMap, hNe, hNone]) (fun p hp => hNotTarget p (List.mem_cons_of_mem _ hp))
 
 private theorem validateTriage_none_card_false {s : ProjectLedger} {e : TriageInput}
     (hNone : s.cards e.taskID = none) : validateTriageInput s e = false := by
   have hRej : (ResidualLedger.rejectionOf
-      (ResidualLedger.runEvent 0 "admitLiveItem" [boolV true, boolV false, boolV false, boolV false]).1 != some 0) = true := by
-    decide
+      (ResidualLedger.runEvent 0 "admitLiveItem" [boolV true, boolV false, boolV false, boolV false]).1 != some 0) = true := by decide
   simp [validateTriageInput, hNone, hRej]
+
+private theorem applyTriageList_preserves_rec_items_all
+    (ak : Nat) (author decision : String) (s : ProjectLedger)
+    (entries : List (TriageInput × Option String)) (tid : String)
+    (hAll : ∀ p ∈ entries, validateTriageInput s p.1 = true) :
+    ((applyTriageList ak author decision s entries).1.cards tid).map (fun c => (c.recorded, c.items)) =
+      (s.cards tid).map (fun c => (c.recorded, c.items)) := by
+  cases hc : s.cards tid with
+  | some c => rw [← hc]; exact applyTriageList_preserves_rec_items_some ak author decision tid entries s (by simp [hc])
+  | none =>
+    have hNotT : ∀ p ∈ entries, p.1.taskID ≠ tid := fun p hp hEqT => by
+      have hVal := hAll p hp; rw [validateTriage_none_card_false (by rw [hEqT]; exact hc)] at hVal; cases hVal
+    simp [triage_entries_all_valid_preserves_none (ak := ak) (author := author) (decision := decision) hc hNotT]
 
 private theorem triageBatch_preserves_rec_items_always {s s' : ProjectLedger}
     {ak : Nat} {author decision : String} {ha hd hdn : Bool}
@@ -221,36 +194,16 @@ private theorem triageBatch_preserves_rec_items_always {s s' : ProjectLedger}
     (hTr : triageBatchStep s ak author decision ha hd hdn entries = some (s', recs)) (tid : String) :
     (s'.cards tid).map (fun c => (c.recorded, c.items)) =
       (s.cards tid).map (fun c => (c.recorded, c.items)) := by
-  cases hc : s.cards tid with
-  | some c =>
-    unfold triageBatchStep at hTr; dsimp only at hTr
-    repeat (split at hTr; · cases hTr)
-    injection hTr with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
-    rw [← hc]
-    exact applyTriageList_preserves_rec_items_some ak author decision tid _ s (by simp [hc])
-  | none =>
-    unfold triageBatchStep at hTr; dsimp only at hTr
-    split at hTr; · cases hTr
-    split at hTr; · cases hTr
-    split at hTr; · cases hTr
-    rename_i hNotAll
-    have hAll : entries.all (validateTriageInput s) = true := by
-      cases h : entries.all (validateTriageInput s) with
-      | true => rfl
-      | false => simp [h] at hNotAll
-    split at hTr; · cases hTr
-    injection hTr with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
-    have hNotT : ∀ p ∈ entries.map (fun e => (e, (none : Option String))), p.1.taskID ≠ tid := by
-      intro p hp hEqT
-      rw [List.mem_map] at hp
-      rcases hp with ⟨e, he, rfl⟩
-      dsimp only at hEqT
-      have hVal := (List.all_eq_true.mp hAll) e he
-      rw [validateTriage_none_card_false (by rw [hEqT]; exact hc)] at hVal
-      cases hVal
-    have hNone' := triage_entries_all_valid_preserves_none (ak := ak) (author := author)
-      (decision := decision) hc hNotT
-    simp [hNone']
+  unfold triageBatchStep at hTr; dsimp only at hTr
+  split at hTr; · cases hTr
+  split at hTr; · cases hTr
+  split at hTr; · cases hTr
+  rename_i hNotAll
+  have hAll : entries.all (validateTriageInput s) = true := by cases h : entries.all (validateTriageInput s) <;> simp_all
+  split at hTr; · cases hTr
+  injection hTr with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
+  exact applyTriageList_preserves_rec_items_all ak author decision s _ tid fun p hp => by
+    rcases List.mem_map.mp hp with ⟨e, he, rfl⟩; exact (List.all_eq_true.mp hAll) e he
 
 private theorem acceptProposals_preserves_rec_items_always {s s' : ProjectLedger}
     {ak : Nat} {author decision : String} {ha hd hdn : Bool}
@@ -260,35 +213,17 @@ private theorem acceptProposals_preserves_rec_items_always {s s' : ProjectLedger
     (tid : String) :
     (s'.cards tid).map (fun c => (c.recorded, c.items)) =
       (s.cards tid).map (fun c => (c.recorded, c.items)) := by
-  cases hc : s.cards tid with
-  | some c =>
-    unfold acceptProposalsStep at hAcc; dsimp only at hAcc
-    repeat (split at hAcc; · cases hAcc)
-    injection hAcc with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
-    rw [← hc]
-    exact applyTriageList_preserves_rec_items_some ak author decision tid _ s (by simp [hc])
-  | none =>
-    unfold acceptProposalsStep at hAcc; dsimp only at hAcc
-    split at hAcc; · cases hAcc
-    split at hAcc; · cases hAcc
-    split at hAcc; · cases hAcc
-    rename_i hNotAll
-    have hAll : (selectAcceptCandidates s cats taskF refTaskOf labelValid).all
-        (fun p => validateTriageInput s p.1) = true := by
-      cases h : (selectAcceptCandidates s cats taskF refTaskOf labelValid).all
-          (fun p => validateTriageInput s p.1) with
-      | true => rfl
-      | false => simp [h] at hNotAll
-    split at hAcc; · cases hAcc
-    injection hAcc with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
-    have hNotT : ∀ p ∈ selectAcceptCandidates s cats taskF refTaskOf labelValid, p.1.taskID ≠ tid := by
-      intro p hp hEqT
-      have hVal := (List.all_eq_true.mp hAll) p hp
-      rw [validateTriage_none_card_false (by rw [hEqT]; exact hc)] at hVal
-      cases hVal
-    have hNone' := triage_entries_all_valid_preserves_none (ak := ak) (author := author)
-      (decision := decision) hc hNotT
-    simp [hNone']
+  unfold acceptProposalsStep at hAcc; dsimp only at hAcc
+  split at hAcc; · cases hAcc
+  split at hAcc; · cases hAcc
+  split at hAcc; · cases hAcc
+  rename_i hNotAll
+  have hAll : (selectAcceptCandidates s cats taskF refTaskOf labelValid).all
+      (fun p => validateTriageInput s p.1) = true := by
+    cases h : (selectAcceptCandidates s cats taskF refTaskOf labelValid).all (fun p => validateTriageInput s p.1) <;> simp_all
+  split at hAcc; · cases hAcc
+  injection hAcc with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
+  exact applyTriageList_preserves_rec_items_all ak author decision s _ tid (List.all_eq_true.mp hAll)
 
 private theorem recordResiduals_other_card {s s' : ProjectLedger}
     {taskID groupID : String} {grant noneFlag : Bool} {cats : List Nat} {cur : List LedgerItem}
@@ -310,23 +245,13 @@ private theorem nodup_getElem?_inj {α : Type} {xs : List α} (h : xs.Nodup)
   | nil => simp at hi
   | cons x xt ih =>
     have ⟨hNotIn, hNd⟩ := List.nodup_cons.mp h
-    cases i with
-    | zero =>
-      cases j with
-      | zero => rfl
-      | succ j' =>
-        simp only [List.getElem?_cons_zero, Option.some.injEq] at hi
-        simp only [List.getElem?_cons_succ] at hj
-        subst hi; exact absurd (List.mem_of_getElem? hj) hNotIn
-    | succ i' =>
-      cases j with
-      | zero =>
-        simp only [List.getElem?_cons_succ] at hi
-        simp only [List.getElem?_cons_zero, Option.some.injEq] at hj
-        subst hj; exact absurd (List.mem_of_getElem? hi) hNotIn
-      | succ j' =>
-        simp only [List.getElem?_cons_succ] at hi hj
-        exact congrArg Nat.succ (ih hNd hi hj)
+    cases i <;> cases j
+    · rfl
+    · simp only [List.getElem?_cons_zero, Option.some.injEq] at hi; simp only [List.getElem?_cons_succ] at hj
+      subst hi; exact absurd (List.mem_of_getElem? hj) hNotIn
+    · simp only [List.getElem?_cons_succ] at hi; simp only [List.getElem?_cons_zero, Option.some.injEq] at hj
+      subst hj; exact absurd (List.mem_of_getElem? hi) hNotIn
+    · simp only [List.getElem?_cons_succ] at hi hj; exact congrArg Nat.succ (ih hNd hi hj)
 
 private theorem fixed_core_ledger_change_requires_exec
     (core : FlowCore) (slots : List MemberSlot) (l l' : ProjectLedger)
@@ -341,24 +266,6 @@ private theorem fixed_core_ledger_change_requires_exec
   rcases hStep with ⟨k, hStep⟩
   generalize hU1 : (⟨core, slots, l⟩ : UnifiedState) = u1 at hStep
   generalize hU2 : (⟨core, slots, l'⟩ : UnifiedState) = u2 at hStep
-  have hMatchSlot : ∀ (beforeS afterS : List MemberSlot) (slS : MemberSlot) (cfS : CallerExecFact),
-      slots = beforeS ++ [slS] ++ afterS →
-      slS.execAuth = some cfS →
-      cfS.taskID = slS.taskID →
-      requireExecAuthor (execDpOf core beforeS.length slS) cfS.auth cfS.hasReceipt cfS.beforeDeadline →
-      slS.taskID = sl.taskID →
-      ∃ cf, sl.execAuth = some cf ∧ cf.taskID = sl.taskID ∧
-        requireExecAuthor (execDpOf core i sl) cf.auth cf.hasReceipt cf.beforeDeadline := by
-    intro beforeS afterS slS cfS hS hEqS hCardS hExS hSameID
-    have hAtS : slots[beforeS.length]? = some slS := by rw [hS]; simp
-    have hM1 : (slots.map MemberSlot.taskID)[beforeS.length]? = some sl.taskID := by
-      rw [List.getElem?_map, hAtS, Option.map_some, hSameID]
-    have hM2 : (slots.map MemberSlot.taskID)[i]? = some sl.taskID := by
-      rw [List.getElem?_map, hAt]; rfl
-    have hIdxEq : beforeS.length = i := nodup_getElem?_inj hUnique hM1 hM2
-    subst hIdxEq
-    rw [hAtS] at hAt; cases hAt
-    exact ⟨cfS, hEqS, hCardS, hExS⟩
   match hStep with
   | .stepNonTerminalBoard .. | .stepJointPreDelivery .. | .advanceIntakeMember ..
   | .archiveCancelledMember .. | .advanceWrapMember .. | .authorizeWrapUpGrant ..
@@ -369,33 +276,27 @@ private theorem fixed_core_ledger_change_requires_exec
     have hl1 := congrArg UnifiedState.ledger hU1; have hl2 := congrArg UnifiedState.ledger hU2
     dsimp only at hl1 hl2; rw [← hl1, prune_preserves_residual_ledger] at hl2
     exact absurd (by rw [hl2]) hChanged
-  | .recordOrdinary (before := beforeS) (after := afterS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hCardS hExS hRec =>
+  | .recordOrdinary (before := beforeS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hCardS hExS hRec
+  | .recordWrapUpGrant (before := beforeS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hCardS hExS hRec =>
     have hc1 : core = _ := congrArg UnifiedState.core hU1; subst hc1
     have hS1 : slots = _ := congrArg UnifiedState.slots hU1
     have hl1 : l = _ := congrArg UnifiedState.ledger hU1; subst hl1
     have hl2 : l' = _ := congrArg UnifiedState.ledger hU2; subst hl2
     by_cases hSame : slS.taskID = sl.taskID
-    · exact hMatchSlot beforeS afterS slS cfS hS1 hEqS hCardS hExS hSame
-    · exact absurd (by rw [recordResiduals_other_card hRec (Ne.symm hSame)]) hChanged
-  | .recordWrapUpGrant (before := beforeS) (after := afterS) (sl := slS) cfS _ _ _ _ _ _ _ _ hEqS hCardS hExS hRec =>
-    have hc1 : core = _ := congrArg UnifiedState.core hU1; subst hc1
-    have hS1 : slots = _ := congrArg UnifiedState.slots hU1
-    have hl1 : l = _ := congrArg UnifiedState.ledger hU1; subst hl1
-    have hl2 : l' = _ := congrArg UnifiedState.ledger hU2; subst hl2
-    by_cases hSame : slS.taskID = sl.taskID
-    · exact hMatchSlot beforeS afterS slS cfS hS1 hEqS hCardS hExS hSame
+    · have hAtS : slots[beforeS.length]? = some slS := by rw [hS1]; simp
+      have hIdxEq : beforeS.length = i := nodup_getElem?_inj hUnique
+        (by rw [List.getElem?_map, hAtS, Option.map_some, hSame]) (by rw [List.getElem?_map, hAt]; rfl)
+      subst hIdxEq; rw [hAtS] at hAt; cases hAt; exact ⟨cfS, hEqS, hCardS, hExS⟩
     · exact absurd (by rw [recordResiduals_other_card hRec (Ne.symm hSame)]) hChanged
   | .completeWrapMember (bs := bsS) _ hCoreS .. =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
+    have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2
     have hEq := hc1.symm.trans hc2
     rcases hCoreS with rfl | rfl <;>
       (simp only [withBoard, FlowCore.singleBatch.injEq, FlowCore.jointReview.injEq,
         JointReviewProgress.JointState.delivery.injEq, WorkflowProgress.Board.wrap.injEq] at hEq
        have hA := congrArg (fun xs => xs[bsS.length]?) hEq; simp at hA)
   | .completeReplacement0 hCoreS .. | .completeReplacement1 hCoreS .. =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
+    have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2
     have hEq := hc1.symm.trans hc2
     rcases hCoreS with rfl | rfl <;> cases hEq
   | .proposeTriage _ _ hTr | .decideTriageHuman _ _ _ hTr | .decideTriageLeader _ _ _ _ _ hTr =>
@@ -407,10 +308,6 @@ private theorem fixed_core_ledger_change_requires_exec
     have hl2 : l' = _ := congrArg UnifiedState.ledger hU2; subst hl2
     exact absurd (acceptProposals_preserves_rec_items_always hAcc sl.taskID) hChanged
 
-/-- Core helper: whenever slot `i` (`slots[i]? = some sl`) has a bound dispatch
-whose phase is NOT `accepted` (`dp.bound = true ∧ dp.ph ≠ 3`), NO `UnifiedStep`
-that keeps `core` and `slots` fixed can change `sl.taskID`'s `recorded` flag or
-residual items (neither `recordOrdinary`, `recordWrapUpGrant`, nor any other step). -/
 theorem nonaccepted_bound_blocks_residual_write
     (core : FlowCore) (slots : List MemberSlot) (l l' : ProjectLedger)
     (i : Nat) (sl : MemberSlot)
@@ -427,9 +324,6 @@ theorem nonaccepted_bound_blocks_residual_write
   · rw [hBound] at hB; cases hB
   · exact hNotAcc hP
 
-/-- From a REAL `.wrap` `prepared` state (whether before or immediately after
-`authorizeWrapUpGrant`), NO `UnifiedStep` keeping `core` and `slots` fixed can
-record residuals or mutate items for the `prepared` card. -/
 theorem prepared_wrap_blocks_residual_write
     (core : FlowCore) (bs as : List (Option WorkflowRecords.Wrap))
     (before after : List MemberSlot) (sl : MemberSlot) (l l' : ProjectLedger)
@@ -439,16 +333,12 @@ theorem prepared_wrap_blocks_residual_write
     (hUnique : ((before ++ [sl] ++ after).map MemberSlot.taskID).Nodup)
     (hChanged : (l'.cards sl.taskID).map (fun c => (c.recorded, c.items)) ≠
                 (l.cards sl.taskID).map (fun c => (c.recorded, c.items))) :
-    ¬ UnifiedStep ⟨core, before ++ [sl] ++ after, l⟩ ⟨core, before ++ [sl] ++ after, l'⟩ := by
-  apply nonaccepted_bound_blocks_residual_write core (before ++ [sl] ++ after) l l' before.length sl
+    ¬ UnifiedStep ⟨core, before ++ [sl] ++ after, l⟩ ⟨core, before ++ [sl] ++ after, l'⟩ :=
+  nonaccepted_bound_blocks_residual_write core (before ++ [sl] ++ after) l l' before.length sl
     (by simp) hUnique
-  · rcases hCore with rfl | rfl <;> simp [execDpOf, ← hIdx, wrapDpOf]
-  · rcases hCore with rfl | rfl <;> simp [execDpOf, ← hIdx, wrapDpOf]
-  · exact hChanged
+    (by rcases hCore with rfl | rfl <;> simp [execDpOf, ← hIdx, wrapDpOf])
+    (by rcases hCore with rfl | rfl <;> simp [execDpOf, ← hIdx, wrapDpOf]) hChanged
 
-/-- From a REAL `JointState.rework` state whose fix-dispatch for member `r` is
-`prepared` (`bound = true ∧ ph = 1`), NO `UnifiedStep` keeping `core` and `slots`
-fixed can record residuals or mutate items for that member. -/
 theorem prepared_rework_blocks_residual_write
     (p rs later b origs copies chain source cycle execs rows pending)
     (slots : List MemberSlot) (l l' : ProjectLedger)
@@ -465,28 +355,18 @@ theorem prepared_rework_blocks_residual_write
   nonaccepted_bound_blocks_residual_write _ slots l l' i sl hAt hUnique
     (by simp [execDpOf, hRow, hBound]) (by simp [execDpOf, hRow, hPh]) hChanged
 
-/-- Any stale epoch (`auth.epoch ≠ dp.epoch`) on a bound dispatch (including an
-old executor holding `oldEpoch` after `authorizeWrapUpGrant` increments
-`execEpoch` to `oldEpoch + 1`) is refused by BOTH `requireExecAuthor` and
-`requireAuthorizeWrapUp`. -/
 theorem stale_epoch_blocks_exec_write (dp : Dispatch.Dp) (auth : ExecAuth)
     (hBound : dp.bound = true) (hStale : auth.epoch ≠ dp.epoch) :
     (∀ rec before, ¬ requireExecAuthor dp auth rec before) ∧
-    (∀ targetTaskID colIdx fact, ¬ requireAuthorizeWrapUp targetTaskID dp auth colIdx fact) := by
-  constructor
-  · intro rec before hEx
+    (∀ targetTaskID colIdx fact, ¬ requireAuthorizeWrapUp targetTaskID dp auth colIdx fact) :=
+  ⟨fun rec before hEx => by
     rcases (requireExecAuthor_iff dp auth rec before).mp hEx with ⟨hB, _, _⟩ | ⟨hF, _, _⟩
     · rw [hBound] at hB; cases hB
-    · exact hStale hF.2.2.2.2
-  · intro targetTaskID colIdx fact hAu
+    · exact hStale hF.2.2.2.2,
+   fun targetTaskID colIdx fact hAu => by
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hF, _⟩ := (requireAuthorizeWrapUp_iff targetTaskID dp auth colIdx fact).mp hAu
-    exact hStale hF.2.2.2.2
+    exact hStale hF.2.2.2.2⟩
 
-/-- Missing exit evidence (`fact.exit = none`), stale/expired/unbound exit
-(`ex.fresh = false`), alive/unknown exit (`ex.exitIdx ≥ 2`), undecided reclaim
-(`ex.exitIdx = 1 ∧ nonblank decisionText = false`), or failed
-`cas`/`room`/`named`/`cycle`/`evidence` blocks EVERY `LabeledStep (.authorizeGrant auth fact)`
-transition from ANY state (including both `.prepared` and `.accepted`). -/
 theorem missing_or_stale_exit_blocks_wrapup_grant
     (s : UnifiedState) (auth : ExecAuth) (fact : WrapUpGrantFact)
     (hBadEv : fact.exit = none ∨
@@ -510,17 +390,8 @@ theorem missing_or_stale_exit_blocks_wrapup_grant
       · rcases hOut with h0 | ⟨_, hDec⟩
         · omega
         · rw [hBlank] at hDec; cases hDec
-    · rw [hF] at hCas; cases hCas
-    · rw [hF] at hRoom; cases hRoom
-    · rw [hF] at hNam; cases hNam
-    · rw [hF] at hCyc; cases hCyc
-    · rw [hF] at hEv; cases hEv
+    all_goals (simp_all)
 
-/-- Every `LabeledStep (.authorizeGrant auth fact)` that updates slot `i` (`sl`)
-must present a `fact`, exit observation `ex`, and `auth` ALL explicitly bound to
-`sl.taskID`, `sl.execRound`, and `sl.execEpoch` (PMQA-001). Thus an exit fact
-verified for card `T1` CANNOT authorize wrap-up grant on another card `T2` even
-when both share the exact same `(round, epoch)`. -/
 theorem wrapup_grant_requires_target_card_and_dispatch_binding
     (core : FlowCore) (before after : List MemberSlot) (sl : MemberSlot) (l : ProjectLedger)
     (auth : ExecAuth) (fact : WrapUpGrantFact)
@@ -535,15 +406,12 @@ theorem wrapup_grant_requires_target_card_and_dispatch_binding
   generalize hU2 : (⟨core', slots', l'⟩ : UnifiedState) = u2 at hStep
   match hStep with
   | .authorizeWrapUpGrant (before := beforeS) (after := afterS) (sl := slS) (w := wS) _ _ _ _ _ _ _ hAuthS =>
-    have hS1 := congrArg UnifiedState.slots hU1
-    have hS2 := congrArg UnifiedState.slots hU2
+    have hS1 := congrArg UnifiedState.slots hU1; have hS2 := congrArg UnifiedState.slots hU2
     dsimp only at hS1 hS2
     have hIdxEq : beforeS.length = before.length := by
       by_cases hEq : beforeS.length = before.length
       · exact hEq
-      · exfalso
-        apply hChanged
-        rw [hS2]; simp only [replaceSlot]
+      · exfalso; apply hChanged; rw [hS2]; simp only [replaceSlot]
         have hSame : (beforeS ++ [{ slS with execEpoch := slS.execEpoch + 1, execAuth := none, wrapUpGrantActive := true }] ++ afterS)[before.length]? =
             (beforeS ++ [slS] ++ afterS)[before.length]? := by
           rw [List.append_assoc, List.append_assoc, List.singleton_append, List.singleton_append]
@@ -551,30 +419,15 @@ theorem wrapup_grant_requires_target_card_and_dispatch_binding
           · rw [List.getElem?_append_left hLt, List.getElem?_append_left hLt]
           · have hGe : beforeS.length ≤ before.length := by omega
             rw [List.getElem?_append_right hGe, List.getElem?_append_right hGe]
-            cases hSub : before.length - beforeS.length with
-            | zero => omega
-            | succ d => simp
+            cases hSub : before.length - beforeS.length with | zero => omega | succ d => simp
         rw [hSame, ← hS1]; simp
     have hSlEq : slS = sl := by
-      have hAt := congrArg (fun xs => xs[before.length]?) hS1
-      simp [← hIdxEq] at hAt; exact hAt.symm
+      have hAt := congrArg (fun xs => xs[before.length]?) hS1; simp [← hIdxEq] at hAt; exact hAt.symm
     subst hSlEq
-    obtain ⟨hft, hfr, hfe, ex, hExEq, het, her, hee, _, _, _, hF, _, hOp, _⟩ :=
-      (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuthS
-    have hW : wS = .prepared ∨ wS = .accepted := by
-      cases wS with
-      | waiting => have hb := hF.1; simp [wrapDpOf] at hb
-      | prepared => exact Or.inl rfl
-      | accepted => exact Or.inr rfl
-      | expired => simp [wrapDpOf, Dispatch.Open] at hOp
-      | done => have hb := hF.1; simp [wrapDpOf] at hb
-    rcases hW with rfl | rfl <;>
+    obtain ⟨hft, hfr, hfe, ex, hExEq, het, her, hee, _, _, _, hF, _⟩ := (requireAuthorizeWrapUp_iff _ _ _ _ _).mp hAuthS
+    rcases wrap_open_of_auth hAuthS with rfl | rfl <;>
       exact ⟨hft, hfr, hfe, hF.2.2.2.1, hF.2.2.2.2, ex, hExEq, het, her, hee⟩
 
-/-- When an `.accepted` wrap-up card cannot obtain valid card-bound execution
-authority (`execAuth = none`, wrong `taskID`, `hasReceipt = false`, wrong round,
-or stale epoch), NO `UnifiedStep` can mutate its residual ledger OR transition
-it to `.done`. -/
 theorem missing_or_invalid_exec_auth_blocks_wrap_actions
     (core : FlowCore) (bs as : List (Option WorkflowRecords.Wrap))
     (before after : List MemberSlot) (sl : MemberSlot) (l : ProjectLedger)
@@ -596,8 +449,7 @@ theorem missing_or_invalid_exec_auth_blocks_wrap_actions
   have hRefuseExec : ∀ cf, sl.execAuth = some cf → cf.taskID = sl.taskID →
       ¬ requireExecAuthor (execDpOf core before.length sl) cf.auth cf.hasReceipt cf.beforeDeadline := by
     intro cf hEq hCard hEx
-    have hDp : execDpOf core before.length sl = wrapDpOf .accepted sl := by
-      rcases hCore with rfl | rfl <;> simp [execDpOf, ← hIdx]
+    have hDp : execDpOf core before.length sl = wrapDpOf .accepted sl := by rcases hCore with rfl | rfl <;> simp [execDpOf, ← hIdx]
     rw [hDp, requireExecAuthor_iff] at hEx
     rcases hEx with ⟨hB, _, _⟩ | ⟨hF, hR, _⟩
     · simp [wrapDpOf] at hB
@@ -609,18 +461,12 @@ theorem missing_or_invalid_exec_auth_blocks_wrap_actions
         · rw [hNR] at hR; cases hR
         · exact hWR hF.2.2.2.1
         · exact hWE hF.2.2.2.2
-  constructor
-  · intro l' hChanged hStep
-    obtain ⟨cf, hEq, hCard, hEx⟩ :=
-      fixed_core_ledger_change_requires_exec core (before ++ [sl] ++ after) l l' before.length sl
-        (by simp) hUnique hChanged hStep
-    exact hRefuseExec cf hEq hCard hEx
-  · intro slots' l' hStep
-    obtain ⟨cf, _, hEq, hCard, hEx, _⟩ :=
-      wrap_accepted_to_done_requires_complete core bs as before after sl l slots' l' hCore hIdx hStep
-    exact hRefuseExec cf hEq hCard hEx
-
-/-! ## Card-bound withdrawal authorization refusal (PMQA-001) -/
+  exact ⟨fun l' hChanged hStep => by
+      obtain ⟨cf, hEq, hCard, hEx⟩ := fixed_core_ledger_change_requires_exec core (before ++ [sl] ++ after) l l' before.length sl (by simp) hUnique hChanged hStep
+      exact hRefuseExec cf hEq hCard hEx,
+    fun slots' l' hStep => by
+      obtain ⟨cf, _, hEq, hCard, hEx, _⟩ := wrap_accepted_to_done_requires_complete core bs as before after sl l slots' l' hCore hIdx hStep
+      exact hRefuseExec cf hEq hCard hEx⟩
 
 private theorem archiveWrite_readsCancelled_requires_reason_and_authorized
     (col : WorkflowRecords.Intake) (res : WorkflowRecords.Result)
@@ -633,9 +479,6 @@ private theorem termDecision_requires_both (r d : Bool) :
     ceAccepts "terminationDecision" [r, d] = true → r = true ∧ d = true := by
   cases r <;> cases d <;> decide
 
-/-- Missing withdrawal grant, empty or whitespace-only `decisionRef` (`nonblank = false`,
-matching Go `strings.TrimSpace`), empty/whitespace `reasonText`, or non-`.authorized`
-reference blocks EVERY `UnifiedStep` archive transition on an `.intake` `.cancel` card. -/
 theorem missing_withdrawal_decision_blocks_archive
     (bs as : List WorkflowProgress.Member) (col : WorkflowRecords.Intake)
     (before after : List MemberSlot) (sl : MemberSlot) (l : ProjectLedger)
@@ -653,43 +496,34 @@ theorem missing_withdrawal_decision_blocks_archive
   generalize hU2 : (⟨.singleBatch (.intake (bs ++ [.archived rec] ++ as)), slots', l'⟩ : UnifiedState) = u2 at hStep
   have hDiff : (FlowCore.singleBatch (.intake (bs ++ [.task .cancel col] ++ as))) ≠
       .singleBatch (.intake (bs ++ [.archived rec] ++ as)) := by
-    intro hEq
-    simp only [FlowCore.singleBatch.injEq, WorkflowProgress.Board.intake.injEq] at hEq
+    intro hEq; simp only [FlowCore.singleBatch.injEq, WorkflowProgress.Board.intake.injEq] at hEq
     have hA := congrArg (fun xs => xs[bs.length]?) hEq; simp at hA
   match hStep with
   | .stepNonTerminalBoard hLift =>
     cases hLift with
-    | single hb =>
-      have hc1 := congrArg UnifiedState.core hU1
-      have hc2 := congrArg UnifiedState.core hU2
-      cases hc1; cases hb; cases hc2
+    | single hb => have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2; cases hc1; cases hb; cases hc2
     | joint _ => cases (congrArg UnifiedState.core hU1)
   | .stepJointPreDelivery .. => cases (congrArg UnifiedState.core hU1)
   | .advanceWrapMember _ hCoreS .. | .authorizeWrapUpGrant _ _ hCoreS ..
   | .completeWrapMember _ hCoreS .. | .completeReplacement0 hCoreS .. | .completeReplacement1 hCoreS .. =>
-    have hc1 := congrArg UnifiedState.core hU1
-    rcases hCoreS with h | h <;> (rw [h] at hc1; cases hc1)
-  | .advanceIntakeMember (bs := bsS) .. =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
+    have hc1 := congrArg UnifiedState.core hU1; rcases hCoreS with h | h <;> (rw [h] at hc1; cases hc1)
+  | .advanceIntakeMember .. =>
+    have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2
     simp only [FlowCore.singleBatch.injEq, WorkflowProgress.Board.intake.injEq] at hc1 hc2
-    have hE := eq_at_idx_of_diff hc1 hc2 (fun h => by cases h)
-    cases hE.2.2
+    cases (eq_at_idx_of_diff hc1 hc2 (fun h => by cases h)).2.2
   | .recordOrdinary .. | .recordWrapUpGrant .. | .proposeTriage .. | .decideTriageHuman ..
   | .decideTriageLeader .. | .acceptProposalsHuman .. | .acceptProposalsLeader ..
   | .pruneArchived | .deleteExternalTarget .. =>
     exact hDiff ((congrArg UnifiedState.core hU1).trans (congrArg UnifiedState.core hU2).symm)
   | .archiveCancelledMember (bs := bsS) (before := beforeS) (sl := slS) (col := colS)
       authS resS recS hIdxS _ hAuthS hTermS hWriteS hCanS =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
+    have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2
     have hSlots := congrArg UnifiedState.slots hU1
     simp only [FlowCore.singleBatch.injEq, WorkflowProgress.Board.intake.injEq] at hc1 hc2
     have hE := eq_at_idx_of_diff hc1 hc2 (fun h => by cases h)
     have hIdxEq : beforeS.length = before.length := by omega
     have hAt := congrArg (fun xs => xs[before.length]?) hSlots
-    simp [← hIdxEq] at hAt
-    subst hAt
+    simp [← hIdxEq] at hAt; subst hAt
     rcases hMissing with hNone | ⟨auth0, hEq0, hBad⟩
     · rw [hNone] at hAuthS; cases hAuthS
     · rw [hEq0] at hAuthS; cases hAuthS
@@ -714,9 +548,7 @@ theorem deliver_slot_cannot_archive {s t : UnifiedState}
   induction p with
   | nil => exact hInit
   | cons e _ ih =>
-    apply ih
-    intro sl hsl hDeliv
-    rcases e with ⟨_, h⟩
+    apply ih; intro sl hsl hDeliv; rcases e with ⟨_, h⟩
     match h with
     | .stepNonTerminalBoard _ | .stepJointPreDelivery _ _ | .advanceIntakeMember ..
     | .recordOrdinary .. | .recordWrapUpGrant .. | .proposeTriage .. | .decideTriageHuman ..
@@ -728,7 +560,7 @@ theorem deliver_slot_cannot_archive {s t : UnifiedState}
       · exact hInit sl (by simp [h]) hDeliv
       · rw [hCan] at hDeliv; cases hDeliv
       · exact hInit sl (by simp [h]) hDeliv
-    | .advanceWrapMember (sl := sl0) (w := w0) (w' := w'0) .. =>
+    | .advanceWrapMember (sl := sl0) .. =>
       simp only [replaceSlot, List.mem_append, List.mem_singleton] at hsl
       rcases hsl with (h | rfl) | h
       · exact hInit sl (by simp [h]) hDeliv
@@ -753,8 +585,6 @@ theorem deliver_slot_cannot_archive {s t : UnifiedState}
       · exact hInit a1 (by simp) hDeliv
       · exact hInit sl (by simp) hDeliv
 
-/-! ## Agent-only decision invariance & pre-delivery JointStep refusal preservation -/
-
 private theorem foldObserve_append (target : String) (x : ResidualEffective.EffSt)
     (a b : List ResidualEffective.TriageEntry) :
     ResidualEffective.foldObserve target x (a ++ b) =
@@ -772,12 +602,9 @@ private theorem applyTriageList_agent_preserves_eff
   induction entries generalizing s with
   | nil => rfl
   | cons hd rest ih =>
-    rcases hd with ⟨e, accFrom⟩
-    unfold applyTriageList; dsimp only
+    rcases hd with ⟨e, accFrom⟩; unfold applyTriageList; dsimp only
     have hEx1 : ((updateMap s.cards e.taskID (some { cardOrInit s e.taskID with triage := (cardOrInit s e.taskID).triage ++ [⟨"rec-" ++ toString (s.seq + 1), e.itemID, e.state, e.ref, e.reason, author, 1, decision, accFrom, s.seq + 1⟩] })) taskID).isSome = true := by
-      by_cases hEq : taskID = e.taskID
-      · subst hEq; simp [updateMap]
-      · simp [updateMap, hEq, hEx]
+      by_cases hEq : taskID = e.taskID <;> simp [updateMap, hEq, hEx]
     rw [ih _ hEx1]
     by_cases hEq : taskID = e.taskID
     · subst hEq
@@ -786,13 +613,11 @@ private theorem applyTriageList_agent_preserves_eff
       | some c =>
         simp only [updateMap, ↓reduceIte, Option.map_some, cardOrInit, hc,
           itemEffectiveState, itemEffSt, toEffEntries, List.map_append,
-          List.map_cons, List.map_nil, foldObserve_append, ResidualEffective.foldObserve,
-          toEffAuthorKind]
+          List.map_cons, List.map_nil, foldObserve_append, ResidualEffective.foldObserve, toEffAuthorKind]
         have hPres := ResidualEffective.agent_never_changes_effective_state
           (ResidualEffective.foldObserve itemID ResidualEffective.initEffSt (toEffEntries c.triage))
           (e.itemID == itemID) e.state (hi32 (s.seq + 1)) (lo32 (s.seq + 1))
-        dsimp only at hPres
-        exact congrArg some hPres.2.2.2.2
+        dsimp only at hPres; exact congrArg some hPres.2.2.2.2
     · simp [updateMap, hEq]
 
 private theorem recordResidualsStep_preserves_triage {s s' : ProjectLedger}
@@ -807,18 +632,14 @@ private theorem recordResidualsStep_preserves_triage {s s' : ProjectLedger}
     rw [hCol] at hRec; dsimp only at hRec
     repeat (split at hRec; · cases hRec)
     injection hRec with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
-    by_cases ht : tid = taskID
-    · subst ht; simp [updateMap]
-    · simp [updateMap, ht]
+    by_cases ht : tid = taskID <;> simp [updateMap, ht]
 
 private theorem appendReviewDisps_preserves_triage (taskID groupID : String) (seq seq' : Nat)
     (c c' : CardLedger) (disps : List ReviewDispInput)
     (hApp : appendReviewDisps taskID groupID seq c disps = some (seq', c')) :
     c'.triage = c.triage := by
   induction disps generalizing seq c with
-  | nil =>
-    simp only [appendReviewDisps, Option.some.injEq, Prod.mk.injEq] at hApp
-    exact hApp.2 ▸ rfl
+  | nil => simp only [appendReviewDisps, Option.some.injEq, Prod.mk.injEq] at hApp; exact hApp.2 ▸ rfl
   | cons d rest ih =>
     unfold appendReviewDisps at hApp
     cases hcat : reviewCategoryOf d with
@@ -850,20 +671,16 @@ private theorem stageDone_preserves_decision {s s' : ProjectLedger}
   cases hApp : appendReviewDisps taskID groupID s.seq (cardOrInit s taskID) (selectLatestCardDisps taskID disps) with
   | none => rw [hApp] at hRun; cases hRun
   | some pair =>
-    rcases pair with ⟨seq', c'⟩
-    rw [hApp] at hRun; dsimp only at hRun
+    rcases pair with ⟨seq', c'⟩; rw [hApp] at hRun; dsimp only at hRun
     by_cases hSame : (c' == cardOrInit s taskID) = true
     · simp only [hSame, ↓reduceIte, Option.some.injEq] at hRun; subst hRun; rfl
     · simp only [hSame, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hRun; subst hRun
-      have hTr := appendReviewDisps_preserves_triage taskID groupID s.seq seq'
-        (cardOrInit s taskID) c' (selectLatestCardDisps taskID disps) hApp
+      have hTr := appendReviewDisps_preserves_triage taskID groupID s.seq seq' (cardOrInit s taskID) c' _ hApp
       by_cases ht : tid = taskID
       · subst ht
         cases hc : s.cards tid with
         | none => simp [hc] at hEx
-        | some c0 =>
-          simp only [updateMap, ↓reduceIte, Option.map_some, itemEffectiveState, itemEffSt]
-          rw [hTr]; simp [cardOrInit, hc]
+        | some c0 => simp only [updateMap, ↓reduceIte, Option.map_some, itemEffectiveState, itemEffSt]; rw [hTr]; simp [cardOrInit, hc]
       · simp [updateMap, ht]
 
 private theorem recordResiduals_preserves_decision {s s' : ProjectLedger}
@@ -876,19 +693,13 @@ private theorem recordResiduals_preserves_decision {s s' : ProjectLedger}
   cases hc : s.cards tid with
   | none => simp [hc] at hEx
   | some c0 =>
-    by_cases ht : tid = taskID
-    · subst ht; simp only [↓reduceIte, cardOrInit, hc] at hT
-      cases hc' : s'.cards tid with
-      | none => simp [hc'] at hT
-      | some c1 =>
-        simp only [hc', Option.map_some, Option.some.injEq] at hT
-        simp only [Option.map_some, itemEffectiveState, itemEffSt, hT]
-    · simp only [ht, ↓reduceIte, hc, Option.map_some] at hT
-      cases hc' : s'.cards tid with
-      | none => simp [hc'] at hT
-      | some c1 =>
-        simp only [hc', Option.map_some, Option.some.injEq] at hT
-        simp only [Option.map_some, itemEffectiveState, itemEffSt, hT]
+    have hT' : (s'.cards tid).map CardLedger.triage = some c0.triage := by
+      by_cases ht : tid = taskID
+      · subst ht; simpa [cardOrInit, hc] using hT
+      · simpa [ht, hc] using hT
+    cases hc' : s'.cards tid with
+    | none => simp [hc'] at hT'
+    | some c1 => simp only [hc', Option.map_some, Option.some.injEq] at hT'; simp only [Option.map_some, itemEffectiveState, itemEffSt, hT']
 
 theorem agent_only_step_preserves_decision_view {k : StepKind} {s t : UnifiedState}
     (e : LabeledStep k s t) (hNo : k.isHumanOrLeaderTriage = false)
@@ -899,18 +710,17 @@ theorem agent_only_step_preserves_decision_view {k : StepKind} {s t : UnifiedSta
   | archiveCancelledMember | advanceWrapMember | authorizeWrapUpGrant
   | deleteExternalTarget => rfl
   | pruneArchived => simp [decisionView, prune_preserves_residual_ledger]
-  | recordOrdinary _ _ _ _ _ _ _ _ _ _ _ _ hRec => exact recordResiduals_preserves_decision hRec tid itemID hEx
-  | recordWrapUpGrant _ _ _ _ _ _ _ _ _ _ _ _ hRec => exact recordResiduals_preserves_decision hRec tid itemID hEx
-  | completeWrapMember _ _ _ _ _ _ _ _ _ _ hStage => exact stageDone_preserves_decision hStage tid itemID hEx
-  | completeReplacement0 _ _ _ _ _ hStage => exact stageDone_preserves_decision hStage tid itemID hEx
-  | completeReplacement1 _ _ _ _ _ hStage => exact stageDone_preserves_decision hStage tid itemID hEx
+  | recordOrdinary _ _ _ _ _ _ _ _ _ _ _ _ hRec | recordWrapUpGrant _ _ _ _ _ _ _ _ _ _ _ _ hRec =>
+    exact recordResiduals_preserves_decision hRec tid itemID hEx
+  | completeWrapMember _ _ _ _ _ _ _ _ _ _ hStage | completeReplacement0 _ _ _ _ _ hStage
+  | completeReplacement1 _ _ _ _ _ hStage =>
+    exact stageDone_preserves_decision hStage tid itemID hEx
   | proposeTriage author entries hTr =>
     unfold triageBatchStep at hTr; dsimp only at hTr
     repeat (split at hTr; · cases hTr)
     injection hTr with hEq; have hs' := congrArg Prod.fst hEq; subst hs'
     exact applyTriageList_agent_preserves_eff author "" _ _ tid itemID hEx
-  | decideTriageHuman | decideTriageLeader | acceptProposalsHuman | acceptProposalsLeader =>
-    cases hNo
+  | decideTriageHuman | decideTriageLeader | acceptProposalsHuman | acceptProposalsLeader => cases hNo
 
 theorem not_joint_pre_delivery_step_refused
     {j₁ j₂ : JointReviewProgress.JointState} {slots : List MemberSlot} {l : ProjectLedger}
@@ -924,14 +734,10 @@ theorem not_joint_pre_delivery_step_refused
   | stepNonTerminalBoard hLift =>
     cases hLift with
     | single _ => cases (congrArg UnifiedState.core hU1)
-    | joint _ =>
-      have hc1 := congrArg UnifiedState.core hU1
-      injection hc1 with hj; exact hPre _ hj
+    | joint _ => have hc1 := congrArg UnifiedState.core hU1; injection hc1 with hj; exact hPre _ hj
   | stepJointPreDelivery _ hj =>
-    have hc1 := congrArg UnifiedState.core hU1
-    have hc2 := congrArg UnifiedState.core hU2
-    injection hc1 with h1; injection hc2 with h2
-    subst h1; subst h2; exact hNo hj
+    have hc1 := congrArg UnifiedState.core hU1; have hc2 := congrArg UnifiedState.core hU2
+    injection hc1 with h1; injection hc2 with h2; subst h1; subst h2; exact hNo hj
   | advanceIntakeMember | archiveCancelledMember => cases (congrArg UnifiedState.core hU1)
   | advanceWrapMember _ hCoreS | authorizeWrapUpGrant _ _ hCoreS | completeWrapMember _ hCoreS
   | completeReplacement0 hCoreS | completeReplacement1 hCoreS =>
@@ -961,15 +767,13 @@ theorem authorization_matrix_refines_steps :
      requiresHumanOrLeaderAuth .writeAgentProposal = false ∧
      requiresHumanOrLeaderAuth (.settleResidualDecision 2) = true ∧
      requiresHumanOrLeaderAuth .acceptPendingProposals = true ∧
-     requiresHumanOrLeaderAuth .withdrawCancelCard = true) := by
-  refine ⟨?_, ?_, ?_, by decide⟩
-  · intro k s t e tid itemID hEx hDiff
-    cases h : k.isHumanOrLeaderTriage with
-    | true => rfl
-    | false => exact absurd (agent_only_step_preserves_decision_view e h tid itemID hEx) hDiff
-  · intro dp auth hB hS
-    exact (stale_epoch_blocks_exec_write dp auth hB hS).1
-  · intro col
-    exact ⟨(unauthorized_withdrawal_refused col).1, (unauthorized_withdrawal_refused col).2.1⟩
+     requiresHumanOrLeaderAuth .withdrawCancelCard = true) :=
+  ⟨fun {k} _ _ e tid itemID hEx hDiff => by
+      cases h : k.isHumanOrLeaderTriage with
+      | true => rfl
+      | false => exact absurd (agent_only_step_preserves_decision_view e h tid itemID hEx) hDiff,
+   fun dp auth hB hS => (stale_epoch_blocks_exec_write dp auth hB hS).1,
+   fun col => ⟨(unauthorized_withdrawal_refused col).1, (unauthorized_withdrawal_refused col).2.1⟩,
+   by decide⟩
 
 end KanderFormal.Proofs.ResidualProgressSafety

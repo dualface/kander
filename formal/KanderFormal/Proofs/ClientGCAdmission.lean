@@ -1,11 +1,10 @@
 import KanderFormal.Machines.ClientGCAdmission
 import KanderFormal.Obligations
+import KanderFormal.Proofs.ProofKit
 
-/-! Exact transition specifications over arbitrary input phases. The phase
-numbers are the indices in Machines.ClientGCAdmission.phases. -/
 namespace KanderFormal.Proofs.ClientGCAdmission
 
-open KanderFormal KanderFormal.Machines.ClientGCAdmission
+open KanderFormal KanderFormal.Machines.ClientGCAdmission KanderFormal.Proofs.ProofKit
 
 abbrev M := clientGCAdmissionMachine
 
@@ -13,37 +12,20 @@ theorem wellTyped : M.wellTyped = true := by decide
 
 def enc (n : Nat) : State := [("phase", enumV n)]
 
-private theorem phaseSize : M.enumSize "gcPhase" = some 11 := rfl
-private theorem phaseType : M.fieldTy "phase" = some (.scalar (.enum "gcPhase")) := rfl
-private theorem phaseCtors : M.ctorsOf "gcPhase" = some phases := rfl
-
-macro "gc_step" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| simp [step, enc, $ts,*, check, transition, arg, neg, atPhase, phaseType,
-      phaseSize, phaseCtors, phases, and_assoc, or_assoc, bindArgs, Ty.conforms, STy.conforms, eval, evalCmp, lookup,
-      boolAnd, boolOr, boolNot, enumV, boolV, indexOf, evalAssigns, applyUpdates])
-
-private theorem find_stoppedSafely : M.findEvent "stoppedSafely" = some stoppedSafely := rfl
-
 theorem stoppedSafely_spec (pm : Params) (n : Nat) (lost task zeroPid window session stopped unfinished : Bool) :
     step M pm (enc n) ⟨"stoppedSafely", [boolV lost, boolV task, boolV zeroPid, boolV window, boolV session, boolV stopped, boolV unfinished]⟩ =
       if lost && task && zeroPid && window && session && stopped && !unfinished then some (enc n) else none := by
-  gc_step [stoppedSafely, find_stoppedSafely]
-
-private theorem find_stoppedExecution : M.findEvent "stoppedExecution" = some stoppedExecution := rfl
+  kander_step_simp [enc]
 
 theorem stoppedExecution_spec (pm : Params) (n : Nat) (safe project server client generation task execution : Bool) :
     step M pm (enc n) ⟨"stoppedExecution", [boolV safe, boolV project, boolV server, boolV client, boolV generation, boolV task, boolV execution]⟩ =
       if safe && project && server && client && generation && task && execution then some (enc n) else none := by
-  gc_step [stoppedExecution, find_stoppedExecution]
-
-private theorem find_validReceipt : M.findEvent "validReceipt" = some validReceipt := rfl
+  kander_step_simp [enc]
 
 theorem validReceipt_spec (pm : Params) (n : Nat) (decoded same schema hasTask : Bool) :
     step M pm (enc n) ⟨"validReceipt", [boolV decoded, boolV same, boolV schema, boolV hasTask]⟩ =
       if decoded && (!same || (schema && hasTask)) then some (enc n) else none := by
-  gc_step [validReceipt, find_validReceipt]
-
-private theorem find_rollbackClear : M.findEvent "rollbackClear" = some rollbackClear := rfl
+  kander_step_simp [enc]
 
 theorem rollbackClear_spec (pm : Params) (n : Nat)
     (settled taskLaunch sameTask claimKey sameExecution sameClient pending held : Bool) :
@@ -51,28 +33,22 @@ theorem rollbackClear_spec (pm : Params) (n : Nat)
       boolV claimKey, boolV sameExecution, boolV sameClient, boolV pending, boolV held]⟩ =
       if settled && taskLaunch && sameTask && claimKey && sameExecution && sameClient &&
         !pending && !held then some (enc n) else none := by
-  gc_step [rollbackClear, find_rollbackClear]
-
-private theorem find_undelivered : M.findEvent "undelivered" = some undelivered := rfl
+  kander_step_simp [enc]
 
 theorem undelivered_spec (pm : Params) (n : Nat) (rollback unique pendingCommand unaddressed window process : Bool) :
     step M pm (enc n) ⟨"undelivered", [boolV rollback, boolV unique, boolV pendingCommand, boolV unaddressed, boolV window, boolV process]⟩ =
       if rollback && unique && pendingCommand && unaddressed && !window && !process then some (enc n) else none := by
-  gc_step [undelivered, find_undelivered]
-
-private theorem find_retainedIdentity : M.findEvent "retainedIdentity" = some retainedIdentity := rfl
+  kander_step_simp [enc]
 
 theorem retainedIdentity_spec (pm : Params) (n : Nat) (server project client task execution generation : Bool) :
     step M pm (enc n) ⟨"retainedIdentity", [boolV server, boolV project, boolV client, boolV task, boolV execution, boolV generation]⟩ =
       if server && project && client && task && execution && generation then some (enc n) else none := by
-  gc_step [retainedIdentity, find_retainedIdentity]
-
-private theorem find_skipProbe : M.findEvent "skipProbe" = some skipProbe := rfl
+  kander_step_simp [enc]
 
 theorem skipProbe_spec (pm : Params) (n : Nat) (pending identity session window workspace : Bool) :
     step M pm (enc n) ⟨"skipProbe", [boolV pending, boolV identity, boolV session, boolV window, boolV workspace]⟩ =
       if pending && identity && session && !window && workspace then some (enc n) else none := by
-  gc_step [skipProbe, find_skipProbe]
+  kander_step_simp [enc]
 
 theorem skip_probe_iff (pm : Params) (n : Nat)
     (rollback unique pendingCommand unaddressed window process server project client task
@@ -89,16 +65,11 @@ theorem skip_probe_iff (pm : Params) (n : Nat)
       retainedWindow = false ∧ workspace = true := by
   simp [undelivered_spec, retainedIdentity_spec, skipProbe_spec, and_assoc]
 
-private theorem find_launchClear : M.findEvent "launchClear" = some launchClear := rfl
-
 theorem launchClear_spec (pm : Params) (n : Nat) (same complete rolledBack : Bool) :
     step M pm (enc n) ⟨"launchClear", [boolV same, boolV complete, boolV rolledBack]⟩ =
       if !same || complete || rolledBack then some (enc n) else none := by
-  gc_step [launchClear, find_launchClear]
+  kander_step_simp [enc]
 
-/-- For a matching receipt without a successful launch, only the bound,
-settled failure can clear this gate. The executor probe and Git checks
-remain separate obligations of worktree_admission_iff. -/
 theorem failed_launch_clear_iff (pm : Params) (n : Nat)
     (settled taskLaunch sameTask claimKey sameExecution sameClient pending held : Bool) :
     let rollback := step M pm (enc n) ⟨"rollbackClear", [boolV settled, boolV taskLaunch,
@@ -109,87 +80,60 @@ theorem failed_launch_clear_iff (pm : Params) (n : Nat)
       sameExecution = true ∧ sameClient = true ∧ pending = false ∧ held = false := by
   simp [rollbackClear_spec, launchClear_spec, and_assoc]
 
-private theorem find_beginWorktree : M.findEvent "beginWorktree" = some beginWorktree := rfl
-
 theorem beginWorktree_spec (pm : Params) (n : Nat) (terminal standing own generation : Bool) :
     step M pm (enc n) ⟨"beginWorktree", [boolV terminal, boolV standing, boolV own, boolV generation]⟩ =
       if n == 0 && terminal && !(standing && own && generation) then some (enc 1) else none := by
-  gc_step [beginWorktree, find_beginWorktree]
-
-private theorem find_localClear : M.findEvent "localClear" = some localClear := rfl
+  kander_step_simp [enc]
 
 theorem localClear_spec (pm : Params) (n : Nat) (held stopped unfinished allStopped : Bool) :
     step M pm (enc n) ⟨"localClear", [boolV held, boolV stopped, boolV unfinished, boolV allStopped]⟩ =
       if n == 1 && (!held || stopped) && !unfinished && allStopped then some (enc 2) else none := by
-  gc_step [localClear, find_localClear]
-
-private theorem find_judgeTip : M.findEvent "judgeTip" = some judgeTip := rfl
+  kander_step_simp [enc]
 
 theorem judgeTip_spec (pm : Params) (n : Nat) (clean base integrated delivered evidence : Bool) :
     step M pm (enc n) ⟨"judgeTip", [boolV clean, boolV base, boolV integrated, boolV delivered, boolV evidence]⟩ =
       if n == 2 && clean && (base || integrated || (delivered && evidence)) then some (enc 3) else none := by
-  gc_step [judgeTip, find_judgeTip]
-
-private theorem find_waitUnconfirmed : M.findEvent "waitUnconfirmed" = some waitUnconfirmed := rfl
+  kander_step_simp [enc]
 
 theorem waitUnconfirmed_spec (pm : Params) (n : Nat) (observed unknown : Bool) :
     step M pm (enc n) ⟨"waitUnconfirmed", [boolV observed, boolV unknown]⟩ =
       if !observed || unknown then some (enc n) else none := by
-  gc_step [waitUnconfirmed, find_waitUnconfirmed]
-
-private theorem find_releasedClaim : M.findEvent "releasedClaim" = some releasedClaim := rfl
+  kander_step_simp [enc]
 
 theorem releasedClaim_spec (pm : Params) (n : Nat) (released own : Bool) :
     step M pm (enc n) ⟨"releasedClaim", [boolV released, boolV own]⟩ =
       if n == 0 && released && own then some (enc 4) else none := by
-  gc_step [releasedClaim, find_releasedClaim]
-
-private theorem find_forgetCredential : M.findEvent "forgetCredential" = some forgetCredential := rfl
+  kander_step_simp [enc]
 
 theorem forgetCredential_spec (pm : Params) (n : Nat) (found generation task : Bool) :
     step M pm (enc n) ⟨"forgetCredential", [boolV found, boolV generation, boolV task]⟩ =
       if n == 4 && found && generation && task then some (enc 5) else none := by
-  gc_step [forgetCredential, find_forgetCredential]
-
-private theorem find_stableLock : M.findEvent "stableLock" = some stableLock := rfl
+  kander_step_simp [enc]
 
 theorem stableLock_spec (pm : Params) (n : Nat) (held : Bool) :
     step M pm (enc n) ⟨"stableLock", [boolV held]⟩ =
       if n == 0 && held then some (enc 6) else none := by
-  gc_step [stableLock, find_stableLock]
-
-private theorem find_runtimeLock : M.findEvent "runtimeLock" = some runtimeLock := rfl
+  kander_step_simp [enc]
 
 theorem runtimeLock_spec (pm : Params) (n : Nat) (held : Bool) :
     step M pm (enc n) ⟨"runtimeLock", [boolV held]⟩ =
       if n == 6 && held then some (enc 7) else none := by
-  gc_step [runtimeLock, find_runtimeLock]
-
-private theorem find_retireRuntime : M.findEvent "retireRuntime" = some retireRuntime := rfl
+  kander_step_simp [enc]
 
 theorem retireRuntime_spec (pm : Params) (n : Nat) (found pending abandoned finalized published : Bool) :
     step M pm (enc n) ⟨"retireRuntime", [boolV found, boolV pending, boolV abandoned, boolV finalized, boolV published]⟩ =
       if n == 7 && ((!found && !pending) || (found && (abandoned || (finalized && published)))) then some (enc 8) else none := by
-  gc_step [retireRuntime, find_retireRuntime]
-
-private theorem find_localScan : M.findEvent "localScan" = some localScan := rfl
+  kander_step_simp [enc]
 
 theorem localScan_spec (pm : Params) (n : Nat) (known : Bool) :
     step M pm (enc n) ⟨"localScan", [boolV known]⟩ =
       if n == 0 && known then some (enc 9) else none := by
-  gc_step [localScan, find_localScan]
-
-private theorem find_confirmedTerminated : M.findEvent "confirmedTerminated" = some confirmedTerminated := rfl
+  kander_step_simp [enc]
 
 theorem confirmedTerminated_spec (pm : Params) (n : Nat) (unsure archived trash : Bool) :
     step M pm (enc n) ⟨"confirmedTerminated", [boolV unsure, boolV archived, boolV trash]⟩ =
       if n == 9 && !unsure && (archived || trash) then some (enc 10) else none := by
-  gc_step [confirmedTerminated, find_confirmedTerminated]
-
-/-! ## Protocol safety
-
-The shell starts a fresh value for each object and only chains successful
-steps. These equivalences cover refusals as well as the successful paths. -/
+  kander_step_simp [enc]
 
 theorem worktree_admission_iff (pm : Params)
     (terminal standing own generation held stopped unfinished allStopped
@@ -219,8 +163,6 @@ theorem terminated_evidence_iff (pm : Params) (known unsure archived trash : Boo
     and_assoc]
   grind
 
-/-- Abandonment explicitly retires the publication obligation. No other
-unpublished finalized run is eligible, even with both locks. -/
 theorem runtime_admission_iff (pm : Params)
     (stable runtime found pending abandoned finalized published : Bool) :
     (do
@@ -245,9 +187,9 @@ theorem forget_iff (pm : Params) (released own found generation task : Bool) :
     and_assoc]
 
 theorem witness_removable (pm : Params) : Reachable M pm (enc 3) := by
-  have fresh : Reachable M pm (enc 0) := .init
+  have h0 : Reachable M pm (enc 0) := .init
   have checking : Reachable M pm (enc 1) :=
-    .step _ fresh (by rw [beginWorktree_spec pm 0 true false true true]; rfl)
+    .step _ h0 (by rw [beginWorktree_spec pm 0 true false true true]; rfl)
   have idle : Reachable M pm (enc 2) :=
     .step _ checking (by rw [localClear_spec pm 1 true true false true]; rfl)
   exact .step _ idle (by rw [judgeTip_spec pm 2 true false false true true]; rfl)

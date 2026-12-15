@@ -1,15 +1,7 @@
 import KanderFormal.Proofs.ClientLaunchReceipt
 
-/-! Agreement at every crash cut and progress after finitely many transient
-failures. Before settlement, failed reads stutter at the last durable
-snapshot. During settlement, a lost service response can advance the service
-independently of the local marker and credential. A live cleanup has
-distinct, positive closure evidence. -/
 namespace KanderFormal.Proofs.ClientLaunchRecovery
 open KanderFormal KanderFormal.Machines.ClientLaunchReceipt KanderFormal.Proofs.ClientLaunchReceipt
-
-set_option maxHeartbeats 1500000
-set_option maxRecDepth 4096
 
 def outcome (i : Nat) : State := [("result", enumV i)]
 def facts (locked pre window pending sent : Bool) : List Val :=
@@ -76,8 +68,6 @@ theorem live_cleanup (p : Params) (i : Nat) (cleanup known closed : Bool) :
       some (outcome (if cleanup && known && closed then 8 else 7)) := by
   cases cleanup <;> cases known <;> cases closed <;> rfl
 
-/-- Both allocation paths reach the same send boundary, without any
-second allocator authorization. Window recording can precede the send. -/
 theorem allocation_progress (p : Params) (deferred : Bool) :
     (do
       let a ← step receipt p (initial receipt p) ⟨"prepare", []⟩
@@ -96,8 +86,6 @@ theorem allocation_progress (p : Params) (deferred : Bool) :
       step receipt p s ⟨"complete", []⟩) = some (enc ⟨7, 2, if deferred then 2 else 0, true⟩) := by
   cases deferred <;> rfl
 
-/-- At every post-claim cut, either authorization permits a rollback and
-the failed marker, or ambiguity is durably fenced without launching. -/
 theorem finite_recovery (p : Params) (states : Nat → Snapshot) (n : Nat)
     (cut : (states 0).phase = 4 ∨ (states 0).phase = 5 ∨ (states 0).phase = 6 ∨
       (states 0).phase = 9 ∨ (states 0).phase = 10)
@@ -159,9 +147,6 @@ theorem refresh_unresolved (p : Params) (x : Snapshot) (stopped pending : Bool)
   · cases stopped <;> cases pending <;> first | rfl | simp at uncertain
   · rw [step_unresolve, ite_eq_left (.inl phase)]
 
-/-- A frozen launch binds the execution, generation and exact keyed update.
-The service transaction atomically changes the claim and records that identity.
-A duplicate returns the original receipt, even if a successor now holds the task. -/
 structure Operation where
   execution : Nat
   generation : Nat
@@ -197,9 +182,6 @@ def interrupt (s : Pending) : Cut → Pending
   | .lostReply => commit s
   | .afterRemoval => { commit s with credential := false }
 
-/-- Any finite sequence of failed attempts leaves the same frozen intent.
-After one successful retry there is exactly one service mutation, no old
-credential and the terminal phase is the one authorized by the receipt. -/
 theorem joint_recovery (p : Params) (x : Snapshot) (op : Operation)
     (phase : x.phase = 4 ∨ x.phase = 5) (cuts : List Cut) (s : Pending)
     (reachable : s = ⟨op, none, 0, true⟩ ∨ ∃ c, s = ⟨op, some op, 1, c⟩) :
@@ -216,9 +198,6 @@ theorem joint_recovery (p : Params) (x : Snapshot) (op : Operation)
     apply ih (interrupt s cut)
     rcases reachable with rfl | ⟨c, rfl⟩ <;> cases cut <;> simp [interrupt, commit]
 
-/-- The automatic path starts from a locked stop decision. The generated
-settlement gate following any number of interruptions accepts exactly the
-original operation and the saved phase agrees with automatic rollback. -/
 theorem automatic_joint_recovery (p : Params) (x : Snapshot) (op : Operation)
     (authorized : restart p x true = some (outcome 5)) (cuts : List Cut) :
     let response := commit (cuts.foldl interrupt ⟨op, none, 0, true⟩)
@@ -232,9 +211,6 @@ theorem automatic_joint_recovery (p : Params) (x : Snapshot) (op : Operation)
   rw [step_autoFail, ite_eq_left ⟨authorized.2.1, authorized.2.2.2, authorized.2.2.1⟩]
   exact h.2.2
 
-/-- Replacement follows an exact refusal with no service mutation. Only
-the update identity changes. All subsequent attempts, including repeated
-sync failures and a lost reply, share the new execution-bound operation. -/
 theorem refreshed_joint_recovery (p : Params) (x : Snapshot) (op : Operation)
     (newKey : Nat) (refused holder pending held flushed : Bool) (cuts : List Cut)
     (stopped : restart p x held = some (outcome 5))
