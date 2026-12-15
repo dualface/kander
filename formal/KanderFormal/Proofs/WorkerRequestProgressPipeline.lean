@@ -4,8 +4,7 @@ namespace KanderFormal.Proofs.WorkerRequestProgress
 
 open KanderFormal KanderFormal.Proofs.Scalar
 
-private def accepted (r : ServerRequest.Rq) : ServerRequest.Rq :=
-  { r with st := 2, rev := r.rev + 1 }
+private def accepted (r : ServerRequest.Rq) : ServerRequest.Rq := { r with st := 2, rev := r.rev + 1 }
 
 private theorem answer_accepted (p : Params) (r : ServerRequest.Rq) (g : Nat)
     (ha : r.st = 1 ∨ r.st = 2) (ht : r.tgen = g) (hg : g ≤ p "maxGen")
@@ -13,22 +12,18 @@ private theorem answer_accepted (p : Params) (r : ServerRequest.Rq) (g : Nat)
     step SR p (ServerRequest.enc r)
       ⟨"answer", [boolV true, natV g, enumV 2, natV r.rev, boolV false, boolV true, natV r.prev]⟩ =
         some (ServerRequest.enc (accepted r)) := by
-  rw [ServerRequest.step_answer]
-  have hcheck : ServerRequest.AnsChecks r true g 2 r.rev true r.prev :=
-    ⟨by decide, rfl, by omega, ht, by omega, .inr rfl, .inr ⟨rfl, rfl⟩⟩
-  rw [ite_eq_left ⟨hg, by decide, by omega, hc, hr, hcheck, fun h => Bool.noConfusion h.2, by omega⟩]
+  rw [ServerRequest.step_answer,
+    ite_eq_left ⟨hg, by decide, by omega, hc, hr,
+      ⟨by decide, rfl, by omega, ht, by omega, .inr rfl, .inr ⟨rfl, rfl⟩⟩,
+      fun h => Bool.noConfusion h.2, by omega⟩]
   rfl
 
-/-- A clean local delivery and two free send slots. Other metadata, proposal
-kind, revision, generation and the rejection slot are unconstrained. -/
 structure DeliveryReady (s : JointState) : Prop where
   openRequest : s.req.st = 1
   idle : s.deliv = ⟨0, false, 0, 0⟩
   typed : s.typedSlot.war = initWar
   result : s.resultSlot.war = initWar
 
-/-- Seven consecutive joint transitions expose every milestone. The submitted
-attempts and both retained receipts carry the previous server revision. -/
 def DeliveredThrough (clP rqP wdP wrP : Params) (s ack : JointState) : Prop :=
   let edge := JointStep clP rqP wdP wrP
   ack.req.rev = s.req.rev + 3 ∧ ack.req.st = 2 ∧ ack.deliv.srv = 4 ∧
@@ -58,8 +53,7 @@ theorem ready_request_reaches_ack {clP rqP wdP wrP : Params} {s : JointState}
   obtain ⟨yr, he, -, -, ht, hv⟩ := ServerRequest.shape (reachable_conforms ServerRequest.wellTyped hi.reqReach)
   have := ServerRequest.enc_inj he; subst this
   have hg : s.claim.gen ≤ rqP "maxGen" := by omega
-  have hw : step SC clP (ServerClaim.enc s.claim)
-      ⟨"write", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ =
+  have hw : step SC clP (ServerClaim.enc s.claim) ⟨"write", [natV s.claim.gen, natV s.claim.gen, boolV false]⟩ =
       some (ServerClaim.enc s.claim) := by
     rw [ServerClaim.step_write]; simp [hc, hCs, ServerClaim.Holder]
   let edge := JointStep clP rqP wdP wrP
@@ -72,12 +66,10 @@ theorem ready_request_reaches_ack {clP rqP wdP wrP : Params} {s : JointState}
       (answer_accepted rqP s.req _ (.inl ready.openRequest) hCg.symm hg hv (by omega))
       (by rw [ready.idle, WorkerDelivery.step_reserve]; rfl)
   let s4 := { s3 with deliv := ⟨1, true, 2, 0⟩ }
-  have e4 : edge s3 s4 :=
-    JointStep.workerMarkDelivered (Nat.succ_ne_zero 1) (by rw [WorkerDelivery.step_markDelivered]; rfl)
+  have e4 : edge s3 s4 := JointStep.workerMarkDelivered (Nat.succ_ne_zero 1) (by rw [WorkerDelivery.step_markDelivered]; rfl)
   let s5 := { s4 with deliv := ⟨1, true, 3, 1⟩ }
   have e5 : edge s4 s5 :=
-    JointStep.workerTypePrompt true (Nat.succ_ne_zero 1)
-      (by rw [WorkerDelivery.step_typePrompt wdP _ true, ite_eq_left ⟨rfl, rfl, hTyped⟩]; rfl)
+    JointStep.workerTypePrompt true (Nat.succ_ne_zero 1) (by rw [WorkerDelivery.step_typePrompt wdP _ true, ite_eq_left ⟨rfl, rfl, hTyped⟩]; rfl)
   let s6 := { s5 with typedSlot := ⟨⟨1, 0, false, false, false, false, 0⟩, r.rev, .contentKey, false⟩ }
   have e6 : edge s5 s6 :=
     JointStep.workerSubmitTyped (Nat.succ_ne_zero 1) rfl
@@ -89,8 +81,7 @@ theorem ready_request_reaches_ack {clP rqP wdP wrP : Params} {s : JointState}
     JointStep.workerSendTypedOk ⟨rfl, rfl⟩ (wg1 := { wgZero with send := 0 })
       (by rw [WorkerGuards.answerSendClassify_spec wrP wgZero true 0 (by decide) true 0 (by decide) false]; rfl) rfl hw
       (answer_accepted rqP r _ (.inr rfl) hCg.symm hg hv (by dsimp [r, accepted]; omega))
-      (by rw [WorkerDelivery.step_recordTyped]; rfl)
-      (by rw [WorkerAnswerReplay.step_sendOk wrP _ (show 0 < 4 by decide)]; rfl)
+      (by rw [WorkerDelivery.step_recordTyped]; rfl) (by rw [WorkerAnswerReplay.step_sendOk wrP _ (show 0 < 4 by decide)]; rfl)
   let s8 := { s7 with resultSlot := ⟨⟨1, 1, false, false, false, false, 0⟩, t.rev, .contentKey, false⟩ }
   have e8 : edge s7 s8 :=
     JointStep.workerSubmitAck (Nat.succ_ne_zero 1) rfl
@@ -103,8 +94,7 @@ theorem ready_request_reaches_ack {clP rqP wdP wrP : Params} {s : JointState}
     JointStep.workerSendAckOk ⟨rfl, rfl⟩ (wg1 := { wgZero with send := 0 })
       (by rw [WorkerGuards.answerSendClassify_spec wrP wgZero true 0 (by decide) true 1 (by decide) false]; rfl) rfl hw
       (answer_accepted rqP t _ (.inr rfl) hCg.symm hg hv hr)
-      (by rw [WorkerDelivery.step_recordAck]; rfl)
-      (by rw [WorkerAnswerReplay.step_sendOk wrP _ (show 0 < 4 by decide)]; rfl)
+      (by rw [WorkerDelivery.step_recordAck]; rfl) (by rw [WorkerAnswerReplay.step_sendOk wrP _ (show 0 < 4 by decide)]; rfl)
   exact ⟨s9, rfl, rfl, rfl, s3, s4, s5, s6, s7, s8, e3, rfl, rfl, e4, rfl, rfl, e5, rfl, rfl, e6, rfl, rfl,
     e7, rfl, rfl, e8, rfl, rfl, e9, rfl, rfl⟩
 

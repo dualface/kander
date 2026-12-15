@@ -79,7 +79,7 @@ theorem unassigned_member_refuses_seal (p : ReviewBatchDispositions.Plan)
       have hf := ReviewPlan.allArgs_true (eval_and_true (eval_and_true hg).2).2
       rw [ReviewPlan.bind_pairs hb] at hf
       have ha := hf "allAssigned" (by decide)
-      simp [lookup, boolV] at ha
+      simp [Machines.ReviewPlan.sealEvent, Machines.ReviewPlan.boolArgs, lookup, boolV] at ha
   exact ⟨fun hCan => by have := hCan.memberAssigned id hIn hNotExcl; simp [hUnass] at this,
     finishSeal_none_of_seal_none hOpen (by rw [hAssFalse]; exact hSealNone _)⟩
 

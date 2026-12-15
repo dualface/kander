@@ -2,13 +2,8 @@ import KanderFormal.Machines.CompletionEvidence
 import KanderFormal.Proofs.NormalGroup
 import KanderFormal.Proofs.GroupPushRecovery
 
-/-! Canonical records at the boundaries of one joint passing review, a
-fast-forward integration and the individual wrap-ups. A command succeeds
-only if its production step produces the record used by the following stage.
-All contributors deliver the same reviewed object under stable identities. -/
 namespace KanderFormal.Proofs.WorkflowRecords
 open KanderFormal Machines NormalGroup
-
 
 inductive Intake | backlog | todo | working | review deriving DecidableEq, Repr
 inductive Review | running | published | closed | sealed deriving DecidableEq, Repr
@@ -21,6 +16,7 @@ private def move (s : State) (col : Nat) := step card bounds s ⟨"move", [enumV
 private def backlog := initial card bounds
 private def todo := move backlog 1
 private def working := todo.bind (move · 2)
+
 def cardAt : Intake → Option State
   | .backlog => some backlog
   | .todo => todo
@@ -35,12 +31,9 @@ def admission (src dst : Intake) : Bool :=
   match src, dst with
   | .backlog, .todo => movedTo src dst 1
   | .todo, .working => movedTo src dst 2
-  | .working, .review => movedTo src dst 3 && cardAt dst == some submitted.lifecycle &&
-    contribute == some submitted
+  | .working, .review => movedTo src dst 3 && cardAt dst == some submitted.lifecycle && contribute == some submitted
   | _, _ => false
 
-/-- The reference is compared with the decision supplied for this member.
-The projection keeps equality with that reference, even for same-column writes. -/
 inductive Reference | authorized | different | missing deriving DecidableEq, Repr
 inductive Result | cancelled | wontfix | duplicate | completed deriving DecidableEq, Repr
 
@@ -54,8 +47,6 @@ structure ArchiveRecord where
 def cancelledRecord : ArchiveRecord := ⟨5, .cancelled, true, .authorized⟩
 def readsCancelled (r : ArchiveRecord) : Bool := r == cancelledRecord
 
-/-- The service writes RESULT and a LIFECYCLE_DECISION alongside the move.
-The scope here uses cancellation and wontfix, which need no duplicate target. -/
 def archiveWrite (src : Intake) (result : Result) (reason : Bool) (ref : Reference) : Option ArchiveRecord := do
   let policy := CompletionEvidence.completionEvidenceMachine
   let accepts := fun name args => (run policy bounds (initial policy bounds) ⟨name, args⟩).2
@@ -64,7 +55,6 @@ def archiveWrite (src : Intake) (result : Result) (reason : Bool) (ref : Referen
   guard (accepts "terminationRecord" [enumV 3])
   guard (accepts "terminationDecision" [boolV reason, boolV (ref != .missing)])
   guard (accepts "archiveStanding" [enumV 3, enumV code, boolV false])
-  -- This command carries no duplicate target.
   guard (!(accepts "needsDuplicateTarget" [enumV code]))
   guard (accepts "storedTerminalResult" [enumV 3, enumV code])
   let s ← (cardAt src).bind (move · 5)
@@ -102,8 +92,7 @@ private def active := (acceptWrap round.2 copy).getD ([], [])
 
 def wrapStep (src dst : Wrap) : Bool :=
   match src, dst with
-  | .waiting, .prepared => GroupPushRecovery.record .integrated == some integrated &&
-    prepareWrap sealedPlan integrated true copy == some round
+  | .waiting, .prepared => GroupPushRecovery.record .integrated == some integrated && prepareWrap sealedPlan integrated true copy == some round
   | .prepared, .expired => lateWrapRefused round.2
   | .expired, .waiting => releaseWrap round.2 && GroupPushRecovery.record .integrated == some integrated
   | .prepared, .accepted => acceptWrap round.2 copy == some active
@@ -116,12 +105,9 @@ theorem intake_checked : admission .backlog .todo ∧ admission .todo .working �
 theorem withdrawal_checked (i : Intake) : archiveWrite i .cancelled true .authorized = some authorized.val := by cases i <;> decide +kernel
 theorem review_checked : openReview ∧ publicationOK ∧ sealOK := by decide +kernel
 theorem wrap_checked : wrapStep .waiting .prepared ∧ wrapStep .prepared .accepted ∧ wrapStep .accepted .done ∧ written := by decide +kernel
-
 theorem expired_checked : wrapStep .prepared .expired ∧ wrapStep .expired .waiting := by decide +kernel
 
 theorem count_checked (n : Nat) : closeOK (n+1) ∧ reserveOK (n+1) := by
-  unfold closeOK reserveOK
-  rw [close_same_batch, reserve_same_group]
-  decide +kernel
+  unfold closeOK reserveOK; rw [close_same_batch, reserve_same_group]; decide +kernel
 
 end KanderFormal.Proofs.WorkflowRecords
