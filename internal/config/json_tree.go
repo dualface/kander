@@ -8,17 +8,12 @@ import (
 	"strconv"
 )
 
-// ignoredOfDocument lists what this version ignores in a raw configuration
-// document, tolerating invalid known values so that a document Validate rejects
-// still has its unknown content reported and kept.
 func ignoredOfDocument(root map[string]any) []Ignored {
 	root = withoutRetiredKeys(root)
 	root = withoutLegacyExecutionTierKeys(root)
 	return scanIgnored(root)
 }
 
-// ignoredOfFile reads the config file at path and lists what this version ignores
-// in it. A missing, unreadable, or non-object file has nothing to keep.
 func ignoredOfFile(path string) []Ignored {
 	data, err := readConfigBytes(path)
 	if err != nil || data == nil {
@@ -35,15 +30,6 @@ func ignoredOfFile(path string) []Ignored {
 	return ignoredOfDocument(obj)
 }
 
-// encodeConfigKeeping encodes cfg like encodeConfig and writes the ignored items
-// back into the document, so a save does not lose what a newer version wrote. An
-// item is placed only where its parent object already exists in the encoding, so a
-// section the user removed does not come back. The exceptions are parents that exist
-// only for the kept content (see mayCreate): the agents object and the agent entries
-// and sections below it, the server, project, and host sections whose known keys are empty
-// (the encoding omits them), and the legacy role object of models.review_roles that
-// holds only unknown fields. An item whose key the encoding already has is skipped:
-// the current value wins.
 func encodeConfigKeeping(cfg *Config, items []Ignored) ([]byte, error) {
 	if len(items) == 0 {
 		return encodeConfig(cfg)
@@ -55,9 +41,6 @@ func encodeConfigKeeping(cfg *Config, items []Ignored) ([]byte, error) {
 	return tree.formatIndent()
 }
 
-// encodeConfigKeepingTree encodes cfg into an order-preserving jsonTree and
-// inserts all ignored items. Callers that need to prune keys before formatting
-// (such as Repair) edit the returned tree directly without re-decoding.
 func encodeConfigKeepingTree(cfg *Config, items []Ignored) (*jsonTree, error) {
 	tree, err := treeFromValue(cfg)
 	if err != nil {
@@ -73,21 +56,15 @@ func encodeConfigKeepingTree(cfg *Config, items []Ignored) (*jsonTree, error) {
 	return tree, nil
 }
 
-// jsonTree is a JSON value that keeps object key order, so unknown keys can be
-// appended or legacy keys removed without reordering the remaining keys.
 type jsonTree struct {
-	kind   byte // '{', '[', or 0 for a scalar
+	kind   byte
 	keys   []string
 	attrs  map[string]*jsonTree
 	elems  []*jsonTree
 	leaf   json.RawMessage
-	scalar any // decoded scalar value preserving json.Number for toAny()
+	scalar any
 }
 
-// parseJSONTree decodes a single JSON document into an order-preserving tree
-// with UseNumber() semantics and trailing-JSON rejection matching decodeJSON.
-// Duplicate keys in an object keep the last value (matching encoding/json) and
-// are deduplicated in keys while preserving first-seen order.
 func parseJSONTree(data []byte) (*jsonTree, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -104,7 +81,6 @@ func parseJSONTree(data []byte) (*jsonTree, error) {
 	return root, nil
 }
 
-// treeFromValue marshals v with default HTML escaping and parses it into a jsonTree.
 func treeFromValue(v any) (*jsonTree, error) {
 	compact, err := json.Marshal(v)
 	if err != nil {
@@ -154,8 +130,6 @@ func readJSONTree(dec *json.Decoder) (*jsonTree, error) {
 	return &jsonTree{leaf: leaf, scalar: tok}, err
 }
 
-// toAny converts the tree into standard decoded Go values (map[string]any,
-// []any, string, bool, nil, json.Number), matching decodeJSON with UseNumber().
 func (n *jsonTree) toAny() any {
 	if n == nil {
 		return nil
@@ -178,7 +152,6 @@ func (n *jsonTree) toAny() any {
 	}
 }
 
-// get walks object keys along path and returns the target node if present.
 func (n *jsonTree) get(path ...string) (*jsonTree, bool) {
 	cur := n
 	for _, key := range path {
@@ -194,8 +167,6 @@ func (n *jsonTree) get(path ...string) (*jsonTree, bool) {
 	return cur, cur != nil
 }
 
-// insert places value at path. Missing parents are not created, except where the
-// parent exists only because of what is kept: see mayCreate.
 func (n *jsonTree) insert(path []string, value *jsonTree) {
 	n.insertAt(path, nil, path, value)
 }
@@ -226,7 +197,7 @@ func (n *jsonTree) insertAt(path, trail, full []string, value *jsonTree) {
 		}
 		child.insertAt(path[1:], next, full, value)
 	case '[':
-		// An array element has no key to add; only descend into it.
+
 		index, err := strconv.Atoi(head)
 		if err != nil || index < 0 || index >= len(n.elems) || len(path) == 1 {
 			return
@@ -235,8 +206,6 @@ func (n *jsonTree) insertAt(path, trail, full []string, value *jsonTree) {
 	}
 }
 
-// deleteKey removes every occurrence of key from an object node, preserving
-// the relative order of the remaining keys even when duplicate keys existed.
 func (n *jsonTree) deleteKey(key string) bool {
 	if n == nil || n.kind != '{' {
 		return false
@@ -249,8 +218,6 @@ func (n *jsonTree) deleteKey(key string) bool {
 	return true
 }
 
-// deletePath removes the leaf at path and, when pruneEmpty is true, removes
-// ancestor object entries that become empty.
 func (n *jsonTree) deletePath(pruneEmpty bool, path ...string) bool {
 	if n == nil || n.kind != '{' || len(path) == 0 {
 		return false
@@ -269,7 +236,6 @@ func (n *jsonTree) deletePath(pruneEmpty bool, path ...string) bool {
 	return deleted
 }
 
-// render writes compact JSON.
 func (n *jsonTree) render(buf []byte) []byte {
 	switch n.kind {
 	case '{':
@@ -297,8 +263,6 @@ func (n *jsonTree) render(buf []byte) []byte {
 	return append(buf, n.leaf...)
 }
 
-// formatIndent renders the tree as 2-space indented JSON with a trailing newline,
-// matching json.MarshalIndent(..., "", "  ") + "\n".
 func (n *jsonTree) formatIndent() ([]byte, error) {
 	var out bytes.Buffer
 	if err := json.Indent(&out, n.render(nil), "", "  "); err != nil {
@@ -308,7 +272,6 @@ func (n *jsonTree) formatIndent() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// decodeJSON decodes a single JSON value with UseNumber() and rejects trailing JSON.
 func decodeJSON(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -327,7 +290,6 @@ func asObject(raw any) (map[string]any, bool) {
 	return obj, ok
 }
 
-// cloneRawValue deep-copies decoded JSON values (maps, []any, and []string).
 func cloneRawValue(v any) any {
 	switch typed := v.(type) {
 	case map[string]any:
@@ -357,8 +319,6 @@ func cloneRawObject(src map[string]any) map[string]any {
 	return cloneRawObjectDeep(src)
 }
 
-// deepMerge copies base and overlays src onto it: objects merge by key,
-// scalars and arrays replace wholesale.
 func deepMerge(base, overlay map[string]any) map[string]any {
 	out := cloneRawObjectDeep(base)
 	for key, value := range overlay {
@@ -373,9 +333,6 @@ func deepMerge(base, overlay map[string]any) map[string]any {
 	return out
 }
 
-// DocumentFromConfig encodes a filled Config as a JSON object. In-memory
-// sessions use this when no original document exists. Overlay save and Load
-// must use LoadScopeDocument so missing optional sections stay missing.
 func DocumentFromConfig(cfg *Config) (map[string]any, error) {
 	if cfg == nil {
 		cfg = DefaultConfig()

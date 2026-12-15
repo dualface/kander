@@ -2,8 +2,6 @@ package config
 
 import "slices"
 
-// Legacy execution tier mappings fold large/small keys into the four difficulty
-// tiers before merging or validation.
 var legacyExecutionTierSources = map[string]string{
 	"routine":  "small",
 	"standard": "small",
@@ -11,8 +9,6 @@ var legacyExecutionTierSources = map[string]string{
 	"frontier": "large",
 }
 
-// LegacyExecutionTierForSize maps a legacy SIZE value ("large" or "small") to
-// its execution tier ("hard" or "standard").
 func LegacyExecutionTierForSize(size string) string {
 	if size == "small" {
 		return "standard"
@@ -44,8 +40,6 @@ func hasLegacyExecutionTierKeys(doc map[string]any) bool {
 	return false
 }
 
-// withoutLegacyExecutionTierKeys returns doc unchanged when it carries no legacy
-// execution tier keys, or a deep copy with those keys folded into the four tiers.
 func withoutLegacyExecutionTierKeys(doc map[string]any) map[string]any {
 	if !hasLegacyExecutionTierKeys(doc) {
 		return doc
@@ -55,9 +49,6 @@ func withoutLegacyExecutionTierKeys(doc map[string]any) map[string]any {
 	return copied
 }
 
-// FoldLegacyExecutionTierKeys rewrites legacy large/small keys under
-// kanban_agents and models.kanban.* into routine/standard/hard/frontier keys
-// in place, keeping any explicit tier key and deleting the legacy keys.
 func FoldLegacyExecutionTierKeys(doc map[string]any) {
 	if doc == nil {
 		return
@@ -139,8 +130,6 @@ func entryHasLegacyKanbanKeys(entry map[string]any) bool {
 	})
 }
 
-// OverlayHasExecutionPath reports overlay presence for an execution tier path,
-// including legacy large/small keys that fold into that tier on the original document.
 func OverlayHasExecutionPath(overlay map[string]any, path ...string) bool {
 	if OverlayHas(overlay, path...) {
 		return true
@@ -162,7 +151,6 @@ func OverlayHasExecutionPath(overlay map[string]any, path ...string) bool {
 	return false
 }
 
-// ChatSettings is the execution agent and model pair a TUI chat session uses.
 type ChatSettings struct {
 	Agent  string
 	Model  string
@@ -196,8 +184,7 @@ func chatModelDefaults() map[string]map[string]string {
 }
 
 func fillChatAgentFromKanban(cfg *Config, agent string) {
-	// An agent this version does not know has no Chat entry to fill; creating one
-	// would shadow the entry a newer version wrote for it.
+
 	if cfg == nil || agent == "" || !HasAgent(agent) {
 		return
 	}
@@ -219,8 +206,6 @@ func fillChatAgentFromKanban(cfg *Config, agent string) {
 	}
 }
 
-// EnsureChatEntry fills missing Chat model/effort keys for agent from that
-// agent's effective kanban hard values, so Options can show a concrete field.
 func EnsureChatEntry(cfg *Config, agent string) {
 	fillChatAgentFromKanban(cfg, agent)
 }
@@ -270,8 +255,6 @@ func stringMapFromRaw(entry map[string]any) map[string]string {
 	return out
 }
 
-// fillMissingChatRaw replaces default Chat values with this document's kanban
-// hard settings when the source omitted chat_agent or models.chat.
 func fillMissingChatRaw(root, provided map[string]any) {
 	if root == nil {
 		return
@@ -307,8 +290,6 @@ func chatAgentFromRaw(root map[string]any) string {
 	return defaultAgentName()
 }
 
-// ChatAgentFor returns the execution agent a chat session uses. A missing
-// chat_agent falls back to the effective hard execution agent.
 func ChatAgentFor(cfg *Config) string {
 	if cfg == nil {
 		return ""
@@ -319,8 +300,6 @@ func ChatAgentFor(cfg *Config) string {
 	return cfg.KanbanAgents["hard"]
 }
 
-// ResolveChat returns the effective chat agent, model, and effort. Missing
-// chat fields fall back to the agent's effective kanban hard values.
 func ResolveChat(cfg *Config) (agent, model, effort string) {
 	if cfg == nil {
 		return "", "", ""
@@ -342,8 +321,6 @@ func ResolveChat(cfg *Config) (agent, model, effort string) {
 	return agent, model, effort
 }
 
-// ChatSettingsFor is the shared resolver PreviewChat and StartChat use for
-// the effective Chat agent, model, and effort.
 func ChatSettingsFor(cfg *Config) ChatSettings {
 	agent, model, effort := ResolveChat(cfg)
 	return ChatSettings{Agent: agent, Model: model, Effort: effort}

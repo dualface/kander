@@ -21,7 +21,6 @@ import (
 //go:embed agents/*.json
 var embeddedAgentFS embed.FS
 
-// Agent definition sources in ascending precedence.
 const (
 	AgentSourceEmbedded     = "embedded"
 	AgentSourceGlobal       = "global"
@@ -31,40 +30,27 @@ const (
 	rulesIntegrationMarkdown = "markdown-reference"
 )
 
-// RulesIntegrations lists the rules.integration values an agent definition may
-// declare. The installer registers one reference style provider per name and a
-// test keeps both sides aligned; config itself only knows the names.
 func RulesIntegrations() []string {
 	return []string{rulesIntegrationClaude, rulesIntegrationMarkdown}
 }
 
-// ExecutionAgents is the load order of embedded definition files in agents/index.json.
 var ExecutionAgents []string
 
-// EmbeddedAgentNames returns the built-in agent names in agents/index.json order.
 func EmbeddedAgentNames() []string {
 	return slices.Clone(ExecutionAgents)
 }
 
-// AgentRulesSpec is the installer target and recognition strategy of one agent.
 type AgentRulesSpec struct {
-	// Global is the legacy v1 home-relative global rules file path, populated
-	// only for built-in agents from builtinLegacyGlobalRules.
 	Global  string
 	Project string
-	// ProjectFallback is the project rules file the agent reads instead of Project when
-	// Project does not exist (Claude Code reads AGENTS.md when the project has no CLAUDE.md);
-	// empty when the agent reads no other file.
+
 	ProjectFallback string
 	Integration     string
-	// ConfigHome is the active definition's default global config directory
-	// relative to the home directory.
+
 	ConfigHome string
-	// ConfigEnv lists, in precedence order, the environment variables the
-	// active definition reads to relocate ConfigHome.
+
 	ConfigEnv []AgentConfigEnv
-	// LegacyConfigHome and LegacyConfigEnv hold the immutable built-in config
-	// home used by legacy v1 global cleanup, unaffected by external overrides.
+
 	LegacyConfigHome string
 	LegacyConfigEnv  []AgentConfigEnv
 }
@@ -83,30 +69,23 @@ type PromptReady struct {
 type PromptBlocked struct {
 	Match  string `json:"match"`
 	Reason string `json:"reason"`
-	// Remedy, when set, is the steps that clear the dialog; it replaces the
-	// general advice to answer the dialog in a manual run of the CLI, for a
-	// dialog that such a run does not show.
+
 	Remedy string `json:"remedy,omitempty"`
 }
 
-// AgentDefinitionDir is one user agent definition directory.
 type AgentDefinitionDir struct {
 	Source string
-	// Root is the trusted share directory; Path is its agents directory.
+
 	Root string
 	Path string
 }
 
-// AgentDefinitionReport is the load outcome of one agent definition source:
-// an embedded definition, a user definition file, or a user definitions
-// directory that could not be listed.
 type AgentDefinitionReport struct {
 	Source      string
 	Path        string
 	Name        string
 	DisplayName string
-	// Active is false when a higher-precedence file of the same name replaced
-	// this one or when loading failed.
+
 	Active bool
 	Err    error
 }
@@ -146,17 +125,10 @@ var (
 	}
 )
 
-// builtinReviewWindowsReadGroups holds the Windows local groups granted
-// read-only access to a built-in reviewer's private runtime directory.
-// Keeping this table in Go prevents external agent JSON definitions from
-// widening Windows review runtime ACLs.
 var builtinReviewWindowsReadGroups = map[string][]string{
 	"codex": {"CodexSandboxUsers"},
 }
 
-// builtinLegacyGlobalTarget records the immutable built-in global rules path
-// and config home used by legacy v1 global cleanup. External overrides of a
-// built-in agent definition never alter these paths.
 type builtinLegacyGlobalTarget struct {
 	GlobalRulesPath   string
 	ConfigHomeDefault string
@@ -220,8 +192,6 @@ var builtinLegacyGlobalRules = map[string]builtinLegacyGlobalTarget{
 	},
 }
 
-// ReviewWindowsReadGroups returns the local groups granted read-only access to
-// the review runtime of the named built-in agent on Windows.
 func ReviewWindowsReadGroups(name string) []string {
 	groups, ok := builtinReviewWindowsReadGroups[name]
 	if !ok {
@@ -284,7 +254,7 @@ func resetUserRegistryLocked() {
 func loadEmbeddedAgentsFrom(fsys iofs.FS) ([]string, map[string]AgentDefinition, error) {
 	indexData, err := iofs.ReadFile(fsys, "agents/index.json")
 	if err != nil {
-		// Tests pass a rooted FS whose index lives at the root.
+
 		indexData, err = iofs.ReadFile(fsys, "index.json")
 		if err != nil {
 			return nil, nil, embedAgentError("index.json", err.Error())
@@ -337,8 +307,6 @@ func defaultAgentName() string {
 	return ExecutionAgents[0]
 }
 
-// AgentDefinitionDirs lists the user agent definition directories in ascending
-// precedence. Tests replace it to isolate from the host's share directory.
 var AgentDefinitionDirs = defaultAgentDefinitionDirs
 
 func defaultAgentDefinitionDirs() []AgentDefinitionDir {
@@ -353,16 +321,12 @@ func defaultAgentDefinitionDirs() []AgentDefinitionDir {
 	}}
 }
 
-// ReloadAgentDefinitions discards the cached user agent definitions; the next
-// lookup reads the definition directories again.
 func ReloadAgentDefinitions() {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
 	resetUserRegistryLocked()
 }
 
-// AgentDefinitionReports returns the load outcome of every user agent
-// definition file (and any directory listing error).
 func AgentDefinitionReports() []AgentDefinitionReport {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
@@ -370,9 +334,6 @@ func AgentDefinitionReports() []AgentDefinitionReport {
 	return slices.Clone(agentRegistry.reports)
 }
 
-// AgentDefinitionInventory includes embedded and user load outcomes in
-// precedence order. Invalid overrides remain visible alongside the active
-// fallback.
 func AgentDefinitionInventory() []AgentDefinitionReport {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
@@ -391,14 +352,11 @@ func AgentDefinitionInventory() []AgentDefinitionReport {
 	return append(reports, agentRegistry.reports...)
 }
 
-// LookupAgent returns a detached deep copy of the active definition for name.
 func LookupAgent(name string) (AgentDefinition, bool) {
 	def, _, _, ok := LookupAgentEntry(name)
 	return def, ok
 }
 
-// LookupAgentEntry returns a detached deep copy of the active definition for
-// name along with its source ("embedded" or "global") and definition path.
 func LookupAgentEntry(name string) (AgentDefinition, string, string, bool) {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
@@ -410,8 +368,6 @@ func LookupAgentEntry(name string) (AgentDefinition, string, string, bool) {
 	return cloneAgent(loaded.def), loaded.source, loaded.path, true
 }
 
-// LookupBuiltinAgent returns a detached deep copy of the embedded built-in
-// definition for name and its embedded path, unaffected by global overrides.
 func LookupBuiltinAgent(name string) (AgentDefinition, string, bool) {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
@@ -423,13 +379,10 @@ func LookupBuiltinAgent(name string) (AgentDefinition, string, bool) {
 	return AgentDefinition{}, "", false
 }
 
-// IsBuiltinAgent reports whether name is an embedded built-in agent.
 func IsBuiltinAgent(name string) bool {
 	return isBuiltinAgent(name)
 }
 
-// AgentNames returns all active agent names: built-in agents in
-// agents/index.json order followed by valid external agents in sorted order.
 func AgentNames() []string {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
@@ -447,7 +400,6 @@ func AgentNames() []string {
 	return append(names, custom...)
 }
 
-// HasAgent reports whether name is an active agent in the registry.
 func HasAgent(name string) bool {
 	_, ok := LookupAgent(name)
 	return ok
@@ -527,7 +479,7 @@ func fingerprintsMatch(a, b []agentDirFingerprint) bool {
 		return false
 	}
 	for i := range a {
-		// Never reuse a cached directory listing error so recovery is immediate.
+
 		if a[i].listErr != "" || b[i].listErr != "" {
 			return false
 		}
@@ -627,7 +579,6 @@ func AgentDisplayName(name string) string {
 	return name
 }
 
-// AgentSupportsEffort reports whether the options panel and summaries show effort.
 func AgentSupportsEffort(name string) bool {
 	if def, ok := LookupAgent(name); ok {
 		return def.effectiveSupportsEffort()
@@ -635,15 +586,10 @@ func AgentSupportsEffort(name string) bool {
 	return false
 }
 
-// ExecutionTakesModel reports whether the agent's start argv template consumes
-// {model}. An agent whose template does not is launched without a model, so a
-// model pin is rejected and the options panel offers no execution or Chat model.
 func ExecutionTakesModel(name string) bool {
 	return argsContainPlaceholder(AgentFor(name).Args.Start, "{model}")
 }
 
-// ReviewModelSupportsEffort reports whether models.review.<agent> stores an
-// effort key.
 func ReviewModelSupportsEffort(cfg *Config, name string) bool {
 	if cfg != nil {
 		if entry, ok := cfg.Models.Review[name]; ok {
@@ -683,8 +629,6 @@ func RulesSpec(name string) (AgentRulesSpec, bool) {
 	return spec, true
 }
 
-// ReviewLastMessageReport reports whether the active definition of the named
-// agent declares review.last_message_report.
 func ReviewLastMessageReport(name string) bool {
 	def, ok := LookupAgent(name)
 	return ok && def.Review != nil && def.Review.LastMessageReport

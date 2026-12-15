@@ -18,14 +18,11 @@ const (
 	ReviewHomeOptional     = "optional"
 	ReviewStdinInstruction = "instruction"
 	ReviewStdinNone        = "none"
-	// ReviewContractFilename is reserved for Kander's generated review contract.
+
 	ReviewContractFilename = "review-contract.md"
 )
 
-// AgentReview is the reviewer invocation declared next to args.review.
 type AgentReview struct {
-	// LastMessageReport marks a reviewer whose final message is the complete
-	// report, so its review contract adds the output convention for that.
 	LastMessageReport bool                `json:"last_message_report,omitzero"`
 	Env               map[string]string   `json:"env,omitempty"`
 	CWD               string              `json:"cwd,omitempty"`
@@ -41,16 +38,12 @@ type AgentReview struct {
 	Output            *process.OutputSpec `json:"output,omitempty"`
 }
 
-// ReviewPromptFile is one extra prompt rendered into the review runtime.
 type ReviewPromptFile struct {
 	Name     string `json:"name"`
 	Path     string `json:"path"`
 	Template string `json:"template"`
 }
 
-// ReviewArgvPlaceholders lists the placeholders args.review accepts. rules_dir
-// is the installed rules directory, empty (so its element and the flag before
-// it are dropped) when that directory does not exist; it is valid only here.
 func ReviewArgvPlaceholders(files []ReviewPromptFile) []string {
 	names := []string{"model", "effort", "root", "runtime", "home", "output", "prompt_file", "instruction", "rules_dir", "def_dir"}
 	for _, file := range files {
@@ -75,22 +68,18 @@ func validateReviewerChoice(value any, field string, reviewNames []string) (stri
 	if HasAgent(text) && !HasReviewTemplate(text) {
 		return "", configErrorf("config.reviewer_missing_template", field, text)
 	}
-	// A well-formed name this version does not know may come from a newer version;
-	// it is kept and only fails when the role is used.
+
 	if !contains(reviewNames, text) && !ValidAgentName(text) {
 		return "", choiceError(field, strings.Join(reviewNames, ", "))
 	}
 	return text, nil
 }
 
-// HasReviewTemplate reports whether the active definition of name declares a
-// review argv template and review object.
 func HasReviewTemplate(name string) bool {
 	def, ok := LookupAgent(name)
 	return ok && def.Args.Review != nil && def.Review != nil
 }
 
-// ReviewAgentNames lists active agents that declare a review argv template.
 func ReviewAgentNames() []string {
 	var out []string
 	for _, name := range AgentNames() {
@@ -101,8 +90,6 @@ func ReviewAgentNames() []string {
 	return out
 }
 
-// ReviewExecutable is the program used for review, not task execution.
-// Precedence: <NAME>_REVIEW_BIN env > active review.path > active path.
 func ReviewExecutable(name string) string {
 	if override := getenvReviewBin(name); override != "" {
 		return override

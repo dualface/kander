@@ -18,9 +18,9 @@ import (
 
 const (
 	OverlayFilename = ".kander-config.json"
-	// TargetScope is the Global tab: the install-scope or KANDER_CONFIG file.
+
 	TargetScope = "scope"
-	// TargetOverlay is the Project tab: always .kander-config.json.
+
 	TargetOverlay = "overlay"
 )
 
@@ -29,23 +29,18 @@ var overlayForbiddenKeys = map[string]struct{}{
 	"welcome_complete": {},
 }
 
-// overlayBindingKeys are the top-level overlay keys `kander init` writes to bind
-// a service project. They are not user choices about agents, models, or rules.
 var overlayBindingKeys = []string{"server", "project"}
 
-// OverlayLocation is the project overlay read/write target, including when the file does not exist yet.
 type OverlayLocation struct {
 	ProjectRoot string
 	Path        string
 	Exists      bool
 }
 
-// OptionsTargets returns the Options tabs: the Global scope file and the Project overlay.
 func OptionsTargets() []string {
 	return []string{TargetScope, TargetOverlay}
 }
 
-// CloneOverlay deep-copies a raw overlay object. A nil source becomes an empty map.
 func CloneOverlay(src map[string]any) map[string]any {
 	if src == nil {
 		return map[string]any{}
@@ -53,12 +48,8 @@ func CloneOverlay(src map[string]any) map[string]any {
 	return cloneRawObjectDeep(src)
 }
 
-// OverlayHasCustomization reports whether a project overlay holds a project
-// customization: at least one top-level key left after the binding keys and the
-// retired keys are set aside. The input is never modified.
 func OverlayHasCustomization(overlay map[string]any) bool {
-	// DropRetiredKeys also removes an agents object it leaves or finds empty, which
-	// withoutRetiredKeys skips when no retired field is present.
+
 	cleaned := CloneOverlay(overlay)
 	DropRetiredKeys(cleaned)
 	for key := range cleaned {
@@ -69,14 +60,11 @@ func OverlayHasCustomization(overlay map[string]any) bool {
 	return false
 }
 
-// OverlayHas reports whether every path segment exists. A present false, empty
-// array, or empty string counts as an explicit override, not as inherit.
 func OverlayHas(overlay map[string]any, path ...string) bool {
 	_, ok := OverlayGet(overlay, path...)
 	return ok
 }
 
-// OverlayGet walks path and returns the value when the leaf key is present.
 func OverlayGet(overlay map[string]any, path ...string) (any, bool) {
 	if overlay == nil || len(path) == 0 {
 		return nil, false
@@ -99,7 +87,6 @@ func OverlayGet(overlay map[string]any, path ...string) (any, bool) {
 	return nil, false
 }
 
-// OverlaySet writes value at path, creating intermediate objects as needed.
 func OverlaySet(overlay map[string]any, value any, path ...string) {
 	if overlay == nil || len(path) == 0 {
 		return
@@ -116,8 +103,6 @@ func OverlaySet(overlay map[string]any, value any, path ...string) {
 	current[path[len(path)-1]] = overlayJSONValue(value)
 }
 
-// OverlayDelete removes the leaf key and prunes empty parent objects so a
-// leftover {"tui":{}} cannot fail merged TUI validation.
 func OverlayDelete(overlay map[string]any, path ...string) {
 	if overlay == nil || len(path) == 0 {
 		return
@@ -163,9 +148,7 @@ func validateOverlayKeys(path string, obj map[string]any) error {
 		slices.Sort(forbidden)
 		return configErrorf("config.overlay_has_forbidden_keys", path, strings.Join(forbidden, ", "))
 	}
-	// Other keys the overlay does not allow are not rejected: a newer version may
-	// have written them. They flow into the merged document, which reports them as
-	// ignored, and an overlay write keeps them.
+
 	return nil
 }
 
@@ -216,8 +199,6 @@ func walkOverlay(start string) (string, error) {
 	}
 }
 
-// resolveOverlayStart resolves cwd (defaulting to os.Getwd) and its Git main
-// worktree root (empty when cwd is outside Git).
 func resolveOverlayStart(cwd string) (start, main string, err error) {
 	if cwd == "" {
 		cwd, err = os.Getwd()
@@ -236,8 +217,6 @@ func resolveOverlayStart(cwd string) (start, main string, err error) {
 	return start, main, nil
 }
 
-// OverlayPath returns the absolute project overlay path for cwd, or "" when none exists.
-// A Git directory uses the main worktree root; otherwise the search walks up from cwd.
 func OverlayPath(cwd string) (string, error) {
 	start, main, err := resolveOverlayStart(cwd)
 	if err != nil {
@@ -249,9 +228,6 @@ func OverlayPath(cwd string) (string, error) {
 	return walkOverlay(start)
 }
 
-// ResolveOverlayLocation returns the overlay path that Options will read and write.
-// Git uses the main worktree; a missing file still names that path. Non-Git reuses
-// walk-up when a file exists, otherwise the start directory is the create target.
 func ResolveOverlayLocation(cwd string) (OverlayLocation, error) {
 	start, main, err := resolveOverlayStart(cwd)
 	if err != nil {
@@ -291,13 +267,10 @@ func overlayLocationAt(root string) (OverlayLocation, error) {
 	}, nil
 }
 
-// ReadOverlay returns the absolute project overlay path and decoded object for cwd.
-// The path is empty when no overlay file exists.
 func ReadOverlay(cwd string) (string, map[string]any, error) {
 	return readOverlay(cwd)
 }
 
-// ReadOverlayFile loads a known overlay path. A missing file yields an empty map.
 func ReadOverlayFile(path string) (map[string]any, error) {
 	if path == "" {
 		return map[string]any{}, nil
@@ -309,7 +282,6 @@ func ReadOverlayFile(path string) (map[string]any, error) {
 	return obj, err
 }
 
-// readOverlayMapAt reads, decodes, and validates forbidden keys of one overlay file.
 func readOverlayMapAt(path string) (map[string]any, bool, error) {
 	data, err := readConfigBytesWrapped(path)
 	if err != nil {
@@ -328,13 +300,8 @@ func readOverlayMapAt(path string) (map[string]any, bool, error) {
 	return cloneRawObjectDeep(obj), true, nil
 }
 
-// emptyOverlayKept turns the removal of an empty overlay off for the rest of the process.
 var emptyOverlayKept atomic.Bool
 
-// KeepEmptyOverlay makes every later read leave an empty overlay in place instead of removing
-// it, for the rest of the process: a run that promised to write nothing (another binary beside a
-// Homebrew kander, or host forget planning) reads the configuration only. restore ends a bounded
-// read-only operation or restores a test's earlier state.
 func KeepEmptyOverlay() (restore func()) {
 	previous := emptyOverlayKept.Swap(true)
 	return func() { emptyOverlayKept.Store(previous) }
@@ -350,8 +317,7 @@ func readOverlay(cwd string) (string, map[string]any, error) {
 		return "", nil, err
 	}
 	if len(obj) == 0 {
-		// An overlay without overrides is removed so an emptied project config
-		// does not leave a dead .kander-config.json behind.
+
 		if !emptyOverlayKept.Load() {
 			if err := removeEmptyOverlay(path); err != nil {
 				return "", nil, err
@@ -362,8 +328,6 @@ func readOverlay(cwd string) (string, map[string]any, error) {
 	return path, obj, nil
 }
 
-// decodeOverlayObject decodes one overlay document. Whitespace-only content and
-// an empty object both decode to an empty map; a non-object document fails.
 func decodeOverlayObject(path string, data []byte) (map[string]any, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return map[string]any{}, nil
@@ -379,8 +343,6 @@ func decodeOverlayObject(path string, data []byte) (map[string]any, error) {
 	return obj, nil
 }
 
-// ValidateOverlayMerge validates overlay against the unmerged scope object using
-// the same raw merge as Load. It must not serialize a default-filled Config.
 func ValidateOverlayMerge(scopeRaw map[string]any, overlay map[string]any) error {
 	if overlay == nil {
 		return nil
@@ -396,8 +358,6 @@ func ValidateOverlayMerge(scopeRaw map[string]any, overlay map[string]any) error
 	return err
 }
 
-// ApplyOverlay returns the validated config of scope with overlay merged on top.
-// A nil overlay leaves the scope values unchanged.
 func ApplyOverlay(scope *Config, overlay map[string]any) (*Config, error) {
 	if scope == nil {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
@@ -408,15 +368,11 @@ func ApplyOverlay(scope *Config, overlay map[string]any) (*Config, error) {
 	return MergeScopeAndOverlay(scope, overlay)
 }
 
-// OverlayIgnored lists the keys of overlay that this version ignores, judged
-// against the scope document it is merged over, so an agent the scope file defines
-// counts as known. Options keeps these when it clears an override.
 func OverlayIgnored(scopeRaw, overlay map[string]any) []Ignored {
 	merged := deepMerge(scopeRaw, overlay)
 	var out []Ignored
 	for _, item := range ignoredOfDocument(merged) {
-		// The value is the overlay's own: the merged one may hold scope values the
-		// overlay only inherits.
+
 		if value, ok := OverlayGet(overlay, item.Path...); ok {
 			item.Value = value
 			out = append(out, item)
@@ -425,8 +381,6 @@ func OverlayIgnored(scopeRaw, overlay map[string]any) []Ignored {
 	return out
 }
 
-// OverlayKeep writes the given ignored items back into overlay where they are
-// missing, for an edit that cleared a whole section.
 func OverlayKeep(overlay map[string]any, items []Ignored) {
 	for _, item := range items {
 		if !OverlayHas(overlay, item.Path...) {
@@ -435,26 +389,16 @@ func OverlayKeep(overlay map[string]any, items []Ignored) {
 	}
 }
 
-// LoadScopeDocument returns the raw scope JSON object used by overlay merge.
-// Cross-field {session_settings} checks are deferred until the caller merges and
-// validates the effective configuration, so project-level flows such as kander
-// init and SaveOverlayIfUnchanged accept overlays that supply session_settings
-// for a global template.
 func LoadScopeDocument(missingOK bool) (map[string]any, error) {
 	_, raw, err := LoadScopeRaw(missingOK)
 	return raw, err
 }
 
-// MergeOverlayOnRaw validates overlay keys against a raw scope JSON document,
-// matching Load. Do not pass a filled Config: missing optional sections would
-// be filled and then accept overlays that Load rejects.
 func MergeOverlayOnRaw(scopeRaw, overlay map[string]any) (*Config, error) {
 	cfg, _, err := validateLayers(scopeRaw, overlay)
 	return cfg, err
 }
 
-// MergeScopeAndOverlay validates a filled Config plus sparse overlay keys.
-// Overlay save and Project-tab preview use MergeOverlayOnRaw instead.
 func MergeScopeAndOverlay(scope *Config, overlay map[string]any) (*Config, error) {
 	raw, err := DocumentFromConfig(scope)
 	if err != nil {
@@ -521,8 +465,6 @@ func overlayMapsEqual(a, b map[string]any) bool {
 	return bytes.Equal(left, right)
 }
 
-// removeEmptyOverlay deletes an overlay that carries no overrides. The advisory
-// lock and second read keep a concurrent save from losing freshly written keys.
 func removeEmptyOverlay(path string) error {
 	abs, err := lexicalAbsolute(path)
 	if err != nil {
@@ -570,13 +512,10 @@ func writeOverlayAt(path string, overlay map[string]any) error {
 	return writeTextAtomicAt(path, string(payload), true)
 }
 
-// ErrMissingOverlayPath is returned when Options has no resolved write target.
 func ErrMissingOverlayPath() error {
 	return configErrorf("config.failed_to_inspect_path", ".")
 }
 
-// SaveOverlayIfUnchanged writes only explicit overlay keys after validating the
-// merged effective config. An empty overlay deletes the file and never creates one.
 func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (string, error) {
 	if path == "" {
 		return "", configErrorf("config.failed_to_inspect_path", ".")
@@ -624,8 +563,6 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 	return abs, nil
 }
 
-// overlayAdvisoryLock keeps the exclusive lock out of the project tree so a
-// save cannot leave .kander-config.json.lock next to user sources.
 func overlayAdvisoryLock(overlay string) (string, error) {
 	cfgPath, err := ConfigPath()
 	if err != nil {
