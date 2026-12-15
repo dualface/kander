@@ -5,23 +5,19 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
 )
 
-func combining(r rune) bool {
-	return unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Mc, r)
-}
-
 func runeDisplayWidth(r rune) int {
-	if combining(r) {
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Mc, r) {
 		return 0
 	}
-	w := runewidth.RuneWidth(r)
-	if w < 0 {
-		return 1
+	if w := runewidth.RuneWidth(r); w >= 0 {
+		return w
 	}
-	return w
+	return 1
 }
 
 func displayWidth(text string) int {
@@ -35,15 +31,11 @@ func displayWidth(text string) int {
 func printableText(text string) string {
 	var b strings.Builder
 	for _, r := range text {
-		if r == '\n' {
-			b.WriteRune(r)
-			continue
-		}
-		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+		if r != '\n' && (unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r)) {
 			b.WriteByte(' ')
-			continue
+		} else {
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
 	}
 	return b.String()
 }
@@ -60,9 +52,8 @@ func clipText(text string, width int) string {
 	if width < 4 {
 		suffix = strings.Repeat(".", width)
 	}
-	available := width - displayWidth(suffix)
+	available, used := width-displayWidth(suffix), 0
 	var b strings.Builder
-	used := 0
 	for _, r := range normalized {
 		w := runeDisplayWidth(r)
 		if used+w > available {
@@ -74,7 +65,6 @@ func clipText(text string, width int) string {
 	return b.String() + suffix
 }
 
-// clipPath keeps the leaf of a path visible when the line is too narrow.
 func clipPath(path string, width int) string {
 	if width <= 0 {
 		return ""
@@ -82,14 +72,12 @@ func clipPath(path string, width int) string {
 	if displayWidth(path) <= width {
 		return path
 	}
-	prefix := "..."
-	if width <= displayWidth(prefix) {
+	const prefix = "..."
+	if width <= len(prefix) {
 		return clipText(path, width)
 	}
-	available := width - displayWidth(prefix)
-	runes := []rune(path)
+	available, runes, used := width-len(prefix), []rune(path), 0
 	start := len(runes)
-	used := 0
 	for start > 0 {
 		w := runeDisplayWidth(runes[start-1])
 		if used+w > available {
@@ -101,8 +89,6 @@ func clipPath(path string, width int) string {
 	return prefix + string(runes[start:])
 }
 
-// homePath rewrites a path under the current user's home directory as "~/…".
-// Paths outside $HOME are returned unchanged.
 func homePath(path string) string {
 	if path == "" {
 		return ""
@@ -111,16 +97,14 @@ func homePath(path string) string {
 	if err != nil || home == "" {
 		return path
 	}
-	clean := filepath.Clean(path)
-	home = filepath.Clean(home)
+	clean, home := filepath.Clean(path), filepath.Clean(home)
 	if clean == home {
 		return "~"
 	}
-	rel, err := filepath.Rel(home, clean)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return path
+	if rel, err := filepath.Rel(home, clean); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		return "~/" + filepath.ToSlash(rel)
 	}
-	return "~/" + filepath.ToSlash(rel)
+	return path
 }
 
 func wrapText(text string, width int) []string {
@@ -128,7 +112,7 @@ func wrapText(text string, width int) []string {
 		return nil
 	}
 	var result []string
-	for _, source := range strings.Split(printableText(strings.ReplaceAll(text, "\t", "    ")), "\n") {
+	for source := range strings.SplitSeq(printableText(strings.ReplaceAll(text, "\t", "    ")), "\n") {
 		if source == "" {
 			result = append(result, "")
 			continue
@@ -153,26 +137,28 @@ func wrapText(text string, width int) []string {
 	return result
 }
 
+func hasDigitPrefix(value string, n int) bool {
+	if len(value) <= n+1 || value[n] != '-' {
+		return false
+	}
+	for i := range n {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func compactTime(value string) string {
-	if len(value) > 5 && value[0] >= '0' && value[0] <= '9' && value[1] >= '0' && value[1] <= '9' &&
-		value[2] >= '0' && value[2] <= '9' && value[3] >= '0' && value[3] <= '9' && value[4] == '-' {
+	if hasDigitPrefix(value, 4) {
 		return value[5:]
 	}
 	return value
 }
 
 func compactGroup(value string) string {
-	if len(value) > 9 {
-		ok := true
-		for i := 0; i < 8; i++ {
-			if value[i] < '0' || value[i] > '9' {
-				ok = false
-				break
-			}
-		}
-		if ok && value[8] == '-' {
-			return value[9:]
-		}
+	if hasDigitPrefix(value, 8) {
+		return value[9:]
 	}
 	return value
 }
@@ -182,10 +168,7 @@ func taskMatches(task Task, keyword string) bool {
 	if needle == "" {
 		return true
 	}
-	haystack := strings.ToLower(strings.Join([]string{
-		task.Title, task.TaskID, task.TaskGroup, task.Type, task.Owner, task.State,
-	}, " "))
-	return strings.Contains(haystack, needle)
+	return strings.Contains(strings.ToLower(strings.Join([]string{task.Title, task.TaskID, task.TaskGroup, task.Type, task.Owner, task.State}, " ")), needle)
 }
 
 func lineMatchIndexes(lines []string, keyword string) []int {
@@ -215,29 +198,22 @@ func matchSpans(text, keyword string) [][2]int {
 		return nil
 	}
 	var spans [][2]int
-	start := 0
-	step := len(needle)
-	if step < 1 {
-		step = 1
-	}
-	for {
+	for start := 0; ; {
 		index := strings.Index(folded[start:], needle)
 		if index < 0 {
-			break
+			return spans
 		}
 		index += start
 		spans = append(spans, [2]int{index, index + len(needle)})
-		start = index + step
+		start = index + len(needle)
 	}
-	return spans
 }
 
 func displayColumnToCharIndex(text string, displayCol int) int {
 	if displayCol <= 0 {
 		return 0
 	}
-	used := 0
-	index := 0
+	used, index := 0, 0
 	for _, r := range text {
 		w := runeDisplayWidth(r)
 		if used+w > displayCol {
@@ -251,24 +227,11 @@ func displayColumnToCharIndex(text string, displayCol int) int {
 
 func sliceRunes(text string, start, end int) string {
 	runes := []rune(text)
-	if start < 0 {
-		start = 0
-	}
-	if end < 0 {
-		end = 0
-	}
-	if start > len(runes) {
-		start = len(runes)
-	}
-	if end > len(runes) {
-		end = len(runes)
-	}
+	start, end = min(max(start, 0), len(runes)), min(max(end, 0), len(runes))
 	if start > end {
 		return ""
 	}
 	return string(runes[start:end])
 }
 
-func runeCount(text string) int {
-	return len([]rune(text))
-}
+func runeCount(text string) int { return utf8.RuneCountInString(text) }

@@ -1,4 +1,3 @@
-// Package terminalcheck runs observable conformance checks through Backend.
 package terminalcheck
 
 import (
@@ -20,15 +19,11 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// Options controls only destructive cleanup and optional focus. Each command
-// and polling operation has a deadline; cleanup gets a fresh independent one.
 type Options struct {
 	Keep      bool
 	SkipFocus bool
-	// Step and Note, when set, receive every step result and every other report line instead
-	// of the text lines going to the output writer.
-	Step func(name, status, detail string)
-	Note func(line string)
+	Step      func(name, status, detail string)
+	Note      func(line string)
 }
 
 type checker struct {
@@ -53,44 +48,153 @@ type step struct {
 	check      func(*checker, bool) (string, error)
 }
 
-// methodSteps is also checked against the Backend interface by reflection.
-// Checks with the same method (metadata/foreground and post-close facts) are
-// supplemental assertions, rather than a second interface inventory. Optional
-// capability expressions select success versus unsupported assertions in wait,
-// metadata, report, facts, reverse and focus. Container is instead a prerequisite
-// enforced by the Capabilities step: if absent, that step fails and later steps
-// are not executed. Container checks therefore ignore their evaluated boolean;
-// empty expressions impose no capability requirement. Metadata readback belongs
-// to SetSessionMarker, not the PaneFacts step.
+func (s step) execute(c *checker) (string, error) {
+	supported, err := supports(c.backend.Capabilities(), s.capability)
+	if err != nil {
+		return "", err
+	}
+	return s.check(c, supported)
+}
+
+func supports(c terminal.Capabilities, expression string) (bool, error) {
+	if expression == "" {
+		return true, nil
+	}
+	flags := map[string]bool{
+		"Container": c.Container, "Focus": c.Focus,
+		"PaneMetadata": c.PaneMetadata, "ForegroundProcess": c.ForegroundProcess,
+		"AgentIdentity": c.AgentIdentity, "SessionReport": c.SessionReport,
+		"WaitOutput": c.WaitOutput,
+	}
+	any := false
+	for alternative := range strings.SplitSeq(expression, "|") {
+		all := true
+		for name := range strings.SplitSeq(alternative, "&") {
+			enabled, ok := flags[name]
+			if !ok {
+				return false, fmt.Errorf("unknown conformance capability %q", name)
+			}
+			all = all && enabled
+		}
+		any = any || all
+	}
+	return any, nil
+}
+
 var methodSteps = []step{
-	{"Name", "", (*checker).name},
-	{"Capabilities", "", (*checker).capabilities},
-	{"Executable", "", (*checker).executable},
-	{"VersionArgs", "", (*checker).version},
-	{"AutoDetect", "", (*checker).autoDetect},
+	{"Name", "", func(c *checker, _ bool) (string, error) {
+		if err := c.require(c.backend.Name() != "", "name", ""); err != nil {
+			return "", err
+		}
+		c.print(c.backend.Name())
+		return "", nil
+	}},
+	{"Capabilities", "", func(c *checker, _ bool) (string, error) {
+		data, _ := json.Marshal(c.backend.Capabilities())
+		c.print(string(data))
+		if !c.backend.Capabilities().Container {
+			return "", fmt.Errorf("%s", config.Text("terminal.test_unavailable"))
+		}
+		return "", nil
+	}},
+	{"Executable", "", func(c *checker, _ bool) (string, error) {
+		if runtime.GOOS == "windows" {
+			return "", fmt.Errorf("%s", config.Text("terminal.test_unavailable"))
+		}
+		path, err := exec.LookPath(c.backend.Executable())
+		if err == nil {
+			c.conn.Program = path
+		}
+		return "", err
+	}},
+	{"VersionArgs", "", func(c *checker, _ bool) (string, error) {
+		args := c.backend.VersionArgs()
+		if len(args) == 0 {
+			return config.Text("terminal.test_no_version"), nil
+		}
+		res, err := c.conn.Run(context.Background(), c.conn.Program, args)
+		if err == nil {
+			err = c.require(res.Code == 0 && strings.TrimSpace(res.Stdout+res.Stderr) != "", "version, exit 0", res)
+		}
+		return "", err
+	}},
+	{"AutoDetect", "", func(c *checker, _ bool) (string, error) {
+		c.print(fmt.Sprintf("auto=%t", c.backend.AutoDetect(os.Getenv)))
+		return "", nil
+	}},
 	{"Prepare", "", (*checker).prepare},
 	{"CreateContainer", "Container", (*checker).create},
-	{"OpaqueAddress", "Container", (*checker).opaque},
-	{"ParseAddress", "Container", (*checker).parse},
-	{"ParseFocusAddress", "Container", (*checker).parseFocus},
-	{"StartedLines", "Container", (*checker).started},
-	{"WaitReady", "Container", (*checker).ready},
+	{"OpaqueAddress", "Container", func(c *checker, _ bool) (string, error) {
+		return "", c.require(c.backend.OpaqueAddress(c.address) != "", "address", "")
+	}},
+	{"ParseAddress", "Container", func(c *checker, _ bool) (string, error) {
+		address, ok := c.backend.ParseAddress(terminal.FormatAddress(c.backend, c.address))
+		if err := c.require(ok && address == c.address, c.address, address); err != nil {
+			return "", err
+		}
+		_, bad := c.backend.ParseAddress("invalid\naddress")
+		return "", c.require(!bad, false, true)
+	}},
+	{"ParseFocusAddress", "Container", func(c *checker, _ bool) (string, error) {
+		address, ok := c.backend.ParseFocusAddress(strings.Split(terminal.FormatAddress(c.backend, c.address), ":"))
+		return "", c.require(ok && address == c.address, c.address, address)
+	}},
+	{"StartedLines", "Container", func(c *checker, _ bool) (string, error) {
+		for _, line := range c.backend.StartedLines("kander-test", c.target, c.address, os.Getenv) {
+			c.print(line)
+		}
+		return "", nil
+	}},
+	{"WaitReady", "Container", func(c *checker, _ bool) (string, error) {
+		return "", c.backend.WaitReady(c.conn, c.address.Pane, int(terminal.DefaultReadyTimeout/time.Millisecond))
+	}},
 	{"RunCommand", "Container", (*checker).run},
-	{"WaitOutput", "WaitOutput", (*checker).wait},
+	{"WaitOutput", "WaitOutput", func(c *checker, supported bool) (string, error) {
+		err := c.backend.WaitOutput(context.Background(), c.conn, c.address.Pane, "kander-ready-"+c.nonce, 5000)
+		if !supported {
+			return c.unsupported(err)
+		}
+		return "", err
+	}},
 	{"ReadOutput", "Container", (*checker).read},
 	{"SetSessionMarker", "PaneMetadata", (*checker).metadata},
 	{"ReportSession", "SessionReport", (*checker).report},
 	{"PaneFacts", "ForegroundProcess", (*checker).facts},
-	{"Topology", "Container", (*checker).topology},
-	{"ContainerExists", "Container", (*checker).exists},
+	{"Topology", "Container", func(c *checker, _ bool) (string, error) {
+		topology, err := c.backend.Topology(context.Background(), c.conn, c.address)
+		if err == nil {
+			ok := topology.Container == c.address.Container && (topology.PaneCount == "1" || (len(topology.Panes) == 1 && topology.Panes[0] == c.address.Pane))
+			err = c.require(ok, c.address, topology)
+		}
+		return "", err
+	}},
+	{"ContainerExists", "Container", func(c *checker, _ bool) (string, error) {
+		exists, err := c.backend.ContainerExists(context.Background(), c.conn, c.address)
+		if err == nil {
+			err = c.require(exists, true, exists)
+		}
+		return "", err
+	}},
 	{"ReverseLookup", "PaneMetadata|AgentIdentity&SessionReport", (*checker).reverse},
 	{"Focus", "Focus", (*checker).focus},
-	{"DeliverText", "Container", (*checker).deliver},
-	{"CloseContainer", "Container", (*checker).close},
+	{"DeliverText", "Container", func(c *checker, _ bool) (string, error) {
+		text := "literal-" + c.nonce + ` $HOME; ' " \\`
+		if err := c.backend.DeliverText(context.Background(), c.conn, c.address.Pane, text); err != nil {
+			return "", err
+		}
+		return "", c.poll(func(ctx context.Context) (bool, error) {
+			output, err := c.backend.ReadOutput(ctx, c.conn, c.address.Pane)
+			return err == nil && strings.Contains(output, "kander-ack-"+text), err
+		})
+	}},
+	{"CloseContainer", "Container", func(c *checker, _ bool) (string, error) {
+		if c.options.Keep {
+			return config.Text("terminal.test_keep_skip"), nil
+		}
+		return c.closeContainer()
+	}},
 }
 
-// Check runs one prepared definition launcher. It stops at the first failure,
-// reports unexecuted steps, and always attempts cleanup unless Keep is set.
 func Check(backend terminal.Backend, options Options, out io.Writer) (result error) {
 	var token [12]byte
 	if _, err := rand.Read(token[:]); err != nil {
@@ -101,7 +205,18 @@ func Check(backend terminal.Backend, options Options, out io.Writer) (result err
 		return err
 	}
 	c := &checker{backend: backend, options: options, out: out, cwd: cwd, nonce: hex.EncodeToString(token[:])}
-	c.conn = terminal.Conn{Program: backend.Executable(), Run: c.trace, RunInput: c.traceInput, RunEnv: c.traceEnv}
+	c.conn = terminal.Conn{
+		Program: backend.Executable(),
+		Run: func(ctx context.Context, p string, a []string) (probe.Result, error) {
+			return c.traceCommand(ctx, p, a, "", nil)
+		},
+		RunInput: func(ctx context.Context, p string, a []string, in string) (probe.Result, error) {
+			return c.traceCommand(ctx, p, a, in, nil)
+		},
+		RunEnv: func(ctx context.Context, p string, a, u []string) (probe.Result, error) {
+			return c.traceCommand(ctx, p, a, "", u)
+		},
+	}
 	defer func() {
 		defer func() {
 			if !c.created || c.closed {
@@ -157,10 +272,9 @@ func (c *checker) print(line string) {
 }
 
 func (c *checker) write(line string) {
-	if c.writeErr != nil {
-		return
+	if c.writeErr == nil {
+		_, c.writeErr = fmt.Fprintln(c.out, line)
 	}
-	_, c.writeErr = fmt.Fprintln(c.out, line)
 }
 
 func (c *checker) status(name, skip string, err error) {
@@ -176,18 +290,6 @@ func (c *checker) status(name, skip string, err error) {
 		return
 	}
 	c.write(config.Text("terminal.test_step", state, name, detail))
-}
-
-func (c *checker) trace(ctx context.Context, program string, args []string) (probe.Result, error) {
-	return c.traceCommand(ctx, program, args, "", nil)
-}
-
-func (c *checker) traceInput(ctx context.Context, program string, args []string, input string) (probe.Result, error) {
-	return c.traceCommand(ctx, program, args, input, nil)
-}
-
-func (c *checker) traceEnv(ctx context.Context, program string, args, unset []string) (probe.Result, error) {
-	return c.traceCommand(ctx, program, args, "", unset)
 }
 
 func (c *checker) traceCommand(ctx context.Context, program string, args []string, input string, unset []string) (probe.Result, error) {
@@ -211,8 +313,7 @@ func (c *checker) traceCommand(ctx context.Context, program string, args []strin
 
 func summary(text string) string {
 	const limit = 1024
-	runes := []rune(text)
-	if len(runes) > limit {
+	if runes := []rune(text); len(runes) > limit {
 		text = string(runes[:limit]) + "…"
 	}
 	encoded, _ := json.Marshal(text)
@@ -223,59 +324,34 @@ func (c *checker) mismatch(want, got any) error {
 	return fmt.Errorf("%s", config.Text("terminal.test_mismatch", fmt.Sprint(want), fmt.Sprint(got)))
 }
 
+func (c *checker) require(ok bool, want, got any) error {
+	if !ok {
+		return c.mismatch(want, got)
+	}
+	return nil
+}
+
 func (c *checker) unsupported(err error) (string, error) {
-	if !errors.Is(err, terminal.ErrUnsupported) {
-		return "", c.mismatch(terminal.ErrUnsupported, err)
+	if err := c.require(errors.Is(err, terminal.ErrUnsupported), terminal.ErrUnsupported, err); err != nil {
+		return "", err
 	}
 	return config.Text("terminal.test_unsupported"), nil
 }
 
-func (c *checker) name(_ bool) (string, error) {
-	if c.backend.Name() == "" {
-		return "", c.mismatch("name", "")
+func (c *checker) assertPaneFacts(want any, match func(terminal.PaneFacts) (bool, any)) error {
+	facts, err := c.backend.PaneFacts(context.Background(), c.conn, c.address.Pane)
+	if err == nil {
+		ok, got := match(facts)
+		err = c.require(ok, want, got)
 	}
-	c.print(c.backend.Name())
-	return "", nil
+	return err
 }
-func (c *checker) capabilities(_ bool) (string, error) {
-	data, _ := json.Marshal(c.backend.Capabilities())
-	c.print(string(data))
-	if !c.backend.Capabilities().Container {
-		return "", fmt.Errorf("%s", config.Text("terminal.test_unavailable"))
-	}
-	return "", nil
-}
-func (c *checker) executable(_ bool) (string, error) {
-	if runtime.GOOS == "windows" {
-		return "", fmt.Errorf("%s", config.Text("terminal.test_unavailable"))
-	}
-	path, err := exec.LookPath(c.backend.Executable())
-	if err != nil {
-		return "", err
-	}
-	c.conn.Program = path
-	return "", nil
-}
-func (c *checker) version(_ bool) (string, error) {
-	args := c.backend.VersionArgs()
-	if len(args) == 0 {
-		return config.Text("terminal.test_no_version"), nil
-	}
-	res, err := c.conn.Run(context.Background(), c.conn.Program, args)
-	if err == nil && (res.Code != 0 || strings.TrimSpace(res.Stdout+res.Stderr) == "") {
-		err = c.mismatch("version, exit 0", res)
-	}
-	return "", err
-}
-func (c *checker) autoDetect(_ bool) (string, error) {
-	c.print(fmt.Sprintf("auto=%t", c.backend.AutoDetect(os.Getenv)))
-	return "", nil
-}
+
 func (c *checker) prepare(_ bool) (string, error) {
 	request := terminal.PrepareRequest{Project: c.cwd, Command: "sh", Windows: runtime.GOOS == "windows", LookPath: exec.LookPath, Getenv: os.Getenv, TTY: func() bool { return true }}
 	var err error
 	if backend, ok := c.backend.(*terminal.DeclarativeBackend); ok {
-		c.target, err = backend.PrepareWithRunner(request, c.trace)
+		c.target, err = backend.PrepareWithRunner(request, c.conn.Run)
 	} else {
 		c.target, err = c.backend.Prepare(request)
 	}
@@ -284,6 +360,7 @@ func (c *checker) prepare(_ bool) (string, error) {
 	}
 	return "", err
 }
+
 func (c *checker) create(_ bool) (string, error) {
 	var err error
 	label := "kander-test-" + c.nonce
@@ -292,8 +369,6 @@ func (c *checker) create(_ bool) (string, error) {
 	if err == nil && (c.address.Container == "" || c.address.Pane == "") {
 		err = c.mismatch("container/pane", c.address)
 	}
-	// Launches place the container right after creating it, so the check does
-	// too; a placement problem is a warning, as it is for a launch.
 	if placer, ok := c.backend.(terminal.ContainerPlacer); ok && err == nil {
 		if warning := placer.PlaceContainer(c.conn, c.address, c.target, label); warning != "" {
 			c.print("warning: " + warning)
@@ -301,99 +376,42 @@ func (c *checker) create(_ bool) (string, error) {
 	}
 	return "", err
 }
-func (c *checker) opaque(_ bool) (string, error) {
-	if c.backend.OpaqueAddress(c.address) == "" {
-		return "", c.mismatch("address", "")
-	}
-	return "", nil
-}
-func (c *checker) parse(_ bool) (string, error) {
-	address, ok := c.backend.ParseAddress(terminal.FormatAddress(c.backend, c.address))
-	if !ok || address != c.address {
-		return "", c.mismatch(c.address, address)
-	}
-	if _, ok := c.backend.ParseAddress("invalid\naddress"); ok {
-		return "", c.mismatch(false, true)
-	}
-	return "", nil
-}
-func (c *checker) parseFocus(_ bool) (string, error) {
-	address, ok := c.backend.ParseFocusAddress(strings.Split(terminal.FormatAddress(c.backend, c.address), ":"))
-	if !ok || address != c.address {
-		return "", c.mismatch(c.address, address)
-	}
-	return "", nil
-}
-func (c *checker) started(_ bool) (string, error) {
-	for _, line := range c.backend.StartedLines("kander-test", c.target, c.address, os.Getenv) {
-		c.print(line)
-	}
-	return "", nil
-}
-func (c *checker) ready(_ bool) (string, error) {
-	return "", c.backend.WaitReady(c.conn, c.address.Pane, int(terminal.DefaultReadyTimeout/time.Millisecond))
-}
 
-// The marker is assembled inside the pane so a shell echo of RunCommand
-// cannot satisfy the output check. The shell stays alive to acknowledge input.
 func (c *checker) run(_ bool) (string, error) {
 	shell, err := exec.LookPath("sh")
 	if err != nil {
 		return "", err
 	}
 	script := `process=$(ps -p "$$" -o comm=) || exit; process=${process##*/}; printf '%s%s:%s\n' 'kander-process-' '` + c.nonce + `' "$process"; printf '%s%s\n' 'kander-ready-' '` + c.nonce + `'; while IFS= read -r line; do printf '%s%s\n' 'kander-ack-' "$line"; done`
-	command := quote(shell) + " -c " + quote(script)
-	return "", c.backend.RunCommand(c.conn, c.address.Pane, quote(c.cwd), command, true)
+	return "", c.backend.RunCommand(c.conn, c.address.Pane, quote(c.cwd), quote(shell)+" -c "+quote(script), true)
 }
+
 func quote(value string) string { return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'" }
-func (c *checker) wait(supported bool) (string, error) {
-	err := c.backend.WaitOutput(context.Background(), c.conn, c.address.Pane, "kander-ready-"+c.nonce, 5000)
-	if !supported {
-		return c.unsupported(err)
-	}
-	return "", err
-}
+
 func (c *checker) read(_ bool) (string, error) {
-	err := c.poll(func(ctx context.Context) (bool, error) {
+	return "", c.poll(func(ctx context.Context) (bool, error) {
 		output, err := c.backend.ReadOutput(ctx, c.conn, c.address.Pane)
-		if err != nil {
+		if err != nil || !strings.Contains(output, "kander-ready-"+c.nonce) {
 			return false, err
 		}
-		if !strings.Contains(output, "kander-ready-"+c.nonce) {
-			return false, nil
-		}
 		marker := "kander-process-" + c.nonce + ":"
-		for _, line := range strings.Split(output, "\n") {
+		for line := range strings.SplitSeq(output, "\n") {
 			if process, ok := strings.CutPrefix(strings.TrimSpace(line), marker); ok {
-				c.process = strings.TrimSpace(process)
-				if c.process != "" {
+				if c.process = strings.TrimSpace(process); c.process != "" {
 					return true, nil
 				}
 			}
 		}
 		return false, c.mismatch("shell process marker", output)
 	})
-	return "", err
 }
-func (c *checker) awaitOutput(marker string) error {
-	return c.poll(func(ctx context.Context) (bool, error) {
-		output, err := c.backend.ReadOutput(ctx, c.conn, c.address.Pane)
-		if err != nil {
-			return false, err
-		}
-		return strings.Contains(output, marker), nil
-	})
-}
+
 func (c *checker) poll(check func(context.Context) (bool, error)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for {
-		ok, err := check(ctx)
-		if err != nil {
+		if ok, err := check(ctx); err != nil || ok {
 			return err
-		}
-		if ok {
-			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -402,6 +420,7 @@ func (c *checker) poll(check func(context.Context) (bool, error)) error {
 		}
 	}
 }
+
 func (c *checker) metadata(supported bool) (string, error) {
 	err := c.backend.SetSessionMarker(c.conn, c.address.Pane, c.nonce)
 	if !supported {
@@ -409,21 +428,18 @@ func (c *checker) metadata(supported bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		facts, err := c.backend.PaneFacts(context.Background(), c.conn, c.address.Pane)
-		if err == nil && (facts.Gone || facts.SessionMarker != "") {
-			err = c.mismatch("no session marker on a live pane", facts)
-		}
-		return note, err
+		return note, c.assertPaneFacts("no session marker on a live pane", func(f terminal.PaneFacts) (bool, any) {
+			return !f.Gone && f.SessionMarker == "", f
+		})
 	}
 	if err != nil {
 		return "", err
 	}
-	facts, err := c.backend.PaneFacts(context.Background(), c.conn, c.address.Pane)
-	if err == nil && (facts.Gone || facts.SessionMarker != c.nonce) {
-		err = c.mismatch(c.nonce, facts.SessionMarker)
-	}
-	return "", err
+	return "", c.assertPaneFacts(c.nonce, func(f terminal.PaneFacts) (bool, any) {
+		return !f.Gone && f.SessionMarker == c.nonce, f.SessionMarker
+	})
 }
+
 func (c *checker) report(supported bool) (string, error) {
 	err := c.backend.ReportSession(terminal.SessionReport{Conn: c.conn, Pane: c.address.Pane, Agent: "codex", Reference: c.nonce, Deadline: time.Now().Add(5 * time.Second), Now: time.Now})
 	if !supported {
@@ -432,21 +448,18 @@ func (c *checker) report(supported bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	facts, err := c.backend.PaneFacts(context.Background(), c.conn, c.address.Pane)
-	if err == nil && (facts.Gone || facts.AgentSession != c.nonce) {
-		err = c.mismatch(c.nonce, facts)
-	}
-	return "", err
+	return "", c.assertPaneFacts(c.nonce, func(f terminal.PaneFacts) (bool, any) {
+		return !f.Gone && f.AgentSession == c.nonce, f
+	})
 }
+
 func (c *checker) facts(supported bool) (string, error) {
 	if !supported {
-		facts, err := c.backend.PaneFacts(context.Background(), c.conn, c.address.Pane)
-		if err == nil && (facts.Gone || facts.Command != "" || facts.Dead != "" || facts.InMode != "") {
-			err = c.mismatch("no foreground fields on a live pane", facts)
-		}
-		return config.Text("terminal.test_no_foreground"), err
+		return config.Text("terminal.test_no_foreground"), c.assertPaneFacts("no foreground fields on a live pane", func(f terminal.PaneFacts) (bool, any) {
+			return !f.Gone && f.Command == "" && f.Dead == "" && f.InMode == "", f
+		})
 	}
-	err := c.poll(func(ctx context.Context) (bool, error) {
+	if err := c.poll(func(ctx context.Context) (bool, error) {
 		facts, err := c.backend.PaneFacts(ctx, c.conn, c.address.Pane)
 		if err != nil {
 			return false, err
@@ -455,14 +468,12 @@ func (c *checker) facts(supported bool) (string, error) {
 			return false, c.mismatch("live pane", facts)
 		}
 		return facts.Command == c.process && facts.Dead == "0" && facts.InMode == "0", nil
-	})
-	if err != nil {
+	}); err != nil {
 		return "", err
 	}
 	return "", c.paneDirectory()
 }
 
-// paneDirectory confirms pane_directory reports the directory RunCommand entered.
 func (c *checker) paneDirectory() error {
 	reader, ok := c.backend.(terminal.PaneDirectoryReader)
 	if !ok {
@@ -484,24 +495,10 @@ func (c *checker) paneDirectory() error {
 		return err == nil && os.SameFile(got, want), nil
 	})
 }
-func (c *checker) topology(_ bool) (string, error) {
-	topology, err := c.backend.Topology(context.Background(), c.conn, c.address)
-	if err == nil && (topology.Container != c.address.Container || (topology.PaneCount != "1" && !(len(topology.Panes) == 1 && topology.Panes[0] == c.address.Pane))) {
-		err = c.mismatch(c.address, topology)
-	}
-	return "", err
-}
-func (c *checker) exists(_ bool) (string, error) {
-	exists, err := c.backend.ContainerExists(context.Background(), c.conn, c.address)
-	if err == nil && !exists {
-		err = c.mismatch(true, exists)
-	}
-	return "", err
-}
+
 func (c *checker) reverse(supported bool) (string, error) {
 	address, err := c.backend.ReverseLookup(context.Background(), c.conn, terminal.Identity{Agent: "codex", Reference: c.nonce, ProcessName: func() (string, error) { return c.process, nil }})
 	if !supported {
-		// Without a writable identity the lookup must complete with zero matches.
 		var match *terminal.MatchError
 		if !errors.As(err, &match) || match.Matches != 0 {
 			return "", c.mismatch("zero matches", err)
@@ -513,6 +510,7 @@ func (c *checker) reverse(supported bool) (string, error) {
 	}
 	return "", err
 }
+
 func (c *checker) focus(supported bool) (string, error) {
 	if c.options.SkipFocus && supported {
 		return config.Text("terminal.test_focus_skip"), nil
@@ -528,26 +526,12 @@ func (c *checker) focus(supported bool) (string, error) {
 	if result.Success {
 		return "", nil
 	}
-	// FocusResult has no error kind. Only the backend's explicit outside-tmux
-	// result and tmux's exact no-client diagnostic establish this environment skip.
 	if result.ID == "focus.outside_tmux" || c.lastStderr == "no current client" || c.lastStderr == "no clients" {
 		return config.Text("terminal.test_no_client"), nil
 	}
 	return "", fmt.Errorf("%s", config.Text(result.ID, result.Args...))
 }
-func (c *checker) deliver(_ bool) (string, error) {
-	text := "literal-" + c.nonce + ` $HOME; ' " \\`
-	if err := c.backend.DeliverText(context.Background(), c.conn, c.address.Pane, text); err != nil {
-		return "", err
-	}
-	return "", c.awaitOutput("kander-ack-" + text)
-}
-func (c *checker) close(_ bool) (string, error) {
-	if c.options.Keep {
-		return config.Text("terminal.test_keep_skip"), nil
-	}
-	return c.closeContainer()
-}
+
 func (c *checker) closeContainer() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -557,11 +541,9 @@ func (c *checker) closeContainer() (string, error) {
 	}
 	return "", err
 }
+
 func (c *checker) gone() (string, error) {
-	facts, err := c.backend.PaneFacts(context.Background(), c.conn, c.address.Pane)
-	if err == nil && !facts.Gone {
-		err = c.mismatch("gone", facts)
-	}
+	err := c.assertPaneFacts("gone", func(f terminal.PaneFacts) (bool, any) { return f.Gone, f })
 	exists, existsErr := c.backend.ContainerExists(context.Background(), c.conn, c.address)
 	if existsErr == nil && exists {
 		existsErr = c.mismatch(false, exists)

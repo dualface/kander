@@ -173,7 +173,7 @@ func TestOpenOptionsFormUsesScopeTUINotApp(t *testing.T) {
 	app.openOptions()
 	finishOptionsLoad(t, app)
 	pumpPanel(app.Options, app.Options.dispatch(sectionInterface))
-	testassert.False(t, app.Options.bind == nil || app.Options.bind.theme != "light" || app.Options.bind.columns != 3 || !app.Options.bind.compact, "form theme=%v columns=%v compact=%v", app.Options.bind.theme, app.Options.bind.columns, app.Options.bind.compact)
+	testassert.False(t, rowByKey(app.Options, interfaceFocusKey("theme")).selected != "light" || rowByKey(app.Options, interfaceFocusKey("columns")).selected != "3" || !rowByKey(app.Options, interfaceFocusKey("compact")).checked, "form did not use scope TUI")
 	testassert.False(t, app.Theme != "dark" || app.Columns != 7, "board theme=%s columns=%d", app.Theme, app.Columns)
 }
 
@@ -183,7 +183,7 @@ func TestOpenOptionsFormIgnoresOverlayTUI(t *testing.T) {
 	writeTempOverlay(t, dir, map[string]any{"tui": map[string]any{"theme": "dark", "columns": 2}})
 	app := openLoadedOptions(t, welcomeConfig(func(c *config.Config) { c.TUI.Theme, c.TUI.Columns = "light", 4 }))
 	pumpPanel(app.Options, app.Options.dispatch(sectionInterface))
-	testassert.False(t, app.Options.bind == nil || app.Options.bind.theme != "light" || app.Options.bind.columns != 4, "overlay leaked into form: theme=%s columns=%d", app.Options.bind.theme, app.Options.bind.columns)
+	testassert.False(t, rowByKey(app.Options, interfaceFocusKey("theme")).selected != "light" || rowByKey(app.Options, interfaceFocusKey("columns")).selected != "4", "overlay leaked into form")
 }
 
 func TestOpenOptionsBindsExplicitLanguageNotSchemaDefault(t *testing.T) {
@@ -266,7 +266,7 @@ func TestOpenOptionsRefreshesThemeLabelsAfterLanguageReload(t *testing.T) {
 	finishOptionsLoad(t, app)
 	testassert.Eq(t, app.Context.themeLabel("auto"), "自動", "reloaded theme label")
 	pumpPanel(app.Options, app.Options.dispatch(sectionInterface))
-	testassert.NotNil(t, app.Options.bind, "interface bind")
+	testassert.True(t, app.Options.hasForm(), "interface rows")
 	testassert.Eq(t, app.Context.themeLabel("light"), "ライト", "interface theme label")
 }
 
@@ -278,15 +278,12 @@ func TestOpenOptionsPersistsSingleWhenAppAlreadyMatches(t *testing.T) {
 	app.openOptions()
 	finishOptionsLoad(t, app)
 	pumpPanel(app.Options, app.Options.dispatch(sectionInterface))
-	testassert.False(t, app.Options.bind == nil || !app.Options.bind.single, "form should show scope single=true")
-	app.Options.bind.single = false
-	app.Options.bind.applyInterface(app.Options)
-	testassert.Eq(t, app.Options.rebuildFocus, interfaceFocusKey("single"), "rebuildFocus")
+	testassert.True(t, rowByKey(app.Options, interfaceFocusKey("single")).checked, "form should show scope single=true")
+	setFieldBool(t, app.Options, interfaceFocusKey("single"), false)
+	testassert.Eq(t, focusedKey(app.Options), interfaceFocusKey("single"), "focus")
 	testassert.False(t, loadPrefs().Single, "scope TUI single should be persisted as false")
 }
 
-// The panel opens on Project only when the overlay customizes the project; a
-// file that holds just the server binding keeps Global.
 func TestOpenOptionsInitialTabFollowsOverlayContent(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -329,7 +326,6 @@ func TestOpenOptionsInitialTabFollowsOverlayContent(t *testing.T) {
 	}
 }
 
-// useInterfaceLanguage pins the language inputs so only the bound config language decides the copy.
 func useInterfaceLanguage(t *testing.T, bound string) {
 	t.Helper()
 	resetTestLocale(t, "en_US.UTF-8", false)
@@ -340,11 +336,10 @@ func englishConfig() *config.Config {
 	return welcomeConfig(func(c *config.Config) { c.Language = "en" })
 }
 
-// openLanguageField opens the interface page with focus on the language selector and moves it one step right.
 func openLanguageField(t *testing.T, panel *optionsPanel) {
 	t.Helper()
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.Eq(t, panel.bind.fieldIndex[interfaceFocusKey("language")], 0, "setup: language is not the first interface field")
+	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("language")), 0, "setup: language is not the first interface field")
 	driveKeys(panel, "right")
 }
 
@@ -366,8 +361,8 @@ func TestLanguageChangeRedrawsFormAndPersistsOnSubmit(t *testing.T) {
 	openLanguageField(t, panel)
 	testassert.Eq(t, panel.session.Config.Language, "ja", "session language")
 	assertLanguageCopy(t, app, "ja")
-	testassert.Contains(t, ansi.Strip(panel.form.View()), i18n.Text("ja", "menu.default_language"), "current form kept the old language")
-	testassert.Eq(t, panel.form.GetFocusedField(), focusableFieldAt(panel.bind, panel.bind.fieldIndex[interfaceFocusKey("language")]), "focus left the language selector after the redraw")
+	testassert.Contains(t, panelFormText(panel), i18n.Text("ja", "menu.default_language"), "current form kept the old language")
+	testassert.Eq(t, focusedKey(panel), interfaceFocusKey("language"), "focus left the language selector after the redraw")
 
 	driveKeys(panel, "enter")
 	plain := panelText(panel)
@@ -385,7 +380,7 @@ func TestLanguageChangeRedrawsFormAndPersistsOnSubmit(t *testing.T) {
 func TestLanguageChangeRefreshesAgentChoiceCopy(t *testing.T) {
 	useInterfaceLanguage(t, "en")
 	t.Chdir(t.TempDir())
-	// An empty PATH makes every probed agent "not currently installed" without running any CLI.
+
 	t.Setenv("PATH", t.TempDir())
 	for _, name := range config.ExecutionAgents {
 		t.Setenv(strings.ToUpper(name)+"_REVIEW_BIN", "")
@@ -416,12 +411,12 @@ func TestLanguageChangeTranslatesAgentLanguageValue(t *testing.T) {
 	stored.AgentLanguage = "zh-CN"
 	_, panel := openPanel(t, stored)
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.Contains(t, ansi.Strip(panel.form.View()), "Simplified Chinese", "setup: agent language value is not in English")
+	testassert.Contains(t, panelFormText(panel), "Simplified Chinese", "setup: agent language value is not in English")
 
 	openLanguageField(t, panel)
-	form := ansi.Strip(panel.form.View())
+	form := panelFormText(panel)
 	testassert.False(t, !strings.Contains(form, "簡体字中国語") || strings.Contains(form, "Simplified Chinese"), "agent language value kept the old interface language:\n%s", form)
-	testassert.False(t, panel.bind.agentLanguage != "zh-CN" || panel.session.Config.AgentLanguage != "zh-CN", "stored agent language changed: bind=%q session=%q", panel.bind.agentLanguage, panel.session.Config.AgentLanguage)
+	testassert.False(t, rowByKey(panel, interfaceFocusKey("agent_language")).selected != "zh-CN" || panel.session.Config.AgentLanguage != "zh-CN", "stored agent language changed")
 }
 
 func TestLanguageEscapeRestoresGlobalLanguage(t *testing.T) {

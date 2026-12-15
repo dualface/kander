@@ -1,32 +1,106 @@
-// Package install initializes rules and agent integrations and runs the
-// first-run wizard. kander install copies the global binary and deletes
-// legacy entries when PATH identity does not match. Bare kander asks a
-// stderr Y/N question (default no) for the same copy before the board opens.
-// A Microsoft Store install (see Packaged) skips both copies.
 package install
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
 
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// EnvSkipInstall skips the optional PATH binary-copy prompt when a scope
-// config already exists. Missing-config bare launches never offer that prompt;
-// the interactive wizard is reached only through `kander install`.
 const EnvSkipInstall = "KANDER_SKIP_INSTALL"
+
+const startupStateFileName = "kander-startup-state.json"
 
 var lookupExecutable = os.Executable
 
-func binaryName() string {
-	if runtime.GOOS == "windows" {
-		return "kander.exe"
+var packaged = detectPackaged
+
+func Packaged() bool { return packaged() }
+
+type HostInstallPolicy struct {
+	IgnoreHomebrewKander bool
+	NoServer             bool
+	NoWorkerService      bool
+}
+
+var hostInstallPolicy atomic.Pointer[HostInstallPolicy]
+
+func CurrentHostInstallPolicy() HostInstallPolicy {
+	if p := hostInstallPolicy.Load(); p != nil {
+		return *p
 	}
-	return "kander"
+	return HostInstallPolicy{}
+}
+
+func SetHostInstallPolicy(p HostInstallPolicy) {
+	for {
+		previous := hostInstallPolicy.Load()
+		next := p
+		if previous != nil {
+			next.IgnoreHomebrewKander = next.IgnoreHomebrewKander || previous.IgnoreHomebrewKander
+			next.NoServer = next.NoServer || previous.NoServer
+			next.NoWorkerService = next.NoWorkerService || previous.NoWorkerService
+		}
+		if hostInstallPolicy.CompareAndSwap(previous, &next) {
+			return
+		}
+	}
+}
+
+func RestoreHostInstallPolicyForTest(t testing.TB) {
+	t.Helper()
+	previous := hostInstallPolicy.Load()
+	t.Cleanup(func() { hostInstallPolicy.Store(previous) })
+}
+
+func binaryName() string {
+	return componentBinaryName("kander")
+}
+
+func readAnchored(path string) ([]byte, error) {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return nil, err
+	}
+	return fs.ReadRegularFile(anchor, path)
+}
+
+func readAnchoredIfExists(path string) ([]byte, bool, error) {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return nil, false, err
+	}
+	return fs.ReadRegularFileIfExists(anchor, path)
+}
+
+func writeAnchored(path string, data []byte, replace bool) error {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return err
+	}
+	return fs.WriteBytesAtomicInherited(anchor, path, data, replace)
+}
+
+func removeAnchored(path string) (bool, error) {
+	anchor, err := fileAnchor(path)
+	if err != nil {
+		return false, err
+	}
+	return fs.RemoveNonDirectoryIfExists(anchor, path)
 }
 
 func fileAnchor(path string) (string, error) {
@@ -53,42 +127,31 @@ func sameFile(left, right string) bool {
 	if err != nil {
 		return false
 	}
-	if a == b {
-		return true
-	}
-	if runtime.GOOS == "windows" && equalFoldPath(a, b) {
+	if a == b || (runtime.GOOS == "windows" && equalFoldPath(a, b)) {
 		return true
 	}
 	sa, errA := os.Lstat(a)
 	sb, errB := os.Lstat(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	return os.SameFile(sa, sb)
+	return errA == nil && errB == nil && os.SameFile(sa, sb)
 }
 
 func equalFoldPath(left, right string) bool {
 	return filepath.Clean(left) == filepath.Clean(right) ||
-		(runtime.GOOS == "windows" && len(left) == len(right) && equalFoldASCII(left, right))
+		(runtime.GOOS == "windows" && strings.EqualFold(left, right))
 }
 
-func equalFoldASCII(left, right string) bool {
-	if len(left) != len(right) {
+func sameResolvedFile(left, right string) bool {
+	a, err := os.Stat(left)
+	if err != nil {
 		return false
 	}
-	for i := 0; i < len(left); i++ {
-		a, b := left[i], right[i]
-		if a >= 'A' && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-		if b >= 'A' && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		if a != b {
-			return false
-		}
-	}
-	return true
+	b, err := os.Stat(right)
+	return err == nil && os.SameFile(a, b)
+}
+
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func looksLikeModule(dir string) bool {
@@ -96,21 +159,8 @@ func looksLikeModule(dir string) bool {
 	if err != nil {
 		return false
 	}
-	line, _, _ := splitFirstLine(data)
-	return line == "module github.com/dualface/kander/v2"
-}
-
-func splitFirstLine(data []byte) (string, []byte, bool) {
-	for i, b := range data {
-		if b == '\n' {
-			line := string(data[:i])
-			if len(line) > 0 && line[len(line)-1] == '\r' {
-				line = line[:len(line)-1]
-			}
-			return line, data[i+1:], true
-		}
-	}
-	return string(data), nil, false
+	line, _, _ := bytes.Cut(data, []byte("\n"))
+	return string(bytes.TrimSuffix(line, []byte("\r"))) == "module github.com/dualface/kander/v2"
 }
 
 func inSourceTree() bool {
@@ -158,4 +208,80 @@ func rejectSource(path string) error {
 		return fmt.Errorf("%s", config.Text("install.source_is_directory", path))
 	}
 	return nil
+}
+
+func resolveSource(source string, copying bool) (string, error) {
+	explicit := source != ""
+	if !explicit {
+		var err error
+		source, err = lookupExecutable()
+		if err != nil {
+			return "", fmt.Errorf("%s", config.Text("install.cannot_resolve_executable"))
+		}
+		if runtime.GOOS != "windows" {
+			source, err = filepath.EvalSymlinks(source)
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	source, err := filepath.Abs(source)
+	if err != nil {
+		return "", err
+	}
+	if copying || explicit {
+		if err := rejectSource(source); err != nil {
+			return "", err
+		}
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s", config.Text("install.source_not_regular", source))
+	}
+	return source, nil
+}
+
+func removeRuleMetaFile(paths config.InstallPaths, name string) (string, error) {
+	path := filepath.Join(paths.RulesDir, name)
+	removed, err := removeAnchored(path)
+	if err != nil || !removed {
+		return "", err
+	}
+	return path, nil
+}
+
+func RemoveStartupState(paths config.InstallPaths) (string, error) {
+	return removeRuleMetaFile(paths, startupStateFileName)
+}
+
+func parseCopyAnswer(line string) bool {
+	s := strings.ToLower(strings.TrimSpace(line))
+	return s == "y" || s == "yes"
+}
+
+func readYesNo(in io.Reader, out io.Writer, prompt string) (bool, error) {
+	fmt.Fprint(out, prompt)
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && strings.TrimSpace(line) == "" {
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	return parseCopyAnswer(line), nil
+}
+
+func probeVersionLine(path string) (string, error) {
+	return probeVersionLineTimeout(path, 5*time.Second)
+}
+
+func probeVersionLineTimeout(path string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, command.VersionArguments()...).Output()
+	line, _, _ := strings.Cut(string(out), "\n")
+	return strings.TrimSpace(line), err
 }

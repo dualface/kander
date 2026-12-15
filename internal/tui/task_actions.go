@@ -7,7 +7,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -32,13 +31,11 @@ type taskActionSource struct {
 	root     string
 	snapshot board.Snapshot
 	warnings *board.WarningLog
-	// startProblem is the first start check a backlog card fails; nil when the
-	// card can start or the check could not finish.
+
 	startProblem   error
 	localExecution bool
 }
 
-// checkStartProblem is replaced by tests that need a failing check.
 var checkStartProblem = launch.StartProblem
 
 type taskActions struct {
@@ -48,12 +45,9 @@ type taskActions struct {
 	items            []taskAction
 	cursor           int
 	loading, running bool
-	form             *huh.Form
-	// formTheme is the *huh.Theme handed to the form; applyThemeSwitch mutates
-	// it in place so an "auto" background flip repaints an open form.
-	formTheme *huh.Theme
-	action    taskAction
-	options   board.MoveOptions
+	form             *taskActionForm
+	action           taskAction
+	options          board.MoveOptions
 }
 
 type taskActionsLoaded struct {
@@ -72,8 +66,6 @@ type taskActionResult struct {
 	warnings        []string
 }
 
-// availableTaskActions offers talk in place of start for a backlog card that
-// cannot start, so the user can ask an agent why instead of failing the start.
 func availableTaskActions(state, window string, startBlocked bool) []taskAction {
 	var actions []taskAction
 	switch state {
@@ -196,16 +188,12 @@ func (a *App) handleTaskActionKey(key string) tea.Cmd {
 	return nil
 }
 
-// talkAboutStartProblem opens the chat box with a prompt that asks an agent
-// why the card cannot start; the prompt replaces the kept draft.
 func (a *App) talkAboutStartProblem(source taskActionSource) {
 	entry := source.snapshot.Entry
 	a.chatDraft = t("actions.talk_prompt", entry.TaskID, entry.Path, source.startProblem.Error())
 	a.openChat()
 }
 
-// runTaskAction also returns the archive cleanup summary, which the result
-// notice shows next to the move.
 func runTaskAction(source taskActionSource, action taskAction, options board.MoveOptions) (string, []string, error) {
 	target := string(action)
 	switch action {
@@ -307,7 +295,7 @@ func (a *App) renderTaskActions() (popupBox, string) {
 			}
 			rows[i] = line
 		}
-		// Keep the selected row visible on short terminals.
+
 		height := max(1, h-frame.chrome())
 		first := max(0, dialog.cursor-height+1)
 		body = strings.Join(rows[first:min(len(rows), first+height)], "\n")
@@ -316,7 +304,6 @@ func (a *App) renderTaskActions() (popupBox, string) {
 	return box, out
 }
 
-// warningMessages is safe for injected sources without a collector.
 func (source taskActionSource) warningMessages() []string {
 	if source.warnings == nil {
 		return nil

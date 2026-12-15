@@ -1,5 +1,3 @@
-// Package config resolves the Kander install scope, merges an optional project overlay,
-// and reads/writes the schema-validated scope config.json plus sparse overlay edits.
 package config
 
 import (
@@ -7,21 +5,19 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 const (
 	SchemaVersion = 1
-	// LegacyProjectInstallDirname is the directory a retired project install wrote into the
-	// Git main worktree; doctor reports and removes what is left of it.
+
 	LegacyProjectInstallDirname = ".kander"
-	// LegacyProjectGitExcludePattern is the line a retired project install appended to the
-	// repository's info/exclude.
+
 	LegacyProjectGitExcludePattern = "/.kander/"
 	EnvConfig                      = "KANDER_CONFIG"
 	EnvLang                        = "KANDER_LANG"
@@ -50,6 +46,8 @@ const (
 	DefaultTUIThemeDark      = "dark"
 	MinTUIRefresh            = 1
 	MaxTUIRefresh            = 3600
+
+	ExtendedLaunchTimeout = 120 * time.Second
 )
 
 var modelIDFields = map[string]struct{}{
@@ -68,7 +66,6 @@ var languageLabels = map[string]string{
 	"ja": "config.languageLabels.ja",
 }
 
-// Error means the config is unreadable or violates the schema.
 type Error struct {
 	Msg string
 	Err error
@@ -101,8 +98,6 @@ func IsError(err error) bool {
 	return errors.As(err, &target)
 }
 
-// InstallPaths holds the shared paths of the install, which always lives under the user's
-// HOME: there is one global kander per user, whatever directory the binary runs from.
 type InstallPaths struct {
 	ConfigPath string
 	RulesDir   string
@@ -110,11 +105,6 @@ type InstallPaths struct {
 	ShareDir   string
 }
 
-// Models matches the models section of the onevoke schema.
-// ReviewRoles holds per-role overrides. Empty values inherit the selected reviewer's
-// models.review entry. Prefer large_*/small_* when set; otherwise fall back to the
-// shared model/effort keys for legacy entries. A large_agent/small_agent binding
-// restricts that scale's overrides to its reviewer and disables legacy fallback.
 type Models struct {
 	Kanban      map[string]map[string]string `json:"kanban"`
 	Review      map[string]map[string]string `json:"review"`
@@ -122,7 +112,6 @@ type Models struct {
 	Chat        map[string]map[string]string `json:"chat"`
 }
 
-// TUI holds the persistent terminal UI preferences. Command-line flags only affect the current run and never change these values.
 type TUI struct {
 	Compact        bool   `json:"compact"`
 	Columns        int    `json:"columns"`
@@ -130,13 +119,11 @@ type TUI struct {
 	Refresh        int    `json:"refresh"`
 	Single         bool   `json:"single"`
 	Theme          string `json:"theme"`
-	// ThemeLight and ThemeDark are the named themes "auto" picks for a light
-	// or dark terminal background. They never take "auto" themselves.
+
 	ThemeLight string `json:"theme_light"`
 	ThemeDark  string `json:"theme_dark"`
 }
 
-// Config is the schema-validated configuration.
 type Config struct {
 	SchemaVersion   int                          `json:"schema_version"`
 	WelcomeComplete bool                         `json:"welcome_complete"`
@@ -159,27 +146,17 @@ type Config struct {
 	AgentLanguage   string                       `json:"agent_language"`
 	Agents          map[string]AgentHostSettings `json:"agents,omitempty"`
 
-	// ExtendedLaunchTimeouts raises the launch-time waits to
-	// ExtendedLaunchTimeout; see LaunchTimeout.
 	ExtendedLaunchTimeouts bool `json:"extended_launch_timeouts"`
 
-	// Ignored lists what this version skipped while loading: keys it does not
-	// define, models entries of unknown agents, and misplaced host settings.
-	// Save writes them back unchanged. It is never serialized from the struct.
 	Ignored []Ignored `json:"-"`
-	// Policy says where the project policy values (git, review_stages, rules,
-	// agent_language, issue) come from; Load replaces them with the cached
-	// server policy of the bound project. It is never serialized from the struct.
+
 	Policy PolicyState `json:"-"`
-	// policyLocal are the file values a policy replaced; nil while none did.
+
 	policyLocal *PolicyValues
-	// layered marks a configuration that holds more than the scope file: a project
-	// overlay or a project policy merged by Load, or the display of kander config.
-	// Save refuses it, so neither ever lands in config.json.
+
 	layered bool
 }
 
-// Clone deep-copies the config so a long-lived editing session can keep its baseline.
 func Clone(src *Config) *Config {
 	if src == nil {
 		return nil
@@ -188,7 +165,6 @@ func Clone(src *Config) *Config {
 	out.Agents = CloneAgentHostSettings(src.Agents)
 	out.Ignored = slices.Clone(src.Ignored)
 	out.KanbanAgents = cloneStringMap(src.KanbanAgents)
-	out.ChatAgent = src.ChatAgent
 	out.Reviewers = cloneNested(src.Reviewers)
 	out.ReviewStages = cloneNested(src.ReviewStages)
 	if src.CombinedReview != nil {
@@ -207,11 +183,10 @@ func Clone(src *Config) *Config {
 }
 
 func cloneStringMap(src map[string]string) map[string]string {
-	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
+	if src == nil {
+		return map[string]string{}
 	}
-	return out
+	return maps.Clone(src)
 }
 
 func cloneNested(src map[string]map[string]string) map[string]map[string]string {
@@ -225,24 +200,19 @@ func cloneNested(src map[string]map[string]string) map[string]map[string]string 
 func defaultReviewRoles() map[string]map[string]string {
 	out := make(map[string]map[string]string, len(ReviewRoles))
 	for _, role := range ReviewRoles {
-		// Empty by default: the role inherits the value of its reviewer.
-		out[role] = map[string]string{
-			"model": "", "effort": "",
-			"large_model": "", "small_model": "",
-			"large_effort": "", "small_effort": "",
-			"large_agent": "", "small_agent": "",
+
+		fields := make(map[string]string, len(reviewRoleModelFields))
+		for _, field := range reviewRoleModelFields {
+			fields[field] = ""
 		}
+		out[role] = fields
 	}
 	return out
 }
 
 func DefaultModels() Models {
-	return Models{
-		Kanban:      cloneNested(kanbanModelDefaults()),
-		Review:      cloneNested(reviewModelDefaults()),
-		ReviewRoles: defaultReviewRoles(),
-		Chat:        cloneNested(chatModelDefaults()),
-	}
+	models, _ := defaultModelsAndSchema()
+	return models
 }
 
 func DefaultTUI() TUI {
@@ -288,15 +258,38 @@ func DefaultConfig() *Config {
 	}
 }
 
-// agentLanguageDefaults maps an interface language to the agent communication language a config
-// without agent_language falls back to.
+func LaunchTimeout(extended bool, base time.Duration) time.Duration {
+	if extended && base < ExtendedLaunchTimeout {
+		return ExtendedLaunchTimeout
+	}
+	return base
+}
+
+func validateExtendedLaunchTimeouts(obj map[string]any) (bool, error) {
+	raw, exists := obj["extended_launch_timeouts"]
+	if !exists {
+		return false, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return false, configErrorf("config.extended_launch_timeouts_must_be_a_boolean")
+	}
+	return value, nil
+}
+
+func FormatSwitch(on bool) string {
+	if on {
+		return Text("config.switch_on")
+	}
+	return Text("config.switch_off")
+}
+
 var agentLanguageDefaults = map[string]string{
 	"cn": "zh-CN",
 	"en": "en",
 	"ja": "ja",
 }
 
-// DefaultAgentLanguage returns the agent communication language derived from an interface language.
 func DefaultAgentLanguage(language string) string {
 	if value, ok := agentLanguageDefaults[language]; ok {
 		return value
@@ -304,24 +297,20 @@ func DefaultAgentLanguage(language string) string {
 	return agentLanguageDefaults["en"]
 }
 
-// agentLanguageMaxRunes bounds agent_language so it stays a language name rather than a prompt.
 const agentLanguageMaxRunes = 64
 
-// ValidateAgentLanguage normalizes an agent communication language given outside config.json, such as the
-// LANGUAGE of a new task card, under the same rule as the agent_language key.
 func ValidateAgentLanguage(value string) (string, error) {
 	return validateAgentLanguage(value)
 }
 
-// validateAgentLanguage accepts any non-empty single-line language name of at most 64 characters, such as en, zh-CN, or ja.
 func validateAgentLanguage(value any) (string, error) {
 	text, ok := value.(string)
 	if !ok {
 		return "", configErrorf("config.agent_language_invalid")
 	}
-	// Scan before trimming: TrimSpace would silently swallow a line separator at either end.
+
 	for _, r := range text {
-		// Control characters cover CR, LF, NEL and DEL; the two Unicode separators are category Z, so they are named explicitly.
+
 		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return "", configErrorf("config.agent_language_invalid")
 		}
@@ -333,19 +322,10 @@ func validateAgentLanguage(value any) (string, error) {
 	return text, nil
 }
 
-func contains(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
-}
+func contains(list []string, value string) bool { return slices.Contains(list, value) }
 
 func choiceError(name, expected string) *Error {
-	return configErrorf(
-		"config.must_be_one_of", name, expected,
-	)
+	return configErrorf("config.must_be_one_of", name, expected)
 }
 
 func validateChoice(value any, choices []string, name string) (string, error) {
@@ -356,9 +336,6 @@ func validateChoice(value any, choices []string, name string) (string, error) {
 	return text, nil
 }
 
-// validateAgentRef accepts a role's agent name: a known agent, or a well-formed name
-// this version does not know, which a newer version may have written. The unknown
-// name stays in the configuration and only fails when the role is used.
 func validateAgentRef(value any, names []string, field string) (string, error) {
 	text, ok := value.(string)
 	if !ok || (!contains(names, text) && !ValidAgentName(text)) {
@@ -367,19 +344,10 @@ func validateAgentRef(value any, names []string, field string) (string, error) {
 	return text, nil
 }
 
-// launcherPlatformError now covers a single platform conflict: console is
-// Windows-only. tmux's platform limit is reported by launch at start time, and
-// herdr/auto work on both sides.
-func launcherPlatformError() *Error {
-	return configErrorf("config.console_is_windows_only")
-}
-
 func validateLauncher(value any) (string, error) {
 	return validateLauncherIn(value, LauncherNames)
 }
 
-// validateLauncherIn is validateLauncher against the launcher names that
-// names returns.
 func validateLauncherIn(value any, names func() []string) (string, error) {
 	launcher, err := validateChoice(value, names(), "launcher")
 	if err != nil {
@@ -391,12 +359,9 @@ func validateLauncherIn(value any, names func() []string) (string, error) {
 	return launcher, nil
 }
 
-// CheckLauncherPlatform validates the launcher against the current OS.
-// herdr has shipped a native Windows build since 0.8, so auto/herdr are no
-// longer POSIX-only; tmux still needs POSIX, but launch reports that at start.
 func CheckLauncherPlatform(launcher string) error {
 	if launcher == "console" && runtime.GOOS != "windows" {
-		return launcherPlatformError()
+		return configErrorf("config.console_is_windows_only")
 	}
 	return nil
 }
@@ -410,14 +375,14 @@ func validateKanbanAgents(raw any, defaultAgent string, choices ...[]string) (ma
 	for _, tier := range ExecutionTiers {
 		agents[tier] = defaultAgent
 	}
+	names := ExecutionAgents
+	if len(choices) > 0 {
+		names = choices[0]
+	}
 	provided := make(map[string]bool, len(ExecutionTiers))
 	for _, tier := range ExecutionTiers {
 		if _, exists := obj[tier]; !exists {
 			continue
-		}
-		names := ExecutionAgents
-		if len(choices) > 0 {
-			names = choices[0]
 		}
 		agent, err := validateAgentRef(obj[tier], names, "kanban_agents."+tier)
 		if err != nil {
@@ -435,21 +400,13 @@ func validateKanbanAgents(raw any, defaultAgent string, choices ...[]string) (ma
 	return agents, nil
 }
 
-// KanbanAgentFor picks the execution agent for an execution tier; an unknown tier is rejected.
 func KanbanAgentFor(cfg *Config, tier string) (string, error) {
-	if cfg == nil || cfg.KanbanAgents == nil {
-		return "", configErrorf("tiers.unknown_execution_tier", tier)
-	}
-	if !slices.Contains(ExecutionTiers, tier) {
+	if cfg == nil || cfg.KanbanAgents == nil || !slices.Contains(ExecutionTiers, tier) {
 		return "", configErrorf("tiers.unknown_execution_tier", tier)
 	}
 	return cfg.KanbanAgents[tier], nil
 }
 
-// KanbanAgentsInUse lists the execution agents bound to execution tiers,
-// deduplicated in display order (frontier, hard, standard, routine).
-// kander config kanban-model lines and the Options summary use this set so a
-// Chat-only agent is not labeled as a kanban model.
 func KanbanAgentsInUse(cfg *Config) []string {
 	seen := map[string]struct{}{}
 	var out []string
@@ -464,29 +421,14 @@ func KanbanAgentsInUse(cfg *Config) []string {
 	return out
 }
 
-// ExecutionAgentsInUse lists the execution agents that will actually be launched,
-// deduplicated in execution tier display order, then the Chat Agent when it is
-// not already in that set. Doctor uses this inventory only for configured-agent
-// availability checks; the rules integration coverage set lives in
-// internal/install (IntegrationAgents).
 func ExecutionAgentsInUse(cfg *Config) []string {
 	out := KanbanAgentsInUse(cfg)
-	seen := map[string]struct{}{}
-	for _, agent := range out {
-		seen[agent] = struct{}{}
-	}
-	if chat := ChatAgentFor(cfg); chat != "" {
-		if _, ok := seen[chat]; !ok {
-			out = append(out, chat)
-		}
+	if chat := ChatAgentFor(cfg); chat != "" && !slices.Contains(out, chat) {
+		out = append(out, chat)
 	}
 	return out
 }
 
-// sharedOnlyModelKeys names the tier models that a saved kanban entry leaves out
-// (with no adjacent tier providing one) while it writes the legacy shared model.
-// Their built-in defaults must stay empty, so that KanbanModelFor falls back to
-// the shared value.
 func sharedOnlyModelKeys(saved map[string]any) []string {
 	if shared, _ := saved["model"].(string); shared == "" {
 		return nil
@@ -497,13 +439,7 @@ func sharedOnlyModelKeys(saved map[string]any) []string {
 	}
 	var keys []string
 	for _, tier := range ExecutionTiers {
-		if hasKey(tier + "_model") {
-			continue
-		}
-		if tier == "routine" && hasKey("standard_model") {
-			continue
-		}
-		if tier == "frontier" && hasKey("hard_model") {
+		if hasKey(tier+"_model") || (tier == "routine" && hasKey("standard_model")) || (tier == "frontier" && hasKey("hard_model")) {
 			continue
 		}
 		keys = append(keys, tier+"_model")
@@ -512,123 +448,91 @@ func sharedOnlyModelKeys(saved map[string]any) []string {
 }
 
 func validateModels(raw any) (Models, error) {
-	models := DefaultModels()
-	names := AgentNames()
-	reviewNames := ReviewAgentNames()
+	models, schema := defaultModelsAndSchema()
 	obj, ok := raw.(map[string]any)
 	if !ok {
 		return Models{}, configErrorf("config.models_must_be_a_json_object")
 	}
 	models.Chat = map[string]map[string]string{}
-	sections := []struct {
-		name string
-		// agents lists the keys allowed in this section: the first two sections use agent names, review_roles uses review role names.
-		agents []string
-		dest   map[string]map[string]string
-		// When allowEmpty is true the values of this section may be empty strings; review_roles uses an empty string to mean inherit.
-		allowEmpty bool
-	}{
-		{"kanban", names, models.Kanban, false},
-		{"review", reviewNames, models.Review, false},
-		{"review_roles", ReviewRoles, models.ReviewRoles, true},
-	}
-	for _, section := range sections {
-		providedRaw, exists := obj[section.name]
+
+	sectionObj := func(name string) (map[string]any, bool, error) {
+		rawSec, exists := obj[name]
 		if !exists {
-			continue
+			return nil, false, nil
 		}
-		provided, ok := providedRaw.(map[string]any)
+		sec, ok := rawSec.(map[string]any)
 		if !ok {
-			return Models{}, configErrorf(
-				"config.models_must_be_a_json_object_2", section.name,
-			)
+			return nil, false, configErrorf("config.models_must_be_a_json_object_2", name)
 		}
-		if section.name == "review_roles" {
-			folded, err := validateAndFoldReviewRoleModels(provided)
-			if err != nil {
-				return Models{}, err
-			}
-			for role, entry := range folded {
-				fields := section.dest[role]
-				for field, text := range entry {
-					fields[field] = text
+		return sec, true, nil
+	}
+
+	if provided, exists, err := sectionObj("kanban"); err != nil {
+		return Models{}, err
+	} else if exists {
+		err := validateAgentModelSection("kanban", provided, schema.kanban, true,
+			func(agent string) map[string]string { return models.Kanban[agent] },
+			func(_ string, entry map[string]any, fields map[string]string) {
+				has := func(key string) bool {
+					_, ok := entry[key]
+					return ok
 				}
-			}
-			continue
-		}
-		allowed := map[string]struct{}{}
-		for _, agent := range section.agents {
-			allowed[agent] = struct{}{}
-		}
-		for agent, entryRaw := range provided {
-			// An agent this version does not know keeps its entry in the file; see scanIgnored.
-			if _, ok := allowed[agent]; !ok {
-				continue
-			}
-			entry, ok := entryRaw.(map[string]any)
-			if !ok {
-				return Models{}, configErrorf(
-					"config.models_must_be_a_json_object_3", section.name, agent,
-				)
-			}
-			fields := section.dest[agent]
-			providedFields := make(map[string]bool, len(entry))
-			for field, value := range entry {
-				if _, known := fields[field]; !known {
-					continue
-				}
-				text, ok := value.(string)
-				_, modelID := modelIDFields[field]
-				if section.allowEmpty {
-					modelID = true
-				}
-				// An empty kanban effort is the CLI default: the launch drops the flag.
-				// The review runner replaces an empty effort, so review keeps rejecting it.
-				emptyAllowed := text == "" && section.name == "kanban"
-				if !ok || (!modelID && !emptyAllowed && strings.TrimSpace(text) == "") {
-					kind := Text("config.non_empty_string")
-					if modelID {
-						kind = Text("config.string")
-					}
-					return Models{}, configErrorf(
-						"config.models_must_be_a", section.name, agent, field, kind,
-					)
-				}
-				if strings.ContainsAny(text, "\n\r\x00") {
-					return Models{}, configErrorf(
-						"config.models_must_not_contain_line_breaks_or_nul", section.name, agent, field,
-					)
-				}
-				if section.name == "review_roles" && strings.HasSuffix(field, "_agent") && text != "" && !ValidAgentName(text) {
-					return Models{}, agentDefinitionError("models.review_roles."+agent+"."+field, Text("config.agent_name"))
-				}
-				fields[field] = text
-				providedFields[field] = true
-			}
-			if section.name == "kanban" {
 				for _, suffix := range []string{"_model", "_effort"} {
-					if _, known := fields["routine"+suffix]; known && !providedFields["routine"+suffix] && providedFields["standard"+suffix] {
+					if _, known := fields["routine"+suffix]; known && !has("routine"+suffix) && has("standard"+suffix) {
 						fields["routine"+suffix] = fields["standard"+suffix]
 					}
-					if _, known := fields["frontier"+suffix]; known && !providedFields["frontier"+suffix] && providedFields["hard"+suffix] {
+					if _, known := fields["frontier"+suffix]; known && !has("frontier"+suffix) && has("hard"+suffix) {
 						fields["frontier"+suffix] = fields["hard"+suffix]
 					}
 				}
-			}
-			// An agent without a shared model field ignores the saved key.
-			if _, shared := fields["model"]; shared && section.name == "kanban" {
-				for _, key := range sharedOnlyModelKeys(entry) {
-					fields[key] = ""
+				if _, shared := fields["model"]; shared {
+					for _, key := range sharedOnlyModelKeys(entry) {
+						fields[key] = ""
+					}
 				}
-			}
+			},
+		)
+		if err != nil {
+			return Models{}, err
 		}
 	}
-	if providedRaw, exists := obj["chat"]; exists {
-		provided, ok := providedRaw.(map[string]any)
-		if !ok {
-			return Models{}, configErrorf("config.models_must_be_a_json_object_2", "chat")
+
+	if provided, exists, err := sectionObj("review"); err != nil {
+		return Models{}, err
+	} else if exists {
+		err := validateAgentModelSection("review", provided, schema.review, false,
+			func(agent string) map[string]string { return models.Review[agent] },
+			nil,
+		)
+		if err != nil {
+			return Models{}, err
 		}
-		chat, err := validateChatModels(provided, names)
+	}
+
+	if provided, exists, err := sectionObj("review_roles"); err != nil {
+		return Models{}, err
+	} else if exists {
+		folded, err := validateAndFoldReviewRoleModels(provided)
+		if err != nil {
+			return Models{}, err
+		}
+		for role, entry := range folded {
+			maps.Copy(models.ReviewRoles[role], entry)
+		}
+	}
+
+	if provided, exists, err := sectionObj("chat"); err != nil {
+		return Models{}, err
+	} else if exists {
+		chat := make(map[string]map[string]string, len(provided))
+		err := validateAgentModelSection("chat", provided, schema.chat, true,
+			func(agent string) map[string]string {
+				fields := map[string]string{}
+				chat[agent] = fields
+				return fields
+			},
+			nil,
+		)
 		if err != nil {
 			return Models{}, err
 		}
@@ -637,16 +541,14 @@ func validateModels(raw any) (Models, error) {
 	return models, nil
 }
 
-func validateInteger(value any, name string, min, max int) (int, error) {
+func validateInteger(value any, name string, minVal, maxVal int) (int, error) {
 	number, ok := value.(json.Number)
 	if !ok {
 		return 0, configErrorf("config.must_be_an_integer", name)
 	}
 	parsed, err := number.Int64()
-	if err != nil || parsed < int64(min) || parsed > int64(max) {
-		return 0, configErrorf(
-			"config.must_be_an_integer_from_to", name, min, max,
-		)
+	if err != nil || parsed < int64(minVal) || parsed > int64(maxVal) {
+		return 0, configErrorf("config.must_be_an_integer_from_to", name, minVal, maxVal)
 	}
 	return int(parsed), nil
 }
@@ -656,10 +558,8 @@ func validateTUI(raw any) (TUI, error) {
 	if !ok {
 		return TUI{}, configErrorf("config.tui_must_be_a_json_object")
 	}
-	// A section that holds only keys this version does not know, such as a project
-	// overlay that sets a newer tui key over a scope file without a tui section, is
-	// the same as no section: it must not fail on the missing required keys.
-	if known := jsonKeys(reflect.TypeOf(TUI{})); len(obj) > 0 && !slices.ContainsFunc(slices.Collect(maps.Keys(obj)), func(key string) bool { return containsKey(known, key) }) {
+
+	if len(obj) > 0 && !hasKnownKey(obj, tuiKnownKeys) {
 		return DefaultTUI(), nil
 	}
 	columns, err := validateInteger(obj["columns"], "tui.columns", MinTUIColumns, MaxTUIColumns)
@@ -679,10 +579,8 @@ func validateTUI(raw any) (TUI, error) {
 		return TUI{}, configErrorf("config.tui_single_must_be_a_boolean")
 	}
 	compact := false
-	if raw, exists := obj["compact"]; exists {
-		var ok bool
-		compact, ok = raw.(bool)
-		if !ok {
+	if rawVal, exists := obj["compact"]; exists {
+		if compact, ok = rawVal.(bool); !ok {
 			return TUI{}, configErrorf("config.tui_compact_must_be_a_boolean")
 		}
 	}
@@ -704,10 +602,6 @@ func validateTUI(raw any) (TUI, error) {
 	}, nil
 }
 
-// validateAutoVariantTheme reads an optional "auto" variant key: a missing key
-// keeps the built-in default so older configs stay valid, while a present key
-// must name a concrete theme. The light/dark family is not checked here, so a
-// hand-edited cross-family choice is honored.
 func validateAutoVariantTheme(obj map[string]any, key, fallback string) (string, error) {
 	raw, exists := obj[key]
 	if !exists {
@@ -716,60 +610,51 @@ func validateAutoVariantTheme(obj map[string]any, key, fallback string) (string,
 	return validateChoice(raw, NamedTUIThemes(), "tui."+key)
 }
 
-// NamedTUIThemes lists the concrete themes, that is TUIThemes without "auto".
 func NamedTUIThemes() []string {
 	return slices.DeleteFunc(slices.Clone(TUIThemes), func(name string) bool { return name == "auto" })
 }
 
-func asObject(raw any) (map[string]any, bool) {
-	obj, ok := raw.(map[string]any)
-	return obj, ok
-}
-
 func schemaVersionOf(raw any) any {
-	switch v := raw.(type) {
-	case json.Number:
+	if v, ok := raw.(json.Number); ok {
 		if i, err := v.Int64(); err == nil {
 			return int(i)
 		}
 		return v.String()
-	default:
-		return v
 	}
+	return raw
 }
 
-// Validate checks and completes the schema; an unknown scale or an illegal agent is rejected.
+func optionalSection[T any](obj map[string]any, key string, fallback T, validate func(any) (T, error)) (T, error) {
+	raw, exists := obj[key]
+	if !exists {
+		return fallback, nil
+	}
+	return validate(raw)
+}
+
 func Validate(raw any) (*Config, error) {
 	return validateWithLaunchers(raw, LauncherNames)
 }
 
-// validateWithLaunchers is Validate with the launcher checked against the
-// names that launchers returns.
 func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
 	}
-	// Accept and drop retired keys (install_rules, rules) without failing or reporting them as ignored.
+
 	obj = withoutRetiredKeys(obj)
-	// Fold legacy large/small execution tier keys into the four difficulty tiers.
+
 	obj = withoutLegacyExecutionTierKeys(obj)
 	if schemaVersionOf(obj["schema_version"]) != SchemaVersion {
-		return nil, configErrorf(
-			"config.unsupported_schema_version_only_is_supported", obj["schema_version"], SchemaVersion,
-		)
+		return nil, configErrorf("config.unsupported_schema_version_only_is_supported", obj["schema_version"], SchemaVersion)
 	}
 	welcome, ok := obj["welcome_complete"].(bool)
 	if !ok {
 		return nil, configErrorf("config.welcome_complete_must_be_a_boolean")
 	}
-	var hostSettings map[string]AgentHostSettings
-	var err error
-	if raw, exists := obj["agents"]; exists {
-		hostSettings, err = agentHostEntries(raw)
-		if err != nil {
-			return nil, err
-		}
+	hostSettings, err := optionalSection(obj, "agents", map[string]AgentHostSettings(nil), agentHostEntries)
+	if err != nil {
+		return nil, err
 	}
 	names := AgentNames()
 	kanbanAgent, err := validateAgentRef(obj["kanban_agent"], names, "kanban_agent")
@@ -777,9 +662,8 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 		return nil, err
 	}
 	var kanbanAgents map[string]string
-	if _, exists := obj["kanban_agents"]; exists {
-		kanbanAgents, err = validateKanbanAgents(obj["kanban_agents"], kanbanAgent, names)
-		if err != nil {
+	if rawKA, exists := obj["kanban_agents"]; exists {
+		if kanbanAgents, err = validateKanbanAgents(rawKA, kanbanAgent, names); err != nil {
 			return nil, err
 		}
 	} else {
@@ -788,12 +672,11 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 			kanbanAgents[tier] = kanbanAgent
 		}
 	}
-	chatAgent := ""
-	if _, exists := obj["chat_agent"]; exists {
-		chatAgent, err = validateAgentRef(obj["chat_agent"], names, "chat_agent")
-		if err != nil {
-			return nil, err
-		}
+	chatAgent, err := optionalSection(obj, "chat_agent", "", func(v any) (string, error) {
+		return validateAgentRef(v, names, "chat_agent")
+	})
+	if err != nil {
+		return nil, err
 	}
 	launcher, err := validateLauncherIn(obj["launcher"], launchers)
 	if err != nil {
@@ -812,114 +695,79 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 	if err != nil {
 		return nil, err
 	}
-	var stages map[string]map[string]string
-	if _, exists := obj["review_stages"]; exists {
-		stages, err = validateReviewStages(obj["review_stages"])
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		stages = DefaultReviewStages()
-	}
-	reviewMode := DefaultReviewMode()
-	if _, exists := obj["review_mode"]; exists {
-		if reviewMode, err = validateReviewMode(obj["review_mode"]); err != nil {
-			return nil, err
-		}
-	}
-	var combinedReview map[string]map[string]string
-	if raw, exists := obj["combined_review"]; exists {
-		combinedReview, err = validateCombinedReview(raw, reviewNames)
-		if err != nil {
-			return nil, err
-		}
-	}
-	var models Models
-	if _, exists := obj["models"]; exists {
-		models, err = validateModels(obj["models"])
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		models = DefaultModels()
-	}
-	tui := DefaultTUI()
-	if _, exists := obj["tui"]; exists {
-		tui, err = validateTUI(obj["tui"])
-		if err != nil {
-			return nil, err
-		}
-	}
-	issue := DefaultIssue()
-	if _, exists := obj["issue"]; exists {
-		issue, err = validateIssue(obj["issue"])
-		if err != nil {
-			return nil, err
-		}
-	}
-	var server Server
-	if _, exists := obj["server"]; exists {
-		if server, err = validateServer(obj["server"]); err != nil {
-			return nil, err
-		}
-	}
-	var project Project
-	if _, exists := obj["project"]; exists {
-		if project, err = validateProject(obj["project"]); err != nil {
-			return nil, err
-		}
-	}
-	var host Host
-	if _, exists := obj["host"]; exists {
-		if host, err = validateHost(obj["host"]); err != nil {
-			return nil, err
-		}
-	}
-	git := DefaultGit()
-	if _, exists := obj["git"]; exists {
-		git, err = validateGit(obj["git"])
-		if err != nil {
-			return nil, err
-		}
-	}
-	languageRaw, hasLanguage := obj["language"]
-	if !hasLanguage {
-		languageRaw = "en"
-	}
-	language, err := validateChoice(languageRaw, Languages, "language")
+	stages, err := optionalSection(obj, "review_stages", DefaultReviewStages(), validateReviewStages)
 	if err != nil {
 		return nil, err
 	}
-	agentLanguageRaw, hasAgentLanguage := obj["agent_language"]
-	if !hasAgentLanguage {
-		agentLanguageRaw = DefaultAgentLanguage(language)
+	reviewMode, err := optionalSection(obj, "review_mode", DefaultReviewMode(), validateReviewMode)
+	if err != nil {
+		return nil, err
 	}
-	agentLanguage, err := validateAgentLanguage(agentLanguageRaw)
+	combinedReview, err := optionalSection(obj, "combined_review", map[string]map[string]string(nil), func(v any) (map[string]map[string]string, error) {
+		return validateCombinedReview(v, reviewNames)
+	})
+	if err != nil {
+		return nil, err
+	}
+	models, err := optionalSection(obj, "models", DefaultModels(), validateModels)
+	if err != nil {
+		return nil, err
+	}
+	tui, err := optionalSection(obj, "tui", DefaultTUI(), validateTUI)
+	if err != nil {
+		return nil, err
+	}
+	issue, err := optionalSection(obj, "issue", DefaultIssue(), validateIssue)
+	if err != nil {
+		return nil, err
+	}
+	server, err := optionalSection(obj, "server", Server{}, validateServer)
+	if err != nil {
+		return nil, err
+	}
+	project, err := optionalSection(obj, "project", Project{}, validateProject)
+	if err != nil {
+		return nil, err
+	}
+	host, err := optionalSection(obj, "host", Host{}, validateHost)
+	if err != nil {
+		return nil, err
+	}
+	git, err := optionalSection(obj, "git", DefaultGit(), validateGit)
+	if err != nil {
+		return nil, err
+	}
+	language, err := optionalSection(obj, "language", "en", func(v any) (string, error) {
+		return validateChoice(v, Languages, "language")
+	})
+	if err != nil {
+		return nil, err
+	}
+	agentLanguage, err := optionalSection(obj, "agent_language", DefaultAgentLanguage(language), validateAgentLanguage)
 	if err != nil {
 		return nil, err
 	}
 	cfg := &Config{
-		SchemaVersion:   SchemaVersion,
-		WelcomeComplete: welcome,
-		KanbanAgent:     kanbanAgent,
-		KanbanAgents:    kanbanAgents,
-		ChatAgent:       chatAgent,
-		Launcher:        launcher,
-		Reviewers:       reviewers,
-		ReviewStages:    stages,
-		ReviewMode:      reviewMode,
-		CombinedReview:  combinedReview,
-		Models:          models,
-		TUI:             tui,
-		Issue:           issue,
-		Server:          server,
-		Project:         project,
-		Host:            host,
-		Git:             git,
-		Language:        language,
-		AgentLanguage:   agentLanguage,
-		Agents:          hostSettings,
-
+		SchemaVersion:          SchemaVersion,
+		WelcomeComplete:        welcome,
+		KanbanAgent:            kanbanAgent,
+		KanbanAgents:           kanbanAgents,
+		ChatAgent:              chatAgent,
+		Launcher:               launcher,
+		Reviewers:              reviewers,
+		ReviewStages:           stages,
+		ReviewMode:             reviewMode,
+		CombinedReview:         combinedReview,
+		Models:                 models,
+		TUI:                    tui,
+		Issue:                  issue,
+		Server:                 server,
+		Project:                project,
+		Host:                   host,
+		Git:                    git,
+		Language:               language,
+		AgentLanguage:          agentLanguage,
+		Agents:                 hostSettings,
 		ExtendedLaunchTimeouts: extendedTimeouts,
 	}
 	cfg.Ignored = scanIgnored(obj)
@@ -928,36 +776,11 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 }
 
 func ValidateJSON(data []byte) (*Config, error) {
-	raw, err := decodeJSON(data)
+	tree, err := parseJSONTree(data)
 	if err != nil {
 		return nil, err
 	}
-	return Validate(raw)
-}
-
-func decodeJSON(data []byte) (any, error) {
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.UseNumber()
-	var raw any
-	if err := dec.Decode(&raw); err != nil {
-		return nil, err
-	}
-	if dec.More() {
-		return nil, configErrorf("config.config_contains_trailing_json")
-	}
-	return raw, nil
-}
-
-func sorted(values []string) []string {
-	out := append([]string(nil), values...)
-	for i := 0; i < len(out); i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j] < out[i] {
-				out[i], out[j] = out[j], out[i]
-			}
-		}
-	}
-	return out
+	return Validate(tree.toAny())
 }
 
 func expandUser(path string) string {

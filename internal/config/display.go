@@ -1,33 +1,20 @@
 package config
 
 import (
-	"reflect"
+	"cmp"
+	"fmt"
 	"slices"
+	"strings"
 )
 
-// LayeredConfig is what one read of the layers gives kander config.
 type LayeredConfig struct {
-	// Loaded is the configuration as Load returns it.
 	Loaded *Config
-	// Display is the configuration kander config shows: the reference configuration of
-	// docs/config-forward-compat.md, the same layers without the content this version ignores.
+
 	Display *Config
-	// Language is the language the merged layers save explicitly, or "" when they save none.
+
 	Language string
 }
 
-// LoadWithDisplay reads the scope file and the project overlay once and returns the loaded
-// configuration, the one to show and the saved language. An unusable agents entry and the keys of
-// a newer version stay out of what is shown, so the built-in agent the entry took out of service
-// shows with its models again, and a role that names an agent this version does not know shows
-// what the other layer or the default gives it. Loaded stays as Load returns it, because saving
-// keeps all of that; kander config reports what it hid as notices.
-//
-// The reference configuration has no definition for layers whose restored settings the loader
-// rejects: a built-in agent that an unusable entry took out of service comes back with models
-// values this version cannot read. Those layers load, so the command shows the loaded
-// configuration instead of failing. No combination of the generated test reaches this branch.
-// The saved language is bound for the messages of this process, as BindEffectiveLanguage does.
 func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 	layers, err := readLayers("", missingOK)
 	if err != nil {
@@ -37,20 +24,17 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 	if err != nil {
 		return LayeredConfig{}, err
 	}
-	// The messages that validation renders (the reason of an unusable entry) use the bound
-	// language, so the layers are validated once more after the saved language is bound; the
-	// files are not read again.
-	language := explicitConfigLanguage(merged)
+
+	language := explicitConfigLanguageTree(merged)
 	bindLanguage(language)
-	if layers.scopeConfig, err = Validate(cloneRawObjectDeep(layers.scope)); err != nil {
+	if layers.scopeConfig, err = Validate(layers.scopeMap()); err != nil {
 		return LayeredConfig{}, err
 	}
-	loaded, merged, err := layers.effective()
+	loaded, _, err := layers.effective()
 	if err != nil {
 		return LayeredConfig{}, err
 	}
-	// The project policy covers both: the loaded configuration and the one shown hold the
-	// same policy values, and the display carries the same policy state.
+
 	display, err := layers.reference(loaded)
 	loaded = layers.withPolicy(loaded)
 	if err != nil {
@@ -66,140 +50,343 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 	return LayeredConfig{Loaded: loaded, Display: display, Language: language}, nil
 }
 
-// reference builds the reference configuration of the layers. The loader already ignores the
-// keys it does not know, so they stay in the copies; only the three kinds of content that
-// change a setting are taken out, each one from the layer that holds it:
-//
-//  1. an unusable agents entry, from every layer that holds it;
-//  2. a role key that names an agent this version does not know;
-//  3. the keys this version does not know in an agents entry, which empties a section or an
-//     entry that held only such keys;
-//
-// and a section the loader requires keys of is dropped from both layers when neither layer holds
-// one of its keys (dropUnfilledSections). The steps run once, in this order, and one validation sits between rules 1 and 2 because
-// whether an agent is known depends on the entries that remain. The layers are not modified.
 func (l layerDocuments) reference(loaded *Config) (*Config, error) {
-	scope := cloneRawObjectDeep(l.scope)
-	DropRetiredKeys(scope)
-	layers := []map[string]any{scope}
-	var overlay map[string]any
-	if l.overlay != nil {
-		overlay = cloneRawObjectDeep(l.overlay)
-		DropRetiredKeys(overlay)
+	scopeDoc, err := l.scopeDoc()
+	if err != nil {
+		return nil, err
+	}
+	scope := scopeDoc.clone()
+	dropRetiredTreeKeys(scope)
+	layers := []*jsonTree{scope}
+	overlayDoc, err := l.overlayDoc()
+	if err != nil {
+		return nil, err
+	}
+	var overlay *jsonTree
+	if overlayDoc != nil {
+		overlay = overlayDoc.clone()
+		dropRetiredTreeKeys(overlay)
 		layers = append(layers, overlay)
 	}
 	for _, layer := range layers {
-		dropUnknownRoles(layer)
-		pruneAgentEntries(layer)
+		dropUnknownRolesTree(layer)
+		pruneAgentEntriesTree(layer)
 	}
-	dropUnfilledSections(layers)
-	// The scope file requires kanban_agent, so the default agent stands in for an unknown one;
-	// the overlay's key is removed like the other roles.
-	if name, ok := scope["kanban_agent"].(string); ok && !HasAgent(name) {
-		scope["kanban_agent"] = defaultAgentName()
+	dropUnfilledSectionsTree(layers)
+
+	if name, ok := scope.stringAt("kanban_agent"); ok && !HasAgent(name) {
+		scope.setKey("kanban_agent", newStringTree(defaultAgentName()))
 	}
-	if name, ok := overlay["kanban_agent"].(string); ok && !HasAgent(name) {
-		delete(overlay, "kanban_agent")
+	if overlay != nil {
+		if name, ok := overlay.stringAt("kanban_agent"); ok && !HasAgent(name) {
+			overlay.deleteKey("kanban_agent")
+		}
 	}
-	display, _, err := validateLayers(scope, overlay)
+	display, _, err := validateLayerTreesWith(scope, overlay, LauncherNames)
 	return display, err
 }
 
-// dropUnknownRoles removes from one layer the role keys that name an agent the
-// active registry does not have: the task scales of kanban_agents, chat_agent
-// and the reviewer roles under their own names (PM and QA are removed as PM and
-// QA, before they fold into PMQA). kanban_agent is left to the caller, because
-// the scope file requires it.
-func dropUnknownRoles(layer map[string]any) {
-	unknown := func(value any) bool {
-		name, ok := value.(string)
+func dropUnknownRolesTree(layer *jsonTree) {
+	unknown := func(node *jsonTree) bool {
+		if node == nil {
+			return false
+		}
+		name, ok := node.scalar.(string)
 		return ok && name != "" && !HasAgent(name)
 	}
-	if unknown(layer["chat_agent"]) {
-		delete(layer, "chat_agent")
+	if node, ok := layer.get("chat_agent"); ok && unknown(node) {
+		layer.deleteKey("chat_agent")
 	}
-	if agents, ok := layer["kanban_agents"].(map[string]any); ok {
+	if agents, ok := layer.get("kanban_agents"); ok && agents.kind == '{' {
 		for _, tier := range ExecutionTiers {
-			if unknown(agents[tier]) {
-				delete(agents, tier)
+			if node, exists := agents.get(tier); exists && unknown(node) {
+				agents.deleteKey(tier)
 			}
 		}
 		for _, scale := range TaskScales {
-			if unknown(agents[scale]) {
-				delete(agents, scale)
+			if node, exists := agents.get(scale); exists && unknown(node) {
+				agents.deleteKey(scale)
 			}
 		}
 	}
-	// The merge reads reviewers in the two-scale form, so a flat legacy object is read that way.
-	if err := normalizeReviewersField(layer); err != nil {
+
+	if err := reviewersSpec.normalizeTreeField(layer); err != nil {
 		return
 	}
-	reviewers, _ := layer["reviewers"].(map[string]any)
+	reviewers, ok := layer.get("reviewers")
+	if !ok || reviewers.kind != '{' {
+		return
+	}
 	for _, scale := range TaskScales {
-		roles, ok := reviewers[scale].(map[string]any)
-		if !ok {
+		roles, ok := reviewers.get(scale)
+		if !ok || roles.kind != '{' {
 			continue
 		}
 		for _, role := range historicalReviewRoles {
-			if unknown(roles[role]) {
-				delete(roles, role)
+			if node, exists := roles.get(role); exists && unknown(node) {
+				roles.deleteKey(role)
 			}
 		}
 	}
 }
 
-// pruneAgentEntries reduces the agents entries of one layer to the keys
-// AgentHostSettings knows. An entry that was not empty and has nothing left is
-// removed from the layer.
-func pruneAgentEntries(layer map[string]any) {
-	agents, ok := layer["agents"].(map[string]any)
-	if !ok {
+func pruneAgentEntriesTree(layer *jsonTree) {
+	agents, ok := layer.get("agents")
+	if !ok || agents.kind != '{' {
 		return
 	}
-	for name, entry := range agents {
-		fields, ok := entry.(map[string]any)
-		if !ok {
+	for _, name := range slices.Clone(agents.keys) {
+		fields := agents.attrs[name]
+		if fields == nil || fields.kind != '{' {
 			continue
 		}
-		pruned, _ := pruneToStruct(fields, reflect.TypeFor[AgentHostSettings]()).(map[string]any)
-		if len(pruned) == 0 && len(fields) > 0 {
-			delete(agents, name)
-			continue
+		origLen := len(fields.keys)
+		for _, key := range slices.Clone(fields.keys) {
+			if !containsKey(hostSettingKeys, key) {
+				fields.deleteKey(key)
+			}
 		}
-		agents[name] = pruned
+		if len(fields.keys) == 0 && origLen > 0 {
+			agents.deleteKey(name)
+		}
 	}
 }
 
-// section is a section of the layers the loader does not accept empty, with the keys it knows.
-type section struct {
-	path  []string
-	known map[string]struct{}
-}
-
-// dropUnfilledSections removes from the layers the sections the loader does not accept empty
-// (tui) when no layer holds one of their keys.
-func dropUnfilledSections(layers []map[string]any) {
-	sections := []section{{[]string{"tui"}, jsonKeys(reflect.TypeFor[TUI]())}}
-	for _, s := range slices.Backward(sections) {
-		filled := slices.ContainsFunc(layers, func(layer map[string]any) bool {
-			value, _ := OverlayGet(layer, s.path...)
-			obj, _ := value.(map[string]any)
-			for key := range obj {
-				if containsKey(s.known, key) {
-					return true
-				}
+func dropUnfilledSectionsTree(layers []*jsonTree) {
+	for _, sec := range structSections {
+		if !sec.requiresKnownKey {
+			continue
+		}
+		filled := false
+		for _, layer := range layers {
+			if obj, ok := layer.get(sec.name); ok && hasKnownTreeKey(obj, sec.known) {
+				filled = true
+				break
 			}
-			return false
-		})
+		}
 		if filled {
 			continue
 		}
 		for _, layer := range layers {
-			if parent, ok := OverlayGet(layer, s.path[:len(s.path)-1]...); ok {
-				if obj, ok := parent.(map[string]any); ok {
-					delete(obj, s.path[len(s.path)-1])
-				}
-			}
+			layer.deleteKey(sec.name)
 		}
 	}
+}
+
+func FormatLanguageSummary(language string) string {
+	labels, ok := languageLabels[language]
+	if !ok {
+		return language
+	}
+	return Text(labels)
+}
+
+func FormatKanbanAgentsSummary(cfg *Config) string {
+	agents := cfg.KanbanAgents
+	unique := map[string]struct{}{}
+	for _, tier := range ExecutionTierDisplayOrder {
+		unique[agents[tier]] = struct{}{}
+	}
+	if len(unique) == 1 {
+		return agents[ExecutionTierDisplayOrder[0]]
+	}
+	parts := make([]string, 0, len(ExecutionTierDisplayOrder))
+	for _, tier := range ExecutionTierDisplayOrder {
+		parts = append(parts, Text("tiers."+tier)+" "+agents[tier])
+	}
+	return strings.Join(parts, " / ")
+}
+
+func KanbanModelFor(entry map[string]string, tier string) string {
+	return cmp.Or(entry[tier+"_model"], entry["model"])
+}
+
+func KanbanEffortFor(entry map[string]string, tier string) string {
+	return entry[tier+"_effort"]
+}
+
+func FormatKanbanModelSummary(cfg *Config, agent string, entry map[string]string) string {
+	cliDefault := Text("config.cli_default")
+	supportsEffort := AgentSupportsEffort(agent)
+	parts := make([]string, 0, len(ExecutionTierDisplayOrder))
+	for _, tier := range ExecutionTierDisplayOrder {
+		model := cmp.Or(KanbanModelFor(entry, tier), cliDefault)
+		label := Text("tiers." + tier)
+		if !supportsEffort {
+			parts = append(parts, fmt.Sprintf("%s %s", label, model))
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s %s (%s)", label, model, KanbanEffortFor(entry, tier)))
+	}
+	return strings.Join(parts, " / ")
+}
+
+func FormatReviewModelSummary(entry map[string]string) string {
+	if _, ok := entry["effort"]; !ok {
+		return formatModelEffort(entry["model"], "")
+	}
+	return formatModelEffort(entry["model"], entry["effort"])
+}
+
+func formatModelEffort(model, effort string) string {
+	if model == "" {
+		model = Text("config.cli_default")
+	}
+	if effort == "" {
+		return model
+	}
+	return fmt.Sprintf("%s (%s)", model, effort)
+}
+
+func formatReviewRoleModes(stages map[string]string) string {
+	parts := make([]string, 0, len(ReviewRoles))
+	for _, role := range ReviewRoles {
+		parts = append(parts, role+"="+stages[role])
+	}
+	return strings.Join(parts, " ")
+}
+
+func formatReviewerRoleLine(cfg *Config, scale, role string) string {
+	reviewer := ReviewerFor(cfg, scale, role)
+	model, effort := ReviewModelFor(cfg, reviewer, role, scale)
+	return role + ": " + reviewer + " " + formatModelEffort(model, effort)
+}
+
+func FormatReviewersSummary(cfg *Config) []string {
+	var lines []string
+	for _, role := range ReviewRoles {
+		large := formatReviewerRoleLine(cfg, "large", role)
+		small := formatReviewerRoleLine(cfg, "small", role)
+		if large == small {
+			lines = append(lines, large)
+			continue
+		}
+		lines = append(lines,
+			Text("config.large")+" "+large,
+			Text("config.small")+" "+small,
+		)
+	}
+	for _, scale := range TaskScales {
+		if cfg.CombinedReview[scale]["agent"] != "" {
+			lines = append(lines, Text("config."+scale)+" "+formatReviewerRoleLine(cfg, scale, CombinedReviewRole))
+		}
+	}
+	return lines
+}
+
+func FormatReviewStagesSummary(stages map[string]map[string]string) []string {
+	large := formatReviewRoleModes(stages["large"])
+	small := formatReviewRoleModes(stages["small"])
+	if large == small {
+		return []string{large}
+	}
+	return []string{
+		Text("config.large") + ": " + large,
+		Text("config.small") + ": " + small,
+	}
+}
+
+func FormatConfigLines(cfg *Config, boardPath string) ([]string, error) {
+	return FormatConfigLinesFor(cfg, boardPath, ConfiguredLanguage())
+}
+
+func FormatConfigLinesFor(cfg *Config, boardPath, stored string, repositoryBinding ...string) ([]string, error) {
+	effective, err := Effective(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	binding := cmp.Or(cfg, effective)
+	status := Text("config.complete")
+	if !cfg.WelcomeComplete {
+		status = Text("config.incomplete")
+	}
+	var lines []string
+	overlayPath, overlayErr := OverlayPath("")
+	if overlayErr != nil {
+		return nil, overlayErr
+	}
+	if overlayPath != "" {
+		lines = append(lines, Text("config.overlay_file")+": "+overlayPath)
+	}
+	lines = append(lines, Text("config.welcome")+": "+status)
+	lines = append(lines, AgentWarnings()...)
+	lines = append(lines, Text("config.kanban_agent")+": "+FormatKanbanAgentsSummary(effective))
+	chatAgent := ChatAgentFor(effective)
+	lines = append(lines, Text("config.chat_agent")+": "+chatAgent)
+	lines = append(lines, Text("config.chat_model")+": "+FormatChatModelSummary(effective, chatAgent, effective.Models.Chat[chatAgent]))
+	lines = append(lines, Text("config.launcher")+": "+effective.Launcher)
+	lines = append(lines, Text("config.extended_launch_timeouts")+": "+FormatSwitch(effective.ExtendedLaunchTimeouts))
+	lines = append(lines, Text("config.executor_code_mode")+": "+FormatSwitch(ExecutorCodeMode(effective)))
+	inUse := KanbanAgentsInUse(effective)
+	for _, agent := range inUse {
+		entry := effective.Models.Kanban[agent]
+		label := ""
+		if len(inUse) > 1 {
+			label = " " + agent
+		}
+		lines = append(lines, Text("config.kanban_model")+label+": "+FormatKanbanModelSummary(effective, agent, entry))
+	}
+	lines = append(lines, FormatReviewersSummary(effective)...)
+	stageSummaries := FormatReviewStagesSummary(effective.ReviewStages)
+	if len(stageSummaries) == 1 {
+		lines = append(lines, Text("config.review_stages")+": "+stageSummaries[0])
+	} else {
+		for _, summary := range stageSummaries {
+			lines = append(lines, Text("config.review_stages")+" "+summary)
+		}
+	}
+	lines = append(lines, FormatReviewModeSummary(effective)...)
+	lines = append(lines, Text("config.issue_result_on_done")+": "+effective.Issue.ResultOnDone)
+	serverURL := ServerURL(binding)
+	if binding.Server.URL == "" {
+		serverURL += " (" + Text("config.server_default") + ")"
+	}
+	lines = append(lines, Text("config.server_url")+": "+serverURL)
+	lines = append(lines, Text("config.project_name")+": "+cmp.Or(binding.Project.Name, "-"))
+	lines = append(lines, Text("config.server_board_path")+": "+cmp.Or(boardPath, Text("config.server_board_unavailable")))
+	kind := "unbound"
+	if len(repositoryBinding) > 0 && repositoryBinding[0] != "" {
+		kind = repositoryBinding[0]
+	}
+	lines = append(lines, Text("config.repository_binding")+": "+kind)
+	lines = append(lines, Text("policy.config_line")+": "+FormatPolicyStatus(cfg.Policy.Status()))
+	lines = append(lines, Text("config.git_branch_mode")+": "+effective.Git.BranchMode)
+	language := cmp.Or(stored, ResolveLanguage())
+	lines = append(lines, Text("config.language")+": "+FormatLanguageSummary(language))
+	lines = append(lines, Text("config.agent_language")+": "+effective.AgentLanguage)
+	return lines, nil
+}
+
+func ReviewModelLines(cfg *Config, agent string) ([]string, error) {
+	effective, err := Effective(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if !HasReviewTemplate(agent) {
+		return nil, choiceError("agent", strings.Join(ReviewAgentNames(), ", "))
+	}
+	entry := effective.Models.Review[agent]
+	return []string{entry["model"], entry["effort"]}, nil
+}
+
+func ReviewStageLines(cfg *Config) ([]string, error) {
+	effective, err := Effective(cfg)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]string, 0, len(TaskScales)*len(ReviewRoles))
+	for _, scale := range TaskScales {
+		for _, role := range ReviewRoles {
+			lines = append(lines, effective.ReviewStages[scale][role])
+		}
+	}
+	return lines, nil
+}
+
+func FormatPolicyStatus(status PolicyStatus) string {
+	if status.Source == PolicySourceLocal {
+		return Text("policy.source_local")
+	}
+	return Text("policy.source_"+status.Source, status.Revision, status.Epoch)
 }

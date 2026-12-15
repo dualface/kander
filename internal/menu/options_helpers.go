@@ -1,14 +1,24 @@
 package menu
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
+
+var windowsOS = runtime.GOOS == "windows"
+
+func isWindowsOS() bool {
+	return windowsOS
+}
 
 func choicesWithCurrent(choices []Choice, current string) []Choice {
 	for _, item := range choices {
@@ -19,23 +29,10 @@ func choicesWithCurrent(choices []Choice, current string) []Choice {
 	unavailable := config.Text("menu.currently_unavailable")
 	label := agentLabels()[current]
 	if label == "" {
-		// An agent this version does not know has no label; show its name as written.
+
 		label = current
 	}
 	return append([]Choice{{Value: current, Label: label + " (" + unavailable + ")"}}, choices...)
-}
-
-func reviewStageChoices() []Choice {
-	labels := map[string]string{
-		"auto":     "menu.labels.auto",
-		"skip":     "menu.labels.skip",
-		"required": "menu.labels.required",
-	}
-	out := make([]Choice, 0, len(config.ReviewStageModes))
-	for _, mode := range config.ReviewStageModes {
-		out = append(out, Choice{Value: mode, Label: config.Text(labels[mode])})
-	}
-	return out
 }
 
 func languageChoices() []Choice {
@@ -46,8 +43,6 @@ func languageChoices() []Choice {
 	return out
 }
 
-// agentLanguageFixedChoices is the options-panel list for agent_language: each
-// stored code with the catalog ID of its label.
 var agentLanguageFixedChoices = []struct{ value, labelID string }{
 	{"en", "menu.agent_language_choice.en"},
 	{"zh-CN", "menu.agent_language_choice.zh_cn"},
@@ -59,9 +54,6 @@ var agentLanguageFixedChoices = []struct{ value, labelID string }{
 	{"de", "menu.agent_language_choice.de"},
 }
 
-// agentLanguageChoices returns the fixed list with labels in the current interface
-// language, appending the current stored value when it is outside the list so
-// hand-edited codes are not silently replaced; that value is labeled by its code.
 func agentLanguageChoices(current string) []Choice {
 	out := make([]Choice, 0, len(agentLanguageFixedChoices)+1)
 	for _, item := range agentLanguageFixedChoices {
@@ -101,7 +93,7 @@ func installTmux() bool {
 		warning(config.Text("menu.no_supported_package_manager_was_found_install_tmux_manually"))
 		return false
 	}
-	if selected[0] != "brew" && needsAdmin() {
+	if selected[0] != "brew" && os.Geteuid() > 0 {
 		sudo := lookPath("sudo")
 		if sudo == "" {
 			warning(config.Text("menu.installing_tmux_requires_administrator_privileges", strings.Join(selected, " ")))
@@ -136,34 +128,26 @@ func tmuxLauncherChoices() []Choice {
 	}
 }
 
+func optionalLauncherChoice(cfg *config.Config, executable, value, labelKey string) []Choice {
+	installed := lookPath(executable) != ""
+	if !installed && cfg.Launcher != value {
+		return nil
+	}
+	label := config.Text(labelKey)
+	if !installed {
+		label += config.Text("menu.not_currently_installed")
+	}
+	return []Choice{{Value: value, Label: label}}
+}
+
 func herdrLauncherChoices(cfg *config.Config) []Choice {
-	installed := lookPath(builtin.HerdrExecutable) != ""
-	if !installed && cfg.Launcher != builtin.Herdr {
-		return nil
-	}
-	label := config.Text("menu.new_tab_in_the_current_herdr_workspace")
-	if !installed {
-		label += config.Text("menu.not_currently_installed")
-	}
-	return []Choice{{Value: builtin.Herdr, Label: label}}
+	return optionalLauncherChoice(cfg, builtin.HerdrExecutable, builtin.Herdr, "menu.new_tab_in_the_current_herdr_workspace")
 }
 
-// luvusLauncherChoices offers luvus once installed, or keeps a configured
-// luvus visible with the not-installed note.
 func luvusLauncherChoices(cfg *config.Config) []Choice {
-	installed := lookPath(builtin.LuvusExecutable) != ""
-	if !installed && cfg.Launcher != builtin.Luvus {
-		return nil
-	}
-	label := config.Text("luvus.menu_choice")
-	if !installed {
-		label += config.Text("menu.not_currently_installed")
-	}
-	return []Choice{{Value: builtin.Luvus, Label: label}}
+	return optionalLauncherChoice(cfg, builtin.LuvusExecutable, builtin.Luvus, "luvus.menu_choice")
 }
 
-// windowsLauncherChoices leaves out tmux and luvus: native Windows has neither.
-// herdr has a native Windows build, so it is offered once installed.
 func windowsLauncherChoices(cfg *config.Config) []Choice {
 	choices := []Choice{{Value: direct.Console, Label: config.Text("menu.separate_windows_console")}}
 	choices = append(choices, herdrLauncherChoices(cfg)...)
@@ -174,43 +158,52 @@ func windowsLauncherChoices(cfg *config.Config) []Choice {
 	})
 }
 
+func mergeModelSection(dst, src map[string]map[string]string) {
+	for name, entry := range src {
+		if dst[name] == nil {
+			dst[name] = map[string]string{}
+		}
+		maps.Copy(dst[name], entry)
+	}
+}
+
 func copyModels(src config.Models) config.Models {
 	out := config.DefaultModels()
-	for agent, entry := range src.Kanban {
-		if out.Kanban[agent] == nil {
-			out.Kanban[agent] = map[string]string{}
-		}
-		for key, value := range entry {
-			out.Kanban[agent][key] = value
-		}
-	}
-	for agent, entry := range src.Review {
-		if out.Review[agent] == nil {
-			out.Review[agent] = map[string]string{}
-		}
-		for key, value := range entry {
-			out.Review[agent][key] = value
-		}
-	}
-	// Keep Chat sparse: DefaultModels pre-creates every built-in Chat entry,
-	// which would hide a later EnsureChatEntry fallback to that agent's
-	// effective kanban large values.
+	mergeModelSection(out.Kanban, src.Kanban)
+	mergeModelSection(out.Review, src.Review)
+
 	out.Chat = map[string]map[string]string{}
-	for agent, entry := range src.Chat {
-		if out.Chat[agent] == nil {
-			out.Chat[agent] = map[string]string{}
-		}
-		for key, value := range entry {
-			out.Chat[agent][key] = value
-		}
-	}
-	for role, entry := range src.ReviewRoles {
-		if out.ReviewRoles[role] == nil {
-			out.ReviewRoles[role] = map[string]string{}
-		}
-		for key, value := range entry {
-			out.ReviewRoles[role][key] = value
-		}
-	}
+	mergeModelSection(out.Chat, src.Chat)
+	mergeModelSection(out.ReviewRoles, src.ReviewRoles)
 	return out
+}
+
+func (s *Session) setWorkflowEnum(mode string, allowed []string, key string, path []string, current string, apply func(*config.Config)) error {
+	if !slices.Contains(allowed, mode) {
+		return fmt.Errorf("%s", config.Text("config.must_be_one_of", key, strings.Join(allowed, ", ")))
+	}
+	if current == mode || s.policyEdit(apply) {
+		return nil
+	}
+	if s.EditingOverlay() {
+		return s.applyOverlayEdit(func(candidate map[string]any) {
+			config.OverlaySet(candidate, mode, path...)
+		})
+	}
+	apply(s.Config)
+	s.ScopeDirty = true
+	s.syncScopeRaw(path, mode)
+	return nil
+}
+
+func (s *Session) SetIssueResultOnDone(mode string) error {
+	return s.setWorkflowEnum(mode, config.IssueResultModes, "issue.result_on_done",
+		[]string{"issue", "result_on_done"}, s.Config.Issue.ResultOnDone,
+		func(cfg *config.Config) { cfg.Issue.ResultOnDone = mode })
+}
+
+func (s *Session) SetGitBranchMode(mode string) error {
+	return s.setWorkflowEnum(mode, config.GitBranchModes, "git.branch_mode",
+		[]string{"git", "branch_mode"}, s.Config.Git.BranchMode,
+		func(cfg *config.Config) { cfg.Git.BranchMode = mode })
 }

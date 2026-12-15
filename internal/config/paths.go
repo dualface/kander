@@ -1,14 +1,19 @@
 package config
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/rules"
 )
 
 var gitOverrideVars = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}
@@ -17,9 +22,7 @@ func lexicalAbsolute(path string) (string, error) {
 	expanded := expandUser(path)
 	abs, err := filepath.Abs(expanded)
 	if err != nil {
-		return "", configErrorfWrap(err,
-			"config.invalid_install_path", path,
-		)
+		return "", configErrorfWrap(err, "config.invalid_install_path", path)
 	}
 	return abs, nil
 }
@@ -32,9 +35,7 @@ func sameDirName(left, right string) bool {
 }
 
 func unsafePathError(path string) *Error {
-	return configErrorf(
-		"config.path_component_must_not_be_a_symlink_reparse_point", path,
-	)
+	return configErrorf("config.path_component_must_not_be_a_symlink_reparse_point", path)
 }
 
 func rejectLeafReparse(path string) error {
@@ -71,7 +72,7 @@ func ensureWindowsPathNofollowSafe(path string) (string, error) {
 	if rest == "" {
 		return abs, nil
 	}
-	for _, part := range strings.Split(rest, string(os.PathSeparator)) {
+	for part := range strings.SplitSeq(rest, string(os.PathSeparator)) {
 		if part == "" {
 			continue
 		}
@@ -89,35 +90,23 @@ func ensureWindowsPathNofollowSafe(path string) (string, error) {
 	return abs, nil
 }
 
-// gitSubprocessEnv is process.Environ without the Git override variables: in the worker the base
-// environment, anywhere else the process environment.
 func gitSubprocessEnv() []string {
 	env := process.Environ()
 	out := make([]string, 0, len(env))
-	blocked := map[string]struct{}{}
-	for _, name := range gitOverrideVars {
-		blocked[name] = struct{}{}
-		if runtime.GOOS == "windows" {
-			blocked[strings.ToUpper(name)] = struct{}{}
-		}
-	}
+	blocked := makeKeySet(gitOverrideVars)
 	for _, item := range env {
 		name, _, _ := strings.Cut(item, "=")
-		if _, ok := blocked[name]; ok {
-			continue
-		}
 		if runtime.GOOS == "windows" {
-			if _, ok := blocked[strings.ToUpper(name)]; ok {
-				continue
-			}
+			name = strings.ToUpper(name)
+		}
+		if containsKey(blocked, name) {
+			continue
 		}
 		out = append(out, item)
 	}
 	return out
 }
 
-// gitCommand is a git command found through the PATH of process.LookPath, with
-// gitSubprocessEnv. A git that cannot be found keeps its name, so running it reports that.
 func gitCommand(args ...string) *exec.Cmd {
 	program, err := process.LookPath("git")
 	if err != nil {
@@ -137,14 +126,13 @@ func gitMainWorktree(directory string) (string, error) {
 	if err != nil || !info.IsDir() {
 		return "", nil
 	}
-	cmd := gitCommand("-C", target, "worktree", "list", "--porcelain")
-	output, err := cmd.Output()
+	output, err := gitCommand("-C", target, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		return "", nil
 	}
-	for _, line := range strings.Split(string(output), "\n") {
-		if strings.HasPrefix(line, "worktree ") {
-			return lexicalAbsolute(strings.TrimPrefix(line, "worktree "))
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if worktree, ok := strings.CutPrefix(line, "worktree "); ok {
+			return lexicalAbsolute(worktree)
 		}
 	}
 	return "", nil
@@ -163,21 +151,14 @@ func globalInstallPaths() (InstallPaths, error) {
 	}, nil
 }
 
-// GlobalInstallPaths returns the HOME-scoped install layout.
 func GlobalInstallPaths() (InstallPaths, error) {
 	return globalInstallPaths()
 }
 
-// CurrentInstallPaths returns the install paths in force. Kander has one install scope, the
-// global one, whatever directory the running binary lives in.
 func CurrentInstallPaths() (InstallPaths, error) {
 	return globalInstallPaths()
 }
 
-// LegacyProjectInstallRoot reports the retired project install directory the running binary
-// lives in: an entry inside a directory named .kander/bin/ (the layout earlier releases wrote
-// into a Git main worktree). It only names the directory for the migration notice; the binary
-// still runs with the global paths.
 func LegacyProjectInstallRoot() (string, bool) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -186,7 +167,6 @@ func LegacyProjectInstallRoot() (string, bool) {
 	return LegacyProjectInstallRootOf(exe)
 }
 
-// LegacyProjectInstallRootOf is LegacyProjectInstallRoot for the given entry path.
 func LegacyProjectInstallRootOf(entry string) (string, bool) {
 	source, err := lexicalAbsolute(entry)
 	if err != nil {
@@ -200,20 +180,12 @@ func LegacyProjectInstallRootOf(entry string) (string, bool) {
 	return installRoot, true
 }
 
-// MainWorktree returns the Git main worktree of directory, or "" when directory is not inside
-// a Git checkout. Git override variables of the environment are ignored.
 func MainWorktree(directory string) (string, error) {
 	return gitMainWorktree(directory)
 }
 
-// GitInfoExcludePath returns the repository-local exclude file of the checkout at gitRoot.
 func GitInfoExcludePath(gitRoot string) (string, error) {
-	return gitExcludePath(gitRoot)
-}
-
-func gitExcludePath(gitRoot string) (string, error) {
-	cmd := gitCommand("-C", gitRoot, "rev-parse", "--git-path", "info/exclude")
-	output, err := cmd.Output()
+	output, err := gitCommand("-C", gitRoot, "rev-parse", "--git-path", "info/exclude").Output()
 	if err != nil {
 		return "", configErrorfWrap(err, "board.cannot_locate_git_info_exclude")
 	}
@@ -238,7 +210,6 @@ func volumeAnchor(abs string) (string, error) {
 	return string(os.PathSeparator), nil
 }
 
-// ConfigPath returns the config file path in force; KANDER_CONFIG overrides the scope default.
 func ConfigPath() (string, error) {
 	if override := os.Getenv(EnvConfig); override != "" {
 		return expandUser(override), nil
@@ -248,4 +219,128 @@ func ConfigPath() (string, error) {
 		return "", err
 	}
 	return paths.ConfigPath, nil
+}
+
+var defaultLauncherNames = []string{"auto", "tmux", "tmux-session", "herdr", "herdr-core", "luvus", "foreground", "console"}
+
+var launcherRegistry struct {
+	sync.Mutex
+	names   []string
+	sources []func() []string
+}
+
+func DefaultLauncherNames() []string {
+	return slices.Clone(defaultLauncherNames)
+}
+
+func RegisterLauncherNames(names ...string) {
+	launcherRegistry.Lock()
+	defer launcherRegistry.Unlock()
+	for _, name := range names {
+		if name == "" || contains(launcherRegistry.names, name) {
+			continue
+		}
+		launcherRegistry.names = append(launcherRegistry.names, name)
+	}
+}
+
+func RegisterLauncherNameSource(source func() []string) {
+	launcherRegistry.Lock()
+	defer launcherRegistry.Unlock()
+	launcherRegistry.sources = append(launcherRegistry.sources, source)
+}
+
+func RegisteredLauncherNames() []string {
+	launcherRegistry.Lock()
+	defer launcherRegistry.Unlock()
+	return slices.Clone(launcherRegistry.names)
+}
+
+func LauncherNames() []string {
+	launcherRegistry.Lock()
+	out := slices.Clone(defaultLauncherNames)
+	registered := slices.Clone(launcherRegistry.names)
+	sources := slices.Clone(launcherRegistry.sources)
+	launcherRegistry.Unlock()
+
+	for _, source := range sources {
+		registered = append(registered, source()...)
+	}
+	for _, name := range registered {
+		if name != "" && !contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func ValidLauncherName(name string) bool {
+	return contains(LauncherNames(), name)
+}
+
+func ReadRulesFile(paths InstallPaths, name string, warn io.Writer) ([]byte, error) {
+	if paths.RulesDir == "" {
+		warn = nil
+	}
+	data, source, err := rules.Installed(paths.RulesDir, name)
+	if err != nil {
+		return nil, err
+	}
+	warnEmbeddedFallback(warn, name, source)
+	return data, nil
+}
+
+func RenderRulesTemplate(paths InstallPaths, name string, data any, warn io.Writer) (string, error) {
+	if paths.RulesDir == "" {
+		warn = nil
+	}
+	text, source, err := rules.Render(paths.RulesDir, name, data)
+	if err != nil {
+		return "", err
+	}
+	warnEmbeddedFallback(warn, name, source)
+	return text, nil
+}
+
+func RenderRulesTemplateSet(paths InstallPaths, dir, name string, data any, warn io.Writer) (string, error) {
+	if paths.RulesDir == "" {
+		warn = nil
+	}
+	text, source, err := rules.RenderSet(paths.RulesDir, dir, name, data)
+	if err != nil {
+		return "", err
+	}
+	warnEmbeddedFallback(warn, dir, source)
+	return text, nil
+}
+
+var warnedFallbacks sync.Map
+
+func warnEmbeddedFallback(warn io.Writer, name string, source rules.Source) {
+	if warn == nil || source != rules.SourceEmbedded {
+		return
+	}
+	if _, seen := warnedFallbacks.LoadOrStore(name, true); seen {
+		return
+	}
+	fmt.Fprintln(warn, Text("install.rules_embedded_fallback", name))
+}
+
+const (
+	commandContractsDir = rules.SnippetsDir + "/commands"
+
+	rulesRootPlaceholder = "<rules root>"
+)
+
+func CommandReadSentence(rulesRoot string) string {
+	return "Before running any `kander` command in this session, read `" + rulesRoot + "/" + commandContractsDir +
+		"/README.md` once. Before the first use of a command, read its contract file."
+}
+
+func ContractRoot() (shown, dir string) {
+	paths, err := CurrentInstallPaths()
+	if err != nil || paths.RulesDir == "" {
+		return rulesRootPlaceholder, ""
+	}
+	return process.AgentPath(filepath.Clean(paths.RulesDir)), paths.RulesDir
 }

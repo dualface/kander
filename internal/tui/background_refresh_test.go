@@ -16,7 +16,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
@@ -26,7 +25,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 	"github.com/dualface/kander/v2/internal/worker"
-	"github.com/muesli/termenv"
 )
 
 func TestClassifyBackground(t *testing.T) {
@@ -93,21 +91,17 @@ func TestScanBackgroundResponse(t *testing.T) {
 	}
 }
 
-// testProbe returns a probe whose out writes to a pipe, plus the pipe ends.
-// The probe is armed as if a query had just been issued.
 func testProbe(t *testing.T, period, timeout time.Duration) (*backgroundProbe, *os.File, *os.File) {
 	t.Helper()
 	qr, qw, err := os.Pipe()
 	testassert.NoErr(t, err)
-	// Close the writer first: the drain pump then sees EOF, and closing the
-	// reader never waits on its blocked Read.
+
 	t.Cleanup(func() { qw.Close(); qr.Close() })
 	bp := newBackgroundProbe(period, timeout, 40*time.Millisecond, 10*time.Second, true)
 	bp.out = newProbeOutput(qw)
 	return bp, qr, qw
 }
 
-// armOpenRound marks a query as issued and still outstanding.
 func (bp *backgroundProbe) armOpenRound(d time.Duration) {
 	bp.issued.Add(1)
 	now := time.Now()
@@ -115,14 +109,8 @@ func (bp *backgroundProbe) armOpenRound(d time.Duration) {
 	bp.deadline.Store(now.Add(d).UnixNano())
 }
 
-// queryPumps holds one reader goroutine per query pipe. Windows anonymous
-// pipes do not support read deadlines, so drains wait on a channel instead.
 var queryPumps sync.Map
 
-// drainQueries collects what the probe wrote to f. When want is empty it waits
-// briefly and returns whatever arrived; otherwise it waits until at least
-// len(want) bytes arrived or two seconds passed, because the probe writes
-// asynchronously and a Windows pipe can take longer than a few milliseconds.
 func drainQueries(f *os.File, want string) string {
 	pump, loaded := queryPumps.LoadOrStore(f, make(chan []byte, 64))
 	ch := pump.(chan []byte)
@@ -169,10 +157,10 @@ func TestProbeTickIssuesQueryAtPeriod(t *testing.T) {
 	now := time.Now()
 	bp.tick(now)
 	testassert.Eq(t, drainQueries(qr, backgroundOSCQuery), backgroundOSCQuery, "first tick must issue one query")
-	// While the round is outstanding, later ticks issue nothing.
+
 	bp.tick(now.Add(10 * time.Millisecond))
 	testassert.Eq(t, drainQueries(qr, ""), "", "outstanding round must not issue another query")
-	// After the timeout the round expires and the next due tick issues again.
+
 	bp.tick(now.Add(40 * time.Millisecond))
 	bp.tick(now.Add(60 * time.Millisecond))
 	testassert.Eq(t, drainQueries(qr, backgroundOSCQuery), backgroundOSCQuery, "expired round must allow a new query")
@@ -195,15 +183,15 @@ func TestProbeTickDropsStaleAndInvalidResults(t *testing.T) {
 	bp, _, _ := testProbe(t, time.Second, time.Second)
 	bp.enabled.Store(true)
 	bp.armOpenRound(time.Second)
-	// An invalid response closes the round without changing the theme.
+
 	bp.capture(false, false)
 	bp.tick(time.Now())
 	testassert.False(t, testassert.OkOf(runtimeBackground()), "invalid response must not apply a classification")
-	// A late capture without an open round is dropped entirely.
+
 	bp.capture(true, true)
 	bp.tick(time.Now())
 	testassert.False(t, testassert.OkOf(runtimeBackground()), "stale response must not apply a classification")
-	// An older generation never moves a newer applied result backwards.
+
 	bp.armOpenRound(time.Second)
 	bp.capture(true, true)
 	bp.tick(time.Now())
@@ -221,7 +209,6 @@ func TestProbeDisabledIssuesNothing(t *testing.T) {
 	testassert.Eq(t, drainQueries(qr, ""), "", "disabled probe must not query")
 }
 
-// pipeInput returns a probeInput reading one end of a pipe and the write end.
 func pipeInput(t *testing.T, bp *backgroundProbe) (*probeInput, *os.File) {
 	t.Helper()
 	rd, wr, err := os.Pipe()
@@ -314,8 +301,7 @@ func TestProbeInputKeepsPasteBytes(t *testing.T) {
 
 func TestProbeInputKeepsSplitPasteBytes(t *testing.T) {
 	bp, in, wr := armedProbeInput(t)
-	// The paste start marker and a response-looking payload are both split;
-	// pasted bytes must pass through untouched and never reach the probe.
+
 	chunks := []string{"\x1b[20", "0~text ", "\x1b]11;rgb:0000/0000/0000\x07", " more\x1b[201", "~"}
 	for _, chunk := range chunks {
 		testassert.NoErr(t, testassert.ErrOf(wr.WriteString(chunk)))
@@ -372,23 +358,19 @@ func TestResolveThemePrefersRuntimeBackground(t *testing.T) {
 	testassert.Eq(t, resolveTheme("tide"), "tide", "named themes never consult probing")
 }
 
-func TestApplyThemeSwitchUpdatesHuhForms(t *testing.T) {
+func TestApplyThemeSwitchUpdatesTaskActionForm(t *testing.T) {
 	t.Cleanup(resetAutoBackground)
 	useTrueColor(t)
 	app := newApp(false, 30, tuiPageContext(), nil, nil, "auto", 3, nil, nil)
 	dialog := &taskActions{}
-	dialog.formTheme = huhTheme(themePalette("light"))
-	dialog.form = huh.NewForm(huh.NewGroup(
-		huh.NewSelect[string]().Title("action").Options(huh.NewOption("start", "start")),
-	)).WithTheme(dialog.formTheme).WithShowHelp(false)
 	app.TaskActions = dialog
+	app.openTaskActionForm(actionArchive)
+	autoBackground.Store(3 << 1)
+	lightView := dialog.form.View()
 	autoBackground.Store(4<<1 | 1)
-	app.applyThemeSwitch()
-	want := termenv.TrueColor.Color(string(themePalette("dark").Bg)).Sequence(true)
-	testassert.Contains(t, dialog.formTheme.Focused.Base.Render("x"), want, "task action form theme must follow the resolved palette")
-	// The open form's viewport must repaint without waiting for a real input
-	// message, or one frame mixes the old form palette with the new popup one.
-	testassert.Contains(t, dialog.form.View(), "38;2;230;232;235", "form viewport kept the light palette after the switch")
+	darkView := dialog.form.View()
+	testassert.NotEq(t, darkView, lightView, "task action form must switch palette with auto theme")
+	testassert.Contains(t, darkView, "38;2;230;232;235", "form kept the light palette after the switch")
 }
 
 type eventFixture struct {
@@ -474,7 +456,7 @@ func TestRemoteEventResetWaitsForACompleteSnapshotCursor(t *testing.T) {
 	testassert.True(t, page.Reset, "service did not reset the old cursor")
 	app.applyWork(message.payload)
 	testassert.False(t, app.Model.Cursor != "previous-service-epoch:0" || !app.boardEvents.waitingSnapshot, "reset adopted an event cursor before its snapshot")
-	// This change is after the reset response and must also be in the snapshot.
+
 	task, err := session.Project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "after-reset", Title: "After reset", Language: "en"})
 	testassert.NoErr(t, err)
 	applyEventSnapshot(t, app)
@@ -719,8 +701,7 @@ func newTUIService(t *testing.T, source string) string {
 }
 func bindStartupService(t *testing.T) {
 	t.Helper()
-	// This fixture supplies the explicit service binding independently of the
-	// scope config, so first-launch doctor and language checks remain exercised.
+
 	cwd, err := os.Getwd()
 	testassert.NoErr(t, err)
 	testkit.WriteConfig(t, filepath.Join(cwd, config.OverlayFilename), map[string]any{

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -15,19 +14,18 @@ import (
 
 type tabHit struct {
 	target string
-	x0     int
-	x1     int
+	x0, x1 int
 }
 
-func (p *optionsPanel) viewingFlow() bool {
-	return p != nil && p.report != nil && p.flowScale != ""
-}
+const (
+	scopeChromeIndent  = 2
+	tabFrameHeaderRows = 3
+)
+
+func (p *optionsPanel) viewingFlow() bool { return p != nil && p.report != nil && p.flowScale != "" }
 
 func (p *optionsPanel) canCycleTabs() bool {
-	if p.session == nil || p.confirming || p.restoreConfirming || p.confirm != nil {
-		return false
-	}
-	return p.report == nil || p.viewingFlow()
+	return p.session != nil && !p.confirming && p.confirm == nil && (p.report == nil || p.viewingFlow())
 }
 
 func tabLabel(target string) string {
@@ -48,20 +46,13 @@ func (p *optionsPanel) cycleTab(delta int) tea.Cmd {
 	if !p.canCycleTabs() {
 		return nil
 	}
-	if p.bind != nil {
-		p.bind.apply(p)
-	}
 	targets := p.session.AvailableTargets()
-	current := p.session.Target
-	if current == "" {
-		current = config.TargetScope
+	cur := p.session.Target
+	if cur == "" {
+		cur = config.TargetScope
 	}
-	index := slices.Index(targets, current)
-	if index < 0 {
-		index = 0
-	}
-	next := targets[(index+delta+len(targets))%len(targets)]
-	return p.switchTab(next)
+	idx := max(0, slices.Index(targets, cur))
+	return p.switchTab(targets[(idx+delta+len(targets))%len(targets)])
 }
 
 func (p *optionsPanel) switchTab(target string) tea.Cmd {
@@ -69,9 +60,6 @@ func (p *optionsPanel) switchTab(target string) tea.Cmd {
 		return nil
 	}
 	p.commitCustom()
-	if p.bind != nil {
-		p.bind.apply(p)
-	}
 	focusKey, focusIndex := p.currentFocus()
 	if err := p.session.SetTarget(target); err != nil {
 		p.flowScale = ""
@@ -87,92 +75,92 @@ func (p *optionsPanel) switchTab(target string) tea.Cmd {
 	if p.current == "" {
 		return p.openRoot()
 	}
-	cmd := p.openSection(p.current)
-	return tea.Batch(cmd, p.restoreFocus(focusKey, focusIndex))
+	p.savedInputs = nil
+	if p.session.Config != nil {
+		p.launcherChoice = p.session.Config.Launcher
+	}
+	return p.openSectionAt(p.current, focusKey, focusIndex)
 }
 
-// currentFocus returns the focused field's stable key (when registered) and its
-// focusable index, so a Global/Project rebuild can put the cursor back.
-func (p *optionsPanel) currentFocus() (key string, index int) {
-	if p.bind == nil || p.form == nil {
-		return "", 0
-	}
-	focused := p.form.GetFocusedField()
-	i := 0
-	for _, field := range p.bind.formFields {
-		if field.Skip() {
-			continue
-		}
-		if field == focused {
-			for name, pos := range p.bind.fieldIndex {
-				if pos == i {
-					return name, i
-				}
-			}
-			return "", i
-		}
-		i++
+func (p *optionsPanel) currentFocus() (string, int) {
+	if row := p.focusedRow(); row != nil && row.focusable() {
+		return row.key, p.focusablePosOf(p.focused)
 	}
 	return "", 0
 }
 
-// restoreFocus moves to the field named by key after a rebuild, falling back to
-// the previous focusable index and clamping when the new page is shorter.
-func (p *optionsPanel) restoreFocus(key string, fallback int) tea.Cmd {
-	index := fallback
-	if p.bind != nil {
-		if key != "" {
-			if pos, ok := p.bind.fieldIndex[key]; ok {
-				index = pos
-			}
-		}
-		if p.bind.focusable > 0 && index >= p.bind.focusable {
-			index = p.bind.focusable - 1
-		}
+func (p *optionsPanel) viewTabFrame(pal palette, screenW, screenH, inner int) (popupBox, string) {
+	maxBody := max(3, screenH-(tabFrameHeaderRows+1))
+	title, body := p.content(pal, inner, maxBody)
+	lines := trimTrailingBlank(strings.Split(body, "\n"))
+	if len(lines) > maxBody {
+		lines = lines[:maxBody]
 	}
-	if index < 0 {
-		index = 0
+	if len(lines) == 0 {
+		lines = []string{""}
 	}
-	return repeatCmd(index, huh.NextField)
+	buildFrame := func(w int) []string {
+		top, mid, join := p.renderTabFrameHeader(pal, w, title)
+		edge := styleFor("popup-edge", pal)
+		rows := make([]string, 0, tabFrameHeaderRows+len(lines)+1)
+		rows = append(rows, top, mid, join)
+		for _, line := range lines {
+			rows = append(rows, edge.Render("│")+padLineFill(line, w, pal)+edge.Render("│"))
+		}
+		return append(rows, edge.Render(borderBottomLeft+strings.Repeat("─", w)+borderBottomRight))
+	}
+	rows := buildFrame(inner)
+	box := centerPopup(screenW, screenH, inner+2, len(rows), popupMaxWidth, true)
+	if resolved := max(1, box.Width-2); resolved != inner {
+		inner = resolved
+		rows = buildFrame(inner)
+		box = centerPopup(screenW, screenH, inner+2, len(rows), popupMaxWidth, true)
+	}
+	p.box = popupBox{X: box.X, Y: box.Y, Width: inner + 2, Height: len(rows)}
+	p.headerX, p.headerY, p.bodyX, p.bodyY = p.box.X, p.box.Y, p.box.X+1, p.box.Y+tabFrameHeaderRows
+	p.bodyWidth, p.bodyHeight, p.bodyLines = inner, len(lines), lines
+	return p.box, withDefaultColors(strings.Join(rows, "\n"), pal.ink(pal.Base))
 }
 
-const scopeChromeIndent = 2
-
-// tabFrameHeaderRows is the dialog chrome above the body when Global/Project tabs are shown:
-// top border, label row, and the joiner into the content pane.
-const tabFrameHeaderRows = 3
-
-func (p *optionsPanel) showScopeTabs() bool {
-	return p.canCycleTabs()
-}
-
-func (p *optionsPanel) renderScopeChrome(palette palette, width int) (string, int) {
+func (p *optionsPanel) renderScopeChrome(pal palette, width int) (string, int) {
 	if p.confirming {
 		return "", 0
 	}
-	indent := scopeChromeIndent
-	innerWidth := width - indent
-	if innerWidth < 1 {
-		indent = 0
-		innerWidth = width
+	indent, innerW := scopeChromeIndent, width-scopeChromeIndent
+	if innerW < 1 {
+		indent, innerW = 0, width
 	}
-	pad := strings.Repeat(" ", indent)
-	dim := styleFor("popup-dim", palette)
+	pad, dim := strings.Repeat(" ", indent), styleFor("popup-dim", pal)
 	var lines []string
-	loc := overlayDisplayLocation(p)
-	if loc.ProjectRoot != "" {
-		lines = append(lines, pad+dim.Render(clipPath(t("tui.project_path", homePath(loc.ProjectRoot)), innerWidth)))
+	loc := config.OverlayLocation{}
+	if p.session != nil && p.session.OverlayLocation.Path != "" {
+		loc = p.session.OverlayLocation
+	} else if resolved, err := config.ResolveOverlayLocation(""); err == nil {
+		loc = resolved
 	}
-	editingOverlay := p.session != nil && p.session.EditingOverlay()
-	if editingOverlay {
+	if loc.ProjectRoot != "" {
+		lines = append(lines, pad+dim.Render(clipPath(t("tui.project_path", homePath(loc.ProjectRoot)), innerW)))
+	}
+	if p.session != nil && p.session.EditingOverlay() {
 		if value := overlayChromeValue(loc); value != "" {
-			lines = append(lines, pad+dim.Render(clipPath(t("tui.overlay_file", value), innerWidth)))
+			lines = append(lines, pad+dim.Render(clipPath(t("tui.overlay_file", value), innerW)))
 		}
-	} else if base := overlayBasePath(p); base != "" {
-		lines = append(lines, pad+dim.Render(clipPath(t("tui.base_config", homePath(base)), innerWidth)))
+	} else {
+		base := ""
+		if p.session != nil && p.session.BasePath != "" {
+			base = p.session.BasePath
+		} else if path, err := config.ConfigPath(); err == nil {
+			base = path
+		}
+		if base != "" {
+			lines = append(lines, pad+dim.Render(clipPath(t("tui.base_config", homePath(base)), innerW)))
+		}
 	}
 	if p.policyNotice != "" {
-		lines = append(lines, pad+styleFor("popup-warn", palette).Render(clipText(p.policyNotice, innerWidth)))
+		lines = append(lines, pad+styleFor("popup-warn", pal).Render(clipText(p.policyNotice, innerW)))
+	}
+	if len(lines) == 0 && p.confirm == nil && p.overlayNotice != "" {
+		lines = append(lines, pad+dim.Render(clipText(p.overlayNotice, innerW)))
 	}
 	if len(lines) == 0 {
 		return "", 0
@@ -181,8 +169,6 @@ func (p *optionsPanel) renderScopeChrome(palette palette, width int) (string, in
 	return strings.Join(lines, "\n") + "\n", len(lines)
 }
 
-// overlayChromeValue is the path shown on the Project tab: a project-relative
-// path when the overlay exists, otherwise a short missing placeholder.
 func overlayChromeValue(loc config.OverlayLocation) string {
 	if loc.Path == "" {
 		return ""
@@ -198,19 +184,6 @@ func overlayChromeValue(loc config.OverlayLocation) string {
 	return filepath.Base(loc.Path)
 }
 
-func padTabLabel(label string, width int) string {
-	text := " " + label + " "
-	for displayWidth(text) < width {
-		text += " "
-	}
-	if displayWidth(text) > width {
-		return clipText(text, width)
-	}
-	return text
-}
-
-// padTabLabelRight is the version cell: one space of padding on each side, extra
-// space on the left so the version sits against the right border.
 func padTabLabelRight(label string, width int) string {
 	if width <= 0 {
 		return ""
@@ -219,144 +192,77 @@ func padTabLabelRight(label string, width int) string {
 		return clipText(label, width)
 	}
 	text := " " + clipText(label, width-2) + " "
-	for displayWidth(text) < width {
-		text = " " + text
-	}
-	return text
+	return strings.Repeat(" ", max(0, width-displayWidth(text))) + text
 }
 
-type tabHeaderMetrics struct {
-	targets []string
-	labels  []string
-	widths  []int
-	active  string
-	restW   int
-	inner   int
-}
-
-func (p *optionsPanel) tabHeaderMetrics(inner int, pageName string) tabHeaderMetrics {
-	targets := p.session.AvailableTargets()
-	active := p.session.Target
+func (p *optionsPanel) renderTabFrameHeader(pal palette, inner int, pageName string) (top, mid, join string) {
+	targets, active := p.session.AvailableTargets(), p.session.Target
 	if active == "" {
 		active = config.TargetScope
 	}
-	labels := make([]string, len(targets))
-	widths := make([]int, len(targets))
+	labels, widths, used := make([]string, len(targets)), make([]int, len(targets)), len(targets)
 	for i, target := range targets {
 		label := tabLabel(target)
 		if target == active && pageName != "" {
-			label = label + " - " + pageName
+			label += " - " + pageName
 		}
-		labels[i] = label
-		widths[i] = displayWidth(label) + 2
-		if widths[i] < 3 {
-			widths[i] = 3
-		}
+		labels[i], widths[i] = label, max(3, displayWidth(label)+2)
+		used += widths[i]
 	}
-	n := len(labels)
 	ver := version.String()
 	if ver == "" {
 		ver = "dev"
 	}
-	minRest := displayWidth(ver) + 2
-	if minRest < 5 {
-		minRest = 5
-	}
-	used := n // one join after each tab cell before the version cell
-	for _, w := range widths {
-		used += w
-	}
 	restW := inner - used
-	if restW < minRest {
-		// Shrink the active tab first so the version cell still fits.
+	if minRest := max(5, displayWidth(ver)+2); restW < minRest {
 		need := minRest - restW
 		for i, target := range targets {
 			if target != active || need <= 0 {
 				continue
 			}
-			minW := displayWidth(tabLabel(target)) + 2
-			if minW < 3 {
-				minW = 3
-			}
-			shrink := min(need, max(0, widths[i]-minW))
+			shrink := min(need, max(0, widths[i]-max(3, displayWidth(tabLabel(target))+2)))
 			widths[i] -= shrink
+			used -= shrink
 			need -= shrink
 			labels[i] = clipText(labels[i], max(1, widths[i]-2))
 		}
-		used = n
-		for _, w := range widths {
-			used += w
-		}
-		restW = inner - used
-		if restW < 1 {
-			restW = 1
-		}
+		restW = max(1, inner-used)
 	}
-	return tabHeaderMetrics{
-		targets: targets,
-		labels:  labels,
-		widths:  widths,
-		active:  active,
-		restW:   restW,
-		inner:   inner,
-	}
-}
-
-// renderTabFrameHeader draws the dialog's own top chrome (not an inset box):
-//
-//	╭──────────────────┬─────────┬──────────╮
-//	│ Global - Interface│ Project │      ver │
-//	├──────────────────┴─────────┴──────────┤
-//
-// The page name is shown only on the active Global/Project tab; the trailing
-// cell is the build version, right-aligned.
-func (p *optionsPanel) renderTabFrameHeader(palette palette, m tabHeaderMetrics) (top, mid, join string) {
-	edge := styleFor("popup-edge", palette)
-	n := len(m.labels)
+	edge := styleFor("popup-edge", pal)
 	hline := func(first, midJoin, last string) string {
 		var b strings.Builder
 		b.WriteString(first)
-		for i := 0; i < n; i++ {
+		for i, w := range widths {
 			if i > 0 {
 				b.WriteString(midJoin)
 			}
-			b.WriteString(strings.Repeat("─", m.widths[i]))
+			b.WriteString(strings.Repeat("─", w))
 		}
-		b.WriteString(midJoin)
-		b.WriteString(strings.Repeat("─", m.restW))
-		b.WriteString(last)
+		b.WriteString(midJoin + strings.Repeat("─", restW) + last)
 		return edge.Render(b.String())
 	}
-	top = hline(borderTopLeft, "┬", borderTopRight)
-	join = hline("├", "┴", "┤")
-
-	p.tabHits = nil
-	p.tabLabelRow = 1 // relative to the dialog top content row (under the top border)
+	p.tabHits, p.tabLabelRow = nil, 1
 	var midB strings.Builder
 	x := 0
-	for i, label := range m.labels {
+	for i, label := range labels {
 		midB.WriteString(edge.Render("│"))
 		x++
-		cell := padTabLabel(label, m.widths[i])
-		style := lipgloss.NewStyle().Foreground(palette.Dim).Background(palette.Bg)
-		if m.targets[i] == m.active {
-			style = lipgloss.NewStyle().Foreground(palette.ChromeFg).Background(palette.ChromeBg).Bold(true)
+		text := clipText(" "+label+" ", widths[i])
+		cell := text + strings.Repeat(" ", max(0, widths[i]-displayWidth(text)))
+		style := lipgloss.NewStyle().Foreground(pal.Dim).Background(pal.Bg)
+		if targets[i] == active {
+			style = lipgloss.NewStyle().Foreground(pal.ChromeFg).Background(pal.ChromeBg).Bold(true)
 		}
 		midB.WriteString(style.Render(cell))
-		p.tabHits = append(p.tabHits, tabHit{target: m.targets[i], x0: x, x1: x + m.widths[i]})
-		x += m.widths[i]
+		p.tabHits = append(p.tabHits, tabHit{target: targets[i], x0: x, x1: x + widths[i]})
+		x += widths[i]
 	}
-	midB.WriteString(edge.Render("│"))
-	ver := padTabLabelRight(version.String(), m.restW)
-	rest := styleFor("popup-dim", palette).Render(ver)
-	midB.WriteString(padLineFill(rest, m.restW, palette))
-	midB.WriteString(edge.Render("│"))
-	mid = midB.String()
-	return top, mid, join
+	midB.WriteString(edge.Render("│") + padLineFill(styleFor("popup-dim", pal).Render(padTabLabelRight(version.String(), restW)), restW, pal) + edge.Render("│"))
+	return hline(borderTopLeft, "┬", borderTopRight), midB.String(), hline("├", "┴", "┤")
 }
 
 func (p *optionsPanel) hitTab(x, y int) string {
-	if y != p.tabLabelRow || len(p.tabHits) == 0 {
+	if y != p.tabLabelRow {
 		return ""
 	}
 	for _, hit := range p.tabHits {
@@ -365,21 +271,4 @@ func (p *optionsPanel) hitTab(x, y int) string {
 		}
 	}
 	return ""
-}
-
-func (p *optionsPanel) handleTabMouse(x, y, bstate int) tea.Cmd {
-	if p.confirming || p.restoreConfirming || p.confirm != nil || !optionsMouseActivate(bstate) || p.session == nil {
-		return nil
-	}
-	if p.report != nil && !p.viewingFlow() {
-		return nil
-	}
-	// Tabs live in the dialog header, not the body.
-	localX := x - p.headerX
-	localY := y - p.headerY
-	target := p.hitTab(localX, localY)
-	if target == "" {
-		return nil
-	}
-	return p.switchTab(target)
 }
