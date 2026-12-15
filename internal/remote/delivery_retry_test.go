@@ -304,16 +304,21 @@ type intFixtureTpl struct {
 	bare, first, second    testkit.DirSnapshot
 }
 
-var loadIntFixtureTpl = sync.OnceValues(func() (intFixtureTpl, error) {
+var loadIntFixtureTpl = sync.OnceValues(buildIntFixtureTpl)
+
+func buildIntFixtureTpl() (intFixtureTpl, error) {
 	tmp, err := os.MkdirTemp("", "kander-int-tpl-*")
 	if err != nil {
 		return intFixtureTpl{}, err
 	}
 	defer os.RemoveAll(tmp)
-	bare, first, second := filepath.Join(tmp, "common.git"), filepath.Join(tmp, "first"), filepath.Join(tmp, "second")
+	bare, first, second, emptyIgnore := filepath.Join(tmp, "common.git"), filepath.Join(tmp, "first"), filepath.Join(tmp, "second"), filepath.Join(tmp, "empty-ignore")
+	if err := os.WriteFile(emptyIgnore, nil, 0o600); err != nil {
+		return intFixtureTpl{}, err
+	}
 	env := testkit.GitEnv(os.Environ())
 	run := func(dir string, args ...string) (string, error) {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.excludesFile=" + emptyIgnore}, args...)...)
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -363,7 +368,16 @@ var loadIntFixtureTpl = sync.OnceValues(func() (intFixtureTpl, error) {
 	}
 	secondSnap, err := testkit.SnapshotDir(second)
 	return intFixtureTpl{barePath: bare, base: base, commit: commit, bare: bareSnap, first: firstSnap, second: secondSnap}, err
-})
+}
+
+func TestIntFixtureTplIgnoresHostExcludes(t *testing.T) {
+	xdg := t.TempDir()
+	testkit.WriteFile(t, filepath.Join(xdg, "git", "ignore"), "*.txt\n")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	tpl, err := buildIntFixtureTpl()
+	testassert.NoErr(t, err)
+	testassert.False(t, tpl.base == "" || tpl.commit == "")
+}
 
 func newIntegrationGitFixtureWithHooks(t *testing.T, hooks server.Hooks) *integrationFixture {
 	t.Helper()

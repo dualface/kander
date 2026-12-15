@@ -438,16 +438,21 @@ type gcFixtureTpl struct {
 	bare, repo     testkit.DirSnapshot
 }
 
-var loadGCFixtureTpl = sync.OnceValues(func() (gcFixtureTpl, error) {
+var loadGCFixtureTpl = sync.OnceValues(buildGCFixtureTpl)
+
+func buildGCFixtureTpl() (gcFixtureTpl, error) {
 	tmp, err := os.MkdirTemp("", "kander-gc-tpl-*")
 	if err != nil {
 		return gcFixtureTpl{}, err
 	}
 	defer os.RemoveAll(tmp)
-	bare, repo := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo")
+	bare, repo, emptyIgnore := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "empty-ignore")
+	if err := os.WriteFile(emptyIgnore, nil, 0o600); err != nil {
+		return gcFixtureTpl{}, err
+	}
 	env := testkit.GitEnv(os.Environ())
 	run := func(dir string, args ...string) (string, error) {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.excludesFile=" + emptyIgnore}, args...)...)
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -482,7 +487,16 @@ var loadGCFixtureTpl = sync.OnceValues(func() (gcFixtureTpl, error) {
 	}
 	repoSnap, err := testkit.SnapshotDir(repo)
 	return gcFixtureTpl{barePath: bare, base: base, bare: bareSnap, repo: repoSnap}, err
-})
+}
+
+func TestGCFixtureTplIgnoresHostExcludes(t *testing.T) {
+	xdg := t.TempDir()
+	testkit.WriteFile(t, filepath.Join(xdg, "git", "ignore"), "*.txt\n")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	tpl, err := buildGCFixtureTpl()
+	testassert.NoErr(t, err)
+	testassert.NotEq(t, tpl.base, "")
+}
 
 func newGCFixture(t *testing.T) *gcFixture {
 	t.Helper()
