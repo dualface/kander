@@ -382,13 +382,7 @@ func loadOfflineServerReports(dataDir string) ([]hooks.LoadReport, string, error
 		Role:           hooks.HostRoleServer,
 		AllowExecHooks: allowExec,
 	})
-	reps := reg.Load()
-	for _, rep := range reps {
-		if rep.Name == "" && rep.Err != nil {
-			return nil, "", rep.Err
-		}
-	}
-	return reps, hooksDir, nil
+	return reg.Load(), hooksDir, nil
 }
 
 func loadServerReports(dataDir string) ([]hooks.LoadReport, string) {

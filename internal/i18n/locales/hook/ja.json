@@ -51,7 +51,7 @@
   "hook.replay_server_running": "サーバーデータディレクトリ {{.V0}} は稼働中の kander server にロックされています。オフライン `kander hook replay --scope server` の前に kander server を停止してください。",
   "hook.replay_no_servers": "Hook {{.V0}} に一致する登録済みサーバーがありません。--server <URL> を指定するか `kander init` で登録してください。",
   "hook.replay_done": "[{{.V0}}] Hook {{.V1}} に {{.V2}} 件のリプレイ配信をキューしました。",
-  "hook.replay_scope_ambiguous_server_unknown": "稼働中サーバーに同名の Hook {{.V0}} が存在するか確認できません。--scope worker または --scope server を明示してください。",
+  "hook.replay_scope_ambiguous_server_unknown": "サーバーに同名の Hook {{.V0}} が存在するか確認できません。--scope worker または --scope server を明示してください。",
   "hook.invalid_event_id": "無効な --event-id {{.V0}}: <epoch>:<正の連番> 形式で指定してください。",
   "hook.test_project_root_missing": "サーバー {{.V1}} 上のプロジェクト {{.V0}} に対する登録済みルートが host.json に見つかりません（exec.cwd \"project\" に必要です）。",
   "hook.test_project_root_ambiguous": "プロジェクト {{.V0}} は host.json で複数のサーバー登録に一致します。match.servers を絞るか、バインド済みプロジェクトで実行してください。",

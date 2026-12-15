@@ -756,7 +756,25 @@ func TestHookReplayOfflinePersistedCustomHooksDirDisambiguation(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("expected exit 2 when persisted hooks_dir cannot be enumerated: code=%d stderr=%q", code, stderr)
 	}
+	if strings.Contains(stderr, "running server") {
+		t.Fatalf("offline replay scope ambiguity should not claim server is running: %q", stderr)
+	}
 	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
 		t.Fatalf("unreadable hooks_dir replay wrote worker dispatch.sqlite: %v", err)
+	}
+
+	code, stdout, stderr := runHookCmd(t, "check", "--scope", "server", "--data", dataDir, "--json")
+	if code != 1 {
+		t.Fatalf("expected exit 1 on offline check with unreadable persisted hooks_dir: code=%d stdout=%s stderr=%q", code, stdout, stderr)
+	}
+	var checkRes checkResult
+	if err := json.Unmarshal([]byte(stdout), &checkRes); err != nil {
+		t.Fatalf("unmarshal offline check json: %v (stdout=%s)", err, stdout)
+	}
+	if checkRes.OK || checkRes.Checked != 1 || checkRes.Errors != 1 || len(checkRes.Results) != 1 {
+		t.Fatalf("expected 1 failed check result for unreadable persisted hooks_dir, got %+v", checkRes)
+	}
+	if checkRes.Results[0].Path != notADir || checkRes.Results[0].Status != "fail" || checkRes.Results[0].Detail == "" {
+		t.Fatalf("expected check failure pointing at %q, got %+v", notADir, checkRes.Results[0])
 	}
 }
