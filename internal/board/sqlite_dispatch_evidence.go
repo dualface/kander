@@ -389,22 +389,7 @@ func (tx *Tx) stageTakeoverDispatchTx(s Snapshot, context *DispatchTakeover, dec
 		if _, ok := projectDispatch(s, &dispatch).next(settle); !ok {
 			return "", false, dispatchError(dispatch.Input.ID)
 		}
-		dispatch.Settlement = &DispatchSettlement{
-			Authorization: dispatch.Authorization,
-			Cycle:         planCycle(s),
-			CardRevision:  s.Revision,
-			Decision:      decision,
-			At:            tx.nowText(),
-		}
-		dispatch.Revision++
-		settlementRaw, err := json.MarshalIndent(dispatch.Settlement, "", "  ")
-		if err != nil {
-			return "", false, err
-		}
-		if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(dispatch.Input.ID, "settlement"), append(settlementRaw, '\n')); err != nil {
-			return "", false, err
-		}
-		if err := tx.putDispatchTx(dispatch); err != nil {
+		if _, err := tx.stageDispatchSettlementTx(s, dispatch, decision); err != nil {
 			return "", false, err
 		}
 		text, err := clearDispatchBinding(s.Text)

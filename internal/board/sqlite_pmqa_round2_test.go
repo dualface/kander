@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -724,6 +725,213 @@ func TestSQLiteSelfExecutedGroupRedeliveryInSameCycleUsesGitVerifier(t *testing.
 		return nil
 	})
 	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+}
+
+func TestSQLiteImportedReauthorizedDispatchReauthorizeAndAccept(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	baseTime := time.Date(2026, 12, 15, 19, 0, 0, 0, time.UTC)
+
+	taskID := "20261215-reauth-import-task"
+	groupID := "20261215-reauth-import-group"
+	spec := testCardSpec("Imported Reauthorized", groupID)
+	spec, err := bindDispatchMetadata(spec, ExecutionAuthorization{DispatchID: "disp-reauth-1", Epoch: 2})
+	if err != nil {
+		t.Fatalf("bindDispatchMetadata: %v", err)
+	}
+	writeFile(t, filepath.Join(dir, "review", taskID, "spec.md"), spec)
+
+	dispIn := DispatchInput{
+		ID:        "disp-reauth-1",
+		TaskID:    taskID,
+		Kind:      "sync",
+		Message:   "sync after import",
+		Base:      strings.Repeat("e", 40),
+		CreatedAt: baseTime,
+		ConfirmBy: baseTime.Add(2 * time.Minute),
+	}
+	cycle := planCycle(Snapshot{Entry: Entry{TaskID: taskID}, Text: spec})
+	epoch1 := Dispatch{
+		Schema:        dispatchSchema,
+		Input:         dispIn,
+		Cycle:         cycle,
+		MessageHash:   messageHash(dispIn.Message),
+		Authorization: ExecutionAuthorization{DispatchID: dispIn.ID, Epoch: 1},
+		Revision:      1,
+		State:         DispatchPrepared,
+	}
+	epoch2 := epoch1
+	epoch2.Authorization.Epoch = 2
+	epoch2.Revision = 2
+	epoch2.Execution = &DispatchExecution{
+		Epoch:     2,
+		IssuedAt:  baseTime.Add(10 * time.Second),
+		ConfirmBy: baseTime.Add(2 * time.Minute),
+	}
+	regRaw, _ := json.Marshal(dispIn)
+	intentRaw, _ := json.Marshal(epoch1)
+	stateRaw, _ := json.Marshal(epoch2)
+	writeFile(t, filepath.Join(dir, ".kander", "groups", dispatchRegistry, dispIn.ID+".json"), string(regRaw)+"\n")
+	writeFile(t, filepath.Join(dir, "review", taskID, "dispatches", dispIn.ID, "intent.json"), string(intentRaw)+"\n")
+	writeFile(t, filepath.Join(dir, "review", taskID, "dispatches", dispIn.ID, "execution-1.json"), string(intentRaw)+"\n")
+	writeFile(t, filepath.Join(dir, "review", taskID, "dispatches", dispIn.ID, "execution-2.json"), reviewJSON(epoch2))
+	writeFile(t, filepath.Join(dir, "review", taskID, "dispatches", dispIn.ID, "state.json"), string(stateRaw)+"\n")
+
+	snap, err := ReadV1Directory(ctx, dir, nil)
+	if err != nil {
+		t.Fatalf("ReadV1Directory: %v", err)
+	}
+	store, err := OpenMemory()
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer store.Close()
+	store.WithClock(func() time.Time { return baseTime.Add(30 * time.Second) })
+
+	if err := store.Write(ctx, func(tx *Tx) error {
+		if _, err := tx.ApplyV1Snapshot(snap, false); err != nil {
+			return err
+		}
+		d2, err := tx.ReadDispatch(taskID, dispIn.ID)
+		if err != nil {
+			return err
+		}
+		if d2.Authorization.Epoch != 2 || d2.Execution == nil || d2.Execution.Epoch != 2 {
+			t.Fatalf("unexpected imported epoch 2 dispatch: %+v", d2)
+		}
+		d3, err := tx.ReauthorizeDispatch(taskID, dispIn.ID, d2.Revision, TakeoverInput{})
+		if err != nil {
+			return err
+		}
+		if d3.Authorization.Epoch != 3 || d3.Execution == nil || d3.Execution.Epoch != 3 {
+			t.Fatalf("expected epoch 3 with matching Execution, got %+v", d3)
+		}
+		if _, err := tx.ReadDispatch(taskID, dispIn.ID); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "working", MoveOptions{Authorization: d3.Authorization}); err != nil {
+			return err
+		}
+		dAccepted, err := tx.ReadDispatch(taskID, dispIn.ID)
+		if err != nil {
+			return err
+		}
+		if dAccepted.State != DispatchAccepted || dAccepted.Authorization.Epoch != 3 {
+			t.Fatalf("expected accepted epoch 3 dispatch, got %+v", dAccepted)
+		}
+		if _, err := tx.EndDispatch(taskID, dispIn.ID, dAccepted.Revision, DispatchCancelled, "stop after accept", "user-dec-reauth"); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+}
+
+func TestSQLiteArchiveAcceptedDispatchAndReconcileTerminalMember(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenMemory()
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Date(2026, 12, 15, 19, 30, 0, 0, time.UTC)
+	store.WithClock(func() time.Time { return now })
+
+	groupID := "20261215-arch-disp-group"
+	taskID := "20261215-arch-disp-task"
+	baseSHA := strings.Repeat("7", 40)
+
+	if err := store.Write(ctx, func(tx *Tx) error {
+		if err := tx.PutTaskRaw(taskID, "todo", 1, "op-1", true, testCardSpec("Archive Bound Dispatch", groupID), "null"); err != nil {
+			return err
+		}
+		cp, err := tx.ClaimCoordinator(CoordinatorClaim{
+			GroupID: groupID,
+			Owner:   "coord",
+			Token:   "tok-ad",
+			Basis:   "claim",
+			Members: []string{taskID},
+		})
+		if err != nil {
+			return err
+		}
+		_, rec, err := tx.BeginTaskStart(taskID, TaskStartInput{Owner: "agent-1", Session: "s1", Window: "w1"})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ConfirmTaskStart(taskID, rec.ID, "w1", nil); err != nil {
+			return err
+		}
+		if _, err := tx.RecordExecutionBranch(taskID, "kander-task/p/ad/g1"); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "review", MoveOptions{}); err != nil {
+			return err
+		}
+		disp, err := tx.PrepareDispatch(DispatchInput{
+			ID:      "disp-arch-1",
+			TaskID:  taskID,
+			Kind:    "sync",
+			Message: "sync before archive",
+			Base:    baseSHA,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "working", MoveOptions{Authorization: disp.Authorization}); err != nil {
+			return err
+		}
+		sArch, err := tx.MoveTask(taskID, "archived", MoveOptions{
+			Result:   "cancelled",
+			Decision: "user-cancel-1",
+			Reason:   "cancelled by decision",
+		})
+		if err != nil {
+			return err
+		}
+		if authFrom(sArch.Text) != disp.Authorization {
+			t.Fatalf("expected archived card to retain binding %+v, got %+v", disp.Authorization, authFrom(sArch.Text))
+		}
+		cpWrong, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
+			GroupID:          groupID,
+			ExpectedRevision: cp.Revision,
+			Authority:        cp.Authority,
+			Members: map[string]CoordinatorObservation{
+				taskID: {Revision: sArch.Revision},
+			},
+		}, nil)
+		if err != nil {
+			return err
+		}
+		if cpWrong.Members[taskID].Blocked == nil {
+			t.Fatalf("expected terminal reconcile omitting bound dispatch to block, got %+v", cpWrong.Members[taskID])
+		}
+		cpOK, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
+			GroupID:          groupID,
+			ExpectedRevision: cpWrong.Revision,
+			Authority:        cpWrong.Authority,
+			Members: map[string]CoordinatorObservation{
+				taskID: {
+					Revision:   sArch.Revision,
+					DispatchID: disp.Authorization.DispatchID,
+					Epoch:      disp.Authorization.Epoch,
+					Base:       baseSHA,
+				},
+			},
+		}, nil)
+		if err != nil {
+			return err
+		}
+		m := cpOK.Members[taskID]
+		if m.Blocked != nil || m.State != "archived" || m.Dispatch == nil || m.Dispatch.State != DispatchCancelled || m.DispatchSeq != 1 {
+			t.Fatalf("expected bound archived terminal member reconciled cleanly, got %+v", m)
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 }

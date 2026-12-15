@@ -235,16 +235,12 @@ func (tx *Tx) reconcileCoordinatorMemberTx(ctx context.Context, groupID, id stri
 		return m, nil, nil
 	}
 	if workflow.CoordinatorAllows(coordinatorevidence.TerminalExit{Archive: s.Entry.State == "archived", Trash: s.Entry.State == "trash"}) {
-		if o.DeliveryCommit != "" || o.DispatchID != "" || o.Epoch != 0 || o.Base != "" {
-			return CoordinatorMember{}, nil, coordinatorError("terminal member observation carries active dispatch or delivery: " + id)
+		hasRounds := false
+		m, err := tx.walkTerminalMemberTx(s, old, o, &hasRounds)
+		if err != nil {
+			return CoordinatorMember{}, nil, err
 		}
-		m := old
-		m.Revision = s.Revision
-		m.State = s.Entry.State
-		m.Cycle = planCycle(s)
-		m.AwaitingStart = false
-		m.Blocked = nil
-		if _, ok := k.accept(s, old, m); !ok {
+		if _, ok := k.acceptTerminal(s, old, m, hasRounds); !ok {
 			return CoordinatorMember{}, nil, coordinatorError("member mirror refused: " + id)
 		}
 		return m, nil, nil
@@ -257,6 +253,58 @@ func (tx *Tx) reconcileCoordinatorMemberTx(ctx context.Context, groupID, id stri
 		return CoordinatorMember{}, nil, coordinatorError("member mirror refused: " + id)
 	}
 	return m, evidence, nil
+}
+
+func (tx *Tx) walkTerminalMemberTx(s Snapshot, old CoordinatorMember, o CoordinatorObservation, hasRounds *bool) (CoordinatorMember, error) {
+	id := s.Entry.TaskID
+	if MetadataFrom(s.Text, FieldResult) == "" {
+		return CoordinatorMember{}, coordinatorError("terminal member has no result: " + id)
+	}
+	if authFrom(s.Text) != (ExecutionAuthorization{DispatchID: o.DispatchID, Epoch: o.Epoch}) {
+		return CoordinatorMember{}, roundRefusal("wrong dispatch round: ", s, o, false)
+	}
+	if o.DeliveryCommit != "" && o.DeliveryCommit != old.DeliveryCommit {
+		return CoordinatorMember{}, coordinatorError("delivery has no completed receipt: " + id)
+	}
+	m := old
+	m.State = s.Entry.State
+	m.Revision = s.Revision
+	m.AwaitingStart = false
+	m.Blocked = nil
+	if s.Entry.State == "archived" {
+		if _, found, err := tx.ReadGroupDocument(pruneControlGroup, "receipts/"+id+".json"); err != nil {
+			return CoordinatorMember{}, err
+		} else if found {
+			return m, nil
+		}
+	}
+	l, err := tx.readExecutionLedgerTx(s)
+	if err != nil {
+		return CoordinatorMember{}, err
+	}
+	m.Cycle = planCycle(s)
+	m.StartAttempt = l.startAttempt()
+	m.TransitionSeq = l.end()
+	m.UnrecordedReclaims = mirrorUnrecorded(l)
+	if m.Cycle != old.Cycle {
+		m.DeliveryCommit = ""
+	}
+	rounds, err := tx.dispatchRoundsTx(id)
+	if err != nil || len(rounds) == 0 {
+		return m, err
+	}
+	*hasRounds = true
+	last := rounds[len(rounds)-1]
+	m.Dispatch = mirrorDispatch(id, last)
+	m.DispatchSeq = uint64(len(rounds))
+	if workflow.CoordinatorAllows(coordinatorevidence.LastReceipt{
+		Completed: last.Completed != nil,
+		Legacy:    last.Cycle == "",
+		SameCycle: last.Cycle == m.Cycle,
+	}) {
+		m.DeliveryCommit = last.Completed.DeliveryCommit
+	}
+	return m, nil
 }
 
 func (tx *Tx) walkCoordinatorMemberTx(ctx context.Context, groupID string, s Snapshot, old CoordinatorMember, o CoordinatorObservation, verify func(context.Context, CoordinatorGitFacts) error) (CoordinatorMember, *WrapUpGitEvidence, error) {

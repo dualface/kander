@@ -688,32 +688,63 @@ func (tx *Tx) ReauthorizeDispatch(taskID, dispatchID string, expectedRevision ui
 	if err != nil {
 		return Dispatch{}, err
 	}
-	if d.Revision != expectedRevision {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if !DispatchInProgress(d.State) {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
 	s, err := tx.Snapshot(taskID)
 	if err != nil {
 		return Dispatch{}, err
 	}
+	v := projectDispatch(s, &d)
+	round, epoch := v.pair(d.Authorization)
+	reauthorize := func(cycle, fresh, before bool) dispatchkernel.Reauthorize {
+		return dispatchkernel.Reauthorize{
+			AuthRound: round,
+			AuthEpoch: epoch,
+			Cas:       d.Revision == expectedRevision,
+			Room:      d.Authorization.Epoch != ^uint64(0),
+			Cycle:     cycle,
+			Fresh:     fresh,
+			Before:    before,
+		}
+	}
+	if !v.allows(v.state, reauthorize(true, true, true)) {
+		return Dispatch{}, dispatchRefusal(dispatchID, d, s, expectedRevision)
+	}
+	cycleErr := requireDispatchCycle(d, s)
+	if !v.allows(v.state, reauthorize(cycleErr == nil, true, true)) {
+		return Dispatch{}, cycleErr
+	}
+	now := tx.now.UTC()
+	execution := DispatchExecution{
+		Epoch:     d.Authorization.Epoch + 1,
+		IssuedAt:  now,
+		ConfirmBy: d.AcceptBefore(),
+	}
+	if d.State == DispatchAccepted {
+		execution.ConfirmBy = now.Add(120 * time.Second)
+	}
+	if _, ok := v.next(reauthorize(true, true, now.Before(execution.ConfirmBy))); !ok {
+		return Dispatch{}, dispatchRefusal(dispatchID, d, s, expectedRevision)
+	}
 	if err := tx.archiveDispatchEpochTx(d); err != nil {
 		return Dispatch{}, err
 	}
+	d.Execution = &execution
 	d.Authorization.Epoch++
+	d.Revision++
+	d.State = DispatchPrepared
 	d.Accepted = nil
 	d.Completed = nil
-	d.State = DispatchPrepared
-	d.Revision++
+	d.Attempts = 0
 	updated, err := bindDispatchMetadata(s.Text, d.Authorization)
 	if err != nil {
 		return Dispatch{}, err
 	}
-	if err := tx.putDispatchTx(d); err != nil {
+	if err := tx.PutDocument(s.Entry.TaskID, "spec.md", []byte(updated)); err != nil {
 		return Dispatch{}, err
 	}
-	if err := tx.PutDocument(taskID, "spec.md", []byte(updated)); err != nil {
+	if err := tx.PutDocumentNoBump(d.Input.TaskID, dispatchPath(d.Input.ID, "execution-"+strconv.FormatUint(d.Authorization.Epoch, 10)), []byte(reviewJSON(d))); err != nil {
+		return Dispatch{}, err
+	}
+	if err := tx.putDispatchTx(d); err != nil {
 		return Dispatch{}, err
 	}
 	return d, nil
