@@ -2,11 +2,14 @@ package remote
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -24,15 +27,12 @@ type cachedList struct {
 }
 
 func (s *Session) cachePath() string {
-	// A stale snapshot must not decode with a different wire schema.
+
 	return filepath.Join(s.Home, "cache", projectNamespace(s.ServerURL, s.Info.ID)+".v"+strconv.Itoa(api.ProtocolVersion)+".json")
 }
 
-// Location is a resource identity for display and prompts, never a local path.
 func (s *Session) Location(task string) string { return location(s, task) }
 
-// ListView reads the server snapshot. An unreachable server may show a private
-// read-only cache, explicitly marked stale. Writes always go to the service.
 func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardView, error) {
 	list, err := s.Project.List(ctx, "")
 	observed, stale := time.Now(), false
@@ -40,31 +40,23 @@ func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardVie
 		if !allowStale || !client.IsUnreachable(err) {
 			return board.BoardView{}, err
 		}
-		data, exists, cacheErr := fs.ReadRegularFileIfExists(s.Home, s.cachePath())
+		cached, exists, cacheErr := readJSONIfExists[cachedList](s.Home, s.cachePath())
 		if cacheErr != nil {
 			return board.BoardView{}, errors.Join(err, cacheErr)
 		}
 		if !exists {
 			return board.BoardView{}, err
 		}
-		var cached cachedList
-		if cacheErr := json.Unmarshal(data, &cached); cacheErr != nil {
-			return board.BoardView{}, errors.Join(err, cacheErr)
-		}
 		if cached.Server != s.ServerURL || cached.Project != s.Info.ID {
 			return board.BoardView{}, errors.New("cached board identity mismatch")
 		}
 		list, observed, stale = cached.List, cached.Observed, true
 	} else {
-		data, err := json.Marshal(cachedList{Server: s.ServerURL, Project: s.Info.ID, Observed: observed, List: list})
-		if err != nil {
-			return board.BoardView{}, err
-		}
 		path := s.cachePath()
 		if err := fs.EnsurePrivateDirectory(s.Home, filepath.Dir(path), true); err != nil {
 			return board.BoardView{}, err
 		}
-		if err := fs.WriteTextAtomic(s.Home, path, string(data), true); err != nil {
+		if err := writeJSON(s.Home, path, cachedList{Server: s.ServerURL, Project: s.Info.ID, Observed: observed, List: list}); err != nil {
 			return board.BoardView{}, err
 		}
 	}
@@ -89,7 +81,7 @@ func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardVie
 				}
 				summary.AgentObservation = &agent
 			}
-			// A remote terminal address has meaning only on its execution host.
+
 			if !stale && s.SceneIsLocal(item.TaskID, item.Claim, item.Window, item.Session) {
 				summary.Session, summary.Window = item.Session, item.Window
 			}
@@ -99,7 +91,6 @@ func (s *Session) ListView(ctx context.Context, allowStale bool) (board.BoardVie
 	return view, nil
 }
 
-// TaskView reads a card body without creating a local card or worktree.
 func (s *Session) TaskView(ctx context.Context, id string) (board.TaskSummary, error) {
 	task, err := s.Project.Show(ctx, id)
 	if err != nil {
@@ -108,8 +99,7 @@ func (s *Session) TaskView(ctx context.Context, id string) (board.TaskSummary, e
 	kind := board.MetadataFrom(task.Text, board.FieldSize)
 	entry := board.Entry{TaskID: task.TaskID, State: task.State, Kind: kind}
 	summary := board.TaskSummaryOf(entry, task.Text)
-	// Show omits storage form. Only the list can distinguish legacy files
-	// from directories when the header predates SIZE.
+
 	if kind == "" && summary.Kind == "small" {
 		summary.Kind = ""
 	}
@@ -127,12 +117,8 @@ func (s *Session) TaskView(ctx context.Context, id string) (board.TaskSummary, e
 	return summary, nil
 }
 
-// MoveTask uses the process-bound execution credential and server CAS. It
-// never queues a mutation for offline replay.
 func (s *Session) MoveTask(ctx context.Context, id string, request api.Move) (api.Task, error) {
-	// A completed dispatch is an immutable business receipt. The server's
-	// producer checks the complete replay payload and cannot mutate a done card
-	// through this path. It needs neither an ended bearer nor fresh Git effects.
+
 	if request.State == "done" && request.Authorization.DispatchID != "" {
 		current, err := s.Project.Show(ctx, id)
 		if err != nil {
@@ -198,10 +184,6 @@ func (s *Session) MoveTask(ctx context.Context, id string, request api.Move) (ap
 	return s.Project.Move(ctx, client.NewKey(), id, request, claim)
 }
 
-// LocalDataRoot isolates host-only issue evidence and recovery files by server
-// project. It contains no card-state directories and is never a board backend.
-// It creates the directory with its identity marker, so `kander gc
-// --all-projects` can match it whatever else it holds.
 func (s *Session) LocalDataRoot() (string, error) {
 	root := filepath.Join(s.Home, "projects", projectNamespace(s.ServerURL, s.Info.ID))
 	if err := fs.EnsurePrivateDirectory(s.Home, root, true); err != nil {
@@ -213,10 +195,6 @@ func (s *Session) LocalDataRoot() (string, error) {
 	return root, nil
 }
 
-// completionCheckout selects the clone that verifies a completion. Cleanup may
-// already have removed the recorded execution worktree; another checkout whose
-// origin is the registered project remote keeps the same Git checks, and a
-// clone of another project never qualifies.
 func (s *Session) completionCheckout(ctx context.Context, recorded string) (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -241,4 +219,81 @@ func (s *Session) completionCheckout(ctx context.Context, recorded string) (stri
 		message = config.Text("remote.local_wrap_up_checkout_required", recorded)
 	}
 	return "", &api.Error{Code: api.CodeEvidenceIncomplete, Message: message}
+}
+
+type listTask struct {
+	board.ListTask
+	Claim *api.ClaimView `json:"claim,omitempty"`
+}
+
+type listSnapshot struct {
+	SchemaVersion int        `json:"schema_version"`
+	ChangeToken   string     `json:"change_token"`
+	GeneratedAt   string     `json:"generated_at"`
+	Root          string     `json:"root"`
+	ProjectID     string     `json:"project_id"`
+	Cursor        string     `json:"cursor"`
+	NextCursor    string     `json:"next_cursor,omitempty"`
+	Tasks         []listTask `json:"tasks"`
+}
+
+func (s *Session) machineList(ctx context.Context, list api.TaskList, observe board.AgentStatusFunc) (listSnapshot, error) {
+	out := listSnapshot{SchemaVersion: board.ListSnapshotSchemaVersion, GeneratedAt: time.Now().UTC().Format(time.RFC3339), Root: s.Location(""), ProjectID: s.Info.ID, Cursor: list.Cursor, NextCursor: list.NextCursor, Tasks: []listTask{}}
+	var requests []board.AgentStatusRequest
+	var positions []int
+	for _, item := range list.Tasks {
+		task := listTask{ListTask: board.ListTask{
+			TaskID: item.TaskID, Title: item.Title, State: item.State, Size: item.Kind, Type: item.Type, TaskGroup: item.TaskGroup,
+			Owner: item.Owner, Submitter: item.Submitter, Request: item.Request, Assignee: item.Assignee, DecisionMode: item.DecisionMode, CreatedAt: item.CreatedAt, StartedAt: item.StartedAt,
+			FinishedAt: item.CompletedAt, Result: item.Result, Revision: item.Revision,
+		}, Claim: item.Claim}
+		if s.SceneIsLocal(item.TaskID, item.Claim, item.Window, item.Session) {
+			task.Session, task.Window = item.Session, item.Window
+			task.Launcher, _, _ = strings.Cut(item.Window, ":")
+			if observe != nil && api.ClaimStands(item.Claim.Status) && item.Window != "" {
+				positions = append(positions, len(out.Tasks))
+				requests = append(requests, board.AgentStatusRequest{TaskID: item.TaskID, Session: item.Session, Window: item.Window})
+			}
+		}
+		if item.Claim != nil && (item.Claim.Status == api.ClaimLost || item.Claim.Status == api.ClaimLapsed || observe != nil && item.Claim.Observation != nil) {
+			agent := ClaimAgent(item.Claim, list.ObservedAt, time.Now())
+			task.Agent = &agent
+		}
+		out.Tasks = append(out.Tasks, task)
+	}
+	if len(requests) != 0 {
+		agents := observe(ctx, requests)
+		for i, agent := range agents {
+			if i < len(positions) {
+				copy := agent
+				out.Tasks[positions[i]].Agent = &copy
+			}
+		}
+	}
+
+	rows := append([]listTask(nil), out.Tasks...)
+	for i := range rows {
+		if rows[i].Agent != nil {
+			agent := *rows[i].Agent
+			agent.ObservedAt = ""
+			rows[i].Agent = &agent
+		}
+		if rows[i].Claim != nil {
+			claim := *rows[i].Claim
+			claim.RenewedAt, claim.ExpiresAt = time.Time{}, time.Time{}
+			if claim.Observation != nil {
+				observation := *claim.Observation
+				observation.ObservedAt = time.Time{}
+				claim.Observation = &observation
+			}
+			rows[i].Claim = &claim
+		}
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return listSnapshot{}, err
+	}
+	digest := sha256.Sum256(raw)
+	out.ChangeToken = hex.EncodeToString(digest[:])
+	return out, nil
 }

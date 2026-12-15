@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
 	checks "github.com/dualface/kander/v2/internal/statemachine/clientpublicationchecks"
 	route "github.com/dualface/kander/v2/internal/statemachine/clientpublicationroute"
 )
@@ -22,10 +25,8 @@ func (s *Session) publicationPayload(operation string, value any) (json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	var normalized any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&normalized); err != nil {
+	normalized, err := decodeJSONUseNumber[any](raw)
+	if err != nil {
 		return nil, err
 	}
 	if object, ok := normalized.(map[string]any); ok {
@@ -46,37 +47,22 @@ func (s *Session) publicationPayload(operation string, value any) (json.RawMessa
 	return json.Marshal(normalized)
 }
 
-// ConfirmationPending is the evidence_incomplete answer of a review write whose
-// joint publication still lacks holder confirmations. A caller that owns a
-// retry identity, such as a review run, tells it apart from other
-// evidence_incomplete answers by this type and adds that identity.
 type ConfirmationPending struct{ Cause *api.Error }
 
 func (e *ConfirmationPending) Error() string { return e.Cause.Error() }
+
 func (e *ConfirmationPending) Unwrap() error { return e.Cause }
 
-// ReviewAuthority prepares a joint operation, confirms locally owned members,
-// and asks other holders to confirm the exact prepared material. Pending
-// confirmations are durable and do not publish any card evidence.
 func (s *Session) ReviewAuthority(ctx context.Context, operation string, payload any, tasks []string) (*client.Claim, error) {
 	proof, _, err := s.reviewAuthority(ctx, operation, operation, payload, tasks, "")
 	return proof, err
 }
 
-// PrepareReviewAuthority is ReviewAuthority for the prepare of a review run.
-// recorded is the version of the existing run, or empty for a new one: the
-// client binary that prepared the run may have been replaced since, and its
-// completed joint publication is still found by that version.
 func (s *Session) PrepareReviewAuthority(ctx context.Context, request api.ReviewPrepare, tasks []string, recorded string) (*client.Claim, error) {
 	proof, _, err := s.reviewAuthority(ctx, "review-prepare", "review-prepare", request, tasks, recorded)
 	return proof, err
 }
 
-// reviewAuthority looks prior publications up by replay, which equals
-// operation except for operations whose material does not identify their
-// result. The second result reports that the proof names an already published
-// publication, whose saved result the server returns unchanged. recorded is
-// the version of an existing prepared run, and empty for every other call.
 func (s *Session) reviewAuthority(ctx context.Context, operation, replay string, payload any, tasks []string, recorded string) (*client.Claim, bool, error) {
 	raw, err := s.publicationPayload(operation, payload)
 	if err != nil {
@@ -87,13 +73,11 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 	read := false
 	flow := newPublicationFlow()
 	if len(tasks) == 1 {
-		// The holder's direct proof needs no saved result, and so does not
-		// depend on the local record directory that holds them.
+
 		members, shown, err = s.liveReviewMembers(ctx, tasks)
 		switch {
 		case api.IsCode(err, api.CodeLeaseInvalid):
-			// A released claim cannot take part in a new write, but the saved
-			// result of a published operation still answers a retry.
+
 		case err != nil:
 			return nil, false, err
 		default:
@@ -111,10 +95,7 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 		return nil, false, err
 	}
 	if saved != nil {
-		// The replay records are shared by every execution of this client
-		// home. A one-member publication is routed for the calling execution
-		// first, so a saved result never replaces the holder's direct proof
-		// and never answers a process that is neither holder nor coordinator.
+
 		if len(publication.Members) == 1 {
 			if proof, direct, err := s.replayRoute(ctx, &flow, operation, tasks, publication.Members[0].TaskID); err != nil || direct {
 				return proof, false, err
@@ -221,12 +202,6 @@ func (s *Session) reviewAuthority(ctx context.Context, operation, replay string,
 	return &client.Claim{PublicationID: id, PublicationPayload: raw}, false, nil
 }
 
-// requestConfirmation asks the holder of member to confirm the publication, once. A review
-// request of the member's generation whose text names the publication is the question already,
-// whatever its status but superseded: the client that wrote it may have been an earlier version
-// with another text and another key, and a retry in another interface language writes another
-// text. Only when there is none does it create one, under a key that also names the text, so a
-// later change of the wording never reuses the key of an older request.
 func (s *Session) requestConfirmation(ctx context.Context, id string, member api.PublicationMember) error {
 	requests, err := s.Project.Requests(ctx, member.TaskID)
 	if err != nil {
@@ -250,8 +225,6 @@ func (s *Session) requestConfirmation(ctx context.Context, id string, member api
 	return err
 }
 
-// publicationID names a joint publication by its operation, material and members: the same three
-// always give the same ID.
 func publicationID(operation string, raw json.RawMessage, members []api.PublicationMember) (string, error) {
 	identity, err := json.Marshal(struct {
 		Operation string
@@ -265,10 +238,6 @@ func publicationID(operation string, raw json.RawMessage, members []api.Publicat
 	return "review-" + hex.EncodeToString(digest[:]), nil
 }
 
-// replayRoute routes a saved one-member publication for the calling execution.
-// direct reports that the proof or the refusal replaces the saved result. A card
-// that left the batch, or whose claim was released, leaves the saved result as
-// the answer, so a retry of a published operation still succeeds.
 func (s *Session) replayRoute(ctx context.Context, flow *publicationFlow, operation string, tasks []string, member string) (proof *client.Claim, direct bool, err error) {
 	members, shown, err := s.liveReviewMembers(ctx, tasks)
 	released := api.IsCode(err, api.CodeLeaseInvalid)
@@ -283,9 +252,6 @@ func (s *Session) replayRoute(ctx context.Context, flow *publicationFlow, operat
 	return proof, !joint, err
 }
 
-// liveReviewMembers reads each task once and returns the version of every
-// working or review card, in task ID order, with the card as it was read. A
-// live card whose claim no longer stands cannot take part in any review write.
 func (s *Session) liveReviewMembers(ctx context.Context, tasks []string) ([]api.PublicationMember, map[string]api.Task, error) {
 	members := make([]api.PublicationMember, 0, len(tasks))
 	shown := make(map[string]api.Task, len(tasks))
@@ -312,24 +278,6 @@ func (s *Session) liveReviewMembers(ctx context.Context, tasks []string) ([]api.
 	return members, shown, nil
 }
 
-// singleMemberAuthority chooses the proof for a review write with at most one
-// live member. The holder of the member's current generation proves it
-// directly. A group coordinator process holds no credential of that
-// generation, so it takes the coordinator write authority when it applies
-// (coordinatorAuthority) and otherwise prepares a joint publication with that
-// one member and waits for the holder. joint reports that the caller coordinates
-// the card's group: the flow goes on with the replay of a published
-// publication and the coordinator write check, and ends in the one-member
-// publication when neither applies. Any other process without a credential for the
-// member is refused here with the holder named, because the server refuses
-// every unproven write to a claimed card. A credential of an older generation
-// held by any other process is sent as it is, and the server answers with the
-// takeover.
-//
-// The choice only selects the flow. The server decides the authority: the
-// holder's confirmation of the exact material, or, when coordinatorAuthority
-// applies, the group lease and the card state. A process that merely claims to
-// be a coordinator gains none.
 func (s *Session) singleMemberAuthority(flow *publicationFlow, operation string, tasks []string, members []api.PublicationMember, shown map[string]api.Task) (proof *client.Claim, joint bool, err error) {
 	ids := tasks
 	if len(tasks) > 1 {
@@ -354,8 +302,7 @@ func (s *Session) singleMemberAuthority(flow *publicationFlow, operation string,
 		held = proof.Members[member.TaskID].Generation
 	}
 	facts := route.Single{Direct: held == member.Generation, Stale: held != 0 && held != member.Generation, Disposition: operation == "review-disposition"}
-	// Keep the coordinator lookup lazy. It cannot supplant the direct holder
-	// and a holder-only disposition never reads coordinator credentials.
+
 	if !facts.Direct && !facts.Disposition {
 		facts.Coordinator, err = s.coordinatesTask(shown[member.TaskID])
 		if err != nil {
@@ -375,13 +322,6 @@ func (s *Session) singleMemberAuthority(flow *publicationFlow, operation string,
 	return nil, false, &api.Error{Code: api.CodeHeldByOther, Message: config.Text("remote.review_member_held_by_other", member.TaskID, claim.ExecutionID, claim.Owner, claim.Generation)}
 }
 
-// requireAbandonCaller refuses a review abandon of several live members from a
-// process that holds the credential of the current generation of none of them
-// and coordinates none of their groups. Unless the coordinator write authority
-// applies, every holder still confirms the exact material before the server
-// writes; this keeps a stranger from creating that
-// material and one confirmation request per holder, as a single-member abandon
-// already refuses it.
 func (s *Session) requireAbandonCaller(members []api.PublicationMember, shown map[string]api.Task) error {
 	for _, member := range members {
 		credential, found, err := s.Credential(member.TaskID)
@@ -411,8 +351,6 @@ func (s *Session) requireAbandonCaller(members []api.PublicationMember, shown ma
 	return &api.Error{Code: api.CodeHeldByOther, Message: config.Text("remote.review_member_held_by_other", members[0].TaskID, first.ExecutionID, first.Owner, first.Generation)}
 }
 
-// coordinatesTask reports whether this process holds the coordinator
-// credential of the group the card belongs to.
 func (s *Session) coordinatesTask(task api.Task) (bool, error) {
 	group := board.TaskGroupFrom(task.Text)
 	if group == "" {
@@ -425,8 +363,6 @@ func (s *Session) coordinatesTask(task api.Task) (bool, error) {
 	return found && !credential.Lost && credential.ResourceKind == "group", nil
 }
 
-// ConfirmReviewPublication confirms only the credential available to this
-// process, preserving fixed execution identity across restarts and takeovers.
 func (s *Session) ConfirmReviewPublication(ctx context.Context, id, task string) (api.Publication, error) {
 	prepared, err := s.Project.Publication(ctx, id)
 	if err != nil {
@@ -449,4 +385,390 @@ func (s *Session) ConfirmReviewPublication(ctx context.Context, id, task string)
 		return s.Project.ConfirmPublication(ctx, id, api.PublicationApproval{TaskID: task, Digest: prepared.Digest, Revision: member.Revision, Generation: member.Generation}, *credential.Claim())
 	}
 	return api.Publication{}, &api.Error{Code: api.CodeInvalidRequest, Message: "task is not a publication member"}
+}
+
+const publicationHistoryLimit = 256
+
+func publicationConflict() error { return errors.New(config.Text("remote.review_material_conflict")) }
+
+type publicationFlow struct{ state route.State }
+
+func newPublicationFlow() publicationFlow {
+	return publicationFlow{state: route.Initial(route.Params{})}
+}
+
+func (f *publicationFlow) advance(event route.Event) error {
+	next, ok := route.Step(f.state, event, route.Params{})
+	if !ok {
+		return publicationConflict()
+	}
+	f.state = next
+	return nil
+}
+
+func publicationDecision(event checks.Event) (checks.Result, error) {
+	params := checks.Params{Limit: publicationHistoryLimit}
+	state, ok := checks.Step(checks.Initial(params), event, params)
+	if !ok {
+		return checks.ResultDeny, publicationConflict()
+	}
+	return state.Result, nil
+}
+
+func publicationHolder(found bool, c Credential, member api.PublicationMember) (bool, error) {
+	result, err := publicationDecision(checks.Holder{Found: found, Lost: c.Lost, SameGeneration: c.Generation == member.Generation})
+	return result == checks.ResultAllow, err
+}
+
+func publicationApproval(publication api.Publication, member api.PublicationMember) (bool, error) {
+	a, found := publication.Approvals[member.TaskID]
+	result, err := publicationDecision(checks.Approval{Found: found, SameDigest: a.Digest == publication.Digest, SameRevision: a.Revision == member.Revision, SameGeneration: a.Generation == member.Generation})
+	return result == checks.ResultAllow, err
+}
+
+func verificationIdentity(operation string, raw json.RawMessage) (json.RawMessage, error) {
+	return materialIdentity(operation, raw, false)
+}
+
+func replayIdentity(operation string, raw json.RawMessage) (json.RawMessage, error) {
+	return materialIdentity(operation, raw, operation == "review-prepare")
+}
+
+func materialIdentity(operation string, raw json.RawMessage, dropVersion bool) (json.RawMessage, error) {
+	value, err := decodeJSONUseNumber[any](raw)
+	if err != nil {
+		return nil, err
+	}
+	if object, ok := value.(map[string]any); ok {
+		field := ""
+		if strings.HasPrefix(operation, "review-close:") {
+			field = "evidence"
+		}
+		if operation == "review-resolve-batch" {
+			field = "git"
+		}
+		if nested, ok := object[field].(map[string]any); ok {
+			delete(nested, "verified_at")
+		}
+		switch operation {
+		case "review-plan":
+			if batches, ok := object["batches"].([]any); ok {
+				for _, item := range batches {
+					if batch, ok := item.(map[string]any); ok {
+						delete(batch, "delivery_stats")
+					}
+				}
+			}
+		case "review-extend-plan":
+			if batch, ok := object["batch"].(map[string]any); ok {
+				delete(batch, "delivery_stats")
+			}
+		}
+		if dropVersion {
+			delete(object, "version")
+		}
+	}
+	return json.Marshal(value)
+}
+
+func withVersion(raw json.RawMessage, version string) (json.RawMessage, error) {
+	object, err := decodeJSONUseNumber[map[string]any](raw)
+	if err != nil {
+		return nil, err
+	}
+	object["version"] = version
+	return json.Marshal(object)
+}
+
+func (s *Session) freezePublicationMaterial(operation string, raw json.RawMessage, members []api.PublicationMember) (json.RawMessage, error) {
+	logical, err := verificationIdentity(operation, raw)
+	if err != nil {
+		return nil, err
+	}
+	identity, err := json.Marshal(struct {
+		Operation string
+		Payload   json.RawMessage
+		Members   []api.PublicationMember
+	}{operation, logical, members})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(identity)
+	root, err := s.LocalDataRoot()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(root, "review-material")
+	if err := fs.EnsurePrivateDirectory(s.Home, dir, true); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, hex.EncodeToString(sum[:])+".json")
+	var frozen json.RawMessage
+	err = withExclusiveLock(s.Home, path+".lock", func() error {
+		previous, found, err := fs.ReadRegularFileIfExists(s.Home, path)
+		if err != nil {
+			return err
+		}
+		same := false
+		if found {
+			old, err := verificationIdentity(operation, previous)
+			same = err == nil && bytes.Equal(old, logical)
+		}
+		decision, err := publicationDecision(checks.Material{Locked: true, Found: found, Same: same})
+		if err != nil {
+			return err
+		}
+		switch decision {
+		case checks.ResultReuse:
+			frozen = json.RawMessage(previous)
+			return nil
+		case checks.ResultFreeze:
+		default:
+			return publicationConflict()
+		}
+		if err := fs.WriteTextAtomic(s.Home, path, string(raw), false); err != nil {
+			return err
+		}
+		frozen = raw
+		return nil
+	})
+	return frozen, err
+}
+
+const readOnlyClientID = "readonly-session"
+
+func OpenReadOnly(ctx context.Context, cfg *config.Config, dir string) (*Session, error) {
+	if cfg == nil || cfg.Project.Name == "" {
+		return nil, ErrNotConfigured
+	}
+	c, err := client.New(config.ServerURL(cfg), readOnlyClientID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.CheckCompatible(ctx); err != nil {
+		return nil, unreachableWithSources(err, cfg, dir)
+	}
+	info, err := c.ProjectByName(ctx, cfg.Project.Name)
+	if err != nil {
+		return nil, unreachableWithSources(err, cfg, dir)
+	}
+	var binding string
+	if api.IsLocalRemote(info.Remote) {
+		home, err := Home()
+		if err != nil {
+			return nil, err
+		}
+		repository, err := ResolveRepositoryBinding(ctx, home, dir, true)
+		if err != nil && !errors.Is(err, ErrUnsafeOrigin) {
+			return nil, err
+		}
+		binding = repository.Local
+	} else {
+		binding, err = ResolveGitRemote(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if binding != "" && info.Remote != "" && info.Remote != binding {
+		return nil, bindingMismatchError(info)
+	}
+	return &Session{ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info}, nil
+}
+
+func MemberConfirmed(publication api.Publication, member api.PublicationMember) bool {
+	approved, err := publicationApproval(publication, member)
+	return err == nil && approved
+}
+
+func UnconfirmedMembers(publication api.Publication) []string {
+	pending := []string{}
+	for _, member := range publication.Members {
+		if !MemberConfirmed(publication, member) {
+			pending = append(pending, member.TaskID)
+		}
+	}
+	slices.Sort(pending)
+	return pending
+}
+
+func (s *Session) MemberStale(ctx context.Context, member api.PublicationMember) (bool, error) {
+	task, err := s.Project.Show(ctx, member.TaskID)
+	if err != nil {
+		return false, err
+	}
+	decision, err := publicationDecision(checks.Current{
+		Standing:     task.Claim != nil && api.ClaimStands(task.Claim.Status),
+		SameRevision: task.Revision == member.Revision, SameGeneration: task.Claim != nil && task.Claim.Generation == member.Generation,
+	})
+	return decision != checks.ResultAllow, err
+}
+
+func (s *Session) historyPath(replay string, logical json.RawMessage) (string, error) {
+	data, err := json.Marshal(struct {
+		Operation string
+		Material  json.RawMessage
+	}{replay, logical})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	root, err := s.LocalDataRoot()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, "review-operations")
+	if err := fs.EnsurePrivateDirectory(s.Home, dir, true); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, hex.EncodeToString(sum[:])+".json"), nil
+}
+
+func (s *Session) publicationHistory(operation, replay string, raw json.RawMessage, add string) (ids []string, err error) {
+	logical, err := replayIdentity(operation, raw)
+	if err != nil {
+		return nil, err
+	}
+	path, err := s.historyPath(replay, logical)
+	if err != nil {
+		return nil, err
+	}
+	return s.lockedPublicationHistory(path, add)
+}
+
+func (s *Session) lockedPublicationHistory(path, add string) ([]string, error) {
+	var ids []string
+	err := withExclusiveLock(s.Home, path+".lock", func() error {
+		previous, found, err := fs.ReadRegularFileIfExists(s.Home, path)
+		if err != nil {
+			return err
+		}
+		valid := !found || json.Unmarshal(previous, &ids) == nil
+		decision, err := publicationDecision(checks.History{
+			Count: uint64(len(ids)), Locked: true, Valid: valid, Add: add != "", Present: slices.Contains(ids, add),
+		})
+		if err != nil {
+			return err
+		}
+		switch decision {
+		case checks.ResultReuse:
+			return nil
+		case checks.ResultAppend:
+			ids = append(ids, add)
+			return writeJSON(s.Home, path, ids)
+		default:
+			return publicationConflict()
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (s *Session) legacyPrepareHistory(replay string, raw json.RawMessage, recorded string) ([]string, error) {
+	legacy, err := withVersion(raw, recorded)
+	if err != nil {
+		return nil, err
+	}
+	logical, err := verificationIdentity("review-prepare", legacy)
+	if err != nil {
+		return nil, err
+	}
+	path, err := s.historyPath(replay, logical)
+	if err != nil {
+		return nil, err
+	}
+	return s.lockedPublicationHistory(path, "")
+}
+
+func (s *Session) completedReviewPublication(ctx context.Context, operation, replay string, raw json.RawMessage, recorded string) (*client.Claim, api.Publication, error) {
+	logical, err := replayIdentity(operation, raw)
+	if err != nil {
+		return nil, api.Publication{}, err
+	}
+	ids, err := s.publicationHistory(operation, replay, raw, "")
+	if err != nil {
+		return nil, api.Publication{}, err
+	}
+	proof, publication, err := s.publishedAmong(ctx, operation, ids, logical)
+	if err != nil {
+		return nil, api.Publication{}, err
+	}
+	lookup, err := publicationDecision(checks.Legacy{Hit: proof != nil, Prepare: operation == "review-prepare", Recorded: recorded != ""})
+	if err != nil {
+		return nil, api.Publication{}, err
+	}
+	if lookup != checks.ResultAllow {
+		return proof, publication, nil
+	}
+	ids, err = s.legacyPrepareHistory(replay, raw, recorded)
+	if err != nil {
+		return nil, api.Publication{}, err
+	}
+	proof, publication, err = s.publishedAmong(ctx, operation, ids, logical)
+	if err != nil || proof == nil {
+		return nil, api.Publication{}, err
+	}
+
+	if _, err := s.publicationHistory(operation, replay, raw, proof.PublicationID); err != nil {
+		return nil, api.Publication{}, err
+	}
+	return proof, publication, nil
+}
+
+func (s *Session) publishedAmong(ctx context.Context, operation string, ids []string, logical json.RawMessage) (*client.Claim, api.Publication, error) {
+	for _, id := range slices.Backward(ids) {
+		publication, err := s.Project.Publication(ctx, id)
+		if api.IsCode(err, api.CodeNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, api.Publication{}, err
+		}
+		material, materialErr := replayIdentity(operation, publication.Payload)
+		decision, err := publicationDecision(checks.Candidate{
+			SameOperation: publication.Operation == operation, SameMaterial: materialErr == nil && bytes.Equal(material, logical), Published: publication.Status == "published",
+		})
+		if err != nil {
+			return nil, api.Publication{}, err
+		}
+		switch decision {
+		case checks.ResultSkip:
+			continue
+		case checks.ResultReplay:
+			return &client.Claim{PublicationID: id, PublicationPayload: publication.Payload}, publication, nil
+		default:
+			return nil, api.Publication{}, publicationConflict()
+		}
+	}
+	return nil, api.Publication{}, nil
+}
+
+func (s *Session) AggregateReview(ctx context.Context, batch string) (json.RawMessage, error) {
+	raw, err := s.Project.ReviewBatchView(ctx, batch)
+	if err != nil {
+		return nil, err
+	}
+	var current board.ReviewBatchView
+	if err := json.Unmarshal(raw, &current); err != nil {
+		return nil, err
+	}
+	viewHash := board.ReviewViewDigest(current)
+	operation := "review-aggregate:" + batch
+	proof, reused, err := s.reviewAuthority(ctx, operation, operation+"@view:"+viewHash, batch, current.Batch.TaskIDs, "")
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.Project.ReviewAggregate(ctx, client.NewKey(), batch, proof)
+	if err != nil || !reused {
+		return out, err
+	}
+	var saved board.ReviewBatchView
+	if err := json.Unmarshal(out, &saved); err != nil {
+		return nil, err
+	}
+	if board.ReviewViewDigest(saved) != viewHash {
+		return nil, errors.New(config.Text("remote.review_aggregate_stale", batch))
+	}
+	return out, nil
 }

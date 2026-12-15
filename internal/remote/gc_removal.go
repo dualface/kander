@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,10 +14,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/clientgcremoval"
 )
 
-// gcRemoval is the record a run writes before it removes a generation's
-// worktree, so a run interrupted between the worktree and its task branch is
-// finished by the next one: the branch goes only while it still has the
-// recorded tip, and the intent record goes last.
 type gcRemoval struct {
 	Schema      int    `json:"schema"`
 	Repository  string `json:"repository"`
@@ -33,27 +28,18 @@ func (r *gcRun) removalPath(task string, generation uint64) string {
 	return filepath.Join(r.root, "gc-removals", task, fmt.Sprintf("g%d.json", generation))
 }
 
-// removeWorktree records the removal, removes the registered worktree, then
-// finishes the removal: the task branch, the intent record and the removal
-// record. A Git error is always reported. With the worktree directory still
-// there it drops the record again, keeps the branch and the intent, and
-// returns false; when the directory cannot be checked the record stays for the
-// next run. With the directory gone the removal finishes only once Git no
-// longer registers the worktree; otherwise the record, the branch and the
-// intent stay for the next run.
 func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, repos map[string]*gcRepository) bool {
 	tip, err := r.git(ctx, repo, "rev-parse", "--verify", "refs/heads/"+w.intent.Branch+"^{commit}")
 	if err != nil {
 		r.report.Worktrees.keep(w.id, err.Error())
 		return false
 	}
-	// A commit made since the judgement is not judged: keep the worktree.
+
 	if tip != w.tip {
 		r.report.Worktrees.keep(w.id, config.Text("gc.client_tip_changed", w.tip, tip))
 		return false
 	}
-	// Plan the success path on a private model before the first write. In
-	// dry-run mode only the hypothetical kernel transitions are evaluated.
+
 	st, ok := stepClientGCRemoval(clientgcremoval.Initial(clientGCRemovalParams), clientgcremoval.WriteRecord{LockHeld: true})
 	if !ok {
 		r.report.Worktrees.keep(w.id, config.Text("gc.client_step_refused"))
@@ -69,21 +55,16 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 	}
 	record := gcRemoval{Schema: 1, Repository: repo, Path: w.intent.Path, Branch: w.intent.Branch, Tip: tip, ExecutionID: w.intent.ExecutionID, Generation: w.intent.Generation}
 	path := r.removalPath(w.task, w.intent.Generation)
-	data, _ := json.Marshal(record)
 	err = fs.EnsurePrivateDirectory(r.s.Home, filepath.Dir(path), true)
 	if err == nil {
-		err = fs.WriteTextAtomic(r.s.Home, path, string(data)+"\n", true)
+		err = writeJSONLine(r.s.Home, path, record)
 	}
 	if err != nil {
 		r.report.Worktrees.keep(w.id, err.Error())
 		return false
 	}
 	if _, err := r.git(ctx, repo, "worktree", "remove", w.intent.Path); err != nil {
-		// A Git error does not prove the worktree is still there: the removal
-		// may have finished before the process was reaped, or stopped after
-		// the directory went but before Git dropped its registration. Look
-		// again under the same lock; when that cannot settle it, the record
-		// stays and the next run looks under the generation's lock.
+
 		exists, statErr := fs.DirectoryExists(w.anchor, w.intent.Path)
 		switch {
 		case statErr != nil:
@@ -98,7 +79,7 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 			}
 			return false
 		}
-		// The directory is gone, so no kept entry carries the Git error.
+
 		r.fail(err)
 		registered, prunable, regErr := r.worktreeRegistration(ctx, repo, w.intent.Path)
 		if regErr != nil {
@@ -133,13 +114,6 @@ func (r *gcRun) removeWorktree(ctx context.Context, w gcWorktree, repo string, r
 	return true
 }
 
-// unregister makes sure Git no longer registers the worktree at path, whose
-// directory is gone, and returns the reason when it cannot: the branch, the
-// intent and the removal record must stay while Git still names the worktree.
-// A real run prunes the repository's registry once and looks again; a
-// successful prune spares the repository the pass's final prune until the
-// next removal (cache, when the pass knows the repository). A dry run changes
-// nothing: it counts a registration Git marks prunable as one the run clears.
 func (r *gcRun) unregisterWithState(ctx context.Context, repo, path string, cache *gcRepository, st clientgcremoval.State) (clientgcremoval.State, string) {
 	var pruneErr error
 	if !r.opts.DryRun {
@@ -182,10 +156,6 @@ func (r *gcRun) unregisterWithState(ctx context.Context, repo, path string, cach
 	return st, ""
 }
 
-// worktreeRegistration reports whether Git lists path as a worktree of repo
-// and whether it marks that entry prunable. Paths compare after
-// filepath.Clean, like the registration check that admitted the worktree; a
-// removed path cannot be resolved through symbolic links.
 func (r *gcRun) worktreeRegistration(ctx context.Context, repo, path string) (registered, prunable bool, err error) {
 	listing, err := r.git(ctx, repo, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
@@ -205,8 +175,6 @@ func (r *gcRun) worktreeRegistration(ctx context.Context, repo, path string) (re
 	return registered, prunable, nil
 }
 
-// planRemovalTail simulates the successful branch and record cleanup on a
-// value copy. No caller can use the simulated state for a real write.
 func planRemovalTail(st clientgcremoval.State) bool {
 	if st.Reg == clientgcremoval.RegStatusPrunable {
 		next, ok := stepClientGCRemoval(st, clientgcremoval.PruneRegistration{LockHeld: true})
@@ -227,10 +195,6 @@ func planRemovalTail(st clientgcremoval.State) bool {
 	return clientgcremoval.IsConverged(st, clientGCRemovalParams)
 }
 
-// finishRemovalWithState deletes the task branch while it still has the
-// recorded tip, then the intent record and the removal record. A branch that
-// moved stays and is reported; a failed deletion keeps both records for the
-// next run. It reports whether the records went, which a dry run never does.
 func (r *gcRun) finishRemovalWithState(ctx context.Context, task string, record gcRemoval, path string, st clientgcremoval.State) bool {
 	ref := "refs/heads/" + record.Branch
 	current, err := r.git(ctx, record.Repository, "for-each-ref", "--format=%(objectname)", ref)
@@ -239,7 +203,7 @@ func (r *gcRun) finishRemovalWithState(ctx context.Context, task string, record 
 		r.report.Branches.keep(record.Branch, err.Error())
 		return false
 	case current == "":
-		// An interrupted run already deleted the branch.
+
 		if r.opts.DryRun {
 			return false
 		}
@@ -317,11 +281,6 @@ func (r *gcRun) finishRemovalWithState(ctx context.Context, task string, record 
 	return clientgcremoval.IsConverged(st, clientGCRemovalParams)
 }
 
-// resumeRemovals finishes the removals an interrupted run recorded. A record
-// whose worktree directory still exists was interrupted before the worktree
-// went; it is dropped and the worktree is judged again like any other. One
-// whose directory is gone finishes only once Git no longer registers the
-// worktree; until then it stays with the branch and the intent.
 func (r *gcRun) resumeRemovals(ctx context.Context, repos map[string]*gcRepository) {
 	dir := filepath.Join(r.root, "gc-removals")
 	tasks, complete := r.listTaskDirectories(dir, true)
@@ -331,7 +290,6 @@ func (r *gcRun) resumeRemovals(ctx context.Context, repos map[string]*gcReposito
 	}
 }
 
-// resumeTaskRemovals is resumeRemovals for the records of one card.
 func (r *gcRun) resumeTaskRemovals(ctx context.Context, task string, repos map[string]*gcRepository) {
 	dir := filepath.Join(r.root, "gc-removals", task)
 	entries, err := fs.ListDirectory(r.s.Home, dir)
@@ -369,24 +327,19 @@ func (r *gcRun) resumeRemoval(ctx context.Context, task string, generation uint6
 			r.blockedRemovals[id] = true
 		}
 	}()
-	var record gcRemoval
-	data, err := fs.ReadRegularFile(r.s.Home, path)
-	if err == nil {
-		err = json.Unmarshal(data, &record)
-	}
+	record, err := readJSON[gcRemoval](r.s.Home, path)
 	var anchor, main string
 	located := false
 	if err == nil {
 		anchor, main, located = r.worktreeLocation(task, generation, record.Path)
 	}
 	expected := filepath.Clean(record.Path)
-	// A worktree below a project main worktree belongs to that repository.
+
 	recordValid := err == nil && record.Schema == 1 && record.Generation == generation && located &&
 		(main == "" || filepath.Clean(record.Repository) == main) &&
 		api.KnownExecutionBranch(record.Branch, r.s.Info.ID, task, generation) && api.CommitSHA(record.Tip) &&
 		api.ValidIdentity(record.ExecutionID) && filepath.IsAbs(record.Repository)
-	// Do not project a fictional restart state for a damaged record or
-	// an unavailable lock. Only the locked observation can enter preflight.
+
 	if !recordValid {
 		r.report.Worktrees.keep(id, config.Text("gc.client_removal_damaged", path))
 		return

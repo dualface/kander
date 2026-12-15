@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,51 +11,37 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
-// The reclaim of one card removes its task worktrees as soon as its executor
-// stopped, without the retention period of `kander gc`. Every protection of the
-// client gc applies unchanged: it runs the same judgement and removal code.
-
-// TaskWorktreeTimeout bounds one reclaim by a command that ran past the time
-// budget of its own work.
 const TaskWorktreeTimeout = 60 * time.Second
 
-// WorktreeWait says why a kept worktree waits for its executor.
 type WorktreeWait string
 
 const (
-	// WorktreeWaitInside is a command that runs inside the worktree.
 	WorktreeWaitInside WorktreeWait = "inside"
-	// WorktreeWaitExecutor is an executor that is not seen stopped.
+
 	WorktreeWaitExecutor WorktreeWait = "executor"
-	// WorktreeWaitUnconfirmed is an executor whose stop cannot be confirmed.
+
 	WorktreeWaitUnconfirmed WorktreeWait = "unconfirmed"
 )
 
-// ReclaimedWorktree is one worktree a pass removed: <task>/g<n> and its path.
 type ReclaimedWorktree struct {
 	ID   string
 	Path string
 }
 
-// TaskWorktreeOptions selects the reclaim of one card.
 type TaskWorktreeOptions struct {
-	// Checkout is the working directory of the command when it is a checkout
-	// of the repository of the card's worktrees (TaskCheckout), or empty.
 	Checkout string
-	// Probe classifies the retained executors; nil uses the registered probe.
+
 	Probe ExecutorProbe
-	// Mainline is the integration target of a card without INTEGRATION_TARGET.
+
 	Mainline string
 }
 
-// TaskWorktreeReport is the outcome of one reclaim. A kept entry names either
-// <task>/g<n> or a task branch; Errors are failures that stopped the pass or
-// an entry.
 type TaskWorktreeReport struct {
 	Removed []ReclaimedWorktree
 	Kept    []GCEntry
@@ -65,19 +50,10 @@ type TaskWorktreeReport struct {
 
 var executorProbe ExecutorProbe
 
-// RegisterExecutorProbe provides the executor observation, which this package
-// cannot import; liveness registers it when the program starts.
 func RegisterExecutorProbe(probe ExecutorProbe) { executorProbe = probe }
 
-// RegisteredExecutorProbe is the registered observation, nil when none is: every
-// recorded executor is then unknown, which keeps its worktree.
 func RegisteredExecutorProbe() ExecutorProbe { return executorProbe }
 
-// ReclaimTaskWorktrees removes the task worktree and the local task branch of
-// every generation of a terminal card that this client home recorded, then
-// finishes interrupted removals. It touches nothing else of the client gc: no
-// review runtime, journal, evidence or tracking ref, and no server gc. A card
-// that is not terminal or has no record is left alone.
 func (s *Session) ReclaimTaskWorktrees(ctx context.Context, task string, opts TaskWorktreeOptions) TaskWorktreeReport {
 	var report TaskWorktreeReport
 	fail := func(err error) TaskWorktreeReport {
@@ -124,8 +100,6 @@ func (s *Session) ReclaimTaskWorktrees(ctx context.Context, task string, opts Ta
 	return report
 }
 
-// worktreeRecordDirs are the record directories of one card below the client
-// project directory.
 func worktreeRecordDirs(root, task string) []string {
 	return []string{filepath.Join(root, "worktree-intents", task), filepath.Join(root, "gc-removals", task)}
 }
@@ -140,8 +114,6 @@ func (s *Session) hasWorktreeRecords(root, task string) (bool, error) {
 	return false, nil
 }
 
-// WorktreeTasks lists the cards with a worktree intent or removal record in this
-// client home, sorted.
 func (s *Session) WorktreeTasks() ([]string, error) {
 	root := filepath.Join(s.Home, "projects", projectNamespace(s.ServerURL, s.Info.ID))
 	var tasks []string
@@ -163,9 +135,6 @@ func (s *Session) WorktreeTasks() ([]string, error) {
 	return slices.Compact(tasks), nil
 }
 
-// TaskCheckout returns dir when it is a checkout of the repository that holds
-// one of the card's recorded worktrees, and false otherwise: a command run
-// elsewhere cannot be inside one of them.
 func (s *Session) TaskCheckout(ctx context.Context, task, dir string) (string, bool) {
 	if dir == "" || !api.ValidIdentity(task) {
 		return "", false
@@ -184,31 +153,17 @@ func (s *Session) TaskCheckout(ctx context.Context, task, dir string) (string, b
 	return "", false
 }
 
-// recordedRepositories lists the directories the card's records name a
-// repository with: each worktree, its project main worktree, and the main
-// repository of a removal record. Unreadable records name nothing; the reclaim
-// reports them.
 func (s *Session) recordedRepositories(root, task string) []string {
 	var out []string
+	type pathRecord struct {
+		Path       string `json:"path"`
+		Repository string `json:"repository"`
+	}
 	for _, dir := range worktreeRecordDirs(root, task) {
-		entries, err := fs.ListDirectory(s.Home, dir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.Kind != fs.KindFile || !strings.HasSuffix(entry.Name, ".json") {
-				continue
-			}
-			data, err := fs.ReadRegularFile(s.Home, filepath.Join(dir, entry.Name))
-			if err != nil {
-				continue
-			}
-			var record struct {
-				Path       string `json:"path"`
-				Repository string `json:"repository"`
-			}
-			if json.Unmarshal(data, &record) != nil || record.Path == "" {
-				continue
+		_ = walkJSONEntries(s.Home, dir, true, func(_, path string) error {
+			record, err := readJSON[pathRecord](s.Home, path)
+			if err != nil || record.Path == "" {
+				return nil
 			}
 			if record.Repository != "" {
 				out = append(out, record.Repository)
@@ -217,15 +172,12 @@ func (s *Session) recordedRepositories(root, task string) []string {
 			if main := filepath.Dir(filepath.Dir(filepath.Dir(record.Path))); filepath.Base(filepath.Dir(filepath.Dir(record.Path))) == worktreesDir {
 				out = append(out, main)
 			}
-		}
+			return nil
+		})
 	}
 	return out
 }
 
-// ForgetReleasedCredential removes this host's credential of a card whose claim
-// the server reports released, the removal the worker makes at its next renewal.
-// A command that ends a card then does not keep its own worktree because the
-// worker has not caught up yet.
 func (s *Session) ForgetReleasedCredential(card api.Task) error {
 	claim := card.Claim
 	if claim == nil {
@@ -244,11 +196,6 @@ func (s *Session) ForgetReleasedCredential(card api.Task) error {
 	return RemoveCredential(s.Home, credential)
 }
 
-// OpenRegistered opens the project of a host registration without changing
-// anything, as `kander gc` opens the bound one: the existing client identity, no
-// server or credential worker started, no question and no registration. The
-// configuration is the one of the registered directory, which must still bind
-// the registered server and project.
 func OpenRegistered(ctx context.Context, home string, reg ProjectRegistration) (*Session, *config.Config, error) {
 	if info, err := os.Stat(reg.Root); err != nil || !info.IsDir() {
 		return nil, nil, errors.New(config.Text("host.check_missing_dir", reg.Root))
@@ -279,4 +226,46 @@ func OpenRegistered(ctx context.Context, home string, reg ProjectRegistration) (
 		return nil, nil, err
 	}
 	return &Session{ServerURL: reg.ServerURL, Client: c, Project: c.Project(info.ID), Info: info, Home: home}, cfg, nil
+}
+
+var reclaimTaskWorktrees = (*Session).ReclaimTaskWorktrees
+
+var cleanTaskEvidence = (*Session).CleanTaskEvidence
+
+func reclaimsAfterMove(state, dispatchID string, replayed bool) bool {
+	return state == "done" && dispatchID == "" && !replayed
+}
+
+func reclaimAfterDone(ctx context.Context, s *Session, cfg *config.Config, task api.Task) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TaskWorktreeTimeout)
+	defer cancel()
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	checkout, ok := s.TaskCheckout(ctx, task.TaskID, cwd)
+	if !ok {
+		return
+	}
+	failed := func(text string) {
+		remark("worktree_reclaim_failed", config.Text("remote.worktree_reclaim_failed", task.TaskID, command.Escape(text)))
+	}
+	if err := s.ForgetReleasedCredential(task); err != nil {
+		failed(err.Error())
+	}
+	report := reclaimTaskWorktrees(s, ctx, task.TaskID, TaskWorktreeOptions{Checkout: checkout, Mainline: config.MainlineBranch(cfg)})
+	var waiting []string
+	for _, kept := range report.Kept {
+		if kept.Wait != "" {
+			waiting = append(waiting, kept.ID)
+			continue
+		}
+		remark("worktree_kept", config.Text("remote.worktree_kept", kept.ID, command.Escape(kept.Reason)))
+	}
+	if len(waiting) > 0 {
+		remark("worktree_reclaim_pending", config.Text("remote.worktree_reclaim_pending", strings.Join(waiting, ", ")))
+	}
+	for _, failure := range report.Errors {
+		failed(failure)
+	}
 }
