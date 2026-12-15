@@ -45,9 +45,20 @@ func (s *Server) initEventHooks() error {
 	hooksRoot := s.data
 	hooksDir := filepath.Join(s.data, hooks.HooksDirName)
 	if custom := strings.TrimSpace(s.hooksPolicy.HooksDir); custom != "" {
-		hooksDir = filepath.Clean(custom)
+		absDir, err := filepath.Abs(custom)
+		if err != nil {
+			return fmt.Errorf("resolve hooks directory %q: %w", custom, err)
+		}
+		hooksDir = filepath.Clean(absDir)
 		hooksRoot = hooksDir
+	} else {
+		absDir, err := filepath.Abs(hooksDir)
+		if err != nil {
+			return fmt.Errorf("resolve hooks directory %q: %w", hooksDir, err)
+		}
+		hooksDir = filepath.Clean(absDir)
 	}
+	s.resolvedHooksDir = hooksDir
 
 	store, err := hooks.OpenStore(filepath.Join(s.data, hooks.DispatchDBName), s.now)
 	if err != nil {

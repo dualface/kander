@@ -94,6 +94,7 @@ type Server struct {
 	version                string
 	hooks                  Hooks
 	hooksPolicy            ServerHooksPolicy
+	resolvedHooksDir       string
 	eventHooks             *hooks.Dispatcher
 	hookWorkers            sync.WaitGroup
 	finalHookPinnedSeq     atomic.Uint64
@@ -356,7 +357,7 @@ func (s *Server) saveEventRetentionPolicy(cleanShutdown bool) error {
 	}
 	if s.hooksPolicy.Enabled {
 		policy.HooksEnabled = true
-		policy.HooksDir = strings.TrimSpace(s.hooksPolicy.HooksDir)
+		policy.HooksDir = s.resolvedHooksDir
 		policy.HooksAllowExec = s.hooksPolicy.AllowExecHooks
 		policy.HookPinMaxAgeNS = int64(s.hookPinMaxAge())
 	}
