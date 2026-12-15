@@ -122,6 +122,7 @@ type Server struct {
 	eventWorkers           sync.WaitGroup
 	eventMaxAge            time.Duration
 	eventMaxRows           int64
+	hostMinPinnedEventSeq  func() uint64
 	minPinnedEventSeq      func() uint64
 	eventRetentionInterval time.Duration
 	opened                 atomic.Bool
@@ -188,6 +189,7 @@ func Open(o Options) (*Server, error) {
 	}
 	s.eventMaxAge = cmp.Or(o.EventMaxAge, DefaultEventMaxAge)
 	s.eventMaxRows = cmp.Or(o.EventMaxRows, DefaultEventMaxRows)
+	s.hostMinPinnedEventSeq = o.MinPinnedEventSeq
 	s.minPinnedEventSeq = o.MinPinnedEventSeq
 	s.eventRetentionInterval = cmp.Or(o.eventRetentionInterval, defaultEventRetentionInterval)
 	if s.log == nil {
@@ -342,16 +344,23 @@ func (s *Server) close() error {
 
 func (s *Server) saveEventRetentionPolicy(cleanShutdown bool) error {
 	var pinned uint64
-	if cleanShutdown && s.minPinnedEventSeq != nil {
-		pinned = s.minPinnedEventSeq()
+	if cleanShutdown && s.hostMinPinnedEventSeq != nil {
+		pinned = s.hostMinPinnedEventSeq()
 	}
-	return writeEventRetentionPolicy(s.data, eventRetentionPolicy{
+	policy := eventRetentionPolicy{
 		Schema:            1,
 		MaxRows:           s.eventMaxRows,
-		HasPinnedCallback: s.minPinnedEventSeq != nil,
+		HasPinnedCallback: s.hostMinPinnedEventSeq != nil,
 		PinnedSeq:         pinned,
 		CleanShutdown:     cleanShutdown,
-	})
+	}
+	if s.hooksPolicy.Enabled {
+		policy.HooksEnabled = true
+		policy.HooksDir = strings.TrimSpace(s.hooksPolicy.HooksDir)
+		policy.HooksAllowExec = s.hooksPolicy.AllowExecHooks
+		policy.HookPinMaxAgeNS = int64(s.hookPinMaxAge())
+	}
+	return writeEventRetentionPolicy(s.data, policy)
 }
 
 func closingError() *api.Error {

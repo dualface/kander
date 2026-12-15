@@ -347,6 +347,9 @@ func ValidateDefinition(def Definition, expectedName string, opts LoadOptions) e
 
 	switch def.Mode {
 	case ModeWebhook:
+		if opts.Role == HostRoleWorker {
+			return errors.New("webhook hooks are not allowed on workstation worker")
+		}
 		if def.Webhook == nil {
 			return errors.New("webhook configuration is required when mode is \"webhook\"")
 		}

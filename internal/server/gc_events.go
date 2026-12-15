@@ -14,6 +14,7 @@ import (
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/hooks"
 	"github.com/dualface/kander/v2/internal/server/eventstore"
 )
 
@@ -25,6 +26,10 @@ type eventRetentionPolicy struct {
 	HasPinnedCallback bool   `json:"has_pinned_callback,omitempty"`
 	PinnedSeq         uint64 `json:"pinned_seq,omitzero"`
 	CleanShutdown     bool   `json:"clean_shutdown"`
+	HooksEnabled      bool   `json:"hooks_enabled,omitempty"`
+	HooksDir          string `json:"hooks_dir,omitempty"`
+	HooksAllowExec    bool   `json:"hooks_allow_exec,omitempty"`
+	HookPinMaxAgeNS   int64  `json:"hook_pin_max_age_ns,omitempty"`
 }
 
 func writeEventRetentionPolicy(dataDir string, policy eventRetentionPolicy) error {
@@ -37,7 +42,7 @@ func writeEventRetentionPolicy(dataDir string, policy eventRetentionPolicy) erro
 	return fs.WriteTextAtomicPrivate(dataDir, filepath.Join(dataDir, eventRetentionPolicyFile), string(data), true)
 }
 
-func loadOfflineEventRetention(dataDir string) (maxRows int64, pinnedSeq uint64, err error) {
+func loadOfflineEventRetention(ctx context.Context, dataDir string, now time.Time) (maxRows int64, pinnedSeq uint64, err error) {
 	path := filepath.Join(dataDir, eventRetentionPolicyFile)
 	data, found, err := fs.ReadRegularFileIfExists(dataDir, path)
 	if err != nil {
@@ -59,13 +64,98 @@ func loadOfflineEventRetention(dataDir string) (maxRows int64, pinnedSeq uint64,
 	if policy.HasPinnedCallback && !policy.CleanShutdown {
 		return 0, 0, errors.New("runtime MinPinnedEventSeq protection cannot be resolved offline after unclean shutdown; start the server or run online gc")
 	}
-	return policy.MaxRows, policy.PinnedSeq, nil
+	pinnedSeq = policy.PinnedSeq
+	if policy.HooksEnabled {
+		hookPin, err := resolveOfflineHookPinnedSeq(ctx, dataDir, policy, now)
+		if err != nil {
+			return 0, 0, fmt.Errorf("resolve offline hook pinned seq: %w", err)
+		}
+		if hookPin > 0 && (pinnedSeq == 0 || hookPin < pinnedSeq) {
+			pinnedSeq = hookPin
+		}
+	}
+	return policy.MaxRows, pinnedSeq, nil
 }
 
-// collectPendingReplayOutboxIDs inspects every registered project's unlinked
-// disk replay sources (board outbox batches, pending control events, and
-// unfinished import markers) read-only so retention/GC never deletes an event
-// row whose deduplication credential is still needed on restart.
+func resolveOfflineHookPinnedSeq(ctx context.Context, dataDir string, policy eventRetentionPolicy, now time.Time) (uint64, error) {
+	hooksRoot := dataDir
+	hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
+	if custom := strings.TrimSpace(policy.HooksDir); custom != "" {
+		hooksDir = filepath.Clean(custom)
+		hooksRoot = hooksDir
+	}
+	reg := hooks.NewRegistry(hooksRoot, hooksDir, hooks.LoadOptions{
+		Role:           hooks.HostRoleServer,
+		AllowExecHooks: policy.HooksAllowExec,
+	})
+	reg.Load()
+	enabled := make(map[string]struct{})
+	for _, def := range reg.Active() {
+		if def.IsEnabled() {
+			enabled[def.Name] = struct{}{}
+		}
+	}
+	if len(enabled) == 0 {
+		return 0, nil
+	}
+
+	epoch, hasEvents, err := eventstore.ReadEpochReadOnly(ctx, dataDir)
+	if err != nil {
+		return 0, err
+	}
+	if !hasEvents || epoch == "" {
+		return 0, nil
+	}
+
+	snap, err := hooks.InspectReadOnly(ctx, filepath.Join(dataDir, hooks.DispatchDBName), hooks.InspectOptions{
+		ServerKey: serverHookKey,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if !snap.Exists {
+		return 0, nil
+	}
+
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	pinMaxAge := hooks.DefaultPinMaxAge
+	if policy.HookPinMaxAgeNS > 0 {
+		pinMaxAge = time.Duration(policy.HookPinMaxAgeNS)
+	}
+	cutoffNS := now.Add(-pinMaxAge).UnixNano()
+
+	var (
+		minSeq uint64
+		hasAny bool
+	)
+	for _, cur := range snap.Cursors {
+		if cur.ServerKey != serverHookKey || cur.Epoch != epoch {
+			continue
+		}
+		if _, ok := enabled[cur.HookName]; !ok {
+			continue
+		}
+		if cur.UpdatedAt.UnixNano() < cutoffNS {
+			continue
+		}
+		if !hasAny || cur.LastSeq < minSeq {
+			minSeq = cur.LastSeq
+			hasAny = true
+		}
+	}
+	if !hasAny {
+		return 0, nil
+	}
+	if minSeq == 0 {
+		return 1, nil
+	}
+	return minSeq, nil
+}
+
 func collectPendingReplayOutboxIDs(dataDir string) ([]string, error) {
 	projects, err := readRegistry(dataDir)
 	if err != nil {
@@ -104,7 +194,6 @@ func listDirectoryIfExists(root, dir string) ([]fs.DirEntry, error) {
 func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 	var ids []string
 
-	// 1. Board transaction outbox files under serviceGroup/outbox/*.json.
 	outboxDir := filepath.Join(root, servicePath("outbox"))
 	if entries, err := listDirectoryIfExists(root, outboxDir); err != nil {
 		return nil, err
@@ -132,7 +221,6 @@ func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 		}
 	}
 
-	// 2. Non-board pending control events under control/pending-control-events/*.json.
 	ctrlDir := filepath.Join(root, pendingControlDirRel())
 	if entries, err := listDirectoryIfExists(root, ctrlDir); err != nil {
 		return nil, err
@@ -156,7 +244,6 @@ func collectProjectPendingOutboxIDs(root, projectID string) ([]string, error) {
 		}
 	}
 
-	// 3. Unfinished import publication marker under control/import-pending.json.
 	importPendingRel := filepath.Join("control", "import-pending.json")
 	var importPending struct {
 		Record struct {
@@ -180,7 +267,7 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 	)
 	now := g.now()
 	if g.events == nil {
-		maxRows, pinned, err = loadOfflineEventRetention(g.data)
+		maxRows, pinned, err = loadOfflineEventRetention(ctx, g.data, now)
 		if err != nil {
 			report.Events = &api.ServerGCEvents{
 				Kept: []api.ServerGCKept{{ID: "events.sqlite", Reason: err.Error()}},
@@ -215,8 +302,6 @@ func (g gcRun) pruneEvents(ctx context.Context, o gcOptions, report *api.ServerG
 			err = g.events.checkpoint(ctx)
 		}
 	case o.dryRun:
-		// Offline dry-run must remain strictly read-only without creating or
-		// modifying any file under DataDir.
 		res, err = eventstore.PruneDryRun(ctx, g.data, req)
 	default:
 		res, err = pruneOfflineEvents(ctx, g.data, g.now, req)
@@ -238,8 +323,6 @@ func pruneOfflineEvents(ctx context.Context, dataDir string, now func() time.Tim
 		return eventstore.PruneResult{}, err
 	}
 	if !mainExists {
-		// Avoid creating an empty events.sqlite when neither the database nor
-		// orphaned sidecars exist; orphaned sidecars still fail through Open.
 		sidecarFound := false
 		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 			found, checkErr := fs.RegularFileExists(dataDir, path+suffix)
@@ -260,7 +343,6 @@ func pruneOfflineEvents(ctx context.Context, dataDir string, now func() time.Tim
 		return eventstore.PruneResult{}, err
 	}
 	res, pruneErr := store.Prune(ctx, req)
-	// Store.Close performs PRAGMA wal_checkpoint(TRUNCATE).
 	closeErr := store.Close()
 	if pruneErr != nil {
 		return res, pruneErr

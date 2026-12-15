@@ -172,6 +172,19 @@ func TestStoreMinPinnedSeqStalenessCap(t *testing.T) {
 	if err != nil || minAfterExpiry != 0 {
 		t.Fatalf("MinPinnedSeq after expiry = (%d, %v), want (0, nil)", minAfterExpiry, err)
 	}
+
+	now = checkNow
+	if _, _, err := store.EnsureCursorTail(ctx, "local", "empty-tail-hook", "ep1", 0); err != nil {
+		t.Fatal(err)
+	}
+	zeroFloor, err := store.MinPinnedSeq(ctx, "local", "ep1", []string{"empty-tail-hook"}, checkNow, DefaultPinMaxAge)
+	if err != nil || zeroFloor != 1 {
+		t.Fatalf("MinPinnedSeq for active cursor at seq 0 = (%d, %v), want (1, nil)", zeroFloor, err)
+	}
+	absentFloor, err := store.MinPinnedSeq(ctx, "local", "ep1", []string{"no-such-hook"}, checkNow, DefaultPinMaxAge)
+	if err != nil || absentFloor != 0 {
+		t.Fatalf("MinPinnedSeq with no cursor = (%d, %v), want (0, nil)", absentFloor, err)
+	}
 }
 
 func TestStorePruneRetentionAndBatching(t *testing.T) {

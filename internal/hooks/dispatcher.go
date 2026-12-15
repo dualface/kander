@@ -118,7 +118,7 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 		now = time.Now
 	}
 	webhook := opts.Webhook
-	if webhook == nil {
+	if webhook == nil && opts.Registry.opts.Role != HostRoleWorker {
 		webhook = NewWebhookDriver(WebhookDriverOptions{Now: now})
 	}
 	execDriver := opts.Exec
@@ -761,7 +761,15 @@ func (d *Dispatcher) executeDelivery(ctx context.Context, def Definition, del De
 	var result DeliveryResult
 	switch def.Mode {
 	case ModeWebhook:
-		result = d.webhook.Deliver(ctx, def, input)
+		if d.webhook == nil {
+			result = DeliveryResult{
+				Succeeded: false,
+				Retryable: false,
+				Error:     "webhook hooks are not allowed on workstation worker",
+			}
+		} else {
+			result = d.webhook.Deliver(ctx, def, input)
+		}
 	case ModeExec:
 		result = d.exec.Deliver(ctx, def, input)
 	default:

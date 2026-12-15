@@ -195,6 +195,13 @@ func TestSchemaValidationRules(t *testing.T) {
 			body:     `{"schema_version":1,"name":"bad","mode":"webhook","match":{"events":["task.moved"]},"webhook":{"url":"file:///etc/passwd"}}`,
 			wantSub:  "must be an http or https URL",
 		},
+		{
+			name:     "webhook_rejected_on_worker",
+			expected: "bad",
+			role:     HostRoleWorker,
+			body:     `{"schema_version":1,"name":"bad","mode":"webhook","match":{"events":["task.moved"]},"webhook":{"url":"https://example.com"}}`,
+			wantSub:  "webhook hooks are not allowed on workstation worker",
+		},
 	}
 
 	for _, tc := range cases {

@@ -643,11 +643,258 @@ func TestServerEventHooksGracefulShutdownAndCleanClose(t *testing.T) {
 	if err != nil || len(cursors) != 1 || cursors[0].LastSeq == 0 {
 		t.Fatalf("expected persisted cursor after clean shutdown, got cursors=%+v err=%v", cursors, err)
 	}
-	_, pinnedSeq, err := loadOfflineEventRetention(dataDir)
+	_, pinnedSeq, err := loadOfflineEventRetention(t.Context(), dataDir, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("loadOfflineEventRetention after clean shutdown: %v", err)
 	}
 	if pinnedSeq != cursors[0].LastSeq {
 		t.Fatalf("saved clean-shutdown pinned_seq = %d, want %d", pinnedSeq, cursors[0].LastSeq)
 	}
+	_, expiredPin, err := loadOfflineEventRetention(t.Context(), dataDir, time.Now().UTC().Add(hooks.DefaultPinMaxAge+time.Hour))
+	if err != nil {
+		t.Fatalf("loadOfflineEventRetention after pin_max_age: %v", err)
+	}
+	if expiredPin != 0 {
+		t.Fatalf("offline pinned_seq after pin_max_age = %d, want 0", expiredPin)
+	}
+}
+
+func TestServerEventHooksOfflineGCRetentionAndExpiry(t *testing.T) {
+	t.Run("standalone_no_hooks_unclean_shutdown_allows_offline_prune", func(t *testing.T) {
+		base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		var clockMu sync.Mutex
+		now := base
+		clock := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		advance := func(d time.Duration) {
+			clockMu.Lock()
+			now = now.Add(d)
+			clockMu.Unlock()
+		}
+
+		dataDir := t.TempDir()
+		s, err := Open(Options{
+			DataDir: dataDir,
+			Version: "test-v2",
+			Now:     clock,
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+			HooksPolicy: ServerHooksPolicy{
+				Enabled:                    true,
+				AllowExecHooks:             true,
+				AllowPrivateWebhookTargets: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registerProjectAndCreateTask(t, s, "gc-nohook", "t1")
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := writeEventRetentionPolicy(dataDir, eventRetentionPolicy{
+			Schema:          1,
+			MaxRows:         DefaultEventMaxRows,
+			CleanShutdown:   false,
+			HooksEnabled:    true,
+			HooksAllowExec:  true,
+			HookPinMaxAgeNS: int64(hooks.DefaultPinMaxAge),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		advance(10 * 24 * time.Hour)
+		offline, err := OpenOfflineGC(dataDir, "test-v2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		offline.run.now = clock
+		rep, err := offline.Run(t.Context(), api.ServerGCRequest{
+			DryRun:    false,
+			OlderThan: (24 * time.Hour).String(),
+			LogKeep:   64 << 20,
+		})
+		_ = offline.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Events == nil || len(rep.Events.Kept) > 0 || rep.Events.Pruned == 0 {
+			t.Fatalf("standalone no-hooks unclean offline GC should prune events, got %+v", rep.Events)
+		}
+	})
+
+	t.Run("active_hook_unclean_protected_then_expires_offline", func(t *testing.T) {
+		base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		var clockMu sync.Mutex
+		now := base
+		clock := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		advance := func(d time.Duration) {
+			clockMu.Lock()
+			now = now.Add(d)
+			clockMu.Unlock()
+		}
+
+		dataDir := t.TempDir()
+		hooksDir := filepath.Join(dataDir, hooks.HooksDirName)
+		wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer wh.Close()
+		writeHookJSONFile(t, hooksDir, "offline-pin", map[string]any{
+			"schema_version": 1,
+			"name":           "offline-pin",
+			"mode":           "webhook",
+			"match":          map[string]any{"events": []string{"task.created"}},
+			"webhook":        map[string]any{"url": wh.URL},
+		})
+
+		s, err := Open(Options{
+			DataDir: dataDir,
+			Version: "test-v2",
+			Now:     clock,
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+			HooksPolicy: ServerHooksPolicy{
+				Enabled:                    true,
+				AllowPrivateWebhookTargets: true,
+				PinMaxAge:                  7 * 24 * time.Hour,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		pin0 := s.minPinnedEventSeq()
+		if pin0 != 1 {
+			_ = s.Close()
+			t.Fatalf("empty-store active hook pin = %d, want 1", pin0)
+		}
+
+		registerProjectAndCreateTask(t, s, "gc-hook", "t1")
+		waitForHookCondition(t, 10*time.Second, "cursor advanced past first task", func() bool {
+			return s.minPinnedEventSeq() >= 2
+		})
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		st, err := hooks.OpenStore(filepath.Join(dataDir, hooks.DispatchDBName), clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ep, found, err := eventstore.ReadEpochReadOnly(t.Context(), dataDir)
+		if err != nil || !found {
+			_ = st.Close()
+			t.Fatalf("ReadEpochReadOnly = (%q, %v, %v)", ep, found, err)
+		}
+		if _, err := st.RecordCursorReset(t.Context(), serverHookKey, "offline-pin", ep, 1); err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := writeEventRetentionPolicy(dataDir, eventRetentionPolicy{
+			Schema:          1,
+			MaxRows:         DefaultEventMaxRows,
+			CleanShutdown:   false,
+			HooksEnabled:    true,
+			HookPinMaxAgeNS: int64(7 * 24 * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		advance(3 * 24 * time.Hour)
+		offline1, err := OpenOfflineGC(dataDir, "test-v2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		offline1.run.now = clock
+		dryRep, err := offline1.Run(t.Context(), api.ServerGCRequest{
+			DryRun:    true,
+			OlderThan: (24 * time.Hour).String(),
+			LogKeep:   64 << 20,
+		})
+		_ = offline1.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dryRep.Events == nil || len(dryRep.Events.Kept) > 0 || dryRep.Events.Pruned != 0 {
+			t.Fatalf("offline dry-run within pin_max_age must protect pinned events, got %+v", dryRep.Events)
+		}
+
+		advance(5 * 24 * time.Hour)
+		offline2, err := OpenOfflineGC(dataDir, "test-v2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		offline2.run.now = clock
+		expRep, err := offline2.Run(t.Context(), api.ServerGCRequest{
+			DryRun:    false,
+			OlderThan: (24 * time.Hour).String(),
+			LogKeep:   64 << 20,
+		})
+		_ = offline2.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expRep.Events == nil || len(expRep.Events.Kept) > 0 || expRep.Events.Pruned == 0 {
+			t.Fatalf("offline GC after pin_max_age must expire hook pin and prune events, got %+v", expRep.Events)
+		}
+	})
+
+	t.Run("embedded_host_callback_unclean_still_refused", func(t *testing.T) {
+		dataDir := t.TempDir()
+		s, err := Open(Options{
+			DataDir: dataDir,
+			Version: "test-v2",
+			Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+			MinPinnedEventSeq: func() uint64 {
+				return 1
+			},
+			HooksPolicy: ServerHooksPolicy{
+				Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registerProjectAndCreateTask(t, s, "gc-embed", "t1")
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeEventRetentionPolicy(dataDir, eventRetentionPolicy{
+			Schema:            1,
+			MaxRows:           DefaultEventMaxRows,
+			HasPinnedCallback: true,
+			CleanShutdown:     false,
+			HooksEnabled:      true,
+			HookPinMaxAgeNS:   int64(hooks.DefaultPinMaxAge),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		offline, err := OpenOfflineGC(dataDir, "test-v2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep, err := offline.Run(t.Context(), api.ServerGCRequest{
+			DryRun:    false,
+			OlderThan: time.Hour.String(),
+			LogKeep:   64 << 20,
+		})
+		_ = offline.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Events == nil || len(rep.Events.Kept) == 0 || rep.Events.Pruned != 0 {
+			t.Fatalf("embedded host callback after unclean shutdown must still refuse offline prune, got %+v", rep.Events)
+		}
+	})
 }

@@ -465,6 +465,9 @@ func (s *Store) MinPinnedSeq(ctx context.Context, serverKey, epoch string, activ
 	if !hasAny {
 		return 0, nil
 	}
+	if minSeq == 0 {
+		return 1, nil
+	}
 	return minSeq, nil
 }
 
