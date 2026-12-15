@@ -121,22 +121,21 @@ func PlanLegacyAgentMigration(onlyName string, filterByName, cleanConfig bool) (
 	if !exists {
 		return plan, nil
 	}
-	raw, err := decodeJSON(data)
+	tree, err := parseJSONTree(data)
 	if err != nil {
 		return plan, configErrorfWrap(err, "config.failed_to_read_config", cfgPath, err.Error())
 	}
-	root, ok := asObject(raw)
-	if !ok {
+	if tree.kind != '{' {
 		return plan, configErrorf("config.config_root_must_be_a_json_object")
 	}
-	agentsRaw, hasAgents := root["agents"]
-	if !hasAgents || agentsRaw == nil {
+	agentsNode, hasAgents := tree.get("agents")
+	if !hasAgents || (agentsNode.kind == 0 && agentsNode.scalar == nil) {
 		return plan, nil
 	}
-	agentsObj, ok := asObject(agentsRaw)
-	if !ok {
+	if agentsNode.kind != '{' {
 		return plan, agentDefinitionError("agents", Text("config.agent_object"))
 	}
+	agentsObj := agentsNode.objectMap()
 
 	targetDirAbs := targetDirInfo.Path
 	if cleanedAbs, absErr := filepath.Abs(targetDirInfo.Path); absErr == nil {

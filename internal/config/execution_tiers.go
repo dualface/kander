@@ -53,74 +53,32 @@ func FoldLegacyExecutionTierKeys(doc map[string]any) {
 	if doc == nil {
 		return
 	}
-	foldRawKanbanAgents(doc)
-	foldRawKanbanModels(doc)
-}
-
-func foldRawKanbanAgents(doc map[string]any) {
-	agentsRaw, ok := doc["kanban_agents"].(map[string]any)
-	if !ok {
-		return
-	}
-	_, hasLarge := agentsRaw["large"]
-	_, hasSmall := agentsRaw["small"]
-	if !hasLarge && !hasSmall {
-		return
-	}
-	out := cloneRawObjectDeep(agentsRaw)
-	for _, tier := range ExecutionTiers {
-		if _, exists := out[tier]; exists {
-			continue
-		}
-		if val, exists := out[legacyExecutionTierSources[tier]]; exists {
-			out[tier] = cloneRawValue(val)
+	if agentsRaw, ok := doc["kanban_agents"].(map[string]any); ok {
+		if sub, err := treeFromObject(agentsRaw); err == nil {
+			wrap := newObjectTree()
+			wrap.setKey("kanban_agents", sub)
+			foldLegacyExecutionTierTreeKeys(wrap)
+			if updated, ok := wrap.get("kanban_agents"); ok {
+				doc["kanban_agents"] = updated.objectMap()
+			}
 		}
 	}
-	delete(out, "large")
-	delete(out, "small")
-	doc["kanban_agents"] = out
-}
-
-func foldRawKanbanModels(doc map[string]any) {
-	modelsRaw, ok := doc["models"].(map[string]any)
-	if !ok {
-		return
-	}
-	kanbanRaw, ok := modelsRaw["kanban"].(map[string]any)
-	if !ok {
-		return
-	}
-	changed := false
-	kanbanOut := make(map[string]any, len(kanbanRaw))
-	for agent, entryRaw := range kanbanRaw {
-		entry, ok := entryRaw.(map[string]any)
-		if !HasAgent(agent) || !ok || !entryHasLegacyKanbanKeys(entry) {
-			kanbanOut[agent] = entryRaw
-			continue
-		}
-		changed = true
-		out := cloneRawObjectDeep(entry)
-		for _, suffix := range []string{"_model", "_effort"} {
-			for _, tier := range ExecutionTiers {
-				key := tier + suffix
-				if _, exists := out[key]; exists {
-					continue
-				}
-				if val, exists := out[legacyExecutionTierSources[tier]+suffix]; exists {
-					out[key] = cloneRawValue(val)
+	if modelsRaw, ok := doc["models"].(map[string]any); ok {
+		if kanbanRaw, ok := modelsRaw["kanban"].(map[string]any); ok {
+			if sub, err := treeFromObject(kanbanRaw); err == nil {
+				modelsWrap := newObjectTree()
+				modelsWrap.setKey("kanban", sub)
+				wrap := newObjectTree()
+				wrap.setKey("models", modelsWrap)
+				foldLegacyExecutionTierTreeKeys(wrap)
+				if updated, ok := wrap.get("models", "kanban"); ok {
+					modelsOut := cloneRawObject(modelsRaw)
+					modelsOut["kanban"] = updated.objectMap()
+					doc["models"] = modelsOut
 				}
 			}
-			delete(out, "large"+suffix)
-			delete(out, "small"+suffix)
 		}
-		kanbanOut[agent] = out
 	}
-	if !changed {
-		return
-	}
-	modelsOut := cloneRawObject(modelsRaw)
-	modelsOut["kanban"] = kanbanOut
-	doc["models"] = modelsOut
 }
 
 func entryHasLegacyKanbanKeys(entry map[string]any) bool {
@@ -128,6 +86,75 @@ func entryHasLegacyKanbanKeys(entry map[string]any) bool {
 		_, exists := entry[key]
 		return exists
 	})
+}
+
+func entryHasLegacyKanbanTreeKeys(entry *jsonTree) bool {
+	if entry == nil || entry.kind != '{' {
+		return false
+	}
+	return slices.ContainsFunc([]string{"large_model", "small_model", "large_effort", "small_effort"}, func(key string) bool {
+		return entry.has(key)
+	})
+}
+
+func hasLegacyExecutionTierTreeKeys(tree *jsonTree) bool {
+	if tree == nil || tree.kind != '{' {
+		return false
+	}
+	if agents, ok := tree.get("kanban_agents"); ok && agents.kind == '{' {
+		if agents.has("large") || agents.has("small") {
+			return true
+		}
+	}
+	if kanban, ok := tree.get("models", "kanban"); ok && kanban.kind == '{' {
+		for _, name := range kanban.keys {
+			if entryHasLegacyKanbanTreeKeys(kanban.attrs[name]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func foldLegacyExecutionTierTreeKeys(tree *jsonTree) {
+	if tree == nil || tree.kind != '{' {
+		return
+	}
+	if agents, ok := tree.get("kanban_agents"); ok && agents.kind == '{' {
+		if agents.has("large") || agents.has("small") {
+			for _, tier := range ExecutionTiers {
+				if agents.has(tier) {
+					continue
+				}
+				if val, exists := agents.get(legacyExecutionTierSources[tier]); exists {
+					agents.setKey(tier, val.clone())
+				}
+			}
+			agents.deleteKey("large")
+			agents.deleteKey("small")
+		}
+	}
+	if kanban, ok := tree.get("models", "kanban"); ok && kanban.kind == '{' {
+		for _, agent := range kanban.keys {
+			entry := kanban.attrs[agent]
+			if !HasAgent(agent) || !entryHasLegacyKanbanTreeKeys(entry) {
+				continue
+			}
+			for _, suffix := range []string{"_model", "_effort"} {
+				for _, tier := range ExecutionTiers {
+					key := tier + suffix
+					if entry.has(key) {
+						continue
+					}
+					if val, exists := entry.get(legacyExecutionTierSources[tier] + suffix); exists {
+						entry.setKey(key, val.clone())
+					}
+				}
+				entry.deleteKey("large" + suffix)
+				entry.deleteKey("small" + suffix)
+			}
+		}
+	}
 }
 
 func OverlayHasExecutionPath(overlay map[string]any, path ...string) bool {
@@ -155,14 +182,6 @@ type ChatSettings struct {
 	Agent  string
 	Model  string
 	Effort string
-}
-
-func chatAllowedFields(agent string) map[string]struct{} {
-	allowed := map[string]struct{}{"model": {}}
-	if AgentSupportsEffort(agent) {
-		allowed["effort"] = struct{}{}
-	}
-	return allowed
 }
 
 func chatFieldsFromKanban(agent string, kanban map[string]string) map[string]string {

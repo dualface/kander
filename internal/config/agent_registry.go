@@ -121,6 +121,7 @@ var (
 		fingerprint  []agentDirFingerprint
 		active       []*loadedAgentDefinition
 		activeByName map[string]*loadedAgentDefinition
+		modelSchema  *agentModelSchema
 		reports      []AgentDefinitionReport
 	}
 )
@@ -248,6 +249,7 @@ func resetUserRegistryLocked() {
 	agentRegistry.fingerprint = nil
 	agentRegistry.active = nil
 	agentRegistry.activeByName = nil
+	agentRegistry.modelSchema = nil
 	agentRegistry.reports = nil
 }
 
@@ -418,9 +420,77 @@ func ensureAgentDefinitionsLocked() {
 	active, byName, reports := loadAgentDefinitions(agentRegistry.embedded, dirs, listed)
 	agentRegistry.active = active
 	agentRegistry.activeByName = byName
+	agentRegistry.modelSchema = buildAgentModelSchema(active)
 	agentRegistry.reports = reports
 	agentRegistry.fingerprint = fp
 	agentRegistry.userLoaded = true
+}
+
+type agentModelSchema struct {
+	kanban map[string]map[string]struct{}
+	review map[string]map[string]struct{}
+	chat   map[string]map[string]struct{}
+}
+
+var (
+	kanbanModelOnlyFieldKeys = map[string]struct{}{
+		"routine_model":  {},
+		"standard_model": {},
+		"hard_model":     {},
+		"frontier_model": {},
+	}
+	kanbanEffortFieldKeys = map[string]struct{}{
+		"model":           {},
+		"routine_model":   {},
+		"standard_model":  {},
+		"hard_model":      {},
+		"frontier_model":  {},
+		"routine_effort":  {},
+		"standard_effort": {},
+		"hard_effort":     {},
+		"frontier_effort": {},
+	}
+	modelOnlyFieldKeys   = map[string]struct{}{"model": {}}
+	modelEffortFieldKeys = map[string]struct{}{"model": {}, "effort": {}}
+)
+
+func (d AgentDefinition) hasReviewTemplate() bool {
+	return d.Args.Review != nil && d.Review != nil
+}
+
+func buildAgentModelSchema(active []*loadedAgentDefinition) *agentModelSchema {
+	schema := &agentModelSchema{
+		kanban: make(map[string]map[string]struct{}, len(active)),
+		review: make(map[string]map[string]struct{}, len(active)),
+		chat:   make(map[string]map[string]struct{}, len(active)),
+	}
+	for _, loaded := range active {
+		def := loaded.def
+		name := def.Name
+		supportsEffort := def.effectiveSupportsEffort()
+		if supportsEffort {
+			schema.kanban[name] = kanbanEffortFieldKeys
+			schema.chat[name] = modelEffortFieldKeys
+		} else {
+			schema.kanban[name] = kanbanModelOnlyFieldKeys
+			schema.chat[name] = modelOnlyFieldKeys
+		}
+		if def.hasReviewTemplate() {
+			if supportsEffort || argsContainPlaceholder(def.Args.Review, "{effort}") {
+				schema.review[name] = modelEffortFieldKeys
+			} else {
+				schema.review[name] = modelOnlyFieldKeys
+			}
+		}
+	}
+	return schema
+}
+
+func currentAgentModelSchema() *agentModelSchema {
+	agentRegistry.Lock()
+	defer agentRegistry.Unlock()
+	ensureAgentDefinitionsLocked()
+	return agentRegistry.modelSchema
 }
 
 type listedAgentDir struct {

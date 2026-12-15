@@ -314,9 +314,9 @@ func ScopeAgentConfigDir(paths InstallPaths, name string) (string, error) {
 	return cfg.Agents[name].ConfigDir, nil
 }
 
-func dropOverlayScopeOnlyFields(overlay map[string]any) {
+func dropOverlayScopeOnlyTreeFields(overlay *jsonTree) {
 	for _, field := range ScopeOnlyAgentFields {
-		dropOverlayAgentField(overlay, field)
+		dropOverlayAgentTreeField(overlay, field)
 	}
 }
 
@@ -332,6 +332,56 @@ func DropRetiredKeys(doc map[string]any) {
 		delete(doc, key)
 	}
 	dropOverlayAgentField(doc, "install_rules")
+}
+
+func dropRetiredTreeKeys(tree *jsonTree) {
+	if tree == nil || tree.kind != '{' {
+		return
+	}
+	for _, key := range retiredTopLevelKeys {
+		tree.deleteKey(key)
+	}
+	dropOverlayAgentTreeField(tree, "install_rules")
+}
+
+func hasRetiredTreeKeys(tree *jsonTree) bool {
+	if tree == nil || tree.kind != '{' {
+		return false
+	}
+	for _, key := range retiredTopLevelKeys {
+		if tree.has(key) {
+			return true
+		}
+	}
+	agents, ok := tree.get("agents")
+	if !ok || agents.kind != '{' {
+		return false
+	}
+	for _, name := range agents.keys {
+		if agents.attrs[name].has("install_rules") {
+			return true
+		}
+	}
+	return false
+}
+
+func dropOverlayAgentTreeField(tree *jsonTree, field string) {
+	agents, ok := tree.get("agents")
+	if !ok || agents.kind != '{' {
+		return
+	}
+	for _, name := range slices.Clone(agents.keys) {
+		fields := agents.attrs[name]
+		if fields == nil || fields.kind != '{' {
+			continue
+		}
+		if fields.deleteKey(field) && len(fields.keys) == 0 {
+			agents.deleteKey(name)
+		}
+	}
+	if len(agents.keys) == 0 {
+		tree.deleteKey("agents")
+	}
 }
 
 func withoutRetiredKeys(doc map[string]any) map[string]any {
@@ -390,15 +440,17 @@ func dropOverlayAgentField(overlay map[string]any, field string) {
 }
 
 func OverlayAgentFieldOwners(field string) (string, []string, error) {
-	file, raw, err := readOverlay("")
-	if err != nil || raw == nil {
+	file, tree, err := readOverlayTree("")
+	if err != nil || tree == nil {
 		return "", nil, err
 	}
-	agents, _ := asObject(raw["agents"])
+	agents, ok := tree.get("agents")
+	if !ok || agents.kind != '{' {
+		return file, nil, nil
+	}
 	var names []string
-	for name, value := range agents {
-		fields, _ := asObject(value)
-		if _, ok := fields[field]; ok {
+	for _, name := range agents.keys {
+		if agents.attrs[name].has(field) {
 			names = append(names, name)
 		}
 	}

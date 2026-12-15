@@ -231,29 +231,23 @@ func ReadServerURLSources(dir string) (ServerURLSources, error) {
 		return s, err
 	}
 	if data != nil {
-		raw, err := decodeJSON(data)
+		tree, err := parseJSONTree(data)
 		if err != nil {
 			return s, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
 		}
-		if obj, ok := asObject(raw); ok {
-			s.ScopeURL = rawServerURL(obj)
+		if tree.kind == '{' {
+			s.ScopeURL, _ = tree.stringAt("server", "url")
 		}
 	}
-	overlayPath, overlay, err := readOverlay(dir)
+	overlayPath, overlay, err := readOverlayTree(dir)
 	if err != nil {
 		return s, err
 	}
 	if overlay != nil {
 		s.OverlayPath = overlayPath
-		s.OverlayURL = rawServerURL(overlay)
+		s.OverlayURL, _ = overlay.stringAt("server", "url")
 	}
 	return s, nil
-}
-
-func rawServerURL(doc map[string]any) string {
-	val, _ := OverlayGet(doc, "server", "url")
-	u, _ := val.(string)
-	return u
 }
 
 func WithServerURLSources(message, effective, dir string) string {

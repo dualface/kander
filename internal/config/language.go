@@ -88,7 +88,26 @@ func explicitConfigLanguage(raw map[string]any) string {
 	return ""
 }
 
-func configuredScopeObject() map[string]any {
+func explicitConfigLanguageTree(tree *jsonTree) string {
+	if tree == nil || tree.kind != '{' {
+		return ""
+	}
+	welcomeNode, ok := tree.get("welcome_complete")
+	if !ok {
+		return ""
+	}
+	welcome, _ := welcomeNode.scalar.(bool)
+	if !welcome {
+		return ""
+	}
+	language, ok := tree.stringAt("language")
+	if ok && contains(Languages, language) {
+		return language
+	}
+	return ""
+}
+
+func configuredScopeTree() *jsonTree {
 	path, err := ConfigPath()
 	if err != nil {
 		return nil
@@ -97,26 +116,18 @@ func configuredScopeObject() map[string]any {
 	if err != nil || data == nil {
 		return nil
 	}
-	raw, err := decodeJSON(data)
-	if err != nil {
+	tree, err := parseJSONTree(data)
+	if err != nil || tree.kind != '{' {
 		return nil
 	}
-	obj, ok := asObject(raw)
-	if !ok {
+	if _, err := Validate(tree.objectMap()); err != nil {
 		return nil
 	}
-	if _, err := Validate(obj); err != nil {
-		return nil
-	}
-	return obj
+	return tree
 }
 
 func ConfiguredScopeLanguage() string {
-	obj := configuredScopeObject()
-	if obj == nil {
-		return ""
-	}
-	return explicitConfigLanguage(obj)
+	return explicitConfigLanguageTree(configuredScopeTree())
 }
 
 func ConfiguredLanguage() string {
@@ -128,7 +139,7 @@ func ConfiguredLanguage() string {
 	if err != nil {
 		return ""
 	}
-	return explicitConfigLanguage(merged)
+	return explicitConfigLanguageTree(merged)
 }
 
 func effectiveLocale() string {

@@ -77,20 +77,28 @@ func readConfigBytes(path string) ([]byte, error) {
 }
 
 func loadValidated(path string, missingOK bool) (*Config, error) {
-	cfg, _, err := loadScopeRawAt(path, missingOK)
+	cfg, _, err := loadScopeTreeAt(path, missingOK)
 	return cfg, err
 }
 
+func loadScopeTreeAt(path string, missingOK bool) (*Config, *jsonTree, error) {
+	tree, err := readScopeTreeAt(path, missingOK)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := Validate(tree.objectMap())
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, tree, nil
+}
+
 func loadScopeRawAt(path string, missingOK bool) (*Config, map[string]any, error) {
-	raw, err := readScopeRawObjectAt(path, missingOK)
+	cfg, tree, err := loadScopeTreeAt(path, missingOK)
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg, err := Validate(cloneRawObjectDeep(raw))
-	if err != nil {
-		return nil, nil, err
-	}
-	return cfg, raw, nil
+	return cfg, tree.objectMap(), nil
 }
 
 func readConfigBytesWrapped(path string) ([]byte, error) {
@@ -101,7 +109,7 @@ func readConfigBytesWrapped(path string) ([]byte, error) {
 	return data, nil
 }
 
-func readScopeRawObjectAt(path string, missingOK bool) (map[string]any, error) {
+func readScopeTreeAt(path string, missingOK bool) (*jsonTree, error) {
 	data, err := readConfigBytesWrapped(path)
 	if err != nil {
 		return nil, err
@@ -110,21 +118,20 @@ func readScopeRawObjectAt(path string, missingOK bool) (map[string]any, error) {
 		if !missingOK {
 			return nil, configErrorf("config.config_does_not_exist", path)
 		}
-		obj, err := DocumentFromConfig(DefaultConfig())
+		tree, err := treeFromValue(DefaultConfig())
 		if err != nil {
-			return nil, err
+			return nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
 		}
-		return cloneRawObjectDeep(obj), nil
+		return tree, nil
 	}
-	raw, err := decodeJSON(data)
+	tree, err := parseJSONTree(data)
 	if err != nil {
 		return nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
 	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
+	if tree.kind != '{' {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
 	}
-	return cloneRawObjectDeep(obj), nil
+	return tree, nil
 }
 
 func loadEffective(cwd string, missingOK bool) (*Config, error) {
@@ -141,22 +148,61 @@ func loadEffective(cwd string, missingOK bool) (*Config, error) {
 
 func (l layerDocuments) withPolicy(cfg *Config) *Config {
 	out := Clone(cfg)
-	scope := policyLayer{doc: l.scope}
+	scope := policyLayer{doc: l.scopeMap()}
 	if exists, err := Exists(); err != nil || !exists {
-
 		scope.doc = nil
 	}
 	scope.path, _ = ConfigPath()
-	applyPolicyCache(out, []policyLayer{scope, {path: l.overlayPath, doc: l.overlay}})
-	out.layered = out.layered || l.overlay != nil
+	applyPolicyCache(out, []policyLayer{scope, {path: l.overlayPath, doc: l.overlayMap()}})
+	out.layered = out.layered || l.hasOverlay()
 	return out
 }
 
 type layerDocuments struct {
 	scopeConfig *Config
 	scope       map[string]any
+	scopeTree   *jsonTree
 	overlayPath string
 	overlay     map[string]any
+	overlayTree *jsonTree
+}
+
+func (l layerDocuments) hasOverlay() bool {
+	return l.overlayTree != nil || l.overlay != nil
+}
+
+func (l layerDocuments) scopeDoc() (*jsonTree, error) {
+	if l.scopeTree != nil {
+		return l.scopeTree, nil
+	}
+	return treeFromObject(l.scope)
+}
+
+func (l layerDocuments) overlayDoc() (*jsonTree, error) {
+	if l.overlayTree != nil {
+		return l.overlayTree, nil
+	}
+	if l.overlay == nil {
+		return nil, nil
+	}
+	return treeFromObject(l.overlay)
+}
+
+func (l layerDocuments) scopeMap() map[string]any {
+	if l.scopeTree != nil {
+		return l.scopeTree.objectMap()
+	}
+	return cloneRawObjectDeep(l.scope)
+}
+
+func (l layerDocuments) overlayMap() map[string]any {
+	if l.overlayTree != nil {
+		return l.overlayTree.objectMap()
+	}
+	if l.overlay == nil {
+		return nil
+	}
+	return cloneRawObjectDeep(l.overlay)
 }
 
 func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
@@ -164,27 +210,51 @@ func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
 	if err != nil {
 		return layerDocuments{}, err
 	}
-	cfg, raw, err := loadScopeRawAt(path, missingOK)
+	cfg, scopeTree, err := loadScopeTreeAt(path, missingOK)
 	if err != nil {
 		return layerDocuments{}, err
 	}
-	overlayPath, overlayRaw, err := readOverlay(cwd)
+	overlayPath, overlayTree, err := readOverlayTree(cwd)
 	if err != nil {
 		return layerDocuments{}, err
 	}
-	return layerDocuments{scopeConfig: cfg, scope: raw, overlayPath: overlayPath, overlay: overlayRaw}, nil
+	return layerDocuments{scopeConfig: cfg, scopeTree: scopeTree, overlayPath: overlayPath, overlayTree: overlayTree}, nil
 }
 
-func (l layerDocuments) effective() (*Config, map[string]any, error) {
-	if l.overlay == nil {
-		return l.scopeConfig, l.scope, nil
-	}
-	effective, merged, err := validateLayersWith(l.scope, l.overlay, LauncherNames)
+func (l layerDocuments) effective() (*Config, *jsonTree, error) {
+	scopeTree, err := l.scopeDoc()
 	if err != nil {
 		return nil, nil, err
 	}
-	markOverlayIgnored(effective, l.scopeConfig, l.overlayPath, l.overlay)
+	overlayTree, err := l.overlayDoc()
+	if err != nil {
+		return nil, nil, err
+	}
+	if overlayTree == nil {
+		return l.scopeConfig, scopeTree, nil
+	}
+	effective, merged, err := validateLayerTreesWith(scopeTree, overlayTree, LauncherNames)
+	if err != nil {
+		return nil, nil, err
+	}
+	markOverlayIgnoredTree(effective, l.scopeConfig, l.overlayPath, overlayTree)
 	return effective, merged, nil
+}
+
+func validateLayerTreesWith(scope, overlay *jsonTree, launchers func() []string) (*Config, *jsonTree, error) {
+	if scope == nil || scope.kind != '{' {
+		scope = newObjectTree()
+	}
+	if overlay == nil || overlay.kind != '{' || len(overlay.keys) == 0 {
+		cfg, err := validateWithLaunchers(scope.objectMap(), launchers)
+		return cfg, scope.clone(), err
+	}
+	merged, err := mergeOverlayTrees(scope, overlay)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := validateWithLaunchers(merged.objectMap(), launchers)
+	return cfg, merged, err
 }
 
 func validateLayers(scope, overlay map[string]any) (*Config, map[string]any, error) {
@@ -192,30 +262,32 @@ func validateLayers(scope, overlay map[string]any) (*Config, map[string]any, err
 }
 
 func validateLayersWith(scope, overlay map[string]any, launchers func() []string) (*Config, map[string]any, error) {
-	if scope == nil {
-		scope = map[string]any{}
-	}
-	base := cloneRawObjectDeep(scope)
-	if len(overlay) == 0 {
-		cfg, err := validateWithLaunchers(base, launchers)
-		return cfg, base, err
-	}
-	merged, err := mergeOverlayRaw(base, overlay)
+	scopeTree, err := treeFromObject(scope)
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg, err := validateWithLaunchers(merged, launchers)
-	return cfg, merged, err
+	var overlayTree *jsonTree
+	if len(overlay) > 0 {
+		overlayTree, err = treeFromObject(overlay)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	cfg, merged, err := validateLayerTreesWith(scopeTree, overlayTree, launchers)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, merged.objectMap(), nil
 }
 
-func markOverlayIgnored(effective, scope *Config, overlayPath string, overlay map[string]any) {
+func markOverlayIgnoredTree(effective, scope *Config, overlayPath string, overlay *jsonTree) {
 	inScope := make(map[string]struct{}, len(scope.Ignored))
 	for _, item := range scope.Ignored {
 		inScope[item.PathString()] = struct{}{}
 	}
 	for i := range effective.Ignored {
 		item := &effective.Ignored[i]
-		if _, ok := inScope[item.PathString()]; !ok || OverlayHas(overlay, item.Path...) {
+		if _, ok := inScope[item.PathString()]; !ok || overlay.has(item.Path...) {
 			item.Source = overlayPath
 		}
 	}
@@ -265,7 +337,7 @@ func LoadOptionsLayers() (scope *Config, scopeRaw map[string]any, overlayPath st
 	if _, _, err := layers.effective(); err != nil {
 		return nil, nil, "", nil, err
 	}
-	return layers.scopeConfig, layers.scope, layers.overlayPath, layers.overlay, nil
+	return layers.scopeConfig, layers.scopeMap(), layers.overlayPath, layers.overlayMap(), nil
 }
 
 func Exists() (bool, error) {
