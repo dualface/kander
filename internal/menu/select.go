@@ -93,44 +93,66 @@ type selectModel struct {
 
 func (m selectModel) Init() tea.Cmd { return nil }
 
+func (m selectModel) applyDigit(d rune) selectModel {
+	s := string(d)
+	candidate := m.digitBuffer + s
+	if target := digitTarget(candidate, len(m.labels)); target >= 0 {
+		m.digitBuffer = candidate
+		m.index = target
+	} else if digitPrefixPossible(candidate, len(m.labels)) {
+		m.digitBuffer = candidate
+	} else if single := digitTarget(s, len(m.labels)); single >= 0 {
+		m.digitBuffer = s
+		m.index = single
+	} else {
+		m.digitBuffer = ""
+	}
+	return m
+}
+
+func (m selectModel) step(delta int) selectModel {
+	m.index = (m.index + delta + len(m.labels)) % len(m.labels)
+	m.digitBuffer = ""
+	return m
+}
+
 func (m selectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
 	}
-	switch s := key.String(); s {
+	if key.Type == tea.KeyRunes && !key.Alt {
+		for _, r := range key.Runes {
+			switch {
+			case r >= '0' && r <= '9':
+				m = m.applyDigit(r)
+			case r == 'k' || r == 'K':
+				m = m.step(-1)
+			case r == 'j' || r == 'J':
+				m = m.step(1)
+			case (r == 'q' || r == 'Q') && m.allowCancel:
+				m.cancelled = true
+				return m, tea.Quit
+			}
+		}
+		return m, nil
+	}
+	switch key.String() {
 	case "enter", "ctrl+j":
 		m.done = true
 		return m, tea.Quit
 	case "ctrl+c", "ctrl+d":
 		m.ended = true
 		return m, tea.Quit
-	case "q", "Q", "esc":
+	case "esc":
 		if m.allowCancel {
 			m.cancelled = true
 			return m, tea.Quit
 		}
-	case "up", "k", "K":
-		m.index = (m.index - 1 + len(m.labels)) % len(m.labels)
-		m.digitBuffer = ""
-	case "down", "j", "J":
-		m.index = (m.index + 1) % len(m.labels)
-		m.digitBuffer = ""
-	default:
-		if len(s) == 1 && s[0] >= '0' && s[0] <= '9' {
-			candidate := m.digitBuffer + s
-			if target := digitTarget(candidate, len(m.labels)); target >= 0 {
-				m.digitBuffer = candidate
-				m.index = target
-			} else if digitPrefixPossible(candidate, len(m.labels)) {
-				m.digitBuffer = candidate
-			} else if single := digitTarget(s, len(m.labels)); single >= 0 {
-				m.digitBuffer = s
-				m.index = single
-			} else {
-				m.digitBuffer = ""
-			}
-		}
+	case "up":
+		m = m.step(-1)
+	case "down":
+		m = m.step(1)
 	}
 	return m, nil
 }

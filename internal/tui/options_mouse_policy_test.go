@@ -222,6 +222,49 @@ func TestOptionsMouseMenuWrappedAndScrolled(t *testing.T) {
 	testassert.Nil(t, app.Options, "scrolled menu close failed")
 }
 
+func TestOptionsRootCloseHintWrappedLinesHitRenderedCoordinates(t *testing.T) {
+	preserveLanguageSelection(t)
+	useInterfaceLanguage(t, "en")
+	openNarrow := func(t *testing.T) (*App, *optionsPanel) {
+		t.Helper()
+		app, panel := openPanel(t, englishConfig())
+		app.Width, app.Height = 28, 20
+		pumpPanel(panel, panel.openRoot())
+		app.View()
+		return app, panel
+	}
+
+	app, panel := openNarrow(t)
+	testassert.True(t, len(panel.formCloseHits) >= 2, "expected wrapped description close hint segments, got %+v", panel.formCloseHits)
+	first, second := panel.formCloseHits[0], panel.formCloseHits[1]
+	testassert.NotEq(t, first.y, second.y, "wrapped close hint segments must sit on distinct rows")
+
+	clickOptions(t, app, panel.bodyX+2, panel.bodyY+panel.chromeLines+first.y-panel.formView.YOffset)
+	testassert.NotNil(t, app.Options, "clicking before Esc in description must not close options")
+
+	clickOptions(t, app, panel.bodyX+second.x1, panel.bodyY+panel.chromeLines+second.y-panel.formView.YOffset)
+	testassert.NotNil(t, app.Options, "clicking past wrapped Esc close hint must not close options")
+
+	clickOptions(t, app, panel.bodyX+first.x0, panel.bodyY+panel.chromeLines+first.y-panel.formView.YOffset)
+	testassert.Nil(t, app.Options, "clicking first wrapped segment of Esc close hint must close options")
+
+	app, panel = openNarrow(t)
+	second = panel.formCloseHits[1]
+	clickOptions(t, app, panel.bodyX+second.x0, panel.bodyY+panel.chromeLines+second.y-panel.formView.YOffset)
+	testassert.Nil(t, app.Options, "clicking second wrapped segment of Esc close hint must close options")
+
+	app, panel = openPanel(t, englishConfig())
+	app.Width, app.Height = 80, 24
+	pumpPanel(panel, panel.openRoot())
+	app.View()
+	testassert.True(t, len(panel.footerCloseHits) == 1, "expected footer close hint hit, got %+v", panel.footerCloseHits)
+	fh := panel.footerCloseHits[0]
+	clickOptions(t, app, panel.bodyX+fh.x1+1, panel.bodyY+fh.y)
+	testassert.NotNil(t, app.Options, "clicking past footer close hint must not close options")
+	clickOptions(t, app, panel.bodyX+fh.x0, panel.bodyY+fh.y)
+	testassert.Nil(t, app.Options, "clicking rendered footer close hint coordinates must close options")
+}
+
 func TestOptionsMouseRestoreOnTheWorkflowPage(t *testing.T) {
 	app, panel := openPanel(t)
 	attachTempOverlay(t, panel.session)

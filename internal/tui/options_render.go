@@ -25,6 +25,10 @@ type optionsConfirmHit struct {
 	accept      bool
 }
 
+type optionsCloseHit struct {
+	y, x0, x1 int
+}
+
 type rowHit struct {
 	rowIdx, y0, y1               int
 	leftX, leftY, rightX, rightY int
@@ -87,6 +91,7 @@ func trimTrailingBlank(lines []string) []string {
 }
 
 func (p *optionsPanel) content(pal palette, width, height int) (string, string) {
+	p.footerCloseHits = nil
 	switch {
 	case p.report != nil:
 		count := p.report.build(pal, width)
@@ -121,7 +126,12 @@ func (p *optionsPanel) content(pal palette, width, height int) (string, string) 
 		actionHeight = 1
 	}
 	formView := p.renderForm(pal, width, height-noticeLines-actionHeight)
-	footer := styleFor("popup-dim", pal).Render(joinHint(p.pageHint(), p.scopeTabHint(), width))
+	hintText := joinHint(p.pageHint(), p.scopeTabHint(), width)
+	if p.current == "" && !p.confirming {
+		footerY := noticeLines + p.formView.Height + 1 + actionHeight
+		p.footerCloseHits = closeHintSpans(hintText, t("tui.options_close_hint"), width, 0, footerY)
+	}
+	footer := styleFor("popup-dim", pal).Render(hintText)
 	if actions != "" {
 		footer = actions + "\n" + footer
 	}
@@ -242,12 +252,41 @@ func (p *optionsPanel) focusedHit() (rowHit, bool) {
 	return rowHit{}, false
 }
 
+func closeHintSpans(text, target string, width, gutterW, y0 int) []optionsCloseHit {
+	idx := strings.Index(text, target)
+	if idx < 0 || target == "" {
+		return nil
+	}
+	targetStart := runeCount(text[:idx])
+	targetEnd := targetStart + runeCount(target)
+	var hits []optionsCloseHit
+	pos := 0
+	for li, line := range wrapText(text, width) {
+		runes := []rune(line)
+		lineStart, lineEnd := pos, pos+len(runes)
+		ovStart, ovEnd := max(lineStart, targetStart), min(lineEnd, targetEnd)
+		if ovStart < ovEnd {
+			x0 := gutterW + displayWidth(string(runes[:ovStart-lineStart]))
+			x1 := gutterW + displayWidth(string(runes[:ovEnd-lineStart]))
+			hits = append(hits, optionsCloseHit{y: y0 + li, x0: x0, x1: x1})
+		}
+		pos = lineEnd
+	}
+	return hits
+}
+
 func (p *optionsPanel) renderRows(pal palette, width int) ([]string, []rowHit) {
 	width = max(4, width)
 	isMenu := p.current == ""
+	p.formCloseHits = nil
 	lines, hits := make([]string, 0, len(p.rows)*2), make([]rowHit, 0, len(p.rows))
 	for i := range p.rows {
 		hit := rowHit{rowIdx: i, y0: len(lines), leftX: -1, rightX: -1, yesX0: -1, noX0: -1}
+		if isMenu && !p.confirming && i == 0 && p.rows[i].kind == optNote {
+			if _, suffix, ok := strings.Cut(p.rows[i].title, "Esc"); ok {
+				p.formCloseHits = closeHintSpans(p.rows[i].title, "Esc"+suffix, max(1, width-2), 2, hit.y0)
+			}
+		}
 		lines = append(lines, p.renderRow(&p.rows[i], i == p.focused, isMenu, pal, width, &hit)...)
 		hit.y1 = len(lines)
 		hits = append(hits, hit)
@@ -443,32 +482,26 @@ func (p *optionsPanel) closeHintAt(x, y int) bool {
 	if p.current != "" || p.confirming {
 		return false
 	}
-	row := y - p.bodyY
-	if row < 0 || row >= len(p.bodyLines) {
+	localX, localY := x-p.bodyX, y-p.bodyY
+	if localY < 0 || localY >= p.bodyHeight {
 		return false
 	}
-	label := t("tui.options_close_hint")
-	if row != len(p.bodyLines)-1 {
-		if len(p.rowHits) == 0 || p.rows[0].kind != optNote {
-			return false
+	for _, h := range p.footerCloseHits {
+		if localY == h.y && localX >= h.x0 && localX < h.x1 {
+			return true
 		}
-		formRow := row - p.chromeLines + p.formView.YOffset
-		if formRow < p.rowHits[0].y0 || formRow >= p.rowHits[0].y1 {
-			return false
-		}
-		_, suffix, ok := strings.Cut(p.menuDesc, "Esc")
-		if !ok {
-			return false
-		}
-		label = "Esc" + suffix
 	}
-	line := ansi.Strip(p.bodyLines[row])
-	idx := strings.Index(line, label)
-	if idx < 0 {
+	row := localY - p.chromeLines
+	if row < 0 || row >= p.formView.Height {
 		return false
 	}
-	left := p.bodyX + displayWidth(line[:idx])
-	return x >= left && x < left+displayWidth(label)
+	formY := row + p.formView.YOffset
+	for _, h := range p.formCloseHits {
+		if formY == h.y && localX >= h.x0 && localX < h.x1 {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *optionsPanel) clickRow(localX, contentY int) tea.Cmd {
