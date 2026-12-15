@@ -267,8 +267,16 @@ func (tx *Tx) ExtendReviewPlan(x ReviewPlanExtension, attest BatchAttestations) 
 	if p.Revision != x.ExpectedRevision {
 		return ReviewPlan{}, reviewError("review plan revision conflict")
 	}
-	if p.Sealed && x.Batch == nil && len(x.RebindCycles) == 0 && len(x.SyncTargets) == 0 && len(x.RetargetBatches) == 0 {
+	if p.Sealed && x.Batch == nil && len(x.RebindCycles) == 0 && len(x.SyncTargets) == 0 && len(x.RetargetBatches) == 0 && x.ReleaseObligation == nil {
 		return ReviewPlan{}, reviewError("review plan is sealed")
+	}
+	if x.ReleaseObligation != nil {
+		if x.ReleaseObligation.Kind != "recovery" {
+			return ReviewPlan{}, reviewError("unsupported release_obligation kind: " + x.ReleaseObligation.Kind)
+		}
+		if err := tx.releaseRecoveryObligationTx(p, *x.ReleaseObligation, x.Decision); err != nil {
+			return ReviewPlan{}, err
+		}
 	}
 	for id, cycle := range x.RebindCycles {
 		p.Cycles[id] = cycle
@@ -795,6 +803,9 @@ func (tx *Tx) CloseReviewBatch(req ReviewCloseRequest, gitEvidence ReviewGitEvid
 		RoleStatuses: statuses,
 		View:         v,
 		ClosedAt:     tx.now.UTC().Format(time.RFC3339Nano),
+	}
+	if err := tx.closeMemberKernelsTx(p, at, closure); err != nil {
+		return ReviewClosure{}, err
 	}
 	targets, err := tx.reviewCopyTargetsTx(b.TaskIDs)
 	if err != nil {

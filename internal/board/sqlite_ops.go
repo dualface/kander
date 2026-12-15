@@ -588,7 +588,7 @@ func (r *ReadTx) RosterWriteQuotaUsage(kind, subjectKey string, partIndex int) (
 	return out, nil
 }
 
-func (r *ReadTx) CheckRosterWriteQuota(kind, subjectKey string, partIndex int, addedBytes int64, maxParts uint64, maxDirs int, maxBytes int64) (RosterQuotaDecision, error) {
+func (r *ReadTx) CheckRosterWriteQuota(kind, subjectKey string, partIndex int, declaredCount uint64, addedBytes int64, maxParts uint64, maxDirs int, maxBytes int64) (RosterQuotaDecision, error) {
 	usage, err := r.RosterWriteQuotaUsage(kind, subjectKey, partIndex)
 	if err != nil {
 		return RosterQuotaDecision{}, err
@@ -597,12 +597,13 @@ func (r *ReadTx) CheckRosterWriteQuota(kind, subjectKey string, partIndex int, a
 	if partIndex >= 0 && !usage.PartExists {
 		nextParts++
 	}
+	effectiveParts := max(nextParts, declaredCount)
 	nextDirs := usage.ProjectDirs
 	if !usage.TargetExists {
 		nextDirs++
 	}
 	baseBytes := max(int64(0), usage.ProjectBytes-usage.ReplacedBytes)
-	partsInBound := nextParts <= maxParts
+	partsInBound := effectiveParts <= maxParts
 	dirsInBound := maxDirs >= 0 && nextDirs <= int64(maxDirs)
 	bytesInBound := maxBytes >= 0 && addedBytes >= 0 && addedBytes <= maxBytes && baseBytes <= maxBytes-addedBytes
 	_, allowed := rosterassembly.Step(rosterassembly.State{}, rosterassembly.Quota{

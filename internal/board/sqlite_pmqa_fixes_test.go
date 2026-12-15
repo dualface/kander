@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -436,26 +435,25 @@ func TestSQLiteDispatchEvidenceTakeoverAdoptAndCoordinator(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		verifyCalled := false
 		cpOK, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
 			GroupID:          groupID,
 			ExpectedRevision: cp.Revision,
 			Authority:        cp.Authority,
 			Members: map[string]CoordinatorObservation{
-				taskID: {Revision: sAfterFix.Revision, DeliveryCommit: fixSHA},
+				taskID: {
+					Revision:       sAfterFix.Revision,
+					DispatchID:     d1.Input.ID,
+					Epoch:          d1.Authorization.Epoch,
+					Base:           d1.Input.Base,
+					DeliveryCommit: fixSHA,
+				},
 			},
-		}, func(_ context.Context, facts CoordinatorGitFacts) error {
-			verifyCalled = true
-			if facts.Delivery == nil || facts.Delivery.Commit != fixSHA {
-				return errors.New("unexpected delivery facts")
-			}
-			return nil
-		})
+		}, nil)
 		if err != nil {
 			return err
 		}
-		if !verifyCalled || cpOK.Members[taskID].DeliveryCommit != fixSHA || cpOK.Members[taskID].Blocked != nil {
-			t.Fatalf("expected verified delivery reconcile, verifyCalled=%v member=%+v", verifyCalled, cpOK.Members[taskID])
+		if cpOK.Members[taskID].DeliveryCommit != fixSHA || cpOK.Members[taskID].Blocked != nil {
+			t.Fatalf("expected verified bound dispatch reconcile, member=%+v", cpOK.Members[taskID])
 		}
 		return nil
 	})
@@ -597,19 +595,29 @@ func TestSQLiteV2BetaControlImportDispatchAndDefaultedSingleFile(t *testing.T) {
 
 	claimRaw := `{"task_id":"` + dirID + `","client_id":"c-1","execution_id":"x-1","owner":"agent-1","generation":2,"status":"active","expires_at":"2026-12-15T16:00:00Z","renewed_at":"2026-12-15T15:00:00Z"}`
 	gClaimRaw := `{"task_id":"` + groupID + `","client_id":"c-1","execution_id":"gx-1","owner":"coord","generation":1,"status":"active","expires_at":"2026-12-15T16:00:00Z","renewed_at":"2026-12-15T15:00:00Z"}`
-	orderRaw := `{"id":"ord-1","task_id":"` + dirID + `","target_client_id":"c-2","status":"pending","expires_at":"2026-12-15T16:00:00Z"}`
+	orderRaw := `{"id":"ord-1","project_id":"p-1","task_id":"` + dirID + `","target_client_id":"c-2","target_host":"h-2","requester_client_id":"c-1","state":"pending","created_at":"2026-12-15T15:00:00Z","updated_at":"2026-12-15T15:00:00Z"}`
 	rcptRaw := `{"schema":1,"key":"idem-1","operation":"move","digest":"abc","status":"done","http":200,"body":{"ok":true},"created_at":"2026-12-15T15:00:00Z"}`
+	liveHash := strings.Repeat("f", 64)
+	liveRcptRaw := `{"schema":1,"key":"live-k-1","operation":"observe","digest":"def","status":"done","http":200,"body":{"ok":true},"created_at":"2026-12-15T15:00:00Z"}`
 	outboxRaw := `{"seq":1,"op_id":"op-ob-1","events":[]}`
 	actRaw := `{"schema":1,"activated_at":"2026-12-15 15:00"}`
 	reqRaw := `{"id":"req-1","task_id":"` + dirID + `"}`
+	pubHash := strings.Repeat("a", 64)
+	clientHash := strings.Repeat("b", 64)
+	digestHash := strings.Repeat("c", 64)
+	targetID := "i-" + strings.Repeat("d", 64)
+	pubSubject := pubHash + "/" + clientHash + "/" + digestHash
+	intSubject := targetID + "/" + digestHash + "/" + groupID + "/" + clientHash + "/1"
 
 	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "claims", dirID+".json"), claimRaw)
 	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "group-claims", groupID+".json"), gClaimRaw)
 	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "start-orders", "ord-1.json"), orderRaw)
 	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "receipts", "idem-1.json"), rcptRaw)
+	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "receipts", "live", liveHash+".json"), liveRcptRaw)
 	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "outbox", "000001-op-ob-1.json"), outboxRaw)
-	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "publication-rosters", "pub-1", "head.json"), `{"total":1}`)
-	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "publication-rosters", "pub-1", "part-0.json"), `{"part":0}`)
+	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "publication-rosters", pubHash, clientHash, digestHash, "parts", "0.json"), `{"count":1,"index":0}`)
+	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "integration-rosters", targetID, digestHash, groupID, clientHash, "1", "head.json"), `{"Count":1}`)
+	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "integration-rosters", targetID, digestHash, groupID, clientHash, "1", "parts", "0.json"), `{"count":1,"index":0}`)
 	writeFile(t, filepath.Join(dir, ".kander", "groups", ServiceControlGroup, "requests", dirID, "req-1.json"), reqRaw)
 	writeFile(t, filepath.Join(dir, ".kander", "groups", ResidualControlGroup, "activation.json"), actRaw)
 
@@ -652,20 +660,32 @@ func TestSQLiteV2BetaControlImportDispatchAndDefaultedSingleFile(t *testing.T) {
 			t.Fatalf("GetGroupClaim after import failed: found=%v gc=%+v err=%v", found, gc, err)
 		}
 		ord, found, err := r.GetStartOrder("ord-1")
-		if err != nil || !found || ord.TaskID != dirID {
+		if err != nil || !found || ord.TaskID != dirID || ord.Status != "pending" {
 			t.Fatalf("GetStartOrder after import failed: found=%v ord=%+v err=%v", found, ord, err)
 		}
+		pendingOrders, err := r.ListStartOrders("pending", "")
+		if err != nil || len(pendingOrders) != 1 || pendingOrders[0].OrderID != "ord-1" {
+			t.Fatalf("ListStartOrders pending failed: %+v err=%v", pendingOrders, err)
+		}
 		rcpt, found, err := r.GetReceipt("idem-1")
-		if err != nil || !found || rcpt.Operation != "move" {
+		if err != nil || !found || rcpt.Operation != "move" || rcpt.IsLive {
 			t.Fatalf("GetReceipt after import failed: found=%v rcpt=%+v err=%v", found, rcpt, err)
+		}
+		liveRcpt, found, err := r.GetReceipt("live/" + liveHash)
+		if err != nil || !found || !liveRcpt.IsLive || liveRcpt.Operation != "observe" {
+			t.Fatalf("GetReceipt live after import failed: found=%v rcpt=%+v err=%v", found, liveRcpt, err)
 		}
 		ob, err := r.ListOutbox(10)
 		if err != nil || len(ob) != 1 || ob[0].OpID != "op-ob-1" {
 			t.Fatalf("ListOutbox after import failed: %+v err=%v", ob, err)
 		}
-		parts, err := r.ListRosterParts("publication-rosters", "pub-1")
-		if err != nil || len(parts) != 2 || parts[0].PartIndex != RosterHeadPartIndex || parts[1].PartIndex != 0 {
-			t.Fatalf("ListRosterParts after import failed: %+v err=%v", parts, err)
+		pubParts, err := r.ListRosterParts("publication-rosters", pubSubject)
+		if err != nil || len(pubParts) != 1 || pubParts[0].PartIndex != 0 {
+			t.Fatalf("ListRosterParts publication-rosters failed: %+v err=%v", pubParts, err)
+		}
+		intParts, err := r.ListRosterParts("integration-rosters", intSubject)
+		if err != nil || len(intParts) != 2 || intParts[0].PartIndex != RosterHeadPartIndex || intParts[1].PartIndex != 0 {
+			t.Fatalf("ListRosterParts integration-rosters failed: %+v err=%v", intParts, err)
 		}
 		act, found, err := r.GetResidualActivation()
 		if err != nil || !found || act.ActivatedAt == "" {
@@ -683,7 +703,7 @@ func TestSQLiteV2BetaControlImportDispatchAndDefaultedSingleFile(t *testing.T) {
 func TestSQLiteExportRetryIsolationAndSpecialFilenameVFS(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "project #1?v=2%20test.sqlite")
+	dbPath := filepath.Join(dir, "project #1%20v=2 test.sqlite")
 
 	store, err := OpenStore(dbPath)
 	if err != nil {
@@ -706,24 +726,24 @@ func TestSQLiteExportRetryIsolationAndSpecialFilenameVFS(t *testing.T) {
 		t.Fatalf("WithReadOnlySnapshot WAL special filename: %v", err)
 	}
 
-	var triggered atomic.Bool
-	prevHook := beforeBoardOverlayWALOpenHook
-	beforeBoardOverlayWALOpenHook = func() {
-		if triggered.CompareAndSwap(false, true) {
+	var hookCalls atomic.Int32
+	prevHook := afterBoardSnapshotCallbackHook
+	afterBoardSnapshotCallbackHook = func() {
+		if hookCalls.Add(1) == 1 {
 			_ = store.Write(ctx, func(tx *Tx) error {
 				_, err := tx.MoveTask(taskID, "working", MoveOptions{Owner: "agent-retry"})
 				return err
 			})
 		}
 	}
-	defer func() { beforeBoardOverlayWALOpenHook = prevHook }()
+	defer func() { afterBoardSnapshotCallbackHook = prevHook }()
 
 	exported, err := ExportSnapshot(dbPath, nil, true)
 	if err != nil {
 		t.Fatalf("ExportSnapshot across retry: %v", err)
 	}
-	if !triggered.Load() {
-		t.Fatal("expected retry hook to trigger")
+	if hookCalls.Load() < 2 {
+		t.Fatalf("expected export callback to execute at least twice across retry, got %d", hookCalls.Load())
 	}
 	if exported.Manifest.TaskCount != 1 || len(exported.TaskFiles) != 1 || exported.TaskFiles[0].Path != "working/"+taskID+"/spec.md" {
 		t.Fatalf("export mixed attempts or wrong state: manifest=%+v files=%+v", exported.Manifest, exported.TaskFiles)
@@ -766,22 +786,26 @@ func TestSQLiteRosterQuotaEqualSizeReplacement(t *testing.T) {
 		if err := tx.PutRosterPart("publication-rosters", "pub-a", 0, []byte("123456")); err != nil {
 			return err
 		}
-		dReplace, err := tx.CheckRosterWriteQuota("publication-rosters", "pub-a", 0, 6, 1, 1, 10)
+		dDeclaredOver, err := tx.CheckRosterWriteQuota("publication-rosters", "pub-new", 0, 5, 4, 1, 2, 20)
+		if err != nil || dDeclaredOver.Allowed || dDeclaredOver.PartsInBound {
+			t.Fatalf("expected first part declaring count > maxParts refused, got %+v err=%v", dDeclaredOver, err)
+		}
+		dReplace, err := tx.CheckRosterWriteQuota("publication-rosters", "pub-a", 0, 1, 6, 1, 1, 10)
 		if err != nil || !dReplace.Allowed || !dReplace.PartsInBound || !dReplace.DirsInBound || !dReplace.BytesInBound {
 			t.Fatalf("expected equal-size replacement at exact quota allowed, got %+v err=%v", dReplace, err)
 		}
 		if dReplace.Usage.ReplacedBytes != 6 || !dReplace.Usage.PartExists || !dReplace.Usage.TargetExists {
 			t.Fatalf("unexpected usage facts: %+v", dReplace.Usage)
 		}
-		dOverBytes, err := tx.CheckRosterWriteQuota("publication-rosters", "pub-a", 0, 7, 1, 1, 10)
+		dOverBytes, err := tx.CheckRosterWriteQuota("publication-rosters", "pub-a", 0, 1, 7, 1, 1, 10)
 		if err != nil || dOverBytes.Allowed || dOverBytes.BytesInBound {
 			t.Fatalf("expected +1 byte replacement refused, got %+v err=%v", dOverBytes, err)
 		}
-		dOverParts, err := tx.CheckRosterWriteQuota("publication-rosters", "pub-a", 1, 0, 1, 1, 10)
+		dOverParts, err := tx.CheckRosterWriteQuota("publication-rosters", "pub-a", 1, 2, 0, 1, 1, 10)
 		if err != nil || dOverParts.Allowed || dOverParts.PartsInBound {
 			t.Fatalf("expected new part over maxParts refused, got %+v err=%v", dOverParts, err)
 		}
-		dOverDirs, err := tx.CheckRosterWriteQuota("integration-rosters", "int-b", 0, 0, 2, 1, 20)
+		dOverDirs, err := tx.CheckRosterWriteQuota("integration-rosters", "int-b", 0, 1, 0, 2, 1, 20)
 		if err != nil || dOverDirs.Allowed || dOverDirs.DirsInBound {
 			t.Fatalf("expected new dir over maxDirs refused, got %+v err=%v", dOverDirs, err)
 		}

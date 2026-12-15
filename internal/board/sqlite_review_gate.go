@@ -12,6 +12,7 @@ import (
 
 	"github.com/dualface/kander/v2/internal/statemachine/memberdelivery"
 	"github.com/dualface/kander/v2/internal/statemachine/planevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/reviewobligation"
 	"github.com/dualface/kander/v2/internal/statemachine/reviewplan"
 	"github.com/dualface/kander/v2/internal/workflow"
 )
@@ -462,43 +463,6 @@ func (r *ReadTx) projectPlanTx(p ReviewPlan, bound uint32) (*planKernel, error) 
 	return &planKernel{state: st, params: params}, nil
 }
 
-func (r *ReadTx) requireCurrentConclusionsTx(b ReviewBatch, req ReviewCloseRequest) error {
-	cycles := map[string]string{}
-	for _, id := range b.TaskIDs {
-		excluded, err := r.memberExcludedTx(id)
-		if err != nil {
-			return err
-		}
-		if excluded {
-			continue
-		}
-		s, err := r.Snapshot(id)
-		if err != nil {
-			return err
-		}
-		cycles[id] = planCycle(s)
-	}
-	for role, requirement := range b.Requirements {
-		if requirement != "required" {
-			continue
-		}
-		conc, ok := req.Roles[role]
-		if !ok || !ValidReviewID(conc.RunID) {
-			return reviewError("missing required role conclusion: " + role)
-		}
-		run, err := r.ReadReviewRun(conc.RunID)
-		if err != nil {
-			return err
-		}
-		for id, currentCycle := range cycles {
-			if len(run.MemberCycles) > 0 && run.MemberCycles[id] != "" && run.MemberCycles[id] != currentCycle {
-				return reviewError("conclusion run belongs to another execution cycle: " + run.RunID)
-			}
-		}
-	}
-	return nil
-}
-
 func (r *ReadTx) verifyClosureCopiesTx(c ReviewClosure) error {
 	targets, err := r.reviewCopyTargetsTx(c.View.Batch.TaskIDs)
 	if err != nil {
@@ -687,12 +651,39 @@ func (r *ReadTx) ValidateTaskReview(taskID string, completion bool) (ReviewProgr
 	if allowsPlanEvidence(planevidence.NeedsSeal{Sealed: p.Sealed, Historical: historical}) {
 		progress.Pending = append(progress.Pending, "unsealed-plan")
 	}
-	assigned := false
+	for _, member := range p.TaskIDs {
+		open, err := r.memberObligationsOpenTx(historical, member)
+		if err != nil {
+			return progress, err
+		}
+		if !open {
+			continue
+		}
+		missing, owed, err := r.recoveryReviewOwedTx(p, member)
+		if err != nil {
+			return progress, err
+		}
+		if owed {
+			progress.Pending = append(progress.Pending, "recovery-review:"+member)
+			for _, role := range missing {
+				progress.Pending = append(progress.Pending, "recovery-role:"+member+"/"+role)
+			}
+			progress.NextActions = append(progress.NextActions, ReviewNextAction{Action: "append-cycle-batch", RunIDs: []string{}, TaskID: member})
+		}
+	}
+	own, err := r.loadMemberKernelTx(p, true, id, kernelBound(p))
+	if err != nil {
+		return progress, err
+	}
+	covered, err := queryKernel(own, reviewobligation.Assigned)
+	if err != nil {
+		return progress, err
+	}
+	if !covered {
+		progress.Pending = append(progress.Pending, "unassigned-member")
+	}
 	previous, previousID := "", ""
 	for i, pb := range p.Batches {
-		if containsID(pb.TaskIDs, id) {
-			assigned = true
-		}
 		b, found, err := r.LookupReviewBatch(pb.BatchID)
 		if err != nil {
 			return progress, err
@@ -786,9 +777,6 @@ func (r *ReadTx) ValidateTaskReview(taskID string, completion bool) (ReviewProgr
 		}
 		previous = b.TargetCommit
 	}
-	if !assigned {
-		progress.Pending = append(progress.Pending, "unassigned-member")
-	}
 	progress.Status = "closed"
 	if len(progress.Pending) > 0 {
 		progress.Status = "pending"
@@ -796,37 +784,10 @@ func (r *ReadTx) ValidateTaskReview(taskID string, completion bool) (ReviewProgr
 			return progress, reviewError(unclosedReviewError(progress.Pending))
 		}
 	}
-	if completion && !historical {
-		if _, err := r.checkMemberDoneObligationsTx(p, id); err != nil {
-			return progress, err
-		}
+	if completion && reviewobligation.TakesObligations(own.state, own.params) && !own.step(reviewobligation.Done{PlanClear: true}) {
+		return progress, reviewError("review obligations refuse completion: " + own.id)
 	}
 	return progress, nil
-}
-
-func (r *ReadTx) checkMemberDoneObligationsTx(p ReviewPlan, id string) (bool, error) {
-	if _, found, err := r.ReadGroupDocument(reviewControlGroup, "recovery-reviews/"+id+".json"); err != nil {
-		return false, err
-	} else if found {
-		covered := false
-		for _, pb := range p.Batches {
-			if !containsID(pb.TaskIDs, id) {
-				continue
-			}
-			var c ReviewClosure
-			closed, err := r.readGroupJSON(reviewControlGroup, closureName(pb.BatchID), &c)
-			if err != nil {
-				return false, err
-			}
-			if closed {
-				covered = true
-			}
-		}
-		if !covered {
-			return false, reviewError("recovery review obligation unmet: " + id)
-		}
-	}
-	return true, nil
 }
 
 func (r *ReadTx) dispatchReviewRangeTx(taskID string) (ReviewGitEdge, error) {

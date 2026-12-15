@@ -623,12 +623,15 @@ func classifyLegacyBoardRecord(rel string) ImportRecordKey {
 			if len(path) == 2 && importJSONFile(path[1]) {
 				return ImportRecordKey{Kind: "service-receipt", ID: strings.TrimSuffix(path[1], ".json")}
 			}
+			if len(path) == 3 && path[1] == "live" && importJSONFile(path[2]) {
+				return ImportRecordKey{Kind: "service-receipt", ID: "live/" + strings.TrimSuffix(path[2], ".json")}
+			}
 		case "outbox":
 			if len(path) == 2 && importJSONFile(path[1]) {
 				return ImportRecordKey{Kind: "service-outbox", ID: strings.TrimSuffix(path[1], ".json")}
 			}
 		case "publication-rosters", "integration-rosters":
-			if len(path) == 3 && path[1] != "" && importJSONFile(path[2]) {
+			if _, _, _, ok := parseLegacyRosterPath(path); ok {
 				return ImportRecordKey{Kind: "service-roster", ID: sub}
 			}
 		case "requests", "deliveries", "delivered", "delivery-history", "integrations", "task-integrations", "publications", "review-writers", "issue-results", "coordinator-leases":
@@ -714,8 +717,10 @@ func (tx *Tx) applyLegacyControlRecord(rel string, key ImportRecordKey, data []b
 			OrderID        string    `json:"order_id"`
 			TaskID         string    `json:"task_id"`
 			TargetClientID string    `json:"target_client_id"`
+			State          string    `json:"state"`
 			Status         string    `json:"status"`
 			ExpiresAt      time.Time `json:"expires_at"`
+			UpdatedAt      time.Time `json:"updated_at"`
 		}
 		if err := json.Unmarshal(data, &rec); err != nil {
 			return fmt.Errorf("invalid v2-beta start order record %q: %w", rel, err)
@@ -727,14 +732,22 @@ func (tx *Tx) applyLegacyControlRecord(rel string, key ImportRecordKey, data []b
 		if orderID == "" {
 			orderID = key.ID
 		}
+		status := rec.State
+		if status == "" {
+			status = rec.Status
+		}
+		updatedAt := formatLegacyTime(rec.UpdatedAt)
+		if updatedAt == "" {
+			updatedAt = tx.nowText()
+		}
 		return tx.PutStartOrder(StoredStartOrder{
 			OrderID:        orderID,
 			TaskID:         rec.TaskID,
 			TargetClientID: rec.TargetClientID,
-			Status:         rec.Status,
+			Status:         status,
 			ExpiresAt:      formatLegacyTime(rec.ExpiresAt),
 			Payload:        data,
-			UpdatedAt:      tx.nowText(),
+			UpdatedAt:      updatedAt,
 		})
 	case "service-receipt":
 		var rec struct {
@@ -759,7 +772,7 @@ func (tx *Tx) applyLegacyControlRecord(rel string, key ImportRecordKey, data []b
 			Operation:      rec.Operation,
 			Digest:         rec.Digest,
 			Status:         rec.Status,
-			IsLive:         strings.HasPrefix(key.ID, "live-"),
+			IsLive:         strings.HasPrefix(key.ID, "live/") || strings.HasPrefix(key.ID, "live-"),
 			HTTPStatus:     rec.HTTP,
 			Body:           rec.Body,
 			Payload:        data,
@@ -779,22 +792,9 @@ func (tx *Tx) applyLegacyControlRecord(rel string, key ImportRecordKey, data []b
 		_, err := tx.EnqueueOutbox(opID, data)
 		return err
 	case "service-roster":
-		parts := strings.Split(key.ID, "/")
-		if len(parts) != 3 {
+		kind, subject, idx, ok := parseLegacyRosterPath(strings.Split(key.ID, "/"))
+		if !ok {
 			return fmt.Errorf("invalid v2-beta roster path %q", rel)
-		}
-		kind, subject, file := parts[0], parts[1], parts[2]
-		var idx int
-		if file == "head.json" {
-			idx = RosterHeadPartIndex
-		} else {
-			stem := strings.TrimSuffix(file, ".json")
-			stem = strings.TrimPrefix(stem, "part-")
-			parsed, err := strconv.Atoi(stem)
-			if err != nil || parsed < 0 {
-				return fmt.Errorf("invalid v2-beta roster part index %q", rel)
-			}
-			idx = parsed
 		}
 		return tx.PutRosterPart(kind, subject, idx, data)
 	case "residual":
@@ -841,4 +841,48 @@ func formatLegacyTime(ts time.Time) string {
 		return ""
 	}
 	return ts.UTC().Format(time.RFC3339Nano)
+}
+
+func parseLegacyRosterPath(parts []string) (kind, subject string, partIndex int, ok bool) {
+	if len(parts) < 3 {
+		return "", "", 0, false
+	}
+	kind = parts[0]
+	if kind != "publication-rosters" && kind != "integration-rosters" {
+		return "", "", 0, false
+	}
+	file := parts[len(parts)-1]
+	if !importJSONFile(file) {
+		return "", "", 0, false
+	}
+	var subjParts []string
+	if file == "head.json" {
+		subjParts = parts[1 : len(parts)-1]
+		partIndex = RosterHeadPartIndex
+	} else if len(parts) >= 4 && parts[len(parts)-2] == "parts" {
+		subjParts = parts[1 : len(parts)-2]
+		stem := strings.TrimSuffix(file, ".json")
+		parsed, err := strconv.Atoi(stem)
+		if err != nil || parsed < 0 {
+			return "", "", 0, false
+		}
+		partIndex = parsed
+	} else {
+		subjParts = parts[1 : len(parts)-1]
+		stem := strings.TrimPrefix(strings.TrimSuffix(file, ".json"), "part-")
+		parsed, err := strconv.Atoi(stem)
+		if err != nil || parsed < 0 {
+			return "", "", 0, false
+		}
+		partIndex = parsed
+	}
+	if len(subjParts) == 0 {
+		return "", "", 0, false
+	}
+	for _, seg := range subjParts {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", "", 0, false
+		}
+	}
+	return kind, strings.Join(subjParts, "/"), partIndex, true
 }

@@ -2,8 +2,10 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/statemachine/cardlifecycle"
@@ -329,15 +331,14 @@ func (tx *Tx) walkCoordinatorMemberTx(ctx context.Context, groupID string, s Sna
 	if unconfirmed {
 		return m, nil, nil
 	}
-	rounds, err := tx.ListDispatches(id)
+	rounds, err := tx.dispatchRoundsTx(id)
 	if err != nil {
 		return CoordinatorMember{}, nil, err
 	}
-	if uint64(len(rounds)) < old.DispatchSeq {
-		return CoordinatorMember{}, nil, coordinatorError("dispatch history regressed: " + id)
-	}
-	m.DispatchSeq = uint64(len(rounds))
 	a := authFrom(s.Text)
+	if err := tx.coordinatorAdvanceRoundsTx(s, &m, old, rounds, a.DispatchID); err != nil {
+		return CoordinatorMember{}, nil, err
+	}
 	if a == (ExecutionAuthorization{}) {
 		if !workflow.CoordinatorAllows(coordinatorevidence.UnboundObservation{
 			Dispatch: o.DispatchID != "",
@@ -347,29 +348,34 @@ func (tx *Tx) walkCoordinatorMemberTx(ctx context.Context, groupID string, s Sna
 			return CoordinatorMember{}, nil, roundRefusal("unbound member cannot acknowledge a dispatch: ", s, o, true)
 		}
 		if o.DeliveryCommit != "" {
-			branch := MetadataFrom(s.Text, FieldTaskBranch)
-			if !workflow.CoordinatorAllows(coordinatorevidence.FirstDelivery{
-				Review:   s.Entry.State == "review",
-				Branch:   branch != "",
-				Commit:   dispatchCommitPattern.MatchString(o.DeliveryCommit),
-				Verifier: verify != nil,
-			}) {
-				return CoordinatorMember{}, nil, coordinatorError("first delivery requires review state, task branch and Git verification")
+			if m.DeliveryCommit != "" && m.DeliveryCommit != o.DeliveryCommit {
+				return CoordinatorMember{}, nil, coordinatorError("completion delivery mismatch: " + id)
 			}
-			target, err := IntegrationTargetOf(s.Text)
-			if err != nil {
-				return CoordinatorMember{}, nil, err
+			if m.DeliveryCommit == "" {
+				branch := MetadataFrom(s.Text, FieldTaskBranch)
+				if !workflow.CoordinatorAllows(coordinatorevidence.FirstDelivery{
+					Review:   s.Entry.State == "review",
+					Branch:   branch != "",
+					Commit:   dispatchCommitPattern.MatchString(o.DeliveryCommit),
+					Verifier: verify != nil,
+				}) {
+					return CoordinatorMember{}, nil, coordinatorError("first delivery requires review state, task branch and Git verification")
+				}
+				target, err := IntegrationTargetOf(s.Text)
+				if err != nil {
+					return CoordinatorMember{}, nil, err
+				}
+				if branch == target {
+					return CoordinatorMember{}, nil, coordinatorError("task branch is the integration target")
+				}
+				if err := verify(ctx, CoordinatorGitFacts{
+					IntegrationTarget: target,
+					Delivery:          &CoordinatorDelivery{TaskID: id, Branch: branch, Commit: o.DeliveryCommit},
+				}); err != nil {
+					return CoordinatorMember{}, nil, err
+				}
+				m.DeliveryCommit = o.DeliveryCommit
 			}
-			if branch == target {
-				return CoordinatorMember{}, nil, coordinatorError("task branch is the integration target")
-			}
-			if err := verify(ctx, CoordinatorGitFacts{
-				IntegrationTarget: target,
-				Delivery:          &CoordinatorDelivery{TaskID: id, Branch: branch, Commit: o.DeliveryCommit},
-			}); err != nil {
-				return CoordinatorMember{}, nil, err
-			}
-			m.DeliveryCommit = o.DeliveryCommit
 		}
 		return m, nil, nil
 	}
@@ -453,6 +459,100 @@ func (tx *Tx) walkCoordinatorMemberTx(ctx context.Context, groupID string, s Sna
 		}
 	}
 	return m, witness, ctx.Err()
+}
+
+func (tx *Tx) coordinatorAdvanceRoundsTx(s Snapshot, m *CoordinatorMember, old CoordinatorMember, rounds []Dispatch, bound string) error {
+	id := s.Entry.TaskID
+	position := int(old.DispatchSeq)
+	if old.Dispatch != nil {
+		at := slices.IndexFunc(rounds, func(d Dispatch) bool { return d.Input.ID == old.Dispatch.ID })
+		if at < 0 {
+			return coordinatorError("unbound member lacks dispatch termination and release originals")
+		}
+		if d := rounds[at]; !workflow.CoordinatorAllows(coordinatorevidence.RoundOriginal{
+			Base: d.Input.Base == old.Dispatch.Base,
+			Kind: d.Input.Kind == old.Dispatch.Kind,
+		}) {
+			return coordinatorError("released dispatch facts changed")
+		}
+		if err := tx.coordinatorDispatchAdvanceTx(id, *old.Dispatch, rounds[at]); err != nil {
+			return err
+		}
+		position = at
+	}
+	if position > len(rounds) {
+		return coordinatorError("dispatch chain regressed: " + id)
+	}
+	for i := position; i < len(rounds); i++ {
+		d := rounds[i]
+		if d.Input.ID == bound {
+			if i != len(rounds)-1 {
+				return coordinatorError("unfinished previous dispatch: " + id)
+			}
+			break
+		}
+		switch {
+		case d.Release != nil:
+			if d.Release.Termination.Authorization != d.Authorization || (d.Release.Cycle != "" && d.Cycle != "" && d.Release.Cycle != d.Cycle) {
+				return coordinatorError("released dispatch facts changed")
+			}
+			m.ReleasedDispatches = appendReference(m.ReleasedDispatches, ArtifactReference{TaskID: id, Path: dispatchPath(d.Input.ID, "release")})
+		case d.Settlement != nil:
+			if d.Settlement.Authorization != d.Authorization {
+				return coordinatorError("settled dispatch facts changed")
+			}
+			m.ReleasedDispatches = appendReference(m.ReleasedDispatches, ArtifactReference{TaskID: id, Path: dispatchPath(d.Input.ID, "settlement")})
+		case workflow.CoordinatorAllows(coordinatorevidence.MaySkipRound{Successor: i+1 < len(rounds), Terminal: coordinatorDispatchTerminal(d.State)}):
+		default:
+			return coordinatorError("unbound member lacks dispatch termination and release originals")
+		}
+		if workflow.CoordinatorAllows(coordinatorevidence.CurrentReceipt{Completed: d.Completed != nil, SameCycle: d.Cycle == m.Cycle}) {
+			m.DeliveryCommit = d.Completed.DeliveryCommit
+		}
+	}
+	m.DispatchSeq = uint64(len(rounds))
+	if bound != "" {
+		m.DispatchSeq--
+	}
+	return nil
+}
+
+func (tx *Tx) coordinatorDispatchAdvanceTx(id string, old CoordinatorDispatch, d Dispatch) error {
+	if old.ID != d.Input.ID {
+		previous, err := tx.ReadDispatch(id, old.ID)
+		if err != nil {
+			return err
+		}
+		if !workflow.CoordinatorAllows(coordinatorevidence.PreviousRound{
+			Epoch:    previous.Authorization.Epoch >= old.Epoch,
+			Terminal: coordinatorDispatchTerminal(previous.State),
+		}) {
+			return coordinatorError("unfinished previous dispatch: " + id)
+		}
+		return nil
+	}
+	if old.Epoch == d.Authorization.Epoch {
+		if !workflow.CoordinatorAllows(coordinatorevidence.SameRound{
+			Monotone:  d.Revision >= old.Revision,
+			Terminal:  coordinatorDispatchTerminal(old.State),
+			SameState: d.State == old.State,
+		}) {
+			return coordinatorError("dispatch facts regressed: " + id)
+		}
+		return nil
+	}
+	if old.Epoch > d.Authorization.Epoch {
+		return coordinatorError("old execution epoch: " + id)
+	}
+	raw, found, err := tx.ReadDocument(id, dispatchPath(d.Input.ID, "execution-"+strconv.FormatUint(old.Epoch, 10)))
+	if err != nil {
+		return err
+	}
+	var previous Dispatch
+	if !found || json.Unmarshal(raw, &previous) != nil || previous.Authorization != (ExecutionAuthorization{DispatchID: old.ID, Epoch: old.Epoch}) || !reflect.DeepEqual(previous.Input, d.Input) {
+		return coordinatorError("missing fenced execution original: " + id)
+	}
+	return nil
 }
 
 func (tx *Tx) RecoverCoordinator(req CoordinatorRecover, observed uint64) (CoordinatorCheckpoint, error) {
@@ -635,11 +735,7 @@ func (tx *Tx) stageRecoverResetTx(s Snapshot, req CoordinatorRecover, record *Co
 	if err := tx.appendExecutionTransitionTx(tr.withCard(s, text, revision)); err != nil {
 		return CoordinatorMember{}, err
 	}
-	if err := tx.putGroupJSON(reviewControlGroup, "recovery-reviews/"+id+".json", map[string]string{
-		"task_id":   id,
-		"record_id": exec.ID,
-		"cycle":     exec.Cycle,
-	}); err != nil {
+	if err := tx.stageRecoveryReviewTx(id, exec.ID); err != nil {
 		return CoordinatorMember{}, err
 	}
 	lAfter, err := tx.readExecutionLedgerTx(Snapshot{Entry: Entry{TaskID: id, State: "working"}, Revision: revision, Text: text})

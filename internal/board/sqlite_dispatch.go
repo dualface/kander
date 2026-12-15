@@ -67,6 +67,39 @@ func (r *ReadTx) ListDispatches(taskID string) ([]Dispatch, error) {
 	return out, nil
 }
 
+func (r *ReadTx) dispatchRoundsTx(taskID string) ([]Dispatch, error) {
+	all, err := r.ListDispatches(taskID)
+	if err != nil || len(all) == 0 {
+		return all, err
+	}
+	var legacy, linked []Dispatch
+	for _, d := range all {
+		if d.Schema == 1 {
+			legacy = append(legacy, d)
+		} else {
+			linked = append(linked, d)
+		}
+	}
+	ordered, err := orderLegacyDispatches(taskID, legacy)
+	if err != nil {
+		return nil, err
+	}
+	tail := ""
+	if len(ordered) > 0 {
+		tail = ordered[len(ordered)-1].Input.ID
+	}
+	for len(linked) > 0 {
+		at := slices.IndexFunc(linked, func(d Dispatch) bool { return d.PreviousID == tail })
+		if at < 0 {
+			return nil, coordinatorError("dispatch chain broken: " + taskID)
+		}
+		ordered = append(ordered, linked[at])
+		tail = linked[at].Input.ID
+		linked = slices.Delete(linked, at, at+1)
+	}
+	return ordered, nil
+}
+
 func (tx *Tx) putDispatchTx(d Dispatch) error {
 	data, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
@@ -166,7 +199,7 @@ func (tx *Tx) PrepareDispatch(input DispatchInput) (Dispatch, error) {
 	if !input.ConfirmBy.After(input.CreatedAt) {
 		return Dispatch{}, dispatchError(input.ID)
 	}
-	rounds, err := tx.ListDispatches(id)
+	rounds, err := tx.dispatchRoundsTx(id)
 	if err != nil {
 		return Dispatch{}, err
 	}
@@ -265,7 +298,28 @@ func (tx *Tx) EndDispatch(taskID, dispatchID string, expectedRevision uint64, st
 	}
 	d.State = state
 	d.Reason = reason
+	term := DispatchTermination{
+		Authorization: d.Authorization,
+		State:         state,
+		Revision:      d.Revision + 1,
+		Reason:        reason,
+		Decision:      decision,
+	}
+	d.Release = &DispatchRelease{
+		Termination:  term,
+		Cycle:        planCycle(s),
+		CardRevision: s.Revision,
+		Decision:     decision,
+		At:           tx.nowText(),
+	}
 	d.Revision++
+	relRaw, err := json.MarshalIndent(d.Release, "", "  ")
+	if err != nil {
+		return Dispatch{}, err
+	}
+	if err := tx.PutDocumentNoBump(taskID, dispatchPath(d.Input.ID, "release"), append(relRaw, '\n')); err != nil {
+		return Dispatch{}, err
+	}
 	if err := tx.putDispatchTx(d); err != nil {
 		return Dispatch{}, err
 	}
@@ -434,9 +488,61 @@ func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions
 	v = projectDispatch(s, &d)
 	if options.Authorization == (ExecutionAuthorization{}) {
 		if target == "archived" || target == "trash" {
+			if d.State == DispatchCompleted {
+				d.Settlement = &DispatchSettlement{
+					Authorization: d.Authorization,
+					Cycle:         planCycle(s),
+					CardRevision:  s.Revision,
+					Decision:      options.Decision,
+					At:            tx.nowText(),
+				}
+				d.Revision++
+				raw, err := json.MarshalIndent(d.Settlement, "", "  ")
+				if err != nil {
+					return false, false, err
+				}
+				if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "settlement"), append(raw, '\n')); err != nil {
+					return false, false, err
+				}
+				if err := tx.putDispatchTx(d); err != nil {
+					return false, false, err
+				}
+				return false, true, nil
+			}
+			if DispatchInProgress(d.State) {
+				d.State = DispatchCancelled
+				d.Reason = options.Reason
+				d.Release = &DispatchRelease{
+					Termination: DispatchTermination{
+						Authorization: d.Authorization,
+						State:         DispatchCancelled,
+						Revision:      d.Revision + 1,
+						Reason:        options.Reason,
+						Decision:      options.Decision,
+					},
+					Cycle:        planCycle(s),
+					CardRevision: s.Revision,
+					Decision:     options.Decision,
+					At:           tx.nowText(),
+				}
+				d.Revision++
+				raw, err := json.MarshalIndent(d.Release, "", "  ")
+				if err != nil {
+					return false, false, err
+				}
+				if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "release"), append(raw, '\n')); err != nil {
+					return false, false, err
+				}
+				if err := tx.putDispatchTx(d); err != nil {
+					return false, false, err
+				}
+			}
 			return false, true, nil
 		}
 		if d.State == DispatchCompleted || d.State == DispatchFailed || d.State == DispatchCancelled {
+			if d.State == DispatchCompleted && d.Settlement == nil {
+				return false, false, dispatchError(d.Input.ID)
+			}
 			return false, true, nil
 		}
 		return false, false, dispatchError(d.Input.ID)
@@ -452,9 +558,17 @@ func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions
 		if d.State != DispatchPrepared && d.State != DispatchUnknown {
 			return false, false, dispatchError(d.Input.ID)
 		}
+		receipt := DispatchReceipt{At: tx.now, CardRevision: s.Revision + 1, State: "working"}
 		d.State = DispatchAccepted
-		d.Accepted = &DispatchReceipt{At: tx.now, CardRevision: s.Revision + 1, State: "working"}
+		d.Accepted = &receipt
 		d.Revision++
+		raw, err := json.Marshal(receipt)
+		if err != nil {
+			return false, false, err
+		}
+		if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "accepted-"+strconv.FormatUint(d.Authorization.Epoch, 10)), append(raw, '\n')); err != nil {
+			return false, false, err
+		}
 		return false, false, tx.putDispatchTx(d)
 	case (target == "review" || target == "done") && s.Entry.State == "working":
 		if d.State == DispatchCompleted {
@@ -463,16 +577,24 @@ func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions
 		if d.State != DispatchAccepted {
 			return false, false, dispatchError(d.Input.ID)
 		}
-		d.State = DispatchCompleted
-		d.Completed = &DispatchReceipt{
+		receipt := DispatchReceipt{
 			At:             tx.now,
 			CardRevision:   s.Revision + 1,
 			State:          target,
 			DeliveryCommit: options.DeliveryCommit,
 			Disposition:    options.Disposition,
 		}
+		d.State = DispatchCompleted
+		d.Completed = &receipt
 		d.Revision++
-		return false, true, tx.putDispatchTx(d)
+		raw, err := json.Marshal(receipt)
+		if err != nil {
+			return false, false, err
+		}
+		if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "completed-"+strconv.FormatUint(d.Authorization.Epoch, 10)), append(raw, '\n')); err != nil {
+			return false, false, err
+		}
+		return false, false, tx.putDispatchTx(d)
 	default:
 		return false, false, dispatchError(d.Input.ID)
 	}
