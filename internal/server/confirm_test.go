@@ -24,8 +24,8 @@ const confirmPattern = "POST /api/v1/projects/{project}/tasks/{task}/confirm"
 
 func TestConfirmRouteInventory(t *testing.T) {
 	routes := publicserver.Routes()
-	if len(routes) != 107 {
-		t.Fatalf("routes = %d, want 107 (79 at the delivery base plus confirm, server gc, the project read, the policy read and write, the host list and heartbeat, the five start order routes, the eight residual ledger routes, repository rebinding, review reclaim, the three paged roster routes, and the three event stream and history routes)", len(routes))
+	if len(routes) != 111 {
+		t.Fatalf("routes = %d, want 111 (79 at the delivery base plus confirm, server gc, the four server hook admin routes, the project read, the policy read and write, the host list and heartbeat, the five start order routes, the eight residual ledger routes, repository rebinding, review reclaim, the three paged roster routes, and the three event stream and history routes)", len(routes))
 	}
 	var hasConfirm, hasReclaim bool
 	for _, route := range routes {
@@ -237,7 +237,6 @@ func TestConfirmAuthorizationAndAttribution(t *testing.T) {
 		assertUnchangedCard(t, p, card)
 	}
 	actor.Store("Alice from host")
-	// The same key with different input succeeds because denial never reserved it.
 	confirmed, err := p.Confirm(t.Context(), key, card.TaskID, claim)
 	if err != nil {
 		t.Fatal(err)
@@ -245,9 +244,6 @@ func TestConfirmAuthorizationAndAttribution(t *testing.T) {
 	if got, ok := board.LastConfirmer(confirmed.Text); !ok || got != "Alice from host" {
 		t.Fatalf("stored actor = %q, want the host actor", got)
 	}
-	// The attributed actor is part of the receipt scope: another actor's
-	// request with the same key runs as its own and never replays Alice's
-	// confirmation, while Alice's retry does.
 	actor.Store("Different host actor")
 	_, err = p.Confirm(t.Context(), key, card.TaskID, claim)
 	expectCode(t, err, api.CodeRevisionConflict)

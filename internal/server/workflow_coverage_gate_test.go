@@ -102,10 +102,6 @@ func exprMatchesIdent(expr ast.Expr, name string) bool {
 	return ok && id.Name == name
 }
 
-// extractActionDispatchKeys uniformly inspects BOTH `switch <target>` case lists
-// AND every `==`/`!=` comparison involving `<target>` across an entire AST file.
-// Any non-literal / unresolved case or comparison tag immediately fails the gate
-// (never silently skipped).
 func extractActionDispatchKeys(t *testing.T, fset *token.FileSet, file *ast.File, label string, matchTag func(ast.Expr) bool, apiConsts map[string]string) []string {
 	t.Helper()
 	found := make(map[string]bool)
@@ -213,7 +209,6 @@ func condOnlyPureChecks(expr ast.Expr) bool {
 		if !ok {
 			return true
 		}
-		// Only `r.PathValue("...")` is allowed inside an error-guard condition.
 		if !exprMatchesSelector(call.Fun, "r", "PathValue") || len(call.Args) != 1 {
 			allowed = false
 			return false
@@ -240,13 +235,6 @@ func isDecodeErrInit(stmt ast.Stmt) bool {
 	return ok && exprMatchesIdent(call.Fun, "decode")
 }
 
-// isPureErrorGuardIf accepts ONLY side-effect-free validation guards of the form:
-//   - `if err := decode(r, &input); err != nil { return outcome{err: err} }`
-//   - `if <pure cond> { return outcome{err: apiError(...)} }`
-//   - `if <pure cond> { return outcome{err: errOwnedRecoveryNotStopped()} }`
-//
-// Any arbitrary call (e.g. `p.forceRecoverGroup(input)` in `err`, `Init`, or `Cond`),
-// extra statements in the body, or unknown error constructor fails the gate.
 func isPureErrorGuardIf(st *ast.IfStmt) bool {
 	if st.Else != nil || len(st.Body.List) != 1 {
 		return false
@@ -273,11 +261,9 @@ func isPureErrorGuardIf(st *ast.IfStmt) bool {
 	if !ok || !exprMatchesIdent(kv.Key, "err") {
 		return false
 	}
-	// Case 1: `err` bound directly by `err := decode(...)` in the same if-init.
 	if exprMatchesIdent(kv.Value, "err") {
 		return hasDecodeInit
 	}
-	// Case 2: whitelisted pure error constructor with zero side-effecting call args.
 	call, ok := kv.Value.(*ast.CallExpr)
 	if !ok {
 		return false
@@ -335,9 +321,6 @@ func waitGroupGoBodyLabel(arg ast.Expr) string {
 	return "func()"
 }
 
-// TestWorkflowCoverageASTGate checks the action and business mode inventories
-// against docs/workflow-entry-coverage.md. It also checks the recovery
-// branches, the non-HTTP entrypoints and every server and worker launch.
 func TestWorkflowCoverageASTGate(t *testing.T) {
 	docBytes, err := os.ReadFile(filepath.Join("..", "..", "docs", "workflow-entry-coverage.md"))
 	if err != nil {
@@ -480,8 +463,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			t.Fatal("failed to locate POST /recover handler in groups.go")
 		}
 
-		// Exhaustively classify EVERY top-level branch inside the /recover handler.
-		// Any new `if` mode branch or `switch` statement immediately fails the gate.
 		var codeKeys []string
 		for _, stmt := range handlerBody.List {
 			switch st := stmt.(type) {
@@ -494,7 +475,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 				if isPureErrorGuardIf(st) {
 					continue
 				}
-				// Non-error-guard branch must be a registered recovery mode!
 				bin, ok := st.Cond.(*ast.BinaryExpr)
 				if ok && bin.Op == token.NEQ && exprMatchesSelector(bin.X, "input", "Lost") && exprMatchesIdent(bin.Y, "nil") {
 					hasLostCall := false
@@ -531,7 +511,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 	})
 
 	t.Run("execution_outside_http_ast_verified_loops", func(t *testing.T) {
-		// 1. AST-verify every documented background loop entrypoint in source code.
 		type loopSpec struct {
 			docLink  string
 			srcPath  string
@@ -552,6 +531,7 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			{"../internal/server/gc.go", "gc.go", "Server.gcRoute"},
 			{"../internal/servicectl/logcap.go", filepath.Join("..", "servicectl", "logcap.go"), "LogCapper.Run"},
 			{"../internal/server/events.go", "events.go", "Server.runEventRetention"},
+			{"../internal/server/event_hooks.go", "event_hooks.go", "Server.runHookDispatcher"},
 			{"../internal/server/task_index.go", "task_index.go", "tryIndexRebuild"},
 			{"../internal/server/project_reopen.go", "project_reopen.go", "reopenProject"},
 		}
@@ -571,8 +551,6 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			codeLoopLinks[key] = true
 		}
 
-		// 2. Parse the `## Execution outside HTTP` table row-by-row and column-by-column
-		//    (extracting file links strictly from column 0, NEVER cross-row strings.Contains!).
 		_, section, ok := strings.Cut(doc, "## Execution outside HTTP")
 		if !ok {
 			t.Fatal("missing `## Execution outside HTTP` section in docs/workflow-entry-coverage.md")
@@ -626,14 +604,10 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 			slices.Sorted(maps.Keys(codeLoopLinks)),
 			slices.Sorted(maps.Keys(docLoopLinks)))
 
-		// 3. Package-wide scan of EVERY non-test .go file in internal/server for
-		//    BOTH `go ...` (*ast.GoStmt) AND `*.Go(...)` (sync.WaitGroup.Go)
-		//    launches keyed by exact `(file, enclosingFunc, callee)` signature
-		//    and exact multiplicity, plus bidirectional coupling from every
-		//    long-lived server background loop to `## Execution outside HTTP`.
 		expectedLaunches := map[string]launchSpec{
 			"server.go:Open:go:s.runStartOrderSweeps":                                                         {count: 1, docLink: "../internal/server/start_orders.go"},
 			"server.go:Open:wg.Go:s.eventWorkers.Go(s.runEventRetention)":                                     {count: 1, docLink: "../internal/server/events.go#Server.runEventRetention"},
+			"server.go:Open:wg.Go:s.hookWorkers.Go(s.runHookDispatcher)":                                      {count: 1, docLink: "../internal/server/event_hooks.go#Server.runHookDispatcher"},
 			"server.go:Open:wg.Go:s.openWorkers.Go(s.reopenProject)":                                          {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"startup_leases.go:enforceStartupLeasePublicationBarrier:wg.Go:s.openWorkers.Go(s.reopenProject)": {count: 1, docLink: "../internal/server/project_reopen.go"},
 			"task_index.go:startIndexRebuild:wg.Go:p.server.indexWorkers.Go(p.rebuildIndex)":                  {count: 1, docLink: "../internal/server/task_index.go"},
@@ -655,11 +629,9 @@ func TestWorkflowCoverageASTGate(t *testing.T) {
 
 type launchSpec struct {
 	count   int
-	docLink string // non-empty for long-lived background loops documented in Execution outside HTTP
+	docLink string
 }
 
-// The inventory is an independent, count-sensitive contract. It includes
-// platform-specific files even when the current build excludes them.
 func workerLaunches(t *testing.T, doc string) map[string]launchSpec {
 	t.Helper()
 	const header = "### Worker goroutine launches\n\n| Launch site | Count | Lifetime |\n| --- | --- | --- |\n"
@@ -730,8 +702,6 @@ func checkLaunches(t *testing.T, dir string, expectedLaunches map[string]launchS
 			})
 		}
 	}
-	// Bidirectional check: every registered goroutine launch must exist with exact count,
-	// and every long-lived background loop must be present in Execution outside HTTP.
 	for key, spec := range expectedLaunches {
 		if got := actualLaunches[key]; got != spec.count {
 			t.Errorf("goroutine launch %q count = %d, want %d (update AST gate and Execution outside HTTP if changed)",

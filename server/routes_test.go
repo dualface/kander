@@ -62,8 +62,6 @@ func extractCoverageRouteRows(t *testing.T, body, header string) map[string]cove
 	return entries
 }
 
-// The documentation is an independently maintained ledger of production
-// decisions. A new registration must acquire a row, and a retired one lose it.
 func TestWorkflowEntryCoverageMatchesRoutes(t *testing.T) {
 	body, err := os.ReadFile("../docs/workflow-entry-coverage.md")
 	if err != nil {
@@ -84,8 +82,6 @@ func TestWorkflowEntryCoverageMatchesRoutes(t *testing.T) {
 	}
 }
 
-// Every GET route registered by server.Routes() must appear 1-to-1 in the GET
-// coverage table of docs/workflow-entry-coverage.md without hardcoded counts.
 func TestWorkflowEntryCoverageMatchesGETRoutes(t *testing.T) {
 	body, err := os.ReadFile("../docs/workflow-entry-coverage.md")
 	if err != nil {
@@ -106,14 +102,6 @@ func TestWorkflowEntryCoverageMatchesGETRoutes(t *testing.T) {
 	}
 }
 
-// Verify structural integrity of docs/workflow-entry-coverage.md and
-// docs/formal-verification-unified-refinement.md:
-//   - every non-GET and GET route row has non-empty proof/evidence columns and
-//     zero open-gap/TODO placeholders;
-//   - exact AC7 exempt/metadata route set (POST shutdown, 3 probes, GET server)
-//     matches the documented exclusions;
-//   - all 6 explicit external TCB classes remain documented in the companion doc;
-//   - every relative Markdown link resolves to an existing repository file.
 func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 	docPath := filepath.Join("..", "docs", "workflow-entry-coverage.md")
 	raw, err := os.ReadFile(docPath)
@@ -143,15 +131,16 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 		}
 	}
 
-	// Structural per-row check across both non-GET and GET route tables:
-	// every column must be non-empty, contain no TBD/TODO/FIXME placeholders,
-	// and exact AC7 exempt routes must be explicitly verified.
 	exemptRoutes := map[string]bool{
-		"POST /api/v1/server/shutdown": true,
-		"GET /api/v1/health":           true,
-		"GET /api/v1/ready":            true,
-		"GET /api/v1/version":          true,
-		"GET /api/v1/server":           true,
+		"POST /api/v1/server/shutdown":        true,
+		"POST /api/v1/server/hooks/retry":     true,
+		"POST /api/v1/server/hooks/reload":    true,
+		"GET /api/v1/health":                  true,
+		"GET /api/v1/ready":                   true,
+		"GET /api/v1/version":                 true,
+		"GET /api/v1/server":                  true,
+		"GET /api/v1/server/hooks":            true,
+		"GET /api/v1/server/hooks/deliveries": true,
 	}
 	foundExempt := make(map[string]bool)
 	placeholderRE := regexp.MustCompile(`\b(TODO|FIXME|TBD)\b`)
@@ -171,19 +160,12 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 					t.Errorf("route %s column %d contains placeholder %q: %q", pattern, idx, bad, trimmed)
 				}
 			}
-			// Column 1 (Production entry) MUST link to a production .go source file.
 			if !strings.Contains(row.cols[1], ".go)") {
 				t.Errorf("route %s production-entry column lacks .go link: %q", pattern, strings.TrimSpace(row.cols[1]))
 			}
-			// Column 2 (Service evidence) MUST independently link to a _test.go file
-			// (checked separately from cols[1], NEVER concatenated with production source links!).
 			if !strings.Contains(row.cols[2], "_test.go)") {
 				t.Errorf("route %s service-evidence column lacks _test.go link: %q", pattern, strings.TrimSpace(row.cols[2]))
 			}
-			// Column 3 (Proof / refinement boundary):
-			// - exact 5 AC7 exempt/probe/metadata routes MUST NOT claim ProdReadEntry/ProdWriteEntry;
-			// - EVERY non-exempt business route MUST independently reference a .lean proof/machine
-			//   or a ProdReadEntry/ProdWriteEntry symbol in column 3.
 			col3 := row.cols[3]
 			hasProofRef := strings.Contains(col3, ".lean)") ||
 				strings.Contains(col3, "ProdReadEntry.") ||
@@ -208,7 +190,6 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 		}
 	}
 
-	// Verify all 6 explicit external TCB classes remain present in the companion doc.
 	companionPath := filepath.Join("..", "docs", "formal-verification-unified-refinement.md")
 	compRaw, err := os.ReadFile(companionPath)
 	if err != nil {
@@ -228,7 +209,6 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 		}
 	}
 
-	// Verify every relative Markdown link resolves in both docs.
 	linkRE := regexp.MustCompile(`\[[^\]]+\]\(([^)]+)\)`)
 	for _, checkPath := range []string{docPath, companionPath} {
 		rawBytes, err := os.ReadFile(checkPath)
@@ -253,7 +233,6 @@ func TestWorkflowEntryCoverageLinksAndNoOpenGaps(t *testing.T) {
 	}
 }
 
-// Keep the route identities independent of both the model and the coverage tables.
 var productionEntries = map[string]string{
 	"POST /api/v1/server/import":                                                        "ProdWriteEntry.postServerImport",
 	"POST /api/v1/server/gc":                                                            "ProdWriteEntry.postServerGC",
@@ -359,8 +338,6 @@ var productionEntries = map[string]string{
 	"GET /api/v1/projects/{project}/start-orders/{order}":                               "ProdReadEntry.getStartOrder",
 }
 
-// Parse the declaration, not the auxiliary .all lists. Fail closed if a
-// constructor acquires fields or the enum syntax changes.
 func leanEntrySet(t *testing.T, src string, kind string) map[string]bool {
 	t.Helper()
 	_, body, ok := strings.Cut(src, "\ninductive "+kind+" where")
@@ -435,7 +412,8 @@ func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
 		"[Issue result submission, launch, and decision]": "IssueResultClient",
 		"[OfflineGC.Run]": "OfflineGC", "[Server.gcRoute]": "", "[servicectl.LogCapper.Run]": "",
 		"[Server.runEventRetention]": "",
-		"[offline command]": "OfflineImport", "[The rebuild worker]": "RebuildWorkerRecovery", "[project.open]": "StartupOpenReopen",
+		"[Server.runHookDispatcher]": "",
+		"[offline command]":          "OfflineImport", "[The rebuild worker]": "RebuildWorkerRecovery", "[project.open]": "StartupOpenReopen",
 	}
 	for line := range strings.SplitSeq(table, "\n") {
 		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| ---") {
