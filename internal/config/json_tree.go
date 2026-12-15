@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 )
@@ -50,7 +51,7 @@ func encodeConfigKeepingTree(cfg *Config, items []Ignored) (*jsonTree, error) {
 		return nil, err
 	}
 	for _, item := range items {
-		leaf, err := treeFromValue(item.Value)
+		leaf, err := treeFromAny(item.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -101,18 +102,89 @@ func treeFromValue(v any) (*jsonTree, error) {
 	return parseJSONTree(compact)
 }
 
+func treeFromAny(v any) (*jsonTree, error) {
+	switch typed := v.(type) {
+	case nil:
+		return &jsonTree{leaf: []byte("null"), scalar: nil}, nil
+	case *jsonTree:
+		if typed == nil {
+			return &jsonTree{leaf: []byte("null"), scalar: nil}, nil
+		}
+		return typed.clone(), nil
+	case map[string]any:
+		if typed == nil {
+			return &jsonTree{leaf: []byte("null"), scalar: nil}, nil
+		}
+		node := &jsonTree{
+			kind:  '{',
+			keys:  slices.Sorted(maps.Keys(typed)),
+			attrs: make(map[string]*jsonTree, len(typed)),
+		}
+		for _, k := range node.keys {
+			child, err := treeFromAny(typed[k])
+			if err != nil {
+				return nil, err
+			}
+			node.attrs[k] = child
+		}
+		return node, nil
+	case []any:
+		if typed == nil {
+			return &jsonTree{leaf: []byte("null"), scalar: nil}, nil
+		}
+		node := &jsonTree{kind: '[', elems: make([]*jsonTree, len(typed))}
+		for i, elem := range typed {
+			child, err := treeFromAny(elem)
+			if err != nil {
+				return nil, err
+			}
+			node.elems[i] = child
+		}
+		return node, nil
+	case []string:
+		if typed == nil {
+			return &jsonTree{leaf: []byte("null"), scalar: nil}, nil
+		}
+		node := &jsonTree{kind: '[', elems: make([]*jsonTree, len(typed))}
+		for i, s := range typed {
+			node.elems[i] = newStringTree(s)
+		}
+		return node, nil
+	case string:
+		return newStringTree(typed), nil
+	case bool:
+		if typed {
+			return &jsonTree{leaf: []byte("true"), scalar: true}, nil
+		}
+		return &jsonTree{leaf: []byte("false"), scalar: false}, nil
+	case json.Number:
+		leaf, err := json.Marshal(typed)
+		if err != nil {
+			return nil, err
+		}
+		return &jsonTree{leaf: leaf, scalar: json.Number(leaf)}, nil
+	case int:
+		num := json.Number(strconv.Itoa(typed))
+		return &jsonTree{leaf: []byte(num), scalar: num}, nil
+	case int64:
+		num := json.Number(strconv.FormatInt(typed, 10))
+		return &jsonTree{leaf: []byte(num), scalar: num}, nil
+	case float64:
+		leaf, err := json.Marshal(typed)
+		if err != nil {
+			return nil, err
+		}
+		return &jsonTree{leaf: leaf, scalar: json.Number(leaf)}, nil
+	default:
+		return treeFromValue(v)
+	}
+}
+
 func treeFromObject(obj map[string]any) (*jsonTree, error) {
 	if obj == nil {
 		return newObjectTree(), nil
 	}
-	tree, err := treeFromValue(obj)
-	if err != nil {
-		return nil, err
-	}
-	if tree.kind != '{' {
-		return nil, configErrorf("config.config_root_must_be_a_json_object")
-	}
-	return tree, nil
+	return treeFromAny(obj)
 }
 
 func readJSONTree(dec *json.Decoder) (*jsonTree, error) {

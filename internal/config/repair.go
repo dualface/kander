@@ -54,7 +54,7 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 		dropRetiredTreeKeys(foldedTree)
 		foldLegacyExecutionTierTreeKeys(foldedTree)
 	}
-	cfg, err := repairValues(origTree.toAny())
+	cfg, err := repairValuesTree(origTree)
 	if err != nil {
 		return nil, result, err
 	}
@@ -97,50 +97,69 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 }
 
 func repairValues(raw any) (*Config, error) {
+	var tree *jsonTree
+	if obj, ok := asObject(raw); ok {
+		var err error
+		tree, err = treeFromObject(obj)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return repairValuesTree(tree)
+}
+
+func repairValuesTree(origTree *jsonTree) (*Config, error) {
 	defaults := DefaultConfig()
 
 	defaults.Language = "en"
 	if lang := CLILanguage(); contains(Languages, lang) {
 		defaults.Language = lang
 	}
-	provided, ok := asObject(raw)
-	if ok {
-
-		provided = cloneRawObjectDeep(provided)
-		DropRetiredKeys(provided)
+	var providedTree *jsonTree
+	if origTree != nil && origTree.kind == '{' {
+		providedTree = origTree.clone()
+		dropRetiredTreeKeys(providedTree)
 	}
 
-	if lang, err := validateChoice(provided["language"], Languages, "language"); err == nil {
-		defaults.AgentLanguage = DefaultAgentLanguage(lang)
+	if langNode, ok := providedTree.get("language"); ok {
+		if lang, err := validateChoice(langNode.toAny(), Languages, "language"); err == nil {
+			defaults.AgentLanguage = DefaultAgentLanguage(lang)
+		} else {
+			defaults.AgentLanguage = DefaultAgentLanguage(defaults.Language)
+		}
 	} else {
 		defaults.AgentLanguage = DefaultAgentLanguage(defaults.Language)
 	}
-	if rawAgents, ok := provided["agents"]; ok {
-		hostSettings, err := agentHostEntries(rawAgents)
+	if rawAgents, ok := providedTree.get("agents"); ok {
+		hostSettings, err := agentHostEntries(rawAgents.toAny())
 		if err != nil {
 			return nil, err
 		}
 		defaults.Agents = hostSettings
 	}
-	if rawReviewers, ok := asObject(provided["reviewers"]); ok {
-		normalized, normErr := NormalizeReviewers(rawReviewers)
-		if normErr != nil {
-
-			normalized = rawReviewers
+	if rawReviewers, ok := providedTree.get("reviewers"); ok && rawReviewers.kind == '{' {
+		normWrap := newObjectTree()
+		normWrap.setKey("reviewers", rawReviewers.clone())
+		normalized := rawReviewers
+		if reviewersSpec.normalizeTreeField(normWrap) == nil {
+			if sec, ok := normWrap.get("reviewers"); ok && sec.kind == '{' {
+				normalized = sec
+			}
 		}
 		for _, scale := range TaskScales {
-			roles, _ := asObject(normalized[scale])
+			roles, hasRoles := normalized.get(scale)
+			hasRoles = hasRoles && roles.kind == '{'
 			for _, role := range historicalReviewRoles {
 				agent := ""
-				if roles != nil {
-					agent, _ = roles[role].(string)
+				if hasRoles {
+					agent, _ = roles.stringAt(role)
 				}
 				if agent == "" {
-					agent, _ = rawReviewers[role].(string)
+					agent, _ = rawReviewers.stringAt(role)
 				}
 				if agent != "" && HasAgent(agent) && !HasReviewTemplate(agent) {
 					path := "reviewers." + role
-					if roles != nil {
+					if hasRoles {
 						path = "reviewers." + scale + "." + role
 					}
 					return nil, configErrorf("config.reviewer_missing_template", path, agent)
@@ -148,20 +167,25 @@ func repairValues(raw any) (*Config, error) {
 			}
 		}
 	}
-	if agent, err := validateAgentRef(provided["kanban_agent"], AgentNames(), "kanban_agent"); err == nil {
-		defaults.KanbanAgent = agent
-		for _, tier := range ExecutionTiers {
-			defaults.KanbanAgents[tier] = agent
+	if kaNode, ok := providedTree.get("kanban_agent"); ok {
+		if agent, err := validateAgentRef(kaNode.toAny(), AgentNames(), "kanban_agent"); err == nil {
+			defaults.KanbanAgent = agent
+			for _, tier := range ExecutionTiers {
+				defaults.KanbanAgents[tier] = agent
+			}
 		}
 	}
 	root, err := DocumentFromConfig(defaults)
 	if err != nil {
 		return nil, err
 	}
-	reviewStagesSpec.fillMissingScales(provided)
-	reviewersSpec.fillMissingScales(provided)
-	FoldLegacyReviewRoleKeys(provided)
-	FoldLegacyExecutionTierKeys(provided)
+	if providedTree != nil {
+		reviewStagesSpec.fillMissingScalesTree(providedTree)
+		reviewersSpec.fillMissingScalesTree(providedTree)
+		foldLegacyReviewRoleTreeKeys(providedTree)
+		foldLegacyExecutionTierTreeKeys(providedTree)
+	}
+	provided := providedTree.objectMap()
 	seedOmittedSections(root, provided)
 	recoverConfigFields(root, provided, root)
 	keepSharedKanbanModels(root, provided)

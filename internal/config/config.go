@@ -211,12 +211,8 @@ func defaultReviewRoles() map[string]map[string]string {
 }
 
 func DefaultModels() Models {
-	return Models{
-		Kanban:      cloneNested(kanbanModelDefaults()),
-		Review:      cloneNested(reviewModelDefaults()),
-		ReviewRoles: defaultReviewRoles(),
-		Chat:        cloneNested(chatModelDefaults()),
-	}
+	models, _ := defaultModelsAndSchema()
+	return models
 }
 
 func DefaultTUI() TUI {
@@ -452,8 +448,7 @@ func sharedOnlyModelKeys(saved map[string]any) []string {
 }
 
 func validateModels(raw any) (Models, error) {
-	models := DefaultModels()
-	schema := currentAgentModelSchema()
+	models, schema := defaultModelsAndSchema()
 	obj, ok := raw.(map[string]any)
 	if !ok {
 		return Models{}, configErrorf("config.models_must_be_a_json_object")

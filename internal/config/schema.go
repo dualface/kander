@@ -197,6 +197,9 @@ func validateAgentModelSection(
 			return configErrorf("config.models_must_be_a_json_object_3", sectionName, agent)
 		}
 		fields := destFor(agent)
+		if fields == nil {
+			continue
+		}
 		for field, value := range entry {
 			if _, ok := known[field]; !ok {
 				continue
@@ -455,6 +458,18 @@ func LogIgnored(logger *slog.Logger, cfg *Config) {
 
 func hasKnownKey(obj map[string]any, known map[string]struct{}) bool {
 	for key := range maps.Keys(obj) {
+		if containsKey(known, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasKnownTreeKey(tree *jsonTree, known map[string]struct{}) bool {
+	if tree == nil || tree.kind != '{' {
+		return false
+	}
+	for _, key := range tree.keys {
 		if containsKey(known, key) {
 			return true
 		}

@@ -493,6 +493,39 @@ func currentAgentModelSchema() *agentModelSchema {
 	return agentRegistry.modelSchema
 }
 
+func defaultModelsFromActive(active []*loadedAgentDefinition) Models {
+	kanban := make(map[string]map[string]string, len(active))
+	review := make(map[string]map[string]string, len(active))
+	chat := make(map[string]map[string]string, len(active))
+	for _, loaded := range active {
+		def := loaded.def
+		name := def.Name
+		kf := def.kanbanFields()
+		kanban[name] = kf
+		if def.hasReviewTemplate() {
+			review[name] = def.reviewFields()
+		}
+		cf := map[string]string{"model": KanbanModelFor(kf, "hard")}
+		if def.effectiveSupportsEffort() {
+			cf["effort"] = KanbanEffortFor(kf, "hard")
+		}
+		chat[name] = cf
+	}
+	return Models{
+		Kanban:      kanban,
+		Review:      review,
+		ReviewRoles: defaultReviewRoles(),
+		Chat:        chat,
+	}
+}
+
+func defaultModelsAndSchema() (Models, *agentModelSchema) {
+	agentRegistry.Lock()
+	defer agentRegistry.Unlock()
+	ensureAgentDefinitionsLocked()
+	return defaultModelsFromActive(agentRegistry.active), agentRegistry.modelSchema
+}
+
 type listedAgentDir struct {
 	entries []fs.DirEntry
 	err     error
@@ -734,24 +767,6 @@ func (d AgentDefinition) reviewFields() map[string]string {
 		return map[string]string{"model": defaults.ReviewModel, "effort": cmp.Or(defaults.ReviewEffort, "high")}
 	}
 	return map[string]string{"model": defaults.ReviewModel}
-}
-
-func collectModelDefaults(names []string, fields func(AgentDefinition) map[string]string) map[string]map[string]string {
-	out := make(map[string]map[string]string, len(names))
-	for _, name := range names {
-		if def, ok := LookupAgent(name); ok {
-			out[name] = fields(def)
-		}
-	}
-	return out
-}
-
-func kanbanModelDefaults() map[string]map[string]string {
-	return collectModelDefaults(AgentNames(), AgentDefinition.kanbanFields)
-}
-
-func reviewModelDefaults() map[string]map[string]string {
-	return collectModelDefaults(ReviewAgentNames(), AgentDefinition.reviewFields)
 }
 
 func validatePromptDelivery(name string, d *PromptDelivery) error {

@@ -184,24 +184,6 @@ type ChatSettings struct {
 	Effort string
 }
 
-func chatFieldsFromKanban(agent string, kanban map[string]string) map[string]string {
-	out := map[string]string{"model": KanbanModelFor(kanban, "hard")}
-	if AgentSupportsEffort(agent) {
-		out["effort"] = KanbanEffortFor(kanban, "hard")
-	}
-	return out
-}
-
-func chatModelDefaults() map[string]map[string]string {
-	kanban := kanbanModelDefaults()
-	names := AgentNames()
-	out := make(map[string]map[string]string, len(names))
-	for _, name := range names {
-		out[name] = chatFieldsFromKanban(name, kanban[name])
-	}
-	return out
-}
-
 func fillChatAgentFromKanban(cfg *Config, agent string) {
 
 	if cfg == nil || agent == "" || !HasAgent(agent) {
