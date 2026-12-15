@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -19,19 +18,13 @@ import (
 )
 
 func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteCall)
 	defer cancel()
-	session, err := remote.Open(ctx, cfg, cwd)
+	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	operationCtx, finishOperation := session.OperationContext(ctx)
 	defer finishOperation()
-	ctx = operationCtx
 	credential, found, err := session.Credential(task)
 	if err != nil {
 		return err
@@ -57,7 +50,6 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 		return launchError("board.adopt_needs_unfinished_start", task, state.Record.Status)
 	}
 	cardSession := board.MetadataFrom(state.Task.Text, board.FieldSession)
-	// A server-only repair can be resumed only with the matching pane marker.
 	parsed := parseSessionValue(cardSession)
 	if !protocol.advance(clientadoption.Identify{
 		SessionKnown: credential.Session != "", WindowSame: credential.Window == board.MetadataFrom(state.Task.Text, board.FieldWindow),
@@ -96,28 +88,16 @@ func commandRemoteAdopt(cfg *config.Config, task, decision string) error {
 	return nil
 }
 
-// localObservation is the local probe of an execution with the facts that stay on this host:
-// they never enter the api.AgentObservation sent to the service.
 type localObservation struct {
-	Presence api.AgentObservation
-	// Unmarked preserves the narrow proof that a foreground-process backend
-	// found the right agent but lacks the pane marker.
-	Unmarked bool
-	// ReceiptProof marks a stopped presence that only the launch receipt
-	// proves: the starter ended before it sent the agent command, so the
-	// session never ran. It allows a takeover or a release, never a native
-	// continuation.
+	Presence     api.AgentObservation
+	Unmarked     bool
 	ReceiptProof bool
 }
 
-// observeLocalExecution never reads a card path or searches a foreign pane.
 func observeLocalExecution(ctx context.Context, session *remote.Session, credential remote.Credential) api.AgentObservation {
 	return observeLocalExecutionEvidence(ctx, session, credential).Presence
 }
 
-// observeLocalExecutionEvidence probes the execution of credential on this host. An execution
-// with neither a window nor an agent process records no address, which no terminal can be asked
-// about; its launch receipt decides instead (remote.Session.TaskLaunchStopProof).
 func observeLocalExecutionEvidence(ctx context.Context, session *remote.Session, credential remote.Credential) localObservation {
 	result := api.AgentObservation{Status: "unknown", ObservedAt: time.Now().UTC()}
 	if credential.AgentPID > 0 {
@@ -141,8 +121,6 @@ func observeLocalExecutionEvidence(ctx context.Context, session *remote.Session,
 		return localObservation{Presence: result}
 	}
 	if credential.Window == "" {
-		// An error leaves the observation unknown with a fixed reason: the error
-		// text may name local paths, and the reason is sent to the service.
 		proof, _ := session.TaskLaunchStopProof(ctx, credential)
 		result.Reason = t(proof.Reason)
 		if proof.Stopped {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -18,15 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// orchestrateGroupRe mirrors the board's task group ID grammar; a reference that
-// matches it expands to the group's current members instead of naming a card.
-var orchestrateGroupRe = regexp.MustCompile(`^\d{8}-[a-z0-9]+(?:-[a-z0-9]+)*-group$`)
-
-// OrchestrateRequest names the plan a creating session hands to a separate
-// orchestrator session. References keep the confirmed plan order.
 type OrchestrateRequest struct {
-	// Root is the directory the session starts in; StartOrchestrator takes it
-	// from the server session of the working directory.
 	Root        string
 	References  []string
 	Handover    string
@@ -35,14 +26,12 @@ type OrchestrateRequest struct {
 	OperationID string
 }
 
-// OrchestrateTask is one card the orchestrator session receives.
 type OrchestrateTask struct {
 	TaskID    string
 	State     string
 	TaskGroup string
 }
 
-// OrchestrateResult describes one started orchestrator session.
 type OrchestrateResult struct {
 	Agent    string
 	Launcher string
@@ -51,13 +40,6 @@ type OrchestrateResult struct {
 	Warnings []string
 }
 
-// StartOrchestrator starts one orchestrator session for one or more cards. It
-// writes no board state: the orchestrator picks and starts the cards itself
-// under the rules. A failed start permits retry and removes its task file only
-// when session rename moved the instruction to pane delivery, delivery was
-// never attempted and its outcome is known, and the created container was
-// successfully closed. Other failures retain the container, task file and
-// receipt; repeating the same request starts no agent. No failure changes cards.
 func StartOrchestrator(request OrchestrateRequest) (OrchestrateResult, error) {
 	cfg, err := loadEffective()
 	if err != nil {
@@ -66,10 +48,6 @@ func StartOrchestrator(request OrchestrateRequest) (OrchestrateResult, error) {
 	if err := remote.RequireBinding(cfg); err != nil {
 		return OrchestrateResult{}, err
 	}
-	// A launcher that takes the terminal is refused before the server session of this host is
-	// opened (which creates the client identity and registers the project) when this project
-	// holds no receipt of this orchestrator session that a call would replay. Otherwise the
-	// receipt decides.
 	if err := refuseBeforeSession(cfg, request.Launcher, "orchestrate", true, orchestrateReceiptInput{request.References, request.Handover, request.Agent, request.Launcher, request.OperationID}); err != nil {
 		return OrchestrateResult{}, err
 	}
@@ -83,38 +61,24 @@ func StartOrchestrator(request OrchestrateRequest) (OrchestrateResult, error) {
 	return startOrchestrator(request, cfg, loaded, service)
 }
 
-// orchestrateReceiptInput is the logical input of the receipt of one orchestrator session.
 type orchestrateReceiptInput struct {
 	References                             []string
 	Handover, Agent, Launcher, OperationID string
 }
 
-// startOrchestrator validates the plan against the loaded board and starts the
-// session. service is the server session the board came from.
 func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded board.Board, service *remote.Session) (result OrchestrateResult, err error) {
 	if strings.TrimSpace(request.Handover) == "" {
 		return result, launchError("launch.message_must_not_be_empty", "orchestrate")
 	}
 	var journal *remote.ActionJournal
 	if service == nil {
-		// Without a receipt every call starts a session.
 		if err := gateLaunch(cfg, request.Launcher, true); err != nil {
 			return result, err
 		}
-	}
-	if service != nil {
+	} else {
 		var fresh bool
 		logical := orchestrateReceiptInput{request.References, request.Handover, request.Agent, request.Launcher, request.OperationID}
-		var current *remote.LocalAction
-		if stored, found, err := service.PeekAction("orchestrate", logical); err != nil {
-			return result, err
-		} else if found {
-			current = &stored
-		}
-		if err := gateLaunch(cfg, request.Launcher, launchWouldStart(current, true)); err != nil {
-			return result, err
-		}
-		journal, fresh, err = service.BeginActionGated("orchestrate", logical, true, actionGate(cfg, request.Launcher, true))
+		journal, fresh, err = beginGatedAction(service, cfg, request.Launcher, "orchestrate", logical, true)
 		if err != nil {
 			return result, err
 		}
@@ -137,38 +101,31 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 			}
 		}
 	}
-	// Orchestration may span several cards and review batches, so the session
-	// uses the hard-tier agent even for one card unless the caller overrides it.
 	agent, launcher, err := sessionDefaults(cfg, "hard", request.Agent, request.Launcher)
 	if err != nil {
 		return result, err
 	}
-	plan, err := prepareLaunch(launcher, parentDir(request.Root), "orchestrate")
-	if err != nil {
-		return result, err
-	}
-	if err := applyAgentDelivery(&plan, cfg, agent); err != nil {
-		return result, err
-	}
-	plan.warning = func(message string) { result.Warnings = append(result.Warnings, message) }
-	program, err := requireAgentProgram(agent, cfg)
+	warn := func(message string) { result.Warnings = append(result.Warnings, message) }
+	plan, program, err := prepareAgentLaunch(launcher, parentDir(request.Root), "orchestrate", agent, cfg, warn, nil)
 	if err != nil {
 		return result, err
 	}
 	orchModels := cfg.Models.Kanban[agent]
-	orchClientHome := ""
+	modelID := config.KanbanModelFor(orchModels, "hard")
+	effort := config.KanbanEffortFor(orchModels, "hard")
+	clientHome := ""
 	if service != nil {
-		orchClientHome = service.Home
+		clientHome = service.Home
 	}
 	session, err := journalAgentSession(journal, sessionLaunch{
 		AgentName:  agent,
 		AgentDef:   config.AgentFor(agent),
 		TaskID:     tasks[0].TaskID,
 		Kind:       launchKindOrchestrate,
-		Model:      config.KanbanModelFor(orchModels, "hard"),
-		Effort:     config.KanbanEffortFor(orchModels, "hard"),
+		Model:      modelID,
+		Effort:     effort,
 		CWD:        filepath.Dir(request.Root),
-		ClientHome: orchClientHome,
+		ClientHome: clientHome,
 		Program:    program,
 		Budget:     plan.launchTimeout,
 	}, cfg)
@@ -201,11 +158,7 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 		return result, err
 	}
 	window := orchestratorWindowName(tasks[0].TaskID)
-	clientHome := ""
-	if service != nil {
-		clientHome = service.Home
-	}
-	prepared, err := prepareKanbanArguments(agent, cfg.Models.Kanban[agent], "hard", session, false, cfg, sessionSettingsSpec{
+	prepared, inv, err := buildAgentLaunchInvocation(&plan, *program, agent, modelID, effort, launchKindOrchestrate, session, false, cfg, sessionSettingsSpec{
 		LaunchDir:        filepath.Dir(request.Root),
 		Prefix:           window,
 		ClientHome:       clientHome,
@@ -219,18 +172,9 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(prepared.SettingsFile)
-			removeLaunchPromptFile(prepared.PromptFile)
+			prepared.removeFiles()
 		}
 	}()
-	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
-	if err != nil {
-		return result, err
-	}
-	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
-		config.AgentFor(agent), *program, filepath.Dir(request.Root), tasks[0].TaskID, launchKindOrchestrate,
-		session.Reference, config.KanbanModelFor(orchModels, "hard"), config.KanbanEffortFor(orchModels, "hard"), prepared.SettingsFile,
-	))
 	var location func(LaunchOutcome) error
 	var paneSession func() (AgentSession, error)
 	if service != nil {
@@ -250,8 +194,6 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 		}
 		bindLaunchPromptReceipt(&plan, journal)
 	}
-	// Local legacy orchestration has no card identity. Distributed sessions keep
-	// their identity in private launcher context for later coordinator leases.
 	outcome, err := launchAgent(plan, request.Root, window, inv, location, paneSession, &session, service != nil)
 	if err != nil {
 		keepSessionSettings = !shouldRemoveSessionSettings(err)
@@ -263,12 +205,8 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	handedOff = true
 	keepSessionSettings = true
 	if plan.Launcher == "foreground" {
-		code, waitErr := outcome.Wait()
-		if waitErr != nil {
-			return result, launchError("launch.failed_to_start_agent", waitErr.Error())
-		}
-		if code != 0 {
-			return result, launchError("orchestrate.agent_exited_with_status", itoa(code))
+		if err := waitForegroundExit(outcome, "orchestrate.agent_exited_with_status"); err != nil {
+			return result, err
 		}
 	}
 	result.Agent, result.Launcher, result.Tasks = agent, plan.Launcher, tasks
@@ -286,16 +224,11 @@ func startOrchestrator(request OrchestrateRequest, cfg *config.Config, loaded bo
 	return result, nil
 }
 
-// resolveOrchestrateTasks expands references in plan order, with a group's
-// members in the board's task ID order, and rejects unknown, repeated, or
-// already started cards. Group expansion requires a complete membership view of
-// the referenced groups, so a hidden member can never be skipped; a broken card
-// that provably belongs to no referenced group does not block the plan.
 func resolveOrchestrateTasks(loaded board.Board, references []string) ([]OrchestrateTask, []string, error) {
 	var membership board.Membership
 	var referencedGroups []string
 	for _, reference := range references {
-		if orchestrateGroupRe.MatchString(reference) {
+		if board.ValidTaskGroup(reference) {
 			referencedGroups = append(referencedGroups, reference)
 		}
 	}
@@ -307,7 +240,7 @@ func resolveOrchestrateTasks(loaded board.Board, references []string) ([]Orchest
 	}
 	var ids []string
 	for _, reference := range references {
-		if orchestrateGroupRe.MatchString(reference) {
+		if board.ValidTaskGroup(reference) {
 			members := membership.Groups[reference]
 			if len(members) == 0 {
 				return nil, nil, launchError("orchestrate.task_group_has_no_members", reference)
@@ -346,8 +279,6 @@ func resolveOrchestrateTasks(loaded board.Board, references []string) ([]Orchest
 	return tasks, texts, nil
 }
 
-// orchestrateLanguage is the communication language of an orchestrator session: the cards'
-// shared LANGUAGE, or the configured agent language when the cards disagree or carry none.
 func orchestrateLanguage(texts []string, paths config.InstallPaths) (string, error) {
 	shared := strings.TrimSpace(metadataFrom(texts[0], board.FieldLanguage))
 	for _, text := range texts[1:] {
@@ -362,8 +293,6 @@ func orchestrateLanguage(texts []string, paths config.InstallPaths) (string, err
 	return resolvePromptLanguage("", paths)
 }
 
-// orchestratorAgentPrompt lists the handed-over cards and the creator's plan
-// notes in the language orchestrateLanguage resolves.
 func orchestratorAgentPrompt(tasks []OrchestrateTask, texts []string, handover string, paths config.InstallPaths) (string, error) {
 	lang, err := orchestrateLanguage(texts, paths)
 	if err != nil {
@@ -394,8 +323,6 @@ func orchestratorAgentPrompt(tasks []OrchestrateTask, texts []string, handover s
 	})
 }
 
-// orchestrateSnippets names the orchestrator snippet and, when the plan holds a task group
-// member, the group start snippet.
 func orchestrateSnippets(tasks []OrchestrateTask) []snippetRef {
 	refs := []snippetRef{orchestrateSessionSnippet}
 	for _, task := range tasks {
@@ -406,8 +333,6 @@ func orchestrateSnippets(tasks []OrchestrateTask) []snippetRef {
 	return refs
 }
 
-// orchestratorWindowName prefixes the first card ID in plan order with or-,
-// capped at 50 runes like every other launch container name.
 func orchestratorWindowName(firstTaskID string) string {
 	name := []rune("or-" + firstTaskID)
 	if len(name) > 50 {
@@ -416,8 +341,6 @@ func orchestratorWindowName(firstTaskID string) string {
 	return strings.TrimRight(string(name), "-")
 }
 
-// NewOrchestrateCommand builds kander orchestrate: it hands a plan to a separate orchestrator
-// session against the server.
 func NewOrchestrateCommand() *cobra.Command {
 	var agent, launcher, handover, handoverFile, operationID string
 	c := command.RequireProject(&cobra.Command{

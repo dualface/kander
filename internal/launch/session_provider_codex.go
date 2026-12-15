@@ -16,13 +16,6 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// codexSessionProvider finds the Codex session a launch created. Codex writes
-// one rollout file per session below $CODEX_HOME/sessions; a rollout names its
-// session, its launch directory and its creation time, and its first user
-// message starts with this task's prompt. Orchestrator launches instead match
-// the complete instruction, whose unique task file path identifies the launch
-// without a card task ID. The card facts also let a later adoption find the
-// session again (AdoptionScan).
 type codexSessionProvider struct{}
 
 func init() { registerSessionProvider(codexSessionProvider{}) }
@@ -38,17 +31,12 @@ func (codexSessionProvider) Failures() discoveryFailures {
 	}
 }
 
-// Wait is a fixed ten seconds that the launch budget can only raise, so the
-// loop always makes a first scan; the old Codex loop alone returned an empty id
-// without an error for a wait of zero or less, which no launch reaches.
 func (codexSessionProvider) Wait(l sessionLaunch) time.Duration {
 	return l.budget(sessionDiscoverWait)
 }
 
 func (codexSessionProvider) Interval(sessionLaunch) time.Duration { return notifyPollInterval }
 
-// Snapshot reads no rollout: discovery selects new sessions by creation time,
-// so only a sessions root that cannot be one fails early.
 func (codexSessionProvider) Snapshot(sessionLaunch) (map[string]struct{}, error) {
 	if err := checkCodexSessionsRoot(); err != nil {
 		return nil, err
@@ -56,10 +44,6 @@ func (codexSessionProvider) Snapshot(sessionLaunch) (map[string]struct{}, error)
 	return map[string]struct{}{}, nil
 }
 
-// Scan selects the rollouts created at or after the launch whose header names
-// the launch directory and whose user prompt carries this task's prompt prefix.
-// An orchestrator uses its complete instruction with the unique task file path,
-// because its prompt head carries no card task ID.
 func (p codexSessionProvider) Scan(l sessionLaunch, _ map[string]struct{}) (sessionScan, error) {
 	scan, err := p.rolloutScan(l.TaskID, l.CWD, l.Start)
 	if err != nil {
@@ -82,17 +66,12 @@ func (codexSessionProvider) rolloutScan(task, cwd string, floor time.Time) (*cod
 	return newCodexRolloutScan(root, codexPromptPrefixes(task), floor, cwd), nil
 }
 
-// codexScanner reads the clock for the shared loop; the rollout scan itself
-// takes the time as an argument so tests can fix it.
 type codexScanner struct{ *codexRolloutScan }
 
 func (s codexScanner) Candidates(ctx context.Context) ([]string, error) {
 	return s.candidates(ctx, nowFn())
 }
 
-// AdoptionScan proves a session without a pre-launch snapshot. It requires the
-// task prefix in the first user message so a session that later discussed
-// this task cannot become a candidate.
 func (p codexSessionProvider) AdoptionScan(task, cwd, taskFile string, floor time.Time) (sessionScan, error) {
 	scan, err := p.rolloutScan(task, cwd, floor)
 	if err != nil {
@@ -128,19 +107,10 @@ func adoptionTaskFilePrefixes(task, taskFile string) ([]string, error) {
 	return prefixes, nil
 }
 
-// codexRolloutNameSkew bounds how far the wall-clock time in a rollout file
-// name can sit from UTC. Codex names rollouts and their date directories in its
-// own process time zone, which may differ from Kander's; UTC offsets span -12h
-// to +14h, so a file named more than 26 hours before the launch can never hold
-// a session created after it.
 const codexRolloutNameSkew = 26 * time.Hour
 
-// codexRolloutNameLayout is the wall-clock time Codex embeds in rollout file
-// names: rollout-2006-01-02T15-04-05-<id>.jsonl.
 const codexRolloutNameLayout = "2006-01-02T15-04-05"
 
-// checkCodexSessionsRoot fails when the Codex sessions root exists but is not a
-// directory. A missing root is fine: Codex creates it on its first session.
 func checkCodexSessionsRoot() error {
 	root := codexSessionsRoot()
 	info, err := os.Stat(root)
@@ -153,9 +123,6 @@ func checkCodexSessionsRoot() error {
 	return nil
 }
 
-// codexCandidateDays lists the YYYY/MM/DD rollout directories that can hold a
-// session created between launchStart and now: one UTC day of margin on each
-// side covers any time zone Codex may name its directories in.
 func codexCandidateDays(launchStart, now time.Time) []string {
 	first := launchStart.UTC().AddDate(0, 0, -1)
 	last := now.UTC().AddDate(0, 0, 1)
@@ -168,8 +135,6 @@ func codexCandidateDays(launchStart, now time.Time) []string {
 	return days
 }
 
-// codexRolloutNameTime parses the wall-clock time of a rollout file name, read
-// as UTC because the writer's time zone is unknown.
 func codexRolloutNameTime(base string) (time.Time, bool) {
 	rest, ok := strings.CutPrefix(base, "rollout-")
 	if !ok || len(rest) < len(codexRolloutNameLayout) {
@@ -179,9 +144,6 @@ func codexRolloutNameTime(base string) (time.Time, bool) {
 	return named, err == nil
 }
 
-// codexRolloutScan finds the rollouts created by one launch. It reads only the
-// candidate date directories and remembers every file that can never become a
-// candidate, so later polls do not open it again.
 type codexRolloutScan struct {
 	root          string
 	prefixes      []string
@@ -189,7 +151,7 @@ type codexRolloutScan struct {
 	cwd           string
 	firstUserOnly bool
 	settled       map[string]struct{}
-	// opened counts rollout files opened, for tests.
+
 	opened int
 }
 
@@ -203,9 +165,6 @@ func newCodexRolloutScan(root string, prefixes []string, launchStart time.Time, 
 	}
 }
 
-// candidates returns the ids of rollouts created at or after the launch whose
-// header names the launch directory and whose user prompt carries this task's
-// prompt prefix.
 func (s *codexRolloutScan) candidates(ctx context.Context, now time.Time) ([]string, error) {
 	var sessions []string
 	seen := map[string]struct{}{}
@@ -237,9 +196,6 @@ func (s *codexRolloutScan) candidates(ctx context.Context, now time.Time) ([]str
 	return sessions, nil
 }
 
-// check returns the session id when the rollout at path is a candidate. A file
-// that is still being written is retried on the next poll; every other
-// rejection is settled.
 func (s *codexRolloutScan) check(ctx context.Context, path string, entry os.DirEntry) (string, error) {
 	if _, ok := s.settled[path]; ok {
 		return "", nil
@@ -292,18 +248,12 @@ func codexSessionsRoot() string {
 	return filepath.Join(home, "sessions")
 }
 
-// legacyPromptHeads are the localized heads earlier releases wrote into Codex rollouts; the
-// current head comes from the English prompt template, but sessions created before the
-// templates existed still start with one of these.
 var legacyPromptHeads = map[string][]string{
 	"start":    {"执行 Kanban 任务 %s", "Kanban タスク %s を実行します"},
 	"resume":   {"继续 Kanban 任务 %s", "Kanban タスク %s を再開します"},
 	"takeover": {"接管 Kanban 任务 %s", "Kanban タスク %s を引き継ぎます"},
 }
 
-// promptPrefixes lists every head a rollout of the given kinds may start with: the current
-// template head, rendered from the same installed template the launch wrote with, and the
-// legacy localized heads. A head that fails to render leaves only the legacy heads.
 func promptPrefixes(taskID string, kinds ...string) []string {
 	paths, err := currentInstallPaths()
 	if err != nil {
@@ -338,18 +288,14 @@ func startsWithAny(text string, prefixes []string) bool {
 	return false
 }
 
-// rolloutSession is what one rollout file says about its session.
 type rolloutSession struct {
-	// id is empty when the session_meta header is missing, invalid, or not fully written yet.
 	id string
-	// created is the session creation time; zero when the header carries no valid timestamp.
+
 	created time.Time
-	// bound reports whether a user message begins with one of the task prompt prefixes.
+
 	bound bool
 }
 
-// readSession reads at most 64 records / 1 MiB of an observed rollout.
-// A header for another launch directory returns a *sessionDirectoryMismatch.
 func (s *codexRolloutScan) readSession(ctx context.Context, observed process.OpenFile) (rolloutSession, error) {
 	file, err := fs.OpenRegularFileIfExists(s.root, observed.Path)
 	if err != nil || file == nil {
@@ -386,7 +332,7 @@ func (s *codexRolloutScan) readSession(ctx context.Context, observed process.Ope
 			return session, nil
 		}
 		if index == 0 {
-			if record.Type != "session_meta" || !sessionReferenceRe.MatchString(record.Payload.ID) {
+			if record.Type != "session_meta" || !config.ValidSessionReference(record.Payload.ID) {
 				return rolloutSession{}, nil
 			}
 			if !matchesSessionDirectory(record.Payload.CWD, s.cwd) {
@@ -425,8 +371,6 @@ func (s *codexRolloutScan) readSession(ctx context.Context, observed process.Ope
 	return session, nil
 }
 
-// Codex includes injected startup context as user-role response items, but
-// it is not a user_message event. Ignore only its recognizable wrappers.
 func isCodexStartupContext(text string) bool {
 	text = strings.TrimSpace(text)
 	if strings.HasPrefix(text, "<environment_context>") && strings.HasSuffix(text, "</environment_context>") {
@@ -437,9 +381,6 @@ func isCodexStartupContext(text string) bool {
 		strings.Contains(rest, "\n<INSTRUCTIONS>\n") && strings.HasSuffix(rest, "</INSTRUCTIONS>")
 }
 
-// rolloutCreatedAt parses the session creation time of a session_meta header.
-// The payload timestamp is the creation time; the record timestamp is when the
-// header was written and only stands in when the payload has none.
 func rolloutCreatedAt(payload, record string) time.Time {
 	for _, value := range []string{payload, record} {
 		if value == "" {
