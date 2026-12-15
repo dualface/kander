@@ -40,7 +40,10 @@ func initRulesRepository(t *testing.T) string {
 
 func writeFile(t *testing.T, path, text string) { t.Helper(); testkit.WriteFile(t, path, text) }
 func readFile(t *testing.T, path string) string { t.Helper(); return testkit.ReadFile(t, path) }
-func gitHead(t *testing.T, repo string) string  { t.Helper(); return testkit.RunGit(t, repo, "rev-parse", "HEAD") }
+func gitHead(t *testing.T, repo string) string {
+	t.Helper()
+	return testkit.RunGit(t, repo, "rev-parse", "HEAD")
+}
 
 func TestInitWritesTheProjectReferences(t *testing.T) {
 	isolatePolicyCommands(t)

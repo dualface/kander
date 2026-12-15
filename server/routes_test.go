@@ -435,7 +435,7 @@ func TestWorkflowEntryCoverageMatchesLean(t *testing.T) {
 		"[Issue result submission, launch, and decision]": "IssueResultClient",
 		"[OfflineGC.Run]": "OfflineGC", "[Server.gcRoute]": "", "[servicectl.LogCapper.Run]": "",
 		"[Server.runEventRetention]": "",
-		"[offline command]": "OfflineImport", "[The rebuild worker]": "RebuildWorkerRecovery", "[project.open]": "StartupOpenReopen",
+		"[offline command]":          "OfflineImport", "[The rebuild worker]": "RebuildWorkerRecovery", "[project.open]": "StartupOpenReopen",
 	}
 	for line := range strings.SplitSeq(table, "\n") {
 		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| ---") {

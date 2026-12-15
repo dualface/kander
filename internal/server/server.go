@@ -40,11 +40,11 @@ const (
 	DefaultTTL           = api.DefaultTTL
 	DefaultRenewInterval = api.DefaultRenewInterval
 
-	DefaultEventMaxAge            = 30 * 24 * time.Hour
-	MinEventMaxAge                = time.Hour
-	DefaultEventMaxRows     int64 = 200_000
-	MinEventMaxRows         int64 = 1000
-	defaultEventRetentionInterval = 15 * time.Minute
+	DefaultEventMaxAge                  = 30 * 24 * time.Hour
+	MinEventMaxAge                      = time.Hour
+	DefaultEventMaxRows           int64 = 200_000
+	MinEventMaxRows               int64 = 1000
+	defaultEventRetentionInterval       = 15 * time.Minute
 )
 
 // Options configure one server instance.

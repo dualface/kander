@@ -34,24 +34,36 @@ func TestCodexReviewRejections(t *testing.T) {
 		noLaunch bool
 	}{
 		{name: "missing_args", run: func(t *testing.T, _ *reviewHarness) (int, string, string) { return captureRun(t, nil) }, wantCode: 2, wantErr: []string{"kander review [agent]"}},
-		{name: "unsupported_agent", run: func(t *testing.T, h *reviewHarness) (int, string, string) { return captureRun(t, []string{"other", h.repo, h.base, h.head, "PMQA", "目标"}) }, wantCode: 2, wantErr: []string{"unsupported reviewer agent"}},
-		{name: "unsupported_role", run: func(t *testing.T, h *reviewHarness) (int, string, string) { return h.review("codex", "Architect", "目标") }, wantCode: 2, wantErr: []string{"unsupported role"}},
-		{name: "relative_cwd", run: func(t *testing.T, h *reviewHarness) (int, string, string) { return captureRun(t, []string{"codex", "repo", h.base, h.head, "PMQA", "目标"}) }, wantCode: 2, wantErr: []string{"CWD must be an absolute path"}},
+		{name: "unsupported_agent", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
+			return captureRun(t, []string{"other", h.repo, h.base, h.head, "PMQA", "目标"})
+		}, wantCode: 2, wantErr: []string{"unsupported reviewer agent"}},
+		{name: "unsupported_role", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
+			return h.review("codex", "Architect", "目标")
+		}, wantCode: 2, wantErr: []string{"unsupported role"}},
+		{name: "relative_cwd", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
+			return captureRun(t, []string{"codex", "repo", h.base, h.head, "PMQA", "目标"})
+		}, wantCode: 2, wantErr: []string{"CWD must be an absolute path"}},
 		{name: "outside_git", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
 			outside := filepath.Join(h.root, "plain")
 			testassert.NoErr(t, os.Mkdir(outside, 0o755))
 			return captureRun(t, []string{"codex", outside, h.base, h.head, "PMQA", "目标"})
 		}, wantCode: 2, wantErr: []string{"not inside a Git worktree"}},
 		{name: "empty_goal", run: func(t *testing.T, h *reviewHarness) (int, string, string) { return h.review("codex", "PMQA", "") }, wantCode: 2, wantErr: []string{"task goal must not be empty"}},
-		{name: "unreadable_spec", run: func(t *testing.T, h *reviewHarness) (int, string, string) { return h.review("codex", "PMQA", filepath.Join(h.root, "missing.md")) }, wantCode: 2, wantErr: []string{"spec path is not a readable file"}},
-		{name: "abbreviated_sha", run: func(t *testing.T, h *reviewHarness) (int, string, string) { return captureRun(t, []string{"codex", h.repo, h.base[:8], h.head, "PMQA", "目标"}) }, wantCode: 2, wantErr: []string{"must be a full commit SHA"}},
+		{name: "unreadable_spec", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
+			return h.review("codex", "PMQA", filepath.Join(h.root, "missing.md"))
+		}, wantCode: 2, wantErr: []string{"spec path is not a readable file"}},
+		{name: "abbreviated_sha", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
+			return captureRun(t, []string{"codex", h.repo, h.base[:8], h.head, "PMQA", "目标"})
+		}, wantCode: 2, wantErr: []string{"must be a full commit SHA"}},
 		{name: "base_not_ancestor", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
 			gitRepo(t, h.repo, "checkout", "-q", "-b", "side", h.base)
 			sibling := commitFile(t, h.repo, "c.txt", "side\n", "旁支")
 			gitRepo(t, h.repo, "checkout", "-q", "main")
 			return captureRun(t, []string{"codex", h.repo, sibling, h.head, "PMQA", "目标"})
 		}, wantCode: 2, wantErr: []string{"not an ancestor"}},
-		{name: "head_mismatch", run: func(t *testing.T, h *reviewHarness) (int, string, string) { return captureRun(t, []string{"codex", h.repo, h.base, h.base, "PMQA", "目标"}) }, wantCode: 2, wantErr: []string{"HEAD does not match commit"}},
+		{name: "head_mismatch", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
+			return captureRun(t, []string{"codex", h.repo, h.base, h.base, "PMQA", "目标"})
+		}, wantCode: 2, wantErr: []string{"HEAD does not match commit"}},
 		{name: "untracked_blocks", run: func(t *testing.T, h *reviewHarness) (int, string, string) {
 			testkit.WriteFile(t, filepath.Join(h.repo, "scratch.txt"), "未提交\n")
 			return h.defaultReview()
