@@ -1,6 +1,8 @@
 package menu
 
 import (
+	"slices"
+
 	"github.com/dualface/kander/v2/internal/config"
 )
 
@@ -267,53 +269,57 @@ func (s *Session) SectionHasOverrides(section string) bool {
 	return false
 }
 
-// RestoreSection clears every Project-tab override owned by one Options page.
-func (s *Session) RestoreSection(section string) error {
-	roots := OptionsSectionOverlayRoots(section)
-	if len(roots) == 0 {
-		return nil
-	}
+func (s *Session) commitOverlayRestore(mutate func(map[string]any), onCommit func()) error {
 	if err := s.ensureScopeRaw(); err != nil {
 		return err
 	}
-	candidate := config.CloneOverlay(s.overlayRaw)
-	ignored := config.OverlayIgnored(s.scopeRaw, s.overlayRaw)
-	for _, path := range roots {
-		if len(path) == 1 && path[0] == "kanban_agent" && overlayHasUnknownKanbanAgent(candidate) {
-			continue
-		}
-		if len(path) > 0 && path[0] == "review_stages" {
-			expandReviewStagesOverlay(candidate)
-		}
-		if len(path) > 0 && path[0] == "reviewers" {
-			expandReviewersOverlay(candidate)
-		}
-		config.OverlayDelete(candidate, path...)
-	}
-	// Clearing the page's overrides must not clear what this version does not know.
+	candidate, ignored := config.CloneOverlay(s.overlayRaw), config.OverlayIgnored(s.scopeRaw, s.overlayRaw)
+	mutate(candidate)
 	config.OverlayKeep(candidate, ignored)
 	merged, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
 	if err != nil {
 		if !s.overlayDraft {
 			return err
 		}
-		merged, err = s.previewOverlayDraft(candidate)
-		if err != nil {
+		if merged, err = s.previewOverlayDraft(candidate); err != nil {
 			return err
 		}
 		s.overlayDraft = true
 	} else {
 		s.overlayDraft = false
 	}
-	s.overlayRaw = candidate
-	s.OverlayDirty = true
-	for _, path := range roots {
-		s.forgetRestoredOverlay(path)
-	}
+	s.overlayRaw, s.OverlayDirty = candidate, true
+	onCommit()
 	if s.EditingOverlay() {
 		s.setConfig(merged)
 	}
 	return nil
+}
+
+// RestoreSection clears every Project-tab override owned by one Options page.
+func (s *Session) RestoreSection(section string) error {
+	roots := OptionsSectionOverlayRoots(section)
+	if len(roots) == 0 {
+		return nil
+	}
+	return s.commitOverlayRestore(func(candidate map[string]any) {
+		for _, path := range roots {
+			if len(path) == 1 && path[0] == "kanban_agent" && overlayHasUnknownKanbanAgent(candidate) {
+				continue
+			}
+			if len(path) > 0 && path[0] == "review_stages" {
+				expandReviewStagesOverlay(candidate)
+			}
+			if len(path) > 0 && path[0] == "reviewers" {
+				expandReviewersOverlay(candidate)
+			}
+			config.OverlayDelete(candidate, path...)
+		}
+	}, func() {
+		for _, path := range roots {
+			s.forgetRestoredOverlay(path)
+		}
+	})
 }
 
 // overlayHasUnknownKanbanAgent reports whether overlay sets kanban_agent to a
@@ -331,93 +337,58 @@ func (s *Session) RestoreInherit(path ...string) error {
 	if len(path) == 0 {
 		return nil
 	}
-	if err := s.ensureScopeRaw(); err != nil {
-		return err
-	}
-	candidate := config.CloneOverlay(s.overlayRaw)
-	ignored := config.OverlayIgnored(s.scopeRaw, s.overlayRaw)
-	if len(path) == 3 && path[0] == "review_stages" {
-		expandReviewStagesOverlay(candidate)
-		config.OverlayDeleteReviewRole(candidate, "review_stages", path[1], path[2])
-	}
-	if len(path) == 3 && path[0] == "reviewers" {
-		expandReviewersOverlay(candidate)
-		s.preserveOtherReviewScale(candidate, path[2], path[1])
-		for _, suffix := range []string{"_model", "_effort", "_agent"} {
-			config.OverlayDeleteReviewRoleModel(candidate, path[2], path[1]+suffix)
-		}
-		config.OverlayDeleteReviewRole(candidate, "reviewers", path[1], path[2])
-	}
-	if len(path) >= 3 && path[0] == "models" && path[1] == "review_roles" {
-		field := ""
-		if len(path) >= 4 {
-			field = path[3]
-		}
-		config.OverlayDeleteReviewRoleModel(candidate, path[2], field)
-	}
-	if len(path) == 3 && path[0] == "combined_review" && path[2] == "agent" {
-		config.OverlayDelete(candidate, "combined_review", path[1], "model")
-		config.OverlayDelete(candidate, "combined_review", path[1], "effort")
-	}
-	if len(path) == 2 && path[0] == "kanban_agents" {
-		agent, _ := overlayStringAt(candidate, path...)
-		config.OverlayDelete(candidate, path...)
-		// An agent this version does not know keeps its model overrides.
-		if agent != "" && config.HasAgent(agent) {
-			deleteKanbanScaleModelKeys(candidate, agent, path[1])
-			if path[1] == "hard" {
-				if legacy, ok := overlayStringAt(candidate, "kanban_agent"); ok && legacy == agent {
-					config.OverlayDelete(candidate, "kanban_agent")
+	return s.commitOverlayRestore(func(candidate map[string]any) {
+		switch {
+		case len(path) == 3 && path[0] == "review_stages":
+			expandReviewStagesOverlay(candidate)
+			config.OverlayDeleteReviewRole(candidate, "review_stages", path[1], path[2])
+		case len(path) == 3 && path[0] == "reviewers":
+			expandReviewersOverlay(candidate)
+			s.preserveOtherReviewScale(candidate, path[2], path[1])
+			for _, suffix := range []string{"_model", "_effort", "_agent"} {
+				config.OverlayDeleteReviewRoleModel(candidate, path[2], path[1]+suffix)
+			}
+			config.OverlayDeleteReviewRole(candidate, "reviewers", path[1], path[2])
+		case len(path) >= 3 && path[0] == "models" && path[1] == "review_roles":
+			field := ""
+			if len(path) >= 4 {
+				field = path[3]
+			}
+			config.OverlayDeleteReviewRoleModel(candidate, path[2], field)
+		case len(path) == 2 && path[0] == "kanban_agents":
+			agent, _ := overlayStringAt(candidate, path...)
+			config.OverlayDelete(candidate, path...)
+			if agent != "" && config.HasAgent(agent) {
+				deleteKanbanScaleModelKeys(candidate, agent, path[1])
+				if path[1] == "hard" {
+					if legacy, ok := overlayStringAt(candidate, "kanban_agent"); ok && legacy == agent {
+						config.OverlayDelete(candidate, "kanban_agent")
+					}
 				}
 			}
+		default:
+			if len(path) == 3 && path[0] == "combined_review" && path[2] == "agent" {
+				config.OverlayDelete(candidate, "combined_review", path[1], "model")
+				config.OverlayDelete(candidate, "combined_review", path[1], "effort")
+			}
+			config.OverlayDelete(candidate, path...)
 		}
-	} else if !(len(path) == 3 && (path[0] == "review_stages" || path[0] == "reviewers") || len(path) >= 3 && path[0] == "models" && path[1] == "review_roles") {
-		config.OverlayDelete(candidate, path...)
-	}
-	config.OverlayKeep(candidate, ignored)
-	merged, err := config.MergeOverlayOnRaw(s.scopeRaw, candidate)
-	if err != nil {
-		if !s.overlayDraft {
-			return err
-		}
-		merged, err = s.previewOverlayDraft(candidate)
-		if err != nil {
-			return err
-		}
-		s.overlayDraft = true
-	} else {
-		s.overlayDraft = false
-	}
-	s.overlayRaw = candidate
-	s.OverlayDirty = true
-	s.forgetRestoredOverlay(path)
-	if s.EditingOverlay() {
-		s.setConfig(merged)
-	}
-	return nil
+	}, func() { s.forgetRestoredOverlay(path) })
 }
 
 func deleteKanbanScaleModelKeys(overlay map[string]any, agent, scale string) {
-	if overlay == nil || agent == "" || scale == "" {
-		return
+	if overlay != nil && agent != "" && scale != "" {
+		config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_model")
+		config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_effort")
 	}
-	config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_model")
-	config.OverlayDelete(overlay, "models", "kanban", agent, scale+"_effort")
 }
 
 func overlayStringAt(overlay map[string]any, path ...string) (string, bool) {
-	if !config.OverlayHas(overlay, path...) {
+	v, ok := config.OverlayGet(overlay, path...)
+	if !ok {
 		return "", false
 	}
-	current := any(overlay)
-	for _, key := range path {
-		obj, ok := current.(map[string]any)
-		if !ok {
-			return "", false
-		}
-		current = obj[key]
-	}
-	text, ok := current.(string)
+	text, ok := v.(string)
 	return text, ok
 }
 
@@ -429,36 +400,36 @@ func (s *Session) SetTUIField(field string, value any) error {
 	}
 	switch field {
 	case "theme":
-		if text, ok := value.(string); ok {
-			s.Config.TUI.Theme = text
+		if v, ok := value.(string); ok {
+			s.Config.TUI.Theme = v
 		}
 	case "theme_light":
-		if text, ok := value.(string); ok {
-			s.Config.TUI.ThemeLight = text
+		if v, ok := value.(string); ok {
+			s.Config.TUI.ThemeLight = v
 		}
 	case "theme_dark":
-		if text, ok := value.(string); ok {
-			s.Config.TUI.ThemeDark = text
+		if v, ok := value.(string); ok {
+			s.Config.TUI.ThemeDark = v
 		}
 	case "columns":
-		if n, ok := intValue(value); ok {
+		if n, ok := value.(int); ok {
 			s.Config.TUI.Columns = n
 		}
 	case "min_column_width":
-		if n, ok := intValue(value); ok {
+		if n, ok := value.(int); ok {
 			s.Config.TUI.MinColumnWidth = n
 		}
 	case "refresh":
-		if n, ok := intValue(value); ok {
+		if n, ok := value.(int); ok {
 			s.Config.TUI.Refresh = n
 		}
 	case "single":
-		if flag, ok := value.(bool); ok {
-			s.Config.TUI.Single = flag
+		if b, ok := value.(bool); ok {
+			s.Config.TUI.Single = b
 		}
 	case "compact":
-		if flag, ok := value.(bool); ok {
-			s.Config.TUI.Compact = flag
+		if b, ok := value.(bool); ok {
+			s.Config.TUI.Compact = b
 		}
 	}
 	return s.noteOverride([]string{"tui", field}, value)
@@ -500,7 +471,7 @@ func (s *Session) writeModelOverride(field ModelField, value string) {
 		s.noteOverride([]string{"models", "review_roles", field.Agent, field.field}, value)
 		return
 	}
-	if isReviewRoleName(field.Agent) {
+	if slices.Contains(config.ReviewRoles, field.Agent) {
 		s.noteReviewModelOverride(field, value)
 		return
 	}
@@ -607,27 +578,13 @@ func (s *Session) preserveSiblingExecutionTiers(candidate map[string]any, edited
 	}
 }
 
-func isReviewRoleName(name string) bool {
-	for _, role := range config.ReviewRoles {
-		if role == name {
-			return true
-		}
-	}
-	return false
-}
+func isReviewRoleName(name string) bool { return slices.Contains(config.ReviewRoles, name) }
 
 func (s *Session) pinChatAgent() {
-	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil || s.Config == nil {
+	if s == nil || !s.EditingOverlay() || s.overlayRaw == nil || s.Config == nil || s.Config.ChatAgent == "" || config.OverlayHas(s.overlayRaw, "chat_agent") {
 		return
 	}
-	if config.OverlayHas(s.overlayRaw, "chat_agent") {
-		return
-	}
-	agent := s.Config.ChatAgent
-	if agent == "" {
-		return
-	}
-	config.OverlaySet(s.overlayRaw, agent, "chat_agent")
+	config.OverlaySet(s.overlayRaw, s.Config.ChatAgent, "chat_agent")
 	s.OverlayDirty = true
 	if err := s.ensureScopeRaw(); err != nil {
 		return
@@ -635,84 +592,53 @@ func (s *Session) pinChatAgent() {
 	if merged, err := config.MergeOverlayOnRaw(s.scopeRaw, s.overlayRaw); err == nil {
 		s.setConfig(merged)
 		s.overlayDraft = false
-		return
-	}
-	if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
+	} else if draft, err := s.previewOverlayDraft(s.overlayRaw); err == nil {
 		s.setConfig(draft)
 		s.overlayDraft = true
 	}
 }
 
+func scaleForModelField(field string, scales []string) string {
+	for _, s := range scales {
+		if field == s+"_model" || field == s+"_effort" {
+			return s
+		}
+	}
+	return ""
+}
+
 func kanbanScaleForField(field string) string {
-	for _, tier := range config.ExecutionTiers {
-		if field == tier+"_model" || field == tier+"_effort" {
-			return tier
+	return scaleForModelField(field, config.ExecutionTiers)
+}
+func reviewScaleForField(field string) string { return scaleForModelField(field, config.TaskScales) }
+
+func expandScaleMapOverlay(overlay map[string]any, key string, normalize func(any) (map[string]any, error)) {
+	if overlay == nil {
+		return
+	}
+	raw, ok := overlay[key]
+	if !ok {
+		return
+	}
+	if obj, ok := raw.(map[string]any); ok {
+		if _, has := obj["large"]; has {
+			return
+		}
+		if _, has := obj["small"]; has {
+			return
 		}
 	}
-	return ""
-}
-
-func reviewScaleForField(field string) string {
-	for _, scale := range config.TaskScales {
-		if field == scale+"_model" || field == scale+"_effort" {
-			return scale
-		}
+	if normalized, err := normalize(raw); err == nil {
+		overlay[key] = normalized
 	}
-	return ""
-}
-
-func (s *Session) expandOverlayReviewStages() {
-	expandReviewStagesOverlay(s.overlayRaw)
-}
-
-func (s *Session) expandOverlayReviewers() {
-	expandReviewersOverlay(s.overlayRaw)
 }
 
 func expandReviewStagesOverlay(overlay map[string]any) {
-	if overlay == nil {
-		return
-	}
-	stages, ok := overlay["review_stages"]
-	if !ok {
-		return
-	}
-	if obj, ok := stages.(map[string]any); ok {
-		if _, hasLarge := obj["large"]; hasLarge {
-			return
-		}
-		if _, hasSmall := obj["small"]; hasSmall {
-			return
-		}
-	}
-	normalized, err := config.NormalizeReviewStages(stages)
-	if err != nil {
-		return
-	}
-	overlay["review_stages"] = normalized
+	expandScaleMapOverlay(overlay, "review_stages", config.NormalizeReviewStages)
 }
 
 func expandReviewersOverlay(overlay map[string]any) {
-	if overlay == nil {
-		return
-	}
-	reviewers, ok := overlay["reviewers"]
-	if !ok {
-		return
-	}
-	if obj, ok := reviewers.(map[string]any); ok {
-		if _, hasLarge := obj["large"]; hasLarge {
-			return
-		}
-		if _, hasSmall := obj["small"]; hasSmall {
-			return
-		}
-	}
-	normalized, err := config.NormalizeReviewers(reviewers)
-	if err != nil {
-		return
-	}
-	overlay["reviewers"] = normalized
+	expandScaleMapOverlay(overlay, "reviewers", config.NormalizeReviewers)
 }
 
 func (s *Session) scopeBuffer() *config.Config {
@@ -814,13 +740,4 @@ func (s *Session) saveOverlay() (string, error) {
 		s.passingOverlay = nil
 	}
 	return path, err
-}
-
-func intValue(value any) (int, bool) {
-	switch typed := value.(type) {
-	case int:
-		return typed, true
-	default:
-		return 0, false
-	}
 }

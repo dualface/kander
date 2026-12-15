@@ -2,6 +2,7 @@ package menu
 
 import (
 	"errors"
+	"maps"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -158,23 +159,7 @@ func (s *Session) prepare(configValid bool) error {
 		))
 	}
 
-	cfg := config.DefaultConfig()
-	cfg.Agents = config.CloneAgentHostSettings(s.existing.Agents)
-	cfg.Ignored = s.existing.Ignored
-	cfg.Models = copyModels(s.existing.Models)
-	cfg.KanbanAgent = s.existing.KanbanAgent
-	cfg.AgentLanguage = s.existing.AgentLanguage
-	cfg.KanbanAgents = map[string]string{}
-	for k, v := range s.existing.KanbanAgents {
-		cfg.KanbanAgents[k] = v
-	}
-	cfg.ChatAgent = s.existing.ChatAgent
-	if cfg.ChatAgent == "" {
-		cfg.ChatAgent = cfg.KanbanAgents["hard"]
-		if cfg.ChatAgent == "" {
-			cfg.ChatAgent = s.existing.KanbanAgent
-		}
-	}
+	cfg := cloneSessionConfig(s.existing)
 	// Before the welcome completes, a role whose agent is missing or known but not installed is
 	// pointed at one that works. A role that names an agent this version does not know is
 	// kept: a newer version wrote it, and only the user's own edit may replace it.
@@ -199,7 +184,6 @@ func (s *Session) prepare(configValid bool) error {
 			}
 		}
 	}
-	cfg.Reviewers = cloneReviewStages(s.existing.Reviewers)
 	for _, scale := range config.TaskScales {
 		if cfg.Reviewers[scale] == nil {
 			cfg.Reviewers[scale] = map[string]string{}
@@ -211,13 +195,7 @@ func (s *Session) prepare(configValid bool) error {
 			}
 		}
 	}
-	copyScopeSections(cfg, s.existing)
-	cfg.Launcher = s.existing.Launcher
 	s.normalizeLauncher(cfg)
-	cfg.ExtendedLaunchTimeouts = s.existing.ExtendedLaunchTimeouts
-	cfg.TUI = s.existing.TUI
-	cfg.ReviewStages = cloneReviewStages(s.existing.ReviewStages)
-	cfg.ReviewMode = cloneStrings(s.existing.ReviewMode)
 	if configValid {
 		if stored := config.ConfiguredScopeLanguage(); stored != "" {
 			cfg.Language = stored
@@ -235,6 +213,21 @@ func (s *Session) prepare(configValid bool) error {
 	return s.loadOverlayContext()
 }
 
+func agentDisplayName(labels map[string]string, name string) string {
+	if label := labels[name]; label != "" {
+		return label
+	}
+	return name
+}
+
+func execChoiceLabel(labels map[string]string, name string, state agentState) string {
+	label := agentDisplayName(labels, name)
+	if agentUsable(state) {
+		return label + " (" + state.Version + ")"
+	}
+	return label + config.Text("menu.not_currently_installed")
+}
+
 // RefreshCopy re-translates cached agent labels after the UI language changes.
 // Sessions built without a probe keep their existing labels.
 func (s *Session) RefreshCopy() {
@@ -243,26 +236,11 @@ func (s *Session) RefreshCopy() {
 	}
 	labels := agentLabels()
 	for i, choice := range s.exec {
-		name := choice.Value
-		label := labels[name]
-		if label == "" {
-			label = name
-		}
-		state := s.agents[name]
-		if agentUsable(state) {
-			s.exec[i].Label = label + " (" + state.Version + ")"
-			continue
-		}
-		s.exec[i].Label = label + config.Text("menu.not_currently_installed")
+		s.exec[i].Label = execChoiceLabel(labels, choice.Value, s.agents[choice.Value])
 	}
 	for i, choice := range s.review {
-		name := choice.Value
-		label := labels[name]
-		if label == "" {
-			label = name
-		}
-		if reviewerUsable(s.agents[name]) {
-			s.review[i].Label = label + " (" + reviewerState(s.agents[name]).Version + ")"
+		if reviewerUsable(s.agents[choice.Value]) {
+			s.review[i].Label = agentDisplayName(labels, choice.Value) + " (" + reviewerState(s.agents[choice.Value]).Version + ")"
 		}
 	}
 }
@@ -418,7 +396,7 @@ func (s *Session) SetReviewer(scale, role, agent string) {
 	}
 	s.Config.Reviewers[scale][role] = agent
 	if s.EditingOverlay() {
-		s.expandOverlayReviewers()
+		expandReviewersOverlay(s.overlayRaw)
 	}
 	s.noteOverride([]string{"reviewers", scale, role}, agent)
 	s.setReviewRoleSelection(role, scale, agent, picked.model, picked.effort)
@@ -449,7 +427,7 @@ func (s *Session) SetReviewStage(scale, role, mode string) {
 	}
 	setReviewStage(s.Config, scale, role, mode)
 	if s.EditingOverlay() {
-		s.expandOverlayReviewStages()
+		expandReviewStagesOverlay(s.overlayRaw)
 	}
 	s.noteOverride([]string{"review_stages", scale, role}, mode)
 }
@@ -503,28 +481,26 @@ func (s *Session) LauncherChoices() []Choice {
 	}
 	foreground := Choice{Value: direct.Foreground, Label: config.Text("menu.foreground_in_this_terminal")}
 	choices := []Choice{autoLauncherChoice()}
-	if lookPath(builtin.TmuxExecutable) != "" {
+	hasTmux := lookPath(builtin.TmuxExecutable) != ""
+	if hasTmux {
 		choices = append(choices, tmuxLauncherChoices()...)
-		choices = append(choices, herdrLauncherChoices(s.Config)...)
-		choices = append(choices, luvusLauncherChoices(s.Config)...)
-		choices = append(choices, herdrCoreLauncherChoices(s.Config)...)
-		choices = append(choices, definitionLauncherChoices()...)
-		return append(choices, foreground)
-	}
-	unavailable := config.Text("menu.not_currently_installed")
-	for _, item := range tmuxLauncherChoices() {
-		if s.Config.Launcher == item.Value {
-			choices = append(choices, Choice{Value: item.Value, Label: item.Label + unavailable})
+	} else {
+		unavailable := config.Text("menu.not_currently_installed")
+		for _, item := range tmuxLauncherChoices() {
+			if s.Config.Launcher == item.Value {
+				choices = append(choices, Choice{Value: item.Value, Label: item.Label + unavailable})
+			}
 		}
 	}
 	choices = append(choices, herdrLauncherChoices(s.Config)...)
 	choices = append(choices, luvusLauncherChoices(s.Config)...)
 	choices = append(choices, herdrCoreLauncherChoices(s.Config)...)
 	choices = append(choices, definitionLauncherChoices()...)
-	return append(choices, foreground, Choice{
-		Value: LauncherInstallValue,
-		Label: config.Text("menu.install_tmux_and_use_a_new_window"),
-	})
+	choices = append(choices, foreground)
+	if !hasTmux {
+		choices = append(choices, Choice{Value: LauncherInstallValue, Label: config.Text("menu.install_tmux_and_use_a_new_window")})
+	}
+	return choices
 }
 
 // InstallTmux installs tmux through the system package manager. It takes over the current terminal, so the TUI must suspend the screen first.
@@ -802,6 +778,15 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	for _, name := range config.ReviewAgentNames() {
 		session.review = append(session.review, Choice{Value: name, Label: labels[name]})
 	}
+	session.Config = cloneSessionConfig(existing)
+	session.initOverlayState()
+	if path, err := config.ConfigPath(); err == nil {
+		session.BasePath = path
+	}
+	return session, nil
+}
+
+func cloneSessionConfig(existing *config.Config) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.Agents = config.CloneAgentHostSettings(existing.Agents)
 	cfg.Ignored = existing.Ignored
@@ -824,12 +809,7 @@ func NewSessionForTest(existing *config.Config) (*Session, error) {
 	cfg.TUI = existing.TUI
 	cfg.Language = existing.Language
 	cfg.AgentLanguage = existing.AgentLanguage
-	session.Config = cfg
-	session.initOverlayState()
-	if path, err := config.ConfigPath(); err == nil {
-		session.BasePath = path
-	}
-	return session, nil
+	return cfg
 }
 
 // copyScopeSections carries the sections that Options has no page for, or that it
@@ -851,11 +831,10 @@ func copyScopeSections(dst, src *config.Config) {
 }
 
 func cloneStrings(src map[string]string) map[string]string {
-	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
+	if len(src) == 0 {
+		return map[string]string{}
 	}
-	return out
+	return maps.Clone(src)
 }
 
 func cloneReviewStages(src map[string]map[string]string) map[string]map[string]string {

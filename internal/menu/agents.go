@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 )
@@ -37,10 +36,6 @@ func agentLabels() map[string]string {
 
 func currentPaths() (config.InstallPaths, error) {
 	return config.CurrentInstallPaths()
-}
-
-func rulesEntry(paths config.InstallPaths) string {
-	return install.RulesEntry(paths)
 }
 
 func lookPath(name string) string {
