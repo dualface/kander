@@ -1,38 +1,31 @@
 import KanderFormal.Proofs.ClientTransport
 
-/-! Recovery cuts and refusal invariants. Progress is conditional on the
-observations in the trace; it does not assume that external IO terminates. -/
 namespace KanderFormal.Proofs.ClientTransportProgress
 
-open KanderFormal KanderFormal.Machines.ClientTransport KanderFormal.Proofs.ClientTransport
+open KanderFormal KanderFormal.Machines.ClientTransport KanderFormal.Proofs.ClientTransport KanderFormal.Proofs.ProofKit
 
-set_option maxRecDepth 4096
-set_option maxHeartbeats 3000000
-
-/-- The three phase strings admitted by the disk decoder project only to
-states that can arise through successful steps of the live protocol. -/
 theorem intent_projection (p : Params) (i : Nat) (cut : i = 1 ∨ i = 2 ∨ i = 3) :
     Reachable worktree p (enc i) := by
+  have h0 : Reachable worktree p (enc 0) := .init
   have prepared : Reachable worktree p (enc 1) :=
-    .step ⟨"prepare", [boolV true, boolV true]⟩ .init rfl
+    .step ⟨"prepare", [boolV true, boolV true]⟩ h0 (by rw [Worktree.prepare_spec p 0 (by decide)]; rfl)
   have creating : Reachable worktree p (enc 2) :=
-    .step ⟨"create", [boolV true, boolV true, boolV true]⟩ prepared rfl
+    .step ⟨"create", [boolV true, boolV true, boolV true]⟩ prepared (by rw [Worktree.create_spec p 1 (by decide)]; rfl)
   have ready : Reachable worktree p (enc 3) :=
-    .step ⟨"settle", [boolV true, boolV true]⟩ creating rfl
+    .step ⟨"settle", [boolV true, boolV true]⟩ creating (by rw [Worktree.settle_spec p 2 (by decide)]; rfl)
   rcases cut with rfl | rfl | rfl
   · exact prepared
   · exact creating
   · exact ready
 
-/-- From every persisted phase, an exact registration is adopted directly.
-An empty checkout also makes progress once Git creates the expected tree. -/
 theorem worktree_restart (p : Params) (i : Nat) (cut : i = 1 ∨ i = 2 ∨ i = 3) (vacant : Bool) :
     (do
       let s ← if vacant then step worktree p (enc i) ⟨"create", [boolV true, boolV true, boolV true]⟩
               else some (enc i)
       let s ← step worktree p s ⟨"settle", [boolV true, boolV true]⟩
       step worktree p s ⟨"attach", [boolV true, boolV true]⟩) = some (enc 4) := by
-  rcases cut with rfl | rfl | rfl <;> cases vacant <;> rfl
+  rcases cut with rfl | rfl | rfl <;> cases vacant <;>
+    simp [Worktree.create_spec, Worktree.settle_spec, Worktree.attach_spec]
 
 theorem conflict_refuses_add {p : Params} {s : State} (h : Reachable worktree p s)
     (locked owner : Bool) :
@@ -41,15 +34,14 @@ theorem conflict_refuses_add {p : Params} {s : State} (h : Reachable worktree p 
   rw [Worktree.create_spec p i hi]
   simp
 
-/-- A matching previous intent without the exact final snapshot is a
-terminal refusal for this attempt, even if the target appears clean. -/
 theorem continuation_retry (p : Params) (clean isExact : Bool) :
     (do
       let s ← step continuation p (enc 0) ⟨"lock", [boolV true, boolV true, boolV true]⟩
       step continuation p s ⟨"recover", [boolV isExact]⟩ <|>
         step continuation p s ⟨"record", [boolV false, boolV true, boolV clean]⟩) =
         if isExact then some (enc 5) else none := by
-  cases clean <;> cases isExact <;> rfl
+  cases clean <;> cases isExact <;>
+    simp [Continuation.lock_spec, Continuation.recover_spec, Continuation.record_spec]
 
 theorem unsaved_refuses_apply {p : Params} {s : State} (h : Reachable continuation p s) :
     step continuation p s ⟨"apply", [boolV false]⟩ = none := by
@@ -57,8 +49,6 @@ theorem unsaved_refuses_apply {p : Params} {s : State} (h : Reachable continuati
   rw [Continuation.apply_spec p i hi]
   simp
 
-/-- For a terminated task, the complete failed-delete trace distinguishes
-unknown outcome from known absence, even after a partial batch failure. -/
 theorem terminated_delete (p : Params) (gc confirmed relisted present : Bool) :
     (do
       let s ← step evidence p (enc 0) ⟨"task", [boolV false, boolV gc, boolV confirmed]⟩
@@ -67,7 +57,8 @@ theorem terminated_delete (p : Params) (gc confirmed relisted present : Bool) :
       step evidence p s ⟨"reconcile", [boolV false, boolV relisted, boolV present]⟩) =
       if gc && confirmed then some (enc (if relisted then (if present then 5 else 4) else 6))
       else none := by
-  cases gc <;> cases confirmed <;> cases relisted <;> cases present <;> rfl
+  cases gc <;> cases confirmed <;> cases relisted <;> cases present <;>
+    simp [Evidence.task_spec, Evidence.taskRef_spec, Evidence.remove_spec, Evidence.reconcile_spec]
 
 theorem unverified_refuses_remove {p : Params} {s : State} (h : Reachable evidence p s)
     (listed : Bool) :
@@ -80,8 +71,7 @@ theorem rebind_register {p : Params} {s : State} (h : Reachable rebind p s) :
     step rebind p s ⟨"register", [boolV true]⟩ ≠ none ↔ s = enc 4 := by
   obtain ⟨i, rfl, hi⟩ := Rebind.reachable_inv h
   rw [Rebind.register_spec p i hi]
-  have h : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 := by omega
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  split_fin hi <;> decide
 
 theorem rebind_confirm (p : Params) (confirmed live accepted : Bool) :
     (do
@@ -91,10 +81,9 @@ theorem rebind_confirm (p : Params) (confirmed live accepted : Bool) :
       let s ← step rebind p s ⟨"committed", [boolV accepted]⟩
       step rebind p s ⟨"register", [boolV true]⟩) =
       if confirmed && live && accepted then some (enc 5) else none := by
-  cases confirmed <;> cases live <;> cases accepted <;> rfl
+  cases confirmed <;> cases live <;> cases accepted <;>
+    simp [Rebind.inspect_spec, Rebind.prompt_spec, Rebind.compareSwap_spec, Rebind.committed_spec, Rebind.register_spec]
 
-/-- Git's push exit code confers no authority. Only the second observation
-and a bound idempotency key permit publication after an absent ref. -/
 theorem republish (p : Params) (known existsRef key : Bool) :
     (do
       let s ← step delivery p (enc 0) ⟨"authorize", [boolV true, boolV true, boolV true]⟩
@@ -103,7 +92,8 @@ theorem republish (p : Params) (known existsRef key : Bool) :
       let s ← step delivery p s ⟨"receipt", [boolV true, boolV true]⟩
       step delivery p s ⟨"publish", [boolV key]⟩) =
       if known && existsRef && key then some (enc 6) else none := by
-  cases known <;> cases existsRef <;> cases key <;> rfl
+  cases known <;> cases existsRef <;> cases key <;>
+    simp [Delivery.authorize_spec, Delivery.observe_spec, Delivery.afterPush_spec, Delivery.receipt_spec, Delivery.publish_spec]
 
 def audited : List Lean.Name := [
   ``intent_projection, ``worktree_restart, ``conflict_refuses_add, ``continuation_retry, ``unsaved_refuses_apply,
