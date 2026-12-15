@@ -244,6 +244,9 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 		}
 		if !deliv.Succeeded {
 			exitCode = 1
+			if res.Webhook != nil && def.Webhook != nil {
+				res.Webhook.URL = hooks.SanitizeWebhookURLForError(def.Webhook.URL)
+			}
 		}
 	}
 

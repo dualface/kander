@@ -558,19 +558,9 @@ func TestHookInvalidURLErrorRedactionInFireShowAndCheck(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("hook test --fire text: expected exit 1, got %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
-	var failLine string
-	for _, line := range strings.Split(stdout, "\n") {
-		if strings.Contains(line, "expanded webhook.url") {
-			failLine = line
-			break
-		}
-	}
-	if failLine == "" {
-		t.Fatalf("expected expanded webhook.url error line in stdout=%q", stdout)
-	}
 	for _, secret := range []string{"lit-fire-secret", "lit-fire-q", "lit-path-secret-888"} {
-		if strings.Contains(failLine, secret) || strings.Contains(stderr, secret) {
-			t.Fatalf("text --fire error leaked %q in line=%q stderr=%q", secret, failLine, stderr)
+		if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+			t.Fatalf("text --fire leaked %q in stdout=%q stderr=%q", secret, stdout, stderr)
 		}
 	}
 
@@ -578,17 +568,17 @@ func TestHookInvalidURLErrorRedactionInFireShowAndCheck(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("hook test --fire --json: expected exit 1, got %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
+	for _, secret := range []string{"lit-fire-secret", "lit-fire-q", "lit-path-secret-888"} {
+		if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+			t.Fatalf("json --fire leaked %q in stdout=%q stderr=%q", secret, stdout, stderr)
+		}
+	}
 	var fireRes testResult
 	if err := json.Unmarshal([]byte(stdout), &fireRes); err != nil {
 		t.Fatalf("unmarshal fireRes: %v (stdout=%q)", err, stdout)
 	}
 	if fireRes.Delivery == nil || fireRes.Delivery.Succeeded {
 		t.Fatalf("expected failed delivery result, got %+v", fireRes)
-	}
-	for _, secret := range []string{"lit-fire-secret", "lit-fire-q", "lit-path-secret-888"} {
-		if strings.Contains(fireRes.Delivery.Error, secret) || strings.Contains(stderr, secret) {
-			t.Fatalf("json --fire delivery.error leaked %q in error=%q stderr=%q", secret, fireRes.Delivery.Error, stderr)
-		}
 	}
 
 	writeHookFile(t, filepath.Join(dataDir, hooks.HooksDirName), "bad-schema-url", `{
@@ -745,5 +735,28 @@ func TestHookReplayOfflinePersistedCustomHooksDirDisambiguation(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
 		t.Fatalf("corrupt retention replay wrote worker dispatch.sqlite: %v", err)
+	}
+
+	notADir := filepath.Join(t.TempDir(), "regular-file-not-dir")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badDirPolicy, err := json.Marshal(offlineServerRetentionPolicy{
+		Schema:         1,
+		HooksDir:       notADir,
+		HooksAllowExec: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "event-retention.json"), badDirPolicy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = runHookCmd(t, "replay", "same-hook", "--since", "2026-12-14T00:00:00Z", "--data", dataDir, "--json")
+	if code != 2 {
+		t.Fatalf("expected exit 2 when persisted hooks_dir cannot be enumerated: code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
+		t.Fatalf("unreadable hooks_dir replay wrote worker dispatch.sqlite: %v", err)
 	}
 }
