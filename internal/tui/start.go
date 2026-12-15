@@ -43,8 +43,6 @@ func runTaskStart(request startRequest) (result launch.StartResult, err error) {
 	return launch.StartRemote(request.Agent, request.Launcher, request.TaskID)
 }
 
-// backgroundStartLauncher reports whether the launcher starts the agent in a
-// terminal container, leaving the board in control of this terminal.
 func backgroundStartLauncher(launcher string) bool {
 	return terminal.HasCapability(launcher, func(c terminal.Capabilities) bool { return c.Container })
 }
@@ -175,8 +173,6 @@ func (a *App) requestQuit() {
 	a.Running = false
 }
 
-// confirmCapturesKeys reports whether a shared confirmation dialog owns input,
-// so Ctrl+C is ignored instead of quitting the board.
 func (a *App) confirmCapturesKeys() bool {
 	return a.StartConfirmation != nil || a.Takeover != nil || (a.Options != nil && a.Options.confirm != nil)
 }
@@ -206,4 +202,44 @@ func (a *App) startTargetValid() bool {
 	}
 	selected := a.Model.SelectedTask()
 	return selected != nil && selected.TaskID == dialog.TaskID
+}
+
+type startDialog struct {
+	confirmDialog
+	startRequest
+}
+
+func startDialogTitle(dialog *startDialog) string {
+	if title := confirmSharedTitle(dialog.phase, dialog.failed); title != "" {
+		return title
+	}
+	return t("tui.start_confirm")
+}
+
+func (a *App) renderStartConfirmation() (popupBox, string) {
+	dialog := a.StartConfirmation
+	paragraphs := []string{dialog.TaskID + "\n" + t("tui.start_state", dialog.State)}
+	hint := confirmHint(dialog.phase)
+	switch dialog.phase {
+	case confirmLoading:
+		paragraphs = append(paragraphs, confirmSettings("", ""))
+	case confirmFinished:
+		paragraphs = []string{dialog.message}
+	default:
+		paragraphs = append(paragraphs, confirmSettings(dialog.Agent, dialog.Launcher))
+		if dialog.Tier != "" {
+			paragraphs = append(paragraphs, t("tiers.tui_start_tier", dialog.Tier))
+		}
+		if dialog.State == "backlog" {
+			paragraphs = append(paragraphs, t("tui.start_backlog"))
+		}
+		paragraphs = append(paragraphs, dialog.Warnings...)
+	}
+	return a.renderConfirm(paragraphs, hint, startDialogTitle(dialog), &dialog.bodyView)
+}
+
+func (a *App) handleStartMouse(x, y, buttons int) {
+	if a.StartConfirmation.handleWheel(x, y, buttons, a.handleBoardMouse, a.startTargetValid) {
+		a.StartConfirmation = nil
+	}
 }

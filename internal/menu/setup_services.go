@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	neturl "net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -19,49 +20,43 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// processVersion is what a running server or worker reports about itself.
 type processVersion struct {
 	Running bool
 	Version string
 	PID     int
-	// Record is the worker.json of a running worker; zero for a server or without a usable one.
+
 	Record remote.WorkerRecord
 }
 
-// ServiceOutcome is what the service step did for one service.
 type ServiceOutcome struct {
 	Kind svcinstall.Kind
-	// Before and After are the process before the step and after it.
+
 	Before, After processVersion
-	// Restarted reports a process of an older or development version that was stopped so the
-	// service runs the current binary.
+
 	Restarted bool
-	// Newer reports a process of a newer version, which the step never downgrades.
+
 	Newer bool
-	// Installed reports that servicecmd.Install ran; Result is what it did.
+
 	Installed bool
 	Result    servicecmd.InstallResult
-	// Retained reports a local server service kept while the configuration names another server.
+
 	Retained bool
-	// Unmanaged means the embedding host disabled this service in the install steps.
-	// Definition, when present, stays installed without any write or process operation.
+
 	Unmanaged  bool
 	Definition *svcinstall.Installed
-	// Background asks the report to inspect the background worker exactly once.
+
 	Background bool
-	// Skipped is the reason the service was not handled.
+
 	Skipped string
-	// Remote marks the server on another host, which the step only checks.
+
 	Remote bool
-	// URL and Server are the server address and its version answer; Listen is the listen
-	// address of a local server.
+
 	URL    string
 	Listen string
 	Server api.VersionInfo
 	Err    error
 }
 
-// Seams of the service step: tests replace the service manager, the processes, and the server.
 var (
 	serviceManagerAvailable = svcinstall.Available
 	lookupService           = svcinstall.Lookup
@@ -73,13 +68,8 @@ var (
 	probeServer             = checkServer
 )
 
-// serviceStepTimeout bounds the whole service step, the waits of the stops and starts included.
 const serviceStepTimeout = 2 * time.Minute
 
-// setupServices installs or updates the worker service, and the server service when the server
-// runs on this host. A process of an older or development version is stopped first through the
-// Kander protocol, so the service manager starts the current binary. A server on another host is
-// only checked; a local server service left from before is kept and reported as unused.
 func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 	ctx, cancel := context.WithTimeout(context.Background(), serviceStepTimeout)
 	defer cancel()
@@ -94,8 +84,7 @@ func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 	if policy.NoWorkerService {
 		out = append(out, unmanagedService(ctx, svcinstall.KindWorker, r))
 	}
-	// A server on another host is checked whether or not this host has a service manager: an
-	// unreachable server is a failed step, so the install completion is not recorded.
+
 	if choice.Mode == ServerModeRemote {
 		server := remoteServer(ctx, choice.URL)
 		if server.Err != nil {
@@ -120,10 +109,6 @@ func setupServices(choice ServerChoice, r *SetupResult) []ServiceOutcome {
 	return out
 }
 
-// localControlURL is the address the steps read and stop the local server at: the loopback
-// address of its listen port, because the authenticated stop and the server information answer
-// on loopback only (servicectl.Local), while server.url may name this host by its name or an
-// interface address.
 func localControlURL(choice ServerChoice) string {
 	if choice.Listen != "" {
 		if probe, err := servicectl.ProbeURL(choice.Listen); err == nil {
@@ -133,7 +118,6 @@ func localControlURL(choice ServerChoice) string {
 	return choice.URL
 }
 
-// setupService handles one service of this host.
 func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.ServerOptions, url string, r *SetupResult) ServiceOutcome {
 	outcome := ServiceOutcome{Kind: kind, URL: url}
 	read := func() processVersion {
@@ -158,8 +142,7 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 		}
 		outcome.Restarted = true
 	} else if outcome.Before.Running && outcome.Before.Version != running && version.Compare(outcome.Before.Version, running) > 0 {
-		// A newer process is never downgraded: servicecmd.Install would stop a detached process
-		// or restart the service for a changed definition, so the service is left as it is.
+
 		outcome.Newer = true
 		outcome.After = outcome.Before
 		return outcome
@@ -191,7 +174,6 @@ func setupService(ctx context.Context, kind svcinstall.Kind, opts servicecmd.Ser
 	return outcome
 }
 
-// remoteServer checks the server on another host and keeps a local server service as it is.
 func remoteServer(ctx context.Context, url string) ServiceOutcome {
 	outcome := ServiceOutcome{Kind: svcinstall.KindServer, URL: url, Remote: true}
 	outcome.Server, outcome.Err = probeServer(url)
@@ -201,8 +183,6 @@ func remoteServer(ctx context.Context, url string) ServiceOutcome {
 	return outcome
 }
 
-// serverOptions are the options of the local server service: the chosen listen address, and the
-// data directory, lease TTL, and renewal interval of the existing definition.
 func serverOptions(ctx context.Context, listen string) servicecmd.ServerOptions {
 	opts := servicecmd.ServerOptions{Listen: listen, TTL: api.DefaultTTL, Renew: api.DefaultRenewInterval}
 	inst, found, err := lookupService(ctx, svcinstall.KindServer)
@@ -223,8 +203,6 @@ func serverOptions(ctx context.Context, listen string) servicecmd.ServerOptions 
 	return opts
 }
 
-// serviceListen is the listen address of the local server: the one of its service definition,
-// otherwise the address server.url names.
 func serviceListen(url string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -234,8 +212,7 @@ func serviceListen(url string) string {
 		}
 	}
 	if u, err := neturl.Parse(url); err == nil && u.Port() != "" && !servicectl.Local(url) {
-		// server.url may name this host by its name or an interface address; the local server
-		// then listens on that port.
+
 		return "127.0.0.1:" + u.Port()
 	}
 	return servicectl.ListenAddress(url)
@@ -251,7 +228,7 @@ func workerProcess() processVersion {
 		return processVersion{}
 	}
 	if status.RecordState != remote.WorkerRecordRecorded {
-		// A worker without a usable record is older than the record itself.
+
 		return processVersion{Running: true, Version: "dev"}
 	}
 	return processVersion{Running: true, Version: status.Record.Version, PID: status.Record.PID, Record: status.Record}
@@ -267,7 +244,6 @@ func serverProcess(url string) processVersion {
 	return processVersion{Running: true, Version: info.Version, PID: info.PID}
 }
 
-// stopWorker stops the worker of this client home through its stop request.
 func stopWorker(ctx context.Context) error {
 	home, err := remote.Home()
 	if err != nil {
@@ -277,16 +253,11 @@ func stopWorker(ctx context.Context) error {
 	return err
 }
 
-// stopServer stops the local server the way kander server stop does: through the service manager
-// when a server service of this client home is installed (also for a server bound to an
-// interface address, which the authenticated stop cannot reach), otherwise through the
-// authenticated stop on loopback.
 func stopServer(ctx context.Context, url string) error {
 	_, err := servicectl.Controller{}.Stop(ctx, url)
 	return err
 }
 
-// checkServer sends the version request to url and checks the protocol range.
 func checkServer(url string) (api.VersionInfo, error) {
 	c, err := client.New(url, "install-check")
 	if err != nil {
@@ -298,7 +269,6 @@ func checkServer(url string) (api.VersionInfo, error) {
 	return c.CheckCompatible(ctx)
 }
 
-// pidText names a pid, or says it is unknown.
 func pidText(pid int) string {
 	if pid > 0 {
 		return "pid " + strconv.Itoa(pid)
@@ -306,12 +276,10 @@ func pidText(pid int) string {
 	return config.Text("setup.pid_unknown")
 }
 
-// versionPID is "<version> (pid N)".
 func versionPID(p processVersion) string {
 	return p.Version + " (" + pidText(p.PID) + ")"
 }
 
-// reportServiceOutcomes writes the services section: one line per service with its detail lines.
 func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 	healthy := true
 	for _, o := range outcomes {
@@ -326,8 +294,7 @@ func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 		label := string(o.Kind)
 		switch {
 		case o.Skipped != "":
-			// Without a service manager the background start stays in charge: report the worker
-			// as it runs.
+
 			hint(o.Skipped)
 			healthy = reportBackgroundWorker() && healthy
 		case o.Remote && o.Err != nil:
@@ -354,7 +321,7 @@ func reportServiceOutcomes(outcomes []ServiceOutcome) bool {
 			success(serviceLine(label, text, describeProcess(o.After), serviceDetail(o)))
 		}
 		if o.Kind == svcinstall.KindWorker && !o.Remote && o.Err == nil && o.Skipped == "" && o.After.Running {
-			// The record after the services step: the one of the worker that now runs.
+
 			reportWorkerEnv(o.After.Record)
 		} else if o.Kind == svcinstall.KindWorker && !o.Remote && o.Err == nil && o.Skipped == "" {
 			reportEnvDiff(nil)
@@ -374,7 +341,6 @@ func describeProcess(p processVersion) string {
 	return versionPID(p)
 }
 
-// serviceDetail names the service manager and the definition the step installed.
 func serviceDetail(o ServiceOutcome) string {
 	if o.Result.Location == "" {
 		return ""
@@ -386,7 +352,6 @@ func serviceDetail(o ServiceOutcome) string {
 	return detail
 }
 
-// serviceLine is a status line "<label>  <text>" with its detail lines indented two columns.
 func serviceLine(label, text string, details ...string) string {
 	lines := []string{label + "  " + text}
 	for _, detail := range details {
@@ -397,4 +362,41 @@ func serviceLine(label, text string, details ...string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func unmanagedService(ctx context.Context, kind svcinstall.Kind, r *SetupResult) ServiceOutcome {
+	out := ServiceOutcome{Kind: kind, Unmanaged: true}
+	inst, found, err := lookupService(ctx, kind)
+	if err != nil {
+		r.fail(err)
+	} else if found && inst.Managed {
+		out.Definition = &inst
+	}
+	return out
+}
+
+func reportUnmanagedService(o ServiceOutcome) {
+	if o.Definition == nil {
+		return
+	}
+	hint(config.Text("setup.service_unmanaged", o.Kind))
+	suggest(config.Text("setup.service_unmanaged_action"), "kander service uninstall "+string(o.Kind))
+	if o.Kind == svcinstall.KindWorker {
+		hint(config.Text("setup.worker_unmanaged_start"))
+	}
+	entry, err := install.GlobalEntry()
+	if errors.Is(err, install.ErrNoGlobalEntry) {
+		hint(config.Text("setup.service_unmanaged_no_entry", o.Definition.Spec.Executable))
+		return
+	}
+	if err != nil {
+		warning(err.Error())
+		return
+	}
+	defined := o.Definition.Spec.Executable
+	a, aerr := os.Stat(defined)
+	b, berr := os.Stat(entry)
+	if aerr != nil || berr != nil || !os.SameFile(a, b) {
+		hint(config.Text("setup.service_unmanaged_entry", defined, entry))
+	}
 }

@@ -17,27 +17,53 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// dispatchArguments are the arguments of one kander dispatch subcommand.
+type DispatchOptions struct {
+	ID, Kind, Base, EvidenceFile string
+	Decision                     string
+	Takeover                     bool
+}
+
+func DispatchInstruction(paths config.InstallPaths, d board.Dispatch) (string, error) {
+	source := ""
+	if w := d.Input.Evidence.WrapUp; w != nil {
+		source = w.Git.SourceCommit
+	}
+	text, err := render(paths, "dispatch.md", map[string]any{
+		"Command":       commandName,
+		"TaskID":        d.Input.TaskID,
+		"DispatchID":    d.Input.ID,
+		"Epoch":         d.Authorization.Epoch,
+		"Kind":          d.Input.Kind,
+		"SourceCommit":  source,
+		"PhaseSnippets": phaseSnippets(paths, dispatchSnippets(d.Input.Kind)...),
+	})
+	if err != nil {
+		return "", err
+	}
+	return text + "\n" + board.DispatchEvidenceInstruction(d), nil
+}
+
+func DispatchObservation(ctx context.Context, s board.Snapshot) liveness.Report {
+	reports := liveness.ClassifyTasksContext(ctx, []liveness.TaskInput{{Entry: s.Entry, Text: s.Text}}, liveness.BatchOptions{})
+	return reports[0]
+}
+
 type dispatchArguments struct {
 	action   string
 	args     []string
 	decision string
 }
 
-// Dispatch, notify and resume must identify the same proposal across commands.
 func dispatchProposalKey(task, dispatch string) string {
 	digest := sha256.Sum256([]byte(task + "\x00" + dispatch))
 	return "dispatch-proposal-" + hex.EncodeToString(digest[:])
 }
 
 func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fail(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var input board.DispatchInput
@@ -53,27 +79,20 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 			return runIntegrationPreflight(ctx, cfg, a.args[0], input)
 		}
 	}
-	session, err := remote.Open(ctx, cfg, cwd)
+	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
 	if err != nil {
 		return fail(err)
 	}
-	operationCtx, finishOperation := session.OperationContext(ctx)
 	defer finishOperation()
-	ctx = operationCtx
 	args := a.args
 	if a.action == "show" {
 		value, err := session.Project.Dispatch(ctx, args[0], args[1])
 		if err != nil {
 			return fail(err)
 		}
-		if code := command.Object(value); code != 0 {
-			return code
-		}
-		return 0
+		return command.Object(value)
 	}
 	var task string
-	// Identify the original intent before filling in a dispatch ID or
-	// computing evidence that can change across retries.
 	logical := remote.DispatchProposal(input)
 	var act api.DispatchCommand
 	action := a.action
@@ -122,10 +141,7 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 		if err != nil {
 			return fail(err)
 		}
-		if code := command.Object(value); code != 0 {
-			return code
-		}
-		return 0
+		return command.Object(value)
 	}
 	current, err := session.Project.Show(ctx, task)
 	if err != nil {
@@ -162,16 +178,11 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 			if !bytes.Equal(left, right) {
 				return fail(&api.Error{Code: api.CodeIdempotencyMismatch, Message: config.Text("remote.dispatch_proposal_changed")})
 			}
-			if code := command.Object(candidate); code != 0 {
-				return code
-			}
-			return 0
+			return command.Object(candidate)
 		}
 		if err := remote.CheckRequestMessage(act.Input.Message); err != nil {
 			return fail(err)
 		}
-		// A new proposal only: the replay above returns the stored proposal unchecked. A
-		// refusal here creates nothing, so it does not use the dispatch ID.
 		if board.CheckDispatchEvidenceShape(act.Input.Kind, act.Input.Evidence) != nil {
 			return fail(&board.Error{Code: "board.dispatch_evidence_invalid", Message: config.Text("remote.dispatch_proposal_shape_" + act.Input.Kind)})
 		}
@@ -187,20 +198,39 @@ func runRemoteDispatch(a dispatchArguments, cfg *config.Config) int {
 		if err != nil {
 			return fail(err)
 		}
-		// This is explicitly a proposal, never a fabricated prepared dispatch.
-		if code := command.Object(request); code != 0 {
-			return code
-		}
-		return 0
+		return command.Object(request)
 	}
 	value, err := session.Project.DispatchAction(ctx, client.NewKey(), current.TaskID, action, act, *credential.Claim())
 	if err != nil {
 		return fail(err)
 	}
-	if code := command.Object(value); code != 0 {
-		return code
+	return command.Object(value)
+}
+
+func fillWrapUpGitDefaults(dst *board.DispatchIntegration, old board.DispatchIntegration) {
+	if dst.ReviewBase == "" {
+		dst.ReviewBase = old.ReviewBase
 	}
-	return 0
+	if dst.ReviewTarget == "" {
+		dst.ReviewTarget = old.ReviewTarget
+	}
+	if dst.VerifiedAt.IsZero() {
+		dst.VerifiedAt = old.VerifiedAt
+	}
+}
+
+func verifyRemoteWrapUpTarget(ctx context.Context, session *remote.Session, cwd string, card api.Task, targetRef string) error {
+	target, err := board.IntegrationTargetOf(card.Text)
+	if err != nil {
+		return err
+	}
+	var snapshot *api.BranchSnapshot
+	if portableTargetNeedsSnapshot(target) {
+		if snapshot, err = branchSnapshotOf(ctx, session, card); err != nil {
+			return err
+		}
+	}
+	return verifyPortableWrapUpTarget(cwd, target, targetRef, snapshot)
 }
 
 func completeRemoteDispatchInput(ctx context.Context, session *remote.Session, cwd string, card api.Task, input *board.DispatchInput) error {
@@ -227,16 +257,7 @@ func completeRemoteDispatchInput(ctx context.Context, session *remote.Session, c
 	}
 	previous, err := session.Project.Dispatch(ctx, input.TaskID, input.ID)
 	if err == nil && previous.Input.Evidence.WrapUp != nil {
-		old := previous.Input.Evidence.WrapUp.Git
-		if w.Git.ReviewBase == "" {
-			w.Git.ReviewBase = old.ReviewBase
-		}
-		if w.Git.ReviewTarget == "" {
-			w.Git.ReviewTarget = old.ReviewTarget
-		}
-		if w.Git.VerifiedAt.IsZero() {
-			w.Git.VerifiedAt = old.VerifiedAt
-		}
+		fillWrapUpGitDefaults(&w.Git, previous.Input.Evidence.WrapUp.Git)
 		return nil
 	}
 	if err != nil && !api.IsCode(err, api.CodeNotFound) {
@@ -250,16 +271,7 @@ func completeRemoteDispatchInput(ctx context.Context, session *remote.Session, c
 		if proposal.Dispatch == nil || proposal.Dispatch.ID != input.ID || proposal.Dispatch.Evidence.WrapUp == nil {
 			continue
 		}
-		old := proposal.Dispatch.Evidence.WrapUp.Git
-		if w.Git.ReviewBase == "" {
-			w.Git.ReviewBase = old.ReviewBase
-		}
-		if w.Git.ReviewTarget == "" {
-			w.Git.ReviewTarget = old.ReviewTarget
-		}
-		if w.Git.VerifiedAt.IsZero() {
-			w.Git.VerifiedAt = old.VerifiedAt
-		}
+		fillWrapUpGitDefaults(&w.Git, proposal.Dispatch.Evidence.WrapUp.Git)
 	}
 	edge, err := session.Project.DispatchRange(ctx, input.TaskID)
 	if err != nil {
@@ -271,23 +283,11 @@ func completeRemoteDispatchInput(ctx context.Context, session *remote.Session, c
 	if w.Git.ReviewTarget == "" {
 		w.Git.ReviewTarget = edge.Descendant
 	}
-	// Only local verification consumes a machine path. New shared evidence
-	// stores the stable project identity instead.
 	w.Git.CWD = "project:" + session.Info.ID
 	if err := session.VerifyWrapUpIntegration(ctx, cwd, w.Git); err != nil {
 		return err
 	}
-	target, err := board.IntegrationTargetOf(card.Text)
-	if err != nil {
-		return err
-	}
-	var snapshot *api.BranchSnapshot
-	if portableTargetNeedsSnapshot(target) {
-		if snapshot, err = branchSnapshotOf(ctx, session, card); err != nil {
-			return err
-		}
-	}
-	if err := verifyPortableWrapUpTarget(cwd, target, w.Git.TargetRef, snapshot); err != nil {
+	if err := verifyRemoteWrapUpTarget(ctx, session, cwd, card, w.Git.TargetRef); err != nil {
 		return err
 	}
 	if w.Git.VerifiedAt.IsZero() {
@@ -351,17 +351,7 @@ func authorizeRemoteWrapUp(ctx context.Context, session *remote.Session, cwd str
 		return value, errors.New(config.Text("remote.wrap_up_foreign_terminal"))
 	}
 	if w := value.Input.Evidence.WrapUp; w != nil {
-		target, err := board.IntegrationTargetOf(current.Text)
-		if err != nil {
-			return value, err
-		}
-		var snapshot *api.BranchSnapshot
-		if portableTargetNeedsSnapshot(target) {
-			if snapshot, err = branchSnapshotOf(ctx, session, current); err != nil {
-				return value, err
-			}
-		}
-		if err := verifyPortableWrapUpTarget(cwd, target, w.Git.TargetRef, snapshot); err != nil {
+		if err := verifyRemoteWrapUpTarget(ctx, session, cwd, current, w.Git.TargetRef); err != nil {
 			return value, err
 		}
 		if err := session.VerifyWrapUpIntegration(ctx, cwd, w.Git); err != nil {

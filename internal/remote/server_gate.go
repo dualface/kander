@@ -8,10 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
@@ -20,31 +24,35 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/servicectl"
 	"github.com/dualface/kander/v2/internal/version"
-	"golang.org/x/term"
 )
 
 var serverPromptInput io.Reader = os.Stdin
+
 var serverTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) }
+
 var startLocalServer = (servicectl.Controller{}).Start
+
 var restartLocalServer = (servicectl.Controller{}).Restart
+
 var serverVersionChecks sync.Map
+
 var serverQuestionsSuspended atomic.Bool
 
-// SuspendServerQuestions keeps subsequent UI operations from reading terminal
-// input behind the alt-screen. The caller restores the previous state on exit.
 func SuspendServerQuestions() func() {
 	previous := serverQuestionsSuspended.Swap(true)
 	return func() { serverQuestionsSuspended.Store(previous) }
 }
 
-func serverInteractive() bool {
+func interactiveSession(isTerminal func() bool) bool {
 	_, execution := os.LookupEnv(EnvExecutionID)
 	_, coordinator := os.LookupEnv(EnvCoordinatorExecutionID)
-	return !command.JSON() && !serverQuestionsSuspended.Load() && !execution && !coordinator && serverTerminal()
+	return !command.JSON() && !execution && !coordinator && isTerminal()
 }
 
-// confirmServer defaults an actual empty line to yes. EOF never authorizes
-// starting a process, even when the reader returned partial input.
+func serverInteractive() bool {
+	return !serverQuestionsSuspended.Load() && interactiveSession(serverTerminal)
+}
+
 func confirmServer(message string) bool {
 	fmt.Fprint(stderr, message)
 	line, err := bufio.NewReader(serverPromptInput).ReadString('\n')
@@ -65,8 +73,7 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 		return false, err
 	}
 	prompted := false
-	// A canceled or expired command is no reason to start anything: the failed
-	// probe may only be the cancellation.
+
 	if client.IsUnreachable(err) && ctx.Err() == nil {
 		dir, pathErr := servicectl.DataDir("")
 		if pathErr != nil {
@@ -74,9 +81,7 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 		}
 		unavailable := command.Coded(CodeUnreachable, errors.New(config.Text("remote.server_not_running", target, dir)))
 		board := filepath.Join(dir, "projects", api.ProjectDirName(cfg.Project.Name), "board")
-		// Only the default data directory is started, so an existing board
-		// there is the sign that this server is the one the project uses. Without
-		// it a start would register an empty project in the wrong directory.
+
 		selfStart, awaited := false, false
 		if exists, existsErr := fs.DirectoryExists(dir, board); existsErr == nil && exists {
 			selfStart = true
@@ -88,7 +93,7 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 				return false, dataLockUnavailable(unavailable, dir, lockErr)
 			}
 			if held {
-				// A concurrent client's server may still be starting.
+
 				var reachable bool
 				if v, reachable, err = awaitServer(ctx, c); !reachable {
 					return false, dataLockUnavailable(unavailable, dir, nil)
@@ -126,19 +131,15 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 	if v.ServerVersion == version.String() && !incompatible {
 		return prompted, nil
 	}
-	// Every Open still checks the protocol. Only the version notification or
-	// restart question is once per endpoint in this client process.
-	if _, loaded := serverVersionChecks.LoadOrStore(target, struct{}{}); loaded {
+
+	_, checked := serverVersionChecks.LoadOrStore(target, struct{}{})
+	if checked || !serverInteractive() {
 		if incompatible {
 			return prompted, errors.New(config.Text("remote.server_restart_required", v.ServerVersion, version.String()))
 		}
-		return prompted, nil
-	}
-	if !serverInteractive() {
-		if incompatible {
-			return prompted, errors.New(config.Text("remote.server_restart_required", v.ServerVersion, version.String()))
+		if !checked {
+			remark("server_version_warning", config.Text("remote.server_version_warning", v.ServerVersion, version.String()))
 		}
-		remark("server_version_warning", config.Text("remote.server_version_warning", v.ServerVersion, version.String()))
 		return prompted, nil
 	}
 	prompted = true
@@ -152,4 +153,113 @@ func prepareServer(ctx context.Context, c *client.Client, cfg *config.Config) (b
 	}
 	_, err = c.CheckCompatible(fresh)
 	return true, err
+}
+
+var (
+	serverStarterInjected atomic.Bool
+	workerStarterInjected atomic.Bool
+)
+
+func serverStartAllowed() bool { return !testing.Testing() || serverStarterInjected.Load() }
+
+func workerStartAllowed() bool { return !testing.Testing() || workerStarterInjected.Load() }
+
+func dataLockHeld(dir string) (bool, error) {
+	return lockHeld(dir, filepath.Join(dir, servicectl.DataLockName))
+}
+
+func lockHeld(root, path string) (bool, error) {
+	file, err := fs.OpenExistingLockFile(root, path)
+	if err != nil || file == nil {
+		return false, err
+	}
+	defer file.Close()
+	lock, taken, err := fs.TryLockExclusive(file)
+	if err != nil || !taken {
+		return err == nil, err
+	}
+	return false, lock.Unlock()
+}
+
+func startContext(ctx context.Context, followCancel bool) (context.Context, context.CancelFunc) {
+	fresh, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if !followCancel {
+		return fresh, cancel
+	}
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	return fresh, func() { stop(); cancel() }
+}
+
+const lockGrace = 750 * time.Millisecond
+
+func awaitServer(ctx context.Context, c *client.Client) (v api.VersionInfo, reachable bool, err error) {
+
+	probe := *c
+	probe.Retries = 0
+	ctx, cancel := context.WithTimeout(ctx, lockGrace)
+	defer cancel()
+	for {
+		v, err = probe.CheckCompatible(ctx)
+		if ctx.Err() != nil {
+			return v, false, nil
+		}
+		if !client.IsUnreachable(err) {
+			return v, true, err
+		}
+		select {
+		case <-ctx.Done():
+			return v, false, nil
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func dataLockUnavailable(unavailable error, dir string, probeErr error) error {
+	lock := filepath.Join(dir, servicectl.DataLockName)
+	if probeErr != nil {
+		return command.Coded(CodeUnreachable, errors.New(unavailable.Error()+": "+probeErr.Error()))
+	}
+	return command.Coded(CodeUnreachable, errors.New(unavailable.Error()+"\n"+config.Text("remote.server_lock_held", lock)))
+}
+
+var startCredentialWorker = func(home, executable string) (*WorkerProcess, error) { return StartWorker(home, executable) }
+
+func renewableCredential(home string) (bool, error) {
+	credentials, err := Credentials(home)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(credentials, func(c Credential) bool { return !c.Lost }), nil
+}
+
+func ensureCredentialWorker(home string) error {
+	if !workerStartAllowed() {
+		return nil
+	}
+	renewable, err := renewableCredential(home)
+	if err != nil || !renewable {
+		return nil
+	}
+	held, err := lockHeld(home, filepath.Join(home, WorkerLockName))
+	if err != nil || held {
+		return err
+	}
+	return startWorkerFor(home, func(home, executable string) error {
+		_, err := startCredentialWorker(home, executable)
+		return err
+	})
+}
+
+func UseServerStarterForTest(start func(context.Context, servicectl.StartOptions) (api.ServerInfo, error)) (restore func()) {
+	previous := startLocalServer
+	startLocalServer = start
+	serverStarterInjected.Store(true)
+	return func() {
+		startLocalServer = previous
+		serverStarterInjected.Store(false)
+	}
 }

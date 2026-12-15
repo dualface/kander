@@ -48,7 +48,6 @@ func TestCredentialWritersPreserveLauncherAndWorkerFacts(t *testing.T) {
 	testassert.False(t, err != nil || !found || current.AgentPID != 4242 || current.Worktree != launcher.Worktree || current.Branch != launcher.Branch || current.BaseCommit != launcher.BaseCommit || !current.RenewedAt.Equal(worker.RenewedAt) || len(current.Delivered) != 1, "independent execution facts were lost: %+v %v", current, err)
 	current.Lost, current.LostReason = true, "lease expired"
 	testassert.NoErr(t, WriteCredential(session.Home, current))
-	// A delayed launch callback was prepared before the worker recorded loss.
 	launcher.Delivered = []string{"request-two"}
 	testassert.NoErr(t, WriteCredential(session.Home, launcher))
 	current, _, err = session.Credential(initial.TaskID)
@@ -163,6 +162,22 @@ func TestRemoveCredentialRetainedSnapshot(t *testing.T) {
 			testassert.False(t, got.Worktree != c.Worktree || got.Branch != c.Branch || got.BaseCommit != c.BaseCommit, "unexpected recovery facts: %+v", got)
 		})
 	}
+	t.Run("preserves caller optional fields omitted on disk", func(t *testing.T) {
+		session := &Session{Home: t.TempDir(), Info: api.Project{ID: "project"}}
+		stored := Credential{
+			ProjectID: "project", TaskID: "20261212-snapshot-task", ExecutionID: "exec-opt", Generation: 1, Token: "secret",
+			Worktree: "/on-disk", Branch: "on-disk", BaseCommit: "on-disk-base",
+		}
+		testassert.NoErr(t, session.SaveCredential(stored))
+		caller := stored
+		caller.Worktree = "/caller-stale"
+		caller.Window = "tmux:pane-42"
+		testassert.NoErr(t, RemoveCredential(session.Home, caller))
+		path := filepath.Join(session.Home, "retained-executions", projectNamespace(caller.ServerURL, caller.ProjectID), caller.TaskID, caller.ExecutionID+".json")
+		got := testkit.UnmarshalJSON[RetainedExecution](t, []byte(testkit.ReadFile(t, path)))
+		testassert.Eq(t, got.Worktree, stored.Worktree, "disk field should win when present")
+		testassert.Eq(t, got.Window, caller.Window, "caller optional field omitted on disk should be preserved")
+	})
 }
 
 func TestGCKeepsUnfinishedLaunchWithoutCredential(t *testing.T) {
@@ -187,8 +202,6 @@ func TestGCFailedRegistrationScanKeepsTerminatedEvidence(t *testing.T) {
 	testassert.False(t, got.EvidenceRefs.Count != 0 || !f.remoteHas(ref), "an incomplete local scan authorized evidence deletion: %+v", got)
 }
 
-// Inject refusals at specific steps of the real removal path. A rejected
-// observation after an external write must leave the recovery records intact.
 func rejectGCStep(t *testing.T, reject func(clientgcremoval.Event) bool) {
 	t.Helper()
 	previous := clientGCRemovalStepFunc
@@ -294,18 +307,14 @@ func TestGCRefusedObservationAfterGitFailure(t *testing.T) {
 	}
 }
 
-// gcCommand runs `kander gc` against the fixture. answer is the terminal's
-// reply; empty means no terminal. server, when set, is the local server gc.
 type gcCommand struct {
-	f       *gcFixture
-	answer  string
-	server  serverGC
-	skipped string
-	opened  bool
-	calls   []api.ServerGCRequest
-	prompt  bytes.Buffer
-	// promptIn and promptOut, when set, replace the answer and the prompt
-	// buffer; promptIn alone makes a terminal.
+	f         *gcFixture
+	answer    string
+	server    serverGC
+	skipped   string
+	opened    bool
+	calls     []api.ServerGCRequest
+	prompt    bytes.Buffer
 	promptIn  io.Reader
 	promptOut io.Writer
 }
@@ -352,7 +361,6 @@ func chdir(t *testing.T, dir string) {
 	t.Cleanup(func() { _ = os.Chdir(previous) })
 }
 
-// removable prepares one worktree the gc removes.
 func removable(t *testing.T) (*gcFixture, ExecutionWorktree) {
 	f := newGCFixture(t)
 	f.card(gcTask, "done")
@@ -440,11 +448,6 @@ func TestResolveServerGCSkipsRemoteServersAndUnreadableKeys(t *testing.T) {
 	testassert.False(t, call != nil || err != nil || !strings.HasPrefix(skipped, strings.SplitN(config.Text("gc.client_server_no_key", data, "x"), "(", 2)[0]) || !strings.Contains(skipped, "kander server gc"), "an unreadable key skips the server part: %q %v", skipped, err)
 }
 
-// --all-projects matches each client project directory by the project ID its
-// own records name, confirmed by a read of that project, also without a
-// server gc: a directory of another server or of a project the server does
-// not have is unmatched, one that names no project is unverified (exit 1),
-// and neither changes.
 func TestGCCommandAllProjectsMatchesDirectoriesByTheirRecords(t *testing.T) {
 	f := newGCFixture(t)
 	other := api.Project{ID: api.ProjectID("other"), Name: "other", Remote: f.bare}
@@ -464,10 +467,7 @@ func TestGCCommandAllProjectsMatchesDirectoriesByTheirRecords(t *testing.T) {
 	cl, err := client.New(server.URL, "c-gc-host")
 	testassert.NoErr(t, err)
 	cl.Retries = 0
-	testassert.
-		// Bind the fixture to this server before anything is created below its
-		// namespace.
-		NoErr(t, os.RemoveAll(f.root))
+	testassert.NoErr(t, os.RemoveAll(f.root))
 	f.s.ServerURL, f.s.Client = server.URL, cl
 	f.root, err = f.s.LocalDataRoot()
 	testassert.NoErr(t, err)
@@ -503,7 +503,6 @@ func TestGCCommandAllProjectsMatchesDirectoriesByTheirRecords(t *testing.T) {
 	}
 }
 
-// With a server gc the server covers every project.
 func TestGCCommandAllProjectsAsksTheServerForEveryProject(t *testing.T) {
 	f, _ := removable(t)
 	c := &gcCommand{f: f, server: func(_ context.Context, req api.ServerGCRequest) (api.ServerGCReport, error) {
@@ -524,7 +523,6 @@ func TestGCCommandExitsOneAfterHandlingTheRest(t *testing.T) {
 	testassert.False(t, code != 1 || f.registered(w.Path) || !f.registered(kept.Path) || !strings.Contains(out, config.Text("gc.client_kept_worktree", dirty+"/g1", config.Text("gc.client_dirty"))), "a kept candidate exits 1 after the others were removed: %d %s", code, out)
 }
 
-// With --yes the text output shows the plan before the result.
 func TestGCCommandPrintsThePlanBeforeAYesRun(t *testing.T) {
 	f, w := removable(t)
 	c := &gcCommand{f: f, skipped: "remote"}
@@ -533,9 +531,6 @@ func TestGCCommandPrintsThePlanBeforeAYesRun(t *testing.T) {
 	testassert.False(t, code != 0 || plan < 0 || result < plan || f.registered(w.Path), "exit %d\n%s\n%s", code, out, errOut)
 }
 
-// The tail an interrupted server.log trim saved is a plan item of its own:
-// the command asks for it and runs the server gc, also when nothing else is
-// due.
 func TestGCCommandOffersTheRecoveryOfASavedServerLogTail(t *testing.T) {
 	f := newGCFixture(t)
 	c := &gcCommand{f: f, answer: "y\n"}
@@ -547,7 +542,6 @@ func TestGCCommandOffersTheRecoveryOfASavedServerLogTail(t *testing.T) {
 	testassert.False(t, !strings.Contains(out, config.Text("gc.log_recover", command.FormatBytes(2048))) || !strings.Contains(out, config.Text("gc.log_recovered", command.FormatBytes(2048))), "the plan and the result name the recovered tail:\n%s", out)
 }
 
-// An interrupt while the prompt waits ends the command: nothing is removed.
 func TestGCCommandStopsAtAnInterruptDuringThePrompt(t *testing.T) {
 	f, w := removable(t)
 	in, writer := io.Pipe()
@@ -581,9 +575,6 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// A project that only sent collaboration requests from here is matched by its
-// request-call records, and one whose directory holds no record at all by the
-// administration's server gc plan.
 func TestGCCommandAllProjectsMatchesRequestCallsAndThePlan(t *testing.T) {
 	f := newGCFixture(t)
 	requester := api.Project{ID: api.ProjectID("requester"), Name: "requester"}
@@ -629,7 +620,6 @@ func TestGCCommandAllProjectsMatchesRequestCallsAndThePlan(t *testing.T) {
 	testassert.False(t, !slices.Equal(names, []string{"demo", "planned", "requester"}) || len(report.Unmatched)+len(report.Unverified) != 0, "both directories are matched: %s", out)
 }
 
-// The text plan gives every category its bytes, 0 B for the ref categories.
 func TestGCCommandTextPlanShowsTheBytesOfEveryCategory(t *testing.T) {
 	f, _ := removable(t)
 	c := &gcCommand{f: f, skipped: "remote"}
@@ -640,15 +630,12 @@ func TestGCCommandTextPlanShowsTheBytesOfEveryCategory(t *testing.T) {
 	testassert.False(t, code != 0 || !strings.Contains(out, prefix) || !strings.Contains(out, suffix) || strings.Contains(out, "{{"), "the line must carry every byte count:\n%s", out)
 }
 
-// A server plan that only ends members of an interrupted receipt gc still has
-// work: running it removes the intent record.
 func TestGCReportWithOnlySettledReceiptsIsNotEmpty(t *testing.T) {
 	report := GCReport{Server: GCServer{Report: &api.ServerGCReport{DryRun: true, Projects: []api.ServerGCProject{{Name: "demo", Receipts: api.ServerGCReceipts{Settled: 1}}}}}}
 	testassert.False(t, report.Empty(), "a plan with a settled receipt intent member must not be empty")
 }
 
 func TestGCCommandServerRostersRenderingAndExitCode(t *testing.T) {
-	// A server plan with only staged rosters is non-empty and renders cleanly across locales.
 	rosterOnly := GCReport{Server: GCServer{Report: &api.ServerGCReport{
 		DryRun:   true,
 		Projects: []api.ServerGCProject{{Name: "demo", Rosters: api.ServerGCRosters{Rosters: 2, Files: 5, Bytes: 4096}}},
@@ -657,7 +644,6 @@ func TestGCCommandServerRostersRenderingAndExitCode(t *testing.T) {
 		t.Fatalf("rosters-only plan must be non-empty and complete: empty=%v incomplete=%v", rosterOnly.Empty(), rosterOnly.Incomplete())
 	}
 
-	// A server report with Rosters.Kept makes kander gc Incomplete() -> exit 1 and renders gc.kept_roster.
 	f := newGCFixture(t)
 	c := &gcCommand{f: f, server: func(_ context.Context, req api.ServerGCRequest) (api.ServerGCReport, error) {
 		return api.ServerGCReport{

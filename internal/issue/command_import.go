@@ -3,6 +3,7 @@ package issue
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -48,7 +49,7 @@ func newImportCommand(factory func() IssueProvider, stdout, stderr io.Writer) *c
 	addRepoFlag(c, &options.repository)
 	c.Flags().BoolVar(&options.comments, "comments", false, "")
 	command.Checked(c.Flags(), &options.taskType, "type", "", func(value string) error {
-		if !importTaskTypeAllowed(strings.TrimSpace(value)) {
+		if !slices.Contains(board.TaskTypes(), strings.TrimSpace(value)) {
 			return command.Usage("issue.error_invalid_value", "--type", value)
 		}
 		return nil
@@ -84,9 +85,6 @@ func newImportCommand(factory func() IssueProvider, stdout, stderr io.Writer) *c
 	return c
 }
 
-// runImport implements `kander issue import NUMBER`. The command resolves the
-// repository before it touches the network, so a usage or location error never
-// costs an API call.
 func runImport(factory func() IssueProvider, options issueImportOptions, stdout, stderr io.Writer) int {
 	taskType := strings.TrimSpace(options.taskType)
 	language := strings.TrimSpace(options.language)
@@ -124,15 +122,6 @@ func runImport(factory func() IssueProvider, options issueImportOptions, stdout,
 	return 0
 }
 
-func importTaskTypeAllowed(value string) bool {
-	for _, allowed := range board.TaskTypes() {
-		if value == allowed {
-			return true
-		}
-	}
-	return false
-}
-
 func writeImportText(w io.Writer, result ImportResult) {
 	key := "issue.import_created"
 	if result.Existing {
@@ -158,7 +147,6 @@ type issueImportJSON struct {
 	CommentsLoaded bool   `json:"comments_loaded"`
 }
 
-// importView is the result object of kander issue import.
 func importView(result ImportResult) issueImportJSON {
 	return issueImportJSON{
 		TaskID:         result.TaskID,

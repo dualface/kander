@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -13,32 +15,22 @@ import (
 const (
 	issuesRequestTimeout = 60 * time.Second
 	issuesListLimit      = 50
-	// Below this width the overlay switches from list/detail columns to list
-	// and detail pages.
+
 	issuesWideMinWidth = 100
 	issuesMaxWidth     = 140
 	issuesItemLines    = 3
 	issuesListHeader   = 1
-	// issuesIndexInterval throttles the background index refresh of the open
-	// overlay; a takeover session imports its card in another process, so the
-	// list picks the new binding up without a manual refresh.
+
 	issuesIndexInterval = 5 * time.Second
-	// issuesTriageTimeout bounds one takeover request from the overlay. Starting
-	// a container waits for the agent TUI, so the budget is wider than a plain
-	// issue fetch.
+
 	issuesTriageTimeout = 120 * time.Second
 )
 
-// issuesState is the whole state of the issues overlay. The board model is
-// never touched, so closing the overlay leaves selection, scrolling and layout
-// exactly as they were.
 type issuesState struct {
 	state  string
 	label  string
 	search string
 
-	// editing is "" while browsing, or "search" / "label" while the filter
-	// input line is open.
 	editing string
 	input   string
 
@@ -52,49 +44,30 @@ type issuesState struct {
 	selected   int
 	listScroll int
 
-	// index maps a canonical source key to the local card already bound to it.
-	// It is read through pendingWork together with the list; a failed read is
-	// dropped on purpose, because missing markers only hide an "already
-	// imported" hint and never make an import unsafe: the board transaction
-	// stays the authority on duplicates.
 	index issue.Index
-	// indexRefreshedAt is when the index on screen was read. While the overlay
-	// stays open the index is refreshed through the shared tick grid with a
-	// throttle, so a takeover session that imported a card in the background
-	// shows its binding without reopening the overlay.
+
 	indexRefreshedAt time.Time
-	// importing is the overlay hint while import or refinement is in flight.
-	// App.issuesImporting also guards an operation across overlay closure.
+
 	importing bool
 
 	detailNumber  int
 	detail        *issue.IssueSnapshot
 	detailLoading bool
-	// detailFlightSeq is the request sequence of the content request currently
-	// in flight and detailFlightNumber its issue; both are zero while no content
-	// request runs. Only that request may clear the loading state, so the
-	// overlay never starts a second content request in parallel.
+
 	detailFlightSeq    uint64
 	detailFlightNumber int
-	// detailPending is the debounced content target and detailPendingAt when the
-	// selection was made. The request starts on the shared UI tick grid once the
-	// target stayed selected for a full tick.
+
 	detailPending   int
 	detailPendingAt time.Time
-	// detailDigest identifies the content currently on screen, from either the
-	// cache or the network; an unchanged refresh keeps it and the scroll offset.
+
 	detailDigest string
 	detailErr    string
 	detailScroll int
-	// detailView carries the Glamour-rendered detail body. The Bubbles
-	// viewport owns the visible window and clamps every scroll position to the
-	// content height, so the overlay shares the board detail's scrolling model
-	// instead of recomputing it by hand.
+
 	detailView  viewport.Model
 	detailStamp uint64
 	showDetail  bool
-	// detailReload carries a detail number that has to be fetched again after
-	// the list request finishes; pendingWork holds only one task at a time.
+
 	detailReload int
 	renderKey    string
 	renderLines  []string
@@ -103,8 +76,6 @@ type issuesState struct {
 	noticeUntil time.Time
 }
 
-// List and detail request sequences reject replies superseded by newer queries.
-// The separate index sequence controls replacement versus merging of bindings.
 type issuesListResult struct {
 	indexSeq   uint64
 	seq        uint64
@@ -119,16 +90,12 @@ type issuesDetailResult struct {
 	number   int
 	snapshot issue.IssueSnapshot
 	digest   string
-	// changed reports that the fetched content differs from what was on screen
-	// when the request started; updated additionally requires that something was
-	// on screen, so only a real refresh surfaces the visible notice.
+
 	changed bool
 	updated bool
 	err     error
 }
 
-// issuesIndexResult carries one throttled scan. Superseded scans can fill
-// missing bindings, but cannot replace the current index.
 type issuesIndexResult struct {
 	seq   uint64
 	index issue.Index
@@ -158,9 +125,6 @@ func nextIssueState(state string) string {
 	}
 }
 
-// issuesReloadList starts a fresh list request for the current filters. The
-// repository resolution is cached for the session; a failed list keeps the
-// resolved identity so a retry does not have to resolve again.
 func (a *App) issuesReloadList() {
 	st := a.Issues
 	if st == nil {
@@ -180,7 +144,7 @@ func (a *App) issuesReloadList() {
 	cached := a.issuesRepo
 	st.loading = true
 	st.listErr = ""
-	// Keep the busy hint across list reloads and reopened overlays.
+
 	st.importing = a.issuesImporting
 	a.pendingWork = func() any {
 		if provider == nil {
@@ -206,11 +170,6 @@ func (a *App) issuesReloadList() {
 	}
 }
 
-// issuesSelectDetail paints whatever the cache holds for one issue right away
-// and arms the debounced refresh. A selection change calls it, so the content
-// appears without a key press; the request itself starts on the shared tick
-// grid via issuesTick. An in-flight request keeps its flight identity: only its
-// own result clears the loading state.
 func (a *App) issuesSelectDetail(number int) {
 	st := a.Issues
 	if st == nil || number <= 0 {
@@ -229,9 +188,6 @@ func (a *App) issuesSelectDetail(number int) {
 	a.issuesArmDetail(number)
 }
 
-// loadIssueCache reads the machine-local snapshot cache. A missing binding, an
-// unresolved repository and every cache miss report a miss, so the network
-// stays the fallback.
 func (a *App) loadIssueCache(number int) (issue.IssueSnapshot, bool) {
 	loader, repository := a.LoadIssueCache, a.issuesRepository()
 	if loader == nil || repository == nil {
@@ -240,11 +196,6 @@ func (a *App) loadIssueCache(number int) (issue.IssueSnapshot, bool) {
 	return loader(*repository, number)
 }
 
-// issuesArmDetail marks one issue as the debounced content target. A request
-// for the same issue that is still authoritative for the current list stays
-// authoritative; an invalidated request must not swallow the refresh, and a
-// target armed for another issue must not survive the move back, or the next
-// tick would overwrite the detail with that other issue.
 func (a *App) issuesArmDetail(number int) {
 	st := a.Issues
 	if st == nil || number <= 0 {
@@ -260,10 +211,6 @@ func (a *App) issuesArmDetail(number int) {
 	st.detailPendingAt = a.Now()
 }
 
-// issuesTick is the debounce clock of the overlay. It runs on the same UI tick
-// as the board refresh and starts at most one content request: the target has
-// to stay selected for a full tick, and an in-flight request, a list request, an
-// import or a queued background task delays the start instead of stacking up.
 func (a *App) issuesTick() {
 	st := a.Issues
 	if st == nil {
@@ -278,10 +225,6 @@ func (a *App) issuesTick() {
 	a.issuesQueueIndexRefresh()
 }
 
-// issuesQueueIndexRefresh keeps the issue-to-card bindings fresh while the
-// overlay is open. The scan runs on the shared tick grid, at most once per
-// throttle window, and only when no other background task occupies the single
-// slot; a failed scan keeps the index already on screen.
 func (a *App) issuesQueueIndexRefresh() {
 	st := a.Issues
 	loader := a.ImportIndex
@@ -309,8 +252,6 @@ func (a *App) applyIssuesIndex(result issuesIndexResult) {
 	}
 }
 
-// applyIssuesBindingIndex replaces a current scan, while older scans only fill
-// missing bindings. This preserves committed imports without losing other cards.
 func (a *App) applyIssuesBindingIndex(index issue.Index, sequence uint64) {
 	st := a.Issues
 	if st == nil || index == nil {
@@ -331,9 +272,6 @@ func (a *App) applyIssuesBindingIndex(index issue.Index, sequence uint64) {
 	}
 }
 
-// issuesLoadDetail fetches the selected detail with comments; list requests
-// omit comments. queueIssueRefinement requests import comments separately.
-// An in-flight detail request defers the next target to the tick grid.
 func (a *App) issuesLoadDetail(number int) {
 	st := a.Issues
 	if st == nil || number <= 0 {
@@ -378,7 +316,7 @@ func (a *App) issuesLoadDetail(number int) {
 		digest := issue.SnapshotDigest(snapshot)
 		changed := digest != previousDigest
 		if changed && store != nil {
-			// The cache is best effort: a failed write never blocks the view.
+
 			_ = store(snapshot)
 		}
 		return issuesDetailResult{
@@ -433,13 +371,12 @@ func (a *App) applyIssuesDetail(result issuesDetailResult) {
 	st.detailFlightSeq = 0
 	st.detailFlightNumber = 0
 	if result.seq != a.issuesDetailSeq {
-		// A list reload invalidated this request; the current selection owns the
-		// next fetch and the displayed content stays untouched.
+
 		return
 	}
 	if result.err != nil {
 		if st.detail != nil && st.detail.Number == result.number {
-			// The content on screen came from the cache; only the refresh failed.
+
 			a.issuesSetNotice(a.Context.IssuesLoadFailed + ": " + issue.Message(result.err))
 			return
 		}
@@ -470,8 +407,6 @@ func (a *App) issuesRepository() *issue.Repository {
 	return a.issuesRepo
 }
 
-// issuesLocalCard reports the local card bound to one issue. A missing index or
-// an unresolved repository simply means "not known to be imported".
 func (a *App) issuesLocalCard(number int) (issue.LocalCard, bool) {
 	st := a.Issues
 	if st == nil || len(st.index) == 0 || number <= 0 {
@@ -489,15 +424,10 @@ func (a *App) issuesLocalCard(number int) (issue.LocalCard, bool) {
 	return local, ok
 }
 
-// issuesSelectedBound reports whether the issue the user is acting on already
-// has a local card. With no usable selection the answer is false.
 func (a *App) issuesSelectedBound() (issue.LocalCard, bool) {
 	return a.issuesLocalCard(a.issuesSelectedNumber())
 }
 
-// issuesJumpToBoundCard closes the overlay and selects the card bound to the
-// current issue. An unbound selection ignores the key; a missing card keeps
-// the overlay and shows the IssuesImportNoCard notice.
 func (a *App) issuesJumpToBoundCard() {
 	local, ok := a.issuesSelectedBound()
 	if !ok {
@@ -509,8 +439,6 @@ func (a *App) issuesJumpToBoundCard() {
 	a.issuesSetNotice(a.Context.IssuesImportNoCard + ": " + local.TaskID)
 }
 
-// issuesFocusLocalCard moves the board selection onto one card and closes the
-// overlay. The archive column is opened when the card lives there.
 func (a *App) issuesFocusLocalCard(taskID string) bool {
 	if a.selectLocalCard(taskID) {
 		a.closeIssues()
@@ -543,8 +471,6 @@ func (a *App) selectLocalCard(taskID string) bool {
 	return false
 }
 
-// issuesSelectedNumber returns the issue the user is acting on: the open detail
-// on the detail page, otherwise the selected list item.
 func (a *App) issuesSelectedNumber() int {
 	st := a.Issues
 	if st == nil {
@@ -632,9 +558,6 @@ func (a *App) issuesNotice() string {
 	return st.notice
 }
 
-// issuesOpenBrowser builds the URL from the confirmed identity only, validates
-// every part of it and hands it to the platform opener as a direct argv
-// element. A URL from remote content is never trusted.
 func (a *App) issuesOpenBrowser() {
 	number := a.issuesSelectedNumber()
 	repository := a.issuesRepository()
@@ -704,9 +627,7 @@ func (a *App) handleIssuesKey(key string) {
 		number := a.issuesSelectedNumber()
 		if number > 0 {
 			st.showDetail = true
-			// Content the cache already supplied stays on screen; the armed
-			// refresh still runs on the next tick. Only a missing page starts a
-			// request right away.
+
 			if st.detail == nil || st.detail.Number != number {
 				a.issuesLoadDetail(number)
 			}
@@ -769,14 +690,10 @@ func (a *App) handleIssuesKey(key string) {
 	}
 }
 
-// issuesDetailPageActive reports whether the narrow detail page is on screen;
-// only there do the movement keys belong to the detail instead of the list.
 func (a *App) issuesDetailPageActive() bool {
 	return a.Issues != nil && a.Issues.showDetail && !a.issuesLayout().wide
 }
 
-// issuesScrollKeysActive reports whether a page key should scroll an already
-// loaded detail body rather than paging the list.
 func (a *App) issuesScrollKeysActive() bool {
 	st := a.Issues
 	if st == nil || st.detail == nil {
@@ -815,7 +732,6 @@ func (a *App) handleIssuesEditKey(key string) {
 	}
 }
 
-// issuesRefresh reloads the list and, when a detail is open, its snapshot too.
 func (a *App) issuesRefresh() {
 	st := a.Issues
 	if st == nil {
@@ -828,9 +744,6 @@ func (a *App) issuesRefresh() {
 	}
 }
 
-// issuesClearDetail drops the content of the previous selection. The in-flight
-// request and its flight identity stay untouched: only the request that started
-// the loading state may clear it.
 func (a *App) issuesClearDetail() {
 	st := a.Issues
 	if st == nil {
@@ -846,8 +759,6 @@ func (a *App) issuesClearDetail() {
 	st.renderLines = nil
 }
 
-// issuesResetDetail drops the loaded snapshot; used when the result set the
-// snapshot belonged to is replaced.
 func (a *App) issuesResetDetail() {
 	a.issuesClearDetail()
 	st := a.Issues
@@ -893,5 +804,25 @@ func (a *App) handleIssuesMouse(x, y, bstate int) {
 	if mouseLeftDoubleClicked(bstate) {
 		st.showDetail = true
 		a.issuesLoadDetail(st.items[index].Number)
+	}
+}
+
+var openExternalURL = func(target string) error {
+	program, args := browserCommand(target)
+	command := exec.Command(program, args...)
+	if err := command.Start(); err != nil {
+		return err
+	}
+	return command.Process.Release()
+}
+
+func browserCommand(target string) (string, []string) {
+	switch runtime.GOOS {
+	case "darwin":
+		return "open", []string{target}
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", target}
+	default:
+		return "xdg-open", []string{target}
 	}
 }

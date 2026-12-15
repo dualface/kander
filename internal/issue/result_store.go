@@ -6,14 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
+	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/fs"
+	assessment "github.com/dualface/kander/v2/internal/statemachine/issueassessment"
 	rk "github.com/dualface/kander/v2/internal/statemachine/issueresult"
 )
 
@@ -25,7 +26,6 @@ type ResultStore struct {
 	Records   map[string]*ResultRecord `json:"records"`
 }
 
-// resultStore retains the local implementation name for existing callers.
 type resultStore = ResultStore
 
 func resultHash(value any) string {
@@ -36,8 +36,6 @@ func resultHash(value any) string {
 
 func resultError(detail string) error { return NewError(ErrorInvalidQuery, "result", detail) }
 
-// taskKey is the card identity a record's version hashes: the anchor alone,
-// or every member in work order when the record covers several cards.
 func (r *ResultRecord) taskKey(anchor string) string {
 	if len(r.TaskIDs) == 0 {
 		return anchor
@@ -49,8 +47,6 @@ func recordTaskKeyValid(record *ResultRecord, anchor string) bool {
 	return assessmentAccepts(assessment.TaskKey{Legacy: len(record.TaskIDs) == 0, Multiple: len(record.TaskIDs) > 1, FirstAnchor: len(record.TaskIDs) > 0 && record.TaskIDs[0] == anchor})
 }
 
-// withResultStore serializes all local writers, including recovery, for an
-// issue across task worktrees. Persist precedes every remote mutation.
 func withResultStore(ctx context.Context, root string, repository Repository, number int, cardID string, fn func(*resultStore, func() error) error) (err error) {
 	if backend, ok := remoteResultOf(ctx); ok {
 		return withRemoteResultStore(ctx, backend, repository, number, cardID, fn)
@@ -87,7 +83,6 @@ func withResultStore(ctx context.Context, root string, repository Repository, nu
 			return err
 		}
 		if store.TaskID != cardID {
-			// A sibling ID is a usage mistake, not a damaged record: name the anchor.
 			if sets, err := LoadWorkSets(root); err != nil {
 				return err
 			} else if err := siblingCardError(sets[key], cardID); err != nil {
@@ -110,8 +105,6 @@ func withResultStore(ctx context.Context, root string, repository Repository, nu
 
 var resultSHA = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
 
-// ReadResultWork validates the anchor binding and the readiness of the
-// issue's work set, then reads the completion evidence of every member.
 func ReadResultWork(root string, repository Repository, number int, cardID string) (ResultWork, error) {
 	key, err := repository.IssueSourceKey(number)
 	if err != nil {
@@ -125,6 +118,35 @@ func ReadResultWork(root string, repository Repository, number int, cardID strin
 		return readResultEvidence(root, key, repository, number, id, anchor)
 	})
 }
+
+func ReadResultWorkInTransaction(tx *board.Transaction, repository Repository, number int, cardID string) (ResultWork, error) {
+	key, err := repository.IssueSourceKey(number)
+	if err != nil {
+		return ResultWork{}, err
+	}
+	reader := tx.ReadOnly()
+	view, err := reader.CommittedView()
+	if err != nil {
+		return ResultWork{}, err
+	}
+	return readResultWorkView(view, key, cardID, func(id string, anchor bool) (ResultCard, error) {
+		snapshot, err := reader.Snapshot(id)
+		if err != nil {
+			return ResultCard{}, err
+		}
+		return resultEvidence(snapshot, key, repository, number, id, anchor, func(name string) ([]byte, bool, error) {
+			if !snapshot.Entry.IsDirectory() && name != "spec.md" {
+				return nil, false, nil
+			}
+			text, err := reader.Read(id, name)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, false, nil
+			}
+			return []byte(text), err == nil, err
+		})
+	})
+}
+
 func readResultWorkView(view board.Board, key, cardID string, read func(string, bool) (ResultCard, error)) (ResultWork, error) {
 	sets := workSetsFrom(view, indexFrom(view))
 	set, ok := sets[key]
@@ -155,9 +177,6 @@ func readResultWorkView(view board.Board, key, cardID string, read func(string, 
 	return work, nil
 }
 
-// siblingCardError explains a --card that names any non-anchor card bound to
-// the issue, a member sibling or an excluded one, with the anchor's ID; it
-// returns nil for the anchor and for cards outside the work set.
 func siblingCardError(set WorkSet, cardID string) error {
 	if cardID == "" || set.Anchor.TaskID == "" || set.Anchor.TaskID == cardID || !set.Contains(cardID) {
 		return nil
@@ -165,9 +184,6 @@ func siblingCardError(set WorkSet, cardID string) error {
 	return resultError("card " + cardID + " is not the anchor card; use --card " + set.Anchor.TaskID)
 }
 
-// combine derives the work-wide identity. A single-card work keeps the exact
-// identity of the anchor card, so records written before work sets existed
-// stay valid.
 func (w *ResultWork) combine() {
 	if len(w.Cards) == 1 {
 		card := w.Cards[0]
@@ -189,20 +205,14 @@ func (w *ResultWork) combine() {
 }
 
 func uniqueSorted(values []string) []string {
-	sorted := append([]string{}, values...)
-	sort.Strings(sorted)
-	unique := []string{}
-	for _, value := range sorted {
-		if len(unique) == 0 || unique[len(unique)-1] != value {
-			unique = append(unique, value)
-		}
+	if len(values) == 0 {
+		return []string{}
 	}
-	return unique
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
 }
 
-// readResultEvidence reads one complete member. Only the anchor carries the
-// source binding; a sibling is bound through its SOURCE_ISSUE line, which the
-// work set scan already checked.
 func readResultEvidence(root, key string, repository Repository, number int, taskID string, anchor bool) (ResultCard, error) {
 	snapshot, err := board.ReadSnapshot(root, taskID)
 	if err != nil {
@@ -210,6 +220,7 @@ func readResultEvidence(root, key string, repository Repository, number int, tas
 	}
 	return resultEvidence(snapshot, key, repository, number, taskID, anchor, func(name string) ([]byte, bool, error) { return board.ReadCardFile(snapshot.Entry, name) })
 }
+
 func resultEvidence(snapshot board.Snapshot, key string, repository Repository, number int, taskID string, anchor bool, read func(string) ([]byte, bool, error)) (ResultCard, error) {
 	if !workCardOf(snapshot.Entry, snapshot.Text).Complete() {
 		return ResultCard{}, resultError("card " + taskID + " is no longer complete")
@@ -239,19 +250,12 @@ func resultEvidence(snapshot board.Snapshot, key string, repository Repository, 
 	}
 	summary, _ := board.SectionBody(snapshot.Text, "SUMMARY")
 	acceptance, _ := board.SectionBody(snapshot.Text, "ACCEPTANCE_CRITERIA")
-	// Completion documentation determines delivery identity. Implementation is
-	// still provided for verification, but unrelated execution logs add no key.
 	return ResultCard{TaskID: taskID, State: snapshot.Entry.State, Spec: snapshot.Text, Report: string(report),
 		Commits:         uniqueSorted(resultSHA.FindAllString(summary+"\n"+string(report), -1)),
 		EvidenceVersion: resultHash([]string{summary, acceptance, string(report)}),
 		Digest:          resultHash([]string{key, taskID, snapshot.Text, string(report)})}, nil
 }
 
-// resultPending reports whether a ready work set lacks a published or
-// equivalent result for its current completion evidence. It reads the local
-// records without the writer lock: they are replaced atomically and this is
-// only a display hint. Unreadable evidence or records count as pending so the
-// issue still draws attention.
 func resultPending(root string, set WorkSet) bool {
 	key := set.SourceKey
 	evidence := make([]ResultCard, 0, len(set.Siblings)+1)
@@ -312,7 +316,6 @@ func readResult(ctx context.Context, provider ResultProvider, root string, repos
 		return work, remote, resultError("remote identity or state mismatch")
 	}
 	store.IssueID = remote.IssueID
-	// Recheck after network latency; stale state or binding never reaches writes.
 	current, err := readResultWork(ctx, root, repository, number, cardID)
 	if err != nil {
 		return work, remote, err

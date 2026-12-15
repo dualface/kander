@@ -1,10 +1,13 @@
 package terminal
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,7 +18,6 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// errorRule is one parsed errors.gone or errors.meta_missing rule.
 type errorRule struct {
 	exitCode int
 	stream   string
@@ -54,11 +56,18 @@ func parseErrorRule(rule string) (errorRule, error) {
 	}
 }
 
-// matchAny classifies a non-zero exit when any rule matches. The stderr regex
-// sees the trimmed stderr. JSON rules on the same dotted path share one
-// resolved code: the first stream, in the order the rules name the streams,
-// whose output holds a non-empty string there. A code in stderr therefore
-// decides even when stdout carries another one.
+func parseErrorRules(rules []string) ([]errorRule, error) {
+	out := make([]errorRule, 0, len(rules))
+	for _, rule := range rules {
+		parsed, err := parseErrorRule(rule)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, parsed)
+	}
+	return out, nil
+}
+
 func matchAny(rules []errorRule, result probe.Result) bool {
 	codes := map[string]string{}
 	for _, rule := range rules {
@@ -102,12 +111,10 @@ func resolveCode(rules []errorRule, path string, result probe.Result) string {
 	return ""
 }
 
-// goneSignal ends a gone-aware operation with the gone fact.
 type goneSignal struct{ detail string }
 
 func (g *goneSignal) Error() string { return "terminal: pane is gone: " + g.detail }
 
-// execution runs one operation of a declarative backend.
 type execution struct {
 	backend   *DeclarativeBackend
 	ctx       context.Context
@@ -118,16 +125,14 @@ type execution struct {
 	executed  int
 	prevRan   bool
 	prevOK    bool
-	// focus renders unmessaged step failures as focus step diagnostics and
-	// records failures that on_error continued past.
 	focus     bool
 	continued []string
 }
 
 func (b *DeclarativeBackend) newExecution(ctx context.Context, conn Conn, getenv func(string) string, inputs map[string]string) *execution {
-	values := make(map[string]string, len(inputs))
-	for name, value := range inputs {
-		values[name] = value
+	values := maps.Clone(inputs)
+	if values == nil {
+		values = map[string]string{}
 	}
 	return &execution{backend: b, ctx: ctx, conn: conn, getenv: getenv, values: values}
 }
@@ -151,7 +156,6 @@ func (e *execution) valueMap(names []string, extra map[string]string) map[string
 	return out
 }
 
-// expand renders a validated text template.
 func (e *execution) expand(template string, extra map[string]string) string {
 	names, err := process.TemplatePlaceholders(template)
 	if err != nil {
@@ -240,7 +244,6 @@ func (e *execution) render(message *Message, extra map[string]string) string {
 	}
 }
 
-// renderOr renders a declared message, or a catalog default without one.
 func (e *execution) renderOr(message *Message, extra map[string]string, defaultID string, args ...any) string {
 	if message == nil {
 		return config.Text(defaultID, args...)
@@ -248,32 +251,21 @@ func (e *execution) renderOr(message *Message, extra map[string]string, defaultI
 	return e.render(message, extra)
 }
 
-// store replaces a named result, so a later step with the same store name
-// supersedes an earlier attempt (for example a legacy fallback read).
 func (e *execution) store(name string, fields map[string]string) {
 	if name == "" {
 		return
 	}
 	prefix := "step." + name + "."
-	for key := range e.values {
-		if strings.HasPrefix(key, prefix) {
-			delete(e.values, key)
-		}
-	}
+	maps.DeleteFunc(e.values, func(key, _ string) bool { return strings.HasPrefix(key, prefix) })
 	for field, value := range fields {
 		e.values[prefix+field] = value
 	}
 }
 
 func (e *execution) snapshot() map[string]string {
-	out := make(map[string]string, len(e.values))
-	for name, value := range e.values {
-		out[name] = value
-	}
-	return out
+	return maps.Clone(e.values)
 }
 
-// runSteps runs a step list; stop_on_success skips the rest of this list.
 func (e *execution) runSteps(steps []Step) error {
 	for index := range steps {
 		step := &steps[index]
@@ -294,7 +286,6 @@ func (e *execution) runSteps(steps []Step) error {
 	return nil
 }
 
-// stepFailure is a command step that did not succeed.
 type stepFailure struct {
 	kind   ErrorKind
 	cause  error
@@ -326,8 +317,6 @@ func (e *execution) runStep(step *Step) (bool, error) {
 	}
 	argv, err := e.expandArgv(step.Argv)
 	if err != nil {
-		// A rejected runtime value is a failure of this step, so on_error
-		// still decides whether the operation goes on.
 		return false, e.stepFailed(step, &stepFailure{kind: KindExec, cause: err, detail: err.Error()})
 	}
 	ctx := e.ctx
@@ -343,9 +332,7 @@ func (e *execution) runStep(step *Step) (bool, error) {
 		return false, e.stepFailed(step, failure)
 	}
 	stored := map[string]string{"ok": "true", "text": text}
-	for name, value := range fields {
-		stored[name] = value
-	}
+	maps.Copy(stored, fields)
 	e.store(step.Store, stored)
 	if e.goneAware && step.GoneWhen != nil && e.holds(step.GoneWhen) {
 		return false, &goneSignal{detail: e.renderOr(step.Messages.Gone, nil, "terminal.target_reported_gone")}
@@ -358,7 +345,6 @@ func (e *execution) runStep(step *Step) (bool, error) {
 	return step.StopOnSuccess, nil
 }
 
-// wait sleeps for delay unless ctx ends first.
 func wait(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
@@ -370,7 +356,6 @@ func wait(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-// attempt runs the command, repeating it while a poll condition is unmet.
 func (e *execution) attempt(ctx context.Context, step *Step, argv []string) (probe.Result, string, map[string]string, *stepFailure) {
 	var deadline time.Time
 	var interval time.Duration
@@ -425,12 +410,8 @@ func (e *execution) attempt(ctx context.Context, step *Step, argv []string) (pro
 			detail := config.Text("terminal.poll_timed_out", step.Poll.Until)
 			return result, "", nil, &stepFailure{kind: KindExit, result: result, detail: detail}
 		}
-		timer := time.NewTimer(min(interval, remaining))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return result, "", nil, &stepFailure{kind: KindExec, cause: ctx.Err(), result: result, detail: ctx.Err().Error()}
-		case <-timer.C:
+		if err := wait(ctx, min(interval, remaining)); err != nil {
+			return result, "", nil, &stepFailure{kind: KindExec, cause: err, result: result, detail: err.Error()}
 		}
 	}
 }
@@ -465,10 +446,23 @@ func (e *execution) pollSatisfied(poll *Poll, text string) bool {
 	}
 }
 
-// extractOutput applies the output spec through the shared parser. When a
-// json_field output fails, the failure is classified like a JSON API
-// response: not JSON, not an object, or the path missing; a path that holds
-// an object or array yields that sub-document as compact JSON with sorted keys.
+func walkJSONPath(doc any, path string) (any, bool) {
+	keys, err := process.SplitDottedPath(path)
+	if err != nil {
+		return nil, false
+	}
+	for _, key := range keys {
+		object, ok := doc.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if doc, ok = object[key]; !ok {
+			return nil, false
+		}
+	}
+	return doc, true
+}
+
 func extractOutput(spec *process.OutputSpec, result probe.Result) (string, ErrorKind, error) {
 	if spec == nil {
 		return result.Stdout, 0, nil
@@ -489,22 +483,13 @@ func extractOutput(spec *process.OutputSpec, result probe.Result) (string, Error
 	if _, ok := doc.(map[string]any); !ok {
 		return "", KindNotObject, err
 	}
-	keys, splitErr := process.SplitDottedPath(path)
-	if splitErr != nil {
+	value, ok := walkJSONPath(doc, path)
+	if !ok {
 		return "", KindMissingResult, err
 	}
-	for _, key := range keys {
-		object, ok := doc.(map[string]any)
-		if !ok {
-			return "", KindMissingResult, err
-		}
-		if doc, ok = object[key]; !ok {
-			return "", KindMissingResult, err
-		}
-	}
-	switch doc.(type) {
+	switch value.(type) {
 	case map[string]any, []any:
-		encoded, encodeErr := json.Marshal(doc)
+		encoded, encodeErr := json.Marshal(value)
 		if encodeErr != nil {
 			return "", KindInvalidResponse, encodeErr
 		}
@@ -514,8 +499,6 @@ func extractOutput(spec *process.OutputSpec, result probe.Result) (string, Error
 	}
 }
 
-// extractFields applies each field primitive to the output text; a field whose
-// primitive does not match stays absent.
 func extractFields(step *Step, text string) map[string]string {
 	source := process.SourceStdout
 	if step.Output != nil {
@@ -541,7 +524,6 @@ func parseFields(fields map[string]string, source, text string) map[string]strin
 	return out
 }
 
-// stepFailed applies the error classification and on_error policy.
 func (e *execution) stepFailed(step *Step, failure *stepFailure) error {
 	if failure.kind == KindExit && failure.result.Code != 0 {
 		if e.goneAware && matchAny(e.backend.gone, failure.result) {
@@ -561,22 +543,22 @@ func (e *execution) stepFailed(step *Step, failure *stepFailure) error {
 	if e.focus && step.Messages == (StepMessages{}) {
 		return &CommandError{Kind: failure.kind, Message: e.focusDetail(failure), Cause: failure.cause, Code: failure.result.Code, Stderr: failure.result.Stderr}
 	}
+	var message string
 	switch failure.kind {
 	case KindExec:
-		message := failure.cause.Error()
+		message = failure.cause.Error()
 		if step.Messages.Exec != nil {
 			message = e.stepMessage(step.Messages.Exec, failure)
 		}
-		return &CommandError{Kind: KindExec, Message: message, Cause: failure.cause, Code: failure.result.Code, Stderr: failure.result.Stderr}
 	case KindInvalidResponse, KindNotJSON, KindNotObject, KindMissingResult:
-		return &CommandError{Kind: failure.kind, Message: e.stepMessage(step.Messages.forKind(failure.kind), failure), Cause: failure.cause, Code: failure.result.Code, Stderr: failure.result.Stderr}
+		message = e.stepMessage(step.Messages.forKind(failure.kind), failure)
 	default:
-		return &CommandError{Kind: KindExit, Message: e.stepMessage(step.Messages.Exit, failure), Code: failure.result.Code, Stderr: failure.result.Stderr}
+		failure.kind = KindExit
+		message = e.stepMessage(step.Messages.Exit, failure)
 	}
+	return &CommandError{Kind: failure.kind, Message: message, Cause: failure.cause, Code: failure.result.Code, Stderr: failure.result.Stderr}
 }
 
-// focusDetail renders a failed focus step as "<subcommand>: <detail>",
-// preferring the run error, then stderr, then stdout, then the exit status.
 func (e *execution) focusDetail(failure *stepFailure) string {
 	subcommand := ""
 	if len(failure.argv) > 0 {
@@ -588,17 +570,9 @@ func (e *execution) focusDetail(failure *stepFailure) string {
 	if failure.kind != KindExit || failure.result.Code == 0 {
 		return subcommand + failure.detail
 	}
-	detail := strings.TrimSpace(failure.result.Stderr)
-	if detail == "" {
-		detail = strings.TrimSpace(failure.result.Stdout)
-	}
-	if detail == "" {
-		detail = failure.detail
-	}
-	return subcommand + detail
+	return subcommand + cmp.Or(strings.TrimSpace(failure.result.Stderr), strings.TrimSpace(failure.result.Stdout), failure.detail)
 }
 
-// stepMessage renders a step message, or the raw detail without one.
 func (e *execution) stepMessage(message *Message, failure *stepFailure) string {
 	if message == nil {
 		return failure.detail
@@ -606,8 +580,6 @@ func (e *execution) stepMessage(message *Message, failure *stepFailure) string {
 	return e.render(message, e.failureNames(failure))
 }
 
-// runOp runs the steps, candidates and rows of an operation and returns its
-// result fields.
 func (e *execution) runOp(op Op) (map[string]string, error) {
 	if err := e.runSteps(op.Steps); err != nil {
 		return nil, err
@@ -618,9 +590,7 @@ func (e *execution) runOp(op Op) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		for key, value := range picked {
-			result[key] = value
-		}
+		maps.Copy(result, picked)
 	}
 	for key, template := range op.Result {
 		result[key] = e.expand(template, nil)
@@ -652,15 +622,12 @@ func (e *execution) runCandidates(candidates *Candidates) (map[string]string, er
 	return nil, e.runSteps(candidates.Fallback)
 }
 
-// rowTexts splits the stored output into rows: non-blank lines, or the
-// elements of a JSON array re-encoded as compact JSON with sorted keys, so
-// field primitives see one deterministic text per row.
 func (e *execution) rowTexts(rows *Rows) ([]string, error) {
 	text := e.values["step."+rows.From+".text"]
 	path, isArray := strings.CutPrefix(rows.Split, "json_array:")
 	if !isArray {
 		var out []string
-		for _, line := range strings.Split(text, "\n") {
+		for line := range strings.SplitSeq(text, "\n") {
 			if strings.TrimSpace(line) != "" {
 				out = append(out, line)
 			}
@@ -671,16 +638,9 @@ func (e *execution) rowTexts(rows *Rows) ([]string, error) {
 	if err := json.Unmarshal([]byte(text), &doc); err != nil {
 		return nil, &probe.Error{Message: e.renderOr(rows.Messages.Missing, nil, "terminal.rows_missing")}
 	}
-	keys, err := process.SplitDottedPath(path)
-	if err != nil {
-		return nil, &probe.Error{Message: e.renderOr(rows.Messages.Missing, nil, "terminal.rows_missing")}
-	}
-	for _, key := range keys {
-		object, _ := doc.(map[string]any)
-		doc = object[key]
-	}
-	elements, ok := doc.([]any)
-	if !ok {
+	value, ok := walkJSONPath(doc, path)
+	elements, isSlice := value.([]any)
+	if !ok || !isSlice {
 		return nil, &probe.Error{Message: e.renderOr(rows.Messages.Missing, nil, "terminal.rows_missing")}
 	}
 	out := make([]string, len(elements))
@@ -694,8 +654,7 @@ func (e *execution) rowTexts(rows *Rows) ([]string, error) {
 	return out, nil
 }
 
-// matchRows validates every row and returns the results of the matching rows.
-func (e *execution) matchRows(rows *Rows) ([]map[string]string, error) {
+func (e *execution) scanRows(rows *Rows, filter func(fields map[string]string) bool) ([]map[string]string, error) {
 	texts, err := e.rowTexts(rows)
 	if err != nil {
 		return nil, err
@@ -720,7 +679,10 @@ func (e *execution) matchRows(rows *Rows) ([]map[string]string, error) {
 		if !e.holds(rows.Match) {
 			continue
 		}
-		result := map[string]string{}
+		if filter != nil && !filter(fields) {
+			continue
+		}
+		result := make(map[string]string, len(rows.Result))
 		for key, template := range rows.Result {
 			result[key] = e.expand(template, nil)
 		}
@@ -732,12 +694,7 @@ func (e *execution) matchRows(rows *Rows) ([]map[string]string, error) {
 	return matches, nil
 }
 
-// uniqueRow requires exactly one matching row (reverse lookup).
-func (e *execution) uniqueRow(rows *Rows) (map[string]string, error) {
-	matches, err := e.matchRows(rows)
-	if err != nil {
-		return nil, err
-	}
+func (e *execution) uniqueMatch(rows *Rows, matches []map[string]string) (map[string]string, error) {
 	switch len(matches) {
 	case 1:
 		return matches[0], nil
@@ -747,6 +704,49 @@ func (e *execution) uniqueRow(rows *Rows) (map[string]string, error) {
 		count := strconv.Itoa(len(matches))
 		return nil, &MatchError{Matches: len(matches), Cause: &probe.Error{Message: e.renderOr(rows.Messages.Ambiguous, map[string]string{"count": count}, "terminal.ambiguous_match", count)}}
 	}
+}
+
+func jsonRegexParts(parse string) (path, pattern string, scoped bool) {
+	body, scoped := strings.CutPrefix(parse, "json_regex:")
+	if scoped {
+		path, pattern, _ = strings.Cut(body, ":")
+	}
+	return path, pattern, scoped
+}
+
+func validateFieldParser(parse string) error {
+	path, pattern, scoped := jsonRegexParts(parse)
+	if scoped {
+		if err := process.ValidateTerminalOutput(process.OutputSpec{Source: process.SourceStdout, Parse: "json_field:" + path}); err != nil {
+			return err
+		}
+		parse = "regex:" + pattern
+	}
+	return process.ValidateTerminalOutput(process.OutputSpec{Source: process.SourceStdout, Parse: parse})
+}
+
+func parseJSONRegex(path, pattern, text string) (string, error) {
+	parts, err := process.SplitDottedPath(path)
+	if err != nil {
+		return "", err
+	}
+	value := json.RawMessage(text)
+	for _, part := range parts {
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(value, &object); err != nil {
+			return "", err
+		}
+		value = object[part]
+		if len(value) == 0 {
+			value = json.RawMessage("null")
+			break
+		}
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, value); err != nil {
+		return "", fmt.Errorf("JSON field %s: %w", path, err)
+	}
+	return process.ParseTerminalOutput(process.OutputSpec{Source: process.SourceStdout, Parse: "regex:" + pattern}, compact.String())
 }
 
 func isGone(err error) (*goneSignal, bool) {

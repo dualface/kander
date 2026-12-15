@@ -3,7 +3,6 @@ package launch
 import (
 	"cmp"
 	"context"
-	"os"
 	"reflect"
 	"time"
 	"unicode/utf8"
@@ -16,16 +15,19 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// NotifyRemote submits a generation-bound request to the owning worker. Its
-// result is a queued proposal, never an assertion of business acceptance.
+func ValidateTimeout(timeout float64, command string) error {
+	return validateLivenessTimeout(timeout, command)
+}
+
+func ReadMessage(message string, messageSet bool, messageFile, command string) (string, error) {
+	return readTaskMessage(message, messageSet, messageFile, command)
+}
+
 func NotifyRemote(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions) (api.CollabRequest, error) {
 	out, _, err := notifyRemoteForExecution(task, message, messageFile, pane, messageSet, timeout, options, "")
 	return out, err
 }
 
-// notifyRemoteForExecution queues a request. With expectedExecution set, the card's claim must be
-// that execution before anything is read or sent, and generation is the generation of that
-// claim, so the caller can check that the request it gets back targets it.
 func notifyRemoteForExecution(task, message, messageFile, pane string, messageSet bool, timeout float64, options DispatchOptions, expectedExecution string) (out api.CollabRequest, generation uint64, err error) {
 	out, err = notifyRemoteRequest(task, message, messageFile, pane, messageSet, timeout, options, expectedExecution, &generation)
 	return out, generation, err
@@ -53,19 +55,13 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	if err != nil {
 		return out, err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return out, err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	session, err := remote.Open(ctx, cfg, cwd)
+	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
 	if err != nil {
 		return out, err
 	}
-	operationCtx, finishOperation := session.OperationContext(ctx)
 	defer finishOperation()
-	ctx = operationCtx
 	card, err := session.Project.Show(ctx, task)
 	if err != nil {
 		return out, err
@@ -129,9 +125,6 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 			return out, err
 		}
 	}
-	// A replay above returned the request that exists. A new one is refused for an execution no
-	// message can reach, before a dispatch ID is chosen or the dispatch input is completed. A
-	// caller that names the execution it expects queues for a successor it just started.
 	if expectedExecution == "" {
 		record, err := currentExecutionRecord(ctx, session, card.TaskID)
 		if err != nil {
@@ -182,10 +175,6 @@ func notifyRemoteRequest(task, message, messageFile, pane string, messageSet boo
 	return session.SendRequest(ctx, key, card.TaskID, request, logical)
 }
 
-// checkNotifyRoundShape refuses a new dispatch proposal whose evidence does not match its
-// effective kind before anything is sent, so the refusal leaves no request and no stored
-// refusal under the dispatch ID. Replays return before this check: a same-ID retry may omit
-// --kind and --evidence-file. Unknown kinds pass here and are refused by api.DispatchRequestKind.
 func checkNotifyRoundShape(kind string, evidence board.DispatchEvidence) error {
 	effective := cmp.Or(kind, "fix")
 	if board.CheckDispatchEvidenceShape(effective, evidence) == nil {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
-	"github.com/dualface/kander/v2/internal/install"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
 )
@@ -37,10 +36,6 @@ func agentLabels() map[string]string {
 
 func currentPaths() (config.InstallPaths, error) {
 	return config.CurrentInstallPaths()
-}
-
-func rulesEntry(paths config.InstallPaths) string {
-	return install.RulesEntry(paths)
 }
 
 func lookPath(name string) string {
@@ -89,10 +84,7 @@ func findAgents(configs ...*config.Config) map[string]agentState {
 	for _, name := range config.ReviewAgentNames() {
 		reviewSet[name] = struct{}{}
 	}
-	// Each probe runs a `--version` subprocess with its own timeout, so the
-	// agents are probed concurrently: one slow CLI no longer serializes the
-	// wait. The fan-out is bounded by config.AgentNames, and each goroutine
-	// writes only its own slot, so no mutex is needed.
+
 	names := config.AgentNames()
 	states := make([]agentState, len(names))
 	var wg sync.WaitGroup
@@ -109,7 +101,6 @@ func findAgents(configs ...*config.Config) map[string]agentState {
 	return agents
 }
 
-// probeAgent resolves one agent's executables and versions it.
 func probeAgent(name string, reviewSet map[string]struct{}) agentState {
 	def := config.AgentFor(name)
 	program, _ := config.ResolveAgentProgram(def)
@@ -149,7 +140,6 @@ func reviewGatePresent() (bool, string) {
 	)
 }
 
-// reviewerState keeps execution wrappers out of reviewer availability decisions.
 func reviewerState(state agentState) agentState {
 	if state.reviewer != nil {
 		return *state.reviewer

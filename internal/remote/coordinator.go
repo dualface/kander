@@ -1,16 +1,21 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 )
@@ -24,10 +29,7 @@ func (s *Session) AcquireCoordinator(ctx context.Context, request board.Coordina
 	if err != nil {
 		return api.GroupGrant{}, err
 	}
-	execution := os.Getenv(EnvCoordinatorExecutionID)
-	if execution == "" {
-		execution = os.Getenv(EnvExecutionID)
-	}
+	execution := cmp.Or(os.Getenv(EnvCoordinatorExecutionID), os.Getenv(EnvExecutionID))
 	bound := execution != ""
 	if execution == "" {
 		execution = NewExecutionID()
@@ -48,8 +50,7 @@ func (s *Session) AcquireCoordinator(ctx context.Context, request board.Coordina
 	if view.Claim != nil {
 		input.ExpectedGeneration = view.Claim.Generation
 	}
-	// The first group claim of a group fixes its branch snapshot from the
-	// policy; a stale revision is refreshed and the same key sent once more.
+
 	key := client.NewKey()
 	var grant api.GroupGrant
 	err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
@@ -70,6 +71,7 @@ func (s *Session) AcquireCoordinator(ctx context.Context, request board.Coordina
 	}
 	return grant, nil
 }
+
 func (s *Session) CoordinatorAuthority(group string, tasks []string) (client.Claim, error) {
 	credential, found, err := s.CoordinatorCredential(group)
 	if err != nil {
@@ -89,16 +91,8 @@ func (s *Session) CoordinatorAuthority(group string, tasks []string) (client.Cla
 	return *proof, nil
 }
 
-// maxLostReason bounds the reason of a lost lease quoted in a refusal; the
-// server accepts up to 4096 bytes.
 const maxLostReason = 200
 
-// refuseEndedCoordinator refuses a claim of a bound coordinator execution
-// whose own lease ended, after the group view was read and before a claim
-// request is sent. The service refuses the
-// same execution anyway, and a grant of a new generation could not be stored:
-// a released execution has a tombstone, and a credential never changes its
-// generation. Each ending gets its own text and next step.
 func (s *Session) refuseEndedCoordinator(group, execution string, view api.GroupView, credential Credential, found bool) error {
 	refuse := func(id string, args ...any) error {
 		return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text(id, args...)}
@@ -129,8 +123,6 @@ func (s *Session) refuseEndedCoordinator(group, execution string, view api.Group
 	return nil
 }
 
-// lostReasonText folds a reason onto one line and cuts it to a length that
-// fits a refusal.
 func lostReasonText(reason string) string {
 	reason = strings.Join(strings.Fields(reason), " ")
 	if runes := []rune(reason); len(runes) > maxLostReason {
@@ -139,10 +131,6 @@ func lostReasonText(reason string) string {
 	return reason
 }
 
-// heldClaimError explains a refused claim of an execution that holds its lease.
-// The checkpoint kernel refuses a changed request because the lease token of
-// this generation is the same, so the holder needs no claim at all. The code
-// stays as the service sent it.
 func heldClaimError(err error, proof *client.Claim, group, execution string) error {
 	var refused *api.Error
 	if proof == nil || !errors.As(err, &refused) || refused.Code != api.CodeBoardRejected || refused.BoardCode != "board.coordinator_conflict" {
@@ -151,4 +139,115 @@ func heldClaimError(err error, proof *client.Claim, group, execution string) err
 	held := *refused
 	held.Message = config.Text("remote.coordinator_claim_already_held", execution, group, proof.Generation, refused.Message)
 	return &held
+}
+
+func NewGuardWriteCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:  "guard-write <path>",
+		Args: command.Args(1, 1),
+		RunE: func(_ *cobra.Command, args []string) error { return runGuardWrite(args[0]) },
+	}
+}
+
+func runGuardWrite(target string) error {
+
+	cfg, err := config.Load(true)
+	if err != nil {
+		return fail(err)
+	}
+	path, err := filepath.Abs(target)
+	if err != nil {
+		return fail(err)
+	}
+
+	if cfg.Project.Name == "" {
+		return allowWrite(path)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fail(err)
+	}
+	legacy := filepath.Join(ProjectDir(cwd), "kanban")
+	rel, err := filepath.Rel(legacy, path)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return fail(errors.New(config.Text("remote.guard_service_documents")))
+	}
+
+	execution := os.Getenv(EnvExecutionID)
+	if execution == "" {
+		return allowWrite(path)
+	}
+	serverURL := config.ServerURL(cfg)
+	credentials, err := guardTaskCredentials(execution, config.ProjectIDForName(cfg.Project.Name), serverURL)
+	if err != nil {
+		return fail(err)
+	}
+
+	if len(credentials) == 0 {
+		return allowWrite(path)
+	}
+	for _, credential := range credentials {
+		if credential.Lost {
+			return fail(guardExecutionLost(credential))
+		}
+	}
+	ctx, cancel := commandContext()
+	defer cancel()
+	session, err := Open(ctx, cfg, cwd)
+	if err != nil {
+		return fail(guardServiceFailure(err, credentials[0], serverURL))
+	}
+	operationCtx, finishOperation := session.OperationContext(ctx)
+	defer finishOperation()
+
+	for _, credential := range credentials {
+		if err := session.checkExecution(operationCtx, credential); err != nil {
+			return fail(guardServiceFailure(err, credential, serverURL))
+		}
+	}
+	return allowWrite(path)
+}
+
+func guardTaskCredentials(execution, projectID, serverURL string) ([]Credential, error) {
+	home, err := Home()
+	if err != nil {
+		return nil, err
+	}
+	clientID, err := existingClientID(home)
+	if err != nil || clientID == "" {
+		return nil, err
+	}
+	all, err := Credentials(home)
+	if err != nil {
+		return nil, err
+	}
+	var matched []Credential
+	for _, credential := range all {
+		if credential.ExecutionID == execution && credential.ResourceKind == "" && credential.ProjectID == projectID && credential.ServerURL == serverURL && credential.ClientID == clientID {
+			matched = append(matched, credential)
+		}
+	}
+	slices.SortFunc(matched, func(a, b Credential) int { return cmp.Compare(a.TaskID, b.TaskID) })
+	return matched, nil
+}
+
+func guardExecutionLost(credential Credential) error {
+	if reason := lostReasonText(credential.LostReason); reason != "" {
+		return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.guard_execution_lost_reason", credential.TaskID, credential.ExecutionID, reason)}
+	}
+	return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text("remote.guard_execution_lost", credential.TaskID, credential.ExecutionID)}
+}
+
+func guardServiceFailure(err error, credential Credential, serverURL string) error {
+	if !unreachable(err) {
+		return err
+	}
+	return &command.Failure{Code: CodeUnreachable, Message: config.Text("remote.guard_execution_unconfirmed", credential.TaskID, credential.ExecutionID, serverURL), Err: err}
+}
+
+func allowWrite(path string) error {
+	if command.JSON() {
+		return emitResult(guardResult{Path: path, Allowed: true})
+	}
+	return nil
 }

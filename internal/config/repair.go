@@ -1,17 +1,12 @@
 package config
 
 import (
-	"encoding/json"
 	"maps"
-	"path/filepath"
-	"reflect"
-	"strings"
-	"time"
+	"slices"
 
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// RepairResult records what doctor changed in the on-disk config, without holding any config value.
 type RepairResult struct {
 	Path       string
 	BackupPath string
@@ -19,8 +14,6 @@ type RepairResult struct {
 	Changed    bool
 }
 
-// Repair fixes the schema, then calls adjust for environment-dependent choices, and backs up and atomically saves once validation passes.
-// A plain Load never repairs; a read failure leaves the file untouched, and a config that is already valid and needs no adjustment is not rewritten.
 func Repair(adjust func(*Config)) (*Config, RepairResult, error) {
 	path, err := ConfigPath()
 	result := RepairResult{Path: path}
@@ -38,11 +31,7 @@ func Repair(adjust func(*Config)) (*Config, RepairResult, error) {
 
 func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) {
 	result := RepairResult{Path: path}
-	abs, err := lexicalAbsolute(path)
-	if err != nil {
-		return nil, result, err
-	}
-	anchor, err := volumeAnchor(abs)
+	abs, anchor, err := resolveFileAnchor(path)
 	if err != nil {
 		return nil, result, err
 	}
@@ -50,63 +39,57 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 	if err != nil {
 		return nil, result, err
 	}
-	raw, _ := decodeJSON(data)
-	// Broken JSON is never guessed at; a parseable object keeps every legal setting field by field.
-	if !json.Valid(data) {
-		raw = nil
+	var origTree *jsonTree
+	if exists {
+		if parsed, parseErr := parseJSONTree(data); parseErr == nil {
+			origTree = parsed
+		}
 	}
-	// Repair works on the settings this version knows. What it ignores stays in the
-	// file: encodeConfigKeeping writes it back, and the comparison below counts it as kept.
+
 	var kept []Ignored
-	var foldedProvided map[string]any
-	if obj, ok := raw.(map[string]any); ok {
-		kept = ignoredOfDocument(obj)
-		foldedProvided = cloneRawObjectDeep(obj)
-		DropRetiredKeys(foldedProvided)
-		FoldLegacyExecutionTierKeys(foldedProvided)
+	var foldedTree *jsonTree
+	if origTree != nil && origTree.kind == '{' {
+		kept = ignoredOfTree(origTree)
+		foldedTree = origTree.clone()
+		dropRetiredTreeKeys(foldedTree)
+		foldLegacyExecutionTierTreeKeys(foldedTree)
 	}
-	cfg, err := repairValues(raw)
+	cfg, err := repairValuesTree(origTree)
 	if err != nil {
 		return nil, result, err
 	}
 	beforeAgents := maps.Clone(cfg.KanbanAgents)
-	beforeModels := cloneKanbanModels(cfg.Models.Kanban)
+	beforeModels := cloneNested(cfg.Models.Kanban)
 	if adjust != nil {
 		adjust(cfg)
 	}
-	payload, err := encodeConfigKeeping(cfg, kept)
+	outTree, err := encodeConfigKeepingTree(cfg, kept)
 	if err != nil {
 		return nil, result, err
 	}
-	if exists && foldedProvided != nil {
-		payload, err = preserveExplicitExecutionKeys(payload, foldedProvided, beforeAgents, cfg.KanbanAgents, beforeModels, cfg.Models.Kanban)
-		if err != nil {
-			return nil, result, err
-		}
+	if exists && foldedTree != nil {
+		preserveExplicitExecutionKeysTree(outTree, foldedTree, beforeAgents, cfg.KanbanAgents, beforeModels, cfg.Models.Kanban)
 	}
-	if _, err := ValidateJSON(payload); err != nil {
+	if _, err := Validate(outTree.toAny()); err != nil {
 		return nil, result, err
 	}
-	normalized, err := decodeJSON(payload)
-	if err != nil {
-		return nil, result, err
-	}
-	if exists && reflect.DeepEqual(raw, normalized) {
+	if exists && origTree.equal(outTree) {
 		return cfg, result, nil
 	}
+	payload, err := outTree.formatIndent()
+	if err != nil {
+		return nil, result, err
+	}
 	if exists {
-		backup := abs + ".bak." + time.Now().UTC().Format("20060102T150405.000000000")
-		if err := fs.WriteTextAtomicInherited(anchor, backup, string(data), false); err != nil {
+		backup, err := writeBackupAt(anchor, abs, data)
+		if err != nil {
 			return nil, result, err
 		}
 		result.BackupPath = backup
 	}
-	// Directory creation and permission behavior follow Save; no legacy config migration or private permission check is introduced.
-	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(abs)); err != nil {
-		return nil, result, wrapSaveError(path, err)
-	}
-	if err := fs.WriteTextAtomicInherited(anchor, abs, string(payload), true); err != nil {
-		return nil, result, wrapSaveError(path, err)
+
+	if err := writeTextAtomicAt(path, string(payload), true); err != nil {
+		return nil, result, err
 	}
 	result.Created = !exists
 	result.Changed = true
@@ -114,52 +97,69 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 }
 
 func repairValues(raw any) (*Config, error) {
+	var tree *jsonTree
+	if obj, ok := asObject(raw); ok {
+		var err error
+		tree, err = treeFromObject(obj)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return repairValuesTree(tree)
+}
+
+func repairValuesTree(origTree *jsonTree) (*Config, error) {
 	defaults := DefaultConfig()
-	// doctor defaults to English when the config names no valid language.
+
 	defaults.Language = "en"
 	if lang := CLILanguage(); contains(Languages, lang) {
 		defaults.Language = lang
 	}
-	provided, ok := asObject(raw)
-	if ok {
-		// Clone so later review_stages backfill cannot alias the raw map that
-		// repairAt compares against the encoded result to decide whether to write.
-		provided = cloneRawObjectDeep(provided)
-		DropRetiredKeys(provided)
+	var providedTree *jsonTree
+	if origTree != nil && origTree.kind == '{' {
+		providedTree = origTree.clone()
+		dropRetiredTreeKeys(providedTree)
 	}
-	// A missing agent_language follows the interface language the config will end up with, so a Chinese
-	// config repaired by doctor keeps talking Chinese instead of picking up doctor's English default.
-	if lang, err := validateChoice(provided["language"], Languages, "language"); err == nil {
-		defaults.AgentLanguage = DefaultAgentLanguage(lang)
+
+	if langNode, ok := providedTree.get("language"); ok {
+		if lang, err := validateChoice(langNode.toAny(), Languages, "language"); err == nil {
+			defaults.AgentLanguage = DefaultAgentLanguage(lang)
+		} else {
+			defaults.AgentLanguage = DefaultAgentLanguage(defaults.Language)
+		}
 	} else {
 		defaults.AgentLanguage = DefaultAgentLanguage(defaults.Language)
 	}
-	if raw, ok := provided["agents"]; ok {
-		hostSettings, err := agentHostEntries(raw)
+	if rawAgents, ok := providedTree.get("agents"); ok {
+		hostSettings, err := agentHostEntries(rawAgents.toAny())
 		if err != nil {
 			return nil, err
 		}
 		defaults.Agents = hostSettings
 	}
-	if rawReviewers, ok := asObject(provided["reviewers"]); ok {
-		normalized, normErr := NormalizeReviewers(rawReviewers)
-		if normErr != nil {
-			// Fall back to the raw object so a flat legacy map is still scanned.
-			normalized = rawReviewers
+	if rawReviewers, ok := providedTree.get("reviewers"); ok && rawReviewers.kind == '{' {
+		normWrap := newObjectTree()
+		normWrap.setKey("reviewers", rawReviewers.clone())
+		normalized := rawReviewers
+		if reviewersSpec.normalizeTreeField(normWrap) == nil {
+			if sec, ok := normWrap.get("reviewers"); ok && sec.kind == '{' {
+				normalized = sec
+			}
 		}
 		for _, scale := range TaskScales {
-			roles, _ := asObject(normalized[scale])
+			roles, hasRoles := normalized.get(scale)
+			hasRoles = hasRoles && roles.kind == '{'
 			for _, role := range historicalReviewRoles {
 				agent := ""
-				if roles != nil {
-					agent, _ = roles[role].(string)
+				if hasRoles {
+					agent, _ = roles.stringAt(role)
 				}
 				if agent == "" {
-					agent, _ = rawReviewers[role].(string)
+					agent, _ = rawReviewers.stringAt(role)
 				}
 				if agent != "" && HasAgent(agent) && !HasReviewTemplate(agent) {
 					path := "reviewers." + role
-					if roles != nil {
+					if hasRoles {
 						path = "reviewers." + scale + "." + role
 					}
 					return nil, configErrorf("config.reviewer_missing_template", path, agent)
@@ -167,38 +167,32 @@ func repairValues(raw any) (*Config, error) {
 			}
 		}
 	}
-	if agent, err := validateAgentRef(provided["kanban_agent"], AgentNames(), "kanban_agent"); err == nil {
-		defaults.KanbanAgent = agent
-		for _, tier := range ExecutionTiers {
-			defaults.KanbanAgents[tier] = agent
+	if kaNode, ok := providedTree.get("kanban_agent"); ok {
+		if agent, err := validateAgentRef(kaNode.toAny(), AgentNames(), "kanban_agent"); err == nil {
+			defaults.KanbanAgent = agent
+			for _, tier := range ExecutionTiers {
+				defaults.KanbanAgents[tier] = agent
+			}
 		}
 	}
-	data, err := encodeConfig(defaults)
+	root, err := DocumentFromConfig(defaults)
 	if err != nil {
 		return nil, err
 	}
-	decoded, err := decodeJSON(data)
-	if err != nil {
-		return nil, err
+	if providedTree != nil {
+		reviewStagesSpec.fillMissingScalesTree(providedTree)
+		reviewersSpec.fillMissingScalesTree(providedTree)
+		foldLegacyReviewRoleTreeKeys(providedTree)
+		foldLegacyExecutionTierTreeKeys(providedTree)
 	}
-	root, _ := asObject(decoded)
-	fillMissingReviewStageScales(provided)
-	fillMissingReviewerScales(provided)
-	FoldLegacyReviewRoleKeys(provided)
-	FoldLegacyExecutionTierKeys(provided)
+	provided := providedTree.objectMap()
 	seedOmittedSections(root, provided)
 	recoverConfigFields(root, provided, root)
 	keepSharedKanbanModels(root, provided)
 	fillMissingChatRaw(root, provided)
-	cfg, err := Validate(root)
-	if err != nil {
-		return nil, err
-	}
-	return cfg, nil
+	return Validate(root)
 }
 
-// keepSharedKanbanModels clears the default size models that recovery left beside
-// a saved legacy shared model; see sharedOnlyModelKeys.
 func keepSharedKanbanModels(root, provided map[string]any) {
 	models, _ := asObject(provided["models"])
 	saved, _ := asObject(models["kanban"])
@@ -208,8 +202,7 @@ func keepSharedKanbanModels(root, provided map[string]any) {
 	for agent, raw := range saved {
 		entry, _ := asObject(raw)
 		target, ok := asObject(repaired[agent])
-		// An agent without a shared model field ignores the saved key. Only the
-		// defaults tell: recovery copies the saved key into root either way.
+
 		if _, shared := defaults[agent]["model"]; !ok || !shared {
 			continue
 		}
@@ -219,40 +212,15 @@ func keepSharedKanbanModels(root, provided map[string]any) {
 	}
 }
 
-// omittedSections lists the JSON names of the Config sections whose encoding drops
-// an empty value, so the encoded defaults carry no key for them. agents is left out:
-// repairValues restores it from its own entries.
-var omittedSections = func() []string {
-	typ := reflect.TypeOf(Config{})
-	var names []string
-	for i := 0; i < typ.NumField(); i++ {
-		name, ok := jsonName(typ.Field(i))
-		if !ok || name == "agents" {
-			continue
-		}
-		_, options, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
-		if strings.Contains(options, "omitzero") || strings.Contains(options, "omitempty") {
-			names = append(names, name)
-		}
-	}
-	return names
-}()
-
-// seedOmittedSections gives root an empty object for each omitted section that the
-// file holds as an object. recoverConfigFields only revisits keys root already has,
-// so without the seed a valid server or project binding is dropped. With the seed
-// it first tries the file's whole section; when that fails validation the section
-// falls back to the empty object, which the encoding omits. A section with several
-// known keys therefore keeps its valid keys only if every key is valid.
 func seedOmittedSections(root, provided map[string]any) {
-	for _, name := range omittedSections {
+	for _, name := range omittedConfigSections {
 		if _, present := root[name]; present {
 			continue
 		}
 		if _, ok := asObject(provided[name]); ok {
 			section := map[string]any{}
 			if name == "combined_review" {
-				// Recover either valid scale even when the other fails validation.
+
 				for _, scale := range TaskScales {
 					section[scale] = map[string]any{}
 				}
@@ -262,59 +230,8 @@ func seedOmittedSections(root, provided map[string]any) {
 	}
 }
 
-// fillMissingReviewerScales copies the present scale onto a missing one so
-// doctor preserves a one-sided reviewers object instead of replacing the gap
-// with defaults. Both missing keeps the encoded defaults.
-func fillMissingReviewerScales(provided map[string]any) {
-	raw, exists := provided["reviewers"]
-	if !exists {
-		return
-	}
-	normalized, err := NormalizeReviewers(raw)
-	if err != nil {
-		return
-	}
-	large, hasLarge := asObject(normalized["large"])
-	small, hasSmall := asObject(normalized["small"])
-	switch {
-	case hasLarge && !hasSmall:
-		normalized["small"] = cloneRawObject(large)
-	case hasSmall && !hasLarge:
-		normalized["large"] = cloneRawObject(small)
-	}
-	provided["reviewers"] = normalized
-}
-
-// fillMissingReviewStageScales copies the present scale onto a missing one so
-// doctor preserves a one-sided review_stages object instead of replacing the
-// gap with defaults. Both missing keeps the encoded defaults.
-func fillMissingReviewStageScales(provided map[string]any) {
-	raw, exists := provided["review_stages"]
-	if !exists {
-		return
-	}
-	normalized, err := NormalizeReviewStages(raw)
-	if err != nil {
-		return
-	}
-	large, hasLarge := asObject(normalized["large"])
-	small, hasSmall := asObject(normalized["small"])
-	switch {
-	case hasLarge && !hasSmall:
-		normalized["small"] = cloneRawObject(large)
-	case hasSmall && !hasLarge:
-		normalized["large"] = cloneRawObject(small)
-	}
-	provided["review_stages"] = normalized
-}
-
-// A wholly valid section is accepted as is; otherwise it is restored key by key from the default schema, and validation always goes through Validate.
 func recoverConfigFields(target, provided, root map[string]any) {
-	keys := make([]string, 0, len(target))
-	for key := range target {
-		keys = append(keys, key)
-	}
-	for _, key := range sorted(keys) {
+	for _, key := range slices.Sorted(maps.Keys(target)) {
 		value, exists := provided[key]
 		if !exists {
 			continue
@@ -333,80 +250,52 @@ func recoverConfigFields(target, provided, root map[string]any) {
 	}
 }
 
-func cloneKanbanModels(src map[string]map[string]string) map[string]map[string]string {
-	if src == nil {
-		return nil
-	}
-	out := make(map[string]map[string]string, len(src))
-	for agent, entry := range src {
-		out[agent] = maps.Clone(entry)
-	}
-	return out
-}
-
-// preserveExplicitExecutionKeys keeps repaired execution tier keys explicit only
-// where the folded input already declared them or an adjust callback changed them.
-// Materializing default-only tier keys in global config.json would block adjacent
-// tier fallbacks from sparse project overlays after version refresh or doctor repair.
-func preserveExplicitExecutionKeys(
-	payload []byte,
-	foldedProvided map[string]any,
+func preserveExplicitExecutionKeysTree(
+	tree, foldedProvided *jsonTree,
 	beforeAgents, afterAgents map[string]string,
 	beforeModels, afterModels map[string]map[string]string,
-) ([]byte, error) {
-	decoded, err := decodeJSON(payload)
-	if err != nil {
-		return nil, err
+) {
+	if tree == nil || tree.kind != '{' {
+		return
 	}
-	doc, ok := asObject(decoded)
-	if !ok {
-		return payload, nil
-	}
-	if docAgents, ok := asObject(doc["kanban_agents"]); ok {
-		origAgents, hasOrigAgents := asObject(foldedProvided["kanban_agents"])
+	if docAgents, ok := tree.get("kanban_agents"); ok && docAgents.kind == '{' {
+		origAgents, hasOrigAgents := foldedProvided.get("kanban_agents")
+		hasOrigAgents = hasOrigAgents && origAgents.kind == '{'
 		for _, tier := range ExecutionTiers {
-			_, inOrig := origAgents[tier]
-			adjusted := afterAgents[tier] != beforeAgents[tier]
-			if !inOrig && !adjusted {
-				delete(docAgents, tier)
+			if (!hasOrigAgents || !origAgents.has(tier)) && afterAgents[tier] == beforeAgents[tier] {
+				docAgents.deleteKey(tier)
 			}
 		}
-		if len(docAgents) == 0 && !hasOrigAgents {
-			delete(doc, "kanban_agents")
+		if len(docAgents.keys) == 0 && !hasOrigAgents {
+			tree.deleteKey("kanban_agents")
 		}
 	}
-	if docModels, ok := asObject(doc["models"]); ok {
-		if docKanban, ok := asObject(docModels["kanban"]); ok {
-			origModels, _ := asObject(foldedProvided["models"])
-			origKanban, hasOrigKanban := asObject(origModels["kanban"])
-			for agent, entryRaw := range docKanban {
+	if docModels, ok := tree.get("models"); ok && docModels.kind == '{' {
+		if docKanban, ok := docModels.get("kanban"); ok && docKanban.kind == '{' {
+			origKanban, hasOrigKanban := foldedProvided.get("models", "kanban")
+			hasOrigKanban = hasOrigKanban && origKanban.kind == '{'
+			for _, agent := range slices.Clone(docKanban.keys) {
 				if !HasAgent(agent) {
 					continue
 				}
-				docEntry, ok := asObject(entryRaw)
-				if !ok {
+				docEntry := docKanban.attrs[agent]
+				if docEntry == nil || docEntry.kind != '{' {
 					continue
 				}
-				origEntry, hasOrigEntry := asObject(origKanban[agent])
-				for key := range docEntry {
-					_, inOrig := origEntry[key]
-					adjusted := afterModels[agent][key] != beforeModels[agent][key]
-					if !inOrig && !adjusted {
-						delete(docEntry, key)
+				origEntry, hasOrigEntry := origKanban.get(agent)
+				hasOrigEntry = hasOrigEntry && origEntry.kind == '{'
+				for _, key := range slices.Clone(docEntry.keys) {
+					if (!hasOrigEntry || !origEntry.has(key)) && afterModels[agent][key] == beforeModels[agent][key] {
+						docEntry.deleteKey(key)
 					}
 				}
-				if len(docEntry) == 0 && !hasOrigEntry {
-					delete(docKanban, agent)
+				if len(docEntry.keys) == 0 && !hasOrigEntry {
+					docKanban.deleteKey(agent)
 				}
 			}
-			if len(docKanban) == 0 && !hasOrigKanban {
-				delete(docModels, "kanban")
+			if len(docKanban.keys) == 0 && !hasOrigKanban {
+				docModels.deleteKey("kanban")
 			}
 		}
 	}
-	encoded, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	return append(encoded, '\n'), nil
 }

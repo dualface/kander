@@ -1,39 +1,27 @@
 package launch
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
 )
 
 const (
-	// agyDiscoverWait is the discovery budget of one Antigravity launch. agy
-	// needs a few seconds before it writes the transcript of a new conversation.
-	agyDiscoverWait = 30 * time.Second
-	// agyTranscriptHeaderLimit bounds the first transcript line read from one
-	// conversation; a longer first line is never a launch instruction.
+	agyDiscoverWait          = 30 * time.Second
 	agyTranscriptHeaderLimit = 256 << 10
 
 	agyUserRequestOpen  = "<USER_REQUEST>\n"
 	agyUserRequestClose = "\n</USER_REQUEST>"
 )
 
-// agyTranscriptSessionProvider finds the conversation Antigravity created for a
-// launch. agy keeps one directory per conversation below its brain directory,
-// named by the conversation id; the first line of its transcript is the first
-// user request. That request carries the task file path of the launch, which is
-// unique, so it names the conversation of this launch and no other, even while
-// other agy sessions start in the same workspace.
 type agyTranscriptSessionProvider struct{}
 
 func init() { registerSessionProvider(agyTranscriptSessionProvider{}) }
@@ -75,8 +63,6 @@ func (agyTranscriptSessionProvider) Snapshot(l sessionLaunch) (map[string]struct
 	return previous, nil
 }
 
-// Scan reads only conversations absent from previous; several conversations
-// that answer the launch instruction fail at once instead of guessing.
 func (agyTranscriptSessionProvider) Scan(l sessionLaunch, previous map[string]struct{}) (sessionScan, error) {
 	root, err := agyBrainRoot()
 	if err != nil {
@@ -85,8 +71,6 @@ func (agyTranscriptSessionProvider) Scan(l sessionLaunch, previous map[string]st
 	return &agyTranscriptScan{root: root, previous: previous, prompt: l.Prompt, settled: map[string]struct{}{}}, nil
 }
 
-// agyBrainRoot is where agy keeps one directory per conversation. agy has no
-// documented way to move it, so the location is fixed below the user home.
 func agyBrainRoot() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -95,9 +79,6 @@ func agyBrainRoot() (string, error) {
 	return filepath.Abs(filepath.Join(home, ".gemini", "antigravity-cli", "brain"))
 }
 
-// agyConversationIDs lists the conversation directories below root. A missing
-// root is an agy that never ran, so it has none. A symlink is not a directory
-// entry here and is never listed.
 func agyConversationIDs(ctx context.Context, root string) ([]string, error) {
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -111,36 +92,18 @@ func agyConversationIDs(ctx context.Context, root string) ([]string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if entry.IsDir() && sessionReferenceRe.MatchString(entry.Name()) {
+		if entry.IsDir() && config.ValidSessionReference(entry.Name()) {
 			ids = append(ids, entry.Name())
 		}
 	}
 	return ids, nil
 }
 
-// agyFirstRequestMatches reports whether the first transcript line of the
-// conversation id is the user request prompt. The transcript is data written
-// by agy and is untrusted: it is opened without following links, read up to a
-// fixed size, parsed as JSON and compared as a string, nothing more. retry is
-// true while the file or its first line does not exist yet, so a later poll
-// reads it again.
 func agyFirstRequestMatches(root, id, prompt string) (match, retry bool, err error) {
 	path := filepath.Join(root, id, ".system_generated", "logs", "transcript.jsonl")
-	file, err := fs.OpenRegularFileIfExists(root, path)
-	if err != nil {
-		return false, false, err
-	}
-	if file == nil {
-		return false, true, nil
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, agyTranscriptHeaderLimit))
-	if err != nil {
-		return false, false, err
-	}
-	line, _, complete := bytes.Cut(data, []byte("\n"))
-	if !complete {
-		return false, len(data) < agyTranscriptHeaderLimit, nil
+	line, retry, err := readFirstJSONLine(root, path, agyTranscriptHeaderLimit)
+	if err != nil || line == nil {
+		return false, retry, err
 	}
 	var step struct {
 		Source  string `json:"source"`
@@ -158,11 +121,6 @@ func agyFirstRequestMatches(root, id, prompt string) (match, retry bool, err err
 	return closed && request == prompt, false, nil
 }
 
-// agyTranscriptScan finds the conversations one launch created. It opens only
-// conversations absent from the pre-launch snapshot and remembers every one that
-// can never match, so later polls do not open it again. A transcript that cannot
-// be read does not stop the scan: its error is returned only when no
-// conversation matches.
 type agyTranscriptScan struct {
 	root     string
 	previous map[string]struct{}
@@ -171,8 +129,6 @@ type agyTranscriptScan struct {
 }
 
 func (s *agyTranscriptScan) Candidates(ctx context.Context) ([]string, error) {
-	// Without a launch instruction nothing can be told apart from other agy
-	// sessions, so nothing matches.
 	if s.prompt == "" {
 		return nil, nil
 	}
@@ -180,29 +136,7 @@ func (s *agyTranscriptScan) Candidates(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var sessions []string
-	var readErr error
-	for _, id := range ids {
-		if _, ok := s.previous[id]; ok {
-			continue
-		}
-		if _, ok := s.settled[id]; ok {
-			continue
-		}
-		match, retry, err := agyFirstRequestMatches(s.root, id, s.prompt)
-		if err != nil {
-			readErr = err
-			continue
-		}
-		if match {
-			sessions = append(sessions, id)
-		} else if !retry {
-			s.settled[id] = struct{}{}
-		}
-	}
-	if len(sessions) == 0 && readErr != nil {
-		return nil, readErr
-	}
-	slices.Sort(sessions)
-	return sessions, nil
+	return scanUnseenSessions(slices.Values(ids), s.previous, s.settled, func(id string) (bool, bool, error) {
+		return agyFirstRequestMatches(s.root, id, s.prompt)
+	})
 }

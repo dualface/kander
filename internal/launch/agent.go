@@ -15,6 +15,68 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
+func prepareAgentLaunch(launcher, projectDir, verb, agent string, cfg *config.Config, warn func(string), check func(LaunchPlan) error) (LaunchPlan, *process.AgentProgram, error) {
+	plan, err := prepareLaunch(launcher, projectDir, verb)
+	if err != nil {
+		return LaunchPlan{}, nil, err
+	}
+	if check != nil {
+		if err := check(plan); err != nil {
+			return LaunchPlan{}, nil, err
+		}
+	}
+	if err := applyAgentDelivery(&plan, cfg, agent); err != nil {
+		return LaunchPlan{}, nil, err
+	}
+	plan.warning = warn
+	program, err := requireAgentProgram(agent, cfg)
+	if err != nil {
+		return LaunchPlan{}, nil, err
+	}
+	return plan, program, nil
+}
+
+var (
+	observeStartedFn = process.ObserveStarted
+	bootIdentityFn   = process.BootIdentity
+)
+
+func bindDirectProcessRecorder(plan *LaunchPlan, onObserved func(process.ProcessFacts), record func(process.ProcessFacts, string) error, warn func(string)) {
+	if plan.capabilities().Container {
+		return
+	}
+	plan.processRecord = func(pid int, running func() bool) <-chan struct{} {
+		done := make(chan struct{})
+		defer close(done)
+		facts, err := observeStartedFn(context.Background(), pid, running)
+		if err == nil {
+			if onObserved != nil {
+				onObserved(facts)
+			}
+			var bootID string
+			bootID, err = bootIdentityFn()
+			if err == nil {
+				err = record(facts, bootID)
+			}
+		}
+		if err != nil && warn != nil {
+			warn(err.Error() + "\n")
+		}
+		return done
+	}
+}
+
+func waitForegroundExit(outcome LaunchOutcome, exitErrKey string) error {
+	code, err := outcome.Wait()
+	if err != nil {
+		return launchError("launch.failed_to_start_agent", err.Error())
+	}
+	if code != 0 {
+		return launchError(exitErrKey, itoa(code))
+	}
+	return nil
+}
+
 func launchAgent(
 	plan LaunchPlan,
 	root string,
@@ -34,19 +96,12 @@ func launchAgent(
 	sendAttempted := false
 	fail := func(err error) error {
 		plan.diagnostics.capture(plan, running, err)
-		// Pane delivery fails before the prompt is sent (blocked or ready
-		// timeout). That outcome is known, so close the container even on a
-		// durable dispatch instead of leaving a stuck tab and an unrolled card.
 		if sendAttempted && len(durable) > 0 && durable[0] && !plan.usesPanePrompt() {
-			// The agent may hold the task, so nothing is closed. A successor that
-			// ended this attempt first owns the card: report the start superseded.
 			if plan.judgeFailure() == verdictSuperseded {
 				return &LaunchFailure{Err: err, Verdict: verdictSuperseded, Outcome: running}
 			}
 			return &LaunchFailure{Err: err, DeliveryUnknown: true, Outcome: running}
 		}
-		// This is the last moment the judgement can change anything: past it the
-		// executor is gone.
 		if verdict := plan.judgeFailure(); verdict != verdictCleanup {
 			return &LaunchFailure{Err: err, Verdict: verdict, Outcome: running}
 		}
@@ -121,8 +176,6 @@ func launchAgent(
 	if err := plan.interruption(); err != nil {
 		return LaunchOutcome{}, fail(err)
 	}
-	// Placement only warns: a terminal that sits in no tab, or in a tab with the
-	// default name, still runs the agent.
 	if placer, ok := backend.(terminal.ContainerPlacer); ok {
 		if note := placer.PlaceContainer(conn, address, plan.Target, name); note != "" {
 			plan.warn(t("launch.warning_container_placement", note))
@@ -162,16 +215,11 @@ func launchAgent(
 	}
 	switch entry {
 	case paneUnconfirmed:
-		// The agent may be running, so a durable dispatch stays DeliveryUnknown.
 		return LaunchOutcome{}, fail(launchError("launch.agent_start_unconfirmed", startupDir))
 	case paneGone:
-		// The window went with its only pane, which leaves nothing to close.
 		stop = func() string { return "" }
 		fallthrough
 	case paneDead:
-		// No agent is left in the pane to reach, so the delivery is not open:
-		// fail applies the judgement, and the dispatch receipts cover an agent
-		// that started and exited between two polls.
 		sendAttempted = false
 		return LaunchOutcome{}, fail(launchError("launch.pane_ended_before_agent_started", startupDir))
 	}
@@ -217,9 +265,6 @@ func launchAgent(
 	return outcome, nil
 }
 
-// agentCommandSending runs the beforeAgentCommand hook of the plan, if any.
-// The command is sent only after it returned nil, so a receipt that the hook
-// did not update proves the command was never sent.
 func (plan LaunchPlan) agentCommandSending() error {
 	if plan.beforeAgentCommand == nil {
 		return nil
@@ -227,12 +272,7 @@ func (plan LaunchPlan) agentCommandSending() error {
 	return plan.beforeAgentCommand()
 }
 
-// reportAgentSession reports the session identity out of band within a short
-// budget. A failure only warns: it never fails the launch or closes the pane.
 func reportAgentSession(plan LaunchPlan, pane string, session AgentSession, warn func(string)) {
-	// An agent declaring session.file reports a path-kind identity through
-	// its own integration; an early id-kind report races that native report
-	// and reads back as a false mismatch, so it is skipped entirely.
 	if session.Reference == "" || plan.sessionFileDeclared {
 		return
 	}
@@ -253,11 +293,7 @@ func reportAgentSession(plan LaunchPlan, pane string, session AgentSession, warn
 		last = err
 		remaining := report.Deadline.Sub(nowFn())
 		if remaining > 0 {
-			d := notifyPollInterval
-			if remaining < d {
-				d = remaining
-			}
-			sleepFn(d)
+			sleepFn(min(notifyPollInterval, remaining))
 		}
 	}
 	warn(t(
@@ -294,16 +330,7 @@ func reportLaunch(verb string, entry board.Entry, tier, agentName string, plan L
 	switch {
 	case !caps.Container && !caps.Detached:
 		fmt.Println(t("launch.launcher_foreground", head))
-		code, err := outcome.Wait()
-		if err != nil {
-			return launchError("launch.failed_to_start_agent", err.Error())
-		}
-		if code != 0 {
-			return launchError(
-				"launch.agent_started_but_exited_with_status_task_remains_in", itoa(code),
-			)
-		}
-		return nil
+		return waitForegroundExit(outcome, "launch.agent_started_but_exited_with_status_task_remains_in")
 	case caps.Detached:
 		pid := 0
 		if outcome.Process != nil {

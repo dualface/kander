@@ -5,31 +5,25 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/issue"
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// commandName is the kander command as prompts show it: the global kander on PATH.
 const commandName = "kander"
 
-// rulesPath is the displayed path of one released rules file in the install scope.
 func rulesPath(paths config.InstallPaths, name string) string {
 	return process.AgentPath(filepath.Join(paths.RulesDir, name))
 }
 
-// render executes one prompt template below templates/prompt with data. The installed copy
-// wins over the embedded one; a missing installed copy is reported once on standard error. A
-// template that fails to parse or lacks a data key is an error the caller returns, never an
-// empty prompt.
 func render(paths config.InstallPaths, name string, data any) (string, error) {
 	return config.RenderRulesTemplate(paths, "templates/prompt/"+name, data, command.NoticeWriter("rules_embedded_fallback"))
 }
 
-// fragments collects the rendered pieces of one prompt and keeps the first render error, so
-// a builder reads linearly and still fails as a whole.
 type fragments struct {
 	paths config.InstallPaths
 	err   error
@@ -51,8 +45,6 @@ func promptAgents(paths config.InstallPaths) (string, error) {
 	return render(paths, "agents-default.md", nil)
 }
 
-// SelfMoveInstruction produces the "move yourself back to working before handling this" requirement while the card sits in review;
-// other states return an empty string. notify/resume no longer move cards, the notified execution agent does it.
 func SelfMoveInstruction(paths config.InstallPaths, taskID, state string) (string, error) {
 	if state != "review" {
 		return "", nil
@@ -68,10 +60,6 @@ func cardStateStatus(paths config.InstallPaths, taskID, state string) (string, e
 	return render(paths, "card-working.md", nil)
 }
 
-// resolvePromptLanguage returns the agent communication language for start/resume/takeover
-// prompts and notify direct delivery. Card LANGUAGE wins; when the field is absent it falls
-// back to agent_language from the process config scope (ConfigPath / KANDER_CONFIG), matching
-// kander new (a missing or invalid config is an error, not a derived default).
 func resolvePromptLanguage(cardText string, paths config.InstallPaths) (string, error) {
 	if lang := strings.TrimSpace(metadataFrom(cardText, board.FieldLanguage)); lang != "" {
 		return lang, nil
@@ -84,15 +72,10 @@ func resolvePromptLanguage(cardText string, paths config.InstallPaths) (string, 
 	return cfg.AgentLanguage, nil
 }
 
-// promptLanguageDirective renders the fixed language instruction embedded in launch prompts.
 func promptLanguageDirective(paths config.InstallPaths, language string) (string, error) {
 	return render(paths, "language.md", map[string]string{"Language": language})
 }
 
-// rulesAndLanguage joins the rule-loading instruction and the language directive: the preamble
-// of every prompt Kander hands to an agent, for fresh launches and notifications alike. The
-// rule-loading sentence names the bootstrap before the command contract so optional rules
-// cannot be loaded first.
 func rulesAndLanguage(paths config.InstallPaths, language string) (string, error) {
 	f := &fragments{paths: paths}
 	rules := f.render("rule-loading.md", map[string]string{
@@ -114,8 +97,6 @@ type sizePromptData struct {
 	Size   string
 }
 
-// ruleLoadingWithLanguage joins the preamble fragments: rule loading, language directive, the
-// reporting reminder, the waiting reminder, and the document requirement sentence.
 func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string, error) {
 	lang, err := resolvePromptLanguage(cardText, paths)
 	if err != nil {
@@ -148,22 +129,18 @@ func ruleLoadingWithLanguage(paths config.InstallPaths, cardText string) (string
 	return strings.Join([]string{preamble, reporting, waiting, sizeText}, " "), nil
 }
 
-// promptHead renders the one-line head that opens a task file and the argv instruction.
 func promptHead(paths config.InstallPaths, kind, taskID, target string, count int) (string, error) {
 	return render(paths, "head.md", map[string]any{"Kind": kind, "TaskID": taskID, "Target": target, "Count": count})
 }
 
-// taskFileTrailer renders the delete-when-done note appended to every task file.
 func taskFileTrailer(paths config.InstallPaths) process.TaskFileTrailer {
 	return process.TaskFileTrailerFor(paths.RulesDir)
 }
 
-// taskFileInstruction builds the one-line file instruction handed to the agent CLI.
 func taskFileInstruction(paths config.InstallPaths, head, path string) (string, error) {
 	return process.TaskFileInstruction(paths.RulesDir, head, path)
 }
 
-// snippetRef names a phase snippet below the rules root and when the agent reads it.
 type snippetRef struct {
 	name string
 	when string
@@ -179,8 +156,6 @@ var (
 	wrapUpSnippet             = snippetRef{"snippets/wrap-up.md", "before wrapping up"}
 )
 
-// executionSnippets names the execution snippets for a card: the single-card snippet, plus the
-// group-member snippet when the card belongs to a task group.
 func executionSnippets(taskGroup string) []snippetRef {
 	refs := []snippetRef{executeSingleSnippet}
 	if taskGroup != "" {
@@ -189,7 +164,6 @@ func executionSnippets(taskGroup string) []snippetRef {
 	return refs
 }
 
-// dispatchSnippets names the phase snippets a dispatch of kind brings to the executing agent.
 func dispatchSnippets(kind string) []snippetRef {
 	switch kind {
 	case "fix":
@@ -202,8 +176,6 @@ func dispatchSnippets(kind string) []snippetRef {
 	return nil
 }
 
-// phaseSnippets renders the conditional read sentence that every rule entry repeats, followed
-// by the phase snippets Kander names for this prompt, each with its absolute path.
 func phaseSnippets(paths config.InstallPaths, refs ...snippetRef) string {
 	root := "<rules root>"
 	if paths.RulesDir != "" {
@@ -216,8 +188,6 @@ func phaseSnippets(paths config.InstallPaths, refs ...snippetRef) string {
 	return text
 }
 
-// headedTaskFileInstruction renders the head of kind and the one-line instruction in one call,
-// with the language requirement kept in the task file.
 func headedTaskFileInstruction(paths config.InstallPaths, kind, taskID, target string, count int, path string) (string, error) {
 	head, err := promptHead(paths, kind, taskID, target, count)
 	if err != nil {
@@ -262,7 +232,6 @@ func promptStatus(paths config.InstallPaths, taskID, state, cardText string) (st
 	return cardStateStatus(paths, taskID, state)
 }
 
-// resumeData gathers the fields shared by the resume and takeover bodies.
 func resumeData(taskID, message string, paths config.InstallPaths, state, cardText, kind string) (map[string]any, error) {
 	preamble, err := ruleLoadingWithLanguage(paths, cardText)
 	if err != nil {
@@ -280,8 +249,6 @@ func resumeData(taskID, message string, paths config.InstallPaths, state, cardTe
 	if err != nil {
 		return nil, err
 	}
-	// A card waiting in review/ gets its phase snippet from the dispatch that brings it back;
-	// a working card continues or restarts its execution and gets the execution snippet.
 	snippets := phaseSnippets(paths)
 	if state != "review" {
 		snippets = phaseSnippets(paths, executionSnippets(taskGroupFrom(cardText))...)
@@ -298,7 +265,6 @@ func resumeData(taskID, message string, paths config.InstallPaths, state, cardTe
 	}, nil
 }
 
-// resumeAgentPrompt is the body for a session that continues with its context.
 func resumeAgentPrompt(taskID, message string, paths config.InstallPaths, state, cardText string) (string, error) {
 	data, err := resumeData(taskID, message, paths, state, cardText, "resume")
 	if err != nil {
@@ -340,4 +306,69 @@ func readTaskMessage(message string, messageSet bool, messageFile string, comman
 		return "", launchError("launch.message_must_not_be_empty", command)
 	}
 	return text, nil
+}
+
+func localRepositoryPrompt(binding string) string {
+	if !api.IsLocalRemote(binding) {
+		return ""
+	}
+	return "\n\n" + config.Text("launch.local_repository_prompt") + "\n"
+}
+
+func refinementAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (string, error) {
+	if request.CardSnapshot == nil {
+		return "", issue.NewError(issue.ErrorInvalidQuery, "card", issue.Sanitize(request.CardID))
+	}
+	card := *request.CardSnapshot
+	if card.State != "backlog" {
+		return "", issue.NewError(issue.ErrorInvalidQuery, "card", issue.Sanitize(request.CardID))
+	}
+	language, err := resolvePromptLanguage(card.Document, paths)
+	if err != nil {
+		return "", err
+	}
+	preamble, err := rulesAndLanguage(paths, language)
+	if err != nil {
+		return "", err
+	}
+	return render(paths, "refine.md", map[string]any{
+		"Preamble": preamble, "CardID": request.CardID,
+		"IssueRules":   rulesPath(paths, "KANDER-ISSUE-RULES.md"),
+		"JSONPath":     process.AgentPath(request.JSONPath),
+		"MarkdownPath": process.AgentPath(request.MarkdownPath),
+		"Command":      commandName,
+	})
+}
+
+func resultAgentPrompt(request issue.TriageLaunch, paths config.InstallPaths) (string, error) {
+	spec := ""
+	if request.CardSnapshot != nil {
+		spec = request.CardSnapshot.Document
+	} else {
+		work, err := issue.ReadResultWork(request.Root, request.Repository, request.Number, request.CardID)
+		if err != nil {
+			return "", err
+		}
+		spec = work.Anchor().Spec
+	}
+	lang, err := resolvePromptLanguage(spec, paths)
+	if err != nil {
+		return "", err
+	}
+	preamble, err := rulesAndLanguage(paths, lang)
+	if err != nil {
+		return "", err
+	}
+	return render(paths, "result.md", map[string]any{
+		"Target":     triageTarget(request.Repository, request.Number),
+		"CardID":     request.CardID,
+		"Preamble":   preamble,
+		"JSONPath":   process.AgentPath(request.JSONPath),
+		"IssueRules": rulesPath(paths, "KANDER-ISSUE-RULES.md"),
+		"Command":    commandName,
+		"Number":     request.Number,
+		"Host":       request.Repository.Host,
+		"Owner":      request.Repository.Owner,
+		"Repo":       request.Repository.Name,
+	})
 }

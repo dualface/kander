@@ -19,17 +19,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/spf13/cobra"
 )
 
 func forgetSetup(t *testing.T) string {
 	t.Helper()
-	// host forget binds the configuration language for the whole process.
 	bound := config.BoundConfigLanguage()
 	t.Cleanup(func() {
 		if bound == "" {
@@ -121,9 +120,7 @@ func closedForgetURL(t *testing.T) string {
 
 func TestHostForgetUsageAndInteractiveBeforeReadingHome(t *testing.T) {
 	home := forgetSetup(t)
-	testassert.
-		// A file where a directory should be would fail planning if validation reached it.
-		NoErr(t, os.WriteFile(home, []byte("sentinel"), 0600))
+	testassert.NoErr(t, os.WriteFile(home, []byte("sentinel"), 0600))
 	for _, args := range [][]string{{"forget"}, {"forget", "http://target", "extra"}, {"forget", "file:///tmp/a", "--yes"}, {"forget", "http://", "--yes"}, {"forget", "http://target", "--bogus"}, {"forget", "http://target", "--json"}, {"forget", "http://target"}} {
 		code, _, errOut := runForget(t, forgetOpts(), args...)
 		testassert.Eq(t, code, 2, "%v: %d %s", args, code, errOut)
@@ -304,8 +301,6 @@ func TestHostForgetSecondProbeCancellationAndYes(t *testing.T) {
 	}
 }
 
-// runForgetContext runs the forget command under ctx, the parent context the command reports
-// a cancellation for.
 func runForgetContext(t *testing.T, ctx context.Context, o forgetOptions, args ...string) (int, string, string) {
 	t.Helper()
 	return runCommand(func() *cobra.Command {
@@ -322,7 +317,7 @@ func runForgetContext(t *testing.T, ctx context.Context, o forgetOptions, args .
 func TestHostForgetProbeCancelledIsNotReachable(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		cancel int // the probe call that ends the parent context
+		cancel int
 		json   bool
 		result string
 	}{
@@ -366,10 +361,7 @@ func TestHostForgetProbeCancelledIsNotReachable(t *testing.T) {
 				testassert.False(t, err != nil || failure.Error.Code != "cancelled" || out != "", "stdout %q stderr %q", out, errOut)
 				return
 			}
-			testassert.
-				// The command binds the configuration language while it runs, so the expected text is
-				// resolved only after the run, the same way as the reachable text below.
-				False(t, !strings.Contains(errOut, config.Text("host.forget_cancelled")) || strings.Contains(errOut, "server_reachable") || strings.Contains(errOut, config.Text("host.forget_reachable", target, tc.result, "")), "stderr %q", errOut)
+			testassert.False(t, !strings.Contains(errOut, config.Text("host.forget_cancelled")) || strings.Contains(errOut, "server_reachable") || strings.Contains(errOut, config.Text("host.forget_reachable", target, tc.result, "")), "stderr %q", errOut)
 		})
 	}
 }
@@ -409,7 +401,6 @@ func TestHostForgetDamagedAndGeneralFailures(t *testing.T) {
 	}
 }
 
-// An opaque custom transport cannot provide direct-connection evidence and fails closed.
 func TestHostForgetOpaqueTransport(t *testing.T) {
 	client.SetDefaultTransport(forgetRoundTrip(func(*http.Request) (*http.Response, error) { return nil, forgetRefusalError() }))
 	defer client.SetDefaultTransport(nil)
@@ -471,4 +462,68 @@ func TestHostForgetProbeDropsURLAuthentication(t *testing.T) {
 	target.User = url.UserPassword("test-user", "test-secret")
 	p := probeForgetServer(t.Context(), target.String(), time.Second)
 	testassert.False(t, p.Result != "reachable", "%+v", p)
+}
+
+type partialAnswerErrReader struct {
+	data string
+	err  error
+	done bool
+}
+
+func (r *partialAnswerErrReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, r.err
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+func TestHostForgetConfirmPartialAnswerReadErrorDoesNotDelete(t *testing.T) {
+	readErr := errors.New("stdin broken")
+	for _, tc := range []struct {
+		name    string
+		data    string
+		err     error
+		wantYes bool
+		wantErr error
+	}{
+		{"partial y with non-EOF error", "y", readErr, false, readErr},
+		{"partial yes with unexpected EOF", "yes", io.ErrUnexpectedEOF, false, io.ErrUnexpectedEOF},
+		{"partial y with EOF", "y", io.EOF, true, nil},
+		{"empty with EOF", "", io.EOF, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yes, err := askYesNo(t.Context(), &partialAnswerErrReader{data: tc.data, err: tc.err}, io.Discard, "confirm? ", false)
+			testassert.Eq(t, yes, tc.wantYes)
+			if tc.wantErr == nil {
+				testassert.NoErr(t, err)
+			} else {
+				testassert.ErrIs(t, err, tc.wantErr)
+			}
+		})
+	}
+	for _, partial := range []string{"y", "yes"} {
+		t.Run("host forget rejects partial "+partial+" on read error", func(t *testing.T) {
+			home := forgetSetup(t)
+			target := closedForgetURL(t)
+			forgetCredential(t, home, target, "keep", nil)
+			before := forgetSnapshot(t, home)
+			o := forgetOpts()
+			o.terminal = func() bool { return true }
+			var probes int
+			o.probe = func(ctx context.Context, url string, d time.Duration) ForgetProbe {
+				probes++
+				return probeForgetServer(ctx, url, d)
+			}
+			o.confirm = func(ctx context.Context) (bool, error) {
+				return askYesNo(ctx, &partialAnswerErrReader{data: partial, err: readErr}, io.Discard, config.Text("host.forget_question"), false)
+			}
+			code, _, errOut := runForget(t, o, "forget", target)
+			testassert.Eq(t, code, 1, "stderr %q", errOut)
+			testassert.Eq(t, probes, 1, "second probe must not run after confirm read error")
+			testassert.Contains(t, errOut, readErr.Error())
+			testassert.DeepEq(t, before, forgetSnapshot(t, home), "read error during confirm must not delete local state")
+		})
+	}
 }

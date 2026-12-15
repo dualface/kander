@@ -17,8 +17,6 @@ var (
 	configLanguage      string
 )
 
-// ApplyLanguageArgument reads --lang from argv with pflag and sets KANDER_LANG / KANDER_LANG_CLI.
-// Every other argument is ignored: the command tree reports their errors itself.
 func ApplyLanguageArgument(arguments []string) {
 	langMu.Lock()
 	defer langMu.Unlock()
@@ -29,7 +27,7 @@ func ApplyLanguageArgument(arguments []string) {
 	flags.SetInterspersed(true)
 	flags.SetOutput(io.Discard)
 	flags.ParseErrorsAllowlist.UnknownFlags = true
-	// Declared only so that --help does not stop the scan before a --lang that follows it.
+
 	flags.BoolP("help", "h", false, "")
 	value := flags.String("lang", "", "")
 	_ = flags.Parse(arguments)
@@ -40,7 +38,6 @@ func ApplyLanguageArgument(arguments []string) {
 	}
 }
 
-// BindConfigLanguage binds the language of a validated config to the in-process accessor.
 func BindConfigLanguage(cfg *Config) {
 	langMu.Lock()
 	defer langMu.Unlock()
@@ -51,15 +48,12 @@ func BindConfigLanguage(cfg *Config) {
 	configLanguage = cfg.Language
 }
 
-// BoundConfigLanguage returns the config language bound by BindConfigLanguage, or empty when none is bound.
-// It ignores --lang and the environment, so a caller can restore exactly the binding it replaced.
 func BoundConfigLanguage() string {
 	langMu.Lock()
 	defer langMu.Unlock()
 	return configLanguage
 }
 
-// CLILanguage returns the language selected by --lang / KANDER_LANG_CLI, or empty when none was set.
 func CLILanguage() string {
 	langMu.Lock()
 	cli := cliLanguageOverride
@@ -75,8 +69,6 @@ func CLILanguage() string {
 	return ""
 }
 
-// ExplicitConfigLanguage returns the language explicitly present on a decoded
-// welcomed config object, or empty when the key is missing or initialization is incomplete.
 func ExplicitConfigLanguage(raw map[string]any) string {
 	return explicitConfigLanguage(raw)
 }
@@ -96,7 +88,26 @@ func explicitConfigLanguage(raw map[string]any) string {
 	return ""
 }
 
-func configuredScopeObject() map[string]any {
+func explicitConfigLanguageTree(tree *jsonTree) string {
+	if tree == nil || tree.kind != '{' {
+		return ""
+	}
+	welcomeNode, ok := tree.get("welcome_complete")
+	if !ok {
+		return ""
+	}
+	welcome, _ := welcomeNode.scalar.(bool)
+	if !welcome {
+		return ""
+	}
+	language, ok := tree.stringAt("language")
+	if ok && contains(Languages, language) {
+		return language
+	}
+	return ""
+}
+
+func configuredScopeTree() *jsonTree {
 	path, err := ConfigPath()
 	if err != nil {
 		return nil
@@ -105,34 +116,20 @@ func configuredScopeObject() map[string]any {
 	if err != nil || data == nil {
 		return nil
 	}
-	raw, err := decodeJSON(data)
-	if err != nil {
+	tree, err := parseJSONTree(data)
+	if err != nil || tree.kind != '{' {
 		return nil
 	}
-	obj, ok := asObject(raw)
-	if !ok {
+	if _, err := Validate(tree.objectMap()); err != nil {
 		return nil
 	}
-	if _, err := Validate(obj); err != nil {
-		return nil
-	}
-	return obj
+	return tree
 }
 
-// ConfiguredScopeLanguage returns the language explicitly saved in the
-// unmerged scope config.json. An empty result means the key is missing or
-// the file is not a valid welcomed config; write paths must not fall back
-// to ResolveLanguage(), which can still see a bound overlay language.
 func ConfiguredScopeLanguage() string {
-	obj := configuredScopeObject()
-	if obj == nil {
-		return ""
-	}
-	return explicitConfigLanguage(obj)
+	return explicitConfigLanguageTree(configuredScopeTree())
 }
 
-// ConfiguredLanguage returns the language explicitly saved in a valid
-// config.json after applying the project overlay, otherwise an empty string.
 func ConfiguredLanguage() string {
 	layers, err := readLayers("", false)
 	if err != nil {
@@ -142,7 +139,7 @@ func ConfiguredLanguage() string {
 	if err != nil {
 		return ""
 	}
-	return explicitConfigLanguage(merged)
+	return explicitConfigLanguageTree(merged)
 }
 
 func effectiveLocale() string {
@@ -165,9 +162,6 @@ func localeLanguage() string {
 	return "en"
 }
 
-// ResolveScopeLanguage resolves --lang / KANDER_LANG_CLI then the
-// environment locale. It ignores the in-process bound config language so
-// write paths cannot copy an overlay-only language into the scope file.
 func ResolveScopeLanguage() string {
 	if lang := CLILanguage(); lang != "" {
 		return lang
@@ -175,7 +169,6 @@ func ResolveScopeLanguage() string {
 	return localeLanguage()
 }
 
-// ResolveLanguage resolves in order: --lang (KANDER_LANG_CLI) > config > environment; the default is en.
 func ResolveLanguage() string {
 	if lang := CLILanguage(); lang != "" {
 		return lang
@@ -189,13 +182,10 @@ func ResolveLanguage() string {
 	return localeLanguage()
 }
 
-// BindEffectiveLanguage binds the language from the on-disk config, clearing it when invalid.
 func BindEffectiveLanguage() {
 	bindLanguage(ConfiguredLanguage())
 }
 
-// bindLanguage binds a language already read from the layers, clearing the binding when it is
-// empty.
 func bindLanguage(language string) {
 	if language == "" {
 		BindConfigLanguage(nil)
@@ -208,7 +198,22 @@ func LanguageIsChinese() bool {
 	return ResolveLanguage() == "cn"
 }
 
-// Text resolves a catalog message using the existing CLI/config/environment precedence.
 func Text(id string, args ...any) string {
 	return i18n.Text(ResolveLanguage(), id, args...)
+}
+
+func LanguageConstraint(value string) string {
+	language, err := ValidateAgentLanguage(value)
+	if err != nil {
+		return ""
+	}
+	locale := "en"
+	primary, _, _ := strings.Cut(strings.ToLower(strings.ReplaceAll(language, "_", "-")), "-")
+	switch primary {
+	case "zh":
+		locale = "cn"
+	case "ja":
+		locale = "ja"
+	}
+	return i18n.Text(locale, "agent_language.task_constraint", language)
 }

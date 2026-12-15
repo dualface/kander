@@ -299,6 +299,7 @@ func newIntegrationGitFixture(t *testing.T) *integrationFixture {
 	t.Helper()
 	return newIntegrationGitFixtureWithHooks(t, server.Hooks{})
 }
+
 type intFixtureTpl struct {
 	barePath, base, commit string
 	bare, first, second    testkit.DirSnapshot

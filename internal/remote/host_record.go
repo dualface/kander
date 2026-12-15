@@ -1,48 +1,44 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 
+	"github.com/spf13/cobra"
+
+	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// HostRecordName is the private file in the client home that registers the
-// projects of this host and keeps its last scan: the agents and launchers this
-// host can start a card with. Only this host reads it; its heartbeat reports
-// names only, never a path, the PATH, or an environment value.
 const HostRecordName = "host.json"
 
-// hostRecordSchema is the schema of host.json. A reader ignores unknown fields,
-// and an update keeps the top-level keys it does not know.
 const hostRecordSchema = 1
 
-// HostRecord is the content of host.json.
 type HostRecord struct {
 	Schema int `json:"schema"`
-	// Version is the kander version that last completed a version refresh on
-	// this host: the rules, the skill and extension, the global doctor repair,
-	// and the scan of this record were written by that version.
+
 	Version string `json:"version,omitempty"`
-	// InstalledVersion is the kander version that last completed the install steps through
-	// kander install or kander doctor, services included. Bare kander enters the install flow
-	// while it differs from the running version; the version refresh of the subcommands
-	// records only Version.
+
 	InstalledVersion string                `json:"installed_version,omitempty"`
 	Projects         []ProjectRegistration `json:"projects"`
 	Scan             *HostScan             `json:"scan,omitempty"`
-	// extra keeps the top-level keys of a newer writer.
+
 	extra map[string]json.RawMessage
 }
 
-// ProjectRegistration binds a server project to the main worktree of its
-// checkout on this host: the directory a start for that project runs in.
 type ProjectRegistration struct {
 	ServerURL    string    `json:"server_url"`
 	Project      string    `json:"project"`
@@ -50,20 +46,14 @@ type ProjectRegistration struct {
 	RegisteredAt time.Time `json:"registered_at"`
 }
 
-// HostScan is what kander doctor found usable on this host, per registered
-// project, with the PATH it searched.
 type HostScan struct {
 	ScannedAt time.Time `json:"scanned_at"`
 	Path      string    `json:"path"`
-	// Env holds the config_home.env values that were set when kander doctor took the scan,
-	// for every agent definition of the registered projects, resolved or not. The version
-	// refresh resolves with them and writes them back unchanged, so an agent that is not
-	// resolvable for one refresh gets its values back when it resolves again.
+
 	Env      map[string]string `json:"env,omitempty"`
 	Projects []ProjectScan     `json:"projects"`
 }
 
-// ProjectScan lists the usable agents and launchers of one registered project.
 type ProjectScan struct {
 	ServerURL string      `json:"server_url"`
 	Project   string      `json:"project"`
@@ -71,38 +61,28 @@ type ProjectScan struct {
 	Launchers []string    `json:"launchers"`
 }
 
-// AgentScan is one agent whose executable resolved: its absolute path and the
-// values its definition's config_home.env variables had during the scan.
 type AgentScan struct {
 	Name string            `json:"name"`
 	Path string            `json:"path"`
 	Env  map[string]string `json:"env,omitempty"`
 }
 
-// Registration returns the registration of a project on a server.
 func (r HostRecord) Registration(serverURL, project string) (ProjectRegistration, bool) {
-	for _, p := range r.Projects {
-		if p.ServerURL == serverURL && p.Project == project {
-			return p, true
-		}
+	if i := slices.IndexFunc(r.Projects, func(p ProjectRegistration) bool { return p.ServerURL == serverURL && p.Project == project }); i >= 0 {
+		return r.Projects[i], true
 	}
 	return ProjectRegistration{}, false
 }
 
-// ScanOf returns the scan of a registered project.
 func (r HostRecord) ScanOf(serverURL, project string) (ProjectScan, bool) {
-	if r.Scan == nil {
-		return ProjectScan{}, false
-	}
-	for _, p := range r.Scan.Projects {
-		if p.ServerURL == serverURL && p.Project == project {
-			return p, true
+	if r.Scan != nil {
+		if i := slices.IndexFunc(r.Scan.Projects, func(p ProjectScan) bool { return p.ServerURL == serverURL && p.Project == project }); i >= 0 {
+			return r.Scan.Projects[i], true
 		}
 	}
 	return ProjectScan{}, false
 }
 
-// ServerURLs lists the servers of the registered projects, in order.
 func (r HostRecord) ServerURLs() []string {
 	var urls []string
 	for _, p := range r.Projects {
@@ -150,18 +130,18 @@ func (r *HostRecord) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ErrHostRecordSchema reports a host.json of a schema this version does not know.
 var ErrHostRecordSchema = errors.New("host.json has a schema this version does not know")
 
-// ReadHostRecord reads host.json of home; a missing file is an empty record.
 func ReadHostRecord(home string) (HostRecord, error) {
-	data, exists, err := fs.ReadRegularFileIfExists(home, filepath.Join(home, HostRecordName))
-	if err != nil || !exists {
+	r, exists, err := readJSONIfExists[HostRecord](home, filepath.Join(home, HostRecordName))
+	if err != nil {
+		if isJSONDecodeError(err) {
+			return HostRecord{}, errors.New("host.json is damaged: " + err.Error())
+		}
 		return HostRecord{Schema: hostRecordSchema}, err
 	}
-	var r HostRecord
-	if err := json.Unmarshal(data, &r); err != nil {
-		return HostRecord{}, errors.New("host.json is damaged: " + err.Error())
+	if !exists {
+		return HostRecord{Schema: hostRecordSchema}, nil
 	}
 	if r.Schema != hostRecordSchema {
 		return HostRecord{}, ErrHostRecordSchema
@@ -169,40 +149,23 @@ func ReadHostRecord(home string) (HostRecord, error) {
 	return r, nil
 }
 
-// UpdateHostRecord changes host.json of home under its lock: it reads the
-// record, lets change edit it, and writes it back atomically and privately.
-// change returning an error writes nothing.
 func UpdateHostRecord(home string, change func(*HostRecord) error) error {
 	if err := ensureHome(home); err != nil {
 		return err
 	}
-	file, err := fs.OpenLockFile(home, filepath.Join(home, HostRecordName+".lock"))
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	lock, err := fs.LockExclusive(file)
-	if err != nil {
-		return err
-	}
-	defer lock.Unlock()
-	record, err := ReadHostRecord(home)
-	if err != nil {
-		return err
-	}
-	if err := change(&record); err != nil {
-		return err
-	}
-	record.Schema = hostRecordSchema
-	data, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		return err
-	}
-	return fs.WriteTextAtomic(home, filepath.Join(home, HostRecordName), string(data)+"\n", true)
+	return withExclusiveLock(home, filepath.Join(home, HostRecordName+".lock"), func() error {
+		record, err := ReadHostRecord(home)
+		if err != nil {
+			return err
+		}
+		if err := change(&record); err != nil {
+			return err
+		}
+		record.Schema = hostRecordSchema
+		return writeJSONIndent(home, filepath.Join(home, HostRecordName), record)
+	})
 }
 
-// RegisterProject records root as the checkout of project on serverURL and
-// returns the root it replaced, if another one was registered.
 func RegisterProject(home, serverURL, project, root string, now time.Time) (previous string, err error) {
 	err = UpdateHostRecord(home, func(r *HostRecord) error {
 		previous = ""
@@ -225,9 +188,6 @@ func RegisterProject(home, serverURL, project, root string, now time.Time) (prev
 	return previous, err
 }
 
-// RegisterProjectIfMissing records root for a project that has no registration
-// yet. It returns the registered root, which is another directory when the
-// project was registered elsewhere; that registration is left as it is.
 func RegisterProjectIfMissing(home, serverURL, project, root string, now time.Time) (registered string, added bool, err error) {
 	err = UpdateHostRecord(home, func(r *HostRecord) error {
 		if existing, ok := r.Registration(serverURL, project); ok {
@@ -244,10 +204,8 @@ func RegisterProjectIfMissing(home, serverURL, project, root string, now time.Ti
 	return registered, added, err
 }
 
-// errUnchanged ends an update that writes nothing.
 var errUnchanged = errors.New("unchanged")
 
-// StoreHostScan replaces the scan, retaining only projects still registered under the lock.
 func StoreHostScan(home string, scan HostScan) error {
 	return UpdateHostRecord(home, func(r *HostRecord) error {
 		scan.Projects = slices.DeleteFunc(slices.Clone(scan.Projects), func(p ProjectScan) bool {
@@ -259,7 +217,6 @@ func StoreHostScan(home string, scan HostScan) error {
 	})
 }
 
-// RecordHostVersion records the version that completed a version refresh.
 func RecordHostVersion(home, version string) error {
 	return UpdateHostRecord(home, func(r *HostRecord) error {
 		r.Version = version
@@ -267,11 +224,8 @@ func RecordHostVersion(home, version string) error {
 	})
 }
 
-// versionRefreshLockName serializes the version refresh between kander processes.
 const versionRefreshLockName = "version-refresh.lock"
 
-// TryVersionRefreshLock takes the version refresh lock of home without waiting.
-// taken is false when another process holds it; release is then nil.
 func TryVersionRefreshLock(home string) (release func(), taken bool, err error) {
 	if err := ensureHome(home); err != nil {
 		return nil, false, err
@@ -291,8 +245,6 @@ func TryVersionRefreshLock(home string) (release func(), taken bool, err error) 
 	}, true, nil
 }
 
-// HostName is the name this host reports to its servers: host.name of the scope
-// configuration, else the host part of the client ID, else the client ID.
 func HostName(home string) (string, error) {
 	cfg, err := config.LoadScope(true)
 	if err != nil {
@@ -314,7 +266,6 @@ func HostName(home string) (string, error) {
 	return "", errors.New(config.Text("host.name_unusable", id))
 }
 
-// gitCheckout reports whether dir is inside the work tree of a Git repository.
 func gitCheckout(dir string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -322,9 +273,6 @@ func gitCheckout(dir string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
-// RegistrationRoot is the directory a project registration of dir records: the
-// main worktree of its checkout. ok is false outside a Git checkout, which is
-// never registered.
 func RegistrationRoot(dir string) (root string, ok bool) {
 	if !gitCheckout(dir) {
 		return "", false
@@ -332,26 +280,16 @@ func RegistrationRoot(dir string) (root string, ok bool) {
 	return ProjectDir(dir), true
 }
 
-// ForgetHostServer removes matching registrations and scan entries under host.json.lock.
 func ForgetHostServer(home, serverURL string) error {
 	match := func(raw string) bool { return config.PolicyOrigin(raw) == config.PolicyOrigin(serverURL) }
 	err := UpdateHostRecord(home, func(r *HostRecord) error {
-		changed := false
-		r.Projects = slices.DeleteFunc(r.Projects, func(p ProjectRegistration) bool {
-			if match(p.ServerURL) {
-				changed = true
-				return true
-			}
-			return false
-		})
+		before := len(r.Projects)
+		r.Projects = slices.DeleteFunc(r.Projects, func(p ProjectRegistration) bool { return match(p.ServerURL) })
+		changed := len(r.Projects) != before
 		if r.Scan != nil {
-			r.Scan.Projects = slices.DeleteFunc(r.Scan.Projects, func(p ProjectScan) bool {
-				if match(p.ServerURL) {
-					changed = true
-					return true
-				}
-				return false
-			})
+			scanBefore := len(r.Scan.Projects)
+			r.Scan.Projects = slices.DeleteFunc(r.Scan.Projects, func(p ProjectScan) bool { return match(p.ServerURL) })
+			changed = changed || len(r.Scan.Projects) != scanBefore
 		}
 		if !changed {
 			return errUnchanged
@@ -362,4 +300,146 @@ func ForgetHostServer(home, serverURL string) error {
 		return nil
 	}
 	return err
+}
+
+const hostCommandTimeout = 30 * time.Second
+
+const CodeStartOrderUnsupported = "start_order_unsupported"
+
+func HostRouteError(err error) error {
+	var e *api.Error
+	if errors.As(err, &e) && e.Status == http.StatusNotFound && e.Code == api.CodeInternal {
+		return command.Coded(CodeStartOrderUnsupported, errors.New(config.Text("host.server_unsupported")))
+	}
+	return err
+}
+
+func NewHostCommand() *cobra.Command {
+	list := &cobra.Command{
+		Use:  "list",
+		Args: command.Args(0, 0),
+		RunE: func(*cobra.Command, []string) error { return runHostList() },
+	}
+	return command.Group("host", list, newHostForgetCommand())
+}
+
+func NewOrderCommand() *cobra.Command {
+	show := &cobra.Command{
+		Use:  "show <order-id>",
+		Args: orderArgs,
+		RunE: func(_ *cobra.Command, args []string) error { return runOrder(args[0], false) },
+	}
+	cancel := &cobra.Command{
+		Use:  "cancel <order-id>",
+		Args: orderArgs,
+		RunE: func(_ *cobra.Command, args []string) error { return runOrder(args[0], true) },
+	}
+	return command.Group("order", command.RequireProject(show), command.RequireProject(cancel))
+}
+
+func orderArgs(c *cobra.Command, args []string) error {
+	if err := command.Args(1, 1)(c, args); err != nil {
+		return err
+	}
+	if !api.ValidIdentity(args[0]) {
+		return command.Usage("host.invalid_order_id", command.Escape(args[0]))
+	}
+	return nil
+}
+
+func runHostList() error {
+	cfg, err := config.Load(false)
+	if err != nil {
+		return fail(err)
+	}
+	home, err := Home()
+	if err != nil {
+		return fail(err)
+	}
+	id, err := ClientID(home)
+	if err != nil {
+		return fail(err)
+	}
+	c, err := client.New(config.ServerURL(cfg), id)
+	if err != nil {
+		return fail(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hostCommandTimeout)
+	defer cancel()
+	list, err := c.Hosts(ctx)
+	if err != nil {
+		return fail(unreachableWithSources(HostRouteError(err), cfg, ""))
+	}
+	if command.JSON() {
+		return command.Exit(command.Result(list))
+	}
+	if len(list.Hosts) == 0 {
+		fmt.Fprintln(stdout, config.Text("host.list_empty"))
+		return nil
+	}
+	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, config.Text("host.list_header"))
+	for _, h := range list.Hosts {
+		state := config.Text("host.offline")
+		if h.Online {
+			state = config.Text("host.online")
+		}
+		accepting := config.Text("host.accepting_no")
+		if h.Accepting {
+			accepting = config.Text("host.accepting_yes")
+		}
+		conflict := ""
+		if h.Conflict != "" {
+			conflict = " " + config.Text("host.list_conflict", h.Conflict)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s%s\n", h.Name, state, h.LastHeartbeat.Local().Format("2006-01-02 15:04:05"), h.Version, accepting, conflict)
+		for _, p := range h.Projects {
+			fmt.Fprintf(w, "  %s\t%s\t%s\n", p.Project, hostNames(p.Agents), hostNames(p.Launchers))
+		}
+	}
+	return w.Flush()
+}
+
+func hostNames(names []string) string {
+	if len(names) == 0 {
+		return "-"
+	}
+	return strings.Join(names, ",")
+}
+
+func runOrder(id string, cancelOrder bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), hostCommandTimeout)
+	defer cancel()
+	session, _, err := open(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	var order api.StartOrder
+	if cancelOrder {
+		order, err = session.Project.CancelStartOrder(ctx, client.NewKey(), id)
+	} else {
+		order, err = session.Project.StartOrder(ctx, id)
+	}
+	if err != nil {
+		return fail(HostRouteError(err))
+	}
+	if command.JSON() {
+		return emitResult(order)
+	}
+	printStartOrder(stdout, order)
+	return nil
+}
+
+func printStartOrder(w io.Writer, o api.StartOrder) {
+	fmt.Fprintln(w, config.Text("host.order_line", o.ID, o.State, o.TaskID, o.TargetHost))
+	if o.Agent != "" || o.Launcher != "" {
+		fmt.Fprintln(w, config.Text("host.order_choice", cmp.Or(o.Agent, "-"), cmp.Or(o.Launcher, "-")))
+	}
+	if o.Generation != 0 {
+		fmt.Fprintln(w, config.Text("host.order_generation", o.Generation, o.Window))
+	}
+	if o.Reason != nil {
+		fmt.Fprintln(w, config.Text("host.order_reason", o.Reason.Code, o.Reason.Message))
+	}
+	fmt.Fprintln(w, config.Text("host.order_times", o.CreatedAt.Local().Format("2006-01-02 15:04:05"), o.UpdatedAt.Local().Format("2006-01-02 15:04:05")))
 }

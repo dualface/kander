@@ -2,12 +2,10 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
-	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
 )
@@ -19,28 +17,20 @@ type nativeResumeIntent struct {
 	CompletedExecution string
 }
 
-// The implicit decision must be durable before a handoff can change the current
-// generation. A new invocation reads this command record before agent probing.
-// afterEarlyNativeGate is a seam for tests: it runs between the read-only decision and the
-// receipt writer, where a concurrent retry can change the receipt.
 var afterEarlyNativeGate = func() {}
 
-// nativeResumeReceipt is the logical input of the command receipt of an implicit resume.
 type nativeResumeReceipt struct {
 	Task, Launcher, Message string
 	Options                 DispatchOptions
 }
 
-// The implicit decision must be durable before a handoff can change the current
-// generation. A new invocation reads this command record before agent probing.
 func runImplicitNativeResume(ctx context.Context, session *remote.Session, card api.Task, launcher, text, messageFile string, timeout float64, options DispatchOptions) int {
 	logical := nativeResumeReceipt{card.TaskID, launcher, text, options}
 	credential, found, err := session.Credential(card.TaskID)
 	if err != nil {
 		return fail(err)
 	}
-	// One probe of the executor serves every decision below. A second probe could see a process
-	// that exited in between and send the command down another branch.
+
 	holder := holdsExecution(session, card, credential, found)
 	var observed localObservation
 	var probed bool
@@ -52,7 +42,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		return observed
 	}
 	ownedStopped := func() bool { return holder && probe().Presence.Status == "stopped" }
-	// One read of the current execution record serves the refusal and the continuation.
+
 	var record board.ExecutionRecord
 	var recordErr error
 	var recordRead bool
@@ -77,8 +67,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 		return continuable
 	}
-	// Only a pending command whose launch handed off bypasses the current execution checks.
-	// A refusal before handoff must be decided again, without changing its decision identity.
+
 	refuse := func(existing, child *remote.LocalAction) error {
 		if !resumeAllows(clientresume.ResumableState{Working: card.State == "working", Review: card.State == "review"}) {
 			return nil
@@ -92,8 +81,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 		return refuseUnresumable(card, read, holder, probe)
 	}
-	// Read the launch receipt before the read-only gate and again under the command lock.
-	// A damaged receipt cannot prove the claim was never sent.
+
 	gate := func(existing *remote.LocalAction) error {
 		child, err := nativeResumeLaunchReceipt(session, card.TaskID, existing)
 		if err != nil {
@@ -156,8 +144,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		if _, ok := resumeStep(&journal.Value, rotate); !ok {
 			return reportNativeReceipt(session, card, saved)
 		}
-		// A later confirmed stop is a new intentional continuation. Keep the child
-		// task-launch receipt; rotate only this command's next decision identity.
+
 		if err := saveResumeStep(journal, rotate, nil); err != nil {
 			return fail(err)
 		}
@@ -172,7 +159,7 @@ func runImplicitNativeResume(ctx context.Context, session *remote.Session, card 
 		}
 	}
 	if journal.Value.Phase == "pending" {
-		// Keep ExecutionID so the next native decision reuses the unhanded launch receipt.
+
 		if err := saveResumeStep(journal, clientresume.Redecide{Handed: handed}, nil); err != nil {
 			return fail(err)
 		}
@@ -201,14 +188,8 @@ func reportNativeReceipt(reader receiptReader, card api.Task, saved nativeResume
 	outcome := LaunchOutcome{Replayed: true}
 	if reader != nil {
 		if child, found, err := reader.PeekAction("task-launch", launchReceiptInput{card.TaskID, saved.Input}); err == nil && found && len(child.Result) != 0 {
-			var rec taskLaunchReceipt
-			if err := json.Unmarshal(child.Result, &rec); err == nil && rec.TaskID == card.TaskID && rec.Agent != "" && rec.Launcher != "" {
-				entry.Kind = rec.Size
-				tier = rec.Tier
-				if tier == "" && rec.Size != "" {
-					tier = config.LegacyExecutionTierForSize(rec.Size)
-				}
-				agent = rec.Agent
+			if rec, recTier, err := parseTaskLaunchReceipt(card.TaskID, child.Result); err == nil {
+				entry.Kind, tier, agent = rec.Size, recTier, rec.Agent
 				plan = LaunchPlan{Launcher: rec.Launcher, Target: rec.Target}
 				outcome = LaunchOutcome{Container: rec.Container, Pane: rec.Pane, SessionMarked: rec.SessionMarked, Replayed: true}
 			}
@@ -225,7 +206,6 @@ func reportNativeReceipt(reader receiptReader, card api.Task, saved nativeResume
 	return startedExit("resume", entry, tier, agent, plan, outcome, nil)
 }
 
-// nativeResumeLaunchReceipt reads the launch named by a pending command, including read errors.
 func nativeResumeLaunchReceipt(reader receiptReader, task string, existing *remote.LocalAction) (*remote.LocalAction, error) {
 	saved, err := resumeIntent(task, existing)
 	if err != nil {

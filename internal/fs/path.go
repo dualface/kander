@@ -24,9 +24,6 @@ func pathAnchor(abs string) (string, error) {
 		if vol == "" {
 			return "", failClosed("anchor", abs, "protected path has no absolute anchor")
 		}
-		if strings.HasPrefix(abs, `\\`) {
-			return vol + `\`, nil
-		}
 		return vol + `\`, nil
 	}
 	if !strings.HasPrefix(abs, string(os.PathSeparator)) {
@@ -62,21 +59,15 @@ func relativeParts(root, path string) (rootAbs, candidate string, parts []string
 	if strings.HasPrefix(cleaned, "..") {
 		return "", "", nil, failClosed("rel", candidate, "path escapes protected root")
 	}
-	for _, part := range splitParts(cleaned) {
-		if part == "" || part == "." || part == ".." {
-			return "", "", nil, failClosed("rel", candidate, "invalid protected path")
+	if trimmed := strings.Trim(cleaned, string(os.PathSeparator)); trimmed != "" {
+		for part := range strings.SplitSeq(trimmed, string(os.PathSeparator)) {
+			if part == "" || part == "." || part == ".." {
+				return "", "", nil, failClosed("rel", candidate, "invalid protected path")
+			}
+			parts = append(parts, part)
 		}
-		parts = append(parts, part)
 	}
 	return rootAbs, candidate, parts, nil
-}
-
-func splitParts(rel string) []string {
-	rel = strings.Trim(rel, string(os.PathSeparator))
-	if rel == "" {
-		return nil
-	}
-	return strings.Split(rel, string(os.PathSeparator))
 }
 
 func lexicalInside(root, candidate string) bool {
@@ -97,13 +88,7 @@ func lexicalInside(root, candidate string) bool {
 }
 
 func validateComponent(name, path string) error {
-	if name == "" || name == "." || name == ".." {
-		return failClosed("component", path, "invalid protected path component")
-	}
-	if strings.ContainsAny(name, `/\`+string('\x00')) {
-		return failClosed("component", path, "invalid protected path component")
-	}
-	if runtime.GOOS == "windows" && strings.Contains(name, ":") {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`+"\x00") || (runtime.GOOS == "windows" && strings.Contains(name, ":")) {
 		return failClosed("component", path, "invalid protected path component")
 	}
 	return nil

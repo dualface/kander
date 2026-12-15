@@ -6,10 +6,8 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -17,12 +15,22 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// AgentSchemaVersion is the current schema_version for standalone agent
-// definition files (both embedded and global).
 const AgentSchemaVersion = 2
 
-// AgentDefinition is the unified Schema v2 definition of an execution/review
-// agent loaded from embedded agents/*.json or ~/.local/share/kander/agents/<name>.json.
+const (
+	CodeModeAgent       = "claude"
+	executorCodeModeKey = "executor_code_mode"
+)
+
+type AgentLookup func(name string) (AgentDefinition, error)
+
+func (l AgentLookup) Agent(name string) (AgentDefinition, error) {
+	if l == nil {
+		return LoadAgent(name)
+	}
+	return l(name)
+}
+
 type AgentDefinition struct {
 	SchemaVersion   int                    `json:"schema_version"`
 	Name            string                 `json:"name"`
@@ -42,13 +50,10 @@ type AgentDefinition struct {
 	Models          *AgentModels           `json:"models,omitempty"`
 	Rules           *AgentRules            `json:"rules,omitempty"`
 	ConfigHome      *AgentConfigHome       `json:"config_home,omitempty"`
-	// DefinitionDir is runtime-only (json:"-"): populated for global files as
-	// the canonical absolute directory of the JSON file, empty for embedded.
+
 	DefinitionDir string `json:"-"`
 }
 
-// AgentModels declares an agent's effort capability, default model/effort values,
-// and predefined selector choices.
 type AgentModels struct {
 	SupportsEffort *bool              `json:"supports_effort,omitempty"`
 	Defaults       AgentModelDefaults `json:"defaults,omitzero"`
@@ -56,7 +61,11 @@ type AgentModels struct {
 	EffortChoices  []string           `json:"effort_choices,omitempty"`
 }
 
-// AgentModelDefaults holds default model and effort strings for kanban and review.
+type ModelChoice struct {
+	ID      string   `json:"id"`
+	Efforts []string `json:"efforts,omitempty"`
+}
+
 type AgentModelDefaults struct {
 	LargeModel   string `json:"large_model,omitempty"`
 	SmallModel   string `json:"small_model,omitempty"`
@@ -66,22 +75,15 @@ type AgentModelDefaults struct {
 	ReviewEffort string `json:"review_effort,omitempty"`
 }
 
-// AgentRules declares project-level rules file targets for an agent.
 type AgentRules struct {
 	Project         string `json:"project,omitempty"`
 	ProjectFallback string `json:"project_fallback,omitempty"`
 	Integration     string `json:"integration,omitempty"`
 }
 
-// AgentHostSettings holds the host-local switches permitted under
-// config.json's agents.<name>. Protocol definitions live in standalone JSON
-// files under ~/.local/share/kander/agents/<name>.json.
 type AgentHostSettings struct {
-	// ConfigDir relocates a built-in agent's global config directory for legacy
-	// cleanup; only the scope config file's value takes effect.
 	ConfigDir string `json:"config_dir,omitempty"`
-	// ExecutorCodeMode turns Claude Code's Code Mode on for the executions of
-	// the built-in claude agent that this host starts; see ExecutorCodeMode.
+
 	ExecutorCodeMode bool `json:"executor_code_mode,omitzero"`
 }
 
@@ -95,8 +97,6 @@ type AgentArgs struct {
 	Review []string `json:"review,omitzero"`
 }
 
-// SessionAllocate declares the command and output parser used to allocate a
-// session ID before launch when session.mode is "allocated".
 type SessionAllocate struct {
 	Command   []string            `json:"command"`
 	Output    *process.OutputSpec `json:"output,omitempty"`
@@ -109,7 +109,6 @@ const (
 	sessionAllocateMaxTimeoutMS     = 120000
 )
 
-// Timeout returns the command budget for session allocation.
 func (a *SessionAllocate) Timeout() time.Duration {
 	if a == nil || a.TimeoutMS <= 0 {
 		return time.Duration(sessionAllocateDefaultTimeoutMS) * time.Millisecond
@@ -117,7 +116,6 @@ func (a *SessionAllocate) Timeout() time.Duration {
 	return time.Duration(a.TimeoutMS) * time.Millisecond
 }
 
-// AgentSessionDefinition declares how an agent manages session identities.
 type AgentSessionDefinition struct {
 	Mode      string            `json:"mode"`
 	Allocate  *SessionAllocate  `json:"allocate,omitempty"`
@@ -125,9 +123,6 @@ type AgentSessionDefinition struct {
 	File      *SessionFile      `json:"file,omitempty"`
 }
 
-// SessionFile declares the format of the on-disk session file an agent
-// writes, letting a reported path-kind session identity resolve to the real
-// session id inside it.
 type SessionFile struct {
 	Format    string `json:"format"`
 	IDField   string `json:"id_field"`
@@ -137,16 +132,24 @@ type SessionFile struct {
 }
 
 const (
-	// DefaultSessionFileMaxBytes bounds a session header read when the
-	// declaration omits max_bytes.
 	DefaultSessionFileMaxBytes = 8 * 1024
-	// MaxSessionFileMaxBytes caps the declared bound of a session header read.
+
 	MaxSessionFileMaxBytes = 1024 * 1024
 )
 
-// SessionFileFormats are the file layouts a session.file declaration may
-// name; "jsonl_header" reads the first JSON line as the session header.
 var SessionFileFormats = []string{"jsonl_header"}
+
+type ProgramStatus struct {
+	Reports bool   `json:"reports"`
+	App     string `json:"app,omitempty"`
+}
+
+type RenameDelivery struct {
+	Ready     *PromptReady    `json:"ready,omitempty"`
+	Blocked   []PromptBlocked `json:"blocked,omitempty"`
+	Complete  string          `json:"complete,omitempty"`
+	AfterArgv bool            `json:"after_argv,omitzero"`
+}
 
 var agentNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
@@ -158,12 +161,10 @@ func argsContainPlaceholder(args []string, placeholder string) bool {
 	})
 }
 
-// TemplateUsesPrompt reports whether any element in template references {prompt}.
 func TemplateUsesPrompt(template []string) bool {
 	return argsContainPlaceholder(template, "{prompt}")
 }
 
-// TemplateUsesPromptFile reports whether any element in template references {prompt_file}.
 func TemplateUsesPromptFile(template []string) bool {
 	return argsContainPlaceholder(template, "{prompt_file}")
 }
@@ -187,9 +188,6 @@ func normalizeAgentDefaults(d AgentDefinition) AgentDefinition {
 	return d
 }
 
-// AgentFor returns a detached definition for name from the active registry
-// with runtime defaults resolved. When name is not in the registry, it returns
-// a fallback skeleton carrying Name, Path, and ProcessName equal to name.
 func AgentFor(name string) AgentDefinition {
 	if def, ok := LookupAgent(name); ok {
 		return normalizeAgentDefaults(def)
@@ -206,12 +204,28 @@ func AgentFor(name string) AgentDefinition {
 func AgentPath(name string) string        { return AgentFor(name).Path }
 func AgentProcessName(name string) string { return AgentFor(name).ProcessName }
 
-// LoadAgent resolves the active definition of name from the agent registry.
 func LoadAgent(name string) (AgentDefinition, error) {
 	if def, ok := LookupAgent(name); ok {
 		return normalizeAgentDefaults(def), nil
 	}
 	return AgentDefinition{}, UnavailableAgentError(name)
+}
+
+func clonePtr[T any](src *T) *T {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	return &cp
+}
+
+func clonePtrWith[T any](src *T, fix func(*T)) *T {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	fix(&cp)
+	return &cp
 }
 
 func cloneAgent(d AgentDefinition) AgentDefinition {
@@ -221,56 +235,68 @@ func cloneAgent(d AgentDefinition) AgentDefinition {
 		Resume: slices.Clone(d.Args.Resume),
 		Review: slices.Clone(d.Args.Review),
 	}
-	d.Review = cloneReview(d.Review)
+	d.Review = clonePtrWith(d.Review, func(r *AgentReview) {
+		r.Env = maps.Clone(r.Env)
+		r.PromptFiles = slices.Clone(r.PromptFiles)
+		r.Output = cloneOutputSpec(r.Output)
+	})
 	d.Session = cloneSessionValue(d.Session)
-	d.PromptDelivery = clonePromptDelivery(d.PromptDelivery)
-	d.RenameDelivery = cloneRenameDelivery(d.RenameDelivery)
-	d.ProgramStatus = cloneProgramStatus(d.ProgramStatus)
+	d.PromptDelivery = clonePtrWith(d.PromptDelivery, func(p *PromptDelivery) {
+		p.Ready = clonePtr(p.Ready)
+		p.Blocked = slices.Clone(p.Blocked)
+	})
+	d.RenameDelivery = clonePtrWith(d.RenameDelivery, func(r *RenameDelivery) {
+		r.Ready = clonePtr(r.Ready)
+		r.Blocked = slices.Clone(r.Blocked)
+	})
+	d.ProgramStatus = clonePtr(d.ProgramStatus)
 	d.SessionSettings = cloneSessionSettings(d.SessionSettings)
-	d.Models = cloneAgentModels(d.Models)
-	d.Rules = cloneAgentRules(d.Rules)
-	d.ConfigHome = cloneAgentConfigHome(d.ConfigHome)
-	return d
-}
-
-func cloneAgentModels(src *AgentModels) *AgentModels {
-	if src == nil {
-		return nil
-	}
-	out := *src
-	if src.SupportsEffort != nil {
-		v := *src.SupportsEffort
-		out.SupportsEffort = &v
-	}
-	if src.Choices != nil {
-		out.Choices = make([]ModelChoice, len(src.Choices))
-		for i, c := range src.Choices {
-			out.Choices[i] = ModelChoice{ID: c.ID, Efforts: slices.Clone(c.Efforts)}
+	d.Models = clonePtrWith(d.Models, func(m *AgentModels) {
+		m.SupportsEffort = clonePtr(m.SupportsEffort)
+		if m.Choices != nil {
+			choices := make([]ModelChoice, len(m.Choices))
+			for i, c := range m.Choices {
+				choices[i] = ModelChoice{ID: c.ID, Efforts: slices.Clone(c.Efforts)}
+			}
+			m.Choices = choices
 		}
-	}
-	out.EffortChoices = slices.Clone(src.EffortChoices)
-	return &out
-}
-
-func cloneAgentRules(src *AgentRules) *AgentRules {
-	if src == nil {
-		return nil
-	}
-	out := *src
-	return &out
-}
-
-func cloneAgentConfigHome(src *AgentConfigHome) *AgentConfigHome {
-	if src == nil {
-		return nil
-	}
-	out := *src
-	out.Env = slices.Clone(src.Env)
-	return &out
+		m.EffortChoices = slices.Clone(m.EffortChoices)
+	})
+	d.Rules = clonePtr(d.Rules)
+	d.ConfigHome = clonePtrWith(d.ConfigHome, func(c *AgentConfigHome) {
+		c.Env = slices.Clone(c.Env)
+	})
+	return d
 }
 
 func CloneAgentHostSettings(src map[string]AgentHostSettings) map[string]AgentHostSettings {
 	return maps.Clone(src)
+}
+
+func cloneSessionValue(src AgentSessionDefinition) AgentSessionDefinition {
+	out := src
+	out.Allocate = cloneSessionAllocate(src.Allocate)
+	out.Discovery = clonePtrWith(src.Discovery, func(d *SessionDiscovery) {
+		d.Command = slices.Clone(d.Command)
+		d.Match = slices.Clone(d.Match)
+	})
+	out.File = clonePtr(src.File)
+	return out
+}
+
+func cloneSessionAllocate(src *SessionAllocate) *SessionAllocate {
+	return clonePtrWith(src, func(a *SessionAllocate) {
+		a.Command = slices.Clone(a.Command)
+		a.Output = cloneOutputSpec(a.Output)
+	})
+}
+
+func cloneOutputSpec(src *process.OutputSpec) *process.OutputSpec {
+	return clonePtrWith(src, func(o *process.OutputSpec) {
+		o.Select = slices.Clone(o.Select)
+		o.Success = slices.Clone(o.Success)
+		o.Join = clonePtr(o.Join)
+	})
 }
 
 func agentDefinitionError(name, detail string) error {
@@ -285,64 +311,40 @@ func validExitCommandText(s string) bool {
 	return strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func cloneSessionValue(src AgentSessionDefinition) AgentSessionDefinition {
-	out := src
-	out.Allocate = cloneSessionAllocate(src.Allocate)
-	out.Discovery = cloneDiscovery(src.Discovery)
-	if src.File != nil {
-		file := *src.File
-		out.File = &file
+func hasUnknownPlaceholder(s string, allowed ...string) bool {
+	pairs := make([]string, 0, len(allowed)*2)
+	for _, p := range allowed {
+		pairs = append(pairs, p, "")
 	}
-	return out
+	return strings.ContainsAny(strings.NewReplacer(pairs...).Replace(s), "{}")
 }
 
-func cloneSessionAllocate(src *SessionAllocate) *SessionAllocate {
-	if src == nil {
-		return nil
-	}
-	out := *src
-	out.Command = slices.Clone(src.Command)
-	out.Output = cloneOutputSpec(src.Output)
-	return &out
-}
+var (
+	agentArgPlaceholders     = []string{"{session=}", "{session_settings}", "{prompt_file}", "{prompt}", "{model}", "{effort}", "{session}", "{cwd}", "{task_id}", "{def_dir}"}
+	allocateArgPlaceholders  = []string{"{cwd}", "{task_id}", "{model}", "{effort}", "{agent}", "{def_dir}"}
+	agentEnvPlaceholders     = []string{"{session=}", "{session_settings}", "{model}", "{effort}", "{session}", "{cwd}", "{task_id}", "{def_dir}", "{path}"}
+	discoveryArgPlaceholders = []string{"{cwd}", "{task_id}", "{agent}", "{phase}", "{launch_start}", "{prompt_file}", "{def_dir}"}
+)
 
-func cloneOutputSpec(src *process.OutputSpec) *process.OutputSpec {
-	if src == nil {
-		return nil
-	}
-	cp := *src
-	if src.Select != nil {
-		cp.Select = slices.Clone(src.Select)
-	}
-	if src.Success != nil {
-		cp.Success = slices.Clone(src.Success)
-	}
-	if src.Join != nil {
-		join := *src.Join
-		cp.Join = &join
-	}
-	return &cp
-}
-
-// validateAgentProgram checks only the form of a program value. It never
-// probes the file system: a program that does not resolve leaves the
-// configuration valid and is reported by the step that runs it.
-func validateAgentProgram(path string) bool {
-	if !validAgentText(path) {
+func validateHelperCommand(cmd []string, defDir string, allowedPlaceholders []string) bool {
+	if len(cmd) == 0 || !validateAgentProgramForDef(cmd[0], defDir, true) {
 		return false
 	}
-	return !strings.ContainsAny(path, `/\`) || filepath.IsAbs(path)
+	for _, arg := range cmd[1:] {
+		if !validAgentText(arg) || hasUnknownPlaceholder(arg, allowedPlaceholders...) {
+			return false
+		}
+		if defDir == "" && strings.Contains(arg, defDirPlaceholder) {
+			return false
+		}
+	}
+	return true
 }
 
-// parseAgentDefinitionFile decodes and strictly validates one Schema v2 agent
-// definition file (embedded, with no DefinitionDir).
 func parseAgentDefinitionFile(filePath, expectedName string, data []byte) (AgentDefinition, error) {
 	return parseAgentDefinitionFileWithDir(filePath, expectedName, "", data)
 }
 
-// parseAgentDefinitionFileWithDir decodes and strictly validates one Schema v2
-// agent definition file. defDir is non-empty for global files and empty for
-// embedded definitions.
 func parseAgentDefinitionFileWithDir(filePath, expectedName, defDir string, data []byte) (AgentDefinition, error) {
 	var def AgentDefinition
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -381,7 +383,7 @@ func parseAgentDefinitionFileWithDir(filePath, expectedName, defDir string, data
 	}
 	for _, args := range [][]string{def.Args.Start, def.Args.Resume} {
 		for _, arg := range args {
-			if !validAgentText(arg) || invalidPlaceholder(arg) {
+			if !validAgentText(arg) || hasUnknownPlaceholder(arg, agentArgPlaceholders...) {
 				return AgentDefinition{}, embedAgentError(filePath, "args")
 			}
 			if def.DefinitionDir == "" && strings.Contains(arg, defDirPlaceholder) {
@@ -456,12 +458,67 @@ func validateAgentModels(filePath string, def AgentDefinition) error {
 		return embedAgentError(filePath, "models.defaults")
 	}
 	supportsEffort := def.effectiveSupportsEffort()
-	if !supportsEffort {
-		if d.LargeEffort != "" || d.SmallEffort != "" || d.ReviewEffort != "" {
-			return embedAgentError(filePath, "models.defaults")
-		}
+	if !supportsEffort && (d.LargeEffort != "" || d.SmallEffort != "" || d.ReviewEffort != "") {
+		return embedAgentError(filePath, "models.defaults")
 	}
 	return validateChoices(filePath, m, supportsEffort)
+}
+
+func validateChoices(fileName string, models *AgentModels, supportsEffort bool) error {
+	seenModels := map[string]bool{}
+	for _, choice := range models.Choices {
+		if !validChoiceText(choice.ID) || seenModels[choice.ID] {
+			return embedAgentError(fileName, "models.choices.id")
+		}
+		seenModels[choice.ID] = true
+		if (len(choice.Efforts) > 0 && !supportsEffort) || !validChoiceList(choice.Efforts) {
+			return embedAgentError(fileName, "models.choices.efforts")
+		}
+	}
+	if (len(models.EffortChoices) > 0 && !supportsEffort) || !validChoiceList(models.EffortChoices) {
+		return embedAgentError(fileName, "models.effort_choices")
+	}
+	return nil
+}
+
+func validChoiceText(s string) bool {
+	return validAgentText(s) && strings.TrimSpace(s) == s
+}
+
+func validChoiceList(values []string) bool {
+	seen := map[string]bool{}
+	for _, value := range values {
+		if !validChoiceText(value) || seen[value] {
+			return false
+		}
+		seen[value] = true
+	}
+	return true
+}
+
+func ModelChoices(name string) []ModelChoice {
+	def, ok := LookupAgent(name)
+	if !ok || def.Models == nil {
+		return nil
+	}
+	out := make([]ModelChoice, 0, len(def.Models.Choices))
+	for _, choice := range def.Models.Choices {
+		out = append(out, ModelChoice{ID: choice.ID, Efforts: slices.Clone(choice.Efforts)})
+	}
+	return out
+}
+
+func EffortChoices(name, model string) []string {
+	def, ok := LookupAgent(name)
+	if !ok || def.Models == nil {
+		return nil
+	}
+	for _, choice := range def.Models.Choices {
+		if choice.ID == model && len(choice.Efforts) > 0 {
+			return slices.Clone(choice.Efforts)
+		}
+	}
+	return slices.Clone(def.Models.EffortChoices)
 }
 
 func validateAgentRules(filePath string, rules *AgentRules) error {
@@ -482,18 +539,6 @@ func validateAgentRules(filePath string, rules *AgentRules) error {
 	return nil
 }
 
-func invalidAllocateArgPlaceholder(arg string) bool {
-	rest := strings.NewReplacer(
-		"{cwd}", "",
-		"{task_id}", "",
-		"{model}", "",
-		"{effort}", "",
-		"{agent}", "",
-		"{def_dir}", "",
-	).Replace(arg)
-	return strings.ContainsAny(rest, "{}")
-}
-
 func validateSessionAllocate(name, defDir string, s *AgentSessionDefinition) error {
 	if s == nil {
 		return nil
@@ -504,49 +549,84 @@ func validateSessionAllocate(name, defDir string, s *AgentSessionDefinition) err
 		}
 		return nil
 	}
+	invalid := func() error { return agentDefinitionError(name, Text("config.agent_allocate")) }
 	alloc := s.Allocate
-	if alloc == nil || len(alloc.Command) == 0 {
-		return agentDefinitionError(name, Text("config.agent_allocate"))
-	}
-	if !validateAgentProgramForDef(alloc.Command[0], defDir, true) {
-		return agentDefinitionError(name, Text("config.agent_allocate"))
-	}
-	for _, arg := range alloc.Command[1:] {
-		if !validAgentText(arg) || invalidAllocateArgPlaceholder(arg) {
-			return agentDefinitionError(name, Text("config.agent_allocate"))
-		}
-		if defDir == "" && strings.Contains(arg, defDirPlaceholder) {
-			return agentDefinitionError(name, Text("config.agent_allocate"))
-		}
+	if alloc == nil || !validateHelperCommand(alloc.Command, defDir, allocateArgPlaceholders) {
+		return invalid()
 	}
 	if alloc.TimeoutMS != 0 && (alloc.TimeoutMS < sessionAllocateMinTimeoutMS || alloc.TimeoutMS > sessionAllocateMaxTimeoutMS) {
-		return agentDefinitionError(name, Text("config.agent_allocate"))
+		return invalid()
 	}
-	if alloc.Output != nil {
-		if err := process.ValidateAllocateOutput(*alloc.Output); err != nil {
-			return agentDefinitionError(name, Text("config.agent_allocate"))
-		}
+	if alloc.Output != nil && process.ValidateAllocateOutput(*alloc.Output) != nil {
+		return invalid()
 	}
 	return nil
 }
 
-// agentHostEntries validates the agents section of config.json, which only
-// accepts AgentHostSettings (config_dir and executor_code_mode). Retired inline
-// agent definition keys are reported as IgnoredLegacyAgentField and other unknown
-// keys as IgnoredField by scanIgnored; well-formed config_dir or executor_code_mode
-// placed on an inapplicable agent are cleared here and reported as IgnoredMisplacedField.
+func validProgramStatus(status *ProgramStatus) bool {
+	if status == nil {
+		return true
+	}
+	if status.Reports {
+		return validAgentText(status.App)
+	}
+	return status.App == ""
+}
+
+func ProgramStatusApp(definition AgentDefinition) (string, bool) {
+	if definition.ProgramStatus == nil || !definition.ProgramStatus.Reports {
+		return "", false
+	}
+	return definition.ProgramStatus.App, true
+}
+
+func validRenameCommand(value string) bool {
+	return value == "" || (strings.Contains(value, "{name}") &&
+		!strings.ContainsFunc(value, func(r rune) bool {
+			return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+				unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+		}))
+}
+
+func validateRenameDelivery(name string, delivery *RenameDelivery) error {
+	if delivery == nil {
+		return nil
+	}
+	field := invalidDeliveryReadiness(delivery.Ready, delivery.Blocked)
+	if field == "" && delivery.Complete != "" &&
+		(!validAgentText(delivery.Complete) || compileDeliveryPattern(strings.ReplaceAll(delivery.Complete, "{name}", "example")) != nil) {
+		field = "complete"
+	}
+	if field != "" {
+		return agentDefinitionError(name, Text("config.agent_rename_delivery", field))
+	}
+	return nil
+}
+
+func ExecutorCodeMode(cfg *Config) bool {
+	return cfg != nil && cfg.Agents[CodeModeAgent].ExecutorCodeMode
+}
+
+func SetExecutorCodeMode(cfg *Config, on bool) {
+	if cfg.Agents == nil {
+		cfg.Agents = map[string]AgentHostSettings{}
+	}
+	entry := cfg.Agents[CodeModeAgent]
+	entry.ExecutorCodeMode = on
+	if entry.isZero() {
+		delete(cfg.Agents, CodeModeAgent)
+		return
+	}
+	cfg.Agents[CodeModeAgent] = entry
+}
+
 func agentHostEntries(raw any) (map[string]AgentHostSettings, error) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return nil, agentDefinitionError("agents", Text("config.agent_object"))
 	}
 	out := map[string]AgentHostSettings{}
-	names := make([]string, 0, len(obj))
-	for name := range obj {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(obj)) {
 		if !ValidAgentName(name) {
 			return nil, agentDefinitionError(name, Text("config.agent_name"))
 		}
@@ -554,27 +634,24 @@ func agentHostEntries(raw any) (map[string]AgentHostSettings, error) {
 		if !ok {
 			return nil, agentDefinitionError(name, Text("config.agent_object"))
 		}
-		if err := validateExecutorCodeMode(name, fields); err != nil {
-			return nil, err
+		var settings AgentHostSettings
+		if v, exists := fields[executorCodeModeKey]; exists {
+			b, ok := v.(bool)
+			if !ok {
+				return nil, agentDefinitionError(name, Text("config.agent_executor_code_mode"))
+			}
+			if name == CodeModeAgent {
+				settings.ExecutorCodeMode = b
+			}
 		}
 		if v, exists := fields["config_dir"]; exists {
 			s, ok := v.(string)
 			if !ok || !validConfigDirValue(s) {
 				return nil, agentDefinitionError(name, Text("config.agent_config_dir"))
 			}
-		}
-		data, _ := json.Marshal(pruneToStruct(fields, reflect.TypeFor[AgentHostSettings]()))
-		var settings AgentHostSettings
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.UseNumber()
-		if err := dec.Decode(&settings); err != nil {
-			return nil, agentDefinitionError(name, err.Error())
-		}
-		if name != CodeModeAgent {
-			settings.ExecutorCodeMode = false
-		}
-		if settings.ConfigDir != "" && (!isBuiltinAgent(name) || isBuiltinFixedConfigHome(name)) {
-			settings.ConfigDir = ""
+			if isBuiltinAgent(name) && !isBuiltinFixedConfigHome(name) {
+				settings.ConfigDir = s
+			}
 		}
 		if !settings.isZero() {
 			out[name] = settings
@@ -583,23 +660,6 @@ func agentHostEntries(raw any) (map[string]AgentHostSettings, error) {
 	return out, nil
 }
 
-func invalidPlaceholder(arg string) bool {
-	rest := strings.NewReplacer(
-		"{session=}", "",
-		"{session_settings}", "",
-		"{prompt_file}", "",
-		"{prompt}", "",
-		"{model}", "",
-		"{effort}", "",
-		"{session}", "",
-		"{cwd}", "",
-		"{task_id}", "",
-		"{def_dir}", "",
-	).Replace(arg)
-	return strings.ContainsAny(rest, "{}")
-}
-
-// AgentArgValues holds the placeholder values for args.start and args.resume.
 type AgentArgValues struct {
 	Model           string
 	Effort          string
@@ -612,45 +672,31 @@ type AgentArgValues struct {
 	PromptFile      string
 }
 
-// ExpandAgentArgs replaces text within individual argv elements in a single
-// non-recursive pass, never shell text. An empty placeholder (other than
-// {session=}) removes its element and its immediately preceding literal flag.
-// {session=} always substitutes, including an empty value, so a session flag
-// can stay present when the id is not yet known.
-func ExpandAgentArgs(template []string, values AgentArgValues) []string {
-	checks := []struct {
-		key   string
-		value string
-	}{
-		{"{model}", values.Model},
-		{"{effort}", values.Effort},
-		{"{session}", values.Session},
-		{"{session_settings}", values.SessionSettings},
-		{"{cwd}", values.CWD},
-		{"{task_id}", values.TaskID},
-		{"{def_dir}", values.DefDir},
-		{"{prompt}", values.Prompt},
-		{"{prompt_file}", values.PromptFile},
+type templatePair struct {
+	key       string
+	value     string
+	keepEmpty bool
+}
+
+func expandArgvTemplate(template []string, pairs []templatePair) []string {
+	if len(template) == 0 {
+		return nil
 	}
-	replacer := strings.NewReplacer(
-		"{session=}", values.Session,
-		"{session_settings}", values.SessionSettings,
-		"{prompt_file}", values.PromptFile,
-		"{prompt}", values.Prompt,
-		"{model}", values.Model,
-		"{effort}", values.Effort,
-		"{session}", values.Session,
-		"{cwd}", values.CWD,
-		"{task_id}", values.TaskID,
-		"{def_dir}", values.DefDir,
-	)
+	replPairs := make([]string, 0, len(pairs)*2)
+	for _, p := range pairs {
+		replPairs = append(replPairs, p.key, p.value)
+	}
+	replacer := strings.NewReplacer(replPairs...)
 	var out []string
 	for i, arg := range template {
 		omit := false
 		keepEmptySession := strings.Contains(arg, "{session=}")
-		for _, c := range checks {
-			if c.value == "" && strings.Contains(arg, c.key) {
-				if c.key == "{session}" && keepEmptySession {
+		for _, p := range pairs {
+			if p.keepEmpty || p.value != "" {
+				continue
+			}
+			if strings.Contains(arg, p.key) {
+				if p.key == "{session}" && keepEmptySession {
 					continue
 				}
 				omit = true
@@ -668,6 +714,21 @@ func ExpandAgentArgs(template []string, values AgentArgValues) []string {
 	return out
 }
 
+func ExpandAgentArgs(template []string, values AgentArgValues) []string {
+	return expandArgvTemplate(template, []templatePair{
+		{key: "{session=}", value: values.Session, keepEmpty: true},
+		{key: "{session_settings}", value: values.SessionSettings},
+		{key: "{prompt_file}", value: values.PromptFile},
+		{key: "{prompt}", value: values.Prompt},
+		{key: "{model}", value: values.Model},
+		{key: "{effort}", value: values.Effort},
+		{key: "{session}", value: values.Session},
+		{key: "{cwd}", value: values.CWD},
+		{key: "{task_id}", value: values.TaskID},
+		{key: "{def_dir}", value: values.DefDir},
+	})
+}
+
 func RewriteKeepSession(template []string, dropEmpty bool) []string {
 	if !dropEmpty {
 		return template
@@ -679,7 +740,6 @@ func RewriteKeepSession(template []string, dropEmpty bool) []string {
 	return out
 }
 
-// AgentWarnings makes intentional loss of resume/direct-notify support visible.
 func AgentWarnings() []string {
 	var out []string
 	for _, name := range AgentNames() {

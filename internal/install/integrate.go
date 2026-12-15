@@ -2,34 +2,38 @@ package install
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-var negationRE = regexp.MustCompile(`(?i)(禁用|废弃|停用|不要遵守|勿遵守|不遵守|不要使用|不使用|请勿使用|未导入|尚未导入|不再生效|已失效|请忽略|do not follow|do not use|disabled|deprecated|\bignore\b)`)
+const (
+	lintBareRule = `[A-Za-z0-9_]+`
+	lintRuleID   = `(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+)`
+	lintRuleItem = `(?:` + lintRuleID + `|` + lintBareRule + `)`
+	lintRuleList = `(?:` + lintRuleItem + `[ \t]*,[ \t]*)*` + lintRuleID
+	lintRuleArgs = `(?:[ \t]*=[ \t]*(?:` + lintRuleList + `|` + lintRuleItem + `(?:,[A-Za-z0-9_@./-]+)*)|\[[^\]\n]*\]|[ \t]+` + lintRuleList + `)?`
+)
 
-// ProjectEntrySpelling is how a project reference names the global rules entry. It is the
-// same text on every machine, so the reference can be committed to the repository.
+var (
+	negationRE      = regexp.MustCompile(`(?i)(禁用|废弃|停用|不要遵守|勿遵守|不遵守|不要使用|不使用|请勿使用|未导入|尚未导入|不再生效|已失效|请忽略|\bdo not follow\b|\bdo not use\b|\bdisabled\b|\bdeprecated\b|\bignore\b)`)
+	lintTokenRE     = regexp.MustCompile(`(?i)(?:@ts|\b(?:prettier|eslint|stylelint|biome|oxlint|markdownlint|shellcheck|flake8|ruff|mypy|pylint|pyright|pyre|lint))-(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*` + lintRuleArgs)
+	lintDirectiveRE = regexp.MustCompile(`(?i)(?:#\s*|//\s*)?\b(?:type|lint|pylint|mypy|ruff|flake8|pyright|pyre|eslint|stylelint|prettier|biome|oxlint|markdownlint|shellcheck)\s*:\s*(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*` + lintRuleArgs)
+)
+
 const ProjectEntrySpelling = "~/.agents/kander/KANDER-AGENTS.md"
 
-// ProjectRules is one checkout's project rules files and the global rules entry they
-// reference. Kander never writes an agent's global rules file: kander init writes a project
-// reference into the project rules files, and the Kander rules apply in the projects whose
-// committed rules files carry it.
 type ProjectRules struct {
-	// Root is the Git main worktree; every project rules target is relative to it.
-	Root string
-	// Paths is the global install whose rules entry the references name.
+	Root  string
 	Paths config.InstallPaths
 }
 
-// NewProjectRules returns the project rules of the main worktree root, with the root's
-// symlinks resolved so every write below it is checked component by component.
 func NewProjectRules(root string, paths config.InstallPaths) (ProjectRules, error) {
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -38,79 +42,36 @@ func NewProjectRules(root string, paths config.InstallPaths) (ProjectRules, erro
 	return ProjectRules{Root: resolved, Paths: paths}, nil
 }
 
-// IntegrationStatus reports what EnsureProjectReference did to one project rules file.
 type IntegrationStatus int
 
 const (
-	// IntegrationPresent means the file already references the Kander entry; nothing was written.
 	IntegrationPresent IntegrationStatus = iota
-	// IntegrationCreated means the file did not exist and was created with the reference.
 	IntegrationCreated
-	// IntegrationUpdated means the reference was appended to an existing file; a stale or
-	// duplicate load command, such as one naming the retired .kander/rules/ entry, was dropped
-	// at the same time when Removed is above zero. A .mdc rule without frontmatter also gained
-	// the alwaysApply frontmatter.
 	IntegrationUpdated
-	// IntegrationCleaned means invalid or duplicate load commands were removed and no new
-	// reference had to be appended.
 	IntegrationCleaned
-	// IntegrationFrontmatterAdded means a .mdc rule that already referenced the entry gained
-	// the alwaysApply frontmatter and no reference had to be appended.
 	IntegrationFrontmatterAdded
-	// IntegrationDelegated means the file loads the rules through its import of another
-	// project rules file (Imports) that references the entry, and holds no Kander load command
-	// of its own; nothing was written.
 	IntegrationDelegated
-	// IntegrationFallback means the agent's own project rules file (Declared) does not exist,
-	// so the agent reads its fallback file (Target), which the agents that read it natively
-	// settle; nothing was written for this agent and its own file is not created.
 	IntegrationFallback
 )
 
-// IntegrationOutcome is the result of ensuring one project rules file references the Kander entry.
 type IntegrationOutcome struct {
-	Agent  string
-	Target string
-	Status IntegrationStatus
-	// Removed counts the invalid or duplicate Kander rules load commands the cleanup dropped.
-	Removed int
-	// Override reports the AGENTS.override.md sibling the same call processed when that file
-	// already exists next to an AGENTS.md target; nil otherwise. It never carries its own
-	// Override.
-	Override *IntegrationOutcome
-	// Inactive marks a file that still mentions the entry after the call, but only where the
-	// agent does not load it (an HTML comment, a code fence, or a negated sentence): the
-	// mention blocks another append, so the file stays without an active reference.
-	Inactive bool
-	// Imports names the project rules file this file imports with a whole-line `@` (CLAUDE.md
-	// importing AGENTS.md); empty when it imports none.
-	Imports string
-	// Kept marks a file that imports another one whose reference is not active or that failed
-	// to write, so the file keeps, or gained, its own reference instead of loading the rules
-	// through the import.
-	Kept bool
-	// Duplicate marks a file that loads the rules through its import and still references the
-	// entry itself in prose, which removing load commands cannot change.
+	Agent     string
+	Target    string
+	Status    IntegrationStatus
+	Removed   int
+	Override  *IntegrationOutcome
+	Inactive  bool
+	Imports   string
+	Kept      bool
 	Duplicate bool
-	// Declared is the agent's own project rules file that does not exist; set only with
-	// IntegrationFallback.
-	Declared string
+	Declared  string
 }
 
-// AgentIntegration records ensuring one project rules file references the Kander entry.
 type AgentIntegration struct {
 	IntegrationOutcome
 	Err error
 }
 
-// EnsureProjectReferences writes the project reference into the project rules file of every
-// built-in agent that declares one, once per file. When CLAUDE.md imports AGENTS.md, the
-// reference belongs in AGENTS.md only: AGENTS.md is settled first, and then CLAUDE.md loses its
-// own Kander load commands, or keeps its reference when AGENTS.md still has no active one. An
-// agent whose own file does not exist and that declares a fallback (Claude without a CLAUDE.md
-// reads AGENTS.md) writes nothing: its own file is not created, and it is settled last with
-// IntegrationFallback, marked Inactive when the fallback file ends without an active reference.
-// The results keep the order of ProjectReferenceAgents.
 func EnsureProjectReferences(project ProjectRules, cfg *config.Config) []AgentIntegration {
 	imports, importing := projectRulesImport(project, cfg)
 	var out []AgentIntegration
@@ -141,8 +102,6 @@ func EnsureProjectReferences(project ProjectRules, cfg *config.Config) []AgentIn
 			continue
 		}
 		outcome, err := EnsureProjectReference(agent, project)
-		// A failed override leaves Override set; only a failure of the imported file itself
-		// counts, because the importing agent never reads the override.
 		if importing && target == imports.importedFile && err != nil && outcome.Override == nil {
 			importedFailed = true
 		}
@@ -158,19 +117,11 @@ func EnsureProjectReferences(project ProjectRules, cfg *config.Config) []AgentIn
 	return out
 }
 
-// settleFallback reports an agent that reads its fallback file because its own file does not
-// exist. The fallback file was settled by its native readers, which also report a failed
-// write; the agent only learns whether the file now carries an active reference.
 func settleFallback(fallback projectFallback, project ProjectRules) IntegrationOutcome {
 	active, _ := rulesFileIntegration(fallback.native, fallback.target, project)
 	return IntegrationOutcome{Agent: fallback.agent, Target: fallback.target, Declared: fallback.declared, Status: IntegrationFallback, Inactive: !active}
 }
 
-// ensureImportingFile settles the file that imports another project rules file. While the
-// imported file references the entry where its agents load it, every Kander load command of
-// the importing file is removed, so the rules load once; otherwise, or when writing the
-// imported file failed (importedFailed) even though an older reference may still read as
-// active, the importing file keeps, or gains, its own reference through the usual pipeline.
 func ensureImportingFile(imports rulesImport, importedFailed bool, project ProjectRules) (IntegrationOutcome, error) {
 	if importedFailed || !imports.importedReferenceActive(project) {
 		outcome, err := EnsureProjectReference(imports.importer, project)
@@ -195,7 +146,6 @@ func ensureImportingFile(imports rulesImport, importedFailed bool, project Proje
 	return outcome, nil
 }
 
-// AgentLabelList joins the display names of agents.
 func AgentLabelList(agents []string) string {
 	labels := make([]string, len(agents))
 	for i, agent := range agents {
@@ -204,8 +154,6 @@ func AgentLabelList(agents []string) string {
 	return strings.Join(labels, ", ")
 }
 
-// rulesFileKey identifies the file a rules target names: its path with symlinks resolved when
-// it exists, otherwise the path itself.
 func rulesFileKey(target string) string {
 	if resolved, err := filepath.EvalSymlinks(target); err == nil {
 		return resolved
@@ -213,11 +161,6 @@ func rulesFileKey(target string) string {
 	return target
 }
 
-// ProjectReferenceAgents lists the built-in agents and any external agents
-// selected by cfg (kanban_agents, chat_agent, reviewers) that declare a
-// project rules file. Agents whose style imports another file come first, so a
-// file such as CLAUDE.md that may import AGENTS.md is settled before the files
-// it imports.
 func ProjectReferenceAgents(cfg *config.Config) []string {
 	candidates := config.EmbeddedAgentNames()
 	seen := make(map[string]struct{}, len(candidates))
@@ -226,27 +169,21 @@ func ProjectReferenceAgents(cfg *config.Config) []string {
 	}
 	if cfg != nil {
 		addSelected := func(agent string) {
-			if agent == "" {
+			if agent == "" || !config.HasAgent(agent) {
 				return
 			}
-			if _, ok := seen[agent]; ok {
-				return
+			if _, ok := seen[agent]; !ok {
+				seen[agent] = struct{}{}
+				candidates = append(candidates, agent)
 			}
-			if !config.HasAgent(agent) {
-				return
-			}
-			seen[agent] = struct{}{}
-			candidates = append(candidates, agent)
 		}
 		for _, scale := range config.TaskScales {
 			addSelected(cfg.KanbanAgents[scale])
-		}
-		addSelected(config.ChatAgentFor(cfg))
-		for _, scale := range config.TaskScales {
 			for _, role := range config.ReviewRoles {
 				addSelected(config.ReviewerFor(cfg, scale, role))
 			}
 		}
+		addSelected(config.ChatAgentFor(cfg))
 	}
 	var importFirst, rest []string
 	for _, agent := range candidates {
@@ -263,13 +200,10 @@ func ProjectReferenceAgents(cfg *config.Config) []string {
 	return append(importFirst, rest...)
 }
 
-// RulesEntry returns the Kander rules entry file of the install.
 func RulesEntry(paths config.InstallPaths) string {
 	return filepath.Join(paths.RulesDir, "KANDER-AGENTS.md")
 }
 
-// ProjectRulesTarget returns the project rules file one agent reads below the main worktree
-// root, or "" when the agent declares none.
 func ProjectRulesTarget(agent, root string) string {
 	spec, ok := config.RulesSpec(agent)
 	if !ok || strings.TrimSpace(spec.Project) == "" || root == "" {
@@ -278,8 +212,6 @@ func ProjectRulesTarget(agent, root string) string {
 	return filepath.Join(root, filepath.FromSlash(spec.Project))
 }
 
-// ProjectRulesRelative returns the project rules file of one agent relative to the main
-// worktree, with forward slashes, or "" when the agent declares none.
 func ProjectRulesRelative(agent string) string {
 	spec, ok := config.RulesSpec(agent)
 	if !ok {
@@ -288,9 +220,6 @@ func ProjectRulesRelative(agent string) string {
 	return strings.TrimSpace(spec.Project)
 }
 
-// GlobalRulesTarget returns the global rules file of one agent, below its resolved
-// configuration directory (see agentConfigRoot). Kander only reads it, to remove what earlier
-// releases wrote there.
 func GlobalRulesTarget(agent string, paths config.InstallPaths) (string, error) {
 	spec, ok := config.RulesSpec(agent)
 	if !ok || strings.TrimSpace(spec.Global) == "" {
@@ -299,10 +228,6 @@ func GlobalRulesTarget(agent string, paths config.InstallPaths) (string, error) 
 	return globalAgentTarget(agent, spec.Global, paths)
 }
 
-// ProjectReferenceStatus reports whether the agent's project rules file references the Kander
-// entry where the agent loads it. When an AGENTS.override.md sibling exists next to an
-// AGENTS.md target, both files must reference the entry: the agent reads the override
-// instead of the main file. The second value is the file, or a localized explanation.
 func ProjectReferenceStatus(agent string, project ProjectRules) (bool, string) {
 	target := ProjectRulesTarget(agent, project.Root)
 	if target == "" {
@@ -318,7 +243,6 @@ func ProjectReferenceStatus(agent string, project ProjectRules) (bool, string) {
 	return true, target
 }
 
-// rulesFileIntegration reports whether one project rules file references the Kander entry.
 func rulesFileIntegration(agent, target string, project ProjectRules) (bool, string) {
 	entry := RulesEntry(project.Paths)
 	info, err := os.Lstat(target)
@@ -357,16 +281,6 @@ func rulesFileIntegration(agent, target string, project ProjectRules) (bool, str
 	return false, config.Text("menu.does_not_import_or_include_kander_agents_md", target)
 }
 
-// EnsureProjectReference makes the agent's project rules file reference the Kander entry: it
-// creates the file when missing, appends the reference when absent, and removes invalid or
-// duplicate load commands, such as one naming the retired .kander/rules/KANDER-AGENTS.md of a
-// project install; a file whose references are already clean is left untouched.
-// When an AGENTS.override.md sibling already exists next to an AGENTS.md target, the same
-// pipeline runs on it too and its result is reported through the outcome's Override field; the
-// override expresses the user's choice to shadow the main file, so it is only ever edited,
-// never created.
-// The write gate is strictReferencePresent, not ProjectReferenceStatus: appending must never
-// repeat, so any literal mention of the entry blocks it, even an inactive one.
 func EnsureProjectReference(agent string, project ProjectRules) (IntegrationOutcome, error) {
 	outcome := IntegrationOutcome{Agent: agent}
 	target := ProjectRulesTarget(agent, project.Root)
@@ -391,23 +305,18 @@ func EnsureProjectReference(agent string, project ProjectRules) (IntegrationOutc
 	return outcome, nil
 }
 
-// rulesOverrideTarget returns the AGENTS.override.md sibling of an AGENTS.md rules target when
-// that file already exists; it is never created by Kander, so a missing file yields "".
 func rulesOverrideTarget(target string) string {
-	if filepath.Base(target) != "AGENTS.md" {
+	override, ok := overrideRelative(filepath.Base(target))
+	if !ok {
 		return ""
 	}
-	candidate := filepath.Join(filepath.Dir(target), "AGENTS.override.md")
+	candidate := filepath.Join(filepath.Dir(target), filepath.FromSlash(override))
 	if _, err := os.Lstat(candidate); err != nil {
 		return ""
 	}
 	return candidate
 }
 
-// ensureTargetIntegration runs the reference pipeline on one rules file. The configured target
-// may be created when missing (create=true); an override sibling (create=false) is only edited.
-// The write is atomic and anchored at the main worktree, so no component below it is followed
-// through a symlink.
 func ensureTargetIntegration(agent, target string, create bool, project ProjectRules) (IntegrationOutcome, error) {
 	edit, err := planTargetIntegration(agent, target, create, project)
 	if err != nil || edit.path == "" {
@@ -422,8 +331,6 @@ func ensureTargetIntegration(agent, target string, create bool, project ProjectR
 	return edit.outcome, nil
 }
 
-// targetEdit is the write the reference pipeline plans for one rules file; path is empty when
-// the file stays as it is.
 type targetEdit struct {
 	outcome  IntegrationOutcome
 	path     string
@@ -432,13 +339,9 @@ type targetEdit struct {
 	appended bool
 }
 
-// planTargetIntegration computes the reference pipeline's result for one rules file without
-// writing. A rules file that is a symlink is edited at its target, which must stay inside the
-// main worktree: a cloned repository controls its own CLAUDE.md and AGENTS.md and must never
-// aim the write at a file outside the project, such as the user's dotfiles.
 func planTargetIntegration(agent, target string, create bool, project ProjectRules) (targetEdit, error) {
 	edit := targetEdit{outcome: IntegrationOutcome{Agent: agent, Target: target}}
-	block := referenceBlock(agent)
+	block := referenceStyleFor(agent).Block(ProjectEntrySpelling)
 	format := fileFormatFor(target)
 	info, err := os.Lstat(target)
 	if os.IsNotExist(err) {
@@ -485,9 +388,6 @@ func planTargetIntegration(agent, target string, create bool, project ProjectRul
 		needFrontmatter = true
 	}
 	entry := RulesEntry(project.Paths)
-	// Dead and duplicate load commands are dropped first, so a reference to the retired
-	// project install entry or a repeated import can neither satisfy the strict gate nor
-	// survive the write.
 	cleaned, removed := CleanRulesReferences(text, entry, filepath.Dir(target))
 	if !needFrontmatter && removed == 0 && strictReferencePresent(text, entry, filepath.Dir(target)) {
 		edit.outcome.Status = IntegrationPresent
@@ -496,8 +396,6 @@ func planTargetIntegration(agent, target string, create bool, project ProjectRul
 	}
 	final := cleaned
 	if !strictReferencePresent(cleaned, entry, filepath.Dir(target)) {
-		// One blank line separates the block from the content above, however many the
-		// removed load commands left behind.
 		final = block
 		if base := strings.TrimRight(cleaned, "\n"); base != "" {
 			final = base + "\n\n" + block
@@ -521,158 +419,209 @@ func planTargetIntegration(agent, target string, create bool, project ProjectRul
 	return edit, nil
 }
 
-// referenceActive reports whether the rules file references the entry where the agent loads
-// it, applying the comment-, fence- and negation-aware check ProjectReferenceStatus uses.
 func referenceActive(agent, target string, project ProjectRules) bool {
 	active, _ := rulesFileIntegration(agent, target, project)
 	return active
 }
 
-func referenceBlock(agent string) string {
-	return referenceStyleFor(agent).Block(ProjectEntrySpelling)
+func referenceBlock(agent string) string { return referenceStyleFor(agent).Block(ProjectEntrySpelling) }
+
+type textLine struct {
+	start int
+	end   int
 }
 
-func stripCommentsAndFences(text string) string {
-	withoutComments := regexp.MustCompile(`(?s)<!--.*?-->`).ReplaceAllString(text, "")
-	withoutComments = regexp.MustCompile(`(?s)<!--.*\z`).ReplaceAllString(withoutComments, "")
-	var lines []string
-	var fence *byte
-	fenceLen := 0
-	for _, raw := range strings.Split(withoutComments, "\n") {
-		stripped := strings.TrimLeft(raw, " \t")
-		if fence == nil {
-			matched := false
-			for _, marker := range []string{"```", "~~~"} {
-				if strings.HasPrefix(stripped, marker) {
-					ch := marker[0]
-					fence = &ch
-					fenceLen = len(stripped) - len(strings.TrimLeft(stripped, string(marker[:1])))
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				lines = append(lines, raw)
-			}
-			continue
+func isMarkdownHeadingLine(line string) bool {
+	trimmed := strings.TrimRight(line, "\r")
+	spaces := 0
+	for spaces < len(trimmed) && spaces < 3 && trimmed[spaces] == ' ' {
+		spaces++
+	}
+	rest := trimmed[spaces:]
+	hashes := 0
+	for hashes < len(rest) && hashes < 6 && rest[hashes] == '#' {
+		hashes++
+	}
+	if hashes == 0 {
+		return false
+	}
+	return hashes == len(rest) || rest[hashes] == ' ' || rest[hashes] == '\t'
+}
+
+func splitTextLines(text string) []textLine {
+	var lines []textLine
+	pos := 0
+	for {
+		rel := strings.IndexByte(text[pos:], '\n')
+		if rel < 0 {
+			lines = append(lines, textLine{start: pos, end: len(text)})
+			return lines
 		}
-		if strings.HasPrefix(stripped, strings.Repeat(string([]byte{*fence}), 3)) {
-			closing := len(stripped) - len(strings.TrimLeft(stripped, string([]byte{*fence})))
-			if closing >= fenceLen {
-				fence = nil
-				fenceLen = 0
-			}
+		lines = append(lines, textLine{start: pos, end: pos + rel})
+		pos += rel + 1
+	}
+}
+
+func lineIndexForOffset(lines []textLine, offset int) int {
+	for i, line := range lines {
+		if offset <= line.end {
+			return i
 		}
 	}
-	return strings.Join(lines, "\n")
+	return len(lines) - 1
+}
+
+func isHeadingAt(text string, lines []textLine, index int) bool {
+	line := text[lines[index].start:lines[index].end]
+	if index == 0 {
+		line = strings.TrimPrefix(line, "\uFEFF")
+	}
+	return isMarkdownHeadingLine(line)
 }
 
 func candidateContext(text string, start, end int, includeMatch bool) string {
-	before := strings.LastIndex(text[:start], "\n\n")
-	after := strings.Index(text[end:], "\n\n")
-	left := 0
-	if before >= 0 {
-		left = before + 2
+	if text == "" {
+		return ""
 	}
-	right := len(text)
-	if after >= 0 {
-		right = end + after
+	lines := splitTextLines(text)
+	matchStartLine := lineIndexForOffset(lines, start)
+	endOffset := start
+	if end > start {
+		endOffset = end - 1
 	}
-	headingBefore := strings.LastIndex(text[left:start], "\n#")
-	if headingBefore >= 0 {
-		left = left + headingBefore + 1
+	matchEndLine := lineIndexForOffset(lines, endOffset)
+
+	sectionStart := 0
+	for i := matchStartLine; i >= 0; i-- {
+		if isHeadingAt(text, lines, i) {
+			hasEarlierHeading := false
+			for j := i - 1; j >= 0; j-- {
+				if isHeadingAt(text, lines, j) {
+					hasEarlierHeading = true
+					break
+				}
+			}
+			if hasEarlierHeading {
+				sectionStart = lines[i].start
+			}
+			break
+		}
 	}
-	headingAfter := strings.Index(text[end:right], "\n#")
-	if headingAfter >= 0 {
-		right = end + headingAfter
+
+	sectionEnd := len(text)
+	for i := matchEndLine + 1; i < len(lines); i++ {
+		if isHeadingAt(text, lines, i) {
+			sectionEnd = lines[i].start
+			break
+		}
 	}
-	var section string
+
 	if includeMatch {
-		section = text[left:right]
-	} else {
-		section = text[left:start] + text[end:right]
+		return text[sectionStart:sectionEnd]
 	}
-	prior := strings.Split(text[:start], "\n")
-	if len(prior) > 40 {
-		prior = prior[len(prior)-40:]
+	return text[sectionStart:start] + text[end:sectionEnd]
+}
+
+func isEscapedAt(text string, pos int) bool {
+	slashes := 0
+	for i := pos - 1; i >= 0 && text[i] == '\\'; i-- {
+		slashes++
 	}
-	following := strings.Split(text[end:], "\n")
-	if len(following) > 40 {
-		following = following[:40]
+	return slashes%2 == 1
+}
+
+func stripInlineCode(text string) string {
+	if !strings.ContainsRune(text, '`') {
+		return text
 	}
-	parts := append([]string{section}, prior...)
-	parts = append(parts, following...)
-	return strings.Join(parts, "\n")
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if text[i] != '`' || isEscapedAt(text, i) {
+			b.WriteByte(text[i])
+			i++
+			continue
+		}
+		ticks := 0
+		for i+ticks < len(text) && text[i+ticks] == '`' {
+			ticks++
+		}
+		closeIdx := findClosingBackticks(text, i+ticks, ticks)
+		if closeIdx < 0 {
+			b.WriteString(text[i : i+ticks])
+			i += ticks
+			continue
+		}
+		b.WriteByte(' ')
+		i = closeIdx + ticks
+	}
+	return b.String()
+}
+
+func findClosingBackticks(text string, from, ticks int) int {
+	for j := from; j < len(text); {
+		if text[j] == '\n' {
+			if j+1 < len(text) && text[j+1] == '\n' {
+				return -1
+			}
+			if j+2 < len(text) && text[j+1] == '\r' && text[j+2] == '\n' {
+				return -1
+			}
+			j++
+			continue
+		}
+		if text[j] != '`' {
+			j++
+			continue
+		}
+		run := 0
+		for j+run < len(text) && text[j+run] == '`' {
+			run++
+		}
+		if run == ticks {
+			return j
+		}
+		j += run
+	}
+	return -1
+}
+
+func hasNegation(context string) bool {
+	cleaned := stripInlineCode(context)
+	cleaned = lintDirectiveRE.ReplaceAllString(cleaned, " ")
+	cleaned = lintTokenRE.ReplaceAllString(cleaned, " ")
+	return negationRE.MatchString(cleaned)
 }
 
 func ruleEntryCandidates(entry string) map[string]struct{} {
 	candidates := map[string]struct{}{entry: {}}
+	home, homeErr := os.UserHomeDir()
 	expanded := entry
-	if strings.HasPrefix(entry, "~") {
-		if home, err := os.UserHomeDir(); err == nil {
-			expanded = home + entry[1:]
-		}
+	if strings.HasPrefix(entry, "~") && homeErr == nil {
+		expanded = home + entry[1:]
 	}
 	resolved, err := filepath.EvalSymlinks(expanded)
 	if err != nil {
 		resolved = expanded
 	}
-	candidates[expanded] = struct{}{}
-	candidates[resolved] = struct{}{}
-	homes := map[string]struct{}{}
-	if home, err := os.UserHomeDir(); err == nil {
-		homes[home] = struct{}{}
-		if rh, err := filepath.EvalSymlinks(home); err == nil {
-			homes[rh] = struct{}{}
+	candidates[expanded], candidates[resolved] = struct{}{}, struct{}{}
+	if homeErr == nil {
+		homes := []string{home}
+		if rh, err := filepath.EvalSymlinks(home); err == nil && rh != home {
+			homes = append(homes, rh)
 		}
-	}
-	for path := range map[string]struct{}{expanded: {}, resolved: {}} {
-		for home := range homes {
-			if path == home || strings.HasPrefix(path, home+string(os.PathSeparator)) {
-				candidates["~"+path[len(home):]] = struct{}{}
+		for _, path := range []string{expanded, resolved} {
+			for _, h := range homes {
+				if path == h || strings.HasPrefix(path, h+string(os.PathSeparator)) {
+					candidates["~"+path[len(h):]] = struct{}{}
+				}
 			}
 		}
 	}
-	// Written references always use forward slashes, so on Windows every candidate must
-	// also match in that spelling without relying on the entry file existing on disk.
-	native := make([]string, 0, len(candidates))
-	for candidate := range candidates {
-		native = append(native, candidate)
-	}
-	for _, candidate := range native {
+	for _, candidate := range slices.Collect(maps.Keys(candidates)) {
 		candidates[filepath.ToSlash(candidate)] = struct{}{}
 	}
 	return candidates
-}
-
-func sameResolved(a, b string) bool {
-	ra, err := filepath.EvalSymlinks(a)
-	if err != nil {
-		return false
-	}
-	rb, err := filepath.EvalSymlinks(b)
-	if err != nil {
-		return false
-	}
-	return ra == rb
-}
-
-func splitKeepEnds(text string) []string {
-	if text == "" {
-		return nil
-	}
-	var lines []string
-	start := 0
-	for i := 0; i < len(text); i++ {
-		if text[i] == '\n' {
-			lines = append(lines, text[start:i+1])
-			start = i + 1
-		}
-	}
-	if start < len(text) {
-		lines = append(lines, text[start:])
-	}
-	return lines
 }
 
 func mergedRulesPresent(text, entry string) bool {
@@ -690,17 +639,11 @@ func mergedRulesPresent(text, entry string) bool {
 		return false
 	}
 	context := candidateContext(body, index, index+len(expected), false)
-	return !negationRE.MatchString(context)
+	return !hasNegation(context)
 }
 
-// entrySpellings is every accepted spelling of the entry path: absolute, ~/-relative,
-// base-directory-relative, with either slash style.
 func entrySpellings(entry, baseDir string) map[string]struct{} {
-	spellings := map[string]struct{}{}
-	for candidate := range ruleEntryCandidates(entry) {
-		spellings[candidate] = struct{}{}
-		spellings[filepath.ToSlash(candidate)] = struct{}{}
-	}
+	spellings := ruleEntryCandidates(entry)
 	if rel, err := filepath.Rel(baseDir, entry); err == nil && !strings.HasPrefix(rel, "..") {
 		spellings[rel] = struct{}{}
 		spellings[filepath.ToSlash(rel)] = struct{}{}
@@ -708,10 +651,6 @@ func entrySpellings(entry, baseDir string) map[string]struct{} {
 	return spellings
 }
 
-// strictReferencePresent is the append gate: any literal mention of the entry path, or an embedded
-// copy of the entry content, counts as present. Unlike the reporting-side checks it deliberately
-// skips comment/fence stripping and the negation heuristic — words like "deprecated" or "ignore"
-// near the reference, or a commented-out reference, must block another append, never trigger one.
 func strictReferencePresent(text, entry, baseDir string) bool {
 	for spelling := range entrySpellings(entry, baseDir) {
 		if spelling != "" && strings.Contains(text, spelling) {
@@ -727,20 +666,13 @@ func strictReferencePresent(text, entry, baseDir string) bool {
 	return false
 }
 
-// withinDirectory reports whether path is root or lexically inside root, after resolving root.
 func withinDirectory(root, path string) bool {
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
 	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	return within(path, root)
 }
 
-// entryReferencePresent reports whether the body mentions the entry path in a non-negated context,
-// in any accepted spelling: absolute, ~/-relative, base-directory-relative, with either slash style.
 func entryReferencePresent(text, entry, baseDir string) bool {
 	spellings := entrySpellings(entry, baseDir)
 	body := stripCommentsAndFences(text)
@@ -757,7 +689,7 @@ func entryReferencePresent(text, entry, baseDir string) bool {
 			start := offset + index
 			end := start + len(spelling)
 			context := candidateContext(body, start, end, true)
-			if !negationRE.MatchString(context) {
+			if !hasNegation(context) {
 				return true
 			}
 			offset = end

@@ -28,17 +28,17 @@ type project struct {
 	// maintenance excludes the operations that replace the board directory
 	// (an import) from those that work on it for long outside mu (a gc). It
 	// does not move with the board directory. Take it before mu.
-	maintenance    sync.Mutex
-	server         *Server
-	info           api.Project
-	root           string
-	board          string
+	maintenance                                     sync.Mutex
+	server                                          *Server
+	info                                            api.Project
+	root                                            string
+	board                                           string
 	outboxPending                                   bool
 	outboxSeq, controlEventSeq, committedBindingRev atomic.Uint64
 	registeredCreatedAt                             atomic.Int64
 	committedBound, registeredCommitted             atomic.Bool
-	starts         map[string]startCursor
-	releaseRemarks func()
+	starts                                          map[string]startCursor
+	releaseRemarks                                  func()
 	// residualActivation is the activation time of the residual ledger
 	// (control/residual-activation.json), passed to every move into done.
 	residualActivation string
@@ -834,7 +834,9 @@ func (p *project) takeover(scope receiptScope, id string, req api.ClaimRequest, 
 			return nil
 		}, &r, true, p.orderDecorator(orders, &outbox, scope.origin, takeoverActor), func(tx *board.Transaction, task *api.Task) error {
 			return p.stageTakeoverOutbox(tx, task, previous, r, scope, takeoverActor, now, &outbox)
-		}), board.TransactionExtension{Before: func(tx *board.Transaction) error { return p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation)) }}); err != nil {
+		}), board.TransactionExtension{Before: func(tx *board.Transaction) error {
+			return p.recordSupersededRequests(r.Generation, scope.origin, takeoverActor, &outbox)(p.stageSupersedeRequests(tx, r.TaskID, r.Generation))
+		}}); err != nil {
 			return outcome{err: err}
 		}
 		p.orderPublished(orders)

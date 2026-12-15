@@ -3,7 +3,6 @@ package launch
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
@@ -15,19 +14,13 @@ import (
 )
 
 func commandRemoteRelease(cfg *config.Config, task, decision string) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteCall)
 	defer cancel()
-	session, err := remote.Open(ctx, cfg, cwd)
+	ctx, session, _, finishOperation, err := openRemoteOperation(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	operationCtx, finishOperation := session.OperationContext(ctx)
 	defer finishOperation()
-	ctx = operationCtx
 	credential, found, err := session.Credential(task)
 	if err != nil {
 		return err
@@ -42,9 +35,6 @@ func commandRemoteRelease(cfg *config.Config, task, decision string) error {
 	var presence api.AgentObservation
 	if declaredSelfClaimStop(state.Task, state.Record, credential) ||
 		declaredTakeoverStop(ctx, session, state.Task, state.Record, credential) {
-		// No probe and no launch receipt can observe a self-claim or a launcherless takeover: the
-		// user's decision declares the stop. The reason is a fixed text because it is sent to the
-		// service.
 		presence = api.AgentObservation{Status: "stopped", Reason: t("remote.self_claim_stop_declared"), ObservedAt: time.Now().UTC()}
 	} else {
 		presence = observeExecution(ctx, session, credential).Presence

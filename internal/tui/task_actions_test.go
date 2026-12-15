@@ -118,8 +118,6 @@ func TestTaskActionsAvailability(t *testing.T) {
 	}
 }
 
-// useStartCheck replaces the start check of loadTaskActionSource and records
-// whether it ran.
 func useStartCheck(t *testing.T, problem error) *bool {
 	t.Helper()
 	called := new(bool)
@@ -160,8 +158,6 @@ func TestTaskActionSourceStartProblem(t *testing.T) {
 	}
 }
 
-// talkTestApp opens the menu on a backlog card whose start check reports
-// problem, with chat bindings that record what they receive.
 func talkTestApp(t *testing.T, problem error) (*App, taskActionSource, *[]string) {
 	t.Helper()
 	source := actionTestSource(t, "backlog", false)
@@ -298,7 +294,7 @@ func TestTaskActionMoves(t *testing.T) {
 			testassert.False(t, tc.ready && (result.err != nil || app.Model.Tasks[0].State != tc.target || app.CopyNotice == ""), "successful move not refreshed")
 		})
 	}
-	// A changed card rejects the stale snapshot, including a reverse move.
+
 	source := actionTestSource(t, "todo", true)
 	app := actionTestApp(t, source)
 	chooseTaskAction(t, app, actionBacklog)
@@ -408,7 +404,7 @@ func TestTaskActionRunningIgnoresInputAndRefresh(t *testing.T) {
 	testassert.False(t, !app.Running || !app.TaskActions.running || app.pendingWork == nil, "input discarded active move")
 	app.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 	testassert.True(t, app.Running, "quit discarded active write")
-	// A stale completion must not consume the active operation.
+
 	dialog := app.TaskActions
 	app.applyTaskActionResult(taskActionResult{id: dialog.id, sequence: dialog.sequence + 1})
 	testassert.Eq(t, app.TaskActions, dialog, "stale completion consumed move")
@@ -421,8 +417,6 @@ type takeoverCall struct {
 	options    issue.TriageOptions
 }
 
-// takeoverApp builds an overlay app with the takeover bindings of the TUI: the
-// preview comes from the injected launch layer and the start path is recorded.
 func takeoverApp(t *testing.T, fake *fakeIssues, tasks []Task, index issue.Index, runner func(context.Context, issue.Repository, int, issue.TriageOptions) (issue.TriageOutcome, error)) (*App, *[]takeoverCall) {
 	t.Helper()
 	app := newApp(true, 30, tuiPageContext(), func() (BoardPayload, error) {
@@ -490,7 +484,7 @@ func TestIssuesTakeoverUnboundStartsThroughTheSharedPath(t *testing.T) {
 	testassert.Contains(t, appView(app), config.Text("dialog.title_done"), "result dialog missing")
 	testassert.Len(t, *calls, 1, "calls")
 	call := (*calls)[0]
-	// The start uses exactly the agent and launcher the dialog showed.
+
 	testassert.False(t, call.number != 42 || call.options.CardID != "" || call.repository.Name != fake.repository.Name ||
 		call.options.Agent != "claude" || call.options.Launcher != "tmux", "call=%+v", call)
 	app.HandleKey("x")
@@ -623,8 +617,6 @@ func TestIssuesIndexRefreshIsThrottled(t *testing.T) {
 	app.issuesTick()
 	testassert.Nil(t, app.pendingWork, "no request is due on the very first tick")
 
-	// The armed content refresh is served by the debounce grid, and it must not
-	// turn into an index scan.
 	now = now.Add(uiTickInterval)
 	app.issuesTick()
 	testassert.NotNil(t, app.pendingWork, "the content refresh was not served")
@@ -639,4 +631,102 @@ func TestIssuesIndexRefreshIsThrottled(t *testing.T) {
 	testassert.NotNil(t, app.pendingWork, "the index scan was not queued after the throttle window")
 	runPendingWork(t, app)
 	testassert.Eq(t, scans, 2, "scans")
+}
+
+func TestTaskActionFormBidirectionalNavigationAndDrafts(t *testing.T) {
+	t.Run("archive round trip with tab and shift-tab", func(t *testing.T) {
+		source := actionTestSource(t, "todo", true)
+		replacement, err := board.NewTask(source.root, "feature", "replacement", "Replacement", "en", false)
+		testassert.NoErr(t, err)
+		replID := filepath.Base(replacement)
+		app := actionTestApp(t, source)
+		pumpActionForm(app, chooseTaskAction(t, app, actionArchive))
+		dialog := app.TaskActions
+		testassert.NotNil(t, dialog, "missing task actions dialog")
+		send := func(key string) { pumpActionForm(app, app.Update(keyMsg(key))) }
+
+		send("down")
+		send("tab")
+		testassert.Eq(t, dialog.form.step, stepActionDuplicateOf, "tab from duplicate result")
+		send(replID)
+		send("tab")
+		testassert.Eq(t, dialog.form.step, stepActionReason, "tab from duplicate_of")
+		send("initial reason")
+		send("tab")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "tab from reason")
+		send("draft decision")
+
+		send("shift-tab")
+		testassert.Eq(t, dialog.form.step, stepActionReason, "shift-tab from decision")
+		testassert.Eq(t, dialog.form.input.Value(), "initial reason", "reason draft preserved")
+		send(" revised")
+
+		send("shift-tab")
+		testassert.Eq(t, dialog.form.step, stepActionDuplicateOf, "shift-tab from reason")
+		testassert.Eq(t, dialog.form.input.Value(), replID, "duplicate_of draft preserved")
+
+		send("shift-tab")
+		testassert.Eq(t, dialog.form.step, stepActionResult, "shift-tab from duplicate_of")
+		testassert.Eq(t, dialog.options.Result, "duplicate", "result preserved")
+
+		send("tab")
+		testassert.Eq(t, dialog.form.step, stepActionDuplicateOf, "re-enter duplicate_of")
+		testassert.Eq(t, dialog.form.input.Value(), replID, "duplicate_of kept")
+		send("tab")
+		testassert.Eq(t, dialog.form.step, stepActionReason, "re-enter reason")
+		testassert.Eq(t, dialog.form.input.Value(), "initial reason revised", "edited reason kept")
+		send("tab")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "re-enter decision")
+		testassert.Eq(t, dialog.form.input.Value(), "draft decision", "decision draft preserved")
+		send(" confirmed")
+		send("tab")
+		testassert.False(t, dialog.running || app.pendingWork != nil || dialog.form.done, "tab on last step must not submit")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "tab on last step stays on decision")
+		send(" final")
+		send("enter")
+		testassert.True(t, dialog.running && app.pendingWork != nil, "enter on last step must submit")
+		runPendingWork(t, app)
+
+		after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, after.Entry.State, "archived", "state")
+		for _, want := range []string{"RESULT: duplicate", replID, "initial reason revised", "draft decision confirmed final"} {
+			testassert.Contains(t, after.Text, want, "missing %q", want)
+		}
+	})
+
+	t.Run("trash round trip keeps drafts and stays on first step", func(t *testing.T) {
+		source := actionTestSource(t, "backlog", true)
+		app := actionTestApp(t, source)
+		pumpActionForm(app, chooseTaskAction(t, app, actionTrash))
+		dialog := app.TaskActions
+		send := func(key string) { pumpActionForm(app, app.Update(keyMsg(key))) }
+
+		testassert.Eq(t, dialog.form.step, stepActionReason, "trash starts at reason")
+		send("shift-tab")
+		testassert.Eq(t, dialog.form.step, stepActionReason, "shift-tab at first step stays")
+		send("first reason")
+		send("tab")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "tab advances to decision")
+		send("shift-tab")
+		testassert.Eq(t, dialog.form.step, stepActionReason, "shift-tab returns to reason even when decision is empty")
+		testassert.Eq(t, dialog.form.input.Value(), "first reason", "reason draft preserved")
+		send(" updated")
+		send("enter")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "enter advances to decision")
+		send("user approved")
+		send("tab")
+		testassert.False(t, dialog.running || app.pendingWork != nil || dialog.form.done, "tab on trash last step must not submit")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "tab on trash last step stays on decision")
+		send("enter")
+		testassert.True(t, dialog.running && app.pendingWork != nil, "enter on trash last step must submit")
+		runPendingWork(t, app)
+
+		after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, after.Entry.State, "trash", "state")
+		for _, want := range []string{"RESULT: trashed", "first reason updated", "user approved"} {
+			testassert.Contains(t, after.Text, want, "missing %q", want)
+		}
+	})
 }

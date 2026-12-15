@@ -4,18 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// The project policy is the part of the configuration a server keeps once per
-// project, so every client of the project works with the same values: the Git
-// branch mode, the review stages, the agent language, and the issue completion
-// handoff. Every other key stays host configuration. See
-// docs/project-policy.md.
-
-// Top-level keys of a project policy, in display order.
 const (
 	PolicyKeyGit           = "git"
 	PolicyKeyReviewStages  = "review_stages"
@@ -23,17 +17,10 @@ const (
 	PolicyKeyIssue         = "issue"
 )
 
-// PolicyKeys lists the top-level keys of a project policy.
 var PolicyKeys = []string{PolicyKeyGit, PolicyKeyReviewStages, PolicyKeyAgentLanguage, PolicyKeyIssue}
 
-// retiredPolicyKey is the top-level key of the rule module switches that
-// policies written by earlier versions carry. Every rule module now applies:
-// a policy document is read and written as if the key were absent.
 const retiredPolicyKey = "rules"
 
-// WithoutRetiredPolicyKeys returns a policy document without the retired
-// top-level key. A document that is not a JSON object, or that does not carry
-// the key, is returned unchanged.
 func WithoutRetiredPolicyKeys(data []byte) []byte {
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
@@ -50,8 +37,6 @@ func WithoutRetiredPolicyKeys(data []byte) []byte {
 	return out
 }
 
-// PolicyValues are the four values of a project policy. The JSON form uses the
-// keys and value shapes of the configuration file.
 type PolicyValues struct {
 	Git           Git                          `json:"git"`
 	ReviewStages  map[string]map[string]string `json:"review_stages"`
@@ -59,7 +44,6 @@ type PolicyValues struct {
 	Issue         Issue                        `json:"issue"`
 }
 
-// PolicyValuesOf copies the policy values of cfg.
 func PolicyValuesOf(cfg *Config) PolicyValues {
 	return PolicyValues{
 		Git:           cfg.Git,
@@ -69,7 +53,6 @@ func PolicyValuesOf(cfg *Config) PolicyValues {
 	}
 }
 
-// ApplyTo replaces the policy values of cfg with copies of v.
 func (v PolicyValues) ApplyTo(cfg *Config) {
 	cfg.Git = v.Git
 	cfg.ReviewStages = cloneNested(v.ReviewStages)
@@ -77,14 +60,10 @@ func (v PolicyValues) ApplyTo(cfg *Config) {
 	cfg.Issue = v.Issue
 }
 
-// MergePolicyValues lays values over base, the values a server answered, and
-// returns the document a policy write sends: a key of base this version does
-// not know, at any depth, stays as it is, except the retired rules key, which
-// is dropped.
 func MergePolicyValues(base json.RawMessage, values PolicyValues) (json.RawMessage, error) {
-	merged := map[string]any{}
+	baseObj := map[string]any{}
 	if len(base) > 0 {
-		if err := json.Unmarshal(base, &merged); err != nil {
+		if err := json.Unmarshal(base, &baseObj); err != nil {
 			return nil, err
 		}
 	}
@@ -96,30 +75,16 @@ func MergePolicyValues(base json.RawMessage, values PolicyValues) (json.RawMessa
 	if err := json.Unmarshal(data, &edited); err != nil {
 		return nil, err
 	}
-	mergeJSONObjects(merged, edited)
+	merged := deepMerge(baseObj, edited)
 	delete(merged, retiredPolicyKey)
 	return json.Marshal(merged)
 }
 
-func mergeJSONObjects(dst, src map[string]any) {
-	for key, value := range src {
-		if from, ok := value.(map[string]any); ok {
-			if into, ok := dst[key].(map[string]any); ok {
-				mergeJSONObjects(into, from)
-				continue
-			}
-		}
-		dst[key] = value
-	}
-}
-
-// PolicyLeaf is one value of a project policy and its JSON path.
 type PolicyLeaf struct {
 	Path  string
 	Value string
 }
 
-// Leaves lists the values of v in the order of PolicyLeafPaths.
 func (v PolicyValues) Leaves() []PolicyLeaf {
 	paths := PolicyLeafPaths()
 	leaves := make([]PolicyLeaf, 0, len(paths))
@@ -146,8 +111,6 @@ func (v PolicyValues) leaf(path string) (string, bool) {
 	return "", false
 }
 
-// PolicyLeafPaths lists the JSON path of every value of a project policy this
-// version knows: the only keys kander policy set accepts.
 func PolicyLeafPaths() []string {
 	paths := []string{"git.branch_mode"}
 	for _, scale := range TaskScales {
@@ -158,9 +121,6 @@ func PolicyLeafPaths() []string {
 	return append(paths, PolicyKeyAgentLanguage, "issue.result_on_done")
 }
 
-// PolicyProblems lists why a set of policy values was refused: the values that
-// are missing, the keys this version does not know, and the values that fail
-// the configuration rules.
 type PolicyProblems struct {
 	Missing []string
 	Unknown []string
@@ -183,13 +143,6 @@ func (p *PolicyProblems) Error() string {
 	return Text("policy.values_invalid", strings.Join(parts, "; "))
 }
 
-// ValidatePolicyValues decodes the values of a policy write strictly, as the
-// server does before it stores them: all four values must be present, a key
-// this version does not know anywhere in the document is refused, and every
-// value must pass the configuration rules. A flat review_stages object is
-// normalized to the two-scale form first. The retired top-level rules key is
-// accepted with any value and dropped. The error is a *PolicyProblems that
-// lists every problem.
 func ValidatePolicyValues(data []byte) (PolicyValues, error) {
 	values, problems := parsePolicyValues(data)
 	if !problems.empty() {
@@ -198,11 +151,6 @@ func ValidatePolicyValues(data []byte) (PolicyValues, error) {
 	return values, nil
 }
 
-// ReadPolicyValues decodes policy values the way a client reads them from a
-// server or from its cache: a key this version does not know is ignored and
-// returned by its JSON path, so a policy a newer version wrote still applies.
-// The retired top-level rules key is dropped without being listed. A missing
-// or invalid value is an error.
 func ReadPolicyValues(data []byte) (PolicyValues, []string, error) {
 	values, problems := parsePolicyValues(data)
 	ignored := problems.Unknown
@@ -215,19 +163,15 @@ func ReadPolicyValues(data []byte) (PolicyValues, []string, error) {
 
 func parsePolicyValues(data []byte) (PolicyValues, *PolicyProblems) {
 	problems := &PolicyProblems{}
-	raw, err := decodeJSON(bytes.TrimSpace(data))
-	if err != nil {
+	tree, err := parseJSONTree(bytes.TrimSpace(data))
+	if err != nil || tree.kind != '{' {
 		problems.Invalid = append(problems.Invalid, Text("policy.values_not_object"))
 		return PolicyValues{}, problems
 	}
-	obj, ok := asObject(raw)
-	if !ok {
-		problems.Invalid = append(problems.Invalid, Text("policy.values_not_object"))
-		return PolicyValues{}, problems
-	}
+	obj := tree.objectMap()
 	delete(obj, retiredPolicyKey)
 	var values PolicyValues
-	for _, key := range sortedKeys(obj) {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		if !slices.Contains(PolicyKeys, key) {
 			problems.Unknown = append(problems.Unknown, key)
 		}
@@ -256,14 +200,13 @@ func parsePolicyValues(data []byte) (PolicyValues, *PolicyProblems) {
 	return values, problems
 }
 
-// policyChoice reads the one key of a policy section such as git or issue.
 func policyChoice(raw any, section, key string, choices []string, problems *PolicyProblems) string {
 	obj, ok := asObject(raw)
 	if !ok {
 		problems.Invalid = append(problems.Invalid, Text("policy.section_not_object", section))
 		return ""
 	}
-	for _, name := range sortedKeys(obj) {
+	for _, name := range slices.Sorted(maps.Keys(obj)) {
 		if name != key {
 			problems.Unknown = append(problems.Unknown, section+"."+name)
 		}
@@ -281,24 +224,22 @@ func policyChoice(raw any, section, key string, choices []string, problems *Poli
 }
 
 func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string]string {
-	// Keys that are neither a scale nor a role are listed first, so a section whose shape is
-	// refused below still names them.
+
 	if obj, ok := asObject(raw); ok {
-		for _, key := range sortedKeys(obj) {
-			if !slices.Contains(TaskScales, key) && !containsKey(historicalReviewRoleSet(), key) {
+		for _, key := range slices.Sorted(maps.Keys(obj)) {
+			if !containsKey(reviewScaleSetMap, key) && !containsKey(historicalReviewRoleSetMap, key) {
 				problems.Unknown = append(problems.Unknown, PolicyKeyReviewStages+"."+key)
 			}
 		}
 	}
 	normalized, err := NormalizeReviewStages(raw)
 	if err != nil {
-		// The shape is refused before the scales are read: name the unknown roles of the
-		// scale objects here, so one correction can fix every key.
+
 		if obj, ok := asObject(raw); ok {
 			for _, scale := range TaskScales {
 				if roles, ok := asObject(obj[scale]); ok {
-					for _, key := range sortedKeys(roles) {
-						if !slices.Contains(ReviewRoles, key) {
+					for _, key := range slices.Sorted(maps.Keys(roles)) {
+						if !containsKey(currentReviewRoleSetMap, key) {
 							problems.Unknown = append(problems.Unknown, PolicyKeyReviewStages+"."+scale+"."+key)
 						}
 					}
@@ -321,8 +262,8 @@ func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string
 			problems.Invalid = append(problems.Invalid, Text("policy.section_not_object", path))
 			continue
 		}
-		for _, key := range sortedKeys(roles) {
-			if !slices.Contains(ReviewRoles, key) {
+		for _, key := range slices.Sorted(maps.Keys(roles)) {
+			if !containsKey(currentReviewRoleSetMap, key) {
 				problems.Unknown = append(problems.Unknown, path+"."+key)
 			}
 		}
@@ -344,18 +285,6 @@ func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string
 	return stages
 }
 
-func sortedKeys(obj map[string]any) []string {
-	keys := make([]string, 0, len(obj))
-	for key := range obj {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// PolicyOverride is one value of a configuration file that the project policy
-// replaces: its JSON path, the file, the value in the file, and the policy
-// value.
 type PolicyOverride struct {
 	Path   string `json:"path"`
 	Source string `json:"source"`
@@ -363,10 +292,6 @@ type PolicyOverride struct {
 	Policy string `json:"policy"`
 }
 
-// policyOverrides lists the values of the given layers that differ from the
-// policy. A layer is a decoded configuration document and the file it came
-// from; only the keys the document holds count, so a default never shows as
-// overridden.
 func policyOverrides(values PolicyValues, layers []policyLayer) []PolicyOverride {
 	var overrides []PolicyOverride
 	for _, layer := range layers {
@@ -374,7 +299,7 @@ func policyOverrides(values PolicyValues, layers []policyLayer) []PolicyOverride
 			continue
 		}
 		doc := cloneRawObjectDeep(layer.doc)
-		if normalizeReviewStagesField(doc) != nil {
+		if reviewStagesSpec.normalizeField(doc) != nil {
 			continue
 		}
 		FoldLegacyReviewRoleKeys(doc)
@@ -394,15 +319,9 @@ type policyLayer struct {
 }
 
 func rawLeaf(doc map[string]any, path []string) (string, bool) {
-	var current any = doc
-	for _, part := range path {
-		obj, ok := asObject(current)
-		if !ok {
-			return "", false
-		}
-		if current, ok = obj[part]; !ok {
-			return "", false
-		}
+	current, ok := OverlayGet(doc, path...)
+	if !ok {
+		return "", false
 	}
 	switch value := current.(type) {
 	case string:

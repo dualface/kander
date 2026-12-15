@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -14,8 +15,6 @@ import (
 	_ "github.com/dualface/kander/v2/internal/terminal/builtin"
 )
 
-// NewCommand builds kander terminal, whose list and test subcommands never require or create
-// a board.
 func NewCommand() *cobra.Command { return newCommand(os.Stdout, os.Stderr) }
 
 func newCommand(out, diagnostics io.Writer) *cobra.Command {
@@ -52,8 +51,6 @@ func newCommand(out, diagnostics io.Writer) *cobra.Command {
 	return command.Group("terminal", list, test)
 }
 
-// fail reports a failure of terminal test: on diagnostics without --json, as the error object
-// with it.
 func fail(diagnostics io.Writer, err error) error {
 	if command.JSON() {
 		return command.Exit(command.Fail(err))
@@ -62,52 +59,6 @@ func fail(diagnostics io.Writer, err error) error {
 	return command.Exit(1)
 }
 
-func list(out io.Writer) int {
-	code := 0
-	for _, report := range terminal.DefinitionInventory() {
-		status, detail := "pass", config.Text("terminal.definition_loaded", report.Path, strings.Join(report.Launchers, ", "))
-		if report.Err != nil {
-			status, detail = "fail", config.Text("terminal.definition_invalid", report.Err.Error())
-			code = 1
-		} else if !report.Active {
-			status, detail = "skip", config.Text("terminal.definition_overridden", report.Path, report.Name)
-		}
-		if _, err := fmt.Fprintln(out, config.Text("terminal.list_entry", status, report.Source, report.Name, detail)); err != nil {
-			return 1
-		}
-	}
-	return code
-}
-
-func selectBackend(name string) (terminal.Backend, error) {
-	reports := terminal.DefinitionInventory()
-	// Unlike runtime fallback, a conformance run requires a valid inventory.
-	// A malformed file may not expose its name or launchers, so guessing which
-	// fallback it could override would risk testing a different definition.
-	for _, report := range reports {
-		if report.Err != nil {
-			return nil, report.Err
-		}
-	}
-	for _, report := range reports {
-		if !report.Active || report.Err != nil {
-			continue
-		}
-		for _, launcher := range report.Launchers {
-			if launcher == name {
-				backend, _ := terminal.Lookup(launcher)
-				return backend, nil
-			}
-		}
-		if report.Name == name && len(report.Launchers) > 0 {
-			backend, _ := terminal.Lookup(report.Launchers[0])
-			return backend, nil
-		}
-	}
-	return nil, fmt.Errorf("%s", config.Text("terminal.test_unknown", name))
-}
-
-// definitionEntry is one terminal definition of the result of kander terminal list.
 type definitionEntry struct {
 	Status  string `json:"status"`
 	Source  string `json:"source"`
@@ -118,12 +69,11 @@ type definitionEntry struct {
 	Invalid bool   `json:"invalid"`
 }
 
-// listJSON is list with --json: every definition with its status; the exit status is 1 when a
-// definition is invalid.
-func listJSON() int {
-	entries := []definitionEntry{}
+func buildDefinitionEntries() ([]definitionEntry, int) {
+	reports := terminal.DefinitionInventory()
+	entries := make([]definitionEntry, 0, len(reports))
 	code := 0
-	for _, report := range terminal.DefinitionInventory() {
+	for _, report := range reports {
 		status, detail := "pass", config.Text("terminal.definition_loaded", report.Path, strings.Join(report.Launchers, ", "))
 		if report.Err != nil {
 			status, detail = "fail", config.Text("terminal.definition_invalid", report.Err.Error())
@@ -133,20 +83,55 @@ func listJSON() int {
 		}
 		entries = append(entries, definitionEntry{Status: status, Source: report.Source, Name: report.Name, Path: report.Path, Detail: detail, Active: report.Active, Invalid: report.Err != nil})
 	}
+	return entries, code
+}
+
+func list(out io.Writer) int {
+	entries, code := buildDefinitionEntries()
+	for _, e := range entries {
+		if _, err := fmt.Fprintln(out, config.Text("terminal.list_entry", e.Status, e.Source, e.Name, e.Detail)); err != nil {
+			return 1
+		}
+	}
+	return code
+}
+
+func listJSON() int {
+	entries, code := buildDefinitionEntries()
 	return command.ResultStatus(struct {
 		Definitions []definitionEntry `json:"definitions"`
 	}{entries}, code)
 }
 
-// testStep is one step of the result of kander terminal test.
+func selectBackend(name string) (terminal.Backend, error) {
+	reports := terminal.DefinitionInventory()
+	for _, report := range reports {
+		if report.Err != nil {
+			return nil, report.Err
+		}
+	}
+	for _, report := range reports {
+		if !report.Active {
+			continue
+		}
+		if slices.Contains(report.Launchers, name) {
+			backend, _ := terminal.Lookup(name)
+			return backend, nil
+		}
+		if report.Name == name && len(report.Launchers) > 0 {
+			backend, _ := terminal.Lookup(report.Launchers[0])
+			return backend, nil
+		}
+	}
+	return nil, fmt.Errorf("%s", config.Text("terminal.test_unknown", name))
+}
+
 type testStep struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
 }
 
-// testJSON is the conformance run of one launcher with --json. A failed step is the result of
-// the run, not a failure of the command: passed is false and the exit status is 1.
 func testJSON(name string, backend terminal.Backend, options Options) int {
 	steps := []testStep{}
 	notes := []string{}

@@ -11,14 +11,11 @@ import (
 	"github.com/dualface/kander/v2/internal/issue"
 )
 
-// The REST schema is pinned: GitHub keeps a version available for at least 24
-// months after a successor ships, so the decoded fields cannot shift silently.
 const (
 	restAPIVersion = "2026-03-10"
 	restAccept     = "application/vnd.github+json"
 )
 
-// restUser is the shared actor shape of users and assignees.
 type restUser struct {
 	Login string `json:"login"`
 }
@@ -27,8 +24,6 @@ type restLabel struct {
 	Name string `json:"name"`
 }
 
-// restIssue tolerates unknown fields and keeps pull_request raw so a null value
-// is distinguishable from an absent one.
 type restIssue struct {
 	Number      int             `json:"number"`
 	Title       string          `json:"title"`
@@ -49,16 +44,13 @@ type restSearchResult struct {
 	IncompleteData bool        `json:"incomplete_results"`
 }
 
-// apiArgs builds one direct-argv `gh api` GET request. Parameters go through
-// `-f`, which gh sends as query string values for GET, so nothing is hand
-// encoded and no shell is involved.
-func apiArgs(host string, endpoint string, params [][2]string) []string {
+func apiMethodArgs(host, method, endpoint string, params [][2]string) []string {
 	args := []string{
 		"api",
 		"--hostname", host,
 		"-H", "Accept: " + restAccept,
 		"-H", "X-GitHub-Api-Version: " + restAPIVersion,
-		"--method", "GET",
+		"--method", method,
 	}
 	for _, param := range params {
 		args = append(args, "-f", param[0]+"="+param[1])
@@ -66,26 +58,40 @@ func apiArgs(host string, endpoint string, params [][2]string) []string {
 	return append(args, endpoint)
 }
 
-// runAPI performs one bounded, UTF-8 validated API call and maps a failure to a
-// structured category. The resolved working directory is irrelevant to `gh api`
-// because the endpoint is fully qualified.
-func (p *Provider) runAPI(ctx context.Context, repository issue.Repository, endpoint string, params [][2]string) ([]byte, error) {
-	stdout, stderr, err := p.gh.Run(ctx, ".", apiArgs(repository.Host, endpoint, params), DefaultStdoutLimit)
+func apiArgs(host string, endpoint string, params [][2]string) []string {
+	return apiMethodArgs(host, "GET", endpoint, params)
+}
+
+func (p *Provider) runAPIMethod(ctx context.Context, repository issue.Repository, method, endpoint string, params [][2]string, writeMode bool) ([]byte, error) {
+	stdout, stderr, err := p.gh.Run(ctx, ".", apiMethodArgs(repository.Host, method, endpoint, params), DefaultStdoutLimit)
 	if err != nil {
-		if kind := issue.KindOf(err); kind == "" || kind == issue.ErrorCommandFailed {
+		kind := issue.KindOf(err)
+		commandFailed := kind == "" || kind == issue.ErrorCommandFailed
+		if writeMode {
+			failure := classifyFailure(stderr, err, repository.Host, repository.Owner+"/"+repository.Name)
+			if commandFailed && definiteResultRejection(stderr) {
+				return nil, &issue.ResultWriteRejection{Err: failure}
+			}
+			return nil, failure
+		}
+		if commandFailed {
 			return nil, classifyFailure(stderr, err, repository.Host, repository.Owner+"/"+repository.Name)
 		}
 		return nil, err
 	}
 	if !utf8.Valid(stdout) {
+		if writeMode {
+			return nil, resultResponseError("write response is not UTF-8")
+		}
 		return nil, issue.NewError(issue.ErrorInvalidResponse, "decode", "response is not valid UTF-8")
 	}
 	return stdout, nil
 }
 
-// ListIssues returns one bounded page set. Pull requests are filtered out even
-// though the REST endpoint mixes them in; search uses the search endpoint so
-// free-text matches are resolved by GitHub rather than by the client.
+func (p *Provider) runAPI(ctx context.Context, repository issue.Repository, endpoint string, params [][2]string) ([]byte, error) {
+	return p.runAPIMethod(ctx, repository, "GET", endpoint, params, false)
+}
+
 func (p *Provider) ListIssues(ctx context.Context, repository issue.Repository, query issue.IssueQuery) (issue.IssuePage, error) {
 	normalized, err := query.Normalize()
 	if err != nil {
@@ -100,7 +106,6 @@ func (p *Provider) ListIssues(ctx context.Context, repository issue.Repository, 
 	if searching {
 		endpoint = "search/issues"
 	}
-	// perPage is fixed for the whole pagination; see IssueQuery.PageSize.
 	perPage := normalized.PageSize()
 	for pageNumber := 1; ; pageNumber++ {
 		params := [][2]string{
@@ -148,8 +153,6 @@ func (p *Provider) ListIssues(ctx context.Context, repository issue.Repository, 
 	return page, nil
 }
 
-// GetIssue returns one issue and, when requested, up to the comment bound. More
-// comments than the bound fail explicitly instead of silently truncating.
 func (p *Provider) GetIssue(ctx context.Context, repository issue.Repository, number int, withComments bool) (issue.IssueSnapshot, error) {
 	if err := repository.Validate(); err != nil {
 		return issue.IssueSnapshot{}, err
@@ -226,8 +229,6 @@ func decodeIssueList(raw []byte, searching bool) ([]restIssue, error) {
 	return items, nil
 }
 
-// searchQuery composes the GitHub search expression. Labels are quoted because
-// search syntax treats whitespace as a separator.
 func searchQuery(repository issue.Repository, query issue.IssueQuery) string {
 	parts := []string{"repo:" + repository.Owner + "/" + repository.Name, "is:issue"}
 	if query.State != issue.IssueStateAll {
@@ -247,9 +248,6 @@ func isPullRequest(raw json.RawMessage) bool {
 	return value != "" && value != "null"
 }
 
-// canonicalIssueURL rebuilds a link from the validated identity instead of
-// trusting a provider field, so a printed URL can never point at another
-// repository. An empty result means the identity could not produce one.
 func canonicalIssueURL(repository issue.Repository, number int) string {
 	url, err := repository.IssueURL(number)
 	if err != nil {
@@ -319,8 +317,6 @@ func commentFromREST(repository issue.Repository, issueNumber int, comment restC
 	if comment.User != nil {
 		author = comment.User.Login
 	}
-	// GitHub anchors one comment as #issuecomment-<id> on the issue URL; the
-	// provider's own html_url is ignored like every other provider URL.
 	url := canonicalIssueURL(repository, issueNumber)
 	if url != "" && comment.ID > 0 {
 		url += "#issuecomment-" + strconv.FormatInt(comment.ID, 10)
