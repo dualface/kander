@@ -9,7 +9,40 @@ Each host stores its own durable delivery queue and per-hook cursors in `<data-d
 
 ## Hook Definition Schema (v1)
 
-One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a-z][a-z0-9_-]{0,63}$`). Symlinks and reparse points are rejected.
+One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a-z][a-z0-9_-]{0,63}$`). Symlinks and reparse points are rejected. Maximum file size is 1 MiB.
+
+### Field Constraints
+
+| Field | Required | Default | Constraints |
+| --- | --- | --- | --- |
+| `schema_version` | Yes | — | Must be `1` |
+| `name` | Yes | — | Matches `^[a-z][a-z0-9_-]{0,63}$` and filename stem |
+| `display_name` | No | `name` | Human-readable label |
+| `enabled` | No | `true` | Boolean |
+| `mode` | Yes | — | `"webhook"` or `"exec"` (`worker` scope runs `"exec"` only) |
+| `match.events` | Yes | — | Non-empty list of canonical event types or `<prefix>.*` / `*` (max 64) |
+| `match.projects` | No | all | Project names or IDs (max 64) |
+| `match.servers` | No | all | Worker scope only; disallowed on server scope (max 64) |
+| `match.states` | No | all | Target task states (max 64) |
+| `match.prev_states` | No | all | Previous task states (max 64) |
+| `match.exclude_sources` | No | none | Event sources to skip (max 64) |
+| `concurrency` | No | `1` | `1..8` |
+| `ignore_self` | No | `true` | Skip events where `event.source == "hook:<name>"` |
+| `max_hop` | No | `4` | Positive integer; skip events where `event.hop >= max_hop` |
+| `webhook.url` | When `webhook` | — | `http://` or `https://` URL; supports `${ENV_VAR}` placeholders |
+| `webhook.method` | No | `"POST"` | `"POST"` or `"PUT"` |
+| `webhook.headers` | No | none | Map of header name -> value (`${ENV_VAR}` allowed); `Kander-*`, `Content-Type`, `Host`, `Content-Length` are reserved |
+| `webhook.timeout` | No | `"10s"` | `1s..60s` |
+| `webhook.signing` | No | none | `algorithm` (`"hmac-sha256"`), plus either `secret_env` or `secret_file` (regular file; Unix `mode & 0o077 == 0`) |
+| `exec.command` | When `exec` | — | Non-empty argv array; `command[0]` is a direct OS executable (no `.cmd`/`.bat`), `{def_dir}/...` containment-checked |
+| `exec.cwd` | No | `"def_dir"` | `"def_dir"`, `"project"` (worker scope only), absolute path, or `{def_dir}/...` |
+| `exec.stdin` | No | `"event_json"` | `"event_json"` or `"none"` |
+| `exec.env` | No | none | Extra env vars (`${ENV_VAR}` allowed); `KANDER_EVENT_*`, `KANDER_HOOK_*`, `KANDER_DELIVERY_*`, `KANDER_EXECUTION_ID`, `KANDER_COORDINATOR_EXECUTION_ID`, `KANDER_START_ORDER`, `KANDER_MANAGED` are reserved |
+| `exec.timeout` | No | `"30s"` | `1s..10m` |
+| `retry.max_attempts` | No | `5` (webhook) / `1` (exec) | `1..20` |
+| `retry.initial_backoff` | No | `"2s"` | `100ms..1h` |
+| `retry.max_backoff` | No | `"5m"` | `100ms..1h`, must be `>= initial_backoff` |
+| `retry.retry_on_exit_codes` | No | none | Exec mode only; exit codes in `1..255` |
 
 ### Webhook Hook Example
 
@@ -50,7 +83,9 @@ One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a
 }
 ```
 
-### Exec Hook Example
+### Exec Hook Example & Wrapper Script
+
+`exec.command[1:]` supports the following argument placeholders: `{event_id}`, `{event_type}`, `{event_kind}`, `{project}`, `{project_id}`, `{task_id}`, `{group_id}`, `{state}`, `{prev_state}`, `{actor}`, `{source}`, `{hop}`, `{def_dir}`, and `{project_root}`.
 
 ```json
 {
@@ -68,7 +103,7 @@ One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a
   "ignore_self": true,
   "max_hop": 4,
   "exec": {
-    "command": ["{def_dir}/scripts/notify.sh", "{event.type}", "{event.task_id}"],
+    "command": ["{def_dir}/scripts/notify.sh", "{event_type}", "{task_id}"],
     "cwd": "project",
     "stdin": "event_json",
     "env": {
@@ -81,6 +116,18 @@ One JSON file per hook: `<name>.json`. The filename stem must match `name` (`^[a
     "retry_on_exit_codes": [75]
   }
 }
+```
+
+Example executable wrapper at `~/.local/share/kander/hooks/scripts/notify.sh` (`chmod 0700`):
+
+```sh
+#!/usr/bin/env sh
+set -eu
+event_type="${1:-$KANDER_EVENT_TYPE}"
+task_id="${2:-$KANDER_EVENT_TASK_ID}"
+payload="$(cat)"
+printf '[%s] %s task=%s state=%s bytes=%d\n' \
+  "${KANDER_HOOK_NAME:-unknown}" "$event_type" "$task_id" "${KANDER_EVENT_STATE:-}" "${#payload}"
 ```
 
 ### Host-Role Constraints
@@ -119,16 +166,38 @@ To prevent feedback loops when a hook invokes `kander` CLI mutations:
 
 ## Operating Hooks (`kander hook`)
 
-`kander hook` is board-free (no `kander init` required), skips startup version refresh, supports `--json` across all 8 subcommands, and redacts all `${ENV_VAR}` and signing secrets from output and errors.
+`kander hook` is board-free (no `kander init` required), skips startup version refresh, supports `--json` across all 8 subcommands, and redacts all `${ENV_VAR}` templates, literal credential headers/env values, URL userinfo/query values, and signing secrets from both text and JSON output.
 
 - `kander hook list [--scope worker|server|all] [--data DIR]` — lists hooks, load status, cursor summary, and delivery counts. Uses `GET /api/v1/server/hooks` online for a running local server, or zero-write read-only inspection offline.
-- `kander hook show <name> [--scope worker|server] [--data DIR]` — prints the sanitized definition, cursors, and counts (never expands env vars or reads `secret_file`).
-- `kander hook check [<name>] [--scope worker|server|all] [--data DIR]` — validates schemas, executables, and `secret_file` permissions; warns when enabled workstation hooks exist without an installed worker service (`kander service install worker`).
-- `kander hook test <name> [--scope worker|server] [--data DIR] [--event-file FILE | --type TYPE ...] [--fire]` — dry-runs `match` evaluation and prints redacted previews by default; pass `--fire` to execute one live delivery with `source: "hook-test"` and `hop: 0`.
+- `kander hook show <name> [--scope worker|server] [--data DIR]` — prints the sanitized definition, cursors, and counts (prefers online `/api/v1/server/hooks` for running servers; never prints expanded env values or literal credentials).
+- `kander hook check [<name>] [--scope worker|server|all] [--data DIR]` — validates schemas, executables, and `secret_file` permissions (prefers online `/api/v1/server/hooks` for running servers); warns when enabled workstation hooks exist without an installed worker service (`kander service install worker`).
+- `kander hook test <name> [--scope worker|server] [--data DIR] [--event-file FILE | --type TYPE ...] [--fire]` — dry-runs `match` evaluation, validates env expansion/URL/signing/executable/project-root resolution without side effects, and prints redacted previews in both text and JSON; pass `--fire` to execute one live delivery with `source: "hook-test"` and `hop: 0`.
 - `kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--status ...] [--limit N]` — lists recent deliveries (default 50, max 500).
 - `kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]` — requeues failed/dead deliveries online (`POST /api/v1/server/hooks/retry`) or offline under an exclusive `server.lock`.
-- `kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]` — enqueues historical matching events (default 100, max 1000) using a replay `dedupe_key` that preserves the original `event_id`. `--scope server` is strictly offline and refuses while `kander server` holds `server.lock`. `--scope worker` queries `GET /api/v1/events/history` and falls back to per-project history on `403 forbidden`.
+- `kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]` — enqueues historical matching events (default 100, max 1000) atomically using a replay `dedupe_key` that preserves the original `event_id`. `--scope server` is strictly offline and refuses while `kander server` holds `server.lock`. `--scope worker` queries `GET /api/v1/events/history` and falls back to per-project history on `403 forbidden`.
 - `kander hook reload [--scope worker|server|all] [--data DIR]` — reloads running server hooks (`POST /api/v1/server/hooks/reload`) or runs an immediate offline validation pass.
+
+## Troubleshooting
+
+```sh
+# 1. Validate all hook definitions, executable paths, secret_file permissions, and worker service status
+kander hook check
+
+# 2. Dry-run a hook against a synthetic event (checks match rules, env expansion, URL, signing, and cwd)
+kander hook test slack-notify --scope server --type task.moved --project kander --state review
+
+# 3. Inspect recent dead deliveries and error summaries
+kander hook deliveries slack-notify --scope server --status dead --limit 20
+
+# 4. Requeue dead deliveries after fixing the downstream endpoint or secret
+kander hook retry --hook slack-notify --dead --scope server
+
+# 5. Replay a specific historical event after stopping kander server (server scope) or live (worker scope)
+kander hook replay desktop-alert --scope worker --event-id <epoch>:<seq>
+
+# 6. Reload edited server hook files without restarting kander server
+kander hook reload --scope server
+```
 
 ## Diagnostics (`kander doctor`)
 

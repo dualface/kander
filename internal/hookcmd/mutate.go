@@ -69,10 +69,13 @@ func runRetry(opts retryOptions, out, diagnostics io.Writer) error {
 		return fail(diagnostics, err)
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
+	defer cancel()
+
 	resolvedScope := opts.scope
 	if resolvedScope == "" {
 		if opts.hookName != "" {
-			sc, _, err := resolveNamedHook(opts.hookName, "", dataDir)
+			resolved, err := resolveNamedHook(ctx, opts.hookName, "", dataDir)
 			if err != nil {
 				var ue *command.UsageError
 				if errors.As(err, &ue) {
@@ -80,14 +83,11 @@ func runRetry(opts retryOptions, out, diagnostics io.Writer) error {
 				}
 				return fail(diagnostics, err)
 			}
-			resolvedScope = sc
+			resolvedScope = resolved.scope
 		} else {
 			return usageErrorf("hook.retry_scope_required")
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
-	defer cancel()
 
 	var (
 		ids    []int64
@@ -192,8 +192,12 @@ func parseReplayOptions(name, eventID, sinceRaw, untilRaw string, limit int, sco
 		return replayOptions{}, usageErrorf("hook.replay_selector_required")
 	}
 	if hasEventID {
-		if strings.TrimSpace(eventID) == "" {
+		trimmed := strings.TrimSpace(eventID)
+		if trimmed == "" {
 			return replayOptions{}, usageErrorf("hook.replay_event_id_empty")
+		}
+		if _, seq, ok := eventstore.ParseCursor(trimmed); !ok || seq == 0 {
+			return replayOptions{}, usageErrorf("hook.invalid_event_id", trimmed)
 		}
 		if hasUntil {
 			return replayOptions{}, usageErrorf("hook.replay_until_requires_since")
@@ -260,7 +264,10 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 	if err != nil {
 		return fail(diagnostics, err)
 	}
-	resolvedScope, rep, err := resolveNamedHook(opts.name, opts.scope, dataDir)
+	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
+	defer cancel()
+
+	resolved, err := resolveNamedHook(ctx, opts.name, opts.scope, dataDir)
 	if err != nil {
 		var ue *command.UsageError
 		if errors.As(err, &ue) {
@@ -268,6 +275,8 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 		}
 		return fail(diagnostics, err)
 	}
+	resolvedScope := resolved.scope
+	rep := resolved.report
 	if resolvedScope == scopeServer && opts.hasServer {
 		return usageErrorf("hook.replay_server_flag_worker_only")
 	}
@@ -275,9 +284,6 @@ func runReplay(opts replayOptions, out, diagnostics io.Writer) error {
 		return fail(diagnostics, fmt.Errorf("%s", config.Text("hook.invalid_definition", opts.name, rep.Err)))
 	}
 	def := *rep.Def
-
-	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
-	defer cancel()
 
 	var ids []int64
 	if resolvedScope == scopeServer {
@@ -429,13 +435,7 @@ func runWorkerReplay(ctx context.Context, def hooks.Definition, opts replayOptio
 		return nil, err
 	}
 
-	dispatchStore, err := hooks.OpenStore(filepath.Join(home, hooks.DispatchDBName), nowFunc)
-	if err != nil {
-		return nil, err
-	}
-	defer dispatchStore.Close()
-
-	var allIDs []int64
+	var batches []hooks.ReplayBatch
 	remaining := opts.limit
 	for _, srvURL := range servers {
 		if remaining <= 0 {
@@ -452,14 +452,23 @@ func runWorkerReplay(ctx context.Context, def hooks.Definition, opts replayOptio
 		if len(events) == 0 {
 			continue
 		}
-		ids, err := dispatchStore.EnqueueReplay(ctx, srvURL, def.Name, def.Mode, events, def.EffectiveMaxAttempts())
-		if err != nil {
-			return nil, err
-		}
-		allIDs = append(allIDs, ids...)
+		batches = append(batches, hooks.ReplayBatch{
+			ServerKey: srvURL,
+			Events:    events,
+		})
 		remaining -= len(events)
 	}
-	return allIDs, nil
+	if len(batches) == 0 {
+		return nil, nil
+	}
+
+	dispatchStore, err := hooks.OpenStore(filepath.Join(home, hooks.DispatchDBName), nowFunc)
+	if err != nil {
+		return nil, err
+	}
+	defer dispatchStore.Close()
+
+	return dispatchStore.EnqueueReplayBatch(ctx, def.Name, def.Mode, batches, def.EffectiveMaxAttempts())
 }
 
 func fetchWorkerReplayEvents(ctx context.Context, c *client.Client, serverURL string, hostRec remote.HostRecord, def hooks.Definition, opts replayOptions, limit int) ([]api.Event, error) {

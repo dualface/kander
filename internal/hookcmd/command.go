@@ -358,42 +358,138 @@ func findReport(reports []hooks.LoadReport, name string) (hooks.LoadReport, bool
 	return hooks.LoadReport{}, false
 }
 
-func resolveNamedHook(name, scope, dataDir string) (resolvedScope string, rep hooks.LoadReport, err error) {
+type resolvedHook struct {
+	scope         string
+	online        bool
+	report        hooks.LoadReport
+	onlineSummary *api.ServerHookSummary
+}
+
+func loadOnlineServerHook(ctx context.Context, dataDir, name string) (api.ServerHookSummary, bool, bool, error) {
+	info, online, err := resolveOnlineServer(ctx, dataDir)
+	if err != nil || !online {
+		return api.ServerHookSummary{}, false, false, err
+	}
+	list, err := servicectl.Hooks(ctx, info)
+	if err != nil {
+		return api.ServerHookSummary{}, true, false, err
+	}
+	for _, item := range list.Hooks {
+		if item.Name == name {
+			return item, true, true, nil
+		}
+	}
+	return api.ServerHookSummary{}, true, false, nil
+}
+
+func reportFromOnlineSummary(item api.ServerHookSummary) hooks.LoadReport {
+	rep := hooks.LoadReport{
+		Name:        item.Name,
+		DisplayName: item.DisplayName,
+		Path:        item.Path,
+		Mode:        item.Mode,
+		Enabled:     item.Enabled,
+		Active:      item.Active,
+	}
+	if item.Error != "" {
+		rep.Err = errors.New(item.Error)
+		return rep
+	}
+	if item.Path != "" {
+		defDir := filepath.Dir(item.Path)
+		data, err := fs.ReadRegularFile(defDir, item.Path)
+		if err == nil {
+			def, parseErr := hooks.ParseDefinition(item.Path, item.Name, defDir, data, hooks.LoadOptions{
+				Role:           hooks.HostRoleServer,
+				AllowExecHooks: item.Mode == hooks.ModeExec && item.Active,
+			})
+			if parseErr == nil {
+				cloned := def.Clone()
+				rep.Def = &cloned
+			}
+		}
+	}
+	return rep
+}
+
+func resolveNamedHook(ctx context.Context, name, scope, dataDir string) (resolvedHook, error) {
 	switch scope {
 	case scopeWorker:
 		reps, _, loadErr := loadWorkerReports()
 		if loadErr != nil {
-			return "", hooks.LoadReport{}, loadErr
+			return resolvedHook{}, loadErr
 		}
 		found, ok := findReport(reps, name)
 		if !ok {
-			return "", hooks.LoadReport{}, errors.New(config.Text("hook.not_found_in_scope", name, scopeWorker))
+			return resolvedHook{}, errors.New(config.Text("hook.not_found_in_scope", name, scopeWorker))
 		}
-		return scopeWorker, found, nil
+		return resolvedHook{scope: scopeWorker, report: found}, nil
 	case scopeServer:
+		summary, online, foundOnline, err := loadOnlineServerHook(ctx, dataDir, name)
+		if err != nil {
+			return resolvedHook{}, err
+		}
+		if online {
+			if !foundOnline {
+				return resolvedHook{}, errors.New(config.Text("hook.not_found_in_scope", name, scopeServer))
+			}
+			s := summary
+			return resolvedHook{
+				scope:         scopeServer,
+				online:        true,
+				report:        reportFromOnlineSummary(summary),
+				onlineSummary: &s,
+			}, nil
+		}
 		reps, _ := loadServerReports(dataDir)
 		found, ok := findReport(reps, name)
 		if !ok {
-			return "", hooks.LoadReport{}, errors.New(config.Text("hook.not_found_in_scope", name, scopeServer))
+			return resolvedHook{}, errors.New(config.Text("hook.not_found_in_scope", name, scopeServer))
 		}
-		return scopeServer, found, nil
+		return resolvedHook{scope: scopeServer, report: found}, nil
 	default:
 		workerReps, _, loadErr := loadWorkerReports()
 		if loadErr != nil {
-			return "", hooks.LoadReport{}, loadErr
+			return resolvedHook{}, loadErr
 		}
-		serverReps, _ := loadServerReports(dataDir)
 		wRep, wOK := findReport(workerReps, name)
-		sRep, sOK := findReport(serverReps, name)
+
+		var (
+			sOK      bool
+			sRes     resolvedHook
+		)
+		summary, online, foundOnline, err := loadOnlineServerHook(ctx, dataDir, name)
+		if err != nil {
+			return resolvedHook{}, err
+		}
+		if online {
+			if foundOnline {
+				s := summary
+				sOK = true
+				sRes = resolvedHook{
+					scope:         scopeServer,
+					online:        true,
+					report:        reportFromOnlineSummary(summary),
+					onlineSummary: &s,
+				}
+			}
+		} else {
+			serverReps, _ := loadServerReports(dataDir)
+			if sRep, ok := findReport(serverReps, name); ok {
+				sOK = true
+				sRes = resolvedHook{scope: scopeServer, report: sRep}
+			}
+		}
+
 		switch {
 		case wOK && sOK:
-			return "", hooks.LoadReport{}, usageErrorf("hook.ambiguous_scope", name)
+			return resolvedHook{}, usageErrorf("hook.ambiguous_scope", name)
 		case wOK:
-			return scopeWorker, wRep, nil
+			return resolvedHook{scope: scopeWorker, report: wRep}, nil
 		case sOK:
-			return scopeServer, sRep, nil
+			return sRes, nil
 		default:
-			return "", hooks.LoadReport{}, errors.New(config.Text("hook.not_found", name))
+			return resolvedHook{}, errors.New(config.Text("hook.not_found", name))
 		}
 	}
 }

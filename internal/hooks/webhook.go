@@ -132,7 +132,7 @@ func (d *WebhookDriver) PreviewWebhook(def Definition, input DeliveryInput) Webh
 	headers := make(map[string]string)
 	if def.Webhook != nil {
 		for k, v := range def.Webhook.Headers {
-			headers[k] = SanitizeEnvTemplate(v)
+			headers[k] = SanitizeHeaderValue(k, v)
 		}
 	}
 	std := standardWebhookHeaders(def, input, d.userAgent)
@@ -145,14 +145,46 @@ func (d *WebhookDriver) PreviewWebhook(def Definition, input DeliveryInput) Webh
 		headers[HeaderWebhookSignature] = "sha256=<redacted>"
 	}
 	payload, _ := canonicalEventPayload(input)
+	rawURL := ""
+	if def.Webhook != nil {
+		rawURL = def.Webhook.URL
+	}
 	return WebhookPreview{
 		Method:        def.Webhook.EffectiveMethod(),
-		URL:           SanitizeEnvTemplate(def.Webhook.URL),
+		URL:           SanitizeWebhookURL(rawURL),
 		Headers:       headers,
 		Signed:        signed,
 		AllowPrivate:  d.allowPrivate,
 		PayloadLength: len(payload),
 	}
+}
+
+func (d *WebhookDriver) PrepareWebhookPreview(def Definition, input DeliveryInput) (WebhookPreview, error) {
+	if def.Webhook == nil {
+		return WebhookPreview{}, errors.New("webhook configuration is missing")
+	}
+	expandedURL, err := ExpandEnvTemplate(def.Webhook.URL, d.lookupEnv)
+	if err != nil {
+		return WebhookPreview{}, fmt.Errorf("expand webhook.url: %v", err)
+	}
+	parsedURL, err := url.Parse(expandedURL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return WebhookPreview{}, fmt.Errorf("expanded webhook.url %q is not a valid http/https URL", SanitizeWebhookURL(def.Webhook.URL))
+	}
+	for k, rawVal := range def.Webhook.Headers {
+		if _, err := ExpandEnvTemplate(rawVal, d.lookupEnv); err != nil {
+			return WebhookPreview{}, fmt.Errorf("expand webhook.headers[%q]: %v", k, err)
+		}
+	}
+	if def.Webhook.Signing != nil {
+		if _, err := d.resolveSigningSecret(def.DefinitionDir, def.Webhook.Signing, d.lookupEnv); err != nil {
+			return WebhookPreview{}, err
+		}
+	}
+	if _, err := canonicalEventPayload(input); err != nil {
+		return WebhookPreview{}, err
+	}
+	return d.PreviewWebhook(def, input), nil
 }
 
 func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input DeliveryInput) DeliveryResult {

@@ -77,10 +77,63 @@ func (d *ExecDriver) PreviewExec(def Definition, input DeliveryInput) (ExecPrevi
 	}
 	customEnv := make(map[string]string, len(def.Exec.Env))
 	for k, v := range def.Exec.Env {
-		customEnv[k] = SanitizeEnvTemplate(v)
+		customEnv[k] = SanitizeEnvValue(k, v)
 	}
 	return ExecPreview{
 		Command:     cmd0,
+		Args:        ExpandExecArgs(def.Exec.Command[1:], def, input),
+		CWD:         cwd,
+		Stdin:       def.Exec.EffectiveStdin(),
+		CustomEnv:   customEnv,
+		InjectedEnv: buildInjectedExecEnv(def, input),
+	}, nil
+}
+
+func (d *ExecDriver) PrepareExecPreview(def Definition, input DeliveryInput) (ExecPreview, error) {
+	if def.Exec == nil {
+		return ExecPreview{}, errors.New("exec configuration is missing")
+	}
+	scrubbedSlice := process.DaemonEnvironmentOf(d.baseEnv())
+	baseMap := envSliceToMap(scrubbedSlice)
+	pathList := lookupEnvMap(baseMap, "PATH")
+
+	prog, err := ResolveExecProgram(def.DefinitionDir, def.Exec.Command[0], pathList)
+	if err != nil {
+		return ExecPreview{}, err
+	}
+	if prog == nil {
+		return ExecPreview{}, fmt.Errorf("executable %q not found", def.Exec.Command[0])
+	}
+	if _, err := rejectBatchProgram(def.Exec.Command[0], prog); err != nil {
+		return ExecPreview{}, err
+	}
+	cwd, err := resolveExecCWD(def, input.ProjectRoot, true)
+	if err != nil {
+		return ExecPreview{}, err
+	}
+
+	var secrets []string
+	lookup := func(name string) (string, bool) {
+		val, ok := lookupEnvMapWithPresence(baseMap, name)
+		if ok && val != "" {
+			secrets = append(secrets, val)
+		}
+		return val, ok
+	}
+	customEnv := make(map[string]string, len(def.Exec.Env))
+	for k, rawVal := range def.Exec.Env {
+		if _, err := ExpandEnvTemplate(rawVal, lookup); err != nil {
+			return ExecPreview{}, errors.New(redactSecrets(fmt.Sprintf("expand exec.env[%q]: %v", k, err), secrets))
+		}
+		customEnv[k] = SanitizeEnvValue(k, rawVal)
+	}
+	if def.Exec.EffectiveStdin() == StdinEventJSON {
+		if _, err := canonicalEventPayload(input); err != nil {
+			return ExecPreview{}, fmt.Errorf("marshal event payload: %w", err)
+		}
+	}
+	return ExecPreview{
+		Command:     prog.Path,
 		Args:        ExpandExecArgs(def.Exec.Command[1:], def, input),
 		CWD:         cwd,
 		Stdin:       def.Exec.EffectiveStdin(),

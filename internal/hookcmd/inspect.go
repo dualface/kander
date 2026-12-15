@@ -256,8 +256,8 @@ func sanitizeDefinition(def *hooks.Definition) *hooks.Definition {
 	if def == nil {
 		return nil
 	}
-	cloned := def.Clone()
-	return &cloned
+	sanitized := hooks.SanitizeDefinition(*def)
+	return &sanitized
 }
 
 func runShow(name, scope, explicitData string, out, diagnostics io.Writer) error {
@@ -265,7 +265,10 @@ func runShow(name, scope, explicitData string, out, diagnostics io.Writer) error
 	if err != nil {
 		return fail(diagnostics, err)
 	}
-	resolvedScope, rep, err := resolveNamedHook(name, scope, dataDir)
+	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
+	defer cancel()
+
+	resolved, err := resolveNamedHook(ctx, name, scope, dataDir)
 	if err != nil {
 		var ue *command.UsageError
 		if errors.As(err, &ue) {
@@ -273,11 +276,11 @@ func runShow(name, scope, explicitData string, out, diagnostics io.Writer) error
 		}
 		return fail(diagnostics, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
-	defer cancel()
+	rep := resolved.report
 
 	res := showResult{
-		Scope:       resolvedScope,
+		Scope:       resolved.scope,
+		Online:      resolved.online,
 		Name:        rep.Name,
 		DisplayName: rep.DisplayName,
 		Path:        rep.Path,
@@ -291,33 +294,20 @@ func runShow(name, scope, explicitData string, out, diagnostics io.Writer) error
 		res.Error = rep.Err.Error()
 	}
 
-	if resolvedScope == scopeServer {
-		info, online, err := resolveOnlineServer(ctx, dataDir)
-		if err != nil {
-			return fail(diagnostics, err)
-		}
-		if online {
-			res.Online = true
-			list, err := servicectl.Hooks(ctx, info)
-			if err != nil {
-				return fail(diagnostics, err)
-			}
-			for _, item := range list.Hooks {
-				if item.Name == rep.Name {
-					res.Cursors = append(res.Cursors, hookCursorView{
-						ServerKey:   serverHookKey,
-						Epoch:       item.Epoch,
-						LastSeq:     item.LastSeq,
-						Lag:         item.Lag,
-						ResetCount:  item.ResetCount,
-						LastResetAt: item.LastResetAt,
-					})
-					res.Counts.Pending = item.PendingCount
-					res.Counts.RetryWait = item.RetryWaitCount
-					res.Counts.Dead = item.DeadCount
-					break
-				}
-			}
+	if resolved.scope == scopeServer {
+		if resolved.online && resolved.onlineSummary != nil {
+			item := *resolved.onlineSummary
+			res.Cursors = append(res.Cursors, hookCursorView{
+				ServerKey:   serverHookKey,
+				Epoch:       item.Epoch,
+				LastSeq:     item.LastSeq,
+				Lag:         item.Lag,
+				ResetCount:  item.ResetCount,
+				LastResetAt: item.LastResetAt,
+			})
+			res.Counts.Pending = item.PendingCount
+			res.Counts.RetryWait = item.RetryWaitCount
+			res.Counts.Dead = item.DeadCount
 		} else {
 			snap, err := hooks.InspectReadOnly(ctx, filepath.Join(dataDir, hooks.DispatchDBName), hooks.InspectOptions{
 				ServerKey: serverHookKey,
@@ -492,8 +482,24 @@ func runCheck(name, scope, explicitData string, out, diagnostics io.Writer) erro
 		inspectScope(scopeWorker, workerReps)
 	}
 	if scope == scopeServer || scope == scopeAll {
-		serverReps, _ := loadServerReports(dataDir)
-		inspectScope(scopeServer, serverReps)
+		info, online, err := resolveOnlineServer(ctx, dataDir)
+		if err != nil {
+			return fail(diagnostics, err)
+		}
+		if online {
+			list, err := servicectl.Hooks(ctx, info)
+			if err != nil {
+				return fail(diagnostics, err)
+			}
+			serverReps := make([]hooks.LoadReport, 0, len(list.Hooks))
+			for _, item := range list.Hooks {
+				serverReps = append(serverReps, reportFromOnlineSummary(item))
+			}
+			inspectScope(scopeServer, serverReps)
+		} else {
+			serverReps, _ := loadServerReports(dataDir)
+			inspectScope(scopeServer, serverReps)
+		}
 	}
 
 	if name != "" && !foundNamed {

@@ -84,6 +84,9 @@ func reportHookScope(scope, dir string, reports []hooks.LoadReport, pathList str
 			warning(config.Text("doctor.hook_invalid", scope, rep.Path, rep.Err.Error()))
 			continue
 		}
+		if rep.Enabled {
+			enabledCount++
+		}
 		if rep.Def != nil && rep.Def.Mode == hooks.ModeExec && rep.Def.Exec != nil {
 			prog, err := hooks.ResolveExecProgram(rep.Def.DefinitionDir, rep.Def.Exec.Command[0], pathList)
 			if err != nil {
@@ -98,9 +101,6 @@ func reportHookScope(scope, dir string, reports []hooks.LoadReport, pathList str
 			}
 		}
 		validCount++
-		if rep.Enabled {
-			enabledCount++
-		}
 	}
 	if validCount > 0 {
 		success(config.Text("doctor.hooks_loaded", scope, validCount, dir))

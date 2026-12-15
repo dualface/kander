@@ -67,6 +67,19 @@ func setupHookDirs(t *testing.T) (userDir, dataDir, clientHome string) {
 	return userDir, dataDir, clientHome
 }
 
+func testExecPathJSON(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func writeHookFile(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, name+".json")
@@ -91,6 +104,8 @@ func TestHookCLIUsageErrors(t *testing.T) {
 		{"retry", "abc", "--scope", "worker"},
 		{"retry", "12"},
 		{"replay", "x"},
+		{"replay", "x", "--event-id", "not-an-event-id"},
+		{"replay", "x", "--event-id", "ep:0"},
 		{"replay", "x", "--event-id", "e:1", "--since", "2026-12-14T00:00:00Z"},
 		{"replay", "x", "--event-id", "e:1", "--until", "2026-12-15T00:00:00Z"},
 		{"replay", "x", "--since", "not-a-time"},
@@ -114,7 +129,7 @@ func TestHookListShowCheckDeliveriesReloadOfflineZeroWrite(t *testing.T) {
   "name": "desk",
   "mode": "exec",
   "match": {"events": ["task.moved"]},
-  "exec": {"command": ["/bin/sh", "-c", "true"], "env": {"API_KEY": "${MY_SECRET_KEY}"}}
+  "exec": {"command": [`+testExecPathJSON(t)+`], "env": {"API_KEY": "${MY_SECRET_KEY}"}}
 }`)
 	writeHookFile(t, filepath.Join(dataDir, hooks.HooksDirName), "slack", `{
   "schema_version": 1,
@@ -380,7 +395,7 @@ func TestHookWorkerReplayWithServerAnd403Fallback(t *testing.T) {
   "name": "desk",
   "mode": "exec",
   "match": {"events": ["task.moved"]},
-  "exec": {"command": ["/bin/sh", "-c", "true"]}
+  "exec": {"command": [`+testExecPathJSON(t)+`]}
 }`)
 
 	projID := api.ProjectID("demo")
@@ -577,5 +592,255 @@ func TestHookOnlineServerAdminRoutes(t *testing.T) {
 	code, stdout, stderr = runHookCmd(t, "reload", "--scope", "server", "--data", dataDir, "--json")
 	if code != 0 || !strings.Contains(stdout, `"online":true`) || !strings.Contains(stdout, `"loaded":1`) {
 		t.Fatalf("online reload: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+}
+
+func TestHookLiteralCredentialRedactionInShowAndTest(t *testing.T) {
+	userDir, dataDir, _ := setupHookDirs(t)
+
+	writeHookFile(t, filepath.Join(dataDir, hooks.HooksDirName), "lit-wh", `{
+  "schema_version": 1,
+  "name": "lit-wh",
+  "mode": "webhook",
+  "match": {"events": ["task.moved"]},
+  "webhook": {
+    "url": "https://alice:lit-url-pass@hooks.example.com/ingest?token=lit-query-secret&env=${ENV_Q}",
+    "headers": {
+      "Authorization": "Bearer lit-auth-secret",
+      "X-Api-Key": "lit-api-key",
+      "X-Custom": "plain-ok"
+    }
+  }
+}`)
+	writeHookFile(t, userDir, "lit-exec", `{
+  "schema_version": 1,
+  "name": "lit-exec",
+  "mode": "exec",
+  "match": {"events": ["task.moved"]},
+  "exec": {
+    "command": [`+testExecPathJSON(t)+`, "{event_type}", "{task_id}"],
+    "env": {
+      "API_TOKEN": "lit-exec-token",
+      "PUBLIC_MODE": "verbose"
+    }
+  }
+}`)
+
+	code, _, stderr := runHookCmd(t, "test", "lit-wh", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--json")
+	if code != 1 || !strings.Contains(stderr, "ENV_Q") {
+		t.Fatalf("expected dry-run failure on missing ENV_Q, got code=%d stderr=%q", code, stderr)
+	}
+
+	t.Setenv("ENV_Q", "env-query-secret-val")
+
+	secrets := []string{"lit-url-pass", "lit-query-secret", "env-query-secret-val", "lit-auth-secret", "lit-api-key", "lit-exec-token"}
+	for _, args := range [][]string{
+		{"show", "lit-wh", "--scope", "server", "--data", dataDir},
+		{"show", "lit-wh", "--scope", "server", "--data", dataDir, "--json"},
+		{"test", "lit-wh", "--scope", "server", "--data", dataDir, "--type", "task.moved"},
+		{"test", "lit-wh", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--json"},
+		{"show", "lit-exec", "--scope", "worker", "--data", dataDir, "--json"},
+		{"test", "lit-exec", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--task", "20261214-a-task"},
+		{"test", "lit-exec", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--task", "20261214-a-task", "--json"},
+	} {
+		code, stdout, stderr := runHookCmd(t, args...)
+		if code != 0 {
+			t.Fatalf("hook %v: exit=%d stderr=%q stdout=%q", args, code, stderr, stdout)
+		}
+		for _, s := range secrets {
+			if strings.Contains(stdout, s) || strings.Contains(stderr, s) {
+				t.Fatalf("hook %v leaked secret %q in stdout=%q stderr=%q", args, s, stdout, stderr)
+			}
+		}
+	}
+
+	_, textWH, _ := runHookCmd(t, "test", "lit-wh", "--scope", "server", "--data", dataDir, "--type", "task.moved")
+	if !strings.Contains(textWH, "Authorization=Bearer <redacted>") || !strings.Contains(textWH, "X-Api-Key=<redacted>") || !strings.Contains(textWH, "X-Custom=plain-ok") {
+		t.Fatalf("expected redacted headers in text preview, got:\n%s", textWH)
+	}
+	_, textExec, _ := runHookCmd(t, "test", "lit-exec", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--task", "20261214-a-task")
+	if !strings.Contains(textExec, "API_TOKEN=<redacted>") || !strings.Contains(textExec, "PUBLIC_MODE=verbose") || !strings.Contains(textExec, "task.moved 20261214-a-task") {
+		t.Fatalf("expected redacted env and expanded placeholders in exec text preview, got:\n%s", textExec)
+	}
+}
+
+func TestHookOnlineServerCustomHooksDirAndDisallowedExec(t *testing.T) {
+	_, dataDir, _ := setupHookDirs(t)
+	customDir := filepath.Join(t.TempDir(), "custom-server-hooks")
+	if err := os.MkdirAll(customDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	customPath := writeHookFile(t, customDir, "custom-wh", `{
+  "schema_version": 1,
+  "name": "custom-wh",
+  "mode": "webhook",
+  "match": {"events": ["task.moved"]},
+  "webhook": {"url": "https://hooks.example.com/custom"}
+}`)
+	disallowedPath := writeHookFile(t, customDir, "blocked-exec", `{
+  "schema_version": 1,
+  "name": "blocked-exec",
+  "mode": "exec",
+  "match": {"events": ["task.moved"]},
+  "exec": {"command": [`+testExecPathJSON(t)+`]}
+}`)
+
+	token := strings.Repeat("b", 64)
+	if err := os.WriteFile(filepath.Join(dataDir, api.AdminTokenFile), []byte(`{"token":"`+token+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+		switch r.URL.Path {
+		case "/api/v1/server":
+			_ = json.NewEncoder(w).Encode(api.ServerInfo{URL: srvURL, DataDir: dataDir, Version: "test"})
+		case api.ServerHooksRoute:
+			_ = json.NewEncoder(w).Encode(api.ServerHookList{
+				HeadSeq: 3,
+				Epoch:   "ep-c",
+				Hooks: []api.ServerHookSummary{
+					{Name: "custom-wh", Path: customPath, Mode: "webhook", Enabled: true, Active: true, LastSeq: 3},
+					{Name: "blocked-exec", Path: disallowedPath, Mode: "exec", Enabled: false, Active: false, Error: "exec hooks are disabled by server policy"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	recBytes, _ := json.Marshal(servicectl.ListenRecord{Listen: strings.TrimPrefix(srv.URL, "http://"), PID: os.Getpid()})
+	if err := os.WriteFile(filepath.Join(dataDir, servicectl.ListenRecordName), recBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runHookCmd(t, "show", "custom-wh", "--scope", "server", "--data", dataDir, "--json")
+	if code != 0 || !strings.Contains(stdout, `"online":true`) || !strings.Contains(stdout, `"name":"custom-wh"`) {
+		t.Fatalf("online show custom-wh: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+
+	code, stdout, stderr = runHookCmd(t, "check", "--scope", "server", "--data", dataDir, "--json")
+	if code != 1 {
+		t.Fatalf("online check with disallowed exec: code=%d, want 1; stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "exec hooks are disabled by server policy") || !strings.Contains(stdout, `"name":"custom-wh"`) {
+		t.Fatalf("expected online check results for both custom-wh and blocked-exec: %s", stdout)
+	}
+}
+
+func TestHookTestWorkerProjectCWDResolution(t *testing.T) {
+	userDir, dataDir, clientHome := setupHookDirs(t)
+	projectRoot := t.TempDir()
+	otherDir := t.TempDir()
+	t.Chdir(otherDir)
+
+	writeHookFile(t, userDir, "proj-exec", `{
+  "schema_version": 1,
+  "name": "proj-exec",
+  "mode": "exec",
+  "match": {"events": ["task.moved"], "servers": ["http://127.0.0.1:7979"]},
+  "exec": {"command": [`+testExecPathJSON(t)+`, "{project_root}"], "cwd": "project"}
+}`)
+
+	code, _, stderr := runHookCmd(t, "test", "proj-exec", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--project", "demo", "--json")
+	if code != 1 || !strings.Contains(stderr, "host.json") {
+		t.Fatalf("expected missing project registration error, got code=%d stderr=%q", code, stderr)
+	}
+
+	if err := remote.UpdateHostRecord(clientHome, func(r *remote.HostRecord) error {
+		r.Projects = []remote.ProjectRegistration{{
+			ServerURL:    "http://127.0.0.1:7979",
+			Project:      "demo",
+			Root:         projectRoot,
+			RegisteredAt: time.Now().UTC(),
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runHookCmd(t, "test", "proj-exec", "--scope", "worker", "--data", dataDir, "--type", "task.moved", "--project", "demo", "--json")
+	if code != 0 {
+		t.Fatalf("expected project cwd preview to pass: code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	var res testResult
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("unmarshal testResult: %v", err)
+	}
+	if res.Exec == nil || res.Exec.CWD != projectRoot {
+		t.Fatalf("expected resolved CWD=%q, got %+v", projectRoot, res.Exec)
+	}
+}
+
+func TestHookWorkerReplayMultiServerAtomicOnFailure(t *testing.T) {
+	userDir, dataDir, clientHome := setupHookDirs(t)
+	writeHookFile(t, userDir, "multi", `{
+  "schema_version": 1,
+  "name": "multi",
+  "mode": "exec",
+  "match": {"events": ["task.moved"]},
+  "exec": {"command": [`+testExecPathJSON(t)+`]}
+}`)
+
+	t0 := time.Date(2026, 12, 14, 16, 0, 0, 0, time.UTC)
+	srv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+		switch r.URL.Path {
+		case "/api/v1/version":
+			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion})
+		case "/api/v1/events/history":
+			_ = json.NewEncoder(w).Encode(api.EventHistoryPage{
+				Epoch:   "ep-1",
+				HeadSeq: 1,
+				Events: []api.Event{{
+					EventID:     "ep-1:1",
+					Seq:         1,
+					At:          t0,
+					ProjectID:   api.ProjectID("p1"),
+					ProjectName: "p1",
+					Type:        api.EventTypeTaskMoved,
+					TaskID:      "20261214-t1-task",
+				}},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv1.Close()
+
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+		switch r.URL.Path {
+		case "/api/v1/version":
+			_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: api.ProtocolVersion, MinProtocol: api.MinProtocolVersion})
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeInternal, Message: "srv2 boom"})
+		}
+	}))
+	defer srv2.Close()
+
+	if err := remote.UpdateHostRecord(clientHome, func(r *remote.HostRecord) error {
+		r.Projects = []remote.ProjectRegistration{
+			{ServerURL: srv1.URL, Project: "p1", Root: t.TempDir(), RegisteredAt: t0},
+			{ServerURL: srv2.URL, Project: "p2", Root: t.TempDir(), RegisteredAt: t0},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := runHookCmd(t, "replay", "multi", "--scope", "worker", "--since", "2026-12-14T00:00:00Z", "--data", dataDir, "--json")
+	if code != 1 {
+		t.Fatalf("expected failure when second server fails: code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
+		t.Fatalf("partial replay wrote dispatch.sqlite despite second server failure: %v", err)
 	}
 }

@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/hooks"
+	"github.com/dualface/kander/v2/internal/remote"
 )
 
 type testOptions struct {
@@ -65,12 +68,49 @@ type testResult struct {
 	Delivery *testFireResult       `json:"delivery,omitempty"`
 }
 
+func resolveRegisteredProjectRoot(serverURL, projectID, projectName string) (string, error) {
+	home, err := clientHomeDir()
+	if err != nil {
+		return "", err
+	}
+	rec, err := remote.ReadHostRecord(home)
+	if err != nil {
+		return "", err
+	}
+	normTarget := hooks.NormalizeServerKey(serverURL)
+	var candidates []remote.ProjectRegistration
+	for _, reg := range rec.Projects {
+		if normTarget != "" && hooks.NormalizeServerKey(reg.ServerURL) != normTarget {
+			continue
+		}
+		candidates = append(candidates, reg)
+	}
+	if projectName != "" {
+		for _, reg := range candidates {
+			if reg.Project == projectName {
+				return reg.Root, nil
+			}
+		}
+	}
+	if projectID != "" {
+		for _, reg := range candidates {
+			if api.ProjectID(reg.Project) == projectID {
+				return reg.Root, nil
+			}
+		}
+	}
+	return "", nil
+}
+
 func runTest(opts testOptions, out, diagnostics io.Writer) error {
 	dataDir, err := resolveDataDir(opts.dataDir)
 	if err != nil {
 		return fail(diagnostics, err)
 	}
-	resolvedScope, rep, err := resolveNamedHook(opts.name, opts.scope, dataDir)
+	ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
+	defer cancel()
+
+	resolved, err := resolveNamedHook(ctx, opts.name, opts.scope, dataDir)
 	if err != nil {
 		var ue *command.UsageError
 		if errors.As(err, &ue) {
@@ -78,6 +118,7 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 		}
 		return fail(diagnostics, err)
 	}
+	rep := resolved.report
 	if rep.Err != nil || rep.Def == nil {
 		return fail(diagnostics, fmt.Errorf("%s", config.Text("hook.invalid_definition", opts.name, rep.Err)))
 	}
@@ -90,12 +131,25 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 
 	serverKey := serverHookKey
 	serverURL := ""
-	if resolvedScope == scopeWorker {
+	projectRoot := ""
+	if resolved.scope == scopeWorker {
 		serverURL = fallbackServerURL()
 		if serverURL == "" && len(def.Match.Servers) > 0 {
 			serverURL = def.Match.Servers[0]
 		}
 		serverKey = hooks.NormalizeServerKey(serverURL)
+		root, rootErr := resolveRegisteredProjectRoot(serverURL, ev.ProjectID, ev.ProjectName)
+		if rootErr != nil {
+			return fail(diagnostics, rootErr)
+		}
+		projectRoot = root
+		if def.Mode == hooks.ModeExec && def.Exec != nil && def.Exec.EffectiveCWD() == hooks.CWDProject && strings.TrimSpace(projectRoot) == "" {
+			projLabel := ev.ProjectName
+			if projLabel == "" {
+				projLabel = ev.ProjectID
+			}
+			return fail(diagnostics, errors.New(config.Text("hook.test_project_root_missing", projLabel, serverURL)))
+		}
 	}
 
 	matched, reason := hooks.Matches(def, serverKey, ev)
@@ -104,19 +158,18 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 	if err != nil {
 		return fail(diagnostics, err)
 	}
-	cwd, _ := os.Getwd()
 	input := hooks.DeliveryInput{
 		DeliveryID:  0,
 		Attempt:     1,
 		MaxAttempts: 1,
 		ServerURL:   serverURL,
-		ProjectRoot: cwd,
+		ProjectRoot: projectRoot,
 		Event:       ev,
 		RawPayload:  payloadBytes,
 	}
 
 	res := testResult{
-		Scope:   resolvedScope,
+		Scope:   resolved.scope,
 		Hook:    def.Name,
 		Mode:    def.Mode,
 		Matched: matched,
@@ -136,10 +189,13 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 
 	switch def.Mode {
 	case hooks.ModeWebhook:
-		preview := webhookDriver.PreviewWebhook(def, input)
+		preview, previewErr := webhookDriver.PrepareWebhookPreview(def, input)
+		if previewErr != nil {
+			return fail(diagnostics, previewErr)
+		}
 		res.Webhook = &preview
 	case hooks.ModeExec:
-		preview, previewErr := execDriver.PreviewExec(def, input)
+		preview, previewErr := execDriver.PrepareExecPreview(def, input)
 		if previewErr != nil {
 			return fail(diagnostics, previewErr)
 		}
@@ -148,8 +204,6 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 
 	exitCode := 0
 	if opts.fire {
-		ctx, cancel := context.WithTimeout(context.Background(), hookOpTimeout)
-		defer cancel()
 		var deliv hooks.DeliveryResult
 		switch def.Mode {
 		case hooks.ModeWebhook:
@@ -176,10 +230,19 @@ func runTest(opts testOptions, out, diagnostics io.Writer) error {
 	fmt.Fprintln(out, config.Text("hook.test_match", res.Hook, res.Scope, res.Matched, res.Reason))
 	if res.Webhook != nil {
 		fmt.Fprintln(out, config.Text("hook.test_webhook_preview", res.Webhook.Method, res.Webhook.URL, res.Webhook.Signed))
+		for _, k := range slices.Sorted(maps.Keys(res.Webhook.Headers)) {
+			fmt.Fprintln(out, config.Text("hook.test_kv_entry", "header", k, res.Webhook.Headers[k]))
+		}
 	}
 	if res.Exec != nil {
 		argv := append([]string{res.Exec.Command}, res.Exec.Args...)
 		fmt.Fprintln(out, config.Text("hook.test_exec_preview", strings.Join(argv, " "), res.Exec.CWD))
+		for _, k := range slices.Sorted(maps.Keys(res.Exec.CustomEnv)) {
+			fmt.Fprintln(out, config.Text("hook.test_kv_entry", "env", k, res.Exec.CustomEnv[k]))
+		}
+		for _, k := range slices.Sorted(maps.Keys(res.Exec.InjectedEnv)) {
+			fmt.Fprintln(out, config.Text("hook.test_kv_entry", "injected_env", k, res.Exec.InjectedEnv[k]))
+		}
 	}
 	if res.Delivery != nil {
 		if res.Delivery.Succeeded {

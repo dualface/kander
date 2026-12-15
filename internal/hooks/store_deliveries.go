@@ -162,12 +162,33 @@ func (s *Store) IngestBatch(ctx context.Context, serverKey, epoch string, cursor
 	return inserted, nil
 }
 
+type ReplayBatch struct {
+	ServerKey string
+	Events    []api.Event
+}
+
 func (s *Store) EnqueueReplay(ctx context.Context, serverKey, hookName, mode string, events []api.Event, maxAttempts int) ([]int64, error) {
-	serverKey = NormalizeServerKey(serverKey)
-	if serverKey == "" || hookName == "" {
-		return nil, fmt.Errorf("%w: server_key and hook_name are required", ErrInvalidQuery)
+	return s.EnqueueReplayBatch(ctx, hookName, mode, []ReplayBatch{{ServerKey: serverKey, Events: events}}, maxAttempts)
+}
+
+func (s *Store) EnqueueReplayBatch(ctx context.Context, hookName, mode string, batches []ReplayBatch, maxAttempts int) ([]int64, error) {
+	if hookName == "" {
+		return nil, fmt.Errorf("%w: hook_name is required", ErrInvalidQuery)
 	}
-	if len(events) == 0 {
+	totalEvents := 0
+	normalized := make([]ReplayBatch, 0, len(batches))
+	for _, b := range batches {
+		sk := NormalizeServerKey(b.ServerKey)
+		if sk == "" {
+			return nil, fmt.Errorf("%w: server_key is required", ErrInvalidQuery)
+		}
+		if len(b.Events) == 0 {
+			continue
+		}
+		totalEvents += len(b.Events)
+		normalized = append(normalized, ReplayBatch{ServerKey: sk, Events: b.Events})
+	}
+	if totalEvents == 0 {
 		return nil, nil
 	}
 	if maxAttempts <= 0 {
@@ -190,38 +211,42 @@ func (s *Store) EnqueueReplay(ctx context.Context, serverKey, hookName, mode str
 	}
 	defer tx.Rollback()
 
-	ids := make([]int64, 0, len(events))
+	ids := make([]int64, 0, totalEvents)
 	var lastUsedTS int64
-	for i, ev := range events {
-		eventID := ev.EventID
-		if eventID == "" {
-			eventID = fmt.Sprintf("seq:%d", ev.Seq)
+	seqIdx := int64(0)
+	for _, batch := range normalized {
+		for _, ev := range batch.Events {
+			eventID := ev.EventID
+			if eventID == "" {
+				eventID = fmt.Sprintf("seq:%d", ev.Seq)
+			}
+			ts := nowNS + seqIdx
+			seqIdx++
+			lastUsedTS = ts
+			dedupeKey := fmt.Sprintf("replay:%d:%s", ts, eventID)
+			payloadBytes, err := json.Marshal(ev)
+			if err != nil {
+				return nil, fmt.Errorf("marshal replay event %q: %w", eventID, err)
+			}
+			res, err := tx.ExecContext(ctx,
+				`INSERT INTO deliveries (
+					server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
+					payload, status, attempts, max_attempts, next_attempt_at_ns,
+					last_status_code, last_error, created_at_ns, updated_at_ns
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, '', ?, ?)`,
+				batch.ServerKey, hookName, mode, dedupeKey, eventID, int64(ev.Seq),
+				ev.Type, ev.ProjectID, string(payloadBytes),
+				DeliveryStatusPending, maxAttempts, nowNS, nowNS,
+			)
+			if err != nil {
+				return nil, err
+			}
+			id, err := res.LastInsertId()
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
 		}
-		ts := nowNS + int64(i)
-		lastUsedTS = ts
-		dedupeKey := fmt.Sprintf("replay:%d:%s", ts, eventID)
-		payloadBytes, err := json.Marshal(ev)
-		if err != nil {
-			return nil, fmt.Errorf("marshal replay event %q: %w", eventID, err)
-		}
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO deliveries (
-				server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
-				payload, status, attempts, max_attempts, next_attempt_at_ns,
-				last_status_code, last_error, created_at_ns, updated_at_ns
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, '', ?, ?)`,
-			serverKey, hookName, mode, dedupeKey, eventID, int64(ev.Seq),
-			ev.Type, ev.ProjectID, string(payloadBytes),
-			DeliveryStatusPending, maxAttempts, nowNS, nowNS,
-		)
-		if err != nil {
-			return nil, err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
