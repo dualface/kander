@@ -20,14 +20,10 @@ func lockFlock(file *os.File, how int) (*ExclusiveLock, error) {
 }
 
 // LockExclusive takes a blocking cross-process exclusive lock on the whole file.
-func LockExclusive(file *os.File) (*ExclusiveLock, error) {
-	return lockFlock(file, unix.LOCK_EX)
-}
+func LockExclusive(file *os.File) (*ExclusiveLock, error) { return lockFlock(file, unix.LOCK_EX) }
 
 // LockShared takes a blocking cross-process shared lock on the whole file.
-func LockShared(file *os.File) (*ExclusiveLock, error) {
-	return lockFlock(file, unix.LOCK_SH)
-}
+func LockShared(file *os.File) (*ExclusiveLock, error) { return lockFlock(file, unix.LOCK_SH) }
 
 // Unlock releases the lock.
 func (l *ExclusiveLock) Unlock() error {

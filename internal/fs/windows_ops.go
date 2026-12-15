@@ -347,7 +347,7 @@ func walkWindowsDirChain(rootAbs string, parts []string, access uint32, create, 
 	return nil
 }
 
-func walkWindowsDirs(path string) error {
+func EnsureInheritedDirectoryPath(path string) error {
 	candidate, err := absolutePath(path)
 	if err != nil {
 		return err
@@ -361,10 +361,6 @@ func walkWindowsDirs(path string) error {
 		return err
 	}
 	return walkWindowsDirChain(anchor, parts, windows.FILE_READ_ATTRIBUTES, true, false, kindAny)
-}
-
-func EnsureInheritedDirectoryPath(path string) error {
-	return walkWindowsDirs(path)
 }
 
 func DirectoryIdentity(root, path string) (Identity, error) {
@@ -448,9 +444,7 @@ func listNames(handle windows.Handle, path string, remaining int) ([]string, err
 	return names, nil
 }
 
-func ListDirectory(root, path string) ([]DirEntry, error) {
-	return listDirectory(root, path, false)
-}
+func ListDirectory(root, path string) ([]DirEntry, error) { return listDirectory(root, path, false) }
 
 // ListDirectoryWithLinks reports any reparse point member (symlink, junction and the like) as KindLink instead of
 // failing the whole listing. Members are probed for attributes only and opened without following reparse points.
@@ -752,9 +746,7 @@ func LockExclusive(file *os.File) (*ExclusiveLock, error) {
 }
 
 // LockShared takes a blocking shared byte-range lock through the validated handle.
-func LockShared(file *os.File) (*ExclusiveLock, error) {
-	return lockFileEx(file, 0)
-}
+func LockShared(file *os.File) (*ExclusiveLock, error) { return lockFileEx(file, 0) }
 
 func (l *ExclusiveLock) Unlock() error {
 	if l == nil || l.file == nil {

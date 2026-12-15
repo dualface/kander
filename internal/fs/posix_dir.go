@@ -47,7 +47,8 @@ func walkPosixDirs(rootAbs, candidate string, parts []string, mode uint32, creat
 	return nil
 }
 
-func walkEnsure(path string) error {
+// EnsureInheritedDirectoryPath creates directories component by component, keeping existing modes and letting new directories take the caller's umask.
+func EnsureInheritedDirectoryPath(path string) error {
 	candidate, err := absolutePath(path)
 	if err != nil {
 		return err
@@ -61,11 +62,6 @@ func walkEnsure(path string) error {
 		return err
 	}
 	return walkPosixDirs(anchor, candidate, parts, uint32(inheritedDirMode), true, false)
-}
-
-// EnsureInheritedDirectoryPath creates directories component by component, keeping existing modes and letting new directories take the caller's umask.
-func EnsureInheritedDirectoryPath(path string) error {
-	return walkEnsure(path)
 }
 
 // DirectoryIdentity pins the directory chain level by level and returns the identity of the leaf directory.
@@ -159,9 +155,7 @@ func directoryNames(directoryFD int, directory string, remaining int) ([]string,
 }
 
 // ListDirectory enumerates direct members through a pinned directory descriptor and rejects symlinks.
-func ListDirectory(root, path string) ([]DirEntry, error) {
-	return listDirectory(root, path, false)
-}
+func ListDirectory(root, path string) ([]DirEntry, error) { return listDirectory(root, path, false) }
 
 // ListDirectoryWithLinks enumerates direct members like ListDirectory but reports a symlink member as KindLink
 // instead of failing the whole listing. It never follows or opens a link; the directory itself is still opened
@@ -220,23 +214,17 @@ func CreatePrivateDirectory(root, path string) error {
 		}
 		return mapOpenErr("mkdir", parent.path, err)
 	}
-	directoryFD := -1
-	defer func() {
-		if directoryFD >= 0 {
-			unix.Close(directoryFD)
-		}
-	}()
-	directoryFD, err = openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	directoryFD, err := openat(parent.parentFD, parent.name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		_ = unix.Unlinkat(parent.parentFD, parent.name, unix.AT_REMOVEDIR)
 		return mapOpenErr("openat", parent.path, err)
 	}
 	if err := unix.Fchmod(directoryFD, uint32(privateDirMode)); err != nil {
 		unix.Close(directoryFD)
-		directoryFD = -1
 		_ = unix.Unlinkat(parent.parentFD, parent.name, unix.AT_REMOVEDIR)
 		return wrap("fchmod", parent.path, err)
 	}
+	unix.Close(directoryFD)
 	return nil
 }
 

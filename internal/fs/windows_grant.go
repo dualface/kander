@@ -76,13 +76,8 @@ func resolveLocalGroup(computer, group string) (*windows.SID, bool, error) {
 // isMachineDomainSID accepts S-1-5-21-a-b-c-rid: an account of a local account domain. Builtin groups
 // (S-1-5-32-*) and well-known SIDs such as Everyone or Authenticated Users have a different shape.
 func isMachineDomainSID(sid *windows.SID) bool {
-	if sid == nil || !sid.IsValid() {
-		return false
-	}
-	if sid.IdentifierAuthority() != windows.SECURITY_NT_AUTHORITY {
-		return false
-	}
-	return sid.SubAuthorityCount() == 5 && sid.SubAuthority(0) == securityNTNonUnique
+	return sid != nil && sid.IsValid() && sid.IdentifierAuthority() == windows.SECURITY_NT_AUTHORITY &&
+		sid.SubAuthorityCount() == 5 && sid.SubAuthority(0) == securityNTNonUnique
 }
 
 func grantReadWin(handle windows.Handle, path string, sids []*windows.SID, isDir bool, depth int, seen *int) error {
@@ -158,11 +153,9 @@ func addReadEntries(handle windows.Handle, path string, sids []*windows.SID, isD
 	if err != nil {
 		return wrap("acl", path, err)
 	}
-	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION)
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
 	if control&windows.SE_DACL_PROTECTED != 0 {
-		info |= windows.PROTECTED_DACL_SECURITY_INFORMATION
-	} else {
-		info |= windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
 	}
 	if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT, info, nil, nil, merged, nil); err != nil {
 		return wrap("acl", path, err)

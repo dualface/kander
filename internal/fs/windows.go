@@ -34,16 +34,8 @@ type fileDispositionInfo struct {
 	DeleteFile uint8
 }
 
-type fileRenameInformation struct {
-	ReplaceIfExists uint8
-	_               [7]byte
-	RootDirectory   windows.Handle
-	FileNameLength  uint32
-	FileName        [1]uint16
-}
-
-// fileRenameInformationEx is FILE_RENAME_INFORMATION_EX. Like fileRenameInformation it assumes the 64-bit layout, where
-// RootDirectory sits at offset 8.
+// fileRenameInformationEx is FILE_RENAME_INFORMATION_EX (and shares the same
+// 64-bit layout as FILE_RENAME_INFORMATION, with RootDirectory at offset 8).
 type fileRenameInformationEx struct {
 	Flags          uint32
 	_              [4]byte
@@ -67,39 +59,25 @@ func closeHandle(h windows.Handle) {
 	}
 }
 
-func isMissingWin(err error) bool {
-	if err == nil {
-		return false
-	}
-	if isNotExist(err) {
-		return true
-	}
+func hasWinErrno(err error, a, b syscall.Errno) bool {
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		return errno == windows.ERROR_FILE_NOT_FOUND || errno == windows.ERROR_PATH_NOT_FOUND
+		return errno == a || errno == b
 	}
 	var st windows.NTStatus
 	if errors.As(err, &st) {
 		errno = st.Errno()
-		return errno == windows.ERROR_FILE_NOT_FOUND || errno == windows.ERROR_PATH_NOT_FOUND
+		return errno == a || errno == b
 	}
 	return false
 }
 
+func isMissingWin(err error) bool {
+	return err != nil && (isNotExist(err) || hasWinErrno(err, windows.ERROR_FILE_NOT_FOUND, windows.ERROR_PATH_NOT_FOUND))
+}
+
 func isExistWin(err error) bool {
-	if isExist(err) {
-		return true
-	}
-	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		return errno == windows.ERROR_ALREADY_EXISTS || errno == windows.ERROR_FILE_EXISTS
-	}
-	var st windows.NTStatus
-	if errors.As(err, &st) {
-		errno = st.Errno()
-		return errno == windows.ERROR_ALREADY_EXISTS || errno == windows.ERROR_FILE_EXISTS
-	}
-	return false
+	return isExist(err) || hasWinErrno(err, windows.ERROR_ALREADY_EXISTS, windows.ERROR_FILE_EXISTS)
 }
 
 // isReparseNTError reports whether err is an NT status that means the path crossed a reparse point.
@@ -649,32 +627,32 @@ func renameOnce(handle, targetParent windows.Handle, name []uint16, replace bool
 	return setRenameInformation(handle, targetParent, name, replace)
 }
 
-func setRenameInformation(handle, targetParent windows.Handle, name []uint16, replace bool) error {
-	var dummy fileRenameInformation
+// setRenameRequest packs a FILE_RENAME_INFORMATION / FILE_RENAME_INFORMATION_EX
+// buffer (both 64-bit layouts place RootDirectory at offset 8, FileNameLength at
+// offset 16, and FileName at offset 20) and issues NtSetInformationFile.
+func setRenameRequest(handle, targetParent windows.Handle, name []uint16, class, flags uint32) error {
+	var dummy fileRenameInformationEx
 	nameLen := len(name) * 2
-	bufferSize := int(unsafe.Offsetof(dummy.FileName)) + nameLen
-	buffer := make([]byte, bufferSize)
-	info := (*fileRenameInformation)(unsafe.Pointer(&buffer[0]))
-	if replace {
-		info.ReplaceIfExists = 1
-	}
+	buffer := make([]byte, int(unsafe.Offsetof(dummy.FileName))+nameLen)
+	info := (*fileRenameInformationEx)(unsafe.Pointer(&buffer[0]))
+	info.Flags = flags
 	info.RootDirectory = targetParent
 	info.FileNameLength = uint32(nameLen)
 	copy(unsafe.Slice(&info.FileName[0], len(name)), name)
-	return ntSetRename(handle, windows.FileRenameInformation, buffer)
+	return ntSetRename(handle, class, buffer)
+}
+
+func setRenameInformation(handle, targetParent windows.Handle, name []uint16, replace bool) error {
+	var flags uint32
+	if replace {
+		flags = 1
+	}
+	return setRenameRequest(handle, targetParent, name, windows.FileRenameInformation, flags)
 }
 
 func setRenameInformationEx(handle, targetParent windows.Handle, name []uint16) error {
-	var dummy fileRenameInformationEx
-	nameLen := len(name) * 2
-	bufferSize := int(unsafe.Offsetof(dummy.FileName)) + nameLen
-	buffer := make([]byte, bufferSize)
-	info := (*fileRenameInformationEx)(unsafe.Pointer(&buffer[0]))
-	info.Flags = windows.FILE_RENAME_REPLACE_IF_EXISTS | windows.FILE_RENAME_POSIX_SEMANTICS
-	info.RootDirectory = targetParent
-	info.FileNameLength = uint32(nameLen)
-	copy(unsafe.Slice(&info.FileName[0], len(name)), name)
-	return ntSetRename(handle, fileRenameInformationExClass, buffer)
+	return setRenameRequest(handle, targetParent, name, fileRenameInformationExClass,
+		windows.FILE_RENAME_REPLACE_IF_EXISTS|windows.FILE_RENAME_POSIX_SEMANTICS)
 }
 
 // ntSetRename is the only place that hands a rename request to the system, so renameStats.exCalls counts the information

@@ -11,9 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openFlags(extra int) int {
-	return extra | unix.O_CLOEXEC | unix.O_NOFOLLOW
-}
+func openFlags(extra int) int { return extra | unix.O_CLOEXEC | unix.O_NOFOLLOW }
 
 func openRootDir(path string) (int, error) {
 	fd, err := unix.Open(path, openFlags(unix.O_RDONLY|unix.O_DIRECTORY), 0)
@@ -37,9 +35,7 @@ func openat(dirfd int, name string, flags int, mode uint32) (int, error) {
 	return fd, nil
 }
 
-func isSymlinkErr(err error) bool {
-	return err == unix.ELOOP || err == unix.ENOTDIR
-}
+func isSymlinkErr(err error) bool { return err == unix.ELOOP || err == unix.ENOTDIR }
 
 func mapOpenErr(op, path string, err error) error {
 	if err == nil {

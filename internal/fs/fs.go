@@ -107,7 +107,6 @@ func wrap(op, path string, err error) error {
 		if _, ok := err.(*pathError); ok {
 			return err
 		}
-		return &pathError{Op: op, Path: path, Err: err}
 	}
 	return &pathError{Op: op, Path: path, Err: err}
 }
@@ -141,15 +140,11 @@ func LockExclusiveContext(ctx context.Context, file *os.File) (*ExclusiveLock, e
 
 // TryLockExclusive tries the exclusive lock once and never waits. The bool is
 // false, with a nil error, when another handle holds the lock.
-func TryLockExclusive(file *os.File) (*ExclusiveLock, bool, error) {
-	return tryLockOnce(file, false)
-}
+func TryLockExclusive(file *os.File) (*ExclusiveLock, bool, error) { return tryLockOnce(file, false) }
 
 // TryLockShared tries the shared lock once and never waits. The bool is false,
 // with a nil error, when another handle holds the lock exclusively.
-func TryLockShared(file *os.File) (*ExclusiveLock, bool, error) {
-	return tryLockOnce(file, true)
-}
+func TryLockShared(file *os.File) (*ExclusiveLock, bool, error) { return tryLockOnce(file, true) }
 
 func tryLockOnce(file *os.File, shared bool) (*ExclusiveLock, bool, error) {
 	if file == nil {
@@ -426,19 +421,15 @@ var readScratchPool = sync.Pool{
 	},
 }
 
-func acquireReadScratch() *[]byte {
-	return readScratchPool.Get().(*[]byte)
-}
+func acquireReadScratch() *[]byte { return readScratchPool.Get().(*[]byte) }
 
 func releaseReadScratch(buf *[]byte) {
 	if buf == nil {
 		return
 	}
-	*buf = (*buf)[:cap(*buf)]
-	if cap(*buf) != readScratchSize {
-		return
+	if *buf = (*buf)[:cap(*buf)]; cap(*buf) == readScratchSize {
+		readScratchPool.Put(buf)
 	}
-	readScratchPool.Put(buf)
 }
 
 func destForSize(size int64) []byte {
@@ -460,14 +451,7 @@ func copyFileBytes(dst io.Writer, src io.Reader, limit int64) (int64, error) {
 
 // renameBackoff lists the waits between the attempts of a rename that another handle keeps busy. The waits add up to
 // 630ms, so a persistently busy target fails after well under a second. Tests may replace it with a shorter list.
-var renameBackoff = []time.Duration{
-	10 * time.Millisecond,
-	20 * time.Millisecond,
-	40 * time.Millisecond,
-	80 * time.Millisecond,
-	160 * time.Millisecond,
-	320 * time.Millisecond,
-}
+var renameBackoff = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond, 160 * time.Millisecond, 320 * time.Millisecond}
 
 // nextRenameWait decides what follows the failed attempt with the zero-based index attempt. Only a busy failure is
 // retried, and only while the backoff list has a wait left; the wait is the entry for that attempt.
