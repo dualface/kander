@@ -551,9 +551,11 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return judgeLaunchPlan(superseded, err == nil, err == nil && state.Standing.Evidence, promptAttempted)
 	}
 
-	bindDirectProcessRecorder(&plan, func(facts process.ProcessFacts, bootID string) error {
+	bindDirectProcessRecorder(&plan, func(facts process.ProcessFacts) {
 		promptAttempted = true
-		credential.AgentPID, credential.AgentStart, credential.BootID = facts.PID, facts.Start, bootID
+		credential.AgentPID, credential.AgentStart = facts.PID, facts.Start
+	}, func(_ process.ProcessFacts, bootID string) error {
+		credential.BootID = bootID
 		return remote.WriteCredential(session.Home, credential)
 	}, warn)
 	var launchStart time.Time

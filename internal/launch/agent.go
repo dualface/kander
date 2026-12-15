@@ -36,17 +36,25 @@ func prepareAgentLaunch(launcher, projectDir, verb, agent string, cfg *config.Co
 	return plan, program, nil
 }
 
-func bindDirectProcessRecorder(plan *LaunchPlan, record func(process.ProcessFacts, string) error, warn func(string)) {
+var (
+	observeStartedFn = process.ObserveStarted
+	bootIdentityFn   = process.BootIdentity
+)
+
+func bindDirectProcessRecorder(plan *LaunchPlan, onObserved func(process.ProcessFacts), record func(process.ProcessFacts, string) error, warn func(string)) {
 	if plan.capabilities().Container {
 		return
 	}
 	plan.processRecord = func(pid int, running func() bool) <-chan struct{} {
 		done := make(chan struct{})
 		defer close(done)
-		facts, err := process.ObserveStarted(context.Background(), pid, running)
+		facts, err := observeStartedFn(context.Background(), pid, running)
 		if err == nil {
+			if onObserved != nil {
+				onObserved(facts)
+			}
 			var bootID string
-			bootID, err = process.BootIdentity()
+			bootID, err = bootIdentityFn()
 			if err == nil {
 				err = record(facts, bootID)
 			}

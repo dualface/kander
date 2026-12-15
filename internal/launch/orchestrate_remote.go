@@ -73,7 +73,7 @@ func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, ses
 		}
 		return save()
 	}
-	bindDirectProcessRecorder(plan, func(facts process.ProcessFacts, bootID string) error {
+	bindDirectProcessRecorder(plan, nil, func(facts process.ProcessFacts, bootID string) error {
 		value.AgentPID, value.AgentStart, value.BootID = facts.PID, facts.Start, bootID
 		return save()
 	}, plan.warning)

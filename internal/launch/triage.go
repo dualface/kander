@@ -150,7 +150,7 @@ func StartTriage(request issue.TriageLaunch) (result issue.TriageOutcome, err er
 			request.Action.Value.Window, request.Action.Value.Phase = locationOf(plan, outcome), "scene-created"
 			return request.Action.Save()
 		}
-		bindDirectProcessRecorder(&plan, func(facts process.ProcessFacts, bootID string) error {
+		bindDirectProcessRecorder(&plan, nil, func(facts process.ProcessFacts, bootID string) error {
 			request.Action.Value.AgentPID, request.Action.Value.AgentStart, request.Action.Value.BootID = facts.PID, facts.Start, bootID
 			return request.Action.Save()
 		}, plan.warning)
