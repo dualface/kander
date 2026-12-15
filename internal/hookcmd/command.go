@@ -2,6 +2,7 @@ package hookcmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -340,13 +341,61 @@ func loadWorkerReports() ([]hooks.LoadReport, string, error) {
 	return reg.Load(), dir, nil
 }
 
-func loadServerReports(dataDir string) ([]hooks.LoadReport, string) {
-	dir := filepath.Join(dataDir, hooks.HooksDirName)
-	reg := hooks.NewRegistry(dataDir, dir, hooks.LoadOptions{
+type offlineServerRetentionPolicy struct {
+	Schema         int    `json:"schema"`
+	HooksDir       string `json:"hooks_dir,omitempty"`
+	HooksAllowExec bool   `json:"hooks_allow_exec,omitempty"`
+}
+
+func resolveOfflineServerHooksConfig(dataDir string) (hooksRoot, hooksDir string, allowExec bool, err error) {
+	hooksRoot = dataDir
+	hooksDir = filepath.Join(dataDir, hooks.HooksDirName)
+	allowExec = true
+	data, found, readErr := fs.ReadRegularFileIfExists(dataDir, filepath.Join(dataDir, "event-retention.json"))
+	if readErr != nil {
+		return "", "", false, readErr
+	}
+	if !found {
+		return hooksRoot, hooksDir, allowExec, nil
+	}
+	var policy offlineServerRetentionPolicy
+	if err := json.Unmarshal(data, &policy); err != nil {
+		return "", "", false, err
+	}
+	if policy.Schema != 1 {
+		return "", "", false, fmt.Errorf("unsupported event-retention.json schema %d", policy.Schema)
+	}
+	if custom := strings.TrimSpace(policy.HooksDir); custom != "" {
+		hooksDir = filepath.Clean(custom)
+		hooksRoot = hooksDir
+	}
+	allowExec = policy.HooksAllowExec
+	return hooksRoot, hooksDir, allowExec, nil
+}
+
+func loadOfflineServerReports(dataDir string) ([]hooks.LoadReport, string, error) {
+	hooksRoot, hooksDir, allowExec, err := resolveOfflineServerHooksConfig(dataDir)
+	if err != nil {
+		return nil, "", err
+	}
+	reg := hooks.NewRegistry(hooksRoot, hooksDir, hooks.LoadOptions{
 		Role:           hooks.HostRoleServer,
-		AllowExecHooks: true,
+		AllowExecHooks: allowExec,
 	})
-	return reg.Load(), dir
+	return reg.Load(), hooksDir, nil
+}
+
+func loadServerReports(dataDir string) ([]hooks.LoadReport, string) {
+	reps, dir, err := loadOfflineServerReports(dataDir)
+	if err != nil {
+		fallbackDir := filepath.Join(dataDir, hooks.HooksDirName)
+		reg := hooks.NewRegistry(dataDir, fallbackDir, hooks.LoadOptions{
+			Role:           hooks.HostRoleServer,
+			AllowExecHooks: true,
+		})
+		return reg.Load(), fallbackDir
+	}
+	return reps, dir
 }
 
 func findReport(reports []hooks.LoadReport, name string) (hooks.LoadReport, bool) {

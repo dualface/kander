@@ -508,7 +508,7 @@ func validateWebhookURLTemplate(raw string) error {
 	sample := replaceEnvTemplates(raw, "placeholder")
 	u, err := url.Parse(sample)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("webhook.url %q must be an http or https URL", SanitizeWebhookURL(raw))
+		return fmt.Errorf("webhook.url %q must be an http or https URL", SanitizeWebhookURLForError(raw))
 	}
 	return nil
 }

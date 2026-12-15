@@ -288,7 +288,10 @@ func resolveReplayScope(ctx context.Context, name, scope, dataDir string) (strin
 		if online {
 			sOK = foundOnline
 		} else {
-			serverReps, _ := loadServerReports(dataDir)
+			serverReps, _, offlineErr := loadOfflineServerReports(dataDir)
+			if offlineErr != nil {
+				return "", hooks.LoadReport{}, usageErrorf("hook.replay_scope_ambiguous_server_unknown", name)
+			}
 			_, sOK = findReport(serverReps, name)
 		}
 		switch {
@@ -366,7 +369,10 @@ func runServerOfflineReplay(ctx context.Context, dataDir string, opts replayOpti
 	}
 	defer func() { _ = unlock() }()
 
-	serverReps, _ := loadServerReports(dataDir)
+	serverReps, _, err := loadOfflineServerReports(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	rep, ok := findReport(serverReps, opts.name)
 	if !ok {
 		return nil, errors.New(config.Text("hook.not_found_in_scope", opts.name, scopeServer))

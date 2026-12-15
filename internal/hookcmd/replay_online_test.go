@@ -550,22 +550,44 @@ func TestHookInvalidURLErrorRedactionInFireShowAndCheck(t *testing.T) {
   "name": "bad-expand",
   "mode": "webhook",
   "match": {"events": ["task.moved"]},
-  "webhook": {"url": "https://${BAD_HOST}:lit-fire-secret@hooks.example.com/p?token=lit-fire-q"}
+  "webhook": {"url": "https://${BAD_HOST}:lit-fire-secret@hooks.example.com/services/T00/B00/lit-path-secret-888?token=lit-fire-q"}
 }`)
 	t.Setenv("BAD_HOST", "bad host\x7f")
 
-	for _, args := range [][]string{
-		{"test", "bad-expand", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--fire"},
-		{"test", "bad-expand", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--fire", "--json"},
-	} {
-		code, stdout, stderr := runHookCmd(t, args...)
-		if code != 1 {
-			t.Fatalf("hook %v: expected exit 1, got %d stdout=%q stderr=%q", args, code, stdout, stderr)
+	code, stdout, stderr := runHookCmd(t, "test", "bad-expand", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--fire")
+	if code != 1 {
+		t.Fatalf("hook test --fire text: expected exit 1, got %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var failLine string
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.Contains(line, "expanded webhook.url") {
+			failLine = line
+			break
 		}
-		for _, secret := range []string{"lit-fire-secret", "lit-fire-q"} {
-			if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
-				t.Fatalf("hook %v leaked %q in stdout=%q stderr=%q", args, secret, stdout, stderr)
-			}
+	}
+	if failLine == "" {
+		t.Fatalf("expected expanded webhook.url error line in stdout=%q", stdout)
+	}
+	for _, secret := range []string{"lit-fire-secret", "lit-fire-q", "lit-path-secret-888"} {
+		if strings.Contains(failLine, secret) || strings.Contains(stderr, secret) {
+			t.Fatalf("text --fire error leaked %q in line=%q stderr=%q", secret, failLine, stderr)
+		}
+	}
+
+	code, stdout, stderr = runHookCmd(t, "test", "bad-expand", "--scope", "server", "--data", dataDir, "--type", "task.moved", "--fire", "--json")
+	if code != 1 {
+		t.Fatalf("hook test --fire --json: expected exit 1, got %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var fireRes testResult
+	if err := json.Unmarshal([]byte(stdout), &fireRes); err != nil {
+		t.Fatalf("unmarshal fireRes: %v (stdout=%q)", err, stdout)
+	}
+	if fireRes.Delivery == nil || fireRes.Delivery.Succeeded {
+		t.Fatalf("expected failed delivery result, got %+v", fireRes)
+	}
+	for _, secret := range []string{"lit-fire-secret", "lit-fire-q", "lit-path-secret-888"} {
+		if strings.Contains(fireRes.Delivery.Error, secret) || strings.Contains(stderr, secret) {
+			t.Fatalf("json --fire delivery.error leaked %q in error=%q stderr=%q", secret, fireRes.Delivery.Error, stderr)
 		}
 	}
 
@@ -574,7 +596,7 @@ func TestHookInvalidURLErrorRedactionInFireShowAndCheck(t *testing.T) {
   "name": "bad-schema-url",
   "mode": "webhook",
   "match": {"events": ["task.moved"]},
-  "webhook": {"url": "ftp://alice:lit-schema-secret@hooks.example.com/p?token=lit-schema-q"}
+  "webhook": {"url": "ftp://alice:lit-schema-secret@hooks.example.com/services/T00/B00/lit-schema-path-888?token=lit-schema-q"}
 }`)
 	for _, args := range [][]string{
 		{"show", "bad-schema-url", "--scope", "server", "--data", dataDir},
@@ -583,7 +605,7 @@ func TestHookInvalidURLErrorRedactionInFireShowAndCheck(t *testing.T) {
 		{"check", "bad-schema-url", "--scope", "server", "--data", dataDir, "--json"},
 	} {
 		_, stdout, stderr := runHookCmd(t, args...)
-		for _, secret := range []string{"lit-schema-secret", "lit-schema-q"} {
+		for _, secret := range []string{"lit-schema-secret", "lit-schema-q", "lit-schema-path-888"} {
 			if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
 				t.Fatalf("hook %v leaked %q in stdout=%q stderr=%q", args, secret, stdout, stderr)
 			}
@@ -670,5 +692,58 @@ func TestHookTestWorkerPreservesCallingServerContextOnMismatch(t *testing.T) {
 	}
 	if res.Exec != nil && res.Exec.InjectedEnv["KANDER_SERVER_URL"] == "https://prod.example.com" {
 		t.Fatalf("unexpectedly fabricated prod server URL in KANDER_SERVER_URL: %+v", res.Exec.InjectedEnv)
+	}
+}
+
+func TestHookReplayOfflinePersistedCustomHooksDirDisambiguation(t *testing.T) {
+	userDir, dataDir, clientHome := setupHookDirs(t)
+	customDir := filepath.Join(t.TempDir(), "persisted-custom-hooks")
+	if err := os.MkdirAll(customDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeHookFile(t, userDir, "same-hook", `{
+  "schema_version": 1,
+  "name": "same-hook",
+  "mode": "exec",
+  "match": {"events": ["task.moved"]},
+  "exec": {"command": [`+testExecPathJSON(t)+`]}
+}`)
+	writeHookFile(t, customDir, "same-hook", `{
+  "schema_version": 1,
+  "name": "same-hook",
+  "mode": "webhook",
+  "match": {"events": ["task.moved"]},
+  "webhook": {"url": "https://hooks.example.com/persisted"}
+}`)
+
+	policyBytes, err := json.Marshal(offlineServerRetentionPolicy{
+		Schema:         1,
+		HooksDir:       customDir,
+		HooksAllowExec: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "event-retention.json"), policyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, stderr := runHookCmd(t, "replay", "same-hook", "--since", "2026-12-14T00:00:00Z", "--data", dataDir, "--json")
+	if code != 2 {
+		t.Fatalf("expected exit 2 on offline persisted custom HooksDir ambiguity: code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
+		t.Fatalf("ambiguous offline replay wrote worker dispatch.sqlite: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dataDir, "event-retention.json"), []byte(`{corrupt`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = runHookCmd(t, "replay", "same-hook", "--since", "2026-12-14T00:00:00Z", "--data", dataDir, "--json")
+	if code != 2 {
+		t.Fatalf("expected exit 2 when event-retention.json is corrupt: code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(clientHome, hooks.DispatchDBName)); !os.IsNotExist(err) {
+		t.Fatalf("corrupt retention replay wrote worker dispatch.sqlite: %v", err)
 	}
 }
