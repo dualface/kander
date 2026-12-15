@@ -146,393 +146,187 @@ func (NewInvocation) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Op = OpPhasePending
-	s.Attempt = AttemptPhaseNone
-	s.Releasing = false
-	s.Attempts = 0
-	s.Passes = 0
-	s.Contained = false
-	s.AutoMerge = false
-	s.MergeRef = MergeRefStateAbsent
-	s.Refreshed = false
-	s.LastMoved = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if !(s.Op == OpPhasePending && (s.Attempt == AttemptPhaseNone || s.Attempt == AttemptPhaseRetired || s.Attempt == AttemptPhaseFailed) && s.Attempts < uint64(p.MaxAttempts) && s.Passes < uint64(p.MaxPasses) && !(ev.Contained && ev.AutoMerge) && (!ev.AdoptCarried || s.MergeRef == MergeRefStateCarried && ev.AutoMerge)) {
+			return s, false
+		}
+		next := s
+		next.Attempt = AttemptPhasePrepared
+		next.Releasing = false
+		t0 := s.Attempts + uint64(1)
+		if t0 > uint64(p.MaxAttempts) {
+			return s, false
+		}
+		next.Attempts = t0
+		next.Contained = ev.Contained
+		next.AutoMerge = ev.AutoMerge
+		if ev.AutoMerge {
+			next.MergeRef = MergeRefStatePinned
+		} else {
+			next.MergeRef = MergeRefStateAbsent
+		}
+		next.LastMoved = false
+		return next, true
 	case PrepTargetMoved:
-		return stepPrepTargetMoved(s, ev, p)
+		if !(s.Op == OpPhasePending && (s.Attempt == AttemptPhaseNone || s.Attempt == AttemptPhaseRetired || s.Attempt == AttemptPhaseFailed) && s.Attempts < uint64(p.MaxAttempts) && s.Passes < uint64(p.MaxPasses)) {
+			return s, false
+		}
+		next := s
+		next.MergeRef = MergeRefStateAbsent
+		next.LastMoved = true
+		t0 := s.Passes + uint64(1)
+		if t0 > uint64(p.MaxPasses) {
+			return s, false
+		}
+		next.Passes = t0
+		return next, true
 	case Claim:
-		return stepClaim(s, ev, p)
+		if !(s.Op == OpPhasePending && (ev.Ok && s.Attempt == AttemptPhasePrepared || !ev.Ok && (s.Attempt == AttemptPhasePrepared || s.Attempt == AttemptPhaseClaimed || s.Attempt == AttemptPhasePushing))) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.Attempt = AttemptPhaseClaimed
+		} else {
+			next.Attempt = AttemptPhaseFailed
+		}
+		next.Releasing = false
+		if ev.Ok {
+			next.MergeRef = s.MergeRef
+		} else if s.AutoMerge && s.MergeRef == MergeRefStatePinned {
+			next.MergeRef = MergeRefStateCarried
+		} else {
+			next.MergeRef = MergeRefStateAbsent
+		}
+		return next, true
 	case ClaimRefresh:
-		return stepClaimRefresh(s, ev, p)
+		if !(s.Op == OpPhasePending && !s.Refreshed && (ev.Ok && s.Attempt == AttemptPhasePrepared || !ev.Ok && (s.Attempt == AttemptPhasePrepared || s.Attempt == AttemptPhaseClaimed || s.Attempt == AttemptPhasePushing))) {
+			return s, false
+		}
+		next := s
+		next.Refreshed = true
+		if ev.Ok {
+			next.Attempt = s.Attempt
+		} else {
+			next.Attempt = AttemptPhaseFailed
+		}
+		if ev.Ok {
+			next.Releasing = s.Releasing
+		} else {
+			next.Releasing = false
+		}
+		if ev.Ok {
+			next.MergeRef = s.MergeRef
+		} else if s.AutoMerge && s.MergeRef == MergeRefStatePinned {
+			next.MergeRef = MergeRefStateCarried
+		} else {
+			next.MergeRef = MergeRefStateAbsent
+		}
+		return next, true
 	case EnterPushing:
-		return stepEnterPushing(s, ev, p)
+		if !(s.Op == OpPhasePending && s.Attempt == AttemptPhaseClaimed && !s.Contained) {
+			return s, false
+		}
+		next := s
+		next.Attempt = AttemptPhasePushing
+		return next, true
 	case StartRelease:
-		return stepStartRelease(s, ev, p)
+		if !(s.Op == OpPhasePending && (s.Attempt == AttemptPhaseClaimed || s.Attempt == AttemptPhasePushing) && !s.Releasing) {
+			return s, false
+		}
+		next := s
+		next.Releasing = true
+		return next, true
 	case ReleaseFailed:
-		return stepReleaseFailed(s, ev, p)
+		if !(s.Op == OpPhasePending && s.Releasing) {
+			return s, false
+		}
+		next := s
+		next.Releasing = false
+		return next, true
 	case Retire:
-		return stepRetire(s, ev, p)
+		if !(s.Op == OpPhasePending && (s.Attempt == AttemptPhaseClaimed || s.Attempt == AttemptPhasePushing) && s.Passes < uint64(p.MaxPasses)) {
+			return s, false
+		}
+		next := s
+		next.Attempt = AttemptPhaseRetired
+		next.Releasing = false
+		t0 := s.Passes + uint64(1)
+		if t0 > uint64(p.MaxPasses) {
+			return s, false
+		}
+		next.Passes = t0
+		next.LastMoved = ev.Moved
+		if s.AutoMerge && s.MergeRef == MergeRefStatePinned && ev.Carry {
+			next.MergeRef = MergeRefStateCarried
+		} else {
+			next.MergeRef = MergeRefStateAbsent
+		}
+		return next, true
 	case ConfirmOk:
-		return stepConfirmOk(s, ev, p)
+		if !(s.Op == OpPhasePending && !s.Releasing && (s.Attempt == AttemptPhaseClaimed && s.Contained || s.Attempt == AttemptPhasePushing)) {
+			return s, false
+		}
+		next := s
+		next.Op = OpPhaseFinished
+		return next, true
 	case RecoverIntegrated:
-		return stepRecoverIntegrated(s, ev, p)
+		if !(s.Op == OpPhasePending && s.Attempts > uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.Op = OpPhaseFinished
+		next.Releasing = false
+		return next, true
 	case CleanupDone:
-		return stepCleanupDone(s, ev, p)
+		if !(s.Op == OpPhaseFinished || s.Op == OpPhaseCleaned) {
+			return s, false
+		}
+		next := s
+		next.Op = OpPhaseCleaned
+		next.Releasing = false
+		next.MergeRef = MergeRefStateAbsent
+		return next, true
 	case NewInvocation:
-		return stepNewInvocation(s, ev, p)
+		next := s
+		if uint64(0) > uint64(p.MaxPasses) {
+			return s, false
+		}
+		next.Passes = uint64(0)
+		next.Refreshed = false
+		next.LastMoved = false
+		return next, true
 	}
 	return s, false
 }
 
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempt == AttemptPhaseNone
-	t2 := s.Attempt == AttemptPhaseRetired
-	t3 := s.Attempt == AttemptPhaseFailed
-	t4 := t2 || t3
-	t5 := t1 || t4
-	t6 := s.Attempts < uint64(p.MaxAttempts)
-	t7 := s.Passes < uint64(p.MaxPasses)
-	t8 := ev.Contained && ev.AutoMerge
-	t9 := !t8
-	t10 := !ev.AdoptCarried
-	t11 := s.MergeRef == MergeRefStateCarried
-	t12 := t11 && ev.AutoMerge
-	t13 := t10 || t12
-	t14 := t9 && t13
-	t15 := t7 && t14
-	t16 := t6 && t15
-	t17 := t5 && t16
-	t18 := t0 && t17
-	if !t18 {
-		return s, false
-	}
-	t19 := s.Attempts + uint64(1)
-	if t19 > uint64(p.MaxAttempts) {
-		return s, false
-	}
-	var t20 MergeRefState
-	if ev.AutoMerge {
-		t20 = MergeRefStatePinned
-	} else {
-		t20 = MergeRefStateAbsent
-	}
-	next := s
-	next.Attempt = AttemptPhasePrepared
-	next.Releasing = false
-	next.Attempts = t19
-	next.Contained = ev.Contained
-	next.AutoMerge = ev.AutoMerge
-	next.MergeRef = t20
-	next.LastMoved = false
-	return next, true
-}
-
-func stepPrepTargetMoved(s State, ev PrepTargetMoved, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempt == AttemptPhaseNone
-	t2 := s.Attempt == AttemptPhaseRetired
-	t3 := s.Attempt == AttemptPhaseFailed
-	t4 := t2 || t3
-	t5 := t1 || t4
-	t6 := s.Attempts < uint64(p.MaxAttempts)
-	t7 := s.Passes < uint64(p.MaxPasses)
-	t8 := t6 && t7
-	t9 := t5 && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	t11 := s.Passes + uint64(1)
-	if t11 > uint64(p.MaxPasses) {
-		return s, false
-	}
-	next := s
-	next.MergeRef = MergeRefStateAbsent
-	next.LastMoved = true
-	next.Passes = t11
-	return next, true
-}
-
-func stepClaim(s State, ev Claim, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempt == AttemptPhasePrepared
-	t2 := ev.Ok && t1
-	t3 := !ev.Ok
-	t4 := s.Attempt == AttemptPhasePrepared
-	t5 := s.Attempt == AttemptPhaseClaimed
-	t6 := s.Attempt == AttemptPhasePushing
-	t7 := t5 || t6
-	t8 := t4 || t7
-	t9 := t3 && t8
-	t10 := t2 || t9
-	t11 := t0 && t10
-	if !t11 {
-		return s, false
-	}
-	var t12 AttemptPhase
-	if ev.Ok {
-		t12 = AttemptPhaseClaimed
-	} else {
-		t12 = AttemptPhaseFailed
-	}
-	var t13 MergeRefState
-	if ev.Ok {
-		t13 = s.MergeRef
-	} else {
-		t14 := s.MergeRef == MergeRefStatePinned
-		t15 := s.AutoMerge && t14
-		var t16 MergeRefState
-		if t15 {
-			t16 = MergeRefStateCarried
-		} else {
-			t16 = MergeRefStateAbsent
-		}
-		t13 = t16
-	}
-	next := s
-	next.Attempt = t12
-	next.Releasing = false
-	next.MergeRef = t13
-	return next, true
-}
-
-func stepClaimRefresh(s State, ev ClaimRefresh, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := !s.Refreshed
-	t2 := s.Attempt == AttemptPhasePrepared
-	t3 := ev.Ok && t2
-	t4 := !ev.Ok
-	t5 := s.Attempt == AttemptPhasePrepared
-	t6 := s.Attempt == AttemptPhaseClaimed
-	t7 := s.Attempt == AttemptPhasePushing
-	t8 := t6 || t7
-	t9 := t5 || t8
-	t10 := t4 && t9
-	t11 := t3 || t10
-	t12 := t1 && t11
-	t13 := t0 && t12
-	if !t13 {
-		return s, false
-	}
-	var t14 AttemptPhase
-	if ev.Ok {
-		t14 = s.Attempt
-	} else {
-		t14 = AttemptPhaseFailed
-	}
-	var t15 bool
-	if ev.Ok {
-		t15 = s.Releasing
-	} else {
-		t15 = false
-	}
-	var t16 MergeRefState
-	if ev.Ok {
-		t16 = s.MergeRef
-	} else {
-		t17 := s.MergeRef == MergeRefStatePinned
-		t18 := s.AutoMerge && t17
-		var t19 MergeRefState
-		if t18 {
-			t19 = MergeRefStateCarried
-		} else {
-			t19 = MergeRefStateAbsent
-		}
-		t16 = t19
-	}
-	next := s
-	next.Refreshed = true
-	next.Attempt = t14
-	next.Releasing = t15
-	next.MergeRef = t16
-	return next, true
-}
-
-func stepEnterPushing(s State, ev EnterPushing, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempt == AttemptPhaseClaimed
-	t2 := !s.Contained
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Attempt = AttemptPhasePushing
-	return next, true
-}
-
-func stepStartRelease(s State, ev StartRelease, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempt == AttemptPhaseClaimed
-	t2 := s.Attempt == AttemptPhasePushing
-	t3 := t1 || t2
-	t4 := !s.Releasing
-	t5 := t3 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Releasing = true
-	return next, true
-}
-
-func stepReleaseFailed(s State, ev ReleaseFailed, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := t0 && s.Releasing
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Releasing = false
-	return next, true
-}
-
-func stepRetire(s State, ev Retire, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempt == AttemptPhaseClaimed
-	t2 := s.Attempt == AttemptPhasePushing
-	t3 := t1 || t2
-	t4 := s.Passes < uint64(p.MaxPasses)
-	t5 := t3 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	t7 := s.Passes + uint64(1)
-	if t7 > uint64(p.MaxPasses) {
-		return s, false
-	}
-	t8 := s.MergeRef == MergeRefStatePinned
-	t9 := t8 && ev.Carry
-	t10 := s.AutoMerge && t9
-	var t11 MergeRefState
-	if t10 {
-		t11 = MergeRefStateCarried
-	} else {
-		t11 = MergeRefStateAbsent
-	}
-	next := s
-	next.Attempt = AttemptPhaseRetired
-	next.Releasing = false
-	next.Passes = t7
-	next.LastMoved = ev.Moved
-	next.MergeRef = t11
-	return next, true
-}
-
-func stepConfirmOk(s State, ev ConfirmOk, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := !s.Releasing
-	t2 := s.Attempt == AttemptPhaseClaimed
-	t3 := t2 && s.Contained
-	t4 := s.Attempt == AttemptPhasePushing
-	t5 := t3 || t4
-	t6 := t1 && t5
-	t7 := t0 && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	next.Op = OpPhaseFinished
-	return next, true
-}
-
-func stepRecoverIntegrated(s State, ev RecoverIntegrated, p Params) (State, bool) {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempts > uint64(0)
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Op = OpPhaseFinished
-	next.Releasing = false
-	return next, true
-}
-
-func stepCleanupDone(s State, ev CleanupDone, p Params) (State, bool) {
-	t0 := s.Op == OpPhaseFinished
-	t1 := s.Op == OpPhaseCleaned
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Op = OpPhaseCleaned
-	next.Releasing = false
-	next.MergeRef = MergeRefStateAbsent
-	return next, true
-}
-
-func stepNewInvocation(s State, ev NewInvocation, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxPasses) {
-		return s, false
-	}
-	next := s
-	next.Passes = uint64(0)
-	next.Refreshed = false
-	next.LastMoved = false
-	return next, true
-}
-
 // CanNewAttempt evaluates the canNewAttempt query.
 func CanNewAttempt(s State, p Params) bool {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Attempt == AttemptPhaseNone
-	t2 := s.Attempt == AttemptPhaseRetired
-	t3 := s.Attempt == AttemptPhaseFailed
-	t4 := t2 || t3
-	t5 := t1 || t4
-	t6 := s.Attempts < uint64(p.MaxAttempts)
-	t7 := s.Passes < uint64(p.MaxPasses)
-	t8 := t6 && t7
-	t9 := t5 && t8
-	t10 := t0 && t9
-	return t10
+	return s.Op == OpPhasePending && (s.Attempt == AttemptPhaseNone || s.Attempt == AttemptPhaseRetired || s.Attempt == AttemptPhaseFailed) && s.Attempts < uint64(p.MaxAttempts) && s.Passes < uint64(p.MaxPasses)
 }
 
 // HasCarriedMerge evaluates the hasCarriedMerge query.
 func HasCarriedMerge(s State, p Params) bool {
-	t0 := s.MergeRef == MergeRefStateCarried
-	return t0
+	return s.MergeRef == MergeRefStateCarried
 }
 
 // IsComplete evaluates the isComplete query.
 func IsComplete(s State, p Params) bool {
-	t0 := s.Op == OpPhaseFinished
-	t1 := s.Op == OpPhaseCleaned
-	t2 := t0 || t1
-	return t2
+	return s.Op == OpPhaseFinished || s.Op == OpPhaseCleaned
 }
 
 // PassesExhausted evaluates the passesExhausted query.
 func PassesExhausted(s State, p Params) bool {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Passes < uint64(p.MaxPasses)
-	t2 := !t1
-	t3 := t0 && t2
-	return t3
+	return s.Op == OpPhasePending && !(s.Passes < uint64(p.MaxPasses))
 }
 
 // ExhaustedByMove evaluates the exhaustedByMove query.
 func ExhaustedByMove(s State, p Params) bool {
-	t0 := s.Op == OpPhasePending
-	t1 := s.Passes < uint64(p.MaxPasses)
-	t2 := !t1
-	t3 := t2 && s.LastMoved
-	t4 := t0 && t3
-	return t4
+	return s.Op == OpPhasePending && !(s.Passes < uint64(p.MaxPasses)) && s.LastMoved
 }

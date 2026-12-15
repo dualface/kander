@@ -17,66 +17,38 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Read{RemoteOk: true, Same: true, Nw: 1},
-	Read{RemoteOk: true, Same: false, Nw: 1},
-	Read{RemoteOk: false, Same: true, Nw: 1},
-	Read{RemoteOk: true, Same: true, Nw: 2},
-	Read{RemoteOk: true, Same: true, Nw: 0},
-	Reconcile{Found: true, Ncid: 1},
-	Reconcile{Found: false, Ncid: 1},
-	Reconcile{Found: true, Ncid: 0},
-	Reassess{},
-	Intent{Nfull: false, Nmet: false, Dup: false, BodyOk: true, Nbod: 1, Nchk: 1, Nsound: true},
-	Intent{Nfull: true, Nmet: true, Dup: false, BodyOk: true, Nbod: 2, Nchk: 1, Nsound: true},
-	Intent{Nfull: true, Nmet: false, Dup: false, BodyOk: true, Nbod: 1, Nchk: 1, Nsound: true},
-	Intent{Nfull: false, Nmet: false, Dup: true, BodyOk: true, Nbod: 1, Nchk: 1, Nsound: true},
-	Intent{Nfull: false, Nmet: false, Dup: false, BodyOk: false, Nbod: 1, Nchk: 1, Nsound: true},
-	Intent{Nfull: false, Nmet: false, Dup: false, BodyOk: true, Nbod: 0, Nchk: 1, Nsound: true},
-	Intent{Nfull: false, Nmet: false, Dup: false, BodyOk: true, Nbod: 1, Nchk: 1, Nsound: false},
-	Equivalent{Nfull: false, Nmet: false, Found: true, Nbod: 1, Ncid: 1, Nchk: 1, Nsound: true},
+	Read{RemoteOk: true, Same: true, Nw: 1}, Read{RemoteOk: true, Nw: 1}, Read{Same: true, Nw: 1},
+	Read{RemoteOk: true, Same: true, Nw: 2}, Read{RemoteOk: true, Same: true}, Reconcile{Found: true, Ncid: 1},
+	Reconcile{Ncid: 1}, Reconcile{Found: true}, Reassess{}, Intent{BodyOk: true, Nbod: 1, Nchk: 1, Nsound: true},
+	Intent{Nfull: true, Nmet: true, BodyOk: true, Nbod: 2, Nchk: 1, Nsound: true},
+	Intent{Nfull: true, BodyOk: true, Nbod: 1, Nchk: 1, Nsound: true},
+	Intent{Dup: true, BodyOk: true, Nbod: 1, Nchk: 1, Nsound: true}, Intent{Nbod: 1, Nchk: 1, Nsound: true},
+	Intent{BodyOk: true, Nchk: 1, Nsound: true}, Intent{BodyOk: true, Nbod: 1, Nchk: 1},
+	Equivalent{Found: true, Nbod: 1, Ncid: 1, Nchk: 1, Nsound: true},
 	Equivalent{Nfull: true, Nmet: true, Found: true, Nbod: 2, Ncid: 2, Nchk: 1, Nsound: true},
-	Equivalent{Nfull: false, Nmet: false, Found: false, Nbod: 1, Ncid: 1, Nchk: 1, Nsound: true},
-	Equivalent{Nfull: false, Nmet: false, Found: true, Nbod: 1, Ncid: 0, Nchk: 1, Nsound: true},
-	Publish{Ok: true, Ncid: 1},
-	Publish{Ok: false, Ncid: 1},
-	Publish{Ok: true, Ncid: 0},
-	Reject{Nfh: 1},
-	Reject{Nfh: 0},
-	Decide{DigestOk: true, Closed: false, Scan: ScanOpen, FieldsOk: true},
-	Decide{DigestOk: false, Closed: false, Scan: ScanOpen, FieldsOk: true},
-	Decide{DigestOk: true, Closed: true, Scan: ScanOpen, FieldsOk: true},
-	Decide{DigestOk: true, Closed: false, Scan: ScanUncertain, FieldsOk: true},
-	Decide{DigestOk: true, Closed: false, Scan: ScanOpen, FieldsOk: false},
-	Keep{DigestOk: true, Closed: true, Scan: ScanOpen},
-	Keep{DigestOk: true, Closed: false, Scan: ScanReturned},
-	Keep{DigestOk: true, Closed: false, Scan: ScanOpen},
-	Keep{DigestOk: false, Closed: true, Scan: ScanOpen},
-	FailClose{Nfh: 1},
-	FailClose{Nfh: 2},
-	FailClose{Nfh: 0},
-	OtherIntent{},
-	OtherSettle{},
-	Update{Present: true, NewSt: RstatPublished, IdentSame: true, NfNew: 0, PrefixF: true, NdNew: 0},
+	Equivalent{Nbod: 1, Ncid: 1, Nchk: 1, Nsound: true}, Equivalent{Found: true, Nbod: 1, Nchk: 1, Nsound: true},
+	Publish{Ok: true, Ncid: 1}, Publish{Ncid: 1}, Publish{Ok: true}, Reject{Nfh: 1}, Reject{},
+	Decide{DigestOk: true, FieldsOk: true}, Decide{FieldsOk: true}, Decide{DigestOk: true, Closed: true, FieldsOk: true},
+	Decide{DigestOk: true, Scan: ScanUncertain, FieldsOk: true}, Decide{DigestOk: true},
+	Keep{DigestOk: true, Closed: true}, Keep{DigestOk: true, Scan: ScanReturned}, Keep{DigestOk: true}, Keep{Closed: true},
+	FailClose{Nfh: 1}, FailClose{Nfh: 2}, FailClose{}, OtherIntent{}, OtherSettle{},
+	Update{Present: true, NewSt: RstatPublished, IdentSame: true, PrefixF: true},
 	Update{Present: true, NewSt: RstatUncertain, IdentSame: true, NfNew: 1, PrefixF: true, NdNew: 1},
-	Update{Present: false, NewSt: RstatPublished, IdentSame: true, NfNew: 0, PrefixF: true, NdNew: 0},
-	Update{Present: true, NewSt: RstatPublished, IdentSame: false, NfNew: 0, PrefixF: true, NdNew: 0},
-	Update{Present: true, NewSt: RstatRejected, IdentSame: true, NfNew: 0, PrefixF: true, NdNew: 0},
-	Update{Present: true, NewSt: RstatPublished, IdentSame: true, NfNew: 0, PrefixF: false, NdNew: 0},
-	Work{NewSt: RstatUncertain, Identical: false, ChecksSame: true, WorkSame: true, VersionOk: true},
-	Work{NewSt: RstatEquivalent, Identical: false, ChecksSame: true, WorkSame: true, VersionOk: true},
-	Work{NewSt: RstatPublished, Identical: false, ChecksSame: true, WorkSame: true, VersionOk: true},
-	Work{NewSt: RstatUncertain, Identical: false, ChecksSame: true, WorkSame: false, VersionOk: true},
+	Update{NewSt: RstatPublished, IdentSame: true, PrefixF: true},
+	Update{Present: true, NewSt: RstatPublished, PrefixF: true},
+	Update{Present: true, NewSt: RstatRejected, IdentSame: true, PrefixF: true},
+	Update{Present: true, NewSt: RstatPublished, IdentSame: true},
+	Work{NewSt: RstatUncertain, ChecksSame: true, WorkSame: true, VersionOk: true},
+	Work{NewSt: RstatEquivalent, ChecksSame: true, WorkSame: true, VersionOk: true},
+	Work{NewSt: RstatPublished, ChecksSame: true, WorkSame: true, VersionOk: true},
+	Work{NewSt: RstatUncertain, ChecksSame: true, VersionOk: true},
 	Work{NewSt: RstatRejected, Identical: true, ChecksSame: true, WorkSame: true, VersionOk: true},
-	Work{NewSt: RstatUncertain, Identical: false, ChecksSame: false, WorkSame: true, VersionOk: true},
-	IdKeep{Same: true},
-	IdKeep{Same: false},
-	Valid{Vst: RstatUncertain, ActorPos: true, CommentPos: false, OutOk: true, Nfull: false, Nmet: false},
+	Work{NewSt: RstatUncertain, WorkSame: true, VersionOk: true}, IdKeep{Same: true}, IdKeep{},
+	Valid{Vst: RstatUncertain, ActorPos: true, OutOk: true},
 	Valid{Vst: RstatPublished, ActorPos: true, CommentPos: true, OutOk: true, Nfull: true, Nmet: true},
-	Valid{Vst: RstatPublished, ActorPos: true, CommentPos: false, OutOk: true, Nfull: false, Nmet: false},
-	Valid{Vst: RstatNone, ActorPos: true, CommentPos: false, OutOk: true, Nfull: false, Nmet: false},
-	Valid{Vst: RstatUncertain, ActorPos: true, CommentPos: false, OutOk: true, Nfull: true, Nmet: false},
-	IssueNeeded{HasRecords: true, IdPos: true},
-	IssueNeeded{HasRecords: true, IdPos: false},
+	Valid{Vst: RstatPublished, ActorPos: true, OutOk: true}, Valid{ActorPos: true, OutOk: true},
+	Valid{Vst: RstatUncertain, ActorPos: true, OutOk: true, Nfull: true}, IssueNeeded{HasRecords: true, IdPos: true},
+	IssueNeeded{HasRecords: true},
 }
 
 func encodeParams(p Params) string {
@@ -147,31 +119,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryResolved(s State, p Params) string {
-	return vectortest.Bool(Resolved(s, p))
-}
-
-func encodeQueryPending(s State, p Params) string {
-	return vectortest.Bool(Pending(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"resolved", encodeQueryResolved(s, p),
-		"pending", encodeQueryPending(s, p),
+		"resolved", vectortest.Bool(Resolved(s, p)),
+		"pending", vectortest.Bool(Pending(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "issueresult"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "issueresult", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

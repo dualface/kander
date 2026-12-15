@@ -134,174 +134,70 @@ func (Supersede) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Action = RecordActionIgnore
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case ClassifyRecord:
-		return stepClassifyRecord(s, ev, p)
+		if ev.Status >= StatusCount {
+			return s, false
+		}
+		next := s
+		if ev.Status == StatusConfirmed || ev.Status == StatusUnverifiable {
+			next.Action = RecordActionUnresolved
+		} else if ev.Status == StatusWaived {
+			next.Action = RecordActionWaiver
+		} else if !(ev.Status == StatusFixed) {
+			next.Action = RecordActionIgnore
+		} else if ev.EqualFix && !ev.KeepEqual {
+			next.Action = RecordActionEqualFix
+		} else if !ev.MustFix {
+			next.Action = RecordActionOrdinaryFix
+		} else if !ev.Conclusion {
+			next.Action = RecordActionPriorFix
+		} else if ev.Mechanical {
+			next.Action = RecordActionMechanicalFix
+		} else {
+			next.Action = RecordActionNeedsReview
+		}
+		return next, true
 	case CloseRequest:
-		return stepCloseRequest(s, ev, p)
+		if !(ev.Batch && ev.Revision && ev.View && ev.Author && true) {
+			return s, false
+		}
+		return s, true
 	case PassTarget:
-		return stepPassTarget(s, ev, p)
+		if !(ev.Equal || ev.Mechanical) {
+			return s, false
+		}
+		return s, true
 	case RoleCandidate:
-		return stepRoleCandidate(s, ev, p)
+		if !(ev.Supplied && ev.Found && ev.Role && ev.Success && ev.Basis && true) {
+			return s, false
+		}
+		return s, true
 	case Tip:
-		return stepTip(s, ev, p)
+		if ev.Referenced {
+			return s, false
+		}
+		return s, true
 	case Replacement:
-		return stepReplacement(s, ev, p)
+		if !(ev.Found && ev.OnChain && ev.Success && true) {
+			return s, false
+		}
+		return s, true
 	case Twin:
-		return stepTwin(s, ev, p)
+		if !(ev.Commit && ev.Reviewer && ev.Previous && true) {
+			return s, false
+		}
+		return s, true
 	case Supersede:
-		return stepSupersede(s, ev, p)
+		if !(ev.Twin || ev.RetiredPrevious && ev.Commit && ev.Reviewer && true || ev.Decision && (ev.Root || ev.PreviousDecision)) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepClassifyRecord(s State, ev ClassifyRecord, p Params) (State, bool) {
-	if ev.Status >= StatusCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.Status == StatusConfirmed
-	t1 := ev.Status == StatusUnverifiable
-	t2 := t0 || t1
-	var t3 RecordAction
-	if t2 {
-		t3 = RecordActionUnresolved
-	} else {
-		t4 := ev.Status == StatusWaived
-		var t5 RecordAction
-		if t4 {
-			t5 = RecordActionWaiver
-		} else {
-			t6 := ev.Status == StatusFixed
-			t7 := !t6
-			var t8 RecordAction
-			if t7 {
-				t8 = RecordActionIgnore
-			} else {
-				t9 := !ev.KeepEqual
-				t10 := ev.EqualFix && t9
-				var t11 RecordAction
-				if t10 {
-					t11 = RecordActionEqualFix
-				} else {
-					t12 := !ev.MustFix
-					var t13 RecordAction
-					if t12 {
-						t13 = RecordActionOrdinaryFix
-					} else {
-						t14 := !ev.Conclusion
-						var t15 RecordAction
-						if t14 {
-							t15 = RecordActionPriorFix
-						} else {
-							var t16 RecordAction
-							if ev.Mechanical {
-								t16 = RecordActionMechanicalFix
-							} else {
-								t16 = RecordActionNeedsReview
-							}
-							t15 = t16
-						}
-						t13 = t15
-					}
-					t11 = t13
-				}
-				t8 = t11
-			}
-			t5 = t8
-		}
-		t3 = t5
-	}
-	next := s
-	next.Action = t3
-	return next, true
-}
-
-func stepCloseRequest(s State, ev CloseRequest, p Params) (State, bool) {
-	t0 := ev.Author && true
-	t1 := ev.View && t0
-	t2 := ev.Revision && t1
-	t3 := ev.Batch && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPassTarget(s State, ev PassTarget, p Params) (State, bool) {
-	t0 := ev.Equal || ev.Mechanical
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRoleCandidate(s State, ev RoleCandidate, p Params) (State, bool) {
-	t0 := ev.Basis && true
-	t1 := ev.Success && t0
-	t2 := ev.Role && t1
-	t3 := ev.Found && t2
-	t4 := ev.Supplied && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTip(s State, ev Tip, p Params) (State, bool) {
-	t0 := !ev.Referenced
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReplacement(s State, ev Replacement, p Params) (State, bool) {
-	t0 := ev.Success && true
-	t1 := ev.OnChain && t0
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTwin(s State, ev Twin, p Params) (State, bool) {
-	t0 := ev.Previous && true
-	t1 := ev.Reviewer && t0
-	t2 := ev.Commit && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSupersede(s State, ev Supersede, p Params) (State, bool) {
-	t0 := ev.Reviewer && true
-	t1 := ev.Commit && t0
-	t2 := ev.RetiredPrevious && t1
-	t3 := ev.Root || ev.PreviousDecision
-	t4 := ev.Decision && t3
-	t5 := t2 || t4
-	t6 := ev.Twin || t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

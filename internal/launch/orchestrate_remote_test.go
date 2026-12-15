@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,14 +61,16 @@ func TestRemoteOrchestratorUsesServiceCardsAndRetainsItsPrivateIdentity(t *testi
 	}
 	project := connection.Project(info.ID)
 	group := "20261112-orchestrated-group"
-	var tasks []api.Task
-	for _, slug := range []string{"orchestrate-remote-first", "orchestrate-remote-second"} {
+	prepareCard := func(slug, taskGroup string) api.Task {
+		t.Helper()
 		task, err := project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Orchestrate remote card", Language: "en"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
-		text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
+		if taskGroup != "" {
+			text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+taskGroup, 1)
+		}
 		text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 		text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
 		text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
@@ -75,7 +78,12 @@ func TestRemoteOrchestratorUsesServiceCardsAndRetainsItsPrivateIdentity(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		tasks = append(tasks, task)
+		return task
+	}
+	standalone := prepareCard("orchestrate-remote-standalone", "")
+	var tasks []api.Task
+	for _, slug := range []string{"orchestrate-remote-first", "orchestrate-remote-second"} {
+		tasks = append(tasks, prepareCard(slug, group))
 	}
 	cfg := envConfig("claude", "tmux", nil)
 	cfg.Server.URL = httpServer.URL
@@ -84,7 +92,7 @@ func TestRemoteOrchestratorUsesServiceCardsAndRetainsItsPrivateIdentity(t *testi
 		t.Fatal(err)
 	}
 	loadEffective = func() (*config.Config, error) { return cfg, nil }
-	launchRequest := OrchestrateRequest{Root: forbidden, References: []string{group}, Handover: "Execute this confirmed group in plan order.", Agent: "claude", Launcher: "tmux"}
+	launchRequest := OrchestrateRequest{Root: forbidden, References: []string{standalone.TaskID, group}, Handover: "Execute this confirmed plan in order.", Agent: "claude", Launcher: "tmux"}
 	result, err := StartOrchestrator(launchRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +106,9 @@ func TestRemoteOrchestratorUsesServiceCardsAndRetainsItsPrivateIdentity(t *testi
 	if string(beforeRetry) != string(afterRetry) {
 		t.Fatal("completed orchestrator launch was repeated")
 	}
-	if len(result.Tasks) != 2 {
-		t.Fatalf("incomplete group expansion: %+v", result.Tasks)
+	wantTaskIDs := []string{standalone.TaskID, tasks[0].TaskID, tasks[1].TaskID}
+	if len(result.Tasks) != len(wantTaskIDs) {
+		t.Fatalf("incomplete plan expansion: %+v", result.Tasks)
 	}
 	files, err := filepath.Glob(filepath.Join(home, "sessions", "*", "*.json"))
 	if err != nil || len(files) != 1 {
@@ -115,6 +124,9 @@ func TestRemoteOrchestratorUsesServiceCardsAndRetainsItsPrivateIdentity(t *testi
 	}
 	if identity.ExecutionID == "" || identity.Session == "" || !strings.HasPrefix(identity.Window, "tmux:") {
 		t.Fatalf("incomplete private routing identity: %+v", identity)
+	}
+	if !slices.Equal(identity.Tasks, wantTaskIDs) {
+		t.Fatalf("session context tasks = %v, want %v", identity.Tasks, wantTaskIDs)
 	}
 	command := lastCommand(t, fakeRoot)
 	for _, name := range []string{remote.EnvCoordinatorExecutionID, remote.EnvExecutionID} {
@@ -157,7 +169,7 @@ func TestRemoteOrchestratorUsesServiceCardsAndRetainsItsPrivateIdentity(t *testi
 	if all[0].ResourceKind != "group" || all[0].ExecutionID != identity.ExecutionID || all[0].Window != identity.Window || all[0].Session != identity.Session {
 		t.Fatalf("group lease lost its launcher identity: %+v", all[0])
 	}
-	for _, before := range tasks {
+	for _, before := range append([]api.Task{standalone}, tasks...) {
 		after, err := project.Show(t.Context(), before.TaskID)
 		if err != nil || after.Revision != before.Revision || after.State != before.State {
 			t.Fatal("orchestration or checkpoint claim mutated a card")

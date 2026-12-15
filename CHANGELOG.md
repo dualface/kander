@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Feature (v2, orchestrate, dismiss) — `kander orchestrate` now records the resolved plan's task IDs in the orchestrator session's host-local `ExecutionContext` (`sessions/<namespace>/<execution-id>.json`), enabling the orchestrator process to run `kander dismiss <task-id>` directly on finished planned standalone cards (empty `TASK_GROUP`) on the owning host, including after generation takeover or adoption. Cards with a non-empty `TASK_GROUP` continue to require the valid local group credential and never fall back to the session context; `Session.Retained` and `SceneIsLocal` are unchanged.
+
 ## v2.0.0-beta.18 — 2026-12-14
 
 - Feature (v2, TUI) — Board cards and task details show difficulty, risk and scale together, for example `Hard / High / M`. Narrow columns prioritize the assessment and group name. Legacy cards and incomplete assessments keep the size label.

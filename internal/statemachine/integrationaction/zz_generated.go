@@ -92,148 +92,87 @@ func (ReplaySucceeded) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Status = CallStatusIdle
-	s.Kind = ActionKindPushing
-	s.ObsCount = 0
-	s.CallId = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case ObserveConfirmMove:
-		return stepObserveConfirmMove(s, ev, p)
+		if !((s.Status == CallStatusIdle || s.Status == CallStatusFailed) && s.ObsCount+uint64(1) < uint64(p.MaxObs) && ev.Contains && ev.ExecMatch) {
+			return s, false
+		}
+		next := s
+		t0 := s.ObsCount + uint64(1)
+		if t0 > uint64(p.MaxObs) {
+			return s, false
+		}
+		next.ObsCount = t0
+		return next, true
 	case StageCall:
-		return stepStageCall(s, ev, p)
+		if ev.Kind >= ActionKindCount {
+			return s, false
+		}
+		if !((s.Status == CallStatusIdle || s.Status == CallStatusFailed) && s.CallId < uint64(p.MaxCalls) && ev.ExecMatch && (ev.Kind != ActionKindConfirm || ev.Contains && ev.TargetStable)) {
+			return s, false
+		}
+		next := s
+		next.Status = CallStatusPending
+		next.Kind = ev.Kind
+		if uint64(0) > uint64(p.MaxObs) {
+			return s, false
+		}
+		next.ObsCount = uint64(0)
+		t0 := s.CallId + uint64(1)
+		if t0 > uint64(p.MaxCalls) {
+			return s, false
+		}
+		next.CallId = t0
+		return next, true
 	case SendSucceeded:
-		return stepSendSucceeded(s, ev, p)
+		if !(s.Status == CallStatusPending) {
+			return s, false
+		}
+		next := s
+		next.Status = CallStatusSucceeded
+		return next, true
 	case SendKnownFailure:
-		return stepSendKnownFailure(s, ev, p)
+		if !(s.Status == CallStatusPending) {
+			return s, false
+		}
+		next := s
+		next.Status = CallStatusFailed
+		return next, true
 	case SendUncertain:
-		return stepSendUncertain(s, ev, p)
+		if !(s.Status == CallStatusPending) {
+			return s, false
+		}
+		return s, true
 	case ReplaySucceeded:
-		return stepReplaySucceeded(s, ev, p)
+		if !(s.Status == CallStatusSucceeded) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepObserveConfirmMove(s State, ev ObserveConfirmMove, p Params) (State, bool) {
-	t0 := s.Status == CallStatusIdle
-	t1 := s.Status == CallStatusFailed
-	t2 := t0 || t1
-	t3 := s.ObsCount + uint64(1)
-	t4 := t3 < uint64(p.MaxObs)
-	t5 := ev.Contains && ev.ExecMatch
-	t6 := t4 && t5
-	t7 := t2 && t6
-	if !t7 {
-		return s, false
-	}
-	t8 := s.ObsCount + uint64(1)
-	if t8 > uint64(p.MaxObs) {
-		return s, false
-	}
-	next := s
-	next.ObsCount = t8
-	return next, true
-}
-
-func stepStageCall(s State, ev StageCall, p Params) (State, bool) {
-	if ev.Kind >= ActionKindCount {
-		return s, false
-	}
-	t0 := s.Status == CallStatusIdle
-	t1 := s.Status == CallStatusFailed
-	t2 := t0 || t1
-	t3 := s.CallId < uint64(p.MaxCalls)
-	t4 := ev.Kind != ActionKindConfirm
-	t5 := ev.Contains && ev.TargetStable
-	t6 := t4 || t5
-	t7 := ev.ExecMatch && t6
-	t8 := t3 && t7
-	t9 := t2 && t8
-	if !t9 {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxObs) {
-		return s, false
-	}
-	t10 := s.CallId + uint64(1)
-	if t10 > uint64(p.MaxCalls) {
-		return s, false
-	}
-	next := s
-	next.Status = CallStatusPending
-	next.Kind = ev.Kind
-	next.ObsCount = uint64(0)
-	next.CallId = t10
-	return next, true
-}
-
-func stepSendSucceeded(s State, ev SendSucceeded, p Params) (State, bool) {
-	t0 := s.Status == CallStatusPending
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Status = CallStatusSucceeded
-	return next, true
-}
-
-func stepSendKnownFailure(s State, ev SendKnownFailure, p Params) (State, bool) {
-	t0 := s.Status == CallStatusPending
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Status = CallStatusFailed
-	return next, true
-}
-
-func stepSendUncertain(s State, ev SendUncertain, p Params) (State, bool) {
-	t0 := s.Status == CallStatusPending
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReplaySucceeded(s State, ev ReplaySucceeded, p Params) (State, bool) {
-	t0 := s.Status == CallStatusSucceeded
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // NeedsRpc evaluates the needsRpc query.
 func NeedsRpc(s State, p Params) bool {
-	t0 := s.Status == CallStatusPending
-	return t0
+	return s.Status == CallStatusPending
 }
 
 // CanStage evaluates the canStage query.
 func CanStage(s State, p Params) bool {
-	t0 := s.Status == CallStatusIdle
-	t1 := s.Status == CallStatusFailed
-	t2 := t0 || t1
-	return t2
+	return s.Status == CallStatusIdle || s.Status == CallStatusFailed
 }
 
 // HasSavedResult evaluates the hasSavedResult query.
 func HasSavedResult(s State, p Params) bool {
-	t0 := s.Status == CallStatusSucceeded
-	return t0
+	return s.Status == CallStatusSucceeded
 }
 
 // ObsBudgetExhausted evaluates the obsBudgetExhausted query.
 func ObsBudgetExhausted(s State, p Params) bool {
-	t0 := s.ObsCount + uint64(1)
-	t1 := t0 < uint64(p.MaxObs)
-	t2 := !t1
-	return t2
+	return !(s.ObsCount+uint64(1) < uint64(p.MaxObs))
 }

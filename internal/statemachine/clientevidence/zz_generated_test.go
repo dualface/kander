@@ -15,29 +15,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Task{Done: false, Gc: false, Confirmed: false},
-	Task{Done: false, Gc: false, Confirmed: true},
-	Task{Done: false, Gc: true, Confirmed: false},
-	Task{Done: false, Gc: true, Confirmed: true},
-	Task{Done: true, Gc: false, Confirmed: false},
-	Task{Done: true, Gc: false, Confirmed: true},
-	Task{Done: true, Gc: true, Confirmed: false},
-	Task{Done: true, Gc: true, Confirmed: true},
-	TaskRef{Canonical: false},
-	TaskRef{Canonical: true},
-	SourceRef{ExactSource: false},
-	SourceRef{ExactSource: true},
-	Remove{Listed: false, BindingVerified: false},
-	Remove{Listed: false, BindingVerified: true},
-	Remove{Listed: true, BindingVerified: false},
-	Remove{Listed: true, BindingVerified: true},
-	Reconcile{Success: false, Relisted: false, Present: false},
-	Reconcile{Success: false, Relisted: false, Present: true},
-	Reconcile{Success: false, Relisted: true, Present: false},
-	Reconcile{Success: false, Relisted: true, Present: true},
-	Reconcile{Success: true, Relisted: false, Present: false},
-	Reconcile{Success: true, Relisted: false, Present: true},
-	Reconcile{Success: true, Relisted: true, Present: false},
+	Task{}, Task{Confirmed: true}, Task{Gc: true}, Task{Gc: true, Confirmed: true}, Task{Done: true},
+	Task{Done: true, Confirmed: true}, Task{Done: true, Gc: true}, Task{Done: true, Gc: true, Confirmed: true}, TaskRef{},
+	TaskRef{Canonical: true}, SourceRef{}, SourceRef{ExactSource: true}, Remove{}, Remove{BindingVerified: true},
+	Remove{Listed: true}, Remove{Listed: true, BindingVerified: true}, Reconcile{}, Reconcile{Present: true},
+	Reconcile{Relisted: true}, Reconcile{Relisted: true, Present: true}, Reconcile{Success: true},
+	Reconcile{Success: true, Present: true}, Reconcile{Success: true, Relisted: true},
 	Reconcile{Success: true, Relisted: true, Present: true},
 }
 
@@ -72,15 +55,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientevidence"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientevidence", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

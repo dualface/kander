@@ -19,20 +19,8 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Prepare{},
-	BeginAllocate{},
-	ReadyAllocate{},
-	ClaimPending{},
-	BeginDeferred{},
-	ReadyDeferred{},
-	EnterLaunching{},
-	MarkCommandSent{},
-	RecordWindow{},
-	EnterPromptAttempted{},
-	Complete{},
-	Fail{},
-	AutoFail{},
-	Unresolve{},
+	Prepare{}, BeginAllocate{}, ReadyAllocate{}, ClaimPending{}, BeginDeferred{}, ReadyDeferred{}, EnterLaunching{},
+	MarkCommandSent{}, RecordWindow{}, EnterPromptAttempted{}, Complete{}, Fail{}, AutoFail{}, Unresolve{},
 }
 
 func encodeParams(p Params) string {
@@ -82,51 +70,17 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryPreCommand(s State, p Params) string {
-	return vectortest.Bool(PreCommand(s, p))
-}
-
-func encodeQueryStartable(s State, p Params) string {
-	return vectortest.Bool(Startable(s, p))
-}
-
-func encodeQueryReplay(s State, p Params) string {
-	return vectortest.Bool(Replay(s, p))
-}
-
-func encodeQuerySettled(s State, p Params) string {
-	return vectortest.Bool(Settled(s, p))
-}
-
-func encodeQueryReuseSession(s State, p Params) string {
-	return vectortest.Bool(ReuseSession(s, p))
-}
-
-func encodeQueryReuseDeferred(s State, p Params) string {
-	return vectortest.Bool(ReuseDeferred(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"preCommand", encodeQueryPreCommand(s, p),
-		"startable", encodeQueryStartable(s, p),
-		"replay", encodeQueryReplay(s, p),
-		"settled", encodeQuerySettled(s, p),
-		"reuseSession", encodeQueryReuseSession(s, p),
-		"reuseDeferred", encodeQueryReuseDeferred(s, p),
+		"preCommand", vectortest.Bool(PreCommand(s, p)),
+		"startable", vectortest.Bool(Startable(s, p)),
+		"replay", vectortest.Bool(Replay(s, p)),
+		"settled", vectortest.Bool(Settled(s, p)),
+		"reuseSession", vectortest.Bool(ReuseSession(s, p)),
+		"reuseDeferred", vectortest.Bool(ReuseDeferred(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientlaunchreceipt"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientlaunchreceipt", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

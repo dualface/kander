@@ -244,1286 +244,605 @@ func (CheckObservation) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.SlotMode = SlotModeScoped
-	s.SlotStatus = SlotStatusNone
-	s.SlotKeyMatch = false
-	s.SlotOpDigestMatch = false
-	s.SlotSchemaCurrent = false
-	s.SlotIsNew = false
-	s.SlotIsConfirm200 = false
-	s.CommittedDone = false
-	s.CommittedMatch = false
-	s.HasPreparedServiceTx = false
-	s.ConfirmPublished = false
-	s.LegacyActive = false
-	s.SlotOverwritten = false
-	s.Phase = PhaseIdle
-	s.LastAction = ActionNone
-	s.OtherScopeWrites = 0
-	s.DomainCommitted = false
-	s.CommitCount = 0
-	s.PostCommitRuns = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Lookup:
-		return stepLookup(s, ev, p)
+		if ev.Mode >= SlotModeCount {
+			return s, false
+		}
+		if ev.LegacyStatus >= LegacyStatusCount {
+			return s, false
+		}
+		if !(s.Phase == PhaseIdle && (s.SlotStatus == SlotStatusNone && !s.LegacyActive || s.SlotMode == ev.Mode)) {
+			return s, false
+		}
+		next := s
+		if ev.KeyValid {
+			next.SlotMode = ev.Mode
+		} else {
+			next.SlotMode = s.SlotMode
+		}
+		if !ev.KeyValid {
+			next.SlotKeyMatch = s.SlotKeyMatch
+		} else if s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch) {
+			next.SlotKeyMatch = true
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && !s.LegacyActive && ev.LegacyStatus == LegacyStatusLegacyDone && ev.LegacyMatch {
+			next.SlotKeyMatch = s.SlotKeyMatch
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && ev.Mode == SlotModeScoped && (s.LegacyActive || ev.LegacyStatus == LegacyStatusLegacyPending && ev.LegacyMatch) {
+			next.SlotKeyMatch = s.SlotKeyMatch
+		} else {
+			next.SlotKeyMatch = false
+		}
+		if !ev.KeyValid {
+			next.SlotOpDigestMatch = s.SlotOpDigestMatch
+		} else if s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch) {
+			next.SlotOpDigestMatch = ev.OpDigestMatch
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && ev.Mode == SlotModeScoped && (s.LegacyActive || ev.LegacyStatus == LegacyStatusLegacyPending && ev.LegacyMatch) {
+			next.SlotOpDigestMatch = true
+		} else {
+			next.SlotOpDigestMatch = s.SlotOpDigestMatch
+		}
+		if !ev.KeyValid {
+			next.SlotSchemaCurrent = s.SlotSchemaCurrent
+		} else if s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch) && ev.OpDigestMatch && s.SlotStatus == SlotStatusPending {
+			next.SlotSchemaCurrent = s.SlotSchemaCurrent || ev.SchemaCurrent
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && ev.Mode == SlotModeScoped && (s.LegacyActive || ev.LegacyStatus == LegacyStatusLegacyPending && ev.LegacyMatch) {
+			next.SlotSchemaCurrent = ev.SchemaCurrent
+		} else {
+			next.SlotSchemaCurrent = s.SlotSchemaCurrent
+		}
+		if !ev.KeyValid {
+			next.SlotIsNew = s.SlotIsNew
+		} else if s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch) && ev.OpDigestMatch && s.SlotStatus == SlotStatusPending {
+			next.SlotIsNew = ev.IsNew
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && ev.Mode == SlotModeScoped && (s.LegacyActive || ev.LegacyStatus == LegacyStatusLegacyPending && ev.LegacyMatch) {
+			next.SlotIsNew = ev.IsNew
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && !(!(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && !s.LegacyActive && ev.LegacyStatus == LegacyStatusLegacyDone && ev.LegacyMatch) {
+			next.SlotIsNew = ev.IsNew
+		} else {
+			next.SlotIsNew = s.SlotIsNew
+		}
+		if ev.KeyValid && !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && ev.Mode == SlotModeScoped && (s.LegacyActive || ev.LegacyStatus == LegacyStatusLegacyPending && ev.LegacyMatch) {
+			next.LegacyActive = true
+		} else {
+			next.LegacyActive = s.LegacyActive
+		}
+		if !ev.KeyValid {
+			next.Phase = PhaseIdle
+		} else if s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch) {
+			if !ev.OpDigestMatch {
+				next.Phase = PhaseIdle
+			} else if s.SlotStatus == SlotStatusDone {
+				next.Phase = PhaseIdle
+			} else {
+				next.Phase = PhaseFoundPending
+			}
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && !s.LegacyActive && ev.LegacyStatus == LegacyStatusLegacyDone && ev.LegacyMatch {
+			next.Phase = PhaseIdle
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && ev.Mode == SlotModeScoped && (s.LegacyActive || ev.LegacyStatus == LegacyStatusLegacyPending && ev.LegacyMatch) {
+			next.Phase = PhaseFoundPending
+		} else {
+			next.Phase = PhaseNeedCheckNew
+		}
+		if !ev.KeyValid {
+			next.LastAction = ActionRefuseInvalidKey
+		} else if s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch) {
+			if !ev.OpDigestMatch {
+				next.LastAction = ActionRefuseMismatch
+			} else if s.SlotStatus == SlotStatusDone {
+				if (s.SlotIsConfirm200 || ev.IsConfirm200) && !((!s.SlotIsConfirm200 || s.ConfirmPublished) && ev.ConfirmPublished) {
+					next.LastAction = ActionRefuseConfirmUnpublished
+				} else {
+					next.LastAction = ActionReplay
+				}
+			} else {
+				next.LastAction = ActionCheckPendingTx
+			}
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && !s.LegacyActive && ev.LegacyStatus == LegacyStatusLegacyDone && ev.LegacyMatch {
+			if ev.IsConfirm200 && !ev.ConfirmPublished {
+				next.LastAction = ActionRefuseConfirmUnpublished
+			} else {
+				next.LastAction = ActionReplay
+			}
+		} else if !(s.SlotStatus != SlotStatusNone && (ev.Mode == SlotModeScoped || ev.SlotKeyMatch)) && ev.Mode == SlotModeScoped && (s.LegacyActive || ev.LegacyStatus == LegacyStatusLegacyPending && ev.LegacyMatch) {
+			next.LastAction = ActionCheckPendingTx
+		} else {
+			next.LastAction = ActionCheckGateNew
+		}
+		return next, true
 	case PendingTxCheck:
-		return stepPendingTxCheck(s, ev, p)
+		if !(s.Phase == PhaseFoundPending) {
+			return s, false
+		}
+		next := s
+		if s.HasPreparedServiceTx || ev.HasPreparedServiceTx {
+			next.Phase = PhaseIdle
+		} else if s.SlotIsNew && !s.SlotSchemaCurrent {
+			next.Phase = PhaseIdle
+		} else {
+			next.Phase = PhasePendingTxCleared
+		}
+		if s.HasPreparedServiceTx || ev.HasPreparedServiceTx {
+			next.LastAction = ActionRefusePendingTx
+		} else if s.SlotIsNew && !s.SlotSchemaCurrent {
+			next.LastAction = ActionRefuseLegacyNew
+		} else {
+			next.LastAction = ActionCheckApplied
+		}
+		return next, true
 	case InspectApplied:
-		return stepInspectApplied(s, ev, p)
+		if !(s.Phase == PhasePendingTxCleared) {
+			return s, false
+		}
+		next := s
+		if s.DomainCommitted || ev.AppliedOk {
+			next.Phase = PhaseRunning
+		} else {
+			next.Phase = PhaseNeedCheckPending
+		}
+		if s.DomainCommitted || ev.AppliedOk {
+			next.LastAction = ActionFinishApplied
+		} else {
+			next.LastAction = ActionCheckGatePending
+		}
+		if s.DomainCommitted || ev.AppliedOk {
+			next.DomainCommitted = true
+		} else {
+			next.DomainCommitted = s.DomainCommitted
+		}
+		var t0 uint64
+		if (s.DomainCommitted || ev.AppliedOk) && !s.DomainCommitted {
+			t0 = s.CommitCount + uint64(1)
+		} else {
+			t0 = s.CommitCount
+		}
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.CommitCount = t0
+		return next, true
 	case GateCheckPending:
-		return stepGateCheckPending(s, ev, p)
+		if !(s.Phase == PhaseNeedCheckPending) {
+			return s, false
+		}
+		next := s
+		if ev.CheckOk {
+			next.Phase = PhaseRunning
+		} else {
+			next.Phase = PhaseIdle
+		}
+		if ev.CheckOk {
+			next.LastAction = ActionRunDomain
+		} else {
+			next.LastAction = ActionRefuseCheck
+		}
+		var t0 uint64
+		if ev.CheckOk && s.DomainCommitted {
+			t0 = s.PostCommitRuns + uint64(1)
+		} else {
+			t0 = s.PostCommitRuns
+		}
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.PostCommitRuns = t0
+		return next, true
 	case GateCheckNew:
-		return stepGateCheckNew(s, ev, p)
+		if !(s.Phase == PhaseNeedCheckNew) {
+			return s, false
+		}
+		next := s
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.SlotStatus = SlotStatusPending
+		} else {
+			next.SlotStatus = s.SlotStatus
+		}
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.SlotKeyMatch = true
+		} else {
+			next.SlotKeyMatch = s.SlotKeyMatch
+		}
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.SlotOpDigestMatch = true
+		} else {
+			next.SlotOpDigestMatch = s.SlotOpDigestMatch
+		}
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.SlotSchemaCurrent = true
+		} else {
+			next.SlotSchemaCurrent = s.SlotSchemaCurrent
+		}
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.SlotIsConfirm200 = false
+		} else {
+			next.SlotIsConfirm200 = s.SlotIsConfirm200
+		}
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.CommittedDone = false
+		} else {
+			next.CommittedDone = s.CommittedDone
+		}
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.CommittedMatch = false
+		} else {
+			next.CommittedMatch = s.CommittedMatch
+		}
+		if ev.CheckOk && s.SlotMode == SlotModeScoped {
+			next.ConfirmPublished = false
+		} else {
+			next.ConfirmPublished = s.ConfirmPublished
+		}
+		if !ev.CheckOk {
+			next.Phase = PhaseIdle
+		} else if s.SlotMode == SlotModeLiveSlot {
+			next.Phase = PhaseNeedSlotTxCheck
+		} else {
+			next.Phase = PhaseRunning
+		}
+		if !ev.CheckOk {
+			next.LastAction = ActionRefuseCheck
+		} else if s.SlotMode == SlotModeLiveSlot {
+			next.LastAction = ActionCheckSlotPendingTx
+		} else {
+			next.LastAction = ActionRunDomain
+		}
+		var t0 uint64
+		if ev.CheckOk && s.SlotMode == SlotModeScoped && s.DomainCommitted {
+			t0 = s.PostCommitRuns + uint64(1)
+		} else {
+			t0 = s.PostCommitRuns
+		}
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.PostCommitRuns = t0
+		return next, true
 	case SlotPendingTxCheck:
-		return stepSlotPendingTxCheck(s, ev, p)
+		if !(s.Phase == PhaseNeedSlotTxCheck) {
+			return s, false
+		}
+		next := s
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.SlotOverwritten = s.SlotOverwritten || s.SlotStatus != SlotStatusNone
+		} else {
+			next.SlotOverwritten = s.SlotOverwritten
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.SlotStatus = SlotStatusPending
+		} else {
+			next.SlotStatus = s.SlotStatus
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.SlotKeyMatch = true
+		} else {
+			next.SlotKeyMatch = s.SlotKeyMatch
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.SlotOpDigestMatch = true
+		} else {
+			next.SlotOpDigestMatch = s.SlotOpDigestMatch
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.SlotSchemaCurrent = true
+		} else {
+			next.SlotSchemaCurrent = s.SlotSchemaCurrent
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.SlotIsConfirm200 = false
+		} else {
+			next.SlotIsConfirm200 = s.SlotIsConfirm200
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.CommittedDone = false
+		} else {
+			next.CommittedDone = s.CommittedDone
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.CommittedMatch = false
+		} else {
+			next.CommittedMatch = s.CommittedMatch
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) {
+			next.ConfirmPublished = false
+		} else {
+			next.ConfirmPublished = s.ConfirmPublished
+		}
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) && s.SlotStatus != SlotStatusNone {
+			next.DomainCommitted = false
+		} else {
+			next.DomainCommitted = s.DomainCommitted
+		}
+		var t0 uint64
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) && s.SlotStatus != SlotStatusNone {
+			t0 = uint64(0)
+		} else {
+			t0 = s.CommitCount
+		}
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.CommitCount = t0
+		if s.HasPreparedServiceTx || ev.HasPreparedServiceTx {
+			next.Phase = PhaseIdle
+		} else {
+			next.Phase = PhaseRunning
+		}
+		if s.HasPreparedServiceTx || ev.HasPreparedServiceTx {
+			next.LastAction = ActionRefusePendingTx
+		} else {
+			next.LastAction = ActionRunDomain
+		}
+		var t1 uint64
+		if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) && s.SlotStatus != SlotStatusNone {
+			t1 = uint64(0)
+		} else if !(s.HasPreparedServiceTx || ev.HasPreparedServiceTx) && s.SlotStatus == SlotStatusNone && s.DomainCommitted {
+			t1 = s.PostCommitRuns + uint64(1)
+		} else {
+			t1 = s.PostCommitRuns
+		}
+		if t1 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.PostCommitRuns = t1
+		return next, true
 	case OtherScopeWrite:
-		return stepOtherScopeWrite(s, ev, p)
+		next := s
+		t0 := s.OtherScopeWrites + uint64(1)
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.OtherScopeWrites = t0
+		return next, true
 	case StageTxCommit:
-		return stepStageTxCommit(s, ev, p)
+		if !(s.Phase == PhaseRunning && s.LastAction == ActionRunDomain && !s.HasPreparedServiceTx && !s.CommittedDone) {
+			return s, false
+		}
+		next := s
+		next.SlotStatus = SlotStatusDone
+		next.CommittedDone = true
+		next.CommittedMatch = ev.CommittedMatch
+		next.SlotOpDigestMatch = ev.CommittedMatch
+		next.SlotIsConfirm200 = ev.IsConfirm200
+		next.ConfirmPublished = ev.Published
+		if ev.CommittedMatch {
+			next.DomainCommitted = true
+		} else {
+			next.DomainCommitted = s.DomainCommitted
+		}
+		var t0 uint64
+		if ev.CommittedMatch && !s.DomainCommitted {
+			t0 = s.CommitCount + uint64(1)
+		} else {
+			t0 = s.CommitCount
+		}
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.CommitCount = t0
+		return next, true
 	case CrashInRunning:
-		return stepCrashInRunning(s, ev, p)
+		if !(s.Phase == PhaseRunning && !(ev.DomainApplied && ev.StagedPrepared)) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseIdle
+		next.LastAction = ActionNone
+		if !s.CommittedDone && s.LastAction == ActionRunDomain && ev.StagedPrepared {
+			next.HasPreparedServiceTx = true
+		} else {
+			next.HasPreparedServiceTx = s.HasPreparedServiceTx
+		}
+		if !s.CommittedDone && s.LastAction == ActionRunDomain && ev.StagedPrepared {
+			next.SlotIsConfirm200 = ev.IsConfirm200
+		} else {
+			next.SlotIsConfirm200 = s.SlotIsConfirm200
+		}
+		if !s.CommittedDone && s.LastAction == ActionRunDomain && ev.StagedPrepared {
+			next.ConfirmPublished = !ev.IsConfirm200
+		} else {
+			next.ConfirmPublished = s.ConfirmPublished
+		}
+		if !s.CommittedDone && s.LastAction == ActionRunDomain && ev.DomainApplied {
+			next.DomainCommitted = true
+		} else {
+			next.DomainCommitted = s.DomainCommitted
+		}
+		var t0 uint64
+		if !s.CommittedDone && s.LastAction == ActionRunDomain && ev.DomainApplied && !s.DomainCommitted {
+			t0 = s.CommitCount + uint64(1)
+		} else {
+			t0 = s.CommitCount
+		}
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.CommitCount = t0
+		return next, true
 	case RecoverBoardTx:
-		return stepRecoverBoardTx(s, ev, p)
+		if !(s.Phase == PhaseIdle && (s.HasPreparedServiceTx || s.SlotStatus == SlotStatusDone && s.SlotIsConfirm200 && !s.ConfirmPublished)) {
+			return s, false
+		}
+		next := s
+		next.HasPreparedServiceTx = false
+		next.SlotStatus = SlotStatusDone
+		next.CommittedDone = true
+		next.CommittedMatch = true
+		next.SlotOpDigestMatch = true
+		next.ConfirmPublished = true
+		next.DomainCommitted = true
+		var t0 uint64
+		if s.DomainCommitted {
+			t0 = s.CommitCount
+		} else {
+			t0 = s.CommitCount + uint64(1)
+		}
+		if t0 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.CommitCount = t0
+		return next, true
 	case Finish:
-		return stepFinish(s, ev, p)
-	case Replay:
-		return stepReplay(s, ev, p)
-	case CheckObservation:
-		return stepCheckObservation(s, ev, p)
-	}
-	return s, false
-}
-
-func stepLookup(s State, ev Lookup, p Params) (State, bool) {
-	if ev.Mode >= SlotModeCount {
-		return s, false
-	}
-	if ev.LegacyStatus >= LegacyStatusCount {
-		return s, false
-	}
-	t0 := s.Phase == PhaseIdle
-	t1 := s.SlotStatus == SlotStatusNone
-	t2 := !s.LegacyActive
-	t3 := t1 && t2
-	t4 := s.SlotMode == ev.Mode
-	t5 := t3 || t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	var t7 SlotMode
-	if ev.KeyValid {
-		t7 = ev.Mode
-	} else {
-		t7 = s.SlotMode
-	}
-	t8 := !ev.KeyValid
-	var t9 bool
-	if t8 {
-		t9 = s.SlotKeyMatch
-	} else {
-		t10 := s.SlotStatus != SlotStatusNone
-		t11 := ev.Mode == SlotModeScoped
-		t12 := t11 || ev.SlotKeyMatch
-		t13 := t10 && t12
-		var t14 bool
-		if t13 {
-			t14 = true
-		} else {
-			t15 := s.SlotStatus != SlotStatusNone
-			t16 := ev.Mode == SlotModeScoped
-			t17 := t16 || ev.SlotKeyMatch
-			t18 := t15 && t17
-			t19 := !t18
-			t20 := !s.LegacyActive
-			t21 := ev.LegacyStatus == LegacyStatusLegacyDone
-			t22 := t21 && ev.LegacyMatch
-			t23 := t20 && t22
-			t24 := t19 && t23
-			var t25 bool
-			if t24 {
-				t25 = s.SlotKeyMatch
+		if ev.OutKind >= OutKindCount {
+			return s, false
+		}
+		if !(s.Phase == PhaseRunning) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseIdle
+		if s.CommittedDone || ev.CommittedDone {
+			var t0 bool
+			if s.CommittedDone {
+				t0 = s.CommittedMatch
 			} else {
-				t26 := s.SlotStatus != SlotStatusNone
-				t27 := ev.Mode == SlotModeScoped
-				t28 := t27 || ev.SlotKeyMatch
-				t29 := t26 && t28
-				t30 := !t29
-				t31 := ev.Mode == SlotModeScoped
-				t32 := ev.LegacyStatus == LegacyStatusLegacyPending
-				t33 := t32 && ev.LegacyMatch
-				t34 := s.LegacyActive || t33
-				t35 := t31 && t34
-				t36 := t30 && t35
-				var t37 bool
-				if t36 {
-					t37 = s.SlotKeyMatch
+				t0 = ev.CommittedMatch
+			}
+			if !t0 {
+				next.LastAction = ActionRefuseMismatch
+			} else {
+				var t1 bool
+				if s.CommittedDone {
+					t1 = s.SlotIsConfirm200 || ev.IsConfirm200
 				} else {
-					t37 = false
+					t1 = ev.IsConfirm200
 				}
-				t25 = t37
-			}
-			t14 = t25
-		}
-		t9 = t14
-	}
-	t38 := !ev.KeyValid
-	var t39 bool
-	if t38 {
-		t39 = s.SlotOpDigestMatch
-	} else {
-		t40 := s.SlotStatus != SlotStatusNone
-		t41 := ev.Mode == SlotModeScoped
-		t42 := t41 || ev.SlotKeyMatch
-		t43 := t40 && t42
-		var t44 bool
-		if t43 {
-			t44 = ev.OpDigestMatch
-		} else {
-			t45 := s.SlotStatus != SlotStatusNone
-			t46 := ev.Mode == SlotModeScoped
-			t47 := t46 || ev.SlotKeyMatch
-			t48 := t45 && t47
-			t49 := !t48
-			t50 := ev.Mode == SlotModeScoped
-			t51 := ev.LegacyStatus == LegacyStatusLegacyPending
-			t52 := t51 && ev.LegacyMatch
-			t53 := s.LegacyActive || t52
-			t54 := t50 && t53
-			t55 := t49 && t54
-			var t56 bool
-			if t55 {
-				t56 = true
-			} else {
-				t56 = s.SlotOpDigestMatch
-			}
-			t44 = t56
-		}
-		t39 = t44
-	}
-	t57 := !ev.KeyValid
-	var t58 bool
-	if t57 {
-		t58 = s.SlotSchemaCurrent
-	} else {
-		t59 := s.SlotStatus != SlotStatusNone
-		t60 := ev.Mode == SlotModeScoped
-		t61 := t60 || ev.SlotKeyMatch
-		t62 := t59 && t61
-		t63 := s.SlotStatus == SlotStatusPending
-		t64 := ev.OpDigestMatch && t63
-		t65 := t62 && t64
-		var t66 bool
-		if t65 {
-			t67 := s.SlotSchemaCurrent || ev.SchemaCurrent
-			t66 = t67
-		} else {
-			t68 := s.SlotStatus != SlotStatusNone
-			t69 := ev.Mode == SlotModeScoped
-			t70 := t69 || ev.SlotKeyMatch
-			t71 := t68 && t70
-			t72 := !t71
-			t73 := ev.Mode == SlotModeScoped
-			t74 := ev.LegacyStatus == LegacyStatusLegacyPending
-			t75 := t74 && ev.LegacyMatch
-			t76 := s.LegacyActive || t75
-			t77 := t73 && t76
-			t78 := t72 && t77
-			var t79 bool
-			if t78 {
-				t79 = ev.SchemaCurrent
-			} else {
-				t79 = s.SlotSchemaCurrent
-			}
-			t66 = t79
-		}
-		t58 = t66
-	}
-	t80 := !ev.KeyValid
-	var t81 bool
-	if t80 {
-		t81 = s.SlotIsNew
-	} else {
-		t82 := s.SlotStatus != SlotStatusNone
-		t83 := ev.Mode == SlotModeScoped
-		t84 := t83 || ev.SlotKeyMatch
-		t85 := t82 && t84
-		t86 := s.SlotStatus == SlotStatusPending
-		t87 := ev.OpDigestMatch && t86
-		t88 := t85 && t87
-		var t89 bool
-		if t88 {
-			t89 = ev.IsNew
-		} else {
-			t90 := s.SlotStatus != SlotStatusNone
-			t91 := ev.Mode == SlotModeScoped
-			t92 := t91 || ev.SlotKeyMatch
-			t93 := t90 && t92
-			t94 := !t93
-			t95 := ev.Mode == SlotModeScoped
-			t96 := ev.LegacyStatus == LegacyStatusLegacyPending
-			t97 := t96 && ev.LegacyMatch
-			t98 := s.LegacyActive || t97
-			t99 := t95 && t98
-			t100 := t94 && t99
-			var t101 bool
-			if t100 {
-				t101 = ev.IsNew
-			} else {
-				t102 := s.SlotStatus != SlotStatusNone
-				t103 := ev.Mode == SlotModeScoped
-				t104 := t103 || ev.SlotKeyMatch
-				t105 := t102 && t104
-				t106 := !t105
-				t107 := s.SlotStatus != SlotStatusNone
-				t108 := ev.Mode == SlotModeScoped
-				t109 := t108 || ev.SlotKeyMatch
-				t110 := t107 && t109
-				t111 := !t110
-				t112 := !s.LegacyActive
-				t113 := ev.LegacyStatus == LegacyStatusLegacyDone
-				t114 := t113 && ev.LegacyMatch
-				t115 := t112 && t114
-				t116 := t111 && t115
-				t117 := !t116
-				t118 := t106 && t117
-				var t119 bool
-				if t118 {
-					t119 = ev.IsNew
+				var t2 bool
+				if s.CommittedDone {
+					t2 = (!s.SlotIsConfirm200 || s.ConfirmPublished) && ev.ConfirmPublished
 				} else {
-					t119 = s.SlotIsNew
+					t2 = ev.ConfirmPublished
 				}
-				t101 = t119
+				if t1 && !t2 {
+					next.LastAction = ActionRefuseConfirmUnpublished
+				} else {
+					next.LastAction = ActionReplay
+				}
 			}
-			t89 = t101
+		} else if ev.OutKind == OutKindTransient {
+			next.LastAction = ActionKeepPending
+		} else {
+			next.LastAction = ActionCommitDone
 		}
-		t81 = t89
-	}
-	t120 := s.SlotStatus != SlotStatusNone
-	t121 := ev.Mode == SlotModeScoped
-	t122 := t121 || ev.SlotKeyMatch
-	t123 := t120 && t122
-	t124 := !t123
-	t125 := ev.Mode == SlotModeScoped
-	t126 := ev.LegacyStatus == LegacyStatusLegacyPending
-	t127 := t126 && ev.LegacyMatch
-	t128 := s.LegacyActive || t127
-	t129 := t125 && t128
-	t130 := t124 && t129
-	t131 := ev.KeyValid && t130
-	var t132 bool
-	if t131 {
-		t132 = true
-	} else {
-		t132 = s.LegacyActive
-	}
-	t133 := !ev.KeyValid
-	var t134 Phase
-	if t133 {
-		t134 = PhaseIdle
-	} else {
-		t135 := s.SlotStatus != SlotStatusNone
-		t136 := ev.Mode == SlotModeScoped
-		t137 := t136 || ev.SlotKeyMatch
-		t138 := t135 && t137
-		var t139 Phase
-		if t138 {
-			t140 := !ev.OpDigestMatch
-			var t141 Phase
-			if t140 {
-				t141 = PhaseIdle
+		if s.CommittedDone || ev.CommittedDone {
+			next.SlotStatus = SlotStatusDone
+		} else if ev.OutKind == OutKindTransient {
+			next.SlotStatus = s.SlotStatus
+		} else {
+			next.SlotStatus = SlotStatusDone
+		}
+		next.CommittedDone = s.CommittedDone || ev.CommittedDone
+		if s.CommittedDone || ev.CommittedDone {
+			if s.CommittedDone {
+				next.CommittedMatch = s.CommittedMatch
 			} else {
-				t142 := s.SlotStatus == SlotStatusDone
-				var t143 Phase
-				if t142 {
-					t143 = PhaseIdle
-				} else {
-					t143 = PhaseFoundPending
-				}
-				t141 = t143
+				next.CommittedMatch = ev.CommittedMatch
 			}
-			t139 = t141
 		} else {
-			t144 := s.SlotStatus != SlotStatusNone
-			t145 := ev.Mode == SlotModeScoped
-			t146 := t145 || ev.SlotKeyMatch
-			t147 := t144 && t146
-			t148 := !t147
-			t149 := !s.LegacyActive
-			t150 := ev.LegacyStatus == LegacyStatusLegacyDone
-			t151 := t150 && ev.LegacyMatch
-			t152 := t149 && t151
-			t153 := t148 && t152
-			var t154 Phase
-			if t153 {
-				t154 = PhaseIdle
+			next.CommittedMatch = s.CommittedMatch
+		}
+		if s.CommittedDone || ev.CommittedDone {
+			if s.CommittedDone {
+				next.SlotOpDigestMatch = s.CommittedMatch
 			} else {
-				t155 := s.SlotStatus != SlotStatusNone
-				t156 := ev.Mode == SlotModeScoped
-				t157 := t156 || ev.SlotKeyMatch
-				t158 := t155 && t157
-				t159 := !t158
-				t160 := ev.Mode == SlotModeScoped
-				t161 := ev.LegacyStatus == LegacyStatusLegacyPending
-				t162 := t161 && ev.LegacyMatch
-				t163 := s.LegacyActive || t162
-				t164 := t160 && t163
-				t165 := t159 && t164
-				var t166 Phase
-				if t165 {
-					t166 = PhaseFoundPending
-				} else {
-					t166 = PhaseNeedCheckNew
-				}
-				t154 = t166
+				next.SlotOpDigestMatch = ev.CommittedMatch
 			}
-			t139 = t154
+		} else {
+			next.SlotOpDigestMatch = s.SlotOpDigestMatch
 		}
-		t134 = t139
-	}
-	t167 := !ev.KeyValid
-	var t168 Action
-	if t167 {
-		t168 = ActionRefuseInvalidKey
-	} else {
-		t169 := s.SlotStatus != SlotStatusNone
-		t170 := ev.Mode == SlotModeScoped
-		t171 := t170 || ev.SlotKeyMatch
-		t172 := t169 && t171
-		var t173 Action
-		if t172 {
-			t174 := !ev.OpDigestMatch
-			var t175 Action
-			if t174 {
-				t175 = ActionRefuseMismatch
+		if s.CommittedDone || ev.CommittedDone {
+			if s.CommittedDone {
+				next.SlotIsConfirm200 = s.SlotIsConfirm200 || ev.IsConfirm200
 			} else {
-				t176 := s.SlotStatus == SlotStatusDone
-				var t177 Action
-				if t176 {
-					t178 := s.SlotIsConfirm200 || ev.IsConfirm200
-					t179 := !s.SlotIsConfirm200
-					t180 := t179 || s.ConfirmPublished
-					t181 := t180 && ev.ConfirmPublished
-					t182 := !t181
-					t183 := t178 && t182
-					var t184 Action
-					if t183 {
-						t184 = ActionRefuseConfirmUnpublished
-					} else {
-						t184 = ActionReplay
-					}
-					t177 = t184
-				} else {
-					t177 = ActionCheckPendingTx
-				}
-				t175 = t177
+				next.SlotIsConfirm200 = ev.IsConfirm200
 			}
-			t173 = t175
+		} else if ev.OutKind == OutKindOk {
+			next.SlotIsConfirm200 = ev.IsConfirm200
+		} else if ev.OutKind == OutKindApiErr {
+			next.SlotIsConfirm200 = false
 		} else {
-			t185 := s.SlotStatus != SlotStatusNone
-			t186 := ev.Mode == SlotModeScoped
-			t187 := t186 || ev.SlotKeyMatch
-			t188 := t185 && t187
-			t189 := !t188
-			t190 := !s.LegacyActive
-			t191 := ev.LegacyStatus == LegacyStatusLegacyDone
-			t192 := t191 && ev.LegacyMatch
-			t193 := t190 && t192
-			t194 := t189 && t193
-			var t195 Action
-			if t194 {
-				t196 := !ev.ConfirmPublished
-				t197 := ev.IsConfirm200 && t196
-				var t198 Action
-				if t197 {
-					t198 = ActionRefuseConfirmUnpublished
-				} else {
-					t198 = ActionReplay
-				}
-				t195 = t198
+			next.SlotIsConfirm200 = s.SlotIsConfirm200
+		}
+		if s.CommittedDone || ev.CommittedDone {
+			if s.CommittedDone {
+				next.ConfirmPublished = (!s.SlotIsConfirm200 || s.ConfirmPublished) && ev.ConfirmPublished
 			} else {
-				t199 := s.SlotStatus != SlotStatusNone
-				t200 := ev.Mode == SlotModeScoped
-				t201 := t200 || ev.SlotKeyMatch
-				t202 := t199 && t201
-				t203 := !t202
-				t204 := ev.Mode == SlotModeScoped
-				t205 := ev.LegacyStatus == LegacyStatusLegacyPending
-				t206 := t205 && ev.LegacyMatch
-				t207 := s.LegacyActive || t206
-				t208 := t204 && t207
-				t209 := t203 && t208
-				var t210 Action
-				if t209 {
-					t210 = ActionCheckPendingTx
-				} else {
-					t210 = ActionCheckGateNew
-				}
-				t195 = t210
+				next.ConfirmPublished = ev.ConfirmPublished
 			}
-			t173 = t195
-		}
-		t168 = t173
-	}
-	next := s
-	next.SlotMode = t7
-	next.SlotKeyMatch = t9
-	next.SlotOpDigestMatch = t39
-	next.SlotSchemaCurrent = t58
-	next.SlotIsNew = t81
-	next.LegacyActive = t132
-	next.Phase = t134
-	next.LastAction = t168
-	return next, true
-}
-
-func stepPendingTxCheck(s State, ev PendingTxCheck, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFoundPending
-	if !t0 {
-		return s, false
-	}
-	t1 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	var t2 Phase
-	if t1 {
-		t2 = PhaseIdle
-	} else {
-		t3 := !s.SlotSchemaCurrent
-		t4 := s.SlotIsNew && t3
-		var t5 Phase
-		if t4 {
-			t5 = PhaseIdle
+		} else if ev.OutKind == OutKindOk {
+			next.ConfirmPublished = ev.ConfirmPublished
+		} else if ev.OutKind == OutKindApiErr {
+			next.ConfirmPublished = true
 		} else {
-			t5 = PhasePendingTxCleared
+			next.ConfirmPublished = s.ConfirmPublished
 		}
-		t2 = t5
-	}
-	t6 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	var t7 Action
-	if t6 {
-		t7 = ActionRefusePendingTx
-	} else {
-		t8 := !s.SlotSchemaCurrent
-		t9 := s.SlotIsNew && t8
-		var t10 Action
-		if t9 {
-			t10 = ActionRefuseLegacyNew
-		} else {
-			t10 = ActionCheckApplied
-		}
-		t7 = t10
-	}
-	next := s
-	next.Phase = t2
-	next.LastAction = t7
-	return next, true
-}
-
-func stepInspectApplied(s State, ev InspectApplied, p Params) (State, bool) {
-	t0 := s.Phase == PhasePendingTxCleared
-	if !t0 {
-		return s, false
-	}
-	t1 := s.DomainCommitted || ev.AppliedOk
-	var t2 Phase
-	if t1 {
-		t2 = PhaseRunning
-	} else {
-		t2 = PhaseNeedCheckPending
-	}
-	t3 := s.DomainCommitted || ev.AppliedOk
-	var t4 Action
-	if t3 {
-		t4 = ActionFinishApplied
-	} else {
-		t4 = ActionCheckGatePending
-	}
-	t5 := s.DomainCommitted || ev.AppliedOk
-	var t6 bool
-	if t5 {
-		t6 = true
-	} else {
-		t6 = s.DomainCommitted
-	}
-	t7 := s.DomainCommitted || ev.AppliedOk
-	t8 := !s.DomainCommitted
-	t9 := t7 && t8
-	var t10 uint64
-	if t9 {
-		t11 := s.CommitCount + uint64(1)
-		t10 = t11
-	} else {
-		t10 = s.CommitCount
-	}
-	if t10 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.Phase = t2
-	next.LastAction = t4
-	next.DomainCommitted = t6
-	next.CommitCount = t10
-	return next, true
-}
-
-func stepGateCheckPending(s State, ev GateCheckPending, p Params) (State, bool) {
-	t0 := s.Phase == PhaseNeedCheckPending
-	if !t0 {
-		return s, false
-	}
-	var t1 Phase
-	if ev.CheckOk {
-		t1 = PhaseRunning
-	} else {
-		t1 = PhaseIdle
-	}
-	var t2 Action
-	if ev.CheckOk {
-		t2 = ActionRunDomain
-	} else {
-		t2 = ActionRefuseCheck
-	}
-	t3 := ev.CheckOk && s.DomainCommitted
-	var t4 uint64
-	if t3 {
-		t5 := s.PostCommitRuns + uint64(1)
-		t4 = t5
-	} else {
-		t4 = s.PostCommitRuns
-	}
-	if t4 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.Phase = t1
-	next.LastAction = t2
-	next.PostCommitRuns = t4
-	return next, true
-}
-
-func stepGateCheckNew(s State, ev GateCheckNew, p Params) (State, bool) {
-	t0 := s.Phase == PhaseNeedCheckNew
-	if !t0 {
-		return s, false
-	}
-	t1 := s.SlotMode == SlotModeScoped
-	t2 := ev.CheckOk && t1
-	var t3 SlotStatus
-	if t2 {
-		t3 = SlotStatusPending
-	} else {
-		t3 = s.SlotStatus
-	}
-	t4 := s.SlotMode == SlotModeScoped
-	t5 := ev.CheckOk && t4
-	var t6 bool
-	if t5 {
-		t6 = true
-	} else {
-		t6 = s.SlotKeyMatch
-	}
-	t7 := s.SlotMode == SlotModeScoped
-	t8 := ev.CheckOk && t7
-	var t9 bool
-	if t8 {
-		t9 = true
-	} else {
-		t9 = s.SlotOpDigestMatch
-	}
-	t10 := s.SlotMode == SlotModeScoped
-	t11 := ev.CheckOk && t10
-	var t12 bool
-	if t11 {
-		t12 = true
-	} else {
-		t12 = s.SlotSchemaCurrent
-	}
-	t13 := s.SlotMode == SlotModeScoped
-	t14 := ev.CheckOk && t13
-	var t15 bool
-	if t14 {
-		t15 = false
-	} else {
-		t15 = s.SlotIsConfirm200
-	}
-	t16 := s.SlotMode == SlotModeScoped
-	t17 := ev.CheckOk && t16
-	var t18 bool
-	if t17 {
-		t18 = false
-	} else {
-		t18 = s.CommittedDone
-	}
-	t19 := s.SlotMode == SlotModeScoped
-	t20 := ev.CheckOk && t19
-	var t21 bool
-	if t20 {
-		t21 = false
-	} else {
-		t21 = s.CommittedMatch
-	}
-	t22 := s.SlotMode == SlotModeScoped
-	t23 := ev.CheckOk && t22
-	var t24 bool
-	if t23 {
-		t24 = false
-	} else {
-		t24 = s.ConfirmPublished
-	}
-	t25 := !ev.CheckOk
-	var t26 Phase
-	if t25 {
-		t26 = PhaseIdle
-	} else {
-		t27 := s.SlotMode == SlotModeLiveSlot
-		var t28 Phase
-		if t27 {
-			t28 = PhaseNeedSlotTxCheck
-		} else {
-			t28 = PhaseRunning
-		}
-		t26 = t28
-	}
-	t29 := !ev.CheckOk
-	var t30 Action
-	if t29 {
-		t30 = ActionRefuseCheck
-	} else {
-		t31 := s.SlotMode == SlotModeLiveSlot
-		var t32 Action
-		if t31 {
-			t32 = ActionCheckSlotPendingTx
-		} else {
-			t32 = ActionRunDomain
-		}
-		t30 = t32
-	}
-	t33 := s.SlotMode == SlotModeScoped
-	t34 := t33 && s.DomainCommitted
-	t35 := ev.CheckOk && t34
-	var t36 uint64
-	if t35 {
-		t37 := s.PostCommitRuns + uint64(1)
-		t36 = t37
-	} else {
-		t36 = s.PostCommitRuns
-	}
-	if t36 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.SlotStatus = t3
-	next.SlotKeyMatch = t6
-	next.SlotOpDigestMatch = t9
-	next.SlotSchemaCurrent = t12
-	next.SlotIsConfirm200 = t15
-	next.CommittedDone = t18
-	next.CommittedMatch = t21
-	next.ConfirmPublished = t24
-	next.Phase = t26
-	next.LastAction = t30
-	next.PostCommitRuns = t36
-	return next, true
-}
-
-func stepSlotPendingTxCheck(s State, ev SlotPendingTxCheck, p Params) (State, bool) {
-	t0 := s.Phase == PhaseNeedSlotTxCheck
-	if !t0 {
-		return s, false
-	}
-	t1 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t2 := !t1
-	var t3 bool
-	if t2 {
-		t4 := s.SlotStatus != SlotStatusNone
-		t5 := s.SlotOverwritten || t4
-		t3 = t5
-	} else {
-		t3 = s.SlotOverwritten
-	}
-	t6 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t7 := !t6
-	var t8 SlotStatus
-	if t7 {
-		t8 = SlotStatusPending
-	} else {
-		t8 = s.SlotStatus
-	}
-	t9 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t10 := !t9
-	var t11 bool
-	if t10 {
-		t11 = true
-	} else {
-		t11 = s.SlotKeyMatch
-	}
-	t12 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t13 := !t12
-	var t14 bool
-	if t13 {
-		t14 = true
-	} else {
-		t14 = s.SlotOpDigestMatch
-	}
-	t15 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t16 := !t15
-	var t17 bool
-	if t16 {
-		t17 = true
-	} else {
-		t17 = s.SlotSchemaCurrent
-	}
-	t18 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t19 := !t18
-	var t20 bool
-	if t19 {
-		t20 = false
-	} else {
-		t20 = s.SlotIsConfirm200
-	}
-	t21 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t22 := !t21
-	var t23 bool
-	if t22 {
-		t23 = false
-	} else {
-		t23 = s.CommittedDone
-	}
-	t24 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t25 := !t24
-	var t26 bool
-	if t25 {
-		t26 = false
-	} else {
-		t26 = s.CommittedMatch
-	}
-	t27 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t28 := !t27
-	var t29 bool
-	if t28 {
-		t29 = false
-	} else {
-		t29 = s.ConfirmPublished
-	}
-	t30 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t31 := !t30
-	t32 := s.SlotStatus != SlotStatusNone
-	t33 := t31 && t32
-	var t34 bool
-	if t33 {
-		t34 = false
-	} else {
-		t34 = s.DomainCommitted
-	}
-	t35 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t36 := !t35
-	t37 := s.SlotStatus != SlotStatusNone
-	t38 := t36 && t37
-	var t39 uint64
-	if t38 {
-		t39 = uint64(0)
-	} else {
-		t39 = s.CommitCount
-	}
-	if t39 > uint64(p.MaxOps) {
-		return s, false
-	}
-	t40 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	var t41 Phase
-	if t40 {
-		t41 = PhaseIdle
-	} else {
-		t41 = PhaseRunning
-	}
-	t42 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	var t43 Action
-	if t42 {
-		t43 = ActionRefusePendingTx
-	} else {
-		t43 = ActionRunDomain
-	}
-	t44 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-	t45 := !t44
-	t46 := s.SlotStatus != SlotStatusNone
-	t47 := t45 && t46
-	var t48 uint64
-	if t47 {
-		t48 = uint64(0)
-	} else {
-		t49 := s.HasPreparedServiceTx || ev.HasPreparedServiceTx
-		t50 := !t49
-		t51 := s.SlotStatus == SlotStatusNone
-		t52 := t51 && s.DomainCommitted
-		t53 := t50 && t52
-		var t54 uint64
-		if t53 {
-			t55 := s.PostCommitRuns + uint64(1)
-			t54 = t55
-		} else {
-			t54 = s.PostCommitRuns
-		}
-		t48 = t54
-	}
-	if t48 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.SlotOverwritten = t3
-	next.SlotStatus = t8
-	next.SlotKeyMatch = t11
-	next.SlotOpDigestMatch = t14
-	next.SlotSchemaCurrent = t17
-	next.SlotIsConfirm200 = t20
-	next.CommittedDone = t23
-	next.CommittedMatch = t26
-	next.ConfirmPublished = t29
-	next.DomainCommitted = t34
-	next.CommitCount = t39
-	next.Phase = t41
-	next.LastAction = t43
-	next.PostCommitRuns = t48
-	return next, true
-}
-
-func stepOtherScopeWrite(s State, ev OtherScopeWrite, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := s.OtherScopeWrites + uint64(1)
-	if t0 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.OtherScopeWrites = t0
-	return next, true
-}
-
-func stepStageTxCommit(s State, ev StageTxCommit, p Params) (State, bool) {
-	t0 := s.Phase == PhaseRunning
-	t1 := s.LastAction == ActionRunDomain
-	t2 := !s.HasPreparedServiceTx
-	t3 := !s.CommittedDone
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	var t7 bool
-	if ev.CommittedMatch {
-		t7 = true
-	} else {
-		t7 = s.DomainCommitted
-	}
-	t8 := !s.DomainCommitted
-	t9 := ev.CommittedMatch && t8
-	var t10 uint64
-	if t9 {
-		t11 := s.CommitCount + uint64(1)
-		t10 = t11
-	} else {
-		t10 = s.CommitCount
-	}
-	if t10 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.SlotStatus = SlotStatusDone
-	next.CommittedDone = true
-	next.CommittedMatch = ev.CommittedMatch
-	next.SlotOpDigestMatch = ev.CommittedMatch
-	next.SlotIsConfirm200 = ev.IsConfirm200
-	next.ConfirmPublished = ev.Published
-	next.DomainCommitted = t7
-	next.CommitCount = t10
-	return next, true
-}
-
-func stepCrashInRunning(s State, ev CrashInRunning, p Params) (State, bool) {
-	t0 := s.Phase == PhaseRunning
-	t1 := ev.DomainApplied && ev.StagedPrepared
-	t2 := !t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	t4 := !s.CommittedDone
-	t5 := s.LastAction == ActionRunDomain
-	t6 := t5 && ev.StagedPrepared
-	t7 := t4 && t6
-	var t8 bool
-	if t7 {
-		t8 = true
-	} else {
-		t8 = s.HasPreparedServiceTx
-	}
-	t9 := !s.CommittedDone
-	t10 := s.LastAction == ActionRunDomain
-	t11 := t10 && ev.StagedPrepared
-	t12 := t9 && t11
-	var t13 bool
-	if t12 {
-		t13 = ev.IsConfirm200
-	} else {
-		t13 = s.SlotIsConfirm200
-	}
-	t14 := !s.CommittedDone
-	t15 := s.LastAction == ActionRunDomain
-	t16 := t15 && ev.StagedPrepared
-	t17 := t14 && t16
-	var t18 bool
-	if t17 {
-		t19 := !ev.IsConfirm200
-		t18 = t19
-	} else {
-		t18 = s.ConfirmPublished
-	}
-	t20 := !s.CommittedDone
-	t21 := s.LastAction == ActionRunDomain
-	t22 := t21 && ev.DomainApplied
-	t23 := t20 && t22
-	var t24 bool
-	if t23 {
-		t24 = true
-	} else {
-		t24 = s.DomainCommitted
-	}
-	t25 := !s.CommittedDone
-	t26 := s.LastAction == ActionRunDomain
-	t27 := !s.DomainCommitted
-	t28 := ev.DomainApplied && t27
-	t29 := t26 && t28
-	t30 := t25 && t29
-	var t31 uint64
-	if t30 {
-		t32 := s.CommitCount + uint64(1)
-		t31 = t32
-	} else {
-		t31 = s.CommitCount
-	}
-	if t31 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseIdle
-	next.LastAction = ActionNone
-	next.HasPreparedServiceTx = t8
-	next.SlotIsConfirm200 = t13
-	next.ConfirmPublished = t18
-	next.DomainCommitted = t24
-	next.CommitCount = t31
-	return next, true
-}
-
-func stepRecoverBoardTx(s State, ev RecoverBoardTx, p Params) (State, bool) {
-	t0 := s.Phase == PhaseIdle
-	t1 := s.SlotStatus == SlotStatusDone
-	t2 := !s.ConfirmPublished
-	t3 := s.SlotIsConfirm200 && t2
-	t4 := t1 && t3
-	t5 := s.HasPreparedServiceTx || t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	var t7 uint64
-	if s.DomainCommitted {
-		t7 = s.CommitCount
-	} else {
-		t8 := s.CommitCount + uint64(1)
-		t7 = t8
-	}
-	if t7 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.HasPreparedServiceTx = false
-	next.SlotStatus = SlotStatusDone
-	next.CommittedDone = true
-	next.CommittedMatch = true
-	next.SlotOpDigestMatch = true
-	next.ConfirmPublished = true
-	next.DomainCommitted = true
-	next.CommitCount = t7
-	return next, true
-}
-
-func stepFinish(s State, ev Finish, p Params) (State, bool) {
-	if ev.OutKind >= OutKindCount {
-		return s, false
-	}
-	t0 := s.Phase == PhaseRunning
-	if !t0 {
-		return s, false
-	}
-	t1 := s.CommittedDone || ev.CommittedDone
-	var t2 Action
-	if t1 {
 		var t3 bool
 		if s.CommittedDone {
 			t3 = s.CommittedMatch
 		} else {
 			t3 = ev.CommittedMatch
 		}
-		t4 := !t3
-		var t5 Action
-		if t4 {
-			t5 = ActionRefuseMismatch
+		if !(s.CommittedDone || ev.CommittedDone) && ev.OutKind == OutKindOk || (s.CommittedDone || ev.CommittedDone) && t3 {
+			next.DomainCommitted = true
 		} else {
-			var t6 bool
-			if s.CommittedDone {
-				t7 := s.SlotIsConfirm200 || ev.IsConfirm200
-				t6 = t7
-			} else {
-				t6 = ev.IsConfirm200
-			}
-			var t8 bool
-			if s.CommittedDone {
-				t9 := !s.SlotIsConfirm200
-				t10 := t9 || s.ConfirmPublished
-				t11 := t10 && ev.ConfirmPublished
-				t8 = t11
-			} else {
-				t8 = ev.ConfirmPublished
-			}
-			t12 := !t8
-			t13 := t6 && t12
-			var t14 Action
-			if t13 {
-				t14 = ActionRefuseConfirmUnpublished
-			} else {
-				t14 = ActionReplay
-			}
-			t5 = t14
+			next.DomainCommitted = s.DomainCommitted
 		}
-		t2 = t5
-	} else {
-		t15 := ev.OutKind == OutKindTransient
-		var t16 Action
-		if t15 {
-			t16 = ActionKeepPending
-		} else {
-			t16 = ActionCommitDone
-		}
-		t2 = t16
-	}
-	t17 := s.CommittedDone || ev.CommittedDone
-	var t18 SlotStatus
-	if t17 {
-		t18 = SlotStatusDone
-	} else {
-		t19 := ev.OutKind == OutKindTransient
-		var t20 SlotStatus
-		if t19 {
-			t20 = s.SlotStatus
-		} else {
-			t20 = SlotStatusDone
-		}
-		t18 = t20
-	}
-	t21 := s.CommittedDone || ev.CommittedDone
-	t22 := s.CommittedDone || ev.CommittedDone
-	var t23 bool
-	if t22 {
-		var t24 bool
+		var t4 uint64
+		var t5 bool
 		if s.CommittedDone {
-			t24 = s.CommittedMatch
+			t5 = s.CommittedMatch
 		} else {
-			t24 = ev.CommittedMatch
+			t5 = ev.CommittedMatch
 		}
-		t23 = t24
-	} else {
-		t23 = s.CommittedMatch
-	}
-	t25 := s.CommittedDone || ev.CommittedDone
-	var t26 bool
-	if t25 {
-		var t27 bool
-		if s.CommittedDone {
-			t27 = s.CommittedMatch
+		if (!(s.CommittedDone || ev.CommittedDone) && ev.OutKind == OutKindOk || (s.CommittedDone || ev.CommittedDone) && t5) && !s.DomainCommitted {
+			t4 = s.CommitCount + uint64(1)
 		} else {
-			t27 = ev.CommittedMatch
+			t4 = s.CommitCount
 		}
-		t26 = t27
-	} else {
-		t26 = s.SlotOpDigestMatch
-	}
-	t28 := s.CommittedDone || ev.CommittedDone
-	var t29 bool
-	if t28 {
-		var t30 bool
-		if s.CommittedDone {
-			t31 := s.SlotIsConfirm200 || ev.IsConfirm200
-			t30 = t31
+		if t4 > uint64(p.MaxOps) {
+			return s, false
+		}
+		next.CommitCount = t4
+		return next, true
+	case Replay:
+		if !(s.Phase == PhaseIdle && s.SlotStatus == SlotStatusDone) {
+			return s, false
+		}
+		next := s
+		if (s.SlotIsConfirm200 || ev.IsConfirm200) && !((!s.SlotIsConfirm200 || s.ConfirmPublished) && ev.ConfirmPublished) {
+			next.LastAction = ActionRefuseConfirmUnpublished
 		} else {
-			t30 = ev.IsConfirm200
+			next.LastAction = ActionReplay
 		}
-		t29 = t30
-	} else {
-		t32 := ev.OutKind == OutKindOk
-		var t33 bool
-		if t32 {
-			t33 = ev.IsConfirm200
-		} else {
-			t34 := ev.OutKind == OutKindApiErr
-			var t35 bool
-			if t34 {
-				t35 = false
-			} else {
-				t35 = s.SlotIsConfirm200
-			}
-			t33 = t35
+		return next, true
+	case CheckObservation:
+		if !(ev.StatusValid && ev.ReasonOk && ev.RuntimeOk && ev.StateClaimed) {
+			return s, false
 		}
-		t29 = t33
+		return s, true
 	}
-	t36 := s.CommittedDone || ev.CommittedDone
-	var t37 bool
-	if t36 {
-		var t38 bool
-		if s.CommittedDone {
-			t39 := !s.SlotIsConfirm200
-			t40 := t39 || s.ConfirmPublished
-			t41 := t40 && ev.ConfirmPublished
-			t38 = t41
-		} else {
-			t38 = ev.ConfirmPublished
-		}
-		t37 = t38
-	} else {
-		t42 := ev.OutKind == OutKindOk
-		var t43 bool
-		if t42 {
-			t43 = ev.ConfirmPublished
-		} else {
-			t44 := ev.OutKind == OutKindApiErr
-			var t45 bool
-			if t44 {
-				t45 = true
-			} else {
-				t45 = s.ConfirmPublished
-			}
-			t43 = t45
-		}
-		t37 = t43
-	}
-	t46 := s.CommittedDone || ev.CommittedDone
-	t47 := !t46
-	t48 := ev.OutKind == OutKindOk
-	t49 := t47 && t48
-	t50 := s.CommittedDone || ev.CommittedDone
-	var t51 bool
-	if s.CommittedDone {
-		t51 = s.CommittedMatch
-	} else {
-		t51 = ev.CommittedMatch
-	}
-	t52 := t50 && t51
-	t53 := t49 || t52
-	var t54 bool
-	if t53 {
-		t54 = true
-	} else {
-		t54 = s.DomainCommitted
-	}
-	t55 := s.CommittedDone || ev.CommittedDone
-	t56 := !t55
-	t57 := ev.OutKind == OutKindOk
-	t58 := t56 && t57
-	t59 := s.CommittedDone || ev.CommittedDone
-	var t60 bool
-	if s.CommittedDone {
-		t60 = s.CommittedMatch
-	} else {
-		t60 = ev.CommittedMatch
-	}
-	t61 := t59 && t60
-	t62 := t58 || t61
-	t63 := !s.DomainCommitted
-	t64 := t62 && t63
-	var t65 uint64
-	if t64 {
-		t66 := s.CommitCount + uint64(1)
-		t65 = t66
-	} else {
-		t65 = s.CommitCount
-	}
-	if t65 > uint64(p.MaxOps) {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseIdle
-	next.LastAction = t2
-	next.SlotStatus = t18
-	next.CommittedDone = t21
-	next.CommittedMatch = t23
-	next.SlotOpDigestMatch = t26
-	next.SlotIsConfirm200 = t29
-	next.ConfirmPublished = t37
-	next.DomainCommitted = t54
-	next.CommitCount = t65
-	return next, true
-}
-
-func stepReplay(s State, ev Replay, p Params) (State, bool) {
-	t0 := s.Phase == PhaseIdle
-	t1 := s.SlotStatus == SlotStatusDone
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	t3 := s.SlotIsConfirm200 || ev.IsConfirm200
-	t4 := !s.SlotIsConfirm200
-	t5 := t4 || s.ConfirmPublished
-	t6 := t5 && ev.ConfirmPublished
-	t7 := !t6
-	t8 := t3 && t7
-	var t9 Action
-	if t8 {
-		t9 = ActionRefuseConfirmUnpublished
-	} else {
-		t9 = ActionReplay
-	}
-	next := s
-	next.LastAction = t9
-	return next, true
-}
-
-func stepCheckObservation(s State, ev CheckObservation, p Params) (State, bool) {
-	t0 := ev.RuntimeOk && ev.StateClaimed
-	t1 := ev.ReasonOk && t0
-	t2 := ev.StatusValid && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
+	return s, false
 }
 
 // IsDone evaluates the isDone query.
 func IsDone(s State, p Params) bool {
-	t0 := s.SlotStatus == SlotStatusDone
-	return t0
+	return s.SlotStatus == SlotStatusDone
 }
 
 // IsPending evaluates the isPending query.
 func IsPending(s State, p Params) bool {
-	t0 := s.SlotStatus == SlotStatusPending
-	return t0
+	return s.SlotStatus == SlotStatusPending
 }
 
 // InFlight evaluates the inFlight query.
 func InFlight(s State, p Params) bool {
-	t0 := s.Phase != PhaseIdle
-	return t0
+	return s.Phase != PhaseIdle
 }
 
 // IsLiveSlot evaluates the isLiveSlot query.
 func IsLiveSlot(s State, p Params) bool {
-	t0 := s.SlotMode == SlotModeLiveSlot
-	return t0
+	return s.SlotMode == SlotModeLiveSlot
 }

@@ -19,83 +19,75 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: true},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 2, Purpose: PurposeAssemble, Contained: false},
-	Claim{ExpGen: 1, ExpRev: 1, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 1, ExpRev: 2, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 2, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 1, ExpRev: 3, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: true},
-	Claim{ExpGen: 0, ExpRev: 1, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: true, SameExec: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: true, SameExec: false, Actor: false, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: false, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: false, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: false, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: false},
-	Claim{ExpGen: 0, ExpRev: 0, RoomGen: true, RoomRev: true, SameExec: false, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeNone, Contained: false},
-	ClaimGuard{Ticket: true, Actor: true, Facts: true},
-	ClaimGuard{Ticket: false, Actor: true, Facts: true},
-	ClaimGuard{Ticket: true, Actor: true, Facts: false},
+	Claim{RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: true},
+	Claim{RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 2, Purpose: PurposeAssemble},
+	Claim{ExpGen: 1, ExpRev: 1, RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{ExpGen: 1, ExpRev: 2, RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 2, Purpose: PurposeDeliver},
+	Claim{ExpGen: 1, ExpRev: 3, RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver, Contained: true},
+	Claim{ExpRev: 1, RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{RoomGen: true, RoomRev: true, SameExec: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{RoomGen: true, RoomRev: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{RoomGen: true, RoomRev: true, Actor: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{RoomGen: true, Actor: true, ActorMatch: true, ActorGen: 1, Purpose: PurposeDeliver},
+	Claim{RoomGen: true, RoomRev: true, Actor: true, ActorMatch: true, ActorGen: 1},
+	ClaimGuard{Ticket: true, Actor: true, Facts: true}, ClaimGuard{Actor: true, Facts: true},
+	ClaimGuard{Ticket: true, Actor: true},
 	Require{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true},
 	Require{Hdr: true, G: 2, Tg: 2, Client: true, ActorStanding: true, ActorGen: 2, ActorExec: true, ActorClient: true},
 	Require{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 2, ActorExec: true, ActorClient: true},
 	Require{Hdr: true, G: 1, Tg: 2, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true},
-	Require{Hdr: false, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true},
-	Require{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: false, ActorGen: 1, ActorExec: true, ActorClient: true},
-	RequireOwner{Hdr: true, G: 1, Tg: 1, Client: true},
-	RequireOwner{Hdr: true, G: 2, Tg: 2, Client: true},
+	Require{G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true},
+	Require{Hdr: true, G: 1, Tg: 1, Client: true, ActorGen: 1, ActorExec: true, ActorClient: true},
+	RequireOwner{Hdr: true, G: 1, Tg: 1, Client: true}, RequireOwner{Hdr: true, G: 2, Tg: 2, Client: true},
 	RequireOwner{Hdr: true, G: 1, Tg: 2, Client: true},
 	Renew{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, Facts: true},
 	Renew{Hdr: true, G: 2, Tg: 2, Client: true, ActorStanding: true, ActorGen: 2, ActorExec: true, ActorClient: true, Facts: true},
-	Renew{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, Facts: false},
+	Renew{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true},
 	Check{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true},
 	Check{Hdr: true, G: 2, Tg: 2, Client: true, ActorStanding: true, ActorGen: 2, ActorExec: true, ActorClient: true, ExpRev: 3, Room: true},
-	Check{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 0, Room: true},
-	Check{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: false},
+	Check{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, Room: true},
+	Check{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1},
 	CheckOwner{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: true},
-	CheckOwner{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 0, Room: true},
+	CheckOwner{Hdr: true, G: 1, Tg: 1, Client: true, Room: true},
 	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsMatch: true, ObsSha: true},
-	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsMatch: true, ObsSha: false},
+	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsMatch: true},
 	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 2, Room: true, ObsMatch: true, ObsSha: true},
 	Pushing{Hdr: true, G: 2, Tg: 2, Client: true, ActorStanding: true, ActorGen: 2, ActorExec: true, ActorClient: true, ExpRev: 3, Room: true, ObsMatch: true, ObsSha: true},
-	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: false, ObsMatch: true, ObsSha: true},
-	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsMatch: false, ObsSha: true},
+	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, ObsMatch: true, ObsSha: true},
+	Pushing{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsSha: true},
 	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsSha: true, ObsAt: true, EdgesOk: true},
 	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 2, Room: true, ObsSha: true, ObsAt: true, EdgesOk: true},
 	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 3, Room: true, ObsSha: true, ObsAt: true, EdgesOk: true},
 	Confirm{Hdr: true, G: 2, Tg: 2, Client: true, ActorStanding: true, ActorGen: 2, ActorExec: true, ActorClient: true, ExpRev: 3, Room: true, ObsSha: true, ObsAt: true, EdgesOk: true},
-	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsSha: false, ObsAt: true, EdgesOk: true},
-	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsSha: true, ObsAt: false, EdgesOk: true},
-	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsSha: true, ObsAt: true, EdgesOk: false},
-	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: true, Decision: true, ObsEmpty: true, ObsSha: false},
-	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 2, Room: true, Decision: true, ObsEmpty: true, ObsSha: false},
-	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 3, Room: true, Decision: true, ObsEmpty: false, ObsSha: true},
-	Release{Hdr: true, G: 2, Tg: 2, Client: true, ExpRev: 3, Room: true, Decision: true, ObsEmpty: false, ObsSha: true},
-	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: true, Decision: false, ObsEmpty: true, ObsSha: false},
-	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: true, Decision: true, ObsEmpty: false, ObsSha: false},
-	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: false, Decision: true, ObsEmpty: true, ObsSha: false},
+	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsAt: true, EdgesOk: true},
+	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsSha: true, EdgesOk: true},
+	Confirm{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, ExpRev: 1, Room: true, ObsSha: true, ObsAt: true},
+	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: true, Decision: true, ObsEmpty: true},
+	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 2, Room: true, Decision: true, ObsEmpty: true},
+	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 3, Room: true, Decision: true, ObsSha: true},
+	Release{Hdr: true, G: 2, Tg: 2, Client: true, ExpRev: 3, Room: true, Decision: true, ObsSha: true},
+	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: true, ObsEmpty: true},
+	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Room: true, Decision: true},
+	Release{Hdr: true, G: 1, Tg: 1, Client: true, ExpRev: 1, Decision: true, ObsEmpty: true},
 	Guard{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, Ticket: true, Facts: true},
 	Guard{Hdr: true, G: 2, Tg: 2, Client: true, ActorStanding: true, ActorGen: 2, ActorExec: true, ActorClient: true, Ticket: true, Facts: true},
-	Guard{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, Ticket: false, Facts: true},
-	GuardRelease{Hdr: true, G: 1, Tg: 1, Client: true, Ticket: true},
-	GuardRelease{Hdr: true, G: 1, Tg: 1, Client: true, Ticket: false},
-	Completion{Closed: true, PlanNA: false, EmptyRange: false, NoDelivery: false, Member: true, PlanIsCommit: true},
-	Completion{Closed: true, PlanNA: true, EmptyRange: false, NoDelivery: true, Member: false, PlanIsCommit: false},
-	Completion{Closed: false, PlanNA: true, EmptyRange: false, NoDelivery: true, Member: true, PlanIsCommit: true},
-	Completion{Closed: true, PlanNA: false, EmptyRange: false, NoDelivery: false, Member: false, PlanIsCommit: true},
-	Completion{Closed: true, PlanNA: false, EmptyRange: true, NoDelivery: true, Member: false, PlanIsCommit: false},
-	Completion{Closed: true, PlanNA: false, EmptyRange: true, NoDelivery: false, Member: false, PlanIsCommit: false},
-	Completion{Closed: false, PlanNA: false, EmptyRange: true, NoDelivery: true, Member: false, PlanIsCommit: false},
-	WrapUp{NotRequired: true, IdGiven: false, IdMatch: false, Igen: 0, SrcMatch: false, TgtMatch: false, CwdMatch: false, Member: false, Closed: false, PlanIsSrc: false, ReviewIsSrc: false},
-	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 2, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{NotRequired: false, IdGiven: false, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 0, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{NotRequired: false, IdGiven: true, IdMatch: false, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: false, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: false, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
-	WrapUp{NotRequired: false, IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: false},
-	Expire{},
-	Startup{},
+	Guard{Hdr: true, G: 1, Tg: 1, Client: true, ActorStanding: true, ActorGen: 1, ActorExec: true, ActorClient: true, Facts: true},
+	GuardRelease{Hdr: true, G: 1, Tg: 1, Client: true, Ticket: true}, GuardRelease{Hdr: true, G: 1, Tg: 1, Client: true},
+	Completion{Closed: true, Member: true, PlanIsCommit: true}, Completion{Closed: true, PlanNA: true, NoDelivery: true},
+	Completion{PlanNA: true, NoDelivery: true, Member: true, PlanIsCommit: true},
+	Completion{Closed: true, PlanIsCommit: true}, Completion{Closed: true, EmptyRange: true, NoDelivery: true},
+	Completion{Closed: true, EmptyRange: true}, Completion{EmptyRange: true, NoDelivery: true}, WrapUp{NotRequired: true},
+	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
+	WrapUp{IdGiven: true, IdMatch: true, Igen: 2, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
+	WrapUp{IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
+	WrapUp{IdGiven: true, IdMatch: true, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
+	WrapUp{IdGiven: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
+	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
+	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Closed: true, PlanIsSrc: true, ReviewIsSrc: true},
+	WrapUp{IdGiven: true, IdMatch: true, Igen: 1, SrcMatch: true, TgtMatch: true, CwdMatch: true, Member: true, Closed: true, PlanIsSrc: true},
+	Expire{}, Startup{},
 }
 
 func encodeParams(p Params) string {
@@ -158,31 +150,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryValid(s State, p Params) string {
-	return vectortest.Bool(Valid(s, p))
-}
-
-func encodeQueryShown(s State, p Params) string {
-	return vectortest.Str(statusNames[Shown(s, p)])
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"valid", encodeQueryValid(s, p),
-		"shown", encodeQueryShown(s, p),
+		"valid", vectortest.Bool(Valid(s, p)),
+		"shown", vectortest.Str(statusNames[Shown(s, p)]),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "serverintegration"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "serverintegration", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

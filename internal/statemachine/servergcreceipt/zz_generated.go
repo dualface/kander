@@ -165,424 +165,203 @@ func (DropInvalidIntentMember) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.File = ReceiptFileStateOriginal
-	s.DueState = DueVerdictUnchecked
-	s.InIntent = false
-	s.Decided = false
-	s.Settled = false
-	s.SettledCounted = false
-	s.IntentRewritten = false
-	s.StoppedBusy = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case CheckDue:
-		return stepCheckDue(s, ev, p)
+		if ev.OpKind >= ReceiptOpKindCount {
+			return s, false
+		}
+		if ev.TargetState >= TargetStatusCount {
+			return s, false
+		}
+		next := s
+		var t0 bool
+		if ev.OpKind == ReceiptOpKindLiveness {
+			t0 = ev.AgeLivenessDue
+		} else {
+			var t1 bool
+			if ev.OpKind == ReceiptOpKindGroupRelease {
+				t1 = ev.HttpOK && ev.TargetState == TargetStatusGroupEnded
+			} else if ev.OpKind == ReceiptOpKindTaskRefusedTerminal {
+				t1 = ev.TargetState == TargetStatusDone || ev.TargetState == TargetStatusArchived || ev.TargetState == TargetStatusTrash
+			} else if ev.OpKind == ReceiptOpKindTaskOther {
+				t1 = ev.TargetState == TargetStatusArchived
+			} else {
+				t1 = false
+			}
+			t0 = ev.AgeRetentionDue && t1
+		}
+		if ev.StatusDone && ev.HasCreatedAt && t0 {
+			next.DueState = DueVerdictDue
+		} else {
+			next.DueState = DueVerdictNotDue
+		}
+		return next, true
 	case StageIntent:
-		return stepStageIntent(s, ev, p)
+		if !(!s.InIntent && s.File == ReceiptFileStateOriginal && s.DueState == DueVerdictDue && !ev.ImportPend && !ev.TxPending && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.InIntent = true
+		next.Decided = false
+		next.Settled = false
+		next.SettledCounted = false
+		next.IntentRewritten = false
+		next.StoppedBusy = false
+		return next, true
 	case RemoveInBatch:
-		return stepRemoveInBatch(s, ev, p)
+		if !(s.InIntent && s.File == ReceiptFileStateOriginal && s.DueState == DueVerdictDue && !s.StoppedBusy) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.File = ReceiptFileStateAbsent
+		} else {
+			next.File = ReceiptFileStateOriginal
+		}
+		return next, true
 	case SettleBatch:
-		return stepSettleBatch(s, ev, p)
+		if !(s.InIntent && !s.StoppedBusy && (s.File == ReceiptFileStateAbsent || s.File == ReceiptFileStateOriginal)) {
+			return s, false
+		}
+		next := s
+		if ev.RewriteOk && s.File == ReceiptFileStateAbsent {
+			next.InIntent = false
+		} else {
+			next.InIntent = true
+		}
+		next.IntentRewritten = ev.RewriteOk
+		return next, true
 	case BeginRecovery:
-		return stepBeginRecovery(s, ev, p)
+		if !s.InIntent {
+			return s, false
+		}
+		next := s
+		next.DueState = DueVerdictUnchecked
+		next.StoppedBusy = false
+		return next, true
 	case ExternalReplace:
-		return stepExternalReplace(s, ev, p)
+		if !(s.InIntent && s.File == ReceiptFileStateOriginal) {
+			return s, false
+		}
+		next := s
+		next.File = ReceiptFileStateReplaced
+		next.DueState = DueVerdictUnchecked
+		return next, true
 	case ExternalUnreadable:
-		return stepExternalUnreadable(s, ev, p)
+		if !(s.InIntent && s.File == ReceiptFileStateOriginal) {
+			return s, false
+		}
+		next := s
+		next.File = ReceiptFileStateUnreadable
+		next.DueState = DueVerdictUnchecked
+		return next, true
 	case RecoverReadable:
-		return stepRecoverReadable(s, ev, p)
+		if !(s.InIntent && s.File == ReceiptFileStateUnreadable) {
+			return s, false
+		}
+		next := s
+		next.File = ReceiptFileStateOriginal
+		next.DueState = DueVerdictUnchecked
+		return next, true
 	case ResumeShardMember:
-		return stepResumeShardMember(s, ev, p)
+		var t0 bool
+		if s.File == ReceiptFileStateOriginal && !ev.LockBusy {
+			t0 = s.DueState != DueVerdictUnchecked
+		} else {
+			t0 = true
+		}
+		if !(s.InIntent && !ev.ImportPend && !ev.TxPending && t0) {
+			return s, false
+		}
+		next := s
+		if s.File == ReceiptFileStateOriginal && !ev.LockBusy && s.DueState == DueVerdictDue && !ev.DryRun && ev.RemoveOk {
+			next.File = ReceiptFileStateAbsent
+		} else {
+			next.File = s.File
+		}
+		if ev.DryRun || !ev.RewriteOk {
+			next.InIntent = true
+		} else if s.File == ReceiptFileStateUnreadable {
+			next.InIntent = true
+		} else if s.File == ReceiptFileStateAbsent || s.File == ReceiptFileStateReplaced {
+			next.InIntent = false
+		} else if ev.LockBusy {
+			next.InIntent = true
+		} else if s.DueState == DueVerdictNotDue {
+			next.InIntent = false
+		} else if ev.RemoveOk {
+			next.InIntent = false
+		} else {
+			next.InIntent = true
+		}
+		if s.File == ReceiptFileStateUnreadable || s.File == ReceiptFileStateAbsent {
+			next.Decided = true
+		} else if s.File == ReceiptFileStateReplaced {
+			next.Decided = false
+		} else {
+			next.Decided = !ev.LockBusy && s.DueState == DueVerdictDue
+		}
+		if s.File == ReceiptFileStateAbsent || s.File == ReceiptFileStateReplaced {
+			next.Settled = true
+		} else {
+			next.Settled = s.File == ReceiptFileStateOriginal && !ev.LockBusy && s.DueState == DueVerdictNotDue
+		}
+		var t1 bool
+		if s.File == ReceiptFileStateAbsent || s.File == ReceiptFileStateReplaced {
+			t1 = true
+		} else {
+			t1 = s.File == ReceiptFileStateOriginal && !ev.LockBusy && s.DueState == DueVerdictNotDue
+		}
+		next.SettledCounted = t1 && (ev.DryRun || ev.RewriteOk)
+		if ev.DryRun || s.File == ReceiptFileStateOriginal && ev.LockBusy {
+			next.IntentRewritten = false
+		} else {
+			next.IntentRewritten = ev.RewriteOk
+		}
+		next.StoppedBusy = s.File == ReceiptFileStateOriginal && ev.LockBusy
+		return next, true
 	case DropInvalidIntentMember:
-		return stepDropInvalidIntentMember(s, ev, p)
+		if !(s.InIntent && !ev.ImportPend && !ev.TxPending) {
+			return s, false
+		}
+		next := s
+		if !ev.DryRun && ev.RewriteOk {
+			next.InIntent = false
+		} else {
+			next.InIntent = true
+		}
+		next.Decided = false
+		next.Settled = false
+		next.SettledCounted = false
+		if ev.DryRun {
+			next.IntentRewritten = false
+		} else {
+			next.IntentRewritten = ev.RewriteOk
+		}
+		next.StoppedBusy = false
+		return next, true
 	}
 	return s, false
 }
 
-func stepCheckDue(s State, ev CheckDue, p Params) (State, bool) {
-	if ev.OpKind >= ReceiptOpKindCount {
-		return s, false
-	}
-	if ev.TargetState >= TargetStatusCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.OpKind == ReceiptOpKindLiveness
-	var t1 bool
-	if t0 {
-		t1 = ev.AgeLivenessDue
-	} else {
-		t2 := ev.OpKind == ReceiptOpKindGroupRelease
-		var t3 bool
-		if t2 {
-			t4 := ev.TargetState == TargetStatusGroupEnded
-			t5 := ev.HttpOK && t4
-			t3 = t5
-		} else {
-			t6 := ev.OpKind == ReceiptOpKindTaskRefusedTerminal
-			var t7 bool
-			if t6 {
-				t8 := ev.TargetState == TargetStatusDone
-				t9 := ev.TargetState == TargetStatusArchived
-				t10 := ev.TargetState == TargetStatusTrash
-				t11 := t9 || t10
-				t12 := t8 || t11
-				t7 = t12
-			} else {
-				t13 := ev.OpKind == ReceiptOpKindTaskOther
-				var t14 bool
-				if t13 {
-					t15 := ev.TargetState == TargetStatusArchived
-					t14 = t15
-				} else {
-					t14 = false
-				}
-				t7 = t14
-			}
-			t3 = t7
-		}
-		t16 := ev.AgeRetentionDue && t3
-		t1 = t16
-	}
-	t17 := ev.HasCreatedAt && t1
-	t18 := ev.StatusDone && t17
-	var t19 DueVerdict
-	if t18 {
-		t19 = DueVerdictDue
-	} else {
-		t19 = DueVerdictNotDue
-	}
-	next := s
-	next.DueState = t19
-	return next, true
-}
-
-func stepStageIntent(s State, ev StageIntent, p Params) (State, bool) {
-	t0 := !s.InIntent
-	t1 := s.File == ReceiptFileStateOriginal
-	t2 := s.DueState == DueVerdictDue
-	t3 := !ev.ImportPend
-	t4 := !ev.TxPending
-	t5 := !ev.DryRun
-	t6 := t4 && t5
-	t7 := t3 && t6
-	t8 := t2 && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	next.InIntent = true
-	next.Decided = false
-	next.Settled = false
-	next.SettledCounted = false
-	next.IntentRewritten = false
-	next.StoppedBusy = false
-	return next, true
-}
-
-func stepRemoveInBatch(s State, ev RemoveInBatch, p Params) (State, bool) {
-	t0 := s.File == ReceiptFileStateOriginal
-	t1 := s.DueState == DueVerdictDue
-	t2 := !s.StoppedBusy
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.InIntent && t4
-	if !t5 {
-		return s, false
-	}
-	var t6 ReceiptFileState
-	if ev.Ok {
-		t6 = ReceiptFileStateAbsent
-	} else {
-		t6 = ReceiptFileStateOriginal
-	}
-	next := s
-	next.File = t6
-	return next, true
-}
-
-func stepSettleBatch(s State, ev SettleBatch, p Params) (State, bool) {
-	t0 := !s.StoppedBusy
-	t1 := s.File == ReceiptFileStateAbsent
-	t2 := s.File == ReceiptFileStateOriginal
-	t3 := t1 || t2
-	t4 := t0 && t3
-	t5 := s.InIntent && t4
-	if !t5 {
-		return s, false
-	}
-	t6 := s.File == ReceiptFileStateAbsent
-	t7 := ev.RewriteOk && t6
-	var t8 bool
-	if t7 {
-		t8 = false
-	} else {
-		t8 = true
-	}
-	next := s
-	next.InIntent = t8
-	next.IntentRewritten = ev.RewriteOk
-	return next, true
-}
-
-func stepBeginRecovery(s State, ev BeginRecovery, p Params) (State, bool) {
-	if !s.InIntent {
-		return s, false
-	}
-	next := s
-	next.DueState = DueVerdictUnchecked
-	next.StoppedBusy = false
-	return next, true
-}
-
-func stepExternalReplace(s State, ev ExternalReplace, p Params) (State, bool) {
-	t0 := s.File == ReceiptFileStateOriginal
-	t1 := s.InIntent && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.File = ReceiptFileStateReplaced
-	next.DueState = DueVerdictUnchecked
-	return next, true
-}
-
-func stepExternalUnreadable(s State, ev ExternalUnreadable, p Params) (State, bool) {
-	t0 := s.File == ReceiptFileStateOriginal
-	t1 := s.InIntent && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.File = ReceiptFileStateUnreadable
-	next.DueState = DueVerdictUnchecked
-	return next, true
-}
-
-func stepRecoverReadable(s State, ev RecoverReadable, p Params) (State, bool) {
-	t0 := s.File == ReceiptFileStateUnreadable
-	t1 := s.InIntent && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.File = ReceiptFileStateOriginal
-	next.DueState = DueVerdictUnchecked
-	return next, true
-}
-
-func stepResumeShardMember(s State, ev ResumeShardMember, p Params) (State, bool) {
-	t0 := !ev.ImportPend
-	t1 := !ev.TxPending
-	t2 := s.File == ReceiptFileStateOriginal
-	t3 := !ev.LockBusy
-	t4 := t2 && t3
-	var t5 bool
-	if t4 {
-		t6 := s.DueState != DueVerdictUnchecked
-		t5 = t6
-	} else {
-		t5 = true
-	}
-	t7 := t1 && t5
-	t8 := t0 && t7
-	t9 := s.InIntent && t8
-	if !t9 {
-		return s, false
-	}
-	t10 := s.File == ReceiptFileStateOriginal
-	t11 := !ev.LockBusy
-	t12 := s.DueState == DueVerdictDue
-	t13 := !ev.DryRun
-	t14 := t13 && ev.RemoveOk
-	t15 := t12 && t14
-	t16 := t11 && t15
-	t17 := t10 && t16
-	var t18 ReceiptFileState
-	if t17 {
-		t18 = ReceiptFileStateAbsent
-	} else {
-		t18 = s.File
-	}
-	t19 := !ev.RewriteOk
-	t20 := ev.DryRun || t19
-	var t21 bool
-	if t20 {
-		t21 = true
-	} else {
-		t22 := s.File == ReceiptFileStateUnreadable
-		var t23 bool
-		if t22 {
-			t23 = true
-		} else {
-			t24 := s.File == ReceiptFileStateAbsent
-			t25 := s.File == ReceiptFileStateReplaced
-			t26 := t24 || t25
-			var t27 bool
-			if t26 {
-				t27 = false
-			} else {
-				var t28 bool
-				if ev.LockBusy {
-					t28 = true
-				} else {
-					t29 := s.DueState == DueVerdictNotDue
-					var t30 bool
-					if t29 {
-						t30 = false
-					} else {
-						var t31 bool
-						if ev.RemoveOk {
-							t31 = false
-						} else {
-							t31 = true
-						}
-						t30 = t31
-					}
-					t28 = t30
-				}
-				t27 = t28
-			}
-			t23 = t27
-		}
-		t21 = t23
-	}
-	t32 := s.File == ReceiptFileStateUnreadable
-	t33 := s.File == ReceiptFileStateAbsent
-	t34 := t32 || t33
-	var t35 bool
-	if t34 {
-		t35 = true
-	} else {
-		t36 := s.File == ReceiptFileStateReplaced
-		var t37 bool
-		if t36 {
-			t37 = false
-		} else {
-			t38 := !ev.LockBusy
-			t39 := s.DueState == DueVerdictDue
-			t40 := t38 && t39
-			t37 = t40
-		}
-		t35 = t37
-	}
-	t41 := s.File == ReceiptFileStateAbsent
-	t42 := s.File == ReceiptFileStateReplaced
-	t43 := t41 || t42
-	var t44 bool
-	if t43 {
-		t44 = true
-	} else {
-		t45 := s.File == ReceiptFileStateOriginal
-		t46 := !ev.LockBusy
-		t47 := s.DueState == DueVerdictNotDue
-		t48 := t46 && t47
-		t49 := t45 && t48
-		t44 = t49
-	}
-	t50 := s.File == ReceiptFileStateAbsent
-	t51 := s.File == ReceiptFileStateReplaced
-	t52 := t50 || t51
-	var t53 bool
-	if t52 {
-		t53 = true
-	} else {
-		t54 := s.File == ReceiptFileStateOriginal
-		t55 := !ev.LockBusy
-		t56 := s.DueState == DueVerdictNotDue
-		t57 := t55 && t56
-		t58 := t54 && t57
-		t53 = t58
-	}
-	t59 := ev.DryRun || ev.RewriteOk
-	t60 := t53 && t59
-	t61 := s.File == ReceiptFileStateOriginal
-	t62 := t61 && ev.LockBusy
-	t63 := ev.DryRun || t62
-	var t64 bool
-	if t63 {
-		t64 = false
-	} else {
-		t64 = ev.RewriteOk
-	}
-	t65 := s.File == ReceiptFileStateOriginal
-	t66 := t65 && ev.LockBusy
-	next := s
-	next.File = t18
-	next.InIntent = t21
-	next.Decided = t35
-	next.Settled = t44
-	next.SettledCounted = t60
-	next.IntentRewritten = t64
-	next.StoppedBusy = t66
-	return next, true
-}
-
-func stepDropInvalidIntentMember(s State, ev DropInvalidIntentMember, p Params) (State, bool) {
-	t0 := !ev.ImportPend
-	t1 := !ev.TxPending
-	t2 := t0 && t1
-	t3 := s.InIntent && t2
-	if !t3 {
-		return s, false
-	}
-	t4 := !ev.DryRun
-	t5 := t4 && ev.RewriteOk
-	var t6 bool
-	if t5 {
-		t6 = false
-	} else {
-		t6 = true
-	}
-	var t7 bool
-	if ev.DryRun {
-		t7 = false
-	} else {
-		t7 = ev.RewriteOk
-	}
-	next := s
-	next.InIntent = t6
-	next.Decided = false
-	next.Settled = false
-	next.SettledCounted = false
-	next.IntentRewritten = t7
-	next.StoppedBusy = false
-	return next, true
-}
-
 // IsDue evaluates the isDue query.
 func IsDue(s State, p Params) bool {
-	t0 := s.DueState == DueVerdictDue
-	return t0
+	return s.DueState == DueVerdictDue
 }
 
 // CanDeleteReceipt evaluates the canDeleteReceipt query.
 func CanDeleteReceipt(s State, p Params) bool {
-	t0 := s.File == ReceiptFileStateOriginal
-	t1 := s.DueState == DueVerdictDue
-	t2 := !s.StoppedBusy
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.InIntent && t4
-	return t5
+	return s.InIntent && s.File == ReceiptFileStateOriginal && s.DueState == DueVerdictDue && !s.StoppedBusy
 }
 
 // HandsOffToScan evaluates the handsOffToScan query.
 func HandsOffToScan(s State, p Params) bool {
-	t0 := !s.InIntent
-	t1 := !s.Decided
-	t2 := t1 && s.Settled
-	t3 := t0 && t2
-	return t3
+	return !s.InIntent && !s.Decided && s.Settled
 }
 
 // CanCountSettled evaluates the canCountSettled query.
@@ -597,8 +376,5 @@ func IntentPreserved(s State, p Params) bool {
 
 // IsConverged evaluates the isConverged query.
 func IsConverged(s State, p Params) bool {
-	t0 := !s.InIntent
-	t1 := !s.StoppedBusy
-	t2 := t0 && t1
-	return t2
+	return !s.InIntent && !s.StoppedBusy
 }

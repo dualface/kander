@@ -17,24 +17,11 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Move{To: ColumnBacklog, Member: false},
-	Move{To: ColumnTodo, Member: false},
-	Move{To: ColumnWorking, Member: false},
-	Move{To: ColumnReview, Member: false},
-	Move{To: ColumnDone, Member: false},
-	Move{To: ColumnArchived, Member: true},
-	Move{To: ColumnArchived, Member: false},
-	Move{To: ColumnTrash, Member: true},
-	Rollback{ToTodo: true, Owns: true},
-	Rollback{ToTodo: false, Owns: true},
-	Rollback{ToTodo: true, Owns: false},
-	DispatchMove{Authorized: true},
-	DispatchMove{Authorized: false},
-	Recover{Cas: true, Blocked: true, Unbound: true, Settled: true},
-	Recover{Cas: true, Blocked: true, Unbound: true, Settled: false},
-	Update{Change: ChangeNone, Decision: false},
-	Update{Change: ChangeTicks, Decision: false},
-	Update{Change: ChangeOther, Decision: false},
+	Move{}, Move{To: ColumnTodo}, Move{To: ColumnWorking}, Move{To: ColumnReview}, Move{To: ColumnDone},
+	Move{To: ColumnArchived, Member: true}, Move{To: ColumnArchived}, Move{To: ColumnTrash, Member: true},
+	Rollback{ToTodo: true, Owns: true}, Rollback{Owns: true}, Rollback{ToTodo: true}, DispatchMove{Authorized: true},
+	DispatchMove{}, Recover{Cas: true, Blocked: true, Unbound: true, Settled: true},
+	Recover{Cas: true, Blocked: true, Unbound: true}, Update{}, Update{Change: ChangeTicks}, Update{Change: ChangeOther},
 	Update{Change: ChangeOther, Decision: true},
 }
 
@@ -69,31 +56,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryHeld(s State, p Params) string {
-	return vectortest.Bool(Held(s, p))
-}
-
-func encodeQueryFrozenContract(s State, p Params) string {
-	return vectortest.Bool(FrozenContract(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"held", encodeQueryHeld(s, p),
-		"frozenContract", encodeQueryFrozenContract(s, p),
+		"held", vectortest.Bool(Held(s, p)),
+		"frozenContract", vectortest.Bool(FrozenContract(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "cardlifecycle"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "cardlifecycle", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

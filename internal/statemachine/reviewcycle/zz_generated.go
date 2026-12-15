@@ -41,52 +41,31 @@ func (Coverage) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Seen = false
-	s.Remember = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Observe:
-		return stepObserve(s, ev, p)
+		if !(ev.Empty || !s.Seen || ev.Matches) {
+			return s, false
+		}
+		next := s
+		next.Remember = !s.Seen && !ev.Empty
+		next.Seen = s.Seen || !ev.Empty
+		return next, true
 	case Coverage:
-		return stepCoverage(s, ev, p)
+		var t0 bool
+		if ev.Bound {
+			t0 = ev.Listed && ev.Matches
+		} else {
+			t0 = ev.Legacy
+		}
+		if !t0 {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepObserve(s State, ev Observe, p Params) (State, bool) {
-	t0 := !s.Seen
-	t1 := t0 || ev.Matches
-	t2 := ev.Empty || t1
-	if !t2 {
-		return s, false
-	}
-	t3 := !s.Seen
-	t4 := !ev.Empty
-	t5 := t3 && t4
-	t6 := !ev.Empty
-	t7 := s.Seen || t6
-	next := s
-	next.Remember = t5
-	next.Seen = t7
-	return next, true
-}
-
-func stepCoverage(s State, ev Coverage, p Params) (State, bool) {
-	var t0 bool
-	if ev.Bound {
-		t1 := ev.Listed && ev.Matches
-		t0 = t1
-	} else {
-		t0 = ev.Legacy
-	}
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

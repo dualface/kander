@@ -109,272 +109,185 @@ func (RecoverConfirm) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Col = ColEarly
-	s.Rev = 0
-	s.Tseq = 0
-	s.Dseq = 0
-	s.Blocked = false
-	s.Confirmed = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Accept:
-		return stepAccept(s, ev, p)
+		if ev.NewCol >= ColCount {
+			return s, false
+		}
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.NewTseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if ev.NewDseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(ev.Ok && !ev.Missing && !(ev.NewCol == ColArchived || ev.NewCol == ColTrash) && !(s.Confirmed && (ev.NewCol == ColDone || ev.NewCol == ColArchived || ev.NewCol == ColTrash) && ev.CycSame) && ev.NewRev >= s.Rev && ev.NewTseq >= s.Tseq) {
+			return s, false
+		}
+		next := s
+		next.Col = ev.NewCol
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = ev.NewRev
+		if ev.NewTseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Tseq = ev.NewTseq
+		if ev.NewDseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Dseq = ev.NewDseq
+		next.Blocked = false
+		next.Confirmed = false
+		return next, true
 	case AcceptConfirmed:
-		return stepAcceptConfirmed(s, ev, p)
+		if ev.NewCol >= ColCount {
+			return s, false
+		}
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.Confirmed && (ev.NewCol == ColDone || ev.NewCol == ColArchived || ev.NewCol == ColTrash) && ev.CycSame && ev.NewRev >= s.Rev) {
+			return s, false
+		}
+		next := s
+		next.Col = ev.NewCol
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = ev.NewRev
+		next.Blocked = false
+		return next, true
 	case AcceptTerminal:
-		return stepAcceptTerminal(s, ev, p)
+		if ev.NewCol >= ColCount {
+			return s, false
+		}
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.NewTseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if ev.NewDseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(ev.Ok && !ev.Missing && (ev.NewCol == ColArchived || ev.NewCol == ColTrash) && !(s.Confirmed && ev.CycSame) && ev.NewRev >= s.Rev && ev.NewTseq >= s.Tseq) {
+			return s, false
+		}
+		next := s
+		next.Col = ev.NewCol
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = ev.NewRev
+		if ev.NewTseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Tseq = ev.NewTseq
+		var t0 uint64
+		if ev.HasRounds {
+			t0 = ev.NewDseq
+		} else {
+			t0 = s.Dseq
+		}
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Dseq = t0
+		next.Blocked = false
+		return next, true
 	case Block:
-		return stepBlock(s, ev, p)
+		next := s
+		next.Blocked = true
+		return next, true
 	case RecoverReset:
-		return stepRecoverReset(s, ev, p)
+		if ev.CardCol >= ColCount {
+			return s, false
+		}
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.NewTseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if ev.NewDseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(s.Blocked && (ev.CardCol == ColWorking || ev.CardCol == ColReview) && ev.Ok) {
+			return s, false
+		}
+		next := s
+		next.Col = ColWorking
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = ev.NewRev
+		if ev.NewTseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Tseq = ev.NewTseq
+		if ev.NewDseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Dseq = ev.NewDseq
+		next.Blocked = false
+		next.Confirmed = false
+		return next, true
 	case RecoverConfirm:
-		return stepRecoverConfirm(s, ev, p)
+		if ev.CardCol >= ColCount {
+			return s, false
+		}
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.NewTseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if ev.NewDseq > uint64(p.MaxSeq) {
+			return s, false
+		}
+		if !(s.Blocked && (ev.CardCol == ColDone || ev.CardCol == ColArchived || ev.CardCol == ColTrash)) {
+			return s, false
+		}
+		next := s
+		next.Col = ev.CardCol
+		if ev.NewRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = ev.NewRev
+		var t0 uint64
+		if ev.TseqRead {
+			t0 = ev.NewTseq
+		} else {
+			t0 = s.Tseq
+		}
+		if t0 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Tseq = t0
+		var t1 uint64
+		if ev.DseqRead {
+			t1 = ev.NewDseq
+		} else {
+			t1 = s.Dseq
+		}
+		if t1 > uint64(p.MaxSeq) {
+			return s, false
+		}
+		next.Dseq = t1
+		next.Blocked = false
+		next.Confirmed = true
+		return next, true
 	}
 	return s, false
-}
-
-func stepAccept(s State, ev Accept, p Params) (State, bool) {
-	if ev.NewCol >= ColCount {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.NewTseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.NewDseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := !ev.Missing
-	t1 := ev.NewCol == ColArchived
-	t2 := ev.NewCol == ColTrash
-	t3 := t1 || t2
-	t4 := !t3
-	t5 := ev.NewCol == ColDone
-	t6 := ev.NewCol == ColArchived
-	t7 := ev.NewCol == ColTrash
-	t8 := t6 || t7
-	t9 := t5 || t8
-	t10 := t9 && ev.CycSame
-	t11 := s.Confirmed && t10
-	t12 := !t11
-	t13 := ev.NewRev >= s.Rev
-	t14 := ev.NewTseq >= s.Tseq
-	t15 := t13 && t14
-	t16 := t12 && t15
-	t17 := t4 && t16
-	t18 := t0 && t17
-	t19 := ev.Ok && t18
-	if !t19 {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.NewTseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.NewDseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	next := s
-	next.Col = ev.NewCol
-	next.Rev = ev.NewRev
-	next.Tseq = ev.NewTseq
-	next.Dseq = ev.NewDseq
-	next.Blocked = false
-	next.Confirmed = false
-	return next, true
-}
-
-func stepAcceptConfirmed(s State, ev AcceptConfirmed, p Params) (State, bool) {
-	if ev.NewCol >= ColCount {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.NewCol == ColDone
-	t1 := ev.NewCol == ColArchived
-	t2 := ev.NewCol == ColTrash
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := ev.NewRev >= s.Rev
-	t6 := ev.CycSame && t5
-	t7 := t4 && t6
-	t8 := s.Confirmed && t7
-	if !t8 {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Col = ev.NewCol
-	next.Rev = ev.NewRev
-	next.Blocked = false
-	return next, true
-}
-
-func stepAcceptTerminal(s State, ev AcceptTerminal, p Params) (State, bool) {
-	if ev.NewCol >= ColCount {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.NewTseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.NewDseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := !ev.Missing
-	t1 := ev.NewCol == ColArchived
-	t2 := ev.NewCol == ColTrash
-	t3 := t1 || t2
-	t4 := s.Confirmed && ev.CycSame
-	t5 := !t4
-	t6 := ev.NewRev >= s.Rev
-	t7 := ev.NewTseq >= s.Tseq
-	t8 := t6 && t7
-	t9 := t5 && t8
-	t10 := t3 && t9
-	t11 := t0 && t10
-	t12 := ev.Ok && t11
-	if !t12 {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.NewTseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	var t13 uint64
-	if ev.HasRounds {
-		t13 = ev.NewDseq
-	} else {
-		t13 = s.Dseq
-	}
-	if t13 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	next := s
-	next.Col = ev.NewCol
-	next.Rev = ev.NewRev
-	next.Tseq = ev.NewTseq
-	next.Dseq = t13
-	next.Blocked = false
-	return next, true
-}
-
-func stepBlock(s State, ev Block, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Blocked = true
-	return next, true
-}
-
-func stepRecoverReset(s State, ev RecoverReset, p Params) (State, bool) {
-	if ev.CardCol >= ColCount {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.NewTseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.NewDseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := ev.CardCol == ColWorking
-	t1 := ev.CardCol == ColReview
-	t2 := t0 || t1
-	t3 := t2 && ev.Ok
-	t4 := s.Blocked && t3
-	if !t4 {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.NewTseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.NewDseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	next := s
-	next.Col = ColWorking
-	next.Rev = ev.NewRev
-	next.Tseq = ev.NewTseq
-	next.Dseq = ev.NewDseq
-	next.Blocked = false
-	next.Confirmed = false
-	return next, true
-}
-
-func stepRecoverConfirm(s State, ev RecoverConfirm, p Params) (State, bool) {
-	if ev.CardCol >= ColCount {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.NewTseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	if ev.NewDseq > uint64(p.MaxSeq) {
-		return s, false
-	}
-	t0 := ev.CardCol == ColDone
-	t1 := ev.CardCol == ColArchived
-	t2 := ev.CardCol == ColTrash
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := s.Blocked && t4
-	if !t5 {
-		return s, false
-	}
-	if ev.NewRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	var t6 uint64
-	if ev.TseqRead {
-		t6 = ev.NewTseq
-	} else {
-		t6 = s.Tseq
-	}
-	if t6 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	var t7 uint64
-	if ev.DseqRead {
-		t7 = ev.NewDseq
-	} else {
-		t7 = s.Dseq
-	}
-	if t7 > uint64(p.MaxSeq) {
-		return s, false
-	}
-	next := s
-	next.Col = ev.CardCol
-	next.Rev = ev.NewRev
-	next.Tseq = t6
-	next.Dseq = t7
-	next.Blocked = false
-	next.Confirmed = true
-	return next, true
 }
 
 // IsBlocked evaluates the isBlocked query.

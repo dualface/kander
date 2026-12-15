@@ -46,68 +46,38 @@ func (Replay) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Rev = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Read:
-		return stepRead(s, ev, p)
+		if !(!ev.Found || !(s.Rev == uint64(0))) {
+			return s, false
+		}
+		return s, true
 	case Save:
-		return stepSave(s, ev, p)
+		if ev.Expected > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.Work && ev.Expected == s.Rev && ev.Room && ev.Upd && ev.Tx) {
+			return s, false
+		}
+		next := s
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		return next, true
 	case Replay:
-		return stepReplay(s, ev, p)
+		return s, true
 	}
 	return s, false
 }
 
-func stepRead(s State, ev Read, p Params) (State, bool) {
-	t0 := !ev.Found
-	t1 := s.Rev == uint64(0)
-	t2 := !t1
-	t3 := t0 || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSave(s State, ev Save, p Params) (State, bool) {
-	if ev.Expected > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.Expected == s.Rev
-	t1 := ev.Upd && ev.Tx
-	t2 := ev.Room && t1
-	t3 := t0 && t2
-	t4 := ev.Work && t3
-	if !t4 {
-		return s, false
-	}
-	t5 := s.Rev + uint64(1)
-	if t5 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Rev = t5
-	return next, true
-}
-
-func stepReplay(s State, ev Replay, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // Stored evaluates the stored query.
 func Stored(s State, p Params) bool {
-	t0 := s.Rev == uint64(0)
-	t1 := !t0
-	return t1
+	return !(s.Rev == uint64(0))
 }

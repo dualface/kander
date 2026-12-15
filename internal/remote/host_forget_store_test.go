@@ -57,6 +57,10 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 	if err := SaveExecutionContext(home, ctx); err != nil {
 		t.Fatal(err)
 	}
+	ctxWithTasks := ExecutionContext{ServerURL: target, ProjectID: "p-forget", ClientID: "c-test", ExecutionID: "x-context-tasks", Tasks: []string{"20261214-planned-standalone-task"}}
+	if err := SaveExecutionContext(home, ctxWithTasks); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := config.StorePolicy(home, target, "p-forget", config.PolicySnapshot{}); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +88,7 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &plan); err != nil {
 		t.Fatal(err)
 	}
-	if plan.Credentials.Count != len(removed) || plan.Sessions.Count != 1 || plan.PolicyCache.Count != 1 || plan.ViewCache.Count != 2 || plan.HostRegistrations.Count != 1 || !plan.HostRegistrations.Entries[0].StillBound || len(plan.KeptDirectories) != 1 || !plan.KeptDirectories[0].Worktrees || plan.RetainedExecutions != 1 {
+	if plan.Credentials.Count != len(removed) || plan.Sessions.Count != 2 || plan.PolicyCache.Count != 1 || plan.ViewCache.Count != 2 || plan.HostRegistrations.Count != 1 || !plan.HostRegistrations.Entries[0].StillBound || len(plan.KeptDirectories) != 1 || !plan.KeptDirectories[0].Worktrees || plan.RetainedExecutions != 1 {
 		t.Fatalf("unexpected plan %s", out)
 	}
 	if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
@@ -98,7 +102,7 @@ func TestHostForgetStoresDryRunRetentionAndIdempotency(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
 		t.Fatalf("not exactly one JSON object: %v %s", err, out)
 	}
-	if result.Credentials.Removed != len(removed) || result.PolicyCache.Removed != 1 || result.HostScans.Removed != 1 {
+	if result.Credentials.Removed != len(removed) || result.Sessions.Removed != 2 || result.PolicyCache.Removed != 1 || result.HostScans.Removed != 1 {
 		t.Fatal(out)
 	}
 	for _, c := range removed {

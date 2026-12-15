@@ -286,503 +286,234 @@ func (Cancellation) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = ProtocolPhaseFresh
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Holder:
-		return stepHolder(s, ev, p)
+		if !(ev.Found && !ev.Lost) {
+			return s, false
+		}
+		return s, true
 	case Unfinished:
-		return stepUnfinished(s, ev, p)
+		if !(!ev.Declared && ev.UnfinishedStart) {
+			return s, false
+		}
+		return s, true
 	case Identify:
-		return stepIdentify(s, ev, p)
+		if !(s.Phase == ProtocolPhaseFresh && ev.SessionKnown && ev.WindowSame && (ev.SessionSame || ev.Reconcilable)) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseIdentified
+		return next, true
 	case Observe:
-		return stepObserve(s, ev, p)
+		if !(s.Phase == ProtocolPhaseIdentified && (ev.Alive || ev.Unmarked)) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseObserved
+		return next, true
 	case WithoutPane:
-		return stepWithoutPane(s, ev, p)
+		if !(s.Phase == ProtocolPhaseObserved && !ev.Behind) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseChecked
+		return next, true
 	case Candidate:
-		return stepCandidate(s, ev, p)
+		if !(ev.Unique && ev.Nonempty) {
+			return s, false
+		}
+		return s, true
 	case InspectPane:
-		return stepInspectPane(s, ev, p)
+		if !(s.Phase == ProtocolPhaseObserved && (ev.Empty && !ev.MarkerSame && !ev.Behind || !ev.Empty && ev.MarkerSame && !(ev.Bare && ev.Behind))) {
+			return s, false
+		}
+		next := s
+		if ev.Empty {
+			if ev.Bare {
+				next.Phase = ProtocolPhaseMarkerBare
+			} else {
+				next.Phase = ProtocolPhaseMarkerKnown
+			}
+		} else if ev.Bare {
+			next.Phase = ProtocolPhaseSession
+		} else if ev.Behind {
+			next.Phase = ProtocolPhaseCredential
+		} else {
+			next.Phase = ProtocolPhaseChecked
+		}
+		return next, true
 	case VerifySession:
-		return stepVerifySession(s, ev, p)
+		if !(ev.Record && ev.Status && ev.Card && (!ev.Before || ev.Revision) && ev.Owner && ev.SessionSame && ev.WindowSame) {
+			return s, false
+		}
+		return s, true
 	case PaneMarker:
-		return stepPaneMarker(s, ev, p)
+		if !(s.Phase == ProtocolPhaseMarkerBare && ev.Bare || s.Phase == ProtocolPhaseMarkerKnown && !ev.Bare) {
+			return s, false
+		}
+		next := s
+		if ev.Bare {
+			next.Phase = ProtocolPhaseSession
+		} else {
+			next.Phase = ProtocolPhaseRepaired
+		}
+		return next, true
 	case ServerSession:
-		return stepServerSession(s, ev, p)
+		if !(s.Phase == ProtocolPhaseSession) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseCredential
+		return next, true
 	case LocalCredential:
-		return stepLocalCredential(s, ev, p)
+		if !(s.Phase == ProtocolPhaseCredential) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseRepaired
+		return next, true
 	case Recheck:
-		return stepRecheck(s, ev, p)
+		if !(s.Phase == ProtocolPhaseRepaired) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseChecked
+		return next, true
 	case ServerAdopt:
-		return stepServerAdopt(s, ev, p)
+		if !(s.Phase == ProtocolPhaseChecked && ev.Alive) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseAdopted
+		return next, true
 	case Member:
-		return stepMember(s, ev, p)
+		if !(s.Phase == ProtocolPhaseFresh) {
+			return s, false
+		}
+		next := s
+		if ev.Active {
+			if ev.Missing || ev.Lost || ev.Lapsed || ev.Released {
+				next.Phase = ProtocolPhaseLostMember
+			} else {
+				next.Phase = ProtocolPhaseHeldMember
+			}
+		} else {
+			next.Phase = ProtocolPhaseFinishedMember
+		}
+		return next, true
 	case MemberCredential:
-		return stepMemberCredential(s, ev, p)
+		if !(s.Phase == ProtocolPhaseHeldMember && ev.Own && ev.Found && !ev.Lost && ev.Generation && ev.Execution) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseProvenMember
+		return next, true
 	case MemberStop:
-		return stepMemberStop(s, ev, p)
+		if !(s.Phase == ProtocolPhaseProvenMember && ev.Stopped) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseStoppedMember
+		return next, true
 	case MemberRevision:
-		return stepMemberRevision(s, ev, p)
+		if !(s.Phase == ProtocolPhaseStoppedMember && ev.Same) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseEligible
+		return next, true
 	case Authority:
-		return stepAuthority(s, ev, p)
+		if !(s.Phase == ProtocolPhaseEligible || s.Phase == ProtocolPhaseLostMember || s.Phase == ProtocolPhaseFinishedMember) {
+			return s, false
+		}
+		return s, true
 	case BeginRecovery:
-		return stepBeginRecovery(s, ev, p)
+		if !(s.Phase == ProtocolPhaseFresh && ((ev.Absent || ev.PreparedOnly) && !ev.Payload || ev.PriorFailure && ev.Payload && !ev.HasResult)) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhasePrepared
+		return next, true
 	case ValidCall:
-		return stepValidCall(s, ev, p)
+		if !(ev.Schema && ev.Key && ev.Same && ev.Execution) {
+			return s, false
+		}
+		return s, true
 	case LoadRecovery:
-		return stepLoadRecovery(s, ev, p)
+		if !(s.Phase == ProtocolPhaseFresh && ev.Valid && (ev.Frozen && !ev.Done && !ev.HasResult || ev.Done && !ev.Frozen && ev.HasResult)) {
+			return s, false
+		}
+		next := s
+		if ev.Done {
+			next.Phase = ProtocolPhaseComplete
+		} else {
+			next.Phase = ProtocolPhasePending
+		}
+		return next, true
 	case Freeze:
-		return stepFreeze(s, ev, p)
+		if !(s.Phase == ProtocolPhasePrepared) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhasePending
+		return next, true
 	case Dispatch:
-		return stepDispatch(s, ev, p)
+		if !(s.Phase == ProtocolPhasePending) {
+			return s, false
+		}
+		next := s
+		next.Phase = ProtocolPhaseSent
+		return next, true
 	case Outcome:
-		return stepOutcome(s, ev, p)
+		if !(s.Phase == ProtocolPhaseSent && !(ev.Success && ev.Known)) {
+			return s, false
+		}
+		next := s
+		if ev.Success {
+			next.Phase = ProtocolPhaseComplete
+		} else if ev.Known {
+			next.Phase = ProtocolPhaseFailed
+		} else {
+			next.Phase = ProtocolPhasePending
+		}
+		return next, true
 	case Signal:
-		return stepSignal(s, ev, p)
+		if !(s.Phase == ProtocolPhaseFresh) {
+			return s, false
+		}
+		next := s
+		if ev.Finished || ev.Foreground && ev.Interrupt {
+			next.Phase = ProtocolPhaseIgnored
+		} else if ev.Seen {
+			next.Phase = ProtocolPhaseExitNow
+		} else if !ev.Delivered {
+			next.Phase = ProtocolPhaseStopping
+		} else if ev.Foreground {
+			next.Phase = ProtocolPhaseSilent
+		} else {
+			next.Phase = ProtocolPhaseContinuing
+		}
+		return next, true
 	case Checkpoint:
-		return stepCheckpoint(s, ev, p)
+		if !(ev.Delivered || !ev.Seen) {
+			return s, false
+		}
+		return s, true
 	case Deliver:
-		return stepDeliver(s, ev, p)
+		if ev.Seen {
+			return s, false
+		}
+		return s, true
 	case Cancellation:
-		return stepCancellation(s, ev, p)
+		if !(ev.Interrupted && (ev.Unclaimed || ev.RolledBack || ev.Released)) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepHolder(s State, ev Holder, p Params) (State, bool) {
-	t0 := !ev.Lost
-	t1 := ev.Found && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUnfinished(s State, ev Unfinished, p Params) (State, bool) {
-	t0 := !ev.Declared
-	t1 := t0 && ev.UnfinishedStart
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepIdentify(s State, ev Identify, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseFresh
-	t1 := ev.SessionSame || ev.Reconcilable
-	t2 := ev.WindowSame && t1
-	t3 := ev.SessionKnown && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseIdentified
-	return next, true
-}
-
-func stepObserve(s State, ev Observe, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseIdentified
-	t1 := ev.Alive || ev.Unmarked
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseObserved
-	return next, true
-}
-
-func stepWithoutPane(s State, ev WithoutPane, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseObserved
-	t1 := !ev.Behind
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseChecked
-	return next, true
-}
-
-func stepCandidate(s State, ev Candidate, p Params) (State, bool) {
-	t0 := ev.Unique && ev.Nonempty
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepInspectPane(s State, ev InspectPane, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseObserved
-	t1 := !ev.MarkerSame
-	t2 := !ev.Behind
-	t3 := t1 && t2
-	t4 := ev.Empty && t3
-	t5 := !ev.Empty
-	t6 := ev.Bare && ev.Behind
-	t7 := !t6
-	t8 := ev.MarkerSame && t7
-	t9 := t5 && t8
-	t10 := t4 || t9
-	t11 := t0 && t10
-	if !t11 {
-		return s, false
-	}
-	var t12 ProtocolPhase
-	if ev.Empty {
-		var t13 ProtocolPhase
-		if ev.Bare {
-			t13 = ProtocolPhaseMarkerBare
-		} else {
-			t13 = ProtocolPhaseMarkerKnown
-		}
-		t12 = t13
-	} else {
-		var t14 ProtocolPhase
-		if ev.Bare {
-			t14 = ProtocolPhaseSession
-		} else {
-			var t15 ProtocolPhase
-			if ev.Behind {
-				t15 = ProtocolPhaseCredential
-			} else {
-				t15 = ProtocolPhaseChecked
-			}
-			t14 = t15
-		}
-		t12 = t14
-	}
-	next := s
-	next.Phase = t12
-	return next, true
-}
-
-func stepVerifySession(s State, ev VerifySession, p Params) (State, bool) {
-	t0 := !ev.Before
-	t1 := t0 || ev.Revision
-	t2 := ev.SessionSame && ev.WindowSame
-	t3 := ev.Owner && t2
-	t4 := t1 && t3
-	t5 := ev.Card && t4
-	t6 := ev.Status && t5
-	t7 := ev.Record && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPaneMarker(s State, ev PaneMarker, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseMarkerBare
-	t1 := t0 && ev.Bare
-	t2 := s.Phase == ProtocolPhaseMarkerKnown
-	t3 := !ev.Bare
-	t4 := t2 && t3
-	t5 := t1 || t4
-	if !t5 {
-		return s, false
-	}
-	var t6 ProtocolPhase
-	if ev.Bare {
-		t6 = ProtocolPhaseSession
-	} else {
-		t6 = ProtocolPhaseRepaired
-	}
-	next := s
-	next.Phase = t6
-	return next, true
-}
-
-func stepServerSession(s State, ev ServerSession, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseSession
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseCredential
-	return next, true
-}
-
-func stepLocalCredential(s State, ev LocalCredential, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseCredential
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseRepaired
-	return next, true
-}
-
-func stepRecheck(s State, ev Recheck, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseRepaired
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseChecked
-	return next, true
-}
-
-func stepServerAdopt(s State, ev ServerAdopt, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseChecked
-	t1 := t0 && ev.Alive
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseAdopted
-	return next, true
-}
-
-func stepMember(s State, ev Member, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseFresh
-	if !t0 {
-		return s, false
-	}
-	var t1 ProtocolPhase
-	if ev.Active {
-		t2 := ev.Lapsed || ev.Released
-		t3 := ev.Lost || t2
-		t4 := ev.Missing || t3
-		var t5 ProtocolPhase
-		if t4 {
-			t5 = ProtocolPhaseLostMember
-		} else {
-			t5 = ProtocolPhaseHeldMember
-		}
-		t1 = t5
-	} else {
-		t1 = ProtocolPhaseFinishedMember
-	}
-	next := s
-	next.Phase = t1
-	return next, true
-}
-
-func stepMemberCredential(s State, ev MemberCredential, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseHeldMember
-	t1 := !ev.Lost
-	t2 := ev.Generation && ev.Execution
-	t3 := t1 && t2
-	t4 := ev.Found && t3
-	t5 := ev.Own && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseProvenMember
-	return next, true
-}
-
-func stepMemberStop(s State, ev MemberStop, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseProvenMember
-	t1 := t0 && ev.Stopped
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseStoppedMember
-	return next, true
-}
-
-func stepMemberRevision(s State, ev MemberRevision, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseStoppedMember
-	t1 := t0 && ev.Same
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseEligible
-	return next, true
-}
-
-func stepAuthority(s State, ev Authority, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseEligible
-	t1 := s.Phase == ProtocolPhaseLostMember
-	t2 := s.Phase == ProtocolPhaseFinishedMember
-	t3 := t1 || t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBeginRecovery(s State, ev BeginRecovery, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseFresh
-	t1 := ev.Absent || ev.PreparedOnly
-	t2 := !ev.Payload
-	t3 := t1 && t2
-	t4 := !ev.HasResult
-	t5 := ev.Payload && t4
-	t6 := ev.PriorFailure && t5
-	t7 := t3 || t6
-	t8 := t0 && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhasePrepared
-	return next, true
-}
-
-func stepValidCall(s State, ev ValidCall, p Params) (State, bool) {
-	t0 := ev.Same && ev.Execution
-	t1 := ev.Key && t0
-	t2 := ev.Schema && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLoadRecovery(s State, ev LoadRecovery, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseFresh
-	t1 := !ev.Done
-	t2 := !ev.HasResult
-	t3 := t1 && t2
-	t4 := ev.Frozen && t3
-	t5 := !ev.Frozen
-	t6 := t5 && ev.HasResult
-	t7 := ev.Done && t6
-	t8 := t4 || t7
-	t9 := ev.Valid && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	var t11 ProtocolPhase
-	if ev.Done {
-		t11 = ProtocolPhaseComplete
-	} else {
-		t11 = ProtocolPhasePending
-	}
-	next := s
-	next.Phase = t11
-	return next, true
-}
-
-func stepFreeze(s State, ev Freeze, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhasePrepared
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhasePending
-	return next, true
-}
-
-func stepDispatch(s State, ev Dispatch, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhasePending
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = ProtocolPhaseSent
-	return next, true
-}
-
-func stepOutcome(s State, ev Outcome, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseSent
-	t1 := ev.Success && ev.Known
-	t2 := !t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	var t4 ProtocolPhase
-	if ev.Success {
-		t4 = ProtocolPhaseComplete
-	} else {
-		var t5 ProtocolPhase
-		if ev.Known {
-			t5 = ProtocolPhaseFailed
-		} else {
-			t5 = ProtocolPhasePending
-		}
-		t4 = t5
-	}
-	next := s
-	next.Phase = t4
-	return next, true
-}
-
-func stepSignal(s State, ev Signal, p Params) (State, bool) {
-	t0 := s.Phase == ProtocolPhaseFresh
-	if !t0 {
-		return s, false
-	}
-	t1 := ev.Foreground && ev.Interrupt
-	t2 := ev.Finished || t1
-	var t3 ProtocolPhase
-	if t2 {
-		t3 = ProtocolPhaseIgnored
-	} else {
-		var t4 ProtocolPhase
-		if ev.Seen {
-			t4 = ProtocolPhaseExitNow
-		} else {
-			t5 := !ev.Delivered
-			var t6 ProtocolPhase
-			if t5 {
-				t6 = ProtocolPhaseStopping
-			} else {
-				var t7 ProtocolPhase
-				if ev.Foreground {
-					t7 = ProtocolPhaseSilent
-				} else {
-					t7 = ProtocolPhaseContinuing
-				}
-				t6 = t7
-			}
-			t4 = t6
-		}
-		t3 = t4
-	}
-	next := s
-	next.Phase = t3
-	return next, true
-}
-
-func stepCheckpoint(s State, ev Checkpoint, p Params) (State, bool) {
-	t0 := !ev.Seen
-	t1 := ev.Delivered || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDeliver(s State, ev Deliver, p Params) (State, bool) {
-	t0 := !ev.Seen
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCancellation(s State, ev Cancellation, p Params) (State, bool) {
-	t0 := ev.RolledBack || ev.Released
-	t1 := ev.Unclaimed || t0
-	t2 := ev.Interrupted && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

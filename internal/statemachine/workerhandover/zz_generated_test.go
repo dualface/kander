@@ -15,31 +15,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	DrainRenewals{Idle: false, ProbePassed: false, MarksClear: false},
-	DrainRenewals{Idle: false, ProbePassed: false, MarksClear: true},
-	DrainRenewals{Idle: false, ProbePassed: true, MarksClear: false},
-	DrainRenewals{Idle: false, ProbePassed: true, MarksClear: true},
-	DrainRenewals{Idle: true, ProbePassed: false, MarksClear: false},
-	DrainRenewals{Idle: true, ProbePassed: false, MarksClear: true},
-	DrainRenewals{Idle: true, ProbePassed: true, MarksClear: false},
-	DrainRenewals{Idle: true, ProbePassed: true, MarksClear: true},
-	StopHost{},
-	StopPolicy{},
-	StopObservers{},
-	StopReclaim{},
-	StopEnvironment{},
-	StopLog{},
-	ReleaseLock{},
-	RetakeLock{Acquired: false},
-	RetakeLock{Acquired: true},
-	StartLog{},
-	StartRenewals{},
-	StartPolicy{},
-	StartEnvironment{},
-	StartReclaim{},
-	StartHost{},
-	ResumeObservers{},
-	Retire{},
+	DrainRenewals{}, DrainRenewals{MarksClear: true}, DrainRenewals{ProbePassed: true},
+	DrainRenewals{ProbePassed: true, MarksClear: true}, DrainRenewals{Idle: true},
+	DrainRenewals{Idle: true, MarksClear: true}, DrainRenewals{Idle: true, ProbePassed: true},
+	DrainRenewals{Idle: true, ProbePassed: true, MarksClear: true}, StopHost{}, StopPolicy{}, StopObservers{},
+	StopReclaim{}, StopEnvironment{}, StopLog{}, ReleaseLock{}, RetakeLock{}, RetakeLock{Acquired: true}, StartLog{},
+	StartRenewals{}, StartPolicy{}, StartEnvironment{}, StartReclaim{}, StartHost{}, ResumeObservers{}, Retire{},
 }
 
 func encodeParams(p Params) string {
@@ -97,15 +78,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "workerhandover"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "workerhandover", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

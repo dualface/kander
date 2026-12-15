@@ -21,71 +21,58 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Prepare{Kind: KindFix, Col: ColWorking, Free: true, Room: true},
-	Prepare{Kind: KindWrapUp, Col: ColReview, Free: true, Room: true},
-	Prepare{Kind: KindFix, Col: ColOther, Free: true, Room: true},
-	Prepare{Kind: KindSync, Col: ColWorking, Free: false, Room: true},
-	Prepare{Kind: KindFix, Col: ColWorking, Free: true, Room: false},
-	Retry{Same: true},
-	Retry{Same: false},
-	Attempt{AuthRound: 1, AuthEpoch: 1, Cas: true, Cycle: true, Evidence: true, Before: true},
+	Prepare{Free: true, Room: true}, Prepare{Kind: KindWrapUp, Col: ColReview, Free: true, Room: true},
+	Prepare{Col: ColOther, Free: true, Room: true}, Prepare{Kind: KindSync, Room: true}, Prepare{Free: true},
+	Retry{Same: true}, Retry{}, Attempt{AuthRound: 1, AuthEpoch: 1, Cas: true, Cycle: true, Evidence: true, Before: true},
 	Attempt{AuthRound: 2, AuthEpoch: 1, Cas: true, Cycle: true, Evidence: true, Before: true},
-	Attempt{AuthRound: 1, AuthEpoch: 1, Cas: true, Cycle: true, Evidence: true, Before: false},
-	Attempt{AuthRound: 1, AuthEpoch: 1, Cas: true, Cycle: false, Evidence: true, Before: true},
-	Attempt{AuthRound: 1, AuthEpoch: 1, Cas: false, Cycle: true, Evidence: true, Before: true},
+	Attempt{AuthRound: 1, AuthEpoch: 1, Cas: true, Cycle: true, Evidence: true},
+	Attempt{AuthRound: 1, AuthEpoch: 1, Cas: true, Evidence: true, Before: true},
+	Attempt{AuthRound: 1, AuthEpoch: 1, Cycle: true, Evidence: true, Before: true},
 	Reauthorize{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Fresh: true, Before: true},
-	Reauthorize{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Fresh: false, Before: false},
-	Reauthorize{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Fresh: false, Before: true},
-	Reauthorize{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: false, Cycle: true, Fresh: true, Before: true},
+	Reauthorize{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true},
+	Reauthorize{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Before: true},
+	Reauthorize{AuthRound: 1, AuthEpoch: 1, Cas: true, Cycle: true, Fresh: true, Before: true},
 	Reauthorize{AuthRound: 1, AuthEpoch: 2, Cas: true, Room: true, Cycle: true, Fresh: true, Before: true},
 	Accept{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, Before: true},
-	Accept{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, Before: false},
+	Accept{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true},
 	Accept{AuthRound: 1, AuthEpoch: 2, Rec: true, Cycle: true, Before: true},
-	Accept{AuthRound: 1, AuthEpoch: 1, Rec: false, Cycle: true, Before: true},
-	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, ToDone: false, Commit: true, Evidence: true, Disp: true, Same: false, Col: ColWorking},
-	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, ToDone: true, Commit: true, Evidence: true, Disp: true, Same: false, Col: ColWorking},
-	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, ToDone: false, Commit: true, Evidence: true, Disp: true, Same: true, Col: ColReview},
-	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, ToDone: false, Commit: true, Evidence: true, Disp: true, Same: false, Col: ColOther},
-	Complete{AuthRound: 1, AuthEpoch: 2, Rec: true, Cycle: true, ToDone: false, Commit: true, Evidence: true, Disp: true, Same: false, Col: ColWorking},
-	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, ToDone: false, Commit: false, Evidence: true, Disp: true, Same: false, Col: ColWorking},
+	Accept{AuthRound: 1, AuthEpoch: 1, Cycle: true, Before: true},
+	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, Commit: true, Evidence: true, Disp: true},
+	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, ToDone: true, Commit: true, Evidence: true, Disp: true},
+	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, Commit: true, Evidence: true, Disp: true, Same: true, Col: ColReview},
+	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, Commit: true, Evidence: true, Disp: true, Col: ColOther},
+	Complete{AuthRound: 1, AuthEpoch: 2, Rec: true, Cycle: true, Commit: true, Evidence: true, Disp: true},
+	Complete{AuthRound: 1, AuthEpoch: 1, Rec: true, Cycle: true, Evidence: true, Disp: true},
 	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Decided: true, ToFailed: true},
-	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Decided: true, ToFailed: false},
-	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Decided: false, ToFailed: true},
-	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Decided: false, ToFailed: false},
+	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Decided: true},
+	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, ToFailed: true},
+	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: true},
 	End{AuthRound: 2, AuthEpoch: 1, Cas: true, Room: true, Cycle: true, Decided: true, ToFailed: true},
-	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Cycle: false, Decided: true, ToFailed: true},
-	Cancel{Reasoned: true, AuthOk: true, Cycle: true},
-	Cancel{Reasoned: false, AuthOk: true, Cycle: true},
-	Cancel{Reasoned: true, AuthOk: false, Cycle: true},
+	End{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Decided: true, ToFailed: true},
+	Cancel{Reasoned: true, AuthOk: true, Cycle: true}, Cancel{AuthOk: true, Cycle: true},
+	Cancel{Reasoned: true, Cycle: true},
 	Retain{AuthRound: 1, AuthEpoch: 1, Decided: true, Rev: true, Rec: true, Cycle: true},
 	Retain{AuthRound: 1, AuthEpoch: 2, Decided: true, Rev: true, Rec: true, Cycle: true},
-	Retain{AuthRound: 1, AuthEpoch: 1, Decided: false, Rev: true, Rec: true, Cycle: true},
-	Exec{AuthRound: 1, AuthEpoch: 1, Rec: true, Before: true, Author: false},
-	Exec{AuthRound: 1, AuthEpoch: 1, Rec: true, Before: true, Author: true},
-	Exec{AuthRound: 1, AuthEpoch: 1, Rec: true, Before: false, Author: false},
-	Exec{AuthRound: 0, AuthEpoch: 0, Rec: true, Before: true, Author: false},
-	Exec{AuthRound: 1, AuthEpoch: 2, Rec: true, Before: true, Author: false},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitStopped, Decided: false, Fresh: true, Evidence: true},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColOther, Named: true, Cycle: true, Outcome: ExitStopped, Decided: false, Fresh: true, Evidence: true},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitReclaimed, Decided: true, Fresh: true, Evidence: true},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitReclaimed, Decided: false, Fresh: true, Evidence: true},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitOther, Decided: true, Fresh: true, Evidence: true},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitStopped, Decided: false, Fresh: false, Evidence: true},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: false, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitStopped, Decided: false, Fresh: true, Evidence: true},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitStopped, Decided: false, Fresh: true, Evidence: false},
-	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 2, Cas: true, Room: true, Col: ColWorking, Named: true, Cycle: true, Outcome: ExitStopped, Decided: false, Fresh: true, Evidence: true},
-	Attempt{AuthRound: 1, AuthEpoch: 2, Cas: true, Cycle: true, Evidence: true, Before: true},
-	Full{},
-	WrapUpWrite{Contract: true, Spec: true, Appends: true, Path: false, Same: false},
-	WrapUpWrite{Contract: false, Spec: true, Appends: true, Path: false, Same: false},
-	WrapUpWrite{Contract: false, Spec: true, Appends: false, Path: true, Same: true},
-	WrapUpWrite{Contract: false, Spec: false, Appends: false, Path: true, Same: true},
-	WrapUpWrite{Contract: false, Spec: false, Appends: false, Path: false, Same: true},
-	Settle{AuthRound: 1, AuthEpoch: 1, Cas: true, Col: ColWorking, Cycle: true},
+	Retain{AuthRound: 1, AuthEpoch: 1, Rev: true, Rec: true, Cycle: true},
+	Exec{AuthRound: 1, AuthEpoch: 1, Rec: true, Before: true},
+	Exec{AuthRound: 1, AuthEpoch: 1, Rec: true, Before: true, Author: true}, Exec{AuthRound: 1, AuthEpoch: 1, Rec: true},
+	Exec{Rec: true, Before: true}, Exec{AuthRound: 1, AuthEpoch: 2, Rec: true, Before: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Named: true, Cycle: true, Fresh: true, Evidence: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Col: ColOther, Named: true, Cycle: true, Fresh: true, Evidence: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Named: true, Cycle: true, Outcome: ExitReclaimed, Decided: true, Fresh: true, Evidence: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Named: true, Cycle: true, Outcome: ExitReclaimed, Fresh: true, Evidence: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Named: true, Cycle: true, Outcome: ExitOther, Decided: true, Fresh: true, Evidence: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Named: true, Cycle: true, Evidence: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Room: true, Named: true, Cycle: true, Fresh: true, Evidence: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 1, Cas: true, Room: true, Named: true, Cycle: true, Fresh: true},
+	AuthorizeWrapUp{AuthRound: 1, AuthEpoch: 2, Cas: true, Room: true, Named: true, Cycle: true, Fresh: true, Evidence: true},
+	Attempt{AuthRound: 1, AuthEpoch: 2, Cas: true, Cycle: true, Evidence: true, Before: true}, Full{},
+	WrapUpWrite{Contract: true, Spec: true, Appends: true}, WrapUpWrite{Spec: true, Appends: true},
+	WrapUpWrite{Spec: true, Path: true, Same: true}, WrapUpWrite{Path: true, Same: true}, WrapUpWrite{Same: true},
+	Settle{AuthRound: 1, AuthEpoch: 1, Cas: true, Cycle: true},
 	Settle{AuthRound: 1, AuthEpoch: 1, Cas: true, Col: ColReview, Cycle: true},
 	Settle{AuthRound: 1, AuthEpoch: 1, Cas: true, Col: ColOther, Cycle: true},
-	TerminateSettle{Reasoned: true, AuthOk: true, Cycle: true},
-	TerminateSettle{Reasoned: false, AuthOk: true, Cycle: true},
+	TerminateSettle{Reasoned: true, AuthOk: true, Cycle: true}, TerminateSettle{AuthOk: true, Cycle: true},
 	TakeoverSettle{AuthRound: 1, AuthEpoch: 1, Decided: true, Rev: true, Rec: true, Cycle: true},
 	TakeoverSettle{AuthRound: 1, AuthEpoch: 2, Decided: true, Rev: true, Rec: true, Cycle: true},
 }
@@ -150,31 +137,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryHolds(s State, p Params) string {
-	return vectortest.Bool(Holds(s, p))
-}
-
-func encodeQueryGranted(s State, p Params) string {
-	return vectortest.Bool(Granted(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"holds", encodeQueryHolds(s, p),
-		"granted", encodeQueryGranted(s, p),
+		"holds", vectortest.Bool(Holds(s, p)),
+		"granted", vectortest.Bool(Granted(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "dispatch"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "dispatch", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

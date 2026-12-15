@@ -115,233 +115,114 @@ func (Valid) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Ds = DstatNone
-	s.Acc = ScanOpen
-	s.Did = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case AppendNo:
-		return stepAppendNo(s, ev, p)
+		if ev.Ndid > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(s.Ds == DstatNone && ev.Ndid != uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.Ds = DstatDeclined
+		if ev.Ndid > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Did = ev.Ndid
+		return next, true
 	case AppendYes:
-		return stepAppendYes(s, ev, p)
+		if ev.Ndid > uint64(p.MaxId) {
+			return s, false
+		}
+		if !(s.Ds == DstatNone && ev.Ndid != uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.Ds = DstatUncertain
+		if ev.Ndid > uint64(p.MaxId) {
+			return s, false
+		}
+		next.Did = ev.Ndid
+		return next, true
 	case CloseDone:
-		return stepCloseDone(s, ev, p)
+		if !(s.Ds == DstatUncertain) {
+			return s, false
+		}
+		next := s
+		next.Ds = DstatClosed
+		return next, true
 	case CloseRejected:
-		return stepCloseRejected(s, ev, p)
+		if !(s.Ds == DstatUncertain) {
+			return s, false
+		}
+		next := s
+		next.Ds = DstatRejected
+		return next, true
 	case Reconcile:
-		return stepReconcile(s, ev, p)
+		if !(s.Ds == DstatUncertain && (ev.Closed || !ev.Same)) {
+			return s, false
+		}
+		next := s
+		if ev.Closed {
+			next.Ds = DstatObserved
+		} else {
+			next.Ds = DstatSuperseded
+		}
+		return next, true
 	case Visit:
-		return stepVisit(s, ev, p)
+		if ev.Dec >= DstatCount {
+			return s, false
+		}
+		next := s
+		if s.Acc == ScanOpen {
+			if ev.Dec == DstatUncertain {
+				next.Acc = ScanUncertain
+			} else if ev.Dec == DstatDeclined && !ev.Reconsider {
+				if ev.NewNo {
+					next.Acc = ScanReturned
+				} else {
+					next.Acc = ScanRefusal
+				}
+			} else if (ev.Dec == DstatUncertain || ev.Dec == DstatClosed || ev.Dec == DstatObserved || ev.Dec == DstatSuperseded || ev.Dec == DstatRejected) && !(ev.Dec == DstatRejected && ev.Reconsider) {
+				next.Acc = ScanConsent
+			} else {
+				next.Acc = ScanOpen
+			}
+		} else {
+			next.Acc = s.Acc
+		}
+		return next, true
 	case Settle:
-		return stepSettle(s, ev, p)
+		if ev.NewDs >= DstatCount {
+			return s, false
+		}
+		if !(ev.IdSame && !(s.Ds == DstatNone) && (s.Ds == DstatUncertain || ev.NewDs == s.Ds)) {
+			return s, false
+		}
+		return s, true
 	case Valid:
-		return stepValid(s, ev, p)
+		if ev.Vstat >= DstatCount {
+			return s, false
+		}
+		if !(ev.Yes && (ev.Vstat == DstatUncertain || ev.Vstat == DstatClosed || ev.Vstat == DstatObserved || ev.Vstat == DstatSuperseded || ev.Vstat == DstatRejected) || !ev.Yes && ev.Vstat == DstatDeclined) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepAppendNo(s State, ev AppendNo, p Params) (State, bool) {
-	if ev.Ndid > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.Ds == DstatNone
-	t1 := ev.Ndid != uint64(0)
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	if ev.Ndid > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.Ds = DstatDeclined
-	next.Did = ev.Ndid
-	return next, true
-}
-
-func stepAppendYes(s State, ev AppendYes, p Params) (State, bool) {
-	if ev.Ndid > uint64(p.MaxId) {
-		return s, false
-	}
-	t0 := s.Ds == DstatNone
-	t1 := ev.Ndid != uint64(0)
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	if ev.Ndid > uint64(p.MaxId) {
-		return s, false
-	}
-	next := s
-	next.Ds = DstatUncertain
-	next.Did = ev.Ndid
-	return next, true
-}
-
-func stepCloseDone(s State, ev CloseDone, p Params) (State, bool) {
-	t0 := s.Ds == DstatUncertain
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Ds = DstatClosed
-	return next, true
-}
-
-func stepCloseRejected(s State, ev CloseRejected, p Params) (State, bool) {
-	t0 := s.Ds == DstatUncertain
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Ds = DstatRejected
-	return next, true
-}
-
-func stepReconcile(s State, ev Reconcile, p Params) (State, bool) {
-	t0 := s.Ds == DstatUncertain
-	t1 := !ev.Same
-	t2 := ev.Closed || t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	var t4 Dstat
-	if ev.Closed {
-		t4 = DstatObserved
-	} else {
-		t4 = DstatSuperseded
-	}
-	next := s
-	next.Ds = t4
-	return next, true
-}
-
-func stepVisit(s State, ev Visit, p Params) (State, bool) {
-	if ev.Dec >= DstatCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := s.Acc == ScanOpen
-	var t1 Scan
-	if t0 {
-		t2 := ev.Dec == DstatUncertain
-		var t3 Scan
-		if t2 {
-			t3 = ScanUncertain
-		} else {
-			t4 := ev.Dec == DstatDeclined
-			t5 := !ev.Reconsider
-			t6 := t4 && t5
-			var t7 Scan
-			if t6 {
-				var t8 Scan
-				if ev.NewNo {
-					t8 = ScanReturned
-				} else {
-					t8 = ScanRefusal
-				}
-				t7 = t8
-			} else {
-				t9 := ev.Dec == DstatUncertain
-				t10 := ev.Dec == DstatClosed
-				t11 := ev.Dec == DstatObserved
-				t12 := ev.Dec == DstatSuperseded
-				t13 := ev.Dec == DstatRejected
-				t14 := t12 || t13
-				t15 := t11 || t14
-				t16 := t10 || t15
-				t17 := t9 || t16
-				t18 := ev.Dec == DstatRejected
-				t19 := t18 && ev.Reconsider
-				t20 := !t19
-				t21 := t17 && t20
-				var t22 Scan
-				if t21 {
-					t22 = ScanConsent
-				} else {
-					t22 = ScanOpen
-				}
-				t7 = t22
-			}
-			t3 = t7
-		}
-		t1 = t3
-	} else {
-		t1 = s.Acc
-	}
-	next := s
-	next.Acc = t1
-	return next, true
-}
-
-func stepSettle(s State, ev Settle, p Params) (State, bool) {
-	if ev.NewDs >= DstatCount {
-		return s, false
-	}
-	t0 := s.Ds == DstatNone
-	t1 := !t0
-	t2 := s.Ds == DstatUncertain
-	t3 := ev.NewDs == s.Ds
-	t4 := t2 || t3
-	t5 := t1 && t4
-	t6 := ev.IdSame && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepValid(s State, ev Valid, p Params) (State, bool) {
-	if ev.Vstat >= DstatCount {
-		return s, false
-	}
-	t0 := ev.Vstat == DstatUncertain
-	t1 := ev.Vstat == DstatClosed
-	t2 := ev.Vstat == DstatObserved
-	t3 := ev.Vstat == DstatSuperseded
-	t4 := ev.Vstat == DstatRejected
-	t5 := t3 || t4
-	t6 := t2 || t5
-	t7 := t1 || t6
-	t8 := t0 || t7
-	t9 := ev.Yes && t8
-	t10 := !ev.Yes
-	t11 := ev.Vstat == DstatDeclined
-	t12 := t10 && t11
-	t13 := t9 || t12
-	if !t13 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // Blocked evaluates the blocked query.
 func Blocked(s State, p Params) bool {
-	t0 := s.Acc == ScanOpen
-	t1 := !t0
-	return t1
+	return !(s.Acc == ScanOpen)
 }
 
 // Settled evaluates the settled query.
 func Settled(s State, p Params) bool {
-	t0 := s.Ds == DstatDeclined
-	t1 := s.Ds == DstatClosed
-	t2 := s.Ds == DstatObserved
-	t3 := s.Ds == DstatSuperseded
-	t4 := s.Ds == DstatRejected
-	t5 := t3 || t4
-	t6 := t2 || t5
-	t7 := t1 || t6
-	t8 := t0 || t7
-	return t8
+	return s.Ds == DstatDeclined || s.Ds == DstatClosed || s.Ds == DstatObserved || s.Ds == DstatSuperseded || s.Ds == DstatRejected
 }

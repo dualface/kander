@@ -216,9 +216,6 @@ func (Close) isEvent() {}
 // Initial returns the initial state.
 func Initial(p Params) State {
 	var s State
-	s.Planned = false
-	s.Sealed = false
-	s.Count = 0
 	s.Closed = make([]bool, p.MaxBatch)
 	s.Touched = make([]bool, p.MaxBatch)
 	return s
@@ -228,528 +225,283 @@ func Initial(p Params) State {
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Create:
-		return stepCreate(s, ev, p)
+		if ev.Batches > uint64(p.MaxBatch) {
+			return s, false
+		}
+		if !(!s.Planned && uint64(1) <= ev.Batches && (!ev.Seal || ev.CoversAll && ev.GroupCovered) && ev.Chain && ev.NoUnplannedRuns && ev.MembersFree && ev.GroupFree) {
+			return s, false
+		}
+		next := s
+		next.Planned = true
+		next.Sealed = ev.Seal
+		if ev.Batches > uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Count = ev.Batches
+		return next, true
 	case Extend:
-		return stepExtend(s, ev, p)
+		if !((ev.Rebind || ev.Sync || ev.Batch || ev.Drop || ev.Release || ev.Resolve || ev.Retarget || ev.AddMembers || false) && !(ev.Rebind && (ev.Sync || ev.Batch || ev.Drop || ev.Release || ev.Resolve || ev.Retarget || ev.AddMembers || false)) && !(ev.Sync && (ev.Batch || ev.Drop || ev.Release || ev.Resolve || ev.Retarget || ev.AddMembers || false)) && !(ev.Batch && (ev.Drop || ev.Release || ev.Resolve || ev.Retarget || ev.AddMembers || false)) && !(ev.Drop && (ev.Release || ev.Resolve || ev.Retarget || ev.AddMembers || false)) && !(ev.Release && (ev.Resolve || ev.Retarget || ev.AddMembers || false)) && !(ev.Resolve && (ev.Retarget || ev.AddMembers || false)) && !(ev.Retarget && (ev.AddMembers || false)) && !(ev.AddMembers && false) && true && (!ev.Decision || ev.Drop || ev.Release) && (!ev.Resolve || !ev.Decision)) {
+			return s, false
+		}
+		return s, true
 	case Admit:
-		return stepAdmit(s, ev, p)
+		if !(s.Planned && ev.Cas && (!s.Sealed || ev.OtherOp || ev.BatchOnly && ev.Owed)) {
+			return s, false
+		}
+		return s, true
 	case Append:
-		return stepAppend(s, ev, p)
+		if !(s.Planned && s.Count < uint64(p.MaxBatch) && ev.Cas && ev.Binding && ev.MembersActive && ev.PreviousClosed && ev.Requirements && (!s.Sealed || !ev.Seal && ev.Owed) && (!ev.Seal || ev.AllAssigned && ev.NoDropOwed && ev.GroupCovered)) {
+			return s, false
+		}
+		next := s
+		t0 := s.Count + uint64(1)
+		if t0 > uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Count = t0
+		if s.Count >= uint64(len(s.Closed)) {
+			return s, false
+		}
+		t1 := slices.Clone(s.Closed)
+		t1[s.Count] = false
+		if uint64(len(t1)) != uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Closed = t1
+		if s.Count >= uint64(len(s.Touched)) {
+			return s, false
+		}
+		t2 := slices.Clone(s.Touched)
+		t2[s.Count] = false
+		if uint64(len(t2)) != uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Touched = t2
+		next.Sealed = s.Sealed || ev.Seal
+		return next, true
 	case Seal:
-		return stepSeal(s, ev, p)
+		if !(s.Planned && !s.Sealed && ev.Cas && ev.AllAssigned && ev.NoDropOwed && ev.GroupCovered) {
+			return s, false
+		}
+		next := s
+		next.Sealed = true
+		return next, true
 	case Rebind:
-		return stepRebind(s, ev, p)
+		if !(s.Planned && ev.Cas && ev.Exact && ev.MembersActive) {
+			return s, false
+		}
+		return s, true
 	case Sync:
-		return stepSync(s, ev, p)
+		if !(s.Planned && ev.Cas && ev.CyclesCurrent && ev.Targets) {
+			return s, false
+		}
+		return s, true
 	case Retarget:
-		return stepRetarget(s, ev, p)
+		if ev.At > uint64(p.MaxBatch) {
+			return s, false
+		}
+		t0 := ev.At < s.Count
+		if ev.At >= uint64(len(s.Closed)) {
+			return s, false
+		}
+		t1 := !s.Closed[ev.At]
+		t2 := t0 && t1
+		if ev.At >= uint64(len(s.Touched)) {
+			return s, false
+		}
+		t3 := !s.Touched[ev.At]
+		t4 := ev.Cas && ev.Binding && ev.Chain && (!(ev.At+uint64(1) < s.Count) || ev.TargetKept)
+		t5 := t3 && t4
+		t6 := t2 && t5
+		if !(s.Planned && t6) {
+			return s, false
+		}
+		return s, true
 	case AddMembers:
-		return stepAddMembers(s, ev, p)
+		if !(s.Planned && !s.Sealed && ev.Cas && ev.Active && ev.Free && ev.Group && ev.Language && ev.CandidateClear && ev.GroupFree && ev.NoUnplannedRuns) {
+			return s, false
+		}
+		return s, true
 	case Drop:
-		return stepDrop(s, ev, p)
-	case Release:
-		return stepRelease(s, ev, p)
-	case Resolve:
-		return stepResolve(s, ev, p)
-	case Run:
-		return stepRun(s, ev, p)
-	case Advance:
-		return stepAdvance(s, ev, p)
-	case Aggregate:
-		return stepAggregate(s, ev, p)
-	case Close:
-		return stepClose(s, ev, p)
-	}
-	return s, false
-}
-
-func stepCreate(s State, ev Create, p Params) (State, bool) {
-	if ev.Batches > uint64(p.MaxBatch) {
-		return s, false
-	}
-	t0 := !s.Planned
-	t1 := uint64(1) <= ev.Batches
-	t2 := !ev.Seal
-	t3 := ev.CoversAll && ev.GroupCovered
-	t4 := t2 || t3
-	t5 := ev.MembersFree && ev.GroupFree
-	t6 := ev.NoUnplannedRuns && t5
-	t7 := ev.Chain && t6
-	t8 := t4 && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	if !t10 {
-		return s, false
-	}
-	if ev.Batches > uint64(p.MaxBatch) {
-		return s, false
-	}
-	next := s
-	next.Planned = true
-	next.Sealed = ev.Seal
-	next.Count = ev.Batches
-	return next, true
-}
-
-func stepExtend(s State, ev Extend, p Params) (State, bool) {
-	t0 := ev.AddMembers || false
-	t1 := ev.Retarget || t0
-	t2 := ev.Resolve || t1
-	t3 := ev.Release || t2
-	t4 := ev.Drop || t3
-	t5 := ev.Batch || t4
-	t6 := ev.Sync || t5
-	t7 := ev.Rebind || t6
-	t8 := ev.AddMembers || false
-	t9 := ev.Retarget || t8
-	t10 := ev.Resolve || t9
-	t11 := ev.Release || t10
-	t12 := ev.Drop || t11
-	t13 := ev.Batch || t12
-	t14 := ev.Sync || t13
-	t15 := ev.Rebind && t14
-	t16 := !t15
-	t17 := ev.AddMembers || false
-	t18 := ev.Retarget || t17
-	t19 := ev.Resolve || t18
-	t20 := ev.Release || t19
-	t21 := ev.Drop || t20
-	t22 := ev.Batch || t21
-	t23 := ev.Sync && t22
-	t24 := !t23
-	t25 := ev.AddMembers || false
-	t26 := ev.Retarget || t25
-	t27 := ev.Resolve || t26
-	t28 := ev.Release || t27
-	t29 := ev.Drop || t28
-	t30 := ev.Batch && t29
-	t31 := !t30
-	t32 := ev.AddMembers || false
-	t33 := ev.Retarget || t32
-	t34 := ev.Resolve || t33
-	t35 := ev.Release || t34
-	t36 := ev.Drop && t35
-	t37 := !t36
-	t38 := ev.AddMembers || false
-	t39 := ev.Retarget || t38
-	t40 := ev.Resolve || t39
-	t41 := ev.Release && t40
-	t42 := !t41
-	t43 := ev.AddMembers || false
-	t44 := ev.Retarget || t43
-	t45 := ev.Resolve && t44
-	t46 := !t45
-	t47 := ev.AddMembers || false
-	t48 := ev.Retarget && t47
-	t49 := !t48
-	t50 := ev.AddMembers && false
-	t51 := !t50
-	t52 := t51 && true
-	t53 := t49 && t52
-	t54 := t46 && t53
-	t55 := t42 && t54
-	t56 := t37 && t55
-	t57 := t31 && t56
-	t58 := t24 && t57
-	t59 := t16 && t58
-	t60 := !ev.Decision
-	t61 := ev.Drop || ev.Release
-	t62 := t60 || t61
-	t63 := !ev.Resolve
-	t64 := !ev.Decision
-	t65 := t63 || t64
-	t66 := t62 && t65
-	t67 := t59 && t66
-	t68 := t7 && t67
-	if !t68 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdmit(s State, ev Admit, p Params) (State, bool) {
-	t0 := !s.Sealed
-	t1 := ev.BatchOnly && ev.Owed
-	t2 := ev.OtherOp || t1
-	t3 := t0 || t2
-	t4 := ev.Cas && t3
-	t5 := s.Planned && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAppend(s State, ev Append, p Params) (State, bool) {
-	t0 := s.Count < uint64(p.MaxBatch)
-	t1 := ev.PreviousClosed && ev.Requirements
-	t2 := ev.MembersActive && t1
-	t3 := ev.Binding && t2
-	t4 := ev.Cas && t3
-	t5 := !s.Sealed
-	t6 := !ev.Seal
-	t7 := t6 && ev.Owed
-	t8 := t5 || t7
-	t9 := !ev.Seal
-	t10 := ev.NoDropOwed && ev.GroupCovered
-	t11 := ev.AllAssigned && t10
-	t12 := t9 || t11
-	t13 := t8 && t12
-	t14 := t4 && t13
-	t15 := t0 && t14
-	t16 := s.Planned && t15
-	if !t16 {
-		return s, false
-	}
-	t17 := s.Count + uint64(1)
-	if t17 > uint64(p.MaxBatch) {
-		return s, false
-	}
-	if s.Count >= uint64(len(s.Closed)) {
-		return s, false
-	}
-	t18 := slices.Clone(s.Closed)
-	t18[s.Count] = false
-	if uint64(len(t18)) != uint64(p.MaxBatch) {
-		return s, false
-	}
-	if s.Count >= uint64(len(s.Touched)) {
-		return s, false
-	}
-	t19 := slices.Clone(s.Touched)
-	t19[s.Count] = false
-	if uint64(len(t19)) != uint64(p.MaxBatch) {
-		return s, false
-	}
-	t20 := s.Sealed || ev.Seal
-	next := s
-	next.Count = t17
-	next.Closed = t18
-	next.Touched = t19
-	next.Sealed = t20
-	return next, true
-}
-
-func stepSeal(s State, ev Seal, p Params) (State, bool) {
-	t0 := !s.Sealed
-	t1 := ev.NoDropOwed && ev.GroupCovered
-	t2 := ev.AllAssigned && t1
-	t3 := ev.Cas && t2
-	t4 := t0 && t3
-	t5 := s.Planned && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Sealed = true
-	return next, true
-}
-
-func stepRebind(s State, ev Rebind, p Params) (State, bool) {
-	t0 := ev.Exact && ev.MembersActive
-	t1 := ev.Cas && t0
-	t2 := s.Planned && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSync(s State, ev Sync, p Params) (State, bool) {
-	t0 := ev.CyclesCurrent && ev.Targets
-	t1 := ev.Cas && t0
-	t2 := s.Planned && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRetarget(s State, ev Retarget, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxBatch) {
-		return s, false
-	}
-	t0 := ev.At < s.Count
-	if ev.At >= uint64(len(s.Closed)) {
-		return s, false
-	}
-	t1 := s.Closed[ev.At]
-	t2 := !t1
-	t3 := t0 && t2
-	if ev.At >= uint64(len(s.Touched)) {
-		return s, false
-	}
-	t4 := s.Touched[ev.At]
-	t5 := !t4
-	t6 := ev.Binding && ev.Chain
-	t7 := ev.Cas && t6
-	t8 := ev.At + uint64(1)
-	t9 := t8 < s.Count
-	t10 := !t9
-	t11 := t10 || ev.TargetKept
-	t12 := t7 && t11
-	t13 := t5 && t12
-	t14 := t3 && t13
-	t15 := s.Planned && t14
-	if !t15 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAddMembers(s State, ev AddMembers, p Params) (State, bool) {
-	t0 := !s.Sealed
-	t1 := ev.GroupFree && ev.NoUnplannedRuns
-	t2 := ev.CandidateClear && t1
-	t3 := ev.Language && t2
-	t4 := ev.Group && t3
-	t5 := ev.Free && t4
-	t6 := ev.Active && t5
-	t7 := ev.Cas && t6
-	t8 := t0 && t7
-	t9 := s.Planned && t8
-	if !t9 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDrop(s State, ev Drop, p Params) (State, bool) {
-	if ev.N > uint64(p.MaxBatch) {
-		return s, false
-	}
-	t0 := ev.Cas && ev.Trailing
-	t1 := uint64(1) <= ev.N
-	t2 := ev.N < s.Count
-	t3 := !s.Sealed
-	t4 := ev.GroupFree && ev.NoUnplannedRuns
-	t5 := t3 || t4
-	if s.Count < ev.N {
-		return s, false
-	}
-	t6 := s.Count - ev.N
-	t7 := false
-	for t8 := t6; t8 < s.Count; t8++ {
-		if t8 >= uint64(len(s.Closed)) {
+		if ev.N > uint64(p.MaxBatch) {
 			return s, false
 		}
-		t9 := s.Closed[t8]
-		if t8 >= uint64(len(s.Touched)) {
-			return s, false
-		}
-		t10 := s.Touched[t8]
+		t0 := ev.Cas && ev.Trailing
+		t1 := uint64(1) <= ev.N
+		t2 := ev.N < s.Count
+		t3 := !s.Sealed || ev.GroupFree && ev.NoUnplannedRuns
 		if s.Count < ev.N {
 			return s, false
 		}
-		t11 := s.Count - ev.N
-		if t11 < uint64(1) {
+		t4 := s.Count - ev.N
+		t5 := false
+		for t6 := t4; t6 < s.Count; t6++ {
+			if t6 >= uint64(len(s.Closed)) {
+				return s, false
+			}
+			if t6 >= uint64(len(s.Touched)) {
+				return s, false
+			}
+			if s.Count < ev.N {
+				return s, false
+			}
+			t7 := s.Count - ev.N
+			if t7 < uint64(1) {
+				return s, false
+			}
+			t8 := t7 - uint64(1)
+			if t8 >= uint64(len(s.Closed)) {
+				return s, false
+			}
+			t9 := !s.Closed[t8]
+			t10 := ev.RetainRoles && t9
+			t11 := !(ev.WithoutRuns && t10)
+			t12 := s.Touched[t6] && t11
+			t5 = t5 || s.Closed[t6] || t12
+		}
+		t13 := !t5
+		t14 := t3 && t13
+		t15 := t2 && t14
+		t16 := t1 && t15
+		t17 := t0 && t16
+		if !(s.Planned && t17) {
 			return s, false
 		}
-		t12 := t11 - uint64(1)
-		if t12 >= uint64(len(s.Closed)) {
+		next := s
+		if s.Count < ev.N {
 			return s, false
 		}
-		t13 := s.Closed[t12]
-		t14 := !t13
-		t15 := ev.RetainRoles && t14
-		t16 := ev.WithoutRuns && t15
-		t17 := !t16
-		t18 := t10 && t17
-		t19 := t9 || t18
-		t7 = t7 || t19
-	}
-	t20 := !t7
-	t21 := t5 && t20
-	t22 := t2 && t21
-	t23 := t1 && t22
-	t24 := t0 && t23
-	t25 := s.Planned && t24
-	if !t25 {
-		return s, false
-	}
-	if s.Count < ev.N {
-		return s, false
-	}
-	t26 := s.Count - ev.N
-	if t26 > uint64(p.MaxBatch) {
-		return s, false
-	}
-	if s.Count < ev.N {
-		return s, false
-	}
-	t27 := s.Count - ev.N
-	t28 := slices.Clone(s.Closed)
-	for t29 := range t28 {
-		if uint64(t29) >= t27 {
-			t28[t29] = false
+		t18 := s.Count - ev.N
+		if t18 > uint64(p.MaxBatch) {
+			return s, false
 		}
-	}
-	if uint64(len(t28)) != uint64(p.MaxBatch) {
-		return s, false
-	}
-	if s.Count < ev.N {
-		return s, false
-	}
-	t30 := s.Count - ev.N
-	t31 := slices.Clone(s.Touched)
-	for t32 := range t31 {
-		if uint64(t32) >= t30 {
-			t31[t32] = false
+		next.Count = t18
+		next.Sealed = false
+		if s.Count < ev.N {
+			return s, false
 		}
+		t19 := s.Count - ev.N
+		t20 := slices.Clone(s.Closed)
+		for t21 := range t20 {
+			if uint64(t21) >= t19 {
+				t20[t21] = false
+			}
+		}
+		if uint64(len(t20)) != uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Closed = t20
+		if s.Count < ev.N {
+			return s, false
+		}
+		t22 := s.Count - ev.N
+		t23 := slices.Clone(s.Touched)
+		for t24 := range t23 {
+			if uint64(t24) >= t22 {
+				t23[t24] = false
+			}
+		}
+		if uint64(len(t23)) != uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Touched = t23
+		return next, true
+	case Release:
+		if !(s.Planned && ev.Cas && ev.Decision && ev.Members && ev.Accepted) {
+			return s, false
+		}
+		return s, true
+	case Resolve:
+		if !(s.Planned && ev.Cas && ev.Fresh && ev.Covered && ev.Published && ev.Git) {
+			return s, false
+		}
+		return s, true
+	case Run:
+		if ev.At > uint64(p.MaxBatch) {
+			return s, false
+		}
+		t0 := ev.At < s.Count
+		if ev.At >= uint64(len(s.Closed)) {
+			return s, false
+		}
+		t1 := !s.Closed[ev.At]
+		t2 := t0 && t1
+		if !(s.Planned && t2) {
+			return s, false
+		}
+		next := s
+		if ev.At >= uint64(len(s.Touched)) {
+			return s, false
+		}
+		t3 := slices.Clone(s.Touched)
+		t3[ev.At] = true
+		if uint64(len(t3)) != uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Touched = t3
+		return next, true
+	case Advance:
+		if ev.At > uint64(p.MaxBatch) {
+			return s, false
+		}
+		t0 := ev.At < s.Count
+		if ev.At >= uint64(len(s.Closed)) {
+			return s, false
+		}
+		t1 := !s.Closed[ev.At]
+		t2 := t0 && t1
+		t3 := ev.Revision && ev.Target && ev.NoSuccessor && ev.Attribution && ev.Settled && ev.Dispositions
+		t4 := t2 && t3
+		if !(s.Planned && t4) {
+			return s, false
+		}
+		next := s
+		if ev.At >= uint64(len(s.Touched)) {
+			return s, false
+		}
+		t5 := slices.Clone(s.Touched)
+		t5[ev.At] = true
+		if uint64(len(t5)) != uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Touched = t5
+		return next, true
+	case Aggregate:
+		if ev.At > uint64(p.MaxBatch) {
+			return s, false
+		}
+		if !(s.Planned && ev.At < s.Count && ev.Published && ev.Lineage && ev.Ledger) {
+			return s, false
+		}
+		return s, true
+	case Close:
+		if ev.At > uint64(p.MaxBatch) {
+			return s, false
+		}
+		t0 := ev.At < s.Count
+		if ev.At >= uint64(len(s.Closed)) {
+			return s, false
+		}
+		t1 := !s.Closed[ev.At]
+		t2 := t0 && t1
+		t3 := ev.Revision && ev.ViewHash && ev.Conclusions && ev.Git && ev.Current && ev.PreviousClosed && ev.Bound
+		t4 := t2 && t3
+		if !(s.Planned && t4) {
+			return s, false
+		}
+		next := s
+		if ev.At >= uint64(len(s.Closed)) {
+			return s, false
+		}
+		t5 := slices.Clone(s.Closed)
+		t5[ev.At] = true
+		if uint64(len(t5)) != uint64(p.MaxBatch) {
+			return s, false
+		}
+		next.Closed = t5
+		return next, true
 	}
-	if uint64(len(t31)) != uint64(p.MaxBatch) {
-		return s, false
-	}
-	next := s
-	next.Count = t26
-	next.Sealed = false
-	next.Closed = t28
-	next.Touched = t31
-	return next, true
-}
-
-func stepRelease(s State, ev Release, p Params) (State, bool) {
-	t0 := ev.Members && ev.Accepted
-	t1 := ev.Decision && t0
-	t2 := ev.Cas && t1
-	t3 := s.Planned && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResolve(s State, ev Resolve, p Params) (State, bool) {
-	t0 := ev.Published && ev.Git
-	t1 := ev.Covered && t0
-	t2 := ev.Fresh && t1
-	t3 := ev.Cas && t2
-	t4 := s.Planned && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRun(s State, ev Run, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxBatch) {
-		return s, false
-	}
-	t0 := ev.At < s.Count
-	if ev.At >= uint64(len(s.Closed)) {
-		return s, false
-	}
-	t1 := s.Closed[ev.At]
-	t2 := !t1
-	t3 := t0 && t2
-	t4 := s.Planned && t3
-	if !t4 {
-		return s, false
-	}
-	if ev.At >= uint64(len(s.Touched)) {
-		return s, false
-	}
-	t5 := slices.Clone(s.Touched)
-	t5[ev.At] = true
-	if uint64(len(t5)) != uint64(p.MaxBatch) {
-		return s, false
-	}
-	next := s
-	next.Touched = t5
-	return next, true
-}
-
-func stepAdvance(s State, ev Advance, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxBatch) {
-		return s, false
-	}
-	t0 := ev.At < s.Count
-	if ev.At >= uint64(len(s.Closed)) {
-		return s, false
-	}
-	t1 := s.Closed[ev.At]
-	t2 := !t1
-	t3 := t0 && t2
-	t4 := ev.Settled && ev.Dispositions
-	t5 := ev.Attribution && t4
-	t6 := ev.NoSuccessor && t5
-	t7 := ev.Target && t6
-	t8 := ev.Revision && t7
-	t9 := t3 && t8
-	t10 := s.Planned && t9
-	if !t10 {
-		return s, false
-	}
-	if ev.At >= uint64(len(s.Touched)) {
-		return s, false
-	}
-	t11 := slices.Clone(s.Touched)
-	t11[ev.At] = true
-	if uint64(len(t11)) != uint64(p.MaxBatch) {
-		return s, false
-	}
-	next := s
-	next.Touched = t11
-	return next, true
-}
-
-func stepAggregate(s State, ev Aggregate, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxBatch) {
-		return s, false
-	}
-	t0 := ev.At < s.Count
-	t1 := ev.Lineage && ev.Ledger
-	t2 := ev.Published && t1
-	t3 := t0 && t2
-	t4 := s.Planned && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepClose(s State, ev Close, p Params) (State, bool) {
-	if ev.At > uint64(p.MaxBatch) {
-		return s, false
-	}
-	t0 := ev.At < s.Count
-	if ev.At >= uint64(len(s.Closed)) {
-		return s, false
-	}
-	t1 := s.Closed[ev.At]
-	t2 := !t1
-	t3 := t0 && t2
-	t4 := ev.PreviousClosed && ev.Bound
-	t5 := ev.Current && t4
-	t6 := ev.Git && t5
-	t7 := ev.Conclusions && t6
-	t8 := ev.ViewHash && t7
-	t9 := ev.Revision && t8
-	t10 := t3 && t9
-	t11 := s.Planned && t10
-	if !t11 {
-		return s, false
-	}
-	if ev.At >= uint64(len(s.Closed)) {
-		return s, false
-	}
-	t12 := slices.Clone(s.Closed)
-	t12[ev.At] = true
-	if uint64(len(t12)) != uint64(p.MaxBatch) {
-		return s, false
-	}
-	next := s
-	next.Closed = t12
-	return next, true
+	return s, false
 }
 
 // AllClosed evaluates the allClosed query; ok is false when it is undefined.
@@ -759,12 +511,9 @@ func AllClosed(s State, p Params) (result bool, ok bool) {
 		if t1 >= uint64(len(s.Closed)) {
 			return result, false
 		}
-		t2 := s.Closed[t1]
-		t3 := !t2
-		t0 = t0 || t3
+		t0 = t0 || !s.Closed[t1]
 	}
-	t4 := !t0
-	return t4, true
+	return !t0, true
 }
 
 // Untouched evaluates the untouched query.
@@ -775,8 +524,7 @@ func Untouched(s State, p Params) bool {
 			t0[t1] = false
 		}
 	}
-	t2 := slices.Equal(s.Touched, t0)
-	return t2
+	return slices.Equal(s.Touched, t0)
 }
 
 // AnyClosed evaluates the anyClosed query.
@@ -787,6 +535,5 @@ func AnyClosed(s State, p Params) bool {
 			t0[t1] = false
 		}
 	}
-	t2 := !slices.Equal(s.Closed, t0)
-	return t2
+	return !slices.Equal(s.Closed, t0)
 }

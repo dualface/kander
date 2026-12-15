@@ -15,81 +15,68 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: false, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: false, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: false, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: false, RunDirExists: true, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: false},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: false, ReceiptPresent: true},
-	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: false},
+	SettleBackupEntry{}, SettleBackupEntry{ReceiptPresent: true}, SettleBackupEntry{RunDirExists: true},
+	SettleBackupEntry{RunDirExists: true, ReceiptPresent: true}, SettleBackupEntry{RunFileExists: true},
+	SettleBackupEntry{RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{RunFileExists: true, RunDirExists: true},
+	SettleBackupEntry{RunFileExists: true, RunDirExists: true, ReceiptPresent: true}, SettleBackupEntry{IsLink: true},
+	SettleBackupEntry{IsLink: true, ReceiptPresent: true}, SettleBackupEntry{IsLink: true, RunDirExists: true},
+	SettleBackupEntry{IsLink: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsLink: true, RunFileExists: true},
+	SettleBackupEntry{IsLink: true, RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsLink: true, RunFileExists: true, RunDirExists: true},
+	SettleBackupEntry{IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true}, SettleBackupEntry{IsRegularFile: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true, RunDirExists: true},
+	SettleBackupEntry{IsRegularFile: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true, RunFileExists: true},
+	SettleBackupEntry{IsRegularFile: true, RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true, RunFileExists: true, RunDirExists: true},
+	SettleBackupEntry{IsRegularFile: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true, RunDirExists: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true, RunFileExists: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true, RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: true},
+	SettleBackupEntry{IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true}, SettleBackupEntry{ValidRunID: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, RunDirExists: true},
+	SettleBackupEntry{ValidRunID: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, RunFileExists: true},
+	SettleBackupEntry{ValidRunID: true, RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, RunFileExists: true, RunDirExists: true},
+	SettleBackupEntry{ValidRunID: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true, RunDirExists: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true, RunFileExists: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true, RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true, RunFileExists: true, RunDirExists: true},
+	SettleBackupEntry{ValidRunID: true, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, RunDirExists: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, RunFileExists: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, RunFileExists: true, RunDirExists: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunDirExists: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunDirExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: true, ReceiptPresent: true},
+	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: true},
 	SettleBackupEntry{ValidRunID: true, IsRegularFile: true, IsLink: true, RunFileExists: true, RunDirExists: true, ReceiptPresent: true},
-	StuckReadGate{IsStuck: false, RunRead: false},
-	StuckReadGate{IsStuck: false, RunRead: true},
-	StuckReadGate{IsStuck: true, RunRead: false},
-	StuckReadGate{IsStuck: true, RunRead: true},
-	GroupControlGate{ValidGroupName: false, ReservedPrefix: false, CheckpointEligible: false},
-	GroupControlGate{ValidGroupName: false, ReservedPrefix: false, CheckpointEligible: true},
-	GroupControlGate{ValidGroupName: false, ReservedPrefix: true, CheckpointEligible: false},
-	GroupControlGate{ValidGroupName: false, ReservedPrefix: true, CheckpointEligible: true},
-	GroupControlGate{ValidGroupName: true, ReservedPrefix: false, CheckpointEligible: false},
-	GroupControlGate{ValidGroupName: true, ReservedPrefix: false, CheckpointEligible: true},
-	GroupControlGate{ValidGroupName: true, ReservedPrefix: true, CheckpointEligible: false},
+	StuckReadGate{}, StuckReadGate{RunRead: true}, StuckReadGate{IsStuck: true},
+	StuckReadGate{IsStuck: true, RunRead: true}, GroupControlGate{}, GroupControlGate{CheckpointEligible: true},
+	GroupControlGate{ReservedPrefix: true}, GroupControlGate{ReservedPrefix: true, CheckpointEligible: true},
+	GroupControlGate{ValidGroupName: true}, GroupControlGate{ValidGroupName: true, CheckpointEligible: true},
+	GroupControlGate{ValidGroupName: true, ReservedPrefix: true},
 	GroupControlGate{ValidGroupName: true, ReservedPrefix: true, CheckpointEligible: true},
 }
 
@@ -117,31 +104,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryBlocksClearIntent(s State, p Params) string {
-	return vectortest.Bool(BlocksClearIntent(s, p))
-}
-
-func encodeQueryKeepsRunStuck(s State, p Params) string {
-	return vectortest.Bool(KeepsRunStuck(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"blocksClearIntent", encodeQueryBlocksClearIntent(s, p),
-		"keepsRunStuck", encodeQueryKeepsRunStuck(s, p),
+		"blocksClearIntent", vectortest.Bool(BlocksClearIntent(s, p)),
+		"keepsRunStuck", vectortest.Bool(KeepsRunStuck(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "archivepruneguards"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "archivepruneguards", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

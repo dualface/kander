@@ -19,36 +19,17 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Claim{At: 0, Owner: true, Decision: false, Released: false, Chain: true},
-	Claim{At: 1, Owner: true, Decision: false, Released: false, Chain: true},
-	Claim{At: 0, Owner: false, Decision: false, Released: false, Chain: true},
-	Claim{At: 0, Owner: true, Decision: true, Released: false, Chain: true},
-	Start{At: 0, Chain: true},
-	Start{At: 2, Chain: true},
-	Start{At: 0, Chain: false},
-	Reclaim{At: 2, Decision: true, Proof: true},
-	Reclaim{At: 2, Decision: false, Proof: true},
-	Recover{At: 1, Unbound: true, Cas: true},
-	Recover{At: 2, Unbound: true, Cas: true},
-	Relocate{At: 1, To: ColReview},
-	Relocate{At: 2, To: ColWorking},
-	Relocate{At: 1, To: ColClosed},
-	Relocate{At: 0, To: ColTodo},
-	Write{At: 1},
-	Confirm{Fence: 1, Match: true, Session: false},
-	Confirm{Fence: 1, Match: true, Session: true},
-	Confirm{Fence: 2, Match: true, Session: false},
-	Unresolve{Fence: 1, At: 1, Launcher: true, Window: true},
-	Unresolve{Fence: 1, At: 0, Launcher: true, Window: false},
-	Adopt{Fence: 1, Decision: true, Identity: true},
-	Takeover{Fence: 1, Decision: true, Changes: true},
-	Takeover{Fence: 1, Decision: false, Changes: false},
-	Rollback{Fence: 1, At: 1, Launcher: true, ToTodo: true, RestoredKind: KindNone, RestoredStatus: StatusNone},
-	Rollback{Fence: 2, At: 2, Launcher: true, ToTodo: false, RestoredKind: KindClaim, RestoredStatus: StatusRunning},
-	Field{Fence: 1, Text: true},
-	Field{Fence: 2, Text: false},
-	Restore{At: 1, Same: true, Changed: true},
-	Restore{At: 1, Same: false, Changed: true},
+	Claim{Owner: true, Chain: true}, Claim{At: 1, Owner: true, Chain: true}, Claim{Chain: true},
+	Claim{Owner: true, Decision: true, Chain: true}, Start{Chain: true}, Start{At: 2, Chain: true}, Start{},
+	Reclaim{At: 2, Decision: true, Proof: true}, Reclaim{At: 2, Proof: true}, Recover{At: 1, Unbound: true, Cas: true},
+	Recover{At: 2, Unbound: true, Cas: true}, Relocate{At: 1, To: ColReview}, Relocate{At: 2, To: ColWorking},
+	Relocate{At: 1, To: ColClosed}, Relocate{}, Write{At: 1}, Confirm{Fence: 1, Match: true},
+	Confirm{Fence: 1, Match: true, Session: true}, Confirm{Fence: 2, Match: true},
+	Unresolve{Fence: 1, At: 1, Launcher: true, Window: true}, Unresolve{Fence: 1, Launcher: true},
+	Adopt{Fence: 1, Decision: true, Identity: true}, Takeover{Fence: 1, Decision: true, Changes: true}, Takeover{Fence: 1},
+	Rollback{Fence: 1, At: 1, Launcher: true, ToTodo: true},
+	Rollback{Fence: 2, At: 2, Launcher: true, RestoredKind: KindClaim, RestoredStatus: StatusRunning},
+	Field{Fence: 1, Text: true}, Field{Fence: 2}, Restore{At: 1, Same: true, Changed: true}, Restore{At: 1, Changed: true},
 }
 
 func encodeParams(p Params) string {
@@ -103,31 +84,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryEnded(s State, p Params) string {
-	return vectortest.Bool(Ended(s, p))
-}
-
-func encodeQueryStartUnfinished(s State, p Params) string {
-	return vectortest.Bool(StartUnfinished(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"ended", encodeQueryEnded(s, p),
-		"startUnfinished", encodeQueryStartUnfinished(s, p),
+		"ended", vectortest.Bool(Ended(s, p)),
+		"startUnfinished", vectortest.Bool(StartUnfinished(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "executionledger"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "executionledger", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

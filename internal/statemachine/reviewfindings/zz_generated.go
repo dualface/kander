@@ -88,188 +88,78 @@ func (Assign) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Opened = false
-	s.Schema = SchemaLegacy
-	s.Structured = false
-	s.Fenced = false
-	s.Interp = false
-	s.Legacy = false
-	s.Assigned = false
-	s.Closed = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Open:
-		return stepOpen(s, ev, p)
+		if ev.ToSchema >= SchemaCount {
+			return s, false
+		}
+		if !(!s.Opened && ev.Consumable && (!ev.Structured || ev.Fenced)) {
+			return s, false
+		}
+		next := s
+		next.Opened = true
+		next.Schema = ev.ToSchema
+		next.Structured = ev.Structured
+		next.Fenced = ev.Fenced
+		return next, true
 	case Close:
-		return stepClose(s, ev, p)
+		if !(s.Opened && !s.Closed) {
+			return s, false
+		}
+		next := s
+		next.Closed = true
+		return next, true
 	case Interpret:
-		return stepInterpret(s, ev, p)
+		if !(s.Opened && s.Schema == SchemaReceiver && ev.Valid && (s.Interp && ev.Same && ev.Lineage || !s.Interp && !s.Closed && !s.Structured && ev.Lineage)) {
+			return s, false
+		}
+		next := s
+		next.Interp = true
+		return next, true
 	case MapLegacy:
-		return stepMapLegacy(s, ev, p)
+		if !(s.Opened && !s.Closed && s.Schema == SchemaLegacy && ev.Valid && !s.Fenced && ev.Lineage && (!s.Legacy || ev.Same)) {
+			return s, false
+		}
+		next := s
+		next.Legacy = true
+		return next, true
 	case Assign:
-		return stepAssign(s, ev, p)
+		if !(s.Opened && !s.Closed && (s.Schema == SchemaReceiver && (s.Interp || s.Structured) || s.Schema == SchemaReport && s.Structured || s.Schema == SchemaLegacy && (s.Structured || s.Legacy)) && ev.Provenance && ev.Lineage && ev.Covers && ev.Members && ev.Active && ev.Owners && (!s.Assigned || ev.Same)) {
+			return s, false
+		}
+		next := s
+		next.Assigned = true
+		return next, true
 	}
 	return s, false
 }
 
-func stepOpen(s State, ev Open, p Params) (State, bool) {
-	if ev.ToSchema >= SchemaCount {
-		return s, false
-	}
-	t0 := !s.Opened
-	t1 := !ev.Structured
-	t2 := t1 || ev.Fenced
-	t3 := ev.Consumable && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Opened = true
-	next.Schema = ev.ToSchema
-	next.Structured = ev.Structured
-	next.Fenced = ev.Fenced
-	return next, true
-}
-
-func stepClose(s State, ev Close, p Params) (State, bool) {
-	t0 := !s.Closed
-	t1 := s.Opened && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Closed = true
-	return next, true
-}
-
-func stepInterpret(s State, ev Interpret, p Params) (State, bool) {
-	t0 := s.Schema == SchemaReceiver
-	t1 := ev.Same && ev.Lineage
-	t2 := s.Interp && t1
-	t3 := !s.Interp
-	t4 := !s.Closed
-	t5 := !s.Structured
-	t6 := t5 && ev.Lineage
-	t7 := t4 && t6
-	t8 := t3 && t7
-	t9 := t2 || t8
-	t10 := ev.Valid && t9
-	t11 := t0 && t10
-	t12 := s.Opened && t11
-	if !t12 {
-		return s, false
-	}
-	next := s
-	next.Interp = true
-	return next, true
-}
-
-func stepMapLegacy(s State, ev MapLegacy, p Params) (State, bool) {
-	t0 := !s.Closed
-	t1 := s.Opened && t0
-	t2 := s.Schema == SchemaLegacy
-	t3 := !s.Fenced
-	t4 := !s.Legacy
-	t5 := t4 || ev.Same
-	t6 := ev.Lineage && t5
-	t7 := t3 && t6
-	t8 := ev.Valid && t7
-	t9 := t2 && t8
-	t10 := t1 && t9
-	if !t10 {
-		return s, false
-	}
-	next := s
-	next.Legacy = true
-	return next, true
-}
-
-func stepAssign(s State, ev Assign, p Params) (State, bool) {
-	t0 := !s.Closed
-	t1 := s.Opened && t0
-	t2 := s.Schema == SchemaReceiver
-	t3 := s.Interp || s.Structured
-	t4 := t2 && t3
-	t5 := s.Schema == SchemaReport
-	t6 := t5 && s.Structured
-	t7 := s.Schema == SchemaLegacy
-	t8 := s.Structured || s.Legacy
-	t9 := t7 && t8
-	t10 := t6 || t9
-	t11 := t4 || t10
-	t12 := s.Opened && t11
-	t13 := !s.Assigned
-	t14 := t13 || ev.Same
-	t15 := ev.Owners && t14
-	t16 := ev.Active && t15
-	t17 := ev.Members && t16
-	t18 := ev.Covers && t17
-	t19 := ev.Lineage && t18
-	t20 := ev.Provenance && t19
-	t21 := t12 && t20
-	t22 := t1 && t21
-	if !t22 {
-		return s, false
-	}
-	next := s
-	next.Assigned = true
-	return next, true
-}
-
 // Available evaluates the available query.
 func Available(s State, p Params) bool {
-	t0 := s.Schema == SchemaReceiver
-	t1 := s.Interp || s.Structured
-	t2 := t0 && t1
-	t3 := s.Schema == SchemaReport
-	t4 := t3 && s.Structured
-	t5 := s.Schema == SchemaLegacy
-	t6 := s.Structured || s.Legacy
-	t7 := t5 && t6
-	t8 := t4 || t7
-	t9 := t2 || t8
-	t10 := s.Opened && t9
-	return t10
+	return s.Opened && (s.Schema == SchemaReceiver && (s.Interp || s.Structured) || s.Schema == SchemaReport && s.Structured || s.Schema == SchemaLegacy && (s.Structured || s.Legacy))
 }
 
 // Pending evaluates the pending query.
 func Pending(s State, p Params) bool {
-	t0 := s.Schema == SchemaReceiver
-	t1 := !s.Interp
-	t2 := !s.Structured
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.Opened && t4
-	return t5
+	return s.Opened && s.Schema == SchemaReceiver && !s.Interp && !s.Structured
 }
 
 // Writable evaluates the writable query.
 func Writable(s State, p Params) bool {
-	t0 := !s.Closed
-	t1 := s.Opened && t0
-	return t1
+	return s.Opened && !s.Closed
 }
 
 // InterpWritable evaluates the interpWritable query.
 func InterpWritable(s State, p Params) bool {
-	t0 := s.Schema == SchemaReceiver
-	t1 := !s.Structured
-	t2 := !s.Interp
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.Opened && t4
-	return t5
+	return s.Opened && s.Schema == SchemaReceiver && !s.Structured && !s.Interp
 }
 
 // LegacySchema evaluates the legacySchema query.
 func LegacySchema(s State, p Params) bool {
-	t0 := s.Schema == SchemaLegacy
-	t1 := s.Opened && t0
-	return t1
+	return s.Opened && s.Schema == SchemaLegacy
 }

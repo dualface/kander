@@ -19,33 +19,19 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	BeginHeartbeat{NameUsedByOther: true, SameWorker: false, InPrunedRecent: false, PrunedCount: 0},
-	BeginHeartbeat{NameUsedByOther: true, SameWorker: true, InPrunedRecent: true, PrunedCount: 1},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: false, InPrunedRecent: false, PrunedCount: 0},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: true, InPrunedRecent: false, PrunedCount: 0},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: false, InPrunedRecent: true, PrunedCount: 0},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: false, InPrunedRecent: false, PrunedCount: 1},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: false, InPrunedRecent: true, PrunedCount: 1},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: true, InPrunedRecent: true, PrunedCount: 1},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: false, InPrunedRecent: false, PrunedCount: 2},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: false, InPrunedRecent: true, PrunedCount: 2},
-	BeginHeartbeat{NameUsedByOther: false, SameWorker: false, InPrunedRecent: false, PrunedCount: 3},
-	CommitWrite{},
-	RollbackWrite{},
-	PruneEntry{ElapsedLtWindow: true},
-	PruneEntry{ElapsedLtWindow: false},
-	EvictOrder{TimeCmp: TimeOrderLt, IdLt: false},
-	EvictOrder{TimeCmp: TimeOrderLt, IdLt: true},
-	EvictOrder{TimeCmp: TimeOrderEq, IdLt: false},
-	EvictOrder{TimeCmp: TimeOrderEq, IdLt: true},
-	EvictOrder{TimeCmp: TimeOrderGt, IdLt: false},
-	EvictOrder{TimeCmp: TimeOrderGt, IdLt: true},
-	ViewStatus{LastLtWindow: true, ConflictPresent: false, ConflictLtWindow: false},
-	ViewStatus{LastLtWindow: true, ConflictPresent: false, ConflictLtWindow: true},
+	BeginHeartbeat{NameUsedByOther: true},
+	BeginHeartbeat{NameUsedByOther: true, SameWorker: true, InPrunedRecent: true, PrunedCount: 1}, BeginHeartbeat{},
+	BeginHeartbeat{SameWorker: true}, BeginHeartbeat{InPrunedRecent: true}, BeginHeartbeat{PrunedCount: 1},
+	BeginHeartbeat{InPrunedRecent: true, PrunedCount: 1},
+	BeginHeartbeat{SameWorker: true, InPrunedRecent: true, PrunedCount: 1}, BeginHeartbeat{PrunedCount: 2},
+	BeginHeartbeat{InPrunedRecent: true, PrunedCount: 2}, BeginHeartbeat{PrunedCount: 3}, CommitWrite{}, RollbackWrite{},
+	PruneEntry{ElapsedLtWindow: true}, PruneEntry{}, EvictOrder{}, EvictOrder{IdLt: true},
+	EvictOrder{TimeCmp: TimeOrderEq}, EvictOrder{TimeCmp: TimeOrderEq, IdLt: true}, EvictOrder{TimeCmp: TimeOrderGt},
+	EvictOrder{TimeCmp: TimeOrderGt, IdLt: true}, ViewStatus{LastLtWindow: true},
+	ViewStatus{LastLtWindow: true, ConflictLtWindow: true},
 	ViewStatus{LastLtWindow: true, ConflictPresent: true, ConflictLtWindow: true},
-	ViewStatus{LastLtWindow: true, ConflictPresent: true, ConflictLtWindow: false},
-	ViewStatus{LastLtWindow: false, ConflictPresent: false, ConflictLtWindow: false},
-	ViewStatus{LastLtWindow: false, ConflictPresent: true, ConflictLtWindow: true},
+	ViewStatus{LastLtWindow: true, ConflictPresent: true}, ViewStatus{},
+	ViewStatus{ConflictPresent: true, ConflictLtWindow: true},
 }
 
 func encodeParams(p Params) string {
@@ -87,46 +73,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsPending(s State, p Params) string {
-	return vectortest.Bool(IsPending(s, p))
-}
-
-func encodeQueryIsRegistered(s State, p Params) string {
-	return vectortest.Bool(IsRegistered(s, p))
-}
-
-func encodeQueryIsConflictTriggered(s State, p Params) string {
-	return vectortest.Bool(IsConflictTriggered(s, p))
-}
-
-func encodeQueryIsOnline(s State, p Params) string {
-	return vectortest.Bool(IsOnline(s, p))
-}
-
-func encodeQueryIsConflictVisible(s State, p Params) string {
-	return vectortest.Bool(IsConflictVisible(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isPending", encodeQueryIsPending(s, p),
-		"isRegistered", encodeQueryIsRegistered(s, p),
-		"isConflictTriggered", encodeQueryIsConflictTriggered(s, p),
-		"isOnline", encodeQueryIsOnline(s, p),
-		"isConflictVisible", encodeQueryIsConflictVisible(s, p),
+		"isPending", vectortest.Bool(IsPending(s, p)),
+		"isRegistered", vectortest.Bool(IsRegistered(s, p)),
+		"isConflictTriggered", vectortest.Bool(IsConflictTriggered(s, p)),
+		"isOnline", vectortest.Bool(IsOnline(s, p)),
+		"isConflictVisible", vectortest.Bool(IsConflictVisible(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "hostregistry"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "hostregistry", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

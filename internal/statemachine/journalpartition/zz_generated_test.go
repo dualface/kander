@@ -17,22 +17,11 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Prepare{Legacy: false},
-	Prepare{Legacy: true},
-	StageMigration{},
-	ClearMigration{},
-	MarkCommitted{},
-	FinishCommitRename{},
-	PartitionWindowAllowed{Maintenance: false, ActiveCards: true},
-	PartitionWindowAllowed{Maintenance: true, ActiveCards: true},
-	PartitionWindowAllowed{Maintenance: false, ActiveCards: false},
-	PartitionMove{},
-	RequirePublished{NameValid: true, RecordValid: true},
-	RequirePublished{NameValid: false, RecordValid: true},
-	RequirePublished{NameValid: true, RecordValid: false},
-	Prune{StagingValid: true, WithinRetention: false},
-	Prune{StagingValid: true, WithinRetention: true},
-	Prune{StagingValid: false, WithinRetention: false},
+	Prepare{}, Prepare{Legacy: true}, StageMigration{}, ClearMigration{}, MarkCommitted{}, FinishCommitRename{},
+	PartitionWindowAllowed{ActiveCards: true}, PartitionWindowAllowed{Maintenance: true, ActiveCards: true},
+	PartitionWindowAllowed{}, PartitionMove{}, RequirePublished{NameValid: true, RecordValid: true},
+	RequirePublished{RecordValid: true}, RequirePublished{NameValid: true}, Prune{StagingValid: true},
+	Prune{StagingValid: true, WithinRetention: true}, Prune{},
 }
 
 func encodeParams(p Params) string {
@@ -71,46 +60,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryClassifyPending(s State, p Params) string {
-	return vectortest.Str(pendingKindNames[ClassifyPending(s, p)])
-}
-
-func encodeQueryIsLegacy(s State, p Params) string {
-	return vectortest.Bool(IsLegacy(s, p))
-}
-
-func encodeQueryIsPrepared(s State, p Params) string {
-	return vectortest.Bool(IsPrepared(s, p))
-}
-
-func encodeQueryIsProtectedFromPrune(s State, p Params) string {
-	return vectortest.Bool(IsProtectedFromPrune(s, p))
-}
-
-func encodeQueryPublishedVisible(s State, p Params) string {
-	return vectortest.Bool(PublishedVisible(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"classifyPending", encodeQueryClassifyPending(s, p),
-		"isLegacy", encodeQueryIsLegacy(s, p),
-		"isPrepared", encodeQueryIsPrepared(s, p),
-		"isProtectedFromPrune", encodeQueryIsProtectedFromPrune(s, p),
-		"publishedVisible", encodeQueryPublishedVisible(s, p),
+		"classifyPending", vectortest.Str(pendingKindNames[ClassifyPending(s, p)]),
+		"isLegacy", vectortest.Bool(IsLegacy(s, p)),
+		"isPrepared", vectortest.Bool(IsPrepared(s, p)),
+		"isProtectedFromPrune", vectortest.Bool(IsProtectedFromPrune(s, p)),
+		"publishedVisible", vectortest.Bool(PublishedVisible(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "journalpartition"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "journalpartition", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

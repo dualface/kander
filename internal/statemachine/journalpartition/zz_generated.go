@@ -110,233 +110,122 @@ func (Prune) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Slot = SlotAbsent
-	s.StagedMigration = false
-	s.Published = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if !(s.Slot == SlotAbsent) {
+			return s, false
+		}
+		next := s
+		if ev.Legacy {
+			next.Slot = SlotLegacyPrepared
+		} else {
+			next.Slot = SlotPendingPrepared
+		}
+		next.Published = false
+		return next, true
 	case StageMigration:
-		return stepStageMigration(s, ev, p)
+		if !(s.Slot != SlotAbsent && s.Slot != SlotPruned && !s.StagedMigration) {
+			return s, false
+		}
+		next := s
+		next.StagedMigration = true
+		return next, true
 	case ClearMigration:
-		return stepClearMigration(s, ev, p)
+		if !s.StagedMigration {
+			return s, false
+		}
+		next := s
+		next.StagedMigration = false
+		return next, true
 	case MarkCommitted:
-		return stepMarkCommitted(s, ev, p)
+		if !(s.Slot == SlotLegacyPrepared || s.Slot == SlotPendingPrepared) {
+			return s, false
+		}
+		next := s
+		if s.Slot == SlotLegacyPrepared {
+			next.Slot = SlotLegacyCommitted
+		} else {
+			next.Slot = SlotPendingCommitted
+		}
+		next.Published = true
+		return next, true
 	case FinishCommitRename:
-		return stepFinishCommitRename(s, ev, p)
+		if !(s.Slot == SlotLegacyCommitted || s.Slot == SlotPendingCommitted) {
+			return s, false
+		}
+		next := s
+		next.Slot = SlotCommitted
+		next.Published = true
+		return next, true
 	case PartitionWindowAllowed:
-		return stepPartitionWindowAllowed(s, ev, p)
+		if (s.Slot == SlotLegacyPrepared || s.Slot == SlotLegacyCommitted) && !ev.Maintenance && ev.ActiveCards {
+			return s, false
+		}
+		return s, true
 	case PartitionMove:
-		return stepPartitionMove(s, ev, p)
+		if !(s.Slot == SlotLegacyPrepared || s.Slot == SlotLegacyCommitted || s.Slot == SlotPendingCommitted) {
+			return s, false
+		}
+		next := s
+		if s.Slot == SlotLegacyPrepared {
+			next.Slot = SlotPendingPrepared
+		} else {
+			next.Slot = SlotCommitted
+		}
+		if s.Slot == SlotLegacyPrepared {
+			next.Published = false
+		} else {
+			next.Published = true
+		}
+		return next, true
 	case RequirePublished:
-		return stepRequirePublished(s, ev, p)
+		if !(ev.NameValid && ev.RecordValid && !(s.Slot == SlotLegacyPrepared || s.Slot == SlotPendingPrepared)) {
+			return s, false
+		}
+		return s, true
 	case Prune:
-		return stepPrune(s, ev, p)
+		if !(ev.StagingValid && !ev.WithinRetention && s.Slot == SlotCommitted && !s.StagedMigration) {
+			return s, false
+		}
+		next := s
+		next.Slot = SlotPruned
+		return next, true
 	}
 	return s, false
 }
 
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	t0 := s.Slot == SlotAbsent
-	if !t0 {
-		return s, false
-	}
-	var t1 Slot
-	if ev.Legacy {
-		t1 = SlotLegacyPrepared
-	} else {
-		t1 = SlotPendingPrepared
-	}
-	next := s
-	next.Slot = t1
-	next.Published = false
-	return next, true
-}
-
-func stepStageMigration(s State, ev StageMigration, p Params) (State, bool) {
-	t0 := s.Slot != SlotAbsent
-	t1 := s.Slot != SlotPruned
-	t2 := t0 && t1
-	t3 := !s.StagedMigration
-	t4 := t2 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.StagedMigration = true
-	return next, true
-}
-
-func stepClearMigration(s State, ev ClearMigration, p Params) (State, bool) {
-	if !s.StagedMigration {
-		return s, false
-	}
-	next := s
-	next.StagedMigration = false
-	return next, true
-}
-
-func stepMarkCommitted(s State, ev MarkCommitted, p Params) (State, bool) {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotPendingPrepared
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	t3 := s.Slot == SlotLegacyPrepared
-	var t4 Slot
-	if t3 {
-		t4 = SlotLegacyCommitted
-	} else {
-		t4 = SlotPendingCommitted
-	}
-	next := s
-	next.Slot = t4
-	next.Published = true
-	return next, true
-}
-
-func stepFinishCommitRename(s State, ev FinishCommitRename, p Params) (State, bool) {
-	t0 := s.Slot == SlotLegacyCommitted
-	t1 := s.Slot == SlotPendingCommitted
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Slot = SlotCommitted
-	next.Published = true
-	return next, true
-}
-
-func stepPartitionWindowAllowed(s State, ev PartitionWindowAllowed, p Params) (State, bool) {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotLegacyCommitted
-	t2 := t0 || t1
-	t3 := !ev.Maintenance
-	t4 := t3 && ev.ActiveCards
-	t5 := t2 && t4
-	t6 := !t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPartitionMove(s State, ev PartitionMove, p Params) (State, bool) {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotLegacyCommitted
-	t2 := s.Slot == SlotPendingCommitted
-	t3 := t1 || t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	t5 := s.Slot == SlotLegacyPrepared
-	var t6 Slot
-	if t5 {
-		t6 = SlotPendingPrepared
-	} else {
-		t6 = SlotCommitted
-	}
-	t7 := s.Slot == SlotLegacyPrepared
-	var t8 bool
-	if t7 {
-		t8 = false
-	} else {
-		t8 = true
-	}
-	next := s
-	next.Slot = t6
-	next.Published = t8
-	return next, true
-}
-
-func stepRequirePublished(s State, ev RequirePublished, p Params) (State, bool) {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotPendingPrepared
-	t2 := t0 || t1
-	t3 := !t2
-	t4 := ev.RecordValid && t3
-	t5 := ev.NameValid && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPrune(s State, ev Prune, p Params) (State, bool) {
-	t0 := !ev.WithinRetention
-	t1 := s.Slot == SlotCommitted
-	t2 := !s.StagedMigration
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := ev.StagingValid && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Slot = SlotPruned
-	return next, true
-}
-
 // ClassifyPending evaluates the classifyPending query.
 func ClassifyPending(s State, p Params) PendingKind {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotPendingPrepared
-	t2 := t0 || t1
-	var t3 PendingKind
-	if t2 {
-		t3 = PendingKindPrepared
+	if s.Slot == SlotLegacyPrepared || s.Slot == SlotPendingPrepared {
+		return PendingKindPrepared
+	} else if s.Slot == SlotPendingCommitted {
+		return PendingKindUnpartitioned
 	} else {
-		t4 := s.Slot == SlotPendingCommitted
-		var t5 PendingKind
-		if t4 {
-			t5 = PendingKindUnpartitioned
-		} else {
-			t5 = PendingKindNone
-		}
-		t3 = t5
+		return PendingKindNone
 	}
-	return t3
 }
 
 // IsLegacy evaluates the isLegacy query.
 func IsLegacy(s State, p Params) bool {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotLegacyCommitted
-	t2 := t0 || t1
-	return t2
+	return s.Slot == SlotLegacyPrepared || s.Slot == SlotLegacyCommitted
 }
 
 // IsPrepared evaluates the isPrepared query.
 func IsPrepared(s State, p Params) bool {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotPendingPrepared
-	t2 := t0 || t1
-	return t2
+	return s.Slot == SlotLegacyPrepared || s.Slot == SlotPendingPrepared
 }
 
 // IsProtectedFromPrune evaluates the isProtectedFromPrune query.
 func IsProtectedFromPrune(s State, p Params) bool {
-	t0 := s.Slot != SlotCommitted
-	t1 := t0 || s.StagedMigration
-	return t1
+	return s.Slot != SlotCommitted || s.StagedMigration
 }
 
 // PublishedVisible evaluates the publishedVisible query.
 func PublishedVisible(s State, p Params) bool {
-	t0 := s.Slot == SlotLegacyPrepared
-	t1 := s.Slot == SlotPendingPrepared
-	t2 := t0 || t1
-	t3 := !t2
-	return t3
+	return !(s.Slot == SlotLegacyPrepared || s.Slot == SlotPendingPrepared)
 }

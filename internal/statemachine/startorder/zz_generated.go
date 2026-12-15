@@ -114,230 +114,124 @@ func (Preempt) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.St = StNone
-	s.Bgen = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Create:
-		return stepCreate(s, ev, p)
+		if !(s.St == StNone) {
+			return s, false
+		}
+		next := s
+		next.St = StPending
+		return next, true
 	case Accept:
-		return stepAccept(s, ev, p)
+		if !(s.St == StPending && ev.Target) {
+			return s, false
+		}
+		next := s
+		next.St = StAccepted
+		return next, true
 	case Claim:
-		return stepClaim(s, ev, p)
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.St == StAccepted && s.Bgen == uint64(0) && ev.Target && ev.Task && ev.Gen != uint64(0)) {
+			return s, false
+		}
+		next := s
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.Bgen = ev.Gen
+		return next, true
 	case Confirm:
-		return stepConfirm(s, ev, p)
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.St == StAccepted && s.Bgen != uint64(0) && s.Bgen == ev.Gen) {
+			return s, false
+		}
+		next := s
+		next.St = StStarted
+		return next, true
 	case Rollback:
-		return stepRollback(s, ev, p)
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.St == StAccepted && s.Bgen != uint64(0) && s.Bgen == ev.Gen) {
+			return s, false
+		}
+		next := s
+		next.St = StFailed
+		return next, true
 	case Supersede:
-		return stepSupersede(s, ev, p)
+		if ev.Gen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.St == StAccepted && s.Bgen != uint64(0) && s.Bgen == ev.Gen) {
+			return s, false
+		}
+		next := s
+		next.St = StFailed
+		return next, true
 	case Fail:
-		return stepFail(s, ev, p)
+		if !(s.St == StAccepted && s.Bgen == uint64(0) && ev.Target) {
+			return s, false
+		}
+		next := s
+		next.St = StFailed
+		return next, true
 	case Cancel:
-		return stepCancel(s, ev, p)
+		if !(s.St == StPending || s.St == StAccepted && s.Bgen == uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.St = StCancelled
+		return next, true
 	case Expire:
-		return stepExpire(s, ev, p)
+		if !(s.St == StPending && ev.Due) {
+			return s, false
+		}
+		next := s
+		next.St = StExpired
+		return next, true
 	case HostLost:
-		return stepHostLost(s, ev, p)
+		if !(s.St == StAccepted && s.Bgen == uint64(0) && ev.Lost) {
+			return s, false
+		}
+		next := s
+		next.St = StFailed
+		return next, true
 	case Preempt:
-		return stepPreempt(s, ev, p)
+		if !((s.St == StPending || s.St == StAccepted) && s.Bgen == uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.St = StFailed
+		return next, true
 	}
 	return s, false
 }
 
-func stepCreate(s State, ev Create, p Params) (State, bool) {
-	t0 := s.St == StNone
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.St = StPending
-	return next, true
-}
-
-func stepAccept(s State, ev Accept, p Params) (State, bool) {
-	t0 := s.St == StPending
-	t1 := t0 && ev.Target
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.St = StAccepted
-	return next, true
-}
-
-func stepClaim(s State, ev Claim, p Params) (State, bool) {
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.St == StAccepted
-	t1 := s.Bgen == uint64(0)
-	t2 := ev.Gen != uint64(0)
-	t3 := ev.Task && t2
-	t4 := ev.Target && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	next := s
-	next.Bgen = ev.Gen
-	return next, true
-}
-
-func stepConfirm(s State, ev Confirm, p Params) (State, bool) {
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.St == StAccepted
-	t1 := s.Bgen != uint64(0)
-	t2 := s.Bgen == ev.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.St = StStarted
-	return next, true
-}
-
-func stepRollback(s State, ev Rollback, p Params) (State, bool) {
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.St == StAccepted
-	t1 := s.Bgen != uint64(0)
-	t2 := s.Bgen == ev.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.St = StFailed
-	return next, true
-}
-
-func stepSupersede(s State, ev Supersede, p Params) (State, bool) {
-	if ev.Gen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.St == StAccepted
-	t1 := s.Bgen != uint64(0)
-	t2 := s.Bgen == ev.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.St = StFailed
-	return next, true
-}
-
-func stepFail(s State, ev Fail, p Params) (State, bool) {
-	t0 := s.St == StAccepted
-	t1 := s.Bgen == uint64(0)
-	t2 := t1 && ev.Target
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.St = StFailed
-	return next, true
-}
-
-func stepCancel(s State, ev Cancel, p Params) (State, bool) {
-	t0 := s.St == StPending
-	t1 := s.St == StAccepted
-	t2 := s.Bgen == uint64(0)
-	t3 := t1 && t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.St = StCancelled
-	return next, true
-}
-
-func stepExpire(s State, ev Expire, p Params) (State, bool) {
-	t0 := s.St == StPending
-	t1 := t0 && ev.Due
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.St = StExpired
-	return next, true
-}
-
-func stepHostLost(s State, ev HostLost, p Params) (State, bool) {
-	t0 := s.St == StAccepted
-	t1 := s.Bgen == uint64(0)
-	t2 := t1 && ev.Lost
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.St = StFailed
-	return next, true
-}
-
-func stepPreempt(s State, ev Preempt, p Params) (State, bool) {
-	t0 := s.St == StPending
-	t1 := s.St == StAccepted
-	t2 := t0 || t1
-	t3 := s.Bgen == uint64(0)
-	t4 := t2 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.St = StFailed
-	return next, true
-}
-
 // Open evaluates the open query.
 func Open(s State, p Params) bool {
-	t0 := s.St == StPending
-	t1 := s.St == StAccepted
-	t2 := t0 || t1
-	return t2
+	return s.St == StPending || s.St == StAccepted
 }
 
 // Cancellable evaluates the cancellable query.
 func Cancellable(s State, p Params) bool {
-	t0 := s.St == StPending
-	t1 := s.St == StAccepted
-	t2 := s.Bgen == uint64(0)
-	t3 := t1 && t2
-	t4 := t0 || t3
-	return t4
+	return s.St == StPending || s.St == StAccepted && s.Bgen == uint64(0)
 }
 
 // RetryAccept evaluates the retryAccept query.
 func RetryAccept(s State, p Params) bool {
-	t0 := s.St == StAccepted
-	t1 := s.Bgen == uint64(0)
-	t2 := t0 && t1
-	return t2
+	return s.St == StAccepted && s.Bgen == uint64(0)
 }
 
 // RetryCancel evaluates the retryCancel query.
 func RetryCancel(s State, p Params) bool {
-	t0 := s.St == StCancelled
-	t1 := s.Bgen == uint64(0)
-	t2 := t0 && t1
-	return t2
+	return s.St == StCancelled && s.Bgen == uint64(0)
 }

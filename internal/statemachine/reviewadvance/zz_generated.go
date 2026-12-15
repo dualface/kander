@@ -64,79 +64,43 @@ func (AdvanceHistory) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case RevisionWrite:
-		return stepRevisionWrite(s, ev, p)
+		if ev.High > uint64(p.MaxWord) {
+			return s, false
+		}
+		if ev.Low > uint64(p.MaxWord) {
+			return s, false
+		}
+		if !(ev.High < uint64(p.MaxWord) || ev.Low < uint64(p.MaxWord)) {
+			return s, false
+		}
+		return s, true
 	case AdvanceTarget:
-		return stepAdvanceTarget(s, ev, p)
+		if !(ev.Previous && !ev.Unchanged && ev.Valid && ev.Reason) {
+			return s, false
+		}
+		return s, true
 	case MemberDelivery:
-		return stepMemberDelivery(s, ev, p)
+		if !(ev.ValidCommit && ev.Member) {
+			return s, false
+		}
+		return s, true
 	case ForeignAttribution:
-		return stepForeignAttribution(s, ev, p)
+		if !(ev.ValidCommit && ev.Reason) {
+			return s, false
+		}
+		return s, true
 	case AdvanceHistory:
-		return stepAdvanceHistory(s, ev, p)
+		if !(ev.MatchesTarget && ev.Reason) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepRevisionWrite(s State, ev RevisionWrite, p Params) (State, bool) {
-	if ev.High > uint64(p.MaxWord) {
-		return s, false
-	}
-	if ev.Low > uint64(p.MaxWord) {
-		return s, false
-	}
-	t0 := ev.High < uint64(p.MaxWord)
-	t1 := ev.Low < uint64(p.MaxWord)
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdvanceTarget(s State, ev AdvanceTarget, p Params) (State, bool) {
-	t0 := !ev.Unchanged
-	t1 := ev.Valid && ev.Reason
-	t2 := t0 && t1
-	t3 := ev.Previous && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMemberDelivery(s State, ev MemberDelivery, p Params) (State, bool) {
-	t0 := ev.ValidCommit && ev.Member
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepForeignAttribution(s State, ev ForeignAttribution, p Params) (State, bool) {
-	t0 := ev.ValidCommit && ev.Reason
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdvanceHistory(s State, ev AdvanceHistory, p Params) (State, bool) {
-	t0 := ev.MatchesTarget && ev.Reason
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

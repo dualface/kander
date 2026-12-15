@@ -106,12 +106,7 @@ func (FinishClean) isEvent() {}
 // Initial returns the initial state.
 func Initial(p Params) State {
 	var s State
-	s.Kind = RosterKindPublication
-	s.Verdict = RosterVerdictUnchecked
-	s.Phase = RemovePhaseIntact
-	s.HeadPresent = false
 	s.PartsPresent = true
-	s.DryRun = false
 	return s
 }
 
@@ -119,229 +114,128 @@ func Initial(p Params) State {
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Evaluate:
-		return stepEvaluate(s, ev, p)
+		if ev.Kind >= RosterKindCount {
+			return s, false
+		}
+		if !(s.Verdict == RosterVerdictUnchecked && s.Phase == RemovePhaseIntact) {
+			return s, false
+		}
+		next := s
+		next.Kind = ev.Kind
+		next.HeadPresent = ev.Kind == RosterKindIntegration && ev.HasHead
+		next.PartsPresent = true
+		next.Phase = RemovePhaseIntact
+		next.DryRun = ev.DryRun
+		if ev.ImportPend || ev.TxPending || ev.LockBusy {
+			next.Verdict = RosterVerdictStopped
+		} else if ev.Damaged {
+			next.Verdict = RosterVerdictKept
+		} else if ev.ActiveRef || !ev.AgeDue {
+			next.Verdict = RosterVerdictSkip
+		} else if ev.DryRun {
+			next.Verdict = RosterVerdictPlanDelete
+		} else {
+			next.Verdict = RosterVerdictDelete
+		}
+		return next, true
 	case RemoveHead:
-		return stepRemoveHead(s, ev, p)
+		if !(s.Verdict == RosterVerdictDelete && !s.DryRun && s.Kind == RosterKindIntegration && s.HeadPresent && s.PartsPresent) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.HeadPresent = false
+		} else {
+			next.HeadPresent = true
+		}
+		if ev.Ok {
+			next.Phase = RemovePhaseHeadGone
+		} else {
+			next.Phase = RemovePhaseIntact
+		}
+		if ev.Ok {
+			next.Verdict = RosterVerdictDelete
+		} else {
+			next.Verdict = RosterVerdictKept
+		}
+		return next, true
 	case RemoveParts:
-		return stepRemoveParts(s, ev, p)
+		if !(s.Verdict == RosterVerdictDelete && !s.DryRun && !s.HeadPresent && s.PartsPresent) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.PartsPresent = false
+		} else {
+			next.PartsPresent = true
+		}
+		if ev.Ok {
+			next.Phase = RemovePhasePartsGone
+		} else {
+			next.Phase = s.Phase
+		}
+		if ev.Ok {
+			next.Verdict = RosterVerdictDelete
+		} else {
+			next.Verdict = RosterVerdictKept
+		}
+		return next, true
 	case FinishClean:
-		return stepFinishClean(s, ev, p)
+		if !(s.Verdict == RosterVerdictDelete && !s.DryRun && !s.HeadPresent && !s.PartsPresent) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.Verdict = RosterVerdictRemoved
+		} else {
+			next.Verdict = RosterVerdictKept
+		}
+		return next, true
 	}
 	return s, false
 }
 
-func stepEvaluate(s State, ev Evaluate, p Params) (State, bool) {
-	if ev.Kind >= RosterKindCount {
-		return s, false
-	}
-	t0 := s.Verdict == RosterVerdictUnchecked
-	t1 := s.Phase == RemovePhaseIntact
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	t3 := ev.Kind == RosterKindIntegration
-	t4 := t3 && ev.HasHead
-	t5 := ev.TxPending || ev.LockBusy
-	t6 := ev.ImportPend || t5
-	var t7 RosterVerdict
-	if t6 {
-		t7 = RosterVerdictStopped
-	} else {
-		var t8 RosterVerdict
-		if ev.Damaged {
-			t8 = RosterVerdictKept
-		} else {
-			t9 := !ev.AgeDue
-			t10 := ev.ActiveRef || t9
-			var t11 RosterVerdict
-			if t10 {
-				t11 = RosterVerdictSkip
-			} else {
-				var t12 RosterVerdict
-				if ev.DryRun {
-					t12 = RosterVerdictPlanDelete
-				} else {
-					t12 = RosterVerdictDelete
-				}
-				t11 = t12
-			}
-			t8 = t11
-		}
-		t7 = t8
-	}
-	next := s
-	next.Kind = ev.Kind
-	next.HeadPresent = t4
-	next.PartsPresent = true
-	next.Phase = RemovePhaseIntact
-	next.DryRun = ev.DryRun
-	next.Verdict = t7
-	return next, true
-}
-
-func stepRemoveHead(s State, ev RemoveHead, p Params) (State, bool) {
-	t0 := s.Verdict == RosterVerdictDelete
-	t1 := !s.DryRun
-	t2 := s.Kind == RosterKindIntegration
-	t3 := s.HeadPresent && s.PartsPresent
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	var t7 bool
-	if ev.Ok {
-		t7 = false
-	} else {
-		t7 = true
-	}
-	var t8 RemovePhase
-	if ev.Ok {
-		t8 = RemovePhaseHeadGone
-	} else {
-		t8 = RemovePhaseIntact
-	}
-	var t9 RosterVerdict
-	if ev.Ok {
-		t9 = RosterVerdictDelete
-	} else {
-		t9 = RosterVerdictKept
-	}
-	next := s
-	next.HeadPresent = t7
-	next.Phase = t8
-	next.Verdict = t9
-	return next, true
-}
-
-func stepRemoveParts(s State, ev RemoveParts, p Params) (State, bool) {
-	t0 := s.Verdict == RosterVerdictDelete
-	t1 := !s.DryRun
-	t2 := !s.HeadPresent
-	t3 := t2 && s.PartsPresent
-	t4 := t1 && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	var t6 bool
-	if ev.Ok {
-		t6 = false
-	} else {
-		t6 = true
-	}
-	var t7 RemovePhase
-	if ev.Ok {
-		t7 = RemovePhasePartsGone
-	} else {
-		t7 = s.Phase
-	}
-	var t8 RosterVerdict
-	if ev.Ok {
-		t8 = RosterVerdictDelete
-	} else {
-		t8 = RosterVerdictKept
-	}
-	next := s
-	next.PartsPresent = t6
-	next.Phase = t7
-	next.Verdict = t8
-	return next, true
-}
-
-func stepFinishClean(s State, ev FinishClean, p Params) (State, bool) {
-	t0 := s.Verdict == RosterVerdictDelete
-	t1 := !s.DryRun
-	t2 := !s.HeadPresent
-	t3 := !s.PartsPresent
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	var t7 RosterVerdict
-	if ev.Ok {
-		t7 = RosterVerdictRemoved
-	} else {
-		t7 = RosterVerdictKept
-	}
-	next := s
-	next.Verdict = t7
-	return next, true
-}
-
 // CanDeleteHead evaluates the canDeleteHead query.
 func CanDeleteHead(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictDelete
-	t1 := !s.DryRun
-	t2 := s.Kind == RosterKindIntegration
-	t3 := s.HeadPresent && s.PartsPresent
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	return t6
+	return s.Verdict == RosterVerdictDelete && !s.DryRun && s.Kind == RosterKindIntegration && s.HeadPresent && s.PartsPresent
 }
 
 // CanDeleteParts evaluates the canDeleteParts query.
 func CanDeleteParts(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictDelete
-	t1 := !s.DryRun
-	t2 := !s.HeadPresent
-	t3 := t2 && s.PartsPresent
-	t4 := t1 && t3
-	t5 := t0 && t4
-	return t5
+	return s.Verdict == RosterVerdictDelete && !s.DryRun && !s.HeadPresent && s.PartsPresent
 }
 
 // CanFinishClean evaluates the canFinishClean query.
 func CanFinishClean(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictDelete
-	t1 := !s.DryRun
-	t2 := !s.HeadPresent
-	t3 := !s.PartsPresent
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	return t6
+	return s.Verdict == RosterVerdictDelete && !s.DryRun && !s.HeadPresent && !s.PartsPresent
 }
 
 // CanMutate evaluates the canMutate query.
 func CanMutate(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictDelete
-	t1 := !s.DryRun
-	t2 := t0 && t1
-	return t2
+	return s.Verdict == RosterVerdictDelete && !s.DryRun
 }
 
 // IsPlanned evaluates the isPlanned query.
 func IsPlanned(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictPlanDelete
-	return t0
+	return s.Verdict == RosterVerdictPlanDelete
 }
 
 // IsSkipped evaluates the isSkipped query.
 func IsSkipped(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictSkip
-	return t0
+	return s.Verdict == RosterVerdictSkip
 }
 
 // IsKept evaluates the isKept query.
 func IsKept(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictKept
-	return t0
+	return s.Verdict == RosterVerdictKept
 }
 
 // IsRemoved evaluates the isRemoved query.
 func IsRemoved(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictRemoved
-	return t0
+	return s.Verdict == RosterVerdictRemoved
 }
 
 // IsStopped evaluates the isStopped query.
 func IsStopped(s State, p Params) bool {
-	t0 := s.Verdict == RosterVerdictStopped
-	return t0
+	return s.Verdict == RosterVerdictStopped
 }

@@ -19,24 +19,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	WriteRecord{LockHeld: true, DryRun: false},
-	RemoveWorktreeDir{UnregisteredNow: true, LockHeld: true, DryRun: false},
-	RemoveWorktreeDir{UnregisteredNow: false, LockHeld: true, DryRun: false},
-	DropStaleRecord{LockHeld: true, DryRun: false},
-	DropStaleRecord{LockHeld: true, DryRun: true},
-	PruneRegistration{LockHeld: true, DryRun: false, StillRegistered: false, StillPrunable: false},
-	PruneRegistration{LockHeld: true, DryRun: false, StillRegistered: true, StillPrunable: true},
-	PruneRegistration{LockHeld: true, DryRun: false, StillRegistered: true, StillPrunable: false},
-	ObservePinned{},
-	UnlockRegistration{},
-	UnregisterDryRunCheck{},
-	BranchMoved{},
-	ObserveBranchGone{},
-	ObserveIntentGone{},
-	DeleteBranch{LockHeld: true, DryRun: false},
-	DeleteBranch{LockHeld: false, DryRun: false},
-	RemoveIntent{LockHeld: true, DryRun: false},
-	RemoveRecord{LockHeld: true, DryRun: false},
+	WriteRecord{LockHeld: true}, RemoveWorktreeDir{UnregisteredNow: true, LockHeld: true},
+	RemoveWorktreeDir{LockHeld: true}, DropStaleRecord{LockHeld: true}, DropStaleRecord{LockHeld: true, DryRun: true},
+	PruneRegistration{LockHeld: true}, PruneRegistration{LockHeld: true, StillRegistered: true, StillPrunable: true},
+	PruneRegistration{LockHeld: true, StillRegistered: true}, ObservePinned{}, UnlockRegistration{},
+	UnregisterDryRunCheck{}, BranchMoved{}, ObserveBranchGone{}, ObserveIntentGone{}, DeleteBranch{LockHeld: true},
+	DeleteBranch{}, RemoveIntent{LockHeld: true}, RemoveRecord{LockHeld: true},
 	PreflightResume{RecordValid: true, LockHeld: true, RepoOk: true},
 }
 
@@ -88,36 +76,14 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryDryRunUnregisterAllows(s State, p Params) string {
-	return vectortest.Bool(DryRunUnregisterAllows(s, p))
-}
-
-func encodeQueryCanFinishRemoval(s State, p Params) string {
-	return vectortest.Bool(CanFinishRemoval(s, p))
-}
-
-func encodeQueryIsConverged(s State, p Params) string {
-	return vectortest.Bool(IsConverged(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"dryRunUnregisterAllows", encodeQueryDryRunUnregisterAllows(s, p),
-		"canFinishRemoval", encodeQueryCanFinishRemoval(s, p),
-		"isConverged", encodeQueryIsConverged(s, p),
+		"dryRunUnregisterAllows", vectortest.Bool(DryRunUnregisterAllows(s, p)),
+		"canFinishRemoval", vectortest.Bool(CanFinishRemoval(s, p)),
+		"isConverged", vectortest.Bool(IsConverged(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientgcremoval"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientgcremoval", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

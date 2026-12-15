@@ -15,35 +15,14 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Authorize{Credential: false, Claim: false, Commit: false},
-	Authorize{Credential: false, Claim: false, Commit: true},
-	Authorize{Credential: false, Claim: true, Commit: false},
-	Authorize{Credential: false, Claim: true, Commit: true},
-	Authorize{Credential: true, Claim: false, Commit: false},
-	Authorize{Credential: true, Claim: false, Commit: true},
-	Authorize{Credential: true, Claim: true, Commit: false},
-	Authorize{Credential: true, Claim: true, Commit: true},
-	Observe{Known: false, Exists: false},
-	Observe{Known: false, Exists: true},
-	Observe{Known: true, Exists: false},
-	Observe{Known: true, Exists: true},
-	AfterPush{Known: false, Exists: false},
-	AfterPush{Known: false, Exists: true},
-	AfterPush{Known: true, Exists: false},
-	AfterPush{Known: true, Exists: true},
-	Receipt{SameSubject: false, SameVersion: false},
-	Receipt{SameSubject: false, SameVersion: true},
-	Receipt{SameSubject: true, SameVersion: false},
-	Receipt{SameSubject: true, SameVersion: true},
-	Publish{KeyBound: false},
-	Publish{KeyBound: true},
-	Fetch{SameSubject: false, Bound: false, Observed: false},
-	Fetch{SameSubject: false, Bound: false, Observed: true},
-	Fetch{SameSubject: false, Bound: true, Observed: false},
-	Fetch{SameSubject: false, Bound: true, Observed: true},
-	Fetch{SameSubject: true, Bound: false, Observed: false},
-	Fetch{SameSubject: true, Bound: false, Observed: true},
-	Fetch{SameSubject: true, Bound: true, Observed: false},
+	Authorize{}, Authorize{Commit: true}, Authorize{Claim: true}, Authorize{Claim: true, Commit: true},
+	Authorize{Credential: true}, Authorize{Credential: true, Commit: true}, Authorize{Credential: true, Claim: true},
+	Authorize{Credential: true, Claim: true, Commit: true}, Observe{}, Observe{Exists: true}, Observe{Known: true},
+	Observe{Known: true, Exists: true}, AfterPush{}, AfterPush{Exists: true}, AfterPush{Known: true},
+	AfterPush{Known: true, Exists: true}, Receipt{}, Receipt{SameVersion: true}, Receipt{SameSubject: true},
+	Receipt{SameSubject: true, SameVersion: true}, Publish{}, Publish{KeyBound: true}, Fetch{}, Fetch{Observed: true},
+	Fetch{Bound: true}, Fetch{Bound: true, Observed: true}, Fetch{SameSubject: true},
+	Fetch{SameSubject: true, Observed: true}, Fetch{SameSubject: true, Bound: true},
 	Fetch{SameSubject: true, Bound: true, Observed: true},
 }
 
@@ -80,15 +59,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientdelivery"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientdelivery", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

@@ -141,368 +141,200 @@ func (Standing) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Held = false
-	s.Status = StatusNone
-	s.Gen = 0
-	s.Live = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Claim:
-		return stepClaim(s, ev, p)
+		if !(!s.Held && (s.Status == StatusNone || ev.Fresh)) {
+			return s, false
+		}
+		next := s
+		next.Held = true
+		next.Status = StatusActive
+		t0 := s.Gen + uint64(1)
+		if t0 > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.Gen = t0
+		next.Live = true
+		return next, true
 	case Renew:
-		return stepRenew(s, ev, p)
+		if ev.G > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Tg > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Status == StatusActive && ev.Tg == s.Gen && ev.G == s.Gen) {
+			return s, false
+		}
+		next := s
+		next.Live = true
+		return next, true
 	case Write:
-		return stepWrite(s, ev, p)
+		if ev.G > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Tg > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Status == StatusActive && ev.Tg == s.Gen && ev.G == s.Gen || ev.Terminate && (!(s.Status == StatusActive) || ev.Tg == s.Gen && !(ev.G == s.Gen))) {
+			return s, false
+		}
+		return s, true
 	case Leave:
-		return stepLeave(s, ev, p)
+		if ev.G > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Tg > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Held && (s.Status == StatusActive && ev.Tg == s.Gen && ev.G == s.Gen || ev.Terminate && (!(s.Status == StatusActive) || ev.Tg == s.Gen && !(ev.G == s.Gen)))) {
+			return s, false
+		}
+		next := s
+		next.Held = false
+		if s.Status == StatusNone {
+			next.Status = StatusNone
+		} else {
+			next.Status = StatusReleased
+		}
+		return next, true
 	case Release:
-		return stepRelease(s, ev, p)
+		if ev.G > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Tg > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Status == StatusActive && ev.Tg == s.Gen && ev.G == s.Gen) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusLost
+		next.Live = false
+		return next, true
 	case Rollback:
-		return stepRollback(s, ev, p)
+		if ev.G > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Tg > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Status == StatusActive && ev.Tg == s.Gen && ev.G == s.Gen) {
+			return s, false
+		}
+		next := s
+		next.Held = false
+		next.Status = StatusReleased
+		return next, true
 	case Takeover:
-		return stepTakeover(s, ev, p)
+		if ev.Expected > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.G > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Tg > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Held && ev.Expected == s.Gen && ev.Fresh && (!(s.Status == StatusActive && s.Live) || ev.Restart && s.Status == StatusActive && ev.Tg == s.Gen && ev.G == s.Gen)) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusActive
+		t0 := s.Gen + uint64(1)
+		if t0 > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.Gen = t0
+		next.Live = true
+		return next, true
 	case Expire:
-		return stepExpire(s, ev, p)
+		if !s.Live {
+			return s, false
+		}
+		next := s
+		next.Live = false
+		return next, true
 	case Pending:
-		return stepPending(s, ev, p)
+		if s.Held {
+			return s, false
+		}
+		next := s
+		next.Held = ev.Moved
+		next.Status = StatusPending
+		t0 := s.Gen + uint64(1)
+		if t0 > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.Gen = t0
+		next.Live = false
+		return next, true
 	case Reconcile:
-		return stepReconcile(s, ev, p)
+		next := s
+		if s.Status == StatusPending && s.Held && ev.Owner {
+			next.Status = StatusActive
+		} else if s.Status == StatusPending || s.Status == StatusActive && !s.Held {
+			next.Status = StatusReleased
+		} else {
+			next.Status = s.Status
+		}
+		next.Live = s.Live || s.Status == StatusPending && s.Held && ev.Owner
+		return next, true
 	case Audit:
-		return stepAudit(s, ev, p)
+		if ev.Expected > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Held && ev.Expected == s.Gen && ev.Fresh && !(s.Status == StatusPending) && !(s.Status == StatusActive && s.Live)) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusReleased
+		t0 := s.Gen + uint64(1)
+		if t0 > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.Gen = t0
+		next.Live = false
+		return next, true
 	case Startup:
-		return stepStartup(s, ev, p)
+		if !(s.Status == StatusActive) {
+			return s, false
+		}
+		next := s
+		next.Live = true
+		return next, true
 	case Standing:
-		return stepStanding(s, ev, p)
+		if ev.G > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Status == StatusActive && s.Gen == ev.G) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepClaim(s State, ev Claim, p Params) (State, bool) {
-	t0 := !s.Held
-	t1 := s.Status == StatusNone
-	t2 := t1 || ev.Fresh
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	t4 := s.Gen + uint64(1)
-	if t4 > uint64(p.MaxGen) {
-		return s, false
-	}
-	next := s
-	next.Held = true
-	next.Status = StatusActive
-	next.Gen = t4
-	next.Live = true
-	return next, true
-}
-
-func stepRenew(s State, ev Renew, p Params) (State, bool) {
-	if ev.G > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Tg > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Status == StatusActive
-	t1 := ev.Tg == s.Gen
-	t2 := ev.G == s.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Live = true
-	return next, true
-}
-
-func stepWrite(s State, ev Write, p Params) (State, bool) {
-	if ev.G > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Tg > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Status == StatusActive
-	t1 := ev.Tg == s.Gen
-	t2 := ev.G == s.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.Status == StatusActive
-	t6 := !t5
-	t7 := ev.Tg == s.Gen
-	t8 := ev.G == s.Gen
-	t9 := !t8
-	t10 := t7 && t9
-	t11 := t6 || t10
-	t12 := ev.Terminate && t11
-	t13 := t4 || t12
-	if !t13 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLeave(s State, ev Leave, p Params) (State, bool) {
-	if ev.G > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Tg > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Status == StatusActive
-	t1 := ev.Tg == s.Gen
-	t2 := ev.G == s.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.Status == StatusActive
-	t6 := !t5
-	t7 := ev.Tg == s.Gen
-	t8 := ev.G == s.Gen
-	t9 := !t8
-	t10 := t7 && t9
-	t11 := t6 || t10
-	t12 := ev.Terminate && t11
-	t13 := t4 || t12
-	t14 := s.Held && t13
-	if !t14 {
-		return s, false
-	}
-	t15 := s.Status == StatusNone
-	var t16 Status
-	if t15 {
-		t16 = StatusNone
-	} else {
-		t16 = StatusReleased
-	}
-	next := s
-	next.Held = false
-	next.Status = t16
-	return next, true
-}
-
-func stepRelease(s State, ev Release, p Params) (State, bool) {
-	if ev.G > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Tg > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Status == StatusActive
-	t1 := ev.Tg == s.Gen
-	t2 := ev.G == s.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Status = StatusLost
-	next.Live = false
-	return next, true
-}
-
-func stepRollback(s State, ev Rollback, p Params) (State, bool) {
-	if ev.G > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Tg > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Status == StatusActive
-	t1 := ev.Tg == s.Gen
-	t2 := ev.G == s.Gen
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Held = false
-	next.Status = StatusReleased
-	return next, true
-}
-
-func stepTakeover(s State, ev Takeover, p Params) (State, bool) {
-	if ev.Expected > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.G > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Tg > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := ev.Expected == s.Gen
-	t1 := s.Status == StatusActive
-	t2 := t1 && s.Live
-	t3 := !t2
-	t4 := s.Status == StatusActive
-	t5 := ev.Tg == s.Gen
-	t6 := ev.G == s.Gen
-	t7 := t5 && t6
-	t8 := t4 && t7
-	t9 := ev.Restart && t8
-	t10 := t3 || t9
-	t11 := ev.Fresh && t10
-	t12 := t0 && t11
-	t13 := s.Held && t12
-	if !t13 {
-		return s, false
-	}
-	t14 := s.Gen + uint64(1)
-	if t14 > uint64(p.MaxGen) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusActive
-	next.Gen = t14
-	next.Live = true
-	return next, true
-}
-
-func stepExpire(s State, ev Expire, p Params) (State, bool) {
-	if !s.Live {
-		return s, false
-	}
-	next := s
-	next.Live = false
-	return next, true
-}
-
-func stepPending(s State, ev Pending, p Params) (State, bool) {
-	t0 := !s.Held
-	if !t0 {
-		return s, false
-	}
-	t1 := s.Gen + uint64(1)
-	if t1 > uint64(p.MaxGen) {
-		return s, false
-	}
-	next := s
-	next.Held = ev.Moved
-	next.Status = StatusPending
-	next.Gen = t1
-	next.Live = false
-	return next, true
-}
-
-func stepReconcile(s State, ev Reconcile, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := s.Status == StatusPending
-	t1 := s.Held && ev.Owner
-	t2 := t0 && t1
-	var t3 Status
-	if t2 {
-		t3 = StatusActive
-	} else {
-		t4 := s.Status == StatusPending
-		t5 := s.Status == StatusActive
-		t6 := !s.Held
-		t7 := t5 && t6
-		t8 := t4 || t7
-		var t9 Status
-		if t8 {
-			t9 = StatusReleased
-		} else {
-			t9 = s.Status
-		}
-		t3 = t9
-	}
-	t10 := s.Status == StatusPending
-	t11 := s.Held && ev.Owner
-	t12 := t10 && t11
-	t13 := s.Live || t12
-	next := s
-	next.Status = t3
-	next.Live = t13
-	return next, true
-}
-
-func stepAudit(s State, ev Audit, p Params) (State, bool) {
-	if ev.Expected > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := ev.Expected == s.Gen
-	t1 := s.Status == StatusPending
-	t2 := !t1
-	t3 := s.Status == StatusActive
-	t4 := t3 && s.Live
-	t5 := !t4
-	t6 := t2 && t5
-	t7 := ev.Fresh && t6
-	t8 := t0 && t7
-	t9 := s.Held && t8
-	if !t9 {
-		return s, false
-	}
-	t10 := s.Gen + uint64(1)
-	if t10 > uint64(p.MaxGen) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusReleased
-	next.Gen = t10
-	next.Live = false
-	return next, true
-}
-
-func stepStartup(s State, ev Startup, p Params) (State, bool) {
-	t0 := s.Status == StatusActive
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Live = true
-	return next, true
-}
-
-func stepStanding(s State, ev Standing, p Params) (State, bool) {
-	if ev.G > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Status == StatusActive
-	t1 := s.Gen == ev.G
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // Valid evaluates the valid query.
 func Valid(s State, p Params) bool {
-	t0 := s.Status == StatusActive
-	t1 := t0 && s.Live
-	return t1
+	return s.Status == StatusActive && s.Live
 }
 
 // HasStanding evaluates the hasStanding query.
 func HasStanding(s State, p Params) bool {
-	t0 := s.Status == StatusActive
-	return t0
+	return s.Status == StatusActive
 }
 
 // Shown evaluates the shown query.
 func Shown(s State, p Params) Status {
-	t0 := s.Status == StatusActive
-	t1 := !s.Live
-	t2 := t0 && t1
-	var t3 Status
-	if t2 {
-		t3 = StatusLapsed
+	if s.Status == StatusActive && !s.Live {
+		return StatusLapsed
 	} else {
-		t3 = s.Status
+		return s.Status
 	}
-	return t3
 }

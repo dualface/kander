@@ -284,398 +284,157 @@ func (Comment) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Complete:
-		return stepComplete(s, ev, p)
+		if !(ev.Done || ev.Archived && ev.Completed) {
+			return s, false
+		}
+		return s, true
 	case Withdrawn:
-		return stepWithdrawn(s, ev, p)
+		if !(ev.Trash || ev.Archived && !ev.Completed) {
+			return s, false
+		}
+		return s, true
 	case Criteria:
-		return stepCriteria(s, ev, p)
+		if !(ev.Nonempty && ev.SameCount && true) {
+			return s, false
+		}
+		return s, true
 	case KnownOutcome:
-		return stepKnownOutcome(s, ev, p)
+		if !(ev.Met || ev.Unmet || ev.Unknown || false) {
+			return s, false
+		}
+		return s, true
 	case Resolution:
-		return stepResolution(s, ev, p)
+		if !(!ev.Full || ev.Met) {
+			return s, false
+		}
+		return s, true
 	case Citation:
-		return stepCitation(s, ev, p)
+		if !(!ev.Full || ev.Nonblank && ev.InCompletion && true) {
+			return s, false
+		}
+		return s, true
 	case Verification:
-		return stepVerification(s, ev, p)
+		if !(ev.Nonblank && ev.InDocument && true && (ev.Passed || ev.Failed || ev.NotRun || ev.Na || false)) {
+			return s, false
+		}
+		return s, true
 	case UniqueCommand:
-		return stepUniqueCommand(s, ev, p)
+		if ev.Duplicate {
+			return s, false
+		}
+		return s, true
 	case PublishedEvidence:
-		return stepPublishedEvidence(s, ev, p)
+		if !((ev.Published || ev.Equivalent || false) && ev.SameEvidence) {
+			return s, false
+		}
+		return s, true
 	case CloseAfterAppend:
-		return stepCloseAfterAppend(s, ev, p)
+		if !(ev.Consent && ev.Uncertain && true) {
+			return s, false
+		}
+		return s, true
 	case CurrentObservation:
-		return stepCurrentObservation(s, ev, p)
+		if !(ev.Matches && true) {
+			return s, false
+		}
+		return s, true
 	case DecisionFields:
-		return stepDecisionFields(s, ev, p)
+		if !((ev.Yes || ev.No || false) && ev.Reference) {
+			return s, false
+		}
+		return s, true
 	case Remote:
-		return stepRemote(s, ev, p)
+		if !(ev.SameSource && ev.IssueId && ev.ActorId && ev.Revision && ev.StateVersion && true && (ev.IsOpen || ev.IsClosed || false)) {
+			return s, false
+		}
+		return s, true
 	case Store:
-		return stepStore(s, ev, p)
+		if !(ev.Schema && ev.Source && ev.Anchor && ev.Records && ev.ValidId && true) {
+			return s, false
+		}
+		return s, true
 	case TaskKey:
-		return stepTaskKey(s, ev, p)
+		if !(ev.Legacy || ev.Multiple && ev.FirstAnchor && true) {
+			return s, false
+		}
+		return s, true
 	case Record:
-		return stepRecord(s, ev, p)
+		if !(ev.SameVersion && ev.TaskKey && ev.CalculatedVersion && true) {
+			return s, false
+		}
+		return s, true
 	case Sound:
-		return stepSound(s, ev, p)
+		if !(ev.PositiveActor && ev.KnownOutcomes && ev.Version && true) {
+			return s, false
+		}
+		return s, true
 	case Report:
-		return stepReport(s, ev, p)
+		if !(!ev.Large || ev.Found && ev.Nonblank && true) {
+			return s, false
+		}
+		return s, true
 	case CurrentWork:
-		return stepCurrentWork(s, ev, p)
+		if !(ev.Digest && ev.Members && true) {
+			return s, false
+		}
+		return s, true
 	case WorkAdmission:
-		return stepWorkAdmission(s, ev, p)
+		if !(ev.Found && ev.AnchorMatch && ev.Ready && true) {
+			return s, false
+		}
+		return s, true
 	case ServiceWork:
-		return stepServiceWork(s, ev, p)
+		if !(ev.HasCards && ev.AnchorMatch && ev.HasDigest && true) {
+			return s, false
+		}
+		return s, true
 	case SaveReceipt:
-		return stepSaveReceipt(s, ev, p)
+		if !(ev.Schema && ev.SameInput && true) {
+			return s, false
+		}
+		return s, true
 	case LaunchResume:
-		return stepLaunchResume(s, ev, p)
+		if !(ev.Fresh || ev.Prepared || ev.SessionReady || false) {
+			return s, false
+		}
+		return s, true
 	case LaunchReplay:
-		return stepLaunchReplay(s, ev, p)
+		if !(ev.Complete && ev.ValidOutcome && true) {
+			return s, false
+		}
+		return s, true
 	case StoredDecision:
-		return stepStoredDecision(s, ev, p)
+		if !(ev.StateVersion && ev.Reference && true && (ev.Yes || ev.No || false)) {
+			return s, false
+		}
+		return s, true
 	case SiblingInclusion:
-		return stepSiblingInclusion(s, ev, p)
+		if !(ev.KnownSource && ev.AnchorMatch && true && !ev.AlreadyIncluded) {
+			return s, false
+		}
+		return s, true
 	case ResultBody:
-		return stepResultBody(s, ev, p)
+		if !(ev.Nonblank && ev.WithinLimit && ev.ValidUtf8 && ev.Sanitized && ev.Redacted && ev.NoPrivateText && true) {
+			return s, false
+		}
+		return s, true
 	case FreshConsent:
-		return stepFreshConsent(s, ev, p)
+		if !(!ev.Yes || !ev.ReusedPrior) {
+			return s, false
+		}
+		return s, true
 	case Comment:
-		return stepComment(s, ev, p)
+		if !(ev.PositiveId && ev.SameAuthor && ev.SameBody && true) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepComplete(s State, ev Complete, p Params) (State, bool) {
-	t0 := ev.Archived && ev.Completed
-	t1 := ev.Done || t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWithdrawn(s State, ev Withdrawn, p Params) (State, bool) {
-	t0 := !ev.Completed
-	t1 := ev.Archived && t0
-	t2 := ev.Trash || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCriteria(s State, ev Criteria, p Params) (State, bool) {
-	t0 := ev.SameCount && true
-	t1 := ev.Nonempty && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepKnownOutcome(s State, ev KnownOutcome, p Params) (State, bool) {
-	t0 := ev.Unknown || false
-	t1 := ev.Unmet || t0
-	t2 := ev.Met || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResolution(s State, ev Resolution, p Params) (State, bool) {
-	t0 := !ev.Full
-	t1 := t0 || ev.Met
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCitation(s State, ev Citation, p Params) (State, bool) {
-	t0 := !ev.Full
-	t1 := ev.InCompletion && true
-	t2 := ev.Nonblank && t1
-	t3 := t0 || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepVerification(s State, ev Verification, p Params) (State, bool) {
-	t0 := ev.InDocument && true
-	t1 := ev.Nonblank && t0
-	t2 := ev.Na || false
-	t3 := ev.NotRun || t2
-	t4 := ev.Failed || t3
-	t5 := ev.Passed || t4
-	t6 := t1 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUniqueCommand(s State, ev UniqueCommand, p Params) (State, bool) {
-	t0 := !ev.Duplicate
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPublishedEvidence(s State, ev PublishedEvidence, p Params) (State, bool) {
-	t0 := ev.Equivalent || false
-	t1 := ev.Published || t0
-	t2 := t1 && ev.SameEvidence
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCloseAfterAppend(s State, ev CloseAfterAppend, p Params) (State, bool) {
-	t0 := ev.Uncertain && true
-	t1 := ev.Consent && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCurrentObservation(s State, ev CurrentObservation, p Params) (State, bool) {
-	t0 := ev.Matches && true
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepDecisionFields(s State, ev DecisionFields, p Params) (State, bool) {
-	t0 := ev.No || false
-	t1 := ev.Yes || t0
-	t2 := t1 && ev.Reference
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRemote(s State, ev Remote, p Params) (State, bool) {
-	t0 := ev.StateVersion && true
-	t1 := ev.Revision && t0
-	t2 := ev.ActorId && t1
-	t3 := ev.IssueId && t2
-	t4 := ev.SameSource && t3
-	t5 := ev.IsClosed || false
-	t6 := ev.IsOpen || t5
-	t7 := t4 && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStore(s State, ev Store, p Params) (State, bool) {
-	t0 := ev.ValidId && true
-	t1 := ev.Records && t0
-	t2 := ev.Anchor && t1
-	t3 := ev.Source && t2
-	t4 := ev.Schema && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepTaskKey(s State, ev TaskKey, p Params) (State, bool) {
-	t0 := ev.FirstAnchor && true
-	t1 := ev.Multiple && t0
-	t2 := ev.Legacy || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRecord(s State, ev Record, p Params) (State, bool) {
-	t0 := ev.CalculatedVersion && true
-	t1 := ev.TaskKey && t0
-	t2 := ev.SameVersion && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSound(s State, ev Sound, p Params) (State, bool) {
-	t0 := ev.Version && true
-	t1 := ev.KnownOutcomes && t0
-	t2 := ev.PositiveActor && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReport(s State, ev Report, p Params) (State, bool) {
-	t0 := !ev.Large
-	t1 := ev.Nonblank && true
-	t2 := ev.Found && t1
-	t3 := t0 || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCurrentWork(s State, ev CurrentWork, p Params) (State, bool) {
-	t0 := ev.Members && true
-	t1 := ev.Digest && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepWorkAdmission(s State, ev WorkAdmission, p Params) (State, bool) {
-	t0 := ev.Ready && true
-	t1 := ev.AnchorMatch && t0
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepServiceWork(s State, ev ServiceWork, p Params) (State, bool) {
-	t0 := ev.HasDigest && true
-	t1 := ev.AnchorMatch && t0
-	t2 := ev.HasCards && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSaveReceipt(s State, ev SaveReceipt, p Params) (State, bool) {
-	t0 := ev.SameInput && true
-	t1 := ev.Schema && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLaunchResume(s State, ev LaunchResume, p Params) (State, bool) {
-	t0 := ev.SessionReady || false
-	t1 := ev.Prepared || t0
-	t2 := ev.Fresh || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLaunchReplay(s State, ev LaunchReplay, p Params) (State, bool) {
-	t0 := ev.ValidOutcome && true
-	t1 := ev.Complete && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStoredDecision(s State, ev StoredDecision, p Params) (State, bool) {
-	t0 := ev.Reference && true
-	t1 := ev.StateVersion && t0
-	t2 := ev.No || false
-	t3 := ev.Yes || t2
-	t4 := t1 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSiblingInclusion(s State, ev SiblingInclusion, p Params) (State, bool) {
-	t0 := ev.AnchorMatch && true
-	t1 := ev.KnownSource && t0
-	t2 := !ev.AlreadyIncluded
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepResultBody(s State, ev ResultBody, p Params) (State, bool) {
-	t0 := ev.NoPrivateText && true
-	t1 := ev.Redacted && t0
-	t2 := ev.Sanitized && t1
-	t3 := ev.ValidUtf8 && t2
-	t4 := ev.WithinLimit && t3
-	t5 := ev.Nonblank && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFreshConsent(s State, ev FreshConsent, p Params) (State, bool) {
-	t0 := !ev.Yes
-	t1 := !ev.ReusedPrior
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepComment(s State, ev Comment, p Params) (State, bool) {
-	t0 := ev.SameBody && true
-	t1 := ev.SameAuthor && t0
-	t2 := ev.PositiveId && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

@@ -33,34 +33,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	SetDeclared{Value: KindLegacy},
-	SetDeclared{Value: KindForward},
-	SetDeclared{Value: KindContained},
-	SetDeclared{Value: KindVia},
-	SetDeclared{Value: KindReplayed},
-	SetDeclared{Value: KindInvalid},
-	SetContained{Value: false},
-	SetContained{Value: true},
-	SetVia{Value: false},
-	SetVia{Value: true},
-	SetHasReplay{Value: false},
-	SetHasReplay{Value: true},
-	SetHasSource{Value: false},
-	SetHasSource{Value: true},
-	SetDeliver{Value: false},
-	SetDeliver{Value: true},
-	SetDirect{Value: AnswerUnknown},
-	SetDirect{Value: AnswerNo},
-	SetDirect{Value: AnswerYes},
-	SetForward{Value: AnswerUnknown},
-	SetForward{Value: AnswerNo},
-	SetForward{Value: AnswerYes},
-	SetReplayed{Value: AnswerUnknown},
-	SetReplayed{Value: AnswerNo},
-	SetReplayed{Value: AnswerYes},
-	SetKept{Value: AnswerUnknown},
-	SetKept{Value: AnswerNo},
-	SetKept{Value: AnswerYes},
+	SetDeclared{}, SetDeclared{Value: KindForward}, SetDeclared{Value: KindContained}, SetDeclared{Value: KindVia},
+	SetDeclared{Value: KindReplayed}, SetDeclared{Value: KindInvalid}, SetContained{}, SetContained{Value: true}, SetVia{},
+	SetVia{Value: true}, SetHasReplay{}, SetHasReplay{Value: true}, SetHasSource{}, SetHasSource{Value: true},
+	SetDeliver{}, SetDeliver{Value: true}, SetDirect{}, SetDirect{Value: AnswerNo}, SetDirect{Value: AnswerYes},
+	SetForward{}, SetForward{Value: AnswerNo}, SetForward{Value: AnswerYes}, SetReplayed{}, SetReplayed{Value: AnswerNo},
+	SetReplayed{Value: AnswerYes}, SetKept{}, SetKept{Value: AnswerNo}, SetKept{Value: AnswerYes},
 }
 
 func encodeParams(p Params) string {
@@ -108,56 +86,18 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryEffectiveKind(s State, p Params) string {
-	return vectortest.Str(kindNames[EffectiveKind(s, p)])
-}
-
-func encodeQueryFinalCommit(s State, p Params) string {
-	return vectortest.Str(commitNames[FinalCommit(s, p)])
-}
-
-func encodeQueryPushCommit(s State, p Params) string {
-	return vectortest.Str(commitNames[PushCommit(s, p)])
-}
-
-func encodeQueryConfirmAncestor(s State, p Params) string {
-	return vectortest.Str(commitNames[ConfirmAncestor(s, p)])
-}
-
-func encodeQueryEdges(s State, p Params) string {
-	return encodeEdgeSet(Edges(s, p))
-}
-
-func encodeQuerySelectRoute(s State, p Params) string {
-	return vectortest.Str(routeNames[SelectRoute(s, p)])
-}
-
-func encodeQueryCarrierRoute(s State, p Params) string {
-	return vectortest.Str(routeNames[CarrierRoute(s, p)])
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"effectiveKind", encodeQueryEffectiveKind(s, p),
-		"finalCommit", encodeQueryFinalCommit(s, p),
-		"pushCommit", encodeQueryPushCommit(s, p),
-		"confirmAncestor", encodeQueryConfirmAncestor(s, p),
-		"edges", encodeQueryEdges(s, p),
-		"selectRoute", encodeQuerySelectRoute(s, p),
-		"carrierRoute", encodeQueryCarrierRoute(s, p),
+		"effectiveKind", vectortest.Str(kindNames[EffectiveKind(s, p)]),
+		"finalCommit", vectortest.Str(commitNames[FinalCommit(s, p)]),
+		"pushCommit", vectortest.Str(commitNames[PushCommit(s, p)]),
+		"confirmAncestor", vectortest.Str(commitNames[ConfirmAncestor(s, p)]),
+		"edges", encodeEdgeSet(Edges(s, p)),
+		"selectRoute", vectortest.Str(routeNames[SelectRoute(s, p)]),
+		"carrierRoute", vectortest.Str(routeNames[CarrierRoute(s, p)]),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "containment"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "containment", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

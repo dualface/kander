@@ -130,311 +130,159 @@ func (Complete) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Status = StatusNone
-	s.Rev = 0
-	s.Tgen = 0
-	s.Prop = false
-	s.Prev = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Bind:
-		return stepBind(s, ev, p)
+		if ev.InRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.Card > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.TaskOk && ev.InRev != uint64(0) && ev.InRev == ev.Card) {
+			return s, false
+		}
+		return s, true
 	case Create:
-		return stepCreate(s, ev, p)
+		if ev.Target > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.InRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.Status == StatusNone && ev.Held && ev.Standing && ev.Prop == (ev.InRev != uint64(0))) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusOpen
+		if uint64(1) > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = uint64(1)
+		if ev.Target > uint64(p.MaxGen) {
+			return s, false
+		}
+		next.Tgen = ev.Target
+		next.Prop = ev.Prop
+		if ev.InRev > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Prev = ev.InRev
+		return next, true
 	case Recreate:
-		return stepRecreate(s, ev, p)
+		if ev.Target > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Card > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(s.Status != StatusNone && s.Prop && ev.Held && ev.Standing && s.Tgen == ev.Target && s.Prev == ev.Card && ev.Same) {
+			return s, false
+		}
+		return s, true
 	case AnswerSame:
-		return stepAnswerSame(s, ev, p)
+		if ev.Cgen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Ans >= StatusCount {
+			return s, false
+		}
+		if ev.Expected > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.Card > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !((ev.Ans == StatusAccepted || ev.Ans == StatusDone || ev.Ans == StatusRejected) && ev.Holder && s.Status != StatusNone && s.Tgen == ev.Cgen && s.Status != StatusSuperseded && (ev.Expected == uint64(0) || ev.Expected == s.Rev) && (!(s.Prop && s.Status == StatusOpen && ev.Ans == StatusAccepted) || ev.Window && s.Prev == ev.Card) && ev.Ans == s.Status && ev.SameNote) {
+			return s, false
+		}
+		return s, true
 	case Answer:
-		return stepAnswer(s, ev, p)
+		if ev.Cgen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Ans >= StatusCount {
+			return s, false
+		}
+		if ev.Expected > uint64(p.MaxRev) {
+			return s, false
+		}
+		if ev.Card > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !((ev.Ans == StatusAccepted || ev.Ans == StatusDone || ev.Ans == StatusRejected) && ev.Holder && s.Status != StatusNone && s.Tgen == ev.Cgen && s.Status != StatusSuperseded && (ev.Expected == uint64(0) || ev.Expected == s.Rev) && (!(s.Prop && s.Status == StatusOpen && ev.Ans == StatusAccepted) || ev.Window && s.Prev == ev.Card) && !(ev.Ans == s.Status && ev.SameNote) && !(s.Status == StatusDone || s.Status == StatusRejected)) {
+			return s, false
+		}
+		next := s
+		next.Status = ev.Ans
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		return next, true
 	case Supersede:
-		return stepSupersede(s, ev, p)
+		if ev.Ngen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(s.Tgen < ev.Ngen && (s.Status == StatusOpen || s.Status == StatusAccepted)) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusSuperseded
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		return next, true
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if ev.Cgen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if ev.Card > uint64(p.MaxRev) {
+			return s, false
+		}
+		if !(ev.Unique && ev.Holder && s.Prop && s.Tgen == ev.Cgen && (s.Status == StatusOpen || s.Status == StatusAccepted) && ev.Window && s.Prev == ev.Card && ev.Material) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusAccepted
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		return next, true
 	case Complete:
-		return stepComplete(s, ev, p)
+		if ev.Cgen > uint64(p.MaxGen) {
+			return s, false
+		}
+		if !(ev.Completed && ev.Found && ev.Match && s.Prop && s.Status == StatusAccepted && s.Tgen == ev.Cgen) {
+			return s, false
+		}
+		next := s
+		next.Status = StatusDone
+		t0 := s.Rev + uint64(1)
+		if t0 > uint64(p.MaxRev) {
+			return s, false
+		}
+		next.Rev = t0
+		return next, true
 	}
 	return s, false
 }
 
-func stepBind(s State, ev Bind, p Params) (State, bool) {
-	if ev.InRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.Card > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.InRev != uint64(0)
-	t1 := ev.InRev == ev.Card
-	t2 := t0 && t1
-	t3 := ev.TaskOk && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepCreate(s State, ev Create, p Params) (State, bool) {
-	if ev.Target > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.InRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Status == StatusNone
-	t1 := ev.Held && ev.Standing
-	t2 := ev.InRev != uint64(0)
-	t3 := ev.Prop == t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	if uint64(1) > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.Target > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.InRev > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusOpen
-	next.Rev = uint64(1)
-	next.Tgen = ev.Target
-	next.Prop = ev.Prop
-	next.Prev = ev.InRev
-	return next, true
-}
-
-func stepRecreate(s State, ev Recreate, p Params) (State, bool) {
-	if ev.Target > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Card > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Status != StatusNone
-	t1 := ev.Held && ev.Standing
-	t2 := s.Tgen == ev.Target
-	t3 := s.Prev == ev.Card
-	t4 := t3 && ev.Same
-	t5 := t2 && t4
-	t6 := t1 && t5
-	t7 := s.Prop && t6
-	t8 := t0 && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAnswerSame(s State, ev AnswerSame, p Params) (State, bool) {
-	if ev.Cgen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Ans >= StatusCount {
-		return s, false
-	}
-	if ev.Expected > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.Card > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.Ans == StatusAccepted
-	t1 := ev.Ans == StatusDone
-	t2 := ev.Ans == StatusRejected
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := s.Status != StatusNone
-	t6 := s.Tgen == ev.Cgen
-	t7 := s.Status != StatusSuperseded
-	t8 := ev.Expected == uint64(0)
-	t9 := ev.Expected == s.Rev
-	t10 := t8 || t9
-	t11 := s.Status == StatusOpen
-	t12 := ev.Ans == StatusAccepted
-	t13 := t11 && t12
-	t14 := s.Prop && t13
-	t15 := !t14
-	t16 := s.Prev == ev.Card
-	t17 := ev.Window && t16
-	t18 := t15 || t17
-	t19 := t10 && t18
-	t20 := t7 && t19
-	t21 := t6 && t20
-	t22 := t5 && t21
-	t23 := ev.Holder && t22
-	t24 := t4 && t23
-	t25 := ev.Ans == s.Status
-	t26 := t25 && ev.SameNote
-	t27 := t24 && t26
-	if !t27 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAnswer(s State, ev Answer, p Params) (State, bool) {
-	if ev.Cgen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Ans >= StatusCount {
-		return s, false
-	}
-	if ev.Expected > uint64(p.MaxRev) {
-		return s, false
-	}
-	if ev.Card > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := ev.Ans == StatusAccepted
-	t1 := ev.Ans == StatusDone
-	t2 := ev.Ans == StatusRejected
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := s.Status != StatusNone
-	t6 := s.Tgen == ev.Cgen
-	t7 := s.Status != StatusSuperseded
-	t8 := ev.Expected == uint64(0)
-	t9 := ev.Expected == s.Rev
-	t10 := t8 || t9
-	t11 := s.Status == StatusOpen
-	t12 := ev.Ans == StatusAccepted
-	t13 := t11 && t12
-	t14 := s.Prop && t13
-	t15 := !t14
-	t16 := s.Prev == ev.Card
-	t17 := ev.Window && t16
-	t18 := t15 || t17
-	t19 := t10 && t18
-	t20 := t7 && t19
-	t21 := t6 && t20
-	t22 := t5 && t21
-	t23 := ev.Holder && t22
-	t24 := t4 && t23
-	t25 := ev.Ans == s.Status
-	t26 := t25 && ev.SameNote
-	t27 := !t26
-	t28 := s.Status == StatusDone
-	t29 := s.Status == StatusRejected
-	t30 := t28 || t29
-	t31 := !t30
-	t32 := t27 && t31
-	t33 := t24 && t32
-	if !t33 {
-		return s, false
-	}
-	t34 := s.Rev + uint64(1)
-	if t34 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Status = ev.Ans
-	next.Rev = t34
-	return next, true
-}
-
-func stepSupersede(s State, ev Supersede, p Params) (State, bool) {
-	if ev.Ngen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Tgen < ev.Ngen
-	t1 := s.Status == StatusOpen
-	t2 := s.Status == StatusAccepted
-	t3 := t1 || t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	t5 := s.Rev + uint64(1)
-	if t5 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusSuperseded
-	next.Rev = t5
-	return next, true
-}
-
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	if ev.Cgen > uint64(p.MaxGen) {
-		return s, false
-	}
-	if ev.Card > uint64(p.MaxRev) {
-		return s, false
-	}
-	t0 := s.Tgen == ev.Cgen
-	t1 := s.Status == StatusOpen
-	t2 := s.Status == StatusAccepted
-	t3 := t1 || t2
-	t4 := s.Prev == ev.Card
-	t5 := t4 && ev.Material
-	t6 := ev.Window && t5
-	t7 := t3 && t6
-	t8 := t0 && t7
-	t9 := s.Prop && t8
-	t10 := ev.Holder && t9
-	t11 := ev.Unique && t10
-	if !t11 {
-		return s, false
-	}
-	t12 := s.Rev + uint64(1)
-	if t12 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusAccepted
-	next.Rev = t12
-	return next, true
-}
-
-func stepComplete(s State, ev Complete, p Params) (State, bool) {
-	if ev.Cgen > uint64(p.MaxGen) {
-		return s, false
-	}
-	t0 := s.Status == StatusAccepted
-	t1 := s.Tgen == ev.Cgen
-	t2 := t0 && t1
-	t3 := s.Prop && t2
-	t4 := ev.Match && t3
-	t5 := ev.Found && t4
-	t6 := ev.Completed && t5
-	if !t6 {
-		return s, false
-	}
-	t7 := s.Rev + uint64(1)
-	if t7 > uint64(p.MaxRev) {
-		return s, false
-	}
-	next := s
-	next.Status = StatusDone
-	next.Rev = t7
-	return next, true
-}
-
 // Actionable evaluates the actionable query.
 func Actionable(s State, p Params) bool {
-	t0 := s.Status == StatusOpen
-	t1 := s.Status == StatusAccepted
-	t2 := t0 || t1
-	return t2
+	return s.Status == StatusOpen || s.Status == StatusAccepted
 }
 
 // Settled evaluates the settled query.
 func Settled(s State, p Params) bool {
-	t0 := s.Status == StatusDone
-	t1 := s.Status == StatusRejected
-	t2 := t0 || t1
-	return t2
+	return s.Status == StatusDone || s.Status == StatusRejected
 }

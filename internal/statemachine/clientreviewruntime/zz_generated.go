@@ -201,333 +201,134 @@ func (Settle) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseUnlocked
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case LockID:
-		return stepLockID(s, ev, p)
+		if !((s.Phase == PhaseUnlocked || false) && ev.ValidID && ev.Acquired) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseIdLocked
+		return next, true
 	case LockRuntime:
-		return stepLockRuntime(s, ev, p)
+		if !((s.Phase == PhaseIdLocked || false) && ev.Acquired) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseRuntimeLocked
+		return next, true
 	case BindWriter:
-		return stepBindWriter(s, ev, p)
+		if !((s.Phase == PhaseRuntimeLocked || false) && ev.ValidSecret && ev.Exclusive) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseWriterReady
+		return next, true
 	case Authorize:
-		return stepAuthorize(s, ev, p)
+		if !((s.Phase == PhaseWriterReady || s.Phase == PhasePrepared || false) && ev.Writer) {
+			return s, false
+		}
+		return s, true
 	case Admit:
-		return stepAdmit(s, ev, p)
+		if !((s.Phase == PhaseWriterReady || s.Phase == PhasePrepared || false) && (ev.Existing || !ev.Pending)) {
+			return s, false
+		}
+		return s, true
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if !((s.Phase == PhaseWriterReady || s.Phase == PhasePrepared || false) && ev.Writer && ev.Matching && ev.OpenRun) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePrepared
+		return next, true
 	case RestoreFinal:
-		return stepRestoreFinal(s, ev, p)
+		if !((s.Phase == PhaseWriterReady || s.Phase == PhasePrepared || false) && ev.Writer && ev.Matching && ev.Finalized && !ev.Fresh) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFinalized
+		return next, true
 	case Edit:
-		return stepEdit(s, ev, p)
+		if !((s.Phase == PhasePrepared || false) && ev.Writer) {
+			return s, false
+		}
+		return s, true
 	case Staging:
-		return stepStaging(s, ev, p)
+		if !((s.Phase == PhasePrepared || s.Phase == PhasePending || s.Phase == PhaseFinalized || false) && ev.Writer) {
+			return s, false
+		}
+		return s, true
 	case Freeze:
-		return stepFreeze(s, ev, p)
+		if !((s.Phase == PhasePrepared || false) && ev.Writer && ev.SameInput && !ev.ExistsFile) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePending
+		return next, true
 	case Replay:
-		return stepReplay(s, ev, p)
+		if !((s.Phase == PhasePrepared || s.Phase == PhasePending || false) && ev.Writer && ev.SameInput && ev.Recovering) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePending
+		return next, true
 	case Submit:
-		return stepSubmit(s, ev, p)
+		if !((s.Phase == PhasePending || false) && ev.Writer) {
+			return s, false
+		}
+		return s, true
 	case Finalize:
-		return stepFinalize(s, ev, p)
+		if !((s.Phase == PhasePending || false) && ev.Matching && ev.Finalized) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFinalized
+		return next, true
 	case Publish:
-		return stepPublish(s, ev, p)
+		if !((s.Phase == PhaseFinalized || false) && ev.Writer && ev.Finalized) {
+			return s, false
+		}
+		return s, true
 	case Published:
-		return stepPublished(s, ev, p)
+		if !((s.Phase == PhaseFinalized || false) && ev.Matching && ev.Finalized && ev.AllMembers) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePublished
+		return next, true
 	case Clean:
-		return stepClean(s, ev, p)
+		if !((s.Phase == PhasePublished || false) && ev.Writer && ev.Confirmed) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseCleaned
+		return next, true
 	case Unlock:
-		return stepUnlock(s, ev, p)
+		if !((s.Phase == PhaseWriterReady || s.Phase == PhasePrepared || s.Phase == PhasePending || s.Phase == PhaseFinalized || s.Phase == PhasePublished || s.Phase == PhaseCleaned || false) && ev.Owner) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseUnlocked
+		return next, true
 	case Launch:
-		return stepLaunch(s, ev, p)
+		if !((s.Phase == PhasePrepared || false) && ev.Fresh && ev.Prepared) {
+			return s, false
+		}
+		return s, true
 	case Recover:
-		return stepRecover(s, ev, p)
+		if !((s.Phase == PhasePrepared || false) && !ev.Finalized) {
+			return s, false
+		}
+		return s, true
 	case Settle:
-		return stepSettle(s, ev, p)
+		if !((s.Phase == PhaseFinalized || false) && ev.Finalized && ev.AllMembers && ev.NoFailures) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
-}
-
-func stepLockID(s State, ev LockID, p Params) (State, bool) {
-	t0 := s.Phase == PhaseUnlocked
-	t1 := t0 || false
-	t2 := ev.ValidID && ev.Acquired
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseIdLocked
-	return next, true
-}
-
-func stepLockRuntime(s State, ev LockRuntime, p Params) (State, bool) {
-	t0 := s.Phase == PhaseIdLocked
-	t1 := t0 || false
-	t2 := t1 && ev.Acquired
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseRuntimeLocked
-	return next, true
-}
-
-func stepBindWriter(s State, ev BindWriter, p Params) (State, bool) {
-	t0 := s.Phase == PhaseRuntimeLocked
-	t1 := t0 || false
-	t2 := ev.ValidSecret && ev.Exclusive
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseWriterReady
-	return next, true
-}
-
-func stepAuthorize(s State, ev Authorize, p Params) (State, bool) {
-	t0 := s.Phase == PhaseWriterReady
-	t1 := s.Phase == PhasePrepared
-	t2 := t1 || false
-	t3 := t0 || t2
-	t4 := t3 && ev.Writer
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAdmit(s State, ev Admit, p Params) (State, bool) {
-	t0 := s.Phase == PhaseWriterReady
-	t1 := s.Phase == PhasePrepared
-	t2 := t1 || false
-	t3 := t0 || t2
-	t4 := !ev.Pending
-	t5 := ev.Existing || t4
-	t6 := t3 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	t0 := s.Phase == PhaseWriterReady
-	t1 := s.Phase == PhasePrepared
-	t2 := t1 || false
-	t3 := t0 || t2
-	t4 := ev.Matching && ev.OpenRun
-	t5 := ev.Writer && t4
-	t6 := t3 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePrepared
-	return next, true
-}
-
-func stepRestoreFinal(s State, ev RestoreFinal, p Params) (State, bool) {
-	t0 := s.Phase == PhaseWriterReady
-	t1 := s.Phase == PhasePrepared
-	t2 := t1 || false
-	t3 := t0 || t2
-	t4 := !ev.Fresh
-	t5 := ev.Finalized && t4
-	t6 := ev.Matching && t5
-	t7 := ev.Writer && t6
-	t8 := t3 && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFinalized
-	return next, true
-}
-
-func stepEdit(s State, ev Edit, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := t0 || false
-	t2 := t1 && ev.Writer
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStaging(s State, ev Staging, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhasePending
-	t2 := s.Phase == PhaseFinalized
-	t3 := t2 || false
-	t4 := t1 || t3
-	t5 := t0 || t4
-	t6 := t5 && ev.Writer
-	if !t6 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFreeze(s State, ev Freeze, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := t0 || false
-	t2 := !ev.ExistsFile
-	t3 := ev.SameInput && t2
-	t4 := ev.Writer && t3
-	t5 := t1 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePending
-	return next, true
-}
-
-func stepReplay(s State, ev Replay, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhasePending
-	t2 := t1 || false
-	t3 := t0 || t2
-	t4 := ev.SameInput && ev.Recovering
-	t5 := ev.Writer && t4
-	t6 := t3 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePending
-	return next, true
-}
-
-func stepSubmit(s State, ev Submit, p Params) (State, bool) {
-	t0 := s.Phase == PhasePending
-	t1 := t0 || false
-	t2 := t1 && ev.Writer
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepFinalize(s State, ev Finalize, p Params) (State, bool) {
-	t0 := s.Phase == PhasePending
-	t1 := t0 || false
-	t2 := ev.Matching && ev.Finalized
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFinalized
-	return next, true
-}
-
-func stepPublish(s State, ev Publish, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := t0 || false
-	t2 := ev.Writer && ev.Finalized
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPublished(s State, ev Published, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := t0 || false
-	t2 := ev.Finalized && ev.AllMembers
-	t3 := ev.Matching && t2
-	t4 := t1 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePublished
-	return next, true
-}
-
-func stepClean(s State, ev Clean, p Params) (State, bool) {
-	t0 := s.Phase == PhasePublished
-	t1 := t0 || false
-	t2 := ev.Writer && ev.Confirmed
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseCleaned
-	return next, true
-}
-
-func stepUnlock(s State, ev Unlock, p Params) (State, bool) {
-	t0 := s.Phase == PhaseWriterReady
-	t1 := s.Phase == PhasePrepared
-	t2 := s.Phase == PhasePending
-	t3 := s.Phase == PhaseFinalized
-	t4 := s.Phase == PhasePublished
-	t5 := s.Phase == PhaseCleaned
-	t6 := t5 || false
-	t7 := t4 || t6
-	t8 := t3 || t7
-	t9 := t2 || t8
-	t10 := t1 || t9
-	t11 := t0 || t10
-	t12 := t11 && ev.Owner
-	if !t12 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseUnlocked
-	return next, true
-}
-
-func stepLaunch(s State, ev Launch, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := t0 || false
-	t2 := ev.Fresh && ev.Prepared
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRecover(s State, ev Recover, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := t0 || false
-	t2 := !ev.Finalized
-	t3 := t1 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSettle(s State, ev Settle, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := t0 || false
-	t2 := ev.AllMembers && ev.NoFailures
-	t3 := ev.Finalized && t2
-	t4 := t1 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
 }

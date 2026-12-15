@@ -17,18 +17,12 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	ObserveConfirmMove{Contains: true, ExecMatch: true},
-	ObserveConfirmMove{Contains: false, ExecMatch: true},
-	StageCall{Kind: ActionKindPushing, ExecMatch: true, Contains: false, TargetStable: false},
+	ObserveConfirmMove{Contains: true, ExecMatch: true}, ObserveConfirmMove{ExecMatch: true}, StageCall{ExecMatch: true},
 	StageCall{Kind: ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true},
-	StageCall{Kind: ActionKindRelease, ExecMatch: true, Contains: false, TargetStable: false},
-	StageCall{Kind: ActionKindPushing, ExecMatch: false, Contains: true, TargetStable: true},
-	StageCall{Kind: ActionKindConfirm, ExecMatch: true, Contains: false, TargetStable: true},
-	StageCall{Kind: ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: false},
-	SendSucceeded{},
-	SendKnownFailure{},
-	SendUncertain{},
-	ReplaySucceeded{},
+	StageCall{Kind: ActionKindRelease, ExecMatch: true}, StageCall{Contains: true, TargetStable: true},
+	StageCall{Kind: ActionKindConfirm, ExecMatch: true, TargetStable: true},
+	StageCall{Kind: ActionKindConfirm, ExecMatch: true, Contains: true}, SendSucceeded{}, SendKnownFailure{},
+	SendUncertain{}, ReplaySucceeded{},
 }
 
 func encodeParams(p Params) string {
@@ -65,41 +59,15 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryNeedsRpc(s State, p Params) string {
-	return vectortest.Bool(NeedsRpc(s, p))
-}
-
-func encodeQueryCanStage(s State, p Params) string {
-	return vectortest.Bool(CanStage(s, p))
-}
-
-func encodeQueryHasSavedResult(s State, p Params) string {
-	return vectortest.Bool(HasSavedResult(s, p))
-}
-
-func encodeQueryObsBudgetExhausted(s State, p Params) string {
-	return vectortest.Bool(ObsBudgetExhausted(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"needsRpc", encodeQueryNeedsRpc(s, p),
-		"canStage", encodeQueryCanStage(s, p),
-		"hasSavedResult", encodeQueryHasSavedResult(s, p),
-		"obsBudgetExhausted", encodeQueryObsBudgetExhausted(s, p),
+		"needsRpc", vectortest.Bool(NeedsRpc(s, p)),
+		"canStage", vectortest.Bool(CanStage(s, p)),
+		"hasSavedResult", vectortest.Bool(HasSavedResult(s, p)),
+		"obsBudgetExhausted", vectortest.Bool(ObsBudgetExhausted(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "integrationaction"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "integrationaction", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

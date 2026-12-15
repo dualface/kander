@@ -21,25 +21,17 @@ var vectorParams = []Params{
 
 var vectorEvents = []Event{
 	ValidateIdentity{RepoValid: true, NumberPositive: true, KeyMatches: true, UrlMatches: true, ReplyMatches: true},
-	ValidateIdentity{RepoValid: false, NumberPositive: true, KeyMatches: true, UrlMatches: true, ReplyMatches: true},
-	ValidateIdentity{RepoValid: true, NumberPositive: false, KeyMatches: true, UrlMatches: true, ReplyMatches: true},
-	ValidateIdentity{RepoValid: true, NumberPositive: true, KeyMatches: false, UrlMatches: true, ReplyMatches: true},
-	ValidateIdentity{RepoValid: true, NumberPositive: true, KeyMatches: true, UrlMatches: false, ReplyMatches: true},
-	ValidateIdentity{RepoValid: true, NumberPositive: true, KeyMatches: true, UrlMatches: true, ReplyMatches: false},
-	FastPathReuse{InKnownSchemaIndex: true},
-	FastPathReuse{InKnownSchemaIndex: false},
-	BeginAttempt{},
-	InspectCard{Kind: CardKindAbsent},
-	InspectCard{Kind: CardKindValidSameKeyKnownSchema},
-	InspectCard{Kind: CardKindValidSameKeyUnknownSchema},
-	InspectCard{Kind: CardKindValidOtherKey},
-	InspectCard{Kind: CardKindCorruptOrReadError},
+	ValidateIdentity{NumberPositive: true, KeyMatches: true, UrlMatches: true, ReplyMatches: true},
+	ValidateIdentity{RepoValid: true, KeyMatches: true, UrlMatches: true, ReplyMatches: true},
+	ValidateIdentity{RepoValid: true, NumberPositive: true, UrlMatches: true, ReplyMatches: true},
+	ValidateIdentity{RepoValid: true, NumberPositive: true, KeyMatches: true, ReplyMatches: true},
+	ValidateIdentity{RepoValid: true, NumberPositive: true, KeyMatches: true, UrlMatches: true},
+	FastPathReuse{InKnownSchemaIndex: true}, FastPathReuse{}, BeginAttempt{}, InspectCard{},
+	InspectCard{Kind: CardKindValidSameKeyKnownSchema}, InspectCard{Kind: CardKindValidSameKeyUnknownSchema},
+	InspectCard{Kind: CardKindValidOtherKey}, InspectCard{Kind: CardKindCorruptOrReadError},
 	Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: true},
-	Decide{IdentityValid: true, CanonicalFree: true, AlternativeFree: false},
-	Decide{IdentityValid: true, CanonicalFree: false, AlternativeFree: true},
-	Decide{IdentityValid: true, CanonicalFree: false, AlternativeFree: false},
-	Decide{IdentityValid: false, CanonicalFree: true, AlternativeFree: true},
-	Decide{IdentityValid: false, CanonicalFree: false, AlternativeFree: false},
+	Decide{IdentityValid: true, CanonicalFree: true}, Decide{IdentityValid: true, AlternativeFree: true},
+	Decide{IdentityValid: true}, Decide{CanonicalFree: true, AlternativeFree: true}, Decide{},
 }
 
 func encodeParams(p Params) string {
@@ -72,46 +64,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryIsScanDone(s State, p Params) string {
-	return vectortest.Bool(IsScanDone(s, p))
-}
-
-func encodeQueryShouldCreate(s State, p Params) string {
-	return vectortest.Bool(ShouldCreate(s, p))
-}
-
-func encodeQueryShouldReuse(s State, p Params) string {
-	return vectortest.Bool(ShouldReuse(s, p))
-}
-
-func encodeQueryShouldRefuse(s State, p Params) string {
-	return vectortest.Bool(ShouldRefuse(s, p))
-}
-
-func encodeQueryHasAnchor(s State, p Params) string {
-	return vectortest.Bool(HasAnchor(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"isScanDone", encodeQueryIsScanDone(s, p),
-		"shouldCreate", encodeQueryShouldCreate(s, p),
-		"shouldReuse", encodeQueryShouldReuse(s, p),
-		"shouldRefuse", encodeQueryShouldRefuse(s, p),
-		"hasAnchor", encodeQueryHasAnchor(s, p),
+		"isScanDone", vectortest.Bool(IsScanDone(s, p)),
+		"shouldCreate", vectortest.Bool(ShouldCreate(s, p)),
+		"shouldReuse", vectortest.Bool(ShouldReuse(s, p)),
+		"shouldRefuse", vectortest.Bool(ShouldRefuse(s, p)),
+		"hasAnchor", vectortest.Bool(HasAnchor(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "issueimport"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "issueimport", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

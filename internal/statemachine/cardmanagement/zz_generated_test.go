@@ -21,35 +21,32 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	CreateCard{SlugValid: true, TitleValid: true, KindValid: true, SubmitterValid: true, DescValid: true, IdFree: true, HasRequestDesc: false},
+	CreateCard{SlugValid: true, TitleValid: true, KindValid: true, SubmitterValid: true, DescValid: true, IdFree: true},
 	CreateCard{SlugValid: true, TitleValid: true, KindValid: true, SubmitterValid: true, DescValid: true, IdFree: true, HasRequestDesc: true},
-	CreateCard{SlugValid: false, TitleValid: true, KindValid: true, SubmitterValid: true, DescValid: true, IdFree: true, HasRequestDesc: false},
-	LifecycleMove{To: ColumnTodo},
-	LifecycleMove{To: ColumnBacklog},
-	LifecycleMove{To: ColumnWorking},
-	LifecycleMove{To: ColumnArchived},
+	CreateCard{TitleValid: true, KindValid: true, SubmitterValid: true, DescValid: true, IdFree: true},
+	LifecycleMove{To: ColumnTodo}, LifecycleMove{}, LifecycleMove{To: ColumnWorking}, LifecycleMove{To: ColumnArchived},
 	LifecycleMove{To: ColumnTrash},
-	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindSpec, HasContractDecision: false, SpecContentOk: true},
-	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindRequestMd, HasContractDecision: false, SpecContentOk: true},
-	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindProducerManaged, HasContractDecision: false, SpecContentOk: true},
-	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindOrdinary, HasContractDecision: false, SpecContentOk: true},
+	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, SpecContentOk: true},
+	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindRequestMd, SpecContentOk: true},
+	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindProducerManaged, SpecContentOk: true},
+	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindOrdinary, SpecContentOk: true},
 	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindOrdinary, HasContractDecision: true, SpecContentOk: true},
-	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true, PathKind: DocPathKindSpec, HasContractDecision: false, SpecContentOk: false},
-	ConfirmRequest{CanonicalID: true, ExpectedRevNonZero: true, RevisionMatch: true, ActorPresent: true, HasCardReview: true, HasSubmitterQuestions: false},
+	PutDocument{PathMatch: true, DigestMatch: true, Utf8Valid: true, RevisionMatch: true, ClaimHolderOk: true, WrapUpOk: true, PathSafe: true},
+	ConfirmRequest{CanonicalID: true, ExpectedRevNonZero: true, RevisionMatch: true, ActorPresent: true, HasCardReview: true},
 	ConfirmRequest{CanonicalID: true, ExpectedRevNonZero: true, RevisionMatch: true, ActorPresent: true, HasCardReview: true, HasSubmitterQuestions: true},
-	ConfirmRequest{CanonicalID: true, ExpectedRevNonZero: true, RevisionMatch: true, ActorPresent: true, HasCardReview: false, HasSubmitterQuestions: false},
+	ConfirmRequest{CanonicalID: true, ExpectedRevNonZero: true, RevisionMatch: true, ActorPresent: true},
 	CheckMoveAppliedToTodo{RevAdvanced: true},
-	AssignCard{CanonicalID: true, AssigneeValid: true, AuthAllowed: true, RevisionMatch: true, DupAssignee: false},
+	AssignCard{CanonicalID: true, AssigneeValid: true, AuthAllowed: true, RevisionMatch: true},
 	AssignCard{CanonicalID: true, AssigneeValid: true, AuthAllowed: true, RevisionMatch: true, DupAssignee: true},
-	SetDecisionMode{CanonicalID: true, ModeValid: true, Mode: DecisionModeAssignee, DupDecisionMode: false},
-	SetDecisionMode{CanonicalID: true, ModeValid: true, Mode: DecisionModeLeader, DupDecisionMode: false},
+	SetDecisionMode{CanonicalID: true, ModeValid: true, Mode: DecisionModeAssignee},
+	SetDecisionMode{CanonicalID: true, ModeValid: true},
 	SetDecisionMode{CanonicalID: true, ModeValid: true, Mode: DecisionModeAssignee, DupDecisionMode: true},
-	RecordDecision{CanonicalID: true, Kind: DecisionKindHuman, DupDecisionMode: false, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: false, AuthFieldsValid: false},
-	RecordDecision{CanonicalID: true, Kind: DecisionKindHuman, DupDecisionMode: true, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: false, AuthFieldsValid: false},
-	RecordDecision{CanonicalID: true, Kind: DecisionKindHuman, DupDecisionMode: false, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: true, AuthFieldsValid: true},
-	RecordDecision{CanonicalID: true, Kind: DecisionKindLeader, DupDecisionMode: false, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: true, AuthFieldsValid: true},
+	RecordDecision{CanonicalID: true, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true},
+	RecordDecision{CanonicalID: true, DupDecisionMode: true, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true},
+	RecordDecision{CanonicalID: true, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: true, AuthFieldsValid: true},
+	RecordDecision{CanonicalID: true, Kind: DecisionKindLeader, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: true, AuthFieldsValid: true},
 	RecordDecision{CanonicalID: true, Kind: DecisionKindLeader, DupDecisionMode: true, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: true, AuthFieldsValid: true},
-	RecordDecision{CanonicalID: true, Kind: DecisionKindLeader, DupDecisionMode: false, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, HasAuthorization: false, AuthFieldsValid: true},
+	RecordDecision{CanonicalID: true, Kind: DecisionKindLeader, ChannelValid: true, QuestionValid: true, AnswerValid: true, OptionsValid: true, RecordedByValid: true, AuthFieldsValid: true},
 }
 
 func encodeParams(p Params) string {
@@ -92,46 +89,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryDecisionWritable(s State, p Params) string {
-	return vectortest.Bool(DecisionWritable(s, p))
-}
-
-func encodeQueryAssignable(s State, p Params) string {
-	return vectortest.Bool(Assignable(s, p))
-}
-
-func encodeQueryIsArchived(s State, p Params) string {
-	return vectortest.Bool(IsArchived(s, p))
-}
-
-func encodeQueryRequiresConfirmForTodo(s State, p Params) string {
-	return vectortest.Bool(RequiresConfirmForTodo(s, p))
-}
-
-func encodeQueryLeaderDecisionAllowed(s State, p Params) string {
-	return vectortest.Bool(LeaderDecisionAllowed(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"decisionWritable", encodeQueryDecisionWritable(s, p),
-		"assignable", encodeQueryAssignable(s, p),
-		"isArchived", encodeQueryIsArchived(s, p),
-		"requiresConfirmForTodo", encodeQueryRequiresConfirmForTodo(s, p),
-		"leaderDecisionAllowed", encodeQueryLeaderDecisionAllowed(s, p),
+		"decisionWritable", vectortest.Bool(DecisionWritable(s, p)),
+		"assignable", vectortest.Bool(Assignable(s, p)),
+		"isArchived", vectortest.Bool(IsArchived(s, p)),
+		"requiresConfirmForTodo", vectortest.Bool(RequiresConfirmForTodo(s, p)),
+		"leaderDecisionAllowed", vectortest.Bool(LeaderDecisionAllowed(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "cardmanagement"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "cardmanagement", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

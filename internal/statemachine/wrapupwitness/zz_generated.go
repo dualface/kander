@@ -39,47 +39,28 @@ func (Reconcile) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Written = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Complete:
-		return stepComplete(s, ev, p)
+		if !(!s.Written && ev.EpochSame && ev.Verified) {
+			return s, false
+		}
+		next := s
+		next.Written = true
+		return next, true
 	case Reconcile:
-		return stepReconcile(s, ev, p)
+		if !((!s.Written || ev.Valid) && (ev.Verified || ev.Completed && s.Written)) {
+			return s, false
+		}
+		next := s
+		next.Written = s.Written || ev.Completed
+		return next, true
 	}
 	return s, false
-}
-
-func stepComplete(s State, ev Complete, p Params) (State, bool) {
-	t0 := !s.Written
-	t1 := ev.EpochSame && ev.Verified
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Written = true
-	return next, true
-}
-
-func stepReconcile(s State, ev Reconcile, p Params) (State, bool) {
-	t0 := !s.Written
-	t1 := t0 || ev.Valid
-	t2 := ev.Completed && s.Written
-	t3 := ev.Verified || t2
-	t4 := t1 && t3
-	if !t4 {
-		return s, false
-	}
-	t5 := s.Written || ev.Completed
-	next := s
-	next.Written = t5
-	return next, true
 }
 
 // Recorded evaluates the recorded query.

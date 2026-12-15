@@ -181,272 +181,120 @@ func (StructureDecision) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Action = MigrationActionAllow
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case ApplyDecision:
-		return stepApplyDecision(s, ev, p)
+		if ev.Source >= SrcStateCount {
+			return s, false
+		}
+		if ev.Target >= TgtStateCount {
+			return s, false
+		}
+		if ev.Stage >= StageStateCount {
+			return s, false
+		}
+		next := s
+		if ev.Target != TgtStateAbsent {
+			if ev.Source != SrcStateAbsent || ev.Stage != StageStateAbsent {
+				next.Action = MigrationActionConflict
+			} else if ev.Target == TgtStateAfter {
+				next.Action = MigrationActionDone
+			} else {
+				next.Action = MigrationActionConflict
+			}
+		} else if ev.Source == SrcStateOther {
+			next.Action = MigrationActionConflict
+		} else if ev.Stage == StageStateInvalid {
+			next.Action = MigrationActionConflict
+		} else if ev.Stage == StageStateAbsent {
+			if ev.Source == SrcStateBefore {
+				next.Action = MigrationActionCreateStage
+			} else {
+				next.Action = MigrationActionConflict
+			}
+		} else if ev.Source == SrcStateBefore {
+			if ev.StageHasFile {
+				next.Action = MigrationActionConflict
+			} else {
+				next.Action = MigrationActionMoveSource
+			}
+		} else {
+			next.Action = MigrationActionRewrite
+		}
+		return next, true
 	case RewriteDecision:
-		return stepRewriteDecision(s, ev, p)
+		if ev.Spec >= SpecStateCount {
+			return s, false
+		}
+		if ev.Rewrite >= RewriteStateCount {
+			return s, false
+		}
+		if ev.Original >= OrigStateCount {
+			return s, false
+		}
+		next := s
+		if ev.Original == OrigStateOther {
+			next.Action = MigrationActionConflict
+		} else if ev.Spec == SpecStateAfter {
+			if ev.Rewrite != RewriteStateAbsent {
+				next.Action = MigrationActionConflict
+			} else if ev.Original == OrigStateBefore {
+				next.Action = MigrationActionRemoveOriginal
+			} else {
+				next.Action = MigrationActionDone
+			}
+		} else if ev.Spec == SpecStateOther {
+			next.Action = MigrationActionConflict
+		} else if ev.Spec == SpecStateBefore && ev.Original == OrigStateBefore {
+			next.Action = MigrationActionConflict
+		} else if ev.Spec == SpecStateAbsent && ev.Original == OrigStateAbsent {
+			next.Action = MigrationActionConflict
+		} else if ev.Rewrite == RewriteStateOther {
+			next.Action = MigrationActionConflict
+		} else if ev.Spec == SpecStateBefore {
+			next.Action = MigrationActionAppendAndSave
+		} else {
+			next.Action = MigrationActionAppendAndPublish
+		}
+		return next, true
 	case StagingParentDecision:
-		return stepStagingParentDecision(s, ev, p)
+		next := s
+		if ev.RecordKnown && ev.HasMigrations && ev.IsDirectory {
+			next.Action = MigrationActionAllow
+		} else {
+			next.Action = MigrationActionRejectInvalid
+		}
+		return next, true
 	case StagingChildDecision:
-		return stepStagingChildDecision(s, ev, p)
+		next := s
+		if ev.MatchesTarget && ev.IsDirectory && ev.RecordPrepared {
+			next.Action = MigrationActionAllow
+		} else {
+			next.Action = MigrationActionConflict
+		}
+		return next, true
 	case WindowDecision:
-		return stepWindowDecision(s, ev, p)
+		next := s
+		if ev.Acknowledged || !ev.NeedsWindow || !ev.HasActiveCards {
+			next.Action = MigrationActionAllow
+		} else {
+			next.Action = MigrationActionRejectMaintenance
+		}
+		return next, true
 	case StructureDecision:
-		return stepStructureDecision(s, ev, p)
+		next := s
+		if !ev.HasProblems {
+			next.Action = MigrationActionAllow
+		} else if !ev.HasChanges && !ev.HasBlocked && ev.AllHarmlessFiles {
+			next.Action = MigrationActionWarnIgnore
+		} else {
+			next.Action = MigrationActionRejectStructure
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepApplyDecision(s State, ev ApplyDecision, p Params) (State, bool) {
-	if ev.Source >= SrcStateCount {
-		return s, false
-	}
-	if ev.Target >= TgtStateCount {
-		return s, false
-	}
-	if ev.Stage >= StageStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.Target != TgtStateAbsent
-	var t1 MigrationAction
-	if t0 {
-		t2 := ev.Source != SrcStateAbsent
-		t3 := ev.Stage != StageStateAbsent
-		t4 := t2 || t3
-		var t5 MigrationAction
-		if t4 {
-			t5 = MigrationActionConflict
-		} else {
-			t6 := ev.Target == TgtStateAfter
-			var t7 MigrationAction
-			if t6 {
-				t7 = MigrationActionDone
-			} else {
-				t7 = MigrationActionConflict
-			}
-			t5 = t7
-		}
-		t1 = t5
-	} else {
-		t8 := ev.Source == SrcStateOther
-		var t9 MigrationAction
-		if t8 {
-			t9 = MigrationActionConflict
-		} else {
-			t10 := ev.Stage == StageStateInvalid
-			var t11 MigrationAction
-			if t10 {
-				t11 = MigrationActionConflict
-			} else {
-				t12 := ev.Stage == StageStateAbsent
-				var t13 MigrationAction
-				if t12 {
-					t14 := ev.Source == SrcStateBefore
-					var t15 MigrationAction
-					if t14 {
-						t15 = MigrationActionCreateStage
-					} else {
-						t15 = MigrationActionConflict
-					}
-					t13 = t15
-				} else {
-					t16 := ev.Source == SrcStateBefore
-					var t17 MigrationAction
-					if t16 {
-						var t18 MigrationAction
-						if ev.StageHasFile {
-							t18 = MigrationActionConflict
-						} else {
-							t18 = MigrationActionMoveSource
-						}
-						t17 = t18
-					} else {
-						t17 = MigrationActionRewrite
-					}
-					t13 = t17
-				}
-				t11 = t13
-			}
-			t9 = t11
-		}
-		t1 = t9
-	}
-	next := s
-	next.Action = t1
-	return next, true
-}
-
-func stepRewriteDecision(s State, ev RewriteDecision, p Params) (State, bool) {
-	if ev.Spec >= SpecStateCount {
-		return s, false
-	}
-	if ev.Rewrite >= RewriteStateCount {
-		return s, false
-	}
-	if ev.Original >= OrigStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.Original == OrigStateOther
-	var t1 MigrationAction
-	if t0 {
-		t1 = MigrationActionConflict
-	} else {
-		t2 := ev.Spec == SpecStateAfter
-		var t3 MigrationAction
-		if t2 {
-			t4 := ev.Rewrite != RewriteStateAbsent
-			var t5 MigrationAction
-			if t4 {
-				t5 = MigrationActionConflict
-			} else {
-				t6 := ev.Original == OrigStateBefore
-				var t7 MigrationAction
-				if t6 {
-					t7 = MigrationActionRemoveOriginal
-				} else {
-					t7 = MigrationActionDone
-				}
-				t5 = t7
-			}
-			t3 = t5
-		} else {
-			t8 := ev.Spec == SpecStateOther
-			var t9 MigrationAction
-			if t8 {
-				t9 = MigrationActionConflict
-			} else {
-				t10 := ev.Spec == SpecStateBefore
-				t11 := ev.Original == OrigStateBefore
-				t12 := t10 && t11
-				var t13 MigrationAction
-				if t12 {
-					t13 = MigrationActionConflict
-				} else {
-					t14 := ev.Spec == SpecStateAbsent
-					t15 := ev.Original == OrigStateAbsent
-					t16 := t14 && t15
-					var t17 MigrationAction
-					if t16 {
-						t17 = MigrationActionConflict
-					} else {
-						t18 := ev.Rewrite == RewriteStateOther
-						var t19 MigrationAction
-						if t18 {
-							t19 = MigrationActionConflict
-						} else {
-							t20 := ev.Spec == SpecStateBefore
-							var t21 MigrationAction
-							if t20 {
-								t21 = MigrationActionAppendAndSave
-							} else {
-								t21 = MigrationActionAppendAndPublish
-							}
-							t19 = t21
-						}
-						t17 = t19
-					}
-					t13 = t17
-				}
-				t9 = t13
-			}
-			t3 = t9
-		}
-		t1 = t3
-	}
-	next := s
-	next.Action = t1
-	return next, true
-}
-
-func stepStagingParentDecision(s State, ev StagingParentDecision, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.HasMigrations && ev.IsDirectory
-	t1 := ev.RecordKnown && t0
-	var t2 MigrationAction
-	if t1 {
-		t2 = MigrationActionAllow
-	} else {
-		t2 = MigrationActionRejectInvalid
-	}
-	next := s
-	next.Action = t2
-	return next, true
-}
-
-func stepStagingChildDecision(s State, ev StagingChildDecision, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := ev.IsDirectory && ev.RecordPrepared
-	t1 := ev.MatchesTarget && t0
-	var t2 MigrationAction
-	if t1 {
-		t2 = MigrationActionAllow
-	} else {
-		t2 = MigrationActionConflict
-	}
-	next := s
-	next.Action = t2
-	return next, true
-}
-
-func stepWindowDecision(s State, ev WindowDecision, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.NeedsWindow
-	t1 := !ev.HasActiveCards
-	t2 := t0 || t1
-	t3 := ev.Acknowledged || t2
-	var t4 MigrationAction
-	if t3 {
-		t4 = MigrationActionAllow
-	} else {
-		t4 = MigrationActionRejectMaintenance
-	}
-	next := s
-	next.Action = t4
-	return next, true
-}
-
-func stepStructureDecision(s State, ev StructureDecision, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.HasProblems
-	var t1 MigrationAction
-	if t0 {
-		t1 = MigrationActionAllow
-	} else {
-		t2 := !ev.HasChanges
-		t3 := !ev.HasBlocked
-		t4 := t3 && ev.AllHarmlessFiles
-		t5 := t2 && t4
-		var t6 MigrationAction
-		if t5 {
-			t6 = MigrationActionWarnIgnore
-		} else {
-			t6 = MigrationActionRejectStructure
-		}
-		t1 = t6
-	}
-	next := s
-	next.Action = t1
-	return next, true
 }

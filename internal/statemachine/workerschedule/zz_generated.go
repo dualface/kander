@@ -107,182 +107,99 @@ func (Backoff) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Delay = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case AdmitCard:
-		return stepAdmitCard(s, ev, p)
+		if ev.Elapsed > uint64(p.Limit) {
+			return s, false
+		}
+		if ev.Timeout > uint64(p.Limit) {
+			return s, false
+		}
+		if ev.Budget > uint64(p.Limit) {
+			return s, false
+		}
+		if !(!ev.Cancelled && ev.Elapsed+ev.Timeout <= ev.Budget) {
+			return s, false
+		}
+		return s, true
 	case StartLoop:
-		return stepStartLoop(s, ev, p)
+		if !(ev.Enabled && !ev.Running) {
+			return s, false
+		}
+		return s, true
 	case Reclaim:
-		return stepReclaim(s, ev, p)
+		if !(ev.Terminal && !ev.Cancelled) {
+			return s, false
+		}
+		return s, true
 	case QuietWait:
-		return stepQuietWait(s, ev, p)
+		if !(ev.Executor && !ev.Unconfirmed) {
+			return s, false
+		}
+		return s, true
 	case EndLease:
-		return stepEndLease(s, ev, p)
+		if !(ev.Integration && ev.Stopped) {
+			return s, false
+		}
+		return s, true
 	case EnterOutage:
-		return stepEnterOutage(s, ev, p)
+		if !(ev.Observed && ev.AllTransport) {
+			return s, false
+		}
+		return s, true
 	case AllowRenewal:
-		return stepAllowRenewal(s, ev, p)
+		if !(!ev.FailedHere || ev.Due && !ev.Selected) {
+			return s, false
+		}
+		return s, true
 	case MoveProbe:
-		return stepMoveProbe(s, ev, p)
+		if !(ev.Entering || ev.ProbeFailed) {
+			return s, false
+		}
+		return s, true
 	case ClearMarks:
-		return stepClearMarks(s, ev, p)
+		if !(!ev.Renewing && !ev.Marked) {
+			return s, false
+		}
+		return s, true
 	case Backoff:
-		return stepBackoff(s, ev, p)
+		if ev.First > uint64(p.Limit) {
+			return s, false
+		}
+		if ev.Cap > uint64(p.Limit) {
+			return s, false
+		}
+		next := s
+		var t0 uint64
+		if ev.PastTTL {
+			var t1 uint64
+			if s.Delay == uint64(0) {
+				t1 = ev.First
+			} else {
+				t1 = s.Delay + s.Delay
+			}
+			if t1 <= ev.Cap {
+				if s.Delay == uint64(0) {
+					t0 = ev.First
+				} else {
+					t0 = s.Delay + s.Delay
+				}
+			} else {
+				t0 = ev.Cap
+			}
+		} else {
+			t0 = uint64(0)
+		}
+		if t0 > uint64(p.Limit) {
+			return s, false
+		}
+		next.Delay = t0
+		return next, true
 	}
 	return s, false
-}
-
-func stepAdmitCard(s State, ev AdmitCard, p Params) (State, bool) {
-	if ev.Elapsed > uint64(p.Limit) {
-		return s, false
-	}
-	if ev.Timeout > uint64(p.Limit) {
-		return s, false
-	}
-	if ev.Budget > uint64(p.Limit) {
-		return s, false
-	}
-	t0 := !ev.Cancelled
-	t1 := ev.Elapsed + ev.Timeout
-	t2 := t1 <= ev.Budget
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepStartLoop(s State, ev StartLoop, p Params) (State, bool) {
-	t0 := !ev.Running
-	t1 := ev.Enabled && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepReclaim(s State, ev Reclaim, p Params) (State, bool) {
-	t0 := !ev.Cancelled
-	t1 := ev.Terminal && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepQuietWait(s State, ev QuietWait, p Params) (State, bool) {
-	t0 := !ev.Unconfirmed
-	t1 := ev.Executor && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepEndLease(s State, ev EndLease, p Params) (State, bool) {
-	t0 := ev.Integration && ev.Stopped
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepEnterOutage(s State, ev EnterOutage, p Params) (State, bool) {
-	t0 := ev.Observed && ev.AllTransport
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAllowRenewal(s State, ev AllowRenewal, p Params) (State, bool) {
-	t0 := !ev.FailedHere
-	t1 := !ev.Selected
-	t2 := ev.Due && t1
-	t3 := t0 || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepMoveProbe(s State, ev MoveProbe, p Params) (State, bool) {
-	t0 := ev.Entering || ev.ProbeFailed
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepClearMarks(s State, ev ClearMarks, p Params) (State, bool) {
-	t0 := !ev.Renewing
-	t1 := !ev.Marked
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBackoff(s State, ev Backoff, p Params) (State, bool) {
-	if ev.First > uint64(p.Limit) {
-		return s, false
-	}
-	if ev.Cap > uint64(p.Limit) {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	var t0 uint64
-	if ev.PastTTL {
-		t1 := s.Delay == uint64(0)
-		var t2 uint64
-		if t1 {
-			t2 = ev.First
-		} else {
-			t3 := s.Delay + s.Delay
-			t2 = t3
-		}
-		t4 := t2 <= ev.Cap
-		var t5 uint64
-		if t4 {
-			t6 := s.Delay == uint64(0)
-			var t7 uint64
-			if t6 {
-				t7 = ev.First
-			} else {
-				t8 := s.Delay + s.Delay
-				t7 = t8
-			}
-			t5 = t7
-		} else {
-			t5 = ev.Cap
-		}
-		t0 = t5
-	} else {
-		t0 = uint64(0)
-	}
-	if t0 > uint64(p.Limit) {
-		return s, false
-	}
-	next := s
-	next.Delay = t0
-	return next, true
 }

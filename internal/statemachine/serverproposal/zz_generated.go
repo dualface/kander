@@ -38,63 +38,42 @@ func (Lookup) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Count = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
-	switch ev := e.(type) {
+	switch e.(type) {
 	case Admit:
-		return stepAdmit(s, ev, p)
+		if !(s.Count == uint64(0)) {
+			return s, false
+		}
+		next := s
+		if uint64(1) > uint64(p.MaxCount) {
+			return s, false
+		}
+		next.Count = uint64(1)
+		return next, true
 	case Repeat:
-		return stepRepeat(s, ev, p)
+		if !(s.Count >= uint64(1)) {
+			return s, false
+		}
+		return s, true
 	case Lookup:
-		return stepLookup(s, ev, p)
+		if !(s.Count == uint64(1)) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepAdmit(s State, ev Admit, p Params) (State, bool) {
-	t0 := s.Count == uint64(0)
-	if !t0 {
-		return s, false
-	}
-	if uint64(1) > uint64(p.MaxCount) {
-		return s, false
-	}
-	next := s
-	next.Count = uint64(1)
-	return next, true
-}
-
-func stepRepeat(s State, ev Repeat, p Params) (State, bool) {
-	t0 := s.Count >= uint64(1)
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepLookup(s State, ev Lookup, p Params) (State, bool) {
-	t0 := s.Count == uint64(1)
-	if !t0 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // Taken evaluates the taken query.
 func Taken(s State, p Params) bool {
-	t0 := s.Count >= uint64(1)
-	return t0
+	return s.Count >= uint64(1)
 }
 
 // Single evaluates the single query.
 func Single(s State, p Params) bool {
-	t0 := s.Count == uint64(1)
-	return t0
+	return s.Count == uint64(1)
 }

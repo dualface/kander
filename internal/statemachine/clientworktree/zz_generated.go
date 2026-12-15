@@ -70,81 +70,40 @@ func (Attach) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseEmpty
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if !(s.Phase == PhaseEmpty && ev.Locked && ev.Owner && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePrepared
+		return next, true
 	case Create:
-		return stepCreate(s, ev, p)
+		if !((s.Phase == PhasePrepared || s.Phase == PhaseCreating || s.Phase == PhaseReady) && ev.Locked && ev.Owner && ev.Vacant) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseCreating
+		return next, true
 	case Settle:
-		return stepSettle(s, ev, p)
+		if !((s.Phase == PhasePrepared || s.Phase == PhaseCreating || s.Phase == PhaseReady) && ev.Locked && ev.Exact) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseReady
+		return next, true
 	case Attach:
-		return stepAttach(s, ev, p)
+		if !(s.Phase == PhaseReady && ev.IdentityMatches && ev.Owner && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseAttached
+		return next, true
 	}
 	return s, false
-}
-
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.Owner && true
-	t2 := ev.Locked && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePrepared
-	return next, true
-}
-
-func stepCreate(s State, ev Create, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhaseCreating
-	t2 := s.Phase == PhaseReady
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := ev.Owner && ev.Vacant
-	t6 := ev.Locked && t5
-	t7 := t4 && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseCreating
-	return next, true
-}
-
-func stepSettle(s State, ev Settle, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhaseCreating
-	t2 := s.Phase == PhaseReady
-	t3 := t1 || t2
-	t4 := t0 || t3
-	t5 := ev.Locked && ev.Exact
-	t6 := t4 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseReady
-	return next, true
-}
-
-func stepAttach(s State, ev Attach, p Params) (State, bool) {
-	t0 := s.Phase == PhaseReady
-	t1 := ev.Owner && true
-	t2 := ev.IdentityMatches && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseAttached
-	return next, true
 }

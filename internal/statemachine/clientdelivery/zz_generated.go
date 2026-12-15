@@ -89,115 +89,62 @@ func (Fetch) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseEmpty
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Authorize:
-		return stepAuthorize(s, ev, p)
+		if !(s.Phase == PhaseEmpty && ev.Credential && ev.Claim && ev.Commit && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseAuthorized
+		return next, true
 	case Observe:
-		return stepObserve(s, ev, p)
+		if !(s.Phase == PhaseAuthorized && ev.Known) {
+			return s, false
+		}
+		next := s
+		if ev.Exists {
+			next.Phase = PhaseObserved
+		} else {
+			next.Phase = PhaseMissing
+		}
+		return next, true
 	case AfterPush:
-		return stepAfterPush(s, ev, p)
+		if !(s.Phase == PhaseMissing && ev.Known && ev.Exists && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseObserved
+		return next, true
 	case Receipt:
-		return stepReceipt(s, ev, p)
+		if !(s.Phase == PhaseObserved && true) {
+			return s, false
+		}
+		next := s
+		if ev.SameSubject && ev.SameVersion {
+			next.Phase = PhaseReusing
+		} else {
+			next.Phase = PhaseFresh
+		}
+		return next, true
 	case Publish:
-		return stepPublish(s, ev, p)
+		if !((s.Phase == PhaseReusing || s.Phase == PhaseFresh) && ev.KeyBound) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePublishing
+		return next, true
 	case Fetch:
-		return stepFetch(s, ev, p)
+		if !(s.Phase == PhaseEmpty && ev.SameSubject && ev.Bound && ev.Observed && true) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFetching
+		return next, true
 	}
 	return s, false
-}
-
-func stepAuthorize(s State, ev Authorize, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.Commit && true
-	t2 := ev.Claim && t1
-	t3 := ev.Credential && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseAuthorized
-	return next, true
-}
-
-func stepObserve(s State, ev Observe, p Params) (State, bool) {
-	t0 := s.Phase == PhaseAuthorized
-	t1 := t0 && ev.Known
-	if !t1 {
-		return s, false
-	}
-	var t2 Phase
-	if ev.Exists {
-		t2 = PhaseObserved
-	} else {
-		t2 = PhaseMissing
-	}
-	next := s
-	next.Phase = t2
-	return next, true
-}
-
-func stepAfterPush(s State, ev AfterPush, p Params) (State, bool) {
-	t0 := s.Phase == PhaseMissing
-	t1 := ev.Exists && true
-	t2 := ev.Known && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseObserved
-	return next, true
-}
-
-func stepReceipt(s State, ev Receipt, p Params) (State, bool) {
-	t0 := s.Phase == PhaseObserved
-	t1 := t0 && true
-	if !t1 {
-		return s, false
-	}
-	t2 := ev.SameSubject && ev.SameVersion
-	var t3 Phase
-	if t2 {
-		t3 = PhaseReusing
-	} else {
-		t3 = PhaseFresh
-	}
-	next := s
-	next.Phase = t3
-	return next, true
-}
-
-func stepPublish(s State, ev Publish, p Params) (State, bool) {
-	t0 := s.Phase == PhaseReusing
-	t1 := s.Phase == PhaseFresh
-	t2 := t0 || t1
-	t3 := t2 && ev.KeyBound
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePublishing
-	return next, true
-}
-
-func stepFetch(s State, ev Fetch, p Params) (State, bool) {
-	t0 := s.Phase == PhaseEmpty
-	t1 := ev.Observed && true
-	t2 := ev.Bound && t1
-	t3 := ev.SameSubject && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFetching
-	return next, true
 }

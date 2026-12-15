@@ -142,279 +142,141 @@ func (Unresolve) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseAbsent
-	s.Command = CommandUnset
-	s.Allocation = AllocationNone
-	s.WindowRecorded = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
-	switch ev := e.(type) {
+	switch e.(type) {
 	case Prepare:
-		return stepPrepare(s, ev, p)
+		if !(s.Phase == PhaseAbsent && s.Command == CommandUnset) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePrepared
+		return next, true
 	case BeginAllocate:
-		return stepBeginAllocate(s, ev, p)
+		if !(s.Phase == PhasePrepared && s.Command == CommandUnset) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseAllocatingSession
+		return next, true
 	case ReadyAllocate:
-		return stepReadyAllocate(s, ev, p)
+		if !(s.Phase == PhaseAllocatingSession) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseSessionReady
+		return next, true
 	case ClaimPending:
-		return stepClaimPending(s, ev, p)
+		if !((s.Phase == PhasePrepared || s.Phase == PhaseSessionReady) && s.Command == CommandUnset) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseClaimPending
+		next.Command = CommandPending
+		return next, true
 	case BeginDeferred:
-		return stepBeginDeferred(s, ev, p)
+		if !(s.Phase == PhaseClaimPending && s.Command == CommandPending && s.Allocation == AllocationNone) {
+			return s, false
+		}
+		next := s
+		next.Allocation = AllocationAllocating
+		return next, true
 	case ReadyDeferred:
-		return stepReadyDeferred(s, ev, p)
+		if !(s.Phase == PhaseClaimPending && s.Command == CommandPending && s.Allocation == AllocationAllocating) {
+			return s, false
+		}
+		next := s
+		next.Allocation = AllocationReady
+		return next, true
 	case EnterLaunching:
-		return stepEnterLaunching(s, ev, p)
+		if !(s.Phase == PhaseClaimPending && s.Command == CommandPending && !(s.Allocation == AllocationAllocating)) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseLaunching
+		return next, true
 	case MarkCommandSent:
-		return stepMarkCommandSent(s, ev, p)
+		if !(s.Phase == PhaseLaunching && s.Command == CommandPending) {
+			return s, false
+		}
+		next := s
+		next.Command = CommandSent
+		return next, true
 	case RecordWindow:
-		return stepRecordWindow(s, ev, p)
+		if !(s.Phase == PhaseClaimPending || s.Phase == PhaseLaunching || s.Phase == PhasePromptAttempted) {
+			return s, false
+		}
+		next := s
+		next.WindowRecorded = true
+		return next, true
 	case EnterPromptAttempted:
-		return stepEnterPromptAttempted(s, ev, p)
+		if !(s.Phase == PhaseLaunching && s.Command == CommandSent) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePromptAttempted
+		return next, true
 	case Complete:
-		return stepComplete(s, ev, p)
+		if !((s.Phase == PhaseLaunching || s.Phase == PhasePromptAttempted) && s.Command == CommandSent) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseComplete
+		return next, true
 	case Fail:
-		return stepFail(s, ev, p)
+		if !(s.Phase == PhaseClaimPending || s.Phase == PhaseLaunching) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFailed
+		return next, true
 	case AutoFail:
-		return stepAutoFail(s, ev, p)
+		if !((s.Phase == PhaseClaimPending || s.Phase == PhaseLaunching) && s.Command == CommandPending && !s.WindowRecorded) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFailed
+		return next, true
 	case Unresolve:
-		return stepUnresolve(s, ev, p)
+		if !(s.Phase == PhaseClaimPending || s.Phase == PhaseLaunching || s.Phase == PhasePromptAttempted || s.Phase == PhaseUnknown || s.Phase == PhaseUnresolved) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseUnresolved
+		return next, true
 	}
 	return s, false
 }
 
-func stepPrepare(s State, ev Prepare, p Params) (State, bool) {
-	t0 := s.Phase == PhaseAbsent
-	t1 := s.Command == CommandUnset
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePrepared
-	return next, true
-}
-
-func stepBeginAllocate(s State, ev BeginAllocate, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Command == CommandUnset
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseAllocatingSession
-	return next, true
-}
-
-func stepReadyAllocate(s State, ev ReadyAllocate, p Params) (State, bool) {
-	t0 := s.Phase == PhaseAllocatingSession
-	if !t0 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseSessionReady
-	return next, true
-}
-
-func stepClaimPending(s State, ev ClaimPending, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhaseSessionReady
-	t2 := t0 || t1
-	t3 := s.Command == CommandUnset
-	t4 := t2 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseClaimPending
-	next.Command = CommandPending
-	return next, true
-}
-
-func stepBeginDeferred(s State, ev BeginDeferred, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Command == CommandPending
-	t2 := s.Allocation == AllocationNone
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Allocation = AllocationAllocating
-	return next, true
-}
-
-func stepReadyDeferred(s State, ev ReadyDeferred, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Command == CommandPending
-	t2 := s.Allocation == AllocationAllocating
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Allocation = AllocationReady
-	return next, true
-}
-
-func stepEnterLaunching(s State, ev EnterLaunching, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Command == CommandPending
-	t2 := s.Allocation == AllocationAllocating
-	t3 := !t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseLaunching
-	return next, true
-}
-
-func stepMarkCommandSent(s State, ev MarkCommandSent, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLaunching
-	t1 := s.Command == CommandPending
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Command = CommandSent
-	return next, true
-}
-
-func stepRecordWindow(s State, ev RecordWindow, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Phase == PhaseLaunching
-	t2 := s.Phase == PhasePromptAttempted
-	t3 := t1 || t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.WindowRecorded = true
-	return next, true
-}
-
-func stepEnterPromptAttempted(s State, ev EnterPromptAttempted, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLaunching
-	t1 := s.Command == CommandSent
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePromptAttempted
-	return next, true
-}
-
-func stepComplete(s State, ev Complete, p Params) (State, bool) {
-	t0 := s.Phase == PhaseLaunching
-	t1 := s.Phase == PhasePromptAttempted
-	t2 := t0 || t1
-	t3 := s.Command == CommandSent
-	t4 := t2 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseComplete
-	return next, true
-}
-
-func stepFail(s State, ev Fail, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Phase == PhaseLaunching
-	t2 := t0 || t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFailed
-	return next, true
-}
-
-func stepAutoFail(s State, ev AutoFail, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Phase == PhaseLaunching
-	t2 := t0 || t1
-	t3 := s.Command == CommandPending
-	t4 := !s.WindowRecorded
-	t5 := t3 && t4
-	t6 := t2 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseFailed
-	return next, true
-}
-
-func stepUnresolve(s State, ev Unresolve, p Params) (State, bool) {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Phase == PhaseLaunching
-	t2 := t0 || t1
-	t3 := s.Phase == PhasePromptAttempted
-	t4 := s.Phase == PhaseUnknown
-	t5 := s.Phase == PhaseUnresolved
-	t6 := t4 || t5
-	t7 := t3 || t6
-	t8 := t2 || t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseUnresolved
-	return next, true
-}
-
 // PreCommand evaluates the preCommand query.
 func PreCommand(s State, p Params) bool {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Phase == PhaseLaunching
-	t2 := t0 || t1
-	return t2
+	return s.Phase == PhaseClaimPending || s.Phase == PhaseLaunching
 }
 
 // Startable evaluates the startable query.
 func Startable(s State, p Params) bool {
-	t0 := s.Phase == PhasePrepared
-	t1 := s.Phase == PhaseSessionReady
-	t2 := t0 || t1
-	t3 := s.Command == CommandUnset
-	t4 := t2 && t3
-	return t4
+	return (s.Phase == PhasePrepared || s.Phase == PhaseSessionReady) && s.Command == CommandUnset
 }
 
 // Replay evaluates the replay query.
 func Replay(s State, p Params) bool {
-	t0 := s.Phase == PhaseComplete
-	return t0
+	return s.Phase == PhaseComplete
 }
 
 // Settled evaluates the settled query.
 func Settled(s State, p Params) bool {
-	t0 := s.Phase == PhaseFailed
-	return t0
+	return s.Phase == PhaseFailed
 }
 
 // ReuseSession evaluates the reuseSession query.
 func ReuseSession(s State, p Params) bool {
-	t0 := s.Phase == PhaseSessionReady
-	return t0
+	return s.Phase == PhaseSessionReady
 }
 
 // ReuseDeferred evaluates the reuseDeferred query.
 func ReuseDeferred(s State, p Params) bool {
-	t0 := s.Phase == PhaseClaimPending
-	t1 := s.Allocation == AllocationReady
-	t2 := t0 && t1
-	return t2
+	return s.Phase == PhaseClaimPending && s.Allocation == AllocationReady
 }

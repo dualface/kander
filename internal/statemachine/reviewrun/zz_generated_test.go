@@ -21,56 +21,46 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Create{Ids: true, Cards: true, Batch: true, Role: true},
-	Create{Ids: false, Cards: true, Batch: true, Role: true},
-	Create{Ids: true, Cards: true, Batch: true, Role: false},
+	Create{Ids: true, Cards: true, Batch: true, Role: true}, Create{Cards: true, Batch: true, Role: true},
+	Create{Ids: true, Cards: true, Batch: true},
 	Retry{Ids: true, Cards: true, SameInput: true, BatchKnown: true, ReqOk: true},
-	Retry{Ids: true, Cards: true, SameInput: false, BatchKnown: true, ReqOk: true},
-	Retry{Ids: true, Cards: true, SameInput: true, BatchKnown: false, ReqOk: true},
-	Update{ToPhase: PhasePrepared, Launch: LaunchNotStarted, Exec: ExecIncomplete, ExitZero: true, SameInput: true},
-	Update{ToPhase: PhaseLaunching, Launch: LaunchUnknown, Exec: ExecIncomplete, ExitZero: true, SameInput: true},
-	Update{ToPhase: PhaseRunning, Launch: LaunchStarted, Exec: ExecIncomplete, ExitZero: true, SameInput: true},
-	Update{ToPhase: PhaseCollecting, Launch: LaunchStarted, Exec: ExecIncomplete, ExitZero: true, SameInput: true},
+	Retry{Ids: true, Cards: true, BatchKnown: true, ReqOk: true},
+	Retry{Ids: true, Cards: true, SameInput: true, ReqOk: true},
+	Update{ToPhase: PhasePrepared, ExitZero: true, SameInput: true},
+	Update{ToPhase: PhaseLaunching, Launch: LaunchUnknown, ExitZero: true, SameInput: true},
+	Update{ToPhase: PhaseRunning, Launch: LaunchStarted, ExitZero: true, SameInput: true},
+	Update{ToPhase: PhaseCollecting, Launch: LaunchStarted, ExitZero: true, SameInput: true},
 	Update{ToPhase: PhaseFinalized, Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, SameInput: true},
-	Update{ToPhase: PhaseNone, Launch: LaunchNotStarted, Exec: ExecIncomplete, ExitZero: true, SameInput: true},
-	Update{ToPhase: PhaseOther, Launch: LaunchOther, Exec: ExecOther, ExitZero: false, SameInput: true},
-	Update{ToPhase: PhaseRunning, Launch: LaunchStarted, Exec: ExecIncomplete, ExitZero: true, SameInput: false},
-	StorePrompt{Same: true},
-	StorePrompt{Same: false},
-	StoreContract{Same: true},
-	StoreEvidence{Same: true},
-	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, Reason: false, Invalid: false, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, Reason: false, Invalid: true, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchUnknown, Exec: ExecOk, ExitZero: true, ReportOk: true, Reason: false, Invalid: false, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: false, Reason: false, Invalid: false, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchStarted, Exec: ExecFailed, ExitZero: false, ReportOk: false, Reason: true, Invalid: false, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchStarted, Exec: ExecFailed, ExitZero: false, ReportOk: false, Reason: false, Invalid: false, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchNotStarted, Exec: ExecNotStarted, ExitZero: false, ReportOk: false, Reason: true, Invalid: false, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchUnknown, Exec: ExecInterrupted, ExitZero: false, ReportOk: false, Reason: true, Invalid: false, Complete: true, SameInput: true},
-	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, Reason: false, Invalid: false, Complete: false, SameInput: true},
-	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, Reason: false, Invalid: false, Complete: true, SameInput: false},
-	Stage{SameInput: true, GroupOk: true, Excluded: false, MemberOk: true, Integrity: true},
+	Update{ExitZero: true, SameInput: true},
+	Update{ToPhase: PhaseOther, Launch: LaunchOther, Exec: ExecOther, SameInput: true},
+	Update{ToPhase: PhaseRunning, Launch: LaunchStarted, ExitZero: true}, StorePrompt{Same: true}, StorePrompt{},
+	StoreContract{Same: true}, StoreEvidence{Same: true},
+	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, Complete: true, SameInput: true},
+	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, Invalid: true, Complete: true, SameInput: true},
+	Finalize{Launch: LaunchUnknown, Exec: ExecOk, ExitZero: true, ReportOk: true, Complete: true, SameInput: true},
+	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, Complete: true, SameInput: true},
+	Finalize{Launch: LaunchStarted, Exec: ExecFailed, Reason: true, Complete: true, SameInput: true},
+	Finalize{Launch: LaunchStarted, Exec: ExecFailed, Complete: true, SameInput: true},
+	Finalize{Exec: ExecNotStarted, Reason: true, Complete: true, SameInput: true},
+	Finalize{Launch: LaunchUnknown, Exec: ExecInterrupted, Reason: true, Complete: true, SameInput: true},
+	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, SameInput: true},
+	Finalize{Launch: LaunchStarted, Exec: ExecOk, ExitZero: true, ReportOk: true, Complete: true},
+	Stage{SameInput: true, GroupOk: true, MemberOk: true, Integrity: true},
 	Stage{SameInput: true, GroupOk: true, Excluded: true, MemberOk: true, Integrity: true},
-	Stage{SameInput: true, GroupOk: false, Excluded: false, MemberOk: true, Integrity: true},
-	Stage{SameInput: false, GroupOk: true, Excluded: false, MemberOk: true, Integrity: true},
-	Stage{SameInput: true, GroupOk: true, Excluded: false, MemberOk: false, Integrity: true},
-	Stage{SameInput: true, GroupOk: true, Excluded: false, MemberOk: true, Integrity: false},
-	Skip{SameInput: true, GroupOk: true, Excluded: true},
-	Skip{SameInput: true, GroupOk: true, Excluded: false},
-	Skip{SameInput: true, GroupOk: false, Excluded: true},
-	Verify{SameInput: true, GroupOk: true, Integrity: true, Verified: true},
-	Verify{SameInput: true, GroupOk: true, Integrity: true, Verified: false},
-	Verify{SameInput: true, GroupOk: true, Integrity: false, Verified: true},
-	PassSkipped{SameInput: true, GroupOk: true},
-	PassSkipped{SameInput: true, GroupOk: false},
+	Stage{SameInput: true, MemberOk: true, Integrity: true}, Stage{GroupOk: true, MemberOk: true, Integrity: true},
+	Stage{SameInput: true, GroupOk: true, Integrity: true}, Stage{SameInput: true, GroupOk: true, MemberOk: true},
+	Skip{SameInput: true, GroupOk: true, Excluded: true}, Skip{SameInput: true, GroupOk: true},
+	Skip{SameInput: true, Excluded: true}, Verify{SameInput: true, GroupOk: true, Integrity: true, Verified: true},
+	Verify{SameInput: true, GroupOk: true, Integrity: true}, Verify{SameInput: true, GroupOk: true, Verified: true},
+	PassSkipped{SameInput: true, GroupOk: true}, PassSkipped{SameInput: true},
 	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
-	Abandon{SameInput: false, GroupOk: true, Decision: true, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
-	Abandon{SameInput: true, GroupOk: false, Decision: true, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
-	Abandon{SameInput: true, GroupOk: true, Decision: false, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
-	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: false, NoCopies: true, BatchOpen: true, NoSuccessor: true},
-	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: true, NoCopies: false, BatchOpen: true, NoSuccessor: true},
-	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: true, NoCopies: true, BatchOpen: false, NoSuccessor: true},
-	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: false},
+	Abandon{GroupOk: true, Decision: true, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
+	Abandon{SameInput: true, Decision: true, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
+	Abandon{SameInput: true, GroupOk: true, Live: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
+	Abandon{SameInput: true, GroupOk: true, Decision: true, NoCopies: true, BatchOpen: true, NoSuccessor: true},
+	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: true, BatchOpen: true, NoSuccessor: true},
+	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: true, NoCopies: true, NoSuccessor: true},
+	Abandon{SameInput: true, GroupOk: true, Decision: true, Live: true, NoCopies: true, BatchOpen: true},
 }
 
 func encodeParams(p Params) string {
@@ -123,46 +113,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryFinal(s State, p Params) string {
-	return vectortest.Bool(Final(s, p))
-}
-
-func encodeQueryComplete(s State, p Params) string {
-	return vectortest.Bool(Complete(s, p))
-}
-
-func encodeQueryConsumable(s State, p Params) string {
-	return vectortest.Bool(Consumable(s, p))
-}
-
-func encodeQuerySelectCopy(s State, p Params) string {
-	return vectortest.Str(copyActionNames[SelectCopy(s, p)])
-}
-
-func encodeQueryAbandoned(s State, p Params) string {
-	return vectortest.Bool(Abandoned(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"final", encodeQueryFinal(s, p),
-		"complete", encodeQueryComplete(s, p),
-		"consumable", encodeQueryConsumable(s, p),
-		"selectCopy", encodeQuerySelectCopy(s, p),
-		"abandoned", encodeQueryAbandoned(s, p),
+		"final", vectortest.Bool(Final(s, p)),
+		"complete", vectortest.Bool(Complete(s, p)),
+		"consumable", vectortest.Bool(Consumable(s, p)),
+		"selectCopy", vectortest.Str(copyActionNames[SelectCopy(s, p)]),
+		"abandoned", vectortest.Bool(Abandoned(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewrun"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewrun", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -33,12 +34,13 @@ func remoteOrchestrateBoard(ctx context.Context, cfg *config.Config) (board.Boar
 }
 
 // bindRemoteOrchestrator preserves one fixed process identity for every group
-// the session later claims. Separate task executors clear that coordinator ID.
-// prompt is the instruction the launch sends to the agent.
-func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, session *AgentSession, service *remote.Session, program *process.AgentProgram, task, project, prompt string, journal *remote.ActionJournal) (process.ProcessInvocation, func(LaunchOutcome) error, func() (AgentSession, error), error) {
+// the session later claims and records the resolved plan's task IDs in the
+// host-local ExecutionContext. Separate task executors clear that coordinator
+// ID. prompt is the instruction the launch sends to the agent.
+func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, session *AgentSession, service *remote.Session, program *process.AgentProgram, taskIDs []string, project, prompt string, journal *remote.ActionJournal) (process.ProcessInvocation, func(LaunchOutcome) error, func() (AgentSession, error), error) {
 	execution := journal.Value.ExecutionID
 	inv = withInvocationEnvironment(*plan, inv, map[string]string{remote.EnvExecutionID: execution, remote.EnvCoordinatorExecutionID: execution})
-	value := remote.ExecutionContext{ServerURL: service.ServerURL, ClientID: service.Client.ClientID(), ProjectID: service.Info.ID, ExecutionID: execution, ProjectDir: project}
+	value := remote.ExecutionContext{ServerURL: service.ServerURL, ClientID: service.Client.ClientID(), ProjectID: service.Info.ID, ExecutionID: execution, ProjectDir: project, Tasks: slices.Clone(taskIDs)}
 	if session.Reference != "" {
 		value.Session = session.Render()
 	}
@@ -67,7 +69,7 @@ func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, ses
 		return inv, nil, nil, err
 	}
 	launchFacts := sessionLaunch{
-		AgentName: session.Agent, AgentDef: agentDef, TaskID: task, Kind: sessionKindOrchestrate,
+		AgentName: session.Agent, AgentDef: agentDef, TaskID: taskIDs[0], Kind: sessionKindOrchestrate,
 		Prompt: prompt, CWD: project, ClientHome: service.Home, Program: program,
 		Definition: definition, Budget: plan.launchTimeout,
 	}

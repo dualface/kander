@@ -164,11 +164,7 @@ func (PreflightResume) isEvent() {}
 // Initial returns the initial state.
 func Initial(p Params) State {
 	var s State
-	s.Dir = DirStatusPresent
-	s.Reg = RegStatusRegistered
-	s.Branch = BranchStatusMatchesTip
 	s.IntentPresent = true
-	s.RecordPresent = false
 	return s
 }
 
@@ -176,307 +172,125 @@ func Initial(p Params) State {
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case WriteRecord:
-		return stepWriteRecord(s, ev, p)
+		if !(!s.RecordPresent && s.Dir == DirStatusPresent && s.IntentPresent && ev.LockHeld && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.RecordPresent = true
+		return next, true
 	case RemoveWorktreeDir:
-		return stepRemoveWorktreeDir(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusPresent && ev.LockHeld && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.Dir = DirStatusGone
+		if ev.UnregisteredNow {
+			next.Reg = RegStatusUnregistered
+		} else {
+			next.Reg = RegStatusPrunable
+		}
+		return next, true
 	case DropStaleRecord:
-		return stepDropStaleRecord(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusPresent && ev.LockHeld && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.RecordPresent = false
+		return next, true
 	case PruneRegistration:
-		return stepPruneRegistration(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusPrunable && ev.LockHeld && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		if !ev.StillRegistered {
+			next.Reg = RegStatusUnregistered
+		} else if ev.StillPrunable {
+			next.Reg = RegStatusPrunable
+		} else {
+			next.Reg = RegStatusPinned
+		}
+		return next, true
 	case ObservePinned:
-		return stepObservePinned(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusPrunable) {
+			return s, false
+		}
+		next := s
+		next.Reg = RegStatusPinned
+		return next, true
 	case UnlockRegistration:
-		return stepUnlockRegistration(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusPinned) {
+			return s, false
+		}
+		next := s
+		next.Reg = RegStatusPrunable
+		return next, true
 	case UnregisterDryRunCheck:
-		return stepUnregisterDryRunCheck(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && (s.Reg == RegStatusUnregistered || s.Reg == RegStatusPrunable)) {
+			return s, false
+		}
+		return s, true
 	case BranchMoved:
-		return stepBranchMoved(s, ev, p)
+		if !(s.RecordPresent && s.Branch == BranchStatusMatchesTip) {
+			return s, false
+		}
+		next := s
+		next.Branch = BranchStatusMoved
+		return next, true
 	case ObserveBranchGone:
-		return stepObserveBranchGone(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusUnregistered && s.Branch == BranchStatusMatchesTip) {
+			return s, false
+		}
+		next := s
+		next.Branch = BranchStatusGone
+		return next, true
 	case ObserveIntentGone:
-		return stepObserveIntentGone(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusUnregistered && (s.Branch == BranchStatusGone || s.Branch == BranchStatusMoved) && s.IntentPresent) {
+			return s, false
+		}
+		next := s
+		next.IntentPresent = false
+		return next, true
 	case DeleteBranch:
-		return stepDeleteBranch(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusUnregistered && s.Branch == BranchStatusMatchesTip && ev.LockHeld && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.Branch = BranchStatusGone
+		return next, true
 	case RemoveIntent:
-		return stepRemoveIntent(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusUnregistered && (s.Branch == BranchStatusGone || s.Branch == BranchStatusMoved) && s.IntentPresent && ev.LockHeld && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.IntentPresent = false
+		return next, true
 	case RemoveRecord:
-		return stepRemoveRecord(s, ev, p)
+		if !(s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusUnregistered && (s.Branch == BranchStatusGone || s.Branch == BranchStatusMoved) && !s.IntentPresent && ev.LockHeld && !ev.DryRun) {
+			return s, false
+		}
+		next := s
+		next.RecordPresent = false
+		return next, true
 	case PreflightResume:
-		return stepPreflightResume(s, ev, p)
+		if !(s.RecordPresent && ev.RecordValid && ev.LockHeld && (s.Dir == DirStatusPresent || ev.RepoOk)) {
+			return s, false
+		}
+		return s, true
 	}
 	return s, false
 }
 
-func stepWriteRecord(s State, ev WriteRecord, p Params) (State, bool) {
-	t0 := !s.RecordPresent
-	t1 := s.Dir == DirStatusPresent
-	t2 := !ev.DryRun
-	t3 := ev.LockHeld && t2
-	t4 := s.IntentPresent && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.RecordPresent = true
-	return next, true
-}
-
-func stepRemoveWorktreeDir(s State, ev RemoveWorktreeDir, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusPresent
-	t1 := !ev.DryRun
-	t2 := ev.LockHeld && t1
-	t3 := t0 && t2
-	t4 := s.RecordPresent && t3
-	if !t4 {
-		return s, false
-	}
-	var t5 RegStatus
-	if ev.UnregisteredNow {
-		t5 = RegStatusUnregistered
-	} else {
-		t5 = RegStatusPrunable
-	}
-	next := s
-	next.Dir = DirStatusGone
-	next.Reg = t5
-	return next, true
-}
-
-func stepDropStaleRecord(s State, ev DropStaleRecord, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusPresent
-	t1 := !ev.DryRun
-	t2 := ev.LockHeld && t1
-	t3 := t0 && t2
-	t4 := s.RecordPresent && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.RecordPresent = false
-	return next, true
-}
-
-func stepPruneRegistration(s State, ev PruneRegistration, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusPrunable
-	t2 := !ev.DryRun
-	t3 := ev.LockHeld && t2
-	t4 := t1 && t3
-	t5 := t0 && t4
-	t6 := s.RecordPresent && t5
-	if !t6 {
-		return s, false
-	}
-	t7 := !ev.StillRegistered
-	var t8 RegStatus
-	if t7 {
-		t8 = RegStatusUnregistered
-	} else {
-		var t9 RegStatus
-		if ev.StillPrunable {
-			t9 = RegStatusPrunable
-		} else {
-			t9 = RegStatusPinned
-		}
-		t8 = t9
-	}
-	next := s
-	next.Reg = t8
-	return next, true
-}
-
-func stepObservePinned(s State, ev ObservePinned, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusPrunable
-	t2 := t0 && t1
-	t3 := s.RecordPresent && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Reg = RegStatusPinned
-	return next, true
-}
-
-func stepUnlockRegistration(s State, ev UnlockRegistration, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusPinned
-	t2 := t0 && t1
-	t3 := s.RecordPresent && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Reg = RegStatusPrunable
-	return next, true
-}
-
-func stepUnregisterDryRunCheck(s State, ev UnregisterDryRunCheck, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Reg == RegStatusPrunable
-	t3 := t1 || t2
-	t4 := t0 && t3
-	t5 := s.RecordPresent && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepBranchMoved(s State, ev BranchMoved, p Params) (State, bool) {
-	t0 := s.Branch == BranchStatusMatchesTip
-	t1 := s.RecordPresent && t0
-	if !t1 {
-		return s, false
-	}
-	next := s
-	next.Branch = BranchStatusMoved
-	return next, true
-}
-
-func stepObserveBranchGone(s State, ev ObserveBranchGone, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Branch == BranchStatusMatchesTip
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := s.RecordPresent && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	next.Branch = BranchStatusGone
-	return next, true
-}
-
-func stepObserveIntentGone(s State, ev ObserveIntentGone, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Branch == BranchStatusGone
-	t3 := s.Branch == BranchStatusMoved
-	t4 := t2 || t3
-	t5 := t4 && s.IntentPresent
-	t6 := t1 && t5
-	t7 := t0 && t6
-	t8 := s.RecordPresent && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	next.IntentPresent = false
-	return next, true
-}
-
-func stepDeleteBranch(s State, ev DeleteBranch, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Branch == BranchStatusMatchesTip
-	t3 := !ev.DryRun
-	t4 := ev.LockHeld && t3
-	t5 := t2 && t4
-	t6 := t1 && t5
-	t7 := t0 && t6
-	t8 := s.RecordPresent && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	next.Branch = BranchStatusGone
-	return next, true
-}
-
-func stepRemoveIntent(s State, ev RemoveIntent, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Branch == BranchStatusGone
-	t3 := s.Branch == BranchStatusMoved
-	t4 := t2 || t3
-	t5 := !ev.DryRun
-	t6 := ev.LockHeld && t5
-	t7 := s.IntentPresent && t6
-	t8 := t4 && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	t11 := s.RecordPresent && t10
-	if !t11 {
-		return s, false
-	}
-	next := s
-	next.IntentPresent = false
-	return next, true
-}
-
-func stepRemoveRecord(s State, ev RemoveRecord, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Branch == BranchStatusGone
-	t3 := s.Branch == BranchStatusMoved
-	t4 := t2 || t3
-	t5 := !s.IntentPresent
-	t6 := !ev.DryRun
-	t7 := ev.LockHeld && t6
-	t8 := t5 && t7
-	t9 := t4 && t8
-	t10 := t1 && t9
-	t11 := t0 && t10
-	t12 := s.RecordPresent && t11
-	if !t12 {
-		return s, false
-	}
-	next := s
-	next.RecordPresent = false
-	return next, true
-}
-
-func stepPreflightResume(s State, ev PreflightResume, p Params) (State, bool) {
-	t0 := s.Dir == DirStatusPresent
-	t1 := t0 || ev.RepoOk
-	t2 := ev.LockHeld && t1
-	t3 := ev.RecordValid && t2
-	t4 := s.RecordPresent && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
 // DryRunUnregisterAllows evaluates the dryRunUnregisterAllows query.
 func DryRunUnregisterAllows(s State, p Params) bool {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Reg == RegStatusPrunable
-	t3 := t1 || t2
-	t4 := t0 && t3
-	t5 := s.RecordPresent && t4
-	return t5
+	return s.RecordPresent && s.Dir == DirStatusGone && (s.Reg == RegStatusUnregistered || s.Reg == RegStatusPrunable)
 }
 
 // CanFinishRemoval evaluates the canFinishRemoval query.
 func CanFinishRemoval(s State, p Params) bool {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := t0 && t1
-	t3 := s.RecordPresent && t2
-	return t3
+	return s.RecordPresent && s.Dir == DirStatusGone && s.Reg == RegStatusUnregistered
 }
 
 // IsConverged evaluates the isConverged query.
 func IsConverged(s State, p Params) bool {
-	t0 := s.Dir == DirStatusGone
-	t1 := s.Reg == RegStatusUnregistered
-	t2 := s.Branch == BranchStatusGone
-	t3 := s.Branch == BranchStatusMoved
-	t4 := t2 || t3
-	t5 := !s.IntentPresent
-	t6 := !s.RecordPresent
-	t7 := t5 && t6
-	t8 := t4 && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	return t10
+	return s.Dir == DirStatusGone && s.Reg == RegStatusUnregistered && (s.Branch == BranchStatusGone || s.Branch == BranchStatusMoved) && !s.IntentPresent && !s.RecordPresent
 }

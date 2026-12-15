@@ -43,25 +43,10 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Create{},
-	AddBatch{Member: true, Roles: 1},
-	AddBatch{Member: true, Roles: 0},
-	AddBatch{Member: false, Roles: 2},
-	Close{At: 0, Current: 3, Covered: 3},
-	Close{At: 0, Current: 0, Covered: 0},
-	Close{At: 1, Current: 1, Covered: 1},
-	Close{At: 1, Current: 0, Covered: 1},
-	NewCycle{},
-	Reset{},
-	Rebind{},
-	Drop{Keep: 1, Decision: false},
-	Drop{Keep: 1, Decision: true},
-	DropTakes{Decision: false},
-	DropTakes{Decision: true},
-	ReleaseDrop{},
-	ReleaseRecovery{},
-	Done{PlanClear: true},
-	Done{PlanClear: false},
+	Create{}, AddBatch{Member: true, Roles: 1}, AddBatch{Member: true}, AddBatch{Roles: 2}, Close{Current: 3, Covered: 3},
+	Close{}, Close{At: 1, Current: 1, Covered: 1}, Close{At: 1, Covered: 1}, NewCycle{}, Reset{}, Rebind{}, Drop{Keep: 1},
+	Drop{Keep: 1, Decision: true}, DropTakes{}, DropTakes{Decision: true}, ReleaseDrop{}, ReleaseRecovery{},
+	Done{PlanClear: true}, Done{},
 }
 
 func encodeParams(p Params) string {
@@ -200,20 +185,12 @@ func encodeQueryDoneReady(s State, p Params) string {
 	return vectortest.Bool(v)
 }
 
-func encodeQueryTakesObligations(s State, p Params) string {
-	return vectortest.Bool(TakesObligations(s, p))
-}
-
 func encodeQueryResetKeepsRecord(s State, p Params) string {
 	v, ok := ResetKeepsRecord(s, p)
 	if !ok {
 		return "null"
 	}
 	return vectortest.Bool(v)
-}
-
-func encodeQueryRecoveryReleasable(s State, p Params) string {
-	return vectortest.Bool(RecoveryReleasable(s, p))
 }
 
 func encodeQueries(s State, p Params) string {
@@ -228,22 +205,12 @@ func encodeQueries(s State, p Params) string {
 		"cycleBatchOwed", encodeQueryCycleBatchOwed(s, p),
 		"assigned", encodeQueryAssigned(s, p),
 		"doneReady", encodeQueryDoneReady(s, p),
-		"takesObligations", encodeQueryTakesObligations(s, p),
+		"takesObligations", vectortest.Bool(TakesObligations(s, p)),
 		"resetKeepsRecord", encodeQueryResetKeepsRecord(s, p),
-		"recoveryReleasable", encodeQueryRecoveryReleasable(s, p),
+		"recoveryReleasable", vectortest.Bool(RecoveryReleasable(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewobligation"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewobligation", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

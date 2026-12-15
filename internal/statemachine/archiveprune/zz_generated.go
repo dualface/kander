@@ -120,14 +120,9 @@ func (ClearIntent) isEvent() {}
 func Initial(p Params) State {
 	var s State
 	s.IntentPresent = true
-	s.PruneReceiptWritten = false
-	s.HadReceipt = false
 	s.Receipt = ReceiptSlotAbsent
 	s.CopiesPresent = true
 	s.RunPresent = true
-	s.HasLiveReferrer = false
-	s.Stuck = false
-	s.HadFailure = false
 	return s
 }
 
@@ -135,420 +130,226 @@ func Initial(p Params) State {
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case WritePruneReceipt:
-		return stepWritePruneReceipt(s, ev, p)
+		if !(s.IntentPresent && !ev.TxPending) {
+			return s, false
+		}
+		next := s
+		next.PruneReceiptWritten = true
+		if s.PruneReceiptWritten {
+			next.HadReceipt = s.HadReceipt
+		} else {
+			next.HadReceipt = ev.HasReceipt
+		}
+		if s.PruneReceiptWritten {
+			next.Receipt = s.Receipt
+		} else if ev.HasReceipt {
+			next.Receipt = ReceiptSlotPrimary
+		} else {
+			next.Receipt = ReceiptSlotAbsent
+		}
+		if s.PruneReceiptWritten {
+			next.HasLiveReferrer = s.HasLiveReferrer
+		} else {
+			next.HasLiveReferrer = ev.HasLiveReferrer
+		}
+		return next, true
 	case BackupReceipt:
-		return stepBackupReceipt(s, ev, p)
+		if !(s.IntentPresent && s.PruneReceiptWritten && !s.Stuck && s.RunPresent && s.HadReceipt && s.Receipt == ReceiptSlotPrimary) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.Receipt = ReceiptSlotBoth
+		} else {
+			next.Receipt = ReceiptSlotPrimary
+		}
+		if ev.Ok {
+			next.Stuck = s.Stuck
+		} else {
+			next.Stuck = true
+		}
+		if ev.Ok {
+			next.HadFailure = s.HadFailure
+		} else {
+			next.HadFailure = true
+		}
+		return next, true
 	case RemovePrimaryReceipt:
-		return stepRemovePrimaryReceipt(s, ev, p)
+		if !(s.IntentPresent && s.PruneReceiptWritten && !s.Stuck && s.RunPresent && s.HadReceipt && s.Receipt == ReceiptSlotBoth) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.Receipt = ReceiptSlotBackupOnly
+		} else {
+			next.Receipt = ReceiptSlotBoth
+		}
+		if ev.Ok {
+			next.Stuck = s.Stuck
+		} else {
+			next.Stuck = true
+		}
+		if ev.Ok {
+			next.HadFailure = s.HadFailure
+		} else {
+			next.HadFailure = true
+		}
+		return next, true
 	case MarkStuckReplan:
-		return stepMarkStuckReplan(s, ev, p)
+		if !(s.IntentPresent && s.PruneReceiptWritten && s.RunPresent && !s.Stuck) {
+			return s, false
+		}
+		next := s
+		next.Stuck = true
+		next.HadFailure = true
+		return next, true
 	case RestorePrimary:
-		return stepRestorePrimary(s, ev, p)
+		if !(s.IntentPresent && s.RunPresent && s.HadReceipt && s.Receipt == ReceiptSlotBackupOnly) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.Receipt = ReceiptSlotBoth
+		} else {
+			next.Receipt = ReceiptSlotBackupOnly
+		}
+		if ev.Ok {
+			next.Stuck = s.Stuck
+		} else {
+			next.Stuck = true
+		}
+		if ev.Ok {
+			next.HadFailure = s.HadFailure
+		} else {
+			next.HadFailure = true
+		}
+		return next, true
 	case RemoveBackupForKept:
-		return stepRemoveBackupForKept(s, ev, p)
+		if !(s.IntentPresent && s.RunPresent && s.HadReceipt && s.Receipt == ReceiptSlotBoth) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.Receipt = ReceiptSlotPrimary
+		} else {
+			next.Receipt = ReceiptSlotBoth
+		}
+		if ev.Ok {
+			next.Stuck = s.Stuck
+		} else {
+			next.Stuck = true
+		}
+		if ev.Ok {
+			next.HadFailure = s.HadFailure
+		} else {
+			next.HadFailure = true
+		}
+		return next, true
 	case RemoveCopies:
-		return stepRemoveCopies(s, ev, p)
+		var t0 bool
+		if s.HadReceipt {
+			t0 = s.Receipt == ReceiptSlotBackupOnly
+		} else {
+			t0 = s.Receipt == ReceiptSlotAbsent
+		}
+		if !(s.IntentPresent && s.PruneReceiptWritten && !s.Stuck && s.CopiesPresent && s.RunPresent && t0) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.CopiesPresent = false
+		} else {
+			next.CopiesPresent = true
+		}
+		if ev.Ok {
+			next.HadFailure = s.HadFailure
+		} else {
+			next.HadFailure = true
+		}
+		return next, true
 	case ClearReferrer:
-		return stepClearReferrer(s, ev, p)
+		if !(s.IntentPresent && s.PruneReceiptWritten && s.RunPresent && s.HasLiveReferrer) {
+			return s, false
+		}
+		next := s
+		next.HasLiveReferrer = false
+		return next, true
 	case RemoveRun:
-		return stepRemoveRun(s, ev, p)
+		var t0 bool
+		if s.HadReceipt {
+			t0 = s.Receipt == ReceiptSlotBackupOnly
+		} else {
+			t0 = s.Receipt == ReceiptSlotAbsent
+		}
+		if !(s.IntentPresent && s.PruneReceiptWritten && !s.Stuck && !s.CopiesPresent && s.RunPresent && !s.HasLiveReferrer && !ev.HasLiveReferrer && t0) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.RunPresent = false
+		} else {
+			next.RunPresent = true
+		}
+		if ev.Ok {
+			next.HadFailure = s.HadFailure
+		} else {
+			next.HadFailure = true
+		}
+		return next, true
 	case RemoveBackupAfterRun:
-		return stepRemoveBackupAfterRun(s, ev, p)
+		if !(s.IntentPresent && !s.RunPresent && s.HadReceipt && s.Receipt == ReceiptSlotBackupOnly) {
+			return s, false
+		}
+		next := s
+		if ev.Ok {
+			next.Receipt = ReceiptSlotAbsent
+		} else {
+			next.Receipt = ReceiptSlotBackupOnly
+		}
+		if ev.Ok {
+			next.HadFailure = s.HadFailure
+		} else {
+			next.HadFailure = true
+		}
+		return next, true
 	case ClearIntent:
-		return stepClearIntent(s, ev, p)
+		if !(s.IntentPresent && !s.HadFailure && !s.Stuck && !s.CopiesPresent && !s.RunPresent && !s.HasLiveReferrer && s.Receipt == ReceiptSlotAbsent) {
+			return s, false
+		}
+		next := s
+		next.IntentPresent = false
+		return next, true
 	}
 	return s, false
 }
 
-func stepWritePruneReceipt(s State, ev WritePruneReceipt, p Params) (State, bool) {
-	t0 := !ev.TxPending
-	t1 := s.IntentPresent && t0
-	if !t1 {
-		return s, false
-	}
-	var t2 bool
-	if s.PruneReceiptWritten {
-		t2 = s.HadReceipt
-	} else {
-		t2 = ev.HasReceipt
-	}
-	var t3 ReceiptSlot
-	if s.PruneReceiptWritten {
-		t3 = s.Receipt
-	} else {
-		var t4 ReceiptSlot
-		if ev.HasReceipt {
-			t4 = ReceiptSlotPrimary
-		} else {
-			t4 = ReceiptSlotAbsent
-		}
-		t3 = t4
-	}
-	var t5 bool
-	if s.PruneReceiptWritten {
-		t5 = s.HasLiveReferrer
-	} else {
-		t5 = ev.HasLiveReferrer
-	}
-	next := s
-	next.PruneReceiptWritten = true
-	next.HadReceipt = t2
-	next.Receipt = t3
-	next.HasLiveReferrer = t5
-	return next, true
-}
-
-func stepBackupReceipt(s State, ev BackupReceipt, p Params) (State, bool) {
-	t0 := !s.Stuck
-	t1 := s.Receipt == ReceiptSlotPrimary
-	t2 := s.HadReceipt && t1
-	t3 := s.RunPresent && t2
-	t4 := t0 && t3
-	t5 := s.PruneReceiptWritten && t4
-	t6 := s.IntentPresent && t5
-	if !t6 {
-		return s, false
-	}
-	var t7 ReceiptSlot
-	if ev.Ok {
-		t7 = ReceiptSlotBoth
-	} else {
-		t7 = ReceiptSlotPrimary
-	}
-	var t8 bool
-	if ev.Ok {
-		t8 = s.Stuck
-	} else {
-		t8 = true
-	}
-	var t9 bool
-	if ev.Ok {
-		t9 = s.HadFailure
-	} else {
-		t9 = true
-	}
-	next := s
-	next.Receipt = t7
-	next.Stuck = t8
-	next.HadFailure = t9
-	return next, true
-}
-
-func stepRemovePrimaryReceipt(s State, ev RemovePrimaryReceipt, p Params) (State, bool) {
-	t0 := !s.Stuck
-	t1 := s.Receipt == ReceiptSlotBoth
-	t2 := s.HadReceipt && t1
-	t3 := s.RunPresent && t2
-	t4 := t0 && t3
-	t5 := s.PruneReceiptWritten && t4
-	t6 := s.IntentPresent && t5
-	if !t6 {
-		return s, false
-	}
-	var t7 ReceiptSlot
-	if ev.Ok {
-		t7 = ReceiptSlotBackupOnly
-	} else {
-		t7 = ReceiptSlotBoth
-	}
-	var t8 bool
-	if ev.Ok {
-		t8 = s.Stuck
-	} else {
-		t8 = true
-	}
-	var t9 bool
-	if ev.Ok {
-		t9 = s.HadFailure
-	} else {
-		t9 = true
-	}
-	next := s
-	next.Receipt = t7
-	next.Stuck = t8
-	next.HadFailure = t9
-	return next, true
-}
-
-func stepMarkStuckReplan(s State, ev MarkStuckReplan, p Params) (State, bool) {
-	t0 := !s.Stuck
-	t1 := s.RunPresent && t0
-	t2 := s.PruneReceiptWritten && t1
-	t3 := s.IntentPresent && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Stuck = true
-	next.HadFailure = true
-	return next, true
-}
-
-func stepRestorePrimary(s State, ev RestorePrimary, p Params) (State, bool) {
-	t0 := s.Receipt == ReceiptSlotBackupOnly
-	t1 := s.HadReceipt && t0
-	t2 := s.RunPresent && t1
-	t3 := s.IntentPresent && t2
-	if !t3 {
-		return s, false
-	}
-	var t4 ReceiptSlot
-	if ev.Ok {
-		t4 = ReceiptSlotBoth
-	} else {
-		t4 = ReceiptSlotBackupOnly
-	}
-	var t5 bool
-	if ev.Ok {
-		t5 = s.Stuck
-	} else {
-		t5 = true
-	}
-	var t6 bool
-	if ev.Ok {
-		t6 = s.HadFailure
-	} else {
-		t6 = true
-	}
-	next := s
-	next.Receipt = t4
-	next.Stuck = t5
-	next.HadFailure = t6
-	return next, true
-}
-
-func stepRemoveBackupForKept(s State, ev RemoveBackupForKept, p Params) (State, bool) {
-	t0 := s.Receipt == ReceiptSlotBoth
-	t1 := s.HadReceipt && t0
-	t2 := s.RunPresent && t1
-	t3 := s.IntentPresent && t2
-	if !t3 {
-		return s, false
-	}
-	var t4 ReceiptSlot
-	if ev.Ok {
-		t4 = ReceiptSlotPrimary
-	} else {
-		t4 = ReceiptSlotBoth
-	}
-	var t5 bool
-	if ev.Ok {
-		t5 = s.Stuck
-	} else {
-		t5 = true
-	}
-	var t6 bool
-	if ev.Ok {
-		t6 = s.HadFailure
-	} else {
-		t6 = true
-	}
-	next := s
-	next.Receipt = t4
-	next.Stuck = t5
-	next.HadFailure = t6
-	return next, true
-}
-
-func stepRemoveCopies(s State, ev RemoveCopies, p Params) (State, bool) {
-	t0 := !s.Stuck
-	var t1 bool
-	if s.HadReceipt {
-		t2 := s.Receipt == ReceiptSlotBackupOnly
-		t1 = t2
-	} else {
-		t3 := s.Receipt == ReceiptSlotAbsent
-		t1 = t3
-	}
-	t4 := s.RunPresent && t1
-	t5 := s.CopiesPresent && t4
-	t6 := t0 && t5
-	t7 := s.PruneReceiptWritten && t6
-	t8 := s.IntentPresent && t7
-	if !t8 {
-		return s, false
-	}
-	var t9 bool
-	if ev.Ok {
-		t9 = false
-	} else {
-		t9 = true
-	}
-	var t10 bool
-	if ev.Ok {
-		t10 = s.HadFailure
-	} else {
-		t10 = true
-	}
-	next := s
-	next.CopiesPresent = t9
-	next.HadFailure = t10
-	return next, true
-}
-
-func stepClearReferrer(s State, ev ClearReferrer, p Params) (State, bool) {
-	t0 := s.RunPresent && s.HasLiveReferrer
-	t1 := s.PruneReceiptWritten && t0
-	t2 := s.IntentPresent && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.HasLiveReferrer = false
-	return next, true
-}
-
-func stepRemoveRun(s State, ev RemoveRun, p Params) (State, bool) {
-	t0 := !s.Stuck
-	t1 := !s.CopiesPresent
-	t2 := !s.HasLiveReferrer
-	t3 := !ev.HasLiveReferrer
-	var t4 bool
-	if s.HadReceipt {
-		t5 := s.Receipt == ReceiptSlotBackupOnly
-		t4 = t5
-	} else {
-		t6 := s.Receipt == ReceiptSlotAbsent
-		t4 = t6
-	}
-	t7 := t3 && t4
-	t8 := t2 && t7
-	t9 := s.RunPresent && t8
-	t10 := t1 && t9
-	t11 := t0 && t10
-	t12 := s.PruneReceiptWritten && t11
-	t13 := s.IntentPresent && t12
-	if !t13 {
-		return s, false
-	}
-	var t14 bool
-	if ev.Ok {
-		t14 = false
-	} else {
-		t14 = true
-	}
-	var t15 bool
-	if ev.Ok {
-		t15 = s.HadFailure
-	} else {
-		t15 = true
-	}
-	next := s
-	next.RunPresent = t14
-	next.HadFailure = t15
-	return next, true
-}
-
-func stepRemoveBackupAfterRun(s State, ev RemoveBackupAfterRun, p Params) (State, bool) {
-	t0 := !s.RunPresent
-	t1 := s.Receipt == ReceiptSlotBackupOnly
-	t2 := s.HadReceipt && t1
-	t3 := t0 && t2
-	t4 := s.IntentPresent && t3
-	if !t4 {
-		return s, false
-	}
-	var t5 ReceiptSlot
-	if ev.Ok {
-		t5 = ReceiptSlotAbsent
-	} else {
-		t5 = ReceiptSlotBackupOnly
-	}
-	var t6 bool
-	if ev.Ok {
-		t6 = s.HadFailure
-	} else {
-		t6 = true
-	}
-	next := s
-	next.Receipt = t5
-	next.HadFailure = t6
-	return next, true
-}
-
-func stepClearIntent(s State, ev ClearIntent, p Params) (State, bool) {
-	t0 := !s.HadFailure
-	t1 := !s.Stuck
-	t2 := !s.CopiesPresent
-	t3 := !s.RunPresent
-	t4 := !s.HasLiveReferrer
-	t5 := s.Receipt == ReceiptSlotAbsent
-	t6 := t4 && t5
-	t7 := t3 && t6
-	t8 := t2 && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	t11 := s.IntentPresent && t10
-	if !t11 {
-		return s, false
-	}
-	next := s
-	next.IntentPresent = false
-	return next, true
-}
-
 // ReceiptReadable evaluates the receiptReadable query.
 func ReceiptReadable(s State, p Params) bool {
-	t0 := s.Receipt != ReceiptSlotAbsent
-	return t0
+	return s.Receipt != ReceiptSlotAbsent
 }
 
 // IsOrphanBackup evaluates the isOrphanBackup query.
 func IsOrphanBackup(s State, p Params) bool {
-	t0 := !s.RunPresent
-	t1 := s.Receipt == ReceiptSlotBackupOnly
-	t2 := t0 && t1
-	return t2
+	return !s.RunPresent && s.Receipt == ReceiptSlotBackupOnly
 }
 
 // BlockedByReferrer evaluates the blockedByReferrer query.
 func BlockedByReferrer(s State, p Params) bool {
-	t0 := !s.Stuck
-	t1 := !s.CopiesPresent
-	var t2 bool
+	var t0 bool
 	if s.HadReceipt {
-		t3 := s.Receipt == ReceiptSlotBackupOnly
-		t2 = t3
+		t0 = s.Receipt == ReceiptSlotBackupOnly
 	} else {
-		t4 := s.Receipt == ReceiptSlotAbsent
-		t2 = t4
+		t0 = s.Receipt == ReceiptSlotAbsent
 	}
-	t5 := s.HasLiveReferrer && t2
-	t6 := s.RunPresent && t5
-	t7 := t1 && t6
-	t8 := t0 && t7
-	t9 := s.PruneReceiptWritten && t8
-	t10 := s.IntentPresent && t9
-	return t10
+	return s.IntentPresent && s.PruneReceiptWritten && !s.Stuck && !s.CopiesPresent && s.RunPresent && s.HasLiveReferrer && t0
 }
 
 // CanClearIntent evaluates the canClearIntent query.
 func CanClearIntent(s State, p Params) bool {
-	t0 := !s.HadFailure
-	t1 := !s.Stuck
-	t2 := !s.CopiesPresent
-	t3 := !s.RunPresent
-	t4 := !s.HasLiveReferrer
-	t5 := s.Receipt == ReceiptSlotAbsent
-	t6 := t4 && t5
-	t7 := t3 && t6
-	t8 := t2 && t7
-	t9 := t1 && t8
-	t10 := t0 && t9
-	t11 := s.IntentPresent && t10
-	return t11
+	return s.IntentPresent && !s.HadFailure && !s.Stuck && !s.CopiesPresent && !s.RunPresent && !s.HasLiveReferrer && s.Receipt == ReceiptSlotAbsent
 }
 
 // IsConverged evaluates the isConverged query.
 func IsConverged(s State, p Params) bool {
-	t0 := !s.IntentPresent
-	t1 := !s.CopiesPresent
-	t2 := !s.RunPresent
-	t3 := !s.HasLiveReferrer
-	t4 := s.Receipt == ReceiptSlotAbsent
-	t5 := t3 && t4
-	t6 := t2 && t5
-	t7 := t1 && t6
-	t8 := t0 && t7
-	return t8
+	return !s.IntentPresent && !s.CopiesPresent && !s.RunPresent && !s.HasLiveReferrer && s.Receipt == ReceiptSlotAbsent
 }

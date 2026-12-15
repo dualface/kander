@@ -15,26 +15,11 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Prepare{Locked: false, Owner: false},
-	Prepare{Locked: false, Owner: true},
-	Prepare{Locked: true, Owner: false},
-	Prepare{Locked: true, Owner: true},
-	Create{Locked: false, Owner: false, Vacant: false},
-	Create{Locked: false, Owner: false, Vacant: true},
-	Create{Locked: false, Owner: true, Vacant: false},
-	Create{Locked: false, Owner: true, Vacant: true},
-	Create{Locked: true, Owner: false, Vacant: false},
-	Create{Locked: true, Owner: false, Vacant: true},
-	Create{Locked: true, Owner: true, Vacant: false},
-	Create{Locked: true, Owner: true, Vacant: true},
-	Settle{Locked: false, Exact: false},
-	Settle{Locked: false, Exact: true},
-	Settle{Locked: true, Exact: false},
-	Settle{Locked: true, Exact: true},
-	Attach{IdentityMatches: false, Owner: false},
-	Attach{IdentityMatches: false, Owner: true},
-	Attach{IdentityMatches: true, Owner: false},
-	Attach{IdentityMatches: true, Owner: true},
+	Prepare{}, Prepare{Owner: true}, Prepare{Locked: true}, Prepare{Locked: true, Owner: true}, Create{},
+	Create{Vacant: true}, Create{Owner: true}, Create{Owner: true, Vacant: true}, Create{Locked: true},
+	Create{Locked: true, Vacant: true}, Create{Locked: true, Owner: true}, Create{Locked: true, Owner: true, Vacant: true},
+	Settle{}, Settle{Exact: true}, Settle{Locked: true}, Settle{Locked: true, Exact: true}, Attach{}, Attach{Owner: true},
+	Attach{IdentityMatches: true}, Attach{IdentityMatches: true, Owner: true},
 }
 
 func encodeParams(p Params) string {
@@ -66,15 +51,5 @@ func encodeQueries(s State, p Params) string {
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "clientworktree"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "clientworktree", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

@@ -513,15 +513,15 @@ func TestResidualGeneratedGuardNegativeControl(t *testing.T) {
 		{
 			name:           "weaken generated AdmitTriageRecord RefDupLive guard",
 			targetTest:     "TestResidualGeneratedGuardTargetStaleDuplicate",
-			oldSnippet:     "\t\t\t\tt9 := !ev.RefSelf\n\t\t\t\tt10 := t9 && ev.RefDupLive",
-			mutatedSnippet: "\t\t\t\tt9 := !ev.RefSelf\n\t\t\t\tt10 := t9 && (ev.RefDupLive || true)",
+			oldSnippet:     "\t\t\tif !ev.RefSelf && ev.RefDupLive {",
+			mutatedSnippet: "\t\t\tif !ev.RefSelf && (ev.RefDupLive || true) {",
 			wantFailSubstr: "board.residual_ref_invalid",
 		},
 		{
 			name:           "weaken generated CheckCounter MaxUint64 guard",
 			targetTest:     "TestResidualGeneratedGuardTargetCounterOverflow",
-			oldSnippet:     "\tt0 := ev.High < uint64(p.MaxWord)\n\tt1 := ev.Low < uint64(p.MaxWord)\n\tt2 := t0 || t1",
-			mutatedSnippet: "\tt0 := ev.High < uint64(p.MaxWord)\n\tt1 := ev.Low < uint64(p.MaxWord)\n\tt2 := t0 || t1 || true",
+			oldSnippet:     "\t\tif !(ev.High < uint64(p.MaxWord) || ev.Low < uint64(p.MaxWord)) {",
+			mutatedSnippet: "\t\tif !(ev.High < uint64(p.MaxWord) || ev.Low < uint64(p.MaxWord) || true) {",
 			wantFailSubstr: "board.residual_counter_overflow",
 		},
 	}

@@ -176,317 +176,119 @@ func (RecordDecision) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Exists = false
-	s.Column = ColumnBacklog
-	s.IsRequest = false
-	s.DecisionMode = DecisionModeLeader
-	s.ConfirmCount = 0
-	s.DecisionCount = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case CreateCard:
-		return stepCreateCard(s, ev, p)
+		if !(!s.Exists && ev.SlugValid && ev.TitleValid && ev.KindValid && ev.SubmitterValid && ev.DescValid && ev.IdFree) {
+			return s, false
+		}
+		next := s
+		next.Exists = true
+		next.Column = ColumnBacklog
+		next.IsRequest = ev.HasRequestDesc
+		next.DecisionMode = DecisionModeLeader
+		if uint64(0) > uint64(p.MaxConfirm) {
+			return s, false
+		}
+		next.ConfirmCount = uint64(0)
+		if uint64(0) > uint64(p.MaxDecision) {
+			return s, false
+		}
+		next.DecisionCount = uint64(0)
+		return next, true
 	case LifecycleMove:
-		return stepLifecycleMove(s, ev, p)
+		if ev.To >= ColumnCount {
+			return s, false
+		}
+		if !(s.Exists && (s.Column == ColumnBacklog && (ev.To == ColumnTodo || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnTodo && (ev.To == ColumnBacklog || ev.To == ColumnWorking || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnWorking && (ev.To == ColumnReview || ev.To == ColumnDone || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnReview && (ev.To == ColumnWorking || ev.To == ColumnDone || ev.To == ColumnArchived || ev.To == ColumnTrash) || s.Column == ColumnDone && (ev.To == ColumnArchived || ev.To == ColumnTrash) || false) && !(s.IsRequest && s.Column == ColumnBacklog && ev.To == ColumnTodo)) {
+			return s, false
+		}
+		next := s
+		next.Column = ev.To
+		return next, true
 	case PutDocument:
-		return stepPutDocument(s, ev, p)
+		if ev.PathKind >= DocPathKindCount {
+			return s, false
+		}
+		if !(s.Exists && ev.PathMatch && ev.DigestMatch && ev.Utf8Valid && ev.RevisionMatch && ev.ClaimHolderOk && ev.WrapUpOk && ev.PathSafe && ev.PathKind != DocPathKindProducerManaged && !(ev.PathKind == DocPathKindRequestMd && s.IsRequest) && (ev.PathKind == DocPathKindSpec || !ev.HasContractDecision) && s.Column != ColumnArchived && (ev.PathKind != DocPathKindSpec || ev.SpecContentOk)) {
+			return s, false
+		}
+		return s, true
 	case ConfirmRequest:
-		return stepConfirmRequest(s, ev, p)
+		if !(s.Exists && ev.CanonicalID && ev.ExpectedRevNonZero && ev.RevisionMatch && ev.ActorPresent && s.IsRequest && s.Column == ColumnBacklog && !ev.HasSubmitterQuestions && ev.HasCardReview) {
+			return s, false
+		}
+		next := s
+		next.Column = ColumnTodo
+		t0 := s.ConfirmCount + uint64(1)
+		if t0 > uint64(p.MaxConfirm) {
+			return s, false
+		}
+		next.ConfirmCount = t0
+		return next, true
 	case CheckMoveAppliedToTodo:
-		return stepCheckMoveAppliedToTodo(s, ev, p)
+		if !(s.Exists && s.Column == ColumnTodo && ev.RevAdvanced && !s.IsRequest) {
+			return s, false
+		}
+		return s, true
 	case AssignCard:
-		return stepAssignCard(s, ev, p)
+		if !(s.Exists && ev.CanonicalID && ev.AssigneeValid && ev.AuthAllowed && ev.RevisionMatch && !ev.DupAssignee && s.Column != ColumnArchived && s.Column != ColumnTrash) {
+			return s, false
+		}
+		return s, true
 	case SetDecisionMode:
-		return stepSetDecisionMode(s, ev, p)
+		if ev.Mode >= DecisionModeCount {
+			return s, false
+		}
+		if !(s.Exists && ev.CanonicalID && ev.ModeValid && !ev.DupDecisionMode && s.Column != ColumnArchived && s.Column != ColumnTrash) {
+			return s, false
+		}
+		next := s
+		next.DecisionMode = ev.Mode
+		return next, true
 	case RecordDecision:
-		return stepRecordDecision(s, ev, p)
+		if ev.Kind >= DecisionKindCount {
+			return s, false
+		}
+		if !(s.Exists && ev.CanonicalID && s.Column != ColumnArchived && s.Column != ColumnTrash && (ev.Kind == DecisionKindHuman || s.DecisionMode == DecisionModeLeader && !ev.DupDecisionMode) && ev.ChannelValid && ev.QuestionValid && ev.AnswerValid && ev.OptionsValid && ev.RecordedByValid && (ev.Kind == DecisionKindHuman && !ev.HasAuthorization || ev.Kind == DecisionKindLeader && ev.HasAuthorization && ev.AuthFieldsValid)) {
+			return s, false
+		}
+		next := s
+		t0 := s.DecisionCount + uint64(1)
+		if t0 > uint64(p.MaxDecision) {
+			return s, false
+		}
+		next.DecisionCount = t0
+		return next, true
 	}
 	return s, false
 }
 
-func stepCreateCard(s State, ev CreateCard, p Params) (State, bool) {
-	t0 := !s.Exists
-	t1 := ev.DescValid && ev.IdFree
-	t2 := ev.SubmitterValid && t1
-	t3 := ev.KindValid && t2
-	t4 := ev.TitleValid && t3
-	t5 := ev.SlugValid && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxConfirm) {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxDecision) {
-		return s, false
-	}
-	next := s
-	next.Exists = true
-	next.Column = ColumnBacklog
-	next.IsRequest = ev.HasRequestDesc
-	next.DecisionMode = DecisionModeLeader
-	next.ConfirmCount = uint64(0)
-	next.DecisionCount = uint64(0)
-	return next, true
-}
-
-func stepLifecycleMove(s State, ev LifecycleMove, p Params) (State, bool) {
-	if ev.To >= ColumnCount {
-		return s, false
-	}
-	t0 := s.Column == ColumnBacklog
-	t1 := ev.To == ColumnTodo
-	t2 := ev.To == ColumnArchived
-	t3 := ev.To == ColumnTrash
-	t4 := t2 || t3
-	t5 := t1 || t4
-	t6 := t0 && t5
-	t7 := s.Column == ColumnTodo
-	t8 := ev.To == ColumnBacklog
-	t9 := ev.To == ColumnWorking
-	t10 := ev.To == ColumnArchived
-	t11 := ev.To == ColumnTrash
-	t12 := t10 || t11
-	t13 := t9 || t12
-	t14 := t8 || t13
-	t15 := t7 && t14
-	t16 := s.Column == ColumnWorking
-	t17 := ev.To == ColumnReview
-	t18 := ev.To == ColumnDone
-	t19 := ev.To == ColumnArchived
-	t20 := ev.To == ColumnTrash
-	t21 := t19 || t20
-	t22 := t18 || t21
-	t23 := t17 || t22
-	t24 := t16 && t23
-	t25 := s.Column == ColumnReview
-	t26 := ev.To == ColumnWorking
-	t27 := ev.To == ColumnDone
-	t28 := ev.To == ColumnArchived
-	t29 := ev.To == ColumnTrash
-	t30 := t28 || t29
-	t31 := t27 || t30
-	t32 := t26 || t31
-	t33 := t25 && t32
-	t34 := s.Column == ColumnDone
-	t35 := ev.To == ColumnArchived
-	t36 := ev.To == ColumnTrash
-	t37 := t35 || t36
-	t38 := t34 && t37
-	t39 := t38 || false
-	t40 := t33 || t39
-	t41 := t24 || t40
-	t42 := t15 || t41
-	t43 := t6 || t42
-	t44 := s.Column == ColumnBacklog
-	t45 := ev.To == ColumnTodo
-	t46 := t44 && t45
-	t47 := s.IsRequest && t46
-	t48 := !t47
-	t49 := t43 && t48
-	t50 := s.Exists && t49
-	if !t50 {
-		return s, false
-	}
-	next := s
-	next.Column = ev.To
-	return next, true
-}
-
-func stepPutDocument(s State, ev PutDocument, p Params) (State, bool) {
-	if ev.PathKind >= DocPathKindCount {
-		return s, false
-	}
-	t0 := ev.PathKind != DocPathKindProducerManaged
-	t1 := ev.PathKind == DocPathKindRequestMd
-	t2 := t1 && s.IsRequest
-	t3 := !t2
-	t4 := ev.PathKind == DocPathKindSpec
-	t5 := !ev.HasContractDecision
-	t6 := t4 || t5
-	t7 := s.Column != ColumnArchived
-	t8 := ev.PathKind != DocPathKindSpec
-	t9 := t8 || ev.SpecContentOk
-	t10 := t7 && t9
-	t11 := t6 && t10
-	t12 := t3 && t11
-	t13 := t0 && t12
-	t14 := ev.PathSafe && t13
-	t15 := ev.WrapUpOk && t14
-	t16 := ev.ClaimHolderOk && t15
-	t17 := ev.RevisionMatch && t16
-	t18 := ev.Utf8Valid && t17
-	t19 := ev.DigestMatch && t18
-	t20 := ev.PathMatch && t19
-	t21 := s.Exists && t20
-	if !t21 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepConfirmRequest(s State, ev ConfirmRequest, p Params) (State, bool) {
-	t0 := s.Column == ColumnBacklog
-	t1 := !ev.HasSubmitterQuestions
-	t2 := t1 && ev.HasCardReview
-	t3 := t0 && t2
-	t4 := s.IsRequest && t3
-	t5 := ev.ActorPresent && t4
-	t6 := ev.RevisionMatch && t5
-	t7 := ev.ExpectedRevNonZero && t6
-	t8 := ev.CanonicalID && t7
-	t9 := s.Exists && t8
-	if !t9 {
-		return s, false
-	}
-	t10 := s.ConfirmCount + uint64(1)
-	if t10 > uint64(p.MaxConfirm) {
-		return s, false
-	}
-	next := s
-	next.Column = ColumnTodo
-	next.ConfirmCount = t10
-	return next, true
-}
-
-func stepCheckMoveAppliedToTodo(s State, ev CheckMoveAppliedToTodo, p Params) (State, bool) {
-	t0 := s.Column == ColumnTodo
-	t1 := !s.IsRequest
-	t2 := ev.RevAdvanced && t1
-	t3 := t0 && t2
-	t4 := s.Exists && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAssignCard(s State, ev AssignCard, p Params) (State, bool) {
-	t0 := !ev.DupAssignee
-	t1 := s.Column != ColumnArchived
-	t2 := s.Column != ColumnTrash
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := ev.RevisionMatch && t4
-	t6 := ev.AuthAllowed && t5
-	t7 := ev.AssigneeValid && t6
-	t8 := ev.CanonicalID && t7
-	t9 := s.Exists && t8
-	if !t9 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepSetDecisionMode(s State, ev SetDecisionMode, p Params) (State, bool) {
-	if ev.Mode >= DecisionModeCount {
-		return s, false
-	}
-	t0 := !ev.DupDecisionMode
-	t1 := s.Column != ColumnArchived
-	t2 := s.Column != ColumnTrash
-	t3 := t1 && t2
-	t4 := t0 && t3
-	t5 := ev.ModeValid && t4
-	t6 := ev.CanonicalID && t5
-	t7 := s.Exists && t6
-	if !t7 {
-		return s, false
-	}
-	next := s
-	next.DecisionMode = ev.Mode
-	return next, true
-}
-
-func stepRecordDecision(s State, ev RecordDecision, p Params) (State, bool) {
-	if ev.Kind >= DecisionKindCount {
-		return s, false
-	}
-	t0 := s.Column != ColumnArchived
-	t1 := s.Column != ColumnTrash
-	t2 := t0 && t1
-	t3 := ev.Kind == DecisionKindHuman
-	t4 := s.DecisionMode == DecisionModeLeader
-	t5 := !ev.DupDecisionMode
-	t6 := t4 && t5
-	t7 := t3 || t6
-	t8 := ev.Kind == DecisionKindHuman
-	t9 := !ev.HasAuthorization
-	t10 := t8 && t9
-	t11 := ev.Kind == DecisionKindLeader
-	t12 := ev.HasAuthorization && ev.AuthFieldsValid
-	t13 := t11 && t12
-	t14 := t10 || t13
-	t15 := ev.RecordedByValid && t14
-	t16 := ev.OptionsValid && t15
-	t17 := ev.AnswerValid && t16
-	t18 := ev.QuestionValid && t17
-	t19 := ev.ChannelValid && t18
-	t20 := t7 && t19
-	t21 := t2 && t20
-	t22 := ev.CanonicalID && t21
-	t23 := s.Exists && t22
-	if !t23 {
-		return s, false
-	}
-	t24 := s.DecisionCount + uint64(1)
-	if t24 > uint64(p.MaxDecision) {
-		return s, false
-	}
-	next := s
-	next.DecisionCount = t24
-	return next, true
-}
-
 // DecisionWritable evaluates the decisionWritable query.
 func DecisionWritable(s State, p Params) bool {
-	t0 := s.Column != ColumnArchived
-	t1 := s.Column != ColumnTrash
-	t2 := t0 && t1
-	t3 := s.Exists && t2
-	return t3
+	return s.Exists && s.Column != ColumnArchived && s.Column != ColumnTrash
 }
 
 // Assignable evaluates the assignable query.
 func Assignable(s State, p Params) bool {
-	t0 := s.Column != ColumnArchived
-	t1 := s.Column != ColumnTrash
-	t2 := t0 && t1
-	t3 := s.Exists && t2
-	return t3
+	return s.Exists && s.Column != ColumnArchived && s.Column != ColumnTrash
 }
 
 // IsArchived evaluates the isArchived query.
 func IsArchived(s State, p Params) bool {
-	t0 := s.Column == ColumnArchived
-	t1 := s.Exists && t0
-	return t1
+	return s.Exists && s.Column == ColumnArchived
 }
 
 // RequiresConfirmForTodo evaluates the requiresConfirmForTodo query.
 func RequiresConfirmForTodo(s State, p Params) bool {
-	t0 := s.Column == ColumnBacklog
-	t1 := s.IsRequest && t0
-	t2 := s.Exists && t1
-	return t2
+	return s.Exists && s.IsRequest && s.Column == ColumnBacklog
 }
 
 // LeaderDecisionAllowed evaluates the leaderDecisionAllowed query.
 func LeaderDecisionAllowed(s State, p Params) bool {
-	t0 := s.Column != ColumnArchived
-	t1 := s.Column != ColumnTrash
-	t2 := t0 && t1
-	t3 := s.DecisionMode == DecisionModeLeader
-	t4 := t2 && t3
-	t5 := s.Exists && t4
-	return t5
+	return s.Exists && s.Column != ColumnArchived && s.Column != ColumnTrash && s.DecisionMode == DecisionModeLeader
 }

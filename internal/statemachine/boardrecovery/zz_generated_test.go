@@ -15,28 +15,13 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	OpenSucceed{},
-	OpenFail{OfflineTarget: true},
-	OpenFail{OfflineTarget: false},
-	ReopenPublish{Closing: true},
-	ReopenPublish{Closing: false},
-	FaultPrepared{WithWorker: true},
-	FaultPrepared{WithWorker: false},
-	FaultUnpartitioned{},
-	HandOff{},
-	StartWorker{Closing: false},
-	StartWorker{Closing: true},
-	ReplayStep{PreparedDeparted: true, PreparedRemain: false, UnpartitionedDeparted: false, UnpartitionedRemain: false},
-	ReplayStep{PreparedDeparted: true, PreparedRemain: true, UnpartitionedDeparted: false, UnpartitionedRemain: false},
-	ReplayStep{PreparedDeparted: true, PreparedRemain: false, UnpartitionedDeparted: false, UnpartitionedRemain: true},
-	ReplayStep{PreparedDeparted: false, PreparedRemain: false, UnpartitionedDeparted: true, UnpartitionedRemain: false},
-	FullImportReconciled{},
-	SettleClaims{},
-	ConfirmRecoveryLeases{},
-	FinishIndexRebuild{},
-	MarkImportBroken{},
-	WorkerExit{Closing: false},
-	WorkerExit{Closing: true},
+	OpenSucceed{}, OpenFail{OfflineTarget: true}, OpenFail{}, ReopenPublish{Closing: true}, ReopenPublish{},
+	FaultPrepared{WithWorker: true}, FaultPrepared{}, FaultUnpartitioned{}, HandOff{}, StartWorker{},
+	StartWorker{Closing: true}, ReplayStep{PreparedDeparted: true},
+	ReplayStep{PreparedDeparted: true, PreparedRemain: true},
+	ReplayStep{PreparedDeparted: true, UnpartitionedRemain: true}, ReplayStep{UnpartitionedDeparted: true},
+	FullImportReconciled{}, SettleClaims{}, ConfirmRecoveryLeases{}, FinishIndexRebuild{}, MarkImportBroken{},
+	WorkerExit{}, WorkerExit{Closing: true},
 }
 
 func encodeParams(p Params) string {
@@ -89,46 +74,16 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryCanSettleClaims(s State, p Params) string {
-	return vectortest.Bool(CanSettleClaims(s, p))
-}
-
-func encodeQueryCanReconcileIndex(s State, p Params) string {
-	return vectortest.Bool(CanReconcileIndex(s, p))
-}
-
-func encodeQueryCanStartWorker(s State, p Params) string {
-	return vectortest.Bool(CanStartWorker(s, p))
-}
-
-func encodeQueryServesRequests(s State, p Params) string {
-	return vectortest.Bool(ServesRequests(s, p))
-}
-
-func encodeQueryLeasesReady(s State, p Params) string {
-	return vectortest.Bool(LeasesReady(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"canSettleClaims", encodeQueryCanSettleClaims(s, p),
-		"canReconcileIndex", encodeQueryCanReconcileIndex(s, p),
-		"canStartWorker", encodeQueryCanStartWorker(s, p),
-		"servesRequests", encodeQueryServesRequests(s, p),
-		"leasesReady", encodeQueryLeasesReady(s, p),
+		"canSettleClaims", vectortest.Bool(CanSettleClaims(s, p)),
+		"canReconcileIndex", vectortest.Bool(CanReconcileIndex(s, p)),
+		"canStartWorker", vectortest.Bool(CanStartWorker(s, p)),
+		"servesRequests", vectortest.Bool(ServesRequests(s, p)),
+		"leasesReady", vectortest.Bool(LeasesReady(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "boardrecovery"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "boardrecovery", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

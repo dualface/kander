@@ -199,327 +199,194 @@ func (SetKept) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Declared = KindLegacy
-	s.Contained = false
-	s.Via = false
-	s.HasReplay = false
-	s.HasSource = false
-	s.Deliver = false
-	s.Direct = AnswerUnknown
-	s.Forward = AnswerUnknown
-	s.Replayed = AnswerUnknown
-	s.Kept = AnswerUnknown
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case SetDeclared:
-		return stepSetDeclared(s, ev, p)
+		if ev.Value >= KindCount {
+			return s, false
+		}
+		next := s
+		next.Declared = ev.Value
+		return next, true
 	case SetContained:
-		return stepSetContained(s, ev, p)
+		next := s
+		next.Contained = ev.Value
+		return next, true
 	case SetVia:
-		return stepSetVia(s, ev, p)
+		next := s
+		next.Via = ev.Value
+		return next, true
 	case SetHasReplay:
-		return stepSetHasReplay(s, ev, p)
+		next := s
+		next.HasReplay = ev.Value
+		return next, true
 	case SetHasSource:
-		return stepSetHasSource(s, ev, p)
+		next := s
+		next.HasSource = ev.Value
+		return next, true
 	case SetDeliver:
-		return stepSetDeliver(s, ev, p)
+		next := s
+		next.Deliver = ev.Value
+		return next, true
 	case SetDirect:
-		return stepSetDirect(s, ev, p)
+		if ev.Value >= AnswerCount {
+			return s, false
+		}
+		next := s
+		next.Direct = ev.Value
+		return next, true
 	case SetForward:
-		return stepSetForward(s, ev, p)
+		if ev.Value >= AnswerCount {
+			return s, false
+		}
+		next := s
+		next.Forward = ev.Value
+		return next, true
 	case SetReplayed:
-		return stepSetReplayed(s, ev, p)
+		if ev.Value >= AnswerCount {
+			return s, false
+		}
+		next := s
+		next.Replayed = ev.Value
+		return next, true
 	case SetKept:
-		return stepSetKept(s, ev, p)
+		if ev.Value >= AnswerCount {
+			return s, false
+		}
+		next := s
+		next.Kept = ev.Value
+		return next, true
 	}
 	return s, false
 }
 
-func stepSetDeclared(s State, ev SetDeclared, p Params) (State, bool) {
-	if ev.Value >= KindCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Declared = ev.Value
-	return next, true
-}
-
-func stepSetContained(s State, ev SetContained, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Contained = ev.Value
-	return next, true
-}
-
-func stepSetVia(s State, ev SetVia, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Via = ev.Value
-	return next, true
-}
-
-func stepSetHasReplay(s State, ev SetHasReplay, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.HasReplay = ev.Value
-	return next, true
-}
-
-func stepSetHasSource(s State, ev SetHasSource, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.HasSource = ev.Value
-	return next, true
-}
-
-func stepSetDeliver(s State, ev SetDeliver, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Deliver = ev.Value
-	return next, true
-}
-
-func stepSetDirect(s State, ev SetDirect, p Params) (State, bool) {
-	if ev.Value >= AnswerCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Direct = ev.Value
-	return next, true
-}
-
-func stepSetForward(s State, ev SetForward, p Params) (State, bool) {
-	if ev.Value >= AnswerCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Forward = ev.Value
-	return next, true
-}
-
-func stepSetReplayed(s State, ev SetReplayed, p Params) (State, bool) {
-	if ev.Value >= AnswerCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Replayed = ev.Value
-	return next, true
-}
-
-func stepSetKept(s State, ev SetKept, p Params) (State, bool) {
-	if ev.Value >= AnswerCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Kept = ev.Value
-	return next, true
-}
-
 // EffectiveKind evaluates the effectiveKind query.
 func EffectiveKind(s State, p Params) Kind {
-	t0 := s.Declared == KindLegacy
-	var t1 Kind
-	if t0 {
-		var t2 Kind
+	if s.Declared == KindLegacy {
 		if s.Contained {
-			t2 = KindContained
+			return KindContained
 		} else {
-			t2 = KindForward
+			return KindForward
 		}
-		t1 = t2
 	} else {
-		t1 = s.Declared
+		return s.Declared
 	}
-	return t1
 }
 
 // FinalCommit evaluates the finalCommit query.
 func FinalCommit(s State, p Params) Commit {
-	t0 := s.Declared == KindLegacy
-	var t1 Kind
-	if t0 {
-		var t2 Kind
+	var t0 Kind
+	if s.Declared == KindLegacy {
 		if s.Contained {
-			t2 = KindContained
+			t0 = KindContained
 		} else {
-			t2 = KindForward
+			t0 = KindForward
 		}
-		t1 = t2
 	} else {
-		t1 = s.Declared
+		t0 = s.Declared
 	}
-	t3 := t1 == KindForward
-	var t4 Commit
-	if t3 {
-		t4 = CommitReviewed
+	if t0 == KindForward {
+		return CommitReviewed
 	} else {
-		t5 := s.Declared == KindLegacy
-		var t6 Kind
-		if t5 {
-			var t7 Kind
+		var t1 Kind
+		if s.Declared == KindLegacy {
 			if s.Contained {
-				t7 = KindContained
+				t1 = KindContained
 			} else {
-				t7 = KindForward
+				t1 = KindForward
 			}
-			t6 = t7
 		} else {
-			t6 = s.Declared
+			t1 = s.Declared
 		}
-		t8 := t6 == KindVia
-		var t9 Commit
-		if t8 {
-			t9 = CommitVia
+		if t1 == KindVia {
+			return CommitVia
 		} else {
-			t9 = CommitTarget
+			return CommitTarget
 		}
-		t4 = t9
 	}
-	return t4
 }
 
 // PushCommit evaluates the pushCommit query.
 func PushCommit(s State, p Params) Commit {
-	var t0 Commit
 	if s.Via {
-		t0 = CommitVia
+		return CommitVia
 	} else {
-		t0 = CommitReviewed
+		return CommitReviewed
 	}
-	return t0
 }
 
 // ConfirmAncestor evaluates the confirmAncestor query.
 func ConfirmAncestor(s State, p Params) Commit {
-	t0 := s.Declared == KindLegacy
-	var t1 Kind
-	if t0 {
-		var t2 Kind
+	var t0 Kind
+	if s.Declared == KindLegacy {
 		if s.Contained {
-			t2 = KindContained
+			t0 = KindContained
 		} else {
-			t2 = KindForward
+			t0 = KindForward
 		}
-		t1 = t2
 	} else {
-		t1 = s.Declared
+		t0 = s.Declared
 	}
-	t3 := t1 == KindReplayed
-	t4 := t3 && s.HasReplay
-	var t5 Commit
-	if t4 {
-		t5 = CommitReplay
+	if t0 == KindReplayed && s.HasReplay {
+		return CommitReplay
 	} else {
-		t5 = CommitReviewed
+		return CommitReviewed
 	}
-	return t5
 }
 
 // Edges evaluates the edges query.
 func Edges(s State, p Params) EdgeSet {
 	var t0 EdgeSet
 	for t1 := Edge(0); t1 < EdgeCount; t1++ {
-		t2 := s.Declared == KindLegacy
+		var t2 bool
 		var t3 Kind
-		if t2 {
-			var t4 Kind
+		if s.Declared == KindLegacy {
 			if s.Contained {
-				t4 = KindContained
+				t3 = KindContained
 			} else {
-				t4 = KindForward
+				t3 = KindForward
 			}
-			t3 = t4
 		} else {
 			t3 = s.Declared
 		}
-		t5 := t3 == KindContained
-		var t6 bool
-		if t5 {
-			t7 := t1 == EdgeReviewedTarget
-			t6 = t7
+		if t3 == KindContained {
+			t2 = t1 == EdgeReviewedTarget
 		} else {
-			t8 := s.Declared == KindLegacy
-			var t9 Kind
-			if t8 {
-				var t10 Kind
+			var t4 Kind
+			if s.Declared == KindLegacy {
 				if s.Contained {
-					t10 = KindContained
+					t4 = KindContained
 				} else {
-					t10 = KindForward
+					t4 = KindForward
 				}
-				t9 = t10
 			} else {
-				t9 = s.Declared
+				t4 = s.Declared
 			}
-			t11 := t9 == KindVia
-			var t12 bool
-			if t11 {
-				t13 := t1 == EdgeTargetVia
-				t14 := t1 == EdgeReviewedVia
-				t15 := t1 == EdgeSourceVia
-				t16 := s.HasSource && t15
-				t17 := t14 || t16
-				t18 := t13 || t17
-				t12 = t18
+			if t4 == KindVia {
+				t2 = t1 == EdgeTargetVia || t1 == EdgeReviewedVia || s.HasSource && t1 == EdgeSourceVia
 			} else {
-				t19 := s.Declared == KindLegacy
-				var t20 Kind
-				if t19 {
-					var t21 Kind
+				var t5 Kind
+				if s.Declared == KindLegacy {
 					if s.Contained {
-						t21 = KindContained
+						t5 = KindContained
 					} else {
-						t21 = KindForward
+						t5 = KindForward
 					}
-					t20 = t21
 				} else {
-					t20 = s.Declared
+					t5 = s.Declared
 				}
-				t22 := t20 == KindReplayed
-				var t23 bool
-				if t22 {
-					t24 := t1 == EdgeReplayTarget
-					t25 := s.HasReplay && t24
-					t23 = t25
+				if t5 == KindReplayed {
+					t2 = s.HasReplay && t1 == EdgeReplayTarget
 				} else {
-					t26 := t1 == EdgeBaseReviewed
-					t23 = t26
+					t2 = t1 == EdgeBaseReviewed
 				}
-				t12 = t23
 			}
-			t6 = t12
 		}
-		if t6 {
+		if t2 {
 			t0 = t0.With(t1)
 		}
 	}
@@ -528,107 +395,42 @@ func Edges(s State, p Params) EdgeSet {
 
 // SelectRoute evaluates the selectRoute query.
 func SelectRoute(s State, p Params) Route {
-	t0 := !s.Deliver
-	var t1 Route
-	if t0 {
-		t1 = RouteLegacy
+	if !s.Deliver {
+		return RouteLegacy
+	} else if s.Via {
+		return RouteCarrier
+	} else if s.Direct == AnswerUnknown {
+		return RouteCheckDirect
+	} else if s.Direct == AnswerYes {
+		return RouteContained
+	} else if s.Forward == AnswerUnknown {
+		return RouteCheckForward
+	} else if s.Forward == AnswerYes {
+		return RouteForward
+	} else if s.Replayed == AnswerUnknown {
+		return RouteCheckReplay
+	} else if s.Replayed == AnswerYes {
+		return RouteReplay
 	} else {
-		var t2 Route
-		if s.Via {
-			t2 = RouteCarrier
-		} else {
-			t3 := s.Direct == AnswerUnknown
-			var t4 Route
-			if t3 {
-				t4 = RouteCheckDirect
-			} else {
-				t5 := s.Direct == AnswerYes
-				var t6 Route
-				if t5 {
-					t6 = RouteContained
-				} else {
-					t7 := s.Forward == AnswerUnknown
-					var t8 Route
-					if t7 {
-						t8 = RouteCheckForward
-					} else {
-						t9 := s.Forward == AnswerYes
-						var t10 Route
-						if t9 {
-							t10 = RouteForward
-						} else {
-							t11 := s.Replayed == AnswerUnknown
-							var t12 Route
-							if t11 {
-								t12 = RouteCheckReplay
-							} else {
-								t13 := s.Replayed == AnswerYes
-								var t14 Route
-								if t13 {
-									t14 = RouteReplay
-								} else {
-									t14 = RouteMerge
-								}
-								t12 = t14
-							}
-							t10 = t12
-						}
-						t8 = t10
-					}
-					t6 = t8
-				}
-				t4 = t6
-			}
-			t2 = t4
-		}
-		t1 = t2
+		return RouteMerge
 	}
-	return t1
 }
 
 // CarrierRoute evaluates the carrierRoute query.
 func CarrierRoute(s State, p Params) Route {
-	t0 := s.Direct == AnswerUnknown
-	var t1 Route
-	if t0 {
-		t1 = RouteCheckDirect
+	if s.Direct == AnswerUnknown {
+		return RouteCheckDirect
+	} else if s.Direct == AnswerNo {
+		return RouteRefuse
+	} else if s.Forward == AnswerUnknown {
+		return RouteCheckForward
+	} else if s.Forward == AnswerYes {
+		return RouteForward
+	} else if s.Kept == AnswerUnknown {
+		return RouteCheckKept
+	} else if s.Kept == AnswerYes {
+		return RouteContained
 	} else {
-		t2 := s.Direct == AnswerNo
-		var t3 Route
-		if t2 {
-			t3 = RouteRefuse
-		} else {
-			t4 := s.Forward == AnswerUnknown
-			var t5 Route
-			if t4 {
-				t5 = RouteCheckForward
-			} else {
-				t6 := s.Forward == AnswerYes
-				var t7 Route
-				if t6 {
-					t7 = RouteForward
-				} else {
-					t8 := s.Kept == AnswerUnknown
-					var t9 Route
-					if t8 {
-						t9 = RouteCheckKept
-					} else {
-						t10 := s.Kept == AnswerYes
-						var t11 Route
-						if t10 {
-							t11 = RouteContained
-						} else {
-							t11 = RouteMerge
-						}
-						t9 = t11
-					}
-					t7 = t9
-				}
-				t5 = t7
-			}
-			t3 = t5
-		}
-		t1 = t3
+		return RouteMerge
 	}
-	return t1
 }

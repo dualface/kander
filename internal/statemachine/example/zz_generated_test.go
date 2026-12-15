@@ -31,17 +31,8 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Claim{},
-	Review{Role: RolePmqa, Pass: false},
-	Review{Role: RolePmqa, Pass: true},
-	Review{Role: RoleSecurity, Pass: false},
-	Review{Role: RoleSecurity, Pass: true},
-	Release{},
-	Finish{},
-	Bump{To: 0},
-	Bump{To: 1},
-	Bump{To: 2},
-	Bump{To: 3},
+	Claim{}, Review{}, Review{Pass: true}, Review{Role: RoleSecurity}, Review{Role: RoleSecurity, Pass: true}, Release{},
+	Finish{}, Bump{}, Bump{To: 1}, Bump{To: 2}, Bump{To: 3},
 }
 
 func encodeParams(p Params) string {
@@ -76,20 +67,12 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryCanFinish(s State, p Params) string {
-	return vectortest.Bool(CanFinish(s, p))
-}
-
 func encodeQueryHeadroom(s State, p Params) string {
 	v, ok := Headroom(s, p)
 	if !ok {
 		return "null"
 	}
 	return vectortest.Uint(v)
-}
-
-func encodeQueryFresh(s State, p Params) string {
-	return vectortest.Bool(Fresh(s, p))
 }
 
 func encodeQueryOverdrawn(s State, p Params) string {
@@ -102,23 +85,13 @@ func encodeQueryOverdrawn(s State, p Params) string {
 
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"canFinish", encodeQueryCanFinish(s, p),
+		"canFinish", vectortest.Bool(CanFinish(s, p)),
 		"headroom", encodeQueryHeadroom(s, p),
-		"fresh", encodeQueryFresh(s, p),
+		"fresh", vectortest.Bool(Fresh(s, p)),
 		"overdrawn", encodeQueryOverdrawn(s, p),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "example"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "example", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

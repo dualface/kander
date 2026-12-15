@@ -101,181 +101,105 @@ func (ViewStatus) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseIdle
-	s.Found = false
-	s.ConflictActive = false
-	s.ConflictTriggered = false
-	s.RecentCount = 0
-	s.PrevFound = false
-	s.PrevConflictActive = false
-	s.PrevRecentCount = 0
-	s.ViewOnline = false
-	s.ViewConflict = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case BeginHeartbeat:
-		return stepBeginHeartbeat(s, ev, p)
+		if ev.PrunedCount > uint64(p.MaxRecent) {
+			return s, false
+		}
+		if !(s.Phase == PhaseIdle && !ev.NameUsedByOther && (s.Found || !ev.SameWorker && !ev.InPrunedRecent && ev.PrunedCount == uint64(0)) && (!ev.InPrunedRecent || ev.PrunedCount >= uint64(1) || uint64(p.MaxRecent) == uint64(0))) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePendingWrite
+		next.Found = true
+		next.ConflictTriggered = s.Found && ev.InPrunedRecent && !ev.SameWorker
+		next.ConflictActive = s.Found && s.ConflictActive || s.Found && ev.InPrunedRecent && !ev.SameWorker
+		var t0 uint64
+		if ev.InPrunedRecent {
+			t0 = ev.PrunedCount
+		} else if ev.PrunedCount < uint64(p.MaxRecent) {
+			t0 = ev.PrunedCount + uint64(1)
+		} else {
+			t0 = uint64(p.MaxRecent)
+		}
+		if t0 > uint64(p.MaxRecent) {
+			return s, false
+		}
+		next.RecentCount = t0
+		next.PrevFound = s.Found
+		next.PrevConflictActive = s.ConflictActive
+		if s.RecentCount > uint64(p.MaxRecent) {
+			return s, false
+		}
+		next.PrevRecentCount = s.RecentCount
+		return next, true
 	case CommitWrite:
-		return stepCommitWrite(s, ev, p)
+		if !(s.Phase == PhasePendingWrite) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseIdle
+		next.ConflictTriggered = false
+		next.PrevFound = false
+		next.PrevConflictActive = false
+		if uint64(0) > uint64(p.MaxRecent) {
+			return s, false
+		}
+		next.PrevRecentCount = uint64(0)
+		return next, true
 	case RollbackWrite:
-		return stepRollbackWrite(s, ev, p)
+		if !(s.Phase == PhasePendingWrite) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseIdle
+		next.Found = s.PrevFound
+		next.ConflictActive = s.PrevConflictActive
+		if s.PrevRecentCount > uint64(p.MaxRecent) {
+			return s, false
+		}
+		next.RecentCount = s.PrevRecentCount
+		next.ConflictTriggered = false
+		next.PrevFound = false
+		next.PrevConflictActive = false
+		if uint64(0) > uint64(p.MaxRecent) {
+			return s, false
+		}
+		next.PrevRecentCount = uint64(0)
+		return next, true
 	case PruneEntry:
-		return stepPruneEntry(s, ev, p)
+		if !ev.ElapsedLtWindow {
+			return s, false
+		}
+		return s, true
 	case EvictOrder:
-		return stepEvictOrder(s, ev, p)
+		if ev.TimeCmp >= TimeOrderCount {
+			return s, false
+		}
+		if !(ev.TimeCmp == TimeOrderLt || ev.TimeCmp == TimeOrderEq && ev.IdLt) {
+			return s, false
+		}
+		return s, true
 	case ViewStatus:
-		return stepViewStatus(s, ev, p)
+		if !(s.Phase == PhaseIdle) {
+			return s, false
+		}
+		next := s
+		next.ViewOnline = ev.LastLtWindow
+		next.ViewConflict = ev.ConflictPresent && ev.ConflictLtWindow
+		return next, true
 	}
 	return s, false
 }
 
-func stepBeginHeartbeat(s State, ev BeginHeartbeat, p Params) (State, bool) {
-	if ev.PrunedCount > uint64(p.MaxRecent) {
-		return s, false
-	}
-	t0 := s.Phase == PhaseIdle
-	t1 := !ev.NameUsedByOther
-	t2 := !ev.SameWorker
-	t3 := !ev.InPrunedRecent
-	t4 := ev.PrunedCount == uint64(0)
-	t5 := t3 && t4
-	t6 := t2 && t5
-	t7 := s.Found || t6
-	t8 := !ev.InPrunedRecent
-	t9 := ev.PrunedCount >= uint64(1)
-	t10 := uint64(p.MaxRecent) == uint64(0)
-	t11 := t9 || t10
-	t12 := t8 || t11
-	t13 := t7 && t12
-	t14 := t1 && t13
-	t15 := t0 && t14
-	if !t15 {
-		return s, false
-	}
-	t16 := !ev.SameWorker
-	t17 := ev.InPrunedRecent && t16
-	t18 := s.Found && t17
-	t19 := s.Found && s.ConflictActive
-	t20 := !ev.SameWorker
-	t21 := ev.InPrunedRecent && t20
-	t22 := s.Found && t21
-	t23 := t19 || t22
-	var t24 uint64
-	if ev.InPrunedRecent {
-		t24 = ev.PrunedCount
-	} else {
-		t25 := ev.PrunedCount < uint64(p.MaxRecent)
-		var t26 uint64
-		if t25 {
-			t27 := ev.PrunedCount + uint64(1)
-			t26 = t27
-		} else {
-			t26 = uint64(p.MaxRecent)
-		}
-		t24 = t26
-	}
-	if t24 > uint64(p.MaxRecent) {
-		return s, false
-	}
-	if s.RecentCount > uint64(p.MaxRecent) {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePendingWrite
-	next.Found = true
-	next.ConflictTriggered = t18
-	next.ConflictActive = t23
-	next.RecentCount = t24
-	next.PrevFound = s.Found
-	next.PrevConflictActive = s.ConflictActive
-	next.PrevRecentCount = s.RecentCount
-	return next, true
-}
-
-func stepCommitWrite(s State, ev CommitWrite, p Params) (State, bool) {
-	t0 := s.Phase == PhasePendingWrite
-	if !t0 {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxRecent) {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseIdle
-	next.ConflictTriggered = false
-	next.PrevFound = false
-	next.PrevConflictActive = false
-	next.PrevRecentCount = uint64(0)
-	return next, true
-}
-
-func stepRollbackWrite(s State, ev RollbackWrite, p Params) (State, bool) {
-	t0 := s.Phase == PhasePendingWrite
-	if !t0 {
-		return s, false
-	}
-	if s.PrevRecentCount > uint64(p.MaxRecent) {
-		return s, false
-	}
-	if uint64(0) > uint64(p.MaxRecent) {
-		return s, false
-	}
-	next := s
-	next.Phase = PhaseIdle
-	next.Found = s.PrevFound
-	next.ConflictActive = s.PrevConflictActive
-	next.RecentCount = s.PrevRecentCount
-	next.ConflictTriggered = false
-	next.PrevFound = false
-	next.PrevConflictActive = false
-	next.PrevRecentCount = uint64(0)
-	return next, true
-}
-
-func stepPruneEntry(s State, ev PruneEntry, p Params) (State, bool) {
-	if !ev.ElapsedLtWindow {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepEvictOrder(s State, ev EvictOrder, p Params) (State, bool) {
-	if ev.TimeCmp >= TimeOrderCount {
-		return s, false
-	}
-	t0 := ev.TimeCmp == TimeOrderLt
-	t1 := ev.TimeCmp == TimeOrderEq
-	t2 := t1 && ev.IdLt
-	t3 := t0 || t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepViewStatus(s State, ev ViewStatus, p Params) (State, bool) {
-	t0 := s.Phase == PhaseIdle
-	if !t0 {
-		return s, false
-	}
-	t1 := ev.ConflictPresent && ev.ConflictLtWindow
-	next := s
-	next.ViewOnline = ev.LastLtWindow
-	next.ViewConflict = t1
-	return next, true
-}
-
 // IsPending evaluates the isPending query.
 func IsPending(s State, p Params) bool {
-	t0 := s.Phase == PhasePendingWrite
-	return t0
+	return s.Phase == PhasePendingWrite
 }
 
 // IsRegistered evaluates the isRegistered query.

@@ -211,352 +211,154 @@ func (Abandon) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Phase = PhaseNone
-	s.Launch = LaunchNotStarted
-	s.Exec = ExecIncomplete
-	s.ExitZero = false
-	s.Prompt = false
-	s.Contract = false
-	s.Evidence = false
-	s.Originals = false
-	s.Published = false
-	s.Skipped = false
-	s.Abandoned = false
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case Create:
-		return stepCreate(s, ev, p)
+		if !(s.Phase == PhaseNone && ev.Ids && ev.Cards && ev.Batch && ev.Role) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhasePrepared
+		next.Launch = LaunchNotStarted
+		next.Exec = ExecIncomplete
+		next.ExitZero = true
+		return next, true
 	case Retry:
-		return stepRetry(s, ev, p)
+		if !(!(s.Phase == PhaseNone) && ev.Ids && ev.Cards && ev.SameInput && ev.BatchKnown && ev.ReqOk && !s.Abandoned) {
+			return s, false
+		}
+		return s, true
 	case Update:
-		return stepUpdate(s, ev, p)
+		if ev.ToPhase >= PhaseCount {
+			return s, false
+		}
+		if ev.Launch >= LaunchCount {
+			return s, false
+		}
+		if ev.Exec >= ExecCount {
+			return s, false
+		}
+		if !(!(s.Phase == PhaseNone) && !(s.Phase == PhaseFinalized) && !(ev.ToPhase == PhaseNone) && !(ev.ToPhase == PhaseFinalized) && !(ev.ToPhase == PhaseOther) && ev.SameInput) {
+			return s, false
+		}
+		next := s
+		next.Phase = ev.ToPhase
+		next.Launch = ev.Launch
+		next.Exec = ev.Exec
+		next.ExitZero = ev.ExitZero
+		return next, true
 	case StorePrompt:
-		return stepStorePrompt(s, ev, p)
+		if !(s.Phase == PhasePrepared && (!s.Prompt || ev.Same)) {
+			return s, false
+		}
+		next := s
+		next.Prompt = true
+		return next, true
 	case StoreContract:
-		return stepStoreContract(s, ev, p)
+		if !(s.Phase == PhasePrepared && (!s.Contract || ev.Same)) {
+			return s, false
+		}
+		next := s
+		next.Contract = true
+		return next, true
 	case StoreEvidence:
-		return stepStoreEvidence(s, ev, p)
+		if !(s.Phase == PhasePrepared && (!s.Evidence || ev.Same)) {
+			return s, false
+		}
+		next := s
+		next.Evidence = true
+		return next, true
 	case Finalize:
-		return stepFinalize(s, ev, p)
+		if ev.Launch >= LaunchCount {
+			return s, false
+		}
+		if ev.Exec >= ExecCount {
+			return s, false
+		}
+		if !(!(s.Phase == PhaseNone) && !(s.Phase == PhaseFinalized) && ev.SameInput && (!(ev.Exec == ExecOk) || ev.ExitZero && ev.Launch == LaunchStarted && ev.ReportOk) && (ev.Exec == ExecOk || !ev.ExitZero && ev.Reason) && ev.Complete) {
+			return s, false
+		}
+		next := s
+		next.Phase = PhaseFinalized
+		next.Launch = ev.Launch
+		if ev.Exec == ExecOk && ev.Invalid {
+			next.Exec = ExecFailed
+		} else {
+			next.Exec = ev.Exec
+		}
+		if ev.Exec == ExecOk && ev.Invalid {
+			next.ExitZero = false
+		} else {
+			next.ExitZero = ev.ExitZero
+		}
+		next.Originals = true
+		return next, true
 	case Stage:
-		return stepStage(s, ev, p)
+		if !(s.Phase == PhaseFinalized && ev.SameInput && ev.GroupOk && !s.Skipped && !s.Published && !ev.Excluded && ev.MemberOk && ev.Integrity && !s.Abandoned) {
+			return s, false
+		}
+		next := s
+		next.Published = true
+		return next, true
 	case Skip:
-		return stepSkip(s, ev, p)
+		if !(s.Phase == PhaseFinalized && ev.SameInput && ev.GroupOk && !s.Skipped && !s.Published && ev.Excluded && !s.Abandoned) {
+			return s, false
+		}
+		next := s
+		next.Published = true
+		next.Skipped = true
+		return next, true
 	case Verify:
-		return stepVerify(s, ev, p)
+		if !(s.Phase == PhaseFinalized && ev.SameInput && ev.GroupOk && s.Published && !s.Skipped && ev.Integrity && ev.Verified && !s.Abandoned) {
+			return s, false
+		}
+		return s, true
 	case PassSkipped:
-		return stepPassSkipped(s, ev, p)
+		if !(s.Phase == PhaseFinalized && ev.SameInput && ev.GroupOk && s.Skipped && !s.Abandoned) {
+			return s, false
+		}
+		return s, true
 	case Abandon:
-		return stepAbandon(s, ev, p)
+		if !(s.Phase == PhaseFinalized && (!s.Published || s.Skipped) && !s.Abandoned && ev.SameInput && ev.GroupOk && ev.Decision && ev.Live && ev.NoCopies && ev.BatchOpen && ev.NoSuccessor) {
+			return s, false
+		}
+		next := s
+		next.Published = true
+		next.Skipped = true
+		next.Abandoned = true
+		return next, true
 	}
 	return s, false
 }
 
-func stepCreate(s State, ev Create, p Params) (State, bool) {
-	t0 := s.Phase == PhaseNone
-	t1 := ev.Batch && ev.Role
-	t2 := ev.Cards && t1
-	t3 := ev.Ids && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Phase = PhasePrepared
-	next.Launch = LaunchNotStarted
-	next.Exec = ExecIncomplete
-	next.ExitZero = true
-	return next, true
-}
-
-func stepRetry(s State, ev Retry, p Params) (State, bool) {
-	t0 := s.Phase == PhaseNone
-	t1 := !t0
-	t2 := ev.BatchKnown && ev.ReqOk
-	t3 := ev.SameInput && t2
-	t4 := ev.Cards && t3
-	t5 := ev.Ids && t4
-	t6 := !s.Abandoned
-	t7 := t5 && t6
-	t8 := t1 && t7
-	if !t8 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepUpdate(s State, ev Update, p Params) (State, bool) {
-	if ev.ToPhase >= PhaseCount {
-		return s, false
-	}
-	if ev.Launch >= LaunchCount {
-		return s, false
-	}
-	if ev.Exec >= ExecCount {
-		return s, false
-	}
-	t0 := s.Phase == PhaseNone
-	t1 := !t0
-	t2 := s.Phase == PhaseFinalized
-	t3 := !t2
-	t4 := t1 && t3
-	t5 := ev.ToPhase == PhaseNone
-	t6 := !t5
-	t7 := ev.ToPhase == PhaseFinalized
-	t8 := !t7
-	t9 := ev.ToPhase == PhaseOther
-	t10 := !t9
-	t11 := t8 && t10
-	t12 := t6 && t11
-	t13 := t12 && ev.SameInput
-	t14 := t4 && t13
-	if !t14 {
-		return s, false
-	}
-	next := s
-	next.Phase = ev.ToPhase
-	next.Launch = ev.Launch
-	next.Exec = ev.Exec
-	next.ExitZero = ev.ExitZero
-	return next, true
-}
-
-func stepStorePrompt(s State, ev StorePrompt, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := !s.Prompt
-	t2 := t1 || ev.Same
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Prompt = true
-	return next, true
-}
-
-func stepStoreContract(s State, ev StoreContract, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := !s.Contract
-	t2 := t1 || ev.Same
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Contract = true
-	return next, true
-}
-
-func stepStoreEvidence(s State, ev StoreEvidence, p Params) (State, bool) {
-	t0 := s.Phase == PhasePrepared
-	t1 := !s.Evidence
-	t2 := t1 || ev.Same
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	next := s
-	next.Evidence = true
-	return next, true
-}
-
-func stepFinalize(s State, ev Finalize, p Params) (State, bool) {
-	if ev.Launch >= LaunchCount {
-		return s, false
-	}
-	if ev.Exec >= ExecCount {
-		return s, false
-	}
-	t0 := s.Phase == PhaseNone
-	t1 := !t0
-	t2 := s.Phase == PhaseFinalized
-	t3 := !t2
-	t4 := t1 && t3
-	t5 := ev.Exec == ExecOk
-	t6 := !t5
-	t7 := ev.Launch == LaunchStarted
-	t8 := t7 && ev.ReportOk
-	t9 := ev.ExitZero && t8
-	t10 := t6 || t9
-	t11 := ev.Exec == ExecOk
-	t12 := !ev.ExitZero
-	t13 := t12 && ev.Reason
-	t14 := t11 || t13
-	t15 := t14 && ev.Complete
-	t16 := t10 && t15
-	t17 := ev.SameInput && t16
-	t18 := t4 && t17
-	if !t18 {
-		return s, false
-	}
-	t19 := ev.Exec == ExecOk
-	t20 := t19 && ev.Invalid
-	var t21 Exec
-	if t20 {
-		t21 = ExecFailed
-	} else {
-		t21 = ev.Exec
-	}
-	t22 := ev.Exec == ExecOk
-	t23 := t22 && ev.Invalid
-	var t24 bool
-	if t23 {
-		t24 = false
-	} else {
-		t24 = ev.ExitZero
-	}
-	next := s
-	next.Phase = PhaseFinalized
-	next.Launch = ev.Launch
-	next.Exec = t21
-	next.ExitZero = t24
-	next.Originals = true
-	return next, true
-}
-
-func stepStage(s State, ev Stage, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := !s.Skipped
-	t2 := !s.Published
-	t3 := !ev.Excluded
-	t4 := !s.Abandoned
-	t5 := ev.Integrity && t4
-	t6 := ev.MemberOk && t5
-	t7 := t3 && t6
-	t8 := t2 && t7
-	t9 := t1 && t8
-	t10 := ev.GroupOk && t9
-	t11 := ev.SameInput && t10
-	t12 := t0 && t11
-	if !t12 {
-		return s, false
-	}
-	next := s
-	next.Published = true
-	return next, true
-}
-
-func stepSkip(s State, ev Skip, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := !s.Skipped
-	t2 := !s.Published
-	t3 := !s.Abandoned
-	t4 := ev.Excluded && t3
-	t5 := t2 && t4
-	t6 := t1 && t5
-	t7 := ev.GroupOk && t6
-	t8 := ev.SameInput && t7
-	t9 := t0 && t8
-	if !t9 {
-		return s, false
-	}
-	next := s
-	next.Published = true
-	next.Skipped = true
-	return next, true
-}
-
-func stepVerify(s State, ev Verify, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := !s.Skipped
-	t2 := !s.Abandoned
-	t3 := ev.Verified && t2
-	t4 := ev.Integrity && t3
-	t5 := t1 && t4
-	t6 := s.Published && t5
-	t7 := ev.GroupOk && t6
-	t8 := ev.SameInput && t7
-	t9 := t0 && t8
-	if !t9 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepPassSkipped(s State, ev PassSkipped, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := !s.Abandoned
-	t2 := s.Skipped && t1
-	t3 := ev.GroupOk && t2
-	t4 := ev.SameInput && t3
-	t5 := t0 && t4
-	if !t5 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAbandon(s State, ev Abandon, p Params) (State, bool) {
-	t0 := s.Phase == PhaseFinalized
-	t1 := !s.Published
-	t2 := t1 || s.Skipped
-	t3 := !s.Abandoned
-	t4 := ev.BatchOpen && ev.NoSuccessor
-	t5 := ev.NoCopies && t4
-	t6 := ev.Live && t5
-	t7 := ev.Decision && t6
-	t8 := ev.GroupOk && t7
-	t9 := ev.SameInput && t8
-	t10 := t3 && t9
-	t11 := t2 && t10
-	t12 := t0 && t11
-	if !t12 {
-		return s, false
-	}
-	next := s
-	next.Published = true
-	next.Skipped = true
-	next.Abandoned = true
-	return next, true
-}
-
 // Final evaluates the final query.
 func Final(s State, p Params) bool {
-	t0 := s.Phase == PhaseFinalized
-	return t0
+	return s.Phase == PhaseFinalized
 }
 
 // Complete evaluates the complete query.
 func Complete(s State, p Params) bool {
-	t0 := s.Phase == PhaseFinalized
-	t1 := t0 && s.Published
-	return t1
+	return s.Phase == PhaseFinalized && s.Published
 }
 
 // Consumable evaluates the consumable query.
 func Consumable(s State, p Params) bool {
-	t0 := s.Phase == PhaseFinalized
-	t1 := s.Exec == ExecOk
-	t2 := !s.Abandoned
-	t3 := t1 && t2
-	t4 := s.Published && t3
-	t5 := t0 && t4
-	return t5
+	return s.Phase == PhaseFinalized && s.Published && s.Exec == ExecOk && !s.Abandoned
 }
 
 // SelectCopy evaluates the selectCopy query.
 func SelectCopy(s State, p Params) CopyAction {
-	var t0 CopyAction
 	if s.Skipped {
-		t0 = CopyActionKeepSkip
+		return CopyActionKeepSkip
+	} else if s.Published {
+		return CopyActionVerify
 	} else {
-		var t1 CopyAction
-		if s.Published {
-			t1 = CopyActionVerify
-		} else {
-			t1 = CopyActionInspectMember
-		}
-		t0 = t1
+		return CopyActionInspectMember
 	}
-	return t0
 }
 
 // Abandoned evaluates the abandoned query.

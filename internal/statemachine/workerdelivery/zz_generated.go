@@ -120,256 +120,127 @@ func (WorkerRestart) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.Srv = SrvStateOpen
-	s.Delivered = false
-	s.Stage = DelivStageIdle
-	s.TypedCount = 0
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case SeedLegacy:
-		return stepSeedLegacy(s, ev, p)
+		if !(s.Srv == SrvStateOpen && !s.Delivered && s.Stage == DelivStageIdle && s.TypedCount == uint64(0)) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvStateLegacyReserved
+		return next, true
 	case Reserve:
-		return stepReserve(s, ev, p)
+		if !(s.Srv == SrvStateOpen && !s.Delivered && s.Stage == DelivStageIdle) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvStateReserved
+		next.Stage = DelivStageReserved
+		return next, true
 	case Resume:
-		return stepResume(s, ev, p)
+		if !(s.Srv == SrvStateReserved && !s.Delivered && s.Stage == DelivStageIdle) {
+			return s, false
+		}
+		next := s
+		next.Stage = DelivStageReserved
+		return next, true
 	case RecheckReject:
-		return stepRecheckReject(s, ev, p)
+		if !(s.Srv == SrvStateReserved && !s.Delivered && s.Stage == DelivStageReserved) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvStateRejected
+		next.Stage = DelivStageIdle
+		return next, true
 	case AbortBeforeMark:
-		return stepAbortBeforeMark(s, ev, p)
+		if !(s.Srv == SrvStateReserved && !s.Delivered && s.Stage == DelivStageReserved) {
+			return s, false
+		}
+		next := s
+		next.Stage = DelivStageIdle
+		return next, true
 	case MarkDelivered:
-		return stepMarkDelivered(s, ev, p)
+		if !(s.Srv == SrvStateReserved && !s.Delivered && s.Stage == DelivStageReserved) {
+			return s, false
+		}
+		next := s
+		next.Delivered = true
+		next.Stage = DelivStageMarked
+		return next, true
 	case TypePrompt:
-		return stepTypePrompt(s, ev, p)
+		if !(s.Stage == DelivStageMarked && s.Delivered && s.TypedCount < uint64(p.MaxTyped)) {
+			return s, false
+		}
+		next := s
+		t0 := s.TypedCount + uint64(1)
+		if t0 > uint64(p.MaxTyped) {
+			return s, false
+		}
+		next.TypedCount = t0
+		if ev.Ok {
+			next.Stage = DelivStagePrompted
+		} else {
+			next.Stage = DelivStagePromptFailed
+		}
+		return next, true
 	case RecordTyped:
-		return stepRecordTyped(s, ev, p)
+		if !(s.Stage == DelivStagePrompted && s.Srv == SrvStateReserved) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvStateTyped
+		return next, true
 	case RecordAck:
-		return stepRecordAck(s, ev, p)
+		if !(s.Stage == DelivStagePrompted && (s.Srv == SrvStateReserved || s.Srv == SrvStateTyped)) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvStateAcked
+		next.Stage = DelivStageIdle
+		return next, true
 	case RejectProposal:
-		return stepRejectProposal(s, ev, p)
+		if !((s.Srv == SrvStateOpen || s.Srv == SrvStateReserved) && !s.Delivered && s.Stage == DelivStageIdle) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvStateRejected
+		return next, true
 	case HolderFinish:
-		return stepHolderFinish(s, ev, p)
+		if !(s.Srv != SrvStateRejected && s.Srv != SrvStateFinished) {
+			return s, false
+		}
+		next := s
+		next.Srv = SrvStateFinished
+		next.Stage = DelivStageIdle
+		return next, true
 	case WorkerRestart:
-		return stepWorkerRestart(s, ev, p)
+		next := s
+		next.Stage = DelivStageIdle
+		return next, true
 	}
 	return s, false
 }
 
-func stepSeedLegacy(s State, ev SeedLegacy, p Params) (State, bool) {
-	t0 := s.Srv == SrvStateOpen
-	t1 := !s.Delivered
-	t2 := s.Stage == DelivStageIdle
-	t3 := s.TypedCount == uint64(0)
-	t4 := t2 && t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvStateLegacyReserved
-	return next, true
-}
-
-func stepReserve(s State, ev Reserve, p Params) (State, bool) {
-	t0 := s.Srv == SrvStateOpen
-	t1 := !s.Delivered
-	t2 := s.Stage == DelivStageIdle
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvStateReserved
-	next.Stage = DelivStageReserved
-	return next, true
-}
-
-func stepResume(s State, ev Resume, p Params) (State, bool) {
-	t0 := s.Srv == SrvStateReserved
-	t1 := !s.Delivered
-	t2 := s.Stage == DelivStageIdle
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Stage = DelivStageReserved
-	return next, true
-}
-
-func stepRecheckReject(s State, ev RecheckReject, p Params) (State, bool) {
-	t0 := s.Srv == SrvStateReserved
-	t1 := !s.Delivered
-	t2 := s.Stage == DelivStageReserved
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvStateRejected
-	next.Stage = DelivStageIdle
-	return next, true
-}
-
-func stepAbortBeforeMark(s State, ev AbortBeforeMark, p Params) (State, bool) {
-	t0 := s.Srv == SrvStateReserved
-	t1 := !s.Delivered
-	t2 := s.Stage == DelivStageReserved
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Stage = DelivStageIdle
-	return next, true
-}
-
-func stepMarkDelivered(s State, ev MarkDelivered, p Params) (State, bool) {
-	t0 := s.Srv == SrvStateReserved
-	t1 := !s.Delivered
-	t2 := s.Stage == DelivStageReserved
-	t3 := t1 && t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Delivered = true
-	next.Stage = DelivStageMarked
-	return next, true
-}
-
-func stepTypePrompt(s State, ev TypePrompt, p Params) (State, bool) {
-	t0 := s.Stage == DelivStageMarked
-	t1 := s.TypedCount < uint64(p.MaxTyped)
-	t2 := s.Delivered && t1
-	t3 := t0 && t2
-	if !t3 {
-		return s, false
-	}
-	t4 := s.TypedCount + uint64(1)
-	if t4 > uint64(p.MaxTyped) {
-		return s, false
-	}
-	var t5 DelivStage
-	if ev.Ok {
-		t5 = DelivStagePrompted
-	} else {
-		t5 = DelivStagePromptFailed
-	}
-	next := s
-	next.TypedCount = t4
-	next.Stage = t5
-	return next, true
-}
-
-func stepRecordTyped(s State, ev RecordTyped, p Params) (State, bool) {
-	t0 := s.Stage == DelivStagePrompted
-	t1 := s.Srv == SrvStateReserved
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvStateTyped
-	return next, true
-}
-
-func stepRecordAck(s State, ev RecordAck, p Params) (State, bool) {
-	t0 := s.Stage == DelivStagePrompted
-	t1 := s.Srv == SrvStateReserved
-	t2 := s.Srv == SrvStateTyped
-	t3 := t1 || t2
-	t4 := t0 && t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvStateAcked
-	next.Stage = DelivStageIdle
-	return next, true
-}
-
-func stepRejectProposal(s State, ev RejectProposal, p Params) (State, bool) {
-	t0 := s.Srv == SrvStateOpen
-	t1 := s.Srv == SrvStateReserved
-	t2 := t0 || t1
-	t3 := !s.Delivered
-	t4 := s.Stage == DelivStageIdle
-	t5 := t3 && t4
-	t6 := t2 && t5
-	if !t6 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvStateRejected
-	return next, true
-}
-
-func stepHolderFinish(s State, ev HolderFinish, p Params) (State, bool) {
-	t0 := s.Srv != SrvStateRejected
-	t1 := s.Srv != SrvStateFinished
-	t2 := t0 && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	next.Srv = SrvStateFinished
-	next.Stage = DelivStageIdle
-	return next, true
-}
-
-func stepWorkerRestart(s State, ev WorkerRestart, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	next := s
-	next.Stage = DelivStageIdle
-	return next, true
-}
-
 // Deliverable evaluates the deliverable query.
 func Deliverable(s State, p Params) bool {
-	t0 := !s.Delivered
-	t1 := s.Stage == DelivStageIdle
-	t2 := s.Srv == SrvStateOpen
-	t3 := s.Srv == SrvStateReserved
-	t4 := t2 || t3
-	t5 := t1 && t4
-	t6 := t0 && t5
-	return t6
+	return !s.Delivered && s.Stage == DelivStageIdle && (s.Srv == SrvStateOpen || s.Srv == SrvStateReserved)
 }
 
 // ReservedUntyped evaluates the reservedUntyped query.
 func ReservedUntyped(s State, p Params) bool {
-	t0 := !s.Delivered
-	t1 := s.Srv == SrvStateReserved
-	t2 := t0 && t1
-	return t2
+	return !s.Delivered && s.Srv == SrvStateReserved
 }
 
 // CanType evaluates the canType query.
 func CanType(s State, p Params) bool {
-	t0 := s.Stage == DelivStageMarked
-	t1 := t0 && s.Delivered
-	return t1
+	return s.Stage == DelivStageMarked && s.Delivered
 }
 
 // Terminal evaluates the terminal query.
 func Terminal(s State, p Params) bool {
-	t0 := s.Srv == SrvStateRejected
-	t1 := s.Srv == SrvStateFinished
-	t2 := s.Srv == SrvStateAcked
-	t3 := t1 || t2
-	t4 := t0 || t3
-	return t4
+	return s.Srv == SrvStateRejected || s.Srv == SrvStateFinished || s.Srv == SrvStateAcked
 }

@@ -16,37 +16,30 @@ var vectorParams = []Params{
 
 var vectorEvents = []Event{
 	Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: true},
-	Prepare{Valid: false, RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: true},
-	Prepare{Valid: true, RosterOk: false, MembersValid: true, MembersRevMatch: true, MembersStanding: true},
-	Prepare{Valid: true, RosterOk: true, MembersValid: false, MembersRevMatch: true, MembersStanding: true},
-	Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersRevMatch: false, MembersStanding: true},
-	Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: false},
-	PrepareRetry{SameMaterial: true},
-	PrepareRetry{SameMaterial: false},
+	Prepare{RosterOk: true, MembersValid: true, MembersRevMatch: true, MembersStanding: true},
+	Prepare{Valid: true, MembersValid: true, MembersRevMatch: true, MembersStanding: true},
+	Prepare{Valid: true, RosterOk: true, MembersRevMatch: true, MembersStanding: true},
+	Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersStanding: true},
+	Prepare{Valid: true, RosterOk: true, MembersValid: true, MembersRevMatch: true}, PrepareRetry{SameMaterial: true},
+	PrepareRetry{},
 	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: false},
-	Confirm{DigestMatch: false, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: false, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: false, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: false, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: false, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: false, RosterStanding: true, SameApproval: true},
-	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: false, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true},
+	Confirm{MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, GenMatch: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, RosterRevMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterStanding: true, SameApproval: true},
+	Confirm{DigestMatch: true, MemberMatch: true, RevMatch: true, HolderOk: true, GenMatch: true, RosterRevMatch: true, SameApproval: true},
 	BindPrepared{OpMatch: true, DigestMatch: true, MembersMatch: true},
-	BindPrepared{OpMatch: false, DigestMatch: true, MembersMatch: true},
-	BindPrepared{OpMatch: true, DigestMatch: false, MembersMatch: true},
-	BindPrepared{OpMatch: true, DigestMatch: true, MembersMatch: false},
-	ReplayPublished{OpMatch: true, DigestMatch: true},
-	ReplayPublished{OpMatch: false, DigestMatch: true},
-	ReplayPublished{OpMatch: true, DigestMatch: false},
+	BindPrepared{DigestMatch: true, MembersMatch: true}, BindPrepared{OpMatch: true, MembersMatch: true},
+	BindPrepared{OpMatch: true, DigestMatch: true}, ReplayPublished{OpMatch: true, DigestMatch: true},
+	ReplayPublished{DigestMatch: true}, ReplayPublished{OpMatch: true},
 	ValidateMember{RevMatch: true, Standing: true, ApprovalMatch: true},
-	ValidateMember{RevMatch: false, Standing: true, ApprovalMatch: true},
-	ValidateMember{RevMatch: true, Standing: false, ApprovalMatch: true},
-	ValidateMember{RevMatch: true, Standing: true, ApprovalMatch: false},
-	Commit{AllValidated: true, ScopeOk: true, HasResult: true},
-	Commit{AllValidated: false, ScopeOk: true, HasResult: true},
-	Commit{AllValidated: true, ScopeOk: false, HasResult: true},
-	Commit{AllValidated: true, ScopeOk: true, HasResult: false},
+	ValidateMember{Standing: true, ApprovalMatch: true}, ValidateMember{RevMatch: true, ApprovalMatch: true},
+	ValidateMember{RevMatch: true, Standing: true}, Commit{AllValidated: true, ScopeOk: true, HasResult: true},
+	Commit{ScopeOk: true, HasResult: true}, Commit{AllValidated: true, HasResult: true},
+	Commit{AllValidated: true, ScopeOk: true},
 }
 
 func encodeParams(p Params) string {
@@ -80,41 +73,15 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryExists(s State, p Params) string {
-	return vectortest.Bool(Exists(s, p))
-}
-
-func encodeQueryPrepared(s State, p Params) string {
-	return vectortest.Bool(Prepared(s, p))
-}
-
-func encodeQueryPublished(s State, p Params) string {
-	return vectortest.Bool(Published(s, p))
-}
-
-func encodeQueryMemberApproved(s State, p Params) string {
-	return vectortest.Bool(MemberApproved(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"exists", encodeQueryExists(s, p),
-		"prepared", encodeQueryPrepared(s, p),
-		"published", encodeQueryPublished(s, p),
-		"memberApproved", encodeQueryMemberApproved(s, p),
+		"exists", vectortest.Bool(Exists(s, p)),
+		"prepared", vectortest.Bool(Prepared(s, p)),
+		"published", vectortest.Bool(Published(s, p)),
+		"memberApproved", vectortest.Bool(MemberApproved(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewpublication"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewpublication", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }

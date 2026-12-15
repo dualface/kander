@@ -543,616 +543,241 @@ func (StopReadyPost) isEvent() {}
 
 // Initial returns the initial state.
 func Initial(p Params) State {
-	var s State
-	s.TakeAction = HostTakeActionSkip
-	s.QueueAction = HostQueueActionSkip
-	s.RunAction = HostRunActionProceed
-	s.SettleRead = HostSettleReadDrop
-	s.SettlePost = HostSettlePostDropLogged
-	s.Candidate = CandidateVerdictSkip
-	s.Proposal = ProposalVerdictUsable
-	s.Route = RouteVerdictRouteOk
-	s.Refusal = RefusalClassTransient
-	s.Send = SendActionSettleOk
-	s.Rebuild = RebuildActionNone
-	s.RenewFirst = RenewFirstActionConfirmed
-	s.RenewView = RenewViewActionRetry
-	s.StopGate = StopGateActionSkip
-	s.StopPre = StopPreActionDeferNoLookup
-	s.StopPost = StopPostActionProceedStop
-	return s
+	return State{}
 }
 
 // Step applies e to s. A refused event returns s unchanged and false.
 func Step(s State, e Event, p Params) (State, bool) {
 	switch ev := e.(type) {
 	case HostTakeOrder:
-		return stepHostTakeOrder(s, ev, p)
+		if ev.State >= HostOrderStateCount {
+			return s, false
+		}
+		next := s
+		if !ev.SameTarget {
+			next.TakeAction = HostTakeActionSkip
+		} else if ev.State == HostOrderStatePending {
+			next.TakeAction = HostTakeActionAcceptThenQueue
+		} else if ev.State == HostOrderStateAccepted {
+			next.TakeAction = HostTakeActionQueueAccepted
+		} else {
+			next.TakeAction = HostTakeActionSkip
+		}
+		return next, true
 	case HostQueueOrder:
-		return stepHostQueueOrder(s, ev, p)
+		next := s
+		if !ev.StateAccepted {
+			next.QueueAction = HostQueueActionSkip
+		} else if !ev.Known {
+			next.QueueAction = HostQueueActionQueueStart
+		} else if ev.HasOutcome && !ev.OutcomeQueued && ev.OutcomeDue {
+			next.QueueAction = HostQueueActionQueueReport
+		} else {
+			next.QueueAction = HostQueueActionSkip
+		}
+		return next, true
 	case HostRunPrecheck:
-		return stepHostRunPrecheck(s, ev, p)
+		next := s
+		if ev.ReadOk && !ev.StateAccepted {
+			next.RunAction = HostRunActionAbort
+		} else {
+			next.RunAction = HostRunActionProceed
+		}
+		return next, true
 	case HostSettleInspect:
-		return stepHostSettleInspect(s, ev, p)
+		next := s
+		if ev.ReadOk {
+			if !ev.StateAccepted || ev.Bound {
+				next.SettleRead = HostSettleReadDrop
+			} else {
+				next.SettleRead = HostSettleReadReportFail
+			}
+		} else if ev.ReadNotFound {
+			next.SettleRead = HostSettleReadDrop
+		} else {
+			next.SettleRead = HostSettleReadRetryBackoff
+		}
+		return next, true
 	case HostSettleFailResult:
-		return stepHostSettleFailResult(s, ev, p)
+		next := s
+		if ev.FailOk {
+			next.SettlePost = HostSettlePostDropLogged
+		} else if ev.FailNotFound {
+			next.SettlePost = HostSettlePostDropSilent
+		} else {
+			next.SettlePost = HostSettlePostRetryBackoff
+		}
+		return next, true
 	case CandidateFilter:
-		return stepCandidateFilter(s, ev, p)
+		if ev.Status >= ReqStatusCount {
+			return s, false
+		}
+		next := s
+		if !ev.SameGen || ev.AlreadyDelivered {
+			next.Candidate = CandidateVerdictSkip
+		} else if ev.Status == ReqStatusOpen {
+			next.Candidate = CandidateVerdictDeliverOpen
+		} else if ev.Status == ReqStatusAccepted && ev.ReservationNoteMatch {
+			next.Candidate = CandidateVerdictResumeReserved
+		} else {
+			next.Candidate = CandidateVerdictSkip
+		}
+		return next, true
 	case ProposalUsability:
-		return stepProposalUsability(s, ev, p)
+		next := s
+		if !ev.HasDispatch {
+			next.Proposal = ProposalVerdictUsable
+		} else if ev.AlreadyRejecting {
+			next.Proposal = ProposalVerdictDropAlreadyRejecting
+		} else if ev.Expired {
+			next.Proposal = ProposalVerdictRejectExpired
+		} else if !ev.RevMatches {
+			next.Proposal = ProposalVerdictRejectStale
+		} else {
+			next.Proposal = ProposalVerdictUsable
+		}
+		return next, true
 	case RouteEligible:
-		return stepRouteEligible(s, ev, p)
+		next := s
+		if !ev.HasWindow || !ev.HasSession {
+			next.Route = RouteVerdictMissingRoute
+		} else if !ev.CredWindowOk || !ev.CredSessionOk {
+			next.Route = RouteVerdictRouteMismatch
+		} else {
+			next.Route = RouteVerdictRouteOk
+		}
+		return next, true
 	case CanResolveGate:
-		return stepCanResolveGate(s, ev, p)
+		if !(!ev.Blocked || ev.TargetChanged || ev.BackoffElapsed || ev.PathAdvanced || ev.DeadlineReached) {
+			return s, false
+		}
+		return s, true
 	case AnswerRefusalClassify:
-		return stepAnswerRefusalClassify(s, ev, p)
+		if ev.Code >= AnsRefusalCodeCount {
+			return s, false
+		}
+		next := s
+		if !ev.IsApiErr || ev.Status5xx || ev.Code == AnsRefusalCodeOther {
+			next.Refusal = RefusalClassTransient
+		} else if ev.Code == AnsRefusalCodeRevisionConflict {
+			next.Refusal = RefusalClassRevisionConflict
+		} else if ev.Code == AnsRefusalCodeIdempotencyMismatch {
+			next.Refusal = RefusalClassIdempotencyMismatch
+		} else {
+			next.Refusal = RefusalClassDeterministic
+		}
+		return next, true
 	case AnswerSendClassify:
-		return stepAnswerSendClassify(s, ev, p)
+		if ev.Refusal >= RefusalClassCount {
+			return s, false
+		}
+		if ev.Kind >= AnsKindCount {
+			return s, false
+		}
+		next := s
+		if ev.ErrNil {
+			next.Send = SendActionSettleOk
+		} else if ev.Refusal == RefusalClassRevisionConflict && ev.FallbackAllowed && ev.Kind == AnsKindResult && !ev.Rebuilt {
+			next.Send = SendActionFallback
+		} else if ev.Refusal == RefusalClassIdempotencyMismatch {
+			next.Send = SendActionDropIdempotency
+		} else if ev.Refusal != RefusalClassTransient {
+			next.Send = SendActionDropRefused
+		} else {
+			next.Send = SendActionKeepTransient
+		}
+		return next, true
 	case FallbackEligible:
-		return stepFallbackEligible(s, ev, p)
+		if !(ev.Found && ev.SameGen && ev.StatusAccepted && ev.NoteIsTypedOrReserved) {
+			return s, false
+		}
+		return s, true
 	case RebuildClassify:
-		return stepRebuildClassify(s, ev, p)
+		if ev.Rev >= RebuildRevCount {
+			return s, false
+		}
+		if ev.Status >= RebuildStatusCount {
+			return s, false
+		}
+		if ev.Note >= RebuildNoteCount {
+			return s, false
+		}
+		next := s
+		if !ev.SameGen || !ev.WithinRetention || ev.Rev == RebuildRevLt2 {
+			next.Rebuild = RebuildActionNone
+		} else if ev.Status == RebuildStatusAccepted && ev.Note == RebuildNoteTyped {
+			next.Rebuild = RebuildActionTypedOnly
+		} else if ev.Status == RebuildStatusAccepted && ev.Note == RebuildNoteAckOrUnconfirmed {
+			if ev.Rev == RebuildRevGe3 {
+				next.Rebuild = RebuildActionTypedAndResult
+			} else {
+				next.Rebuild = RebuildActionResultOnly
+			}
+		} else if ev.Status == RebuildStatusRejected && ev.Note == RebuildNoteStale {
+			next.Rebuild = RebuildActionStaleRejection
+		} else if ev.Status == RebuildStatusRejected && ev.Note == RebuildNoteExpiredPrefix {
+			next.Rebuild = RebuildActionExpiredRejection
+		} else {
+			next.Rebuild = RebuildActionNone
+		}
+		return next, true
 	case RenewInitial:
-		return stepRenewInitial(s, ev, p)
+		if ev.ErrKind >= RenewErrKindCount {
+			return s, false
+		}
+		next := s
+		if ev.ErrKind == RenewErrKindNone {
+			next.RenewFirst = RenewFirstActionConfirmed
+		} else if ev.ErrKind == RenewErrKindTakenOver {
+			next.RenewFirst = RenewFirstActionMarkLost
+		} else if ev.ErrKind == RenewErrKindLeaseRefusal || ev.IsIntegration && ev.ErrKind == RenewErrKindRevisionConflict {
+			next.RenewFirst = RenewFirstActionInspectView
+		} else {
+			next.RenewFirst = RenewFirstActionRetry
+		}
+		return next, true
 	case RenewViewCheck:
-		return stepRenewViewCheck(s, ev, p)
+		next := s
+		if ev.LookupErrNonNotFound {
+			next.RenewView = RenewViewActionRetry
+		} else if ev.HasClaim && ev.SameGen && ev.ClaimReleased {
+			next.RenewView = RenewViewActionRemoveReleased
+		} else if ev.HasClaim && ev.SameGen && ev.ClaimStands && !ev.IsRevConflict {
+			next.RenewView = RenewViewActionRetryStillStanding
+		} else {
+			next.RenewView = RenewViewActionMarkLost
+		}
+		return next, true
 	case StopLostGate:
-		return stepStopLostGate(s, ev, p)
+		next := s
+		if !ev.HasPid && !ev.HasWindowAndSession || ev.AlreadyAttempted {
+			next.StopGate = StopGateActionSkip
+		} else if !ev.HasPid && ev.HasStopAgent && ev.HasStopAgentReady {
+			next.StopGate = StopGateActionCheckReadyFirst
+		} else {
+			next.StopGate = StopGateActionProceedStop
+		}
+		return next, true
 	case StopReadyPre:
-		return stepStopReadyPre(s, ev, p)
+		next := s
+		if ev.HasNotRun && ev.SameInstance && !ev.PathAdvanced {
+			next.StopPre = StopPreActionDeferNoLookup
+		} else if ev.HasNotRun {
+			next.StopPre = StopPreActionLookupRetry
+		} else {
+			next.StopPre = StopPreActionLookupFirst
+		}
+		return next, true
 	case StopReadyPost:
-		return stepStopReadyPost(s, ev, p)
+		next := s
+		if !ev.ReadyErrNotFound {
+			next.StopPost = StopPostActionProceedStop
+		} else if ev.IsRetry {
+			next.StopPost = StopPostActionSealUnresolved
+		} else {
+			next.StopPost = StopPostActionRecordNotRun
+		}
+		return next, true
 	}
 	return s, false
-}
-
-func stepHostTakeOrder(s State, ev HostTakeOrder, p Params) (State, bool) {
-	if ev.State >= HostOrderStateCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.SameTarget
-	var t1 HostTakeAction
-	if t0 {
-		t1 = HostTakeActionSkip
-	} else {
-		t2 := ev.State == HostOrderStatePending
-		var t3 HostTakeAction
-		if t2 {
-			t3 = HostTakeActionAcceptThenQueue
-		} else {
-			t4 := ev.State == HostOrderStateAccepted
-			var t5 HostTakeAction
-			if t4 {
-				t5 = HostTakeActionQueueAccepted
-			} else {
-				t5 = HostTakeActionSkip
-			}
-			t3 = t5
-		}
-		t1 = t3
-	}
-	next := s
-	next.TakeAction = t1
-	return next, true
-}
-
-func stepHostQueueOrder(s State, ev HostQueueOrder, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.StateAccepted
-	var t1 HostQueueAction
-	if t0 {
-		t1 = HostQueueActionSkip
-	} else {
-		t2 := !ev.Known
-		var t3 HostQueueAction
-		if t2 {
-			t3 = HostQueueActionQueueStart
-		} else {
-			t4 := !ev.OutcomeQueued
-			t5 := t4 && ev.OutcomeDue
-			t6 := ev.HasOutcome && t5
-			var t7 HostQueueAction
-			if t6 {
-				t7 = HostQueueActionQueueReport
-			} else {
-				t7 = HostQueueActionSkip
-			}
-			t3 = t7
-		}
-		t1 = t3
-	}
-	next := s
-	next.QueueAction = t1
-	return next, true
-}
-
-func stepHostRunPrecheck(s State, ev HostRunPrecheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.StateAccepted
-	t1 := ev.ReadOk && t0
-	var t2 HostRunAction
-	if t1 {
-		t2 = HostRunActionAbort
-	} else {
-		t2 = HostRunActionProceed
-	}
-	next := s
-	next.RunAction = t2
-	return next, true
-}
-
-func stepHostSettleInspect(s State, ev HostSettleInspect, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 HostSettleRead
-	if ev.ReadOk {
-		t1 := !ev.StateAccepted
-		t2 := t1 || ev.Bound
-		var t3 HostSettleRead
-		if t2 {
-			t3 = HostSettleReadDrop
-		} else {
-			t3 = HostSettleReadReportFail
-		}
-		t0 = t3
-	} else {
-		var t4 HostSettleRead
-		if ev.ReadNotFound {
-			t4 = HostSettleReadDrop
-		} else {
-			t4 = HostSettleReadRetryBackoff
-		}
-		t0 = t4
-	}
-	next := s
-	next.SettleRead = t0
-	return next, true
-}
-
-func stepHostSettleFailResult(s State, ev HostSettleFailResult, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 HostSettlePost
-	if ev.FailOk {
-		t0 = HostSettlePostDropLogged
-	} else {
-		var t1 HostSettlePost
-		if ev.FailNotFound {
-			t1 = HostSettlePostDropSilent
-		} else {
-			t1 = HostSettlePostRetryBackoff
-		}
-		t0 = t1
-	}
-	next := s
-	next.SettlePost = t0
-	return next, true
-}
-
-func stepCandidateFilter(s State, ev CandidateFilter, p Params) (State, bool) {
-	if ev.Status >= ReqStatusCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.SameGen
-	t1 := t0 || ev.AlreadyDelivered
-	var t2 CandidateVerdict
-	if t1 {
-		t2 = CandidateVerdictSkip
-	} else {
-		t3 := ev.Status == ReqStatusOpen
-		var t4 CandidateVerdict
-		if t3 {
-			t4 = CandidateVerdictDeliverOpen
-		} else {
-			t5 := ev.Status == ReqStatusAccepted
-			t6 := t5 && ev.ReservationNoteMatch
-			var t7 CandidateVerdict
-			if t6 {
-				t7 = CandidateVerdictResumeReserved
-			} else {
-				t7 = CandidateVerdictSkip
-			}
-			t4 = t7
-		}
-		t2 = t4
-	}
-	next := s
-	next.Candidate = t2
-	return next, true
-}
-
-func stepProposalUsability(s State, ev ProposalUsability, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.HasDispatch
-	var t1 ProposalVerdict
-	if t0 {
-		t1 = ProposalVerdictUsable
-	} else {
-		var t2 ProposalVerdict
-		if ev.AlreadyRejecting {
-			t2 = ProposalVerdictDropAlreadyRejecting
-		} else {
-			var t3 ProposalVerdict
-			if ev.Expired {
-				t3 = ProposalVerdictRejectExpired
-			} else {
-				t4 := !ev.RevMatches
-				var t5 ProposalVerdict
-				if t4 {
-					t5 = ProposalVerdictRejectStale
-				} else {
-					t5 = ProposalVerdictUsable
-				}
-				t3 = t5
-			}
-			t2 = t3
-		}
-		t1 = t2
-	}
-	next := s
-	next.Proposal = t1
-	return next, true
-}
-
-func stepRouteEligible(s State, ev RouteEligible, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.HasWindow
-	t1 := !ev.HasSession
-	t2 := t0 || t1
-	var t3 RouteVerdict
-	if t2 {
-		t3 = RouteVerdictMissingRoute
-	} else {
-		t4 := !ev.CredWindowOk
-		t5 := !ev.CredSessionOk
-		t6 := t4 || t5
-		var t7 RouteVerdict
-		if t6 {
-			t7 = RouteVerdictRouteMismatch
-		} else {
-			t7 = RouteVerdictRouteOk
-		}
-		t3 = t7
-	}
-	next := s
-	next.Route = t3
-	return next, true
-}
-
-func stepCanResolveGate(s State, ev CanResolveGate, p Params) (State, bool) {
-	t0 := !ev.Blocked
-	t1 := ev.PathAdvanced || ev.DeadlineReached
-	t2 := ev.BackoffElapsed || t1
-	t3 := ev.TargetChanged || t2
-	t4 := t0 || t3
-	if !t4 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepAnswerRefusalClassify(s State, ev AnswerRefusalClassify, p Params) (State, bool) {
-	if ev.Code >= AnsRefusalCodeCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.IsApiErr
-	t1 := ev.Code == AnsRefusalCodeOther
-	t2 := ev.Status5xx || t1
-	t3 := t0 || t2
-	var t4 RefusalClass
-	if t3 {
-		t4 = RefusalClassTransient
-	} else {
-		t5 := ev.Code == AnsRefusalCodeRevisionConflict
-		var t6 RefusalClass
-		if t5 {
-			t6 = RefusalClassRevisionConflict
-		} else {
-			t7 := ev.Code == AnsRefusalCodeIdempotencyMismatch
-			var t8 RefusalClass
-			if t7 {
-				t8 = RefusalClassIdempotencyMismatch
-			} else {
-				t8 = RefusalClassDeterministic
-			}
-			t6 = t8
-		}
-		t4 = t6
-	}
-	next := s
-	next.Refusal = t4
-	return next, true
-}
-
-func stepAnswerSendClassify(s State, ev AnswerSendClassify, p Params) (State, bool) {
-	if ev.Refusal >= RefusalClassCount {
-		return s, false
-	}
-	if ev.Kind >= AnsKindCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	var t0 SendAction
-	if ev.ErrNil {
-		t0 = SendActionSettleOk
-	} else {
-		t1 := ev.Refusal == RefusalClassRevisionConflict
-		t2 := ev.Kind == AnsKindResult
-		t3 := !ev.Rebuilt
-		t4 := t2 && t3
-		t5 := ev.FallbackAllowed && t4
-		t6 := t1 && t5
-		var t7 SendAction
-		if t6 {
-			t7 = SendActionFallback
-		} else {
-			t8 := ev.Refusal == RefusalClassIdempotencyMismatch
-			var t9 SendAction
-			if t8 {
-				t9 = SendActionDropIdempotency
-			} else {
-				t10 := ev.Refusal != RefusalClassTransient
-				var t11 SendAction
-				if t10 {
-					t11 = SendActionDropRefused
-				} else {
-					t11 = SendActionKeepTransient
-				}
-				t9 = t11
-			}
-			t7 = t9
-		}
-		t0 = t7
-	}
-	next := s
-	next.Send = t0
-	return next, true
-}
-
-func stepFallbackEligible(s State, ev FallbackEligible, p Params) (State, bool) {
-	t0 := ev.StatusAccepted && ev.NoteIsTypedOrReserved
-	t1 := ev.SameGen && t0
-	t2 := ev.Found && t1
-	if !t2 {
-		return s, false
-	}
-	next := s
-	return next, true
-}
-
-func stepRebuildClassify(s State, ev RebuildClassify, p Params) (State, bool) {
-	if ev.Rev >= RebuildRevCount {
-		return s, false
-	}
-	if ev.Status >= RebuildStatusCount {
-		return s, false
-	}
-	if ev.Note >= RebuildNoteCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := !ev.SameGen
-	t1 := !ev.WithinRetention
-	t2 := ev.Rev == RebuildRevLt2
-	t3 := t1 || t2
-	t4 := t0 || t3
-	var t5 RebuildAction
-	if t4 {
-		t5 = RebuildActionNone
-	} else {
-		t6 := ev.Status == RebuildStatusAccepted
-		t7 := ev.Note == RebuildNoteTyped
-		t8 := t6 && t7
-		var t9 RebuildAction
-		if t8 {
-			t9 = RebuildActionTypedOnly
-		} else {
-			t10 := ev.Status == RebuildStatusAccepted
-			t11 := ev.Note == RebuildNoteAckOrUnconfirmed
-			t12 := t10 && t11
-			var t13 RebuildAction
-			if t12 {
-				t14 := ev.Rev == RebuildRevGe3
-				var t15 RebuildAction
-				if t14 {
-					t15 = RebuildActionTypedAndResult
-				} else {
-					t15 = RebuildActionResultOnly
-				}
-				t13 = t15
-			} else {
-				t16 := ev.Status == RebuildStatusRejected
-				t17 := ev.Note == RebuildNoteStale
-				t18 := t16 && t17
-				var t19 RebuildAction
-				if t18 {
-					t19 = RebuildActionStaleRejection
-				} else {
-					t20 := ev.Status == RebuildStatusRejected
-					t21 := ev.Note == RebuildNoteExpiredPrefix
-					t22 := t20 && t21
-					var t23 RebuildAction
-					if t22 {
-						t23 = RebuildActionExpiredRejection
-					} else {
-						t23 = RebuildActionNone
-					}
-					t19 = t23
-				}
-				t13 = t19
-			}
-			t9 = t13
-		}
-		t5 = t9
-	}
-	next := s
-	next.Rebuild = t5
-	return next, true
-}
-
-func stepRenewInitial(s State, ev RenewInitial, p Params) (State, bool) {
-	if ev.ErrKind >= RenewErrKindCount {
-		return s, false
-	}
-	if !true {
-		return s, false
-	}
-	t0 := ev.ErrKind == RenewErrKindNone
-	var t1 RenewFirstAction
-	if t0 {
-		t1 = RenewFirstActionConfirmed
-	} else {
-		t2 := ev.ErrKind == RenewErrKindTakenOver
-		var t3 RenewFirstAction
-		if t2 {
-			t3 = RenewFirstActionMarkLost
-		} else {
-			t4 := ev.ErrKind == RenewErrKindLeaseRefusal
-			t5 := ev.ErrKind == RenewErrKindRevisionConflict
-			t6 := ev.IsIntegration && t5
-			t7 := t4 || t6
-			var t8 RenewFirstAction
-			if t7 {
-				t8 = RenewFirstActionInspectView
-			} else {
-				t8 = RenewFirstActionRetry
-			}
-			t3 = t8
-		}
-		t1 = t3
-	}
-	next := s
-	next.RenewFirst = t1
-	return next, true
-}
-
-func stepRenewViewCheck(s State, ev RenewViewCheck, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	var t0 RenewViewAction
-	if ev.LookupErrNonNotFound {
-		t0 = RenewViewActionRetry
-	} else {
-		t1 := ev.SameGen && ev.ClaimReleased
-		t2 := ev.HasClaim && t1
-		var t3 RenewViewAction
-		if t2 {
-			t3 = RenewViewActionRemoveReleased
-		} else {
-			t4 := !ev.IsRevConflict
-			t5 := ev.ClaimStands && t4
-			t6 := ev.SameGen && t5
-			t7 := ev.HasClaim && t6
-			var t8 RenewViewAction
-			if t7 {
-				t8 = RenewViewActionRetryStillStanding
-			} else {
-				t8 = RenewViewActionMarkLost
-			}
-			t3 = t8
-		}
-		t0 = t3
-	}
-	next := s
-	next.RenewView = t0
-	return next, true
-}
-
-func stepStopLostGate(s State, ev StopLostGate, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.HasPid
-	t1 := !ev.HasWindowAndSession
-	t2 := t0 && t1
-	t3 := t2 || ev.AlreadyAttempted
-	var t4 StopGateAction
-	if t3 {
-		t4 = StopGateActionSkip
-	} else {
-		t5 := !ev.HasPid
-		t6 := ev.HasStopAgent && ev.HasStopAgentReady
-		t7 := t5 && t6
-		var t8 StopGateAction
-		if t7 {
-			t8 = StopGateActionCheckReadyFirst
-		} else {
-			t8 = StopGateActionProceedStop
-		}
-		t4 = t8
-	}
-	next := s
-	next.StopGate = t4
-	return next, true
-}
-
-func stepStopReadyPre(s State, ev StopReadyPre, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.PathAdvanced
-	t1 := ev.SameInstance && t0
-	t2 := ev.HasNotRun && t1
-	var t3 StopPreAction
-	if t2 {
-		t3 = StopPreActionDeferNoLookup
-	} else {
-		var t4 StopPreAction
-		if ev.HasNotRun {
-			t4 = StopPreActionLookupRetry
-		} else {
-			t4 = StopPreActionLookupFirst
-		}
-		t3 = t4
-	}
-	next := s
-	next.StopPre = t3
-	return next, true
-}
-
-func stepStopReadyPost(s State, ev StopReadyPost, p Params) (State, bool) {
-	if !true {
-		return s, false
-	}
-	t0 := !ev.ReadyErrNotFound
-	var t1 StopPostAction
-	if t0 {
-		t1 = StopPostActionProceedStop
-	} else {
-		var t2 StopPostAction
-		if ev.IsRetry {
-			t2 = StopPostActionSealUnresolved
-		} else {
-			t2 = StopPostActionRecordNotRun
-		}
-		t1 = t2
-	}
-	next := s
-	next.StopPost = t1
-	return next, true
 }

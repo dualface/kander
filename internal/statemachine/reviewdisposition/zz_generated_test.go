@@ -19,53 +19,52 @@ var vectorParams = []Params{
 }
 
 var vectorEvents = []Event{
-	Assign{},
-	Close{},
-	Submit{Status: StatusConfirmed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: false, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusRejected, Dup: DupNone, Ref: RefEmpty, Gate: false, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusUnverifiable, Dup: DupNone, Ref: RefEmpty, Gate: false, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusWaived, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusWaived, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: false, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusDeferred, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusDeferred, Dup: DupNone, Ref: RefEmpty, Gate: false, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusWithdrawn, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusOther, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefLast, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefOther, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Assign{}, Close{},
+	Submit{Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusRejected, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusUnverifiable, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusWaived, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusWaived, Gate: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusDeferred, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusDeferred, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusWithdrawn, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusOther, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Ref: RefLast, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Ref: RefOther, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
 	Submit{Status: StatusFixed, Dup: DupSame, Ref: RefLast, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
 	Submit{Status: StatusFixed, Dup: DupConflict, Ref: RefLast, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupSame, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: false, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: false, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: false, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: false, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: false, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: false, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: false, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: false, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: false, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: false, EvidenceOk: true, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: false, WaiverOk: true},
-	Submit{Status: StatusFixed, Dup: DupNone, Ref: RefEmpty, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: false},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefLast, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefOther, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Dup: DupSame, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, EvidenceOk: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, WaiverOk: true},
+	Submit{Status: StatusFixed, Gate: true, Security: true, Expect: true, Exec: true, Full: true, Current: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Ref: RefLast, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Ref: RefOther, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
 	Withdraw{Dup: DupSame, Ref: RefLast, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
 	Withdraw{Dup: DupConflict, Ref: RefLast, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: false, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: false, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: false, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: false, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: false, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: false, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: false, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: false, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: false, Bound: true, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: false, EvidenceOk: true, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: false, WaiverOk: true},
-	Withdraw{Dup: DupNone, Ref: RefEmpty, Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: false},
+	Withdraw{Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, FieldsOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, Bound: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, EvidenceOk: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, WaiverOk: true},
+	Withdraw{Expect: true, Declared: true, Excluded: true, Named: true, Ledger: true, Available: true, Shape: true, AuthorOk: true, FieldsOk: true, Bound: true, EvidenceOk: true},
 }
 
 func encodeParams(p Params) string {
@@ -106,31 +105,13 @@ func encodeEvent(e Event) string {
 	return "null"
 }
 
-func encodeQueryWritable(s State, p Params) string {
-	return vectortest.Bool(Writable(s, p))
-}
-
-func encodeQueryRecorded(s State, p Params) string {
-	return vectortest.Bool(Recorded(s, p))
-}
-
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"writable", encodeQueryWritable(s, p),
-		"recorded", encodeQueryRecorded(s, p),
+		"writable", vectortest.Bool(Writable(s, p)),
+		"recorded", vectortest.Bool(Recorded(s, p)),
 	)
 }
 
 func TestVectors(t *testing.T) {
-	var m vectortest.Machine[Params, State, Event]
-	m.Name = "reviewdisposition"
-	m.Params = vectorParams
-	m.Events = vectorEvents
-	m.Initial = Initial
-	m.Step = Step
-	m.EncodeParams = encodeParams
-	m.EncodeState = encodeState
-	m.EncodeEvent = encodeEvent
-	m.EncodeQueries = encodeQueries
-	vectortest.Replay(t, "testdata/vectors.jsonl", m)
+	vectortest.Replay(t, "testdata/vectors.jsonl", vectortest.Machine[Params, State, Event]{Name: "reviewdisposition", Params: vectorParams, Events: vectorEvents, Initial: Initial, Step: Step, EncodeParams: encodeParams, EncodeState: encodeState, EncodeEvent: encodeEvent, EncodeQueries: encodeQueries})
 }
