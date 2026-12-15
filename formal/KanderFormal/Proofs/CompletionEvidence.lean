@@ -94,14 +94,10 @@ theorem original_target (planned present : Bool) :
     accepts "historicalTarget" [planned, present] = (planned && present) := by
   cases planned <;> cases present <;> rfl
 
-/-- A dependency path uses the references of readable records, including reverse ownership
-edges admitted by the kernel. The graph can contain cycles. -/
 inductive DependencyPath {α : Type} (edge : α → α → Prop) : α → α → Prop where
   | direct {a b} : edge a b → DependencyPath edge a b
   | extend {a b c} : DependencyPath edge a b → edge b c → DependencyPath edge a c
 
-/-- At a fixed point of the generated retention guard, every record reachable from a
-kept reader is kept, at every finite path length. -/
 theorem retained_path {α : Type} (edge : α → α → Prop) (drop : α → Bool)
     (stable : ∀ x y, edge x y → accepts "retainDependency" [!(drop x), drop y] = false)
     {a b} (path : DependencyPath edge a b) : drop a = false → drop b = false := by
@@ -114,7 +110,6 @@ theorem retained_path {α : Type} (edge : α → α → Prop) (drop : α → Boo
   | direct he => exact one _ _ he
   | extend _ he ih => exact fun hk => one _ _ he (ih hk)
 
-/-- Exhaust the wire projection, including an unrecognized explicit result. -/
 theorem explicit_result_matrix :
     ((M.enums.find? (·.name == "moveTarget")).map (·.ctors)) =
       some ["other", "working", "done", "archived", "trash"] ∧
@@ -130,8 +125,6 @@ theorem explicit_result_matrix :
           | 4 => result == 2
           | _ => false))) = true := by decide +kernel
 
-/-- A stored result also goes through the final column validation, including
-when the caller inherits it from an older card. -/
 theorem stored_result_matrix :
     (List.range 5).all (fun target => (List.range 6).all (fun result =>
       (run M (fun _ => 0) (initial M (fun _ => 0))
