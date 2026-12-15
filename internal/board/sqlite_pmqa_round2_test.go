@@ -801,7 +801,7 @@ func TestSQLiteImportedReauthorizedDispatchReauthorizeAndAccept(t *testing.T) {
 		if d2.Authorization.Epoch != 2 || d2.Execution == nil || d2.Execution.Epoch != 2 {
 			t.Fatalf("unexpected imported epoch 2 dispatch: %+v", d2)
 		}
-		d3, err := tx.ReauthorizeDispatch(taskID, dispIn.ID, d2.Revision, TakeoverInput{})
+		d3, err := tx.ReauthorizeDispatch(taskID, dispIn.ID, d2.Revision)
 		if err != nil {
 			return err
 		}

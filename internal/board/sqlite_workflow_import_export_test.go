@@ -583,3 +583,126 @@ func TestSQLiteExecutionDispatchAndCoordinatorFlow(t *testing.T) {
 		t.Fatalf("execution/dispatch/coordinator Read: %v", err)
 	}
 }
+
+func TestSQLiteReauthorizeAcceptedDispatchRequiresFreshStoppedExit(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenMemory()
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC)
+	store.WithClock(func() time.Time { return now })
+
+	groupID := "20261215-reauth-exit-group"
+	taskID := "20261215-reauth-exit-task"
+	baseSHA := strings.Repeat("9", 40)
+
+	var dispID string
+	var acceptedRev uint64
+	var acceptedSnap Snapshot
+
+	err = store.Write(ctx, func(tx *Tx) error {
+		if err := tx.PutTaskRaw(taskID, "todo", 1, "op-1", true, testCardSpec("Reauthorize Exit Gate", groupID), "null"); err != nil {
+			return err
+		}
+		_, rec, err := tx.BeginTaskStart(taskID, TaskStartInput{Owner: "agent-1", Session: "sess-1", Window: "win-1"})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ConfirmTaskStart(taskID, rec.ID, "win-1", nil); err != nil {
+			return err
+		}
+		if _, err := tx.RecordExecutionBranch(taskID, "kander-task/p/re/g1"); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "review", MoveOptions{}); err != nil {
+			return err
+		}
+		d1, err := tx.PrepareDispatch(DispatchInput{
+			ID:      "disp-exit-gate-1",
+			TaskID:  taskID,
+			Kind:    "sync",
+			Message: "sync exit gate",
+			Base:    baseSHA,
+		})
+		if err != nil {
+			return err
+		}
+		dispID = d1.Input.ID
+		if _, err := tx.MoveTask(taskID, "working", MoveOptions{Authorization: d1.Authorization}); err != nil {
+			return err
+		}
+		dAcc, err := tx.ReadDispatch(taskID, dispID)
+		if err != nil {
+			return err
+		}
+		acceptedRev = dAcc.Revision
+		acceptedSnap, err = tx.Snapshot(taskID)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("setup Write: %v", err)
+	}
+
+	now = now.Add(10 * time.Minute)
+
+	validExit := WrapUpExitEvidence{
+		CardRevision: acceptedSnap.Revision,
+		Owner:        MetadataFrom(acceptedSnap.Text, FieldOwner),
+		Session:      MetadataFrom(acceptedSnap.Text, FieldSession),
+		Window:       MetadataFrom(acceptedSnap.Text, FieldWindow),
+		StartedAt:    MetadataFrom(acceptedSnap.Text, FieldStartedAt),
+		Outcome:      "stopped",
+		ObservedAt:   now.Add(-5 * time.Second),
+	}
+
+	err = store.Write(ctx, func(tx *Tx) error {
+		if _, err := tx.ReauthorizeDispatch(taskID, dispID, acceptedRev); err == nil {
+			t.Fatal("expected accepted reauthorize without stopped exit observation refused")
+		}
+		badCases := []struct {
+			name string
+			mod  func(WrapUpExitEvidence) WrapUpExitEvidence
+		}{
+			{"outcome", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Outcome = "running"; return e }},
+			{"session", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Session = "other-sess"; return e }},
+			{"window", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Window = "other-win"; return e }},
+			{"owner", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Owner = "other-agent"; return e }},
+			{"revision", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.CardRevision = acceptedSnap.Revision - 1; return e }},
+			{"stale", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.ObservedAt = now.Add(-31 * time.Second); return e }},
+			{"future", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.ObservedAt = now.Add(time.Second); return e }},
+		}
+		for _, tc := range badCases {
+			if _, err := tx.ReauthorizeDispatch(taskID, dispID, acceptedRev, tc.mod(validExit)); err == nil {
+				t.Fatalf("expected invalid stopped observation (%s) refused", tc.name)
+			}
+		}
+
+		d2, err := tx.ReauthorizeDispatch(taskID, dispID, acceptedRev, validExit)
+		if err != nil {
+			return err
+		}
+		if d2.Authorization.Epoch != 2 || d2.Execution == nil || d2.Execution.Epoch != 2 || d2.Execution.Exit == nil || *d2.Execution.Exit != validExit {
+			t.Fatalf("expected epoch 2 with persisted stopped exit, got %+v", d2)
+		}
+		if !d2.Execution.ConfirmBy.Equal(now.Add(120 * time.Second)) {
+			t.Fatalf("expected 120s fresh acceptance window, got %v vs %v", d2.Execution.ConfirmBy, now.Add(120*time.Second))
+		}
+		reloaded, err := tx.ReadDispatch(taskID, dispID)
+		if err != nil {
+			return err
+		}
+		if reloaded.Execution == nil || reloaded.Execution.Exit == nil || *reloaded.Execution.Exit != validExit {
+			t.Fatalf("expected reloaded dispatch to retain persisted Exit, got %+v", reloaded.Execution)
+		}
+		if _, err := tx.MoveTask(taskID, "working", MoveOptions{Authorization: d2.Authorization}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("reauthorize Write: %v", err)
+	}
+}

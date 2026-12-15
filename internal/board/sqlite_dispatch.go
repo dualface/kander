@@ -683,7 +683,7 @@ func (tx *Tx) AuthorizeDispatchWrapUp(taskID, dispatchID string, auth WrapUpAuth
 	return d, nil
 }
 
-func (tx *Tx) ReauthorizeDispatch(taskID, dispatchID string, expectedRevision uint64, input TakeoverInput) (Dispatch, error) {
+func (tx *Tx) ReauthorizeDispatch(taskID, dispatchID string, expectedRevision uint64, stopped ...WrapUpExitEvidence) (Dispatch, error) {
 	d, err := tx.ReadDispatch(taskID, dispatchID)
 	if err != nil {
 		return Dispatch{}, err
@@ -718,11 +718,17 @@ func (tx *Tx) ReauthorizeDispatch(taskID, dispatchID string, expectedRevision ui
 		IssuedAt:  now,
 		ConfirmBy: d.AcceptBefore(),
 	}
-	if d.State == DispatchAccepted {
-		execution.ConfirmBy = now.Add(120 * time.Second)
-	}
-	if _, ok := v.next(reauthorize(true, true, now.Before(execution.ConfirmBy))); !ok {
+	fresh := len(stopped) == 1 && stopped[0].Outcome == "stopped" && validDispatchExit(s, stopped[0], now)
+	if _, ok := v.next(reauthorize(true, fresh, now.Before(execution.ConfirmBy))); !ok {
+		if d.State == DispatchAccepted {
+			return Dispatch{}, dispatchEvidenceError("fresh confirmed exit required")
+		}
 		return Dispatch{}, dispatchRefusal(dispatchID, d, s, expectedRevision)
+	}
+	if d.State == DispatchAccepted {
+		exitCopy := stopped[0]
+		execution.Exit = &exitCopy
+		execution.ConfirmBy = now.Add(120 * time.Second)
 	}
 	if err := tx.archiveDispatchEpochTx(d); err != nil {
 		return Dispatch{}, err
