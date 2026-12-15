@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -54,6 +55,8 @@ const (
 	sessionDiscoveryMaxIntervalMS = 10000
 	sessionDiscoveryMinMaxBytes   = 4096
 	sessionDiscoveryMaxMaxBytes   = 16 << 20
+
+	sessionHookPrefix = "hook:"
 )
 
 var sessionFieldName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$`)
@@ -82,24 +85,6 @@ func (d *SessionDiscovery) OutputLimit() int64 {
 	return d.MaxBytes
 }
 
-func validDiscoveryPlaceholder(arg string) bool {
-	rest := strings.NewReplacer("{cwd}", "", "{task_id}", "").Replace(arg)
-	return !strings.ContainsAny(rest, "{}")
-}
-
-func invalidDiscoveryArgPlaceholder(arg string) bool {
-	rest := strings.NewReplacer(
-		"{cwd}", "",
-		"{task_id}", "",
-		"{agent}", "",
-		"{phase}", "",
-		"{launch_start}", "",
-		"{prompt_file}", "",
-		"{def_dir}", "",
-	).Replace(arg)
-	return strings.ContainsAny(rest, "{}")
-}
-
 // validateSessionDiscovery checks the session mode/discovery combination of one
 // agent definition.
 func validateSessionDiscovery(name, defDir string, s *AgentSessionDefinition) error {
@@ -112,46 +97,36 @@ func validateSessionDiscovery(name, defDir string, s *AgentSessionDefinition) er
 		}
 		return nil
 	}
+	invalid := func() error { return agentDefinitionError(name, Text("config.agent_discovery")) }
 	d := s.Discovery
-	if d == nil || len(d.Command) == 0 {
-		return agentDefinitionError(name, Text("config.agent_discovery"))
-	}
-	if !validateAgentProgramForDef(d.Command[0], defDir, true) {
-		return agentDefinitionError(name, Text("config.agent_discovery"))
-	}
-	for _, arg := range d.Command[1:] {
-		if !validAgentText(arg) || invalidDiscoveryArgPlaceholder(arg) {
-			return agentDefinitionError(name, Text("config.agent_discovery"))
-		}
-		if defDir == "" && strings.Contains(arg, defDirPlaceholder) {
-			return agentDefinitionError(name, Text("config.agent_discovery"))
-		}
+	if d == nil || !validateHelperCommand(d.Command, defDir, discoveryArgPlaceholders) {
+		return invalid()
 	}
 	switch d.Format {
 	case "json", "jsonl":
 		if !sessionFieldName.MatchString(d.IDField) {
-			return agentDefinitionError(name, Text("config.agent_discovery"))
+			return invalid()
 		}
 	case "lines":
 		if d.IDField != "" || len(d.Match) != 0 {
-			return agentDefinitionError(name, Text("config.agent_discovery"))
+			return invalid()
 		}
 	default:
-		return agentDefinitionError(name, Text("config.agent_discovery"))
+		return invalid()
 	}
 	for _, m := range d.Match {
-		if !sessionFieldName.MatchString(m.Field) || !validAgentText(m.Equals) || !validDiscoveryPlaceholder(m.Equals) {
-			return agentDefinitionError(name, Text("config.agent_discovery"))
+		if !sessionFieldName.MatchString(m.Field) || !validAgentText(m.Equals) || hasUnknownPlaceholder(m.Equals, "{cwd}", "{task_id}") {
+			return invalid()
 		}
 	}
 	if d.TimeoutMS != 0 && (d.TimeoutMS < sessionDiscoveryMinTimeoutMS || d.TimeoutMS > sessionDiscoveryMaxTimeoutMS) {
-		return agentDefinitionError(name, Text("config.agent_discovery"))
+		return invalid()
 	}
 	if d.IntervalMS != 0 && (d.IntervalMS < sessionDiscoveryMinIntervalMS || d.IntervalMS > sessionDiscoveryMaxIntervalMS || d.IntervalMS >= int(d.Timeout()/time.Millisecond)) {
-		return agentDefinitionError(name, Text("config.agent_discovery"))
+		return invalid()
 	}
 	if d.MaxBytes != 0 && (d.MaxBytes < sessionDiscoveryMinMaxBytes || d.MaxBytes > sessionDiscoveryMaxMaxBytes) {
-		return agentDefinitionError(name, Text("config.agent_discovery"))
+		return invalid()
 	}
 	return nil
 }
@@ -161,41 +136,28 @@ func validateSessionFile(name string, s *AgentSessionDefinition) error {
 	if s == nil || s.File == nil {
 		return nil
 	}
+	invalid := func() error { return agentDefinitionError(name, Text("config.agent_session_file")) }
 	f := s.File
-	if !contains(SessionFileFormats, f.Format) {
-		return agentDefinitionError(name, Text("config.agent_session_file"))
-	}
-	if !sessionFieldName.MatchString(f.IDField) {
-		return agentDefinitionError(name, Text("config.agent_session_file"))
+	if !contains(SessionFileFormats, f.Format) || !sessionFieldName.MatchString(f.IDField) {
+		return invalid()
 	}
 	if (f.TypeField == "") != (f.TypeValue == "") {
-		return agentDefinitionError(name, Text("config.agent_session_file"))
+		return invalid()
 	}
 	if f.TypeField != "" && (!sessionFieldName.MatchString(f.TypeField) || !validAgentText(f.TypeValue)) {
-		return agentDefinitionError(name, Text("config.agent_session_file"))
+		return invalid()
 	}
 	if f.MaxBytes < 0 || f.MaxBytes > MaxSessionFileMaxBytes {
-		return agentDefinitionError(name, Text("config.agent_session_file"))
+		return invalid()
 	}
 	return nil
-}
-
-func cloneDiscovery(src *SessionDiscovery) *SessionDiscovery {
-	if src == nil {
-		return nil
-	}
-	out := *src
-	out.Command = slices.Clone(src.Command)
-	out.Match = slices.Clone(src.Match)
-	return &out
 }
 
 // canonicalSessionDir normalizes a directory for the {cwd} match on untrusted
 // CLI output: both sides are cleaned and symlink-resolved so a different
 // spelling of the same directory still binds.
 func canonicalSessionDir(p string) string {
-	abs, err := filepath.Abs(p)
-	if err == nil {
+	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
@@ -292,4 +254,201 @@ func ParseSessionList(disc *SessionDiscovery, stdout, cwd, taskID string) ([]str
 		}
 	}
 	return sessions, nil
+}
+
+// SessionHook is a named Go capability that argv templates cannot express.
+type SessionHook struct {
+	Name string
+	// DiscoverAfterStart waits for a new session id after launch. The hook picks
+	// the new session itself; codex-rollout selects the rollout created after the
+	// launch began and reads no rollout before it.
+	DiscoverAfterStart bool
+	// ResolveEmptyReference scans for an existing session when SESSION has no id.
+	ResolveEmptyReference bool
+	// AllocateBeforeStart obtains a session id before the agent process starts.
+	AllocateBeforeStart bool
+	// PersistAfterStart writes a discovered session id back to the task card.
+	PersistAfterStart bool
+}
+
+var registeredSessionHooks = []SessionHook{
+	{Name: "codex-rollout", DiscoverAfterStart: true, ResolveEmptyReference: true},
+	{Name: "droid-sessions", DiscoverAfterStart: true, PersistAfterStart: true},
+	{Name: "agy-transcript", DiscoverAfterStart: true, PersistAfterStart: true},
+}
+
+// RegisteredSessionHooks returns the built-in hook list in registration order.
+func RegisteredSessionHooks() []SessionHook {
+	return slices.Clone(registeredSessionHooks)
+}
+
+// ParseSessionHook reports the hook name when mode is hook:<name>.
+func ParseSessionHook(mode string) (string, bool) {
+	name, ok := strings.CutPrefix(mode, sessionHookPrefix)
+	if !ok || name == "" || strings.Contains(name, ":") {
+		return "", false
+	}
+	return name, true
+}
+
+// LookupSessionHook resolves a registered hook from session.mode.
+func LookupSessionHook(mode string) (SessionHook, bool) {
+	name, ok := ParseSessionHook(mode)
+	if !ok {
+		return SessionHook{}, false
+	}
+	for _, hook := range registeredSessionHooks {
+		if hook.Name == name {
+			return hook, true
+		}
+	}
+	return SessionHook{}, false
+}
+
+func validDeclaredSessionMode(mode string) bool {
+	if contains([]string{"generated", "allocated", "none", "discovered"}, mode) {
+		return true
+	}
+	_, ok := LookupSessionHook(mode)
+	return ok
+}
+
+// SessionDiscoversAfterStart reports whether launch must identify the new
+// session after start. Discovered mode snapshots the existing sessions before
+// start; a hook selects the new session by its own rule, and a hook such as
+// droid-sessions or agy-transcript also snapshots the existing sessions first.
+func SessionDiscoversAfterStart(s *AgentSessionDefinition) bool {
+	if s == nil {
+		return false
+	}
+	if s.Mode == "discovered" {
+		return true
+	}
+	hook, ok := LookupSessionHook(s.Mode)
+	return ok && hook.DiscoverAfterStart
+}
+
+func SessionResolvesEmptyReference(s *AgentSessionDefinition) bool {
+	if s == nil {
+		return false
+	}
+	hook, ok := LookupSessionHook(s.Mode)
+	return ok && hook.ResolveEmptyReference
+}
+
+func SessionAllocatesBeforeStart(s *AgentSessionDefinition) bool {
+	if s == nil {
+		return false
+	}
+	hook, ok := LookupSessionHook(s.Mode)
+	return ok && hook.AllocateBeforeStart
+}
+
+// SessionPersistsAfterStart reports whether a discovered id must replace the
+// provisional task-card session value.
+func SessionPersistsAfterStart(s *AgentSessionDefinition) bool {
+	if s == nil {
+		return false
+	}
+	if s.Mode == "discovered" {
+		return true
+	}
+	hook, ok := LookupSessionHook(s.Mode)
+	return ok && hook.PersistAfterStart
+}
+
+func cloneSessionSettings(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	return cloneRawObjectDeep(src)
+}
+
+func validateSessionSettingsValue(v any) bool {
+	switch typed := v.(type) {
+	case string:
+		return !hasUnknownPlaceholder(typed, "{cwd}")
+	case map[string]any:
+		// Keys stay literal and are neither expanded nor checked for braces.
+		for _, elem := range typed {
+			if !validateSessionSettingsValue(elem) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		for _, elem := range typed {
+			if !validateSessionSettingsValue(elem) {
+				return false
+			}
+		}
+		return true
+	case []string:
+		return !slices.ContainsFunc(typed, func(elem string) bool {
+			return hasUnknownPlaceholder(elem, "{cwd}")
+		})
+	default:
+		return true
+	}
+}
+
+// TemplateUsesSessionSettings reports whether any argv element references the
+// {session_settings} placeholder.
+func TemplateUsesSessionSettings(template []string) bool {
+	return argsContainPlaceholder(template, "{session_settings}")
+}
+
+func argsUseSessionSettings(args *AgentArgs) bool {
+	if args == nil {
+		return false
+	}
+	return TemplateUsesSessionSettings(args.Start) || TemplateUsesSessionSettings(args.Resume)
+}
+
+// RenderSessionSettings expands {cwd} in every string value of settings (nested
+// objects and arrays included, leaving object keys unchanged) and encodes the
+// resulting object as JSON.
+func RenderSessionSettings(settings map[string]any, cwd string) ([]byte, error) {
+	if settings == nil {
+		return nil, errors.New("session_settings is nil")
+	}
+	rendered := renderSessionSettingsObject(settings, cwd)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rendered); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func renderSessionSettingsObject(src map[string]any, cwd string) map[string]any {
+	out := make(map[string]any, len(src))
+	for key, value := range src {
+		out[key] = renderSessionSettingsValue(value, cwd)
+	}
+	return out
+}
+
+func renderSessionSettingsValue(v any, cwd string) any {
+	switch typed := v.(type) {
+	case string:
+		return strings.ReplaceAll(typed, "{cwd}", cwd)
+	case map[string]any:
+		return renderSessionSettingsObject(typed, cwd)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = renderSessionSettingsValue(item, cwd)
+		}
+		return out
+	case []string:
+		out := make([]string, len(typed))
+		for i, item := range typed {
+			out[i] = strings.ReplaceAll(item, "{cwd}", cwd)
+		}
+		return out
+	default:
+		return v
+	}
 }

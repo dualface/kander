@@ -1,7 +1,9 @@
 package config
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -490,4 +492,51 @@ func TestServerAndProjectKnownValuesStayChecked(t *testing.T) {
 		writeScope(t, doc)
 		testassert.Err(t, testassert.ErrOf(Load(false)), "invalid %v accepted beside unknown key", tc.path)
 	}
+}
+
+func TestJSONTreeParsingAndOrderPreservation(t *testing.T) {
+	t.Run("rejects trailing JSON", func(t *testing.T) {
+		for _, raw := range []string{`{"a":1} {"b":2}`, `{"a":1} 42`, `{"a":1} ]`} {
+			_, err := parseJSONTree([]byte(raw))
+			testassert.Err(t, err, "expected trailing JSON error for %q", raw)
+		}
+	})
+
+	t.Run("toAny preserves json.Number matching decodeJSON", func(t *testing.T) {
+		raw := []byte(`{"n":42,"arr":[1,2.5],"nested":{"v":100}}`)
+		tree, err := parseJSONTree(raw)
+		testassert.NoErr(t, err, "parseJSONTree")
+		decoded, err := decodeJSON(raw)
+		testassert.NoErr(t, err, "decodeJSON")
+		got := tree.toAny()
+		testassert.True(t, reflect.DeepEqual(got, decoded), "tree.toAny() = %#v, decodeJSON = %#v", got, decoded)
+		obj := got.(map[string]any)
+		_, isNum := obj["n"].(json.Number)
+		testassert.True(t, isNum, "expected json.Number, got %T", obj["n"])
+	})
+
+	t.Run("deduplicates keys and deletePath prunes empty parents", func(t *testing.T) {
+		tree, err := parseJSONTree([]byte(`{"first":1,"dup":"old","keep":{"only":2},"dup":"new","last":3}`))
+		testassert.NoErr(t, err, "parseJSONTree")
+		testassert.Eq(t, string(tree.render(nil)), `{"first":1,"dup":"new","keep":{"only":2},"last":3}`)
+		testassert.True(t, tree.deletePath(true, "keep", "only"))
+		testassert.True(t, tree.deleteKey("dup"))
+		testassert.Eq(t, string(tree.render(nil)), `{"first":1,"last":3}`)
+	})
+
+	t.Run("Repair keeps struct key order when pruning execution tier keys", func(t *testing.T) {
+		setupHome(t)
+		cfgPath := writeRawScope(t, `{
+			"schema_version": 1, "welcome_complete": true, "kanban_agent": "codex", "launcher": "foreground",
+			"reviewers": {"large":{"PMQA":"codex","Security":"codex"},"small":{"PMQA":"codex","Security":"codex"}},
+			"future_top": "keep"
+		}`)
+		_, result := mustRepair(t)
+		testassert.True(t, result.Changed)
+		text := testkit.ReadFile(t, cfgPath)
+		testassert.True(t,
+			strings.Index(text, `"schema_version"`) < strings.Index(text, `"welcome_complete"`) &&
+				strings.Index(text, `"welcome_complete"`) < strings.Index(text, `"future_top"`),
+			"Repair must keep declaration order with unknown keys appended:\n%s", text)
+	})
 }

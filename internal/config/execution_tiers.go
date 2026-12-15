@@ -1,6 +1,166 @@
 package config
 
-import "strings"
+import "slices"
+
+// Legacy execution tier mappings fold large/small keys into the four difficulty
+// tiers before merging or validation.
+var legacyExecutionTierSources = map[string]string{
+	"routine":  "small",
+	"standard": "small",
+	"hard":     "large",
+	"frontier": "large",
+}
+
+// LegacyExecutionTierForSize maps a legacy SIZE value ("large" or "small") to
+// its execution tier ("hard" or "standard").
+func LegacyExecutionTierForSize(size string) string {
+	if size == "small" {
+		return "standard"
+	}
+	return "hard"
+}
+
+func hasLegacyExecutionTierKeys(doc map[string]any) bool {
+	if doc == nil {
+		return false
+	}
+	if agents, ok := doc["kanban_agents"].(map[string]any); ok {
+		if _, ok := agents["large"]; ok {
+			return true
+		}
+		if _, ok := agents["small"]; ok {
+			return true
+		}
+	}
+	if models, ok := doc["models"].(map[string]any); ok {
+		if kanban, ok := models["kanban"].(map[string]any); ok {
+			for _, entryRaw := range kanban {
+				if entry, ok := entryRaw.(map[string]any); ok && entryHasLegacyKanbanKeys(entry) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// withoutLegacyExecutionTierKeys returns doc unchanged when it carries no legacy
+// execution tier keys, or a deep copy with those keys folded into the four tiers.
+func withoutLegacyExecutionTierKeys(doc map[string]any) map[string]any {
+	if !hasLegacyExecutionTierKeys(doc) {
+		return doc
+	}
+	copied := cloneRawObjectDeep(doc)
+	FoldLegacyExecutionTierKeys(copied)
+	return copied
+}
+
+// FoldLegacyExecutionTierKeys rewrites legacy large/small keys under
+// kanban_agents and models.kanban.* into routine/standard/hard/frontier keys
+// in place, keeping any explicit tier key and deleting the legacy keys.
+func FoldLegacyExecutionTierKeys(doc map[string]any) {
+	if doc == nil {
+		return
+	}
+	foldRawKanbanAgents(doc)
+	foldRawKanbanModels(doc)
+}
+
+func foldRawKanbanAgents(doc map[string]any) {
+	agentsRaw, ok := doc["kanban_agents"].(map[string]any)
+	if !ok {
+		return
+	}
+	_, hasLarge := agentsRaw["large"]
+	_, hasSmall := agentsRaw["small"]
+	if !hasLarge && !hasSmall {
+		return
+	}
+	out := cloneRawObjectDeep(agentsRaw)
+	for _, tier := range ExecutionTiers {
+		if _, exists := out[tier]; exists {
+			continue
+		}
+		if val, exists := out[legacyExecutionTierSources[tier]]; exists {
+			out[tier] = cloneRawValue(val)
+		}
+	}
+	delete(out, "large")
+	delete(out, "small")
+	doc["kanban_agents"] = out
+}
+
+func foldRawKanbanModels(doc map[string]any) {
+	modelsRaw, ok := doc["models"].(map[string]any)
+	if !ok {
+		return
+	}
+	kanbanRaw, ok := modelsRaw["kanban"].(map[string]any)
+	if !ok {
+		return
+	}
+	changed := false
+	kanbanOut := make(map[string]any, len(kanbanRaw))
+	for agent, entryRaw := range kanbanRaw {
+		entry, ok := entryRaw.(map[string]any)
+		if !HasAgent(agent) || !ok || !entryHasLegacyKanbanKeys(entry) {
+			kanbanOut[agent] = entryRaw
+			continue
+		}
+		changed = true
+		out := cloneRawObjectDeep(entry)
+		for _, suffix := range []string{"_model", "_effort"} {
+			for _, tier := range ExecutionTiers {
+				key := tier + suffix
+				if _, exists := out[key]; exists {
+					continue
+				}
+				if val, exists := out[legacyExecutionTierSources[tier]+suffix]; exists {
+					out[key] = cloneRawValue(val)
+				}
+			}
+			delete(out, "large"+suffix)
+			delete(out, "small"+suffix)
+		}
+		kanbanOut[agent] = out
+	}
+	if !changed {
+		return
+	}
+	modelsOut := cloneRawObject(modelsRaw)
+	modelsOut["kanban"] = kanbanOut
+	doc["models"] = modelsOut
+}
+
+func entryHasLegacyKanbanKeys(entry map[string]any) bool {
+	return slices.ContainsFunc([]string{"large_model", "small_model", "large_effort", "small_effort"}, func(key string) bool {
+		_, exists := entry[key]
+		return exists
+	})
+}
+
+// OverlayHasExecutionPath reports overlay presence for an execution tier path,
+// including legacy large/small keys that fold into that tier on the original document.
+func OverlayHasExecutionPath(overlay map[string]any, path ...string) bool {
+	if OverlayHas(overlay, path...) {
+		return true
+	}
+	if len(path) == 2 && path[0] == "kanban_agents" {
+		if src, ok := legacyExecutionTierSources[path[1]]; ok {
+			return OverlayHas(overlay, "kanban_agents", src)
+		}
+	}
+	if len(path) == 4 && path[0] == "models" && path[1] == "kanban" {
+		for _, suffix := range []string{"_model", "_effort"} {
+			for _, tier := range ExecutionTiers {
+				if path[3] == tier+suffix {
+					return OverlayHas(overlay, "models", "kanban", path[2], legacyExecutionTierSources[tier]+suffix)
+				}
+			}
+		}
+	}
+	return false
+}
 
 // ChatSettings is the execution agent and model pair a TUI chat session uses.
 type ChatSettings struct {
@@ -33,49 +193,6 @@ func chatModelDefaults() map[string]map[string]string {
 		out[name] = chatFieldsFromKanban(name, kanban[name])
 	}
 	return out
-}
-
-func validateChatModels(provided map[string]any, names []string) (map[string]map[string]string, error) {
-	allowedAgents := map[string]struct{}{}
-	for _, name := range names {
-		allowedAgents[name] = struct{}{}
-	}
-	out := make(map[string]map[string]string, len(provided))
-	for agent, entryRaw := range provided {
-		// An agent this version does not know keeps its entry in the file; see scanIgnored.
-		if _, ok := allowedAgents[agent]; !ok {
-			continue
-		}
-		entry, ok := entryRaw.(map[string]any)
-		if !ok {
-			return nil, configErrorf("config.models_must_be_a_json_object_3", "chat", agent)
-		}
-		allowedFields := chatAllowedFields(agent)
-		fields := map[string]string{}
-		for field, value := range entry {
-			if _, known := allowedFields[field]; !known {
-				continue
-			}
-			text, ok := value.(string)
-			_, modelID := modelIDFields[field]
-			// An empty effort is the CLI default, as in models.kanban.
-			if !ok || (!modelID && text != "" && strings.TrimSpace(text) == "") {
-				kind := Text("config.non_empty_string")
-				if modelID {
-					kind = Text("config.string")
-				}
-				return nil, configErrorf("config.models_must_be_a", "chat", agent, field, kind)
-			}
-			if strings.ContainsAny(text, "\n\r\x00") {
-				return nil, configErrorf(
-					"config.models_must_not_contain_line_breaks_or_nul", "chat", agent, field,
-				)
-			}
-			fields[field] = text
-		}
-		out[agent] = fields
-	}
-	return out, nil
 }
 
 func fillChatAgentFromKanban(cfg *Config, agent string) {
@@ -119,8 +236,7 @@ func applyChatFallbacks(cfg *Config, raw map[string]any) {
 		cfg.Models.Chat = map[string]map[string]string{}
 	}
 	modelsRaw, _ := asObject(raw["models"])
-	_, hasChat := modelsRaw["chat"]
-	if !hasChat {
+	if _, hasChat := modelsRaw["chat"]; !hasChat {
 		for _, agent := range AgentNames() {
 			fillChatAgentFromKanban(cfg, agent)
 		}
@@ -146,21 +262,12 @@ func derivedChatObject(kanban map[string]any) map[string]any {
 }
 
 func stringMapFromRaw(entry map[string]any) map[string]string {
-	out := map[string]string{}
+	out := make(map[string]string, len(entry))
 	for key, value := range entry {
 		text, _ := value.(string)
 		out[key] = text
 	}
 	return out
-}
-
-func providedHasChatModels(provided map[string]any) bool {
-	models, ok := asObject(provided["models"])
-	if !ok {
-		return false
-	}
-	_, has := models["chat"]
-	return has
 }
 
 // fillMissingChatRaw replaces default Chat values with this document's kanban
@@ -176,7 +283,7 @@ func fillMissingChatRaw(root, provided map[string]any) {
 	if _, exists := provided["chat_agent"]; !exists {
 		root["chat_agent"] = chatAgentFromRaw(source)
 	}
-	if providedHasChatModels(provided) {
+	if OverlayHas(provided, "models", "chat") {
 		return
 	}
 	modelsRoot, ok := asObject(root["models"])

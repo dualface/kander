@@ -1,10 +1,16 @@
 package config
 
 import (
+	"bytes"
 	"cmp"
+	"embed"
+	"encoding/json"
 	"fmt"
+	iofs "io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -12,12 +18,76 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
+//go:embed agents/*.json
+var embeddedAgentFS embed.FS
+
 // Agent definition sources in ascending precedence.
 const (
 	AgentSourceEmbedded     = "embedded"
 	AgentSourceGlobal       = "global"
 	AgentDefinitionsDirName = "agents"
+
+	rulesIntegrationClaude   = "claude-import"
+	rulesIntegrationMarkdown = "markdown-reference"
 )
+
+// RulesIntegrations lists the rules.integration values an agent definition may
+// declare. The installer registers one reference style provider per name and a
+// test keeps both sides aligned; config itself only knows the names.
+func RulesIntegrations() []string {
+	return []string{rulesIntegrationClaude, rulesIntegrationMarkdown}
+}
+
+// ExecutionAgents is the load order of embedded definition files in agents/index.json.
+var ExecutionAgents []string
+
+// EmbeddedAgentNames returns the built-in agent names in agents/index.json order.
+func EmbeddedAgentNames() []string {
+	return slices.Clone(ExecutionAgents)
+}
+
+// AgentRulesSpec is the installer target and recognition strategy of one agent.
+type AgentRulesSpec struct {
+	// Global is the legacy v1 home-relative global rules file path, populated
+	// only for built-in agents from builtinLegacyGlobalRules.
+	Global  string
+	Project string
+	// ProjectFallback is the project rules file the agent reads instead of Project when
+	// Project does not exist (Claude Code reads AGENTS.md when the project has no CLAUDE.md);
+	// empty when the agent reads no other file.
+	ProjectFallback string
+	Integration     string
+	// ConfigHome is the active definition's default global config directory
+	// relative to the home directory.
+	ConfigHome string
+	// ConfigEnv lists, in precedence order, the environment variables the
+	// active definition reads to relocate ConfigHome.
+	ConfigEnv []AgentConfigEnv
+	// LegacyConfigHome and LegacyConfigEnv hold the immutable built-in config
+	// home used by legacy v1 global cleanup, unaffected by external overrides.
+	LegacyConfigHome string
+	LegacyConfigEnv  []AgentConfigEnv
+}
+
+type PromptDelivery struct {
+	Mode    string          `json:"mode"`
+	Ready   *PromptReady    `json:"ready,omitempty"`
+	Blocked []PromptBlocked `json:"blocked,omitempty"`
+}
+
+type PromptReady struct {
+	Match     string `json:"match"`
+	TimeoutMS int    `json:"timeout_ms"`
+}
+
+type PromptBlocked struct {
+	Match  string `json:"match"`
+	Reason string `json:"reason"`
+	// Remedy, when set, is the steps that clear the dialog; it replaces the
+	// general advice to answer the dialog in a manual run of the CLI, for a
+	// dialog that such a run does not show.
+	Remedy string `json:"remedy,omitempty"`
+}
 
 // AgentDefinitionDir is one user agent definition directory.
 type AgentDefinitionDir struct {
@@ -63,14 +133,208 @@ type agentDirFingerprint struct {
 	files   []agentFileFingerprint
 }
 
-var agentRegistry struct {
-	sync.Mutex
-	embedded     []*loadedAgentDefinition
-	userLoaded   bool
-	fingerprint  []agentDirFingerprint
-	active       []*loadedAgentDefinition
-	activeByName map[string]*loadedAgentDefinition
-	reports      []AgentDefinitionReport
+var (
+	embeddedAgents = map[string]AgentDefinition{}
+	agentRegistry  struct {
+		sync.Mutex
+		embedded     []*loadedAgentDefinition
+		userLoaded   bool
+		fingerprint  []agentDirFingerprint
+		active       []*loadedAgentDefinition
+		activeByName map[string]*loadedAgentDefinition
+		reports      []AgentDefinitionReport
+	}
+)
+
+// builtinReviewWindowsReadGroups holds the Windows local groups granted
+// read-only access to a built-in reviewer's private runtime directory.
+// Keeping this table in Go prevents external agent JSON definitions from
+// widening Windows review runtime ACLs.
+var builtinReviewWindowsReadGroups = map[string][]string{
+	"codex": {"CodexSandboxUsers"},
+}
+
+// builtinLegacyGlobalTarget records the immutable built-in global rules path
+// and config home used by legacy v1 global cleanup. External overrides of a
+// built-in agent definition never alter these paths.
+type builtinLegacyGlobalTarget struct {
+	GlobalRulesPath   string
+	ConfigHomeDefault string
+	ConfigHomeEnv     []AgentConfigEnv
+	ConfigHomeFixed   bool
+}
+
+var builtinLegacyGlobalRules = map[string]builtinLegacyGlobalTarget{
+	"codex": {
+		GlobalRulesPath:   ".codex/AGENTS.md",
+		ConfigHomeDefault: ".codex",
+		ConfigHomeEnv:     []AgentConfigEnv{{Name: "CODEX_HOME"}},
+	},
+	"claude": {
+		GlobalRulesPath:   ".claude/CLAUDE.md",
+		ConfigHomeDefault: ".claude",
+		ConfigHomeEnv:     []AgentConfigEnv{{Name: "CLAUDE_CONFIG_DIR"}},
+	},
+	"grok": {
+		GlobalRulesPath:   ".grok/AGENTS.md",
+		ConfigHomeDefault: ".grok",
+		ConfigHomeEnv:     []AgentConfigEnv{{Name: "GROK_HOME"}},
+	},
+	"cursor": {
+		GlobalRulesPath:   ".cursor/rules/kander.mdc",
+		ConfigHomeDefault: ".cursor",
+		ConfigHomeFixed:   true,
+	},
+	"pi": {
+		GlobalRulesPath:   ".pi/agent/AGENTS.md",
+		ConfigHomeDefault: ".pi/agent",
+		ConfigHomeEnv:     []AgentConfigEnv{{Name: "PI_CODING_AGENT_DIR"}},
+	},
+	"devin": {
+		GlobalRulesPath:   ".config/devin/AGENTS.md",
+		ConfigHomeDefault: ".config/devin",
+		ConfigHomeEnv:     []AgentConfigEnv{{Name: "XDG_CONFIG_HOME", Join: "devin", AbsoluteOnly: true}},
+	},
+	"opencode": {
+		GlobalRulesPath:   ".config/opencode/AGENTS.md",
+		ConfigHomeDefault: ".config/opencode",
+		ConfigHomeEnv: []AgentConfigEnv{
+			{Name: "OPENCODE_CONFIG_DIR"},
+			{Name: "XDG_CONFIG_HOME", Join: "opencode", AbsoluteOnly: true},
+		},
+	},
+	"kimi": {
+		GlobalRulesPath:   ".kimi-code/AGENTS.md",
+		ConfigHomeDefault: ".kimi-code",
+		ConfigHomeEnv:     []AgentConfigEnv{{Name: "KIMI_CODE_HOME"}},
+	},
+	"droid": {
+		GlobalRulesPath:   ".factory/AGENTS.md",
+		ConfigHomeDefault: ".factory",
+		ConfigHomeFixed:   true,
+	},
+	"agy": {
+		GlobalRulesPath:   ".gemini/AGENTS.md",
+		ConfigHomeDefault: ".gemini",
+		ConfigHomeFixed:   true,
+	},
+}
+
+// ReviewWindowsReadGroups returns the local groups granted read-only access to
+// the review runtime of the named built-in agent on Windows.
+func ReviewWindowsReadGroups(name string) []string {
+	groups, ok := builtinReviewWindowsReadGroups[name]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(groups)
+}
+
+func builtinLegacyTarget(name string) (builtinLegacyGlobalTarget, bool) {
+	target, ok := builtinLegacyGlobalRules[name]
+	return target, ok
+}
+
+func isBuiltinAgent(name string) bool {
+	_, ok := embeddedAgents[name]
+	return ok
+}
+
+func isBuiltinFixedConfigHome(name string) bool {
+	target, ok := builtinLegacyGlobalRules[name]
+	return ok && target.ConfigHomeFixed
+}
+
+func init() {
+	if err := loadEmbeddedAgents(); err != nil {
+		panic(err)
+	}
+}
+
+func loadEmbeddedAgents() error {
+	names, agents, err := loadEmbeddedAgentsFrom(embeddedAgentFS)
+	if err != nil {
+		return err
+	}
+	ExecutionAgents = names
+	embeddedAgents = agents
+	embeddedList := make([]*loadedAgentDefinition, 0, len(names))
+	for _, name := range names {
+		embeddedList = append(embeddedList, &loadedAgentDefinition{
+			source: AgentSourceEmbedded,
+			path:   "agents/" + name + ".json",
+			def:    agents[name],
+		})
+	}
+	agentRegistry.Lock()
+	agentRegistry.embedded = embeddedList
+	resetUserRegistryLocked()
+	agentRegistry.Unlock()
+	return nil
+}
+
+func resetUserRegistryLocked() {
+	agentRegistry.userLoaded = false
+	agentRegistry.fingerprint = nil
+	agentRegistry.active = nil
+	agentRegistry.activeByName = nil
+	agentRegistry.reports = nil
+}
+
+func loadEmbeddedAgentsFrom(fsys iofs.FS) ([]string, map[string]AgentDefinition, error) {
+	indexData, err := iofs.ReadFile(fsys, "agents/index.json")
+	if err != nil {
+		// Tests pass a rooted FS whose index lives at the root.
+		indexData, err = iofs.ReadFile(fsys, "index.json")
+		if err != nil {
+			return nil, nil, embedAgentError("index.json", err.Error())
+		}
+	}
+	var names []string
+	dec := json.NewDecoder(bytes.NewReader(indexData))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&names); err != nil {
+		return nil, nil, embedAgentError("index.json", err.Error())
+	}
+	if len(names) == 0 {
+		return nil, nil, embedAgentError("index.json", "names")
+	}
+	out := make(map[string]AgentDefinition, len(names))
+	for _, name := range names {
+		if !ValidAgentName(name) {
+			return nil, nil, embedAgentError(name+".json", "name")
+		}
+		fileName := name + ".json"
+		data, err := iofs.ReadFile(fsys, path.Join("agents", fileName))
+		if err != nil {
+			data, err = iofs.ReadFile(fsys, fileName)
+			if err != nil {
+				return nil, nil, embedAgentError(fileName, err.Error())
+			}
+		}
+		agent, err := parseAgentDefinitionFile(fileName, name, data)
+		if err != nil {
+			return nil, nil, err
+		}
+		out[name] = agent
+	}
+	return slices.Clone(names), out, nil
+}
+
+func embedAgentError(fileName, field string) error {
+	return configErrorf("config.agent_embed_invalid", fileName, field)
+}
+
+func embeddedByName(name string) (AgentDefinition, bool) {
+	agent, ok := embeddedAgents[name]
+	return agent, ok
+}
+
+func defaultAgentName() string {
+	if len(ExecutionAgents) == 0 {
+		return ""
+	}
+	return ExecutionAgents[0]
 }
 
 // AgentDefinitionDirs lists the user agent definition directories in ascending
@@ -94,11 +358,7 @@ func defaultAgentDefinitionDirs() []AgentDefinitionDir {
 func ReloadAgentDefinitions() {
 	agentRegistry.Lock()
 	defer agentRegistry.Unlock()
-	agentRegistry.userLoaded = false
-	agentRegistry.fingerprint = nil
-	agentRegistry.active = nil
-	agentRegistry.activeByName = nil
-	agentRegistry.reports = nil
+	resetUserRegistryLocked()
 }
 
 // AgentDefinitionReports returns the load outcome of every user agent
@@ -194,10 +454,7 @@ func HasAgent(name string) bool {
 }
 
 func effectiveDisplayName(def AgentDefinition) string {
-	if def.DisplayName != "" {
-		return def.DisplayName
-	}
-	return def.Name
+	return cmp.Or(def.DisplayName, def.Name)
 }
 
 func ensureAgentDefinitionsLocked() {
@@ -224,15 +481,8 @@ func scanAgentDirFingerprints(dirs []AgentDefinitionDir) ([]agentDirFingerprint,
 	fps := make([]agentDirFingerprint, len(dirs))
 	listed := make([]listedAgentDir, len(dirs))
 	for i, dir := range dirs {
-		root := dir.Root
-		if root == "" {
-			root = dir.Path
-		}
-		fp := agentDirFingerprint{
-			source: dir.Source,
-			root:   root,
-			path:   dir.Path,
-		}
+		root := cmp.Or(dir.Root, dir.Path)
+		fp := agentDirFingerprint{source: dir.Source, root: root, path: dir.Path}
 		if _, err := os.Lstat(dir.Path); os.IsNotExist(err) {
 			listed[i].missing = true
 			fps[i] = fp
@@ -303,28 +553,17 @@ func loadAgentDefinitions(embedded []*loadedAgentDefinition, dirs []AgentDefinit
 			continue
 		}
 		if listed[i].err != nil {
-			reports = append(reports, AgentDefinitionReport{
-				Source: dir.Source,
-				Path:   dir.Path,
-				Err:    listed[i].err,
-			})
+			reports = append(reports, AgentDefinitionReport{Source: dir.Source, Path: dir.Path, Err: listed[i].err})
 			continue
 		}
-		root := dir.Root
-		if root == "" {
-			root = dir.Path
-		}
+		root := cmp.Or(dir.Root, dir.Path)
 		for _, entry := range listed[i].entries {
 			if !strings.HasSuffix(entry.Name, ".json") {
 				continue
 			}
 			filePath := filepath.Join(dir.Path, entry.Name)
 			expectedName := strings.TrimSuffix(entry.Name, ".json")
-			report := AgentDefinitionReport{
-				Source: dir.Source,
-				Path:   filePath,
-				Name:   expectedName,
-			}
+			report := AgentDefinitionReport{Source: dir.Source, Path: filePath, Name: expectedName}
 			if entry.Kind != fs.KindFile {
 				report.Err = fmt.Errorf("%s: not a regular file", filePath)
 				reports = append(reports, report)
@@ -336,12 +575,9 @@ func loadAgentDefinitions(embedded []*loadedAgentDefinition, dirs []AgentDefinit
 				reports = append(reports, report)
 				continue
 			}
-			absPath, absErr := filepath.Abs(filePath)
-			var defDir string
-			if absErr == nil {
+			defDir := filepath.Clean(filepath.Dir(filePath))
+			if absPath, absErr := filepath.Abs(filePath); absErr == nil {
 				defDir = filepath.Clean(filepath.Dir(absPath))
-			} else {
-				defDir = filepath.Clean(filepath.Dir(filePath))
 			}
 			def, err := parseAgentDefinitionFileWithDir(filePath, expectedName, defDir, data)
 			if err != nil {
@@ -375,4 +611,187 @@ func replaceLoadedAgent(active []*loadedAgentDefinition, loaded *loadedAgentDefi
 		}
 	}
 	return append(active, loaded)
+}
+
+func AgentExecutableName(agent string) string {
+	if def, ok := LookupAgent(agent); ok && def.Path != "" {
+		return def.Path
+	}
+	return agent
+}
+
+func AgentDisplayName(name string) string {
+	if def, ok := LookupAgent(name); ok && def.DisplayName != "" {
+		return def.DisplayName
+	}
+	return name
+}
+
+// AgentSupportsEffort reports whether the options panel and summaries show effort.
+func AgentSupportsEffort(name string) bool {
+	if def, ok := LookupAgent(name); ok {
+		return def.effectiveSupportsEffort()
+	}
+	return false
+}
+
+// ExecutionTakesModel reports whether the agent's start argv template consumes
+// {model}. An agent whose template does not is launched without a model, so a
+// model pin is rejected and the options panel offers no execution or Chat model.
+func ExecutionTakesModel(name string) bool {
+	return argsContainPlaceholder(AgentFor(name).Args.Start, "{model}")
+}
+
+// ReviewModelSupportsEffort reports whether models.review.<agent> stores an
+// effort key.
+func ReviewModelSupportsEffort(cfg *Config, name string) bool {
+	if cfg != nil {
+		if entry, ok := cfg.Models.Review[name]; ok {
+			_, has := entry["effort"]
+			return has
+		}
+	}
+	if def, ok := LookupAgent(name); ok {
+		return def.effectiveSupportsEffort() || argsContainPlaceholder(def.Args.Review, "{effort}")
+	}
+	return false
+}
+
+func RulesSpec(name string) (AgentRulesSpec, bool) {
+	def, ok := LookupAgent(name)
+	if !ok {
+		return AgentRulesSpec{}, false
+	}
+	var spec AgentRulesSpec
+	if def.Rules != nil {
+		spec.Project = def.Rules.Project
+		spec.ProjectFallback = def.Rules.ProjectFallback
+		spec.Integration = def.Rules.Integration
+		if spec.Project != "" && spec.Integration == "" {
+			spec.Integration = rulesIntegrationMarkdown
+		}
+	}
+	if def.ConfigHome != nil {
+		spec.ConfigHome = def.ConfigHome.Default
+		spec.ConfigEnv = slices.Clone(def.ConfigHome.Env)
+	}
+	if legacy, ok := builtinLegacyTarget(name); ok {
+		spec.Global = legacy.GlobalRulesPath
+		spec.LegacyConfigHome = legacy.ConfigHomeDefault
+		spec.LegacyConfigEnv = slices.Clone(legacy.ConfigHomeEnv)
+	}
+	return spec, true
+}
+
+// ReviewLastMessageReport reports whether the active definition of the named
+// agent declares review.last_message_report.
+func ReviewLastMessageReport(name string) bool {
+	def, ok := LookupAgent(name)
+	return ok && def.Review != nil && def.Review.LastMessageReport
+}
+
+func (d AgentDefinition) kanbanFields() map[string]string {
+	var defaults AgentModelDefaults
+	if d.Models != nil {
+		defaults = d.Models.Defaults
+	}
+	fields := map[string]string{
+		"routine_model":  defaults.SmallModel,
+		"standard_model": defaults.SmallModel,
+		"hard_model":     defaults.LargeModel,
+		"frontier_model": defaults.LargeModel,
+	}
+	if d.effectiveSupportsEffort() {
+		fields["model"] = ""
+		fields["routine_effort"] = defaults.SmallEffort
+		fields["standard_effort"] = defaults.SmallEffort
+		fields["hard_effort"] = defaults.LargeEffort
+		fields["frontier_effort"] = defaults.LargeEffort
+	}
+	return fields
+}
+
+func (d AgentDefinition) reviewFields() map[string]string {
+	var defaults AgentModelDefaults
+	if d.Models != nil {
+		defaults = d.Models.Defaults
+	}
+	if d.effectiveSupportsEffort() || argsContainPlaceholder(d.Args.Review, "{effort}") {
+		return map[string]string{"model": defaults.ReviewModel, "effort": cmp.Or(defaults.ReviewEffort, "high")}
+	}
+	return map[string]string{"model": defaults.ReviewModel}
+}
+
+func collectModelDefaults(names []string, fields func(AgentDefinition) map[string]string) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(names))
+	for _, name := range names {
+		if def, ok := LookupAgent(name); ok {
+			out[name] = fields(def)
+		}
+	}
+	return out
+}
+
+func kanbanModelDefaults() map[string]map[string]string {
+	return collectModelDefaults(AgentNames(), AgentDefinition.kanbanFields)
+}
+
+func reviewModelDefaults() map[string]map[string]string {
+	return collectModelDefaults(ReviewAgentNames(), AgentDefinition.reviewFields)
+}
+
+func validatePromptDelivery(name string, d *PromptDelivery) error {
+	if d == nil {
+		return nil
+	}
+	switch d.Mode {
+	case "", "argv":
+		if d.Mode == "" {
+			d.Mode = "argv"
+		}
+		if d.Ready != nil || len(d.Blocked) > 0 {
+			return agentDefinitionError(name, Text("config.agent_prompt_delivery", "ready"))
+		}
+	case "pane":
+		if d.Ready == nil {
+			return agentDefinitionError(name, Text("config.agent_prompt_delivery", "ready"))
+		}
+		if field := invalidDeliveryReadiness(d.Ready, d.Blocked); field != "" {
+			return agentDefinitionError(name, Text("config.agent_prompt_delivery", field))
+		}
+	default:
+		return agentDefinitionError(name, Text("config.agent_prompt_delivery", "mode"))
+	}
+	return nil
+}
+
+func invalidDeliveryReadiness(ready *PromptReady, blocked []PromptBlocked) string {
+	if ready != nil {
+		if !validAgentText(ready.Match) || compileDeliveryPattern(ready.Match) != nil {
+			return "ready.match"
+		}
+		if ready.TimeoutMS <= 0 {
+			return "ready.timeout_ms"
+		}
+	}
+	for _, item := range blocked {
+		if !validAgentText(item.Match) || compileDeliveryPattern(item.Match) != nil {
+			return "blocked.match"
+		}
+		if strings.TrimSpace(item.Reason) == "" || strings.ContainsAny(item.Reason, "\n\r") {
+			return "blocked.reason"
+		}
+		if item.Remedy != "" && (strings.TrimSpace(item.Remedy) == "" || strings.ContainsAny(item.Remedy, "\n\r")) {
+			return "blocked.remedy"
+		}
+	}
+	return ""
+}
+
+func compileDeliveryPattern(match string) error {
+	if expr, ok := strings.CutPrefix(match, "regex:"); ok {
+		_, err := regexp.Compile(expr)
+		return err
+	}
+	return nil
 }
