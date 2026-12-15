@@ -23,6 +23,9 @@ func (p *project) readTx(ctx context.Context, fn func(*board.ReadTx) error) erro
 	if p.store == nil {
 		return apiError(api.CodeNotReady, "project "+p.info.Name+" store is not open")
 	}
+	if hook := p.readTxHook; hook != nil {
+		return p.store.Read(ctx, func(r *board.ReadTx) error { hook(ctx); return fn(r) })
+	}
 	return p.store.Read(ctx, fn)
 }
 

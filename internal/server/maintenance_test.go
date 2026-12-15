@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -629,54 +631,186 @@ func TestConcurrentCloseWithTaskAccessAndCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var accessOK, checkOK, badStatus atomic.Int64
-	accessReached := make(chan struct{})
-	checkReached := make(chan struct{})
-	var accessOnce, checkOnce sync.Once
-	start := make(chan struct{})
+	p, err := s.project(info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type closeReadKey struct{}
+	type checkResp struct {
+		code int
+		body string
+	}
+	waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelWait()
+
+	accessInTx := make(chan struct{})
+	checkInTx := make(chan struct{})
+	closingStore := make(chan struct{})
+	releaseReads := make(chan struct{})
+	var accessOnce, checkOnce, closeOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseReads) }) }
+	var stopRacers atomic.Bool
 	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() {
-			<-start
-			for range 60 {
-				if _, err := s.TaskAccess(t.Context(), info.ID, created.TaskID); err == nil {
-					accessOK.Add(1)
-					accessOnce.Do(func() { close(accessReached) })
-				}
-			}
-		})
-		wg.Go(func() {
-			<-start
-			for range 40 {
-				req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+info.ID+"/check", strings.NewReader(`{}`))
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
-				rec := httptest.NewRecorder()
-				s.Handler().ServeHTTP(rec, req)
-				switch rec.Code {
-				case http.StatusOK:
-					var res api.CheckResult
-					if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res.Code != 0 {
-						badStatus.Add(1)
-						continue
-					}
-					checkOK.Add(1)
-					checkOnce.Do(func() { close(checkReached) })
-				case http.StatusServiceUnavailable:
-				default:
-					badStatus.Add(1)
-				}
-			}
-		})
+	defer wg.Wait()
+	defer stopRacers.Store(true)
+	defer release()
+
+	p.storeMu.Lock()
+	p.readTxHook = func(ctx context.Context) {
+		switch ctx.Value(closeReadKey{}) {
+		case "access":
+			accessOnce.Do(func() { close(accessInTx) })
+		case "check":
+			checkOnce.Do(func() { close(checkInTx) })
+		default:
+			return
+		}
+		select {
+		case <-releaseReads:
+		case <-waitCtx.Done():
+		}
 	}
-	close(start)
-	<-accessReached
-	<-checkReached
-	if err := s.Close(); err != nil {
-		t.Fatalf("Server.Close failed under concurrent TaskAccess/check: %v", err)
+	p.storeMu.Unlock()
+
+	p.mu.Lock()
+	p.closeStoreHook = func() {
+		closeOnce.Do(func() { close(closingStore) })
 	}
+	p.mu.Unlock()
+
+	callCheck := func(ctx context.Context) checkResp {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+info.ID+"/check", strings.NewReader(`{}`)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return checkResp{code: rec.Code, body: rec.Body.String()}
+	}
+	verifyCheckOK := func(resp checkResp) error {
+		if resp.code != http.StatusOK {
+			return fmt.Errorf("status=%d body=%q", resp.code, resp.body)
+		}
+		var res api.CheckResult
+		if err := json.Unmarshal([]byte(resp.body), &res); err != nil {
+			return fmt.Errorf("invalid JSON body=%q: %w", resp.body, err)
+		}
+		if res.Code != 0 {
+			return fmt.Errorf("check code=%d output=%q diagnostics=%v", res.Code, res.Output, res.Diagnostics)
+		}
+		return nil
+	}
+
+	accessDone := make(chan error, 1)
+	wg.Go(func() {
+		_, err := s.TaskAccess(context.WithValue(waitCtx, closeReadKey{}, "access"), info.ID, created.TaskID)
+		accessDone <- err
+	})
+	checkDone := make(chan checkResp, 1)
+	wg.Go(func() {
+		checkDone <- callCheck(context.WithValue(waitCtx, closeReadKey{}, "check"))
+	})
+
+	select {
+	case <-accessInTx:
+	case err := <-accessDone:
+		t.Fatalf("TaskAccess returned before entering SQLite readTx: err=%v", err)
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for TaskAccess to enter SQLite readTx")
+	}
+	select {
+	case <-checkInTx:
+	case resp := <-checkDone:
+		t.Fatalf("POST /check returned before entering SQLite readTx: status=%d body=%q", resp.code, resp.body)
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for POST /check to enter SQLite readTx")
+	}
+
+	racerErrs := make(chan string, 16)
+	recordRacerErr := func(msg string) {
+		select {
+		case racerErrs <- msg:
+		default:
+		}
+	}
+	wg.Go(func() {
+		for !stopRacers.Load() && waitCtx.Err() == nil {
+			if _, err := s.TaskAccess(waitCtx, info.ID, created.TaskID); err != nil && !api.IsCode(err, api.CodeNotReady) {
+				recordRacerErr(fmt.Sprintf("concurrent TaskAccess error: %v", err))
+				return
+			}
+		}
+	})
+	wg.Go(func() {
+		for !stopRacers.Load() && waitCtx.Err() == nil {
+			resp := callCheck(waitCtx)
+			if resp.code == http.StatusServiceUnavailable {
+				continue
+			}
+			if err := verifyCheckOK(resp); err != nil {
+				recordRacerErr(fmt.Sprintf("concurrent POST /check unexpected response: %v", err))
+				return
+			}
+		}
+	})
+
+	closeDone := make(chan error, 1)
+	wg.Go(func() {
+		closeDone <- s.Close()
+	})
+
+	select {
+	case <-closingStore:
+	case err := <-closeDone:
+		t.Fatalf("Server.Close returned before reaching project store close boundary: %v", err)
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for Server.Close to reach project store close boundary")
+	}
+	select {
+	case err := <-closeDone:
+		t.Fatalf("Server.Close completed while SQLite readTx was still held: %v", err)
+	default:
+	}
+
+	release()
+
+	select {
+	case err := <-accessDone:
+		if err != nil {
+			t.Fatalf("paused in-flight TaskAccess failed during close: %v", err)
+		}
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for paused TaskAccess to finish after release")
+	}
+	select {
+	case resp := <-checkDone:
+		if err := verifyCheckOK(resp); err != nil {
+			t.Fatalf("paused in-flight POST /check failed during close: %v", err)
+		}
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for paused POST /check to finish after release")
+	}
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Server.Close failed under concurrent TaskAccess/check: %v", err)
+		}
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for Server.Close to finish after releasing reads")
+	}
+
+	stopRacers.Store(true)
 	wg.Wait()
-	if accessOK.Load() == 0 || checkOK.Load() == 0 || badStatus.Load() != 0 {
-		t.Fatalf("concurrent close stats: accessOK=%d checkOK=%d badStatus=%d", accessOK.Load(), checkOK.Load(), badStatus.Load())
+	select {
+	case msg := <-racerErrs:
+		t.Fatal(msg)
+	default:
+	}
+
+	if _, err := s.TaskAccess(t.Context(), info.ID, created.TaskID); !api.IsCode(err, api.CodeNotReady) {
+		t.Fatalf("post-close TaskAccess = %v, want code %s", err, api.CodeNotReady)
+	}
+	if resp := callCheck(t.Context()); resp.code != http.StatusServiceUnavailable {
+		t.Fatalf("post-close POST /check status=%d body=%q, want %d", resp.code, resp.body, http.StatusServiceUnavailable)
 	}
 }

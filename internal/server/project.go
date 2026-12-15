@@ -38,14 +38,14 @@ type project struct {
 	releaseRemarks                                  func()
 	residualActivation                              string
 	receiptReadFault                                func(string) error
-	recoverySettle                                  bool
-	recoveryLeasePending                            bool
+	recoverySettle, recoveryLeasePending            bool
 	startupLeaseFloor                               time.Time
 	policy                                          atomic.Pointer[api.ProjectPolicy]
 	bindingBroken                                   bool
 	bindingRevision                                 uint64
-	bindingFaultHook                                func(string)
-	policyFaultHook                                 func(stage string)
+	bindingFaultHook, policyFaultHook               func(string)
+	readTxHook                                      func(context.Context)
+	closeStoreHook                                  func()
 	openOrders                                      map[string]api.StartOrder
 }
 

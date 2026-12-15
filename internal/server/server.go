@@ -313,6 +313,9 @@ func (s *Server) close() error {
 	s.sweepWorkers.Wait()
 	for _, p := range projects {
 		p.mu.Lock()
+		if p.closeStoreHook != nil {
+			p.closeStoreHook()
+		}
 		p.storeMu.Lock()
 		if p.store != nil {
 			err = errors.Join(err, p.store.Close())
