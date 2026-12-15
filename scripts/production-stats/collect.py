@@ -1,31 +1,31 @@
 #!/usr/bin/env python3
-"""Collect read-only facts from the done cards of one or more Kander boards.
-
-Usage:
-    python3 -I collect.py --out board.json [--cutoff YYYYMMDD] NAME=PROJECT_ROOT...
-    python3 -I collect.py --out board.json [--cutoff YYYYMMDD] --server [DATA_DIR] [--project NAME]...
-
-v1 boards: each PROJECT_ROOT must contain `kanban/done/`.
-
-v2 boards: `--server` reads the data directory of a kander server (default
-`~/.local/share/kander-server`). It finds every project in `projects.json` and
-reads `projects/<name>-<id>/board/done/`; `--project` keeps only the named
-projects. It reads the files directly and never calls the server, so it can
-run while the server runs.
-
-The output JSON holds, per project, the cards, review runs (deduplicated by
-run ID), review batches (deduplicated by batch ID), and the latest disposition
-record of each finding.
-"""
 import argparse
 import datetime
 import glob
 import json
 import os
+import pathlib
 import re
+import sqlite3
 import sys
 
-# Card header keys, including the Chinese keys of older cards.
+DESCRIPTION = (
+    "Collect read-only facts from the done cards of one or more Kander boards.\n\n"
+    "Usage:\n"
+    "    python3 -I collect.py --out board.json [--cutoff YYYYMMDD] NAME=PROJECT_ROOT...\n"
+    "    python3 -I collect.py --out board.json [--cutoff YYYYMMDD] --server [DATA_DIR] [--project NAME]...\n\n"
+    "v1 boards: each PROJECT_ROOT must contain kanban/done/.\n\n"
+    "v2 boards: --server reads the data directory of a kander server (default\n"
+    "~/.local/share/kander-server). It finds every project in projects.json and\n"
+    "reads projects/<name>-<id>/project.sqlite read-only (falling back to\n"
+    "projects/<name>-<id>/board/done/); --project keeps only the named projects.\n"
+    "It reads the files directly and never calls the server, so it can run while\n"
+    "the server runs.\n\n"
+    "The output JSON holds, per project, the cards, review runs (deduplicated by\n"
+    "run ID), review batches (deduplicated by batch ID), and the latest disposition\n"
+    "record of each finding."
+)
+
 KEYS = {
     "OWNER": "owner", "负责人": "owner",
     "SESSION": "session", "会话": "session",
@@ -39,18 +39,31 @@ AGENTS = ["claude", "codex", "grok", "cursor", "pi", "devin", "opencode", "kimi"
 HEADER = re.compile(r"^- ([^:\s][^:]*?):\s*(.*)$")
 FINDINGS = re.compile(r"```kander-findings\s*\n(.*?)\n```", re.S)
 TIME = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})")
+SIDECAR_RE = re.compile(r"^reviews/([^/]+)/sidecar\.json$")
+DISP_RE = re.compile(r"^reviews/([^/]+)/dispositions/([^/]+)\.json$")
+BATCH_DISP_RE = re.compile(r"^reviews/batches/([^/]+)/disposition\.json$")
+
+
+def decode_text(raw):
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace")
+    return raw
+
+
+def parse_header_text(text):
+    header = {}
+    for i, line in enumerate(text.splitlines()):
+        if i > 60 or (line.startswith("## ") and header):
+            break
+        m = HEADER.match(line.rstrip("\r\n"))
+        if m and m.group(1) in KEYS and KEYS[m.group(1)] not in header:
+            header[KEYS[m.group(1)]] = m.group(2).strip()
+    return header
 
 
 def parse_header(path):
-    header = {}
     with open(path, encoding="utf-8", errors="replace") as f:
-        for i, line in enumerate(f):
-            if i > 60 or (line.startswith("## ") and header):
-                break
-            m = HEADER.match(line.rstrip("\n"))
-            if m and m.group(1) in KEYS and KEYS[m.group(1)] not in header:
-                header[KEYS[m.group(1)]] = m.group(2).strip()
-    return header
+        return parse_header_text(f.read())
 
 
 def normalize_owner(value):
@@ -68,6 +81,13 @@ def parse_time(value):
     return datetime.datetime.strptime(m.group(1) + " " + m.group(2), "%Y-%m-%d %H:%M")
 
 
+def parse_json_text(raw):
+    try:
+        return json.loads(decode_text(raw))
+    except (TypeError, ValueError):
+        return None
+
+
 def load_json(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -76,13 +96,8 @@ def load_json(path):
         return None
 
 
-def parse_findings(report):
-    """Return the must-fix and non-blocking IDs of the report's kander-findings block."""
-    try:
-        with open(report, encoding="utf-8", errors="replace") as f:
-            blocks = FINDINGS.findall(f.read())
-    except OSError:
-        return None
+def parse_findings_text(text):
+    blocks = FINDINGS.findall(text)
     if not blocks:
         return None
     try:
@@ -98,9 +113,40 @@ def parse_findings(report):
     }
 
 
+def parse_findings(report):
+    try:
+        with open(report, encoding="utf-8", errors="replace") as f:
+            return parse_findings_text(f.read())
+    except OSError:
+        return None
+
+
+def record_card(cards, task_id, h, has_plan):
+    started, finished = parse_time(h.get("started")), parse_time(h.get("finished"))
+    session = (h.get("session") or "").split()
+    cards[task_id] = {
+        "date": task_id[:8], "owner": normalize_owner(h.get("owner")),
+        "size": (h.get("size") or "").lower(),
+        "session_agent": session[0] if session else "",
+        "session_id": session[1] if len(session) > 1 else "",
+        "has_plan": has_plan,
+        "models": h.get("models") or "",
+        "minutes": (finished - started).total_seconds() / 60 if started and finished and finished >= started else None,
+    }
+
+
+def merge_disposition(dispositions, run_id, r):
+    if not r:
+        return
+    key = "|".join([r.get("run_id") or run_id, r.get("finding_id") or "", r.get("task_id") or ""])
+    old = dispositions.get(key)
+    if old is None or (r.get("recorded_at") or "") > (old.get("recorded_at") or ""):
+        dispositions[key] = {k: r.get(k) for k in ("run_id", "finding_id", "task_id", "status", "recorded_at")}
+
+
 def collect_card_reviews(path, runs, batches, dispositions):
     reviews = os.path.join(path, "reviews")
-    for sidecar in glob.glob(os.path.join(reviews, "*", "sidecar.json")):
+    for sidecar in sorted(glob.glob(os.path.join(reviews, "*", "sidecar.json"))):
         d = load_json(sidecar)
         if not d or not d.get("run_id"):
             continue
@@ -116,24 +162,63 @@ def collect_card_reviews(path, runs, batches, dispositions):
                 "findings": parse_findings(os.path.join(run_dir, "report.md")),
                 "items": assignment.get("items") or {},
             }
-        for record_path in glob.glob(os.path.join(run_dir, "dispositions", "*.json")):
-            r = load_json(record_path)
-            if not r:
-                continue
-            key = "|".join([r.get("run_id") or run_id, r.get("finding_id") or "", r.get("task_id") or ""])
-            old = dispositions.get(key)
-            if old is None or (r.get("recorded_at") or "") > (old.get("recorded_at") or ""):
-                dispositions[key] = {k: r.get(k) for k in ("run_id", "finding_id", "task_id", "status", "recorded_at")}
-    for path in glob.glob(os.path.join(reviews, "batches", "*", "disposition.json")):
-        d = load_json(path)
+        for record_path in sorted(glob.glob(os.path.join(run_dir, "dispositions", "*.json"))):
+            merge_disposition(dispositions, run_id, load_json(record_path))
+    for batch_path in sorted(glob.glob(os.path.join(reviews, "batches", "*", "disposition.json"))):
+        d = load_json(batch_path)
         if d is None:
             continue
         batch = d.get("batch") or {}
-        batch_id = batch.get("batch_id") or os.path.basename(os.path.dirname(path))
+        batch_id = batch.get("batch_id") or os.path.basename(os.path.dirname(batch_path))
         batches.setdefault(batch_id, {"task_ids": batch.get("task_ids") or []})
 
 
-def collect_project(done, cutoff):
+def collect_card_reviews_docs(docs, runs, batches, dispositions):
+    sidecars = []
+    batch_disps = []
+    disps_by_run = {}
+    for p in sorted(docs):
+        m = SIDECAR_RE.match(p)
+        if m:
+            sidecars.append((p, m.group(1)))
+            continue
+        m = DISP_RE.match(p)
+        if m:
+            disps_by_run.setdefault(m.group(1), []).append(p)
+            continue
+        m = BATCH_DISP_RE.match(p)
+        if m:
+            batch_disps.append((p, m.group(1)))
+    for sidecar_path, run_dir_name in sidecars:
+        d = parse_json_text(docs[sidecar_path])
+        if not d or not d.get("run_id"):
+            continue
+        run_id = d["run_id"]
+        if run_id not in runs:
+            assign_raw = docs.get("reviews/" + run_dir_name + "/assignment.json")
+            assignment = (parse_json_text(assign_raw) if assign_raw is not None else None) or {}
+            report_raw = docs.get("reviews/" + run_dir_name + "/report.md")
+            findings = parse_findings_text(decode_text(report_raw)) if report_raw is not None else None
+            runs[run_id] = {
+                "batch": d.get("batch_id"), "role": d.get("role"), "reviewer": d.get("reviewer"),
+                "model": d.get("model") or "", "effort": d.get("effort") or "",
+                "commit": d.get("commit"), "task_ids": d.get("task_ids") or [],
+                "execution_status": d.get("execution_status"), "created": d.get("created_at"),
+                "findings": findings,
+                "items": assignment.get("items") or {},
+            }
+        for disp_path in disps_by_run.get(run_dir_name, []):
+            merge_disposition(dispositions, run_id, parse_json_text(docs[disp_path]))
+    for batch_path, batch_dir_name in batch_disps:
+        d = parse_json_text(docs[batch_path])
+        if d is None:
+            continue
+        batch = d.get("batch") or {}
+        batch_id = batch.get("batch_id") or batch_dir_name
+        batches.setdefault(batch_id, {"task_ids": batch.get("task_ids") or []})
+
+
+def collect_project_dir(done, cutoff):
     cards, runs, batches, dispositions = {}, {}, {}, {}
     for name in sorted(os.listdir(done)):
         if not re.match(r"\d{8}", name) or name[:8] > cutoff:
@@ -144,24 +229,53 @@ def collect_project(done, cutoff):
             continue
         task_id = name[:-3] if name.endswith(".md") else name
         h = parse_header(spec)
-        started, finished = parse_time(h.get("started")), parse_time(h.get("finished"))
-        session = (h.get("session") or "").split()
-        cards[task_id] = {
-            "date": name[:8], "owner": normalize_owner(h.get("owner")),
-            "size": (h.get("size") or "").lower(),
-            "session_agent": session[0] if session else "",
-            "session_id": session[1] if len(session) > 1 else "",
-            "has_plan": os.path.isfile(os.path.join(path, "reviews", "plan.json")),
-            "models": h.get("models") or "",
-            "minutes": (finished - started).total_seconds() / 60 if started and finished and finished >= started else None,
-        }
+        record_card(cards, task_id, h, os.path.isfile(os.path.join(path, "reviews", "plan.json")))
         if os.path.isdir(path):
             collect_card_reviews(path, runs, batches, dispositions)
     return {"cards": cards, "runs": runs, "batches": batches, "dispositions": list(dispositions.values())}
 
 
+def open_sqlite_readonly(db_path):
+    uri = pathlib.Path(db_path).resolve().as_uri() + "?mode=ro"
+    if not os.path.exists(db_path + "-wal") and not os.path.exists(db_path + "-journal"):
+        uri += "&immutable=1"
+    return sqlite3.connect(uri, uri=True)
+
+
+def collect_project_sqlite(db_path, cutoff):
+    cards, runs, batches, dispositions = {}, {}, {}, {}
+    conn = open_sqlite_readonly(db_path)
+    try:
+        cur = conn.cursor()
+        task_rows = cur.execute("SELECT task_id FROM tasks WHERE state = 'done' ORDER BY task_id").fetchall()
+        for (task_id,) in task_rows:
+            if not re.match(r"\d{8}", task_id) or task_id[:8] > cutoff:
+                continue
+            doc_rows = cur.execute("SELECT path, content FROM task_documents WHERE task_id = ? ORDER BY path", (task_id,)).fetchall()
+            docs = {p: c for p, c in doc_rows}
+            spec_raw = docs.get("spec.md")
+            if spec_raw is None:
+                continue
+            h = parse_header_text(decode_text(spec_raw))
+            record_card(cards, task_id, h, "reviews/plan.json" in docs)
+            collect_card_reviews_docs(docs, runs, batches, dispositions)
+    finally:
+        conn.close()
+    return {"cards": cards, "runs": runs, "batches": batches, "dispositions": list(dispositions.values())}
+
+
+def collect_project(source, cutoff):
+    if isinstance(source, tuple):
+        kind, path = source
+        if kind == "sqlite":
+            return collect_project_sqlite(path, cutoff)
+        return collect_project_dir(path, cutoff)
+    if os.path.isfile(source):
+        return collect_project_sqlite(source, cutoff)
+    return collect_project_dir(source, cutoff)
+
+
 def server_projects(data_dir, names):
-    """Return (name, done directory) for each project of a kander server data directory."""
     index = load_json(os.path.join(data_dir, "projects.json"))
     if not index or not isinstance(index.get("projects"), list):
         sys.exit("no projects.json in the kander server data directory: " + data_dir)
@@ -170,14 +284,21 @@ def server_projects(data_dir, names):
     for project in index["projects"]:
         name, pid = project.get("name") or "", project.get("id") or ""
         suffix = pid[2:] if pid.startswith("p-") else pid
+        db = os.path.join(projects, name + "-" + suffix, "project.sqlite")
+        if os.path.isfile(db):
+            found[name] = ("sqlite", db)
+            continue
+        db_matches = glob.glob(os.path.join(projects, "*-" + suffix, "project.sqlite"))
+        if len(db_matches) == 1:
+            found[name] = ("sqlite", db_matches[0])
+            continue
         board = os.path.join(projects, name + "-" + suffix, "board")
         if not os.path.isdir(board):
-            # The directory is named <name>-<id without p->; match the ID alone if the name moved.
             matches = glob.glob(os.path.join(projects, "*-" + suffix, "board"))
             if len(matches) != 1:
-                sys.exit("no board directory for project %s (%s)" % (name, pid))
+                sys.exit("no board directory or project.sqlite for project %s (%s)" % (name, pid))
             board = matches[0]
-        found[name] = os.path.join(board, "done")
+        found[name] = ("dir", os.path.join(board, "done"))
     missing = [n for n in names if n not in found]
     if missing:
         sys.exit("unknown project: " + ", ".join(missing) + " (known: " + ", ".join(sorted(found)) + ")")
@@ -185,19 +306,18 @@ def server_projects(data_dir, names):
 
 
 def v1_projects(specs):
-    """Return (name, done directory) for each NAME=PROJECT_ROOT argument."""
     out = []
     for spec in specs:
         name, sep, root = spec.partition("=")
         done = os.path.join(os.path.expanduser(root), "kanban", "done")
         if not sep or not os.path.isdir(done):
             sys.exit("not a NAME=PROJECT_ROOT with kanban/done/: " + spec)
-        out.append((name, done))
+        out.append((name, ("dir", done)))
     return out
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True)
     parser.add_argument("--cutoff", default="99999999", help="last card ID date to include, YYYYMMDD")
     parser.add_argument("--server", nargs="?", const=DEFAULT_SERVER, metavar="DATA_DIR",
@@ -217,8 +337,8 @@ def main():
     else:
         boards = v1_projects(args.projects)
     data = {"cutoff": args.cutoff, "projects": {}}
-    for name, done in boards:
-        data["projects"][name] = collect_project(done, args.cutoff)
+    for name, source in boards:
+        data["projects"][name] = collect_project(source, args.cutoff)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     for name, p in data["projects"].items():
