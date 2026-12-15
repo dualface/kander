@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -462,6 +463,263 @@ func TestSQLiteCoordinatorConsumesSettledDispatchAndBlocksMismatchedDelivery(t *
 		m := cpOK.Members[taskID]
 		if m.Blocked != nil || m.DeliveryCommit != roundSHA || m.DispatchSeq != 1 || len(m.ReleasedDispatches) != 1 {
 			t.Fatalf("expected settled dispatch consumed with roundSHA, got %+v", m)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+}
+
+func TestSQLiteDispatchCompletionGateAndReconcileReceiptValidation(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenMemory()
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Date(2026, 12, 15, 17, 30, 0, 0, time.UTC)
+	store.WithClock(func() time.Time { return now })
+
+	groupID := "20261215-disp-gate-group"
+	taskID := "20261215-disp-gate-task"
+	baseSHA := strings.Repeat("1", 40)
+	validSHA := strings.Repeat("2", 40)
+
+	err = store.Write(ctx, func(tx *Tx) error {
+		if err := tx.PutTaskRaw(taskID, "todo", 1, "op-1", true, testCardSpec("Dispatch Gate", groupID), "null"); err != nil {
+			return err
+		}
+		cp, err := tx.ClaimCoordinator(CoordinatorClaim{
+			GroupID: groupID,
+			Owner:   "coord",
+			Token:   "tok-dg",
+			Basis:   "claim",
+			Members: []string{taskID},
+		})
+		if err != nil {
+			return err
+		}
+		_, rec, err := tx.BeginTaskStart(taskID, TaskStartInput{Owner: "agent-1", Session: "s1", Window: "w1"})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ConfirmTaskStart(taskID, rec.ID, "w1", nil); err != nil {
+			return err
+		}
+		if _, err := tx.RecordExecutionBranch(taskID, "kander-task/p/dg/g1"); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "review", MoveOptions{}); err != nil {
+			return err
+		}
+		disp, err := tx.PrepareDispatch(DispatchInput{
+			ID:      "disp-gate-1",
+			TaskID:  taskID,
+			Kind:    "sync",
+			Message: "sync gate",
+			Base:    baseSHA,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "working", MoveOptions{Authorization: disp.Authorization}); err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "review", MoveOptions{Authorization: disp.Authorization, DeliveryCommit: "not-a-sha"}); err == nil {
+			t.Fatal("expected malformed delivery_commit rejected by MoveTask completion gate")
+		}
+		if _, err := tx.MoveTask(taskID, "review", MoveOptions{Authorization: disp.Authorization}); err == nil {
+			t.Fatal("expected empty delivery_commit rejected by MoveTask completion gate")
+		}
+		if _, err := tx.MoveTask(taskID, "review", MoveOptions{
+			Authorization:  disp.Authorization,
+			DeliveryCommit: validSHA,
+			Disposition:    &ArtifactReference{TaskID: taskID, Path: "reviews/r1/dispositions/missing.json"},
+		}); err == nil {
+			t.Fatal("expected missing disposition document rejected by MoveTask completion gate")
+		}
+		if _, err := tx.MoveTask(taskID, "review", MoveOptions{Authorization: disp.Authorization, DeliveryCommit: validSHA}); err != nil {
+			return err
+		}
+		dDone, err := tx.ReadDispatch(taskID, disp.Input.ID)
+		if err != nil {
+			return err
+		}
+		dSettled, err := tx.SettleDispatch(taskID, disp.Input.ID, dDone.Revision)
+		if err != nil {
+			return err
+		}
+		sUnbound, err := tx.Snapshot(taskID)
+		if err != nil {
+			return err
+		}
+
+		tampered := dSettled
+		badReceipt := *tampered.Completed
+		badReceipt.DeliveryCommit = "not-a-sha"
+		tampered.Completed = &badReceipt
+		badReceiptRaw, _ := json.Marshal(badReceipt)
+		if err := tx.PutDocumentNoBump(taskID, dispatchPath(disp.Input.ID, "completed-1"), append(badReceiptRaw, '\n')); err != nil {
+			return err
+		}
+		if err := tx.putDispatchTx(tampered); err != nil {
+			return err
+		}
+		cpTampered, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
+			GroupID:          groupID,
+			ExpectedRevision: cp.Revision,
+			Authority:        cp.Authority,
+			Members: map[string]CoordinatorObservation{
+				taskID: {Revision: sUnbound.Revision},
+			},
+		}, nil)
+		if err != nil {
+			return err
+		}
+		if cpTampered.Members[taskID].Blocked == nil || cpTampered.Members[taskID].DeliveryCommit != "" || cpTampered.Members[taskID].DispatchSeq != 0 {
+			t.Fatalf("expected tampered completed receipt blocked without advancing checkpoint, got %+v", cpTampered.Members[taskID])
+		}
+
+		goodReceiptRaw, _ := json.Marshal(*dSettled.Completed)
+		if err := tx.PutDocumentNoBump(taskID, dispatchPath(disp.Input.ID, "completed-1"), append(goodReceiptRaw, '\n')); err != nil {
+			return err
+		}
+		if err := tx.putDispatchTx(dSettled); err != nil {
+			return err
+		}
+		if err := tx.PutDocumentNoBump(taskID, dispatchPath(disp.Input.ID, "settlement"), []byte("{\"corrupt\":true}\n")); err != nil {
+			return err
+		}
+		cpBadSettle, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
+			GroupID:          groupID,
+			ExpectedRevision: cpTampered.Revision,
+			Authority:        cpTampered.Authority,
+			Members: map[string]CoordinatorObservation{
+				taskID: {Revision: sUnbound.Revision},
+			},
+		}, nil)
+		if err != nil {
+			return err
+		}
+		if cpBadSettle.Members[taskID].Blocked == nil || cpBadSettle.Members[taskID].DispatchSeq != 0 {
+			t.Fatalf("expected corrupted settlement original blocked, got %+v", cpBadSettle.Members[taskID])
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+}
+
+func TestSQLiteSelfExecutedGroupRedeliveryInSameCycleUsesGitVerifier(t *testing.T) {
+	ctx := t.Context()
+	store, err := OpenMemory()
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+	store.WithClock(func() time.Time { return now })
+
+	groupID := "20261215-self-exec-group"
+	taskID := "20261215-self-exec-task"
+	shaA := strings.Repeat("a", 40)
+	shaB := strings.Repeat("b", 40)
+	shaC := strings.Repeat("c", 40)
+
+	err = store.Write(ctx, func(tx *Tx) error {
+		if err := tx.PutTaskRaw(taskID, "todo", 1, "op-1", true, testCardSpec("Self Executed", groupID), "null"); err != nil {
+			return err
+		}
+		cp, err := tx.ClaimCoordinator(CoordinatorClaim{
+			GroupID: groupID,
+			Owner:   "self-agent",
+			Token:   "tok-se",
+			Basis:   "claim",
+			Members: []string{taskID},
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.MoveTask(taskID, "working", MoveOptions{Owner: "self-agent"}); err != nil {
+			return err
+		}
+		if _, err := tx.RecordExecutionBranch(taskID, "kander-task/p/se/g1"); err != nil {
+			return err
+		}
+		sRev1, err := tx.MoveTask(taskID, "review", MoveOptions{})
+		if err != nil {
+			return err
+		}
+
+		var verified []string
+		verify := func(_ context.Context, facts CoordinatorGitFacts) error {
+			if facts.Delivery == nil {
+				return coordinatorError("missing delivery")
+			}
+			verified = append(verified, facts.Delivery.Commit)
+			if facts.Delivery.Commit == shaC {
+				return coordinatorError("git rejected shaC")
+			}
+			return nil
+		}
+
+		cp1, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
+			GroupID:          groupID,
+			ExpectedRevision: cp.Revision,
+			Authority:        cp.Authority,
+			Members: map[string]CoordinatorObservation{
+				taskID: {Revision: sRev1.Revision, DeliveryCommit: shaA},
+			},
+		}, verify)
+		if err != nil {
+			return err
+		}
+		if cp1.Members[taskID].Blocked != nil || cp1.Members[taskID].DeliveryCommit != shaA {
+			t.Fatalf("expected first unbound delivery A recorded, got %+v", cp1.Members[taskID])
+		}
+
+		if _, err := tx.MoveTask(taskID, "working", MoveOptions{}); err != nil {
+			return err
+		}
+		sRev2, err := tx.MoveTask(taskID, "review", MoveOptions{})
+		if err != nil {
+			return err
+		}
+		cp2, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
+			GroupID:          groupID,
+			ExpectedRevision: cp1.Revision,
+			Authority:        cp1.Authority,
+			Members: map[string]CoordinatorObservation{
+				taskID: {Revision: sRev2.Revision, DeliveryCommit: shaB},
+			},
+		}, verify)
+		if err != nil {
+			return err
+		}
+		if cp2.Members[taskID].Blocked != nil || cp2.Members[taskID].DeliveryCommit != shaB {
+			t.Fatalf("expected same-cycle unbound redelivery B verified and recorded, got %+v", cp2.Members[taskID])
+		}
+
+		cp3, err := tx.ReconcileCoordinator(ctx, CoordinatorReconcile{
+			GroupID:          groupID,
+			ExpectedRevision: cp2.Revision,
+			Authority:        cp2.Authority,
+			Members: map[string]CoordinatorObservation{
+				taskID: {Revision: sRev2.Revision, DeliveryCommit: shaC},
+			},
+		}, verify)
+		if err != nil {
+			return err
+		}
+		if cp3.Members[taskID].Blocked == nil || cp3.Members[taskID].DeliveryCommit != shaB {
+			t.Fatalf("expected rejected redelivery C blocked while keeping B, got %+v", cp3.Members[taskID])
+		}
+		if len(verified) != 3 || verified[0] != shaA || verified[1] != shaB || verified[2] != shaC {
+			t.Fatalf("expected Git verifier invoked for A, B, C, got %v", verified)
 		}
 		return nil
 	})

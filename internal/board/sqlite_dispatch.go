@@ -2,12 +2,17 @@ package board
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/dualface/kander/v2/internal/statemachine/completionevidence"
+	"github.com/dualface/kander/v2/internal/statemachine/coordinatorevidence"
 	dispatchkernel "github.com/dualface/kander/v2/internal/statemachine/dispatch"
+	"github.com/dualface/kander/v2/internal/workflow"
 )
 
 func (r *ReadTx) ReadDispatch(taskID, dispatchID string) (Dispatch, error) {
@@ -29,10 +34,229 @@ func (r *ReadTx) ReadDispatch(taskID, dispatchID string) (Dispatch, error) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return Dispatch{}, dispatchError(dispatchID)
 	}
-	if d.Input.TaskID != id || d.Input.ID != dispatchID {
+	intentRaw, found, err := r.ReadDocument(id, dispatchPath(dispatchID, "intent"))
+	if err != nil {
+		return Dispatch{}, err
+	}
+	if !found {
 		return Dispatch{}, dispatchError(dispatchID)
 	}
+	var original Dispatch
+	if err := json.Unmarshal(intentRaw, &original); err != nil {
+		return Dispatch{}, dispatchError(dispatchID)
+	}
+	if !workflow.CoordinatorAllows(coordinatorevidence.DispatchSchema{
+		Legacy:  d.Schema == 1,
+		Current: d.Schema == dispatchSchema,
+		Cycle:   d.Cycle != "",
+	}) || !workflow.CoordinatorAllows(coordinatorevidence.DispatchSubject{
+		SameCycle: original.Cycle == d.Cycle,
+		Previous:  original.PreviousID == d.PreviousID,
+		Member:    d.Input.TaskID == id,
+		Round:     d.Input.ID == dispatchID,
+		Input:     validateDispatchInput(d.Input) == nil,
+	}) || !workflow.CoordinatorAllows(coordinatorevidence.ImmutableIntent{
+		Hash:         d.MessageHash == messageHash(d.Input.Message),
+		Input:        reflect.DeepEqual(original.Input, d.Input),
+		OriginalHash: original.MessageHash == d.MessageHash,
+	}) || !workflow.CoordinatorAllows(coordinatorevidence.RoundGrant{
+		Round:    d.Authorization.DispatchID == dispatchID,
+		Epoch:    d.Authorization.Epoch != 0,
+		Revision: d.Revision != 0,
+		Created:  !d.Input.CreatedAt.IsZero(),
+		Deadline: d.Input.ConfirmBy.After(d.Input.CreatedAt),
+	}) {
+		return Dispatch{}, dispatchError(dispatchID)
+	}
+	switch d.State {
+	case DispatchPrepared, DispatchUnknown, DispatchAccepted, DispatchCompleted, DispatchFailed, DispatchCancelled:
+	default:
+		return Dispatch{}, dispatchError(dispatchID)
+	}
+	for name, receipt := range map[string]*DispatchReceipt{"accepted": d.Accepted, "completed": d.Completed} {
+		if receipt == nil {
+			continue
+		}
+		receiptRaw, found, err := r.ReadDocument(id, dispatchPath(dispatchID, name+"-"+strconv.FormatUint(d.Authorization.Epoch, 10)))
+		if err != nil {
+			return Dispatch{}, err
+		}
+		if !found {
+			return Dispatch{}, dispatchError(dispatchID)
+		}
+		var stored DispatchReceipt
+		if json.Unmarshal(receiptRaw, &stored) != nil || !reflect.DeepEqual(stored, *receipt) {
+			return Dispatch{}, dispatchError(dispatchID)
+		}
+	}
+	if !workflow.CoordinatorAllows(coordinatorevidence.StateReceipts{
+		Accepted:         d.State == DispatchAccepted,
+		Completed:        d.State == DispatchCompleted,
+		AcceptedReceipt:  d.Accepted != nil,
+		CompletedReceipt: d.Completed != nil,
+	}) {
+		return Dispatch{}, dispatchError(dispatchID)
+	}
+	if err := r.validateDispatchExecutionTx(d); err != nil {
+		return Dispatch{}, err
+	}
+	if err := r.validateWrapUpAuthorityTx(d); err != nil {
+		return Dispatch{}, err
+	}
+	if err := r.validateDispatchReleaseTx(d); err != nil {
+		return Dispatch{}, err
+	}
+	if err := r.validateDispatchSettlementTx(d); err != nil {
+		return Dispatch{}, err
+	}
 	return d, nil
+}
+
+func (r *ReadTx) validateDispatchExecutionTx(d Dispatch) error {
+	e := d.Execution
+	if e == nil {
+		return nil
+	}
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExecutionDeadline{
+		WrapGrant: d.WrapUpAuthority != nil,
+		SameEpoch: e.Epoch == d.Authorization.Epoch,
+		Issued:    !e.IssuedAt.IsZero(),
+		Deadline:  e.ConfirmBy.After(e.IssuedAt),
+	}) {
+		return dispatchEvidenceError("execution deadline binding")
+	}
+	raw, found, err := r.ReadDocument(d.Input.TaskID, dispatchPath(d.Input.ID, "execution-"+strconv.FormatUint(e.Epoch, 10)))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return dispatchEvidenceError("execution original mismatch")
+	}
+	var original Dispatch
+	decoded := json.Unmarshal(raw, &original) == nil
+	if !workflow.CoordinatorAllows(coordinatorevidence.ExecutionOriginal{
+		Decoded:       decoded,
+		Authorization: original.Authorization == d.Authorization,
+		Input:         reflect.DeepEqual(original.Input, d.Input),
+		Execution:     reflect.DeepEqual(original.Execution, e),
+	}) {
+		return dispatchEvidenceError("execution original mismatch")
+	}
+	return nil
+}
+
+func (r *ReadTx) validateWrapUpAuthorityTx(d Dispatch) error {
+	a := d.WrapUpAuthority
+	if a == nil {
+		return nil
+	}
+	if !workflow.CompletionAllows(completionevidence.AuthorityRound{
+		Wrap:  d.Input.Kind == "wrap-up",
+		Epoch: a.Epoch == d.Authorization.Epoch,
+		Round: a.Previous.DispatchID == d.Input.ID,
+		Room:  a.Previous.Epoch != ^uint64(0),
+		Next:  a.Previous.Epoch+1 == a.Epoch,
+	}) || !workflow.CompletionAllows(completionevidence.AuthorityStamp{
+		Author:    a.Author != "",
+		Reason:    a.Reason != "",
+		Issued:    !a.IssuedAt.IsZero(),
+		ConfirmBy: a.ConfirmBy.After(a.IssuedAt),
+	}) {
+		return dispatchEvidenceError("wrap-up authority binding")
+	}
+	raw, found, err := r.ReadDocument(d.Input.TaskID, dispatchPath(d.Input.ID, "wrap-up-authority-"+strconv.FormatUint(a.Epoch, 10)))
+	if err != nil {
+		return err
+	}
+	if !found || string(raw) != reviewJSON(a) {
+		return dispatchEvidenceError("wrap-up authority original mismatch")
+	}
+	prevRaw, found, err := r.ReadDocument(d.Input.TaskID, dispatchPath(d.Input.ID, "execution-"+strconv.FormatUint(a.Previous.Epoch, 10)))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return dispatchEvidenceError("isolated epoch original mismatch")
+	}
+	var previous Dispatch
+	decoded := json.Unmarshal(prevRaw, &previous) == nil
+	if !workflow.CompletionAllows(completionevidence.EpochRecord{
+		Decoded:       decoded,
+		Authorization: previous.Authorization == a.Previous,
+		Input:         reflect.DeepEqual(previous.Input, d.Input),
+	}) {
+		return dispatchEvidenceError("isolated epoch original mismatch")
+	}
+	return nil
+}
+
+func (r *ReadTx) validateDispatchReleaseTx(d Dispatch) error {
+	rel := d.Release
+	if rel == nil {
+		return nil
+	}
+	t := rel.Termination
+	if d.Cycle != "" && rel.Cycle != d.Cycle || (d.State != DispatchFailed && d.State != DispatchCancelled) || t.State != d.State || t.Authorization != d.Authorization || t.Reason != d.Reason || rel.Cycle == "" || rel.CardRevision == 0 || rel.At == "" || (!rel.Legacy && (t.Revision != d.Revision || t.Decision != rel.Decision)) || (rel.Legacy && (strings.TrimSpace(rel.Decision) == "" || t.Revision+1 != d.Revision)) {
+		return dispatchError(d.Input.ID)
+	}
+	raw, found, err := r.ReadDocument(d.Input.TaskID, dispatchPath(d.Input.ID, "release"))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return dispatchError(d.Input.ID)
+	}
+	var stored DispatchRelease
+	if DecodeReviewJSON(raw, &stored) != nil || !reflect.DeepEqual(stored, *rel) {
+		return dispatchError(d.Input.ID)
+	}
+	if !rel.Legacy {
+		termRaw, found, err := r.ReadDocument(d.Input.TaskID, dispatchPath(d.Input.ID, "termination"))
+		if err != nil {
+			return err
+		}
+		if !found {
+			return dispatchError(d.Input.ID)
+		}
+		var original DispatchTermination
+		if DecodeReviewJSON(termRaw, &original) != nil || original != t {
+			return dispatchError(d.Input.ID)
+		}
+	}
+	return nil
+}
+
+func (r *ReadTx) validateDispatchSettlementTx(d Dispatch) error {
+	s := d.Settlement
+	if s == nil {
+		return nil
+	}
+	if d.State != DispatchCompleted || s.Authorization != d.Authorization || s.Cycle == "" || d.Cycle != "" && s.Cycle != d.Cycle || s.CardRevision == 0 || s.At == "" {
+		return dispatchError(d.Input.ID)
+	}
+	raw, found, err := r.ReadDocument(d.Input.TaskID, dispatchPath(d.Input.ID, "settlement"))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return dispatchError(d.Input.ID)
+	}
+	var stored DispatchSettlement
+	if DecodeReviewJSON(raw, &stored) != nil || !reflect.DeepEqual(stored, *s) {
+		return dispatchError(d.Input.ID)
+	}
+	return nil
+}
+
+func (r *ReadTx) verifyCardReleaseTx(s Snapshot, rel DispatchRelease) error {
+	d, err := r.ReadDispatch(s.Entry.TaskID, rel.Termination.Authorization.DispatchID)
+	if err != nil {
+		return err
+	}
+	if d.Release == nil || !reflect.DeepEqual(*d.Release, rel) || rel.CardRevision > s.Revision {
+		return dispatchError(d.Input.ID)
+	}
+	return nil
 }
 
 func (r *ReadTx) ListDispatches(taskID string) ([]Dispatch, error) {
@@ -44,26 +268,29 @@ func (r *ReadTx) ListDispatches(taskID string) ([]Dispatch, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Dispatch
+	seen := map[string]bool{}
+	var ids []string
 	for _, p := range docs {
-		if !strings.HasPrefix(p, "dispatches/") || !strings.HasSuffix(p, "/state.json") {
+		if !strings.HasPrefix(p, "dispatches/") {
 			continue
 		}
-		raw, found, err := r.ReadDocument(id, p)
-		if err != nil || !found {
+		rest := strings.TrimPrefix(p, "dispatches/")
+		dispID, _, ok := strings.Cut(rest, "/")
+		if !ok || dispID == "" || seen[dispID] {
 			continue
 		}
-		var d Dispatch
-		if json.Unmarshal(raw, &d) != nil {
-			continue
-		}
-		if d.Input.TaskID == id {
-			out = append(out, d)
-		}
+		seen[dispID] = true
+		ids = append(ids, dispID)
 	}
-	slices.SortFunc(out, func(a, b Dispatch) int {
-		return strings.Compare(a.Input.ID, b.Input.ID)
-	})
+	slices.Sort(ids)
+	out := make([]Dispatch, 0, len(ids))
+	for _, dispID := range ids {
+		d, err := r.ReadDispatch(id, dispID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
 	return out, nil
 }
 
@@ -275,62 +502,124 @@ func (tx *Tx) BeginDispatchAttempt(taskID, dispatchID string, expectedRevision u
 	return d, nil
 }
 
+func (tx *Tx) dispatchBeforeTx(d Dispatch) bool {
+	return tx.now.Before(d.AcceptBefore())
+}
+
 func (tx *Tx) EndDispatch(taskID, dispatchID string, expectedRevision uint64, state DispatchState, reason, decision string) (Dispatch, error) {
+	if (state != DispatchFailed && state != DispatchCancelled) || strings.TrimSpace(reason) == "" || !utf8.ValidString(reason) || !utf8.ValidString(decision) {
+		return Dispatch{}, dispatchError(dispatchID)
+	}
 	d, err := tx.ReadDispatch(taskID, dispatchID)
 	if err != nil {
 		return Dispatch{}, err
-	}
-	if d.Revision != expectedRevision {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if state != DispatchFailed && state != DispatchCancelled {
-		return Dispatch{}, dispatchError(string(state))
-	}
-	if !DispatchInProgress(d.State) {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if d.State == DispatchAccepted && strings.TrimSpace(decision) == "" {
-		return Dispatch{}, dispatchError(dispatchID)
 	}
 	s, err := tx.Snapshot(taskID)
 	if err != nil {
 		return Dispatch{}, err
 	}
-	d.State = state
-	d.Reason = reason
-	term := DispatchTermination{
-		Authorization: d.Authorization,
-		State:         state,
-		Revision:      d.Revision + 1,
-		Reason:        reason,
-		Decision:      decision,
+	legacy := d.State == DispatchFailed || d.State == DispatchCancelled
+	decided := strings.TrimSpace(decision) != ""
+	v := projectDispatch(s, &d)
+	round, epoch := v.pair(d.Authorization)
+	end := func(cycle, decided, toFailed bool) dispatchkernel.End {
+		return dispatchkernel.End{
+			AuthRound: round,
+			AuthEpoch: epoch,
+			Cas:       d.Revision == expectedRevision,
+			Room:      d.Revision != ^uint64(0),
+			Cycle:     cycle,
+			Decided:   decided,
+			ToFailed:  toFailed,
+		}
 	}
-	d.Release = &DispatchRelease{
-		Termination:  term,
-		Cycle:        planCycle(s),
-		CardRevision: s.Revision,
-		Decision:     decision,
-		At:           tx.nowText(),
+	matching := state == DispatchFailed
+	if legacy {
+		matching = d.State == DispatchFailed
+	}
+	if !v.allows(v.state, end(true, true, matching)) {
+		return Dispatch{}, dispatchRefusal(dispatchID, d, s, expectedRevision)
+	}
+	cycleErr := requireDispatchCycle(d, s)
+	if !v.allows(v.state, end(cycleErr == nil, true, matching)) {
+		return Dispatch{}, cycleErr
+	}
+	next, ok := v.next(end(true, decided, state == DispatchFailed))
+	if !ok {
+		if d.State == DispatchAccepted {
+			return Dispatch{}, kanbanError("board.dispatch_end_decision_required", dispatchID)
+		}
+		return Dispatch{}, dispatchRefusal(dispatchID, d, s, expectedRevision)
+	}
+	terminal := DispatchTermination{
+		Authorization: d.Authorization,
+		State:         d.State,
+		Revision:      d.Revision,
+		Reason:        d.Reason,
 	}
 	d.Revision++
-	relRaw, err := json.MarshalIndent(d.Release, "", "  ")
-	if err != nil {
-		return Dispatch{}, err
+	if !legacy {
+		d.State, d.Reason = dispatchStates[next.Phase], reason
+		terminal = DispatchTermination{
+			Authorization: d.Authorization,
+			State:         state,
+			Revision:      d.Revision,
+			Reason:        reason,
+			Decision:      decision,
+		}
+		if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "termination"), []byte(reviewJSON(terminal))); err != nil {
+			return Dispatch{}, err
+		}
 	}
-	if err := tx.PutDocumentNoBump(taskID, dispatchPath(d.Input.ID, "release"), append(relRaw, '\n')); err != nil {
+	release := DispatchRelease{
+		Termination:  terminal,
+		Cycle:        planCycle(s),
+		CardRevision: s.Revision + 1,
+		Decision:     decision,
+		At:           tx.nowText(),
+		Legacy:       legacy,
+	}
+	d.Release = &release
+	if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "release"), []byte(reviewJSON(release))); err != nil {
 		return Dispatch{}, err
 	}
 	if err := tx.putDispatchTx(d); err != nil {
 		return Dispatch{}, err
 	}
-	if authFrom(s.Text) == d.Authorization {
-		cleared, err := clearDispatchBinding(s.Text)
-		if err != nil {
-			return Dispatch{}, err
-		}
-		if err := tx.PutDocument(taskID, "spec.md", []byte(cleared)); err != nil {
-			return Dispatch{}, err
-		}
+	cleared, err := clearDispatchBinding(s.Text)
+	if err != nil {
+		return Dispatch{}, err
+	}
+	cleared = appendLifecycleRecord(cleared, "DISPATCHES", lifecycleJSON(release))
+	if err := tx.PutDocument(s.Entry.TaskID, "spec.md", []byte(cleared)); err != nil {
+		return Dispatch{}, err
+	}
+	return d, nil
+}
+
+func (tx *Tx) stageDispatchSettlementTx(s Snapshot, d Dispatch, decision string) (Dispatch, error) {
+	if d.Completed == nil || !workflow.CoordinatorAllows(coordinatorevidence.CompletionRecord{
+		Commit: true,
+		Valid:  dispatchCommitPattern.MatchString(d.Completed.DeliveryCommit),
+		Review: d.Completed.State == "review",
+		Done:   d.Completed.State == "done",
+	}) {
+		return Dispatch{}, dispatchError(d.Input.ID)
+	}
+	settlement := DispatchSettlement{
+		Authorization: d.Authorization,
+		Cycle:         planCycle(s),
+		CardRevision:  s.Revision + 1,
+		Decision:      decision,
+		At:            tx.nowText(),
+	}
+	d.Settlement = &settlement
+	d.Revision++
+	if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "settlement"), []byte(reviewJSON(settlement))); err != nil {
+		return Dispatch{}, err
+	}
+	if err := tx.putDispatchTx(d); err != nil {
+		return Dispatch{}, err
 	}
 	return d, nil
 }
@@ -340,41 +629,37 @@ func (tx *Tx) SettleDispatch(taskID, dispatchID string, expectedRevision uint64)
 	if err != nil {
 		return Dispatch{}, err
 	}
-	if d.Revision != expectedRevision {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
-	if d.State != DispatchCompleted && d.State != DispatchFailed && d.State != DispatchCancelled {
-		return Dispatch{}, dispatchError(dispatchID)
-	}
 	s, err := tx.Snapshot(taskID)
 	if err != nil {
 		return Dispatch{}, err
 	}
-	d.Settlement = &DispatchSettlement{
-		Authorization: d.Authorization,
-		Cycle:         planCycle(s),
-		CardRevision:  s.Revision,
-		At:            tx.nowText(),
+	v := projectDispatch(s, &d)
+	round, epoch := v.pair(d.Authorization)
+	settle := dispatchkernel.Settle{
+		AuthRound: round,
+		AuthEpoch: epoch,
+		Cas:       d.Revision == expectedRevision,
+		Col:       kernelDispatchCol(s.Entry.State),
+		Cycle:     true,
 	}
-	d.Revision++
-	settlementRaw, err := json.MarshalIndent(d.Settlement, "", "  ")
+	if !v.allows(v.state, settle) {
+		return Dispatch{}, dispatchRefusal(dispatchID, d, s, expectedRevision)
+	}
+	cycleErr := requireDispatchCycle(d, s)
+	settle.Cycle = cycleErr == nil
+	if _, ok := v.next(settle); !ok {
+		return Dispatch{}, cycleErr
+	}
+	d, err = tx.stageDispatchSettlementTx(s, d, "")
 	if err != nil {
 		return Dispatch{}, err
 	}
-	if err := tx.PutDocumentNoBump(taskID, dispatchPath(d.Input.ID, "settlement"), append(settlementRaw, '\n')); err != nil {
+	cleared, err := clearDispatchBinding(s.Text)
+	if err != nil {
 		return Dispatch{}, err
 	}
-	if err := tx.putDispatchTx(d); err != nil {
+	if err := tx.PutDocument(s.Entry.TaskID, "spec.md", []byte(cleared)); err != nil {
 		return Dispatch{}, err
-	}
-	if authFrom(s.Text) == d.Authorization {
-		cleared, err := clearDispatchBinding(s.Text)
-		if err != nil {
-			return Dispatch{}, err
-		}
-		if err := tx.PutDocument(taskID, "spec.md", []byte(cleared)); err != nil {
-			return Dispatch{}, err
-		}
 	}
 	return d, nil
 }
@@ -389,6 +674,9 @@ func (tx *Tx) AuthorizeDispatchWrapUp(taskID, dispatchID string, auth WrapUpAuth
 	}
 	d.WrapUpAuthority = &auth
 	d.Revision++
+	if err := tx.PutDocumentNoBump(d.Input.TaskID, dispatchPath(d.Input.ID, "wrap-up-authority-"+strconv.FormatUint(auth.Epoch, 10)), []byte(reviewJSON(&auth))); err != nil {
+		return Dispatch{}, err
+	}
 	if err := tx.putDispatchTx(d); err != nil {
 		return Dispatch{}, err
 	}
@@ -449,7 +737,7 @@ func (tx *Tx) requireExecutionTx(s Snapshot, auth ExecutionAuthorization, author
 		return err
 	}
 	v = projectDispatch(s, &d)
-	if _, ok := v.next(dispatchkernel.Exec{AuthRound: round, AuthEpoch: epoch, Rec: d.Authorization == auth, Before: dispatchBefore(d), Author: authorWrite}); !ok {
+	if _, ok := v.next(dispatchkernel.Exec{AuthRound: round, AuthEpoch: epoch, Rec: d.Authorization == auth, Before: tx.dispatchBeforeTx(d), Author: authorWrite}); !ok {
 		return dispatchError(auth.DispatchID)
 	}
 	return nil
@@ -473,129 +761,172 @@ func (tx *Tx) validateWrapUpUpdateTx(s Snapshot, o UpdateOptions) error {
 	return nil
 }
 
-func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, options MoveOptions) (replayed, settled bool, err error) {
-	v := projectDispatch(s, nil)
-	if !v.state.Bound {
-		if options.Authorization != (ExecutionAuthorization{}) {
-			return false, false, dispatchError(options.Authorization.DispatchID)
+func (tx *Tx) stageDispatchMoveTx(s Snapshot, target string, o MoveOptions) (replayed, settled bool, err error) {
+	a := o.Authorization
+	if target == "archived" || target == "trash" {
+		settled, err = tx.stageDispatchTerminationTx(s, o)
+		return false, settled, err
+	}
+	if a.DispatchID != "" && (o.Reason != "" || o.Decision != "" || o.DuplicateOf != "" || target != "done" && o.Result != "" || target == "done" && o.Result != "completed") {
+		return false, false, dispatchError(a.DispatchID)
+	}
+	if authFrom(s.Text) == (ExecutionAuthorization{}) && a == (ExecutionAuthorization{}) {
+		if o.DeliveryCommit != "" || o.Disposition != nil {
+			return false, false, dispatchError(a.DispatchID)
 		}
 		return false, false, nil
 	}
-	d, err := tx.ReadDispatch(s.Entry.TaskID, v.binding.DispatchID)
+	v := projectDispatch(s, nil)
+	round, epoch := v.pair(a)
+	accept := func(rec, cycle, before bool) dispatchkernel.Accept {
+		return dispatchkernel.Accept{AuthRound: round, AuthEpoch: epoch, Rec: rec, Cycle: cycle, Before: before}
+	}
+	fence := v.state
+	fence.Phase = dispatchkernel.PhaseAccepted
+	if o.Owner != "" || !v.allows(fence, accept(true, true, true)) {
+		return false, false, dispatchError(a.DispatchID)
+	}
+	d, err := tx.ReadDispatch(s.Entry.TaskID, a.DispatchID)
 	if err != nil {
 		return false, false, err
 	}
 	v = projectDispatch(s, &d)
-	if options.Authorization == (ExecutionAuthorization{}) {
-		if target == "archived" || target == "trash" {
-			if d.State == DispatchCompleted {
-				d.Settlement = &DispatchSettlement{
-					Authorization: d.Authorization,
-					Cycle:         planCycle(s),
-					CardRevision:  s.Revision,
-					Decision:      options.Decision,
-					At:            tx.nowText(),
-				}
-				d.Revision++
-				raw, err := json.MarshalIndent(d.Settlement, "", "  ")
-				if err != nil {
-					return false, false, err
-				}
-				if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "settlement"), append(raw, '\n')); err != nil {
-					return false, false, err
-				}
-				if err := tx.putDispatchTx(d); err != nil {
-					return false, false, err
-				}
-				return false, true, nil
-			}
-			if DispatchInProgress(d.State) {
-				d.State = DispatchCancelled
-				d.Reason = options.Reason
-				d.Release = &DispatchRelease{
-					Termination: DispatchTermination{
-						Authorization: d.Authorization,
-						State:         DispatchCancelled,
-						Revision:      d.Revision + 1,
-						Reason:        options.Reason,
-						Decision:      options.Decision,
-					},
-					Cycle:        planCycle(s),
-					CardRevision: s.Revision,
-					Decision:     options.Decision,
-					At:           tx.nowText(),
-				}
-				d.Revision++
-				raw, err := json.MarshalIndent(d.Release, "", "  ")
-				if err != nil {
-					return false, false, err
-				}
-				if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "release"), append(raw, '\n')); err != nil {
-					return false, false, err
-				}
-				if err := tx.putDispatchTx(d); err != nil {
-					return false, false, err
-				}
-			}
-			return false, true, nil
-		}
-		if d.State == DispatchCompleted || d.State == DispatchFailed || d.State == DispatchCancelled {
-			if d.State == DispatchCompleted && d.Settlement == nil {
-				return false, false, dispatchError(d.Input.ID)
-			}
-			return false, true, nil
-		}
-		return false, false, dispatchError(d.Input.ID)
+	probe := v.permissive(a, dispatchkernel.PhaseAccepted, v.state.Kind)
+	if !v.allows(probe, accept(d.Authorization == a, true, true)) {
+		return false, false, dispatchError(a.DispatchID)
 	}
-	if options.Authorization != d.Authorization {
-		return false, false, dispatchError(options.Authorization.DispatchID)
+	cycleErr := requireDispatchCycle(d, s)
+	if !v.allows(probe, accept(true, cycleErr == nil, true)) {
+		return false, false, cycleErr
 	}
-	switch {
-	case target == "working" && (s.Entry.State == "review" || s.Entry.State == "working"):
-		if d.State == DispatchAccepted && s.Entry.State == "working" {
+	var name string
+	receipt := DispatchReceipt{
+		At:             tx.now,
+		CardRevision:   s.Revision + 1,
+		State:          target,
+		DeliveryCommit: o.DeliveryCommit,
+		Disposition:    o.Disposition,
+	}
+	switch target {
+	case "working":
+		if o.DeliveryCommit != "" || o.Disposition != nil {
+			return false, false, dispatchError(a.DispatchID)
+		}
+		next, ok := v.next(accept(true, true, tx.dispatchBeforeTx(d)))
+		if !ok {
+			return false, false, dispatchError(a.DispatchID)
+		}
+		if next.Phase == v.state.Phase {
 			return true, false, nil
 		}
-		if d.State != DispatchPrepared && d.State != DispatchUnknown {
-			return false, false, dispatchError(d.Input.ID)
-		}
-		receipt := DispatchReceipt{At: tx.now, CardRevision: s.Revision + 1, State: "working"}
-		d.State = DispatchAccepted
+		d.State = dispatchStates[next.Phase]
 		d.Accepted = &receipt
-		d.Revision++
-		raw, err := json.Marshal(receipt)
-		if err != nil {
-			return false, false, err
+		name = "accepted"
+	case "review", "done":
+		complete := func(disp, same bool, col dispatchkernel.Col, commit bool) dispatchkernel.Complete {
+			return dispatchkernel.Complete{
+				AuthRound: round,
+				AuthEpoch: epoch,
+				Rec:       true,
+				Cycle:     true,
+				ToDone:    target == "done",
+				Commit:    commit,
+				Evidence:  true,
+				Disp:      disp,
+				Same:      same,
+				Col:       col,
+			}
 		}
-		if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "accepted-"+strconv.FormatUint(d.Authorization.Epoch, 10)), append(raw, '\n')); err != nil {
-			return false, false, err
+		commit := dispatchCommitPattern.MatchString(o.DeliveryCommit)
+		if !v.allows(probe, complete(true, true, dispatchkernel.ColWorking, commit)) {
+			return false, false, dispatchError(a.DispatchID)
 		}
-		return false, false, tx.putDispatchTx(d)
-	case (target == "review" || target == "done") && s.Entry.State == "working":
-		if d.State == DispatchCompleted {
+		if w := d.Input.Evidence.WrapUp; w != nil {
+			if err := tx.validateDispatchWrapUpTx(d.Input, true, false); err != nil {
+				return false, false, err
+			}
+			if err := wrapUpCompletionError(w.Git.SourceCommit, o); err != nil {
+				return false, false, err
+			}
+		}
+		disp := o.Disposition == nil || validReference(*o.Disposition) && o.Disposition.TaskID == s.Entry.TaskID
+		if !v.allows(probe, complete(disp, true, dispatchkernel.ColWorking, commit)) {
+			return false, false, dispatchError(a.DispatchID)
+		}
+		if o.Disposition != nil {
+			if _, found, err := tx.ReadDocument(s.Entry.TaskID, o.Disposition.Path); err != nil {
+				return false, false, err
+			} else if !found {
+				return false, false, dispatchError(a.DispatchID)
+			}
+		}
+		old := d.Completed
+		same := old != nil && old.State == target && old.DeliveryCommit == o.DeliveryCommit && reflect.DeepEqual(old.Disposition, o.Disposition)
+		next, ok := v.next(complete(true, same, kernelDispatchCol(s.Entry.State), commit))
+		if !ok {
+			return false, false, dispatchError(a.DispatchID)
+		}
+		if next.Phase == v.state.Phase {
 			return true, false, nil
 		}
-		if d.State != DispatchAccepted {
-			return false, false, dispatchError(d.Input.ID)
-		}
-		receipt := DispatchReceipt{
-			At:             tx.now,
-			CardRevision:   s.Revision + 1,
-			State:          target,
-			DeliveryCommit: options.DeliveryCommit,
-			Disposition:    options.Disposition,
-		}
-		d.State = DispatchCompleted
+		d.State = dispatchStates[next.Phase]
 		d.Completed = &receipt
-		d.Revision++
-		raw, err := json.Marshal(receipt)
-		if err != nil {
-			return false, false, err
-		}
-		if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(d.Input.ID, "completed-"+strconv.FormatUint(d.Authorization.Epoch, 10)), append(raw, '\n')); err != nil {
-			return false, false, err
-		}
-		return false, false, tx.putDispatchTx(d)
+		name = "completed"
 	default:
-		return false, false, dispatchError(d.Input.ID)
+		return false, false, dispatchError(a.DispatchID)
 	}
+	d.Revision++
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		return false, false, err
+	}
+	if err := tx.PutDocumentNoBump(s.Entry.TaskID, dispatchPath(a.DispatchID, name+"-"+strconv.FormatUint(a.Epoch, 10)), append(raw, '\n')); err != nil {
+		return false, false, err
+	}
+	return false, false, tx.putDispatchTx(d)
+}
+
+func (tx *Tx) stageDispatchTerminationTx(s Snapshot, o MoveOptions) (settled bool, err error) {
+	current := authFrom(s.Text)
+	if current.DispatchID == "" {
+		return false, nil
+	}
+	v := projectDispatch(s, nil)
+	cancel := func(cycle bool) dispatchkernel.Cancel {
+		authOk := o.Authorization == (ExecutionAuthorization{}) || o.Authorization == current
+		return dispatchkernel.Cancel{Reasoned: o.Reason != "" && o.Decision != "", AuthOk: authOk, Cycle: cycle}
+	}
+	open := v.state
+	open.Phase = dispatchkernel.PhasePrepared
+	if !v.allows(open, cancel(true)) {
+		return false, dispatchError(current.DispatchID)
+	}
+	d, err := tx.ReadDispatch(s.Entry.TaskID, current.DispatchID)
+	if err != nil {
+		return false, err
+	}
+	cycleErr := requireDispatchCycle(d, s)
+	if !v.allows(open, cancel(cycleErr == nil)) {
+		return false, cycleErr
+	}
+	v = projectDispatch(s, &d)
+	if v.state.Phase == dispatchkernel.PhaseCompleted {
+		c := cancel(true)
+		if _, ok := v.next(dispatchkernel.TerminateSettle{Reasoned: c.Reasoned, AuthOk: c.AuthOk, Cycle: true}); !ok {
+			return false, dispatchError(current.DispatchID)
+		}
+		_, err = tx.stageDispatchSettlementTx(s, d, o.Decision)
+		return true, err
+	}
+	next, ok := v.next(cancel(true))
+	if !ok {
+		return false, dispatchError(current.DispatchID)
+	}
+	if next.Phase == v.state.Phase {
+		return false, nil
+	}
+	d.State = dispatchStates[next.Phase]
+	d.Reason = o.Reason
+	d.Revision++
+	return false, tx.putDispatchTx(d)
 }

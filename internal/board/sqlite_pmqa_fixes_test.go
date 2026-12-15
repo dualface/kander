@@ -578,6 +578,7 @@ func TestSQLiteV2BetaControlImportDispatchAndDefaultedSingleFile(t *testing.T) {
 		CreatedAt: now,
 		ConfirmBy: now.Add(2 * time.Minute),
 	}
+	acceptedRcpt := DispatchReceipt{At: now.Add(time.Second), CardRevision: 2, State: "working"}
 	dispObj := Dispatch{
 		Schema:        dispatchSchema,
 		Input:         dispIn,
@@ -586,12 +587,15 @@ func TestSQLiteV2BetaControlImportDispatchAndDefaultedSingleFile(t *testing.T) {
 		Authorization: ExecutionAuthorization{DispatchID: dispIn.ID, Epoch: 1},
 		Revision:      2,
 		State:         DispatchAccepted,
+		Accepted:      &acceptedRcpt,
 	}
 	regRaw, _ := json.Marshal(dispIn)
 	stateRaw, _ := json.Marshal(dispObj)
+	acceptedRaw, _ := json.Marshal(acceptedRcpt)
 	writeFile(t, filepath.Join(dir, ".kander", "groups", dispatchRegistry, dispIn.ID+".json"), string(regRaw))
 	writeFile(t, filepath.Join(dir, "review", dirID, "dispatches", dispIn.ID, "state.json"), string(stateRaw))
 	writeFile(t, filepath.Join(dir, "review", dirID, "dispatches", dispIn.ID, "intent.json"), string(stateRaw))
+	writeFile(t, filepath.Join(dir, "review", dirID, "dispatches", dispIn.ID, "accepted-1.json"), string(acceptedRaw))
 
 	claimRaw := `{"task_id":"` + dirID + `","client_id":"c-1","execution_id":"x-1","owner":"agent-1","generation":2,"status":"active","expires_at":"2026-12-15T16:00:00Z","renewed_at":"2026-12-15T15:00:00Z"}`
 	gClaimRaw := `{"task_id":"` + groupID + `","client_id":"c-1","execution_id":"gx-1","owner":"coord","generation":1,"status":"active","expires_at":"2026-12-15T16:00:00Z","renewed_at":"2026-12-15T15:00:00Z"}`
