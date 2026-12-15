@@ -54,6 +54,10 @@ def Forms (x y : Dp) : Prop :=
       x.kd = 2 ∧ x.grant = false) ∨
   (y = { x with bound := false, settled := true } ∧ x.bound = true ∧ x.ph = 4)
 
+theorem ite_some_inv {c : Prop} [Decidable c] {a b : State} (h : (if c then some a else none) = some b) :
+    c ∧ a = b :=
+  ProofKit.ite_some h
+
 theorem forms {p : Params} {x y : Dp} {s' : State} {e : Event} (h : step M p (enc x) e = some s')
     (hy : s' = enc y) : Forms x y := by
   subst hy

@@ -100,7 +100,7 @@ theorem step_registerNew (p : Params) (x : PB) (nv rv lv mv ml hr hl cl un ic do
   kander_step_simp [enc, newKind]
   cases ml <;> cases hr <;> cases hl <;> ite_close
 
-theorem step_registerExisting (p : Params) (x : PB) (_hb : Bounds p x)
+theorem step_registerExisting (p : Params) (x : PB) (hb : Bounds p x)
     (ml : Bool) (rr rl ss : Nat) (hc hi hgl hso hg : Bool) :
     step M p (enc x) ⟨"registerExisting",
       [boolV ml, enumV rr, enumV rl, enumV ss,
@@ -108,6 +108,7 @@ theorem step_registerExisting (p : Params) (x : PB) (_hb : Bounds p x)
       if regExistingGuard x ml rr rl ss hc hi hgl hso hg then
         some (enc (regExistingNext x ml rr rl ss hc hi hgl hso hg))
       else none := by
+  let _ := hb
   kander_step_simp [enc, anyBlocker, regExistingGuard, regExistingNext,
     regWantLocalScan, regWillBindOrigin, regWillBindLocal]
   ite_close

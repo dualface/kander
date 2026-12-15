@@ -34,8 +34,10 @@ theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
     ∃ x, s = enc x ∧ x.ph < 7 ∧ x.kd < 3 ∧ x.round ≤ p "maxRound" ∧ x.epoch ≤ p "maxEpoch" := by
   prove_shape
 
+theorem size_exit : M.enumSize "exit" = some 3 := rfl
 theorem size_phase : M.enumSize "phase" = some 7 := rfl
 theorem size_kind : M.enumSize "kind" = some 3 := rfl
+theorem size_col : M.enumSize "col" = some 3 := rfl
 theorem ty_round : M.fieldTy "round" = some (.scalar (.nat "maxRound")) := rfl
 theorem ty_epoch : M.fieldTy "epoch" = some (.scalar (.nat "maxEpoch")) := rfl
 theorem ty_bound : M.fieldTy "bound" = some (.scalar .bool) := rfl

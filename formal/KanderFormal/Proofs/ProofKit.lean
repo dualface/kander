@@ -195,14 +195,14 @@ private def evalEnumSizeLit (mExpr eExpr : Lean.Expr) : Lean.Meta.MetaM (String 
     | Lean.throwError "could not evaluate enumSize for {eName}"
   return (eName, sz)
 
-dsimproc kanderFindEvent (Machine.findEvent _ _) := fun e => do
+dsimproc_decl kanderFindEvent (Machine.findEvent _ _) := fun e => do
   let args := e.getAppArgs
   if args.size != 2 || (strLit? args[1]!).isNone then return .continue
   let r ← whnfDef e
   if r.isAppOfArity ``Option.some 2 || r.isAppOfArity ``Option.none 1 then return .done r
   return .continue
 
-dsimproc kanderEnumSize (Machine.enumSize _ _) := fun e => do
+dsimproc_decl kanderEnumSize (Machine.enumSize _ _) := fun e => do
   let args := e.getAppArgs
   if args.size != 2 || (strLit? args[1]!).isNone then return .continue
   let r ← whnfDef e
@@ -213,7 +213,7 @@ dsimproc kanderEnumSize (Machine.enumSize _ _) := fun e => do
   else if r.isAppOfArity ``Option.none 1 then return .done r
   return .continue
 
-dsimproc kanderCtorsOf (Machine.ctorsOf _ _) := fun e => do
+dsimproc_decl kanderCtorsOf (Machine.ctorsOf _ _) := fun e => do
   let args := e.getAppArgs
   if args.size != 2 || (strLit? args[1]!).isNone then return .continue
   let r ← whnfDef e
@@ -221,7 +221,7 @@ dsimproc kanderCtorsOf (Machine.ctorsOf _ _) := fun e => do
   else if r.isAppOfArity ``Option.none 1 then return .done r
   return .continue
 
-dsimproc kanderFieldTy (Machine.fieldTy _ _) := fun e => do
+dsimproc_decl kanderFieldTy (Machine.fieldTy _ _) := fun e => do
   let args := e.getAppArgs
   if args.size != 2 || (strLit? args[1]!).isNone then return .continue
   let r ← whnfDef e
@@ -229,29 +229,29 @@ dsimproc kanderFieldTy (Machine.fieldTy _ _) := fun e => do
   else if r.isAppOfArity ``Option.none 1 then return .done r
   return .continue
 
-dsimproc ↓ kanderEventArgs (EventDecl.args _) := fun e => do
+dsimproc_decl kanderEventArgs (EventDecl.args _) := fun e => do
   let r ← whnfDef e
   if r.isAppOfArity ``List.nil 1 || r.isAppOfArity ``List.cons 3 then return .visit r
   return .continue
 
-dsimproc ↓ kanderEventGuard (EventDecl.guard _) := fun e => do
+dsimproc_decl kanderEventGuard (EventDecl.guard _) := fun e => do
   let r ← whnfDef e
   if isExprCtor r then return .visit r
   return .continue
 
-dsimproc ↓ kanderEventAssigns (EventDecl.assigns _) := fun e => do
+dsimproc_decl kanderEventAssigns (EventDecl.assigns _) := fun e => do
   let r ← whnfDef e
   if r.isAppOfArity ``List.nil 1 || r.isAppOfArity ``List.cons 3 then return .visit r
   return .continue
 
-dsimproc ↓ kanderEvalExpr (eval _ _) := fun e => do
+dsimproc_decl kanderEvalExpr (eval _ _) := fun e => do
   let args := e.getAppArgs
   if args.size != 2 || isExprCtor args[1]! then return .continue
   let r ← whnfDef args[1]!
   if isExprCtor r then return .visit (Lean.mkApp2 e.getAppFn args[0]! r)
   return .continue
 
-dsimproc ↓ kanderBindArgs (bindArgs _ _ _ _) := fun e => do
+dsimproc_decl kanderBindArgs (bindArgs _ _ _ _) := fun e => do
   let args := e.getAppArgs
   if args.size != 4 then return .continue
   let ds := args[2]!
@@ -267,7 +267,7 @@ dsimproc ↓ kanderBindArgs (bindArgs _ _ _ _) := fun e => do
     return .visit (Lean.mkApp4 e.getAppFn args[0]! args[1]! ds' args[3]!)
   return .continue
 
-dsimproc ↓ kanderAssigns (evalAssigns _ _) := fun e => do
+dsimproc_decl kanderAssigns (evalAssigns _ _) := fun e => do
   let args := e.getAppArgs
   if args.size != 2 then return .continue
   let as := args[1]!
@@ -283,7 +283,7 @@ dsimproc ↓ kanderAssigns (evalAssigns _ _) := fun e => do
     return .visit (Lean.mkApp2 e.getAppFn args[0]! as')
   return .continue
 
-simproc ↓ kanderEvalIte (eval _ (.ite _ _ _)) := fun e => do
+simproc_decl kanderEvalIte (eval _ (.ite _ _ _)) := fun e => do
   let args := e.getAppArgs
   if args.size != 2 then return .continue
   let expr := args[1]!
@@ -295,8 +295,8 @@ simproc ↓ kanderEvalIte (eval _ (.ite _ _ _)) := fun e => do
 
 scoped macro "kander_step_simp" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| simp [step, evalQuery, kanderFindEvent, kanderEnumSize, kanderCtorsOf, kanderFieldTy,
-      kanderEventArgs, kanderEventGuard, kanderEventAssigns, kanderEvalExpr, kanderBindArgs, kanderAssigns,
-      kanderEvalIte, iteBind_bool, iteBind_ite,
+      ↓kanderEventArgs, ↓kanderEventGuard, ↓kanderEventAssigns, ↓kanderEvalExpr, ↓kanderBindArgs, ↓kanderAssigns,
+      ↓kanderEvalIte, iteBind_bool, iteBind_ite,
       lookup, bindArgs, Ty.conforms, STy.conforms, eval, evalCmp, natAdd, natSub, boolAnd, boolOr, boolNot,
       mapGet, mapPut, setMem, setWith, arrGet, arrPut, fillFrom, indexOf, enumV, boolV, natV,
       evalAssigns, applyUpdates, gt_iff_lt, ge_iff_le,
@@ -375,6 +375,8 @@ scoped syntax (name := proveShapeTac) "prove_shape" : tactic
 
 elab_rules : tactic
   | `(tactic| prove_shape) => Lean.Elab.Tactic.withMainContext do
+    let mainGoal :: siblings ← Lean.Elab.Tactic.getGoals | Lean.throwError "prove_shape: no goals"
+    Lean.Elab.Tactic.setGoals [mainGoal]
     let lctx ← Lean.getLCtx
     let mut found : Option (Lean.LocalDecl × Lean.Expr × Lean.Expr) := none
     for decl in lctx do
@@ -450,6 +452,7 @@ elab_rules : tactic
       compIds := compIds.push xId
     Lean.Elab.Tactic.evalTactic (← `(tactic|
       first | exact ⟨⟨$compIds,*⟩, rfl⟩ | (refine ⟨⟨$compIds,*⟩, rfl, ?_⟩; repeat (first | assumption | constructor))))
+    Lean.Elab.Tactic.setGoals ((← Lean.Elab.Tactic.getGoals) ++ siblings)
 
 scoped syntax (name := unpackBindArgsTac) "unpack_bindArgs" ident : tactic
 
@@ -544,7 +547,11 @@ private partial def closeAcceptedLoop : Lean.Elab.Tactic.TacticM Unit := do
     Lean.throwError "close_accepted: failed to close accepted_cases goal"
 
 elab_rules (kind := closeAcceptedTac) : tactic
-  | `(tactic| close_accepted) => Lean.Elab.Tactic.withMainContext closeAcceptedLoop
+  | `(tactic| close_accepted) => Lean.Elab.Tactic.withMainContext do
+    let mainGoal :: siblings ← Lean.Elab.Tactic.getGoals | Lean.throwError "close_accepted: no goals"
+    Lean.Elab.Tactic.setGoals [mainGoal]
+    closeAcceptedLoop
+    Lean.Elab.Tactic.setGoals ((← Lean.Elab.Tactic.getGoals) ++ siblings)
 
 scoped syntax (name := splitFinTac) "split_fin" term ("with" ident)? : tactic
 
@@ -631,7 +638,9 @@ scoped syntax (name := preserveInvPlainTac) "preserve_inv" term : tactic
 private def runPreserveInv (hInvTerm : Lean.TSyntax `term)
     (overrides : List (Lean.Name × Lean.TSyntax `term)) : Lean.Elab.Tactic.TacticM Unit :=
   Lean.Elab.Tactic.withMainContext do
-    let target ← whnfDef (← (← Lean.Elab.Tactic.getMainGoal).getType)
+    let mainGoal :: siblings ← Lean.Elab.Tactic.getGoals | Lean.throwError "preserve_inv: no goals"
+    Lean.Elab.Tactic.setGoals [mainGoal]
+    let target ← whnfDef (← mainGoal.getType)
     let some structName := target.getAppFn.constName? | Lean.throwError "preserve_inv: goal is not a structure"
     let env ← Lean.getEnv
     if !Lean.isStructure env structName then Lean.throwError "preserve_inv: {structName} is not a structure"
@@ -659,7 +668,7 @@ private def runPreserveInv (hInvTerm : Lean.TSyntax `term)
       let left ← Lean.Elab.Tactic.getGoals
       for lg in left do lg.setTag fn
       remaining := remaining ++ left
-    Lean.Elab.Tactic.setGoals remaining
+    Lean.Elab.Tactic.setGoals (remaining ++ siblings)
 
 elab_rules (kind := preserveInvWithTac) : tactic
   | `(tactic| preserve_inv { $hInvTerm:term with $[$fns:ident := $vals:term],* }) =>
@@ -769,6 +778,32 @@ private theorem test_preserve_inv {x : TestSt} {tag : Nat} (hInv : TestMultiInv 
   constructor
   · preserve_inv hInv
   · preserve_inv { hInv with modeLt := by dsimp; omega, tagPos := by omega }
+
+private theorem test_simp_no_global_simprocs :
+    testMachine.findEvent "inc" = some testIncEvent ∧
+    testMachine.enumSize "mode" = some 3 ∧
+    testMachine.ctorsOf "mode" = some ["idle", "busy", "done"] ∧
+    testMachine.fieldTy "cnt" = some (.scalar (.nat "maxN")) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · fail_if_success simp
+    simp only [kanderFindEvent]
+  · fail_if_success simp
+    simp only [kanderEnumSize]
+  · fail_if_success simp
+    simp only [kanderCtorsOf]
+  · fail_if_success simp
+    simp only [kanderFieldTy]
+
+private theorem test_preserve_inv_with_siblings {x : TestSt} {tag : Nat} (hInv : TestMultiInv x tag) :
+    (TestMultiInv { x with cnt := x.cnt + 1 } tag ∧ True) ∧
+    (TestMultiInv { x with mode := 2, cnt := x.cnt + 1 } (tag + 1) ∧ True) := by
+  constructor
+  constructor
+  preserve_inv hInv
+  trivial
+  constructor
+  preserve_inv { hInv with modeLt := by dsimp; omega, tagPos := by omega }
+  trivial
 
 private theorem test_poly_lemmas {x : TestSt} (c : Prop) [Decidable c]
     {s' : State} (h : (if c then some (testEnc x) else none) = some s') :

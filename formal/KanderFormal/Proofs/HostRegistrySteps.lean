@@ -44,6 +44,8 @@ theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
     ∃ x, s = enc x ∧ x.phase < 2 ∧ x.recentCount ≤ p "maxRecent" ∧ x.prevRecentCount ≤ p "maxRecent" := by
   prove_shape
 
+theorem find_begin : M.findEvent "beginHeartbeat" = some beginHeartbeatEvent := rfl
+
 def nextRecent (maxR : Nat) (inRecent : Bool) (prunedCount : Nat) : Nat :=
   if inRecent then prunedCount
   else if prunedCount < maxR then prunedCount + 1

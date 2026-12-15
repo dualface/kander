@@ -4,6 +4,13 @@ namespace KanderFormal.Proofs.IssueResult
 
 open KanderFormal KanderFormal.Machines.IssueResult KanderFormal.Proofs.Scalar KanderFormal.Proofs.ProofKit
 
+theorem ite_some_enc {c : Prop} [Decidable c] {z : Rq} {s' : State}
+    (h : (if c then some (enc z) else none) = some s') : c ∧ s' = enc z :=
+  ProofKit.ite_some_enc h
+
+theorem ite_none {c : Prop} [Decidable c] {α : Type} {v : α} (h : ¬c) : (if c then some v else none) = none :=
+  ProofKit.ite_none h
+
 inductive Ev where
   | read (remoteOk same : Bool) (nw : Nat)
   | reconcile (found : Bool) (ncid : Nat)
