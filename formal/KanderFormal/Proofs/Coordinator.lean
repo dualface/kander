@@ -267,8 +267,9 @@ theorem stale_retry_after_write {p : Params} {z y : Gp} {s' : State} {e : Event}
     (h : step M p (enc z) e = some s') (hy : s' = enc y) (hw : y.rev ≠ z.rev) (hl : y.last = false)
     (hy' : Fits p y) (os ts : Bool) (ea er : Nat) (hr : er ≠ y.rev) (sm mo mm rc rf ch : Bool) (ba : Nat) (rm : Bool) :
     step M p (enc y) ⟨"reconcile", [boolV os, boolV ts, natV ea, natV er, boolV sm, boolV mo, boolV mm, boolV rc,
-        boolV rf, boolV ch, natV ba, boolV rm]⟩ = none :=
-  reconcile_refused_revision p y hy' os ts ea er hr (Or.inl hl) mo mm rc rf ch ba rm
+        boolV rf, boolV ch, natV ba, boolV rm]⟩ = none := by
+  have _ := hz; have _ := h; have _ := hy; have _ := hw
+  exact reconcile_refused_revision p y hy' os ts ea er hr (Or.inl hl) mo mm rc rf ch ba rm
 
 theorem epoch_change {p : Params} {z y : Gp} {e : Event} {s' : State} (hz : Fits p z)
     (h : step M p (enc z) e = some s') (hy : s' = enc y) :
@@ -315,6 +316,7 @@ theorem reconcile_all_blocked_accepted (p : Params) (z : Gp) (hz : Fits p z) (os
     step M p (enc z) ⟨"reconcile", [boolV os, boolV ts, natV ea, natV er, boolV sm, boolV true, boolV true,
         boolV true, boolV false, boolV true, natV (p "members"), boolV true]⟩ =
       some (enc ⟨z.exists_, z.rev + 1, z.epoch, true, p "members"⟩) := by
+  have _ := hrr
   rw [step_reconcile p z hz.1 hz.2.2]
   simp [hx, hr, hroom, he, hz.1]
 
@@ -329,7 +331,7 @@ theorem wrapUpBlocked_eval (p : Params) (z : Gp) :
     evalQuery M p (enc z) (M.queries[0]!) =
       some (boolV (decide (z.exists_ = true ∧ 1 ≤ z.blocked))) := by
   obtain ⟨e, r, ep, l, b⟩ := z
-  cases e <;> simp [evalQuery, eval, evalCmp, boolAnd, enc, boolV, natV, lookup]
+  cases e <;> kander_step_simp [enc]
 
 theorem reachable_blocked_exists {p : Params} {z : Gp} (hr : Reachable M p (enc z)) (hb : 1 ≤ z.blocked) :
     z.exists_ = true := by
