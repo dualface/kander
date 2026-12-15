@@ -62,17 +62,19 @@ type optionsPanel struct {
 	loadedTUI  config.TUI
 	appliedTUI *config.TUI
 
-	rows        []optionRow
-	focused     int
-	rowHits     []rowHit
-	formLines   []string
-	formView    viewport.Model
-	followFocus bool
-	formNatural int
-	formWidth   int
-	menuDesc    string
-	actionHits  []optionsActionHit
-	confirmHits []optionsConfirmHit
+	rows            []optionRow
+	focused         int
+	rowHits         []rowHit
+	formLines       []string
+	formView        viewport.Model
+	followFocus     bool
+	formNatural     int
+	formWidth       int
+	menuDesc        string
+	actionHits      []optionsActionHit
+	confirmHits     []optionsConfirmHit
+	formCloseHits   []optionsCloseHit
+	footerCloseHits []optionsCloseHit
 
 	section, current string
 	confirming       bool

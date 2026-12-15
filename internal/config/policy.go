@@ -163,16 +163,12 @@ func ReadPolicyValues(data []byte) (PolicyValues, []string, error) {
 
 func parsePolicyValues(data []byte) (PolicyValues, *PolicyProblems) {
 	problems := &PolicyProblems{}
-	raw, err := decodeJSON(bytes.TrimSpace(data))
-	if err != nil {
+	tree, err := parseJSONTree(bytes.TrimSpace(data))
+	if err != nil || tree.kind != '{' {
 		problems.Invalid = append(problems.Invalid, Text("policy.values_not_object"))
 		return PolicyValues{}, problems
 	}
-	obj, ok := asObject(raw)
-	if !ok {
-		problems.Invalid = append(problems.Invalid, Text("policy.values_not_object"))
-		return PolicyValues{}, problems
-	}
+	obj := tree.objectMap()
 	delete(obj, retiredPolicyKey)
 	var values PolicyValues
 	for _, key := range slices.Sorted(maps.Keys(obj)) {

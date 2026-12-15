@@ -77,7 +77,7 @@ func validateReviewerChoice(value any, field string, reviewNames []string) (stri
 
 func HasReviewTemplate(name string) bool {
 	def, ok := LookupAgent(name)
-	return ok && def.Args.Review != nil && def.Review != nil
+	return ok && def.hasReviewTemplate()
 }
 
 func ReviewAgentNames() []string {

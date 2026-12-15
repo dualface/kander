@@ -24,9 +24,9 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 		return LayeredConfig{}, err
 	}
 
-	language := explicitConfigLanguage(merged)
+	language := explicitConfigLanguageTree(merged)
 	bindLanguage(language)
-	if layers.scopeConfig, err = Validate(cloneRawObjectDeep(layers.scope)); err != nil {
+	if layers.scopeConfig, err = Validate(layers.scopeMap()); err != nil {
 		return LayeredConfig{}, err
 	}
 	loaded, _, err := layers.effective()
@@ -50,12 +50,12 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 }
 
 func (l layerDocuments) reference(loaded *Config) (*Config, error) {
-	scope := cloneRawObjectDeep(l.scope)
+	scope := l.scopeMap()
 	DropRetiredKeys(scope)
 	layers := []map[string]any{scope}
 	var overlay map[string]any
-	if l.overlay != nil {
-		overlay = cloneRawObjectDeep(l.overlay)
+	if l.hasOverlay() {
+		overlay = l.overlayMap()
 		DropRetiredKeys(overlay)
 		layers = append(layers, overlay)
 	}

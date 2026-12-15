@@ -453,8 +453,7 @@ func sharedOnlyModelKeys(saved map[string]any) []string {
 
 func validateModels(raw any) (Models, error) {
 	models := DefaultModels()
-	names := AgentNames()
-	reviewNames := ReviewAgentNames()
+	schema := currentAgentModelSchema()
 	obj, ok := raw.(map[string]any)
 	if !ok {
 		return Models{}, configErrorf("config.models_must_be_a_json_object")
@@ -476,21 +475,21 @@ func validateModels(raw any) (Models, error) {
 	if provided, exists, err := sectionObj("kanban"); err != nil {
 		return Models{}, err
 	} else if exists {
-		err := validateAgentModelSection("kanban", provided, names, true,
-			func(agent string) (map[string]string, map[string]struct{}) {
-				fields := models.Kanban[agent]
-				return fields, keySet(fields)
-			},
-			func(_ string, entry map[string]any, fields map[string]string, providedFields map[string]bool) {
+		err := validateAgentModelSection("kanban", provided, schema.kanban, true,
+			func(agent string) map[string]string { return models.Kanban[agent] },
+			func(_ string, entry map[string]any, fields map[string]string) {
+				has := func(key string) bool {
+					_, ok := entry[key]
+					return ok
+				}
 				for _, suffix := range []string{"_model", "_effort"} {
-					if _, known := fields["routine"+suffix]; known && !providedFields["routine"+suffix] && providedFields["standard"+suffix] {
+					if _, known := fields["routine"+suffix]; known && !has("routine"+suffix) && has("standard"+suffix) {
 						fields["routine"+suffix] = fields["standard"+suffix]
 					}
-					if _, known := fields["frontier"+suffix]; known && !providedFields["frontier"+suffix] && providedFields["hard"+suffix] {
+					if _, known := fields["frontier"+suffix]; known && !has("frontier"+suffix) && has("hard"+suffix) {
 						fields["frontier"+suffix] = fields["hard"+suffix]
 					}
 				}
-
 				if _, shared := fields["model"]; shared {
 					for _, key := range sharedOnlyModelKeys(entry) {
 						fields[key] = ""
@@ -506,11 +505,8 @@ func validateModels(raw any) (Models, error) {
 	if provided, exists, err := sectionObj("review"); err != nil {
 		return Models{}, err
 	} else if exists {
-		err := validateAgentModelSection("review", provided, reviewNames, false,
-			func(agent string) (map[string]string, map[string]struct{}) {
-				fields := models.Review[agent]
-				return fields, keySet(fields)
-			},
+		err := validateAgentModelSection("review", provided, schema.review, false,
+			func(agent string) map[string]string { return models.Review[agent] },
 			nil,
 		)
 		if err != nil {
@@ -534,11 +530,11 @@ func validateModels(raw any) (Models, error) {
 		return Models{}, err
 	} else if exists {
 		chat := make(map[string]map[string]string, len(provided))
-		err := validateAgentModelSection("chat", provided, names, true,
-			func(agent string) (map[string]string, map[string]struct{}) {
+		err := validateAgentModelSection("chat", provided, schema.chat, true,
+			func(agent string) map[string]string {
 				fields := map[string]string{}
 				chat[agent] = fields
-				return fields, chatAllowedFields(agent)
+				return fields
 			},
 			nil,
 		)
@@ -785,11 +781,11 @@ func validateWithLaunchers(raw any, launchers func() []string) (*Config, error) 
 }
 
 func ValidateJSON(data []byte) (*Config, error) {
-	raw, err := decodeJSON(data)
+	tree, err := parseJSONTree(data)
 	if err != nil {
 		return nil, err
 	}
-	return Validate(raw)
+	return Validate(tree.toAny())
 }
 
 func expandUser(path string) string {

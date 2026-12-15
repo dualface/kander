@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -20,6 +21,7 @@ const (
 type taskActionForm struct {
 	app           *App
 	action        taskAction
+	needsResult   bool
 	step          taskActionStep
 	resultCursor  int
 	resultChoices []struct{ label, value string }
@@ -50,17 +52,56 @@ func (a *App) openTaskActionForm(action taskAction) tea.Cmd {
 	}
 	f.input.Prompt = ""
 	if action == actionTrash {
-		dialog.options.Result, f.step = "trashed", stepActionReason
-		f.input.Focus()
+		dialog.options.Result = "trashed"
 	} else if dialog.source.snapshot.Entry.State == "done" {
-		dialog.options.Result, f.step = "completed", stepActionReason
-		f.input.Focus()
+		dialog.options.Result = "completed"
 	} else {
-		f.step, dialog.options.Result = stepActionResult, f.resultChoices[0].value
+		f.needsResult, dialog.options.Result = true, f.resultChoices[0].value
 	}
+	f.enterStep(dialog, f.steps(dialog)[0])
 	dialog.form = f
 	a.resizeTaskActionForm()
 	return nil
+}
+
+func (f *taskActionForm) steps(dialog *taskActions) []taskActionStep {
+	if !f.needsResult {
+		return []taskActionStep{stepActionReason, stepActionDecision}
+	}
+	if dialog.options.Result == "duplicate" {
+		return []taskActionStep{stepActionResult, stepActionDuplicateOf, stepActionReason, stepActionDecision}
+	}
+	return []taskActionStep{stepActionResult, stepActionReason, stepActionDecision}
+}
+
+func draftPtr(dialog *taskActions, step taskActionStep) *string {
+	switch step {
+	case stepActionDuplicateOf:
+		return &dialog.options.DuplicateOf
+	case stepActionReason:
+		return &dialog.options.Reason
+	case stepActionDecision:
+		return &dialog.options.Decision
+	}
+	return nil
+}
+
+func (f *taskActionForm) saveDraft(dialog *taskActions) {
+	if dst := draftPtr(dialog, f.step); dst != nil {
+		*dst = f.input.Value()
+	}
+}
+
+func (f *taskActionForm) enterStep(dialog *taskActions, next taskActionStep) {
+	f.step, f.errText = next, ""
+	dst := draftPtr(dialog, next)
+	if dst == nil {
+		f.input.Blur()
+		return
+	}
+	f.input.SetValue(*dst)
+	f.input.CursorEnd()
+	f.input.Focus()
 }
 
 func (a *App) resizeTaskActionForm() {
@@ -73,23 +114,10 @@ func (a *App) resizeTaskActionForm() {
 func (f *taskActionForm) View() string {
 	p := themePalette(f.app.themeName())
 	contentW, gutter := max(1, max(10, f.width)-2), rowGutter(true, p)
-	title, desc := "", ""
-	switch f.step {
-	case stepActionResult:
-		title = t("actions.result")
-	case stepActionDuplicateOf:
-		title = t("actions.duplicate_of")
-	case stepActionReason:
-		title = t("actions.reason")
-		if f.action == actionArchive {
-			desc = t("actions.archive_final_warning")
-		}
-	case stepActionDecision:
-		title = t("actions.decision")
-	}
-	lines := appendWrapped(nil, gutter, title, contentW, p.ink(p.Dim))
-	if desc != "" {
-		lines = appendWrapped(lines, gutter, desc, contentW, p.ink(p.Separator))
+	titles := [...]string{t("actions.result"), t("actions.duplicate_of"), t("actions.reason"), t("actions.decision")}
+	lines := appendWrapped(nil, gutter, titles[f.step], contentW, p.ink(p.Dim))
+	if f.step == stepActionReason && f.action == actionArchive {
+		lines = appendWrapped(lines, gutter, t("actions.archive_final_warning"), contentW, p.ink(p.Separator))
 	}
 	if f.step == stepActionResult {
 		for i, c := range f.resultChoices {
@@ -128,40 +156,40 @@ func (f *taskActionForm) update(dialog *taskActions, msg tea.Msg) tea.Cmd {
 			f.resultCursor = (f.resultCursor - 1 + len(f.resultChoices)) % len(f.resultChoices)
 		case "down", "j":
 			f.resultCursor = (f.resultCursor + 1) % len(f.resultChoices)
-		case "enter":
-			dialog.options.Result, f.errText, f.step = f.resultChoices[f.resultCursor].value, "", stepActionReason
-			if dialog.options.Result == "duplicate" {
-				f.step = stepActionDuplicateOf
-			}
-			f.input.SetValue("")
-			f.input.Focus()
+		case "enter", "tab":
+			dialog.options.Result = f.resultChoices[f.resultCursor].value
+			f.enterStep(dialog, f.steps(dialog)[1])
 			return nil
 		}
 		dialog.options.Result = f.resultChoices[f.resultCursor].value
 		return nil
 	}
-	if key == "enter" {
-		val := f.input.Value()
-		if err := requireActionValue(val); err != nil {
+	steps := f.steps(dialog)
+	idx := slices.Index(steps, f.step)
+	if key == "shift-tab" {
+		f.saveDraft(dialog)
+		if idx > 0 {
+			f.enterStep(dialog, steps[idx-1])
+		}
+		return nil
+	}
+	if key == "enter" || key == "tab" {
+		if err := requireActionValue(f.input.Value()); err != nil {
 			f.errText = err.Error()
 			return nil
 		}
-		f.errText = ""
-		switch f.step {
-		case stepActionDuplicateOf:
-			dialog.options.DuplicateOf, f.step = val, stepActionReason
-			f.input.SetValue("")
-		case stepActionReason:
-			dialog.options.Reason, f.step = val, stepActionDecision
-			f.input.SetValue("")
-		case stepActionDecision:
-			dialog.options.Decision, f.done = val, true
+		f.saveDraft(dialog)
+		if idx >= 0 && idx+1 < len(steps) {
+			f.enterStep(dialog, steps[idx+1])
+		} else {
+			f.errText, f.done = "", true
 		}
 		return nil
 	}
 	f.errText = ""
 	var cmd tea.Cmd
 	f.input, cmd = f.input.Update(keyMsg)
+	f.saveDraft(dialog)
 	return cmd
 }
 

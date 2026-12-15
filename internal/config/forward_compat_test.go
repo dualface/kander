@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -527,5 +528,206 @@ func TestJSONTreeParsingAndOrderPreservation(t *testing.T) {
 			strings.Index(text, `"schema_version"`) < strings.Index(text, `"welcome_complete"`) &&
 				strings.Index(text, `"welcome_complete"`) < strings.Index(text, `"future_top"`),
 			"Repair must keep declaration order with unknown keys appended:\n%s", text)
+	})
+}
+
+func TestJSONTreeUnifiedDocumentOperations(t *testing.T) {
+	t.Run("merge preserves order and canonical format matches MarshalIndent", func(t *testing.T) {
+		base, err := parseJSONTree([]byte(`{"z":1,"nested":{"b":2,"a":3},"a":"base"}`))
+		testassert.NoErr(t, err, "parse base")
+		overlay, err := parseJSONTree([]byte(`{"nested":{"c":4,"b":20},"m":"added"}`))
+		testassert.NoErr(t, err, "parse overlay")
+
+		merged := base.merge(overlay)
+		testassert.Eq(t, string(merged.render(nil)), `{"z":1,"nested":{"b":20,"a":3,"c":4},"a":"base","m":"added"}`)
+		testassert.Eq(t, string(base.render(nil)), `{"z":1,"nested":{"b":2,"a":3},"a":"base"}`)
+		testassert.Eq(t, string(overlay.render(nil)), `{"nested":{"c":4,"b":20},"m":"added"}`)
+
+		canonical, err := merged.formatCanonicalIndent()
+		testassert.NoErr(t, err, "formatCanonicalIndent")
+		want, err := json.MarshalIndent(merged.toAny(), "", "  ")
+		testassert.NoErr(t, err, "MarshalIndent")
+		want = append(want, '\n')
+		testassert.Eq(t, string(canonical), string(want))
+
+		reordered, err := parseJSONTree([]byte(`{"m":"added","a":"base","nested":{"c":4,"a":3,"b":20},"z":1}`))
+		testassert.NoErr(t, err, "parse reordered")
+		testassert.True(t, merged.equal(reordered))
+		testassert.False(t, merged.equal(base))
+	})
+
+	t.Run("Repair treats reordered valid config as unchanged without backup", func(t *testing.T) {
+		setupHome(t)
+		baseDoc, err := DocumentFromConfig(DefaultConfig())
+		testassert.NoErr(t, err, "DocumentFromConfig")
+		baseTree, err := treeFromObject(baseDoc)
+		testassert.NoErr(t, err, "treeFromObject")
+		slices.Reverse(baseTree.keys)
+		raw, err := baseTree.formatIndent()
+		testassert.NoErr(t, err, "formatIndent")
+		writeRawScope(t, string(raw))
+
+		_, result := mustRepair(t)
+		testassert.False(t, result.Changed)
+		testassert.Eq(t, result.BackupPath, "")
+	})
+
+	t.Run("layered Load and SaveOverlayIfUnchanged preserve canonical overlay order and source attribution", func(t *testing.T) {
+		r := setupRepoScope(t)
+		writeScope(t, documentWithUnknowns(t))
+		baseline, err := ReadOverlayFile(r.overlay)
+		testassert.NoErr(t, err, "ReadOverlayFile")
+		edited := map[string]any{
+			"z_future_overlay": "keep",
+			"launcher":         "foreground",
+			"a_future_overlay": 7,
+		}
+		savedPath, err := SaveOverlayIfUnchanged(r.overlay, edited, baseline)
+		testassert.NoErr(t, err, "SaveOverlayIfUnchanged")
+		savedText := testkit.ReadFile(t, savedPath)
+		testassert.True(t,
+			strings.Index(savedText, `"a_future_overlay"`) < strings.Index(savedText, `"launcher"`) &&
+				strings.Index(savedText, `"launcher"`) < strings.Index(savedText, `"z_future_overlay"`),
+			"overlay must retain canonical key order:\n%s", savedText)
+
+		loaded, err := Load(false)
+		testassert.NoErr(t, err, "Load")
+		testassert.Eq(t, loaded.Launcher, "foreground")
+		sources := map[string]string{}
+		for _, item := range loaded.Ignored {
+			sources[item.PathString()] = item.Source
+		}
+		testassert.Eq(t, sources["a_future_overlay"], r.overlay)
+		testassert.Eq(t, sources["z_future_overlay"], r.overlay)
+		testassert.Eq(t, sources["future_top"], "")
+	})
+}
+
+func TestAgentModelSchemaCachingAndSync(t *testing.T) {
+	t.Run("shared cached schema avoids per-agent allocations in validate and scan", func(t *testing.T) {
+		origDirs := AgentDefinitionDirs
+		AgentDefinitionDirs = func() []AgentDefinitionDir { return nil }
+		t.Cleanup(func() {
+			AgentDefinitionDirs = origDirs
+			ReloadAgentDefinitions()
+		})
+		ReloadAgentDefinitions()
+
+		first := currentAgentModelSchema()
+		second := currentAgentModelSchema()
+		testassert.True(t, first == second, "unchanged registry must reuse cached agentModelSchema")
+
+		kanbanProvided := map[string]any{
+			"codex":  map[string]any{"routine_model": "gpt-5", "routine_effort": "medium", "hard_model": "gpt-5", "hard_effort": "high"},
+			"claude": map[string]any{"routine_model": "sonnet", "routine_effort": "medium", "hard_model": "opus", "hard_effort": "high"},
+			"cursor": map[string]any{"routine_model": "auto", "hard_model": "auto"},
+		}
+		reviewProvided := map[string]any{
+			"codex":  map[string]any{"model": "gpt-5", "effort": "high"},
+			"claude": map[string]any{"model": "opus", "effort": "high"},
+			"cursor": map[string]any{"model": "auto"},
+		}
+		modelsObj := map[string]any{
+			"kanban": kanbanProvided,
+			"review": reviewProvided,
+			"chat": map[string]any{
+				"codex":  map[string]any{"model": "gpt-5", "effort": "high"},
+				"cursor": map[string]any{"model": "auto"},
+			},
+		}
+
+		kanbanDest := DefaultModels().Kanban
+		reviewDest := DefaultModels().Review
+		kanbanAllocs := testing.AllocsPerRun(20, func() {
+			err := validateAgentModelSection("kanban", kanbanProvided, first.kanban, true,
+				func(agent string) map[string]string { return kanbanDest[agent] },
+				nil,
+			)
+			if err != nil {
+				t.Fatalf("validate kanban: %v", err)
+			}
+		})
+		testassert.Eq(t, int(kanbanAllocs), 0, "validateAgentModelSection(kanban) should not allocate")
+
+		reviewAllocs := testing.AllocsPerRun(20, func() {
+			err := validateAgentModelSection("review", reviewProvided, first.review, false,
+				func(agent string) map[string]string { return reviewDest[agent] },
+				nil,
+			)
+			if err != nil {
+				t.Fatalf("validate review: %v", err)
+			}
+		})
+		testassert.Eq(t, int(reviewAllocs), 0, "validateAgentModelSection(review) should not allocate")
+
+		noopAdd := func(string, any, ...string) {}
+		scanAllocs := testing.AllocsPerRun(20, func() {
+			scanModels(modelsObj, noopAdd)
+		})
+		testassert.Eq(t, int(scanAllocs), 0, "scanModels should reuse cached schema without allocating")
+	})
+
+	t.Run("schema updates dynamically with agent registry changes", func(t *testing.T) {
+		_, dir := withTempAgentDir(t)
+
+		plainDoc := minimalExternalAgentDoc("custom_plain")
+		plainDoc["args"].(map[string]any)["start"] = []string{"--model", "{model}"}
+		plainDoc["models"] = map[string]any{"defaults": map[string]any{"large_model": "m-large", "small_model": "m-small"}}
+		writeAgentJSON(t, dir, "custom_plain", plainDoc)
+
+		revDoc := minimalExternalAgentDoc("custom_rev")
+		revDoc["args"].(map[string]any)["review"] = []string{"--review", "--model", "{model}", "--effort", "{effort}", "{instruction}"}
+		revDoc["review"] = map[string]any{
+			"last_message_report": true,
+			"cwd":                 "root",
+			"output_name":         "out.txt",
+			"stdin":               "none",
+			"path":                "custom_rev-review",
+			"output":              map[string]any{"source": "stdout", "parse": "raw"},
+		}
+		reviewerPath := writeAgentJSON(t, dir, "custom_rev", revDoc)
+
+		doc := minimalPayload(nil)
+		doc["models"] = map[string]any{
+			"kanban": map[string]any{
+				"custom_plain": map[string]any{"routine_model": "m1", "routine_effort": "high"},
+				"custom_rev":   map[string]any{"routine_model": "m2", "routine_effort": "high"},
+			},
+			"review": map[string]any{
+				"custom_plain": map[string]any{"model": "m1"},
+				"custom_rev":   map[string]any{"model": "m2", "effort": "high"},
+			},
+			"chat": map[string]any{
+				"custom_plain": map[string]any{"model": "m1", "effort": "high"},
+				"custom_rev":   map[string]any{"model": "m2", "effort": "high"},
+			},
+		}
+		cfg, err := Validate(doc)
+		testassert.NoErr(t, err, "Validate with custom agents")
+		testassert.Eq(t, cfg.Models.Kanban["custom_plain"]["routine_model"], "m1")
+		testassert.Eq(t, cfg.Models.Kanban["custom_rev"]["routine_effort"], "high")
+		testassert.Eq(t, cfg.Models.Review["custom_rev"]["effort"], "high")
+		testassert.Eq(t, cfg.Models.Chat["custom_rev"]["effort"], "high")
+
+		kinds := map[string]string{}
+		for _, item := range cfg.Ignored {
+			kinds[item.PathString()] = item.Kind
+		}
+		testassert.Eq(t, kinds["models.kanban.custom_plain.routine_effort"], IgnoredField)
+		testassert.Eq(t, kinds["models.review.custom_plain"], IgnoredAgent)
+		testassert.Eq(t, kinds["models.chat.custom_plain.effort"], IgnoredField)
+		testassert.Eq(t, kinds["models.kanban.custom_rev.routine_effort"], "")
+		testassert.Eq(t, kinds["models.review.custom_rev"], "")
+
+		testassert.NoErr(t, os.Remove(reviewerPath), "remove custom_rev")
+		cfgAfter, err := Validate(doc)
+		testassert.NoErr(t, err, "Validate after removing custom_rev")
+		afterKinds := map[string]string{}
+		for _, item := range cfgAfter.Ignored {
+			afterKinds[item.PathString()] = item.Kind
+		}
+		testassert.Eq(t, afterKinds["models.kanban.custom_rev"], IgnoredAgent)
+		testassert.Eq(t, afterKinds["models.review.custom_rev"], IgnoredAgent)
+		testassert.Eq(t, afterKinds["models.chat.custom_rev"], IgnoredAgent)
 	})
 }

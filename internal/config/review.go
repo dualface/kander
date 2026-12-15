@@ -104,6 +104,50 @@ func (s reviewSectionSpec) normalizeField(doc map[string]any) error {
 	return nil
 }
 
+func (s reviewSectionSpec) normalizeTreeField(tree *jsonTree) error {
+	sec, exists := tree.get(s.key)
+	if !exists {
+		return nil
+	}
+	if sec.kind != '{' {
+		return configErrorf(s.notObjMsg)
+	}
+	var scales, roles []string
+	for _, key := range sec.keys {
+		switch {
+		case containsKey(reviewScaleSetMap, key):
+			scales = append(scales, key)
+		case containsKey(historicalReviewRoleSetMap, key):
+			roles = append(roles, key)
+		}
+	}
+	if len(scales) > 0 && len(roles) > 0 {
+		conflict := append(scales, roles...)
+		slices.Sort(conflict)
+		return configErrorf(s.mixesMsg, strings.Join(conflict, ", "))
+	}
+	looksFlat := len(sec.keys) > 0 && !slices.ContainsFunc(sec.keys, func(k string) bool {
+		return sec.attrs[k] != nil && sec.attrs[k].kind == '{'
+	})
+	if len(roles) > 0 || (len(scales) == 0 && looksFlat) {
+		flat := newObjectTree()
+		out := newObjectTree()
+		for _, key := range sec.keys {
+			val := sec.attrs[key]
+			if containsKey(historicalReviewRoleSetMap, key) {
+				flat.setKey(key, val.clone())
+			} else {
+				out.setKey(key, val.clone())
+			}
+		}
+		for _, scale := range TaskScales {
+			out.setKey(scale, flat.clone())
+		}
+		tree.setKey(s.key, out)
+	}
+	return nil
+}
+
 func (s reviewSectionSpec) validate(raw any, validateVal func(any, string) (string, error)) (map[string]map[string]string, error) {
 	normalized, err := s.normalize(raw)
 	if err != nil {
@@ -158,68 +202,6 @@ func (s reviewSectionSpec) fillMissingScales(provided map[string]any) {
 		normalized["large"] = cloneRawObject(small)
 	}
 	provided[s.key] = normalized
-}
-
-func (s reviewSectionSpec) foldRawRoleMap(obj map[string]any) map[string]any {
-	if obj == nil {
-		return obj
-	}
-	values := map[string]string{}
-	for key, value := range obj {
-		if !containsKey(historicalReviewRoleSetMap, key) {
-			continue
-		}
-		parsed, ok := s.parseRaw(value)
-		if !ok {
-			return cloneRawObject(obj)
-		}
-		values[key] = parsed
-	}
-	if len(values) == 0 {
-		return cloneRawObject(obj)
-	}
-	folded := s.foldRoles(values)
-	out := map[string]any{}
-	for key, value := range obj {
-		if containsKey(historicalReviewRoleSetMap, key) {
-			continue
-		}
-		out[key] = cloneRawValue(value)
-	}
-	for role, val := range folded {
-		out[role] = val
-	}
-	return out
-}
-
-func (s reviewSectionSpec) foldRawSection(doc map[string]any) {
-	raw, exists := doc[s.key]
-	if !exists {
-		return
-	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
-		return
-	}
-	scales, roles, _ := classifyReviewSection(obj)
-	if len(scales) > 0 && len(roles) > 0 {
-		return
-	}
-	if len(scales) > 0 {
-		out := cloneRawObject(obj)
-		for _, scale := range scales {
-			nested, ok := out[scale].(map[string]any)
-			if !ok {
-				continue
-			}
-			out[scale] = s.foldRawRoleMap(nested)
-		}
-		doc[s.key] = out
-		return
-	}
-	if len(roles) > 0 || hasKnownKey(obj, historicalReviewRoleSetMap) {
-		doc[s.key] = s.foldRawRoleMap(obj)
-	}
 }
 
 func classifyReviewSection(obj map[string]any) (scales, roles, unknown []string) {
@@ -471,52 +453,47 @@ func combinedReviewModel(cfg *Config, agent, scale string) (string, string) {
 	return cmp.Or(entry["model"], defaults["model"]), cmp.Or(entry["effort"], defaults["effort"])
 }
 
-func mergeCombinedReviewOwners(scope, overlay, merged map[string]any) {
+func mergeCombinedReviewOwnersTree(scope, overlay, merged *jsonTree) {
 	for _, scale := range TaskScales {
-		rawAgent, _ := OverlayGet(overlay, "combined_review", scale, "agent")
-		agent, ok := rawAgent.(string)
+		agent, ok := overlay.stringAt("combined_review", scale, "agent")
 		if !ok {
 			continue
 		}
-		rawBaseAgent, _ := OverlayGet(scope, "combined_review", scale, "agent")
-		baseAgent, _ := rawBaseAgent.(string)
+		baseAgent, _ := scope.stringAt("combined_review", scale, "agent")
 		if agent == baseAgent {
 			continue
 		}
 		for _, field := range []string{"model", "effort"} {
-			path := []string{"combined_review", scale, field}
-			if !OverlayHas(overlay, path...) {
-				OverlayDelete(merged, path...)
+			if !overlay.has("combined_review", scale, field) {
+				merged.deletePath(true, "combined_review", scale, field)
 			}
 		}
 	}
 }
 
-func mergeReviewModelOwners(scope, overlay, merged map[string]any) {
+func mergeReviewModelOwnersTree(scope, overlay, merged *jsonTree) {
 	for _, role := range ReviewRoles {
-		entry, _ := OverlayGet(merged, "models", "review_roles", role)
-		if _, ok := entry.(map[string]any); !ok {
+		entry, ok := merged.get("models", "review_roles", role)
+		if !ok || entry.kind != '{' {
 			continue
 		}
 		for _, scale := range TaskScales {
-			path := []string{"models", "review_roles", role}
 			ownerKey := scale + "_agent"
-			baseOwner := cmp.Or(rawReviewModelString(scope, role, ownerKey), rawReviewer(scope, scale, role))
-			owner := rawReviewModelString(overlay, role, ownerKey)
+			baseOwner := cmp.Or(treeReviewModelString(scope, role, ownerKey), treeReviewer(scope, scale, role))
+			owner := treeReviewModelString(overlay, role, ownerKey)
 			if owner == "" {
 				owner = baseOwner
 				for _, field := range []string{"model", "effort", scale + "_model", scale + "_effort"} {
-					if OverlayHas(overlay, append(path, field)...) {
-						owner = rawReviewer(merged, scale, role)
+					if overlay.has("models", "review_roles", role, field) {
+						owner = treeReviewer(merged, scale, role)
 						break
 					}
 				}
 			}
-			if owner == baseOwner && owner == rawReviewer(merged, scale, role) {
-
-				var legacy map[string]any
-				projectBound := rawReviewModelString(overlay, role, ownerKey) != ""
-				scopeBound := rawReviewModelString(scope, role, ownerKey) != ""
+			if owner == baseOwner && owner == treeReviewer(merged, scale, role) {
+				var legacy *jsonTree
+				projectBound := treeReviewModelString(overlay, role, ownerKey) != ""
+				scopeBound := treeReviewModelString(scope, role, ownerKey) != ""
 				if projectBound && !scopeBound {
 					legacy = merged
 				} else if !projectBound && scopeBound {
@@ -524,44 +501,42 @@ func mergeReviewModelOwners(scope, overlay, merged map[string]any) {
 				}
 				for _, field := range []string{"model", "effort"} {
 					key := scale + "_" + field
-					if !OverlayHas(overlay, append(path, key)...) && rawReviewModelString(merged, role, key) == "" {
-						if value, ok := OverlayGet(legacy, append(path, field)...); ok {
-							OverlaySet(merged, value, append(path, key)...)
+					if !overlay.has("models", "review_roles", role, key) && treeReviewModelString(merged, role, key) == "" {
+						if value, ok := legacy.get("models", "review_roles", role, field); ok {
+							merged.setPath(value.clone(), "models", "review_roles", role, key)
 						}
 					}
 				}
 				continue
 			}
 
-			if !OverlayHas(overlay, append(path, ownerKey)...) {
-				OverlaySet(merged, owner, append(path, ownerKey)...)
+			if !overlay.has("models", "review_roles", role, ownerKey) {
+				merged.setPath(newStringTree(owner), "models", "review_roles", role, ownerKey)
 			}
 			if owner == baseOwner {
 				continue
 			}
 			for _, field := range []string{"model", "effort"} {
 				key := scale + "_" + field
-				if !OverlayHas(overlay, append(path, key)...) {
-					value := any("")
-					if shared, ok := OverlayGet(overlay, append(path, field)...); ok {
-						value = shared
+				if !overlay.has("models", "review_roles", role, key) {
+					value := newStringTree("")
+					if shared, ok := overlay.get("models", "review_roles", role, field); ok {
+						value = shared.clone()
 					}
-					OverlaySet(merged, value, append(path, key)...)
+					merged.setPath(value, "models", "review_roles", role, key)
 				}
 			}
 		}
 	}
 }
 
-func rawReviewModelString(raw map[string]any, role, field string) string {
-	value, _ := OverlayGet(raw, "models", "review_roles", role, field)
-	text, _ := value.(string)
+func treeReviewModelString(tree *jsonTree, role, field string) string {
+	text, _ := tree.stringAt("models", "review_roles", role, field)
 	return text
 }
 
-func rawReviewer(raw map[string]any, scale, role string) string {
-	value, _ := OverlayGet(raw, "reviewers", scale, role)
-	if agent, ok := value.(string); ok && agent != "" {
+func treeReviewer(tree *jsonTree, scale, role string) string {
+	if agent, ok := tree.stringAt("reviewers", scale, role); ok && agent != "" {
 		return agent
 	}
 	return defaultAgentName()
@@ -660,38 +635,135 @@ func foldReviewRoleModelEntries(roles map[string]map[string]string) map[string]m
 	return out
 }
 
-func foldRawReviewRoleModels(doc map[string]any) {
-	modelsRaw, ok := doc["models"].(map[string]any)
-	if !ok {
+func FoldLegacyReviewRoleKeys(doc map[string]any) {
+	if doc == nil {
 		return
 	}
-	rolesRaw, ok := modelsRaw["review_roles"].(map[string]any)
-	if !ok {
+	for _, spec := range []reviewSectionSpec{reviewStagesSpec, reviewersSpec} {
+		raw, exists := doc[spec.key]
+		if !exists {
+			continue
+		}
+		sub, err := treeFromValue(raw)
+		if err != nil || sub.kind != '{' {
+			continue
+		}
+		wrap := newObjectTree()
+		wrap.setKey(spec.key, sub)
+		spec.foldTreeSection(wrap)
+		if updated, ok := wrap.get(spec.key); ok {
+			doc[spec.key] = updated.toAny()
+		}
+	}
+	if modelsRaw, ok := doc["models"].(map[string]any); ok {
+		if rolesRaw, exists := modelsRaw["review_roles"]; exists {
+			if sub, err := treeFromValue(rolesRaw); err == nil && sub.kind == '{' {
+				modelsWrap := newObjectTree()
+				modelsWrap.setKey("review_roles", sub)
+				wrap := newObjectTree()
+				wrap.setKey("models", modelsWrap)
+				foldTreeReviewRoleModels(wrap)
+				if updated, ok := wrap.get("models", "review_roles"); ok {
+					modelsRaw["review_roles"] = updated.toAny()
+				}
+			}
+		}
+	}
+}
+
+func (s reviewSectionSpec) foldTreeRoleMap(obj *jsonTree) *jsonTree {
+	values := map[string]string{}
+	for _, key := range obj.keys {
+		if !containsKey(historicalReviewRoleSetMap, key) {
+			continue
+		}
+		parsed, ok := s.parseRaw(obj.attrs[key].toAny())
+		if !ok {
+			return obj.clone()
+		}
+		values[key] = parsed
+	}
+	if len(values) == 0 {
+		return obj.clone()
+	}
+	folded := s.foldRoles(values)
+	out := newObjectTree()
+	for _, key := range obj.keys {
+		if containsKey(historicalReviewRoleSetMap, key) {
+			continue
+		}
+		out.setKey(key, obj.attrs[key].clone())
+	}
+	for _, role := range ReviewRoles {
+		if val, ok := folded[role]; ok {
+			out.setKey(role, newStringTree(val))
+		}
+	}
+	return out
+}
+
+func (s reviewSectionSpec) foldTreeSection(tree *jsonTree) {
+	sec, ok := tree.get(s.key)
+	if !ok || sec.kind != '{' {
+		return
+	}
+	var scales, roles []string
+	for _, key := range sec.keys {
+		switch {
+		case containsKey(reviewScaleSetMap, key):
+			scales = append(scales, key)
+		case containsKey(historicalReviewRoleSetMap, key):
+			roles = append(roles, key)
+		}
+	}
+	if len(scales) > 0 && len(roles) > 0 {
+		return
+	}
+	if len(scales) > 0 {
+		for _, scale := range scales {
+			if nested := sec.attrs[scale]; nested != nil && nested.kind == '{' {
+				sec.setKey(scale, s.foldTreeRoleMap(nested))
+			}
+		}
+		return
+	}
+	if len(roles) > 0 {
+		tree.setKey(s.key, s.foldTreeRoleMap(sec))
+	}
+}
+
+func foldTreeReviewRoleModels(tree *jsonTree) {
+	modelsNode, ok := tree.get("models")
+	if !ok || modelsNode.kind != '{' {
+		return
+	}
+	rolesNode, ok := modelsNode.get("review_roles")
+	if !ok || rolesNode.kind != '{' {
 		return
 	}
 	parsed := map[string]map[string]string{}
-	unknownRoles := map[string]any{}
-
-	extras := map[string]map[string]any{}
-	for role, entryRaw := range rolesRaw {
+	unknownRoles := make([]string, 0)
+	extras := map[string]*jsonTree{}
+	for _, role := range rolesNode.keys {
+		entryNode := rolesNode.attrs[role]
 		if !containsKey(historicalReviewRoleSetMap, role) {
-			unknownRoles[role] = entryRaw
+			unknownRoles = append(unknownRoles, role)
 			continue
 		}
-		entry, ok := entryRaw.(map[string]any)
-		if !ok {
+		if entryNode == nil || entryNode.kind != '{' {
 			return
 		}
 		fields := map[string]string{}
-		for field, value := range entry {
+		for _, field := range entryNode.keys {
+			valNode := entryNode.attrs[field]
 			if !containsKey(reviewRoleFieldKeys, field) {
 				if extras[role] == nil {
-					extras[role] = map[string]any{}
+					extras[role] = newObjectTree()
 				}
-				extras[role][field] = value
+				extras[role].setKey(field, valNode.clone())
 				continue
 			}
-			text, ok := value.(string)
+			text, ok := valNode.scalar.(string)
 			if !ok {
 				return
 			}
@@ -700,38 +772,47 @@ func foldRawReviewRoleModels(doc map[string]any) {
 		parsed[role] = fields
 	}
 	folded := foldReviewRoleModelEntries(parsed)
-	out := map[string]any{}
-	for role, entry := range folded {
-		fields := map[string]any{}
-		for field, value := range entry {
-			fields[field] = value
+	out := newObjectTree()
+	for _, role := range ReviewRoles {
+		entry, ok := folded[role]
+		if !ok {
+			continue
 		}
-		out[role] = fields
-	}
-
-	for role, fields := range extras {
-		entry, _ := out[role].(map[string]any)
-		if entry == nil {
-			entry = map[string]any{}
-			out[role] = entry
+		fields := newObjectTree()
+		for _, field := range reviewRoleModelFields {
+			if value, exists := entry[field]; exists {
+				fields.setKey(field, newStringTree(value))
+			}
 		}
-		for field, value := range fields {
-			entry[field] = value
+		out.setKey(role, fields)
+	}
+	for _, role := range rolesNode.keys {
+		extra, ok := extras[role]
+		if !ok {
+			continue
+		}
+		entry, ok := out.get(role)
+		if !ok || entry.kind != '{' {
+			entry = newObjectTree()
+			out.setKey(role, entry)
+		}
+		for _, field := range extra.keys {
+			entry.setKey(field, extra.attrs[field].clone())
 		}
 	}
-	for role, entry := range unknownRoles {
-		out[role] = entry
+	for _, role := range unknownRoles {
+		out.setKey(role, rolesNode.attrs[role].clone())
 	}
-	modelsRaw["review_roles"] = out
+	modelsNode.setKey("review_roles", out)
 }
 
-func FoldLegacyReviewRoleKeys(doc map[string]any) {
-	if doc == nil {
+func foldLegacyReviewRoleTreeKeys(tree *jsonTree) {
+	if tree == nil || tree.kind != '{' {
 		return
 	}
-	reviewStagesSpec.foldRawSection(doc)
-	reviewersSpec.foldRawSection(doc)
-	foldRawReviewRoleModels(doc)
+	reviewStagesSpec.foldTreeSection(tree)
+	reviewersSpec.foldTreeSection(tree)
+	foldTreeReviewRoleModels(tree)
 }
 
 func validateAndFoldReviewRoleModels(provided map[string]any) (map[string]map[string]string, error) {

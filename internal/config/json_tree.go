@@ -8,10 +8,17 @@ import (
 	"strconv"
 )
 
-func ignoredOfDocument(root map[string]any) []Ignored {
-	root = withoutRetiredKeys(root)
-	root = withoutLegacyExecutionTierKeys(root)
-	return scanIgnored(root)
+func ignoredOfTree(tree *jsonTree) []Ignored {
+	if tree == nil || tree.kind != '{' {
+		return nil
+	}
+	target := tree
+	if hasRetiredTreeKeys(target) || hasLegacyExecutionTierTreeKeys(target) {
+		target = target.clone()
+		dropRetiredTreeKeys(target)
+		foldLegacyExecutionTierTreeKeys(target)
+	}
+	return scanIgnored(target.objectMap())
 }
 
 func ignoredOfFile(path string) []Ignored {
@@ -19,15 +26,11 @@ func ignoredOfFile(path string) []Ignored {
 	if err != nil || data == nil {
 		return nil
 	}
-	raw, err := decodeJSON(data)
-	if err != nil {
+	tree, err := parseJSONTree(data)
+	if err != nil || tree.kind != '{' {
 		return nil
 	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
-		return nil
-	}
-	return ignoredOfDocument(obj)
+	return ignoredOfTree(tree)
 }
 
 func encodeConfigKeeping(cfg *Config, items []Ignored) ([]byte, error) {
@@ -81,12 +84,35 @@ func parseJSONTree(data []byte) (*jsonTree, error) {
 	return root, nil
 }
 
+func newObjectTree() *jsonTree {
+	return &jsonTree{kind: '{', attrs: map[string]*jsonTree{}}
+}
+
+func newStringTree(s string) *jsonTree {
+	leaf, _ := json.Marshal(s)
+	return &jsonTree{leaf: leaf, scalar: s}
+}
+
 func treeFromValue(v any) (*jsonTree, error) {
 	compact, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
 	}
 	return parseJSONTree(compact)
+}
+
+func treeFromObject(obj map[string]any) (*jsonTree, error) {
+	if obj == nil {
+		return newObjectTree(), nil
+	}
+	tree, err := treeFromValue(obj)
+	if err != nil {
+		return nil, err
+	}
+	if tree.kind != '{' {
+		return nil, configErrorf("config.config_root_must_be_a_json_object")
+	}
+	return tree, nil
 }
 
 func readJSONTree(dec *json.Decoder) (*jsonTree, error) {
@@ -149,6 +175,137 @@ func (n *jsonTree) toAny() any {
 		return out
 	default:
 		return n.scalar
+	}
+}
+
+func (n *jsonTree) objectMap() map[string]any {
+	if n == nil || n.kind != '{' {
+		return nil
+	}
+	return n.toAny().(map[string]any)
+}
+
+func (n *jsonTree) clone() *jsonTree {
+	if n == nil {
+		return nil
+	}
+	switch n.kind {
+	case '{':
+		out := &jsonTree{
+			kind:  '{',
+			keys:  slices.Clone(n.keys),
+			attrs: make(map[string]*jsonTree, len(n.attrs)),
+		}
+		for _, k := range n.keys {
+			out.attrs[k] = n.attrs[k].clone()
+		}
+		return out
+	case '[':
+		out := &jsonTree{kind: '[', elems: make([]*jsonTree, len(n.elems))}
+		for i, elem := range n.elems {
+			out.elems[i] = elem.clone()
+		}
+		return out
+	default:
+		return &jsonTree{leaf: slices.Clone(n.leaf), scalar: n.scalar}
+	}
+}
+
+func (n *jsonTree) has(path ...string) bool {
+	_, ok := n.get(path...)
+	return ok
+}
+
+func (n *jsonTree) stringAt(path ...string) (string, bool) {
+	node, ok := n.get(path...)
+	if !ok {
+		return "", false
+	}
+	s, ok := node.scalar.(string)
+	return s, ok
+}
+
+func (n *jsonTree) setKey(key string, value *jsonTree) {
+	if n == nil || n.kind != '{' {
+		return
+	}
+	if _, exists := n.attrs[key]; !exists {
+		n.keys = append(n.keys, key)
+	}
+	n.attrs[key] = value
+}
+
+func (n *jsonTree) setPath(value *jsonTree, path ...string) {
+	if n == nil || n.kind != '{' || len(path) == 0 {
+		return
+	}
+	cur := n
+	for _, key := range path[:len(path)-1] {
+		next, ok := cur.attrs[key]
+		if !ok || next == nil || next.kind != '{' {
+			next = newObjectTree()
+			cur.setKey(key, next)
+		}
+		cur = next
+	}
+	cur.setKey(path[len(path)-1], value)
+}
+
+func (n *jsonTree) merge(overlay *jsonTree) *jsonTree {
+	if n == nil || n.kind != '{' {
+		if overlay == nil {
+			return newObjectTree()
+		}
+		return overlay.clone()
+	}
+	out := n.clone()
+	if overlay == nil || overlay.kind != '{' {
+		return out
+	}
+	for _, key := range overlay.keys {
+		ovChild := overlay.attrs[key]
+		if ovChild != nil && ovChild.kind == '{' {
+			if baseChild, ok := out.attrs[key]; ok && baseChild != nil && baseChild.kind == '{' {
+				out.attrs[key] = baseChild.merge(ovChild)
+				continue
+			}
+		}
+		out.setKey(key, ovChild.clone())
+	}
+	return out
+}
+
+func (n *jsonTree) equal(other *jsonTree) bool {
+	if n == nil || other == nil {
+		return n == other
+	}
+	if n.kind != other.kind {
+		return false
+	}
+	switch n.kind {
+	case '{':
+		if len(n.attrs) != len(other.attrs) {
+			return false
+		}
+		for k, v := range n.attrs {
+			ov, ok := other.attrs[k]
+			if !ok || !v.equal(ov) {
+				return false
+			}
+		}
+		return true
+	case '[':
+		if len(n.elems) != len(other.elems) {
+			return false
+		}
+		for i := range n.elems {
+			if !n.elems[i].equal(other.elems[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return n.scalar == other.scalar
 	}
 }
 
@@ -237,17 +394,25 @@ func (n *jsonTree) deletePath(pruneEmpty bool, path ...string) bool {
 }
 
 func (n *jsonTree) render(buf []byte) []byte {
+	return n.renderWith(buf, false)
+}
+
+func (n *jsonTree) renderWith(buf []byte, sorted bool) []byte {
 	switch n.kind {
 	case '{':
 		buf = append(buf, '{')
-		for i, key := range n.keys {
+		keys := n.keys
+		if sorted {
+			keys = slices.Sorted(slices.Values(n.keys))
+		}
+		for i, key := range keys {
 			if i > 0 {
 				buf = append(buf, ',')
 			}
 			name, _ := json.Marshal(key)
 			buf = append(buf, name...)
 			buf = append(buf, ':')
-			buf = n.attrs[key].render(buf)
+			buf = n.attrs[key].renderWith(buf, sorted)
 		}
 		return append(buf, '}')
 	case '[':
@@ -256,33 +421,36 @@ func (n *jsonTree) render(buf []byte) []byte {
 			if i > 0 {
 				buf = append(buf, ',')
 			}
-			buf = elem.render(buf)
+			buf = elem.renderWith(buf, sorted)
 		}
 		return append(buf, ']')
 	}
 	return append(buf, n.leaf...)
 }
 
-func (n *jsonTree) formatIndent() ([]byte, error) {
+func (n *jsonTree) formatIndentWith(sorted bool) ([]byte, error) {
 	var out bytes.Buffer
-	if err := json.Indent(&out, n.render(nil), "", "  "); err != nil {
+	if err := json.Indent(&out, n.renderWith(nil, sorted), "", "  "); err != nil {
 		return nil, err
 	}
 	out.WriteByte('\n')
 	return out.Bytes(), nil
 }
 
+func (n *jsonTree) formatIndent() ([]byte, error) {
+	return n.formatIndentWith(false)
+}
+
+func (n *jsonTree) formatCanonicalIndent() ([]byte, error) {
+	return n.formatIndentWith(true)
+}
+
 func decodeJSON(data []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var raw any
-	if err := dec.Decode(&raw); err != nil {
+	tree, err := parseJSONTree(data)
+	if err != nil {
 		return nil, err
 	}
-	if dec.More() {
-		return nil, configErrorf("config.config_contains_trailing_json")
-	}
-	return raw, nil
+	return tree.toAny(), nil
 }
 
 func asObject(raw any) (map[string]any, bool) {
@@ -337,16 +505,12 @@ func DocumentFromConfig(cfg *Config) (map[string]any, error) {
 	if cfg == nil {
 		cfg = DefaultConfig()
 	}
-	encoded, err := json.Marshal(cfg)
+	tree, err := treeFromValue(cfg)
 	if err != nil {
 		return nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
 	}
-	raw, err := decodeJSON(encoded)
-	if err != nil {
-		return nil, err
-	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
+	obj := tree.objectMap()
+	if obj == nil {
 		return nil, configErrorf("config.config_root_must_be_a_json_object")
 	}
 	return obj, nil

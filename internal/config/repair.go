@@ -1,9 +1,7 @@
 package config
 
 import (
-	"encoding/json"
 	"maps"
-	"reflect"
 	"slices"
 
 	"github.com/dualface/kander/v2/internal/fs"
@@ -41,21 +39,22 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 	if err != nil {
 		return nil, result, err
 	}
-	raw, _ := decodeJSON(data)
-
-	if !json.Valid(data) {
-		raw = nil
+	var origTree *jsonTree
+	if exists {
+		if parsed, parseErr := parseJSONTree(data); parseErr == nil {
+			origTree = parsed
+		}
 	}
 
 	var kept []Ignored
-	var foldedProvided map[string]any
-	if obj, ok := raw.(map[string]any); ok {
-		kept = ignoredOfDocument(obj)
-		foldedProvided = cloneRawObjectDeep(obj)
-		DropRetiredKeys(foldedProvided)
-		FoldLegacyExecutionTierKeys(foldedProvided)
+	var foldedTree *jsonTree
+	if origTree != nil && origTree.kind == '{' {
+		kept = ignoredOfTree(origTree)
+		foldedTree = origTree.clone()
+		dropRetiredTreeKeys(foldedTree)
+		foldLegacyExecutionTierTreeKeys(foldedTree)
 	}
-	cfg, err := repairValues(raw)
+	cfg, err := repairValues(origTree.toAny())
 	if err != nil {
 		return nil, result, err
 	}
@@ -64,32 +63,22 @@ func repairAt(path string, adjust func(*Config)) (*Config, RepairResult, error) 
 	if adjust != nil {
 		adjust(cfg)
 	}
-	var payload []byte
-	if exists && foldedProvided != nil {
-		tree, err := encodeConfigKeepingTree(cfg, kept)
-		if err != nil {
-			return nil, result, err
-		}
-		preserveExplicitExecutionKeysTree(tree, foldedProvided, beforeAgents, cfg.KanbanAgents, beforeModels, cfg.Models.Kanban)
-		payload, err = tree.formatIndent()
-		if err != nil {
-			return nil, result, err
-		}
-	} else {
-		payload, err = encodeConfigKeeping(cfg, kept)
-		if err != nil {
-			return nil, result, err
-		}
-	}
-	normalized, err := decodeJSON(payload)
+	outTree, err := encodeConfigKeepingTree(cfg, kept)
 	if err != nil {
 		return nil, result, err
 	}
-	if _, err := Validate(cloneRawValue(normalized)); err != nil {
+	if exists && foldedTree != nil {
+		preserveExplicitExecutionKeysTree(outTree, foldedTree, beforeAgents, cfg.KanbanAgents, beforeModels, cfg.Models.Kanban)
+	}
+	if _, err := Validate(outTree.toAny()); err != nil {
 		return nil, result, err
 	}
-	if exists && reflect.DeepEqual(raw, normalized) {
+	if exists && origTree.equal(outTree) {
 		return cfg, result, nil
+	}
+	payload, err := outTree.formatIndent()
+	if err != nil {
+		return nil, result, err
 	}
 	if exists {
 		backup, err := writeBackupAt(anchor, abs, data)
@@ -238,8 +227,7 @@ func recoverConfigFields(target, provided, root map[string]any) {
 }
 
 func preserveExplicitExecutionKeysTree(
-	tree *jsonTree,
-	foldedProvided map[string]any,
+	tree, foldedProvided *jsonTree,
 	beforeAgents, afterAgents map[string]string,
 	beforeModels, afterModels map[string]map[string]string,
 ) {
@@ -247,10 +235,10 @@ func preserveExplicitExecutionKeysTree(
 		return
 	}
 	if docAgents, ok := tree.get("kanban_agents"); ok && docAgents.kind == '{' {
-		origAgents, hasOrigAgents := asObject(foldedProvided["kanban_agents"])
+		origAgents, hasOrigAgents := foldedProvided.get("kanban_agents")
+		hasOrigAgents = hasOrigAgents && origAgents.kind == '{'
 		for _, tier := range ExecutionTiers {
-			_, inOrig := origAgents[tier]
-			if !inOrig && afterAgents[tier] == beforeAgents[tier] {
+			if (!hasOrigAgents || !origAgents.has(tier)) && afterAgents[tier] == beforeAgents[tier] {
 				docAgents.deleteKey(tier)
 			}
 		}
@@ -260,8 +248,8 @@ func preserveExplicitExecutionKeysTree(
 	}
 	if docModels, ok := tree.get("models"); ok && docModels.kind == '{' {
 		if docKanban, ok := docModels.get("kanban"); ok && docKanban.kind == '{' {
-			origModels, _ := asObject(foldedProvided["models"])
-			origKanban, hasOrigKanban := asObject(origModels["kanban"])
+			origKanban, hasOrigKanban := foldedProvided.get("models", "kanban")
+			hasOrigKanban = hasOrigKanban && origKanban.kind == '{'
 			for _, agent := range slices.Clone(docKanban.keys) {
 				if !HasAgent(agent) {
 					continue
@@ -270,10 +258,10 @@ func preserveExplicitExecutionKeysTree(
 				if docEntry == nil || docEntry.kind != '{' {
 					continue
 				}
-				origEntry, hasOrigEntry := asObject(origKanban[agent])
+				origEntry, hasOrigEntry := origKanban.get(agent)
+				hasOrigEntry = hasOrigEntry && origEntry.kind == '{'
 				for _, key := range slices.Clone(docEntry.keys) {
-					_, inOrig := origEntry[key]
-					if !inOrig && afterModels[agent][key] == beforeModels[agent][key] {
+					if (!hasOrigEntry || !origEntry.has(key)) && afterModels[agent][key] == beforeModels[agent][key] {
 						docEntry.deleteKey(key)
 					}
 				}

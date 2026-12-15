@@ -137,9 +137,12 @@ func overlayJSONValue(value any) any {
 	}
 }
 
-func validateOverlayKeys(path string, obj map[string]any) error {
+func validateOverlayTreeKeys(path string, tree *jsonTree) error {
+	if tree == nil || tree.kind != '{' {
+		return nil
+	}
 	var forbidden []string
-	for key := range obj {
+	for _, key := range tree.keys {
 		if containsKey(overlayForbiddenKeys, key) {
 			forbidden = append(forbidden, key)
 		}
@@ -148,7 +151,6 @@ func validateOverlayKeys(path string, obj map[string]any) error {
 		slices.Sort(forbidden)
 		return configErrorf("config.overlay_has_forbidden_keys", path, strings.Join(forbidden, ", "))
 	}
-
 	return nil
 }
 
@@ -278,26 +280,29 @@ func ReadOverlayFile(path string) (map[string]any, error) {
 	if err := overlayPathSafe(path); err != nil {
 		return nil, err
 	}
-	obj, _, err := readOverlayMapAt(path)
-	return obj, err
+	tree, _, err := readOverlayTreeAt(path)
+	if err != nil {
+		return nil, err
+	}
+	return tree.objectMap(), nil
 }
 
-func readOverlayMapAt(path string) (map[string]any, bool, error) {
+func readOverlayTreeAt(path string) (*jsonTree, bool, error) {
 	data, err := readConfigBytesWrapped(path)
 	if err != nil {
 		return nil, false, err
 	}
 	if data == nil {
-		return map[string]any{}, false, nil
+		return newObjectTree(), false, nil
 	}
-	obj, err := decodeOverlayObject(path, data)
+	tree, err := decodeOverlayTree(path, data)
 	if err != nil {
 		return nil, true, err
 	}
-	if err := validateOverlayKeys(path, obj); err != nil {
+	if err := validateOverlayTreeKeys(path, tree); err != nil {
 		return nil, true, err
 	}
-	return cloneRawObjectDeep(obj), true, nil
+	return tree, true, nil
 }
 
 var emptyOverlayKept atomic.Bool
@@ -307,17 +312,16 @@ func KeepEmptyOverlay() (restore func()) {
 	return func() { emptyOverlayKept.Store(previous) }
 }
 
-func readOverlay(cwd string) (string, map[string]any, error) {
+func readOverlayTree(cwd string) (string, *jsonTree, error) {
 	path, err := OverlayPath(cwd)
 	if err != nil || path == "" {
 		return path, nil, err
 	}
-	obj, exists, err := readOverlayMapAt(path)
+	tree, exists, err := readOverlayTreeAt(path)
 	if err != nil || !exists {
 		return "", nil, err
 	}
-	if len(obj) == 0 {
-
+	if len(tree.keys) == 0 {
 		if !emptyOverlayKept.Load() {
 			if err := removeEmptyOverlay(path); err != nil {
 				return "", nil, err
@@ -325,22 +329,29 @@ func readOverlay(cwd string) (string, map[string]any, error) {
 		}
 		return "", nil, nil
 	}
-	return path, obj, nil
+	return path, tree, nil
 }
 
-func decodeOverlayObject(path string, data []byte) (map[string]any, error) {
-	if len(bytes.TrimSpace(data)) == 0 {
-		return map[string]any{}, nil
+func readOverlay(cwd string) (string, map[string]any, error) {
+	path, tree, err := readOverlayTree(cwd)
+	if err != nil || tree == nil {
+		return path, nil, err
 	}
-	raw, err := decodeJSON(data)
+	return path, tree.objectMap(), nil
+}
+
+func decodeOverlayTree(path string, data []byte) (*jsonTree, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return newObjectTree(), nil
+	}
+	tree, err := parseJSONTree(data)
 	if err != nil {
 		return nil, configErrorfWrap(err, "config.overlay_invalid_json", path, err.Error())
 	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
+	if tree.kind != '{' {
 		return nil, configErrorf("config.overlay_root_must_be_a_json_object", path)
 	}
-	return obj, nil
+	return tree, nil
 }
 
 func ValidateOverlayMerge(scopeRaw map[string]any, overlay map[string]any) error {
@@ -350,11 +361,19 @@ func ValidateOverlayMerge(scopeRaw map[string]any, overlay map[string]any) error
 	if scopeRaw == nil {
 		return configErrorf("config.config_root_must_be_a_json_object")
 	}
-	merged, err := mergeOverlayRaw(cloneRawObjectDeep(scopeRaw), overlay)
+	scopeTree, err := treeFromObject(scopeRaw)
 	if err != nil {
 		return err
 	}
-	_, err = Validate(merged)
+	overlayTree, err := treeFromObject(overlay)
+	if err != nil {
+		return err
+	}
+	merged, err := mergeOverlayTrees(scopeTree, overlayTree)
+	if err != nil {
+		return err
+	}
+	_, err = Validate(merged.objectMap())
 	return err
 }
 
@@ -369,10 +388,17 @@ func ApplyOverlay(scope *Config, overlay map[string]any) (*Config, error) {
 }
 
 func OverlayIgnored(scopeRaw, overlay map[string]any) []Ignored {
-	merged := deepMerge(scopeRaw, overlay)
+	scopeTree, err := treeFromObject(scopeRaw)
+	if err != nil {
+		return nil
+	}
+	overlayTree, err := treeFromObject(overlay)
+	if err != nil {
+		return nil
+	}
+	merged := scopeTree.merge(overlayTree)
 	var out []Ignored
-	for _, item := range ignoredOfDocument(merged) {
-
+	for _, item := range ignoredOfTree(merged) {
 		if value, ok := OverlayGet(overlay, item.Path...); ok {
 			item.Value = value
 			out = append(out, item)
@@ -412,57 +438,81 @@ func MergeScopeAndOverlay(scope *Config, overlay map[string]any) (*Config, error
 	return merged, nil
 }
 
-func mergeOverlayRaw(scope map[string]any, overlay map[string]any) (map[string]any, error) {
-	if err := reviewStagesSpec.normalizeField(scope); err != nil {
+func mergeOverlayTrees(scope, overlay *jsonTree) (*jsonTree, error) {
+	scopeCopy := scope.clone()
+	if err := reviewStagesSpec.normalizeTreeField(scopeCopy); err != nil {
 		return nil, err
 	}
-	if err := reviewersSpec.normalizeField(scope); err != nil {
+	if err := reviewersSpec.normalizeTreeField(scopeCopy); err != nil {
 		return nil, err
 	}
-	overlayCopy := cloneRawObjectDeep(overlay)
-	dropOverlayScopeOnlyFields(overlayCopy)
-	DropRetiredKeys(scope)
-	DropRetiredKeys(overlayCopy)
-	if err := reviewStagesSpec.normalizeField(overlayCopy); err != nil {
+	overlayCopy := overlay.clone()
+	dropOverlayScopeOnlyTreeFields(overlayCopy)
+	dropRetiredTreeKeys(scopeCopy)
+	dropRetiredTreeKeys(overlayCopy)
+	if err := reviewStagesSpec.normalizeTreeField(overlayCopy); err != nil {
 		return nil, err
 	}
-	if err := reviewersSpec.normalizeField(overlayCopy); err != nil {
+	if err := reviewersSpec.normalizeTreeField(overlayCopy); err != nil {
 		return nil, err
 	}
-	FoldLegacyReviewRoleKeys(scope)
-	FoldLegacyReviewRoleKeys(overlayCopy)
-	FoldLegacyExecutionTierKeys(scope)
-	FoldLegacyExecutionTierKeys(overlayCopy)
-	merged := deepMerge(scope, overlayCopy)
-	mergeReviewModelOwners(scope, overlayCopy, merged)
-	mergeCombinedReviewOwners(scope, overlayCopy, merged)
+	foldLegacyReviewRoleTreeKeys(scopeCopy)
+	foldLegacyReviewRoleTreeKeys(overlayCopy)
+	foldLegacyExecutionTierTreeKeys(scopeCopy)
+	foldLegacyExecutionTierTreeKeys(overlayCopy)
+	merged := scopeCopy.merge(overlayCopy)
+	mergeReviewModelOwnersTree(scopeCopy, overlayCopy, merged)
+	mergeCombinedReviewOwnersTree(scopeCopy, overlayCopy, merged)
 	return merged, nil
 }
 
-func encodeOverlay(obj map[string]any) ([]byte, error) {
-	if obj == nil {
-		obj = map[string]any{}
-	}
-	payload, err := json.MarshalIndent(obj, "", "  ")
+func mergeOverlayRaw(scope map[string]any, overlay map[string]any) (map[string]any, error) {
+	scopeTree, err := treeFromObject(scope)
 	if err != nil {
 		return nil, err
 	}
-	return append(payload, '\n'), nil
+	overlayTree, err := treeFromObject(overlay)
+	if err != nil {
+		return nil, err
+	}
+	merged, err := mergeOverlayTrees(scopeTree, overlayTree)
+	if err != nil {
+		return nil, err
+	}
+	return merged.objectMap(), nil
+}
+
+func encodeOverlayTree(tree *jsonTree) ([]byte, error) {
+	if tree == nil {
+		tree = newObjectTree()
+	}
+	return tree.formatCanonicalIndent()
+}
+
+func isEmptyObjectTree(t *jsonTree) bool {
+	return t == nil || (t.kind == '{' && len(t.keys) == 0)
+}
+
+func overlayTreesEqual(a, b *jsonTree) bool {
+	if isEmptyObjectTree(a) && isEmptyObjectTree(b) {
+		return true
+	}
+	return a.equal(b)
 }
 
 func overlayMapsEqual(a, b map[string]any) bool {
 	if len(a) == 0 && len(b) == 0 {
 		return true
 	}
-	left, err := encodeOverlay(a)
+	left, err := treeFromObject(a)
 	if err != nil {
 		return false
 	}
-	right, err := encodeOverlay(b)
+	right, err := treeFromObject(b)
 	if err != nil {
 		return false
 	}
-	return bytes.Equal(left, right)
+	return overlayTreesEqual(left, right)
 }
 
 func removeEmptyOverlay(path string) error {
@@ -479,11 +529,11 @@ func removeEmptyOverlay(path string) error {
 		if readErr != nil || data == nil {
 			return readErr
 		}
-		obj, decodeErr := decodeOverlayObject(abs, data)
+		tree, decodeErr := decodeOverlayTree(abs, data)
 		if decodeErr != nil {
 			return decodeErr
 		}
-		if len(obj) > 0 {
+		if len(tree.keys) > 0 {
 			return nil
 		}
 		return removeOverlayFile(abs)
@@ -501,11 +551,11 @@ func removeOverlayFile(path string) error {
 	return nil
 }
 
-func writeOverlayAt(path string, overlay map[string]any) error {
-	if err := validateOverlayKeys(path, overlay); err != nil {
+func writeOverlayTreeAt(path string, overlay *jsonTree) error {
+	if err := validateOverlayTreeKeys(path, overlay); err != nil {
 		return err
 	}
-	payload, err := encodeOverlay(overlay)
+	payload, err := encodeOverlayTree(overlay)
 	if err != nil {
 		return wrapSaveError(path, err)
 	}
@@ -526,14 +576,26 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 	FoldLegacyReviewRoleKeys(overlay)
 	FoldLegacyExecutionTierKeys(overlay)
 	DropRetiredKeys(overlay)
-	if err := validateOverlayKeys(path, overlay); err != nil {
+	overlayTree, err := treeFromObject(overlay)
+	if err != nil {
+		return "", wrapSaveError(path, err)
+	}
+	if err := validateOverlayTreeKeys(path, overlayTree); err != nil {
 		return "", err
 	}
-	raw, err := LoadScopeDocument(true)
+	baselineTree, err := treeFromObject(baseline)
+	if err != nil {
+		return "", wrapSaveError(path, err)
+	}
+	scopePath, err := ConfigPath()
 	if err != nil {
 		return "", err
 	}
-	if _, err := MergeOverlayOnRaw(raw, overlay); err != nil {
+	_, scopeTree, err := loadScopeTreeAt(scopePath, true)
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := validateLayerTreesWith(scopeTree, overlayTree, LauncherNames); err != nil {
 		return "", err
 	}
 	abs, err := lexicalAbsolute(path)
@@ -545,17 +607,17 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 		return "", err
 	}
 	err = withConfigLockFile(abs, lockPath, func() error {
-		current, _, readErr := readOverlayMapAt(abs)
+		current, _, readErr := readOverlayTreeAt(abs)
 		if readErr != nil {
 			return readErr
 		}
-		if !overlayMapsEqual(current, baseline) {
+		if !overlayTreesEqual(current, baselineTree) {
 			return configErrorf("config.configuration_changed_while_editing")
 		}
-		if len(overlay) == 0 {
+		if len(overlayTree.keys) == 0 {
 			return removeOverlayFile(abs)
 		}
-		return writeOverlayAt(abs, overlay)
+		return writeOverlayTreeAt(abs, overlayTree)
 	})
 	if err != nil {
 		return "", err

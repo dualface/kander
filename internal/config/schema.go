@@ -116,14 +116,6 @@ func makeKeySet(items []string) map[string]struct{} {
 	return out
 }
 
-func keySet(m map[string]string) map[string]struct{} {
-	out := make(map[string]struct{}, len(m))
-	for key := range m {
-		out[key] = struct{}{}
-	}
-	return out
-}
-
 func containsKey(set map[string]struct{}, key string) bool {
 	_, ok := set[key]
 	return ok
@@ -190,23 +182,21 @@ func validateSingleFieldObject[T any](raw any, notObjMsgID, field string, fallba
 func validateAgentModelSection(
 	sectionName string,
 	provided map[string]any,
-	allowedAgents []string,
+	allowed map[string]map[string]struct{},
 	allowEmptyEffort bool,
-	fieldsFor func(agent string) (dest map[string]string, known map[string]struct{}),
-	onAgent func(agent string, entry map[string]any, fields map[string]string, providedFields map[string]bool),
+	destFor func(agent string) map[string]string,
+	onAgent func(agent string, entry map[string]any, fields map[string]string),
 ) error {
-	allowed := makeKeySet(allowedAgents)
 	for agent, entryRaw := range provided {
-
-		if _, ok := allowed[agent]; !ok {
+		known, ok := allowed[agent]
+		if !ok {
 			continue
 		}
 		entry, ok := entryRaw.(map[string]any)
 		if !ok {
 			return configErrorf("config.models_must_be_a_json_object_3", sectionName, agent)
 		}
-		fields, known := fieldsFor(agent)
-		providedFields := make(map[string]bool, len(entry))
+		fields := destFor(agent)
 		for field, value := range entry {
 			if _, ok := known[field]; !ok {
 				continue
@@ -225,10 +215,9 @@ func validateAgentModelSection(
 				return configErrorf("config.models_must_not_contain_line_breaks_or_nul", sectionName, agent, field)
 			}
 			fields[field] = text
-			providedFields[field] = true
 		}
 		if onAgent != nil {
-			onAgent(agent, entry, fields, providedFields)
+			onAgent(agent, entry, fields)
 		}
 	}
 	return nil
@@ -269,7 +258,6 @@ func scanIgnored(root map[string]any) []Ignored {
 	add := func(kind string, value any, path ...string) {
 		out = append(out, Ignored{Path: slices.Clone(path), Kind: kind, Value: value})
 	}
-	names := AgentNames()
 	for key, value := range root {
 		if !containsKey(configTopKeys, key) {
 			add(IgnoredField, value, key)
@@ -287,7 +275,7 @@ func scanIgnored(root map[string]any) []Ignored {
 	}
 	scanReviewSection(root["reviewers"], add, "reviewers")
 	scanReviewSection(root["review_stages"], add, "review_stages")
-	scanModels(root["models"], names, add)
+	scanModels(root["models"], add)
 	scanAgents(root["agents"], add, &out)
 	slices.SortStableFunc(out, func(a, b Ignored) int {
 		return cmp.Compare(a.PathString(), b.PathString())
@@ -331,7 +319,7 @@ func scanReviewSection(raw any, add addFunc, path ...string) {
 	}
 }
 
-func scanModels(raw any, names []string, add addFunc) {
+func scanModels(raw any, add addFunc) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return
@@ -341,11 +329,10 @@ func scanModels(raw any, names []string, add addFunc) {
 			add(IgnoredField, value, "models", key)
 		}
 	}
-	defaults := DefaultModels()
-	reviewNames := ReviewAgentNames()
-	scanAgentSection(obj["kanban"], names, func(agent string) map[string]struct{} { return keySet(defaults.Kanban[agent]) }, add, "models", "kanban")
-	scanAgentSection(obj["review"], reviewNames, func(agent string) map[string]struct{} { return keySet(defaults.Review[agent]) }, add, "models", "review")
-	scanAgentSection(obj["chat"], names, chatAllowedFields, add, "models", "chat")
+	schema := currentAgentModelSchema()
+	scanAgentSection(obj["kanban"], schema.kanban, add, "models", "kanban")
+	scanAgentSection(obj["review"], schema.review, add, "models", "review")
+	scanAgentSection(obj["chat"], schema.chat, add, "models", "chat")
 	if roles, ok := asObject(obj["review_roles"]); ok {
 		for role, entryRaw := range roles {
 			if !containsKey(historicalReviewRoleSetMap, role) {
@@ -365,13 +352,14 @@ func scanModels(raw any, names []string, add addFunc) {
 	}
 }
 
-func scanAgentSection(raw any, agents []string, fields func(agent string) map[string]struct{}, add addFunc, path ...string) {
+func scanAgentSection(raw any, allowed map[string]map[string]struct{}, add addFunc, path ...string) {
 	obj, ok := asObject(raw)
 	if !ok {
 		return
 	}
 	for agent, entryRaw := range obj {
-		if !contains(agents, agent) {
+		known, ok := allowed[agent]
+		if !ok {
 			add(IgnoredAgent, entryRaw, append(slices.Clone(path), agent)...)
 			continue
 		}
@@ -379,7 +367,6 @@ func scanAgentSection(raw any, agents []string, fields func(agent string) map[st
 		if !ok {
 			continue
 		}
-		known := fields(agent)
 		for field, value := range entry {
 			if !containsKey(known, field) {
 				add(IgnoredField, value, append(slices.Clone(path), agent, field)...)

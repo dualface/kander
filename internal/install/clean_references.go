@@ -93,12 +93,25 @@ func filterRulesReferences(text string, keep func(token string) bool, pruneBlock
 			}
 		}
 	}
+	if !pruneBlocks {
+		var out strings.Builder
+		for i, line := range lines {
+			if drop[i] {
+				continue
+			}
+			out.WriteString(line)
+			if i < len(lines)-1 {
+				out.WriteByte('\n')
+			}
+		}
+		return out.String(), removed
+	}
 	keptLines := make([]string, 0, len(lines))
 	for i, line := range lines {
 		switch {
 		case !drop[i]:
 			keptLines = append(keptLines, line)
-		case pruneBlocks && comments[i] != "":
+		case comments[i] != "":
 			keptLines = append(keptLines, comments[i])
 		}
 	}
@@ -152,28 +165,13 @@ func referenceResolves(ref string, spellings map[string]struct{}, entry, baseDir
 	return sameResolvedFile(expanded, entry)
 }
 
-func scanMarkdownLines(text string) (live, comments []string, fenced []bool) {
-	dead := htmlCommentMask(text)
-	lines := strings.Split(text, "\n")
+func filterFencedLines(lines []string) (live []string, fenced []bool) {
 	live = make([]string, len(lines))
-	comments = make([]string, len(lines))
 	fenced = make([]bool, len(lines))
 	var fence byte
 	inFence := false
 	fenceLen := 0
-	pos := 0
-	for i, line := range lines {
-		var lb, cb strings.Builder
-		for j := 0; j < len(line); j++ {
-			if pos+j < len(dead) && dead[pos+j] {
-				cb.WriteByte(line[j])
-			} else {
-				lb.WriteByte(line[j])
-			}
-		}
-		pos += len(line) + 1
-		comments[i] = strings.TrimSpace(cb.String())
-		active := lb.String()
+	for i, active := range lines {
 		stripped := strings.TrimLeft(active, " \t")
 		if !inFence {
 			if strings.HasPrefix(stripped, "```") || strings.HasPrefix(stripped, "~~~") {
@@ -190,7 +188,42 @@ func scanMarkdownLines(text string) (live, comments []string, fenced []bool) {
 			inFence, fenceLen = false, 0
 		}
 	}
+	return live, fenced
+}
+
+func scanMarkdownLines(text string) (live, comments []string, fenced []bool) {
+	dead := htmlCommentMask(text)
+	lines := strings.Split(text, "\n")
+	active := make([]string, len(lines))
+	comments = make([]string, len(lines))
+	pos := 0
+	for i, line := range lines {
+		var lb, cb strings.Builder
+		for j := 0; j < len(line); j++ {
+			if pos+j < len(dead) && dead[pos+j] {
+				cb.WriteByte(line[j])
+			} else {
+				lb.WriteByte(line[j])
+			}
+		}
+		pos += len(line) + 1
+		comments[i] = strings.TrimSpace(cb.String())
+		active[i] = lb.String()
+	}
+	live, fenced = filterFencedLines(active)
 	return live, comments, fenced
+}
+
+func stripHTMLComments(text string) string {
+	dead := htmlCommentMask(text)
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); i++ {
+		if !dead[i] {
+			b.WriteByte(text[i])
+		}
+	}
+	return b.String()
 }
 
 func liveLines(text string) []string {
@@ -199,7 +232,8 @@ func liveLines(text string) []string {
 }
 
 func stripCommentsAndFences(text string) string {
-	live, _, fenced := scanMarkdownLines(text)
+	lines := strings.Split(stripHTMLComments(text), "\n")
+	live, fenced := filterFencedLines(lines)
 	kept := make([]string, 0, len(live))
 	for i, line := range live {
 		if !fenced[i] {
