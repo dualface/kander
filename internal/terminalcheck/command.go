@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -62,9 +63,22 @@ func fail(diagnostics io.Writer, err error) error {
 	return command.Exit(1)
 }
 
-func list(out io.Writer) int {
+// definitionEntry is one terminal definition of the result of kander terminal list.
+type definitionEntry struct {
+	Status  string `json:"status"`
+	Source  string `json:"source"`
+	Name    string `json:"name"`
+	Path    string `json:"path,omitempty"`
+	Detail  string `json:"detail"`
+	Active  bool   `json:"active"`
+	Invalid bool   `json:"invalid"`
+}
+
+func buildDefinitionEntries() ([]definitionEntry, int) {
+	reports := terminal.DefinitionInventory()
+	entries := make([]definitionEntry, 0, len(reports))
 	code := 0
-	for _, report := range terminal.DefinitionInventory() {
+	for _, report := range reports {
 		status, detail := "pass", config.Text("terminal.definition_loaded", report.Path, strings.Join(report.Launchers, ", "))
 		if report.Err != nil {
 			status, detail = "fail", config.Text("terminal.definition_invalid", report.Err.Error())
@@ -72,11 +86,28 @@ func list(out io.Writer) int {
 		} else if !report.Active {
 			status, detail = "skip", config.Text("terminal.definition_overridden", report.Path, report.Name)
 		}
-		if _, err := fmt.Fprintln(out, config.Text("terminal.list_entry", status, report.Source, report.Name, detail)); err != nil {
+		entries = append(entries, definitionEntry{Status: status, Source: report.Source, Name: report.Name, Path: report.Path, Detail: detail, Active: report.Active, Invalid: report.Err != nil})
+	}
+	return entries, code
+}
+
+func list(out io.Writer) int {
+	entries, code := buildDefinitionEntries()
+	for _, e := range entries {
+		if _, err := fmt.Fprintln(out, config.Text("terminal.list_entry", e.Status, e.Source, e.Name, e.Detail)); err != nil {
 			return 1
 		}
 	}
 	return code
+}
+
+// listJSON is list with --json: every definition with its status; the exit status is 1 when a
+// definition is invalid.
+func listJSON() int {
+	entries, code := buildDefinitionEntries()
+	return command.ResultStatus(struct {
+		Definitions []definitionEntry `json:"definitions"`
+	}{entries}, code)
 }
 
 func selectBackend(name string) (terminal.Backend, error) {
@@ -90,14 +121,12 @@ func selectBackend(name string) (terminal.Backend, error) {
 		}
 	}
 	for _, report := range reports {
-		if !report.Active || report.Err != nil {
+		if !report.Active {
 			continue
 		}
-		for _, launcher := range report.Launchers {
-			if launcher == name {
-				backend, _ := terminal.Lookup(launcher)
-				return backend, nil
-			}
+		if slices.Contains(report.Launchers, name) {
+			backend, _ := terminal.Lookup(name)
+			return backend, nil
 		}
 		if report.Name == name && len(report.Launchers) > 0 {
 			backend, _ := terminal.Lookup(report.Launchers[0])
@@ -105,37 +134,6 @@ func selectBackend(name string) (terminal.Backend, error) {
 		}
 	}
 	return nil, fmt.Errorf("%s", config.Text("terminal.test_unknown", name))
-}
-
-// definitionEntry is one terminal definition of the result of kander terminal list.
-type definitionEntry struct {
-	Status  string `json:"status"`
-	Source  string `json:"source"`
-	Name    string `json:"name"`
-	Path    string `json:"path,omitempty"`
-	Detail  string `json:"detail"`
-	Active  bool   `json:"active"`
-	Invalid bool   `json:"invalid"`
-}
-
-// listJSON is list with --json: every definition with its status; the exit status is 1 when a
-// definition is invalid.
-func listJSON() int {
-	entries := []definitionEntry{}
-	code := 0
-	for _, report := range terminal.DefinitionInventory() {
-		status, detail := "pass", config.Text("terminal.definition_loaded", report.Path, strings.Join(report.Launchers, ", "))
-		if report.Err != nil {
-			status, detail = "fail", config.Text("terminal.definition_invalid", report.Err.Error())
-			code = 1
-		} else if !report.Active {
-			status, detail = "skip", config.Text("terminal.definition_overridden", report.Path, report.Name)
-		}
-		entries = append(entries, definitionEntry{Status: status, Source: report.Source, Name: report.Name, Path: report.Path, Detail: detail, Active: report.Active, Invalid: report.Err != nil})
-	}
-	return command.ResultStatus(struct {
-		Definitions []definitionEntry `json:"definitions"`
-	}{entries}, code)
 }
 
 // testStep is one step of the result of kander terminal test.
