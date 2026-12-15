@@ -13,7 +13,19 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-var negationRE = regexp.MustCompile(`(?i)(禁用|废弃|停用|不要遵守|勿遵守|不遵守|不要使用|不使用|请勿使用|未导入|尚未导入|不再生效|已失效|请忽略|do not follow|do not use|disabled|deprecated|\bignore\b)`)
+const (
+	lintBareRule = `[A-Za-z0-9_]+`
+	lintRuleID   = `(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+)`
+	lintRuleItem = `(?:` + lintRuleID + `|` + lintBareRule + `)`
+	lintRuleList = `(?:` + lintRuleItem + `[ \t]*,[ \t]*)*` + lintRuleID
+	lintRuleArgs = `(?:[ \t]*=[ \t]*(?:` + lintRuleList + `|` + lintRuleItem + `(?:,[A-Za-z0-9_@./-]+)*)|\[[^\]\n]*\]|[ \t]+` + lintRuleList + `)?`
+)
+
+var (
+	negationRE      = regexp.MustCompile(`(?i)(禁用|废弃|停用|不要遵守|勿遵守|不遵守|不要使用|不使用|请勿使用|未导入|尚未导入|不再生效|已失效|请忽略|\bdo not follow\b|\bdo not use\b|\bdisabled\b|\bdeprecated\b|\bignore\b)`)
+	lintTokenRE     = regexp.MustCompile(`(?i)(?:@ts|\b(?:prettier|eslint|stylelint|biome|oxlint|markdownlint|shellcheck|flake8|ruff|mypy|pylint|pyright|pyre|lint))-(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*` + lintRuleArgs)
+	lintDirectiveRE = regexp.MustCompile(`(?i)(?:#\s*|//\s*)?\b(?:type|lint|pylint|mypy|ruff|flake8|pyright|pyre|eslint|stylelint|prettier|biome|oxlint|markdownlint|shellcheck)\s*:\s*(?:file-)?(?:ignore|disable|disabled)\b[A-Za-z0-9_.-]*` + lintRuleArgs)
+)
 
 const ProjectEntrySpelling = "~/.agents/kander/KANDER-AGENTS.md"
 
@@ -414,33 +426,171 @@ func referenceActive(agent, target string, project ProjectRules) bool {
 
 func referenceBlock(agent string) string { return referenceStyleFor(agent).Block(ProjectEntrySpelling) }
 
+type textLine struct {
+	start int
+	end   int
+}
+
+func isMarkdownHeadingLine(line string) bool {
+	trimmed := strings.TrimRight(line, "\r")
+	spaces := 0
+	for spaces < len(trimmed) && spaces < 3 && trimmed[spaces] == ' ' {
+		spaces++
+	}
+	rest := trimmed[spaces:]
+	hashes := 0
+	for hashes < len(rest) && hashes < 6 && rest[hashes] == '#' {
+		hashes++
+	}
+	if hashes == 0 {
+		return false
+	}
+	return hashes == len(rest) || rest[hashes] == ' ' || rest[hashes] == '\t'
+}
+
+func splitTextLines(text string) []textLine {
+	var lines []textLine
+	pos := 0
+	for {
+		rel := strings.IndexByte(text[pos:], '\n')
+		if rel < 0 {
+			lines = append(lines, textLine{start: pos, end: len(text)})
+			return lines
+		}
+		lines = append(lines, textLine{start: pos, end: pos + rel})
+		pos += rel + 1
+	}
+}
+
+func lineIndexForOffset(lines []textLine, offset int) int {
+	for i, line := range lines {
+		if offset <= line.end {
+			return i
+		}
+	}
+	return len(lines) - 1
+}
+
+func isHeadingAt(text string, lines []textLine, index int) bool {
+	line := text[lines[index].start:lines[index].end]
+	if index == 0 {
+		line = strings.TrimPrefix(line, "\uFEFF")
+	}
+	return isMarkdownHeadingLine(line)
+}
+
 func candidateContext(text string, start, end int, includeMatch bool) string {
-	left, right := 0, len(text)
-	if before := strings.LastIndex(text[:start], "\n\n"); before >= 0 {
-		left = before + 2
+	if text == "" {
+		return ""
 	}
-	if after := strings.Index(text[end:], "\n\n"); after >= 0 {
-		right = end + after
+	lines := splitTextLines(text)
+	matchStartLine := lineIndexForOffset(lines, start)
+	endOffset := start
+	if end > start {
+		endOffset = end - 1
 	}
-	if headingBefore := strings.LastIndex(text[left:start], "\n#"); headingBefore >= 0 {
-		left += headingBefore + 1
+	matchEndLine := lineIndexForOffset(lines, endOffset)
+
+	sectionStart := 0
+	for i := matchStartLine; i >= 0; i-- {
+		if isHeadingAt(text, lines, i) {
+			hasEarlierHeading := false
+			for j := i - 1; j >= 0; j-- {
+				if isHeadingAt(text, lines, j) {
+					hasEarlierHeading = true
+					break
+				}
+			}
+			if hasEarlierHeading {
+				sectionStart = lines[i].start
+			}
+			break
+		}
 	}
-	if headingAfter := strings.Index(text[end:right], "\n#"); headingAfter >= 0 {
-		right = end + headingAfter
+
+	sectionEnd := len(text)
+	for i := matchEndLine + 1; i < len(lines); i++ {
+		if isHeadingAt(text, lines, i) {
+			sectionEnd = lines[i].start
+			break
+		}
 	}
-	section := text[left:start] + text[end:right]
+
 	if includeMatch {
-		section = text[left:right]
+		return text[sectionStart:sectionEnd]
 	}
-	prior := strings.Split(text[:start], "\n")
-	if len(prior) > 40 {
-		prior = prior[len(prior)-40:]
+	return text[sectionStart:start] + text[end:sectionEnd]
+}
+
+func isEscapedAt(text string, pos int) bool {
+	slashes := 0
+	for i := pos - 1; i >= 0 && text[i] == '\\'; i-- {
+		slashes++
 	}
-	following := strings.Split(text[end:], "\n")
-	if len(following) > 40 {
-		following = following[:40]
+	return slashes%2 == 1
+}
+
+func stripInlineCode(text string) string {
+	if !strings.ContainsRune(text, '`') {
+		return text
 	}
-	return strings.Join(append(append([]string{section}, prior...), following...), "\n")
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if text[i] != '`' || isEscapedAt(text, i) {
+			b.WriteByte(text[i])
+			i++
+			continue
+		}
+		ticks := 0
+		for i+ticks < len(text) && text[i+ticks] == '`' {
+			ticks++
+		}
+		closeIdx := findClosingBackticks(text, i+ticks, ticks)
+		if closeIdx < 0 {
+			b.WriteString(text[i : i+ticks])
+			i += ticks
+			continue
+		}
+		b.WriteByte(' ')
+		i = closeIdx + ticks
+	}
+	return b.String()
+}
+
+func findClosingBackticks(text string, from, ticks int) int {
+	for j := from; j < len(text); {
+		if text[j] == '\n' {
+			if j+1 < len(text) && text[j+1] == '\n' {
+				return -1
+			}
+			if j+2 < len(text) && text[j+1] == '\r' && text[j+2] == '\n' {
+				return -1
+			}
+			j++
+			continue
+		}
+		if text[j] != '`' {
+			j++
+			continue
+		}
+		run := 0
+		for j+run < len(text) && text[j+run] == '`' {
+			run++
+		}
+		if run == ticks {
+			return j
+		}
+		j += run
+	}
+	return -1
+}
+
+func hasNegation(context string) bool {
+	cleaned := stripInlineCode(context)
+	cleaned = lintDirectiveRE.ReplaceAllString(cleaned, " ")
+	cleaned = lintTokenRE.ReplaceAllString(cleaned, " ")
+	return negationRE.MatchString(cleaned)
 }
 
 func ruleEntryCandidates(entry string) map[string]struct{} {
@@ -489,7 +639,7 @@ func mergedRulesPresent(text, entry string) bool {
 		return false
 	}
 	context := candidateContext(body, index, index+len(expected), false)
-	return !negationRE.MatchString(context)
+	return !hasNegation(context)
 }
 
 func entrySpellings(entry, baseDir string) map[string]struct{} {
@@ -539,7 +689,7 @@ func entryReferencePresent(text, entry, baseDir string) bool {
 			start := offset + index
 			end := start + len(spelling)
 			context := candidateContext(body, start, end, true)
-			if !negationRE.MatchString(context) {
+			if !hasNegation(context) {
 				return true
 			}
 			offset = end
