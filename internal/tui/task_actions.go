@@ -7,7 +7,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
@@ -48,12 +47,9 @@ type taskActions struct {
 	items            []taskAction
 	cursor           int
 	loading, running bool
-	form             *huh.Form
-	// formTheme is the *huh.Theme handed to the form; applyThemeSwitch mutates
-	// it in place so an "auto" background flip repaints an open form.
-	formTheme *huh.Theme
-	action    taskAction
-	options   board.MoveOptions
+	form             *taskActionForm
+	action           taskAction
+	options          board.MoveOptions
 }
 
 type taskActionsLoaded struct {

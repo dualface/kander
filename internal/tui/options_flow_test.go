@@ -24,7 +24,7 @@ import (
 
 func TestFlowRootAndReadOnlySession(t *testing.T) {
 	app, panel := openPanel(t)
-	root := ansi.Strip(panel.form.View())
+	root := panelFormText(panel)
 	a, b, c := strings.Index(root, config.Text("tui.workflow")), strings.Index(root, config.Text("flow.title")), strings.Index(root, config.Text("tui.environment_check"))
 	testassert.False(t, a < 0 || b <= a || c <= b, "wrong root order: %s", root)
 	before := config.Clone(panel.session.Config)
@@ -35,11 +35,10 @@ func TestFlowRootAndReadOnlySession(t *testing.T) {
 	testassert.False(t, panel.report == nil || panel.report.title != config.Text("flow.title") || panel.dirty || app.pendingWork != nil || app.pendingShell != nil, "flow must open a synchronous, clean, read-only report")
 	testassert.Eq(t, panel.flowScale, "large", "default scale")
 	driveKeys(panel, "esc")
-	testassert.False(t, panel.report != nil || panel.form == nil || panel.section != sectionFlow || panel.current != "" || panel.flowScale != "", "Escape must restore the root and selected flow entry")
+	testassert.False(t, panel.report != nil || !panel.hasForm() || panel.section != sectionFlow || panel.current != "" || panel.flowScale != "", "Escape must restore the root and selected flow entry")
 	testassert.DeepEq(t, before, panel.session.Config, "viewing changed configuration")
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
-	*panel.bind.gitBranchMode = config.GitBranchModeMainOnly
-	panel.bind.apply(panel)
+	setFieldValue(t, panel, gitBranchModeFocusKey, config.GitBranchModeMainOnly)
 	driveKeys(panel, "esc")
 	panel.dispatch(sectionFlow)
 	testassert.False(t, !panel.dirty || !strings.Contains(panel.report.title, config.Text("tui.unsaved")), "unsaved state must be retained and visible")
@@ -382,7 +381,7 @@ func TestDoctorInstallDecision(t *testing.T) {
 				testassert.True(t, failed, "installation failure must be retained in the report")
 			}
 			drivePanel(panel, keyMsg("enter"))
-			testassert.False(t, panel.form == nil || panel.report != nil || app.Options == nil, "must return to settings after the report")
+			testassert.False(t, !panel.hasForm() || panel.report != nil || app.Options == nil, "must return to settings after the report")
 		})
 	}
 }
@@ -609,8 +608,7 @@ func TestExtendedLaunchTimeoutsSwitchFollowsLauncherAndSaves(t *testing.T) {
 	launcher := strings.Index(plain, optionTitle(uiText("menu.launcher")))
 	timeouts := strings.Index(plain, optionTitle(uiText("tui.extended_launch_timeouts")))
 	testassert.False(t, launcher < 0 || timeouts < launcher, "launcher=%d timeouts=%d\n%s", launcher, timeouts, plain)
-	panel.bind.launchTimeouts = true
-	panel.bind.apply(panel)
+	setFieldBool(t, panel, launchTimeoutsFocusKey(), true)
 	testassert.True(t, panel.session.Config.ExtendedLaunchTimeouts, "switch edit did not reach the session")
 	testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
 	saved, err := config.ValidateJSON([]byte(testkit.ReadFile(t, os.Getenv(config.EnvConfig))))
@@ -652,15 +650,15 @@ func TestWorkflowPageHasOnlyBranchModeAndIssueResult(t *testing.T) {
 	useInterfaceLanguage(t, "cn")
 	_, panel := openPanel(t)
 	var labels []string
-	for _, option := range panel.menuOptions {
-		labels = append(labels, option.Key)
+	for _, option := range menuOptionRows(panel) {
+		labels = append(labels, option.title)
 	}
 	joined := strings.Join(labels, "\n")
 	testassert.False(t, !strings.Contains(joined, "流程设置") || strings.Contains(joined, "规则模块"), "root menu entries:\n%s", joined)
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
-	testassert.False(t, panel.current != sectionWorkflow || panel.bind.focusable != 2 || len(panel.bind.formFields) != 2, "workflow page: section %q, %d focusable of %d fields", panel.current, panel.bind.focusable, len(panel.bind.formFields))
-	testassert.False(t, len(panel.bind.fieldIndex) != 2 || panel.bind.fieldIndex[gitBranchModeFocusKey] != 0 || panel.bind.fieldIndex[issueResultFocusKey] != 1, "workflow page fields %v", panel.bind.fieldIndex)
-	testassert.False(t, panel.bind.gitBranchMode == nil || panel.bind.issueResult == nil, "workflow page lacks the branch mode or the issue result field")
+	testassert.False(t, panel.current != sectionWorkflow || len(panel.focusableIndices()) != 2 || len(panel.rows) != 2, "workflow page: section %q, %d focusable of %d rows", panel.current, len(panel.focusableIndices()), len(panel.rows))
+	testassert.False(t, fieldIndex(panel, gitBranchModeFocusKey) != 0 || fieldIndex(panel, issueResultFocusKey) != 1, "workflow page fields mismatch")
+	testassert.False(t, rowByKey(panel, gitBranchModeFocusKey) == nil || rowByKey(panel, issueResultFocusKey) == nil, "workflow page lacks the branch mode or the issue result field")
 }
 
 // On the project tab an override adds the page restore control and nothing else.
@@ -669,7 +667,7 @@ func TestWorkflowPageRestoreControlOnTheProjectTab(t *testing.T) {
 	attachProjectTab(t, panel.session)
 	testassert.NoErr(t, panel.session.SetGitBranchMode(config.GitBranchModeMainOnly))
 	pumpPanel(panel, panel.openSection(sectionWorkflow))
-	testassert.False(t, panel.bind.restoreFlag == nil || panel.bind.focusable != 3 || len(panel.bind.fieldIndex) != 2, "project workflow page: restore %v, %d focusable, fields %v", panel.bind.restoreFlag != nil, panel.bind.focusable, panel.bind.fieldIndex)
+	testassert.False(t, !hasRestoreRow(panel) || len(panel.focusableIndices()) != 3 || fieldIndex(panel, gitBranchModeFocusKey) != 0 || fieldIndex(panel, issueResultFocusKey) != 1, "project workflow page: restore %v, %d focusable", hasRestoreRow(panel), len(panel.focusableIndices()))
 }
 
 func TestWorkflowPageSavesIssueResultOnDone(t *testing.T) {
@@ -677,9 +675,7 @@ func TestWorkflowPageSavesIssueResultOnDone(t *testing.T) {
 	_, panel := openPanel(t)
 	for _, mode := range []string{config.IssueResultAsk, config.IssueResultOff, config.IssueResultAuto} {
 		pumpPanel(panel, panel.openSection(sectionWorkflow))
-		testassert.NotNil(t, panel.bind.issueResult, "workflow page has no issue.result_on_done field")
-		*panel.bind.issueResult = mode
-		panel.bind.apply(panel)
+		setFieldValue(t, panel, issueResultFocusKey, mode)
 		pumpPanel(panel, panel.finishSection())
 		testassert.Eq(t, mustLoadConfig(t, false).Issue.ResultOnDone, mode, "saved issue.result_on_done")
 	}
@@ -689,7 +685,8 @@ func TestWorkflowPageHasNoInstallRulesFields(t *testing.T) {
 	_, panel := openPanel(t)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	check := func(scope string) {
-		for key := range panel.bind.fieldIndex {
+		for _, r := range panel.rows {
+			key := r.key
 			testassert.False(t, key == "install_rules" || key == "install_rules:codex" || key == "install_rules:claude", "%s workflow page exposes install_rules field %q", scope, key)
 		}
 	}
@@ -705,9 +702,7 @@ func TestWorkflowPageSavesGitBranchModeToScope(t *testing.T) {
 	_, panel := openPanel(t)
 	for _, mode := range []string{config.GitBranchModeMainOnly, config.GitBranchModeMainDevelop} {
 		pumpPanel(panel, panel.openSection(sectionWorkflow))
-		testassert.NotNil(t, panel.bind.gitBranchMode, "workflow page has no git.branch_mode field")
-		*panel.bind.gitBranchMode = mode
-		panel.bind.apply(panel)
+		setFieldValue(t, panel, gitBranchModeFocusKey, mode)
 		pumpPanel(panel, panel.finishSection())
 		testassert.Eq(t, mustLoadScope(t, false).Git.BranchMode, mode, "saved git.branch_mode")
 	}
@@ -717,9 +712,7 @@ func TestWorkflowPageSavesGitBranchModeToProjectOverlay(t *testing.T) {
 	_, panel := openPanel(t)
 	_, path := attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.dispatch(sectionWorkflow))
-	testassert.NotNil(t, panel.bind.gitBranchMode, "project workflow page has no git.branch_mode field")
-	*panel.bind.gitBranchMode = config.GitBranchModeMainOnly
-	panel.bind.apply(panel)
+	setFieldValue(t, panel, gitBranchModeFocusKey, config.GitBranchModeMainOnly)
 	testassert.NoErr(t, panel.persistNow())
 	raw := mustReadOverlay(t, path)
 	git, _ := raw["git"].(map[string]any)

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/flow"
@@ -31,12 +30,15 @@ func hasInheritedMarker(plain string) bool {
 // confirmPageRestore selects the page-level restore control and confirms clearing.
 func confirmPageRestore(t *testing.T, panel *optionsPanel) {
 	t.Helper()
-	testassert.False(t, panel.bind == nil || panel.bind.restoreFlag == nil, "missing page restore control")
-	*panel.bind.restoreFlag = true
-	panel.bind.apply(panel)
-	testassert.True(t, panel.wantRestoreConfirm, "restore did not request confirmation")
-	panel.wantRestoreConfirm = false
-	pumpPanel(panel, panel.openRestoreConfirm())
+	idx := -1
+	for i := range panel.rows {
+		if panel.rows[i].isRestore {
+			idx = i
+			break
+		}
+	}
+	testassert.True(t, idx >= 0, "missing page restore control")
+	pumpPanel(panel, panel.toggleRow(idx))
 	testassert.NotNil(t, panel.confirm, "restore did not open the shared dialog")
 	drivePanel(panel, keyMsg("y"))
 }
@@ -150,13 +152,14 @@ func TestModelInputShowsInheritedValue(t *testing.T) {
 	_, panel := openPanel(t, freeTextConfig(t))
 	attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	field := panel.bind.modelFields[0]
+	_, row := modelAt(t, panel, "kanban", "frontier_model")
+	field := row.modelField
 	testassert.False(t, panel.session.FieldOverridden(modelOverlayPath(field)...), "model already overridden")
 	want := panel.session.FormatInherited(field.Value())
-	testassert.Eq(t, *panel.bind.modelValues[0], want, "input")
+	testassert.Eq(t, row.input.Value(), want, "input")
 	title := optionTitle(modelIndent + field.Short)
 	testassert.False(t, hasInheritedMarker(title), "input label should stay plain: %q", title)
-	view := ansi.Strip(panel.bind.modelInputs[field.Key()].input.View())
+	view := ansi.Strip(row.input.View())
 	testassert.Contains(t, view, want, "input view missing %q", want)
 }
 
@@ -222,11 +225,11 @@ func TestCompactOverrideRefreshesInheritanceChrome(t *testing.T) {
 	app, panel := openPanel(t)
 	attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.openSection(sectionInterface))
-	panel.bind.compact = !panel.loadedTUI.Compact
-	panel.bind.applyInterface(panel)
+	want := !panel.loadedTUI.Compact
+	setFieldBool(t, panel, interfaceFocusKey("compact"), want)
 	testassert.True(t, panel.session.FieldOverridden("tui", "compact"), "compact override not recorded")
-	testassert.Eq(t, panel.rebuildFocus, interfaceFocusKey("compact"), "rebuildFocus")
-	testassert.Eq(t, app.Compact, panel.bind.compact, "app compact")
+	testassert.Eq(t, focusedKey(panel), interfaceFocusKey("compact"), "focus")
+	testassert.Eq(t, app.Compact, want, "app compact")
 }
 
 func TestMouseClickAccountsForScopeChrome(t *testing.T) {
@@ -235,11 +238,10 @@ func TestMouseClickAccountsForScopeChrome(t *testing.T) {
 	pumpPanel(panel, panel.openRoot())
 	panel.view()
 	testassert.False(t, panel.chromeLines < 1, "expected scope chrome")
-	formLines := panel.currentBodyLines()
-	lo, _, ok := focusRange(formLines)
+	hit, ok := panel.focusedHit()
 	testassert.True(t, ok, "no focused row")
-	target := lo + 2
-	if target >= len(formLines) {
+	target := hit.y0 + 2
+	if target >= len(panel.formLines) {
 		t.Skip("popup too short for this assertion")
 	}
 	pumpPanel(panel, panel.HandleMouse(panel.bodyX+1, panel.bodyY+panel.chromeLines+target, mouseBtn1Clicked))
@@ -278,15 +280,14 @@ func TestProjectLauncherChangeRefreshesInherit(t *testing.T) {
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	inherited := panel.session.FormatInherited(panel.session.Config.Launcher)
 	testassert.Contains(t, panelText(panel), inherited, "missing inherit prefix")
-	testassert.NotNil(t, panel.bind, "no bind")
+	row := rowByKey(panel, launcherFocusKey())
+	testassert.NotNil(t, row, "no launcher row")
 	next := "foreground"
-	if panel.bind.launcher == next {
+	if row.selected == next {
 		next = "herdr"
 	}
-	panel.bind.launcher = next
-	panel.bind.apply(panel)
-	testassert.Eq(t, panel.rebuildFocus, launcherFocusKey(), "rebuildFocus")
-	pumpPanel(panel, panel.rebuildSection())
+	setFieldValue(t, panel, launcherFocusKey(), next)
+	testassert.Eq(t, focusedKey(panel), launcherFocusKey(), "focus")
 	plain := panelText(panel)
 	testassert.NotContains(t, plain, inherited, "inherit prefix remained")
 	testassert.Contains(t, plain, uiText("tui.restore_field_inherit"), "missing restore control")
@@ -297,9 +298,8 @@ func TestModelEditPinsAgentOnProjectTab(t *testing.T) {
 	attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	testassert.False(t, panel.session.FieldOverridden("kanban_agents", "frontier"), "agent already overridden")
-	setModelValue(panel, 0, "project-model")
-	panel.bind.apply(panel)
-	pumpPanel(panel, panel.rebuildSection())
+	i, _ := modelAt(t, panel, "kanban", "frontier_model")
+	setModelValue(panel, i, "project-model")
 	testassert.True(t, panel.session.FieldOverridden("kanban_agents", "frontier"), "model edit did not pin kanban_agents.frontier")
 	frontierTitle := optionTitle(uiText("tiers.agent_frontier"))
 	for line := range strings.SplitSeq(panelText(panel), "\n") {
@@ -311,18 +311,19 @@ func TestModelOverrideRefreshKeepsCursorAndRestore(t *testing.T) {
 	_, panel := openPanel(t, freeTextConfig(t))
 	attachProjectTab(t, panel.session)
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	field := panel.bind.modelFields[0]
-	input := panel.bind.modelInputs[field.Key()]
-	testassert.True(t, strings.HasPrefix(*input.value, "("), "setup: want inherited input, got %q", *input.value)
-	pumpPanel(panel, repeatCmd(panel.bind.fieldIndex[modelFocusKey(field)], huh.NextField))
+	idx, row := modelAt(t, panel, "kanban", "frontier_model")
+	field := row.modelField
+	input := row.input
+	testassert.True(t, strings.HasPrefix(input.Value(), "("), "setup: want inherited input, got %q", input.Value())
+	panel.setFocusIndex(idx)
 	// Replace the inherited marker with a concrete override.
-	*panel.bind.modelValues[0] = ""
-	panel.bind.modelInputs[field.Key()].input.Value(panel.bind.modelValues[0])
+	input.SetValue("")
 	driveKeys(panel, "x", "y")
-	testassert.Eq(t, *panel.bind.modelValues[0], "xy", "cursor or text lost")
+	_, updated := modelAt(t, panel, "kanban", "frontier_model")
+	testassert.Eq(t, updated.input.Value(), "xy", "cursor or text lost")
 	testassert.Eq(t, panel.session.Config.Models.Kanban[field.Agent][field.FieldName()], "xy", "effective model did not follow input")
-	testassert.Eq(t, panel.bind.modelInputs[field.Key()].input, input.input, "input replaced")
-	view := ansi.Strip(input.input.View())
+	testassert.Eq(t, updated.input, input, "input replaced")
+	view := ansi.Strip(updated.input.View())
 	testassert.False(t, hasInheritedMarker(view), "stale inheritance: %s", view)
 	confirmPageRestore(t, panel)
 	testassert.False(t, panel.session.FieldOverridden(modelOverlayPath(field)...), "restore did not remove model override")
@@ -347,33 +348,19 @@ func TestSwitchTabKeepsFocusedField(t *testing.T) {
 	_, panel := openPanel(t)
 	attachTempOverlay(t, panel.session)
 	pumpPanel(panel, panel.openSection(sectionInterface))
-	agentIndex := panel.bind.fieldIndex[interfaceFocusKey("agent_language")]
+	agentKey := interfaceFocusKey("agent_language")
+	agentIndex := fieldIndex(panel, agentKey)
 	testassert.False(t, agentIndex < 1, "agent language index=%d", agentIndex)
-	pumpPanel(panel, repeatCmd(agentIndex, huh.NextField))
-	testassert.Eq(t, panel.form.GetFocusedField(), focusableFieldAt(panel.bind, agentIndex), "setup: focus not on agent language")
+	focusKey(t, panel, agentKey)
+	testassert.Eq(t, focusedKey(panel), agentKey, "setup: focus not on agent language")
 	for _, target := range []string{config.TargetOverlay, config.TargetScope, config.TargetOverlay} {
 		pumpPanel(panel, panel.switchTab(target))
 		testassert.Eq(t, panel.session.Target, target, "target=%s want %s", panel.session.Target, target)
-		wantIndex := panel.bind.fieldIndex[interfaceFocusKey("agent_language")]
-		if panel.form.GetFocusedField() != focusableFieldAt(panel.bind, wantIndex) {
+		if focusedKey(panel) != agentKey {
 			key, index := panel.currentFocus()
-			t.Fatalf("after switch to %s focus key=%q index=%d, want agent language at %d", target, key, index, wantIndex)
+			t.Fatalf("after switch to %s focus key=%q index=%d, want agent language", target, key, index)
 		}
 	}
-}
-
-func focusableFieldAt(bind *formBinding, index int) huh.Field {
-	i := 0
-	for _, field := range bind.formFields {
-		if field.Skip() {
-			continue
-		}
-		if i == index {
-			return field
-		}
-		i++
-	}
-	return nil
 }
 
 func TestAppUpdateRoutesOptionsClick(t *testing.T) {
@@ -382,11 +369,10 @@ func TestAppUpdateRoutesOptionsClick(t *testing.T) {
 	pumpPanel(panel, panel.openRoot())
 	panel.view()
 	testassert.False(t, panel.chromeLines < 1, "expected scope chrome")
-	formLines := panel.currentBodyLines()
-	lo, _, ok := focusRange(formLines)
+	hit, ok := panel.focusedHit()
 	testassert.True(t, ok, "no focused row")
-	target := lo + 2
-	if target >= len(formLines) {
+	target := hit.y0 + 2
+	if target >= len(panel.formLines) {
 		t.Skip("popup too short for this assertion")
 	}
 	x := panel.bodyX + 1
@@ -413,11 +399,10 @@ func editThemeIntoInvalidDraft(t *testing.T, panel *optionsPanel) string {
 	t.Helper()
 	pumpPanel(panel, panel.openSection(sectionInterface))
 	want := "dark"
-	if panel.bind.theme == want {
+	if rowByKey(panel, interfaceFocusKey("theme")).selected == want {
 		want = "light"
 	}
-	panel.bind.theme = want
-	panel.bind.apply(panel)
+	setFieldValue(t, panel, interfaceFocusKey("theme"), want)
 	testassert.False(t, panel.report == nil || panel.report.extra == "", "missing edit validation error")
 	return want
 }
@@ -428,7 +413,7 @@ func TestInvalidProjectInterfaceEditReportsAndKeepsInput(t *testing.T) {
 	_, path := attachProjectTab(t, session)
 	panel.syncAppFromSession()
 	want := editThemeIntoInvalidDraft(t, panel)
-	testassert.False(t, panel.bind.theme != want || !session.OverlayDirty, "failed edit discarded")
+	testassert.False(t, rowByKey(panel, interfaceFocusKey("theme")).selected != want || !session.OverlayDirty, "failed edit discarded")
 	testassert.Err(t, panel.persistNow(), "invalid candidate reported saved")
 	assertNotExist(t, path, "invalid candidate created overlay")
 }
@@ -446,11 +431,9 @@ func TestInvalidProjectDraftKeepsTheChosenExecutionAgent(t *testing.T) {
 	panel.syncAppFromSession()
 	editThemeIntoInvalidDraft(t, panel)
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	*panel.bind.tiers["hard"] = "grok"
-	panel.bind.apply(panel)
-	pumpPanel(panel, panel.rebuildSection())
+	setFieldValue(t, panel, scaleFocusKey("hard"), "grok")
 	testassert.Eq(t, session.Config.KanbanAgents["hard"], "grok", "session")
-	testassert.Eq(t, *panel.bind.tiers["hard"], "grok", "selector")
+	testassert.Eq(t, rowByKey(panel, scaleFocusKey("hard")).selected, "grok", "selector")
 }
 
 func scopeSwitchHint() string { return t("tui.switch_scope_tabs") }
@@ -530,8 +513,7 @@ func TestCodeModeSwitchOnTheGlobalTabOnly(t *testing.T) {
 	timeouts := strings.Index(plain, optionTitle(uiText("tui.extended_launch_timeouts")))
 	codeMode := strings.Index(plain, optionTitle(uiText("tui.executor_code_mode")))
 	testassert.False(t, timeouts < 0 || codeMode < timeouts, "timeouts=%d code mode=%d\n%s", timeouts, codeMode, plain)
-	panel.bind.codeMode = true
-	panel.bind.apply(panel)
+	setFieldBool(t, panel, codeModeFocusKey(), true)
 	testassert.True(t, config.ExecutorCodeMode(panel.session.Config), "switch edit did not reach the session")
 	testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
 	saved, err := config.ValidateJSON([]byte(testkit.ReadFile(t, os.Getenv(config.EnvConfig))))
@@ -553,25 +535,18 @@ func TestCodeModeSwitchTitles(t *testing.T) {
 
 func TestInlineConfirmKeepsOneSpaceBeforeButtons(t *testing.T) {
 	useTrueColor(t)
+	_, panel := openPanel(t)
 	p := themePalette("light")
-	theme := huhThemeForTest(p)
 	marker := "(inherited On)"
-	title := "Show only the current column:  " + marker
-	v := true
-	f := inlineConfirm().Title(title).Value(&v).WithTheme(theme).WithWidth(100)
-	_ = f.Init()
-	line := strings.Split(ansi.Strip(f.View()), "\n")[0]
+	row := optToggleRow("k", "Show only the current column:  "+marker, "", true, nil)
+	var hit rowHit
+	lines := panel.renderRow(&row, true, false, p, 100, &hit)
+	line := ansi.Strip(lines[0])
 	idx := strings.Index(line, marker)
 	testassert.False(t, idx < 0, "marker missing: %q", line)
 	after := line[idx+len(marker):]
 	n := len(after) - len(strings.TrimLeft(after, " "))
 	testassert.Eq(t, n, 1, "spaces after inherited marker; line=%q", line)
-}
-
-func huhThemeForTest(p palette) *huh.Theme {
-	theme := huh.ThemeBase()
-	applyHuhPalette(theme, p)
-	return theme
 }
 
 func TestExecutionModelInputSavesWhenAgentsMatch(t *testing.T) {
@@ -582,10 +557,10 @@ func TestExecutionModelInputSavesWhenAgentsMatch(t *testing.T) {
 	frontier := panel.session.Config.KanbanAgents["frontier"]
 	routine := panel.session.Config.KanbanAgents["routine"]
 	testassert.False(t, frontier == "" || frontier != routine, "need the same agent for frontier and routine, got frontier=%q routine=%q", frontier, routine)
-	testassert.False(t, len(panel.bind.modelFields) < 2, "need multiple model fields so later appends can grow the binding slice")
 	before := panel.session.Config.Models.Kanban[frontier]["frontier_model"]
 	driveKeys(panel, "down")
-	testassert.Eq(t, panel.form.GetFocusedField(), panel.bind.formFields[1], "down should focus the frontier-task model input")
+	_, wantRow := modelAt(t, panel, "kanban", "frontier_model")
+	testassert.Eq(t, focusedKey(panel), wantRow.key, "down should focus the frontier-task model input")
 	typeRune(panel, 'X')
 	want := before + "X"
 	assertTypedIntoView(t, panel, want)
@@ -601,15 +576,15 @@ func TestExistingOptionsFormsIncludeIntegratedRoles(t *testing.T) {
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	for _, scale := range []string{"large", "small"} {
 		for _, role := range roles {
-			testassert.NotNil(t, panel.bind.reviewers[reviewerFocusKey(role, scale)], "missing reviewer %s.%s", scale, role)
+			testassert.NotNil(t, rowByKey(panel, reviewerFocusKey(role, scale)), "missing reviewer %s.%s", scale, role)
 		}
 	}
 	driveKeys(panel, "esc")
 	pumpPanel(panel, panel.dispatch(sectionReviewStages))
 	for _, scale := range []string{"large", "small"} {
 		for _, role := range roles {
-			value := panel.bind.stages[stageFocusKey(role, scale)]
-			testassert.False(t, value == nil || *value != "auto", "missing stage or unexpected default %s.%s: %v", scale, role, value)
+			row := rowByKey(panel, stageFocusKey(role, scale))
+			testassert.False(t, row == nil || row.selected != "auto", "missing stage or unexpected default %s.%s: %v", scale, role, row)
 		}
 	}
 }

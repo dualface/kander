@@ -4,16 +4,16 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/menu"
 )
 
-// The sections of the options panel. The root form is a Select that opens the matching section form.
 const (
 	sectionInterface    = "interface"
 	sectionExecution    = "execution"
@@ -24,94 +24,87 @@ const (
 	sectionDoctor       = "doctor"
 	sectionSave         = "save"
 	sectionClose        = "close"
+
+	closeSave    = "save"
+	closeDiscard = "discard"
+	closeBack    = "back"
+
+	optionsConfirmRestore = 1
+	optionsConfirmHerdr   = 2
 )
 
-// reportView displays multi-line text such as doctor output and save results.
-// The raw lines are kept until render time and wrapped to the popup width there, because that width depends on the terminal size.
 type reportView struct {
-	title string
-	extra string
-	lines []menu.ReportLine
-	view  viewport.Model
-	width int
-	// grows marks a report that receives lines while it is shown; follow keeps it at its newest
-	// lines while the reader stays at its end.
+	title, extra  string
+	lines         []menu.ReportLine
+	view          viewport.Model
+	width         int
 	grows, follow bool
 }
 
-// optionsPanel is the options popup opened with o.
-// Huh owns the fields; Bubbles viewports scroll forms and reports independently of values.
+type languageBaseline struct {
+	session  menu.LanguageState
+	bound    string
+	boundSeq int
+	edits    map[string]languageEdit
+	seq      int
+}
+
+type languageEdit struct {
+	language string
+	seq      int
+}
+
+// optionsPanel is the options popup opened with o. Native schema-driven rows
+// handle all input and rendering; Bubbles viewports scroll forms and reports.
 type optionsPanel struct {
-	app     *App
-	session *menu.Session
-	loadErr string
-	loadSeq uint64
-	// loadedTUI tracks accepted form values for the current edit target.
-	// Rebuilding or switching the form must not manufacture an interface edit.
-	loadedTUI config.TUI
-	// appliedTUI is the last TUI actually pushed to the board; nil until the user edits a field.
+	app        *App
+	session    *menu.Session
+	loadErr    string
+	loadSeq    uint64
+	loadedTUI  config.TUI
 	appliedTUI *config.TUI
 
-	form            *huh.Form
-	formGroup       *huh.Group
-	formView        viewport.Model
-	followFocus     bool
-	menuOptions     []huh.Option[string]
-	menuDescription string
-	actionHits      []optionsActionHit
-	confirmHits     []optionsConfirmHit
-	formTheme       *huh.Theme
-	formNatural     int
-	formWidth       int
-	// pendingMeasure asks for a second measure after Huh finishes Init; Note
-	// titles can leave the first View() empty until that update lands.
-	pendingMeasure bool
-	section        string
-	current        string
-	// While confirming is true the form is the "confirm before closing" prompt rather than a settings section.
-	confirming  bool
-	closeChoice string
-	// restoreConfirming is the "clear this page's project overrides" prompt.
-	restoreConfirming  bool
-	restoreChoice      string
-	wantRestoreConfirm bool
-	confirm            *confirmDialog
-	confirmKind        int
-	// A non-empty rebuildFocus means the current section must be rebuilt after this update, with focus landing back on that selector.
-	// It records the selector's identifier rather than a line number: a rebuild may change the field count (different agents have
-	// different numbers of model fields), so the line number has to be looked up again in the new form.
-	rebuildFocus string
-	// rebuildFallback is the focus position of a rebuild whose key the new form does not hold.
-	rebuildFallback int
-	// custom is the model or effort field being typed as a custom value; nil when none.
-	custom *customModel
-	// languageBase is the interface language restored when edits are cancelled; nil while nothing is unsaved.
-	languageBase *languageBaseline
-	bind         *formBinding
-	report       *reportView
-	// flowScale is "large" or "small" while the workflow report is open; empty otherwise.
-	// While it is set, Tab still cycles Global/Project and ←→ cycles this scale.
-	flowScale   string
-	spinner     spinner.Model
-	status      string
-	doctorTools menu.TerminalTools
-	doctorLines []menu.ReportLine
-	// doctorFeed is the running environment check; nil when none runs.
-	doctorFeed   *doctorFeed
-	installHerdr bool
-	dirty        bool
-	initial      string
-	// overlayNotice is the captured overlay path, used when scope chrome is unavailable.
+	rows        []optionRow
+	focused     int
+	rowHits     []rowHit
+	formLines   []string
+	formView    viewport.Model
+	followFocus bool
+	formNatural int
+	formWidth   int
+	menuDesc    string
+	actionHits  []optionsActionHit
+	confirmHits []optionsConfirmHit
+
+	section, current string
+	confirming       bool
+	closeChoice      string
+	confirm          *confirmDialog
+	confirmKind      int
+
+	launcherChoice string
+	savedInputs    map[string]*textinput.Model
+	custom         *customModel
+	languageBase   *languageBaseline
+
+	report        *reportView
+	flowScale     string
+	spinner       spinner.Model
+	status        string
+	doctorTools   menu.TerminalTools
+	doctorLines   []menu.ReportLine
+	doctorFeed    *doctorFeed
+	installHerdr  bool
+	dirty         bool
+	initial       string
 	overlayNotice string
 	tabHits       []tabHit
 	tabLabelRow   int
 	chromeLines   int
 	headerX       int
 	headerY       int
-	// policyNotice is the last result of a project policy refresh or write.
-	policyNotice string
+	policyNotice  string
 
-	// The geometry and body lines of the most recent render, for mouse hit testing.
 	box        popupBox
 	bodyX      int
 	bodyY      int
@@ -120,9 +113,7 @@ type optionsPanel struct {
 	bodyLines  []string
 }
 
-func (a *App) openOptions() {
-	a.openOptionsAt("")
-}
+func (a *App) openOptions() { a.openOptionsAt("") }
 
 func (a *App) openOptionsAt(section string) {
 	if a.Options != nil {
@@ -138,13 +129,15 @@ func (a *App) openOptionsAt(section string) {
 	panel.requestSession()
 }
 
-// Init returns the command to run when the panel starts (the loading spinner or the form initialization).
 func (p *optionsPanel) Init() tea.Cmd {
-	if p.form != nil {
-		return p.form.Init()
+	if p.hasForm() {
+		return nil
 	}
 	return p.spinner.Tick
 }
+
+func (p *optionsPanel) hasForm() bool { return len(p.rows) > 0 }
+func (p *optionsPanel) markDirty()    { p.dirty = true }
 
 // newOptionsSession builds the editable options session. Tests replace this to skip agent probing.
 var newOptionsSession = menu.NewSession
@@ -165,14 +158,18 @@ func loadOptionsSession() sessionResult {
 	}
 	language := ""
 	if existing.WelcomeComplete {
-		language = overlayLanguage(overlayRaw)
+		if overlayRaw != nil {
+			if l, _ := overlayRaw["language"].(string); containsString(config.Languages, l) {
+				language = l
+			}
+		}
 		if language == "" {
 			language = config.ExplicitConfigLanguage(scopeRaw)
 		}
 	}
-	session, sessionErr := newOptionsSession(existing, true)
-	if sessionErr != nil {
-		return sessionResult{err: sessionErr}
+	session, err := newOptionsSession(existing, true)
+	if err != nil {
+		return sessionResult{err: err}
 	}
 	if existing.WelcomeComplete && !session.EditingOverlay() {
 		if stored := config.ExplicitConfigLanguage(scopeRaw); stored != "" {
@@ -184,17 +181,6 @@ func loadOptionsSession() sessionResult {
 	return sessionResult{session: session, overlayPath: overlayPath, language: language}
 }
 
-func overlayLanguage(overlay map[string]any) string {
-	if overlay == nil {
-		return ""
-	}
-	lang, _ := overlay["language"].(string)
-	if containsString(config.Languages, lang) {
-		return lang
-	}
-	return ""
-}
-
 type sessionResult struct {
 	seq         uint64
 	session     *menu.Session
@@ -204,9 +190,8 @@ type sessionResult struct {
 }
 
 type doctorResult struct {
-	healthy bool
-	before  *config.Config
-	after   *config.Config
+	healthy       bool
+	before, after *config.Config
 }
 
 // applyWork consumes the result of a background task; the Bubble Tea shell calls it on a workMsg.
@@ -214,108 +199,81 @@ func (a *App) applyWork(payload any) tea.Cmd {
 	switch result := payload.(type) {
 	case boardEventResult:
 		a.applyBoardEvents(result)
-		return nil
 	case policyResult:
 		return a.applyPolicyResult(result)
 	case boardReadResult:
 		a.applyBoardRead(result)
-		return nil
 	case detailReadResult:
 		a.applyDetailRead(result)
-		return nil
 	case agentStatusResult:
 		a.applyAgentStatus(result)
-		return nil
 	case taskActionsLoaded:
 		a.applyTaskActionsLoaded(result)
-		return nil
 	case taskActionResult:
 		a.applyTaskActionResult(result)
-		return nil
 	case chatPreviewResult:
 		a.applyChatPreview(result)
-		return nil
 	case chatStartResult:
 		a.applyChatStart(result)
-		return nil
 	case confirmWork:
 		a.applyConfirmWork(result)
-		return nil
-	}
-	if result, ok := payload.(focusResult); ok {
+	case focusResult:
 		a.focusRunning = false
 		a.showFocusNotice(result.message)
-		return nil
-	}
-	if result, ok := payload.(issuesListResult); ok {
+	case issuesListResult:
 		a.applyIssuesList(result)
-		return nil
-	}
-	if result, ok := payload.(issuesDetailResult); ok {
+	case issuesDetailResult:
 		a.applyIssuesDetail(result)
-		return nil
-	}
-	if result, ok := payload.(issuesImportResult); ok {
+	case issuesImportResult:
 		a.applyIssuesImport(result)
-		return nil
-	}
-	if result, ok := payload.(issuesIndexResult); ok {
+	case issuesIndexResult:
 		a.applyIssuesIndex(result)
-		return nil
+	default:
+		if panel := a.Options; panel != nil {
+			return panel.applyOptionsWork(payload)
+		}
 	}
-	panel := a.Options
-	if panel == nil {
-		return nil
-	}
+	return nil
+}
+
+func (p *optionsPanel) applyOptionsWork(payload any) tea.Cmd {
 	switch result := payload.(type) {
 	case sessionResult:
-		if result.seq != panel.loadSeq {
+		if result.seq != p.loadSeq {
 			return nil
 		}
 		if result.err != nil {
-			panel.loadErr = result.err.Error()
-			a.Session = nil
-			panel.session = nil
-			panel.overlayNotice = ""
+			p.loadErr, p.app.Session, p.session, p.overlayNotice = result.err.Error(), nil, nil, ""
 			return nil
 		}
-		a.Session = result.session
-		panel.session = result.session
-		// The policy this process knows now, not when the load started: a refresh that
-		// finished while the session loaded found no session to update.
-		a.attachKnownPolicy(panel.session)
-		// Prefer the Project tab when the overlay customizes the project; an invalid
-		// overlay merge stays on Global so Options can still open.
-		_ = panel.session.PreferProjectTabIfPresent()
-		panel.loadedTUI = result.session.Config.TUI
-		panel.appliedTUI = nil
+		p.app.Session, p.session = result.session, result.session
+		p.app.attachKnownPolicy(p.session)
+		_ = p.session.PreferProjectTabIfPresent()
+		p.loadedTUI, p.appliedTUI = result.session.Config.TUI, nil
 		if result.language != "" {
 			config.BindConfigLanguage(&config.Config{Language: result.language})
 		} else {
 			config.BindConfigLanguage(nil)
 		}
-		a.Context = tuiPageContext()
-		panel.session.RefreshCopy()
+		p.app.Context = tuiPageContext()
+		p.session.RefreshCopy()
+		p.overlayNotice = ""
 		if result.overlayPath != "" {
-			panel.overlayNotice = t("tui.overlay_file", result.overlayPath)
-		} else {
-			panel.overlayNotice = ""
+			p.overlayNotice = t("tui.overlay_file", result.overlayPath)
 		}
-		if panel.initial != "" {
-			section := panel.initial
-			panel.initial = ""
-			return panel.dispatch(section)
+		if section := p.initial; section != "" {
+			p.initial = ""
+			return p.dispatch(section)
 		}
-		return panel.openRoot()
+		return p.openRoot()
 	case terminalToolsResult:
-		return panel.beginDoctor(result.tools)
+		return p.beginDoctor(result.tools)
 	case doctorLines:
-		return panel.receiveDoctorLines(result)
+		return p.receiveDoctorLines(result)
 	}
 	return nil
 }
 
-// close leaves the panel without saving, so unsaved interface language edits are cancelled first.
 func (p *optionsPanel) close() {
 	if err := p.restoreLanguage(); err != nil {
 		p.showReport(t("tui.load_failed"), nil, err.Error())
@@ -324,21 +282,15 @@ func (p *optionsPanel) close() {
 	p.app.Options = nil
 }
 
-func (p *optionsPanel) markDirty() {
-	p.dirty = true
-}
-
-// showReport displays one report through a viewport, on top of the form.
 func (p *optionsPanel) showReport(title string, lines []menu.ReportLine, extra string) {
 	p.report = &reportView{title: title, extra: extra, lines: lines, view: viewport.New(1, 1)}
 }
 
-// spaceSaveReport splits the agent wiring results and the closing notes into readable paragraphs.
 func spaceSaveReport(lines []menu.ReportLine) []menu.ReportLine {
 	out := make([]menu.ReportLine, 0, len(lines)+2)
-	for index, line := range lines {
-		if index > 0 && (line.Level == menu.LevelOK || line.Level == menu.LevelWarning ||
-			(line.Level == menu.LevelNote && lines[index-1].Level != menu.LevelNote)) {
+	for i, line := range lines {
+		if i > 0 && (line.Level == menu.LevelOK || line.Level == menu.LevelWarning ||
+			(line.Level == menu.LevelNote && lines[i-1].Level != menu.LevelNote)) {
 			out = append(out, menu.ReportLine{})
 		}
 		out = append(out, line)
@@ -346,19 +298,27 @@ func spaceSaveReport(lines []menu.ReportLine) []menu.ReportLine {
 	return out
 }
 
-// build wraps and colors the lines at the given width and returns the actual line count.
-func (r *reportView) build(palette palette, width int) int {
+func (r *reportView) build(pal palette, width int) int {
 	var body []string
 	if r.extra != "" {
 		for _, text := range wrapText(r.extra, width) {
-			body = append(body, styleFor("popup-ok", palette).Render(text))
+			body = append(body, styleFor("popup-ok", pal).Render(text))
 		}
 		if len(r.lines) > 0 {
 			body = append(body, "")
 		}
 	}
 	for _, line := range r.lines {
-		style := styleFor(reportTag(line.Level), palette)
+		tag := "popup"
+		switch line.Level {
+		case menu.LevelWarning:
+			tag = "popup-warn"
+		case menu.LevelOK:
+			tag = "popup-ok"
+		case menu.LevelNote:
+			tag = "popup-title"
+		}
+		style := styleFor(tag, pal)
 		for _, raw := range strings.Split(line.Text, "\n") {
 			for _, text := range wrapText(raw, width) {
 				body = append(body, style.Render(text))
@@ -366,33 +326,25 @@ func (r *reportView) build(palette palette, width int) int {
 		}
 	}
 	if len(body) == 0 {
-		body = append(body, styleFor("popup-dim", palette).Render(t("tui.no_output")))
+		body = []string{styleFor("popup-dim", pal).Render(t("tui.no_output"))}
 	}
 	r.view.SetContent(strings.Join(body, "\n"))
 	r.width = width
 	return len(body)
 }
 
-func reportTag(level string) string {
-	switch level {
-	case menu.LevelWarning:
-		return "popup-warn"
-	case menu.LevelOK:
-		return "popup-ok"
-	case menu.LevelNote:
-		return "popup-title"
+func (r *reportView) keepFollowing() {
+	if r.grows {
+		r.follow = r.view.AtBottom()
 	}
-	return "popup"
 }
 
-// Update is the input entry point of the panel: the shared confirmation first,
-// then the report, then the current Huh form.
 func (p *optionsPanel) Update(msg tea.Msg) tea.Cmd {
 	if p.confirm != nil {
 		return p.updateConfirm(msg)
 	}
 	if tick, ok := msg.(spinner.TickMsg); ok {
-		if p.form != nil || p.loadErr != "" {
+		if p.hasForm() || p.loadErr != "" {
 			return nil
 		}
 		var cmd tea.Cmd
@@ -402,65 +354,55 @@ func (p *optionsPanel) Update(msg tea.Msg) tea.Cmd {
 	if p.report != nil {
 		return p.updateReport(msg)
 	}
-	if event, ok := msg.(tea.KeyMsg); ok && p.form != nil {
-		key := mapKey(event)
-		if p.canCycleTabs() {
-			switch key {
-			case "tab":
-				return p.cycleTab(1)
-			case "shift-tab":
-				return p.cycleTab(-1)
-			}
-		}
-		if !p.acceptsText() {
-			switch key {
-			case "q", "Q", "o", "O":
-				// Consistent with the rest of the board: q closes, and pressing o again closes too.
-				return p.requestClose()
-			}
-		}
-	}
-	if p.form == nil {
+	if !p.hasForm() {
 		if key, ok := msg.(tea.KeyMsg); ok {
-			switch mapKey(key) {
-			case "esc", "q", "Q":
+			if k := mapKey(key); k == "esc" || k == "q" || k == "Q" {
 				p.close()
 			}
 		}
 		return nil
 	}
-	return p.updateForm(msg)
+	if event, ok := msg.(tea.KeyMsg); ok {
+		key := mapKey(event)
+		if p.canCycleTabs() && (key == "tab" || key == "shift-tab") {
+			delta := 1
+			if key == "shift-tab" {
+				delta = -1
+			}
+			return p.cycleTab(delta)
+		}
+		if !p.acceptsText() && (key == "q" || key == "Q" || key == "o" || key == "O") {
+			return p.requestClose()
+		}
+	}
+	return p.updateRows(msg)
 }
 
 func (p *optionsPanel) updateReport(msg tea.Msg) tea.Cmd {
 	if key, ok := msg.(tea.KeyMsg); ok {
 		switch mapKey(key) {
-		case "tab":
+		case "tab", "shift-tab":
 			if p.viewingFlow() {
-				return p.cycleTab(1)
-			}
-		case "shift-tab":
-			if p.viewingFlow() {
+				if mapKey(key) == "tab" {
+					return p.cycleTab(1)
+				}
 				return p.cycleTab(-1)
 			}
-		case "left":
+		case "left", "right":
 			if p.viewingFlow() {
-				p.cycleFlowScale(-1)
-				return nil
-			}
-		case "right":
-			if p.viewingFlow() {
-				p.cycleFlowScale(1)
+				if mapKey(key) == "left" {
+					p.cycleFlowScale(-1)
+				} else {
+					p.cycleFlowScale(1)
+				}
 				return nil
 			}
 		case "esc", "q", "Q", "enter", "backspace":
 			if p.doctorFeed != nil {
-				// The environment check report stays until doctor ended.
 				return nil
 			}
-			p.report = nil
-			p.flowScale = ""
-			if p.form == nil && p.session != nil {
+			p.report, p.flowScale = nil, ""
+			if !p.hasForm() && p.session != nil {
 				return p.openRoot()
 			}
 			return nil
@@ -472,55 +414,12 @@ func (p *optionsPanel) updateReport(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// keepFollowing follows a growing report while the reader is at its end: scrolling up stops
-// it, scrolling back to the end resumes it.
-func (r *reportView) keepFollowing() {
-	if r.grows {
-		r.follow = r.view.AtBottom()
-	}
-}
-
-// acceptsText reports whether the current section contains a text input;
-// while it does, q and o must reach the input verbatim and the panel is closed with Esc instead.
 func (p *optionsPanel) acceptsText() bool {
 	return p.current == sectionExecution || p.current == sectionReview
 }
 
-// rebuildAt requests a rebuild of the current section after this update, with focus landing back on the selector named by key.
-// When the execution agent or the reviewer changes, the model fields on the same screen belong to a different object and must be rebuilt.
-func (p *optionsPanel) rebuildAt(key string) {
-	p.rebuildFocus = key
-	p.rebuildFallback = 0
-}
-
-// rebuildSection rebuilds the current section and moves focus back to the original field.
-// The focus move is left to Bubble Tea to run asynchronously; the form commands must not run synchronously here,
-// because the blink chain of a text input contains a tea.Tick that would block for over half a second.
-func (p *optionsPanel) rebuildSection() tea.Cmd {
-	key := p.rebuildFocus
-	p.rebuildFocus = ""
-	section := p.current
-	if section == "" {
-		return nil
-	}
-	var inputs map[string]modelInput
-	if p.bind != nil {
-		inputs = p.bind.modelInputs
-	}
-	cmd := p.openSectionWithInputs(section, inputs)
-	// openSection rebuilt bind, so only now is it known which position that selector holds in the new form.
-	index := p.rebuildFallback
-	if p.bind != nil {
-		if position, ok := p.bind.fieldIndex[key]; ok {
-			index = position
-		}
-	}
-	return tea.Batch(cmd, repeatCmd(index, huh.NextField))
-}
-
-// resizeForm rebuilds fields at the new width and restores keyboard focus.
 func (p *optionsPanel) resizeForm() tea.Cmd {
-	if p.form == nil || p.report != nil {
+	if !p.hasForm() || p.report != nil {
 		return nil
 	}
 	if p.confirming {
@@ -529,25 +428,10 @@ func (p *optionsPanel) resizeForm() tea.Cmd {
 	if p.current == "" {
 		return p.openRoot()
 	}
-	index := 0
-	if p.bind != nil {
-		focused := p.form.GetFocusedField()
-		for _, field := range p.bind.formFields {
-			if field.Skip() {
-				continue
-			}
-			if field == focused {
-				break
-			}
-			index++
-		}
-	}
-	section := p.current
-	cmd := p.openSection(section)
-	return tea.Batch(cmd, repeatCmd(index, huh.NextField))
+	key, pos := p.currentFocus()
+	return p.rebuildSection(key, pos)
 }
 
-// requestClose closes the panel; unsaved changes make the user choose first.
 func (p *optionsPanel) requestClose() tea.Cmd {
 	if p.confirming {
 		return nil
@@ -556,80 +440,86 @@ func (p *optionsPanel) requestClose() tea.Cmd {
 		p.close()
 		return nil
 	}
-	p.report = nil
-	p.flowScale = ""
+	p.report, p.flowScale = nil, ""
 	return p.openCloseConfirm()
 }
 
-func (p *optionsPanel) updateForm(msg tea.Msg) tea.Cmd {
-	if _, ok := msg.(tea.KeyMsg); ok {
-		p.followFocus = true
-	}
-	before := p.form.GetFocusedField()
-	// Inside the panel Enter always means "submit the current form", no matter which field the cursor is on;
-	// Huh treats Enter as "move to the next field" by default, so it is intercepted here first.
-	if event, ok := msg.(tea.KeyMsg); ok && mapKey(event) == "esc" && p.customFocused() {
-		return p.cancelCustom()
-	}
-	if event, ok := msg.(tea.KeyMsg); ok && mapKey(event) == "enter" {
-		p.commitCustom()
-		if p.bind != nil {
-			p.bind.apply(p)
+func (p *optionsPanel) updateRows(msg tea.Msg) tea.Cmd {
+	event, isKey := msg.(tea.KeyMsg)
+	if !isKey {
+		if row := p.focusedRow(); row != nil && row.kind == optInput && row.input != nil {
+			var cmd tea.Cmd
+			*row.input, cmd = row.input.Update(msg)
+			return cmd
 		}
-		if p.wantRestoreConfirm {
-			p.wantRestoreConfirm = false
-			return p.openRestoreConfirm()
+		return nil
+	}
+	p.followFocus = true
+	key := mapKey(event)
+	if p.current == "" {
+		switch key {
+		case "up", "k":
+			p.moveFocus(-1, true)
+			p.syncMenuSelection()
+		case "down", "j":
+			p.moveFocus(1, true)
+			p.syncMenuSelection()
+		case "enter":
+			if p.confirming {
+				return p.finishCloseConfirm()
+			}
+			return p.finishSection()
+		case "esc":
+			if p.confirming {
+				p.confirming = false
+				return p.openRoot()
+			}
+			return p.abortSection()
 		}
-		if p.confirming {
-			return p.finishCloseConfirm()
-		}
-		return p.finishSection()
+		return nil
 	}
-	model, cmd := p.form.Update(msg)
-	if form, ok := model.(*huh.Form); ok {
-		p.form = form
-	}
-	if p.form.GetFocusedField() != before {
-		p.followFocus = true
-	}
-	if p.pendingMeasure {
-		p.pendingMeasure = false
-		p.measureForm()
-	}
-	// Bound values are written back as the cursor moves, which is what lets UI preferences such as the theme preview while being selected.
-	if p.bind != nil {
-		p.bind.apply(p)
-	}
-	p.settleCustom()
-	if p.wantRestoreConfirm {
-		p.wantRestoreConfirm = false
-		return tea.Batch(cmd, p.openRestoreConfirm())
-	}
-	if p.rebuildFocus != "" {
-		// Drop cmds from the old form: a pending NextField applied to the rebuilt form
-		// would stack with focus restore and walk past the last field, completing the page.
-		return p.rebuildSection()
-	}
-	switch p.form.State {
-	case huh.StateCompleted:
-		if p.confirming {
-			return p.finishCloseConfirm()
-		}
-		// Settings pages submit only through the Enter interceptor above. Huh also
-		// completes when NextField moves past the last field (Down into a trailing
-		// skipped note, focus-restore overshoot, etc.); keep the user on this page.
-		if p.current == "" {
-			return tea.Batch(cmd, p.openRoot())
-		}
-		return tea.Batch(cmd, p.openSection(p.current))
-	case huh.StateAborted:
-		if p.confirming {
-			p.confirming = false
-			return p.openRoot()
+	switch key {
+	case "esc":
+		if p.customFocused() {
+			return p.cancelCustom()
 		}
 		return p.abortSection()
+	case "enter":
+		p.commitCustom()
+		return p.finishSection()
+	case "up", "shift-tab":
+		return p.moveSectionFocus(-1)
+	case "down", "tab":
+		return p.moveSectionFocus(1)
 	}
-	return cmd
+	row := p.focusedRow()
+	if row == nil {
+		return nil
+	}
+	switch row.kind {
+	case optSelect:
+		if key == "left" || key == "h" {
+			return p.stepSelect(p.focused, -1)
+		}
+		if key == "right" || key == "l" {
+			return p.stepSelect(p.focused, 1)
+		}
+	case optToggle:
+		if key == "left" || key == "h" || key == "right" || key == "l" {
+			return p.toggleRow(p.focused)
+		}
+	case optInput:
+		if row.input != nil {
+			before := row.input.Value()
+			var cmd tea.Cmd
+			*row.input, cmd = row.input.Update(event)
+			if !row.isCustom && row.input.Value() != before && row.onInput != nil {
+				row.onInput(row.input.Value())
+			}
+			return cmd
+		}
+	}
+	return nil
 }
 
 func (p *optionsPanel) finishCloseConfirm() tea.Cmd {
@@ -645,17 +535,13 @@ func (p *optionsPanel) finishCloseConfirm() tea.Cmd {
 	return p.openRoot()
 }
 
-// finishSection runs the side effects and returns to the root menu once a section form is confirmed.
-// Ordinary values were already written back in apply; interface / task execution / review / workflow reach disk on submit,
-// so there is no need to return to the root menu and pick "save and apply".
 func (p *optionsPanel) finishSection() tea.Cmd {
 	if p.current == "" {
 		return p.dispatch(p.section)
 	}
-	if p.bind != nil {
-		p.bind.commitSideEffects(p)
-	}
-	if p.savesOnSubmit() {
+	p.commitSideEffects()
+	switch p.current {
+	case sectionInterface, sectionExecution, sectionReview, sectionReviewStages, sectionWorkflow:
 		err := p.persistNow()
 		p.advanceLanguageBaseline()
 		if err != nil {
@@ -667,25 +553,15 @@ func (p *optionsPanel) finishSection() tea.Cmd {
 	return p.openRoot()
 }
 
-func (p *optionsPanel) savesOnSubmit() bool {
-	return p.current == sectionInterface || p.current == sectionExecution || p.current == sectionReview || p.current == sectionReviewStages || p.current == sectionWorkflow
-}
-
-// persistNow writes the current session to the config file, UI preferences included.
 func (p *optionsPanel) persistNow() error {
 	p.queuePolicySave()
-	if p.session != nil && p.session.EditingOverlay() {
-		if _, err := p.session.Save(); err != nil {
-			return err
-		}
-		p.dirty = p.session.HasUnsaved()
-		return nil
-	}
-	p.persistUI()
 	if p.session == nil {
 		return nil
 	}
-	p.session.Config.WelcomeComplete = true
+	if !p.session.EditingOverlay() {
+		p.persistUI()
+		p.session.Config.WelcomeComplete = true
+	}
 	if _, err := p.session.Save(); err != nil {
 		return err
 	}
@@ -693,9 +569,6 @@ func (p *optionsPanel) persistNow() error {
 	return nil
 }
 
-// abortSection handles Esc: a section returns to the root menu, the root menu closes the panel.
-// Changed values are kept (apply wrote them back long ago); only side effects that need confirmation are skipped.
-// The interface language is the exception: leaving the interface page with Esc cancels its unsaved change.
 func (p *optionsPanel) abortSection() tea.Cmd {
 	if p.current == "" {
 		return p.requestClose()
@@ -709,8 +582,6 @@ func (p *optionsPanel) abortSection() tea.Cmd {
 	return p.openRoot()
 }
 
-// leaveSection is the outside-click form of Back. Unlike Esc it keeps an interface
-// language edit pending, so every mouse edit reaches the unsaved-close confirmation.
 func (p *optionsPanel) leaveSection() tea.Cmd {
 	p.commitCustom()
 	p.current = ""
@@ -729,10 +600,8 @@ func (p *optionsPanel) dispatch(section string) tea.Cmd {
 		return nil
 	case sectionDoctor:
 		p.status = t("tui.running_environment_check")
-		p.app.pendingWork = func() any {
-			return terminalToolsResult{tools: menu.CheckTerminalTools()}
-		}
-		p.form = nil
+		p.app.pendingWork = func() any { return terminalToolsResult{tools: menu.CheckTerminalTools()} }
+		p.rows = nil
 		return nil
 	case "":
 		return p.openRoot()
@@ -761,25 +630,174 @@ func (p *optionsPanel) save() {
 	}
 	p.dirty = p.session.HasUnsaved()
 	p.app.Context = tuiPageContext()
-	p.showReport(
-		t("tui.configuration_saved"),
-		finishLines,
-		t("tui.configuration_saved_2")+path,
-	)
-	p.form = nil
+	p.showReport(t("tui.configuration_saved"), finishLines, t("tui.configuration_saved_2")+path)
+	p.rows = nil
 }
 
 func (p *optionsPanel) persistUI() {
 	if p.session == nil || p.session.EditingOverlay() {
 		return
 	}
-	// Write the session's scope TUI, not the merged App display values.
 	written, err := savePrefs(prefsFromConfig(p.session.Config.TUI))
-	// When the write fails, only the edited value in the session is updated and the baseline is not advanced.
 	p.session.SyncTUI(written, err == nil)
 	if err != nil {
 		p.app.PrefsError = err.Error()
 		return
 	}
 	p.app.PrefsError = ""
+}
+
+func (p *optionsPanel) scopeTUI() config.TUI {
+	if p.session != nil && p.session.Config != nil {
+		return p.session.Config.TUI
+	}
+	return config.TUI{
+		Compact: p.app.Compact, Theme: p.app.Theme, ThemeLight: p.app.AutoThemes.Light,
+		ThemeDark: p.app.AutoThemes.Dark, Columns: p.app.Columns, MinColumnWidth: p.app.MinColumnWidth,
+		Refresh: p.app.RefreshSecs, Single: p.app.Model.Single,
+	}
+}
+
+func (p *optionsPanel) syncAppFromSession() {
+	if p == nil || p.app == nil || p.session == nil || p.session.Config == nil {
+		return
+	}
+	tui := p.session.Config.TUI
+	p.loadedTUI, p.appliedTUI = tui, nil
+	p.app.Theme, p.app.AutoThemes = tui.Theme, autoThemes{Light: tui.ThemeLight, Dark: tui.ThemeDark}
+	p.app.Columns, p.app.MinColumnWidth, p.app.RefreshSecs = tui.Columns, tui.MinColumnWidth, tui.Refresh
+	p.app.Model.Single, p.app.Compact = tui.Single, tui.Compact
+}
+
+func (p *optionsPanel) applyLanguage(language string) {
+	base := p.languageBase
+	if base == nil {
+		base = &languageBaseline{session: p.session.CaptureLanguage(), bound: config.BoundConfigLanguage(), edits: map[string]languageEdit{}}
+		p.languageBase = base
+	}
+	tab := config.TargetScope
+	if p.session.EditingOverlay() {
+		tab = config.TargetOverlay
+	}
+	base.seq++
+	base.edits[tab] = languageEdit{language: language, seq: base.seq}
+	p.session.SetLanguage(language)
+	p.app.Context = tuiPageContext()
+	p.session.RefreshCopy()
+	p.dirty = true
+}
+
+func (p *optionsPanel) advanceLanguageBaseline() {
+	base := p.languageBase
+	if base == nil || p.session == nil {
+		return
+	}
+	base.session = p.session.AdvanceLanguage(base.session)
+	for tab, edit := range base.edits {
+		if (tab == config.TargetOverlay && p.session.OverlayDirty) || (tab != config.TargetOverlay && p.session.ScopeDirty) {
+			continue
+		}
+		if edit.seq > base.boundSeq {
+			base.bound, base.boundSeq = edit.language, edit.seq
+		}
+		delete(base.edits, tab)
+	}
+	if len(base.edits) == 0 && base.session.Equal(p.session.CaptureLanguage()) {
+		p.languageBase = nil
+	}
+}
+
+func (p *optionsPanel) restoreLanguage() error {
+	base := p.languageBase
+	if base == nil || p.session == nil {
+		return nil
+	}
+	if err := p.session.RestoreLanguage(base.session); err != nil {
+		return err
+	}
+	p.languageBase = nil
+	config.BindConfigLanguage(&config.Config{Language: base.bound})
+	p.app.Context = tuiPageContext()
+	p.session.RefreshCopy()
+	return nil
+}
+
+func (p *optionsPanel) openRestoreConfirm() tea.Cmd {
+	if p.current == "" {
+		return nil
+	}
+	p.confirmKind, p.confirm = optionsConfirmRestore, &confirmDialog{phase: confirmReady}
+	return nil
+}
+
+func (p *optionsPanel) updateConfirm(msg tea.Msg) tea.Cmd {
+	key, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil
+	}
+	switch p.confirm.handleKey(mapKey(key)) {
+	case confirmAccept:
+		return p.finishOptionsConfirm(true)
+	case confirmCancel, confirmClose:
+		return p.finishOptionsConfirm(false)
+	}
+	return nil
+}
+
+func (p *optionsPanel) finishOptionsConfirm(accepted bool) tea.Cmd {
+	kind := p.confirmKind
+	p.confirm, p.confirmKind = nil, 0
+	switch kind {
+	case optionsConfirmRestore:
+		section := p.current
+		if accepted && p.session != nil {
+			if err := p.session.RestoreSection(section); err != nil {
+				p.showReport(t("tui.load_failed"), nil, err.Error())
+				return nil
+			}
+			p.syncAppFromSession()
+			p.dirty = p.session.HasUnsaved()
+		}
+		if section == "" {
+			return p.openRoot()
+		}
+		return p.openSection(section)
+	case optionsConfirmHerdr:
+		p.installHerdr = accepted
+		return p.finishHerdrInstall()
+	}
+	return nil
+}
+
+func (p *optionsPanel) renderConfirm() (popupBox, string) {
+	title, paragraphs := t("tui.restore_field_inherit"), []string{t("tui.restore_page_confirm")}
+	if p.confirmKind == optionsConfirmHerdr {
+		title, paragraphs = menu.HerdrInstallPrompt(), []string{menu.HerdrInstallCommand()}
+	}
+	yes, no := "["+t("tui.mouse_yes")+"]", "["+t("tui.mouse_no")+"]"
+	box, out := p.app.renderConfirm(paragraphs, yes+"  "+no+"\n"+confirmHint(confirmReady), title, &p.confirm.bodyView)
+	p.confirmHits = nil
+	for row, line := range strings.Split(ansi.Strip(out), "\n") {
+		for _, btn := range []struct {
+			label  string
+			accept bool
+		}{{yes, true}, {no, false}} {
+			if i := strings.Index(line, btn.label); i >= 0 {
+				p.confirmHits = append(p.confirmHits, optionsConfirmHit{box.X + displayWidth(line[:i]), box.Y + row, displayWidth(btn.label), btn.accept})
+			}
+		}
+	}
+	return box, out
+}
+
+func (p *optionsPanel) clickConfirmation(x, y int) tea.Cmd {
+	if p.confirm.phase != confirmReady {
+		return nil
+	}
+	for _, hit := range p.confirmHits {
+		if y == hit.y && x >= hit.x && x < hit.x+hit.width {
+			return p.finishOptionsConfirm(hit.accept)
+		}
+	}
+	return nil
 }

@@ -11,8 +11,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -24,6 +22,91 @@ import (
 type teaMsg = tea.Msg
 type teaCmd = tea.Cmd
 type teaBatchMsg = tea.BatchMsg
+
+func focusedKey(panel *optionsPanel) string {
+	if row := panel.focusedRow(); row != nil {
+		return row.key
+	}
+	return ""
+}
+
+func focusKey(t *testing.T, panel *optionsPanel, key string) {
+	t.Helper()
+	idx := panel.rowIndexByKey(key)
+	testassert.True(t, idx >= 0, "missing field %q", key)
+	panel.setFocusIndex(idx)
+}
+
+func fieldIndex(panel *optionsPanel, key string) int {
+	idx := panel.rowIndexByKey(key)
+	if idx < 0 {
+		return -1
+	}
+	return panel.focusablePosOf(idx)
+}
+
+func rowByKey(panel *optionsPanel, key string) *optionRow {
+	if idx := panel.rowIndexByKey(key); idx >= 0 {
+		return &panel.rows[idx]
+	}
+	return nil
+}
+
+func setFieldValue(t *testing.T, panel *optionsPanel, key, value string) {
+	t.Helper()
+	row := rowByKey(panel, key)
+	testassert.NotNil(t, row, "missing field %q", key)
+	switch row.kind {
+	case optSelect:
+		row.selected = value
+		if row.onSelect != nil {
+			row.onSelect(value)
+		}
+	case optInput:
+		testassert.NotNil(t, row.input, "missing textinput for %q", key)
+		row.input.SetValue(value)
+		if !row.isCustom && row.onInput != nil {
+			row.onInput(value)
+		}
+	default:
+		t.Fatalf("field %q has kind %d", key, row.kind)
+	}
+}
+
+func setFieldBool(t *testing.T, panel *optionsPanel, key string, value bool) {
+	t.Helper()
+	row := rowByKey(panel, key)
+	testassert.NotNil(t, row, "missing toggle %q", key)
+	testassert.Eq(t, row.kind, optToggle, "field %q is not a toggle", key)
+	row.checked = value
+	if row.onToggle != nil {
+		row.onToggle(value)
+	}
+}
+
+func hasRestoreRow(panel *optionsPanel) bool {
+	for i := range panel.rows {
+		if panel.rows[i].isRestore {
+			return true
+		}
+	}
+	return false
+}
+
+func panelFormText(panel *optionsPanel) string {
+	lines, _ := panel.renderRows(themePalette(panel.app.themeName()), max(40, panel.innerWidth()))
+	return ansi.Strip(strings.Join(lines, "\n"))
+}
+
+func menuOptionRows(panel *optionsPanel) []optionRow {
+	var out []optionRow
+	for _, r := range panel.rows {
+		if r.kind == optMenu {
+			out = append(out, r)
+		}
+	}
+	return out
+}
 
 func keyMsg(name string) tea.KeyMsg {
 	switch name {
@@ -157,7 +240,7 @@ func TestOpenOptionsRequiresCompleteConfig(t *testing.T) {
 			}
 			app.openOptions()
 			runOptionsLoad(t, app)
-			testassert.False(t, app.Options == nil || app.Options.loadErr == "" || app.Options.form != nil || app.Options.session != nil, "Load failure must stay on the error frame without opening the form")
+			testassert.False(t, app.Options == nil || app.Options.loadErr == "" || app.Options.hasForm() || app.Options.session != nil, "Load failure must stay on the error frame without opening the form")
 			switch tc.name {
 			case "missing":
 				requireErrorFrame(t, app, "config does not exist", "配置不存在", "設定が存在しません")
@@ -172,13 +255,13 @@ func TestOpenOptionsRequiresCompleteConfig(t *testing.T) {
 
 func TestReopenOptionsRequiresCompleteConfig(t *testing.T) {
 	app := openLoadedOptions(t)
-	testassert.False(t, app.Options == nil || app.Options.form == nil || app.Options.loadErr != "", "valid config should open the form")
+	testassert.False(t, app.Options == nil || !app.Options.hasForm() || app.Options.loadErr != "", "valid config should open the form")
 	app.Options.close()
 	testassert.False(t, app.Options != nil || app.Session == nil, "close should keep the cached session")
 	testkit.WriteConfig(t, os.Getenv(config.EnvConfig), "{broken")
 	app.openOptions()
 	runOptionsLoad(t, app)
-	testassert.False(t, app.Options == nil || app.Options.loadErr == "" || app.Options.form != nil, "reopen after a broken config must stay on the error frame")
+	testassert.False(t, app.Options == nil || app.Options.loadErr == "" || app.Options.hasForm(), "reopen after a broken config must stay on the error frame")
 	requireErrorFrame(t, app, "failed to read config", "读取配置失败", "設定の読み取りに失敗しました")
 }
 
@@ -189,7 +272,7 @@ func TestOpenOptionsFromBoardKey(t *testing.T) {
 	app.HandleKey("o")
 	finishOptionsLoad(t, app)
 	testassert.NotNil(t, app.Options, "o should open the options panel")
-	testassert.NotNil(t, app.Options.form, "panel should start on the root form")
+	testassert.True(t, app.Options.hasForm(), "panel should start on the root form")
 }
 
 func TestOpenOptionsAtInterface(t *testing.T) {
@@ -199,7 +282,7 @@ func TestOpenOptionsAtInterface(t *testing.T) {
 	app.openOptionsAt(sectionInterface)
 	finishOptionsLoad(t, app)
 	testassert.False(t, app.Options == nil || app.Options.current != sectionInterface, "panel should start in the interface section")
-	testassert.False(t, app.Options.form == nil || app.Options.form.GetFocusedField() != app.Options.bind.formFields[0], "default language should have initial focus")
+	testassert.False(t, !app.Options.hasForm() || focusedKey(app.Options) != interfaceFocusKey("language"), "default language should have initial focus")
 }
 
 // openLoadedOptions creates a test app and session, opens options, and completes the initial load.
@@ -311,11 +394,26 @@ func TestEnterSavesReviewSection(t *testing.T) {
 }
 
 func TestBlurredInlineSelectKeepsValueColumn(t *testing.T) {
-	theme := huhTheme(themePalette("dark"))
-	focused := lipgloss.Width(theme.Focused.PrevIndicator.String())
-	blurred := lipgloss.Width(theme.Blurred.PrevIndicator.String())
-	testassert.False(t, focused != 2 || blurred != 2, "prev indicator widths focused=%d blurred=%d want 2", focused, blurred)
-	testassert.Eq(t, focused, blurred, "blurred prev indicator must match focused so ←→ values do not jump")
+	_, panel := openPanel(t)
+	pumpPanel(panel, panel.dispatch(sectionInterface))
+	pal := themePalette("dark")
+	lines, _ := panel.renderRows(pal, 80)
+	var focusedCol, blurredCol int
+	for _, line := range lines {
+		plain := ansi.Strip(line)
+		idx := strings.Index(plain, "← ")
+		if idx < 0 {
+			continue
+		}
+		col := displayWidth(plain[:idx])
+		if strings.HasPrefix(plain, focusBorder) {
+			focusedCol = col
+		} else if blurredCol == 0 {
+			blurredCol = col
+		}
+	}
+	testassert.True(t, focusedCol > 0 && blurredCol > 0, "missing selector rows: focused=%d blurred=%d", focusedCol, blurredCol)
+	testassert.Eq(t, focusedCol, blurredCol, "blurred selector must align with focused so ←→ values do not jump")
 }
 
 func TestOptionsThemeSelectListsAllThemes(t *testing.T) {
@@ -350,8 +448,8 @@ func TestThemeChangeKeepsInterfaceState(t *testing.T) {
 	panel.loadedTUI = panel.session.Config.TUI
 	app.Theme = "light"
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.False(t, panel.bind == nil || panel.bind.theme != "light", "theme binding=%q", panel.bind.theme)
-	testassert.False(t, panel.form.GetFocusedField() != panel.bind.formFields[0] || panel.bind.fieldIndex[interfaceFocusKey("language")] != 0, "default language should be the first interface option")
+	testassert.Eq(t, rowByKey(panel, interfaceFocusKey("theme")).selected, "light", "theme row")
+	testassert.False(t, focusedKey(panel) != interfaceFocusKey("language") || fieldIndex(panel, interfaceFocusKey("language")) != 0, "default language should be the first interface option")
 	// Change a neighboring field first, then switch themes repeatedly, verifying that the refresh loses no setting and does not move focus.
 	// The interface section is ordered language, agent language, theme, the two auto variants, refresh.
 	driveRepeatKey(panel, "down", 5)
@@ -378,27 +476,27 @@ func TestThemeChangeKeepsInterfaceState(t *testing.T) {
 		{"right", "light"},
 	} {
 		driveKeys(panel, step.key)
-		testassert.False(t, app.Theme != step.theme || panel.bind.theme != step.theme, "theme=%q binding=%q want %q", app.Theme, panel.bind.theme, step.theme)
-		testassert.False(t, panel.current != sectionInterface || panel.form.GetFocusedField() != panel.bind.formFields[4], "theme change should keep the interface section and theme focus")
-		testassert.False(t, app.RefreshSecs != refresh || panel.bind.refresh != refresh, "theme change lost the refresh setting")
+		testassert.False(t, app.Theme != step.theme || rowByKey(panel, interfaceFocusKey("theme")).selected != step.theme, "theme=%q row=%q want %q", app.Theme, rowByKey(panel, interfaceFocusKey("theme")).selected, step.theme)
+		testassert.False(t, panel.current != sectionInterface || focusedKey(panel) != interfaceFocusKey("theme"), "theme change should keep the interface section and theme focus")
+		testassert.False(t, app.RefreshSecs != refresh || rowByKey(panel, interfaceFocusKey("refresh")).selected != formatInt(refresh), "theme change lost the refresh setting")
 		prefs := loadPrefs()
 		testassert.False(t, prefs.Theme != step.theme || prefs.Refresh != refresh, "preferences=%+v", prefs)
 	}
 	driveKeys(panel, "esc")
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.False(t, panel.bind.theme != "light" || panel.bind.refresh != refresh, "reopening the interface section lost the settings")
+	testassert.False(t, rowByKey(panel, interfaceFocusKey("theme")).selected != "light" || rowByKey(panel, interfaceFocusKey("refresh")).selected != formatInt(refresh), "reopening the interface section lost the settings")
 }
 
 func TestAgentLanguageSelectUpdatesSession(t *testing.T) {
 	stored := welcomeConfig(func(c *config.Config) { c.Language, c.AgentLanguage = "en", "en" })
 	_, panel := openPanel(t, stored)
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.Eq(t, panel.bind.fieldIndex[interfaceFocusKey("language")], 0, "language should be first")
-	testassert.Eq(t, panel.bind.fieldIndex[interfaceFocusKey("agent_language")], 1, "agent language should follow language")
-	testassert.Eq(t, panel.bind.fieldIndex[interfaceFocusKey("theme")], 2, "theme should follow agent language")
+	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("language")), 0, "language should be first")
+	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("agent_language")), 1, "agent language should follow language")
+	testassert.Eq(t, fieldIndex(panel, interfaceFocusKey("theme")), 2, "theme should follow agent language")
 	// language (0) -> agent language (1)
 	driveKeys(panel, "down")
-	testassert.Eq(t, panel.form.GetFocusedField(), panel.bind.formFields[2], "focus should be on agent language (formFields[2] after language spacer)")
+	testassert.Eq(t, focusedKey(panel), interfaceFocusKey("agent_language"), "focus should be on agent language")
 	before := panel.session.Config.AgentLanguage
 	driveKeys(panel, "right")
 	after := panel.session.Config.AgentLanguage
@@ -407,7 +505,7 @@ func TestAgentLanguageSelectUpdatesSession(t *testing.T) {
 	driveKeys(panel, "enter")
 	testassert.Eq(t, mustLoadConfig(t, true).AgentLanguage, after, "disk agent_language")
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.False(t, panel.bind.agentLanguage != after || panel.session.Config.AgentLanguage != after, "reopen lost agent language: bind=%q session=%q", panel.bind.agentLanguage, panel.session.Config.AgentLanguage)
+	testassert.False(t, rowByKey(panel, interfaceFocusKey("agent_language")).selected != after || panel.session.Config.AgentLanguage != after, "reopen lost agent language")
 }
 
 func TestInterfaceWriteDoesNotCommitOtherSessionEdits(t *testing.T) {
@@ -429,14 +527,14 @@ func TestInterfaceWriteDoesNotCommitOtherSessionEdits(t *testing.T) {
 func TestArrowsMoveBetweenFields(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	first, _, ok := focusRange(panel.currentBodyLines())
+	first, ok := panel.focusedHit()
 	testassert.True(t, ok, "no focused field")
 	drivePanel(panel, keyMsg("down"))
-	second, _, ok := focusRange(panel.currentBodyLines())
-	testassert.False(t, !ok || second == first, "down should move to the next field: %d -> %d", first, second)
+	second, ok := panel.focusedHit()
+	testassert.False(t, !ok || second.y0 == first.y0, "down should move to the next field: %d -> %d", first.y0, second.y0)
 	drivePanel(panel, keyMsg("up"))
-	back, _, _ := focusRange(panel.currentBodyLines())
-	testassert.Eq(t, back, first, "up should return to the previous field: %d != %d", back, first)
+	back, _ := panel.focusedHit()
+	testassert.Eq(t, back.y0, first.y0, "up should return to the previous field: %d != %d", back.y0, first.y0)
 }
 
 func TestUnsavedChangesGuardOnClose(t *testing.T) {
@@ -458,24 +556,22 @@ func TestUnsavedChangesGuardOnClose(t *testing.T) {
 func TestMouseClickOpensMenuRow(t *testing.T) {
 	_, panel := openPanel(t)
 	panel.view()
-	lo, _, ok := focusRange(panel.currentBodyLines())
+	hit, ok := panel.focusedHit()
 	testassert.True(t, ok, "no focused row")
-	target := lo + 2
-	if target >= len(panel.currentBodyLines()) {
+	target := hit.y0 + 2
+	if target >= len(panel.formLines) {
 		t.Skip("popup too short for this assertion")
 	}
 	pumpPanel(panel, panel.HandleMouse(panel.bodyX+1, panel.bodyY+panel.chromeLines+target, mouseBtn1Clicked))
 	testassert.Eq(t, panel.current, sectionReview, "click should open Review, got %q", panel.current)
 }
 
-// TestMeasureFormDropsViewportPadding makes sure the measured value is the content height, not the padding Huh's viewport adds.
-func TestMeasureFormDropsViewportPadding(t *testing.T) {
+func TestMeasureFormMatchesRenderedLines(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	raw := strings.Split(panel.form.View(), "\n")
-	trimmed := trimTrailingBlank(raw)
-	testassert.Eq(t, panel.formNatural, len(trimmed), "formNatural vs trimmed (raw=%d)", len(raw))
-	testassert.True(t, len(raw) > len(trimmed), "expected Huh viewport padding, raw=%d trimmed=%d", len(raw), len(trimmed))
+	lines, _ := panel.renderRows(themePalette(panel.app.themeName()), panel.innerWidth())
+	testassert.Eq(t, panel.formNatural, len(lines), "formNatural vs rendered lines")
+	testassert.True(t, panel.formNatural > 1, "expected multi-line review section")
 }
 
 // In the nested layout the small task agent sits behind the model fields of the large task, so its position is not a fixed 1.
@@ -483,23 +579,18 @@ func TestMeasureFormDropsViewportPadding(t *testing.T) {
 func TestSelectorFieldIndexAccountsForNestedModels(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	bind := panel.bind
-	testassert.NotNil(t, bind, "no binding")
-	frontier := bind.fieldIndex[scaleFocusKey("frontier")]
-	hard := bind.fieldIndex[scaleFocusKey("hard")]
-	standard := bind.fieldIndex[scaleFocusKey("standard")]
-	routine := bind.fieldIndex[scaleFocusKey("routine")]
+	frontier := fieldIndex(panel, scaleFocusKey("frontier"))
+	hard := fieldIndex(panel, scaleFocusKey("hard"))
+	standard := fieldIndex(panel, scaleFocusKey("standard"))
+	routine := fieldIndex(panel, scaleFocusKey("routine"))
 	testassert.Eq(t, frontier, 0, "frontier agent should be first, got %d", frontier)
-	testassert.False(t, // Each tier agent carries its model and reasoning effort below it, so the next tier must be at least three positions further down.
-		hard < frontier+3 || standard < hard+3 || routine < standard+3, "tier positions did not skip model fields: frontier=%d hard=%d standard=%d routine=%d", frontier, hard, standard, routine)
-	testassert.NotEq(t, len(bind.modelFields), 0, "模型字段没有建出来")
+	testassert.False(t, hard < frontier+3 || standard < hard+3 || routine < standard+3, "tier positions did not skip model fields: frontier=%d hard=%d standard=%d routine=%d", frontier, hard, standard, routine)
 
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	bind = panel.bind
 	previous := -1
 	for _, scale := range config.TaskScales {
 		for _, role := range config.ReviewRoles {
-			index := bind.fieldIndex[reviewerFocusKey(role, scale)]
+			index := fieldIndex(panel, reviewerFocusKey(role, scale))
 			testassert.False(t, index <= previous, "%s %s Reviewer 位置 %d 未按规模分组递增", scale, role, index)
 			previous = index
 		}
@@ -519,11 +610,10 @@ func assertRootFocus(t *testing.T, panel *optionsPanel, want string) {
 	testassert.Eq(t, panel.current, "", "expected root menu, current=%q", panel.current)
 	testassert.False(t, panel.confirming, "still on close confirmation")
 	testassert.Eq(t, panel.section, want, "section binding=%q, want %q", panel.section, want)
-	lines := panel.currentBodyLines()
-	lo, _, ok := focusRange(lines)
+	hit, ok := panel.focusedHit()
 	testassert.True(t, ok, "no focused root item")
-	text := ansi.Strip(lines[lo])
-	testassert.Contains(t, text, focusMarker, "row %d missing focus marker: %q", lo, text)
+	text := ansi.Strip(panel.formLines[hit.y0])
+	testassert.Contains(t, text, focusMarker, "row %d missing focus marker: %q", hit.y0, text)
 	labels := map[string]string{
 		sectionInterface:    uiText("tui.interface"),
 		sectionExecution:    uiText("tui.execution_and_models"),
@@ -562,9 +652,9 @@ func TestRootCursorRestored(t *testing.T) {
 func TestNextFieldPastLastStaysInSection(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	for i := range panel.bind.focusable + 5 {
-		drivePanel(panel, huh.NextField())
-		testassert.Eq(t, panel.current, sectionInterface, "NextField #%d left the section", i)
+	for i := range len(panel.focusableIndices()) + 5 {
+		drivePanel(panel, keyMsg("down"))
+		testassert.Eq(t, panel.current, sectionInterface, "down #%d left the section", i)
 	}
 	driveKeys(panel, "enter")
 	testassert.Eq(t, panel.current, "", "enter should still submit the section")
@@ -577,18 +667,17 @@ func typeRune(panel *optionsPanel, ch rune) {
 
 func assertTypedIntoView(t *testing.T, panel *optionsPanel, want string) {
 	t.Helper()
-	view := ansi.Strip(panel.form.View())
+	view := panelFormText(panel)
 	testassert.Contains(t, view, want, "form view missing typed value %q:\n%s", want, view)
 }
 
 func TestReviewModelInputSavesPMRole(t *testing.T) {
 	_, panel := openPanel(t, freeTextConfig(t))
 	pumpPanel(panel, panel.dispatch(sectionReview))
-	testassert.False(t, len(panel.bind.formFields) < 2, "review section should have reviewer and model fields per scale")
+	testassert.False(t, len(panel.rows) < 2, "review section should have reviewer and model fields per scale")
 	before := panel.session.Config.Models.ReviewRoles["PMQA"]["large_model"]
 	driveKeys(panel, "down", "down")
-	modelIndex := panel.bind.fieldIndex[modelFocusKey(panel.bind.modelFields[0])]
-	testassert.Eq(t, panel.form.GetFocusedField(), focusableFieldAt(panel.bind, modelIndex), "one down should focus the PM large model input after agent")
+	testassert.Eq(t, focusedKey(panel), "model:PMQA.large_model", "down should focus the PM large model input after agent")
 	typeRune(panel, 'X')
 	want := before + "X"
 	assertTypedIntoView(t, panel, want)

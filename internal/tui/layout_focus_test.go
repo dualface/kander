@@ -667,7 +667,7 @@ func TestOptionsDismissalUnsavedRoutes(t *testing.T) {
 			case "footer":
 				clickOptionsText(t, app, config.Text("tui.options_close_hint"))
 			case "description":
-				_, suffix, _ := strings.Cut(panel.menuDescription, "Esc")
+				_, suffix, _ := strings.Cut(panel.menuDesc, "Esc")
 				clickOptionsText(t, app, "Esc"+suffix)
 			case "esc":
 				drivePanel(panel, keyMsg("esc"))
