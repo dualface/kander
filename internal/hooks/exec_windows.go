@@ -18,9 +18,6 @@ import (
 
 const windowsWaitGrace = 5 * time.Second
 
-// runProcessGroup launches inv inside a Windows Job Object configured with
-// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. The child starts suspended and joins the
-// job before resuming so descendants cannot escape termination on timeout.
 func runProcessGroup(ctx context.Context, inv process.ProcessInvocation, cwd string, stdinData []byte, output io.Writer) (err error, timedOut bool) {
 	if err := ctx.Err(); err != nil {
 		return err, errors.Is(err, context.DeadlineExceeded)

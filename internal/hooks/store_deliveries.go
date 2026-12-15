@@ -13,7 +13,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
-// IngestEntry describes one matched event to enqueue for a hook in IngestBatch.
 type IngestEntry struct {
 	HookName    string
 	Mode        string
@@ -21,20 +20,15 @@ type IngestEntry struct {
 	MaxAttempts int
 }
 
-// ClaimDueOptions bounds and shapes ClaimDue selection.
 type ClaimDueOptions struct {
 	Limit            int
 	Now              time.Time
 	AllowedHooks     map[string]int
 	StrictOrderHooks map[string]bool
-	// HookModes optionally constrains claiming for each hook_name to deliveries
-	// whose persisted mode is empty or equals the expected active mode, so a
-	// stale scheduler snapshot never claims or kills valid deliveries enqueued
-	// under a newly reloaded driver mode.
+
 	HookModes map[string]string
 }
 
-// DeliveryFilter filters ListDeliveries and InspectReadOnly delivery queries.
 type DeliveryFilter struct {
 	ServerKey string
 	HookName  string
@@ -43,7 +37,6 @@ type DeliveryFilter struct {
 	Limit     int
 }
 
-// RequeueRequest specifies which deliveries to requeue for retry.
 type RequeueRequest struct {
 	ServerKey   string
 	HookName    string
@@ -51,7 +44,6 @@ type RequeueRequest struct {
 	Dead        bool
 }
 
-// PruneOptions configures delivery retention cleanup in dispatch.sqlite.
 type PruneOptions struct {
 	Now              time.Time
 	SucceededMaxAge  time.Duration
@@ -61,15 +53,11 @@ type PruneOptions struct {
 	BatchSize        int
 }
 
-// PruneResult summarizes rows removed by Store.Prune.
 type PruneResult struct {
 	SucceededDeleted int64
 	DeadDeleted      int64
 }
 
-// IngestBatch idempotently enqueues matched event deliveries (deduplicated by
-// (server_key, hook_name, dedupe_key) where dedupe_key == ev.EventID) and
-// advances hook_cursors in one atomic SQLite transaction.
 func (s *Store) IngestBatch(ctx context.Context, serverKey, epoch string, cursorSeq map[string]uint64, entries []IngestEntry) (int, error) {
 	serverKey = NormalizeServerKey(serverKey)
 	if serverKey == "" {
@@ -174,10 +162,6 @@ func (s *Store) IngestBatch(ctx context.Context, serverKey, epoch string, cursor
 	return inserted, nil
 }
 
-// EnqueueReplay explicitly enqueues historical events for replay using
-// dedupe_key = "replay:<ts>:<event_id>" while preserving the authentic
-// event_id column so replayed deliveries keep Kander-Event-Id / KANDER_EVENT_ID
-// intact without colliding with prior succeeded deliveries.
 func (s *Store) EnqueueReplay(ctx context.Context, serverKey, hookName, mode string, events []api.Event, maxAttempts int) ([]int64, error) {
 	serverKey = NormalizeServerKey(serverKey)
 	if serverKey == "" || hookName == "" {
@@ -248,11 +232,6 @@ func (s *Store) EnqueueReplay(ctx context.Context, serverKey, hookName, mode str
 	return ids, nil
 }
 
-// RecoverInterrupted settles rows left in status='running' after an unclean
-// process exit. Rows with attempts >= max_attempts (including default
-// max_attempts == 1 exec hooks) transition to 'dead' with
-// "interrupted during process exit" so non-idempotent scripts are never
-// blindly re-run; remaining rows transition to 'retry_wait'.
 func (s *Store) RecoverInterrupted(ctx context.Context) (deadCount int, retryCount int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -301,10 +280,6 @@ func (s *Store) RecoverInterrupted(ctx context.Context) (deadCount int, retryCou
 	return int(nDead), int(nRetry), nil
 }
 
-// FailMismatchedModeDeliveries marks queued pending or retry_wait deliveries
-// whose persisted driver mode disagrees with the hook's current active mode as
-// permanently dead so hot-swapping a hook (for example webhook -> exec) never
-// runs legacy rows under a different driver or retry budget.
 func (s *Store) FailMismatchedModeDeliveries(ctx context.Context, activeModes map[string]string) (int, error) {
 	if len(activeModes) == 0 {
 		return 0, nil
@@ -352,10 +327,6 @@ func (s *Store) FailMismatchedModeDeliveries(ctx context.Context, activeModes ma
 	return int(total), nil
 }
 
-// ClaimDue claims up to opts.Limit due deliveries and atomically marks them
-// running with attempts = attempts + 1. Hooks listed in opts.StrictOrderHooks
-// preserve strict (seq, id) head-of-line ordering per (server_key, hook_name)
-// without blocking unrelated hooks.
 func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery, error) {
 	claimed, _, err := s.claimDue(ctx, opts)
 	return claimed, err
@@ -415,9 +386,6 @@ func (s *Store) claimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 		return nil, false, nil
 	}
 
-	// Rotate the starting pair past the last claimed (server_key, hook_name)
-	// so saturated global concurrency caps (for example MaxConcurrentDeliveries=1)
-	// stay fair across consecutive ClaimDue rounds.
 	if s.hasClaimPair && len(pairs) > 1 {
 		startIdx := 0
 		for i, p := range pairs {
@@ -504,8 +472,6 @@ func (s *Store) claimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 		perPairCandidates[i] = list
 	}
 
-	// Interleave round-robin across eligible (server_key, hook_name) pairs so a
-	// single busy hook never starves other hooks of global concurrency slots.
 	selected := make([]Delivery, 0, min(opts.Limit, len(pairs)))
 	offsets := make([]int, len(pairs))
 	for len(selected) < opts.Limit {
@@ -571,8 +537,6 @@ func (s *Store) claimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	return claimed, sawModeMismatch, nil
 }
 
-// NextDueAt returns the earliest scheduled next_attempt_at among retry_wait
-// deliveries, or (zero, false, nil) if none are scheduled.
 func (s *Store) NextDueAt(ctx context.Context) (time.Time, bool, error) {
 	if s.closed.Load() {
 		return time.Time{}, false, ErrStoreClosed
@@ -599,7 +563,6 @@ func (s *Store) NextDueAt(ctx context.Context) (time.Time, bool, error) {
 	return time.Unix(0, minNS.Int64).UTC(), true, nil
 }
 
-// MarkSucceeded marks delivery id as succeeded.
 func (s *Store) MarkSucceeded(ctx context.Context, id int64, statusCode int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -621,7 +584,6 @@ func (s *Store) MarkSucceeded(ctx context.Context, id int64, statusCode int) err
 	return err
 }
 
-// MarkRetry marks delivery id as retry_wait scheduled for nextAttemptAt.
 func (s *Store) MarkRetry(ctx context.Context, id int64, nextAttemptAt time.Time, statusCode int, lastErr string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -644,7 +606,6 @@ func (s *Store) MarkRetry(ctx context.Context, id int64, nextAttemptAt time.Time
 	return err
 }
 
-// MarkDead marks delivery id as permanently dead.
 func (s *Store) MarkDead(ctx context.Context, id int64, statusCode int, lastErr string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -666,9 +627,6 @@ func (s *Store) MarkDead(ctx context.Context, id int64, statusCode int, lastErr 
 	return err
 }
 
-// ReleaseClaimed returns a claimed running delivery back to its pre-claim
-// queued state (pending or retry_wait) without consuming an attempt, used when
-// a definition snapshot became stale before execution began.
 func (s *Store) ReleaseClaimed(ctx context.Context, id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -692,8 +650,6 @@ func (s *Store) ReleaseClaimed(ctx context.Context, id int64) error {
 	return err
 }
 
-// RequeueDeliveries resets matching dead or retry_wait deliveries back to
-// pending (attempts = 0, next_attempt_at_ns = 0) so the dispatcher retries them.
 func (s *Store) RequeueDeliveries(ctx context.Context, req RequeueRequest) ([]int64, error) {
 	if len(req.DeliveryIDs) == 0 && !req.Dead {
 		return nil, fmt.Errorf("%w: specify delivery_ids or dead=true", ErrInvalidQuery)

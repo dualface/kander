@@ -30,12 +30,6 @@ const (
 
 var rollbackJournalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
 
-// withDispatchReadOnlySnapshot runs fn against a strictly zero-write read-only
-// view of dispatch.sqlite. When neither -wal nor -journal exists, path is
-// opened directly with mode=ro&immutable=1. When -wal or -journal is present,
-// a pure-Go read-only SQLite VFS overlays hot rollback journal pages and
-// committed WAL frames directly over read-only file handles without ever
-// opening or creating -shm. Pre/post file stamps detect concurrent mutations.
 func withDispatchReadOnlySnapshot(ctx context.Context, absDir, path string, files dbFilePresence, fn func(q sqlQueryRunner) error) error {
 	if !files.wal && !files.journal {
 		return withDispatchImmutableSnapshot(ctx, absDir, path, fn)
@@ -292,7 +286,6 @@ func buildDispatchOverlayFS(mainFile, walFile, journalFile *os.File) (*dispatchO
 	pageSize := mainPageSize
 	pages := make(map[uint32]dispatchOverlayPage)
 
-	// Apply hot rollback journal first to undo uncommitted pages spilled to main.
 	if journalFile != nil {
 		journalInfo, err := journalFile.Stat()
 		if err != nil {
@@ -311,7 +304,6 @@ func buildDispatchOverlayFS(mainFile, walFile, journalFile *os.File) (*dispatchO
 		}
 	}
 
-	// If main is 0 bytes with an uncheckpointed WAL, learn page size from WAL header.
 	if pageSize == 0 && mainSize == 0 && walFile != nil {
 		var walHdr [walHeaderSize]byte
 		if _, err := walFile.ReadAt(walHdr[:], 0); err == nil {
@@ -327,7 +319,6 @@ func buildDispatchOverlayFS(mainFile, walFile, journalFile *os.File) (*dispatchO
 	}
 	overlay.pageSize = pageSize
 
-	// Overlay committed WAL frames on top of main/rolled-back pages.
 	if walFile != nil {
 		walInfo, err := walFile.Stat()
 		if err != nil {
@@ -349,8 +340,6 @@ func buildDispatchOverlayFS(mainFile, walFile, journalFile *os.File) (*dispatchO
 	}
 	overlay.pages = pages
 
-	// Patch WAL format markers (2, 2) to rollback markers (1, 1) in memory only
-	// so the immutable read-only VFS reads the overlaid view without -shm.
 	if overlay.totalSize >= sqliteHeaderSize {
 		var page1Hdr [20]byte
 		if src, ok := overlay.pages[1]; ok {

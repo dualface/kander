@@ -7,8 +7,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
-// Matches reports whether ev triggers def on serverKey, returning a diagnostic
-// reason suitable for dry-run inspection (such as kander hook test).
 func Matches(def Definition, serverKey string, ev api.Event) (bool, string) {
 	if !def.IsEnabled() {
 		return false, "hook is disabled"

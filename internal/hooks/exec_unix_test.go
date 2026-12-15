@@ -50,7 +50,6 @@ func TestExecDriverTimeoutKillsGrandchildProcessGroup(t *testing.T) {
 		t.Fatalf("invalid grandchild pid %q: %v", string(rawPID), err)
 	}
 
-	// Poll briefly for OS reaping; grandchild in the killed process group must be gone.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := syscall.Kill(grandPID, 0); err == syscall.ESRCH {

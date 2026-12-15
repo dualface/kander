@@ -19,9 +19,6 @@ const (
 	unixWaitGrace = 5 * time.Second
 )
 
-// runProcessGroup launches inv in its own POSIX session/process group so
-// timeout or cancellation terminates both the child and any grandchild
-// processes cleanly via SIGTERM -> bounded grace -> SIGKILL.
 func runProcessGroup(ctx context.Context, inv process.ProcessInvocation, cwd string, stdinData []byte, output io.Writer) (err error, timedOut bool) {
 	if err := ctx.Err(); err != nil {
 		return err, errors.Is(err, context.DeadlineExceeded)
@@ -59,7 +56,7 @@ func runProcessGroup(ctx context.Context, inv process.ProcessInvocation, cwd str
 			case <-time.After(unixWaitGrace):
 			}
 		}
-		// Ensure no descendant survived in the process group after the leader exited.
+
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		return ctxErr, errors.Is(ctxErr, context.DeadlineExceeded)
 	}

@@ -215,7 +215,6 @@ func TestSchemaValidationRules(t *testing.T) {
 		})
 	}
 
-	// Worker role accepts exec + cwd:"project" + match.servers.
 	workerExec := `{
 		"schema_version": 1,
 		"name": "local-sync",
@@ -243,7 +242,6 @@ func TestSecretFilePermissionsAndSymlinks(t *testing.T) {
 	}
 	dir := t.TempDir()
 
-	// Overly permissive mode 0644 must fail.
 	badPerm := filepath.Join(dir, "wide.secret")
 	if err := os.WriteFile(badPerm, []byte("secret-value\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -258,7 +256,6 @@ func TestSecretFilePermissionsAndSymlinks(t *testing.T) {
 		t.Fatalf("expected overly permissive error for absolute 0644 secret_file, got %v", err)
 	}
 
-	// Mode 0600 succeeds for both {def_dir} and absolute paths.
 	good := filepath.Join(dir, "good.secret")
 	if err := os.WriteFile(good, []byte("my-signing-key\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -274,7 +271,6 @@ func TestSecretFilePermissionsAndSymlinks(t *testing.T) {
 		t.Fatalf("ReadSecretFile = %q, want %q", got, "my-signing-key")
 	}
 
-	// Symlink secret_file must be refused.
 	sym := filepath.Join(dir, "sym.secret")
 	if err := os.Symlink(good, sym); err != nil {
 		t.Fatal(err)
@@ -289,7 +285,7 @@ func TestRegistryHotReloadAndFaultIsolation(t *testing.T) {
 	hooksDir := filepath.Join(base, "hooks")
 
 	reg := NewRegistry(base, hooksDir, LoadOptions{Role: HostRoleServer})
-	// Missing hooks dir is empty without error.
+
 	if reps := reg.Load(); len(reps) != 0 {
 		t.Fatalf("missing dir reports = %+v, want empty", reps)
 	}
@@ -307,7 +303,7 @@ func TestRegistryHotReloadAndFaultIsolation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(hooksDir, "broken.json"), []byte(`{"schema_version":1,"name":"broken"`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Non-JSON helper file must be ignored cleanly.
+
 	if err := os.WriteFile(filepath.Join(hooksDir, "helper.sh"), []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -333,12 +329,10 @@ func TestRegistryHotReloadAndFaultIsolation(t *testing.T) {
 		}
 	}
 
-	// Second rescan without file changes must report changed == false.
 	if changed, _ := reg.ReloadIfChanged(); changed {
 		t.Fatal("ReloadIfChanged reported change with identical files")
 	}
 
-	// Updating file size/mtime triggers hot reload.
 	updatedJSON := `{"schema_version":1,"name":"good","display_name":"Good Updated","mode":"webhook","match":{"events":["task.*"]},"webhook":{"url":"https://example.com/v2"}}`
 	p := filepath.Join(hooksDir, "good.json")
 	if err := os.WriteFile(p, []byte(updatedJSON), 0o600); err != nil {
@@ -388,21 +382,18 @@ func TestMatcherAndLoopGuards(t *testing.T) {
 		t.Fatalf("expected baseEvent to match, got false (%s)", reason)
 	}
 
-	// Wildcard domain match.
 	evReview := baseEvent
 	evReview.Type = api.EventTypeReviewClosed
 	if ok, reason := Matches(baseDef, "http://127.0.0.1:7878", evReview); !ok {
 		t.Fatalf("expected review.* wildcard match, got false (%s)", reason)
 	}
 
-	// Disabled hook skips.
 	disabled := baseDef.Clone()
 	disabled.Enabled = boolPtr(false)
 	if ok, _ := Matches(disabled, "http://127.0.0.1:7878", baseEvent); ok {
 		t.Fatal("disabled hook must not match")
 	}
 
-	// Layer 1: ignore_self (default true) skips hook:<name>; false permits.
 	selfEv := baseEvent
 	selfEv.Source = "hook:auto-sync"
 	if ok, _ := Matches(baseDef, "http://127.0.0.1:7878", selfEv); ok {
@@ -414,21 +405,18 @@ func TestMatcherAndLoopGuards(t *testing.T) {
 		t.Fatalf("ignore_self=false should allow self event, got false (%s)", reason)
 	}
 
-	// Layer 2: max_hop cutoff (hop >= max_hop skipped).
 	hopEv := baseEvent
 	hopEv.Hop = 4
 	if ok, _ := Matches(baseDef, "http://127.0.0.1:7878", hopEv); ok {
 		t.Fatal("hop == max_hop must be rejected")
 	}
 
-	// Layer 3: exclude_sources skips matching source.
 	exclEv := baseEvent
 	exclEv.Source = "bot-ci"
 	if ok, _ := Matches(baseDef, "http://127.0.0.1:7878", exclEv); ok {
 		t.Fatal("excluded source must be rejected")
 	}
 
-	// Project filter rejects empty-project host events and non-matching projects.
 	hostEv := baseEvent
 	hostEv.ProjectID = ""
 	hostEv.ProjectName = ""
@@ -436,7 +424,6 @@ func TestMatcherAndLoopGuards(t *testing.T) {
 		t.Fatal("project-filtered hook must not match empty-project host event")
 	}
 
-	// State and prev_state mismatch.
 	badState := baseEvent
 	badState.State = "todo"
 	if ok, _ := Matches(baseDef, "http://127.0.0.1:7878", badState); ok {
@@ -448,7 +435,6 @@ func TestMatcherAndLoopGuards(t *testing.T) {
 		t.Fatal("non-matching prev_state must be rejected")
 	}
 
-	// Server mismatch.
 	if ok, _ := Matches(baseDef, "http://127.0.0.1:9999", baseEvent); ok {
 		t.Fatal("non-matching server must be rejected")
 	}

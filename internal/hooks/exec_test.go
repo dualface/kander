@@ -19,8 +19,6 @@ import (
 
 const execHelperModeEnv = "KANDER_HOOK_TEST_HELPER_MODE"
 
-// TestMain intercepts self-invoked test helper runs so ExecDriver tests run
-// identically on Linux, macOS, and Windows without requiring a shell host.
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(execHelperModeEnv); mode != "" {
 		os.Exit(runExecTestHelper(mode, os.Args[1:]))
@@ -71,7 +69,7 @@ func runExecTestHelper(mode string, args []string) int {
 			}
 		}
 		if len(args) >= 2 && args[1] == "large-output" {
-			// Write 24 KiB to stdout/stderr with distinct head and tail markers.
+
 			fmt.Fprint(os.Stdout, "HEAD_MARKER_"+strings.Repeat("A", 16*1024))
 			fmt.Fprint(os.Stderr, strings.Repeat("B", 8*1024)+"TAIL_MARKER_END")
 		} else {
@@ -94,7 +92,7 @@ func runExecTestHelper(mode string, args []string) int {
 			return 2
 		}
 		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
-		// Sleep forever until killed by timeout.
+
 		time.Sleep(60 * time.Second)
 		return 0
 	case "sleep":
@@ -156,9 +154,9 @@ func TestExecDriverDefDirStdinPlaceholdersAndEnvScrubbing(t *testing.T) {
 				"{def_dir}/" + helperName,
 				captureFile,
 				"--event", "{event_id}",
-				"--task", "{task_id}", // empty task_id must preserve positional slot!
+				"--task", "{task_id}",
 				"--group", "{group_id}",
-				"--actor", "{actor}", // actor contains "{def_dir}" literally -> must NOT double-expand!
+				"--actor", "{actor}",
 				"--dir", "{def_dir}",
 				"--root", "{project_root}",
 			},
@@ -178,11 +176,11 @@ func TestExecDriverDefDirStdinPlaceholdersAndEnvScrubbing(t *testing.T) {
 		Type:        api.EventTypeTaskMoved,
 		ProjectID:   "p-demo",
 		ProjectName: "demo",
-		TaskID:      "", // intentionally empty to verify positional preservation
+		TaskID:      "",
 		GroupID:     "g-1",
 		State:       "review",
 		PrevState:   "working",
-		Actor:       "{def_dir}", // must remain literal after single-pass expansion
+		Actor:       "{def_dir}",
 		Source:      "api",
 		Hop:         2,
 		At:          time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC),
@@ -197,7 +195,6 @@ func TestExecDriverDefDirStdinPlaceholdersAndEnvScrubbing(t *testing.T) {
 		Event:       ev,
 	}
 
-	// Verify dry-run preview redacts ${USER_SECRET}.
 	preview, err := driver.PreviewExec(def, input)
 	if err != nil {
 		t.Fatalf("PreviewExec: %v", err)
@@ -243,7 +240,6 @@ func TestExecDriverDefDirStdinPlaceholdersAndEnvScrubbing(t *testing.T) {
 		t.Fatalf("cwd = %q, want %q", got.CWD, projectDir)
 	}
 
-	// Verify stdin carried canonical Event JSON + trailing newline.
 	if !strings.HasSuffix(got.Stdin, "\n") {
 		t.Fatalf("stdin missing trailing newline: %q", got.Stdin)
 	}
@@ -252,14 +248,12 @@ func TestExecDriverDefDirStdinPlaceholdersAndEnvScrubbing(t *testing.T) {
 		t.Fatalf("stdin event decode = (%+v, %v)", decoded, err)
 	}
 
-	// Verify sensitive Kander control/execution env vars were scrubbed.
 	for _, scrubbed := range []string{"KANDER_EXECUTION_ID", "KANDER_COORDINATOR_EXECUTION_ID", "KANDER_START_ORDER", "KANDER_MANAGED"} {
 		if val, exists := got.Env[scrubbed]; exists {
 			t.Fatalf("expected %s to be scrubbed from child env, found %q", scrubbed, val)
 		}
 	}
 
-	// Verify injected provenance & metadata variables.
 	wantEnv := map[string]string{
 		"MY_CUSTOM":               "prefix-secret_val_123",
 		"KANDER_EVENT_ID":         "ep9:101",
@@ -278,7 +272,6 @@ func TestExecDriverDefDirStdinPlaceholdersAndEnvScrubbing(t *testing.T) {
 		}
 	}
 
-	// Verify stdin:"none" sends 0 bytes.
 	defNone := def.Clone()
 	defNone.Exec.Stdin = StdinNone
 	if res := driver.Deliver(ctx, defNone, input); !res.Succeeded {
@@ -306,7 +299,6 @@ func TestExecDriverExitCodesRetryAndOutputTailCap(t *testing.T) {
 	driver := NewExecDriver(ExecDriverOptions{BaseEnv: func() []string { return baseEnv }})
 	ev := api.Event{EventID: "ep1:1", Seq: 1, Type: api.EventTypeTaskMoved}
 
-	// Default max_attempts == 1 -> non-zero exit is NOT retryable, and output is capped to 8 KiB tail.
 	defDefault := Definition{
 		Name:          "one-shot",
 		Mode:          ModeExec,
@@ -327,7 +319,6 @@ func TestExecDriverExitCodesRetryAndOutputTailCap(t *testing.T) {
 		t.Fatalf("tail buffer missing trailing marker: %q", res.Error[max(0, len(res.Error)-64):])
 	}
 
-	// Opt-in retry_on_exit_codes: [75] retries 75, kills 42 immediately.
 	defRetry := Definition{
 		Name:          "retry-exec",
 		Mode:          ModeExec,
@@ -351,7 +342,6 @@ func TestExecDriverRejectsWindowsBatchScripts(t *testing.T) {
 	ctx := t.Context()
 	defDir := t.TempDir()
 
-	// 1. Schema validation rejects explicit .cmd and .bat suffixes across bare, absolute, and {def_dir} paths.
 	explicitCmds := []string{
 		"deploy.cmd",
 		"DEPLOY.CMD",
@@ -380,7 +370,6 @@ func TestExecDriverRejectsWindowsBatchScripts(t *testing.T) {
 		}
 	}
 
-	// 2. Runtime PATH and {def_dir} resolution returning Batch=true (Windows shim) MUST be rejected without spawning cmd.exe.
 	origResolve := resolveAgentProgramIn
 	t.Cleanup(func() { resolveAgentProgramIn = origResolve })
 

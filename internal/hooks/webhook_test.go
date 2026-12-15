@@ -86,7 +86,6 @@ func TestWebhookDriverHMACHeadersAndSecretRedaction(t *testing.T) {
 		Event:      ev,
 	}
 
-	// Dry-run preview must redact all ${ENV} secrets.
 	preview := driver.PreviewWebhook(def, input)
 	if strings.Contains(preview.URL, "tok_url_secret_abc") || strings.Contains(preview.Headers["Authorization"], "bearer_secret_xyz") {
 		t.Fatalf("PreviewWebhook leaked secret: %+v", preview)
@@ -120,8 +119,6 @@ func TestWebhookDriverHMACHeadersAndSecretRedaction(t *testing.T) {
 			gotHeaders.Get(HeaderWebhookTimestamp), gotHeaders.Get(HeaderWebhookSignature), wantSig)
 	}
 
-	// Verify secret isolation when endpoint fails and echoes raw, boundary-split,
-	// partial, and URL-encoded secrets: persisted error must be strictly local.
 	echoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		pad := strings.Repeat("Z", MaxErrorBodyBytes-8)
@@ -142,7 +139,6 @@ func TestWebhookDriverHMACHeadersAndSecretRedaction(t *testing.T) {
 		}
 	}
 
-	// Closed server transport error must also use only local category text and never leak expanded URL token.
 	echoSrv.Close()
 	netRes := driver.Deliver(ctx, def, input)
 	if netRes.Succeeded || !netRes.Retryable {
@@ -174,7 +170,6 @@ func TestWebhookDriverPersistedErrorNeverLeaksEncodedOrSplitSecrets(t *testing.T
 		t.Fatal(err)
 	}
 
-	// Echo raw, URL-encoded, partial, and 8 KiB boundary-straddling secret fragments in 400 response body.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		encodedURL := url.QueryEscape(urlToken)
@@ -284,7 +279,6 @@ func TestWebhookDriverZeroValueSSRFProtection(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Zero-value WebhookDriverOptions MUST block loopback/private targets.
 	failSafeDriver := NewWebhookDriver(WebhookDriverOptions{})
 	def := Definition{
 		Name:    "ssrf-test",
@@ -300,7 +294,6 @@ func TestWebhookDriverZeroValueSSRFProtection(t *testing.T) {
 		t.Fatalf("expected SSRF error diagnostic, got %q", res.Error)
 	}
 
-	// Verify IP classifier directly across all private/loopback/link-local/metadata/CGNAT/mapped ranges.
 	blocked := []string{
 		"127.0.0.1", "127.255.255.254", "::1",
 		"10.0.0.1", "172.16.0.1", "192.168.1.10", "fc00::1", "fd12:3456::1",
@@ -369,13 +362,11 @@ func TestWebhookDriverZeroRedirectsStatusCodesAndBodyCap(t *testing.T) {
 		}
 	}
 
-	// 302 redirect must NOT be followed and is permanent (non-retryable).
 	r302 := driver.Deliver(ctx, makeDef("/redirect"), DeliveryInput{DeliveryID: 1, Attempt: 1, Event: ev})
 	if r302.Succeeded || r302.Retryable || r302.StatusCode != http.StatusFound || redirectTargetHits.Load() != 0 {
 		t.Fatalf("redirect handling failed: res=%+v targetHits=%d", r302, redirectTargetHits.Load())
 	}
 
-	// 429 parses Retry-After and caps at max_backoff.
 	r429 := driver.Deliver(ctx, makeDef("/429"), DeliveryInput{DeliveryID: 2, Attempt: 1, Event: ev})
 	if r429.Succeeded || !r429.Retryable || r429.StatusCode != http.StatusTooManyRequests || r429.RetryAfter != 45*time.Second {
 		t.Fatalf("429 handling failed: %+v", r429)
@@ -385,7 +376,6 @@ func TestWebhookDriverZeroRedirectsStatusCodesAndBodyCap(t *testing.T) {
 		t.Fatalf("429 Retry-After cap failed: %+v", r429Cap)
 	}
 
-	// 503 is retryable and truncates response body to 8 KiB.
 	r503 := driver.Deliver(ctx, makeDef("/503"), DeliveryInput{DeliveryID: 4, Attempt: 1, Event: ev})
 	if r503.Succeeded || !r503.Retryable || r503.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("503 handling failed: %+v", r503)
@@ -394,13 +384,11 @@ func TestWebhookDriverZeroRedirectsStatusCodesAndBodyCap(t *testing.T) {
 		t.Fatalf("503 error length = %d, exceeds %d", len(r503.Error), MaxErrorBodyBytes)
 	}
 
-	// 408 is retryable.
 	r408 := driver.Deliver(ctx, makeDef("/408"), DeliveryInput{DeliveryID: 5, Attempt: 1, Event: ev})
 	if !r408.Retryable || r408.StatusCode != http.StatusRequestTimeout {
 		t.Fatalf("408 handling failed: %+v", r408)
 	}
 
-	// 404 is permanent dead.
 	r404 := driver.Deliver(ctx, makeDef("/404"), DeliveryInput{DeliveryID: 6, Attempt: 1, Event: ev})
 	if r404.Succeeded || r404.Retryable || r404.StatusCode != http.StatusNotFound {
 		t.Fatalf("404 handling failed: %+v", r404)

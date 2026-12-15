@@ -26,7 +26,6 @@ import (
 	"github.com/dualface/kander/v2/internal/version"
 )
 
-// Webhook delivery HTTP headers.
 const (
 	HeaderWebhookTimestamp = "Kander-Webhook-Timestamp"
 	HeaderWebhookSignature = "Kander-Webhook-Signature"
@@ -38,8 +37,6 @@ const (
 
 var errPrivateWebhookTarget = errors.New("webhook target IP is blocked by private-network SSRF policy")
 
-// DeliveryInput carries the event, persisted delivery identity, and host
-// metadata for one hook execution attempt.
 type DeliveryInput struct {
 	DeliveryID  int64
 	Attempt     int
@@ -50,7 +47,6 @@ type DeliveryInput struct {
 	RawPayload  []byte
 }
 
-// DeliveryResult summarizes one delivery attempt across Webhook and Exec drivers.
 type DeliveryResult struct {
 	Succeeded  bool
 	Retryable  bool
@@ -60,9 +56,6 @@ type DeliveryResult struct {
 	Error      string
 }
 
-// WebhookDriverOptions configures the HTTP webhook delivery driver.
-// The zero value is fail-safe: AllowPrivateWebhookTargets == false denies
-// private, loopback, link-local, metadata, CGNAT, and multicast target IPs.
 type WebhookDriverOptions struct {
 	AllowPrivateWebhookTargets bool
 	LookupEnv                  func(string) (string, bool)
@@ -70,8 +63,6 @@ type WebhookDriverOptions struct {
 	Version                    string
 }
 
-// WebhookDriver delivers events over HTTP(S) with send-time env expansion,
-// optional HMAC-SHA256 signing, zero redirects, and SSRF dial control.
 type WebhookDriver struct {
 	allowPrivate bool
 	lookupEnv    func(string) (string, bool)
@@ -80,7 +71,6 @@ type WebhookDriver struct {
 	transport    *http.Transport
 }
 
-// NewWebhookDriver constructs a WebhookDriver from opts.
 func NewWebhookDriver(opts WebhookDriverOptions) *WebhookDriver {
 	lookup := opts.LookupEnv
 	if lookup == nil {
@@ -123,14 +113,12 @@ func NewWebhookDriver(opts WebhookDriverOptions) *WebhookDriver {
 	}
 }
 
-// CloseIdleConnections releases idle HTTP connections held by the driver.
 func (d *WebhookDriver) CloseIdleConnections() {
 	if d != nil && d.transport != nil {
 		d.transport.CloseIdleConnections()
 	}
 }
 
-// WebhookPreview describes a sanitized dry-run HTTP request for kander hook test.
 type WebhookPreview struct {
 	Method        string            `json:"method"`
 	URL           string            `json:"url"`
@@ -140,8 +128,6 @@ type WebhookPreview struct {
 	PayloadLength int               `json:"payload_length"`
 }
 
-// PreviewWebhook constructs a sanitized dry-run representation of the webhook
-// request without expanding any ${ENV_VAR} values or reading signing secrets.
 func (d *WebhookDriver) PreviewWebhook(def Definition, input DeliveryInput) WebhookPreview {
 	headers := make(map[string]string)
 	if def.Webhook != nil {
@@ -169,7 +155,6 @@ func (d *WebhookDriver) PreviewWebhook(def Definition, input DeliveryInput) Webh
 	}
 }
 
-// Deliver sends one webhook HTTP request and classifies the outcome.
 func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input DeliveryInput) DeliveryResult {
 	start := d.now()
 	if def.Webhook == nil {
@@ -281,8 +266,6 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 	}
 	defer resp.Body.Close()
 
-	// Drain up to MaxErrorBodyBytes to allow HTTP keep-alive connection reuse
-	// without retaining or persisting any untrusted remote response body bytes.
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxErrorBodyBytes))
 
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
@@ -314,8 +297,6 @@ func (d *WebhookDriver) Deliver(ctx context.Context, def Definition, input Deliv
 	}
 }
 
-// ComputeWebhookSignature computes the canonical timestamp-bound HMAC-SHA256
-// header value ("sha256=<hex>") over "<unix_ts>.<body>".
 func ComputeWebhookSignature(secret string, unixTimestamp int64, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(strconv.AppendInt(nil, unixTimestamp, 10))
@@ -388,9 +369,6 @@ func parseRetryAfter(raw string, now time.Time, maxBackoff time.Duration) time.D
 	return 0
 }
 
-// formatWebhookStatusError builds a persisted diagnostic summary strictly from
-// the local HTTP status code, RFC status text, and error category so untrusted
-// remote response bodies or status lines can never leak expanded credentials.
 func formatWebhookStatusError(statusCode int) string {
 	var category string
 	switch {
@@ -413,9 +391,6 @@ func formatWebhookStatusError(statusCode int) string {
 	return fmt.Sprintf("HTTP %d (%s)", statusCode, category)
 }
 
-// classifyWebhookTransportError maps a transport failure to a fixed local
-// diagnostic category without interpolating expanded URLs, hostnames, TLS
-// certificates, or proxy responses.
 func classifyWebhookTransportError(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "webhook request timed out"
@@ -457,17 +432,15 @@ func classifyWebhookTransportError(err error) string {
 	return "webhook transport error"
 }
 
-// --- SSRF IP classification & net.Dialer.Control ---
-
 var extraBlockedPrefixes = [...]netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),      // RFC 1122 "this network"
-	netip.MustParsePrefix("100.64.0.0/10"),  // RFC 6598 CGNAT
-	netip.MustParsePrefix("192.0.0.0/24"),   // RFC 6890 IETF protocol assignments
-	netip.MustParsePrefix("198.18.0.0/15"),  // RFC 2544 benchmarking
-	netip.MustParsePrefix("240.0.0.0/4"),    // RFC 1112 reserved & broadcast
-	netip.MustParsePrefix("64:ff9b::/96"),   // RFC 6052 NAT64 well-known
-	netip.MustParsePrefix("64:ff9b:1::/48"), // RFC 8215 NAT64 local-use
-	netip.MustParsePrefix("100::/64"),       // RFC 6666 discard-only
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
 }
 
 func isDisallowedWebhookAddr(addr netip.Addr) bool {

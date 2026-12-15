@@ -14,8 +14,6 @@ import (
 )
 
 const (
-	// HooksDirName is the directory name under the share dir or server data dir
-	// holding declarative Schema v1 hook definition files (<name>.json).
 	HooksDirName = "hooks"
 
 	defDirPlaceholder  = "{def_dir}"
@@ -23,13 +21,8 @@ const (
 	maxSecretFileBytes = 64 * 1024
 )
 
-// UserHooksDir resolves the workstation user's hooks directory
-// (<global share dir>/hooks). Tests may replace it to isolate from the host
-// share directory.
 var UserHooksDir = DefaultUserHooksDir
 
-// DefaultUserHooksDir returns <global share dir>/hooks, mirroring the global
-// agent definitions directory layout.
 func DefaultUserHooksDir() (string, error) {
 	global, err := config.GlobalInstallPaths()
 	if err != nil {
@@ -38,8 +31,6 @@ func DefaultUserHooksDir() (string, error) {
 	return filepath.Join(global.ShareDir, HooksDirName), nil
 }
 
-// NormalizeServerKey normalizes a server key or URL for consistent storage in
-// dispatch.sqlite and matching against match.servers.
 func NormalizeServerKey(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "local" {
@@ -57,9 +48,6 @@ func NormalizeServerKey(raw string) string {
 	return strings.TrimRight(s, "/")
 }
 
-// ExpandHookDefDirPath expands a hook path starting with "{def_dir}/" against
-// defDir using config.ExpandDefDirPath and wraps any error with hook-specific
-// wording so agent-definition terminology never leaks to callers.
 func ExpandHookDefDirPath(defDir, raw string) (string, error) {
 	cleaned, err := config.ExpandDefDirPath(defDir, raw)
 	if err != nil {
@@ -72,9 +60,6 @@ func ExpandHookDefDirPath(defDir, raw string) (string, error) {
 	return cleaned, nil
 }
 
-// ResolveHookPath resolves rawPath when it is either "{def_dir}/<rel>" or an
-// absolute path. It returns the cleaned path and the trust root to pass into
-// internal/fs.
 func ResolveHookPath(defDir, rawPath string) (resolved string, root string, err error) {
 	if strings.TrimSpace(rawPath) == "" {
 		return "", "", errors.New("path is empty")
@@ -96,9 +81,6 @@ func ResolveHookPath(defDir, rawPath string) (resolved string, root string, err 
 	return cleaned, filepath.Dir(cleaned), nil
 }
 
-// VerifySecretFile verifies that rawPath (absolute or "{def_dir}/<rel>") names
-// an existing regular non-symlink file readable via internal/fs, and on Unix
-// verifies its mode has no group or world permission bits (mode & 0o077 == 0).
 func VerifySecretFile(defDir, rawPath string) (string, error) {
 	resolved, root, err := ResolveHookPath(defDir, rawPath)
 	if err != nil {
@@ -112,8 +94,6 @@ func VerifySecretFile(defDir, rawPath string) (string, error) {
 	return resolved, nil
 }
 
-// ReadSecretFile validates and reads a webhook signing secret from rawPath.
-// Trailing CR/LF line endings are trimmed; an empty secret is rejected.
 func ReadSecretFile(defDir, rawPath string) (string, error) {
 	resolved, root, err := ResolveHookPath(defDir, rawPath)
 	if err != nil {

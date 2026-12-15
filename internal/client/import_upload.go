@@ -13,20 +13,11 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
-// importUploadDeadline is the server's receive deadline for the declared
-// bytes, and importUploadSlack the time this client adds to it; tests
-// replace them.
 var (
 	importUploadDeadline = api.ImportUploadDeadline
 	importUploadSlack    = time.Minute
 )
 
-// UploadImport sends a single, non-replayable board archive. It never
-// redirects the board to another endpoint or retries a partial request.
-// declared receives the file bytes the archive's manifest declares, once its
-// producer knows them. Until the response arrives, the request gets one
-// minute more than the server's receive deadline for those bytes; a streamed
-// response then lasts as long as its lines keep arriving.
 func (c *Client) UploadImport(ctx context.Context, project string, archive io.ReadCloser, declared <-chan int64, progress func(api.ImportProgress)) (api.ImportResult, error) {
 	var out api.ImportResult
 	started := time.Now()
@@ -59,7 +50,7 @@ func (c *Client) UploadImport(ctx context.Context, project string, archive io.Re
 	req.Header.Set("Expect", "100-continue")
 	c.applyEventLoopHeaders(req)
 	h := *c.http
-	h.Timeout = 0 // The request context also interrupts the archive producer.
+	h.Timeout = 0
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := h.Do(req)
 	if err != nil {

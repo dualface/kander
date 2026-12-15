@@ -19,23 +19,19 @@ import (
 )
 
 const (
-	// DispatchDBName is the default filename of the persistent hook delivery ledger.
 	DispatchDBName = "dispatch.sqlite"
 
 	dispatchSchemaVersion = 1
 	storeReaderConns      = 4
 
-	// Delivery lifecycle states persisted in dispatch.sqlite.
 	DeliveryStatusPending   = "pending"
 	DeliveryStatusRunning   = "running"
 	DeliveryStatusRetryWait = "retry_wait"
 	DeliveryStatusSucceeded = "succeeded"
 	DeliveryStatusDead      = "dead"
 
-	// DefaultPinMaxAge bounds how long a stale cursor may pin eventstore retention.
 	DefaultPinMaxAge = 7 * 24 * time.Hour
 
-	// Default retention limits for dispatch.sqlite pruning.
 	DefaultSucceededMaxAge  = 7 * 24 * time.Hour
 	DefaultSucceededMaxRows = 50_000
 	DefaultDeadMaxAge       = 30 * 24 * time.Hour
@@ -49,22 +45,19 @@ const (
 )
 
 var (
-	// ErrCorrupt reports that dispatch.sqlite failed integrity or metadata checks.
 	ErrCorrupt = errors.New("hook dispatch database is corrupt")
-	// ErrUnsupportedSchema reports that dispatch.sqlite uses an unsupported schema_version.
+
 	ErrUnsupportedSchema = errors.New("unsupported hook dispatch schema version")
-	// ErrStoreClosed reports that an operation was attempted on a closed Store.
+
 	ErrStoreClosed = errors.New("hook dispatch store is closed")
-	// ErrInvalidQuery reports an invalid filter, requeue, or prune argument.
+
 	ErrInvalidQuery = errors.New("invalid hook dispatch query")
-	// ErrSnapshotChanged reports that dispatch.sqlite or a sidecar changed while
-	// InspectReadOnly was reading a snapshot.
+
 	ErrSnapshotChanged = errors.New("hook dispatch database changed during read-only inspection")
 )
 
 var dbSidecars = [...]string{"", "-wal", "-shm", "-journal"}
 
-// renameDBFile is replaced only in tests to fault-inject sidecar renames.
 var renameDBFile = os.Rename
 
 const dispatchSchemaDDL = `
@@ -113,7 +106,6 @@ CREATE INDEX idx_deliveries_hook  ON deliveries (server_key, hook_name, status, 
 CREATE INDEX idx_deliveries_prune ON deliveries (status, updated_at_ns, id);
 `
 
-// Cursor tracks a hook's durable event-stream progress for one server.
 type Cursor struct {
 	ServerKey   string
 	HookName    string
@@ -124,7 +116,6 @@ type Cursor struct {
 	UpdatedAt   time.Time
 }
 
-// Delivery is one persistent delivery record in dispatch.sqlite.
 type Delivery struct {
 	ID             int64
 	ServerKey      string
@@ -146,7 +137,6 @@ type Delivery struct {
 	UpdatedAt      time.Time
 }
 
-// ToAPI converts d into the secret-free wire DTO.
 func (d Delivery) ToAPI() api.ServerHookDelivery {
 	return api.ServerHookDelivery{
 		ID:             d.ID,
@@ -167,7 +157,6 @@ func (d Delivery) ToAPI() api.ServerHookDelivery {
 	}
 }
 
-// HookCounts summarizes delivery counts by status for one hook.
 type HookCounts struct {
 	Pending   int64
 	Running   int64
@@ -188,9 +177,6 @@ func compareClaimPair(a, b claimPairKey) int {
 	return strings.Compare(a.hookName, b.hookName)
 }
 
-// Store manages the persistent dispatch.sqlite delivery ledger. Writes
-// serialize under mu on a single writer connection; read queries run on a
-// separate read-only connection pool.
 type Store struct {
 	mu             sync.Mutex
 	closed         atomic.Bool
@@ -201,13 +187,9 @@ type Store struct {
 	lastReplayNS   int64
 	lastClaimPair  claimPairKey
 	hasClaimPair   bool
-	beforeMarkHook func(op string, id int64) error // test-only fault injection seam
+	beforeMarkHook func(op string, id int64) error
 }
 
-// OpenStore validates and opens (or creates with 0600 permissions) the
-// persistent dispatch.sqlite database at dbPath. Symlinks, reparse points,
-// corrupt databases, and unsupported schema versions fail fast without
-// modifying or deleting existing files.
 func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 	if now == nil {
 		now = time.Now
@@ -285,13 +267,10 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 	}, nil
 }
 
-// Path returns the canonical path of the underlying dispatch.sqlite file.
 func (s *Store) Path() string {
 	return s.path
 }
 
-// Close closes the reader pool, checkpoints and truncates the WAL on the
-// writer, and closes the writer. Close is idempotent.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -304,8 +283,6 @@ func (s *Store) Close() error {
 	return errors.Join(readerErr, checkpointErr, writerErr)
 }
 
-// EnsureCursorTail initializes a new hook cursor at (epoch, headSeq) if no
-// cursor exists for (serverKey, hookName) yet. Existing cursors are preserved.
 func (s *Store) EnsureCursorTail(ctx context.Context, serverKey, hookName, epoch string, headSeq uint64) (Cursor, bool, error) {
 	serverKey = NormalizeServerKey(serverKey)
 	if serverKey == "" || hookName == "" || epoch == "" {
@@ -353,8 +330,6 @@ func (s *Store) EnsureCursorTail(ctx context.Context, serverKey, hookName, epoch
 	}, true, nil
 }
 
-// RecordCursorReset advances/resets the cursor for (serverKey, hookName) to
-// (newEpoch, newSeq) and increments reset_count with the current timestamp.
 func (s *Store) RecordCursorReset(ctx context.Context, serverKey, hookName, newEpoch string, newSeq uint64) (Cursor, error) {
 	serverKey = NormalizeServerKey(serverKey)
 	if serverKey == "" || hookName == "" || newEpoch == "" {
@@ -400,7 +375,6 @@ func (s *Store) RecordCursorReset(ctx context.Context, serverKey, hookName, newE
 	return cur, nil
 }
 
-// GetCursor reads one hook cursor.
 func (s *Store) GetCursor(ctx context.Context, serverKey, hookName string) (Cursor, bool, error) {
 	if s.closed.Load() {
 		return Cursor{}, false, ErrStoreClosed
@@ -417,7 +391,6 @@ func (s *Store) GetCursor(ctx context.Context, serverKey, hookName string) (Curs
 	return queryCursor(ctx, tx, serverKey, hookName)
 }
 
-// ListCursors returns all cursors, optionally filtered by serverKey.
 func (s *Store) ListCursors(ctx context.Context, serverKey string) ([]Cursor, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
@@ -433,9 +406,6 @@ func (s *Store) ListCursors(ctx context.Context, serverKey string) ([]Cursor, er
 	return queryCursors(ctx, tx, serverKey)
 }
 
-// MinPinnedSeq returns the smallest last_seq among currently enabled active
-// hooks for (serverKey, epoch) whose cursor updated_at is within pinMaxAge of
-// now (default 7d). It returns 0 when no active cursor qualifies.
 func (s *Store) MinPinnedSeq(ctx context.Context, serverKey, epoch string, activeHooks []string, now time.Time, pinMaxAge time.Duration) (uint64, error) {
 	if s.closed.Load() {
 		return 0, ErrStoreClosed
@@ -497,8 +467,6 @@ func (s *Store) MinPinnedSeq(ctx context.Context, serverKey, epoch string, activ
 	}
 	return minSeq, nil
 }
-
-// --- Internal SQLite open, schema verification, and cursor query helpers ---
 
 type dbFilePresence struct {
 	main    bool
@@ -852,7 +820,7 @@ func isSQLiteCorrupt(err error) bool {
 	var coded sqliteCoder
 	if errors.As(err, &coded) {
 		switch coded.Code() & 0xff {
-		case 11, 24, 26: // SQLITE_CORRUPT, SQLITE_FORMAT, SQLITE_NOTADB
+		case 11, 24, 26:
 			return true
 		}
 	}

@@ -1,6 +1,3 @@
-// Package hooks implements Kander's declarative Schema v1 event hooks,
-// persistent dispatch.sqlite delivery ledger, concurrent dispatcher engine,
-// and Webhook / Exec CLI drivers shared by kander server and kander worker.
 package hooks
 
 import (
@@ -23,7 +20,6 @@ import (
 	"github.com/dualface/kander/v2/api"
 )
 
-// Schema and runtime bounds for declarative hook definitions.
 const (
 	SchemaVersion = 1
 
@@ -69,7 +65,6 @@ const (
 	maxHookFileBytes = 1 << 20
 )
 
-// HostRole identifies which host runtime loads and executes a hook definition.
 type HostRole string
 
 const (
@@ -77,16 +72,12 @@ const (
 	HostRoleWorker HostRole = "worker"
 )
 
-// LoadOptions configures host-role validation when loading hook definitions.
 type LoadOptions struct {
 	Role HostRole
-	// AllowExecHooks gates mode="exec" on HostRoleServer. Its zero value false
-	// fails safe for embedded server hosts; HostRoleWorker always permits exec.
+
 	AllowExecHooks bool
 }
 
-// Definition is a declarative Schema v1 hook definition loaded from
-// <hooks-dir>/<name>.json.
 type Definition struct {
 	SchemaVersion int            `json:"schema_version"`
 	Name          string         `json:"name"`
@@ -101,12 +92,10 @@ type Definition struct {
 	Exec          *ExecConfig    `json:"exec,omitempty"`
 	Retry         *RetryConfig   `json:"retry,omitempty"`
 
-	// Runtime metadata populated by the loader, never read from JSON.
 	DefinitionDir string `json:"-"`
 	Path          string `json:"-"`
 }
 
-// MatchRule selects which events trigger a hook and applies source exclusions.
 type MatchRule struct {
 	Events         []string `json:"events"`
 	Projects       []string `json:"projects,omitempty"`
@@ -116,7 +105,6 @@ type MatchRule struct {
 	ExcludeSources []string `json:"exclude_sources,omitempty"`
 }
 
-// WebhookConfig configures an HTTP webhook delivery target.
 type WebhookConfig struct {
 	URL     string            `json:"url"`
 	Method  string            `json:"method,omitempty"`
@@ -125,14 +113,12 @@ type WebhookConfig struct {
 	Signing *WebhookSigning   `json:"signing,omitempty"`
 }
 
-// WebhookSigning configures timestamp-bound HMAC-SHA256 webhook signing.
 type WebhookSigning struct {
 	Algorithm  string `json:"algorithm,omitempty"`
 	SecretEnv  string `json:"secret_env,omitempty"`
 	SecretFile string `json:"secret_file,omitempty"`
 }
 
-// ExecConfig configures a direct OS exec delivery target (no shell).
 type ExecConfig struct {
 	Command []string          `json:"command"`
 	CWD     string            `json:"cwd,omitempty"`
@@ -141,8 +127,6 @@ type ExecConfig struct {
 	Timeout string            `json:"timeout,omitempty"`
 }
 
-// RetryConfig controls attempt limits, exponential backoff, and exec exit-code
-// retry eligibility.
 type RetryConfig struct {
 	MaxAttempts      int    `json:"max_attempts,omitzero"`
 	InitialBackoff   string `json:"initial_backoff,omitempty"`
@@ -156,12 +140,10 @@ var (
 	headerNameRe = regexp.MustCompile(`^[!#$%&'*+\-.^_` + "`" + `|~0-9A-Za-z]+$`)
 )
 
-// ValidHookName reports whether name matches the Schema v1 hook identifier rule.
 func ValidHookName(name string) bool {
 	return hookNameRe.MatchString(name)
 }
 
-// IsEnabled returns whether the hook is enabled (default true when omitted).
 func (d Definition) IsEnabled() bool {
 	if d.Enabled == nil {
 		return true
@@ -169,8 +151,6 @@ func (d Definition) IsEnabled() bool {
 	return *d.Enabled
 }
 
-// IsIgnoreSelf returns whether self-originated events (source == "hook:<name>")
-// are skipped (default true when omitted).
 func (d Definition) IsIgnoreSelf() bool {
 	if d.IgnoreSelf == nil {
 		return true
@@ -178,7 +158,6 @@ func (d Definition) IsIgnoreSelf() bool {
 	return *d.IgnoreSelf
 }
 
-// EffectiveDisplayName returns DisplayName when set, or Name otherwise.
 func (d Definition) EffectiveDisplayName() string {
 	if d.DisplayName != "" {
 		return d.DisplayName
@@ -186,7 +165,6 @@ func (d Definition) EffectiveDisplayName() string {
 	return d.Name
 }
 
-// EffectiveConcurrency returns the per-hook concurrency limit (default 1).
 func (d Definition) EffectiveConcurrency() int {
 	if d.Concurrency <= 0 {
 		return DefaultConcurrency
@@ -194,7 +172,6 @@ func (d Definition) EffectiveConcurrency() int {
 	return d.Concurrency
 }
 
-// EffectiveMaxHop returns the maximum accepted event hop cutoff (default 4).
 func (d Definition) EffectiveMaxHop() int {
 	if d.MaxHop <= 0 {
 		return DefaultMaxHop
@@ -202,7 +179,6 @@ func (d Definition) EffectiveMaxHop() int {
 	return d.MaxHop
 }
 
-// EffectiveMaxAttempts returns the maximum delivery attempts for d.
 func (d Definition) EffectiveMaxAttempts() int {
 	if d.Retry != nil && d.Retry.MaxAttempts > 0 {
 		return d.Retry.MaxAttempts
@@ -213,7 +189,6 @@ func (d Definition) EffectiveMaxAttempts() int {
 	return DefaultWebhookMaxAttempts
 }
 
-// EffectiveInitialBackoff returns the initial retry backoff duration.
 func (d Definition) EffectiveInitialBackoff() time.Duration {
 	if d.Retry != nil && d.Retry.InitialBackoff != "" {
 		if dur, err := time.ParseDuration(d.Retry.InitialBackoff); err == nil && dur > 0 {
@@ -223,7 +198,6 @@ func (d Definition) EffectiveInitialBackoff() time.Duration {
 	return DefaultInitialBackoff
 }
 
-// EffectiveMaxBackoff returns the maximum retry backoff cap.
 func (d Definition) EffectiveMaxBackoff() time.Duration {
 	if d.Retry != nil && d.Retry.MaxBackoff != "" {
 		if dur, err := time.ParseDuration(d.Retry.MaxBackoff); err == nil && dur > 0 {
@@ -233,7 +207,6 @@ func (d Definition) EffectiveMaxBackoff() time.Duration {
 	return max(DefaultMaxBackoff, d.EffectiveInitialBackoff())
 }
 
-// EffectiveMethod returns the HTTP method for a webhook hook (default POST).
 func (w *WebhookConfig) EffectiveMethod() string {
 	if w == nil || w.Method == "" {
 		return http.MethodPost
@@ -241,7 +214,6 @@ func (w *WebhookConfig) EffectiveMethod() string {
 	return w.Method
 }
 
-// EffectiveTimeout returns the HTTP request timeout for a webhook hook.
 func (w *WebhookConfig) EffectiveTimeout() time.Duration {
 	if w != nil && w.Timeout != "" {
 		if dur, err := time.ParseDuration(w.Timeout); err == nil && dur > 0 {
@@ -251,7 +223,6 @@ func (w *WebhookConfig) EffectiveTimeout() time.Duration {
 	return DefaultWebhookTimeout
 }
 
-// EffectiveAlgorithm returns the webhook signing algorithm (default hmac-sha256).
 func (s *WebhookSigning) EffectiveAlgorithm() string {
 	if s == nil || s.Algorithm == "" {
 		return SigningAlgorithmHMACSHA256
@@ -259,7 +230,6 @@ func (s *WebhookSigning) EffectiveAlgorithm() string {
 	return s.Algorithm
 }
 
-// EffectiveCWD returns the working directory mode or path (default def_dir).
 func (e *ExecConfig) EffectiveCWD() string {
 	if e == nil || e.CWD == "" {
 		return CWDDefDir
@@ -267,7 +237,6 @@ func (e *ExecConfig) EffectiveCWD() string {
 	return e.CWD
 }
 
-// EffectiveStdin returns the stdin mode (default event_json).
 func (e *ExecConfig) EffectiveStdin() string {
 	if e == nil || e.Stdin == "" {
 		return StdinEventJSON
@@ -275,7 +244,6 @@ func (e *ExecConfig) EffectiveStdin() string {
 	return e.Stdin
 }
 
-// EffectiveTimeout returns the process timeout for an exec hook.
 func (e *ExecConfig) EffectiveTimeout() time.Duration {
 	if e != nil && e.Timeout != "" {
 		if dur, err := time.ParseDuration(e.Timeout); err == nil && dur > 0 {
@@ -285,7 +253,6 @@ func (e *ExecConfig) EffectiveTimeout() time.Duration {
 	return DefaultExecTimeout
 }
 
-// Clone returns a detached deep copy of d.
 func (d Definition) Clone() Definition {
 	out := d
 	if d.Enabled != nil {
@@ -327,7 +294,6 @@ func (d Definition) Clone() Definition {
 	return out
 }
 
-// ParseDefinition decodes and validates a single Schema v1 hook JSON document.
 func ParseDefinition(filePath, expectedName, defDir string, data []byte, opts LoadOptions) (Definition, error) {
 	if len(data) > maxHookFileBytes {
 		return Definition{}, fmt.Errorf("%s: hook definition exceeds %d bytes", filePath, maxHookFileBytes)
@@ -350,8 +316,6 @@ func ParseDefinition(filePath, expectedName, defDir string, data []byte, opts Lo
 	return def, nil
 }
 
-// ValidateDefinition validates all Schema v1 invariants and host-role policies
-// on def. When expectedName is non-empty, def.Name must equal expectedName.
 func ValidateDefinition(def Definition, expectedName string, opts LoadOptions) error {
 	if opts.Role != HostRoleServer && opts.Role != HostRoleWorker {
 		return fmt.Errorf("invalid host role %q", opts.Role)
@@ -534,8 +498,7 @@ func validateWebhookConfig(defDir string, w *WebhookConfig) error {
 }
 
 func validateWebhookURLTemplate(raw string) error {
-	// Allow a standalone ${VAR} URL template (validated again after expansion
-	// at send time), or a concrete http/https URL with embedded ${VAR} segments.
+
 	if isSingleEnvTemplate(raw) {
 		return nil
 	}
@@ -746,15 +709,10 @@ func replaceEnvTemplates(raw, replacement string) string {
 	return b.String()
 }
 
-// SanitizeEnvTemplate replaces every ${VAR} reference with "<redacted>" so
-// dry-run output and diagnostic messages never disclose secret values.
 func SanitizeEnvTemplate(raw string) string {
 	return replaceEnvTemplates(raw, "<redacted>")
 }
 
-// ExpandEnvTemplate expands ${VAR} placeholders in a single non-recursive pass.
-// Missing environment variables return an error naming only the variable name,
-// never any expanded secret value.
 func ExpandEnvTemplate(raw string, lookup func(string) (string, bool)) (string, error) {
 	if err := validateEnvTemplate(raw); err != nil {
 		return "", err

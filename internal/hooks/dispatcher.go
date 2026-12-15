@@ -17,35 +17,27 @@ import (
 )
 
 const (
-	// DefaultMaxConcurrentDeliveries is the default global concurrency semaphore
-	// across all hooks managed by one Dispatcher.
 	DefaultMaxConcurrentDeliveries = 16
-	// DefaultRescanInterval is how often Dispatcher rescans the hooks directory.
+
 	DefaultRescanInterval = 5 * time.Second
-	// DefaultPruneInterval is how often Dispatcher runs dispatch.sqlite pruning.
+
 	DefaultPruneInterval = 15 * time.Minute
-	// DefaultPollInterval is the fallback polling interval for due retry_wait rows.
+
 	DefaultPollInterval = 1 * time.Second
-	// DefaultStreamHeadTimeout bounds each asynchronous StreamHeads tail-sync call.
+
 	DefaultStreamHeadTimeout = 5 * time.Second
 
 	maxClaimSnapshotRetries = 3
 )
 
-// StreamHead identifies the authoritative head sequence of one event stream so
-// newly hot-loaded hooks initialize their cursors at head_seq instead of
-// consuming pre-existing catch-up backlog.
 type StreamHead struct {
 	ServerKey string
 	Epoch     string
 	HeadSeq   uint64
 }
 
-// ProjectRootResolver maps (serverKey, projectID, projectName) to a local
-// repository checkout root for worker hooks using exec.cwd == "project".
 type ProjectRootResolver func(serverKey, projectID, projectName string) string
 
-// DispatcherOptions configures a Dispatcher instance.
 type DispatcherOptions struct {
 	Store                   *Store
 	Registry                *Registry
@@ -66,9 +58,6 @@ type DispatcherOptions struct {
 	CloseStoreOnShutdown    bool
 }
 
-// Dispatcher coordinates hook definition hot-reloading, event matching and
-// ingestion, bounded concurrent delivery with per-hook ordering, jittered
-// exponential backoff, periodic ledger pruning, and graceful drain on shutdown.
 type Dispatcher struct {
 	store                *Store
 	registry             *Registry
@@ -99,9 +88,6 @@ type Dispatcher struct {
 	workerWG       sync.WaitGroup
 	tailSyncWG     sync.WaitGroup
 
-	// defMu coordinates definition reloads + mode-mismatch cleanup (Lock)
-	// against Ingest and tail-cursor writes (RLock) so an older definition
-	// snapshot can never clean up or write cursors against a newer reload.
 	defMu           sync.RWMutex
 	lastModeSyncVer atomic.Uint64
 
@@ -116,12 +102,10 @@ type Dispatcher struct {
 	tailSyncAttempts    int
 	shuttingDown        atomic.Bool
 
-	beforeClaimHook       func() // test-only interleaving seam before ClaimDue
-	beforeModeCleanupHook func() // test-only interleaving seam inside reload cleanup
+	beforeClaimHook       func()
+	beforeModeCleanupHook func()
 }
 
-// NewDispatcher validates opts, performs an initial hook registry load, and
-// constructs a Dispatcher ready for Start.
 func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 	if opts.Store == nil {
 		return nil, errors.New("hooks: Dispatcher requires a non-nil Store")
@@ -148,7 +132,7 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 	jitter := opts.JitterSource
 	if jitter == nil {
 		jitter = func() float64 {
-			return rand.Float64()*2 - 1 // uniform in [-1, 1]
+			return rand.Float64()*2 - 1
 		}
 	}
 
@@ -178,19 +162,14 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 	return d, nil
 }
 
-// Store returns the underlying persistent delivery Store.
 func (d *Dispatcher) Store() *Store {
 	return d.store
 }
 
-// Registry returns the hook definition Registry.
 func (d *Dispatcher) Registry() *Registry {
 	return d.registry
 }
 
-// Start runs crash recovery on dispatch.sqlite and launches the background
-// scheduling loop. Calling Start more than once returns nil without launching
-// duplicate loops.
 func (d *Dispatcher) Start(ctx context.Context) error {
 	d.lifecycleMu.Lock()
 	defer d.lifecycleMu.Unlock()
@@ -227,9 +206,6 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown stops claiming new deliveries, waits for all in-flight deliveries
-// to drain cleanly (canceling in-flight executions if ctx expires first),
-// closes idle webhook connections, and optionally closes dispatch.sqlite.
 func (d *Dispatcher) Shutdown(ctx context.Context) error {
 	d.lifecycleMu.Lock()
 	if d.stopped {
@@ -278,8 +254,6 @@ func (d *Dispatcher) Shutdown(ctx context.Context) error {
 		deliveryCancel()
 	}
 
-	// Best-effort final flush of any pending settlements whose earlier SQLite
-	// write failed transiently before closing the store.
 	flushCtx := ctx
 	if flushCtx == nil || flushCtx.Err() != nil {
 		var cancel context.CancelFunc
@@ -295,7 +269,6 @@ func (d *Dispatcher) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-// Wake signals the scheduling loop to inspect due deliveries immediately.
 func (d *Dispatcher) Wake() {
 	select {
 	case d.wakeCh <- struct{}{}:
@@ -303,8 +276,6 @@ func (d *Dispatcher) Wake() {
 	}
 }
 
-// EnsureTail initializes cursors at (epoch, headSeq) for any currently active
-// enabled hook that does not yet have a cursor for serverKey.
 func (d *Dispatcher) EnsureTail(ctx context.Context, serverKey, epoch string, headSeq uint64) error {
 	serverKey = NormalizeServerKey(serverKey)
 	d.defMu.RLock()
@@ -320,12 +291,6 @@ func (d *Dispatcher) EnsureTail(ctx context.Context, serverKey, epoch string, he
 	return nil
 }
 
-// Ingest matches events against currently active enabled hooks that already
-// have an initialized tail cursor for serverKey, idempotently persists matching
-// deliveries and cursor advances in one transaction, and wakes the scheduler
-// when new rows were enqueued. Hooks without a cursor are skipped until
-// EnsureTail (or StreamHeads) initializes them at head_seq so hot-loaded hooks
-// never consume pre-existing catch-up backlog.
 func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events []api.Event) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
@@ -379,8 +344,7 @@ func (d *Dispatcher) ingestLocked(ctx context.Context, serverKey, epoch string, 
 		}
 		cur, hasCur := cursorByHook[def.Name]
 		if !hasCur {
-			// Require explicit tail initialization before matching any batch so
-			// a hook hot-loaded during backlog catch-up never receives old events.
+
 			sawUninitialized = true
 			continue
 		}
@@ -413,9 +377,6 @@ func (d *Dispatcher) ingestLocked(ctx context.Context, serverKey, epoch string, 
 	return inserted, sawUninitialized, err
 }
 
-// HandleReset logs a cursor-reset warning and advances all active enabled hook
-// cursors for serverKey to (newEpoch, newSeq), recording reset_count and
-// last_reset_at in dispatch.sqlite.
 func (d *Dispatcher) HandleReset(ctx context.Context, serverKey, newEpoch string, newSeq uint64) error {
 	serverKey = NormalizeServerKey(serverKey)
 	d.logger.Warn("event stream cursor reset; advancing hook cursors",
@@ -434,8 +395,6 @@ func (d *Dispatcher) HandleReset(ctx context.Context, serverKey, newEpoch string
 	return nil
 }
 
-// MinPinnedSeq returns the minimum last_seq across currently enabled active
-// hooks for (serverKey, epoch) updated within pinMaxAge of now (default 7d).
 func (d *Dispatcher) MinPinnedSeq(ctx context.Context, serverKey, epoch string, now time.Time, pinMaxAge time.Duration) (uint64, error) {
 	defs := d.registry.Active()
 	enabled := make([]string, 0, len(defs))
@@ -447,10 +406,6 @@ func (d *Dispatcher) MinPinnedSeq(ctx context.Context, serverKey, epoch string, 
 	return d.store.MinPinnedSeq(ctx, serverKey, epoch, enabled, now, pinMaxAge)
 }
 
-// Reload forces an immediate full reload of the hooks directory, stops queued
-// deliveries incompatible with changed hook modes, schedules asynchronous tail
-// cursor initialization for newly added hooks when StreamHeads is configured,
-// wakes the scheduler, and returns (loadedCount, failedCount, reports).
 func (d *Dispatcher) Reload() (loaded int, failed int, reports []LoadReport) {
 	opCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -472,7 +427,6 @@ func (d *Dispatcher) Reload() (loaded int, failed int, reports []LoadReport) {
 	return loaded, failed, reports
 }
 
-// Requeue resets matching deliveries back to pending and wakes the scheduler.
 func (d *Dispatcher) Requeue(ctx context.Context, req RequeueRequest) ([]int64, error) {
 	ids, err := d.store.RequeueDeliveries(ctx, req)
 	if err != nil {
@@ -484,8 +438,6 @@ func (d *Dispatcher) Requeue(ctx context.Context, req RequeueRequest) ([]int64, 
 	return ids, nil
 }
 
-// HookSummaries builds secret-free ServerHookSummary rows combining Registry
-// load reports with dispatch.sqlite cursors and delivery counts.
 func (d *Dispatcher) HookSummaries(ctx context.Context, serverKey, headEpoch string, headSeq uint64) ([]api.ServerHookSummary, error) {
 	serverKey = NormalizeServerKey(serverKey)
 	reports := d.registry.Reports()
@@ -541,9 +493,6 @@ func (d *Dispatcher) HookSummaries(ctx context.Context, serverKey, headEpoch str
 	return summaries, nil
 }
 
-// ComputeBackoff calculates initial * 2^(attempt-1) capped at maxBackoff with
-// ±20% jitter (where jitter is in [-1, 1]). If retryAfter > 0, it acts as a
-// floor capped at maxBackoff.
 func ComputeBackoff(attempt int, initial, maxBackoff, retryAfter time.Duration, jitter float64) time.Duration {
 	if attempt < 1 {
 		attempt = 1
@@ -577,8 +526,6 @@ func ComputeBackoff(attempt int, initial, maxBackoff, retryAfter time.Duration, 
 	}
 	return scaled
 }
-
-// --- Internal scheduling loop & delivery worker ---
 
 func (d *Dispatcher) loop(claimCtx, deliveryCtx context.Context) {
 	rescanTicker := time.NewTicker(d.rescanInterval)
@@ -748,11 +695,6 @@ func (d *Dispatcher) dispatchAvailable(claimCtx, deliveryCtx context.Context) {
 			return
 		}
 
-		// If definitions reloaded while this turn held a detached snapshot,
-		// NEVER execute rows claimed under the stale snapshot (which may have
-		// used outdated concurrency/ordering/target settings). Release them
-		// cleanly back to queued state and immediately re-claim under the
-		// current definitions.
 		if d.registry.Version() != snapVer {
 			d.releaseClaimedDeliveries(claimed)
 			continue
@@ -760,10 +702,7 @@ func (d *Dispatcher) dispatchAvailable(claimCtx, deliveryCtx context.Context) {
 
 		if len(claimed) == 0 {
 			if sawModeMismatch && d.failMismatchedModeDeliveries(claimCtx) {
-				// A queued row (for example an in-flight old-mode delivery that
-				// settled into retry_wait after reload) is blocking head-of-line
-				// under the current authoritative definition version. Clean up
-				// confirmed incompatible rows and retry claiming immediately.
+
 				continue
 			}
 			return
@@ -793,7 +732,7 @@ func (d *Dispatcher) executeDelivery(ctx context.Context, def Definition, del De
 		})
 		return
 	}
-	// Preserve the authoritative event_id column from dispatch.sqlite.
+
 	if del.EventID != "" {
 		ev.EventID = del.EventID
 	}
@@ -843,8 +782,6 @@ func (d *Dispatcher) executeDelivery(ctx context.Context, def Definition, del De
 		return
 	}
 
-	// If Shutdown forced cancellation of in-flight deliveries after its drain
-	// timeout expired, settle using crash-recovery semantics.
 	if ctx.Err() != nil {
 		if del.Attempts >= del.MaxAttempts || del.MaxAttempts <= 1 || (def.Mode == ModeExec && def.EffectiveMaxAttempts() <= 1) {
 			d.settleDelivery(pendingSettlement{

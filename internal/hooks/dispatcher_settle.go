@@ -143,9 +143,7 @@ func (d *Dispatcher) applySettlement(ctx context.Context, s pendingSettlement) e
 	case settlementSucceeded:
 		return d.store.MarkSucceeded(ctx, s.deliveryID, s.statusCode)
 	case settlementRetry:
-		// Serialize retry persistence against Reload's mode-mismatch cleanup so
-		// an in-flight old-mode failure either lands before Reload cleans it up
-		// or observes the swapped mode here and settles directly to dead.
+
 		d.defMu.RLock()
 		defer d.defMu.RUnlock()
 		if reason, mismatched := d.modeMismatchReasonFor(s.hookName, s.mode); mismatched {
@@ -219,8 +217,7 @@ func (d *Dispatcher) runTailSyncPass(claimCtx context.Context) {
 		return
 	}
 	if errors.Is(err, errStaleTailSync) {
-		// Definitions changed while StreamHeads was in flight: discard the
-		// stale head snapshot without writing cursors and immediately re-run.
+
 		d.tailSyncPending = true
 		d.tailSyncAttempts = 0
 		d.tailSyncNextRetryAt = time.Time{}

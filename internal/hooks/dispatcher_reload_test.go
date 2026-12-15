@@ -126,7 +126,6 @@ func TestDispatcherRescanReloadAndIngestInterleavingNeverKillsValidExecDelivery(
 		_ = disp.Shutdown(ctx)
 	}()
 
-	// Arm pause and trigger automatic rescan with webhookV2 (different mtime/size).
 	armed.Store(true)
 	future := time.Now().Add(2 * time.Second)
 	if err := os.WriteFile(hookPath, []byte(webhookV2+" "), 0o600); err != nil {
@@ -321,8 +320,6 @@ func TestDispatcherInFlightWebhook503AfterHotSwapToStrictExecDoesNotBlockNewExec
 		t.Fatal("in-flight webhook delivery did not start in time")
 	}
 
-	// Hot-swap swap-live to default strict-order Exec and enqueue ep1:2 while
-	// ep1:1 is still running.
 	if err := os.WriteFile(hookPath, []byte(execJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -336,8 +333,6 @@ func TestDispatcherInFlightWebhook503AfterHotSwapToStrictExecDoesNotBlockNewExec
 		t.Fatal(err)
 	}
 
-	// Release in-flight webhook 503. ep1:1 MUST NOT wedge head-of-line in
-	// retry_wait; ep1:2 MUST execute via ExecDriver and succeed.
 	close(release503)
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -470,7 +465,6 @@ func TestDispatcherInFlightStreamHeadsDoesNotAssignStaleCursorToNewHook(t *testi
 		t.Fatal("StreamHeads call #1 did not start in time")
 	}
 
-	// Stream advances to 110, user adds hook-b and reloads while call #1 is in-flight.
 	headSeq.Store(110)
 	writeHook("hook-b")
 	disp.Reload()
@@ -618,9 +612,6 @@ func TestDispatcherReloadConcurrencyShrinkSerializesNewTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Right after dispatchAvailable snapshots v1 (concurrency=2, /old) and before
-	// ClaimDue claims 2 rows, reload shrink-hook to v2 (concurrency=1, /new).
-	// Stale claimed rows MUST be released and re-claimed serially under v2.
 	var shrunk atomic.Bool
 	disp.beforeClaimHook = func() {
 		if !shrunk.CompareAndSwap(false, true) {

@@ -34,7 +34,6 @@ func TestEventLoopEnvHeadersForwarding(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. Protocol 11 (and unknown protocol before handshake) forwards valid env vars on POST/PUT, omits on GET.
 	t.Setenv("KANDER_EVENT_SOURCE", "hook:auto-triage")
 	t.Setenv("KANDER_EVENT_HOP", "3")
 
@@ -49,7 +48,6 @@ func TestEventLoopEnvHeadersForwarding(t *testing.T) {
 		t.Fatalf("POST before handshake headers = (%q, %q, %q), want (POST, hook:auto-triage, 3)", gotMethod, gotSource, gotHop)
 	}
 
-	// GET must NOT send loop headers.
 	if _, err := c.Project("p-1").Show(ctx, "20261215-demo-task"); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +55,6 @@ func TestEventLoopEnvHeadersForwarding(t *testing.T) {
 		t.Fatalf("GET must omit event loop headers, got (%q, %q, %q)", gotMethod, gotSource, gotHop)
 	}
 
-	// Explicit caller headers on call must NOT be overwritten by env vars.
 	var out api.Task
 	explicit := http.Header{
 		api.HeaderEventSource: {"explicit-caller"},
@@ -70,7 +67,6 @@ func TestEventLoopEnvHeadersForwarding(t *testing.T) {
 		t.Fatalf("explicit headers overwritten: got (%q, %q), want (explicit-caller, 1)", gotSource, gotHop)
 	}
 
-	// Explicit empty caller headers (both {""} and empty slice {}) must also NOT be overwritten by env vars.
 	for _, tc := range []struct {
 		name string
 		hdrs http.Header
@@ -89,7 +85,6 @@ func TestEventLoopEnvHeadersForwarding(t *testing.T) {
 		})
 	}
 
-	// 2. Negotiated server protocol < 11 must omit event loop headers even on POST.
 	protocol = 10
 	cOld, err := New(srv.URL, "client-old")
 	if err != nil {
@@ -137,7 +132,6 @@ func TestUploadImportForwardsEventLoopEnvHeaders(t *testing.T) {
 	t.Setenv("KANDER_EVENT_SOURCE", "hook:import-sync")
 	t.Setenv("KANDER_EVENT_HOP", "4")
 
-	// Protocol 11 UploadImport forwards event loop headers.
 	c11, err := New(srv.URL, "client-11")
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +150,6 @@ func TestUploadImportForwardsEventLoopEnvHeaders(t *testing.T) {
 		t.Fatalf("UploadImport protocol 11 headers = (path=%q source=%q hop=%q), want (%q, hook:import-sync, 4)", gotPath, gotSource, gotHop, wantUploadPath)
 	}
 
-	// Negotiated protocol 10 UploadImport must omit event loop headers.
 	protocol = 10
 	gotSource, gotHop = "", ""
 	c10, err := New(srv.URL, "client-10")

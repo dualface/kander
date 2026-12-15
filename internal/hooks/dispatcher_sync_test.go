@@ -66,7 +66,7 @@ func TestDispatcherRetriesTailSyncAfterTransientStreamHeadsFailure(t *testing.T)
 			return []StreamHead{{ServerKey: "local", Epoch: "ep1", HeadSeq: 50}}, nil
 		},
 		PollInterval:         25 * time.Millisecond,
-		RescanInterval:       time.Hour, // directory fingerprint never changes!
+		RescanInterval:       time.Hour,
 		PruneInterval:        time.Hour,
 		CloseStoreOnShutdown: true,
 	})
@@ -78,8 +78,6 @@ func TestDispatcherRetriesTailSyncAfterTransientStreamHeadsFailure(t *testing.T)
 	}
 	defer disp.Shutdown(ctx)
 
-	// Without touching any hook files, bounded tail-sync retry MUST recover from
-	// the initial StreamHeads error and initialize the cursor at head_seq=50.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if cur, found, err := store.GetCursor(ctx, "local", "flaky-init"); err == nil && found && cur.LastSeq == 50 {
@@ -92,7 +90,6 @@ func TestDispatcherRetriesTailSyncAfterTransientStreamHeadsFailure(t *testing.T)
 		t.Fatalf("cursor after transient StreamHeads failure = (%+v, found=%v, err=%v), calls=%d", cur, found, err, headCalls.Load())
 	}
 
-	// Historical seq=50 must be skipped; new seq=51 must deliver.
 	if _, err := disp.Ingest(ctx, "local", "ep1", []api.Event{
 		{EventID: "ep1:50", Seq: 50, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
 		{EventID: "ep1:51", Seq: 51, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
@@ -160,8 +157,6 @@ func TestDispatcherSlowStreamHeadsDoesNotBlockOtherDeliveriesOrSettlements(t *te
 		t.Fatal(err)
 	}
 
-	// Inject one transient MarkSucceeded failure so we also prove settlement
-	// retries continue progressing while StreamHeads is blocked.
 	var markFailures atomic.Int32
 	store.beforeMarkHook = func(op string, _ int64) error {
 		if op == DeliveryStatusSucceeded && markFailures.Add(1) == 1 {
@@ -212,8 +207,6 @@ func TestDispatcherSlowStreamHeadsDoesNotBlockOtherDeliveriesOrSettlements(t *te
 		_ = disp.Shutdown(ctx)
 	}()
 
-	// Wait for the initial Start tail-sync pass to complete, then hot-add a new
-	// hook so rescanTicker triggers a slow/blocking StreamHeads call.
 	initDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(initDeadline) && headCalls.Load() < 1 {
 		time.Sleep(10 * time.Millisecond)
@@ -225,8 +218,6 @@ func TestDispatcherSlowStreamHeadsDoesNotBlockOtherDeliveriesOrSettlements(t *te
 		t.Fatal("background rescan did not invoke blocking StreamHeads in time")
 	}
 
-	// WHILE StreamHeads is blocked, active-hook MUST deliver AND settle BOTH
-	// events (including retrying the injected transient MarkSucceeded error).
 	if _, err := disp.Ingest(ctx, "local", "ep1", []api.Event{
 		{EventID: "ep1:1", Seq: 1, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
 		{EventID: "ep1:2", Seq: 2, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
@@ -257,7 +248,6 @@ func TestDispatcherSlowStreamHeadsDoesNotBlockOtherDeliveriesOrSettlements(t *te
 		t.Fatalf("active-hook stalled while StreamHeads was blocked: succeeded=%d err=%v", len(list), err)
 	}
 
-	// Unblock StreamHeads and confirm the hot-added hook finishes tail init at head_seq=20.
 	close(releaseHead)
 	curDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(curDeadline) {
@@ -282,7 +272,6 @@ func TestDispatcherReloadIngestClaimInterleavingDoesNotKillValidNewDelivery(t *t
 	helperName := copyTestBinaryToDefDir(t, hooksDir, "interleave-helper")
 	captureFile := filepath.Join(root, "interleave-capture.json")
 
-	// Start with swap-hook configured as webhook.
 	var webhookHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webhookHits.Add(1)
@@ -334,10 +323,6 @@ func TestDispatcherReloadIngestClaimInterleavingDoesNotKillValidNewDelivery(t *t
 		t.Fatal(err)
 	}
 
-	// Deterministic interleaving: right after dispatchAvailable captures the
-	// stale webhook snapshot and BEFORE it calls ClaimDue, hot-swap swap-hook
-	// to exec, Reload(), and Ingest() a legitimate exec delivery (ep1:2) while
-	// an older webhook delivery (ep1:1) was also queued.
 	if _, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"swap-hook": 1}, []IngestEntry{{
 		HookName:    "swap-hook",
 		Mode:        ModeWebhook,
@@ -395,11 +380,11 @@ func TestDispatcherReloadIngestClaimInterleavingDoesNotKillValidNewDelivery(t *t
 	for _, d := range list {
 		byEvent[d.EventID] = d
 	}
-	// Legacy webhook row ep1:1 MUST be marked dead (mode mismatch), never run.
+
 	if byEvent["ep1:1"].Status != DeliveryStatusDead || !strings.Contains(byEvent["ep1:1"].LastError, "hook mode changed") {
 		t.Fatalf("legacy webhook ep1:1 = %+v, want dead with mode-change reason", byEvent["ep1:1"])
 	}
-	// New legitimate exec row ep1:2 MUST NOT be killed by the stale webhook snapshot; it must succeed via ExecDriver!
+
 	if byEvent["ep1:2"].Status != DeliveryStatusSucceeded || byEvent["ep1:2"].Mode != ModeExec {
 		t.Fatalf("new exec ep1:2 = %+v, want succeeded under mode=exec", byEvent["ep1:2"])
 	}

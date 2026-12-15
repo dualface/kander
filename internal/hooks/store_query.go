@@ -15,7 +15,6 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// InspectOptions scopes InspectReadOnly queries.
 type InspectOptions struct {
 	ServerKey string
 	HookName  string
@@ -24,19 +23,15 @@ type InspectOptions struct {
 	Limit     int
 }
 
-// ReadOnlySnapshot holds the result of a zero-write inspection of dispatch.sqlite.
 type ReadOnlySnapshot struct {
 	Exists       bool
 	Cursors      []Cursor
-	CountsByHook map[string]map[string]HookCounts // server_key -> hook_name -> counts
+	CountsByHook map[string]map[string]HookCounts
 	Deliveries   []Delivery
 	HasMore      bool
 	NextBeforeID int64
 }
 
-// ResetCorrupt moves an existing dispatch.sqlite and its sidecars to
-// dispatch.sqlite.corrupt-<YYYYMMDDTHHMMSSZ> (with collision suffix if needed)
-// and creates a fresh Schema v1 database.
 func ResetCorrupt(dbPath string, now time.Time) (backupPath string, err error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -95,11 +90,6 @@ func ResetCorrupt(dbPath string, now time.Time) (backupPath string, err error) {
 	return backupPath, nil
 }
 
-// InspectReadOnly reads cursors, per-hook status counts, and optional delivery
-// pages from dbPath without creating directories, creating database or -shm
-// sidecar files, or writing bytes. When dispatch.sqlite-wal or
-// dispatch.sqlite-journal exists, it overlays hot journal pages and committed
-// WAL frames through a pure-Go read-only VFS without opening -shm.
 func InspectReadOnly(ctx context.Context, dbPath string, opts InspectOptions) (ReadOnlySnapshot, error) {
 	empty := ReadOnlySnapshot{
 		Exists:       false,
@@ -179,8 +169,6 @@ func InspectReadOnly(ctx context.Context, dbPath string, opts InspectOptions) (R
 	return snap, nil
 }
 
-// ListDeliveries queries persisted deliveries in descending ID order with
-// keyset pagination.
 func (s *Store) ListDeliveries(ctx context.Context, filter DeliveryFilter) ([]Delivery, bool, int64, error) {
 	if s.closed.Load() {
 		return nil, false, 0, ErrStoreClosed
@@ -196,7 +184,6 @@ func (s *Store) ListDeliveries(ctx context.Context, filter DeliveryFilter) ([]De
 	return queryDeliveries(ctx, tx, filter)
 }
 
-// CountDeliveriesByHook returns status counts grouped by hook_name for serverKey.
 func (s *Store) CountDeliveriesByHook(ctx context.Context, serverKey string) (map[string]HookCounts, error) {
 	if s.closed.Load() {
 		return nil, ErrStoreClosed
@@ -228,9 +215,6 @@ func (s *Store) CountDeliveriesByHook(ctx context.Context, serverKey string) (ma
 	return out, nil
 }
 
-// Prune deletes aged and excess succeeded/dead delivery records in bounded
-// batches (default 1000 rows per transaction). Active rows (pending, running,
-// retry_wait) are never pruned.
 func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, error) {
 	now := opts.Now
 	if now.IsZero() {
@@ -257,7 +241,7 @@ func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, erro
 
 func (s *Store) pruneStatus(ctx context.Context, status string, cutoffNS, maxRows int64, batchSize int) (int64, error) {
 	var total int64
-	// Phase 1: age-based pruning in bounded batches.
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
@@ -271,7 +255,7 @@ func (s *Store) pruneStatus(ctx context.Context, status string, cutoffNS, maxRow
 			break
 		}
 	}
-	// Phase 2: row-count cap pruning in bounded batches.
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, err
@@ -516,7 +500,6 @@ func validDeliveryStatus(status string) bool {
 	return false
 }
 
-// truncateErrorText caps text to limit UTF-8 bytes without splitting a rune.
 func truncateErrorText(s string, limit int) string {
 	if limit <= 0 {
 		return ""
@@ -534,8 +517,6 @@ func truncateErrorText(s string, limit int) string {
 	return s[:cutoff]
 }
 
-// tailBuffer captures at most limit trailing bytes written to it, preserving
-// the end of combined stdout/stderr output for exec diagnostics.
 type tailBuffer struct {
 	mu    sync.Mutex
 	limit int
@@ -573,8 +554,7 @@ func (b *tailBuffer) String() string {
 		return ""
 	}
 	raw := b.buf
-	// If truncation sliced the start of a multi-byte UTF-8 rune, advance past
-	// leading continuation bytes so the tail starts on a clean rune boundary.
+
 	for len(raw) > 0 && !utf8.RuneStart(raw[0]) {
 		raw = raw[1:]
 	}

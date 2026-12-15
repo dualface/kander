@@ -59,7 +59,7 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		case "/fast-ordered":
 			evID := r.Header.Get(HeaderHookEventID)
 			if evID == "ep1:1" && fastFirstFailed.CompareAndSwap(false, true) {
-				// Fail seq=1 once so seq=2..4 MUST wait until seq=1 succeeds!
+
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
@@ -114,7 +114,7 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		Store:                   store,
 		Registry:                reg,
 		Webhook:                 NewWebhookDriver(WebhookDriverOptions{AllowPrivateWebhookTargets: true}),
-		MaxConcurrentDeliveries: 3, // global cap smaller than burst-c's 8
+		MaxConcurrentDeliveries: 3,
 		PollInterval:            50 * time.Millisecond,
 		RescanInterval:          time.Hour,
 		PruneInterval:           time.Hour,
@@ -131,7 +131,6 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Ingest 4 task.moved events: slow-a blocks on seq=1, fast-b fails seq=1 once then delivers 1,2,3,4 in exact order!
 	movedEvents := make([]api.Event, 4)
 	for i := range 4 {
 		seq := uint64(i + 1)
@@ -146,14 +145,12 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait until slow-a is actively blocked in-flight.
 	select {
 	case <-slowStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("slow-a did not start in time")
 	}
 
-	// While slow-a is still blocked on seq=1, fast-b MUST finish all 4 events in strict seq order!
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
@@ -174,7 +171,6 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		t.Fatalf("fast-b order = %v, want %v (slow-a must not block fast-b, concurrency:1 must keep strict seq order)", gotOrder, wantOrder)
 	}
 
-	// Enqueue 6 burst-c events while slow-a still holds 1 global slot; peak concurrency across ALL hooks must stay <= 3.
 	burstEvents := make([]api.Event, 6)
 	for i := range 6 {
 		seq := uint64(10 + i)
@@ -201,7 +197,6 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		t.Fatalf("global concurrent peak = %d, exceeded MaxConcurrentDeliveries=3", peak)
 	}
 
-	// Exercise HandleReset and HookSummaries before shutdown.
 	if err := disp.HandleReset(ctx, "local", "ep2", 100); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +210,6 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		}
 	}
 
-	// Release slow-a while Shutdown drains gracefully.
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		close(slowGate)
@@ -226,7 +220,6 @@ func TestDispatcherConcurrencyIsolationOrderingAndShutdown(t *testing.T) {
 		t.Fatalf("Shutdown: %v", err)
 	}
 
-	// Verify slow-a's in-flight delivery was persisted as succeeded before store closed.
 	snap, err := InspectReadOnly(ctx, filepath.Join(root, DispatchDBName), InspectOptions{
 		ServerKey: "local",
 		HookName:  "slow-a",
@@ -318,7 +311,6 @@ func TestComputeBackoffBoundsAndJitter(t *testing.T) {
 	initial := 2 * time.Second
 	maxB := 30 * time.Second
 
-	// Deterministic zero jitter: 2s, 4s, 8s, 16s, 30s (capped).
 	wants := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}
 	for i, want := range wants {
 		if got := ComputeBackoff(i+1, initial, maxB, 0, 0); got != want {
@@ -326,14 +318,12 @@ func TestComputeBackoffBoundsAndJitter(t *testing.T) {
 		}
 	}
 
-	// ±20% jitter on 10s base -> [8s, 12s].
 	low := ComputeBackoff(1, 10*time.Second, maxB, 0, -1)
 	high := ComputeBackoff(1, 10*time.Second, maxB, 0, 1)
 	if low != 8*time.Second || high != 12*time.Second {
 		t.Fatalf("jitter range = [%s, %s], want [8s, 12s]", low, high)
 	}
 
-	// Retry-After acts as a floor capped by maxBackoff.
 	if got := ComputeBackoff(1, 2*time.Second, maxB, 25*time.Second, 0); got != 25*time.Second {
 		t.Fatalf("Retry-After floor = %s, want 25s", got)
 	}
@@ -386,7 +376,7 @@ func TestDispatcherHotReloadDuringBacklogStartsFromHeadSeq(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Existing hook has a prior cursor at seq=10 while stream head is already at seq=100.
+
 	if _, _, err := store.EnsureCursorTail(ctx, "local", "existing-hook", "ep1", 10); err != nil {
 		t.Fatal(err)
 	}
@@ -415,8 +405,6 @@ func TestDispatcherHotReloadDuringBacklogStartsFromHeadSeq(t *testing.T) {
 	}
 	defer disp.Shutdown(ctx)
 
-	// Hot-add a second hook WITHOUT StreamHeads first (loaded directly into registry
-	// before tail initialization) and ingest catch-up backlog seq=11..12.
 	writeHook("hot-uninitialized", "/hot-added")
 	reg.Load()
 	backlog1 := []api.Event{
@@ -427,9 +415,6 @@ func TestDispatcherHotReloadDuringBacklogStartsFromHeadSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Now trigger Reload (which schedules async tail sync using headSeq=100) and
-	// wait for the cursor to initialize, then ingest more historical catch-up
-	// seq=13..100; hot-uninitialized MUST still skip them!
 	disp.Reload()
 	reloadDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(reloadDeadline) {
@@ -442,8 +427,7 @@ func TestDispatcherHotReloadDuringBacklogStartsFromHeadSeq(t *testing.T) {
 	if err != nil || !found || cur.LastSeq != 100 {
 		t.Fatalf("hot-uninitialized cursor = (%+v, found=%v, err=%v), want last_seq=100", cur, found, err)
 	}
-	// Also drop a third hook on disk and let background rescanTicker pick it up
-	// automatically while backlog seq=13..100 is ingested.
+
 	writeHook("hot-rescanned", "/hot-added")
 	rescanDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(rescanDeadline) {
@@ -465,7 +449,6 @@ func TestDispatcherHotReloadDuringBacklogStartsFromHeadSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Emit one genuinely new live event at seq=101 (> head_seq=100).
 	currentHead.Store(101)
 	if _, err := disp.Ingest(ctx, "local", "ep1", []api.Event{
 		{EventID: "ep1:101", Seq: 101, Type: api.EventTypeTaskMoved, At: time.Now().UTC()},
@@ -544,7 +527,7 @@ func TestDispatcherSaturatedGlobalConcurrencyFairness(t *testing.T) {
 		Store:                   store,
 		Registry:                reg,
 		Webhook:                 NewWebhookDriver(WebhookDriverOptions{AllowPrivateWebhookTargets: true}),
-		MaxConcurrentDeliveries: 1, // saturated global cap
+		MaxConcurrentDeliveries: 1,
 		PollInterval:            25 * time.Millisecond,
 		RescanInterval:          time.Hour,
 		PruneInterval:           time.Hour,
@@ -561,7 +544,7 @@ func TestDispatcherSaturatedGlobalConcurrencyFairness(t *testing.T) {
 	if err := disp.EnsureTail(ctx, "local", "ep1", 0); err != nil {
 		t.Fatal(err)
 	}
-	// Enqueue 6 due events for BOTH alpha-hook and beta-hook simultaneously.
+
 	events := make([]api.Event, 6)
 	for i := range 6 {
 		seq := uint64(i + 1)
@@ -587,8 +570,7 @@ func TestDispatcherSaturatedGlobalConcurrencyFairness(t *testing.T) {
 	if len(got) != 12 {
 		t.Fatalf("expected 12 total deliveries, got %d (%v)", len(got), got)
 	}
-	// Verify beta-hook was NOT starved behind alpha-hook's entire 6-item backlog:
-	// with fair cross-round rotation, the first 6 deliveries must include both hooks.
+
 	firstHalfAlpha, firstHalfBeta := 0, 0
 	for _, h := range got[:6] {
 		if h == "alpha-hook" {
@@ -612,8 +594,6 @@ func TestDispatcherHotSwapWebhookToDefaultExecDoesNotReuseRetryBudget(t *testing
 	helperName := copyTestBinaryToDefDir(t, hooksDir, "swap-helper")
 	captureFile := filepath.Join(root, "exec-capture.json")
 
-	// Start with a webhook hook whose endpoint is unreachable, leaving a queued
-	// webhook row carrying max_attempts=5 in dispatch.sqlite.
 	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -660,7 +640,7 @@ func TestDispatcherHotSwapWebhookToDefaultExecDoesNotReuseRetryBudget(t *testing
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate the legacy webhook row being interrupted while running (attempts=1, max_attempts=5).
+
 	claimed, err := store.ClaimDue(ctx, ClaimDueOptions{Limit: 1, Now: time.Now().UTC()})
 	if err != nil || len(claimed) != 1 || claimed[0].Mode != ModeWebhook || claimed[0].MaxAttempts != 5 {
 		t.Fatalf("ClaimDue legacy webhook = (%+v, %v)", claimed, err)
@@ -669,7 +649,6 @@ func TestDispatcherHotSwapWebhookToDefaultExecDoesNotReuseRetryBudget(t *testing
 		t.Fatal(err)
 	}
 
-	// Hot-swap shared-hook.json to a default Exec hook (max_attempts=1) BEFORE restart!
 	execJSON := fmt.Sprintf(`{
 		"schema_version": 1, "name": "shared-hook", "mode": "exec",
 		"match": {"events": ["task.moved"]},
@@ -679,8 +658,6 @@ func TestDispatcherHotSwapWebhookToDefaultExecDoesNotReuseRetryBudget(t *testing
 		t.Fatal(err)
 	}
 
-	// Restart dispatcher: RecoverInterrupted transitions legacy webhook row, and
-	// Dispatcher MUST stop it as dead (mode mismatch) without ever running Exec!
 	store2, err := OpenStore(dbPath, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -754,7 +731,6 @@ func TestDispatcherRetriesTransientSettlementFailureWithoutReexecutingDelivery(t
 		t.Fatal(err)
 	}
 
-	// Inject a transient SQLite failure on the very first MarkSucceeded write.
 	var injectedFailures atomic.Int32
 	store.beforeMarkHook = func(op string, _ int64) error {
 		if op == DeliveryStatusSucceeded && injectedFailures.Add(1) == 1 {

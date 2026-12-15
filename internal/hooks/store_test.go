@@ -37,7 +37,6 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 		}
 	}
 
-	// EnsureCursorTail initializes once and preserves existing cursor.
 	cur, created, err := store.EnsureCursorTail(ctx, "local", "hook-a", "ep1", 25)
 	if err != nil || !created || cur.LastSeq != 25 || cur.Epoch != "ep1" {
 		t.Fatalf("EnsureCursorTail first = (%+v, created=%v, err=%v)", cur, created, err)
@@ -50,7 +49,6 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 	ev1 := api.Event{EventID: "ep1:26", Seq: 26, Type: api.EventTypeTaskMoved, ProjectID: "p-1", State: "review", At: now}
 	ev2 := api.Event{EventID: "ep1:27", Seq: 27, Type: api.EventTypeTaskMoved, ProjectID: "p-1", State: "done", At: now}
 
-	// Idempotent IngestBatch.
 	inserted, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"hook-a": 27, "exec-a": 27}, []IngestEntry{
 		{HookName: "hook-a", Mode: ModeWebhook, Event: ev1, MaxAttempts: 5},
 		{HookName: "exec-a", Mode: ModeExec, Event: ev2, MaxAttempts: 1},
@@ -66,13 +64,11 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 		t.Fatalf("IngestBatch duplicate = (%d, %v), want (0, nil)", insertedAgain, err)
 	}
 
-	// Claim both rows so they are left in status='running', simulating a crash.
 	claimed, err := store.ClaimDue(ctx, ClaimDueOptions{Limit: 10, Now: now})
 	if err != nil || len(claimed) != 2 {
 		t.Fatalf("ClaimDue = (%d, %v), want 2", len(claimed), err)
 	}
 
-	// RecoverInterrupted marks max_attempts==1 exec row dead and retryable webhook row retry_wait.
 	deadCount, retryCount, err := store.RecoverInterrupted(ctx)
 	if err != nil || deadCount != 1 || retryCount != 1 {
 		t.Fatalf("RecoverInterrupted = (dead=%d, retry=%d, err=%v), want (1, 1, nil)", deadCount, retryCount, err)
@@ -92,7 +88,6 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 		t.Fatalf("hook-a after recovery = %+v, want retry_wait with interrupted error", byHook["hook-a"])
 	}
 
-	// Complete hook-a delivery, then EnqueueReplay for the same ev1 twice under a fixed clock.
 	if err := store.MarkSucceeded(ctx, byHook["hook-a"].ID, 200); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +115,6 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 		}
 	}
 
-	// RequeueDeliveries resets dead exec-a delivery to pending with attempts=0.
 	requeued, err := store.RequeueDeliveries(ctx, RequeueRequest{ServerKey: "local", HookName: "exec-a", Dead: true})
 	if err != nil || len(requeued) != 1 || requeued[0] != byHook["exec-a"].ID {
 		t.Fatalf("RequeueDeliveries = (%v, %v)", requeued, err)
@@ -130,7 +124,6 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 		t.Fatalf("exec-a after requeue = %+v", execDels)
 	}
 
-	// RecordCursorReset increments reset_count and stamps last_reset_at.
 	now = now.Add(time.Minute)
 	resetCur, err := store.RecordCursorReset(ctx, "local", "hook-a", "ep2", 5)
 	if err != nil || resetCur.Epoch != "ep2" || resetCur.LastSeq != 5 || resetCur.ResetCount != 1 || !resetCur.LastResetAt.Equal(now) {
@@ -149,13 +142,11 @@ func TestStoreMinPinnedSeqStalenessCap(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Stale hook at seq=10 written 8 days ago.
 	now = time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	if _, _, err := store.EnsureCursorTail(ctx, "local", "stale-hook", "ep1", 10); err != nil {
 		t.Fatal(err)
 	}
 
-	// Fresh hooks at seq=50 and seq=30 written within 7d.
 	now = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	if _, _, err := store.EnsureCursorTail(ctx, "local", "fresh-a", "ep1", 50); err != nil {
 		t.Fatal(err)
@@ -172,12 +163,11 @@ func TestStoreMinPinnedSeqStalenessCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// stale-hook (>7d) and disabled-hook (not in activeHooks) are ignored -> min is fresh-b (30).
+
 	if minSeq != 30 {
 		t.Fatalf("MinPinnedSeq = %d, want 30", minSeq)
 	}
 
-	// After advancing past 7d for all cursors, MinPinnedSeq returns 0.
 	minAfterExpiry, err := store.MinPinnedSeq(ctx, "local", "ep1", []string{"stale-hook", "fresh-a", "fresh-b"}, checkNow.Add(8*24*time.Hour), DefaultPinMaxAge)
 	if err != nil || minAfterExpiry != 0 {
 		t.Fatalf("MinPinnedSeq after expiry = (%d, %v), want (0, nil)", minAfterExpiry, err)
@@ -194,8 +184,6 @@ func TestStorePruneRetentionAndBatching(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Insert 10 old succeeded (>7d), 5 recent succeeded (cap=3 -> 2 pruned),
-	// 4 old dead (>30d), 4 recent dead (cap=2 -> 2 pruned), and 1 pending (never pruned).
 	enqueueAndMark := func(seq uint64, at time.Time, status string) {
 		now = at
 		ev := api.Event{EventID: fmt.Sprintf("ep1:%d", seq), Seq: seq, Type: api.EventTypeTaskMoved, At: at}
@@ -246,7 +234,7 @@ func TestStorePruneRetentionAndBatching(t *testing.T) {
 		SucceededMaxRows: 3,
 		DeadMaxAge:       30 * 24 * time.Hour,
 		DeadMaxRows:      2,
-		BatchSize:        2, // exercise multi-batch deletion
+		BatchSize:        2,
 	})
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
@@ -267,7 +255,6 @@ func TestStorePruneRetentionAndBatching(t *testing.T) {
 func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 	ctx := t.Context()
 
-	// Missing directory / missing DB returns Exists=false and creates nothing.
 	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
 	missingDB := filepath.Join(missingDir, DispatchDBName)
 	snap, err := InspectReadOnly(ctx, missingDB, InspectOptions{})
@@ -278,7 +265,6 @@ func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 		t.Fatalf("InspectReadOnly created missing directory: %v", statErr)
 	}
 
-	// Create and cleanly close a WAL database.
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, DispatchDBName)
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -299,7 +285,6 @@ func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Record exact directory entries and DB file bytes before InspectReadOnly.
 	beforeBytes, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -332,7 +317,6 @@ func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 		t.Fatal("InspectReadOnly created dispatch.sqlite-shm")
 	}
 
-	// On Unix, verify InspectReadOnly also succeeds on a 0500 read-only directory.
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(dir, 0o500); err != nil {
 			t.Fatal(err)
@@ -343,7 +327,6 @@ func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 			t.Fatalf("InspectReadOnly on 0500 dir = (%+v, %v)", roSnap, roErr)
 		}
 
-		// Symlink dispatch.sqlite must be rejected by OpenStore and InspectReadOnly.
 		symDir := t.TempDir()
 		symDB := filepath.Join(symDir, DispatchDBName)
 		if err := os.Symlink(dbPath, symDB); err != nil {
@@ -357,7 +340,6 @@ func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 		}
 	}
 
-	// Unsupported schema_version fails fast with ErrUnsupportedSchema.
 	badSchemaPath := filepath.Join(t.TempDir(), DispatchDBName)
 	badStore, err := OpenStore(badSchemaPath, nil)
 	if err != nil {
@@ -373,7 +355,6 @@ func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 		t.Fatalf("OpenStore schema 99 err = %v, want ErrUnsupportedSchema", err)
 	}
 
-	// Corrupt DB fails fast on OpenStore without overwriting, and ResetCorrupt backs up + rebuilds.
 	corruptBytes := []byte("not a valid sqlite database file at all")
 	if err := os.WriteFile(dbPath, corruptBytes, 0o600); err != nil {
 		t.Fatal(err)
@@ -413,7 +394,6 @@ func TestInspectReadOnlyWithUncheckpointedWALZeroWrite(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Disable automatic checkpoints so newly committed rows stay exclusively in -wal.
 	if _, err := store.writer.ExecContext(ctx, "PRAGMA wal_autocheckpoint = 0"); err != nil {
 		t.Fatal(err)
 	}
@@ -429,8 +409,6 @@ func TestInspectReadOnlyWithUncheckpointedWALZeroWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Copy main + -wal WITHOUT -shm into an isolated offline directory to simulate
-	// an offline WAL database (for example after crash or backup snapshot).
 	walBytes, err := os.ReadFile(liveDB + "-wal")
 	if err != nil || len(walBytes) == 0 {
 		t.Fatalf("expected non-empty live -wal file, got len=%d err=%v", len(walBytes), err)
@@ -449,7 +427,6 @@ func TestInspectReadOnlyWithUncheckpointedWALZeroWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify live inspection also reads the committed WAL rows cleanly.
 	liveSnap, err := InspectReadOnly(ctx, liveDB, InspectOptions{ServerKey: "local"})
 	if err != nil || !liveSnap.Exists || len(liveSnap.Cursors) != 1 || liveSnap.Cursors[0].LastSeq != 11 || len(liveSnap.Deliveries) != 1 || liveSnap.Deliveries[0].EventID != "ep1:11" {
 		t.Fatalf("InspectReadOnly live WAL = (%+v, %v)", liveSnap, err)
@@ -468,8 +445,6 @@ func TestInspectReadOnlyWithUncheckpointedWALZeroWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// On Unix, lock down the offline directory to 0500 so any attempt to create
-	// dispatch.sqlite-shm or temp files fails hard at the OS boundary too.
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(offlineDir, 0o500); err != nil {
 			t.Fatal(err)
@@ -520,7 +495,6 @@ func TestStoreClaimDueCrossRoundFairnessAndModeMismatch(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Seed continuous due backlog on alpha-hook and beta-hook.
 	var entries []IngestEntry
 	for i := range 4 {
 		seq := uint64(i + 1)
@@ -534,8 +508,6 @@ func TestStoreClaimDueCrossRoundFairnessAndModeMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Claim with Limit=1 across 4 consecutive rounds (settling each immediately):
-	// rotation must alternate alpha -> beta -> alpha -> beta instead of starving beta.
 	var order []string
 	for range 4 {
 		claimed, err := store.ClaimDue(ctx, ClaimDueOptions{
@@ -561,7 +533,6 @@ func TestStoreClaimDueCrossRoundFairnessAndModeMismatch(t *testing.T) {
 		}
 	}
 
-	// FailMismatchedModeDeliveries stops remaining webhook rows for alpha-hook when switched to exec.
 	stopped, err := store.FailMismatchedModeDeliveries(ctx, map[string]string{
 		"alpha-hook": ModeExec,
 		"beta-hook":  ModeWebhook,
@@ -617,7 +588,6 @@ func TestStoreMigratesLegacySchemaV1MissingModeColumn(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), DispatchDBName)
 	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
 
-	// Construct a legacy Round-1 Schema v1 dispatch.sqlite without the deliveries.mode column.
 	if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +657,6 @@ CREATE TABLE deliveries (
 		t.Fatal(err)
 	}
 
-	// 1. InspectReadOnly must read the legacy Schema v1 database cleanly with zero writes.
 	beforeBytes, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -701,9 +670,6 @@ CREATE TABLE deliveries (
 		t.Fatal("InspectReadOnly modified legacy schema v1 database bytes")
 	}
 
-	// 2. OpenStore migrates the missing mode column in place, preserves terminal
-	// history and cursors, and moves unfinished unknown-mode rows to dead so
-	// they cannot auto-execute under a switched driver.
 	store, err := OpenStore(dbPath, func() time.Time { return now })
 	if err != nil {
 		t.Fatalf("OpenStore legacy schema v1 migration failed: %v", err)

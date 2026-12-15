@@ -13,8 +13,6 @@ import (
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// LoadReport records the validation and activation outcome of one hook file
-// (or a directory-level listing error).
 type LoadReport struct {
 	Name        string
 	DisplayName string
@@ -41,8 +39,6 @@ type hookDirFingerprint struct {
 	files   []hookFileFingerprint
 }
 
-// Registry loads and caches declarative hook definitions from one directory
-// with fault isolation and fingerprint-based hot reload.
 type Registry struct {
 	mu           sync.Mutex
 	root         string
@@ -58,8 +54,6 @@ type Registry struct {
 	reports      []LoadReport
 }
 
-// NewRegistry creates a hook definition registry for dir. When root is empty,
-// dir is used as the internal/fs trust root.
 func NewRegistry(root, dir string, opts LoadOptions) *Registry {
 	cleanedDir := filepath.Clean(dir)
 	cleanedRoot := cleanedDir
@@ -76,13 +70,10 @@ func NewRegistry(root, dir string, opts LoadOptions) *Registry {
 	}
 }
 
-// Dir returns the hooks directory monitored by this registry.
 func (r *Registry) Dir() string {
 	return r.dir
 }
 
-// Load unconditionally rescans and re-validates all *.json files in the hooks
-// directory, returning a snapshot of load outcomes.
 func (r *Registry) Load() []LoadReport {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -91,9 +82,6 @@ func (r *Registry) Load() []LoadReport {
 	return cloneReports(r.reports)
 }
 
-// ReloadIfChanged checks the directory fingerprint and reloads definitions
-// only when the directory state or any *.json file changed (or when the
-// previous scan encountered a directory-level listing error).
 func (r *Registry) ReloadIfChanged() (bool, []LoadReport) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -105,8 +93,6 @@ func (r *Registry) ReloadIfChanged() (bool, []LoadReport) {
 	return true, cloneReports(r.reports)
 }
 
-// Reports returns the current load outcomes, performing an initial load if
-// needed.
 func (r *Registry) Reports() []LoadReport {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -117,15 +103,11 @@ func (r *Registry) Reports() []LoadReport {
 	return cloneReports(r.reports)
 }
 
-// Active returns detached copies of all active valid hook definitions in
-// sorted name order, performing an initial load if needed.
 func (r *Registry) Active() []Definition {
 	defs, _ := r.ActiveSnapshot()
 	return defs
 }
 
-// ActiveSnapshot returns detached copies of all active valid hook definitions
-// along with the monotonic registry version that produced them.
 func (r *Registry) ActiveSnapshot() ([]Definition, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -140,8 +122,6 @@ func (r *Registry) ActiveSnapshot() ([]Definition, uint64) {
 	return out, r.version
 }
 
-// Version returns the monotonic version counter incremented on every registry
-// load or reload.
 func (r *Registry) Version() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -165,7 +145,6 @@ func (r *Registry) ActiveEnabledVersions() map[string]uint64 {
 	return out
 }
 
-// Lookup returns a detached copy of the active hook definition for name.
 func (r *Registry) Lookup(name string) (Definition, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -197,8 +176,7 @@ func scanHookDirFingerprint(root, dir string) (hookDirFingerprint, listedHookDir
 		return fp, listed
 	}
 	fp.exists = true
-	// Use ListDirectoryWithLinks so a single symlink inside hooks/ fails only
-	// that entry instead of breaking all valid hooks in the directory.
+
 	entries, err := fs.ListDirectoryWithLinks(root, dir)
 	if err != nil {
 		fp.listErr = err.Error()
@@ -230,7 +208,7 @@ func scanHookDirFingerprint(root, dir string) (hookDirFingerprint, listedHookDir
 }
 
 func hookFingerprintMatches(a, b hookDirFingerprint) bool {
-	// Never reuse a directory listing error so recovery is immediate.
+
 	if a.listErr != "" || b.listErr != "" {
 		return false
 	}

@@ -19,28 +19,19 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 )
 
-// resolveAgentProgramIn is replaced only in tests to simulate platform-specific
-// program resolution (for example Windows PATH resolving a .cmd/.bat shim).
 var resolveAgentProgramIn = process.ResolveAgentProgramIn
 
-// ExecDriverOptions configures the direct OS exec delivery driver.
 type ExecDriverOptions struct {
-	// BaseEnv supplies the host base environment (for example process.Environ
-	// on worker). Defaults to process.Environ when nil.
 	BaseEnv func() []string
-	// Now provides clock readings for duration measurement. Defaults to time.Now.
+
 	Now func() time.Time
 }
 
-// ExecDriver runs hook commands via direct OS exec (never a shell), scrubbing
-// execution/worker control variables, injecting KANDER_EVENT_* provenance, and
-// terminating the full process group/job tree on timeout.
 type ExecDriver struct {
 	baseEnv func() []string
 	now     func() time.Time
 }
 
-// NewExecDriver constructs an ExecDriver from opts.
 func NewExecDriver(opts ExecDriverOptions) *ExecDriver {
 	baseEnv := opts.BaseEnv
 	if baseEnv == nil {
@@ -56,7 +47,6 @@ func NewExecDriver(opts ExecDriverOptions) *ExecDriver {
 	}
 }
 
-// ExecPreview describes a sanitized dry-run exec invocation for kander hook test.
 type ExecPreview struct {
 	Command     string            `json:"command"`
 	Args        []string          `json:"args"`
@@ -66,8 +56,6 @@ type ExecPreview struct {
 	InjectedEnv map[string]string `json:"injected_env"`
 }
 
-// PreviewExec constructs a sanitized dry-run representation of the exec
-// invocation without expanding ${ENV_VAR} values or launching a process.
 func (d *ExecDriver) PreviewExec(def Definition, input DeliveryInput) (ExecPreview, error) {
 	if def.Exec == nil {
 		return ExecPreview{}, errors.New("exec configuration is missing")
@@ -101,7 +89,6 @@ func (d *ExecDriver) PreviewExec(def Definition, input DeliveryInput) (ExecPrevi
 	}, nil
 }
 
-// Deliver runs one exec hook attempt and classifies its outcome.
 func (d *ExecDriver) Deliver(ctx context.Context, def Definition, input DeliveryInput) DeliveryResult {
 	start := d.now()
 	if def.Exec == nil {
@@ -169,8 +156,7 @@ func (d *ExecDriver) Deliver(ctx context.Context, def Definition, input Delivery
 		}
 		setEnvMap(childEnv, k, expanded)
 	}
-	// Apply injected Kander provenance/delivery variables last so exec.env
-	// or inherited variables can never override them.
+
 	for k, v := range buildInjectedExecEnv(def, input) {
 		setEnvMap(childEnv, k, v)
 	}
@@ -265,10 +251,6 @@ func (d *ExecDriver) Deliver(ctx context.Context, def Definition, input Delivery
 	}
 }
 
-// ResolveExecProgram resolves exec.command[0] against defDir (for "{def_dir}/...")
-// or pathList, refusing symlinks/reparse points, directory escapes for
-// "{def_dir}/..." paths, and Windows batch (.cmd/.bat) scripts that would
-// require a shell interpreter.
 func ResolveExecProgram(defDir, cmd0, pathList string) (*process.AgentProgram, error) {
 	if isWindowsBatchPath(cmd0) {
 		return nil, fmt.Errorf("exec.command[0] %q is a Windows batch script; exec hooks require direct OS executables without a shell", cmd0)
@@ -296,8 +278,7 @@ func ResolveExecProgram(defDir, cmd0, pathList string) (*process.AgentProgram, e
 			}
 			return prog, nil
 		}
-		// On Windows, a hook definition may omit .exe; resolve and still verify
-		// the resolved file stays inside defDir, is regular, and is not a batch script.
+
 		prog, err := rejectBatchProgram(cmd0, resolveAgentProgramIn(expanded, pathList))
 		if err != nil || prog == nil {
 			return nil, err
@@ -337,9 +318,6 @@ func verifyHookDefDirRegularFile(base, target string) error {
 	return nil
 }
 
-// ExpandExecArgs expands the 14 literal placeholders in command[1:] in a single
-// non-recursive pass. Empty placeholder values expand to "" without dropping or
-// shifting neighboring argv elements.
 func ExpandExecArgs(template []string, def Definition, input DeliveryInput) []string {
 	if len(template) == 0 {
 		return nil
@@ -495,8 +473,6 @@ func flattenExecEnv(env map[string]string) []string {
 	return out
 }
 
-// formatTailError combines prefix and the trailing bytes of tail within limit
-// UTF-8 bytes, keeping the end of the process output intact.
 func formatTailError(prefix, tail string, limit int) string {
 	if tail == "" {
 		return truncateErrorText(prefix, limit)
@@ -520,7 +496,7 @@ func redactSecrets(text string, secrets []string) string {
 	if text == "" || len(secrets) == 0 {
 		return text
 	}
-	// Replace longer secrets first so substrings cannot partially unmask a longer secret.
+
 	ordered := slices.Clone(secrets)
 	slices.SortFunc(ordered, func(a, b string) int {
 		return len(b) - len(a)
