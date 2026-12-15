@@ -1,8 +1,9 @@
 package terminal
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 	"sync"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -95,9 +96,7 @@ type autoPrioritizer interface {
 // first; definition launchers follow in descending auto_priority.
 func ResolveAuto(windows bool, getenv func(string) string) (Backend, bool) {
 	backends := Backends()
-	sort.SliceStable(backends, func(i, j int) bool {
-		return autoPriority(backends[i]) > autoPriority(backends[j])
-	})
+	slices.SortStableFunc(backends, func(a, b Backend) int { return cmp.Compare(autoPriority(b), autoPriority(a)) })
 	for _, backend := range backends {
 		if windows && backend.Capabilities().POSIXOnly {
 			continue
@@ -167,6 +166,6 @@ func BackgroundLaunchers(windows bool, getenv func(string) string, lookPath func
 		}
 		names = append(names, backend.Name())
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }

@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"strings"
@@ -49,9 +50,7 @@ const (
 // status pane is compared by the app the agent declares for OSC 7501; for an
 // agent without a reporting declaration such a pane is AgentUnreported while
 // it reports no app, and AgentDiffers once it reports any.
-func (f PaneFacts) MatchAgent(agent string) AgentMatch {
-	return f.MatchAgentWith(agent, nil)
-}
+func (f PaneFacts) MatchAgent(agent string) AgentMatch { return f.MatchAgentWith(agent, nil) }
 
 // MatchAgentWith is MatchAgent with the agent declaration read through
 // lookup; a nil lookup reads it like MatchAgent.
@@ -82,12 +81,7 @@ func (f PaneFacts) MatchAgentWith(agent string, lookup config.AgentLookup) Agent
 
 // ReportedAgent names what the pane reports for diagnostics: the agent name,
 // or the program status app.
-func (f PaneFacts) ReportedAgent() string {
-	if f.Agent != "" {
-		return f.Agent
-	}
-	return f.AgentApp
-}
+func (f PaneFacts) ReportedAgent() string { return cmp.Or(f.Agent, f.AgentApp) }
 
 // labelNameLimit leaves room for the random suffix inside the 32 characters
 // a terminal name such as an hc terminal name allows.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -50,19 +51,12 @@ func NewDeclarativeBackend(def *Definition, launcher string, getenv func(string)
 		parts[index] = "(" + pattern + ")"
 	}
 	backend.addressRe = regexp.MustCompile("^" + regexp.QuoteMeta(launcher) + ":" + strings.Join(parts, ":") + "$")
-	for _, rule := range def.Errors.Gone {
-		parsed, err := parseErrorRule(rule)
-		if err != nil {
-			return nil, err
-		}
-		backend.gone = append(backend.gone, parsed)
+	var err error
+	if backend.gone, err = parseErrorRules(def.Errors.Gone); err != nil {
+		return nil, err
 	}
-	for _, rule := range def.Errors.MetaMissing {
-		parsed, err := parseErrorRule(rule)
-		if err != nil {
-			return nil, err
-		}
-		backend.metaMissing = append(backend.metaMissing, parsed)
+	if backend.metaMissing, err = parseErrorRules(def.Errors.MetaMissing); err != nil {
+		return nil, err
 	}
 	return backend, nil
 }
@@ -120,6 +114,17 @@ func addressField(address Address, name string) string {
 	}
 }
 
+func setAddressField(address *Address, name, value string) {
+	switch name {
+	case "session":
+		address.Session = value
+	case "container":
+		address.Container = value
+	default:
+		address.Pane = value
+	}
+}
+
 func (b *DeclarativeBackend) ParseAddress(value string) (Address, bool) {
 	match := b.addressRe.FindStringSubmatch(value)
 	if match == nil {
@@ -127,14 +132,7 @@ func (b *DeclarativeBackend) ParseAddress(value string) (Address, bool) {
 	}
 	var address Address
 	for index, field := range b.def.Address {
-		switch field.Name {
-		case "session":
-			address.Session = match[index+1]
-		case "container":
-			address.Container = match[index+1]
-		default:
-			address.Pane = match[index+1]
-		}
+		setAddressField(&address, field.Name, match[index+1])
 	}
 	return b.paneContainer(address), true
 }
@@ -142,12 +140,9 @@ func (b *DeclarativeBackend) ParseAddress(value string) (Address, bool) {
 // paneContainer makes the pane its own container when the address has no
 // container field: such a terminal holds exactly one program per container.
 func (b *DeclarativeBackend) paneContainer(address Address) Address {
-	for _, field := range b.def.Address {
-		if field.Name == "container" {
-			return address
-		}
+	if !slices.ContainsFunc(b.def.Address, func(f AddressField) bool { return f.Name == "container" }) {
+		address.Container = address.Pane
 	}
-	address.Container = address.Pane
 	return address
 }
 
@@ -167,19 +162,15 @@ func (b *DeclarativeBackend) ParseFocusAddress(fields []string) (Address, bool) 
 		if !plainSegment.MatchString(value) {
 			return Address{}, false
 		}
-		switch field.Name {
-		case "session":
-			address.Session = value
-		case "container":
-			address.Container = value
-		default:
-			address.Pane = value
-		}
+		setAddressField(&address, field.Name, value)
 	}
 	return b.paneContainer(address), true
 }
 
-var plainSegment = regexp.MustCompile(`^[^:\s]+$`)
+var (
+	plainSegment       = regexp.MustCompile(`^[^:\s]+$`)
+	multiHyphenPattern = regexp.MustCompile(`-{2,}`)
+)
 
 // AutoDetect selects a launcher that runs inside an existing session when its
 // platform and environment requirements hold.
@@ -246,7 +237,7 @@ func ProjectKey(project string) string {
 		label.WriteRune(r)
 	}
 	text := strings.Trim(label.String(), "-")
-	text = regexp.MustCompile(`-{2,}`).ReplaceAllString(text, "-")
+	text = multiHyphenPattern.ReplaceAllString(text, "-")
 	sum := sha256.Sum256([]byte(project))
 	digest := hex.EncodeToString(sum[:])[:8]
 	if text == "" {
@@ -294,13 +285,8 @@ func (b *DeclarativeBackend) backgroundReady(windows bool, getenv func(string) s
 }
 
 func (b *DeclarativeBackend) supportsPlatform(windows bool) bool {
-	switch b.spec.Requires.Platform {
-	case "posix":
-		return !windows
-	case "windows":
-		return windows
-	}
-	return true
+	p := b.spec.Requires.Platform
+	return p == "any" || (p == "windows") == windows
 }
 
 // PrepareWithRunner keeps preflight commands observable and bounded for the
@@ -404,14 +390,10 @@ func (b *DeclarativeBackend) CreateContainer(conn Conn, target Target, cwd, labe
 // a terminal that reports the canonical directory. It falls back to cwd when
 // the path cannot be resolved.
 func resolvedPath(cwd string) string {
-	if cwd == "" {
-		return ""
+	if resolved, err := filepath.EvalSymlinks(cwd); cwd != "" && err == nil {
+		return resolved
 	}
-	resolved, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return cwd
-	}
-	return resolved
+	return cwd
 }
 
 func (b *DeclarativeBackend) WaitReady(conn Conn, pane string, timeoutMS int) error {
@@ -554,7 +536,7 @@ func (b *DeclarativeBackend) Topology(ctx context.Context, conn Conn, address Ad
 	}
 	topology := Topology{Session: result["session"], Container: result["container"], PaneCount: result["pane_count"]}
 	if op.Rows != nil {
-		rows, err := e.matchRows(op.Rows)
+		rows, err := e.scanRows(op.Rows, nil)
 		if err != nil {
 			return Topology{}, err
 		}
@@ -596,7 +578,11 @@ func (b *DeclarativeBackend) ReverseLookup(ctx context.Context, conn Conn, ident
 	if op.Rows.Session != nil {
 		return b.sessionRow(e, op.Rows, identity)
 	}
-	result, err := e.uniqueRow(op.Rows)
+	matches, err := e.scanRows(op.Rows, nil)
+	if err != nil {
+		return Address{}, err
+	}
+	result, err := e.uniqueMatch(op.Rows, matches)
 	if err != nil {
 		return Address{}, err
 	}
@@ -610,44 +596,15 @@ func (b *DeclarativeBackend) ReverseLookup(ctx context.Context, conn Conn, ident
 // is the answer; undecidable candidates make the lookup incomplete instead
 // of fabricating a unique match or a proven absence.
 func (b *DeclarativeBackend) sessionRow(e *execution, rows *Rows, identity Identity) (Address, error) {
-	texts, err := e.rowTexts(rows)
-	if err != nil {
-		return Address{}, err
-	}
-	var matches []map[string]string
 	var uncertain []string
-	for _, text := range texts {
-		if err := e.ctx.Err(); err != nil {
-			return Address{}, err
-		}
-		fields := parseFields(rows.Fields, process.SourceStdout, text)
-		for name := range rows.Fields {
-			e.values["row."+name] = fields[name]
-		}
-		if !e.holds(rows.Expect) {
-			return Address{}, &probe.Error{Message: e.renderOr(rows.Messages.Invalid, nil, "terminal.rows_invalid")}
-		}
-		for index := range rows.Checks {
-			if check := &rows.Checks[index]; !e.holds(check.When) {
-				return Address{}, &probe.Error{Message: e.render(&check.Message, nil)}
-			}
-		}
-		if !e.holds(rows.Match) {
-			continue
-		}
+	matches, err := e.scanRows(rows, func(fields map[string]string) bool {
 		verdict, detail := MatchAgentSessionWith(e.ctx, identity.Lookup, identity.Agent, fields[rows.Session.Kind], fields[rows.Session.Value], identity.Reference)
-		switch verdict {
-		case SessionMatches:
-			result := map[string]string{}
-			for key, template := range rows.Result {
-				result[key] = e.expand(template, nil)
-			}
-			matches = append(matches, result)
-		case SessionUncertain:
+		if verdict == SessionUncertain {
 			uncertain = append(uncertain, detail)
 		}
-	}
-	if err := e.ctx.Err(); err != nil {
+		return verdict == SessionMatches
+	})
+	if err != nil {
 		return Address{}, err
 	}
 	if len(uncertain) > 0 {
@@ -660,15 +617,11 @@ func (b *DeclarativeBackend) sessionRow(e *execution, rows *Rows, identity Ident
 			Cause: &probe.Error{Message: e.renderOr(rows.Messages.Incomplete, map[string]string{"detail": detail}, "terminal.session_lookup_incomplete", detail)},
 		}
 	}
-	switch len(matches) {
-	case 1:
-		return Address{Session: matches[0]["session"], Container: matches[0]["container"], Pane: matches[0]["pane"]}, nil
-	case 0:
-		return Address{}, &MatchError{Matches: 0, Cause: &probe.Error{Message: e.renderOr(rows.Messages.None, nil, "terminal.no_match")}}
-	default:
-		count := strconv.Itoa(len(matches))
-		return Address{}, &MatchError{Matches: len(matches), Cause: &probe.Error{Message: e.renderOr(rows.Messages.Ambiguous, map[string]string{"count": count}, "terminal.ambiguous_match", count)}}
+	result, err := e.uniqueMatch(rows, matches)
+	if err != nil {
+		return Address{}, err
 	}
+	return Address{Session: result["session"], Container: result["container"], Pane: result["pane"]}, nil
 }
 
 // Focus checks availability, probes the pane, runs the container switch steps
@@ -749,14 +702,9 @@ func (b *DeclarativeBackend) CloseContainer(ctx context.Context, conn Conn, addr
 // rowsReference reports whether the row conditions or results use a name.
 func rowsReference(rows *Rows, name string) bool {
 	uses := func(set Conditions) bool {
-		for _, group := range set {
-			for _, condition := range group {
-				if strings.Contains(condition, name) {
-					return true
-				}
-			}
-		}
-		return false
+		return slices.ContainsFunc(set, func(group []string) bool {
+			return slices.ContainsFunc(group, func(c string) bool { return strings.Contains(c, name) })
+		})
 	}
 	if uses(rows.Expect) || uses(rows.Match) {
 		return true
@@ -771,12 +719,9 @@ func rowsReference(rows *Rows, name string) bool {
 			return true
 		}
 	}
-	for _, message := range []*Message{rows.Messages.Missing, rows.Messages.Invalid, rows.Messages.None, rows.Messages.Ambiguous} {
-		if message != nil && messageUses(message, name) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc([]*Message{rows.Messages.Missing, rows.Messages.Invalid, rows.Messages.None, rows.Messages.Ambiguous}, func(m *Message) bool {
+		return m != nil && messageUses(m, name)
+	})
 }
 
 // messageUses reports whether a message template, argument or alternative
@@ -785,15 +730,6 @@ func messageUses(message *Message, name string) bool {
 	if strings.Contains(message.Template, "{"+name+"}") {
 		return true
 	}
-	for index := range message.Args {
-		if messageUses(&message.Args[index], name) {
-			return true
-		}
-	}
-	for index := range message.Or {
-		if messageUses(&message.Or[index], name) {
-			return true
-		}
-	}
-	return false
+	has := func(m Message) bool { return messageUses(&m, name) }
+	return slices.ContainsFunc(message.Args, has) || slices.ContainsFunc(message.Or, has)
 }

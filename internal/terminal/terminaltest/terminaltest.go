@@ -11,6 +11,7 @@ package terminaltest
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -164,4 +165,51 @@ func (f *Fake) Calls(t *testing.T) [][]string {
 		calls = append(calls, args)
 	}
 	return calls
+}
+
+// terminalEnv names the variables that identify the caller's terminal or
+// locate its service.
+var terminalEnv = []string{
+	"HC_TERMINAL_ID", "HC_SOCKET", "HC_SESSION",
+	"HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH",
+	"LUVUS_ENV", "LUVUS_PANE_ID",
+	"TMUX", "TMUX_PANE",
+}
+
+// ClearEnv removes the inherited terminal environment, so no test creates or
+// drives a terminal of the developer who runs it. Every test package that
+// depends on internal/terminal calls it in TestMain, after any fake program
+// entry: a test process started as a fake keeps the values the test gave it.
+func ClearEnv() {
+	for _, name := range terminalEnv {
+		if err := os.Unsetenv(name); err != nil {
+			panic(err)
+		}
+	}
+}
+
+// CopyExecutable copies the test binary to path, so a test can install it
+// under a program name on an isolated PATH.
+func CopyExecutable(t *testing.T, path string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.Open(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	target, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(target, source); err != nil {
+		_ = target.Close()
+		t.Fatal(err)
+	}
+	if err := target.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

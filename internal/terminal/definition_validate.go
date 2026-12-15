@@ -2,10 +2,10 @@ package terminal
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,38 +27,46 @@ var implicitStoreFields = []string{"ok", "detail", "text"}
 // stepMessageNames are available only while a failed step renders its message.
 var stepMessageNames = []string{"detail", "error", "output"}
 
-// opInputs are the placeholder names each operation receives from its Backend
-// method arguments.
-var opInputs = map[string][]string{
-	OpPrepare:          {"project", "project_key", "command"},
-	OpCreateContainer:  {"session", "session_exists", "workspace", "project", "project_key", "cwd", "cwd_resolved", "label", "label_name", "title", "posix"},
-	OpWaitReady:        {"pane", "timeout_ms"},
-	OpRunCommand:       {"pane", "cwd_quoted", "command", "posix", "powershell_env"},
-	OpSetSessionMarker: {"pane", "value"},
-	OpPaneFacts:        {"pane"},
-	OpProcessFacts:     {"pane"},
-	OpPaneDirectory:    {"pane"},
-	OpAgentList:        {},
-	OpReadOutput:       {"pane"},
-	OpWaitOutput:       {"pane", "marker", "marker_literal", "marker_regex", "timeout_ms"},
-	OpDeliverText:      {"pane", "text"},
-	OpTopology:         {"session", "container", "pane"},
-	OpContainerExists:  {"session", "container", "pane"},
-	OpReverseLookup:    {"agent", "reference", "process_name"},
-	OpFocus:            {"session", "container", "pane"},
-	OpCloseContainer:   {"session", "container", "pane"},
+type opFlag uint8
+
+const (
+	opCandidates opFlag = 1 << iota
+	opFocus
+	opGoneWhen
+	opRowSession
+	opMatched
+	opRequireCreate
+	opRequireRows
+)
+
+// opSpec declares the validation schema of one Backend operation.
+type opSpec struct {
+	inputs     []string
+	results    []string
+	rowResults []string
+	flags      opFlag
 }
 
-// opResults are the result fields each operation maps.
-var opResults = map[string][]string{
-	OpPrepare:         {"session", "session_exists", "workspace"},
-	OpCreateContainer: {"session", "container", "pane"},
-	OpPaneFacts:       {"command", "in_mode", "dead", "session_marker", "agent", "agent_app", "agent_status", "agent_session", "agent_session_kind", "container"},
-	OpProcessFacts:    {"pane", "processes"},
-	OpPaneDirectory:   {"directory"},
-	OpReadOutput:      {"text"},
-	OpTopology:        {"session", "container", "pane_count"},
-	OpReverseLookup:   {"session", "container", "pane"},
+func (s opSpec) has(flag opFlag) bool { return s.flags&flag != 0 }
+
+var opSpecs = map[string]opSpec{
+	OpPrepare:          {inputs: []string{"project", "project_key", "command"}, results: []string{"session", "session_exists", "workspace"}, flags: opCandidates},
+	OpCreateContainer:  {inputs: []string{"session", "session_exists", "workspace", "project", "project_key", "cwd", "cwd_resolved", "label", "label_name", "title", "posix"}, results: []string{"session", "container", "pane"}, flags: opCandidates | opRequireCreate},
+	OpWaitReady:        {inputs: []string{"pane", "timeout_ms"}},
+	OpRunCommand:       {inputs: []string{"pane", "cwd_quoted", "command", "posix", "powershell_env"}},
+	OpSetSessionMarker: {inputs: []string{"pane", "value"}},
+	OpPaneFacts:        {inputs: []string{"pane"}, results: []string{"command", "in_mode", "dead", "session_marker", "agent", "agent_app", "agent_status", "agent_session", "agent_session_kind", "container"}, flags: opGoneWhen},
+	OpProcessFacts:     {inputs: []string{"pane"}, results: []string{"pane", "processes"}},
+	OpPaneDirectory:    {inputs: []string{"pane"}, results: []string{"directory"}},
+	OpAgentList:        {rowResults: []string{"pane", "agent", "agent_app", "agent_status", "agent_session", "agent_session_kind", "session_marker"}, flags: opRequireRows},
+	OpReadOutput:       {inputs: []string{"pane"}, results: []string{"text"}},
+	OpWaitOutput:       {inputs: []string{"pane", "marker", "marker_literal", "marker_regex", "timeout_ms"}, flags: opMatched},
+	OpDeliverText:      {inputs: []string{"pane", "text"}},
+	OpTopology:         {inputs: []string{"session", "container", "pane"}, results: []string{"session", "container", "pane_count"}, rowResults: []string{"pane"}},
+	OpContainerExists:  {inputs: []string{"session", "container", "pane"}, flags: opGoneWhen},
+	OpReverseLookup:    {inputs: []string{"agent", "reference", "process_name"}, rowResults: []string{"session", "container", "pane"}, flags: opRequireRows | opRowSession},
+	OpFocus:            {inputs: []string{"session", "container", "pane"}, flags: opFocus},
+	OpCloseContainer:   {inputs: []string{"session", "container", "pane"}},
 }
 
 var startedLineNames = []string{"head", "session", "session_exists", "workspace", "project", "container", "pane"}
@@ -66,13 +74,6 @@ var startedLineNames = []string{"head", "session", "session_exists", "workspace"
 var paneFactNames = []string{
 	"facts.command", "facts.in_mode", "facts.dead", "facts.session_marker",
 	"facts.agent", "facts.agent_app", "facts.agent_status", "facts.agent_session", "facts.agent_session_kind", "facts.container",
-}
-
-// rowResults are the per-row result fields of the operations that scan rows.
-var rowResults = map[string][]string{
-	OpReverseLookup: {"session", "container", "pane"},
-	OpTopology:      {"pane"},
-	OpAgentList:     {"pane", "agent", "agent_app", "agent_status", "agent_session", "agent_session_kind", "session_marker"},
 }
 
 // ValidateDefinition checks a decoded definition. Hooks named by the
@@ -117,17 +118,15 @@ func ValidateDefinition(source string, def *Definition) error {
 	if len(def.Launchers) == 0 {
 		return v.fieldErr("launchers", "must name at least one launcher")
 	}
-	for name := range def.Ops {
-		if _, ok := opInputs[name]; !ok {
-			return v.fieldErr("ops."+name, "unknown operation")
-		}
+	if err := v.knownOps("ops.", def.Ops); err != nil {
+		return err
 	}
-	for _, name := range sortedKeys(def.Launchers) {
+	for _, name := range slices.Sorted(maps.Keys(def.Launchers)) {
 		if err := v.launcher(def, name, def.Launchers[name]); err != nil {
 			return err
 		}
 	}
-	for _, name := range sortedKeys(def.Ops) {
+	for _, name := range slices.Sorted(maps.Keys(def.Ops)) {
 		if err := v.op(name, name, def.Ops[name]); err != nil {
 			return err
 		}
@@ -136,13 +135,12 @@ func ValidateDefinition(source string, def *Definition) error {
 }
 
 func validateBinary(binary string) error {
-	if strings.TrimSpace(binary) == "" {
+	switch {
+	case strings.TrimSpace(binary) == "":
 		return fmt.Errorf("must not be empty")
-	}
-	if strings.ContainsFunc(binary, unicode.IsControl) {
+	case strings.ContainsFunc(binary, unicode.IsControl):
 		return fmt.Errorf("must not contain control characters")
-	}
-	if strings.ContainsAny(binary, `/\`) && !filepath.IsAbs(binary) {
+	case strings.ContainsAny(binary, `/\`) && !filepath.IsAbs(binary):
 		return fmt.Errorf("must be a PATH command name or an absolute path")
 	}
 	return nil
@@ -158,31 +156,18 @@ func (v validator) fieldErr(field, format string, args ...any) error {
 	return &DefinitionError{Source: v.source, Op: v.opLabel, Step: v.stepLabel, Field: field, Detail: fmt.Sprintf(format, args...)}
 }
 
-func (v validator) inOp(op string) validator {
-	v.opLabel, v.stepLabel = op, ""
-	return v
-}
-
-func (v validator) atStep(label string) validator {
-	v.stepLabel = label
-	return v
-}
+func (v validator) inOp(op string) validator      { v.opLabel, v.stepLabel = op, ""; return v }
+func (v validator) atStep(label string) validator { v.stepLabel = label; return v }
 
 // scope is the set of names a template or condition may reference.
 type scope map[string]bool
 
-func newScope(names ...string) scope {
-	s := scope{}
-	for _, name := range names {
-		s[name] = true
-	}
-	return s
-}
+func newScope(names ...string) scope { return (scope(nil)).with(names...) }
 
 func (s scope) with(names ...string) scope {
-	out := make(scope, len(s)+len(names))
-	for name := range s {
-		out[name] = true
+	out := maps.Clone(s)
+	if out == nil {
+		out = make(scope, len(names))
 	}
 	for _, name := range names {
 		out[name] = true
@@ -198,11 +183,25 @@ func (s scope) allows(name string) bool {
 }
 
 func (s scope) withStore(store string, fields []string) scope {
-	names := make([]string, 0, len(implicitStoreFields)+len(fields))
-	for _, field := range append(append([]string{}, implicitStoreFields...), fields...) {
-		names = append(names, "step."+store+"."+field)
+	out := maps.Clone(s)
+	if out == nil {
+		out = make(scope, len(implicitStoreFields)+len(fields))
 	}
-	return s.with(names...)
+	for _, list := range [][]string{implicitStoreFields, fields} {
+		for _, field := range list {
+			out["step."+store+"."+field] = true
+		}
+	}
+	return out
+}
+
+func (v validator) knownOps(prefix string, ops map[string]Op) error {
+	for _, name := range slices.Sorted(maps.Keys(ops)) {
+		if _, ok := opSpecs[name]; !ok {
+			return v.fieldErr(prefix+name, "unknown operation")
+		}
+	}
+	return nil
 }
 
 func (v validator) template(field, template string, names scope, kind process.TemplateKind) error {
@@ -241,14 +240,10 @@ func (v validator) argv(field string, argv []string, names scope) error {
 
 func (v validator) message(field string, message *Message, names scope) error {
 	forms := 0
-	if message.Template != "" {
-		forms++
-	}
-	if message.ID != "" {
-		forms++
-	}
-	if message.Or != nil {
-		forms++
+	for _, present := range []bool{message.Template != "", message.ID != "", message.Or != nil} {
+		if present {
+			forms++
+		}
 	}
 	if forms != 1 {
 		return v.fieldErr(field, "a message is a non-empty template, an id with args, or an or list")
@@ -260,19 +255,19 @@ func (v validator) message(field string, message *Message, names scope) error {
 		if !i18n.Has(message.ID) {
 			return v.fieldErr(field, "unknown message id %q", message.ID)
 		}
-		for index := range message.Args {
-			if err := v.message(field+".args["+strconv.Itoa(index)+"]", &message.Args[index], names); err != nil {
-				return err
-			}
-		}
+		return v.messageSlice(field+".args", message.Args, names)
 	default:
 		if len(message.Or) == 0 {
 			return v.fieldErr(field, "or needs at least one message")
 		}
-		for index := range message.Or {
-			if err := v.message(field+".or["+strconv.Itoa(index)+"]", &message.Or[index], names); err != nil {
-				return err
-			}
+		return v.messageSlice(field+".or", message.Or, names)
+	}
+}
+
+func (v validator) messageSlice(field string, items []Message, names scope) error {
+	for index := range items {
+		if err := v.message(field+"["+strconv.Itoa(index)+"]", &items[index], names); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -283,6 +278,53 @@ func (v validator) optionalMessage(field string, message *Message, names scope) 
 		return nil
 	}
 	return v.message(field, message, names)
+}
+
+type optionalMsg struct {
+	label   string
+	message *Message
+	extra   string
+}
+
+func (v validator) optionalMessages(prefix string, names scope, items ...optionalMsg) error {
+	for _, item := range items {
+		scopeNames := names
+		if item.extra != "" {
+			scopeNames = names.with(item.extra)
+		}
+		if err := v.optionalMessage(prefix+item.label, item.message, scopeNames); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (v validator) messageLines(field string, lines []MessageLine, names scope, requireWhen bool) error {
+	for index := range lines {
+		line, label := &lines[index], field+"["+strconv.Itoa(index)+"]"
+		if requireWhen && len(line.When) == 0 {
+			return v.fieldErr(label+".when", "must not be empty")
+		}
+		if err := v.conditions(label+".when", line.When, names); err != nil {
+			return err
+		}
+		if err := v.message(label+".message", &line.Message, names); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (v validator) resultTemplates(prefix, op string, templates map[string]string, allowed, names scope, detailFmt string) error {
+	for _, key := range slices.Sorted(maps.Keys(templates)) {
+		if !allowed[key] {
+			return v.fieldErr(prefix+key, detailFmt, op)
+		}
+		if err := v.template(prefix+key, templates[key], names, process.TemplateText); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (v validator) conditions(field string, set Conditions, names scope) error {
@@ -305,8 +347,7 @@ func (v validator) condition(field, condition string, names scope) error {
 	case body == "prev_ok" || body == "prev_failed":
 		return nil
 	case strings.HasPrefix(body, "field_missing:"):
-		name := strings.TrimPrefix(body, "field_missing:")
-		if !names.allows(name) {
+		if name := strings.TrimPrefix(body, "field_missing:"); !names.allows(name) {
 			return v.fieldErr(field, "condition %q references unknown name %q", condition, name)
 		}
 		return nil
@@ -331,9 +372,7 @@ func (v validator) address(fields []AddressField) error {
 	seen := map[string]bool{}
 	for index, field := range fields {
 		label := "address[" + strconv.Itoa(index) + "]"
-		switch field.Name {
-		case "session", "container", "pane":
-		default:
+		if field.Name != "session" && field.Name != "container" && field.Name != "pane" {
 			return v.fieldErr(label+".name", "must be session, container or pane")
 		}
 		if seen[field.Name] {
@@ -357,10 +396,13 @@ func (v validator) address(fields []AddressField) error {
 }
 
 func (v validator) errorRules(rules ErrorRules) error {
-	for class, list := range map[string][]string{"errors.gone": rules.Gone, "errors.meta_missing": rules.MetaMissing} {
-		for index, rule := range list {
+	for _, group := range []struct {
+		class string
+		list  []string
+	}{{"errors.gone", rules.Gone}, {"errors.meta_missing", rules.MetaMissing}} {
+		for index, rule := range group.list {
 			if _, err := parseErrorRule(rule); err != nil {
-				return v.fieldErr(class+"["+strconv.Itoa(index)+"]", "%s", err.Error())
+				return v.fieldErr(group.class+"["+strconv.Itoa(index)+"]", "%s", err.Error())
 			}
 		}
 	}
@@ -369,9 +411,7 @@ func (v validator) errorRules(rules ErrorRules) error {
 
 func (v validator) hooks(def *Definition) error {
 	for point, name := range def.Hooks {
-		switch point {
-		case HookPointReportSession, HookPointFocusPane, HookPointPlaceContainer:
-		default:
+		if point != HookPointReportSession && point != HookPointFocusPane && point != HookPointPlaceContainer {
 			return v.fieldErr("hooks."+point, "unknown mount point (report_session, focus_pane, place_container)")
 		}
 		if _, ok := LookupHook(name); !ok {
@@ -392,9 +432,7 @@ func (v validator) launcher(def *Definition, name string, launcher LauncherDefin
 	if !definitionNamePattern.MatchString(name) {
 		return v.fieldErr(field, "launcher name must match %s", definitionNamePattern)
 	}
-	switch launcher.Requires.Platform {
-	case "posix", "windows", "any":
-	default:
+	if launcher.Requires.Platform != "posix" && launcher.Requires.Platform != "windows" && launcher.Requires.Platform != "any" {
 		return v.fieldErr(field+".requires.platform", "must be posix, windows or any")
 	}
 	if launcher.AutoPriority < 0 {
@@ -417,28 +455,18 @@ func (v validator) launcher(def *Definition, name string, launcher LauncherDefin
 		}
 	}
 	messages := launcher.Requires.Messages
-	for label, message := range map[string]*Message{"platform": messages.Platform, "binary": messages.Binary, "env": messages.Env} {
-		if err := v.optionalMessage(field+".requires.messages."+label, message, messageNames); err != nil {
-			return err
-		}
+	if err := v.optionalMessages(field+".requires.messages.", messageNames,
+		optionalMsg{"platform", messages.Platform, ""}, optionalMsg{"binary", messages.Binary, ""}, optionalMsg{"env", messages.Env, ""},
+	); err != nil {
+		return err
 	}
-	lines := newScope(startedLineNames...)
-	for index := range launcher.StartedLines {
-		line := &launcher.StartedLines[index]
-		label := field + ".started_lines[" + strconv.Itoa(index) + "]"
-		if err := v.conditions(label+".when", line.When, lines); err != nil {
-			return err
-		}
-		if err := v.message(label+".message", &line.Message, lines); err != nil {
-			return err
-		}
+	if err := v.messageLines(field+".started_lines", launcher.StartedLines, newScope(startedLineNames...), false); err != nil {
+		return err
 	}
-	for op := range launcher.Ops {
-		if _, ok := opInputs[op]; !ok {
-			return v.fieldErr(field+".ops."+op, "unknown operation")
-		}
+	if err := v.knownOps(field+".ops.", launcher.Ops); err != nil {
+		return err
 	}
-	for _, op := range sortedKeys(launcher.Ops) {
+	for _, op := range slices.Sorted(maps.Keys(launcher.Ops)) {
 		if err := v.op(field+".ops."+op, op, launcher.Ops[op]); err != nil {
 			return err
 		}
@@ -448,23 +476,25 @@ func (v validator) launcher(def *Definition, name string, launcher LauncherDefin
 
 func (v validator) requiredOps(def *Definition, name string, launcher LauncherDefinition) error {
 	has := func(op string) bool {
-		if _, ok := launcher.Ops[op]; ok {
-			return true
+		_, ok := launcher.Ops[op]
+		if !ok {
+			_, ok = def.Ops[op]
 		}
-		_, ok := def.Ops[op]
 		return ok
 	}
 	required := []string{OpCreateContainer, OpRunCommand, OpPaneFacts, OpReadOutput, OpDeliverText, OpTopology, OpContainerExists, OpReverseLookup, OpCloseContainer}
-	conditional := map[string]bool{
-		OpSetSessionMarker: def.Capabilities.PaneMetadata,
-		OpWaitOutput:       def.Capabilities.WaitOutput,
-		OpFocus:            def.Capabilities.Focus,
-	}
-	for op, needed := range conditional {
-		if needed {
-			required = append(required, op)
-		} else if has(op) {
-			return v.fieldErr("launchers."+name+".ops", "operation %s is declared but its capability is false", op)
+	for _, entry := range []struct {
+		op     string
+		needed bool
+	}{
+		{OpSetSessionMarker, def.Capabilities.PaneMetadata},
+		{OpWaitOutput, def.Capabilities.WaitOutput},
+		{OpFocus, def.Capabilities.Focus},
+	} {
+		if entry.needed {
+			required = append(required, entry.op)
+		} else if has(entry.op) {
+			return v.fieldErr("launchers."+name+".ops", "operation %s is declared but its capability is false", entry.op)
 		}
 	}
 	// agent_list is optional, but it reports agent identity facts only an
@@ -472,7 +502,7 @@ func (v validator) requiredOps(def *Definition, name string, launcher LauncherDe
 	if has(OpAgentList) && !def.Capabilities.AgentIdentity {
 		return v.fieldErr("launchers."+name+".ops", "operation %s is declared but agent_identity is false", OpAgentList)
 	}
-	sort.Strings(required)
+	slices.Sort(required)
 	for _, op := range required {
 		if !has(op) {
 			return v.fieldErr("launchers."+name+".ops", "required operation %s is missing", op)
@@ -485,28 +515,16 @@ func (v validator) requiredOps(def *Definition, name string, launcher LauncherDe
 // launcher for an override.
 func (v validator) op(label, name string, op Op) error {
 	v = v.inOp(label)
+	spec := opSpecs[name]
 	if len(op.Steps) == 0 && op.Candidates == nil {
 		return v.fieldErr("steps", "must not be empty")
 	}
-	names := newScope(opInputs[name]...)
-	results := newScope(opResults[name]...)
-	for key := range op.Result {
-		if !results[key] || name == OpReverseLookup {
-			return v.fieldErr("result."+key, "is not a result field of %s", name)
-		}
-	}
-	if (op.Unavailable != nil || op.ClosedWhen != nil) && name != OpFocus {
+	names, results := newScope(spec.inputs...), newScope(spec.results...)
+	if (op.Unavailable != nil || op.ClosedWhen != nil) && !spec.has(opFocus) {
 		return v.fieldErr("unavailable", "only the focus operation declares unavailable and closed_when")
 	}
-	for index := range op.Unavailable {
-		line := &op.Unavailable[index]
-		label := "unavailable[" + strconv.Itoa(index) + "]"
-		if err := v.conditions(label+".when", line.When, names); err != nil {
-			return err
-		}
-		if err := v.message(label+".message", &line.Message, names); err != nil {
-			return err
-		}
+	if err := v.messageLines("unavailable", op.Unavailable, names, false); err != nil {
+		return err
 	}
 	if err := v.conditions("closed_when", op.ClosedWhen, names.with(paneFactNames...)); err != nil {
 		return err
@@ -516,14 +534,14 @@ func (v validator) op(label, name string, op Op) error {
 		return err
 	}
 	if op.Candidates != nil {
-		if name != OpPrepare && name != OpCreateContainer {
+		if !spec.has(opCandidates) {
 			return v.fieldErr("candidates", "only prepare and create_container declare candidates")
 		}
 		if names, err = v.candidates(name, op.Candidates, names, results); err != nil {
 			return err
 		}
 	}
-	if (op.Rows == nil && (name == OpReverseLookup || name == OpAgentList)) || (op.Rows != nil && rowResults[name] == nil) {
+	if (op.Rows == nil && spec.has(opRequireRows)) || (op.Rows != nil && spec.rowResults == nil) {
 		return v.fieldErr("rows", "reverse_lookup and agent_list require rows, and only they and topology declare them")
 	}
 	if op.Rows != nil {
@@ -531,12 +549,10 @@ func (v validator) op(label, name string, op Op) error {
 			return err
 		}
 	}
-	for _, key := range sortedKeys(op.Result) {
-		if err := v.template("result."+key, op.Result[key], names, process.TemplateText); err != nil {
-			return err
-		}
+	if err := v.resultTemplates("result.", name, op.Result, results, names, "is not a result field of %s"); err != nil {
+		return err
 	}
-	if name == OpCreateContainer && (op.Result["container"] == "" || op.Result["pane"] == "") {
+	if spec.has(opRequireCreate) && (op.Result["container"] == "" || op.Result["pane"] == "") {
 		return v.fieldErr("result", "create_container must map container and pane")
 	}
 	return nil
@@ -546,8 +562,7 @@ func (v validator) op(label, name string, op Op) error {
 // the stores the steps define.
 func (v validator) steps(field, op string, steps []Step, names scope) (scope, error) {
 	for index := range steps {
-		sv := v.atStep(field + "[" + strconv.Itoa(index) + "]")
-		next, err := sv.step(op, &steps[index], names)
+		next, err := v.atStep(field+"["+strconv.Itoa(index)+"]").step(op, &steps[index], names)
 		if err != nil {
 			return nil, err
 		}
@@ -585,6 +600,7 @@ func (v validator) unsetEnv(step *Step) error {
 }
 
 func (v validator) step(op string, step *Step, names scope) (scope, error) {
+	spec := opSpecs[op]
 	if err := v.conditions("when", step.When, names); err != nil {
 		return nil, err
 	}
@@ -618,9 +634,7 @@ func (v validator) step(op string, step *Step, names scope) (scope, error) {
 			return nil, v.fieldErr("output.format", "terminal definitions use the whole-document form only")
 		}
 	}
-	switch step.OnError {
-	case "", OnErrorFail, OnErrorContinue, OnErrorMetaMissing:
-	default:
+	if step.OnError != "" && step.OnError != OnErrorFail && step.OnError != OnErrorContinue && step.OnError != OnErrorMetaMissing {
 		return nil, v.fieldErr("on_error", "must be fail, continue or meta_missing")
 	}
 	if step.Timeout != "" {
@@ -633,23 +647,21 @@ func (v validator) step(op string, step *Step, names scope) (scope, error) {
 			return nil, v.fieldErr("delay", "%s", err.Error())
 		}
 	}
-	if err := v.poll(op, step.Poll, names); err != nil {
+	if err := v.poll(spec, step.Poll, names); err != nil {
 		return nil, err
 	}
-	messageNames := names.with(stepMessageNames...)
-	for label, message := range map[string]*Message{
-		"exec": step.Messages.Exec, "exit": step.Messages.Exit, "invalid": step.Messages.Invalid,
-		"not_json": step.Messages.NotJSON, "not_object": step.Messages.NotObject, "missing_result": step.Messages.MissingResult,
-		"gone": step.Messages.Gone,
-	} {
-		if err := v.optionalMessage("messages."+label, message, messageNames); err != nil {
-			return nil, err
-		}
+	m := step.Messages
+	if err := v.optionalMessages("messages.", names.with(stepMessageNames...),
+		optionalMsg{"exec", m.Exec, ""}, optionalMsg{"exit", m.Exit, ""}, optionalMsg{"invalid", m.Invalid, ""},
+		optionalMsg{"not_json", m.NotJSON, ""}, optionalMsg{"not_object", m.NotObject, ""},
+		optionalMsg{"missing_result", m.MissingResult, ""}, optionalMsg{"gone", m.Gone, ""},
+	); err != nil {
+		return nil, err
 	}
 	if (step.Fields != nil || step.Expect != nil || step.GoneWhen != nil) && step.Store == "" {
 		return nil, v.fieldErr("store", "fields, expect and gone_when need a store name")
 	}
-	if step.GoneWhen != nil && op != OpPaneFacts && op != OpContainerExists {
+	if step.GoneWhen != nil && !spec.has(opGoneWhen) {
 		return nil, v.fieldErr("gone_when", "only pane_facts and container_exists steps declare gone_when")
 	}
 	if step.Messages.Gone != nil && step.GoneWhen == nil {
@@ -669,22 +681,17 @@ func (v validator) step(op string, step *Step, names scope) (scope, error) {
 	if err := v.conditions("expect", step.Expect, names); err != nil {
 		return nil, err
 	}
-	if err := v.conditions("gone_when", step.GoneWhen, names); err != nil {
-		return nil, err
-	}
-	return names, nil
+	return names, v.conditions("gone_when", step.GoneWhen, names)
 }
 
 func (v validator) fields(field string, fields map[string]string) ([]string, error) {
-	names := sortedKeys(fields)
+	names := slices.Sorted(maps.Keys(fields))
 	for _, name := range names {
 		if !storeNamePattern.MatchString(name) {
 			return nil, v.fieldErr(field+"."+name, "field name must match %s", storeNamePattern)
 		}
-		for _, implicit := range implicitStoreFields {
-			if name == implicit {
-				return nil, v.fieldErr(field+"."+name, "field name is reserved")
-			}
+		if slices.Contains(implicitStoreFields, name) {
+			return nil, v.fieldErr(field+"."+name, "field name is reserved")
 		}
 		if err := validateFieldParser(fields[name]); err != nil {
 			return nil, v.fieldErr(field+"."+name, "%s", err.Error())
@@ -693,7 +700,7 @@ func (v validator) fields(field string, fields map[string]string) ([]string, err
 	return names, nil
 }
 
-func (v validator) poll(op string, poll *Poll, names scope) error {
+func (v validator) poll(spec opSpec, poll *Poll, names scope) error {
 	if poll == nil {
 		return nil
 	}
@@ -709,14 +716,13 @@ func (v validator) poll(op string, poll *Poll, names scope) error {
 	}
 	switch {
 	case poll.Until == "matched":
-		if op != OpWaitOutput {
+		if !spec.has(opMatched) {
 			return v.fieldErr("poll.until", "matched compares the wait_output marker and is only valid there")
 		}
 	case poll.Until == "nonempty":
 	case strings.HasPrefix(poll.Until, "json_field:"):
 		path, _, ok := strings.Cut(strings.TrimPrefix(poll.Until, "json_field:"), "=")
-		spec := process.OutputSpec{Source: process.SourceStdout, Parse: "json_field:" + path}
-		if !ok || process.ValidateTerminalOutput(spec) != nil {
+		if !ok || process.ValidateTerminalOutput(process.OutputSpec{Source: process.SourceStdout, Parse: "json_field:" + path}) != nil {
 			return v.fieldErr("poll.until", "must be json_field:<dotted.path>=<value>")
 		}
 	default:
@@ -752,13 +758,8 @@ func (v validator) candidates(op string, candidates *Candidates, names scope, re
 		if err := v.conditions(label+".when", entry.When, candidateNames); err != nil {
 			return nil, err
 		}
-		for _, key := range sortedKeys(entry.Result) {
-			if !results[key] {
-				return nil, v.fieldErr(label+".result."+key, "is not a result field of %s", op)
-			}
-			if err := v.template(label+".result."+key, entry.Result[key], candidateNames, process.TemplateText); err != nil {
-				return nil, err
-			}
+		if err := v.resultTemplates(label+".result.", op, entry.Result, results, candidateNames, "is not a result field of %s"); err != nil {
+			return nil, err
 		}
 	}
 	// Candidate stores are discarded when no candidate is picked, so the
@@ -767,13 +768,13 @@ func (v validator) candidates(op string, candidates *Candidates, names scope, re
 }
 
 func (v validator) rows(op string, rows *Rows, names scope) error {
+	spec := opSpecs[op]
 	if !names["step."+rows.From+".text"] {
 		return v.fieldErr("rows.from", "must name a store of an earlier step")
 	}
 	if rows.Split != "" && rows.Split != "lines" {
 		path, ok := strings.CutPrefix(rows.Split, "json_array:")
-		spec := process.OutputSpec{Source: process.SourceStdout, Parse: "json_field:" + path}
-		if !ok || process.ValidateTerminalOutput(spec) != nil {
+		if !ok || process.ValidateTerminalOutput(process.OutputSpec{Source: process.SourceStdout, Parse: "json_field:" + path}) != nil {
 			return v.fieldErr("rows.split", "must be lines or json_array:<dotted.path>")
 		}
 	}
@@ -791,18 +792,8 @@ func (v validator) rows(op string, rows *Rows, names scope) error {
 	if err := v.conditions("rows.expect", rows.Expect, rowNames); err != nil {
 		return err
 	}
-	for index := range rows.Checks {
-		check := &rows.Checks[index]
-		label := "rows.checks[" + strconv.Itoa(index) + "]"
-		if len(check.When) == 0 {
-			return v.fieldErr(label+".when", "must not be empty")
-		}
-		if err := v.conditions(label+".when", check.When, rowNames); err != nil {
-			return err
-		}
-		if err := v.message(label+".message", &check.Message, rowNames); err != nil {
-			return err
-		}
+	if err := v.messageLines("rows.checks", rows.Checks, rowNames, true); err != nil {
+		return err
 	}
 	if len(rows.Match) == 0 {
 		return v.fieldErr("rows.match", "must not be empty")
@@ -811,47 +802,24 @@ func (v validator) rows(op string, rows *Rows, names scope) error {
 		return err
 	}
 	if rows.Session != nil {
-		if op != OpReverseLookup {
+		if !spec.has(opRowSession) {
 			return v.fieldErr("rows.session", "only reverse_lookup declares a session identity")
 		}
-		if !containsField(fields, rows.Session.Kind) || !containsField(fields, rows.Session.Value) {
+		if !slices.Contains(fields, rows.Session.Kind) || !slices.Contains(fields, rows.Session.Value) {
 			return v.fieldErr("rows.session", "kind and value must name extracted rows.fields")
 		}
 	}
-	results := newScope(rowResults[op]...)
-	for _, key := range sortedKeys(rows.Result) {
-		if !results[key] {
-			return v.fieldErr("rows.result."+key, "is not a row result field of %s", op)
-		}
-		if err := v.template("rows.result."+key, rows.Result[key], rowNames, process.TemplateText); err != nil {
-			return err
-		}
+	if err := v.resultTemplates("rows.result.", op, rows.Result, newScope(spec.rowResults...), rowNames, "is not a row result field of %s"); err != nil {
+		return err
 	}
-	if rows.Result["pane"] == "" || (op == OpReverseLookup && rows.Result["container"] == "") {
+	if rows.Result["pane"] == "" || (spec.has(opRowSession) && rows.Result["container"] == "") {
 		return v.fieldErr("rows.result", "must map the pane (and the container for reverse_lookup)")
 	}
-	if err := v.optionalMessage("rows.messages.missing", rows.Messages.Missing, names); err != nil {
-		return err
-	}
-	if err := v.optionalMessage("rows.messages.invalid", rows.Messages.Invalid, names); err != nil {
-		return err
-	}
-	if err := v.optionalMessage("rows.messages.none", rows.Messages.None, names); err != nil {
-		return err
-	}
-	if err := v.optionalMessage("rows.messages.ambiguous", rows.Messages.Ambiguous, names.with("count")); err != nil {
-		return err
-	}
-	return v.optionalMessage("rows.messages.incomplete", rows.Messages.Incomplete, names.with("detail"))
-}
-
-func containsField(fields []string, name string) bool {
-	for _, field := range fields {
-		if field == name {
-			return true
-		}
-	}
-	return false
+	m := rows.Messages
+	return v.optionalMessages("rows.messages.", names,
+		optionalMsg{"missing", m.Missing, ""}, optionalMsg{"invalid", m.Invalid, ""}, optionalMsg{"none", m.None, ""},
+		optionalMsg{"ambiguous", m.Ambiguous, "count"}, optionalMsg{"incomplete", m.Incomplete, "detail"},
+	)
 }
 
 func positiveDuration(text string) (time.Duration, error) {
@@ -878,13 +846,4 @@ func stepDelay(text string) error {
 		return fmt.Errorf("duration %q exceeds %s", text, MaxStepDelay)
 	}
 	return nil
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }

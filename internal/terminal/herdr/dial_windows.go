@@ -27,7 +27,10 @@ func pipeName(socket string) string {
 	return pipePrefix + socket
 }
 
-func dialPlatform(ctx context.Context, socket string) (net.Conn, error) {
+// dialChannel opens the herdr control channel named by HERDR_SOCKET_PATH.
+// Windows herdr listens on the named pipe `\\.\pipe\` plus that path; the
+// context bounds the dial, and a failure returns the original error without any fallback.
+func dialChannel(ctx context.Context, socket string) (net.Conn, error) {
 	name := pipeName(socket)
 	path, err := windows.UTF16PtrFromString(name)
 	if err != nil {

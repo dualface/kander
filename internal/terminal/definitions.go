@@ -1,10 +1,12 @@
 package terminal
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -103,7 +105,7 @@ func RegisterDefinition(source string, data []byte) {
 
 // LauncherNames returns the launcher names a definition provides, sorted.
 func (d *Definition) LauncherNames() []string {
-	return sortedKeys(d.Launchers)
+	return slices.Sorted(maps.Keys(d.Launchers))
 }
 
 func newLoadedDefinition(source, path string, def *Definition) (*loadedDefinition, error) {
@@ -167,14 +169,10 @@ func DefinitionInventory() []DefinitionReport {
 	ensureDefinitionsLocked()
 	var reports []DefinitionReport
 	for _, embedded := range definitionRegistry.embedded {
-		active := false
-		for _, current := range definitionRegistry.active {
-			if current == embedded {
-				active = true
-			}
-		}
-		reports = append(reports, DefinitionReport{Source: embedded.source, Path: embedded.path,
-			Name: embedded.def.Name, Launchers: embedded.def.LauncherNames(), Active: active})
+		reports = append(reports, DefinitionReport{
+			Source: embedded.source, Path: embedded.path, Name: embedded.def.Name,
+			Launchers: embedded.def.LauncherNames(), Active: slices.Contains(definitionRegistry.active, embedded),
+		})
 	}
 	return append(reports, definitionRegistry.reports...)
 }
@@ -271,7 +269,7 @@ func readDefinitionDir(dir DefinitionDir, reports *[]DefinitionReport) []definit
 		*reports = append(*reports, DefinitionReport{Source: dir.Source, Path: dir.Path, Err: err})
 		return nil
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return cmp.Compare(a.Name, b.Name) })
 	var files []definitionFile
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name, ".json") {

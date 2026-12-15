@@ -280,10 +280,7 @@ type RowsSession struct {
 }
 
 // RowCheck is one ordered row validation with its own message.
-type RowCheck struct {
-	When    Conditions `json:"when"`
-	Message Message    `json:"message"`
-}
+type RowCheck = MessageLine
 
 // RowMessages render a missing JSON array, an invalid row, no match, and
 // several matches.

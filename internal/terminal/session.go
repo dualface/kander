@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -74,29 +75,28 @@ func resolveSessionFile(ctx context.Context, lookup config.AgentLookup, agent, p
 	if spec == nil || spec.Format != "jsonl_header" {
 		return "", config.Text("terminal.session_file_format_unknown", agent), false
 	}
+	unreadable := func(reason string) (string, string, bool) {
+		return "", config.Text("terminal.session_file_unreadable", path, reason), false
+	}
 	if !filepath.IsAbs(path) {
-		return "", config.Text("terminal.session_file_unreadable", path, config.Text("terminal.session_file_not_absolute")), false
+		return unreadable(config.Text("terminal.session_file_not_absolute"))
 	}
 	anchor, err := sessionFileAnchor(path)
 	if err != nil {
-		return "", config.Text("terminal.session_file_unreadable", path, err.Error()), false
+		return unreadable(err.Error())
 	}
 	if err := ctx.Err(); err != nil {
 		return "", probe.FailureDetail(err), false
 	}
 	file, err := fs.OpenRegularFileIfExists(anchor, path)
 	if err != nil {
-		return "", config.Text("terminal.session_file_unreadable", path, err.Error()), false
+		return unreadable(err.Error())
 	}
 	if file == nil {
-		return "", config.Text("terminal.session_file_unreadable", path, config.Text("terminal.session_file_missing")), false
+		return unreadable(config.Text("terminal.session_file_missing"))
 	}
 	defer file.Close()
-	maxBytes := spec.MaxBytes
-	if maxBytes <= 0 {
-		maxBytes = config.DefaultSessionFileMaxBytes
-	}
-	header, detail, ok := readSessionHeaderLine(file, maxBytes)
+	header, detail, ok := readSessionHeaderLine(file, cmp.Or(spec.MaxBytes, config.DefaultSessionFileMaxBytes))
 	if !ok {
 		return "", detail, false
 	}
