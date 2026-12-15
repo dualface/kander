@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,9 +83,9 @@ func (v PolicyValues) ApplyTo(cfg *Config) {
 // not know, at any depth, stays as it is, except the retired rules key, which
 // is dropped.
 func MergePolicyValues(base json.RawMessage, values PolicyValues) (json.RawMessage, error) {
-	merged := map[string]any{}
+	baseObj := map[string]any{}
 	if len(base) > 0 {
-		if err := json.Unmarshal(base, &merged); err != nil {
+		if err := json.Unmarshal(base, &baseObj); err != nil {
 			return nil, err
 		}
 	}
@@ -96,21 +97,9 @@ func MergePolicyValues(base json.RawMessage, values PolicyValues) (json.RawMessa
 	if err := json.Unmarshal(data, &edited); err != nil {
 		return nil, err
 	}
-	mergeJSONObjects(merged, edited)
+	merged := deepMerge(baseObj, edited)
 	delete(merged, retiredPolicyKey)
 	return json.Marshal(merged)
-}
-
-func mergeJSONObjects(dst, src map[string]any) {
-	for key, value := range src {
-		if from, ok := value.(map[string]any); ok {
-			if into, ok := dst[key].(map[string]any); ok {
-				mergeJSONObjects(into, from)
-				continue
-			}
-		}
-		dst[key] = value
-	}
 }
 
 // PolicyLeaf is one value of a project policy and its JSON path.
@@ -227,7 +216,7 @@ func parsePolicyValues(data []byte) (PolicyValues, *PolicyProblems) {
 	}
 	delete(obj, retiredPolicyKey)
 	var values PolicyValues
-	for _, key := range sortedKeys(obj) {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		if !slices.Contains(PolicyKeys, key) {
 			problems.Unknown = append(problems.Unknown, key)
 		}
@@ -263,7 +252,7 @@ func policyChoice(raw any, section, key string, choices []string, problems *Poli
 		problems.Invalid = append(problems.Invalid, Text("policy.section_not_object", section))
 		return ""
 	}
-	for _, name := range sortedKeys(obj) {
+	for _, name := range slices.Sorted(maps.Keys(obj)) {
 		if name != key {
 			problems.Unknown = append(problems.Unknown, section+"."+name)
 		}
@@ -284,8 +273,8 @@ func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string
 	// Keys that are neither a scale nor a role are listed first, so a section whose shape is
 	// refused below still names them.
 	if obj, ok := asObject(raw); ok {
-		for _, key := range sortedKeys(obj) {
-			if !slices.Contains(TaskScales, key) && !containsKey(historicalReviewRoleSet(), key) {
+		for _, key := range slices.Sorted(maps.Keys(obj)) {
+			if !containsKey(reviewScaleSetMap, key) && !containsKey(historicalReviewRoleSetMap, key) {
 				problems.Unknown = append(problems.Unknown, PolicyKeyReviewStages+"."+key)
 			}
 		}
@@ -297,8 +286,8 @@ func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string
 		if obj, ok := asObject(raw); ok {
 			for _, scale := range TaskScales {
 				if roles, ok := asObject(obj[scale]); ok {
-					for _, key := range sortedKeys(roles) {
-						if !slices.Contains(ReviewRoles, key) {
+					for _, key := range slices.Sorted(maps.Keys(roles)) {
+						if !containsKey(currentReviewRoleSetMap, key) {
 							problems.Unknown = append(problems.Unknown, PolicyKeyReviewStages+"."+scale+"."+key)
 						}
 					}
@@ -321,8 +310,8 @@ func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string
 			problems.Invalid = append(problems.Invalid, Text("policy.section_not_object", path))
 			continue
 		}
-		for _, key := range sortedKeys(roles) {
-			if !slices.Contains(ReviewRoles, key) {
+		for _, key := range slices.Sorted(maps.Keys(roles)) {
+			if !containsKey(currentReviewRoleSetMap, key) {
 				problems.Unknown = append(problems.Unknown, path+"."+key)
 			}
 		}
@@ -342,15 +331,6 @@ func policyReviewStages(raw any, problems *PolicyProblems) map[string]map[string
 		}
 	}
 	return stages
-}
-
-func sortedKeys(obj map[string]any) []string {
-	keys := make([]string, 0, len(obj))
-	for key := range obj {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // PolicyOverride is one value of a configuration file that the project policy
@@ -374,7 +354,7 @@ func policyOverrides(values PolicyValues, layers []policyLayer) []PolicyOverride
 			continue
 		}
 		doc := cloneRawObjectDeep(layer.doc)
-		if normalizeReviewStagesField(doc) != nil {
+		if reviewStagesSpec.normalizeField(doc) != nil {
 			continue
 		}
 		FoldLegacyReviewRoleKeys(doc)
@@ -394,15 +374,9 @@ type policyLayer struct {
 }
 
 func rawLeaf(doc map[string]any, path []string) (string, bool) {
-	var current any = doc
-	for _, part := range path {
-		obj, ok := asObject(current)
-		if !ok {
-			return "", false
-		}
-		if current, ok = obj[part]; !ok {
-			return "", false
-		}
+	current, ok := OverlayGet(doc, path...)
+	if !ok {
+		return "", false
 	}
 	switch value := current.(type) {
 	case string:

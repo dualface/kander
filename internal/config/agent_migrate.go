@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/process"
@@ -71,36 +70,24 @@ type LegacyAgentMigrationResult struct {
 // HasFailures reports whether any item failed validation, conflicted with an
 // existing file, or could not be cleaned due to concurrent modification.
 func (r LegacyAgentMigrationResult) HasFailures() bool {
-	for _, item := range r.Items {
-		if item.Status == AgentMigrationStatusConflict || item.Status == AgentMigrationStatusError || item.CleanSkippedReason != "" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(r.Items, func(item LegacyAgentMigrationItem) bool {
+		return item.Status == AgentMigrationStatusConflict || item.Status == AgentMigrationStatusError || item.CleanSkippedReason != ""
+	})
 }
 
 // HasFailures reports whether any planned item is in conflict or error state.
 func (p LegacyAgentMigrationPlan) HasFailures() bool {
-	for _, item := range p.Items {
-		if item.Status == AgentMigrationStatusConflict || item.Status == AgentMigrationStatusError {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.Items, func(item LegacyAgentMigrationItem) bool {
+		return item.Status == AgentMigrationStatusConflict || item.Status == AgentMigrationStatusError
+	})
 }
 
 // HasActionable reports whether applying the plan with cleanConfig would write
 // at least one external agent file or clean at least one config.json entry.
 func (p LegacyAgentMigrationPlan) HasActionable(cleanConfig bool) bool {
-	for _, item := range p.Items {
-		if item.Status == AgentMigrationStatusMigrate {
-			return true
-		}
-		if cleanConfig && item.Status == AgentMigrationStatusCleanOnly {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(p.Items, func(item LegacyAgentMigrationItem) bool {
+		return item.Status == AgentMigrationStatusMigrate || (cleanConfig && item.Status == AgentMigrationStatusCleanOnly)
+	})
 }
 
 func globalAgentDefinitionDir() (AgentDefinitionDir, error) {
@@ -140,11 +127,7 @@ func PlanLegacyAgentMigration(onlyName string, filterByName, cleanConfig bool) (
 		Items:      []LegacyAgentMigrationItem{},
 	}
 
-	abs, err := lexicalAbsolute(cfgPath)
-	if err != nil {
-		return plan, err
-	}
-	anchor, err := volumeAnchor(abs)
+	abs, anchor, err := resolveFileAnchor(cfgPath)
 	if err != nil {
 		return plan, err
 	}
@@ -177,8 +160,7 @@ func PlanLegacyAgentMigration(onlyName string, filterByName, cleanConfig bool) (
 		targetDirAbs = filepath.Clean(cleanedAbs)
 	}
 
-	names := slices.Sorted(maps.Keys(agentsObj))
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(agentsObj)) {
 		if filterByName && name != onlyName {
 			continue
 		}
@@ -198,8 +180,7 @@ func PlanLegacyAgentMigration(onlyName string, filterByName, cleanConfig bool) (
 		if len(legacyMap) == 0 {
 			continue
 		}
-		item := planLegacyAgentEntry(name, legacyMap, targetDirInfo.Root, targetDirInfo.Path, targetDirAbs, cleanConfig)
-		plan.Items = append(plan.Items, item)
+		plan.Items = append(plan.Items, planLegacyAgentEntry(name, legacyMap, targetDirInfo.Root, targetDirInfo.Path, targetDirAbs, cleanConfig))
 	}
 	return plan, nil
 }
@@ -221,11 +202,14 @@ func planLegacyAgentEntry(name string, legacyMap map[string]any, targetRoot, tar
 		LegacyKeys:     keys,
 		legacySnapshot: cloneRawObjectDeep(legacyMap),
 	}
+	fail := func(reason string) LegacyAgentMigrationItem {
+		item.Status = AgentMigrationStatusError
+		item.Reason = reason
+		return item
+	}
 
 	if !ValidAgentName(name) {
-		item.Status = AgentMigrationStatusError
-		item.Reason = agentDefinitionError(name, Text("config.agent_name")).Error()
-		return item
+		return fail(agentDefinitionError(name, Text("config.agent_name")).Error())
 	}
 
 	targetPath := filepath.Join(targetDir, name+".json")
@@ -234,27 +218,20 @@ func planLegacyAgentEntry(name string, legacyMap map[string]any, targetRoot, tar
 	def, baseBuiltin, dialect, err := convertLegacyAgentEntry(name, legacyMap)
 	item.BaseBuiltin = baseBuiltin
 	if err != nil {
-		item.Status = AgentMigrationStatusError
-		item.Reason = err.Error()
-		return item
+		return fail(err.Error())
 	}
 
 	rendered, err := encodeAgentDefinition(def)
 	if err != nil {
-		item.Status = AgentMigrationStatusError
-		item.Reason = err.Error()
-		return item
+		return fail(err.Error())
 	}
 
 	parsedDef, err := parseAgentDefinitionFileWithDir(targetPath, name, targetDirAbs, []byte(rendered))
 	if err != nil {
-		item.Status = AgentMigrationStatusError
 		if baseBuiltin == "" && (def.Path == "" || def.Args.Start == nil || def.Session.Mode == "") {
-			item.Reason = Text("agent.migrate_missing_required", err.Error())
-		} else {
-			item.Reason = err.Error()
+			return fail(Text("agent.migrate_missing_required", err.Error()))
 		}
-		return item
+		return fail(err.Error())
 	}
 	item.Valid = true
 
@@ -263,16 +240,12 @@ func planLegacyAgentEntry(name string, legacyMap map[string]any, targetRoot, tar
 	// user-managed global overrides are never bypassed into cleanup.
 	dirExists, err := checkMigrationTargetDir(targetRoot, targetDir)
 	if err != nil {
-		item.Status = AgentMigrationStatusError
-		item.Reason = err.Error()
-		return item
+		return fail(err.Error())
 	}
 	if dirExists {
 		fileExists, err := fs.RegularFileExists(targetRoot, targetPath)
 		if err != nil {
-			item.Status = AgentMigrationStatusError
-			item.Reason = err.Error()
-			return item
+			return fail(err.Error())
 		}
 		if fileExists {
 			item.Status = AgentMigrationStatusConflict
@@ -321,6 +294,30 @@ func checkMigrationTargetDir(targetRoot, targetDir string) (bool, error) {
 	return true, nil
 }
 
+func decodeLegacyField[T any](legacy map[string]any, name, field string, dst **T) error {
+	raw, exists := legacy[field]
+	if !exists {
+		return nil
+	}
+	v, err := decodeLegacyObject[T](name, field, raw)
+	if err != nil {
+		return err
+	}
+	*dst = v
+	return nil
+}
+
+func decodeLegacyObject[T any](name, field string, raw any) (*T, error) {
+	if _, ok := asObject(raw); !ok {
+		return nil, fmt.Errorf("%s: %s must be an object", name, field)
+	}
+	var out T
+	if err := strictDecodeValue(raw, &out); err != nil {
+		return nil, fmt.Errorf("%s: %s: %w", name, field, err)
+	}
+	return &out, nil
+}
+
 func convertLegacyAgentEntry(name string, legacy map[string]any) (AgentDefinition, string, string, error) {
 	if rawVer, exists := legacy["schema_version"]; exists {
 		ver, err := decodeStrictInt(rawVer)
@@ -352,12 +349,10 @@ func convertLegacyAgentEntry(name string, legacy map[string]any) (AgentDefinitio
 		baseBuiltin = dialect
 		if dialect != name {
 			def.DisplayName = ""
-		}
-		// Legacy AgentFor resolved an omitted path via AgentExecutableName(name):
-		// a built-in name keeps its own built-in executable (e.g. agents.agy with
-		// dialect "claude" still runs "agy"), and a non-built-in alias uses its
-		// own name on PATH, while process_name stays inherited from the dialect.
-		if dialect != name {
+			// Legacy AgentFor resolved an omitted path via AgentExecutableName(name):
+			// a built-in name keeps its own built-in executable (e.g. agents.agy with
+			// dialect "claude" still runs "agy"), and a non-built-in alias uses its
+			// own name on PATH, while process_name stays inherited from the dialect.
 			if ownBuiltin, _, ok := LookupBuiltinAgent(name); ok {
 				def.Path = ownBuiltin.Path
 			} else {
@@ -373,20 +368,28 @@ func convertLegacyAgentEntry(name string, legacy map[string]any) (AgentDefinitio
 	def.SchemaVersion = AgentSchemaVersion
 	def.Name = name
 
-	if rawPath, exists := legacy["path"]; exists {
-		s, ok := rawPath.(string)
-		if !ok || !validAgentText(s) {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: path must be a non-empty string", name)
+	for _, field := range []struct {
+		key      string
+		nonEmpty bool
+		dst      *string
+	}{
+		{"path", true, &def.Path},
+		{"process_name", true, &def.ProcessName},
+		{"exit_command", false, &def.ExitCommand},
+		{"rename_command", false, &def.RenameCommand},
+	} {
+		rawVal, exists := legacy[field.key]
+		if !exists {
+			continue
 		}
-		def.Path = s
-	}
-
-	if rawProc, exists := legacy["process_name"]; exists {
-		s, ok := rawProc.(string)
-		if !ok || !validAgentText(s) {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: process_name must be a non-empty string", name)
+		s, ok := rawVal.(string)
+		if !ok || (field.nonEmpty && !validAgentText(s)) {
+			if field.nonEmpty {
+				return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: %s must be a non-empty string", name, field.key)
+			}
+			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: %s must be a string", name, field.key)
 		}
-		def.ProcessName = s
+		*field.dst = s
 	}
 
 	if rawArgs, exists := legacy["args"]; exists {
@@ -394,73 +397,23 @@ func convertLegacyAgentEntry(name string, legacy map[string]any) (AgentDefinitio
 			return AgentDefinition{}, baseBuiltin, dialect, err
 		}
 	}
-
-	if rawExit, exists := legacy["exit_command"]; exists {
-		s, ok := rawExit.(string)
-		if !ok {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: exit_command must be a string", name)
-		}
-		def.ExitCommand = s
-	}
-
-	if rawRename, exists := legacy["rename_command"]; exists {
-		s, ok := rawRename.(string)
-		if !ok {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: rename_command must be a string", name)
-		}
-		def.RenameCommand = s
-	}
-
 	if rawSession, exists := legacy["session"]; exists {
 		if err := applyLegacySession(name, rawSession, &def.Session); err != nil {
 			return AgentDefinition{}, baseBuiltin, dialect, err
 		}
 	}
-
-	if rawPD, exists := legacy["prompt_delivery"]; exists {
-		if _, ok := asObject(rawPD); !ok {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: prompt_delivery must be an object", name)
-		}
-		var pd PromptDelivery
-		if err := strictDecodeValue(rawPD, &pd); err != nil {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: prompt_delivery: %w", name, err)
-		}
-		def.PromptDelivery = &pd
+	if err := decodeLegacyField(legacy, name, "prompt_delivery", &def.PromptDelivery); err != nil {
+		return AgentDefinition{}, baseBuiltin, dialect, err
 	}
-
-	if rawReview, exists := legacy["review"]; exists {
-		if _, ok := asObject(rawReview); !ok {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: review must be an object", name)
-		}
-		var rev AgentReview
-		if err := strictDecodeValue(rawReview, &rev); err != nil {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: review: %w", name, err)
-		}
-		def.Review = &rev
+	if err := decodeLegacyField(legacy, name, "review", &def.Review); err != nil {
+		return AgentDefinition{}, baseBuiltin, dialect, err
 	}
-
-	if rawRD, exists := legacy["rename_delivery"]; exists {
-		if _, ok := asObject(rawRD); !ok {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: rename_delivery must be an object", name)
-		}
-		var rd RenameDelivery
-		if err := strictDecodeValue(rawRD, &rd); err != nil {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: rename_delivery: %w", name, err)
-		}
-		def.RenameDelivery = &rd
+	if err := decodeLegacyField(legacy, name, "rename_delivery", &def.RenameDelivery); err != nil {
+		return AgentDefinition{}, baseBuiltin, dialect, err
 	}
-
-	if rawPS, exists := legacy["program_status"]; exists {
-		if _, ok := asObject(rawPS); !ok {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: program_status must be an object", name)
-		}
-		var ps ProgramStatus
-		if err := strictDecodeValue(rawPS, &ps); err != nil {
-			return AgentDefinition{}, baseBuiltin, dialect, fmt.Errorf("%s: program_status: %w", name, err)
-		}
-		def.ProgramStatus = &ps
+	if err := decodeLegacyField(legacy, name, "program_status", &def.ProgramStatus); err != nil {
+		return AgentDefinition{}, baseBuiltin, dialect, err
 	}
-
 	if rawSS, exists := legacy["session_settings"]; exists {
 		obj, ok := asObject(rawSS)
 		if !ok {
@@ -468,7 +421,6 @@ func convertLegacyAgentEntry(name string, legacy map[string]any) (AgentDefinitio
 		}
 		def.SessionSettings = cloneSessionSettings(obj)
 	}
-
 	return def, baseBuiltin, dialect, nil
 }
 
@@ -477,30 +429,21 @@ func applyLegacyArgs(name string, raw any, target *AgentArgs) error {
 	if !ok {
 		return fmt.Errorf("%s: args must be an object", name)
 	}
+	slots := map[string]*[]string{
+		"start":  &target.Start,
+		"resume": &target.Resume,
+		"review": &target.Review,
+	}
 	for _, key := range slices.Sorted(maps.Keys(obj)) {
-		val := obj[key]
-		switch key {
-		case "start":
-			list, err := decodeStrictStringSlice(val)
-			if err != nil {
-				return fmt.Errorf("%s: args.start: %w", name, err)
-			}
-			target.Start = list
-		case "resume":
-			list, err := decodeStrictStringSlice(val)
-			if err != nil {
-				return fmt.Errorf("%s: args.resume: %w", name, err)
-			}
-			target.Resume = list
-		case "review":
-			list, err := decodeStrictStringSlice(val)
-			if err != nil {
-				return fmt.Errorf("%s: args.review: %w", name, err)
-			}
-			target.Review = list
-		default:
+		dst, ok := slots[key]
+		if !ok {
 			return fmt.Errorf("%s: unknown field args.%s", name, key)
 		}
+		list, err := decodeStrictStringSlice(obj[key])
+		if err != nil {
+			return fmt.Errorf("%s: args.%s: %w", name, key, err)
+		}
+		*dst = list
 	}
 	return nil
 }
@@ -509,20 +452,21 @@ func escapeDottedKey(key string) string {
 	return strings.NewReplacer(`\`, `\\`, `.`, `\.`).Replace(key)
 }
 
+func jsonFieldOutputSpec(field string) *process.OutputSpec {
+	return &process.OutputSpec{Source: "stdout", Parse: "json_field:" + escapeDottedKey(field)}
+}
+
+var legacySessionKeys = map[string]struct{}{
+	"mode": {}, "allocate": {}, "json_field": {}, "discovery": {}, "file": {},
+}
+
 func applyLegacySession(name string, raw any, target *AgentSessionDefinition) error {
 	obj, ok := asObject(raw)
 	if !ok {
 		return fmt.Errorf("%s: session must be an object", name)
 	}
-	allowed := map[string]struct{}{
-		"mode":       {},
-		"allocate":   {},
-		"json_field": {},
-		"discovery":  {},
-		"file":       {},
-	}
 	for _, key := range slices.Sorted(maps.Keys(obj)) {
-		if _, ok := allowed[key]; !ok {
+		if !containsKey(legacySessionKeys, key) {
 			return fmt.Errorf("%s: unknown field session.%s", name, key)
 		}
 	}
@@ -569,21 +513,18 @@ func applyLegacySession(name string, raw any, target *AgentSessionDefinition) er
 			}
 			alloc := &SessionAllocate{Command: cmd}
 			if jsonField != "" {
-				alloc.Output = &process.OutputSpec{
-					Source: "stdout",
-					Parse:  "json_field:" + escapeDottedKey(jsonField),
-				}
+				alloc.Output = jsonFieldOutputSpec(jsonField)
 			}
 			target.Allocate = alloc
 		case map[string]any:
 			if jsonField != "" {
 				return fmt.Errorf("%s: session.json_field cannot be combined with object session.allocate", name)
 			}
-			var alloc SessionAllocate
-			if err := strictDecodeValue(typed, &alloc); err != nil {
-				return fmt.Errorf("%s: session.allocate: %w", name, err)
+			alloc, err := decodeLegacyObject[SessionAllocate](name, "session.allocate", typed)
+			if err != nil {
+				return err
 			}
-			target.Allocate = &alloc
+			target.Allocate = alloc
 		default:
 			return fmt.Errorf("%s: session.allocate must be an array or object", name)
 		}
@@ -592,10 +533,7 @@ func applyLegacySession(name string, raw any, target *AgentSessionDefinition) er
 			return fmt.Errorf("%s: session.json_field requires session.allocate", name)
 		}
 		alloc := cloneSessionAllocate(target.Allocate)
-		alloc.Output = &process.OutputSpec{
-			Source: "stdout",
-			Parse:  "json_field:" + escapeDottedKey(jsonField),
-		}
+		alloc.Output = jsonFieldOutputSpec(jsonField)
 		target.Allocate = alloc
 	}
 
@@ -612,14 +550,11 @@ func applyLegacySession(name string, raw any, target *AgentSessionDefinition) er
 	}
 
 	if rawFile, exists := obj["file"]; exists && rawFile != nil {
-		if _, ok := asObject(rawFile); !ok {
-			return fmt.Errorf("%s: session.file must be an object", name)
+		sf, err := decodeLegacyObject[SessionFile](name, "session.file", rawFile)
+		if err != nil {
+			return err
 		}
-		var sf SessionFile
-		if err := strictDecodeValue(rawFile, &sf); err != nil {
-			return fmt.Errorf("%s: session.file: %w", name, err)
-		}
-		target.File = &sf
+		target.File = sf
 	}
 	return nil
 }
@@ -636,10 +571,9 @@ func decodeLegacySessionDiscovery(name string, raw any) (*SessionDiscovery, erro
 	}
 	rest := make(map[string]any, len(obj))
 	for k, v := range obj {
-		if k == "args" || k == "command" {
-			continue
+		if k != "args" && k != "command" {
+			rest[k] = v
 		}
-		rest[k] = v
 	}
 	var disc SessionDiscovery
 	if err := strictDecodeValue(rest, &disc); err != nil {
@@ -665,8 +599,7 @@ func decodeLegacySessionDiscovery(name string, raw any) (*SessionDiscovery, erro
 func decodeStrictInt(raw any) (int, error) {
 	switch v := raw.(type) {
 	case json.Number:
-		i, err := strconv.Atoi(v.String())
-		return i, err
+		return strconv.Atoi(v.String())
 	case float64:
 		if float64(int(v)) != v {
 			return 0, errors.New("not an integer")
@@ -743,13 +676,18 @@ func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) 
 	result := LegacyAgentMigrationResult{
 		ConfigPath: plan.ConfigPath,
 		TargetDir:  plan.TargetDir,
-		Items:      make([]LegacyAgentMigrationItem, len(plan.Items)),
+		Items:      slices.Clone(plan.Items),
 	}
-	copy(result.Items, plan.Items)
 
 	hasMigrate := slices.ContainsFunc(result.Items, func(item LegacyAgentMigrationItem) bool {
 		return item.Status == AgentMigrationStatusMigrate
 	})
+
+	failItem := func(idx int, status, reason string) {
+		result.Items[idx].Status = status
+		result.Items[idx].Reason = reason
+		result.Items[idx].CleanKeys = nil
+	}
 
 	wroteAny := false
 	if hasMigrate {
@@ -759,20 +697,15 @@ func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) 
 				continue
 			}
 			if dirErr != nil {
-				result.Items[i].Status = AgentMigrationStatusError
-				result.Items[i].Reason = dirErr.Error()
-				result.Items[i].CleanKeys = nil
+				failItem(i, AgentMigrationStatusError, dirErr.Error())
 				continue
 			}
 			err := fs.WriteTextAtomicInherited(plan.TargetRoot, result.Items[i].TargetPath, result.Items[i].renderedJSON, false)
 			if err != nil {
-				result.Items[i].CleanKeys = nil
 				if errors.Is(err, os.ErrExist) {
-					result.Items[i].Status = AgentMigrationStatusConflict
-					result.Items[i].Reason = Text("agent.migrate_reason_conflict", result.Items[i].TargetPath)
+					failItem(i, AgentMigrationStatusConflict, Text("agent.migrate_reason_conflict", result.Items[i].TargetPath))
 				} else {
-					result.Items[i].Status = AgentMigrationStatusError
-					result.Items[i].Reason = err.Error()
+					failItem(i, AgentMigrationStatusError, err.Error())
 				}
 				continue
 			}
@@ -790,10 +723,8 @@ func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) 
 				continue
 			}
 			if _, src, _, ok := LookupAgentEntry(result.Items[i].Name); !ok || src != AgentSourceGlobal {
-				result.Items[i].Status = AgentMigrationStatusError
 				result.Items[i].Written = false
-				result.Items[i].CleanKeys = nil
-				result.Items[i].Reason = verifyGlobalLoadFailureReason(result.Items[i].Name)
+				failItem(i, AgentMigrationStatusError, verifyGlobalLoadFailureReason(result.Items[i].Name))
 			}
 		}
 	}
@@ -814,24 +745,18 @@ func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) 
 				continue
 			}
 			if dirErr != nil {
-				result.Items[i].Status = AgentMigrationStatusError
-				result.Items[i].Reason = dirErr.Error()
-				result.Items[i].CleanKeys = nil
+				failItem(i, AgentMigrationStatusError, dirErr.Error())
 				continue
 			}
 			if dirExists && result.Items[i].checkTargetPath != "" {
 				fileExists, fileErr := fs.RegularFileExists(plan.TargetRoot, result.Items[i].checkTargetPath)
 				if fileErr != nil {
-					result.Items[i].Status = AgentMigrationStatusError
-					result.Items[i].Reason = fileErr.Error()
-					result.Items[i].CleanKeys = nil
+					failItem(i, AgentMigrationStatusError, fileErr.Error())
 					continue
 				}
 				if fileExists {
-					result.Items[i].Status = AgentMigrationStatusConflict
 					result.Items[i].TargetPath = result.Items[i].checkTargetPath
-					result.Items[i].Reason = Text("agent.migrate_reason_conflict", result.Items[i].checkTargetPath)
-					result.Items[i].CleanKeys = nil
+					failItem(i, AgentMigrationStatusConflict, Text("agent.migrate_reason_conflict", result.Items[i].checkTargetPath))
 				}
 			}
 		}
@@ -850,10 +775,7 @@ func ApplyLegacyAgentMigration(plan LegacyAgentMigrationPlan, cleanConfig bool) 
 	err := withConfigLock(plan.ConfigPath, func() error {
 		return cleanLegacyAgentConfigAt(plan.ConfigPath, &result, eligible)
 	})
-	if err != nil {
-		return result, err
-	}
-	return result, nil
+	return result, err
 }
 
 func verifyGlobalLoadFailureReason(name string) string {
@@ -880,11 +802,7 @@ func ensureMigrationTargetDir(targetRoot, targetDir string) error {
 }
 
 func cleanLegacyAgentConfigAt(cfgPath string, result *LegacyAgentMigrationResult, eligible []int) error {
-	abs, err := lexicalAbsolute(cfgPath)
-	if err != nil {
-		return err
-	}
-	anchor, err := volumeAnchor(abs)
+	abs, anchor, err := resolveFileAnchor(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -892,42 +810,34 @@ func cleanLegacyAgentConfigAt(cfgPath string, result *LegacyAgentMigrationResult
 	if err != nil {
 		return configErrorfWrap(err, "config.failed_to_read_config", cfgPath, err.Error())
 	}
+	skipItem := func(idx int) {
+		name := result.Items[idx].Name
+		result.Items[idx].CleanSkippedReason = Text("agent.migrate_clean_skipped_changed", name)
+		result.SkippedCleanAgents = append(result.SkippedCleanAgents, name)
+	}
 	if !exists {
 		for _, idx := range eligible {
-			name := result.Items[idx].Name
-			result.Items[idx].CleanSkippedReason = Text("agent.migrate_clean_skipped_changed", name)
-			result.SkippedCleanAgents = append(result.SkippedCleanAgents, name)
+			skipItem(idx)
 		}
 		return nil
-	}
-	raw, err := decodeJSON(data)
-	if err != nil {
-		return configErrorfWrap(err, "config.failed_to_read_config", cfgPath, err.Error())
-	}
-	root, ok := asObject(raw)
-	if !ok {
-		return configErrorf("config.config_root_must_be_a_json_object")
 	}
 	tree, err := parseJSONTree(data)
 	if err != nil {
 		return configErrorfWrap(err, "config.failed_to_read_config", cfgPath, err.Error())
 	}
+	root, ok := asObject(tree.toAny())
+	if !ok {
+		return configErrorf("config.config_root_must_be_a_json_object")
+	}
 	agentsObj, _ := asObject(root["agents"])
-	agentsNode := tree.attrs["agents"]
+	agentsNode, _ := tree.get("agents")
 
 	var toClean []int
 	for _, idx := range eligible {
 		item := &result.Items[idx]
 		entryObj, hasEntry := asObject(agentsObj[item.Name])
-		if !hasEntry || agentsNode == nil || agentsNode.attrs[item.Name] == nil {
-			item.CleanSkippedReason = Text("agent.migrate_clean_skipped_changed", item.Name)
-			result.SkippedCleanAgents = append(result.SkippedCleanAgents, item.Name)
-			continue
-		}
-		currentLegacy := extractLegacyAgentFields(entryObj)
-		if !reflect.DeepEqual(currentLegacy, item.legacySnapshot) {
-			item.CleanSkippedReason = Text("agent.migrate_clean_skipped_changed", item.Name)
-			result.SkippedCleanAgents = append(result.SkippedCleanAgents, item.Name)
+		if !hasEntry || agentsNode == nil || agentsNode.attrs[item.Name] == nil || !reflect.DeepEqual(extractLegacyAgentFields(entryObj), item.legacySnapshot) {
+			skipItem(idx)
 			continue
 		}
 		toClean = append(toClean, idx)
@@ -936,32 +846,23 @@ func cleanLegacyAgentConfigAt(cfgPath string, result *LegacyAgentMigrationResult
 		return nil
 	}
 
-	backup := abs + ".bak." + time.Now().UTC().Format("20060102T150405.000000000")
-	if err := fs.WriteTextAtomicInherited(anchor, backup, string(data), false); err != nil {
+	backup, err := writeBackupAt(anchor, abs, data)
+	if err != nil {
 		return err
 	}
 
 	for _, idx := range toClean {
 		item := &result.Items[idx]
-		entryNode := agentsNode.attrs[item.Name]
 		for _, key := range item.LegacyKeys {
-			entryNode.deleteKey(key)
+			tree.deletePath(true, "agents", item.Name, key)
 		}
-		if len(entryNode.keys) == 0 {
-			agentsNode.deleteKey(item.Name)
-		}
-	}
-	if len(agentsNode.keys) == 0 {
-		tree.deleteKey("agents")
 	}
 
-	var formatted bytes.Buffer
-	if err := json.Indent(&formatted, tree.render(nil), "", "  "); err != nil {
+	formatted, err := tree.formatIndent()
+	if err != nil {
 		return err
 	}
-	formatted.WriteByte('\n')
-
-	if err := fs.WriteTextAtomicInherited(anchor, abs, formatted.String(), true); err != nil {
+	if err := fs.WriteTextAtomicInherited(anchor, abs, string(formatted), true); err != nil {
 		return wrapSaveError(cfgPath, err)
 	}
 

@@ -8,17 +8,54 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dualface/kander/v2/internal/fs"
 )
 
+// resolveFileAnchor resolves path to a lexical absolute path and its platform
+// volume anchor for internal/fs operations.
+func resolveFileAnchor(path string) (abs, anchor string, err error) {
+	abs, err = lexicalAbsolute(path)
+	if err != nil {
+		return "", "", err
+	}
+	anchor, err = volumeAnchor(abs)
+	if err != nil {
+		return "", "", err
+	}
+	return abs, anchor, nil
+}
+
+// writeTextAtomicAt ensures parent directories exist and atomically writes text
+// to path with inherited permissions, wrapping filesystem errors via wrapSaveError.
+func writeTextAtomicAt(path, content string, replace bool) error {
+	abs, anchor, err := resolveFileAnchor(path)
+	if err != nil {
+		return err
+	}
+	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(abs)); err != nil {
+		return wrapSaveError(path, err)
+	}
+	if err := fs.WriteTextAtomicInherited(anchor, abs, content, replace); err != nil {
+		return wrapSaveError(path, err)
+	}
+	return nil
+}
+
+// writeBackupAt writes a timestamped .bak.<UTC> copy of data next to abs without
+// overwriting an existing backup file.
+func writeBackupAt(anchor, abs string, data []byte) (string, error) {
+	backup := abs + ".bak." + time.Now().UTC().Format("20060102T150405.000000000")
+	if err := fs.WriteTextAtomicInherited(anchor, backup, string(data), false); err != nil {
+		return "", err
+	}
+	return backup, nil
+}
+
 func readConfigBytes(path string) ([]byte, error) {
 	if runtime.GOOS == "windows" {
-		abs, err := lexicalAbsolute(path)
-		if err != nil {
-			return nil, err
-		}
-		anchor, err := volumeAnchor(abs)
+		abs, anchor, err := resolveFileAnchor(path)
 		if err != nil {
 			return nil, err
 		}
@@ -30,11 +67,7 @@ func readConfigBytes(path string) ([]byte, error) {
 			return nil, nil
 		}
 		defer file.Close()
-		data, err := io.ReadAll(file)
-		if err != nil {
-			return nil, err
-		}
-		return data, nil
+		return io.ReadAll(file)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -66,27 +99,26 @@ func loadScopeRawAt(path string, missingOK bool) (*Config, map[string]any, error
 	return cfg, raw, nil
 }
 
-func readScopeRawObjectAt(path string, missingOK bool) (map[string]any, error) {
+func readConfigBytesWrapped(path string) ([]byte, error) {
 	data, err := readConfigBytes(path)
 	if err != nil {
 		return nil, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
+	}
+	return data, nil
+}
+
+func readScopeRawObjectAt(path string, missingOK bool) (map[string]any, error) {
+	data, err := readConfigBytesWrapped(path)
+	if err != nil {
+		return nil, err
 	}
 	if data == nil {
 		if !missingOK {
 			return nil, configErrorf("config.config_does_not_exist", path)
 		}
-		cfg := DefaultConfig()
-		encoded, err := json.Marshal(cfg)
-		if err != nil {
-			return nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
-		}
-		raw, err := decodeJSON(encoded)
+		obj, err := DocumentFromConfig(DefaultConfig())
 		if err != nil {
 			return nil, err
-		}
-		obj, ok := raw.(map[string]any)
-		if !ok {
-			return nil, configErrorf("config.config_root_must_be_a_json_object")
 		}
 		return cloneRawObjectDeep(obj), nil
 	}
@@ -146,11 +178,7 @@ func readLayers(cwd string, missingOK bool) (layerDocuments, error) {
 	if err != nil {
 		return layerDocuments{}, err
 	}
-	raw, err := readScopeRawObjectAt(path, missingOK)
-	if err != nil {
-		return layerDocuments{}, err
-	}
-	cfg, err := Validate(cloneRawObjectDeep(raw))
+	cfg, raw, err := loadScopeRawAt(path, missingOK)
 	if err != nil {
 		return layerDocuments{}, err
 	}
@@ -288,9 +316,9 @@ func Exists() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	data, err := readConfigBytes(path)
+	data, err := readConfigBytesWrapped(path)
 	if err != nil {
-		return false, configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
+		return false, err
 	}
 	return data != nil, nil
 }
@@ -306,11 +334,7 @@ func Effective(cfg *Config) (*Config, error) {
 		}
 		cfg = loaded
 	} else {
-		encoded, err := json.Marshal(cfg)
-		if err != nil {
-			return nil, configErrorfWrap(err, "config.failed_to_read_config_2", err.Error())
-		}
-		raw, err := decodeJSON(encoded)
+		raw, err := DocumentFromConfig(cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -364,7 +388,7 @@ func withConfigLockFile(dataPath, lockPath string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	absLock, err := lexicalAbsolute(lockPath)
+	absLock, anchor, err := resolveFileAnchor(lockPath)
 	if err != nil {
 		return err
 	}
@@ -372,10 +396,6 @@ func withConfigLockFile(dataPath, lockPath string, fn func() error) error {
 		if err := fs.EnsureInheritedDirectoryPath(dir); err != nil {
 			return wrapSaveError(dataPath, err)
 		}
-	}
-	anchor, err := volumeAnchor(absLock)
-	if err != nil {
-		return err
 	}
 	lockFile, err := fs.OpenAppendFile(anchor, absLock)
 	if err != nil {
@@ -411,11 +431,7 @@ func saveConfigAt(path string, cfg *Config) (string, error) {
 		// them would move project settings into the scope file.
 		return "", configErrorf("config.save_layered_config")
 	}
-	encoded, err := json.Marshal(cfg)
-	if err != nil {
-		return "", wrapSaveError("", err)
-	}
-	raw, err := decodeJSON(encoded)
+	raw, err := DocumentFromConfig(cfg)
 	if err != nil {
 		return "", err
 	}
@@ -428,19 +444,8 @@ func saveConfigAt(path string, cfg *Config) (string, error) {
 	if err != nil {
 		return "", wrapSaveError(path, err)
 	}
-	abs, err := lexicalAbsolute(path)
-	if err != nil {
+	if err := writeTextAtomicAt(path, string(payload), true); err != nil {
 		return "", err
-	}
-	anchor, err := volumeAnchor(abs)
-	if err != nil {
-		return "", err
-	}
-	if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(abs)); err != nil {
-		return "", wrapSaveError(path, err)
-	}
-	if err := fs.WriteTextAtomicInherited(anchor, abs, string(payload), true); err != nil {
-		return "", wrapSaveError(path, err)
 	}
 	return path, nil
 }
@@ -498,12 +503,9 @@ func SetLanguageIfPresent(path, lang string) error {
 	if path == "" {
 		return nil
 	}
-	data, err := readConfigBytes(path)
-	if err != nil {
-		return configErrorfWrap(err, "config.failed_to_read_config", path, err.Error())
-	}
-	if data == nil {
-		return nil
+	data, err := readConfigBytesWrapped(path)
+	if err != nil || data == nil {
+		return err
 	}
 	return withConfigLock(path, func() error {
 		cfg, loadErr := loadValidated(path, false)
@@ -538,20 +540,15 @@ func configEditConflicts(current, baseline, target *Config) bool {
 	baselineValue := reflect.ValueOf(*baseline)
 	targetValue := reflect.ValueOf(*target)
 	for i := range currentValue.NumField() {
-		// What this version ignores is kept from the file at save time, so a change
-		// to it by another writer is not a conflicting edit.
-		if currentValue.Type().Field(i).Name == "Ignored" {
-			continue
-		}
-		// The project policy state and the private load records describe a read, not a
-		// value of the file.
-		if field := currentValue.Type().Field(i); field.Name == "Policy" || !field.IsExported() {
+		// Ignored, Policy, and unexported fields describe a read, not a file value.
+		field := currentValue.Type().Field(i)
+		if field.Name == "Ignored" || field.Name == "Policy" || !field.IsExported() {
 			continue
 		}
 		currentField := currentValue.Field(i).Interface()
 		baselineField := baselineValue.Field(i).Interface()
 		targetField := targetValue.Field(i).Interface()
-		if currentValue.Type().Field(i).Name == "Agents" {
+		if field.Name == "Agents" {
 			currentField, baselineField, targetField = nonZeroAgents(current.Agents), nonZeroAgents(baseline.Agents), nonZeroAgents(target.Agents)
 		}
 		if !reflect.DeepEqual(currentField, baselineField) && !reflect.DeepEqual(currentField, targetField) {
@@ -573,9 +570,9 @@ func SaveIfUnchanged(cfg, baseline *Config) (string, error) {
 	}
 	var saved string
 	err = withConfigLock(path, func() error {
-		data, readErr := readConfigBytes(path)
+		data, readErr := readConfigBytesWrapped(path)
 		if readErr != nil {
-			return configErrorfWrap(readErr, "config.failed_to_read_config", path, readErr.Error())
+			return readErr
 		}
 		if data != nil {
 			current, loadErr := loadValidated(path, false)
