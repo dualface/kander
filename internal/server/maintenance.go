@@ -96,20 +96,15 @@ func (p *project) migrateV2BetaBoard(acknowledged bool) (int, error) {
 	if !acknowledged {
 		return 0, legacyV2BetaError(p.info.Name)
 	}
-	legacyBoardDir := filepath.Join(p.root, "board")
+	legacyBoardDir, backupDir := filepath.Join(p.root, "board"), filepath.Join(p.root, "board.v2-legacy")
 	if err := checkNoPendingV1Operations(legacyBoardDir); err != nil {
 		return 0, fmt.Errorf("cannot migrate project %s: %w", p.info.Name, err)
 	}
-	if found, err := fs.RegularFileExists(p.root, filepath.Join(p.root, "control", "import-pending.json")); err != nil {
-		return 0, err
-	} else if found {
-		return 0, fmt.Errorf("cannot migrate project %s: unfinished control/import-pending.json exists", p.info.Name)
+	if found, err := fs.RegularFileExists(p.root, filepath.Join(p.root, "control", "import-pending.json")); err != nil || found {
+		return 0, cmp.Or(err, fmt.Errorf("cannot migrate project %s: unfinished control/import-pending.json exists", p.info.Name))
 	}
-	backupDir := filepath.Join(p.root, "board.v2-legacy")
-	if exists, err := fs.DirectoryExists(p.root, backupDir); err != nil {
-		return 0, err
-	} else if exists {
-		return 0, fmt.Errorf("cannot migrate project %s: backup directory %s already exists", p.info.Name, backupDir)
+	if exists, err := fs.DirectoryExists(p.root, backupDir); err != nil || exists {
+		return 0, cmp.Or(err, fmt.Errorf("cannot migrate project %s: backup directory %s already exists", p.info.Name, backupDir))
 	}
 	tmpPath := p.dbPath + ".tmp"
 	removeSQLiteSidecars := func(includeMain bool) {
@@ -170,12 +165,9 @@ func (p *project) finishV2BetaBackup(acknowledged bool) error {
 	if !acknowledged {
 		return legacyV2BetaError(p.info.Name)
 	}
-	legacyBoardDir := filepath.Join(p.root, "board")
-	backupDir := filepath.Join(p.root, "board.v2-legacy")
-	if exists, err := fs.DirectoryExists(p.root, backupDir); err != nil {
-		return err
-	} else if exists {
-		return fmt.Errorf("cannot finish migrating project %s: backup directory %s already exists", p.info.Name, backupDir)
+	legacyBoardDir, backupDir := filepath.Join(p.root, "board"), filepath.Join(p.root, "board.v2-legacy")
+	if exists, err := fs.DirectoryExists(p.root, backupDir); err != nil || exists {
+		return cmp.Or(err, fmt.Errorf("cannot finish migrating project %s: backup directory %s already exists", p.info.Name, backupDir))
 	}
 	if p.server.migrationFault != nil {
 		if err := p.server.migrationFault("before-backup-rename"); err != nil {
@@ -191,9 +183,7 @@ func (p *project) finishV2BetaBackup(acknowledged bool) error {
 	}
 	defer func() { _ = store.Close() }()
 	store.WithClock(p.server.now)
-	return store.Write(context.Background(), func(tx *board.Tx) error {
-		return tx.SetMeta(v2BetaMigrationMetaKey, v2BetaMigrationDone)
-	})
+	return store.Write(context.Background(), func(tx *board.Tx) error { return tx.SetMeta(v2BetaMigrationMetaKey, v2BetaMigrationDone) })
 }
 
 func (p *project) hasPendingV2BetaBackup() (bool, error) {
@@ -405,6 +395,18 @@ func cutFlatJSON(docPath, prefix string) (string, bool) {
 	return strings.TrimSuffix(rest, ".json"), true
 }
 
+func decodeAndStoreLegacy[T, S any](data []byte, what string, conv func(T) (S, error), put func(S) error) error {
+	val, err := decodeLegacyJSON[T](data, what)
+	if err != nil {
+		return err
+	}
+	stored, err := conv(val)
+	if err != nil {
+		return err
+	}
+	return put(stored)
+}
+
 func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards map[string]*legacyCard) error {
 	if id, ok := cutFlatJSON(docPath, "claims/"); ok {
 		rec, err := decodeLegacyJSON[claimRecord](data, "legacy claim "+docPath)
@@ -425,48 +427,28 @@ func migrateServiceGroupFileTx(tx *board.Tx, docPath string, data []byte, cards 
 		return nil
 	}
 	if groupID, ok := cutFlatJSON(docPath, "group-claims/"); ok {
-		rec, err := decodeLegacyJSON[claimRecord](data, "legacy group claim "+docPath)
-		if err != nil {
-			return err
-		}
-		sc, err := storedGroupClaimFromRecord(groupID, rec)
-		if err != nil {
-			return err
-		}
-		return tx.PutGroupClaim(sc)
+		return decodeAndStoreLegacy(data, "legacy group claim "+docPath, func(rec claimRecord) (board.StoredGroupClaim, error) {
+			return storedGroupClaimFromRecord(groupID, rec)
+		}, tx.PutGroupClaim)
 	}
 	if _, ok := cutFlatJSON(docPath, "start-orders/"); ok {
-		order, err := decodeLegacyJSON[api.StartOrder](data, "legacy start order "+docPath)
-		if err != nil {
-			return err
-		}
-		so, err := storedStartOrderFromAPI(order)
-		if err != nil {
-			return err
-		}
-		return tx.PutStartOrder(so)
+		return decodeAndStoreLegacy(data, "legacy start order "+docPath, storedStartOrderFromAPI, tx.PutStartOrder)
 	}
 	if strings.HasPrefix(docPath, "receipts/") && strings.HasSuffix(docPath, ".json") {
-		rec, err := decodeLegacyJSON[receipt](data, "legacy receipt "+docPath)
-		if err != nil {
-			return err
-		}
-		sr, err := storedReceiptFromRecord(receiptAt{name: docPath, slot: strings.HasPrefix(docPath, "receipts/"+liveReceiptDir+"/")}, rec)
-		if err != nil {
-			return err
-		}
-		return tx.PutReceipt(sr)
+		at := receiptAt{name: docPath, slot: strings.HasPrefix(docPath, "receipts/"+liveReceiptDir+"/")}
+		return decodeAndStoreLegacy(data, "legacy receipt "+docPath, func(rec receipt) (board.StoredReceipt, error) {
+			return storedReceiptFromRecord(at, rec)
+		}, tx.PutReceipt)
 	}
-	if strings.HasPrefix(docPath, "publication-rosters/") {
-		if parts := strings.Split(docPath, "/"); len(parts) == 6 && parts[4] == "parts" && strings.HasSuffix(parts[5], ".json") {
-			if idx, err := strconv.Atoi(strings.TrimSuffix(parts[5], ".json")); err == nil && idx >= 0 {
-				return tx.PutRosterPart(rosterKindPublication, strings.Join(parts[:4], "/"), idx, data)
+	if strings.HasPrefix(docPath, "publication-rosters/") || strings.HasPrefix(docPath, "integration-rosters/") {
+		parts := strings.Split(docPath, "/")
+		if strings.HasPrefix(docPath, "publication-rosters/") {
+			if len(parts) == 6 && parts[4] == "parts" && strings.HasSuffix(parts[5], ".json") {
+				if idx, err := strconv.Atoi(strings.TrimSuffix(parts[5], ".json")); err == nil && idx >= 0 {
+					return tx.PutRosterPart(rosterKindPublication, strings.Join(parts[:4], "/"), idx, data)
+				}
 			}
-		}
-		return nil
-	}
-	if strings.HasPrefix(docPath, "integration-rosters/") {
-		if parts := strings.Split(docPath, "/"); len(parts) == 7 && parts[6] == "head.json" {
+		} else if len(parts) == 7 && parts[6] == "head.json" {
 			return tx.PutRosterPart(rosterKindIntegration, strings.Join(parts[:6], "/"), board.RosterHeadPartIndex, data)
 		} else if len(parts) == 8 && parts[6] == "parts" && strings.HasSuffix(parts[7], ".json") {
 			if idx, err := strconv.Atoi(strings.TrimSuffix(parts[7], ".json")); err == nil && idx >= 0 {
@@ -535,9 +517,7 @@ func migrateLegacyControlDirTx(tx *board.Tx, projectDir string) error {
 		}
 		return tx.PutImportRecord(board.StoredImportRecord{Snapshot: rec.Snapshot, Payload: data, ImportedAt: formatOptionalTime(rec.ImportedAt)})
 	}
-	if err := readOptionalFile(projectDir, filepath.Join(controlDir, "import.json"), func(data []byte) error {
-		return putImport("import.json", data)
-	}); err != nil {
+	if err := readOptionalFile(projectDir, filepath.Join(controlDir, "import.json"), func(data []byte) error { return putImport("import.json", data) }); err != nil {
 		return err
 	}
 	if err := forEachJSONFile(projectDir, filepath.Join(controlDir, "imports"), putImport); err != nil {
@@ -619,10 +599,8 @@ func ResetEvents(options Options) (result ResetEventsResult, err error) {
 	if !filepath.IsAbs(dir) {
 		return result, errors.New("server data directory must be an absolute path")
 	}
-	if exists, err := fs.DirectoryExists(filepath.Dir(dir), dir); err != nil {
-		return result, err
-	} else if !exists {
-		return result, errors.New("server data directory " + dir + " does not exist")
+	if exists, err := fs.DirectoryExists(filepath.Dir(dir), dir); err != nil || !exists {
+		return result, cmp.Or(err, errors.New("server data directory "+dir+" does not exist"))
 	}
 	if err := fs.EnsurePrivateDirectory(filepath.Dir(dir), dir, false); err != nil {
 		return result, err
@@ -765,23 +743,24 @@ func NewMaintainCommand() *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 			return command.Exit(runMaintain(data, project, maintenance, resetEvents))
 		},
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			hasProject := cmd.Flags().Changed("project") || strings.TrimSpace(project) != ""
+			switch {
+			case resetEvents && hasProject:
+				return command.UsageText("--reset-events and --project cannot be used together")
+			case !resetEvents && !hasProject:
+				return command.Required(cmd, "project")
+			case resetEvents && !maintenance:
+				return command.UsageText("--reset-events requires --maintenance")
+			}
+			return nil
+		},
 	}
-	c.PreRunE = func(*cobra.Command, []string) error {
-		hasProject := c.Flags().Changed("project") || strings.TrimSpace(project) != ""
-		switch {
-		case resetEvents && hasProject:
-			return command.UsageText("--reset-events and --project cannot be used together")
-		case !resetEvents && !hasProject:
-			return command.Required(c, "project")
-		case resetEvents && !maintenance:
-			return command.UsageText("--reset-events requires --maintenance")
-		}
-		return nil
-	}
-	c.Flags().StringVar(&data, "data", "", "")
-	c.Flags().StringVar(&project, "project", "", "")
-	c.Flags().BoolVar(&maintenance, "maintenance", false, "")
-	c.Flags().BoolVar(&resetEvents, "reset-events", false, "")
+	f := c.Flags()
+	f.StringVar(&data, "data", "", "")
+	f.StringVar(&project, "project", "", "")
+	f.BoolVar(&maintenance, "maintenance", false, "")
+	f.BoolVar(&resetEvents, "reset-events", false, "")
 	return c
 }
 
@@ -804,15 +783,15 @@ func runMaintain(data, project string, maintenance, resetEvents bool) int {
 		return 1
 	}
 	if resetEvents {
-		result, err := ResetEvents(opts)
-		if err != nil {
+		if result, err := ResetEvents(opts); err != nil {
 			return failMaintain(err, "offline event store reset failed")
+		} else {
+			return command.Object(result)
 		}
+	}
+	if result, err := Maintain(opts, project, maintenance); err != nil {
+		return failMaintain(err, "offline maintenance failed", "project_name", project, "changed_tasks", result.ChangedTasks)
+	} else {
 		return command.Object(result)
 	}
-	result, err := Maintain(opts, project, maintenance)
-	if err != nil {
-		return failMaintain(err, "offline maintenance failed", "project_name", project, "changed_tasks", result.ChangedTasks)
-	}
-	return command.Object(result)
 }

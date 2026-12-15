@@ -119,20 +119,22 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	if err := ctx.Err(); err != nil {
 		return result, s.classifyImportCancel(err, ctx, nil)
 	}
-	info, _, err := s.register(api.RegisterProject{Name: req.Project, Remote: req.Remote}, registerMeta{ctx: ctx})
-	if err != nil {
-		return result, err
+	if !api.ValidProjectName(req.Project) {
+		return result, apiError(api.CodeInvalidRequest, "invalid project name: "+api.ProjectNameRule)
 	}
-	p, err := s.project(info.ID)
-	if err != nil {
-		return result, err
+	if req.Remote != "" && !api.SafeGitRemote(req.Remote) {
+		return result, apiError(api.CodeInvalidRequest, "Git remote must not contain credentials or query parameters")
 	}
-	p.maintenance.Lock()
-	defer p.maintenance.Unlock()
-	if err := p.lockBoard(); err != nil {
-		return result, err
+	var lockedProj *project
+	if existing, existsErr := s.projectByName(req.Project); existsErr == nil {
+		if lockedProj, err = s.project(existing.ID); err != nil {
+			return result, err
+		}
+		lockedProj.maintenance.Lock()
+		defer lockedProj.maintenance.Unlock()
+	} else if !api.IsCode(existsErr, api.CodeNotFound) {
+		return result, existsErr
 	}
-	defer p.unlockBoard()
 
 	uploaded := upload != nil
 	var snap board.V1DirectorySnapshot
@@ -169,6 +171,23 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 	if err != nil {
 		return result, err
 	}
+
+	info, _, err := s.register(api.RegisterProject{Name: req.Project, Remote: req.Remote}, registerMeta{ctx: ctx})
+	if err != nil {
+		return result, err
+	}
+	p, err := s.project(info.ID)
+	if err != nil {
+		return result, err
+	}
+	if lockedProj != p {
+		p.maintenance.Lock()
+		defer p.maintenance.Unlock()
+	}
+	if err := p.lockBoard(); err != nil {
+		return result, err
+	}
+	defer p.unlockBoard()
 	snapshotKey := snap.Digest
 	if uploaded && upload.digest != "" && len(snap.Remnants) == 0 {
 		snapshotKey = upload.digest
@@ -226,7 +245,7 @@ func (s *Server) importPreparedSource(ctx context.Context, req api.ImportRequest
 			if rev == 0 {
 				rev = 1
 			}
-			if err := stepCopy(int64(len(card.Spec))); err != nil {
+			if err := stepCopy(card.SpecRawBytes); err != nil {
 				return err
 			}
 			if err := tx.PutTaskRaw(id, card.State, rev, card.OperationID, card.ContractFrozen, card.Spec, "null"); err != nil {

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -628,29 +629,54 @@ func TestConcurrentCloseWithTaskAccessAndCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var accessOK, checkOK, badStatus atomic.Int64
+	accessReached := make(chan struct{})
+	checkReached := make(chan struct{})
+	var accessOnce, checkOnce sync.Once
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
 			<-start
-			for range 50 {
-				_, _ = s.TaskAccess(t.Context(), info.ID, created.TaskID)
+			for range 60 {
+				if _, err := s.TaskAccess(t.Context(), info.ID, created.TaskID); err == nil {
+					accessOK.Add(1)
+					accessOnce.Do(func() { close(accessReached) })
+				}
 			}
 		})
 		wg.Go(func() {
 			<-start
-			for range 30 {
-				req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+info.ID+"/check", nil)
+			for range 40 {
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+info.ID+"/check", strings.NewReader(`{}`))
+				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.ProtocolVersion))
 				rec := httptest.NewRecorder()
 				s.Handler().ServeHTTP(rec, req)
+				switch rec.Code {
+				case http.StatusOK:
+					var res api.CheckResult
+					if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res.Code != 0 {
+						badStatus.Add(1)
+						continue
+					}
+					checkOK.Add(1)
+					checkOnce.Do(func() { close(checkReached) })
+				case http.StatusServiceUnavailable:
+				default:
+					badStatus.Add(1)
+				}
 			}
 		})
 	}
 	close(start)
-	time.Sleep(5 * time.Millisecond)
+	<-accessReached
+	<-checkReached
 	if err := s.Close(); err != nil {
 		t.Fatalf("Server.Close failed under concurrent TaskAccess/check: %v", err)
 	}
 	wg.Wait()
+	if accessOK.Load() == 0 || checkOK.Load() == 0 || badStatus.Load() != 0 {
+		t.Fatalf("concurrent close stats: accessOK=%d checkOK=%d badStatus=%d", accessOK.Load(), checkOK.Load(), badStatus.Load())
+	}
 }

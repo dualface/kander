@@ -3,27 +3,78 @@ package board
 import (
 	"context"
 	"errors"
+	"os"
 	"unicode/utf8"
+
+	"github.com/dualface/kander/v2/internal/fs"
 )
 
-// WithImportSnapshot holds the exclusive source lock for a recovered board.
-// The context bounds lock acquisition. The importer separately checks it
-// during the source copy, but must finish verification after the copy.
-func WithImportSnapshot(ctx context.Context, root string, fn func() error) (err error) {
-	if err := ensureLayout(root); err != nil {
-		return err
+func openOptionalSnapshotLock(ctx context.Context, root, path string, shared bool) (held heldLock, ok bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return held, false, err
 	}
-	locks, err := acquireContext(ctx, root, LockScope{ExclusiveBoard: true, ReadOnly: true})
+	f, err := fs.OpenExistingLockFile(root, path)
+	if err != nil || f == nil {
+		return held, false, err
+	}
+	var l *fs.ExclusiveLock
+	if shared {
+		l, err = fs.LockSharedContext(ctx, f)
+	} else {
+		l, err = fs.LockExclusiveContext(ctx, f)
+	}
 	if err != nil {
+		return held, false, errors.Join(err, f.Close())
+	}
+	return heldLock{file: f, lock: l}, true, nil
+}
+
+func existingJournalFiles(root string, partitions ...string) ([]journalFile, error) {
+	var files []journalFile
+	for _, partition := range partitions {
+		partFiles, err := journalFilesIn(root, partition)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !errors.Is(err, fs.ErrUnsafe) {
+				continue
+			}
+			return nil, err
+		}
+		files = append(files, partFiles...)
+	}
+	return files, nil
+}
+
+func readExistingPendingRecords(root string) ([]OperationRecord, error) {
+	files, err := existingJournalFiles(root, "", "pending")
+	if err != nil {
+		return nil, err
+	}
+	records := make([]OperationRecord, 0, len(files))
+	for _, file := range files {
+		r, err := readJournalRecord(root, file)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, r)
+	}
+	return records, nil
+}
+
+func WithImportSnapshot(ctx context.Context, root string, fn func() error) (err error) {
+	var locks lockSet
+	if bl, ok, err := openOptionalSnapshotLock(ctx, root, control(root, "locks", "board.lock"), false); err != nil {
 		return err
+	} else if ok {
+		locks = append(locks, bl)
 	}
 	defer func() { err = errors.Join(err, locks.close()) }()
-	// A writer may have started an operation between recovery and this lock.
 	var journal lockSet
-	if err := journal.takeSharedContext(ctx, root, control(root, "locks", "journal.lock")); err != nil {
+	if jl, ok, err := openOptionalSnapshotLock(ctx, root, control(root, "locks", "journal.lock"), true); err != nil {
 		return err
+	} else if ok {
+		journal = append(journal, jl)
 	}
-	records, readErr := readPendingRecords(root)
+	records, readErr := readExistingPendingRecords(root)
 	if err := errors.Join(readErr, journal.close()); err != nil {
 		return err
 	}
@@ -35,16 +86,10 @@ func WithImportSnapshot(ctx context.Context, root string, fn func() error) (err 
 	return fn()
 }
 
-// InspectImportCards reads card identities and structural problems without
-// opening locks or creating runtime records. The caller must serialize the
-// board or inspect it inside WithImportSnapshot.
 func InspectImportCards(root string) (Board, error) { return scan(root) }
 
-// ImportCardDetails extracts the legacy-aware group and returns a replacement
-// spec only when the same SIZE default as DefaultMissingSize applies.
 func ImportCardDetails(entry Entry, raw []byte) (group, defaulted string) {
 	if !utf8.Valid(raw) {
-		// The full staged check reports the encoding problem for this card.
 		return "", ""
 	}
 	text := string(raw)
@@ -55,10 +100,8 @@ func ImportCardDetails(entry Entry, raw []byte) (group, defaulted string) {
 	return TaskGroupFrom(normalized), defaulted
 }
 
-// CheckRecoveredImportJournal checks a private, immutable upload without
-// taking a lock or replaying any source transaction on the receiving host.
 func CheckRecoveredImportJournal(root string) error {
-	files, err := journalFiles(root)
+	files, err := existingJournalFiles(root, "", "pending", "committed")
 	if err != nil {
 		return err
 	}

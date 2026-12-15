@@ -605,3 +605,57 @@ func TestImportCancelAtPreparedRollsBackEverything(t *testing.T) {
 		t.Fatalf("clean rerun after prepared rollback: %+v %v", res, err)
 	}
 }
+
+func TestImportCopyProgressIsMonotonicAndBoundedWithoutSize(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "bare-no-size")
+	for _, st := range board.States {
+		if err := os.MkdirAll(filepath.Join(source, st), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"20261215-first-nosize-task", "20261215-second-nosize-task"} {
+		dir := filepath.Join(source, "backlog", id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		spec := "# " + id + "\n\n- TYPE: chore\n- LANGUAGE: en\n- TASK_GROUP:\n- OWNER:\n- RESULT:\n\n## GOAL\nTest monotonic copy progress.\n\n## EXPECTED_OUTCOME\nBounded bytes.\n\n## ACCEPTANCE_CRITERIA\n- [ ] Pass.\n\n## OUT_OF_SCOPE\n- None.\n\n## DISCUSSION\n\n## IMPLEMENTATION\n\n## SUMMARY\n"
+		if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte(spec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s, h := openTest(t, t.TempDir(), nil)
+	defer h.Close()
+	defer s.Close()
+
+	var copies []api.ImportProgress
+	res, err := s.ImportWithProgress(t.Context(), "demo", "", source, func(p api.ImportProgress) {
+		if p.Phase == api.ImportPhaseCopy {
+			copies = append(copies, p)
+		}
+	})
+	if err != nil || res.Tasks != 2 || len(res.DefaultedSize) != 2 {
+		t.Fatalf("import: %+v err=%v", res, err)
+	}
+	if len(copies) < 3 {
+		t.Fatalf("expected >= 3 copy progress reports, got %+v", copies)
+	}
+	prevDone := -1
+	var prevBytes int64 = -1
+	for i, p := range copies {
+		if p.Total != res.Files || p.TotalBytes <= 0 {
+			t.Fatalf("copy[%d] invalid totals: %+v (res.Files=%d)", i, p, res.Files)
+		}
+		if p.Done < 0 || p.Done > p.Total || p.Bytes < 0 || p.Bytes > p.TotalBytes {
+			t.Fatalf("copy[%d] out of bounds: %+v", i, p)
+		}
+		if p.Done < prevDone || p.Bytes < prevBytes {
+			t.Fatalf("copy[%d] regressed: prev=(%d,%d) cur=(%d,%d) all=%+v", i, prevDone, prevBytes, p.Done, p.Bytes, copies)
+		}
+		prevDone, prevBytes = p.Done, p.Bytes
+	}
+	last := copies[len(copies)-1]
+	if last.Done != last.Total || last.Bytes != last.TotalBytes {
+		t.Fatalf("final copy progress did not reach total: %+v", last)
+	}
+}

@@ -171,21 +171,20 @@ func residualTriageItemIDs(records []api.ResidualTriage) []string {
 	return ids
 }
 
-func newResidualTriagedEvent(info api.Project, authorKind string, records []api.ResidualTriage, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
+func newResidualLedgerEvent(info api.Project, evType, authorKind string, records []api.ResidualTriage, accepted bool, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
 	_, limited, truncated := compactMemberIDs(residualTriageItemIDs(records))
-	return buildEvent(baseEvent(info, api.EventTaskChanged, api.EventTypeResidualTriaged, "residual", info.ID, origin, actor, at), struct {
+	ev := baseEvent(info, api.EventTaskChanged, evType, "residual", info.ID, origin, actor, at)
+	if accepted {
+		return buildEvent(ev, struct {
+			AuthorKind       string   `json:"author_kind"`
+			AcceptedCount    int      `json:"accepted_count"`
+			ItemIDs          []string `json:"item_ids"`
+			ItemIDsTruncated bool     `json:"item_ids_truncated,omitzero"`
+		}{authorKind, len(records), limited, truncated})
+	}
+	return buildEvent(ev, struct {
 		AuthorKind       string   `json:"author_kind"`
 		RecordCount      int      `json:"record_count"`
-		ItemIDs          []string `json:"item_ids"`
-		ItemIDsTruncated bool     `json:"item_ids_truncated,omitzero"`
-	}{authorKind, len(records), limited, truncated})
-}
-
-func newResidualAcceptedEvent(info api.Project, authorKind string, records []api.ResidualTriage, origin eventOrigin, actor string, at time.Time) (api.Event, error) {
-	_, limited, truncated := compactMemberIDs(residualTriageItemIDs(records))
-	return buildEvent(baseEvent(info, api.EventTaskChanged, api.EventTypeResidualAccepted, "residual", info.ID, origin, actor, at), struct {
-		AuthorKind       string   `json:"author_kind"`
-		AcceptedCount    int      `json:"accepted_count"`
 		ItemIDs          []string `json:"item_ids"`
 		ItemIDsTruncated bool     `json:"item_ids_truncated,omitzero"`
 	}{authorKind, len(records), limited, truncated})
@@ -434,11 +433,11 @@ func (p *project) stageResidualLedgerEvent(tx *board.Tx, scope receiptScope, ope
 	}
 	actor, now := scope.eventActor(fallbackActor), p.server.now()
 	if kind, ok := strings.CutPrefix(operation, "residual-triage-"); ok && kind != "" {
-		ev, err := newResidualTriagedEvent(p.info, kind, res.Records, scope.origin, actor, now)
+		ev, err := newResidualLedgerEvent(p.info, api.EventTypeResidualTriaged, kind, res.Records, false, scope.origin, actor, now)
 		return p.stageSingleEvent(tx, ev, err)
 	}
 	if kind, ok := strings.CutPrefix(operation, "residual-accept-"); ok && kind != "" && len(res.Records) > 0 {
-		ev, err := newResidualAcceptedEvent(p.info, kind, res.Records, scope.origin, actor, now)
+		ev, err := newResidualLedgerEvent(p.info, api.EventTypeResidualAccepted, kind, res.Records, true, scope.origin, actor, now)
 		return p.stageSingleEvent(tx, ev, err)
 	}
 	return nil

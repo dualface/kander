@@ -740,8 +740,14 @@ var workflowSites = []workflowSite{
 		},
 	}},
 
-	{"migrate.go", `importPreparedSource`, 29, 0, map[string][]string{
+	{"migrate.go", `importPreparedSource`, 30, 0, map[string][]string{
 		"import/stage": {
+			`!api.ValidProjectName(req.Project)`,
+			`req.Remote != "" && !api.SafeGitRemote(req.Remote)`,
+			`existsErr == nil`,
+			`!api.IsCode(existsErr, api.CodeNotFound)`,
+			`else`,
+			`lockedProj != p`,
 			`errors.As(err, &be) && be.Code == "board.transaction_pending"`,
 			`ctx.Err() != nil`,
 			`!uploaded`,

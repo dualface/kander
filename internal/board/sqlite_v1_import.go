@@ -30,6 +30,7 @@ type V1Card struct {
 	State          string
 	LegacyFile     bool
 	Spec           string
+	SpecRawBytes   int64
 	DefaultedSize  bool
 	Group          string
 	Revision       uint64
@@ -335,6 +336,7 @@ func buildV1Card(id, state string, legacyFile bool, raw []byte) (V1Card, error) 
 		State:         state,
 		LegacyFile:    legacyFile,
 		Spec:          spec,
+		SpecRawBytes:  int64(len(raw)),
 		DefaultedSize: defaultedFlag,
 		Group:         group,
 		Documents: map[string][]byte{

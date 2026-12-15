@@ -29,6 +29,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/fs"
 )
 
 func uploadTestBoard(t *testing.T, url string, req api.ImportRequest) (api.ImportResult, error) {
@@ -494,46 +495,280 @@ func TestUploadOldServerReportsUpgrade(t *testing.T) {
 	}
 }
 
+func bareV1Source(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "bare-v1")
+	for _, st := range board.States {
+		if err := os.MkdirAll(filepath.Join(root, st), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec := strings.Join([]string{
+		"# Bare card",
+		"",
+		"- TYPE: chore",
+		"- SIZE: small",
+		"- DIFFICULTY: standard",
+		"- RISK: low",
+		"- SCALE: S",
+		"- LANGUAGE: en",
+		"- TASK_GROUP:",
+		"- OWNER:",
+		"- RESULT:",
+		"",
+		"## GOAL",
+		"Verify zero-write snapshot acquisition.",
+		"",
+		"## EXPECTED_OUTCOME",
+		"Source stays untouched.",
+		"",
+		"## ACCEPTANCE_CRITERIA",
+		"- [ ] No .kander directory is created.",
+		"",
+		"## OUT_OF_SCOPE",
+		"- None.",
+		"",
+		"## DISCUSSION",
+		"",
+		"## IMPLEMENTATION",
+		"",
+		"## SUMMARY",
+		"",
+	}, "\n")
+	cardDir := filepath.Join(root, "backlog", "20261215-bare-card-task")
+	if err := os.MkdirAll(cardDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cardDir, "spec.md"), []byte(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func TestImportDoesNotModifyV1SourceAndRejectsPendingInSnapshot(t *testing.T) {
+	t.Run("uninitialized source never writes lock files", func(t *testing.T) {
+		source := bareV1Source(t)
+		pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-pending.json")
+		if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pendingBytes := []byte(`{"id":"op-pending","phase":"recording"}`)
+		if err := os.WriteFile(pendingPath, pendingBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		locksDir := filepath.Join(source, ".kander", "locks")
+		s, h := openTest(t, t.TempDir(), nil)
+		defer h.Close()
+		defer s.Close()
+
+		if _, err := s.Import("bare-local", "", source); err == nil {
+			t.Fatal("local import with pending op must fail closed")
+		}
+		if _, err := os.Stat(locksDir); !os.IsNotExist(err) {
+			t.Fatalf("local import must not create .kander/locks on source: %v", err)
+		}
+		if _, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "bare-upload", From: source}); err == nil {
+			t.Fatal("upload import with pending op must fail closed")
+		}
+		if _, err := os.Stat(locksDir); !os.IsNotExist(err) {
+			t.Fatalf("upload import must not create .kander/locks on source: %v", err)
+		}
+
+		if err := os.RemoveAll(filepath.Join(source, ".kander")); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := s.Import("bare-clean-local", "", source); err != nil || res.Tasks != 1 {
+			t.Fatalf("clean bare local import: %+v %v", res, err)
+		}
+		if _, err := os.Stat(filepath.Join(source, ".kander")); !os.IsNotExist(err) {
+			t.Fatalf("clean local import created .kander on source: %v", err)
+		}
+		if res, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "bare-clean-upload", From: source}); err != nil || res.Tasks != 1 {
+			t.Fatalf("clean bare upload import: %+v %v", res, err)
+		}
+		if _, err := os.Stat(filepath.Join(source, ".kander")); !os.IsNotExist(err) {
+			t.Fatalf("clean upload import created .kander on source: %v", err)
+		}
+	})
+
 	for _, phase := range []string{"recording", "prepared"} {
-		t.Run(phase, func(t *testing.T) {
+		t.Run("barrier_after_precheck_"+phase, func(t *testing.T) {
 			source := v1Board(t)
-			pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-pending.json")
-			if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			pendingBytes := []byte(`{"id":"op-pending","phase":"` + phase + `"}`)
-			if err := os.WriteFile(pendingPath, pendingBytes, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			_, beforeDigest, err := snapshotTree(source)
-			if err != nil {
-				t.Fatal(err)
-			}
+			lockPath := filepath.Join(source, ".kander", "locks", "board.lock")
+			pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-late.json")
+			pendingBytes := []byte(`{"id":"op-late","phase":"` + phase + `"}`)
 
 			s, h := openTest(t, t.TempDir(), nil)
 			defer h.Close()
 			defer s.Close()
 
-			if _, err := s.Import("demo-local", "", source); err == nil {
-				t.Fatalf("local import with %s pending op must fail closed", phase)
+			lockFile, err := fs.OpenExistingLockFile(source, lockPath)
+			if err != nil || lockFile == nil {
+				t.Fatalf("open board.lock: file=%v err=%v", lockFile, err)
 			}
-			if raw, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(raw, pendingBytes) {
-				t.Fatalf("local import must not modify or recover v1 pending file: err=%v raw=%q", err, raw)
-			}
-			if _, afterDigest, err := snapshotTree(source); err != nil || afterDigest != beforeDigest {
-				t.Fatalf("local import mutated v1 source tree: err=%v", err)
+			held, err := fs.LockExclusive(lockFile)
+			if err != nil {
+				_ = lockFile.Close()
+				t.Fatal(err)
 			}
 
-			if _, err := uploadTestBoard(t, h.URL, api.ImportRequest{Project: "demo-upload", From: source}); err == nil {
-				t.Fatalf("upload import with %s pending op must fail closed", phase)
+			passedPrecheck := make(chan struct{})
+			s.importFault = func(step string) error {
+				if step == "recovered" {
+					close(passedPrecheck)
+				}
+				return nil
+			}
+			localErr := make(chan error, 1)
+			go func() {
+				_, err := s.ImportWithProgress(t.Context(), "barrier-local", "", source, nil)
+				localErr <- err
+			}()
+			<-passedPrecheck
+			time.Sleep(30 * time.Millisecond)
+			if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
+				_ = held.Unlock()
+				_ = lockFile.Close()
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pendingPath, pendingBytes, 0o600); err != nil {
+				_ = held.Unlock()
+				_ = lockFile.Close()
+				t.Fatal(err)
+			}
+			if err := held.Unlock(); err != nil {
+				_ = lockFile.Close()
+				t.Fatal(err)
+			}
+			_ = lockFile.Close()
+			s.importFault = nil
+
+			if err := <-localErr; err == nil {
+				t.Fatalf("local import must reject %s pending op appearing after precheck", phase)
 			}
 			if raw, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(raw, pendingBytes) {
-				t.Fatalf("upload import must not modify or recover v1 pending file: err=%v raw=%q", err, raw)
+				t.Fatalf("local import mutated pending op: err=%v raw=%q", err, raw)
 			}
-			if _, afterDigest, err := snapshotTree(source); err != nil || afterDigest != beforeDigest {
-				t.Fatalf("upload import mutated v1 source tree: err=%v", err)
+
+			if err := os.Remove(pendingPath); err != nil {
+				t.Fatal(err)
+			}
+			lockFile2, err := fs.OpenExistingLockFile(source, lockPath)
+			if err != nil || lockFile2 == nil {
+				t.Fatalf("reopen board.lock: file=%v err=%v", lockFile2, err)
+			}
+			held2, err := fs.LockExclusive(lockFile2)
+			if err != nil {
+				_ = lockFile2.Close()
+				t.Fatal(err)
+			}
+			uploadLocked := make(chan struct{})
+			uploadErr := make(chan error, 1)
+			go func() {
+				var buf bytes.Buffer
+				uploadErr <- writeBoardUpload(t.Context(), &buf, api.ImportRequest{Project: "barrier-upload", From: source}, nil, func(p api.ImportProgress) {
+					if p.Phase == api.ImportPhaseLock {
+						select {
+						case <-uploadLocked:
+						default:
+							close(uploadLocked)
+						}
+					}
+				})
+			}()
+			<-uploadLocked
+			time.Sleep(30 * time.Millisecond)
+			if err := os.WriteFile(pendingPath, pendingBytes, 0o600); err != nil {
+				_ = held2.Unlock()
+				_ = lockFile2.Close()
+				t.Fatal(err)
+			}
+			if err := held2.Unlock(); err != nil {
+				_ = lockFile2.Close()
+				t.Fatal(err)
+			}
+			_ = lockFile2.Close()
+
+			if err := <-uploadErr; err == nil {
+				t.Fatalf("upload import must reject %s pending op appearing after lock phase began", phase)
+			}
+			if raw, err := os.ReadFile(pendingPath); err != nil || !bytes.Equal(raw, pendingBytes) {
+				t.Fatalf("upload import mutated pending op: err=%v raw=%q", err, raw)
 			}
 		})
 	}
+}
+
+func TestImportRejectionDoesNotPersistProjectOrBinding(t *testing.T) {
+	t.Run("new_project_local_and_loopback", func(t *testing.T) {
+		source := v1Board(t)
+		pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-block.json")
+		if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pendingPath, []byte(`{"id":"op-block","phase":"recording"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, h := openTest(t, t.TempDir(), nil)
+		defer h.Close()
+		defer s.Close()
+
+		if _, err := s.Import("new-local", "git@example.invalid:first.git", source); err == nil {
+			t.Fatal("expected pending source rejection for new local project")
+		}
+		if _, err := s.projectByName("new-local"); !api.IsCode(err, api.CodeNotFound) {
+			t.Fatalf("rejected import persisted new project: %v", err)
+		}
+		if projects, err := readRegistry(s.data); err != nil || len(projects) != 0 {
+			t.Fatalf("rejected import wrote projects.json: %+v err=%v", projects, err)
+		}
+
+		if _, err := onlineImport(t, s, h.URL, api.ImportRequest{Project: "new-loopback", Remote: "git@example.invalid:first.git", From: source}); err == nil {
+			t.Fatal("expected pending source rejection for loopback import")
+		}
+		if _, err := s.projectByName("new-loopback"); !api.IsCode(err, api.CodeNotFound) {
+			t.Fatalf("rejected loopback import persisted new project: %v", err)
+		}
+
+		if err := os.Remove(pendingPath); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Import("new-local", "git@example.invalid:second.git", source)
+		if err != nil || res.Project.Remote != "git@example.invalid:second.git" || res.Tasks != 2 {
+			t.Fatalf("retry with different origin after fixing source must succeed: %+v err=%v", res, err)
+		}
+	})
+
+	t.Run("existing_unbound_project_keeps_unbound_remote", func(t *testing.T) {
+		source := v1Board(t)
+		pendingPath := filepath.Join(source, ".kander", "operations", "pending", "op-block.json")
+		if err := os.MkdirAll(filepath.Dir(pendingPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pendingPath, []byte(`{"id":"op-block","phase":"prepared"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, h := openTest(t, t.TempDir(), nil)
+		defer h.Close()
+		defer s.Close()
+
+		if _, _, err := s.register(api.RegisterProject{Name: "unbound"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Import("unbound", "git@example.invalid:first.git", source); err == nil {
+			t.Fatal("expected pending source rejection for existing unbound project")
+		}
+		info, err := s.projectByName("unbound")
+		if err != nil || info.Remote != "" {
+			t.Fatalf("rejected import persisted first binding: info=%+v err=%v", info, err)
+		}
+
+		if err := os.Remove(pendingPath); err != nil {
+			t.Fatal(err)
+		}
+		res, err := s.Import("unbound", "git@example.invalid:second.git", source)
+		if err != nil || res.Project.Remote != "git@example.invalid:second.git" || res.Tasks != 2 {
+			t.Fatalf("retry with different origin on unbound project must succeed: %+v err=%v", res, err)
+		}
+	})
 }
