@@ -1,0 +1,401 @@
+package hooks
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dualface/kander/v2/api"
+)
+
+func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	dbPath := filepath.Join(t.TempDir(), DispatchDBName)
+	store, err := OpenStore(dbPath, clock)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("dispatch.sqlite mode = %04o, want 0600", perm)
+		}
+	}
+
+	// EnsureCursorTail initializes once and preserves existing cursor.
+	cur, created, err := store.EnsureCursorTail(ctx, "local", "hook-a", "ep1", 25)
+	if err != nil || !created || cur.LastSeq != 25 || cur.Epoch != "ep1" {
+		t.Fatalf("EnsureCursorTail first = (%+v, created=%v, err=%v)", cur, created, err)
+	}
+	cur2, created2, err := store.EnsureCursorTail(ctx, "local", "hook-a", "ep1", 99)
+	if err != nil || created2 || cur2.LastSeq != 25 {
+		t.Fatalf("EnsureCursorTail second = (%+v, created=%v, err=%v)", cur2, created2, err)
+	}
+
+	ev1 := api.Event{EventID: "ep1:26", Seq: 26, Type: api.EventTypeTaskMoved, ProjectID: "p-1", State: "review", At: now}
+	ev2 := api.Event{EventID: "ep1:27", Seq: 27, Type: api.EventTypeTaskMoved, ProjectID: "p-1", State: "done", At: now}
+
+	// Idempotent IngestBatch.
+	inserted, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"hook-a": 27, "exec-a": 27}, []IngestEntry{
+		{HookName: "hook-a", Event: ev1, MaxAttempts: 5},
+		{HookName: "exec-a", Event: ev2, MaxAttempts: 1},
+	})
+	if err != nil || inserted != 2 {
+		t.Fatalf("IngestBatch first = (%d, %v), want (2, nil)", inserted, err)
+	}
+	insertedAgain, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"hook-a": 27, "exec-a": 27}, []IngestEntry{
+		{HookName: "hook-a", Event: ev1, MaxAttempts: 5},
+		{HookName: "exec-a", Event: ev2, MaxAttempts: 1},
+	})
+	if err != nil || insertedAgain != 0 {
+		t.Fatalf("IngestBatch duplicate = (%d, %v), want (0, nil)", insertedAgain, err)
+	}
+
+	// Claim both rows so they are left in status='running', simulating a crash.
+	claimed, err := store.ClaimDue(ctx, ClaimDueOptions{Limit: 10, Now: now})
+	if err != nil || len(claimed) != 2 {
+		t.Fatalf("ClaimDue = (%d, %v), want 2", len(claimed), err)
+	}
+
+	// RecoverInterrupted marks max_attempts==1 exec row dead and retryable webhook row retry_wait.
+	deadCount, retryCount, err := store.RecoverInterrupted(ctx)
+	if err != nil || deadCount != 1 || retryCount != 1 {
+		t.Fatalf("RecoverInterrupted = (dead=%d, retry=%d, err=%v), want (1, 1, nil)", deadCount, retryCount, err)
+	}
+	list, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", Limit: 10})
+	if err != nil || len(list) != 2 {
+		t.Fatalf("ListDeliveries = (%d, %v)", len(list), err)
+	}
+	byHook := map[string]Delivery{}
+	for _, d := range list {
+		byHook[d.HookName] = d
+	}
+	if byHook["exec-a"].Status != DeliveryStatusDead || byHook["exec-a"].LastError != interruptedExitError {
+		t.Fatalf("exec-a after recovery = %+v, want dead with interrupted error", byHook["exec-a"])
+	}
+	if byHook["hook-a"].Status != DeliveryStatusRetryWait || byHook["hook-a"].LastError != interruptedExitError {
+		t.Fatalf("hook-a after recovery = %+v, want retry_wait with interrupted error", byHook["hook-a"])
+	}
+
+	// Complete hook-a delivery, then EnqueueReplay for the same ev1 twice under a fixed clock.
+	if err := store.MarkSucceeded(ctx, byHook["hook-a"].ID, 200); err != nil {
+		t.Fatal(err)
+	}
+	replayIDs1, err := store.EnqueueReplay(ctx, "local", "hook-a", []api.Event{ev1}, 5)
+	if err != nil || len(replayIDs1) != 1 {
+		t.Fatalf("EnqueueReplay #1 = (%v, %v)", replayIDs1, err)
+	}
+	replayIDs2, err := store.EnqueueReplay(ctx, "local", "hook-a", []api.Event{ev1}, 5)
+	if err != nil || len(replayIDs2) != 1 || replayIDs2[0] == replayIDs1[0] {
+		t.Fatalf("EnqueueReplay #2 = (%v, %v)", replayIDs2, err)
+	}
+
+	hookADels, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "hook-a", Limit: 10})
+	if err != nil || len(hookADels) != 3 {
+		t.Fatalf("hook-a deliveries = %d (err=%v), want 3", len(hookADels), err)
+	}
+	for _, d := range hookADels {
+		if d.EventID != ev1.EventID {
+			t.Fatalf("replayed delivery polluted event_id: got %q, want %q", d.EventID, ev1.EventID)
+		}
+		if d.ID == replayIDs1[0] || d.ID == replayIDs2[0] {
+			if !strings.HasPrefix(d.DedupeKey, "replay:") || !strings.HasSuffix(d.DedupeKey, ":"+ev1.EventID) {
+				t.Fatalf("unexpected replay dedupe_key %q", d.DedupeKey)
+			}
+		}
+	}
+
+	// RequeueDeliveries resets dead exec-a delivery to pending with attempts=0.
+	requeued, err := store.RequeueDeliveries(ctx, RequeueRequest{ServerKey: "local", HookName: "exec-a", Dead: true})
+	if err != nil || len(requeued) != 1 || requeued[0] != byHook["exec-a"].ID {
+		t.Fatalf("RequeueDeliveries = (%v, %v)", requeued, err)
+	}
+	execDels, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "exec-a"})
+	if err != nil || len(execDels) != 1 || execDels[0].Status != DeliveryStatusPending || execDels[0].Attempts != 0 {
+		t.Fatalf("exec-a after requeue = %+v", execDels)
+	}
+
+	// RecordCursorReset increments reset_count and stamps last_reset_at.
+	now = now.Add(time.Minute)
+	resetCur, err := store.RecordCursorReset(ctx, "local", "hook-a", "ep2", 5)
+	if err != nil || resetCur.Epoch != "ep2" || resetCur.LastSeq != 5 || resetCur.ResetCount != 1 || !resetCur.LastResetAt.Equal(now) {
+		t.Fatalf("RecordCursorReset = (%+v, %v)", resetCur, err)
+	}
+}
+
+func TestStoreMinPinnedSeqStalenessCap(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	store, err := OpenStore(filepath.Join(t.TempDir(), DispatchDBName), clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Stale hook at seq=10 written 8 days ago.
+	now = time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	if _, _, err := store.EnsureCursorTail(ctx, "local", "stale-hook", "ep1", 10); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh hooks at seq=50 and seq=30 written within 7d.
+	now = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if _, _, err := store.EnsureCursorTail(ctx, "local", "fresh-a", "ep1", 50); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.EnsureCursorTail(ctx, "local", "fresh-b", "ep1", 30); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.EnsureCursorTail(ctx, "local", "disabled-hook", "ep1", 5); err != nil {
+		t.Fatal(err)
+	}
+
+	checkNow := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	minSeq, err := store.MinPinnedSeq(ctx, "local", "ep1", []string{"stale-hook", "fresh-a", "fresh-b"}, checkNow, DefaultPinMaxAge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// stale-hook (>7d) and disabled-hook (not in activeHooks) are ignored -> min is fresh-b (30).
+	if minSeq != 30 {
+		t.Fatalf("MinPinnedSeq = %d, want 30", minSeq)
+	}
+
+	// After advancing past 7d for all cursors, MinPinnedSeq returns 0.
+	minAfterExpiry, err := store.MinPinnedSeq(ctx, "local", "ep1", []string{"stale-hook", "fresh-a", "fresh-b"}, checkNow.Add(8*24*time.Hour), DefaultPinMaxAge)
+	if err != nil || minAfterExpiry != 0 {
+		t.Fatalf("MinPinnedSeq after expiry = (%d, %v), want (0, nil)", minAfterExpiry, err)
+	}
+}
+
+func TestStorePruneRetentionAndBatching(t *testing.T) {
+	ctx := t.Context()
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	now := base
+	store, err := OpenStore(filepath.Join(t.TempDir(), DispatchDBName), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Insert 10 old succeeded (>7d), 5 recent succeeded (cap=3 -> 2 pruned),
+	// 4 old dead (>30d), 4 recent dead (cap=2 -> 2 pruned), and 1 pending (never pruned).
+	enqueueAndMark := func(seq uint64, at time.Time, status string) {
+		now = at
+		ev := api.Event{EventID: fmt.Sprintf("ep1:%d", seq), Seq: seq, Type: api.EventTypeTaskMoved, At: at}
+		if _, err := store.IngestBatch(ctx, "local", "ep1", nil, []IngestEntry{{HookName: "h", Event: ev, MaxAttempts: 1}}); err != nil {
+			t.Fatal(err)
+		}
+		if status == DeliveryStatusPending {
+			return
+		}
+		claimed, err := store.ClaimDue(ctx, ClaimDueOptions{Limit: 1, Now: at})
+		if err != nil || len(claimed) != 1 {
+			t.Fatalf("claim seq %d: %v (%d)", seq, err, len(claimed))
+		}
+		if status == DeliveryStatusSucceeded {
+			if err := store.MarkSucceeded(ctx, claimed[0].ID, 200); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := store.MarkDead(ctx, claimed[0].ID, 500, "err"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	pruneNow := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	var seq uint64 = 1
+	for range 10 {
+		enqueueAndMark(seq, pruneNow.Add(-10*24*time.Hour), DeliveryStatusSucceeded)
+		seq++
+	}
+	for range 5 {
+		enqueueAndMark(seq, pruneNow.Add(-24*time.Hour), DeliveryStatusSucceeded)
+		seq++
+	}
+	for range 4 {
+		enqueueAndMark(seq, pruneNow.Add(-40*24*time.Hour), DeliveryStatusDead)
+		seq++
+	}
+	for range 4 {
+		enqueueAndMark(seq, pruneNow.Add(-5*24*time.Hour), DeliveryStatusDead)
+		seq++
+	}
+	enqueueAndMark(seq, pruneNow.Add(-60*24*time.Hour), DeliveryStatusPending)
+
+	res, err := store.Prune(ctx, PruneOptions{
+		Now:              pruneNow,
+		SucceededMaxAge:  7 * 24 * time.Hour,
+		SucceededMaxRows: 3,
+		DeadMaxAge:       30 * 24 * time.Hour,
+		DeadMaxRows:      2,
+		BatchSize:        2, // exercise multi-batch deletion
+	})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if res.SucceededDeleted != 12 || res.DeadDeleted != 6 {
+		t.Fatalf("Prune = %+v, want SucceededDeleted=12 DeadDeleted=6", res)
+	}
+	counts, err := store.CountDeliveriesByHook(ctx, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := counts["h"]
+	if c.Succeeded != 3 || c.Dead != 2 || c.Pending != 1 {
+		t.Fatalf("remaining counts = %+v, want Succeeded=3 Dead=2 Pending=1", c)
+	}
+}
+
+func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
+	ctx := t.Context()
+
+	// Missing directory / missing DB returns Exists=false and creates nothing.
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	missingDB := filepath.Join(missingDir, DispatchDBName)
+	snap, err := InspectReadOnly(ctx, missingDB, InspectOptions{})
+	if err != nil || snap.Exists {
+		t.Fatalf("InspectReadOnly missing = (%+v, %v), want Exists=false, nil", snap, err)
+	}
+	if _, statErr := os.Stat(missingDir); !os.IsNotExist(statErr) {
+		t.Fatalf("InspectReadOnly created missing directory: %v", statErr)
+	}
+
+	// Create and cleanly close a WAL database.
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, DispatchDBName)
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	store, err := OpenStore(dbPath, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.EnsureCursorTail(ctx, "local", "h1", "ep1", 42); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"h1": 43}, []IngestEntry{{
+		HookName: "h1",
+		Event:    api.Event{EventID: "ep1:43", Seq: 43, Type: api.EventTypeTaskMoved, At: now},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Record exact directory entries and DB file bytes before InspectReadOnly.
+	beforeBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeEntries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err = InspectReadOnly(ctx, dbPath, InspectOptions{ServerKey: "local"})
+	if err != nil || !snap.Exists || len(snap.Cursors) != 1 || snap.Cursors[0].LastSeq != 43 || len(snap.Deliveries) != 1 {
+		t.Fatalf("InspectReadOnly closed WAL = (%+v, %v)", snap, err)
+	}
+
+	afterBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterEntries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatal("InspectReadOnly modified dispatch.sqlite bytes")
+	}
+	if len(beforeEntries) != len(afterEntries) {
+		t.Fatalf("InspectReadOnly changed directory entries: before=%d after=%d", len(beforeEntries), len(afterEntries))
+	}
+	if _, err := os.Stat(dbPath + "-shm"); !os.IsNotExist(err) {
+		t.Fatal("InspectReadOnly created dispatch.sqlite-shm")
+	}
+
+	// On Unix, verify InspectReadOnly also succeeds on a 0500 read-only directory.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		roSnap, roErr := InspectReadOnly(ctx, dbPath, InspectOptions{ServerKey: "local"})
+		_ = os.Chmod(dir, 0o700)
+		if roErr != nil || !roSnap.Exists || len(roSnap.Deliveries) != 1 {
+			t.Fatalf("InspectReadOnly on 0500 dir = (%+v, %v)", roSnap, roErr)
+		}
+
+		// Symlink dispatch.sqlite must be rejected by OpenStore and InspectReadOnly.
+		symDir := t.TempDir()
+		symDB := filepath.Join(symDir, DispatchDBName)
+		if err := os.Symlink(dbPath, symDB); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenStore(symDB, nil); err == nil {
+			t.Fatal("OpenStore accepted symlink dispatch.sqlite")
+		}
+		if _, err := InspectReadOnly(ctx, symDB, InspectOptions{}); err == nil {
+			t.Fatal("InspectReadOnly accepted symlink dispatch.sqlite")
+		}
+	}
+
+	// Unsupported schema_version fails fast with ErrUnsupportedSchema.
+	badSchemaPath := filepath.Join(t.TempDir(), DispatchDBName)
+	badStore, err := OpenStore(badSchemaPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := badStore.writer.ExecContext(ctx, "UPDATE dispatch_meta SET schema_version = 99 WHERE id = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := badStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStore(badSchemaPath, nil); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("OpenStore schema 99 err = %v, want ErrUnsupportedSchema", err)
+	}
+
+	// Corrupt DB fails fast on OpenStore without overwriting, and ResetCorrupt backs up + rebuilds.
+	corruptBytes := []byte("not a valid sqlite database file at all")
+	if err := os.WriteFile(dbPath, corruptBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStore(dbPath, nil); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("OpenStore corrupt err = %v, want ErrCorrupt", err)
+	}
+	stillCorrupt, _ := os.ReadFile(dbPath)
+	if !bytes.Equal(stillCorrupt, corruptBytes) {
+		t.Fatal("OpenStore modified corrupt file instead of failing fast")
+	}
+
+	backupPath, err := ResetCorrupt(dbPath, now)
+	if err != nil || backupPath == "" {
+		t.Fatalf("ResetCorrupt = (%q, %v)", backupPath, err)
+	}
+	backedUp, err := os.ReadFile(backupPath)
+	if err != nil || !bytes.Equal(backedUp, corruptBytes) {
+		t.Fatalf("backup file mismatch: err=%v", err)
+	}
+	reopened, err := OpenStore(dbPath, nil)
+	if err != nil {
+		t.Fatalf("OpenStore after ResetCorrupt: %v", err)
+	}
+	_ = reopened.Close()
+}
