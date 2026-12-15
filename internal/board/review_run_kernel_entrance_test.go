@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/statemachine/reviewrun"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // runStates is the kernel state of one run as each member sees it, with the
@@ -15,9 +16,7 @@ import (
 func runStates(t *testing.T, root, runID string, ids []string) map[string]reviewrun.State {
 	t.Helper()
 	run, exists, err := LookupReviewRun(root, runID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	states := map[string]reviewrun.State{}
 	err = WithTransaction(root, reviewScope(nil, true), func(tx *Transaction) error {
 		for _, id := range ids {
@@ -32,9 +31,7 @@ func runStates(t *testing.T, root, runID string, ids []string) map[string]review
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return states
 }
 
@@ -44,9 +41,7 @@ func runStates(t *testing.T, root, runID string, ids []string) map[string]review
 func refineRun(t *testing.T, root, runID string, ids []string, events map[string]reviewrun.Event, action func() error) {
 	t.Helper()
 	before := runStates(t, root, runID, ids)
-	if err := action(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, action())
 	after := runStates(t, root, runID, ids)
 	for _, id := range ids {
 		want, ok := reviewrun.Step(before[id], events[id], reviewrun.Params{})
@@ -64,17 +59,13 @@ func refineRun(t *testing.T, root, runID string, ids []string, events map[string
 func refuseRun(t *testing.T, root, runID string, ids []string, event reviewrun.Event, action func() error) {
 	t.Helper()
 	before := runStates(t, root, runID, ids)
-	if err := action(); err == nil {
-		t.Fatal("the entrance accepted a request the kernel refuses")
-	}
+	testassert.Err(t, action(), "the entrance accepted a request the kernel refuses")
 	for _, id := range ids {
 		if next, ok := reviewrun.Step(before[id], event, reviewrun.Params{}); ok || next != before[id] {
 			t.Fatalf("%s: the kernel accepts %+v on %+v", id, event, before[id])
 		}
 	}
-	if after := runStates(t, root, runID, ids); !reflect.DeepEqual(after, before) {
-		t.Fatalf("a refused entrance changed the run: %+v -> %+v", before, after)
-	}
+	testassert.DeepEq(t, runStates(t, root, runID, ids), before, "a refused entrance changed the run")
 }
 
 func allMembers(ids []string, e reviewrun.Event) map[string]reviewrun.Event {
@@ -194,9 +185,7 @@ func TestReviewRunStructuredReportFailureRefinesKernel(t *testing.T) {
 	gatePlan(t, root, ids, archiveRequirements())
 	input := archiveInput(ids, "bad-run", "PMQA")
 	input.FindingsSchema = 1
-	if _, _, err := PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, input, nil, nil, archiveOriginals(), "test")))
 	invalid := okFinalize()
 	invalid.Invalid = true
 	refineRun(t, root, "bad-run", ids, allMembers(ids, invalid), func() error {
@@ -206,9 +195,7 @@ func TestReviewRunStructuredReportFailureRefinesKernel(t *testing.T) {
 		}
 		run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 		run, err = FinalizeReviewRun(root, run, []byte("not a structured report"))
-		if err == nil && (run.ExecutionStatus != "failed" || run.ExitCode != 1) {
-			t.Fatalf("%+v", run)
-		}
+		testassert.False(t, err == nil && (run.ExecutionStatus != "failed" || run.ExitCode != 1), "%+v", run)
 		return err
 	})
 }
@@ -220,9 +207,7 @@ func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{gateCard(t, root, "pub-kernel-stays"), gateCard(t, root, "pub-kernel-leaves")}
 	gatePlan(t, root, ids, archiveRequirements())
-	if _, _, err := PrepareReviewRun(root, archiveInput(ids, "pub-kernel", "PMQA"), nil, nil, archiveOriginals(), "test"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput(ids, "pub-kernel", "PMQA"), nil, nil, archiveOriginals(), "test")))
 	stageFacts := reviewrun.Stage{SameInput: true, GroupOk: true, MemberOk: true, Integrity: true}
 	refuseRun(t, root, "pub-kernel", ids, stageFacts, func() error {
 		_, _, err := PublishReviewRun(root, "pub-kernel")
@@ -233,9 +218,7 @@ func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 		return err
 	})
 	run, err := ReadReviewRun(root, "pub-kernel")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 	if _, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
 		t.Fatal(err)
@@ -247,15 +230,11 @@ func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 	}
 	refineRun(t, root, "pub-kernel", ids, events, func() error {
 		_, failures, err := PublishReviewRun(root, "pub-kernel")
-		if len(failures) > 0 {
-			t.Fatal(failures)
-		}
+		testassert.False(t, len(failures) > 0, failures)
 		return err
 	})
 	states := runStates(t, root, "pub-kernel", ids)
-	if !states[ids[0]].Published || states[ids[0]].Skipped || !states[ids[1]].Published || !states[ids[1]].Skipped {
-		t.Fatalf("%+v", states)
-	}
+	testassert.False(t, !states[ids[0]].Published || states[ids[0]].Skipped || !states[ids[1]].Published || !states[ids[1]].Skipped, "%+v", states)
 	// A published member is frozen: another publication verifies and a skipped
 	// member passes, in both entrances.
 	again := map[string]reviewrun.Event{
@@ -264,18 +243,14 @@ func TestReviewRunPublicationRefinesKernel(t *testing.T) {
 	}
 	refineRun(t, root, "pub-kernel", ids, again, func() error {
 		_, failures, err := PublishReviewRun(root, "pub-kernel")
-		if len(failures) > 0 {
-			t.Fatal(failures)
-		}
+		testassert.False(t, len(failures) > 0, failures)
 		return err
 	})
 	refineRun(t, root, "pub-kernel", ids, again, func() error {
 		_, err := PublishReviewRunAtomic(root, "pub-kernel")
 		return err
 	})
-	if err := ReviewPublicationComplete(root, "pub-kernel"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ReviewPublicationComplete(root, "pub-kernel"))
 }
 
 // The atomic publication is the first publication of a finalized run: every
@@ -285,13 +260,9 @@ func TestReviewRunAtomicPublicationRefinesKernel(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{gateCard(t, root, "atomic-kernel-stays"), gateCard(t, root, "atomic-kernel-leaves")}
 	gatePlan(t, root, ids, archiveRequirements())
-	if _, _, err := PrepareReviewRun(root, archiveInput(ids, "atomic-kernel", "PMQA"), nil, nil, archiveOriginals(), "test"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput(ids, "atomic-kernel", "PMQA"), nil, nil, archiveOriginals(), "test")))
 	run, err := ReadReviewRun(root, "atomic-kernel")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	run.LaunchStatus, run.ExecutionStatus = "started", "ok"
 	if _, err = FinalizeReviewRun(root, run, structuredReport(emptyFindings())); err != nil {
 		t.Fatal(err)
@@ -305,9 +276,7 @@ func TestReviewRunAtomicPublicationRefinesKernel(t *testing.T) {
 		_, err := PublishReviewRunAtomic(root, "atomic-kernel")
 		return err
 	})
-	if err = ReviewPublicationComplete(root, "atomic-kernel"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ReviewPublicationComplete(root, "atomic-kernel"))
 }
 
 // The uploaded finalization of a service run shares the transaction of the
@@ -317,9 +286,7 @@ func TestFinalizeUploadedReviewAndOriginalsRefineKernel(t *testing.T) {
 	root := tempBoard(t)
 	ids := []string{gateCard(t, root, "upload-kernel")}
 	gatePlan(t, root, ids, archiveRequirements())
-	if _, _, err := PrepareReviewRun(root, archiveInput(ids, "upload-kernel", "PMQA"), nil, nil, archiveOriginals(), "test"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf3(PrepareReviewRun(root, archiveInput(ids, "upload-kernel", "PMQA"), nil, nil, archiveOriginals(), "test")))
 	read := func() error { _, err := ReadReviewOriginal(root, "upload-kernel", "report.md"); return err }
 	// The refusal is the finalization guard, not a missing hash: without the guard
 	// the same call fails with os.ErrNotExist, so the error text names the guard.
@@ -327,12 +294,8 @@ func TestFinalizeUploadedReviewAndOriginalsRefineKernel(t *testing.T) {
 	if err := read(); err == nil || !strings.Contains(err.Error(), "run not finalized") || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("an original of a run that is not finalized: %v", err)
 	}
-	if reviewrun.Final(before[ids[0]], reviewrun.Params{}) {
-		t.Fatal("the kernel reads the originals of a run that is not finalized")
-	}
-	if after := runStates(t, root, "upload-kernel", ids); !reflect.DeepEqual(after, before) {
-		t.Fatalf("a refused read changed the run: %+v -> %+v", before, after)
-	}
+	testassert.False(t, reviewrun.Final(before[ids[0]], reviewrun.Params{}), "the kernel reads the originals of a run that is not finalized")
+	testassert.DeepEq(t, runStates(t, root, "upload-kernel", ids), before, "a refused read changed the run")
 	files := map[string][]byte{"output.raw": []byte("raw"), "stdout.log": []byte("out"), "error.log": []byte("err")}
 	upload := func() error {
 		run, err := ReadReviewRun(root, "upload-kernel")
@@ -345,12 +308,8 @@ func TestFinalizeUploadedReviewAndOriginalsRefineKernel(t *testing.T) {
 	}
 	refineRun(t, root, "upload-kernel", ids, allMembers(ids, okFinalize()), upload)
 	refuseRun(t, root, "upload-kernel", ids, okFinalize(), upload)
-	if err := read(); err != nil {
-		t.Fatal(err)
-	}
-	if !reviewrun.Final(runStates(t, root, "upload-kernel", ids)[ids[0]], reviewrun.Params{}) {
-		t.Fatal("the kernel refuses to read the originals of a finalized run")
-	}
+	testassert.NoErr(t, read())
+	testassert.True(t, reviewrun.Final(runStates(t, root, "upload-kernel", ids)[ids[0]], reviewrun.Params{}), "the kernel refuses to read the originals of a finalized run")
 }
 
 // UpdateReviewRun and FinalizeReviewRun refuse any attempt to forge protected
@@ -362,18 +321,12 @@ func TestReviewRunEntrancesRefuseForgedProtectedFields(t *testing.T) {
 	ids := []string{gateCard(t, root, "run-kernel-forged")}
 	gatePlan(t, root, ids, archiveRequirements())
 	initial, _, err := PrepareReviewRun(root, archiveInput(ids, "forged-run", "PMQA"), nil, nil, archiveOriginals(), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	assertUnchanged := func(label string, beforeStates map[string]reviewrun.State, beforeRun ReviewRun) {
 		t.Helper()
 		got, err := ReadReviewRun(root, "forged-run")
-		if err != nil {
-			t.Fatalf("%s: read run: %v", label, err)
-		}
-		if !reflect.DeepEqual(got, beforeRun) {
-			t.Fatalf("%s: persisted run changed:\n got: %+v\nwant: %+v", label, got, beforeRun)
-		}
+		testassert.NoErr(t, err, "%s: read run", label)
+		testassert.DeepEq(t, got, beforeRun, "%s: persisted run changed:\n got: %+v\nwant: %+v", label, got, beforeRun)
 		if afterStates := runStates(t, root, "forged-run", ids); !reflect.DeepEqual(afterStates, beforeStates) {
 			t.Fatalf("%s: projection changed: %+v -> %+v", label, beforeStates, afterStates)
 		}
@@ -403,16 +356,12 @@ func TestReviewRunEntrancesRefuseForgedProtectedFields(t *testing.T) {
 	for _, tc := range updateMutations {
 		t.Run("update/"+tc.name, func(t *testing.T) {
 			beforeRun, err := ReadReviewRun(root, "forged-run")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			beforeStates := runStates(t, root, "forged-run", ids)
 			candidate := beforeRun
 			candidate.Phase, candidate.LaunchStatus = "launching", "unknown"
 			tc.mutate(&candidate)
-			if err := UpdateReviewRun(root, candidate); err == nil {
-				t.Fatalf("UpdateReviewRun accepted forged %s", tc.name)
-			}
+			testassert.Err(t, UpdateReviewRun(root, candidate), "UpdateReviewRun accepted forged %s", tc.name)
 			assertUnchanged("update/"+tc.name, beforeStates, beforeRun)
 		})
 	}
@@ -436,16 +385,12 @@ func TestReviewRunEntrancesRefuseForgedProtectedFields(t *testing.T) {
 	for _, tc := range finalizeMutations {
 		t.Run("finalize/"+tc.name, func(t *testing.T) {
 			beforeRun, err := ReadReviewRun(root, "forged-run")
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			beforeStates := runStates(t, root, "forged-run", ids)
 			candidate := beforeRun
 			candidate.LaunchStatus, candidate.ExecutionStatus = "started", "ok"
 			tc.mutate(&candidate)
-			if _, err := FinalizeReviewRun(root, candidate, []byte("PASS\n")); err == nil {
-				t.Fatalf("FinalizeReviewRun accepted forged %s", tc.name)
-			}
+			testassert.Err(t, testassert.ErrOf(FinalizeReviewRun(root, candidate, []byte("PASS\n"))), "FinalizeReviewRun accepted forged %s", tc.name)
 			assertUnchanged("finalize/"+tc.name, beforeStates, beforeRun)
 		})
 	}
@@ -462,19 +407,11 @@ func TestReviewRunEntrancesRefuseForgedProtectedFields(t *testing.T) {
 
 	// Legitimate update and finalization still succeed with untouched protected fields.
 	clean, err := ReadReviewRun(root, "forged-run")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	clean.Phase, clean.LaunchStatus = "running", "started"
-	if err := UpdateReviewRun(root, clean); err != nil {
-		t.Fatalf("legitimate UpdateReviewRun failed: %v", err)
-	}
+	testassert.NoErr(t, UpdateReviewRun(root, clean), "legitimate UpdateReviewRun")
 	clean.ExecutionStatus = "ok"
 	finalized, err := FinalizeReviewRun(root, clean, []byte("PASS\n"))
-	if err != nil {
-		t.Fatalf("legitimate FinalizeReviewRun failed: %v", err)
-	}
-	if finalized.Phase != "finalized" || len(finalized.Hashes) == 0 || len(finalized.Published) != 0 || len(finalized.SkippedMembers) != 0 || finalized.Abandonment != nil || !reflect.DeepEqual(finalized.MemberCycles, initial.MemberCycles) {
-		t.Fatalf("unexpected finalized run: %+v", finalized)
-	}
+	testassert.NoErr(t, err, "legitimate FinalizeReviewRun")
+	testassert.False(t, finalized.Phase != "finalized" || len(finalized.Hashes) == 0 || len(finalized.Published) != 0 || len(finalized.SkippedMembers) != 0 || finalized.Abandonment != nil || !reflect.DeepEqual(finalized.MemberCycles, initial.MemberCycles), "unexpected finalized run: %+v", finalized)
 }

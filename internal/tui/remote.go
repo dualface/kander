@@ -24,7 +24,6 @@ func attachRemoteBoard(app *App, session *remote.Session) {
 	}}
 	app.attachPolicy(session)
 	app.boardRoot = session.Location("")
-	app.missingBoard = false
 	app.GetBoardCtx = func(ctx context.Context) (BoardPayload, error) { return session.ListView(ctx, true) }
 	app.GetBoard = func() (BoardPayload, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

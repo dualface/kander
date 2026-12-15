@@ -8,15 +8,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 	"time"
 
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/cli"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/install"
-	"github.com/dualface/kander/v2/internal/issue"
-	"github.com/dualface/kander/v2/internal/launch"
 	"github.com/dualface/kander/v2/internal/menu"
 	"github.com/dualface/kander/v2/internal/remote"
 )
@@ -198,110 +194,6 @@ func Run() int {
 		return fail(err)
 	}
 	return 0
-}
-
-// attachBoard binds every board-backed TUI operation to root. An empty root
-// keeps the empty-board welcome and offers kander init from chat, import, and
-// takeover. A successful init calls this again with the created path.
-func attachBoard(app *App, root string) {
-	app.boardRoot = strings.TrimSpace(root)
-	app.missingBoard = app.boardRoot == ""
-	if app.summaries != nil {
-		app.summaries.Close()
-		app.summaries = nil
-	}
-	app.GetBoard = func() (BoardPayload, error) {
-		if app.boardRoot == "" {
-			return BoardPayload{}, nil
-		}
-		return loadBoardPayload(app.boardRoot)
-	}
-	app.GetBoardCtx = func(ctx context.Context) (BoardPayload, error) {
-		if app.boardRoot == "" {
-			return BoardPayload{}, nil
-		}
-		return board.BoardPayloadContext(ctx, app.boardRoot)
-	}
-	if app.boardRoot != "" {
-		index, err := board.NewSummaryIndex(app.boardRoot, board.StrongInterval(app.RefreshSecs))
-		if err == nil {
-			app.summaries = index
-			app.GetBoard = func() (BoardPayload, error) {
-				return index.View(context.Background())
-			}
-			app.GetBoardCtx = index.View
-		}
-	}
-	app.GetTask = func(id string) (Task, error) {
-		if app.boardRoot == "" {
-			return Task{}, fmt.Errorf("%s", t("board.board_directory_not_found_run_inside_a_project_or"))
-		}
-		return loadTaskPayload(app.boardRoot, id)
-	}
-	app.GetTaskCtx = func(ctx context.Context, id string) (Task, error) {
-		if app.boardRoot == "" {
-			return Task{}, fmt.Errorf("%s", t("board.board_directory_not_found_run_inside_a_project_or"))
-		}
-		return board.TaskPayloadContext(ctx, app.boardRoot, id)
-	}
-	app.ImportIssue = func(ctx context.Context, repository issue.Repository, number int, options issue.ImportOptions) (issue.ImportResult, error) {
-		if strings.TrimSpace(options.Language) == "" {
-			options.Language = configuredAgentLanguage()
-		}
-		return issue.Import(ctx, cli.IssueProvider(), app.boardRoot, repository, number, options)
-	}
-	app.ImportIndex = func() (issue.Index, error) {
-		if app.boardRoot == "" {
-			return issue.Index{}, nil
-		}
-		return issue.LoadIndex(app.boardRoot)
-	}
-	app.LoadIssueCache = func(repository issue.Repository, number int) (issue.IssueSnapshot, bool) {
-		if app.boardRoot == "" {
-			return issue.IssueSnapshot{}, false
-		}
-		return issue.ReadCachedSnapshot(app.boardRoot, repository, number)
-	}
-	app.SaveIssueCache = func(snapshot issue.IssueSnapshot) error {
-		if app.boardRoot == "" {
-			return nil
-		}
-		return issue.WriteCachedSnapshot(app.boardRoot, snapshot, issue.DefaultCacheBounds())
-	}
-	app.PrepareTriage = func() (launch.TriagePreview, error) {
-		return launch.PreviewTriage("", "")
-	}
-	app.TriageIssue = func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error) {
-		if app.boardRoot == "" {
-			return issue.TriageOutcome{}, errors.New(t("board.board_directory_not_found_run_inside_a_project_or"))
-		}
-		return issue.StartTriage(ctx, cli.IssueProvider(), app.boardRoot, repository, number, options)
-	}
-	app.RefineIssue = func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error) {
-		return issue.StartRefinement(ctx, app.boardRoot, repository, number, options)
-	}
-	app.ResultIssue = func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error) {
-		provider, ok := cli.IssueProvider().(issue.ResultProvider)
-		if !ok {
-			return issue.TriageOutcome{}, errors.New(t("tui.issues_takeover_unavailable"))
-		}
-		return issue.StartResult(ctx, provider, app.boardRoot, repository, number, options)
-	}
-	if app.boardRoot == "" {
-		app.PrepareChat = nil
-		app.StartChat = nil
-	} else {
-		app.PrepareChat = launch.PreviewChat
-		app.StartChat = func(message string) (launch.ChatResult, error) {
-			return launch.StartChat(launch.ChatRequest{Root: app.boardRoot, Message: message})
-		}
-	}
-	app.PreviewBoardInit = func() (string, error) { return board.PlannedInitRoot("") }
-	app.InitBoard = func() (string, error) {
-		created, _, _, err := board.InitBoard("")
-		return created, err
-	}
-	app.AttachBoard = func(created string) { attachBoard(app, created) }
 }
 
 // firstLaunchDoctor creates the missing config through doctor.

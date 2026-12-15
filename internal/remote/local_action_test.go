@@ -1,17 +1,30 @@
 package remote
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	checks "github.com/dualface/kander/v2/internal/statemachine/clientpublicationchecks"
+	route "github.com/dualface/kander/v2/internal/statemachine/clientpublicationroute"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
+	"github.com/dualface/kander/v2/internal/version"
+	"github.com/spf13/cobra"
 )
 
 // stubProjectService answers the lookup of a project by name: "known" resolves, anything else is
@@ -21,9 +34,7 @@ func stubProjectService(t *testing.T) (url string, requests *atomic.Int32) {
 	requests = new(atomic.Int32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.Method != http.MethodGet {
-			t.Errorf("the read-only lookup sent %s %s", r.Method, r.URL.Path)
-		}
+		testassert.CheckEq(t, r.Method, http.MethodGet, "the read-only lookup sent")
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("name") == "known" {
 			_, _ = w.Write([]byte(`{"id":"project-a","name":"known"}`))
@@ -60,32 +71,21 @@ func TestLookupHostReadsOnlyAndScopesToTheProject(t *testing.T) {
 	if _, nothing, err := LookupHost(t.Context(), cfg); err != nil || !nothing {
 		t.Fatalf("no client directory: nothing=%v %v", nothing, err)
 	}
-	if _, err := os.Stat(home); !os.IsNotExist(err) {
-		t.Fatalf("the lookup created the client directory: %v", err)
-	}
-	if requests.Load() != 0 {
-		t.Fatal("the lookup asked the service although the host has no identity")
-	}
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(home))), "the lookup created the client directory")
+	testassert.Eq(t, requests.Load(), 0, "the lookup asked the service although the host has no identity")
+	testassert.
 
-	// An existing client with a receipt in project A (the project of the service called "known").
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "client-id"), []byte("c-existing\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+		// An existing client with a receipt in project A (the project of the service called "known").
+		NoErr(t, os.MkdirAll(home, 0o700))
+	testassert.NoErr(t, os.WriteFile(filepath.Join(home, "client-id"), []byte("c-existing\n"), 0o600))
 	session := &Session{Home: home, ServerURL: url, Info: api.Project{ID: "project-a"}}
 	journal, _, err := session.BeginAction("task-launch", "input-a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	_ = journal.Close()
 	before := listAll(t, home)
 
 	host, nothing, err := LookupHost(t.Context(), cfg)
-	if err != nil || nothing {
-		t.Fatalf("known project: nothing=%v %v", nothing, err)
-	}
+	testassert.False(t, err != nil || nothing, "known project: nothing=%v %v", nothing, err)
 	if existing, found, err := host.PeekAction("task-launch", "input-a"); err != nil || !found || existing.Phase != "prepared" {
 		t.Fatalf("the receipt of the project: %+v %v %v", existing, found, err)
 	}
@@ -99,9 +99,8 @@ func TestLookupHostReadsOnlyAndScopesToTheProject(t *testing.T) {
 	if host, nothing, err := LookupHost(t.Context(), cfg); err != nil || !nothing || host != nil {
 		t.Fatalf("unknown project: nothing=%v %v", nothing, err)
 	}
-	if after := listAll(t, home); strings.Join(before, "|") != strings.Join(after, "|") {
-		t.Fatalf("the lookup changed the client directory: %v -> %v", before, after)
-	}
+	after := listAll(t, home)
+	testassert.False(t, strings.Join(before, "|") != strings.Join(after, "|"), "the lookup changed the client directory: %v -> %v", before, after)
 }
 
 // The gate of BeginActionGated runs under the lock with the receipt as it stands and before the
@@ -115,40 +114,26 @@ func TestBeginActionGatedRefusesBeforeTheReceiptIsWritten(t *testing.T) {
 		seen = append(seen, existing)
 		return refuse
 	}
-	if _, _, err := session.BeginActionGated("task-launch", "input", true, gate); !errors.Is(err, refuse) {
-		t.Fatalf("fresh: %v", err)
-	}
-	if seen[0] != nil {
-		t.Fatalf("fresh receipt seen as %+v", seen[0])
-	}
-	if _, found, err := session.PeekAction("task-launch", "input"); err != nil || found {
-		t.Fatalf("a refused fresh call wrote a receipt: %v %v", found, err)
-	}
+	testassert.ErrIs(t, testassert.ErrOf3(session.BeginActionGated("task-launch", "input", true, gate)), refuse, "fresh")
+	testassert.Nil(t, seen[0], "fresh receipt seen as")
+	_, found, err := session.PeekAction("task-launch", "input")
+	testassert.False(t, err != nil || found, "a refused fresh call wrote a receipt: %v %v", found, err)
 	// An existing failed receipt is kept as it is, although BeginAction would start over it.
 	journal, _, err := session.BeginAction("task-launch", "input")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	journal.Value.Phase = "failed"
-	if err := journal.Save(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, journal.Save())
 	_ = journal.Close()
 	before, _ := os.ReadFile(journal.Path)
-	if _, _, err := session.BeginActionGated("task-launch", "input", true, gate); !errors.Is(err, refuse) {
-		t.Fatalf("failed: %v", err)
-	}
+	testassert.ErrIs(t, testassert.ErrOf3(session.BeginActionGated("task-launch", "input", true, gate)), refuse, "failed")
 	if seen[1] == nil || seen[1].Phase != "failed" {
 		t.Fatalf("failed receipt seen as %+v", seen[1])
 	}
-	if after, _ := os.ReadFile(journal.Path); string(after) != string(before) {
-		t.Fatalf("the refusal rewrote the failed receipt:\n%s\n%s", before, after)
-	}
+	after, _ := os.ReadFile(journal.Path)
+	testassert.False(t, string(after) != string(before), "the refusal rewrote the failed receipt:\n%s\n%s", before, after)
 	// The lock was released: a call without the gate proceeds.
 	again, fresh, err := session.BeginAction("task-launch", "input")
-	if err != nil || !fresh {
-		t.Fatalf("after the refusal: %v %v", fresh, err)
-	}
+	testassert.False(t, err != nil || !fresh, "after the refusal: %v %v", fresh, err)
 	_ = again.Close()
 }
 
@@ -156,27 +141,18 @@ func TestBeginActionGatedRefusesBeforeTheReceiptIsWritten(t *testing.T) {
 // receipt is refused by both, and Peek creates nothing.
 func TestPeekActionCreatesNothingAndChecksLikeBegin(t *testing.T) {
 	session := &Session{Home: t.TempDir(), ServerURL: "http://127.0.0.1:1", Info: api.Project{ID: "p"}}
-	if _, found, err := session.PeekAction("task-launch", "input"); err != nil || found {
-		t.Fatalf("%v %v", found, err)
-	}
-	if names := listAll(t, session.Home); len(names) > 1 {
-		t.Fatalf("the peek created %v", names)
-	}
+	_, found, err := session.PeekAction("task-launch", "input")
+	testassert.False(t, err != nil || found, "%v %v", found, err)
+	names := listAll(t, session.Home)
+	testassert.False(t, len(names) > 1, "the peek created %v", names)
 	journal, _, err := session.BeginAction("task-launch", "input")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	_ = journal.Close()
-	// A receipt without a valid execution identity is damaged for both readers.
-	if err := os.WriteFile(journal.Path, []byte(`{"schema":1,"kind":"task-launch","execution_id":"","phase":"complete"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := session.PeekAction("task-launch", "input"); err == nil {
-		t.Fatal("peek accepted a receipt without an execution identity")
-	}
-	if _, _, err := session.BeginAction("task-launch", "input"); err == nil {
-		t.Fatal("begin accepted a receipt without an execution identity")
-	}
+	testassert.
+		// A receipt without a valid execution identity is damaged for both readers.
+		NoErr(t, os.WriteFile(journal.Path, []byte(`{"schema":1,"kind":"task-launch","execution_id":"","phase":"complete"}`), 0o600))
+	testassert.Err(t, testassert.ErrOf3(session.PeekAction("task-launch", "input")), "peek accepted a receipt without an execution identity")
+	testassert.Err(t, testassert.ErrOf3(session.BeginAction("task-launch", "input")), "begin accepted a receipt without an execution identity")
 }
 
 func TestTaskLaunchFileScopesByTaskAndFailsClosed(t *testing.T) {
@@ -188,16 +164,10 @@ func TestTaskLaunchFileScopesByTaskAndFailsClosed(t *testing.T) {
 	writeReceipt := func(t *testing.T, s *Session, logical string, action LocalAction) string {
 		t.Helper()
 		j, _, err := s.BeginAction("task-launch", logical)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		j.Value = action
-		if err := j.Save(); err != nil {
-			t.Fatal(err)
-		}
-		if err := j.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, j.Save())
+		testassert.NoErr(t, j.Close())
 		return j.Path
 	}
 
@@ -210,17 +180,13 @@ func TestTaskLaunchFileScopesByTaskAndFailsClosed(t *testing.T) {
 			TaskID: "20261206-other-task", Window: "tmux:$9:@9:%9", TaskFile: otherFile,
 		})
 		got, err := s.TaskLaunchFile(t.Context(), cred)
-		if err != nil || got != "" {
-			t.Fatalf("only other-task receipt: got=%q err=%v", got, err)
-		}
+		testassert.False(t, err != nil || got != "", "only other-task receipt: got=%q err=%v", got, err)
 		writeReceipt(t, s, "this", LocalAction{
 			Schema: 1, Kind: "task-launch", ExecutionID: cred.ExecutionID, Phase: "complete",
 			TaskID: cred.TaskID, Window: cred.Window, TaskFile: thisFile,
 		})
 		got, err = s.TaskLaunchFile(t.Context(), cred)
-		if err != nil || got != thisFile {
-			t.Fatalf("coexisting receipts: got=%q want=%q err=%v", got, thisFile, err)
-		}
+		testassert.False(t, err != nil || got != thisFile, "coexisting receipts: got=%q want=%q err=%v", got, thisFile, err)
 	})
 
 	for _, tc := range []struct {
@@ -252,17 +218,445 @@ func TestTaskLaunchFileScopesByTaskAndFailsClosed(t *testing.T) {
 					Schema: 1, Kind: "task-launch", ExecutionID: cred.ExecutionID, Phase: "complete",
 					TaskID: "20261206-other-task", Window: cred.Window, TaskFile: filepath.Join(t.TempDir(), "a.md"),
 				})
-				if err := os.WriteFile(filepath.Join(filepath.Dir(p), "broken.json"), []byte("{invalid"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, os.WriteFile(filepath.Join(filepath.Dir(p), "broken.json"), []byte("{invalid"), 0o600))
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, cred := newSession(t)
 			tc.write(t, s, cred)
-			if got, err := s.TaskLaunchFile(t.Context(), cred); err == nil || got != "" {
-				t.Fatalf("%s: want error, got file=%q err=%v", tc.name, got, err)
+			got, err := s.TaskLaunchFile(t.Context(), cred)
+			testassert.False(t, err == nil || got != "", "%s: want error, got file=%q err=%v", tc.name, got, err)
+		})
+	}
+}
+
+func publicationKernelSession(t *testing.T) *Session {
+	t.Helper()
+	return &Session{Home: t.TempDir(), ServerURL: "http://127.0.0.1:1", Info: api.Project{ID: "project"}}
+}
+
+func TestClientPublicationHistoryCapacityAndRecovery(t *testing.T) {
+	s := publicationKernelSession(t)
+	raw := json.RawMessage(`{"run":"r"}`)
+	path, err := s.historyPath("review-assign", raw)
+	testassert.NoErr(t, err)
+	ids := make([]string, 255)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("review-%03d", i)
+	}
+	seed := func(raw []byte) {
+		t.Helper()
+		testassert.NoErr(t, os.WriteFile(path, raw, 0o600))
+	}
+	data, _ := json.Marshal(ids)
+	seed(data)
+	appendID := func(id string) ([]string, error) {
+		return s.publicationHistory("review-assign", "review-assign", raw, id)
+	}
+	// Two writers contend for the last slot. Exactly one may append.
+	results := make(chan error, 2)
+	for _, id := range []string{"review-a", "review-b"} {
+		go func() { _, err := appendID(id); results <- err }()
+	}
+	first, second := <-results, <-results
+	testassert.NotEq(t, (first == nil), (second == nil), "last slot granted incorrectly")
+	full, err := appendID("")
+	testassert.False(t, err != nil || len(full) != 256 || !slices.Equal(full[:255], ids), "history len=%d err=%v", len(full), err)
+	if got, err := appendID(full[255]); err != nil || !slices.Equal(got, full) {
+		t.Fatalf("failed to retry at capacity: %v", err)
+	}
+	fullBytes, _ := json.Marshal(full)
+	overflow, _ := json.Marshal(append(full, "too-many"))
+	for _, bad := range [][]byte{fullBytes, overflow, []byte("[invalid")} {
+		seed(bad)
+		testassert.Err(t, testassert.ErrOf(appendID("review-new")), "accepted malformed or overfull history")
+		after, err := os.ReadFile(path)
+		testassert.False(t, err != nil || !bytes.Equal(after, bad), "refusal rewrote history: %v", err)
+	}
+	testassert.Err(t, testassert.ErrOf(publicationDecision(checks.History{Locked: false, Valid: true, Add: true})), "accepted unlocked append")
+}
+
+func TestClientPublicationMaterialConflictPreservesFirstFile(t *testing.T) {
+	s := publicationKernelSession(t)
+	raw := json.RawMessage(`{"evidence":{"verified_at":"first","commit":"one"}}`)
+	testassert.NoErr(t, testassert.ErrOf(s.freezePublicationMaterial("review-close:batch", raw, nil)))
+	root, err := s.LocalDataRoot()
+	testassert.NoErr(t, err)
+	files, err := filepath.Glob(filepath.Join(root, "review-material", "*.json"))
+	testassert.False(t, err != nil || len(files) != 1, "frozen material %v: %v", files, err)
+	conflict := []byte(`{"evidence":{"commit":"other"}}`)
+	testassert.NoErr(t, os.WriteFile(files[0], conflict, 0o600))
+	testassert.Err(t, testassert.ErrOf(s.freezePublicationMaterial("review-close:batch", raw, nil)), "accepted mismatched frozen material")
+	got, err := os.ReadFile(files[0])
+	testassert.False(t, err != nil || !bytes.Equal(got, conflict), "conflict changed material: %s %v", got, err)
+}
+
+func TestClientPublicationRoutesCannotCross(t *testing.T) {
+	for _, first := range []route.Event{route.Single{Direct: true}, route.Single{Disposition: true, Coordinator: true}, route.Replay{}, route.Choose{Coordinator: true}} {
+		flow := newPublicationFlow()
+		testassert.NoErr(t, flow.advance(first))
+		original := flow.state
+		for _, event := range []route.Event{route.Replay{}, route.Choose{}, route.Freeze{}, route.Record{}, route.Prepare{}, route.Member{}} {
+			err := flow.advance(event)
+			testassert.False(t, err == nil || flow.state != original, "%T changed terminal phase %v", event, original.Phase)
+		}
+	}
+}
+
+// A stale approval on the first member cannot be masked by a valid approval
+// on the final member. On retry, a previous request counts until superseded.
+type publicationApprovalStub struct {
+	ProjectService
+	requests []api.CollabRequest
+}
+
+func (s *publicationApprovalStub) Show(_ context.Context, id string) (api.Task, error) {
+	return api.Task{TaskID: id, State: "working", Revision: 2, Claim: &api.ClaimView{Generation: 3, Status: api.ClaimActive}}, nil
+}
+func (s *publicationApprovalStub) Publication(context.Context, string) (api.Publication, error) {
+	return api.Publication{}, &api.Error{Code: api.CodeNotFound}
+}
+func (s *publicationApprovalStub) PreparePublication(_ context.Context, p api.PublicationPrepare) (api.Publication, error) {
+	approvals := map[string]api.PublicationApproval{}
+	for i, member := range p.Members {
+		a := api.PublicationApproval{TaskID: member.TaskID, Generation: member.Generation, Revision: member.Revision, Digest: "digest"}
+		if i == 0 {
+			a.Generation--
+		}
+		approvals[member.TaskID] = a
+	}
+	return api.Publication{PublicationPrepare: p, Approvals: approvals, Digest: "digest"}, nil
+}
+func (s *publicationApprovalStub) Requests(context.Context, string) ([]api.CollabRequest, error) {
+	return s.requests, nil
+}
+func (s *publicationApprovalStub) CreateRequest(_ context.Context, _, _ string, r api.NewCollabRequest) (api.CollabRequest, error) {
+	v := api.CollabRequest{Kind: r.Kind, Message: r.Message, TargetGeneration: r.TargetGeneration}
+	s.requests = append(s.requests, v)
+	return v, nil
+}
+
+func TestClientPublicationStaleApprovalRemainsPending(t *testing.T) {
+	t.Setenv(EnvExecutionID, "")
+	s := publicationKernelSession(t)
+	stub := &publicationApprovalStub{}
+	s.Project = stub
+	for i, want := range []int{1, 1, 2} {
+		if i == 2 {
+			stub.requests[0].Status = api.RequestSuperseded
+		}
+		proof, err := s.ReviewAuthority(t.Context(), "review-assign", map[string]string{"run": "r"}, []string{"member-a", "member-b"})
+		var pending *ConfirmationPending
+		testassert.False(t, proof != nil || !errors.As(err, &pending) || len(stub.requests) != want, "retry %d: proof=%+v err=%v requests=%d", i, proof, err, len(stub.requests))
+	}
+}
+
+type rebindStub struct {
+	protocol      int
+	remote        string
+	posts         atomic.Int32
+	registrations atomic.Int32
+	policyWrites  atomic.Int32
+}
+
+func (s *rebindStub) serve(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	info := api.Project{ID: api.ProjectID("golf"), Name: "golf", Remote: s.remote, Policy: &api.ProjectPolicy{}}
+	switch {
+	case r.URL.Path == "/api/v1/version":
+		_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: s.protocol, MinProtocol: 5, ServerVersion: version.String()})
+		return
+	case strings.HasSuffix(r.URL.Path, "/binding"):
+		s.posts.Add(1)
+		var req api.ProjectBindingUpdate
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.ExpectedRemote != s.remote || r.Header.Get(api.HeaderIdempotencyKey) == "" {
+			w.WriteHeader(409)
+			return
+		}
+		s.remote = req.Remote
+		info.Remote = s.remote
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
+		s.registrations.Add(1)
+	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/policy"):
+		s.policyWrites.Add(1)
+		_ = json.NewEncoder(w).Encode(api.ProjectPolicy{Epoch: "epoch", Revision: 1})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(info)
+}
+func rebindSetup(t *testing.T) (*rebindStub, string) {
+	t.Helper()
+	isolatePolicyCommands(t)
+	for _, key := range []string{EnvExecutionID, EnvCoordinatorExecutionID} {
+		previous, found := os.LookupEnv(key)
+		testassert.NoErr(t, os.Unsetenv(key))
+		t.Cleanup(func() {
+			if found {
+				_ = os.Setenv(key, previous)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+	stub := &rebindStub{protocol: 6, remote: "https://example.invalid/previous"}
+	service := httptest.NewServer(http.HandlerFunc(stub.serve))
+	t.Cleanup(service.Close)
+	newPolicyClient(t, service.URL, func(cfg *config.Config) { cfg.Git.BranchMode = "main-only" })
+	repo := t.TempDir()
+	rebindGit(t, repo, "init", "-q", "-b", "main")
+	rebindGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Initial")
+	// An accessible bare origin keeps these tests independent of the network.
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	rebindGit(t, repo, "clone", "-q", "--bare", repo, bare)
+	rebindGit(t, repo, "remote", "add", "origin", bare)
+	t.Chdir(repo)
+	return stub, repo
+}
+func rebindGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	testassert.NoErr(t, err, "git %v: %v %s", args, err, out)
+	return strings.TrimSpace(string(out))
+}
+
+func TestRebindConfirmationAndPolicyIsolation(t *testing.T) {
+	for _, answer := range []string{"y\n", "Y\n", "n\n", "\n", "yes\n", "y"} {
+		t.Run(strings.ReplaceAll(answer, "\n", "NL"), func(t *testing.T) {
+			stub, _ := rebindSetup(t)
+			policyTerminal = func() bool { return true }
+			policyPromptIn = strings.NewReader(answer + "n\n")
+			if answer == "y" {
+				policyPromptIn = strings.NewReader(answer)
+			}
+			code, out, errOut := runCommand(NewInitCommand, "--rebind")
+			want := int32(0)
+			if answer == "y\n" || answer == "Y\n" {
+				want = 1
+			}
+			testassert.Eq(t, stub.posts.Load(), want, "%q: code %d %s %s posts %d", answer, code, out, errOut, stub.posts.Load())
+			testassert.False(t, !strings.Contains(errOut, "Current binding:") || !strings.Contains(errOut, "Target binding:"), "preview: %s", errOut)
+			testassert.Eq(t, stub.policyWrites.Load(), 0, "rebind confirmed policy")
+			testassert.False(t, want == 1 && (code != 0 || !strings.Contains(errOut, "git.branch_mode")), "policy confirmation missing: %d %s %s", code, out, errOut)
+			testassert.False(t, want == 0 && (code != 1 || stub.registrations.Load() != 0), "cancelled init performed work: %d %s %s", code, out, errOut)
+		})
+	}
+}
+
+func TestRebindYesDoesNotConfirmPolicy(t *testing.T) {
+	stub, _ := rebindSetup(t)
+	policyTerminal = func() bool { return true }
+	policyPromptIn = strings.NewReader("n\n")
+	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--yes")
+	testassert.False(t, code != 0 || stub.posts.Load() != 1 || stub.policyWrites.Load() != 0 || !strings.Contains(errOut, "git.branch_mode"), "yes: %d %s %s", code, out, errOut)
+}
+
+func TestRebindNoninteractiveAndUsage(t *testing.T) {
+	for _, args := range [][]string{{"--rebind"}, {"--rebind", "--json"}, {"--yes"}, {"--yes=false"}} {
+		t.Run(strings.Join(args, "-"), func(t *testing.T) {
+			stub, _ := rebindSetup(t)
+			code, out, errOut := runCommand(NewInitCommand, args...)
+			testassert.False(t, code != 2 || stub.posts.Load() != 0 || stub.registrations.Load() != 0, "refusal: %d %s %s", code, out, errOut)
+			testassert.False(t, strings.Contains(strings.Join(args, " "), "--rebind") && !strings.Contains(out+errOut, "--yes"), "missing confirmation hint: %s %s", out, errOut)
+			testassert.False(t, strings.Contains(strings.Join(args, " "), "--json") && !strings.Contains(errOut, command.CodeInteractive), "wrong JSON error: %s", errOut)
+		})
+	}
+}
+
+func TestRebindNoopNoOriginAndOldProtocol(t *testing.T) {
+	for _, scenario := range []string{"same", "no-origin", "old", "local-old"} {
+		t.Run(scenario, func(t *testing.T) {
+			stub, repo := rebindSetup(t)
+			args := []string{"--rebind", "--yes", "--json"}
+			want := 1
+			switch scenario {
+			case "same":
+				stub.remote = rebindGit(t, repo, "remote", "get-url", "origin")
+				want = 0
+			case "no-origin":
+				rebindGit(t, repo, "remote", "remove", "origin")
+			case "old", "local-old":
+				stub.protocol = 5
+				if scenario == "local-old" {
+					args = append(args, "--local")
+				}
+			}
+			code, out, errOut := runCommand(NewInitCommand, args...)
+			testassert.False(t, code != want || stub.posts.Load() != 0, "%s: %d %s %s", scenario, code, out, errOut)
+			testassert.False(t, scenario == "same" && !strings.Contains(out, `"binding":"origin"`), out)
+			testassert.False(t, scenario == "no-origin" && !strings.Contains(out+errOut, "--local"), out+errOut)
+			testassert.False(t, strings.Contains(scenario, "old") && (!strings.Contains(out+errOut, "Upgrade the server first") || stub.registrations.Load() != 0), out+errOut)
+		})
+	}
+}
+
+func TestRebindLocalJSONAndMismatchHints(t *testing.T) {
+	stub, _ := rebindSetup(t)
+	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--local", "--yes", "--json")
+	testassert.False(t, code != 0 || !api.IsLocalRemote(stub.remote) || !strings.Contains(out, `"binding":"local"`), "local: %d %s %s", code, out, errOut)
+	for _, remote := range []string{stub.remote, "https://example.invalid/repo"} {
+		err := bindingMismatchError(api.Project{Name: "golf", Remote: remote})
+		hint := "kander init --rebind"
+		if api.IsLocalRemote(remote) {
+			hint += " --local"
+		}
+		testassert.Contains(t, err.Error(), hint)
+	}
+}
+
+func TestRebindBranchWarnings(t *testing.T) {
+	_, repo := rebindSetup(t)
+	origin := rebindGit(t, repo, "remote", "get-url", "origin")
+	local := rebindLocalIdentity(t, repo)
+	rebindGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Unpushed")
+	_, digest, _ := api.ParseLocalRemote(local)
+	foreign := api.LocalRemote("another-client", digest)
+	for _, tc := range []struct{ old, next, message string }{
+		{local, origin, "Target branch main is missing commits"},
+		{origin, local, "Current branch main is missing commits"},
+		{foreign, origin, "Cannot compare branch main"},
+		{origin, foreign, "Cannot compare branch main"},
+	} {
+		_, out, errOut := runCommand(func() *cobra.Command {
+			return &cobra.Command{Use: "compare", RunE: func(*cobra.Command, []string) error {
+				rebindWarnings(t.Context(), repo, local, tc.old, tc.next, "main-only")
+				return nil
+			}}
+		})
+		testassert.Contains(t, out+errOut, tc.message, "warning")
+		testassert.False(t, strings.Contains(tc.message, "Cannot compare") && strings.Contains(out+errOut, "is missing commits"), "compared a foreign local binding: %s %s", out, errOut)
+	}
+}
+
+func TestRebindRefusalCreatesNoClientHome(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(map[bool]string{false: "origin", true: "local"}[local], func(t *testing.T) {
+			stub, _ := rebindSetup(t)
+			policyTerminal = func() bool { return true }
+			t.Setenv(EnvExecutionID, "agent-execution")
+			args := []string{"--rebind"}
+			if local {
+				args = append(args, "--local")
+			}
+			code, out, errOut := runCommand(NewInitCommand, args...)
+			testassert.False(t, code != 2 || stub.posts.Load() != 0, "refusal: %d %s %s", code, out, errOut)
+			home, err := Home()
+			testassert.NoErr(t, err)
+			testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(home))), "interactive refusal created client home")
+		})
+	}
+}
+
+func TestRebindGeneratedHelp(t *testing.T) {
+	rebindSetup(t)
+	code, out, errOut := runCommand(NewInitCommand, "--help")
+	testassert.False(t, code != 0 || !strings.Contains(out, "--rebind") || !strings.Contains(out, "--yes"), "help: %d %s %s", code, out, errOut)
+}
+
+func TestRebindLocalIdentityChange(t *testing.T) {
+	stub, _ := rebindSetup(t)
+	stub.remote = api.LocalRemote("previous-home", strings.Repeat("b", 64))
+	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--local", "--yes", "--json")
+	testassert.False(t, code != 0 || !api.IsLocalRemote(stub.remote) || strings.Contains(stub.remote, "previous-home") || stub.posts.Load() != 1, "identity: %d %s %s", code, out, errOut)
+	testassert.NotContains(t, out+errOut, "binding_sync_", "local identity change compared inaccessible old repository")
+}
+
+func TestRebindWarnsWithoutFetchingUnavailableObjects(t *testing.T) {
+	_, repo := rebindSetup(t)
+	bare := rebindGit(t, repo, "remote", "get-url", "origin")
+	old := rebindGit(t, repo, "rev-parse", "HEAD")
+	tree := rebindGit(t, repo, "rev-parse", "HEAD^{tree}")
+	remoteTip := rebindGit(t, bare, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", "-p", old, "-m", "Remote-only commit", tree)
+	rebindGit(t, bare, "update-ref", "refs/heads/main", remoteTip)
+	local := rebindLocalIdentity(t, repo)
+	_, out, errOut := runCommand(func() *cobra.Command {
+		return &cobra.Command{Use: "compare", RunE: func(*cobra.Command, []string) error {
+			rebindWarnings(t.Context(), repo, local, local, bare, "main-develop")
+			return nil
+		}}
+	})
+	testassert.False(t, !strings.Contains(out+errOut, "Cannot compare branch main") || !strings.Contains(out+errOut, "Cannot compare branch develop"), "warnings: %s %s", out, errOut)
+	testassert.Err(t, exec.CommandContext(t.Context(), "git", "-C", repo, "cat-file", "-e", remoteTip).Run(), "comparison fetched missing objects")
+}
+
+func rebindLocalIdentity(t *testing.T, dir string) string {
+	t.Helper()
+	home, err := Home()
+	testassert.NoErr(t, err)
+	binding, err := ResolveRepositoryBinding(t.Context(), home, dir, false)
+	testassert.False(t, err != nil || binding.Local == "", "local identity: %+v %v", binding, err)
+	return binding.Local
+}
+
+func TestRebindWarnsWhenPreviousLocalRepositoryIsAnotherCheckout(t *testing.T) {
+	stub, repo := rebindSetup(t)
+	origin := rebindGit(t, repo, "remote", "get-url", "origin")
+	rebindGit(t, repo, "branch", "develop")
+	rebindGit(t, repo, "push", "origin", "develop")
+	previous := filepath.Join(t.TempDir(), "previous")
+	rebindGit(t, repo, "clone", "--no-hardlinks", origin, previous)
+	rebindGit(t, previous, "checkout", "develop")
+	rebindGit(t, previous, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "Unpublished in the previous checkout")
+	previousTip := rebindGit(t, previous, "rev-parse", "develop")
+	testassert.NotEq(t, previousTip, rebindGit(t, repo, "rev-parse", "develop"), "fixture must have an old-only commit")
+	stub.remote = rebindLocalIdentity(t, previous)
+	testassert.NotEq(t, stub.remote, rebindLocalIdentity(t, repo), "fixtures must have different repository identities")
+	cfg, err := config.Load(false)
+	testassert.NoErr(t, err)
+	cfg.Git.BranchMode = "main-develop"
+	testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
+	code, out, errOut := runCommand(NewInitCommand, "--rebind", "--yes", "--json")
+	testassert.False(t, code != 0 || stub.posts.Load() != 1, "rebind: %d %s %s", code, out, errOut)
+	result := testkit.UnmarshalJSON[struct {
+		Notices []command.Notice `json:"notices"`
+	}](t, []byte(out))
+	for _, branch := range []string{"develop", "main"} {
+		found := false
+		for _, notice := range result.Notices {
+			testassert.NotEq(t, notice.Code, "binding_sync_missing", "compared the wrong checkout")
+			if notice.Code == "binding_sync_unchecked" && strings.Contains(notice.Message, "branch "+branch) {
+				found = true
+			}
+		}
+		testassert.True(t, found, "missing unchecked warning for %s: %s", branch, out)
+	}
+	testassert.Err(t, exec.CommandContext(t.Context(), "git", "-C", repo, "cat-file", "-e", previousTip).Run(), "rebind fetched the old checkout's unpublished commit")
+}
+
+func TestBindingBusyHasOnlyOneLocalizedPrefix(t *testing.T) {
+	message := "cards [task]: complete them, or archive or trash them on the user's decision"
+	code, text, ok := classify(&api.Error{Code: api.CodeBindingBusy, Message: message})
+	prefix := config.Text("remote.error_binding_busy")
+	testassert.False(t, !ok || code != api.CodeBindingBusy || strings.Count(text, prefix) != 1 || strings.Contains(text, "todo/backlog") || !strings.Contains(text, message), "code=%s text=%s", code, text)
+}
+
+func TestRebindUnsafeOrigin(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(map[bool]string{false: "origin", true: "local"}[local], func(t *testing.T) {
+			stub, repo := rebindSetup(t)
+			rebindGit(t, repo, "remote", "set-url", "origin", "https://kander-secret-user:kander-secret-token@example.invalid/x.git")
+			args := []string{"--rebind", "--yes", "--json"}
+			if local {
+				args = append(args, "--local")
+			}
+			code, out, errOut := runCommand(NewInitCommand, args...)
+			if local {
+				testassert.False(t, code != 0 || stub.posts.Load() != 1 || !api.IsLocalRemote(stub.remote), "local: %d %s %s", code, out, errOut)
+				home, err := Home()
+				testassert.NoErr(t, err)
+				binding, err := ResolveRepositoryBinding(t.Context(), home, repo, true)
+				testassert.False(t, !errors.Is(err, ErrUnsafeOrigin) || stub.remote != binding.Local, "local target %q, checkout binding %+v: %v", stub.remote, binding, err)
+			} else {
+				result := testkit.UnmarshalJSON[struct {
+					Error struct {
+						Message string `json:"message"`
+					} `json:"error"`
+				}](t, []byte(errOut))
+				testassert.False(t, code != 1 || stub.posts.Load() != 0 || result.Error.Message != config.Text("remote.git_unsafe_origin"), "origin: %d %s %s", code, out, errOut)
+			}
+			for _, secret := range []string{"kander-secret-user", "kander-secret-token"} {
+				testassert.NotContains(t, out+errOut, secret, "leaked origin credentials")
 			}
 		})
 	}

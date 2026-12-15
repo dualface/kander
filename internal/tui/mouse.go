@@ -377,10 +377,6 @@ func (a *App) HandleMouse(x, y, bstate int) {
 		a.handleStartMouse(x, y, bstate)
 		return
 	}
-	if a.BoardInit != nil {
-		a.handleBoardInitMouse(x, y, bstate)
-		return
-	}
 	if a.Help {
 		if delta := mouseWheelDelta(bstate); delta != 0 {
 			a.helpView.SetYOffset(a.helpView.YOffset + delta*mouseScrollStep)

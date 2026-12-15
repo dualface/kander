@@ -1,16 +1,20 @@
 package config
 
 import (
-	"encoding/json"
-	"errors"
+	"context"
+	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/dualface/kander/v2/internal/statemachine/projectpolicy"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func validPolicyDocument() map[string]any {
@@ -22,53 +26,25 @@ func validPolicyDocument() map[string]any {
 	}
 }
 
-func policyJSON(t *testing.T, doc map[string]any) []byte {
-	t.Helper()
-	data, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-func policyProblems(t *testing.T, err error) *PolicyProblems {
-	t.Helper()
-	var problems *PolicyProblems
-	if !errors.As(err, &problems) {
-		t.Fatalf("error %v is not a *PolicyProblems", err)
-	}
-	return problems
-}
-
 func TestValidatePolicyValuesAcceptsTheFourValues(t *testing.T) {
-	if !slices.Equal(PolicyKeys, []string{"git", "review_stages", "agent_language", "issue"}) {
-		t.Fatalf("policy keys %v", PolicyKeys)
-	}
-	values, err := ValidatePolicyValues(policyJSON(t, validPolicyDocument()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if values.Git.BranchMode != "main-only" || values.ReviewStages["large"]["PMQA"] != "required" || values.AgentLanguage != "zh-CN" || values.Issue.ResultOnDone != "ask" {
-		t.Fatalf("values = %+v", values)
-	}
+	testassert.DeepEq(t, PolicyKeys, []string{"git", "review_stages", "agent_language", "issue"})
+	values, err := ValidatePolicyValues(testkit.MarshalJSON(t, validPolicyDocument()))
+	testassert.NoErr(t, err)
+	testassert.False(t, values.Git.BranchMode != "main-only" || values.ReviewStages["large"]["PMQA"] != "required" || values.AgentLanguage != "zh-CN" || values.Issue.ResultOnDone != "ask", "values = %+v", values)
 }
 
 func TestValidatePolicyValuesListsEveryMissingValue(t *testing.T) {
 	for _, key := range PolicyKeys {
 		doc := validPolicyDocument()
 		delete(doc, key)
-		problems := policyProblems(t, func() error { _, err := ValidatePolicyValues(policyJSON(t, doc)); return err }())
-		if !slices.Equal(problems.Missing, []string{key}) {
-			t.Errorf("without %s: missing %v", key, problems.Missing)
-		}
+		problems := testassert.ErrAs[*PolicyProblems](t, testassert.ErrOf(ValidatePolicyValues(testkit.MarshalJSON(t, doc))))
+		testassert.CheckDeepEq(t, problems.Missing, []string{key}, "without %s", key)
 	}
 	doc := validPolicyDocument()
 	doc["git"] = map[string]any{}
 	doc["review_stages"].(map[string]any)["small"] = map[string]any{"PMQA": "auto"}
-	problems := policyProblems(t, func() error { _, err := ValidatePolicyValues(policyJSON(t, doc)); return err }())
-	if !slices.Equal(problems.Missing, []string{"git.branch_mode", "review_stages.small.Security"}) {
-		t.Fatalf("missing %v", problems.Missing)
-	}
+	problems := testassert.ErrAs[*PolicyProblems](t, testassert.ErrOf(ValidatePolicyValues(testkit.MarshalJSON(t, doc))))
+	testassert.DeepEq(t, problems.Missing, []string{"git.branch_mode", "review_stages.small.Security"})
 }
 
 func TestValidatePolicyValuesRefusesAndListsUnknownKeys(t *testing.T) {
@@ -78,16 +54,12 @@ func TestValidatePolicyValuesRefusesAndListsUnknownKeys(t *testing.T) {
 	doc["issue"].(map[string]any)["future"] = true
 	doc["review_stages"].(map[string]any)["medium"] = map[string]any{"PMQA": "auto"}
 	doc["review_stages"].(map[string]any)["large"].(map[string]any)["Design"] = "auto"
-	_, err := ValidatePolicyValues(policyJSON(t, doc))
-	problems := policyProblems(t, err)
+	_, err := ValidatePolicyValues(testkit.MarshalJSON(t, doc))
+	problems := testassert.ErrAs[*PolicyProblems](t, err)
 	want := []string{"launcher", "git.future", "issue.future", "review_stages.medium", "review_stages.large.Design"}
-	if !slices.Equal(problems.Unknown, want) {
-		t.Fatalf("unknown %v, want %v", problems.Unknown, want)
-	}
+	testassert.DeepEq(t, problems.Unknown, want)
 	for _, key := range want {
-		if !strings.Contains(err.Error(), key) {
-			t.Errorf("message %q does not name %s", err.Error(), key)
-		}
+		testassert.CheckErrContains(t, err, key)
 	}
 }
 
@@ -106,27 +78,20 @@ func TestValidatePolicyValuesRefusesInvalidValues(t *testing.T) {
 	for name, mutate := range cases {
 		doc := validPolicyDocument()
 		mutate(doc)
-		_, err := ValidatePolicyValues(policyJSON(t, doc))
-		if problems := policyProblems(t, err); len(problems.Invalid) == 0 {
-			t.Errorf("%s: no invalid value reported: %+v", name, problems)
-		}
+		problems := testassert.ErrAs[*PolicyProblems](t, testassert.ErrOf(ValidatePolicyValues(testkit.MarshalJSON(t, doc))))
+		testassert.CheckNotEq(t, len(problems.Invalid), 0, "%s: no invalid value reported: %+v", name, problems)
 	}
-	if _, err := ValidatePolicyValues([]byte(`["git"]`)); err == nil {
-		t.Fatal("an array document was accepted")
-	}
+	testassert.Err(t, testassert.ErrOf(ValidatePolicyValues([]byte(`["git"]`))), "an array document was accepted")
 }
 
 func TestValidatePolicyValuesNormalizesStages(t *testing.T) {
 	doc := validPolicyDocument()
 	doc["review_stages"] = map[string]any{"PMQA": "required", "Security": "skip"}
-	values, err := ValidatePolicyValues(policyJSON(t, doc))
-	if err != nil {
-		t.Fatal(err)
-	}
+	values, err := ValidatePolicyValues(testkit.MarshalJSON(t, doc))
+	testassert.NoErr(t, err)
 	for _, scale := range TaskScales {
-		if values.ReviewStages[scale]["PMQA"] != "required" || values.ReviewStages[scale]["Security"] != "skip" {
-			t.Fatalf("stages %v", values.ReviewStages)
-		}
+		testassert.Eq(t, values.ReviewStages[scale]["PMQA"], "required", scale)
+		testassert.Eq(t, values.ReviewStages[scale]["Security"], "skip", scale)
 	}
 }
 
@@ -136,63 +101,37 @@ func TestPolicyValuesDropTheRetiredRulesKey(t *testing.T) {
 	for name, value := range retiredRulesValues {
 		doc := validPolicyDocument()
 		doc["rules"] = value
-		data := policyJSON(t, doc)
+		data := testkit.MarshalJSON(t, doc)
 		values, err := ValidatePolicyValues(data)
-		if err != nil {
-			t.Fatalf("%s: ValidatePolicyValues: %v", name, err)
-		}
-		encoded, err := json.Marshal(values)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(encoded), `"rules"`) {
-			t.Fatalf("%s: validated values keep rules: %s", name, encoded)
-		}
+		testassert.NoErr(t, err, "%s: ValidatePolicyValues", name)
+		testassert.NotContains(t, string(testkit.MarshalJSON(t, values)), `"rules"`, "%s: validated values keep rules", name)
 		_, ignored, err := ReadPolicyValues(data)
-		if err != nil || len(ignored) != 0 {
-			t.Fatalf("%s: ReadPolicyValues ignored %v err %v", name, ignored, err)
-		}
+		testassert.NoErr(t, err, "%s: ReadPolicyValues", name)
+		testassert.Len(t, ignored, 0, "%s: ReadPolicyValues ignored", name)
 		merged, err := MergePolicyValues(data, values)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(merged), `"rules"`) {
-			t.Fatalf("%s: a merged write keeps rules: %s", name, merged)
-		}
+		testassert.NoErr(t, err)
+		testassert.NotContains(t, string(merged), `"rules"`, "%s: merged write keeps rules", name)
 		stripped := WithoutRetiredPolicyKeys(data)
-		if strings.Contains(string(stripped), `"rules"`) {
-			t.Fatalf("%s: WithoutRetiredPolicyKeys kept rules: %s", name, stripped)
-		}
-		if _, err := ValidatePolicyValues(stripped); err != nil {
-			t.Fatalf("%s: the stripped document no longer validates: %v", name, err)
-		}
+		testassert.NotContains(t, string(stripped), `"rules"`, "%s: WithoutRetiredPolicyKeys kept rules", name)
+		testassert.NoErr(t, testassert.ErrOf(ValidatePolicyValues(stripped)), "%s: stripped document no longer validates", name)
 	}
 	for _, path := range PolicyLeafPaths() {
-		if strings.HasPrefix(path, "rules") {
-			t.Fatalf("policy leaf path %s", path)
-		}
+		testassert.False(t, strings.HasPrefix(path, "rules"), "policy leaf path %s", path)
 	}
-	plain := policyJSON(t, validPolicyDocument())
-	if got := WithoutRetiredPolicyKeys(plain); string(got) != string(plain) {
-		t.Fatalf("a document without rules changed: %s", got)
-	}
+	plain := testkit.MarshalJSON(t, validPolicyDocument())
+	testassert.Eq(t, string(WithoutRetiredPolicyKeys(plain)), string(plain), "a document without rules changed")
 }
 
 func TestReadPolicyValuesIgnoresUnknownKeysButNotMissingValues(t *testing.T) {
 	doc := validPolicyDocument()
 	doc["git"].(map[string]any)["future"] = true
 	doc["future_section"] = map[string]any{"a": 1}
-	values, ignored, err := ReadPolicyValues(policyJSON(t, doc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(ignored, []string{"future_section", "git.future"}) || values.Git.BranchMode != "main-only" {
-		t.Fatalf("ignored %v values %+v", ignored, values)
-	}
+	values, ignored, err := ReadPolicyValues(testkit.MarshalJSON(t, doc))
+	testassert.NoErr(t, err)
+	testassert.DeepEq(t, ignored, []string{"future_section", "git.future"})
+	testassert.Eq(t, values.Git.BranchMode, "main-only")
 	delete(doc, "agent_language")
-	if _, _, err := ReadPolicyValues(policyJSON(t, doc)); err == nil {
-		t.Fatal("a missing value was accepted")
-	}
+	testassert.Err(t, testassert.ErrOf3(ReadPolicyValues(testkit.MarshalJSON(t, doc))), "a missing value was accepted")
 }
 
 // isolatePolicyClient gives a test its own scope config, client home and working directory, and
@@ -213,9 +152,7 @@ func isolatePolicyClient(t *testing.T, scope map[string]any) (home, scopePath st
 	}
 	writeJSONFile(t, scopePath, doc)
 	work := filepath.Join(root, "work")
-	if err := os.MkdirAll(work, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(work, 0o755))
 	t.Chdir(work)
 	return home, scopePath
 }
@@ -223,14 +160,21 @@ func isolatePolicyClient(t *testing.T, scope map[string]any) (home, scopePath st
 func storePolicy(t *testing.T, home string, snapshot PolicySnapshot) bool {
 	t.Helper()
 	stored, err := StorePolicy(home, "http://example.test:7878", ProjectIDForName("golf"), snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return stored
+	return testassert.Must(t, stored, err)
 }
 
 func policySnapshot(t *testing.T, epoch string, revision uint64, doc map[string]any) PolicySnapshot {
-	return PolicySnapshot{Epoch: epoch, Revision: revision, Values: policyJSON(t, doc), UpdatedAt: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC), UpdatedBy: "dev"}
+	return PolicySnapshot{Epoch: epoch, Revision: revision, Values: testkit.MarshalJSON(t, doc), UpdatedAt: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC), UpdatedBy: "dev"}
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	return testassert.Must(t, dir, err)
+}
+
+func hasPolicyNotice(cfg *Config, code string) bool {
+	return slices.ContainsFunc(cfg.Policy.Notices, func(n PolicyNotice) bool { return n.Code == code })
 }
 
 func TestLoadAppliesTheCachedPolicyOverTheFilesAndListsReplacedValues(t *testing.T) {
@@ -242,17 +186,12 @@ func TestLoadAppliesTheCachedPolicyOverTheFilesAndListsReplacedValues(t *testing
 	overlayPath := filepath.Join(mustGetwd(t), OverlayFilename)
 	writeJSONFile(t, overlayPath, map[string]any{"agent_language": "ja", "issue": map[string]any{"result_on_done": "off"}})
 	storePolicy(t, home, policySnapshot(t, "e1", 3, validPolicyDocument()))
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, _ := ValidatePolicyValues(policyJSON(t, validPolicyDocument()))
-	if !reflect.DeepEqual(PolicyValuesOf(cfg), want) {
-		t.Fatalf("values %+v, want %+v", PolicyValuesOf(cfg), want)
-	}
-	if cfg.Launcher != "auto" || cfg.Policy.Status() != (PolicyStatus{Epoch: "e1", Revision: 3, Source: PolicySourceServerCache}) {
-		t.Fatalf("launcher %q status %+v", cfg.Launcher, cfg.Policy.Status())
-	}
+	cfg := mustLoad(t, false)
+	want, _ := ValidatePolicyValues(testkit.MarshalJSON(t, validPolicyDocument()))
+	testassert.DeepEq(t, PolicyValuesOf(cfg), want)
+	testassert.Eq(t, cfg.Launcher, "auto")
+	testassert.Eq(t, cfg.Policy.Status(), PolicyStatus{Epoch: "e1", Revision: 3, Source: PolicySourceServerCache})
+
 	overrides := map[string]PolicyOverride{}
 	for _, o := range cfg.Policy.Overrides {
 		overrides[o.Path] = o
@@ -265,29 +204,10 @@ func TestLoadAppliesTheCachedPolicyOverTheFilesAndListsReplacedValues(t *testing
 		{Path: "issue.result_on_done", Source: overlayPath, Local: "off", Policy: "ask"},
 	}
 	for _, check := range checks {
-		if got := overrides[check.Path]; got != check {
-			t.Errorf("override %s = %+v, want %+v", check.Path, got, check)
-		}
+		testassert.CheckEq(t, overrides[check.Path], check, "override %s", check.Path)
 	}
-	if len(overrides) != len(checks) {
-		t.Errorf("overrides %+v", cfg.Policy.Overrides)
-	}
-	if !hasPolicyNotice(cfg, NoticePolicyOverride) {
-		t.Fatal("no override notice")
-	}
-}
-
-func mustGetwd(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-func hasPolicyNotice(cfg *Config, code string) bool {
-	return slices.ContainsFunc(cfg.Policy.Notices, func(n PolicyNotice) bool { return n.Code == code })
+	testassert.CheckEq(t, len(overrides), len(checks), "overrides %+v", cfg.Policy.Overrides)
+	testassert.True(t, hasPolicyNotice(cfg, NoticePolicyOverride), "no override notice")
 }
 
 func TestLoadKeepsLocalValuesWithoutAUsablePolicy(t *testing.T) {
@@ -299,13 +219,7 @@ func TestLoadKeepsLocalValuesWithoutAUsablePolicy(t *testing.T) {
 		{"missing", func(*testing.T, string) {}, NoticePolicyCacheMissing},
 		{"unset", func(t *testing.T, home string) { storePolicy(t, home, PolicySnapshot{}) }, NoticePolicyUnset},
 		{"damaged", func(t *testing.T, home string) {
-			path := PolicyCachePath(home, "http://example.test:7878", ProjectIDForName("golf"))
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			testkit.WriteFile(t, PolicyCachePath(home, "http://example.test:7878", ProjectIDForName("golf")), "{not json")
 		}, NoticePolicyCacheInvalid},
 		{"invalid values", func(t *testing.T, home string) {
 			doc := validPolicyDocument()
@@ -317,33 +231,24 @@ func TestLoadKeepsLocalValuesWithoutAUsablePolicy(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			home, _ := isolatePolicyClient(t, map[string]any{"git": map[string]any{"branch_mode": "main-develop"}})
 			c.cache(t, home)
-			cfg, err := Load(false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Git.BranchMode != "main-develop" || cfg.Policy.Status().Source != PolicySourceLocal || !hasPolicyNotice(cfg, c.notice) {
-				t.Fatalf("branch mode %q policy %+v", cfg.Git.BranchMode, cfg.Policy)
-			}
+			cfg := mustLoad(t, false)
+			testassert.Eq(t, cfg.Git.BranchMode, "main-develop")
+			testassert.Eq(t, cfg.Policy.Status().Source, PolicySourceLocal)
+			testassert.True(t, hasPolicyNotice(cfg, c.notice), "policy %+v", cfg.Policy)
 			// The next refresh replaces whatever the cache held.
-			if !storePolicy(t, home, policySnapshot(t, "e9", 1, validPolicyDocument())) {
-				t.Fatal("the refresh did not replace the cache")
-			}
-			if cfg := loadedPolicyConfig(t); cfg.Git.BranchMode != "main-only" || cfg.Policy.Revision != 1 {
-				t.Fatalf("after the refresh: %q %+v", cfg.Git.BranchMode, cfg.Policy)
-			}
+			testassert.True(t, storePolicy(t, home, policySnapshot(t, "e9", 1, validPolicyDocument())), "the refresh did not replace the cache")
+			refreshed := mustLoad(t, false)
+			testassert.Eq(t, refreshed.Git.BranchMode, "main-only")
+			testassert.Eq(t, refreshed.Policy.Revision, uint64(1))
 		})
 	}
 }
 
 func TestLoadWithoutAProjectHasNoPolicyRemark(t *testing.T) {
 	isolatePolicyClient(t, map[string]any{"project": map[string]any{}})
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.Policy.Notices) != 0 || cfg.Policy.Status() != (PolicyStatus{Source: PolicySourceLocal}) {
-		t.Fatalf("policy %+v", cfg.Policy)
-	}
+	cfg := mustLoad(t, false)
+	testassert.Len(t, cfg.Policy.Notices, 0)
+	testassert.Eq(t, cfg.Policy.Status(), PolicyStatus{Source: PolicySourceLocal})
 }
 
 func TestLoadIgnoresUnknownCachedKeysAndTheRetiredRulesKey(t *testing.T) {
@@ -351,26 +256,18 @@ func TestLoadIgnoresUnknownCachedKeysAndTheRetiredRulesKey(t *testing.T) {
 	doc := validPolicyDocument()
 	doc["rules"] = map[string]any{"review": false, "future_module": true}
 	storePolicy(t, home, policySnapshot(t, "e1", 2, doc))
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Git.BranchMode != "main-only" || cfg.Policy.Source != PolicySourceServerCache || hasPolicyNotice(cfg, NoticePolicyIgnored) {
-		t.Fatalf("a cached policy with only the retired rules key: branch mode %q policy %+v", cfg.Git.BranchMode, cfg.Policy)
-	}
+	cfg := mustLoad(t, false)
+	testassert.Eq(t, cfg.Git.BranchMode, "main-only")
+	testassert.Eq(t, cfg.Policy.Source, PolicySourceServerCache)
+	testassert.False(t, hasPolicyNotice(cfg, NoticePolicyIgnored), "retired rules key must not emit ignored notice")
+
 	doc["future_section"] = map[string]any{"a": 1}
 	storePolicy(t, home, policySnapshot(t, "e1", 3, doc))
-	cfg, err = Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Policy.Source != PolicySourceServerCache || !hasPolicyNotice(cfg, NoticePolicyIgnored) {
-		t.Fatalf("policy %+v", cfg.Policy)
-	}
+	cfg = mustLoad(t, false)
+	testassert.Eq(t, cfg.Policy.Source, PolicySourceServerCache)
+	testassert.True(t, hasPolicyNotice(cfg, NoticePolicyIgnored))
 	for _, notice := range cfg.Policy.Notices {
-		if strings.Contains(notice.Message, "rules") {
-			t.Fatalf("a notice names the retired rules key: %+v", notice)
-		}
+		testassert.NotContains(t, notice.Message, "rules", "a notice names the retired rules key: %+v", notice)
 	}
 }
 
@@ -379,27 +276,19 @@ func TestStorePolicyWritesOnlyANewerPolicyVersion(t *testing.T) {
 	read := func() PolicyCache {
 		return ReadPolicyCache(home, "http://EXAMPLE.test:7878/", ProjectIDForName("golf"))
 	}
-	if !storePolicy(t, home, policySnapshot(t, "e1", 2, validPolicyDocument())) {
-		t.Fatal("the first policy was not stored")
-	}
-	if storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument())) || storePolicy(t, home, policySnapshot(t, "e1", 2, validPolicyDocument())) {
-		t.Fatal("an older or equal policy version replaced the cache")
-	}
-	if got := read(); got.Status != PolicyCacheSet || got.Snapshot.Revision != 2 {
-		t.Fatalf("cache %+v", got)
-	}
-	if !storePolicy(t, home, policySnapshot(t, "e1", 3, validPolicyDocument())) || !storePolicy(t, home, policySnapshot(t, "e2", 1, validPolicyDocument())) {
-		t.Fatal("a newer revision or another epoch was not stored")
-	}
-	if !storePolicy(t, home, PolicySnapshot{}) {
-		t.Fatal("an unset answer did not replace the cached policy")
-	}
-	if got := read(); got.Status != PolicyCacheUnset || len(got.Snapshot.Values) != 0 {
-		t.Fatalf("cache %+v", got)
-	}
-	if storePolicy(t, home, PolicySnapshot{}) {
-		t.Fatal("a second unset answer was written again")
-	}
+	testassert.True(t, storePolicy(t, home, policySnapshot(t, "e1", 2, validPolicyDocument())), "first policy not stored")
+	testassert.False(t, storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument())), "older version replaced cache")
+	testassert.False(t, storePolicy(t, home, policySnapshot(t, "e1", 2, validPolicyDocument())), "equal version replaced cache")
+	got := read()
+	testassert.Eq(t, got.Status, PolicyCacheSet)
+	testassert.Eq(t, got.Snapshot.Revision, uint64(2))
+	testassert.True(t, storePolicy(t, home, policySnapshot(t, "e1", 3, validPolicyDocument())), "newer revision not stored")
+	testassert.True(t, storePolicy(t, home, policySnapshot(t, "e2", 1, validPolicyDocument())), "other epoch not stored")
+	testassert.True(t, storePolicy(t, home, PolicySnapshot{}), "unset answer did not replace cached policy")
+	got = read()
+	testassert.Eq(t, got.Status, PolicyCacheUnset)
+	testassert.Len(t, got.Snapshot.Values, 0)
+	testassert.False(t, storePolicy(t, home, PolicySnapshot{}), "second unset answer written again")
 }
 
 func TestPolicyCacheIsPrivateAtomicAndRefusesLinks(t *testing.T) {
@@ -407,13 +296,10 @@ func TestPolicyCacheIsPrivateAtomicAndRefusesLinks(t *testing.T) {
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
 	path := PolicyCachePath(home, "http://example.test:7878", ProjectIDForName("golf"))
 	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	for _, entry := range entries {
-		if name := entry.Name(); name != filepath.Base(path) && name != filepath.Base(path)+".lock" {
-			t.Errorf("a temporary file stayed behind: %s", name)
-		}
+		name := entry.Name()
+		testassert.CheckTrue(t, name == filepath.Base(path) || name == filepath.Base(path)+".lock", "temporary file stayed behind: %s", name)
 	}
 	if runtime.GOOS != "windows" {
 		for _, check := range []struct {
@@ -421,64 +307,38 @@ func TestPolicyCacheIsPrivateAtomicAndRefusesLinks(t *testing.T) {
 			mode os.FileMode
 		}{{path, 0o600}, {filepath.Dir(path), 0o700}, {home, 0o700}} {
 			info, err := os.Stat(check.path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if info.Mode().Perm() != check.mode {
-				t.Errorf("%s has mode %v, want %v", check.path, info.Mode().Perm(), check.mode)
-			}
+			testassert.NoErr(t, err)
+			testassert.CheckEq(t, info.Mode().Perm(), check.mode, check.path)
 		}
 	}
 	target := filepath.Join(t.TempDir(), "elsewhere.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(target, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
+	data := testkit.ReadFile(t, path)
+	testkit.WriteFile(t, target, data)
+	testassert.NoErr(t, os.Remove(path))
 	if err := os.Symlink(target, path); err != nil {
 		t.Skip("symlinks unavailable:", err)
 	}
-	if got := ReadPolicyCache(home, "http://example.test:7878", ProjectIDForName("golf")); got.Status != PolicyCacheInvalid {
-		t.Fatalf("a symlinked cache read as %v", got.Status)
-	}
+	testassert.Eq(t, ReadPolicyCache(home, "http://example.test:7878", ProjectIDForName("golf")).Status, PolicyCacheInvalid, "symlinked cache")
 	if _, err := StorePolicy(home, "http://example.test:7878", ProjectIDForName("golf"), policySnapshot(t, "e1", 2, validPolicyDocument())); err == nil {
-		if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-			t.Fatal("the store wrote through the symlink")
-		}
+		info, lerr := os.Lstat(path)
+		testassert.False(t, lerr == nil && info.Mode()&os.ModeSymlink != 0, "store wrote through the symlink")
 	}
-	if after, _ := os.ReadFile(target); string(after) != string(data) {
-		t.Fatal("the symlink target changed")
-	}
+	testassert.Eq(t, testkit.ReadFile(t, target), data, "symlink target changed")
 }
 
 func TestPolicyCacheKeysByCanonicalOriginAndProjectID(t *testing.T) {
-	if PolicyCachePath("/h", "HTTP://Example.TEST:7878/", "p-1") != PolicyCachePath("/h", "http://example.test:7878", "p-1") {
-		t.Fatal("two spellings of one server do not share a cache")
-	}
-	if PolicyCachePath("/h", "http://example.test:7878", "p-1") == PolicyCachePath("/h", "http://example.test:7879", "p-1") ||
-		PolicyCachePath("/h", "http://example.test:7878", "p-1") == PolicyCachePath("/h", "http://example.test:7878", "p-2") {
-		t.Fatal("different servers or projects share a cache")
-	}
+	base := PolicyCachePath("/h", "http://example.test:7878", "p-1")
+	testassert.Eq(t, PolicyCachePath("/h", "HTTP://Example.TEST:7878/", "p-1"), base, "two spellings of one server do not share a cache")
+	testassert.NotEq(t, base, PolicyCachePath("/h", "http://example.test:7879", "p-1"), "different servers share a cache")
+	testassert.NotEq(t, base, PolicyCachePath("/h", "http://example.test:7878", "p-2"), "different projects share a cache")
+
 	home, _ := isolatePolicyClient(t, nil)
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
 	// A cache file copied under the name of another project is never applied.
 	source := PolicyCachePath(home, "http://example.test:7878", ProjectIDForName("golf"))
 	other := PolicyCachePath(home, "http://example.test:7878", ProjectIDForName("chess"))
-	data, err := os.ReadFile(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(other, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := ReadPolicyCache(home, "http://example.test:7878", ProjectIDForName("chess")); got.Status != PolicyCacheInvalid {
-		t.Fatalf("a foreign cache read as %v", got.Status)
-	}
+	testkit.WriteFile(t, other, testkit.ReadFile(t, source))
+	testassert.Eq(t, ReadPolicyCache(home, "http://example.test:7878", ProjectIDForName("chess")).Status, PolicyCacheInvalid, "foreign cache")
 }
 
 func TestConfigWritesNeverStoreCachedPolicyValues(t *testing.T) {
@@ -486,54 +346,23 @@ func TestConfigWritesNeverStoreCachedPolicyValues(t *testing.T) {
 	overlayPath := filepath.Join(mustGetwd(t), OverlayFilename)
 	writeJSONFile(t, overlayPath, map[string]any{"agent_language": "ja"})
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
-	loaded, err := Load(false)
-	if err != nil || loaded.Git.BranchMode != "main-only" {
-		t.Fatalf("policy not applied: %v %+v", err, loaded)
-	}
+	testassert.Eq(t, mustLoad(t, false).Git.BranchMode, "main-only", "policy not applied")
+
 	// Update, Save of a scope read, the sparse overlay write and the doctor repair start from
 	// the files themselves.
-	if _, err := Update(func(cfg *Config) error { cfg.Launcher = "auto"; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	scope, err := LoadScope(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Save(scope); err != nil {
-		t.Fatal(err)
-	}
-	overlay, err := ReadOverlayFile(overlayPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error { cfg.Launcher = "auto"; return nil })))
+	testassert.NoErr(t, testassert.ErrOf(Save(mustLoadScope(t, false))))
+	overlay := mustReadOverlay(t, overlayPath)
 	edited := CloneOverlay(overlay)
 	OverlaySet(edited, "tmux", "launcher")
-	if _, err := SaveOverlayIfUnchanged(overlayPath, edited, overlay); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := Repair(nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(SaveOverlayIfUnchanged(overlayPath, edited, overlay)))
+	mustRepair(t)
 	for _, path := range []string{scopePath, overlayPath} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		data := testkit.ReadFile(t, path)
 		for _, value := range []string{"main-only", "zh-CN", `"required"`, `"ask"`} {
-			if strings.Contains(string(data), value) {
-				t.Errorf("%s holds the policy value %s:\n%s", path, value, data)
-			}
+			testassert.CheckNotContains(t, data, value, "%s holds policy value %s", path, value)
 		}
 	}
-}
-
-func loadedPolicyConfig(t *testing.T) *Config {
-	t.Helper()
-	cfg, err := Load(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg
 }
 
 // Save refuses a configuration that holds more than the scope file: a Load result with an
@@ -541,62 +370,189 @@ func loadedPolicyConfig(t *testing.T) *Config {
 // Update still changes a host setting.
 func TestSaveRefusesLoadedAndDisplayedConfigurations(t *testing.T) {
 	home, scopePath := isolatePolicyClient(t, map[string]any{"git": map[string]any{"branch_mode": "main-develop"}})
-	before, err := os.ReadFile(scopePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := testkit.ReadFile(t, scopePath)
 	refused := func(name string, cfg *Config) {
 		t.Helper()
 		cfg.TUI.Columns = 4
-		if _, err := Save(cfg); err == nil || err.Error() != Text("config.save_layered_config") {
-			t.Fatalf("%s: Save returned %v", name, err)
-		}
-		if after, _ := os.ReadFile(scopePath); string(after) != string(before) {
-			t.Fatalf("%s: the scope file changed:\n%s", name, after)
-		}
+		err := testassert.ErrOf(Save(cfg))
+		testassert.Err(t, err, name)
+		testassert.Eq(t, err.Error(), Text("config.save_layered_config"), name)
+		testassert.Eq(t, testkit.ReadFile(t, scopePath), before, "%s: scope file changed", name)
 	}
 	// A project overlay, no policy.
 	writeJSONFile(t, filepath.Join(mustGetwd(t), OverlayFilename), map[string]any{"agent_language": "ja"})
-	refused("overlay", loadedPolicyConfig(t))
+	refused("overlay", mustLoad(t, false))
 	// A cached policy.
 	storePolicy(t, home, policySnapshot(t, "e1", 1, validPolicyDocument()))
-	refused("policy", loadedPolicyConfig(t))
+	refused("policy", mustLoad(t, false))
 	layered, err := LoadWithDisplay(false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	refused("display", layered.Display)
 	refused("loaded", layered.Loaded)
 	// A configuration a server policy was applied to.
-	scope, err := LoadScope(false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	scope := mustLoadScope(t, false)
 	ApplyServerPolicy(scope, policySnapshot(t, "e1", 2, validPolicyDocument()))
 	refused("server policy", scope)
 	// The scope read and Update still save.
-	if _, err := Update(func(cfg *Config) error { cfg.TUI.Columns = 4; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	plain, err := LoadScope(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if plain.TUI.Columns != 4 || plain.Git.BranchMode != "main-develop" || plain.AgentLanguage == "ja" {
-		t.Fatalf("scope after update: %+v", plain)
-	}
-	if _, err := Save(plain); err != nil {
-		t.Fatalf("a scope read could not be saved: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(Update(func(cfg *Config) error { cfg.TUI.Columns = 4; return nil })))
+	plain := mustLoadScope(t, false)
+	testassert.Eq(t, plain.TUI.Columns, 4)
+	testassert.Eq(t, plain.Git.BranchMode, "main-develop")
+	testassert.NotEq(t, plain.AgentLanguage, "ja")
+	testassert.NoErr(t, testassert.ErrOf(Save(plain)), "a scope read could not be saved")
 }
 
 // A review_stages section with both scale and role keys is refused and still names its unknown keys.
 func TestValidatePolicyValuesNamesUnknownStageKeysOfAMixedSection(t *testing.T) {
 	doc := validPolicyDocument()
 	doc["review_stages"] = map[string]any{"large": map[string]any{"PMQA": "auto", "Security": "auto", "future": "auto"}, "PMQA": "auto", "future": "x"}
-	_, err := ValidatePolicyValues(policyJSON(t, doc))
-	problems := policyProblems(t, err)
-	if !slices.Equal(problems.Unknown, []string{"review_stages.future", "review_stages.large.future"}) || len(problems.Invalid) == 0 {
-		t.Fatalf("problems %+v", problems)
+	problems := testassert.ErrAs[*PolicyProblems](t, testassert.ErrOf(ValidatePolicyValues(testkit.MarshalJSON(t, doc))))
+	testassert.DeepEq(t, problems.Unknown, []string{"review_stages.future", "review_stages.large.future"})
+	testassert.NotEq(t, len(problems.Invalid), 0)
+}
+
+// TestPolicyCacheKernelRefinement verifies that PolicyCache.Behind and
+// PolicyRefresh.Store match the formally proved projectpolicy CacheBehind and
+// CacheStore transitions across all four PolicyCacheStatus values, including
+// the Missing/Invalid rev=0 contrast and uint64 boundary revisions.
+func TestPolicyCacheKernelRefinement(t *testing.T) {
+	t.Run("Behind matches CacheBehind across all statuses and boundaries", func(t *testing.T) {
+		for _, c := range []struct {
+			name   string
+			cache  PolicyCache
+			epoch  string
+			rev    uint64
+			wantOK bool
+		}{
+			{"missing_rev0", PolicyCache{Status: PolicyCacheMissing}, "", 0, false},
+			{"missing_rev1", PolicyCache{Status: PolicyCacheMissing}, "e1", 1, true},
+			{"invalid_rev0", PolicyCache{Status: PolicyCacheInvalid}, "", 0, false},
+			{"invalid_rev1", PolicyCache{Status: PolicyCacheInvalid}, "e1", 1, true},
+			{"unset_same_rev0", PolicyCache{Status: PolicyCacheUnset}, "", 0, false},
+			{"unset_to_set", PolicyCache{Status: PolicyCacheUnset}, "e1", 1, true},
+			{"set_older_same_epoch", PolicyCache{Status: PolicyCacheSet, Snapshot: PolicySnapshot{Epoch: "e1", Revision: 5}}, "e1", 4, false},
+			{"set_equal_same_epoch", PolicyCache{Status: PolicyCacheSet, Snapshot: PolicySnapshot{Epoch: "e1", Revision: 5}}, "e1", 5, false},
+			{"set_newer_same_epoch", PolicyCache{Status: PolicyCacheSet, Snapshot: PolicySnapshot{Epoch: "e1", Revision: 5}}, "e1", 6, true},
+			{"set_diff_epoch_smaller", PolicyCache{Status: PolicyCacheSet, Snapshot: PolicySnapshot{Epoch: "e1", Revision: 5}}, "e2", 1, true},
+			{"set_diff_epoch_unset", PolicyCache{Status: PolicyCacheSet, Snapshot: PolicySnapshot{Epoch: "e1", Revision: 5}}, "", 0, true},
+			{"set_max_uint64_equal", PolicyCache{Status: PolicyCacheSet, Snapshot: PolicySnapshot{Epoch: "e1", Revision: math.MaxUint64}}, "e1", math.MaxUint64, false},
+			{"set_max_uint64_newer", PolicyCache{Status: PolicyCacheSet, Snapshot: PolicySnapshot{Epoch: "e1", Revision: math.MaxUint64 - 1}}, "e1", math.MaxUint64, true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				got := c.cache.Behind(c.epoch, c.rev)
+				_, kernelOK := projectpolicy.Step(
+					projectpolicy.Initial(projectpolicy.Params{}),
+					projectpolicy.CacheBehind{
+						Status:          kernelCacheStatus(c.cache.Status),
+						SameEpoch:       c.epoch == c.cache.Snapshot.Epoch,
+						NextRevGtBase:   c.rev > c.cache.Snapshot.Revision,
+						NextRevPositive: c.rev > 0,
+					},
+					projectpolicy.Params{},
+				)
+				testassert.Eq(t, got, c.wantOK)
+				testassert.Eq(t, got, kernelOK)
+			})
+		}
+	})
+
+	t.Run("Store matches CacheStore including Missing/Invalid rev=0 writes and monotonicity", func(t *testing.T) {
+		home := t.TempDir()
+		const serverURL, projectID = "http://127.0.0.1:18080", "p-cache-kernel"
+		validValues := []byte(`{"git":{"branch_mode":"main-only"},"review_stages":{"large":{"PMQA":"required","Security":"auto"},"small":{"PMQA":"auto","Security":"skip"}},"agent_language":"zh-CN","issue":{"result_on_done":"ask"}}`)
+
+		checkStore := func(t *testing.T, snap PolicySnapshot, wantWrite bool) {
+			t.Helper()
+			before := ReadPolicyCache(home, serverURL, projectID)
+			_, kernelOK := projectpolicy.Step(
+				projectpolicy.Initial(projectpolicy.Params{}),
+				projectpolicy.CacheStore{
+					Status:        kernelCacheStatus(before.Status),
+					SameEpoch:     snap.Epoch == before.Snapshot.Epoch,
+					NextRevGtBase: snap.Revision > before.Snapshot.Revision,
+				},
+				projectpolicy.Params{},
+			)
+			wrote, err := StorePolicy(home, serverURL, projectID, snap)
+			testassert.NoErr(t, err, "StorePolicy(%+v)", snap)
+			testassert.Eq(t, wrote, wantWrite)
+			testassert.Eq(t, wrote, kernelOK)
+		}
+
+		// Missing + rev=0: CacheStore writes the unset record (unlike CacheBehind which returns false).
+		checkStore(t, PolicySnapshot{Revision: 0}, true)
+		testassert.Eq(t, ReadPolicyCache(home, serverURL, projectID).Status, PolicyCacheUnset)
+		// Unset + rev=0 again: skipped.
+		checkStore(t, PolicySnapshot{Revision: 0}, false)
+
+		// Corrupt cache -> Invalid + rev=0: CacheStore replaces invalid cache.
+		cachePath := PolicyCachePath(home, serverURL, projectID)
+		testkit.WriteFile(t, cachePath, "{corrupt")
+		testassert.Eq(t, ReadPolicyCache(home, serverURL, projectID).Status, PolicyCacheInvalid)
+		checkStore(t, PolicySnapshot{Revision: 0}, true)
+
+		// Advance to high uint64 revision and verify monotonicity.
+		const highRev uint64 = (uint64(1) << 33) + 10
+		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: highRev, Values: validValues}, true)
+		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: highRev, Values: validValues}, false)
+		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: highRev - 1, Values: validValues}, false)
+		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: math.MaxUint64, Values: validValues}, true)
+		checkStore(t, PolicySnapshot{Epoch: "e1", Revision: math.MaxUint64, Values: validValues}, false)
+
+		// Different epoch (even smaller rev) replaces; rev=0 replaces set with unset.
+		checkStore(t, PolicySnapshot{Epoch: "e2", Revision: 1, Values: validValues}, true)
+		checkStore(t, PolicySnapshot{Revision: 0}, true)
+		testassert.Eq(t, ReadPolicyCache(home, serverURL, projectID).Status, PolicyCacheUnset)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(filepath.Dir(cachePath))))
+	})
+}
+
+func TestRememberServerPolicySerializesRevisionChecks(t *testing.T) {
+	home := t.TempDir()
+	const url, project = "http://127.0.0.1", "p-1"
+	remember := func(epoch string, rev uint64) {
+		RememberServerPolicy(home, url, project, PolicySnapshot{Epoch: epoch, Revision: rev})
 	}
+	var wg sync.WaitGroup
+	for rev := range uint64(64) {
+		wg.Go(func() { remember("first", rev+1) })
+	}
+	wg.Wait()
+	remember("first", 1)
+	got, ok := rememberedPolicy(home, url, project)
+	testassert.True(t, ok)
+	testassert.Eq(t, got.Revision, uint64(64), "stale answer replaced the newest revision")
+	remember("next", 1)
+	got, ok = rememberedPolicy(home, url, project)
+	testassert.True(t, ok)
+	testassert.Eq(t, got.Epoch, "next")
+	testassert.Eq(t, got.Revision, uint64(1))
+}
+
+func TestRemovePolicyCacheLockAndOwnership(t *testing.T) {
+	home := t.TempDir()
+	const server, project = "http://retired.invalid", "p-forget"
+	testassert.NoErr(t, testassert.ErrOf(StorePolicy(home, server, project, PolicySnapshot{})))
+	files, err := ListPolicyCacheFiles(home)
+	testassert.NoErr(t, err)
+	testassert.Len(t, files, 1)
+	testassert.Eq(t, files[0].Origin, server)
+
+	lock, err := BeginPolicyRefresh(t.Context(), home, server, project)
+	testassert.NoErr(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	err = RemovePolicyCache(ctx, home, server, project)
+	cancel()
+	testassert.ErrIs(t, err, context.DeadlineExceeded, "lock timeout")
+	lock.End()
+
+	path := PolicyCachePath(home, server, project)
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(path)), "locked cache deleted")
+	testassert.NoErr(t, RemovePolicyCache(t.Context(), home, server, project))
+	assertNotExist(t, path, "cache remains")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(path+".lock")), "lock deleted")
+
+	// A record with a mismatched owner under this key is retained.
+	testkit.WriteFile(t, path, `{"schema":1,"origin":"http://other.invalid","project_id":"p-forget","revision":0}`)
+	testassert.Err(t, RemovePolicyCache(t.Context(), home, server, project), "foreign cache removed")
 }

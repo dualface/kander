@@ -1,7 +1,9 @@
 package remote_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,6 +24,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/server"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/version"
 )
 
 const singleBatch = "single-batch"
@@ -91,23 +95,17 @@ func newSingleMemberOf(t *testing.T, cardGroup, coordGroup string, trashed bool)
 	clock := &atomic.Int64{}
 	clock.Store(time.Now().UnixNano())
 	srv, err := server.Open(server.Options{DataDir: filepath.Join(t.TempDir(), "server"), TTL: 90 * time.Second, RenewInterval: 15 * time.Second, Now: func() time.Time { return time.Unix(0, clock.Load()) }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	log := &writeLog{}
 	httpServer := httptest.NewServer(log.wrap(srv.Handler()))
 	t.Cleanup(func() { httpServer.Close(); _ = srv.Close() })
 	a, _ := client.New(httpServer.URL, "host-a")
 	b, _ := client.New(httpServer.URL, "host-b")
 	info, err := a.Register(t.Context(), "single-member", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	open := func(c *client.Client, name string) *remote.Session {
 		s := &remote.Session{Client: c, Project: c.Project(info.ID), Info: info, ServerURL: httpServer.URL, Home: filepath.Join(t.TempDir(), name)}
-		if err := os.MkdirAll(s.Home, 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.MkdirAll(s.Home, 0o700))
 		return s
 	}
 	f := &singleMember{t: t, holder: open(a, "holder"), coordinate: open(b, "coordinator"), log: log, clock: clock, url: httpServer.URL}
@@ -118,31 +116,21 @@ func newSingleMemberOf(t *testing.T, cardGroup, coordGroup string, trashed bool)
 			members = []string{f.todo("other-card", coordGroup).TaskID}
 		}
 		request := board.CoordinatorClaim{GroupID: coordGroup, Owner: "coordinator", Token: "label", Basis: "single member fixture", Members: members}
-		if _, err := f.coordinate.AcquireCoordinator(t.Context(), request, ""); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(f.coordinate.AcquireCoordinator(t.Context(), request, "")))
 	}
 	f.grant, err = f.holder.Project.Claim(t.Context(), "", card.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: a.ClientID(), ExecutionID: "execution-host-a", Owner: "codex"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	f.task, f.ids = f.grant.Task, []string{card.TaskID}
 	credential := remote.Credential{ServerURL: httpServer.URL, ClientID: a.ClientID(), ProjectID: info.ID, TaskID: card.TaskID, ExecutionID: f.grant.Claim.ExecutionID, Generation: f.grant.Claim.Generation, Token: f.grant.Token}
-	if err := f.holder.SaveCredential(credential); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, f.holder.SaveCredential(credential))
 	planned := f.ids
 	var second remote.Credential
 	if trashed {
 		other := f.todo("left-card", cardGroup)
 		grant, err := f.holder.Project.Claim(t.Context(), "", other.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: a.ClientID(), ExecutionID: "execution-left", Owner: "codex"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		second = remote.Credential{ServerURL: httpServer.URL, ClientID: a.ClientID(), ProjectID: info.ID, TaskID: other.TaskID, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token}
-		if err := f.holder.SaveCredential(second); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, f.holder.SaveCredential(second))
 		// The server sorts a plan's members in place, so a plan written in
 		// another order would not match its own receipt.
 		planned = slices.Sorted(slices.Values([]string{card.TaskID, other.TaskID}))
@@ -150,9 +138,7 @@ func newSingleMemberOf(t *testing.T, cardGroup, coordGroup string, trashed bool)
 	f.planned = planned
 	f.publish("review-plan", f.plan("single-plan"))
 	if trashed {
-		if _, err := f.holder.Project.Move(t.Context(), client.NewKey(), second.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "left the batch", Decision: "fixture decision"}, second.Claim()); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(f.holder.Project.Move(t.Context(), client.NewKey(), second.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "left the batch", Decision: "fixture decision"}, second.Claim())))
 	}
 	f.log.take()
 	return f
@@ -161,9 +147,7 @@ func newSingleMemberOf(t *testing.T, cardGroup, coordGroup string, trashed bool)
 func (f *singleMember) todo(slug, group string) api.Task {
 	f.t.Helper()
 	task, err := f.holder.Project.NewTask(f.t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: "Review a single member", Language: "en"})
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
 	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
 	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
@@ -189,29 +173,21 @@ func (f *singleMember) plan(id string) board.ReviewPlan {
 func (f *singleMember) publish(operation string, plan board.ReviewPlan) {
 	f.t.Helper()
 	proof, err := f.holder.ReviewAuthority(f.t.Context(), operation, plan, f.planned)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if _, err := f.holder.Project.ReviewPlan(f.t.Context(), client.NewKey(), plan, proof); err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
+	testassert.NoErr(f.t, testassert.ErrOf(f.holder.Project.ReviewPlan(f.t.Context(), client.NewKey(), plan, proof)))
 }
 
 func (f *singleMember) revision() uint64 {
 	f.t.Helper()
 	task, err := f.holder.Project.Show(f.t.Context(), f.ids[0])
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	return task.Revision
 }
 
 func (f *singleMember) requests() []api.CollabRequest {
 	f.t.Helper()
 	requests, err := f.holder.Project.Requests(f.t.Context(), f.ids[0])
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	return requests
 }
 
@@ -221,30 +197,20 @@ func (f *singleMember) awaitHolder(err error) {
 	f.t.Helper()
 	id := pendingPublicationID(f.t, err)
 	for _, want := range []string{f.ids[0], "kander review publication <absolute-CWD> " + id, "kander review confirm <absolute-CWD> " + id + " <task-id>"} {
-		if !strings.Contains(err.Error(), want) {
-			f.t.Fatalf("wait omits %q: %v", want, err)
-		}
+		testassert.Contains(f.t, err.Error(), want, "wait omits")
 	}
-	if _, err := f.holder.ConfirmReviewPublication(f.t.Context(), id, f.ids[0]); err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, testassert.ErrOf(f.holder.ConfirmReviewPublication(f.t.Context(), id, f.ids[0])))
 }
 
 func (f *singleMember) closeBody() map[string]any {
 	f.t.Helper()
 	raw, err := f.holder.Project.ReviewBatchView(f.t.Context(), singleBatch)
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	var view board.ReviewBatchView
-	if err := json.Unmarshal(raw, &view); err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, json.Unmarshal(raw, &view))
 	request := board.ReviewCloseRequest{BatchID: singleBatch, ExpectedRevision: view.Batch.Revision, ViewHash: board.ReviewViewDigest(view), Author: "coordinator", Roles: map[string]board.ReviewRoleConclusion{}}
 	edges, _, err := board.ReviewClosureEdges(view, request)
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	evidence := board.ReviewGitEvidence{CWD: "/host-a/clone", Head: "N/A", NotApplicable: "review-plan: all roles explicitly N/A; no Git target", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
 	return map[string]any{"request": request, "evidence": evidence}
 }
@@ -255,23 +221,13 @@ func TestCoordinatorSingleMemberAggregateAwaitsHolderConfirmation(t *testing.T) 
 	_, err := f.coordinate.AggregateReview(t.Context(), singleBatch)
 	f.awaitHolder(err)
 	requests := f.requests()
-	if len(requests) != 1 || requests[0].Kind != api.RequestReview || requests[0].TargetGeneration != f.grant.Claim.Generation {
-		t.Fatalf("holder was not asked to confirm: %+v", requests)
-	}
-	if f.revision() != before {
-		t.Fatal("waiting for the holder changed the card")
-	}
+	testassert.False(t, len(requests) != 1 || requests[0].Kind != api.RequestReview || requests[0].TargetGeneration != f.grant.Claim.Generation, "holder was not asked to confirm: %+v", requests)
+	testassert.Eq(t, f.revision(), before, "waiting for the holder changed the card")
 	out, err := f.coordinate.AggregateReview(t.Context(), singleBatch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	raw, err := f.holder.Project.ReviewBatchView(t.Context(), singleBatch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if digest(t, out) != digest(t, raw) {
-		t.Fatal("printed view is not the published view")
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, digest(t, out), digest(t, raw), "printed view is not the published view")
 }
 
 func TestCoordinatorSingleMemberOperationsAwaitHolderConfirmation(t *testing.T) {
@@ -291,13 +247,9 @@ func TestCoordinatorSingleMemberOperationsAwaitHolderConfirmation(t *testing.T) 
 			_, err := f.coordinate.ReviewAuthority(t.Context(), step.operation, step.payload, f.ids)
 			f.awaitHolder(err)
 			proof, err := f.coordinate.ReviewAuthority(t.Context(), step.operation, step.payload, f.ids)
-			if err != nil || !strings.HasPrefix(proof.PublicationID, "review-") {
-				t.Fatalf("confirmed operation: %+v %v", proof, err)
-			}
+			testassert.False(t, err != nil || !strings.HasPrefix(proof.PublicationID, "review-"), "confirmed operation: %+v %v", proof, err)
 			if step.operation == "review-close:"+singleBatch {
-				if _, err := f.coordinate.Project.ReviewClose(t.Context(), client.NewKey(), closure, proof); err != nil {
-					t.Fatalf("confirmed close: %v", err)
-				}
+				testassert.NoErr(t, testassert.ErrOf(f.coordinate.Project.ReviewClose(t.Context(), client.NewKey(), closure, proof)), "confirmed close")
 			}
 		})
 	}
@@ -305,21 +257,15 @@ func TestCoordinatorSingleMemberOperationsAwaitHolderConfirmation(t *testing.T) 
 
 func TestHolderRunsSingleMemberAggregateWithDirectProof(t *testing.T) {
 	f := newSingleMember(t, "20261118-single-group", "20261118-single-group")
-	if _, err := f.holder.AggregateReview(t.Context(), singleBatch); err != nil {
-		t.Fatalf("holder needed more than its own proof: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(f.holder.AggregateReview(t.Context(), singleBatch)), "holder needed more than its own proof")
 	var writes []writeRecord
 	for _, record := range f.log.take() {
 		if strings.HasSuffix(record.Path, "/aggregate") {
 			writes = append(writes, record)
 		}
 	}
-	if len(writes) != 1 || writes[0].Claims == "" || writes[0].Publication != "" {
-		t.Fatalf("aggregate did not carry only the direct proof: %+v", writes)
-	}
-	if len(f.requests()) != 0 {
-		t.Fatal("holder created a confirmation request for itself")
-	}
+	testassert.False(t, len(writes) != 1 || writes[0].Claims == "" || writes[0].Publication != "", "aggregate did not carry only the direct proof: %+v", writes)
+	testassert.Eq(t, len(f.requests()), 0, "holder created a confirmation request for itself")
 }
 
 func TestSingleMemberRefusesProcessesThatAreNotHolderOrCoordinator(t *testing.T) {
@@ -343,17 +289,12 @@ func TestSingleMemberRefusesProcessesThatAreNotHolderOrCoordinator(t *testing.T)
 		t.Run(step.name, func(t *testing.T) {
 			f := newSingleMember(t, step.cardGroup, step.coordGroup)
 			err := step.run(f)
-			if !api.IsCode(err, api.CodeHeldByOther) {
-				t.Fatalf("want held_by_other: %v", err)
-			}
+			testassert.True(t, api.IsCode(err, api.CodeHeldByOther), "want held_by_other: %v", err)
 			for _, want := range []string{f.grant.Claim.ExecutionID, f.grant.Claim.Owner, "generation " + strconv.FormatUint(f.grant.Claim.Generation, 10)} {
-				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("refusal omits %q: %v", want, err)
-				}
+				testassert.Contains(t, err.Error(), want, "refusal omits")
 			}
-			if writes := f.log.take(); len(writes) != 0 || len(f.requests()) != 0 {
-				t.Fatalf("refused command wrote: %+v", writes)
-			}
+			writes := f.log.take()
+			testassert.False(t, len(writes) != 0 || len(f.requests()) != 0, "refused command wrote: %+v", writes)
 		})
 	}
 }
@@ -363,21 +304,15 @@ func TestSingleMemberRefusesProcessesThatAreNotHolderOrCoordinator(t *testing.T)
 func TestCoordinatorWithStaleMemberCredentialAsksCurrentHolder(t *testing.T) {
 	f := newSingleMember(t, "20261118-single-group", "20261118-single-group")
 	stale := remote.Credential{ServerURL: f.url, ClientID: f.coordinate.Client.ClientID(), ProjectID: f.coordinate.Info.ID, TaskID: f.ids[0], ExecutionID: "stale-execution", Generation: f.grant.Claim.Generation, Token: strings.Repeat("a", 64)}
-	if err := f.coordinate.SaveCredential(stale); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, f.coordinate.SaveCredential(stale))
 	f.clock.Add(int64(91 * time.Second))
 	successor, _ := client.New(f.url, "host-c")
 	grant, err := successor.Project(f.coordinate.Info.ID).Takeover(t.Context(), "", f.ids[0], api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-c", ExecutionID: "successor", Owner: "codex", ExpectedGeneration: f.grant.Claim.Generation, Decision: "explicit test takeover"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	_, err = f.coordinate.AggregateReview(t.Context(), singleBatch)
 	pendingPublicationID(t, err)
 	requests := f.requests()
-	if len(requests) != 1 || requests[0].TargetGeneration != grant.Claim.Generation {
-		t.Fatalf("current holder was not asked: %+v", requests)
-	}
+	testassert.False(t, len(requests) != 1 || requests[0].TargetGeneration != grant.Claim.Generation, "current holder was not asked: %+v", requests)
 }
 
 // Executions on one client home share the replay records of published
@@ -402,38 +337,25 @@ func sharedClientHomeRoutes(t *testing.T, f *singleMember) {
 	}
 	as("coordinator-execution", "coordinator-execution")
 	request := board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "label", Basis: "shared home fixture", Members: f.planned}
-	if _, err := coordinator.AcquireCoordinator(t.Context(), request, ""); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(coordinator.AcquireCoordinator(t.Context(), request, "")))
 	_, err := coordinator.AggregateReview(t.Context(), singleBatch)
 	id := pendingPublicationID(t, err)
 	as(f.grant.Claim.ExecutionID, "")
-	if _, err := f.holder.ConfirmReviewPublication(t.Context(), id, f.ids[0]); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(f.holder.ConfirmReviewPublication(t.Context(), id, f.ids[0])))
 	as("coordinator-execution", "coordinator-execution")
-	if _, err := coordinator.AggregateReview(t.Context(), singleBatch); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(coordinator.AggregateReview(t.Context(), singleBatch)))
 
 	f.log.take()
 	as(f.grant.Claim.ExecutionID, "")
-	if _, err := f.holder.AggregateReview(t.Context(), singleBatch); err != nil {
-		t.Fatalf("holder did not take its direct route: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(f.holder.AggregateReview(t.Context(), singleBatch)), "holder did not take its direct route")
 	for _, record := range f.log.take() {
-		if strings.HasSuffix(record.Path, "/aggregate") && (record.Claims == "" || record.Publication != "") {
-			t.Fatalf("holder replayed the coordinator's publication: %+v", record)
-		}
+		testassert.False(t, strings.HasSuffix(record.Path, "/aggregate") && (record.Claims == "" || record.Publication != ""), "holder replayed the coordinator's publication: %+v", record)
 	}
 	as("stranger-execution", "")
 	_, err = coordinator.AggregateReview(t.Context(), singleBatch)
-	if !api.IsCode(err, api.CodeHeldByOther) {
-		t.Fatalf("a process that is neither holder nor coordinator got: %v", err)
-	}
-	if writes := f.log.take(); len(writes) != 0 {
-		t.Fatalf("refused command wrote: %+v", writes)
-	}
+	testassert.True(t, api.IsCode(err, api.CodeHeldByOther), "a process that is neither holder nor coordinator got: %v", err)
+	writes := f.log.take()
+	testassert.False(t, len(writes) != 0, "refused command wrote: %+v", writes)
 }
 
 // A retry of a published one-card operation still returns the saved result
@@ -443,33 +365,20 @@ func TestPublishedSingleMemberOperationReplaysAfterHolderReleased(t *testing.T) 
 	_, err := f.coordinate.AggregateReview(t.Context(), singleBatch)
 	f.awaitHolder(err)
 	first, err := f.coordinate.AggregateReview(t.Context(), singleBatch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	own, found, err := f.holder.Credential(f.ids[0])
-	if err != nil || !found {
-		t.Fatalf("holder credential: %v", err)
-	}
+	testassert.False(t, err != nil || !found, "holder credential: %v", err)
 	state, err := f.holder.Project.ExecutionState(t.Context(), f.ids[0], *own.Claim())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	stopped := api.AgentObservation{Status: "stopped", Reason: "fixture agent exited"}
 	update := api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Presence: &stopped, Decision: "fixture release"}
-	if _, err := f.holder.Project.Execution(t.Context(), client.NewKey(), f.ids[0], update, *own.Claim()); err != nil {
-		t.Fatal(err)
-	}
-	if task, err := f.holder.Project.Show(t.Context(), f.ids[0]); err != nil || task.State != "working" || api.ClaimStands(task.Claim.Status) {
-		t.Fatalf("fixture did not leave a working card with a lost claim: %+v %v", task, err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(f.holder.Project.Execution(t.Context(), client.NewKey(), f.ids[0], update, *own.Claim())))
+	task, err := f.holder.Project.Show(t.Context(), f.ids[0])
+	testassert.False(t, err != nil || task.State != "working" || api.ClaimStands(task.Claim.Status), "fixture did not leave a working card with a lost claim: %+v %v", task, err)
 	before := f.revision()
 	again, err := f.coordinate.AggregateReview(t.Context(), singleBatch)
-	if err != nil || digest(t, again) != digest(t, first) {
-		t.Fatalf("saved result was not replayed: %v", err)
-	}
-	if f.revision() != before {
-		t.Fatal("replay changed the card")
-	}
+	testassert.False(t, err != nil || digest(t, again) != digest(t, first), "saved result was not replayed: %v", err)
+	testassert.Eq(t, f.revision(), before, "replay changed the card")
 }
 
 // The holder's direct proof does not read or create the local directory of
@@ -477,17 +386,258 @@ func TestPublishedSingleMemberOperationReplaysAfterHolderReleased(t *testing.T) 
 func TestHolderRunsSingleMemberAggregateWithoutReplayRecords(t *testing.T) {
 	f := newSingleMember(t, "20261118-single-group", "20261118-single-group")
 	root, err := f.holder.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
+	testassert.NoErr(t, err)
+	testassert.NoErr(
+		// A file where the directory belongs makes every replay lookup fail.
+		t, os.RemoveAll(filepath.Join(root, "review-operations")))
+	testassert.NoErr(t, os.WriteFile(filepath.Join(root, "review-operations"), nil, 0o600))
+	testassert.NoErr(t, testassert.ErrOf(f.holder.AggregateReview(t.Context(), singleBatch)), "holder depended on the replay records")
+}
+
+type originCase struct {
+	name    string
+	urls    []string
+	rewrite bool
+}
+
+func unsafeOriginCases() []originCase {
+	return []originCase{
+		{name: "password", urls: []string{"https://kander-secret-user:kander-secret-token@example.invalid/x.git"}},
+		{name: "username", urls: []string{"https://kander-secret-token@example.invalid/x.git"}},
+		{name: "query", urls: []string{"https://example.invalid/x.git?token=kander-secret-token"}},
+		{name: "multiple", urls: []string{"https://example.invalid/x.git", "https://example.invalid/y.git"}},
+		{name: "insteadOf", urls: []string{"https://example.invalid/x.git"}, rewrite: true},
 	}
-	// A file where the directory belongs makes every replay lookup fail.
-	if err := os.RemoveAll(filepath.Join(root, "review-operations")); err != nil {
-		t.Fatal(err)
+}
+func (tc originCase) apply(t *testing.T, repo string) {
+	t.Helper()
+	localInitGit(t, "-C", repo, "config", "--replace-all", "remote.origin.url", tc.urls[0])
+	for _, url := range tc.urls[1:] {
+		localInitGit(t, "-C", repo, "config", "--add", "remote.origin.url", url)
 	}
-	if err := os.WriteFile(filepath.Join(root, "review-operations"), nil, 0o600); err != nil {
-		t.Fatal(err)
+	if tc.rewrite {
+		localInitGit(t, "-C", repo, "config", "url.https://kander-secret-user:kander-secret-token@example.invalid/.insteadOf", "https://example.invalid/")
 	}
-	if _, err := f.holder.AggregateReview(t.Context(), singleBatch); err != nil {
-		t.Fatalf("holder depended on the replay records: %v", err)
+}
+func (tc originCase) assertPrivate(t *testing.T, text string) {
+	t.Helper()
+	urls := tc.urls
+	if tc.rewrite {
+		urls = []string{"https://kander-secret-user:kander-secret-token@example.invalid/x.git"}
+	}
+	for _, value := range append(append([]string{}, urls...), "kander-secret-user", "kander-secret-token") {
+		testassert.NotContains(t, text, value, "origin leaked")
+	}
+}
+
+type originRequests struct {
+	mu            sync.Mutex
+	lines         []string
+	registrations int
+}
+
+func originService(t *testing.T) (string, *originRequests) {
+	t.Helper()
+	service, err := server.Open(server.Options{DataDir: t.TempDir(), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	testassert.NoErr(t, err)
+	t.Cleanup(func() { service.Close() })
+	requests := &originRequests{}
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		requests.mu.Lock()
+		requests.lines = append(requests.lines, r.Method+" "+r.URL.String()+" "+string(body))
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects" {
+			requests.registrations++
+		}
+		requests.mu.Unlock()
+		service.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(hs.Close)
+	return hs.URL, requests
+}
+func (r *originRequests) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines = nil
+	r.registrations = 0
+}
+func (r *originRequests) snapshot() (string, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.lines, "\n"), r.registrations
+}
+
+func originConfig(t *testing.T) *config.Config {
+	t.Helper()
+	cfg, err := config.Load(false)
+	testassert.NoErr(t, err)
+	return cfg
+}
+
+func TestUnsafeOriginLocalSessionsAndInit(t *testing.T) {
+	for _, tc := range unsafeOriginCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			localInitIsolation(t)
+			url, requests := originService(t)
+			pc := localInitClient(t, url, nil)
+			repo := localInitRepository(t)
+			localInitGit(t, "-C", repo, "remote", "remove", "origin")
+			t.Chdir(repo)
+			code, out, errOut := localInitCommand(remote.NewInitCommand, "--json")
+			testassert.Eq(t, code, 0, "setup: %d %s %s", code, out, errOut)
+			binding, err := remote.ResolveRepositoryBinding(t.Context(), pc.home, repo, true)
+			testassert.NoErr(t, err)
+			tc.apply(t, repo)
+			requests.reset()
+			cfg := originConfig(t)
+			session, err := remote.Open(t.Context(), cfg, repo)
+			testassert.False(t, err != nil || session.Info.Remote != binding.Local, "open: %+v %v", session, err)
+			testassert.NoErr(t, testassert.ErrOf(remote.OpenReadOnly(t.Context(), cfg, repo)), "read-only")
+			for _, args := range [][]string{{"--json"}, {"--local"}} {
+				code, out, errOut = localInitCommand(remote.NewInitCommand, args...)
+				testassert.Eq(t, code, 0, "init %v: %d %s %s", args, code, out, errOut)
+				if args[0] == "--json" {
+					var result struct {
+						Binding string `json:"binding"`
+					}
+					err := json.Unmarshal([]byte(out), &result)
+					testassert.False(t, err != nil || result.Binding != "local", "result %s: %v", out, err)
+				}
+				tc.assertPrivate(t, out+errOut)
+			}
+			text, _ := requests.snapshot()
+			tc.assertPrivate(t, text)
+		})
+	}
+}
+
+func TestUnsafeOriginRefusesOtherBindings(t *testing.T) {
+	for _, kind := range []string{"origin", "missing", "unbound", "other-local"} {
+		for _, tc := range unsafeOriginCases() {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				localInitIsolation(t)
+				url, requests := originService(t)
+				localInitClient(t, url, nil)
+				repo := localInitRepository(t)
+				t.Chdir(repo)
+				c, err := client.New(url, "setup")
+				testassert.NoErr(t, err)
+				if kind != "missing" {
+					req := api.RegisterProject{Name: "golf"}
+					if kind == "origin" {
+						req.Remote = "https://example.invalid/original.git"
+					}
+					if kind == "other-local" {
+						req.Local = api.LocalRemote("other", strings.Repeat("a", 64))
+					}
+					testassert.NoErr(t, testassert.ErrOf(c.RegisterBinding(t.Context(), req)))
+				}
+				tc.apply(t, repo)
+				requests.reset()
+				cfg := originConfig(t)
+				_, err = remote.Open(t.Context(), cfg, repo)
+				if kind == "other-local" {
+					testassert.False(t, !api.IsCode(err, api.CodeProjectMismatch) || !strings.Contains(err.Error(), "kander init --rebind --local"), "mismatch: %v", err)
+					return
+				}
+				testassert.ErrIs(t, err, remote.ErrUnsafeOrigin, "open")
+				if kind == "origin" {
+					testassert.Eq(t, err.Error(), config.Text("remote.git_unsafe_origin"))
+					testassert.ErrIs(t, testassert.ErrOf(remote.OpenReadOnly(t.Context(), cfg, repo)), remote.ErrUnsafeOrigin, "read-only origin")
+				} else if !strings.Contains(err.Error(), "kander init --local") {
+					t.Fatalf("missing hint: %v", err)
+				}
+				code, out, errOut := localInitCommand(remote.NewInitCommand)
+				testassert.Eq(t, code, 1, "init: %d %s %s", code, out, errOut)
+				tc.assertPrivate(t, out+errOut)
+				text, posts := requests.snapshot()
+				tc.assertPrivate(t, text)
+				testassert.Eq(t, posts, 0, "refused origin sent")
+				info, err := c.ProjectByName(t.Context(), "golf")
+				if kind == "missing" {
+					testassert.True(t, api.IsCode(err, api.CodeNotFound), "created project: %+v %v", info, err)
+					requests.reset()
+					code, out, errOut = localInitCommand(remote.NewInitCommand, "--local")
+					testassert.Eq(t, code, 0, "explicit: %d %s %s", code, out, errOut)
+					tc.assertPrivate(t, out+errOut)
+					text, _ = requests.snapshot()
+					tc.assertPrivate(t, text)
+					info, err = c.ProjectByName(t.Context(), "golf")
+					home, homeErr := remote.Home()
+					testassert.NoErr(t, homeErr)
+					binding, bindingErr := remote.ResolveRepositoryBinding(t.Context(), home, repo, true)
+					testassert.False(t, err != nil || info.Remote != binding.Local || !errors.Is(bindingErr, remote.ErrUnsafeOrigin), "explicit binding %+v %+v: %v %v", info, binding, err, bindingErr)
+				} else if kind == "unbound" && (err != nil || info.Remote != "") {
+					t.Fatalf("bound project: %+v %v", info, err)
+				}
+			})
+		}
+	}
+}
+
+func TestUnsafeOriginInitLocalizedHint(t *testing.T) {
+	for _, lang := range []string{"en", "cn", "ja"} {
+		t.Run(lang, func(t *testing.T) {
+			localInitIsolation(t)
+			localInitClient(t, localInitService(t), func(cfg *config.Config) { cfg.Language = lang })
+			repo := localInitRepository(t)
+			unsafeOriginCases()[0].apply(t, repo)
+			t.Chdir(repo)
+			code, out, errOut := localInitCommand(remote.NewInitCommand)
+			testassert.False(t, code != 1 || !strings.Contains(out+errOut, "kander init --local"), "hint: %d %s %s", code, out, errOut)
+		})
+	}
+}
+
+func TestUnsafeOriginRegistrationResponseRechecked(t *testing.T) {
+	for _, next := range []string{"https://example.invalid/changed.git", ""} {
+		t.Run(next, func(t *testing.T) {
+			localInitIsolation(t)
+			hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/version" {
+					_ = json.NewEncoder(w).Encode(api.VersionInfo{Protocol: 6, MinProtocol: 5, ServerVersion: version.String()})
+					return
+				}
+				info := api.Project{ID: api.ProjectID("golf"), Name: "golf", Remote: api.LocalRemote("host", strings.Repeat("a", 64))}
+				if r.Method == http.MethodPost {
+					info.Remote = next
+				}
+				_ = json.NewEncoder(w).Encode(info)
+			}))
+			defer hs.Close()
+			localInitClient(t, hs.URL, nil)
+			repo := localInitRepository(t)
+			unsafeOriginCases()[0].apply(t, repo)
+			testassert.ErrIs(t, testassert.ErrOf(remote.Open(t.Context(), originConfig(t), repo)), remote.ErrUnsafeOrigin, "changed binding accepted")
+		})
+	}
+}
+
+func TestLocalSessionsSSHOrigin(t *testing.T) {
+	for _, origin := range []string{"ssh://git@example.invalid/x.git", "git@example.invalid:x.git"} {
+		for _, local := range []bool{false, true} {
+			t.Run(origin+map[bool]string{false: "/origin", true: "/local"}[local], func(t *testing.T) {
+				localInitIsolation(t)
+				url := localInitService(t)
+				pc := localInitClient(t, url, nil)
+				repo := localInitRepository(t)
+				localInitGit(t, "-C", repo, "remote", "set-url", "origin", origin)
+				req := api.RegisterProject{Name: "golf", Remote: origin}
+				if local {
+					binding, err := remote.ResolveRepositoryBinding(t.Context(), pc.home, repo, false)
+					testassert.NoErr(t, err)
+					req.Local, req.Mode = binding.Local, "local"
+				}
+				c, _ := client.New(url, "setup")
+				testassert.NoErr(t, testassert.ErrOf(c.RegisterBinding(t.Context(), req)))
+				testassert.NoErr(t, testassert.ErrOf(remote.Open(t.Context(), originConfig(t), repo)))
+			})
+		}
 	}
 }

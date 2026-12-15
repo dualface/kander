@@ -1,13 +1,14 @@
 package menu
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // preserveBoundLanguage restores the bound config language when t ends:
@@ -33,19 +34,26 @@ func tempOverlaySession(t *testing.T) (*Session, string) {
 	cfg.WelcomeComplete = true
 	cfg.Language = "en"
 	cfg.TUI.Theme = "light"
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	session, err := NewSessionForTest(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	saveConfig(t, cfg)
+	session := mustSession(t, cfg)
 	dir := t.TempDir()
 	loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename)}
-	if err := session.AttachOverlay(loc, nil); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, session.AttachOverlay(loc, nil))
 	return session, loc.Path
+}
+
+// tempProjectTabSession is tempOverlaySession switched to the Project tab.
+func tempProjectTabSession(t *testing.T) (*Session, string) {
+	t.Helper()
+	session, path := tempOverlaySession(t)
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	return session, path
+}
+
+func dropScopeSection(t *testing.T, session *Session, key string) {
+	t.Helper()
+	delete(session.scopeRaw, key)
+	testkit.WriteConfig(t, os.Getenv(config.EnvConfig), session.scopeRaw)
 }
 
 func TestTempOverlaySessionRestoresTheBoundLanguage(t *testing.T) {
@@ -56,409 +64,191 @@ func TestTempOverlaySessionRestoresTheBoundLanguage(t *testing.T) {
 		session, _ := tempOverlaySession(t)
 		session.SetLanguage("ja")
 	})
-	if got := config.BoundConfigLanguage(); got != "en" {
-		t.Fatalf("BoundConfigLanguage() = %q after the subtest, want en", got)
-	}
+	testassert.Eq(t, config.BoundConfigLanguage(), "en", "BoundConfigLanguage()")
 }
 
-// tempProjectTabSession is tempOverlaySession switched to the Project tab.
-func tempProjectTabSession(t *testing.T) (*Session, string) {
-	t.Helper()
-	session, path := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	return session, path
-}
-
-func TestNoteModelOverridePinsExecutionAgent(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	fields := session.ExecutionModelFieldsFor("hard")
-	if len(fields) == 0 {
-		t.Fatal("expected model fields")
-	}
-	if session.FieldOverridden("kanban_agents", "hard") {
-		t.Fatal("agent already overridden")
-	}
-	agent := fields[0].Agent
-	session.NoteModelOverride(fields[0], "project-model")
-	if !session.FieldOverridden("models", "kanban", agent, fields[0].FieldName()) {
-		t.Fatal("model override missing")
-	}
-	if !session.FieldOverridden("kanban_agents", "hard") {
-		t.Fatal("editing a model should pin the Agent into the project overlay")
-	}
-	if session.Config.KanbanAgents["hard"] != agent {
-		t.Fatalf("agent=%s want %s", session.Config.KanbanAgents["hard"], agent)
-	}
-}
-
-func TestSetExecutionAgentMaterializesScaleModels(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	current := session.Config.KanbanAgents["hard"]
-	next := "claude"
-	if current == next {
-		next = "codex"
-	}
-	session.SetExecutionAgent("hard", next)
-	if !session.FieldOverridden("kanban_agents", "hard") {
-		t.Fatal("agent was not written to the overlay")
-	}
-	fields := session.ExecutionModelFieldsFor("hard")
-	if len(fields) == 0 {
-		t.Fatal("expected model fields")
-	}
-	for _, field := range fields {
-		path := []string{"models", "kanban", field.Agent, field.FieldName()}
-		if !session.FieldOverridden(path...) {
-			t.Fatalf("expected materialized override for %v", path)
+func TestExecutionAgentOverlayLifecycle(t *testing.T) {
+	otherAgent := func(current string) string {
+		if current == "claude" {
+			return "codex"
 		}
-		if got := field.Value(); got == "" && field.FieldName() != "hard_model" && field.FieldName() != "standard_model" {
-			t.Fatalf("empty effort after materialize: %s", field.FieldName())
-		}
+		return "claude"
 	}
-}
 
-func TestRestoreExecutionAgentClearsScaleModels(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	current := session.Config.KanbanAgents["hard"]
-	next := "claude"
-	if current == next {
-		next = "codex"
-	}
-	session.SetExecutionAgent("hard", next)
-	fields := session.ExecutionModelFieldsFor("hard")
-	agent := fields[0].Agent
-	session.NoteModelOverride(fields[0], "project-model")
-	if err := session.RestoreInherit("kanban_agents", "hard"); err != nil {
-		t.Fatal(err)
-	}
-	if session.FieldOverridden("kanban_agents", "hard") {
-		t.Fatal("agent override remained")
-	}
-	for _, field := range fields {
-		path := []string{"models", "kanban", agent, field.FieldName()}
-		if session.FieldOverridden(path...) {
-			t.Fatalf("model override remained for %v", path)
+	t.Run("note model override pins execution agent", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		fields := session.ExecutionModelFieldsFor("hard")
+		testassert.NotEq(t, len(fields), 0, "expected model fields")
+		testassert.False(t, session.FieldOverridden("kanban_agents", "hard"), "agent already overridden")
+		agent := fields[0].Agent
+		session.NoteModelOverride(fields[0], "project-model")
+		testassert.True(t, session.FieldOverridden("models", "kanban", agent, fields[0].FieldName()), "model override missing")
+		testassert.True(t, session.FieldOverridden("kanban_agents", "hard"), "editing a model should pin the Agent into the project overlay")
+		testassert.Eq(t, session.Config.KanbanAgents["hard"], agent)
+	})
+
+	t.Run("set execution agent materializes scale models", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		next := otherAgent(session.Config.KanbanAgents["hard"])
+		session.SetExecutionAgent("hard", next)
+		testassert.True(t, session.FieldOverridden("kanban_agents", "hard"), "agent was not written to the overlay")
+		fields := session.ExecutionModelFieldsFor("hard")
+		testassert.NotEq(t, len(fields), 0, "expected model fields")
+		for _, field := range fields {
+			path := []string{"models", "kanban", field.Agent, field.FieldName()}
+			testassert.True(t, session.FieldOverridden(path...), "expected materialized override for %v", path)
+			if field.FieldName() != "hard_model" && field.FieldName() != "standard_model" {
+				testassert.NotEq(t, field.Value(), "", "empty effort after materialize: %s", field.FieldName())
+			}
 		}
-	}
-	if session.Config.KanbanAgents["hard"] != current {
-		t.Fatalf("effective agent=%s want %s", session.Config.KanbanAgents["hard"], current)
-	}
+	})
+
+	t.Run("restore execution agent clears scale models", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		current := session.Config.KanbanAgents["hard"]
+		session.SetExecutionAgent("hard", otherAgent(current))
+		fields := session.ExecutionModelFieldsFor("hard")
+		agent := fields[0].Agent
+		session.NoteModelOverride(fields[0], "project-model")
+		testassert.NoErr(t, session.RestoreInherit("kanban_agents", "hard"))
+		testassert.False(t, session.FieldOverridden("kanban_agents", "hard"), "agent override remained")
+		for _, field := range fields {
+			path := []string{"models", "kanban", agent, field.FieldName()}
+			testassert.False(t, session.FieldOverridden(path...), "model override remained for %v", path)
+		}
+		testassert.Eq(t, session.Config.KanbanAgents["hard"], current)
+	})
 }
 
 func TestPreferProjectTabIfPresent(t *testing.T) {
-	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-	cfg := config.DefaultConfig()
-	cfg.WelcomeComplete = true
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	session, err := NewSessionForTest(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename)}
-	if err := session.AttachOverlay(loc, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.PreferProjectTabIfPresent(); err != nil {
-		t.Fatal(err)
-	}
-	if session.Target != config.TargetScope {
-		t.Fatalf("empty overlay opened %s", session.Target)
-	}
-	if err := session.AttachOverlay(loc, map[string]any{"language": "ja"}); err != nil {
-		t.Fatal(err)
-	}
-	if session.Target != config.TargetScope {
-		t.Fatalf("AttachOverlay should leave Global selected, got %s", session.Target)
-	}
-	if err := session.PreferProjectTabIfPresent(); err != nil {
-		t.Fatal(err)
-	}
-	if session.Target != config.TargetOverlay {
-		t.Fatalf("populated overlay opened %s", session.Target)
-	}
-	if session.Config.Language != "ja" {
-		t.Fatalf("language=%s", session.Config.Language)
-	}
+	session, path := tempOverlaySession(t)
+	loc := config.OverlayLocation{ProjectRoot: filepath.Dir(path), Path: path}
+	testassert.NoErr(t, session.PreferProjectTabIfPresent())
+	testassert.Eq(t, session.Target, config.TargetScope, "empty overlay target")
+	testassert.NoErr(t, session.AttachOverlay(loc, map[string]any{"language": "ja"}))
+	testassert.Eq(t, session.Target, config.TargetScope, "AttachOverlay should leave Global selected")
+	testassert.NoErr(t, session.PreferProjectTabIfPresent())
+	testassert.Eq(t, session.Target, config.TargetOverlay, "populated overlay target")
+	testassert.Eq(t, session.Config.Language, "ja")
 }
 
 func TestRestoreSectionClearsPageOverrides(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	session.SetLanguage("ja")
-	session.SetTUIField("theme", "dark")
-	session.SetLauncher("foreground")
-	if !session.SectionHasOverrides("interface") || !session.SectionHasOverrides("execution") {
-		t.Fatal("expected section overrides")
-	}
-	if err := session.RestoreSection("interface"); err != nil {
-		t.Fatal(err)
-	}
-	if session.SectionHasOverrides("interface") || session.FieldOverridden("language") || session.FieldOverridden("tui") {
-		t.Fatal("interface overrides remained")
-	}
-	if !session.FieldOverridden("launcher") {
-		t.Fatal("execution override was cleared by interface restore")
-	}
-}
+	t.Run("interface", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		session.SetLanguage("ja")
+		session.SetTUIField("theme", "dark")
+		session.SetLauncher("foreground")
+		testassert.True(t, session.SectionHasOverrides("interface") && session.SectionHasOverrides("execution"), "expected section overrides")
+		testassert.NoErr(t, session.RestoreSection("interface"))
+		testassert.False(t, session.SectionHasOverrides("interface") || session.FieldOverridden("language") || session.FieldOverridden("tui"), "interface overrides remained")
+		testassert.True(t, session.FieldOverridden("launcher"), "execution override was cleared by interface restore")
+	})
 
-func TestRestoreWorkflowSectionClearsGitBranchMode(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetGitBranchMode(config.GitBranchModeMainOnly); err != nil {
-		t.Fatal(err)
-	}
-	if !session.SectionHasOverrides("workflow") {
-		t.Fatal("a git.branch_mode override alone must offer the workflow page restore")
-	}
-	if err := session.SetIssueResultOnDone(config.IssueResultOff); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.RestoreSection("workflow"); err != nil {
-		t.Fatal(err)
-	}
-	if session.SectionHasOverrides("workflow") || session.FieldOverridden("git") || session.FieldOverridden("issue") {
-		t.Fatal("workflow page overrides remained after restore")
-	}
-	if session.Config.Git.BranchMode != config.GitBranchModeMainDevelop {
-		t.Fatalf("restored branch mode = %q", session.Config.Git.BranchMode)
-	}
+	t.Run("workflow git branch mode", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		testassert.NoErr(t, session.SetGitBranchMode(config.GitBranchModeMainOnly))
+		testassert.True(t, session.SectionHasOverrides("workflow"), "a git.branch_mode override alone must offer the workflow page restore")
+		testassert.NoErr(t, session.SetIssueResultOnDone(config.IssueResultOff))
+		testassert.NoErr(t, session.RestoreSection("workflow"))
+		testassert.False(t, session.SectionHasOverrides("workflow") || session.FieldOverridden("git") || session.FieldOverridden("issue"), "workflow page overrides remained after restore")
+		testassert.Eq(t, session.Config.Git.BranchMode, config.GitBranchModeMainDevelop)
+	})
 }
 
 func TestSessionOverlaySaveIsSparseAndIsolated(t *testing.T) {
-	session, path := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	session, path := tempProjectTabSession(t)
 	session.SetLanguage("ja")
 	session.SetTUIField("theme", "dark")
 	saved, err := session.Save()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved != path {
-		t.Fatalf("saved %s", saved)
-	}
-	raw, err := config.ReadOverlayFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if raw["language"] != "ja" {
-		t.Fatalf("overlay %#v", raw)
-	}
-	if _, ok := raw["kanban_agent"]; ok {
-		t.Fatal("inherited key copied")
-	}
-	scopeCfg, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scopeCfg.Language == "ja" || scopeCfg.TUI.Theme == "dark" {
-		t.Fatalf("scope leaked: %+v", scopeCfg)
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, saved, path)
+	raw := mustReadOverlay(t, path)
+	testassert.Eq[any](t, raw["language"], "ja", "overlay %#v", raw)
+	testassert.NoKey(t, raw, "kanban_agent", "inherited key copied")
+	scopeCfg := mustLoadScope(t, true)
+	testassert.False(t, scopeCfg.Language == "ja" || scopeCfg.TUI.Theme == "dark", "scope leaked: %+v", scopeCfg)
 }
 
 func TestSessionRestoreInheritDeletesOnlyThatKey(t *testing.T) {
 	session, path := tempProjectTabSession(t)
 	session.SetLanguage("ja")
 	session.SetTUIField("theme", "dark")
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.RestoreInherit("language"); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.Language != "en" {
-		t.Fatalf("effective language=%s", session.Config.Language)
-	}
-	if !session.FieldOverridden("tui", "theme") {
-		t.Fatal("theme override lost")
-	}
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := config.ReadOverlayFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := raw["language"]; ok {
-		t.Fatal("language key remained")
-	}
-	theme, ok := raw["tui"].(map[string]any)
-	if !ok || theme["theme"] != "dark" {
-		t.Fatalf("theme override missing: %#v", raw)
-	}
+	saveSession(t, session)
+	testassert.NoErr(t, session.RestoreInherit("language"))
+	testassert.Eq(t, session.Config.Language, "en")
+	testassert.True(t, session.FieldOverridden("tui", "theme"), "theme override lost")
+	saveSession(t, session)
+	raw := mustReadOverlay(t, path)
+	testassert.NoKey(t, raw, "language", "language key remained")
+	assertOverlayEq(t, raw, "dark", "tui", "theme")
 }
 
 func TestSessionSeedReviewDoesNotCreateOverlay(t *testing.T) {
-	session, path := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	session, path := tempProjectTabSession(t)
 	_ = session.ReviewModelFieldsFor("PMQA", "large")
-	if len(session.overlayRaw) != 0 {
-		t.Fatalf("seed wrote overlay: %#v", session.overlayRaw)
-	}
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("browse/save created an overlay file")
-	}
+	testassert.MapLen(t, session.overlayRaw, 0, "seed wrote overlay")
+	saveSession(t, session)
+	assertNotExists(t, path, "browse/save created an overlay file")
 }
 
 func TestSessionTabSwitchKeepsUnsavedEdits(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	session.SetLanguage("ja")
-	if !session.ScopeDirty {
-		t.Fatal("scope edit should be dirty")
-	}
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	testassert.True(t, session.ScopeDirty, "scope edit should be dirty")
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	session.SetLauncher("foreground")
-	if err := session.SetTarget(config.TargetScope); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.Language != "ja" {
-		t.Fatalf("scope language lost: %s", session.Config.Language)
-	}
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.Launcher != "foreground" {
-		t.Fatalf("overlay launcher lost: %s", session.Config.Launcher)
-	}
-	if !config.OverlayHas(session.overlayRaw, "launcher") {
-		t.Fatal("overlay key missing after tab switch")
-	}
-	if config.OverlayHas(session.overlayRaw, "language") {
-		t.Fatal("scope language copied into overlay")
-	}
+	testassert.NoErr(t, session.SetTarget(config.TargetScope))
+	testassert.Eq(t, session.Config.Language, "ja", "scope language lost")
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	testassert.Eq(t, session.Config.Launcher, "foreground", "overlay launcher lost")
+	testassert.True(t, config.OverlayHas(session.overlayRaw, "launcher"), "overlay key missing after tab switch")
+	testassert.False(t, config.OverlayHas(session.overlayRaw, "language"), "scope language copied into overlay")
 }
 
 func TestSessionExplicitEqualOverrideIsKept(t *testing.T) {
 	session, path := tempProjectTabSession(t)
 	session.SetLanguage("en")
-	if !session.FieldOverridden("language") {
-		t.Fatal("equal value must still be an override")
-	}
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := config.ReadOverlayFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if raw["language"] != "en" {
-		t.Fatalf("explicit equal override dropped: %#v", raw)
-	}
+	testassert.True(t, session.FieldOverridden("language"), "equal value must still be an override")
+	saveSession(t, session)
+	assertOverlayEq(t, mustReadOverlay(t, path), "en", "language")
 }
 
 func TestProjectTabSaveDoesNotWriteScopeFile(t *testing.T) {
 	session, overlay := tempProjectTabSession(t)
 	scopePath := os.Getenv(config.EnvConfig)
-	before, err := os.ReadFile(scopePath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := testkit.ReadFile(t, scopePath)
 	session.SetLanguage("ja")
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	after, err := os.ReadFile(scopePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(before) != string(after) {
-		t.Fatalf("project-tab save rewrote scope:\n%s", after)
-	}
-	raw, err := config.ReadOverlayFile(overlay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if raw["language"] != "ja" {
-		t.Fatalf("overlay %#v", raw)
-	}
+	saveSession(t, session)
+	testassert.Eq(t, testkit.ReadFile(t, scopePath), before, "project-tab save rewrote scope")
+	assertOverlayEq(t, mustReadOverlay(t, overlay), "ja", "language")
 }
 
 func TestSaveAllDirtyWritesBothTabs(t *testing.T) {
 	session, overlay := tempOverlaySession(t)
 	session.SetLanguage("ja")
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	session.SetLauncher("foreground")
-	if _, err := session.SaveAllDirty(); err != nil {
-		t.Fatal(err)
-	}
-	if session.HasUnsaved() {
-		t.Fatal("explicit save left a dirty tab")
-	}
-	scopeCfg, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scopeCfg.Language != "ja" {
-		t.Fatalf("scope language=%s", scopeCfg.Language)
-	}
-	raw, err := config.ReadOverlayFile(overlay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if raw["launcher"] != "foreground" {
-		t.Fatalf("overlay %#v", raw)
-	}
-	if raw["language"] != nil {
-		t.Fatal("scope language copied into overlay")
-	}
+	testassert.NoErr(t, testassert.ErrOf(session.SaveAllDirty()))
+	testassert.False(t, session.HasUnsaved(), "explicit save left a dirty tab")
+	testassert.Eq(t, mustLoadScope(t, true).Language, "ja")
+	raw := mustReadOverlay(t, overlay)
+	assertOverlayEq(t, raw, "foreground", "launcher")
+	testassert.NoKey(t, raw, "language", "scope language copied into overlay")
 }
 
 func TestGlobalAgentPathOverrideDoesNotTouchOverlay(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	session, _ := tempProjectTabSession(t)
 	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	config.OverlaySet(session.overlayRaw, executable, "agents", "codex", "path")
 	session.OverlayDirty = true
-	if !session.FieldOverridden("agents", "codex", "path") {
-		t.Fatal("overlay path missing")
-	}
-	if err := session.SetTarget(config.TargetScope); err != nil {
-		t.Fatal(err)
-	}
+	testassert.True(t, session.FieldOverridden("agents", "codex", "path"), "overlay path missing")
+	testassert.NoErr(t, session.SetTarget(config.TargetScope))
 	session.NoteModelOverride(ModelField{Agent: "codex", field: "path"}, "")
 	session.Config.Agents = nil
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if !session.FieldOverridden("agents", "codex", "path") {
-		t.Fatal("scope save cleared the project overlay agents path")
-	}
+	saveSession(t, session)
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	testassert.True(t, session.FieldOverridden("agents", "codex", "path"), "scope save cleared the project overlay agents path")
 }
 
 func TestSaveScopePreservesCustomAgents(t *testing.T) {
@@ -467,124 +257,62 @@ func TestSaveScopePreservesCustomAgents(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.WelcomeComplete = true
 	cfg.Launcher = "herdr"
-	cfg.Agents = map[string]config.AgentHostSettings{
-		"codex": {ConfigDir: codexDir},
-	}
-	if _, err := config.Save(cfg); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session, err := NewSessionForTest(loaded)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg.Agents = map[string]config.AgentHostSettings{"codex": {ConfigDir: codexDir}}
+	saveConfig(t, cfg)
+	session := mustSession(t, mustLoadScope(t, true))
 	session.SetLauncher("tmux")
-	session.Config.Agents = map[string]config.AgentHostSettings{
-		"codex": {ConfigDir: "/should-not-persist"},
-	}
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	got, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Launcher != "tmux" {
-		t.Fatalf("launcher=%s", got.Launcher)
-	}
-	if got.Agents["codex"].ConfigDir != codexDir {
-		t.Fatalf("agents clobbered: %+v", got.Agents)
-	}
+	session.Config.Agents = map[string]config.AgentHostSettings{"codex": {ConfigDir: "/should-not-persist"}}
+	saveSession(t, session)
+	got := mustLoadScope(t, true)
+	testassert.Eq(t, got.Launcher, "tmux")
+	testassert.Eq(t, got.Agents["codex"].ConfigDir, codexDir, "agents clobbered: %+v", got.Agents)
 }
 
 func TestRestoreFlatReviewStageKeepsOtherScale(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	session, _ := tempProjectTabSession(t)
 	session.overlayRaw["review_stages"] = map[string]any{"PM": "skip"}
-	if err := session.RestoreInherit("review_stages", "large", "PMQA"); err != nil {
-		t.Fatal(err)
-	}
-	if session.FieldOverridden("review_stages", "large", "PMQA") {
-		t.Fatalf("large PMQA still overridden: %#v", session.overlayRaw)
-	}
-	if !session.FieldOverridden("review_stages", "small", "PMQA") {
-		t.Fatalf("small PMQA override lost: %#v", session.overlayRaw)
-	}
+	testassert.NoErr(t, session.RestoreInherit("review_stages", "large", "PMQA"))
+	testassert.False(t, session.FieldOverridden("review_stages", "large", "PMQA"), "large PMQA still overridden: %#v", session.overlayRaw)
+	testassert.True(t, session.FieldOverridden("review_stages", "small", "PMQA"), "small PMQA override lost: %#v", session.overlayRaw)
 	large, err := config.ReviewStageFor(session.Config, "large", "PMQA")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	small, err := config.ReviewStageFor(session.Config, "small", "PMQA")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if large != "auto" || small != "skip" {
-		t.Fatalf("large=%s small=%s", large, small)
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, large, "auto")
+	testassert.Eq(t, small, "skip")
 }
 
 // A scope without tui needs a complete tui overlay: restoring one of its
 // fields would leave a partial one, so the restore is refused and rolled back.
 func TestRestoreInheritRollsBackAnInvalidResult(t *testing.T) {
 	session, _ := tempOverlaySession(t)
-	delete(session.scopeRaw, "tui")
-	data, _ := json.Marshal(session.scopeRaw)
-	if err := os.WriteFile(os.Getenv(config.EnvConfig), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	dropScopeSection(t, session, "tui")
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	doc, err := config.DocumentFromConfig(config.DefaultConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	tui := doc["tui"].(map[string]any)
 	tui["theme"] = "dark"
 	session.overlayRaw["tui"] = tui
-	if err := session.rebuildOverlayConfig(); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.RestoreInherit("tui", "theme"); err == nil {
-		t.Fatal("restoring one field of a complete tui overlay over a scope without tui should fail")
-	}
-	if got, _ := config.OverlayGet(session.overlayRaw, "tui", "theme"); got != "dark" {
-		t.Fatalf("failed restore changed the theme: %#v", session.overlayRaw["tui"])
-	}
+	testassert.NoErr(t, session.rebuildOverlayConfig())
+	testassert.Err(t, session.RestoreInherit("tui", "theme"), "restoring one field of a complete tui overlay over a scope without tui should fail")
+	assertOverlayEq(t, session.overlayRaw, "dark", "tui", "theme")
 }
 
 func TestSetTargetRollsBackWhenOverlayInvalid(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	session.overlayRaw["review_stages"] = map[string]any{"large": map[string]any{"PMQA": "always"}}
-	if err := session.SetTarget(config.TargetOverlay); err == nil {
-		t.Fatal("invalid overlay should keep the global tab")
-	}
-	if session.Target != config.TargetScope {
-		t.Fatalf("target=%s", session.Target)
-	}
+	testassert.Err(t, session.SetTarget(config.TargetOverlay), "invalid overlay should keep the global tab")
+	testassert.Eq(t, session.Target, config.TargetScope)
 }
 
 func TestFlatReviewStagesSaveDoesNotConflict(t *testing.T) {
 	session, path := tempOverlaySession(t)
 	flat := map[string]any{"review_stages": map[string]any{"PM": "skip"}}
-	if _, err := config.SaveOverlayIfUnchanged(path, flat, map[string]any{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.AttachOverlay(config.OverlayLocation{ProjectRoot: filepath.Dir(path), Path: path, Exists: true}, flat); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.SaveOverlayIfUnchanged(path, flat, map[string]any{})))
+	testassert.NoErr(t, session.AttachOverlay(config.OverlayLocation{ProjectRoot: filepath.Dir(path), Path: path, Exists: true}, flat))
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	session.SetLauncher("foreground")
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
+	saveSession(t, session)
 }
 
 func TestSaveAllDirtySetsWelcomeComplete(t *testing.T) {
@@ -592,243 +320,142 @@ func TestSaveAllDirtySetsWelcomeComplete(t *testing.T) {
 	session.scopeConfig.WelcomeComplete = false
 	session.Config.WelcomeComplete = false
 	session.SetLanguage("ja")
-	if _, err := session.SaveAllDirty(); err != nil {
-		t.Fatal(err)
-	}
-	scopeCfg, err := config.LoadScope(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !scopeCfg.WelcomeComplete {
-		t.Fatal("scope save left welcome_complete false")
-	}
+	testassert.NoErr(t, testassert.ErrOf(session.SaveAllDirty()))
+	testassert.True(t, mustLoadScope(t, true).WelcomeComplete, "scope save left welcome_complete false")
 }
 
 func TestUnsavedGlobalLauncherUpdatesProjectInherit(t *testing.T) {
 	session, _ := tempOverlaySession(t)
 	session.SetLauncher("foreground")
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.Launcher != "foreground" {
-		t.Fatalf("project inherit launcher=%s", session.Config.Launcher)
-	}
-	if config.OverlayHas(session.overlayRaw, "launcher") {
-		t.Fatal("unsaved global launcher copied into overlay")
-	}
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	testassert.Eq(t, session.Config.Launcher, "foreground")
+	testassert.False(t, config.OverlayHas(session.overlayRaw, "launcher"), "unsaved global launcher copied into overlay")
 }
 
 func TestReviewerSwitchOnOverlayBindsAgentDefaults(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	session, _ := tempProjectTabSession(t)
 	session.overlayRaw["models"] = map[string]any{"review_roles": map[string]any{"PM": map[string]any{
 		"model": "old", "large_model": "old-large",
 	}}}
 	session.SetReviewer("large", "PMQA", "claude")
-	if !session.FieldOverridden("models", "review_roles", "PMQA", "large_model") {
-		t.Fatalf("switch did not replace large_model: %#v", session.overlayRaw)
-	}
+	testassert.True(t, session.FieldOverridden("models", "review_roles", "PMQA", "large_model"), "switch did not replace large_model: %#v", session.overlayRaw)
 	reviewer := config.ReviewerFor(session.Config, "large", "PMQA")
 	model, effort := config.ReviewModelFor(session.Config, reviewer, "PMQA", "large")
 	defaults := session.Config.Models.Review[reviewer]
-	if model != defaults["model"] || effort != defaults["effort"] || session.Config.Models.ReviewRoles["PMQA"]["large_agent"] != reviewer {
-		t.Fatalf("switch kept old role values: %s/%s", model, effort)
-	}
-	if !session.FieldOverridden("models", "review_roles", "PMQA", "model") {
-		t.Fatal("switch must not clear unrelated shared model override")
-	}
+	testassert.Eq(t, model, defaults["model"])
+	testassert.Eq(t, effort, defaults["effort"])
+	testassert.Eq(t, session.Config.Models.ReviewRoles["PMQA"]["large_agent"], reviewer)
+	testassert.True(t, session.FieldOverridden("models", "review_roles", "PMQA", "model"), "switch must not clear unrelated shared model override")
 }
 
 func TestGlobalTUISyncUpdatesProjectInheritance(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	value := session.Config.TUI
-	value.Theme = "dark"
-	value.Compact = true
-	session.SyncTUI(value, true)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.TUI.Theme != "dark" || !session.Config.TUI.Compact {
-		t.Fatalf("project kept old global TUI: %+v", session.Config.TUI)
-	}
-	session.SetTUIField("theme", "light")
-	if err := session.RestoreInherit("tui", "theme"); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.TUI.Theme != "dark" {
-		t.Fatal("restore kept old global theme")
-	}
+	t.Run("theme and compact", func(t *testing.T) {
+		session, _ := tempOverlaySession(t)
+		value := session.Config.TUI
+		value.Theme = "dark"
+		value.Compact = true
+		session.SyncTUI(value, true)
+		testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+		testassert.Eq(t, session.Config.TUI.Theme, "dark")
+		testassert.True(t, session.Config.TUI.Compact)
+		session.SetTUIField("theme", "light")
+		testassert.NoErr(t, session.RestoreInherit("tui", "theme"))
+		testassert.Eq(t, session.Config.TUI.Theme, "dark", "restore kept old global theme")
+	})
+
+	t.Run("auto variant themes", func(t *testing.T) {
+		session, _ := tempOverlaySession(t)
+		value := session.Config.TUI
+		value.ThemeLight = "slate-light"
+		value.ThemeDark = "dusk"
+		session.SyncTUI(value, true)
+		value.Columns = 4
+		session.SyncTUI(value, true)
+		testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+		testassert.Eq(t, session.Config.TUI.ThemeLight, "slate-light")
+		testassert.Eq(t, session.Config.TUI.ThemeDark, "dusk")
+	})
 }
 
-func TestSetTUICompactFieldCreatesSparseOverlay(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTUIField("compact", true); err != nil {
-		t.Fatal(err)
-	}
-	if !session.Config.TUI.Compact || !session.FieldOverridden("tui", "compact") {
-		t.Fatalf("compact override not applied: %+v", session.Config.TUI)
-	}
-	if session.FieldOverridden("tui", "columns") {
-		t.Fatal("compact edit copied unrelated TUI fields")
-	}
-}
-
-func TestSetTUIAutoVariantFieldCreatesSparseOverlay(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTUIField("theme_dark", "tide"); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.TUI.ThemeDark != "tide" || !session.FieldOverridden("tui", "theme_dark") {
-		t.Fatalf("theme_dark override not applied: %+v", session.Config.TUI)
-	}
-	if session.FieldOverridden("tui", "theme_light") || session.FieldOverridden("tui", "theme") {
-		t.Fatal("theme_dark edit copied unrelated TUI fields")
-	}
-}
-
-func TestGlobalTUISyncKeepsAutoVariantThemes(t *testing.T) {
-	session, _ := tempOverlaySession(t)
-	value := session.Config.TUI
-	value.ThemeLight = "slate-light"
-	value.ThemeDark = "dusk"
-	session.SyncTUI(value, true)
-	value.Columns = 4
-	session.SyncTUI(value, true)
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.TUI.ThemeLight != "slate-light" || session.Config.TUI.ThemeDark != "dusk" {
-		t.Fatalf("project lost global auto variants: %+v", session.Config.TUI)
+func TestSetTUIFieldCreatesSparseOverlay(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		field     string
+		value     any
+		check     func(*testing.T, config.TUI)
+		untouched []string
+	}{
+		{"compact", "compact", true, func(t *testing.T, tui config.TUI) { testassert.True(t, tui.Compact) }, []string{"columns"}},
+		{"theme_dark", "theme_dark", "tide", func(t *testing.T, tui config.TUI) { testassert.Eq(t, tui.ThemeDark, "tide") }, []string{"theme_light", "theme"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, _ := tempProjectTabSession(t)
+			testassert.NoErr(t, session.SetTUIField(tc.field, tc.value))
+			tc.check(t, session.Config.TUI)
+			testassert.True(t, session.FieldOverridden("tui", tc.field))
+			for _, other := range tc.untouched {
+				testassert.False(t, session.FieldOverridden("tui", other), "edit copied unrelated TUI field %s", other)
+			}
+		})
 	}
 }
 
 func TestInvalidOverlayEditRemainsDirtyAndCannotSave(t *testing.T) {
 	session, path := tempProjectTabSession(t)
-	delete(session.scopeRaw, "tui")
-	data, _ := json.Marshal(session.scopeRaw)
-	if err := os.WriteFile(os.Getenv(config.EnvConfig), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTUIField("theme", "dark"); err == nil {
-		t.Fatal("missing merge error")
-	}
-	if !session.OverlayDirty || session.Config.TUI.Theme != "dark" || !session.FieldOverridden("tui", "theme") {
-		t.Fatal("failed edit lost")
-	}
-	if _, err := session.Save(); err == nil {
-		t.Fatal("invalid edit reported saved")
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("invalid edit created overlay")
-	}
-	if !session.OverlayDirty {
-		t.Fatal("failed save cleared dirty state")
-	}
-	if err := session.RestoreInherit("tui", "theme"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
+	dropScopeSection(t, session, "tui")
+	testassert.Err(t, session.SetTUIField("theme", "dark"), "missing merge error")
+	testassert.True(t, session.OverlayDirty)
+	testassert.Eq(t, session.Config.TUI.Theme, "dark")
+	testassert.True(t, session.FieldOverridden("tui", "theme"))
+	testassert.Err(t, testassert.ErrOf(session.Save()), "invalid edit reported saved")
+	assertNotExists(t, path, "invalid edit created overlay")
+	testassert.True(t, session.OverlayDirty, "failed save cleared dirty state")
+	testassert.NoErr(t, session.RestoreInherit("tui", "theme"))
+	saveSession(t, session)
 }
 
 func TestInvalidOverlayDraftRestoresFieldsAcrossTabs(t *testing.T) {
 	session, path := tempOverlaySession(t)
-	delete(session.scopeRaw, "tui")
-	data, _ := json.Marshal(session.scopeRaw)
-	if err := os.WriteFile(os.Getenv(config.EnvConfig), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	dropScopeSection(t, session, "tui")
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	inherited := session.Config.TUI
-	if err := session.SetTUIField("theme", "dark"); err == nil {
-		t.Fatal("expected incomplete section error")
-	}
-	if err := session.SetTUIField("refresh", 17); err == nil {
-		t.Fatal("expected second incomplete section error")
-	}
-	if err := session.SetTarget(config.TargetScope); err != nil {
-		t.Fatal(err)
-	}
+	testassert.Err(t, session.SetTUIField("theme", "dark"), "expected incomplete section error")
+	testassert.Err(t, session.SetTUIField("refresh", 17), "expected second incomplete section error")
+	testassert.NoErr(t, session.SetTarget(config.TargetScope))
 	session.SetLauncher("foreground")
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatalf("cannot reopen invalid draft: %v", err)
-	}
-	if session.Config.Launcher != "foreground" || session.FieldOverridden("launcher") {
-		t.Fatal("draft did not inherit the latest Global launcher")
-	}
-	if session.Config.TUI.Refresh != 17 || session.Config.TUI.Theme != "dark" {
-		t.Fatal("tab switch discarded draft values")
-	}
-	if err := session.RestoreInherit("tui", "theme"); err != nil {
-		t.Fatal(err)
-	}
-	if session.FieldOverridden("tui", "theme") || session.Config.TUI.Theme != inherited.Theme {
-		t.Fatal("theme did not return to inheritance")
-	}
-	if !session.FieldOverridden("tui", "refresh") || session.Config.TUI.Refresh != 17 {
-		t.Fatal("restoring theme lost the other rejected edit")
-	}
-	if _, err := session.Save(); err == nil {
-		t.Fatal("partial restoration made invalid draft saveable")
-	}
-	if err := session.RestoreInherit("tui", "refresh"); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.TUI != inherited || session.overlayDraft {
-		t.Fatal("final restoration did not return to the valid view")
-	}
-	if _, err := session.Save(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("restoring all draft edits created an overlay")
-	}
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay), "cannot reopen invalid draft")
+	testassert.Eq(t, session.Config.Launcher, "foreground")
+	testassert.False(t, session.FieldOverridden("launcher"))
+	testassert.Eq(t, session.Config.TUI.Refresh, 17)
+	testassert.Eq(t, session.Config.TUI.Theme, "dark")
+	testassert.NoErr(t, session.RestoreInherit("tui", "theme"))
+	testassert.False(t, session.FieldOverridden("tui", "theme"))
+	testassert.Eq(t, session.Config.TUI.Theme, inherited.Theme)
+	testassert.True(t, session.FieldOverridden("tui", "refresh"))
+	testassert.Eq(t, session.Config.TUI.Refresh, 17)
+	testassert.Err(t, testassert.ErrOf(session.Save()), "partial restoration made invalid draft saveable")
+	testassert.NoErr(t, session.RestoreInherit("tui", "refresh"))
+	testassert.Eq(t, session.Config.TUI, inherited)
+	testassert.False(t, session.overlayDraft)
+	saveSession(t, session)
+	assertNotExists(t, path, "restoring all draft edits created an overlay")
 }
 
 func TestDraftProjectionPreservesExplicitLanguage(t *testing.T) {
 	session, _ := tempOverlaySession(t)
-	delete(session.scopeRaw, "tui")
-	data, _ := json.Marshal(session.scopeRaw)
-	if err := os.WriteFile(os.Getenv(config.EnvConfig), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	dropScopeSection(t, session, "tui")
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	session.SetLanguage("ja")
-	if err := session.SetTUIField("theme", "dark"); err == nil {
-		t.Fatal("expected invalid TUI draft")
-	}
-	if err := session.SetTarget(config.TargetScope); err != nil {
-		t.Fatal(err)
-	}
+	testassert.Err(t, session.SetTUIField("theme", "dark"), "expected invalid TUI draft")
+	testassert.NoErr(t, session.SetTarget(config.TargetScope))
 	session.SetLauncher("foreground")
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
-	if session.Config.Language != "ja" || !session.FieldOverridden("language") {
-		t.Fatal("draft projection lost explicit language")
-	}
-	if session.Config.Launcher != "foreground" || session.FieldOverridden("launcher") {
-		t.Fatal("draft projection froze inherited launcher")
-	}
-	if session.Config.TUI.Theme != "dark" {
-		t.Fatal("draft projection lost rejected input")
-	}
-	if _, err := session.Save(); err == nil {
-		t.Fatal("presentation bypassed raw validation")
-	}
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	testassert.Eq(t, session.Config.Language, "ja")
+	testassert.True(t, session.FieldOverridden("language"))
+	testassert.Eq(t, session.Config.Launcher, "foreground")
+	testassert.False(t, session.FieldOverridden("launcher"))
+	testassert.Eq(t, session.Config.TUI.Theme, "dark")
+	testassert.Err(t, testassert.ErrOf(session.Save()), "presentation bypassed raw validation")
 }
 
 func TestGlobalReviewerSwitchUpdatesProjectModelInheritance(t *testing.T) {
@@ -837,25 +464,16 @@ func TestGlobalReviewerSwitchUpdatesProjectModelInheritance(t *testing.T) {
 	session.Config.Models.ReviewRoles["PMQA"] = map[string]string{"model": "old-codex", "effort": "low"}
 	session.scopeRaw, _ = config.DocumentFromConfig(session.Config)
 	session.SetReviewer("large", "PMQA", "claude")
-	if err := session.SetTarget(config.TargetOverlay); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
 	entry := session.Config.Models.ReviewRoles["PMQA"]
-	if entry["large_model"] != "claude-model" || entry["large_effort"] != "high" {
-		t.Fatalf("inherited stale role defaults: %#v", entry)
-	}
-	if session.FieldOverridden("models") {
-		t.Fatal("global switch created project overrides")
-	}
+	testassert.Eq(t, entry["large_model"], "claude-model")
+	testassert.Eq(t, entry["large_effort"], "high")
+	testassert.False(t, session.FieldOverridden("models"), "global switch created project overrides")
 	fields := session.ReviewModelFieldsFor("PMQA", "large")
 	fields[0].Set("project-model")
 	session.NoteModelOverride(fields[0], "project-model")
-	if err := session.RestoreInherit("models", "review_roles", "PMQA", "large_model"); err != nil {
-		t.Fatal(err)
-	}
-	if got := session.Config.Models.ReviewRoles["PMQA"]["large_model"]; got != "claude-model" {
-		t.Fatalf("restore used old reviewer defaults: %q", got)
-	}
+	testassert.NoErr(t, session.RestoreInherit("models", "review_roles", "PMQA", "large_model"))
+	testassert.Eq(t, session.Config.Models.ReviewRoles["PMQA"]["large_model"], "claude-model", "restore used old reviewer defaults")
 }
 
 func TestPreferProjectTabIfPresentByOverlayContent(t *testing.T) {
@@ -884,31 +502,129 @@ func TestPreferProjectTabIfPresentByOverlayContent(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-			cfg := config.DefaultConfig()
-			cfg.WelcomeComplete = true
-			if _, err := config.Save(cfg); err != nil {
-				t.Fatal(err)
-			}
-			session, err := NewSessionForTest(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir := t.TempDir()
-			loc := config.OverlayLocation{ProjectRoot: dir, Path: filepath.Join(dir, config.OverlayFilename)}
-			if err := session.AttachOverlay(loc, tc.raw); err != nil {
-				t.Fatal(err)
-			}
+			session, path := tempOverlaySession(t)
+			loc := config.OverlayLocation{ProjectRoot: filepath.Dir(path), Path: path}
+			testassert.NoErr(t, session.AttachOverlay(loc, tc.raw))
 			before := config.CloneOverlay(session.overlayRaw)
-			if err := session.PreferProjectTabIfPresent(); err != nil {
-				t.Fatal(err)
-			}
-			if session.Target != tc.want {
-				t.Fatalf("target=%s want %s", session.Target, tc.want)
-			}
-			if tc.want == config.TargetScope && !reflect.DeepEqual(before, session.overlayRaw) {
-				t.Fatalf("overlayRaw changed: %#v -> %#v", before, session.overlayRaw)
+			testassert.NoErr(t, session.PreferProjectTabIfPresent())
+			testassert.Eq(t, session.Target, tc.want)
+			if tc.want == config.TargetScope {
+				testassert.True(t, reflect.DeepEqual(before, session.overlayRaw), "overlayRaw changed: %#v -> %#v", before, session.overlayRaw)
 			}
 		})
 	}
+}
+
+func TestChatOverlayOverridesAndRestore(t *testing.T) {
+	t.Run("set chat agent writes only chat_agent", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		next := "claude"
+		if session.Config.ChatAgent == next {
+			next = "grok"
+		}
+		session.SetChatAgent(next)
+		testassert.Eq(t, session.Config.ChatAgent, next)
+		testassert.True(t, session.FieldOverridden("chat_agent"), "chat_agent was not written")
+		testassert.False(t, config.OverlayHas(session.overlayRaw, "models", "chat"), "switching agent wrote models.chat: %#v", session.overlayRaw)
+	})
+
+	t.Run("chat model edit pins chat_agent", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		fields := session.ChatModelFieldsFor()
+		testassert.NotEq(t, len(fields), 0, "no chat model fields")
+		testassert.False(t, session.FieldOverridden("chat_agent"), "chat_agent already overridden")
+		session.NoteModelOverride(fields[0], "project-chat-model")
+		testassert.True(t, session.FieldOverridden("chat_agent"), "model edit did not pin chat_agent")
+		testassert.True(t, session.FieldOverridden("models", "chat", fields[0].Agent, "model"), "chat model overlay missing")
+	})
+
+	t.Run("restore chat field and section", func(t *testing.T) {
+		session, _ := tempProjectTabSession(t)
+		scopeAgent := session.Config.ChatAgent
+		session.SetChatAgent("claude")
+		fields := session.ChatModelFieldsFor()
+		session.NoteModelOverride(fields[0], "overlay-only")
+		testassert.NoErr(t, session.RestoreInherit("models", "chat", fields[0].Agent, "model"))
+		testassert.False(t, session.FieldOverridden("models", "chat", fields[0].Agent, "model"), "single field restore left the overlay key")
+		testassert.True(t, session.FieldOverridden("chat_agent"), "single field restore cleared chat_agent")
+		testassert.NoErr(t, session.RestoreSection("execution"))
+		testassert.False(t, session.FieldOverridden("chat_agent") || config.OverlayHas(session.overlayRaw, "models", "chat"), "section restore left chat overrides: %#v", session.overlayRaw)
+		testassert.Eq(t, session.Config.ChatAgent, scopeAgent)
+	})
+}
+
+func TestCursorChatFieldsOmitEffort(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.ChatAgent = "cursor"
+	fields := mustSession(t, cfg).ChatModelFieldsFor()
+	testassert.Len(t, fields, 1)
+	testassert.Eq(t, fields[0].FieldName(), "model")
+	testassert.Eq(t, fields[0].Kind(), "chat")
+}
+
+func TestGlobalChatAgentSwitchWithoutAnEntryUsesTheBuiltinDefault(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.WelcomeComplete = true
+	cfg.ChatAgent = "codex"
+	cfg.Models.Chat = map[string]map[string]string{"codex": {"model": "codex-chat", "effort": "high"}}
+	cfg.Models.Kanban["claude"]["hard_model"] = "custom-claude-hard"
+	cfg.Models.Kanban["claude"]["hard_effort"] = "high"
+	session := mustSession(t, cfg)
+	// Without a switch, Chat on claude would run the hard execution values.
+	unswitched := config.Clone(session.Config)
+	unswitched.ChatAgent = "claude"
+	got := config.ChatSettingsFor(unswitched)
+	testassert.Eq(t, got.Model, "custom-claude-hard")
+	testassert.Eq(t, got.Effort, "high")
+	session.SetChatAgent("claude")
+	want := config.DefaultModels().Chat["claude"]
+	got = config.ChatSettingsFor(session.Config)
+	testassert.Eq(t, got.Agent, "claude")
+	testassert.Eq(t, got.Model, want["model"])
+	testassert.Eq(t, got.Effort, want["effort"])
+	fields := session.ChatModelFieldsFor()
+	testassert.NotEq(t, len(fields), 0, "no chat model fields after agent switch")
+	testassert.Eq(t, fields[0].Value(), want["model"])
+}
+
+func TestAdvanceLanguageKeepsDirtyTabBaseline(t *testing.T) {
+	session, _ := tempOverlaySession(t)
+	t.Cleanup(func() { config.BindConfigLanguage(nil) })
+	base := session.CaptureLanguage()
+	session.SetLanguage("ja")
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	session.SetLanguage("cn")
+	saveSession(t, session)
+	testassert.True(t, session.ScopeDirty && !session.OverlayDirty, "setup: scope dirty=%v overlay dirty=%v", session.ScopeDirty, session.OverlayDirty)
+
+	base = session.AdvanceLanguage(base)
+	testassert.NoErr(t, session.RestoreLanguage(base))
+	testassert.Eq(t, session.Config.Language, "cn")
+	testassert.True(t, session.FieldOverridden("language"))
+	testassert.NoErr(t, session.SetTarget(config.TargetScope))
+	testassert.Eq(t, session.Config.Language, "en")
+}
+
+func TestReviewModeIsHostConfigurationOnBothTabs(t *testing.T) {
+	session, overlay := tempOverlaySession(t)
+	session.AttachPolicy(serverPolicy(2))
+	session.SetReviewMode("large", config.ReviewModeCombined)
+	testassert.False(t, session.PolicyDirty())
+	testassert.True(t, session.ScopeDirty)
+	testassert.Eq(t, session.PolicyLabel("review_mode", "large"), "", "review_mode carries a policy label")
+	saveSession(t, session)
+	saved := mustLoadScope(t, true)
+	testassert.Eq(t, config.ReviewModeFor(saved, "large"), config.ReviewModeCombined)
+	testassert.Eq(t, config.ReviewModeFor(saved, "small"), config.ReviewModeSeparate)
+	testassert.NoErr(t, session.SetTarget(config.TargetOverlay))
+	session.SetReviewMode("small", config.ReviewModeCombined)
+	testassert.False(t, session.PolicyDirty())
+	testassert.True(t, session.OverlayDirty)
+	testassert.True(t, session.FieldOverridden("review_mode", "small"))
+	testassert.True(t, session.SectionHasOverrides("review"), "the review page does not own the review_mode override")
+	saveSession(t, session)
+	data := testkit.ReadFile(t, overlay)
+	testassert.Contains(t, data, `"review_mode"`)
+	testassert.Contains(t, data, `"combined"`)
 }

@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // The tests of this file pin one property of the display of kander config (LoadWithDisplay):
@@ -623,14 +626,8 @@ func (l layers) decoded(t *testing.T) layers {
 		if m == nil {
 			return nil
 		}
-		data, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := decodeJSON(data)
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw, err := decodeJSON(testkit.MarshalJSON(t, m))
+		testassert.NoErr(t, err)
 		return raw.(map[string]any)
 	}
 	return layers{scope: round(l.scope), overlay: round(l.overlay)}
@@ -638,11 +635,7 @@ func (l layers) decoded(t *testing.T) layers {
 
 func marshalConfig(t *testing.T, cfg *Config) string {
 	t.Helper()
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(data)
+	return string(testkit.MarshalJSON(t, cfg))
 }
 
 func newBase(t *testing.T) baseScope {
@@ -806,9 +799,7 @@ func TestDisplayEqualsTheReferenceConfiguration(t *testing.T) {
 	hits := make([]int, len(unloadables))
 	failures := 0
 	for _, c := range combinations {
-		if missing := declared(c, base); missing != "" {
-			t.Fatalf("%s: %s", c.name, missing)
-		}
+		testassert.Eq(t, declared(c, base), "", "%s", c.name)
 		loadErr, problem := check(t, c)
 		matched := -1
 		for i, u := range unloadables {
@@ -827,22 +818,14 @@ func TestDisplayEqualsTheReferenceConfiguration(t *testing.T) {
 			hits[matched]++
 		case loadErr != nil:
 			failures++
-			if failures <= 20 {
-				t.Errorf("%s: the layers do not load, and no predicate says so: %v", c.name, loadErr)
-			}
+			testassert.CheckFalse(t, failures <= 20, "%s: the layers do not load, and no predicate says so: %v", c.name, loadErr)
 		case problem != "":
 			failures++
-			if failures <= 20 {
-				t.Errorf("%s: %s", c.name, problem)
-			}
+			testassert.CheckFalse(t, failures <= 20, "%s: %s", c.name, problem)
 		}
 	}
 	for i, u := range unloadables {
-		if hits[i] != u.count {
-			t.Errorf("predicate %q matches %d combinations, want %d", u.name, hits[i], u.count)
-		}
+		testassert.CheckEq(t, hits[i], u.count, "predicate %q matches", u.name)
 	}
-	if failures > 20 {
-		t.Errorf("%d combinations failed in all", failures)
-	}
+	testassert.CheckFalse(t, failures > 20, "%d combinations failed in all", failures)
 }

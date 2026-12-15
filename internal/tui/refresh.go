@@ -5,8 +5,6 @@ import (
 	"errors"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/dualface/kander/v2/internal/board"
 )
 
 type boardReadResult struct {
@@ -32,18 +30,6 @@ func (a *App) invalidateBoardReads() {
 		a.boardReadCancel = nil
 	}
 	a.boardInFlightSeq = 0
-}
-
-func (a *App) invalidateSummaries(ids ...string) {
-	if a.summaries != nil {
-		a.summaries.Invalidate(ids...)
-	}
-}
-
-func (a *App) syncSummaryStrongInterval() {
-	if a.summaries != nil {
-		a.summaries.SetStrongEvery(board.StrongInterval(a.RefreshSecs))
-	}
 }
 
 func (a *App) invalidateDetailReads() {

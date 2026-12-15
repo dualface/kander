@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -20,14 +19,13 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 func extractSettingsFlag(t *testing.T, args []string) string {
 	t.Helper()
 	idx := slices.Index(args, "--settings")
-	if idx < 0 || idx+1 >= len(args) {
-		t.Fatalf("argv %q does not contain --settings <path>", args)
-	}
+	testassert.False(t, idx < 0 || idx+1 >= len(args), "argv %q does not contain --settings <path>", args)
 	return args[idx+1]
 }
 
@@ -57,9 +55,7 @@ func cmdArguments(argv []string, env map[string]string) []string {
 func readSettingsObject(t *testing.T, path string) map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read settings file %s: %v", path, err)
-	}
+	testassert.NoErr(t, err, "read settings file %s: %v", path, err)
 	var obj map[string]any
 	if err := json.Unmarshal(data, &obj); err != nil {
 		t.Fatalf("invalid JSON in %s: %v\nraw=%s", path, err, data)
@@ -77,13 +73,9 @@ func TestSessionSettingsFileLocationPrivacyAndPruning(t *testing.T) {
 	t.Cleanup(func() { nowFn = oldNow })
 
 	dir, err := ensureSessionSettingsDir("")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	wantDir := filepath.Join(home, launchSettingsDirName)
-	if dir != wantDir {
-		t.Fatalf("dir=%q, want %q", dir, wantDir)
-	}
+	testassert.Eq(t, dir, wantDir, "dir")
 
 	staleJSON := filepath.Join(dir, "stale-old.json")
 	freshJSON := filepath.Join(dir, "fresh-recent.json")
@@ -96,81 +88,45 @@ func TestSessionSettingsFileLocationPrivacyAndPruning(t *testing.T) {
 		{freshJSON, 23 * time.Hour},
 		{staleOther, 48 * time.Hour},
 	} {
-		if err := os.WriteFile(item.path, []byte(`{}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(item.path, []byte(`{}`), 0o600))
 		ts := now.Add(-item.age)
-		if err := os.Chtimes(item.path, ts, ts); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Chtimes(item.path, ts, ts))
 	}
 
 	var symlinkTarget string
 	var symlinkPath string
 	if runtime.GOOS != "windows" {
 		symlinkTarget = filepath.Join(t.TempDir(), "outside.json")
-		if err := os.WriteFile(symlinkTarget, []byte(`{}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(symlinkTarget, []byte(`{}`), 0o600))
 		oldTime := now.Add(-48 * time.Hour)
-		if err := os.Chtimes(symlinkTarget, oldTime, oldTime); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Chtimes(symlinkTarget, oldTime, oldTime))
 		symlinkPath = filepath.Join(dir, "linked-old.json")
-		if err := os.Symlink(symlinkTarget, symlinkPath); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.Symlink(symlinkTarget, symlinkPath))
 	}
 
 	written, err := writeSessionSettingsFile(
 		map[string]any{"trustedWorkspaces": []any{"{cwd}"}},
 		sessionSettingsSpec{LaunchDir: `/work/dir "a" \ {b}`, Prefix: "20261206-demo-task"},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Dir(written) != wantDir {
-		t.Fatalf("written=%q, want under %q", written, wantDir)
-	}
-	if !strings.HasPrefix(filepath.Base(written), "20261206-demo-task-") || !strings.HasSuffix(written, ".json") {
-		t.Fatalf("unexpected filename %q", filepath.Base(written))
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, filepath.Dir(written), wantDir, "written")
+	testassert.False(t, !strings.HasPrefix(filepath.Base(written), "20261206-demo-task-") || !strings.HasSuffix(written, ".json"), "unexpected filename %q", filepath.Base(written))
 	if runtime.GOOS != "windows" {
 		dirInfo, err := os.Stat(wantDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if perm := dirInfo.Mode().Perm(); perm != 0o700 {
-			t.Fatalf("dir perm=%#o, want 0700", perm)
-		}
+		testassert.NoErr(t, err)
+		testassert.Eq(t, dirInfo.Mode().Perm(), 0o700, "dir perm")
 		fileInfo, err := os.Stat(written)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if perm := fileInfo.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("file perm=%#o, want 0600", perm)
-		}
+		testassert.NoErr(t, err)
+		testassert.Eq(t, fileInfo.Mode().Perm(), 0o600, "file perm")
 	}
 	obj := readSettingsObject(t, written)
-	if !reflect.DeepEqual(obj, map[string]any{"trustedWorkspaces": []any{`/work/dir "a" \ {b}`}}) {
-		t.Fatalf("decoded=%#v", obj)
-	}
-	if _, err := os.Stat(staleJSON); !os.IsNotExist(err) {
-		t.Fatalf("stale .json file was not pruned: %v", err)
-	}
-	if _, err := os.Stat(freshJSON); err != nil {
-		t.Fatalf("fresh .json file within 24h must be kept: %v", err)
-	}
-	if _, err := os.Stat(staleOther); err != nil {
-		t.Fatalf("non-.json file must be kept: %v", err)
-	}
+	testassert.DeepEq(t, obj, map[string]any{"trustedWorkspaces": []any{`/work/dir "a" \ {b}`}}, "decoded")
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(staleJSON))), "stale .json file was not pruned")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(freshJSON)), "fresh .json file within 24h must be kept")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(staleOther)), "non-.json file must be kept")
 	if symlinkTarget != "" {
-		if _, err := os.Stat(symlinkTarget); err != nil {
-			t.Fatalf("pruning must never follow symlinks: %v", err)
-		}
-		if _, err := os.Lstat(symlinkPath); err != nil {
-			t.Fatalf("symlink entry should not be treated as a regular file: %v", err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(symlinkTarget)), "pruning must never follow symlinks")
+		testassert.NoErr(t, testassert.ErrOf(os.Lstat(symlinkPath)), "symlink entry should not be treated as a regular file")
 	}
 }
 
@@ -183,26 +139,14 @@ func TestSessionSettingsNotWrittenWhenPlaceholderAbsent(t *testing.T) {
 	def.Args.Resume = []string{"--conversation", "{session}", "--prompt-interactive"}
 	installGlobalAgentDef(t, "agy", def)
 	cfg := config.DefaultConfig()
-	// Overridden agy definition still carries session_settings, but the template omits {session_settings}.
-	if config.AgentFor("agy").SessionSettings == nil {
-		t.Fatal("expected agy definition to keep session_settings")
-	}
-	prepared, err := prepareAgentArguments("agy", "m1", "high", AgentSession{Agent: "agy"}, false, cfg, sessionSettingsSpec{
-		LaunchDir: "/tmp/worktree",
-		Prefix:    "20261206-no-placeholder-task",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if prepared.SettingsFile != "" {
-		t.Fatalf("expected no settings file, got %q", prepared.SettingsFile)
-	}
-	if !slices.Equal(prepared.Args, []string{"--model", "m1", "--prompt-interactive"}) {
-		t.Fatalf("args=%q", prepared.Args)
-	}
-	if _, err := os.Stat(filepath.Join(home, launchSettingsDirName)); !os.IsNotExist(err) {
-		t.Fatalf("launch-settings dir must not be created when no file is written: %v", err)
-	}
+	testassert.
+		// Overridden agy definition still carries session_settings, but the template omits {session_settings}.
+		NotNil(t, config.AgentFor("agy").SessionSettings, "expected agy definition to keep session_settings")
+	prepared, err := prepareAgentArguments("agy", "m1", "high", AgentSession{Agent: "agy"}, false, cfg, sessionSettingsSpec{LaunchDir: "/tmp/worktree", Prefix: "20261206-no-placeholder-task"})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, prepared.SettingsFile, "", "expected no settings file,")
+	testassert.True(t, slices.Equal(prepared.Args, []string{"--model", "m1", "--prompt-interactive"}), "args=%q", prepared.Args)
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(home, launchSettingsDirName)))), "launch-settings dir must not be created when no file is written")
 }
 
 func TestShouldRemoveSessionSettingsCases(t *testing.T) {
@@ -220,9 +164,7 @@ func TestShouldRemoveSessionSettingsCases(t *testing.T) {
 		{"verdict superseded keeps file", &LaunchFailure{Err: boom, Verdict: verdictSuperseded}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := shouldRemoveSessionSettings(tc.err); got != tc.want {
-				t.Fatalf("shouldRemoveSessionSettings(%+v) = %t, want %t", tc.err, got, tc.want)
-			}
+			testassert.Eq(t, shouldRemoveSessionSettings(tc.err), tc.want, "shouldRemoveSessionSettings(")
 		})
 	}
 }
@@ -234,47 +176,42 @@ func TestSessionSettingsJoinPreservesPath(t *testing.T) {
 		`C:\Users\Alice O'Brien\AppData\Local\kander\client\launch-settings\20261206-agy-task-0123456789abcdef.json`,
 	}
 	for _, path := range paths {
-		if strings.Contains(path, `"`) {
-			t.Fatalf("test path contains double quote: %q", path)
-		}
+		testassert.NotContains(t, path, `"`, "test path contains double quote")
 		argv := []string{"agy", "--settings", path, "--prompt-interactive"}
 
 		posix := posixJoin(argv)
 		if runtime.GOOS != "windows" {
 			out, err := exec.Command("sh", "-c", `set -- `+posix+`; printf '%s\n' "$3"`).Output()
-			if err != nil {
-				t.Fatalf("sh parse %q: %v", posix, err)
-			}
-			if got := strings.TrimSuffix(string(out), "\n"); got != path {
-				t.Fatalf("posixJoin decoded %q, want %q (line=%s)", got, path, posix)
-			}
+			testassert.NoErr(t, err, "sh parse %q: %v", posix, err)
+			got := strings.TrimSuffix(string(out), "\n")
+			testassert.False(t, got != path, "posixJoin decoded %q, want %q (line=%s)", got, path, posix)
 		} else {
-			if !strings.Contains(posix, posixQuote(path)) {
-				t.Fatalf("posixJoin=%q missing quoted %q", posix, path)
-			}
+			testassert.Contains(t, posix, posixQuote(path), "posixJoin")
 		}
 
 		ps := powershellJoin(argv, nil)
 		const marker = " '--settings' "
 		_, after, ok := strings.Cut(ps, marker)
-		if !ok {
-			t.Fatalf("powershellJoin=%q missing %q", ps, marker)
-		}
+		testassert.True(t, ok, "powershellJoin=%q missing %q", ps, marker)
 		quoted, _, ok := strings.Cut(after, " '--prompt-interactive'")
-		if !ok {
-			t.Fatalf("powershellJoin=%q missing trailing flag", ps)
-		}
-		if !strings.HasPrefix(quoted, "'") || !strings.HasSuffix(quoted, "'") {
-			t.Fatalf("powershellJoin settings arg %q is not single-quoted", quoted)
-		}
-		if strings.Contains(quoted, `"`) {
-			t.Fatalf("powershellJoin settings arg %q must not contain double quotes", quoted)
-		}
+		testassert.True(t, ok, "powershellJoin=%q missing trailing flag", ps)
+		testassert.False(t, !strings.HasPrefix(quoted, "'") || !strings.HasSuffix(quoted, "'"), "powershellJoin settings arg %q is not single-quoted", quoted)
+		testassert.NotContains(t, quoted, `"`, "powershellJoin settings arg")
 		unquoted := strings.ReplaceAll(quoted[1:len(quoted)-1], "''", "'")
-		if unquoted != path {
-			t.Fatalf("powershellJoin unquoted=%q, want %q (line=%s)", unquoted, path, ps)
-		}
+		testassert.Eq(t, unquoted, path, "powershellJoin unquoted=%q, want %q (line=%s)", unquoted, path, ps)
 	}
+}
+
+func captureShellArgs(t *testing.T) *[]string {
+	t.Helper()
+	var captured []string
+	prev := newShellInvocation
+	newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
+		captured = slices.Clone(args)
+		return prev(p, args, env)
+	}
+	t.Cleanup(func() { newShellInvocation = prev })
+	return &captured
 }
 
 func TestRemoteStartWithRemoteWritesWorkspacePathToSessionSettings(t *testing.T) {
@@ -283,42 +220,24 @@ func TestRemoteStartWithRemoteWritesWorkspacePathToSessionSettings(t *testing.T)
 	card := f.todo(t, "agy-remote-settings", "- INTEGRATION_TARGET: v2")
 	worktree := f.worktree(t, card.TaskID)
 	t.Setenv("KANBAN_LAUNCH_CWD", worktree)
-
-	var captured []string
-	prevShell := newShellInvocation
-	newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-		captured = slices.Clone(args)
-		return prevShell(p, args, env)
-	}
-	t.Cleanup(func() { newShellInvocation = prevShell })
+	captured := captureShellArgs(t)
 
 	fakeRoot := filepath.Dir(os.Getenv("KANBAN_TMUX_LOG"))
 	scans := fakeAgyConversations(t, func() string { return lastCommand(t, fakeRoot) })
-
-	if _, err := StartRemote("agy", "tmux", card.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("agy", "tmux", card.TaskID)))
 	requireOneAgyScan(t, scans)
 
-	settingsPath := extractSettingsFlag(t, captured)
-	settingsIdx := slices.Index(captured, "--settings")
-	promptIdx := slices.Index(captured, "--prompt-interactive")
-	if settingsIdx < 0 || promptIdx < 0 || settingsIdx >= promptIdx {
-		t.Fatalf("--settings must appear before --prompt-interactive: %q", captured)
-	}
-	if filepath.Dir(settingsPath) != filepath.Join(f.session.Home, launchSettingsDirName) {
-		t.Fatalf("settings file %q not under client home launch-settings", settingsPath)
-	}
+	settingsPath := extractSettingsFlag(t, *captured)
+	settingsIdx := slices.Index(*captured, "--settings")
+	promptIdx := slices.Index(*captured, "--prompt-interactive")
+	testassert.False(t, settingsIdx < 0 || promptIdx < 0 || settingsIdx >= promptIdx, "--settings must appear before --prompt-interactive: %q", *captured)
+	testassert.Eq(t, filepath.Dir(settingsPath), filepath.Join(f.session.Home, launchSettingsDirName), "settings file")
 	// Successful launch keeps the settings file.
 	obj := readSettingsObject(t, settingsPath)
 	wantDir := filepath.Clean(worktree)
 	projectDir := filepath.Clean(remote.ProjectDir(f.cwd))
-	if wantDir == projectDir {
-		t.Fatalf("test setup error: worktree %q equals projectDir %q", wantDir, projectDir)
-	}
-	if !reflect.DeepEqual(obj, map[string]any{"trustedWorkspaces": []any{wantDir}}) {
-		t.Fatalf("settings=%#v, want trustedWorkspaces=[%q] (not projectDir %q)", obj, wantDir, projectDir)
-	}
+	testassert.NotEq(t, wantDir, projectDir, "test setup error: worktree")
+	testassert.DeepEq(t, obj, map[string]any{"trustedWorkspaces": []any{wantDir}}, "settings=%#v, want trustedWorkspaces=[%q] (not projectDir %q)", obj, wantDir, projectDir)
 }
 
 func TestStartChatAndTriageWriteLaunchDirToSessionSettingsAndKeepOnSuccess(t *testing.T) {
@@ -326,61 +245,29 @@ func TestStartChatAndTriageWriteLaunchDirToSessionSettingsAndKeepOnSuccess(t *te
 	t.Run("chat", func(t *testing.T) {
 		root, _, _ := setupBoard(t)
 		useChatConfig(t, "agy", "tmux")
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
-
-		if _, err := StartChat(ChatRequest{Root: root, Message: "hello agy"}); err != nil {
-			t.Fatal(err)
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		obj := readSettingsObject(t, settingsPath)
-		wantDir := filepath.Dir(root)
-		if !reflect.DeepEqual(obj, map[string]any{"trustedWorkspaces": []any{wantDir}}) {
-			t.Fatalf("chat settings=%#v, want trustedWorkspaces=[%q]", obj, wantDir)
-		}
-		if _, err := os.Stat(settingsPath); err != nil {
-			t.Fatalf("settings file must remain after successful chat launch: %v", err)
-		}
+		captured := captureShellArgs(t)
+		testassert.NoErr(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "hello agy"})))
+		settingsPath := extractSettingsFlag(t, *captured)
+		testassert.DeepEq(t, readSettingsObject(t, settingsPath), map[string]any{"trustedWorkspaces": []any{filepath.Dir(root)}}, "chat settings")
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(settingsPath)), "settings file must remain after successful chat launch")
 	})
 
 	t.Run("triage", func(t *testing.T) {
 		root, _, _ := setupBoard(t)
 		request := triageRequest(t, root)
 		request.Agent, request.Launcher = "agy", "tmux"
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
-
-		if _, err := StartTriage(request); err != nil {
-			t.Fatal(err)
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		obj := readSettingsObject(t, settingsPath)
+		captured := captureShellArgs(t)
+		testassert.NoErr(t, testassert.ErrOf(StartTriage(request)))
+		settingsPath := extractSettingsFlag(t, *captured)
 		wantDir := filepath.Dir(filepath.Join(parentDir(root), "task-context"))
-		if !reflect.DeepEqual(obj, map[string]any{"trustedWorkspaces": []any{wantDir}}) {
-			t.Fatalf("triage settings=%#v, want trustedWorkspaces=[%q]", obj, wantDir)
-		}
+		testassert.DeepEq(t, readSettingsObject(t, settingsPath), map[string]any{"trustedWorkspaces": []any{wantDir}}, "triage settings")
 	})
 
 	t.Run("chat with overridden session_settings", func(t *testing.T) {
 		root, _, _ := setupBoard(t)
 		def := config.AgentFor("agy")
 		def.RenameCommand = ""
-		def.SessionSettings = map[string]any{
-			"trustedWorkspaces": []any{"{cwd}"},
-			"customSetting":     "from-overlay",
-		}
+		def.SessionSettings = map[string]any{"trustedWorkspaces": []any{"{cwd}"}, "customSetting": "from-overlay"}
 		installGlobalAgentDef(t, "agy", def)
 		oldLoad := loadEffective
 		loadEffective = func() (*config.Config, error) {
@@ -389,27 +276,11 @@ func TestStartChatAndTriageWriteLaunchDirToSessionSettingsAndKeepOnSuccess(t *te
 			return cfg, nil
 		}
 		t.Cleanup(func() { loadEffective = oldLoad })
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
-
-		if _, err := StartChat(ChatRequest{Root: root, Message: "hello custom"}); err != nil {
-			t.Fatal(err)
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		obj := readSettingsObject(t, settingsPath)
-		want := map[string]any{
-			"trustedWorkspaces": []any{filepath.Dir(root)},
-			"customSetting":     "from-overlay",
-		}
-		if !reflect.DeepEqual(obj, want) {
-			t.Fatalf("overridden settings=%#v, want %#v", obj, want)
-		}
+		captured := captureShellArgs(t)
+		testassert.NoErr(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "hello custom"})))
+		settingsPath := extractSettingsFlag(t, *captured)
+		want := map[string]any{"trustedWorkspaces": []any{filepath.Dir(root)}, "customSetting": "from-overlay"}
+		testassert.DeepEq(t, readSettingsObject(t, settingsPath), want, "overridden settings")
 	})
 }
 
@@ -420,22 +291,10 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 		root, _, _ := setupBoard(t)
 		useChatConfig(t, "agy", "tmux")
 		t.Setenv("KANBAN_TMUX_RESPAWN_FAIL", "1")
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
-
-		if _, err := StartChat(ChatRequest{Root: root, Message: "fail cleanly"}); err == nil {
-			t.Fatal("expected chat launch failure")
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
-			t.Fatalf("settings file %s must be removed after cleanup closed container: %v", settingsPath, err)
-		}
+		captured := captureShellArgs(t)
+		testassert.Err(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "fail cleanly"})), "expected chat launch failure")
+		settingsPath := extractSettingsFlag(t, *captured)
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(settingsPath))), "settings file %s must be removed after cleanup closed container", settingsPath)
 	})
 
 	t.Run("container close failure keeps settings file", func(t *testing.T) {
@@ -443,22 +302,10 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 		useChatConfig(t, "agy", "tmux")
 		t.Setenv("KANBAN_TMUX_RESPAWN_FAIL", "1")
 		t.Setenv("KANBAN_TMUX_KILL_FAIL", "1")
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
-
-		if _, err := StartChat(ChatRequest{Root: root, Message: "close fails"}); err == nil {
-			t.Fatal("expected chat launch failure")
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		if _, err := os.Stat(settingsPath); err != nil {
-			t.Fatalf("settings file %s must be kept when closing container failed: %v", settingsPath, err)
-		}
+		captured := captureShellArgs(t)
+		testassert.Err(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "close fails"})), "expected chat launch failure")
+		settingsPath := extractSettingsFlag(t, *captured)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(settingsPath)), "settings file %s must be kept when closing container failed", settingsPath)
 	})
 
 	t.Run("started-unresolved keeps settings file", func(t *testing.T) {
@@ -467,24 +314,13 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 		// command (DeliveryUnknown -> started-unresolved, container kept).
 		frozenDiscoveryClock(t)
 		agyBrainDir(t)
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
+		captured := captureShellArgs(t)
 
 		_, err := StartRemote("agy", "tmux", task.TaskID)
 		var unresolved *UnresolvedError
-		if !errors.As(err, &unresolved) {
-			t.Fatalf("err=%v, want UnresolvedError", err)
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		if _, err := os.Stat(settingsPath); err != nil {
-			t.Fatalf("settings file %s must be kept on started-unresolved: %v", settingsPath, err)
-		}
+		testassert.True(t, errors.As(err, &unresolved), "err=%v, want UnresolvedError", err)
+		settingsPath := extractSettingsFlag(t, *captured)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(settingsPath)), "settings file %s must be kept on started-unresolved", settingsPath)
 	})
 
 	t.Run("superseded launch keeps settings file", func(t *testing.T) {
@@ -497,31 +333,16 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 		agyBrainDir(t)
 		sessionProviders[mode] = supersedeDuringScan{
 			sessionDiscoverer: wrapped,
-			supersede: func() {
-				endStartAttempt(t, session, task.TaskID, "takeover", offset)
-			},
+			supersede:         func() { endStartAttempt(t, session, task.TaskID, "takeover", offset) },
 		}
 		t.Cleanup(func() { sessionProviders[mode] = orig })
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
+		captured := captureShellArgs(t)
 
 		res, err := StartRemote("agy", "tmux", task.TaskID)
-		if err != nil {
-			t.Fatalf("superseded start returned err=%v", err)
-		}
-		if !res.Superseded {
-			t.Fatalf("expected Superseded=true, got %+v", res)
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		if _, err := os.Stat(settingsPath); err != nil {
-			t.Fatalf("settings file %s must be kept when superseded: %v", settingsPath, err)
-		}
+		testassert.NoErr(t, err, "superseded start returned")
+		testassert.True(t, res.Superseded, "expected Superseded=true, got %+v", res)
+		settingsPath := extractSettingsFlag(t, *captured)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(settingsPath)), "settings file %s must be kept when superseded", settingsPath)
 	})
 
 	failWindowExecution := func(t *testing.T) {
@@ -556,36 +377,17 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 			return prevAbandon(ctx, service, credential, takeover, journal, reason)
 		}
 		t.Cleanup(func() { abandonUnlaunchedGenerationFn = prevAbandon })
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
+		captured := captureShellArgs(t)
 
 		_, err := StartRemote("agy", "tmux", task.TaskID)
-		if err == nil {
-			t.Fatal("expected remote launch failure")
-		}
+		testassert.Err(t, err, "expected remote launch failure")
 		var unresolved *UnresolvedError
-		if errors.As(err, &unresolved) {
-			t.Fatalf("clean rollback must not return UnresolvedError, got %v", err)
-		}
-		if _, statErr := os.Stat(tmuxLog + ".command"); !os.IsNotExist(statErr) {
-			t.Fatalf("expected failure before command send, but %s.command exists", tmuxLog)
-		}
-		if _, statErr := os.Stat(tmuxLog + ".kill"); statErr != nil {
-			t.Fatalf("expected container close (%s.kill), got %v", tmuxLog, statErr)
-		}
-		if !rollbackCalled {
-			t.Fatal("expected server rollback to be invoked")
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
-			t.Fatalf("settings file %s must be removed after clean rollback: %v", settingsPath, err)
-		}
+		testassert.False(t, errors.As(err, &unresolved), "clean rollback must not return UnresolvedError, got %v", err)
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(tmuxLog+".command"))), "expected failure before command send, but %s.command exists", tmuxLog)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(tmuxLog+".kill")), "expected container close (%s.kill), got", tmuxLog)
+		testassert.True(t, rollbackCalled, "expected server rollback to be invoked")
+		settingsPath := extractSettingsFlag(t, *captured)
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(settingsPath))), "settings file %s must be removed after clean rollback", settingsPath)
 	})
 
 	t.Run("remote rollback failure returning started-unresolved keeps settings file", func(t *testing.T) {
@@ -601,33 +403,16 @@ func TestSessionSettingsCleanupAndRetentionOnFailure(t *testing.T) {
 			return errors.New("simulated rollback timeout")
 		}
 		t.Cleanup(func() { abandonUnlaunchedGenerationFn = prevAbandon })
-
-		var captured []string
-		prevShell := newShellInvocation
-		newShellInvocation = func(p process.AgentProgram, args []string, env map[string]string) (process.ProcessInvocation, error) {
-			captured = slices.Clone(args)
-			return prevShell(p, args, env)
-		}
-		t.Cleanup(func() { newShellInvocation = prevShell })
+		captured := captureShellArgs(t)
 
 		_, err := StartRemote("agy", "tmux", task.TaskID)
 		var unresolved *UnresolvedError
-		if !errors.As(err, &unresolved) {
-			t.Fatalf("err=%v, want UnresolvedError", err)
-		}
-		if _, statErr := os.Stat(tmuxLog + ".command"); !os.IsNotExist(statErr) {
-			t.Fatalf("expected failure before command send, but %s.command exists", tmuxLog)
-		}
-		if _, statErr := os.Stat(tmuxLog + ".kill"); statErr != nil {
-			t.Fatalf("expected container close (%s.kill), got %v", tmuxLog, statErr)
-		}
-		if !rollbackCalled {
-			t.Fatal("expected server rollback to be invoked")
-		}
-		settingsPath := extractSettingsFlag(t, captured)
-		if _, err := os.Stat(settingsPath); err != nil {
-			t.Fatalf("settings file %s must be kept when rollback fails and returns started-unresolved: %v", settingsPath, err)
-		}
+		testassert.True(t, errors.As(err, &unresolved), "err=%v, want UnresolvedError", err)
+		testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(tmuxLog+".command"))), "expected failure before command send, but %s.command exists", tmuxLog)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(tmuxLog+".kill")), "expected container close (%s.kill), got", tmuxLog)
+		testassert.True(t, rollbackCalled, "expected server rollback to be invoked")
+		settingsPath := extractSettingsFlag(t, *captured)
+		testassert.NoErr(t, testassert.ErrOf(os.Stat(settingsPath)), "settings file %s must be kept when rollback fails and returns started-unresolved", settingsPath)
 	})
 }
 
@@ -662,14 +447,9 @@ func TestSessionSettingsRemovedOnFailedDirectProcessLaunch(t *testing.T) {
 	t.Cleanup(func() {
 		stdinIsTTY, stdoutIsTTY, stderrIsTTY = prevTTY, prevOutTTY, prevErrTTY
 	})
-
-	if _, err := Start(root, "agy", "foreground", id); err == nil {
-		t.Fatal("expected foreground launch failure")
-	}
+	testassert.Err(t, testassert.ErrOf(localStart(root, "agy", "foreground", id)), "expected foreground launch failure")
 	settingsPath := extractSettingsFlag(t, captured)
-	if _, err := os.Stat(settingsPath); !os.IsNotExist(err) {
-		t.Fatalf("settings file %s must be removed when process failed to start: %v", settingsPath, err)
-	}
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(settingsPath))), "settings file %s must be removed when process failed to start", settingsPath)
 }
 
 func TestRemoteStartRefusesSessionSettingsPlaceholderWithoutDefinitionBeforeClaim(t *testing.T) {
@@ -694,9 +474,8 @@ func TestCmdArgumentsDecodesWindowsInvocation(t *testing.T) {
 		"KANDER_CMD_AB_2": `"C:\Temp\a ""b"".json"`,
 	}
 	want := []string{`C:\Program Files\agy\agy.cmd`, "--settings", `C:\Temp\a "b".json`}
-	if got := cmdArguments(argv, env); !slices.Equal(got, want) {
-		t.Fatalf("cmdArguments = %q, want %q", got, want)
-	}
+	got := cmdArguments(argv, env)
+	testassert.True(t, slices.Equal(got, want), "cmdArguments = %q, want %q", got, want)
 	plain := []string{"agy", "--settings", "/tmp/s.json"}
 	if got := cmdArguments(plain, nil); !slices.Equal(got, plain) {
 		t.Fatalf("plain argv changed: %q", got)

@@ -325,10 +325,6 @@ func promptPrefixes(taskID string, kinds ...string) []string {
 	return out
 }
 
-func takeoverPromptPrefixes(taskID string) []string {
-	return promptPrefixes(taskID, "takeover")
-}
-
 func codexPromptPrefixes(taskID string) []string {
 	return promptPrefixes(taskID, "start", "resume", "takeover")
 }
@@ -357,12 +353,12 @@ type rolloutSession struct {
 func (s *codexRolloutScan) readSession(ctx context.Context, observed process.OpenFile) (rolloutSession, error) {
 	file, err := fs.OpenRegularFileIfExists(s.root, observed.Path)
 	if err != nil || file == nil {
-		return rolloutSession{}, repairError("launch.session_repair_binding_missing")
+		return rolloutSession{}, launchError("launch.session_repair_binding_missing")
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || observed.Info == nil || !os.SameFile(info, observed.Info) {
-		return rolloutSession{}, repairError("launch.session_repair_changed")
+		return rolloutSession{}, launchError("launch.session_repair_changed")
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, 1<<20))
 	var session rolloutSession
@@ -394,7 +390,7 @@ func (s *codexRolloutScan) readSession(ctx context.Context, observed process.Ope
 				return rolloutSession{}, nil
 			}
 			if !matchesSessionDirectory(record.Payload.CWD, s.cwd) {
-				return rolloutSession{}, &sessionDirectoryMismatch{repairError("launch.session_repair_directory_mismatch")}
+				return rolloutSession{}, &sessionDirectoryMismatch{launchError("launch.session_repair_directory_mismatch")}
 			}
 			session.id = record.Payload.ID
 			session.created = rolloutCreatedAt(record.Payload.Timestamp, record.Timestamp)

@@ -20,10 +20,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func forgetSetup(t *testing.T) string {
@@ -46,35 +47,24 @@ func forgetSetup(t *testing.T) string {
 }
 func forgetWrite(t *testing.T, path string, v any) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(filepath.Dir(path), 0700))
+	data := testkit.MarshalJSON(t, v)
+	testassert.NoErr(t, os.WriteFile(path, data, 0600))
 }
 func forgetCredential(t *testing.T, home, server, id string, edit func(*Credential)) Credential {
 	t.Helper()
-	if err := ensureHome(home); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, ensureHome(home))
 	c := Credential{ServerURL: server, ProjectID: "p-forget", ClientID: "c-test", TaskID: "task-" + id, ExecutionID: "x-" + id, Generation: 1, Token: "secret", Worktree: "/preserved/worktree", Branch: "task/" + id, BaseCommit: strings.Repeat("a", 40)}
 	if edit != nil {
 		edit(&c)
 	}
-	if err := WriteCredential(home, c); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, WriteCredential(home, c))
 	return c
 }
 func forgetSnapshot(t *testing.T, home string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
-	err := filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
+	testassert.NoErr(t, filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -100,10 +90,7 @@ func forgetSnapshot(t *testing.T, home string) map[string]string {
 		rel, _ := filepath.Rel(home, path)
 		files[rel] = string(data)
 		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}))
 	return files
 }
 func forgetOpts() forgetOptions {
@@ -126,9 +113,7 @@ func commandGroupForget(o forgetOptions) *cobra.Command {
 func closedForgetURL(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	address := l.Addr().String()
 	l.Close()
 	return "http://" + address
@@ -136,23 +121,16 @@ func closedForgetURL(t *testing.T) string {
 
 func TestHostForgetUsageAndInteractiveBeforeReadingHome(t *testing.T) {
 	home := forgetSetup(t)
-	// A file where a directory should be would fail planning if validation reached it.
-	if err := os.WriteFile(home, []byte("sentinel"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.
+		// A file where a directory should be would fail planning if validation reached it.
+		NoErr(t, os.WriteFile(home, []byte("sentinel"), 0600))
 	for _, args := range [][]string{{"forget"}, {"forget", "http://target", "extra"}, {"forget", "file:///tmp/a", "--yes"}, {"forget", "http://", "--yes"}, {"forget", "http://target", "--bogus"}, {"forget", "http://target", "--json"}, {"forget", "http://target"}} {
 		code, _, errOut := runForget(t, forgetOpts(), args...)
-		if code != 2 {
-			t.Fatalf("%v: %d %s", args, code, errOut)
-		}
-		if strings.Contains(strings.Join(args, " "), "--json") && !strings.Contains(errOut, "interactive_required") {
-			t.Fatal(errOut)
-		}
+		testassert.Eq(t, code, 2, "%v: %d %s", args, code, errOut)
+		testassert.False(t, strings.Contains(strings.Join(args, " "), "--json") && !strings.Contains(errOut, "interactive_required"), errOut)
 	}
 	data, _ := os.ReadFile(home)
-	if string(data) != "sentinel" {
-		t.Fatal("validation changed home")
-	}
+	testassert.Eq(t, string(data), "sentinel", "validation changed home")
 }
 func TestHostForgetConfiguredURLSources(t *testing.T) {
 	for _, source := range []string{"scope", "overlay", "default"} {
@@ -160,9 +138,7 @@ func TestHostForgetConfiguredURLSources(t *testing.T) {
 			home := forgetSetup(t)
 			target := "HTTP://127.0.0.1:17881/"
 			cfg, err := config.Load(false)
-			if err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, err)
 			switch source {
 			case "scope":
 				cfg.Server.URL = "http://127.0.0.1:17881"
@@ -172,26 +148,18 @@ func TestHostForgetConfiguredURLSources(t *testing.T) {
 				cfg.Server.URL = ""
 				target = config.DefaultServerURL
 			}
-			if _, err := config.Save(cfg); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(config.Save(cfg)))
 			before := forgetSnapshot(t, home)
 			code, out, stderr := runForget(t, forgetOpts(), "forget", target, "--yes", "--json")
-			if code != 1 || out != "" || !strings.Contains(stderr, "server_configured") {
-				t.Fatalf("%d %s %s", code, out, stderr)
-			}
-			if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
-				t.Fatal("changed home")
-			}
+			testassert.False(t, code != 1 || out != "" || !strings.Contains(stderr, "server_configured"), "%d %s %s", code, out, stderr)
+			testassert.DeepEq(t, before, forgetSnapshot(t, home), "changed home")
 		})
 	}
 }
 func mustGetwd(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return dir
 }
 
@@ -202,9 +170,7 @@ func TestHostForgetProbeAndNoPlanOnRefusal(t *testing.T) {
 			var calls atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if r.Header.Get(api.HeaderClientID) != forgetProbeClientID || r.Header.Get("Authorization") != "" || r.URL.Path != "/api/v1/version" {
-					t.Error("unsafe probe", r.Header, r.URL)
-				}
+				testassert.CheckFalse(t, r.Header.Get(api.HeaderClientID) != forgetProbeClientID || r.Header.Get("Authorization") != "" || r.URL.Path != "/api/v1/version", "unsafe probe", r.Header, r.URL)
 				w.WriteHeader(status)
 				io.WriteString(w, "{}")
 			}))
@@ -215,17 +181,13 @@ func TestHostForgetProbeAndNoPlanOnRefusal(t *testing.T) {
 			if code != 1 || out != "" || !strings.Contains(stderr, "server_reachable") || calls.Load() != 1 {
 				t.Fatalf("%d %s %s calls=%d", code, out, stderr, calls.Load())
 			}
-			if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
-				t.Fatal("refusal changed records")
-			}
+			testassert.DeepEq(t, before, forgetSnapshot(t, home), "refusal changed records")
 		})
 	}
 	t.Run("connected without answer", func(t *testing.T) {
 		home := forgetSetup(t)
 		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		defer l.Close()
 		done := make(chan struct{})
 		defer close(done)
@@ -245,12 +207,8 @@ func TestHostForgetProbeAndNoPlanOnRefusal(t *testing.T) {
 		opts := forgetOpts()
 		opts.timeout = 50 * time.Millisecond
 		code, out, errOut := runForget(t, opts, "forget", target, "--yes", "--json")
-		if code != 1 || out != "" || !strings.Contains(errOut, "server_reachable") || !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
-			t.Fatalf("connected refusal: %d %s %s", code, out, errOut)
-		}
-		if !strings.Contains(errOut, "connected") {
-			t.Fatal(errOut)
-		}
+		testassert.False(t, code != 1 || out != "" || !strings.Contains(errOut, "server_reachable") || !reflect.DeepEqual(before, forgetSnapshot(t, home)), "connected refusal: %d %s %s", code, out, errOut)
+		testassert.Contains(t, errOut, "connected")
 		select {
 		case <-accepted:
 		default:
@@ -264,14 +222,11 @@ func TestHostForgetProbeAndNoPlanOnRefusal(t *testing.T) {
 		forgetCredential(t, home, s.URL, "tls", nil)
 		before := forgetSnapshot(t, home)
 		code, out, errOut := runForget(t, forgetOpts(), "forget", s.URL, "--dry-run", "--json")
-		if code != 1 || out != "" || !strings.Contains(errOut, "server_reachable") || !strings.Contains(errOut, "connected") || !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
-			t.Fatalf("TLS refusal: %d %s %s", code, out, errOut)
-		}
+		testassert.False(t, code != 1 || out != "" || !strings.Contains(errOut, "server_reachable") || !strings.Contains(errOut, "connected") || !reflect.DeepEqual(before, forgetSnapshot(t, home)), "TLS refusal: %d %s %s", code, out, errOut)
 	})
 	t.Run("closed", func(t *testing.T) {
-		if p := probeForgetServer(t.Context(), closedForgetURL(t), time.Second); p.Result != "not_connected" {
-			t.Fatalf("%+v", p)
-		}
+		p := probeForgetServer(t.Context(), closedForgetURL(t), time.Second)
+		testassert.False(t, p.Result != "not_connected", "%+v", p)
 	})
 	t.Run("custom proxy", func(t *testing.T) {
 		proxy, _ := url.Parse("http://127.0.0.1:1")
@@ -279,9 +234,8 @@ func TestHostForgetProbeAndNoPlanOnRefusal(t *testing.T) {
 		transport.Proxy = http.ProxyURL(proxy)
 		client.SetDefaultTransport(transport)
 		defer client.SetDefaultTransport(nil)
-		if p := probeForgetServer(t.Context(), closedForgetURL(t), time.Second); p.Result != "refused" {
-			t.Fatalf("%+v", p)
-		}
+		p := probeForgetServer(t.Context(), closedForgetURL(t), time.Second)
+		testassert.False(t, p.Result != "refused", "%+v", p)
 	})
 }
 func TestHostForgetProbeClassification(t *testing.T) {
@@ -303,9 +257,7 @@ func TestHostForgetProbeClassification(t *testing.T) {
 		{"unknown peer failure", forgetTrace{started: true, resolved: true, dialErrors: []error{errors.New("unknown")}}, forgetRefusalError(), "refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyForgetProbe(tc.trace, tc.err); got != tc.want {
-				t.Fatalf("%s want %s", got, tc.want)
-			}
+			testassert.Eq(t, classifyForgetProbe(tc.trace, tc.err), tc.want)
 		})
 	}
 }
@@ -329,9 +281,7 @@ func TestHostForgetSecondProbeCancellationAndYes(t *testing.T) {
 					return false, nil
 				}
 				l, err := net.Listen("tcp", strings.TrimPrefix(target, "http://"))
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
 				server.Listener.Close()
 				server.Listener = l
@@ -345,16 +295,10 @@ func TestHostForgetSecondProbeCancellationAndYes(t *testing.T) {
 			}
 			code, _, _ := runForget(t, o, args...)
 			if mode == "yes" {
-				if code != 0 || probes != 1 {
-					t.Fatalf("code %d probes %d", code, probes)
-				}
+				testassert.False(t, code != 0 || probes != 1, "code %d probes %d", code, probes)
 			} else {
-				if code != 1 || probes != map[string]int{"recover": 2, "cancel": 1}[mode] {
-					t.Fatalf("code %d probes %d", code, probes)
-				}
-				if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
-					t.Fatal("changed before confirmation/probe")
-				}
+				testassert.False(t, code != 1 || probes != map[string]int{"recover": 2, "cancel": 1}[mode], "code %d probes %d", code, probes)
+				testassert.DeepEq(t, before, forgetSnapshot(t, home), "changed before confirmation/probe")
 			}
 		})
 	}
@@ -414,24 +358,18 @@ func TestHostForgetProbeCancelledIsNotReachable(t *testing.T) {
 				o.confirm = func(context.Context) (bool, error) { return true, nil }
 			}
 			code, out, errOut := runForgetContext(t, ctx, o, args...)
-			if code != 1 || probes != tc.cancel {
-				t.Fatalf("code %d probes %d: %s", code, probes, errOut)
-			}
-			if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
-				t.Fatal("cancellation changed records")
-			}
+			testassert.False(t, code != 1 || probes != tc.cancel, "code %d probes %d: %s", code, probes, errOut)
+			testassert.DeepEq(t, before, forgetSnapshot(t, home), "cancellation changed records")
 			if tc.json {
 				var failure struct{ Error struct{ Code string } }
-				if err := json.Unmarshal([]byte(strings.TrimSpace(errOut)), &failure); err != nil || failure.Error.Code != "cancelled" || out != "" {
-					t.Fatalf("stdout %q stderr %q", out, errOut)
-				}
+				err := json.Unmarshal([]byte(strings.TrimSpace(errOut)), &failure)
+				testassert.False(t, err != nil || failure.Error.Code != "cancelled" || out != "", "stdout %q stderr %q", out, errOut)
 				return
 			}
-			// The command binds the configuration language while it runs, so the expected text is
-			// resolved only after the run, the same way as the reachable text below.
-			if !strings.Contains(errOut, config.Text("host.forget_cancelled")) || strings.Contains(errOut, "server_reachable") || strings.Contains(errOut, config.Text("host.forget_reachable", target, tc.result, "")) {
-				t.Fatalf("stderr %q", errOut)
-			}
+			testassert.
+				// The command binds the configuration language while it runs, so the expected text is
+				// resolved only after the run, the same way as the reachable text below.
+				False(t, !strings.Contains(errOut, config.Text("host.forget_cancelled")) || strings.Contains(errOut, "server_reachable") || strings.Contains(errOut, config.Text("host.forget_reachable", target, tc.result, "")), "stderr %q", errOut)
 		})
 	}
 }
@@ -458,20 +396,15 @@ func TestHostForgetDamagedAndGeneralFailures(t *testing.T) {
 			}
 			before := forgetSnapshot(t, home)
 			code, out, stderr := runForget(t, forgetOpts(), "forget", target, "--dry-run", "--json")
-			if code != 1 {
-				t.Fatalf("%d %s %s", code, out, stderr)
-			}
+			testassert.Eq(t, code, 1, "%d %s %s", code, out, stderr)
 			if kind == "record" {
 				var p ServerForgetPlan
-				if err := json.Unmarshal([]byte(out), &p); err != nil || len(p.Kept) != 1 || p.Kept[0].NextStep == "" {
-					t.Fatalf("%s %v", out, err)
-				}
+				err := json.Unmarshal([]byte(out), &p)
+				testassert.False(t, err != nil || len(p.Kept) != 1 || p.Kept[0].NextStep == "", "%s %v", out, err)
 			} else if out != "" {
 				t.Fatal(out)
 			}
-			if !reflect.DeepEqual(before, forgetSnapshot(t, home)) {
-				t.Fatal("failure changed records")
-			}
+			testassert.DeepEq(t, before, forgetSnapshot(t, home), "failure changed records")
 		})
 	}
 }
@@ -480,9 +413,8 @@ func TestHostForgetDamagedAndGeneralFailures(t *testing.T) {
 func TestHostForgetOpaqueTransport(t *testing.T) {
 	client.SetDefaultTransport(forgetRoundTrip(func(*http.Request) (*http.Response, error) { return nil, forgetRefusalError() }))
 	defer client.SetDefaultTransport(nil)
-	if p := probeForgetServer(t.Context(), "http://127.0.0.1:1", time.Second); p.Result != "refused" {
-		t.Fatalf("%+v", p)
-	}
+	p := probeForgetServer(t.Context(), "http://127.0.0.1:1", time.Second)
+	testassert.False(t, p.Result != "refused", "%+v", p)
 }
 
 type forgetRoundTrip func(*http.Request) (*http.Response, error)
@@ -493,9 +425,7 @@ func TestHostForgetHelp(t *testing.T) {
 	forgetSetup(t)
 	for _, args := range [][]string{{"--help"}, {"--help", "--json"}} {
 		code, out, errOut := runCommand(NewHostCommand, args...)
-		if code != 0 || !strings.Contains(out, "forget <server-url>") {
-			t.Fatalf("%d %s %s", code, out, errOut)
-		}
+		testassert.False(t, code != 0 || !strings.Contains(out, "forget <server-url>"), "%d %s %s", code, out, errOut)
 	}
 }
 
@@ -519,38 +449,26 @@ func TestHostForgetDryRunLeavesEmptyOverlays(t *testing.T) {
 	current := filepath.Join(mustGetwd(t), config.OverlayFilename)
 	registered := filepath.Join(root, config.OverlayFilename)
 	for _, path := range []string{current, registered} {
-		if err := os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(path, []byte("{}\n"), 0600))
 	}
-	if _, err := RegisterProject(home, target, "golf", root, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(RegisterProject(home, target, "golf", root, time.Now())))
 	code, out, errOut := runForget(t, forgetOpts(), "forget", target, "--dry-run", "--json")
-	if code != 0 {
-		t.Fatalf("%d %s %s", code, out, errOut)
-	}
+	testassert.Eq(t, code, 0, "%d %s %s", code, out, errOut)
 	for _, path := range []string{current, registered} {
-		if data, err := os.ReadFile(path); err != nil || string(data) != "{}\n" {
-			t.Fatalf("empty overlay changed: %s %q %v", path, data, err)
-		}
+		data, err := os.ReadFile(path)
+		testassert.False(t, err != nil || string(data) != "{}\n", "empty overlay changed: %s %q %v", path, data, err)
 	}
 }
 
 func TestHostForgetProbeDropsURLAuthentication(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" || r.Header.Get(api.HeaderClientID) != forgetProbeClientID {
-			t.Error("probe sent authentication", r.Header)
-		}
+		testassert.CheckFalse(t, r.Header.Get("Authorization") != "" || r.Header.Get(api.HeaderClientID) != forgetProbeClientID, "probe sent authentication", r.Header)
 		w.WriteHeader(404)
 	}))
 	defer s.Close()
 	target, err := url.Parse(s.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	target.User = url.UserPassword("test-user", "test-secret")
-	if p := probeForgetServer(t.Context(), target.String(), time.Second); p.Result != "reachable" {
-		t.Fatalf("%+v", p)
-	}
+	p := probeForgetServer(t.Context(), target.String(), time.Second)
+	testassert.False(t, p.Result != "reachable", "%+v", p)
 }

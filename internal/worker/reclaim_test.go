@@ -20,6 +20,7 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // reclaimFixture is the harness server with one registered checkout of its
@@ -34,52 +35,35 @@ type reclaimFixture struct {
 func newReclaimFixture(t *testing.T) *reclaimFixture {
 	t.Helper()
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
-	if _, err := config.Save(config.DefaultConfig()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(config.Save(config.DefaultConfig())))
 	f := &reclaimFixture{harness: newHarness(t), repo: t.TempDir()}
 	f.project = f.harness.project("host-a")
 	var err error
-	if f.repo, err = filepath.EvalSymlinks(f.repo); err != nil {
-		t.Fatal(err)
-	}
+	f.repo, err = filepath.EvalSymlinks(f.repo)
+	testassert.NoErr(t, err)
 	f.git("init", "-q")
 	f.git("commit", "-q", "--allow-empty", "-m", "Base")
 	f.write(filepath.Join(f.repo, config.OverlayFilename), `{"server":{"url":"`+f.http.URL+`"},"project":{"name":"demo"}}`)
 	f.write(filepath.Join(f.repo, ".git", "info", "exclude"), config.OverlayFilename+"\n/worktrees/\n")
-	if _, err := remote.ClientID(f.home); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(remote.ClientID(f.home)))
 	reg := remote.ProjectRegistration{ServerURL: f.http.URL, Project: "demo", Root: f.repo, RegisteredAt: time.Now()}
-	if err := remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
-		r.Projects = append(r.Projects, reg)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if f.session, _, err = remote.OpenRegistered(t.Context(), f.home, reg); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error { r.Projects = append(r.Projects, reg); return nil }))
+	f.session, _, err = remote.OpenRegistered(t.Context(), f.home, reg)
+	testassert.NoErr(t, err)
 	return f
 }
 
 func (f *reclaimFixture) git(args ...string) string {
 	f.t.Helper()
 	out, err := exec.Command("git", append([]string{"-C", f.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
-	if err != nil {
-		f.t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
+	testassert.NoErr(f.t, err, "git %v: %v\n%s", args, err, out)
 	return strings.TrimSpace(string(out))
 }
 
 func (f *reclaimFixture) write(path, text string) {
 	f.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		f.t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testassert.NoErr(f.t, os.WriteFile(path, []byte(text), 0o600))
 }
 
 // card creates a card, trashing it when terminal, with the worktree of its
@@ -88,25 +72,17 @@ func (f *reclaimFixture) card(slug string, terminal bool) (string, string) {
 	f.t.Helper()
 	ctx := f.t.Context()
 	task, err := f.project.NewTask(ctx, "", api.NewTask{Type: "chore", Slug: slug, Title: slug, Language: "en"})
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	if terminal {
-		if _, err := f.project.Move(ctx, "", task.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "fixture", Decision: "fixture"}, nil); err != nil {
-			f.t.Fatal(err)
-		}
+		testassert.NoErr(f.t, testassert.ErrOf(f.project.Move(ctx, "", task.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "fixture", Decision: "fixture"}, nil)))
 	}
 	path := filepath.Join(f.repo, "worktrees", task.TaskID, "g1")
 	branch := api.ExecutionBranch(f.session.Info.ID, task.TaskID, 1)
 	f.git("worktree", "add", "-q", "-b", branch, path, "HEAD")
 	root, err := f.session.LocalDataRoot()
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	record, err := json.Marshal(remote.ExecutionWorktree{Path: path, Branch: branch, Base: f.git("rev-parse", "HEAD"), ExecutionID: "x-" + slug, Generation: 1, Phase: "ready"})
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	testassert.NoErr(f.t, err)
 	f.write(filepath.Join(root, "worktree-intents", task.TaskID, "g1.json"), string(record))
 	return task.TaskID, path
 }
@@ -177,12 +153,8 @@ func TestReclaimLoopRemovesWorktreesOfTerminalCards(t *testing.T) {
 				default:
 					t.Error("the round ran before the environment was resolved")
 				}
-				if opts.Checkout != "" || opts.Probe != nil || opts.Mainline != config.MainlineBranch(config.DefaultConfig()) {
-					t.Errorf("options: %+v", opts)
-				}
-				if _, deadline := ctx.Deadline(); !deadline {
-					t.Error("one card has no budget")
-				}
+				testassert.CheckFalse(t, opts.Checkout != "" || opts.Probe != nil || opts.Mainline != config.MainlineBranch(config.DefaultConfig()), "options: %+v", opts)
+				testassert.CheckTrue(t, testassert.OkOf(ctx.Deadline()), "one card has no budget")
 				return s.ReclaimTaskWorktrees(ctx, task, opts)
 			}
 			stop := serveWorker(t, o)
@@ -243,9 +215,7 @@ func TestReclaimLoopDoesNotHoldTheWorker(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 	case <-time.After(waitCap):
 		t.Fatal("Serve did not return")
 	}
@@ -307,13 +277,7 @@ func TestReclaimLoopLogs(t *testing.T) {
 	}
 	check := func(lines []string, warnings int) {
 		t.Helper()
-		if matching(lines, "level=INFO", "task="+task, "worktree="+task+"/g1", "path=/gone") != 1 ||
-			matching(lines, "level=DEBUG", "reason=running") != 1 ||
-			matching(lines, "level=WARN", "reason=uncommitted") != warnings ||
-			matching(lines, "level=WARN", "reason=unconfirmed") != warnings ||
-			matching(lines, "level=WARN", "error=boom") != warnings {
-			t.Fatalf("lines (want %d warnings):\n%s", warnings, strings.Join(lines, ""))
-		}
+		testassert.False(t, matching(lines, "level=INFO", "task="+task, "worktree="+task+"/g1", "path=/gone") != 1 || matching(lines, "level=DEBUG", "reason=running") != 1 || matching(lines, "level=WARN", "reason=uncommitted") != warnings || matching(lines, "level=WARN", "reason=unconfirmed") != warnings || matching(lines, "level=WARN", "error=boom") != warnings, "lines (want %d warnings):\n%s", warnings, strings.Join(lines, ""))
 	}
 	check(round(), 1)
 	f.advance(reclaimWarnInterval - time.Second)
@@ -328,12 +292,10 @@ func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 	f := newReclaimFixture(t)
 	first, _ := f.card("a-card", true)
 	second, _ := f.card("b-card", true)
-	if err := remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+	testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
 		r.Projects = append(r.Projects, remote.ProjectRegistration{ServerURL: f.http.URL, Project: "gone", Root: filepath.Join(f.repo, "gone"), RegisteredAt: time.Now()})
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	o := f.workerOptions()
 	log := &recordedLog{}
 	o.Logger = slog.New(slog.NewTextHandler(log, nil))
@@ -350,9 +312,8 @@ func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 	for range 3 {
 		w.reclaimRound(t.Context())
 	}
-	if want := []string{first, second, first}; !slices.Equal(served, want) {
-		t.Fatalf("served %v, want %v", served, want)
-	}
+	want := []string{first, second, first}
+	testassert.True(t, slices.Equal(served, want), "served %v, want %v", served, want)
 	if lines := log.take(); matching(lines, "level=WARN", "project=gone") != 1 {
 		t.Fatalf("lines:\n%s", strings.Join(lines, ""))
 	}
@@ -362,14 +323,12 @@ func TestReclaimRoundSkipsBrokenProjectsAndResumesAfterItsBudget(t *testing.T) {
 // them, until the test ends, and serves every other registration.
 func (f *reclaimFixture) addHanging(n int) (func(context.Context, string, remote.ProjectRegistration) (*remote.Session, *config.Config, error), *atomic.Int32) {
 	f.t.Helper()
-	if err := remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
+	testassert.NoErr(f.t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
 		for i := range n {
 			r.Projects = append(r.Projects, remote.ProjectRegistration{ServerURL: f.http.URL, Project: fmt.Sprintf("hung-%d", i), Root: f.repo, RegisteredAt: time.Now()})
 		}
 		return nil
-	}); err != nil {
-		f.t.Fatal(err)
-	}
+	}))
 	release := make(chan struct{})
 	f.t.Cleanup(func() { close(release) })
 	opens := &atomic.Int32{}
@@ -396,13 +355,9 @@ func TestReclaimRoundServesOtherProjectsWhileOpensHang(t *testing.T) {
 	o.reclaimOpenTimeout = 2 * time.Second
 	w := newLoop(o)
 	w.reclaimRound(t.Context())
-	if exists(path) {
-		t.Fatal("the card of the healthy project was not served")
-	}
+	testassert.False(t, exists(path), "the card of the healthy project was not served")
 	w.reclaimRound(t.Context())
-	if got := opens.Load(); got != 9 {
-		t.Fatalf("%d opens of hung projects", got)
-	}
+	testassert.Eq(t, opens.Load(), 9)
 	if lines := log.take(); matching(lines, "level=WARN", "project=hung-0") != 1 {
 		t.Fatalf("lines:\n%s", strings.Join(lines, ""))
 	}
@@ -425,21 +380,14 @@ func TestReclaimRoundOpensAReplacedRegistration(t *testing.T) {
 	}
 	o.reclaimOpenTimeout = 2 * time.Second
 	register := func(root string) {
-		if err := remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error {
-			r.Projects[0].Root = root
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, remote.UpdateHostRecord(f.home, func(r *remote.HostRecord) error { r.Projects[0].Root = root; return nil }))
 	}
 	w := newLoop(o)
 	register(filepath.Join(f.repo, "old"))
 	w.reclaimRound(t.Context())
 	register(f.repo)
 	w.reclaimRound(t.Context())
-	if exists(path) {
-		t.Fatal("the replaced registration was not served")
-	}
+	testassert.False(t, exists(path), "the replaced registration was not served")
 }
 
 // A stop does not wait for an open that ignores its context.
@@ -496,11 +444,7 @@ func TestReclaimLoopStopsForAHandoverAndComesBack(t *testing.T) {
 	r.writeExecutable("v2")
 	waitFor(t, "the start attempt", func() bool { return r.spawns.Load() == 1 })
 	waitFor(t, "the loop after the failed handover", func() bool { return entered.Load() == 2 })
-	if runningAtSpawn.Load() {
-		t.Fatal("the round ran while the successor was started")
-	}
+	testassert.False(t, runningAtSpawn.Load(), "the round ran while the successor was started")
 	finish(t, done, cancel)
-	if running.Load() {
-		t.Fatal("the round survived the worker")
-	}
+	testassert.False(t, running.Load(), "the round survived the worker")
 }

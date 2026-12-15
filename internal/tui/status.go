@@ -18,25 +18,6 @@ func (a *App) statusError() string {
 	return out
 }
 
-func (a *App) footerMessage(detail bool) string {
-	if a.Now().Before(a.CopyNoticeUntil) && a.CopyNotice != "" {
-		return a.displayNotice()
-	}
-	if status := a.statusError(); status != "" {
-		return a.Context.Error + ": " + status
-	}
-	if detail && a.DetailSearching {
-		return a.Context.SearchHelp
-	}
-	if !detail && a.Searching {
-		return a.Context.SearchHelp
-	}
-	if detail {
-		return a.Context.DetailHelp
-	}
-	return a.Context.Help
-}
-
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

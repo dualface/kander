@@ -2,12 +2,11 @@ package menu
 
 import (
 	"errors"
-	"strconv"
+	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/terminal/builtin"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
-	"strings"
 )
 
 // Choice is one selectable value in the options panel.
@@ -528,11 +527,6 @@ func (s *Session) LauncherChoices() []Choice {
 	})
 }
 
-// TmuxModeChoices returns the two tmux launchers available once tmux is installed.
-func (s *Session) TmuxModeChoices() []Choice {
-	return tmuxLauncherChoices()
-}
-
 // InstallTmux installs tmux through the system package manager. It takes over the current terminal, so the TUI must suspend the screen first.
 func (s *Session) InstallTmux() ([]ReportLine, bool) {
 	installed := false
@@ -540,11 +534,6 @@ func (s *Session) InstallTmux() ([]ReportLine, bool) {
 		installed = installTmux()
 	})
 	return lines, installed
-}
-
-// ReviewStageChoices returns the candidate review stage policies.
-func (s *Session) ReviewStageChoices() []Choice {
-	return reviewStageChoices()
 }
 
 // LanguageChoices returns the candidate default languages.
@@ -556,11 +545,6 @@ func (s *Session) LanguageChoices() []Choice {
 // current stored value when it is not in that list.
 func (s *Session) AgentLanguageChoices() []Choice {
 	return agentLanguageChoices(s.Config.AgentLanguage)
-}
-
-// ModelFields builds the editable model fields for the execution agents and reviewers actually in use.
-func (s *Session) ModelFields() []ModelField {
-	return append(s.ExecutionModelFields(), s.ReviewModelFields()...)
 }
 
 // kanbanModelField builds one model field on the execution side.
@@ -615,22 +599,6 @@ func (s *Session) ExecutionModelFieldsFor(scale string) []ModelField {
 		config.Text("menu.kanban_reasoning_effort", label, scaleLabel),
 		config.Text("menu.field_effort"),
 		config.Text("menu.reasoning_effort_for_s", scaleLabel)))
-}
-
-// ExecutionModelFields is the flattened, order-preserving deduplication of the per-tier fields, for the line-based menu.
-func (s *Session) ExecutionModelFields() []ModelField {
-	var out []ModelField
-	seen := map[string]struct{}{}
-	for _, tier := range config.ExecutionTierDisplayOrder {
-		for _, field := range s.ExecutionModelFieldsFor(tier) {
-			if _, ok := seen[field.Key()]; ok {
-				continue
-			}
-			seen[field.Key()] = struct{}{}
-			out = append(out, field)
-		}
-	}
-	return out
 }
 
 // SetChatAgent sets the TUI chat execution agent. A change of agent also sets
@@ -789,24 +757,6 @@ func (s *Session) seedReviewRole(role, scale, reviewer string) map[string]string
 	return entry
 }
 
-// ReviewModelFields is the flattened, order-preserving deduplication of the per-role fields, for the line-based menu.
-func (s *Session) ReviewModelFields() []ModelField {
-	var out []ModelField
-	seen := map[string]struct{}{}
-	for _, role := range config.ReviewRoles {
-		for _, scale := range config.TaskScales {
-			for _, field := range s.ReviewModelFieldsFor(role, scale) {
-				if _, ok := seen[field.Key()]; ok {
-					continue
-				}
-				seen[field.Key()] = struct{}{}
-				out = append(out, field)
-			}
-		}
-	}
-	return out
-}
-
 // Finish wraps up before saving: it reports how the rules were installed and marks initialization complete.
 func (s *Session) Finish() ([]ReportLine, error) {
 	var err error
@@ -839,49 +789,6 @@ func (s *Session) Save() (path string, err error) {
 		return s.saveOverlay()
 	}
 	return s.saveScope()
-}
-
-// Summary returns the "current configuration" overview shown in the menu title and at the top of the panel.
-func (s *Session) Summary() []string {
-	cfg := s.Config
-	lines := []string{config.Text("menu.current_configuration")}
-	for _, agent := range config.KanbanAgentsInUse(cfg) {
-		entry := cfg.Models.Kanban[agent]
-		lines = append(lines, "  kanban "+agent+": "+config.FormatKanbanModelSummary(s.Config, agent, entry))
-	}
-	seen := map[string]struct{}{}
-	for _, scale := range config.TaskScales {
-		for _, role := range config.ReviewRoles {
-			reviewer := config.ReviewerFor(cfg, scale, role)
-			if _, ok := seen[reviewer]; ok {
-				continue
-			}
-			seen[reviewer] = struct{}{}
-			entry := cfg.Models.Review[reviewer]
-			lines = append(lines, "  review "+reviewer+": "+config.FormatReviewModelSummary(entry))
-		}
-	}
-	return lines
-}
-
-func modelFieldValueLabel(value string) string {
-	if value == "" {
-		return config.Text("config.cli_default")
-	}
-	return value
-}
-
-func choiceLabelFor(choices []Choice, value string) string {
-	for _, item := range choices {
-		if item.Value == value {
-			return item.Label
-		}
-	}
-	return value
-}
-
-func indexLabel(index int) string {
-	return strconv.Itoa(index + 1)
 }
 
 // NewSessionForTest builds a session that skips environment probing; it is for tests only.

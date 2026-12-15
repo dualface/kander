@@ -18,6 +18,8 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/integrationaction"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclient"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // TestIntegrationSplitClaimPersistenceReplay reproduces the PMQA-001 split
@@ -56,50 +58,30 @@ func TestIntegrationSplitClaimPersistenceReplay(t *testing.T) {
 	}
 
 	options := f.options("split-claim-replay")
-	if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-		t.Fatal("dropped claim response must fail first invocation")
-	}
+	testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "dropped claim response must fail first invocation")
 
 	// Verify exact split state: local journal has attempt #1 with claimed=false,
 	// while the server ALREADY holds active generation-1 claim.
 	attempts := f.attempts(options.OperationID)
-	if len(attempts) != 1 {
-		t.Fatalf("expected 1 local attempt after lost claim response: %+v", attempts)
-	}
-	if claimed := readJournalAttemptClaimed(t, f.a, options.OperationID, 0); claimed {
-		t.Fatal("expected attempt[0].claimed=false in persisted journal after lost claim response")
-	}
+	testassert.Eq(t, len(attempts), 1, "expected 1 local attempt after lost claim response")
+	claimed := readJournalAttemptClaimed(t, f.a, options.OperationID, 0)
+	testassert.False(t, claimed, "expected attempt[0].claimed=false in persisted journal after lost claim response")
 	shown, err := f.b.Project.Integration(t.Context(), api.IntegrationID("refs/heads/v2"))
-	if err != nil || shown.Generation != 1 || shown.Status != api.ClaimActive || shown.Request.ExecutionID != attempts[0].Request.ExecutionID {
-		t.Fatalf("expected server to already hold active gen-1 claim: %+v %v", shown, err)
-	}
+	testassert.False(t, err != nil || shown.Generation != 1 || shown.Status != api.ClaimActive || shown.Request.ExecutionID != attempts[0].Request.ExecutionID, "expected server to already hold active gen-1 claim: %+v %v", shown, err)
 
 	// Restart with identical OperationID: must replay exact Idempotency-Key and body.
 	result, err := f.a.Integrate(t.Context(), f.first, options)
-	if err != nil {
-		t.Fatalf("restart after server-committed claim must converge: %v", err)
-	}
-	if len(claimKeys) != 2 || claimKeys[0] == "" || claimKeys[0] != claimKeys[1] {
-		t.Fatalf("expected identical Idempotency-Key across claim replay, got %v", claimKeys)
-	}
-	if !bytes.Equal(claimBodies[0], claimBodies[1]) {
-		t.Fatalf("claim request body changed across replay:\nfirst:  %s\nsecond: %s", claimBodies[0], claimBodies[1])
-	}
-	if result.Phase != "integrated" || result.Generation != 1 || result.Request.ExecutionID != attempts[0].Request.ExecutionID {
-		t.Fatalf("expected gen-1 completion via idempotency replay, got %+v", result)
-	}
-	if after := f.attempts(options.OperationID); len(after) != 1 {
-		t.Fatalf("expected single attempt reused without duplicate attempt: %+v", after)
-	}
-	if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+	testassert.NoErr(t, err, "restart after server-committed claim must converge")
+	testassert.False(t, len(claimKeys) != 2 || claimKeys[0] == "" || claimKeys[0] != claimKeys[1], "expected identical Idempotency-Key across claim replay, got %v", claimKeys)
+	testassert.True(t, bytes.Equal(claimBodies[0], claimBodies[1]), "claim request body changed across replay:\nfirst:  %s\nsecond: %s", claimBodies[0], claimBodies[1])
+	testassert.False(t, result.Phase != "integrated" || result.Generation != 1 || result.Request.ExecutionID != attempts[0].Request.ExecutionID, "expected gen-1 completion via idempotency replay, got %+v", result)
+	after := f.attempts(options.OperationID)
+	testassert.False(t, len(after) != 1, "expected single attempt reused without duplicate attempt: %+v", after)
+	testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 		c, ok := tr.Event.(integrationclient.Claim)
 		return ok && c.Ok && tr.Before.Attempt == integrationclient.AttemptPhasePrepared && tr.Actual.Attempt == integrationclient.AttemptPhaseClaimed && tr.Accepted
-	}) {
-		t.Fatal("expected Claim{Ok:true} transitioning Prepared -> Claimed on replay")
-	}
-	if refs := f.privateRefs(); refs != "" {
-		t.Fatalf("residual private auto-merge refs: %s", refs)
-	}
+	}), "expected Claim{Ok:true} transitioning Prepared -> Claimed on replay")
+	testassert.Eq(t, f.privateRefs(), "", "residual private auto-merge refs")
 	f.complete(result)
 }
 
@@ -124,28 +106,18 @@ func TestIntegrationOrphanAutoMergeRefCrashCleanup(t *testing.T) {
 		})
 
 		options := f.options("orphan-automerge-crash")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("simulated hard crash after git update-ref must fail first invocation")
-		}
-		if crashedExecID == "" {
-			t.Fatal("afterAutoMergeRefHook was not invoked")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "simulated hard crash after git update-ref must fail first invocation")
+		testassert.NotEq(t, crashedExecID, "", "afterAutoMergeRefHook was not invoked")
 		// Verify split state: zero persisted attempts, Schema 1 journal has NO
 		// pending_auto_merges key, sidecar holds [crashedExecID], and physical ref exists.
-		if attempts := f.attempts(options.OperationID); len(attempts) != 0 {
-			t.Fatalf("expected zero persisted attempts after pre-commit crash, got %+v", attempts)
-		}
+		attempts := f.attempts(options.OperationID)
+		testassert.False(t, len(attempts) != 0, "expected zero persisted attempts after pre-commit crash, got %+v", attempts)
 		rawJournal, sidecarPath := inspectJournalAndSidecarPath(t, f.a, options.OperationID)
-		if strings.Contains(string(rawJournal), "pending_auto_merges") {
-			t.Fatalf("Schema 1 operation journal must remain unchanged (found pending_auto_merges): %s", rawJournal)
-		}
-		if pending := readSidecarPendingAutoMerges(t, sidecarPath); len(pending) != 1 || pending[0] != crashedExecID {
-			t.Fatalf("expected sidecar [%s] on disk after simulated SIGKILL, got %v", crashedExecID, pending)
-		}
+		testassert.NotContains(t, string(rawJournal), "pending_auto_merges", "Schema 1 operation journal must remain unchanged (found pending_auto_merges)")
+		pending := readSidecarPendingAutoMerges(t, sidecarPath)
+		testassert.False(t, len(pending) != 1 || pending[0] != crashedExecID, "expected sidecar [%s] on disk after simulated SIGKILL, got %v", crashedExecID, pending)
 		wantRef := "refs/kander/auto-merge/" + crashedExecID
-		if refs := f.privateRefs(); !strings.Contains(refs, wantRef) {
-			t.Fatalf("expected orphan private ref %s on disk after simulated SIGKILL, got %q", wantRef, refs)
-		}
+		testassert.Contains(t, f.privateRefs(), wantRef, "expected orphan private ref")
 
 		// Simulate an older Schema-1 binary reading and rewriting the operation journal
 		// (only the original 5 Schema-1 fields): sidecar ownership must remain intact!
@@ -157,24 +129,14 @@ func TestIntegrationOrphanAutoMergeRefCrashCleanup(t *testing.T) {
 		// Clear crash hook and restart with the same OperationID: orphan ref must be cleaned.
 		remote.InjectAutoMergeRefCrash(f.a, nil)
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart after orphan auto-merge ref crash must converge: %v", err)
-		}
-		if result.Phase != "integrated" || result.Request.ExecutionID == crashedExecID {
-			t.Fatalf("unexpected result after restart: %+v (crashed=%s)", result, crashedExecID)
-		}
-		if _, err := os.Stat(sidecarPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected sidecar file %s removed after restart, got err=%v", sidecarPath, err)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("orphan or active private ref leaked after restart convergence: %s", refs)
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.NoErr(t, err, "restart after orphan auto-merge ref crash must converge")
+		testassert.False(t, result.Phase != "integrated" || result.Request.ExecutionID == crashedExecID, "unexpected result after restart: %+v (crashed=%s)", result, crashedExecID)
+		testassert.ErrIs(t, testassert.ErrOf(os.Stat(sidecarPath)), os.ErrNotExist, "expected sidecar file %s removed after restart, got err", sidecarPath)
+		testassert.Eq(t, f.privateRefs(), "", "orphan or active private ref leaked after restart convergence")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			_, ok := tr.Event.(integrationclient.CleanupDone)
 			return ok && tr.Accepted && tr.Actual.Op == integrationclient.OpPhaseCleaned
-		}) {
-			t.Fatal("expected CleanupDone on restart convergence")
-		}
+		}), "expected CleanupDone on restart convergence")
 		f.complete(result)
 	})
 
@@ -205,27 +167,17 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 				time.Sleep(10 * time.Millisecond)
 			}
 		}()
-
-		if _, err := f.a.Integrate(ctx, f.first, options); err == nil {
-			t.Fatal("cancelled git update-ref must fail first invocation")
-		}
-		// Even though ViaAutoMerge was never set before cancellation, defer deleted
-		// the ref by registered execution ID and cleared the sidecar!
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("defer failed to delete ref created before cancel: %s", refs)
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(ctx, f.first, options)), "cancelled git update-ref must fail first invocation")
+		testassert.
+			// Even though ViaAutoMerge was never set before cancellation, defer deleted
+			// the ref by registered execution ID and cleared the sidecar!
+			Eq(t, f.privateRefs(), "", "defer failed to delete ref created before cancel")
 		_, sidecarPath := inspectJournalAndSidecarPath(t, f.a, options.OperationID)
-		if _, err := os.Stat(sidecarPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected sidecar removed after successful defer cleanup, got err=%v", err)
-		}
+		testassert.ErrIs(t, testassert.ErrOf(os.Stat(sidecarPath)), os.ErrNotExist, "expected sidecar removed after successful defer cleanup, got")
 		// Subsequent restart with healthy context converges cleanly (marker already exists).
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart after cancelled prepare must converge: %v", err)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs after restart: %s", refs)
-		}
+		testassert.NoErr(t, err, "restart after cancelled prepare must converge")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs after restart")
 		f.complete(result)
 	})
 
@@ -261,30 +213,19 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 				time.Sleep(10 * time.Millisecond)
 			}
 		}()
-
-		if _, err := f.a.Integrate(ctx, f.first, options); err == nil {
-			t.Fatal("cancelled update-ref + failed defer delete must return error")
-		}
-		// Because defer delete failed, the ref is still on disk AND the sidecar MUST
-		// retain its registered execution ID so restart deletes it.
-		if refs := f.privateRefs(); refs == "" {
-			t.Fatal("expected ref to remain on disk when defer update-ref -d failed")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(ctx, f.first, options)), "cancelled update-ref + failed defer delete must return error")
+		testassert.
+			// Because defer delete failed, the ref is still on disk AND the sidecar MUST
+			// retain its registered execution ID so restart deletes it.
+			NotEq(t, f.privateRefs(), "", "expected ref to remain on disk when defer update-ref -d failed")
 		_, sidecarPath := inspectJournalAndSidecarPath(t, f.a, options.OperationID)
-		if pending := readSidecarPendingAutoMerges(t, sidecarPath); len(pending) != 1 {
-			t.Fatalf("expected sidecar to retain 1 pending execution ID after failed defer delete, got %v", pending)
-		}
+		pending := readSidecarPendingAutoMerges(t, sidecarPath)
+		testassert.False(t, len(pending) != 1, "expected sidecar to retain 1 pending execution ID after failed defer delete, got %v", pending)
 		// Restart (marker + fail-del-once already exist): sidecar orphan is deleted and integration converges.
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart must clean retained sidecar orphan and converge: %v", err)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs after restart cleanup: %s", refs)
-		}
-		if _, err := os.Stat(sidecarPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected sidecar removed after restart cleanup, got err=%v", err)
-		}
+		testassert.NoErr(t, err, "restart must clean retained sidecar orphan and converge")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs after restart cleanup")
+		testassert.ErrIs(t, testassert.ErrOf(os.Stat(sidecarPath)), os.ErrNotExist, "expected sidecar removed after restart cleanup, got")
 		f.complete(result)
 	})
 }
@@ -336,9 +277,7 @@ func TestIntegrationActionIdempotencyKeyAndBodyReuseOnRetry(t *testing.T) {
 		}
 
 		options := f.options("release-key-reuse")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("injected 503 on action:release must fail first invocation")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "injected 503 on action:release must fail first invocation")
 		// Land a merge containing the attempt's ViaCommit onto origin/v2 before
 		// restart so PreGitRetire (IsReserved=false), PushingMovedRetire (Contained=true),
 		// and AutoMergeRetire (Kept=true) all return None, isolating PendingReleaseRetire.
@@ -350,36 +289,22 @@ func TestIntegrationActionIdempotencyKeyAndBodyReuseOnRetry(t *testing.T) {
 		deliveryGit(t, f.second, "push", "-q", "origin", "HEAD:refs/heads/v2")
 
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart must replay staged release and converge: %v", err)
-		}
-		if len(relKeys) != 2 || relKeys[0] == "" || relKeys[0] != relKeys[1] {
-			t.Fatalf("expected identical Idempotency-Key across release retry, got %v", relKeys)
-		}
-		if !bytes.Equal(relBodies[0], relBodies[1]) {
-			t.Fatalf("release body changed across retry:\nfirst:  %s\nsecond: %s", relBodies[0], relBodies[1])
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.NoErr(t, err, "restart must replay staged release and converge")
+		testassert.False(t, len(relKeys) != 2 || relKeys[0] == "" || relKeys[0] != relKeys[1], "expected identical Idempotency-Key across release retry, got %v", relKeys)
+		testassert.True(t, bytes.Equal(relBodies[0], relBodies[1]), "release body changed across retry:\nfirst:  %s\nsecond: %s", relBodies[0], relBodies[1])
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			pr, ok := tr.Event.(integrationclientguards.PendingReleaseRetire)
 			return ok && pr.Releasing && tr.Next.Retire == integrationclientguards.RetireReasonClaimEnded
-		}) {
-			t.Fatalf("expected PendingReleaseRetire{Releasing:true} -> RetireReasonClaimEnded guard step, saw %+v", rec.guards)
-		}
-		if !rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
+		}), "expected PendingReleaseRetire{Releasing:true} -> RetireReasonClaimEnded guard step, saw %+v", rec.guards)
+		testassert.True(t, rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
 			_, ok := tr.Event.(integrationaction.SendUncertain)
 			return ok && tr.Action == "release" && tr.Before.CallId == 1 && tr.Actual.CallId == 1 && tr.Accepted
-		}) {
-			t.Fatal("expected SendUncertain on release preserving CallId=1")
-		}
-		if !rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
+		}), "expected SendUncertain on release preserving CallId=1")
+		testassert.True(t, rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
 			_, ok := tr.Event.(integrationaction.SendSucceeded)
 			return ok && tr.Action == "release" && tr.Before.CallId == 1 && tr.Actual.CallId == 1 && tr.Accepted
-		}) {
-			t.Fatal("expected SendSucceeded on release replay preserving CallId=1")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		}), "expected SendSucceeded on release replay preserving CallId=1")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 
@@ -412,34 +337,20 @@ func TestIntegrationActionIdempotencyKeyAndBodyReuseOnRetry(t *testing.T) {
 		}
 
 		options := f.options("confirm-key-reuse")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("injected 503 on action:confirm must fail first invocation")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "injected 503 on action:confirm must fail first invocation")
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart must replay staged confirm and converge: %v", err)
-		}
-		if len(confirmKeys) != 2 || confirmKeys[0] == "" || confirmKeys[0] != confirmKeys[1] {
-			t.Fatalf("expected identical Idempotency-Key across confirm retry, got %v", confirmKeys)
-		}
-		if !bytes.Equal(confirmBodies[0], confirmBodies[1]) {
-			t.Fatalf("confirm body changed across retry:\nfirst:  %s\nsecond: %s", confirmBodies[0], confirmBodies[1])
-		}
-		if !rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
+		testassert.NoErr(t, err, "restart must replay staged confirm and converge")
+		testassert.False(t, len(confirmKeys) != 2 || confirmKeys[0] == "" || confirmKeys[0] != confirmKeys[1], "expected identical Idempotency-Key across confirm retry, got %v", confirmKeys)
+		testassert.True(t, bytes.Equal(confirmBodies[0], confirmBodies[1]), "confirm body changed across retry:\nfirst:  %s\nsecond: %s", confirmBodies[0], confirmBodies[1])
+		testassert.True(t, rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
 			_, ok := tr.Event.(integrationaction.SendUncertain)
 			return ok && tr.Action == "confirm" && tr.Before.CallId == 1 && tr.Actual.CallId == 1 && tr.Accepted
-		}) {
-			t.Fatal("expected SendUncertain on confirm preserving CallId=1")
-		}
-		if !rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
+		}), "expected SendUncertain on confirm preserving CallId=1")
+		testassert.True(t, rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
 			_, ok := tr.Event.(integrationaction.SendSucceeded)
 			return ok && tr.Action == "confirm" && tr.Before.CallId == 1 && tr.Actual.CallId == 1 && tr.Accepted
-		}) {
-			t.Fatal("expected SendSucceeded on confirm replay preserving CallId=1")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		}), "expected SendSucceeded on confirm replay preserving CallId=1")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 }
@@ -456,9 +367,7 @@ func TestIntegrationPreGitRetireShortCircuitAndReplayAfterAutoMerge(t *testing.T
 		f, _ := movingFixture(t)
 		f.interruptBeforePush()
 		options := f.options("pregit-short-circuit")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected push intent interruption")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected push intent interruption")
 		firstExec := f.attempts(options.OperationID)[0].Request.ExecutionID
 		f.dropIntegrationCredentials()
 
@@ -473,9 +382,7 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 		t.Setenv("KANDER_TEST_REVPARSE_LOG", logPath)
 
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart after credential loss must rotate and converge: %v", err)
-		}
+		testassert.NoErr(t, err, "restart after credential loss must rotate and converge")
 		// Inspect guard trace from PreGitRetire(identity_changed) until KeepMergeOnRetire:
 		// neither PushingMovedRetire, AutoMergeRetire, nor PendingReleaseRetire may run in between.
 		rec.mu.Lock()
@@ -504,15 +411,10 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 				}
 			}
 		}
-		if !sawPreGit || !sawKeepAfterPreGit {
-			t.Fatalf("expected PreGitRetire(identity_changed) -> KeepMergeOnRetire sequence, saw %+v", guards)
-		}
+		testassert.False(t, !sawPreGit || !sawKeepAfterPreGit, "expected PreGitRetire(identity_changed) -> KeepMergeOnRetire sequence, saw %+v", guards)
 		// Verify rev-parse on the first auto-merge ref happened ONLY once (during adoptAutoMerge
 		// of attempt #2, NOT during autoMergeKept of attempt #1's PreGitRetire check).
-		raw, err := os.ReadFile(logPath)
-		if err != nil {
-			t.Fatalf("read rev-parse log: %v", err)
-		}
+		raw := []byte(testkit.ReadFile(t, logPath))
 		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 		hits := 0
 		for _, line := range lines {
@@ -520,12 +422,8 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 				hits++
 			}
 		}
-		if hits != 1 {
-			t.Fatalf("expected exactly 1 rev-parse on %s (adoptAutoMerge only, skipping autoMergeKept), got %d: %q", firstExec, hits, string(raw))
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		testassert.Eq(t, hits, 1, "expected exactly 1 rev-parse on %s (adoptAutoMerge only, skipping autoMergeKept), got %d: %q", firstExec, hits, string(raw))
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 
@@ -537,49 +435,29 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 		f.foreignPush("initial-foreign.txt")
 		f.interruptBeforePush()
 		options := f.options("automerge-to-replay")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected first auto-merge attempt to interrupt before pushing")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected first auto-merge attempt to interrupt before pushing")
 		first := f.attempts(options.OperationID)
-		if len(first) != 1 || !first[0].Request.ViaAutoMerge {
-			t.Fatalf("expected 1 auto-merge attempt before replay transition: %+v", first)
-		}
-		if refs := f.privateRefs(); refs == "" {
-			t.Fatal("expected pinned auto-merge ref before restart")
-		}
+		testassert.False(t, len(first) != 1 || !first[0].Request.ViaAutoMerge, "expected 1 auto-merge attempt before replay transition: %+v", first)
+		testassert.NotEq(t, f.privateRefs(), "", "expected pinned auto-merge ref before restart")
 
 		// Externally replay the reviewed commits (mid, f.commit) onto origin/v2 before restart.
 		_, replayedHead := f.pickOnTarget(mid, f.commit)
 
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart must retire stale auto-merge and confirm via replay: %v", err)
-		}
-		if result.Request.Containment != api.IntegrationReplayed || !result.Request.AlreadyContained || result.Request.ViaAutoMerge {
-			t.Fatalf("expected IntegrationReplayed completion, got %+v", result.Request)
-		}
-		if got := f.targetHead(); got != replayedHead {
-			t.Fatalf("replayed recovery must not push to target: got %s want %s", got, replayedHead)
-		}
+		testassert.NoErr(t, err, "restart must retire stale auto-merge and confirm via replay")
+		testassert.False(t, result.Request.Containment != api.IntegrationReplayed || !result.Request.AlreadyContained || result.Request.ViaAutoMerge, "expected IntegrationReplayed completion, got %+v", result.Request)
+		testassert.Eq(t, f.targetHead(), replayedHead, "replayed recovery must not push to target:")
 		attempts := f.attempts(options.OperationID)
-		if len(attempts) != 2 || !attempts[0].Retired || attempts[0].RetiredFor != "target_moved" || attempts[1].Request.Containment != api.IntegrationReplayed {
-			t.Fatalf("expected attempt #1 retired for target_moved and attempt #2 replayed: %+v", attempts)
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.False(t, len(attempts) != 2 || !attempts[0].Retired || attempts[0].RetiredFor != "target_moved" || attempts[1].Request.Containment != api.IntegrationReplayed, "expected attempt #1 retired for target_moved and attempt #2 replayed: %+v", attempts)
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			r, ok := tr.Event.(integrationclient.Retire)
 			return ok && !r.Carry && r.Moved && tr.Accepted && tr.Actual.MergeRef == integrationclient.MergeRefStateAbsent
-		}) {
-			t.Fatal("expected Retire{Carry:false, Moved:true} dropping stale auto-merge ref")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		}), "expected Retire{Carry:false, Moved:true} dropping stale auto-merge ref")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			p, ok := tr.Event.(integrationclient.Prepare)
 			return ok && p.Contained && !p.AutoMerge && !p.AdoptCarried && tr.Accepted
-		}) {
-			t.Fatal("expected Prepare{Contained:true, AutoMerge:false} for replay attempt")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private auto-merge refs after replay recovery: %s", refs)
-		}
+		}), "expected Prepare{Contained:true, AutoMerge:false} for replay attempt")
+		testassert.Eq(t, f.privateRefs(), "", "residual private auto-merge refs after replay recovery")
 		f.complete(result)
 	})
 }
@@ -587,27 +465,20 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 func readJournalAttemptClaimed(t *testing.T, s *remote.Session, operation string, idx int) bool {
 	t.Helper()
 	journal, _, err := s.BeginAction("integration", operation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer journal.Close()
-	var doc struct {
+	doc := testkit.UnmarshalJSON[struct {
 		Attempts []struct {
 			Claimed bool `json:"claimed"`
 		} `json:"attempts"`
-	}
-	if err := json.Unmarshal(journal.Value.Result, &doc); err != nil {
-		t.Fatal(err)
-	}
+	}](t, journal.Value.Result)
 	return doc.Attempts[idx].Claimed
 }
 
 func inspectJournalAndSidecarPath(t *testing.T, s *remote.Session, operation string) ([]byte, string) {
 	t.Helper()
 	journal, _, err := s.BeginAction("integration", operation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer journal.Close()
 	return append([]byte(nil), journal.Value.Result...), journal.Path + ".pending-auto-merges"
 }
@@ -615,40 +486,25 @@ func inspectJournalAndSidecarPath(t *testing.T, s *remote.Session, operation str
 func readSidecarPendingAutoMerges(t *testing.T, sidecarPath string) []string {
 	t.Helper()
 	data, err := os.ReadFile(sidecarPath)
-	if err != nil {
-		t.Fatalf("read sidecar %s: %v", sidecarPath, err)
-	}
-	var ids []string
-	if err := json.Unmarshal(data, &ids); err != nil {
-		t.Fatalf("decode sidecar %s: %v", sidecarPath, err)
-	}
+	testassert.NoErr(t, err, "read sidecar %s: %v", sidecarPath, err)
+	ids := testkit.UnmarshalJSON[[]string](t, data)
 	return ids
 }
 
 func rewriteLegacySchema1Journal(t *testing.T, s *remote.Session, operation string) {
 	t.Helper()
 	journal, _, err := s.BeginAction("integration", operation)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer journal.Close()
 	// Exact original 5-field Schema 1 integrationOperation struct (pre-task / ca2f5812).
-	var legacy struct {
+	legacy := testkit.UnmarshalJSON[struct {
 		Schema   int                       `json:"schema"`
 		Options  remote.IntegrationOptions `json:"options"`
 		Actor    string                    `json:"actor,omitempty"`
 		Attempts []json.RawMessage         `json:"attempts"`
 		Result   *api.Integration          `json:"result,omitempty"`
-	}
-	if err := json.Unmarshal(journal.Value.Result, &legacy); err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.Marshal(&legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
+	}](t, journal.Value.Result)
+	encoded := testkit.MarshalJSON(t, &legacy)
 	journal.Value.Result = encoded
-	if err := journal.Save(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, journal.Save())
 }

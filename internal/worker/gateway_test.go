@@ -2,12 +2,17 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,8 +20,12 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/client"
 	kfs "github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // gatewayMode is what the test gateway does with one request answer.
@@ -268,9 +277,7 @@ func managedNote(note string) bool {
 // replay that rebuilt both would not pass.
 func requireOneAttempt(t *testing.T, what string, sends []gatewaySend) {
 	t.Helper()
-	if len(sends) == 0 {
-		t.Fatalf("%s: no send", what)
-	}
+	testassert.NotEq(t, len(sends), 0, "%s: no send", what)
 	for _, send := range sends[1:] {
 		if send.key != sends[0].key || !bytes.Equal(send.body, sends[0].body) {
 			t.Fatalf("%s: a send differs from the first: %v then %v", what, sends[0], send)
@@ -316,4 +323,239 @@ func (h *harness) openAttempts(c remote.Credential) []*answerAttempt {
 		return table.attempts
 	}
 	return nil
+}
+
+// A Codex execution whose card and credential both record the discovered
+// session, as a remote start on a pane metadata launcher now writes them, gets
+// its open requests delivered to the recorded pane and session.
+func TestCodexExecutionWithTheConfirmedSessionGetsRequestsDelivered(t *testing.T) {
+	h := newHarness(t)
+	const window, session = "herdr-core:t5f", "codex 01a20fe4-5f0f-7a42-a040-cd6e31cc675c"
+	_, c := h.claimedWith("codex-routing", "exec-a", &api.StartInput{Window: window, Session: session})
+	testassert.False(t, c.Session != session || c.Window != window, "credential routing=%q %q", c.Window, c.Session)
+	r := h.request(c, "look at this")
+	pr, sink := h.target(nil), h.logs()
+	var resolved [][2]string
+	resolve := pr.resolve
+	h.loop.o.Resolve = func(address AgentAddress) (*Target, error) {
+		resolved = append(resolved, [2]string{address.Window, address.Session})
+		return resolve(address)
+	}
+	h.workAfter(16 * time.Second)
+	testassert.False(t, len(resolved) == 0 || resolved[0] != [2]string{window, session}, "resolved targets=%q, want %q %q", resolved, window, session)
+	if len(pr.typedLines()) == 0 || !slices.Contains(h.credential().Delivered, r.ID) {
+		t.Fatalf("the request was not delivered: typed=%q delivered=%v", pr.typedLines(), h.credential().Delivered)
+	}
+	delivered := sink.findAll("request typed")
+	testassert.False(t, len(delivered) != 1 || delivered[0]["request"] != r.ID, "delivery log=%v", delivered)
+	differs := sink.findAll("request routing differs from this execution's local facts")
+	testassert.False(t, len(differs) != 0, "routing WARN logged: %v", differs)
+}
+
+func TestWorkerRenewsGroupLeaseAndReportsCoordinatorExit(t *testing.T) {
+	h := newHarness(t)
+	project := h.project("host-a")
+	group := "20261112-worker-group"
+	task, err := project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "group-worker", Title: "Group worker fixture", Language: "en"})
+	testassert.NoErr(t, err)
+	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
+	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
+	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+	task, err = project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
+	testassert.NoErr(t, err)
+	task, err = project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
+	testassert.NoErr(t, err)
+	request := api.GroupClaim{BranchMode: "main-develop", ExecutionID: "coordinator-execution", Request: board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "public-label", Basis: "group supervision fixture", Members: []string{task.TaskID}}}
+	grant, err := project.ClaimGroup(t.Context(), "", group, request, nil)
+	testassert.NoErr(t, err)
+	c := remote.Credential{ResourceKind: "group", ServerURL: h.http.URL, ClientID: "host-a", ProjectID: project.ID(), TaskID: group, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token, RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: grant.Claim.RenewedAt, AgentPID: 4242}
+	testassert.NoErr(t, remote.WriteCredential(h.home, c))
+	status := "alive"
+	h.loop.o.Observe = func(context.Context, remote.Credential) api.AgentObservation {
+		return api.AgentObservation{Status: status, Reason: "confirmed coordinator process"}
+	}
+	for range 10 {
+		h.advance(16 * time.Second)
+		live, err := h.pass(t.Context())
+		testassert.False(t, err != nil || live != 1, "group renewal: %d %v", live, err)
+	}
+	view, err := project.Group(t.Context(), group)
+	testassert.False(t, err != nil || view.Claim == nil || view.Claim.Status != api.ClaimActive || view.Checkpoint.Revision != grant.Checkpoint.Revision, "group supervision modified its checkpoint: %+v %v", view, err)
+	after, err := project.Show(t.Context(), task.TaskID)
+	testassert.False(t, err != nil || after.Revision != task.Revision, "group renewal modified a member card")
+	status = "stopped"
+	h.advance(16 * time.Second)
+	if live, err := h.pass(t.Context()); err != nil || live != 0 {
+		t.Fatalf("exited coordinator kept its lease: %d %v", live, err)
+	}
+	view, err = project.Group(t.Context(), group)
+	testassert.False(t, err != nil || view.Claim.Status != api.ClaimLost || view.Claim.Observation.Status != "stopped" || len(h.stopped) != 1, "group exit was not reported and handled: %+v %v", view, err)
+	successor := h.project("host-b")
+	request.ExecutionID = "successor-coordinator"
+	request.ExpectedGeneration = grant.Claim.Generation
+	request.Decision = "explicit takeover after coordinator exit"
+	request.Request.ExpectedRevision = view.Checkpoint.Revision
+	request.Request.ExpectedEpoch = view.Checkpoint.Authority.Epoch
+	next, err := successor.ClaimGroup(t.Context(), "", group, request, nil)
+	testassert.False(t, err != nil || next.Claim.Generation != grant.Claim.Generation+1, "failed explicit group takeover: %+v %v", next, err)
+}
+
+// pinnedTime is an old modification time no rewrite can produce by accident.
+var pinnedTime = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// groupFixture claims a group for host-a and stores its credential with the
+// given process facts. It returns the project and the credential as stored.
+func groupFixture(t *testing.T, h *harness, pid int, window, session string) (*client.Project, remote.Credential) {
+	t.Helper()
+	project := h.project("host-a")
+	group := "20261119-credential-group"
+	task, err := project.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: "group-credential", Title: "Group credential fixture", Language: "en"})
+	testassert.NoErr(t, err)
+	text := strings.ReplaceAll(task.Text, "<FILL_IN>", "filled")
+	text = strings.Replace(text, "- TASK_GROUP:", "- TASK_GROUP: "+group, 1)
+	text = strings.Replace(text, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+	text = strings.Replace(text, "- SIZE: large\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: large\n- DIFFICULTY: hard\n- RISK: high\n- SCALE: M\n", 1)
+	text = strings.Replace(text, "## DISCUSSION\n", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+	task, err = project.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: text, ExpectedRevision: task.Revision}, nil)
+	testassert.NoErr(t, err)
+	task, err = project.Move(t.Context(), "", task.TaskID, api.Move{State: "todo"}, nil)
+	testassert.NoErr(t, err)
+	request := api.GroupClaim{BranchMode: "main-develop", ExecutionID: "coordinator-execution", Request: board.CoordinatorClaim{GroupID: group, Owner: "coordinator", Token: "public-label", Basis: "group credential fixture", Members: []string{task.TaskID}}}
+	grant, err := project.ClaimGroup(t.Context(), "", group, request, nil)
+	testassert.NoErr(t, err)
+	c := remote.Credential{ResourceKind: "group", ServerURL: h.http.URL, ClientID: "host-a", ProjectID: project.ID(), TaskID: group, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation, Token: grant.Token, RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: grant.Claim.RenewedAt, AgentPID: pid, Window: window, Session: session}
+	testassert.NoErr(t, remote.WriteCredential(h.home, c))
+	h.loop.o.Observe = func(context.Context, remote.Credential) api.AgentObservation {
+		return api.AgentObservation{Status: "alive", Reason: "confirmed coordinator process"}
+	}
+	return project, c
+}
+
+// groupCredentialFile finds the credential file of an execution. It looks only
+// below executions: the execution context file below sessions has the same name.
+func groupCredentialFile(t *testing.T, home, execution string) string {
+	t.Helper()
+	var found []string
+	err := filepath.WalkDir(filepath.Join(home, "executions"), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() == execution+".json" {
+			found = append(found, path)
+		}
+		return err
+	})
+	testassert.False(t, err != nil || len(found) != 1, "want one credential file of %s: %v %v", execution, found, err)
+	return found[0]
+}
+
+// pinOldTime sets an old modification time on the file and returns its bytes.
+// Every rewrite replaces the file and so moves the modification time to now.
+func pinOldTime(t *testing.T, path string) []byte {
+	t.Helper()
+	testassert.NoErr(t, os.Chtimes(path, pinnedTime, pinnedTime))
+	data := []byte(testkit.ReadFile(t, path))
+	return data
+}
+
+// assertUntouched fails when the file was rewritten since pinOldTime.
+func assertUntouched(t *testing.T, path string, before []byte) {
+	t.Helper()
+	info, err := os.Stat(path)
+	testassert.NoErr(t, err)
+	after := []byte(testkit.ReadFile(t, path))
+	if !info.ModTime().Equal(pinnedTime) || !bytes.Equal(before, after) {
+		t.Fatalf("the credential was rewritten: modified %s, content changed %t", info.ModTime(), !bytes.Equal(before, after))
+	}
+}
+
+func TestWorkerDoesNotRewriteAnUnchangedGroupCredential(t *testing.T) {
+	h := newHarness(t)
+	_, c := groupFixture(t, h, 4242, "tmux:$1:@1:%1", "claude local-session")
+	path := groupCredentialFile(t, h.home, c.ExecutionID)
+	before := pinOldTime(t, path)
+	for range 3 {
+		live, err := h.pass(t.Context())
+		testassert.False(t, err != nil || live != 1, "group pass: %d %v", live, err)
+	}
+	assertUntouched(t, path, before)
+}
+
+func TestWorkerDoesNotRewriteALostGroupCredential(t *testing.T) {
+	h := newHarness(t)
+	_, c := groupFixture(t, h, 4242, "tmux:$1:@1:%1", "claude local-session")
+	h.loop.o.Observe = func(context.Context, remote.Credential) api.AgentObservation {
+		return api.AgentObservation{Status: "stopped", Reason: "coordinator process is gone"}
+	}
+	h.advance(16 * time.Second)
+	if live, err := h.pass(t.Context()); err != nil || live != 0 {
+		t.Fatalf("exited coordinator kept its lease: %d %v", live, err)
+	}
+	got := h.credential()
+	testassert.False(t, !got.Lost || len(h.stopped) != 1, "the lost group credential must be kept and its agent stopped once: %+v %v", got, h.stopped)
+	path := groupCredentialFile(t, h.home, c.ExecutionID)
+	before := pinOldTime(t, path)
+	for range 3 {
+		h.advance(16 * time.Second)
+		live, err := h.pass(t.Context())
+		testassert.False(t, err != nil || live != 0, "lost group pass: %d %v", live, err)
+	}
+	assertUntouched(t, path, before)
+	testassert.Eq(t, len(h.stopped), 1, "the agent of a lost group credential is stopped once")
+}
+
+func TestWorkerSavesGroupContextFactsOnce(t *testing.T) {
+	h := newHarness(t)
+	_, c := groupFixture(t, h, 0, "", "")
+	testassert.NoErr(t, remote.SaveExecutionContext(h.home, remote.ExecutionContext{ServerURL: c.ServerURL, ClientID: c.ClientID, ProjectID: c.ProjectID, ExecutionID: c.ExecutionID, AgentPID: 4242, AgentStart: "1234", BootID: "boot-1", Window: "tmux:$1:@1:%1", Session: "claude local-session"}))
+	if live, err := h.pass(t.Context()); err != nil || live != 1 {
+		t.Fatalf("group pass: %d %v", live, err)
+	}
+	got := h.credential()
+	testassert.False(t, got.AgentPID != 4242 || got.AgentStart != "1234" || got.BootID != "boot-1" || got.Window != "tmux:$1:@1:%1" || got.Session != "claude local-session", "the context facts were not saved into the group credential: %+v", got)
+	path := groupCredentialFile(t, h.home, c.ExecutionID)
+	before := pinOldTime(t, path)
+	for range 2 {
+		live, err := h.pass(t.Context())
+		testassert.False(t, err != nil || live != 1, "group pass: %d %v", live, err)
+	}
+	assertUntouched(t, path, before)
+}
+
+func TestAgentExitIsReportedWithoutTreatingWorkerPresenceAsAgentLife(t *testing.T) {
+	h := newHarness(t)
+	project, credential := h.claimed("agent-exit")
+	before, err := project.Show(t.Context(), credential.TaskID)
+	testassert.NoErr(t, err)
+	status := "alive"
+	h.loop.o.Observe = func(context.Context, remote.Credential) api.AgentObservation {
+		return api.AgentObservation{Status: status, Reason: "verified test process facts"}
+	}
+	h.advance(16 * time.Second)
+	if live, err := h.pass(t.Context()); err != nil || live != 1 {
+		t.Fatalf("alive observation: %d %v", live, err)
+	}
+	alive, err := project.Show(t.Context(), credential.TaskID)
+	testassert.False(t, err != nil || alive.Claim.Observation == nil || alive.Claim.Observation.Status != "alive" || alive.Revision != before.Revision, "observation mutated the card or was missing: %+v %v", alive, err)
+	status = "stopped"
+	h.advance(16 * time.Second)
+	if live, err := h.pass(t.Context()); err != nil || live != 1 {
+		t.Fatalf("stopped observation ended the worker lease: %d %v", live, err)
+	}
+	stopped, err := project.Show(t.Context(), credential.TaskID)
+	testassert.False(t, err != nil || stopped.Claim.Status != api.ClaimActive || stopped.Claim.Observation.Status != "stopped" || stopped.Revision != before.Revision, "agent exit not reported independently: %+v %v", stopped, err)
+	successor := h.project("host-b")
+	_, err = successor.Takeover(t.Context(), "no-preemption", credential.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "premature", Owner: "codex", Decision: "foreign takeover fixture", ExpectedGeneration: credential.Generation})
+	testassert.True(t, api.IsCode(err, api.CodeLeaseActive), "agent presence preempted a healthy worker: %v", err)
+	for range 7 {
+		h.advance(16 * time.Second)
+		live, err := h.pass(t.Context())
+		testassert.False(t, err != nil || live != 1, "stopped task lost renewal: %d %v", live, err)
+	}
+	state, err := project.ExecutionState(t.Context(), credential.TaskID, *credential.Claim())
+	testassert.NoErr(t, err)
+	testassert.NoErr(t, testassert.ErrOf(project.Execution(t.Context(), "release-for-handoff", credential.TaskID, api.ExecutionUpdate{Action: api.ExecutionRelease, ExpectedRevision: state.Task.Revision, ObservationTicket: state.ObservationTicket, Decision: "holder explicitly releases the stopped executor", Presence: &api.AgentObservation{Status: "stopped"}}, *credential.Claim())))
+	grant, err := successor.Takeover(t.Context(), "", credential.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "after-exit", Owner: "codex", Decision: "explicit takeover after confirmed exit", ExpectedGeneration: credential.Generation})
+	testassert.False(t, err != nil || grant.Claim.Generation != credential.Generation+1, "confirmed exit did not allow explicit takeover: %+v %v", grant, err)
+	_, err = project.ObserveAgent(t.Context(), "late-observation", credential.TaskID, api.AgentObservation{Status: "stopped"}, *credential.Claim())
+	testassert.True(t, api.IsCode(err, api.CodeTakenOver), "old observation changed successor: %v", err)
 }

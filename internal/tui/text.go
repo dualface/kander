@@ -123,15 +123,6 @@ func homePath(path string) string {
 	return "~/" + filepath.ToSlash(rel)
 }
 
-func padText(text string, width int) string {
-	clipped := clipText(text, width)
-	pad := width - displayWidth(clipped)
-	if pad < 0 {
-		pad = 0
-	}
-	return clipped + strings.Repeat(" ", pad)
-}
-
 func wrapText(text string, width int) []string {
 	if width <= 0 {
 		return nil
@@ -256,41 +247,6 @@ func displayColumnToCharIndex(text string, displayCol int) int {
 		index++
 	}
 	return index
-}
-
-func displayColumnToCaretIndex(text string, displayCol int) int {
-	if displayCol <= 0 {
-		return 0
-	}
-	used := 0
-	index := 0
-	for _, r := range text {
-		w := runeDisplayWidth(r)
-		if w == 0 {
-			index++
-			continue
-		}
-		next := used + w
-		if displayCol < next {
-			return index + 1
-		}
-		used = next
-		index++
-	}
-	return len([]rune(text))
-}
-
-func charIndexToDisplayColumn(text string, charIndex int) int {
-	used := 0
-	index := 0
-	for _, r := range text {
-		if index >= charIndex {
-			break
-		}
-		used += runeDisplayWidth(r)
-		index++
-	}
-	return used
 }
 
 func sliceRunes(text string, start, end int) string {

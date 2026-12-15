@@ -3,7 +3,6 @@ package liveness
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +15,8 @@ import (
 
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command/commandtest"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // singleEvents runs a subscription without Follow to its end and returns every
@@ -52,12 +53,9 @@ func eventNames(events []groupEvent) []string {
 
 func requireEventNames(t *testing.T, events []groupEvent, err error, want ...string) {
 	t.Helper()
-	if err != nil {
-		t.Fatalf("single-event subscription ended with %v after %v", err, eventNames(events))
-	}
-	if got := eventNames(events); !reflect.DeepEqual(got, want) {
-		t.Fatalf("events=%v want %v", got, want)
-	}
+	testassert.NoErr(t, err, "single-event subscription ended with %v after %v", err, eventNames(events))
+	got := eventNames(events)
+	testassert.True(t, reflect.DeepEqual(got, want), "events=%v want %v", got, want)
 }
 
 // holdScansUntil blocks every facts read after the snapshot until ready is
@@ -111,9 +109,7 @@ func attentionSession(t *testing.T, opts subscribeOptions, root string) (*subscr
 	return session, func() subscriptionFacts {
 		t.Helper()
 		facts, err := session.readContext(ctx, root)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		return facts
 	}
 }
@@ -139,15 +135,11 @@ func TestParseSubscribeFollow(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			opts, errText := parseSubscribeArgs(test.args)
-			if errText != "" || opts.Follow != test.follow {
-				t.Fatalf("follow=%v err=%q want follow=%v", opts.Follow, errText, test.follow)
-			}
+			testassert.False(t, errText != "" || opts.Follow != test.follow, "follow=%v err=%q want follow=%v", opts.Follow, errText, test.follow)
 		})
 	}
 	opts, _ := parseSubscribeArgs([]string{"--follow", "--heartbeat", "30", "--refresh", "2", group, member, "--watch", "other-task"})
-	if opts.Heartbeat != 30 || opts.Refresh != 2 || !reflect.DeepEqual(opts.Watch, []string{"other-task"}) || opts.Group != group || !reflect.DeepEqual(opts.Members, []string{member}) {
-		t.Fatalf("--follow disturbed other options: %+v", opts)
-	}
+	testassert.False(t, opts.Heartbeat != 30 || opts.Refresh != 2 || !reflect.DeepEqual(opts.Watch, []string{"other-task"}) || opts.Group != group || !reflect.DeepEqual(opts.Members, []string{member}), "--follow disturbed other options: %+v", opts)
 }
 
 // --until-event is not an option: the default already ends after the first
@@ -158,9 +150,7 @@ func TestParseSubscribeRejectsUntilEvent(t *testing.T) {
 	code, _, stderr := commandtest.Capture(func() int {
 		return commandtest.Run(newSubscribeCommand(run), "--until-event", "--watch", "20260907-clock-task")
 	})
-	if code != 2 || called || !strings.Contains(stderr, "until-event") {
-		t.Fatalf("code=%d called=%v stderr=%q", code, called, stderr)
-	}
+	testassert.False(t, code != 2 || called || !strings.Contains(stderr, "until-event"), "code=%d called=%v stderr=%q", code, called, stderr)
 }
 
 func TestSingleEventExitsAfterStateChange(t *testing.T) {
@@ -174,9 +164,7 @@ func TestSingleEventExitsAfterStateChange(t *testing.T) {
 		return nil
 	})
 	requireEventNames(t, events, err, "snapshot", "state-change")
-	if events[1].Tasks[id] != "working" || len(events[1].Changed) != 1 {
-		t.Fatalf("state-change: %+v", events[1])
-	}
+	testassert.False(t, events[1].Tasks[id] != "working" || len(events[1].Changed) != 1, "state-change: %+v", events[1])
 }
 
 // The wake-up exit waits for the probe task and for the output worker. Both
@@ -188,9 +176,7 @@ func TestSingleEventExitWaitsForWorkers(t *testing.T) {
 	for _, first := range []string{"output", "probe"} {
 		t.Run("release "+first+" first", func(t *testing.T) {
 			root, opts, id := factsMember(t)
-			if _, err := board.MoveEntry(currentEntry(t, root, id), root, "working"); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, id), root, "working")))
 			setLocation(t, currentEntry(t, root, id).Document, "codex wanted", "herdr:w1:t1:w1:p0")
 			dir := installBatchFake(t, false)
 			opts.Refresh, opts.Heartbeat = .05, 3600
@@ -291,9 +277,7 @@ func TestSingleEventExitsAfterEachWakeEvent(t *testing.T) {
 		{
 			name: "task-update",
 			mutate: func(t *testing.T, root string, _ subscribeOptions, id string) {
-				if err := factsUpdate(root, id, func(s string) string { return s + "\nChanged.\n" }); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, factsUpdate(root, id, func(s string) string { return s + "\nChanged.\n" }))
 			},
 			want: []string{"snapshot", "task-update"},
 		},
@@ -312,21 +296,15 @@ func TestSingleEventExitsAfterEachWakeEvent(t *testing.T) {
 			name: "member-blocked",
 			mutate: func(t *testing.T, root string, opts subscribeOptions, id string) {
 				snapshot, err := board.ReadSnapshot(root, id)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				claim, err := board.ClaimCoordinator(context.Background(), root, board.CoordinatorClaim{GroupID: opts.Group, Owner: "coordinator", Token: "session-one", Basis: "fixture", Members: []string{id}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				stale := board.CoordinatorReconcile{GroupID: claim.GroupID, ExpectedRevision: claim.Revision, Authority: claim.Authority,
 					Members: map[string]board.CoordinatorObservation{id: {Revision: snapshot.Revision, DispatchID: "stale-round", Epoch: 1}}}
 				// The reconcile reports the stale dispatch as an error, but the
 				// checkpoint it returns records the block the subscription shows.
 				checkpoint, _ := board.ReconcileCoordinator(context.Background(), root, stale, nil)
-				if checkpoint.Members[id].Blocked == nil {
-					t.Fatalf("no block: %+v", checkpoint.Members[id])
-				}
+				testassert.NotNil(t, checkpoint.Members[id].Blocked, "no block: %+v", checkpoint.Members[id])
 			},
 			want: []string{"snapshot", "member-blocked"},
 		},
@@ -389,17 +367,13 @@ func TestDispatchAttentionWakesOnlyForNewOverdueKeys(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		woke, err := session.dispatchAttention(&out, facts, probeCompleted)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		return out.Len() > 0, woke
 	}
 
 	first := prepareSubscriptionDispatchID(t, root, id, "first-round", "sync", time.Minute)
 	atSnapshot := read()
-	if !atSnapshot.dispatches[id].ConfirmationOverdue {
-		t.Fatalf("fixture dispatch is not overdue: %+v", atSnapshot.dispatches[id])
-	}
+	testassert.True(t, atSnapshot.dispatches[id].ConfirmationOverdue, "fixture dispatch is not overdue: %+v", atSnapshot.dispatches[id])
 	session.recordOverdueBaseline(atSnapshot)
 	if written, woke := attention(atSnapshot, false); !written || woke {
 		t.Fatalf("start-up attention written=%v woke=%v", written, woke)
@@ -408,16 +382,13 @@ func TestDispatchAttentionWakesOnlyForNewOverdueKeys(t *testing.T) {
 	if written, woke := attention(atSnapshot, true); !written || woke {
 		t.Fatalf("probe-completion attention written=%v woke=%v", written, woke)
 	}
+	testassert.
 
-	// The same card gets a new overdue dispatch: a new key.
-	if err := board.EndDispatch(root, id, first.Input.ID, first.Revision, board.DispatchCancelled, "replaced in test"); err != nil {
-		t.Fatal(err)
-	}
+		// The same card gets a new overdue dispatch: a new key.
+		NoErr(t, board.EndDispatch(root, id, first.Input.ID, first.Revision, board.DispatchCancelled, "replaced in test"))
 	prepareSubscriptionDispatchID(t, root, id, "second-round", "sync", time.Minute)
 	replaced := read()
-	if replaced.dispatches[id].ID != "second-round" || !replaced.dispatches[id].ConfirmationOverdue {
-		t.Fatalf("replacement dispatch: %+v", replaced.dispatches[id])
-	}
+	testassert.False(t, replaced.dispatches[id].ID != "second-round" || !replaced.dispatches[id].ConfirmationOverdue, "replacement dispatch: %+v", replaced.dispatches[id])
 	if written, woke := attention(replaced, false); !written || !woke {
 		t.Fatalf("new dispatch on the same card written=%v woke=%v", written, woke)
 	}
@@ -438,13 +409,9 @@ echo $n > "$SUBSCRIBE_PROBE_DIR/count"
 while [ ! -f "$SUBSCRIBE_PROBE_DIR/gate$n" ]; do /bin/sleep 0.01; done
 echo '{"result":{"pane":{"pane_id":"w1:p0","agent":"codex","agent_status":"working","agent_session":{"value":"wanted"}}}}'
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "herdr"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "herdr"), []byte(script), 0700))
 	open = func(n int) {
-		if err := os.WriteFile(filepath.Join(dir, "gate"+strconv.Itoa(n)), nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "gate"+strconv.Itoa(n)), nil, 0600))
 	}
 	started = func() int {
 		data, _ := os.ReadFile(filepath.Join(dir, "count"))
@@ -486,20 +453,13 @@ func TestSingleEventIgnoresDispatchOverdueAtSnapshot(t *testing.T) {
 	// The first finished probe starts a second batch, which stays blocked until
 	// the subscription ends, so exactly two attention events are written.
 	requireEventNames(t, events, err, "snapshot", "dispatch-attention", "dispatch-attention", "heartbeat")
-	if n := started(); n != 2 {
-		t.Fatalf("probe batches started=%d, want 2 (the second one blocked)", n)
-	}
-	if !events[0].Dispatches[id].ConfirmationOverdue {
-		t.Fatalf("snapshot did not carry an overdue dispatch: %+v", events[0].Dispatches[id])
-	}
-	if events[1].Liveness[id].CollectionState != "pending" || events[2].Liveness[id].CollectionState != "complete" {
-		t.Fatalf("probe states: %+v / %+v", events[1].Liveness[id], events[2].Liveness[id])
-	}
-	// Events of one scan share the observation time, so a different time proves
-	// the heartbeat came from a later scan than the probe-completion attention.
-	if !events[3].ObservedAt.After(events[2].ObservedAt) {
-		t.Fatalf("heartbeat shares the scan of the last attention: %v / %v", events[3].ObservedAt, events[2].ObservedAt)
-	}
+	testassert.Eq(t, started(), 2, "probe batches started")
+	testassert.True(t, events[0].Dispatches[id].ConfirmationOverdue, "snapshot did not carry an overdue dispatch: %+v", events[0].Dispatches[id])
+	testassert.False(t, events[1].Liveness[id].CollectionState != "pending" || events[2].Liveness[id].CollectionState != "complete", "probe states: %+v / %+v", events[1].Liveness[id], events[2].Liveness[id])
+	testassert.
+		// Events of one scan share the observation time, so a different time proves
+		// the heartbeat came from a later scan than the probe-completion attention.
+		True(t, events[3].ObservedAt.After(events[2].ObservedAt), "heartbeat shares the scan of the last attention: %v / %v", events[3].ObservedAt, events[2].ObservedAt)
 }
 
 func TestSingleEventWakesForDispatchOverdueDuringSubscription(t *testing.T) {
@@ -514,9 +474,7 @@ func TestSingleEventWakesForDispatchOverdueDuringSubscription(t *testing.T) {
 		return nil
 	})
 	requireEventNames(t, events, err, "snapshot", "dispatch-attention")
-	if events[0].Dispatches[id].ConfirmationOverdue || !events[1].Dispatches[id].ConfirmationOverdue {
-		t.Fatalf("overdue flags: %+v / %+v", events[0].Dispatches[id], events[1].Dispatches[id])
-	}
+	testassert.False(t, events[0].Dispatches[id].ConfirmationOverdue || !events[1].Dispatches[id].ConfirmationOverdue, "overdue flags: %+v / %+v", events[0].Dispatches[id], events[1].Dispatches[id])
 }
 
 // A dispatch-attention event names every overdue card. One that was overdue at the snapshot comes
@@ -529,9 +487,7 @@ func TestSingleEventWakesForOtherCardOverdueDuringSubscription(t *testing.T) {
 	root, opts, id := factsMember(t)
 	late, latePath := makeWorking(t, "facts-zlate", "Late member")
 	setTaskGroup(t, latePath, opts.Group)
-	if _, err := board.MoveEntry(currentEntry(t, root, late), root, "review"); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(board.MoveEntry(currentEntry(t, root, late), root, "review")))
 	opts.Members = append(opts.Members, late)
 	prepareSubscriptionDispatchID(t, root, id, "early-round", "sync", time.Minute)
 	prepareSubscriptionDispatchID(t, root, late, "late-round", "sync", 20*time.Minute)
@@ -547,19 +503,11 @@ func TestSingleEventWakesForOtherCardOverdueDuringSubscription(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	names := eventNames(events)
-	if !reflect.DeepEqual(names, []string{"snapshot", "dispatch-attention", "dispatch-attention"}) {
-		t.Fatalf("events=%v", names)
-	}
-	if !events[0].Dispatches[id].ConfirmationOverdue || events[0].Dispatches[late].ConfirmationOverdue {
-		t.Fatalf("snapshot overdue flags: %+v", events[0].Dispatches)
-	}
-	if !reflect.DeepEqual(events[1].Attention, []string{id}) || !reflect.DeepEqual(events[2].Attention, []string{id, late}) {
-		t.Fatalf("attention: start-up %v, wake-up %v", events[1].Attention, events[2].Attention)
-	}
+	testassert.DeepEq(t, names, []string{"snapshot", "dispatch-attention", "dispatch-attention"}, "events")
+	testassert.False(t, !events[0].Dispatches[id].ConfirmationOverdue || events[0].Dispatches[late].ConfirmationOverdue, "snapshot overdue flags: %+v", events[0].Dispatches)
+	testassert.False(t, !reflect.DeepEqual(events[1].Attention, []string{id}) || !reflect.DeepEqual(events[2].Attention, []string{id, late}), "attention: start-up %v, wake-up %v", events[1].Attention, events[2].Attention)
 }
 
 // A card whose overdue dispatch is replaced during the subscription: the scan
@@ -585,17 +533,11 @@ func TestSingleEventWakesForNewDispatchOnSameCard(t *testing.T) {
 		prepareSubscriptionDispatchID(t, root, id, "second-round", "sync", time.Minute)
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	names := eventNames(events)
 	last := events[len(events)-1]
-	if len(names) < 3 || names[0] != "snapshot" || names[len(names)-2] != "task-update" || last.Event != "dispatch-attention" {
-		t.Fatalf("events=%v", names)
-	}
-	if last.Dispatches[id].ID != "second-round" || !last.Dispatches[id].ConfirmationOverdue {
-		t.Fatalf("last dispatch: %+v", last.Dispatches[id])
-	}
+	testassert.False(t, len(names) < 3 || names[0] != "snapshot" || names[len(names)-2] != "task-update" || last.Event != "dispatch-attention", "events=%v", names)
+	testassert.False(t, last.Dispatches[id].ID != "second-round" || !last.Dispatches[id].ConfirmationOverdue, "last dispatch: %+v", last.Dispatches[id])
 }
 
 // writePreparedOperation leaves a prepared, uncommitted board transaction, the
@@ -603,20 +545,13 @@ func TestSingleEventWakesForNewDispatchOnSameCard(t *testing.T) {
 func writePreparedOperation(t *testing.T, root, id string) {
 	t.Helper()
 	snapshot, err := board.ReadSnapshot(root, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	operation := "abcdefabcdefabcdefabcdefabcdefab"
 	text := snapshot.Text
 	record := board.OperationRecord{Schema: 1, ID: operation, Phase: "prepared", Revisions: map[string]uint64{id: snapshot.Revision + 1},
 		Files: []board.FileChange{{Path: filepath.Join("review", id, "spec.md"), Before: &text, After: text + "\nnot committed\n"}}}
-	data, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(filepath.Join(root, ".kander", "operations", operation+".json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	data := testkit.MarshalJSON(t, record)
+	testassert.NoErr(t, os.WriteFile(filepath.Join(root, ".kander", "operations", operation+".json"), data, 0600))
 }
 
 // Terminal events behave as under --follow: the same events, the same error.
@@ -665,27 +600,17 @@ func TestSingleEventTerminalEventsMatchFollow(t *testing.T) {
 					return onEvent(event)
 				}}
 				err := subscribeContext(ctx, root, opts, writer, nil)
-				if err == nil {
-					t.Fatalf("follow=%v: terminal event ended with status 0", follow)
-				}
+				testassert.Err(t, err, "follow=%v: terminal event ended with status 0", follow)
 				// Each run has its own temporary board.
 				return writer.events, strings.ReplaceAll(err.Error(), root, "<root>")
 			}
 			followed, followErr := run(true)
 			single, singleErr := run(false)
-			if followErr != singleErr {
-				t.Fatalf("follow err=%q single err=%q", followErr, singleErr)
-			}
-			if !reflect.DeepEqual(eventNames(followed), eventNames(single)) {
-				t.Fatalf("follow=%v single=%v", eventNames(followed), eventNames(single))
-			}
-			if len(single) == 0 {
-				t.Fatal("no terminal event written")
-			}
+			testassert.Eq(t, followErr, singleErr, "follow")
+			testassert.DeepEq(t, eventNames(followed), eventNames(single), "follow=%v single=%v", eventNames(followed), eventNames(single))
+			testassert.NotEq(t, len(single), 0, "no terminal event written")
 			last := single[len(single)-1]
-			if last.Event != test.event || last.ReadStatus != test.readStatus || last.MembershipComplete || !last.ReconciliationRequired {
-				t.Fatalf("terminal event: %+v", last)
-			}
+			testassert.False(t, last.Event != test.event || last.ReadStatus != test.readStatus || last.MembershipComplete || !last.ReconciliationRequired, "terminal event: %+v", last)
 		})
 	}
 }
@@ -738,24 +663,18 @@ func TestSingleEventOutputFailureCancellationAndStopMatchFollow(t *testing.T) {
 			}
 			followed, followErr := run(true)
 			single, singleErr := run(false)
-			if !test.want(followErr) || !test.want(singleErr) {
-				t.Fatalf("follow err=%v single err=%v", followErr, singleErr)
-			}
-			if !reflect.DeepEqual(followed, single) || len(single) == 0 || single[0] != "snapshot" {
-				t.Fatalf("follow=%v single=%v", followed, single)
-			}
+			testassert.False(t, !test.want(followErr) || !test.want(singleErr), "follow err=%v single err=%v", followErr, singleErr)
+			testassert.False(t, !reflect.DeepEqual(followed, single) || len(single) == 0 || single[0] != "snapshot", "follow=%v single=%v", followed, single)
 		})
 	}
 }
 
 func TestFollowSurvivesAllCardsDone(t *testing.T) {
 	root, opts, id := factsMember(t)
-	if err := factsUpdate(root, id, func(text string) string {
+	testassert.NoErr(t, factsUpdate(root, id, func(text string) string {
 		body, _ := board.SectionBody(text, board.SectionSummary)
 		return strings.Replace(text, "## SUMMARY\n\n"+body, "## SUMMARY\n\nLifecycle fixture completed.", 1)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	closeSubscriptionFixture(t, root, id)
 	dispatch := prepareSubscriptionDispatch(t, root, id, "wrap-up", time.Minute)
 	opts.Refresh, opts.Heartbeat = .05, 3600
@@ -770,7 +689,5 @@ func TestFollowSurvivesAllCardsDone(t *testing.T) {
 	case <-time.After(400 * time.Millisecond):
 	}
 	cancel()
-	if err := <-done; err != context.Canceled {
-		t.Fatalf("cancel=%v", err)
-	}
+	testassert.Eq(t, <-done, context.Canceled, "cancel")
 }

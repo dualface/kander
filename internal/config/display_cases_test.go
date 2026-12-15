@@ -1,6 +1,12 @@
 package config
 
-import "fmt"
+import (
+	"fmt"
+	"path/filepath"
+	"testing"
+
+	"github.com/dualface/kander/v2/internal/testassert"
+)
 
 // The helpers of the generated display test that state and check what a combination holds
 // (display_test.go holds the tables and the generator).
@@ -148,4 +154,20 @@ func fixed(base baseScope) []combination {
 		out = append(out, combination{name: n.name, part: "fixed", dirty: n.dirty, ref: n.ref})
 	}
 	return out
+}
+
+// The files are read once and the saved language comes from that read: the layers that save a
+// language bind it, the ones that save none leave the binding empty.
+func TestLoadWithDisplayBindsTheSavedLanguage(t *testing.T) {
+	setupHome(t)
+	doc := scopeDocument(t)
+	doc["language"] = "ja"
+	writeScope(t, doc)
+	project := t.TempDir()
+	t.Chdir(project)
+	writeJSONFile(t, filepath.Join(project, OverlayFilename), map[string]any{"language": "cn"})
+	layered, err := LoadWithDisplay(false)
+	testassert.NoErr(t, err)
+	testassert.Eq(t, layered.Language, "cn", "language want overlay cn")
+	testassert.Eq(t, BoundConfigLanguage(), "cn", "bound language want overlay cn")
 }

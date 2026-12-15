@@ -14,6 +14,8 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/integrationaction"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclient"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func runTestGit(t *testing.T, dir string, args ...string) string {
@@ -27,9 +29,7 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 		"GIT_COMMITTER_EMAIL=kernel@example.invalid",
 	)
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %s (%v)", args, out, err)
-	}
+	testassert.NoErr(t, err, "git %v: %s (%v)", args, out, err)
 	return strings.TrimSpace(string(out))
 }
 
@@ -41,187 +41,108 @@ func TestIntegrationClientProjectionRefinesEveryKernelEvent(t *testing.T) {
 	sess := &Session{}
 	ObserveIntegrationKernels(sess, func(tr IntegrationClientTrace) {
 		seen = append(seen, tr)
-		if tr.Accepted && tr.Actual != tr.Expected {
-			t.Errorf("accepted event %T diverged: actual %+v != expected %+v", tr.Event, tr.Actual, tr.Expected)
-		}
-		if !tr.Accepted && tr.Actual != tr.Before {
-			t.Errorf("refused event %T mutated state: actual %+v != before %+v", tr.Event, tr.Actual, tr.Before)
-		}
+		testassert.CheckFalse(t, tr.Accepted && tr.Actual != tr.Expected, "accepted event %T diverged: actual %+v != expected %+v", tr.Event, tr.Actual, tr.Expected)
+		testassert.CheckFalse(t, !tr.Accepted && tr.Actual != tr.Before, "refused event %T mutated state: actual %+v != before %+v", tr.Event, tr.Actual, tr.Before)
 	}, nil, nil)
 
 	state := &integrationOperation{Schema: 1}
 	tr := &integrationClientTracker{}
+	testassert.Eq(t, projectIntegrationClientState(state, tr), integrationclient.Initial(integrationClientParams), "initial projection")
+	testassert.
 
-	if got := projectIntegrationClientState(state, tr); got != integrationclient.Initial(integrationClientParams) {
-		t.Fatalf("initial projection %+v != kernel initial", got)
-	}
+		// Negative control: contained && autoMerge is refused without mutating projection.
+		False(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Prepare{Contained: true, AutoMerge: true}, nil)), "Prepare(contained=true, autoMerge=true) must be refused")
+	testassert.
+		// Negative control: adoptCarried without a carried ref is refused.
+		False(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Prepare{AutoMerge: true, AdoptCarried: true}, nil)), "Prepare(adoptCarried=true) without carried merge must be refused")
+	testassert.
 
-	// Negative control: contained && autoMerge is refused without mutating projection.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Prepare{Contained: true, AutoMerge: true}, nil); ok {
-		t.Fatal("Prepare(contained=true, autoMerge=true) must be refused")
-	}
-	// Negative control: adoptCarried without a carried ref is refused.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Prepare{AutoMerge: true, AdoptCarried: true}, nil); ok {
-		t.Fatal("Prepare(adoptCarried=true) without carried merge must be refused")
-	}
-
-	// PrepTargetMoved increments passes and sets lastMoved.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.PrepTargetMoved{}, func() {
-		tr.passes++
-		tr.lastMoved = true
-		tr.carriedCleared = true
-	}); !ok {
-		t.Fatal("PrepTargetMoved must succeed")
-	}
+		// PrepTargetMoved increments passes and sets lastMoved.
+		True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.PrepTargetMoved{}, func() { tr.passes++; tr.lastMoved = true; tr.carriedCleared = true })), "PrepTargetMoved must succeed")
 
 	// Prepare autoMerge attempt #1.
 	a1 := &integrationAttempt{
 		Request: api.IntegrationRequest{ExecutionID: "exec-1", ViaAutoMerge: true, ViaCommit: strings.Repeat("a", 40)},
 		Actions: map[string]*integrationActionCall{},
 	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Prepare{AutoMerge: true}, func() {
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Prepare{AutoMerge: true}, func() {
 		state.Attempts = append(state.Attempts, a1)
 		tr.carriedCleared = false
 		tr.lastMoved = false
 		tr.serverPushing = false
-	}); !ok {
-		t.Fatal("Prepare auto-merge attempt must succeed")
-	}
+	})), "Prepare auto-merge attempt must succeed")
+	testassert.
 
-	// ClaimRefresh(true) keeps prepared phase and latches refreshed.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.ClaimRefresh{Ok: true}, func() {
-		tr.refreshed = true
-	}); !ok {
-		t.Fatal("ClaimRefresh(true) must succeed")
-	}
-	// Second ClaimRefresh in same invocation is refused.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.ClaimRefresh{Ok: true}, nil); ok {
-		t.Fatal("second ClaimRefresh in same invocation must be refused")
-	}
+		// ClaimRefresh(true) keeps prepared phase and latches refreshed.
+		True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.ClaimRefresh{Ok: true}, func() { tr.refreshed = true })), "ClaimRefresh(true) must succeed")
+	testassert.
+		// Second ClaimRefresh in same invocation is refused.
+		False(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.ClaimRefresh{Ok: true}, nil)), "second ClaimRefresh in same invocation must be refused")
+	testassert.
 
-	// Claim(false) transitions prepared auto-merge attempt to failed + carried.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Claim{Ok: false}, func() {
-		a1.Failed = true
-		tr.carriedCleared = false
-	}); !ok {
-		t.Fatal("Claim(false) must succeed")
-	}
-	if !integrationclient.HasCarriedMerge(projectIntegrationClientState(state, tr), integrationClientParams) {
-		t.Fatal("failed auto-merge attempt must project HasCarriedMerge=true")
-	}
+		// Claim(false) transitions prepared auto-merge attempt to failed + carried.
+		True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Claim{Ok: false}, func() { a1.Failed = true; tr.carriedCleared = false })), "Claim(false) must succeed")
+	testassert.True(t, integrationclient.HasCarriedMerge(projectIntegrationClientState(state, tr), integrationClientParams), "failed auto-merge attempt must project HasCarriedMerge=true")
+	testassert.
 
-	// NewInvocation resets transient pass/refreshed/lastMoved counters while keeping carried merge.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.NewInvocation{}, func() {
-		tr.passes = 0
-		tr.refreshed = false
-		tr.lastMoved = false
-	}); !ok {
-		t.Fatal("NewInvocation must succeed")
-	}
+		// NewInvocation resets transient pass/refreshed/lastMoved counters while keeping carried merge.
+		True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.NewInvocation{}, func() { tr.passes = 0; tr.refreshed = false; tr.lastMoved = false })), "NewInvocation must succeed")
 
 	// Prepare adopting the carried merge.
 	a2 := &integrationAttempt{
 		Request: api.IntegrationRequest{ExecutionID: "exec-2", ViaAutoMerge: true, ViaCommit: strings.Repeat("a", 40)},
 		Actions: map[string]*integrationActionCall{},
 	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Prepare{AutoMerge: true, AdoptCarried: true}, func() {
-		state.Attempts = append(state.Attempts, a2)
-		tr.carriedCleared = false
-		tr.lastMoved = false
-	}); !ok {
-		t.Fatal("Prepare(adoptCarried=true) from carried merge must succeed")
-	}
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Prepare{AutoMerge: true, AdoptCarried: true}, func() { state.Attempts = append(state.Attempts, a2); tr.carriedCleared = false; tr.lastMoved = false })), "Prepare(adoptCarried=true) from carried merge must succeed")
+	testassert.
 
-	// Claim(true) -> EnterPushing -> StartRelease -> ReleaseFailed -> StartRelease -> Retire(carry=true).
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Claim{Ok: true}, func() {
-		a2.Claimed = true
-	}); !ok {
-		t.Fatal("Claim(true) must succeed")
-	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.EnterPushing{}, func() {
-		tr.serverPushing = true
-	}); !ok {
-		t.Fatal("EnterPushing must succeed")
-	}
+		// Claim(true) -> EnterPushing -> StartRelease -> ReleaseFailed -> StartRelease -> Retire(carry=true).
+		True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Claim{Ok: true}, func() { a2.Claimed = true })), "Claim(true) must succeed")
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.EnterPushing{}, func() { tr.serverPushing = true })), "EnterPushing must succeed")
 	relCall := &integrationActionCall{Key: "rel-1"}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.StartRelease{}, func() {
-		a2.Actions["release"] = relCall
-	}); !ok {
-		t.Fatal("StartRelease must succeed")
-	}
-	// Negative control: ConfirmOk while releasing=true must be refused.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.ConfirmOk{}, nil); ok {
-		t.Fatal("ConfirmOk while releasing=true must be refused")
-	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.ReleaseFailed{}, func() {
-		relCall.Failed = true
-	}); !ok {
-		t.Fatal("ReleaseFailed must succeed")
-	}
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.StartRelease{}, func() { a2.Actions["release"] = relCall })), "StartRelease must succeed")
+	testassert.
+		// Negative control: ConfirmOk while releasing=true must be refused.
+		False(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.ConfirmOk{}, nil)), "ConfirmOk while releasing=true must be refused")
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.ReleaseFailed{}, func() { relCall.Failed = true })), "ReleaseFailed must succeed")
 	// ReleaseFailed preserves AttemptPhasePushing and clears Releasing.
-	if got := projectIntegrationClientState(state, tr); got.Attempt != integrationclient.AttemptPhasePushing || got.Releasing {
-		t.Fatalf("after ReleaseFailed: got %+v", got)
-	}
+	got := projectIntegrationClientState(state, tr)
+	testassert.False(t, got.Attempt != integrationclient.AttemptPhasePushing || got.Releasing, "after ReleaseFailed: got %+v", got)
 	a2.Actions["release"] = &integrationActionCall{Key: "rel-2"}
 	// Reset first so before reflects Releasing=false before stepping StartRelease.
 	a2.Actions["release"].Failed = true
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.StartRelease{}, func() {
-		a2.Actions["release"] = &integrationActionCall{Key: "rel-2"}
-	}); !ok {
-		t.Fatal("re-staged StartRelease must succeed")
-	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Retire{Carry: true, Moved: false}, func() {
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.StartRelease{}, func() { a2.Actions["release"] = &integrationActionCall{Key: "rel-2"} })), "re-staged StartRelease must succeed")
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Retire{Carry: true, Moved: false}, func() {
 		a2.Retired, a2.RetiredFor = true, retireClaimEnded
 		tr.passes++
 		tr.lastMoved = false
 		tr.carriedCleared = false
 		tr.serverPushing = false
-	}); !ok {
-		t.Fatal("Retire(carry=true) must succeed")
-	}
+	})), "Retire(carry=true) must succeed")
 
 	// Attempt #3: contained=true, Claim(true) -> ConfirmOk directly (no EnterPushing) -> CleanupDone.
 	a3 := &integrationAttempt{
 		Request: api.IntegrationRequest{ExecutionID: "exec-3", AlreadyContained: true},
 		Actions: map[string]*integrationActionCall{},
 	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Prepare{Contained: true}, func() {
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Prepare{Contained: true}, func() {
 		state.Attempts = append(state.Attempts, a3)
 		tr.carriedCleared = false
 		tr.lastMoved = false
 		tr.serverPushing = false
-	}); !ok {
-		t.Fatal("Prepare(contained=true) must succeed")
-	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.Claim{Ok: true}, func() {
-		a3.Claimed = true
-	}); !ok {
-		t.Fatal("Claim(true) on contained attempt must succeed")
-	}
-	// Negative control: EnterPushing on contained attempt must be refused.
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.EnterPushing{}, nil); ok {
-		t.Fatal("EnterPushing on contained attempt must be refused")
-	}
+	})), "Prepare(contained=true) must succeed")
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.Claim{Ok: true}, func() { a3.Claimed = true })), "Claim(true) on contained attempt must succeed")
+	testassert.
+		// Negative control: EnterPushing on contained attempt must be refused.
+		False(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.EnterPushing{}, nil)), "EnterPushing on contained attempt must be refused")
 	res := api.Integration{ID: "refs/heads/v2", Phase: "integrated"}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.ConfirmOk{}, func() {
-		state.Result = &res
-	}); !ok {
-		t.Fatal("ConfirmOk on contained claimed attempt must succeed")
-	}
-	if !integrationclient.IsComplete(projectIntegrationClientState(state, tr), integrationClientParams) {
-		t.Fatal("finished op must satisfy IsComplete")
-	}
-	if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.CleanupDone{}, func() {
-		tr.cleaned = true
-	}); !ok {
-		t.Fatal("CleanupDone must succeed")
-	}
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.ConfirmOk{}, func() { state.Result = &res })), "ConfirmOk on contained claimed attempt must succeed")
+	testassert.True(t, integrationclient.IsComplete(projectIntegrationClientState(state, tr), integrationClientParams), "finished op must satisfy IsComplete")
+	testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.CleanupDone{}, func() { tr.cleaned = true })), "CleanupDone must succeed")
 	if got := projectIntegrationClientState(state, tr); got.Op != integrationclient.OpPhaseCleaned || got.MergeRef != integrationclient.MergeRefStateAbsent {
 		t.Fatalf("after CleanupDone: got %+v", got)
 	}
-	if len(seen) < 16 {
-		t.Fatalf("expected at least 16 observed client steps, got %d", len(seen))
-	}
+	testassert.False(t, len(seen) < 16, "expected at least 16 observed client steps, got %d", len(seen))
 }
 
 // TestIntegrationClientRecoverIntegratedAndPassExhaustionQueries verifies
@@ -229,9 +150,7 @@ func TestIntegrationClientProjectionRefinesEveryKernelEvent(t *testing.T) {
 func TestIntegrationClientRecoverIntegratedAndPassExhaustionQueries(t *testing.T) {
 	sess := &Session{}
 	ObserveIntegrationKernels(sess, func(tr IntegrationClientTrace) {
-		if tr.Accepted && tr.Actual != tr.Expected {
-			t.Errorf("event %T diverged: actual %+v != expected %+v", tr.Event, tr.Actual, tr.Expected)
-		}
+		testassert.CheckFalse(t, tr.Accepted && tr.Actual != tr.Expected, "event %T diverged: actual %+v != expected %+v", tr.Event, tr.Actual, tr.Expected)
 	}, nil, nil)
 
 	state := &integrationOperation{Schema: 1}
@@ -239,21 +158,11 @@ func TestIntegrationClientRecoverIntegratedAndPassExhaustionQueries(t *testing.T
 
 	// Exhaust all 3 passes via PrepTargetMoved.
 	for range integrationMaxPasses {
-		if _, ok := sess.stepIntegrationClient(state, tr, integrationclient.PrepTargetMoved{}, func() {
-			tr.passes++
-			tr.lastMoved = true
-			tr.carriedCleared = true
-		}); !ok {
-			t.Fatal("PrepTargetMoved within budget must succeed")
-		}
+		testassert.True(t, testassert.OkOf(sess.stepIntegrationClient(state, tr, integrationclient.PrepTargetMoved{}, func() { tr.passes++; tr.lastMoved = true; tr.carriedCleared = true })), "PrepTargetMoved within budget must succeed")
 	}
 	cur := projectIntegrationClientState(state, tr)
-	if !integrationclient.PassesExhausted(cur, integrationClientParams) || !integrationclient.ExhaustedByMove(cur, integrationClientParams) {
-		t.Fatalf("expected PassesExhausted && ExhaustedByMove, got %+v", cur)
-	}
-	if integrationclient.CanNewAttempt(cur, integrationClientParams) {
-		t.Fatal("CanNewAttempt must be false when passes are exhausted")
-	}
+	testassert.False(t, !integrationclient.PassesExhausted(cur, integrationClientParams) || !integrationclient.ExhaustedByMove(cur, integrationClientParams), "expected PassesExhausted && ExhaustedByMove, got %+v", cur)
+	testassert.False(t, integrationclient.CanNewAttempt(cur, integrationClientParams), "CanNewAttempt must be false when passes are exhausted")
 
 	// NewInvocation clears exhaustion; Prepare + ClaimRefresh(false) carries merge; RecoverIntegrated finishes.
 	_, _ = sess.stepIntegrationClient(state, tr, integrationclient.NewInvocation{}, func() {
@@ -270,24 +179,18 @@ func TestIntegrationClientRecoverIntegratedAndPassExhaustionQueries(t *testing.T
 		tr.carriedCleared = false
 		tr.lastMoved = false
 	})
-	if !ok {
-		t.Fatal("Prepare after NewInvocation must succeed")
-	}
+	testassert.True(t, ok, "Prepare after NewInvocation must succeed")
 	_, ok = sess.stepIntegrationClient(state, tr, integrationclient.ClaimRefresh{Ok: false}, func() {
 		tr.refreshed = true
 		a1.Failed = true
 		tr.carriedCleared = false
 	})
-	if !ok {
-		t.Fatal("ClaimRefresh(false) must succeed")
-	}
+	testassert.True(t, ok, "ClaimRefresh(false) must succeed")
 	res := api.Integration{ID: "refs/heads/v2", Phase: "integrated"}
 	_, ok = sess.stepIntegrationClient(state, tr, integrationclient.RecoverIntegrated{}, func() {
 		state.Result = &res
 	})
-	if !ok {
-		t.Fatal("RecoverIntegrated must succeed after an attempt exists")
-	}
+	testassert.True(t, ok, "RecoverIntegrated must succeed after an attempt exists")
 }
 
 // TestIntegrationActionProjectionRefinesEveryKernelEvent checks every
@@ -296,12 +199,8 @@ func TestIntegrationClientRecoverIntegratedAndPassExhaustionQueries(t *testing.T
 func TestIntegrationActionProjectionRefinesEveryKernelEvent(t *testing.T) {
 	sess := &Session{}
 	ObserveIntegrationKernels(sess, nil, func(tr IntegrationActionTrace) {
-		if tr.Accepted && tr.Actual != tr.Expected {
-			t.Errorf("action %s event %T diverged: actual %+v != expected %+v", tr.Action, tr.Event, tr.Actual, tr.Expected)
-		}
-		if !tr.Accepted && tr.Actual != tr.Before {
-			t.Errorf("action %s refused event %T mutated state: actual %+v != before %+v", tr.Action, tr.Event, tr.Actual, tr.Before)
-		}
+		testassert.CheckFalse(t, tr.Accepted && tr.Actual != tr.Expected, "action %s event %T diverged: actual %+v != expected %+v", tr.Action, tr.Event, tr.Actual, tr.Expected)
+		testassert.CheckFalse(t, !tr.Accepted && tr.Actual != tr.Before, "action %s refused event %T mutated state: actual %+v != before %+v", tr.Action, tr.Event, tr.Actual, tr.Before)
 	}, nil)
 
 	tr := &integrationClientTracker{}
@@ -313,79 +212,49 @@ func TestIntegrationActionProjectionRefinesEveryKernelEvent(t *testing.T) {
 
 	// Two moves succeed (obs 0->1->2), third move hits budget exhaustion (maxObs=3).
 	for i := range 2 {
-		if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, func(next integrationaction.State) {
-			obs = next.ObsCount
-		}); !ok {
-			t.Fatalf("ObserveConfirmMove #%d must succeed", i+1)
-		}
+		testassert.True(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, func(next integrationaction.State) { obs = next.ObsCount })), "ObserveConfirmMove #%d must succeed", i+1)
 	}
 	cur := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs)
-	if cur.CallId != 0 {
-		t.Fatalf("idle call must project CallId=0, got %d", cur.CallId)
-	}
-	if !integrationaction.ObsBudgetExhausted(cur, integrationActionParams) {
-		t.Fatalf("expected ObsBudgetExhausted at obs=%d", obs)
-	}
-	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, nil); ok {
-		t.Fatal("ObserveConfirmMove must be refused at budget exhaustion")
-	}
+	testassert.Eq(t, cur.CallId, 0, "idle call must project CallId=0,")
+	testassert.True(t, integrationaction.ObsBudgetExhausted(cur, integrationActionParams), "expected ObsBudgetExhausted at obs=%d", obs)
+	testassert.False(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ObserveConfirmMove{Contains: true, ExecMatch: true}, nil, nil)), "ObserveConfirmMove must be refused at budget exhaustion")
 	// Negative controls: StageCall(confirm) refuses !contains, !targetStable, and !execMatch.
 	for _, ev := range []integrationaction.StageCall{
 		{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: false, TargetStable: true},
 		{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: false},
 		{Kind: integrationaction.ActionKindConfirm, ExecMatch: false, Contains: true, TargetStable: true},
 	} {
-		if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, ev, nil, nil); ok {
-			t.Fatalf("StageCall %+v must be refused", ev)
-		}
+		testassert.False(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, ev, nil, nil)), "StageCall %+v must be refused", ev)
 	}
+	testassert.
 
-	// Stage -> SendUncertain (stays pending & keeps CallId=1) -> SendKnownFailure
-	// -> re-Stage (advances CallId=2) -> SendSucceeded -> ReplaySucceeded.
-	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
-		attempt.Actions["confirm"] = &integrationActionCall{Key: "c1"}
-		obs = next.ObsCount
-	}); !ok {
-		t.Fatal("StageCall(confirm) with verified facts must succeed")
-	}
-	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); !integrationaction.NeedsRpc(got, integrationActionParams) || got.CallId != 1 {
-		t.Fatalf("staged call must satisfy NeedsRpc=true and CallId=1, got %+v", got)
-	}
-	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendUncertain{}, nil, nil); !ok {
-		t.Fatal("SendUncertain must succeed and preserve pending")
-	}
+		// Stage -> SendUncertain (stays pending & keeps CallId=1) -> SendKnownFailure
+		// -> re-Stage (advances CallId=2) -> SendSucceeded -> ReplaySucceeded.
+		True(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
+			attempt.Actions["confirm"] = &integrationActionCall{Key: "c1"}
+			obs = next.ObsCount
+		})), "StageCall(confirm) with verified facts must succeed")
+	got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs)
+	testassert.False(t, !integrationaction.NeedsRpc(got, integrationActionParams) || got.CallId != 1, "staged call must satisfy NeedsRpc=true and CallId=1, got %+v", got)
+	testassert.True(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendUncertain{}, nil, nil)), "SendUncertain must succeed and preserve pending")
 	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); got.CallId != 1 {
 		t.Fatalf("SendUncertain must keep CallId=1, got %+v", got)
 	}
-	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendKnownFailure{}, nil, func(_ integrationaction.State) {
-		attempt.Actions["confirm"].Failed = true
-	}); !ok {
-		t.Fatal("SendKnownFailure must succeed")
-	}
-	if !integrationaction.CanStage(projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs), integrationActionParams) {
-		t.Fatal("failed call must allow re-staging")
-	}
-	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
+	testassert.True(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendKnownFailure{}, nil, func(_ integrationaction.State) { attempt.Actions["confirm"].Failed = true })), "SendKnownFailure must succeed")
+	testassert.True(t, integrationaction.CanStage(projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs), integrationActionParams), "failed call must allow re-staging")
+	testassert.True(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.StageCall{Kind: integrationaction.ActionKindConfirm, ExecMatch: true, Contains: true, TargetStable: true}, nil, func(next integrationaction.State) {
 		attempt.Actions["confirm"] = &integrationActionCall{Key: "c2"}
 		obs = next.ObsCount
-	}); !ok {
-		t.Fatal("re-staging after failure must succeed")
-	}
+	})), "re-staging after failure must succeed")
 	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); got.CallId != 2 {
 		t.Fatalf("re-staged call must advance CallId to 2, got %+v", got)
 	}
 	res := api.Integration{ID: "refs/heads/v2", Phase: "integrated"}
-	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendSucceeded{}, nil, func(_ integrationaction.State) {
-		attempt.Actions["confirm"].Result = &res
-	}); !ok {
-		t.Fatal("SendSucceeded must succeed")
-	}
+	testassert.True(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.SendSucceeded{}, nil, func(_ integrationaction.State) { attempt.Actions["confirm"].Result = &res })), "SendSucceeded must succeed")
 	if got := projectIntegrationActionState(tr, attempt, "confirm", integrationaction.ActionKindConfirm, obs); !integrationaction.HasSavedResult(got, integrationActionParams) || got.CallId != 2 {
 		t.Fatalf("succeeded call must satisfy HasSavedResult=true and CallId=2, got %+v", got)
 	}
-	if _, ok := sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ReplaySucceeded{}, nil, nil); !ok {
-		t.Fatal("ReplaySucceeded must succeed")
-	}
+	testassert.True(t, testassert.OkOf(sess.stepActionAndClient(nil, tr, attempt, "confirm", integrationaction.ActionKindConfirm, &obs, integrationaction.ReplaySucceeded{}, nil, nil)), "ReplaySucceeded must succeed")
 
 	// PMQA-004 negative controls: verify that CallId projection detects both
 	// illegal key regeneration on SendUncertain and illegal stale-key reuse on re-stage.
@@ -407,9 +276,7 @@ func TestIntegrationActionProjectionRefinesEveryKernelEvent(t *testing.T) {
 		_, ok := negSess.stepActionAndClient(nil, negTr, negAttempt, "release", integrationaction.ActionKindRelease, &negObs, integrationaction.SendUncertain{}, nil, func(_ integrationaction.State) {
 			negAttempt.Actions["release"].Key = "key-mutated"
 		})
-		if !ok || len(mismatches) != 1 || mismatches[0].Expected.CallId != 1 || mismatches[0].Actual.CallId != 2 {
-			t.Fatalf("expected CallId mismatch (expected 1, actual 2) on mutated SendUncertain key, got ok=%v mismatches=%+v", ok, mismatches)
-		}
+		testassert.False(t, !ok || len(mismatches) != 1 || mismatches[0].Expected.CallId != 1 || mismatches[0].Actual.CallId != 2, "expected CallId mismatch (expected 1, actual 2) on mutated SendUncertain key, got ok=%v mismatches=%+v", ok, mismatches)
 		// Re-staging after failure with the SAME key must diverge from expected CallId+1.
 		mismatches = nil
 		negTr2 := &integrationClientTracker{}
@@ -420,9 +287,7 @@ func TestIntegrationActionProjectionRefinesEveryKernelEvent(t *testing.T) {
 		_, ok = negSess.stepActionAndClient(nil, negTr2, negAttempt2, "release", integrationaction.ActionKindRelease, &negObs, integrationaction.StageCall{Kind: integrationaction.ActionKindRelease, ExecMatch: true}, nil, func(_ integrationaction.State) {
 			negAttempt2.Actions["release"] = &integrationActionCall{Key: "key-old"}
 		})
-		if !ok || len(mismatches) != 1 || mismatches[0].Expected.CallId != 2 || mismatches[0].Actual.CallId != 1 {
-			t.Fatalf("expected CallId mismatch (expected 2, actual 1) on reused failed key, got ok=%v mismatches=%+v", ok, mismatches)
-		}
+		testassert.False(t, !ok || len(mismatches) != 1 || mismatches[0].Expected.CallId != 2 || mismatches[0].Actual.CallId != 1, "expected CallId mismatch (expected 2, actual 1) on reused failed key, got ok=%v mismatches=%+v", ok, mismatches)
 	})
 }
 
@@ -433,9 +298,7 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 	// when lazy guards short-circuit.
 	emptyBin := t.TempDir()
 	failGit := filepath.Join(emptyBin, "git")
-	if err := os.WriteFile(failGit, []byte("#!/bin/sh\necho unexpected git call >&2\nexit 99\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(failGit, []byte("#!/bin/sh\necho unexpected git call >&2\nexit 99\n"), 0o700))
 	origPath := os.Getenv("PATH")
 
 	t.Run("adoptAutoMerge short-circuits before git rev-parse", func(t *testing.T) {
@@ -444,13 +307,9 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 		req := &api.IntegrationRequest{ExpectedTarget: "t1", Commit: "c1"}
 		carried := &api.IntegrationRequest{ExecutionID: "old", ExpectedTarget: "t2", Commit: "c1", ViaCommit: "m1"}
 		adopted, err := sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, carried, req, "c1")
-		if err != nil || adopted {
-			t.Fatalf("target mismatch must short-circuit without calling git: adopted=%v err=%v", adopted, err)
-		}
+		testassert.False(t, err != nil || adopted, "target mismatch must short-circuit without calling git: adopted=%v err=%v", adopted, err)
 		adopted, err = sess.adoptAutoMerge(t.Context(), t.TempDir(), nil, nil, req, "c1")
-		if err != nil || adopted {
-			t.Fatalf("nil carried must short-circuit without calling git: adopted=%v err=%v", adopted, err)
-		}
+		testassert.False(t, err != nil || adopted, "nil carried must short-circuit without calling git: adopted=%v err=%v", adopted, err)
 	})
 
 	t.Run("integrationMoved short-circuits before integrationTarget on transport error", func(t *testing.T) {
@@ -458,26 +317,20 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 		sess := &Session{}
 		attempt := &integrationAttempt{Request: api.IntegrationRequest{TargetRef: "refs/heads/v2", ExpectedTarget: "t1"}}
 		moved, err := sess.integrationMoved(t.Context(), t.TempDir(), attempt, errors.New("connection reset"))
-		if err != nil || moved {
-			t.Fatalf("transport error must short-circuit without calling git: moved=%v err=%v", moved, err)
-		}
+		testassert.False(t, err != nil || moved, "transport error must short-circuit without calling git: moved=%v err=%v", moved, err)
 	})
 
 	t.Run("confirmObserve short-circuits before re-observing when not contained", func(t *testing.T) {
 		t.Setenv("PATH", origPath)
 		dir := t.TempDir()
 		runTestGit(t, dir, "init", "-q", "-b", "v2")
-		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("base\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("base\n"), 0o600))
 		runTestGit(t, dir, "add", "a.txt")
 		runTestGit(t, dir, "commit", "-q", "-m", "base")
 		base := runTestGit(t, dir, "rev-parse", "HEAD")
 		// Create a diverged commit not contained in base.
 		runTestGit(t, dir, "checkout", "-q", "-b", "feature")
-		if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("feat\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("feat\n"), 0o600))
 		runTestGit(t, dir, "add", "b.txt")
 		runTestGit(t, dir, "commit", "-q", "-m", "feat")
 		feat := runTestGit(t, dir, "rev-parse", "HEAD")
@@ -490,16 +343,12 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 
 		// Wrap git to count ls-remote target-observation Git calls directly (AC 8).
 		realGit, err := exec.LookPath("git")
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		spyBin := t.TempDir()
 		lsRemoteLog := filepath.Join(t.TempDir(), "ls-remote.log")
 		spyGit := filepath.Join(spyBin, "git")
 		spyScript := "#!/bin/sh\ncase \"$*\" in *\"ls-remote\"*) echo \"$*\" >> \"$KANDER_TEST_LSREMOTE_LOG\";; esac\nexec \"$KANDER_TEST_REAL_GIT\" \"$@\"\n"
-		if err := os.WriteFile(spyGit, []byte(spyScript), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(spyGit, []byte(spyScript), 0o700))
 		t.Setenv("KANDER_TEST_REAL_GIT", realGit)
 		t.Setenv("KANDER_TEST_LSREMOTE_LOG", lsRemoteLog)
 		t.Setenv("PATH", spyBin+string(os.PathListSeparator)+origPath)
@@ -518,10 +367,7 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 				}, nil
 			},
 		}
-		sess := &Session{
-			Project: fakeProj,
-			Info:    api.Project{Remote: bare},
-		}
+		sess := &Session{Project: fakeProj, Info: api.Project{Remote: bare}}
 		var guardEvents []integrationclientguards.Event
 		ObserveIntegrationKernels(sess, nil, nil, func(tr IntegrationGuardTrace) {
 			guardEvents = append(guardEvents, tr.Event)
@@ -539,58 +385,42 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 		}
 		state.Attempts = []*integrationAttempt{attempt}
 		_, err = sess.integrationActionCall(t.Context(), dir, nil, state, &integrationClientTracker{}, attempt, "confirm", client.Claim{})
-		if err == nil || !strings.Contains(err.Error(), "unresolved") {
-			t.Fatalf("confirm without containment must fail with recovery_required: %v", err)
-		}
-		// Only the initial observation (1 RPC + 1 ls-remote) before the confirm loop
-		// may run; both the inner re-observation RPC and inner ls-remote Git call
-		// must be skipped when !contains.
-		if obsCalls != 1 {
-			t.Fatalf("expected exactly 1 IntegrationObservation call (lazy short-circuit), got %d", obsCalls)
-		}
-		rawLS, err := os.ReadFile(lsRemoteLog)
-		if err != nil {
-			t.Fatalf("read ls-remote log: %v", err)
-		}
+		testassert.ErrContains(t, err, "unresolved", "confirm without containment must fail with recovery_required")
+		testassert.Eq(
+			// Only the initial observation (1 RPC + 1 ls-remote) before the confirm loop
+			// may run; both the inner re-observation RPC and inner ls-remote Git call
+			// must be skipped when !contains.
+			t, obsCalls, 1, "expected exactly 1 IntegrationObservation call (lazy short-circuit),")
+		rawLS := []byte(testkit.ReadFile(t, lsRemoteLog))
 		lsCalls := len(strings.Split(strings.TrimSpace(string(rawLS)), "\n"))
-		if lsCalls != 1 {
-			t.Fatalf("expected exactly 1 git ls-remote call (lazy short-circuit), got %d: %q", lsCalls, string(rawLS))
-		}
+		testassert.Eq(t, lsCalls, 1, "expected exactly 1 git ls-remote call (lazy short-circuit), got %d: %q", lsCalls, string(rawLS))
 		foundShortCircuit := false
 		for _, ev := range guardEvents {
 			if co, ok := ev.(integrationclientguards.ConfirmObserve); ok && !co.Contains {
 				foundShortCircuit = true
 			}
 		}
-		if !foundShortCircuit {
-			t.Fatalf("expected ConfirmObserve{Contains:false} guard evaluation, saw %+v", guardEvents)
-		}
+		testassert.True(t, foundShortCircuit, "expected ConfirmObserve{Contains:false} guard evaluation, saw %+v", guardEvents)
 	})
 
 	t.Run("findReplay and verifyReplay negative controls and lazy short-circuit", func(t *testing.T) {
 		t.Setenv("PATH", origPath)
 		dir := t.TempDir()
 		runTestGit(t, dir, "init", "-q", "-b", "v2")
-		if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0o600))
 		runTestGit(t, dir, "add", "base.txt")
 		runTestGit(t, dir, "commit", "-q", "-m", "base")
 		base := runTestGit(t, dir, "rev-parse", "HEAD")
 
 		// Branch A: merge commit in review range.
 		runTestGit(t, dir, "checkout", "-q", "-b", "side", base)
-		if err := os.WriteFile(filepath.Join(dir, "s.txt"), []byte("side\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "s.txt"), []byte("side\n"), 0o600))
 		runTestGit(t, dir, "add", "s.txt")
 		runTestGit(t, dir, "commit", "-q", "-m", "side")
 		side := runTestGit(t, dir, "rev-parse", "HEAD")
 
 		runTestGit(t, dir, "checkout", "-q", "v2")
-		if err := os.WriteFile(filepath.Join(dir, "m.txt"), []byte("main\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "m.txt"), []byte("main\n"), 0o600))
 		runTestGit(t, dir, "add", "m.txt")
 		runTestGit(t, dir, "commit", "-q", "-m", "main")
 		mainCommit := runTestGit(t, dir, "rev-parse", "HEAD")
@@ -599,9 +429,7 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 
 		// Branch B: different patch for verifyReplay negative control.
 		runTestGit(t, dir, "checkout", "-q", "-b", "other", base)
-		if err := os.WriteFile(filepath.Join(dir, "m.txt"), []byte("different\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(dir, "m.txt"), []byte("different\n"), 0o600))
 		runTestGit(t, dir, "add", "m.txt")
 		runTestGit(t, dir, "commit", "-q", "-m", "different")
 		otherCommit := runTestGit(t, dir, "rev-parse", "HEAD")
@@ -614,14 +442,10 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 		sess := &Session{Info: api.Project{Remote: bare}}
 		// Merge in review range rejected by ReplayRangeOk.
 		rep, err := sess.findReplay(t.Context(), dir, base, merged, otherCommit)
-		if err != nil || rep != nil {
-			t.Fatalf("merge in review range must return nil replay: rep=%+v err=%v", rep, err)
-		}
+		testassert.False(t, err != nil || rep != nil, "merge in review range must return nil replay: rep=%+v err=%v", rep, err)
 		// Empty review range rejected by ReplayRangeOk.
 		rep, err = sess.findReplay(t.Context(), dir, base, base, otherCommit)
-		if err != nil || rep != nil {
-			t.Fatalf("empty review range must return nil replay: rep=%+v err=%v", rep, err)
-		}
+		testassert.False(t, err != nil || rep != nil, "empty review range must return nil replay: rep=%+v err=%v", rep, err)
 		// verifyReplay rejects empty range, merge-containing range, and non-equal patches.
 		for _, tc := range []struct {
 			name   string
@@ -631,9 +455,7 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 			{"merge in review range", api.IntegrationReplay{ReviewBase: base, ReviewTarget: merged, ReplayBase: base, ReplayTarget: otherCommit}},
 			{"non-equal patch", api.IntegrationReplay{ReviewBase: base, ReviewTarget: mainCommit, ReplayBase: base, ReplayTarget: otherCommit}},
 		} {
-			if err := sess.verifyReplay(t.Context(), dir, tc.replay); err == nil || !strings.Contains(err.Error(), "unresolved") {
-				t.Fatalf("verifyReplay(%s) must return recovery_required: %v", tc.name, err)
-			}
+			testassert.ErrContains(t, sess.verifyReplay(t.Context(), dir, tc.replay), "unresolved", "verifyReplay(%s) must return recovery_required", tc.name)
 		}
 
 		// Over-limit (> replayMaxCommits) Git negative control: synthesize 257 linear
@@ -664,34 +486,26 @@ func TestIntegrationGuardsLazyShortCircuiting(t *testing.T) {
 			overGuards = append(overGuards, tr)
 		})
 		rep, err = sess.findReplay(t.Context(), dir, base, overTip, otherCommit)
-		if err != nil || rep != nil {
-			t.Fatalf("over-limit review range must return nil replay: rep=%+v err=%v", rep, err)
-		}
+		testassert.False(t, err != nil || rep != nil, "over-limit review range must return nil replay: rep=%+v err=%v", rep, err)
 		sawRangeOverLimit := false
 		for _, g := range overGuards {
 			if rr, ok := g.Event.(integrationclientguards.ReplayRangeOk); ok && !rr.RevWithinMax && !g.Accepted {
 				sawRangeOverLimit = true
 			}
 		}
-		if !sawRangeOverLimit {
-			t.Fatalf("expected ReplayRangeOk{RevWithinMax:false} rejection, saw %+v", overGuards)
-		}
+		testassert.True(t, sawRangeOverLimit, "expected ReplayRangeOk{RevWithinMax:false} rejection, saw %+v", overGuards)
 		overGuards = nil
 		err = sess.verifyReplay(t.Context(), dir, api.IntegrationReplay{
 			ReviewBase: base, ReviewTarget: overTip, ReplayBase: base, ReplayTarget: otherCommit,
 		})
-		if err == nil || !strings.Contains(err.Error(), "unresolved") {
-			t.Fatalf("over-limit verifyReplay must return recovery_required: %v", err)
-		}
+		testassert.ErrContains(t, err, "unresolved", "over-limit verifyReplay must return recovery_required")
 		sawVerifyOverLimit := false
 		for _, g := range overGuards {
 			if vr, ok := g.Event.(integrationclientguards.VerifyReplayOk); ok && !vr.RevWithinMax && !g.Accepted {
 				sawVerifyOverLimit = true
 			}
 		}
-		if !sawVerifyOverLimit {
-			t.Fatalf("expected VerifyReplayOk{RevWithinMax:false} rejection, saw %+v", overGuards)
-		}
+		testassert.True(t, sawVerifyOverLimit, "expected VerifyReplayOk{RevWithinMax:false} rejection, saw %+v", overGuards)
 	})
 }
 

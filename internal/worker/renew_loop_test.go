@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // waitCap bounds every wait on a channel event. It only matters when the test
@@ -48,9 +49,7 @@ func serveWorker(t *testing.T, o Options) (stop func()) {
 		cancel()
 		select {
 		case err := <-done:
-			if err != nil {
-				t.Errorf("Serve: %v", err)
-			}
+			testassert.CheckNoErr(t, err, "Serve")
 		case <-time.After(waitCap):
 			t.Error("Serve did not return")
 		}
@@ -96,9 +95,7 @@ func renewalEvents() (chan string, func(http.Handler) http.Handler) {
 func requireRenewedAt(t *testing.T, p *client.Project, c remote.Credential, want time.Time) {
 	t.Helper()
 	shown, err := p.Show(t.Context(), c.TaskID)
-	if err != nil || shown.Claim == nil || !shown.Claim.RenewedAt.Equal(want) {
-		t.Fatalf("the server did not record the renewal of %s at %v: %+v %v", c.TaskID, want, shown.Claim, err)
-	}
+	testassert.False(t, err != nil || shown.Claim == nil || !shown.Claim.RenewedAt.Equal(want), "the server did not record the renewal of %s at %v: %+v %v", c.TaskID, want, shown.Claim, err)
 }
 
 // hookGate blocks a worker hook until the test lets it go, and reports the
@@ -178,9 +175,7 @@ func TestRenewalDoesNotWaitForADelivery(t *testing.T) {
 	p, first := h.claimedAs("a-first", "exec-first", true)
 	_, second := h.claimedAs("b-second", "exec-second", true)
 	for _, c := range []remote.Credential{first, second} {
-		if _, err := h.project("host-b").CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix it", TargetGeneration: 1}); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, testassert.ErrOf(h.project("host-b").CreateRequest(t.Context(), "", c.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix it", TargetGeneration: 1})))
 	}
 	gate := newHookGate(t)
 	o := h.workerOptions()
@@ -252,9 +247,7 @@ func TestRenewalsRunConcurrently(t *testing.T) {
 	}
 	h.advance(16 * time.Second)
 	h.loop.renewRound(t.Context())
-	if got := gate.highest(); got != 4 {
-		t.Fatalf("the four due renewals must be in flight together: peak %d", got)
-	}
+	testassert.Eq(t, gate.highest(), 4, "the four due renewals must be in flight together: peak")
 }
 
 // No more than renewConcurrency renewals are in flight, however many are due.
@@ -290,23 +283,17 @@ func TestRenewalConcurrencyIsLimited(t *testing.T) {
 		// The cap is written out here, not read from the constant: a change of
 		// the constant must fail this test.
 		const want = 8
-		if held != want {
-			t.Fatalf("%d renewals in flight with %d due, want %d", held, due, want)
-		}
+		testassert.Eq(t, held, want, "%d renewals in flight with %d due, want %d", held, due, want)
 		close(release)
 		<-done
-		if peak != want || finished != due {
-			t.Fatalf("peak %d (want %d), finished %d (want %d)", peak, want, finished, due)
-		}
+		testassert.False(t, peak != want || finished != due, "peak %d (want %d), finished %d (want %d)", peak, want, finished, due)
 	})
 }
 
 // takeOver lets host-b take the task over from the stale host-a execution.
 func (h *harness) takeOver(c remote.Credential) {
 	h.t.Helper()
-	if _, err := h.project("host-b").Takeover(h.t.Context(), "", c.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-b-" + c.TaskID, Owner: "codex", Decision: "user", ExpectedGeneration: c.Generation}); err != nil {
-		h.t.Fatal(err)
-	}
+	testassert.NoErr(h.t, testassert.ErrOf(h.project("host-b").Takeover(h.t.Context(), "", c.TaskID, api.ClaimRequest{BranchMode: "main-develop", ClientID: "host-b", ExecutionID: "exec-b-" + c.TaskID, Owner: "codex", Decision: "user", ExpectedGeneration: c.Generation})))
 }
 
 // takeOverGroup lets host-b take the group lease over from host-a.
@@ -314,17 +301,13 @@ func (h *harness) takeOverGroup(c remote.Credential, request api.GroupClaim) {
 	h.t.Helper()
 	b := h.project("host-b")
 	view, err := b.Group(h.t.Context(), c.TaskID)
-	if err != nil {
-		h.t.Fatal(err)
-	}
+	testassert.NoErr(h.t, err)
 	request.ExecutionID = "successor-" + c.TaskID
 	request.ExpectedGeneration = c.Generation
 	request.Decision = "explicit takeover"
 	request.Request.ExpectedRevision = view.Checkpoint.Revision
 	request.Request.ExpectedEpoch = view.Checkpoint.Authority.Epoch
-	if _, err := b.ClaimGroup(h.t.Context(), "", c.TaskID, request, nil); err != nil {
-		h.t.Fatal(err)
-	}
+	testassert.NoErr(h.t, testassert.ErrOf(b.ClaimGroup(h.t.Context(), "", c.TaskID, request, nil)))
 }
 
 // A taken-over lease is only marked by the renewal loop; the work loop stops
@@ -335,16 +318,12 @@ func TestRenewalLoopMarksALostLeaseAndTheWorkLoopStopsTheAgent(t *testing.T) {
 	h.advance(100 * time.Second)
 	h.takeOver(c)
 	h.loop.renewRound(t.Context())
-	if got := h.credential(); !got.Lost || len(h.stopped) != 0 {
-		t.Fatalf("the renewal loop marks the credential and stops nothing: %+v %v", got, h.stopped)
-	}
+	got := h.credential()
+	testassert.False(t, !got.Lost || len(h.stopped) != 0, "the renewal loop marks the credential and stops nothing: %+v %v", got, h.stopped)
 	for range 2 {
-		if live, err := h.loop.workRound(t.Context()); err != nil || live != 0 {
-			t.Fatalf("a lost credential is not live: %d %v", live, err)
-		}
-		if len(h.stopped) != 1 || h.stopped[0] != 4242 {
-			t.Fatalf("the work loop stops the agent exactly once: %v", h.stopped)
-		}
+		live, err := h.loop.workRound(t.Context())
+		testassert.False(t, err != nil || live != 0, "a lost credential is not live: %d %v", live, err)
+		testassert.False(t, len(h.stopped) != 1 || h.stopped[0] != 4242, "the work loop stops the agent exactly once: %v", h.stopped)
 	}
 }
 
@@ -360,16 +339,12 @@ func serveInOrder(t *testing.T, h *harness, ids ...string) {
 		return all, err
 	}
 	all, err := h.loop.scan(h.home)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	var got []string
 	for _, c := range all {
 		got = append(got, c.TaskID)
 	}
-	if !slices.Equal(got, ids) {
-		t.Fatalf("the work loop serves credentials in the order %v, not %v", got, ids)
-	}
+	testassert.True(t, slices.Equal(got, ids), "the work loop serves credentials in the order %v, not %v", got, ids)
 }
 
 // stepGate is a hookGate for the observation of one task.
@@ -430,9 +405,7 @@ func TestLostCredentialIsStoppedBetweenWorkSteps(t *testing.T) {
 	h.loop.renewRound(t.Context())
 	gate.let()
 	wait()
-	if got := stoppedBeforeZ.Load(); got != 1 {
-		t.Fatalf("the agent of the lost credential must be stopped before the next work step: %d stopped when it began", got)
-	}
+	testassert.Eq(t, stoppedBeforeZ.Load(), 1, "the agent of the lost credential must be stopped before the next work step")
 }
 
 // Without a confirmed renewal the work loop leaves the credential alone.
@@ -446,9 +419,8 @@ func TestWorkLoopSkipsACredentialWhoseRenewalDidNotConfirm(t *testing.T) {
 	h.claimed("unconfirmed")
 	h.partition()
 	h.advance(16 * time.Second)
-	if live, err := h.pass(t.Context()); err != nil || live != 1 {
-		t.Fatalf("an unconfirmed renewal ends nothing: %d %v", live, err)
-	}
+	live, err := h.pass(t.Context())
+	testassert.False(t, err != nil || live != 1, "an unconfirmed renewal ends nothing: %d %v", live, err)
 	if observed.Load() != 0 || h.credential().Lost {
 		t.Fatalf("the credential was served or lost: observed %d", observed.Load())
 	}
@@ -524,19 +496,12 @@ func TestSlowWorkRoundIsLogged(t *testing.T) {
 	}
 	h.claimed("slow-round")
 	h.advance(16 * time.Second)
-	if _, err := h.pass(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(h.pass(t.Context())))
 	slow := logs.find(slog.LevelWarn, "work round exceeded the renewal interval")
-	if len(slow) != 1 {
-		t.Fatalf("one warning for the slow work round expected: %d", len(slow))
-	}
-	if d, ok := attr(slow[0], "duration"); !ok || d.Duration() < 16*time.Second {
-		t.Fatalf("the warning must carry the duration: %v", d)
-	}
-	if n := len(logs.find(slog.LevelWarn, "renewal round exceeded the renewal interval")); n != 0 {
-		t.Fatalf("the renewal batch was quick: %d warnings", n)
-	}
+	testassert.Eq(t, len(slow), 1, "one warning for the slow work round expected")
+	d, ok := attr(slow[0], "duration")
+	testassert.False(t, !ok || d.Duration() < 16*time.Second, "the warning must carry the duration: %v", d)
+	testassert.Eq(t, len(logs.find(slog.LevelWarn, "renewal round exceeded the renewal interval")), 0, "the renewal batch was quick")
 }
 
 func TestSlowRenewalRoundIsLogged(t *testing.T) {
@@ -555,12 +520,8 @@ func TestSlowRenewalRoundIsLogged(t *testing.T) {
 	h.claimed("slow-renewal")
 	h.advance(16 * time.Second)
 	h.loop.renewRound(t.Context())
-	if n := len(logs.find(slog.LevelWarn, "renewal round exceeded the renewal interval")); n != 1 {
-		t.Fatalf("one warning for the slow renewal batch expected: %d", n)
-	}
-	if n := len(logs.find(slog.LevelWarn, "work round exceeded the renewal interval")); n != 0 {
-		t.Fatalf("no work round ran: %d warnings", n)
-	}
+	testassert.Eq(t, len(logs.find(slog.LevelWarn, "renewal round exceeded the renewal interval")), 1, "one warning for the slow renewal batch expected")
+	testassert.Eq(t, len(logs.find(slog.LevelWarn, "work round exceeded the renewal interval")), 0, "no work round ran")
 }
 
 // A claim released while its work step runs is not an error of the step.
@@ -578,19 +539,15 @@ func TestWorkStepToleratesAReleasedCredential(t *testing.T) {
 	h.loop.renewRound(t.Context())
 	wait := background(t, func() { _, _ = h.loop.workRound(t.Context()) })
 	gate.waitEntered(t)
-	if _, err := p.Move(t.Context(), "", c.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "test", Decision: "test"}, c.Claim()); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(p.Move(t.Context(), "", c.TaskID, api.Move{State: "trash", Result: "trashed", Reason: "test", Decision: "test"}, c.Claim())))
 	h.advance(16 * time.Second)
 	h.loop.renewRound(t.Context())
-	if all := mustCredentials(t, h.home); len(all) != 0 {
-		t.Fatalf("the renewal loop removes a released credential: %+v", all)
-	}
+	all := mustCredentials(t, h.home)
+	testassert.False(t, len(all) != 0, "the renewal loop removes a released credential: %+v", all)
 	gate.let()
 	wait()
-	if got := logs.errors(); len(got) != 0 {
-		t.Fatalf("a released credential is not an error of the work step: %v", got)
-	}
+	got := logs.errors()
+	testassert.False(t, len(got) != 0, "a released credential is not an error of the work step: %v", got)
 }
 
 // Two writers of one credential file keep each other's facts.
@@ -621,9 +578,7 @@ func TestConcurrentWritersKeepEveryFact(t *testing.T) {
 	close(start)
 	wg.Wait()
 	got := h.credential()
-	if !slices.Contains(got.Delivered, "request-1") || !got.RenewedAt.Equal(newer.RenewedAt) || !got.Lost {
-		t.Fatalf("a writer erased a fact of another: delivered=%v renewed=%v lost=%v", got.Delivered, got.RenewedAt, got.Lost)
-	}
+	testassert.False(t, !slices.Contains(got.Delivered, "request-1") || !got.RenewedAt.Equal(newer.RenewedAt) || !got.Lost, "a writer erased a fact of another: delivered=%v renewed=%v lost=%v", got.Delivered, got.RenewedAt, got.Lost)
 }
 
 // The renewal and the work round rewrite the credential and keep the Code Mode
@@ -632,19 +587,14 @@ func TestRenewalKeepsTheCodeModeIntent(t *testing.T) {
 	h := newHarness(t)
 	_, c := h.claimed("code-mode")
 	c.CodeMode = "on"
-	if err := remote.WriteCredential(h.home, c); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, remote.WriteCredential(h.home, c))
 	h.loop.o.Observe = func(context.Context, remote.Credential) api.AgentObservation {
 		return api.AgentObservation{Status: "alive"}
 	}
 	h.advance(16 * time.Second)
-	if _, err := h.pass(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.credential(); !got.RenewedAt.Equal(h.now()) || got.CodeMode != "on" {
-		t.Fatalf("renewed=%v code mode=%q", got.RenewedAt, got.CodeMode)
-	}
+	testassert.NoErr(t, testassert.ErrOf(h.pass(t.Context())))
+	got := h.credential()
+	testassert.False(t, !got.RenewedAt.Equal(h.now()) || got.CodeMode != "on", "renewed=%v code mode=%q", got.RenewedAt, got.CodeMode)
 }
 
 // credentialOf reads the stored credential of c.
@@ -670,19 +620,12 @@ func TestCredentialsSharingAnExecutionAreServedSeparately(t *testing.T) {
 		return api.AgentObservation{Status: "alive"}
 	}
 	r, err := h.project("host-b").CreateRequest(t.Context(), "", task.TaskID, api.NewCollabRequest{Kind: api.RequestFix, Message: "fix it", TargetGeneration: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	h.advance(16 * time.Second)
-	if live, err := h.pass(t.Context()); err != nil || live != 2 {
-		t.Fatalf("both credentials are live: %d %v", live, err)
-	}
-	if observed[task.TaskID] != 1 || observed[group.TaskID] != 1 {
-		t.Fatalf("each credential is observed once: %v", observed)
-	}
-	if len(h.lines) != 1 || !strings.Contains(h.lines[0], r.ID) {
-		t.Fatalf("the request of the task is delivered once: %q", h.lines)
-	}
+	live, err := h.pass(t.Context())
+	testassert.False(t, err != nil || live != 2, "both credentials are live: %d %v", live, err)
+	testassert.False(t, observed[task.TaskID] != 1 || observed[group.TaskID] != 1, "each credential is observed once: %v", observed)
+	testassert.False(t, len(h.lines) != 1 || !strings.Contains(h.lines[0], r.ID), "the request of the task is delivered once: %q", h.lines)
 }
 
 // The failed renewal of one credential does not hold back another credential
@@ -707,15 +650,10 @@ func TestAFailingRenewalDoesNotPaceACredentialOfTheSameExecution(t *testing.T) {
 		return api.AgentObservation{Status: "alive"}
 	}
 	h.advance(16 * time.Second)
-	if _, err := h.pass(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if observed[group.TaskID] != 1 || observed[task.TaskID] != 0 {
-		t.Fatalf("only the credential whose renewal was confirmed is served: %v", observed)
-	}
-	if got := h.credentialOf(group); !got.RenewedAt.Equal(h.now()) {
-		t.Fatalf("the group lease was not renewed: %v", got.RenewedAt)
-	}
+	testassert.NoErr(t, testassert.ErrOf(h.pass(t.Context())))
+	testassert.False(t, observed[group.TaskID] != 1 || observed[task.TaskID] != 0, "only the credential whose renewal was confirmed is served: %v", observed)
+	got := h.credentialOf(group)
+	testassert.True(t, got.RenewedAt.Equal(h.now()), "the group lease was not renewed: %v", got.RenewedAt)
 }
 
 // A credential the work round read before it was lost is not served from that
@@ -745,12 +683,9 @@ func TestALostCredentialBehindABlockedStepIsStoppedOnce(t *testing.T) {
 	h.loop.renewRound(t.Context())
 	gate.let()
 	wait()
-	if got := h.stoppedPIDs(); len(got) != 1 {
-		t.Fatalf("the agent of the lost group is stopped once: %v", got)
-	}
-	if live.Load() != 1 {
-		t.Fatalf("only the task is live: %d", live.Load())
-	}
+	got := h.stoppedPIDs()
+	testassert.False(t, len(got) != 1, "the agent of the lost group is stopped once: %v", got)
+	testassert.Eq(t, live.Load(), 1, "only the task is live")
 	if n, err := h.loop.workRound(t.Context()); err != nil || n != 1 || len(h.stoppedPIDs()) != 1 {
 		t.Fatalf("a later round neither serves nor stops the lost group again: live=%d err=%v stopped=%v", n, err, h.stoppedPIDs())
 	}
@@ -775,9 +710,8 @@ func TestCredentialScanRetriesOnce(t *testing.T) {
 	}
 	h.advance(16 * time.Second)
 	h.loop.renewRound(t.Context())
-	if got := h.credentialOf(c); !got.RenewedAt.Equal(h.now()) {
-		t.Fatalf("the round did not renew after the retried scan: %v", got.RenewedAt)
-	}
+	got := h.credentialOf(c)
+	testassert.True(t, got.RenewedAt.Equal(h.now()), "the round did not renew after the retried scan: %v", got.RenewedAt)
 	if got := logs.errors(); len(got) != 0 {
 		t.Fatalf("a retried scan is not an error: %v", got)
 	}
@@ -814,9 +748,7 @@ func TestStoppingTheRenewalLoopRecordsNoOutage(t *testing.T) {
 	h.loop.mu.Lock()
 	outages := len(h.loop.disconnected)
 	h.loop.mu.Unlock()
-	if outages != 0 || len(logs.find(slog.LevelWarn, "renewal failed; retrying")) != 0 {
-		t.Fatalf("a cancelled renewal is not an outage: %d recorded", outages)
-	}
+	testassert.False(t, outages != 0 || len(logs.find(slog.LevelWarn, "renewal failed; retrying")) != 0, "a cancelled renewal is not an outage: %d recorded", outages)
 	h.loop.startRenewals(t.Context())
 	waitFor(t, "the renewal of the restarted loop", func() bool { return h.credentialOf(c).RenewedAt.Equal(h.now()) })
 }
@@ -892,9 +824,8 @@ func TestLaterRenewalOutcomeWithdrawsTheOwedWork(t *testing.T) {
 			// The renewal of b is inside its log call; a goes on to b now.
 			gate.let()
 			wait()
-			if got := observed.count(b.TaskID); got != 0 {
-				t.Fatalf("the work owed by an earlier renewal ran after a %s: %d observations", outcome, got)
-			}
+			got := observed.count(b.TaskID)
+			testassert.False(t, got != 0, "the work owed by an earlier renewal ran after a %s: %d observations", outcome, got)
 			logGate.let()
 			renewed()
 		})
@@ -919,7 +850,6 @@ func TestLostMarkOfTheLastWorkStepIsStoppedInTheSameRound(t *testing.T) {
 	h.loop.renewRound(t.Context())
 	gate.let()
 	wait()
-	if got := h.stoppedPIDs(); len(got) != 1 {
-		t.Fatalf("the agent must be stopped before the round ends: %v", got)
-	}
+	got := h.stoppedPIDs()
+	testassert.False(t, len(got) != 1, "the agent must be stopped before the round ends: %v", got)
 }

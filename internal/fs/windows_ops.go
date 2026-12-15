@@ -306,10 +306,6 @@ func walkWindowsDirs(path string, createPrivate bool, inherited bool) error {
 	return nil
 }
 
-func EnsureDirectoryPath(path string) error {
-	return walkWindowsDirs(path, true, false)
-}
-
 func EnsureInheritedDirectoryPath(path string) error {
 	return walkWindowsDirs(path, false, true)
 }
@@ -651,100 +647,6 @@ func writeBytesAtomic(root, path string, data []byte, replace bool, private bool
 	return nil
 }
 
-func CreateDirectoryWithTextFile(root, directory, filename, text string) error {
-	if filename == "" || filename == "." || filename == ".." || filepath.Base(filename) != filename {
-		return failClosed("create", filename, "invalid protected filename")
-	}
-	rootAbs, candidate, parts, err := relativeParts(root, directory)
-	if err != nil {
-		return err
-	}
-	if len(parts) == 0 {
-		return failClosed("create", candidate, "protected directory cannot be the root")
-	}
-	parentPath := filepath.Dir(candidate)
-	_, parent, cleanup, err := openChain(rootAbs, parentPath, windows.FILE_READ_ATTRIBUTES, kindDirectory)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	collision, err := tryOpenLeaf(parent, filepath.Base(candidate), candidate, windows.FILE_READ_ATTRIBUTES, kindAny, true, false)
-	if err != nil {
-		return err
-	}
-	if collision != 0 {
-		closeHandle(collision)
-		return existError("mkdir", candidate, "protected directory already exists")
-	}
-	tempName := "." + filepath.Base(candidate) + "." + itoa(os.Getpid()) + "." + itoa64(time.Now().UnixNano()) + ".tmp"
-	tempPath := filepath.Join(parentPath, tempName)
-	dirHandle, err := openRelative(
-		parent, tempName, tempPath,
-		windows.DELETE|windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
-		true, kindDirectory, true, false, kindDirectory,
-	)
-	if err != nil {
-		return err
-	}
-	moved := false
-	defer func() {
-		if !moved {
-			child, _ := tryOpenLeaf(dirHandle, filename, filepath.Join(tempPath, filename), windows.DELETE|windows.FILE_READ_ATTRIBUTES, kindFile, true, false)
-			if child != 0 {
-				_ = deleteHandle(child, filepath.Join(tempPath, filename), false)
-				closeHandle(child)
-			}
-			_ = deleteHandle(dirHandle, tempPath, false)
-		}
-		closeHandle(dirHandle)
-	}()
-	if err := tightenPrivateHandle(dirHandle, tempPath, kindDirectory); err != nil {
-		return err
-	}
-	id, err := handleIdentity(dirHandle, tempPath)
-	if err != nil {
-		return err
-	}
-	childPath := filepath.Join(tempPath, filename)
-	child, err := openRelative(
-		dirHandle, filename, childPath,
-		windows.GENERIC_WRITE|windows.DELETE|windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES,
-		true, kindFile, true, false, kindFile,
-	)
-	if err != nil {
-		return err
-	}
-	if err := tightenPrivateHandle(child, childPath, kindFile); err != nil {
-		closeHandle(child)
-		return err
-	}
-	if err := writeHandle(child, childPath, []byte(text)); err != nil {
-		closeHandle(child)
-		return err
-	}
-	closeHandle(child)
-	if err := renameHandle(dirHandle, parent, candidate, false); err != nil {
-		return err
-	}
-	moved = true
-	published, err := tryOpenLeaf(parent, filepath.Base(candidate), candidate, windows.FILE_READ_ATTRIBUTES, kindDirectory, true, true)
-	if err != nil {
-		return err
-	}
-	if published == 0 {
-		return failClosed("create", candidate, "published directory disappeared after rename")
-	}
-	got, err := handleIdentity(published, candidate)
-	closeHandle(published)
-	if err != nil {
-		return err
-	}
-	if !id.equal(got) {
-		return failClosed("create", candidate, "published directory identity changed after rename")
-	}
-	return nil
-}
-
 // ReplaceRegularFile renames the regular file source over target in one
 // atomic step under a protected root. Target may be missing; when it exists it
 // must be a regular file, never a link or a directory. Readers see either the
@@ -936,35 +838,6 @@ func (l *ExclusiveLock) Unlock() error {
 		return wrap("unlock", "", err)
 	}
 	return nil
-}
-
-func tightenPath(path string, dir bool) error {
-	candidate, err := absolutePath(path)
-	if err != nil {
-		return err
-	}
-	anchor, err := pathAnchor(candidate)
-	if err != nil {
-		return err
-	}
-	expected := kindFile
-	if dir {
-		expected = kindDirectory
-	}
-	_, handle, cleanup, err := openChain(anchor, candidate, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES, expected)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	return tightenPrivateHandle(handle, candidate, expected)
-}
-
-func TightenPrivateFile(path string) error {
-	return tightenPath(path, false)
-}
-
-func TightenPrivateDirectory(path string) error {
-	return tightenPath(path, true)
 }
 
 // OpenLockFile opens or creates a stable private lock file through pinned handles.

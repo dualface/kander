@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/dualface/kander/v2/internal/process"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 // fakeShell writes a login shell that runs body and then, unless body exits, the resolution
@@ -24,9 +26,7 @@ func fakeShell(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "shell")
 	script := "#!/bin/sh\n" + body + "\nshift 3\nexec /bin/sh -c \"$1\"\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(path, []byte(script), 0o755))
 	return path
 }
 
@@ -39,10 +39,7 @@ func shellService(t *testing.T) (service []string, home, facts string) {
 
 func readFact(t *testing.T, facts, name string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(facts, name))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := []byte(testkit.ReadFile(t, filepath.Join(facts, name)))
 	return strings.TrimSpace(string(data))
 }
 
@@ -50,14 +47,10 @@ func readFact(t *testing.T, facts, name string) string {
 func requireGroupGone(t *testing.T, facts string) {
 	t.Helper()
 	pgid, err := strconv.Atoi(readFact(t, facts, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	deadline := time.Now().Add(5 * time.Second)
 	for !errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
-		if time.Now().After(deadline) {
-			t.Fatalf("process group %d is still there", pgid)
-		}
+		testassert.False(t, time.Now().After(deadline), "process group %d is still there", pgid)
 		time.Sleep(10 * time.Millisecond)
 	}
 }
@@ -74,38 +67,21 @@ export ANDROID_HOME=/x DSH_HOME=/dsh KANDER_WORKER_UNIQUE_VALUE=kander-unique-4b
 export PATH="/login/bin:$PATH"`)
 	service, home, facts := shellService(t)
 	r, err := loginShellResolver{shell: shell}.resolve(t.Context(), service)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Source != envSourceLoginShell || r.Shell != shell {
-		t.Fatalf("resolution %+v", r)
-	}
+	testassert.NoErr(t, err)
+	testassert.False(t, r.Source != envSourceLoginShell || r.Shell != shell, "resolution %+v", r)
 	requireValue(t, r.Env, "ANDROID_HOME", "/x")
 	requireValue(t, r.Env, "DSH_HOME", "/dsh")
-	if path, _ := lookupEnv(r.Env, "PATH", false); !strings.HasPrefix(path, "/login/bin:") {
-		t.Fatalf("PATH %q", path)
-	}
-	if got := readFact(t, facts, "stdin"); got != "eof" {
-		t.Fatalf("stdin %s", got)
-	}
+	path, _ := lookupEnv(r.Env, "PATH", false)
+	testassert.True(t, strings.HasPrefix(path, "/login/bin:"), "PATH %q", path)
+	testassert.Eq(t, readFact(t, facts, "stdin"), "eof", "stdin")
 	if runtime.GOOS == "linux" {
-		if got := readFact(t, facts, "stdin_path"); got != os.DevNull {
-			t.Fatalf("stdin is %s", got)
-		}
+		testassert.Eq(t, readFact(t, facts, "stdin_path"), os.DevNull, "stdin is")
 	}
-	if got := readFact(t, facts, "ctty"); got != "no" {
-		t.Fatalf("the shell has a controlling terminal: %s", got)
-	}
-	if got := readFact(t, facts, "resolving"); got != "1" {
-		t.Fatalf("%s=%q", EnvResolving, got)
-	}
-	if got := readFact(t, facts, "term"); got != "dumb" {
-		t.Fatalf("TERM=%q", got)
-	}
+	testassert.Eq(t, readFact(t, facts, "ctty"), "no", "the shell has a controlling terminal")
+	testassert.Eq(t, readFact(t, facts, "resolving"), "1", "%s", EnvResolving)
+	testassert.Eq(t, readFact(t, facts, "term"), "dumb", "TERM")
 	wantHome, _ := filepath.EvalSymlinks(home)
-	if got := readFact(t, facts, "cwd"); got != wantHome {
-		t.Fatalf("cwd %s, want %s", got, wantHome)
-	}
+	testassert.Eq(t, readFact(t, facts, "cwd"), wantHome, "cwd")
 }
 
 // The resolved PATH finds a program the worker's own PATH does not, and a terminal runner gives
@@ -113,24 +89,16 @@ export PATH="/login/bin:$PATH"`)
 func TestResolvedEnvironmentReachesLookupAndRunners(t *testing.T) {
 	dir := t.TempDir()
 	program := filepath.Join(dir, "kander-resolved-probe")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\necho \"ANDROID_HOME=$ANDROID_HOME\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(program, []byte("#!/bin/sh\necho \"ANDROID_HOME=$ANDROID_HOME\"\n"), 0o755))
 	shell := fakeShell(t, `export ANDROID_HOME=/x PATH="`+dir+`:$PATH"`)
 	service, _, _ := shellService(t)
 	r, err := loginShellResolver{shell: shell}.resolve(t.Context(), service)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	process.SetBaseEnvironment(baseFromResolution(nativeEnvPlatform, r.Env, []string{"PATH=/usr/bin:/bin"}, "", true))
 	t.Cleanup(func() { process.SetBaseEnvironment(nil) })
 	found, err := process.LookPath("kander-resolved-probe")
-	if err != nil || found != program {
-		t.Fatalf("LookPath = %q, %v", found, err)
-	}
-	if !slices.Contains(process.Environ(), "ANDROID_HOME=/x") {
-		t.Fatal("ANDROID_HOME is not in the base environment")
-	}
+	testassert.False(t, err != nil || found != program, "LookPath = %q, %v", found, err)
+	testassert.True(t, slices.Contains(process.Environ(), "ANDROID_HOME=/x"), "ANDROID_HOME is not in the base environment")
 }
 
 func TestLoginShellResolutionOutcomes(t *testing.T) {
@@ -147,9 +115,7 @@ func TestLoginShellResolutionOutcomes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			service, _, _ := shellService(t)
 			_, err := loginShellResolver{shell: fakeShell(t, tc.body)}.resolve(t.Context(), service)
-			if (err == nil) != tc.ok {
-				t.Fatalf("err %v", err)
-			}
+			testassert.Eq(t, (err == nil), tc.ok)
 		})
 	}
 }
@@ -159,28 +125,20 @@ func TestLoginShellResolutionOutcomes(t *testing.T) {
 func TestLoginShellErrorKeepsNoStderr(t *testing.T) {
 	service, _, _ := shellService(t)
 	_, err := loginShellResolver{shell: fakeShell(t, `echo "+ export GITHUB_TOKEN=secret-7d1f" >&2; exit 1`)}.resolve(t.Context(), service)
-	if err == nil || strings.Contains(err.Error(), "secret-7d1f") {
-		t.Fatalf("err %v", err)
-	}
+	testassert.False(t, err == nil || strings.Contains(err.Error(), "secret-7d1f"), "err %v", err)
 }
 
 func TestLoginShellTimeoutKillsTheGroup(t *testing.T) {
-	if resolveTimeout != 10*time.Second {
-		t.Fatalf("the resolution budget is %s", resolveTimeout)
-	}
+	testassert.Eq(t, resolveTimeout, 10*time.Second, "the resolution budget is")
 	shell := fakeShell(t, `echo $$ > "$FACTS/pid"; sleep 60 & sleep 60`)
 	service, _, facts := shellService(t)
 	// The budget of the worker is resolveTimeout; a shorter deadline exercises the same path.
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	begun := time.Now()
-	_, err := loginShellResolver{shell: shell}.resolve(ctx, service)
-	if err == nil || !strings.Contains(err.Error(), "did not finish") {
-		t.Fatalf("err %v", err)
-	}
-	if elapsed := time.Since(begun); elapsed > 5*time.Second {
-		t.Fatalf("the resolution took %s", elapsed)
-	}
+	testassert.ErrContains(t, testassert.ErrOf(loginShellResolver{shell: shell}.resolve(ctx, service)), "did not finish")
+	elapsed := time.Since(begun)
+	testassert.False(t, elapsed > 5*time.Second, "the resolution took %s", elapsed)
 	requireGroupGone(t, facts)
 }
 
@@ -190,9 +148,7 @@ func TestLoginShellCancellationKillsTheGroup(t *testing.T) {
 	service, _, facts := shellService(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(300*time.Millisecond, cancel)
-	if _, err := (loginShellResolver{shell: shell}).resolve(ctx, service); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err %v", err)
-	}
+	testassert.ErrIs(t, testassert.ErrOf((loginShellResolver{shell: shell}).resolve(ctx, service)), context.Canceled)
 	requireGroupGone(t, facts)
 }
 
@@ -214,16 +170,9 @@ func TestLoginShellDescendantHoldingTheOutput(t *testing.T) {
 	})
 	begun := time.Now()
 	r, err := loginShellResolver{shell: shell}.resolve(t.Context(), service)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(begun); elapsed > 4*time.Second {
-		t.Fatalf("the resolution took %s", elapsed)
-	}
-	if _, ok := lookupEnv(r.Env, "PATH", false); !ok {
-		t.Fatal("no PATH")
-	}
-	if readFact(t, facts, "daemon") == "" {
-		t.Fatal("the daemon did not start before the environment was printed")
-	}
+	testassert.NoErr(t, err)
+	elapsed := time.Since(begun)
+	testassert.False(t, elapsed > 4*time.Second, "the resolution took %s", elapsed)
+	testassert.True(t, testassert.OkOf(lookupEnv(r.Env, "PATH", false)), "no PATH")
+	testassert.NotEq(t, readFact(t, facts, "daemon"), "", "the daemon did not start before the environment was printed")
 }

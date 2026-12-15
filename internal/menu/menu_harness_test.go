@@ -4,7 +4,6 @@ package menu
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -17,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/i18n/langtest"
 	"github.com/dualface/kander/v2/internal/install/installtest"
 	"github.com/dualface/kander/v2/internal/terminal/terminaltest"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 var testKander string
@@ -102,16 +104,10 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(home, 0o755))
 	fakeBin := filepath.Join(root, "bin")
-	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := copyFile(testKander, filepath.Join(fakeBin, "kander"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(fakeBin, 0o755))
+	testassert.NoErr(t, copyFile(testKander, filepath.Join(fakeBin, "kander"), 0o755))
 	// In-process probes (the herdr default install directory and friends) also
 	// read HOME/USERPROFILE/LOCALAPPDATA, so isolate those to the temp dir too
 	// instead of letting them reach the developer's real home.
@@ -150,10 +146,7 @@ func (h *harness) fakeCommand(name, body string) {
 	if body == "" {
 		body = "#!/bin/sh\nprintf '%s\\n' '" + name + " test-version'\n"
 	}
-	path := filepath.Join(h.fakeBin, name)
-	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-		h.t.Fatal(err)
-	}
+	testkit.WriteExecutable(h.t, h.fakeBin, name, body)
 }
 
 func (h *harness) installFake(tmux bool) {
@@ -218,16 +211,51 @@ func (h *harness) unsetenv(key string) {
 
 func (h *harness) writeConfig(payload map[string]any) {
 	h.t.Helper()
-	if err := os.MkdirAll(filepath.Dir(h.configPath), 0o755); err != nil {
-		h.t.Fatal(err)
+	testkit.WriteConfig(h.t, h.configPath, payload)
+}
+
+func (h *harness) writeDefault(overrides map[string]any) {
+	h.t.Helper()
+	h.writeConfig(defaultPayload(overrides))
+}
+
+func (h *harness) readConfig() *config.Config {
+	h.t.Helper()
+	cfg, err := config.ValidateJSON([]byte(testkit.ReadFile(h.t, h.configPath)))
+	return testassert.Must(h.t, cfg, err)
+}
+
+func (h *harness) mustRun(args ...string) (string, string) {
+	h.t.Helper()
+	return h.mustRunIn(h.root, args...)
+}
+
+func (h *harness) mustRunIn(dir string, args ...string) (string, string) {
+	h.t.Helper()
+	code, out, errOut := h.runIn(dir, args...)
+	testassert.Eq(h.t, code, 0, "kander %v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+	return out, errOut
+}
+
+func (h *harness) mustRunCode(want int, args ...string) (string, string) {
+	h.t.Helper()
+	code, out, errOut := h.run(args...)
+	testassert.Eq(h.t, code, want, "kander %v: code=%d stdout=%q stderr=%q", args, code, out, errOut)
+	return out, errOut
+}
+
+func (h *harness) clearGHEnv() {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		h.setenv(name, "")
 	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	if err := os.WriteFile(h.configPath, data, 0o600); err != nil {
-		h.t.Fatal(err)
-	}
+}
+
+func writeOverlayFile(t *testing.T, dir string, payload map[string]any) (string, []byte) {
+	t.Helper()
+	path := filepath.Join(dir, config.OverlayFilename)
+	data := testkit.MarshalJSON(t, payload)
+	testkit.WriteConfig(t, path, data)
+	return path, data
 }
 
 func (h *harness) runOnTTY(answers string, args ...string) (int, string) {

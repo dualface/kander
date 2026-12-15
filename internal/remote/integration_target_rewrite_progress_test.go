@@ -14,6 +14,7 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/integrationaction"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclient"
 	"github.com/dualface/kander/v2/internal/statemachine/integrationclientguards"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 type recordedKernels struct {
@@ -32,23 +33,15 @@ func attachRefinementObserver(t *testing.T, s *remote.Session) *recordedKernels 
 			rec.mu.Lock()
 			rec.clients = append(rec.clients, tr)
 			rec.mu.Unlock()
-			if tr.Accepted && tr.Actual != tr.Expected {
-				t.Errorf("IntegrationClient refinement mismatch on %T: actual %+v != expected %+v", tr.Event, tr.Actual, tr.Expected)
-			}
-			if !tr.Accepted && tr.Actual != tr.Before {
-				t.Errorf("IntegrationClient refused %T mutated projection: actual %+v != before %+v", tr.Event, tr.Actual, tr.Before)
-			}
+			testassert.CheckFalse(t, tr.Accepted && tr.Actual != tr.Expected, "IntegrationClient refinement mismatch on %T: actual %+v != expected %+v", tr.Event, tr.Actual, tr.Expected)
+			testassert.CheckFalse(t, !tr.Accepted && tr.Actual != tr.Before, "IntegrationClient refused %T mutated projection: actual %+v != before %+v", tr.Event, tr.Actual, tr.Before)
 		},
 		func(tr remote.IntegrationActionTrace) {
 			rec.mu.Lock()
 			rec.actions = append(rec.actions, tr)
 			rec.mu.Unlock()
-			if tr.Accepted && tr.Actual != tr.Expected {
-				t.Errorf("IntegrationAction(%s) refinement mismatch on %T: actual %+v != expected %+v", tr.Action, tr.Event, tr.Actual, tr.Expected)
-			}
-			if !tr.Accepted && tr.Actual != tr.Before {
-				t.Errorf("IntegrationAction(%s) refused %T mutated projection: actual %+v != before %+v", tr.Action, tr.Event, tr.Actual, tr.Before)
-			}
+			testassert.CheckFalse(t, tr.Accepted && tr.Actual != tr.Expected, "IntegrationAction(%s) refinement mismatch on %T: actual %+v != expected %+v", tr.Action, tr.Event, tr.Actual, tr.Expected)
+			testassert.CheckFalse(t, !tr.Accepted && tr.Actual != tr.Before, "IntegrationAction(%s) refused %T mutated projection: actual %+v != before %+v", tr.Action, tr.Event, tr.Actual, tr.Before)
 		},
 		func(tr remote.IntegrationGuardTrace) {
 			rec.mu.Lock()
@@ -130,50 +123,33 @@ func TestIntegrationTargetRewriteMultiStageConvergence(t *testing.T) {
 
 	options := f.options("multi-stage-rewrites")
 	result, err := f.a.Integrate(t.Context(), f.first, options)
-	if err != nil {
-		t.Fatalf("multi-stage target rewrite must converge: %v", err)
-	}
+	testassert.NoErr(t, err, "multi-stage target rewrite must converge")
 	final := f.targetHead()
-	if result.Phase != "integrated" || result.ObservedTarget != final {
-		t.Fatalf("unexpected receipt: %+v (head %s)", result, final)
-	}
+	testassert.False(t, result.Phase != "integrated" || result.ObservedTarget != final, "unexpected receipt: %+v (head %s)", result, final)
 	// Verify every foreign file and the reviewed work.txt are present in final head.
 	for _, file := range []string{"first.txt", "stage-prep.txt", "stage-cas.txt", "stage-confirm.txt", "work.txt"} {
-		if deliveryGit(t, f.first, "show", final+":"+file) == "" {
-			t.Fatalf("final target %s lost file %s", final, file)
-		}
+		testassert.NotEq(t, deliveryGit(t, f.first, "show", final+":"+file), "", "final target")
 	}
-	// Verify original foreign commit and reviewed commit are both ancestors of final head.
-	if deliveryGit(t, f.first, "merge-base", "--is-ancestor", foreign1, final) != "" {
-		t.Fatalf("foreign1 %s is not ancestor of %s", foreign1, final)
-	}
-	if refs := f.privateRefs(); refs != "" {
-		t.Fatalf("residual private auto-merge refs: %s", refs)
-	}
-	if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+	testassert.
+		// Verify original foreign commit and reviewed commit are both ancestors of final head.
+		Eq(t, deliveryGit(t, f.first, "merge-base", "--is-ancestor", foreign1, final), "", "foreign1")
+	testassert.Eq(t, f.privateRefs(), "", "residual private auto-merge refs")
+	testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 		_, ok := tr.Event.(integrationclient.PrepTargetMoved)
 		return ok && tr.Accepted
-	}) {
-		t.Fatal("expected PrepTargetMoved client kernel step")
-	}
-	if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+	}), "expected PrepTargetMoved client kernel step")
+	testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 		_, ok := tr.Event.(integrationclientguards.PostPushCheck)
 		return ok && tr.Next.PostPush == integrationclientguards.PushResultRotateMoved
-	}) {
-		t.Fatal("expected PostPushCheck -> PushResultRotateMoved guard step")
-	}
-	if !rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
+	}), "expected PostPushCheck -> PushResultRotateMoved guard step")
+	testassert.True(t, rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
 		_, ok := tr.Event.(integrationaction.ObserveConfirmMove)
 		return ok && tr.Accepted
-	}) {
-		t.Fatal("expected ObserveConfirmMove action kernel step")
-	}
-	if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+	}), "expected ObserveConfirmMove action kernel step")
+	testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 		_, ok := tr.Event.(integrationclient.CleanupDone)
 		return ok && tr.Accepted && tr.Actual.Op == integrationclient.OpPhaseCleaned
-	}) {
-		t.Fatal("expected CleanupDone -> OpPhaseCleaned client kernel step")
-	}
+	}), "expected CleanupDone -> OpPhaseCleaned client kernel step")
 	f.complete(result)
 }
 
@@ -199,35 +175,23 @@ func TestIntegrationAutoMergeCarryAndAdoptAcrossAllTriggers(t *testing.T) {
 					t.Error(err)
 					return 0
 				}
-				if _, err := f.a.Project.PutDocument(t.Context(), "", f.task.TaskID, api.Document{
-					Path: "report.md", Text: "scope bumped once", ExpectedRevision: cur.Revision,
-				}, f.credential.Claim()); err != nil {
-					t.Error(err)
-				}
+				testassert.CheckNoErr(t, testassert.ErrOf(f.a.Project.PutDocument(t.Context(), "", f.task.TaskID, api.Document{Path: "report.md", Text: "scope bumped once", ExpectedRevision: cur.Revision}, f.credential.Claim())))
 			}
 			return 0
 		})
 		options := f.options("adopt-scope-invalid")
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		attempts := f.attempts(options.OperationID)
-		if len(attempts) != 2 || attempts[0].RetiredFor != "scope_invalid" {
-			t.Fatalf("expected 2 attempts with scope_invalid retirement: %+v", attempts)
-		}
+		testassert.False(t, len(attempts) != 2 || attempts[0].RetiredFor != "scope_invalid", "expected 2 attempts with scope_invalid retirement: %+v", attempts)
 		if attempts[1].Request.ViaCommit != attempts[0].Request.ViaCommit || result.Request.ViaCommit != attempts[0].Request.ViaCommit {
 			t.Fatalf("expected exact merge commit adoption: first=%s second=%s", attempts[0].Request.ViaCommit, attempts[1].Request.ViaCommit)
 		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			p, ok := tr.Event.(integrationclient.Prepare)
 			return ok && p.AdoptCarried && tr.Accepted
-		}) {
-			t.Fatal("expected Prepare{AdoptCarried:true} transition")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		}), "expected Prepare{AdoptCarried:true} transition")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 
@@ -251,38 +215,26 @@ func TestIntegrationAutoMergeCarryAndAdoptAcrossAllTriggers(t *testing.T) {
 			return false
 		}
 		options := f.options("adopt-initial-claim-fail")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("injected claim conflict must fail first invocation")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "injected claim conflict must fail first invocation")
 		first := f.attempts(options.OperationID)
-		if len(first) != 1 || !first[0].Request.ViaAutoMerge {
-			t.Fatalf("expected 1 failed auto-merge attempt: %+v", first)
-		}
+		testassert.False(t, len(first) != 1 || !first[0].Request.ViaAutoMerge, "expected 1 failed auto-merge attempt: %+v", first)
 		t.Setenv("GIT_COMMITTER_DATE", "2031-01-01T00:00:00Z")
 		t.Setenv("GIT_AUTHOR_DATE", "2031-01-01T00:00:00Z")
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart after claim(false) must adopt and converge: %v", err)
-		}
+		testassert.NoErr(t, err, "restart after claim(false) must adopt and converge")
 		attempts := f.attempts(options.OperationID)
 		if len(attempts) != 2 || attempts[1].Request.ViaCommit != first[0].Request.ViaCommit {
 			t.Fatalf("expected exact adoption after claim(false): first=%s attempts=%+v", first[0].Request.ViaCommit, attempts)
 		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			c, ok := tr.Event.(integrationclient.Claim)
 			return ok && !c.Ok && tr.Accepted && tr.Actual.MergeRef == integrationclient.MergeRefStateCarried
-		}) {
-			t.Fatal("expected Claim{Ok:false} -> MergeRefStateCarried")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		}), "expected Claim{Ok:false} -> MergeRefStateCarried")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			p, ok := tr.Event.(integrationclient.Prepare)
 			return ok && p.AdoptCarried && tr.Accepted
-		}) {
-			t.Fatal("expected Prepare{AdoptCarried:true} on restart")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		}), "expected Prepare{AdoptCarried:true} on restart")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 
@@ -295,13 +247,9 @@ func TestIntegrationAutoMergeCarryAndAdoptAcrossAllTriggers(t *testing.T) {
 		// First invocation succeeds at ClaimIntegration (Claimed=true) then fails at action:pushing (503).
 		f.interruptBeforePush()
 		options := f.options("adopt-replayed-claim-fail")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected first invocation to fail at pushing")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected first invocation to fail at pushing")
 		first := f.attempts(options.OperationID)
-		if len(first) != 1 || !first[0].Request.ViaAutoMerge {
-			t.Fatalf("expected 1 claimed auto-merge attempt: %+v", first)
-		}
+		testassert.False(t, len(first) != 1 || !first[0].Request.ViaAutoMerge, "expected 1 claimed auto-merge attempt: %+v", first)
 
 		// Second invocation sees a known 409 on the replayed ClaimIntegration (Claim(false) from Claimed).
 		targetClaim := "/" + api.IntegrationID("refs/heads/v2") + "/claim"
@@ -316,28 +264,20 @@ func TestIntegrationAutoMergeCarryAndAdoptAcrossAllTriggers(t *testing.T) {
 			}
 			return false
 		}
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected replayed claim conflict to fail second invocation")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected replayed claim conflict to fail second invocation")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			c, ok := tr.Event.(integrationclient.Claim)
 			return ok && !c.Ok && tr.Before.Attempt == integrationclient.AttemptPhaseClaimed && tr.Actual.MergeRef == integrationclient.MergeRefStateCarried
-		}) {
-			t.Fatal("expected Claim{Ok:false} from AttemptPhaseClaimed -> MergeRefStateCarried")
-		}
+		}), "expected Claim{Ok:false} from AttemptPhaseClaimed -> MergeRefStateCarried")
 
 		// Release the old server lease externally or let a fresh claim succeed after expiry/release:
 		// release the server lease cleanly via the server endpoint using the first attempt's credential.
 		creds, err := remote.Credentials(f.a.Home)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		for _, cred := range creds {
 			if cred.ResourceKind == "integration" && cred.ExecutionID == first[0].Request.ExecutionID {
 				obs, err := f.a.Project.IntegrationObservation(t.Context(), cred.TaskID)
-				if err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
 				if obs.Integration != nil {
 					_, err = f.a.Project.IntegrationAction(t.Context(), "test-rel-key", cred.TaskID, api.IntegrationCommand{
 						Action:            "release",
@@ -346,9 +286,7 @@ func TestIntegrationAutoMergeCarryAndAdoptAcrossAllTriggers(t *testing.T) {
 						ObservedTarget:    f.targetHead(),
 						Decision:          "release after replayed claim conflict test",
 					}, *cred.Claim())
-					if err != nil {
-						t.Fatal(err)
-					}
+					testassert.NoErr(t, err)
 				}
 			}
 		}
@@ -357,16 +295,12 @@ func TestIntegrationAutoMergeCarryAndAdoptAcrossAllTriggers(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_DATE", "2031-01-01T00:00:00Z")
 		t.Setenv("GIT_AUTHOR_DATE", "2031-01-01T00:00:00Z")
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("third invocation must adopt and converge: %v", err)
-		}
+		testassert.NoErr(t, err, "third invocation must adopt and converge")
 		attempts := f.attempts(options.OperationID)
 		if len(attempts) != 2 || attempts[1].Request.ViaCommit != first[0].Request.ViaCommit {
 			t.Fatalf("expected exact merge commit adoption: first=%s attempts=%+v", first[0].Request.ViaCommit, attempts)
 		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 }
@@ -400,30 +334,20 @@ func TestIntegrationReleaseCrashReplayAndKnownFailureRecovery(t *testing.T) {
 			return 0
 		})
 		options := f.options("mid-release-active")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("injected 503 on action:release must fail first invocation")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "injected 503 on action:release must fail first invocation")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			_, ok := tr.Event.(integrationclient.StartRelease)
 			return ok && tr.Accepted && tr.Actual.Releasing
-		}) {
-			t.Fatal("expected StartRelease -> Releasing=true")
-		}
-		if !rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
+		}), "expected StartRelease -> Releasing=true")
+		testassert.True(t, rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
 			_, ok := tr.Event.(integrationaction.SendUncertain)
 			return ok && tr.Action == "release" && tr.Accepted
-		}) {
-			t.Fatal("expected SendUncertain on release action")
-		}
+		}), "expected SendUncertain on release action")
 
 		// Restart with healthy network: finishes staged release, retires, and converges.
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart after mid-release transport failure must converge: %v", err)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		testassert.NoErr(t, err, "restart after mid-release transport failure must converge")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 
@@ -435,9 +359,7 @@ func TestIntegrationReleaseCrashReplayAndKnownFailureRecovery(t *testing.T) {
 		// known 409 conflict on action:release so ReleaseFailed fires.
 		f.interruptBeforePush()
 		options := f.options("release-known-fail")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected push intent interruption")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected push intent interruption")
 		f.dropIntegrationCredentials()
 
 		targetAction := "/" + api.IntegrationID("refs/heads/v2")
@@ -452,31 +374,21 @@ func TestIntegrationReleaseCrashReplayAndKnownFailureRecovery(t *testing.T) {
 			}
 			return false
 		}
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("injected 409 on release must fail invocation")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "injected 409 on release must fail invocation")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			_, ok := tr.Event.(integrationclient.ReleaseFailed)
 			return ok && tr.Accepted && !tr.Actual.Releasing && tr.Actual.Attempt == integrationclient.AttemptPhaseClaimed
-		}) {
-			t.Fatal("expected ReleaseFailed clearing Releasing while preserving AttemptPhaseClaimed")
-		}
-		if !rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
+		}), "expected ReleaseFailed clearing Releasing while preserving AttemptPhaseClaimed")
+		testassert.True(t, rec.hasActionEvent(func(tr remote.IntegrationActionTrace) bool {
 			_, ok := tr.Event.(integrationaction.SendKnownFailure)
 			return ok && tr.Action == "release" && tr.Accepted
-		}) {
-			t.Fatal("expected SendKnownFailure on release action")
-		}
+		}), "expected SendKnownFailure on release action")
 
 		// Clear fault and restart: re-stages release cleanly, retires, adopts merge, and converges.
 		f.intercept = nil
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart after ReleaseFailed must converge: %v", err)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		testassert.NoErr(t, err, "restart after ReleaseFailed must converge")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 
@@ -490,9 +402,7 @@ func TestIntegrationReleaseCrashReplayAndKnownFailureRecovery(t *testing.T) {
 		// second invocation rotates via identity_changed (carry-eligible!).
 		f.interruptBeforePush()
 		options := f.options("mid-release-lost-resp")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected push intent interruption")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected push intent interruption")
 		firstCommit := f.attempts(options.OperationID)[0].Request.ViaCommit
 		f.dropIntegrationCredentials()
 
@@ -511,9 +421,7 @@ func TestIntegrationReleaseCrashReplayAndKnownFailureRecovery(t *testing.T) {
 			}
 			return false
 		}
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("dropped release response must fail second invocation")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "dropped release response must fail second invocation")
 
 		// Third invocation sees ClaimReleased + pending release call ->
 		// LeaseRouteReplayReleaseThenRetire -> retires with claim_ended -> adopts exact merge commit!
@@ -521,21 +429,13 @@ func TestIntegrationReleaseCrashReplayAndKnownFailureRecovery(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_DATE", "2031-01-01T00:00:00Z")
 		t.Setenv("GIT_AUTHOR_DATE", "2031-01-01T00:00:00Z")
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("third invocation must replay release, adopt merge, and converge: %v", err)
-		}
-		if result.Request.ViaCommit != firstCommit {
-			t.Fatalf("expected exact merge adoption %s, got %s", firstCommit, result.Request.ViaCommit)
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.NoErr(t, err, "third invocation must replay release, adopt merge, and converge")
+		testassert.Eq(t, result.Request.ViaCommit, firstCommit, "expected exact merge adoption")
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			lr, ok := tr.Event.(integrationclientguards.ServerLeaseRoute)
 			return ok && lr.StatusReleased && lr.HasReleaseCall && !lr.ReleaseCallFailed && tr.Next.Lease == integrationclientguards.LeaseRouteReplayReleaseThenRetire
-		}) {
-			t.Fatal("expected ServerLeaseRoute -> LeaseRouteReplayReleaseThenRetire")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		}), "expected ServerLeaseRoute -> LeaseRouteReplayReleaseThenRetire")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 
@@ -551,38 +451,22 @@ exec "$KANDER_TEST_REAL_GIT" "$@"
 `)
 		t.Setenv("KANDER_TEST_CLEANUP_FAIL_ONCE", filepath.Join(f.root, "cleanup-fail-once"))
 		result1, err := f.a.Integrate(t.Context(), f.first, options)
-		if err == nil {
-			t.Fatal("injected cleanup failure must return error")
-		}
-		if result1.Phase != "integrated" {
-			t.Fatalf("confirmed result must already be integrated: %+v", result1)
-		}
-		if refs := f.privateRefs(); refs == "" {
-			t.Fatal("expected private auto-merge ref to remain after failed cleanup")
-		}
+		testassert.Err(t, err, "injected cleanup failure must return error")
+		testassert.Eq(t, result1.Phase, "integrated", "confirmed result must already be integrated")
+		testassert.NotEq(t, f.privateRefs(), "", "expected private auto-merge ref to remain after failed cleanup")
 		// Replay finishes cleanup via JournalRouteReturnResult -> CleanupDone with zero new server mutations.
 		result2, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("replay cleanup must succeed: %v", err)
-		}
-		if result2.Request.ExecutionID != result1.Request.ExecutionID {
-			t.Fatalf("replay returned different execution: %s vs %s", result2.Request.ExecutionID, result1.Request.ExecutionID)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs after replay cleanup: %s", refs)
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.NoErr(t, err, "replay cleanup must succeed")
+		testassert.Eq(t, result2.Request.ExecutionID, result1.Request.ExecutionID, "replay returned different execution")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs after replay cleanup")
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			jr, ok := tr.Event.(integrationclientguards.ResumeJournalGuard)
 			return ok && !jr.Fresh && jr.HasResult && tr.Next.Journal == integrationclientguards.JournalRouteReturnResult
-		}) {
-			t.Fatal("expected ResumeJournalGuard -> JournalRouteReturnResult")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		}), "expected ResumeJournalGuard -> JournalRouteReturnResult")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			_, ok := tr.Event.(integrationclient.CleanupDone)
 			return ok && tr.Accepted && tr.Actual.Op == integrationclient.OpPhaseCleaned
-		}) {
-			t.Fatal("expected CleanupDone on replay")
-		}
+		}), "expected CleanupDone on replay")
 		f.complete(result2)
 	})
 }
@@ -616,34 +500,21 @@ func TestIntegrationPassExhaustionAndAutoMergeLostRefinement(t *testing.T) {
 		})
 
 		options := f.options("exhaust-then-converge")
-		_, err := f.a.Integrate(t.Context(), f.first, options)
-		if err == nil || !strings.Contains(err.Error(), "operation ID") {
-			t.Fatalf("expected remote.integration_target_moving after 3 passes, got %v", err)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("exhausted invocation left private refs: %s", refs)
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.ErrContains(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "operation ID", "expected remote.integration_target_moving after 3 passes,")
+		testassert.Eq(t, f.privateRefs(), "", "exhausted invocation left private refs")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			return integrationclient.ExhaustedByMove(tr.Actual, integrationclient.Params{MaxAttempts: 32, MaxPasses: 3})
-		}) {
-			t.Fatal("expected ExhaustedByMove=true at pass 3")
-		}
+		}), "expected ExhaustedByMove=true at pass 3")
 
 		// Stabilize target and retry with the same OperationID.
 		enabled = false
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("same-OperationID restart must converge: %v", err)
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		testassert.NoErr(t, err, "same-OperationID restart must converge")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			_, ok := tr.Event.(integrationclient.NewInvocation)
 			return ok && tr.Accepted && tr.Actual.Passes == 0
-		}) {
-			t.Fatal("expected NewInvocation resetting Passes to 0")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs after convergence: %s", refs)
-		}
+		}), "expected NewInvocation resetting Passes to 0")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs after convergence")
 		f.complete(result)
 	})
 
@@ -652,37 +523,25 @@ func TestIntegrationPassExhaustionAndAutoMergeLostRefinement(t *testing.T) {
 		rec := attachRefinementObserver(t, f.a)
 		f.interruptBeforePush()
 		options := f.options("auto-merge-lost-refines")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected push intent interruption")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected push intent interruption")
 		first := f.attempts(options.OperationID)[0]
 		deliveryGit(t, f.first, "update-ref", "-d", "refs/kander/auto-merge/"+first.Request.ExecutionID)
 
 		result, err := f.a.Integrate(t.Context(), f.first, options)
-		if err != nil {
-			t.Fatalf("restart after auto_merge_lost must re-merge and converge: %v", err)
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.NoErr(t, err, "restart after auto_merge_lost must re-merge and converge")
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			am, ok := tr.Event.(integrationclientguards.AutoMergeRetire)
 			return ok && am.AutoMerge && !am.Kept && tr.Next.Retire == integrationclientguards.RetireReasonAutoMergeLost
-		}) {
-			t.Fatal("expected AutoMergeRetire -> RetireReasonAutoMergeLost")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		}), "expected AutoMergeRetire -> RetireReasonAutoMergeLost")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			r, ok := tr.Event.(integrationclient.Retire)
 			return ok && !r.Carry && !r.Moved && tr.Accepted && tr.Actual.MergeRef == integrationclient.MergeRefStateAbsent
-		}) {
-			t.Fatal("expected Retire{Carry:false, Moved:false} -> MergeRefStateAbsent")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		}), "expected Retire{Carry:false, Moved:false} -> MergeRefStateAbsent")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			p, ok := tr.Event.(integrationclient.Prepare)
 			return ok && p.AutoMerge && !p.AdoptCarried && tr.Accepted && tr.Before.MergeRef == integrationclient.MergeRefStateAbsent
-		}) {
-			t.Fatal("expected fresh Prepare{AutoMerge:true, AdoptCarried:false} after auto_merge_lost")
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("residual private refs: %s", refs)
-		}
+		}), "expected fresh Prepare{AutoMerge:true, AdoptCarried:false} after auto_merge_lost")
+		testassert.Eq(t, f.privateRefs(), "", "residual private refs")
 		f.complete(result)
 	})
 }
@@ -710,21 +569,14 @@ func TestIntegrationNegativeControls(t *testing.T) {
 			}
 			return 0
 		})
-		_, err := f.a.Integrate(t.Context(), f.first, f.options("confirm-obs-exhausted"))
-		if err == nil || !strings.Contains(err.Error(), "unresolved") {
-			t.Fatalf("3 consecutive confirm moves must fail with recovery_required: %v", err)
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.ErrContains(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, f.options("confirm-obs-exhausted"))), "unresolved", "3 consecutive confirm moves must fail with recovery_required")
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			co, ok := tr.Event.(integrationclientguards.ConfirmObserve)
 			return ok && co.Contains && co.ExecMatch && !co.TargetSame && co.LastTry && tr.Next.ObserveResult == integrationclientguards.ObserveOutcomeRecoveryRequired
-		}) {
-			t.Fatal("expected ConfirmObserve with LastTry=true -> ObserveOutcomeRecoveryRequired")
-		}
+		}), "expected ConfirmObserve with LastTry=true -> ObserveOutcomeRecoveryRequired")
 		// Server must NOT have entered integrated phase.
 		shown, err := f.b.Project.Integration(t.Context(), api.IntegrationID("refs/heads/v2"))
-		if err != nil || shown.Phase == "integrated" {
-			t.Fatalf("exhausted confirm must never fabricate integrated receipt: %+v %v", shown, err)
-		}
+		testassert.False(t, err != nil || shown.Phase == "integrated", "exhausted confirm must never fabricate integrated receipt: %+v %v", shown, err)
 	})
 
 	t.Run("server ClaimReleased without non-failed release action returns recovery_required", func(t *testing.T) {
@@ -732,51 +584,31 @@ func TestIntegrationNegativeControls(t *testing.T) {
 		rec := attachRefinementObserver(t, f.a)
 		f.interruptBeforePush()
 		options := f.options("released-without-action")
-		if _, err := f.a.Integrate(t.Context(), f.first, options); err == nil {
-			t.Fatal("expected push intent interruption")
-		}
+		testassert.Err(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, options)), "expected push intent interruption")
 		first := f.attempts(options.OperationID)[0]
 
 		// Externally release the server lease so server reports ClaimReleased while
 		// the client journal has NO "release" action call recorded.
 		creds, err := remote.Credentials(f.a.Home)
-		if err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, err)
 		released := false
 		for _, cred := range creds {
 			if cred.ResourceKind == "integration" && cred.ExecutionID == first.Request.ExecutionID {
 				obs, err := f.a.Project.IntegrationObservation(t.Context(), cred.TaskID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := f.a.Project.IntegrationAction(t.Context(), "ext-rel-key", cred.TaskID, api.IntegrationCommand{
-					Action:            "release",
-					ExpectedRevision:  obs.Integration.Revision,
-					ObservationTicket: obs.Ticket,
-					ObservedTarget:    f.targetHead(),
-					Decision:          "external release without client journal action",
-				}, *cred.Claim()); err != nil {
-					t.Fatal(err)
-				}
+				testassert.NoErr(t, err)
+				testassert.NoErr(t, testassert.ErrOf(f.a.Project.IntegrationAction(t.Context(), "ext-rel-key", cred.TaskID, api.IntegrationCommand{Action: "release", ExpectedRevision: obs.Integration.Revision, ObservationTicket: obs.Ticket, ObservedTarget: f.targetHead(), Decision: "external release without client journal action"}, *cred.Claim())))
 				released = true
 			}
 		}
-		if !released {
-			t.Fatal("did not find integration credential to release")
-		}
+		testassert.True(t, released, "did not find integration credential to release")
 
 		// Restarting without a recorded non-failed "release" action must fail closed.
 		_, err = f.a.Integrate(t.Context(), f.first, options)
-		if err == nil || !strings.Contains(err.Error(), "unresolved") {
-			t.Fatalf("ClaimReleased without release action call must fail with recovery_required: %v", err)
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.ErrContains(t, err, "unresolved", "ClaimReleased without release action call must fail with recovery_required")
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			lr, ok := tr.Event.(integrationclientguards.ServerLeaseRoute)
 			return ok && lr.StatusReleased && !lr.HasReleaseCall && tr.Next.Lease == integrationclientguards.LeaseRouteRecoveryRequired
-		}) {
-			t.Fatal("expected ServerLeaseRoute -> LeaseRouteRecoveryRequired")
-		}
+		}), "expected ServerLeaseRoute -> LeaseRouteRecoveryRequired")
 	})
 
 	t.Run("content conflict classifies conflict with zero claim and zero private refs", func(t *testing.T) {
@@ -785,30 +617,18 @@ func TestIntegrationNegativeControls(t *testing.T) {
 		rec := attachRefinementObserver(t, f.a)
 		deliveryGit(t, f.second, "fetch", "-q", "origin")
 		deliveryGit(t, f.second, "checkout", "-q", "-B", "conflict", "origin/v2")
-		if err := os.WriteFile(filepath.Join(f.second, "work.txt"), []byte("conflicting edit\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		testassert.NoErr(t, os.WriteFile(filepath.Join(f.second, "work.txt"), []byte("conflicting edit\n"), 0o600))
 		deliveryGit(t, f.second, "commit", "-am", "Conflicting foreign commit")
 		deliveryGit(t, f.second, "push", "origin", "HEAD:refs/heads/v2")
 		foreign := f.targetHead()
-
-		_, err := f.a.Integrate(t.Context(), f.first, f.options("nc-conflict"))
-		if err == nil || !strings.Contains(err.Error(), "work.txt") {
-			t.Fatalf("expected conflict error naming work.txt: %v", err)
-		}
+		testassert.ErrContains(t, testassert.ErrOf(f.a.Integrate(t.Context(), f.first, f.options("nc-conflict"))), "work.txt", "expected conflict error naming work.txt")
 		f.noClaim()
-		if got := f.targetHead(); got != foreign {
-			t.Fatalf("conflict mutated target: got %s want %s", got, foreign)
-		}
-		if refs := f.privateRefs(); refs != "" {
-			t.Fatalf("conflict left private refs behind: %s", refs)
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.Eq(t, f.targetHead(), foreign, "conflict mutated target:")
+		testassert.Eq(t, f.privateRefs(), "", "conflict left private refs behind")
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			_, ok := tr.Event.(integrationclientguards.MergeTreeClassify)
 			return ok && tr.Next.MergeResult == integrationclientguards.MergeOutcomeConflict
-		}) {
-			t.Fatal("expected MergeTreeClassify -> MergeOutcomeConflict")
-		}
+		}), "expected MergeTreeClassify -> MergeOutcomeConflict")
 	})
 
 	t.Run("normalized patch replay after target advance refines kernels with zero push", func(t *testing.T) {
@@ -819,24 +639,16 @@ func TestIntegrationNegativeControls(t *testing.T) {
 		deliveryGit(t, f.second, "push", "origin", "HEAD:refs/heads/v2")
 
 		result, err := f.a.Integrate(t.Context(), f.first, f.options("nc-replay-refines"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.Request.Containment != api.IntegrationReplayed || !result.Request.AlreadyContained || f.targetHead() != laterForeign {
-			t.Fatalf("unexpected replay result: %+v", result)
-		}
-		if !rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
+		testassert.NoErr(t, err)
+		testassert.False(t, result.Request.Containment != api.IntegrationReplayed || !result.Request.AlreadyContained || f.targetHead() != laterForeign, "unexpected replay result: %+v", result)
+		testassert.True(t, rec.hasGuardEvent(func(tr remote.IntegrationGuardTrace) bool {
 			_, ok := tr.Event.(integrationclientguards.ReplayRangeOk)
 			return ok && tr.Accepted
-		}) {
-			t.Fatal("expected accepted ReplayRangeOk guard")
-		}
-		if !rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
+		}), "expected accepted ReplayRangeOk guard")
+		testassert.True(t, rec.hasClientEvent(func(tr remote.IntegrationClientTrace) bool {
 			p, ok := tr.Event.(integrationclient.Prepare)
 			return ok && p.Contained && !p.AutoMerge && tr.Accepted
-		}) {
-			t.Fatal("expected Prepare{Contained:true, AutoMerge:false}")
-		}
+		}), "expected Prepare{Contained:true, AutoMerge:false}")
 		f.complete(result)
 	})
 }

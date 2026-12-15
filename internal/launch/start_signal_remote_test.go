@@ -22,6 +22,7 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal"
+	"github.com/dualface/kander/v2/internal/testassert"
 )
 
 // signalBackend is the fake tmux under a name of its own. It records the container calls and
@@ -43,9 +44,7 @@ type signalBackend struct {
 func registerSignalBackend(t *testing.T, caps terminal.Capabilities) *signalBackend {
 	t.Helper()
 	tmux, ok := terminal.Lookup("tmux")
-	if !ok {
-		t.Fatal("tmux backend is not registered")
-	}
+	testassert.True(t, ok, "tmux backend is not registered")
 	// The registry keeps the first backend of a name, so every run registers its own.
 	b := &signalBackend{capsBackend: capsBackend{Backend: tmux, name: "signal-" + terminal.ProjectKey(t.TempDir()), caps: caps}}
 	terminal.Register(b)
@@ -129,9 +128,7 @@ func parseJSONOutput(t *testing.T, stdout, stderr string) jsonCommandOutput {
 	if text == "" {
 		text = strings.TrimSpace(stdout)
 	}
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		t.Fatalf("output is no JSON object: stdout=%q stderr=%q", stdout, stderr)
-	}
+	testassert.NoErr(t, json.Unmarshal([]byte(text), &out), "output is no JSON object: stdout=%q stderr=%q", stdout, stderr)
 	return out
 }
 
@@ -147,34 +144,26 @@ func startSignalCommand(t *testing.T, task, launcher string, extra ...string) (i
 func startReceipt(t *testing.T, session *remote.Session, task, launcher string) remote.LocalAction {
 	t.Helper()
 	receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{task, remoteLaunchInput{Agent: "claude", Launcher: launcher, TaskID: task}})
-	if err != nil || !found {
-		t.Fatalf("launch receipt: %v %v", found, err)
-	}
+	testassert.False(t, err != nil || !found, "launch receipt: %v %v", found, err)
 	return receipt
 }
 
 func requireCancelled(t *testing.T, code, want int, out jsonCommandOutput) {
 	t.Helper()
-	if code != want || out.Error.Code != "cancelled" {
-		t.Fatalf("exit %d error %+v, want %d cancelled", code, out.Error, want)
-	}
+	testassert.False(t, code != want || out.Error.Code != "cancelled", "exit %d error %+v, want %d cancelled", code, out.Error, want)
 }
 
 func requireCardState(t *testing.T, session *remote.Session, task, state string) api.Task {
 	t.Helper()
 	card, err := session.Project.Show(t.Context(), task)
-	if err != nil || card.State != state {
-		t.Fatalf("card: %+v %v, want state %s", card, err, state)
-	}
+	testassert.False(t, err != nil || card.State != state, "card: %+v %v, want state %s", card, err, state)
 	return card
 }
 
 func requireRecordStatus(t *testing.T, session *remote.Session, task, status string) {
 	t.Helper()
 	record, err := session.Project.ExecutionRecord(t.Context(), task)
-	if err != nil || record.Status != status {
-		t.Fatalf("execution record: %+v %v, want %s", record, err, status)
-	}
+	testassert.False(t, err != nil || record.Status != status, "execution record: %+v %v, want %s", record, err, status)
 }
 
 func signalNotices(notices []command.Notice) (stopping, continuing int) {
@@ -206,25 +195,18 @@ func TestStartSignalBeforeTheClaimLeavesTheCardUnclaimed(t *testing.T) {
 	}
 	code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
 	requireCancelled(t, code, 130, out)
-	if out.Error.Message != config.Text("launchsignal.cancelled_unclaimed", card.TaskID, "SIGINT") {
-		t.Fatalf("message %q", out.Error.Message)
-	}
-	if stopping, _ := signalNotices(out.Notices); stopping != 1 {
-		t.Fatalf("notices %+v", out.Notices)
-	}
+	testassert.Eq(t, out.Error.Message, config.Text("launchsignal.cancelled_unclaimed", card.TaskID, "SIGINT"), "message")
+	stopping, _ := signalNotices(out.Notices)
+	testassert.False(t, stopping != 1, "notices %+v", out.Notices)
 	current := requireCardState(t, session, card.TaskID, "todo")
-	if current.Revision != card.Revision || current.Claim != nil {
-		t.Fatalf("card changed: %+v", current)
-	}
-	if record, err := session.Project.ExecutionRecord(t.Context(), card.TaskID); err != nil || record.ID != "" {
-		t.Fatalf("the server has an execution record: %+v %v", record, err)
-	}
+	testassert.False(t, current.Revision != card.Revision || current.Claim != nil, "card changed: %+v", current)
+	record, err := session.Project.ExecutionRecord(t.Context(), card.TaskID)
+	testassert.False(t, err != nil || record.ID != "", "the server has an execution record: %+v %v", record, err)
 	if registered, _, _ := r.recorded(); !sameSignals(registered, wantLaunchSignals()) {
 		t.Fatalf("registered %v, want %v", registered, wantLaunchSignals())
 	}
-	if created, _, _, _ := b.calls(); len(created) != 0 {
-		t.Fatalf("containers %v", created)
-	}
+	created, _, _, _ := b.calls()
+	testassert.False(t, len(created) != 0, "containers %v", created)
 }
 
 func sameSignals(got, want []os.Signal) bool {
@@ -249,24 +231,16 @@ func TestStartSignalAfterTheClaimRollsBackAndAllowsARetry(t *testing.T) {
 	ensureRemoteWorker = func(string) (string, error) { r.send(t, syscall.SIGTERM); return "", nil }
 	code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
 	requireCancelled(t, code, 143, out)
-	if out.Error.Message != config.Text("launchsignal.cancelled_rolled_back", card.TaskID, "SIGTERM") {
-		t.Fatalf("message %q", out.Error.Message)
-	}
+	testassert.Eq(t, out.Error.Message, config.Text("launchsignal.cancelled_rolled_back", card.TaskID, "SIGTERM"), "message")
 	requireCardState(t, session, card.TaskID, "todo")
 	requireRecordStatus(t, session, card.TaskID, board.ExecutionRolledBack)
-	if _, found, err := session.Credential(card.TaskID); err != nil || found {
-		t.Fatalf("credential kept: %v %v", found, err)
-	}
+	_, found, err := session.Credential(card.TaskID)
+	testassert.False(t, err != nil || found, "credential kept: %v %v", found, err)
 	receipt := startReceipt(t, session, card.TaskID, b.Name())
-	if receipt.Phase != "failed" || receipt.TaskFile == "" {
-		t.Fatalf("receipt %+v", receipt)
-	}
-	if _, err := os.Stat(receipt.TaskFile); !os.IsNotExist(err) {
-		t.Fatalf("task file: %v", err)
-	}
-	if created, _, _, _ := b.calls(); len(created) != 0 {
-		t.Fatalf("containers %v", created)
-	}
+	testassert.False(t, receipt.Phase != "failed" || receipt.TaskFile == "", "receipt %+v", receipt)
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(receipt.TaskFile))), "task file")
+	created, _, _, _ := b.calls()
+	testassert.False(t, len(created) != 0, "containers %v", created)
 
 	ensureRemoteWorker = func(string) (string, error) { return "", nil }
 	if code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name()); code != 0 {
@@ -284,9 +258,7 @@ func TestStartSignalAfterTheClaimWithARefusedRollbackIsNotCancelled(t *testing.T
 	r := stubLaunchSignals(t)
 	ensureRemoteWorker = func(string) (string, error) { r.send(t, os.Interrupt); return "", nil }
 	code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
-	if code != 1 || out.Error.Code == "cancelled" {
-		t.Fatalf("exit %d error %+v", code, out.Error)
-	}
+	testassert.False(t, code != 1 || out.Error.Code == "cancelled", "exit %d error %+v", code, out.Error)
 }
 
 // A signal while the claim request is in flight, whose answer never succeeds, keeps the existing
@@ -319,12 +291,9 @@ func TestStartSignalDuringAnUnansweredClaimIsNotCancelled(t *testing.T) {
 			b := registerSignalBackend(t, unmarkedCaps)
 			r = stubLaunchSignals(t)
 			code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
-			if code == 0 || out.Error.Code == "cancelled" {
-				t.Fatalf("exit %d error %+v", code, out.Error)
-			}
-			if receipt := startReceipt(t, session, card.TaskID, b.Name()); receipt.Phase != "claim-pending" {
-				t.Fatalf("receipt phase %q", receipt.Phase)
-			}
+			testassert.False(t, code == 0 || out.Error.Code == "cancelled", "exit %d error %+v", code, out.Error)
+			receipt := startReceipt(t, session, card.TaskID, b.Name())
+			testassert.False(t, receipt.Phase != "claim-pending", "receipt phase %q", receipt.Phase)
 		})
 	}
 }
@@ -340,12 +309,9 @@ func TestStartSignalBeforeTheAgentCommandClosesTheContainer(t *testing.T) {
 	code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
 	requireCancelled(t, code, 130, out)
 	created, closed, commands, _ := b.calls()
-	if len(created) != 1 || len(closed) != 1 || closed[0] != created[0] || commands != 0 {
-		t.Fatalf("created %v closed %v commands %d", created, closed, commands)
-	}
-	if receipt := startReceipt(t, session, card.TaskID, b.Name()); receipt.AgentCommand != remote.AgentCommandPending {
-		t.Fatalf("agent command %q", receipt.AgentCommand)
-	}
+	testassert.False(t, len(created) != 1 || len(closed) != 1 || closed[0] != created[0] || commands != 0, "created %v closed %v commands %d", created, closed, commands)
+	receipt := startReceipt(t, session, card.TaskID, b.Name())
+	testassert.False(t, receipt.AgentCommand != remote.AgentCommandPending, "agent command %q", receipt.AgentCommand)
 	requireCardState(t, session, card.TaskID, "todo")
 }
 
@@ -363,9 +329,7 @@ func TestStartSignalBeforeThePanePromptClosesTheContainer(t *testing.T) {
 	code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
 	requireCancelled(t, code, 130, out)
 	created, closed, commands, texts := b.calls()
-	if len(created) != 1 || len(closed) != 1 || commands != 1 || len(texts) != 0 {
-		t.Fatalf("created %v closed %v commands %d texts %q", created, closed, commands, texts)
-	}
+	testassert.False(t, len(created) != 1 || len(closed) != 1 || commands != 1 || len(texts) != 0, "created %v closed %v commands %d texts %q", created, closed, commands, texts)
 	requireCardState(t, session, card.TaskID, "todo")
 }
 
@@ -401,12 +365,9 @@ func TestStartSignalInTheRenameWaitStopsWithinOneRound(t *testing.T) {
 	requireCancelled(t, code, 130, out)
 	mu.Lock()
 	defer mu.Unlock()
-	if atSignal < 0 || sleeps > atSignal+1 {
-		t.Fatalf("sleeps %d after the signal at %d", sleeps, atSignal)
-	}
-	if _, closed, _, _ := b.calls(); len(closed) != 1 {
-		t.Fatalf("closed %v", closed)
-	}
+	testassert.False(t, atSignal < 0 || sleeps > atSignal+1, "sleeps %d after the signal at %d", sleeps, atSignal)
+	_, closed, _, _ := b.calls()
+	testassert.False(t, len(closed) != 1, "closed %v", closed)
 	requireCardState(t, session, card.TaskID, "todo")
 }
 
@@ -433,19 +394,14 @@ func TestStartSignalInLaunchAgentKeepsTheLateFailureResults(t *testing.T) {
 					if err == nil {
 						_, err = session.Project.PutDocument(context.Background(), "signal-progress", card.TaskID, api.Document{Path: "progress.md", Text: "executor progress", ExpectedRevision: current.Revision}, credential.Claim())
 					}
-					if err != nil {
-						t.Errorf("progress: %v", err)
-					}
+					testassert.CheckNoErr(t, err, "progress")
 				}
 				r.send(t, os.Interrupt)
 			}
 			code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
-			if code != exitUnresolved || out.Error.Code != "launch_unresolved" {
-				t.Fatalf("exit %d error %+v", code, out.Error)
-			}
-			if _, closed, _, _ := b.calls(); scenario == "evidence" && len(closed) != 0 {
-				t.Fatalf("closed %v", closed)
-			}
+			testassert.False(t, code != exitUnresolved || out.Error.Code != "launch_unresolved", "exit %d error %+v", code, out.Error)
+			_, closed, _, _ := b.calls()
+			testassert.False(t, scenario == "evidence" && len(closed) != 0, "closed %v", closed)
 		})
 	}
 }
@@ -459,17 +415,13 @@ func TestStartSignalAfterTheDeliveryPointFinishesTheStart(t *testing.T) {
 	r := stubLaunchSignals(t)
 	b.onRun = func() { r.send(t, os.Interrupt) }
 	code, out, stdout, stderr := startSignalCommand(t, card.TaskID, b.Name())
-	if code != 0 {
-		t.Fatalf("exit %d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	if stopping, continuing := signalNotices(out.Notices); stopping != 0 || continuing != 1 {
-		t.Fatalf("notices %+v", out.Notices)
-	}
+	testassert.Eq(t, code, 0, "exit %d stdout=%q stderr=%q", code, stdout, stderr)
+	stopping, continuing := signalNotices(out.Notices)
+	testassert.False(t, stopping != 0 || continuing != 1, "notices %+v", out.Notices)
 	requireCardState(t, session, card.TaskID, "working")
 	requireRecordStatus(t, session, card.TaskID, board.ExecutionRunning)
-	if _, closed, _, _ := b.calls(); len(closed) != 0 {
-		t.Fatalf("closed %v", closed)
-	}
+	_, closed, _, _ := b.calls()
+	testassert.False(t, len(closed) != 0, "closed %v", closed)
 }
 
 // The TUI entry installs no signal handling.
@@ -478,12 +430,9 @@ func TestStartRemoteRegistersNoSignal(t *testing.T) {
 	_, _, card, _, _ := remoteLifecycleFixture(t, "signal-tui")
 	b := registerSignalBackend(t, unmarkedCaps)
 	r := stubLaunchSignals(t)
-	if _, err := StartRemote("claude", b.Name(), card.TaskID); err != nil {
-		t.Fatal(err)
-	}
-	if registered, _, _ := r.recorded(); len(registered) != 0 || len(r.installed) != 0 {
-		t.Fatalf("registered %v installed %d", registered, len(r.installed))
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", b.Name(), card.TaskID)))
+	registered, _, _ := r.recorded()
+	testassert.False(t, len(registered) != 0 || len(r.installed) != 0, "registered %v installed %d", registered, len(r.installed))
 }
 
 // A takeover cancelled after the handoff releases its new generation: the claim is lost, the
@@ -492,9 +441,7 @@ func TestTakeoverSignalAfterTheHandoffReleasesTheGeneration(t *testing.T) {
 	skipOnWindows(t)
 	session, card, _ := remoteGitFixture(t, "signal-takeover")
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g1"))
-	if _, err := StartRemote("claude", "tmux", card.TaskID); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("claude", "tmux", card.TaskID)))
 	markRemoteExecutorStopped(t, session, card.TaskID)
 	t.Setenv("KANBAN_LAUNCH_CWD", taskWorktreePath(t, card.TaskID, "g2"))
 	b := registerSignalBackend(t, unmarkedCaps)
@@ -506,25 +453,17 @@ func TestTakeoverSignalAfterTheHandoffReleasesTheGeneration(t *testing.T) {
 	})
 	out := parseJSONOutput(t, stdout, stderr)
 	requireCancelled(t, code, 130, out)
-	if out.Error.Message != config.Text("launchsignal.cancelled_released", card.TaskID, "SIGINT") {
-		t.Fatalf("message %q", out.Error.Message)
-	}
+	testassert.Eq(t, out.Error.Message, config.Text("launchsignal.cancelled_released", card.TaskID, "SIGINT"), "message")
 	current := requireCardState(t, session, card.TaskID, "working")
-	if current.Claim == nil || current.Claim.Status != api.ClaimLost || current.Claim.Generation != 2 {
-		t.Fatalf("claim %+v", current.Claim)
-	}
+	testassert.False(t, current.Claim == nil || current.Claim.Status != api.ClaimLost || current.Claim.Generation != 2, "claim %+v", current.Claim)
 	agent := "claude"
 	input := takeoverInput(card.TaskID, b.Name(), message, &agent, DispatchOptions{Decision: decision}, false)
 	receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{card.TaskID, input})
-	if err != nil || !found || receipt.Phase != "failed" {
-		t.Fatalf("receipt %+v %v %v", receipt, found, err)
-	}
-	if registered, _, _ := r.recorded(); !sameSignals(registered, wantLaunchSignals()) {
-		t.Fatalf("registered %v", registered)
-	}
-	if created, _, _, _ := b.calls(); len(created) != 0 {
-		t.Fatalf("containers %v", created)
-	}
+	testassert.False(t, err != nil || !found || receipt.Phase != "failed", "receipt %+v %v %v", receipt, found, err)
+	registered, _, _ := r.recorded()
+	testassert.True(t, sameSignals(registered, wantLaunchSignals()), "registered %v", registered)
+	created, _, _, _ := b.calls()
+	testassert.False(t, len(created) != 0, "containers %v", created)
 }
 
 // A signal while an implicit native resume queues its new round counts as after the delivery
@@ -542,27 +481,18 @@ func TestNativeResumeSignalWhileQueueingTheRoundFinishes(t *testing.T) {
 	code, stdout, stderr := commandtest.Capture(func() int {
 		return RunResumeRemote([]string{card.TaskID, "--json", "--kind", "sync", "--base", head, "--message", "Sync after a signal"})
 	})
-	if code != 0 {
-		t.Fatalf("exit %d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	testassert.Eq(t, code, 0, "exit %d stdout=%q stderr=%q", code, stdout, stderr)
 	out := parseJSONOutput(t, stdout, stderr)
-	if stopping, continuing := signalNotices(out.Notices); stopping != 0 || continuing != 1 {
-		t.Fatalf("notices %+v", out.Notices)
-	}
+	stopping, continuing := signalNotices(out.Notices)
+	testassert.False(t, stopping != 0 || continuing != 1, "notices %+v", out.Notices)
 	requests, err := session.Project.Requests(t.Context(), card.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	queued := slices.ContainsFunc(requests, func(request api.CollabRequest) bool {
 		return request.Dispatch != nil && request.TargetGeneration == old.Generation+1
 	})
-	if !queued {
-		t.Fatalf("requests %+v", requests)
-	}
+	testassert.True(t, queued, "requests %+v", requests)
 	root, err := session.LocalDataRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	complete := 0
 	for _, data := range receiptFiles(t, root) {
 		var receipt remote.LocalAction
@@ -570,9 +500,7 @@ func TestNativeResumeSignalWhileQueueingTheRoundFinishes(t *testing.T) {
 			complete++
 		}
 	}
-	if complete != 1 {
-		t.Fatalf("complete command receipts: %d", complete)
-	}
+	testassert.Eq(t, complete, 1, "complete command receipts")
 }
 
 // A foreground agent owns SIGINT: the start neither rolls back nor prints a signal message, and
@@ -590,9 +518,7 @@ func TestForegroundStartLeavesSIGINTToTheAgent(t *testing.T) {
 	yes := func() bool { return true }
 	stdinIsTTY, stdoutIsTTY, stderrIsTTY = yes, yes, yes
 	agent := exec.CommandContext(t.Context(), "sleep", "60")
-	if err := agent.Start(); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, agent.Start())
 	t.Cleanup(func() { _ = agent.Process.Kill(); _ = agent.Wait() })
 	exit := make(chan int, 1)
 	started := make(chan struct{})
@@ -628,20 +554,15 @@ func TestForegroundStartLeavesSIGINTToTheAgent(t *testing.T) {
 		defer close(returned)
 		return RunStartRemote([]string{"--agent", "claude", "--launcher", "foreground", card.TaskID})
 	})
-	if code != 0 {
-		t.Fatalf("exit %d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	testassert.Eq(t, code, 0, "exit %d stdout=%q stderr=%q", code, stdout, stderr)
 	for _, name := range []string{"SIGINT", "SIGTERM", "SIGHUP"} {
 		for _, id := range []string{"launchsignal.warning_stopping", "launchsignal.warning_continuing", "launchsignal.cancelled_rolled_back"} {
-			if strings.Contains(stderr, config.Text(id, name)) || strings.Contains(stderr, config.Text(id, card.TaskID, name)) {
-				t.Fatalf("stderr has a signal message: %q", stderr)
-			}
+			testassert.False(t, strings.Contains(stderr, config.Text(id, name)) || strings.Contains(stderr, config.Text(id, card.TaskID, name)), "stderr has a signal message: %q", stderr)
 		}
 	}
 	requireCardState(t, session, card.TaskID, "working")
-	if _, _, exits := r.recorded(); len(exits) != 0 {
-		t.Fatalf("exits %v", exits)
-	}
+	_, _, exits := r.recorded()
+	testassert.False(t, len(exits) != 0, "exits %v", exits)
 }
 
 // A retry whose receipt holds an earlier attempt with a committed claim recovers that attempt
@@ -667,9 +588,8 @@ func TestStartSignalBeforeTheFirstCheckpointKeepsTheReceiptRecovery(t *testing.T
 	if code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name()); code == 0 || out.Error.Code == "cancelled" {
 		t.Fatalf("hidden claim: exit %d error %+v", code, out.Error)
 	}
-	if receipt := startReceipt(t, session, card.TaskID, b.Name()); receipt.Phase != "claim-pending" {
-		t.Fatalf("receipt phase %q", receipt.Phase)
-	}
+	receipt := startReceipt(t, session, card.TaskID, b.Name())
+	testassert.False(t, receipt.Phase != "claim-pending", "receipt phase %q", receipt.Phase)
 	hide.Store(false)
 	stubLaunchSignals(t)
 	install := installLaunchInterrupt
@@ -679,17 +599,10 @@ func TestStartSignalBeforeTheFirstCheckpointKeepsTheReceiptRecovery(t *testing.T
 		return li
 	}
 	code, out, _, _ := startSignalCommand(t, card.TaskID, b.Name())
-	if code == 0 || code == 130 || out.Error.Code == "cancelled" {
-		t.Fatalf("retry: exit %d error %+v", code, out.Error)
-	}
-	if !strings.HasPrefix(out.Error.Message, config.Text("remote.launch_no_executor_reconciled", "")) {
-		t.Fatalf("retry message %q", out.Error.Message)
-	}
+	testassert.False(t, code == 0 || code == 130 || out.Error.Code == "cancelled", "retry: exit %d error %+v", code, out.Error)
+	testassert.True(t, strings.HasPrefix(out.Error.Message, config.Text("remote.launch_no_executor_reconciled", "")), "retry message %q", out.Error.Message)
 	recovered := requireCardState(t, session, card.TaskID, "todo")
-	if recovered.Claim == nil || recovered.Claim.Status != "released" {
-		t.Fatalf("claim %+v", recovered.Claim)
-	}
-	if created, _, _, _ := b.calls(); len(created) != 0 {
-		t.Fatalf("containers %v", created)
-	}
+	testassert.False(t, recovered.Claim == nil || recovered.Claim.Status != "released", "claim %+v", recovered.Claim)
+	created, _, _, _ := b.calls()
+	testassert.False(t, len(created) != 0, "containers %v", created)
 }

@@ -76,9 +76,7 @@ type App struct {
 	RefineIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
 	TriageIssue   func(ctx context.Context, repository issue.Repository, number int, options issue.TriageOptions) (issue.TriageOutcome, error)
 	// PrepareChat resolves the agent and launcher of the chat box; StartChat
-	// starts one card-less session for a typed message. cmd.go binds StartChat
-	// when a board exists. A missing board offers kander init instead of
-	// leaving StartChat nil for the whole process.
+	// starts one card-less session for a typed message.
 	PrepareChat func() (launch.ChatPreview, error)
 	StartChat   func(message string) (launch.ChatResult, error)
 	// ObserveAgents classifies the executing agents of in-flight cards; Run
@@ -86,17 +84,7 @@ type App struct {
 	// the observation.
 	ObserveAgents func(context.Context, []liveness.AgentStatusInput) []liveness.Report
 	agents        agentStatusTracker
-	// missingBoard is set when startup could not locate kanban/. Board-requiring
-	// actions then confirm creating it through InitBoard, the same path as
-	// kander init. AttachBoard rebinds board-backed operations after success.
-	missingBoard     bool
-	boardRoot        string
-	summaries        *board.SummaryIndex
-	BoardInit        *boardInitState
-	boardInitSeq     uint64
-	PreviewBoardInit func() (string, error)
-	InitBoard        func() (string, error)
-	AttachBoard      func(root string)
+	boardRoot     string
 	// While Chat is non-nil the chat box covers the board and owns the input;
 	// chatDraft keeps the text of a closed chat box for the next open.
 	Chat      *chatBox
@@ -276,13 +264,6 @@ func (a *App) View() string {
 	case a.StartConfirmation != nil:
 		box, popup := a.renderStartConfirmation()
 		base = overlay(base, popup, box.X, box.Y, p)
-	case a.BoardInit != nil:
-		if a.Issues != nil {
-			issuesBox, issuesPopup := a.renderIssues()
-			base = overlay(base, issuesPopup, issuesBox.X, issuesBox.Y, p)
-		}
-		box, popup := a.renderBoardInit()
-		base = overlay(base, popup, box.X, box.Y, p)
 	case a.Takeover != nil:
 		if a.Issues != nil {
 			issuesBox, issuesPopup := a.renderIssues()
@@ -308,7 +289,7 @@ func (a *App) View() string {
 		box, popup := a.renderWelcome()
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
-	if a.TaskActions == nil && a.Chat == nil && a.Options == nil && !a.Help && a.StartConfirmation == nil && a.BoardInit == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
+	if a.TaskActions == nil && a.Chat == nil && a.Options == nil && !a.Help && a.StartConfirmation == nil && !a.shouldShowWelcome() && a.startNoticeOverflows(w) {
 		box, popup := a.renderStartPopup([]string{a.startNotice.full})
 		base = overlay(base, popup, box.X, box.Y, p)
 	}
@@ -335,7 +316,6 @@ func newApp(single bool, refresh int, ctx pageContext, getBoard func() (BoardPay
 		CopyFn:          copy,
 		LoadTaskActions: loadTaskActionSource,
 		FocusWindow:     focus.Window,
-		PrepareStart:    prepareTaskStart,
 		StartTask:       runTaskStart,
 		PersistColumns:  persist,
 		Now:             time.Now,
@@ -889,10 +869,6 @@ func (a *App) handleSearchKey(key string) {
 func (a *App) HandleKey(key string) {
 	if a.StartConfirmation != nil {
 		a.handleStartConfirmation(key)
-		return
-	}
-	if a.BoardInit != nil {
-		a.handleBoardInitKey(key)
 		return
 	}
 	if a.Takeover != nil {

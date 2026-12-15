@@ -21,24 +21,23 @@ import (
 	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/terminal/direct"
+	"github.com/dualface/kander/v2/internal/testassert"
+	"github.com/dualface/kander/v2/internal/testkit"
 )
 
 func buildCrossPlatformHelper(t *testing.T, outDir, baseName, source string) string {
 	t.Helper()
 	srcDir := t.TempDir()
 	srcFile := filepath.Join(srcDir, "main.go")
-	if err := os.WriteFile(srcFile, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(srcFile, []byte(source), 0o600))
 	binName := baseName
 	if runtime.GOOS == "windows" {
 		binName += ".exe"
 	}
 	outPath := filepath.Join(outDir, binName)
 	cmd := exec.Command("go", "build", "-o", outPath, srcFile)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build helper: %v\n%s", err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	testassert.False(t, err != nil, "go build helper: %v\n%s", err, out)
 	return outPath
 }
 
@@ -127,9 +126,7 @@ func main() {
 func TestWrapperAllocateAndCursorDeclarativeContract(t *testing.T) {
 	defDir := t.TempDir()
 	scriptsDir := filepath.Join(defDir, "scripts")
-	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(scriptsDir, 0o755))
 	helperBin := buildCrossPlatformHelper(t, scriptsDir, "alloc-helper", wrapperContractHelperSrc)
 	relHelper := "scripts/" + filepath.Base(helperBin)
 
@@ -154,10 +151,7 @@ func TestWrapperAllocateAndCursorDeclarativeContract(t *testing.T) {
 					"--agent", "{agent}",
 					"--dir", "{def_dir}",
 				},
-				Output: &process.OutputSpec{
-					Source: process.SourceStdout,
-					Parse:  process.ParseLastLine,
-				},
+				Output: &process.OutputSpec{Source: process.SourceStdout, Parse: process.ParseLastLine},
 			},
 		},
 	}
@@ -173,66 +167,37 @@ func TestWrapperAllocateAndCursorDeclarativeContract(t *testing.T) {
 		Program:    &process.AgentProgram{Path: helperBin},
 		Definition: &def.Session,
 	})
-	if err != nil {
-		t.Fatalf("allocateAgentSession: %v", err)
-	}
-	if id != "chat-allocated-01" {
-		t.Fatalf("id = %q, want chat-allocated-01", id)
-	}
+	testassert.NoErr(t, err, "allocateAgentSession")
+	testassert.Eq(t, id, "chat-allocated-01", "id")
 
-	raw, err := os.ReadFile(reportFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
+	got := testkit.ReadJSON[struct {
 		CWD  string            `json:"cwd"`
 		Args []string          `json:"args"`
 		Env  map[string]string `json:"env"`
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	}](t, reportFile)
 	wantCWD, _ := filepath.EvalSymlinks(workDir)
 	gotCWD, _ := filepath.EvalSymlinks(got.CWD)
-	if gotCWD != wantCWD {
-		t.Fatalf("helper cwd = %q, want %q", gotCWD, wantCWD)
-	}
+	testassert.Eq(t, gotCWD, wantCWD, "helper cwd")
 	wantArgs := []string{"--cwd", workDir, "--task", "task-42", "--model", "m-large", "--effort", "high", "--agent", "plug", "--dir", defDir}
-	if !slices.Equal(got.Args, wantArgs) {
-		t.Fatalf("helper args = %q, want %q", got.Args, wantArgs)
-	}
-	if got.Env[envKanderAgent] != "plug" ||
-		got.Env[envKanderAgentBin] != helperBin ||
-		got.Env[envKanderLaunchCWD] != workDir ||
-		got.Env[envKanderTaskID] != "task-42" ||
-		got.Env[envKanderLaunchKind] != launchKindOrchestrate {
-		t.Fatalf("helper env = %#v", got.Env)
-	}
+	testassert.True(t, slices.Equal(got.Args, wantArgs), "helper args = %q, want %q", got.Args, wantArgs)
+	testassert.False(t, got.Env[envKanderAgent] != "plug" || got.Env[envKanderAgentBin] != helperBin || got.Env[envKanderLaunchCWD] != workDir || got.Env[envKanderTaskID] != "task-42" || got.Env[envKanderLaunchKind] != launchKindOrchestrate, "helper env = %#v", got.Env)
 
 	// Built-in cursor must now use declarative allocated + last_line without hook:cursor-create-chat.
 	cursorDef := config.AgentFor("cursor")
-	if cursorDef.Session.Mode != "allocated" || cursorDef.Session.Allocate == nil ||
-		!slices.Equal(cursorDef.Session.Allocate.Command, []string{"{path}", "create-chat"}) ||
-		cursorDef.Session.Allocate.Output == nil || cursorDef.Session.Allocate.Output.Parse != process.ParseLastLine {
-		t.Fatalf("cursor session definition = %+v", cursorDef.Session)
-	}
+	testassert.False(t, cursorDef.Session.Mode != "allocated" || cursorDef.Session.Allocate == nil || !slices.Equal(cursorDef.Session.Allocate.Command, []string{"{path}", "create-chat"}) || cursorDef.Session.Allocate.Output == nil || cursorDef.Session.Allocate.Output.Parse != process.ParseLastLine, "cursor session definition = %+v", cursorDef.Session)
 	cursorSess, err := newAgentSessionWithContext(sessionLaunch{
 		AgentName: "cursor",
 		CWD:       workDir,
 		TaskID:    "task-cursor",
 		Program:   &process.AgentProgram{Path: helperBin},
 	}, config.DefaultConfig())
-	if err != nil || cursorSess.Reference != "chat-allocated-01" {
-		t.Fatalf("cursor allocation = %+v, %v", cursorSess, err)
-	}
+	testassert.False(t, err != nil || cursorSess.Reference != "chat-allocated-01", "cursor allocation = %+v, %v", cursorSess, err)
 }
 
 func TestWrapperDiscoveryScriptContractAndPromptFileLifecycle(t *testing.T) {
 	defDir := t.TempDir()
 	scriptsDir := filepath.Join(defDir, "scripts")
-	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(scriptsDir, 0o755))
 	helperBin := buildCrossPlatformHelper(t, scriptsDir, "disc-helper", wrapperContractHelperSrc)
 	relHelper := "scripts/" + filepath.Base(helperBin)
 
@@ -278,81 +243,44 @@ func TestWrapperDiscoveryScriptContractAndPromptFileLifecycle(t *testing.T) {
 
 	// Snapshot phase: KANDER_DISCOVERY_PHASE=snapshot, empty launch_start & prompt_file, --prompt-file dropped.
 	prev, err := provider.Snapshot(l)
-	if err != nil {
-		t.Fatalf("Snapshot: %v", err)
-	}
-	if _, ok := prev["old-session-1"]; !ok || len(prev) != 1 {
-		t.Fatalf("Snapshot = %v", prev)
-	}
-	raw, err := os.ReadFile(reportFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var snapRep struct {
+	testassert.NoErr(t, err, "Snapshot")
+	_, ok := prev["old-session-1"]
+	testassert.False(t, !ok || len(prev) != 1, "Snapshot = %v", prev)
+	raw := []byte(testkit.ReadFile(t, reportFile))
+	snapRep := testkit.UnmarshalJSON[struct {
 		Args []string          `json:"args"`
 		Env  map[string]string `json:"env"`
-	}
-	if err := json.Unmarshal(raw, &snapRep); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(snapRep.Args, []string{"--phase", "snapshot", "--dir", defDir}) {
-		t.Fatalf("snapshot args = %q", snapRep.Args)
-	}
-	if snapRep.Env[envKanderDiscoveryPhase] != "snapshot" || snapRep.Env[envKanderLaunchStart] != "" || snapRep.Env[envKanderPromptFile] != "" {
-		t.Fatalf("snapshot env = %#v", snapRep.Env)
-	}
+	}](t, raw)
+	testassert.True(t, slices.Equal(snapRep.Args, []string{"--phase", "snapshot", "--dir", defDir}), "snapshot args = %q", snapRep.Args)
+	testassert.False(t, snapRep.Env[envKanderDiscoveryPhase] != "snapshot" || snapRep.Env[envKanderLaunchStart] != "" || snapRep.Env[envKanderPromptFile] != "", "snapshot env = %#v", snapRep.Env)
 
 	// Scan phase: creates temp prompt file, passes RFC3339Nano launch_start, cleans up temp prompt file on exit.
 	foundID, err := discoverLaunchSession(provider, l, prev)
-	if err != nil {
-		t.Fatalf("discoverLaunchSession: %v", err)
-	}
-	if foundID != "new-session-2" {
-		t.Fatalf("foundID = %q, want new-session-2", foundID)
-	}
+	testassert.NoErr(t, err, "discoverLaunchSession")
+	testassert.Eq(t, foundID, "new-session-2", "foundID")
 	raw, err = os.ReadFile(reportFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var scanRep struct {
+	testassert.NoErr(t, err)
+	scanRep := testkit.UnmarshalJSON[struct {
 		Args       []string          `json:"args"`
 		Env        map[string]string `json:"env"`
 		PromptText string            `json:"prompt_text"`
-	}
-	if err := json.Unmarshal(raw, &scanRep); err != nil {
-		t.Fatal(err)
-	}
+	}](t, raw)
 	pf := scanRep.Env[envKanderPromptFile]
-	if pf == "" || !strings.HasPrefix(pf, filepath.Join(clientHome, launchPromptsDirName)) {
-		t.Fatalf("KANDER_PROMPT_FILE = %q", pf)
-	}
-	if scanRep.PromptText != l.Prompt {
-		t.Fatalf("prompt file content = %q, want %q", scanRep.PromptText, l.Prompt)
-	}
-	if scanRep.Env[envKanderDiscoveryPhase] != "scan" || scanRep.Env[envKanderLaunchStart] != l.Start.UTC().Format(time.RFC3339Nano) {
-		t.Fatalf("scan env = %#v", scanRep.Env)
-	}
-	if !slices.Equal(scanRep.Args, []string{"--phase", "scan", "--prompt-file", pf, "--dir", defDir}) {
-		t.Fatalf("scan args = %q", scanRep.Args)
-	}
-	// Owned temporary prompt file must be removed after discovery completes.
-	if _, err := os.Stat(pf); !os.IsNotExist(err) {
-		t.Fatalf("discovery temp prompt file %q should be removed after scan", pf)
-	}
+	testassert.False(t, pf == "" || !strings.HasPrefix(pf, filepath.Join(clientHome, launchPromptsDirName)), "KANDER_PROMPT_FILE = %q", pf)
+	testassert.Eq(t, scanRep.PromptText, l.Prompt, "prompt file content")
+	testassert.False(t, scanRep.Env[envKanderDiscoveryPhase] != "scan" || scanRep.Env[envKanderLaunchStart] != l.Start.UTC().Format(time.RFC3339Nano), "scan env = %#v", scanRep.Env)
+	testassert.True(t, slices.Equal(scanRep.Args, []string{"--phase", "scan", "--prompt-file", pf, "--dir", defDir}), "scan args = %q", scanRep.Args)
+	testassert.
+		// Owned temporary prompt file must be removed after discovery completes.
+		True(t, os.IsNotExist(testassert.ErrOf(os.Stat(pf))), "discovery temp prompt file %q should be removed after scan", pf)
 
 	// When PromptFile is already owned by launch, discovery must reuse and preserve it.
 	sharedPF, err := writeLaunchPromptFile(l.Prompt, "shared", clientHome)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer removeLaunchPromptFile(sharedPF)
 	l.PromptFile = sharedPF
-	if _, err := discoverLaunchSession(provider, l, prev); err != nil {
-		t.Fatalf("discoverLaunchSession shared: %v", err)
-	}
-	if _, err := os.Stat(sharedPF); err != nil {
-		t.Fatalf("shared prompt file %q must not be removed by discovery: %v", sharedPF, err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(discoverLaunchSession(provider, l, prev)), "discoverLaunchSession shared")
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(sharedPF)), "shared prompt file %q must not be removed by discovery", sharedPF)
 }
 
 func TestSingleLayerEnvPriorityAcrossLaunchers(t *testing.T) {
@@ -370,25 +298,15 @@ func TestSingleLayerEnvPriorityAcrossLaunchers(t *testing.T) {
 	}
 	prog := process.AgentProgram{Path: "/usr/bin/plug"}
 	layer1 := agentLaunchEnvironment(def, prog, "/work", "task-1", launchKindCard, "sess-1", "m1", "high", "")
-	layer2 := map[string]string{
-		"CLAUDE_CONFIG_DIR":   "/real/claude",
-		remote.EnvExecutionID: "exec-123",
-	}
-	layer3 := map[string]string{
-		remote.EnvExecutionID: "exec-final",
-	}
+	layer2 := map[string]string{"CLAUDE_CONFIG_DIR": "/real/claude", remote.EnvExecutionID: "exec-123"}
+	layer3 := map[string]string{remote.EnvExecutionID: "exec-final"}
 
 	// Direct launcher
 	directInv := process.ProcessInvocation{Argv: []string{"/usr/bin/plug"}}
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer1)
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer2)
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer3)
-	if directInv.Env["CUSTOM_VAR"] != "/share/agents/data" ||
-		directInv.Env[envKanderAgent] != "plug" ||
-		directInv.Env["CLAUDE_CONFIG_DIR"] != "/real/claude" ||
-		directInv.Env[remote.EnvExecutionID] != "exec-final" {
-		t.Fatalf("direct env priority wrong: %#v", directInv.Env)
-	}
+	testassert.False(t, directInv.Env["CUSTOM_VAR"] != "/share/agents/data" || directInv.Env[envKanderAgent] != "plug" || directInv.Env["CLAUDE_CONFIG_DIR"] != "/real/claude" || directInv.Env[remote.EnvExecutionID] != "exec-final", "direct env priority wrong: %#v", directInv.Env)
 
 	// POSIX container: must emit exactly ONE env prefix with highest-priority values.
 	runtimeWindows = func() bool { return false }
@@ -397,25 +315,17 @@ func TestSingleLayerEnvPriorityAcrossLaunchers(t *testing.T) {
 	posixInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, posixInv, layer2)
 	posixInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, posixInv, layer3)
 	line, err := paneCommand(posixInv)
-	if err != nil {
-		t.Fatalf("posix paneCommand: %v", err)
-	}
-	if strings.Count(line, "env ") != 1 || !strings.HasPrefix(line, "env ") {
-		t.Fatalf("POSIX pane command must have exactly one env layer: %q", line)
-	}
+	testassert.NoErr(t, err, "posix paneCommand")
+	testassert.False(t, strings.Count(line, "env ") != 1 || !strings.HasPrefix(line, "env "), "POSIX pane command must have exactly one env layer: %q", line)
 	for _, want := range []string{
 		"CUSTOM_VAR=/share/agents/data",
 		"KANDER_AGENT=plug",
 		"CLAUDE_CONFIG_DIR=/real/claude",
 		"KANDER_EXECUTION_ID=exec-final",
 	} {
-		if !strings.Contains(line, want) {
-			t.Fatalf("POSIX pane command missing %q: %q", want, line)
-		}
+		testassert.Contains(t, line, want, "POSIX pane command missing")
 	}
-	if strings.Contains(line, "spoofed-agent") || strings.Contains(line, "spoofed-config") || strings.Contains(line, "exec-123") {
-		t.Fatalf("POSIX pane command leaked overwritten value: %q", line)
-	}
+	testassert.False(t, strings.Contains(line, "spoofed-agent") || strings.Contains(line, "spoofed-config") || strings.Contains(line, "exec-123"), "POSIX pane command leaked overwritten value: %q", line)
 
 	// Windows PowerShell container
 	runtimeWindows = func() bool { return true }
@@ -424,14 +334,8 @@ func TestSingleLayerEnvPriorityAcrossLaunchers(t *testing.T) {
 	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer2)
 	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer3)
 	psLine, err := paneCommand(winInv)
-	if err != nil {
-		t.Fatalf("windows paneCommand: %v", err)
-	}
-	if !strings.Contains(psLine, "$env:KANDER_AGENT='plug';") ||
-		!strings.Contains(psLine, "$env:KANDER_EXECUTION_ID='exec-final';") ||
-		strings.Contains(psLine, "spoofed-agent") {
-		t.Fatalf("windows pane command wrong: %q", psLine)
-	}
+	testassert.NoErr(t, err, "windows paneCommand")
+	testassert.False(t, !strings.Contains(psLine, "$env:KANDER_AGENT='plug';") || !strings.Contains(psLine, "$env:KANDER_EXECUTION_ID='exec-final';") || strings.Contains(psLine, "spoofed-agent"), "windows pane command wrong: %q", psLine)
 }
 
 func TestPromptPlaceholdersRenameMovesPromptAndPruning(t *testing.T) {
@@ -451,23 +355,15 @@ func TestPromptPlaceholdersRenameMovesPromptAndPruning(t *testing.T) {
 		TaskID:     "task-pf",
 		Prompt:     "hello prompt file",
 	})
-	if err != nil {
-		t.Fatalf("prepareAgentArguments: %v", err)
-	}
+	testassert.NoErr(t, err, "prepareAgentArguments")
 	defer removeLaunchPromptFile(prepared.PromptFile)
-	if prepared.PromptFile == "" {
-		t.Fatal("expected prompt file to be created")
-	}
+	testassert.NotEq(t, prepared.PromptFile, "", "expected prompt file to be created")
 	data, err := os.ReadFile(prepared.PromptFile)
-	if err != nil || string(data) != "hello prompt file" {
-		t.Fatalf("prompt file = %q, %v", string(data), err)
-	}
+	testassert.False(t, err != nil || string(data) != "hello prompt file", "prompt file = %q, %v", string(data), err)
 	plan := LaunchPlan{PromptDelivery: config.PromptDelivery{Mode: "argv"}}
 	finalArgs := attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, "hello prompt file")
 	wantArgs := []string{"--prompt-file", prepared.PromptFile, "--task", "task-pf"}
-	if !slices.Equal(finalArgs, wantArgs) {
-		t.Fatalf("finalArgs = %q, want %q", finalArgs, wantArgs)
-	}
+	testassert.True(t, slices.Equal(finalArgs, wantArgs), "finalArgs = %q, want %q", finalArgs, wantArgs)
 
 	// renameMovesPrompt() == true: drops --prompt-file and creates no new file.
 	beforeEntries, _ := os.ReadDir(filepath.Join(home, launchPromptsDirName))
@@ -479,37 +375,21 @@ func TestPromptPlaceholdersRenameMovesPromptAndPruning(t *testing.T) {
 		Prompt:           "hello prompt file",
 		MovePromptToPane: true,
 	})
-	if err != nil {
-		t.Fatalf("prepareAgentArguments MovePromptToPane: %v", err)
-	}
-	if moved.PromptFile != "" {
-		t.Fatalf("MovePromptToPane must not write prompt file, got %q", moved.PromptFile)
-	}
-	if !slices.Equal(moved.Args, []string{"--task", "task-pf"}) {
-		t.Fatalf("MovePromptToPane args = %q, want [--task task-pf]", moved.Args)
-	}
+	testassert.NoErr(t, err, "prepareAgentArguments MovePromptToPane")
+	testassert.Eq(t, moved.PromptFile, "", "MovePromptToPane must not write prompt file,")
+	testassert.True(t, slices.Equal(moved.Args, []string{"--task", "task-pf"}), "MovePromptToPane args = %q, want [--task task-pf]", moved.Args)
 	afterEntries, _ := os.ReadDir(filepath.Join(home, launchPromptsDirName))
-	if len(afterEntries) != len(beforeEntries) {
-		t.Fatalf("MovePromptToPane wrote unexpected file to launch-prompts")
-	}
+	testassert.Eq(t, len(afterEntries), len(beforeEntries), "MovePromptToPane wrote unexpected file to launch-prompts")
 
 	// 24h pruning removes old .txt files and keeps recent ones.
 	dir := filepath.Join(home, launchPromptsDirName)
 	oldFile := filepath.Join(dir, "stale-00000000.txt")
-	if err := os.WriteFile(oldFile, []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.WriteFile(oldFile, []byte("old"), 0o600))
 	oldTime := time.Now().Add(-25 * time.Hour)
-	if err := os.Chtimes(oldFile, oldTime, oldTime); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.Chtimes(oldFile, oldTime, oldTime))
 	pruneLaunchPromptsDir(dir, time.Now())
-	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
-		t.Fatalf("stale prompt file %q should have been pruned", oldFile)
-	}
-	if _, err := os.Stat(prepared.PromptFile); err != nil {
-		t.Fatalf("fresh prompt file %q should remain: %v", prepared.PromptFile, err)
-	}
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(oldFile))), "stale prompt file %q should have been pruned", oldFile)
+	testassert.NoErr(t, testassert.ErrOf(os.Stat(prepared.PromptFile)), "fresh prompt file %q should remain", prepared.PromptFile)
 }
 
 func TestWindowsCaseInsensitiveEnvMergeContainerAndDirect(t *testing.T) {
@@ -534,29 +414,19 @@ func TestWindowsCaseInsensitiveEnvMergeContainerAndDirect(t *testing.T) {
 		"CLAUDE_CONFIG_DIR":   `C:\real-claude`,
 		remote.EnvExecutionID: "exec-1",
 	}
-	layer3 := map[string]string{
-		remote.EnvExecutionID: "exec-final",
-	}
+	layer3 := map[string]string{remote.EnvExecutionID: "exec-final"}
 
 	// Direct launch: inv.Env and envSlice must retain only the highest-priority casing.
 	directInv := process.ProcessInvocation{Argv: []string{`C:\bin\plug.exe`}}
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer1)
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer2)
 	directInv = withInvocationEnvironment(LaunchPlan{Launcher: direct.Foreground}, directInv, layer3)
-	if directInv.Env["PATH"] != `C:\start-order-high` || directInv.Env[envKanderAgent] != "plug" ||
-		directInv.Env["CLAUDE_CONFIG_DIR"] != `C:\real-claude` || directInv.Env[remote.EnvExecutionID] != "exec-final" ||
-		directInv.Env["CUSTOM_ONLY"] != "kept" {
-		t.Fatalf("direct env = %#v", directInv.Env)
-	}
+	testassert.False(t, directInv.Env["PATH"] != `C:\start-order-high` || directInv.Env[envKanderAgent] != "plug" || directInv.Env["CLAUDE_CONFIG_DIR"] != `C:\real-claude` || directInv.Env[remote.EnvExecutionID] != "exec-final" || directInv.Env["CUSTOM_ONLY"] != "kept", "direct env = %#v", directInv.Env)
 	for _, banned := range []string{"Path", "kander_agent", "claude_config_dir"} {
-		if _, found := directInv.Env[banned]; found {
-			t.Fatalf("lower-priority case variant %q survived in direct env: %#v", banned, directInv.Env)
-		}
+		testassert.NoKey(t, directInv.Env, banned, "lower-priority case variant %q survived in direct env: %#v", banned, directInv.Env)
 	}
 	serialized := strings.Join(envSlice(directInv.Env), "\n")
-	if strings.Contains(serialized, "plugin-low") || strings.Contains(serialized, "spoofed-") {
-		t.Fatalf("lower-priority value leaked into envSlice:\n%s", serialized)
-	}
+	testassert.False(t, strings.Contains(serialized, "plugin-low") || strings.Contains(serialized, "spoofed-"), "lower-priority value leaked into envSlice:\n%s", serialized)
 
 	// Windows PowerShell container: paneCommand must emit only the winning key/value.
 	winInv := process.ProcessInvocation{Argv: []string{`C:\bin\plug.exe`, "--flag"}}
@@ -564,23 +434,17 @@ func TestWindowsCaseInsensitiveEnvMergeContainerAndDirect(t *testing.T) {
 	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer2)
 	winInv = withInvocationEnvironment(LaunchPlan{Launcher: "tmux"}, winInv, layer3)
 	psLine, err := paneCommand(winInv)
-	if err != nil {
-		t.Fatalf("windows paneCommand: %v", err)
-	}
+	testassert.NoErr(t, err, "windows paneCommand")
 	for _, want := range []string{
 		`$env:PATH='C:\start-order-high';`,
 		`$env:KANDER_AGENT='plug';`,
 		`$env:CLAUDE_CONFIG_DIR='C:\real-claude';`,
 		`$env:KANDER_EXECUTION_ID='exec-final';`,
 	} {
-		if !strings.Contains(psLine, want) {
-			t.Fatalf("PowerShell command missing %q: %q", want, psLine)
-		}
+		testassert.Contains(t, psLine, want, "PowerShell command missing")
 	}
 	for _, unwanted := range []string{"$env:Path=", "$env:kander_agent=", "$env:claude_config_dir=", "plugin-low", "spoofed-"} {
-		if strings.Contains(psLine, unwanted) {
-			t.Fatalf("PowerShell command leaked %q: %q", unwanted, psLine)
-		}
+		testassert.NotContains(t, psLine, unwanted, "PowerShell command leaked")
 	}
 }
 
@@ -595,9 +459,7 @@ func TestRemoteStartDeferredAllocateUsesGenerationWorktreeCWD(t *testing.T) {
 
 	defDir := t.TempDir()
 	scriptsDir := filepath.Join(defDir, "scripts")
-	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(scriptsDir, 0o755))
 	helperBin := buildCrossPlatformHelper(t, scriptsDir, "alloc-wt-helper", wrapperContractHelperSrc)
 	relHelper := "scripts/" + filepath.Base(helperBin)
 
@@ -614,13 +476,8 @@ func TestRemoteStartDeferredAllocateUsesGenerationWorktreeCWD(t *testing.T) {
 			},
 		},
 	}
-	rawDef, err := json.Marshal(agentDef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(defDir, "allocplug.json"), rawDef, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rawDef := testkit.MarshalJSON(t, agentDef)
+	testassert.NoErr(t, os.WriteFile(filepath.Join(defDir, "allocplug.json"), rawDef, 0o600))
 	previousDirs := config.AgentDefinitionDirs
 	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
 		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Root: defDir, Path: defDir}}
@@ -634,50 +491,26 @@ func TestRemoteStartDeferredAllocateUsesGenerationWorktreeCWD(t *testing.T) {
 	reportFile := filepath.Join(t.TempDir(), "alloc-wt-report.json")
 	t.Setenv("TEST_HELPER_MODE", "allocate")
 	t.Setenv("TEST_REPORT_FILE", reportFile)
-
-	if _, err := StartRemote("allocplug", "tmux", task.TaskID); err != nil {
-		t.Fatalf("StartRemote: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartRemote("allocplug", "tmux", task.TaskID)), "StartRemote")
 
 	creds, err := remote.Credentials(session.Home)
-	if err != nil || len(creds) != 1 {
-		t.Fatalf("credentials = %+v, err = %v", creds, err)
-	}
+	testassert.False(t, err != nil || len(creds) != 1, "credentials = %+v, err = %v", creds, err)
 	worktree := creds[0].Worktree
-	if worktree == "" {
-		t.Fatal("expected generation worktree to be created")
-	}
+	testassert.NotEq(t, worktree, "", "expected generation worktree to be created")
 
-	raw, err := os.ReadFile(reportFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got struct {
+	got := testkit.ReadJSON[struct {
 		CWD string            `json:"cwd"`
 		Env map[string]string `json:"env"`
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	}](t, reportFile)
 	wantWT, _ := filepath.EvalSymlinks(worktree)
 	gotWT, _ := filepath.EvalSymlinks(got.CWD)
-	if gotWT != wantWT {
-		t.Fatalf("allocate helper CWD = %q, want generation worktree %q", gotWT, wantWT)
-	}
-	if got.Env[envKanderLaunchCWD] != worktree {
-		t.Fatalf("KANDER_LAUNCH_CWD = %q, want %q", got.Env[envKanderLaunchCWD], worktree)
-	}
+	testassert.Eq(t, gotWT, wantWT, "allocate helper CWD")
+	testassert.Eq(t, got.Env[envKanderLaunchCWD], worktree, "KANDER_LAUNCH_CWD")
 
 	updated, err := session.Project.Show(t.Context(), task.TaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotSession := board.MetadataFrom(updated.Text, board.FieldSession); gotSession != "allocplug chat-allocated-01" {
-		t.Fatalf("card SESSION = %q, want %q", gotSession, "allocplug chat-allocated-01")
-	}
-	if creds[0].Session != "allocplug chat-allocated-01" {
-		t.Fatalf("credential Session = %q, want %q", creds[0].Session, "allocplug chat-allocated-01")
-	}
+	testassert.NoErr(t, err)
+	testassert.Eq(t, board.MetadataFrom(updated.Text, board.FieldSession), "allocplug chat-allocated-01", "card SESSION")
+	testassert.Eq(t, creds[0].Session, "allocplug chat-allocated-01", "credential Session")
 }
 
 func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testing.T) {
@@ -686,9 +519,7 @@ func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testin
 
 	defDir := t.TempDir()
 	scriptsDir := filepath.Join(defDir, "scripts")
-	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, os.MkdirAll(scriptsDir, 0o755))
 	helperBin := buildCrossPlatformHelper(t, scriptsDir, "chat-triage-disc", wrapperContractHelperSrc)
 	relHelper := "scripts/" + filepath.Base(helperBin)
 
@@ -707,13 +538,8 @@ func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testin
 			},
 		},
 	}
-	rawDef, err := json.Marshal(agentDef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(defDir, "discwrap.json"), rawDef, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rawDef := testkit.MarshalJSON(t, agentDef)
+	testassert.NoErr(t, os.WriteFile(filepath.Join(defDir, "discwrap.json"), rawDef, 0o600))
 	previousDirs := config.AgentDefinitionDirs
 	config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
 		return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Root: defDir, Path: defDir}}
@@ -733,19 +559,11 @@ func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testin
 	// 1. Chat launch must run snapshot then scan with KANDER_LAUNCH_KIND=chat and write no pane marker.
 	chatLog := filepath.Join(t.TempDir(), "chat-phases.log")
 	t.Setenv("TEST_PHASE_LOG", chatLog)
-	if _, err := StartChat(ChatRequest{Root: root, Message: "hello chat"}); err != nil {
-		t.Fatalf("StartChat: %v", err)
-	}
-	chatPhases, err := os.ReadFile(chatLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Fields(string(chatPhases)); !slices.Equal(got, []string{"chat:snapshot", "chat:scan"}) {
-		t.Fatalf("chat discovery phases = %q, want [chat:snapshot chat:scan]", got)
-	}
-	if _, err := os.Stat(filepath.Join(root, "tmux.log.pane-setopt")); !os.IsNotExist(err) {
-		t.Fatalf("chat launch must not set card pane session marker: %v", err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartChat(ChatRequest{Root: root, Message: "hello chat"})), "StartChat")
+	chatPhases := []byte(testkit.ReadFile(t, chatLog))
+	got := strings.Fields(string(chatPhases))
+	testassert.True(t, slices.Equal(got, []string{"chat:snapshot", "chat:scan"}), "chat discovery phases = %q, want [chat:snapshot chat:scan]", got)
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log.pane-setopt")))), "chat launch must not set card pane session marker")
 
 	// 2. Triage launch must run snapshot then scan with KANDER_LAUNCH_KIND=triage and write no pane marker.
 	triageLog := filepath.Join(t.TempDir(), "triage-phases.log")
@@ -753,19 +571,12 @@ func TestChatAndTriageInvokeDiscoveredSnapshotAndScanWithoutCardMarker(t *testin
 	req := triageRequest(t, root)
 	req.Agent = "discwrap"
 	req.Launcher = "tmux"
-	if _, err := StartTriage(req); err != nil {
-		t.Fatalf("StartTriage: %v", err)
-	}
-	triagePhases, err := os.ReadFile(triageLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, testassert.ErrOf(StartTriage(req)), "StartTriage")
+	triagePhases := []byte(testkit.ReadFile(t, triageLog))
 	if got := strings.Fields(string(triagePhases)); !slices.Equal(got, []string{"triage:snapshot", "triage:scan"}) {
 		t.Fatalf("triage discovery phases = %q, want [triage:snapshot triage:scan]", got)
 	}
-	if _, err := os.Stat(filepath.Join(root, "tmux.log.pane-setopt")); !os.IsNotExist(err) {
-		t.Fatalf("triage launch must not set card pane session marker: %v", err)
-	}
+	testassert.True(t, os.IsNotExist(testassert.ErrOf(os.Stat(filepath.Join(root, "tmux.log.pane-setopt")))), "triage launch must not set card pane session marker")
 }
 
 func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) {
@@ -809,30 +620,11 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 
 			defDir := t.TempDir()
 			scriptsDir := filepath.Join(defDir, "scripts")
-			if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testassert.NoErr(t, os.MkdirAll(scriptsDir, 0o755))
 			helperBin := buildCrossPlatformHelper(t, scriptsDir, "alloc-rec-helper", wrapperContractHelperSrc)
 			relHelper := "scripts/" + filepath.Base(helperBin)
-			rawDef, err := json.Marshal(map[string]any{
-				"schema_version": config.AgentSchemaVersion,
-				"name":           "allocplug",
-				"path":           "{def_dir}/" + relHelper,
-				"args":           map[string]any{"start": []string{"--session", "{session}"}, "resume": []string{"--resume", "{session}"}},
-				"session": map[string]any{
-					"mode": "allocated",
-					"allocate": map[string]any{
-						"command": []string{"{def_dir}/" + relHelper, "alloc"},
-						"output":  map[string]any{"source": "stdout", "parse": "last_line"},
-					},
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(defDir, "allocplug.json"), rawDef, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			rawDef := testkit.MarshalJSON(t, map[string]any{"schema_version": config.AgentSchemaVersion, "name": "allocplug", "path": "{def_dir}/" + relHelper, "args": map[string]any{"start": []string{"--session", "{session}"}, "resume": []string{"--resume", "{session}"}}, "session": map[string]any{"mode": "allocated", "allocate": map[string]any{"command": []string{"{def_dir}/" + relHelper, "alloc"}, "output": map[string]any{"source": "stdout", "parse": "last_line"}}}})
+			testassert.NoErr(t, os.WriteFile(filepath.Join(defDir, "allocplug.json"), rawDef, 0o600))
 			previousDirs := config.AgentDefinitionDirs
 			config.AgentDefinitionDirs = func() []config.AgentDefinitionDir {
 				return []config.AgentDefinitionDir{{Source: config.AgentSourceGlobal, Root: defDir, Path: defDir}}
@@ -852,9 +644,7 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 				t.Setenv("TEST_ALLOC_FAIL", "1")
 				t.Setenv("TEST_ALLOC_ENTERED_FILE", "")
 				t.Setenv("TEST_ALLOC_RELEASE_FILE", "")
-				if _, err := StartRemote("allocplug", "tmux", task.TaskID); err == nil {
-					t.Fatal("first StartRemote must fail when allocator fails and rollback is blocked")
-				}
+				testassert.Err(t, testassert.ErrOf(StartRemote("allocplug", "tmux", task.TaskID)), "first StartRemote must fail when allocator fails and rollback is blocked")
 			} else {
 				stubLaunchSignals(t)
 				li := installLaunchInterrupt()
@@ -885,44 +675,25 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 
 				firstInput := input
 				firstInput.Interrupt = li
-				if _, err := launchRemote(firstInput); err == nil {
-					t.Fatal("first launchRemote must fail when interrupted after allocate and rollback is blocked")
-				}
-				if wErr := <-waitDone; wErr != nil {
-					t.Fatalf("allocator handshake: %v", wErr)
-				}
+				testassert.Err(t, testassert.ErrOf(launchRemote(firstInput)), "first launchRemote must fail when interrupted after allocate and rollback is blocked")
+				testassert.NoErr(t, <-waitDone, "allocator handshake")
 			}
 
 			// Verify the production first-start path persisted claim-pending
 			// with the expected deferred AllocationState and Session.
 			receipt, found, err := session.PeekAction("task-launch", launchReceiptInput{task.TaskID, input})
-			if err != nil || !found {
-				t.Fatalf("PeekAction after first start: found=%v err=%v", found, err)
-			}
-			if receipt.Phase != "claim-pending" {
-				t.Fatalf("receipt.Phase = %q, want %q", receipt.Phase, "claim-pending")
-			}
-			if receipt.AgentCommand != remote.AgentCommandPending {
-				t.Fatalf("receipt.AgentCommand = %q, want %q", receipt.AgentCommand, remote.AgentCommandPending)
-			}
-			if receipt.AllocationState != tc.wantAllocState {
-				t.Fatalf("receipt.AllocationState = %q, want %q", receipt.AllocationState, tc.wantAllocState)
-			}
-			if receipt.Session != tc.wantSession {
-				t.Fatalf("receipt.Session = %q, want %q", receipt.Session, tc.wantSession)
-			}
+			testassert.False(t, err != nil || !found, "PeekAction after first start: found=%v err=%v", found, err)
+			testassert.Eq(t, receipt.Phase, "claim-pending", "receipt.Phase")
+			testassert.Eq(t, receipt.AgentCommand, remote.AgentCommandPending, "receipt.AgentCommand")
+			testassert.Eq(t, receipt.AllocationState, tc.wantAllocState, "receipt.AllocationState")
+			testassert.Eq(t, receipt.Session, tc.wantSession, "receipt.Session")
 
 			countAllocations := func() int {
-				data, readErr := os.ReadFile(allocCountFile)
-				if readErr != nil {
-					t.Fatalf("read alloc count: %v", readErr)
-				}
+				data := []byte(testkit.ReadFile(t, allocCountFile))
 				lines := strings.Fields(string(data))
 				return len(lines)
 			}
-			if got := countAllocations(); got != 1 {
-				t.Fatalf("allocator invocations after first start = %d, want 1", got)
-			}
+			testassert.Eq(t, countAllocations(), 1, "allocator invocations after first start")
 
 			// Allow rollback on retry and clear interrupt/fail env. Retrying
 			// StartRemote must recover and roll back the claim to todo without
@@ -933,23 +704,13 @@ func TestRemoteStartDeferredAllocateRecoveryAtBothInterruptPoints(t *testing.T) 
 			t.Setenv("TEST_ALLOC_RELEASE_FILE", "")
 
 			_, err = StartRemote("allocplug", "tmux", task.TaskID)
-			if err == nil || !strings.HasPrefix(err.Error(), config.Text("remote.launch_no_executor_reconciled", "")) {
-				t.Fatalf("StartRemote recovery err = %v, want launch_no_executor_reconciled", err)
-			}
-			if got := countAllocations(); got != 1 {
-				t.Fatalf("allocator invocations after recovery = %d, want 1 (must not replay)", got)
-			}
+			testassert.False(t, err == nil || !strings.HasPrefix(err.Error(), config.Text("remote.launch_no_executor_reconciled", "")), "StartRemote recovery err = %v, want launch_no_executor_reconciled", err)
+			testassert.Eq(t, countAllocations(), 1, "allocator invocations after recovery")
 			current, err := session.Project.Show(t.Context(), task.TaskID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if current.State != "todo" {
-				t.Fatalf("card state after recovery = %q, want todo", current.State)
-			}
+			testassert.NoErr(t, err)
+			testassert.Eq(t, current.State, "todo", "card state after recovery")
 			creds, err := remote.Credentials(session.Home)
-			if err != nil || len(creds) != 0 {
-				t.Fatalf("credentials after rollback = %+v, err = %v", creds, err)
-			}
+			testassert.False(t, err != nil || len(creds) != 0, "credentials after rollback = %+v, err = %v", creds, err)
 		})
 	}
 }

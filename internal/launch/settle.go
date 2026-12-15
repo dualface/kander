@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
-	"github.com/dualface/kander/v2/internal/issue"
 )
 
 // exitUnresolved separates an unresolved start from a failed one (1) and a usage
@@ -24,24 +22,6 @@ const (
 	// verdictSuperseded: another execution owns the card; touch nothing.
 	verdictSuperseded
 )
-
-// lateFailureJudge reads the facts of a failed launch. Every cleanup asks it first,
-// because a closed container cannot come back. A failed read proves nothing, so it
-// keeps the container.
-func lateFailureJudge(root string, entry board.Entry) func() launchVerdict {
-	return func() launchVerdict {
-		standing, err := readStandingFn(root, entry)
-		switch {
-		case err != nil:
-			return verdictKeep
-		case standing.Superseded:
-			return verdictSuperseded
-		case standing.Evidence:
-			return verdictKeep
-		}
-		return verdictCleanup
-	}
-}
 
 // UnresolvedError is the third result of a start: the launch failed late and an
 // executor may be working, so nothing was closed or rolled back.
@@ -82,70 +62,6 @@ func (e *UnresolvedError) NextSteps() []string {
 		return []string{t("launch.unmarked_executor_stop_first", e.Window), takeover}
 	}
 	return []string{fmt.Sprintf("%s resume %s --adopt --decision <reference>", e.Command, e.TaskID), takeover}
-}
-
-// recordUnresolved ends a start attempt as unresolved and builds its result. A
-// launcher overtaken at this last step steps aside like any other.
-func recordUnresolved(root string, plan LaunchPlan, entry board.Entry, outcome LaunchOutcome, cause error) error {
-	window := ""
-	if plan.capabilities().Container && outcome.Container != "" {
-		window = locationOf(plan, outcome)
-	}
-	reason := issue.Sanitize(cause.Error())
-	if _, err := board.UnresolveExecution(root, entry, window, reason); err != nil {
-		if errors.Is(err, board.ErrExecutionSuperseded) {
-			return err
-		}
-		return launchError("launch.value", cause.Error(), err.Error())
-	}
-	record, _, err := board.CurrentExecution(root, entry.TaskID)
-	if err != nil {
-		return launchError("launch.value", cause.Error(), err.Error())
-	}
-	unresolved := &UnresolvedError{TaskID: entry.TaskID, Window: record.Window, Reason: reason, Command: commandName}
-	unresolved.Unmarked = plan.capabilities().PaneMetadata && outcome.Container != "" && !outcome.SessionMarked
-	unresolved.Repairable = unresolved.Unmarked && markerRepairable(record.Session)
-	if plan.OccupiesTerminal() && outcome.Wait != nil {
-		unresolved.hold = func() { _, _ = outcome.Wait() }
-	}
-	return unresolved
-}
-
-// settleFailedLaunch ends the start attempt of a failed launch. It returns
-// failure.Err only when the card is back where it was. A failed close leaves an
-// executor that may run on, so it never rolls back (a later start would run a
-// second one). A rollback that loses to a late write keeps that write.
-func settleFailedLaunch(root string, plan LaunchPlan, entry board.Entry, state string, failure *LaunchFailure, original string) error {
-	cause := failure.Err
-	switch {
-	case failure.Verdict == verdictSuperseded:
-		return board.ErrExecutionSuperseded
-	case failure.Verdict == verdictKeep:
-	case failure.CloseError != "":
-		cause = launchError("launch.value", cause.Error(), failure.CloseError)
-	default:
-		err := board.RollbackDocument(root, entry, original, state)
-		if err == nil {
-			return failure.Err
-		}
-		if errors.Is(err, board.ErrExecutionSuperseded) {
-			return err
-		}
-		cause = launchError("launch.value", cause.Error(), t("launch.failed_to_restore_document", err.Error()))
-	}
-	return recordUnresolved(root, plan, entry, failure.Outcome, cause)
-}
-
-// settleAfterLaunch handles a step that fails after launchAgent returned. It keeps
-// the order of launchAgent: judge first, clean up only without evidence.
-func settleAfterLaunch(root string, plan LaunchPlan, entry board.Entry, state string, outcome LaunchOutcome, cause error, original string) error {
-	failure := &LaunchFailure{Err: cause, Outcome: outcome, Verdict: plan.judgeFailure()}
-	if failure.Verdict == verdictCleanup {
-		if err := cleanupFailedResume(plan, outcome); err != nil {
-			failure.CloseError = err.Error()
-		}
-	}
-	return settleFailedLaunch(root, plan, entry, state, failure, original)
 }
 
 // stepAside reports a launch ended by a takeover, an adoption, or a release.

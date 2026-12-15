@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dualface/kander/v2/internal/testassert"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,9 +24,7 @@ func TestPipeNameMapping(t *testing.T) {
 		{`\\.\pipe\herdr`, `\\.\pipe\herdr`},
 		{`\\.\PIPE\herdr`, `\\.\PIPE\herdr`},
 	} {
-		if got := pipeName(tc.socket); got != tc.want {
-			t.Errorf("pipeName(%q) = %q, want %q", tc.socket, got, tc.want)
-		}
+		testassert.CheckEq(t, pipeName(tc.socket), tc.want, "pipeName(%q)", tc.socket)
 	}
 }
 
@@ -40,13 +39,9 @@ func newPipeServer(t *testing.T) *pipeServer {
 	t.Helper()
 	socket := filepath.Join(t.TempDir(), fmt.Sprintf("herdr-%d.sock", time.Now().UnixNano()))
 	name, err := windows.UTF16PtrFromString(pipeName(socket))
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	handle, err := windows.CreateNamedPipe(name, windows.PIPE_ACCESS_DUPLEX, windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT, 1, 4096, 4096, 0, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	return &pipeServer{socket: socket, handle: handle}
 }
 
@@ -83,13 +78,9 @@ func TestFocusPaneOverNamedPipe(t *testing.T) {
 	}, release)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := focusPane(ctx, server.socket, "w1:p3"); err != nil {
-		t.Fatalf("focus over named pipe: %v", err)
-	}
+	testassert.NoErr(t, focusPane(ctx, server.socket, "w1:p3"), "focus over named pipe")
 	request := <-requests
-	if request["method"] != "pane.focus" || request["params"].(map[string]any)["pane_id"] != "w1:p3" {
-		t.Fatalf("request=%v", request)
-	}
+	testassert.False(t, request["method"] != "pane.focus" || request["params"].(map[string]any)["pane_id"] != "w1:p3", "request=%v", request)
 }
 
 func TestNamedPipeDeadlineStopsSilentServer(t *testing.T) {
@@ -102,19 +93,13 @@ func TestNamedPipeDeadlineStopsSilentServer(t *testing.T) {
 	started := time.Now()
 	err := focusPane(ctx, server.socket, "w1:p3")
 	elapsed := time.Since(started)
-	if err == nil {
-		t.Fatal("silent server answered")
-	}
+	testassert.Err(t, err, "silent server answered")
 	// The request reached the server, so the error comes from the read deadline, not from the dial.
 	if request := <-requests; request["method"] != "pane.focus" {
 		t.Fatalf("request=%v", request)
 	}
-	if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("error is not a deadline or cancellation: %v", err)
-	}
-	if elapsed < 250*time.Millisecond || elapsed > 3*time.Second {
-		t.Fatalf("deadline not honored: %v after %v", err, elapsed)
-	}
+	testassert.False(t, !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, os.ErrClosed), "error is not a deadline or cancellation: %v", err)
+	testassert.False(t, elapsed < 250*time.Millisecond || elapsed > 3*time.Second, "deadline not honored: %v after %v", err, elapsed)
 }
 
 func TestNamedPipeDialErrors(t *testing.T) {
@@ -124,9 +109,7 @@ func TestNamedPipeDialErrors(t *testing.T) {
 		conn.Close()
 		t.Fatal("dial to a missing pipe succeeded")
 	}
-	if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-		t.Fatalf("missing pipe error lost its cause: %v", err)
-	}
+	testassert.ErrIs(t, err, windows.ERROR_FILE_NOT_FOUND, "missing pipe error lost its cause")
 
 	// The only instance is taken, so a second client sees ERROR_PIPE_BUSY until its context ends.
 	server := newPipeServer(t)
@@ -134,9 +117,7 @@ func TestNamedPipeDialErrors(t *testing.T) {
 	defer close(release)
 	server.serve(func(map[string]any) string { return "" }, release)
 	first, err := dialChannel(context.Background(), server.socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testassert.NoErr(t, err)
 	defer first.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
