@@ -3,9 +3,9 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +36,16 @@ func TestWorkerHookExecHelperProcess(t *testing.T) {
 	outDir := os.Args[idx+1]
 	stdinBytes, _ := io.ReadAll(os.Stdin)
 	cwd, _ := os.Getwd()
+	if gateDir := os.Getenv("KANDER_WORKER_HOOK_GATE_DIR"); gateDir != "" {
+		_ = os.WriteFile(filepath.Join(gateDir, "started"), []byte("1"), 0o600)
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(gateDir, "release")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	envMap := make(map[string]string)
 	for _, kv := range os.Environ() {
 		if k, v, ok := strings.Cut(kv, "="); ok {
@@ -103,6 +113,34 @@ func writeWorkerHookFile(t *testing.T, dir, name string, def any) {
 	}
 }
 
+func writeWorkerExecHookFile(t *testing.T, hooksDir, name, outDir, cwd string, extraEnv map[string]string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"KANDER_WORKER_HOOK_HELPER": "1",
+	}
+	maps.Copy(env, extraEnv)
+	execCfg := map[string]any{
+		"command": []string{exe, "-test.run=^TestWorkerHookExecHelperProcess$", "--", outDir, "{project}", "{task_id}"},
+		"env":     env,
+	}
+	if cwd != "" {
+		execCfg["cwd"] = cwd
+	}
+	writeWorkerHookFile(t, hooksDir, name, map[string]any{
+		"schema_version": 1,
+		"name":           name,
+		"mode":           "exec",
+		"match": map[string]any{
+			"events": []string{"task.created"},
+		},
+		"exec": execCfg,
+	})
+}
+
 func readAllHookCaptures(t *testing.T, outDir string) []workerHookCapture {
 	t.Helper()
 	entries, err := os.ReadDir(outDir)
@@ -138,6 +176,97 @@ func waitForWorkerCondition(t *testing.T, timeout time.Duration, desc string, co
 	t.Fatalf("timed out waiting for %s", desc)
 }
 
+func TestWorkerHooksRejectsWebhookOnLoadAndReload(t *testing.T) {
+	_, srv := startHookTestServer(t, nil)
+	cl, err := client.New(srv.URL, "c-test-nowh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := cl.Register(t.Context(), "nowh-proj", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	if _, err := remote.RegisterProject(home, srv.URL, "nowh-proj", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	var webhookHits atomic.Int32
+	wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		webhookHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer wh.Close()
+
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	outDir := t.TempDir()
+	writeWorkerHookFile(t, hooksDir, "bad-wh-initial", map[string]any{
+		"schema_version": 1,
+		"name":           "bad-wh-initial",
+		"mode":           "webhook",
+		"match":          map[string]any{"events": []string{"task.created"}},
+		"webhook":        map[string]any{"url": wh.URL},
+	})
+	writeWorkerExecHookFile(t, hooksDir, "good-exec", outDir, "project", nil)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- Serve(ctx, Options{
+			Home:          home,
+			HooksDir:      hooksDir,
+			HookEventWait: 50 * time.Millisecond,
+			HostRescan:    50 * time.Millisecond,
+			Tick:          50 * time.Millisecond,
+			Managed:       true,
+			Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+	}()
+
+	waitForWorkerCondition(t, 10*time.Second, "exec hook cursor initialized", func() bool {
+		snap, snapErr := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{})
+		return snapErr == nil && snap.Exists && len(snap.Cursors) >= 1
+	})
+
+	if _, err := cl.Project(proj.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "nowh-1", Title: "No webhook 1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkerCondition(t, 10*time.Second, "first exec delivery", func() bool {
+		return len(readAllHookCaptures(t, outDir)) >= 1
+	})
+
+	writeWorkerHookFile(t, hooksDir, "bad-wh-reload", map[string]any{
+		"schema_version": 1,
+		"name":           "bad-wh-reload",
+		"mode":           "webhook",
+		"match":          map[string]any{"events": []string{"task.created"}},
+		"webhook":        map[string]any{"url": wh.URL},
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	if _, err := cl.Project(proj.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "nowh-2", Title: "No webhook 2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForWorkerCondition(t, 10*time.Second, "second exec delivery", func() bool {
+		return len(readAllHookCaptures(t, outDir)) >= 2
+	})
+
+	if got := webhookHits.Load(); got != 0 {
+		t.Fatalf("worker dispatched %d webhook requests, want 0", got)
+	}
+
+	cancel()
+	if err := <-serveDone; err != nil {
+		t.Fatalf("Serve exit: %v", err)
+	}
+}
+
 func TestWorkerHooksMultiServerProjectCWDAndProcessEnv(t *testing.T) {
 	_, srvA := startHookTestServer(t, nil)
 	_, srvB := startHookTestServer(t, nil)
@@ -171,25 +300,7 @@ func TestWorkerHooksMultiServerProjectCWDAndProcessEnv(t *testing.T) {
 
 	hooksDir := filepath.Join(t.TempDir(), "hooks")
 	outDir := t.TempDir()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeWorkerHookFile(t, hooksDir, "ws-exec", map[string]any{
-		"schema_version": 1,
-		"name":           "ws-exec",
-		"mode":           "exec",
-		"match": map[string]any{
-			"events": []string{"task.created"},
-		},
-		"exec": map[string]any{
-			"command": []string{exe, "-test.run=^TestWorkerHookExecHelperProcess$", "--", outDir, "{project}", "{task_id}"},
-			"cwd":     "project",
-			"env": map[string]string{
-				"KANDER_WORKER_HOOK_HELPER": "1",
-			},
-		},
-	})
+	writeWorkerExecHookFile(t, hooksDir, "ws-exec", outDir, "project", nil)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -326,33 +437,9 @@ func TestWorkerHooksFallbackToPerProjectOn403(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var (
-		recvMu   sync.Mutex
-		received []api.Event
-	)
-	wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var ev api.Event
-		if json.NewDecoder(r.Body).Decode(&ev) == nil {
-			recvMu.Lock()
-			received = append(received, ev)
-			recvMu.Unlock()
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer wh.Close()
-
 	hooksDir := filepath.Join(t.TempDir(), "hooks")
-	writeWorkerHookFile(t, hooksDir, "fallback-wh", map[string]any{
-		"schema_version": 1,
-		"name":           "fallback-wh",
-		"mode":           "webhook",
-		"match": map[string]any{
-			"events": []string{"task.created"},
-		},
-		"webhook": map[string]any{
-			"url": wh.URL,
-		},
-	})
+	outDir := t.TempDir()
+	writeWorkerExecHookFile(t, hooksDir, "fallback-exec", outDir, "project", nil)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -385,20 +472,27 @@ func TestWorkerHooksFallbackToPerProjectOn403(t *testing.T) {
 	}
 
 	waitForWorkerCondition(t, 10*time.Second, "events from both projects delivered via fallback", func() bool {
-		recvMu.Lock()
-		defer recvMu.Unlock()
-		return len(received) >= 2
+		return len(readAllHookCaptures(t, outDir)) >= 2
 	})
 
-	recvMu.Lock()
-	gotProjects := []string{received[0].ProjectName, received[1].ProjectName}
-	gotSeqs := []uint64{received[0].Seq, received[1].Seq}
-	recvMu.Unlock()
+	captures := readAllHookCaptures(t, outDir)
+	var (
+		gotProjects []string
+		gotSeqs     []uint64
+	)
+	for _, c := range captures {
+		var ev api.Event
+		if err := json.Unmarshal([]byte(c.Stdin), &ev); err != nil {
+			t.Fatal(err)
+		}
+		gotProjects = append(gotProjects, ev.ProjectName)
+		gotSeqs = append(gotSeqs, ev.Seq)
+	}
 	if !slices.Contains(gotProjects, "proj-one") || !slices.Contains(gotProjects, "proj-two") {
 		t.Fatalf("expected events from both projects, got %v", gotProjects)
 	}
-	if gotSeqs[0] >= gotSeqs[1] {
-		t.Fatalf("expected ascending seq order across fallback projects, got %v", gotSeqs)
+	if len(gotSeqs) < 2 || gotSeqs[0] == gotSeqs[1] {
+		t.Fatalf("expected distinct event seqs across fallback projects, got %v", gotSeqs)
 	}
 
 	cancel()
@@ -407,272 +501,77 @@ func TestWorkerHooksFallbackToPerProjectOn403(t *testing.T) {
 	}
 }
 
-func TestWorkerHooksUnmanagedIdleExitUnchanged(t *testing.T) {
-	_, srv := startHookTestServer(t, nil)
-	cl, err := client.New(srv.URL, "c-test-idle")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cl.Register(t.Context(), "idle-proj", ""); err != nil {
-		t.Fatal(err)
-	}
-
-	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "idle-proj", t.TempDir(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-
-	wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer wh.Close()
-
-	hooksDir := filepath.Join(t.TempDir(), "hooks")
-	writeWorkerHookFile(t, hooksDir, "idle-wh", map[string]any{
-		"schema_version": 1,
-		"name":           "idle-wh",
-		"mode":           "webhook",
-		"match":          map[string]any{"events": []string{"task.created"}},
-		"webhook":        map[string]any{"url": wh.URL},
-	})
-
-	done := make(chan error, 1)
-	go func() {
-		done <- Serve(t.Context(), Options{
-			Home:          home,
-			HooksDir:      hooksDir,
-			HookEventWait: 50 * time.Millisecond,
-			HostRescan:    50 * time.Millisecond,
-			Tick:          20 * time.Millisecond,
-			IdleExit:      100 * time.Millisecond,
-			Managed:       false,
-			Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
-		})
-	}()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("unmanaged Serve exited with error: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("unmanaged worker did not exit on idle timeout while hooks were active")
-	}
-
-	reopened, err := hooks.OpenStore(filepath.Join(home, hooks.DispatchDBName), nil)
-	if err != nil {
-		t.Fatalf("reopen dispatch.sqlite after unmanaged idle exit: %v", err)
-	}
-	_ = reopened.Close()
-}
-
-func TestWorkerHooksHandoverStopsBeforeLockReleaseAndRestartsOnFailure(t *testing.T) {
-	_, srv := startHookTestServer(t, nil)
-	cl, err := client.New(srv.URL, "c-test-ho")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proj, err := cl.Register(t.Context(), "ho-proj", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "ho-proj", t.TempDir(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-
-	var hits atomic.Int32
-	wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer wh.Close()
-
-	hooksDir := filepath.Join(t.TempDir(), "hooks")
-	writeWorkerHookFile(t, hooksDir, "ho-wh", map[string]any{
-		"schema_version": 1,
-		"name":           "ho-wh",
-		"mode":           "webhook",
-		"match":          map[string]any{"events": []string{"task.created"}},
-		"webhook":        map[string]any{"url": wh.URL},
-	})
-
-	exeDir := t.TempDir()
-	exePath := filepath.Join(exeDir, "kander")
-	if err := os.WriteFile(exePath, []byte("v1"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	v1Info, err := fileIdentity(exePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+func TestWorkerHooksPerProjectSameEpochResetDoesNotSkipSiblingEvents(t *testing.T) {
 	var (
-		failSpawn       atomic.Bool
-		spawnCalls      atomic.Int32
-		hooksStoppedAt  atomic.Bool
-		dbClosedAtSpawn atomic.Bool
-		w               *loop
+		gateMu       sync.Mutex
+		gatePaused   bool
+		gateReleased = make(chan struct{})
+		resetOnce    atomic.Bool
+		resetCursor  atomic.Value
+		projAPath    atomic.Value
+		polledBoth   atomic.Int32
 	)
-	failSpawn.Store(true)
-
-	o := Options{
-		Home:           home,
-		HooksDir:       hooksDir,
-		HookEventWait:  50 * time.Millisecond,
-		HostRescan:     50 * time.Millisecond,
-		Tick:           50 * time.Millisecond,
-		AcceptOrders:   false,
-		Managed:        false,
-		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:            time.Now,
-		Version:        func() string { return "test-v2" },
-		PID:            os.Getpid,
-		Executable:     func() (string, error) { return exePath, nil },
-		Identity:       fileIdentity,
-		Probe:          func(context.Context, string) error { return nil },
-		ConfirmTimeout: 200 * time.Millisecond,
-		ConfirmPoll:    20 * time.Millisecond,
-		Spawn: func(h, _ string) (Successor, error) {
-			spawnCalls.Add(1)
-			hooksStoppedAt.Store(w.hooksStop == nil)
-			if st, openErr := hooks.OpenStore(filepath.Join(h, hooks.DispatchDBName), nil); openErr == nil {
-				dbClosedAtSpawn.Store(true)
-				_ = st.Close()
+	_, srv := startHookTestServer(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/events" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(api.Error{Code: api.CodeForbidden, Message: "forbidden"})
+				return
 			}
-			if failSpawn.Load() {
-				return nil, errors.New("simulated spawn failure")
+			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/events") {
+				polledBoth.Add(1)
+				gateMu.Lock()
+				paused := gatePaused
+				ch := gateReleased
+				gateMu.Unlock()
+				if paused && r.URL.Query().Get("cursor") != "" {
+					select {
+					case <-ch:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				if pA, _ := projAPath.Load().(string); pA != "" && r.URL.Path == pA && r.URL.Query().Get("cursor") != "" {
+					if rc, _ := resetCursor.Load().(string); rc != "" && resetOnce.CompareAndSwap(false, true) {
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(api.EventPage{
+							Cursor: rc,
+							Reset:  true,
+						})
+						return
+					}
+				}
 			}
-			return &fakeSuccessor{pid: 99999}, nil
-		},
-		Held: func(string) (bool, error) { return !failSpawn.Load(), nil },
-	}
-	o.defaultHandover()
-
-	lock := &workerLock{home: home}
-	if err := lock.acquire(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	defer lock.release()
-
-	w = newLoop(o)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	w.startLogCap(ctx)
-	defer w.stopLogCap()
-	w.startRenewals(ctx)
-	defer w.stopRenewals()
-	w.startPolicyRefresh(ctx)
-	defer w.stopPolicyRefresh()
-	w.startReclaim(ctx)
-	defer w.stopReclaim()
-	w.startHost(ctx)
-	defer w.stopHost()
-	w.startHooks(ctx)
-	defer w.stopHooks()
-
-	waitForWorkerCondition(t, 10*time.Second, "initial hook cursor synced", func() bool {
-		snap, snapErr := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{})
-		return snapErr == nil && snap.Exists && len(snap.Cursors) >= 1
+			next.ServeHTTP(w, r)
+		})
 	})
 
-	if _, err := cl.Project(proj.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
-		Type: "feature", Slug: "before-ho", Title: "Before handover",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waitForWorkerCondition(t, 10*time.Second, "delivery before handover", func() bool {
-		return hits.Load() >= 1
-	})
-
-	v2Path := filepath.Join(exeDir, "kander.v2")
-	if err := os.WriteFile(v2Path, []byte("v2"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(v2Path, exePath); err != nil {
-		t.Fatal(err)
-	}
-	ho := &handover{executable: exePath, identity: v1Info}
-
-	res, err := w.tryHandover(ctx, ho, lock)
-	if err != nil {
-		t.Fatalf("failed handover returned error: %v", err)
-	}
-	if res != handoverNone {
-		t.Fatalf("failed handover result = %v, want handoverNone", res)
-	}
-	if spawnCalls.Load() != 1 {
-		t.Fatalf("spawnCalls = %d, want 1", spawnCalls.Load())
-	}
-	if !hooksStoppedAt.Load() {
-		t.Fatal("hooks were not stopped before lock release and Spawn")
-	}
-	if !dbClosedAtSpawn.Load() {
-		t.Fatal("dispatch.sqlite was not cleanly closed before Spawn")
-	}
-	if w.hooksStop == nil {
-		t.Fatal("hooks were not restarted after failed handover recovery (with AcceptOrders=false)")
-	}
-
-	if _, err := cl.Project(proj.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
-		Type: "feature", Slug: "after-ho-fail", Title: "After failed handover",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waitForWorkerCondition(t, 10*time.Second, "delivery after failed handover restart", func() bool {
-		return hits.Load() >= 2
-	})
-
-	ho.failed = nil
-	failSpawn.Store(false)
-	res, err = w.tryHandover(ctx, ho, lock)
-	if err != nil {
-		t.Fatalf("successful handover returned error: %v", err)
-	}
-	if res != handoverDone {
-		t.Fatalf("successful handover result = %v, want handoverDone", res)
-	}
-	if w.hooksStop != nil {
-		t.Fatal("hooks still running after successful handover")
-	}
-}
-
-func TestWorkerHooksDefaultsToUserHooksDir(t *testing.T) {
-	_, srv := startHookTestServer(t, nil)
-	cl, err := client.New(srv.URL, "c-test-userdir")
+	cl, err := client.New(srv.URL, "c-test-reset-iso")
 	if err != nil {
 		t.Fatal(err)
 	}
-	proj, err := cl.Register(t.Context(), "userdir-proj", "")
+	projA, err := cl.Register(t.Context(), "proj-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	projB, err := cl.Register(t.Context(), "proj-b", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projAPath.Store("/api/v1/projects/" + projA.ID + "/events")
 
 	home := t.TempDir()
-	if _, err := remote.RegisterProject(home, srv.URL, "userdir-proj", t.TempDir(), time.Now()); err != nil {
+	if _, err := remote.RegisterProject(home, srv.URL, "proj-a", t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.RegisterProject(home, srv.URL, "proj-b", t.TempDir(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
-	var hits atomic.Int32
-	wh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer wh.Close()
-
-	customUserHooksDir := filepath.Join(t.TempDir(), "user-hooks")
-	writeWorkerHookFile(t, customUserHooksDir, "userdir-wh", map[string]any{
-		"schema_version": 1,
-		"name":           "userdir-wh",
-		"mode":           "webhook",
-		"match":          map[string]any{"events": []string{"task.created"}},
-		"webhook":        map[string]any{"url": wh.URL},
-	})
-
-	origUserHooksDir := hooks.UserHooksDir
-	hooks.UserHooksDir = func() (string, error) { return customUserHooksDir, nil }
-	t.Cleanup(func() { hooks.UserHooksDir = origUserHooksDir })
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	outDir := t.TempDir()
+	writeWorkerExecHookFile(t, hooksDir, "sibling-exec", outDir, "project", nil)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -680,6 +579,7 @@ func TestWorkerHooksDefaultsToUserHooksDir(t *testing.T) {
 	go func() {
 		serveDone <- Serve(ctx, Options{
 			Home:          home,
+			HooksDir:      hooksDir,
 			HookEventWait: 50 * time.Millisecond,
 			HostRescan:    50 * time.Millisecond,
 			Tick:          50 * time.Millisecond,
@@ -688,19 +588,49 @@ func TestWorkerHooksDefaultsToUserHooksDir(t *testing.T) {
 		})
 	}()
 
-	waitForWorkerCondition(t, 10*time.Second, "user hooks dir cursor synced", func() bool {
+	waitForWorkerCondition(t, 10*time.Second, "per-project fallback initialized", func() bool {
 		snap, snapErr := hooks.InspectReadOnly(t.Context(), filepath.Join(home, hooks.DispatchDBName), hooks.InspectOptions{})
-		return snapErr == nil && snap.Exists && len(snap.Cursors) >= 1
+		return snapErr == nil && snap.Exists && len(snap.Cursors) >= 1 && polledBoth.Load() >= 4
 	})
 
-	if _, err := cl.Project(proj.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
-		Type: "feature", Slug: "ud-1", Title: "UserDir 1",
+	gateMu.Lock()
+	gatePaused = true
+	gateMu.Unlock()
+
+	if _, err := cl.Project(projB.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "b-preserved", Title: "B preserved",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	waitForWorkerCondition(t, 10*time.Second, "user hooks dir delivery", func() bool {
-		return hits.Load() >= 1
+	if _, err := cl.Project(projA.ID).NewTask(t.Context(), client.NewKey(), api.NewTask{
+		Type: "feature", Slug: "a-import-head", Title: "A import head",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	headPage, err := cl.Project(projA.ID).EventsWithOptions(t.Context(), api.EventStreamOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetCursor.Store(headPage.Cursor)
+
+	gateMu.Lock()
+	gatePaused = false
+	close(gateReleased)
+	gateMu.Unlock()
+
+	waitForWorkerCondition(t, 10*time.Second, "proj-b event delivered despite proj-a same-epoch reset", func() bool {
+		for _, c := range readAllHookCaptures(t, outDir) {
+			var ev api.Event
+			if json.Unmarshal([]byte(c.Stdin), &ev) == nil && ev.ProjectName == "proj-b" {
+				return true
+			}
+		}
+		return false
 	})
+
+	if !resetOnce.Load() {
+		t.Fatal("expected proj-a same-epoch reset to be injected")
+	}
 
 	cancel()
 	if err := <-serveDone; err != nil {

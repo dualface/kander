@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +31,7 @@ const (
 	hookEventMinBackoff        = 2 * time.Second
 	hookEventMaxBackoff        = 60 * time.Second
 	hookPendingPollPause       = 100 * time.Millisecond
+	staleProjectRetryInterval  = 30 * time.Second
 )
 
 type hookServerEntry struct {
@@ -104,6 +104,7 @@ func (w *loop) startHooks(ctx context.Context) {
 			h.log.Warn("workstation hook definition load error", "hook", rep.Name, "path", rep.Path, "error", rep.Err)
 		}
 	}
+	w.hooks = h
 	hookCtx, cancel := context.WithCancel(ctx)
 	h.wg.Add(1)
 	go h.supervise(hookCtx)
@@ -122,12 +123,6 @@ func (h *hookAgent) ensureDispatcher(ctx context.Context) bool {
 		h.log.Error("workstation hook dispatch store could not be opened; hooks disabled", "error", err)
 		return false
 	}
-	webhookDriver := hooks.NewWebhookDriver(hooks.WebhookDriverOptions{
-		AllowPrivateWebhookTargets: true,
-		LookupEnv:                  lookupProcessEnv,
-		Now:                        h.o.Now,
-		Version:                    h.o.Version(),
-	})
 	execDriver := hooks.NewExecDriver(hooks.ExecDriverOptions{
 		BaseEnv: process.Environ,
 		Now:     h.o.Now,
@@ -135,7 +130,6 @@ func (h *hookAgent) ensureDispatcher(ctx context.Context) bool {
 	disp, err := hooks.NewDispatcher(hooks.DispatcherOptions{
 		Store:                store,
 		Registry:             h.reg,
-		Webhook:              webhookDriver,
 		Exec:                 execDriver,
 		RescanInterval:       h.o.HostRescan,
 		ProjectRoot:          h.resolveProjectRoot,
@@ -154,9 +148,22 @@ func (h *hookAgent) ensureDispatcher(ctx context.Context) bool {
 		h.log.Error("workstation hook dispatcher could not be started; hooks disabled", "error", err)
 		return false
 	}
+	h.mu.Lock()
 	h.store = store
 	h.dispatcher = disp
+	h.mu.Unlock()
 	return true
+}
+
+func (h *hookAgent) snapshotState(serverKey string) (*hooks.Store, <-chan struct{}) {
+	normKey := hooks.NormalizeServerKey(serverKey)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var done <-chan struct{}
+	if running, ok := h.loops[normKey]; ok {
+		done = running.done
+	}
+	return h.store, done
 }
 
 func (h *hookAgent) dispatchDBExists() bool {
@@ -168,26 +175,8 @@ func (w *loop) stopHooks() {
 	if w.hooksStop != nil {
 		w.hooksStop()
 		w.hooksStop = nil
+		w.hooks = nil
 	}
-}
-
-func lookupProcessEnv(name string) (string, bool) {
-	fold := runtime.GOOS == "windows"
-	env := process.Environ()
-	for _, entry := range slices.Backward(env) {
-		k, v, ok := strings.Cut(entry, "=")
-		if !ok {
-			continue
-		}
-		if fold {
-			if strings.EqualFold(k, name) {
-				return v, true
-			}
-		} else if k == name {
-			return v, true
-		}
-	}
-	return "", false
 }
 
 func (h *hookAgent) resolveProjectRoot(serverKey, projectID, projectName string) string {
@@ -301,21 +290,22 @@ func (h *hookAgent) supervise(ctx context.Context) {
 			}
 		}
 		enabled := h.hasEnabledHooks()
-		if enabled || h.dispatchDBExists() {
-			if !h.ensureDispatcher(ctx) {
-				enabled = false
-			}
-		}
-		if h.dispatcher != nil {
+		needDispatcher := enabled || h.dispatchDBExists()
+		if needDispatcher || h.dispatcher != nil {
 			record, err := remote.ReadHostRecord(h.o.Home)
 			if err != nil {
 				h.log.Warn("host.json could not be read for hooks", "error", err)
 			} else {
 				grouped := h.updateRegistrations(record.Projects)
-				if enabled {
-					h.reconcileLoops(ctx, grouped)
-				} else {
-					h.reconcileLoops(ctx, nil)
+				if needDispatcher && !h.ensureDispatcher(ctx) {
+					enabled = false
+				}
+				if h.dispatcher != nil {
+					if enabled {
+						h.reconcileLoops(ctx, grouped)
+					} else {
+						h.reconcileLoops(ctx, nil)
+					}
 				}
 			}
 		}
@@ -422,13 +412,15 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 
 	var (
 		cl             *client.Client
-		perProject     bool
+		perProject     = len(projectNames) > api.MaxEventProjectFilters
 		cursor         string
 		currentEpoch   string
 		knownRegVer    uint64
 		backoff        time.Duration
+		resetTargetSeq uint64
 		projectCursors = map[string]string{}
 		projectSeqs    = map[string]uint64{}
+		isolatedAt     = map[string]time.Time{}
 		pending        = map[uint64]api.Event{}
 	)
 
@@ -458,10 +450,10 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			if cursor == "" || regVer != knownRegVer {
 				if cursor == "" || h.needsTailInit(ctx, serverKey) {
 					page, err := h.pollGlobalEvents(ctx, cl, "", 0, projectNames)
-					if isForbiddenError(err) {
+					if shouldFallbackToPerProject(err) {
 						perProject = true
 						backoff = 0
-						log.Info("global event stream forbidden; falling back to per-project event streams")
+						log.Info("global event stream rejected filter or forbidden; falling back to per-project event streams", "error", err)
 						continue
 					}
 					if err != nil {
@@ -495,10 +487,10 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			}
 
 			page, err := h.pollGlobalEvents(ctx, cl, cursor, h.o.HookEventWait, projectNames)
-			if isForbiddenError(err) {
+			if shouldFallbackToPerProject(err) {
 				perProject = true
 				backoff = 0
-				log.Info("global event stream forbidden; falling back to per-project event streams")
+				log.Info("global event stream rejected filter or forbidden; falling back to per-project event streams", "error", err)
 				continue
 			}
 			if err != nil {
@@ -546,13 +538,24 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			continue
 		}
 
+		now := h.o.Now()
 		if regVer != knownRegVer && h.needsTailInit(ctx, serverKey) {
 			synced := false
 			for _, pid := range projectIDs {
-				page, err := h.pollProjectEvents(ctx, cl, pid, "", 0)
-				if err != nil {
+				if isoTime, iso := isolatedAt[pid]; iso && now.Sub(isoTime) < staleProjectRetryInterval {
 					continue
 				}
+				page, err := h.pollProjectEvents(ctx, cl, pid, "", 0)
+				if err != nil {
+					if isIsolatableProjectError(err) {
+						isolatedAt[pid] = now
+						delete(projectCursors, pid)
+						delete(projectSeqs, pid)
+						log.Debug("isolated unavailable project during hook tail init", "project", pid, "error", err)
+					}
+					continue
+				}
+				delete(isolatedAt, pid)
 				epoch, headSeq, ok := parseEventCursor(page.Cursor)
 				if ok {
 					if err := h.dispatcher.EnsureTail(ctx, serverKey, epoch, headSeq); err != nil {
@@ -567,9 +570,16 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 						break
 					}
 					currentEpoch = epoch
+					_, minSeq, minOK := parseEventCursor(minCur)
 					for _, id := range projectIDs {
+						if _, iso := isolatedAt[id]; iso {
+							continue
+						}
 						if projectCursors[id] == "" {
 							projectCursors[id] = minCur
+							if minOK {
+								projectSeqs[id] = minSeq
+							}
 						}
 					}
 					synced = true
@@ -590,15 +600,17 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			anySucceeded bool
 			gotEvents    bool
 			epochRotated bool
-			minSafeSeq   uint64
-			hasSafeSeq   bool
 		)
+		nonIsolated := len(projectIDs) - len(isolatedAt)
 		for _, pid := range projectIDs {
 			if ctx.Err() != nil {
 				return
 			}
+			if isoTime, iso := isolatedAt[pid]; iso && now.Sub(isoTime) < staleProjectRetryInterval {
+				continue
+			}
 			callWait := time.Duration(0)
-			if len(projectIDs) == 1 && len(pending) == 0 && projectCursors[pid] != "" {
+			if nonIsolated == 1 && len(pending) == 0 && projectCursors[pid] != "" {
 				callWait = h.o.HookEventWait
 			}
 			for {
@@ -607,14 +619,39 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 					if ctx.Err() != nil {
 						return
 					}
-					log.Debug("per-project event poll failed", "project", pid, "error", err)
+					if isIsolatableProjectError(err) {
+						isolatedAt[pid] = h.o.Now()
+						delete(projectCursors, pid)
+						delete(projectSeqs, pid)
+						log.Debug("isolated unavailable project from per-project hook stream", "project", pid, "error", err)
+					} else {
+						log.Debug("per-project event poll failed", "project", pid, "error", err)
+					}
 					break
 				}
+				delete(isolatedAt, pid)
 				anySucceeded = true
 				pageEpoch, pageSeq, ok := parseEventCursor(page.Cursor)
 				if page.Reset {
 					if projectCursors[pid] == "" {
 						if ok {
+							if currentEpoch != "" && pageEpoch != currentEpoch {
+								clear(pending)
+								clear(projectSeqs)
+								resetTargetSeq = 0
+								if err := h.dispatcher.HandleReset(ctx, serverKey, pageEpoch, pageSeq); err != nil {
+									log.Warn("record per-project epoch reset failed", "project", pid, "error", err)
+								}
+								for _, id := range projectIDs {
+									if _, iso := isolatedAt[id]; !iso {
+										projectCursors[id] = page.Cursor
+										projectSeqs[id] = pageSeq
+									}
+								}
+								currentEpoch = pageEpoch
+								epochRotated = true
+								break
+							}
 							if err := h.dispatcher.EnsureTail(ctx, serverKey, pageEpoch, pageSeq); err != nil {
 								log.Warn("ensure per-project hook tail failed", "project", pid, "error", err)
 								break
@@ -639,21 +676,25 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 					if ok && currentEpoch != "" && pageEpoch != currentEpoch {
 						clear(pending)
 						clear(projectSeqs)
+						resetTargetSeq = 0
 						if err := h.dispatcher.HandleReset(ctx, serverKey, pageEpoch, pageSeq); err != nil {
 							log.Warn("record per-project epoch reset failed", "project", pid, "error", err)
 						}
 						for _, id := range projectIDs {
-							projectCursors[id] = page.Cursor
+							if _, iso := isolatedAt[id]; !iso {
+								projectCursors[id] = page.Cursor
+								projectSeqs[id] = pageSeq
+							}
 						}
 						currentEpoch = pageEpoch
 						epochRotated = true
 						break
 					}
 					if ok {
-						if err := h.dispatcher.HandleReset(ctx, serverKey, pageEpoch, pageSeq); err != nil {
-							log.Warn("record per-project cursor reset failed", "project", pid, "error", err)
-						}
 						projectSeqs[pid] = pageSeq
+						if pageSeq > resetTargetSeq {
+							resetTargetSeq = pageSeq
+						}
 						if currentEpoch == "" {
 							currentEpoch = pageEpoch
 						}
@@ -680,12 +721,6 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			if epochRotated {
 				break
 			}
-			if seq, ok := projectSeqs[pid]; ok {
-				if !hasSafeSeq || seq < minSafeSeq {
-					minSafeSeq = seq
-					hasSafeSeq = true
-				}
-			}
 		}
 
 		if epochRotated {
@@ -698,26 +733,60 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 		}
 		backoff = 0
 
-		if hasSafeSeq && len(pending) > 0 && currentEpoch != "" {
-			var readySeqs []uint64
-			for seq := range pending {
-				if seq <= minSafeSeq {
-					readySeqs = append(readySeqs, seq)
+		var (
+			activeCount int
+			allHaveSeq  = true
+			minSafeSeq  uint64
+			hasSafeSeq  bool
+		)
+		for _, pid := range projectIDs {
+			if _, iso := isolatedAt[pid]; iso {
+				continue
+			}
+			activeCount++
+			seq, ok := projectSeqs[pid]
+			if !ok {
+				allHaveSeq = false
+				continue
+			}
+			if !hasSafeSeq || seq < minSafeSeq {
+				minSafeSeq = seq
+				hasSafeSeq = true
+			}
+		}
+
+		if activeCount > 0 && allHaveSeq && hasSafeSeq && currentEpoch != "" {
+			if len(pending) > 0 {
+				var readySeqs []uint64
+				for seq := range pending {
+					if seq <= minSafeSeq {
+						readySeqs = append(readySeqs, seq)
+					}
+				}
+				if len(readySeqs) > 0 {
+					slices.Sort(readySeqs)
+					ready := make([]api.Event, 0, len(readySeqs))
+					for _, seq := range readySeqs {
+						ready = append(ready, pending[seq])
+					}
+					if _, err := h.dispatcher.Ingest(ctx, serverKey, currentEpoch, ready); err != nil {
+						backoff = nextHookBackoff(backoff)
+						log.Warn("ingest per-project workstation hook events failed", "error", err)
+						continue
+					}
+					for _, seq := range readySeqs {
+						delete(pending, seq)
+					}
 				}
 			}
-			if len(readySeqs) > 0 {
-				slices.Sort(readySeqs)
-				ready := make([]api.Event, 0, len(readySeqs))
-				for _, seq := range readySeqs {
-					ready = append(ready, pending[seq])
-				}
-				if _, err := h.dispatcher.Ingest(ctx, serverKey, currentEpoch, ready); err != nil {
+			if resetTargetSeq > 0 {
+				if err := h.advanceCursorsToWatermark(ctx, serverKey, currentEpoch, minSafeSeq); err != nil {
 					backoff = nextHookBackoff(backoff)
-					log.Warn("ingest per-project workstation hook events failed", "error", err)
+					log.Warn("advance workstation hook cursors to safe watermark failed", "error", err)
 					continue
 				}
-				for _, seq := range readySeqs {
-					delete(pending, seq)
+				if minSafeSeq >= resetTargetSeq {
+					resetTargetSeq = 0
 				}
 			}
 		}
@@ -728,7 +797,7 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 				if !h.waitBackoff(ctx, min(hookPendingPollPause, h.o.HookEventWait)) {
 					return
 				}
-			case len(projectIDs) > 1:
+			case activeCount > 1:
 				if !h.waitBackoff(ctx, min(defaultPerProjectPollPause, h.o.HookEventWait)) {
 					return
 				}
@@ -739,6 +808,32 @@ func (h *hookAgent) watchServer(ctx context.Context, serverKey string, entry hoo
 			}
 		}
 	}
+}
+
+func (h *hookAgent) advanceCursorsToWatermark(ctx context.Context, serverKey, epoch string, safeSeq uint64) error {
+	cursors, err := h.dispatcher.Store().ListCursors(ctx, serverKey)
+	if err != nil {
+		return err
+	}
+	cursorByHook := make(map[string]hooks.Cursor, len(cursors))
+	for _, c := range cursors {
+		cursorByHook[c.HookName] = c
+	}
+	for _, def := range h.dispatcher.Registry().Active() {
+		if !def.IsEnabled() {
+			continue
+		}
+		cur, ok := cursorByHook[def.Name]
+		if !ok {
+			continue
+		}
+		if cur.Epoch == epoch && cur.LastSeq < safeSeq {
+			if _, err := h.dispatcher.Store().RecordCursorReset(ctx, serverKey, def.Name, epoch, safeSeq); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (h *hookAgent) pollGlobalEvents(ctx context.Context, cl *client.Client, cursor string, wait time.Duration, projects []string) (api.EventPage, error) {
@@ -842,6 +937,30 @@ func isForbiddenError(err error) bool {
 		return apiErr.Status == http.StatusForbidden || apiErr.Code == api.CodeForbidden
 	}
 	return false
+}
+
+func isNotFoundError(err error) bool {
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.Status == http.StatusNotFound || apiErr.Code == api.CodeNotFound
+	}
+	return false
+}
+
+func isInvalidRequestError(err error) bool {
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) {
+		return apiErr.Status == http.StatusBadRequest || apiErr.Code == api.CodeInvalidRequest
+	}
+	return false
+}
+
+func shouldFallbackToPerProject(err error) bool {
+	return isForbiddenError(err) || isNotFoundError(err) || isInvalidRequestError(err)
+}
+
+func isIsolatableProjectError(err error) bool {
+	return isNotFoundError(err) || isForbiddenError(err)
 }
 
 func nextHookBackoff(current time.Duration) time.Duration {

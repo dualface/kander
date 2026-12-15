@@ -325,6 +325,7 @@ type loop struct {
 	hostStop     func()
 	hooksStop    func()
 	host         *hostAgent
+	hooks        *hookAgent
 	ackObservers sync.WaitGroup
 	logCap       *renewals
 
