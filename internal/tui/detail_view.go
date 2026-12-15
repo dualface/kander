@@ -21,11 +21,7 @@ type detailRender struct {
 
 func (a *App) detailRenderWidth() int {
 	_, w := a.size()
-	width := w - 1
-	if width < 20 {
-		width = 20
-	}
-	return width
+	return max(20, w-1)
 }
 
 // renderedDetail returns the styled body lines, re-rendering when needed.
@@ -142,33 +138,20 @@ func renderSpans(text string, spans [][2]int, style lipgloss.Style) string {
 	if len(spans) == 0 {
 		return text
 	}
-	span := spans[0]
 	n := runeCount(text)
-	start, end := span[0], span[1]
-	if start < 0 {
-		start = 0
-	}
-	if end > n {
-		end = n
-	}
+	start, end := max(0, spans[0][0]), min(n, spans[0][1])
 	if start >= end {
 		return text
 	}
 	return sliceRunes(text, 0, start) + style.Render(sliceRunes(text, start, end)) + sliceRunes(text, end, n)
 }
 
-// renderCaret draws a block cursor on a plain-text line. It is not added on top of an already inverted selection.
 func renderCaret(text string, col int, style lipgloss.Style, fallback string, selected bool) string {
 	if selected {
 		return fallback
 	}
 	n := runeCount(text)
-	if col < 0 {
-		col = 0
-	}
-	if col > n {
-		col = n
-	}
+	col = min(max(col, 0), n)
 	if col == n {
 		return text + style.Render(" ")
 	}
@@ -191,15 +174,7 @@ func (a *App) renderDetailView() string {
 	if title == "" {
 		title = task.TaskID
 	}
-	state := task.State
-	inner := w - 2
-	if inner < 1 {
-		inner = 1
-	}
-	contentWidth := w - panelDetailChrome
-	if contentWidth < 1 {
-		contentWidth = 1
-	}
+	state, inner, contentWidth := task.State, max(1, w-2), max(1, w-panelDetailChrome)
 
 	label := a.Context.assessmentLabel(task)
 	meta := joinNonEmpty(task.TaskID, a.Context.stateLabel(task.State), label, task.Type, a.executionLabel(task))

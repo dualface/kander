@@ -338,31 +338,17 @@ func (a *App) size() (h, w int) {
 }
 
 func (a *App) resetDetailSearch() {
-	a.DetailSearching = false
-	a.DetailQuery = ""
-	a.DetailMatchIndex = 0
+	a.DetailSearching, a.DetailQuery, a.DetailMatchIndex, a.ShowCursor = false, "", 0, false
 	a.resetDetailPending()
 	a.resetDetailSelection()
-	a.ShowCursor = false
 }
 
-func (a *App) resetDetailSelection() {
-	a.DetailSelectMode = ""
-	a.DetailAnchor = nil
-}
-
+func (a *App) resetDetailSelection() { a.DetailSelectMode, a.DetailAnchor = "", nil }
 func (a *App) resetMouseSelection() {
-	a.MouseSelecting = false
-	a.MouseAnchor = nil
-	a.MouseCursor = nil
-	a.SuppressClick = false
+	a.MouseSelecting, a.MouseAnchor, a.MouseCursor, a.SuppressClick = false, nil, nil, false
 }
-
 func (a *App) mouseSelectionMoved() bool {
-	if a.MouseAnchor == nil || a.MouseCursor == nil {
-		return false
-	}
-	return *a.MouseAnchor != *a.MouseCursor
+	return a.MouseAnchor != nil && a.MouseCursor != nil && *a.MouseAnchor != *a.MouseCursor
 }
 
 func (a *App) notifyCopy(text string, success bool, err string) {
@@ -461,15 +447,9 @@ func (a *App) boardCardLines(task Task, contentWidth int) []string {
 	}
 }
 
-// detailBodyHeight is the number of body lines visible in the detail panel:
-// the header, the blank line, the panel top border, the metadata, the separator, the panel bottom border and the status bar are all subtracted.
 func (a *App) detailBodyHeight() int {
 	h, _ := a.size()
-	n := h - detailBodyTop - 2
-	if n < 1 {
-		return 1
-	}
-	return n
+	return max(1, h-detailBodyTop-2)
 }
 
 func (a *App) detailMatches(lines []string) []int {
@@ -480,82 +460,31 @@ func (a *App) detailMatches(lines []string) []int {
 }
 
 func (a *App) clampDetailCursor() {
-	lines := a.detailLines()
-	if len(lines) == 0 {
-		a.DetailCursor = [2]int{0, 0}
-		return
-	}
-	line, col := a.DetailCursor[0], a.DetailCursor[1]
-	if line > len(lines)-1 {
-		line = len(lines) - 1
-	}
-	if line < 0 {
-		line = 0
-	}
-	n := runeCount(lines[line])
-	if col > n {
-		col = n
-	}
-	if col < 0 {
-		col = 0
-	}
-	a.DetailCursor = [2]int{line, col}
+	a.DetailCursor = clampDetailPos(a.detailLines(), posFrom(a.DetailCursor)).coords()
 }
 
 func (a *App) scrollDetailBy(delta int) {
-	lines := a.detailLines()
-	body := a.detailBodyHeight()
-	maxScroll := len(lines) - body
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	a.DetailScroll += delta
-	if a.DetailScroll < 0 {
-		a.DetailScroll = 0
-	}
-	if a.DetailScroll > maxScroll {
-		a.DetailScroll = maxScroll
-	}
-	line, col := a.DetailCursor[0], a.DetailCursor[1]
-	if line < a.DetailScroll {
-		line = a.DetailScroll
-	}
-	if line >= a.DetailScroll+body {
-		line = a.DetailScroll + body - 1
-	}
-	if line < 0 {
-		line = 0
-	}
-	if len(lines) > 0 && line > len(lines)-1 {
-		line = len(lines) - 1
-	}
+	lines, body := a.detailLines(), a.detailBodyHeight()
+	a.DetailScroll = min(max(a.DetailScroll+delta, 0), max(0, len(lines)-body))
+	line := min(max(a.DetailCursor[0], a.DetailScroll), a.DetailScroll+body-1)
+	col := a.DetailCursor[1]
 	if len(lines) > 0 {
-		n := runeCount(lines[line])
-		if col > n {
-			col = n
-		}
+		line = min(max(line, 0), len(lines)-1)
+		col = min(col, runeCount(lines[line]))
+	} else {
+		line = max(0, line)
 	}
 	a.DetailCursor = [2]int{line, col}
 }
 
 func (a *App) ensureDetailCursorVisible(lines []string) {
-	body := a.detailBodyHeight()
-	line := a.DetailCursor[0]
+	body, line := a.detailBodyHeight(), a.DetailCursor[0]
 	if line < a.DetailScroll {
 		a.DetailScroll = line
 	} else if line >= a.DetailScroll+body {
 		a.DetailScroll = line - body + 1
 	}
-	maxScroll := len(lines) - body
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if a.DetailScroll < 0 {
-		a.DetailScroll = 0
-	}
-	if a.DetailScroll > maxScroll {
-		a.DetailScroll = maxScroll
-	}
+	a.DetailScroll = min(max(a.DetailScroll, 0), max(0, len(lines)-body))
 }
 
 func (a *App) jumpDetailMatch(direction int) {
@@ -563,30 +492,20 @@ func (a *App) jumpDetailMatch(direction int) {
 	if len(matches) == 0 {
 		return
 	}
-	a.DetailMatchIndex = (a.DetailMatchIndex + direction) % len(matches)
-	if a.DetailMatchIndex < 0 {
-		a.DetailMatchIndex += len(matches)
-	}
-	line := matches[a.DetailMatchIndex]
-	a.DetailCursor = [2]int{line, 0}
+	a.DetailMatchIndex = ((a.DetailMatchIndex+direction)%len(matches) + len(matches)) % len(matches)
+	a.DetailCursor = [2]int{matches[a.DetailMatchIndex], 0}
 	a.ensureDetailCursorVisible(a.detailLines())
 }
 
 func (a *App) applyDetailSearch() {
-	a.DetailSearching = false
-	a.ShowCursor = false
-	matches := a.detailMatches(nil)
-	if len(matches) == 0 {
-		return
+	a.DetailSearching, a.ShowCursor = false, false
+	if matches := a.detailMatches(nil); len(matches) > 0 {
+		a.DetailMatchIndex, a.DetailCursor = 0, [2]int{matches[0], 0}
+		a.ensureDetailCursorVisible(a.detailLines())
 	}
-	a.DetailMatchIndex = 0
-	a.DetailCursor = [2]int{matches[0], 0}
-	a.ensureDetailCursorVisible(a.detailLines())
 }
 
-func (a *App) page(direction int) {
-	a.pageFocus(direction)
-}
+func (a *App) page(direction int) { a.pageFocus(direction) }
 
 func (a *App) visibleColumnLayout() []boardLayout {
 	_, width := a.size()
@@ -867,44 +786,29 @@ func (a *App) handleSearchKey(key string) {
 }
 
 func (a *App) HandleKey(key string) {
-	if a.StartConfirmation != nil {
+	switch {
+	case a.StartConfirmation != nil:
 		a.handleStartConfirmation(key)
-		return
-	}
-	if a.Takeover != nil {
+	case a.Takeover != nil:
 		a.handleTakeoverKey(key)
-		return
-	}
-	if key == "ctrl-c" {
+	case key == "ctrl-c":
 		a.requestQuit()
-		return
-	}
-	// The help overlay is read-only and any key closes it.
-	if a.Help {
+	case a.Help:
 		a.Help = false
-		return
-	}
-	if a.shouldShowWelcome() {
+	case a.shouldShowWelcome():
 		switch key {
 		case "esc":
 			a.dismissWelcome()
-			return
 		case "q", "Q", "c", "g", "?", "o", "O", "r", "R":
-		default:
-			return
+			a.handleBoardKey(key)
 		}
-	}
-	if a.Issues != nil {
+	case a.Issues != nil:
 		a.handleIssuesKey(key)
-		return
-	}
-	if a.Detail != nil {
+	case a.Detail != nil:
 		a.handleDetailKey(key)
-		return
-	}
-	if a.Searching {
+	case a.Searching:
 		a.handleSearchKey(key)
-		return
+	default:
+		a.handleBoardKey(key)
 	}
-	a.handleBoardKey(key)
 }
