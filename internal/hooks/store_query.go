@@ -96,9 +96,10 @@ func ResetCorrupt(dbPath string, now time.Time) (backupPath string, err error) {
 }
 
 // InspectReadOnly reads cursors, per-hook status counts, and optional delivery
-// pages from dbPath without creating directories, creating database files, or
-// writing bytes. When dispatch.sqlite-wal and dispatch.sqlite-journal do not
-// exist, it opens with mode=ro&immutable=1 so zero -shm files are created.
+// pages from dbPath without creating directories, creating database or -shm
+// sidecar files, or writing bytes. When dispatch.sqlite-wal or
+// dispatch.sqlite-journal exists, it overlays hot journal pages and committed
+// WAL frames through a pure-Go read-only VFS without opening -shm.
 func InspectReadOnly(ctx context.Context, dbPath string, opts InspectOptions) (ReadOnlySnapshot, error) {
 	empty := ReadOnlySnapshot{
 		Exists:       false,
@@ -131,54 +132,47 @@ func InspectReadOnly(ctx context.Context, dbPath string, opts InspectOptions) (R
 		return empty, nil
 	}
 
-	immutable := !files.wal && !files.journal
-	db, err := openDispatchReaderDB(absPath, immutable)
-	if err != nil {
-		return empty, err
-	}
-	db.SetMaxOpenConns(1)
-	defer db.Close()
+	var snap ReadOnlySnapshot
+	err = withDispatchReadOnlySnapshot(ctx, absDir, absPath, files, func(q sqlQueryRunner) error {
+		if err := checkDispatchQuickCheck(ctx, q, absPath); err != nil {
+			return err
+		}
+		if err := verifyDispatchSchema(ctx, q, absPath); err != nil {
+			return err
+		}
 
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return empty, err
-	}
-	defer tx.Rollback()
-
-	if err := checkDispatchQuickCheck(ctx, tx, absPath); err != nil {
-		return empty, err
-	}
-	if err := verifyDispatchSchema(ctx, tx, absPath); err != nil {
-		return empty, err
-	}
-
-	cursors, err := queryCursors(ctx, tx, opts.ServerKey)
-	if err != nil {
-		return empty, err
-	}
-	counts, err := queryAllHookCounts(ctx, tx, opts.ServerKey)
-	if err != nil {
-		return empty, err
-	}
-	deliveries, hasMore, nextBeforeID, err := queryDeliveries(ctx, tx, DeliveryFilter{
-		ServerKey: opts.ServerKey,
-		HookName:  opts.HookName,
-		Status:    opts.Status,
-		BeforeID:  opts.BeforeID,
-		Limit:     opts.Limit,
+		cursors, err := queryCursors(ctx, q, opts.ServerKey)
+		if err != nil {
+			return err
+		}
+		counts, err := queryAllHookCounts(ctx, q, opts.ServerKey)
+		if err != nil {
+			return err
+		}
+		deliveries, hasMore, nextBeforeID, err := queryDeliveries(ctx, q, DeliveryFilter{
+			ServerKey: opts.ServerKey,
+			HookName:  opts.HookName,
+			Status:    opts.Status,
+			BeforeID:  opts.BeforeID,
+			Limit:     opts.Limit,
+		})
+		if err != nil {
+			return err
+		}
+		snap = ReadOnlySnapshot{
+			Exists:       true,
+			Cursors:      cursors,
+			CountsByHook: counts,
+			Deliveries:   deliveries,
+			HasMore:      hasMore,
+			NextBeforeID: nextBeforeID,
+		}
+		return nil
 	})
 	if err != nil {
 		return empty, err
 	}
-
-	return ReadOnlySnapshot{
-		Exists:       true,
-		Cursors:      cursors,
-		CountsByHook: counts,
-		Deliveries:   deliveries,
-		HasMore:      hasMore,
-		NextBeforeID: nextBeforeID,
-	}, nil
+	return snap, nil
 }
 
 // ListDeliveries queries persisted deliveries in descending ID order with
@@ -383,7 +377,7 @@ func queryDeliveries(ctx context.Context, q sqlQueryRunner, filter DeliveryFilte
 		args = append(args, filter.BeforeID)
 	}
 
-	query := `SELECT id, server_key, hook_name, dedupe_key, event_id, seq, event_type, project_id,
+	query := `SELECT id, server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
 	                 payload, status, attempts, max_attempts, next_attempt_at_ns,
 	                 last_status_code, last_error, created_at_ns, updated_at_ns
 	          FROM deliveries`
@@ -482,7 +476,7 @@ func scanDelivery(s deliveryScanner) (Delivery, error) {
 	var d Delivery
 	var seq, nextNS, createdNS, updatedNS int64
 	if err := s.Scan(
-		&d.ID, &d.ServerKey, &d.HookName, &d.DedupeKey, &d.EventID,
+		&d.ID, &d.ServerKey, &d.HookName, &d.Mode, &d.DedupeKey, &d.EventID,
 		&seq, &d.EventType, &d.ProjectID, &d.Payload, &d.Status,
 		&d.Attempts, &d.MaxAttempts, &nextNS, &d.LastStatusCode,
 		&d.LastError, &createdNS, &updatedNS,

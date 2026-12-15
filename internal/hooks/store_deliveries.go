@@ -16,6 +16,7 @@ import (
 // IngestEntry describes one matched event to enqueue for a hook in IngestBatch.
 type IngestEntry struct {
 	HookName    string
+	Mode        string
 	Event       api.Event
 	MaxAttempts int
 }
@@ -107,11 +108,11 @@ func (s *Store) IngestBatch(ctx context.Context, serverKey, epoch string, cursor
 		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO deliveries (
-				server_key, hook_name, dedupe_key, event_id, seq, event_type, project_id,
+				server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
 				payload, status, attempts, max_attempts, next_attempt_at_ns,
 				last_status_code, last_error, created_at_ns, updated_at_ns
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, '', ?, ?)`,
-			serverKey, entry.HookName, eventID, eventID, int64(entry.Event.Seq),
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, '', ?, ?)`,
+			serverKey, entry.HookName, entry.Mode, eventID, eventID, int64(entry.Event.Seq),
 			entry.Event.Type, entry.Event.ProjectID, string(payloadBytes),
 			DeliveryStatusPending, maxAttempts, nowNS, nowNS,
 		)
@@ -172,7 +173,7 @@ func (s *Store) IngestBatch(ctx context.Context, serverKey, epoch string, cursor
 // dedupe_key = "replay:<ts>:<event_id>" while preserving the authentic
 // event_id column so replayed deliveries keep Kander-Event-Id / KANDER_EVENT_ID
 // intact without colliding with prior succeeded deliveries.
-func (s *Store) EnqueueReplay(ctx context.Context, serverKey, hookName string, events []api.Event, maxAttempts int) ([]int64, error) {
+func (s *Store) EnqueueReplay(ctx context.Context, serverKey, hookName, mode string, events []api.Event, maxAttempts int) ([]int64, error) {
 	serverKey = NormalizeServerKey(serverKey)
 	if serverKey == "" || hookName == "" {
 		return nil, fmt.Errorf("%w: server_key and hook_name are required", ErrInvalidQuery)
@@ -216,11 +217,11 @@ func (s *Store) EnqueueReplay(ctx context.Context, serverKey, hookName string, e
 		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO deliveries (
-				server_key, hook_name, dedupe_key, event_id, seq, event_type, project_id,
+				server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
 				payload, status, attempts, max_attempts, next_attempt_at_ns,
 				last_status_code, last_error, created_at_ns, updated_at_ns
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, '', ?, ?)`,
-			serverKey, hookName, dedupeKey, eventID, int64(ev.Seq),
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, '', ?, ?)`,
+			serverKey, hookName, mode, dedupeKey, eventID, int64(ev.Seq),
 			ev.Type, ev.ProjectID, string(payloadBytes),
 			DeliveryStatusPending, maxAttempts, nowNS, nowNS,
 		)
@@ -295,6 +296,57 @@ func (s *Store) RecoverInterrupted(ctx context.Context) (deadCount int, retryCou
 	return int(nDead), int(nRetry), nil
 }
 
+// FailMismatchedModeDeliveries marks queued pending or retry_wait deliveries
+// whose persisted driver mode disagrees with the hook's current active mode as
+// permanently dead so hot-swapping a hook (for example webhook -> exec) never
+// runs legacy rows under a different driver or retry budget.
+func (s *Store) FailMismatchedModeDeliveries(ctx context.Context, activeModes map[string]string) (int, error) {
+	if len(activeModes) == 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return 0, ErrStoreClosed
+	}
+
+	nowNS := s.now().UTC().UnixNano()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var total int64
+	for _, hookName := range slices.Sorted(maps.Keys(activeModes)) {
+		activeMode := activeModes[hookName]
+		if activeMode == "" {
+			continue
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE deliveries
+			 SET status = ?, next_attempt_at_ns = 0,
+			     last_error = 'hook mode changed from "' || mode || '" to "' || ? || '" since enqueue',
+			     updated_at_ns = ?
+			 WHERE hook_name = ? AND status IN (?, ?) AND mode != '' AND mode != ?`,
+			DeliveryStatusDead, activeMode, nowNS,
+			hookName, DeliveryStatusPending, DeliveryStatusRetryWait, activeMode,
+		)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(total), nil
+}
+
 // ClaimDue claims up to opts.Limit due deliveries and atomically marks them
 // running with attempts = attempts + 1. Hooks listed in opts.StrictOrderHooks
 // preserve strict (seq, id) head-of-line ordering per (server_key, hook_name)
@@ -323,10 +375,6 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	}
 	defer tx.Rollback()
 
-	type pairKey struct {
-		serverKey string
-		hookName  string
-	}
 	pairRows, err := tx.QueryContext(ctx,
 		`SELECT DISTINCT server_key, hook_name FROM deliveries
 		 WHERE status IN (?, ?) AND next_attempt_at_ns <= ?
@@ -336,9 +384,9 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	if err != nil {
 		return nil, err
 	}
-	var pairs []pairKey
+	var pairs []claimPairKey
 	for pairRows.Next() {
-		var p pairKey
+		var p claimPairKey
 		if err := pairRows.Scan(&p.serverKey, &p.hookName); err != nil {
 			pairRows.Close()
 			return nil, err
@@ -355,6 +403,25 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	pairRows.Close()
 	if len(pairs) == 0 {
 		return nil, nil
+	}
+
+	// Rotate the starting pair past the last claimed (server_key, hook_name)
+	// so saturated global concurrency caps (for example MaxConcurrentDeliveries=1)
+	// stay fair across consecutive ClaimDue rounds.
+	if s.hasClaimPair && len(pairs) > 1 {
+		startIdx := 0
+		for i, p := range pairs {
+			if compareClaimPair(p, s.lastClaimPair) > 0 {
+				startIdx = i
+				break
+			}
+		}
+		if startIdx > 0 {
+			rotated := make([]claimPairKey, 0, len(pairs))
+			rotated = append(rotated, pairs[startIdx:]...)
+			rotated = append(rotated, pairs[:startIdx]...)
+			pairs = rotated
+		}
 	}
 
 	remainingPerHook := maps.Clone(opts.AllowedHooks)
@@ -379,7 +446,7 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 			continue
 		}
 		rows, err := tx.QueryContext(ctx,
-			`SELECT id, server_key, hook_name, dedupe_key, event_id, seq, event_type, project_id,
+			`SELECT id, server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
 			        payload, status, attempts, max_attempts, next_attempt_at_ns,
 			        last_status_code, last_error, created_at_ns, updated_at_ns
 			 FROM deliveries
@@ -466,6 +533,11 @@ func (s *Store) ClaimDue(ctx context.Context, opts ClaimDueOptions) ([]Delivery,
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	if len(claimed) > 0 {
+		last := claimed[len(claimed)-1]
+		s.lastClaimPair = claimPairKey{serverKey: last.ServerKey, hookName: last.HookName}
+		s.hasClaimPair = true
+	}
 	return claimed, nil
 }
 
@@ -504,6 +576,11 @@ func (s *Store) MarkSucceeded(ctx context.Context, id int64, statusCode int) err
 	if s.closed.Load() {
 		return ErrStoreClosed
 	}
+	if s.beforeMarkHook != nil {
+		if err := s.beforeMarkHook(DeliveryStatusSucceeded, id); err != nil {
+			return err
+		}
+	}
 	nowNS := s.now().UTC().UnixNano()
 	_, err := s.writer.ExecContext(ctx,
 		`UPDATE deliveries
@@ -520,6 +597,11 @@ func (s *Store) MarkRetry(ctx context.Context, id int64, nextAttemptAt time.Time
 	defer s.mu.Unlock()
 	if s.closed.Load() {
 		return ErrStoreClosed
+	}
+	if s.beforeMarkHook != nil {
+		if err := s.beforeMarkHook(DeliveryStatusRetryWait, id); err != nil {
+			return err
+		}
 	}
 	nowNS := s.now().UTC().UnixNano()
 	nextNS := nextAttemptAt.UTC().UnixNano()
@@ -538,6 +620,11 @@ func (s *Store) MarkDead(ctx context.Context, id int64, statusCode int, lastErr 
 	defer s.mu.Unlock()
 	if s.closed.Load() {
 		return ErrStoreClosed
+	}
+	if s.beforeMarkHook != nil {
+		if err := s.beforeMarkHook(DeliveryStatusDead, id); err != nil {
+			return err
+		}
 	}
 	nowNS := s.now().UTC().UnixNano()
 	_, err := s.writer.ExecContext(ctx,
@@ -649,7 +736,7 @@ func (s *Store) RequeueDeliveries(ctx context.Context, req RequeueRequest) ([]in
 
 func queryEarliestActiveDelivery(ctx context.Context, q sqlQueryRunner, serverKey, hookName string) (Delivery, bool, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT id, server_key, hook_name, dedupe_key, event_id, seq, event_type, project_id,
+		`SELECT id, server_key, hook_name, mode, dedupe_key, event_id, seq, event_type, project_id,
 		        payload, status, attempts, max_attempts, next_attempt_at_ns,
 		        last_status_code, last_error, created_at_ns, updated_at_ns
 		 FROM deliveries

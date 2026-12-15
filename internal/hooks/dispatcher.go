@@ -28,6 +28,15 @@ const (
 	DefaultPollInterval = 1 * time.Second
 )
 
+// StreamHead identifies the authoritative head sequence of one event stream so
+// newly hot-loaded hooks initialize their cursors at head_seq instead of
+// consuming pre-existing catch-up backlog.
+type StreamHead struct {
+	ServerKey string
+	Epoch     string
+	HeadSeq   uint64
+}
+
 // ProjectRootResolver maps (serverKey, projectID, projectName) to a local
 // repository checkout root for worker hooks using exec.cwd == "project".
 type ProjectRootResolver func(serverKey, projectID, projectName string) string
@@ -45,6 +54,7 @@ type DispatcherOptions struct {
 	PruneOptions            PruneOptions
 	ProjectRoot             ProjectRootResolver
 	ServerURL               func(serverKey string) string
+	StreamHeads             func(ctx context.Context) ([]StreamHead, error)
 	Logger                  *slog.Logger
 	Now                     func() time.Time
 	JitterSource            func() float64
@@ -66,6 +76,7 @@ type Dispatcher struct {
 	pruneOpts            PruneOptions
 	projectRoot          ProjectRootResolver
 	serverURL            func(string) string
+	streamHeads          func(context.Context) ([]StreamHead, error)
 	logger               *slog.Logger
 	now                  func() time.Time
 	jitter               func() float64
@@ -81,10 +92,11 @@ type Dispatcher struct {
 	loopWG         sync.WaitGroup
 	workerWG       sync.WaitGroup
 
-	stateMu        sync.Mutex
-	inFlightTotal  int
-	inFlightByHook map[string]int
-	shuttingDown   atomic.Bool
+	stateMu            sync.Mutex
+	inFlightTotal      int
+	inFlightByHook     map[string]int
+	pendingSettlements map[int64]pendingSettlementEntry
+	shuttingDown       atomic.Bool
 }
 
 // NewDispatcher validates opts, performs an initial hook registry load, and
@@ -131,12 +143,14 @@ func NewDispatcher(opts DispatcherOptions) (*Dispatcher, error) {
 		pruneOpts:            opts.PruneOptions,
 		projectRoot:          opts.ProjectRoot,
 		serverURL:            opts.ServerURL,
+		streamHeads:          opts.StreamHeads,
 		logger:               logger,
 		now:                  now,
 		jitter:               jitter,
 		closeStoreOnShutdown: opts.CloseStoreOnShutdown,
 		wakeCh:               make(chan struct{}, 1),
 		inFlightByHook:       make(map[string]int),
+		pendingSettlements:   make(map[int64]pendingSettlementEntry),
 	}
 	d.registry.Load()
 	return d, nil
@@ -175,6 +189,8 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 			"marked_retry_wait", retry,
 		)
 	}
+	d.failMismatchedModeDeliveries(ctx)
+	d.syncTailCursors(ctx)
 
 	claimCtx, claimCancel := context.WithCancel(ctx)
 	deliveryCtx, deliveryCancel := context.WithCancel(context.Background())
@@ -230,6 +246,16 @@ func (d *Dispatcher) Shutdown(ctx context.Context) error {
 		deliveryCancel()
 	}
 
+	// Best-effort final flush of any pending settlements whose earlier SQLite
+	// write failed transiently before closing the store.
+	flushCtx := ctx
+	if flushCtx == nil || flushCtx.Err() != nil {
+		var cancel context.CancelFunc
+		flushCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
+	d.flushPendingSettlements(flushCtx, true)
+
 	d.webhook.CloseIdleConnections()
 	if d.closeStoreOnShutdown {
 		return d.store.Close()
@@ -260,9 +286,12 @@ func (d *Dispatcher) EnsureTail(ctx context.Context, serverKey, epoch string, he
 	return nil
 }
 
-// Ingest matches events against currently active enabled hooks, idempotently
-// persists matching deliveries and cursor advances in one transaction, and
-// wakes the scheduler when new rows were enqueued.
+// Ingest matches events against currently active enabled hooks that already
+// have an initialized tail cursor for serverKey, idempotently persists matching
+// deliveries and cursor advances in one transaction, and wakes the scheduler
+// when new rows were enqueued. Hooks without a cursor are skipped until
+// EnsureTail (or StreamHeads) initializes them at head_seq so hot-loaded hooks
+// never consume pre-existing catch-up backlog.
 func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events []api.Event) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
@@ -296,24 +325,34 @@ func (d *Dispatcher) Ingest(ctx context.Context, serverKey, epoch string, events
 			continue
 		}
 		cur, hasCur := cursorByHook[def.Name]
+		if !hasCur {
+			// Require explicit tail initialization before matching any batch so
+			// a hook hot-loaded during backlog catch-up never receives old events.
+			continue
+		}
 		hookMaxSeq := maxSeq
-		if hasCur && cur.Epoch == epoch && cur.LastSeq > hookMaxSeq {
+		if cur.Epoch == epoch && cur.LastSeq > hookMaxSeq {
 			hookMaxSeq = cur.LastSeq
 		}
 		cursorUpdates[def.Name] = hookMaxSeq
 
 		for _, ev := range events {
-			if hasCur && cur.Epoch == epoch && ev.Seq <= cur.LastSeq {
+			if cur.Epoch == epoch && ev.Seq <= cur.LastSeq {
 				continue
 			}
 			if ok, _ := Matches(def, serverKey, ev); ok {
 				entries = append(entries, IngestEntry{
 					HookName:    def.Name,
+					Mode:        def.Mode,
 					Event:       ev,
 					MaxAttempts: def.EffectiveMaxAttempts(),
 				})
 			}
 		}
+	}
+
+	if len(cursorUpdates) == 0 && len(entries) == 0 {
+		return 0, nil
 	}
 
 	inserted, err := d.store.IngestBatch(ctx, serverKey, epoch, cursorUpdates, entries)
@@ -360,8 +399,10 @@ func (d *Dispatcher) MinPinnedSeq(ctx context.Context, serverKey, epoch string, 
 	return d.store.MinPinnedSeq(ctx, serverKey, epoch, enabled, now, pinMaxAge)
 }
 
-// Reload forces an immediate full reload of the hooks directory, wakes the
-// scheduler, and returns (loadedCount, failedCount, reports).
+// Reload forces an immediate full reload of the hooks directory, stops queued
+// deliveries incompatible with changed hook modes, initializes tail cursors
+// for newly added hooks when StreamHeads is configured, wakes the scheduler,
+// and returns (loadedCount, failedCount, reports).
 func (d *Dispatcher) Reload() (loaded int, failed int, reports []LoadReport) {
 	reports = d.registry.Load()
 	for _, rep := range reports {
@@ -371,6 +412,10 @@ func (d *Dispatcher) Reload() (loaded int, failed int, reports []LoadReport) {
 			failed++
 		}
 	}
+	opCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	d.failMismatchedModeDeliveries(opCtx)
+	d.syncTailCursors(opCtx)
 	d.Wake()
 	return loaded, failed, reports
 }
@@ -522,6 +567,8 @@ func (d *Dispatcher) loop(claimCtx, deliveryCtx context.Context) {
 						d.logger.Warn("hook definition reload error", "hook", rep.Name, "path", rep.Path, "error", rep.Err)
 					}
 				}
+				d.failMismatchedModeDeliveries(claimCtx)
+				d.syncTailCursors(claimCtx)
 				d.dispatchAvailable(claimCtx, deliveryCtx)
 				resetPoll()
 			}
@@ -536,24 +583,37 @@ func (d *Dispatcher) loop(claimCtx, deliveryCtx context.Context) {
 }
 
 func (d *Dispatcher) nextPollDelay(ctx context.Context) time.Duration {
+	wait := d.pollInterval
+	now := d.now().UTC()
+
+	d.stateMu.Lock()
+	for _, entry := range d.pendingSettlements {
+		until := entry.nextRetryAt.Sub(now)
+		if until <= 0 {
+			wait = min(wait, 10*time.Millisecond)
+		} else {
+			wait = min(wait, until)
+		}
+	}
+	d.stateMu.Unlock()
+
 	dueAt, hasDue, err := d.store.NextDueAt(ctx)
-	if err != nil || !hasDue {
-		return d.pollInterval
+	if err != nil || !hasDue || dueAt.IsZero() {
+		return wait
 	}
-	if dueAt.IsZero() {
-		return d.pollInterval
-	}
-	until := dueAt.Sub(d.now().UTC())
+	until := dueAt.Sub(now)
 	if until <= 0 {
-		return min(50*time.Millisecond, d.pollInterval)
+		return min(50*time.Millisecond, wait)
 	}
-	return min(until, d.pollInterval)
+	return min(until, wait)
 }
 
 func (d *Dispatcher) dispatchAvailable(claimCtx, deliveryCtx context.Context) {
 	if claimCtx.Err() != nil {
 		return
 	}
+	d.flushPendingSettlements(claimCtx, false)
+
 	defs := d.registry.Active()
 	if len(defs) == 0 {
 		return
@@ -608,7 +668,21 @@ func (d *Dispatcher) dispatchAvailable(claimCtx, deliveryCtx context.Context) {
 	for _, del := range claimed {
 		def, ok := defByName[del.HookName]
 		if !ok {
-			_ = d.store.MarkDead(context.Background(), del.ID, 0, "hook definition is no longer active")
+			d.settleDelivery(pendingSettlement{
+				deliveryID: del.ID,
+				hookName:   del.HookName,
+				kind:       settlementDead,
+				lastErr:    "hook definition is no longer active",
+			})
+			continue
+		}
+		if del.Mode != "" && del.Mode != def.Mode {
+			d.settleDelivery(pendingSettlement{
+				deliveryID: del.ID,
+				hookName:   del.HookName,
+				kind:       settlementDead,
+				lastErr:    fmt.Sprintf("hook mode changed from %q to %q since enqueue", del.Mode, def.Mode),
+			})
 			continue
 		}
 		d.stateMu.Lock()
@@ -637,7 +711,12 @@ func (d *Dispatcher) dispatchAvailable(claimCtx, deliveryCtx context.Context) {
 func (d *Dispatcher) executeDelivery(ctx context.Context, def Definition, del Delivery) {
 	var ev api.Event
 	if err := json.Unmarshal([]byte(del.Payload), &ev); err != nil {
-		_ = d.store.MarkDead(context.Background(), del.ID, 0, fmt.Sprintf("corrupt stored event payload: %v", err))
+		d.settleDelivery(pendingSettlement{
+			deliveryID: del.ID,
+			hookName:   del.HookName,
+			kind:       settlementDead,
+			lastErr:    fmt.Sprintf("corrupt stored event payload: %v", err),
+		})
 		return
 	}
 	// Preserve the authoritative event_id column from dispatch.sqlite.
@@ -680,23 +759,36 @@ func (d *Dispatcher) executeDelivery(ctx context.Context, def Definition, del De
 		}
 	}
 
-	persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
 	if result.Succeeded {
-		if err := d.store.MarkSucceeded(persistCtx, del.ID, result.StatusCode); err != nil && !errors.Is(err, ErrStoreClosed) {
-			d.logger.Warn("mark hook delivery succeeded failed", "delivery_id", del.ID, "hook", del.HookName, "error", err)
-		}
+		d.settleDelivery(pendingSettlement{
+			deliveryID: del.ID,
+			hookName:   del.HookName,
+			kind:       settlementSucceeded,
+			statusCode: result.StatusCode,
+		})
 		return
 	}
 
 	// If Shutdown forced cancellation of in-flight deliveries after its drain
 	// timeout expired, settle using crash-recovery semantics.
 	if ctx.Err() != nil {
-		if del.Attempts >= del.MaxAttempts || del.MaxAttempts <= 1 {
-			_ = d.store.MarkDead(persistCtx, del.ID, result.StatusCode, interruptedExitError)
+		if del.Attempts >= del.MaxAttempts || del.MaxAttempts <= 1 || (def.Mode == ModeExec && def.EffectiveMaxAttempts() <= 1) {
+			d.settleDelivery(pendingSettlement{
+				deliveryID: del.ID,
+				hookName:   del.HookName,
+				kind:       settlementDead,
+				statusCode: result.StatusCode,
+				lastErr:    interruptedExitError,
+			})
 		} else {
-			_ = d.store.MarkRetry(persistCtx, del.ID, d.now().UTC(), result.StatusCode, interruptedExitError)
+			d.settleDelivery(pendingSettlement{
+				deliveryID:  del.ID,
+				hookName:    del.HookName,
+				kind:        settlementRetry,
+				nextAttempt: d.now().UTC(),
+				statusCode:  result.StatusCode,
+				lastErr:     interruptedExitError,
+			})
 		}
 		return
 	}
@@ -709,14 +801,22 @@ func (d *Dispatcher) executeDelivery(ctx context.Context, def Definition, del De
 			result.RetryAfter,
 			d.jitter(),
 		)
-		nextAt := d.now().UTC().Add(delay)
-		if err := d.store.MarkRetry(persistCtx, del.ID, nextAt, result.StatusCode, result.Error); err != nil && !errors.Is(err, ErrStoreClosed) {
-			d.logger.Warn("mark hook delivery retry_wait failed", "delivery_id", del.ID, "hook", del.HookName, "error", err)
-		}
+		d.settleDelivery(pendingSettlement{
+			deliveryID:  del.ID,
+			hookName:    del.HookName,
+			kind:        settlementRetry,
+			nextAttempt: d.now().UTC().Add(delay),
+			statusCode:  result.StatusCode,
+			lastErr:     result.Error,
+		})
 		return
 	}
 
-	if err := d.store.MarkDead(persistCtx, del.ID, result.StatusCode, result.Error); err != nil && !errors.Is(err, ErrStoreClosed) {
-		d.logger.Warn("mark hook delivery dead failed", "delivery_id", del.ID, "hook", del.HookName, "error", err)
-	}
+	d.settleDelivery(pendingSettlement{
+		deliveryID: del.ID,
+		hookName:   del.HookName,
+		kind:       settlementDead,
+		statusCode: result.StatusCode,
+		lastErr:    result.Error,
+	})
 }

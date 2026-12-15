@@ -51,15 +51,15 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 
 	// Idempotent IngestBatch.
 	inserted, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"hook-a": 27, "exec-a": 27}, []IngestEntry{
-		{HookName: "hook-a", Event: ev1, MaxAttempts: 5},
-		{HookName: "exec-a", Event: ev2, MaxAttempts: 1},
+		{HookName: "hook-a", Mode: ModeWebhook, Event: ev1, MaxAttempts: 5},
+		{HookName: "exec-a", Mode: ModeExec, Event: ev2, MaxAttempts: 1},
 	})
 	if err != nil || inserted != 2 {
 		t.Fatalf("IngestBatch first = (%d, %v), want (2, nil)", inserted, err)
 	}
 	insertedAgain, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"hook-a": 27, "exec-a": 27}, []IngestEntry{
-		{HookName: "hook-a", Event: ev1, MaxAttempts: 5},
-		{HookName: "exec-a", Event: ev2, MaxAttempts: 1},
+		{HookName: "hook-a", Mode: ModeWebhook, Event: ev1, MaxAttempts: 5},
+		{HookName: "exec-a", Mode: ModeExec, Event: ev2, MaxAttempts: 1},
 	})
 	if err != nil || insertedAgain != 0 {
 		t.Fatalf("IngestBatch duplicate = (%d, %v), want (0, nil)", insertedAgain, err)
@@ -95,11 +95,11 @@ func TestStoreLifecycleIngestReplayAndRecovery(t *testing.T) {
 	if err := store.MarkSucceeded(ctx, byHook["hook-a"].ID, 200); err != nil {
 		t.Fatal(err)
 	}
-	replayIDs1, err := store.EnqueueReplay(ctx, "local", "hook-a", []api.Event{ev1}, 5)
+	replayIDs1, err := store.EnqueueReplay(ctx, "local", "hook-a", ModeWebhook, []api.Event{ev1}, 5)
 	if err != nil || len(replayIDs1) != 1 {
 		t.Fatalf("EnqueueReplay #1 = (%v, %v)", replayIDs1, err)
 	}
-	replayIDs2, err := store.EnqueueReplay(ctx, "local", "hook-a", []api.Event{ev1}, 5)
+	replayIDs2, err := store.EnqueueReplay(ctx, "local", "hook-a", ModeWebhook, []api.Event{ev1}, 5)
 	if err != nil || len(replayIDs2) != 1 || replayIDs2[0] == replayIDs1[0] {
 		t.Fatalf("EnqueueReplay #2 = (%v, %v)", replayIDs2, err)
 	}
@@ -396,6 +396,217 @@ func TestInspectReadOnlyZeroWriteAndResetCorrupt(t *testing.T) {
 	reopened, err := OpenStore(dbPath, nil)
 	if err != nil {
 		t.Fatalf("OpenStore after ResetCorrupt: %v", err)
+	}
+	_ = reopened.Close()
+}
+
+func TestInspectReadOnlyWithUncheckpointedWALZeroWrite(t *testing.T) {
+	ctx := t.Context()
+	liveDir := t.TempDir()
+	liveDB := filepath.Join(liveDir, DispatchDBName)
+	now := time.Date(2026, 12, 15, 14, 0, 0, 0, time.UTC)
+
+	store, err := OpenStore(liveDB, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Disable automatic checkpoints so newly committed rows stay exclusively in -wal.
+	if _, err := store.writer.ExecContext(ctx, "PRAGMA wal_autocheckpoint = 0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.EnsureCursorTail(ctx, "local", "wal-hook", "ep1", 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IngestBatch(ctx, "local", "ep1", map[string]uint64{"wal-hook": 11}, []IngestEntry{{
+		HookName:    "wal-hook",
+		Mode:        ModeWebhook,
+		Event:       api.Event{EventID: "ep1:11", Seq: 11, Type: api.EventTypeTaskMoved, At: now},
+		MaxAttempts: 5,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Copy main + -wal WITHOUT -shm into an isolated offline directory to simulate
+	// an offline WAL database (for example after crash or backup snapshot).
+	walBytes, err := os.ReadFile(liveDB + "-wal")
+	if err != nil || len(walBytes) == 0 {
+		t.Fatalf("expected non-empty live -wal file, got len=%d err=%v", len(walBytes), err)
+	}
+	mainBytes, err := os.ReadFile(liveDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	offlineDir := t.TempDir()
+	offlineDB := filepath.Join(offlineDir, DispatchDBName)
+	if err := os.WriteFile(offlineDB, mainBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(offlineDB+"-wal", walBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify live inspection also reads the committed WAL rows cleanly.
+	liveSnap, err := InspectReadOnly(ctx, liveDB, InspectOptions{ServerKey: "local"})
+	if err != nil || !liveSnap.Exists || len(liveSnap.Cursors) != 1 || liveSnap.Cursors[0].LastSeq != 11 || len(liveSnap.Deliveries) != 1 || liveSnap.Deliveries[0].EventID != "ep1:11" {
+		t.Fatalf("InspectReadOnly live WAL = (%+v, %v)", liveSnap, err)
+	}
+
+	beforeMainInfo, err := os.Stat(offlineDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeWALInfo, err := os.Stat(offlineDB + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeEntries, err := os.ReadDir(offlineDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// On Unix, lock down the offline directory to 0500 so any attempt to create
+	// dispatch.sqlite-shm or temp files fails hard at the OS boundary too.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(offlineDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(offlineDir, 0o700) })
+	}
+
+	snap, err := InspectReadOnly(ctx, offlineDB, InspectOptions{ServerKey: "local"})
+	if err != nil {
+		t.Fatalf("InspectReadOnly offline WAL failed: %v", err)
+	}
+	if !snap.Exists || len(snap.Cursors) != 1 || snap.Cursors[0].LastSeq != 11 || len(snap.Deliveries) != 1 || snap.Deliveries[0].EventID != "ep1:11" {
+		t.Fatalf("InspectReadOnly offline WAL missed committed WAL rows: %+v", snap)
+	}
+
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(offlineDir, 0o700)
+	}
+
+	afterEntries, err := os.ReadDir(offlineDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(beforeEntries) != len(afterEntries) {
+		t.Fatalf("InspectReadOnly offline WAL changed directory entries: before=%d after=%d", len(beforeEntries), len(afterEntries))
+	}
+	if _, err := os.Stat(offlineDB + "-shm"); !os.IsNotExist(err) {
+		t.Fatal("InspectReadOnly offline WAL created dispatch.sqlite-shm")
+	}
+	afterMainBytes, _ := os.ReadFile(offlineDB)
+	afterWALBytes, _ := os.ReadFile(offlineDB + "-wal")
+	if !bytes.Equal(mainBytes, afterMainBytes) || !bytes.Equal(walBytes, afterWALBytes) {
+		t.Fatal("InspectReadOnly offline WAL modified database or -wal bytes")
+	}
+	afterMainInfo, _ := os.Stat(offlineDB)
+	afterWALInfo, _ := os.Stat(offlineDB + "-wal")
+	if !afterMainInfo.ModTime().Equal(beforeMainInfo.ModTime()) || !afterWALInfo.ModTime().Equal(beforeWALInfo.ModTime()) {
+		t.Fatal("InspectReadOnly offline WAL modified file mtimes")
+	}
+}
+
+func TestStoreClaimDueCrossRoundFairnessAndModeMismatch(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	store, err := OpenStore(filepath.Join(t.TempDir(), DispatchDBName), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// Seed continuous due backlog on alpha-hook and beta-hook.
+	var entries []IngestEntry
+	for i := range 4 {
+		seq := uint64(i + 1)
+		ev := api.Event{EventID: fmt.Sprintf("ep1:%d", seq), Seq: seq, Type: api.EventTypeTaskMoved, At: now}
+		entries = append(entries,
+			IngestEntry{HookName: "alpha-hook", Mode: ModeWebhook, Event: ev, MaxAttempts: 5},
+			IngestEntry{HookName: "beta-hook", Mode: ModeWebhook, Event: ev, MaxAttempts: 5},
+		)
+	}
+	if _, err := store.IngestBatch(ctx, "local", "ep1", nil, entries); err != nil {
+		t.Fatal(err)
+	}
+
+	// Claim with Limit=1 across 4 consecutive rounds (settling each immediately):
+	// rotation must alternate alpha -> beta -> alpha -> beta instead of starving beta.
+	var order []string
+	for range 4 {
+		claimed, err := store.ClaimDue(ctx, ClaimDueOptions{
+			Limit: 1,
+			Now:   now,
+			StrictOrderHooks: map[string]bool{
+				"alpha-hook": true,
+				"beta-hook":  true,
+			},
+		})
+		if err != nil || len(claimed) != 1 {
+			t.Fatalf("ClaimDue = (%d, %v)", len(claimed), err)
+		}
+		order = append(order, claimed[0].HookName)
+		if err := store.MarkSucceeded(ctx, claimed[0].ID, 200); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"alpha-hook", "beta-hook", "alpha-hook", "beta-hook"}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("fair claim order = %v, want %v", order, want)
+		}
+	}
+
+	// FailMismatchedModeDeliveries stops remaining webhook rows for alpha-hook when switched to exec.
+	stopped, err := store.FailMismatchedModeDeliveries(ctx, map[string]string{
+		"alpha-hook": ModeExec,
+		"beta-hook":  ModeWebhook,
+	})
+	if err != nil || stopped != 2 {
+		t.Fatalf("FailMismatchedModeDeliveries = (%d, %v), want (2, nil)", stopped, err)
+	}
+	alphaDead, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "alpha-hook", Status: DeliveryStatusDead})
+	if err != nil || len(alphaDead) != 2 {
+		t.Fatalf("alpha-hook dead rows = (%d, %v), want 2", len(alphaDead), err)
+	}
+	if !strings.Contains(alphaDead[0].LastError, "hook mode changed") {
+		t.Fatalf("unexpected mode-change dead reason: %q", alphaDead[0].LastError)
+	}
+	betaPending, _, _, err := store.ListDeliveries(ctx, DeliveryFilter{ServerKey: "local", HookName: "beta-hook", Status: DeliveryStatusPending})
+	if err != nil || len(betaPending) != 2 {
+		t.Fatalf("beta-hook pending rows = (%d, %v), want 2 untouched", len(betaPending), err)
+	}
+}
+
+func TestOpenStoreRejectsOverlyPermissiveExistingDBOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode check applies on Unix")
+	}
+	dbPath := filepath.Join(t.TempDir(), DispatchDBName)
+	store, err := OpenStore(dbPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dbPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStore(dbPath, nil); err == nil || !strings.Contains(err.Error(), "0644") || !strings.Contains(err.Error(), "chmod 0600") {
+		t.Fatalf("OpenStore on 0644 DB = %v, want permissive-mode rejection with chmod 0600 hint", err)
+	}
+
+	if err := os.Chmod(dbPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenStore(dbPath, nil)
+	if err != nil {
+		t.Fatalf("OpenStore after chmod 0600: %v", err)
 	}
 	_ = reopened.Close()
 }

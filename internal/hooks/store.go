@@ -57,6 +57,9 @@ var (
 	ErrStoreClosed = errors.New("hook dispatch store is closed")
 	// ErrInvalidQuery reports an invalid filter, requeue, or prune argument.
 	ErrInvalidQuery = errors.New("invalid hook dispatch query")
+	// ErrSnapshotChanged reports that dispatch.sqlite or a sidecar changed while
+	// InspectReadOnly was reading a snapshot.
+	ErrSnapshotChanged = errors.New("hook dispatch database changed during read-only inspection")
 )
 
 var dbSidecars = [...]string{"", "-wal", "-shm", "-journal"}
@@ -87,6 +90,7 @@ CREATE TABLE deliveries (
 	id                 INTEGER PRIMARY KEY AUTOINCREMENT,
 	server_key         TEXT    NOT NULL,
 	hook_name          TEXT    NOT NULL,
+	mode               TEXT    NOT NULL DEFAULT '',
 	dedupe_key         TEXT    NOT NULL,
 	event_id           TEXT    NOT NULL,
 	seq                INTEGER NOT NULL,
@@ -125,6 +129,7 @@ type Delivery struct {
 	ID             int64
 	ServerKey      string
 	HookName       string
+	Mode           string
 	DedupeKey      string
 	EventID        string
 	Seq            uint64
@@ -171,17 +176,32 @@ type HookCounts struct {
 	Dead      int64
 }
 
+type claimPairKey struct {
+	serverKey string
+	hookName  string
+}
+
+func compareClaimPair(a, b claimPairKey) int {
+	if a.serverKey != b.serverKey {
+		return strings.Compare(a.serverKey, b.serverKey)
+	}
+	return strings.Compare(a.hookName, b.hookName)
+}
+
 // Store manages the persistent dispatch.sqlite delivery ledger. Writes
 // serialize under mu on a single writer connection; read queries run on a
 // separate read-only connection pool.
 type Store struct {
-	mu           sync.Mutex
-	closed       atomic.Bool
-	writer       *sql.DB
-	reader       *sql.DB
-	path         string
-	now          func() time.Time
-	lastReplayNS int64
+	mu             sync.Mutex
+	closed         atomic.Bool
+	writer         *sql.DB
+	reader         *sql.DB
+	path           string
+	now            func() time.Time
+	lastReplayNS   int64
+	lastClaimPair  claimPairKey
+	hasClaimPair   bool
+	beforeMarkHook func(op string, id int64) error // test-only fault injection seam
 }
 
 // OpenStore validates and opens (or creates with 0600 permissions) the
@@ -206,10 +226,11 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 
 	needsInit := !files.main
 	if files.main {
-		size, err := regularDBFileSize(absDir, absPath)
+		info, err := regularDBFileInfo(absDir, absPath)
 		if err != nil {
 			return nil, err
 		}
+		size := info.Size()
 		if size == 0 && !files.wal && !files.journal {
 			needsInit = true
 		} else if !files.wal && !files.journal {
@@ -220,6 +241,9 @@ func OpenStore(dbPath string, now func() time.Time) (*Store, error) {
 			if err := verifySQLiteHeader(absDir, absPath); err != nil {
 				return nil, err
 			}
+		}
+		if err := checkStoreFileMode(absPath, info.Mode()); err != nil {
+			return nil, err
 		}
 	} else {
 		if err := fs.WriteTextAtomicPrivate(absDir, absPath, "", false); err != nil {
@@ -529,20 +553,16 @@ func inspectDBFiles(absDir, absPath string) (dbFilePresence, error) {
 	return files, nil
 }
 
-func regularDBFileSize(absDir, absPath string) (int64, error) {
+func regularDBFileInfo(absDir, absPath string) (os.FileInfo, error) {
 	f, err := fs.OpenRegularFileIfExists(absDir, absPath)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if f == nil {
-		return 0, nil
+		return nil, corruptDBError(absPath, "database file disappeared")
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return 0, err
-	}
-	return info.Size(), nil
+	return f.Stat()
 }
 
 func dispatchSQLiteURI(path, rawQuery string) string {
