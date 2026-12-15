@@ -17,8 +17,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/dualface/kander/v2/api"
-	"github.com/dualface/kander/v2/internal/board"
-	"github.com/dualface/kander/v2/internal/board/boardtest"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
@@ -695,12 +693,7 @@ func newTUIService(t *testing.T, source string) string {
 	testassert.NoErr(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 	if source != "" {
-		importDir := source
-		if _, err := os.Stat(filepath.Join(source, board.ProjectStoreFilename)); err == nil {
-			importDir = filepath.Join(t.TempDir(), "v1")
-			testassert.NoErr(t, boardtest.ExportV1Dir(t.Context(), source, importDir))
-		}
-		testassert.NoErr(t, testassert.ErrOf(srv.Import("tui-fixture", "", importDir)))
+		testassert.NoErr(t, testassert.ErrOf(srv.Import("tui-fixture", "", source)))
 	}
 	connection := httptest.NewServer(srv.Handler())
 	t.Cleanup(connection.Close)

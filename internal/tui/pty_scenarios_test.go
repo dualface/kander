@@ -238,6 +238,7 @@ func TestTaskActionsLifecycleOnPTY(t *testing.T) {
 	writeCompleteConfig(t, env)
 	path, err := boardtest.NewTask(root, "feature", "action-menu", "Action menu", "en", false)
 	testassert.NoErr(t, err)
+	testassert.NoErr(t, boardtest.ExportV1Dir(t.Context(), root, root))
 	session := startPTY(t, bin, env)
 	session.mustWaitFor("Action menu", 8*time.Second, "board")
 	session.send("m")

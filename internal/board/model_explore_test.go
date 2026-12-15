@@ -171,6 +171,8 @@ func (s *modelSearch) expand(n *modelNode, tailOnly bool) (x modelExpansion) {
 			if _, known := s.index[child.key]; known {
 				func() { closeTestStoreForRoot(c.root); _ = os.RemoveAll(c.root) }()
 				child.world, child.facts = nil, nil
+			} else {
+				closeTestStoreForRoot(c.root)
 			}
 			x.children = append(x.children, child)
 		}
@@ -497,6 +499,9 @@ type modelRun struct {
 
 func modelExplore(t *testing.T, name string, start *modelWorld, seeds []modelSeed, bounds modelBounds, ops []modelOp) modelRun {
 	t.Helper()
+	prev := testFastModelStore.Swap(true)
+	defer testFastModelStore.Store(prev)
+	closeTestStoreForRoot(start.root)
 	begin := time.Now()
 	s := &modelSearch{bounds: bounds, ops: ops, index: map[string]int{}, scratch: t.TempDir()}
 	testassert.NoErr(t, s.run(seeds, start))

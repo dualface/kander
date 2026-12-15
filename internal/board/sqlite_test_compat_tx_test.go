@@ -2,14 +2,18 @@ package board
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -41,9 +45,36 @@ type V1ImportResult struct {
 }
 
 var (
-	testStoreMu    sync.Mutex
-	testStoreCache = map[string]*Store{}
+	testStoreMu        sync.Mutex
+	testStoreCache     = map[string]*Store{}
+	testFastModelStore atomic.Bool
 )
+
+func testOpenFastStore(dbPath string) (*Store, error) {
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+		return nil, err
+	}
+	info, statErr := os.Stat(absPath)
+	needsInit := os.IsNotExist(statErr) || (statErr == nil && info.Size() == 0)
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(absPath)}
+	dsn := u.String() + "?_pragma=journal_mode(MEMORY)&_pragma=synchronous(OFF)&_pragma=temp_store(MEMORY)&_pragma=locking_mode(EXCLUSIVE)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if needsInit {
+		if err := initProjectStoreSchema(context.Background(), db); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+	}
+	return &Store{writer: db, reader: db, path: absPath, memory: true, now: time.Now}, nil
+}
 
 func testStoreForRoot(root string) (*Store, error) {
 	key := filepath.Clean(root)
@@ -52,7 +83,16 @@ func testStoreForRoot(root string) (*Store, error) {
 	if s, ok := testStoreCache[key]; ok {
 		return s, nil
 	}
-	s, err := OpenStore(filepath.Join(key, ProjectStoreFilename))
+	dbPath := filepath.Join(key, ProjectStoreFilename)
+	var (
+		s   *Store
+		err error
+	)
+	if testFastModelStore.Load() {
+		s, err = testOpenFastStore(dbPath)
+	} else {
+		s, err = OpenStore(dbPath)
+	}
 	if err != nil {
 		return nil, err
 	}
