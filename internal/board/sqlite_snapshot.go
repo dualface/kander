@@ -29,11 +29,15 @@ const (
 	boardWALFormatVersion     = 3007000
 	boardJournalHeaderMinSize = 28
 	snapshotMaxAttempts       = 8
+	boardOverlayVirtualName   = "project.sqlite"
 )
 
 var boardRollbackJournalMagic = [8]byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
 
-var beforeBoardOverlayWALOpenHook func()
+var (
+	beforeBoardOverlayWALOpenHook  func()
+	afterBoardSnapshotCallbackHook func()
+)
 
 func WithReadOnlySnapshot(dbPath string, fn func(*ReadTx) error) error {
 	return WithReadOnlySnapshotContext(context.Background(), dbPath, fn)
@@ -136,6 +140,10 @@ func withBoardImmutableSnapshot(ctx context.Context, absDir, path string, fn fun
 	_ = tx.Rollback()
 	closeErr := db.Close()
 
+	if afterBoardSnapshotCallbackHook != nil {
+		afterBoardSnapshotCallbackHook()
+	}
+
 	post, postErr := captureBoardDBStamp(absDir, path)
 	if postErr != nil {
 		if fnErr != nil {
@@ -195,8 +203,7 @@ func withBoardOverlaySnapshot(ctx context.Context, absDir, path string, fn func(
 		return fmt.Errorf("%w: %s changed between reading main database and sidecars", ErrSnapshotChanged, path)
 	}
 
-	baseName := filepath.Base(path)
-	overlay, err := buildBoardOverlayFS(baseName, mainFile, walFile, journalFile)
+	overlay, err := buildBoardOverlayFS(boardOverlayVirtualName, mainFile, walFile, journalFile)
 	if err != nil {
 		return err
 	}
@@ -207,7 +214,7 @@ func withBoardOverlaySnapshot(ctx context.Context, absDir, path string, fn func(
 	}
 	defer vfsFS.Close()
 
-	dsn := "file:" + baseName + "?vfs=" + vfsName + "&mode=ro&immutable=1&_pragma=query_only(1)"
+	dsn := "file:" + boardOverlayVirtualName + "?vfs=" + vfsName + "&mode=ro&immutable=1&_pragma=query_only(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
@@ -224,6 +231,10 @@ func withBoardOverlaySnapshot(ctx context.Context, absDir, path string, fn func(
 	fnErr := fn(tx)
 	_ = tx.Rollback()
 	closeErr := db.Close()
+
+	if afterBoardSnapshotCallbackHook != nil {
+		afterBoardSnapshotCallbackHook()
+	}
 
 	post, postErr := captureBoardDBStamp(absDir, path)
 	if postErr != nil {

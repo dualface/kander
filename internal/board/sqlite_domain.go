@@ -250,10 +250,6 @@ func (tx *Tx) PublishReviewDisposition(batchID string) (ReviewBatchView, error) 
 	return publishReviewDispositionWithRunner(tx.txRunner(), batchID)
 }
 
-func (tx *Tx) AssignReviewFindings(a ReviewAssignment) error {
-	return assignReviewFindingsWithRunner(tx.txRunner(), a)
-}
-
 func (tx *Tx) MapLegacyReview(m LegacyFindingMap) error {
 	return mapLegacyReviewWithRunner(tx.txRunner(), m)
 }
