@@ -16,7 +16,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
@@ -26,7 +25,6 @@ import (
 	"github.com/dualface/kander/v2/internal/testkit"
 	"github.com/dualface/kander/v2/internal/version"
 	"github.com/dualface/kander/v2/internal/worker"
-	"github.com/muesli/termenv"
 )
 
 func TestClassifyBackground(t *testing.T) {
@@ -372,23 +370,19 @@ func TestResolveThemePrefersRuntimeBackground(t *testing.T) {
 	testassert.Eq(t, resolveTheme("tide"), "tide", "named themes never consult probing")
 }
 
-func TestApplyThemeSwitchUpdatesHuhForms(t *testing.T) {
+func TestApplyThemeSwitchUpdatesTaskActionForm(t *testing.T) {
 	t.Cleanup(resetAutoBackground)
 	useTrueColor(t)
 	app := newApp(false, 30, tuiPageContext(), nil, nil, "auto", 3, nil, nil)
 	dialog := &taskActions{}
-	dialog.formTheme = huhTheme(themePalette("light"))
-	dialog.form = huh.NewForm(huh.NewGroup(
-		huh.NewSelect[string]().Title("action").Options(huh.NewOption("start", "start")),
-	)).WithTheme(dialog.formTheme).WithShowHelp(false)
 	app.TaskActions = dialog
+	app.openTaskActionForm(actionArchive)
+	autoBackground.Store(3 << 1)
+	lightView := dialog.form.View()
 	autoBackground.Store(4<<1 | 1)
-	app.applyThemeSwitch()
-	want := termenv.TrueColor.Color(string(themePalette("dark").Bg)).Sequence(true)
-	testassert.Contains(t, dialog.formTheme.Focused.Base.Render("x"), want, "task action form theme must follow the resolved palette")
-	// The open form's viewport must repaint without waiting for a real input
-	// message, or one frame mixes the old form palette with the new popup one.
-	testassert.Contains(t, dialog.form.View(), "38;2;230;232;235", "form viewport kept the light palette after the switch")
+	darkView := dialog.form.View()
+	testassert.NotEq(t, darkView, lightView, "task action form must switch palette with auto theme")
+	testassert.Contains(t, darkView, "38;2;230;232;235", "form kept the light palette after the switch")
 }
 
 type eventFixture struct {

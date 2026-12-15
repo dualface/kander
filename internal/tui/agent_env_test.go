@@ -377,7 +377,7 @@ func TestOptionsLauncherOffersHerdrCore(t *testing.T) {
 	app, panel := openPanel(t, cfg)
 	app.Height = 80
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	testassert.False(t, panel.bind == nil || panel.bind.launcher != "herdr-core", "launcher field: %+v", panel.bind)
+	testassert.Eq(t, rowByKey(panel, launcherFocusKey()).selected, "herdr-core", "launcher field")
 	testassert.Contains(t, panelText(panel), uiText("herdr_core.menu_choice"), "launcher field does not show herdr-core")
 }
 

@@ -408,7 +408,7 @@ func TestAutoThemeOptionsListOneFamilyAndKeepCrossFamilyValue(t *testing.T) {
 	_, panel := openPanel(t)
 	values := func(current string, dark bool) []string {
 		var out []string
-		for _, option := range autoThemeOptions(panel, current, dark) {
+		for _, option := range panel.autoThemeChoices(current, dark) {
 			out = append(out, option.Value)
 		}
 		return out
@@ -428,15 +428,12 @@ func TestOptionsAutoThemeEditPreviewsOnlyEffectiveFamily(t *testing.T) {
 	app, panel := openPanel(t)
 	app.Theme = "auto"
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	panel.bind.theme = "auto"
-	panel.bind.themeDark = "tide"
-	panel.bind.applyInterface(panel)
+	setFieldValue(t, panel, interfaceFocusKey("theme"), "auto")
+	setFieldValue(t, panel, interfaceFocusKey("theme_dark"), "tide")
 	testassert.Eq(t, app.AutoThemes.Dark, "tide", "dark variant edit")
 	testassert.Eq(t, app.themeName(), "tide", "dark variant preview")
-	testassert.Eq(t, panel.rebuildFocus, interfaceFocusKey("theme_dark"), "rebuildFocus")
-	pumpPanel(panel, panel.rebuildSection())
-	panel.bind.themeLight = "slate-light"
-	panel.bind.applyInterface(panel)
+	testassert.Eq(t, focusedKey(panel), interfaceFocusKey("theme_dark"), "focus")
+	setFieldValue(t, panel, interfaceFocusKey("theme_light"), "slate-light")
 	testassert.Eq(t, app.AutoThemes.Light, "slate-light", "light variant edit")
 	testassert.Eq(t, app.themeName(), "tide", "light variant edit on a dark background changed display")
 	testassert.NoErr(t, panel.persistNow())
@@ -454,15 +451,14 @@ func TestOptionsAutoThemeKeyboardEditsLightVariant(t *testing.T) {
 	}
 	drivePanel(panel, keyMsg("right"))
 	want := familyThemeNames(false)[1]
-	testassert.False(t, panel.bind.themeLight != want || app.AutoThemes.Light != want || panel.session.Config.TUI.ThemeLight != want, "binding=%q app=%q session=%q want %q", panel.bind.themeLight, app.AutoThemes.Light, panel.session.Config.TUI.ThemeLight, want)
+	testassert.False(t, rowByKey(panel, interfaceFocusKey("theme_light")).selected != want || app.AutoThemes.Light != want || panel.session.Config.TUI.ThemeLight != want, "row=%q app=%q session=%q want %q", rowByKey(panel, interfaceFocusKey("theme_light")).selected, app.AutoThemes.Light, panel.session.Config.TUI.ThemeLight, want)
 }
 
 func TestOptionsKeepUneditedCrossFamilyVariant(t *testing.T) {
 	_, panel := openPanel(t, welcomeConfig(func(c *config.Config) { c.TUI.ThemeLight = "tide" }))
 	pumpPanel(panel, panel.dispatch(sectionInterface))
-	testassert.Eq(t, panel.bind.themeLight, "tide", "binding")
-	panel.bind.refresh = 60
-	panel.bind.applyInterface(panel)
+	testassert.Eq(t, rowByKey(panel, interfaceFocusKey("theme_light")).selected, "tide", "theme_light row")
+	setFieldValue(t, panel, interfaceFocusKey("refresh"), "60")
 	testassert.NoErr(t, panel.persistNow())
 	prefs := loadPrefs()
 	testassert.False(t, prefs.ThemeLight != "tide" || prefs.Refresh != 60, "saved prefs=%+v", prefs)

@@ -44,11 +44,7 @@ func (a *App) columnStripVisible() bool {
 
 func (a *App) boardBodyHeight() int {
 	h, _ := a.size()
-	n := h - bodyTop - 2
-	if n < 1 {
-		return 1
-	}
-	return n
+	return max(1, h-bodyTop-2)
 }
 
 // renderBoardView assembles the board with Lip Gloss: header, blank line, the column panels, and the bottom status bar.
@@ -111,17 +107,12 @@ func (a *App) renderHeader(p palette, w int) string {
 	}
 	stamp := compactStamp(a.Model.GeneratedAt)
 	right := a.Context.Columns + " " + itoa(a.Columns) + "   " + a.Context.Updated + " " + stamp + " "
-	leftWidth := displayWidth(left)
-	rightWidth := displayWidth(right)
+	leftWidth, rightWidth := displayWidth(left), displayWidth(right)
 	if leftWidth+rightWidth > w {
 		right = clipText(right, max(0, w-leftWidth))
 		rightWidth = displayWidth(right)
 	}
-	gap := w - leftWidth - rightWidth
-	if gap < 0 {
-		gap = 0
-	}
-	return styleFor("title", p).Render(padLine(clipText(left, w)+strings.Repeat(" ", gap)+right, w))
+	return styleFor("title", p).Render(padLine(clipText(left, w)+strings.Repeat(" ", max(0, w-leftWidth-rightWidth))+right, w))
 }
 
 // compactStamp keeps only the time part; the header need not repeat today's date.
@@ -225,10 +216,7 @@ func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) s
 	if !col.SkipTop {
 		lines = append(lines, a.panelTop(p, col.State, label, a.countBadge(tasks), width, focused, showLeft, showRight))
 	}
-	contentWidth := width - panelChrome
-	if contentWidth < 1 {
-		contentWidth = 1
-	}
+	contentWidth := max(1, width-panelChrome)
 	body := make([]string, 0, col.BodyHeight)
 	if len(tasks) == 0 {
 		if col.BodyHeight > 1 {
@@ -236,13 +224,8 @@ func (a *App) renderColumnPanel(p palette, col boardLayout, visibleStates int) s
 		}
 		body = append(body, styleFor("dim", p).Render(centerText(a.Context.Empty, width-2)))
 	} else {
-		end := scroll + col.BodyHeight
-		if end > len(rows) {
-			end = len(rows)
-		}
-		if scroll > end {
-			scroll = end
-		}
+		end := min(scroll+col.BodyHeight, len(rows))
+		scroll = min(scroll, end)
 		rails := columnGroupRails(tasks, themeIsDark(a.themeName()))
 		cards := map[int][]string{}
 		for _, line := range rows[scroll:end] {
@@ -516,20 +499,11 @@ func (a *App) panelBottom(p palette, state string, width int, focused bool) stri
 	return border.Render(borderBottomLeft + strings.Repeat(borderHorizontal, width-2) + borderBottomRight)
 }
 
-// panelRow wraps one line of content in the left and right panel borders.
 func (a *App) panelRow(p palette, state, content string, width int, focused bool) string {
 	border := panelBorderStyle(p, state, focused)
-	inner := width - 2
-	if inner < 0 {
-		inner = 0
-	}
-	return border.Render(borderVertical) + padLineFill(content, inner, p) + border.Render(borderVertical)
+	return border.Render(borderVertical) + padLineFill(content, max(0, width-2), p) + border.Render(borderVertical)
 }
 
 func centerText(text string, width int) string {
-	pad := (width - displayWidth(text)) / 2
-	if pad < 0 {
-		pad = 0
-	}
-	return padLine(strings.Repeat(" ", pad)+text, width)
+	return padLine(strings.Repeat(" ", max(0, (width-displayWidth(text))/2))+text, width)
 }

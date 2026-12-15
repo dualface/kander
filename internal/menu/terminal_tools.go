@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -45,6 +46,23 @@ type TerminalTools struct {
 
 func (t TerminalTools) NeedsHerdrInstall() bool {
 	return !t.Herdr.Installed() && !t.Tmux.Available() && !t.Luvus.Available() && !t.HerdrCore.Available()
+}
+
+// herdrDefaultBinaries lists where the official herdr installer puts the binary,
+// most preferred first.
+func herdrDefaultBinaries(windows bool) []string {
+	if windows {
+		local := os.Getenv("LOCALAPPDATA")
+		if local == "" {
+			return nil
+		}
+		return []string{filepath.Join(local, "Programs", "Herdr", "bin", builtin.HerdrExecutable+".exe")}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	return []string{filepath.Join(home, ".local", "bin", builtin.HerdrExecutable)}
 }
 
 func defaultToolBinary(name string) string {

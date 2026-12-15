@@ -7,20 +7,38 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/huh"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/testassert"
 	"github.com/dualface/kander/v2/internal/testkit"
 )
 
-// setModelValue stands for an edit of model field i: the bound value of a
-// Select, or the bound value and the widget of a text input, as a keystroke
-// updates both.
+// setModelValue stands for an edit of the model row at index i.
 func setModelValue(panel *optionsPanel, i int, value string) {
-	*panel.bind.modelValues[i] = value
-	if input, ok := panel.bind.modelInputs[panel.bind.modelFields[i].Key()]; ok {
-		input.input.Value(panel.bind.modelValues[i])
+	row := &panel.rows[i]
+	switch row.kind {
+	case optSelect:
+		row.selected = value
+		if row.onSelect != nil {
+			row.onSelect(value)
+		}
+	case optInput:
+		if row.input != nil {
+			row.input.SetValue(value)
+		}
+		if !row.isCustom && row.onInput != nil {
+			row.onInput(value)
+		}
 	}
+}
+
+func rowTextValue(row *optionRow) string {
+	if row == nil {
+		return ""
+	}
+	if row.kind == optInput && row.input != nil {
+		return row.input.Value()
+	}
+	return row.selected
 }
 
 func registerCustomAgentDef(t *testing.T, name, defJSON string) {
@@ -64,13 +82,14 @@ func freeTextConfig(t *testing.T) *config.Config {
 	})
 }
 
-// modelAt finds the model field of the open page by kind and config key, and
-// returns its index among the model fields and the form field it is shown as.
-func modelAt(t *testing.T, panel *optionsPanel, kind, name string) (int, huh.Field) {
+// modelAt finds the model row of the open page by kind and config key, and
+// returns its row index and pointer.
+func modelAt(t *testing.T, panel *optionsPanel, kind, name string) (int, *optionRow) {
 	t.Helper()
-	for i, field := range panel.bind.modelFields {
-		if field.Kind() == kind && field.FieldName() == name {
-			return i, focusableFieldAt(panel.bind, panel.bind.fieldIndex[modelFocusKey(field)])
+	for i := range panel.rows {
+		f := panel.rows[i].modelField
+		if f.Kind() == kind && f.FieldName() == name {
+			return i, &panel.rows[i]
 		}
 	}
 	t.Fatalf("no %s %s field", kind, name)
@@ -79,15 +98,13 @@ func modelAt(t *testing.T, panel *optionsPanel, kind, name string) (int, huh.Fie
 
 func focusModel(t *testing.T, panel *optionsPanel, kind, name string) {
 	t.Helper()
-	i, _ := modelAt(t, panel, kind, name)
-	pumpPanel(panel, repeatCmd(panel.bind.fieldIndex[modelFocusKey(panel.bind.modelFields[i])], huh.NextField))
-	_, field := modelAt(t, panel, kind, name)
-	testassert.Eq(t, panel.form.GetFocusedField(), field, "focus did not reach %s %s", kind, name)
+	i, row := modelAt(t, panel, kind, name)
+	panel.setFocusIndex(i)
+	testassert.Eq(t, focusedKey(panel), row.key, "focus did not reach %s %s", kind, name)
 }
 
-func isModelSelect(field huh.Field) bool {
-	_, ok := field.(*huh.Select[string])
-	return ok
+func isModelSelect(row *optionRow) bool {
+	return row != nil && row.kind == optSelect
 }
 
 func TestModelFieldsWithListsAreSelects(t *testing.T) {
@@ -121,7 +138,7 @@ func TestModelSelectChoosesListedModelAndEffortsFollow(t *testing.T) {
 	// The rebuild kept focus on the model.
 	driveKeys(panel, "down")
 	_, effort := modelAt(t, panel, "kanban", "frontier_effort")
-	testassert.Eq(t, panel.form.GetFocusedField(), effort, "focus did not stay on the model across the rebuild")
+	testassert.Eq(t, focusedKey(panel), effort.key, "focus did not stay on the model across the rebuild")
 	driveKeys(panel, "right")
 	testassert.False(t, entry["frontier_effort"] != "high" || panel.custom != nil, "effort=%q custom=%v", entry["frontier_effort"], panel.custom)
 	driveKeys(panel, "right")
@@ -139,8 +156,7 @@ func TestCustomModelInput(t *testing.T) {
 		// gpt-6.1-sol is the last listed model, so the custom option follows it.
 		driveKeys(panel, "right")
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
-		_, ok := field.(*huh.Input)
-		testassert.False(t, !ok || panel.form.GetFocusedField() != field, "custom did not open a focused input: %T", field)
+		testassert.False(t, field.kind != optInput || focusedKey(panel) != field.key, "custom did not open a focused input: kind=%d", field.kind)
 		typeRune(panel, 'X')
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.1-sol", "typed text applied before leaving")
 		return panel
@@ -150,9 +166,9 @@ func TestCustomModelInput(t *testing.T) {
 		driveKeys(panel, "down")
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.1-solX", "model")
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
-		testassert.False(t, !isModelSelect(field) || panel.custom != nil, "field did not return to its select: %T", field)
+		testassert.False(t, !isModelSelect(field) || panel.custom != nil, "field did not return to its select: kind=%d", field.kind)
 		_, effort := modelAt(t, panel, "kanban", "frontier_effort")
-		testassert.Eq(t, panel.form.GetFocusedField(), effort, "focus did not stay on the field moved to")
+		testassert.Eq(t, focusedKey(panel), effort.key, "focus did not stay on the field moved to")
 		testassert.Contains(t, panelText(panel), "← gpt-6.1-solX →", "view")
 	})
 	t.Run("enter", func(t *testing.T) {
@@ -165,7 +181,7 @@ func TestCustomModelInput(t *testing.T) {
 		driveKeys(panel, "esc")
 		testassert.False(t, panel.current != sectionExecution || panel.custom != nil, "esc left the page or kept the input: %q", panel.current)
 		_, field := modelAt(t, panel, "kanban", "frontier_model")
-		testassert.False(t, !isModelSelect(field) || panel.form.GetFocusedField() != field, "field=%T", field)
+		testassert.False(t, !isModelSelect(field) || focusedKey(panel) != field.key, "field kind=%d", field.kind)
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.1-sol", "model")
 		testassert.False(t, panel.dirty, "dirty")
 	})
@@ -210,8 +226,8 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 		{key: "right", model: "gpt-6.1-sol"},
 	} {
 		t.Run("save "+test.model, func(t *testing.T) {
-			panel, _ := open(t)
-			field := panel.bind.modelFields[0]
+			panel, i := open(t)
+			field := panel.rows[i].modelField
 			label := optionTitle(modelIndent+field.Short) + "  " + panel.session.FormatInherited("gpt-6.2-sol")
 			testassert.Contains(t, panelText(panel), label, "missing inherited label")
 			focusModel(t, panel, "kanban", "frontier_model")
@@ -223,17 +239,13 @@ func TestModelSelectOnProjectTab(t *testing.T) {
 	t.Run("inherited CLI default", func(t *testing.T) {
 		panel, i := open(t)
 		setModelValue(panel, i, "")
-		panel.bind.apply(panel)
 		testassert.False(t, panel.session.FieldOverridden(path...) || panel.dirty, "choosing the CLI default overrode an inherited field")
 	})
 	t.Run("overridden CLI default", func(t *testing.T) {
 		panel, i := open(t)
 		setModelValue(panel, i, "gpt-6.3-astra")
-		panel.bind.apply(panel)
-		pumpPanel(panel, panel.rebuildSection())
 		i, _ = modelAt(t, panel, "kanban", "frontier_model")
 		setModelValue(panel, i, "")
-		panel.bind.apply(panel)
 		got, ok := saved(t, panel)
 		testassert.False(t, !ok || got != "", "override=%v %v", got, ok)
 	})
@@ -251,7 +263,7 @@ func TestModelSelectMouseClick(t *testing.T) {
 	testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_model"], "gpt-6.3-astra", "model")
 	testassert.Eq(t, panel.current, sectionExecution, "section")
 	_, field := modelAt(t, panel, "kanban", "frontier_model")
-	testassert.Eq(t, panel.form.GetFocusedField(), field, "click did not focus the model select")
+	testassert.Eq(t, focusedKey(panel), field.key, "click did not focus the model select")
 }
 
 func TestCustomAgentModelStaysInput(t *testing.T) {
@@ -259,12 +271,12 @@ func TestCustomAgentModelStaysInput(t *testing.T) {
 	cfg := welcomeConfig(func(c *config.Config) { c.KanbanAgents["frontier"] = "my-claude" })
 	_, panel := openPanel(t, cfg)
 	pumpPanel(panel, panel.dispatch(sectionExecution))
-	for i, field := range panel.bind.modelFields {
+	for i := range panel.rows {
+		field := panel.rows[i].modelField
 		if field.Agent != "my-claude" {
 			continue
 		}
-		shown := focusableFieldAt(panel.bind, panel.bind.fieldIndex[modelFocusKey(field)])
-		testassert.False(t, isModelSelect(shown) || panel.bind.modelSelects[i], "%s is a select", field.FieldName())
+		testassert.False(t, isModelSelect(&panel.rows[i]), "%s is a select", field.FieldName())
 		return
 	}
 	t.Fatal("no my-claude field")
@@ -281,7 +293,6 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		testassert.Eq(t, panel.session.Config.Models.Kanban["codex"]["frontier_effort"], "", "effort")
 		i, _ := modelAt(t, panel, "chat", "effort")
 		setModelValue(panel, i, "")
-		panel.bind.apply(panel)
 		driveKeys(panel, "enter")
 		testassert.Nil(t, panel.report, "save failed: %+v", panel.report)
 		loaded := mustLoadConfig(t, true)
@@ -295,8 +306,6 @@ func TestEffortCLIDefaultSaves(t *testing.T) {
 		for _, value := range []string{"low", ""} {
 			i, _ := modelAt(t, panel, "kanban", "frontier_effort")
 			setModelValue(panel, i, value)
-			panel.bind.apply(panel)
-			pumpPanel(panel, panel.rebuildSection())
 		}
 		testassert.NoErr(t, testassert.ErrOf(panel.session.Save()))
 		got, ok := config.OverlayGet(mustReadOverlay(t, path), "models", "kanban", "codex", "frontier_effort")
@@ -311,7 +320,8 @@ func TestCustomModelCommitsBeforeAClickedReviewerSwitch(t *testing.T) {
 	app, panel := openPanel(t)
 	pumpPanel(panel, panel.dispatch(sectionReview))
 	focusModel(t, panel, "review", "large_model")
-	testassert.Eq(t, panel.bind.modelFields[0].Value(), "gpt-6.2-sol", "setup: model")
+	_, firstModel := modelAt(t, panel, "review", "large_model")
+	testassert.Eq(t, firstModel.modelField.Value(), "gpt-6.2-sol", "setup: model")
 	// gpt-6.1-sol is the last listed Codex model, so the custom option follows it.
 	driveKeys(panel, "right", "right")
 	testassert.NotNil(t, panel.custom, "custom input did not open")
@@ -351,20 +361,18 @@ func TestOptionsAgentSwitchDoesNotReplayOldModelDraft(t *testing.T) {
 					testassert.NoErr(t, panel.session.SetTarget(config.TargetOverlay))
 				}
 				pumpPanel(panel, panel.openSection(section))
-				binding := panel.bind
-				// An edit and selector change can be applied by the same update.
-				for i, field := range binding.modelFields {
+				for i := range panel.rows {
+					field := panel.rows[i].modelField
 					if (section == sectionExecution && field.FieldName() == "hard_model") || (section == sectionReview && field.FieldName() == "large_model" && field.Agent == "PMQA") {
-						*binding.modelValues[i] = "old-agent-draft"
+						setModelValue(panel, i, "old-agent-draft")
 						break
 					}
 				}
 				if section == sectionReview {
-					*binding.reviewers[reviewerFocusKey("PMQA", "large")] = "grok"
+					setFieldValue(t, panel, reviewerFocusKey("PMQA", "large"), "grok")
 				} else {
-					*binding.tiers["hard"] = "grok"
+					setFieldValue(t, panel, scaleFocusKey("hard"), "grok")
 				}
-				binding.apply(panel)
 				testassert.NoErr(t, panel.persistNow())
 				raw, err := config.LoadScopeDocument(false)
 				testassert.NoErr(t, err)
@@ -397,7 +405,8 @@ func TestOptionsSwitchingBackRestoresTheTypedModel(t *testing.T) {
 			}
 			pumpPanel(panel, panel.openSection(sectionReview))
 			modelIndex := func() int {
-				for i, field := range panel.bind.modelFields {
+				for i := range panel.rows {
+					field := panel.rows[i].modelField
 					if field.Agent == "PMQA" && field.FieldName() == "large_model" {
 						return i
 					}
@@ -406,18 +415,13 @@ func TestOptionsSwitchingBackRestoresTheTypedModel(t *testing.T) {
 				return -1
 			}
 			choose := func(agent string) {
-				*panel.bind.reviewers[reviewerFocusKey("PMQA", "large")] = agent
-				panel.bind.apply(panel)
-				pumpPanel(panel, panel.rebuildSection())
+				setFieldValue(t, panel, reviewerFocusKey("PMQA", "large"), agent)
 			}
 			original := config.ReviewerFor(panel.session.Config, "large", "PMQA")
-			i := modelIndex()
-			setModelValue(panel, i, "typed-model")
-			panel.bind.apply(panel)
-			pumpPanel(panel, panel.rebuildSection())
+			setModelValue(panel, modelIndex(), "typed-model")
 			choose("grok")
 			choose(original)
-			testassert.Eq(t, *panel.bind.modelValues[modelIndex()], "typed-model", "input")
+			testassert.Eq(t, rowTextValue(&panel.rows[modelIndex()]), "typed-model", "input")
 			model, _ := config.ReviewModelFor(panel.session.Config, original, "PMQA", "large")
 			testassert.Eq(t, model, "typed-model", "effective model")
 		})
@@ -442,19 +446,19 @@ func TestReviewModelEditRefreshesCoupledInheritance(t *testing.T) {
 			testassert.NoErr(t, panel.session.SetTarget(config.TargetOverlay))
 			pumpPanel(panel, panel.openSection(sectionReview))
 			key := ""
-			for i, field := range panel.bind.modelFields {
+			for i := range panel.rows {
+				field := panel.rows[i].modelField
 				if field.Agent == "PMQA" && field.FieldName() == "large_model" {
-					*panel.bind.modelValues[i] = "edited-model"
 					key = modelFocusKey(field)
+					setModelValue(panel, i, "edited-model")
 					break
 				}
 			}
-			panel.bind.apply(panel)
-			testassert.False(t, key == "" || panel.rebuildFocus != key, "coupled override did not request rebuild at the edited model")
-			pumpPanel(panel, panel.rebuildSection())
+			testassert.False(t, key == "" || focusedKey(panel) != key, "coupled override did not keep focus at the edited model")
 			testassert.True(t, panel.session.FieldOverridden("reviewers", "large", "PMQA"), "reviewer remains inherited")
-			for i, field := range panel.bind.modelFields {
-				testassert.False(t, field.Agent == "PMQA" && field.FieldName() == "large_effort" && strings.HasPrefix(*panel.bind.modelValues[i], "("), "paired effort still shows an inherited marker")
+			for i := range panel.rows {
+				field := panel.rows[i].modelField
+				testassert.False(t, field.Agent == "PMQA" && field.FieldName() == "large_effort" && strings.HasPrefix(rowTextValue(&panel.rows[i]), "("), "paired effort still shows an inherited marker")
 			}
 		})
 	}
@@ -496,11 +500,8 @@ func TestOptionsPassingOverAnAgentKeepsSavedModels(t *testing.T) {
 			}
 			before := storedClaude()
 			pumpPanel(panel, panel.openSection(sectionExecution))
-			*panel.bind.tiers["hard"] = "claude"
-			panel.bind.apply(panel)
-			pumpPanel(panel, panel.rebuildSection())
-			*panel.bind.tiers["hard"] = "grok"
-			panel.bind.apply(panel)
+			setFieldValue(t, panel, scaleFocusKey("hard"), "claude")
+			setFieldValue(t, panel, scaleFocusKey("hard"), "grok")
 			testassert.NoErr(t, panel.persistNow())
 			testassert.DeepEq(t, storedClaude(), before, "saved claude models")
 		})
@@ -527,17 +528,16 @@ func TestExecutionSectionOrderPutsChatBeforeLauncher(t *testing.T) {
 func TestChatAgentSwitchRebuildsFieldsAndKeepsFocus(t *testing.T) {
 	_, panel := openPanel(t)
 	pumpPanel(panel, panel.openSection(sectionExecution))
-	testassert.NotNil(t, panel.bind, "no bind")
+	chatRow := rowByKey(panel, chatFocusKey())
+	testassert.NotNil(t, chatRow, "no chat row")
 	next := "claude"
-	if panel.bind.chat == next {
+	if chatRow.selected == next {
 		next = "grok"
 	}
-	panel.bind.chat = next
-	panel.bind.apply(panel)
-	testassert.Eq(t, panel.rebuildFocus, chatFocusKey(), "rebuildFocus")
+	setFieldValue(t, panel, chatFocusKey(), next)
+	testassert.Eq(t, focusedKey(panel), chatFocusKey(), "focus")
 	testassert.Eq(t, panel.session.Config.ChatAgent, next, "chat_agent")
-	pumpPanel(panel, panel.rebuildSection())
-	testassert.Eq(t, panel.bind.chat, next, "bind.chat")
+	testassert.Eq(t, rowByKey(panel, chatFocusKey()).selected, next, "chat row")
 	fields := panel.session.ChatModelFieldsFor()
 	testassert.False(t, len(fields) == 0 || fields[0].Agent != next, "fields=%+v", fields)
 }
@@ -546,7 +546,8 @@ func TestCursorChatOmitsEffortInput(t *testing.T) {
 	_, panel := openPanel(t, welcomeConfig(func(c *config.Config) { c.ChatAgent = "cursor" }))
 	pumpPanel(panel, panel.openSection(sectionExecution))
 	var chatFields int
-	for _, field := range panel.bind.modelFields {
+	for _, row := range panel.rows {
+		field := row.modelField
 		testassert.False(t, field.Kind() == "chat" && field.FieldName() == "effort", "cursor chat created effort: %+v", field)
 		if field.Kind() == "chat" {
 			chatFields++
@@ -576,24 +577,21 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 		t.Helper()
 		testassert.Eq(t, config.ReviewModeFor(panel.session.Config, "large"), want, "large mode")
 		key, _ := panel.currentFocus()
-		testassert.False(t, key != modeKey || panel.bind.fieldIndex[modeKey] != 0, "focus = %q, want first field %s", key, modeKey)
+		testassert.False(t, key != modeKey || fieldIndex(panel, modeKey) != 0, "focus = %q, want first field %s", key, modeKey)
 		for _, role := range []string{"PMQA", "Security", config.CombinedReviewRole} {
-			_, shown := panel.bind.fieldIndex[reviewerFocusKey(role, "large")]
+			shown := rowByKey(panel, reviewerFocusKey(role, "large")) != nil
 			testassert.Eq(t, shown, slices.Contains(roles, role), "large mode %s, %s shown = %t", want, role, shown)
 		}
-		smallMode := panel.bind.fieldIndex[reviewModeFocusKey("small")]
-		combined, ok := panel.bind.fieldIndex[reviewerFocusKey(config.CombinedReviewRole, "small")]
-		testassert.False(t, !ok || combined != smallMode+1, "small combined reviewer must follow its mode selector")
+		smallMode := fieldIndex(panel, reviewModeFocusKey("small"))
+		combined := fieldIndex(panel, reviewerFocusKey(config.CombinedReviewRole, "small"))
+		testassert.False(t, combined < 0 || combined != smallMode+1, "small combined reviewer must follow its mode selector")
 	}
 	editModel := func(scale, role, value string) {
 		t.Helper()
-		for i, field := range panel.bind.modelFields {
+		for i := range panel.rows {
+			field := panel.rows[i].modelField
 			if field.Agent == role && field.FieldName() == scale+"_model" {
-				*panel.bind.modelValues[i] = value
-				panel.bind.apply(panel)
-				if panel.rebuildFocus != "" {
-					pumpPanel(panel, panel.rebuildSection())
-				}
+				setModelValue(panel, i, value)
 				return
 			}
 		}
@@ -603,21 +601,18 @@ func TestReviewModeSwitchKeepsFocusAndDrafts(t *testing.T) {
 	editModel("large", "PMQA", "large-pm")
 	editModel("large", "Security", "large-security")
 	editModel("small", config.CombinedReviewRole, "small-combined")
-	panel.rebuildAt(modeKey)
-	pumpPanel(panel, panel.rebuildSection())
+	pumpPanel(panel, panel.rebuildSection(modeKey, 0))
 	driveKeys(panel, "right")
 	assertMode(config.ReviewModeCombined, config.CombinedReviewRole)
 	editModel("large", config.CombinedReviewRole, "large-combined")
-	panel.rebuildAt(modeKey)
-	pumpPanel(panel, panel.rebuildSection())
+	pumpPanel(panel, panel.rebuildSection(modeKey, 0))
 	driveKeys(panel, "left")
 	assertMode(config.ReviewModeSeparate, "PMQA", "Security")
 	testassert.Eq(t, panel.session.Config.CombinedReview["large"]["model"], "large-combined", "hidden combined draft")
 
 	// Edit the other two small settings, keeping its combined setting in the draft.
 	panel.session.SetReviewMode("small", config.ReviewModeSeparate)
-	panel.rebuildAt(modeKey)
-	pumpPanel(panel, panel.rebuildSection())
+	pumpPanel(panel, panel.rebuildSection(modeKey, 0))
 	editModel("small", "PMQA", "small-pm")
 	editModel("small", "Security", "small-security")
 	panel.session.SetReviewMode("small", config.ReviewModeCombined)
