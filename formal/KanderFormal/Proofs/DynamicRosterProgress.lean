@@ -7,12 +7,6 @@ import KanderFormal.Proofs.ServerGroupLease
 import KanderFormal.Proofs.CardLifecycle
 import KanderFormal.Proofs.WithdrawalRetention
 
-/-!
-Group D2 Part 2B (`PMQA-003` / AC8): version-bound `remove-member` composite
-transition (`AuthorizedRemoveMemberStep`), direct standalone delivery starting
-from the produced `card'` (`removed_card_standalone_delivery`), negative
-controls, lapsed-lease witness, and unified `DynamicRosterProgress.audited`.
--/
 namespace KanderFormal.Proofs.DynamicRosterProgress
 
 open KanderFormal
@@ -20,10 +14,6 @@ open KanderFormal.Proofs.WorkflowProgress
 open KanderFormal.Proofs.DynamicRosterStrayClosure
 open KanderFormal.Proofs.DynamicRosterReopen
 
-/-! ## Version-bound `remove-member` and direct `card'` standalone delivery (`PMQA-003`) -/
-
-/-- Request envelope for `remove-member` (`Coordinator.removeMember` +
-`CoordinatorEvidence.unclaimed` + `CardLifecycle.update(2, true)`). -/
 structure RemoveMemberRequest where
   expectedGroupRev : Nat
   expectedGroupEpoch : Nat
@@ -37,13 +27,6 @@ structure RemoveMemberRequest where
   noDependents : Bool
   deriving DecidableEq
 
-/-- Single atomic composite transition for `remove-member`:
-1. Verifies coordinator lease (`require` + `writeAfter`, active OR lapsed `live = false`).
-2. Verifies `CoordinatorEvidence.unclaimed(req.hasServiceClaimRecord) = true`.
-3. Executes `Coordinator.removeMember` with `unstarted := decide (card.col < 2)`
-   projected directly from `card.col` and CAS from `req.expectedGroupRev`/`expectedGroupEpoch`.
-4. Executes `CardLifecycle.update(2, true)` (`CONTRACT_DECISIONS`) producing `card'`.
-5. Produces `(z', card', removePeerWindow w0 req.removedID)`. -/
 inductive AuthorizedRemoveMemberStep (glParams coordParams cardParams : Params)
     (lease : ServerGroupLease.Gl) (req : RemoveMemberRequest) :
     (Coordinator.Gp × CardLifecycle.Card × ReviewBatchClosure.SealWindow) →
@@ -67,8 +50,6 @@ inductive AuthorizedRemoveMemberStep (glParams coordParams cardParams : Params)
       AuthorizedRemoveMemberStep glParams coordParams cardParams lease req
         (z, card, w0) (z', card', removePeerWindow w0 req.removedID)
 
-/-- Direct negative control on `AuthorizedRemoveMemberStep`: refuses started
-cards (`card.col ≥ 2`), cards with a service claim record, or stale group CAS. -/
 theorem remove_member_step_refused_started_or_claimed_or_stale
     (glParams coordParams cardParams : Params) (lease : ServerGroupLease.Gl)
     (req : RemoveMemberRequest) (z : Coordinator.Gp) (hz : Coordinator.Fits coordParams z)
@@ -77,47 +58,31 @@ theorem remove_member_step_refused_started_or_claimed_or_stale
       req.expectedGroupRev ≠ z.rev ∨ req.expectedGroupEpoch ≠ z.epoch) :
     ¬ ∃ z' card' w1, AuthorizedRemoveMemberStep glParams coordParams cardParams lease req
       (z, card, w0) (z', card', w1) := by
-  rintro ⟨z', card', w1, hStep⟩
+  rintro ⟨_, _, _, hStep⟩
   cases hStep with
   | remove _ _ _ _ _ _ _ hUncl hCoord _ =>
     rcases hBad with hStarted | hClaimed | hCas
-    · have hDec : decide (card.col < 2) = false := decide_eq_false hStarted
-      rw [hDec] at hCoord
-      have hNone := Coordinator.removeMember_refused_started coordParams z hz
+    · rw [decide_eq_false hStarted, Coordinator.removeMember_refused_started coordParams z hz
         req.expectedGroupRev req.expectedGroupEpoch req.removedFromGroup req.knownMember
-        req.inGroup req.remainingNonEmpty req.noDependents req.blockedAfter
-      rw [hNone] at hCoord; cases hCoord
+        req.inGroup req.remainingNonEmpty req.noDependents req.blockedAfter] at hCoord; cases hCoord
     · rw [hClaimed] at hUncl
       have hFalse : (run Machines.CoordinatorEvidence.coordinatorEvidenceMachine (fun _ => 0)
           (initial Machines.CoordinatorEvidence.coordinatorEvidenceMachine (fun _ => 0))
           ⟨"unclaimed", [boolV true]⟩).2 = false := by decide
       rw [hFalse] at hUncl; cases hUncl
-    · have hNone := Coordinator.removeMember_refused_cas coordParams z hz
+    · rw [Coordinator.removeMember_refused_cas coordParams z hz
         req.expectedGroupRev req.expectedGroupEpoch hCas req.removedFromGroup req.knownMember
-        (decide (card.col < 2)) req.inGroup req.remainingNonEmpty req.noDependents req.blockedAfter
-      rw [hNone] at hCoord; cases hCoord
+        (decide (card.col < 2)) req.inGroup req.remainingNonEmpty req.noDependents req.blockedAfter] at hCoord; cases hCoord
 
-/-- One-step `Machines.CardLifecycle` transition relation. -/
 def CardLifecycleStep (p : Params) (s s' : State) : Prop :=
   ∃ e, step CardLifecycle.M p s e = some s'
 
-/-- Standalone intake stage projected DIRECTLY from the removed unstarted card
-`card'` (`0 = backlog`, `1 = todo`). -/
 def standaloneIntakeOfCard (card' : CardLifecycle.Card) : WorkflowRecords.Intake :=
   if card'.col = 0 then .backlog else .todo
 
-/-- Standalone board projected DIRECTLY from the removed unstarted card `card'`
-(NOT restarted from `WorkflowProgress.initial` when `card'.col = 1`!). -/
 def standaloneBoardOfCard (card' : CardLifecycle.Card) (g : Goal) : WorkflowProgress.Board :=
   .intake [.task g (standaloneIntakeOfCard card')]
 
-/-- Direct standalone delivery theorem starting from ANY produced unstarted
-removed card `card'` (`card'.col < 2`):
-1. `CardLifecycle.M` steps directly from `CardLifecycle.enc card'` to terminal
-   `cardFinal` (`col = 4` `done` for `.deliver`, `col = 5` `archived` for `.cancel`),
-   preserving `CardLifecycle.Inv` AND `cardFinal.dec = card'.dec` (`CONTRACT_DECISIONS`).
-2. `WorkflowProgress.Step true` starts DIRECTLY from `standaloneBoardOfCard card' removedGoal`
-   and reaches `WorkflowProgress.outcomes bSolo = some [removedGoal]`. -/
 theorem removed_card_standalone_delivery (cardParams : Params) (card' : CardLifecycle.Card)
     (hInv' : CardLifecycle.Inv cardParams (CardLifecycle.enc card'))
     (hUnstarted : card'.col < 2) (removedGoal : Goal) :
@@ -129,63 +94,46 @@ theorem removed_card_standalone_delivery (cardParams : Params) (card' : CardLife
     (∃ bSolo,
       Path (WorkflowProgress.Step true) (standaloneBoardOfCard card' removedGoal) bSolo ∧
       WorkflowProgress.outcomes bSolo = some [removedGoal]) := by
-  have hStepMove : ∀ (c : CardLifecycle.Card) (to : Nat),
-      CardLifecycle.Table c.col to →
+  have hStepMove : ∀ (c : CardLifecycle.Card) (to : Nat), CardLifecycle.Table c.col to →
       CardLifecycleStep cardParams (CardLifecycle.enc c)
-        (CardLifecycle.enc ⟨to, true, c.dec, CardLifecycle.excludedAfter c to false⟩) := by
-    intro c to hTab
-    refine ⟨⟨"move", [enumV to, boolV false]⟩, ?_⟩
-    rw [CardLifecycle.step_move]; simp [hTab]
+        (CardLifecycle.enc ⟨to, true, c.dec, CardLifecycle.excludedAfter c to false⟩) := fun c to hTab =>
+    ⟨⟨"move", [enumV to, boolV false]⟩, by rw [CardLifecycle.step_move]; simp [hTab]⟩
   have hInvPath : ∀ {s t : State}, Path (CardLifecycleStep cardParams) s t →
-      CardLifecycle.Inv cardParams s → CardLifecycle.Inv cardParams t := by
-    intro s t hp hi
+      CardLifecycle.Inv cardParams s → CardLifecycle.Inv cardParams t := fun hp hi => by
     induction hp with
     | nil => exact hi
-    | cons st _ ih =>
-      obtain ⟨e, hE⟩ := st
-      exact ih (CardLifecycle.step_inv cardParams _ _ e hi hE)
+    | cons st _ ih => obtain ⟨e, hE⟩ := st; exact ih (CardLifecycle.step_inv cardParams _ _ e hi hE)
   have hColCases : card'.col = 0 ∨ card'.col = 1 := by omega
   constructor
   · cases removedGoal with
     | deliver =>
+      have fromCol1 : ∀ c1 : CardLifecycle.Card, c1.col = 1 → c1.dec = card'.dec →
+          ∃ cardFinal, Path (CardLifecycleStep cardParams) (CardLifecycle.enc c1) (CardLifecycle.enc cardFinal) ∧
+            cardFinal.col = 4 ∧ cardFinal.dec = card'.dec := fun c1 h1 hDec => by
+        let c2 : CardLifecycle.Card := ⟨2, true, c1.dec, CardLifecycle.excludedAfter c1 2 false⟩
+        let c3 : CardLifecycle.Card := ⟨3, true, c1.dec, CardLifecycle.excludedAfter c2 3 false⟩
+        let c4 : CardLifecycle.Card := ⟨4, true, c1.dec, CardLifecycle.excludedAfter c3 4 false⟩
+        exact ⟨c4, .cons (hStepMove c1 2 (by simp [CardLifecycle.Table, h1]))
+          (.cons (hStepMove c2 3 (by simp [CardLifecycle.Table, c2]))
+            (.cons (hStepMove c3 4 (by simp [CardLifecycle.Table, c3])) (.nil _))), rfl, hDec⟩
       rcases hColCases with hC0 | hC1
       · let c1 : CardLifecycle.Card := ⟨1, true, card'.dec, CardLifecycle.excludedAfter card' 1 false⟩
-        let c2 : CardLifecycle.Card := ⟨2, true, card'.dec, CardLifecycle.excludedAfter c1 2 false⟩
-        let c3 : CardLifecycle.Card := ⟨3, true, card'.dec, CardLifecycle.excludedAfter c2 3 false⟩
-        let c4 : CardLifecycle.Card := ⟨4, true, card'.dec, CardLifecycle.excludedAfter c3 4 false⟩
-        have hP : Path (CardLifecycleStep cardParams) (CardLifecycle.enc card') (CardLifecycle.enc c4) :=
-          .cons (hStepMove card' 1 (by simp [CardLifecycle.Table, hC0]))
-            (.cons (hStepMove c1 2 (by simp [CardLifecycle.Table, c1]))
-              (.cons (hStepMove c2 3 (by simp [CardLifecycle.Table, c2]))
-                (.cons (hStepMove c3 4 (by simp [CardLifecycle.Table, c3])) (.nil _))))
-        exact ⟨c4, hP, hInvPath hP hInv', rfl, rfl⟩
-      · let c2 : CardLifecycle.Card := ⟨2, true, card'.dec, CardLifecycle.excludedAfter card' 2 false⟩
-        let c3 : CardLifecycle.Card := ⟨3, true, card'.dec, CardLifecycle.excludedAfter c2 3 false⟩
-        let c4 : CardLifecycle.Card := ⟨4, true, card'.dec, CardLifecycle.excludedAfter c3 4 false⟩
-        have hP : Path (CardLifecycleStep cardParams) (CardLifecycle.enc card') (CardLifecycle.enc c4) :=
-          .cons (hStepMove card' 2 (by simp [CardLifecycle.Table, hC1]))
-            (.cons (hStepMove c2 3 (by simp [CardLifecycle.Table, c2]))
-              (.cons (hStepMove c3 4 (by simp [CardLifecycle.Table, c3])) (.nil _)))
-        exact ⟨c4, hP, hInvPath hP hInv', rfl, rfl⟩
+        obtain ⟨cf, hP1, h4, hD⟩ := fromCol1 c1 rfl rfl
+        have hP := Path.cons (hStepMove card' 1 (by simp [CardLifecycle.Table, hC0])) hP1
+        exact ⟨cf, hP, hInvPath hP hInv', h4, hD⟩
+      · obtain ⟨cf, hP, h4, hD⟩ := fromCol1 card' hC1 rfl
+        exact ⟨cf, hP, hInvPath hP hInv', h4, hD⟩
     | cancel =>
       let c5 : CardLifecycle.Card := ⟨5, true, card'.dec, CardLifecycle.excludedAfter card' 5 false⟩
-      have hTab5 : CardLifecycle.Table card'.col 5 := by
-        rcases hColCases with hC | hC <;> simp [CardLifecycle.Table, hC]
-      have hP : Path (CardLifecycleStep cardParams) (CardLifecycle.enc card') (CardLifecycle.enc c5) :=
-        .cons (hStepMove card' 5 hTab5) (.nil _)
+      have hP := Path.cons (hStepMove card' 5 (by rcases hColCases with hC | hC <;> simp [CardLifecycle.Table, hC])) (.nil _)
       exact ⟨c5, hP, hInvPath hP hInv', rfl, rfl⟩
-  · have hReach : Path (WorkflowProgress.Step true) (WorkflowProgress.initial [removedGoal])
-        (standaloneBoardOfCard card' removedGoal) := by
+  · have hReach : Path (WorkflowProgress.Step true) (WorkflowProgress.initial [removedGoal]) (standaloneBoardOfCard card' removedGoal) := by
       rcases hColCases with hC0 | hC1
-      · simp [standaloneBoardOfCard, standaloneIntakeOfCard, hC0, WorkflowProgress.initial]
-        exact .nil _
-      · simp only [standaloneBoardOfCard, standaloneIntakeOfCard, hC1,
-          show (1 : Nat) ≠ 0 by decide, ↓reduceIte, WorkflowProgress.initial, List.map_cons, List.map_nil]
+      · simp [standaloneBoardOfCard, standaloneIntakeOfCard, hC0, WorkflowProgress.initial]; exact .nil _
+      · simp only [standaloneBoardOfCard, standaloneIntakeOfCard, hC1, show (1 : Nat) ≠ 0 by decide, ↓reduceIte, WorkflowProgress.initial, List.map_cons, List.map_nil]
         exact .cons (.member (.first (.advance WorkflowRecords.intake_checked.1))) (.nil _)
     exact WorkflowProgress.paged_terminal_path [removedGoal] hReach
 
-/-- Negative control: removing `removedID` STILL refuses plan sealing if
-another uncovered unstarted peer `otherID ≠ removedID` remains in `w0.peers`. -/
 theorem remove_member_still_refuses_seal_if_other_peer_uncovered
     (p : ReviewBatchDispositions.Plan) (w0 : ReviewBatchClosure.SealWindow)
     (removedID otherID : Nat) (hOpen : p.sealed = false) (hNe : otherID ≠ removedID)
@@ -193,24 +141,10 @@ theorem remove_member_still_refuses_seal_if_other_peer_uncovered
     (hOtherNotListed : w0.memberIDs.contains otherID = false)
     (hOtherNotExcl : w0.excluded otherID = false) :
     let w1 := removePeerWindow w0 removedID
-    ¬ ReviewBatchClosure.CanSeal w1 ∧ ReviewBatchClosure.finishSeal p w1 = none := by
-  let w1 := removePeerWindow w0 removedID
-  have hIn1 : ⟨otherID, false, false⟩ ∈ w1.peers :=
-    List.mem_filter.mpr ⟨hOtherIn, bne_iff_ne.mpr hNe⟩
-  exact uncovered_peer_refuses_seal p w1 ⟨otherID, false, false⟩ hOpen hIn1 rfl hOtherNotListed rfl hOtherNotExcl
+    ¬ ReviewBatchClosure.CanSeal w1 ∧ ReviewBatchClosure.finishSeal p w1 = none :=
+  uncovered_peer_refuses_seal p (removePeerWindow w0 removedID) ⟨otherID, false, false⟩ hOpen
+    (List.mem_filter.mpr ⟨hOtherIn, bne_iff_ne.mpr hNe⟩) rfl hOtherNotListed rfl hOtherNotExcl
 
-/-- Unified dynamic `remove-member` theorem (`PMQA-003`):
-1. Before `remove-member`, uncovered peer `⟨removedID, false, false⟩ ∈ w0.peers`
-   blocks sealing (`¬ CanSeal (recordedWindow w0 ...) ∧ finishSeal = none`).
-2. One composite `AuthorizedRemoveMemberStep` verifies coordinator lease (active
-   or lapsed `lease.live = false`), `CoordinatorEvidence.unclaimed`,
-   `Coordinator.removeMember` (with CAS and `unstarted := decide (card.col < 2)`),
-   and `CardLifecycle.update(2, true)` (`CONTRACT_DECISIONS`), producing `(z', card', w1)`.
-3. `CanSeal` is DERIVED on `recordedWindow w1 slots cycle` and `ReviewedDelivery.finish`
-   delivers the remaining group `rows1`.
-4. Standalone delivery starts DIRECTLY from the produced `card'` (both
-   `CardLifecycle.M` steps preserving `card'.dec` and `WorkflowProgress.Step true`
-   from `standaloneBoardOfCard card' removedGoal`). -/
 theorem remove_member_unblocks_group_seal_and_standalone_delivery
     (glParams coordParams cardParams : Params)
     (lease : ServerGroupLease.Gl)
@@ -286,68 +220,46 @@ theorem remove_member_unblocks_group_seal_and_standalone_delivery
         cardFinal.dec = card'.dec ∧
         Path (WorkflowProgress.Step true) (standaloneBoardOfCard card' removedGoal) bSolo ∧
         WorkflowProgress.outcomes bSolo = some [removedGoal])) := by
-  let req : RemoveMemberRequest :=
-    ⟨z.rev, z.epoch, ba, removedID, false, true, true, true, true, true⟩
-  let w1 := removePeerWindow w0 removedID
-  let slots := ReviewBatchSchedule.order rs es
-  have hRefBefore := uncovered_peer_refuses_seal p0 (ReviewedDelivery.recordedWindow w0 slots cycle)
-    ⟨removedID, false, false⟩ hOpen hRemovedPeer rfl hRemovedNotListed rfl hRemovedNotExcl
+  intro req w1 slots
   have hHolder : ServerGroupLease.Holder lease true lease.gen lease.gen := ⟨rfl, hLeaseActive, rfl, rfl⟩
-  have hReq : step ServerGroupLease.M glParams (ServerGroupLease.enc lease)
-      ⟨"require", [boolV true, natV lease.gen, natV lease.gen]⟩ = some (ServerGroupLease.enc lease) := by
-    rw [ServerGroupLease.step_require]; simp [hLeaseGen, hHolder]
-  have hWA : step ServerGroupLease.M glParams (ServerGroupLease.enc lease)
-      ⟨"writeAfter", [boolV true, natV lease.gen, natV lease.gen, boolV true]⟩ = some (ServerGroupLease.enc lease) := by
-    rw [ServerGroupLease.step_writeAfter]; simp [hLeaseGen, hHolder]
-  have hUncl : (run Machines.CoordinatorEvidence.coordinatorEvidenceMachine (fun _ => 0)
-      (initial Machines.CoordinatorEvidence.coordinatorEvidenceMachine (fun _ => 0))
-      ⟨"unclaimed", [boolV false]⟩).2 = true := by decide
   obtain ⟨z0, hZEnc, hZRev, hZEp, hZBlk⟩ := Coordinator.shape hCoordInv.1
-  have hZEq : z = z0 := Coordinator.enc_inj hZEnc
-  subst hZEq
+  have := Coordinator.enc_inj hZEnc; subst this
   let z' : Coordinator.Gp := ⟨true, z.rev + 1, z.epoch, false, ba⟩
-  have hBaBound : ba ≤ coordParams "members" := Nat.le_trans hBaLe hZBlk
   have hCoordStep : step Coordinator.M coordParams (Coordinator.enc z)
       ⟨"removeMember", [natV z.rev, natV z.epoch, boolV true, boolV true, boolV (decide (card.col < 2)),
         boolV true, boolV true, boolV true, natV ba]⟩ = some (Coordinator.enc z') := by
     rw [decide_eq_true hCardUnstarted, Coordinator.step_removeMember coordParams z hZEp hZBlk]
-    have hRemOk : Coordinator.RemOk z true true true true true true :=
-      ⟨hCoordExists, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    simp [z', hCoordExists, hZRev, hZEp, hBaBound, hRemOk, hBaLe, hCoordRoom]
-  have hCoordInv' : Coordinator.Inv coordParams (Coordinator.enc z') :=
-    Coordinator.step_inv coordParams _ _ _ hCoordInv hCoordStep
+    have hRemOk : Coordinator.RemOk z true true true true true true := ⟨hCoordExists, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    simp [z', hCoordExists, hZRev, hZEp, Nat.le_trans hBaLe hZBlk, hRemOk, hBaLe, hCoordRoom]
   obtain ⟨c0, hCEnc, _, hCDec⟩ := CardLifecycle.shape hCardInv.1
-  have hCEq : card = c0 := CardLifecycle.enc_inj hCEnc
-  subst hCEq
+  have := CardLifecycle.enc_inj hCEnc; subst this
   let card' : CardLifecycle.Card := { card with dec := if CardLifecycle.records card 2 true then card.dec + 1 else card.dec }
-  have hCardNotArchived : card.col ≠ 5 := by omega
   have hCardStep : step CardLifecycle.M cardParams (CardLifecycle.enc card)
       ⟨"update", [enumV 2, boolV true]⟩ = some (CardLifecycle.enc card') := by
     rw [CardLifecycle.step_update cardParams card hCDec 2 true]
-    have hUpdOk : CardLifecycle.UpdateOk card 2 true := ⟨hCardNotArchived, Or.inr (Or.inr (Or.inl rfl))⟩
-    have hRoom : CardLifecycle.records card 2 true = true → card.dec + 1 ≤ cardParams "maxDecision" := fun _ => hCardDecRoom
-    simp [card', hUpdOk]; exact hRoom
-  have hCardInv' : CardLifecycle.Inv cardParams (CardLifecycle.enc card') :=
-    CardLifecycle.step_inv cardParams _ _ _ hCardInv hCardStep
-  have hAuthRem : AuthorizedRemoveMemberStep glParams coordParams cardParams lease req
-      (z, card, w0) (z', card', w1) :=
-    .remove z z' card card' w0 hReq hWA hUncl hCoordStep hCardStep
-  have hCanSeal1 : ReviewBatchClosure.CanSeal (ReviewedDelivery.recordedWindow w1 slots cycle) := by
-    refine ⟨hCas, hRevRoom, hCopies, hMembersAssigned, hDropClear, ?_⟩
-    intro pr hPr hPt hNotListed
-    obtain ⟨hPrIn0, hNe⟩ := List.mem_filter.mp hPr
-    exact hOtherPeers pr hPrIn0 (bne_iff_ne.mp hNe) hPt hNotListed
+    have hUpdOk : CardLifecycle.UpdateOk card 2 true := ⟨by omega, Or.inr (Or.inr (Or.inl rfl))⟩
+    simp [card', hUpdOk]; exact fun _ => hCardDecRoom
+  have hCardInv' := CardLifecycle.step_inv cardParams _ _ _ hCardInv hCardStep
+  have hCanSeal1 : ReviewBatchClosure.CanSeal (ReviewedDelivery.recordedWindow w1 slots cycle) :=
+    ⟨hCas, hRevRoom, hCopies, hMembersAssigned, hDropClear, fun pr hPr hPt hNotListed =>
+      let ⟨hPrIn0, hNe⟩ := List.mem_filter.mp hPr; hOtherPeers pr hPrIn0 (bne_iff_ne.mp hNe) hPt hNotListed⟩
   obtain ⟨final, hSteps, sealed, hFinSeal, hRes, bGroup, hGrpPath, hGrpOut⟩ :=
-    ReviewedDelivery.finish w1 cycle hHist hInp p0 hCount hPos hSlots hRep hDebts
-      (fun _ => hCanSeal1) rows1 pages1 o hTarget hRoster hVersions hWithdrawn hStanding hLive hFrozen hOrd
+    ReviewedDelivery.finish w1 cycle hHist hInp p0 hCount hPos hSlots hRep hDebts (fun _ => hCanSeal1)
+      rows1 pages1 o hTarget hRoster hVersions hWithdrawn hStanding hLive hFrozen hOrd
   obtain ⟨⟨cardFinal, hCardPath, hCardFinalInv, hColFinal, hDecFinal⟩, ⟨bSolo, hSoloPath, hSoloOut⟩⟩ :=
     removed_card_standalone_delivery cardParams card' hCardInv' hCardUnstarted removedGoal
-  exact ⟨hRefBefore, hCanSeal1, z', card', hAuthRem, rfl, rfl, rfl, hCoordInv',
+  exact ⟨uncovered_peer_refuses_seal p0 (ReviewedDelivery.recordedWindow w0 slots cycle) ⟨removedID, false, false⟩
+      hOpen hRemovedPeer rfl hRemovedNotListed rfl hRemovedNotExcl,
+    hCanSeal1, z', card',
+    .remove z z' card card' w0 (by rw [ServerGroupLease.step_require]; simp [hLeaseGen, hHolder])
+      (by rw [ServerGroupLease.step_writeAfter]; simp [hLeaseGen, hHolder])
+      (by exact (by decide : (run Machines.CoordinatorEvidence.coordinatorEvidenceMachine (fun _ => 0)
+        (initial Machines.CoordinatorEvidence.coordinatorEvidenceMachine (fun _ => 0)) ⟨"unclaimed", [boolV false]⟩).2 = true))
+      hCoordStep hCardStep,
+    rfl, rfl, rfl, Coordinator.step_inv coordParams _ _ _ hCoordInv hCoordStep,
     rfl, (fun hFr => by simp [card', CardLifecycle.records, hFr]), hCardInv',
     ⟨final, sealed, bGroup, hSteps, hFinSeal, hRes, hGrpPath, hGrpOut⟩,
     ⟨cardFinal, bSolo, hCardPath, hCardFinalInv, hColFinal, hDecFinal, hSoloPath, hSoloOut⟩⟩
-
-/-! ### Negative-control refusal theorems for `remove-member` -/
 
 theorem remove_member_refused_server_claim_record :
     (run Machines.CoordinatorEvidence.coordinatorEvidenceMachine (fun _ => 0)
@@ -382,16 +294,6 @@ theorem remove_member_refused_invalid_lease (p : Params) (x : ServerGroupLease.G
    fun hStale => ⟨(ServerGroupLease.stale_refused p x hdr g tg hStale).1,
      (ServerGroupLease.stale_refused p x hdr g tg hStale).2.1 true⟩⟩
 
-/-! ### Non-vacuous lapsed-lease `remove-member` witness (`PMQA-003`) -/
-
-/-- Non-vacuous unified witness for `remove-member` with a lapsed coordinator
-lease (`live = false`, `st = 1`) and a frozen `todo` card (`col = 1, dec = 0`):
-proves pre-removal seal refusal, composite `AuthorizedRemoveMemberStep`
-producing `card' = ⟨1, true, 1, false⟩` (`CONTRACT_DECISIONS` recorded), derived
-`CanSeal` & remaining-group delivery from `w1`, AND standalone card delivery
-starting DIRECTLY from `card'` (`standaloneBoardOfCard card' .deliver =
-.intake [.task .deliver .todo]`, `CardLifecycle.M` reaching `cardFinal.col = 4`
-with `cardFinal.dec = 1`). -/
 theorem witness_remove_member_lapsed_lease_and_delivery :
     let glParams : Params := fun _ => 4
     let coordParams : Params := fun _ => 4
@@ -433,60 +335,31 @@ theorem witness_remove_member_lapsed_lease_and_delivery :
       WorkflowProgress.outcomes bGroup = some [.deliver] ∧
       Path (WorkflowProgress.Step true) (standaloneBoardOfCard card' .deliver) bSolo ∧
       WorkflowProgress.outcomes bSolo = some [.deliver]) := by
-  let glParams : Params := fun _ => 4
-  let coordParams : Params := fun _ => 4
-  let cardParams : Params := fun _ => 4
-  let lease : ServerGroupLease.Gl := ⟨1, 2, false⟩
-  let z : Coordinator.Gp := ⟨true, 2, 1, false, 0⟩
-  let card : CardLifecycle.Card := ⟨1, true, 0, false⟩
-  let baseSha := "0000000000000000000000000000000000000000"
-  let sha1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let reqs : List (ReviewCycle.Role × String) := [(.pmqa, "N/A: fixture"), (.security, "N/A: repo")]
-  let matNA : ReviewBatchClosure.Materials :=
-    ⟨[], "d", true, true, fun _ => "", fun _ => ⟨"c", "e", []⟩, fun _ => false, true⟩
-  let e0 : ReviewBatchClosure.Entry :=
-    ⟨⟨"b1", "p1", "", baseSha, sha1, 1, [0], reqs, "en"⟩, matNA, "agy"⟩
-  let p0 : ReviewBatchDispositions.Plan := ⟨false, 1, [false, false], [false, false]⟩
-  let st0 : ReviewObligation.St :=
-    { planned := true, bound := true, done := false, count := 1,
-      has := fun i => decide (i = 0), req := fun _ _ => false, closed := fun _ => false,
-      cur := fun _ _ => false, cycNeed := false, cycFrom := 0, dropRec := fun _ => false,
-      dropFloor := fun _ => 0, droppedRoles := fun _ => false, recKind := 0,
-      recRoles := fun _ => false, recFloor := 0, recReleased := false }
-  let w0 : ReviewBatchClosure.SealWindow :=
-    ⟨1, 1, [0], fun _ => false, fun _ => st0, [], [⟨0, true, false⟩, ⟨1, false, false⟩], true⟩
-  let snap : ReviewedDelivery.DeliverySnapshot :=
-    JointReviewProgress.snapshotFromRecord ⟨0, "ex", 1, 2, sha1⟩ []
+  intro glParams coordParams cardParams lease z card baseSha sha1 reqs matNA e0 p0 st0 w0 w1 slots req
+  let snap : ReviewedDelivery.DeliverySnapshot := JointReviewProgress.snapshotFromRecord ⟨0, "ex", 1, 2, sha1⟩ []
   let rows1 : List ReviewedDelivery.SourceRow := [⟨⟨0, 2, 1⟩, .inr snap⟩]
   let page1 : UploadPage := ⟨[(⟨0, 2, 1⟩, .deliver)], [], by decide⟩
   let o : ReviewedDelivery.Observation := ⟨sha1, fun _ => 2, fun _ => 1⟩
   have hCoordInv : Coordinator.Inv coordParams (Coordinator.enc z) := by
-    refine ⟨?_, fun z' hEq => by have := Coordinator.enc_inj hEq; subst this; exact ⟨by simp [z], by simp [z]⟩⟩
-    unfold Machine.StateConforms
-    refine ⟨rfl, fun f v hfv => ?_⟩
-    have hMem := lookup_mem hfv
-    simp only [Coordinator.enc, z, List.mem_cons, List.not_mem_nil, or_false] at hMem
+    refine ⟨⟨rfl, fun _ _ hfv => ?_⟩, fun _ hEq => by have := Coordinator.enc_inj hEq; subst this; exact ⟨by simp [z], by simp [z]⟩⟩
+    have hMem := lookup_mem hfv; simp only [Coordinator.enc, z, List.mem_cons, List.not_mem_nil, or_false] at hMem
     rcases hMem with h | h | h | h | h <;> cases h <;> exact ⟨_, rfl, by decide⟩
   have hCardInv : CardLifecycle.Inv cardParams (CardLifecycle.enc card) := by
-    refine ⟨?_, fun c' hEq => by have := CardLifecycle.enc_inj hEq; subst this; exact ⟨by simp [card], by simp [card], by simp [card]⟩⟩
-    unfold Machine.StateConforms
-    refine ⟨rfl, fun f v hfv => ?_⟩
-    have hMem := lookup_mem hfv
-    simp only [CardLifecycle.enc, card, List.mem_cons, List.not_mem_nil, or_false] at hMem
+    refine ⟨⟨rfl, fun _ _ hfv => ?_⟩, fun _ hEq => by have := CardLifecycle.enc_inj hEq; subst this; exact ⟨by simp [card], by simp [card], by simp [card]⟩⟩
+    have hMem := lookup_mem hfv; simp only [CardLifecycle.enc, card, List.mem_cons, List.not_mem_nil, or_false] at hMem
     rcases hMem with h | h | h | h <;> cases h <;> exact ⟨_, rfl, by decide⟩
   have hInp : ReviewBatchSchedule.Inputs w0.excluded [] [.close e0] :=
     .close (by decide) (by decide) (by decide)
       ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h), rfl, rfl,
        (fun _ h => by simp [e0, ReviewBatchClosure.Batch.required, reqs] at h), rfl⟩
       (fun _ _ => rfl) .nil
-  obtain ⟨hRef0, hCan1, z', card', hAuthRem, _, _, _, _, hColEq, hDecEq, _,
+  obtain ⟨hRef0, hCan1, z', card', hAuthRem, _, _, _, _, _, _, _,
       ⟨final, sealed, bGroup, hSteps, hFin, _, hGrpP, hGrpO⟩,
       ⟨cardFinal, bSolo, hCardP, _, hColF, hDecF, hSoloP, hSoloO⟩⟩ :=
     remove_member_unblocks_group_seal_and_standalone_delivery glParams coordParams cardParams
       lease rfl (by decide) z hCoordInv rfl (by decide) 0 (by decide) card hCardInv (by decide)
       (by decide) p0 [] [.close e0] w0 (fun _ => "c") 1 rows1 [page1] o .deliver
-      rfl rfl (by decide) rfl (by decide) rfl (by decide) rfl
-      (by simp [w0]) (by decide) rfl
+      rfl rfl (by decide) rfl (by decide) rfl (by decide) rfl (by simp [w0]) (by decide) rfl
       (fun pr hPr hNe hPt _ => by
         simp only [w0, List.mem_cons, List.not_mem_nil, or_false] at hPr
         rcases hPr with rfl | rfl
@@ -494,15 +367,13 @@ theorem witness_remove_member_lapsed_lease_and_delivery :
         · exact absurd rfl hNe)
       (fun id hId _ => by simp only [w0, List.mem_singleton] at hId; subst hId; decide)
       (fun _ h => by cases h) .root hInp
-      (fun s hs => by simp only [ReviewBatchSchedule.order, List.reverse_nil, List.nil_append,
-        List.map_cons, List.map_nil, List.mem_singleton] at hs; subst hs; trivial)
+      (fun s hs => by simp only [ReviewBatchSchedule.order, List.reverse_nil, List.nil_append, List.map_cons, List.map_nil, List.mem_singleton] at hs; subst hs; trivial)
       (by decide) (by decide)
       (fun r hr => by simp only [rows1, List.mem_singleton] at hr; subst hr; exact ⟨rfl, rfl⟩)
       (fun r hr _ hc => by simp only [rows1, List.mem_singleton] at hr; subst hr; cases hc)
       (fun r hr d hd => by
         simp only [rows1, List.mem_singleton] at hr; subst hr; cases hd
-        exact ⟨by simp [ReviewedDelivery.recordedWindow, removePeerWindow, w0], rfl, rfl, rfl,
-          by decide, rfl,
+        exact ⟨by simp [ReviewedDelivery.recordedWindow, removePeerWindow, w0], rfl, rfl, rfl, by decide, rfl,
           ⟨rfl, rfl, rfl, ⟨0, Nat.zero_le _, by decide, by decide⟩, (fun h => by cases h),
            (fun _ _ h => by cases h), (fun h _ => absurd rfl h), (fun _ _ h => by cases h)⟩⟩)
       (by decide) rfl (by decide)
@@ -510,17 +381,13 @@ theorem witness_remove_member_lapsed_lease_and_delivery :
     cases hAuthRem with
     | remove _ _ _ _ _ _ _ _ _ hUpd =>
       rw [CardLifecycle.step_update cardParams card (by decide) 2 true] at hUpd
-      have hSome : (if 2 < 3 ∧ CardLifecycle.UpdateOk card 2 true ∧
+      rw [show (if 2 < 3 ∧ CardLifecycle.UpdateOk card 2 true ∧
           (CardLifecycle.records card 2 true = true → card.dec + 1 ≤ cardParams "maxDecision") then
           some (CardLifecycle.enc { card with dec := if CardLifecycle.records card 2 true then card.dec + 1 else card.dec })
-          else none) = some (CardLifecycle.enc ⟨1, true, 1, false⟩) := by decide
-      rw [hSome] at hUpd
+          else none) = some (CardLifecycle.enc ⟨1, true, 1, false⟩) by decide] at hUpd
       exact (CardLifecycle.enc_inj (Option.some.inj hUpd)).symm
-  have hDecFinal1 : cardFinal.dec = 1 := by rw [hDecF, hCardEq]
-  have hBoardTodo : standaloneBoardOfCard card' .deliver = .intake [.task .deliver .todo] := by
-    rw [hCardEq]; rfl
   exact ⟨hRef0, hCan1, z', card', cardFinal, final, sealed, bGroup, bSolo,
-    hAuthRem, hCardEq, hBoardTodo, hCardP, hColF, hDecFinal1, hSteps, hFin, hGrpP, hGrpO, hSoloP, hSoloO⟩
+    hAuthRem, hCardEq, by rw [hCardEq]; rfl, hCardP, hColF, by rw [hDecF, hCardEq], hSteps, hFin, hGrpP, hGrpO, hSoloP, hSoloO⟩
 
 def audited : List Lean.Name :=
   DynamicRosterStrayClosure.audited ++ DynamicRosterReopen.auditedReopen ++ auditedAddMembers ++ [

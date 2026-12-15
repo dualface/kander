@@ -512,7 +512,8 @@ private theorem reqAB_other_ne_done :
   · decide
 
 theorem witness_stageCompletedProposal_selective_by_dispatch_id :
-    let dpParams : Params := fun _ => 4; let rqParams : Params := fun _ => 8
+    let dpParams : Params := fun _ => 4
+    let rqParams : Params := fun _ => 8
     let reqA : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 10, true, true, true⟩
     let reqB : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 20, true, true, true⟩
     let dpWrap : Dispatch.Dp := ⟨1, 1, true, 3, 2, false, true, false, false, false⟩
@@ -524,12 +525,7 @@ theorem witness_stageCompletedProposal_selective_by_dispatch_id :
                completedPayload := some payload }
     ProposalStep dpParams rqParams s s' ∧
     ¬ ∃ sBad, ProposalStep dpParams rqParams s sBad ∧ sBad.col = 4 ∧ ∃ q ∈ sBad.reqs, q.dispatchID = 20 ∧ q.req.st = 3 := by
-  let dpParams : Params := fun _ => 4; let rqParams : Params := fun _ => 8
-  let reqA : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 10, true, true, true⟩
-  let reqB : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 20, true, true, true⟩
-  let dpWrap : Dispatch.Dp := ⟨1, 1, true, 3, 2, false, true, false, false, false⟩
-  let payload : CompletionPayload := ⟨4, 100, 1⟩
-  let s : ProposalCardState := ⟨true, 0, 3, 1, dpWrap, [reqA, reqB], some 10, none⟩
+  intro dpParams rqParams reqA reqB dpWrap payload s s'
   have hRun := completed_wrapup_proposal_settles_done dpParams rqParams s 10 payload reqA
     rfl rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) (by decide) rfl rfl rfl rfl (by decide) (by decide)
   have hOut : settleProposalsOnDone rqParams 1 10 [reqA, reqB] =
@@ -539,7 +535,8 @@ theorem witness_stageCompletedProposal_selective_by_dispatch_id :
     reqAB_other_ne_done q hqMem (by omega) hqSt
 
 theorem witness_replayCompletedWrapUpMove_settles_legacy_and_idempotent :
-    let dpParams : Params := fun _ => 4; let rqParams : Params := fun _ => 8
+    let dpParams : Params := fun _ => 4
+    let rqParams : Params := fun _ => 8
     let reqA : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 10, true, true, true⟩
     let reqB : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 20, true, true, true⟩
     let dpDone : Dispatch.Dp := ⟨1, 1, true, 4, 2, false, true, true, false, false⟩
@@ -554,12 +551,7 @@ theorem witness_replayCompletedWrapUpMove_settles_legacy_and_idempotent :
     ProposalStep dpParams rqParams sDone s1 ∧ ProposalStep dpParams rqParams s1 s1 ∧
     s1.col = 4 ∧ s1.cardRev = 6 ∧ s1.dp = dpDone ∧
     ¬ ∃ sBad, ProposalStep dpParams rqParams sDone sBad ∧ ∃ q ∈ sBad.reqs, q.dispatchID = 20 ∧ q.req.st = 3 := by
-  let dpParams : Params := fun _ => 4; let rqParams : Params := fun _ => 8
-  let reqA : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 10, true, true, true⟩
-  let reqB : ProposalSlot := ⟨⟨2, 2, 1, true, 3⟩, 20, true, true, true⟩
-  let dpDone : Dispatch.Dp := ⟨1, 1, true, 4, 2, false, true, true, false, false⟩
-  let stored : CompletionPayload := ⟨4, 100, 1⟩; let altered : CompletionPayload := ⟨4, 100, 2⟩
-  let sDone : ProposalCardState := ⟨true, 4, 6, 1, dpDone, [reqA, reqB], some 10, some stored⟩
+  intro dpParams rqParams reqA reqB dpDone stored altered sDone s1
   obtain ⟨hR1, hR2, hCol, hRev, hDp, _, hGuard⟩ :=
     replayCompletedWrapUpMove_settles_legacy_and_is_idempotent dpParams rqParams sDone 10 stored reqA
       rfl rfl rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) (by decide)

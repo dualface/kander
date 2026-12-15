@@ -157,12 +157,16 @@ theorem multi_takeover_post_reserve_withdraw_same_gen_confirm_witness :
       (∀ g', (3, g') ∉ sConf.remote.landedRoster) ∧
       (∀ m, sConf.members[2]? = some m → m.card.col = 5 ∧ m.receiptGen = none ∧ m.receiptMemberGen = none) := by
   have hSt2F : standingReviewSlot w4M2w = false := standingReviewSlot_false_of_col5 rfl
-  have hRes1 : rosterMemberMap w4MembersPre 1 = some 2 := by
-    unfold rosterMemberMap; rw [show w4MembersPre.find? (fun m => m.taskID == 1) = some w4M0 by simp [w4MembersPre, w4M0, reviewSlot]]; dsimp; rw [standingReviewSlot_w4M0]; rfl
-  have hRes2 : rosterMemberMap w4MembersPre 2 = some 2 := by
-    unfold rosterMemberMap; rw [show w4MembersPre.find? (fun m => m.taskID == 2) = some w4M1 by simp [w4MembersPre, w4M0, w4M1, reviewSlot]]; dsimp; rw [standingReviewSlot_w4M1]; rfl
-  have hRes4 : rosterMemberMap w4MembersPre 4 = some 1 := by
-    unfold rosterMemberMap; rw [show w4MembersPre.find? (fun m => m.taskID == 4) = some (reviewSlot 4 .deliver) by simp [w4MembersPre, w4M0, w4M1, reviewSlot]]; dsimp; rw [standingReviewSlot_reviewSlot 4 .deliver]; rfl
+  have hRosterOf : ∀ (tid : Nat) (m : MemberSlot),
+      w4MembersPre.find? (fun x => x.taskID == tid) = some m → standingReviewSlot m = true →
+      rosterMemberMap w4MembersPre tid = some m.claim.gen := fun tid m hf hs => by
+    simp [rosterMemberMap, hf, hs]
+  have hRes1 : rosterMemberMap w4MembersPre 1 = some 2 :=
+    hRosterOf 1 w4M0 (by simp [w4MembersPre, w4M0, reviewSlot]) standingReviewSlot_w4M0
+  have hRes2 : rosterMemberMap w4MembersPre 2 = some 2 :=
+    hRosterOf 2 w4M1 (by simp [w4MembersPre, w4M0, w4M1, reviewSlot]) standingReviewSlot_w4M1
+  have hRes4 : rosterMemberMap w4MembersPre 4 = some 1 :=
+    hRosterOf 4 (reviewSlot 4 .deliver) (by simp [w4MembersPre, w4M0, w4M1, reviewSlot]) (standingReviewSlot_reviewSlot 4 .deliver)
   have hClean : remoteRosterClean w4_s6a_pushed.remote w4_s6a_pushed.members = true := by
     simp only [w4_s6a_pushed, remoteRosterClean, rosterPairs_w4Post, Bool.and_eq_true, beq_self_eq_true, true_and]; decide
   have hRemRes : ∀ p ∈ w4_s6a_pushed.remote.lastRoster, w4_s6a_pushed.reservedMembers p.1 = some p.2 := fun p hp => by
@@ -176,11 +180,19 @@ theorem multi_takeover_post_reserve_withdraw_same_gen_confirm_witness :
     members := attachReceipts 1 conf1 w4_s6a_pushed.members }
   have hConf : MultiTakeoverStep w4_s6a_pushed sConf :=
     target_confirm_step (s := w4_s6a_pushed) hClean hRemRes (.inr rfl) rfl (by decide) rfl rfl (.inr rfl) (by decide) (by decide) (by decide)
+  have hConfOf : ∀ (tid : Nat) (m : MemberSlot),
+      w4_s6a_pushed.members.find? (fun x => x.taskID == tid) = some m → standingReviewSlot m = true →
+      w4_s6a_pushed.reservedMembers tid = some m.claim.gen → conf1 tid = some m.claim.gen := fun tid m hf hs hr => by
+    simp [conf1, confirmMemberMap, hf, hs, hr]
+  have hConfNone : ∀ (tid : Nat) (m : MemberSlot),
+      w4_s6a_pushed.members.find? (fun x => x.taskID == tid) = some m → standingReviewSlot m = false →
+      conf1 tid = none := fun tid m hf hs => by
+    simp [conf1, confirmMemberMap, hf, hs]
   refine ⟨sConf, ⟨it1c, conf1⟩, w4_s6a_pushed_reachable.1, hConf, rfl, w4_s6a_pushed_reachable.2, rfl,
-    (by dsimp only [conf1, confirmMemberMap]; rw [show w4_s6a_pushed.members.find? (fun m => m.taskID == 1) = some w4M0 by simp [w4_s6a_pushed, w4MembersPost, w4M0, reviewSlot]]; dsimp; rw [standingReviewSlot_w4M0]; simp [w4_s6a_pushed, w4_s6a, hRes1, w4M0]),
-    (by dsimp only [conf1, confirmMemberMap]; rw [show w4_s6a_pushed.members.find? (fun m => m.taskID == 2) = some w4M1 by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, reviewSlot]]; dsimp; rw [standingReviewSlot_w4M1]; simp [w4_s6a_pushed, w4_s6a, hRes2, w4M1]),
-    (by dsimp only [conf1, confirmMemberMap]; rw [show w4_s6a_pushed.members.find? (fun m => m.taskID == 3) = some w4M2w by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]]; dsimp; rw [hSt2F]; rfl),
-    (by dsimp only [conf1, confirmMemberMap]; rw [show w4_s6a_pushed.members.find? (fun m => m.taskID == 4) = some (reviewSlot 4 .deliver) by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]]; dsimp; rw [standingReviewSlot_reviewSlot 4 .deliver]; simp [w4_s6a_pushed, w4_s6a, hRes4, reviewSlot]),
+    hConfOf 1 w4M0 (by simp [w4_s6a_pushed, w4MembersPost, w4M0, reviewSlot]) standingReviewSlot_w4M0 hRes1,
+    hConfOf 2 w4M1 (by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, reviewSlot]) standingReviewSlot_w4M1 hRes2,
+    hConfNone 3 w4M2w (by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]) hSt2F,
+    hConfOf 4 (reviewSlot 4 .deliver) (by simp [w4_s6a_pushed, w4MembersPost, w4M0, w4M1, w4M2w, reviewSlot]) (standingReviewSlot_reviewSlot 4 .deliver) hRes4,
     (fun g' hIn => by simp [sConf, w4_s6a_pushed, w4RosterPost] at hIn), ?_⟩
   intro m hm
   simp only [sConf, attachReceipts, w4_s6a_pushed, w4MembersPost, List.map_cons, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hm
