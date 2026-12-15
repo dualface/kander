@@ -18,9 +18,22 @@ import (
 	"github.com/dualface/kander/v2/internal/terminal"
 )
 
-// repairRemoteAdoptSession orders the non-atomic writes so a retry can prove
-// any completed step. It never treats a pane marker alone as proof of a bare
-// session, or replaces a marker that belongs to another session.
+func markerRepairable(session string) bool {
+	parsed := parseSessionValue(session)
+	if parsed == nil {
+		return false
+	}
+	if parsed.Reference != "" {
+		return true
+	}
+	cfg, err := loadEffective()
+	if err != nil {
+		return false
+	}
+	provider, err := sessionProviderOf(cfg, parsed.Agent)
+	return err == nil && sessionMarkerRepairable(provider)
+}
+
 func repairRemoteAdoptSession(ctx context.Context, cfg *config.Config, cwd string, service *remote.Session, state api.ExecutionState, credential *remote.Credential, protocol *adoptionProtocol) error {
 	task, window := credential.TaskID, credential.Window
 	cardSession := board.MetadataFrom(state.Task.Text, board.FieldSession)
@@ -122,8 +135,6 @@ func probeRemoteAdoptPane(ctx context.Context, backend terminal.Backend, pane st
 	if err == nil && facts.Gone {
 		err = launchError("launch.pane_does_not_exist_2", pane)
 	}
-	// SetSessionMarker has no context parameter. Keep its runner within the
-	// adoption deadline as well as the default terminal probe budget.
 	conn.Run = func(_ context.Context, program string, args []string) (probe.Result, error) {
 		markerCtx, cancel := probe.WithDefaultTimeout(ctx)
 		defer cancel()
@@ -144,12 +155,6 @@ func scanRemoteAdoptSession(ctx context.Context, repairer sessionMarkerRepairer,
 	return candidates[0], nil
 }
 
-// proveLaunchSession lists the sessions that the launch of the credential's
-// execution may have created: those the provider finds in the launch
-// directory, created no earlier than the card's STARTED_AT allows, whose first
-// user message is this task's instruction. Exactly one candidate proves the
-// session. Adoption and the native resume of a bare session share it, so both
-// prove a session under the same conditions.
 func proveLaunchSession(ctx context.Context, repairer sessionMarkerRepairer, service *remote.Session, credential remote.Credential, startedAt, cwd string) ([]string, error) {
 	floor, err := remoteAdoptSessionFloor(startedAt)
 	if err != nil {
@@ -159,9 +164,6 @@ func proveLaunchSession(ctx context.Context, repairer sessionMarkerRepairer, ser
 	var taskFile string
 	if launchDir == "" {
 		launchDir = remote.ProjectDir(cwd)
-		// A shared directory can hold older rollouts from this task or
-		// the same task ID in another project. Only the task file in the
-		// current execution's prompt distinguishes them.
 		taskFile, err = service.TaskLaunchFile(ctx, credential)
 		if err != nil {
 			return nil, err
@@ -182,7 +184,6 @@ func remoteAdoptSessionFloor(startedAt string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	// The card stores a server wall-clock time but relays no time zone.
 	return start.Add(-codexRolloutNameSkew), nil
 }
 

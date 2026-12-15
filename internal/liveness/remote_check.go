@@ -4,16 +4,72 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/cli"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// livenessEntry is one working card in the result of kander check.
+func init() {
+	cli.Register(NewSubscribeCommand)
+	cli.Register(func() *cobra.Command { return remote.NewListCommand(ObserveListAgents) })
+	remote.RegisterExecutorProbe(ObserveExecutors)
+	cli.Register(func() *cobra.Command { return remote.NewGCCommand(ObserveExecutors) })
+}
+
+func formatReport(rep Report) string {
+	fields := []string{
+		t("liveness.liveness", rep.TaskID),
+		"Agent=" + rep.Agent,
+		t("liveness.status", rep.Status),
+		t("liveness.channel", rep.Channel),
+		t("liveness.container", rep.Container),
+		t("liveness.observation", rep.ObservedAt.Format(time.RFC3339Nano), rep.ObservationValid, rep.RuntimeState),
+	}
+	if rep.NewWindow != "" {
+		fields = append(fields, t("liveness.new_address", rep.NewWindow))
+	}
+	if rep.Detail != "" {
+		fields = append(fields, t("liveness.reason", rep.Detail))
+	}
+	switch rep.Status {
+	case Stopped:
+		fields = append(fields, t(
+			"liveness.suggestion_kander_resume_agent_other_message_status", rep.TaskID,
+		))
+	case Drifted:
+		fields = append(fields, t(
+			"liveness.suggestion_kander_notify_message_status", rep.TaskID,
+		))
+	case AliveOrphaned:
+		fields = append(fields, t("liveness.suggestion_orphaned", rep.TaskID))
+	case IdentityMismatch, Unprobeable:
+		fields = append(fields, t("liveness.suggestion_verify_by_hand"))
+	}
+	return strings.Join(fields, "\t")
+}
+
+func RunCheckRemote(tasks []string, all bool) int {
+	cfg, err := config.Load(false)
+	if err != nil {
+		return command.Fail(err)
+	}
+	for _, warning := range config.AgentWarnings() {
+		command.Notify("agent_warning", warning)
+	}
+	if err := remote.RequireBinding(cfg); err != nil {
+		return command.Fail(err)
+	}
+	return runRemoteCheck(cfg, tasks, all)
+}
+
 type livenessEntry struct {
 	TaskID           string    `json:"task_id"`
 	Agent            string    `json:"agent"`
@@ -27,8 +83,6 @@ type livenessEntry struct {
 	ObservationValid bool      `json:"observation_valid"`
 }
 
-// checkReport is the result object of kander check: the service's structural report with its
-// exit status, and the liveness of every working card.
 type checkReport struct {
 	ExitCode int             `json:"exit_code"`
 	Output   string          `json:"output"`

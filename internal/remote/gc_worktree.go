@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -19,54 +18,37 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
-// gcRepository caches what the worktree category learns about one main
-// repository during a pass: the remote integration targets it resolved and
-// whether a worktree was removed from it since its last prune (so the pass
-// ends with one prune).
 type gcRepository struct {
 	targets map[string]gcTarget
 	pruned  bool
-	// origin is why the repository's origin is not the project's common
-	// remote, or nil once it was verified; checked says it was looked at.
+
 	origin  error
 	checked bool
-	// lazyRisk says a dry run's probes could fetch objects lazily here;
-	// lazyChecked says it was looked at.
+
 	lazyRisk    bool
 	lazyChecked bool
 }
 
-// gcTarget is the remote integration target of one repository: the commit
-// refs/remotes/origin/<target> names after a fetch (or what ls-remote lists
-// in a dry run), and whether that commit is present locally.
 type gcTarget struct {
 	commit  string
 	present bool
 	err     error
 }
 
-// gcWorktree is one generation's worktree candidate while it is judged.
 type gcWorktree struct {
 	id     string
 	task   string
 	intent ExecutionWorktree
-	// anchor is the directory the no-follow checks of the worktree path start
-	// from: the client home for the client-private location of earlier
-	// releases, the project main worktree otherwise.
+
 	anchor string
-	// main is the project main worktree the path names, empty for the
-	// client-private location; Git must report the same main worktree.
+
 	main string
-	// intentPath is the intent record the worktree was read from.
+
 	intentPath string
-	// tip is the commit judgeWorktree read; only a branch still at it is removed.
+
 	tip string
 }
 
-// collectWorktrees removes the worktree and the task branch of each generation
-// of a terminal card that passes every condition of the client gc contract,
-// then its intent record, the emptied task directories, and prunes Git's
-// worktree registry once per repository.
 func (r *gcRun) collectWorktrees(ctx context.Context) {
 	r.localKnown = true
 	repos := map[string]*gcRepository{}
@@ -92,8 +74,6 @@ func (r *gcRun) collectWorktrees(ctx context.Context) {
 	r.pruneRepositories(ctx, repos)
 }
 
-// collectTaskWorktrees judges every generation with an intent record of one
-// terminal card, then drops the emptied task directories.
 func (r *gcRun) collectTaskWorktrees(ctx context.Context, summary api.TaskSummary, repos map[string]*gcRepository, evidence map[string][]string) {
 	task := summary.TaskID
 	dir := filepath.Join(r.root, "worktree-intents", task)
@@ -123,8 +103,6 @@ func (r *gcRun) collectTaskWorktrees(ctx context.Context, summary api.TaskSummar
 	r.removeEmptyDirectory(dir)
 }
 
-// pruneRepositories ends a pass with one prune of Git's worktree registry in
-// every repository a worktree was removed from.
 func (r *gcRun) pruneRepositories(ctx context.Context, repos map[string]*gcRepository) {
 	for _, dir := range slices.Sorted(maps.Keys(repos)) {
 		if repos[dir].pruned {
@@ -135,9 +113,6 @@ func (r *gcRun) pruneRepositories(ctx context.Context, repos map[string]*gcRepos
 	}
 }
 
-// listTaskDirectories lists the task directories below dir, sorted; a missing
-// dir has none. For record directories, a non-directory task entry prevents
-// confirmation that the card has no retained worktree.
 func (r *gcRun) listTaskDirectories(dir string, records bool) ([]string, bool) {
 	entries, err := fs.ListDirectory(r.s.Home, dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -159,14 +134,10 @@ func (r *gcRun) listTaskDirectories(dir string, records bool) ([]string, bool) {
 	return tasks, true
 }
 
-// removeEmptyDirectory removes dir below the client home when it holds
-// nothing. A dry run only notes that there is such a directory to remove.
 func (r *gcRun) removeEmptyDirectory(dir string) {
 	r.removeEmptyDirectoryAt(r.s.Home, dir)
 }
 
-// removeEmptyDirectoryAt is removeEmptyDirectory for a directory below anchor,
-// which no-follow checks start from.
 func (r *gcRun) removeEmptyDirectoryAt(anchor, dir string) {
 	entries, err := fs.ListDirectory(anchor, dir)
 	if errors.Is(err, os.ErrNotExist) || err == nil && len(entries) > 0 {
@@ -184,15 +155,11 @@ func (r *gcRun) removeEmptyDirectoryAt(anchor, dir string) {
 	}
 }
 
-// within reports whether path is dir or below it.
 func within(path, dir string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// physicallyWithin reports whether path is dir or below it, as written or
-// after resolving symbolic links on both sides: a working directory entered
-// through a link has a logical path that names another directory.
 func physicallyWithin(path, dir string) (bool, error) {
 	if within(path, dir) {
 		return true, nil
@@ -208,7 +175,6 @@ func physicallyWithin(path, dir string) (bool, error) {
 	return within(realPath, realDir), nil
 }
 
-// intentGeneration reads the generation of a g<n>.json intent record name.
 func intentGeneration(entry fs.DirEntry) (uint64, bool) {
 	digits, ok := strings.CutSuffix(strings.TrimPrefix(entry.Name, "g"), ".json")
 	if entry.Kind != fs.KindFile || !ok || !strings.HasPrefix(entry.Name, "g") || digits == "" || strings.Trim(digits, "0123456789") != "" {
@@ -218,9 +184,6 @@ func intentGeneration(entry fs.DirEntry) (uint64, bool) {
 	return generation, err == nil && generation > 0
 }
 
-// collectWorktree judges one generation of a terminal card. A missing worktree
-// can leave an empty task directory to collect without retention. An existing
-// worktree must be older than retention and satisfy every protection below.
 func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, generation uint64, intentPath string, repos map[string]*gcRepository, evidence map[string][]string, emptyDirs map[string]string) {
 	absent := false
 	defer func() {
@@ -232,10 +195,8 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 	if r.blockedRemovals[w.id] {
 		return
 	}
-	data, err := fs.ReadRegularFile(r.s.Home, intentPath)
-	if err == nil {
-		err = json.Unmarshal(data, &w.intent)
-	}
+	var err error
+	w.intent, err = readJSON[ExecutionWorktree](r.s.Home, intentPath)
 	located := false
 	if err == nil {
 		w.anchor, w.main, located = r.worktreeLocation(w.task, generation, w.intent.Path)
@@ -312,7 +273,7 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 	}
 	var size int64
 	if !r.immediate {
-		// Only the gc reports freed bytes; the walk cannot be canceled.
+
 		size = treeSize(expected)
 	}
 	if r.removeWorktree(ctx, w, repo, repos) {
@@ -326,12 +287,6 @@ func (r *gcRun) collectWorktree(ctx context.Context, summary api.TaskSummary, ge
 	}
 }
 
-// judgeWorktree checks the conditions that need the held lock: the card read
-// again, the claim and credential of this host, the executors, the Git state
-// of the worktree and its branch tip. It returns the reason to keep the
-// worktree (empty when it may go), whether it waits for the executor, whether
-// a dry run defers it to the fetch of a real run, and the main repository it
-// belongs to. It records the judged tip in w.
 func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[string]*gcRepository, evidence map[string][]string) (reason string, wait WorktreeWait, deferred bool, repo string) {
 	card, err := r.s.Project.Show(ctx, w.task)
 	if err != nil {
@@ -387,8 +342,7 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[stri
 	if gcAllows(idle, facts) {
 		return "", "", false, repo
 	}
-	// Integration and delivery evidence count only from the project's own
-	// common remote: a clone whose origin points elsewhere proves nothing.
+
 	if cache := repos[repo]; !cache.checked {
 		cache.checked = true
 		if r.s.Info.Remote == "" {
@@ -416,8 +370,7 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[stri
 	case resolved.commit != "":
 		contained, err := r.ancestor(ctx, repo, tip, resolved.commit)
 		if err != nil && r.opts.DryRun {
-			// Without lazy fetch a partial clone may miss an object the
-			// ancestry needs; the run fetches the target first.
+
 			return r.bindingText("gc.client_fetch_deferred", target), "", true, repo
 		}
 		if err != nil {
@@ -442,9 +395,6 @@ func (r *gcRun) judgeWorktree(ctx context.Context, w *gcWorktree, repos map[stri
 	return r.bindingText("gc.client_unintegrated", tip, target), "", false, repo
 }
 
-// localExecution produces an idle judgement only after checking both the
-// current credential and the retained executors. Launch actions can outlive
-// the credential file, so every generation needs the receipt check.
 func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, checking clientgcadmission.State) (clientgcadmission.State, string, WorktreeWait) {
 	credential := filepath.Join(credentialDir(r.s.Home, r.s.ServerURL, r.s.Info.ID, w.task), w.intent.ExecutionID+".json")
 	data, held, err := readSharedFileIfExists(r.s.Home, credential)
@@ -475,7 +425,7 @@ func (r *gcRun) localExecution(ctx context.Context, w gcWorktree, checking clien
 			return checking, err.Error(), ""
 		}
 		if held {
-			// The credential is the newest record of its execution.
+
 			executions = slices.DeleteFunc(executions, func(e RetainedExecution) bool { return e.ExecutionID == current.ExecutionID })
 			executions = append(executions, current)
 		}
@@ -521,45 +471,28 @@ func (r *gcRun) executorWait(ctx context.Context, task string, executions []Reta
 	return "", ""
 }
 
-// retainedExecutions lists the retained executions of this generation that
-// record an executor. One that records neither a window nor a session had no
-// executor Kander started, so there is nothing to probe.
 func (r *gcRun) retainedExecutions(w gcWorktree, launch gcLaunch) ([]RetainedExecution, error) {
 	dir := filepath.Join(r.s.Home, "retained-executions", projectNamespace(r.s.ServerURL, r.s.Info.ID), w.task)
-	entries, err := fs.ListDirectory(r.s.Home, dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var out []RetainedExecution
-	for _, entry := range entries {
-		if entry.Kind != fs.KindFile || !strings.HasSuffix(entry.Name, ".json") {
-			continue
-		}
-		data, err := fs.ReadRegularFile(r.s.Home, filepath.Join(dir, entry.Name))
+	err := walkJSONEntries(r.s.Home, dir, true, func(name, path string) error {
+		value, err := readJSON[RetainedExecution](r.s.Home, path)
 		if err != nil {
-			return nil, err
-		}
-		var value RetainedExecution
-		if err := json.Unmarshal(data, &value); err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, entry.Name), err)
+			if isJSONDecodeError(err) {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			return err
 		}
 		if value.Generation != w.intent.Generation && filepath.Clean(value.Worktree) != filepath.Clean(w.intent.Path) {
-			continue
+			return nil
 		}
-		if (value.Window != "" || value.Session != "") && !r.skipProbe(w, launch, entry.Name, value) {
+		if (value.Window != "" || value.Session != "") && !r.skipProbe(w, launch, name, value) {
 			out = append(out, value)
 		}
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
-// worktreeRepository finds the main repository of the worktree and checks
-// that Git registers the worktree there with the recorded branch checked out.
-// When the command runs in a checkout, the worktree must share its common Git
-// directory.
 func (r *gcRun) worktreeRepository(ctx context.Context, w gcWorktree) (repo, reason string) {
 	common, err := r.git(ctx, w.intent.Path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -601,9 +534,6 @@ func (r *gcRun) worktreeRepository(ctx context.Context, w gcWorktree) (repo, rea
 	return repo, ""
 }
 
-// integrationTarget resolves origin's integration target once per repository.
-// A real run fetches it first; a dry run only lists it and reports whether the
-// commit is already present locally, so its ancestry can be judged.
 func (r *gcRun) integrationTarget(ctx context.Context, repo, target string, cache *gcRepository) gcTarget {
 	if cached, found := cache.targets[target]; found {
 		return cached
@@ -629,8 +559,6 @@ func (r *gcRun) integrationTarget(ctx context.Context, repo, target string, cach
 	return resolved
 }
 
-// taskEvidence lists the commits the common remote holds below the evidence
-// prefix of one card, once per pass.
 func (r *gcRun) taskEvidence(ctx context.Context, repo, task string, cache map[string][]string) ([]string, error) {
 	if refs, found := cache[task]; found {
 		return refs, nil
@@ -649,11 +577,6 @@ func (r *gcRun) taskEvidence(ctx context.Context, repo, task string, cache map[s
 	return commits, nil
 }
 
-// worktreeLocation accepts the two places a generation's worktree can be: the
-// client-private location of earlier releases, below the client home, and
-// <main>/worktrees/<task>/g<generation> below a project main worktree, whose
-// main worktree Git must confirm later. It returns the anchor of the no-follow
-// checks and the project main worktree (empty for the client-private place).
 func (r *gcRun) worktreeLocation(task string, generation uint64, path string) (anchor, main string, ok bool) {
 	if filepath.Clean(path) == legacyWorktreePath(r.root, task, generation) {
 		return r.s.Home, "", true
@@ -662,7 +585,6 @@ func (r *gcRun) worktreeLocation(task string, generation uint64, path string) (a
 	return main, main, ok
 }
 
-// removeEmptyTaskDirectory preserves a checkout within the candidate directory.
 func (r *gcRun) removeEmptyTaskDirectory(main, dir string) {
 	if r.opts.Checkout != "" {
 		inside, err := physicallyWithin(r.opts.Checkout, dir)

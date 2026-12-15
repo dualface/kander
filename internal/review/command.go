@@ -5,16 +5,15 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dualface/kander/v2/internal/cli"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// NewCommand builds kander review: the single review of a delivery, and the evidence
-// subcommands that publish and read the review plan, batches, and closure of a card.
+func init() { cli.Register(NewCommand) }
+
 func NewCommand() *cobra.Command { return newCommand(runReview) }
 
-// newCommand builds the review command around run, which performs the single review once the
-// arguments are checked.
 func newCommand(run func(options archiveOptions, args []string) int) *cobra.Command {
 	var flags archiveFlags
 	c := command.RequireProject(&cobra.Command{
@@ -62,9 +61,6 @@ func newCommand(run func(options archiveOptions, args []string) int) *cobra.Comm
 	return c
 }
 
-// reviewArgs checks the shape of a single review before anything runs: the number of arguments,
-// with or without the leading reviewer agent, and that the role is one the review knows. A role
-// that is known but not admitted for this run is refused later, when the archive is read.
 func reviewArgs(c *cobra.Command, args []string) error {
 	if err := command.Args(5, 8)(c, args); err != nil {
 		return err
@@ -72,7 +68,6 @@ func reviewArgs(c *cobra.Command, args []string) error {
 	_, rest, err := splitAgentArgs(args)
 	var gate *gateError
 	if errors.As(err, &gate) {
-		// The command reports a reviewer agent it does not know with its own status.
 		return nil
 	}
 	if err := command.Args(5, 7)(c, rest); err != nil {
@@ -84,9 +79,6 @@ func reviewArgs(c *cobra.Command, args []string) error {
 	return nil
 }
 
-// newEvidenceCommand builds one evidence subcommand taking arity positional arguments. A
-// subcommand that has a schema prints it with --schema, which needs neither arguments nor a
-// project binding.
 func newEvidenceCommand(name, use string, arity int) *cobra.Command {
 	var schema bool
 	c := &cobra.Command{Use: name + " " + use}
@@ -113,8 +105,6 @@ func newEvidenceCommand(name, use string, arity int) *cobra.Command {
 	return c
 }
 
-// newJobBootstrapCommand builds the internal command a Windows reviewer launch re-executes to
-// join its job object. It takes the reviewer command line verbatim, so no flag is parsed.
 func newJobBootstrapCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:                windowsJobBootstrap,

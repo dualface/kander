@@ -1,15 +1,10 @@
 package remote
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -21,8 +16,6 @@ import (
 
 const maxResidualInput = 1 << 20
 
-// residualService is the part of the project service the residual commands
-// use; the REST project implements it.
 type residualService interface {
 	RecordResiduals(context.Context, string, string, api.ResidualRecord, *client.Claim) (api.ResidualRecordResult, error)
 	Residuals(context.Context, client.ResidualFilter) (api.ResidualList, error)
@@ -45,7 +38,6 @@ type residualTriageOptions struct {
 	categories                 []string
 }
 
-// NewResidualCommand builds kander residual.
 func NewResidualCommand() *cobra.Command {
 	var ro residualRecordOptions
 	record := &cobra.Command{
@@ -100,8 +92,6 @@ func NewResidualCommand() *cobra.Command {
 	return command.Group("residual", command.RequireProject(record), command.RequireProject(list), command.RequireProject(show), command.RequireProject(triage))
 }
 
-// residualTriageUsage checks the two forms of triage: a file of records with
-// --proposal or --kind, or --accept-proposed with --kind and its filters.
 func residualTriageUsage(c *cobra.Command, o residualTriageOptions) error {
 	changed := c.Flags().Changed
 	if o.kind != "" && o.kind != api.ResidualAuthorHuman && o.kind != api.ResidualAuthorLeader {
@@ -141,31 +131,18 @@ func residualProject(s *Session) (residualService, error) {
 	return p, nil
 }
 
-// decodeResidualInput reads one JSON value of at most maxResidualInput bytes
-// and refuses unknown fields and trailing values.
-func decodeResidualInput(path string, value any) error {
-	invalid := errors.New(config.Text("remote.residual_input", maxResidualInput))
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxResidualInput+1))
-	if err != nil {
-		return err
-	}
-	if len(data) > maxResidualInput || !utf8.Valid(data) {
-		return invalid
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(value); err != nil {
-		return invalid
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return invalid
-	}
-	return nil
+func decodeResidualInput[T any](path string) (T, error) {
+	return decodeStrictJSONFile[T](path, maxResidualInput, errors.New(config.Text("remote.residual_input", maxResidualInput)))
+}
+
+func withResidualSession(fn func(context.Context, *Session, residualService) error) error {
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		p, err := residualProject(s)
+		if err != nil {
+			return fail(err)
+		}
+		return fn(ctx, s, p)
+	})
 }
 
 func runResidualRecord(id string, o residualRecordOptions) error {
@@ -175,174 +152,149 @@ func runResidualRecord(id string, o residualRecordOptions) error {
 	}
 	req := api.ResidualRecord{None: o.none, Authorization: authorization}
 	if !o.none {
-		var file struct {
+		file, err := decodeResidualInput[struct {
 			Items []api.ResidualInput `json:"items"`
-		}
-		if err := decodeResidualInput(o.file, &file); err != nil {
+		}](o.file)
+		if err != nil {
 			return fail(err)
 		}
 		req.Items = file.Items
 	}
-	ctx, s, release, err := openOperationSession()
-	if err != nil {
-		return fail(err)
-	}
-	defer release()
-	p, err := residualProject(s)
-	if err != nil {
-		return fail(err)
-	}
-	claim, err := claimFor(s, id)
-	if err != nil {
-		return fail(err)
-	}
-	req.RecordedBy = GitSubmitter(ctx)
-	out, err := p.RecordResiduals(ctx, client.NewKey(), id, req, claim)
-	if err != nil {
-		return fail(err)
-	}
-	if command.JSON() {
-		return command.Exit(command.Result(out))
-	}
-	if len(out.Items) == 0 {
-		_, err = fmt.Fprintln(stdout, config.Text("remote.residual_recorded_none", id))
-		return err
-	}
-	for _, item := range out.Items {
-		if _, err := fmt.Fprintf(stdout, "%s\t%s\t%s\n", item.ItemID, item.Category, command.Escape(firstLine(item.Text))); err != nil {
+	return withResidualSession(func(ctx context.Context, s *Session, p residualService) error {
+		claim, err := claimFor(s, id)
+		if err != nil {
+			return fail(err)
+		}
+		req.RecordedBy = GitSubmitter(ctx)
+		out, err := p.RecordResiduals(ctx, client.NewKey(), id, req, claim)
+		if err != nil {
+			return fail(err)
+		}
+		if command.JSON() {
+			return emitResult(out)
+		}
+		if len(out.Items) == 0 {
+			_, err = fmt.Fprintln(stdout, config.Text("remote.residual_recorded_none", id))
 			return err
 		}
-	}
-	return nil
+		for _, item := range out.Items {
+			if _, err := fmt.Fprintf(stdout, "%s\t%s\t%s\n", item.ItemID, item.Category, command.Escape(firstLine(item.Text))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func runResidualList(f client.ResidualFilter) error {
-	ctx, s, release, err := openOperationSession()
-	if err != nil {
-		return fail(err)
-	}
-	defer release()
-	p, err := residualProject(s)
-	if err != nil {
-		return fail(err)
-	}
-	list, err := p.Residuals(ctx, f)
-	if err != nil {
-		return fail(err)
-	}
-	if command.JSON() {
-		return command.Exit(command.Result(list))
-	}
-	if len(list.Items) == 0 {
-		_, err = fmt.Fprintln(stdout, config.Text("remote.residual_empty"))
-		return err
-	}
-	task := ""
-	for _, v := range list.Items {
-		if v.TaskID != task {
-			task = v.TaskID
-			if _, err := fmt.Fprintf(stdout, "%s\t%s\t%s\n", v.TaskID, v.TaskState, command.Escape(v.TaskTitle)); err != nil {
-				return err
-			}
+	return withResidualSession(func(ctx context.Context, _ *Session, p residualService) error {
+		list, err := p.Residuals(ctx, f)
+		if err != nil {
+			return fail(err)
 		}
-		if _, err := fmt.Fprintf(stdout, "  %s\t%s\t%s\t%s\n", v.ItemID, v.Category, residualStateText(v.EffectiveState, v.Decision), command.Escape(firstLine(v.Text))); err != nil {
+		if command.JSON() {
+			return emitResult(list)
+		}
+		if len(list.Items) == 0 {
+			_, err = fmt.Fprintln(stdout, config.Text("remote.residual_empty"))
 			return err
 		}
-		if v.Proposal != nil {
-			if _, err := fmt.Fprintf(stdout, "    %s\n", config.Text("remote.residual_proposal", residualStateText(v.Proposal.State, v.Proposal))); err != nil {
+		task := ""
+		for _, v := range list.Items {
+			if v.TaskID != task {
+				task = v.TaskID
+				if _, err := fmt.Fprintf(stdout, "%s\t%s\t%s\n", v.TaskID, v.TaskState, command.Escape(v.TaskTitle)); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintf(stdout, "  %s\t%s\t%s\t%s\n", v.ItemID, v.Category, residualStateText(v.EffectiveState, v.Decision), command.Escape(firstLine(v.Text))); err != nil {
 				return err
 			}
+			if v.Proposal != nil {
+				if _, err := fmt.Fprintf(stdout, "    %s\n", config.Text("remote.residual_proposal", residualStateText(v.Proposal.State, v.Proposal))); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func runResidualShow(item string) error {
-	ctx, s, release, err := openOperationSession()
-	if err != nil {
-		return fail(err)
-	}
-	defer release()
-	p, err := residualProject(s)
-	if err != nil {
-		return fail(err)
-	}
-	d, err := p.Residual(ctx, item)
-	if err != nil {
-		return fail(err)
-	}
-	if command.JSON() {
-		return command.Exit(command.Result(d))
-	}
-	v := d.Item
-	state := residualStateText(v.EffectiveState, v.Decision)
-	if v.Superseded {
-		state += " (" + config.Text("remote.residual_superseded") + ")"
-	}
-	lines := []string{
-		v.ItemID + "\t" + v.TaskID + "\t" + v.TaskState + "\t" + command.Escape(v.TaskTitle),
-		v.Source.Kind + "\t" + v.Category + "\t" + state,
-		command.Escape(v.Text),
-	}
-	for _, field := range []string{v.Impact, v.Reason, v.Evidence, v.Hint} {
-		if field != "" {
-			lines = append(lines, command.Escape(field))
+	return withResidualSession(func(ctx context.Context, _ *Session, p residualService) error {
+		d, err := p.Residual(ctx, item)
+		if err != nil {
+			return fail(err)
 		}
-	}
-	for _, r := range d.Records {
-		lines = append(lines, fmt.Sprintf("%d\t%s\t%s\t%s\t%s", r.Seq, r.AuthorKind, command.Escape(r.Author), residualStateText(r.State, &r), command.Escape(firstLine(r.Reason))))
-	}
-	_, err = fmt.Fprintln(stdout, strings.Join(lines, "\n"))
-	return err
+		if command.JSON() {
+			return emitResult(d)
+		}
+		v := d.Item
+		state := residualStateText(v.EffectiveState, v.Decision)
+		if v.Superseded {
+			state += " (" + config.Text("remote.residual_superseded") + ")"
+		}
+		lines := []string{
+			v.ItemID + "\t" + v.TaskID + "\t" + v.TaskState + "\t" + command.Escape(v.TaskTitle),
+			v.Source.Kind + "\t" + v.Category + "\t" + state,
+			command.Escape(v.Text),
+		}
+		for _, field := range []string{v.Impact, v.Reason, v.Evidence, v.Hint} {
+			if field != "" {
+				lines = append(lines, command.Escape(field))
+			}
+		}
+		for _, r := range d.Records {
+			lines = append(lines, fmt.Sprintf("%d\t%s\t%s\t%s\t%s", r.Seq, r.AuthorKind, command.Escape(r.Author), residualStateText(r.State, &r), command.Escape(firstLine(r.Reason))))
+		}
+		_, err = fmt.Fprintln(stdout, strings.Join(lines, "\n"))
+		return err
+	})
 }
 
 func runResidualTriage(o residualTriageOptions) error {
 	var records []api.ResidualTriageInput
 	if !o.accept {
-		if err := decodeResidualInput(o.file, &records); err != nil {
+		var err error
+		if records, err = decodeResidualInput[[]api.ResidualTriageInput](o.file); err != nil {
 			return fail(err)
 		}
 	}
-	ctx, s, release, err := openOperationSession()
-	if err != nil {
-		return fail(err)
-	}
-	defer release()
-	p, err := residualProject(s)
-	if err != nil {
-		return fail(err)
-	}
-	author := GitSubmitter(ctx)
-	var out api.ResidualTriageResult
-	if o.accept {
-		out, err = p.AcceptResidualProposals(ctx, client.NewKey(), o.kind, api.ResidualAcceptRequest{Categories: o.categories, Task: o.task, Decision: o.decision, RecordedBy: author})
-	} else {
-		kind := o.kind
-		if o.proposal {
-			kind = api.ResidualAuthorAgent
+	return withResidualSession(func(ctx context.Context, _ *Session, p residualService) error {
+		author := GitSubmitter(ctx)
+		var (
+			out api.ResidualTriageResult
+			err error
+		)
+		if o.accept {
+			out, err = p.AcceptResidualProposals(ctx, client.NewKey(), o.kind, api.ResidualAcceptRequest{Categories: o.categories, Task: o.task, Decision: o.decision, RecordedBy: author})
+		} else {
+			kind := o.kind
+			if o.proposal {
+				kind = api.ResidualAuthorAgent
+			}
+			out, err = p.TriageResiduals(ctx, client.NewKey(), kind, api.ResidualTriageRequest{Records: records, Decision: o.decision, RecordedBy: author})
 		}
-		out, err = p.TriageResiduals(ctx, client.NewKey(), kind, api.ResidualTriageRequest{Records: records, Decision: o.decision, RecordedBy: author})
-	}
-	if err != nil {
-		return fail(err)
-	}
-	if command.JSON() {
-		return command.Exit(command.Result(out))
-	}
-	if o.accept {
-		if _, err := fmt.Fprintln(stdout, config.Text("remote.residual_accepted", len(out.Records))); err != nil {
-			return err
+		if err != nil {
+			return fail(err)
 		}
-	}
-	for _, r := range out.Records {
-		if _, err := fmt.Fprintf(stdout, "%s\t%s\t%s\n", r.ItemID, r.AuthorKind, residualStateText(r.State, &r)); err != nil {
-			return err
+		if command.JSON() {
+			return emitResult(out)
 		}
-	}
-	return nil
+		if o.accept {
+			if _, err := fmt.Fprintln(stdout, config.Text("remote.residual_accepted", len(out.Records))); err != nil {
+				return err
+			}
+		}
+		for _, r := range out.Records {
+			if _, err := fmt.Fprintf(stdout, "%s\t%s\t%s\n", r.ItemID, r.AuthorKind, residualStateText(r.State, &r)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
-// residualStateText is a state with its reference, as in "covered 20261129-x-task".
 func residualStateText(state string, r *api.ResidualTriage) string {
 	if r == nil || r.Ref == "" {
 		return state

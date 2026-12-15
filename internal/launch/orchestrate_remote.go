@@ -2,7 +2,6 @@ package launch
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -14,17 +13,11 @@ import (
 )
 
 func remoteOrchestrateBoard(ctx context.Context, cfg *config.Config) (board.Board, *remote.Session, string, error) {
-	cwd, err := os.Getwd()
+	ctx, service, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
 	if err != nil {
 		return board.Board{}, nil, "", err
 	}
-	service, err := remote.Open(ctx, cfg, cwd)
-	if err != nil {
-		return board.Board{}, nil, "", err
-	}
-	operationCtx, finishOperation := service.OperationContext(ctx)
 	defer finishOperation()
-	ctx = operationCtx
 	snapshot, err := service.Project.Snapshot(ctx, api.SnapshotQuery{})
 	if err != nil {
 		return board.Board{}, nil, "", err
@@ -33,10 +26,6 @@ func remoteOrchestrateBoard(ctx context.Context, cfg *config.Config) (board.Boar
 	return loaded, service, filepath.Join(remote.ProjectDir(cwd), "task-context"), err
 }
 
-// bindRemoteOrchestrator preserves one fixed process identity for every group
-// the session later claims and records the resolved plan's task IDs in the
-// host-local ExecutionContext. Separate task executors clear that coordinator
-// ID. prompt is the instruction the launch sends to the agent.
 func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, session *AgentSession, service *remote.Session, program *process.AgentProgram, taskIDs []string, project, prompt string, journal *remote.ActionJournal) (process.ProcessInvocation, func(LaunchOutcome) error, func() (AgentSession, error), error) {
 	execution := journal.Value.ExecutionID
 	inv = withInvocationEnvironment(*plan, inv, map[string]string{remote.EnvExecutionID: execution, remote.EnvCoordinatorExecutionID: execution})
@@ -84,24 +73,10 @@ func bindRemoteOrchestrator(plan *LaunchPlan, inv process.ProcessInvocation, ses
 		}
 		return save()
 	}
-	if !plan.capabilities().Container {
-		plan.processRecord = func(pid int, running func() bool) <-chan struct{} {
-			done := make(chan struct{})
-			defer close(done)
-			facts, err := process.ObserveStarted(context.Background(), pid, running)
-			if err == nil {
-				value.AgentPID, value.AgentStart = facts.PID, facts.Start
-				value.BootID, err = process.BootIdentity()
-			}
-			if err == nil {
-				err = save()
-			}
-			if err != nil && plan.warning != nil {
-				plan.warning(err.Error() + "\n")
-			}
-			return done
-		}
-	}
+	bindDirectProcessRecorder(plan, nil, func(facts process.ProcessFacts, bootID string) error {
+		value.AgentPID, value.AgentStart, value.BootID = facts.PID, facts.Start, bootID
+		return save()
+	}, plan.warning)
 	location := func(outcome LaunchOutcome) error { value.Window = locationOf(*plan, outcome); return save() }
 	paneSession := func() (AgentSession, error) {
 		if session.Reference != "" || !sessionDiscovers(provider) {

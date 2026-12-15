@@ -10,12 +10,8 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/process"
-	"github.com/dualface/kander/v2/internal/terminal/direct"
 )
 
-// discoveredSessionProvider runs the declared session.discovery command: the
-// ids it lists before the launch are the snapshot, and the one id that is new
-// afterwards is the launch's session.
 type discoveredSessionProvider struct{}
 
 func init() { registerSessionProvider(discoveredSessionProvider{}) }
@@ -78,7 +74,6 @@ func (discoveredSessionProvider) Scan(l sessionLaunch, previous map[string]struc
 	}, nil
 }
 
-// discoveredScan lists the enumerated sessions that are new since the snapshot.
 type discoveredScan struct {
 	launch          sessionLaunch
 	previous        map[string]struct{}
@@ -107,8 +102,6 @@ func (s discoveredScan) Candidates(ctx context.Context) ([]string, error) {
 	return fresh, nil
 }
 
-// enumerateSessionsFn is nil in production and may be stubbed in unit tests to
-// intercept session enumeration without spawning a subprocess.
 var enumerateSessionsFn func(context.Context, *config.SessionDiscovery, *process.AgentProgram, string, string) ([]string, error)
 
 func runDiscoveryEnumerate(ctx context.Context, l sessionLaunch, phase, launchStart, promptFile string) ([]string, error) {
@@ -116,18 +109,6 @@ func runDiscoveryEnumerate(ctx context.Context, l sessionLaunch, phase, launchSt
 		return enumerateSessionsFn(ctx, l.Definition.Discovery, l.Program, l.CWD, l.TaskID)
 	}
 	return enumerateAgentSessionsWithLaunch(ctx, l, phase, launchStart, promptFile)
-}
-
-// enumerateAgentSessions runs the declared enumerate command directly (no
-// shell) in the launch project directory and returns the validated ids of the
-// records that satisfy every declared match.
-func enumerateAgentSessions(ctx context.Context, disc *config.SessionDiscovery, program *process.AgentProgram, cwd, taskID string) ([]string, error) {
-	return enumerateAgentSessionsWithLaunch(ctx, sessionLaunch{
-		Program:    program,
-		CWD:        cwd,
-		TaskID:     taskID,
-		Definition: &config.AgentSessionDefinition{Mode: "discovered", Discovery: disc},
-	}, "snapshot", "", "")
 }
 
 func enumerateAgentSessionsWithLaunch(ctx context.Context, l sessionLaunch, phase, launchStart, promptFile string) ([]string, error) {
@@ -140,7 +121,7 @@ func enumerateAgentSessionsWithLaunch(ctx context.Context, l sessionLaunch, phas
 		return nil, launchError("launch.session_list_failed", "agent program is unavailable")
 	}
 	def := l.agentDef()
-	expandedArgs := config.ExpandHelperArgs(disc.Command[1:], map[string]string{
+	result, err := invokeHelperCommand(ctx, l, execProgram, disc.Command[1:], map[string]string{
 		"cwd":          l.CWD,
 		"task_id":      l.TaskID,
 		"agent":        l.agentName(),
@@ -148,23 +129,11 @@ func enumerateAgentSessionsWithLaunch(ctx context.Context, l sessionLaunch, phas
 		"launch_start": launchStart,
 		"prompt_file":  promptFile,
 		"def_dir":      def.DefinitionDir,
-	})
-	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *execProgram, expandedArgs)
-	if err != nil {
-		return nil, launchError("launch.session_list_failed", err.Error())
-	}
-	agentBin := execProgram.Path
-	if l.Program != nil && l.Program.Path != "" {
-		agentBin = l.Program.Path
-	}
-	inv.Env = mergeEnvLayer(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
-	inv.Env = mergeEnvLayer(inv.Env, map[string]string{
+	}, map[string]string{
 		envKanderDiscoveryPhase: phase,
 		envKanderLaunchStart:    launchStart,
 		envKanderPromptFile:     promptFile,
-	})
-
-	result, err := probe.CaptureWithEnvDirLimit(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env), l.CWD, disc.OutputLimit())
+	}, disc.OutputLimit())
 	if err != nil {
 		return nil, launchError("launch.session_list_failed", err.Error())
 	}

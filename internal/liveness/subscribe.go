@@ -15,15 +15,22 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
 const (
-	defaultRefresh   = 1.0
-	defaultHeartbeat = 900.0
+	defaultRefresh              = 1.0
+	defaultHeartbeat            = 900.0
+	policyRefreshTimeout        = 15 * time.Second
+	policyRefreshFailed         = "project_policy_refresh_failed"
+	subscriptionContentionLimit = 30 * time.Second
+	transactionPendingCode      = "board.transaction_pending"
 )
+
+var readSubscriptionFacts = (*subscription).readContext
 
 type subscribeOptions struct {
 	Group     string
@@ -31,9 +38,7 @@ type subscribeOptions struct {
 	Watch     []string
 	Refresh   float64
 	Heartbeat float64
-	// Follow keeps the subscription writing events until it is stopped. The
-	// zero value ends it after the scan that wrote the first wake-up event.
-	Follow bool
+	Follow    bool
 }
 
 type changeEvent struct {
@@ -86,14 +91,10 @@ type groupEvent struct {
 	Changed                []changeEvent                     `json:"changed,omitempty"`
 	Watched                []string                          `json:"watched,omitempty"`
 	Liveness               map[string]livenessJSON           `json:"liveness,omitempty"`
-	// PolicyRevision is the project policy revision of a policy-change event;
-	// every other event omits it.
-	PolicyRevision *uint64 `json:"policy_revision,omitempty"`
-	// StartOrders lists the start order changes of a start-order-change event.
-	StartOrders []startOrderJSON `json:"start_orders,omitempty"`
+	PolicyRevision         *uint64                           `json:"policy_revision,omitempty"`
+	StartOrders            []startOrderJSON                  `json:"start_orders,omitempty"`
 }
 
-// startOrderJSON is one change of a start order of a monitored card.
 type startOrderJSON struct {
 	OrderID string `json:"order_id"`
 	TaskID  string `json:"task_id"`
@@ -102,10 +103,8 @@ type startOrderJSON struct {
 
 var nowFn = time.Now
 
-// subscriptionInterval rejects values that would overflow or truncate to zero.
 func subscriptionInterval(seconds float64) (time.Duration, bool) {
 	nanoseconds := seconds * float64(time.Second)
-	// float64(MaxInt64) rounds up to 2^63, so the upper bound is exclusive.
 	if math.IsNaN(nanoseconds) || nanoseconds < 1 || nanoseconds >= float64(math.MaxInt64) {
 		return 0, false
 	}
@@ -117,18 +116,14 @@ func validInterval(seconds float64) bool {
 	return valid
 }
 
-// NewSubscribeCommand builds kander subscribe against the server.
 func NewSubscribeCommand() *cobra.Command {
 	return command.Streaming(command.RequireProject(newSubscribeCommand(runSubscribe)))
 }
 
-// newSubscribeCommand parses the subscription and hands it to run.
 func newSubscribeCommand(run func(subscribeOptions) int) *cobra.Command {
 	opts := subscribeOptions{}
 	c := &cobra.Command{
 		Use: "subscribe [<task-group> <task-id>...]",
-		// Cards outside any task group are monitored through --watch alone, so a
-		// subscription may name no group and no members when it watches something.
 		Args: func(c *cobra.Command, args []string) error {
 			if len(args) == 0 && len(opts.Watch) > 0 {
 				return nil
@@ -169,33 +164,6 @@ func emitEvent(w io.Writer, payload groupEvent) error {
 	return err
 }
 
-// Subscribe preserves the stop-channel API; a closed stop is a successful exit.
-// Writer requirements and resource ownership follow subscribeContext.
-func Subscribe(root string, opts subscribeOptions, w io.Writer, stop <-chan struct{}) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	joined := make(chan struct{})
-	go func() {
-		defer close(joined)
-		select {
-		case <-stop:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	err := subscribeContext(ctx, root, opts, w, nil)
-	stopped := ctx.Err() != nil
-	cancel()
-	<-joined
-	if stopped && err == context.Canceled {
-		return nil
-	}
-	return err
-}
-
-// subscribeContext runs one subscription. Without opts.Follow it returns nil
-// after the scan that wrote the first wake-up event: a membership, state, task,
-// blocked, coordinator, claim, reset, policy or heartbeat event, or a
-// dispatch-attention event that dispatchAttention reports as a wake-up.
 func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w io.Writer, service *remote.Session) (result error) {
 	refresh, valid := subscriptionInterval(opts.Refresh)
 	if !valid {
@@ -234,7 +202,6 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 	}
 	probes.start(snapshot)
 	session.recordOverdueBaseline(snapshot)
-	// Every overdue dispatch here is in the baseline, so this write never wakes.
 	if _, err := session.dispatchAttention(w, snapshot, false); err != nil {
 		return err
 	}
@@ -282,10 +249,6 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 			probeCompleted = true
 		case <-timer.C:
 			if service != nil {
-				// The polls chain on the cursor of the previous page, not on the
-				// snapshot's: an event between a page and the snapshot read after it
-				// is then still read, which the start orders need, since no snapshot
-				// holds them.
 				cursor := session.pageCursor
 				if cursor == "" {
 					cursor = session.cursor
@@ -304,7 +267,6 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 						orders = append(orders, startOrderJSON{OrderID: e.OrderID, TaskID: e.TaskID, State: e.State})
 					}
 				}
-				// A reset may hide a policy change, so it reads the policy too.
 				announced, readPolicy = session.policyAnnounced(page)
 				readPolicy = readPolicy || page.Reset
 			}
@@ -403,22 +365,16 @@ func subscribeContext(ctx context.Context, root string, opts subscribeOptions, w
 			probes.start(current)
 			heartbeatDue = nowFn().Add(heartbeat)
 		}
-		// The scan wrote all of its events above; the deferred output.finish
-		// then waits for the queue, so the last line is complete on return.
 		if woke && !opts.Follow {
 			return nil
 		}
 	}
 }
 
-// A merged stdout/stderr pipe must not turn an output failure into another
-// unbounded write. When diagnostics also fail, the nonzero exit is the signal.
 func writeSubscriptionDiagnostic(w io.Writer, message string) error {
 	return writeSubscriptionDiagnosticContext(context.Background(), w, message)
 }
 
-// writeSubscriptionDiagnosticContext is writeSubscriptionDiagnostic for a write that must stop
-// when the subscription is canceled: it keeps the write limit and ends earlier with the context.
 func writeSubscriptionDiagnosticContext(parent context.Context, w io.Writer, message string) error {
 	writer, cleanup, err := subscriptionWriter(w)
 	if err != nil {
@@ -434,18 +390,12 @@ func writeSubscriptionDiagnosticContext(parent context.Context, w io.Writer, mes
 	return errors.Join(err, cleanup())
 }
 
-// bindStreamNotices makes the remarks of the stream use the bounded diagnostic writer, and
-// returns the function that undoes it. While the subscription writes to a shared stdout and
-// stderr, the descriptor is non-blocking, and a plain stderr write would fail with EAGAIN. The
-// write ends with ctx, so canceling the subscription does not wait for a reader that stopped.
 func bindStreamNotices(ctx context.Context) (restore func()) {
 	return command.SetStreamLineWriter(func(line string) error {
 		return writeSubscriptionDiagnosticContext(ctx, os.Stderr, line)
 	})
 }
 
-// runSubscribe implements kander subscribe against the server. Every failure is written by the
-// bounded diagnostic writer: as the error object with --json, otherwise as "kander: message".
 func runSubscribe(opts subscribeOptions) int {
 	fail := func(err error) int {
 		_ = writeSubscriptionDiagnostic(os.Stderr, command.ErrorLine(err))
@@ -465,8 +415,6 @@ func runSubscribe(opts subscribeOptions) int {
 	if err != nil {
 		return fail(err)
 	}
-	// The remarks of the stream go through the bounded writer too: stdout and stderr may be
-	// one full, non-blocking pipe.
 	ctx, cancel := subscriptionSignalContext()
 	defer cancel()
 	defer bindStreamNotices(ctx)()
@@ -480,7 +428,6 @@ func runSubscribe(opts subscribeOptions) int {
 	return 0
 }
 
-// ordersOf keeps the start order changes of the monitored cards.
 func ordersOf(orders []startOrderJSON, monitored []string) []startOrderJSON {
 	var out []startOrderJSON
 	for _, o := range orders {
@@ -489,4 +436,94 @@ func ordersOf(orders []startOrderJSON, monitored []string) []startOrderJSON {
 		}
 	}
 	return out
+}
+
+func (s *subscription) policyAnnounced(page api.EventPage) (uint64, bool) {
+	announced := uint64(0)
+	if s.service.PolicyAnnounced(page.PolicyEpoch, page.PolicyRevision) {
+		announced = page.PolicyRevision
+	}
+	known := s.service.PolicyRevision()
+	for _, e := range page.Events {
+		if e.Kind == api.EventProjectPolicyChanged && e.Revision > known && e.Revision > announced {
+			announced = e.Revision
+		}
+	}
+	return announced, announced > 0
+}
+
+func (s *subscription) refreshPolicy(ctx context.Context, w io.Writer, facts subscriptionFacts, announced uint64) (bool, error) {
+	before := s.service.CurrentPolicy()
+	readCtx, cancel := context.WithTimeout(ctx, policyRefreshTimeout)
+	err := s.service.RefreshPolicy(readCtx)
+	cancel()
+	revision := announced
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		command.Notify(policyRefreshFailed, t("liveness.policy_refresh_failed", err.Error()))
+		if announced == 0 {
+			return false, nil
+		}
+	} else {
+		after := s.service.CurrentPolicy()
+		if after.Epoch == before.Epoch && after.Revision == before.Revision {
+			return false, nil
+		}
+		revision = after.Revision
+	}
+	payload := s.payload("policy-change", facts)
+	payload.PolicyRevision = &revision
+	if err := emitEvent(w, payload); err != nil {
+		return false, err
+	}
+	s.last = facts
+	return true, nil
+}
+
+func subscriptionReadStatus(err error) string {
+	var refusal *api.Error
+	if errors.As(err, &refusal) && refusal.Code == api.CodeNotReady && refusal.BoardCode == transactionPendingCode {
+		return "recoverable"
+	}
+	return board.SnapshotReadStatus(err)
+}
+
+func (s *subscription) readTolerant(ctx context.Context, root string, refresh time.Duration, w io.Writer, output *subscriptionOutputQueue) (subscriptionFacts, error) {
+	var unavailableSince time.Time
+	for {
+		facts, err := readSubscriptionFacts(s, ctx, root)
+		if err == nil {
+			return facts, nil
+		}
+		tolerated := ctx.Err() == nil &&
+			(errors.Is(err, context.DeadlineExceeded) || subscriptionReadStatus(err) == "recoverable")
+		if !tolerated {
+			return facts, s.unavailable(w, facts, err)
+		}
+		now := nowFn()
+		if unavailableSince.IsZero() {
+			unavailableSince = now
+		}
+		if now.Sub(unavailableSince) >= subscriptionContentionLimit {
+			return facts, s.unavailable(w, facts, err)
+		}
+		if err := waitContentionRetry(ctx, refresh, output); err != nil {
+			return facts, err
+		}
+	}
+}
+
+func waitContentionRetry(ctx context.Context, refresh time.Duration, output *subscriptionOutputQueue) error {
+	timer := time.NewTimer(refresh)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-output.done:
+		return output.err
+	case <-timer.C:
+		return nil
+	}
 }

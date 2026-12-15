@@ -10,23 +10,15 @@ import (
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/remote"
 	"github.com/dualface/kander/v2/internal/statemachine/clientresume"
+	"github.com/dualface/kander/v2/internal/terminal"
 )
 
 type remoteLaunchInput struct {
 	Agent, Launcher, TaskID, Message, Decision, Base, PendingRequest string
 	Takeover, Native                                                 bool
-	// StartOrder is the start order a worker runs this start for: the claim
-	// carries it, and the receipt key derives from it, so a retry of the same
-	// order finds the same launch.
-	StartOrder string `json:",omitempty"`
-	// SessionChecked is set by a caller that opened the session of the host before it called
-	// launchRemote: the check that precedes the session has no meaning then, and the receipt
-	// decides. It is not part of the logical input, so it stays out of the receipt key and of the
-	// intent a command receipt stores.
-	SessionChecked bool `json:"-"`
-	// Interrupt is the signal handling of the command that runs the launch; nil (the TUI) handles
-	// no signal. Like SessionChecked it is not part of the logical input.
-	Interrupt *launchInterrupt `json:"-"`
+	StartOrder                                                       string           `json:",omitempty"`
+	SessionChecked                                                   bool             `json:"-"`
+	Interrupt                                                        *launchInterrupt `json:"-"`
 }
 
 type remoteRestart struct {
@@ -75,14 +67,9 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 			return out, err
 		}
 		if declaredSelfClaimStop(state.Task, state.Record, credential) {
-			// Nothing can observe a self-claim, so neither a takeover nor a native continuation
-			// replaces it on this host: the user releases it first, with the decision as the stop.
 			return out, launchError("remote.self_claim_release_first", task.TaskID, state.Record.Kind)
 		}
 		if declaredTakeoverStop(ctx, session, state.Task, state.Record, credential) {
-			// Nothing can observe a launcherless takeover, so neither a takeover nor a native
-			// continuation replaces it on this host: the user releases it first, with the decision
-			// as the stop.
 			return out, launchError("remote.launcherless_takeover_release_first", task.TaskID)
 		}
 		observed := observeExecution(ctx, session, credential)
@@ -123,9 +110,6 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 	out.Base, out.SourceDir = input.Base, cwd
 	if input.Native && credential.Worktree != "" {
 		out.SourceDir = credential.Worktree
-		// A native continuation starts from the stopped worktree's HEAD. Refuse another base
-		// here, before any fetch or continuation capture, so the error names the real cause;
-		// CaptureContinuation still refuses a HEAD that moves after this read.
 		if input.Base != "" {
 			head, err := remote.LocalCommit(ctx, credential.Worktree)
 			if err != nil {
@@ -177,10 +161,6 @@ func prepareRemoteRestart(ctx context.Context, session *remote.Session, task api
 	return out, nil
 }
 
-// refuseUnprovenStop refuses a restart unless the local probe read the previous executor as
-// stopped. A native continuation also refuses a stop only the launch receipt proves: the agent
-// command was never sent, so the session it would continue never ran. A takeover or a release
-// accepts that proof.
 func refuseUnprovenStop(task string, observed localObservation, native bool) error {
 	if resumeAllows(clientresume.StopProof{Stopped: observed.Presence.Status == "stopped", Native: native, ReceiptOnly: observed.ReceiptProof}) {
 		return nil
@@ -189,4 +169,31 @@ func refuseUnprovenStop(task string, observed localObservation, native bool) err
 		return launchError("remote.native_unlaunched_requires_takeover", task)
 	}
 	return launchError("remote.restart_needs_stopped")
+}
+
+func refuseNativeResume(task, text string, plan LaunchPlan) error {
+	window := metadataFrom(text, windowField)
+	direct := terminal.HasCapability(window, func(c terminal.Capabilities) bool { return !c.Container })
+	if !direct && plan.capabilities().Container {
+		return nil
+	}
+	return launchError("launch.native_resume_unsupported", task, orNA(window))
+}
+
+func proveNativeResumeSession(ctx context.Context, provider sessionProvider, service *remote.Session, credential remote.Credential, bare AgentSession, startedAt, cwd string) (AgentSession, string) {
+	task, agent := credential.TaskID, bare.Agent
+	repairer, ok := provider.(sessionMarkerRepairer)
+	if !ok {
+		return bare, t("launch.native_resume_new_session_unprovable", task, agent)
+	}
+	candidates, err := proveLaunchSession(ctx, repairer, service, credential, startedAt, cwd)
+	switch {
+	case err != nil:
+		return bare, t("launch.native_resume_new_session_scan_failed", task, agent, err.Error())
+	case len(candidates) == 0:
+		return bare, t("launch.native_resume_new_session_unmatched", task, agent)
+	case len(candidates) > 1:
+		return bare, t("launch.native_resume_new_session_ambiguous", task, agent, strconv.Itoa(len(candidates)))
+	}
+	return AgentSession{Agent: agent, Reference: candidates[0]}, ""
 }

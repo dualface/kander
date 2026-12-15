@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 	"unicode/utf8"
@@ -23,10 +26,6 @@ import (
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// The board commands below are the server-mode counterparts of the v1 board
-// commands. They keep the v1 arguments; output names the server project
-// instead of a local path.
-
 type commandOutput struct{ diagnostic bool }
 
 func (out commandOutput) Write(data []byte) (int, error) {
@@ -37,10 +36,9 @@ func (out commandOutput) Write(data []byte) (int, error) {
 }
 
 var stdout io.Writer = commandOutput{}
+
 var stderr io.Writer = commandOutput{diagnostic: true}
 
-// remark reports a note of the command that is not an error: a line on stderr, or with --json an
-// entry of the notices of the result.
 func remark(code, text string) {
 	if command.JSON() {
 		command.Notify(code, text)
@@ -49,16 +47,10 @@ func remark(code, text string) {
 	fmt.Fprintln(stderr, text)
 }
 
-// fail reports err and ends the command with exit status 1.
 func fail(err error) error { return command.Exit(command.Fail(err)) }
 
 func init() { command.RegisterClassifier(classify) }
 
-// classify gives the failures of the service session their stable codes and texts: a board
-// rejection by its board code with the service text, another service error by its API code with
-// the generic text of the code in front of the service text (except a stale refusal that names the
-// server's current revision as the one the client read, whose text contradicts that prefix), an
-// unreachable service, and a checkout without a project binding.
 func classify(err error) (code, message string, ok bool) {
 	var e *api.Error
 	switch {
@@ -86,7 +78,6 @@ func classify(err error) (code, message string, ok bool) {
 	return "", "", false
 }
 
-// Stable codes of the failures that have no API or board code.
 const (
 	CodeUnreachable   = "unreachable"
 	CodeNotConfigured = "not_configured"
@@ -106,25 +97,54 @@ var commandContext = func() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Minute)
 }
 
-// openOperationSession opens a project session and starts a fresh operation budget; release must be
-// deferred by the caller.
-func openOperationSession() (ctx context.Context, s *Session, release func(), err error) {
+func openOperationSessionWithConfig() (ctx context.Context, s *Session, cfg *config.Config, release func(), err error) {
 	base, cancel := commandContext()
-	s, _, err = open(base)
+	s, cfg, err = open(base)
 	if err != nil {
 		cancel()
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	ctx, finish := s.OperationContext(base)
-	return ctx, s, func() { finish(); cancel() }, nil
+	return ctx, s, cfg, func() { finish(); cancel() }, nil
+}
+
+func openOperationSession() (ctx context.Context, s *Session, release func(), err error) {
+	ctx, s, _, release, err = openOperationSessionWithConfig()
+	return ctx, s, release, err
+}
+
+func withOperationSession(fn func(context.Context, *Session) error) error {
+	ctx, s, release, err := openOperationSession()
+	if err != nil {
+		return fail(err)
+	}
+	defer release()
+	return fn(ctx, s)
+}
+
+func withOperationSessionConfig(fn func(context.Context, *Session, *config.Config) error) error {
+	ctx, s, cfg, release, err := openOperationSessionWithConfig()
+	if err != nil {
+		return fail(err)
+	}
+	defer release()
+	return fn(ctx, s, cfg)
+}
+
+func emitResult(value any) error { return command.Exit(command.Result(value)) }
+
+func jsonOrLine(value any, line any) error {
+	if command.JSON() {
+		return emitResult(value)
+	}
+	_, err := fmt.Fprintln(stdout, line)
+	return err
 }
 
 func location(s *Session, task string) string {
 	return "kander-server:" + s.Info.Name + "/" + task
 }
 
-// NewListCommand builds kander list. observe supplies this host's terminal observer for
-// --agent-status; the board package cannot import it.
 func NewListCommand(observe board.AgentStatusFunc) *cobra.Command {
 	var agentStatus bool
 	var options api.TaskListOptions
@@ -180,55 +200,39 @@ func NewListCommand(observe board.AgentStatusFunc) *cobra.Command {
 }
 
 func runList(options api.TaskListOptions, agentStatus bool, observe board.AgentStatusFunc) error {
-	ctx, cancel := commandContext()
-	defer cancel()
-	s, _, err := open(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	operationCtx, finishOperation := s.OperationContext(ctx)
-	defer finishOperation()
-	ctx = operationCtx
-	list, err := s.Project.ListWithOptions(ctx, options)
-	if err != nil {
-		return fail(err)
-	}
-	if command.JSON() {
-		if !agentStatus {
-			observe = nil
-		}
-		snapshot, err := s.machineList(ctx, list, observe)
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		list, err := s.Project.ListWithOptions(ctx, options)
 		if err != nil {
 			return fail(err)
 		}
-		return command.Exit(command.Result(snapshot))
-	}
-	w := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-	for _, t := range list.Tasks {
-		owner := t.Owner
-		if t.Claim != nil && t.Claim.Status != api.ClaimReleased {
-			owner = t.Claim.Owner + "@" + t.Claim.ClientID + " g" + strconv.FormatUint(t.Claim.Generation, 10) + " " + t.Claim.Status
+		if command.JSON() {
+			if !agentStatus {
+				observe = nil
+			}
+			snapshot, err := s.machineList(ctx, list, observe)
+			if err != nil {
+				return fail(err)
+			}
+			return emitResult(snapshot)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.State, t.TaskID, t.Title, cmpOr(owner, "-"))
-	}
-	w.Flush()
-	if list.NextCursor != "" {
-		fmt.Fprintln(stderr, config.Text("remote.list_next_cursor", list.NextCursor))
-	}
-	return nil
+		w := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
+		for _, t := range list.Tasks {
+			owner := t.Owner
+			if t.Claim != nil && t.Claim.Status != api.ClaimReleased {
+				owner = t.Claim.Owner + "@" + t.Claim.ClientID + " g" + strconv.FormatUint(t.Claim.Generation, 10) + " " + t.Claim.Status
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.State, t.TaskID, t.Title, cmp.Or(owner, "-"))
+		}
+		w.Flush()
+		if list.NextCursor != "" {
+			fmt.Fprintln(stderr, config.Text("remote.list_next_cursor", list.NextCursor))
+		}
+		return nil
+	})
 }
 
-func cmpOr(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
-}
-
-// emit writes the object a command always prints, whatever --json says.
 func emit(value any) error { return command.Exit(command.Object(value)) }
 
-// NewShowCommand builds kander show.
 func NewShowCommand() *cobra.Command {
 	var document string
 	c := command.RequireProject(&cobra.Command{
@@ -243,43 +247,35 @@ func NewShowCommand() *cobra.Command {
 }
 
 func runShow(task, document string, withDocument bool) error {
-	ctx, cancel := commandContext()
-	defer cancel()
-	s, _, err := open(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	operationCtx, finishOperation := s.OperationContext(ctx)
-	defer finishOperation()
-	ctx = operationCtx
-	if withDocument {
-		d, err := s.Project.Document(ctx, task, document)
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		if withDocument {
+			d, err := s.Project.Document(ctx, task, document)
+			if err != nil {
+				return fail(err)
+			}
+			if command.JSON() {
+				return emitResult(d)
+			}
+			io.WriteString(stdout, d.Text)
+			return nil
+		}
+		t, err := s.Project.Show(ctx, task)
 		if err != nil {
 			return fail(err)
 		}
 		if command.JSON() {
-			return command.Exit(command.Result(d))
+			return emitResult(t)
 		}
-		io.WriteString(stdout, d.Text)
+		fmt.Fprintln(stdout, config.Text("board.show_location", t.State, location(s, t.TaskID)))
+		if t.Claim != nil {
+			fmt.Fprintln(stdout, config.Text("remote.claim_line", t.Claim.Owner, t.Claim.ClientID, t.Claim.Generation, t.Claim.Status, t.Claim.ExpiresAt.Local().Format(time.DateTime)))
+		}
+		fmt.Fprintln(stdout)
+		io.WriteString(stdout, t.Text)
 		return nil
-	}
-	t, err := s.Project.Show(ctx, task)
-	if err != nil {
-		return fail(err)
-	}
-	if command.JSON() {
-		return command.Exit(command.Result(t))
-	}
-	fmt.Fprintln(stdout, config.Text("board.show_location", t.State, location(s, t.TaskID)))
-	if t.Claim != nil {
-		fmt.Fprintln(stdout, config.Text("remote.claim_line", t.Claim.Owner, t.Claim.ClientID, t.Claim.Generation, t.Claim.Status, t.Claim.ExpiresAt.Local().Format(time.DateTime)))
-	}
-	fmt.Fprintln(stdout)
-	io.WriteString(stdout, t.Text)
-	return nil
+	})
 }
 
-// NewNewCommand builds kander new.
 func NewNewCommand() *cobra.Command {
 	var large bool
 	var language, descriptionFile string
@@ -337,7 +333,7 @@ func NewNewCommand() *cobra.Command {
 }
 
 func readDescriptionFile(path string) (string, error) {
-	// A CRLF file can be twice the size of its normalized contents.
+
 	const maxBytes = 131072
 	f, err := os.Open(path)
 	if err != nil {
@@ -355,39 +351,32 @@ func readDescriptionFile(path string) (string, error) {
 }
 
 func runNew(kind, slug, title string, large bool, difficulty, risk, scale, language string, languageGiven bool, description string) error {
-	ctx, cancel := commandContext()
-	defer cancel()
-	s, cfg, err := open(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	operationCtx, finishOperation := s.OperationContext(ctx)
-	defer finishOperation()
-	ctx = operationCtx
-	if !languageGiven {
-		language = cfg.AgentLanguage
-	}
-	if language, err = config.ValidateAgentLanguage(language); err != nil {
-		if languageGiven {
-			return command.UsageText(err.Error())
+	return withOperationSessionConfig(func(ctx context.Context, s *Session, cfg *config.Config) error {
+		if !languageGiven {
+			language = cfg.AgentLanguage
 		}
-		return fail(err)
-	}
-	if (difficulty != "" || risk != "" || scale != "") && s.Client.Protocol() < api.AssessmentProtocolVersion {
-		return fail(&api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.assessment_server_old")})
-	}
-	t, err := s.Project.NewTask(ctx, client.NewKey(), api.NewTask{
-		Type: kind, Slug: slug, Title: title, Language: language, Large: large,
-		Difficulty: difficulty, Risk: risk, Scale: scale,
-		Submitter: GitSubmitter(ctx), Description: description,
+		var err error
+		if language, err = config.ValidateAgentLanguage(language); err != nil {
+			if languageGiven {
+				return command.UsageText(err.Error())
+			}
+			return fail(err)
+		}
+		if (difficulty != "" || risk != "" || scale != "") && s.Client.Protocol() < api.AssessmentProtocolVersion {
+			return fail(&api.Error{Code: api.CodeProtocolIncompatible, Message: config.Text("remote.assessment_server_old")})
+		}
+		t, err := s.Project.NewTask(ctx, client.NewKey(), api.NewTask{
+			Type: kind, Slug: slug, Title: title, Language: language, Large: large,
+			Difficulty: difficulty, Risk: risk, Scale: scale,
+			Submitter: GitSubmitter(ctx), Description: description,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		return printTask(s, t)
 	})
-	if err != nil {
-		return fail(err)
-	}
-	return printTask(s, t)
 }
 
-// claimFor returns the credential this process presents for task, or nil.
 func claimFor(s *Session, task string) (*client.Claim, error) {
 	c, found, err := s.MutationCredential(task)
 	if err != nil || !found {
@@ -396,7 +385,6 @@ func claimFor(s *Session, task string) (*client.Claim, error) {
 	return c.Claim(), nil
 }
 
-// NewUpdateCommand builds kander update.
 func NewUpdateCommand() *cobra.Command {
 	var o updateOptions
 	c := command.RequireProject(&cobra.Command{
@@ -439,28 +427,17 @@ func runUpdate(task string, o updateOptions) error {
 			return fail(err)
 		}
 	}
-	ctx, cancel := commandContext()
-	defer cancel()
-	s, _, err := open(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	operationCtx, finishOperation := s.OperationContext(ctx)
-	defer finishOperation()
-	ctx = operationCtx
-	claim, err := claimFor(s, task)
-	if err != nil {
-		return fail(err)
-	}
-	t, err := s.Project.PutDocument(ctx, client.NewKey(), task, api.Document{Path: o.document, Text: text, ExpectedRevision: o.revision, ContractDecision: decision, Authorization: authorization}, claim)
-	if err != nil {
-		return fail(err)
-	}
-	if command.JSON() {
-		return command.Exit(command.Result(updateResult{TaskID: t.TaskID, Document: o.document, Revision: t.Revision}))
-	}
-	fmt.Fprintln(stdout, t.Revision)
-	return nil
+	return withOperationSession(func(ctx context.Context, s *Session) error {
+		claim, err := claimFor(s, task)
+		if err != nil {
+			return fail(err)
+		}
+		t, err := s.Project.PutDocument(ctx, client.NewKey(), task, api.Document{Path: o.document, Text: text, ExpectedRevision: o.revision, ContractDecision: decision, Authorization: authorization}, claim)
+		if err != nil {
+			return fail(err)
+		}
+		return jsonOrLine(updateResult{TaskID: t.TaskID, Document: o.document, Revision: t.Revision}, t.Revision)
+	})
 }
 
 func readUTF8(path string) (string, error) {
@@ -474,8 +451,6 @@ func readUTF8(path string) (string, error) {
 	return string(data), nil
 }
 
-// NewMoveCommand builds kander move. A move into working with --owner is a claim; the grant
-// is stored as this host's credential.
 func NewMoveCommand() *cobra.Command {
 	var o moveOptions
 	c := command.RequireProject(&cobra.Command{
@@ -511,12 +486,8 @@ type moveOptions struct {
 	revision, epoch                                          uint64
 }
 
-// claimFlags are the move options a claim (`--owner`) would drop: the claim request carries
-// only the owner and the decision, so these are refused instead of being ignored.
 var claimFlags = []string{"expect-revision", "result", "reason", "duplicate-of", "delivery-commit", "disposition"}
 
-// claimFlagConflict refuses --owner outside a claim into working, and a claim combined with an
-// option it would not use. A flag counts as given when it is on the command line, even empty.
 func claimFlagConflict(c *cobra.Command, state string) error {
 	if !c.Flags().Changed("owner") {
 		return nil
@@ -532,8 +503,6 @@ func claimFlagConflict(c *cobra.Command, state string) error {
 	return nil
 }
 
-// validateMoveFlags refuses a malformed move command line in PreRunE, before the project
-// binding is checked, so it is a usage error (exit 2) in a bound and an unbound checkout alike.
 func validateMoveFlags(o moveOptions, state string) error {
 	authorization, err := executionAuthorization(o.dispatchID, o.epoch)
 	if err != nil {
@@ -546,88 +515,74 @@ func validateMoveFlags(o moveOptions, state string) error {
 }
 
 func runMove(task, state string, o moveOptions) error {
-	// validateMoveFlags already refused a malformed authorization.
 	authorization, _ := executionAuthorization(o.dispatchID, o.epoch)
 
-	ctx, cancel := commandContext()
-	defer cancel()
-	s, cfg, err := open(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	operationCtx, finishOperation := s.OperationContext(ctx)
-	defer finishOperation()
-	ctx = operationCtx
-	if state == "working" && o.owner != "" {
-		return claim(ctx, s, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
-	}
-	req := api.Move{Authorization: authorization, DeliveryCommit: o.deliveryCommit, State: state, Result: o.result, Reason: o.reason, Decision: o.decision, DuplicateOf: o.duplicateOf}
-	if path := o.disposition; path != "" {
-		id, err := board.NormalizeTaskID(task)
+	return withOperationSessionConfig(func(ctx context.Context, s *Session, cfg *config.Config) error {
+		if state == "working" && o.owner != "" {
+			return claim(ctx, s, task, o.owner, o.decision, o.cmd.Flags().Changed("decision"))
+		}
+		req := api.Move{Authorization: authorization, DeliveryCommit: o.deliveryCommit, State: state, Result: o.result, Reason: o.reason, Decision: o.decision, DuplicateOf: o.duplicateOf}
+		if path := o.disposition; path != "" {
+			id, err := board.NormalizeTaskID(task)
+			if err != nil {
+				return fail(err)
+			}
+			req.Disposition = &board.ArtifactReference{TaskID: id, Path: path}
+		}
+		if o.cmd.Flags().Changed("expect-revision") {
+			v := o.revision
+			req.ExpectedRevision = &v
+		}
+		before, err := s.Project.Show(ctx, task)
 		if err != nil {
 			return fail(err)
 		}
-		req.Disposition = &board.ArtifactReference{TaskID: id, Path: path}
-	}
-	if o.cmd.Flags().Changed("expect-revision") {
-		v := o.revision
-		req.ExpectedRevision = &v
-	}
-	before, err := s.Project.Show(ctx, task)
-	if err != nil {
-		return fail(err)
-	}
-	notices := observeServiceMove(ctx, s, before, state)
-	var recorded string
-	if state == "done" {
-		// The move may release the credential that names the worktree.
-		recorded = s.recordedWorktree(task)
-	}
-	t, err := s.MoveTask(ctx, task, req)
-	if err != nil {
-		return fail(err)
-	}
-	replayed := t.MoveReceipt != nil && t.MoveReceipt.Replayed
-	var report string
-	if !replayed {
-		report = board.CompletionReportSnapshot(t.TaskID, t.State, t.Text, location(s, t.TaskID), cfg, command.NoticeWriter("rules_embedded_fallback"))
-		if report != "" && !command.JSON() {
-			io.WriteString(stderr, report)
-			report = ""
+		notices := observeServiceMove(ctx, s, before, state)
+		var recorded string
+		if state == "done" {
+			recorded = s.recordedWorktree(task)
 		}
-		for _, notice := range notices {
-			var text bytes.Buffer
-			notice(&text, t)
-			if text.Len() > 0 {
-				remark("issue_result_handoff", strings.TrimRight(text.String(), "\n"))
+		t, err := s.MoveTask(ctx, task, req)
+		if err != nil {
+			return fail(err)
+		}
+		replayed := t.MoveReceipt != nil && t.MoveReceipt.Replayed
+		var report string
+		if !replayed {
+			report = board.CompletionReportSnapshot(t.TaskID, t.State, t.Text, location(s, t.TaskID), cfg, command.NoticeWriter("rules_embedded_fallback"))
+			if report != "" && !command.JSON() {
+				io.WriteString(stderr, report)
+				report = ""
+			}
+			for _, notice := range notices {
+				var text bytes.Buffer
+				notice(&text, t)
+				if text.Len() > 0 {
+					remark("issue_result_handoff", strings.TrimRight(text.String(), "\n"))
+				}
 			}
 		}
-	}
-	// Reclaim worktrees before deleting evidence refs so a replayed delivery
-	// whose tip only an evidence ref holds can still be judged integrated.
-	if reclaimsAfterMove(t.State, authorization.DispatchID, replayed) {
-		reclaimAfterDone(ctx, s, cfg, t)
-	}
-	if t.State == "done" {
-		if warning := cleanTaskEvidence(s, ctx, t.TaskID, recorded).Warning(); warning != "" {
-			remark("evidence_cleanup", warning)
+		if reclaimsAfterMove(t.State, authorization.DispatchID, replayed) {
+			reclaimAfterDone(ctx, s, cfg, t)
 		}
-	}
-	if authorization.DispatchID != "" {
-		if t.MoveReceipt == nil || t.MoveReceipt.Dispatch == nil {
-			return fail(&api.Error{Code: api.CodeEvidenceIncomplete, Message: config.Text("remote.dispatch_receipt_missing")})
+		if t.State == "done" {
+			if warning := cleanTaskEvidence(s, ctx, t.TaskID, recorded).Warning(); warning != "" {
+				remark("evidence_cleanup", warning)
+			}
 		}
-		return emit(boundMoveResult{MoveReceipt: t.MoveReceipt, CompletionReport: report})
-	}
-	if command.JSON() {
-		return command.Exit(command.Result(moveResult{taskRef: newTaskRef(s, t), Replayed: replayed, CompletionReport: report}))
-	}
-	return printTask(s, t)
+		if authorization.DispatchID != "" {
+			if t.MoveReceipt == nil || t.MoveReceipt.Dispatch == nil {
+				return fail(&api.Error{Code: api.CodeEvidenceIncomplete, Message: config.Text("remote.dispatch_receipt_missing")})
+			}
+			return emit(boundMoveResult{MoveReceipt: t.MoveReceipt, CompletionReport: report})
+		}
+		if command.JSON() {
+			return emitResult(moveResult{taskRef: newTaskRef(s, t), Replayed: replayed, CompletionReport: report})
+		}
+		return printTask(s, t)
+	})
 }
 
-// reclaimRefusal refuses a takeover by the execution that already owns the
-// claim. A claim that still stands (active or lapsed) needs no takeover; a
-// lost or released one cannot be taken again under the same execution ID.
 func reclaimRefusal(current *api.ClaimView, execution string) error {
 	if current == nil || current.ExecutionID != execution {
 		return nil
@@ -639,8 +594,6 @@ func reclaimRefusal(current *api.ClaimView, execution string) error {
 	return &api.Error{Code: api.CodeLeaseInvalid, Message: config.Text(key)}
 }
 
-// claim takes a todo task, or with --decision reclaims a review task whose
-// previous lease ended.
 func claim(ctx context.Context, s *Session, task, owner, decision string, decisionGiven bool) error {
 	execution := os.Getenv(EnvExecutionID)
 	if execution == "" {
@@ -649,17 +602,8 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 	req := api.ClaimRequest{ClientID: s.Client.ClientID(), ExecutionID: execution, Owner: owner, Decision: decision}
 	var grant api.ClaimGrant
 	var err error
-	if !decisionGiven {
-		// The first claim of a card fixes its branch snapshot from the policy;
-		// a stale revision is refreshed and the same key sent once more.
-		key := client.NewKey()
-		err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
-			req.PolicyRevision, req.BranchMode = revision, branchMode
-			var sendErr error
-			grant, sendErr = s.Project.Claim(ctx, key, task, req)
-			return sendErr
-		}, nil)
-	} else {
+	send := s.Project.Claim
+	if decisionGiven {
 		if strings.TrimSpace(decision) == "" {
 			return fail(&api.Error{Code: api.CodeInvalidRequest, Message: config.Text("remote.reclaim_decision_required")})
 		}
@@ -677,14 +621,15 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 		if err := reclaimRefusal(current.Claim, execution); err != nil {
 			return fail(err)
 		}
-		key := client.NewKey()
-		err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
-			req.PolicyRevision, req.BranchMode = revision, branchMode
-			var sendErr error
-			grant, sendErr = s.Project.Reclaim(ctx, key, task, req)
-			return sendErr
-		}, nil)
+		send = s.Project.Reclaim
 	}
+	key := client.NewKey()
+	err = s.WithCurrentPolicy(ctx, func(revision uint64, branchMode string) error {
+		req.PolicyRevision, req.BranchMode = revision, branchMode
+		var sendErr error
+		grant, sendErr = send(ctx, key, task, req)
+		return sendErr
+	}, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -702,19 +647,18 @@ func claim(ctx context.Context, s *Session, task, owner, decision string, decisi
 		remark("worker_version_warning", notice)
 	}
 	if command.JSON() {
-		return command.Exit(command.Result(claimResult{taskRef: newTaskRef(s, grant.Task), Generation: grant.Claim.Generation, ExecutionID: execution}))
+		return emitResult(claimResult{taskRef: newTaskRef(s, grant.Task), Generation: grant.Claim.Generation, ExecutionID: execution})
 	}
 	fmt.Fprintln(stdout, location(s, grant.Task.TaskID))
 	fmt.Fprintln(stderr, config.Text("remote.claimed", grant.Task.TaskID, grant.Claim.Generation, execution))
 	return nil
 }
 
-// NewPickCommand builds kander pick.
 func NewPickCommand() *cobra.Command {
 	return command.RequireProject(&cobra.Command{
 		Use:  "pick [task-id]",
 		Args: command.Args(0, 1),
-		// Choosing a task from a list needs a terminal; --json refuses it as an argument error.
+
 		PreRunE: func(_ *cobra.Command, args []string) error {
 			if len(args) == 0 && command.JSON() {
 				return command.Interactive(config.Text("remote.interactive_select_task"))
@@ -726,32 +670,26 @@ func NewPickCommand() *cobra.Command {
 }
 
 func runPick(args []string) error {
-	ctx, cancel := commandContext()
-	defer cancel()
-	session, _, err := open(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	operationCtx, finishOperation := session.OperationContext(ctx)
-	defer finishOperation()
-	ctx = operationCtx
-	var task api.TaskSummary
-	if len(args) == 0 {
-		task, err = SelectTask(ctx, session, "backlog", os.Stdin, stdout)
-	} else {
-		var current api.Task
-		current, err = session.Project.Show(ctx, args[0])
-		task = api.TaskSummary{TaskID: current.TaskID, Revision: current.Revision, State: current.State}
-	}
-	if err != nil {
-		return fail(err)
-	}
-	revision := task.Revision
-	moved, err := session.MoveTask(ctx, task.TaskID, api.Move{State: "todo", ExpectedRevision: &revision})
-	if err != nil {
-		return fail(err)
-	}
-	return printTask(session, moved)
+	return withOperationSession(func(ctx context.Context, session *Session) error {
+		var task api.TaskSummary
+		var err error
+		if len(args) == 0 {
+			task, err = SelectTask(ctx, session, "backlog", os.Stdin, stdout)
+		} else {
+			var current api.Task
+			current, err = session.Project.Show(ctx, args[0])
+			task = api.TaskSummary{TaskID: current.TaskID, Revision: current.Revision, State: current.State}
+		}
+		if err != nil {
+			return fail(err)
+		}
+		revision := task.Revision
+		moved, err := session.MoveTask(ctx, task.TaskID, api.Move{State: "todo", ExpectedRevision: &revision})
+		if err != nil {
+			return fail(err)
+		}
+		return printTask(session, moved)
+	})
 }
 
 func executionAuthorization(id string, epoch uint64) (board.ExecutionAuthorization, error) {
@@ -762,4 +700,197 @@ func executionAuthorization(id string, epoch uint64) (board.ExecutionAuthorizati
 		return board.ExecutionAuthorization{}, errors.New("invalid dispatch authorization")
 	}
 	return board.ExecutionAuthorization{DispatchID: id, Epoch: epoch}, nil
+}
+
+type MoveObserver func(context.Context, *Session, api.Task, string) func(io.Writer, api.Task)
+
+var moveNotices struct {
+	sync.Mutex
+	observers []MoveObserver
+}
+
+func RegisterMoveObserver(observer MoveObserver) {
+	moveNotices.Lock()
+	defer moveNotices.Unlock()
+	moveNotices.observers = append(moveNotices.observers, observer)
+}
+
+func observeServiceMove(ctx context.Context, s *Session, task api.Task, target string) []func(io.Writer, api.Task) {
+	moveNotices.Lock()
+	observers := slices.Clone(moveNotices.observers)
+	moveNotices.Unlock()
+	var notices []func(io.Writer, api.Task)
+	for _, observer := range observers {
+		if notice := observer(ctx, s, task, target); notice != nil {
+			notices = append(notices, notice)
+		}
+	}
+	return notices
+}
+
+type taskRef struct {
+	TaskID   string `json:"task_id"`
+	State    string `json:"state"`
+	Location string `json:"location"`
+	Revision uint64 `json:"revision"`
+}
+
+func newTaskRef(s *Session, t api.Task) taskRef {
+	return taskRef{TaskID: t.TaskID, State: t.State, Location: location(s, t.TaskID), Revision: t.Revision}
+}
+
+func printTask(s *Session, t api.Task) error {
+	return jsonOrLine(newTaskRef(s, t), location(s, t.TaskID))
+}
+
+type updateResult struct {
+	TaskID   string `json:"task_id"`
+	Document string `json:"document"`
+	Revision uint64 `json:"revision"`
+}
+
+type moveResult struct {
+	taskRef
+	Replayed         bool   `json:"replayed"`
+	CompletionReport string `json:"completion_report,omitempty"`
+}
+
+type boundMoveResult struct {
+	*api.MoveReceipt
+	CompletionReport string `json:"completion_report,omitempty"`
+}
+
+type claimResult struct {
+	taskRef
+	Generation  uint64 `json:"generation"`
+	ExecutionID string `json:"execution_id"`
+}
+
+type bindResult struct {
+	Binding     string `json:"binding"`
+	ProjectName string `json:"project_name"`
+	ProjectID   string `json:"project_id"`
+	ServerURL   string `json:"server_url"`
+	BoardPath   string `json:"board_path,omitempty"`
+
+	RulesFiles []string `json:"rules_files,omitempty"`
+
+	Registration *registrationResult `json:"host_registration,omitempty"`
+}
+
+type registrationResult struct {
+	Root     string `json:"root,omitempty"`
+	Replaced string `json:"replaced,omitempty"`
+	Skipped  string `json:"skipped,omitempty"`
+}
+
+type guardResult struct {
+	Path    string `json:"path"`
+	Allowed bool   `json:"allowed"`
+}
+
+type requestList struct {
+	Requests []api.CollabRequest `json:"requests"`
+}
+
+func SelectTask(ctx context.Context, session *Session, state string, input io.Reader, output io.Writer) (api.TaskSummary, error) {
+	list, err := session.Project.List(ctx, state)
+	if err != nil {
+		return api.TaskSummary{}, err
+	}
+	if len(list.Tasks) == 0 {
+		return api.TaskSummary{}, errors.New(config.Text("board.no_tasks_in", state))
+	}
+	for i, task := range list.Tasks {
+		if _, err := fmt.Fprintf(output, "%d. %s\t%s\n", i+1, task.TaskID, task.Title); err != nil {
+			return api.TaskSummary{}, err
+		}
+	}
+	reader := bufio.NewReader(io.LimitReader(input, 65536))
+	for {
+		if _, err := fmt.Fprint(output, config.Text("board.choose_a_task_number")); err != nil {
+			return api.TaskSummary{}, err
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return api.TaskSummary{}, errors.New(config.Text("board.no_task_selected_specify_task_id"))
+		}
+		choice, err := strconv.Atoi(strings.TrimSpace(line))
+		if err == nil && choice >= 1 && choice <= len(list.Tasks) {
+			return list.Tasks[choice-1], nil
+		}
+		if _, err := fmt.Fprintln(output, config.Text("board.enter_a_number_from_1_to", strconv.Itoa(len(list.Tasks)))); err != nil {
+			return api.TaskSummary{}, err
+		}
+	}
+}
+
+func ClaimAgent(claim *api.ClaimView, serverNow, localNow time.Time) board.ListAgent {
+	result := board.ListAgent{Status: "unknown", RuntimeState: "unknown", Reason: config.Text("remote.agent_observation_pending"), ObservedAt: localNow.Format(time.RFC3339Nano)}
+	if claim == nil {
+		return result
+	}
+	switch claim.Status {
+	case api.ClaimLost:
+		result.Reason = config.Text("remote.lease_lost_agent_unknown")
+	case api.ClaimLapsed:
+		result.Reason = config.Text("remote.lease_lapsed_agent_unknown", serverNow.Sub(claim.ExpiresAt).Round(time.Second).String())
+	}
+	observation := claim.Observation
+	if observation == nil {
+		return result
+	}
+	if serverNow.IsZero() {
+		serverNow = localNow
+	}
+	result.ObservedAt = localNow.Add(observation.ObservedAt.Sub(serverNow)).Format(time.RFC3339Nano)
+	result.Reason = observation.Reason
+	if observation.Status == "stopped" {
+		result.Status = "stopped"
+		result.RuntimeState = "stopped"
+		result.Valid = true
+		return result
+	}
+	ttl := claim.ExpiresAt.Sub(claim.RenewedAt)
+	age := serverNow.Sub(observation.ObservedAt)
+	if !api.ClaimStands(claim.Status) || age < 0 || age > ttl {
+		result.Reason = config.Text("remote.agent_observation_stale")
+		return result
+	}
+	if observation.Status == "alive" {
+		result.Status = "alive"
+		result.RuntimeState = observation.RuntimeState
+		result.Valid = true
+	}
+	return result
+}
+
+func (s *Session) ResolveStartBase(ctx context.Context, dir, branch string) (string, error) {
+	if err := s.transport().Verify(ctx, dir); err != nil {
+		return "", err
+	}
+	ref := "refs/heads/" + branch
+
+	text, err := s.transport().ListRefs(ctx, dir, ref)
+	if err != nil {
+		return "", err
+	}
+	commit := ""
+	for line := range strings.SplitSeq(text, "\n") {
+		sha, name, found := strings.Cut(strings.TrimSpace(line), "\t")
+		if !found || name != ref {
+			continue
+		}
+		if commit != "" || !api.CommitSHA(sha) {
+			return "", errors.New(config.Text("remote.git_full_sha"))
+		}
+		commit = sha
+	}
+	if commit == "" {
+		return "", s.transportFailure("start_branch_missing", branch)
+	}
+	if err := s.FetchCommit(ctx, dir, commit); err != nil {
+		return "", err
+	}
+	return commit, nil
 }

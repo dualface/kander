@@ -2,53 +2,43 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/dualface/kander/v2/api"
+	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
-// GCOptions selects one pass of the client gc of one project. A dry run only
-// plans: it runs no git fetch, changes no ref, object or worktree, and writes
-// nothing below the client directory except lock files.
 type GCOptions struct {
 	DryRun    bool
 	OlderThan time.Duration
-	// Now is the time the retention period counts back from.
+
 	Now time.Time
-	// Probe classifies the retained executions of a worktree. A nil probe
-	// classifies every recorded executor as unknown, which keeps its worktree.
+
 	Probe ExecutorProbe
-	// Mainline is the integration target of a card without INTEGRATION_TARGET.
+
 	Mainline string
-	// Checkout is a clone of this project the command runs in, or empty. When
-	// set, its common Git directory must be the one of every worktree.
+
 	Checkout string
-	// ScanCheckout is a checkout of this project whose main worktree is
-	// searched for task worktrees without an intent record, or empty to skip
-	// that search.
+
 	ScanCheckout string
-	// Unidentified says this host has no client identity: the local
-	// categories need it to tell this host's claims and credentials, so they
-	// do not run, and local data of the project is reported as not cleanable.
+
 	Unidentified bool
 }
 
-// ExecutorProbe classifies each retained execution, in input order, with the
-// liveness status words: only "stopped" lets a worktree go.
 type ExecutorProbe func(ctx context.Context, executions []RetainedExecution) []string
 
-// GCProject is the plan or the outcome of the client gc of one project.
-// Errors lists the failures that stopped a category or an entry; they make the
-// command exit 1 like the kept entries do.
 type GCProject struct {
 	Name          string     `json:"name"`
 	ID            string     `json:"id"`
@@ -57,23 +47,16 @@ type GCProject struct {
 	ReviewRuntime GCCategory `json:"review_runtime"`
 	Journal       GCCategory `json:"journal"`
 	EvidenceRefs  GCCategory `json:"evidence_refs"`
-	// TrackingRefs are the local tracking refs of evidence refs the common
-	// remote no longer holds.
+
 	TrackingRefs GCCategory `json:"tracking_refs"`
-	// Skipped says why a category did not run; it does not change the exit
-	// status.
+
 	Skipped []string `json:"skipped,omitempty"`
 	Errors  []string `json:"errors,omitempty"`
-	// work marks a plan with work no category counts: an emptied task
-	// directory to remove, or an interrupted removal to finish.
+
 	work           bool
 	journalRemoved []string
 }
 
-// GCCategory counts the entries removed (or, in a dry run, to remove) and
-// their bytes. Kept lists the candidates that stayed, with the reason.
-// Deferred lists the worktrees a dry run could not judge without a fetch;
-// they are not counted and do not change the exit status.
 type GCCategory struct {
 	Count    int       `json:"count"`
 	Bytes    int64     `json:"bytes"`
@@ -81,65 +64,41 @@ type GCCategory struct {
 	Deferred []GCEntry `json:"deferred,omitempty"`
 }
 
-// GCEntry names one entry of a category and why it was kept or deferred.
 type GCEntry struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason"`
-	// Wait says the entry waits for the executor, which `kander move done`
-	// reports differently. `kander gc` does not print it.
+
 	Wait WorktreeWait `json:"-"`
 }
 
 func (c *GCCategory) add(bytes int64) { c.Count, c.Bytes = c.Count+1, c.Bytes+bytes }
+
 func (c *GCCategory) keep(id, reason string) {
 	c.Kept = append(c.Kept, GCEntry{ID: id, Reason: reason})
 }
+
 func (c *GCCategory) keepWaiting(id, reason string, wait WorktreeWait) {
 	c.Kept = append(c.Kept, GCEntry{ID: id, Reason: reason, Wait: wait})
 }
 
-// Incomplete reports a kept candidate or an error, which makes the command
-// exit 1.
 func (p GCProject) Incomplete() bool {
-	if len(p.Errors) > 0 {
-		return true
-	}
-	for _, c := range p.categories() {
-		if len(c.Kept) > 0 {
-			return true
-		}
-	}
-	return false
+	return len(p.Errors) > 0 || slices.ContainsFunc(p.categories(), func(c GCCategory) bool { return len(c.Kept) > 0 })
 }
 
-// Empty reports a project with nothing to do: nothing to remove, no worktree
-// deferred to the fetch of a run, and no other work.
 func (p GCProject) Empty() bool {
-	if p.work || len(p.Worktrees.Deferred) > 0 {
-		return false
-	}
-	for _, c := range p.categories() {
-		if c.Count > 0 {
-			return false
-		}
-	}
-	return true
+	return !p.work && len(p.Worktrees.Deferred) == 0 && !slices.ContainsFunc(p.categories(), func(c GCCategory) bool { return c.Count > 0 })
 }
 
 func (p GCProject) categories() []GCCategory {
 	return []GCCategory{p.Worktrees, p.Branches, p.ReviewRuntime, p.Journal, p.EvidenceRefs, p.TrackingRefs}
 }
 
-// TerminalState reports the card states whose local data a gc may remove.
 func TerminalState(state string) bool { return gcTerminalState(state) }
 
-// gcTerminalState reports the card states whose local data a gc may remove.
 func gcTerminalState(state string) bool {
 	return state == "done" || state == "archived" || state == "trash"
 }
 
-// gcRun is one pass over one project: the options, the board read once at
-// the start, and the report the categories fill in.
 type gcRun struct {
 	s      *Session
 	opts   GCOptions
@@ -147,42 +106,31 @@ type gcRun struct {
 	cutoff time.Time
 	tasks  map[string]api.TaskSummary
 	report *GCProject
-	// work is set when the pass finds work no category counts.
+
 	work bool
-	// repository is the first main repository a worktree of this project
-	// named; the evidence category uses it when no checkout was given.
+
 	repository string
-	// localKnown requires a complete worktree scan, or no client project directory.
+
 	localKnown bool
 	scan       clientgcadmission.State
 	unsure     map[string]bool
-	// A failed restart must not be retried as a new removal later in this pass.
+
 	blockedRemovals map[string]bool
-	// immediate removes a worktree whatever the completion time of its card.
+
 	immediate bool
-	// removed lists the worktrees this pass removed from disk.
+
 	removed []ReclaimedWorktree
 }
 
 func (r *gcRun) fail(err error) { r.report.Errors = append(r.report.Errors, err.Error()) }
 
-// gcNoLazyFetch keeps a Git command from fetching missing objects of a partial
-// clone from its promisor remote, so a dry run writes no object. Git honors it
-// from 2.45, the release that added --no-lazy-fetch; an older Git ignores it.
 var gcNoLazyFetch = []string{"GIT_NO_LAZY_FETCH=1"}
 
-// gcLazyFetchControl reports whether this Git can be kept from fetching
-// lazily: it accepts --no-lazy-fetch, the option the variable mirrors. Tests
-// replace it.
 var gcLazyFetchControl = sync.OnceValue(func() bool {
 	_, err := gitCommand(context.Background(), "", "--no-lazy-fetch", "version")
 	return err == nil
 })
 
-// lazyFetchRisk reports whether a dry run's Git probes in repo could fetch
-// missing objects: the repository is a partial clone and this Git cannot be
-// kept from fetching lazily. A configuration that cannot be read counts as a
-// risk.
 func (r *gcRun) lazyFetchRisk(ctx context.Context, repo string, cache *gcRepository) bool {
 	if !r.opts.DryRun || gcLazyFetchControl() {
 		return false
@@ -195,12 +143,6 @@ func (r *gcRun) lazyFetchRisk(ctx context.Context, repo string, cache *gcReposit
 	return cache.lazyRisk
 }
 
-// partialClone reports whether a `git config --list -z` output names a partial
-// clone filter or a promisor remote. A promisor value counts unless Git reads
-// it as false, so a value Git would not accept counts as a risk too. The NUL
-// separated form keeps each value exactly, surrounding white space included,
-// which Git does not accept in a boolean; an entry without a newline is a key
-// without a value.
 func partialClone(listed string) bool {
 	for entry := range strings.SplitSeq(listed, "\x00") {
 		key, value, set := strings.Cut(entry, "\n")
@@ -212,11 +154,6 @@ func partialClone(listed string) bool {
 	return false
 }
 
-// gitFalse reports whether Git reads a boolean configuration value as false:
-// "false", "no" or "off" in any case, the empty value, or an integer that is
-// zero, in the decimal, octal or hexadecimal form with the optional leading
-// white space, sign and k, m or g unit Git accepts. A key without a value
-// (set false) is true for Git.
 func gitFalse(value string, set bool) bool {
 	if !set {
 		return false
@@ -236,7 +173,6 @@ func gitFalse(value string, set bool) bool {
 	return digits != "" && strings.Trim(digits, "0") == ""
 }
 
-// git runs one Git command of the pass; a dry run never fetches lazily.
 func (r *gcRun) git(ctx context.Context, dir string, args ...string) (string, error) {
 	if r.opts.DryRun {
 		return gitCommandEnv(ctx, dir, gcNoLazyFetch, args...)
@@ -244,8 +180,6 @@ func (r *gcRun) git(ctx context.Context, dir string, args ...string) (string, er
 	return gitCommand(ctx, dir, args...)
 }
 
-// ancestor reports whether source is an ancestor of target, like git; a dry
-// run never fetches lazily.
 func (r *gcRun) ancestor(ctx context.Context, dir, source, target string) (bool, error) {
 	if r.opts.DryRun {
 		return gitAncestorEnv(ctx, dir, gcNoLazyFetch, source, target)
@@ -253,11 +187,6 @@ func (r *gcRun) ancestor(ctx context.Context, dir, source, target string) (bool,
 	return gitAncestor(ctx, dir, source, target)
 }
 
-// CollectGarbage plans (opts.DryRun) or runs the client gc of this project.
-// The local categories need the project's client directory and this host's
-// client identity; the evidence refs need only a checkout.
-// The worktree category runs before the evidence refs, so a worktree whose
-// branch tip only an evidence ref holds is judged while the ref still exists.
 func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject {
 	report := GCProject{Name: s.Info.Name, ID: s.Info.ID}
 	root := filepath.Join(s.Home, "projects", projectNamespace(s.ServerURL, s.Info.ID))
@@ -275,11 +204,10 @@ func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject 
 	for _, task := range list.Tasks {
 		r.tasks[task.TaskID] = task
 	}
-	// Without a client project directory there is no local data, but the
-	// common remote can still hold evidence refs of the project.
+
 	switch {
 	case exists && opts.Unidentified:
-		// The identity marker alone is no data of the project.
+
 		if entries, err := fs.ListDirectory(s.Home, root); err != nil {
 			r.fail(err)
 		} else if slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return entry.Kind != fs.KindFile || entry.Name != projectIdentityName }) {
@@ -289,8 +217,7 @@ func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject 
 		r.collectLocal(ctx)
 	}
 	r.collectUnrecordedWorktrees(ctx)
-	// A failed scan cannot authorize terminated evidence, even if the
-	// per-task uncertainty map happens to be empty.
+
 	if scan, ok := gcBegin(clientgcadmission.LocalScan{Known: r.localKnown}); ok {
 		r.scan = scan
 	}
@@ -299,14 +226,6 @@ func (s *Session) CollectGarbage(ctx context.Context, opts GCOptions) GCProject 
 	return report
 }
 
-// collectLocal runs the categories of the project's client directory. A run
-// first gives a directory created before identity markers its marker: the
-// records that named its project for `kander gc --all-projects` may be the
-// ones this run removes. When the marker cannot be written, or an existing one
-// does not name this project, nothing below the directory is removed and the
-// marker is left as it is; a dry run checks an existing marker the same way,
-// so the plan matches the run. Every session the gc runs for names a project
-// the bound server confirmed.
 func (r *gcRun) collectLocal(ctx context.Context) {
 	if err := r.checkIdentity(); err != nil {
 		r.fail(err)
@@ -318,9 +237,6 @@ func (r *gcRun) collectLocal(ctx context.Context) {
 	r.collectLaunchFailures()
 }
 
-// checkIdentity checks that the identity marker of the project's client
-// directory names this project. A run first writes a missing marker; a dry run
-// writes nothing and passes a missing marker, which the run will write.
 func (r *gcRun) checkIdentity() error {
 	path := filepath.Join(r.root, projectIdentityName)
 	if !r.opts.DryRun {
@@ -340,14 +256,11 @@ func (r *gcRun) checkIdentity() error {
 	return nil
 }
 
-// terminalTask returns the list row of a card in a terminal state.
 func (r *gcRun) terminalTask(id string) (api.TaskSummary, bool) {
 	task, found := r.tasks[id]
 	return task, found && gcTerminalState(task.State)
 }
 
-// confirmedTerminated reports that the initial terminal snapshot and this
-// pass agree there is no worktree left in this client home.
 func (r *gcRun) confirmedTerminated(task string) bool {
 	state := r.tasks[task].State
 	return gcAllows(r.scan, clientgcadmission.ConfirmedTerminated{Unsure: r.unsure[task], Archived: state == "archived", Trash: state == "trash"})
@@ -357,15 +270,11 @@ func (r *gcRun) evidenceOptions() evidenceCleanupOptions {
 	return evidenceCleanupOptions{terminated: true, confirmed: r.confirmedTerminated}
 }
 
-// cardTime parses a card timestamp, which the board writes in local time.
 func cardTime(value string) (time.Time, bool) {
 	at, err := time.ParseInLocation("2006-01-02 15:04", value, time.Local)
 	return at, err == nil
 }
 
-// tryLock takes an exclusive lock without waiting. A dry run never creates
-// the lock file: a missing one is held by nobody. held is false when another
-// process holds the lock; release is then nil.
 func (r *gcRun) tryLock(path string) (release func() error, held bool, err error) {
 	var file *os.File
 	if r.opts.DryRun {
@@ -388,7 +297,6 @@ func (r *gcRun) tryLock(path string) (release func() error, held bool, err error
 	return func() error { return errors.Join(lock.Unlock(), file.Close()) }, true, nil
 }
 
-// treeSize sums the regular files below path without following links.
 func treeSize(path string) int64 {
 	var total int64
 	_ = filepath.WalkDir(path, func(_ string, entry os.DirEntry, err error) error {
@@ -405,8 +313,6 @@ func treeSize(path string) int64 {
 	return total
 }
 
-// removeTree removes a directory of regular files and directories below root
-// without following links; anything else stops it.
 func removeTree(root, path string) error {
 	entries, err := fs.ListDirectory(root, path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -431,4 +337,222 @@ func removeTree(root, path string) error {
 	}
 	_, err = fs.RemoveEmptyDirectoryIfExists(root, path)
 	return err
+}
+
+func gcBegin(event clientgcadmission.Event) (clientgcadmission.State, bool) {
+	return clientgcadmission.Step(clientgcadmission.Initial(clientgcadmission.Params{}), event, clientgcadmission.Params{})
+}
+
+func gcAllows(state clientgcadmission.State, event clientgcadmission.Event) bool {
+	_, ok := clientgcadmission.Step(state, event, clientgcadmission.Params{})
+	return ok
+}
+
+func gcCheck(event clientgcadmission.Event) bool {
+	_, ok := gcBegin(event)
+	return ok
+}
+
+const gcUnidentifiedClient = "c-gc-unidentified"
+
+func openGC(ctx context.Context) (*Session, *config.Config, error) {
+	cfg, err := config.Load(false)
+	if err != nil {
+		return nil, nil, err
+	}
+	home, err := Home()
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := existingClientID(home)
+	if err != nil {
+		return nil, nil, err
+	}
+	if id == "" {
+		id = gcUnidentifiedClient
+	}
+	c, err := client.New(config.ServerURL(cfg), id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := c.CheckCompatible(ctx); err != nil {
+		return nil, nil, unreachableWithSources(err, cfg, "")
+	}
+	info, err := c.ProjectByName(ctx, cfg.Project.Name)
+	if err != nil {
+		return nil, nil, unreachableWithSources(err, cfg, "")
+	}
+	return &Session{ServerURL: config.ServerURL(cfg), Client: c, Project: c.Project(info.ID), Info: info, Home: home}, cfg, nil
+}
+
+func existingClientID(home string) (string, error) {
+	id, _, err := readClientID(home, true)
+	return id, err
+}
+
+func directoryProjects(home, serverURL, namespace string) (projects []string, foreign bool, err error) {
+	found := map[string]bool{}
+	note := func(server, project string) {
+		if !api.ValidIdentity(project) || projectNamespace(server, project) != namespace {
+			return
+		}
+		if server == serverURL {
+			found[project] = true
+		} else {
+			foreign = true
+		}
+	}
+	identity, marked, err := readProjectIdentity(home, filepath.Join(home, "projects", namespace))
+	if err != nil {
+		return nil, false, err
+	}
+	if marked {
+		note(identity.ServerURL, identity.ProjectID)
+	}
+	for _, dir := range []string{filepath.Join(home, "executions", namespace), filepath.Join(home, "retained-executions", namespace)} {
+		err := eachRecord(home, dir, func(data []byte) {
+			var record struct {
+				ServerURL string `json:"server_url"`
+				ProjectID string `json:"project_id"`
+			}
+			if json.Unmarshal(data, &record) == nil {
+				note(record.ServerURL, record.ProjectID)
+			}
+		})
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	err = eachFile(home, filepath.Join(home, "projects", namespace, "request-calls"), func(data []byte) {
+		var record struct {
+			ServerURL string `json:"server_url"`
+			ProjectID string `json:"project_id"`
+		}
+		if json.Unmarshal(data, &record) == nil {
+			note(record.ServerURL, record.ProjectID)
+		}
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	err = eachRecord(home, filepath.Join(home, "projects", namespace, "worktree-intents"), func(data []byte) {
+		var intent ExecutionWorktree
+		if json.Unmarshal(data, &intent) == nil {
+			if rest, ok := strings.CutPrefix(intent.Branch, "kander-task/"); ok {
+				project, _, _ := strings.Cut(rest, "/")
+				note(serverURL, project)
+			}
+		}
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	for project := range found {
+		projects = append(projects, project)
+	}
+	return projects, foreign, nil
+}
+
+func eachRecord(home, dir string, fn func([]byte)) error {
+	tasks, err := fs.ListDirectory(home, dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if task.Kind == fs.KindDirectory {
+			if err := eachFile(home, filepath.Join(dir, task.Name), fn); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func eachFile(home, dir string, fn func([]byte)) error {
+	return walkJSONEntries(home, dir, true, func(_, path string) error {
+		data, err := fs.ReadRegularFile(home, path)
+		if err != nil {
+			return err
+		}
+		fn(data)
+		return nil
+	})
+}
+
+func (r *gcRun) collectUnrecordedWorktrees(ctx context.Context) {
+	if r.opts.ScanCheckout == "" {
+		return
+	}
+	listing, err := r.git(ctx, r.opts.ScanCheckout, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+
+		r.localKnown = false
+		return
+	}
+	var main, path string
+	var found []GCEntry
+	for line := range strings.SplitSeq(listing, "\x00") {
+		if value, ok := strings.CutPrefix(line, "worktree "); ok {
+			path = filepath.Clean(value)
+			if main == "" {
+				main = path
+			}
+			continue
+		}
+		branch, ok := strings.CutPrefix(line, "branch refs/heads/")
+		if !ok {
+			continue
+		}
+		task, generation, ok := r.unrecordedCandidate(main, path, branch)
+		if !ok {
+			continue
+		}
+		intent := filepath.Join(r.root, "worktree-intents", task, fmt.Sprintf("g%d.json", generation))
+		recorded, err := fs.RegularFileExists(r.s.Home, intent)
+		if err != nil {
+			r.unsure[task] = true
+			r.fail(err)
+			continue
+		}
+		if recorded {
+			continue
+		}
+		if exists, err := fs.DirectoryExists(main, path); err != nil || !exists {
+			if err != nil {
+				r.unsure[task] = true
+				r.fail(err)
+			}
+			continue
+		}
+
+		r.unsure[task] = true
+		found = append(found, GCEntry{ID: fmt.Sprintf("%s/g%d", task, generation), Reason: config.Text("gc.client_no_intent", path)})
+	}
+	slices.SortFunc(found, func(a, b GCEntry) int { return strings.Compare(a.ID, b.ID) })
+	r.report.Worktrees.Kept = append(r.report.Worktrees.Kept, found...)
+}
+
+func (r *gcRun) unrecordedCandidate(main, path, branch string) (task string, generation uint64, ok bool) {
+	digits, ok := strings.CutPrefix(filepath.Base(path), "g")
+	if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return "", 0, false
+	}
+	generation, err := strconv.ParseUint(digits, 10, 64)
+	if err != nil || generation == 0 {
+		return "", 0, false
+	}
+	task = filepath.Base(filepath.Dir(path))
+	if !api.ValidIdentity(task) {
+		return "", 0, false
+	}
+	if _, terminal := r.terminalTask(task); !terminal {
+		return "", 0, false
+	}
+	if path != filepath.Join(main, worktreesDir, task, filepath.Base(path)) || branch != api.ExecutionBranch(r.s.Info.ID, task, generation) {
+		return "", 0, false
+	}
+	return task, generation, true
 }

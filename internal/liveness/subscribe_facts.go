@@ -36,10 +36,8 @@ type subscriptionFacts struct {
 }
 
 type subscription struct {
-	service *remote.Session
-	cursor  string
-	// pageCursor is the cursor of the last event page; the next poll starts
-	// there, so no event between a page and the next snapshot is skipped.
+	service              *remote.Session
+	cursor               string
 	pageCursor           string
 	opts                 subscribeOptions
 	id                   string
@@ -56,7 +54,7 @@ type subscription struct {
 
 func newSubscription(opts subscribeOptions) (*subscription, error) {
 	watchOnly := opts.Group == "" && len(opts.Members) == 0 && len(opts.Watch) > 0
-	if !watchOnly && !taskGroupRe.MatchString(opts.Group) {
+	if !watchOnly && !board.ValidTaskGroup(opts.Group) {
 		return nil, fmt.Errorf("%s", t("liveness.invalid_task_group_id", opts.Group))
 	}
 	if !watchOnly && len(opts.Members) == 0 {
@@ -76,7 +74,7 @@ func newSubscription(opts subscribeOptions) (*subscription, error) {
 	}
 	session := &subscription{opts: opts, attention: map[string]dispatchAttentionKey{}}
 	for i, value := range opts.Watch {
-		if taskGroupRe.MatchString(value) {
+		if board.ValidTaskGroup(value) {
 			session.hasGroups = true
 			continue
 		}
@@ -145,11 +143,9 @@ func (s *subscription) expandFacts(facts subscriptionFacts) (subscriptionFacts, 
 	var membership board.Membership
 	if s.hasGroups {
 		membership = facts.scanned.GroupMembership()
-		// Unknown ownership could conceal a member of a watched group; a card
-		// that provably belongs to no watched group does not.
 		var watchedGroups []string
 		for _, reference := range s.opts.Watch {
-			if taskGroupRe.MatchString(reference) {
+			if board.ValidTaskGroup(reference) {
 				watchedGroups = append(watchedGroups, reference)
 			}
 		}
@@ -166,9 +162,8 @@ func (s *subscription) expandFacts(facts subscriptionFacts) (subscriptionFacts, 
 	watchedSet := map[string]bool{}
 	for _, reference := range s.opts.Watch {
 		expanded := []string{reference}
-		if taskGroupRe.MatchString(reference) {
+		if board.ValidTaskGroup(reference) {
 			expanded = membership.Groups[reference]
-			// An emptied group remains observable after a valid initial snapshot.
 			if len(expanded) == 0 && s.seq == 0 {
 				return facts, fmt.Errorf("%s", t("liveness.watched_task_group_has_no_members", reference))
 			}
@@ -276,9 +271,6 @@ func (s *subscription) emit(w io.Writer, event string, facts subscriptionFacts, 
 	return nil
 }
 
-// emitStartOrders writes a start-order-change event: the start orders of
-// monitored cards that changed since the previous refresh, with the cards in
-// updated.
 func (s *subscription) emitStartOrders(w io.Writer, facts subscriptionFacts, orders []startOrderJSON) error {
 	payload := s.payload("start-order-change", facts)
 	payload.StartOrders = orders
@@ -295,8 +287,6 @@ func (s *subscription) emitStartOrders(w io.Writer, facts subscriptionFacts, ord
 }
 
 func (s *subscription) unavailable(w io.Writer, facts subscriptionFacts, cause error) error {
-	// Last committed values are diagnostic only; the explicit flags forbid using
-	// this terminal event as proof that dependencies became satisfied.
 	observed := facts.observedAt
 	facts = s.last
 	if facts.states == nil {

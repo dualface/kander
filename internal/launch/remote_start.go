@@ -19,21 +19,12 @@ import (
 	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
 )
 
-// remoteCall bounds one server call of a start.
 const remoteCall = 30 * time.Second
 
-// StartRemote is kander start in server mode. The server claims the todo card
-// for a new execution in one step with the start metadata; this host launches
-// the agent with that execution's identity, reports the window and session
-// back, and confirms the start. A launch failure rolls the claim back so the
-// card returns to todo. The agent's own kander calls carry
-// KANDER_EXECUTION_ID, so they present only this execution's credential.
 func StartRemote(agentOverride, launcherOverride, taskID string) (StartResult, error) {
 	return launchRemote(remoteLaunchInput{Agent: agentOverride, Launcher: launcherOverride, TaskID: taskID})
 }
 
-// launchReceiptInput is the logical input of the receipt of one launch: the identity of the
-// receipt that launchRemote begins and the pre-session check reads.
 type launchReceiptInput struct {
 	Task  string
 	Input remoteLaunchInput
@@ -52,10 +43,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	// Before the session is opened (which creates the client identity and registers the
-	// project) a call that certainly starts an agent is refused for its launcher, by the exact
-	// key of its receipt in this project; otherwise the receipt decides below. A caller that
-	// opened the session already has the project registered, so it skips this check.
 	if !input.SessionChecked {
 		if err := refuseBeforeSession(cfg, launcherOverride, "task-launch", !input.Native, launchReceiptInput{taskID, input}); err != nil {
 			return result, err
@@ -81,19 +68,8 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	// The receipt of this launch is read without writing; a launch that starts an agent is refused
-	// for its launcher before anything is written, and again under the lock of the receipt.
 	retryFailed := !input.Native
-	var current *remote.LocalAction
-	if stored, found, err := session.PeekAction("task-launch", launchReceiptInput{task.TaskID, input}); err != nil {
-		return result, err
-	} else if found {
-		current = &stored
-	}
-	if err := gateLaunch(cfg, launcherOverride, launchWouldStart(current, retryFailed)); err != nil {
-		return result, err
-	}
-	journal, _, err := session.BeginActionGated("task-launch", launchReceiptInput{task.TaskID, input}, retryFailed, actionGate(cfg, launcherOverride, retryFailed))
+	journal, _, err := beginGatedAction(session, cfg, launcherOverride, "task-launch", launchReceiptInput{task.TaskID, input}, retryFailed)
 	if err != nil {
 		return result, err
 	}
@@ -114,10 +90,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		defer cancel()
 		return result, recoverRemoteLaunch(ctx, session, journal)
 	}
-	// stopBeforeClaim is a checkpoint before the claim request of this attempt. The receipt was
-	// classified first: a replayed, settled, or recovered earlier attempt keeps its own result, so
-	// from here the server has no change of this attempt and the interruption proves the card
-	// unclaimed. The deferred removal deletes the task file.
 	stopBeforeClaim := func() error {
 		err := input.Interrupt.checkpoint()
 		proveCancelled(err, task.TaskID, cancelUnclaimed)
@@ -134,17 +106,8 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err != nil {
 		return result, err
 	}
-	// A new execution starts from the start branch on the registered remote,
-	// resolved before the claim so a refusal leaves the card in todo with no
-	// generation, baseline, worktree or task branch. A takeover keeps the base
-	// its restart chose.
 	startBase, branch := "", ""
-	// references checks the start base for the project reference of the executing agent,
-	// once the agent is known; the takeover keeps the base and is not checked.
 	var references *startReferenceCheck
-	// resolveStartBase resolves the start branch and its base. It runs again
-	// when a stale policy revision refreshed the policy before the claim, so
-	// the base follows the branch model the claim's snapshot will record.
 	resolveStartBase := func() error {
 		if input.Takeover || session.Info.Remote == "" {
 			return nil
@@ -217,8 +180,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, unavailableAgentError(cfg, agentName)
 	}
 	if !input.Takeover {
-		// The base is checked before the claim, so a refusal leaves the card in todo with no
-		// generation, baseline, worktree or task branch.
 		references = &startReferenceCheck{cwd: cwd, agent: agentName, local: session.Info.Remote == "" || api.IsLocalRemote(session.Info.Remote)}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		err := references.check(ctx, startBase, branch)
@@ -231,20 +192,11 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if launcher == "" {
 		launcher = cfg.Launcher
 	}
-	plan, err := prepareLaunch(launcher, projectDir, verb)
+	warn := func(message string) { result.Warnings = append(result.Warnings, message) }
+	plan, program, err := prepareAgentLaunch(launcher, projectDir, verb, agentName, cfg, warn, nil)
 	if err != nil {
 		return result, err
 	}
-	if err := applyAgentDelivery(&plan, cfg, agentName); err != nil {
-		return result, err
-	}
-	plan.warning = func(message string) { result.Warnings = append(result.Warnings, message) }
-	program, err := requireAgentProgram(agentName, cfg)
-	if err != nil {
-		return result, err
-	}
-	// The Code Mode intent is decided before the claim and frozen with the
-	// session; every invocation of this launch below injects the same value.
 	codeMode := launchCodeMode(journal, input.Native, restart.Subject, agentName, program, cfg, func(message string) { result.Warnings = append(result.Warnings, message+"\n") })
 	if err := stopBeforeClaim(); err != nil {
 		return result, err
@@ -273,9 +225,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			Budget:     plan.launchTimeout,
 		}
 		if deferAllocate {
-			// Preflight the allocator before claiming; the actual allocation
-			// runs once PrepareWorktree establishes the final launchDir so
-			// cwd-bound allocators bind to the generation worktree.
 			if err = requireSessionAllocator(provider, allocLaunch); err == nil {
 				agentSession = AgentSession{Agent: agentName}
 			}
@@ -294,22 +243,14 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err := stopBeforeClaim(); err != nil {
 		return result, err
 	}
-	// A native resume of a bare session proves the session first; when it
-	// cannot, it starts a new session and records it as a start does.
 	newSessionWarning := ""
 	if input.Native && provider.Resumable() && agentSession.Reference == "" {
 		ctx, cancel := call()
 		agentSession, newSessionWarning = proveNativeResumeSession(ctx, provider, session, *restart.Subject, agentSession, board.MetadataFrom(original, board.FieldStartedAt), cwd)
 		cancel()
 	}
-	// resumeSession says that this launch continues the recorded session with its
-	// context. It selects both the resume argv template and the resume prompt.
 	resumeSession := input.Native && provider.Resumable() && newSessionWarning == ""
 	initialSession := agentSession.Render()
-	// A launch that discovers the session on a launcher that marks or reports
-	// it records the discovered id on the server card, the execution record,
-	// the journal, and the credential alike. Otherwise routing, dismiss, and
-	// native resume compare a bare agent name against the full identity.
 	caps := plan.capabilities()
 	persistSession := !resumeSession && sessionDiscovers(provider) && (sessionPersists(provider) || caps.SessionReport || caps.PaneMetadata)
 	discoverSession := caps.PaneMetadata || persistSession
@@ -381,8 +322,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return result, err
 	}
 	launchFacts.Prompt = prompt
-	// Validate the template and invocation before claiming; the real session
-	// settings and prompt files and final argv are built below once launchDir is final.
 	previewDef, previewTemplate, _, err := resolveAgentTemplate(choice.Agent, agentSession, resumeSession, cfg)
 	if err != nil {
 		return result, err
@@ -423,7 +362,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		presence := observed.Presence
 		restart.Request.ObservationTicket, restart.Request.PreviousPresence = state.ObservationTicket, &presence
 	}
-	// The last checkpoint before the claim, handoff, or takeover request.
 	if err := stopBeforeClaim(); err != nil {
 		cancel()
 		return result, err
@@ -459,8 +397,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		RenewInterval: grant.RenewInterval, TTL: grant.TTL, RenewedAt: time.Now().UTC(), Session: initialSession, Window: window,
 		ProjectDir: projectDir, CodeMode: codeMode,
 	}
-	// The credential carries the Code Mode intent to the next native resume; it is
-	// saved before the agent starts, and a failed save stops the launch.
 	if err := session.SaveCredential(credential); err != nil {
 		return result, err
 	}
@@ -469,22 +405,25 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	} else if notice != "" {
 		result.Warnings = append(result.Warnings, notice+"\n")
 	}
-	// stopAfterClaim is a checkpoint after the claim and before launchAgent: like a failed
-	// workspace preparation it abandons the unlaunched generation with an empty reason. Only a
-	// successful rollback or release proves the card state; a failed one keeps the joined error.
+	abandonUnlaunched := func(orig error) (error, bool) {
+		ctx, cancel := call()
+		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
+		cancel()
+		if rollbackErr != nil {
+			return errors.Join(orig, rollbackErr), false
+		}
+		return orig, true
+	}
 	stopAfterClaim := func() error {
 		err := input.Interrupt.checkpoint()
 		if err == nil {
 			return nil
 		}
-		ctx, cancel := call()
-		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
-		cancel()
-		if rollbackErr != nil {
-			return errors.Join(err, rollbackErr)
+		joined, rolledBack := abandonUnlaunched(err)
+		if rolledBack {
+			proveCancelled(err, task.TaskID, releasedOutcome(input.Takeover))
 		}
-		proveCancelled(err, task.TaskID, releasedOutcome(input.Takeover))
-		return err
+		return joined
 	}
 	if err := stopAfterClaim(); err != nil {
 		return result, err
@@ -495,7 +434,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		defer cancel()
 		var unresolved remote.LocalAction
 		if u.Action == api.ExecutionUnresolve {
-			// A lost cleanup response must replay its own frozen update first.
 			if len(journal.Value.Result) != 0 {
 				return nil
 			}
@@ -523,8 +461,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if !input.Takeover {
 			base = startBase
 		}
-		// A checkpoint follows every workspace step; its interruption takes the failure path of
-		// the steps below, which abandons the generation.
 		baseline, workspaceErr := session.PublishBaseline(ctx, sourceDir, task.TaskID, base, credential)
 		if workspaceErr == nil {
 			workspaceErr = input.Interrupt.checkpoint()
@@ -546,19 +482,13 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		if workspaceErr == nil {
 			launchDir = workspace.Path
 			credential.Worktree, credential.Branch, credential.BaseCommit = workspace.Path, workspace.Branch, workspace.Base
-			// Keep projectDir as the terminal project key so every task of the
-			// same project shares one session (such as tmux-session) while the
-			// agent starts in its generation worktree (launchDir). On native
-			// restart, restart.SourceDir is the previous generation's worktree
-			// in the same repository, so projectDir is still this project's
-			// main worktree.
 			plan, workspaceErr = prepareLaunch(launcher, projectDir, verb)
 		}
 		if workspaceErr == nil {
 			workspaceErr = applyAgentDelivery(&plan, cfg, agentName)
 		}
 		if workspaceErr == nil {
-			plan.warning = func(message string) { result.Warnings = append(result.Warnings, message) }
+			plan.warning = warn
 		}
 		if workspaceErr == nil {
 			workspaceErr = executionUpdate(api.ExecutionUpdate{Action: api.ExecutionWorkspace, Branch: workspace.Branch, ExpectedRevision: grant.Task.Revision})
@@ -583,22 +513,15 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			workspaceErr = input.Interrupt.checkpoint()
 		}
 		if workspaceErr != nil {
-			ctx, cancel := call()
-			rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
-			cancel()
 			workspaceErr = codeMainWorktree(workspaceErr)
-			if rollbackErr != nil {
-				return result, errors.Join(workspaceErr, rollbackErr)
+			joined, rolledBack := abandonUnlaunched(workspaceErr)
+			if rolledBack {
+				proveCancelled(workspaceErr, task.TaskID, releasedOutcome(input.Takeover))
 			}
-			// Only an interruption is proved cancelled here; a step's own error keeps its result.
-			proveCancelled(workspaceErr, task.TaskID, releasedOutcome(input.Takeover))
-			return result, workspaceErr
+			return result, joined
 		}
 	}
 	promptAttempted := false
-	// The delivery point is the first moment the agent may receive the task: the prompt of a
-	// pane delivery, otherwise the agent command that carries it in argv. A signal that came
-	// first fails the hook, so nothing is sent and the judgement below cleans up.
 	panePrompt, foreground := plan.usesPanePrompt(), plan.OccupiesTerminal()
 	plan.beforePrompt = func() error {
 		if err := input.Interrupt.deliver(false); err != nil {
@@ -607,8 +530,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		promptAttempted = true
 		return saveLaunchTransition(journal, receipt.EnterPromptAttempted{}, false)
 	}
-	// The receipt must say sent before the command goes out, also after a system crash: the
-	// receipt stop proof reads a pending value as a command that was never sent.
 	plan.beforeAgentCommand = func() error {
 		check := input.Interrupt.checkpoint
 		if !panePrompt {
@@ -630,25 +551,13 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		return judgeLaunchPlan(superseded, err == nil, err == nil && state.Standing.Evidence, promptAttempted)
 	}
 
-	if !plan.capabilities().Container {
-		plan.processRecord = func(pid int, running func() bool) <-chan struct{} {
-			done := make(chan struct{})
-			defer close(done)
-			facts, err := process.ObserveStarted(context.Background(), pid, running)
-			if err == nil {
-				promptAttempted = true
-				credential.AgentPID, credential.AgentStart = facts.PID, facts.Start
-				credential.BootID, err = process.BootIdentity()
-			}
-			if err == nil {
-				err = remote.WriteCredential(session.Home, credential)
-			}
-			if err != nil {
-				result.Warnings = append(result.Warnings, err.Error()+"\n")
-			}
-			return done
-		}
-	}
+	bindDirectProcessRecorder(&plan, func(facts process.ProcessFacts) {
+		promptAttempted = true
+		credential.AgentPID, credential.AgentStart = facts.PID, facts.Start
+	}, func(_ process.ProcessFacts, bootID string) error {
+		credential.BootID = bootID
+		return remote.WriteCredential(session.Home, credential)
+	}, warn)
 	var launchStart time.Time
 	var paneCB func() (AgentSession, error)
 	if discoverSession {
@@ -700,12 +609,8 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	if err := stopAfterClaim(); err != nil {
 		return result, err
 	}
-	// launchAgent starts the agent in the parent of root; the server-mode
-	// root is only that anchor, never a board. Render session_settings only now
-	// that launchDir equals the generation worktree (or projectDir without a
-	// remote) so the settings file carries the actual launch directory.
 	launchRoot := filepath.Join(launchDir, "task-context")
-	prepared, err := prepareExecArguments(choice, agentSession, resumeSession, cfg, sessionSettingsSpec{
+	prepared, inv, err := buildAgentLaunchInvocation(&plan, *program, choice.Agent, choice.Model, choice.Effort, launchKindCard, agentSession, resumeSession, cfg, sessionSettingsSpec{
 		LaunchDir:        filepath.Dir(launchRoot),
 		Prefix:           task.TaskID,
 		ClientHome:       session.Home,
@@ -714,36 +619,16 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 		MovePromptToPane: plan.renameMovesPrompt(),
 	})
 	if err != nil {
-		ctx, cancel := call()
-		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
-		cancel()
-		if rollbackErr != nil {
-			return result, errors.Join(err, rollbackErr)
-		}
-		return result, err
+		joined, _ := abandonUnlaunched(err)
+		return result, joined
 	}
 	keepSessionSettings := false
 	defer func() {
 		if !keepSessionSettings {
-			removeSessionSettingsFile(prepared.SettingsFile)
-			removeLaunchPromptFile(prepared.PromptFile)
+			prepared.removeFiles()
 		}
 	}()
 	launchFacts.PromptFile = prepared.PromptFile
-	inv, err := launchInvocation(plan, *program, attachPromptWithTemplate(&plan, prepared.Template, prepared.Args, prompt))
-	if err != nil {
-		ctx, cancel := call()
-		rollbackErr := abandonUnlaunchedGeneration(ctx, session, credential, input.Takeover, journal, "")
-		cancel()
-		if rollbackErr != nil {
-			return result, errors.Join(err, rollbackErr)
-		}
-		return result, err
-	}
-	inv = withInvocationEnvironment(plan, inv, agentLaunchEnvironment(
-		config.AgentFor(agentName), *program, filepath.Dir(launchRoot), task.TaskID, launchKindCard,
-		agentSession.Reference, choice.Model, choice.Effort, prepared.SettingsFile,
-	))
 	inv = withInvocationEnvironment(plan, inv, agentStartEnvironment(execution, input.StartOrder, agentName, codeMode))
 	if err := saveLaunchTransition(journal, receipt.EnterLaunching{}, true); err != nil {
 		return result, err
@@ -839,7 +724,6 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 			confirm.SessionAfter = agentSession.Render()
 		}
 		if err := executionUpdate(confirm); err != nil {
-			// A takeover, an adoption, or a release ended this attempt first.
 			if plan.judgeFailure() == verdictSuperseded {
 				result.Superseded = true
 				return result, nil
@@ -870,20 +754,10 @@ func launchRemote(input remoteLaunchInput) (result StartResult, err error) {
 	return result, nil
 }
 
-// withExecutionIdentity passes KANDER_EXECUTION_ID to the agent. A spawned
-// process takes it from the environment; a terminal container only receives
-// one typed command, so POSIX prefixes `env NAME=value` and PowerShell
-// assigns the variable first.
 func withExecutionIdentity(plan LaunchPlan, inv process.ProcessInvocation, execution string) process.ProcessInvocation {
 	return withInvocationEnvironment(plan, inv, map[string]string{remote.EnvExecutionID: execution, remote.EnvCoordinatorExecutionID: ""})
 }
 
-// agentStartEnvironment is the environment a start passes to its agent: the
-// execution identity, the Code Mode variable of the intent, and, for the start
-// of a start order, the PATH and the set config_home.env variables of the agent
-// that the worker gave this start from its host scan. A terminal container that
-// already runs starts a new pane with its own environment, so the pane command
-// has to carry them.
 func agentStartEnvironment(execution, order, agent, codeMode string) map[string]string {
 	values := map[string]string{remote.EnvExecutionID: execution, remote.EnvCoordinatorExecutionID: ""}
 	addCodeModeEnvironment(values, codeMode)
@@ -902,6 +776,7 @@ func agentStartEnvironment(execution, order, agent, codeMode string) map[string]
 	}
 	return values
 }
+
 func withInvocationEnvironment(plan LaunchPlan, inv process.ProcessInvocation, values map[string]string) process.ProcessInvocation {
 	inv.Env = mergeEnvLayer(maps.Clone(inv.Env), values)
 	if !plan.capabilities().Container {
@@ -911,8 +786,6 @@ func withInvocationEnvironment(plan LaunchPlan, inv process.ProcessInvocation, v
 	return inv
 }
 
-// PreviewRemoteStart resolves a server task's local execution configuration
-// without claiming it or creating a local card.
 func PreviewRemoteStart(ctx context.Context, session *remote.Session, taskID string) (StartPreview, error) {
 	task, err := session.Project.Show(ctx, taskID)
 	if err != nil {

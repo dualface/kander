@@ -21,17 +21,58 @@ func init() {
 	cli.Register(NewDispatchCommand)
 	cli.Register(NewCoordinatorCommand)
 	cli.Register(NewOrchestrateCommand)
-	// The issue command front end never imports this package; the takeover
-	// starter is wired here so every binary that can start agents also supports
-	// `kander issue triage` and the TUI's `s` confirmation.
 	issue.SetTriageStarter(StartTriage)
 	issue.SetLauncherGate(RefuseTerminalLauncher)
 }
 
+type StartResult struct {
+	executionID string
+	TaskID      string
+	Size        string
+	Tier        string
+	Agent       string
+	Plan        LaunchPlan
+	Outcome     LaunchOutcome
+	Superseded  bool
+	Warnings    []string
+}
+
+type StartPreview struct {
+	Warnings []string
+	TaskID   string
+	State    string
+	Size     string
+	Tier     string
+	Agent    string
+	Launcher string
+}
+
+func StartProblem(entry board.Entry, text string) error {
+	if problem := board.ValidateTodoContract(entry.Kind, text); problem != nil {
+		return problem
+	}
+	return board.ValidateMutable(entry, text)
+}
+
+func parentDir(p string) string {
+	dir := p
+	if i := lastSlash(dir); i >= 0 {
+		return dir[:i]
+	}
+	return dir
+}
+
+func lastSlash(p string) int {
+	i := strings.LastIndex(p, "/")
+	j := strings.LastIndex(p, `\`)
+	if j > i {
+		return j
+	}
+	return i
+}
+
 func fail(err error) int { return command.Fail(err) }
 
-// AddAgentFlags registers --agent and --launcher, which name a configured execution agent and
-// a launcher.
 func AddAgentFlags(c *cobra.Command, agent, launcher *string) {
 	command.Checked(c.Flags(), agent, "agent", "", func(name string) error {
 		if !config.ValidAgentName(name) {
@@ -47,8 +88,6 @@ func AddAgentFlags(c *cobra.Command, agent, launcher *string) {
 	})
 }
 
-// AddDispatchFlags registers the flags that opt a notify or resume message into the durable
-// dispatch protocol. Each may be given once and never empty.
 func AddDispatchFlags(c *cobra.Command, o *DispatchOptions) {
 	command.OnceNonEmpty(c.Flags(), &o.ID, "dispatch-id", "")
 	command.OnceNonEmpty(c.Flags(), &o.Kind, "kind", "")
@@ -56,10 +95,6 @@ func AddDispatchFlags(c *cobra.Command, o *DispatchOptions) {
 	command.OnceNonEmpty(c.Flags(), &o.EvidenceFile, "evidence-file", "")
 }
 
-// RequireMessage is the argument check of a command that takes its text from exactly one of
-// --message and --message-file: giving neither, or both, an empty file path, or an inline text
-// that is blank, is an argument error. Reading the file and judging its content is left to the
-// command body.
 func RequireMessage(c *cobra.Command, name string) error {
 	flags := c.Flags()
 	if flags.Changed("message") == flags.Changed("message-file") {
@@ -77,7 +112,6 @@ func RequireMessage(c *cobra.Command, name string) error {
 	return nil
 }
 
-// NewStartCommand builds kander start.
 func NewStartCommand() *cobra.Command {
 	var agent, launcher, host string
 	var timeout float64
@@ -85,8 +119,6 @@ func NewStartCommand() *cobra.Command {
 		Use:  "start [task-id]",
 		Args: command.Args(0, 1),
 	})
-	// Choosing a task from a list needs a terminal; --json refuses it as an argument error.
-	// A start on another host names its task, and only such a start waits.
 	c.PreRunE = func(_ *cobra.Command, args []string) error {
 		if c.Flags().Changed("timeout") && !c.Flags().Changed("host") {
 			return command.Usage("host.timeout_needs_host")
@@ -116,7 +148,6 @@ func NewStartCommand() *cobra.Command {
 	return c
 }
 
-// NewResumeCommand builds kander resume.
 func NewResumeCommand() *cobra.Command {
 	var o resumeOptions
 	c := command.RequireProject(&cobra.Command{
@@ -137,7 +168,6 @@ func NewResumeCommand() *cobra.Command {
 	return c
 }
 
-// resumeOptions are the flags of kander resume.
 type resumeOptions struct {
 	message, messageFile, decision, agent, launcher string
 	timeout                                         float64
@@ -145,8 +175,6 @@ type resumeOptions struct {
 	dispatch                                        DispatchOptions
 }
 
-// validate applies the contract's rules for the three forms of resume: a message, --adopt, and
-// --release, the last two of which take only a decision.
 func (o resumeOptions) validate(c *cobra.Command, task string) error {
 	if o.release && o.adopt {
 		return command.Usage("remote.release_takes_only_a_decision")
@@ -171,10 +199,7 @@ func (o resumeOptions) validate(c *cobra.Command, task string) error {
 	return nil
 }
 
-// runStart implements kander start in server mode.
 func runStart(agent, launcher string, rest []string) int {
-	// The order of a worker's start leaves the environment before anything
-	// else runs, so nothing this start launches inherits it.
 	order := takeStartOrder()
 	var taskID string
 	if len(rest) == 0 && command.JSON() {
@@ -185,19 +210,13 @@ func runStart(agent, launcher string, rest []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		cwd, err := os.Getwd()
-		if err != nil {
-			return fail(err)
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), remoteCall)
 		defer cancel()
-		session, err := remote.Open(ctx, cfg, cwd)
+		ctx, session, _, finishOperation, err := openRemoteOperation(ctx, cfg)
 		if err != nil {
 			return fail(err)
 		}
-		operationCtx, finishOperation := session.OperationContext(ctx)
 		defer finishOperation()
-		ctx = operationCtx
 		selected, err := remote.SelectTask(ctx, session, "todo", os.Stdin, os.Stdout)
 		if err != nil {
 			return fail(err)
@@ -206,8 +225,6 @@ func runStart(agent, launcher string, rest []string) int {
 	} else {
 		taskID = rest[0]
 	}
-	// The signal handling lasts until the command ends; a foreground agent keeps its SIGINT
-	// caught until then, while every other signal gets its default disposition with the result.
 	interrupt := installLaunchInterrupt()
 	defer interrupt.close()
 	result, err := launchRemote(remoteLaunchInput{Agent: agent, Launcher: launcher, TaskID: taskID, StartOrder: order, Interrupt: interrupt})
@@ -224,7 +241,6 @@ func runStart(agent, launcher string, rest []string) int {
 	return startedExit("start", board.Entry{TaskID: result.TaskID, Kind: result.Size}, result.Tier, result.Agent, result.Plan, result.Outcome, nil)
 }
 
-// runResume implements kander resume against the server.
 func runResume(c *cobra.Command, task string, o resumeOptions) int {
 	dispatchOptions := o.dispatch
 	dispatchOptions.Decision = o.decision
@@ -254,7 +270,6 @@ func runResume(c *cobra.Command, task string, o resumeOptions) int {
 	return runRemoteResume(cfg, agentPtr, o.launcher, task, o.message, o.messageFile, c.Flags().Changed("message"), o.timeout, dispatchOptions)
 }
 
-// resumeActionExit ends a resume that only released or adopted the execution of a card.
 func resumeActionExit(action, task string) int {
 	if command.JSON() {
 		return command.Result(struct {

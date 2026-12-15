@@ -2,6 +2,7 @@ package remote
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,12 +21,6 @@ import (
 	"github.com/dualface/kander/v2/internal/statemachine/clientgcadmission"
 )
 
-// collectReviewRuntime removes the local runtime directory of each review run
-// that needs nothing of it any more: the server reports it abandoned, or
-// finalized and published to every member, or no longer knows it while no
-// pending finalization is recorded there. A finalized run that still has to
-// be published keeps its directory: the writer secret in it is the only one
-// the server accepts for that publication.
 func (r *gcRun) collectReviewRuntime(ctx context.Context) {
 	dir := filepath.Join(r.root, "review-runtime")
 	entries, err := fs.ListDirectory(r.s.Home, dir)
@@ -43,16 +38,8 @@ func (r *gcRun) collectReviewRuntime(ctx context.Context) {
 	}
 }
 
-// collectRuntime decides on one run directory and removes it, all under the
-// run's stable lock and its runtime lock: a reviewer takes both before it
-// prepares, finalizes or publishes the run, so the pending record and the
-// server state read here cannot change before the removal. The runtime lock
-// file goes last, after that lock is released, so the removal also works
-// where an open file cannot be deleted; the stable lock file stays.
 func (r *gcRun) collectRuntime(ctx context.Context, id, dir string) {
-	// The stable lock beside the directory first, the one a reviewer takes
-	// before the run's own runtime.lock; it is never removed, so a reviewer
-	// waiting on it cannot end up holding a lock of a removed directory.
+
 	stablePath := dir + ".lock"
 	releaseStable, held, err := r.tryLock(stablePath)
 	if err != nil {
@@ -113,8 +100,6 @@ func (r *gcRun) collectRuntime(ctx context.Context, id, dir string) {
 	r.report.ReviewRuntime.add(size)
 }
 
-// runtimeDone reports whether the run needs its runtime directory no more. A
-// reason is set when the directory is a candidate that stays.
 func (r *gcRun) runtimeDone(ctx context.Context, id, dir string, locked clientgcadmission.State) (bool, string, error) {
 	pending, err := fs.RegularFileExists(r.s.Home, filepath.Join(dir, "pending-finalization.json"))
 	if err != nil {
@@ -145,14 +130,8 @@ func (r *gcRun) runtimeDone(ctx context.Context, id, dir string, locked clientgc
 	return false, "", nil
 }
 
-// runPublished reports whether a run was published into every member card.
 func runPublished(run board.ReviewRun) bool {
-	for _, id := range run.TaskIDs {
-		if !run.Published[id] {
-			return false
-		}
-	}
-	return len(run.TaskIDs) > 0
+	return len(run.TaskIDs) > 0 && !slices.ContainsFunc(run.TaskIDs, func(id string) bool { return !run.Published[id] })
 }
 
 func (r *gcRun) removeRuntimeContents(dir string) error {
@@ -184,10 +163,6 @@ func (r *gcRun) releaseLock(release func() error) {
 	}
 }
 
-// gcJournals are the private journals whose records carry a terminal phase
-// and the card they belong to. The other journals (worktree intents, review
-// operations and material, continuations) have no such mark; worktree intents
-// go with their worktree.
 var gcJournals = []struct {
 	dir      string
 	terminal []string
@@ -196,7 +171,6 @@ var gcJournals = []struct {
 	{"request-calls", []string{"complete", "failed"}},
 }
 
-// gcJournalRecord is what the gc reads of a journal record.
 type gcJournalRecord struct {
 	Schema    int       `json:"schema"`
 	Phase     string    `json:"phase"`
@@ -204,25 +178,14 @@ type gcJournalRecord struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// collectJournal removes the journal records that reached a terminal phase,
-// belong to a terminal card and are older than the retention period. A record
-// goes under the lock its writer takes; the empty lock file stays, because
-// removing it could let two writers lock different files.
 func (r *gcRun) collectJournal() {
 	for _, journal := range gcJournals {
 		dir := filepath.Join(r.root, journal.dir)
-		entries, err := fs.ListDirectory(r.s.Home, dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
+		if err := walkJSONEntries(r.s.Home, dir, true, func(name, path string) error {
+			r.collectRecord(journal.dir+"/"+name, path, journal.terminal)
+			return nil
+		}); err != nil {
 			r.fail(err)
-			continue
-		}
-		for _, entry := range entries {
-			if entry.Kind == fs.KindFile && strings.HasSuffix(entry.Name, ".json") {
-				r.collectRecord(journal.dir+"/"+entry.Name, filepath.Join(dir, entry.Name), journal.terminal)
-			}
 		}
 	}
 }
@@ -261,7 +224,7 @@ func (r *gcRun) collectRecord(id, path string, terminal []string) {
 		return
 	}
 	defer r.releaseLock(release)
-	// The writer may have changed the record before the lock was taken.
+
 	current, _, candidate, err := r.readRecord(path, terminal)
 	if err != nil {
 		r.report.Journal.keep(id, err.Error())
@@ -279,9 +242,6 @@ func (r *gcRun) collectRecord(id, path string, terminal []string) {
 	r.report.Journal.add(int64(len(data)))
 }
 
-// readRecord reads a journal record and reports whether it is a candidate:
-// schema 1, a terminal phase, and a terminal card. A missing record is no
-// candidate; a record that cannot be read or decoded is an error.
 func (r *gcRun) readRecord(path string, terminal []string) ([]byte, gcJournalRecord, bool, error) {
 	var record gcJournalRecord
 	data, found, err := fs.ReadRegularFileIfExists(r.s.Home, path)
@@ -298,19 +258,11 @@ func (r *gcRun) readRecord(path string, terminal []string) ([]byte, gcJournalRec
 	return data, record, ok, nil
 }
 
-// collectEvidenceRefs deletes the Git evidence refs of terminal cards and
-// settled groups through the completion cleanup: one listing of the project's
-// evidence prefix selects the cards and groups worth asking about, and the
-// service's cleanup scope decides what is deleted. Then it drops the local
-// tracking refs of evidence refs the common remote no longer holds.
 func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 	if r.s.Info.Remote == "" {
 		return
 	}
-	checkout := r.opts.Checkout
-	if checkout == "" {
-		checkout = r.repository
-	}
+	checkout := cmp.Or(r.opts.Checkout, r.repository)
 	if checkout == "" {
 		r.report.Skipped = append(r.report.Skipped, config.Text("gc.client_no_checkout"))
 		return
@@ -339,9 +291,7 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 			}
 		}
 	}
-	// An integration source ref names its integration execution, not its card:
-	// a group's scope owns the sources of the group, a standalone card's scope
-	// the sources of the card.
+
 	if integrations {
 		for _, task := range r.tasks {
 			switch {
@@ -370,7 +320,7 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 	}
 	remaining := map[string]bool{}
 	if !r.opts.DryRun && len(counted) > 0 {
-		// The cleanup deleted refs: read what the remote holds now.
+
 		if refs, err = r.remoteEvidence(ctx, dir); err != nil {
 			r.fail(err)
 			return
@@ -387,13 +337,10 @@ func (r *gcRun) collectEvidenceRefs(ctx context.Context) {
 	}
 }
 
-// evidenceHeads is the branch prefix of the evidence refs of a project.
 func evidenceHeads(project string) string { return "refs/heads/kander/" + project + "/" }
 
-// evidenceTracking is the prefix of their tracking refs in a clone.
 func evidenceTracking(project string) string { return "refs/remotes/origin/kander/" + project + "/" }
 
-// remoteEvidence lists the evidence refs of this project on the common remote.
 func (r *gcRun) remoteEvidence(ctx context.Context, dir string) ([]string, error) {
 	prefix := evidenceHeads(r.s.Info.ID)
 	listed, err := r.s.newTransport(r.git).ListRefs(ctx, dir, prefix+"*")
@@ -409,9 +356,6 @@ func (r *gcRun) remoteEvidence(ctx context.Context, dir string) ([]string, error
 	return refs, nil
 }
 
-// collectTrackingRefs deletes the local tracking refs below the project's
-// evidence prefix whose remote ref is gone. Each goes with update-ref and the
-// value it was read with, so no fetch runs and no other ref can change.
 func (r *gcRun) collectTrackingRefs(ctx context.Context, dir string, remote map[string]bool) {
 	tracking := evidenceTracking(r.s.Info.ID)
 	listed, err := r.git(ctx, dir, "for-each-ref", "--format=%(objectname) %(refname)", tracking)
@@ -434,9 +378,6 @@ func (r *gcRun) collectTrackingRefs(ctx context.Context, dir string, remote map[
 	}
 }
 
-// evidenceScope plans or runs the cleanup of one card or group. A dry run
-// counts the listed refs a Ready scope owns; a real run deletes them through
-// the completion cleanup. A ref two scopes own counts once.
 func (r *gcRun) evidenceScope(ctx context.Context, listed []string, counted map[string]bool, scope func(context.Context) (api.EvidenceCleanup, error), clean func(context.Context) EvidenceCleanupReport) {
 	value, err := scope(ctx)
 	if err != nil {
@@ -473,4 +414,175 @@ func (r *gcRun) evidenceScope(ctx context.Context, listed []string, counted map[
 	for _, kept := range report.Kept {
 		r.report.EvidenceRefs.keep(kept.Ref, kept.Reason)
 	}
+}
+
+func (r *gcRun) collectLaunchFailures() {
+	dir := filepath.Join(r.root, "launch-failures")
+	tasks, err := fs.ListDirectory(r.s.Home, dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		r.fail(err)
+		return
+	}
+	for _, task := range tasks {
+		if task.Kind != fs.KindDirectory || !api.ValidIdentity(task.Name) {
+			continue
+		}
+		path := filepath.Join(dir, task.Name)
+		if err := walkJSONEntries(r.s.Home, path, false, func(name, filePath string) error {
+			id := "launch-failures/" + task.Name + "/" + name
+			r.collectLaunchFailure(id, filePath, task.Name, strings.TrimSuffix(name, ".json"))
+			return nil
+		}); err != nil {
+			r.report.Journal.keep("launch-failures/"+task.Name, err.Error())
+			continue
+		}
+		if !r.opts.DryRun {
+			remaining, err := fs.ListDirectory(r.s.Home, path)
+			if err != nil {
+				r.report.Journal.keep("launch-failures/"+task.Name, err.Error())
+				continue
+			}
+			if len(remaining) == 0 {
+				if _, err := fs.RemoveEmptyDirectoryIfExists(r.s.Home, path); err != nil {
+					r.report.Journal.keep("launch-failures/"+task.Name, err.Error())
+				}
+			}
+		}
+	}
+}
+
+func (r *gcRun) collectLaunchFailure(id, path, task, execution string) {
+	data, found, err := fs.ReadRegularFileIfExists(r.s.Home, path)
+	if err != nil {
+		r.report.Journal.keep(id, err.Error())
+		return
+	}
+	if !found {
+		return
+	}
+	var record LaunchFailureRecord
+	if err = json.Unmarshal(data, &record); err != nil {
+		r.report.Journal.keep(id, fmt.Sprintf("%s: %v", path, err))
+		return
+	}
+	if !validLaunchFailure(record, task, execution) {
+		r.report.Journal.keep(id, config.Text("gc.launch_failure_invalid"))
+		return
+	}
+	if _, terminal := r.terminalTask(task); !terminal || !record.CreatedAt.Before(r.cutoff) {
+		return
+	}
+	if !r.opts.DryRun {
+		if _, err := fs.RemoveRegularFileIfExists(r.s.Home, path); err != nil {
+			r.report.Journal.keep(id, config.Text("gc.client_remove_failed", err.Error()))
+			return
+		}
+	}
+	r.report.Journal.add(int64(len(data)))
+	r.report.journalRemoved = append(r.report.journalRemoved, id)
+}
+
+func (r *gcRun) stoppedExecution(w gcWorktree, path string, data []byte) (RetainedExecution, string) {
+	var c Credential
+	if err := json.Unmarshal(data, &c); err != nil {
+
+		return RetainedExecution{}, config.Text("gc.client_credential_damaged", path)
+	}
+	if !gcCheck(clientgcadmission.StoppedExecution{
+		Safe: c.StoppedSafely(), Project: c.ProjectID == r.s.Info.ID, Server: c.ServerURL == r.s.ServerURL,
+		Client: c.ClientID == r.s.Client.ClientID(), Generation: c.Generation == w.intent.Generation,
+		Task: c.TaskID == w.task, Execution: c.ExecutionID == w.intent.ExecutionID,
+	}) {
+		return RetainedExecution{}, config.Text("gc.client_credential", path)
+	}
+	return RetainedExecution{ServerURL: c.ServerURL, ClientID: c.ClientID, ProjectID: c.ProjectID, TaskID: c.TaskID, ExecutionID: c.ExecutionID,
+		Generation: c.Generation, Session: c.Session, Window: c.Window, Worktree: c.Worktree, Branch: c.Branch, BaseCommit: c.BaseCommit}, ""
+}
+
+type gcLaunch struct {
+	unfinished  bool
+	receipt     *LocalAction
+	undelivered bool
+}
+
+func (r *gcRun) assessLaunch(ctx context.Context, task, execution string, held bool) (launch gcLaunch, record string, err error) {
+	record = r.s.launchActionsDir()
+	var matchesCount int
+	var candidate clientgcadmission.Undelivered
+
+	err = r.s.readLaunchActions(ctx, func(name string, data []byte) error {
+		var action LocalAction
+		decoded := json.Unmarshal(data, &action) == nil
+		matches := action.ExecutionID == execution
+		if !gcCheck(clientgcadmission.ValidReceipt{Decoded: decoded, Matches: matches, Schema: action.Schema == 1, HasTask: action.TaskID != ""}) {
+			record = name
+			return errors.New(config.Text("remote.launch_receipt_damaged"))
+		}
+
+		claim := action.ClaimInput
+		rolledBack := gcCheck(clientgcadmission.RollbackClear{
+			Settled: action.failedAttempt(), TaskLaunch: action.Kind == "task-launch",
+			SameTask: action.TaskID == task, ClaimKey: api.ValidIdentity(action.ClaimKey),
+			SameExecution: claim != nil && claim.ExecutionID == execution,
+			SameClient:    claim != nil && claim.ClientID == r.s.Client.ClientID(),
+			Pending:       len(action.Result) != 0, Held: held,
+		})
+		if matches {
+			matchesCount++
+			launch.receipt = &action
+			candidate = clientgcadmission.Undelivered{
+				Rollback: rolledBack, PendingCommand: action.AgentCommand == AgentCommandPending,
+				Unaddressed: claim != nil && claim.Start != nil && claim.Start.Session != "" && claim.Start.Window == "",
+				Window:      action.Window != "", Process: action.AgentPID != 0 || action.AgentStart != "" || action.BootID != "",
+			}
+		}
+		launch.unfinished = launch.unfinished || !gcCheck(clientgcadmission.LaunchClear{
+			Matches: matches, Complete: action.Phase == "complete", RolledBack: rolledBack,
+		})
+		return nil
+	})
+	candidate.Unique = matchesCount == 1
+	launch.undelivered = gcCheck(candidate)
+	return launch, record, err
+}
+
+func (r *gcRun) skipProbe(w gcWorktree, launch gcLaunch, name string, e RetainedExecution) bool {
+	a := launch.receipt
+	if a == nil || a.ClaimInput == nil || a.ClaimInput.Start == nil {
+		return false
+	}
+	i := w.intent
+
+	generation := i.Generation != 0 && e.Generation == i.Generation
+	if a.Takeover {
+		generation = generation && a.ClaimInput.ExpectedGeneration == i.Generation-1
+	} else {
+		generation = generation && a.ClaimInput.ExpectedGeneration == 0
+	}
+	identity := gcCheck(clientgcadmission.RetainedIdentity{
+		Server: e.ServerURL == r.s.ServerURL, Project: e.ProjectID == r.s.Info.ID,
+		Client: e.ClientID == r.s.Client.ClientID(), Task: e.TaskID == w.task,
+		Execution:  e.ExecutionID == i.ExecutionID && name == i.ExecutionID+".json",
+		Generation: generation,
+	})
+	return gcCheck(clientgcadmission.SkipProbe{
+		Undelivered: launch.undelivered, Identity: identity,
+		Session: matchesRollbackSession(a, e.Session),
+		Window:  e.Window != "",
+		Workspace: (e.Worktree == "" || e.Worktree == i.Path) &&
+			(e.Branch == "" || e.Branch == i.Branch) && (e.BaseCommit == "" || e.BaseCommit == i.Base),
+	})
+}
+
+func matchesRollbackSession(a *LocalAction, retained string) bool {
+	frozen := a.ClaimInput.Start.Session
+	if frozen == a.Session {
+		return retained != "" && retained == frozen
+	}
+	agent, reference, ok := strings.Cut(a.Session, " ")
+	return a.AllocationState == AllocationReady && ok && agent != "" && agent == frozen &&
+		config.ValidSessionReference(reference) && (retained == frozen || retained == a.Session)
 }

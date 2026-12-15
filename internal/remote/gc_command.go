@@ -1,7 +1,6 @@
 package remote
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -24,10 +23,6 @@ import (
 	"github.com/dualface/kander/v2/internal/servicectl"
 )
 
-// GCReport is the plan or the outcome of `kander gc`: one entry per project,
-// the client project directories that match no project of the bound server,
-// those whose project could not be confirmed, the part of the local server
-// gc, and the failures outside any project.
 type GCReport struct {
 	DryRun     bool        `json:"dry_run"`
 	Projects   []GCProject `json:"projects"`
@@ -37,8 +32,6 @@ type GCReport struct {
 	Errors     []string    `json:"errors,omitempty"`
 }
 
-// GCServer is the local server gc as `kander gc` saw it: skipped with the
-// reason, refused (HTTP 403 or a gc already running), failed, or its report.
 type GCServer struct {
 	Skipped string              `json:"skipped,omitempty"`
 	Refused string              `json:"refused,omitempty"`
@@ -46,8 +39,6 @@ type GCServer struct {
 	Report  *api.ServerGCReport `json:"report,omitempty"`
 }
 
-// Incomplete reports a kept candidate, an error, an unverified client project
-// directory, or a refused server part, which makes the command exit 1.
 func (r GCReport) Incomplete() bool {
 	if len(r.Errors) > 0 || len(r.Unverified) > 0 || r.Server.Refused != "" || r.Server.Error != "" || r.Server.Report != nil && r.Server.Report.Incomplete() {
 		return true
@@ -55,27 +46,13 @@ func (r GCReport) Incomplete() bool {
 	return slices.ContainsFunc(r.Projects, GCProject.Incomplete)
 }
 
-// Empty reports a plan with nothing to remove.
 func (r GCReport) Empty() bool {
 	if s := r.Server.Report; s != nil {
-		if s.Log != nil && (s.Log.Bytes > 0 || s.Log.Recovered > 0) {
-			return false
-		}
-		if s.Events != nil && s.Events.Pruned > 0 {
-			return false
-		}
-		for _, p := range s.Projects {
-			if p.HasWork() {
-				return false
-			}
-		}
-	}
-	for _, p := range r.Projects {
-		if !p.Empty() {
+		if s.Log != nil && (s.Log.Bytes > 0 || s.Log.Recovered > 0) || s.Events != nil && s.Events.Pruned > 0 || slices.ContainsFunc(s.Projects, api.ServerGCProject.HasWork) {
 			return false
 		}
 	}
-	return true
+	return !slices.ContainsFunc(r.Projects, func(p GCProject) bool { return !p.Empty() })
 }
 
 func (r GCReport) status() int {
@@ -85,11 +62,8 @@ func (r GCReport) status() int {
 	return 0
 }
 
-// serverGC calls the gc of the local server.
 type serverGC func(context.Context, api.ServerGCRequest) (api.ServerGCReport, error)
 
-// The prompt streams, the terminal test, the clock, the interrupt and the
-// local server lookup of `kander gc`; tests replace them.
 var (
 	gcPromptIn  io.Reader = os.Stdin
 	gcPromptOut io.Writer = os.Stderr
@@ -97,19 +71,17 @@ var (
 		return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd()))
 	}
 	gcNow = time.Now
-	// gcInterrupt is the context an interrupt cancels.
+
 	gcInterrupt = func() (context.Context, context.CancelFunc) {
 		return signal.NotifyContext(context.Background(), os.Interrupt)
 	}
-	// gcOpen opens the bound project's session without changing anything.
+
 	gcOpen = func(ctx context.Context) (*Session, *config.Config, error) {
 		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
 		return openGC(ctx)
 	}
-	// resolveServerGC returns the gc call of the server at target, or the
-	// reason it is skipped: the server is not on a loopback address, or this
-	// user cannot read its administration key.
+
 	resolveServerGC = func(ctx context.Context, target string) (serverGC, string, error) {
 		if !servicectl.Local(target) {
 			return nil, config.Text("gc.client_server_remote", target), nil
@@ -132,8 +104,6 @@ type clientGCFlags struct {
 	dryRun, yes, allProjects, clientOnly bool
 }
 
-// NewGCCommand builds `kander gc`. probe classifies the retained executors of
-// a worktree; liveness provides it, which this package cannot import.
 func NewGCCommand(probe ExecutorProbe) *cobra.Command {
 	o := clientGCFlags{olderThan: "7d"}
 	c := command.RequireProject(&cobra.Command{
@@ -153,7 +123,6 @@ func NewGCCommand(probe ExecutorProbe) *cobra.Command {
 	return c
 }
 
-// clientGC holds what one invocation plans and then runs.
 type clientGC struct {
 	flags    clientGCFlags
 	opts     GCOptions
@@ -193,8 +162,7 @@ func runClientGC(o clientGCFlags, probe ExecutorProbe, stdout io.Writer) int {
 	if o.dryRun {
 		return gcClientOutput(stdout, plan)
 	}
-	// Text output shows the plan before anything changes, with --yes too;
-	// JSON output stays one object, the result.
+
 	if !command.JSON() {
 		printClientGC(stdout, plan)
 		if plan.Empty() {
@@ -214,10 +182,6 @@ func runClientGC(o clientGCFlags, probe ExecutorProbe, stdout io.Writer) int {
 	return gcClientOutput(stdout, g.pass(ctx, false, &plan))
 }
 
-// pass plans (dryRun) or runs the gc. The plan asks the server first, then
-// selects the projects and plans the client part; a run removes the client
-// part first and then runs the server gc, unless the plan already found the
-// server part skipped, refused or failed.
 func (g *clientGC) pass(ctx context.Context, dryRun bool, plan *GCReport) GCReport {
 	report := GCReport{DryRun: dryRun}
 	if plan == nil {
@@ -263,8 +227,6 @@ func (g *clientGC) planServer(ctx context.Context, report *GCReport) {
 	}
 }
 
-// callServer sends one server gc request and records its report, or the
-// refusal (HTTP 403, a gc already running) or the failure.
 func (g *clientGC) callServer(ctx context.Context, report *GCReport, dryRun bool) {
 	request := g.request
 	request.DryRun = dryRun
@@ -282,15 +244,6 @@ func (g *clientGC) callServer(ctx context.Context, report *GCReport, dryRun bool
 	}
 }
 
-// selectProjects adds, with --all-projects, every client project directory of
-// this host whose project the bound server confirms. The directory's identity
-// marker and its own records name its project ID, and a read of that project,
-// which the server's access control governs, confirms it. A directory whose records name no
-// project matches a project of the administration's server gc plan, when
-// there is one, whose ID gives the directory's namespace. A directory whose records name a
-// project of another server, or a project the bound server does not have, is
-// unmatched; one that names no project or whose project cannot be read is
-// unverified. Neither is changed.
 func (g *clientGC) selectProjects(ctx context.Context, report *GCReport) {
 	if !g.flags.allProjects {
 		return
@@ -310,8 +263,7 @@ func (g *clientGC) selectProjects(ctx context.Context, report *GCReport) {
 		}
 	}
 	slices.Sort(names)
-	// The administration plan lists every project by name; a registered
-	// project's ID follows from its name.
+
 	planned := map[string]string{}
 	if plan := report.Server.Report; plan != nil {
 		for _, project := range plan.Projects {
@@ -421,8 +373,6 @@ func printClientGC(w io.Writer, r GCReport) {
 	}
 }
 
-// registeredRoot is the directory host.json registers for the project of s, or
-// empty: an unreadable record only skips the search for unrecorded worktrees.
 func registeredRoot(s *Session) string {
 	record, err := ReadHostRecord(s.Home)
 	if err != nil {
@@ -432,7 +382,6 @@ func registeredRoot(s *Session) string {
 	return registration.Root
 }
 
-// printServerPart prints the server part with the lines of `kander server gc`.
 func printServerPart(w io.Writer, s GCServer) {
 	switch {
 	case s.Skipped != "":
@@ -452,17 +401,16 @@ func printServerPart(w io.Writer, s GCServer) {
 			p.Compaction.Runs, p.Compaction.Files, command.FormatBytes(p.Compaction.Bytes),
 			p.Receipts.Files, command.FormatBytes(p.Receipts.Bytes),
 			p.Rosters.Rosters, p.Rosters.Files, command.FormatBytes(p.Rosters.Bytes)))
-		for _, kept := range p.Compaction.Kept {
-			fmt.Fprintln(w, config.Text("gc.kept_run", kept.ID, oneLine(kept.Reason)))
-		}
-		if p.Receipts.Settled > 0 {
-			fmt.Fprintln(w, config.Text("gc.receipts_settled", p.Receipts.Settled))
-		}
-		for _, kept := range p.Receipts.Kept {
-			fmt.Fprintln(w, config.Text("gc.kept_receipt", kept.ID, oneLine(kept.Reason)))
-		}
-		for _, kept := range p.Rosters.Kept {
-			fmt.Fprintln(w, config.Text("gc.kept_roster", kept.ID, oneLine(kept.Reason)))
+		for _, kept := range []struct {
+			key   string
+			items []api.ServerGCKept
+		}{{"gc.kept_run", p.Compaction.Kept}, {"gc.kept_receipt", p.Receipts.Kept}, {"gc.kept_roster", p.Rosters.Kept}} {
+			for _, item := range kept.items {
+				fmt.Fprintln(w, config.Text(kept.key, item.ID, oneLine(item.Reason)))
+			}
+			if kept.key == "gc.kept_run" && p.Receipts.Settled > 0 {
+				fmt.Fprintln(w, config.Text("gc.receipts_settled", p.Receipts.Settled))
+			}
 		}
 		for _, warning := range p.Warnings {
 			fmt.Fprintln(w, config.Text("gc.warning", oneLine(warning)))
@@ -495,36 +443,8 @@ func printServerPart(w io.Writer, s GCServer) {
 	}
 }
 
-// oneLine keeps a reason on one visible line.
 func oneLine(text string) string { return command.Escape(strings.TrimSpace(text)) }
 
-// askClientGC asks y/N on stderr; anything but y or yes, including EOF, is
-// no. An interrupt while it waits is no as well: the read is left behind and
-// the command exits without removing anything.
 func askClientGC(ctx context.Context) (bool, error) {
-	fmt.Fprint(gcPromptOut, config.Text("gc.question"))
-	type answer struct {
-		line string
-		err  error
-	}
-	read, in := make(chan answer, 1), gcPromptIn
-	go func() {
-		line, err := bufio.NewReader(in).ReadString('\n')
-		read <- answer{line, err}
-	}()
-	var a answer
-	select {
-	case <-ctx.Done():
-		fmt.Fprintln(gcPromptOut)
-		return false, nil
-	case a = <-read:
-	}
-	if a.err != nil && strings.TrimSpace(a.line) == "" {
-		if errors.Is(a.err, io.EOF) {
-			return false, nil
-		}
-		return false, a.err
-	}
-	reply := strings.ToLower(strings.TrimSpace(a.line))
-	return reply == "y" || reply == "yes", nil
+	return askYesNo(ctx, gcPromptIn, gcPromptOut, config.Text("gc.question"), true)
 }

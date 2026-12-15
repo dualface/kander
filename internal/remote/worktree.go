@@ -2,20 +2,20 @@ package remote
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/probe"
 	"github.com/dualface/kander/v2/internal/statemachine/clientworktree"
 )
 
-// ExecutionWorktree is host-private routing data. Each generation owns a new
-// branch and directory; recovery never resets or deletes an earlier worktree.
 type ExecutionWorktree struct {
 	Path        string `json:"path"`
 	Branch      string `json:"branch"`
@@ -41,15 +41,11 @@ func (s *Session) checkExecution(ctx context.Context, credential Credential) err
 
 func worktreeFailure() error { return errors.New(config.Text("remote.worktree_recovery_required")) }
 
-// PrepareWorktree records the intent before Git creates anything. An uncertain
-// result is reconciled against Git's actual registration, branch and common
-// directory; partial or conflicting artifacts are retained for inspection.
 func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credential Credential) (result ExecutionWorktree, err error) {
 	if err := s.checkExecution(ctx, credential); err != nil {
 		return result, err
 	}
-	// A new generation's worktree lives below the project main worktree; a
-	// bare repository has none and starts no generation.
+
 	main, err := MainWorktree(ctx, dir)
 	if err != nil {
 		return result, err
@@ -84,22 +80,19 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 	params := clientworktree.Params{}
 	state := clientworktree.Initial(params)
 	err = withCredentialLock(s.Home, credential, "worktree-"+credential.ExecutionID, func() error {
-		previous, found, err := fs.ReadRegularFileIfExists(s.Home, intentPath)
+		old, found, err := readJSONIfExists[ExecutionWorktree](s.Home, intentPath)
 		if err != nil {
+			if isJSONDecodeError(err) {
+				return worktreeFailure()
+			}
 			return err
 		}
 		if found {
-			var old ExecutionWorktree
-			if err := json.Unmarshal(previous, &old); err != nil {
-				return worktreeFailure()
-			}
-			// A retry keeps the name its intent recorded, which is the legacy
-			// name when the first attempt predates the task branch namespace.
+
 			if old.Branch != result.Branch && api.KnownExecutionBranch(old.Branch, s.Info.ID, credential.TaskID, credential.Generation) {
 				result.Branch = old.Branch
 			}
-			// It also keeps the client-private location an earlier release
-			// recorded for this generation.
+
 			if filepath.Clean(old.Path) == legacy {
 				result.Path = legacy
 			}
@@ -117,9 +110,7 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 				return worktreeFailure()
 			}
 		}
-		// Every attempt checks the parent directories again before Git may
-		// create anything below them; a refusal before the first attempt
-		// leaves no intent.
+
 		if result.Path == legacy {
 			if err := fs.EnsurePrivateDirectory(s.Home, filepath.Dir(legacy), true); err != nil {
 				return err
@@ -138,11 +129,7 @@ func (s *Session) PrepareWorktree(ctx context.Context, dir, base string, credent
 			default:
 				return worktreeFailure()
 			}
-			data, err := json.Marshal(result)
-			if err != nil {
-				return err
-			}
-			return fs.WriteTextAtomic(s.Home, intentPath, string(data), true)
+			return writeJSON(s.Home, intentPath, result)
 		}
 		var ok bool
 		if !found {
@@ -233,11 +220,135 @@ func inspectExecutionWorktree(ctx context.Context, dir string, value ExecutionWo
 	if err != nil {
 		return false, false, err
 	}
-	// DirectoryExists refuses symlinks; a pre-existing directory is a conflict,
-	// even if empty. Git alone owns creation after the recorded intent.
+
 	exists, err := fs.DirectoryExists(filepath.Dir(value.Path), value.Path)
 	if err != nil {
 		return false, true, err
 	}
 	return false, exists || refs != "", nil
+}
+
+const worktreesDir = "worktrees"
+
+const worktreesExclude = "/" + worktreesDir + "/"
+
+type MainWorktreeMissingError struct {
+	Repository string
+}
+
+func (e *MainWorktreeMissingError) Error() string {
+	return config.Text("remote.main_worktree_missing", e.Repository)
+}
+
+func MainWorktree(ctx context.Context, dir string) (string, error) {
+	listing, err := gitCommand(ctx, dir, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", err
+	}
+	main, bare := "", false
+	for field := range strings.SplitSeq(listing, "\x00") {
+		if field == "" {
+			break
+		}
+		if path, ok := strings.CutPrefix(field, "worktree "); ok {
+			main = path
+		}
+		if field == "bare" {
+			bare = true
+		}
+	}
+	if main == "" || !filepath.IsAbs(main) {
+		return "", errors.New(config.Text("remote.main_worktree_unknown", dir))
+	}
+	if bare {
+		return "", &MainWorktreeMissingError{Repository: main}
+	}
+	return filepath.Clean(main), nil
+}
+
+func projectWorktreePath(main, task string, generation uint64) string {
+	return filepath.Join(main, worktreesDir, task, fmt.Sprintf("g%d", generation))
+}
+
+func legacyWorktreePath(root, task string, generation uint64) string {
+	return filepath.Join(root, worktreesDir, task, fmt.Sprintf("g%d", generation))
+}
+
+func projectWorktreeMain(path, task string, generation uint64) (string, bool) {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return "", false
+	}
+	taskDir := filepath.Dir(clean)
+	dir := filepath.Dir(taskDir)
+	if filepath.Base(clean) != fmt.Sprintf("g%d", generation) || filepath.Base(taskDir) != task || filepath.Base(dir) != worktreesDir {
+		return "", false
+	}
+	main := filepath.Dir(dir)
+	if main == dir {
+		return "", false
+	}
+	return main, true
+}
+
+func prepareProjectWorktreeDir(ctx context.Context, main, path string) error {
+	rel, err := filepath.Rel(main, path)
+	if err != nil {
+		return err
+	}
+	rel = filepath.ToSlash(rel)
+
+	for _, level := range []string{filepath.Join(main, worktreesDir), filepath.Dir(path)} {
+		if _, err := fs.DirectoryExists(main, level); err != nil {
+			return errors.New(config.Text("remote.worktrees_path_refused", level, err.Error()))
+		}
+	}
+	ignored, err := gitIgnores(ctx, main, rel)
+	if err != nil {
+		return err
+	}
+	if !ignored {
+		exclude, err := gitCommand(ctx, main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(exclude) {
+			return errors.New(config.Text("remote.worktrees_exclude_unknown", main))
+		}
+		if err := fs.EnsureInheritedDirectoryPath(filepath.Dir(exclude)); err != nil {
+			return err
+		}
+		if err := fs.AppendUniqueLine(volumeRoot(exclude), exclude, worktreesExclude); err != nil {
+			return err
+		}
+		ignored, err = gitIgnores(ctx, main, rel)
+		if err != nil {
+			return err
+		}
+		if !ignored {
+			return errors.New(config.Text("remote.worktrees_not_ignored", filepath.Join(main, worktreesDir), exclude))
+		}
+	}
+	return fs.EnsureInheritedDirectoryPath(filepath.Dir(path))
+}
+
+func gitIgnores(ctx context.Context, main, rel string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, GitCommandTimeout)
+	defer cancel()
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	result, err := probe.CaptureWithEnvDirLimit(ctx, "git", gitArgs(runtime.GOOS, []string{"check-ignore", "-q", "--no-index", "--", rel}), env, main, 1<<20)
+	if err != nil {
+		return false, newGitTransportError(err)
+	}
+	switch result.Code {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	}
+	return false, newGitError(result.Stderr)
+}
+
+func volumeRoot(path string) string {
+	return filepath.VolumeName(path) + string(filepath.Separator)
 }

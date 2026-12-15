@@ -17,6 +17,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/process"
 )
 
 const (
@@ -42,94 +43,33 @@ func defaultDeliveryStatsGitExec(ctx context.Context, cwd string, env []string, 
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	cmdCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd := exec.CommandContext(cmdCtx, path, args...)
-	cmd.Dir = cwd
-	cmd.Env = env
-	cmd.WaitDelay = deliveryStatsWaitDelay
-	if len(stdin) > 0 {
-		cmd.Stdin = bytes.NewReader(stdin)
+	res, err := process.RunBounded(ctx, process.BoundedCommand{
+		Dir:         cwd,
+		Name:        path,
+		Args:        args,
+		Env:         env,
+		Stdin:       stdin,
+		StdoutLimit: deliveryStatsStdoutLimit,
+		StderrLimit: deliveryStatsStderrLimit,
+		WaitDelay:   deliveryStatsWaitDelay,
+	})
+	if errors.Is(err, process.ErrBoundedOutputLimit) {
+		return res.Stdout, res.Stderr, 0, errDeliveryStatsOutputLimit
 	}
-	stdout := &deliveryStatsLimitedBuffer{limit: deliveryStatsStdoutLimit, cancel: cancel}
-	stderr := &deliveryStatsLimitedBuffer{limit: deliveryStatsStderrLimit, cancel: cancel}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	runErr := cmd.Run()
-	if stdout.overflowed || stderr.overflowed {
-		return stdout.Bytes(), stderr.Bytes(), 0, errDeliveryStatsOutputLimit
+	if errors.Is(err, process.ErrBoundedTimeout) {
+		return res.Stdout, res.Stderr, 0, errDeliveryStatsTimeout
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return stdout.Bytes(), stderr.Bytes(), 0, errDeliveryStatsTimeout
+	if err != nil {
+		return res.Stdout, res.Stderr, 0, err
 	}
-	if runErr == nil {
-		return stdout.Bytes(), stderr.Bytes(), 0, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(runErr, &exitErr) {
-		return stdout.Bytes(), stderr.Bytes(), exitErr.ExitCode(), nil
-	}
-	return stdout.Bytes(), stderr.Bytes(), 0, runErr
+	return res.Stdout, res.Stderr, res.ExitCode, nil
 }
-
-type deliveryStatsLimitedBuffer struct {
-	limit      int64
-	buffer     bytes.Buffer
-	overflowed bool
-	cancel     context.CancelFunc
-}
-
-func (b *deliveryStatsLimitedBuffer) Write(data []byte) (int, error) {
-	remaining := b.limit - int64(b.buffer.Len())
-	if remaining <= 0 {
-		b.overflowed = true
-		b.cancel()
-		return 0, errDeliveryStatsOutputLimit
-	}
-	if int64(len(data)) > remaining {
-		written, err := b.buffer.Write(data[:remaining])
-		if err != nil {
-			return written, err
-		}
-		b.overflowed = true
-		b.cancel()
-		return written, errDeliveryStatsOutputLimit
-	}
-	return b.buffer.Write(data)
-}
-
-func (b *deliveryStatsLimitedBuffer) Bytes() []byte { return b.buffer.Bytes() }
 
 func deliveryStatsGitEnv(extra ...string) []string {
-	override := make(map[string]bool, len(extra)+8)
-	for _, key := range []string{
-		"GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_ATTR_NOSYSTEM",
-		"LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE",
-	} {
-		override[key] = true
-	}
-	for _, kv := range extra {
-		key, _, _ := strings.Cut(kv, "=")
-		override[strings.ToUpper(key)] = true
-	}
-	base := os.Environ()
-	env := make([]string, 0, len(base)+8+len(extra))
-	for _, kv := range base {
-		key, _, _ := strings.Cut(kv, "=")
-		if override[strings.ToUpper(key)] {
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env,
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_NO_LAZY_FETCH=1",
-		"GIT_ATTR_NOSYSTEM=1",
-		"LC_ALL=C",
-		"LANG=C",
-	)
-	return append(env, extra...)
+	args := make([]string, 0, 1+len(extra))
+	args = append(args, "GIT_ATTR_NOSYSTEM=1")
+	args = append(args, extra...)
+	return process.GitDeterministicEnv(os.Environ(), args...)
 }
 
 func isFullCommitSHA(s string) bool {
@@ -208,7 +148,6 @@ func parseNumstatZ(data []byte) ([]numstatEntry, error) {
 			if i+2 >= len(tokens) {
 				return nil, errors.New("truncated rename record in git diff --numstat -z output")
 			}
-			// Rename/copy records carry two NUL-terminated paths: old then new.
 			path = string(tokens[i+2])
 			i += 2
 			if path == "" {
@@ -335,11 +274,11 @@ func measureDeliveryStats(ctx context.Context, cwd, base, target string) (board.
 	return stats, nil
 }
 
-func attachPlanDeliveryStats(ctx context.Context, cwd string, p *board.ReviewPlan, supported bool) {
+func attachBatchDeliveryStats(ctx context.Context, cwd, rangeBase string, batches []*board.ReviewPlanBatch, supported bool) {
 	hasGit := false
-	for i := range p.Batches {
-		p.Batches[i].DeliveryStats = nil
-		if board.ReviewNeedsGit(p.Batches[i]) {
+	for _, batch := range batches {
+		batch.DeliveryStats = nil
+		if board.ReviewNeedsGit(*batch) {
 			hasGit = true
 		}
 	}
@@ -352,44 +291,39 @@ func attachPlanDeliveryStats(ctx context.Context, cwd string, p *board.ReviewPla
 	}
 	measureCtx, cancel := context.WithTimeout(ctx, deliveryStatsBudget)
 	defer cancel()
-	rangeBase := p.Batches[0].Base
-	for i := range p.Batches {
-		if !board.ReviewNeedsGit(p.Batches[i]) {
+	for _, batch := range batches {
+		if !board.ReviewNeedsGit(*batch) {
 			continue
 		}
-		stats, err := measureDeliveryStats(measureCtx, cwd, rangeBase, p.Batches[i].TargetCommit)
+		stats, err := measureDeliveryStats(measureCtx, cwd, rangeBase, batch.TargetCommit)
 		if err != nil {
-			command.Notify(deliveryStatsNoticeCode, config.Text("review.delivery_stats_unmeasured", p.Batches[i].BatchID, err.Error()))
+			command.Notify(deliveryStatsNoticeCode, config.Text("review.delivery_stats_unmeasured", batch.BatchID, err.Error()))
 			continue
 		}
-		p.Batches[i].DeliveryStats = &stats
+		batch.DeliveryStats = &stats
 	}
+}
+
+func attachPlanDeliveryStats(ctx context.Context, cwd string, p *board.ReviewPlan, supported bool) {
+	if len(p.Batches) == 0 {
+		return
+	}
+	batches := make([]*board.ReviewPlanBatch, len(p.Batches))
+	for i := range p.Batches {
+		batches[i] = &p.Batches[i]
+	}
+	attachBatchDeliveryStats(ctx, cwd, p.Batches[0].Base, batches, supported)
 }
 
 func attachExtensionDeliveryStats(ctx context.Context, cwd string, plan board.ReviewPlan, x *board.ReviewPlanExtension, supported bool) {
 	if x.Batch == nil {
 		return
 	}
-	x.Batch.DeliveryStats = nil
-	if !board.ReviewNeedsGit(*x.Batch) {
-		return
-	}
-	if !supported {
-		command.Notify(deliveryStatsNoticeCode, config.Text("review.delivery_stats_server_old"))
-		return
-	}
-	measureCtx, cancel := context.WithTimeout(ctx, deliveryStatsBudget)
-	defer cancel()
 	rangeBase := ""
 	if len(plan.Batches) > 0 {
 		rangeBase = plan.Batches[0].Base
 	}
-	stats, err := measureDeliveryStats(measureCtx, cwd, rangeBase, x.Batch.TargetCommit)
-	if err != nil {
-		command.Notify(deliveryStatsNoticeCode, config.Text("review.delivery_stats_unmeasured", x.Batch.BatchID, err.Error()))
-		return
-	}
-	x.Batch.DeliveryStats = &stats
+	attachBatchDeliveryStats(ctx, cwd, rangeBase, []*board.ReviewPlanBatch{x.Batch}, supported)
 }
 
 func readPlanArchiveJSON(path string, value *board.ReviewPlan) error {
@@ -400,9 +334,6 @@ func readExtensionArchiveJSON(path string, value *board.ReviewPlanExtension) err
 	return readArchiveJSONWithoutDeliveryStats(path, false, value)
 }
 
-// readArchiveJSONWithoutDeliveryStats strips any caller-supplied delivery_stats
-// before strict decoding so malformed input values are replaced by client
-// measurement instead of failing JSON unmarshaling.
 func readArchiveJSONWithoutDeliveryStats(path string, isPlan bool, value any) error {
 	if !filepath.IsAbs(path) {
 		return archiveError("absolute JSON file path required")
@@ -411,9 +342,6 @@ func readArchiveJSONWithoutDeliveryStats(path string, isPlan bool, value any) er
 	if err != nil {
 		return err
 	}
-	// Preserve duplicate-key rejection on the original file before decoding
-	// into map[string]any, which would otherwise fold duplicate keys such as
-	// repeated "seal" fields.
 	if err := board.ValidateUniqueReviewJSON(data); err != nil {
 		return err
 	}

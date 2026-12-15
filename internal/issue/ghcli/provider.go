@@ -1,6 +1,7 @@
 package ghcli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/url"
@@ -12,8 +13,6 @@ import (
 	"github.com/dualface/kander/v2/internal/issue"
 )
 
-// Environment variables GitHub CLI itself defines; Kander reads them but never
-// writes, clears, or echoes their values.
 const (
 	EnvRepo            = "GH_REPO"
 	EnvHost            = "GH_HOST"
@@ -25,7 +24,6 @@ const (
 
 var environmentTokenNames = []string{EnvToken, EnvGitHubToken, EnvEnterpriseToken, EnvEnterpriseGit}
 
-// Options configures a Provider. Zero values select production defaults.
 type Options struct {
 	Gh          CommandRunner
 	Git         CommandRunner
@@ -35,53 +33,40 @@ type Options struct {
 	StderrLimit int64
 }
 
-// Provider resolves canonical repository identity through the GitHub CLI.
 type Provider struct {
 	gh  CommandRunner
 	git CommandRunner
 	env func(string) string
 }
 
-// NewProvider builds a provider with the production process boundary unless a
-// caller injects its own runners.
 func NewProvider(options Options) *Provider {
-	timeout := options.Timeout
-	if timeout <= 0 {
+	timeout := cmp.Or(options.Timeout, DefaultTimeout)
+	if timeout < 0 {
 		timeout = DefaultTimeout
 	}
-	stdoutLimit := options.StdoutLimit
-	if stdoutLimit <= 0 {
+	stdoutLimit := cmp.Or(options.StdoutLimit, DefaultStdoutLimit)
+	if stdoutLimit < 0 {
 		stdoutLimit = DefaultStdoutLimit
 	}
-	stderrLimit := options.StderrLimit
-	if stderrLimit <= 0 {
+	stderrLimit := cmp.Or(options.StderrLimit, DefaultStderrLimit)
+	if stderrLimit < 0 {
 		stderrLimit = DefaultStderrLimit
 	}
-	gh := options.Gh
-	if gh == nil {
-		gh = &ExecRunner{
-			Program:     "gh",
-			MissingKind: issue.ErrorCLIUnavailable,
-			Timeout:     timeout,
-			StdoutLimit: stdoutLimit,
-			StderrLimit: stderrLimit,
+	runner := func(custom CommandRunner, program string, missing issue.ErrorKind) CommandRunner {
+		if custom != nil {
+			return custom
 		}
-	}
-	git := options.Git
-	if git == nil {
-		git = &ExecRunner{
-			Program:     "git",
-			MissingKind: issue.ErrorGitUnavailable,
-			Timeout:     timeout,
-			StdoutLimit: stdoutLimit,
-			StderrLimit: stderrLimit,
-		}
+		return &ExecRunner{Program: program, MissingKind: missing, Timeout: timeout, StdoutLimit: stdoutLimit, StderrLimit: stderrLimit}
 	}
 	env := options.Env
 	if env == nil {
 		env = os.Getenv
 	}
-	return &Provider{gh: gh, git: git, env: env}
+	return &Provider{
+		gh:  runner(options.Gh, "gh", issue.ErrorCLIUnavailable),
+		git: runner(options.Git, "git", issue.ErrorGitUnavailable),
+		env: env,
+	}
 }
 
 type remoteCandidate struct {
@@ -89,10 +74,6 @@ type remoteCandidate struct {
 	Ref  issue.RepositoryRef
 }
 
-// ResolveRepository returns the canonical repository identity for an explicit
-// [HOST/]OWNER/REPO reference or for the current Git worktree. Multiple
-// distinct candidates are never guessed: the caller must pass an explicit
-// reference or resolve the default remote with `gh repo set-default`.
 func (p *Provider) ResolveRepository(ctx context.Context, directory string, explicit string) (issue.Repository, error) {
 	dir, err := validatedDirectory(directory)
 	if err != nil {
@@ -105,14 +86,8 @@ func (p *Provider) ResolveRepository(ctx context.Context, directory string, expl
 	return p.confirm(ctx, dir, ref, remote)
 }
 
-// selectReference applies the deterministic precedence: explicit argument,
-// GH_REPO environment override, `remote.<name>.gh-resolved` default, then the
-// only remote that looks like a repository.
 func (p *Provider) selectReference(ctx context.Context, dir, explicit string) (issue.RepositoryRef, string, error) {
-	value := strings.TrimSpace(explicit)
-	if value == "" {
-		value = strings.TrimSpace(p.env(EnvRepo))
-	}
+	value := cmp.Or(strings.TrimSpace(explicit), strings.TrimSpace(p.env(EnvRepo)))
 	if value != "" {
 		ref, err := issue.ParseRepositoryRef(value)
 		if err != nil {
@@ -167,18 +142,11 @@ func (p *Provider) selectReference(ctx context.Context, dir, explicit string) (i
 	}
 	labels := make([]string, 0, len(distinct))
 	for _, candidate := range distinct {
-		label := candidate.Ref.String() + " (" + candidate.Name + ")"
-		labels = append(labels, label)
+		labels = append(labels, candidate.Ref.String()+" ("+candidate.Name+")")
 	}
 	return issue.RepositoryRef{}, "", &issue.Error{Kind: issue.ErrorAmbiguousRemotes, Op: "remote", Candidates: labels}
 }
 
-// remoteCandidates reads the configured remotes through `git config --local`
-// with a direct argv array. `--local` both restricts the answer to this
-// worktree and turns "not a Git worktree" into a distinct failure, while an
-// empty repository configuration still exits zero. A remote that cannot be
-// used is returned as its structured refusal (embedded credentials, or a host
-// with an explicit port) instead of being treated as absent.
 func (p *Provider) remoteCandidates(ctx context.Context, dir string) ([]remoteCandidate, []*issue.Error, string, error) {
 	stdout, stderr, err := p.git.Run(ctx, dir, []string{"config", "--local", "--list"}, DefaultStdoutLimit)
 	if err != nil {
@@ -195,9 +163,6 @@ func (p *Provider) remoteCandidates(ctx context.Context, dir string) ([]remoteCa
 	resolved := map[string]string{}
 	for _, line := range strings.Split(string(stdout), "\n") {
 		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			continue
-		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || !strings.HasPrefix(key, "remote.") {
 			continue
@@ -214,11 +179,9 @@ func (p *Provider) remoteCandidates(ctx context.Context, dir string) ([]remoteCa
 			}
 			urls[name] = append(urls[name], value)
 		case strings.HasSuffix(rest, ".gh-resolved"):
-			name := strings.TrimSuffix(rest, ".gh-resolved")
-			if name == "" {
-				continue
+			if name := strings.TrimSuffix(rest, ".gh-resolved"); name != "" {
+				resolved[name] = strings.TrimSpace(value)
 			}
-			resolved[name] = strings.TrimSpace(value)
 		}
 	}
 	defaultRemote := ""
@@ -237,19 +200,14 @@ func (p *Provider) remoteCandidates(ctx context.Context, dir string) ([]remoteCa
 				blocked = append(blocked, refusedRemote(parseErr, name))
 				continue
 			}
-			if !ok {
-				continue
+			if ok {
+				candidates = append(candidates, remoteCandidate{Name: issue.Sanitize(name), Ref: ref})
 			}
-			// The remote name is attacker-controlled configuration that reaches
-			// error labels and the `remote:` line, so it is sanitized here.
-			candidates = append(candidates, remoteCandidate{Name: issue.Sanitize(name), Ref: ref})
 		}
 	}
 	return candidates, blocked, defaultRemote, nil
 }
 
-// refusedRemote keeps a refused remote's own category and names the remote in
-// the sanitized detail.
 func refusedRemote(err error, name string) *issue.Error {
 	structured, ok := err.(*issue.Error)
 	if !ok {
@@ -268,18 +226,12 @@ type repositoryView struct {
 	IsPrivate     *bool  `json:"isPrivate"`
 }
 
-// confirm asks GitHub CLI for the canonical identity of the selected
-// repository and validates the response against the requested reference.
 func (p *Provider) confirm(ctx context.Context, dir string, ref issue.RepositoryRef, remote string) (issue.Repository, error) {
 	reference := ref.String()
 	if reference == "" {
 		return issue.Repository{}, issue.NewError(issue.ErrorInvalidReference, "repo", "empty reference")
 	}
-	stdout, stderr, err := p.gh.Run(
-		ctx, dir,
-		[]string{"repo", "view", reference, "--json", "nameWithOwner,url,isPrivate"},
-		DefaultStdoutLimit,
-	)
+	stdout, stderr, err := p.gh.Run(ctx, dir, []string{"repo", "view", reference, "--json", "nameWithOwner,url,isPrivate"}, DefaultStdoutLimit)
 	if err != nil {
 		if issue.KindOf(err) == issue.ErrorCommandFailed {
 			return issue.Repository{}, classifyRepositoryFailure(stderr, err, ref)
@@ -297,56 +249,48 @@ func (p *Provider) confirm(ctx context.Context, dir string, ref issue.Repository
 }
 
 func buildRepository(view repositoryView, ref issue.RepositoryRef, remote string) (issue.Repository, error) {
+	bad := func(op, detail string) (issue.Repository, error) {
+		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, op, detail)
+	}
 	parts := strings.Split(view.NameWithOwner, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "decode", "missing nameWithOwner")
+		return bad("decode", "missing nameWithOwner")
 	}
 	if view.IsPrivate == nil {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "decode", "missing isPrivate")
+		return bad("decode", "missing isPrivate")
 	}
 	parsed, err := url.Parse(view.URL)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "decode", "invalid url")
+		return bad("decode", "invalid url")
 	}
 	host, err := issue.NormalizeHost(parsed.Host)
 	if err != nil {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "decode", "invalid url host")
+		return bad("decode", "invalid url host")
 	}
 	pathParts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
 	if len(pathParts) != 2 {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "decode", "url does not name a repository")
+		return bad("decode", "url does not name a repository")
 	}
 	owner, name := parts[0], parts[1]
 	if !strings.EqualFold(pathParts[0], owner) || !strings.EqualFold(pathParts[1], name) {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "decode", "url does not match nameWithOwner")
+		return bad("decode", "url does not match nameWithOwner")
 	}
 	if _, err := issue.ParseRepositoryRef(host + "/" + owner + "/" + name); err != nil {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "decode", "invalid canonical identity")
+		return bad("decode", "invalid canonical identity")
 	}
 	if ref.Host != "" && !strings.EqualFold(host, ref.Host) {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "confirm", "host does not match the request")
+		return bad("confirm", "host does not match the request")
 	}
 	if !strings.EqualFold(owner, ref.Owner) || !strings.EqualFold(name, ref.Name) {
-		return issue.Repository{}, issue.NewError(issue.ErrorInvalidResponse, "confirm", "repository does not match the request")
+		return bad("confirm", "repository does not match the request")
 	}
-	return issue.Repository{
-		Host:    host,
-		Owner:   owner,
-		Name:    name,
-		URL:     view.URL,
-		Private: *view.IsPrivate,
-		Remote:  remote,
-	}, nil
+	return issue.Repository{Host: host, Owner: owner, Name: name, URL: view.URL, Private: *view.IsPrivate, Remote: remote}, nil
 }
 
-// classifyRepositoryFailure maps a gh failure to a stable category. Only the
-// sanitized first meaningful line is kept as the detail.
 func classifyRepositoryFailure(stderr []byte, err error, ref issue.RepositoryRef) *issue.Error {
 	return classifyFailure(stderr, err, ref.Host, ref.String())
 }
 
-// classifyFailure is the shared category mapping for every gh interaction. The
-// caller supplies the host and the detail to show for an HTTP 404.
 func classifyFailure(stderr []byte, err error, host string, notFoundDetail string) *issue.Error {
 	detail := issue.Sanitize(string(stderr))
 	if detail == "" {
@@ -367,9 +311,8 @@ func classifyFailure(stderr []byte, err error, host string, notFoundDetail strin
 		return failed(issue.ErrorSSORequired)
 	case strings.Contains(lowered, "rate limit") || strings.Contains(lowered, "retry-after"):
 		return failed(issue.ErrorRateLimited)
-	case strings.Contains(lowered, "not logged in") || strings.Contains(lowered, "gh auth login"):
-		return failed(issue.ErrorUnauthenticated)
-	case strings.Contains(lowered, "http 401") || strings.Contains(lowered, "authentication"):
+	case strings.Contains(lowered, "not logged in") || strings.Contains(lowered, "gh auth login") ||
+		strings.Contains(lowered, "http 401") || strings.Contains(lowered, "authentication"):
 		return failed(issue.ErrorUnauthenticated)
 	case strings.Contains(lowered, "http 403") || strings.Contains(lowered, "resource not accessible") || strings.Contains(lowered, "forbidden"):
 		return failed(issue.ErrorUnauthorized)
