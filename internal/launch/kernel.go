@@ -2,12 +2,11 @@ package launch
 
 import (
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/statemachine/clientadoption"
 	control "github.com/dualface/kander/v2/internal/statemachine/clientlaunchcontrol"
 	receipt "github.com/dualface/kander/v2/internal/statemachine/clientlaunchreceipt"
 )
 
-// Project under the ActionJournal lock. Issue triage shares the pre-claim
-// allocator and calls its prepared state "starting".
 func launchSnapshot(a remote.LocalAction) receipt.State {
 	if a.Kind != "task-launch" && a.Phase == "starting" {
 		a.Phase = "prepared"
@@ -15,8 +14,6 @@ func launchSnapshot(a remote.LocalAction) receipt.State {
 	return a.LaunchReceipt()
 }
 
-// Stage a copy so that a refused transition changes neither the live journal
-// nor its backing file. The caller may add payload fields before saving.
 func nextLaunchReceipt(j *remote.ActionJournal, event receipt.Event) (remote.LocalAction, error) {
 	s := launchSnapshot(j.Value)
 	if !j.LockHeld() || (j.Value.AgentCommand != "" && s.Command == receipt.CommandUnset) || (j.Value.AllocationState != "" && s.Allocation == receipt.AllocationNone) {
@@ -41,8 +38,6 @@ func saveLaunchTransition(j *remote.ActionJournal, event receipt.Event, durable 
 	return j.Save()
 }
 
-// Recovery never uses the live starter's cleanup verdict. A saved pending
-// marker, phase and address are checked together under the journal lock.
 func restartLaunchDecision(j *remote.ActionJournal) (bool, error) {
 	s := launchSnapshot(j.Value)
 	p := control.Params{}
@@ -80,4 +75,25 @@ func liveLaunchCleanup(f *LaunchFailure) bool {
 		Cleanup: f.Verdict == verdictCleanup, KnownDelivery: !f.DeliveryUnknown, Closed: f.CloseError == "",
 	}, p)
 	return ok && next.Result == control.ResultCleanup
+}
+
+type adoptionProtocol struct{ clientadoption.State }
+
+func newAdoptionProtocol() adoptionProtocol {
+	return adoptionProtocol{clientadoption.Initial(clientadoption.Params{})}
+}
+
+var stepAdoption = clientadoption.Step
+
+func (p *adoptionProtocol) advance(event clientadoption.Event) bool {
+	next, ok := stepAdoption(p.State, event, clientadoption.Params{})
+	if ok {
+		p.State = next
+	}
+	return ok
+}
+
+func adoptionAllows(event clientadoption.Event) bool {
+	_, ok := clientadoption.Step(clientadoption.Initial(clientadoption.Params{}), event, clientadoption.Params{})
+	return ok
 }

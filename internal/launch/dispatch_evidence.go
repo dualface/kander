@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
+	"github.com/dualface/kander/v2/internal/liveness"
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
@@ -30,25 +32,49 @@ func readDispatchEvidence(path string) (board.DispatchEvidence, error) {
 	return evidence, err
 }
 
-// verifyDispatchIntegration verifies an integration into the mainline branch,
-// the target of a card with no target field.
+func observedDispatchExit(ctx context.Context, s board.Snapshot, dispatchID string) (board.WrapUpExitEvidence, error) {
+	start := time.Now()
+	observed := DispatchObservation(ctx, s)
+	if err := ctx.Err(); err != nil {
+		return board.WrapUpExitEvidence{}, err
+	}
+	if board.MetadataFrom(s.Text, board.FieldSession) == "" || !observed.ValidFor(s.Entry, s.Text) || observed.Status != liveness.Stopped || observed.ObservedAt.Before(start) || observed.ObservedAt.After(time.Now()) || time.Since(observed.ObservedAt) > 30*time.Second {
+		return board.WrapUpExitEvidence{}, launchError("launch.dispatch_recovery_unproven", dispatchID, observed.Detail)
+	}
+	return board.WrapUpExitEvidence{Outcome: "stopped", CardRevision: s.Revision, Session: observed.Identity.Session, Window: observed.Identity.Window, Owner: observed.Identity.Owner, StartedAt: observed.Identity.StartedAt, ObservedAt: observed.ObservedAt}, nil
+}
+
+func verifyDispatchRebase(ctx context.Context, g board.DispatchIntegration) error {
+	diff := func(base, target string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", "-C", g.CWD, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--full-index", "--no-renames", base, target, "--")
+		raw, err := cmd.Output()
+		if err != nil {
+			return "", launchError("board.dispatch_evidence_invalid", "rebase diff: "+err.Error())
+		}
+		return remote.NormalizePatch(string(raw)), nil
+	}
+	before, err := diff(g.ReviewBase, g.ReviewTarget)
+	if err != nil {
+		return err
+	}
+	after, err := diff(g.RebasedBase, g.SourceCommit)
+	if err != nil {
+		return err
+	}
+	if before != after {
+		return launchError("board.dispatch_evidence_invalid", "rebased delivery does not preserve the reviewed patch")
+	}
+	return nil
+}
+
 func verifyDispatchIntegration(ctx context.Context, g board.DispatchIntegration) error {
 	return verifyIntegrationTarget(ctx, g, "")
 }
 
-// verifyIntegrationTarget verifies an integration into the branch a card
-// targets: its target field, or the mainline branch when target is empty. It
-// proves only the one ref the evidence names; the other side of a local and
-// origin pair may not exist, as in a local-only integration. This path has
-// no service session, so the mainline branch is that of the checkout.
 func verifyIntegrationTarget(ctx context.Context, g board.DispatchIntegration, target string) error {
 	return checkIntegrationTarget(ctx, g, target, nil, false)
 }
 
-// The candidate contains the observed tip before publication. Afterwards,
-// the observed tip must contain the candidate. The review mapping is shared.
-// snapshot is the branch snapshot of the card or its group; with one the
-// mainline branch is that of the snapshot, not of the checkout.
 func checkIntegrationTarget(ctx context.Context, g board.DispatchIntegration, target string, snapshot *api.BranchSnapshot, beforePublication bool) error {
 	if !filepath.IsAbs(g.CWD) {
 		return launchError("board.dispatch_evidence_invalid", "integration CWD or target ref")
@@ -58,8 +84,6 @@ func checkIntegrationTarget(ctx context.Context, g board.DispatchIntegration, ta
 		return err
 	}
 	if target != "" {
-		// `main` only advances from `develop` in main-develop mode, so a card may
-		// not name it as a target there.
 		if target == "main" && branch == "develop" {
 			return launchError("board.dispatch_evidence_invalid", "integration CWD or target ref")
 		}
@@ -84,8 +108,6 @@ func checkIntegrationTarget(ctx context.Context, g board.DispatchIntegration, ta
 		}
 		return strings.TrimSpace(string(data)), nil
 	}
-	// A card's own target is read as the exact ref path, so a same-named ref in
-	// another namespace cannot stand in for a missing one.
 	resolve := func() (string, error) {
 		if target == "" {
 			return git("rev-parse", "--verify", g.TargetRef+"^{commit}")
@@ -134,11 +156,6 @@ func checkIntegrationTarget(ctx context.Context, g board.DispatchIntegration, ta
 	return nil
 }
 
-// verifyPortableWrapUpTarget binds a distributed receipt to the integration
-// target of the card: the declared target, or without one the mainline branch
-// of the branch snapshot of the card or its group, as in
-// checkIntegrationTarget. A card with neither, claimed before snapshots, lets
-// the receipt supply the target as before.
 func verifyPortableWrapUpTarget(cwd, target, ref string, snapshot *api.BranchSnapshot) error {
 	if target == "" {
 		if snapshot != nil && ref != "refs/heads/"+config.MainlineBranchFor(snapshot.BranchMode) {
@@ -161,17 +178,8 @@ func verifyPortableWrapUpTarget(cwd, target, ref string, snapshot *api.BranchSna
 	return nil
 }
 
-// portableTargetNeedsSnapshot reports whether verifyPortableWrapUpTarget
-// uses the branch snapshot for target: a card without a declared target
-// integrates into the mainline branch of its snapshot, and main is refused as
-// the target of a main-develop card or group. Callers look the branch
-// snapshot up only then.
 func portableTargetNeedsSnapshot(target string) bool { return target == "" || target == "main" }
 
-// integrationMainline is the mainline branch an integration is checked
-// against: that of the branch snapshot of the card or its group, or without
-// one the git.branch_mode in force for the checkout that holds the
-// integration, not for the directory this process runs in.
 func integrationMainline(cwd string, snapshot *api.BranchSnapshot) (string, error) {
 	if snapshot != nil {
 		return config.MainlineBranchFor(snapshot.BranchMode), nil
@@ -193,7 +201,6 @@ type WrapUpRequest struct {
 	ReclaimDecision  string               `json:"reclaim_decision,omitempty"`
 }
 
-// NewDispatchCommand builds kander dispatch, the durable dispatch protocol against the server.
 func NewDispatchCommand() *cobra.Command {
 	var decision string
 	run := func(action string) func(*cobra.Command, []string) error {

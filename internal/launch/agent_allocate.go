@@ -32,6 +32,23 @@ func resolveHelperProgram(l sessionLaunch, rawCmd0 string) (*process.AgentProgra
 	return resolveAgent(rawCmd0), nil
 }
 
+func invokeHelperCommand(ctx context.Context, l sessionLaunch, execProgram *process.AgentProgram, rawArgs []string, values, extraEnv map[string]string, outputLimit int64) (probe.Result, error) {
+	expandedArgs := config.ExpandHelperArgs(rawArgs, values)
+	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *execProgram, expandedArgs)
+	if err != nil {
+		return probe.Result{}, err
+	}
+	agentBin := execProgram.Path
+	if l.Program != nil && l.Program.Path != "" {
+		agentBin = l.Program.Path
+	}
+	inv.Env = mergeEnvLayer(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
+	if len(extraEnv) > 0 {
+		inv.Env = mergeEnvLayer(inv.Env, extraEnv)
+	}
+	return probe.CaptureWithEnvDirLimit(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env), l.CWD, outputLimit)
+}
+
 func allocateAgentSession(l sessionLaunch) (string, error) {
 	alloc := l.Definition.Allocate
 	program, err := resolveHelperProgram(l, alloc.Command[0])
@@ -42,26 +59,16 @@ func allocateAgentSession(l sessionLaunch) (string, error) {
 		return "", agentNotInPathError(alloc.Command[0])
 	}
 	def := l.agentDef()
-	expandedArgs := config.ExpandHelperArgs(alloc.Command[1:], map[string]string{
+	ctx, cancel := context.WithTimeout(context.Background(), l.budget(alloc.Timeout()))
+	defer cancel()
+	result, err := invokeHelperCommand(ctx, l, program, alloc.Command[1:], map[string]string{
 		"cwd":     l.CWD,
 		"task_id": l.TaskID,
 		"model":   l.Model,
 		"effort":  l.Effort,
 		"agent":   l.agentName(),
 		"def_dir": def.DefinitionDir,
-	})
-	inv, err := launchInvocation(LaunchPlan{Launcher: direct.Foreground}, *program, expandedArgs)
-	if err != nil {
-		return "", err
-	}
-	agentBin := program.Path
-	if l.Program != nil && l.Program.Path != "" {
-		agentBin = l.Program.Path
-	}
-	inv.Env = mergeEnvLayer(inv.Env, helperContextEnv(l.agentName(), agentBin, l.CWD, l.TaskID, l.kindValue()))
-	ctx, cancel := context.WithTimeout(context.Background(), l.budget(alloc.Timeout()))
-	defer cancel()
-	result, err := probe.CaptureWithEnvDirLimit(ctx, inv.Argv[0], inv.Argv[1:], envSlice(inv.Env), l.CWD, allocateOutputLimit)
+	}, nil, allocateOutputLimit)
 	if err != nil {
 		return "", err
 	}

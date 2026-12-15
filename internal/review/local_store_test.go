@@ -4,29 +4,8 @@ import (
 	"github.com/dualface/kander/v2/internal/board"
 )
 
-// reviewStore keeps the execution engine independent of board location. Remote
-// stores retain only private runtime output on the execution host; all formal
-// inputs, originals and producer records belong to the service.
-type reviewStore interface {
-	Root() string
-	Lock(string) (func() error, error)
-	Lookup(string) (board.ReviewRun, bool, error)
-	Run(string) (board.ReviewRun, error)
-	Batch(string) (board.ReviewBatch, error)
-	Snapshot(string) (board.Snapshot, error)
-	Prepare(board.ReviewInput, map[string]string, *board.ReviewAdvance, map[string][]byte, string) (board.ReviewRun, bool, error)
-	Staging(string) (string, error)
-	Update(board.ReviewRun) error
-	Artifact(string, string, []byte) error
-	Finalize(board.ReviewRun, []byte) (board.ReviewRun, error)
-	Publish(string) (board.ReviewRun, map[string]error, error)
-	Original(string, string) ([]byte, error)
-	Input(string, string) ([]byte, error)
-	Incremental(string) ([]byte, error)
-	Remaining([]string) ([]string, error)
-	Complete(string) error
-	NeedsInterpretation(string) (bool, error)
-	Compacted(string) (bool, error)
+func init() {
+	defaultReviewStore = func(root string) reviewStore { return localReviewStore{root: root} }
 }
 
 type localReviewStore struct{ root string }
@@ -81,14 +60,6 @@ func (s localReviewStore) Complete(id string) error {
 func (s localReviewStore) NeedsInterpretation(id string) (bool, error) {
 	return board.ReviewNeedsInterpretation(s.root, id)
 }
-
 func (s localReviewStore) Compacted(id string) (bool, error) {
 	return board.ReviewRunCompacted(s.root, id)
-}
-
-func selectedReviewStore(root string, stores []reviewStore) reviewStore {
-	if len(stores) > 0 && stores[0] != nil {
-		return stores[0]
-	}
-	return localReviewStore{root: root}
 }

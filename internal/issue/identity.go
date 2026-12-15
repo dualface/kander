@@ -1,17 +1,8 @@
-// Package issue holds the provider-neutral repository identity, the repository
-// resolution interface, and the structured errors of Kander's GitHub issue
-// integration.
-//
-// Identity, reference validation, issue queries, and the structured errors
-// depend on neither board, launch, nor TUI, so those layers never bind to
-// GitHub CLI concepts. Concrete providers such as internal/issue/ghcli
-// implement the resolution interface on top of this contract. The one
-// exception is the atomic issue import, which (as AGENTS.md records) depends
-// one way on internal/board; provider-neutral code must never import it back.
 package issue
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -20,8 +11,6 @@ const (
 	maxSegmentLen = 100
 )
 
-// Repository is the canonical identity of one remote repository as confirmed by
-// the provider. Owner and Name keep the provider's canonical spelling.
 type Repository struct {
 	Host    string
 	Owner   string
@@ -31,15 +20,12 @@ type Repository struct {
 	Remote  string
 }
 
-// RepositoryRef is a validated [HOST/]OWNER/REPO reference before a provider
-// confirms it. Host is empty when the reference relies on the provider default.
 type RepositoryRef struct {
 	Host  string
 	Owner string
 	Name  string
 }
 
-// String returns [HOST/]OWNER/REPO, omitting the host when it is absent.
 func (r RepositoryRef) String() string {
 	if r.Host == "" {
 		return r.Owner + "/" + r.Name
@@ -47,7 +33,40 @@ func (r RepositoryRef) String() string {
 	return r.Host + "/" + r.Owner + "/" + r.Name
 }
 
-// ParseRepositoryRef validates an explicit [HOST/]OWNER/REPO reference.
+func (r Repository) Validate() error {
+	host, err := NormalizeHost(r.Host)
+	if err != nil || host != r.Host {
+		return NewError(ErrorInvalidReference, "host", Sanitize(r.Host))
+	}
+	if err := validateOwner(r.Owner); err != nil {
+		return NewError(ErrorInvalidReference, "owner", Sanitize(r.Owner))
+	}
+	if err := validateRepositoryName(r.Name); err != nil {
+		return NewError(ErrorInvalidReference, "repository", Sanitize(r.Name))
+	}
+	parsed, err := url.Parse(r.URL)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Host == "" {
+		return NewError(ErrorInvalidResponse, "url", Sanitize(r.URL))
+	}
+	if !strings.EqualFold(parsed.Host, r.Host) {
+		return NewError(ErrorInvalidResponse, "url", Sanitize(r.URL))
+	}
+	if strings.Trim(parsed.Path, "/") != r.Owner+"/"+r.Name {
+		return NewError(ErrorInvalidResponse, "url", Sanitize(r.URL))
+	}
+	return nil
+}
+
+func (r Repository) IssueURL(number int) (string, error) {
+	if err := r.Validate(); err != nil {
+		return "", err
+	}
+	if number <= 0 {
+		return "", NewError(ErrorInvalidQuery, "number", strconv.Itoa(number))
+	}
+	return "https://" + r.Host + "/" + r.Owner + "/" + r.Name + "/issues/" + strconv.Itoa(number), nil
+}
+
 func ParseRepositoryRef(value string) (RepositoryRef, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -82,10 +101,6 @@ func ParseRepositoryRef(value string) (RepositoryRef, error) {
 	return ref, nil
 }
 
-// ParseRemoteURL interprets one Git remote URL. It reports ok=false for values
-// that cannot name a repository (local paths, file URLs, unexpected shapes) and
-// returns an ErrorInsecureRemote error when the URL embeds credentials. Both
-// the HTTPS and the SSH forms of a GitHub Enterprise host are accepted.
 func ParseRemoteURL(raw string) (RepositoryRef, bool, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" || !printableASCII(value) {
@@ -109,11 +124,8 @@ func ParseRemoteURL(raw string) (RepositoryRef, bool, error) {
 				return RepositoryRef{}, false, NewError(ErrorInsecureRemote, "remote", "")
 			}
 		}
-		// parsed.Host keeps an explicit port so it can be refused instead of
-		// being silently dropped.
 		return refFromHostPath(parsed.Host, parsed.Path)
 	}
-	// SCP-like syntax: [user@]host:owner/repo.git
 	if at := strings.Index(value, "@"); at > 0 {
 		user := value[:at]
 		rest := value[at+1:]
@@ -154,10 +166,6 @@ func refFromHostPath(host, path string) (RepositoryRef, bool, error) {
 	return RepositoryRef{Host: normalizedHost, Owner: segments[0], Name: name}, true, nil
 }
 
-// NormalizeHost validates one hostname and lowercases it. A host with an
-// explicit port is refused as ErrorUnsupportedHost instead of being accepted
-// here and dropped later: `gh` cannot address such a host consistently, so the
-// contract never half-accepts one.
 func NormalizeHost(host string) (string, error) {
 	value := strings.ToLower(strings.TrimSpace(host))
 	if value == "" || len(value) > maxHostLength {
@@ -167,15 +175,12 @@ func NormalizeHost(host string) (string, error) {
 		return "", NewError(ErrorInvalidReference, "host", "")
 	}
 	if index := strings.LastIndex(value, ":"); index >= 0 {
-		// A host written as host:port is refused instead of being accepted
-		// here and silently dropped later; any other colon usage (an IPv6
-		// literal, for example) is not a host Kander accepts.
 		if digitsOnly(value[index+1:]) {
 			return "", NewError(ErrorUnsupportedHost, "host", Sanitize(value))
 		}
 		return "", NewError(ErrorInvalidReference, "host", "")
 	}
-	for _, label := range strings.Split(value, ".") {
+	for label := range strings.SplitSeq(value, ".") {
 		if label == "" || len(label) > 63 {
 			return "", NewError(ErrorInvalidReference, "host", "")
 		}
@@ -191,8 +196,6 @@ func NormalizeHost(host string) (string, error) {
 	return value, nil
 }
 
-// referenceHostError keeps an unsupported-host refusal distinct and reports
-// every other host problem as an invalid reference.
 func referenceHostError(err error, reference string) *Error {
 	if structured, ok := err.(*Error); ok && structured.Kind == ErrorUnsupportedHost {
 		return structured

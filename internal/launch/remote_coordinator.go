@@ -11,37 +11,37 @@ import (
 	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/remote"
+	"github.com/dualface/kander/v2/internal/review"
 )
 
-// ensureRemoteWorker is remote.EnsureWorkerChecked; tests replace it so no
-// worker process starts. Only the entrances that print a notice use it
-// directly; the others go through startRemoteWorker.
 var ensureRemoteWorker = remote.EnsureWorkerChecked
 
-// startRemoteWorker makes sure a worker runs and drops the version notice, for
-// the callers whose command already compared the versions or that show none.
 func startRemoteWorker(home string) error {
 	_, err := ensureRemoteWorker(home)
 	return err
 }
 
-// runRemoteCoordinator runs a coordinator subcommand through the service.
-// parent carries the cancellation of the command; the deadlines come from
-// coordinatorTimeout and, for reconcile, from the deadlines of its phases.
-func runRemoteCoordinator(parent context.Context, cfg *config.Config, args []string) int {
-	ctx, cancel := context.WithTimeout(parent, coordinatorTimeout)
-	defer cancel()
+func openRemoteOperation(ctx context.Context, cfg *config.Config) (context.Context, *remote.Session, string, func(), error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return fail(err)
+		return ctx, nil, "", func() {}, err
 	}
 	session, err := remote.Open(ctx, cfg, cwd)
 	if err != nil {
+		return ctx, nil, "", func() {}, err
+	}
+	operationCtx, finish := session.OperationContext(ctx)
+	return operationCtx, session, cwd, finish, nil
+}
+
+func runRemoteCoordinator(parent context.Context, cfg *config.Config, args []string) int {
+	ctx, cancel := context.WithTimeout(parent, coordinatorTimeout)
+	defer cancel()
+	ctx, session, cwd, finishOperation, err := openRemoteOperation(ctx, cfg)
+	if err != nil {
 		return fail(err)
 	}
-	operationCtx, finishOperation := session.OperationContext(ctx)
 	defer finishOperation()
-	ctx = operationCtx
 	if args[0] == "show" {
 		view, err := session.Project.Group(ctx, args[1])
 		if err != nil {
@@ -50,10 +50,7 @@ func runRemoteCoordinator(parent context.Context, cfg *config.Config, args []str
 		if view.Checkpoint == nil {
 			return fail(errors.New(config.Text("remote.coordinator_checkpoint_missing")))
 		}
-		if code := command.Object(coordinatorShowResult{CoordinatorCheckpoint: *view.Checkpoint, BranchSnapshot: groupSnapshot(view)}); code != 0 {
-			return code
-		}
-		return 0
+		return command.Object(coordinatorShowResult{CoordinatorCheckpoint: *view.Checkpoint, BranchSnapshot: groupSnapshot(view)})
 	}
 	data, err := os.ReadFile(args[1])
 	if err != nil {
@@ -123,15 +120,9 @@ func runRemoteCoordinator(parent context.Context, cfg *config.Config, args []str
 		command.Notify("coordinator_release_final", config.Text("remote.coordinator_release_final", value.Claim.ExecutionID, request.GroupID, value.Claim.Generation))
 		return 0
 	}
-	if code := command.Object(checkpoint); code != 0 {
-		return code
-	}
-	return 0
+	return command.Object(checkpoint)
 }
 
-// coordinatorShowResult is what kander coordinator show prints: the
-// checkpoint, and the branch snapshot of the group when its group lease has
-// one. The snapshot names the mainline branch the group delivers to.
 type coordinatorShowResult struct {
 	board.CoordinatorCheckpoint
 	BranchSnapshot *api.BranchSnapshot `json:"branch_snapshot,omitempty"`
@@ -142,4 +133,49 @@ func groupSnapshot(view api.GroupView) *api.BranchSnapshot {
 		return nil
 	}
 	return view.Claim.BranchSnapshot
+}
+
+func verifyRemoteCoordinatorGitFacts(ctx context.Context, s *remote.Session, cwd string, facts board.CoordinatorGitFacts) error {
+	if d := facts.Delivery; d != nil {
+		task, err := s.Project.Show(ctx, d.TaskID)
+		if err != nil {
+			return err
+		}
+		if task.Claim == nil || !api.ClaimStands(task.Claim.Status) || task.Delivery == nil || task.Delivery.Purpose == "baseline" || task.Delivery.Commit != d.Commit || task.Delivery.Generation != task.Claim.Generation || task.Delivery.ExecutionID != task.Claim.ExecutionID || board.MetadataFrom(task.Text, board.FieldTaskBranch) != d.Branch {
+			return launchError("board.coordinator_conflict", "delivery differs from the service execution")
+		}
+		_, err = s.FetchDelivery(ctx, cwd, d.TaskID, d.Commit)
+		return err
+	}
+	var snapshot *api.BranchSnapshot
+	if portableTargetNeedsSnapshot(facts.IntegrationTarget) {
+		task, err := s.Project.Show(ctx, facts.Integration.TaskID)
+		if err != nil {
+			return err
+		}
+		if snapshot, err = branchSnapshotOf(ctx, s, task); err != nil {
+			return err
+		}
+	}
+	if err := verifyPortableWrapUpTarget(cwd, facts.IntegrationTarget, facts.Integration.TargetRef, snapshot); err != nil {
+		return err
+	}
+	witness, err := s.VerifyWrapUpIntegrationWitness(ctx, cwd, facts.Integration)
+	if err != nil {
+		return err
+	}
+	for _, closure := range facts.Closures {
+		if err := review.VerifyClosedReviewGit(ctx, cwd, closure); err != nil {
+			return err
+		}
+	}
+	return s.RecheckWrapUpTarget(ctx, cwd, witness)
+}
+
+func coordinatorGitCheck(facts board.CoordinatorGitFacts, err error) api.CoordinatorGitCheck {
+	check := api.CoordinatorGitCheck{Facts: facts}
+	if err != nil {
+		check.Error = remote.ServerText(err)
+	}
+	return check
 }

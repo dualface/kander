@@ -20,10 +20,6 @@ type sessionRename struct {
 	config.RenameDelivery
 }
 
-// resolveSessionRename returns the rename policy of an agent. Without a
-// rename_delivery object the startup dialogs of baseline pane delivery still
-// apply. A ready rule, of either object, plays no part in readiness: see
-// renameObservable.
 func resolveSessionRename(agent config.AgentDefinition, blocked []config.PromptBlocked) sessionRename {
 	if agent.RenameCommand == "" {
 		return sessionRename{}
@@ -35,12 +31,6 @@ func resolveSessionRename(agent config.AgentDefinition, blocked []config.PromptB
 	return sessionRename{command: agent.RenameCommand, RenameDelivery: policy}
 }
 
-// renameObservable reports whether the terminal tells when the agent can take
-// input: a program status report or the agent state of a recognized agent.
-// The composer text is no evidence, because an agent fills an empty composer
-// with placeholder suggestions that change from session to session. Without
-// such a terminal the session is not renamed and the prompt stays in argv; a
-// program status terminal counts only for an agent that reports.
 func (plan LaunchPlan) renameObservable() bool {
 	caps := plan.capabilities()
 	if caps.ProgramStatus {
@@ -83,12 +73,8 @@ type renameProbe struct {
 	outcome  LaunchOutcome
 	blocked  []blockedRule
 	complete *regexp.Regexp
-	// echo matches the rename command, wrapped or not, at the end of the
-	// rows above an acknowledgement.
-	echo *regexp.Regexp
-	// wrapped reports a literal acknowledgement, whose matches are compared
-	// without soft wraps; a regex: acknowledgement is compared as matched.
-	wrapped bool
+	echo     *regexp.Regexp
+	wrapped  bool
 }
 
 func newRenameProbe(plan LaunchPlan, outcome LaunchOutcome, name string) (renameProbe, error) {
@@ -163,8 +149,6 @@ func renameAgentSession(plan LaunchPlan, outcome LaunchOutcome, label string) er
 	}
 	if plan.renameMovesPrompt() {
 		plan.diagnostics.at(phaseRenameWait)
-		// The rename may outlast its confirmation window. Keep the prompt
-		// withheld until the pane is ready and no rename draft remains.
 		old := probe.acknowledgements(before, command)
 		_, err := probe.waitReady(true, func(view string) bool {
 			clean, _ := probe.cleanRenameScreen(before, view, command, sent, old)
@@ -185,30 +169,30 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	deadline := nowFn().Add(timeout)
 	var output string
 	var blocked *blockedRule
-	for deadline.After(nowFn()) && ctx.Err() == nil {
-		if err := p.plan.interruption(); err != nil {
-			return "", err
-		}
-		observationCtx, observationCancel := commandContext(deadline)
-		if observationCtx.Err() != nil {
-			observationCancel()
-			break
-		}
+	readyView := ""
+	found := false
+	err := pollLaunchLoop(p.plan, deadline, ctx, true, func(observationCtx context.Context) (bool, error) {
 		view, ready, blocker, ok := p.observe(observationCtx)
-		observationCancel()
-		if ok {
-			output, blocked = view, blocker
-			if blocked != nil && !waitBlocked {
-				break
-			}
-			screenClean := clean == nil || clean(view)
-			if ready && screenClean && ctx.Err() == nil && deadline.After(nowFn()) {
-				return view, nil
-			}
+		if !ok {
+			return false, nil
 		}
-		if !pauseRename(ctx, deadline) {
-			break
+		output, blocked = view, blocker
+		if blocked != nil && !waitBlocked {
+			return true, nil
 		}
+		screenClean := clean == nil || clean(view)
+		if ready && screenClean && ctx.Err() == nil && deadline.After(nowFn()) {
+			readyView = view
+			found = true
+			return true, nil
+		}
+		return false, nil
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		return readyView, nil
 	}
 	if blocked != nil {
 		return "", blocked.err(trimNL(output))
@@ -216,11 +200,6 @@ func (p renameProbe) waitReady(waitBlocked bool, clean func(string) bool) (strin
 	return "", launchPaneError("launch.pane_ready_timeout", trimNL(output))
 }
 
-// A delivery error can leave the command in the composer (for example, tmux
-// types the text and then sends Enter). Never append the task prompt to that
-// draft. A new acknowledgement can explain an adjacent echo of the executed
-// command, but it cannot make the rest of the screen safe on its own. Only the
-// interrupted hook of the plan, checked in every round, returns an error.
 func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed, clean bool, output string, blocked *blockedRule, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), renameCompletionBudget)
 	defer cancel()
@@ -232,31 +211,28 @@ func (p renameProbe) waitComplete(command, before string, sent bool) (confirmed,
 	if sent {
 		oldAcknowledgements = p.acknowledgements(before, command)
 	}
-	for deadline.After(nowFn()) && ctx.Err() == nil {
-		if err := p.plan.interruption(); err != nil {
-			return false, false, output, blocked, err
-		}
+	err = pollLaunchLoop(p.plan, deadline, ctx, false, func(stepCtx context.Context) (bool, error) {
 		clean = false
-		if view, ready, blocker, ok := p.observe(ctx); ok {
+		if view, ready, blocker, ok := p.observe(stepCtx); ok {
 			output, blocked = view, blocker
 			p.plan.diagnostics.draft(renameDraftVisible(before, view, command))
 			if ready && ctx.Err() == nil && deadline.After(nowFn()) {
 				var fresh bool
 				clean, fresh = p.cleanRenameScreen(before, view, command, sent, oldAcknowledgements)
 				if clean && (!sent || p.complete == nil || fresh) {
-					return sent, true, output, nil, nil
+					confirmed, clean, blocked = sent, true, nil
+					return true, nil
 				}
 			}
 		}
-		if !pauseRename(ctx, deadline) {
-			break
-		}
+		return false, nil
+	}, nil)
+	if err != nil {
+		return false, false, output, blocked, err
 	}
-	return false, clean, output, blocked, nil
+	return confirmed, clean, output, blocked, nil
 }
 
-// Only a successful send can explain a visible command as the echo next to
-// a new acknowledgement. Use the same draft rule during and after confirmation.
 func (p renameProbe) cleanRenameScreen(before, view, command string, sent bool, old []renameAcknowledgement) (bool, bool) {
 	fresh := false
 	if sent && p.complete != nil {
@@ -291,8 +267,6 @@ func (p renameProbe) acknowledgements(view, command string) []renameAcknowledgem
 		if content == "" {
 			continue
 		}
-		// A regular expression may include the preceding line break. Locate
-		// the acknowledgement by its content, not by that delimiter.
 		start := bounds[1] - len(content)
 		line := strings.LastIndexByte(view[:start], '\n') + 1
 		ack := renameAcknowledgement{
@@ -308,11 +282,6 @@ func (p renameProbe) acknowledgements(view, command string) []renameAcknowledgem
 	return result
 }
 
-// echoStart returns the start of the rows that echo the command right above
-// the acknowledgement row at line, or line when there is no echo. The rows
-// before the command on its first row may hold a prompt mark. A narrow pane
-// wraps the echo over several rows, at most one row per character of the
-// command, so only that many rows are searched.
 func (p renameProbe) echoStart(view string, line int, command string) int {
 	if line == 0 || p.echo == nil {
 		return line
@@ -331,10 +300,6 @@ func (p renameProbe) echoStart(view string, line int, command string) int {
 	return strings.LastIndexByte(view[:from+bounds[0]], '\n') + 1
 }
 
-// A stationary acknowledgement cannot distinguish an adjacent draft from an
-// echo. When a pair follows retained screen lines, the older acknowledgement
-// may have scrolled out or moved to an earlier row in the retained region.
-// At most one echo is excluded from the draft check.
 func newRenameAcknowledgement(before, after string, old, current []renameAcknowledgement) (renameAcknowledgement, bool) {
 	if len(current) == 0 {
 		return renameAcknowledgement{}, false
@@ -383,9 +348,6 @@ func newRenameAcknowledgement(before, after string, old, current []renameAcknowl
 	return result, result.text != ""
 }
 
-// Match the longest nonblank suffix of the old viewport against the start of
-// the new one. Require lines to leave the top and new lines to enter the
-// bottom. Normalize line endings only for this comparison, not screen rules.
 func renameScrollOverlap(before, after string) (dropped, retained int) {
 	lines := func(view string) []string {
 		return strings.Split(strings.TrimRight(strings.ReplaceAll(view, "\r\n", "\n"), "\n"), "\n")
@@ -415,10 +377,6 @@ func renameDraftVisible(before, current, command string) bool {
 	return false
 }
 
-// Compare command-bearing lines with the pre-send view so unchanged help
-// text or history is not mistaken for a draft. An exact old echo also binds
-// the next line, which distinguishes an echo that scrolled away from an
-// identical command now visible in the composer.
 func renameCommandLines(output, word, command string) map[[2]string]int {
 	lines := strings.Split(output, "\n")
 	found := make(map[[2]string]int)
@@ -453,8 +411,6 @@ func (p renameProbe) observe(ctx context.Context) (view string, ready bool, bloc
 			return output, false, &p.blocked[i], true
 		}
 	}
-	// A read may consume the observation's remaining budget. Do not start
-	// the facts command with the already expired context it leaves behind.
 	var facts terminal.PaneFacts
 	err = ctx.Err()
 	if err == nil {
@@ -466,22 +422,9 @@ func (p renameProbe) observe(ctx context.Context) (view string, ready bool, bloc
 	return output, ready, nil, true
 }
 
-// reportsRenamedAgent reports whether the pane names the agent of this
-// launch: by the OSC 7501 app on a program status terminal, otherwise by the
-// agent name the terminal recognized, which for a custom agent name is its
-// dialect.
 func (plan LaunchPlan) reportsRenamedAgent(facts terminal.PaneFacts) bool {
 	if plan.capabilities().ProgramStatus {
 		return plan.programStatusApp != "" && facts.AgentApp == plan.programStatusApp
 	}
 	return facts.Agent != "" && facts.Agent == plan.agent
-}
-
-func pauseRename(ctx context.Context, deadline time.Time) bool {
-	remaining := deadline.Sub(nowFn())
-	if ctx.Err() != nil || remaining <= 0 {
-		return false
-	}
-	sleepFn(min(notifyPollInterval, remaining))
-	return true
 }
