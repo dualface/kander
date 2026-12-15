@@ -4,11 +4,95 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
 )
+
+// agentConfigRoot resolves the global config directory of one embedded agent:
+// the scope config's agents.<name>.config_dir first, then the environment
+// variables the agent itself reads, then the embedded default below the home
+// directory. relocated reports that the result did not come from that default,
+// so callers cannot trust the home directory as the anchor of its path chain.
+func agentConfigRoot(agent string, paths config.InstallPaths) (root string, relocated bool, err error) {
+	spec, ok := config.RulesSpec(agent)
+	if !ok {
+		return "", false, nil
+	}
+	configured, err := config.ScopeAgentConfigDir(paths, agent)
+	if err != nil {
+		return "", false, err
+	}
+	if configured != "" {
+		root, err := config.ExpandConfigDir(configured)
+		return root, true, err
+	}
+	configEnv := spec.LegacyConfigEnv
+	configHome := spec.LegacyConfigHome
+	if configHome == "" {
+		configHome = spec.ConfigHome
+		configEnv = spec.ConfigEnv
+	}
+	for _, env := range configEnv {
+		value := os.Getenv(env.Name)
+		if value == "" || (env.AbsoluteOnly && !filepath.IsAbs(value)) {
+			continue
+		}
+		root, err := config.ExpandConfigDir(value)
+		if err != nil {
+			return "", false, err
+		}
+		return filepath.Join(root, filepath.FromSlash(env.Join)), true, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false, fmt.Errorf("%s", config.Text("config.cannot_resolve_home_directory"))
+	}
+	return filepath.Join(home, filepath.FromSlash(configHome)), false, nil
+}
+
+// globalAgentTarget maps an embedded home-relative target, which always lives
+// below the agent's immutable built-in default config directory, onto the
+// resolved config directory, so the rules file and the extension move together.
+func globalAgentTarget(agent, relative string, paths config.InstallPaths) (string, error) {
+	spec, _ := config.RulesSpec(agent)
+	root, _, err := agentConfigRoot(agent, paths)
+	if err != nil || root == "" {
+		return "", err
+	}
+	configHome := spec.LegacyConfigHome
+	if configHome == "" {
+		configHome = spec.ConfigHome
+	}
+	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(relative, configHome+"/"))), nil
+}
+
+const (
+	// piGlobalExtensionRelative is the home-relative path of the pi rules extension
+	// earlier Kander releases installed; globalAgentTarget maps it onto pi's resolved
+	// config directory (PI_CODING_AGENT_DIR or agents.pi.config_dir).
+	piGlobalExtensionRelative = ".pi/agent/extensions/kander-rules.ts"
+	// piProjectExtensionRelative is the project-relative path of the pi rules extension
+	// retired project installs wrote.
+	piProjectExtensionRelative = ".pi/extensions/kander-rules.ts"
+)
+
+// previousExtensionHashes lists SHA-256 digests of the pi rules-extension
+// payloads shipped by earlier Kander releases, in the order they shipped.
+// Legacy cleanup and uninstall remove only files matching a released digest;
+// locally edited files stay untouched and are reported.
+var previousExtensionHashes = []string{
+	// kander-extension-version 1: resolved a project .kander/rules/ before the global root.
+	"c5c09cbbc002632ca2ebfde1f24e9601505c199d9462803446a431d7ba352222",
+	// kander-extension-version 2: final embedded pi rules extension before Kander stopped writing agent directories.
+	"22ef440b91d7af4e064743bdf01576e7e47e6d9e9a4562936cd60c23d9054ff6",
+}
+
+func isPreviousExtensionVersion(digest string) bool {
+	return slices.Contains(previousExtensionHashes, digest)
+}
 
 // ExtensionStatus reports what InspectExtension found at the retired pi
 // rules-extension target.
@@ -40,8 +124,11 @@ func piExtensionTarget(paths config.InstallPaths) (string, error) {
 // or other reparse point: every existing component between the base directory
 // and the target file is checked.
 func rejectReparseChain(base, target string) error {
+	if !within(target, base) {
+		return fmt.Errorf("%s", config.Text("install.rules_target_symlink_escapes_project", target))
+	}
 	rel, err := filepath.Rel(base, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+	if err != nil {
 		return fmt.Errorf("%s", config.Text("install.rules_target_symlink_escapes_project", target))
 	}
 	current := base

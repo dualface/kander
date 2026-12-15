@@ -2,17 +2,22 @@ package install
 
 import (
 	"cmp"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/dualface/kander/v2/internal/config"
 	kfs "github.com/dualface/kander/v2/internal/fs"
+	"github.com/dualface/kander/v2/internal/process"
 	"github.com/dualface/kander/v2/rules"
 )
 
@@ -143,9 +148,17 @@ func planPiExtensionRemoval(paths config.InstallPaths) (UninstallItem, bool) {
 	}
 }
 
-// planRulesDirRemoval plans deleting the rule files and state files Kander installs into the
-// rules directory; every other entry stays and is reported. Symlinks are never followed.
-func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
+// sortDirsDeepestFirst orders directories by descending path-separator depth so a parent is
+// only tried after its children are gone.
+func sortDirsDeepestFirst(dirs []string) {
+	slices.SortStableFunc(dirs, func(a, b string) int {
+		return cmp.Compare(strings.Count(b, string(os.PathSeparator)), strings.Count(a, string(os.PathSeparator)))
+	})
+}
+
+// walkManagedDir walks a non-symlink directory without following symlinks, collecting
+// directories for empty-dir pruning and classifying every file entry with classify.
+func walkManagedDir(dir string, classify func(path, rel string, entry fs.DirEntry) UninstallItem) ([]UninstallItem, []string) {
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -155,10 +168,6 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 	}
 	if info.Mode()&os.ModeSymlink != 0 || kfs.IsReparsePoint(dir) || !info.IsDir() {
 		return []UninstallItem{{Action: UninstallKeep, Path: dir, Reason: config.Text("install.target_is_symlink", dir)}}, nil
-	}
-	known := map[string]struct{}{stateFileName: {}, startupStateFileName: {}, globalCleanupFileName: {}, globalCleanupLockName: {}}
-	for _, name := range rules.Names() {
-		known[name] = struct{}{}
 	}
 	var items []UninstallItem
 	dirs := []string{dir}
@@ -178,21 +187,29 @@ func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
 		if err != nil {
 			return err
 		}
-		if _, ok := known[filepath.ToSlash(rel)]; ok && entry.Type().IsRegular() {
-			items = append(items, UninstallItem{Action: UninstallRemove, Path: path, rules: true})
-			return nil
-		}
-		items = append(items, UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_not_kander_file")})
+		items = append(items, classify(path, filepath.ToSlash(rel), entry))
 		return nil
 	})
 	if walkErr != nil {
 		items = append(items, UninstallItem{Action: UninstallKeep, Path: dir, Reason: walkErr.Error()})
 	}
-	// Deepest first, so a parent is only tried after its children are gone.
-	slices.SortFunc(dirs, func(a, b string) int {
-		return cmp.Compare(strings.Count(b, string(os.PathSeparator)), strings.Count(a, string(os.PathSeparator)))
-	})
+	sortDirsDeepestFirst(dirs)
 	return items, dirs
+}
+
+// planRulesDirRemoval plans deleting the rule files and state files Kander installs into the
+// rules directory; every other entry stays and is reported. Symlinks are never followed.
+func planRulesDirRemoval(dir string) ([]UninstallItem, []string) {
+	known := map[string]struct{}{stateFileName: {}, startupStateFileName: {}, globalCleanupFileName: {}, globalCleanupLockName: {}}
+	for _, name := range rules.Names() {
+		known[name] = struct{}{}
+	}
+	return walkManagedDir(dir, func(path, rel string, entry fs.DirEntry) UninstallItem {
+		if _, ok := known[rel]; ok && entry.Type().IsRegular() {
+			return UninstallItem{Action: UninstallRemove, Path: path, rules: true}
+		}
+		return UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_not_kander_file")}
+	})
 }
 
 // errSkillRemoval marks a failed removal of a bundled skill file, which stops the uninstall so
@@ -291,4 +308,126 @@ func removeEmptyDirs(dirs []string) error {
 // joinFailure adds the failure of one path to the failures so far.
 func joinFailure(failed error, path string, err error) error {
 	return errors.Join(failed, fmt.Errorf("%s: %w", path, err))
+}
+
+// The global entry is the kander the user runs from PATH. A direct install copies it into the
+// global bin directory, which uninstall deletes. Homebrew links it from the Cellar, and WinGet and
+// the Microsoft Store install it inside a package: uninstall leaves those to their package manager.
+var (
+	// uninstallPackaged reports a Microsoft Store (MSIX) install.
+	uninstallPackaged = Packaged
+	// uninstallExecutable is the running binary.
+	uninstallExecutable = os.Executable
+	// uninstallVersion runs `<path> version` and returns its first output line.
+	uninstallVersion = probeVersionLine
+	// removeEntry deletes the global entry without following a link.
+	removeEntry = kfs.RemoveNonDirectoryIfExists
+	// startDeferredDelete starts a detached helper that deletes path once process pid exited.
+	startDeferredDelete = startDeferredDeleteHelper
+)
+
+// planBinaryRemoval plans the global entry: deleted when it is a kander binary the installer
+// copied, skipped with the package manager's uninstall when Homebrew, WinGet, or the Microsoft
+// Store owns it, and kept with the reason otherwise.
+func planBinaryRemoval(paths config.InstallPaths) []UninstallItem {
+	if uninstallPackaged() {
+		exe, _ := uninstallExecutable()
+		return []UninstallItem{{Action: UninstallSkip, Path: exe, Reason: config.Text("install.uninstall_binary_msix")}}
+	}
+	entry := filepath.Join(paths.BinDir, binaryName())
+	var items []UninstallItem
+	keep := func(reason string) {
+		items = append(items, UninstallItem{Action: UninstallKeep, Path: entry, Reason: reason})
+	}
+	// The Homebrew kander counts wherever its prefix is, also off PATH.
+	var brew, brewResolved string
+	if found, ok := lookupBrewKander(); ok {
+		brew, brewResolved = found.Link, found.Resolved
+	}
+	info, err := os.Lstat(entry)
+	switch {
+	case os.IsNotExist(err):
+	case err != nil:
+		keep(err.Error())
+	case info.Mode()&os.ModeSymlink != 0:
+		if resolved, err := filepath.EvalSymlinks(entry); err == nil && isBrewManaged(resolved) {
+			brew = entry
+			brewResolved = resolved
+			break
+		}
+		keep(config.Text("install.uninstall_binary_symlink"))
+	case kfs.IsReparsePoint(entry) || !info.Mode().IsRegular():
+		keep(config.Text("install.uninstall_binary_symlink"))
+	default:
+		line, err := uninstallVersion(entry)
+		if err != nil || !strings.HasPrefix(line, "kander ") {
+			keep(config.Text("install.uninstall_binary_not_kander", strings.TrimSpace(line)))
+			break
+		}
+		items = append(items, UninstallItem{Action: UninstallRemove, Path: entry})
+	}
+	if brew != "" {
+		items = append(items, UninstallItem{Action: UninstallSkip, Path: brew, Reason: config.Text("install.uninstall_binary_brew", BrewFormulaName(brewResolved))})
+	}
+	if winget, ok := FindWingetKander(); ok {
+		items = append(items, UninstallItem{Action: UninstallSkip, Path: winget.Exe, Reason: config.Text("install.uninstall_binary_winget", WingetUninstallCommand(winget.PackageID))})
+	}
+	return items
+}
+
+// removeBinary deletes the global entry. Windows refuses to delete a running executable: the
+// entry is then renamed to <name>.old in its directory, and a detached helper deletes that file
+// after this process exited. The renamed file is returned as an outcome: removed by the helper,
+// or kept with the reason when the helper cannot start (the next install deletes it).
+func removeBinary(item UninstallItem, out io.Writer) (*UninstallItem, error) {
+	anchor, err := fileAnchor(item.Path)
+	if err != nil {
+		return nil, err
+	}
+	observeUninstallWrite(item.Path)
+	_, err = removeEntry(anchor, item.Path)
+	if err == nil {
+		fmt.Fprintln(out, config.Text("install.uninstall_removed", item.Path))
+		return nil, nil
+	}
+	if !asideOnBusy() || !fileIsBusy(err) {
+		return nil, err
+	}
+	aside, renameErr := moveBusyAside(anchor, item.Path, observeUninstallWrite)
+	if renameErr != nil {
+		return nil, errors.Join(err, renameErr)
+	}
+	if err := startDeferredDelete(aside, os.Getpid()); err != nil {
+		reason := config.Text("install.uninstall_binary_left", item.Path, aside, err)
+		fmt.Fprintln(out, reason)
+		return &UninstallItem{Action: UninstallKeep, Path: aside, Reason: reason}, nil
+	}
+	reason := config.Text("install.uninstall_binary_deferred", item.Path, aside)
+	fmt.Fprintln(out, reason)
+	return &UninstallItem{Action: UninstallRemove, Path: aside, Reason: reason}, nil
+}
+
+// startDeferredDeleteHelper starts a hidden, detached PowerShell that waits for process pid to
+// exit and then deletes path. The script is passed encoded, so no path needs shell quoting. It
+// is used on Windows only, where a running executable cannot be deleted.
+func startDeferredDeleteHelper(path string, pid int) error {
+	quoted := "'" + strings.ReplaceAll(path, "'", "''") + "'"
+	script := "Wait-Process -Id " + strconv.Itoa(pid) + " -ErrorAction SilentlyContinue; " +
+		"Remove-Item -LiteralPath " + quoted + " -Force -ErrorAction SilentlyContinue"
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShell(script))
+	process.Detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// encodePowerShell encodes a script for -EncodedCommand: base64 of its UTF-16LE bytes.
+func encodePowerShell(script string) string {
+	units := utf16.Encode([]rune(script))
+	data := make([]byte, 0, 2*len(units))
+	for _, u := range units {
+		data = append(data, byte(u), byte(u>>8))
+	}
+	return base64.StdEncoding.EncodeToString(data)
 }

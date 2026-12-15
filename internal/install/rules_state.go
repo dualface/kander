@@ -4,8 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/dualface/kander/v2/internal/config"
 	"github.com/dualface/kander/v2/internal/fs"
@@ -13,6 +16,29 @@ import (
 )
 
 const stateFileName = "kander-rules-state.json"
+
+// previousOfficialHashes are SHA-256 digests of rule files shipped by install.sh /
+// install.ps1 immediately before self-install, the final Chinese originals shipped
+// before the rules became English-only, and official versions replaced by later
+// updates. Doctor distinguishes outdated official copies from local edits with
+// these hashes when kander-rules-state.json is absent.
+var previousOfficialHashes = map[string][]string{
+	"KANDER-AGENTS.md":              {"2b4acbb0278eca67217ec1b8a7c0fc023f425992895b6594435becde4ee16656", "aa3bd6f2c4a48f8fe77262b5c0a60ece0edfcc7eccfa0a91341ef8f84337f235"},
+	"KANDER-BASE-RULES.md":          {"519b5b65e3c147b98185b0374e5c51365e3dfbe19be1d57b73694a78183e4935", "a31cefdcfd6530563354255eb18479045d487fc356757e593518c3c30209ed61", "1537fe76d6c3a59dc2b0c92ad97fade6497ec4630d763d5fa46e5046e297e504"},
+	"KANDER-CODE-RULES.md":          {"3b1f82396e4f646721ef8ae4c57ba98e0caa9731faea8ba42309677e583525b4"},
+	"KANDER-COLLABORATION-RULES.md": {"9a5be4f188c7a5ee5721d074420027c016fc2d4139da18976ebc4c3f8da958fc"},
+	"KANDER-GIT-RULES.md":           {"65b51a2ed0f474d275c43715998a50a08f285c469aaf696c1c6867ec79aeab75"},
+	"KANDER-KANBAN-RULES.md":        {"aa8fe364854ccce3b82494d70cb61e53c7eeb21227a1d326cdecb39e396d5662", "c113e309a00931769400b0016f4df8e2e0d5722a9b6a278db34ec97b8f34aaa9", "74e8271a30f7dfa64ecd1a820ffc70a71d6321687a1b932284ced91d754e1637", "d2f97a71fab9dabd787ec2b1f8f643ab3e453f0551db3140c5621ca55de96a5d"},
+	"KANDER-LOADING-RULES.md":       {"e65cfb500af39e4322585afe8bf5048bd939549080f8b9f5018869b3758ee428"},
+	"KANDER-REPORTING-RULES.md":     {"5743b7f4ae40a2d665ad89e00243f65b8ddaab6b3c20833be8c100922172ac62", "3c7f47254f74e095abacdb759b18fe2807dee83a3ef03c876ea2c4233498a151"},
+	"KANDER-REVIEW-RULES.md":        {"84f31f4dcc2cfc4d44eefe811f60f523c08be3e4d62d85ba303ce54f4d177abf", "9a22020d079d00247ed3cfcf6e2cd2c9ab1894170cdb4e1663896f6781cbe938", "2ff960a64ed466aef5aecb83718ac259b36bdb208f6a750d141ef6e2cc8c8de8", "a5c8fa41578b00dd8fba3f254c6e24b115f57f04238d114eb888f2de14780090", "67c458ce55ace7eede3fef807cf2fefed8d6899861cfc74176375d3533db8176"},
+	"KANDER-TASK-GROUP-RULES.md":    {"dfcacf126b2766018d8010055fc7e9e95b88407c17c47b31299788c85d52b251", "0fbb6ca5a497d23769f5e82dcda08803b91ff18caf00d984536daed693428e12"},
+	"KANDER-TASK-INTAKE-RULES.md":   {"9596d928014a15746a8d088775045674c09b9461e077458d022cbb306a0c002d"},
+}
+
+func isPreviousOfficial(name, digest string) bool {
+	return slices.Contains(previousOfficialHashes[name], digest)
+}
 
 // rulesState stamps the digest of every rule file the installer wrote. Older state files also
 // carried a "language" key from the bilingual era; it is ignored on read and dropped on write.
@@ -316,4 +342,127 @@ func cleanupAgentsEntryLinkIn(dir string) string {
 		}
 	}
 	return ""
+}
+
+// RuleReplacement records one modified rule file ReplaceModifiedRules restored: Backup is
+// the absolute path that now holds the exact pre-replacement content.
+type RuleReplacement struct {
+	Name   string
+	Backup string
+}
+
+// RuleReplaceFailure records one modified rule file that could not be restored. The file
+// and its rules-state stamp are left untouched, so InspectRules still reports it modified.
+type RuleReplaceFailure struct {
+	Name string
+	Err  error
+}
+
+// ModifiedRulesResult reports the per-file outcome of ReplaceModifiedRules.
+type ModifiedRulesResult struct {
+	Replaced []RuleReplacement
+	Failed   []RuleReplaceFailure
+}
+
+// ReplaceModifiedRules backs up every named locally modified rule file and then installs
+// the embedded copy, converging the file's rules-state stamp. Each file is independent: a
+// backup or replace failure is recorded under Failed and the remaining files still run. The
+// stamp file is saved once after the loop, so a save failure is the function error while the
+// per-file results stay returned for diagnosis. Names are processed in the given order.
+func ReplaceModifiedRules(paths config.InstallPaths, names []string) (ModifiedRulesResult, error) {
+	var result ModifiedRulesResult
+	state, err := loadRulesState(paths)
+	if err != nil {
+		return result, err
+	}
+	if err := fs.EnsureInheritedDirectoryPath(paths.RulesDir); err != nil {
+		return result, err
+	}
+	if state.Files == nil {
+		state.Files = map[string]string{}
+	}
+	changed := false
+	for _, name := range names {
+		replacement, fail := replaceModifiedRule(paths, name)
+		if fail != nil {
+			result.Failed = append(result.Failed, *fail)
+			continue
+		}
+		data, err := rules.File(name)
+		if err != nil {
+			result.Failed = append(result.Failed, RuleReplaceFailure{Name: name, Err: err})
+			continue
+		}
+		state.Files[name] = fileHash(data)
+		changed = true
+		result.Replaced = append(result.Replaced, *replacement)
+	}
+	if !changed {
+		return result, nil
+	}
+	return result, saveRulesState(paths, state)
+}
+
+// replaceModifiedRule backs up the installed copy of name and replaces it with the embedded
+// file. The backup must exist before the destination is touched, so a failed backup leaves
+// the local edit in place. A reparse point stays user-managed: the file is not
+// backed up or replaced and the failure names that boundary.
+func replaceModifiedRule(paths config.InstallPaths, name string) (*RuleReplacement, *RuleReplaceFailure) {
+	fail := func(err error) (*RuleReplacement, *RuleReplaceFailure) {
+		return nil, &RuleReplaceFailure{Name: name, Err: err}
+	}
+	data, ok, err := readInstalledRule(paths, name)
+	if err != nil {
+		return fail(err)
+	}
+	if !ok {
+		return fail(fmt.Errorf("%s", config.Text("install.rule_replace_missing", name)))
+	}
+	dest := filepath.Join(paths.RulesDir, filepath.FromSlash(name))
+	if fs.IsReparsePoint(dest) {
+		return fail(fmt.Errorf("%s", config.Text("install.rule_backup_refused_link", name)))
+	}
+	backup, err := uniqueRuleBackupPath(paths.RulesDir, name)
+	if err != nil {
+		return fail(err)
+	}
+	anchor, err := fileAnchor(backup)
+	if err != nil {
+		return fail(err)
+	}
+	// replace=false publishes exclusively: a backup path taken between the uniqueness
+	// check and the write fails instead of overwriting somebody else's file.
+	if err := fs.WriteBytesAtomicInherited(anchor, backup, data, false); err != nil {
+		return fail(err)
+	}
+	embedded, err := rules.File(name)
+	if err != nil {
+		return fail(err)
+	}
+	wrote, err := writeRule(paths, name, embedded)
+	if err != nil {
+		return fail(err)
+	}
+	if !wrote {
+		return fail(fmt.Errorf("%s", config.Text("install.rule_backup_refused_link", name)))
+	}
+	return &RuleReplacement{Name: name, Backup: backup}, nil
+}
+
+// uniqueRuleBackupPath picks a timestamped backup name for name inside dir that no existing
+// entry claims, including earlier backups from the same second.
+func uniqueRuleBackupPath(dir, name string) (string, error) {
+	stamp := time.Now().Format("20060102-150405")
+	base := name + ".backup-" + stamp
+	candidate := filepath.Join(dir, filepath.FromSlash(base))
+	for suffix := 1; ; suffix++ {
+		_, err := os.Lstat(candidate)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return candidate, nil
+			}
+			return "", err
+		}
+		candidate = filepath.Join(dir, filepath.FromSlash(fmt.Sprintf("%s-%d", base, suffix)))
+	}
 }

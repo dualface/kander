@@ -2,6 +2,7 @@ package install
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -23,21 +24,12 @@ func handoffEnviron(base []string, lang string) []string {
 	dropped := []string{EnvPostInstall + "=", config.EnvLangCLI + "=", config.EnvLang + "="}
 	out := make([]string, 0, len(base)+2)
 	for _, e := range base {
-		if hasAnyPrefix(e, dropped) {
+		if slices.ContainsFunc(dropped, func(p string) bool { return strings.HasPrefix(e, p) }) {
 			continue
 		}
 		out = append(out, e)
 	}
 	return append(out, config.EnvLang+"="+lang, EnvPostInstall+"=1")
-}
-
-func hasAnyPrefix(value string, prefixes []string) bool {
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(value, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 // Handoff starts, or replaces the process with, the installed entry as bare kander with

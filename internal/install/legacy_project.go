@@ -2,15 +2,12 @@ package install
 
 import (
 	"bytes"
-	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,9 +91,7 @@ func InspectLegacyProjectInstall(root string) LegacyProjectInstall {
 	}
 	plan.planExtension(root)
 	plan.planExclude(root)
-	slices.SortStableFunc(plan.Dirs, func(a, b string) int {
-		return cmp.Compare(strings.Count(b, string(os.PathSeparator)), strings.Count(a, string(os.PathSeparator)))
-	})
+	sortDirsDeepestFirst(plan.Dirs)
 	return plan
 }
 
@@ -150,42 +145,18 @@ func (l *LegacyProjectInstall) planBinaries(dir string) {
 // planRules plans the rule files whose digest is a released one and Kander's state files of
 // .kander/rules/; every other file stays.
 func (l *LegacyProjectInstall) planRules(dir string) {
-	if l.entries(dir) == nil {
-		return
-	}
 	state := map[string]struct{}{stateFileName: {}, startupStateFileName: {}}
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			l.keep(path, err.Error())
-			return nil
-		}
-		if path == dir {
-			l.Dirs = append(l.Dirs, dir)
-			return nil
-		}
-		if entry.IsDir() {
-			l.Dirs = append(l.Dirs, path)
-			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(rel)
+	items, dirs := walkManagedDir(dir, func(path, name string, entry fs.DirEntry) UninstallItem {
 		if _, ok := state[name]; ok && entry.Type().IsRegular() {
-			l.remove(path)
-			return nil
+			return UninstallItem{Action: UninstallRemove, Path: path}
 		}
 		if entry.Type().IsRegular() && releasedRule(name, path) {
-			l.remove(path)
-			return nil
+			return UninstallItem{Action: UninstallRemove, Path: path}
 		}
-		l.keep(path, config.Text("install.uninstall_not_kander_file"))
-		return nil
+		return UninstallItem{Action: UninstallKeep, Path: path, Reason: config.Text("install.uninstall_not_kander_file")}
 	})
-	if err != nil {
-		l.keep(dir, err.Error())
-	}
+	l.Items = append(l.Items, items...)
+	l.Dirs = append(l.Dirs, dirs...)
 }
 
 // releasedRule reports whether the file at path holds a released version of the rule name.
@@ -398,27 +369,15 @@ func RepairLegacyProjectInstall(plan LegacyProjectInstall) (LegacyProjectRepair,
 	_, changed, err := applyUninstallItems(items, io.Discard)
 	out.Removed = changed
 	failed = errors.Join(failed, err)
-	for _, dir := range plan.Dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) > 0 {
-			continue
-		}
-		anchor, err := fileAnchor(dir)
-		if err == nil {
-			_, err = kfs.RemoveEmptyDirectoryIfExists(anchor, dir)
-		}
-		failed = errors.Join(failed, err)
-	}
+	failed = errors.Join(failed, removeEmptyDirs(plan.Dirs))
 	return out, failed
 }
 
 // confirmKanderBinary runs path with `version` and returns "" when the output starts with
 // "kander ", otherwise the reason to keep it.
 func confirmKanderBinary(path string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), binaryProbeTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "version").Output()
-	if err != nil || !strings.HasPrefix(string(out), "kander ") {
+	line, err := probeVersionLineTimeout(path, binaryProbeTimeout)
+	if err != nil || !strings.HasPrefix(line, "kander ") {
 		return config.Text("projectrules.legacy_binary_unconfirmed")
 	}
 	return ""

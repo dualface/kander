@@ -94,12 +94,7 @@ func canonicalWingetPackage(id string) string {
 // sameDirectory reports whether two paths name one directory: the same file, or equal paths
 // when one does not exist.
 func sameDirectory(left, right string) bool {
-	a, errA := os.Stat(left)
-	b, errB := os.Stat(right)
-	if errA == nil && errB == nil {
-		return os.SameFile(a, b)
-	}
-	return sameFile(left, right)
+	return sameResolvedFile(left, right) || sameFile(left, right)
 }
 
 // FindWingetKander reports the WinGet kander of this host, whatever runs. The running binary

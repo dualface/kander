@@ -11,18 +11,6 @@ import (
 // the same set isPathChar accepts, so a token never swallows surrounding prose.
 var rulesEntryTokenRE = regexp.MustCompile(`[A-Za-z0-9._\-/\\~:]*KANDER-AGENTS\.md`)
 
-// refClass is the classification of one load-command line.
-type refClass int
-
-const (
-	// refInvalid drops the line: the path does not resolve to the current entry.
-	refInvalid refClass = iota
-	// refDuplicate drops the line: an earlier valid load command already stays.
-	refDuplicate
-	// refValid keeps the line and claims the single valid slot.
-	refValid
-)
-
 // CleanRulesReferences removes invalid and duplicate Kander rules load commands from text and
 // returns the result with the number of dropped lines. A load command is invalid when its path
 // does not resolve to entry, such as the retired .kander/rules/KANDER-AGENTS.md of a project
@@ -31,28 +19,41 @@ const (
 // naming a KANDER-AGENTS.md path. Lines inside HTML comments and code fences, and prose
 // mentioning the path among other words, are never touched.
 func CleanRulesReferences(text, entry, baseDir string) (string, int) {
-	removed := 0
 	spellings := entrySpellings(entry, baseDir)
-	lines := strings.Split(text, "\n")
-	live := liveLines(text)
-	drop := make([]bool, len(lines))
 	validKept := false
-	classify := func(token string) refClass {
-		if referenceResolves(token, spellings, entry, baseDir) {
-			if validKept {
-				return refDuplicate
-			}
-			validKept = true
-			return refValid
+	keep := func(token string) bool {
+		if !referenceResolves(token, spellings, entry, baseDir) || validKept {
+			return false
 		}
-		return refInvalid
+		validKept = true
+		return true
 	}
-	apply := func(i int, class refClass) {
-		if class != refValid {
-			drop[i] = true
-			removed++
-		}
+	return filterRulesReferences(text, keep, false)
+}
+
+// RemoveRulesReferences removes every Kander rules load command from text, whatever entry it
+// names, and returns the result with the number of dropped load commands. It recognizes the
+// same forms as CleanRulesReferences and also drops the `## Kander Rules Entry` heading and the
+// blank lines of a block that held nothing else, plus the blank line Kander put before an
+// appended block. Lines inside HTML comments and code fences stay, and comment text sharing a
+// line with a load command is kept on that line.
+func RemoveRulesReferences(text string) (string, int) {
+	return filterRulesReferences(text, func(string) bool { return false }, true)
+}
+
+// filterRulesReferences scans text with scanMarkdownLines and drops every Kander load command
+// rejected by keep. When pruneBlocks is true, empty block lines and separator blank lines are
+// pruned and inline HTML comments sharing a dropped line are preserved.
+func filterRulesReferences(text string, keep func(token string) bool, pruneBlocks bool) (string, int) {
+	trailingNewline := pruneBlocks && strings.HasSuffix(text, "\n")
+	body := text
+	if trailingNewline {
+		body = strings.TrimSuffix(text, "\n")
 	}
+	lines := strings.Split(body, "\n")
+	live, comments, _ := scanMarkdownLines(body)
+	drop := make([]bool, len(lines))
+	removed := 0
 	for i := 0; i < len(lines); i++ {
 		trimmed := strings.TrimSpace(live[i])
 		if trimmed == "" {
@@ -63,48 +64,73 @@ func CleanRulesReferences(text, entry, baseDir string) (string, int) {
 			for end < len(lines) && !strings.HasPrefix(strings.TrimSpace(live[end]), "#") {
 				end++
 			}
-			tokenLines := 0
-			kept := 0
+			tokenLines, kept, other := 0, 0, 0
 			for j := i + 1; j < end; j++ {
-				token, ok := firstEntryToken(live[j])
-				if !ok {
-					continue
-				}
-				tokenLines++
-				class := classify(token)
-				apply(j, class)
-				if class == refValid {
-					kept++
+				if token, ok := firstEntryToken(live[j]); ok {
+					tokenLines++
+					if keep(token) {
+						kept++
+					} else {
+						drop[j] = true
+						removed++
+					}
+				} else if strings.TrimSpace(lines[j]) != "" {
+					other++
 				}
 			}
 			// The heading is part of the load-command block: once every load line in it is
 			// gone, the leftover heading only announces an empty section.
 			if tokenLines > 0 && kept == 0 {
 				drop[i] = true
+				if pruneBlocks && other == 0 {
+					for j := i + 1; j < end; j++ {
+						drop[j] = true
+					}
+				}
 			}
 			i = end - 1
 			continue
 		}
-		token, ok := loadCommandToken(trimmed)
-		if !ok {
-			continue
+		if token, ok := loadCommandToken(trimmed); ok && !keep(token) {
+			drop[i] = true
+			removed++
 		}
-		apply(i, classify(token))
 	}
 	if removed == 0 {
 		return text, 0
 	}
-	var out strings.Builder
-	for i, line := range lines {
-		if drop[i] {
-			continue
-		}
-		out.WriteString(line)
-		if i < len(lines)-1 {
-			out.WriteByte('\n')
+	if pruneBlocks {
+		// An appended block was separated from the content above by one blank line; drop it when
+		// the removed lines ran to the end of the file or up to another blank line.
+		for i := 1; i < len(lines); i++ {
+			if !drop[i] || drop[i-1] || strings.TrimSpace(lines[i-1]) != "" {
+				continue
+			}
+			j := i
+			for j < len(lines) && drop[j] {
+				j++
+			}
+			if j == len(lines) || strings.TrimSpace(lines[j]) == "" {
+				drop[i-1] = true
+			}
 		}
 	}
-	return out.String(), removed
+	keptLines := make([]string, 0, len(lines))
+	for i, line := range lines {
+		switch {
+		case !drop[i]:
+			keptLines = append(keptLines, line)
+		case pruneBlocks && comments[i] != "":
+			// The load command shares its line with comment text the user wrote; only the
+			// command goes.
+			keptLines = append(keptLines, comments[i])
+		}
+	}
+	out := strings.Join(keptLines, "\n")
+	if trailingNewline && len(keptLines) > 0 {
+		out += "\n"
+	}
+	return out, removed
 }
 
 // firstEntryToken extracts the first KANDER-AGENTS.md path token from a line's live text;
@@ -132,6 +158,14 @@ func isEntryPathToken(s string) bool {
 	return true
 }
 
+func isPathChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return strings.IndexByte("._-/\\~:", c) >= 0
+}
+
 // referenceResolves reports whether ref names the current rules entry, by exact accepted
 // spelling or by resolving it on disk relative to the rules file directory.
 func referenceResolves(ref string, spellings map[string]struct{}, entry, baseDir string) bool {
@@ -153,47 +187,54 @@ func referenceResolves(ref string, spellings map[string]struct{}, entry, baseDir
 	return sameResolved(expanded, entry)
 }
 
-// liveLines returns the per-line text with HTML comment spans and code-fence contents
-// blanked out, mirroring stripCommentsAndFences so classification sees exactly the active
-// lines while the original lines stay available for output.
-func liveLines(text string) []string {
+// scanMarkdownLines scans text in one pass over HTML comments and fenced code blocks.
+// live holds per-line active text with comment spans removed and fenced lines blanked out
+// (1:1 indexed with lines); comments holds per-line trimmed HTML comment text; fenced marks
+// every fence opening, body, and closing line so stripCommentsAndFences can omit them without
+// fabricating blank-line paragraph breaks.
+func scanMarkdownLines(text string) (live, comments []string, fenced []bool) {
 	dead := htmlCommentMask(text)
 	lines := strings.Split(text, "\n")
-	live := make([]string, len(lines))
-	pos := 0
-	for i, line := range lines {
-		var b strings.Builder
-		for j := 0; j < len(line); j++ {
-			if pos+j < len(dead) && !dead[pos+j] {
-				b.WriteByte(line[j])
-			}
-		}
-		live[i] = b.String()
-		pos += len(line) + 1
-	}
+	live = make([]string, len(lines))
+	comments = make([]string, len(lines))
+	fenced = make([]bool, len(lines))
 	var fence byte
 	inFence := false
 	fenceLen := 0
-	for i, line := range live {
-		stripped := strings.TrimLeft(line, " \t")
+	pos := 0
+	for i, line := range lines {
+		var lb, cb strings.Builder
+		for j := 0; j < len(line); j++ {
+			if pos+j < len(dead) && dead[pos+j] {
+				cb.WriteByte(line[j])
+			} else {
+				lb.WriteByte(line[j])
+			}
+		}
+		pos += len(line) + 1
+		comments[i] = strings.TrimSpace(cb.String())
+		active := lb.String()
+		stripped := strings.TrimLeft(active, " \t")
 		if !inFence {
 			opened := false
 			for _, marker := range []string{"```", "~~~"} {
 				if strings.HasPrefix(stripped, marker) {
 					fence = marker[0]
 					inFence = true
-					fenceLen = len(stripped) - len(strings.TrimLeft(stripped, string(marker[:1])))
+					fenceLen = len(stripped) - len(strings.TrimLeft(stripped, string(fence)))
 					opened = true
 					break
 				}
 			}
 			if opened {
-				live[i] = ""
+				fenced[i] = true
+				continue
 			}
+			live[i] = active
 			continue
 		}
-		live[i] = ""
-		if strings.HasPrefix(stripped, strings.Repeat(string(fence), 3)) {
+		fenced[i] = true
+		if len(stripped) >= 3 && stripped[0] == fence && stripped[1] == fence && stripped[2] == fence {
 			closing := len(stripped) - len(strings.TrimLeft(stripped, string(fence)))
 			if closing >= fenceLen {
 				inFence = false
@@ -201,7 +242,27 @@ func liveLines(text string) []string {
 			}
 		}
 	}
+	return live, comments, fenced
+}
+
+// liveLines returns the per-line text with HTML comment spans and code-fence contents
+// blanked out, preserving 1:1 line indexing.
+func liveLines(text string) []string {
+	live, _, _ := scanMarkdownLines(text)
 	return live
+}
+
+// stripCommentsAndFences removes HTML comments and omits fenced code block lines without
+// introducing empty lines that would alter paragraph boundaries in candidateContext.
+func stripCommentsAndFences(text string) string {
+	live, _, fenced := scanMarkdownLines(text)
+	kept := make([]string, 0, len(live))
+	for i, line := range live {
+		if !fenced[i] {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
 }
 
 // htmlCommentMask marks every byte of text that lies inside an HTML comment, an unclosed
@@ -228,109 +289,4 @@ func htmlCommentMask(text string) []bool {
 		i = stop
 	}
 	return dead
-}
-
-// RemoveRulesReferences removes every Kander rules load command from text, whatever entry it
-// names, and returns the result with the number of dropped load commands. It recognizes the
-// same forms as CleanRulesReferences and also drops the `## Kander Rules Entry` heading and the
-// blank lines of a block that held nothing else, plus the blank line Kander put before an
-// appended block. Lines inside HTML comments and code fences stay, and comment text sharing a
-// line with a load command is kept on that line.
-func RemoveRulesReferences(text string) (string, int) {
-	trailingNewline := strings.HasSuffix(text, "\n")
-	body := strings.TrimSuffix(text, "\n")
-	lines := strings.Split(body, "\n")
-	live := liveLines(body)
-	comments := commentLines(body)
-	drop := make([]bool, len(lines))
-	removed := 0
-	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(live[i])
-		if trimmed == "" {
-			continue
-		}
-		if trimmed == rulesReferenceBlockHeading {
-			end := i + 1
-			for end < len(lines) && !strings.HasPrefix(strings.TrimSpace(live[end]), "#") {
-				end++
-			}
-			tokens, other := 0, 0
-			for j := i + 1; j < end; j++ {
-				if _, ok := firstEntryToken(live[j]); ok {
-					drop[j] = true
-					tokens++
-				} else if strings.TrimSpace(lines[j]) != "" {
-					other++
-				}
-			}
-			if tokens > 0 {
-				removed += tokens
-				drop[i] = true
-				if other == 0 {
-					for j := i + 1; j < end; j++ {
-						drop[j] = true
-					}
-				}
-			}
-			i = end - 1
-			continue
-		}
-		if _, ok := loadCommandToken(trimmed); ok {
-			drop[i] = true
-			removed++
-		}
-	}
-	if removed == 0 {
-		return text, 0
-	}
-	// An appended block was separated from the content above by one blank line; drop it when
-	// the removed lines ran to the end of the file or up to another blank line.
-	for i := 1; i < len(lines); i++ {
-		if !drop[i] || drop[i-1] || strings.TrimSpace(lines[i-1]) != "" {
-			continue
-		}
-		j := i
-		for j < len(lines) && drop[j] {
-			j++
-		}
-		if j == len(lines) || strings.TrimSpace(lines[j]) == "" {
-			drop[i-1] = true
-		}
-	}
-	var kept []string
-	for i, line := range lines {
-		switch {
-		case !drop[i]:
-			kept = append(kept, line)
-		case comments[i] != "":
-			// The load command shares its line with comment text the user wrote; only the
-			// command goes.
-			kept = append(kept, comments[i])
-		}
-	}
-	out := strings.Join(kept, "\n")
-	if trailingNewline && len(kept) > 0 {
-		out += "\n"
-	}
-	return out, removed
-}
-
-// commentLines returns, per line, the HTML comment text the line holds, trimmed; a line without
-// a comment yields "".
-func commentLines(text string) []string {
-	dead := htmlCommentMask(text)
-	lines := strings.Split(text, "\n")
-	out := make([]string, len(lines))
-	pos := 0
-	for i, line := range lines {
-		var b strings.Builder
-		for j := 0; j < len(line); j++ {
-			if dead[pos+j] {
-				b.WriteByte(line[j])
-			}
-		}
-		out[i] = strings.TrimSpace(b.String())
-		pos += len(line) + 1
-	}
-	return out
 }

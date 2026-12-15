@@ -1,15 +1,18 @@
 package install
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/huh"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -46,14 +49,7 @@ func SetWizardLanguageForTest(t testing.TB, apply func(string)) {
 	t.Cleanup(func() { applyWizardLanguage = previous })
 }
 
-func supportedLanguage(lang string) bool {
-	for _, item := range config.Languages {
-		if item == lang {
-			return true
-		}
-	}
-	return false
-}
+func supportedLanguage(lang string) bool { return slices.Contains(config.Languages, lang) }
 
 // ErrWizardCancelled is the answer of a wizard the person left: an abort key, or the cancel
 // choice of a failed connection test or of the confirmation page. Nothing was written.
@@ -74,6 +70,46 @@ type WizardUI interface {
 	Select(title, body string, options []WizardOption, value string) (string, error)
 	// Input asks for a line of text; value is the default and validate checks the answer.
 	Input(title, body, value string, validate func(string) error) (string, error)
+}
+
+// TerminalWizardUI asks the wizard questions with Huh forms on the terminal.
+type TerminalWizardUI struct{}
+
+func runForm(field huh.Field) error {
+	err := huh.NewForm(huh.NewGroup(field)).Run()
+	if errors.Is(err, huh.ErrUserAborted) {
+		return ErrWizardCancelled
+	}
+	return err
+}
+
+// Note shows title and body until the person continues.
+func (TerminalWizardUI) Note(title, body string) error {
+	return runForm(huh.NewNote().Title(title).Description(body).Next(true))
+}
+
+// Select asks for one of options.
+func (TerminalWizardUI) Select(title, body string, options []WizardOption, value string) (string, error) {
+	items := make([]huh.Option[string], 0, len(options))
+	for _, option := range options {
+		items = append(items, huh.NewOption(option.Label, option.Value))
+	}
+	field := huh.NewSelect[string]().Title(title).Options(items...).Value(&value)
+	if body != "" {
+		field = field.Description(body)
+	}
+	err := runForm(field)
+	return value, err
+}
+
+// Input asks for a line of text.
+func (TerminalWizardUI) Input(title, body, value string, validate func(string) error) (string, error) {
+	field := huh.NewInput().Title(title).Value(&value).Validate(validate)
+	if body != "" {
+		field = field.Description(body)
+	}
+	err := runForm(field)
+	return value, err
 }
 
 // ProcessUpgrade names a running server or worker that the install steps will replace.
@@ -215,7 +251,7 @@ func chooseServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
 	case planUpgradeWorker:
 		return testConfiguredServer(ui, in, choice)
 	case planUpgradeBoth:
-		choice.Local, choice.Listen = true, listenOrDefault(in.Listen)
+		choice.Local, choice.Listen = true, cmp.Or(in.Listen, DefaultListen)
 		return nil
 	}
 	mode := serverModeLocal
@@ -235,13 +271,6 @@ func chooseServer(ui WizardUI, in WizardInput, choice *WizardChoice) error {
 	choice.Local = true
 	choice.Listen, err = askListenScope(ui)
 	return err
-}
-
-func listenOrDefault(listen string) string {
-	if listen == "" {
-		return DefaultListen
-	}
-	return listen
 }
 
 // Listen addresses of the listen scope question of a new local server.

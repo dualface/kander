@@ -2,9 +2,11 @@ package install
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/dualface/kander/v2/internal/config"
@@ -394,10 +396,11 @@ func EnsureProjectReference(agent string, project ProjectRules) (IntegrationOutc
 // rulesOverrideTarget returns the AGENTS.override.md sibling of an AGENTS.md rules target when
 // that file already exists; it is never created by Kander, so a missing file yields "".
 func rulesOverrideTarget(target string) string {
-	if filepath.Base(target) != "AGENTS.md" {
+	override, ok := overrideRelative(filepath.Base(target))
+	if !ok {
 		return ""
 	}
-	candidate := filepath.Join(filepath.Dir(target), "AGENTS.override.md")
+	candidate := filepath.Join(filepath.Dir(target), filepath.FromSlash(override))
 	if _, err := os.Lstat(candidate); err != nil {
 		return ""
 	}
@@ -532,41 +535,6 @@ func referenceBlock(agent string) string {
 	return referenceStyleFor(agent).Block(ProjectEntrySpelling)
 }
 
-func stripCommentsAndFences(text string) string {
-	withoutComments := regexp.MustCompile(`(?s)<!--.*?-->`).ReplaceAllString(text, "")
-	withoutComments = regexp.MustCompile(`(?s)<!--.*\z`).ReplaceAllString(withoutComments, "")
-	var lines []string
-	var fence *byte
-	fenceLen := 0
-	for _, raw := range strings.Split(withoutComments, "\n") {
-		stripped := strings.TrimLeft(raw, " \t")
-		if fence == nil {
-			matched := false
-			for _, marker := range []string{"```", "~~~"} {
-				if strings.HasPrefix(stripped, marker) {
-					ch := marker[0]
-					fence = &ch
-					fenceLen = len(stripped) - len(strings.TrimLeft(stripped, string(marker[:1])))
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				lines = append(lines, raw)
-			}
-			continue
-		}
-		if strings.HasPrefix(stripped, strings.Repeat(string([]byte{*fence}), 3)) {
-			closing := len(stripped) - len(strings.TrimLeft(stripped, string([]byte{*fence})))
-			if closing >= fenceLen {
-				fence = nil
-				fenceLen = 0
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 func candidateContext(text string, start, end int, includeMatch bool) string {
 	before := strings.LastIndex(text[:start], "\n\n")
 	after := strings.Index(text[end:], "\n\n")
@@ -635,44 +603,10 @@ func ruleEntryCandidates(entry string) map[string]struct{} {
 	}
 	// Written references always use forward slashes, so on Windows every candidate must
 	// also match in that spelling without relying on the entry file existing on disk.
-	native := make([]string, 0, len(candidates))
-	for candidate := range candidates {
-		native = append(native, candidate)
-	}
-	for _, candidate := range native {
+	for _, candidate := range slices.Collect(maps.Keys(candidates)) {
 		candidates[filepath.ToSlash(candidate)] = struct{}{}
 	}
 	return candidates
-}
-
-func sameResolved(a, b string) bool {
-	ra, err := filepath.EvalSymlinks(a)
-	if err != nil {
-		return false
-	}
-	rb, err := filepath.EvalSymlinks(b)
-	if err != nil {
-		return false
-	}
-	return ra == rb
-}
-
-func splitKeepEnds(text string) []string {
-	if text == "" {
-		return nil
-	}
-	var lines []string
-	start := 0
-	for i := 0; i < len(text); i++ {
-		if text[i] == '\n' {
-			lines = append(lines, text[start:i+1])
-			start = i + 1
-		}
-	}
-	if start < len(text) {
-		lines = append(lines, text[start:])
-	}
-	return lines
 }
 
 func mergedRulesPresent(text, entry string) bool {
@@ -696,11 +630,7 @@ func mergedRulesPresent(text, entry string) bool {
 // entrySpellings is every accepted spelling of the entry path: absolute, ~/-relative,
 // base-directory-relative, with either slash style.
 func entrySpellings(entry, baseDir string) map[string]struct{} {
-	spellings := map[string]struct{}{}
-	for candidate := range ruleEntryCandidates(entry) {
-		spellings[candidate] = struct{}{}
-		spellings[filepath.ToSlash(candidate)] = struct{}{}
-	}
+	spellings := ruleEntryCandidates(entry)
 	if rel, err := filepath.Rel(baseDir, entry); err == nil && !strings.HasPrefix(rel, "..") {
 		spellings[rel] = struct{}{}
 		spellings[filepath.ToSlash(rel)] = struct{}{}
@@ -732,11 +662,7 @@ func withinDirectory(root, path string) bool {
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
 	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	return within(path, root)
 }
 
 // entryReferencePresent reports whether the body mentions the entry path in a non-negated context,
