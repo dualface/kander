@@ -1,9 +1,6 @@
 import KanderFormal.Machines.ReviewPlan
 import KanderFormal.Proofs.ReviewPlan
 
-/-! A planned successor can have a target-only advance before its predecessor
-closes. The plan keeps the original batch records outside its active list.
-The board supplies run history and whether the drop carries a user waiver. -/
 namespace KanderFormal.Proofs.ReviewTailRecovery
 open KanderFormal
 private abbrev M := Machines.ReviewPlan.reviewPlanMachine
