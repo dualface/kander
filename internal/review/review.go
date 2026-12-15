@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/dualface/kander/v2/internal/board"
@@ -12,9 +13,8 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// openReviewStore returns the store of the board that holds the tasks of a
-// review run; the commits are the range the run reviews. The client binds it
-// to the server project of the checkout; tests bind it to a board directory.
+const combinedReviewRole = config.CombinedReviewRole
+
 var openReviewStore = openServerReviewStore
 
 func openServerReviewStore(cfg *config.Config, cwd string, commits ...string) (reviewStore, error) {
@@ -35,13 +35,25 @@ func openServerReviewStore(cfg *config.Config, cwd string, commits ...string) (r
 	return newRemoteReviewStore(session)
 }
 
-// runReview is the single review of `kander review`: one reviewer run over a delivery. args are
-// the positional arguments. Every board-backed form goes through the server.
+func openBoundReviewStore(rest []string) (reviewStore, error) {
+	cfg, err := config.Effective(nil)
+	if err != nil {
+		return nil, err
+	}
+	return openReviewStore(cfg, rest[0], rest[1], rest[2])
+}
+
+func releaseReviewLock(unlock func() error, exitCode *int) {
+	if err := unlock(); err != nil {
+		*exitCode = 2
+		userError(err.Error())
+	}
+}
+
 func runReview(options archiveOptions, args []string) (exitCode int) {
 	applyUmask()
 	config.BindEffectiveLanguage()
 	resetJSONRun()
-	// The command checked the arguments before the review started.
 	agent, rest, _ := splitAgentArgs(args)
 	if role, _ := parseReviewRole(rest[3]); role == combinedReviewRole {
 		return runCombinedReview(options, agent, rest)
@@ -51,12 +63,7 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 	replay := false
 	var existing board.ReviewRun
 	if len(options.tasks) > 0 {
-		cfg, loadErr := config.Effective(nil)
-		if loadErr != nil {
-			userError(loadErr.Error())
-			return 2
-		}
-		store, err := openReviewStore(cfg, rest[0], rest[1], rest[2])
+		store, err := openBoundReviewStore(rest)
 		if err != nil {
 			userError(err.Error())
 			return 2
@@ -68,12 +75,7 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 			userError(e.Error())
 			return 2
 		}
-		defer func() {
-			if e := unlock(); e != nil {
-				exitCode = 2
-				userError(e.Error())
-			}
-		}()
+		defer releaseReviewLock(unlock, &exitCode)
 		replay = exists
 		existing = old
 	}
@@ -143,7 +145,6 @@ func runReview(options archiveOptions, args []string) (exitCode int) {
 	return executeInterruptible(ctx)
 }
 
-// executeInterruptible runs the reviewer of ctx and ends it like a timeout on SIGINT or SIGTERM.
 func executeInterruptible(ctx reviewContext) int {
 	interrupt := make(chan os.Signal, 1)
 	signal.Notify(interrupt, syscall.SIGINT, syscall.SIGTERM)
@@ -151,7 +152,6 @@ func executeInterruptible(ctx reviewContext) int {
 	return executeReview(ctx, interrupt)
 }
 
-// setupFailure reports an error found before the reviewer starts and returns its exit status.
 func setupFailure(err error) int {
 	var ge *gateError
 	if errors.As(err, &ge) {
@@ -164,9 +164,6 @@ func setupFailure(err error) int {
 	return 2
 }
 
-// lockReviewRun locks runID and reads its run. An existing run must belong to the batch and
-// members of this invocation and still hold the inputs a replay compares; the lock is released
-// when it does not.
 func lockReviewRun(store reviewStore, runID string, options archiveOptions) (func() error, board.ReviewRun, bool, error) {
 	unlock, err := store.Lock(runID)
 	if err != nil {
@@ -177,8 +174,6 @@ func lockReviewRun(store reviewStore, runID string, options archiveOptions) (fun
 		err = errors.New(config.Text("review.archive_invalid", "run identity conflict"))
 	}
 	if err == nil && exists {
-		// A compacted run lost the inputs a replay compares, so it is refused
-		// before any authority, pin or Git check, and no reviewer starts.
 		var compacted bool
 		compacted, err = store.Compacted(runID)
 		if err == nil && compacted {
@@ -189,4 +184,48 @@ func lockReviewRun(store reviewStore, runID string, options archiveOptions) (fun
 		return nil, board.ReviewRun{}, false, errors.Join(err, unlock())
 	}
 	return unlock, old, exists, nil
+}
+
+func parseReviewRole(roleInput string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(roleInput)) {
+	case "pmqa":
+		return "PMQA", true
+	case "pmqa+security":
+		return combinedReviewRole, true
+	case "security":
+		return "Security", true
+	case "pm":
+		return "PM", true
+	case "qa":
+		return "QA", true
+	case "csa", "codesecurityanalyst":
+		return "CSA", true
+	case "hacker":
+		return "Hacker", true
+	default:
+		return "", false
+	}
+}
+
+func currentReviewRole(role string) bool {
+	return role == "PMQA" || role == "Security"
+}
+
+func reviewerConfigRole(role string) string { return board.PinRole(role) }
+
+func admitReviewRole(role string, root string, options archiveOptions, replay bool, existing board.ReviewRun, stores ...reviewStore) bool {
+	if currentReviewRole(role) {
+		return true
+	}
+	if replay && existing.Role == role {
+		return true
+	}
+	if root == "" || options.batchID == "" {
+		return false
+	}
+	batch, err := selectedReviewStore(root, stores).Batch(options.batchID)
+	if err != nil {
+		return false
+	}
+	return batch.Requirements[role] == "required"
 }

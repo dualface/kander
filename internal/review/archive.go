@@ -22,40 +22,28 @@ import (
 type archiveOptions struct {
 	tasks                                                     []string
 	runID, batchID, previousID, requirementsFile, advanceFile string
-	// decisions maps a role to the decision record that justifies marking it
-	// N/A while the project policy requires it (--requirement-decision).
-	decisions map[string]string
-	// authorizeOnly obtains the authority the prepare of the run needs and writes nothing; see
-	// reviewAuthorizer.
-	authorizeOnly bool
+	decisions                                                 map[string]string
+	authorizeOnly                                             bool
 }
 
-// reviewAuthorizer is a store whose prepare may need holder confirmation. Authorize obtains that
-// authority without writing the run, so a combined review can hold the authority of both runs
-// before it writes either.
 type reviewAuthorizer interface {
 	Authorize(input board.ReviewInput, requirements map[string]string, advance *board.ReviewAdvance, originals map[string][]byte, version string) error
 }
 
 type archiveExecution struct {
-	store        reviewStore
-	root         string
-	run          board.ReviewRun
-	staging      string
-	report       []byte
-	taskSnapshot []byte
-	reason       string
-	// processEvidence is true once this process stored the evidence in staging.
+	store           reviewStore
+	root            string
+	run             board.ReviewRun
+	staging         string
+	report          []byte
+	taskSnapshot    []byte
+	reason          string
 	processEvidence bool
-	// partner is the Security run of a combined review. This PMQA run executes the reviewer and
-	// writes every record of that execution to its partner as well.
-	partner *archiveExecution
+	partner         *archiveExecution
 }
 
 func archiveError(detail string) error { return newGate(2, "review.archive_invalid", detail) }
 
-// archiveFlags are the flags that bind a review to board cards: --task may repeat, the others
-// are given once.
 type archiveFlags struct {
 	tasks                                                     []string
 	runID, batchID, previousID, requirementsFile, advanceFile string
@@ -72,8 +60,6 @@ func (f *archiveFlags) register(c *cobra.Command) {
 	c.Flags().StringArrayVar(&f.decisions, "requirement-decision", nil, "")
 }
 
-// requirementDecisions parses the --requirement-decision values ROLE=ID. A
-// role is PMQA or Security and appears once; the ID is a decision record ID.
 func requirementDecisions(values []string) (map[string]string, error) {
 	if len(values) == 0 {
 		return nil, nil
@@ -94,8 +80,6 @@ func requirementDecisions(values []string) (map[string]string, error) {
 	return decisions, nil
 }
 
-// options checks the flags against each other and returns the archive options: any archive flag
-// needs --task, and a task-bound review needs a batch and gets a run ID when it names none.
 func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
 	options := archiveOptions{runID: f.runID, batchID: f.batchID, previousID: f.previousID, requirementsFile: f.requirementsFile, advanceFile: f.advanceFile}
 	decisions, err := requirementDecisions(f.decisions)
@@ -104,8 +88,6 @@ func (f archiveFlags) options(c *cobra.Command) (archiveOptions, error) {
 	}
 	options.decisions = decisions
 	if decisions != nil && f.requirementsFile == "" {
-		// A decision justifies a requirement of a new batch, which only
-		// --requirements-file creates.
 		return options, command.Usage("review.requirement_decision_needs_requirements")
 	}
 	for _, value := range f.tasks {
@@ -151,7 +133,6 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 	if options.decisions != nil {
 		decider, ok := store.(interface{ setRequirementDecisions(map[string]string) })
 		if !ok {
-			// Only a server checks requirements against a project policy.
 			return false, archiveError("--requirement-decision needs a project on a server")
 		}
 		decider.setRequirementDecisions(options.decisions)
@@ -168,7 +149,6 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 		if err := readArchiveJSON(options.advanceFile, advance); err != nil {
 			return false, err
 		}
-		// The range may hold a delivery of a member that left the batch since.
 		members := options.tasks
 		if b, err := store.Batch(options.batchID); err == nil {
 			members = b.TaskIDs
@@ -184,8 +164,6 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 		if err != nil {
 			return false, err
 		}
-		// *_RESOLVED records are rewritten by launches and review runs; keeping them
-		// out of the snapshot keeps the batch's frozen task context stable.
 		var frozen string
 		if b, err := store.Batch(options.batchID); err == nil {
 			frozen = b.TaskContextHash
@@ -221,6 +199,7 @@ func archiveInvocation(ctx *reviewContext, options archiveOptions, arguments []s
 	command.Notify("review_archive_identity", config.Text("review.archive_identity", run.RunID, run.BatchID))
 	return fresh, nil
 }
+
 func readArchiveJSON(path string, value any) error {
 	if !filepath.IsAbs(path) {
 		return archiveError("absolute JSON file path required")
@@ -231,6 +210,7 @@ func readArchiveJSON(path string, value any) error {
 	}
 	return board.DecodeReviewJSON(data, value)
 }
+
 func validateReviewAdvance(ctx reviewContext, advance board.ReviewAdvance, tasks []string) error {
 	if advance.Target != ctx.commit || advance.PreviousTarget == "" || strings.TrimSpace(advance.Reason) == "" {
 		return archiveError("advance target/reason")
@@ -283,14 +263,13 @@ func validateReviewAdvance(ctx reviewContext, advance board.ReviewAdvance, tasks
 	return nil
 }
 
-// executions returns the runs one reviewer execution records: this run, and its partner in a
-// combined review.
 func (a *archiveExecution) executions() []*archiveExecution {
 	if a.partner != nil {
 		return []*archiveExecution{a, a.partner}
 	}
 	return []*archiveExecution{a}
 }
+
 func (a *archiveExecution) phase(phase, launch string) error {
 	for _, execution := range a.executions() {
 		execution.run.Phase = phase
@@ -302,14 +281,13 @@ func (a *archiveExecution) phase(phase, launch string) error {
 	return nil
 }
 
-// finish records the end of the reviewer execution with its exit code and publishes the run, or
-// both runs of a combined review.
 func (a *archiveExecution) finish(code int) int {
 	if a.partner != nil {
 		return a.finishCombined(code)
 	}
 	return a.finishRun(code)
 }
+
 func (a *archiveExecution) finishRun(code int) int {
 	a.run.ExitCode = code
 	switch {
@@ -340,12 +318,12 @@ func (a *archiveExecution) finishRun(code int) int {
 	a.run = run
 	return a.publish()
 }
+
 func (a *archiveExecution) recover() int {
 	if archiveAllows(clientreviewruntime.PhasePrepared, clientreviewruntime.Recover{Finalized: a.run.Phase == "finalized"}) {
 		a.run.ExecutionStatus = "interrupted"
 		a.run.ExitCode = 2
 		a.run.FailureReason = config.Text("review.archive_interrupted")
-		// A gate killed after its first evidence write still left the record in staging.
 		if _, err := os.Lstat(filepath.Join(a.staging, board.ReviewProcessEvidence)); err == nil {
 			note := processEvidenceNote(a.run.RunID)
 			a.run.FailureReason += "; " + note
@@ -358,8 +336,6 @@ func (a *archiveExecution) recover() int {
 			return 2
 		}
 	}
-	// Replay exactly the saved semantic report, or the raw partial output when no
-	// semantic report exists. This path never launches a reviewer.
 	if data, err := a.backend().Original(a.run.RunID, "report.md"); err == nil {
 		_, _ = reportStream().Write(data)
 	} else if data, err := a.backend().Original(a.run.RunID, "output.raw"); err == nil {
@@ -367,6 +343,7 @@ func (a *archiveExecution) recover() int {
 	}
 	return a.publish()
 }
+
 func (a *archiveExecution) publish() int {
 	run, failures, err := a.backend().Publish(a.run.RunID)
 	if err == nil {
@@ -406,6 +383,7 @@ func (a *archiveExecution) publish() int {
 	}
 	return run.ExitCode
 }
+
 func (a *archiveExecution) snapshotRuntime(runtime, largestEvidenceSection string) error {
 	for _, name := range []string{"prompt.txt", config.ReviewContractFilename, "evidence.txt"} {
 		data, err := fs.ReadRegularFile(runtime, filepath.Join(runtime, name))
@@ -432,8 +410,6 @@ func (a *archiveExecution) snapshotRuntime(runtime, largestEvidenceSection strin
 	return nil
 }
 
-// sameReplayTarget prevents an explicit existing ID from bypassing immutable
-// invocation identity even when the worktree or CLI availability has changed.
 func sameReplayTarget(run board.ReviewRun, options archiveOptions) bool {
 	return run.BatchID == options.batchID && reflect.DeepEqual(run.TaskIDs, options.tasks)
 }
@@ -442,13 +418,9 @@ func (a *archiveExecution) backend() reviewStore {
 	if a.store != nil {
 		return a.store
 	}
-	return localReviewStore{root: a.root}
+	return defaultReviewStore(a.root)
 }
 
-// taskContextBytes is the task context a run freezes: the card with English
-// schema names and without *_RESOLVED records. A batch frozen before the schema
-// rename holds the Chinese bytes of a legacy card, and its hash is the identity
-// every later run must match, so the spelling that hashes to it is kept.
 func taskContextBytes(text, frozenHash string) []byte {
 	original := []byte(board.WithoutResolvedRecords(text))
 	if frozenHash != "" && board.ReviewDigest(original) == frozenHash {

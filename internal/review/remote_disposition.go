@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/dualface/kander/v2/api"
 	"github.com/dualface/kander/v2/internal/board"
 	"github.com/dualface/kander/v2/internal/client"
 	"github.com/dualface/kander/v2/internal/command"
@@ -17,16 +18,8 @@ import (
 	"github.com/dualface/kander/v2/internal/remote"
 )
 
-// remoteDispositionCommands are the evidence commands available in server
-// mode. The holder of a claimed card proves its own execution; a group
-// coordinator process without that credential asks the holder to confirm a
-// joint publication instead, except for disposition, which only the holder
-// submits.
 var remoteDispositionCommands = map[string]bool{"plan": true, "aggregate": true, "close": true, "progress": true, "extend-plan": true, "advance": true, "assign": true, "disposition": true, "interpret": true, "map-legacy": true, "abandon": true, "confirm": true, "publication": true}
 
-// runRemoteDisposition runs one evidence command against the server project.
-// Git facts are verified here against the client's repository at cwd, exactly
-// as the v1 command does; the server revalidates the board structure.
 func runRemoteDisposition(cfg *config.Config, args []string) int {
 	if err := remote.RequireBinding(cfg); err != nil {
 		return dispositionFailure(err)
@@ -42,7 +35,6 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if action == "publication" {
-		// A read creates neither the client identity of this host nor a project.
 		session, err := remote.OpenReadOnly(ctx, cfg, cwd)
 		if err != nil {
 			return dispositionFailure(err)
@@ -62,9 +54,6 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 	ctx = operationCtx
 
 	var out json.RawMessage
-	// typed is the board type of the answer; printing it through that type
-	// gives the exact bytes the v1 command prints, which the close request
-	// hashes.
 	var typed any
 	switch action {
 	case "confirm":
@@ -73,7 +62,6 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 			return dispositionFailure(confirmErr)
 		}
 		return printMaterial(confirmed)
-
 	case "plan":
 		var p board.ReviewPlan
 		if err = readPlanArchiveJSON(input, &p); err == nil {
@@ -98,7 +86,6 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 	case "extend-plan", "advance", "assign", "disposition", "interpret", "map-legacy", "abandon":
 		out, err = remoteEvidenceAction(ctx, session, cwd, action, input, args)
 		typed = &map[string]string{}
-
 	case "close":
 		var r board.ReviewCloseRequest
 		if err = readArchiveJSON(input, &r); err == nil {
@@ -129,10 +116,6 @@ func runRemoteDisposition(cfg *config.Config, args []string) int {
 	return printDisposition(typed)
 }
 
-// printDisposition prints the answer of an evidence command: the JSON object of --json, or the
-// same object indented. The text of an answer that other commands hash (the aggregate view)
-// escapes <, > and &; printMaterial does not, so the <U+XXXX> markers of a cleaned publication
-// stay readable.
 func printDisposition(result any) int { return printObject(result, true) }
 
 func printMaterial(result any) int { return printObject(result, false) }
@@ -153,15 +136,10 @@ func printObject(result any, escapeHTML bool) int {
 }
 
 func remoteBatchView(ctx context.Context, session *remote.Session, batch string) (board.ReviewBatchView, error) {
-	var v board.ReviewBatchView
 	raw, err := session.Project.ReviewBatchView(ctx, batch)
-	if err == nil {
-		err = json.Unmarshal(raw, &v)
-	}
-	return v, err
+	return unmarshalJSON[board.ReviewBatchView](raw, err)
 }
 
-// closureEvidence is the Git half of closing a batch, run on this host.
 func closureEvidence(cwd string, v board.ReviewBatchView, r board.ReviewCloseRequest) (board.ReviewGitEvidence, error) {
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 	if !board.ReviewNeedsGit(board.ReviewPlanBatch{Base: v.Batch.Base, TargetCommit: v.Batch.TargetCommit, Requirements: v.Batch.Requirements}) {
@@ -174,8 +152,6 @@ func closureEvidence(cwd string, v board.ReviewBatchView, r board.ReviewCloseReq
 	if _, err := verifyBatchHead(cwd, v.Batch); err != nil {
 		return board.ReviewGitEvidence{}, err
 	}
-	// Before ReviewClosureEdges, which refuses a fix commit equal to the reviewed commit as one error
-	// for the whole batch: the claim check lists every affected record instead.
 	if err := verifyFixCommitClaims(cwd, v, r); err != nil {
 		return board.ReviewGitEvidence{}, err
 	}
@@ -207,9 +183,21 @@ func readRemoteResource(ctx context.Context, session *remote.Session, kind, id s
 	return json.Unmarshal(raw, value)
 }
 
+func readRunBoundAction[T any](input string, runID func(T) string, runMembers func(string) error) (any, error) {
+	var request T
+	if err := readArchiveJSON(input, &request); err != nil {
+		return nil, err
+	}
+	if err := runMembers(runID(request)); err != nil {
+		return nil, err
+	}
+	return request, nil
+}
+
 func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, action, input string, args []string) (json.RawMessage, error) {
 	var payload any
 	var tasks []string
+	var err error
 	runMembers := func(id string) error {
 		var run board.ReviewRun
 		if err := readRemoteResource(ctx, session, "runs", id, &run); err != nil {
@@ -228,9 +216,6 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 		if err := readRemoteResource(ctx, session, "plans", request.PlanID, &plan); err != nil {
 			return nil, err
 		}
-		// add_members brings its new members into the joint confirmation set, as it
-		// does into the authority set of the server.
-		var err error
 		if tasks, err = board.ReviewPlanExtensionTasks(plan, request); err != nil {
 			return nil, err
 		}
@@ -248,7 +233,6 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 			}
 		}
 		attachExtensionDeliveryStats(ctx, cwd, plan, &request, session.Client.Protocol() >= deliveryStatsProtocol)
-		// The policy revision goes only on the wire (see sendWithPolicy).
 		request.PolicyRevision = 0
 		payload = request
 	case "advance":
@@ -275,14 +259,7 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 		}
 		tasks, payload = plan.TaskIDs, request
 	case "assign":
-		var request board.ReviewAssignment
-		if err := readArchiveJSON(input, &request); err != nil {
-			return nil, err
-		}
-		if err := runMembers(request.RunID); err != nil {
-			return nil, err
-		}
-		payload = request
+		payload, err = readRunBoundAction(input, func(r board.ReviewAssignment) string { return r.RunID }, runMembers)
 	case "disposition":
 		var request board.ReviewDisposition
 		if err := readArchiveJSON(input, &request); err != nil {
@@ -295,32 +272,14 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 		tasks = []string{request.TaskID}
 		payload = map[string]any{"disposition": request, "expected_revision": revision}
 	case "interpret":
-		var request board.ReviewInterpretation
-		if err := readArchiveJSON(input, &request); err != nil {
-			return nil, err
-		}
-		if err := runMembers(request.RunID); err != nil {
-			return nil, err
-		}
-		payload = request
+		payload, err = readRunBoundAction(input, func(r board.ReviewInterpretation) string { return r.RunID }, runMembers)
 	case "map-legacy":
-		var request board.LegacyFindingMap
-		if err := readArchiveJSON(input, &request); err != nil {
-			return nil, err
-		}
-		if err := runMembers(request.RunID); err != nil {
-			return nil, err
-		}
-		payload = request
+		payload, err = readRunBoundAction(input, func(r board.LegacyFindingMap) string { return r.RunID }, runMembers)
 	case "abandon":
-		var request board.ReviewAbandonRequest
-		if err := readArchiveJSON(input, &request); err != nil {
-			return nil, err
-		}
-		if err := runMembers(request.RunID); err != nil {
-			return nil, err
-		}
-		payload = request
+		payload, err = readRunBoundAction(input, func(r board.ReviewAbandonRequest) string { return r.RunID }, runMembers)
+	}
+	if err != nil {
+		return nil, err
 	}
 	proof, err := session.ReviewAuthority(ctx, "review-"+action, payload, tasks)
 	if err != nil {
@@ -339,8 +298,32 @@ func remoteEvidenceAction(ctx context.Context, session *remote.Session, cwd, act
 	return session.Project.ReviewAction(ctx, client.NewKey(), action, payload, proof)
 }
 
-// sendReviewPlan creates the plan with the authority of its members. The
-// policy revision goes only on the wire (see sendWithPolicy).
+func remoteResolveBatch(ctx context.Context, session *remote.Session, cwd string, extension board.ReviewPlanExtension) (json.RawMessage, error) {
+	raw, err := session.Project.ReviewAction(ctx, client.NewKey(), "resolution-facts", extension, nil)
+	facts, err := unmarshalJSON[board.ReviewResolutionFacts](raw, err)
+	if err != nil {
+		return nil, err
+	}
+	for _, edge := range facts.Edges {
+		if session.Info.Remote != "" {
+			for _, commit := range []string{edge.Ancestor, edge.Descendant} {
+				if err := session.FetchCommit(ctx, cwd, commit); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := verifyGitEdge(cwd, edge); err != nil {
+			return nil, err
+		}
+	}
+	payload := api.ReviewResolution{Extension: extension, Facts: facts, Git: board.ReviewResolutionGit{CWD: facts.CWD, Edges: facts.Edges, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}}
+	proof, err := session.ReviewAuthority(ctx, "review-resolve-batch", payload, facts.TaskIDs)
+	if err != nil {
+		return nil, err
+	}
+	return session.Project.ReviewAction(ctx, client.NewKey(), "resolve-batch", payload, proof)
+}
+
 func sendReviewPlan(ctx context.Context, session *remote.Session, p board.ReviewPlan) (json.RawMessage, error) {
 	p.PolicyRevision = 0
 	proof, err := session.ReviewAuthority(ctx, "review-plan", p, p.TaskIDs)
@@ -357,13 +340,6 @@ func sendReviewPlan(ctx context.Context, session *remote.Session, p board.Review
 	})
 }
 
-// sendWithPolicy sends a review request that may create a batch with the
-// policy revision of the session, through one idempotency key. The holders
-// confirmed the request without the revision, which is not part of its
-// identity; it goes only on the wire. A joint publication sends its frozen
-// payload in place of the request, so send passes the proof through
-// client.Claim.WithPolicyRevision to put the revision on that payload. A stale
-// revision is refreshed and the request sent once more.
 func sendWithPolicy(ctx context.Context, session *remote.Session, send func(revision uint64, key string) (json.RawMessage, error)) (json.RawMessage, error) {
 	key := client.NewKey()
 	var out json.RawMessage
@@ -375,9 +351,6 @@ func sendWithPolicy(ctx context.Context, session *remote.Session, send func(revi
 	return out, err
 }
 
-// aggregateResult is the aggregate view with its view_hash. The digest of the view is the one
-// close compares, taken over the indented text form, so the compact JSON line cannot be hashed
-// by the caller.
 func aggregateResult(view *board.ReviewBatchView) any {
 	data, err := json.Marshal(view)
 	if err != nil {

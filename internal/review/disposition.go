@@ -2,20 +2,18 @@ package review
 
 import (
 	"context"
-	"github.com/dualface/kander/v2/internal/command"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dualface/kander/v2/internal/board"
+	"github.com/dualface/kander/v2/internal/command"
 	"github.com/dualface/kander/v2/internal/config"
 )
 
-// runDisposition runs one evidence command once the arguments and the
-// configuration are checked. The client binds it to the server project of the
-// checkout; tests bind it to a board directory.
 var runDisposition = runRemoteDisposition
 
 func runDispositionMode(action string, args []string) int {
@@ -25,6 +23,7 @@ func runDispositionMode(action string, args []string) int {
 	}
 	return runDisposition(cfg, append([]string{action}, args...))
 }
+
 func dispositionFailure(err error) int {
 	if command.JSON() {
 		return command.FailStatus(2, err)
@@ -32,6 +31,7 @@ func dispositionFailure(err error) int {
 	userError(err.Error())
 	return 2
 }
+
 func validatePlanGit(p board.ReviewPlan) error {
 	for _, b := range p.Batches {
 		if !board.ReviewNeedsGit(b) {
@@ -44,10 +44,6 @@ func validatePlanGit(p board.ReviewPlan) error {
 	return nil
 }
 
-// verifyPlannedBatchGit checks the Git claims of a batch that needs Git. A batch
-// with no delivery commit also needs its target in the history of the repository
-// at cwd now: that is the check closure repeats later, and a wrong commit shows
-// up here instead of when the batch cannot close.
 func verifyPlannedBatchGit(cwd string, b board.ReviewPlanBatch) error {
 	if err := verifyGitEdge(cwd, board.ReviewGitEdge{Ancestor: b.Base, Descendant: b.TargetCommit}); err != nil {
 		return err
@@ -59,8 +55,6 @@ func verifyPlannedBatchGit(cwd string, b board.ReviewPlanBatch) error {
 	return nil
 }
 
-// verifyRetargetGit runs the Git checks of the retarget_batches operation on the
-// new base and target of each batch; board checks the plan side.
 func verifyRetargetGit(cwd string, p board.ReviewPlan, x board.ReviewPlanExtension) error {
 	for _, id := range slices.Sorted(maps.Keys(x.RetargetBatches)) {
 		r := x.RetargetBatches[id]
@@ -75,6 +69,7 @@ func verifyRetargetGit(cwd string, p board.ReviewPlan, x board.ReviewPlanExtensi
 	}
 	return nil
 }
+
 func verifyGitEdge(cwd string, e board.ReviewGitEdge) error {
 	return verifyGitEdgeContext(context.Background(), cwd, e)
 }
@@ -101,6 +96,7 @@ func verifyGitEdgeContext(ctx context.Context, cwd string, e board.ReviewGitEdge
 	}
 	return nil
 }
+
 func verifyClosureHead(cwd, target string) error {
 	head, _, code, err := gitCommand([]string{"rev-parse", "HEAD"}, cwd, "")
 	if err != nil {
@@ -113,10 +109,6 @@ func verifyClosureHead(cwd, target string) error {
 	return nil
 }
 
-// verifyNoDeliveryHead checks that the target of a batch with no delivery commit is
-// HEAD or one of its ancestors, and returns the HEAD it observed. The worktree may
-// be dirty and HEAD may have moved on: no delivery means no reviewed patch to keep
-// out of the integration.
 func verifyNoDeliveryHead(cwd, target string) (string, error) {
 	out, _, code, err := gitCommand([]string{"rev-parse", "HEAD"}, cwd, "")
 	if err != nil {
@@ -140,9 +132,6 @@ func verifyNoDeliveryHead(cwd, target string) (string, error) {
 	}
 }
 
-// verifyBatchHead is the HEAD check of a closure. A batch with a delivery closes
-// only at its exact target on a clean worktree; a batch with no delivery closes at
-// any HEAD that still holds the target, and the HEAD it saw goes into the evidence.
 func verifyBatchHead(cwd string, b board.ReviewBatch) (observed string, err error) {
 	if board.ReviewNoDelivery(board.ReviewPlanBatch{Base: b.Base, TargetCommit: b.TargetCommit, Requirements: b.Requirements}) {
 		return verifyNoDeliveryHead(cwd, b.TargetCommit)
@@ -150,15 +139,86 @@ func verifyBatchHead(cwd string, b board.ReviewBatch) (observed string, err erro
 	return "", verifyClosureHead(cwd, b.TargetCommit)
 }
 
-// closureGitEvidence is the Git evidence of a closure for a batch that needs Git,
-// without the checks that need the view: the target as the head, and the marker of
-// a batch with no delivery.
 func closureGitEvidence(cwd string, b board.ReviewBatch, mechanical []board.ReviewMechanicalGit, edges []board.ReviewGitEdge, observed string) board.ReviewGitEvidence {
 	evidence := board.ReviewGitEvidence{CWD: cwd, Head: b.TargetCommit, Mechanical: mechanical, VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), Edges: edges}
 	if board.ReviewNoDelivery(board.ReviewPlanBatch{Base: b.Base, TargetCommit: b.TargetCommit, Requirements: b.Requirements}) {
 		evidence.NoDelivery, evidence.ObservedHead = true, observed
 	}
 	return evidence
+}
+
+func VerifyClosedReviewGit(ctx context.Context, cwd string, c board.ReviewClosure) error {
+	edges, statuses, err := board.ReviewClosureEdges(c.View, c.Request)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(edges, c.Git.Edges) || !reflect.DeepEqual(statuses, c.RoleStatuses) {
+		return archiveError("closed review binding")
+	}
+	if c.Git.NotApplicable != "" {
+		if board.ReviewNeedsGit(board.ReviewPlanBatch{Base: c.View.Batch.Base, TargetCommit: c.TargetCommit, Requirements: c.View.Batch.Requirements}) {
+			return archiveError("invalid Git N/A")
+		}
+		return ctx.Err()
+	}
+	for _, edge := range edges {
+		if err = verifyGitEdgeContext(ctx, cwd, edge); err != nil {
+			return err
+		}
+	}
+	mechanical, err := verifyMechanicalGitContext(ctx, cwd, c.View, c.Request)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(mechanical, c.Git.Mechanical) {
+		return archiveError("closed mechanical evidence changed")
+	}
+	return ctx.Err()
+}
+
+func verifyFixCommitClaims(cwd string, v board.ReviewBatchView, r board.ReviewCloseRequest) error {
+	claims, err := board.ReviewFixCommitClaims(v, r)
+	if err != nil {
+		return err
+	}
+	var lines []string
+	for _, claim := range claims {
+		problems, err := fixCommitProblems(cwd, claim)
+		if err != nil {
+			return err
+		}
+		if len(problems) > 0 {
+			lines = append(lines, "task_id="+claim.TaskID+" run_id="+claim.RunID+" finding_id="+claim.FindingID+" record_id="+claim.RecordID+" fix_commit="+claim.FixCommit+": "+strings.Join(problems, "; "))
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return archiveError("Git ancestry: " + config.Text("review.fix_commit_history", len(lines)) + "\n  " + strings.Join(lines, "\n  ") + "\n" + config.Text("review.fix_commit_next"))
+}
+
+func fixCommitProblems(cwd string, claim board.ReviewFixCommitClaim) ([]string, error) {
+	out, _, code, err := gitCommand([]string{"cat-file", "-t", claim.FixCommit}, cwd, "")
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 || strings.TrimSpace(out) != "commit" {
+		return []string{config.Text("review.fix_commit_not_found")}, nil
+	}
+	var problems []string
+	if claim.FixCommit == claim.Reviewed {
+		problems = append(problems, config.Text("review.fix_commit_not_later", claim.Reviewed))
+	}
+	for _, edge := range claim.Edges {
+		_, _, code, err = gitCommand([]string{"merge-base", "--is-ancestor", edge.Ancestor, edge.Descendant}, cwd, "")
+		if err != nil {
+			return nil, err
+		}
+		if code == 1 {
+			problems = append(problems, config.Text("review.fix_commit_not_ancestor", edge.Ancestor, edge.Descendant))
+		}
+	}
+	return problems, nil
 }
 
 func hydrateIncremental(root string, options archiveOptions, arguments []string, replay bool, stores ...reviewStore) ([]string, error) {
@@ -170,8 +230,6 @@ func hydrateIncremental(root string, options archiveOptions, arguments []string,
 	if err != nil {
 		return nil, err
 	}
-	// A new run names the members that remain. A replay keeps the frozen members
-	// of its own run, which the replay check has already compared.
 	remaining, err := store.Remaining(previous.TaskIDs)
 	if err != nil {
 		return nil, err
@@ -210,9 +268,6 @@ func hydrateIncremental(root string, options archiveOptions, arguments []string,
 	return append(result, string(context), previous.Commit), nil
 }
 
-// canonicalEvidenceCWD resolves an evidence command CWD the same way kander review resolves its
-// worktree root (EvalSymlinks, Abs, Clean), so Git checks and stored evidence use one spelling of the
-// directory. A path that cannot be resolved keeps its cleaned spelling and fails in the later checks.
 func canonicalEvidenceCWD(cwd string) string {
 	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
 		if abs, err := filepath.Abs(resolved); err == nil {

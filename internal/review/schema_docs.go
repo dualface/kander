@@ -2,248 +2,151 @@ package review
 
 import "strings"
 
+func addOpt(m map[string]schemaMeta, keys ...string) {
+	for _, k := range keys {
+		m[k] = opt("")
+	}
+}
+
+func addReq(m map[string]schemaMeta, keys ...string) {
+	for _, k := range keys {
+		m[k] = req("")
+	}
+}
+
+func addDeliveryStatsDocs(m map[string]schemaMeta, prefix string) {
+	m[prefix] = opt("")
+	m[prefix+".schema"] = opt("1")
+	for _, field := range []string{
+		"base", "target", "changed_files", "markdown_files",
+		"generated_files", "counted_files", "added_lines", "deleted_lines",
+	} {
+		m[prefix+"."+field] = opt("")
+	}
+}
+
+func addResolveBatchRequestDocs(m map[string]schemaMeta, prefix string) {
+	addOpt(m, prefix, prefix+".batch_id", prefix+".covering_batch_id", prefix+".findings")
+	m[prefix+".findings[].status"] = opt("fixed | deferred | rejected")
+	for _, field := range []string{"run_id", "finding_id", "basis", "fix_commit", "verification", "decision"} {
+		m[prefix+".findings[]."+field] = opt("")
+	}
+}
+
+func addBatchDocs(m map[string]schemaMeta, prefix string, required bool) {
+	mark := opt
+	if required {
+		mark = req
+	}
+	for _, field := range []string{"batch_id", "task_ids", "base", "target_commit", "requirements"} {
+		m[prefix+"."+field] = mark("")
+	}
+	addOpt(m, prefix+".previous_batch_id", prefix+".requirement_decisions")
+	addDeliveryStatsDocs(m, prefix+".delivery_stats")
+}
+
+func addFindingListDocs(m map[string]schemaMeta, prefix, tierValues, mechValues string) {
+	addReq(m, prefix, prefix+"[].id", prefix+"[].text", prefix+"[].evidence", prefix+"[].lineage.run_id", prefix+"[].lineage.finding_id")
+	m[prefix+"[].tier"] = req(tierValues)
+	m[prefix+"[].mechanical"] = opt(mechValues)
+	m[prefix+"[].lineage"] = opt("")
+}
+
 func evidenceSchemaDocs() map[string]map[string]schemaMeta {
+	plan := map[string]schemaMeta{
+		"sealed": opt("true | false"),
+		"schema": req("1"),
+	}
+	addReq(plan, "plan_id", "author", "basis", "cwd", "task_ids", "batches")
+	addOpt(plan,
+		"revision", "report_language", "cycles", "cycle_batch_from",
+		"drop_obligations", "drop_obligations[].batch_id", "drop_obligations[].from_batch",
+		"drop_obligations[].roles", "drop_obligations[].task_ids", "dropped_roles",
+		"resolved_batches", "resolved_batches[].author", "resolved_batches[].basis",
+		"resolved_batches[].batch_revision", "resolved_batches[].runs",
+		"resolved_batches[].runs[].run_id", "resolved_batches[].runs[].report_hash",
+		"resolved_batches[].git", "resolved_batches[].git.cwd", "resolved_batches[].git.verified_at",
+		"resolved_batches[].git.edges", "resolved_batches[].git.edges[].ancestor",
+		"resolved_batches[].git.edges[].descendant", "resolved_batches[].recorded_at",
+		"recorded_at", "policy_revision",
+	)
+	addResolveBatchRequestDocs(plan, "resolved_batches[].request")
+	addBatchDocs(plan, "batches[]", true)
+
+	extendPlan := map[string]schemaMeta{
+		"release_obligation.kind": opt("dropped | recovery"),
+		"seal":                    opt("true | false"),
+	}
+	addReq(extendPlan, "plan_id", "expected_revision", "author", "basis")
+	addOpt(extendPlan,
+		"rebind_cycles", "sync_targets", "retarget_batches",
+		"retarget_batches.<key>.previous_base", "retarget_batches.<key>.previous_target",
+		"retarget_batches.<key>.base", "retarget_batches.<key>.target",
+		"add_members", "drop_batches", "release_obligation", "release_obligation.task_ids",
+		"decision", "batch", "policy_revision",
+	)
+	addResolveBatchRequestDocs(extendPlan, "resolve_batch")
+	addBatchDocs(extendPlan, "batch", false)
+
+	interpret := map[string]schemaMeta{"complete": req("true")}
+	addReq(interpret,
+		"run_id", "report_hash", "author", "basis", "findings",
+		"locations[].finding_id", "locations[].start_line", "locations[].end_line", "locations[].quote",
+		"no_findings.start_line", "no_findings.end_line", "no_findings.quote",
+	)
+	addOpt(interpret, "locations", "no_findings", "recorded_at")
+	addFindingListDocs(interpret, "findings.FINDINGS", "blocking | high | medium", "documentation | dead-code | redundant-test")
+	addFindingListDocs(interpret, "findings.NON_BLOCKING", "low | recommend | suggest", "omit")
+
+	abandon := map[string]schemaMeta{}
+	addReq(abandon, "run_id", "decision", "reason")
+
+	assign := map[string]schemaMeta{}
+	addReq(assign, "run_id", "batch_id", "author", "basis", "items")
+	addOpt(assign, "owners", "recorded_at")
+
+	disposition := map[string]schemaMeta{
+		"status":        req("confirmed | fixed | rejected | unverifiable | waived | deferred | withdrawn"),
+		"ground":        opt("factual | scope"),
+		"mechanical":    opt("documentation | dead-code | redundant-test"),
+		"waiver.policy": opt("accepted-risk"),
+	}
+	addReq(disposition, "record_id", "run_id", "finding_id", "batch_id", "task_id", "author", "report_hash", "original", "basis")
+	addOpt(disposition,
+		"authorization", "authorization.dispatch_id", "authorization.epoch",
+		"submitted_revision", "previous_record_id", "recorded_at", "fix_commit", "verification",
+		"waiver", "waiver.decision", "waiver.sent_at", "waiver.timeout_at",
+		"withdrawal", "withdrawal.exclusion_id", "withdrawal.decision",
+	)
+
+	advance := map[string]schemaMeta{}
+	addReq(advance, "batch_id", "expected_revision", "advance", "advance.previous_target", "advance.target", "advance.reason", "advance.deliveries")
+	addOpt(advance, "advance.foreign_commits")
+
+	closeDoc := map[string]schemaMeta{
+		"mechanical[].category": opt("documentation | dead-code | redundant-test"),
+	}
+	addReq(closeDoc, "batch_id", "expected_revision", "view_hash", "author", "roles", "roles.<key>.run_id", "roles.<key>.passed_at", "roles.<key>.basis")
+	addOpt(closeDoc,
+		"mechanical", "mechanical[].record_id", "mechanical[].finding", "mechanical[].finding.run_id",
+		"mechanical[].finding.finding_id", "mechanical[].task_id", "mechanical[].author",
+		"mechanical[].reported_category", "mechanical[].report_hash", "mechanical[].fix_commit",
+		"mechanical[].basis", "mechanical[].facts", "mechanical[].paths", "mechanical[].diff_hash",
+		"resolved_failures", "superseded_runs", "superseded_runs.<key>.replacement",
+		"superseded_runs.<key>.basis", "superseded_runs.<key>.decision",
+		"opinions", "opinions[].author", "opinions[].basis", "opinions[].finding",
+		"opinions[].finding.run_id", "opinions[].finding.finding_id",
+	)
+
 	docs := map[string]map[string]schemaMeta{
-		"plan": {
-			"revision":                            opt(""),
-			"sealed":                              opt("true | false"),
-			"schema":                              req("1"),
-			"plan_id":                             req(""),
-			"author":                              req(""),
-			"basis":                               req(""),
-			"cwd":                                 req(""),
-			"report_language":                     opt(""),
-			"task_ids":                            req(""),
-			"cycles":                              opt(""),
-			"cycle_batch_from":                    opt(""),
-			"drop_obligations":                    opt(""),
-			"drop_obligations[].batch_id":         opt(""),
-			"drop_obligations[].from_batch":       opt(""),
-			"drop_obligations[].roles":            opt(""),
-			"drop_obligations[].task_ids":         opt(""),
-			"dropped_roles":                       opt(""),
-			"resolved_batches":                    opt(""),
-			"resolved_batches[].request":          opt(""),
-			"resolved_batches[].request.batch_id": opt(""),
-			"resolved_batches[].request.covering_batch_id":       opt(""),
-			"resolved_batches[].request.findings":                opt(""),
-			"resolved_batches[].request.findings[].run_id":       opt(""),
-			"resolved_batches[].request.findings[].finding_id":   opt(""),
-			"resolved_batches[].request.findings[].status":       opt("fixed | deferred | rejected"),
-			"resolved_batches[].request.findings[].basis":        opt(""),
-			"resolved_batches[].request.findings[].fix_commit":   opt(""),
-			"resolved_batches[].request.findings[].verification": opt(""),
-			"resolved_batches[].request.findings[].decision":     opt(""),
-			"resolved_batches[].author":                          opt(""),
-			"resolved_batches[].basis":                           opt(""),
-			"resolved_batches[].batch_revision":                  opt(""),
-			"resolved_batches[].runs":                            opt(""),
-			"resolved_batches[].runs[].run_id":                   opt(""),
-			"resolved_batches[].runs[].report_hash":              opt(""),
-			"resolved_batches[].git":                             opt(""),
-			"resolved_batches[].git.cwd":                         opt(""),
-			"resolved_batches[].git.verified_at":                 opt(""),
-			"resolved_batches[].git.edges":                       opt(""),
-			"resolved_batches[].git.edges[].ancestor":            opt(""),
-			"resolved_batches[].git.edges[].descendant":          opt(""),
-			"resolved_batches[].recorded_at":                     opt(""),
-			"batches":                                            req(""),
-			"batches[].batch_id":                                 req(""),
-			"batches[].previous_batch_id":                        opt(""),
-			"batches[].task_ids":                                 req(""),
-			"batches[].base":                                     req(""),
-			"batches[].target_commit":                            req(""),
-			"batches[].requirements":                             req(""),
-			"batches[].requirement_decisions":                    opt(""),
-			"batches[].delivery_stats":                           opt(""),
-			"batches[].delivery_stats.schema":                    opt("1"),
-			"batches[].delivery_stats.base":                      opt(""),
-			"batches[].delivery_stats.target":                    opt(""),
-			"batches[].delivery_stats.changed_files":             opt(""),
-			"batches[].delivery_stats.markdown_files":            opt(""),
-			"batches[].delivery_stats.generated_files":           opt(""),
-			"batches[].delivery_stats.counted_files":             opt(""),
-			"batches[].delivery_stats.added_lines":               opt(""),
-			"batches[].delivery_stats.deleted_lines":             opt(""),
-			"recorded_at":                                        opt(""),
-			"policy_revision":                                    opt(""),
-		},
-		"extend-plan": {
-			"rebind_cycles":                          opt(""),
-			"sync_targets":                           opt(""),
-			"retarget_batches":                       opt(""),
-			"retarget_batches.<key>.previous_base":   opt(""),
-			"retarget_batches.<key>.previous_target": opt(""),
-			"retarget_batches.<key>.base":            opt(""),
-			"retarget_batches.<key>.target":          opt(""),
-			"add_members":                            opt(""),
-			"drop_batches":                           opt(""),
-			"release_obligation":                     opt(""),
-			"release_obligation.kind":                opt("dropped | recovery"),
-			"release_obligation.task_ids":            opt(""),
-			"decision":                               opt(""),
-			"resolve_batch":                          opt(""),
-			"resolve_batch.batch_id":                 opt(""),
-			"resolve_batch.covering_batch_id":        opt(""),
-			"resolve_batch.findings":                 opt(""),
-			"resolve_batch.findings[].run_id":        opt(""),
-			"resolve_batch.findings[].finding_id":    opt(""),
-			"resolve_batch.findings[].status":        opt("fixed | deferred | rejected"),
-			"resolve_batch.findings[].basis":         opt(""),
-			"resolve_batch.findings[].fix_commit":    opt(""),
-			"resolve_batch.findings[].verification":  opt(""),
-			"resolve_batch.findings[].decision":      opt(""),
-			"plan_id":                                req(""),
-			"expected_revision":                      req(""),
-			"batch":                                  opt(""),
-			"batch.batch_id":                         opt(""),
-			"batch.previous_batch_id":                opt(""),
-			"batch.task_ids":                         opt(""),
-			"batch.base":                             opt(""),
-			"batch.target_commit":                    opt(""),
-			"batch.requirements":                     opt(""),
-			"batch.requirement_decisions":            opt(""),
-			"batch.delivery_stats":                   opt(""),
-			"batch.delivery_stats.schema":            opt("1"),
-			"batch.delivery_stats.base":              opt(""),
-			"batch.delivery_stats.target":            opt(""),
-			"batch.delivery_stats.changed_files":     opt(""),
-			"batch.delivery_stats.markdown_files":    opt(""),
-			"batch.delivery_stats.generated_files":   opt(""),
-			"batch.delivery_stats.counted_files":     opt(""),
-			"batch.delivery_stats.added_lines":       opt(""),
-			"batch.delivery_stats.deleted_lines":     opt(""),
-			"seal":                                   opt("true | false"),
-			"author":                                 req(""),
-			"basis":                                  req(""),
-			"policy_revision":                        opt(""),
-		},
-		"interpret": {
-			"run_id":                                     req(""),
-			"report_hash":                                req(""),
-			"author":                                     req(""),
-			"basis":                                      req(""),
-			"complete":                                   req("true"),
-			"findings":                                   req(""),
-			"locations":                                  opt(""),
-			"locations[].finding_id":                     req(""),
-			"locations[].start_line":                     req(""),
-			"locations[].end_line":                       req(""),
-			"locations[].quote":                          req(""),
-			"no_findings":                                opt(""),
-			"no_findings.start_line":                     req(""),
-			"no_findings.end_line":                       req(""),
-			"no_findings.quote":                          req(""),
-			"recorded_at":                                opt(""),
-			"findings.FINDINGS":                          req(""),
-			"findings.FINDINGS[].id":                     req(""),
-			"findings.FINDINGS[].tier":                   req("blocking | high | medium"),
-			"findings.FINDINGS[].text":                   req(""),
-			"findings.FINDINGS[].evidence":               req(""),
-			"findings.FINDINGS[].mechanical":             opt("documentation | dead-code | redundant-test"),
-			"findings.FINDINGS[].lineage":                opt(""),
-			"findings.FINDINGS[].lineage.run_id":         req(""),
-			"findings.FINDINGS[].lineage.finding_id":     req(""),
-			"findings.NON_BLOCKING":                      req(""),
-			"findings.NON_BLOCKING[].id":                 req(""),
-			"findings.NON_BLOCKING[].tier":               req("low | recommend | suggest"),
-			"findings.NON_BLOCKING[].text":               req(""),
-			"findings.NON_BLOCKING[].evidence":           req(""),
-			"findings.NON_BLOCKING[].mechanical":         opt("omit"),
-			"findings.NON_BLOCKING[].lineage":            opt(""),
-			"findings.NON_BLOCKING[].lineage.run_id":     req(""),
-			"findings.NON_BLOCKING[].lineage.finding_id": req(""),
-		},
-		"abandon": {
-			"run_id":   req(""),
-			"decision": req(""),
-			"reason":   req(""),
-		},
-		"assign": {
-			"run_id":      req(""),
-			"batch_id":    req(""),
-			"author":      req(""),
-			"basis":       req(""),
-			"items":       req(""),
-			"owners":      opt(""),
-			"recorded_at": opt(""),
-		},
-		"disposition": {
-			"authorization":             opt(""),
-			"authorization.dispatch_id": opt(""),
-			"authorization.epoch":       opt(""),
-			"submitted_revision":        opt(""),
-			"record_id":                 req(""),
-			"previous_record_id":        opt(""),
-			"run_id":                    req(""),
-			"finding_id":                req(""),
-			"batch_id":                  req(""),
-			"task_id":                   req(""),
-			"author":                    req(""),
-			"recorded_at":               opt(""),
-			"report_hash":               req(""),
-			"original":                  req(""),
-			"status":                    req("confirmed | fixed | rejected | unverifiable | waived | deferred | withdrawn"),
-			"ground":                    opt("factual | scope"),
-			"basis":                     req(""),
-			"fix_commit":                opt(""),
-			"mechanical":                opt("documentation | dead-code | redundant-test"),
-			"verification":              opt(""),
-			"waiver":                    opt(""),
-			"waiver.policy":             opt("accepted-risk"),
-			"waiver.decision":           opt(""),
-			"waiver.sent_at":            opt(""),
-			"waiver.timeout_at":         opt(""),
-			"withdrawal":                opt(""),
-			"withdrawal.exclusion_id":   opt(""),
-			"withdrawal.decision":       opt(""),
-		},
-		"advance": {
-			"batch_id":                req(""),
-			"expected_revision":       req(""),
-			"advance":                 req(""),
-			"advance.previous_target": req(""),
-			"advance.target":          req(""),
-			"advance.reason":          req(""),
-			"advance.deliveries":      req(""),
-			"advance.foreign_commits": opt(""),
-		},
-		"close": {
-			"mechanical":                        opt(""),
-			"mechanical[].record_id":            opt(""),
-			"mechanical[].finding":              opt(""),
-			"mechanical[].finding.run_id":       opt(""),
-			"mechanical[].finding.finding_id":   opt(""),
-			"mechanical[].task_id":              opt(""),
-			"mechanical[].author":               opt(""),
-			"mechanical[].category":             opt("documentation | dead-code | redundant-test"),
-			"mechanical[].reported_category":    opt(""),
-			"mechanical[].report_hash":          opt(""),
-			"mechanical[].fix_commit":           opt(""),
-			"mechanical[].basis":                opt(""),
-			"mechanical[].facts":                opt(""),
-			"mechanical[].paths":                opt(""),
-			"mechanical[].diff_hash":            opt(""),
-			"batch_id":                          req(""),
-			"expected_revision":                 req(""),
-			"view_hash":                         req(""),
-			"author":                            req(""),
-			"roles":                             req(""),
-			"roles.<key>.run_id":                req(""),
-			"roles.<key>.passed_at":             req(""),
-			"roles.<key>.basis":                 req(""),
-			"resolved_failures":                 opt(""),
-			"superseded_runs":                   opt(""),
-			"superseded_runs.<key>.replacement": req(""),
-			"superseded_runs.<key>.basis":       req(""),
-			"superseded_runs.<key>.decision":    opt(""),
-			"opinions":                          opt(""),
-			"opinions[].author":                 opt(""),
-			"opinions[].basis":                  opt(""),
-			"opinions[].finding":                opt(""),
-			"opinions[].finding.run_id":         opt(""),
-			"opinions[].finding.finding_id":     opt(""),
-		},
+		"plan":        plan,
+		"extend-plan": extendPlan,
+		"interpret":   interpret,
+		"abandon":     abandon,
+		"assign":      assign,
+		"disposition": disposition,
+		"advance":     advance,
+		"close":       closeDoc,
 	}
 	for command, fields := range docs {
 		for path, meta := range fields {
