@@ -40,8 +40,7 @@ func TestClientRuntimeNeverFallsBackToLocalBoard(t *testing.T) {
 			t.Fatalf("unbound command %v: %+v", args, result)
 		}
 	}
-	// B1 of 20261205-guard-write-fail-open-v2-task: guard-write declares no binding and allows
-	// every path of an unbound checkout, kanban/ included, without touching any storage.
+
 	for _, target := range []string{"source.go", "kanban", filepath.Join("kanban", "backlog", "x", "spec.md")} {
 		if result := runKander(t, "guard-write", target); result.code != 0 {
 			t.Fatalf("unbound guard-write %s: %+v", target, result)
@@ -53,7 +52,7 @@ func TestClientRuntimeNeverFallsBackToLocalBoard(t *testing.T) {
 	if _, err := os.Lstat("kanban"); !os.IsNotExist(err) {
 		t.Fatalf("unbound command created local storage: %v", err)
 	}
-	// A malformed configuration also fails rather than selecting storage mode.
+
 	if err := os.WriteFile(os.Getenv(config.EnvConfig), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +164,6 @@ func TestClientInitBindsIndependentDirectoriesAndPreservesScope(t *testing.T) {
 
 }
 
-// A command that needs a project binding refuses to run in a checkout without one, before it
-// parses nothing further or touches any storage.
 func TestUnboundCheckoutRefusesEveryCommandThatNeedsAProject(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv(config.EnvConfig, filepath.Join(t.TempDir(), "config.json"))
@@ -184,10 +181,10 @@ func TestUnboundCheckoutRefusesEveryCommandThatNeedsAProject(t *testing.T) {
 		checked++
 		args := append(strings.Fields(leaf.path), sampleArguments(t, leaf)...)
 		if leaf.path == "coordinator release" {
-			// The confirmation is an argument check, which precedes the binding check.
+
 			args = []string{"coordinator", "release", "--end-execution", platformAbs(t, "/abs/release.json")}
 		}
-		// Argument errors precede the binding check, so the command line is a complete one.
+
 		args = append(args, requiredFlags[leaf.path]...)
 		result := runKander(t, args...)
 		if result.code != 1 || !strings.Contains(result.stderr, config.Text("remote.not_configured")) {
@@ -202,10 +199,11 @@ func TestUnboundCheckoutRefusesEveryCommandThatNeedsAProject(t *testing.T) {
 	}
 }
 
-// requiredFlags are the flags a command line of each command path needs to be a complete one.
 var requiredFlags = map[string][]string{
 	"confirm":         {"--expect-revision", "1"},
 	"decision record": {"--kind", "leader", "--file", "decision.json"},
+	"hook replay":     {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
+	"hook retry":      {"--hook", "myhook", "--scope", "worker"},
 	"init":            {"--project", "sample"},
 	"server import":   {"--project", "sample", "--from", "/abs/board", "--data", "/abs/data"},
 	"server maintain": {"--project", "sample", "--data", "/abs/data"},

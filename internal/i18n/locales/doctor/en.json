@@ -20,5 +20,9 @@
   "menu.background_worker_not_running": "Background worker: not running",
   "menu.background_worker_running": "Background worker: kander {{.V0}}, pid {{.V1}}",
   "menu.background_worker_version_unrecorded": "Background worker: running without a usable version record (client directory {{.V0}}). It may be an older worker that cannot hand over to this binary. Stop the kander worker process of that directory; the worker started next runs this binary. {{.V1}}",
-  "menu.doctor_legacy_agent_migrate_hint": "Legacy inline agent definitions found in config.json for: {{.V0}}. Preview with 'kander agent migrate --dry-run' or migrate with 'kander agent migrate' (add --clean-config to remove migrated keys)."
+  "menu.doctor_legacy_agent_migrate_hint": "Legacy inline agent definitions found in config.json for: {{.V0}}. Preview with 'kander agent migrate --dry-run' or migrate with 'kander agent migrate' (add --clean-config to remove migrated keys).",
+  "doctor.hook_invalid": "Hook definition ({{.V0}}) {{.V1}} is invalid: {{.V2}}",
+  "doctor.hook_exec_missing": "Hook ({{.V0}}) {{.V1}} executable {{.V2}} was not found.",
+  "doctor.hooks_loaded": "Hooks ({{.V0}}): {{.V1}} valid definition(s) in {{.V2}}",
+  "doctor.hook_worker_service_hint": "Enabled workstation hooks were found, but the Kander worker service is not installed. Run `kander service install worker` to keep workstation hooks active."
 }

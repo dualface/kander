@@ -24,17 +24,13 @@ import (
 
 const sampleTask = "20261118-sample-task"
 
-// groups are the paths of the commands that only group subcommands.
-var groups = map[string]bool{"agent": true, "coordinator": true, "decision": true, "dispatch": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
+var groups = map[string]bool{"agent": true, "coordinator": true, "decision": true, "dispatch": true, "hook": true, "host": true, "issue": true, "order": true, "policy": true, "residual": true, "server": true, "service": true, "service install": true, "service uninstall": true, "terminal": true}
 
-// leafCommand is a command that runs something, with its command path.
 type leafCommand struct {
 	*cobra.Command
 	path string
 }
 
-// commandLeaves lists every command of the tree that performs an operation: the leaves, and the
-// commands that take arguments of their own besides subcommands (check, request, review).
 func commandLeaves(root *cobra.Command) []leafCommand {
 	var leaves []leafCommand
 	var walk func(c *cobra.Command)
@@ -43,8 +39,7 @@ func commandLeaves(root *cobra.Command) []leafCommand {
 			if child.Name() == "help" {
 				continue
 			}
-			// A command that takes its command line verbatim (the Windows job bootstrap of review)
-			// has no flags to parse.
+
 			path := strings.TrimPrefix(child.CommandPath(), "kander ")
 			if child.Runnable() && !groups[path] && !child.DisableFlagParsing {
 				leaves = append(leaves, leafCommand{child, path})
@@ -57,7 +52,6 @@ func commandLeaves(root *cobra.Command) []leafCommand {
 	return leaves
 }
 
-// samplePositionals are valid positional arguments for each command path.
 var samplePositionals = map[string][]string{
 	"agent check":                  {"claude"},
 	"agent list":                   {},
@@ -90,6 +84,14 @@ var samplePositionals = map[string][]string{
 	"doctor":                       {},
 	"guard-write":                  {"main.go"},
 	"gc":                           {},
+	"hook check":                   {},
+	"hook deliveries":              {},
+	"hook list":                    {},
+	"hook reload":                  {},
+	"hook replay":                  {"myhook"},
+	"hook retry":                   {"--dead"},
+	"hook show":                    {"myhook"},
+	"hook test":                    {"myhook"},
 	"init":                         {},
 	"install":                      {},
 	"issue import":                 {"42"},
@@ -158,31 +160,34 @@ var samplePositionals = map[string][]string{
 	"worker":                       {},
 }
 
-// sampleValues are valid values for each value flag; every name is shared by the commands that
-// declare it.
 var sampleValues = map[string]string{
 	"action": "inspect", "advance-file": "advance.json", "agent": "claude", "assignee": "alice", "base": "abc123", "batch-id": "batch-1",
 	"card": sampleTask, "category": "environment", "commit": "HEAD", "contract-decision-file": "decision.md", "cursor": "opaque", "data": "/tmp/data", "decision": "ref-1",
 	"delivery-commit": "abc123", "description-file": "description.md", "difficulty": "standard", "disposition": "reviews/a.json", "dispatch-id": "dispatch-1", "document": "plan.md",
-	"duplicate-of": sampleTask, "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",
-	"file": "input.md", "from": "/tmp/board", "group": "20261125-example-group", "head": "HEAD", "heartbeat": "5", "host": "build-b", "kind": "fix", "label": "bug",
+	"duplicate-of": sampleTask, "event-file": "event.json", "event-id": "ep-1:1", "evidence-file": "evidence.json", "execution-epoch": "2", "expect-revision": "3",
+	"file": "input.md", "from": "/tmp/board", "group": "20261125-example-group", "head": "HEAD", "heartbeat": "5", "hook": "myhook", "host": "build-b", "kind": "fix", "label": "bug",
 	"language": "en", "launcher": "herdr", "limit": "5", "listen": "127.0.0.1:7878", "log-keep": "64MiB", "message": "hello",
-	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "owner": "codex", "pane": "pane-1", "previous-run-id": "run-0",
+	"message-file": "message.md", "older-than": "7d", "operation-id": "operation-1", "owner": "codex", "pane": "pane-1", "prev-state": "todo", "previous-run-id": "run-0",
 	"project": "demo", "reason": "because", "refresh": "2", "git-remote": "https://example.com/r.git", "renew": "10s",
 	"repo": "github.com/owner/repo", "requirement-decision": "PMQA=decision-1", "requirements-file": "requirements.json", "result": "completed", "risk": "low", "run-id": "run-1",
-	"scale": "S", "search": "query", "server": "http://127.0.0.1:7878", "source": "HEAD", "state": "open", "submitter": "bob", "task": sampleTask,
-	"timeout": "5", "ttl": "60s", "type": "feature", "watch": sampleTask,
+	"scale": "S", "scope": "worker", "search": "query", "server": "http://127.0.0.1:7878", "since": "2026-12-14T00:00:00Z", "source": "HEAD", "state": "open", "status": "dead", "submitter": "bob", "task": sampleTask,
+	"timeout": "5", "ttl": "60s", "type": "feature", "until": "2026-12-15T00:00:00Z", "watch": sampleTask,
 }
 
 func sampleValue(path, flag string) (string, bool) {
 	if path == "decision record" && flag == "kind" || path == "residual triage" && flag == "kind" {
 		return "leader", true
 	}
+	if path == "hook test" && flag == "type" {
+		return "task.moved", true
+	}
+	if path == "hook test" && flag == "state" {
+		return "review", true
+	}
 	value, ok := sampleValues[flag]
 	return value, ok
 }
 
-// valueFlags are the flags of c that take a value, in name order.
 func valueFlags(c *cobra.Command) []*pflag.Flag {
 	var flags []*pflag.Flag
 	c.NonInheritedFlags().VisitAll(func(f *pflag.Flag) {
@@ -193,8 +198,6 @@ func valueFlags(c *cobra.Command) []*pflag.Flag {
 	return flags
 }
 
-// requiredArguments are the flags a complete command line of leaf needs, without the flag
-// named skip: the checks that run before the command body refuse a line that lacks one.
 func requiredArguments(leaf leafCommand, skip string) []string {
 	if context, ok := flagContexts[leaf.path+"/"+skip]; ok {
 		return slices.Clone(context)
@@ -212,26 +215,25 @@ func requiredArguments(leaf leafCommand, skip string) []string {
 	return out
 }
 
-// replacedBy names the flag a required flag gives way to when the other form is the one tested:
-// the text of a message comes from --message or from --message-file, never both.
 var replacedBy = map[string]string{"message-file": "message"}
 
-// flagContexts replace the required arguments of a command when a flag under test belongs to
-// another form of the command, keyed by command path and flag name.
 var flagContexts = map[string][]string{
+	"hook replay/event-id":     {"--scope", "worker"},
+	"hook replay/server":       {"--scope", "worker", "--since", "2026-12-14T00:00:00Z"},
+	"hook replay/until":        {"--since", "2026-12-14T00:00:00Z", "--scope", "worker"},
+	"hook test/event-file":     {"--scope", "worker"},
 	"residual triage/category": {"--accept-proposed", "--kind", "human"},
 	"residual triage/task":     {"--accept-proposed", "--kind", "human"},
 }
 
-// companionFlags are the flags that a flag under test needs next to it.
 var companionFlags = map[string][]string{
 	"cursor":          {"--limit", "5"},
 	"dispatch-id":     {"--execution-epoch", "2"},
 	"execution-epoch": {"--dispatch-id", "d1"},
 	"file":            {"--action", "apply"},
-	// A requirement decision justifies a requirement of a new batch.
+
 	"requirement-decision": {"--requirements-file", "requirements.json"},
-	// kander start waits with --timeout only for a start on another host.
+
 	"timeout": {"--host", "build-b"},
 }
 
@@ -243,7 +245,7 @@ func sampleArguments(t *testing.T, leaf leafCommand) []string {
 	}
 	positionals = slices.Clone(positionals)
 	if strings.HasPrefix(leaf.path, "coordinator ") {
-		// The coordinator commands refuse a path that is not absolute on this platform.
+
 		for i, word := range positionals {
 			positionals[i] = platformAbs(t, word)
 		}
@@ -251,12 +253,6 @@ func sampleArguments(t *testing.T, leaf leafCommand) []string {
 	return positionals
 }
 
-// platformAbs turns a word that starts with a slash, such as /abs/claim.json, into an absolute path
-// of this platform through filepath.FromSlash and filepath.Abs, so the result is also cleaned.
-// The coordinator commands check paths with filepath.IsAbs, which on Windows does not accept a
-// single-slash path that has no volume name, so a literal /abs/x.json would be refused as a usage
-// error before the branch under test. A word that does not start with a slash is returned as it
-// is. On POSIX a clean path keeps its text, which holds for every sample used here.
 func platformAbs(t *testing.T, word string) string {
 	t.Helper()
 	if !strings.HasPrefix(word, "/") {
@@ -269,16 +265,12 @@ func platformAbs(t *testing.T, word string) string {
 	return abs
 }
 
-// invocation is what a stubbed command saw.
 type invocation struct {
 	path  string
 	args  []string
 	flags map[string]string
 }
 
-// runStubbed runs args against a fresh tree whose commands only record themselves: the parsing,
-// the argument validation and the checks before the command body are the real ones, and the
-// body and the project gate are not.
 func runStubbed(t *testing.T, args ...string) (code int, got *invocation, stderr string) {
 	t.Helper()
 	root := cli.NewRoot()
@@ -308,7 +300,6 @@ func TestCommandTreeHasEveryCommandPath(t *testing.T) {
 	}
 }
 
-// --name value and --name=value mean the same.
 func TestValueFlagsAcceptSpaceAndEqualsForms(t *testing.T) {
 	for _, leaf := range commandLeaves(cli.NewRoot()) {
 		for _, f := range valueFlags(leaf.Command) {
@@ -331,7 +322,6 @@ func TestValueFlagsAcceptSpaceAndEqualsForms(t *testing.T) {
 	}
 }
 
-// A flag may follow the positional arguments.
 func TestFlagsMayFollowPositionalArguments(t *testing.T) {
 	for _, leaf := range commandLeaves(cli.NewRoot()) {
 		positionals := sampleArguments(t, leaf)
@@ -358,7 +348,6 @@ func TestFlagsMayFollowPositionalArguments(t *testing.T) {
 	}
 }
 
-// After --, a word that starts with a dash is a positional argument.
 func TestWordsAfterDoubleDashArePositional(t *testing.T) {
 	for _, leaf := range commandLeaves(cli.NewRoot()) {
 		positionals := sampleArguments(t, leaf)
@@ -375,7 +364,7 @@ func TestWordsAfterDoubleDashArePositional(t *testing.T) {
 				}
 				return
 			}
-			// The command validated the value itself; the word was never read as a flag.
+
 			if strings.Contains(stderr, "unknown option") || code != 2 {
 				t.Fatalf("exit=%d stderr=%s", code, stderr)
 			}
@@ -395,7 +384,6 @@ func TestUnknownFlagIsAnArgumentError(t *testing.T) {
 	}
 }
 
-// The error report names the command's contract Syntax lines and follows --lang.
 func TestArgumentErrorsAreLocalizedAndShowTheSyntax(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -419,7 +407,6 @@ func TestArgumentErrorsAreLocalizedAndShowTheSyntax(t *testing.T) {
 	}
 }
 
-// A usage error the command contract names stays an argument error.
 func TestContractUsageErrorsExitTwo(t *testing.T) {
 	for _, args := range [][]string{
 		{"show", sampleTask, "--document", "a.md", "--document", "b.md"},
@@ -467,8 +454,6 @@ func TestRemovedAndRetiredForms(t *testing.T) {
 
 var syntaxFlag = regexp.MustCompile(`--[a-z][a-z-]*`)
 
-// contractPaths maps each command path a contract Syntax line names to the long flags the
-// lines of that path name together.
 func contractPaths(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "..", "rules", "snippets", "commands", "*.md"))
@@ -502,8 +487,6 @@ func contractPaths(t *testing.T) map[string]map[string]bool {
 	return paths
 }
 
-// The flags a command registers are the flags its contract Syntax lines name. This replaces the
-// scan of the hand-written parsers the contracts used to be checked against.
 func TestRegisteredFlagsMatchContractSyntax(t *testing.T) {
 	contract := contractPaths(t)
 	leaves := map[string]leafCommand{}
@@ -511,7 +494,7 @@ func TestRegisteredFlagsMatchContractSyntax(t *testing.T) {
 		leaves[leaf.path] = leaf
 	}
 	for path, flags := range contract {
-		// --json and --lang are global flags of the root; no Syntax line names them.
+
 		if flags["--json"] || flags["--lang"] {
 			t.Errorf("the contract Syntax of `kander %s` names a global flag", path)
 		}
@@ -540,9 +523,6 @@ func TestRegisteredFlagsMatchContractSyntax(t *testing.T) {
 	}
 }
 
-// The command lines Kander starts itself are the arguments the code builds, so they are taken
-// from the functions that build them. The command lines of the prompts are tested next to the
-// renderers that produce them, in internal/launch.
 func TestGeneratedCommandLinesParse(t *testing.T) {
 	dir := t.TempDir()
 	for name, args := range map[string][]string{
@@ -554,7 +534,6 @@ func TestGeneratedCommandLinesParse(t *testing.T) {
 	}
 }
 
-// Free text that starts with a dash parses when it follows --, or is the value of a flag.
 func TestFreeTextThatStartsWithADashParses(t *testing.T) {
 	for _, line := range []string{
 		"notify --message -leading --dispatch-id dispatch-1 --kind fix --base abc --evidence-file e.json " + sampleTask,
@@ -576,7 +555,6 @@ func assertParses(t *testing.T, args []string) {
 	}
 }
 
-// Every top-level command has a contract, and every contract documents a command of the tree.
 func TestEveryCommandHasAContractAndTheOtherWayAround(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("..", "..", "rules", "snippets", "commands", "*.md"))
 	if err != nil {
@@ -590,7 +568,7 @@ func TestEveryCommandHasAContractAndTheOtherWayAround(t *testing.T) {
 	}
 	commands := map[string]bool{}
 	for _, c := range cli.NewRoot().Commands() {
-		// help is cobra's own, worker is internal, and request is documented in notify.md.
+
 		if c.Hidden || c.Name() == "help" || c.Name() == "request" {
 			continue
 		}
@@ -601,13 +579,11 @@ func TestEveryCommandHasAContractAndTheOtherWayAround(t *testing.T) {
 	}
 }
 
-// The internal job bootstrap of review receives a reviewer command line, which must reach it
-// without being read as flags.
 func TestJobBootstrapTakesItsCommandLineVerbatim(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the bootstrap runs a real job object on Windows")
 	}
-	// The bootstrap is a stub on POSIX that exits 125; an argument error would exit 2.
+
 	if result := runKander(t, "review", "job-bootstrap", "event", "codex", "--model", "x", "--unknown", "--", "-y"); result.code != 125 {
 		t.Fatalf("exit=%d stderr=%s", result.code, result.stderr)
 	}

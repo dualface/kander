@@ -19,8 +19,6 @@ import (
 
 var argumentPattern = regexp.MustCompile(`\.V([0-9]+)`)
 
-// testCatalogFiles mirrors i18n.catalogFiles; every language is the concatenation
-// of its general catalog and its topic catalogs, and duplicates are rejected.
 var testCatalogFiles = []string{
 	"locales/tiers/%s.json",
 	"locales/assessment/%s.json",
@@ -82,6 +80,7 @@ var testCatalogFiles = []string{
 	"locales/codemode/%s.json",
 	"locales/reviewmode/%s.json",
 	"locales/launchsignal/%s.json",
+	"locales/hook/%s.json",
 }
 
 func readCatalog(t *testing.T, name string) map[string]string {
@@ -115,7 +114,6 @@ func arguments(message string) map[string]bool {
 	return out
 }
 
-// Catalog tests protect translation mechanics, not UI wording or appearance.
 func TestCatalogs(t *testing.T) {
 	en, cn, ja := readCatalog(t, "en"), readCatalog(t, "zh-CN"), readCatalog(t, "ja")
 	catalogs := map[string]map[string]string{"en": en, "cn": cn, "ja": ja}
@@ -207,9 +205,6 @@ func TestText(t *testing.T) {
 	}
 }
 
-// Check literal call sites in every platform's source, including Windows files.
-// This catches missing keys and dropped or duplicated interpolation arguments
-// even for error branches that are hard to trigger in runtime tests.
 func TestCatalogCallSites(t *testing.T) {
 	messages := readCatalog(t, "en")
 	files := token.NewFileSet()

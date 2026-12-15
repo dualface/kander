@@ -1,9 +1,3 @@
-// Package i18n owns Kander's embedded message catalogs. Language selection stays
-// with config; this package has no dependency on application configuration.
-//
-// Every language has one general catalog plus optional topic catalogs under
-// locales/<topic>/<language>.json, so a feature can grow its own messages
-// without pushing a shared catalog past the reviewable file ceiling.
 package i18n
 
 import (
@@ -17,7 +11,6 @@ import (
 //go:embed locales
 var catalogs embed.FS
 
-// catalogFiles are loaded into one bundle; the file's base name picks the language.
 var catalogFiles = []string{
 	"locales/tiers/en.json", "locales/tiers/zh-CN.json", "locales/tiers/ja.json",
 	"locales/assessment/en.json", "locales/assessment/zh-CN.json", "locales/assessment/ja.json",
@@ -79,6 +72,7 @@ var catalogFiles = []string{
 	"locales/codemode/en.json", "locales/codemode/zh-CN.json", "locales/codemode/ja.json",
 	"locales/reviewmode/en.json", "locales/reviewmode/zh-CN.json", "locales/reviewmode/ja.json",
 	"locales/launchsignal/en.json", "locales/launchsignal/zh-CN.json", "locales/launchsignal/ja.json",
+	"locales/hook/en.json", "locales/hook/zh-CN.json", "locales/hook/ja.json",
 }
 
 var localizers = loadLocalizers()
@@ -97,9 +91,6 @@ func loadLocalizers() map[string]*goi18n.Localizer {
 	}
 }
 
-// Text renders a message. cn remains the public Chinese language code; unknown
-// languages fall back to Chinese. Arguments fill V0, V1, ... template variables.
-// Missing IDs are returned verbatim so a catalog error cannot crash the CLI.
 func Text(lang, id string, args ...any) string {
 	if id == "" {
 		return ""
@@ -122,8 +113,6 @@ func Text(lang, id string, args ...any) string {
 	return text
 }
 
-// Has reports whether the catalog defines a message ID, so declarative
-// definitions can reject a message ID that would render verbatim.
 func Has(id string) bool {
 	if id == "" {
 		return false

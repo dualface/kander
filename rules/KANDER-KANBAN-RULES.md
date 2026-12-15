@@ -46,6 +46,14 @@ kander agent list
 kander agent show [--builtin] <name>
 kander agent check [--probe-discovery] <name>
 kander agent migrate [--dry-run] [--yes] [--clean-config] [<name>]
+kander hook list [--scope worker|server|all] [--data DIR]
+kander hook show <name> [--scope worker|server] [--data DIR]
+kander hook check [<name>] [--scope worker|server|all] [--data DIR]
+kander hook test <name> [--scope worker|server] [--data DIR] [--event-file FILE | --type TYPE [--project NAME] [--task ID] [--state STATE] [--prev-state STATE]] [--fire]
+kander hook deliveries [<name>] [--scope worker|server|all] [--data DIR] [--status pending|running|retry_wait|succeeded|dead] [--limit N]
+kander hook retry (<delivery-id> | --hook <name> --dead) [--scope worker|server] [--data DIR]
+kander hook replay <name> (--event-id ID | --since TIME [--until TIME]) [--limit N] [--scope worker|server] [--server URL] [--data DIR]
+kander hook reload [--scope worker|server|all] [--data DIR]
 kander init [--server <URL>] [--project <name>] [--local] [--rebind [--yes]] [project-path]
 kander policy show
 kander policy init [--yes]
