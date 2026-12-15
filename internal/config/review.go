@@ -184,24 +184,27 @@ func (s reviewSectionSpec) validate(raw any, validateVal func(any, string) (stri
 	return section, nil
 }
 
-func (s reviewSectionSpec) fillMissingScales(provided map[string]any) {
-	raw, exists := provided[s.key]
-	if !exists {
+func (s reviewSectionSpec) fillMissingScalesTree(provided *jsonTree) {
+	if provided == nil || provided.kind != '{' {
 		return
 	}
-	normalized, err := s.normalize(raw)
-	if err != nil {
+	if err := s.normalizeTreeField(provided); err != nil {
 		return
 	}
-	large, hasLarge := asObject(normalized["large"])
-	small, hasSmall := asObject(normalized["small"])
+	sec, ok := provided.get(s.key)
+	if !ok || sec.kind != '{' {
+		return
+	}
+	large, hasLarge := sec.get("large")
+	hasLarge = hasLarge && large.kind == '{'
+	small, hasSmall := sec.get("small")
+	hasSmall = hasSmall && small.kind == '{'
 	switch {
 	case hasLarge && !hasSmall:
-		normalized["small"] = cloneRawObject(large)
+		sec.setKey("small", large.clone())
 	case hasSmall && !hasLarge:
-		normalized["large"] = cloneRawObject(small)
+		sec.setKey("large", small.clone())
 	}
-	provided[s.key] = normalized
 }
 
 func classifyReviewSection(obj map[string]any) (scales, roles, unknown []string) {
@@ -644,7 +647,7 @@ func FoldLegacyReviewRoleKeys(doc map[string]any) {
 		if !exists {
 			continue
 		}
-		sub, err := treeFromValue(raw)
+		sub, err := treeFromAny(raw)
 		if err != nil || sub.kind != '{' {
 			continue
 		}
@@ -657,7 +660,7 @@ func FoldLegacyReviewRoleKeys(doc map[string]any) {
 	}
 	if modelsRaw, ok := doc["models"].(map[string]any); ok {
 		if rolesRaw, exists := modelsRaw["review_roles"]; exists {
-			if sub, err := treeFromValue(rolesRaw); err == nil && sub.kind == '{' {
+			if sub, err := treeFromAny(rolesRaw); err == nil && sub.kind == '{' {
 				modelsWrap := newObjectTree()
 				modelsWrap.setKey("review_roles", sub)
 				wrap := newObjectTree()

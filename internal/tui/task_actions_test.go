@@ -680,13 +680,17 @@ func TestTaskActionFormBidirectionalNavigationAndDrafts(t *testing.T) {
 		testassert.Eq(t, dialog.form.input.Value(), "draft decision", "decision draft preserved")
 		send(" confirmed")
 		send("tab")
-		testassert.True(t, dialog.running && app.pendingWork != nil, "tab on last step must submit")
+		testassert.False(t, dialog.running || app.pendingWork != nil || dialog.form.done, "tab on last step must not submit")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "tab on last step stays on decision")
+		send(" final")
+		send("enter")
+		testassert.True(t, dialog.running && app.pendingWork != nil, "enter on last step must submit")
 		runPendingWork(t, app)
 
 		after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)
 		testassert.NoErr(t, err)
 		testassert.Eq(t, after.Entry.State, "archived", "state")
-		for _, want := range []string{"RESULT: duplicate", replID, "initial reason revised", "draft decision confirmed"} {
+		for _, want := range []string{"RESULT: duplicate", replID, "initial reason revised", "draft decision confirmed final"} {
 			testassert.Contains(t, after.Text, want, "missing %q", want)
 		}
 	})
@@ -711,8 +715,11 @@ func TestTaskActionFormBidirectionalNavigationAndDrafts(t *testing.T) {
 		send("enter")
 		testassert.Eq(t, dialog.form.step, stepActionDecision, "enter advances to decision")
 		send("user approved")
+		send("tab")
+		testassert.False(t, dialog.running || app.pendingWork != nil || dialog.form.done, "tab on trash last step must not submit")
+		testassert.Eq(t, dialog.form.step, stepActionDecision, "tab on trash last step stays on decision")
 		send("enter")
-		testassert.True(t, dialog.running && app.pendingWork != nil, "submit")
+		testassert.True(t, dialog.running && app.pendingWork != nil, "enter on trash last step must submit")
 		runPendingWork(t, app)
 
 		after, err := board.ReadSnapshot(source.root, source.snapshot.Entry.TaskID)

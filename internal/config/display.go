@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -50,101 +51,115 @@ func LoadWithDisplay(missingOK bool) (LayeredConfig, error) {
 }
 
 func (l layerDocuments) reference(loaded *Config) (*Config, error) {
-	scope := l.scopeMap()
-	DropRetiredKeys(scope)
-	layers := []map[string]any{scope}
-	var overlay map[string]any
-	if l.hasOverlay() {
-		overlay = l.overlayMap()
-		DropRetiredKeys(overlay)
+	scopeDoc, err := l.scopeDoc()
+	if err != nil {
+		return nil, err
+	}
+	scope := scopeDoc.clone()
+	dropRetiredTreeKeys(scope)
+	layers := []*jsonTree{scope}
+	overlayDoc, err := l.overlayDoc()
+	if err != nil {
+		return nil, err
+	}
+	var overlay *jsonTree
+	if overlayDoc != nil {
+		overlay = overlayDoc.clone()
+		dropRetiredTreeKeys(overlay)
 		layers = append(layers, overlay)
 	}
 	for _, layer := range layers {
-		dropUnknownRoles(layer)
-		pruneAgentEntries(layer)
+		dropUnknownRolesTree(layer)
+		pruneAgentEntriesTree(layer)
 	}
-	dropUnfilledSections(layers)
+	dropUnfilledSectionsTree(layers)
 
-	if name, ok := scope["kanban_agent"].(string); ok && !HasAgent(name) {
-		scope["kanban_agent"] = defaultAgentName()
+	if name, ok := scope.stringAt("kanban_agent"); ok && !HasAgent(name) {
+		scope.setKey("kanban_agent", newStringTree(defaultAgentName()))
 	}
-	if name, ok := overlay["kanban_agent"].(string); ok && !HasAgent(name) {
-		delete(overlay, "kanban_agent")
+	if overlay != nil {
+		if name, ok := overlay.stringAt("kanban_agent"); ok && !HasAgent(name) {
+			overlay.deleteKey("kanban_agent")
+		}
 	}
-	display, _, err := validateLayers(scope, overlay)
+	display, _, err := validateLayerTreesWith(scope, overlay, LauncherNames)
 	return display, err
 }
 
-func dropUnknownRoles(layer map[string]any) {
-	unknown := func(value any) bool {
-		name, ok := value.(string)
+func dropUnknownRolesTree(layer *jsonTree) {
+	unknown := func(node *jsonTree) bool {
+		if node == nil {
+			return false
+		}
+		name, ok := node.scalar.(string)
 		return ok && name != "" && !HasAgent(name)
 	}
-	if unknown(layer["chat_agent"]) {
-		delete(layer, "chat_agent")
+	if node, ok := layer.get("chat_agent"); ok && unknown(node) {
+		layer.deleteKey("chat_agent")
 	}
-	if agents, ok := layer["kanban_agents"].(map[string]any); ok {
+	if agents, ok := layer.get("kanban_agents"); ok && agents.kind == '{' {
 		for _, tier := range ExecutionTiers {
-			if unknown(agents[tier]) {
-				delete(agents, tier)
+			if node, exists := agents.get(tier); exists && unknown(node) {
+				agents.deleteKey(tier)
 			}
 		}
 		for _, scale := range TaskScales {
-			if unknown(agents[scale]) {
-				delete(agents, scale)
+			if node, exists := agents.get(scale); exists && unknown(node) {
+				agents.deleteKey(scale)
 			}
 		}
 	}
 
-	if err := reviewersSpec.normalizeField(layer); err != nil {
+	if err := reviewersSpec.normalizeTreeField(layer); err != nil {
 		return
 	}
-	reviewers, _ := layer["reviewers"].(map[string]any)
+	reviewers, ok := layer.get("reviewers")
+	if !ok || reviewers.kind != '{' {
+		return
+	}
 	for _, scale := range TaskScales {
-		roles, ok := reviewers[scale].(map[string]any)
-		if !ok {
+		roles, ok := reviewers.get(scale)
+		if !ok || roles.kind != '{' {
 			continue
 		}
 		for _, role := range historicalReviewRoles {
-			if unknown(roles[role]) {
-				delete(roles, role)
+			if node, exists := roles.get(role); exists && unknown(node) {
+				roles.deleteKey(role)
 			}
 		}
 	}
 }
 
-func pruneAgentEntries(layer map[string]any) {
-	agents, ok := layer["agents"].(map[string]any)
-	if !ok {
+func pruneAgentEntriesTree(layer *jsonTree) {
+	agents, ok := layer.get("agents")
+	if !ok || agents.kind != '{' {
 		return
 	}
-	for name, entry := range agents {
-		fields, ok := entry.(map[string]any)
-		if !ok {
+	for _, name := range slices.Clone(agents.keys) {
+		fields := agents.attrs[name]
+		if fields == nil || fields.kind != '{' {
 			continue
 		}
-		pruned := make(map[string]any, len(hostSettingKeys))
-		for key := range hostSettingKeys {
-			if val, exists := fields[key]; exists {
-				pruned[key] = val
+		origLen := len(fields.keys)
+		for _, key := range slices.Clone(fields.keys) {
+			if !containsKey(hostSettingKeys, key) {
+				fields.deleteKey(key)
 			}
 		}
-		if len(pruned) == 0 && len(fields) > 0 {
-			delete(agents, name)
-			continue
+		if len(fields.keys) == 0 && origLen > 0 {
+			agents.deleteKey(name)
 		}
-		agents[name] = pruned
 	}
 }
 
-func dropUnfilledSections(layers []map[string]any) {
+func dropUnfilledSectionsTree(layers []*jsonTree) {
 	for _, sec := range structSections {
 		if !sec.requiresKnownKey {
 			continue
 		}
 		filled := false
 		for _, layer := range layers {
-			if obj, ok := asObject(layer[sec.name]); ok && hasKnownKey(obj, sec.known) {
+			if obj, ok := layer.get(sec.name); ok && hasKnownTreeKey(obj, sec.known) {
 				filled = true
 				break
 			}
@@ -153,7 +168,7 @@ func dropUnfilledSections(layers []map[string]any) {
 			continue
 		}
 		for _, layer := range layers {
-			delete(layer, sec.name)
+			layer.deleteKey(sec.name)
 		}
 	}
 }

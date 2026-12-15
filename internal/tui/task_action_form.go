@@ -174,6 +174,9 @@ func (f *taskActionForm) update(dialog *taskActions, msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	if key == "enter" || key == "tab" {
+		if key == "tab" && (idx < 0 || idx+1 >= len(steps)) {
+			return nil
+		}
 		if err := requireActionValue(f.input.Value()); err != nil {
 			f.errText = err.Error()
 			return nil

@@ -570,16 +570,13 @@ func SaveOverlayIfUnchanged(path string, overlay, baseline map[string]any) (stri
 	if path == "" {
 		return "", configErrorf("config.failed_to_inspect_path", ".")
 	}
-	if overlay == nil {
-		overlay = map[string]any{}
-	}
-	FoldLegacyReviewRoleKeys(overlay)
-	FoldLegacyExecutionTierKeys(overlay)
-	DropRetiredKeys(overlay)
 	overlayTree, err := treeFromObject(overlay)
 	if err != nil {
 		return "", wrapSaveError(path, err)
 	}
+	foldLegacyReviewRoleTreeKeys(overlayTree)
+	foldLegacyExecutionTierTreeKeys(overlayTree)
+	dropRetiredTreeKeys(overlayTree)
 	if err := validateOverlayTreeKeys(path, overlayTree); err != nil {
 		return "", err
 	}

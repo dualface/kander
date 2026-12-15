@@ -730,4 +730,99 @@ func TestAgentModelSchemaCachingAndSync(t *testing.T) {
 		testassert.Eq(t, afterKinds["models.review.custom_rev"], IgnoredAgent)
 		testassert.Eq(t, afterKinds["models.chat.custom_rev"], IgnoredAgent)
 	})
+
+	t.Run("validateModels derives default models and schema from a single registry snapshot", func(t *testing.T) {
+		shareDir := t.TempDir()
+		agentsDir := filepath.Join(shareDir, AgentDefinitionsDirName)
+		testassert.NoErr(t, os.MkdirAll(agentsDir, 0o755), "mkdir agents")
+
+		calls := 0
+		origDirs := AgentDefinitionDirs
+		AgentDefinitionDirs = func() []AgentDefinitionDir {
+			calls++
+			if calls == 2 {
+				doc := minimalExternalAgentDoc("hot_agent")
+				doc["args"].(map[string]any)["review"] = []string{"--review", "--model", "{model}", "--effort", "{effort}", "{instruction}"}
+				doc["review"] = map[string]any{
+					"last_message_report": true,
+					"cwd":                 "root",
+					"output_name":         "out.txt",
+					"stdin":               "none",
+					"path":                "hot_agent-review",
+					"output":              map[string]any{"source": "stdout", "parse": "raw"},
+				}
+				writeAgentJSON(t, agentsDir, "hot_agent", doc)
+			}
+			return []AgentDefinitionDir{{Source: AgentSourceGlobal, Root: shareDir, Path: agentsDir}}
+		}
+		t.Cleanup(func() {
+			AgentDefinitionDirs = origDirs
+			ReloadAgentDefinitions()
+		})
+		ReloadAgentDefinitions()
+
+		rawModels := map[string]any{
+			"kanban": map[string]any{"hot_agent": map[string]any{"routine_model": "m-hot"}},
+			"review": map[string]any{"hot_agent": map[string]any{"model": "m-hot", "effort": "high"}},
+		}
+		firstModels, err := validateModels(rawModels)
+		testassert.NoErr(t, err, "first validateModels must not panic or fail")
+		testassert.Eq(t, calls, 1, "validateModels must read the agent registry once per call")
+		_, presentFirst := firstModels.Kanban["hot_agent"]
+		testassert.False(t, presentFirst, "hot_agent was absent in snapshot 1")
+
+		secondModels, err := validateModels(rawModels)
+		testassert.NoErr(t, err, "second validateModels with hot_agent present")
+		testassert.Eq(t, calls, 2)
+		testassert.Eq(t, secondModels.Kanban["hot_agent"]["routine_model"], "m-hot")
+		testassert.Eq(t, secondModels.Review["hot_agent"]["model"], "m-hot")
+	})
+}
+
+func TestDisplayAndTreeDirectConversion(t *testing.T) {
+	t.Run("treeFromObject matches JSON roundtrip without re-parsing", func(t *testing.T) {
+		input := map[string]any{
+			"str":    "hello",
+			"bool":   true,
+			"nil":    nil,
+			"int":    7,
+			"int64":  int64(9),
+			"float":  2.5,
+			"num":    json.Number("42"),
+			"strs":   []string{"a", "b"},
+			"list":   []any{1, "x", map[string]any{"k": false}},
+			"nested": map[string]any{"b": 2, "a": 1},
+		}
+		direct, err := treeFromObject(input)
+		testassert.NoErr(t, err, "treeFromObject")
+		encoded, err := json.Marshal(input)
+		testassert.NoErr(t, err, "json.Marshal")
+		parsed, err := parseJSONTree(encoded)
+		testassert.NoErr(t, err, "parseJSONTree")
+		testassert.True(t, direct.equal(parsed))
+		testassert.Eq(t, string(direct.render(nil)), string(parsed.render(nil)))
+	})
+
+	t.Run("LoadWithDisplay handles layered unknown roles and agent fields on jsonTree", func(t *testing.T) {
+		r := setupRepoScope(t)
+		scopeDoc := documentWithUnknowns(t)
+		scopeDoc["kanban_agent"] = "future_agent"
+		scopeDoc["agents"] = map[string]any{
+			"claude": map[string]any{"config_dir": "~/c", "future_flag": true},
+			"ghost":  map[string]any{"future_only": 1},
+		}
+		writeScope(t, scopeDoc)
+		writeJSONFile(t, r.overlay, map[string]any{
+			"kanban_agents": map[string]any{"large": "future_agent"},
+			"reviewers":     map[string]any{"PM": "future_agent"},
+			"tui":           map[string]any{"future_tui": 1},
+		})
+		layered, err := LoadWithDisplay(false)
+		testassert.NoErr(t, err, "LoadWithDisplay")
+		testassert.Eq(t, layered.Loaded.KanbanAgent, "future_agent")
+		testassert.Eq(t, layered.Display.KanbanAgent, defaultAgentName())
+		testassert.Eq(t, layered.Display.Agents["claude"].ConfigDir, "~/c")
+		_, hasGhost := layered.Display.Agents["ghost"]
+		testassert.False(t, hasGhost)
+	})
 }
