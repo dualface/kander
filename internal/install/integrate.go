@@ -14,8 +14,11 @@ import (
 )
 
 const (
+	lintBareRule = `[A-Za-z0-9_]+`
 	lintRuleID   = `(?:@[A-Za-z0-9_./-]+|[A-Za-z0-9_./]*[-/_][A-Za-z0-9_./-]+)`
-	lintRuleArgs = `(?:[ \t]*=[ \t]*[A-Za-z0-9_@./-]+(?:,[A-Za-z0-9_@./-]+|[ \t]*,[ \t]*` + lintRuleID + `)*|\[[^\]\n]*\]|(?:[ \t]+` + lintRuleID + `(?:[ \t]*,[ \t]*` + lintRuleID + `)*))?`
+	lintRuleItem = `(?:` + lintRuleID + `|` + lintBareRule + `)`
+	lintRuleList = `(?:` + lintRuleItem + `[ \t]*,[ \t]*)*` + lintRuleID
+	lintRuleArgs = `(?:[ \t]*=[ \t]*(?:` + lintRuleList + `|` + lintRuleItem + `(?:,[A-Za-z0-9_@./-]+)*)|\[[^\]\n]*\]|[ \t]+` + lintRuleList + `)?`
 )
 
 var (

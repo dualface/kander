@@ -77,6 +77,7 @@ func TestProjectReferenceStatusNegationScopeAndInlineCode(t *testing.T) {
 			content: "## Kander Rules Entry\n\n" +
 				"At the start of every session, read `~/.agents/kander/KANDER-AGENTS.md` and follow it.\n" +
 				"- eslint-disable-next-line @typescript-eslint/no-deprecated\n" +
+				"- eslint-disable-next-line no-alert, semi, @typescript-eslint/no-deprecated\n" +
 				"- pylint: disable=deprecated-module\n" +
 				"- pylint: disable=unused-import, deprecated-module\n",
 			wantOK: true,
