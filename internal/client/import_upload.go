@@ -57,6 +57,7 @@ func (c *Client) UploadImport(ctx context.Context, project string, archive io.Re
 	req.Header.Set("Content-Type", api.ImportUploadType)
 	req.Header.Set("Accept", api.ImportStreamType)
 	req.Header.Set("Expect", "100-continue")
+	c.applyEventLoopHeaders(req)
 	h := *c.http
 	h.Timeout = 0 // The request context also interrupts the archive producer.
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

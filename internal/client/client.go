@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"strconv"
@@ -169,13 +170,15 @@ func (c *Client) once(ctx context.Context, in call, target string, payload []byt
 	req.Header.Set(api.HeaderClientID, c.clientID)
 	req.Header.Set(api.HeaderOperationID, operationID(in.key))
 	for k, vals := range in.headers {
+		if len(vals) == 0 {
+			req.Header[textproto.CanonicalMIMEHeaderKey(k)] = []string{}
+			continue
+		}
 		for _, v := range vals {
 			req.Header.Add(k, v)
 		}
 	}
-	if in.method != http.MethodGet && in.method != http.MethodHead && c.requestProtocol() >= api.EventProtocolVersion {
-		applyEventLoopEnvHeaders(req.Header)
-	}
+	c.applyEventLoopHeaders(req)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -245,18 +248,31 @@ func operationID(key string) string {
 	return "op-" + hex.EncodeToString(sum[:8])
 }
 
+var (
+	canonicalEventSourceHeader = textproto.CanonicalMIMEHeaderKey(api.HeaderEventSource)
+	canonicalEventHopHeader    = textproto.CanonicalMIMEHeaderKey(api.HeaderEventHop)
+)
+
+// applyEventLoopHeaders attaches KANDER_EVENT_SOURCE and KANDER_EVENT_HOP to
+// non-GET/HEAD requests whenever the effective server protocol supports events.
+func (c *Client) applyEventLoopHeaders(req *http.Request) {
+	if req.Method != http.MethodGet && req.Method != http.MethodHead && c.requestProtocol() >= api.EventProtocolVersion {
+		applyEventLoopEnvHeaders(req.Header)
+	}
+}
+
 // applyEventLoopEnvHeaders forwards KANDER_EVENT_SOURCE and KANDER_EVENT_HOP
 // from the process environment to Protocol 11 mutating requests so CLI calls
 // invoked by exec hooks preserve provenance and hop counts automatically.
-// Explicit caller-supplied headers take precedence, and malformed or
-// out-of-range environment values are silently ignored.
+// Explicit caller-supplied headers (including explicit empty values) take
+// precedence, and malformed or out-of-range environment values are silently ignored.
 func applyEventLoopEnvHeaders(h http.Header) {
-	if h.Get(api.HeaderEventSource) == "" {
+	if _, present := h[canonicalEventSourceHeader]; !present {
 		if src := os.Getenv("KANDER_EVENT_SOURCE"); src != "" && api.ValidIdentity(src) {
 			h.Set(api.HeaderEventSource, src)
 		}
 	}
-	if h.Get(api.HeaderEventHop) == "" {
+	if _, present := h[canonicalEventHopHeader]; !present {
 		if raw := os.Getenv("KANDER_EVENT_HOP"); raw != "" {
 			if hop, err := strconv.ParseInt(raw, 10, 64); err == nil && hop >= 0 && hop <= api.MaxEventHop && strconv.FormatInt(hop, 10) == raw {
 				h.Set(api.HeaderEventHop, raw)
