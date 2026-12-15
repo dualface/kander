@@ -508,8 +508,8 @@ func resolveNamedHook(ctx context.Context, name, scope, dataDir string) (resolve
 		wRep, wOK := findReport(workerReps, name)
 
 		var (
-			sOK      bool
-			sRes     resolvedHook
+			sOK  bool
+			sRes resolvedHook
 		)
 		summary, online, foundOnline, err := loadOnlineServerHook(ctx, dataDir, name)
 		if err != nil {
