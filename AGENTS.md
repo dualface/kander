@@ -19,10 +19,17 @@ This file is the development contract for the Kander repository itself. The work
 
 - README series files (`README.md` and `README-*.md`) are reserved for manual editing by the user. Agents must not edit, translate, synchronize, or regenerate them, including during feature work, releases, or documentation maintenance. Describe any proposed README changes to the user instead of applying them.
 
+## Code Style and Comments
+
+- Code in this repository is written for agents to read; do not optimize for human readability.
+- Never write any comments in source code (`.go`, `.sh`, `.ps1`, `.py`, `.mjs`, Lean, or other source/script files): no line, block, inline, or doc comments.
+- When modifying an existing source file, delete all existing comments in that file except the required directives below.
+- Directive comments must be preserved: all lint directives (such as `//nolint`, `//lint:`, `# shellcheck`) as well as compiler/toolchain directives required for build or execution (such as `//go:build`, `//go:embed`, `//go:generate`, `// +build`, `// Code generated ... DO NOT EDIT.`, and script shebangs `#!`).
+
 ## Language Conventions
 
 - Commit messages are English only: title, body, and trailers all in English, with no Chinese left. History is already unified to English; later commits must not regress.
-- Code comments are English only: line, block, and doc comments in `.go`, plus comments in `.sh` / `.ps1` and other scripts.
+- Code comments are prohibited (see [Code Style and Comments](#code-style-and-comments)); required lint and compiler/toolchain directive comments remain in their standard syntax/English form.
 - Task card titles are English only: every card created for this repository (`kander new`, cards under `kanban/`, and cards created by hand) gets an English title, no matter what the card's `LANGUAGE` field or the configured `agent_language` says. That field still governs the card body, execution records, reports, and conversation with the user; it does not exempt the title.
 - The released rules `rules/*.md` are English only and kept as the single copy; no per-language translations are maintained. The language the agent uses with the user is decided by the `agent_language` setting, and the "Language" section of the rules entry `KANDER-AGENTS.md` requires agents to honor it, with the full wording in `KANDER-LOADING-RULES.md` "Language Details"; keep both in place when changing the rules.
 - Repository documentation (`AGENTS.md`, `docs/`) is written in English. The README defaults to the English `README.md`, with the Chinese and Japanese translations in `README-CN.md` and `README-JA.md`. The user maintains consistency across these versions. User-facing strings still go through the `internal/i18n` message catalog and are not rewritten because of this bullet.
