@@ -22,15 +22,10 @@ import (
 	"github.com/dualface/kander/v2/internal/svcinstall"
 )
 
-// unitQuote quotes a value the way the systemd unit writes it inside double quotes: a backslash
-// and a quote are escaped, so a Windows temporary path such as D:\a\_temp appears as D:\\a\\_temp.
-// The test paths hold no % or $, the other characters the unit escapes.
 func unitQuote(value string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
 }
 
-// workerHost is a client home with a fake systemd: starting the worker service takes
-// worker.lock and records a managed worker, as the real service would.
 type workerHost struct {
 	t       *testing.T
 	home    string
@@ -40,8 +35,7 @@ type workerHost struct {
 	lock    *fs.ExclusiveLock
 	file    *os.File
 	linger  string
-	// down makes every systemctl command fail, as on a host without a user instance.
-	down bool
+	down    bool
 }
 
 func newWorkerHost(t *testing.T) *workerHost {
@@ -88,9 +82,10 @@ func (h *workerHost) run(_ context.Context, name string, args ...string) ([]byte
 	return nil, nil
 }
 
-// hold takes worker.lock and writes the record of a worker that is managed or not.
 func (h *workerHost) hold(managed bool) {
 	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if err := os.MkdirAll(h.home, 0o700); err != nil {
 		h.t.Fatal(err)
 	}
@@ -109,6 +104,8 @@ func (h *workerHost) hold(managed bool) {
 }
 
 func (h *workerHost) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.file != nil {
 		_ = h.lock.Unlock()
 		_ = h.file.Close()
@@ -148,7 +145,6 @@ func TestInstallWorkerIsIdempotentAndRestartsOnAChange(t *testing.T) {
 		t.Fatal("the log was not created before the service manager writes it")
 	}
 
-	// Unchanged: the file stays and the running service is left alone.
 	before, _ := os.Stat(filepath.Join(h.unitDir, "kander-worker.service"))
 	result, err = Install(ctx, svcinstall.KindWorker, ServerOptions{})
 	if err != nil || result.Changed || result.Restarted {
@@ -164,7 +160,6 @@ func TestInstallWorkerIsIdempotentAndRestartsOnAChange(t *testing.T) {
 		}
 	}
 
-	// A changed definition restarts the running service.
 	entry := filepath.Join(t.TempDir(), "kander")
 	if err := os.WriteFile(entry, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
@@ -179,8 +174,6 @@ func TestInstallWorkerIsIdempotentAndRestartsOnAChange(t *testing.T) {
 	}
 }
 
-// A worker that kander had started in the background is asked to stop through worker.stop and
-// the service manager starts its own; nothing in the client home is lost.
 func TestInstallStopsADetachedWorkerFirst(t *testing.T) {
 	h := newWorkerHost(t)
 	h.hold(false)
@@ -287,8 +280,6 @@ func TestStatusUninstallAndKanderUninstall(t *testing.T) {
 	}
 }
 
-// The server service records the options of kander server start, with an absolute data
-// directory, and the service manager starts it.
 func TestInstallServerRecordsTheServerOptions(t *testing.T) {
 	h := newWorkerHost(t)
 	probe, err := net.Listen("tcp", "127.0.0.1:0")

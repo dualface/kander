@@ -1,16 +1,16 @@
 # カードトランザクション、制御された更新、クラッシュリカバリ
 
-本文書では、Kander のカードストレージモデル、ファイルレベルのトランザクションプロトコル、ロック順序階層、およびクラッシュリカバリの保証について定義します。
+本文書では、Kander のカードストレージモデル、SQLite WAL トランザクションプロトコル、並行分離、およびクラッシュリカバリの保証について定義します。
 
-サーバーは `<data>/projects/<ProjectDirName(project.name)>/board/` にボードを保存します。クライアントは変更を接続先のプロジェクトに送ります。以下のパスは、そのプロジェクトまたはボードのディレクトリを基準にしています。
+サーバーは各プロジェクトのボードおよび制御状態を `<data>/projects/<ProjectDirName(project.name)>/project.sqlite` に保存します。クライアントは変更を接続先のプロジェクトに送ります。旧 v2-beta の `board/` ディレクトリが残るプロジェクトは起動時（またはオフラインの `kander server maintain`）に `project.sqlite` へ自動移行されます。
 
-タスクの唯一の識別子は `task_id` です。ファイルパスは実行時の検索結果に過ぎません。`internal/board` はロックを保持した状態でパスを再解決し、非同期処理の完了後にキャッシュされた古いパスへ無条件に書き込むことは決してありません。
+タスクの唯一の識別子は `task_id` であり、`project.sqlite` の `tasks` 行が状態の唯一の事実源です。`internal/board` は各 SQLite トランザクション内でタスク状態を解決し、古いキャッシュに頼って書き込むことは決してありません。
 
 ---
 
 ## 1. コア原則とトランザクションコマンド
 
-すべてのカード変更は、制御された CLI コマンドまたは `board.WithTransaction` Go API を通じて実行されます：
+すべてのカード変更は、制御された CLI コマンドまたは `(*board.Store).Write` / `board.Tx` Go API を通じて実行されます：
 
 ```sh
 # 詳細確認とドキュメント更新
@@ -27,86 +27,73 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 ### 重要な不変条件
 
-1. **ディレクトリカード構造**：すべてのカードはディレクトリ形式で保存され、内部に `spec.md` と任意の添付ファイルを持ちます。
+1. **カード構造**：各カードは `tasks` テーブルの 1 行と `task_documents` テーブル内の `spec.md` および任意の添付ファイルとして保存されます（`kander server export` でディレクトリ形式に書き出せます）。
 2. **楽観的排他制御（CAS）**　`kander update` では `--expect-revision` が必須です。`kander move` では任意で、`--owner` と併用できません。保存済みの結果を再送しても版数は変わりません。
-3. **状態の唯一の事実源**：タスクの状態は、それが存在する物理ディレクトリ（`backlog/`, `todo/`, `working/`, `review/`, `done/`, `archived/`, `trash/`）のみによって決定されます。
+3. **状態の唯一の事実源**：タスクの状態は `tasks.state` 列（`backlog`, `todo`, `working`, `review`, `done`, `archived`, `trash`）のみによって決定されます。
 4. **契約の凍結**：カードが初めて `todo` に入った時点から、タスクサイズ、グループ所属、コア契約の変更が禁止されます。変更には `--contract-decision-file` による決定記録が必須です。唯一の例外として、`working` または `review` のカードは `ACCEPTANCE_CRITERIA` のトップレベル項目の行頭マーカーを `- [ ]` と `- [x]` の間で切り替えられ、決定記録は不要です。`kander move` の遷移表、この凍結、`archived` または `trash` への移動時のメンバー除外は生成された `cardlifecycle` 決定カーネルが判定し、実行台帳の遷移は `executionledger` 決定カーネルが判定します（[形式検証](formal-verification.md#card-lifecycle-execution-ownership-and-server-claims-m1-m2)）。
 5. **本文の改行**：`kander update --document spec.md` は保存済み本文と入力の CRLF を LF に揃えてから、管理対象のフィールドとセクション、凍結された契約を比較します。改行だけの違いは変更とみなしません。元の本文に CRLF があれば CRLF で、それ以外は LF で保存します。他の文書と添付ファイルのバイト列は維持します。
-6. **archived は最終状態**：`archived` からの遷移はありません。`Transaction.Put`、`PutBytes`、`Relocate` はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、ディスパッチ記録、WINDOW/SESSION の書き戻しはすべて何もステージングする前に失敗します。`archived/` への移動自体は移動前の状態を参照します。サーバーは起動時または稼働中の復旧で未完了のレコードを再適用します。旧形式カードの移行にはオフライン保守を使います。再適用できないレコードはサービス運用者が確認できるように残します。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップで、排他ボードロックの下、カードのトランザクションの外で archived カード配下のレビューコピーを削除し、カード文書は書き換えません。
+6. **archived は最終状態**：`archived` からの遷移はありません。すべての書き込み操作はコミット済み状態が `archived` のカードを拒否する（`board.archived_final`）ため、update、移動、レビューの公開と interpret、disposition、ディスパッチ記録、WINDOW/SESSION の書き戻しはすべて行を変更する前に失敗します。`archived` への移動自体は移動前の状態を参照します。唯一の例外は [レビュー証跡](review-evidence.md#pruning-on-archive) の archive クリーンアップ（`Tx.PruneArchived`）で、SQLite 書き込みトランザクション内で archived カード配下のレビューコピーを削除し、`spec.md`、`plan.md`、`report.md` やその他の添付文書は書き換えません。
 
 カードに明記された `DIFFICULTY`、`RISK`、`SCALE` はすべて凍結対象です。これらの行は一度書くと削除できません。`todo` 以降は契約変更の決定があっても、文書の更新で確定済みの評価を下げることはできません。難易度と規模から `SIZE` が決まる場合、更新時に自動で算出します。タスク一覧には明記された評価だけを表示します。従来のカードは引き続き `SIZE` で振り分けられます。
 
-文書の PUT はリクエストの冪等キーごとに結果を記録します。成功したリクエストの再試行は元のリビジョンを返します。記録済みの競合は、後で期待リビジョンが一致しても再現されます。カードを読み直し、編集内容を新しいキーで送信してください。
+文書の PUT は同じ SQLite 書き込みトランザクション内でリクエストの冪等キーごとに `receipts` へ結果を記録します。成功したリクエストの再試行は元のリビジョンを返します。記録済みの競合は、後で期待リビジョンが一致しても再現されます。カードを読み直し、編集内容を新しいキーで送信してください。
 
 ---
 
-## 2. ロック階層と分離性
+## 2. SQLite ストレージ構成と分離性
 
-複数タスクの並行処理によるデッドロックを防ぐため、ロックは以下の厳格な順序で取得されます：
+各プロジェクトは単一の SQLite WAL データベース（`project.sqlite`、`modernc.org/sqlite` で `journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=5000`）で動作し、サーバーのデータディレクトリロックのもとで単一プロセスが開きます：
 
-```text
-1. board.lock          (ボード全体ロック：読み書き共有、作成/移動/復旧時は排他)
-       |
-       v
-2. group locks         (グループロック：group ID の辞書順)
-       |
-       v
-3. task locks          (タスクロック：task ID の辞書順)
-       |
-       v
-4. journal.lock        (ジャーナルロック：極短時間の排他、pending->committed の移動とクリーンアップ)
-```
+- **読み取り（`Store.Read` / `ReadTx`）**：一貫した WAL スナップショット上で並行実行され、他の読み取りや書き込みを妨げません。
+- **書き込み（`Store.Write` / `Tx`）**：`BEGIN IMMEDIATE`（ストア単位の Go 書き込みミューテックス併用）で直列化され、複数ファイル間のロック順序やデッドロックを排除します。
 
-### 制御ファイルレイアウト（`board/.kander/`）
+### `project.sqlite` の主要テーブル
 
-| パス | 用途 |
+| テーブル | 用途 |
 |---|---|
-| `locks/board.lock` | グローバルボード排他ロック（POSIX `flock` / Windows `LockFileEx`）。 |
-| `locks/<task-id>.lock` | タスクごとの安定したハンドル。リーダーは共有、ライターは排他。 |
-| `locks/journal.lock` | WAL のアトミック公開およびパーティション移行を保護。 |
-| `versions/<task-id>.json` | `{revision, operation_id, contract_frozen}` を保持。 |
-| `operations/pending/` | 未コミットのトランザクションログを保管。 |
-| `operations/committed/` | コミット済みの履歴ログを保管。 |
+| `tasks` | 権威タスク行（`task_id`, `state`, `revision`, `contract_frozen`, ヘッダー/評価/ライフサイクル列）。 |
+| `tasks_fts` | `tasks` と同期する FTS5 trigram 仮想テーブル（タイトルの部分一致検索）。 |
+| `task_documents` | `spec.md`、`plan.md`、`report.md`、レビューコピーおよびバイナリ添付（`BLOB`）。 |
+| `group_documents` | コーディネーターチェックポイント、`00000000-start-group`、`00000000-review-archive-group`、`00000000-dispatch-group`、`00000000-prune-group`、`00000000-residual-group`。 |
+| `claims`, `group_claims`, `start_orders` | サーバークレーム、コーディネーターのプライベートリース、リモート開始指示。 |
+| `receipts`, `roster_parts`, `import_records` | 冪等レシート、生存名簿パート、v1 インポート記録。 |
+| `project_policy`, `project_policy_audit`, `binding_audit` | プロジェクトポリシー、監査ログ、リポジトリ再バインド監査ログ。 |
+| `event_outbox`, `pending_control_events` | `<data>/events.sqlite` へ再生されるイベントアウトボックスおよび制御イベント引き継ぎ行。 |
+| `project_meta` | スキーマバージョン、残余項目有効化マーカー、プロジェクトメタデータ。 |
 
 ---
 
-## 3. 2相コミット（2PC）とクラッシュリカバリ
+## 3. アトミックトランザクションとクラッシュリカバリ
 
-複数ファイルにまたがる更新は、先行書き込みログ（WAL）を用いた 2 相コミットで処理されます：
+複数テーブルにまたがる更新（`spec.md` 更新、`tasks.state` 変更、レビューサイドカー書き込み、クレーム更新、冪等レシート記録、`event_outbox` 追加）は単一の SQLite WAL トランザクションでコミットされます：
 
 ```text
-[1. 準備フェーズ - Prepare]
-   操作記録を書き出し -> operations/pending/<operation-id>.json (phase: "prepared")
-   ディスクへ同期 (internal/fs によるアトミック置換)
+[1. BEGIN IMMEDIATE]
+   単一ライタースロットを取得し、一貫した行を読み取り、生成済み決定カーネルを実行。
 
-[2. 適用フェーズ - Apply]
-   添付ディレクトリ作成 -> ファイル書き込み -> ディレクトリ移動 -> バージョン更新
+[2. 適用 - Apply]
+   tasks / task_documents / group_documents / claims / receipts / event_outbox を更新。
 
-[3. コミットフェーズ - Commit]
-   journal.lock 排他保護下で：
-   レコードを phase: "committed" にアトミック書き換え
-   アトミックなリネーム：pending/<id>.json -> committed/<id>.json
+[3. コミット - COMMIT]
+   SQLite が WAL フレームをアトミックに確定。COMMIT 前にクラッシュした場合は次回起動時に自動ロールバック。
 ```
 
-### 公開の中断と復旧
+### クラッシュリカバリとアウトボックス再生
 
-- フェーズが `"prepared"` の保留レコードがあると、その対象範囲の読み書きは `board.transaction_pending` で拒否されます。対象のリクエストには HTTP 503 `not_ready` が返ります。読み取り処理はジャーナルを修復しません。
-- サーバーは起動時に未完了のトランザクションを再適用してからリクエストを受け付けます。稼働中は、インデックス再構築ワーカーがプロジェクトロックと排他的な `board.lock` を取得して再適用します。少なくとも 1 件の prepared レコードが完了するたびに、起動キャッシュを消去し、イベントストリームをリセットしてホストに通知します。prepared レコードがなくなったら、復旧ごとに 1 回だけクレームを確定し、アクティブなリースを延長します。その後、インデックスを同期します。
-- フェーズが `"committed"` の保留レコードは適用済みです。復旧時には古い内容を再適用せず、`committed/` への名前変更だけを完了します。稼働中に名前変更を完了した場合も起動キャッシュを消去し、イベントをリセットしてホストに通知します。名前変更だけではクレームの確定処理は行いません。
-- オフラインの `kander server maintain --project NAME` でもジャーナルを再適用します。通常の書き込みや移動には不要です。オフラインの `--maintenance` オプションは旧形式カードの移行用です。アクティブなカードがある状態で中断された移行の復旧にも使います。
-- 再適用できないトランザクション（`board.transaction_conflict`）が `server.log` に記録された場合は、サービス運用者が保存された証拠を確認します。サーバーはそのトランザクションを自動で完了しません。
+- **複数ファイルの途中状態なし**：カード状態・文書・クレーム・レシート・`event_outbox` が 1 つの SQLite トランザクションを共有するため、クラッシュしても未適用の 2PC ログは残りません（旧 `board/.kander/operations/pending/` は廃止済み）。
+- **アウトボックス再生**：`project.sqlite` のコミット後、`<data>/events.sqlite` への追記前にクラッシュした場合、サーバーは起動時にリクエスト受付前に `event_outbox` を `<data>/events.sqlite` へ再生します。
+- **オフライン保守**：`kander server maintain --project NAME` は SQLite スキーマ検証（旧 v2-beta `board/` の自動移行を含む）と、任意の `--reset-events`（アウトボックスの排出とイベントカーソルのリセット）を行います。
 
 ---
 
-## 4. ジャーナルの保持とパーティション管理
+## 4. WAL チェックポイントとクリーンアップ
 
-- **コミット済みログの保持**：コミットおよび復旧の完了後、`journal.lock` 下でベストエフォートなクリーンアップが走ります。定数 `committedJournalRetention = 100` により最新の 100 件が保持されます。
-- **移行データの保護**：`.kander/migrations/<operation-id>` が存在するログは、100 件の制限に関わらず保持されます。
-- **パーティション構成**：最新の Kander はログを `pending/` と `committed/` に分割します。旧形式のフラットなファイルが見つかった場合は `kander server maintain --project NAME --maintenance` を促します。
+- **WAL 保守**：`kander server gc` は `Tx.PruneArchived`、`Tx.CompactReviewRuns`、期限切れ冪等レシートと古い名簿の削除、および `project.sqlite` の `PRAGMA wal_checkpoint(TRUNCATE)` を実行して WAL の肥大化を抑えます。
+- **独立サイドカーインデックスなし**：`tasks` と `tasks_fts` は `project.sqlite` 内でカード書き込みと同じトランザクションにより同期更新されるため、非同期再構築の遅延はありません。
 
 ---
 
 ## 5. レビューおよび永続ディスパッチの拡張
 
-1. **バイナリアーティファクト**：`Transaction.PutBytes` によりバイナリ添付ファイルを完全保存します。ログ内では `"binary": true` と base64 で記録されます。
-2. **ディスパッチ認証**：ディスパッチ（Dispatch）からの更新には `--dispatch-id` と `--execution-epoch` が必須となり、カード版数と実行権限の両方が検証されます。
+1. **バイナリアーティファクト**：`Tx.PutTaskDocument` / `Tx.PutGroupDocument` は base64 変換なしでバイナリ添付を `BLOB` として無損保存します。
+2. **ディスパッチ認証**：ディスパッチ（Dispatch）からの更新には `--dispatch-id` と `--execution-epoch` が必須となり、同一 SQLite トランザクションのコミット前にカード版数と実行権限の両方が検証されます。

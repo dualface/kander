@@ -18,12 +18,9 @@ const (
 	modulePath     = "github.com/dualface/kander/v2"
 	testassertPath = modulePath + "/internal/testassert"
 	testkitPath    = modulePath + "/internal/testkit"
+	boardtestPath  = modulePath + "/internal/board/boardtest"
 )
 
-// TestProductionCodeNeverImportsTestHelpers guarantees that no non-test Go file
-// outside internal/testassert and internal/testkit imports either test helper
-// package, and that the helper packages keep their pure-stdlib dependency
-// boundary.
 func TestProductionCodeNeverImportsTestHelpers(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
 	fset := token.NewFileSet()
@@ -91,6 +88,12 @@ func TestImportGuardCatchesViolations(t *testing.T) {
 			want: "production file imports",
 		},
 		{
+			name: "prod_imports_boardtest",
+			rel:  "internal/server/bad.go",
+			src:  "package server\nimport _ \"" + boardtestPath + "\"\n",
+			want: "production file imports",
+		},
+		{
 			name: "testassert_imports_non_stdlib",
 			rel:  "internal/testassert/bad.go",
 			src:  "package testassert\nimport _ \"" + modulePath + "/internal/fs\"\n",
@@ -114,11 +117,20 @@ func TestImportGuardCatchesViolations(t *testing.T) {
 			testassert.Contains(t, got[0], tc.want)
 		})
 	}
+	t.Run("boardtest_allows_testassert", func(t *testing.T) {
+		src := "package boardtest\nimport _ \"" + testassertPath + "\"\n"
+		file, err := parser.ParseFile(fset, "internal/board/boardtest/helper.go", src, parser.ImportsOnly)
+		testassert.NoErr(t, err)
+		got, err := checkFileImports("internal/board/boardtest/helper.go", file)
+		testassert.NoErr(t, err)
+		testassert.Len(t, got, 0)
+	})
 }
 
 func checkFileImports(slashRel string, file *ast.File) ([]string, error) {
 	inTestAssert := strings.HasPrefix(slashRel, "internal/testassert/")
 	inTestKit := strings.HasPrefix(slashRel, "internal/testkit/")
+	inBoardTest := strings.HasPrefix(slashRel, "internal/board/boardtest/")
 	var violations []string
 	for _, spec := range file.Imports {
 		imp, err := strconv.Unquote(spec.Path.Value)
@@ -134,8 +146,9 @@ func checkFileImports(slashRel string, file *ast.File) ([]string, error) {
 			if strings.Contains(imp, ".") && imp != testassertPath {
 				violations = append(violations, slashRel+": internal/testkit may only import stdlib and internal/testassert, found "+imp)
 			}
+		case inBoardTest:
 		default:
-			if imp == testassertPath || imp == testkitPath {
+			if imp == testassertPath || imp == testkitPath || imp == boardtestPath {
 				violations = append(violations, slashRel+": production file imports "+imp)
 			}
 		}

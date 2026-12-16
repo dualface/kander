@@ -27,12 +27,12 @@ Terms used below:
 
 ## Server
 
-The policy lives in the control directory of the project, beside the board, so a board import or replacement never touches it:
+The policy lives in dedicated tables inside the project's `project.sqlite` database so a board import or card mutation never overwrites it:
 
 ```text
-projects/<name>-<hash>/control/
-  policy.json          the current policy: epoch, revision, values, updated_at, updated_by
-  policy-audit.jsonl   one line per write and per void
+projects/<name>-<hash>/project.sqlite
+  project_policy        the current policy (single row id = 1): epoch, revision, values_json, updated_at, updated_by
+  project_policy_audit  append-only audit rows per write attempt and per void
 ```
 
 Routes (both through the Authorize hook of an embedding host, like every project route):
@@ -48,12 +48,12 @@ A write is a compare-and-swap on the revision. The request is checked before its
 
 1. The values are validated strictly with the configuration validators (`config.ValidatePolicyValues`): all four values must be present, a key this version does not know anywhere in the document is refused and listed, and every value must pass the configuration rules (`git.branch_mode` and `issue.result_on_done` choices, the `review_stages` structure and modes, the `agent_language` text rule). The retired top-level `rules` key is accepted with any value and dropped. A flat `review_stages` object is first normalized to the two-scale form, which must then hold both scales with both roles. A refused document is `invalid_request` (HTTP 400) and writes nothing.
 2. `expected_revision` must equal the current revision; otherwise `policy_revision_conflict` (HTTP 409) and nothing is written.
-3. The submitter is checked (only for a write that runs: a retry whose receipt exists replays the first result whatever the Attribution hook answers now). The audit line of this write attempt is appended and synced: a random attempt ID, epoch, revision, time, submitter, client ID, idempotency key, the scoped receipt name (`receipt`, omitted when no key is sent), old values, and new values. Every required field is written: an empty submitter as `""` and the old values of a first write as `null`.
-4. `policy.json` is replaced atomically, and the new policy is the answer.
+3. The submitter is checked (only for a write that runs: a retry whose receipt exists replays the first result whatever the Attribution hook answers now). The audit row of this write attempt is inserted into `project_policy_audit`: a random attempt ID, epoch, revision, time, submitter, client ID, idempotency key, the scoped receipt name (`receipt`, omitted when no key is sent), old values, and new values. Every required field is written: an empty submitter as `""` and the old values of a first write as `null`.
+4. `project_policy` is updated with the new policy, and the new policy is the answer.
 
 The submitter is the value of an Attribution hook when the host has one; otherwise the `submitter` the client reports (the Git `user.name` of its current directory, as for `kander new`, empty when there is none), checked like the `SUBMITTER` of a card. It is an audit hint, not an authentication. A set policy always carries `updated_by`, empty included; an unset one answers only `{"revision": 0}`.
 
-**Crash recovery.** A crash after the audit append and before the replacement leaves an audit line for an attempt that never took effect. When the server opens the project it reads `policy.json` as the truth and appends a void line (`{"void": {"attempt", "epoch", "revision", "idempotency_key"}, "reason": "not_applied"}`) for every attempt that `policy.json` does not contain (another epoch, or a revision above the current one) and no void line cancels yet; it never rewrites an earlier line. A void cancels exactly one attempt, so a later attempt with the same key and revision is judged on its own. A last line without its newline, the torn tail of an interrupted append, is ended first. When the audit append or the replacement fails in the running server, the line may already be in the log (a failed sync, for example), so the server appends the void line of that attempt at once; if that append fails too, the project refuses policy writes with `not_ready` until a restart recovers it. Offline `kander server maintain` neither reads nor writes the policy files, so a damaged one never blocks a board maintenance.
+**Crash recovery.** A crash after the audit insert and before the `project_policy` write leaves an audit row for an attempt that never took effect. When the server opens the project it reads `project_policy` as the truth and appends a void row (`{"void": {"attempt", "epoch", "revision", "idempotency_key"}, "reason": "not_applied"}`) into `project_policy_audit` for every attempt that `project_policy` does not contain (another epoch, or a revision above the current one) and no void row cancels yet; it never rewrites an earlier row. A void cancels exactly one attempt, so a later attempt with the same key and revision is judged on its own. When the audit write or policy write fails in the running server, the server appends the void row of that attempt at once; if that append fails too, the project refuses policy writes with `not_ready` until a restart recovers it. Offline `kander server maintain` neither alters existing policy tables nor lets a damaged policy block legacy board migration.
 
 **Idempotency.** A write uses the receipt protocol of every other write (operation `project-policy`). When a retry finds its receipt still pending, `policyApplied` matches unvoided applied audit lines strictly by the pending request's scoped receipt name (`receipt`, binding operation, claim holder, raw caller attribution, and key), so two callers reusing the same bare idempotency key in separate receipt scopes never collide. Pre-upgrade legacy audit lines that lack `receipt` cannot prove which receipt scope wrote them: when no scoped match exists and any unvoided applied legacy row matches the key and `expected_revision + 1` (or when duplicate scoped rows match), recovery refuses fail-closed with `evidence_incomplete` instead of guessing ownership. On a unique scoped match, the retry answers the policy that line recorded, the first result, even when later writes changed the policy since; it never answers `policy_revision_conflict` and never appends a second line. Without a matching scoped row or legacy candidate at `expected_revision + 1`, the write runs again.
 
@@ -138,7 +138,7 @@ Claims, group claims, and batch-creating review requests carry the policy revisi
 
 The server never pushes the policy. It only says that the policy changed, with the policy version and nothing else, and every client reads the policy itself through the policy refresh function. The version is an invalidation hint: a forged or repeated hint costs at most one extra read, and correctness rests on the enforcement above and the revision on every write. The signals:
 
-- **Change event.** Every successful `PUT .../policy` appends one `project_policy_changed` event with the new revision to the project event log after `policy.json` was replaced. A refused write appends none, and neither does a retry answered from its receipt or from the audit log. A failed append rotates the event log, so every subscriber reads `reset`.
+- **Change event.** Every successful `PUT .../policy` appends one `project_policy_changed` event with the new revision to `<data>/events.sqlite` (via the project's event outbox) after `project_policy` was updated. A refused write appends none, and neither does a retry answered from its receipt or from `project_policy_audit`. A failed append rotates the event log epoch, so every subscriber reads `reset`.
 - **Event page.** Every `GET .../events` page carries `policy_epoch` and `policy_revision`, the policy version when it was answered (absent while the project has none). It is read after the events of the page, so it is never older than one of them. A client that continues from the cursor of a later board snapshot can skip a change event, but a later page still shows the new version.
 - **Lease renewal.** The answers of task, group, and integration lease renewals carry `policy_epoch` and `policy_revision` too.
 

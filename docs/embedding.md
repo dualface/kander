@@ -80,10 +80,11 @@ Classify `POST /api/v1/projects/{project}/tasks/{task}/confirm` separately from 
 
 `service.TaskAccess(ctx, projectID, taskID)` reads the task's submitter,
 assignee, decision mode, state, revision, and whether it is a request card
-(`TaskAccess.Request`). It may be called from either
-authorization hook without invoking the hooks again or reading the card files. A missing
-project or task returns `not_found`. A registered project that failed to open returns `not_ready`. An untrusted index refuses the
-query with `index_rebuilding` until reconciliation succeeds. Host
+(`TaskAccess.Request`) directly from `project.sqlite`. It may be called from either
+authorization hook without invoking the hooks again or loading full card bodies. A missing
+project or task returns `not_found`. A registered project that failed to open returns `not_ready`.
+(`api.CodeIndexRebuilding` remains exported as a wire constant for backward compatibility;
+`project.sqlite` no longer uses a separate rebuildable index.) Host
 policy should deny access when the query returns any error.
 
 The facts describe a point-in-time read. The host still owns policy,

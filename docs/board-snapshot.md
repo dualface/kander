@@ -11,10 +11,10 @@ kander list [--agent-status] [--assignee NAME] [--submitter NAME] [--group ID]
 
 - With the global `--json` the command prints one JSON object on stdout and exits 0. Without it the table output is unchanged.
 - `--agent-status` (only with the global `--json`) requests worker observations and eligible local probes. Without it the command runs no terminal probe at all.
-- A state argument limits the snapshot to the cards of that state. `--assignee`, `--submitter`, `--group`, and `--search` filter the service list. See [Task query index](distributed-server.md#task-query-index).
+- A state argument limits the snapshot to the cards of that state. `--assignee`, `--submitter`, `--group`, and `--search` filter the service list. See [Task queries and FTS5 search](distributed-server.md#task-queries-and-fts5-search).
 - To paginate, pass `--limit` and continue with `--cursor` using the previous page's `next_cursor`. Text output prints this token on stderr when another page exists. The event `cursor` (without the `next_` prefix) is not a page token.
 - `--agent-status` without `--json`, an unknown state, or an unknown option is a usage error (exit 2); with `--json` it is the error object with the code `usage`.
-- Board read failures exit 1 with the same messages as the table form, as the error object with `--json`. Command notices appear in the optional `notices` array. An untrusted index returns `index_rebuilding` without a task list.
+- Board read failures exit 1 with the same messages as the table form, as the error object with `--json`. Command notices appear in the optional `notices` array. (`api.CodeIndexRebuilding` remains exported as a wire constant for backward compatibility, though `project.sqlite` serves queries directly without a separate index rebuild.)
 
 ## Schema version 1
 
