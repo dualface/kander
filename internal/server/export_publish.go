@@ -32,10 +32,6 @@ func isExportTempDirName(name string) bool {
 	return strings.HasPrefix(lower, ".kander-export-stage-") || strings.HasPrefix(lower, ".kander-export-backup-")
 }
 
-func isExportTxnTempName(name string) bool {
-	return strings.HasPrefix(strings.ToLower(name), exportTxnTempPrefix)
-}
-
 func verifyExportTxnTempFile(outDir *fs.PinnedDir, name, absOut string, prevManifest *board.ExportManifest, allowedManifestDigests map[string]bool) (bool, error) {
 	raw, err := outDir.ReadRegularFile(name)
 	if err != nil {
@@ -404,7 +400,7 @@ func inspectExistingExportDir(outDir *fs.PinnedDir, absOut string, overwrite boo
 			continue
 		}
 		top, _, _ := strings.Cut(rel, "/")
-		if isRecognizedExportEntry(top) || isExportTempDirName(top) || isExportTxnTempName(top) || newPathsLower[strings.ToLower(rel)] {
+		if isRecognizedExportEntry(top) || isExportTempDirName(top) || newPathsLower[strings.ToLower(rel)] {
 			return existingExportPlan{}, &api.Error{Code: api.CodeInvalidRequest, Message: fmt.Sprintf("refusing --overwrite on %s: unverified file %q inside export path", absOut, rel)}
 		}
 	}
@@ -416,7 +412,7 @@ func inspectExistingExportDir(outDir *fs.PinnedDir, absOut string, overwrite boo
 			continue
 		}
 		top, _, _ := strings.Cut(rel, "/")
-		if isRecognizedExportEntry(top) || isExportTempDirName(top) || isExportTxnTempName(top) || newPathsLower[strings.ToLower(rel)] {
+		if isRecognizedExportEntry(top) || isExportTempDirName(top) || newPathsLower[strings.ToLower(rel)] {
 			return existingExportPlan{}, &api.Error{Code: api.CodeInvalidRequest, Message: fmt.Sprintf("refusing --overwrite on %s: unverified directory %q inside export path", absOut, rel)}
 		}
 	}

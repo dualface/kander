@@ -559,22 +559,41 @@ func TestExportProjectInterruptedTxnTempFileRecoveredAndUserFilePreserved(t *tes
 	_, err = os.Stat(filepath.Join(outDir, exportTxnFile))
 	testassert.True(t, os.IsNotExist(err), "active publish journal must not exist yet")
 
+	emptyTmp := filepath.Join(outDir, exportTxnTempPrefix+"0000000000000001")
+	testassert.NoErr(t, os.WriteFile(emptyTmp, nil, 0o600))
+	truncatedTmp := filepath.Join(outDir, exportTxnTempPrefix+"0000000000000002")
+	testassert.NoErr(t, os.WriteFile(truncatedTmp, []byte("{\"schema_version\":1"), 0o600))
 	unverifiedTmp := filepath.Join(outDir, exportTxnTempPrefix+"0123456789abcdef")
 	testassert.NoErr(t, os.WriteFile(unverifiedTmp, []byte("user-owned content\n"), 0o600))
-	_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
-	testassert.Err(t, err, "unverified txn-tmp-like user file must be refused and preserved")
-	kept, err := os.ReadFile(unverifiedTmp)
-	testassert.NoErr(t, err)
-	testassert.Eq(t, string(kept), "user-owned content\n")
-	testassert.NoErr(t, os.Remove(unverifiedTmp))
 
 	res, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
 	testassert.NoErr(t, err)
 	testassert.Eq(t, res.TaskCount, 2)
+
+	_, err = os.Stat(filepath.Join(outDir, leftTxnTmp))
+	testassert.True(t, os.IsNotExist(err), "verified complete txn temp file must be cleaned up")
+	_, err = os.Stat(filepath.Join(outDir, exportTxnFile))
+	testassert.True(t, os.IsNotExist(err), "publish journal must be cleaned up")
+
+	preserved := map[string]string{
+		filepath.Base(emptyTmp):      "",
+		filepath.Base(truncatedTmp):  "{\"schema_version\":1",
+		filepath.Base(unverifiedTmp): "user-owned content\n",
+	}
 	entries, err := os.ReadDir(outDir)
 	testassert.NoErr(t, err)
 	for _, e := range entries {
-		testassert.False(t, strings.HasPrefix(e.Name(), ".kander-export-"), "leftover %q after txn-tmp recovery", e.Name())
+		if strings.HasPrefix(e.Name(), ".kander-export-") {
+			_, expected := preserved[e.Name()]
+			testassert.True(t, expected, "unexpected leftover %q after txn-tmp recovery", e.Name())
+		}
+	}
+	for name, want := range preserved {
+		p := filepath.Join(outDir, name)
+		got, readErr := os.ReadFile(p)
+		testassert.NoErr(t, readErr)
+		testassert.Eq(t, string(got), want)
+		testassert.NoErr(t, os.Remove(p))
 	}
 	gotNote, err := os.ReadFile(userNotePath)
 	testassert.NoErr(t, err)
