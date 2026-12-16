@@ -299,6 +299,12 @@ func TestRebindCrashRecovery(t *testing.T) {
 			if stage == "audit-appended" && (len(records) != 2 || records[1].Void != records[0].Attempt) {
 				t.Fatalf("unapplied: %+v", records)
 			}
+			if stage == "registry-replaced" {
+				mismatchReq := api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/other"}
+				if _, err := f.project.Rebind(t.Context(), "crash-key", mismatchReq); !api.IsCode(err, api.CodeIdempotencyMismatch) {
+					t.Fatalf("different-body retry after crash = %v, want %s", err, api.CodeIdempotencyMismatch)
+				}
+			}
 			answer, err := f.project.Rebind(t.Context(), "crash-key", request)
 			if err != nil || answer.Remote != request.Remote {
 				t.Fatalf("retry: %+v %v", answer, err)
@@ -365,5 +371,35 @@ func TestRebindTornAuditTailSurvivesRepeatedRecovery(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(first, replay) {
 			t.Fatalf("replay: %+v %v", replay, err)
 		}
+	}
+}
+
+func TestRebindHistoricalAuditWithoutDigestRefusesWithEvidenceIncomplete(t *testing.T) {
+	f := newRebindFixture(t)
+	req := api.ProjectBindingUpdate{ExpectedRemote: rebindOldRemote, Remote: "https://example.invalid/new"}
+	rebound, err := f.project.Rebind(t.Context(), "setup-key", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.policyProject()
+	scope := receiptScope{key: "hist-nodigest-key"}
+	if err := p.appendBindingAudit(bindingAudit{
+		Attempt:        "hist-no-digest",
+		Revision:       1,
+		At:             p.server.now(),
+		ClientID:       "policy-client",
+		IdempotencyKey: scope.key,
+		Receipt:        scope.receipt(bindingOperation).name,
+		OldRemote:      rebindOldRemote,
+		NewRemote:      req.Remote,
+		Project:        rebound,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.project.Rebind(t.Context(), scope.key, req); !api.IsCode(err, api.CodeEvidenceIncomplete) {
+		t.Fatalf("historical binding audit without digest = %v, want %s", err, api.CodeEvidenceIncomplete)
+	}
+	if _, found, rerr := p.readReceipt(scope.receipt(bindingOperation).key()); rerr != nil || found {
+		t.Fatalf("evidence_incomplete poisoned receipt table: found=%v err=%v", found, rerr)
 	}
 }

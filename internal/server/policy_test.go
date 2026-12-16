@@ -332,6 +332,8 @@ func TestPolicyRetryAnswersTheFirstResultAfterACrashBeforeTheReceipt(t *testing.
 	if _, err := f.put("k-later", 1, policyValues("main-develop")); err != nil {
 		t.Fatal(err)
 	}
+	_, mismatchErr := f.put("k-crash", 0, policyValues("main-develop"))
+	requireAPICode(t, mismatchErr, api.CodeIdempotencyMismatch, http.StatusUnprocessableEntity)
 	retry, err := f.put("k-crash", 0, policyValues("main-only"))
 	if err != nil {
 		t.Fatalf("the retry failed: %v", err)
@@ -344,6 +346,48 @@ func TestPolicyRetryAnswersTheFirstResultAfterACrashBeforeTheReceipt(t *testing.
 	}
 	if got, _ := f.project.Policy(t.Context()); got.Revision != 2 {
 		t.Fatalf("the retry changed the policy: %+v", got)
+	}
+}
+
+func TestPolicyHistoricalAuditWithoutDigestRefusesWithEvidenceIncomplete(t *testing.T) {
+	f := newPolicyFixture(t, Hooks{})
+	written, err := f.put("k-setup", 0, policyValues("main-only"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.policyProject()
+	scope := receiptScope{key: "k-hist-nodigest"}
+	legacyRow := policyAuditWrite{
+		Attempt:        "hist-no-digest",
+		Epoch:          written.Epoch,
+		Revision:       written.Revision,
+		At:             written.UpdatedAt,
+		UpdatedBy:      written.UpdatedBy,
+		ClientID:       "policy-client",
+		IdempotencyKey: scope.key,
+		Receipt:        scope.receipt(policyOperation).name,
+		NewValues:      written.Values,
+	}
+	payload, err := json.Marshal(legacyRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.writeTx(t.Context(), func(tx *board.Tx) error {
+		_, err := tx.AppendPolicyAudit(board.StoredPolicyAudit{
+			Attempt:   legacyRow.Attempt,
+			Epoch:     legacyRow.Epoch,
+			Revision:  legacyRow.Revision,
+			Payload:   payload,
+			CreatedAt: legacyRow.At.UTC().Format(time.RFC3339Nano),
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.put(scope.key, 0, policyValues("main-only"))
+	requireAPICode(t, err, api.CodeEvidenceIncomplete, http.StatusUnprocessableEntity)
+	if _, found, rerr := p.readReceipt(scope.receipt(policyOperation).key()); rerr != nil || found {
+		t.Fatalf("evidence_incomplete poisoned receipt table: found=%v err=%v", found, rerr)
 	}
 }
 

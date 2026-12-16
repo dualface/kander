@@ -30,6 +30,7 @@ type policyAuditWrite struct {
 	ClientID       string          `json:"client_id"`
 	IdempotencyKey string          `json:"idempotency_key"`
 	Receipt        string          `json:"receipt,omitempty"`
+	Digest         string          `json:"digest,omitempty"`
 	OldValues      json.RawMessage `json:"old_values"`
 	NewValues      json.RawMessage `json:"new_values"`
 }
@@ -233,7 +234,9 @@ func (p *project) putPolicy(scope receiptScope, req api.PolicyWrite, submitter, 
 		}
 		return p.writePolicy(scope, req, canonical, updatedBy, clientID)
 	}
-	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) { return p.policyApplied(scope, req.ExpectedRevision) }))
+	return answerPolicyWrite(p.idempotent(scope, policyOperation, req, run, func() (outcome, bool) {
+		return p.policyAppliedWithDigest(scope, req.ExpectedRevision, requestDigest(policyOperation, req))
+	}))
 }
 
 func (p *project) policyReceiptExists(scope receiptScope) (bool, error) {
@@ -270,7 +273,7 @@ func (p *project) writePolicy(scope receiptScope, req api.PolicyWrite, values js
 	now := p.server.now()
 	record := policyAuditWrite{
 		Attempt: attempt, Epoch: epoch, Revision: current.Revision + 1, At: now, UpdatedBy: updatedBy, ClientID: clientID,
-		IdempotencyKey: scope.key, Receipt: receiptName, OldValues: current.Values, NewValues: values,
+		IdempotencyKey: scope.key, Receipt: receiptName, Digest: requestDigest(policyOperation, req), OldValues: current.Values, NewValues: values,
 	}
 	next := record.policy()
 	auditPayload, err := json.Marshal(record)
@@ -322,6 +325,10 @@ func (p *project) policyRenewal(renewal api.Renewal) api.Renewal {
 }
 
 func (p *project) policyApplied(scope receiptScope, expected uint64) (outcome, bool) {
+	return p.policyAppliedWithDigest(scope, expected, "")
+}
+
+func (p *project) policyAppliedWithDigest(scope receiptScope, expected uint64, wantDigest string) (outcome, bool) {
 	if !api.ValidIdentity(scope.key) {
 		return outcome{}, false
 	}
@@ -337,6 +344,14 @@ func (p *project) policyApplied(scope receiptScope, expected uint64) (outcome, b
 		}
 	}
 	if len(scopedMatches) == 1 {
+		if wantDigest != "" {
+			if scopedMatches[0].Digest == "" {
+				return outcome{err: apiError(api.CodeEvidenceIncomplete, "historical project policy audit entry lacks request digest and cannot verify idempotency; inspect the current policy before retrying")}, true
+			}
+			if scopedMatches[0].Digest != wantDigest {
+				return outcome{err: &api.Error{Code: api.CodeIdempotencyMismatch, Message: "idempotency key reused with a different request"}}, true
+			}
+		}
 		return outcome{status: http.StatusOK, body: scopedMatches[0].policy()}, true
 	}
 	if len(scopedMatches) > 1 {

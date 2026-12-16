@@ -21,6 +21,7 @@ type bindingAudit struct {
 	ClientID       string      `json:"client_id"`
 	IdempotencyKey string      `json:"idempotency_key"`
 	Receipt        string      `json:"receipt"`
+	Digest         string      `json:"digest,omitempty"`
 	OldRemote      string      `json:"old_remote"`
 	NewRemote      string      `json:"new_remote"`
 	Project        api.Project `json:"project"`
@@ -74,17 +75,28 @@ func (p *project) rebind(scope receiptScope, req api.ProjectBindingUpdate, clien
 		}
 		voided := bindingVoids(records)
 		wantReceipt := scope.receipt(bindingOperation).name
+		wantDigest := requestDigest(bindingOperation, req)
 		for _, r := range records {
 			if r.Void != "" {
 				continue
 			}
 			if p.decideBindingApplied(r, voided[r.Attempt], r.Receipt == wantReceipt) {
-				return outcome{status: http.StatusOK, body: r.Project}, true
+				return bindingAuditAppliedOutcome(r, wantDigest), true
 			}
 		}
 		return outcome{}, false
 	}
 	return answerBindingWrite(p.idempotentChecked(scope, bindingOperation, req, check, run, applied))
+}
+
+func bindingAuditAppliedOutcome(r bindingAudit, wantDigest string) outcome {
+	if r.Digest == "" {
+		return outcome{err: apiError(api.CodeEvidenceIncomplete, "historical repository binding audit entry lacks request digest and cannot verify idempotency; inspect the current binding before retrying")}
+	}
+	if r.Digest != wantDigest {
+		return outcome{err: &api.Error{Code: api.CodeIdempotencyMismatch, Message: "idempotency key reused with a different request"}}
+	}
+	return outcome{status: http.StatusOK, body: r.Project}
 }
 
 func answerBindingWrite(out outcome) outcome {
@@ -122,7 +134,7 @@ func (p *project) writeBinding(scope receiptScope, expectedRemote, remote, clien
 	revision := p.server.bindingRevisions[p.info.ID]
 	next := p.view()
 	next.Remote = remote
-	record := bindingAudit{Attempt: attempt, Revision: revision + 1, At: p.server.now(), ClientID: clientID, IdempotencyKey: scope.key, Receipt: scope.receipt(bindingOperation).name, OldRemote: p.info.Remote, NewRemote: remote, Project: next}
+	record := bindingAudit{Attempt: attempt, Revision: revision + 1, At: p.server.now(), ClientID: clientID, IdempotencyKey: scope.key, Receipt: scope.receipt(bindingOperation).name, Digest: requestDigest(bindingOperation, api.ProjectBindingUpdate{ExpectedRemote: expectedRemote, Remote: remote}), OldRemote: p.info.Remote, NewRemote: remote, Project: next}
 	if err := p.appendBindingAudit(record); err != nil {
 		p.voidBinding(st, params, record)
 		return outcome{err: err}

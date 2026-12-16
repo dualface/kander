@@ -183,11 +183,7 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 		active := receipt{Schema: receiptSchema, Key: key, Operation: operation, Digest: digest, Status: receiptDone, CreatedAt: p.server.now()}
 		if (operation == policyOperation || operation == bindingOperation) && applied != nil {
 			if out, wasApplied := applied(); wasApplied {
-				state, ok = serverreceipt.Step(state, serverreceipt.GateCheck{CheckOk: true}, receiptKernelParams)
-				if !ok {
-					return outcome{err: apiError(api.CodeInternal, "receipt kernel refused gate check")}
-				}
-				return p.finishWithState(state, at, active, out)
+				return p.applyRecoveredOutcome(state, at, active, out)
 			}
 		}
 		var checkErr error
@@ -206,7 +202,23 @@ func (p *project) idempotentAt(at receiptAt, scope receiptScope, operation strin
 	}
 }
 
+func (p *project) applyRecoveredOutcome(state serverreceipt.State, at receiptAt, active receipt, out outcome) outcome {
+	if out.err != nil {
+		if code := asAPIError(out.err).Code; code == api.CodeIdempotencyMismatch || code == api.CodeEvidenceIncomplete {
+			return out
+		}
+	}
+	next, ok := serverreceipt.Step(state, serverreceipt.GateCheck{CheckOk: true}, receiptKernelParams)
+	if !ok {
+		return outcome{err: apiError(api.CodeInternal, "receipt kernel refused gate check")}
+	}
+	return p.finishWithState(next, at, active, out)
+}
+
 func (p *project) runPendingReceipt(mode serverreceipt.SlotMode, at receiptAt, active receipt, check func() error, run func() outcome, applied func() (outcome, bool)) outcome {
+	if active.Operation == "new" && active.Schema != receiptSchema {
+		return outcome{err: apiError(api.CodeEvidenceIncomplete, "legacy pending creation has no atomic result; inspect the original operation before retrying")}
+	}
 	state, ok := serverreceipt.Step(serverreceipt.Initial(receiptKernelParams), serverreceipt.Lookup{
 		Mode: mode, KeyValid: true,
 	}, receiptKernelParams)
@@ -215,11 +227,7 @@ func (p *project) runPendingReceipt(mode serverreceipt.SlotMode, at receiptAt, a
 	}
 	if applied != nil {
 		if out, wasApplied := applied(); wasApplied {
-			state, ok = serverreceipt.Step(state, serverreceipt.GateCheck{CheckOk: true}, receiptKernelParams)
-			if !ok {
-				return outcome{err: apiError(api.CodeInternal, "receipt kernel refused gate check")}
-			}
-			return p.finishWithState(state, at, active, out)
+			return p.applyRecoveredOutcome(state, at, active, out)
 		}
 	}
 	var checkErr error
