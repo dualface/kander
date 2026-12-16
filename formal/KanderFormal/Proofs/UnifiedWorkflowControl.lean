@@ -11,9 +11,6 @@ import KanderFormal.Proofs.ProjectBindingRecovery
 namespace KanderFormal.Proofs.UnifiedWorkflow
 open KanderFormal
 
-/-! ## Control-plane & maintenance recovery state (Wave 1–2 kernels + recovery) -/
-
-/-- Boxed `JournalMaintenanceRecovery.MaintState` carrying its journal descriptor. -/
 structure MaintBox where
   journal : JournalPrefix.Journal Nat
   state : JournalMaintenanceRecovery.MaintState Nat journal
@@ -34,7 +31,6 @@ structure ControlPlaneParams where
   importIntent : ImportPublicationRecovery.IntentRecord
   importTargetDigest : ImportPublicationRecovery.Digest
   importSourceDigest : ImportPublicationRecovery.Digest
-  -- Real `JournalMaintenanceRecovery` configuration:
   maintJournal : JournalPrefix.Journal Nat
   maintLayout : JournalDisk.Layout maintJournal
   maintD0 : JournalDisk.Storage Nat
@@ -97,8 +93,6 @@ structure PreparedRun where
 
 abbrev RequestKey := Nat × Nat
 
-/-- The positive key models the opaque ID derived from Idempotency-Key.
-The receipt scope and sender are distinct identities. -/
 structure NoteInput where
   taskID : Nat
   generation : Nat
@@ -114,7 +108,6 @@ structure NoteInput where
 
 def NoteInput.address (n : NoteInput) : RequestKey := (n.taskID, n.key)
 
-/-- White_Space as used by the server's strings.TrimSpace. -/
 private def noteSpace (c : Char) : Bool :=
   let v := c.toNat
   (9 ≤ v && v ≤ 13) || (0x2000 ≤ v && v ≤ 0x200a) ||
@@ -124,7 +117,6 @@ def NoteInput.valid (n : NoteInput) : Bool :=
   n.key != 0 && n.sender != 0 && n.taskID != 0 &&
     n.message.utf8ByteSize ≤ 65536 && n.message.toList.any (!noteSpace ·)
 
-/-- A request's creation result is immutable even after an answer. -/
 structure NoteReceipt where
   input : NoteInput
   status : Nat
@@ -148,7 +140,6 @@ structure ControlPlaneState where
   importPub : ImportPublicationRecovery.PubFS
   maint : MaintBox
   importLeasePause : Bool
-  -- The focused worker journal keeps its stable task key across roster edits.
   requestTask : RequestKey := (1,0)
   notes : List NoteReceipt := []
   otherRequests : RequestKey → WorkerRequestProgress.JointState := fun _ => WorkerRequestProgress.initJoint
@@ -162,8 +153,6 @@ structure ControlPlaneState where
   policyLog : List (ProjectPolicyDiskRecovery.PolicyAuditLine Nat Nat Nat Nat Nat)
   bindingLog : List (ProjectBindingRecovery.BindingAuditLine Nat Nat Nat)
 
-/-- The active file is decoded before replay of a pending journal. Partition
-moves and retention of already committed history are separate operations. -/
 def PendingJournalDecoded (c : ControlPlaneState) (schema name : Bool) : Prop :=
   c.maint.state.activeRec.slot = 3 →
     JournalMaintenanceRecovery.decodeSlot c.maint.state.activeRec schema name = 0
@@ -186,16 +175,18 @@ def ArchivalAllowed (validGroup reserved checkpoint : Bool) : Prop :=
   (step m p (initial m p)
     ⟨"groupControlGate", [boolV validGroup, boolV reserved, boolV checkpoint]⟩).isSome = true
 
-def CompactionAllowed (retention pending : Bool) : Prop :=
-  let m := Machines.CompactionGuards.compactionGuardsMachine
+def CompactionAllowed (retention dryRun : Bool) : Prop :=
+  let m := Machines.ReviewCompaction.reviewCompactionMachine
   let p : Params := fun _ => 0
-  (step m p (initial m p)
-    ⟨"compactionPreflight", [boolV retention, boolV pending]⟩).isSome = true
+  (match step m p (initial m p)
+      ⟨"evalBase", [boolV true, boolV true, boolV true, boolV true, boolV true, boolV retention]⟩ with
+    | some s => step m p s ⟨"compact", [boolV dryRun]⟩
+    | none => none).isSome = true
 
 theorem refuse_unsafe_maintenance :
     BoardMergeAllowed true true ∧ ¬BoardMergeAllowed true false ∧
     ArchivalAllowed true false true ∧ ¬ArchivalAllowed true true true ∧
-    CompactionAllowed true false ∧ ¬CompactionAllowed true true :=
+    CompactionAllowed true false ∧ ¬CompactionAllowed false false ∧ ¬CompactionAllowed true true :=
   by unfold BoardMergeAllowed ArchivalAllowed CompactionAllowed; decide
 
 def BusinessReady (c : ControlPlaneState) : Prop :=
@@ -237,10 +228,6 @@ def initialControlPlane (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → 
     JournalMaintenanceRecovery.initialMaintState cp.maintD0 cp.maintBefore
       cp.maintLegacy cp.maintStaged cp.maintHistory0⟩
 
-/-- Safety invariant for `StartupLeaseRecovery.MultiProjectState`:
-1. Serving is active only after `Open()` completed with no offline failure;
-2. Every project board-recovery phase remains within `{0, 1, 2}`;
-3. Once `closing = true`, `ServerLoadStep` can never extend leases or activate serving. -/
 def StartupLeaseInv (ttl : Nat) (sl : StartupLeaseRecovery.MultiProjectState) : Prop :=
   (sl.serving = true → sl.opened = true ∧ sl.offlineFailed = false) ∧
   (∀ id, (sl.br id).phase < 3) ∧
@@ -350,8 +337,6 @@ theorem initialControlPlane_inv (cp : ControlPlaneParams) (t0 : Nat) (exp0 : Str
     split <;> simp
   maintTrace := ⟨rfl, FormMigration.StepTrace.nil _⟩
 
-/-- Control-plane atomic kernel/recovery transition directly executing
-`JournalMaintenanceRecovery.MaintStep` and `StartupLeaseRecovery.ServerLoadStep`. -/
 inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → ControlPlaneState → Prop where
   | shell {c : ControlPlaneState} (k : Shell) {e : Event} {s : State}
       (h : ShellEnabled cp c k e s) : ControlPlaneStep cp c (putShell c k s)
@@ -410,8 +395,8 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       ControlPlaneStep cp c { c with archivePrune := s' }
   | reviewCompaction {c : ControlPlaneState} {e : Event} {s' : State}
       (ready : BusinessReady c)
-      (retention pending : Bool)
-      (guard : CompactionAllowed retention pending)
+      (retention dryRun : Bool)
+      (guard : CompactionAllowed retention dryRun)
       (h : step Machines.ReviewCompaction.reviewCompactionMachine cp.reviewCompaction c.reviewCompaction e = some s') :
       ControlPlaneStep cp c { c with reviewCompaction := s' }
   | serverGC {c : ControlPlaneState} {e : Event} {s' : State}
@@ -502,10 +487,6 @@ theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : Control
     exact { hInv with
       maintTrace := ⟨rfl, stepTrace_append hTr0 (.cons hs (.nil _))⟩ }
 
-/-- Direct invocation of `JournalMaintenanceRecovery.full_maintenance_recovery_converges`
-from `ControlPlaneInv`: any reachable maintenance state in `ControlPlaneState`
-converges via `ControlPlaneStep.maintStep` to committed + safely pruned state
-with `OriginalBytesSafe` and `HistoryProtectedFrom`. -/
 theorem controlPlaneInv_maint_converges {cp : ControlPlaneParams} {c : ControlPlaneState}
     (hInv : ControlPlaneInv cp c)
     (good : JournalDisk.Prepared cp.maintLayout cp.maintD0)
@@ -559,9 +540,6 @@ theorem controlPlaneInv_maint_converges {cp : ControlPlaneParams} {c : ControlPl
   exact ⟨{ c with maint := ⟨cp.maintJournal, stFinal⟩ },
     hLift _ stFinal hTrace c hJ0 rfl, rfl, hCut, hInHist, hPruned⟩
 
-
-/-! ## Startup, publication and protocol execution witnesses -/
-
 def servingControlPlane (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat) : ControlPlaneState :=
   let c := initialControlPlane cp t0 exp0
   { c with startupLease := { c.startupLease with opened := true, serving := true } }
@@ -594,7 +572,6 @@ theorem shell_conforms {cp : ControlPlaneParams} {c : ControlPlaneState}
     k.machine.StateConforms (cp.shellParams k) (c.shell k) :=
   reachable_conforms k.typed (hi.shellReach k)
 
-/-- Local protocol reachability only. UnifiedStep also checks the owning board and lease. -/
 theorem shell_path (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat)
     (k : Shell) {s : State} (hr : Reachable k.machine (cp.shellParams k) s) :
     ∃ c, WorkflowProgress.Path (ControlPlaneStep cp) (initialControlPlane cp t0 exp0) c ∧
@@ -672,8 +649,6 @@ theorem policy_binding_reopen {cp : ControlPlaneParams} {c : ControlPlaneState}
   simp [PolicyBindingReady, ProjectPolicy.enc, ProjectBinding.enc, lookup,
     recP.idle, recP.notBroken, recB.idle, recB.notBroken]
 
-/-- Replacing a guard by unconditional success would admit the event even
-though a real credential protocol has rejected it. -/
 theorem malformed_shell_refused (cp : ControlPlaneParams) (t0 : Nat) (exp0 : String → Nat)
     (s : State) : ¬ ShellEnabled cp (servingControlPlane cp t0 exp0) .clientCredential
       ⟨"saveNew", []⟩ s := by

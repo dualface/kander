@@ -16,9 +16,8 @@ var vectorEvents = []Event{
 	EvalBase{RunFinal: true, Published: true, BatchClosed: true, MembersFinal: true, GroupSettled: true, Retention: true},
 	EvalBase{Published: true, BatchClosed: true, MembersFinal: true, GroupSettled: true, Retention: true},
 	EvalBase{RunFinal: true, Published: true, BatchClosed: true, GroupSettled: true, Retention: true},
-	MarkSuccessorUnsettled{}, CheckLockAndTargets{LockFree: true, TargetsValid: true},
-	CheckLockAndTargets{TargetsValid: true}, WriteReceipt{}, WriteReceipt{DryRun: true}, WriteReceipt{TxPending: true},
-	RemoveCopies{Ok: true}, RemoveControl{Ok: true}, RestartRound{},
+	EvalBase{RunFinal: true, Published: true, BatchClosed: true, MembersFinal: true, GroupSettled: true},
+	MarkSuccessorUnsettled{}, Compact{}, Compact{DryRun: true}, RestartRound{},
 }
 
 func encodeParams(p Params) string {
@@ -28,19 +27,14 @@ func encodeParams(p Params) string {
 func encodeState(s State) string {
 	return vectortest.Object(
 		"baseEvaluated", vectortest.Bool(s.BaseEvaluated),
-		"lockChecked", vectortest.Bool(s.LockChecked),
 		"condRunFinal", vectortest.Bool(s.CondRunFinal),
 		"condPublished", vectortest.Bool(s.CondPublished),
 		"condBatchClosed", vectortest.Bool(s.CondBatchClosed),
 		"condMembersFinal", vectortest.Bool(s.CondMembersFinal),
 		"condGroupSettled", vectortest.Bool(s.CondGroupSettled),
 		"condRetention", vectortest.Bool(s.CondRetention),
-		"condRunLock", vectortest.Bool(s.CondRunLock),
 		"condSuccessor", vectortest.Bool(s.CondSuccessor),
-		"condRemoval", vectortest.Bool(s.CondRemoval),
-		"receiptWritten", vectortest.Bool(s.ReceiptWritten),
-		"copiesRemoved", vectortest.Bool(s.CopiesRemoved),
-		"controlRemoved", vectortest.Bool(s.ControlRemoved),
+		"compacted", vectortest.Bool(s.Compacted),
 	)
 }
 
@@ -50,14 +44,8 @@ func encodeEvent(e Event) string {
 		return vectortest.Event("evalBase", "runFinal", vectortest.Bool(ev.RunFinal), "published", vectortest.Bool(ev.Published), "batchClosed", vectortest.Bool(ev.BatchClosed), "membersFinal", vectortest.Bool(ev.MembersFinal), "groupSettled", vectortest.Bool(ev.GroupSettled), "retention", vectortest.Bool(ev.Retention))
 	case MarkSuccessorUnsettled:
 		return vectortest.Event("markSuccessorUnsettled")
-	case CheckLockAndTargets:
-		return vectortest.Event("checkLockAndTargets", "lockFree", vectortest.Bool(ev.LockFree), "targetsValid", vectortest.Bool(ev.TargetsValid))
-	case WriteReceipt:
-		return vectortest.Event("writeReceipt", "txPending", vectortest.Bool(ev.TxPending), "dryRun", vectortest.Bool(ev.DryRun))
-	case RemoveCopies:
-		return vectortest.Event("removeCopies", "ok", vectortest.Bool(ev.Ok))
-	case RemoveControl:
-		return vectortest.Event("removeControl", "ok", vectortest.Bool(ev.Ok))
+	case Compact:
+		return vectortest.Event("compact", "dryRun", vectortest.Bool(ev.DryRun))
 	case RestartRound:
 		return vectortest.Event("restartRound")
 	}
@@ -66,7 +54,7 @@ func encodeEvent(e Event) string {
 
 func encodeQueries(s State, p Params) string {
 	return vectortest.Object(
-		"allNineHold", vectortest.Bool(AllNineHold(s, p)),
+		"isEligible", vectortest.Bool(IsEligible(s, p)),
 		"isProtectiveOnly", vectortest.Bool(IsProtectiveOnly(s, p)),
 		"isCompactedDone", vectortest.Bool(IsCompactedDone(s, p)),
 	)

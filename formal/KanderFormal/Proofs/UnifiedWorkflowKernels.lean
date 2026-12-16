@@ -1,9 +1,5 @@
 import KanderFormal.Registry
 
-/-! The registry is partitioned into kernels with a dedicated domain model (including
-decision tables used directly by a gate), and protocols interpreted by the generic
-production interpreter in ControlPlaneStep. Changing the registered inventory requires
-a new classification. The example has no production transition. -/
 namespace KanderFormal.Proofs.UnifiedWorkflow
 
 open KanderFormal
@@ -148,7 +144,6 @@ def dedicatedMachines : List Machine := [
   Machines.ArchivePrune.archivePruneMachine,
   Machines.ArchivePruneGuards.archivePruneGuardsMachine,
   Machines.ReviewCompaction.reviewCompactionMachine,
-  Machines.CompactionGuards.compactionGuardsMachine,
   Machines.ServerGCReceipt.serverGCReceiptMachine,
   Machines.ServerGCRoster.serverGCRosterMachine,
   Machines.ClientGCRemoval.clientGCRemovalMachine,

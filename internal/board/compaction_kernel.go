@@ -1,49 +1,26 @@
 package board
 
-import (
-	"github.com/dualface/kander/v2/internal/statemachine/compactionguards"
-	"github.com/dualface/kander/v2/internal/statemachine/reviewcompaction"
-)
+import "github.com/dualface/kander/v2/internal/statemachine/reviewcompaction"
 
 var (
 	reviewCompactionParams   reviewcompaction.Params
-	compactionGuardsParams   compactionguards.Params
 	reviewCompactionStepFunc = reviewcompaction.Step
-	compactionGuardsStepFunc = compactionguards.Step
 )
 
 func stepReviewCompaction(s reviewcompaction.State, e reviewcompaction.Event) (reviewcompaction.State, bool) {
 	return reviewCompactionStepFunc(s, e, reviewCompactionParams)
 }
 
-func stepCompactionGuards(e compactionguards.Event) (compactionguards.State, bool) {
-	return compactionGuardsStepFunc(compactionguards.Initial(compactionGuardsParams), e, compactionGuardsParams)
-}
-
 func compactionPreflightAllowed(olderThanPositive, txPending bool) bool {
-	_, ok := stepCompactionGuards(compactionguards.CompactionPreflight{
-		OlderThanPositive: olderThanPositive,
-		TxPending:         txPending,
-	})
-	return ok
+	return olderThanPositive && !txPending
 }
 
 func compactionValidateReceipt(schemaOk, runMatch, tasksSortedNonEmpty, tasksEqualRun, filesValid bool) bool {
-	_, ok := stepCompactionGuards(compactionguards.ValidateReceipt{
-		SchemaOk:            schemaOk,
-		RunMatch:            runMatch,
-		TasksSortedNonEmpty: tasksSortedNonEmpty,
-		TasksEqualRun:       tasksEqualRun,
-		FilesValid:          filesValid,
-	})
-	return ok
+	return schemaOk && runMatch && tasksSortedNonEmpty && tasksEqualRun && filesValid
 }
 
 func compactionBaseAndSuccessorOK(st reviewcompaction.State) bool {
-	return st.BaseEvaluated &&
-		st.CondRunFinal && st.CondPublished && st.CondBatchClosed &&
-		st.CondMembersFinal && st.CondGroupSettled && st.CondRetention &&
-		st.CondSuccessor
+	return reviewcompaction.IsEligible(st, reviewCompactionParams)
 }
 
 func CompactionSkippedProtectiveOnly(conditions []CompactionCondition) bool {
@@ -91,11 +68,8 @@ func CompactionSkippedProtectiveOnly(conditions []CompactionCondition) bool {
 	if !successor {
 		st, _ = stepReviewCompaction(st, reviewcompaction.MarkSuccessorUnsettled{})
 	}
-	if next, checked := stepReviewCompaction(st, reviewcompaction.CheckLockAndTargets{
-		LockFree:     runLock,
-		TargetsValid: removal,
-	}); checked {
-		st = next
+	if reviewcompaction.IsProtectiveOnly(st, reviewCompactionParams) {
+		return true
 	}
-	return reviewcompaction.IsProtectiveOnly(st, reviewCompactionParams)
+	return reviewcompaction.IsEligible(st, reviewCompactionParams) && (!runLock || !removal)
 }

@@ -292,6 +292,9 @@ func (tx *Tx) CompactReviewRuns(options CompactionOptions) (CompactionReport, er
 	}
 	var report CompactionReport
 	for _, id := range sortedMapKeys(plan.candidates) {
+		if _, ok := stepReviewCompaction(plan.states[id], reviewcompaction.Compact{DryRun: false}); !ok {
+			continue
+		}
 		run, targets := plan.runs[id], plan.candidates[id]
 		prev, _, err := tx.readCompactionReceiptTx(id, run.TaskIDs)
 		if err != nil {
