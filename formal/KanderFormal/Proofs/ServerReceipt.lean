@@ -111,20 +111,25 @@ theorem shape {p : Params} {s : State} (h : M.StateConforms p s) :
     obtain ⟨n11, rfl, hn11⟩ := conforms_nat c11
     exact ⟨⟨m1, m2, b3, b4, b5, m6, m7, n8, b9, n10, n11⟩, rfl, ⟨hm1, hm2, hm6, hm7, hn8, hn10, hn11⟩⟩
 
+private theorem eval_ite {env : Env} {c t e : Expr} {b : Bool} {v1 v2 : Val}
+    (hc : eval env c = some (boolV b)) (ht : eval env t = some v1) (he : eval env e = some v2) :
+    eval env (.ite c t e) = some (if b then v1 else v2) := by
+  simp only [eval, hc, boolV, Option.bind_some]; cases b <;> simpa using (by first | exact ht | exact he)
+
 private theorem eval_ite_b {env : Env} {c t e : Expr} {b b1 b2 : Bool}
     (hc : eval env c = some (boolV b)) (ht : eval env t = some (boolV b1)) (he : eval env e = some (boolV b2)) :
     eval env (.ite c t e) = some (boolV (if b then b1 else b2)) := by
-  simp only [eval, hc, boolV, Option.bind_some]; cases b <;> simpa [boolV] using (by first | exact ht | exact he)
+  rw [eval_ite hc ht he]; cases b <;> rfl
 
 private theorem eval_ite_e {env : Env} {c t e : Expr} {b : Bool} {i1 i2 : Nat}
     (hc : eval env c = some (boolV b)) (ht : eval env t = some (enumV i1)) (he : eval env e = some (enumV i2)) :
     eval env (.ite c t e) = some (enumV (if b then i1 else i2)) := by
-  simp only [eval, hc, boolV, Option.bind_some]; cases b <;> simpa [enumV] using (by first | exact ht | exact he)
+  rw [eval_ite hc ht he]; cases b <;> rfl
 
 private theorem eval_ite_n {env : Env} {c t e : Expr} {b : Bool} {n1 n2 : Nat}
     (hc : eval env c = some (boolV b)) (ht : eval env t = some (natV n1)) (he : eval env e = some (natV n2)) :
     eval env (.ite c t e) = some (natV (if b then n1 else n2)) := by
-  simp only [eval, hc, boolV, Option.bind_some]; cases b <;> simpa [natV] using (by first | exact ht | exact he)
+  rw [eval_ite hc ht he]; cases b <;> rfl
 
 private theorem eval_and_b {env : Env} {x y : Expr} {a b : Bool}
     (hx : eval env x = some (boolV a)) (hy : eval env y = some (boolV b)) :
@@ -149,6 +154,14 @@ private theorem eval_eq_e {env : Env} {x y : Expr} {i j : Nat}
   · subst h; simp
   · simp [h, beq_eq_false_iff_ne.mpr h]
 
+private theorem eval_ne_e {env : Env} {x y : Expr} {i j : Nat}
+    (hx : eval env x = some (enumV i)) (hy : eval env y = some (enumV j)) :
+    eval env (.cmp .ne x y) = some (boolV (i != j)) := by
+  simp only [eval, hx, hy, evalCmp, enumV, Option.bind_some]
+  by_cases h : i = j
+  · subst h; simp
+  · simp [h, bne_iff_ne.mpr h]
+
 private theorem eval_add_n {env : Env} {x y : Expr} {i j : Nat}
     (hx : eval env x = some (natV i)) (hy : eval env y = some (natV j)) :
     eval env (.add x y) = some (natV (i + j)) := by
@@ -160,6 +173,12 @@ private theorem cond_lt {c : Bool} {a b k : Nat} (ha : a < k) (hb : b < k) :
 def slotHitFn (x : RS) (mode : Nat) (slotKeyMatch : Bool) : Bool :=
   (x.slotStatus == 1) && ((mode == 0) || slotKeyMatch)
 
+def replacingFn (x : RS) : Bool :=
+  (x.slotMode == 1) && ((x.slotStatus == 1) && !x.slotKeyMatch)
+
+def finishCommitsFn (cd : Bool) (ok : Nat) : Bool :=
+  cd || (ok != 2)
+
 def nextLookup (x : RS) (mode : Nat) (keyValid slotKeyMatch opDigestMatch : Bool) : RS :=
   let sh := slotHitFn x mode slotKeyMatch
   { x with
@@ -170,27 +189,28 @@ def nextLookup (x : RS) (mode : Nat) (keyValid slotKeyMatch opDigestMatch : Bool
     lastAction := if !keyValid then 1 else if sh then (if opDigestMatch then 4 else 2) else 5 }
 
 def nextGateCheck (x : RS) (checkOk : Bool) : RS :=
-  let tk := checkOk && (x.slotMode == 1) && (x.slotStatus == 1)
+  let fresh := checkOk && (x.slotStatus == 0)
   { x with
-    slotOverwritten := if tk then true else x.slotOverwritten
-    slotStatus := if tk then 0 else x.slotStatus
-    slotKeyMatch := if checkOk then true else x.slotKeyMatch
-    slotOpDigestMatch := if checkOk then true else x.slotOpDigestMatch
-    domainCommitted := if tk then false else x.domainCommitted
-    commitCount := if tk then 0 else x.commitCount
-    postCommitRuns := if tk then 0 else if checkOk && x.domainCommitted then x.postCommitRuns + 1 else x.postCommitRuns
+    slotKeyMatch := if fresh then true else x.slotKeyMatch
+    slotOpDigestMatch := if fresh then true else x.slotOpDigestMatch
+    postCommitRuns := if checkOk && ((x.slotStatus == 0) && x.domainCommitted) then x.postCommitRuns + 1 else x.postCommitRuns
     phase := if checkOk then 2 else 0
     lastAction := if checkOk then 6 else 3 }
 
-def nextFinish (x : RS) (committedDone committedMatch : Bool) (outKind : Nat) : RS :=
-  let willOk := (!committedDone && (outKind == 0)) || (committedDone && committedMatch)
+def nextFinish (x : RS) (cd cm : Bool) (ok : Nat) : RS :=
+  let fc := finishCommitsFn cd ok
+  let cr := replacingFn x && fc
+  let willOk := (!cd && (ok == 0)) || (cd && cm)
   { x with
     phase := 0
-    lastAction := if committedDone then (if committedMatch then 4 else 2) else if outKind == 2 then 7 else 8
-    slotStatus := if committedDone then 1 else if outKind == 2 then x.slotStatus else 1
-    slotOpDigestMatch := if committedDone then committedMatch else x.slotOpDigestMatch
-    domainCommitted := if willOk then true else x.domainCommitted
-    commitCount := if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount }
+    lastAction := if cd then (if cm then 4 else 2) else if ok == 2 then 7 else 8
+    slotOverwritten := if cr then true else x.slotOverwritten
+    slotStatus := if fc then 1 else x.slotStatus
+    slotKeyMatch := if cr then true else x.slotKeyMatch
+    slotOpDigestMatch := if cd then cm else if cr then true else x.slotOpDigestMatch
+    domainCommitted := if cr then willOk else if willOk then true else x.domainCommitted
+    commitCount := if cr then (if willOk then 1 else 0) else if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount
+    postCommitRuns := if cr then 0 else x.postCommitRuns }
 
 private theorem findEvent_lookup : M.findEvent "lookup" = some lookupEvent := rfl
 private theorem findEvent_gateCheck : M.findEvent "gateCheck" = some gateCheckEvent := rfl
@@ -228,39 +248,33 @@ theorem step_lookup (p : Params) (x : RS) (hb : Bounds p x) (mode : Nat) (kv skm
       simp [lookupEvent, bindArgs, flag, Ty.conforms, STy.conforms, enumSize_slotMode, enumV, boolV, hmode, args]
     have hg : eval env lookupEvent.guard = some (boolV ((x.phase == 0) && (((x.slotStatus == 0) && !x.slotOverwritten) || (x.slotMode == mode)))) :=
       eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_or_b (eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_not_b (by rfl))) (eval_eq_e (by rfl) (by rfl)))
-    have hsh : eval env slotHitExpr = some (boolV (slotHitFn x mode skm)) :=
-      eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_or_b (eval_eq_e (by rfl) (by rfl)) (by rfl))
-    have e1 : eval env (.ite (a "keyValid") (a "mode") (f "slotMode")) = some (enumV (if kv then mode else x.slotMode)) :=
-      eval_ite_e (by rfl) (by rfl) (by rfl)
-    have e2a : eval env (.ite slotHitExpr tt ff) = some (boolV (if slotHitFn x mode skm then true else false)) :=
-      eval_ite_b hsh (by rfl) (by rfl)
-    have e2 : eval env (.ite (notE (a "keyValid")) (f "slotKeyMatch") (.ite slotHitExpr tt ff)) =
-        some (boolV (if !kv then x.slotKeyMatch else slotHitFn x mode skm)) := by
-      simpa using eval_ite_b (eval_not_b (by rfl)) (by rfl) e2a
-    have e3 : eval env (.ite (notE (a "keyValid")) (f "slotOpDigestMatch") (.ite slotHitExpr (a "opDigestMatch") (f "slotOpDigestMatch"))) =
-        some (boolV (if !kv then x.slotOpDigestMatch else if slotHitFn x mode skm then odm else x.slotOpDigestMatch)) :=
-      eval_ite_b (eval_not_b (by rfl)) (by rfl) (eval_ite_b hsh (by rfl) (by rfl))
-    have e4 : eval env (.ite (notE (a "keyValid")) (phaseLit "idle") (.ite slotHitExpr (phaseLit "idle") (phaseLit "needCheck"))) =
-        some (enumV (if !kv then 0 else if slotHitFn x mode skm then 0 else 1)) :=
-      eval_ite_e (eval_not_b (by rfl)) (by rfl) (eval_ite_e hsh (by rfl) (by rfl))
-    have e5 : eval env (.ite (notE (a "keyValid")) (actLit "refuseInvalidKey")
-        (.ite slotHitExpr (.ite (a "opDigestMatch") (actLit "replay") (actLit "refuseMismatch")) (actLit "checkGate"))) =
-        some (enumV (if !kv then 1 else if slotHitFn x mode skm then (if odm then 4 else 2) else 5)) :=
-      eval_ite_e (eval_not_b (by rfl)) (by rfl) (eval_ite_e hsh (eval_ite_e (by rfl) (by rfl) (by rfl)) (by rfl))
     have hgc : ((x.phase == 0) && (((x.slotStatus == 0) && !x.slotOverwritten) || (x.slotMode == mode))) = true ↔
         (x.phase = 0 ∧ ((x.slotStatus = 0 ∧ x.slotOverwritten = false) ∨ x.slotMode = mode)) := by
       simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
     by_cases hcond : x.phase = 0 ∧ ((x.slotStatus = 0 ∧ x.slotOverwritten = false) ∨ x.slotMode = mode)
     · have hgt : eval env lookupEvent.guard = some (boolV true) := by rw [hg, hgc.mpr hcond]
+      have hsh : eval env slotHitExpr = some (boolV (slotHitFn x mode skm)) :=
+        eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_or_b (eval_eq_e (by rfl) (by rfl)) (by rfl))
+      have e1 : eval env (.ite (a "keyValid") (a "mode") (f "slotMode")) = some (enumV (if kv then mode else x.slotMode)) := eval_ite_e (by rfl) (by rfl) (by rfl)
+      have e2a : eval env (.ite slotHitExpr tt ff) = some (boolV (if slotHitFn x mode skm then true else false)) := eval_ite_b hsh (by rfl) (by rfl)
+      have e2 : eval env (.ite (notE (a "keyValid")) (f "slotKeyMatch") (.ite slotHitExpr tt ff)) = some (boolV (if !kv then x.slotKeyMatch else slotHitFn x mode skm)) := by
+        simpa using eval_ite_b (eval_not_b (by rfl)) (by rfl) e2a
+      have e3 : eval env (.ite (notE (a "keyValid")) (f "slotOpDigestMatch") (.ite slotHitExpr (a "opDigestMatch") (f "slotOpDigestMatch"))) =
+          some (boolV (if !kv then x.slotOpDigestMatch else if slotHitFn x mode skm then odm else x.slotOpDigestMatch)) :=
+        eval_ite_b (eval_not_b (by rfl)) (by rfl) (eval_ite_b hsh (by rfl) (by rfl))
+      have e4 : eval env (.ite (notE (a "keyValid")) (phaseLit "idle") (.ite slotHitExpr (phaseLit "idle") (phaseLit "needCheck"))) =
+          some (enumV (if !kv then 0 else if slotHitFn x mode skm then 0 else 1)) :=
+        eval_ite_e (eval_not_b (by rfl)) (by rfl) (eval_ite_e hsh (by rfl) (by rfl))
+      have e5 : eval env (.ite (notE (a "keyValid")) (actLit "refuseInvalidKey")
+          (.ite slotHitExpr (.ite (a "opDigestMatch") (actLit "replay") (actLit "refuseMismatch")) (actLit "checkGate"))) =
+          some (enumV (if !kv then 1 else if slotHitFn x mode skm then (if odm then 4 else 2) else 5)) :=
+        eval_ite_e (eval_not_b (by rfl)) (by rfl) (eval_ite_e hsh (eval_ite_e (by rfl) (by rfl) (by rfl)) (by rfl))
       have hm1 : (if kv then mode else x.slotMode) < 2 := cond_lt hmode hb.mode
-      have hp1 : (if !kv then 0 else if slotHitFn x mode skm then 0 else 1) < 3 :=
-        cond_lt (by decide) (cond_lt (by decide) (by decide))
+      have hp1 : (if !kv then 0 else if slotHitFn x mode skm then 0 else 1) < 3 := cond_lt (by decide) (cond_lt (by decide) (by decide))
       have ha1 : (if !kv then 1 else if slotHitFn x mode skm then (if odm then 4 else 2) else 5) < 9 :=
         cond_lt (by decide) (cond_lt (cond_lt (by decide) (by decide)) (by decide))
-      have hm : env.m = M := rfl
-      have hp : env.params = p := rfl
-      rw [ite_eq_left_iff.mpr (fun h => absurd ⟨hmode, hcond⟩ h)]
-      rw [step, findEvent_lookup, Option.bind_some, hbind, Option.bind_some]
+      have hm : env.m = M := rfl; have hp : env.params = p := rfl
+      rw [ite_eq_left_iff.mpr (fun h => absurd ⟨hmode, hcond⟩ h), step, findEvent_lookup, Option.bind_some, hbind, Option.bind_some]
       change (eval env lookupEvent.guard).bind (fun g => if g = boolV true then (evalAssigns env lookupEvent.assigns).map (applyUpdates (enc x)) else none) = _
       rw [hgt, Option.bind_some, ite_eq_left_iff.mpr (fun h => absurd rfl h)]
       simp only [lookupEvent, evalAssigns, e1, e2, e3, e4, e5, hm, hp, Option.bind_some, Option.map_some,
@@ -272,18 +286,15 @@ theorem step_lookup (p : Params) (x : RS) (hb : Bounds p x) (mode : Nat) (kv skm
         rw [hg]; cases hb' : ((x.phase == 0) && (((x.slotStatus == 0) && !x.slotOverwritten) || (x.slotMode == mode)))
         · rfl
         · exact absurd (hgc.mp hb') hcond
-      rw [ite_eq_right_iff.mpr (fun h => absurd h.2 hcond)]
-      rw [step, findEvent_lookup, Option.bind_some, hbind, Option.bind_some]
-      change (eval env lookupEvent.guard).bind _ = _
-      rw [hgf]; rfl
+      rw [ite_eq_right_iff.mpr (fun h => absurd h.2 hcond), step, findEvent_lookup, Option.bind_some, hbind, Option.bind_some]
+      change (eval env lookupEvent.guard).bind _ = _; rw [hgf]; rfl
   · rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hmode)]
     simp [step, findEvent_lookup, lookupEvent, bindArgs, Ty.conforms, STy.conforms, enumSize_slotMode, enumV, hmode]
 
 theorem step_gateCheck (p : Params) (x : RS) (hb : Bounds p x) (ck : Bool) :
     step M p (enc x) ⟨"gateCheck", [boolV ck]⟩ =
     if x.phase = 1 ∧
-        ((!(ck && (x.slotMode == 1) && (x.slotStatus == 1)) && (ck && x.domainCommitted)) = true →
-          x.postCommitRuns + 1 ≤ p "maxOps") then
+        ((ck && ((x.slotStatus == 0) && x.domainCommitted)) = true → x.postCommitRuns + 1 ≤ p "maxOps") then
       some (enc (nextGateCheck x ck))
     else none := by
   let args : List (String × Val) := [("checkOk", boolV ck)]
@@ -293,58 +304,37 @@ theorem step_gateCheck (p : Params) (x : RS) (hb : Bounds p x) (ck : Bool) :
   have hg : eval env gateCheckEvent.guard = some (boolV (x.phase == 1)) := eval_eq_e (by rfl) (by rfl)
   by_cases hp1 : x.phase = 1
   · have hgt : eval env gateCheckEvent.guard = some (boolV true) := by rw [hg, hp1]; rfl
-    have htk : eval env takeoverExpr = some (boolV (ck && ((x.slotMode == 1) && (x.slotStatus == 1)))) :=
-      eval_and_b (by rfl) (eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_eq_e (by rfl) (by rfl)))
-    have htk' : (ck && ((x.slotMode == 1) && (x.slotStatus == 1))) = (ck && (x.slotMode == 1) && (x.slotStatus == 1)) := by
-      cases ck <;> simp
-    rw [htk'] at htk
-    let tk := ck && (x.slotMode == 1) && (x.slotStatus == 1)
-    have e1 : eval env (.ite takeoverExpr tt (f "slotOverwritten")) = some (boolV (if tk then true else x.slotOverwritten)) :=
-      eval_ite_b htk (by rfl) (by rfl)
-    have e2 : eval env (.ite takeoverExpr (.enumLit "slotStatus" "none") (f "slotStatus")) = some (enumV (if tk then 0 else x.slotStatus)) :=
-      eval_ite_e htk (by rfl) (by rfl)
-    have e3 : eval env (.ite (a "checkOk") tt (f "slotKeyMatch")) = some (boolV (if ck then true else x.slotKeyMatch)) :=
-      eval_ite_b (by rfl) (by rfl) (by rfl)
-    have e4 : eval env (.ite (a "checkOk") tt (f "slotOpDigestMatch")) = some (boolV (if ck then true else x.slotOpDigestMatch)) :=
-      eval_ite_b (by rfl) (by rfl) (by rfl)
-    have e5 : eval env (.ite takeoverExpr ff (f "domainCommitted")) = some (boolV (if tk then false else x.domainCommitted)) :=
-      eval_ite_b htk (by rfl) (by rfl)
-    have e6 : eval env (.ite takeoverExpr (.natLit 0) (f "commitCount")) = some (natV (if tk then 0 else x.commitCount)) :=
-      eval_ite_n htk (by rfl) (by rfl)
-    have e7 : eval env (.ite takeoverExpr (.natLit 0) (.ite (andE (a "checkOk") (f "domainCommitted")) (incNat "postCommitRuns") (f "postCommitRuns"))) =
-        some (natV (if tk then 0 else if ck && x.domainCommitted then x.postCommitRuns + 1 else x.postCommitRuns)) :=
-      eval_ite_n htk (by rfl) (eval_ite_n (eval_and_b (by rfl) (by rfl)) (eval_add_n (by rfl) (by rfl)) (by rfl))
-    have e8 : eval env (.ite (a "checkOk") (phaseLit "running") (phaseLit "idle")) = some (enumV (if ck then 2 else 0)) :=
-      eval_ite_e (by rfl) (by rfl) (by rfl)
-    have e9 : eval env (.ite (a "checkOk") (actLit "runDomain") (actLit "refuseCheck")) = some (enumV (if ck then 6 else 3)) :=
-      eval_ite_e (by rfl) (by rfl) (by rfl)
-    have hs1 : (if tk then 0 else x.slotStatus) < 2 := cond_lt (by decide) hb.status
-    have hcc1 : (if tk then 0 else x.commitCount) ≤ p "maxOps" := by cases tk <;> simp [hb.commits]
+    have hfr : eval env (andE (a "checkOk") (statusIs "none")) = some (boolV (ck && (x.slotStatus == 0))) :=
+      eval_and_b (by rfl) (eval_eq_e (by rfl) (by rfl))
+    have e1 : eval env (.ite (andE (a "checkOk") (statusIs "none")) tt (f "slotKeyMatch")) =
+        some (boolV (if ck && (x.slotStatus == 0) then true else x.slotKeyMatch)) := eval_ite_b hfr (by rfl) (by rfl)
+    have e2 : eval env (.ite (andE (a "checkOk") (statusIs "none")) tt (f "slotOpDigestMatch")) =
+        some (boolV (if ck && (x.slotStatus == 0) then true else x.slotOpDigestMatch)) := eval_ite_b hfr (by rfl) (by rfl)
+    have e3 : eval env (.ite (andE (a "checkOk") (andE (statusIs "none") (f "domainCommitted"))) (incNat "postCommitRuns") (f "postCommitRuns")) =
+        some (natV (if ck && ((x.slotStatus == 0) && x.domainCommitted) then x.postCommitRuns + 1 else x.postCommitRuns)) :=
+      eval_ite_n (eval_and_b (by rfl) (eval_and_b (eval_eq_e (by rfl) (by rfl)) (by rfl))) (eval_add_n (by rfl) (by rfl)) (by rfl)
+    have e4 : eval env (.ite (a "checkOk") (phaseLit "running") (phaseLit "idle")) = some (enumV (if ck then 2 else 0)) := eval_ite_e (by rfl) (by rfl) (by rfl)
+    have e5 : eval env (.ite (a "checkOk") (actLit "runDomain") (actLit "refuseCheck")) = some (enumV (if ck then 6 else 3)) := eval_ite_e (by rfl) (by rfl) (by rfl)
     have hp2 : (if ck then 2 else 0) < 3 := cond_lt (by decide) (by decide)
     have ha2 : (if ck then 6 else 3) < 9 := cond_lt (by decide) (by decide)
     have hstep_eq : step M p (enc x) ⟨"gateCheck", [boolV ck]⟩ =
-        if (if tk then 0 else if ck && x.domainCommitted then x.postCommitRuns + 1 else x.postCommitRuns) ≤ p "maxOps" then
+        if (if ck && ((x.slotStatus == 0) && x.domainCommitted) then x.postCommitRuns + 1 else x.postCommitRuns) ≤ p "maxOps" then
           some (enc (nextGateCheck x ck))
         else none := by
-      have hm : env.m = M := rfl
-      have hp : env.params = p := rfl
+      have hm : env.m = M := rfl; have hp : env.params = p := rfl
       rw [step, findEvent_gateCheck, Option.bind_some, hbind, Option.bind_some]
       change (eval env gateCheckEvent.guard).bind (fun g => if g = boolV true then (evalAssigns env gateCheckEvent.assigns).map (applyUpdates (enc x)) else none) = _
       rw [hgt, Option.bind_some, ite_eq_left_iff.mpr (fun h => absurd rfl h)]
-      simp only [gateCheckEvent, evalAssigns, e1, e2, e3, e4, e5, e6, e7, e8, e9, hm, hp, Option.bind_some, Option.map_some,
-        fieldTy_slotOverwritten, fieldTy_slotStatus, fieldTy_slotKeyMatch, fieldTy_slotOpDigestMatch,
-        fieldTy_domainCommitted, fieldTy_commitCount, fieldTy_postCommitRuns, fieldTy_phase, fieldTy_lastAction,
-        Ty.conforms, STy.conforms, enumSize_slotStatus, enumSize_phase, enumSize_action,
-        enumV, boolV, natV, hs1, hcc1, hp2, ha2, decide_true, ↓reduceIte]
-      simp [applyUpdates, enc, nextGateCheck, tk, lookup, enumV, boolV, natV]
+      simp only [gateCheckEvent, evalAssigns, e1, e2, e3, e4, e5, hm, hp, Option.bind_some, Option.map_some,
+        fieldTy_slotKeyMatch, fieldTy_slotOpDigestMatch, fieldTy_postCommitRuns, fieldTy_phase, fieldTy_lastAction,
+        Ty.conforms, STy.conforms, enumSize_phase, enumSize_action,
+        enumV, boolV, natV, hp2, ha2, decide_true, ↓reduceIte]
+      simp [applyUpdates, enc, nextGateCheck, lookup, enumV, boolV, natV]
     rw [hstep_eq]
-    cases htkv : tk <;> cases hcd : (ck && x.domainCommitted) <;> simp [tk, htkv, hp1, hb.postRuns]
-  · have hgf : eval env gateCheckEvent.guard = some (boolV false) := by
-      rw [hg, beq_eq_false_iff_ne.mpr hp1]
-    rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hp1)]
-    rw [step, findEvent_gateCheck, Option.bind_some, hbind, Option.bind_some]
-    change (eval env gateCheckEvent.guard).bind _ = _
-    rw [hgf]; rfl
+    cases hcd : (ck && ((x.slotStatus == 0) && x.domainCommitted)) <;> simp [hp1, hb.postRuns]
+  · have hgf : eval env gateCheckEvent.guard = some (boolV false) := by rw [hg, beq_eq_false_iff_ne.mpr hp1]
+    rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hp1), step, findEvent_gateCheck, Option.bind_some, hbind, Option.bind_some]
+    change (eval env gateCheckEvent.guard).bind _ = _; rw [hgf]; rfl
 
 theorem step_otherScopeWrite (p : Params) (x : RS) :
     step M p (enc x) ⟨"otherScopeWrite", []⟩ =
@@ -359,8 +349,10 @@ theorem step_otherScopeWrite (p : Params) (x : RS) :
 theorem step_finish (p : Params) (x : RS) (hb : Bounds p x) (cd cm : Bool) (ok : Nat) :
     step M p (enc x) ⟨"finish", [boolV cd, boolV cm, enumV ok]⟩ =
     if ok < 3 ∧ x.phase = 2 ∧
-        ((((!cd && (ok == 0)) || (cd && cm)) && !x.domainCommitted) = true →
-          x.commitCount + 1 ≤ p "maxOps") then
+        (let cr := replacingFn x && finishCommitsFn cd ok
+         let willOk := (!cd && (ok == 0)) || (cd && cm)
+         (if cr then (if willOk then 1 else 0)
+          else if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount) ≤ p "maxOps") then
       some (enc (nextFinish x cd cm ok))
     else none := by
   let args : List (String × Val) := [("committedDone", boolV cd), ("committedMatch", boolV cm), ("outKind", enumV ok)]
@@ -371,7 +363,13 @@ theorem step_finish (p : Params) (x : RS) (hb : Bounds p x) (cd cm : Bool) (ok :
     have hg : eval env finishEvent.guard = some (boolV (x.phase == 2)) := eval_eq_e (by rfl) (by rfl)
     by_cases hp2 : x.phase = 2
     · have hgt : eval env finishEvent.guard = some (boolV true) := by rw [hg, hp2]; rfl
+      let fc := finishCommitsFn cd ok
+      let cr := replacingFn x && fc
       let willOk := (!cd && (ok == 0)) || (cd && cm)
+      have hfc : eval env finishCommitsExpr = some (boolV fc) := eval_or_b (by rfl) (eval_ne_e (by rfl) (by rfl))
+      have hrep : eval env replacingExpr = some (boolV (replacingFn x)) :=
+        eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_and_b (eval_eq_e (by rfl) (by rfl)) (eval_not_b (by rfl)))
+      have hcr : eval env commitReplaceExpr = some (boolV cr) := eval_and_b hrep hfc
       have hwo : eval env finishWillOkExpr = some (boolV willOk) :=
         eval_or_b (eval_and_b (eval_not_b (by rfl)) (eval_eq_e (by rfl) (by rfl))) (eval_and_b (by rfl) (by rfl))
       have e1 : eval env (phaseLit "idle") = some (enumV 0) := rfl
@@ -379,46 +377,37 @@ theorem step_finish (p : Params) (x : RS) (hb : Bounds p x) (cd cm : Bool) (ok :
           (.ite (outIs "transient") (actLit "dropTransient") (actLit "commitDone"))) =
           some (enumV (if cd then (if cm then 4 else 2) else if ok == 2 then 7 else 8)) :=
         eval_ite_e (by rfl) (eval_ite_e (by rfl) (by rfl) (by rfl)) (eval_ite_e (eval_eq_e (by rfl) (by rfl)) (by rfl) (by rfl))
-      have e3 : eval env (.ite (a "committedDone") (.enumLit "slotStatus" "done")
-          (.ite (outIs "transient") (f "slotStatus") (.enumLit "slotStatus" "done"))) =
-          some (enumV (if cd then 1 else if ok == 2 then x.slotStatus else 1)) :=
-        eval_ite_e (by rfl) (by rfl) (eval_ite_e (eval_eq_e (by rfl) (by rfl)) (by rfl) (by rfl))
-      have e4 : eval env (.ite (a "committedDone") (a "committedMatch") (f "slotOpDigestMatch")) =
-          some (boolV (if cd then cm else x.slotOpDigestMatch)) :=
-        eval_ite_b (by rfl) (by rfl) (by rfl)
-      have e5 : eval env (.ite finishWillOkExpr tt (f "domainCommitted")) =
-          some (boolV (if willOk then true else x.domainCommitted)) :=
-        eval_ite_b hwo (by rfl) (by rfl)
-      have e6 : eval env (.ite (andE finishWillOkExpr (notE (f "domainCommitted"))) (incNat "commitCount") (f "commitCount")) =
-          some (natV (if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount)) :=
-        eval_ite_n (eval_and_b hwo (eval_not_b (by rfl))) (eval_add_n (by rfl) (by rfl)) (by rfl)
+      have e3 : eval env (.ite commitReplaceExpr tt (f "slotOverwritten")) = some (boolV (if cr then true else x.slotOverwritten)) := eval_ite_b hcr (by rfl) (by rfl)
+      have e4 : eval env (.ite finishCommitsExpr (.enumLit "slotStatus" "done") (f "slotStatus")) = some (enumV (if fc then 1 else x.slotStatus)) := eval_ite_e hfc (by rfl) (by rfl)
+      have e5 : eval env (.ite commitReplaceExpr tt (f "slotKeyMatch")) = some (boolV (if cr then true else x.slotKeyMatch)) := eval_ite_b hcr (by rfl) (by rfl)
+      have e6 : eval env (.ite (a "committedDone") (a "committedMatch") (.ite commitReplaceExpr tt (f "slotOpDigestMatch"))) =
+          some (boolV (if cd then cm else if cr then true else x.slotOpDigestMatch)) :=
+        eval_ite_b (by rfl) (by rfl) (eval_ite_b hcr (by rfl) (by rfl))
+      have e7 : eval env (.ite commitReplaceExpr finishWillOkExpr (.ite finishWillOkExpr tt (f "domainCommitted"))) =
+          some (boolV (if cr then willOk else if willOk then true else x.domainCommitted)) :=
+        eval_ite_b hcr hwo (eval_ite_b hwo (by rfl) (by rfl))
+      have e8 : eval env (.ite commitReplaceExpr (.ite finishWillOkExpr (.natLit 1) (.natLit 0))
+          (.ite (andE finishWillOkExpr (notE (f "domainCommitted"))) (incNat "commitCount") (f "commitCount"))) =
+          some (natV (if cr then (if willOk then 1 else 0) else if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount)) :=
+        eval_ite_n hcr (eval_ite_n hwo (by rfl) (by rfl)) (eval_ite_n (eval_and_b hwo (eval_not_b (by rfl))) (eval_add_n (by rfl) (by rfl)) (by rfl))
+      have e9 : eval env (.ite commitReplaceExpr (.natLit 0) (f "postCommitRuns")) = some (natV (if cr then 0 else x.postCommitRuns)) := eval_ite_n hcr (by rfl) (by rfl)
       have ha1 : (if cd then (if cm then 4 else 2) else if ok == 2 then 7 else 8) < 9 :=
         cond_lt (cond_lt (by decide) (by decide)) (cond_lt (by decide) (by decide))
-      have hs1 : (if cd then 1 else if ok == 2 then x.slotStatus else 1) < 2 :=
-        cond_lt (by decide) (cond_lt hb.status (by decide))
-      have hstep_eq : step M p (enc x) ⟨"finish", [boolV cd, boolV cm, enumV ok]⟩ =
-          if (if willOk && !x.domainCommitted then x.commitCount + 1 else x.commitCount) ≤ p "maxOps" then
-            some (enc (nextFinish x cd cm ok))
-          else none := by
-        have hm : env.m = M := rfl
-        have hp : env.params = p := rfl
-        rw [step, findEvent_finish, Option.bind_some, hbind, Option.bind_some]
-        change (eval env finishEvent.guard).bind (fun g => if g = boolV true then (evalAssigns env finishEvent.assigns).map (applyUpdates (enc x)) else none) = _
-        rw [hgt, Option.bind_some, ite_eq_left_iff.mpr (fun h => absurd rfl h)]
-        simp only [finishEvent, evalAssigns, e1, e2, e3, e4, e5, e6, hm, hp, Option.bind_some, Option.map_some,
-          fieldTy_phase, fieldTy_lastAction, fieldTy_slotStatus, fieldTy_slotOpDigestMatch,
-          fieldTy_domainCommitted, fieldTy_commitCount,
-          Ty.conforms, STy.conforms, enumSize_phase, enumSize_action, enumSize_slotStatus,
-          enumV, boolV, natV, ha1, hs1, decide_true, ↓reduceIte]
-        simp [applyUpdates, enc, nextFinish, willOk, lookup, enumV, boolV, natV]
-      rw [hstep_eq]
-      cases hinc : (willOk && !x.domainCommitted) <;> simp [hok, hp2, hb.commits]
-    · have hgf : eval env finishEvent.guard = some (boolV false) := by
-        rw [hg, beq_eq_false_iff_ne.mpr hp2]
-      rw [ite_eq_right_iff.mpr (fun h => absurd h.2.1 hp2)]
+      have hs1 : (if fc then 1 else x.slotStatus) < 2 := cond_lt (by decide) hb.status
+      have hpr1 : (if cr then 0 else x.postCommitRuns) ≤ p "maxOps" := by cases cr <;> simp [hb.postRuns]
+      have hm : env.m = M := rfl; have hp : env.params = p := rfl
       rw [step, findEvent_finish, Option.bind_some, hbind, Option.bind_some]
-      change (eval env finishEvent.guard).bind _ = _
-      rw [hgf]; rfl
+      change (eval env finishEvent.guard).bind (fun g => if g = boolV true then (evalAssigns env finishEvent.assigns).map (applyUpdates (enc x)) else none) = _
+      rw [hgt, Option.bind_some, ite_eq_left_iff.mpr (fun h => absurd rfl h)]
+      simp only [finishEvent, evalAssigns, e1, e2, e3, e4, e5, e6, e7, e8, e9, hm, hp, Option.bind_some, Option.map_some,
+        fieldTy_phase, fieldTy_lastAction, fieldTy_slotOverwritten, fieldTy_slotStatus, fieldTy_slotKeyMatch,
+        fieldTy_slotOpDigestMatch, fieldTy_domainCommitted, fieldTy_commitCount, fieldTy_postCommitRuns,
+        Ty.conforms, STy.conforms, enumSize_phase, enumSize_action, enumSize_slotStatus,
+        enumV, boolV, natV, ha1, hs1, hpr1, decide_true, ↓reduceIte]
+      simp [hok, hp2, applyUpdates, enc, nextFinish, fc, cr, willOk, lookup, enumV, boolV, natV]
+    · have hgf : eval env finishEvent.guard = some (boolV false) := by rw [hg, beq_eq_false_iff_ne.mpr hp2]
+      rw [ite_eq_right_iff.mpr (fun h => absurd h.2.1 hp2), step, findEvent_finish, Option.bind_some, hbind, Option.bind_some]
+      change (eval env finishEvent.guard).bind _ = _; rw [hgf]; rfl
   · rw [ite_eq_right_iff.mpr (fun h => absurd h.1 hok)]
     simp [step, findEvent_finish, finishEvent, bindArgs, flag, Ty.conforms, STy.conforms, enumSize_outKind, enumV, boolV, hok]
 
@@ -470,8 +459,7 @@ private theorem accepted_cases {p : Params} {s s' : State} {e : Event}
 structure Props (x : RS) : Prop where
   scopedNeverOverwritten : x.slotMode = 0 → x.slotOverwritten = false
   emptyUncommitted : x.slotStatus = 0 → x.domainCommitted = false
-  needCheckScopedEmpty : x.phase = 1 → x.slotMode = 0 → x.slotStatus = 0
-  runningClean : x.phase = 2 → x.slotStatus = 0 ∧ x.domainCommitted = false
+  inFlightConsistent : x.phase ≠ 0 → x.slotStatus = 0 ∨ (x.slotMode = 1 ∧ x.slotKeyMatch = false)
   currentKeyCount : x.commitCount = (if x.domainCommitted then 1 else 0) ∧ x.postCommitRuns = 0
 
 def Inv (p : Params) (s : State) : Prop :=
@@ -480,7 +468,7 @@ def Inv (p : Params) (s : State) : Prop :=
 theorem init (p : Params) : Inv p (initial M p) := by
   refine ⟨initial_conforms wellTyped p, fun x hx => ?_⟩
   cases enc_inj (hx.symm.trans (initial_eq_enc p))
-  exact ⟨by simp [initRS], by simp [initRS], by simp [initRS], by simp [initRS], by simp [initRS]⟩
+  exact ⟨by simp [initRS], by simp [initRS], by simp [initRS], by simp [initRS]⟩
 
 theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
     (h : step M p s e = some s') : Inv p s' := by
@@ -493,64 +481,75 @@ theorem step_inv (p : Params) (s s' : State) (e : Event) (hi : Inv p s)
     ⟨mode, kv, skm, odm, rfl⟩ | ⟨ck, rfl⟩ | rfl | ⟨cd, cm, ok, rfl⟩ | ⟨sv, ro, rto, sc, rfl⟩
   · rw [step_lookup p x hb] at h; split at h
     · rename_i hg; cases h; cases enc_inj hy
-      rcases hg with ⟨_, _, hmode⟩
+      rcases hg with ⟨hm2, _, hmode⟩
       cases kv
       · simp only [nextLookup, Bool.false_eq_true, ↓reduceIte, Bool.not_false]
-        exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, by simp, by simp, P.currentKeyCount⟩
-      · refine ⟨fun hm0 => ?_, P.emptyUncommitted, fun h1 hm0 => ?_, fun h2 => ?_, P.currentKeyCount⟩
+        exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, by simp, P.currentKeyCount⟩
+      · refine ⟨fun hm0 => ?_, P.emptyUncommitted, fun hne => ?_, P.currentKeyCount⟩
         · simp only [nextLookup, ↓reduceIte] at hm0
           rcases hmode with ⟨_, hsow⟩ | hme
           · exact hsow
           · rw [← hme] at hm0; exact P.scopedNeverOverwritten hm0
-        · simp only [nextLookup, ↓reduceIte, Bool.not_true] at h1 hm0 ⊢
-          have hs := hb.status
+        · simp only [nextLookup, ↓reduceIte, Bool.not_true] at hne ⊢
           cases hsh : slotHitFn x mode skm
-          · simp [slotHitFn, hm0, beq_eq_false_iff_ne] at hsh; omega
-          · simp [hsh] at h1
-        · simp only [nextLookup, ↓reduceIte, Bool.not_true] at h2
-          cases hsh : slotHitFn x mode skm <;> simp [hsh] at h2
+          · simp only [slotHitFn, Bool.and_eq_false_iff, Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hsh
+            have hs := hb.status
+            rcases hsh with hsne | ⟨hmne, _⟩
+            · exact .inl (by omega)
+            · exact .inr ⟨by omega, rfl⟩
+          · simp [hsh] at hne
     · cases h
   · rw [step_gateCheck p x hb] at h; split at h
     · rename_i hg; cases h; cases enc_inj hy
       cases ck
       · simp only [nextGateCheck, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-        exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, by simp, by simp, P.currentKeyCount⟩
-      · have hm := hb.mode; have hs := hb.status
-        rcases (by omega : x.slotMode = 0 ∨ x.slotMode = 1) with hm0 | hm1
-        · have hs0 : x.slotStatus = 0 := P.needCheckScopedEmpty hg.1 hm0
-          have hdc : x.domainCommitted = false := P.emptyUncommitted hs0
-          simp only [nextGateCheck, hm0, hs0, Nat.reduceBEq, Bool.and_false, Bool.false_eq_true,
-            ↓reduceIte, hdc]
-          exact ⟨fun _ => P.scopedNeverOverwritten hm0, fun _ => rfl, by simp,
-            fun _ => ⟨rfl, rfl⟩, by simpa [hdc] using P.currentKeyCount⟩
-        · rcases (by omega : x.slotStatus = 0 ∨ x.slotStatus = 1) with hs0 | hs1
-          · have hdc : x.domainCommitted = false := P.emptyUncommitted hs0
-            simp only [nextGateCheck, hm1, hs0, beq_self_eq_true, Nat.reduceBEq, Bool.and_true,
-              Bool.and_false, Bool.false_eq_true, ↓reduceIte, hdc]
-            exact ⟨fun h => by simp at h, fun _ => rfl, by simp,
-              fun _ => ⟨rfl, rfl⟩, by simpa [hdc] using P.currentKeyCount⟩
-          · simp only [nextGateCheck, hm1, hs1, beq_self_eq_true, Bool.and_true, ↓reduceIte]
-            exact ⟨fun h => by simp at h, fun _ => rfl, by simp, fun _ => ⟨rfl, rfl⟩, by simp⟩
+        exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, by simp, P.currentKeyCount⟩
+      · have hs := hb.status
+        rcases (by omega : x.slotStatus = 0 ∨ x.slotStatus = 1) with hs0 | hs1
+        · have hdc := P.emptyUncommitted hs0
+          simp only [nextGateCheck, hs0, beq_self_eq_true, hdc, Bool.and_true, Bool.and_false, ↓reduceIte]
+          exact ⟨P.scopedNeverOverwritten, fun _ => rfl, fun _ => .inl rfl, by simpa [hdc] using P.currentKeyCount⟩
+        · have hlive : x.slotMode = 1 ∧ x.slotKeyMatch = false := by
+            rcases P.inFlightConsistent (by omega : x.phase ≠ 0) with h0 | h1
+            · omega
+            · exact h1
+          simp only [nextGateCheck, hs1, Nat.reduceBEq, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+          exact ⟨P.scopedNeverOverwritten, fun h => by simp at h, fun _ => .inr hlive, P.currentKeyCount⟩
     · cases h
   · rw [step_otherScopeWrite] at h; split at h
-    · cases h; cases enc_inj hy
-      exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, P.needCheckScopedEmpty, P.runningClean, P.currentKeyCount⟩
+    · cases h; cases enc_inj hy; exact ⟨P.scopedNeverOverwritten, P.emptyUncommitted, P.inFlightConsistent, P.currentKeyCount⟩
     · cases h
   · rw [step_finish p x hb] at h; split at h
     · rename_i hg; cases h; cases enc_inj hy
-      obtain ⟨hs0, hdc⟩ := P.runningClean hg.2.1
+      have hs := hb.status
       obtain ⟨hcc, hpr⟩ := P.currentKeyCount
-      simp only [hdc, Bool.false_eq_true, ↓reduceIte] at hcc
-      refine ⟨P.scopedNeverOverwritten, fun hs' => ?_, by simp [nextFinish], by simp [nextFinish], ?_⟩
-      · simp only [nextFinish] at hs' ⊢
-        cases cd
-        · cases hok2 : (ok == 2)
-          · simp [hok2] at hs'
-          · have h2 : ok = 2 := by simpa using hok2
-            simp [h2, hdc]
-        · simp at hs'
-      · simp only [nextFinish, hdc, hcc, hpr, Bool.not_false, Bool.and_true]
-        cases ((!cd && (ok == 0)) || (cd && cm)) <;> simp
+      rcases (by omega : x.slotStatus = 0 ∨ x.slotStatus = 1) with hs0 | hs1
+      · have hdc := P.emptyUncommitted hs0
+        simp only [hdc, Bool.false_eq_true, ↓reduceIte] at hcc
+        have hrep : replacingFn x = false := by simp [replacingFn, hs0]
+        refine ⟨by simpa [nextFinish, hrep] using P.scopedNeverOverwritten, fun hs' => ?_, by simp [nextFinish], ?_⟩
+        · simp only [nextFinish, hrep, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hs' ⊢
+          cases hfc : finishCommitsFn cd ok
+          · simp only [finishCommitsFn, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hfc
+            simp [hfc.1, hfc.2, hdc]
+          · simp [hfc] at hs'
+        · simp only [nextFinish, hrep, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hdc, hcc, hpr, Bool.not_false, Bool.and_true]
+          cases ((!cd && (ok == 0)) || (cd && cm)) <;> simp
+      · have hlive : x.slotMode = 1 ∧ x.slotKeyMatch = false := by
+          rcases P.inFlightConsistent (by omega : x.phase ≠ 0) with h0 | h1
+          · omega
+          · exact h1
+        have hrep : replacingFn x = true := by simp [replacingFn, hlive.1, hs1, hlive.2]
+        cases hfc : finishCommitsFn cd ok
+        · have hne : cd = false ∧ ok = 2 := by
+            simpa [finishCommitsFn, Bool.or_eq_false_iff, bne_eq_false_iff_eq] using hfc
+          refine ⟨by simp [nextFinish, hlive.1], by simp [nextFinish, hfc, hs1], by simp [nextFinish], ?_⟩
+          simp only [nextFinish, hrep, hne.1, hne.2, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+            Nat.reduceBEq, Bool.false_or]
+          exact ⟨hcc, hpr⟩
+        · refine ⟨by simp [nextFinish, hlive.1], by simp [nextFinish, hfc], by simp [nextFinish], ?_⟩
+          simp only [nextFinish, hrep, hfc, Bool.and_true, ↓reduceIte]
+          cases ((!cd && (ok == 0)) || (cd && cm)) <;> simp
     · cases h
   · rw [step_checkObservation] at h; split at h
     · cases h; cases enc_inj hy; exact P
@@ -611,33 +610,57 @@ theorem done_replay_and_mismatch_spec {p : Params} {x : RS} (hb : Bounds p x)
 
 theorem committed_receipt_precedence {p : Params} {x : RS} (hb : Bounds p x)
     (hp : x.phase = 2) (cm : Bool) (outKind : Nat) (ho : outKind < 3)
-    (hroom : cm = true → x.domainCommitted = false → x.commitCount + 1 ≤ p "maxOps") :
+    (hroom : 1 ≤ p "maxOps" ∧ (cm = true → x.domainCommitted = false → x.commitCount + 1 ≤ p "maxOps")) :
     ∃ y, step M p (enc x) ⟨"finish", [boolV true, boolV cm, enumV outKind]⟩ = some (enc y) ∧
       y.phase = 0 ∧ y.slotStatus = 1 ∧ y.lastAction = (if cm then 4 else 2) := by
-  refine ⟨nextFinish x true cm outKind, ?_, by simp [nextFinish]⟩
+  refine ⟨nextFinish x true cm outKind, ?_, by simp [nextFinish, finishCommitsFn]⟩
   rw [step_finish p x hb]
-  have hg : outKind < 3 ∧ x.phase = 2 ∧
-      ((((!true && (outKind == 0)) || (true && cm)) && !x.domainCommitted) = true →
-        x.commitCount + 1 ≤ p "maxOps") := by
-    refine ⟨ho, hp, fun hc => ?_⟩
-    simp only [Bool.not_true, Bool.false_and, Bool.false_or, Bool.true_and, Bool.and_eq_true, Bool.not_eq_true'] at hc
-    exact hroom hc.1 hc.2
-  rw [ite_eq_left_iff.mpr (fun h => absurd hg h)]
+  have hle : (if replacingFn x && finishCommitsFn true outKind then (if (!true && (outKind == 0)) || (true && cm) then 1 else 0)
+      else if ((!true && (outKind == 0)) || (true && cm)) && !x.domainCommitted then x.commitCount + 1 else x.commitCount) ≤ p "maxOps" := by
+    cases hrep : replacingFn x <;> cases cm <;> cases hdc : x.domainCommitted <;>
+      simp [finishCommitsFn, hb.commits, hroom.1]
+    exact hroom.2 rfl hdc
+  rw [ite_eq_left_iff.mpr (fun h => absurd ⟨ho, hp, hle⟩ h)]
 
 theorem transient_error_non_poisoning {p : Params} {x : RS} (hb : Bounds p x)
     (hp : x.phase = 2) (cm : Bool) :
     ∃ y, step M p (enc x) ⟨"finish", [boolV false, boolV cm, enumV 2]⟩ = some (enc y) ∧
-      y.phase = 0 ∧ y.lastAction = 7 ∧ y.slotStatus = x.slotStatus ∧ y.domainCommitted = x.domainCommitted := by
-  refine ⟨nextFinish x false cm 2, ?_, by simp [nextFinish]⟩
-  rw [step_finish p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨by decide, hp, by simp⟩ h)]
+      y.phase = 0 ∧ y.lastAction = 7 ∧ y.slotStatus = x.slotStatus ∧
+      y.slotOverwritten = x.slotOverwritten ∧ y.domainCommitted = x.domainCommitted := by
+  refine ⟨nextFinish x false cm 2, ?_, by simp [nextFinish, finishCommitsFn]⟩
+  rw [step_finish p x hb]
+  rw [ite_eq_left_iff.mpr (fun h => absurd ⟨by decide, hp, by simp [finishCommitsFn, hb.commits]⟩ h)]
 
-theorem live_slot_takeover_resets_counters {p : Params} {x : RS} (hb : Bounds p x)
-    (hp : x.phase = 1) (hm : x.slotMode = 1) (hs : x.slotStatus = 1) :
-    ∃ y, step M p (enc x) ⟨"gateCheck", [boolV true]⟩ = some (enc y) ∧
-      y.phase = 2 ∧ y.lastAction = 6 ∧ y.slotOverwritten = true ∧ y.slotStatus = 0 ∧
-      y.domainCommitted = false ∧ y.commitCount = 0 ∧ y.postCommitRuns = 0 := by
-  refine ⟨nextGateCheck x true, ?_, by simp [nextGateCheck, hm, hs]⟩
-  rw [step_gateCheck p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨hp, by simp [hm, hs]⟩ h)]
+theorem live_slot_transient_preserves_prior_key {p : Params} {x : RS} (hb : Bounds p x)
+    (hp : x.phase = 0) (hm : x.slotMode = 1) (hs : x.slotStatus = 1) :
+    ∃ s1 s2 s3 s4,
+      step M p (enc x) ⟨"lookup", [enumV 1, boolV true, boolV false, boolV true]⟩ = some (enc s1) ∧
+      step M p (enc s1) ⟨"gateCheck", [boolV true]⟩ = some (enc s2) ∧
+      step M p (enc s2) ⟨"finish", [boolV false, boolV false, enumV 2]⟩ = some (enc s3) ∧
+      step M p (enc s3) ⟨"lookup", [enumV 1, boolV true, boolV true, boolV true]⟩ = some (enc s4) ∧
+      s3.slotStatus = 1 ∧ s3.slotOverwritten = x.slotOverwritten ∧ s3.domainCommitted = x.domainCommitted ∧
+      s4.phase = 0 ∧ s4.lastAction = 4 ∧ s4.slotStatus = 1 := by
+  let s1 := nextLookup x 1 true false true
+  let s2 := nextGateCheck s1 true
+  let s3 := nextFinish s2 false false 2
+  let s4 := nextLookup s3 1 true true true
+  have hb1 : Bounds p s1 := ⟨by simp [s1, nextLookup], hb.status, by simp [s1, nextLookup, slotHitFn, hs], by simp [s1, nextLookup, slotHitFn, hs], hb.other, hb.commits, hb.postRuns⟩
+  have hb2 : Bounds p s2 := ⟨by simp [s2, nextGateCheck, s1, nextLookup], hb.status, by simp [s2, nextGateCheck], by simp [s2, nextGateCheck], hb.other, hb.commits, by simp [s2, nextGateCheck, s1, nextLookup, hs, hb.postRuns]⟩
+  have hb3 : Bounds p s3 := ⟨by simp [s3, nextFinish, s2, nextGateCheck, s1, nextLookup], by simp [s3, nextFinish, finishCommitsFn, s2, nextGateCheck, s1, nextLookup, hs], by simp [s3, nextFinish], by simp [s3, nextFinish], hb.other, by simp [s3, nextFinish, finishCommitsFn, s2, nextGateCheck, s1, nextLookup, hb.commits], by simp [s3, nextFinish, finishCommitsFn, s2, nextGateCheck, s1, nextLookup, hs, hb.postRuns]⟩
+  refine ⟨s1, s2, s3, s4, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [step_lookup p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨by decide, hp, .inr hm⟩ h)]
+  · rw [step_gateCheck p s1 hb1, ite_eq_left_iff.mpr (fun h => absurd ⟨by simp [s1, nextLookup, slotHitFn, hs], by simp [s1, nextLookup, hs]⟩ h)]
+  · rw [step_finish p s2 hb2, ite_eq_left_iff.mpr (fun h => absurd ⟨by decide, by simp [s2, nextGateCheck], by simp [finishCommitsFn, s2, nextGateCheck, s1, nextLookup, hb.commits]⟩ h)]
+  · rw [step_lookup p s3 hb3, ite_eq_left_iff.mpr (fun h => absurd ⟨by decide, by simp [s3, nextFinish], .inr (by simp [s3, nextFinish, s2, nextGateCheck, s1, nextLookup])⟩ h)]
+  · simp [s4, s3, s2, s1, nextLookup, nextGateCheck, nextFinish, finishCommitsFn, slotHitFn, hs]
+
+theorem live_slot_commit_replaces_and_resets {p : Params} {x : RS} (hb : Bounds p x) (h1 : 1 ≤ p "maxOps")
+    (hp : x.phase = 2) (hm : x.slotMode = 1) (hs : x.slotStatus = 1) (hkm : x.slotKeyMatch = false) :
+    ∃ y, step M p (enc x) ⟨"finish", [boolV false, boolV false, enumV 0]⟩ = some (enc y) ∧
+      y.phase = 0 ∧ y.lastAction = 8 ∧ y.slotOverwritten = true ∧ y.slotStatus = 1 ∧
+      y.slotKeyMatch = true ∧ y.domainCommitted = true ∧ y.commitCount = 1 ∧ y.postCommitRuns = 0 := by
+  refine ⟨nextFinish x false false 0, ?_, by simp [nextFinish, replacingFn, finishCommitsFn, hm, hs, hkm]⟩
+  rw [step_finish p x hb, ite_eq_left_iff.mpr (fun h => absurd ⟨by decide, hp, by simp [replacingFn, finishCommitsFn, hm, hs, hkm, h1]⟩ h)]
 
 theorem observation_guard_spec (p : Params) (x : RS) (sv ro rto sc : Bool) :
     (step M p (enc x) ⟨"checkObservation", [boolV sv, boolV ro, boolV rto, boolV sc]⟩).isSome ↔
@@ -658,7 +681,7 @@ theorem witness_scoped_and_live_slot_lifecycle (p : Params) (hp : 1 ≤ p "maxOp
       (by rw [step_gateCheck p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; rfl)
   have ha3 : Reachable M p (enc ⟨0, 1, true, true, false, 0, 8, 0, true, 1, 0⟩) :=
     .step ⟨"finish", [boolV false, boolV true, enumV 0]⟩ ha2
-      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, hp])
+      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, replacingFn, finishCommitsFn, hp])
   have ha4 : Reachable M p (enc ⟨0, 1, true, true, false, 0, 4, 0, true, 1, 0⟩) :=
     .step ⟨"lookup", [enumV 0, boolV true, boolV true, boolV true]⟩ ha3 rfl
   have hb1 : Reachable M p (enc ⟨1, 0, false, false, false, 1, 5, 0, false, 0, 0⟩) :=
@@ -668,16 +691,28 @@ theorem witness_scoped_and_live_slot_lifecycle (p : Params) (hp : 1 ≤ p "maxOp
       (by rw [step_gateCheck p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; rfl)
   have hb3 : Reachable M p (enc ⟨1, 1, true, true, false, 0, 8, 0, true, 1, 0⟩) :=
     .step ⟨"finish", [boolV false, boolV true, enumV 0]⟩ hb2
-      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, hp])
+      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, replacingFn, finishCommitsFn, hp])
   have hb4 : Reachable M p (enc ⟨1, 1, false, true, false, 1, 5, 0, true, 1, 0⟩) :=
     .step ⟨"lookup", [enumV 1, boolV true, boolV false, boolV true]⟩ hb3 rfl
-  have hb5 : Reachable M p (enc ⟨1, 0, true, true, true, 2, 6, 0, false, 0, 0⟩) :=
+  have hb5 : Reachable M p (enc ⟨1, 1, false, true, false, 2, 6, 0, true, 1, 0⟩) :=
     .step ⟨"gateCheck", [boolV true]⟩ hb4
       (by rw [step_gateCheck p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, hp, Nat.zero_le _⟩]; rfl)
-  have hb6 : Reachable M p (enc ⟨1, 1, true, true, true, 0, 4, 0, true, 1, 0⟩) :=
-    .step ⟨"finish", [boolV true, boolV true, enumV 2]⟩ hb5
-      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, Nat.zero_le _, Nat.zero_le _⟩]; simp [nextFinish, hp])
-  exact ⟨⟨_, _, ha3, ha4, rfl, rfl⟩, ⟨_, _, hb5, hb6, rfl, rfl⟩⟩
+  have hb6 : Reachable M p (enc ⟨1, 1, false, true, false, 0, 7, 0, true, 1, 0⟩) :=
+    .step ⟨"finish", [boolV false, boolV false, enumV 2]⟩ hb5
+      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, hp, Nat.zero_le _⟩]; simp [nextFinish, replacingFn, finishCommitsFn, hp])
+  have hb7 : Reachable M p (enc ⟨1, 1, true, true, false, 0, 4, 0, true, 1, 0⟩) :=
+    .step ⟨"lookup", [enumV 1, boolV true, boolV true, boolV true]⟩ hb6 rfl
+  have hb8 : Reachable M p (enc ⟨1, 1, false, true, false, 1, 5, 0, true, 1, 0⟩) :=
+    .step ⟨"lookup", [enumV 1, boolV true, boolV false, boolV true]⟩ hb7 rfl
+  have hb9 : Reachable M p (enc ⟨1, 1, false, true, false, 2, 6, 0, true, 1, 0⟩) :=
+    .step ⟨"gateCheck", [boolV true]⟩ hb8
+      (by rw [step_gateCheck p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, hp, Nat.zero_le _⟩]; rfl)
+  have hb10 : Reachable M p (enc ⟨1, 1, true, true, true, 0, 8, 0, true, 1, 0⟩) :=
+    .step ⟨"finish", [boolV false, boolV false, enumV 0]⟩ hb9
+      (by rw [step_finish p _ ⟨by decide, by decide, by decide, by decide, Nat.zero_le _, hp, Nat.zero_le _⟩]; simp [nextFinish, replacingFn, finishCommitsFn, hp])
+  have hb11 : Reachable M p (enc ⟨1, 1, true, true, true, 0, 4, 0, true, 1, 0⟩) :=
+    .step ⟨"lookup", [enumV 1, boolV true, boolV true, boolV true]⟩ hb10 rfl
+  exact ⟨⟨_, _, ha3, ha4, rfl, rfl⟩, ⟨_, _, hb10, hb11, rfl, rfl⟩⟩
 
 def audited : List Lean.Name := [
   ``wellTyped,
@@ -691,7 +726,8 @@ def audited : List Lean.Name := [
   ``done_replay_and_mismatch_spec,
   ``committed_receipt_precedence,
   ``transient_error_non_poisoning,
-  ``live_slot_takeover_resets_counters,
+  ``live_slot_transient_preserves_prior_key,
+  ``live_slot_commit_replaces_and_resets,
   ``observation_guard_spec,
   ``witness_scoped_and_live_slot_lifecycle
 ]

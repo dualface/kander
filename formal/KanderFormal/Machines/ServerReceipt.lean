@@ -27,8 +27,14 @@ def incNat (field : String) : Expr := .add (f field) (.natLit 1)
 def slotHitExpr : Expr :=
   andE (statusIs "done") (orE (modeIs (a "mode") "scoped") (a "slotKeyMatch"))
 
-def takeoverExpr : Expr :=
-  andE (a "checkOk") (andE (modeIs (f "slotMode") "liveSlot") (statusIs "done"))
+def replacingExpr : Expr :=
+  andE (modeIs (f "slotMode") "liveSlot") (andE (statusIs "done") (notE (f "slotKeyMatch")))
+
+def finishCommitsExpr : Expr :=
+  orE (a "committedDone") (neEnum (a "outKind") "outKind" "transient")
+
+def commitReplaceExpr : Expr :=
+  andE replacingExpr finishCommitsExpr
 
 def finishWillOkExpr : Expr :=
   orE (andE (notE (a "committedDone")) (outIs "ok"))
@@ -54,15 +60,11 @@ def gateCheckEvent : EventDecl where
   args := [flag "checkOk"]
   guard := phaseIs "needCheck"
   assigns := [
-    ("slotOverwritten", .ite takeoverExpr tt (f "slotOverwritten")),
-    ("slotStatus", .ite takeoverExpr (.enumLit "slotStatus" "none") (f "slotStatus")),
-    ("slotKeyMatch", .ite (a "checkOk") tt (f "slotKeyMatch")),
-    ("slotOpDigestMatch", .ite (a "checkOk") tt (f "slotOpDigestMatch")),
-    ("domainCommitted", .ite takeoverExpr ff (f "domainCommitted")),
-    ("commitCount", .ite takeoverExpr (.natLit 0) (f "commitCount")),
+    ("slotKeyMatch", .ite (andE (a "checkOk") (statusIs "none")) tt (f "slotKeyMatch")),
+    ("slotOpDigestMatch", .ite (andE (a "checkOk") (statusIs "none")) tt (f "slotOpDigestMatch")),
     ("postCommitRuns",
-      .ite takeoverExpr (.natLit 0)
-        (.ite (andE (a "checkOk") (f "domainCommitted")) (incNat "postCommitRuns") (f "postCommitRuns"))),
+      .ite (andE (a "checkOk") (andE (statusIs "none") (f "domainCommitted")))
+        (incNat "postCommitRuns") (f "postCommitRuns")),
     ("phase", .ite (a "checkOk") (phaseLit "running") (phaseLit "idle")),
     ("lastAction", .ite (a "checkOk") (actLit "runDomain") (actLit "refuseCheck"))
   ]
@@ -83,12 +85,15 @@ def finishEvent : EventDecl where
       .ite (a "committedDone")
         (.ite (a "committedMatch") (actLit "replay") (actLit "refuseMismatch"))
         (.ite (outIs "transient") (actLit "dropTransient") (actLit "commitDone"))),
-    ("slotStatus",
-      .ite (a "committedDone") (.enumLit "slotStatus" "done")
-        (.ite (outIs "transient") (f "slotStatus") (.enumLit "slotStatus" "done"))),
-    ("slotOpDigestMatch", .ite (a "committedDone") (a "committedMatch") (f "slotOpDigestMatch")),
-    ("domainCommitted", .ite finishWillOkExpr tt (f "domainCommitted")),
-    ("commitCount", .ite (andE finishWillOkExpr (notE (f "domainCommitted"))) (incNat "commitCount") (f "commitCount"))
+    ("slotOverwritten", .ite commitReplaceExpr tt (f "slotOverwritten")),
+    ("slotStatus", .ite finishCommitsExpr (.enumLit "slotStatus" "done") (f "slotStatus")),
+    ("slotKeyMatch", .ite commitReplaceExpr tt (f "slotKeyMatch")),
+    ("slotOpDigestMatch", .ite (a "committedDone") (a "committedMatch") (.ite commitReplaceExpr tt (f "slotOpDigestMatch"))),
+    ("domainCommitted", .ite commitReplaceExpr finishWillOkExpr (.ite finishWillOkExpr tt (f "domainCommitted"))),
+    ("commitCount",
+      .ite commitReplaceExpr (.ite finishWillOkExpr (.natLit 1) (.natLit 0))
+        (.ite (andE finishWillOkExpr (notE (f "domainCommitted"))) (incNat "commitCount") (f "commitCount"))),
+    ("postCommitRuns", .ite commitReplaceExpr (.natLit 0) (f "postCommitRuns"))
   ]
 
 def checkObservationEvent : EventDecl where
