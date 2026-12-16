@@ -98,6 +98,31 @@ structure NoteReceipt where
 
 def NoteInput.receipt (n : NoteInput) : NoteReceipt := ⟨n,201,⟨1,1,n.generation,false,0⟩⟩
 
+inductive ImportRoute where
+  | project | server | offline
+  deriving DecidableEq, Repr
+
+structure ImportSourceTask where
+  taskID : Nat
+  identical : Bool := false
+  deriving DecidableEq, Repr
+
+structure BoardImportInput where
+  route : ImportRoute
+  tasks : List ImportSourceTask
+  skipConflicts : Bool
+  deriving DecidableEq, Repr
+
+def boardImportHasConflicts (existingTaskIDs : List Nat) (tasks : List ImportSourceTask) : Bool :=
+  tasks.any (fun t => existingTaskIDs.contains t.taskID && !t.identical)
+
+structure BoardImportRecord where
+  route : ImportRoute
+  tasks : List ImportSourceTask
+  hasConflicts : Bool
+  skipConflicts : Bool
+  deriving DecidableEq, Repr
+
 structure ControlPlaneState where
   cardMgmt : State
   serverReceipt : State
@@ -109,6 +134,7 @@ structure ControlPlaneState where
   clientGC : State
   startupLease : StartupLeaseRecovery.MultiProjectState
   importCount : Nat := 0
+  lastImport : Option BoardImportRecord := none
   requestTask : RequestKey := (1,0)
   notes : List NoteReceipt := []
   otherRequests : RequestKey → WorkerRequestProgress.JointState := fun _ => WorkerRequestProgress.initJoint
@@ -126,6 +152,10 @@ def BoardMergeAllowed (conflicts skip : Bool) : Prop :=
   let m := Machines.BoardImport.boardImportMachine
   let p : Params := fun _ => 0
   (step m p (initial m p) ⟨"admitMerge", [boolV conflicts, boolV skip]⟩).isSome = true
+
+instance (conflicts skip : Bool) : Decidable (BoardMergeAllowed conflicts skip) := by
+  unfold BoardMergeAllowed
+  infer_instance
 
 def CompactionAllowed (retention dryRun : Bool) : Prop :=
   let m := Machines.ReviewCompaction.reviewCompactionMachine
@@ -317,9 +347,13 @@ inductive ControlPlaneStep (cp : ControlPlaneParams) : ControlPlaneState → Con
       (h : StartupLeaseRecovery.ServerLoadStep cp.startupTTL c.startupLease sl') :
       ControlPlaneStep cp c { c with startupLease := sl' }
   | importBoard {c : ControlPlaneState} (ready : BusinessReady c)
-      (conflicts skip : Bool)
-      (merge : BoardMergeAllowed conflicts skip) :
-      ControlPlaneStep cp c { c with importCount := c.importCount + 1 }
+      (existingTaskIDs : List Nat) (req : BoardImportInput)
+      (merge : BoardMergeAllowed (boardImportHasConflicts existingTaskIDs req.tasks) req.skipConflicts) :
+      ControlPlaneStep cp c
+        { c with
+          importCount := c.importCount + 1
+          lastImport := some ⟨req.route, req.tasks,
+            boardImportHasConflicts existingTaskIDs req.tasks, req.skipConflicts⟩ }
 
 theorem controlPlaneStep_preserves_inv {cp : ControlPlaneParams} {c c' : ControlPlaneState}
     (h : ControlPlaneStep cp c c') (hInv : ControlPlaneInv cp c) :

@@ -23,6 +23,7 @@ inductive CoreWrite where
   | prepare (request : PrepareRequest)
   | deliver (a : Attestation)
   | policy (e : Event)
+  | importBoard (req : BoardImportInput)
   | importIssues (e : Event)
   | heartbeat (input : HostRegistry.HeartbeatInput)
   | removeMember (planID : Nat) (coordinator : Coordinator.Gp) (generation tokenGen index : Nat)
@@ -328,6 +329,16 @@ def executeCore (cfg : UnifiedConfig) (u : UnifiedState) (req : CoreWrite) :
       match h : step ProjectPolicy.M cp.policy c.policy e with
       | none => none
       | some _ => some ⟨.putProjectPolicy, _, .stepControl (.policy ready h), rfl, by decide, by decide⟩
+    | .importBoard req =>
+      let existing := existingBoardTaskIDs u
+      if h : BoardMergeAllowed (boardImportHasConflicts existing req.tasks) req.skipConflicts then
+        some ⟨importRouteEntry req.route, _,
+          .stepControl (.importBoard ready existing req h)
+            ⟨fun _ diff => (diff rfl).elim, fun _ => ⟨_, rfl, rfl, h⟩⟩,
+          by cases hr : req.route <;> exact ⟨req, hr, h, by simp [hr, existing]⟩,
+          by cases req.route <;> decide,
+          by cases req.route <;> decide⟩
+      else none
     | .importIssues e =>
       match h : step IssueImport.M cp.issueImport c.issueImport e with
       | none => none

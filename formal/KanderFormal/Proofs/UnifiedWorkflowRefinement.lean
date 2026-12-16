@@ -446,7 +446,13 @@ private theorem lift_active_write {cfg : UnifiedConfig} {a : ProdState} {u' : Un
       | reviewCompaction => exact ⟨.loopArchiveCleanupCompaction, by decide, Or.inl rfl⟩
       | clientGC => exact ⟨.loopClientGC, by decide, Or.inl rfl⟩
       | startupLoad => exact ⟨.loopStartupOpenReopen, by decide, rfl⟩
-      | importBoard => exact ⟨.postProjectImport, by decide, rfl⟩
+      | importBoard ready existing req merge =>
+        obtain ⟨rec, hLast, hMatch, hMerge⟩ := scope.2 (Nat.succ_ne_self _)
+        have hEq := Option.some.inj hLast
+        subst hEq
+        dsimp only at hMatch hMerge
+        refine ⟨importRouteEntry req.route, by cases req.route <;> decide, ?_⟩
+        cases hRoute : req.route <;> exact ⟨req, hRoute, hMatch ▸ hMerge, by simp [hRoute, hMatch]⟩
     obtain ⟨entry, hNe, hAllow⟩ := hPick
     exact lift_checked_commit (.stepControl hC scope) hAllow (renewBinding_of_ne hNe _ _) due
   | attachAnchorReport rep hNoIss ready =>
@@ -840,6 +846,8 @@ def audited : List Lean.Name :=
     ``neg_cross_route_actions,
     ``neg_target_action_arbitrary_members,
     ``neg_gc_cross_surface,
+    ``neg_import_cross_route,
+    ``board_import_conflict_refused_without_skip_and_accepted_with_skip,
     ``prodWriteEntry_complete,
     ``prodReadEntry_count,
     ``prodReadEntry_complete,

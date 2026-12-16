@@ -320,8 +320,15 @@ def CellEnabled (u : UnifiedState) : Shell → Prop
     (∃ r, ActivePlan u r) ∨ LiveMember u.multiTakeover
   | _ => LiveMember u.multiTakeover
 
+def existingBoardTaskIDs (u : UnifiedState) : List Nat :=
+  u.multiTakeover.members.map (·.taskID)
+
 def ProtocolBound (u : UnifiedState) (c : ControlPlaneState) : Prop :=
-  ∀ k, c.shell k ≠ u.control.shell k → CellEnabled u k
+  (∀ k, c.shell k ≠ u.control.shell k → CellEnabled u k) ∧
+  (c.importCount ≠ u.control.importCount →
+    ∃ rec, c.lastImport = some rec ∧
+      rec.hasConflicts = boardImportHasConflicts (existingBoardTaskIDs u) rec.tasks ∧
+      BoardMergeAllowed rec.hasConflicts rec.skipConflicts)
 
 def runtimeRoster (u : UnifiedState) : Option PlanRoster := do
   let r ← u.roster
@@ -527,7 +534,7 @@ inductive UnifiedStep (cfg : UnifiedConfig) : UnifiedState → UnifiedState → 
       UnifiedStep cfg u { u with multiTakeover := reconcileResult u.multiTakeover u.roster q next }
   | stepControl {u : UnifiedState} {c' : ControlPlaneState}
       (hStep : ControlPlaneStep cfg.control u.control c')
-      (scope : ProtocolBound u c' := by intro k diff; exact (diff rfl).elim) :
+      (scope : ProtocolBound u c' := by exact ⟨fun _ diff => (diff rfl).elim, fun diff => (diff rfl).elim⟩) :
       UnifiedStep cfg u { u with control := c' }
   | attachAnchorReport {u : UnifiedState} (report : Option String)
       (hNoIssue : u.issueSys = none)

@@ -438,7 +438,7 @@ theorem cell_requires_owner {cfg : UnifiedConfig} {u v : UnifiedState}
     (h : UnifiedStep cfg u v) : ProtocolBound u v.control := by
   cases h with
   | stepControl _ scope => exact scope
-  | _ => intro k diff; exact (diff rfl).elim
+  | _ => exact ⟨fun _ diff => (diff rfl).elim, fun diff => (diff rfl).elim⟩
 
 theorem no_unowned_block (cfg : UnifiedConfig) (q : GroupObservation) (next : Mirrors) :
     let u := serving cfg true

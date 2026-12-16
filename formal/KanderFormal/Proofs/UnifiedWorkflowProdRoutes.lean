@@ -257,8 +257,19 @@ def OnlyIssueImport (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with issueImport := u'.control.issueImport } }
 def OnlyStartupLease (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with startupLease := u'.control.startupLease } }
-def OnlyBoardImport (u u' : UnifiedState) : Prop :=
-  u' = { u with control := { u.control with importCount := u'.control.importCount } }
+def importRouteEntry : ImportRoute → ProdWriteEntry
+  | .project => .postProjectImport
+  | .server => .postServerImport
+  | .offline => .loopOfflineImport
+
+def OnlyBoardImport (route : ImportRoute) (u u' : UnifiedState) : Prop :=
+  ∃ req : BoardImportInput,
+    req.route = route ∧
+    BoardMergeAllowed (boardImportHasConflicts (existingBoardTaskIDs u) req.tasks) req.skipConflicts ∧
+    u' = { u with control := { u.control with
+      importCount := u.control.importCount + 1
+      lastImport := some ⟨req.route, req.tasks,
+        boardImportHasConflicts (existingBoardTaskIDs u) req.tasks, req.skipConflicts⟩ } }
 def OnlyReviewCompaction (u u' : UnifiedState) : Prop :=
   u' = { u with control := { u.control with reviewCompaction := u'.control.reviewCompaction } }
 def OnlyClientGC (u u' : UnifiedState) : Prop :=
@@ -427,7 +438,9 @@ def OnlyResFinishDone (u u' : UnifiedState) : Prop :=
 
 def entryAllows (entry : ProdWriteEntry) (u u' : UnifiedState) : Prop :=
   match entry with
-  | .postServerImport | .postProjectImport | .loopOfflineImport => OnlyBoardImport u u'
+  | .postServerImport => OnlyBoardImport .server u u'
+  | .postProjectImport => OnlyBoardImport .project u u'
+  | .loopOfflineImport => OnlyBoardImport .offline u u'
   | .postServerGC => OnlyReviewCompaction u u'
   | .postProjects => OnlyProjectRegistration u u'
   | .putProjectPolicy => OnlyPolicy u u'

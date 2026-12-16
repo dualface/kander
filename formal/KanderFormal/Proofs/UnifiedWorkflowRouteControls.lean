@@ -174,4 +174,98 @@ theorem neg_gc_cross_surface (u v : UnifiedState) :
     · rintro ⟨_, _, _, _, _, _, h⟩
       exact ne (congrArg (fun x => x.control.reviewCompaction) h).symm
 
+theorem neg_import_cross_route {r1 r2 : ImportRoute} (hne : r1 ≠ r2) (u v : UnifiedState) :
+    OnlyBoardImport r1 u v → ¬ entryAllows (importRouteEntry r2) u v := by
+  rintro ⟨req1, hr1, _, hv1⟩ h2
+  have hOnly : OnlyBoardImport r2 u v := by
+    cases r2 <;> exact h2
+  obtain ⟨req2, hr2, _, hv2⟩ := hOnly
+  have hLast := congrArg (fun x => x.control.lastImport) (hv1.symm.trans hv2)
+  have hRec := Option.some.inj hLast
+  have hRoute := congrArg BoardImportRecord.route hRec
+  exact hne (hr1.symm.trans (hRoute.trans hr2))
+
+theorem board_import_conflict_refused_without_skip_and_accepted_with_skip :
+    ∃ p : ProdState,
+      WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified (project p) ∧
+      ProdWellFormed witnessUnifiedConfig p ∧
+      (∀ route : ImportRoute,
+        let tasks : List ImportSourceTask := [⟨1, false⟩]
+        evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, false⟩)) =
+          .rejected .invalidTransition p ∧
+        (∀ b : Bool, ¬ entryAllows (importRouteEntry route) (project p)
+          { project p with control := { (project p).control with
+            importCount := (project p).control.importCount + 1
+            lastImport := some ⟨route, tasks, b, false⟩ } }) ∧
+        (∃ q : ProdState,
+          evalProdWrite witnessUnifiedConfig p (.core (.importBoard ⟨route, tasks, true⟩)) = .accepted q ∧
+          ProdStep witnessUnifiedConfig p q ∧
+          ProdWellFormed witnessUnifiedConfig q ∧
+          (project q).control.importCount = (project p).control.importCount + 1 ∧
+          (project q).control.lastImport = some ⟨route, tasks, true, true⟩)) := by
+  let uServing : UnifiedState :=
+    { witnessInitialUnified with
+      control := servingControlPlane witnessUnifiedConfig.control 0 (fun _ => 10) }
+  have hBoot : WorkflowProgress.Path (UnifiedStep witnessUnifiedConfig) witnessInitialUnified uServing :=
+    .cons (.stepControl (.startupLoad (.finishOpenLoad rfl rfl rfl rfl (by intro id h; cases h))))
+      (.cons (.stepControl (.startupLoad (.publishServerReady rfl rfl rfl rfl (by intro id h; cases h)))) (.nil _))
+  have hInv : UnifiedInv witnessUnifiedConfig uServing := by
+    have h0 : UnifiedInv witnessUnifiedConfig witnessInitialUnified := witnessInitialUnified_inv
+    have h1 := (unified_step_preserves_inv
+      (.stepControl (.startupLoad (.finishOpenLoad rfl rfl rfl rfl (by intro id h; cases h)))) h0).1
+    exact (unified_step_preserves_inv
+      (.stepControl (.startupLoad (.publishServerReady rfl rfl rfl rfl (by intro id h; cases h)))) h1).1
+  let p := fromUnified uServing 0 (fun _ => 10)
+  have hWF : ProdWellFormed witnessUnifiedConfig p := fromUnified_wf hInv 0 (fun _ => 10)
+  have hProj : project p = uServing := rfl
+  refine ⟨p, hProj ▸ hBoot, hWF, fun route => ?_⟩
+  dsimp only
+  have hReady : BusinessReady (project p).control := by
+    rw [hProj]
+    exact ⟨rfl, rfl⟩
+  have hConf : boardImportHasConflicts (existingBoardTaskIDs (project p)) [⟨1, false⟩] = true := by
+    rw [hProj]
+    rfl
+  refine ⟨?_, ?_, ?_⟩
+  · unfold evalProdWrite
+    have hNot : ¬ BoardMergeAllowed true false := refuse_unsafe_maintenance.2.1
+    simp only [receiptRouteReady, Bool.not_true, Bool.false_eq_true, ↓reduceIte, replayReceipt,
+      Option.isSome_none, executeCore, hReady, hConf, hNot, ↓reduceDIte, coreFailure]
+  · intro b hAllow
+    have hOnly : OnlyBoardImport route (project p)
+        { project p with control := { (project p).control with
+          importCount := (project p).control.importCount + 1
+          lastImport := some ⟨route, [⟨1, false⟩], b, false⟩ } } := by
+      cases route <;> exact hAllow
+    obtain ⟨req, _, hMerge, hEq⟩ := hOnly
+    have hRec := Option.some.inj (congrArg (fun x => x.control.lastImport) hEq)
+    have hTasks : [⟨1, false⟩] = req.tasks := congrArg BoardImportRecord.tasks hRec
+    have hSkip : false = req.skipConflicts := congrArg BoardImportRecord.skipConflicts hRec
+    rw [← hTasks, ← hSkip, hConf] at hMerge
+    exact refuse_unsafe_maintenance.2.1 hMerge
+  · let req : BoardImportInput := ⟨route, [⟨1, false⟩], true⟩
+    let uNext : UnifiedState :=
+      { project p with control := { (project p).control with
+        importCount := (project p).control.importCount + 1
+        lastImport := some ⟨route, [⟨1, false⟩], true, true⟩ } }
+    let q : ProdState := applyUnifiedToProd p none uNext (importRouteEntry route)
+    have hAcc : evalProdWrite witnessUnifiedConfig p (.core (.importBoard req)) = .accepted q := by
+      have hMerge : BoardMergeAllowed true true := refuse_unsafe_maintenance.1
+      have hLease : LeaseWriteReady p uNext := .unchanged rfl rfl
+      unfold evalProdWrite
+      simp only [receiptRouteReady, Bool.not_true, Bool.false_eq_true, ↓reduceIte, replayReceipt,
+        Option.isSome_none, executeCore, hReady, req, hConf, hMerge, ↓reduceDIte]
+      change (if LeaseWriteReady p uNext then ProdWriteOutcome.accepted q else ProdWriteOutcome.rejected .invalidTransition p) =
+        ProdWriteOutcome.accepted q
+      simp only [hLease, ↓reduceIte]
+    have hRef := evalProdWrite_accepted_refines_prodStep hWF hAcc
+    have hProjQ : project q = uNext := project_applyUnifiedToProd p none uNext (importRouteEntry route)
+    have hStep : ProdStep witnessUnifiedConfig p q := by
+      rcases hRef.1 with ⟨hEq, _⟩ | hStep
+      · have hCnt := congrArg (fun s => (project s).control.importCount) hEq
+        rw [hProjQ] at hCnt
+        exact False.elim (Nat.succ_ne_self _ hCnt)
+      · exact hStep
+    exact ⟨q, hAcc, hStep, hRef.2.1, by simp [hProjQ, uNext], by simp [hProjQ, uNext]⟩
+
 end KanderFormal.Proofs.UnifiedWorkflowRefinement

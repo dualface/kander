@@ -7,13 +7,12 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// Each site is either a named function (including its nested callbacks), a
-// registered HTTP callback, or the literal defining a set of allowed modes.
 type workflowSite struct {
 	file, target      string
 	errors, successes int
@@ -114,8 +113,6 @@ func workflowBranches(root ast.Node) []string {
 	return out
 }
 
-// Require each named call or fact in its own handler. Inspect all branches
-// independently so new modes cannot disappear behind an allowlist of names.
 func checkWorkflowSite(site workflowSite, root ast.Node, expected []string) error {
 	want := []string{}
 	for range site.errors {
@@ -177,7 +174,6 @@ func checkHTTPModes(t *testing.T, doc string) {
 			t.Errorf("%s: %v", site.file, err)
 			continue
 		}
-		// Include the lock-held continuation in the same decision inventory.
 		if site.target == "reviewWriteChecked" && hasFuncDecl(file, "reviewWriteCheckedLocked") {
 			delegated := false
 			ast.Inspect(root, func(n ast.Node) bool {
@@ -283,6 +279,8 @@ func checkGCEntrypoints(t *testing.T) {
 		{"gc_command.go", "gcExecutorFor", "offline.Run(ctx, r)"},
 		{"gc.go", "Run", "run.run(ctx, o)"},
 		{"gc.go", "gcRoute", "run.run(s.shutdown, o)"},
+		{"gc.go", "dryRunReadTx", "g.compactStore(ctx, dbPath, r, nil, compOpts)"},
+		{"gc.go", "runStore", "g.compactStore(ctx, store.Path(), nil, tx, compOpts)"},
 	} {
 		_, f := parseASTFile(t, check.file)
 		root, err := workflowBody(f, check.fn)
@@ -311,11 +309,62 @@ func checkGCEntrypoints(t *testing.T) {
 			t.Errorf("%s %s: found %d calls to %s", check.file, check.fn, count, check.call)
 		}
 	}
+	checkGCCompactionDispatch(t)
 }
 
-// Scan the whole request file, including helpers outside the registered
-// handlers. A newly added kernel call needs a classification even when it
-// introduces no new control-flow branch.
+func checkGCCompactionDispatch(t *testing.T) {
+	t.Helper()
+	_, gcFile := parseASTFile(t, "gc.go")
+	bodyNode, err := workflowBody(gcFile, "compactStore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, ok := bodyNode.(*ast.BlockStmt)
+	if !ok {
+		t.Fatalf("gc.go compactStore: expected block body, got %T", bodyNode)
+	}
+	var writeBranchCalls, writeBranchDryCalls, dryBranchCalls, dryBranchWriteCalls int
+	var foundTxIf, writeBranchReturns bool
+	countIn := func(n ast.Node, target string) int {
+		hits := 0
+		ast.Inspect(n, func(cur ast.Node) bool {
+			if call, ok := cur.(*ast.CallExpr); ok && workflowExpr(call) == target {
+				hits++
+			}
+			return true
+		})
+		return hits
+	}
+	for _, stmt := range body.List {
+		if ifStmt, ok := stmt.(*ast.IfStmt); ok && workflowExpr(ifStmt.Cond) == "tx != nil" {
+			foundTxIf = true
+			writeBranchCalls += countIn(ifStmt.Body, "tx.CompactReviewRuns(compOpts)")
+			writeBranchDryCalls += countIn(ifStmt.Body, "r.DryRunCompactReviewRuns(compOpts)")
+			if n := len(ifStmt.Body.List); n > 0 {
+				_, writeBranchReturns = ifStmt.Body.List[n-1].(*ast.ReturnStmt)
+			}
+			if ifStmt.Else != nil {
+				writeBranchReturns = true
+				dryBranchCalls += countIn(ifStmt.Else, "r.DryRunCompactReviewRuns(compOpts)")
+				dryBranchWriteCalls += countIn(ifStmt.Else, "tx.CompactReviewRuns(compOpts)")
+			}
+			continue
+		}
+		dryBranchCalls += countIn(stmt, "r.DryRunCompactReviewRuns(compOpts)")
+		dryBranchWriteCalls += countIn(stmt, "tx.CompactReviewRuns(compOpts)")
+	}
+	if !foundTxIf || !writeBranchReturns || writeBranchCalls != 1 || writeBranchDryCalls != 0 || dryBranchCalls != 1 || dryBranchWriteCalls != 0 {
+		t.Errorf("gc.go compactStore branch dispatch drift: txIf=%v returns=%v write=(%d,%d) dry=(%d,%d)",
+			foundTxIf, writeBranchReturns, writeBranchCalls, writeBranchDryCalls, dryBranchCalls, dryBranchWriteCalls)
+	}
+	_, compFile := parseASTFile(t, filepath.Join("..", "board", "sqlite_compaction.go"))
+	for _, decl := range []string{"Tx.CompactReviewRuns", "ReadTx.DryRunCompactReviewRuns"} {
+		if !hasFuncDecl(compFile, decl) {
+			t.Errorf("board/sqlite_compaction.go missing expected compaction method %s", decl)
+		}
+	}
+}
+
 func collaborationActions(file *ast.File) ([]string, error) {
 	actions := map[string]string{
 		"newRequestKernel(frame, nil).step(create)": "create",
