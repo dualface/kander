@@ -2,7 +2,7 @@
 
 本文档定义 Kander 的任务卡存储模型、SQLite WAL 事务协议、并发隔离以及崩溃恢复保证。
 
-服务端将每个项目的看板与服务控制状态统一存放在 `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`。客户端将修改提交给已绑定的服务端项目。仍保留旧版 v2-beta `board/` 目录的项目会在服务端启动时自动迁移至 `project.sqlite`（也可通过 `kander server maintain` 离线迁移）。
+服务端将每个项目的看板与服务控制状态统一存放在 `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`。客户端将修改提交给已绑定的服务端项目。仍使用旧版 v2-beta 文件 `board/` 布局的项目在启动时会被隔离并返回 `not_ready`，需先停服并运行 `kander server maintain --project NAME --maintenance` 完成向 `project.sqlite` 的离线迁移，重启服务端后该项目恢复可用。
 
 任务的唯一身份标识为 `task_id`；`project.sqlite` 中的 `tasks` 行是状态的权威事实源。`internal/board` 始终在 SQLite 事务内解析任务状态，绝不在异步操作后使用过期缓存写入。
 
@@ -42,7 +42,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 ## 2. SQLite 存储布局与隔离性
 
-每个项目使用单一 SQLite WAL 数据库（`project.sqlite`，通过 `modernc.org/sqlite` 打开，配置 `journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=5000`），由单个服务端进程在数据目录锁保护下打开：
+每个项目使用单一 SQLite WAL 数据库（`project.sqlite`，通过 `modernc.org/sqlite` 打开，配置 `journal_mode=WAL`、`synchronous=FULL`、`foreign_keys=ON`、`busy_timeout=5000`），由单个服务端进程在数据目录锁保护下打开：
 
 - **读事务（`Store.Read` / `ReadTx`）**：在一致的 WAL 快照上并发执行，不阻塞其他读或写操作。
 - **写事务（`Store.Write` / `Tx`）**：通过 `BEGIN IMMEDIATE`（配合每个存储的 Go 写互斥锁）严格串行化，消除了多文件锁顺序与跨文件死锁面。
@@ -82,13 +82,13 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 - **无多文件半提交状态**：由于卡片状态、文档、认领、回执与 `event_outbox` 共享同一 SQLite 事务，进程崩溃不会留下未应用的 2PC 日志记录（旧版 `board/.kander/operations/pending/` 已退役）。
 - **发件箱回放**：若在 `project.sqlite` 提交后、写入 `<data>/events.sqlite` 前崩溃，服务端启动时会在开放请求前将 `event_outbox` 排空并写入 `<data>/events.sqlite`，确保订阅方不漏事件。
-- **离线维护**：`kander server maintain --project NAME` 执行 SQLite 迁移检查（含旧版 v2-beta `board/` 自动迁移），并支持 `--reset-events` 排空发件箱与重置事件游标。
+- **离线维护**：停服后运行 `kander server maintain --project NAME --maintenance` 可将旧版 v2-beta `board/` 离线迁移至 `project.sqlite` 并执行完整性校验（对已迁移项目可直接运行 `kander server maintain --project NAME`）。重置全局事件库为独立命令，不得与 `--project` 混用：`kander server maintain --maintenance --reset-events`（同时传入 `--project` 与 `--reset-events` 会被 CLI 拒绝）。
 
 ---
 
 ## 4. WAL 检查点与清理
 
-- **WAL 维护**：`kander server gc` 依次执行 `Tx.PruneArchived`、`Tx.CompactReviewRuns`、过期幂等回执清理、陈旧名册清理以及 `project.sqlite` 的 `PRAGMA wal_checkpoint(TRUNCATE)`，以约束 WAL 体积。
+- **WAL 维护与 GC**：`kander server gc` 执行 `Tx.CompactReviewRuns`、过期幂等回执清理、陈旧名册清理以及 `project.sqlite` 的 `PRAGMA wal_checkpoint(TRUNCATE)`，以约束 WAL 体积。归档裁剪（`Tx.PruneArchived`）独立在归档移动提交后以及项目启动/恢复时执行，不由 `kander server gc` 触发。
 - **无独立旁路索引**：`tasks` 与 `tasks_fts` 位于 `project.sqlite` 内并与每次卡片写入在同一事务中更新，不存在异步索引重建延迟。
 
 ---

@@ -241,11 +241,19 @@ func BenchmarkSQLiteSearch(b *testing.B) {
 }
 
 func BenchmarkSQLiteConcurrentClaim(b *testing.B) {
+	const contenders = 4
+	cardsNeeded := (b.N + contenders - 1) / contenders
+	if cardsNeeded < 1 {
+		cardsNeeded = 1
+	}
 	srv, httpSrv, _, p := benchOpenServer(b, b.TempDir(), nil)
 	b.Cleanup(func() { httpSrv.Close(); _ = srv.Close() })
-	ids := benchSeedTasks(b, p, 2048, "todo")
+	ids := benchSeedTasks(b, p, cardsNeeded, "todo")
+	wins := make([]atomic.Int64, cardsNeeded)
 	var counter atomic.Int64
 	var workerSeq atomic.Int64
+	var totalWins atomic.Int64
+	var totalConflicts atomic.Int64
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		wid := workerSeq.Add(1)
@@ -260,19 +268,40 @@ func BenchmarkSQLiteConcurrentClaim(b *testing.B) {
 		ctx := b.Context()
 		for pb.Next() {
 			n := counter.Add(1) - 1
-			taskID := ids[int(n/4)%len(ids)]
+			cardIdx := int(n / contenders)
+			taskID := ids[cardIdx]
 			_, err := cp.Claim(ctx, "", taskID, api.ClaimRequest{
 				BranchMode:  "main-only",
 				ClientID:    clientID,
 				ExecutionID: fmt.Sprintf("exec-%d-%d", wid, n),
 				Owner:       "codex",
 			})
-			if err != nil && !api.IsCode(err, api.CodeHeldByOther) && !api.IsCode(err, api.CodeBoardRejected) && !api.IsCode(err, api.CodeLeaseActive) {
-				b.Errorf("unexpected claim error for %s: %v", taskID, err)
-				return
+			if err == nil {
+				wins[cardIdx].Add(1)
+				totalWins.Add(1)
+				continue
 			}
+			if api.IsCode(err, api.CodeHeldByOther) || api.IsCode(err, api.CodeBoardRejected) || api.IsCode(err, api.CodeLeaseActive) {
+				totalConflicts.Add(1)
+				continue
+			}
+			b.Errorf("unexpected claim error for %s: %v", taskID, err)
+			return
 		}
 	})
+	b.StopTimer()
+	totalCalls := counter.Load()
+	touched := int((totalCalls + contenders - 1) / contenders)
+	gotWins := totalWins.Load()
+	gotConflicts := totalConflicts.Load()
+	if gotWins != int64(touched) || gotConflicts != totalCalls-int64(touched) {
+		b.Fatalf("claim counts mismatch: calls=%d touched=%d wins=%d conflicts=%d", totalCalls, touched, gotWins, gotConflicts)
+	}
+	for i := range touched {
+		if w := wins[i].Load(); w != 1 {
+			b.Fatalf("card %s had %d claim winners, want 1", ids[i], w)
+		}
+	}
 }
 
 func BenchmarkSQLiteReviewPublish(b *testing.B) {
@@ -286,13 +315,18 @@ func BenchmarkSQLiteReviewPublish(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	cObs, err := client.New(httpSrv.URL, "coordinator")
-	if err != nil {
-		b.Fatal(err)
-	}
-	cA.Backoff, cB.Backoff, cObs.Backoff = time.Millisecond, time.Millisecond, time.Millisecond
-	pA, pB, pObs := cA.Project(p.info.ID), cB.Project(p.info.ID), cObs.Project(p.info.ID)
+	cA.Backoff, cB.Backoff = time.Millisecond, time.Millisecond
+	pA, pB := cA.Project(p.info.ID), cB.Project(p.info.ID)
 	ctx := b.Context()
+	secret := strings.Repeat("a", 64)
+	writerHash := board.ReviewDigest([]byte(secret))
+	baseSHA := strings.Repeat("a", 40)
+	commitSHA := strings.Repeat("b", 40)
+	rawFiles := []api.ReviewArtifact{
+		{Name: "output.raw", Data: []byte("output.raw: collected output\n"), Digest: board.ReviewDigest([]byte("output.raw: collected output\n"))},
+		{Name: "stdout.log", Data: []byte("stdout.log: collected output\n"), Digest: board.ReviewDigest([]byte("stdout.log: collected output\n"))},
+		{Name: "error.log", Data: []byte("error.log: collected output\n"), Digest: board.ReviewDigest([]byte("error.log: collected output\n"))},
+	}
 	b.ResetTimer()
 	for i := range b.N {
 		b.StopTimer()
@@ -316,31 +350,35 @@ func BenchmarkSQLiteReviewPublish(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		plan := board.ReviewPlan{
-			Schema:         1,
-			PlanID:         fmt.Sprintf("plan-%d", i),
-			Author:         "coordinator",
-			Basis:          "benchmark joint publication",
-			CWD:            "project:" + p.info.ID,
-			ReportLanguage: "en",
-			TaskIDs:        []string{idA, idB},
-			Batches: []board.ReviewPlanBatch{{
-				BatchID:      fmt.Sprintf("batch-%d", i),
-				TaskIDs:      []string{idA, idB},
-				Base:         "N/A",
-				TargetCommit: "N/A",
-				Requirements: map[string]string{"PMQA": "N/A: benchmark", "Security": "N/A: benchmark"},
-			}},
+		runID := fmt.Sprintf("rev-run-%05d", i)
+		batchID := fmt.Sprintf("rev-batch-%05d", i)
+		prepReq := api.ReviewPrepare{
+			Input: board.ReviewInput{
+				RunID:          runID,
+				BatchID:        batchID,
+				TaskIDs:        []string{idA, idB},
+				Role:           "PMQA",
+				Reviewer:       "codex",
+				Model:          "test",
+				Effort:         "high",
+				CWD:            "project:" + p.info.ID,
+				Base:           baseSHA,
+				Commit:         commitSHA,
+				ReportLanguage: "en",
+			},
+			Requirements: map[string]string{"PMQA": "required", "Security": "N/A: benchmark"},
+			Originals:    map[string][]byte{"task-context.md": []byte("frozen task"), "review-context.md": []byte("context")},
+			Version:      "test",
+			WriterHash:   writerHash,
 		}
-		payload, err := json.Marshal(plan)
+		prepMaterial, err := json.Marshal(prepReq)
 		if err != nil {
 			b.Fatal(err)
 		}
-		b.StartTimer()
-		pub, err := pA.PreparePublication(ctx, api.PublicationPrepare{
-			ID:        fmt.Sprintf("pub-%d", i),
-			Operation: "review-plan",
-			Payload:   payload,
+		prepPub, err := pA.PreparePublication(ctx, api.PublicationPrepare{
+			ID:        fmt.Sprintf("prep-pub-%d", i),
+			Operation: "review-prepare",
+			Payload:   prepMaterial,
 			Members: []api.PublicationMember{
 				{TaskID: idA, Revision: gA.Task.Revision, Generation: gA.Claim.Generation},
 				{TaskID: idB, Revision: gB.Task.Revision, Generation: gB.Claim.Generation},
@@ -349,14 +387,77 @@ func BenchmarkSQLiteReviewPublish(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		if _, err := pA.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: idA, Revision: gA.Task.Revision, Generation: gA.Claim.Generation, Digest: pub.Digest}, client.Claim{Token: gA.Token, Generation: gA.Claim.Generation}); err != nil {
+		if _, err := pA.ConfirmPublication(ctx, prepPub.ID, api.PublicationApproval{TaskID: idA, Revision: gA.Task.Revision, Generation: gA.Claim.Generation, Digest: prepPub.Digest}, client.Claim{Token: gA.Token, Generation: gA.Claim.Generation}); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := pB.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: idB, Revision: gB.Task.Revision, Generation: gB.Claim.Generation, Digest: pub.Digest}, client.Claim{Token: gB.Token, Generation: gB.Claim.Generation}); err != nil {
+		if _, err := pB.ConfirmPublication(ctx, prepPub.ID, api.PublicationApproval{TaskID: idB, Revision: gB.Task.Revision, Generation: gB.Claim.Generation, Digest: prepPub.Digest}, client.Claim{Token: gB.Token, Generation: gB.Claim.Generation}); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := pObs.ReviewPlan(ctx, fmt.Sprintf("commit-%d", i), plan, &client.Claim{PublicationID: pub.ID}); err != nil {
+		prepRaw, err := pA.ReviewRuntime(ctx, fmt.Sprintf("prep-%d", i), runID, "prepare", prepReq, &client.Claim{PublicationID: prepPub.ID, ReviewWriter: secret})
+		if err != nil {
 			b.Fatal(err)
+		}
+		var prepared board.ReviewPreparation
+		if err := json.Unmarshal(prepRaw, &prepared); err != nil {
+			b.Fatal(err)
+		}
+		finalRun := prepared.Run
+		finalRun.LaunchStatus = "started"
+		finalRun.ExecutionStatus = "ok"
+		finalRun.ExitCode = 0
+		if _, err := pA.ReviewRuntime(ctx, fmt.Sprintf("fin-%d", i), runID, "finalize", api.ReviewFinalize{Run: finalRun, Report: []byte("PASS\n"), Files: rawFiles}, &client.Claim{ReviewWriter: secret}); err != nil {
+			b.Fatal(err)
+		}
+		beforeA, err := pA.Show(ctx, idA)
+		if err != nil {
+			b.Fatal(err)
+		}
+		beforeB, err := pB.Show(ctx, idB)
+		if err != nil {
+			b.Fatal(err)
+		}
+		pubPayload, err := json.Marshal(runID)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		pub, err := pA.PreparePublication(ctx, api.PublicationPrepare{
+			ID:        fmt.Sprintf("run-pub-%d", i),
+			Operation: "review-publish:" + runID,
+			Payload:   pubPayload,
+			Members: []api.PublicationMember{
+				{TaskID: idA, Revision: beforeA.Revision, Generation: gA.Claim.Generation},
+				{TaskID: idB, Revision: beforeB.Revision, Generation: gB.Claim.Generation},
+			},
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := pA.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: idA, Revision: beforeA.Revision, Generation: gA.Claim.Generation, Digest: pub.Digest}, client.Claim{Token: gA.Token, Generation: gA.Claim.Generation}); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := pB.ConfirmPublication(ctx, pub.ID, api.PublicationApproval{TaskID: idB, Revision: beforeB.Revision, Generation: gB.Claim.Generation, Digest: pub.Digest}, client.Claim{Token: gB.Token, Generation: gB.Claim.Generation}); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := pA.ReviewRuntime(ctx, fmt.Sprintf("pub-%d", i), runID, "publish", map[string]string{}, &client.Claim{PublicationID: pub.ID, ReviewWriter: secret}); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+		afterA, err := pA.Show(ctx, idA)
+		if err != nil {
+			b.Fatal(err)
+		}
+		afterB, err := pB.Show(ctx, idB)
+		if err != nil {
+			b.Fatal(err)
+		}
+		idxA, err := board.ParseReviewIndexes(afterA.Text)
+		if err != nil || len(idxA) != 1 || idxA[0].RunID != runID || afterA.Revision != beforeA.Revision+1 {
+			b.Fatalf("card A review publish mismatch: rev=%d->%d indexes=%+v err=%v", beforeA.Revision, afterA.Revision, idxA, err)
+		}
+		idxB, err := board.ParseReviewIndexes(afterB.Text)
+		if err != nil || len(idxB) != 1 || idxB[0].RunID != runID || afterB.Revision != beforeB.Revision+1 {
+			b.Fatalf("card B review publish mismatch: rev=%d->%d indexes=%+v err=%v", beforeB.Revision, afterB.Revision, idxB, err)
 		}
 	}
 }

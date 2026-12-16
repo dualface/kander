@@ -2,7 +2,7 @@
 
 本文書では、Kander のカードストレージモデル、SQLite WAL トランザクションプロトコル、並行分離、およびクラッシュリカバリの保証について定義します。
 
-サーバーは各プロジェクトのボードおよび制御状態を `<data>/projects/<ProjectDirName(project.name)>/project.sqlite` に保存します。クライアントは変更を接続先のプロジェクトに送ります。旧 v2-beta の `board/` ディレクトリが残るプロジェクトは起動時（またはオフラインの `kander server maintain`）に `project.sqlite` へ自動移行されます。
+サーバーは各プロジェクトのボードおよび制御状態を `<data>/projects/<ProjectDirName(project.name)>/project.sqlite` に保存します。クライアントは変更を接続先のプロジェクトに送ります。旧 v2-beta のファイル `board/` レイアウトのままのプロジェクトは起動時に隔離されて `not_ready` を返し続けます。サーバーを停止してから `kander server maintain --project NAME --maintenance` を実行して `project.sqlite` へオフライン移行し、再起動すると利用可能になります。
 
 タスクの唯一の識別子は `task_id` であり、`project.sqlite` の `tasks` 行が状態の唯一の事実源です。`internal/board` は各 SQLite トランザクション内でタスク状態を解決し、古いキャッシュに頼って書き込むことは決してありません。
 
@@ -42,7 +42,7 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 ## 2. SQLite ストレージ構成と分離性
 
-各プロジェクトは単一の SQLite WAL データベース（`project.sqlite`、`modernc.org/sqlite` で `journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=5000`）で動作し、サーバーのデータディレクトリロックのもとで単一プロセスが開きます：
+各プロジェクトは単一の SQLite WAL データベース（`project.sqlite`、`modernc.org/sqlite` で `journal_mode=WAL`、`synchronous=FULL`、`foreign_keys=ON`、`busy_timeout=5000`）で動作し、サーバーのデータディレクトリロックのもとで単一プロセスが開きます：
 
 - **読み取り（`Store.Read` / `ReadTx`）**：一貫した WAL スナップショット上で並行実行され、他の読み取りや書き込みを妨げません。
 - **書き込み（`Store.Write` / `Tx`）**：`BEGIN IMMEDIATE`（ストア単位の Go 書き込みミューテックス併用）で直列化され、複数ファイル間のロック順序やデッドロックを排除します。
@@ -82,13 +82,13 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 - **複数ファイルの途中状態なし**：カード状態・文書・クレーム・レシート・`event_outbox` が 1 つの SQLite トランザクションを共有するため、クラッシュしても未適用の 2PC ログは残りません（旧 `board/.kander/operations/pending/` は廃止済み）。
 - **アウトボックス再生**：`project.sqlite` のコミット後、`<data>/events.sqlite` への追記前にクラッシュした場合、サーバーは起動時にリクエスト受付前に `event_outbox` を `<data>/events.sqlite` へ再生します。
-- **オフライン保守**：`kander server maintain --project NAME` は SQLite スキーマ検証（旧 v2-beta `board/` の自動移行を含む）と、任意の `--reset-events`（アウトボックスの排出とイベントカーソルのリセット）を行います。
+- **オフライン保守**：サーバー停止中に `kander server maintain --project NAME --maintenance` を実行すると、旧 v2-beta の `board/` を `project.sqlite` へ移行して整合性を検証します（移行済みプロジェクトには `kander server maintain --project NAME` を使用します）。サーバー全体のイベントストア初期化は `--project` を指定しない独立コマンド `kander server maintain --maintenance --reset-events` です（`--project` と `--reset-events` の併用は CLI により拒否されます）。
 
 ---
 
 ## 4. WAL チェックポイントとクリーンアップ
 
-- **WAL 保守**：`kander server gc` は `Tx.PruneArchived`、`Tx.CompactReviewRuns`、期限切れ冪等レシートと古い名簿の削除、および `project.sqlite` の `PRAGMA wal_checkpoint(TRUNCATE)` を実行して WAL の肥大化を抑えます。
+- **WAL 保守と GC**：`kander server gc` は `Tx.CompactReviewRuns`、期限切れ冪等レシートと古い名簿の削除、および `project.sqlite` の `PRAGMA wal_checkpoint(TRUNCATE)` を実行して WAL の肥大化を抑えます。アーカイブ証跡の剪定（`Tx.PruneArchived`）は `archived` への移動確定後とプロジェクトの起動・復旧時に実行され、`kander server gc` では実行されません。
 - **独立サイドカーインデックスなし**：`tasks` と `tasks_fts` は `project.sqlite` 内でカード書き込みと同じトランザクションにより同期更新されるため、非同期再構築の遅延はありません。
 
 ---

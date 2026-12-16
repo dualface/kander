@@ -2,7 +2,7 @@
 
 This document defines Kander's card storage model, SQLite WAL transaction protocol, concurrency isolation, and crash-recovery guarantees.
 
-The server stores each project's board and server control state in `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`. Clients send edits to the bound service project. Legacy v2-beta projects that still have a `board/` directory are migrated automatically into `project.sqlite` at startup (or offline via `kander server maintain`).
+The server stores each project's board and server control state in `<data>/projects/<ProjectDirName(project.name)>/project.sqlite`. Clients send edits to the bound service project. Legacy v2-beta projects that still use the file `board/` layout remain isolated with `not_ready` on startup until the server is stopped and the operator runs `kander server maintain --project NAME --maintenance` to migrate them into `project.sqlite`; the project becomes available again once the server restarts after migration.
 
 Task identity is anchored on `task_id`; the `tasks` row in `project.sqlite` is the authoritative state record. `internal/board` resolves tasks inside each SQLite transaction and never relies on stale cached state for asynchronous writes.
 
@@ -42,7 +42,7 @@ A document PUT records its result under the request’s idempotency key in `rece
 
 ## 2. SQLite Storage Layout & Isolation
 
-Every project runs on one SQLite WAL database (`project.sqlite`, opened via `modernc.org/sqlite` with `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, and `busy_timeout=5000`). A single process opens each project store under the server's data-directory lock:
+Every project runs on one SQLite WAL database (`project.sqlite`, opened via `modernc.org/sqlite` with `journal_mode=WAL`, `synchronous=FULL`, `foreign_keys=ON`, and `busy_timeout=5000`). A single process opens each project store under the server's data-directory lock:
 
 - **Readers (`Store.Read` / `ReadTx`)** run concurrently against a consistent WAL snapshot without blocking other readers or writers.
 - **Writers (`Store.Write` / `Tx`)** serialize through `BEGIN IMMEDIATE` transactions (bounded by a Go write mutex per store), eliminating multi-file lock-ordering hierarchies and cross-file deadlock surfaces.
@@ -83,13 +83,13 @@ Multi-table updates (updating `spec.md`, changing `tasks.state`, writing review 
 
 - **No half-committed multi-file state**: Because card state, documents, claims, receipts, and `event_outbox` rows share one SQLite transaction, a process crash never leaves an unapplied 2PC journal record (`board/.kander/operations/pending/` is retired).
 - **Outbox replay**: After a crash between `project.sqlite` commit and appending to `<data>/events.sqlite`, server startup drains `event_outbox` into `<data>/events.sqlite` before accepting requests so subscribers never miss committed events.
-- **Offline maintenance**: `kander server maintain --project NAME` runs SQLite schema/migration checks (including automatic migration of legacy v2-beta `board/` directories) and optional `--reset-events` to drain pending outbox rows and reset the project event cursor.
+- **Offline maintenance**: run `kander server maintain --project NAME --maintenance` while the server is stopped to migrate a legacy v2-beta `board/` project into `project.sqlite` and verify schema/integrity (`kander server maintain --project NAME` checks an already-migrated project). Resetting the server-wide event store is a separate command without `--project`: `kander server maintain --maintenance --reset-events` (combining `--project` and `--reset-events` is rejected by the CLI).
 
 ---
 
 ## 4. WAL Checkpointing & Cleanup
 
-- **WAL maintenance**: `kander server gc` runs `Tx.PruneArchived`, `Tx.CompactReviewRuns`, expired idempotency receipt cleanup, stale roster cleanup, and a SQLite `PRAGMA wal_checkpoint(TRUNCATE)` on `project.sqlite` to bound WAL growth.
+- **WAL maintenance & GC**: `kander server gc` runs `Tx.CompactReviewRuns`, expired idempotency receipt cleanup, stale roster cleanup, and a SQLite `PRAGMA wal_checkpoint(TRUNCATE)` on `project.sqlite` to bound WAL growth. Archive pruning (`Tx.PruneArchived`) runs separately after a committed move into `archived` and during project startup/recovery, not as part of `kander server gc`.
 - **No separate sidecar index**: `tasks` and `tasks_fts` live in `project.sqlite` and update in the same transaction as every card write, so there is no asynchronous index rebuild lag.
 
 ---

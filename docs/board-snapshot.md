@@ -83,7 +83,7 @@ For a local terminal the observer is `liveness.ObserveAgentStatus`, the batch ob
 
 ## Change token
 
-[The client](../internal/remote/list_view.go) hashes the ordered task rows of this page with SHA-256. It clears the agent and claim observation timestamps and the lease renewal and expiry timestamps before hashing. A renewal that changes only these times leaves the token unchanged.
+[The client](../internal/remote/views.go) hashes the ordered task rows of this page with SHA-256. It clears the agent and claim observation timestamps and the lease renewal and expiry timestamps before hashing. A renewal that changes only these times leaves the token unchanged.
 
 A revision, claim status, observation reason or other included field can change the token. Card contents enter through the projected fields and revision. The client never reads or hashes the full card body for this token. Top-level fields, including both cursors, are outside the digest.
 
