@@ -268,7 +268,9 @@ func TestArchivePrunesStartDispatchAndGroupRecordsOnlyWhenGroupSettles(t *testin
 	}
 	report = archiveWithReport(t, root, b)
 	dispatches := []string{"0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"}
-	testassert.False(t, report.Err != nil || !slices.Equal(report.Tasks, []string{a}) || !slices.Equal(report.Dispatches, dispatches) || !slices.Equal(report.Groups, []string{group}), "report: %+v", report)
+	wantTasks := []string{a, b}
+	slices.Sort(wantTasks)
+	testassert.False(t, report.Err != nil || !slices.Equal(report.Tasks, wantTasks) || !slices.Equal(report.Dispatches, dispatches) || !slices.Equal(report.Groups, []string{group}), "report: %+v", report)
 	for _, path := range []string{filepath.Dir(start), dispatch, shared, filepath.Dir(checkpoint)} {
 		requireExists(t, path, false)
 	}

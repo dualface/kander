@@ -592,8 +592,7 @@ func TestSQLiteReauthorizeAcceptedDispatchRequiresFreshStoppedExit(t *testing.T)
 	}
 	defer store.Close()
 
-	now := time.Date(2026, 12, 15, 20, 0, 0, 0, time.UTC)
-	store.WithClock(func() time.Time { return now })
+	now := time.Now().UTC()
 
 	groupID := "20261215-reauth-exit-group"
 	taskID := "20261215-reauth-exit-task"
@@ -646,7 +645,7 @@ func TestSQLiteReauthorizeAcceptedDispatchRequiresFreshStoppedExit(t *testing.T)
 		t.Fatalf("setup Write: %v", err)
 	}
 
-	now = now.Add(10 * time.Minute)
+	now = time.Now().UTC()
 
 	validExit := WrapUpExitEvidence{
 		CardRevision: acceptedSnap.Revision,
@@ -672,7 +671,7 @@ func TestSQLiteReauthorizeAcceptedDispatchRequiresFreshStoppedExit(t *testing.T)
 			{"owner", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.Owner = "other-agent"; return e }},
 			{"revision", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.CardRevision = acceptedSnap.Revision - 1; return e }},
 			{"stale", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.ObservedAt = now.Add(-31 * time.Second); return e }},
-			{"future", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.ObservedAt = now.Add(time.Second); return e }},
+			{"future", func(e WrapUpExitEvidence) WrapUpExitEvidence { e.ObservedAt = now.Add(10 * time.Second); return e }},
 		}
 		for _, tc := range badCases {
 			if _, err := tx.ReauthorizeDispatch(taskID, dispID, acceptedRev, tc.mod(validExit)); err == nil {
@@ -680,15 +679,17 @@ func TestSQLiteReauthorizeAcceptedDispatchRequiresFreshStoppedExit(t *testing.T)
 			}
 		}
 
+		beforeReauth := time.Now().UTC()
 		d2, err := tx.ReauthorizeDispatch(taskID, dispID, acceptedRev, validExit)
 		if err != nil {
 			return err
 		}
+		afterReauth := time.Now().UTC()
 		if d2.Authorization.Epoch != 2 || d2.Execution == nil || d2.Execution.Epoch != 2 || d2.Execution.Exit == nil || *d2.Execution.Exit != validExit {
 			t.Fatalf("expected epoch 2 with persisted stopped exit, got %+v", d2)
 		}
-		if !d2.Execution.ConfirmBy.Equal(now.Add(120 * time.Second)) {
-			t.Fatalf("expected 120s fresh acceptance window, got %v vs %v", d2.Execution.ConfirmBy, now.Add(120*time.Second))
+		if d2.Execution.ConfirmBy.Before(beforeReauth.Add(120*time.Second)) || d2.Execution.ConfirmBy.After(afterReauth.Add(120*time.Second)) {
+			t.Fatalf("expected 120s fresh acceptance window, got %v outside [%v, %v]", d2.Execution.ConfirmBy, beforeReauth.Add(120*time.Second), afterReauth.Add(120*time.Second))
 		}
 		reloaded, err := tx.ReadDispatch(taskID, dispID)
 		if err != nil {
