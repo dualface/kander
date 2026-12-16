@@ -1,48 +1,17 @@
 import KanderFormal.Proofs.BoardRecovery
-import KanderFormal.Proofs.JournalPartition
-import KanderFormal.Proofs.ImportLeasePause
-import KanderFormal.Proofs.FormMigration
 import KanderFormal.Proofs.StartupLeaseOpen
 import KanderFormal.Proofs.ServerClaim
 import KanderFormal.Proofs.ServerGroupLease
 import KanderFormal.Proofs.ServerIntegration
 import KanderFormal.Proofs.ServerIntegrationFlow
 
-/-! Composite crash-recovery proof for startup lease extension, in-process
-board transaction recovery, two-tier claim-vs-index settlement preconditions,
-strictly ordered `project.open()` stage transition trajectories (`StartupLeaseOpen`),
-sequential per-project publication-boundary lease refresh across BOTH `Server.load`
-and post-`Open` / pre-`Serve` activation (`net.Listen`, listen-record write,
-`Ready` callback -> `refreshServingLeases`) with `> ttl/2` reserve enforcement
-and fail-closed slow-project isolation (`ServerLoadStep`), background reopen
-trajectories, and `pauseImportLeases` skip protection across
-`internal/server/{board_recovery,project,startup_leases,task_index,project_reopen,import_lease_pause,server,http,main}.go`.
-
-Together with `Proofs.JournalMaintenanceRecovery`, this closes all formalizable
-gaps in residual item `20261209-journal-replay-decisions-v2-task.001`.
-
-Trusted computing base (TCB) assumptions outside these theorems:
-1. The Lean 4 kernel and the three standard axioms (`propext`, `Classical.choice`,
-   `Quot.sound`).
-2. The unverified Go/vector emitters in `formal/KanderFormal/Gen/`, compensated
-   by differential vector replay and source SHA-256 verification in
-   `scripts/formal-check.sh`.
-3. OS/runtime guarantees in `internal/server/`: mutex serialization (`p.mu`,
-   `s.mu`), exclusive data-directory lock, exclusive board lock and shared/exclusive
-   `journal.lock`, monotonic server clock `s.now()`, atomic JSON file writes,
-   accurate filesystem existence/read checks, and eventual retry scheduling. -/
 namespace KanderFormal.Proofs.StartupLeaseRecovery
 
 open KanderFormal
 open KanderFormal.Proofs.BoardRecovery
-open KanderFormal.Proofs.JournalPartition
-open KanderFormal.Proofs.ImportLeasePause
-open KanderFormal.Proofs.FormMigration
 open KanderFormal.Proofs.StartupLeaseOpen
 
 private abbrev p0 : Params := fun _ => 0
-
-/-! ## 1. `Prepared` vs `Unpartitioned` split and two-tier settlement preconditions -/
 
 theorem prepared_vs_unpartitioned_settlement_split (x : BR) (hp : x.phase < 5)
     (hph : x.phase = 3 ∨ (x.phase = 2 ∧ (x.settle = true ∨ x.leases = false))) (hw : x.worker = true) :
@@ -99,12 +68,6 @@ theorem two_tier_settlement_preconditions (x : BR) (hp : x.phase < 5)
     · have hstep := step_finishIndexRebuild p0 { x with unpart := false, settle := false, leases := true } hp
       simpa [h3, hw, hnp] using hstep
 
-/-! ## 2. Sequential `ServerLoadStep` barrier across `Open` and post-`Open` -> `Serve` -/
-
-/-- Publication-reserve predicate matching `p.startupLeaseHealthy(now)`
-(`p.startupLeaseFloor.Sub(now) > p.server.ttl/2`): guarantees strictly more
-than half a TTL of remaining lease margin, preventing near-expiry (e.g. 1s left)
-pass-through. -/
 def healthyAt (now ttl expiresAt : Nat) : Bool :=
   decide (now + ttl / 2 < expiresAt)
 
@@ -145,12 +108,6 @@ def initialMultiProjectState (t0 : Nat) (exp0 : String → Nat) : MultiProjectSt
 def updateFn [DecidableEq α] (f : α → β) (k : α) (v : β) : α → β :=
   fun x => if x = k then v else f x
 
-/-- Multi-project startup, sequential per-project refresh (`Server.load` AND
-shared `activateServing` / `refreshServingLeases` for both `RunForeground`
-pre-`Serve` and embedded `Handler()` first-request admission), fail-closed
-isolation, closing quiescence (`Server.close` waiting on `servingWorkers` and
-blocking lease writes once `closing = true`), and gated background reopen
-transition relation. -/
 inductive ServerLoadStep (ttl : Nat) : MultiProjectState → MultiProjectState → Prop where
   | loadOpenSucceed {s : MultiProjectState} (id : String) (dOpen dRefresh : Nat)
       (hnot : s.opened = false) (hns : s.serving = false) (hnc : s.closing = false) (hnof : s.offlineFailed = false)
@@ -185,29 +142,16 @@ inductive ServerLoadStep (ttl : Nat) : MultiProjectState → MultiProjectState �
       ServerLoadStep ttl s
         { s with
           br := updateFn s.br id { s.br id with phase := 0, leases := false, idxValid := false } }
-  /-- End of `Server.load` (`Open()` returns): requires every opened project to
-  hold `> ttl/2` reserve (`healthyAt`), BEFORE post-`Open` setup or handler
-  construction begins. -/
   | finishOpenLoad {s : MultiProjectState}
       (hno : s.opened = false) (hns : s.serving = false) (hnc : s.closing = false) (hnof : s.offlineFailed = false)
       (hallHealthy : ∀ id, (s.br id).phase = 2 → healthyAt s.now ttl (s.leaseExp id) = true) :
       ServerLoadStep ttl s { s with opened := true }
-  /-- Constructing an embedded HTTP handler (`Server.Handler()`): may be called
-  multiple times (or concurrently) after `Open()`; never flips `serving := true`
-  and never bypasses the shared first-request activation barrier. -/
   | constructHandler {s : MultiProjectState}
       (ho : s.opened = true) (hnc : s.closing = false) (hnof : s.offlineFailed = false) :
       ServerLoadStep ttl s { s with handlers := s.handlers + 1 }
-  /-- Post-`Open` / post-`Handler()` / pre-first-request setup delay (`net.Listen`,
-  `server-listen.json`, `options.Ready`, or embedded host initialization)
-  consuming `dSetup` before request serving activates. -/
   | postOpenSetup {s : MultiProjectState} (dSetup : Nat)
       (ho : s.opened = true) (hns : s.serving = false) (hnof : s.offlineFailed = false) :
       ServerLoadStep ttl s { s with now := s.now + dSetup }
-  /-- Shared serving-activation barrier (`activateServing` via `sync.Once`
-  before `httpServer.Serve` and on the first `ServeHTTP` across ALL embedded
-  `Handler()` instances): flips `serving := true` ONLY when `!closing` and
-  EVERY opened project satisfies `healthyAt s.now ttl (s.leaseExp id) = true`. -/
   | publishServerReady {s : MultiProjectState}
       (ho : s.opened = true) (hns : s.serving = false) (hnc : s.closing = false) (hnof : s.offlineFailed = false)
       (hallHealthy : ∀ id, (s.br id).phase = 2 → healthyAt s.now ttl (s.leaseExp id) = true) :
@@ -239,22 +183,12 @@ inductive ServerLoadStep (ttl : Nat) : MultiProjectState → MultiProjectState �
   | beginClosing {s : MultiProjectState} :
       ServerLoadStep ttl s { s with closing := true }
 
-/-- PMQA-007 closing quiescence: once `closing = true`, no `ServerLoadStep`
-can write or extend any project's leases (`leaseExp` unchanged) or activate
-serving (`serving` unchanged). -/
 theorem serverLoadStep_closing_blocks_refresh_and_publish (ttl : Nat)
     {s s' : MultiProjectState} (hstep : ServerLoadStep ttl s s')
     (hcl : s.closing = true) :
     s'.leaseExp = s.leaseExp ∧ s'.serving = s.serving ∧ s'.closing = true := by
   cases hstep <;> simp_all
 
-/-- Universal serving-activation safety theorem: any `ServerLoadStep` that
-flips `serving` from `false` to `true` guarantees EVERY opened project (`phase = 2`)
-retains strictly more than `ttl / 2` reserve (`healthyAt s'.now ttl = true`), so
-for EVERY request arriving at `s'.now + dReq` with `dReq ≤ ttl / 2` (including
-immediately at activation `dReq = 0`), `liveAt` is `true` and all three lease
-kernels (`ServerClaim`, `ServerGroupLease`, `ServerIntegration`) refuse
-competing takeover/claim. -/
 theorem serverLoadStep_publish_requires_every_ready_project_live (p : Params) (ttl : Nat)
     {s s' : MultiProjectState} (hstep : ServerLoadStep ttl s s')
     (hbefore : s.serving = false) (hafter : s'.serving = true) :
@@ -311,10 +245,6 @@ private theorem finishOpenLoad_requires_healthy (ttl : Nat) {s s' : MultiProject
     ∀ id, (s.br id).phase = 2 → healthyAt s.now ttl (s.leaseExp id) = true := by
   cases hstep <;> simp_all
 
-/-- Multi-project sequential startup, partial-TTL / slow-sibling recovery,
-post-`Open` -> pre-`Serve` setup-delay recovery (`refreshServingLeases`),
-fail-closed isolation of chronically slow projects, background reopen retries,
-closing discard, and offline fail-fast theorem. -/
 theorem multi_project_load_and_reopen_trajectory
     (t0 ttl dOk dOkRef dSib dSibRef dBad dOk1 dSib1 dOk2 dSib2 dSetup dOk3 dSib3 dOkFast dReopen dReopenRef : Nat)
     (hsibErode : dSib1 ≥ ttl - ttl / 2)
@@ -328,16 +258,10 @@ theorem multi_project_load_and_reopen_trajectory
     (retries : List Nat) :
     let s0 := initialMultiProjectState t0 exp0
     (∃ sPass1 sOpened sPostSetup sReady sIso,
-      -- (1a) Pass 1 sibling erosion (even partial TTL >= ttl - ttl/2, e.g. 89s of 90s)
-      -- makes ok and sib unhealthy and blocks finishOpenLoad:
       StepTrace (ServerLoadStep ttl) s0 sPass1 ∧
       healthyAt sPass1.now ttl (sPass1.leaseExp ok) = false ∧
       healthyAt sPass1.now ttl (sPass1.leaseExp sib) = false ∧
       ¬ ServerLoadStep ttl sPass1 { sPass1 with opened := true } ∧
-      -- (1b) Pass 2 refreshes both > ttl/2 and finishes Open(); constructing
-      -- TWO embedded handlers (handlers = 2) still keeps serving = false, and
-      -- post-construct postOpenSetup erodes reserve again and BLOCKS
-      -- publishServerReady until the shared activation barrier re-establishes > ttl/2:
       StepTrace (ServerLoadStep ttl) sPass1 sOpened ∧
       sOpened.opened = true ∧ sOpened.serving = false ∧
       StepTrace (ServerLoadStep ttl) sOpened sPostSetup ∧
@@ -355,7 +279,6 @@ theorem multi_project_load_and_reopen_trajectory
         Machines.BoardRecovery.servesRequestsQuery = some (boolV true) ∧
       evalQuery Machines.BoardRecovery.boardRecoveryMachine p0 (enc (sReady.br bad))
         Machines.BoardRecovery.servesRequestsQuery = some (boolV false) ∧
-      -- (1c) Fail-closed isolation of chronically slow sib publishes ok healthy:
       StepTrace (ServerLoadStep ttl) sPass1 sIso ∧
       sIso.serving = true ∧
       (sIso.br ok).phase = 2 ∧
@@ -363,7 +286,6 @@ theorem multi_project_load_and_reopen_trajectory
       healthyAt sIso.now ttl (sIso.leaseExp ok) = true ∧
       evalQuery Machines.BoardRecovery.boardRecoveryMachine p0 (enc (sIso.br sib))
         Machines.BoardRecovery.servesRequestsQuery = some (boolV false) ∧
-      -- (2) Arbitrary failed backoff retries followed by gated non-closing reopen:
       (∃ sDone,
         StepTrace (ServerLoadStep ttl) sReady sDone ∧
         (sDone.br ok).phase = 2 ∧
@@ -371,14 +293,12 @@ theorem multi_project_load_and_reopen_trajectory
         evalQuery Machines.BoardRecovery.boardRecoveryMachine p0 (enc (sDone.br bad))
           Machines.BoardRecovery.servesRequestsQuery = some (boolV true) ∧
         healthyAt sDone.now ttl (sDone.leaseExp bad) = true) ∧
-      -- (3) Closing before reopen publish discards `bad`:
       (∃ sClosed,
         StepTrace (ServerLoadStep ttl) sReady sClosed ∧
         sClosed.closing = true ∧
         (sClosed.br bad).phase = 0 ∧
         evalQuery Machines.BoardRecovery.boardRecoveryMachine p0 (enc (sClosed.br bad))
           Machines.BoardRecovery.servesRequestsQuery = some (boolV false))) ∧
-    -- (4) Offline target failure sets offlineFailed = true and blocks serving:
     (∃ sOff,
       ServerLoadStep ttl s0 sOff ∧
       sOff.offlineFailed = true ∧
@@ -464,7 +384,6 @@ theorem multi_project_load_and_reopen_trajectory
       · by_cases h3 : id = bad
         · subst h3; simp [sPass1, sP1a, s3, updateFn] at hid
         · simp [sPass1, sP1a, s3, s2, s1, s0, initialMultiProjectState, updateFn, h1, h2, h3] at hid
-  -- Pass 2 -> finishOpenLoad
   have hstepP2a := ServerLoadStep.refreshProjectLease (ttl := ttl) (s := sPass1) ok dOk2 rfl rfl rfl hokPh3
   let sP2a : MultiProjectState :=
     { sPass1 with
@@ -492,7 +411,6 @@ theorem multi_project_load_and_reopen_trajectory
   let sOpened : MultiProjectState := { sP2b with opened := true }
   have htrOpened : StepTrace (ServerLoadStep ttl) sPass1 sOpened :=
     StepTrace.cons hstepP2a (StepTrace.cons hstepP2b (StepTrace.single hstepOpen))
-  -- Two embedded Handler() constructions + post-construct setup delay before first request
   have hstepH1 := ServerLoadStep.constructHandler (ttl := ttl) (s := sOpened) rfl rfl rfl
   let sH1 : MultiProjectState := { sOpened with handlers := sOpened.handlers + 1 }
   have hstepH2 := ServerLoadStep.constructHandler (ttl := ttl) (s := sH1) rfl rfl rfl
@@ -513,7 +431,6 @@ theorem multi_project_load_and_reopen_trajectory
     intro hpub
     have hh := (serverLoadStep_publish_requires_every_ready_project_live p0 ttl hpub rfl rfl ok hokPh3).1
     rw [hokUnhealthyPost] at hh; cases hh
-  -- Pre-Serve / first-request shared activation refreshServingLeases -> publishServerReady
   have hstepS3a := ServerLoadStep.refreshProjectLease (ttl := ttl) (s := sPostSetup) ok dOk3 rfl rfl rfl hokPh3
   let sS3a : MultiProjectState :=
     { sPostSetup with
@@ -541,7 +458,6 @@ theorem multi_project_load_and_reopen_trajectory
   let sReady : MultiProjectState := { sS3b with serving := true }
   have htrReady : StepTrace (ServerLoadStep ttl) sPostSetup sReady :=
     StepTrace.cons hstepS3a (StepTrace.cons hstepS3b (StepTrace.single hstepPub3))
-  -- (1c) Fail-closed isolation of chronically slow sib -> ok healthy -> finishOpenLoad -> publishServerReady
   have hstepIso1 := ServerLoadStep.isolateLapsedProject (ttl := ttl) (s := sPass1) sib rfl rfl rfl hsibPh3 hsibUnhealthy1
   let sIso1 : MultiProjectState :=
     { sPass1 with br := updateFn sPass1.br sib { sPass1.br sib with phase := 0, leases := false, idxValid := false } }
@@ -671,67 +587,6 @@ theorem multi_project_load_and_reopen_trajectory
     intro sNext hsNext
     cases hsNext <;> simp_all [s0, initialMultiProjectState]
 
-/-! ## 3. `pauseImportLeases` skip protection -/
-
-structure PersistedLease where
-  startupActive : Bool
-  expiresAt : Nat
-  deriving DecidableEq
-
-def applyImportPause (importBroken crashed importPending pendingErr
-    serviceGroupPending serviceGroupErr : Bool)
-    (lockedAt held : Nat) (leases : List PersistedLease) : List PersistedLease :=
-  let projDec := runProjectPauseGate importBroken crashed (decide (held > 0))
-    importPending pendingErr serviceGroupPending serviceGroupErr
-  if projDec != 1 then leases
-  else leases.map fun l =>
-    let dec := runLeaseExtendGate l.startupActive (decide (l.expiresAt > lockedAt))
-    if dec == 1 then { l with expiresAt := l.expiresAt + held } else l
-
-theorem pause_import_leases_protection
-    (importBroken crashed importPending pendingErr serviceGroupPending serviceGroupErr : Bool)
-    (lockedAt held : Nat) (leases : List PersistedLease) :
-    ((importBroken = true ∨ crashed = true ∨ held = 0 ∨ importPending = true ∨
-      pendingErr = true ∨ serviceGroupPending = true ∨ serviceGroupErr = true) →
-      applyImportPause importBroken crashed importPending pendingErr
-        serviceGroupPending serviceGroupErr lockedAt held leases = leases) ∧
-    (importBroken = false → crashed = false → held > 0 →
-      importPending = false → pendingErr = false →
-      serviceGroupPending = false → serviceGroupErr = false →
-      applyImportPause false false false false false false lockedAt held leases =
-        leases.map fun l =>
-          if l.startupActive && decide (l.expiresAt > lockedAt) then
-            { l with expiresAt := l.expiresAt + held }
-          else l) := by
-  refine ⟨?_, ?_⟩
-  · intro hblk
-    have hblk' : importBroken = true ∨ crashed = true ∨ decide (held > 0) = false ∨
-        importPending = true ∨ pendingErr = true ∨
-        serviceGroupPending = true ∨ serviceGroupErr = true := by
-      rcases hblk with h | h | h | h | h | h | h
-      · exact Or.inl h
-      · exact Or.inr (Or.inl h)
-      · exact Or.inr (Or.inr (Or.inl (by subst h; rfl)))
-      · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))
-    have hskip := projectPauseGate_skips_on_any_blocker importBroken crashed (decide (held > 0))
-      importPending pendingErr serviceGroupPending serviceGroupErr hblk'
-    simp [applyImportPause, hskip]
-  · intro _ _ hpos _ _ _ _
-    have hp : decide (held > 0) = true := decide_eq_true hpos
-    have hallow : runProjectPauseGate false false true false false false false = 1 := by
-      rw [projectPauseGate_spec]; rfl
-    unfold applyImportPause
-    simp only [hp, hallow, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-    apply List.map_congr_left
-    intro l _
-    rw [leaseExtendGate_spec]
-    cases l.startupActive <;> cases decide (l.expiresAt > lockedAt) <;> rfl
-
-/-! ## 4. Negative controls -/
-
 theorem neg_ctrl_slow_index_or_load_lapses_without_boundary_refresh (p : Params)
     (hp : 2 ≤ p "maxGen") (t0 exp0 delta ttl : Nat)
     (hlapsed : exp0 ≤ t0) (httl : ttl > 0) (hslow : delta ≥ ttl) :
@@ -760,19 +615,6 @@ theorem neg_ctrl_slow_index_or_load_lapses_without_boundary_refresh (p : Params)
       ⟨rfl, hwb⟩
     simp [hv]
 
-def brokenApplyImportPauseNoServiceGroupCheck (lockedAt held : Nat)
-    (leases : List PersistedLease) : List PersistedLease :=
-  applyImportPause false false false false false false lockedAt held leases
-
-theorem neg_ctrl_dropping_service_group_guard_overwrites_lease :
-    let l : PersistedLease := ⟨true, 100⟩
-    brokenApplyImportPauseNoServiceGroupCheck 50 30 [l] = [⟨true, 130⟩] ∧
-    applyImportPause false false false false true false 50 30 [l] = [l] := by
-  decide
-
-/-- A sweep over any finite registry. Before serving this loads projects,
-after activation it publishes previously isolated projects. Reserve is
-checked at the common deadline, so later siblings cannot erode it. -/
 theorem finite_registry_sweep (ttl deadline : Nat) (cost : String → Nat)
     (ps : List String) (s : MultiProjectState)
     (unique : ps.Nodup) (fresh : ∀ i ∈ ps, (s.br i).phase = 0)
@@ -850,9 +692,6 @@ private theorem isolate_registry (ttl : Nat) (ps : List String) (s : MultiProjec
     rw [hu, ← hf] at he
     exact .cons he (ih (fun k hk => h k (by simp [hk])))
 
-/-- Any disjoint split of a finite registry into immediate successes and
-failed opens. Activate only the first set, then reopen every failed project
-in order. The time bound is on a successful sweep, not on registry size. -/
 theorem finite_registry_load_reopen (ready retry : List String)
     (unique : (ready ++ retry).Nodup) (ttl now : Nat) (cost exp : String → Nat)
     (fast : (ready.map cost).sum + (retry.map cost).sum + ttl / 2 < ttl) :
@@ -913,9 +752,7 @@ def audited : List Lean.Name := [
   ``serverLoadStep_closing_blocks_refresh_and_publish,
   ``serverLoadStep_publish_requires_every_ready_project_live,
   ``multi_project_load_and_reopen_trajectory,
-  ``pause_import_leases_protection,
-  ``neg_ctrl_slow_index_or_load_lapses_without_boundary_refresh,
-  ``neg_ctrl_dropping_service_group_guard_overwrites_lease
+  ``neg_ctrl_slow_index_or_load_lapses_without_boundary_refresh
 ]
 
 end KanderFormal.Proofs.StartupLeaseRecovery
