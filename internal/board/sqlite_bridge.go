@@ -89,21 +89,18 @@ func (tx *Transaction) flushSQLite() error {
 		if !found {
 			return kanbanError("board.task_does_not_exist", id)
 		}
-		state := row.Summary.State
+		state, rev := row.Summary.State, row.Revision
 		if nextState, moved := tx.sqliteStagedMoves[id]; moved {
 			state = nextState
 		}
-		rev := row.Revision
 		if nextRev, ok := tx.record.Revisions[id]; ok {
 			rev = nextRev
 		}
 		frozen := row.ContractFrozen || state != "backlog"
 		specBytes, hasSpecWrite := tx.sqliteStagedDocs[sqliteDocKey{taskID: id, path: "spec.md"}]
 		if hasSpecWrite || state != row.Summary.State || rev != row.Revision {
-			var specText string
-			if hasSpecWrite {
-				specText = string(specBytes)
-			} else {
+			specText := string(specBytes)
+			if !hasSpecWrite {
 				raw, exists, err := tx.sqliteTx.ReadDocument(id, "spec.md")
 				if err != nil {
 					return err
@@ -118,11 +115,10 @@ func (tx *Transaction) flushSQLite() error {
 			}
 		}
 		for k, data := range tx.sqliteStagedDocs {
-			if k.taskID != id || k.path == "spec.md" {
-				continue
-			}
-			if err := tx.sqliteTx.PutDocumentNoBump(id, k.path, data); err != nil {
-				return err
+			if k.taskID == id && k.path != "spec.md" {
+				if err := tx.sqliteTx.PutDocumentNoBump(id, k.path, data); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -162,9 +158,7 @@ func (tx *Transaction) sqliteReadSnapshot(id string) (Snapshot, error) {
 	return s, nil
 }
 
-func (tx *Transaction) listTaskSubdir(s Snapshot, subdir string) ([]groupDirEntry, error) {
-	prefix := strings.TrimSuffix(subdir, "/") + "/"
-	paths, err := tx.sqliteRead.ListDocumentsWithPrefix(s.Entry.TaskID, prefix)
+func listChildrenOrNotExist(paths []string, err error, prefix string) ([]groupDirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -174,19 +168,19 @@ func (tx *Transaction) listTaskSubdir(s Snapshot, subdir string) ([]groupDirEntr
 	return immediateChildren(paths, prefix), nil
 }
 
+func (tx *Transaction) listTaskSubdir(s Snapshot, subdir string) ([]groupDirEntry, error) {
+	prefix := strings.TrimSuffix(subdir, "/") + "/"
+	paths, err := tx.sqliteRead.ListDocumentsWithPrefix(s.Entry.TaskID, prefix)
+	return listChildrenOrNotExist(paths, err, prefix)
+}
+
 func (tx *Transaction) listGroupSubdir(group, subdir string) ([]groupDirEntry, error) {
 	prefix := strings.Trim(subdir, "/")
 	if prefix != "" {
 		prefix += "/"
 	}
 	paths, err := tx.sqliteRead.ListGroupDocuments(group, prefix)
-	if err != nil {
-		return nil, err
-	}
-	if len(paths) == 0 {
-		return nil, os.ErrNotExist
-	}
-	return immediateChildren(paths, prefix), nil
+	return listChildrenOrNotExist(paths, err, prefix)
 }
 
 func immediateChildren(paths []string, prefix string) []groupDirEntry {

@@ -78,17 +78,7 @@ func OpenStore(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkStoreQuickCheck(context.Background(), writer, absPath); err != nil {
-		return nil, errors.Join(err, writer.Close())
-	}
-	if needsInit {
-		if err := initProjectStoreSchema(context.Background(), writer); err != nil {
-			return nil, errors.Join(err, writer.Close())
-		}
-	} else if err := verifyProjectStoreSchema(context.Background(), writer, absPath); err != nil {
-		return nil, errors.Join(err, writer.Close())
-	}
-	if err := checkStoreFTSIntegrity(context.Background(), writer, absPath); err != nil {
+	if err := initAndVerifyStoreDB(context.Background(), writer, absPath, needsInit); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader, err := openStoreReaderDB(absPath, false)
@@ -99,6 +89,23 @@ func OpenStore(dbPath string) (*Store, error) {
 	return &Store{writer: writer, reader: reader, path: absPath, now: time.Now}, nil
 }
 
+func initAndVerifyStoreDB(ctx context.Context, db *sql.DB, name string, needsInit bool) error {
+	if needsInit {
+		if err := initProjectStoreSchema(ctx, db); err != nil {
+			return err
+		}
+	}
+	if err := checkStoreQuickCheck(ctx, db, name); err != nil {
+		return err
+	}
+	if !needsInit {
+		if err := verifyProjectStoreSchema(ctx, db, name); err != nil {
+			return err
+		}
+	}
+	return checkStoreFTSIntegrity(ctx, db, name)
+}
+
 func OpenMemory() (*Store, error) {
 	name := "kander_board_mem_" + strconv.FormatUint(memoryStoreSeq.Add(1), 10)
 	writer, err := sql.Open("sqlite", "file:"+name+"?mode=memory&cache=shared&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
@@ -107,13 +114,7 @@ func OpenMemory() (*Store, error) {
 	}
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
-	if err := initProjectStoreSchema(context.Background(), writer); err != nil {
-		return nil, errors.Join(err, writer.Close())
-	}
-	if err := checkStoreQuickCheck(context.Background(), writer, name); err != nil {
-		return nil, errors.Join(err, writer.Close())
-	}
-	if err := checkStoreFTSIntegrity(context.Background(), writer, name); err != nil {
+	if err := initAndVerifyStoreDB(context.Background(), writer, name, true); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader, err := sql.Open("sqlite", "file:"+name+"?mode=memory&cache=shared&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
@@ -124,14 +125,18 @@ func OpenMemory() (*Store, error) {
 	return &Store{writer: writer, reader: reader, path: ":memory:" + name, memory: true, now: time.Now}, nil
 }
 
-func (s *Store) IntegrityCheck(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
+func ctxOrBg(ctx context.Context) context.Context {
+	if ctx != nil {
+		return ctx
 	}
+	return context.Background()
+}
+
+func (s *Store) IntegrityCheck(ctx context.Context) error {
 	if s.closed.Load() {
 		return ErrStoreClosed
 	}
-	lines, err := queryRows(&ReadTx{ctx: ctx, q: s.writer}, scanString, `PRAGMA integrity_check`)
+	lines, err := queryRows(&ReadTx{ctx: ctxOrBg(ctx), q: s.writer}, scanString, `PRAGMA integrity_check`)
 	if err != nil {
 		return err
 	}
@@ -194,9 +199,7 @@ func (s *Store) Checkpoint(ctx context.Context) error {
 }
 
 func (s *Store) Write(ctx context.Context, fn func(*Tx) error) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = ctxOrBg(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {
@@ -232,9 +235,7 @@ func (s *Store) Write(ctx context.Context, fn func(*Tx) error) error {
 }
 
 func (s *Store) Read(ctx context.Context, fn func(*ReadTx) error) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = ctxOrBg(ctx)
 	if s.closed.Load() {
 		return ErrStoreClosed
 	}

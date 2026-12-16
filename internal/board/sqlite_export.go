@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -19,20 +20,19 @@ type ExportFile struct {
 }
 
 type ExportManifest struct {
-	SchemaVersion int      `json:"schema_version"`
-	GeneratedAt   string   `json:"generated_at"`
-	States        []string `json:"states"`
-	IncludeMeta   bool     `json:"include_meta"`
-	TaskCount     int      `json:"task_count"`
-	FileCount     int      `json:"file_count"`
-	Digest        string   `json:"digest"`
+	SchemaVersion int               `json:"schema_version"`
+	GeneratedAt   string            `json:"generated_at"`
+	States        []string          `json:"states"`
+	IncludeMeta   bool              `json:"include_meta"`
+	TaskCount     int               `json:"task_count"`
+	FileCount     int               `json:"file_count"`
+	Digest        string            `json:"digest"`
+	Files         map[string]string `json:"files,omitempty"`
 }
 
 type BoardExportSnapshot struct {
-	Manifest    ExportManifest
-	TaskFiles   []ExportFile
-	SharedFiles []ExportFile
-	MetaFiles   []ExportFile
+	Manifest                          ExportManifest
+	TaskFiles, SharedFiles, MetaFiles []ExportFile
 }
 
 func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, includeMeta bool) (BoardExportSnapshot, error) {
@@ -52,17 +52,15 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 			return err
 		}
 		var taskIDs []string
-		taskState := map[string]string{}
+		taskState, taskSet, groupSet := map[string]string{}, map[string]bool{}, map[string]bool{}
 		for _, row := range rows {
 			if stateFilter[row.Summary.State] {
-				taskIDs = append(taskIDs, row.Summary.TaskID)
-				taskState[row.Summary.TaskID] = row.Summary.State
+				id := row.Summary.TaskID
+				taskIDs, taskState[id], taskSet[id] = append(taskIDs, id), row.Summary.State, true
 			}
 		}
 		slices.Sort(taskIDs)
-		taskSet, groupSet := make(map[string]bool, len(taskIDs)), map[string]bool{}
 		for _, id := range taskIDs {
-			taskSet[id] = true
 			docs, err := r.ListDocuments(id)
 			if err != nil {
 				return err
@@ -86,21 +84,20 @@ func ExportSnapshotContext(ctx context.Context, dbPath string, states []string, 
 		if includeMeta {
 			attempt.MetaFiles = collectExportMeta(r)
 		}
-		h := sha256.New()
+		h, manifestFiles := sha256.New(), map[string]string{}
 		for _, list := range []*[]ExportFile{&attempt.TaskFiles, &attempt.SharedFiles, &attempt.MetaFiles} {
 			slices.SortFunc(*list, func(a, b ExportFile) int { return cmp.Compare(a.Path, b.Path) })
 			for _, f := range *list {
-				fmt.Fprintf(h, "%s\x00%x\n", f.Path, sha256.Sum256(f.Content))
+				sum := sha256.Sum256(f.Content)
+				manifestFiles[f.Path] = hex.EncodeToString(sum[:])
+				fmt.Fprintf(h, "%s\x00%x\n", f.Path, sum)
 			}
 		}
 		attempt.Manifest = ExportManifest{
-			SchemaVersion: ExportManifestSchemaVersion,
-			GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
-			States:        selectedStates,
-			IncludeMeta:   includeMeta,
-			TaskCount:     len(taskIDs),
-			FileCount:     len(attempt.TaskFiles) + len(attempt.SharedFiles) + len(attempt.MetaFiles),
-			Digest:        hex.EncodeToString(h.Sum(nil)),
+			SchemaVersion: ExportManifestSchemaVersion, GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+			States: selectedStates, IncludeMeta: includeMeta, TaskCount: len(taskIDs),
+			FileCount: len(attempt.TaskFiles) + len(attempt.SharedFiles) + len(attempt.MetaFiles),
+			Digest:    hex.EncodeToString(h.Sum(nil)), Files: manifestFiles,
 		}
 		out = attempt
 		return nil
@@ -118,8 +115,7 @@ func normalizeExportStates(states []string) ([]string, error) {
 			return nil, kanbanError("board.unknown_state", st)
 		}
 		if !seen[st] {
-			seen[st] = true
-			out = append(out, st)
+			seen[st], out = true, append(out, st)
 		}
 	}
 	return out, nil
@@ -149,18 +145,95 @@ func collectExportShared(r *ReadTx, allStates bool, taskSet, groupSet map[string
 				return nil, err
 			} else if found {
 				cloned := slices.Clone(data)
-				records[key] = append(records[key], ExportFile{Path: rel, Content: cloned})
-				fileData[rel] = cloned
+				records[key], fileData[rel] = append(records[key], ExportFile{Path: rel, Content: cloned}), cloned
 			}
 		}
 	}
-	var out []ExportFile
+	selected := map[ImportRecordKey]bool{}
 	for key, files := range records {
 		if allStates || exportRecordSelected(key, files, fileData, taskSet, groupSet) {
+			selected[key] = true
+		}
+	}
+	if !allStates {
+		expandExportReviewClosure(selected, records)
+	}
+	var out []ExportFile
+	for key, files := range records {
+		if selected[key] {
 			out = append(out, files...)
 		}
 	}
 	return out, nil
+}
+
+func expandExportReviewClosure(selected map[ImportRecordKey]bool, records map[ImportRecordKey][]ExportFile) {
+	changed := false
+	add := func(kind, id string) {
+		if k := (ImportRecordKey{kind, id}); id != "" && !selected[k] && len(records[k]) > 0 {
+			selected[k], changed = true, true
+		}
+	}
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				switch t := val.(type) {
+				case string:
+					switch k {
+					case "plan_id":
+						add("review-plan", t)
+					case "batch_id", "previous_batch_id", "covering_batch_id":
+						add("review-batch", t)
+					case "run_id", "previous_run_id", "replacement":
+						add("review-run", t)
+					}
+				case []any:
+					if k == "task_ids" || k == "skipped_members" {
+						for _, elem := range t {
+							if s, ok := elem.(string); ok {
+								add("review-task", s)
+								add("prune", s)
+							}
+						}
+					} else {
+						walk(t)
+					}
+				default:
+					walk(val)
+				}
+			}
+		case []any:
+			for _, elem := range x {
+				walk(elem)
+			}
+		}
+	}
+	for changed = true; changed; {
+		changed = false
+		for key := range selected {
+			for _, f := range records[key] {
+				var doc any
+				if strings.HasSuffix(f.Path, ".json") && json.Unmarshal(f.Content, &doc) == nil {
+					walk(doc)
+				}
+			}
+		}
+		for key, files := range records {
+			if key.Kind != "review-run" || selected[key] {
+				continue
+			}
+			for _, f := range files {
+				var run struct {
+					BatchID string `json:"batch_id"`
+				}
+				if isV1PrimaryRecord("review-run", f.Path) && json.Unmarshal(f.Content, &run) == nil && selected[ImportRecordKey{"review-batch", run.BatchID}] {
+					add(key.Kind, key.ID)
+				}
+			}
+		}
+	}
 }
 
 func exportRecordSelected(key ImportRecordKey, files []ExportFile, fileData map[string][]byte, taskSet, groupSet map[string]bool) bool {

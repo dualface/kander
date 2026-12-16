@@ -417,7 +417,7 @@ func isV1PrimaryRecord(kind, p string) bool {
 	case "dispatch":
 		return true
 	case "review-run":
-		return len(parts) == 6 && parts[5] == "run.json"
+		return (len(parts) == 6 && parts[5] == "run.json") || (len(parts) == 5 && parts[2] == pruneControlGroup && parts[3] == "compactions")
 	case "review-batch":
 		return len(parts) >= 4 && parts[3] == "batches"
 	case "review-plan":

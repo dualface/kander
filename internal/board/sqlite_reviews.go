@@ -5,89 +5,64 @@ import (
 	"strings"
 )
 
-func (r *ReadTx) ReadReviewPlan(planID string) (ReviewPlan, error) {
-	if !ValidReviewID(planID) {
-		return ReviewPlan{}, reviewError("plan_id")
+func lookupReviewDoc[T any](r *ReadTx, id, kind, doc string) (T, bool, error) {
+	var out T
+	if !ValidReviewID(id) {
+		return out, false, reviewError(kind + "_id")
 	}
-	var p ReviewPlan
-	found, err := r.readGroupJSON(reviewControlGroup, planName(planID), &p)
+	found, err := r.readGroupJSON(reviewControlGroup, doc, &out)
+	return out, found, err
+}
+
+func readReviewDoc[T any](r *ReadTx, id, kind, doc string) (T, error) {
+	out, found, err := lookupReviewDoc[T](r, id, kind, doc)
 	if err != nil {
-		return ReviewPlan{}, err
+		return out, err
 	}
 	if !found {
-		return ReviewPlan{}, reviewError("missing plan: " + planID)
+		return out, reviewError("missing " + kind + ": " + id)
 	}
-	return p, nil
+	return out, nil
+}
+
+func (r *ReadTx) ReadReviewPlan(planID string) (ReviewPlan, error) {
+	return readReviewDoc[ReviewPlan](r, planID, "plan", planName(planID))
 }
 
 func (r *ReadTx) readTaskPlanTx(taskID string) (ReviewPlan, bool, error) {
 	var ptr struct {
 		PlanID string `json:"plan_id"`
 	}
-	found, err := r.readGroupJSON(reviewControlGroup, taskPlanName(taskID), &ptr)
-	if err != nil || !found || ptr.PlanID == "" {
+	if found, err := r.readGroupJSON(reviewControlGroup, taskPlanName(taskID), &ptr); err != nil || !found || ptr.PlanID == "" {
 		return ReviewPlan{}, false, err
 	}
 	p, err := r.ReadReviewPlan(ptr.PlanID)
-	if err != nil {
-		return ReviewPlan{}, true, err
-	}
-	return p, true, nil
+	return p, true, err
 }
 
 func (r *ReadTx) LookupReviewBatch(batchID string) (ReviewBatch, bool, error) {
-	if !ValidReviewID(batchID) {
-		return ReviewBatch{}, false, reviewError("batch_id")
-	}
-	var b ReviewBatch
-	found, err := r.readGroupJSON(reviewControlGroup, reviewBatchName(batchID), &b)
-	return b, found, err
+	return lookupReviewDoc[ReviewBatch](r, batchID, "batch", reviewBatchName(batchID))
 }
 
 func (r *ReadTx) ReadReviewBatch(batchID string) (ReviewBatch, error) {
-	b, found, err := r.LookupReviewBatch(batchID)
-	if err != nil {
-		return ReviewBatch{}, err
-	}
-	if !found {
-		return ReviewBatch{}, reviewError("missing batch: " + batchID)
-	}
-	return b, nil
+	return readReviewDoc[ReviewBatch](r, batchID, "batch", reviewBatchName(batchID))
 }
 
 func (r *ReadTx) LookupReviewRun(runID string) (ReviewRun, bool, error) {
-	if !ValidReviewID(runID) {
-		return ReviewRun{}, false, reviewError("run_id")
-	}
-	var run ReviewRun
-	found, err := r.readGroupJSON(reviewControlGroup, reviewRunName(runID), &run)
-	return run, found, err
+	return lookupReviewDoc[ReviewRun](r, runID, "run", reviewRunName(runID))
 }
 
 func (r *ReadTx) ReadReviewRun(runID string) (ReviewRun, error) {
-	run, found, err := r.LookupReviewRun(runID)
-	if err != nil {
-		return ReviewRun{}, err
-	}
-	if !found {
-		return ReviewRun{}, reviewError("missing run: " + runID)
-	}
-	return run, nil
+	return readReviewDoc[ReviewRun](r, runID, "run", reviewRunName(runID))
 }
 
 func (r *ReadTx) ReviewRunCompacted(runID string) (bool, error) {
-	if !ValidReviewID(runID) {
-		return false, reviewError("run_id")
-	}
 	run, found, err := r.LookupReviewRun(runID)
 	if err != nil || !found {
 		return false, err
 	}
 	_, ok, err := r.readCompactionReceiptTx(runID, run.TaskIDs)
-	if err != nil {
-		return false, err
-	}
-	return ok, nil
+	return ok && err == nil, err
 }
 
 func (r *ReadTx) readCompactionReceiptTx(runID string, taskIDs []string) (compactionReceipt, bool, error) {
@@ -98,13 +73,7 @@ func (r *ReadTx) readCompactionReceiptTx(runID string, taskIDs []string) (compac
 	}
 	ids := slices.Clone(taskIDs)
 	slices.Sort(ids)
-	filesValid := true
-	for _, f := range rec.Files {
-		if !validCompactedFile(f) {
-			filesValid = false
-			break
-		}
-	}
+	filesValid := !slices.ContainsFunc(rec.Files, func(f compactedFile) bool { return !validCompactedFile(f) })
 	if !compactionValidateReceipt(rec.Schema == 1, rec.RunID == runID, slices.IsSorted(rec.TaskIDs) && len(rec.TaskIDs) > 0, slices.Equal(ids, rec.TaskIDs), filesValid) {
 		return rec, true, invalidCompactionReceipt(runID)
 	}
@@ -130,9 +99,7 @@ func (r *ReadTx) batchRunsTx(b ReviewBatch) ([]ReviewRun, error) {
 			out = append(out, run)
 		}
 	}
-	slices.SortFunc(out, func(a, b ReviewRun) int {
-		return strings.Compare(a.RunID, b.RunID)
-	})
+	slices.SortFunc(out, func(a, b ReviewRun) int { return strings.Compare(a.RunID, b.RunID) })
 	return out, nil
 }
 

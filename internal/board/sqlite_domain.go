@@ -497,10 +497,7 @@ func (r *ReadTx) checkReviewEvidenceSQLite(ids []string) (problems []Problem, er
 		}
 	}
 	sort.Slice(problems, func(i, j int) bool {
-		if problems[i].Path != problems[j].Path {
-			return problems[i].Path < problems[j].Path
-		}
-		return problems[i].Message < problems[j].Message
+		return problems[i].Path < problems[j].Path || (problems[i].Path == problems[j].Path && problems[i].Message < problems[j].Message)
 	})
 	return problems, err
 }
@@ -512,11 +509,11 @@ func (r *ReadTx) checkReviewGateSQLite(ids []string, importHistory bool) []Probl
 	_ = r.runBoardReadTx(func(tx *Transaction) error {
 		for _, id := range ids {
 			if _, err := validateTaskReviewMode(tx, id, false, importHistory); err != nil {
-				problem := Problem{Path: id, Message: err.Error()}
 				if importHistory {
-					problem = reviewProblem(tx, id, err.Error(), err)
+					problems = append(problems, reviewProblem(tx, id, err.Error(), err))
+				} else {
+					problems = append(problems, Problem{Path: id, Message: err.Error()})
 				}
-				problems = append(problems, problem)
 			}
 		}
 		return nil

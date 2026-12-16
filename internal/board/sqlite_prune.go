@@ -223,28 +223,37 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		}
 		return err
 	}
-	delTaskPrefix := func(taskID, prefix string) error {
-		n, b, err := tx.DeleteDocumentsWithPrefix(taskID, prefix)
+	delPrefix := func(taskID, group, prefix string) error {
+		var n int
+		var b int64
+		var err error
+		if taskID != "" {
+			n, b, err = tx.DeleteDocumentsWithPrefix(taskID, prefix)
+		} else {
+			n, b, err = tx.DeleteGroupPrefix(group, prefix)
+		}
 		report.Files += n
 		report.Bytes += b
 		return err
 	}
-	delGroupPrefix := func(group, prefix string) error {
-		n, b, err := tx.DeleteGroupPrefix(group, prefix)
-		report.Files += n
-		report.Bytes += b
-		return err
+	var errOp error
+	do := func(err error) bool {
+		if err != nil {
+			errOp = err
+			return false
+		}
+		return true
 	}
 
 	for _, runID := range sortedMapKeys(plan.runs) {
 		for _, taskID := range runs[runID].TaskIDs {
 			receiptFor(taskID).Runs = append(receiptFor(taskID).Runs, runID)
-			if err := delTaskPrefix(taskID, "reviews/"+runID+"/"); err != nil {
-				return report, err
+			if !do(delPrefix(taskID, "", "reviews/"+runID+"/")) {
+				return report, errOp
 			}
 		}
-		if err := delGroupPrefix(reviewControlGroup, "runs/"+runID+"/"); err != nil {
-			return report, err
+		if !do(delPrefix("", reviewControlGroup, "runs/"+runID+"/")) {
+			return report, errOp
 		}
 		_, _ = tx.DeleteGroupDocument(pruneControlGroup, compactionReceiptName(runID))
 		report.Runs = append(report.Runs, runID)
@@ -252,13 +261,13 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 	for _, batchID := range sortedMapKeys(plan.batches) {
 		for _, taskID := range batches[batchID].TaskIDs {
 			receiptFor(taskID).Batches = append(receiptFor(taskID).Batches, batchID)
-			if err := delTaskPrefix(taskID, "reviews/batches/"+batchID+"/"); err != nil {
-				return report, err
+			if !do(delPrefix(taskID, "", "reviews/batches/"+batchID+"/")) {
+				return report, errOp
 			}
 		}
 		for _, doc := range []string{reviewBatchName(batchID), closureName(batchID), "dispositions/" + batchID + ".json"} {
-			if err := delGroupDoc(reviewControlGroup, doc); err != nil {
-				return report, err
+			if !do(delGroupDoc(reviewControlGroup, doc)) {
+				return report, errOp
 			}
 		}
 		report.Batches = append(report.Batches, batchID)
@@ -267,49 +276,46 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		for _, taskID := range plans[planID].TaskIDs {
 			receiptFor(taskID).Plans = append(receiptFor(taskID).Plans, planID)
 		}
-		if err := delGroupDoc(reviewControlGroup, planName(planID)); err != nil {
-			return report, err
-		}
-		if err := delGroupPrefix(reviewControlGroup, "plan-history/"+planID+"/"); err != nil {
-			return report, err
+		if !do(delGroupDoc(reviewControlGroup, planName(planID))) || !do(delPrefix("", reviewControlGroup, "plan-history/"+planID+"/")) {
+			return report, errOp
 		}
 		report.Plans = append(report.Plans, planID)
 	}
 	for _, taskID := range sortedMapKeys(plan.taskPlans) {
-		if err := delDoc(taskID, "reviews/plan.json"); err != nil {
-			return report, err
+		if !do(delDoc(taskID, "reviews/plan.json")) {
+			return report, errOp
 		}
 		for _, doc := range []string{taskPlanName(taskID), "tracked-cycles/" + taskID + ".json", "recovery-reviews/" + taskID + ".json"} {
-			if err := delGroupDoc(reviewControlGroup, doc); err != nil {
-				return report, err
+			if !do(delGroupDoc(reviewControlGroup, doc)) {
+				return report, errOp
 			}
 		}
 	}
 	for _, taskID := range sortedMapKeys(plan.recoveries) {
-		if err := delGroupDoc(reviewControlGroup, "recovery-reviews/"+taskID+".json"); err != nil {
-			return report, err
+		if !do(delGroupDoc(reviewControlGroup, "recovery-reviews/"+taskID+".json")) {
+			return report, errOp
 		}
 	}
 	for _, taskID := range sortedMapKeys(plan.exclusions) {
-		if err := delGroupDoc(reviewControlGroup, "exclusions/"+taskID+".json"); err != nil {
-			return report, err
+		if !do(delGroupDoc(reviewControlGroup, "exclusions/"+taskID+".json")) {
+			return report, errOp
 		}
 	}
 	for _, dispatchID := range sortedMapKeys(plan.dispatches) {
-		if err := delGroupDoc(dispatchRegistry, dispatchID+".json"); err != nil {
-			return report, err
+		if !do(delGroupDoc(dispatchRegistry, dispatchID+".json")) {
+			return report, errOp
 		}
 		report.Dispatches = append(report.Dispatches, dispatchID)
 	}
 	for _, taskID := range sortedMapKeys(plan.starts) {
-		if err := delGroupPrefix(taskStartGroup, taskID+"/"); err != nil {
-			return report, err
+		if !do(delPrefix("", taskStartGroup, taskID+"/")) {
+			return report, errOp
 		}
 		report.Tasks = append(report.Tasks, taskID)
 	}
 	for _, g := range sortedMapKeys(plan.groups) {
-		if err := delGroupPrefix(g, ""); err != nil {
-			return report, err
+		if !do(delPrefix("", g, "")) {
+			return report, errOp
 		}
 		report.Groups = append(report.Groups, g)
 	}
@@ -317,21 +323,14 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		rec := plan.receipts[taskID]
 		var existing pruneReceipt
 		if ok, err := tx.readGroupJSON(pruneControlGroup, "receipts/"+taskID+".json", &existing); err == nil && ok {
-			rec.Runs = append(existing.Runs, rec.Runs...)
-			rec.Batches = append(existing.Batches, rec.Batches...)
-			rec.Plans = append(existing.Plans, rec.Plans...)
+			rec.Runs, rec.Batches, rec.Plans = append(existing.Runs, rec.Runs...), append(existing.Batches, rec.Batches...), append(existing.Plans, rec.Plans...)
 			if rec.Withdrawal == nil {
 				rec.Withdrawal = existing.Withdrawal
 			}
 		}
-		slices.Sort(rec.Runs)
-		rec.Runs = slices.Compact(rec.Runs)
-		slices.Sort(rec.Batches)
-		rec.Batches = slices.Compact(rec.Batches)
-		slices.Sort(rec.Plans)
-		rec.Plans = slices.Compact(rec.Plans)
-		if err := tx.putGroupJSON(pruneControlGroup, "receipts/"+taskID+".json", rec); err != nil {
-			return report, err
+		rec.Runs, rec.Batches, rec.Plans = uniqueSortedIDs(rec.Runs), uniqueSortedIDs(rec.Batches), uniqueSortedIDs(rec.Plans)
+		if !do(tx.putGroupJSON(pruneControlGroup, "receipts/"+taskID+".json", rec)) {
+			return report, errOp
 		}
 	}
 	pendingPaths, err := tx.ListGroupDocuments(pruneControlGroup, "pending/")
@@ -348,8 +347,7 @@ func (tx *Tx) PruneArchived() (PruneReport, error) {
 		}
 		report.Tasks = append(report.Tasks, intent.TaskID)
 	}
-	slices.Sort(report.Tasks)
-	report.Tasks = slices.Compact(report.Tasks)
+	report.Tasks = uniqueSortedIDs(report.Tasks)
 	return report, nil
 }
 

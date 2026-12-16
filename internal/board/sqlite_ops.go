@@ -146,15 +146,11 @@ func (tx *Tx) timestampOrNow(ts string) string {
 func scanClaim(s rowScanner) (StoredClaim, error) {
 	var out StoredClaim
 	var genText string
-	if err := s.Scan(&out.TaskID, &out.ClientID, &out.ExecutionID, &out.Owner, &genText, &out.Status, &out.ExpiresAt, &out.RenewedAt, &out.StartOrderID, &out.Payload, &out.UpdatedAt); err != nil {
-		return StoredClaim{}, err
+	err := s.Scan(&out.TaskID, &out.ClientID, &out.ExecutionID, &out.Owner, &genText, &out.Status, &out.ExpiresAt, &out.RenewedAt, &out.StartOrderID, &out.Payload, &out.UpdatedAt)
+	if err == nil {
+		out.Generation, err = parseUint64(genText)
 	}
-	gen, err := parseUint64(genText)
-	if err != nil {
-		return StoredClaim{}, err
-	}
-	out.Generation = gen
-	return out, nil
+	return out, err
 }
 
 func (r *ReadTx) GetClaim(taskID string) (StoredClaim, bool, error) {
@@ -175,15 +171,11 @@ func (tx *Tx) PutClaim(c StoredClaim) error {
 func scanGroupClaim(s rowScanner) (StoredGroupClaim, error) {
 	var out StoredGroupClaim
 	var genText string
-	if err := s.Scan(&out.GroupID, &out.ClientID, &out.ExecutionID, &out.Owner, &genText, &out.Status, &out.ExpiresAt, &out.RenewedAt, &out.Payload, &out.UpdatedAt); err != nil {
-		return StoredGroupClaim{}, err
+	err := s.Scan(&out.GroupID, &out.ClientID, &out.ExecutionID, &out.Owner, &genText, &out.Status, &out.ExpiresAt, &out.RenewedAt, &out.Payload, &out.UpdatedAt)
+	if err == nil {
+		out.Generation, err = parseUint64(genText)
 	}
-	gen, err := parseUint64(genText)
-	if err != nil {
-		return StoredGroupClaim{}, err
-	}
-	out.Generation = gen
-	return out, nil
+	return out, err
 }
 
 func (r *ReadTx) GetGroupClaim(groupID string) (StoredGroupClaim, bool, error) {
@@ -364,11 +356,10 @@ func (r *ReadTx) GetPolicy() (StoredPolicy, bool, error) {
 	return queryOne(r, func(s rowScanner) (StoredPolicy, error) {
 		var out StoredPolicy
 		var revText string
-		if err := s.Scan(&out.Epoch, &revText, &out.ValuesJSON, &out.UpdatedAt, &out.UpdatedBy); err != nil {
-			return StoredPolicy{}, err
+		err := s.Scan(&out.Epoch, &revText, &out.ValuesJSON, &out.UpdatedAt, &out.UpdatedBy)
+		if err == nil {
+			out.Revision, err = parseUint64(revText)
 		}
-		rev, err := parseUint64(revText)
-		out.Revision = rev
 		return out, err
 	}, `SELECT epoch, revision, values_json, updated_at, updated_by FROM project_policy WHERE id = 1`)
 }
@@ -389,11 +380,10 @@ func (r *ReadTx) ListPolicyAudit() ([]StoredPolicyAudit, error) {
 	return queryRows(r, func(s rowScanner) (StoredPolicyAudit, error) {
 		var item StoredPolicyAudit
 		var revText string
-		if err := s.Scan(&item.Seq, &item.Attempt, &item.Epoch, &revText, &item.VoidAttempt, &item.Payload, &item.CreatedAt); err != nil {
-			return StoredPolicyAudit{}, err
+		err := s.Scan(&item.Seq, &item.Attempt, &item.Epoch, &revText, &item.VoidAttempt, &item.Payload, &item.CreatedAt)
+		if err == nil {
+			item.Revision, err = parseUint64(revText)
 		}
-		rev, err := parseUint64(revText)
-		item.Revision = rev
 		return item, err
 	}, `SELECT seq, attempt, epoch, revision, void_attempt, payload, created_at FROM project_policy_audit ORDER BY seq`)
 }
@@ -407,11 +397,10 @@ func (r *ReadTx) ListBindingAudit() ([]StoredBindingAudit, error) {
 	return queryRows(r, func(s rowScanner) (StoredBindingAudit, error) {
 		var item StoredBindingAudit
 		var revText string
-		if err := s.Scan(&item.Seq, &item.Attempt, &revText, &item.VoidAttempt, &item.Payload, &item.CreatedAt); err != nil {
-			return StoredBindingAudit{}, err
+		err := s.Scan(&item.Seq, &item.Attempt, &revText, &item.VoidAttempt, &item.Payload, &item.CreatedAt)
+		if err == nil {
+			item.Revision, err = parseUint64(revText)
 		}
-		rev, err := parseUint64(revText)
-		item.Revision = rev
 		return item, err
 	}, `SELECT seq, attempt, revision, void_attempt, payload, created_at FROM binding_audit ORDER BY seq`)
 }

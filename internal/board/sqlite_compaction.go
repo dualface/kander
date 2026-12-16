@@ -122,44 +122,41 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 		run := plan.runs[id]
 		runFinal, published, batchClosed, membersFinal, groupOK, retention := true, true, true, true, true, true
 		abandoned := run.Abandonment != nil
+		fail := func(flag *bool, c CompactionCondition, msg string) {
+			*flag = false
+			plan.skip(id, c, msg)
+		}
 		if run.Phase != "finalized" && !abandoned {
-			runFinal = false
-			plan.skip(id, CompactionRunFinal, "run is neither finalized nor abandoned")
+			fail(&runFinal, CompactionRunFinal, "run is neither finalized nor abandoned")
 		}
 		for _, task := range run.TaskIDs {
 			if !run.Published[task] && !slices.Contains(run.SkippedMembers, task) {
-				published = false
-				plan.skip(id, CompactionPublished, "member "+task+" has no published copy")
+				fail(&published, CompactionPublished, "member "+task+" has no published copy")
 				break
 			}
 		}
 		if !abandoned {
 			if _, closed, err := r.ReadGroupDocument(reviewControlGroup, closureName(run.BatchID)); err != nil || !ValidReviewID(run.BatchID) || !closed {
-				batchClosed = false
-				plan.skip(id, CompactionBatchClosed, "batch "+run.BatchID+" is not closed")
+				fail(&batchClosed, CompactionBatchClosed, "batch "+run.BatchID+" is not closed")
 			}
 		}
 		if len(run.TaskIDs) == 0 {
-			membersFinal = false
-			plan.skip(id, CompactionMembersFinal, "run has no members")
+			fail(&membersFinal, CompactionMembersFinal, "run has no members")
 		}
 		for _, task := range run.TaskIDs {
 			if !final(task) {
-				membersFinal = false
-				plan.skip(id, CompactionMembersFinal, "member "+task+" is not in done, archived, or trash")
+				fail(&membersFinal, CompactionMembersFinal, "member "+task+" is not in done, archived, or trash")
 				break
 			}
 		}
 		for _, task := range run.TaskIDs {
 			g, known := memberGroup(task)
 			if !known {
-				groupOK = false
-				plan.skip(id, CompactionGroupSettled, "task group of member "+task+" cannot be read")
+				fail(&groupOK, CompactionGroupSettled, "task group of member "+task+" cannot be read")
 				break
 			}
 			if g != "" && !groupSettled(g) {
-				groupOK = false
-				plan.skip(id, CompactionGroupSettled, "task group "+g+" is not settled")
+				fail(&groupOK, CompactionGroupSettled, "task group "+g+" is not settled")
 				break
 			}
 		}
@@ -167,13 +164,10 @@ func buildSQLiteCompactionPlan(r *ReadTx, options CompactionOptions) (*sqliteCom
 		if finished == "" && abandoned {
 			finished = run.Abandonment.AbandonedAt
 		}
-		at, err := time.Parse(time.RFC3339Nano, finished)
-		if finished == "" || err != nil {
-			retention = false
-			plan.skip(id, CompactionRetention, "run has no valid finish time")
+		if at, err := time.Parse(time.RFC3339Nano, finished); finished == "" || err != nil {
+			fail(&retention, CompactionRetention, "run has no valid finish time")
 		} else if !at.Before(options.Now.Add(-options.OlderThan)) {
-			retention = false
-			plan.skip(id, CompactionRetention, "run finished at "+finished+", inside the retention period")
+			fail(&retention, CompactionRetention, "run finished at "+finished+", inside the retention period")
 		}
 		st, _ := stepReviewCompaction(reviewcompaction.Initial(reviewCompactionParams), reviewcompaction.EvalBase{
 			RunFinal: runFinal, Published: published, BatchClosed: batchClosed, MembersFinal: membersFinal, GroupSettled: groupOK, Retention: retention,
@@ -220,22 +214,18 @@ func collectSQLiteCompactionTargets(r *ReadTx, run ReviewRun) ([]sqliteCompactio
 	var targets []sqliteCompactionTarget
 	for _, task := range run.TaskIDs {
 		for _, name := range compactedNames {
-			data, found, err := r.ReadDocument(task, "reviews/"+run.RunID+"/"+name)
-			if err != nil {
+			if data, found, err := r.ReadDocument(task, "reviews/"+run.RunID+"/"+name); err != nil {
 				return nil, err
-			}
-			if found {
+			} else if found {
 				targets = append(targets, sqliteCompactionTarget{location: compactedCardPre + task, name: name, taskID: task, files: 1, bytes: int64(len(data))})
 			}
 		}
 	}
 	for _, name := range compactedNames {
 		groupDoc := "runs/" + run.RunID + "/originals/" + name
-		data, found, err := r.ReadGroupDocument(reviewControlGroup, groupDoc)
-		if err != nil {
+		if data, found, err := r.ReadGroupDocument(reviewControlGroup, groupDoc); err != nil {
 			return nil, err
-		}
-		if found {
+		} else if found {
 			targets = append(targets, sqliteCompactionTarget{location: compactedOriginals, name: name, groupDoc: groupDoc, files: 1, bytes: int64(len(data))})
 		}
 	}
@@ -245,19 +235,18 @@ func collectSQLiteCompactionTargets(r *ReadTx, run ReviewRun) ([]sqliteCompactio
 		if err != nil {
 			return nil, err
 		}
-		if len(docs) > 0 {
-			var totalBytes int64
-			for _, d := range docs {
-				data, found, err := r.ReadGroupDocument(reviewControlGroup, d)
-				if err != nil {
-					return nil, err
-				}
-				if found {
-					totalBytes += int64(len(data))
-				}
-			}
-			targets = append(targets, sqliteCompactionTarget{location: loc, name: compactedTree, groupDoc: prefix, prefix: true, files: len(docs), bytes: totalBytes})
+		if len(docs) == 0 {
+			continue
 		}
+		var totalBytes int64
+		for _, d := range docs {
+			if data, found, err := r.ReadGroupDocument(reviewControlGroup, d); err != nil {
+				return nil, err
+			} else if found {
+				totalBytes += int64(len(data))
+			}
+		}
+		targets = append(targets, sqliteCompactionTarget{location: loc, name: compactedTree, groupDoc: prefix, prefix: true, files: len(docs), bytes: totalBytes})
 	}
 	return targets, nil
 }
@@ -323,30 +312,28 @@ func (tx *Tx) CompactReviewRuns(options CompactionOptions) (CompactionReport, er
 		}
 		cr := CompactedRun{RunID: id}
 		for _, target := range targets {
-			if target.taskID != "" {
+			switch {
+			case target.taskID != "":
 				deleted, err := tx.DeleteDocument(target.taskID, "reviews/"+id+"/"+target.name)
 				if err != nil {
 					return CompactionReport{}, err
 				}
 				if deleted {
-					cr.Files += target.files
-					cr.Bytes += target.bytes
+					cr.Files, cr.Bytes = cr.Files+target.files, cr.Bytes+target.bytes
 				}
-			} else if target.prefix {
+			case target.prefix:
 				n, b, err := tx.DeleteGroupPrefix(reviewControlGroup, target.groupDoc)
 				if err != nil {
 					return CompactionReport{}, err
 				}
-				cr.Files += n
-				cr.Bytes += b
-			} else {
+				cr.Files, cr.Bytes = cr.Files+n, cr.Bytes+b
+			default:
 				deleted, err := tx.DeleteGroupDocument(reviewControlGroup, target.groupDoc)
 				if err != nil {
 					return CompactionReport{}, err
 				}
 				if deleted {
-					cr.Files += target.files
-					cr.Bytes += target.bytes
+					cr.Files, cr.Bytes = cr.Files+target.files, cr.Bytes+target.bytes
 				}
 			}
 		}

@@ -90,6 +90,11 @@ func importGroupRecord(path []string) ImportRecordKey {
 				return ImportRecordKey{"prune", id}
 			}
 		}
+		if len(path) == 2 && path[0] == "compactions" {
+			if id, ok := importJSONID(path[1:], ValidReviewID); ok {
+				return ImportRecordKey{"review-run", id}
+			}
+		}
 	case reviewControlGroup:
 		return importReviewRecord(path)
 	default:

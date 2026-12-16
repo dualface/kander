@@ -474,6 +474,13 @@ func TestExportProjectSafetyRefusalsAndStateFilter(t *testing.T) {
 		decoyEntries, readErr := os.ReadDir(decoyDir)
 		testassert.NoErr(t, readErr)
 		testassert.Eq(t, len(decoyEntries), 0, "swapped decoy directory must remain untouched")
+
+		notesOut := realTempDir(t)
+		notesDir := filepath.Join(notesOut, "notes")
+		testassert.NoErr(t, os.MkdirAll(notesDir, 0o700))
+		testassert.NoErr(t, os.Symlink(realTarget, filepath.Join(notesDir, "bad-link")))
+		_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: notesOut, Overwrite: true})
+		testassert.Err(t, err, "symlink inside unrelated notes/ subdir must be refused even with --overwrite")
 	})
 
 	t.Run("state filter", func(t *testing.T) {
@@ -518,4 +525,320 @@ func TestExportCommandCLIAndJSON(t *testing.T) {
 		return commandtest.Run(newExportCommand(&outBuf, &errBuf), "--data", dataDir, "--project", proj.Name, "--out", filepath.Join(realTempDir(t), "bad-state"), "--state", "nope")
 	})
 	testassert.Eq(t, code, 2)
+}
+
+func TestExportProjectOverwriteRefusesUnverifiedUserFilesAndPreservesThem(t *testing.T) {
+	dataDir, srv, _, proj, _, t2ID := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	t.Run("user hand-saved file in done/ is refused and preserved", func(t *testing.T) {
+		outDir := filepath.Join(realTempDir(t), "out-user-done")
+		_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+		testassert.NoErr(t, err)
+		handFile := filepath.Join(outDir, "done", "user-saved-note.md")
+		testassert.NoErr(t, os.WriteFile(handFile, []byte("precious user notes"), 0o600))
+
+		_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+		testassert.Err(t, err, "overwrite must refuse when unverified file exists in done/")
+		got, readErr := os.ReadFile(handFile)
+		testassert.NoErr(t, readErr)
+		testassert.Eq(t, string(got), "precious user notes")
+	})
+
+	t.Run("user modified exported card file is refused and preserved", func(t *testing.T) {
+		outDir := filepath.Join(realTempDir(t), "out-user-edited")
+		_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+		testassert.NoErr(t, err)
+		cardPath := filepath.Join(outDir, "todo", t2ID, "spec.md")
+		orig, err := os.ReadFile(cardPath)
+		testassert.NoErr(t, err)
+		edited := string(orig) + "\nUSER EDIT\n"
+		testassert.NoErr(t, os.WriteFile(cardPath, []byte(edited), 0o600))
+
+		_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+		testassert.Err(t, err, "overwrite must refuse when previously exported file was modified")
+		got, readErr := os.ReadFile(cardPath)
+		testassert.NoErr(t, readErr)
+		testassert.Eq(t, string(got), edited)
+	})
+
+	t.Run("user file in meta/ is refused and preserved", func(t *testing.T) {
+		outDir := filepath.Join(realTempDir(t), "out-user-meta")
+		_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, IncludeMeta: true})
+		testassert.NoErr(t, err)
+		metaNote := filepath.Join(outDir, "meta", "custom-user.txt")
+		testassert.NoErr(t, os.WriteFile(metaNote, []byte("keep meta"), 0o600))
+
+		_, err = ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+		testassert.Err(t, err)
+		got, readErr := os.ReadFile(metaNote)
+		testassert.NoErr(t, readErr)
+		testassert.Eq(t, string(got), "keep meta")
+	})
+
+	t.Run("missing manifest with existing done/ file is refused and preserved", func(t *testing.T) {
+		outDir := realTempDir(t)
+		handFile := filepath.Join(outDir, "done", "orphan.md")
+		testassert.NoErr(t, os.MkdirAll(filepath.Dir(handFile), 0o700))
+		testassert.NoErr(t, os.WriteFile(handFile, []byte("orphan"), 0o600))
+
+		_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+		testassert.Err(t, err)
+		got, readErr := os.ReadFile(handFile)
+		testassert.NoErr(t, readErr)
+		testassert.Eq(t, string(got), "orphan")
+	})
+}
+
+func TestExportProjectExistingOutWithReadOnlyParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX chmod 0500 parent dir test")
+	}
+	dataDir, srv, _, proj, _, _ := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	parentDir := filepath.Join(realTempDir(t), "ro-parent")
+	outDir := filepath.Join(parentDir, "exports")
+	testassert.NoErr(t, os.MkdirAll(outDir, 0o700))
+	testassert.NoErr(t, os.Chmod(parentDir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(parentDir, 0o700) })
+
+	res1, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res1.TaskCount, 2)
+
+	res2, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir, Overwrite: true})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res2.TaskCount, 2)
+
+	entries, err := os.ReadDir(outDir)
+	testassert.NoErr(t, err)
+	for _, e := range entries {
+		testassert.False(t, strings.HasPrefix(e.Name(), ".kander-export-"), "leftover temp dir %q", e.Name())
+	}
+}
+
+func TestExportProjectSymlinkedDataDirAllowedAndOverlapStillRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+	dataDir, srv, _, proj, _, _ := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	linkParent := realTempDir(t)
+	linkData := filepath.Join(linkParent, "data-link")
+	testassert.NoErr(t, os.Symlink(dataDir, linkData))
+
+	outDir := filepath.Join(realTempDir(t), "clean-out")
+	res, err := ExportProject(t.Context(), ExportOptions{DataDir: linkData, Project: proj.Name, Out: outDir})
+	testassert.NoErr(t, err)
+	testassert.Eq(t, res.TaskCount, 2)
+
+	for _, overlapping := range []string{dataDir, filepath.Join(dataDir, "sub"), filepath.Dir(dataDir)} {
+		_, err := ExportProject(t.Context(), ExportOptions{DataDir: linkData, Project: proj.Name, Out: overlapping, Overwrite: true})
+		testassert.Err(t, err, "overlap %s via symlinked --data must be refused", overlapping)
+	}
+}
+
+func TestExportProjectExcludedMemberStateFilterAndCompactedRunRoundTrip(t *testing.T) {
+	dataDir, srv, p, proj, _, _ := seedExportServer(t)
+	defer func() { _ = srv.Close() }()
+
+	groupID := "20261216-export-excl-group"
+	mkMember := func(slug, title string) string {
+		t.Helper()
+		task, err := p.NewTask(t.Context(), "", api.NewTask{Type: "chore", Slug: slug, Title: title, Language: "en"})
+		testassert.NoErr(t, err)
+		ready := strings.ReplaceAll(task.Text, board.Placeholder, "Ready group member.")
+		ready = strings.Replace(ready, "- TASK_GROUP:\n", "- TASK_GROUP: "+groupID+"\n", 1)
+		ready = strings.Replace(ready, "## DISCUSSION", "## DISCUSSION\n\nSELF_REVIEW: PASS\nCARD_REVIEW: PASS\n", 1)
+		ready = strings.Replace(ready, "- SIZE: small\n- DIFFICULTY:\n- RISK:\n- SCALE:\n", "- SIZE: small\n- DIFFICULTY: standard\n- RISK: low\n- SCALE: S\n", 1)
+		task, err = p.PutDocument(t.Context(), "", task.TaskID, api.Document{Path: "spec.md", Text: ready, ExpectedRevision: task.Revision}, nil)
+		testassert.NoErr(t, err)
+		rev := task.Revision
+		_, err = p.Move(t.Context(), "", task.TaskID, api.Move{State: "todo", ExpectedRevision: &rev}, nil)
+		testassert.NoErr(t, err)
+		return task.TaskID
+	}
+	t1ID := mkMember("excl-member-one", "Excluded member one")
+	t2ID := mkMember("excl-member-two", "Excluded member two")
+
+	baseSHA := strings.Repeat("a", 40)
+	targetSHA := strings.Repeat("b", 40)
+	startMember := func(id, execID string, moveToReview bool) client.Claim {
+		t.Helper()
+		grant, err := p.Claim(t.Context(), "", id, api.ClaimRequest{ClientID: "export-host", ExecutionID: execID, Owner: "claude", BranchMode: "main-develop", Start: &api.StartInput{Session: "claude " + execID, Window: "tmux:$1:@1:%1"}})
+		testassert.NoErr(t, err)
+		proof := client.Claim{Token: grant.Token, Generation: grant.Claim.Generation}
+		_, err = p.Execution(t.Context(), "", id, api.ExecutionUpdate{Action: api.ExecutionWorkspace, Branch: api.ExecutionBranch(proj.ID, id, grant.Claim.Generation), ExpectedRevision: grant.Task.Revision}, proof)
+		testassert.NoErr(t, err)
+		confirmed, err := p.Execution(t.Context(), "", id, api.ExecutionUpdate{Action: api.ExecutionConfirm}, proof)
+		testassert.NoErr(t, err)
+		if moveToReview {
+			_, err = p.PublishDelivery(t.Context(), "", api.DeliveryEvidence{
+				Purpose: "delivery", TaskID: id, ExecutionID: grant.Claim.ExecutionID, Generation: grant.Claim.Generation,
+				CardRevision: confirmed.Revision, Commit: targetSHA, Ref: api.DeliveryRef(proj.ID, id, grant.Claim.Generation, targetSHA),
+				Remote: proj.Remote, ObservedAt: time.Now().UTC(),
+			}, proof)
+			testassert.NoErr(t, err)
+			_, err = p.Move(t.Context(), "", id, api.Move{State: "review", DeliveryCommit: targetSHA}, &proof)
+			testassert.NoErr(t, err)
+		}
+		return proof
+	}
+	proof1 := startMember(t1ID, "exec-m1", false)
+	_ = startMember(t2ID, "exec-m2", true)
+
+	projHandle, err := srv.project(proj.ID)
+	testassert.NoErr(t, err)
+	planID := "joint-excl-plan-1"
+	batchID := "joint-excl-b1"
+	runID := "joint-excl-run-1"
+	report := []byte("```kander-findings\n{\"FINDINGS\":[],\"NON_BLOCKING\":[]}\n```\n")
+	testassert.NoErr(t, projHandle.writeTx(t.Context(), func(tx *board.Tx) error {
+		return tx.CreateReviewPlanFull(board.ReviewPlan{
+			Schema:  1,
+			PlanID:  planID,
+			Author:  "coordinator",
+			Basis:   "joint plan",
+			CWD:     "/repo",
+			TaskIDs: []string{t1ID, t2ID},
+			Batches: []board.ReviewPlanBatch{{
+				BatchID:      batchID,
+				TaskIDs:      []string{t1ID, t2ID},
+				Base:         baseSHA,
+				TargetCommit: targetSHA,
+				Requirements: map[string]string{"PMQA": "required", "Security": "N/A: repo exception"},
+			}},
+		}, nil)
+	}))
+
+	_, err = p.Move(t.Context(), "", t1ID, api.Move{State: "archived", Result: "cancelled", Reason: "dropped from batch", Decision: "user approved drop"}, &proof1)
+	testassert.NoErr(t, err)
+
+	testassert.NoErr(t, projHandle.writeTx(t.Context(), func(tx *board.Tx) error {
+		run, _, err := tx.PrepareReviewRunFull(board.ReviewInput{
+			RunID:          runID,
+			BatchID:        batchID,
+			TaskIDs:        []string{t2ID},
+			Role:           "PMQA",
+			Reviewer:       "codex",
+			ReportLanguage: "en",
+			Base:           baseSHA,
+			Commit:         targetSHA,
+			CWD:            "/repo",
+		}, nil, nil, nil, map[string][]byte{"task-context.md": []byte("task context"), "review-context.md": []byte("review context")}, "2.0.0")
+		if err != nil {
+			return err
+		}
+		run.LaunchStatus = "started"
+		run.ExecutionStatus = "ok"
+		run.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := tx.FinalizeUploadedReview(run, report, map[string][]byte{"output.raw": []byte("large raw output payload")}); err != nil {
+			return err
+		}
+		_, err = tx.PublishReviewRunFull(runID)
+		return err
+	}))
+
+	t.Run("state-filtered export carries excluded archived member exclusion record", func(t *testing.T) {
+		outDir := filepath.Join(realTempDir(t), "state-review-excl")
+		res, err := ExportProject(t.Context(), ExportOptions{
+			DataDir: dataDir,
+			Project: proj.Name,
+			Out:     outDir,
+			States:  []string{"review"},
+		})
+		testassert.NoErr(t, err)
+		testassert.Eq(t, res.TaskCount, 1)
+		exclFile := filepath.Join(outDir, ".kander", "groups", "00000000-review-archive-group", "exclusions", t1ID+".json")
+		_, err = os.Stat(exclFile)
+		testassert.NoErr(t, err, "excluded member exclusion record must be exported")
+
+		srv2, err := Open(Options{DataDir: realTempDir(t), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		testassert.NoErr(t, err)
+		defer func() { _ = srv2.Close() }()
+		imported, err := srv2.Import("excl-roundtrip", "", outDir)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, imported.Tasks, 1)
+	})
+
+	t.Run("compacted review run receipt round-trips without missing original errors", func(t *testing.T) {
+		testassert.NoErr(t, projHandle.writeTx(t.Context(), func(tx *board.Tx) error {
+			if err := tx.AssignReviewFindings(board.ReviewAssignment{
+				RunID:   runID,
+				BatchID: batchID,
+				Author:  "coordinator",
+				Basis:   "no findings",
+				Items:   map[string][]string{},
+			}); err != nil {
+				return err
+			}
+			agg, err := tx.ReadReviewBatchView(batchID)
+			if err != nil {
+				return err
+			}
+			closeReq := board.ReviewCloseRequest{
+				BatchID:          batchID,
+				ExpectedRevision: agg.Batch.Revision,
+				ViewHash:         board.ReviewViewDigest(agg),
+				Author:           "coordinator",
+				Roles: map[string]board.ReviewRoleConclusion{
+					"PMQA": {RunID: runID, PassedAt: targetSHA, Basis: "no findings"},
+				},
+				Opinions: []board.ReviewOpinion{{Author: "verifier", Basis: "verified"}},
+			}
+			edges, _, err := board.ReviewClosureEdges(agg, closeReq)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.CloseReviewBatchFull(closeReq, board.ReviewGitEvidence{CWD: "/repo", Head: targetSHA, VerifiedAt: time.Now().UTC().Format(time.RFC3339), Edges: edges}); err != nil {
+				return err
+			}
+			row, found, err := tx.GetTaskRow(t2ID)
+			if err != nil || !found {
+				return fmt.Errorf("missing %s: %v", t2ID, err)
+			}
+			specBytes, ok, err := tx.ReadDocument(t2ID, "spec.md")
+			if err != nil || !ok {
+				return fmt.Errorf("missing spec %s: %v", t2ID, err)
+			}
+			if err := tx.PutTaskRaw(t2ID, "done", row.Revision+1, row.OperationID, row.ContractFrozen, string(specBytes), "null"); err != nil {
+				return err
+			}
+			compReport, err := tx.CompactReviewRuns(board.CompactionOptions{
+				OlderThan:     time.Second,
+				Now:           time.Now().UTC().Add(time.Hour),
+				KanderVersion: "2.0.0",
+			})
+			if err != nil {
+				return err
+			}
+			testassert.Eq(t, len(compReport.Runs), 1, "expected run %s to be compacted: %+v", runID, compReport)
+			return nil
+		}))
+
+		outDir := filepath.Join(realTempDir(t), "compacted-export")
+		_, err := ExportProject(t.Context(), ExportOptions{DataDir: dataDir, Project: proj.Name, Out: outDir})
+		testassert.NoErr(t, err)
+		receiptPath := filepath.Join(outDir, ".kander", "groups", "00000000-prune-group", "compactions", runID+".json")
+		_, err = os.Stat(receiptPath)
+		testassert.NoErr(t, err, "compaction receipt must be exported")
+
+		srv2, err := Open(Options{DataDir: realTempDir(t), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		testassert.NoErr(t, err)
+		defer func() { _ = srv2.Close() }()
+		imported, err := srv2.Import("compacted-roundtrip", "", outDir)
+		testassert.NoErr(t, err)
+		testassert.Eq(t, len(imported.Warnings), 0, "compacted run must not produce missing-original warnings: %+v", imported.Warnings)
+		p2, err := srv2.project(imported.Project.ID)
+		testassert.NoErr(t, err)
+		testassert.NoErr(t, p2.readTx(t.Context(), func(r *board.ReadTx) error {
+			check, err := r.CheckBoardForImportProblems()
+			testassert.NoErr(t, err)
+			testassert.Eq(t, len(check.Blocking), 0, "unexpected blocking problems: %+v", check.Blocking)
+			testassert.Eq(t, len(check.Warnings), 0, "unexpected warnings: %+v", check.Warnings)
+			return nil
+		}))
+	})
 }
