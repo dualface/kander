@@ -88,7 +88,7 @@ kander move <task-id> trash --result trashed --reason <原因> --decision <决�
 
 ## 4. WAL 检查点与清理
 
-- **WAL 维护与 GC**：`kander server gc` 执行 `Tx.CompactReviewRuns`、过期幂等回执清理、陈旧名册清理以及 `project.sqlite` 的 `PRAGMA wal_checkpoint(TRUNCATE)`，以约束 WAL 体积。归档裁剪（`Tx.PruneArchived`）独立在归档移动提交后以及项目启动/恢复时执行，不由 `kander server gc` 触发。
+- **WAL 维护与 GC**：`kander server gc` 执行 `Tx.CompactReviewRuns`、过期幂等回执清理、陈旧名册清理以及 `project.sqlite` 的 `PRAGMA wal_checkpoint(TRUNCATE)`，以约束 WAL 体积。归档裁剪（`Tx.PruneArchived`）在归档移动自身的 SQLite 写事务内执行，并在项目启动/恢复时也会执行，不由 `kander server gc` 触发。
 - **无独立旁路索引**：`tasks` 与 `tasks_fts` 位于 `project.sqlite` 内并与每次卡片写入在同一事务中更新，不存在异步索引重建延迟。
 
 ---

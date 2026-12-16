@@ -88,7 +88,7 @@ kander move <task-id> trash --result trashed --reason <理由> --decision <決�
 
 ## 4. WAL チェックポイントとクリーンアップ
 
-- **WAL 保守と GC**：`kander server gc` は `Tx.CompactReviewRuns`、期限切れ冪等レシートと古い名簿の削除、および `project.sqlite` の `PRAGMA wal_checkpoint(TRUNCATE)` を実行して WAL の肥大化を抑えます。アーカイブ証跡の剪定（`Tx.PruneArchived`）は `archived` への移動確定後とプロジェクトの起動・復旧時に実行され、`kander server gc` では実行されません。
+- **WAL 保守と GC**：`kander server gc` は `Tx.CompactReviewRuns`、期限切れ冪等レシートと古い名簿の削除、および `project.sqlite` の `PRAGMA wal_checkpoint(TRUNCATE)` を実行して WAL の肥大化を抑えます。アーカイブ証跡の剪定（`Tx.PruneArchived`）は `archived` への移動と同じ SQLite 書き込みトランザクション内およびプロジェクトの起動・復旧時に実行され、`kander server gc` では実行されません。
 - **独立サイドカーインデックスなし**：`tasks` と `tasks_fts` は `project.sqlite` 内でカード書き込みと同じトランザクションにより同期更新されるため、非同期再構築の遅延はありません。
 
 ---

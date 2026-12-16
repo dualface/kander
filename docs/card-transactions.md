@@ -89,7 +89,7 @@ Multi-table updates (updating `spec.md`, changing `tasks.state`, writing review 
 
 ## 4. WAL Checkpointing & Cleanup
 
-- **WAL maintenance & GC**: `kander server gc` runs `Tx.CompactReviewRuns`, expired idempotency receipt cleanup, stale roster cleanup, and a SQLite `PRAGMA wal_checkpoint(TRUNCATE)` on `project.sqlite` to bound WAL growth. Archive pruning (`Tx.PruneArchived`) runs separately after a committed move into `archived` and during project startup/recovery, not as part of `kander server gc`.
+- **WAL maintenance & GC**: `kander server gc` runs `Tx.CompactReviewRuns`, expired idempotency receipt cleanup, stale roster cleanup, and a SQLite `PRAGMA wal_checkpoint(TRUNCATE)` on `project.sqlite` to bound WAL growth. Archive pruning (`Tx.PruneArchived`) runs inside the archive move's own SQLite write transaction and during project startup/recovery, not as part of `kander server gc`.
 - **No separate sidecar index**: `tasks` and `tasks_fts` live in `project.sqlite` and update in the same transaction as every card write, so there is no asynchronous index rebuild lag.
 
 ---
